@@ -1,0 +1,175 @@
+// The loader: one ordered list of steps between "play" and the first frame (or after a seek),
+// computed from a plain snapshot of facts. Pure, so it is unit-tested; app.js gathers the facts
+// and renders the result, and the torrent page's status line uses the same words.
+//
+// Rules: nothing plays until every step is done. A step that does not apply is left out, not
+// shown as skipped. A fraction is given only where the total is known; otherwise it is null and
+// the progress line is drawn indeterminate. All wording lives here.
+import { fmtBytes, fmtSpeed, fmtTime, plural } from './format.js'
+
+export const START_AHEAD = 4 // seconds of video buffered past the playhead before playback starts
+export const SEEK_AHEAD = 2 // the same after a seek or a stall
+export const AUDIO_AHEAD = 20 // seconds of converted audio ahead before playback (re)starts (fixaudio.js uses this)
+export const NO_PEERS_AFTER = 25 // seconds without a peer before saying so
+export const SLOW_META_AFTER = 45 // seconds with peers but no file details before saying so
+export const STALL_AFTER = 20 // seconds without a new byte while buffering before saying so
+
+export const LABEL = {
+  peers: 'finding peers',
+  meta: 'getting file details',
+  buffer: 'buffering video',
+  load: 'loading file',
+  audio: 'checking audio',
+  fix: 'preparing audio',
+  fixSeek: 'converting audio',
+  ready: 'ready',
+  connected: 'connected',
+  starting: 'starting',
+  offline: 'offline · saved file list'
+}
+
+// Warnings are fixed sentences (no running numbers) so the live region reads each once.
+export const WARN = {
+  peersWebrtc: 'No WebRTC peers yet. Swarms with only TCP/UDP peers need the bridge.',
+  peersBridge: 'No peers yet. The swarm may be inactive.',
+  meta: 'Peers found, but none has sent the file details yet.',
+  stall: 'No data for a while. Peers may have stopped sending.',
+  fixFailed: 'Could not convert the audio. Playing without sound.'
+}
+
+const clamp = x => Math.max(0, Math.min(1, x))
+const secs = x => (Math.floor(x * 10) / 10).toFixed(1)
+
+function peersStep (s) {
+  const done = s.peers > 0 || s.received > 0
+  if (done) return { id: 'peers', label: LABEL.peers, done, detail: s.peers > 0 ? plural(s.peers, 'peer') : 'receiving data' }
+  if (s.waited >= NO_PEERS_AFTER) {
+    const webrtc = s.mode !== 'bridge'
+    return { id: 'peers', label: LABEL.peers, done, warn: true, detail: webrtc ? WARN.peersWebrtc : WARN.peersBridge, hint: webrtc ? 'bridge' : null }
+  }
+  return { id: 'peers', label: LABEL.peers, done, detail: s.mode === 'bridge' ? 'tcp, utp and dht' : 'webrtc peers only' }
+}
+
+function metaStep (s) {
+  if (s.metadata) return { id: 'meta', label: LABEL.meta, done: true, detail: s.size ? fmtBytes(s.size) : '' }
+  const slow = s.peers > 0 && s.waited >= SLOW_META_AFTER
+  return { id: 'meta', label: LABEL.meta, done: false, warn: slow, detail: slow ? WARN.meta : 'file list and sizes' }
+}
+
+function bufferStep (s, target, label) {
+  const m = s.media
+  // enough: the browser itself says it can play through (it may stop fetching while paused, so
+  // waiting for our own target alone could wait forever)
+  const done = !!m?.ready && (m.ahead >= target || m.ahead >= m.left - 0.25 || (!!m.enough && m.ahead > 0))
+  const base = { id: 'buffer', label, done }
+  if (done) return { ...base, detail: m.ahead >= m.left - 0.25 ? 'to the end' : `${secs(m.ahead)} s ahead` }
+  if (s.idle >= STALL_AFTER) return { ...base, warn: true, detail: WARN.stall }
+  if (!m?.loaded) return { ...base, detail: `${fmtBytes(s.received)} received · ${fmtSpeed(s.speed)}`, fraction: null }
+  // the seconds are there but the browser cannot show this position yet (it needs the keyframe before it)
+  if (m.ahead >= target) return { ...base, detail: `${secs(m.ahead)} s buffered · preparing the picture`, fraction: null }
+  return { ...base, detail: `${secs(Math.min(m.ahead, target))} s of ${target} s · ${fmtSpeed(s.speed)}`, fraction: clamp(m.ahead / target) }
+}
+
+function loadStep (s) {
+  const done = !!s.media?.ready
+  const fraction = s.kind === 'image' && s.size > 0 ? clamp(s.received / s.size) : null
+  return { id: 'load', label: LABEL.load, done, detail: done ? '' : `${fmtBytes(s.received)} received · ${fmtSpeed(s.speed)}`, fraction }
+}
+
+function audioStep (s) {
+  const a = s.audio
+  if (!a) return { id: 'audio', label: LABEL.audio, done: false, detail: 'can this browser decode the sound' }
+  const what = s.fix?.codec || 'this audio'
+  const detail = s.fix ? `${what} needs converting` : a === 'ok' ? 'decodable' : 'could not tell; playing as is'
+  return { id: 'audio', label: LABEL.audio, done: true, detail }
+}
+
+function fixStep (fix, label) {
+  const base = { id: 'fix', label }
+  switch (fix.phase) {
+    case 'done': return { ...base, done: true, detail: 'converted' }
+    case 'off': return { ...base, done: true, detail: 'skipped: playing without sound' }
+    case 'failed': return { ...base, done: true, failed: true, warn: true, detail: WARN.fixFailed }
+    case 'index': return { ...base, done: false, detail: 'reading the file index' }
+    case 'copy': return { ...base, done: false, detail: `copying the file to temporary storage · ${Math.floor(clamp(fix.done / fix.total) * 100)}%`, fraction: clamp(fix.done / fix.total) }
+    case 'loader': return { ...base, done: false, detail: 'loading the converter (first use, about 32 MB)' }
+    default: {
+      const need = fix.need || AUDIO_AHEAD
+      const ready = Math.min(need, fix.ready || 0)
+      if (ready >= need) return { ...base, done: true, detail: 'converted ahead' }
+      return { ...base, done: false, detail: `${Math.floor(ready)} s of ${need} s converted`, fraction: clamp(ready / need) }
+    }
+  }
+}
+
+/**
+ * facts: {
+ *   kind      'video' | 'image' | 'text'
+ *   mode      'bridge' | 'webrtc'
+ *   seek      null for the start, or { at } for a seek (at: seconds) or a stall (at: null)
+ *   peers, waited (s since the torrent started), metadata (file details known)
+ *   received  bytes of this file so far, size: its length, speed: bytes/s, idle: s since the last new byte
+ *   media     null before the element has metadata, else { loaded, ready, enough, ahead, left }:
+ *             ready = can play at the playhead, enough = the browser expects to play through,
+ *             ahead = s buffered past it, left = s to the end
+ *   audio     null while checking, else 'ok' | 'silent' | 'unknown'
+ *   fix       null, or { phase: 'index'|'copy'|'loader'|'convert'|'done'|'failed'|'off', done, total, ready, need, codec }
+ *   error     null, or a sentence: the file cannot be played here
+ * }
+ */
+export function pipeline (s) {
+  const f = { kind: 'video', mode: 'webrtc', seek: null, peers: 0, waited: 0, metadata: false, received: 0, size: 0, speed: 0, idle: 0, media: null, audio: null, fix: null, error: null, ...s }
+  let raw
+  if (f.seek) {
+    raw = [bufferStep(f, SEEK_AHEAD, f.seek.at != null ? `buffering at ${fmtTime(f.seek.at)}` : 'buffering')]
+    if (f.fix) raw.push(fixStep(f.fix, LABEL.fixSeek))
+  } else {
+    raw = [peersStep(f), metaStep(f)]
+    if (f.kind === 'video') {
+      raw.push(bufferStep(f, START_AHEAD, LABEL.buffer), audioStep(f))
+      if (f.fix) raw.push(fixStep(f.fix, LABEL.fix))
+    } else raw.push(loadStep(f))
+  }
+  let active = null
+  const steps = raw.map(st => {
+    let state = st.failed ? 'failed' : st.done ? 'done' : 'pending'
+    if (state === 'pending' && !active) { state = 'active'; active = st }
+    return { id: st.id, label: st.label, state, detail: st.detail || '', warn: !!st.warn, fraction: st.fraction ?? null, hint: st.hint || null }
+  })
+  const act = active && steps.find(x => x.id === active.id)
+  const failed = steps.find(x => x.state === 'failed')
+  const error = f.error || null
+  const done = !act && !error
+  const headline = error ? 'cannot play' : act ? act.label : LABEL.ready
+  return {
+    steps,
+    compact: !!f.seek,
+    done,
+    error,
+    headline,
+    position: act ? { n: steps.indexOf(act) + 1, of: steps.length } : null,
+    detail: error || (act ? act.detail : ''),
+    fraction: error || !act ? null : act.fraction,
+    hint: act?.hint || null,
+    // read by the polite live region: changes only when the step (or its warning) changes
+    announce: error ? 'cannot play. ' + error : act ? act.label + (act.warn ? '. ' + act.detail : '') : failed ? failed.detail : LABEL.ready,
+    notice: failed ? failed.detail : null,
+    actions: error ? ['close'] : act?.id === 'fix' ? (f.seek ? ['skip-audio'] : ['skip-audio', 'close']) : f.seek ? [] : ['close']
+  }
+}
+
+/**
+ * The torrent page's status line, in the loader's words so the two never disagree.
+ * facts: { torrent (a torrent object exists), connecting, metadata, peers, received, waited, mode }
+ * -> { tone: 'live' | 'wait' | 'off', text, notice: null | { text, hint } }
+ */
+export function torrentLine ({ torrent = false, connecting = false, metadata = false, peers = 0, received = 0, waited = 0, mode = 'webrtc' } = {}) {
+  if (!torrent) return connecting ? { tone: 'wait', text: LABEL.starting, notice: null } : { tone: 'off', text: LABEL.offline, notice: null }
+  const live = peers > 0 || received > 0
+  let notice = null
+  if (peers === 0 && waited >= NO_PEERS_AFTER) {
+    notice = mode === 'bridge' ? { text: WARN.peersBridge, hint: null } : { text: WARN.peersWebrtc, hint: 'bridge' }
+  }
+  if (!metadata) return { tone: 'wait', text: peers > 0 ? LABEL.meta : LABEL.peers, notice }
+  return live ? { tone: 'live', text: LABEL.connected, notice } : { tone: 'wait', text: LABEL.peers, notice }
+}

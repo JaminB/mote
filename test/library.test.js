@@ -192,8 +192,8 @@ describe('library v2: migration from v1', () => {
   })
 
   it('migrate() accepts v1 and v2 and refuses the rest', () => {
-    expect(lib.migrate([])).toEqual({ v: 2, items: [], cols: [] })
-    expect(lib.migrate({ v: 2, items: 'garbage', cols: 'x' })).toEqual({ v: 2, items: [], cols: [] })
+    expect(lib.migrate([])).toEqual({ v: 2, items: [], cols: [], prefs: {} })
+    expect(lib.migrate({ v: 2, items: 'garbage', cols: 'x' })).toEqual({ v: 2, items: [], cols: [], prefs: {} })
     expect(lib.migrate({ v: 2, items: [{ h: H(3), pos: { 1: [5, 9, 77], 2: [6, 9] } }], cols: [] }).items[0].pos).toEqual({ 1: [5, 9, 77], 2: [6, 9, 0] })
     expect(() => lib.migrate({ v: 3 })).toThrow(expect.objectContaining({ newer: true }))
     expect(() => lib.migrate({ foo: 1 })).toThrow('Not a library')
@@ -386,5 +386,53 @@ describe('library v2: size', () => {
     const ms = performance.now() - t0
     expect(lib.get(H(1)).files[4999].m.type).toBe('episode')
     expect(ms).toBeLessThan(5000) // the plan's 200 ms is a local target, not a CI gate
+  })
+})
+
+describe('library v2: prefs', () => {
+  it('migrate() gives v1 and pre-prefs v2 payloads empty prefs, and keeps only short scalars', () => {
+    expect(lib.migrate([]).prefs).toEqual({})
+    expect(lib.migrate({ v: 2, items: [] }).prefs).toEqual({})
+    expect(lib.migrate({ v: 2, items: [], prefs: 'x' }).prefs).toEqual({})
+    expect(lib.migrate({ v: 2, items: [], prefs: [1] }).prefs).toEqual({})
+    expect(lib.migrate({ v: 2, items: [], prefs: { a: 1, b: 'x', c: true, d: { no: 1 }, e: null, f: NaN, g: 'y'.repeat(201) } }).prefs)
+      .toEqual({ a: 1, b: 'x', c: true })
+    const many = Object.fromEntries(Array.from({ length: 40 }, (_, i) => ['k' + i, i]))
+    expect(Object.keys(lib.migrate({ v: 2, items: [], prefs: many }).prefs)).toHaveLength(32)
+  })
+
+  it('saves a pref inside the library blob, with no other storage key, and reads it back', async () => {
+    expect(lib.pref('noBridge')).toBeUndefined()
+    lib.setPref('noBridge', 1)
+    expect(lib.pref('noBridge')).toBe(1)
+    await lib.flush()
+    expect([...localStorage.m.keys()]).toEqual(['mote:library:v1'])
+    vi.resetModules()
+    const again = await import('../js/library.js')
+    await again.load()
+    expect(again.pref('noBridge')).toBe(1)
+    again.setPref('noBridge', null)
+    expect(again.pref('noBridge')).toBeUndefined()
+    again.setPref('bad', { x: 1 }) // not a scalar: dropped
+    expect(again.pref('bad')).toBeUndefined()
+  })
+
+  it('writes no prefs field while there are none, so existing blobs stay identical', async () => {
+    lib.upsert(H(1), { n: 'one' })
+    await lib.flush()
+    const raw = JSON.parse(new TextDecoder().decode(await inflate(b64uDecode(localStorage.getItem('mote:library:v1')))))
+    expect('prefs' in raw).toBe(false)
+  })
+
+  it('never exports prefs and ignores them on import; clear() keeps them', async () => {
+    lib.setPref('noBridge', 1)
+    lib.upsert(H(1), { n: 'one' })
+    const text = await lib.exportJSON()
+    expect('prefs' in JSON.parse(text)).toBe(false)
+    lib.clear()
+    expect(lib.pref('noBridge')).toBe(1)
+    lib.setPref('noBridge', null)
+    await lib.importJSON(JSON.stringify({ v: 2, items: [], prefs: { noBridge: 1 } }))
+    expect(lib.pref('noBridge')).toBeUndefined()
   })
 })

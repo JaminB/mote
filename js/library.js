@@ -1,7 +1,10 @@
 // Persistent inventory: magnet links, metadata pulled from them, and the file lists.
 // Stored as ONE deflate-compressed, base64 blob in localStorage. File contents are never stored.
 //
-// Stored shape, v2:  { v: 2, items: [Entry], cols: [] }        (cols: reserved for collections)
+// Stored shape, v2:  { v: 2, items: [Entry], cols: [], prefs? }  (cols: reserved for collections)
+//   prefs  = { key: string | number | boolean }: small page settings, e.g. "continue without the
+//            bridge". Optional and additive, so a page that predates it still reads the blob (and
+//            drops the field when it writes); it is never exported or imported.
 //   Entry  = { h, n, size, tr, added, opened, th?, files?: [File], pos?, w?, ov? }
 //   File   = { p, l, x?, th?, tr? }
 //     x    what tags and playback taught: title, artist, album, ..., dur, w, h, tg (1 = tags read)
@@ -32,6 +35,7 @@ const te = new TextEncoder(); const td = new TextDecoder()
 
 let items = new Map() // infohash -> entry
 let cols = []
+let prefs = {}
 let keep = [] // stored entries that could not be read back; written out untouched
 let readOnly = false
 let rev = 0
@@ -44,18 +48,30 @@ const emit = () => listeners.forEach(fn => fn())
 const sec = () => Math.floor(Date.now() / 1000)
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v)
 const finite = v => typeof v === 'number' && Number.isFinite(v)
+const MAX_PREFS = 32
+const PREF_TYPES = new Set(['string', 'number', 'boolean'])
 
 /* --------------------------------------------------------------- migration */
 
 // Any stored or imported payload -> a v2 payload. Throws on something that is not a library;
 // a payload from a newer version throws an error with `newer: true`.
 export function migrate (payload) {
-  if (Array.isArray(payload)) return { v: VERSION, items: payload.map(e => entryOf(e, true)).filter(Boolean), cols: [] }
+  if (Array.isArray(payload)) return { v: VERSION, items: payload.map(e => entryOf(e, true)).filter(Boolean), cols: [], prefs: {} }
   if (isObj(payload) && payload.v === VERSION) {
-    return { v: VERSION, items: (Array.isArray(payload.items) ? payload.items : []).map(e => entryOf(e, false)).filter(Boolean), cols: Array.isArray(payload.cols) ? payload.cols : [] }
+    return { v: VERSION, items: (Array.isArray(payload.items) ? payload.items : []).map(e => entryOf(e, false)).filter(Boolean), cols: Array.isArray(payload.cols) ? payload.cols : [], prefs: prefsOf(payload.prefs) }
   }
   if (isObj(payload) && finite(payload.v) && payload.v > VERSION) throw Object.assign(new Error('Library was written by a newer version'), { newer: true })
   throw new Error('Not a library')
+}
+
+// Only short scalar values survive: prefs are flags, never data.
+function prefsOf (p) {
+  const out = {}
+  if (!isObj(p)) return out
+  for (const [k, v] of Object.entries(p).slice(0, MAX_PREFS)) {
+    if (PREF_TYPES.has(typeof v) && (typeof v !== 'number' || Number.isFinite(v)) && String(v).length <= 200) out[k] = v
+  }
+  return out
 }
 
 function entryOf (e, v1) {
@@ -155,7 +171,7 @@ export async function load () {
     localStorage.setItem(KEY, localStorage.getItem(OLD_KEY)); localStorage.removeItem(OLD_KEY)
   }
   const raw = localStorage.getItem(KEY)
-  items = new Map(); cols = []; keep = []; readOnly = false; rev++
+  items = new Map(); cols = []; prefs = {}; keep = []; readOnly = false; rev++
   if (!raw) return
   let lib
   try {
@@ -167,13 +183,16 @@ export async function load () {
     return
   }
   cols = lib.cols
+  prefs = lib.prefs
   for (const s of lib.items) {
     try { items.set(s.h, hydrate(s)) } catch (err) { keep.push(s); console.warn('library entry unreadable, kept as is', err) }
   }
 }
 
 async function write (list) {
-  const json = JSON.stringify({ v: VERSION, items: list.map(dehydrate).concat(keep), cols })
+  const out = { v: VERSION, items: list.map(dehydrate).concat(keep), cols }
+  if (Object.keys(prefs).length) out.prefs = prefs // absent rather than empty: unchanged blobs stay byte-identical
+  const json = JSON.stringify(out)
   localStorage.setItem(KEY, b64uEncode(await deflate(te.encode(json))))
 }
 
@@ -202,6 +221,7 @@ export const get = h => items.get(h)
 export const has = h => items.has(h)
 export const revision = () => rev // changes on every mutation, including quiet ones
 export const status = () => ({ readOnly })
+export const pref = k => prefs[k]
 
 export function usage () {
   const raw = localStorage.getItem(KEY) || ''
@@ -217,6 +237,15 @@ export function upsert (h, patch) {
   items.set(h, cur)
   changed()
   return cur
+}
+// A setting, saved with the library. null or undefined removes it. Not an onChange event: the
+// catalog does not depend on it.
+export function setPref (k, v) {
+  const next = { ...prefs }
+  if (v == null) delete next[k]
+  else next[k] = v
+  prefs = prefsOf(next)
+  clearTimeout(timer); timer = setTimeout(flush, 400)
 }
 export function touch (h) { const e = items.get(h); if (e) { e.opened = Date.now(); changed() } }
 export function remove (h) { items.delete(h); changed() }
