@@ -8,9 +8,42 @@ A static web page that streams video and music from magnet links. No server, no 
   (temporary, wiped on reload / when the torrent is closed). Torrents are added *deselected*: nothing downloads until you play or save.
 - Save to disk: single file or whole torrent (Chromium: File System Access API; other browsers fall back to the download manager)
 - Library: magnets + file lists + inferred/embedded metadata (+ tiny thumbnails) in one deflate-compressed localStorage blob. Export/import JSON.
-- Sections: home, movies, shows (by season), music (artist → album) and files (the torrent inventory), from filename inference, ID3/FLAC tags, and the media element.
+- Catalog: home (continue watching, recently added, recently played), movies, shows, music and files (the torrent inventory). See below.
 - Share links: `#m=<base64url>` = binary-packed infohash + name + optional file index / start time / "stream" flag
   (+ non-default trackers, deflated). Typical link is ~75 characters in total.
+
+## Catalog
+Every file in every torrent is identified locally, from its path, its embedded tags and what the
+player learns while playing (duration, resolution). Nothing is looked up online. The catalog is
+rebuilt from the library on every change; it is never stored.
+
+- **Movies** group every copy of the same film across torrents as *versions* (best resolution
+  first), with editions (`{edition-Director's Cut}`, "Extended", ...), multi-part files
+  (`cd1`, `part2`), extras (`-trailer`, `Featurettes/`, ...), subtitles and sidecar posters.
+  A torrent holding two or more films becomes a *collection*.
+- **Shows** group episodes by show and season across torrents: `S01E02`, `1x02`, multi-episode
+  `S01E01-E03`, date-based (`2024-03-01`), `Season 1/` folders, `Specials`/season 0, and
+  absolute numbering when a folder holds a run of numbered files.
+- **Music** groups tracks into artist → album with discs (`CD1/`, `Disc 2`, `101`-style
+  numbers), album artist and compilations ("Various Artists"), using ID3/FLAC tags when read.
+- Watch state: a file counts as watched at 90 %; partly watched items show a resume bar and
+  appear in *continue watching* (next unwatched episode included) for 16 weeks.
+- When a guess is wrong, **edit** (identify) on a movie, episode or the file list overrides
+  type, title, year, show, season and episode for that file. Overrides are kept in the library.
+
+Naming follows the conventions Plex documents for its own libraries, so a well-named torrent
+lands where Plex would put it. What this is not:
+
+| Plex | Mote |
+| --- | --- |
+| Online agents fetch posters, plots, cast, ratings | Local only: posters come from sidecar images, embedded covers and captured frames |
+| Scans a folder on disk | Reads torrent file lists; nothing is downloaded until you play |
+| User-made collections and playlists | Collections come from torrents; no editing yet |
+| Server, accounts, transcoding | A static page; plays what the browser can decode |
+
+The library blob is versioned (`v:2`); an older v1 library is migrated on first load. Export
+the library before upgrading if it matters to you: a page from before this change cannot read
+a v2 library and replaces it with an empty one the next time it saves.
 
 ## Run
 Needs a secure context (https or localhost) for service workers:
