@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest'
+import { theaterTakesFocus, afterTheaterFocus, afterModalFocus } from '../js/keys.js'
 import { keyAction, isTypingTarget, SEEK_STEP } from '../js/keys.js'
 
 const k = (key, mods = {}) => ({ key, ...mods })
@@ -64,4 +65,26 @@ describe('isTypingTarget', () => {
     [{ tagName: 'DIV', isContentEditable: true }, true], [{ tagName: 'BUTTON' }, false],
     [{ tagName: 'VIDEO' }, false], [null, false], [undefined, false]
   ])('%j -> %s', (el, want) => expect(isTypingTarget(el)).toBe(want))
+})
+
+describe('focus decisions', () => {
+  it('the theater takes focus only when nothing above it or inside it has it', () => {
+    expect(theaterTakesFocus(false, false)).toBe(true)
+    expect(theaterTakesFocus(true, false)).toBe(false)
+    expect(theaterTakesFocus(false, true)).toBe(false) // a dialog is open above: leave focus there
+    expect(theaterTakesFocus(true, true)).toBe(false)
+  })
+  it('closing the theater prefers the opener, then the file row, then the view', () => {
+    expect(afterTheaterFocus(true, true)).toBe('opener')
+    expect(afterTheaterFocus(true, false)).toBe('opener')
+    expect(afterTheaterFocus(false, true)).toBe('row')
+    expect(afterTheaterFocus(false, false)).toBe('view')
+  })
+  it('closing a dialog above the theater hands focus to the theater', () => {
+    expect(afterModalFocus(true, false, true)).toBe('theater') // opener is behind the theater
+    expect(afterModalFocus(true, false, false)).toBe('theater')
+    expect(afterModalFocus(true, true, true)).toBe('opener') // opened from inside the theater (share)
+    expect(afterModalFocus(false, false, true)).toBe('opener')
+    expect(afterModalFocus(false, false, false)).toBe('none')
+  })
 })

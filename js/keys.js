@@ -25,4 +25,14 @@ export function keyAction (ev, ctx = {}) {
   return key === '/' ? 'focus-open' : null
 }
 
+// Focus decisions, kept pure so they are tested.
+// The theater may take focus when it opens unless focus is already inside it, or a dialog sits above it.
+export const theaterTakesFocus = (focusInTheater, modalOpen) => !focusInTheater && !modalOpen
+// Where focus goes when the theater closes. The view usually re-rendered while it was open, so the
+// control that opened it is gone: fall back to that file's row, then to the view itself.
+export const afterTheaterFocus = (openerAlive, rowFound) => openerAlive ? 'opener' : rowFound ? 'row' : 'view'
+// When a dialog closes above an open theater, focus belongs in the theater, not behind it.
+export const afterModalFocus = (theaterOpen, openerInTheater, openerAlive) =>
+  theaterOpen && !openerInTheater ? 'theater' : openerAlive ? 'opener' : 'none'
+
 export const SEEK_STEP = 10 // seconds per arrow press

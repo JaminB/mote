@@ -1,3 +1,4 @@
+import { afterModalFocus } from './keys.js'
 // Small DOM helpers. Everything user/torrent-supplied goes through textContent (never innerHTML).
 
 export const $ = (s, r = document) => r.querySelector(s)
@@ -91,7 +92,11 @@ export function modal (...content) {
     open = false
     m.untrap?.(); m.untrap = null
     m.hidden = true; m.replaceChildren()
-    if (opener && opener !== document.body && document.contains(opener)) opener.focus()
+    const th = document.getElementById('theater')
+    const alive = !!opener && opener !== document.body && document.contains(opener)
+    const to = afterModalFocus(!!th && !th.hidden, !!th && alive && th.contains(opener), alive)
+    if (to === 'theater') focusables(th)[0]?.focus()
+    else if (to === 'opener') opener.focus()
   }
   m.onclick = close
   m.hidden = false

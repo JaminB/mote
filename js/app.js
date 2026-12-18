@@ -5,7 +5,7 @@ import { parseFile, classifyTorrent, kindOf } from './infer.js'
 import { readTags, thumbnail, readRange } from './tags.js'
 import { $, h, icon, fmtBytes, fmtSpeed, fmtTime, plural, tileTone, toast, modal, trapFocus } from './ui.js'
 import { parseRoute, pivotOf, href, PIVOTS } from './routes.js'
-import { keyAction, isTypingTarget, SEEK_STEP } from './keys.js'
+import { keyAction, isTypingTarget, SEEK_STEP, theaterTakesFocus, afterTheaterFocus } from './keys.js'
 
 const DEMO = 'magnet:?xt=urn:btih:08ada5a7a6183aae1e09d831df6748d566095a10&dn=Sintel&tr=wss%3A%2F%2Ftracker.btorrent.xyz&tr=wss%3A%2F%2Ftracker.openwebtorrent.com&ws=https%3A%2F%2Fwebtorrent.io%2Ftorrents%2F&xs=https%3A%2F%2Fwebtorrent.io%2Ftorrents%2Fsintel.torrent'
 
@@ -460,6 +460,8 @@ function renderTorrent () {
   const hash = S.cur; if (!hash) return
   const e = lib.get(hash) || { h: hash }
   const t = S.live.get(hash)
+  const focused = document.activeElement?.closest?.('.row[data-idx]')
+  if (focused && view.contains(focused)) wantRowFocus = +focused.dataset.idx
   V.hash = hash; V.rows.clear()
   const k = e.cls?.kind || 'other'
   const name = e.n || t?.name || 'Waiting for metadata'
@@ -504,6 +506,7 @@ function renderTorrent () {
   view.replaceChildren(
     h('a', { class: 'back', href: href.list('files') }, icon('back'), ' files'), head, stats, V.notice, filesBox,
     h('footer', { class: 'fine' }, 'Streamed data is temporary and discarded on exit. Only downloads are saved.'))
+  if (wantRowFocus != null && theater.hidden && $('#modal').hidden && (document.activeElement === document.body || document.activeElement === view)) focusRow(wantRowFocus)
   updateLive()
 }
 
@@ -629,7 +632,8 @@ function openTheater (hash, idx) {
   }
   theater.hidden = false
   document.body.style.overflow = 'hidden'
-  if (!theater.contains(document.activeElement)) close.focus()
+  // not while a dialog is open above us: its close handler hands focus over (ui.js modal)
+  if (theaterTakesFocus(theater.contains(document.activeElement), !$('#modal').hidden)) close.focus()
   syncStep()
 }
 
@@ -854,8 +858,19 @@ function disposeTheater () {
   if (tv.video) { tv.video.pause(); tv.video.removeAttribute('src'); tv.video.load() }
   tv = null
 }
+// A torrent view re-render replaces every row, which drops keyboard focus to the document. Remember
+// which file's row should have it and put it back after each render, until the user moves on.
+let wantRowFocus = null
+function focusRow (idx) {
+  const el = V.rows.get(idx)?.row.querySelector('.go, a[href], button')
+  if (!el || !document.contains(el)) return false
+  el.focus(); return true
+}
+for (const type of ['keydown', 'pointerdown']) addEventListener(type, () => { wantRowFocus = null }, true)
+
 function closeTheater (navigate) {
   const had = !theater.hidden
+  const idx = tv?.idx
   disposeTheater()
   theater.hidden = true; theater.replaceChildren()
   document.body.style.overflow = ''
@@ -863,7 +878,12 @@ function closeTheater (navigate) {
   untrapTheater?.(); untrapTheater = null
   if (had) {
     const back = theaterOpener; theaterOpener = null
-    if (back && back !== document.body && document.contains(back)) back.focus()
+    const alive = !!back && back !== document.body && document.contains(back)
+    const to = afterTheaterFocus(alive, idx != null && V.rows.has(idx))
+    if (to === 'opener') back.focus()
+    else if (to === 'row') focusRow(idx)
+    else view.focus()
+    wantRowFocus = idx ?? null // the view re-renders after navigation and when metadata arrives
   }
   if (had && navigate && S.cur) { if (/\/\d+$/.test(location.hash)) location.hash = href.torrent(S.cur) }
 }
