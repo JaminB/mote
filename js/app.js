@@ -6,7 +6,7 @@ import { readTags, thumbnail, readRange } from './tags.js'
 import { $, h, icon, fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtRemaining, plural, tileTone, toast, modal, trapFocus } from './ui.js'
 import { build as buildCatalog, find, defaultRef, fileOrder } from './catalog.js'
 import { onDeck, recentlyAdded, recentlyPlayed, sortItems, filterItems, neighbors } from './shelves.js'
-import { subtitlesFor, artworkFor } from './naming.js'
+import { subtitlesFor, artworkFor, hintsUndecodableAudio } from './naming.js'
 import { BUILDS, currentPlatform, downloadUrl } from './platform.js'
 import {
   movieLine, movieTileLine, versionLine, episodeCode, episodeTitle, seasonLabel, showLine, defaultSeason, deckLine,
@@ -1053,7 +1053,7 @@ async function fillTheater (t, idx, kind) {
   // Decide BEFORE anything plays whether the browser can decode this file's audio.
   const verdict = await probeAudio(url)
   if (tv !== mine) return
-  if (verdict === 'silent' || (verdict === 'unknown' && BAD_AUDIO.test(f.path))) {
+  if (verdict === 'silent' || (verdict === 'unknown' && hintsUndecodableAudio(f.path))) {
     const a = lib.get(t.infoHash)?.files?.[idx]?.m.acodec
     toast(`Audio${a ? ' (' + a + ')' : ''} is not decodable in browsers. Converting; playback starts when ready.`)
     fixAudio(mine, true)
@@ -1099,14 +1099,13 @@ async function probeAudio (url, maxMs = 9000) {
 }
 
 // Mid-playback safety net (probe inconclusive, or the audio vanished later).
-const BAD_AUDIO = /\b(ac3|eac3|e-ac3|dd5\.?1|ddp|dts|truehd|atmos)\b/i
 function watchAudio (t, idx, v, mine) {
   if (tv !== mine) return clearInterval(mine.watch)
   if (mine.fixing || mine.player || mine.autoTried || mine.gate || v.paused || v.currentTime < 3) return
   let silent
   if (v.webkitAudioDecodedByteCount !== undefined) silent = v.webkitAudioDecodedByteCount === 0
   else if (v.mozHasAudio === false) silent = true
-  else silent = BAD_AUDIO.test(t.files[idx]?.path || '')
+  else silent = hintsUndecodableAudio(t.files[idx]?.path)
   if (!silent) { if (v.currentTime > 12) clearInterval(mine.watch); return }
   mine.autoTried = true; clearInterval(mine.watch)
   toast('No decodable audio. Paused while it is converted.')
@@ -1115,6 +1114,7 @@ function watchAudio (t, idx, v, mine) {
 
 // Copy the file into temporary OPFS, then PcmPlayer (ffmpeg.wasm) converts its first audio track chunk by chunk.
 // Video + audio are held until ~20 s of converted audio is ahead of the playhead, and held again if it runs low.
+const MAX_MKV_HEAD = 64 * 1024 * 1024 // header (incl. attachments) kept in memory for in-place conversion
 async function fixAudio (mine, auto = false) {
   if (!mine?.video) return
   if (mine.fixing) { mine.abort?.abort(); mine.player?.destroy(); mine.player = null; return }
@@ -1135,18 +1135,33 @@ async function fixAudio (mine, auto = false) {
   try {
     if (v.readyState < 1) await new Promise(r => v.addEventListener('loadedmetadata', r, { once: true }))
     const fx = await import('./fixaudio.js')
-    const root = await navigator.storage.getDirectory()
-    mine.opfsName = `fx-${hash.slice(0, 8)}-${idx}`
-    const fh = await root.getFileHandle(mine.opfsName, { create: true })
-    const w = await fh.createWritable()
     mine.abort = new AbortController()
-    let n = 0
-    say('Preparing audio… copying 0%')
-    const counter = new TransformStream({ transform (c, ctl) { n += c.length; say(`Preparing audio… copying ${Math.floor(n / f.length * 100)}%`); ctl.enqueue(c) } })
-    await f.stream().pipeThrough(counter).pipeTo(w, { signal: mine.abort.signal })
-    const file = await fh.getFile()
+    // Matroska carries an index, so only the seconds around the playhead need fetching. Anything else
+    // (or an MKV without a usable index) is copied whole into temporary storage first, which is slow.
+    let source = null
+    if (/\.(mkv|mka|webm)$/i.test(f.path)) {
+      say('Preparing audio… reading the file index')
+      const signal = mine.abort.signal
+      const read = (start, length) => readRange(f, start, start + length - 1, 120000, signal) // rejects once cancelled
+      const mkv = await import('./mkv.js')
+      const index = await mkv.indexMkv(read, f.length).catch(() => null)
+      // An index whose cue points are too far apart would need huge reads: copy the file instead.
+      if (index && index.head <= MAX_MKV_HEAD && mkv.largestRange(index, fx.CH) <= mkv.MAX_SLICE) source = { index, read }
+    }
+    if (tv !== mine || mine.abort.signal.aborted) return
+    if (!source) {
+      const root = await navigator.storage.getDirectory()
+      mine.opfsName = `fx-${hash.slice(0, 8)}-${idx}`
+      const fh = await root.getFileHandle(mine.opfsName, { create: true })
+      const w = await fh.createWritable()
+      let n = 0
+      say('Preparing audio… copying 0%')
+      const counter = new TransformStream({ transform (c, ctl) { n += c.length; say(`Preparing audio… copying ${Math.floor(n / f.length * 100)}%`); ctl.enqueue(c) } })
+      await f.stream().pipeThrough(counter).pipeTo(w, { signal: mine.abort.signal })
+      source = await fh.getFile()
+    }
     say('Preparing audio… loading converter (first use, ~32 MB)')
-    const player = new fx.PcmPlayer(file, v, say)
+    const player = new fx.PcmPlayer(source, v, say)
     mine.player = player
     player.onFail = err => { if (tv === mine && !/terminate/i.test(err.message || '')) toast('Could not fix audio: ' + (err.message || err), 'bad') }
     await player.start(wantPlay) // resolves when enough audio is ready and playback has been released

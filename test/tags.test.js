@@ -24,6 +24,23 @@ describe('readRange', () => {
   it('reads an inclusive range', async () => expect([...(await readRange(f, 10, 14))]).toEqual([10, 11, 12, 13, 14]))
   it('clamps the end to the file length', async () => expect((await readRange(f, 95, 500)).length).toBe(5))
   it('returns nothing for an inverted range', async () => expect((await readRange(f, 50, 40)).length).toBe(0))
+  it('rejects at once when already aborted, without opening a stream', async () => {
+    const ctl = new AbortController(); ctl.abort()
+    let opened = false
+    await expect(readRange({ length: 100, stream: () => { opened = true } }, 0, 9, 1000, ctl.signal)).rejects.toMatchObject({ name: 'AbortError' })
+    expect(opened).toBe(false)
+  })
+  it('stops a read in flight when aborted, and rejects', async () => {
+    const ctl = new AbortController(); let cancelled = false; let finish
+    const stalled = { length: 100, stream: () => ({ getReader: () => ({ read: () => new Promise(resolve => { finish = resolve }), cancel: async () => { cancelled = true; finish({ done: true }) } }) }) }
+    const p = readRange(stalled, 0, 9, 60000, ctl.signal)
+    ctl.abort()
+    await expect(p).rejects.toMatchObject({ name: 'AbortError' })
+    expect(cancelled).toBe(true)
+  })
+  it('reads normally with a signal that never fires', async () => {
+    expect((await readRange(f, 0, 4, 1000, new AbortController().signal)).length).toBe(5)
+  })
 })
 
 describe('readTags: ID3v2', () => {
