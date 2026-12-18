@@ -1,0 +1,272 @@
+// plugin.json: the standard every Mote plugin package follows (PLUGINS.md documents it field by
+// field). Pure. validateManifest() is the one gate for a zip, a repository and a disk copy alike; it
+// returns plain-language errors and never throws.
+
+/** The host API level this page implements. A manifest's `api` is the lowest level it needs. */
+export const API_LEVEL = 1
+export const MANIFEST_MAX = 64 * 1024 // bytes of plugin.json
+
+// What a plugin may ask for, and the words the user reads before agreeing.
+export const PERMISSIONS = {
+  net: 'Send requests to the sites listed below, without your cookies or logins.',
+  'library.read': 'See your library: names, file lists, what you watched and where you stopped.',
+  'library.write': 'Add torrents to your library and attach its own notes to items. It cannot remove or rename anything it did not add.',
+  open: 'Open torrents and links for you to view.',
+  'player.read': 'See what is playing and how far along it is.',
+  'player.control': 'Play, pause, seek, skip and change playback speed.',
+  'cache.read': 'See which files the bridge has on disk.',
+  'cache.write': 'Ask the bridge to fetch (warm) or keep files on disk. It cannot delete anything.',
+  storage: 'Keep up to 5 MiB of its own data in this browser.',
+  ui: 'Add its own tab, settings, buttons and short messages, drawn with Mote’s own controls.',
+  search: 'Add results from its sources when you search.',
+  media: 'Sort library items into a new kind, which then moves out of its usual section.'
+}
+// Reserved for the casting seam (PLUGINS.md, "reserved"): known names, refused for now.
+export const RESERVED = {
+  cast: 'casting to devices is reserved for a later version of Mote',
+  lan: 'reaching devices on your network is reserved for a later version of Mote'
+}
+export const EXTENSIONS = ['js', 'mjs', 'json', 'md', 'txt', 'svg', 'png', 'jpg', 'webp']
+export const KINDS = ['music', 'movies', 'shows'] // built-in sections a media type can take items from
+export const SETTING_TYPES = ['text', 'number', 'toggle', 'select']
+
+const KEYS = ['mote', 'id', 'name', 'version', 'description', 'author', 'license', 'homepage', 'main', 'files', 'permissions', 'hosts', 'contributes', 'api']
+const CONTRIB = ['search', 'tabs', 'media', 'settings', 'actions']
+const ID = /^[a-z0-9]+(\.[a-z0-9-]+)+$/
+const LOCAL_ID = /^[a-z][a-z0-9-]{0,31}$/
+const SETTING_KEY = /^[a-zA-Z][\w-]{0,31}$/
+const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/
+const CONTROL = /[\x00-\x1f\x7f]/ // eslint-disable-line no-control-regex
+// Names that only ever mean "this machine" or "my network": never a host a plugin may reach.
+const LOCAL_SUFFIX = ['localhost', 'local', 'internal', 'lan', 'home.arpa', 'localdomain', 'intranet', 'corp', 'onion']
+
+const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v)
+
+/** semver: -> [major, minor, patch, pre|null] or null */
+export function parseVersion (v) {
+  const m = typeof v === 'string' && v.length <= 64 ? SEMVER.exec(v) : null
+  return m ? [+m[1], +m[2], +m[3], m[4] || null] : null
+}
+/** -1 | 0 | 1. A prerelease sorts before its release; prereleases compare as text. */
+export function compareVersions (a, b) {
+  const x = parseVersion(a); const y = parseVersion(b)
+  if (!x || !y) return 0
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] < y[i] ? -1 : 1
+  if (x[3] === y[3]) return 0
+  if (!x[3]) return 1
+  if (!y[3]) return -1
+  return x[3] < y[3] ? -1 : 1
+}
+
+/**
+ * A host pattern from `hosts`: a DNS name ("archive.org") or one leading wildcard over a registrable
+ * domain ("*.archive.org"). -> null when fine, else why not.
+ */
+export function hostProblem (p) {
+  if (typeof p !== 'string' || !p) return 'is empty'
+  if (p !== p.toLowerCase()) return 'must be lowercase'
+  const wild = p.startsWith('*.')
+  const name = wild ? p.slice(2) : p
+  if (name.length > 253) return 'is too long'
+  if (name.includes('*')) return 'may only have one wildcard, at the start'
+  const labels = name.split('.')
+  if (labels.some(l => !/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(l))) return 'is not a host name'
+  if (labels.length < 2) return 'must have at least two parts (no single-label names)'
+  const tld = labels[labels.length - 1]
+  if (!/^[a-z]{2,63}$/.test(tld) && !/^xn--[a-z0-9-]+$/.test(tld)) return 'is not a public host name (IP addresses are not allowed)'
+  if (LOCAL_SUFFIX.some(s => name === s || name.endsWith('.' + s))) return 'names this machine or a local network'
+  // *.co.uk, *.com.au: a wildcard over a two-part public suffix would cover every site under it
+  if (wild && labels.length === 2 && tld.length === 2 && labels[0].length <= 3) return 'covers a whole country suffix'
+  return null
+}
+
+/** Does a host name match the declared patterns? Exact names, or a subdomain of a "*." pattern. */
+export function hostAllowed (host, patterns) {
+  host = String(host || '').toLowerCase().replace(/\.$/, '')
+  if (!host) return false
+  return (patterns || []).some(p => p.startsWith('*.') ? host.endsWith(p.slice(1)) && host.length > p.length - 1 : host === p)
+}
+
+const text = (errors, v, field, max, { optional = false } = {}) => {
+  if (v == null && optional) return undefined
+  if (typeof v !== 'string' || !v.trim()) { errors.push(`"${field}" must be some text`); return undefined }
+  if (v.length > max) errors.push(`"${field}" is longer than ${max} characters`)
+  if (CONTROL.test(v)) errors.push(`"${field}" contains control characters`)
+  return v
+}
+const extOf = name => (/\.([a-z0-9]+)$/i.exec(name)?.[1] || '').toLowerCase()
+
+/**
+ * json: the parsed plugin.json. -> { manifest: a normalised copy or null, errors: [plain sentences] }
+ * Checks the manifest on its own; package.js checks it against the files.
+ */
+export function validateManifest (json) {
+  const errors = []
+  if (!isObj(json)) return { manifest: null, errors: ['plugin.json must be a JSON object'] }
+  for (const k of Object.keys(json)) if (!KEYS.includes(k)) errors.push(`unknown field "${k}"`)
+  if (json.mote !== 1) errors.push('"mote" must be 1 (the version of this standard)')
+  if (typeof json.id !== 'string' || json.id.length > 64 || !ID.test(json.id)) errors.push('"id" must be a lowercase reverse-DNS name such as "org.example.search", at most 64 characters')
+  text(errors, json.name, 'name', 40)
+  if (!parseVersion(json.version)) errors.push('"version" must be a semantic version such as "1.2.0"')
+  text(errors, json.description, 'description', 300)
+  text(errors, json.author, 'author', 80)
+  text(errors, json.license, 'license', 40)
+  if (json.homepage != null) {
+    let u = null
+    try { u = new URL(json.homepage) } catch { /* reported below */ }
+    if (!u || u.protocol !== 'https:' || u.username || u.password || String(json.homepage).length > 200) errors.push('"homepage" must be an https address')
+  }
+  if (json.api != null && (!Number.isInteger(json.api) || json.api < 1)) errors.push('"api" must be a whole number, the lowest host API level the plugin needs')
+  else if (json.api > API_LEVEL) errors.push(`needs a newer Mote (host API ${json.api}; this page has ${API_LEVEL})`)
+
+  // files
+  const files = Array.isArray(json.files) ? json.files : null
+  if (!files || !files.length) errors.push('"files" must list every file in the package')
+  else {
+    const seen = new Set()
+    if (files.length > 199) errors.push('"files" lists more than 199 files')
+    for (const f of files) {
+      if (typeof f !== 'string' || !/^[\w.-]+(\/[\w.-]+)*$/.test(f) || f.split('/').some(s => s === '.' || s === '..') || f.length > 200) { errors.push(`"files" has an unsafe name: ${JSON.stringify(f)}`); continue }
+      if (f === 'plugin.json') { errors.push('"files" must not list plugin.json itself'); continue }
+      if (seen.has(f)) errors.push(`"files" lists "${f}" twice`)
+      seen.add(f)
+      if (!EXTENSIONS.includes(extOf(f))) errors.push(`"${f}": files of this type are not allowed (allowed: ${EXTENSIONS.map(e => '.' + e).join(' ')})`)
+    }
+  }
+  if (typeof json.main !== 'string' || !/\.js$/.test(json.main)) errors.push('"main" must name the entry script, a .js file')
+  else if (files && !files.includes(json.main)) errors.push(`"main" (${json.main}) is not in "files"`)
+
+  // permissions
+  const perms = Array.isArray(json.permissions) ? json.permissions : json.permissions == null ? [] : null
+  if (!perms) errors.push('"permissions" must be a list')
+  const P = new Set()
+  for (const p of perms || []) {
+    if (RESERVED[p]) errors.push(`permission "${p}" is not available yet: ${RESERVED[p]}`)
+    else if (!PERMISSIONS[p]) errors.push(`unknown permission "${p}"`)
+    else if (P.has(p)) errors.push(`permission "${p}" is listed twice`)
+    P.add(p)
+  }
+
+  // hosts
+  const hosts = Array.isArray(json.hosts) ? json.hosts : json.hosts == null ? [] : null
+  if (!hosts) errors.push('"hosts" must be a list')
+  else {
+    if (hosts.length > 16) errors.push('"hosts" lists more than 16 hosts')
+    for (const hst of hosts) { const why = hostProblem(hst); if (why) errors.push(`host ${JSON.stringify(hst)} ${why}`) }
+    if (new Set(hosts).size !== hosts.length) errors.push('"hosts" lists a host twice')
+    if (hosts.length && !P.has('net')) errors.push('"hosts" needs the "net" permission')
+    if (P.has('net') && !hosts.length) errors.push('the "net" permission needs at least one host in "hosts"')
+  }
+
+  const contributes = contrib(json.contributes, P, errors)
+  if (P.has('media') && !P.has('library.read')) errors.push('the "media" permission needs "library.read" (a media type lists the items it claims)')
+
+  if (errors.length) return { manifest: null, errors }
+  const manifest = {
+    mote: 1,
+    id: json.id,
+    name: json.name.trim(),
+    version: json.version,
+    description: json.description.trim(),
+    author: json.author.trim(),
+    license: json.license.trim(),
+    main: json.main,
+    files: [...files],
+    permissions: [...P],
+    hosts: [...hosts],
+    contributes,
+    api: json.api || 1
+  }
+  if (json.homepage) manifest.homepage = json.homepage
+  return { manifest, errors }
+}
+
+function list (errors, v, name, max) {
+  if (v == null) return []
+  if (!Array.isArray(v)) { errors.push(`"contributes.${name}" must be a list`); return [] }
+  if (v.length > max) errors.push(`"contributes.${name}" has more than ${max} entries`)
+  return v.slice(0, max)
+}
+
+function contrib (c, P, errors) {
+  const out = { search: [], tabs: [], media: [], settings: [], actions: [] }
+  if (c == null) return out
+  if (!isObj(c)) { errors.push('"contributes" must be an object'); return out }
+  for (const k of Object.keys(c)) if (!CONTRIB.includes(k)) errors.push(`unknown field "contributes.${k}"`)
+  const need = (what, perm) => { if (!P.has(perm)) errors.push(`"contributes.${what}" needs the "${perm}" permission`) }
+  const localIds = new Set()
+  const entry = (name, e, extra = []) => {
+    if (!isObj(e)) { errors.push(`each "contributes.${name}" entry must be an object`); return false }
+    for (const k of Object.keys(e)) if (!['id', 'label', ...extra].includes(k)) errors.push(`unknown field "${k}" in "contributes.${name}"`)
+    if (typeof e.id !== 'string' || !LOCAL_ID.test(e.id)) errors.push(`"contributes.${name}" ids must be short lowercase names such as "books"`)
+    else if (localIds.has(name + ':' + e.id)) errors.push(`"contributes.${name}" has the id "${e.id}" twice`)
+    localIds.add(name + ':' + e.id)
+    text(errors, e.label, `contributes.${name}.label`, 32)
+    return true
+  }
+  for (const e of list(errors, c.search, 'search', 4)) if (entry('search', e)) out.search.push({ id: e.id, label: e.label })
+  if (out.search.length) need('search', 'search')
+  for (const e of list(errors, c.tabs, 'tabs', 2)) if (entry('tabs', e)) out.tabs.push({ id: e.id, label: e.label })
+  if (out.tabs.length) need('tabs', 'ui')
+  for (const e of list(errors, c.media, 'media', 2)) {
+    if (!entry('media', e, ['tab', 'from'])) continue
+    const from = e.from == null ? ['music'] : e.from
+    if (!Array.isArray(from) || !from.length || from.some(k => !KINDS.includes(k))) errors.push(`"contributes.media.from" must list some of: ${KINDS.join(', ')}`)
+    if (e.tab != null && !out.tabs.some(t => t.id === e.tab)) errors.push(`"contributes.media.tab" names a tab "${e.tab}" the plugin does not contribute`)
+    out.media.push({ id: e.id, label: e.label, tab: e.tab ?? null, from: Array.isArray(from) ? [...new Set(from)] : ['music'] })
+  }
+  if (out.media.length) need('media', 'media')
+  for (const s of list(errors, c.settings, 'settings', 16)) {
+    if (!isObj(s)) { errors.push('each "contributes.settings" entry must be an object'); continue }
+    for (const k of Object.keys(s)) if (!['key', 'label', 'type', 'default', 'options', 'hint'].includes(k)) errors.push(`unknown field "${k}" in "contributes.settings"`)
+    if (typeof s.key !== 'string' || !SETTING_KEY.test(s.key)) errors.push('"contributes.settings" keys must be short names such as "language"')
+    else if (out.settings.some(x => x.key === s.key)) errors.push(`"contributes.settings" has the key "${s.key}" twice`)
+    text(errors, s.label, 'contributes.settings.label', 60)
+    if (s.hint != null) text(errors, s.hint, 'contributes.settings.hint', 160)
+    if (!SETTING_TYPES.includes(s.type)) { errors.push(`"contributes.settings.type" must be one of: ${SETTING_TYPES.join(', ')}`); continue }
+    const opts = []
+    if (s.type === 'select') {
+      if (!Array.isArray(s.options) || !s.options.length || s.options.length > 20) errors.push('a "select" setting needs 1 to 20 options')
+      for (const o of Array.isArray(s.options) ? s.options.slice(0, 20) : []) {
+        if (!isObj(o) || typeof o.value !== 'string' || o.value.length > 64) { errors.push('each setting option needs a "value" (text)'); continue }
+        text(errors, o.label, 'contributes.settings.options.label', 60)
+        opts.push({ value: o.value, label: o.label })
+      }
+    } else if (s.options != null) errors.push('only a "select" setting has options')
+    const okDefault = s.default == null ||
+      (s.type === 'text' && typeof s.default === 'string' && s.default.length <= 200) ||
+      (s.type === 'number' && Number.isFinite(s.default)) ||
+      (s.type === 'toggle' && typeof s.default === 'boolean') ||
+      (s.type === 'select' && opts.some(o => o.value === s.default))
+    if (!okDefault) errors.push(`the default of setting "${s.key}" does not fit its type`)
+    const d = s.default ?? (s.type === 'toggle' ? false : s.type === 'number' ? 0 : s.type === 'select' ? opts[0]?.value ?? '' : '')
+    out.settings.push({ key: s.key, label: s.label, type: s.type, default: d, ...(opts.length ? { options: opts } : {}), ...(s.hint ? { hint: s.hint } : {}) })
+  }
+  if (out.settings.length) need('settings', 'ui')
+  for (const e of list(errors, c.actions, 'actions', 4)) {
+    if (!entry('actions', e, ['on'])) continue
+    if (e.on !== 'torrent') errors.push('"contributes.actions.on" must be "torrent" (the only slot this version offers)')
+    out.actions.push({ id: e.id, label: e.label, on: 'torrent' })
+  }
+  if (out.actions.length) need('actions', 'ui')
+  return out
+}
+
+/** What the user is asked before installing: the permissions in words, the hosts, in a fixed order. */
+export function consentLines (manifest) {
+  const order = Object.keys(PERMISSIONS)
+  return {
+    permissions: order.filter(p => manifest.permissions.includes(p)).map(p => ({ id: p, text: PERMISSIONS[p] })),
+    hosts: [...manifest.hosts]
+  }
+}
+
+/**
+ * An update against what was granted: new permissions or hosts need the user's consent again.
+ * granted: { permissions, hosts }. -> { consent: bool, permissions: [added], hosts: [added] }
+ */
+export function grantDiff (granted, manifest) {
+  const permissions = manifest.permissions.filter(p => !granted?.permissions?.includes(p))
+  const hosts = manifest.hosts.filter(h => !granted?.hosts?.includes(h))
+  return { consent: permissions.length > 0 || hosts.length > 0, permissions, hosts }
+}

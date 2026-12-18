@@ -1,0 +1,119 @@
+// Where installed plugins live in this browser: three object stores in the page's IndexedDB database
+// (idb.js), or memory when IndexedDB is unavailable (then plugins last for this visit only).
+//
+//   plugins  <id> -> { id, version, name, manifest, zip, sha256, bytes, source, granted, enabled,
+//                      installed, updated, settings }
+//   pdata    '<id>\n<key>' -> JSON text: the plugin's own key-value storage (mote.storage)
+//            '<id>\n\u0001<key>' -> the host's own notes about the plugin (never shown to it)
+//   pmeta    'repos' -> added repositories; 'sync' -> what was last agreed with the bridge's copy
+//
+// Removing a plugin removes its record and every pdata key under its id.
+import { PluginError } from './plugin-rpc.js'
+
+// For this visit only (no IndexedDB).
+export function pluginMemory () {
+  const m = new Map()
+  const at = s => { if (!m.has(s)) m.set(s, new Map()); return m.get(s) }
+  return {
+    durable: false,
+    get: async (s, k) => at(s).get(k),
+    put: async (s, k, v) => { at(s).set(k, v) },
+    del: async (s, k) => { at(s).delete(k) },
+    keys: async s => [...at(s).keys()]
+  }
+}
+
+export const STORAGE_LIMITS = { bytes: 5 * 1024 * 1024, keys: 1000, key: 128, value: 1024 * 1024 }
+const HOST = '\u0001'
+const te = new TextEncoder()
+const KEY = /^[\x20-\x7e]+$/ // printable ASCII: never the host's \u0001 prefix
+
+/** backend: idb.js's (or detail.js's memoryBackend-shaped) { get, put, del, keys }; null for memory. */
+export function createPluginStore (backend) {
+  const be = backend || pluginMemory()
+  const sizes = new Map() // id -> Map(key -> bytes), filled on first use
+  const prefix = id => id + '\n'
+
+  async function sizesOf (id) {
+    if (sizes.has(id)) return sizes.get(id)
+    const m = new Map()
+    for (const k of await be.keys('pdata')) {
+      if (typeof k !== 'string' || !k.startsWith(prefix(id)) || k.startsWith(prefix(id) + HOST)) continue
+      const v = await be.get('pdata', k)
+      m.set(k.slice(prefix(id).length), te.encode(String(v ?? '')).length + k.length)
+    }
+    sizes.set(id, m)
+    return m
+  }
+  const checkKey = k => {
+    if (typeof k !== 'string' || !k || k.length > STORAGE_LIMITS.key || !KEY.test(k)) throw new PluginError('bad-args', `storage keys are printable text of 1 to ${STORAGE_LIMITS.key} characters`)
+  }
+
+  return {
+    get durable () { return !!be.durable },
+    async list () {
+      const out = []
+      for (const k of await be.keys('plugins')) {
+        const r = await be.get('plugins', k)
+        if (r && typeof r === 'object' && r.id === k) out.push(r)
+      }
+      return out.sort((a, b) => (a.installed || 0) - (b.installed || 0) || (a.id < b.id ? -1 : 1))
+    },
+    get: id => be.get('plugins', id).then(r => r ?? null),
+    put: rec => be.put('plugins', rec.id, rec),
+    async remove (id) {
+      await be.del('plugins', id)
+      for (const k of await be.keys('pdata')) if (typeof k === 'string' && k.startsWith(prefix(id))) await be.del('pdata', k)
+      sizes.delete(id)
+    },
+    /** The plugin's own storage, with its quota. Values are JSON. */
+    kv (id) {
+      return {
+        async get (k) {
+          checkKey(k)
+          const v = await be.get('pdata', prefix(id) + k)
+          return v == null ? null : JSON.parse(v)
+        },
+        async set (k, value) {
+          checkKey(k)
+          let text
+          try { text = JSON.stringify(value) } catch { throw new PluginError('bad-args', 'storage values must be JSON') }
+          if (text === undefined) throw new PluginError('bad-args', 'storage values must be JSON')
+          const n = te.encode(text).length + prefix(id).length + k.length
+          if (n > STORAGE_LIMITS.value) throw new PluginError('limit', 'one value is larger than 1 MiB')
+          const m = await sizesOf(id)
+          if (!m.has(k) && m.size >= STORAGE_LIMITS.keys) throw new PluginError('limit', `more than ${STORAGE_LIMITS.keys} keys`)
+          let total = n
+          for (const [key, b] of m) if (key !== k) total += b
+          if (total > STORAGE_LIMITS.bytes) throw new PluginError('limit', 'storage is full (5 MiB)')
+          await be.put('pdata', prefix(id) + k, text)
+          m.set(k, n)
+          return true
+        },
+        async delete (k) {
+          checkKey(k)
+          await be.del('pdata', prefix(id) + k)
+          ;(await sizesOf(id)).delete(k)
+          return true
+        },
+        async keys () { return [...(await sizesOf(id)).keys()].sort() },
+        async usage () {
+          let n = 0
+          for (const b of (await sizesOf(id)).values()) n += b
+          return { bytes: n, limit: STORAGE_LIMITS.bytes, keys: (await sizesOf(id)).size }
+        }
+      }
+    },
+    /** Notes the host keeps about a plugin (what it already classified): out of the plugin's reach. */
+    host (id) {
+      return {
+        get: async k => { const v = await be.get('pdata', prefix(id) + HOST + k); return v == null ? null : JSON.parse(v) },
+        set: (k, v) => be.put('pdata', prefix(id) + HOST + k, JSON.stringify(v))
+      }
+    },
+    meta: {
+      get: async k => (await be.get('pmeta', k)) ?? null,
+      set: (k, v) => be.put('pmeta', k, v)
+    }
+  }
+}

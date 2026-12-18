@@ -1,0 +1,97 @@
+// Installed plugins mirrored to the bridge's plugin store (bridge/API.md, "Plugin packages"), so they
+// survive a cleared profile and reach other browsers paired with the same bridge. Pure decisions plus a
+// runner against a transport that is handed in.
+//
+// A package that arrives from disk never starts by itself: it is offered, and installing it goes
+// through the same consent step as any other source. Removal elsewhere is offered too, never applied.
+// memo (kept in pmeta 'sync'): { agreed: { id: sha256 last seen on both sides }, removed: { id: sha256
+// removed here while the bridge could not be told } }
+
+/**
+ * local, remote: [{ id, version, sha256 }]. -> {
+ *   push: [id] (send ours), del: [id] (delete the bridge copy), offer: [{ id, version, sha256, why }]
+ *   (why: 'new' | 'update' | 'conflict'), gone: [id] (removed from disk elsewhere: ask), memo }
+ */
+export function reconcile ({ local, remote, memo }, compare) {
+  const agreed = { ...(memo?.agreed || {}) }
+  const removed = { ...(memo?.removed || {}) }
+  const L = new Map(local.map(p => [p.id, p]))
+  const R = new Map(remote.map(p => [p.id, p]))
+  const out = { push: [], del: [], offer: [], gone: [] }
+  for (const [id, l] of L) {
+    const r = R.get(id)
+    delete removed[id] // installed here again: nothing to delete
+    if (!r) {
+      if (agreed[id]) out.gone.push(id) // it was on disk and someone removed it there
+      else out.push.push(id)
+      continue
+    }
+    if (r.sha256 === l.sha256) { agreed[id] = l.sha256; continue }
+    const localSame = agreed[id] === l.sha256
+    const remoteSame = agreed[id] === r.sha256
+    const c = compare(r.version, l.version)
+    if (remoteSame) out.push.push(id)
+    else if (localSame) out.offer.push({ id, version: r.version, sha256: r.sha256, why: c > 0 ? 'update' : 'conflict' })
+    else if (c < 0) out.push.push(id)
+    else out.offer.push({ id, version: r.version, sha256: r.sha256, why: c > 0 ? 'update' : 'conflict' })
+  }
+  for (const [id, r] of R) {
+    if (L.has(id)) continue
+    if (removed[id] && removed[id] === r.sha256) { out.del.push(id); continue }
+    delete removed[id] // a different package arrived under that id since: offer it
+    delete agreed[id]
+    out.offer.push({ id, version: r.version, sha256: r.sha256, why: 'new' })
+  }
+  for (const id of Object.keys(removed)) if (!R.has(id)) delete removed[id]
+  return { ...out, memo: { agreed, removed } }
+}
+
+/** Words for an offer in the plugins section. */
+export const OFFER_TEXT = {
+  new: 'on the bridge’s disk, not installed in this browser',
+  update: 'a newer version is on the bridge’s disk',
+  conflict: 'the bridge’s disk has a different copy of this version'
+}
+
+/**
+ * Run one reconciliation. t: { list() -> [{ id, version, sha256 }], put(id, zip) -> { sha256 },
+ * del(id) }. local: [{ id, version, sha256, zip }]. -> { state: 'synced' | 'unavailable' | 'error',
+ * offer, gone, memo, error? }. A 409 means the bridge keeps no data: nothing to mirror.
+ */
+export async function runSync (t, local, memo, compare) {
+  let remote
+  try { remote = await t.list() } catch (err) {
+    return { state: err.status === 409 ? 'unavailable' : 'error', offer: [], gone: [], memo, error: err.message }
+  }
+  const plan = reconcile({ local, remote, memo }, compare)
+  const m = plan.memo
+  const errors = []
+  for (const id of plan.push) {
+    const p = local.find(x => x.id === id)
+    try { const r = await t.put(id, p.zip); m.agreed[id] = r?.sha256 || p.sha256 } catch (err) { errors.push(`${id}: ${err.message}`) }
+  }
+  for (const id of plan.del) {
+    try { await t.del(id); delete m.removed[id]; delete m.agreed[id] } catch (err) { errors.push(`${id}: ${err.message}`) }
+  }
+  return { state: errors.length ? 'error' : 'synced', offer: plan.offer, gone: plan.gone, memo: m, error: errors[0] }
+}
+
+/** A plugin removed in this browser: delete the bridge copy, or remember to when it is reachable. */
+export async function mirrorRemoval (t, id, sha256, memo) {
+  const m = { agreed: { ...(memo?.agreed || {}) }, removed: { ...(memo?.removed || {}) } }
+  delete m.agreed[id]
+  if (t) {
+    try { await t.del(id); delete m.removed[id]; return m } catch (err) { if (err.status === 409) return m }
+  }
+  m.removed[id] = sha256
+  return m
+}
+
+/** Installed or updated here: copy it to the bridge now (best effort; the next sync retries). */
+export async function mirrorInstall (t, p, memo) {
+  const m = { agreed: { ...(memo?.agreed || {}) }, removed: { ...(memo?.removed || {}) } }
+  delete m.removed[p.id]
+  if (!t) return m
+  try { const r = await t.put(p.id, p.zip); m.agreed[p.id] = r?.sha256 || p.sha256 } catch { /* the next sync pushes it */ }
+  return m
+}

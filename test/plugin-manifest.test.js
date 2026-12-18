@@ -1,0 +1,181 @@
+import { describe, it, expect } from 'vitest'
+import { validateManifest, hostProblem, hostAllowed, parseVersion, compareVersions, consentLines, grantDiff, PERMISSIONS, API_LEVEL } from '../js/plugin-manifest.js'
+
+export const base = (over = {}) => ({
+  mote: 1,
+  id: 'org.example.test',
+  name: 'Test',
+  version: '1.0.0',
+  description: 'A test plugin.',
+  author: 'Someone',
+  license: 'MIT',
+  main: 'main.js',
+  files: ['main.js'],
+  ...over
+})
+const errs = m => validateManifest(m).errors
+
+describe('plugin-manifest: versions', () => {
+  it('parses semantic versions and orders them', () => {
+    expect(parseVersion('1.2.3')).toEqual([1, 2, 3, null])
+    expect(parseVersion('1.2.3-beta.1+build')).toEqual([1, 2, 3, 'beta.1'])
+    for (const bad of ['1.2', '01.2.3', 'v1.2.3', '', null, 'x'.repeat(70)]) expect(parseVersion(bad)).toBeNull()
+    expect(compareVersions('1.2.3', '1.2.4')).toBe(-1)
+    expect(compareVersions('2.0.0', '1.9.9')).toBe(1)
+    expect(compareVersions('1.0.0', '1.0.0')).toBe(0)
+    expect(compareVersions('1.0.0-a', '1.0.0')).toBe(-1)
+    expect(compareVersions('1.0.0', '1.0.0-a')).toBe(1)
+    expect(compareVersions('1.0.0-a', '1.0.0-b')).toBe(-1)
+    expect(compareVersions('1.0.0-b', '1.0.0-a')).toBe(1)
+    expect(compareVersions('1.0.0-a', '1.0.0-a')).toBe(0)
+    expect(compareVersions('bad', '1.0.0')).toBe(0)
+  })
+})
+
+describe('plugin-manifest: hosts', () => {
+  it('accepts public names and one leading wildcard', () => {
+    for (const ok of ['archive.org', '*.archive.org', 'api.example.co.uk', '*.example.co.uk', 'xn--bcher-kva.example', 'a-b.example.com']) expect(hostProblem(ok)).toBeNull()
+  })
+  it('refuses IP literals, local names, single labels, bare suffix wildcards and odd shapes', () => {
+    const cases = {
+      '127.0.0.1': 'IP', '10.0.0.1': 'IP', '[::1]': 'host name', '::1': 'host name', localhost: 'two parts', 'printer.local': 'local network',
+      'x.localhost': 'this machine', 'db.internal': 'local', 'router.lan': 'local', 'nas.home.arpa': 'local', '*.com': 'two parts', '*.co.uk': 'country',
+      'Archive.org': 'lowercase', '*.*.org': 'one wildcard', 'a*.org': 'one wildcard', '-a.org': 'host name', '': 'empty', 'a..org': 'host name', 'x.onion': 'local'
+    }
+    for (const [h, why] of Object.entries(cases)) expect(hostProblem(h), h).toMatch(why)
+    expect(hostProblem(5)).toBe('is empty')
+    expect(hostProblem(Array.from({ length: 5 }, () => 'b'.repeat(60)).join('.') + '.org')).toBe('is too long')
+  })
+  it('matches exact names and subdomains of a wildcard only', () => {
+    const hs = ['archive.org', '*.us.archive.org']
+    expect(hostAllowed('archive.org', hs)).toBe(true)
+    expect(hostAllowed('ARCHIVE.ORG.', hs)).toBe(true)
+    expect(hostAllowed('ia1.us.archive.org', hs)).toBe(true)
+    expect(hostAllowed('a.b.us.archive.org', hs)).toBe(true)
+    expect(hostAllowed('us.archive.org', hs)).toBe(false)
+    expect(hostAllowed('evilarchive.org', hs)).toBe(false)
+    expect(hostAllowed('archive.org.evil.com', hs)).toBe(false)
+    expect(hostAllowed('', hs)).toBe(false)
+    expect(hostAllowed('archive.org', undefined)).toBe(false)
+  })
+})
+
+describe('plugin-manifest: validation', () => {
+  it('accepts a minimal manifest and normalises it', () => {
+    const { manifest, errors } = validateManifest(base({ homepage: 'https://example.org/x', api: 1 }))
+    expect(errors).toEqual([])
+    expect(manifest).toMatchObject({ id: 'org.example.test', permissions: [], hosts: [], api: 1, homepage: 'https://example.org/x' })
+    expect(manifest.contributes).toEqual({ search: [], tabs: [], media: [], settings: [], actions: [] })
+  })
+  it('refuses what is not an object, unknown fields and a wrong standard version', () => {
+    expect(validateManifest(null).errors).toEqual(['plugin.json must be a JSON object'])
+    expect(validateManifest([]).manifest).toBeNull()
+    expect(errs(base({ extra: 1 }))).toContain('unknown field "extra"')
+    expect(errs(base({ mote: 2 }))[0]).toMatch('"mote" must be 1')
+  })
+  it('checks identity fields', () => {
+    for (const id of ['Org.example', 'example', 'org..x', 'org.' + 'x'.repeat(70), 'org.ex ample', 5]) expect(errs(base({ id })).join()).toMatch('"id"')
+    expect(errs(base({ name: '' })).join()).toMatch('"name" must be some text')
+    expect(errs(base({ name: 'x'.repeat(41) })).join()).toMatch('longer than 40')
+    expect(errs(base({ name: 'a\u0007b' })).join()).toMatch('control characters')
+    expect(errs(base({ version: '1' })).join()).toMatch('semantic version')
+    expect(errs(base({ homepage: 'http://x.org' })).join()).toMatch('https address')
+    expect(errs(base({ homepage: 'nope' })).join()).toMatch('https address')
+    expect(errs(base({ api: 0 })).join()).toMatch('whole number')
+    expect(errs(base({ api: API_LEVEL + 1 })).join()).toMatch('needs a newer Mote')
+  })
+  it('checks the file list and the entry script', () => {
+    expect(errs(base({ files: [] })).join()).toMatch('must list every file')
+    expect(errs(base({ files: ['main.js', '../x.js'] })).join()).toMatch('unsafe name')
+    expect(errs(base({ files: ['main.js', 'a/./b.js'] })).join()).toMatch('unsafe name')
+    expect(errs(base({ files: ['main.js', 'plugin.json'] })).join()).toMatch('must not list plugin.json')
+    expect(errs(base({ files: ['main.js', 'main.js'] })).join()).toMatch('twice')
+    expect(errs(base({ files: ['main.js', 'x.exe'] })).join()).toMatch('not allowed')
+    expect(errs(base({ files: ['main.js', 'x.html'] })).join()).toMatch('not allowed')
+    expect(errs(base({ files: Array.from({ length: 200 }, (_, i) => i + '.js') })).join()).toMatch('more than 199')
+    expect(errs(base({ main: 'main.json' })).join()).toMatch('"main" must name')
+    expect(errs(base({ main: 'other.js' })).join()).toMatch('not in "files"')
+  })
+  it('knows the permissions, refuses unknown ones and reserves cast and lan', () => {
+    expect(errs(base({ permissions: ['root'] }))).toContain('unknown permission "root"')
+    expect(errs(base({ permissions: ['cast'] })).join()).toMatch('permission "cast" is not available yet: casting')
+    expect(errs(base({ permissions: ['lan'] })).join()).toMatch('reserved')
+    expect(errs(base({ permissions: ['ui', 'ui'] })).join()).toMatch('listed twice')
+    expect(errs(base({ permissions: 'ui' })).join()).toMatch('must be a list')
+    expect(Object.keys(PERMISSIONS)).toHaveLength(12)
+  })
+  it('ties hosts to the net permission', () => {
+    expect(errs(base({ hosts: ['archive.org'] })).join()).toMatch('needs the "net" permission')
+    expect(errs(base({ permissions: ['net'] })).join()).toMatch('at least one host')
+    expect(errs(base({ permissions: ['net'], hosts: ['127.0.0.1'] })).join()).toMatch('IP addresses')
+    expect(errs(base({ permissions: ['net'], hosts: ['a.org', 'a.org'] })).join()).toMatch('twice')
+    expect(errs(base({ permissions: ['net'], hosts: 'a.org' })).join()).toMatch('must be a list')
+    expect(errs(base({ permissions: ['net'], hosts: Array.from({ length: 17 }, (_, i) => `h${i}.org`) })).join()).toMatch('more than 16')
+    expect(validateManifest(base({ permissions: ['net'], hosts: ['archive.org', '*.archive.org'] })).errors).toEqual([])
+  })
+  it('checks contributions and the permission each needs', () => {
+    const full = base({
+      permissions: ['ui', 'search', 'media', 'library.read'],
+      contributes: {
+        search: [{ id: 'items', label: 'archive' }],
+        tabs: [{ id: 'books', label: 'audiobooks' }],
+        media: [{ id: 'audiobook', label: 'audiobook', tab: 'books' }],
+        settings: [
+          { key: 'speed', label: 'Speed', type: 'select', options: [{ value: '1', label: '1×' }, { value: '2', label: '2×' }], default: '2', hint: 'playback' },
+          { key: 'n', label: 'N', type: 'number' },
+          { key: 'on', label: 'On', type: 'toggle', default: true },
+          { key: 't', label: 'T', type: 'text', default: 'x' },
+          { key: 's2', label: 'S2', type: 'select', options: [{ value: 'a', label: 'A' }] }
+        ],
+        actions: [{ id: 'mark', label: 'mark', on: 'torrent' }]
+      }
+    })
+    const { manifest, errors } = validateManifest(full)
+    expect(errors).toEqual([])
+    expect(manifest.contributes.media[0]).toEqual({ id: 'audiobook', label: 'audiobook', tab: 'books', from: ['music'] })
+    expect(manifest.contributes.settings.map(s => s.default)).toEqual(['2', 0, true, 'x', 'a'])
+    expect(manifest.contributes.settings[0].hint).toBe('playback')
+
+    expect(errs(base({ contributes: { search: [{ id: 'a', label: 'b' }] } })).join()).toMatch('needs the "search" permission')
+    expect(errs(base({ contributes: { tabs: [{ id: 'a', label: 'b' }] } })).join()).toMatch('needs the "ui" permission')
+    expect(errs(base({ permissions: ['media'], contributes: { media: [{ id: 'a', label: 'b' }] } })).join()).toMatch('needs "library.read"')
+    expect(errs(base({ contributes: { settings: [{ key: 'a', label: 'b', type: 'text' }] } })).join()).toMatch('needs the "ui" permission')
+    expect(errs(base({ contributes: { actions: [{ id: 'a', label: 'b', on: 'torrent' }] } })).join()).toMatch('needs the "ui" permission')
+    expect(errs(base({ contributes: [] })).join()).toMatch('"contributes" must be an object')
+    expect(errs(base({ contributes: { cast: [] } })).join()).toMatch('unknown field "contributes.cast"')
+    expect(errs(base({ contributes: { tabs: {} } })).join()).toMatch('must be a list')
+    const ui = { permissions: ['ui', 'search', 'media', 'library.read'] }
+    expect(errs(base({ ...ui, contributes: { tabs: [{ id: 'a', label: 'b' }, { id: 'c', label: 'd' }, { id: 'e', label: 'f' }] } })).join()).toMatch('more than 2')
+    expect(errs(base({ ...ui, contributes: { tabs: ['x'] } })).join()).toMatch('must be an object')
+    expect(errs(base({ ...ui, contributes: { tabs: [{ id: 'A', label: 'b' }] } })).join()).toMatch('short lowercase names')
+    expect(errs(base({ ...ui, contributes: { tabs: [{ id: 'a', label: 'b' }, { id: 'a', label: 'c' }] } })).join()).toMatch('the id "a" twice')
+    expect(errs(base({ ...ui, contributes: { tabs: [{ id: 'a', label: 'b', style: 'x' }] } })).join()).toMatch('unknown field "style"')
+    expect(errs(base({ ...ui, contributes: { media: [{ id: 'a', label: 'b', from: ['games'] }] } })).join()).toMatch('must list some of')
+    expect(errs(base({ ...ui, contributes: { media: [{ id: 'a', label: 'b', tab: 'nope' }] } })).join()).toMatch('does not contribute')
+    expect(errs(base({ ...ui, contributes: { settings: ['x'] } })).join()).toMatch('must be an object')
+    expect(errs(base({ ...ui, contributes: { settings: [{ key: '1x', label: 'b', type: 'text' }] } })).join()).toMatch('short names')
+    expect(errs(base({ ...ui, contributes: { settings: [{ key: 'a', label: 'b', type: 'text' }, { key: 'a', label: 'c', type: 'text' }] } })).join()).toMatch('the key "a" twice')
+    expect(errs(base({ ...ui, contributes: { settings: [{ key: 'a', label: 'b', type: 'color' }] } })).join()).toMatch('type" must be one of')
+    expect(errs(base({ ...ui, contributes: { settings: [{ key: 'a', label: 'b', type: 'select' }] } })).join()).toMatch('needs 1 to 20 options')
+    expect(errs(base({ ...ui, contributes: { settings: [{ key: 'a', label: 'b', type: 'select', options: [{ label: 'x' }] }] } })).join()).toMatch('needs a "value"')
+    expect(errs(base({ ...ui, contributes: { settings: [{ key: 'a', label: 'b', type: 'text', options: [] }] } })).join()).toMatch('only a "select"')
+    expect(errs(base({ ...ui, contributes: { settings: [{ key: 'a', label: 'b', type: 'number', default: 'x' }] } })).join()).toMatch('does not fit')
+    expect(errs(base({ ...ui, contributes: { settings: [{ key: 'a', label: 'b', type: 'text', color: 1 }] } })).join()).toMatch('unknown field "color"')
+    expect(errs(base({ ...ui, contributes: { actions: [{ id: 'a', label: 'b', on: 'player' }] } })).join()).toMatch('must be "torrent"')
+  })
+})
+
+describe('plugin-manifest: consent', () => {
+  const m = validateManifest(base({ permissions: ['search', 'net'], hosts: ['archive.org'], contributes: { search: [{ id: 'a', label: 'b' }] } })).manifest
+  it('lists what is asked in a fixed order, in words', () => {
+    const c = consentLines(m)
+    expect(c.permissions.map(p => p.id)).toEqual(['net', 'search'])
+    expect(c.permissions[0].text).toMatch('without your cookies')
+    expect(c.hosts).toEqual(['archive.org'])
+  })
+  it('asks again only when an update adds a permission or a host', () => {
+    expect(grantDiff({ permissions: ['net', 'search'], hosts: ['archive.org'] }, m)).toEqual({ consent: false, permissions: [], hosts: [] })
+    expect(grantDiff({ permissions: ['search'], hosts: [] }, m)).toEqual({ consent: true, permissions: ['net'], hosts: ['archive.org'] })
+    expect(grantDiff(null, m).consent).toBe(true)
+  })
+})

@@ -1,0 +1,261 @@
+// Plugin UI: a plugin never touches the DOM. It returns a view tree, plain JSON made of the components
+// below; check() refuses anything else (unknown components or properties, script, styles, event
+// handlers, foreign URLs), and render() builds it from Mote's own elements and classes, all text as
+// text. So a plugin's screen always looks like Mote and cannot draw over Mote's own controls.
+// Pure: render() takes the element factory (ui.js h) and the host's hooks.
+import { PluginError } from './plugin-rpc.js'
+import { hostAllowed } from './plugin-manifest.js'
+
+export const VIEW_LIMITS = { nodes: 2000, depth: 12, text: 2000, bytes: 512 * 1024, dataUrl: 256 * 1024 }
+export const ICONS = ['play', 'pause', 'prev', 'next', 'download', 'share', 'video', 'audio', 'image', 'file', 'folder', 'link', 'text', 'disc', 'check', 'circle', 'edit', 'trash', 'close', 'back']
+
+const T = 'text'; const N = 'number'; const B = 'bool'; const A = 'action'; const I = 'image'; const K = 'kids'
+// component -> { prop: kind }; `kids` lists which components may be children
+const SPEC = {
+  stack: { props: { children: K }, kids: 'any' },
+  row: { props: { children: K }, kids: 'any' },
+  heading: { props: { text: T, level: N, count: N }, need: ['text'] },
+  text: { props: { text: T, tone: ['normal', 'dim', 'faint'], size: ['normal', 'small'], mono: B }, need: ['text'] },
+  back: { props: { label: T, action: A }, need: ['label', 'action'] },
+  detail: { props: { title: T, subtitle: T, lines: 'texts', image: I, square: B, children: K }, need: ['title'], kids: ['button', 'link', 'row'] },
+  shelf: { props: { title: T, count: N, square: B, children: K }, need: ['title'], kids: ['tile'] },
+  tile: { props: { title: T, subtitle: T, image: I, square: B, progress: N, badge: T, action: A }, need: ['title'] },
+  list: { props: { title: T, children: K }, kids: ['item'] },
+  item: { props: { title: T, subtitle: T, meta: 'texts', image: I, icon: ICONS, number: T, progress: N, current: B, action: A, actions: 'buttons' }, need: ['title'] },
+  button: { props: { label: T, action: A, style: ['primary', 'secondary'], icon: ICONS, disabled: B, small: B }, need: ['label', 'action'] },
+  link: { props: { label: T, action: A }, need: ['label', 'action'] },
+  chips: { props: { items: 'texts' }, need: ['items'] },
+  notice: { props: { text: T }, need: ['text'] },
+  empty: { props: { text: T }, need: ['text'] },
+  meter: { props: { value: N, label: T }, need: ['value', 'label'] },
+  image: { props: { src: I, alt: T, square: B }, need: ['src', 'alt'] },
+  tabs: { props: { items: 'tabitems' }, need: ['items'] },
+  form: { props: { children: K, submit: 'submit' }, need: ['submit'], kids: ['input', 'select', 'toggle', 'text'] },
+  input: { props: { name: 'name', label: T, value: T, placeholder: T, kind: ['text', 'number', 'search'], action: A }, need: ['name', 'label'] },
+  select: { props: { name: 'name', label: T, value: T, options: 'options', action: A }, need: ['name', 'label', 'options'] },
+  toggle: { props: { name: 'name', label: T, checked: B, hint: T, action: A }, need: ['name', 'label'] }
+}
+export const COMPONENTS = Object.keys(SPEC)
+
+const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v)
+const NAME = /^[A-Za-z][\w-]{0,31}$/
+const ROUTE = /^[\w.~-]+(\/[\w.~-]+)*$/
+const HEX40 = /^[0-9a-f]{40}$/
+const DATA_IMG = /^data:image\/(png|jpeg|webp|gif|svg\+xml);base64,[A-Za-z0-9+/]+={0,2}$/
+const ASSET_IMG = /\.(png|jpg|webp|svg)$/
+
+/**
+ * ctx: { hosts: declared hosts, assets: Set of package file names, thumbs: may use library thumbnails }
+ * -> the tree with only known properties, or throws a PluginError naming where it went wrong.
+ */
+export function check (tree, ctx = {}) {
+  let nodes = 0
+  const fail = (path, msg) => { throw new PluginError('bad-view', `view ${path || 'root'}: ${msg}`) }
+  const text = (v, path) => {
+    if (typeof v !== 'string') fail(path, 'must be text')
+    if (v.length > VIEW_LIMITS.text) fail(path, `is longer than ${VIEW_LIMITS.text} characters`)
+    return v
+  }
+  const image = (v, path) => {
+    if (typeof v !== 'string' || v.length > VIEW_LIMITS.dataUrl) fail(path, 'must be an image reference')
+    if (v.startsWith('asset:')) { if (!ctx.assets?.has(v.slice(6)) || !ASSET_IMG.test(v)) fail(path, 'names no image in the package'); return v }
+    if (v.startsWith('thumb:')) { if (!ctx.thumbs || !/^thumb:[0-9a-f]{40}(:\d{1,6})?$/.test(v)) fail(path, 'thumb: images need library.read and a library item'); return v }
+    if (v.startsWith('data:')) { if (!DATA_IMG.test(v)) fail(path, 'only base64 png, jpeg, webp, gif or svg data is allowed'); return v }
+    let u
+    try { u = new URL(v) } catch { fail(path, 'is not an image reference') }
+    if (u.protocol !== 'https:' || u.username || u.password || !hostAllowed(u.hostname, ctx.hosts || [])) fail(path, 'images must come from the plugin\'s declared hosts over https')
+    return u.href
+  }
+  const action = (v, path) => {
+    if (typeof v === 'string') { if (!NAME.test(v)) fail(path, 'an action name must be a short simple name'); return { event: v } }
+    if (!isObj(v)) fail(path, 'must be an action')
+    const keys = Object.keys(v)
+    if (keys.length === 0 || keys.some(k => !['event', 'value', 'route', 'open', 'play', 'at'].includes(k))) fail(path, 'is not an action')
+    if (v.event != null) {
+      if (typeof v.event !== 'string' || !NAME.test(v.event)) fail(path, 'event must be a short simple name')
+      if (keys.some(k => k !== 'event' && k !== 'value')) fail(path, 'an event action has only event and value')
+      if (v.value !== undefined && JSON.stringify(v.value).length > 2000) fail(path, 'the value is too large')
+      return v.value === undefined ? { event: v.event } : { event: v.event, value: structuredClone(v.value) }
+    }
+    if (v.route != null) {
+      if (keys.length !== 1 || typeof v.route !== 'string' || v.route.length > 200 || (v.route !== '' && !ROUTE.test(v.route))) fail(path, 'route must be a path such as "book/3"')
+      return { route: v.route }
+    }
+    if (v.open != null) {
+      if (keys.length !== 1 || typeof v.open !== 'string' || v.open.length > 4096) fail(path, 'open must be a magnet link, info-hash or share link')
+      return { open: v.open }
+    }
+    if (v.play != null) {
+      if (keys.some(k => k !== 'play' && k !== 'at') || !isObj(v.play) || !HEX40.test(v.play.h) || !Number.isInteger(v.play.i) || v.play.i < 0) fail(path, 'play needs { h, i } of a library file')
+      if (v.at != null && (!Number.isFinite(v.at) || v.at < 0)) fail(path, 'at must be seconds')
+      return v.at != null ? { play: { h: v.play.h, i: v.play.i }, at: v.at } : { play: { h: v.play.h, i: v.play.i } }
+    }
+    fail(path, 'is not an action')
+  }
+  const texts = (v, path) => {
+    if (!Array.isArray(v) || v.length > 50) fail(path, 'must be a list of at most 50 texts')
+    return v.map((x, i) => text(x, `${path}[${i}]`))
+  }
+  function node (n, path, depth, allowed) {
+    if (++nodes > VIEW_LIMITS.nodes) fail(path, `has more than ${VIEW_LIMITS.nodes} components`)
+    if (depth > VIEW_LIMITS.depth) fail(path, `is nested deeper than ${VIEW_LIMITS.depth}`)
+    if (!isObj(n)) fail(path, 'must be a component object')
+    const s = SPEC[n.type]
+    if (!s) fail(path, `unknown component ${JSON.stringify(String(n.type).slice(0, 40))}`)
+    if (allowed !== 'any' && !allowed.includes(n.type)) fail(path, `a ${n.type} cannot go here`)
+    const here = `${path}${path ? ' > ' : ''}${n.type}`
+    const out = { type: n.type }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'type') continue
+      const kind = s.props[k]
+      if (!kind) fail(here, `unknown property "${k}"`)
+      if (v == null) continue
+      const at = `${here}.${k}`
+      if (kind === T) out[k] = text(v, at)
+      else if (kind === N) { if (!Number.isFinite(v)) fail(at, 'must be a number'); out[k] = v } else if (kind === B) { if (typeof v !== 'boolean') fail(at, 'must be true or false'); out[k] = v } else if (kind === A) out[k] = action(v, at)
+      else if (kind === I) out[k] = image(v, at)
+      else if (kind === 'name') { if (typeof v !== 'string' || !NAME.test(v)) fail(at, 'must be a short simple name'); out[k] = v } else if (kind === 'texts') out[k] = texts(v, at)
+      else if (Array.isArray(kind)) { if (!kind.includes(v)) fail(at, `must be one of: ${kind.join(', ')}`); out[k] = v } else if (kind === K) {
+        if (!Array.isArray(v)) fail(at, 'must be a list of components')
+        out[k] = v.map((c, i) => node(c, `${here}[${i}]`, depth + 1, s.kids || 'any'))
+      } else if (kind === 'buttons') {
+        if (!Array.isArray(v) || v.length > 4) fail(at, 'must be a list of at most 4 buttons')
+        out[k] = v.map((c, i) => node(c, `${here}.actions[${i}]`, depth + 1, ['button']))
+      } else if (kind === 'options') {
+        if (!Array.isArray(v) || !v.length || v.length > 100) fail(at, 'must list 1 to 100 options')
+        out[k] = v.map((o, i) => { if (!isObj(o) || Object.keys(o).some(x => x !== 'value' && x !== 'label')) fail(`${at}[${i}]`, 'an option is { value, label }'); return { value: text(o.value, `${at}[${i}].value`), label: text(o.label, `${at}[${i}].label`) } })
+      } else if (kind === 'tabitems') {
+        if (!Array.isArray(v) || !v.length || v.length > 12) fail(at, 'must list 1 to 12 tabs')
+        out[k] = v.map((o, i) => {
+          if (!isObj(o) || Object.keys(o).some(x => !['label', 'action', 'current'].includes(x))) fail(`${at}[${i}]`, 'a tab is { label, action, current }')
+          return { label: text(o.label, `${at}[${i}].label`), action: action(o.action, `${at}[${i}].action`), current: o.current === true }
+        })
+      } else if (kind === 'submit') {
+        if (!isObj(v) || Object.keys(v).some(x => x !== 'label' && x !== 'action')) fail(at, 'submit is { label, action }')
+        out[k] = { label: text(v.label, at + '.label'), action: action(v.action, at + '.action') }
+      }
+    }
+    for (const k of s.need || []) if (out[k] == null) fail(here, `needs "${k}"`)
+    return out
+  }
+  let size
+  try { size = JSON.stringify(tree).length } catch { fail('', 'must be plain JSON') }
+  if (size > VIEW_LIMITS.bytes) fail('', 'is larger than 512 KiB')
+  return node(tree, '', 0, 'any')
+}
+
+/**
+ * Build DOM from a checked tree. ctx: { h, icon, emit(action, values), href(action) -> a link for a
+ * route action or null, image(src) -> a URL to load or null, label: the plugin's name }.
+ */
+export function render (tree, ctx) {
+  const { h, icon } = ctx
+  const press = (action, values) => () => ctx.emit(action, values)
+  const img = (src, alt, cls) => {
+    const url = src ? ctx.image(src) : null
+    return url ? h('img', { class: cls, src: url, alt: alt || '', referrerpolicy: 'no-referrer', loading: 'lazy', decoding: 'async' }) : null
+  }
+  const target = (action, props, ...kids) => {
+    const link = action ? ctx.href(action) : null
+    if (link) return h('a', { href: link, ...props }, ...kids)
+    return h('button', { type: 'button', ...props, onclick: action ? press(action) : null, disabled: !action || null }, ...kids)
+  }
+  const pct = v => Math.min(100, Math.max(0, v * 100)).toFixed(1) + '%'
+  let fid = 0
+  const fieldId = () => (ctx.idPrefix || 'pf') + '-' + (++fid)
+
+  function el (n) {
+    const kids = () => (n.children || []).map(el)
+    switch (n.type) {
+      case 'stack': return h('div', { class: 'pstack' }, kids())
+      case 'row': return h('div', { class: 'prow' }, kids())
+      case 'heading': return n.level === 1
+        ? h('h1', { class: 'display' }, n.text)
+        : h('div', { class: 'sec-h' }, h('h2', {}, n.text), n.count != null && h('span', { class: 'n' }, String(n.count)))
+      case 'text': return h('p', { class: ['ptext', n.tone && n.tone !== 'normal' ? n.tone : '', n.size === 'small' ? 'small' : '', n.mono ? 'mono' : ''].filter(Boolean).join(' ') }, n.text)
+      case 'back': return target(n.action, { class: 'back' }, icon('back'), ' ' + n.label)
+      case 'detail': return h('section', { class: 'detail' + (n.square ? ' album' : '') },
+        h('div', { class: 'dart' + (n.square ? ' sq' : '') }, img(n.image, '', 'pimg')),
+        h('div', { class: 'dmain' },
+          h('h1', { class: 'display' }, n.title),
+          n.subtitle && h('p', { class: 'edition' }, n.subtitle),
+          (n.lines || []).map(l => h('p', { class: 'small' }, l)),
+          n.children?.length > 0 && h('div', { class: 'actions' }, kids())))
+      case 'shelf': return h('section', { class: 'shelf' },
+        h('div', { class: 'sec-h' }, h('h2', {}, n.title), n.count != null && h('span', { class: 'n' }, String(n.count))),
+        h('div', { class: 'grid' + (n.square ? ' sq' : '') }, kids()))
+      case 'tile': {
+        const pic = img(n.image, '', 'pimg')
+        return h('div', { class: 'tile' + (n.square ? ' sq' : '') },
+          target(n.action, { class: 'ptile' },
+            h('div', { class: 'art' }, pic, !pic && h('span', { class: 'tt', 'aria-hidden': 'true' }, n.title),
+              n.badge && h('span', { class: 'badge' }, n.badge),
+              n.progress != null && h('span', { class: 'prog', 'aria-hidden': 'true' }, h('i', { style: { width: pct(n.progress) } }))),
+            h('div', { class: pic ? 't' : 't vh' }, n.title, n.progress != null && h('span', { class: 'sr' }, `, ${Math.round(n.progress * 100)}% done`)),
+            n.subtitle && h('div', { class: 's' }, n.subtitle)))
+      }
+      case 'list': return h('section', { class: 'dsec' }, n.title && h('h2', {}, n.title), h('div', { class: 'list' }, kids()))
+      case 'item': {
+        const pic = img(n.image, '', 'pimg')
+        const main = n.action ? target(n.action, { class: 'rt' }, n.title) : h('div', { class: 'rt' }, n.title)
+        return h('div', { class: 'row' + (n.number != null ? ' trk' : '') + (n.current ? ' now' : '') },
+          n.number != null ? h('span', { class: 'num' }, n.number) : h('div', { class: 'ficon' }, pic, !pic && icon(n.icon || 'file')),
+          h('div', { class: 'rmain' }, main,
+            (n.subtitle || n.meta?.length) && h('div', { class: 'rs' }, n.subtitle && h('span', {}, n.subtitle), (n.meta || []).map(m => h('span', {}, m)))),
+          h('div', { class: 'ract' }, (n.actions || []).map(el)),
+          n.progress != null && h('div', { class: 'bar' }, h('i', { style: { width: pct(n.progress) } })))
+      }
+      case 'button': return h('button', {
+        type: 'button',
+        class: 'btn' + (n.style === 'secondary' ? ' sec' : '') + (n.small ? ' sm' : ''),
+        disabled: n.disabled || null,
+        onclick: press(n.action)
+      }, n.icon && icon(n.icon), n.label)
+      case 'link': return target(n.action, { class: 'link' }, n.label)
+      case 'chips': return h('div', { class: 'chips' }, n.items.map(x => h('span', { class: 'chip' }, x)))
+      case 'notice': return h('p', { class: 'notice' }, n.text)
+      case 'empty': return h('p', { class: 'empty' }, n.text)
+      case 'meter': return h('div', { class: 'pmeter' }, h('div', { class: 'small' }, n.label),
+        h('div', { class: 'meter', role: 'img', 'aria-label': `${n.label}: ${Math.round(Math.min(1, Math.max(0, n.value)) * 100)}%` }, h('i', { style: { width: pct(n.value) } })))
+      case 'image': return h('div', { class: 'pimage' + (n.square ? ' sq' : '') }, img(n.src, n.alt, 'pimg'))
+      case 'tabs': return h('nav', { class: 'subpivots ptabs', 'aria-label': 'Sections of ' + ctx.label },
+        n.items.map(t => target(t.action, { 'aria-current': t.current ? 'page' : null, class: 'ptab' }, t.label)))
+      case 'form': {
+        const form = h('form', {
+          class: 'pform',
+          onsubmit: ev => { ev.preventDefault(); ctx.emit(n.submit.action, values(form)) }
+        }, kids(), h('div', { class: 'actions' }, h('button', { class: 'btn', type: 'submit' }, n.submit.label)))
+        return form
+      }
+      case 'input': {
+        const id = fieldId()
+        const input = h('input', { id, name: n.name, value: n.value ?? '', placeholder: n.placeholder || null, type: n.kind === 'number' ? 'number' : n.kind === 'search' ? 'search' : 'text', autocomplete: 'off', spellcheck: 'false' })
+        if (n.action) input.addEventListener('change', () => ctx.emit(n.action, { [n.name]: input.value }))
+        return h('label', { class: 'field', for: id }, h('span', {}, n.label), input)
+      }
+      case 'select': {
+        const id = fieldId()
+        const sel = h('select', { id, name: n.name }, n.options.map(o => h('option', { value: o.value, selected: o.value === n.value || null }, o.label)))
+        if (n.action) sel.addEventListener('change', () => ctx.emit(n.action, { [n.name]: sel.value }))
+        return h('label', { class: 'field', for: id }, h('span', {}, n.label), sel)
+      }
+      case 'toggle': {
+        const box = h('input', { type: 'checkbox', name: n.name, checked: n.checked || null })
+        if (n.action) box.addEventListener('change', () => ctx.emit(n.action, { [n.name]: box.checked }))
+        return h('label', { class: 'opt' }, box, n.label, n.hint && h('small', {}, ' ' + n.hint))
+      }
+    }
+    return null
+  }
+  return el(tree)
+}
+
+// A form's values: text and selects as text, checkboxes as true/false.
+function values (form) {
+  const out = {}
+  for (const f of form.querySelectorAll('input, select')) {
+    if (!f.name) continue
+    out[f.name] = f.type === 'checkbox' ? !!f.checked : String(f.value ?? '')
+  }
+  return out
+}
