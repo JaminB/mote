@@ -43,7 +43,7 @@ const PATHS = {
 }
 export function icon (name) {
   const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
-  s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('class', 'i')
+  s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('class', 'i'); s.setAttribute('aria-hidden', 'true'); s.setAttribute('focusable', 'false')
   const p = document.createElementNS('http://www.w3.org/2000/svg', 'path')
   p.setAttribute('d', PATHS[name] || PATHS.file)
   s.append(p)
@@ -52,17 +52,50 @@ export function icon (name) {
 
 export { fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtRemaining, plural, tileTone } from './format.js'
 
+// Errors interrupt (role=alert); everything else is read politely by the #toasts live region.
 export function toast (msg, kind = '') {
-  const t = h('div', { class: 'toast ' + kind }, msg)
+  const t = h('div', { class: 'toast ' + kind, role: kind === 'bad' ? 'alert' : null }, msg)
   document.getElementById('toasts').append(t)
   setTimeout(() => t.remove(), kind === 'bad' ? 7000 : 3800)
 }
 
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]):not([type=hidden]), select:not([disabled]), textarea:not([disabled]), video[controls], [tabindex]:not([tabindex="-1"])'
+export const focusables = root => [...root.querySelectorAll(FOCUSABLE)].filter(el => !el.closest('[hidden]') && el.getClientRects().length)
+
+// Keep Tab and Shift+Tab inside an open dialog. Returns the uninstaller.
+export function trapFocus (root) {
+  const onKey = e => {
+    if (e.key !== 'Tab') return
+    const list = focusables(root)
+    if (!list.length) { e.preventDefault(); return }
+    const first = list[0]; const last = list[list.length - 1]
+    if (!root.contains(document.activeElement)) { e.preventDefault(); first.focus() } else if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus() } else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus() }
+  }
+  root.addEventListener('keydown', onKey)
+  return () => root.removeEventListener('keydown', onKey)
+}
+
+let dlgSeq = 0
 export function modal (...content) {
   const m = document.getElementById('modal')
-  const close = () => { m.hidden = true; m.replaceChildren() }
-  m.replaceChildren(h('div', { class: 'dlg', onclick: e => e.stopPropagation() }, ...content))
+  const opener = document.activeElement
+  const dlg = h('div', { class: 'dlg', role: 'dialog', 'aria-modal': 'true', onclick: e => e.stopPropagation() }, ...content)
+  const title = dlg.querySelector('h1, h2, h3')
+  if (title) { if (!title.id) title.id = 'dlg-title-' + (++dlgSeq); dlg.setAttribute('aria-labelledby', title.id) }
+  m.untrap?.()
+  m.replaceChildren(dlg)
+  m.untrap = trapFocus(dlg)
+  let open = true
+  const close = () => {
+    if (!open) return
+    open = false
+    m.untrap?.(); m.untrap = null
+    m.hidden = true; m.replaceChildren()
+    if (opener && opener !== document.body && document.contains(opener)) opener.focus()
+  }
   m.onclick = close
   m.hidden = false
+  const first = focusables(dlg)[0]
+  if (first) first.focus()
   return close
 }

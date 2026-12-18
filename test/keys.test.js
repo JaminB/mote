@@ -9,8 +9,9 @@ describe('keyAction', () => {
     expect(keyAction({})).toBe(null)
   })
 
-  it('Escape closes the theater first, then a modal, even while typing', () => {
-    expect(keyAction(k('Escape'), { theater: true, modal: true })).toBe('close-theater')
+  it('Escape closes the topmost layer (modal over theater), even while typing', () => {
+    expect(keyAction(k('Escape'), { theater: true, modal: true })).toBe('close-modal')
+    expect(keyAction(k('Escape'), { theater: true })).toBe('close-theater')
     expect(keyAction(k('Escape'), { modal: true, typing: true })).toBe('close-modal')
     expect(keyAction(k('Escape'), {})).toBe(null)
   })
