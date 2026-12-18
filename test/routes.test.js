@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { parseRoute, href, pivotOf, PIVOTS } from '../js/routes.js'
+import { parseRoute, href, pivotOf, PIVOTS, sharedHash, launchHash, SHARED_MAX } from '../js/routes.js'
 
 const HASH = '08ada5a7a6183aae1e09d831df6748d566095a10'
 
@@ -141,4 +141,91 @@ describe('pivots', () => {
     ['#b=1.2', 'home'], ['#m=x', 'home'], ['#/nope', 'home']
   ])('%s belongs to %s', (hash, pivot) => expect(pivotOf(parseRoute(hash))).toBe(pivot))
   it('copes with nothing', () => expect(pivotOf(undefined)).toBe('home'))
+})
+
+describe('sharedHash: what shared text opens', () => {
+  const magnet = 'magnet:?xt=urn:btih:' + HASH + '&dn=Sintel&tr=wss%3A%2F%2Ftracker.btorrent.xyz'
+  it('a magnet link, alone or inside a sentence, round-trips through the router unchanged', () => {
+    for (const text of [magnet, 'look at this ' + magnet + ' nice', '"' + magnet + '"']) {
+      const hash = sharedHash(text)
+      expect(hash.startsWith('#magnet:')).toBe(true)
+      expect(parseRoute(hash)).toEqual({ view: 'magnet', uri: magnet, query: {} })
+    }
+  })
+  it('a Mote share link keeps only its fragment (any host: the link is all in the fragment)', () => {
+    const b64 = 'CKrapaYYOq4eCdgx32dI1mYJWhA'
+    expect(sharedHash('https://jaminb.github.io/mote/#' + b64)).toBe('#' + b64)
+    expect(sharedHash('watch https://jaminb.github.io/mote/#' + b64 + ' tonight')).toBe('#' + b64)
+    expect(sharedHash('http://127.0.0.1:8137/#m=abcDEF_-')).toBe('#m=abcDEF_-')
+    expect(parseRoute(sharedHash('https://jaminb.github.io/mote/#' + b64))).toMatchObject({ view: 'share', v: 2 })
+    expect(sharedHash('https://example.com/#short')).toBeNull()
+  })
+  it('a bare info-hash', () => {
+    expect(parseRoute(sharedHash('hash: ' + HASH.toUpperCase()))).toEqual({ view: 'magnet', uri: 'magnet:?xt=urn:btih:' + HASH, query: {} })
+    expect(sharedHash(HASH + 'ff')).toBeNull()
+  })
+  it('anything else opens nothing', () => {
+    for (const t of ['', null, undefined, 'hello', 'https://example.com/page', 'magnet:', 'magnet:x']) expect(sharedHash(t)).toBeNull()
+  })
+})
+
+describe('launchHash: launch data moves from the query to the fragment', () => {
+  const magnet = 'magnet:?xt=urn:btih:' + HASH + '&dn=Sintel'
+  it('share target text/url/title', () => {
+    const r = launchHash('?title=Sintel&text=' + encodeURIComponent(magnet))
+    expect(r).toEqual({ hash: sharedHash(magnet), search: '' })
+    expect(launchHash('?url=' + encodeURIComponent('https://jaminb.github.io/mote/#CKrapaYYOq4eCdgx32dI1mYJWhA'))).toEqual({ hash: '#CKrapaYYOq4eCdgx32dI1mYJWhA', search: '' })
+  })
+  it('a protocol handler forced into the query', () => {
+    expect(launchHash('?open=' + encodeURIComponent(magnet)).hash).toBe(sharedHash(magnet))
+  })
+  it('other query keys stay; launch keys go even when they point at nothing', () => {
+    expect(launchHash('?x=1&text=hello')).toEqual({ hash: null, search: '?x=1' })
+    expect(launchHash('?text=')).toEqual({ hash: null, search: '' })
+  })
+  it('no launch data: nothing to do', () => {
+    expect(launchHash('')).toBeNull()
+    expect(launchHash('?x=1')).toBeNull()
+    expect(launchHash(undefined)).toBeNull()
+  })
+})
+
+describe('parseRoute: #open= (the magnet: protocol handler)', () => {
+  const magnet = 'magnet:?xt=urn:btih:' + HASH + '&dn=Sintel&tr=wss%3A%2F%2Ftracker.btorrent.xyz'
+  it('opens the magnet exactly as #magnet: does', () => {
+    expect(parseRoute('#open=' + encodeURIComponent(magnet))).toEqual({ view: 'magnet', uri: magnet, query: {} })
+  })
+  it('a share link handed over the same way', () => {
+    expect(parseRoute('#open=' + encodeURIComponent('https://jaminb.github.io/mote/#CKrapaYYOq4eCdgx32dI1mYJWhA'))).toMatchObject({ view: 'share' })
+  })
+  it('anything else, or bad encoding, is home', () => {
+    expect(parseRoute('#open=hello')).toEqual({ view: 'home', query: {} })
+    expect(parseRoute('#open=%E0%A4%A')).toEqual({ view: 'home', query: {} })
+    expect(parseRoute('#open=')).toEqual({ view: 'home', query: {} })
+  })
+})
+
+describe('sharedHash: hostile input stays cheap', () => {
+  it('many URLs without a share fragment are rejected in linear time', () => {
+    const t0 = performance.now()
+    expect(sharedHash('https://x/'.repeat(20000))).toBeNull()
+    expect(parseRoute('#open=' + encodeURIComponent('https://x/'.repeat(20000)))).toEqual({ view: 'home', query: {} })
+    expect(sharedHash('https://x/ '.repeat(20000))).toBeNull()
+    expect(sharedHash('https://a#'.repeat(20000))).toBeNull()
+    expect(performance.now() - t0).toBeLessThan(250)
+  })
+  it('text past the cap is not read', () => {
+    const b64 = 'CKrapaYYOq4eCdgx32dI1mYJWhA'
+    expect(sharedHash('x'.repeat(SHARED_MAX - 60) + ' https://jaminb.github.io/mote/#' + b64)).toBe('#' + b64)
+    expect(sharedHash('x'.repeat(SHARED_MAX) + ' https://jaminb.github.io/mote/#' + b64)).toBeNull()
+  })
+  it('token boundaries: quotes, trailing punctuation, a second fragment character', () => {
+    const b64 = 'CKrapaYYOq4eCdgx32dI1mYJWhA'
+    expect(sharedHash('"https://h/#' + b64 + '".')).toBe('#' + b64)
+    expect(sharedHash('(https://h/#' + b64 + '),')).toBe('#' + b64)
+    expect(sharedHash('https://h/#' + b64 + '=')).toBeNull()
+    expect(sharedHash('https://h/#' + b64 + 'é')).toBe('#' + b64)
+    expect(sharedHash('xhttps://h/#m=abc')).toBe('#m=abc')
+    expect(sharedHash('https://h/#nope https://h/#' + b64)).toBe('#' + b64)
+  })
 })

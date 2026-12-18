@@ -4,7 +4,7 @@ A static web page that streams video and music from magnet links. No server, no 
 
 - Open a magnet link / info-hash / `.torrent` (paste, drop, or the `open` button)
 - Browse the file tree; preview video, audio, images, text; subtitles (.srt/.vtt) auto-attach
-- Streaming uses a service worker (`sw.min.js`) + WebTorrent; pieces are cached in the browser's private OPFS
+- Streaming uses a service worker (`sw.js`, which loads WebTorrent's `sw.min.js`) + WebTorrent; pieces are cached in the browser's private OPFS
   (temporary, wiped on reload / when the torrent is closed). Torrents are added *deselected*: nothing downloads until you play or save.
 - Save to disk: single file or whole torrent (Chromium: File System Access API; other browsers fall back to the download manager)
 - Library: magnets + file lists + inferred/embedded metadata (+ tiny thumbnails) in one deflate-compressed localStorage blob. Export/import JSON.
@@ -44,6 +44,22 @@ lands where Plex would put it. What this is not:
 The library blob is versioned (`v:2`); an older v1 library is migrated on first load. Export
 the library before upgrading if it matters to you: a page from before this change cannot read
 a v2 library and replaces it with an empty one the next time it saves.
+
+## Install as an app
+On https (or localhost) the page is an installable app: an **install** link appears in the header when the
+browser offers it (Chrome, Edge, Android); on iPhone and iPad use Share, then Add to Home Screen. Installed,
+it can open `magnet:` links, `.torrent` files and links shared from other apps (Chromium; other browsers
+ignore these), and a link reuses the open window.
+
+**Offline:** after one visit online the page itself loads without a network (the service worker keeps
+the page's files, about 0.6 MB, plus the 32 MB audio converter once Fix audio has been used). The library,
+search, file lists and thumbnails work offline; finding peers does not, and the page says so. Files the
+bridge has cached or kept still play through it with no internet. Online, every load checks the site
+first, so a new version is used on the next load. Torrent data is never put in the cache.
+
+Text shared into the installed app from another app arrives in the address's query string (the platform
+requires it); the page moves it into the fragment at once, and the service worker keeps it from reaching
+the server, but if the service worker is not in place that one request does carry it to the server.
 
 ## Run
 Needs a secure context (https or localhost) for service workers:

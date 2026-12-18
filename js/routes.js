@@ -44,8 +44,67 @@ function parseQuery (qs) {
   return q
 }
 
+/**
+ * The fragment that opens whatever a piece of shared text points at, or null. The text comes from
+ * another app (the share sheet, a magnet: link the OS handed over): it may be a bare magnet link,
+ * a Mote share link, an info-hash, or any of those inside a sentence.
+ */
+export const SHARED_MAX = 16384 // characters of shared text read; a magnet with many trackers fits easily
+
+// The fragment of one URL token, if it is a share link's. Anchored patterns on a slice: linear.
+function shareFragment (token) {
+  const at = token.search(/https?:\/\//i)
+  if (at < 0) return null
+  const hash = token.indexOf('#', at)
+  if (hash < 0) return null
+  const m = /^(#m=[A-Za-z0-9_-]+|#[A-Za-z0-9_-]{27,})(?![A-Za-z0-9_=-])/.exec(token.slice(hash))
+  return m ? m[1] : null
+}
+
+export function sharedHash (text) {
+  // the text comes from another app or a URL: bounded, and every scan below is linear in it
+  text = String(text ?? '').slice(0, SHARED_MAX)
+  const magnet = /magnet:\?[^\s"'<>]+/i.exec(text)
+  // keep "magnet:" literal so parseRoute recognises it; the rest is encoded once, decoded once
+  if (magnet) return '#magnet:' + encodeURIComponent(magnet[0].slice(7))
+  for (const token of text.split(/\s+/)) {
+    const share = shareFragment(token)
+    if (share) return share
+  }
+  const hex = /(?:^|[^0-9a-z])([0-9a-f]{40})(?![0-9a-z])/i.exec(text)
+  if (hex) return '#magnet:' + encodeURIComponent('?xt=urn:btih:' + hex[1].toLowerCase())
+  return null
+}
+
+// Query keys a launch can carry: `open` (a magnet: link, if a platform puts the protocol handler's
+// %s in the query) and the share target's `title`, `text` and `url`.
+const LAUNCH_KEYS = ['open', 'title', 'text', 'url']
+
+/**
+ * An installed app is launched with shared data in the query string (a GET share target cannot use
+ * the fragment). Share data must never reach a server, so app.js moves it into the fragment with
+ * history.replaceState before anything else runs. search: location.search.
+ * -> null when the query carries no launch data, else { hash: the fragment to open (null when the
+ *    shared text pointed at nothing), search: what is left of the query ('' or '?…') }
+ */
+export function launchHash (search) {
+  const p = new URLSearchParams(String(search ?? ''))
+  if (!LAUNCH_KEYS.some(k => p.has(k))) return null
+  const text = LAUNCH_KEYS.map(k => p.get(k)).filter(Boolean).join(' ')
+  for (const k of LAUNCH_KEYS) p.delete(k)
+  const rest = p.toString()
+  return { hash: sharedHash(text), search: rest ? '?' + rest : '' }
+}
+
 export function parseRoute (hash = '') {
   hash = String(hash)
+  // #open=<encoded text>: the magnet: protocol handler's target (manifest.webmanifest)
+  if (hash.startsWith('#open=')) {
+    let text
+    try { text = decodeURIComponent(hash.slice(6)) } catch { return home() }
+    const inner = sharedHash(text)
+    return inner ? parseRoute(inner) : home()
+  }
   if (hash.startsWith('#b=')) return { view: 'pair', value: hash.slice(3), query: {} }
   if (hash.startsWith('#m=')) return { view: 'share', value: hash.slice(3), query: {} }
   // current share links are the bare fragment: base64url has no '/', '=' or ':', so no other route looks like one
