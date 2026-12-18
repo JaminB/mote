@@ -1,0 +1,130 @@
+// Adapter: makes the local Rust bridge look like the small slice of the WebTorrent API
+// the app uses (torrent: infoHash/ready/files/numPeers/…; file: path/length/stream()/streamURL).
+import { parseMagnet } from './codec.js'
+
+const KEY = 'mote:bridge'
+if (!localStorage.getItem(KEY) && localStorage.getItem('magnetic:bridge')) { // pre-rename pairing
+  localStorage.setItem(KEY, localStorage.getItem('magnetic:bridge')); localStorage.removeItem('magnetic:bridge')
+}
+let cfg = null // { base, alive }
+const torrents = new Map()
+
+export const active = () => !!cfg
+export const alive = () => !!cfg?.alive
+
+export function pair (port, token) {
+  if (!/^\d{2,5}$/.test(port) || !/^[0-9a-f]{32}$/.test(token)) throw new Error('bad bridge pairing link')
+  localStorage.setItem(KEY, JSON.stringify({ port, token }))
+}
+export const forgetPairing = () => { localStorage.removeItem(KEY); cfg = null }
+
+// Open the SSE channel; resolves true if a bridge answers within 1.5 s.
+export function probe () {
+  let saved
+  try { saved = JSON.parse(localStorage.getItem(KEY) || 'null') } catch { /* unreadable pairing: treat as unpaired */ }
+  if (!saved) return Promise.resolve(false)
+  // Page opened from another device over the LAN (plain http, IP host)? Then the bridge lives on that same machine.
+  const lan = location.protocol === 'http:' && /^\d+\.\d+\.\d+\.\d+$/.test(location.hostname) && location.hostname !== '127.0.0.1'
+  const base = `http://${lan ? location.hostname : '127.0.0.1'}:${saved.port}/${saved.token}`
+  return new Promise(resolve => {
+    let es
+    try { es = new EventSource(base + '/events') } catch { return resolve(false) }
+    const timer = setTimeout(() => { es.close(); resolve(false) }, 1500)
+    es.onopen = () => { clearTimeout(timer); cfg = { base, alive: true }; resolve(true) }
+    es.onerror = () => {
+      clearTimeout(timer)
+      if (!cfg) { es.close(); resolve(false) } else {
+        cfg.alive = false
+        for (const t of torrents.values()) t.emit('bridge-lost')
+      }
+    }
+    es.onmessage = ev => {
+      if (cfg) cfg.alive = true
+      let all; try { all = JSON.parse(ev.data) } catch { return }
+      for (const [hash, s] of Object.entries(all)) {
+        const t = torrents.get(hash); if (!t) continue
+        t.numPeers = s.peers; t.downloadSpeed = s.down; t.uploadSpeed = s.up; t.downloaded = s.have; t._fp = s.files
+        if (s.err) t.emit('error', new Error(s.err))
+      }
+    }
+  })
+}
+
+class BTorrent {
+  constructor (hash) {
+    Object.assign(this, { infoHash: hash, ready: false, destroyed: false, files: [], name: '', length: 0, announce: [], numPeers: 0, downloadSpeed: 0, uploadSpeed: 0, downloaded: 0, _h: {}, _fp: null })
+  }
+
+  on (ev, fn) { (this._h[ev] ||= []).push(fn); return this }
+  off (ev, fn) { this._h[ev] = (this._h[ev] || []).filter(f => f !== fn); return this }
+  once (ev, fn) { const w = (...a) => { this.off(ev, w); fn(...a) }; return this.on(ev, w) }
+  emit (ev, ...a) { for (const f of (this._h[ev] || []).slice()) f(...a) }
+
+  fill (info) {
+    this.name = info.name; this.length = info.length; this.announce = info.announce
+    this.files = info.files.map((f, i) => new BFile(this, i, f))
+    this.ready = true
+    this.emit('metadata'); this.emit('ready')
+  }
+
+  destroy (_opts, cb) {
+    this.destroyed = true
+    torrents.delete(this.infoHash)
+    fetch(`${cfg.base}/t/${this.infoHash}`, { method: 'DELETE' }).catch(() => {}).finally(() => { this.emit('close'); cb?.() })
+  }
+}
+
+class BFile {
+  constructor (t, i, f) {
+    this._t = t; this._i = i
+    this.path = f.path; this.length = f.length; this.name = f.path.split('/').pop()
+  }
+
+  get _url () { return `${cfg.base}/t/${this._t.infoHash}/${this._i}` }
+  get streamURL () { return this._url }
+  get downloadURL () { return this._url + '?dl=1' }
+  get downloaded () { return this._t._fp?.[this._i] || 0 }
+  get progress () { return this.length ? Math.min(1, this.downloaded / this.length) : 0 }
+
+  // Same contract as WebTorrent's file.stream(): inclusive byte range, web ReadableStream.
+  stream (o = {}) {
+    const start = o.start ?? 0; const end = Math.min(o.end ?? this.length - 1, this.length - 1)
+    if (this.length === 0 || end < start) return new ReadableStream({ start (c) { c.close() } })
+    const ctl = new AbortController(); let reader
+    const url = this._url
+    return new ReadableStream({
+      async start () {
+        const r = await fetch(url, { headers: { Range: `bytes=${start}-${end}` }, signal: ctl.signal })
+        if (!r.ok) throw new Error('bridge responded ' + r.status)
+        reader = r.body.getReader()
+      },
+      async pull (c) { const { value, done } = await reader.read(); if (done) c.close(); else c.enqueue(value) },
+      cancel () { ctl.abort() }
+    })
+  }
+}
+
+async function post (body) {
+  const r = await fetch(cfg.base + '/t', { method: 'POST', body })
+  if (!r.ok) throw new Error((await r.text()) || 'bridge responded ' + r.status)
+  return r.json()
+}
+
+// magnet string -> torrent object immediately (metadata arrives later, like WebTorrent)
+// .torrent bytes -> resolves once the bridge has parsed them (info-hash is unknown until then)
+export async function add (source) {
+  if (typeof source === 'string') {
+    const m = parseMagnet(source)
+    if (!m) throw new Error('Not a magnet link')
+    if (torrents.has(m.hash)) throw new Error('Cannot add duplicate torrent')
+    const t = new BTorrent(m.hash); torrents.set(m.hash, t)
+    post(source).then(info => t.fill(info), e => t.emit('error', e))
+    return t
+  }
+  const info = await post(source)
+  if (torrents.has(info.infoHash)) throw new Error('Cannot add duplicate torrent')
+  const t = new BTorrent(info.infoHash); torrents.set(info.infoHash, t)
+  t.fill(info)
+  return t
+}
+export const find = hash => torrents.get(hash) || null

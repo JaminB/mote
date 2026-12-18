@@ -1,0 +1,70 @@
+# Mote
+
+An ultra-light media center that is just a static web page. Open a magnet link, browse, and stream video and music — no server, no build step.
+
+- Open a magnet link / info-hash / `.torrent` (paste, drop, or the Open button)
+- Browse the file tree; preview video, audio, images, text; subtitles (.srt/.vtt) auto-attach
+- Streaming uses a service worker (`sw.min.js`) + WebTorrent; pieces are cached in the browser's private OPFS
+  (temporary, wiped on reload / when the torrent is closed). Torrents are added *deselected*: nothing downloads until you play or save.
+- Save to disk: single file or whole torrent (Chromium: File System Access API; other browsers fall back to the download manager)
+- Library: magnets + file lists + inferred/embedded metadata (+ tiny thumbnails) in one deflate-compressed localStorage blob. Export/import JSON.
+- Media catalogue: Video tab (series by season, movies) and Music tab (artist → album), from filename inference, ID3/FLAC tags, and the media element.
+- Share links: `#m=<base64url>` = binary-packed infohash + name + optional file index / start time / "stream" flag
+  (+ non-default trackers, deflated). Typical link is ~75 characters in total.
+
+## Run
+Needs a secure context (https or localhost) for service workers:
+
+    python -m http.server 8137      # then open http://localhost:8137
+
+Deploy by copying the folder to any static host (GitHub Pages, Netlify, S3).
+
+## Limits (inherent to browsers)
+Browsers can only talk to **WebRTC** peers. Swarms with only TCP/UDP peers can't be reached; magnets work when
+the swarm has WebTorrent-capable seeds / WebSocket trackers (a few are added automatically) or a web seed (`ws=`).
+Playback is limited to what the browser decodes (mp4/h264, webm, mp3, flac, aac, ogg...; mkv often works in Chromium; others: download).
+
+Vendored: `vendor/webtorrent.min.js` and `sw.min.js` (WebTorrent 3.0.21, MIT).
+
+## Bridge (reach every swarm)
+`bridge/` is a small Rust program (librqbit) that makes the real BitTorrent connections (TCP/uTP/DHT/UDP trackers) for the page.
+
+    cd bridge && MOTE_SITE=https://your.site cargo build --release
+    ./target/release/mote-bridge          # opens <site>/#b=<port>.<token>, pairing the page
+
+- Loopback only, secret per-run token, Host + Origin checks; pieces go to a temp dir deleted on exit (and after 90 s with no page connected).
+- Routes: `POST /t`, `GET /t/<hash>/<i>` (Range), `DELETE /t/<hash>`, `GET /events` (SSE).
+- Flags: `--site <url>`, `--no-open`. The page falls back to in-browser WebRTC when no bridge answers.
+
+## Fix audio (ffmpeg.wasm)
+Browsers can't decode AC3 / E-AC3 / DTS / TrueHD audio (common in MKV WEBRips), so such videos would play silently.
+Before playback starts, a hidden muted copy of the video probes whether any audio gets decoded (Chromium: decoded-byte
+counter; Firefox: `mozHasAudio`; elsewhere: filename hints). If not, **neither video nor audio starts** until converted audio is
+ready:
+
+1. the file is copied into temporary browser storage (deleted on close),
+2. ffmpeg.wasm (`vendor/ffmpeg/`, ~32 MB, loaded only on first use) converts the first audio track in 10 s chunks, starting at the
+   playhead, to stereo PCM that is scheduled through WebAudio in lock-step with the `<video>`,
+3. playback is released once 20 s of audio is ahead; if it ever drops under 3 s (or you seek outside the buffer) both pause
+   and resume when 20 s is ahead again. Seek / pause / volume / speed all work; a drift check re-locks the clocks.
+
+Video is never re-encoded. The footer button does the same on demand. Limits: the whole file is fetched before any playback
+(for the conversion to read), first audio track only, stereo downmix, single-threaded wasm.
+
+## Phone / other devices on your LAN
+    python -m http.server 8137 --bind 0.0.0.0
+    ./bridge/target/debug/mote-bridge --lan --site http://<your-pc-ip>:8137
+
+`--lan` listens on all interfaces and prints a pairing link to open on the phone. Without it the bridge is loopback-only.
+In LAN mode `Host` may be an IPv4 literal (never a hostname) and `Origin` may be any IPv4 literal on the site's port; the token still
+gates everything. Plain http means the page is not a secure context there, so in-page WebTorrent (service worker) and
+Fix audio (OPFS) are unavailable on the phone; bridge playback works. Allow both programs through the Windows firewall.
+
+## Development
+    npm ci
+    npm run check        # eslint + unit tests with enforced coverage + build dist/
+
+Bridge: `cd bridge && cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo test --locked`.
+
+CI (`.github/workflows/ci.yml`) runs all of the above on every PR and deploys `dist/` to GitHub Pages from `main`.
+The rules for contributing (tests and coverage are gates) are in [CLAUDE.md](CLAUDE.md).

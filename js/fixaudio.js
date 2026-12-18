@@ -1,0 +1,219 @@
+// "Fix audio": browsers can't decode AC3 / E-AC3 / DTS / TrueHD audio (typical in MKV WEBRips).
+//
+// ffmpeg.wasm converts ONLY the first audio track, in short chunks starting at the playhead, to PCM that is
+// scheduled through WebAudio in lock-step with the <video>. Video and audio are both held until the converted
+// audio is comfortably AHEAD of the playhead, and held again if it ever falls behind (or after a far seek).
+// The wasm core (~32 MB) is fetched lazily, the first time this is needed. Video is never re-encoded.
+
+const CH = 10 // seconds of audio per conversion chunk
+const SR = 48000
+const AHEAD = 90 // keep converting until this far past the playhead
+const BACK = 30 // keep this much behind the playhead (for small rewinds)
+const START = 20 // buffered seconds needed before (re)starting playback
+const MIN = 3 // below this while playing -> pause both and rebuffer
+
+const sleep = ms => new Promise(r => setTimeout(r, ms))
+
+let ff = null
+let loading = null
+let lastLog = []
+
+async function core () {
+  if (ff) return ff
+  if (loading) return loading
+  loading = (async () => {
+    const { FFmpeg } = await import('../vendor/ffmpeg/index.js')
+    const f = new FFmpeg()
+    f.on('log', ({ message }) => { lastLog.push(message); if (lastLog.length > 40) lastLog.shift() })
+    await f.load({
+      coreURL: new URL('../vendor/ffmpeg/ffmpeg-core.js', import.meta.url).href,
+      wasmURL: new URL('../vendor/ffmpeg/ffmpeg-core.wasm', import.meta.url).href
+    })
+    ff = f
+    return f
+  })()
+  loading.catch(() => { loading = null })
+  return loading
+}
+
+export { core as ffmpeg }
+export function cancel () { try { ff?.terminate() } catch { /* already gone */ } ff = null; loading = null }
+
+/** Convert one chunk to an AudioBuffer (null = past the end). Exported for tests. */
+export async function convertChunk (ctx, idx, mountPath = '/in/input') {
+  const f = await core()
+  lastLog = []
+  const out = `/c${idx % 4}.pcm`
+  const code = await f.exec(['-hide_banner', '-ss', String(idx * CH), '-t', String(CH), '-i', mountPath,
+    '-map', '0:a:0', '-vn', '-sn', '-dn', '-ac', '2', '-ar', String(SR), '-f', 's16le', '-y', out])
+  const tail = lastLog.slice(-4).join(' | ')
+  if (code !== 0) {
+    if (idx === 0 || /matches no streams|no audio/i.test(tail)) throw new Error('ffmpeg could not read the audio: ' + tail)
+    return null
+  }
+  let data
+  try { data = await f.readFile(out) } catch { data = new Uint8Array(0) }
+  await f.deleteFile(out).catch(() => {})
+  const n = Math.floor(data.byteLength / 4)
+  if (!n) return null
+  // The audio stream may start slightly after t=0 (codec delay, ~35 ms for AC3). Later chunks are cut at exact
+  // offsets so they stay aligned; for the first one, pad the front so it lines up too.
+  const short = CH * SR - n
+  const pad = idx === 0 && short > 0 && short < 0.25 * SR ? short : 0
+  const buf = ctx.createBuffer(2, n + pad, SR)
+  const l = buf.getChannelData(0); const r = buf.getChannelData(1)
+  const dv = new DataView(data.buffer, data.byteOffset, data.byteLength)
+  for (let i = 0; i < n; i++) { l[pad + i] = dv.getInt16(i * 4, true) / 32768; r[pad + i] = dv.getInt16(i * 4 + 2, true) / 32768 }
+  return buf
+}
+
+export class PcmPlayer {
+  /** file: lazily disk-backed File of the whole media file. video: the <video> to accompany. say(text): status sink. */
+  constructor (file, video, say = () => {}) {
+    this.file = new File([file], 'input') // mounted read-only; ffmpeg probes content, so no extension needed
+    this.v = video; this.say = say
+    this.chunks = new Map(); this.lastIdx = Infinity
+    this.closed = false; this.holding = false; this.expectPause = false; this.want = false
+    this.ctx = new AudioContext({ sampleRate: SR })
+    this.gain = this.ctx.createGain(); this.gain.connect(this.ctx.destination)
+    this.sources = new Set(); this.sched = new Set(); this.cb = 0; this.mb = 0
+    this.offs = []
+    this.onFail = () => {}
+  }
+
+  /** Resolves once enough audio is ready and playback has been released. wantPlay: should we play when ready? */
+  start (wantPlay) {
+    this.want = wantPlay
+    this.hold()
+    const v = this.v
+    const on = (ev, fn) => { v.addEventListener(ev, fn); this.offs.push(() => v.removeEventListener(ev, fn)) }
+    on('play', () => { this.want = true; if (this.holding) { this.expectPause = true; v.pause() } else this.schedule() })
+    on('playing', () => { if (!this.holding) this.schedule() })
+    on('pause', () => { if (this.expectPause) this.expectPause = false; else this.want = false; this.stopAll() })
+    on('waiting', () => this.stopAll())
+    on('seeking', () => this.stopAll())
+    on('seeked', () => { if (!this.holding && !v.paused) { if (this.ahead() >= MIN) this.schedule(); else this.hold('Buffering audio…') } })
+    on('ratechange', () => this.schedule())
+    on('volumechange', () => { this.gain.gain.value = v.muted ? 0 : v.volume })
+    on('ended', () => this.stopAll())
+    this.gain.gain.value = v.muted ? 0 : v.volume
+    this.timer = setInterval(() => this.check(), 250)
+    this.run().catch(e => this.fail(e))
+    return new Promise(res => { this._ready = res })
+  }
+
+  destroy () {
+    this.closed = true
+    clearInterval(this.timer)
+    this.offs.forEach(f => f()); this.offs = []
+    this.stopAll()
+    this._ready?.(); this._ready = null
+    this.ctx.close().catch(() => {})
+    cancel()
+  }
+
+  fail (e) {
+    if (this.closed) return
+    this.say('Could not convert audio: ' + (e.message || e))
+    this.destroy()
+    this.onFail(e)
+    if (this.want) this.v.play().catch(() => {}) // fall back to silent playback rather than a frozen video
+  }
+
+  /** Seconds of contiguous converted audio ahead of the playhead (Infinity once the end is buffered). */
+  ahead () {
+    const t = this.v.currentTime
+    let i = Math.floor(t / CH); let end = i * CH
+    for (;;) {
+      if (i > this.lastIdx) return Infinity
+      const b = this.chunks.get(i)
+      if (!b) break
+      end = i * CH + b.duration; i++
+    }
+    return Math.max(0, end - t)
+  }
+
+  hold (msg) {
+    if (!this.holding) {
+      this.holding = true
+      if (!this.v.paused) { this.want = true; this.expectPause = true; this.v.pause() }
+      this.stopAll()
+    }
+    if (msg) this.say(msg)
+  }
+
+  release () {
+    this.holding = false
+    this._ready?.(); this._ready = null
+    this.say('')
+    if (this.want) this.v.play().catch(() => {})
+  }
+
+  check () {
+    if (this.closed) return
+    const a = this.ahead()
+    if (this.holding) {
+      if (a >= START) return this.release()
+      return this.say(`Converting audio… ${Math.min(START, Math.floor(a))}s of ${START}s ready before playback`)
+    }
+    if (this.v.paused || this.v.seeking) return
+    if (a < MIN) return this.hold('Buffering audio…')
+    const exp = this.mb + (this.ctx.currentTime - this.cb) * this.v.playbackRate
+    if (Math.abs(exp - this.v.currentTime) > 0.15) this.schedule() // video clock and audio clock drifted: re-lock
+  }
+
+  async run () {
+    const f = await core()
+    await f.createDir('/in').catch(() => {})
+    await f.mount('WORKERFS', { files: [this.file] }, '/in')
+    while (!this.closed) {
+      const pi = Math.floor(this.v.currentTime / CH)
+      for (const k of this.chunks.keys()) if (k < pi - BACK / CH) this.chunks.delete(k)
+      let idx = null
+      for (let i = pi; i <= Math.min(this.lastIdx, pi + Math.ceil(AHEAD / CH)); i++) if (!this.chunks.has(i)) { idx = i; break }
+      if (idx === null) { await sleep(300); continue }
+      const buf = await convertChunk(this.ctx, idx)
+      if (this.closed) return
+      if (!buf) { this.lastIdx = Math.min(this.lastIdx, idx - 1); continue }
+      this.chunks.set(idx, buf)
+      if (buf.duration < CH * 0.98) this.lastIdx = Math.min(this.lastIdx, idx)
+      if (!this.holding && !this.v.paused && !this.v.seeking) this.playChunk(idx, buf)
+    }
+  }
+
+  stopAll () {
+    for (const s of this.sources) { try { s.onended = null; s.stop() } catch { /* already stopped */ } }
+    this.sources.clear(); this.sched.clear()
+  }
+
+  schedule () {
+    this.stopAll()
+    if (this.closed || this.holding || this.v.paused || this.v.seeking) return
+    this.ctx.resume().catch(() => {})
+    this.cb = this.ctx.currentTime + 0.06
+    this.mb = this.v.currentTime
+    for (let i = Math.floor(this.mb / CH); ; i++) {
+      const b = this.chunks.get(i)
+      if (!b) break
+      this.playChunk(i, b)
+    }
+  }
+
+  playChunk (i, b) {
+    if (this.sched.has(i)) return
+    const rate = this.v.playbackRate
+    const s = i * CH
+    if (s + b.duration <= this.mb) return
+    let offset = Math.max(0, this.mb - s)
+    let when = this.cb + (Math.max(s, this.mb) - this.mb) / rate
+    const now = this.ctx.currentTime
+    if (when < now) { offset += (now - when) * rate; when = now } // late: skip into the buffer
+    if (offset >= b.duration) return
+    const src = this.ctx.createBufferSource()
+    src.buffer = b; src.playbackRate.value = rate
+    src.connect(this.gain)
+    src.onended = () => this.sources.delete(src)
+    src.start(when, offset)
+    this.sources.add(src); this.sched.add(i)
+  }
+}

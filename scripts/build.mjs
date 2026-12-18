@@ -1,0 +1,18 @@
+// Assemble the static site into dist/. There is no bundler: the page is plain ES modules, so
+// "build" means copying exactly the files the browser needs and refusing to ship anything else.
+import { cp, rm, mkdir, writeFile, stat } from 'node:fs/promises'
+import { fileURLToPath } from 'node:url'
+import { dirname, join } from 'node:path'
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..')
+const out = join(root, 'dist')
+const ENTRIES = ['index.html', 'style.css', 'sw.min.js', 'js', 'vendor']
+
+await rm(out, { recursive: true, force: true })
+await mkdir(out, { recursive: true })
+for (const e of ENTRIES) {
+  await stat(join(root, e)) // throws (fails the build) if a required file is missing
+  await cp(join(root, e), join(out, e), { recursive: true })
+}
+await writeFile(join(out, '.nojekyll'), '') // serve files as-is (no Jekyll processing)
+console.log('built dist/:', ENTRIES.join(', '))

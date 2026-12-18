@@ -1,0 +1,23 @@
+{
+  "name": "mote",
+  "version": "1.0.0",
+  "description": "An ultra-light media center: a static page that streams magnet links, plus an optional tiny Rust bridge.",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "lint": "eslint .",
+    "test": "vitest run",
+    "coverage": "vitest run --coverage",
+    "build": "node scripts/build.mjs",
+    "check": "npm run lint && npm run coverage && npm run build"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@vitest/coverage-v8": "^5.1.2",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.0",
+    "vitest": "^5.1.2"
+  }
+}

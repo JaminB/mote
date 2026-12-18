@@ -1,0 +1,80 @@
+// Thin wrapper around WebTorrent: one client, a service-worker stream server,
+// and torrents that are added "deselected" so NOTHING downloads until the user
+// streams or saves a file. Pieces land in the browser's private OPFS (temporary,
+// wiped on next load / when the torrent is destroyed).
+import WebTorrent from '../vendor/webtorrent.min.js'
+import { DEFAULT_WS_TRACKERS } from './codec.js'
+import * as bridge from './bridge.js'
+
+// 'bridge' = local Rust bridge (real TCP/UDP/DHT peers); 'webtorrent' = in-page WebRTC-only fallback
+export let mode = 'webtorrent'
+export async function init () { if (await bridge.probe()) mode = 'bridge' }
+export const pair = bridge.pair
+export const forgetBridge = () => { bridge.forgetPairing(); mode = 'webtorrent' }
+
+let clientP = null
+
+export function supported () {
+  if (mode === 'bridge') return true
+  return 'serviceWorker' in navigator && window.isSecureContext && 'RTCPeerConnection' in window
+}
+
+export function getClient () {
+  if (clientP) return clientP
+  clientP = (async () => {
+    if (!supported()) throw new Error('This page must be served over https:// (or localhost) in a browser with WebRTC and service workers.')
+    const reg = await navigator.serviceWorker.register('./sw.min.js', { scope: './' })
+    await navigator.serviceWorker.ready
+    if (!navigator.serviceWorker.controller) {
+      // first visit: wait for the worker to claim this page so stream URLs resolve
+      await new Promise(resolve => {
+        navigator.serviceWorker.addEventListener('controllerchange', resolve, { once: true })
+        setTimeout(resolve, 1500)
+      })
+    }
+    const client = new WebTorrent({ maxConns: 55 })
+    client.on('error', err => console.error('[webtorrent]', err))
+    client.createServer({ controller: reg })
+    return client
+  })()
+  clientP.catch(() => { clientP = null })
+  return clientP
+}
+
+const opts = extra => ({
+  announce: DEFAULT_WS_TRACKERS,
+  deselect: true,
+  destroyStoreOnDestroy: true,
+  ...extra
+})
+
+// source: magnet URI string | Uint8Array (.torrent bytes)
+export async function add (source, extra) {
+  if (mode === 'bridge') return bridge.add(source)
+  const client = await getClient()
+  return new Promise((resolve, reject) => {
+    let t
+    try { t = client.add(source, opts(extra)) } catch (e) { return reject(e) }
+    t.once('error', reject)
+    if (t.infoHash) resolve(t)
+    else { t.once('infoHash', () => resolve(t)); t.once('metadata', () => resolve(t)) }
+  })
+}
+
+export async function find (hash) {
+  if (mode === 'bridge') return bridge.find(hash)
+  const client = await getClient()
+  return (await client.get(hash)) || null
+}
+
+export function destroy (torrent) {
+  return new Promise(resolve => {
+    if (mode === 'bridge') return torrent.destroy({}, resolve)
+    try { torrent.destroy({ destroyStore: true }, resolve) } catch { resolve() }
+  })
+}
+
+export async function all () {
+  if (mode === 'bridge') return []
+  return (await getClient()).torrents
+}

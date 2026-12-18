@@ -1,0 +1,82 @@
+import { describe, it, expect } from 'vitest'
+import { parseFile, classifyTorrent, kindOf, extOf } from '../js/infer.js'
+
+describe('extOf / kindOf', () => {
+  it.each([
+    ['a/b.MKV', 'mkv', 'video'], ['x.flac', 'flac', 'audio'], ['c.PNG', 'png', 'image'],
+    ['s.srt', 'srt', 'subtitle'], ['r.nfo', 'nfo', 'text'], ['noext', '', 'other'], ['a.zzz', 'zzz', 'other']
+  ])('%s', (p, ext, kind) => { expect(extOf(p)).toBe(ext); expect(kindOf(p)).toBe(kind) })
+})
+
+describe('parseFile: video', () => {
+  it('reads a scene-style movie name', () => {
+    const m = parseFile('Dune.Part.Two.2024.2160p.WEB-DL.DDP5.1.Atmos.HDR10.x265-GROUP.mkv', 5)
+    expect(m).toMatchObject({ kind: 'video', title: 'Dune Part Two', year: 2024, resolution: '2160p', source: 'WEB-DL', vcodec: 'x265', hdr: 'HDR10', group: 'GROUP', size: 5 })
+    expect(m.label).toBe('Dune Part Two (2024)')
+  })
+  it('reads SxxExx episodes and labels them', () => {
+    const m = parseFile('The.Show.S02E07.720p.HDTV.x264-ABC.mp4')
+    expect(m).toMatchObject({ show: 'The Show', season: 2, episode: 7, resolution: '720p', source: 'HDTV' })
+    expect(m.label).toBe('The Show · S02E07')
+  })
+  it('reads double episodes and NxNN style', () => {
+    expect(parseFile('Show.S01E01-E02.mkv')).toMatchObject({ season: 1, episode: 1, episodeEnd: 2 })
+    expect(parseFile('Show 3x05.mkv')).toMatchObject({ season: 3, episode: 5 })
+  })
+  it('uses the last plausible year ("2001 A Space Odyssey (1968)")', () => {
+    const m = parseFile('2001 A Space Odyssey (1968) BRRip 1080p.mkv')
+    expect(m).toMatchObject({ title: '2001 A Space Odyssey', year: 1968, source: 'BRRip', resolution: '1080p' })
+  })
+  it('normalises 4k/UHD to 2160p and source tags', () => {
+    expect(parseFile('Movie.2020.4K.BluRay.mkv')).toMatchObject({ resolution: '2160p', source: 'BluRay' })
+    expect(parseFile('Movie.2020.AMZN.WEBRip.mkv').source).toBe('WEBRip')
+  })
+  it('drops a leading [Group] tag and reads audio codec', () => {
+    const m = parseFile('[Fansub] Cool Anime - 05 [1080p] AAC.mkv')
+    expect(m.title).toContain('Cool Anime')
+    expect(m.acodec).toBe('AAC')
+  })
+  it('falls back to the folder when the filename has no title', () => {
+    expect(parseFile('Great Show/Season 1/S01E03.mkv')).toMatchObject({ show: 'Great Show', season: 1, episode: 3 })
+    expect(parseFile('My Film (2011)/1080p.mkv').title).toBe('My Film')
+  })
+})
+
+describe('parseFile: audio', () => {
+  it('reads artist/album/track from folders', () => {
+    const m = parseFile('Björk/Homogenic (1997)/03 - Jóga.flac')
+    expect(m).toMatchObject({ kind: 'audio', artist: 'Björk', album: 'Homogenic', year: 1997, track: 3, title: 'Jóga' })
+    expect(m.label).toBe('03 · Jóga')
+  })
+  it('splits "Artist - Album" folders and "Artist - Title" files', () => {
+    expect(parseFile('Daft Punk - Discovery/01 One More Time.mp3')).toMatchObject({ artist: 'Daft Punk', album: 'Discovery', track: 1 })
+    expect(parseFile('Loose/Artist X - Song Y.mp3')).toMatchObject({ artist: 'Artist X', title: 'Song Y' })
+  })
+  it('records disc numbers and skips disc folders as albums', () => {
+    expect(parseFile('Band/Album/CD2/04. Song.mp3')).toMatchObject({ disc: 2, album: 'Album', artist: 'Band', track: 4 })
+  })
+  it('handles a bare filename', () => expect(parseFile('song.mp3')).toMatchObject({ title: 'song', kind: 'audio' }))
+})
+
+describe('parseFile: other', () => {
+  it('cleans the title of non-media files', () => expect(parseFile('some_readme.nfo').title).toBe('some readme'))
+})
+
+describe('classifyTorrent', () => {
+  const f = (p, l = 10) => ({ m: parseFile(p, l), l })
+  it('one video is a movie', () => expect(classifyTorrent([f('A.2020.mkv'), f('A.srt')])).toMatchObject({ kind: 'movie', media: 1, size: 20 }))
+  it('several episodes are a series', () => {
+    const c = classifyTorrent([f('S.S01E01.mkv'), f('S.S01E02.mkv'), f('S.S02E01.mkv')])
+    expect(c).toMatchObject({ kind: 'series', detail: '2 seasons · 3 episodes' })
+  })
+  it('several unrelated videos are "video"', () => expect(classifyTorrent([f('a.mkv'), f('b.mkv')])).toMatchObject({ kind: 'video', detail: '2 videos' }))
+  it('one album is an album, mixed albums are music, one file is a track', () => {
+    expect(classifyTorrent([f('X/Al/01 a.mp3'), f('X/Al/02 b.mp3')]).kind).toBe('album')
+    expect(classifyTorrent([f('X/Al/01 a.mp3'), f('Y/Bl/01 b.mp3')]).kind).toBe('music')
+    expect(classifyTorrent([f('a.mp3')])).toMatchObject({ kind: 'track', detail: '1 track' })
+  })
+  it('images and unknowns', () => {
+    expect(classifyTorrent([f('a.jpg'), f('b.png')])).toMatchObject({ kind: 'images', detail: '2 images' })
+    expect(classifyTorrent([f('a.zip')]).kind).toBe('other')
+  })
+})

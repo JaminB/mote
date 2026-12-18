@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Mote — an ultra-light media center</title>
+<meta name="description" content="Mote: an ultra-light media center. Stream video and music straight from a magnet link, right in your browser.">
+<meta name="theme-color" content="#0b0b10">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%23ff6b9a'/%3E%3Cstop offset='1' stop-color='%236a7bff'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='8' fill='%230b0b10'/%3E%3Cpath d='M8 24V15a8 8 0 0 1 16 0v9h-5v-9a3 3 0 0 0-6 0v9z' fill='url(%23g)'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="#/"><svg viewBox="0 0 32 32" width="26" height="26"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff6b9a"/><stop offset="1" stop-color="#6a7bff"/></linearGradient></defs><path d="M6 27V15a10 10 0 0 1 20 0v12h-6.5V15a3.5 3.5 0 0 0-7 0v12z" fill="url(#lg)"/></svg><span>Mote</span></a>
+  <nav id="tabs" class="tabs"></nav>
+  <div class="spacer"></div>
+  <button id="mode" class="ghost mode" title=""></button>
+  <button id="btn-open" class="ghost" title="Open a magnet link or .torrent file">Open</button>
+</header>
+<main id="view"></main>
+<div id="dock" class="dock" hidden></div>
+<div id="theater" class="theater" hidden></div>
+<div id="modal" class="modal" hidden></div>
+<div id="toasts" class="toasts"></div>
+<div id="drop" class="dropveil" hidden><div>Drop a .torrent file or magnet link</div></div>
+<input id="file-input" type="file" accept=".torrent,application/x-bittorrent" hidden>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

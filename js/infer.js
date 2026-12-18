@@ -1,0 +1,143 @@
+// Infer as much as we can about a file from its path alone (scene-style names,
+// "Artist/Album/01 - Title.mp3" layouts, etc). Embedded tags (tags.js) and the
+// media element (duration / dimensions) refine this later.
+
+const EXT = {
+  video: 'mp4 m4v webm mkv mov avi ogv ts m2ts wmv flv mpg mpeg 3gp',
+  audio: 'mp3 flac wav ogg oga opus m4a aac wma aiff aif alac mka weba',
+  image: 'jpg jpeg png gif webp avif bmp svg',
+  subtitle: 'srt vtt ass ssa sub',
+  text: 'txt nfo md log cue'
+}
+const KIND_BY_EXT = {}
+for (const [k, v] of Object.entries(EXT)) for (const e of v.split(' ')) KIND_BY_EXT[e] = k
+
+export const extOf = p => (p.match(/\.([a-z0-9]{1,5})$/i) || ['', ''])[1].toLowerCase()
+export const kindOf = p => KIND_BY_EXT[extOf(p)] || 'other'
+
+const RX = {
+  se: /\bS(\d{1,2})[ ._-]?E(\d{1,3})(?:[-E]+E?(\d{1,3}))?\b/i,
+  nx: /\b(\d{1,2})x(\d{2,3})\b/i,
+  year: /(?:^|[\s([._-])((?:19|20)\d{2})(?=$|[\s)\]._-])/,
+  res: /\b(2160p|1440p|1080p|720p|576p|480p|4k|uhd)\b/i,
+  src: /\b(blu-?ray|bdrip|brrip|web-?dl|web-?rip|hdtv|dvdrip|hdrip|remux|hdcam|camrip|telesync|amzn|nf|dsnp|hmax)\b/i,
+  vc: /\b(x264|x265|h\.?264|h\.?265|hevc|av1|xvid|divx|vp9|10bit)\b/i,
+  ac: /\b(aac(?:2\.0)?|ac3|eac3|dd5\.?1|dts(?:-hd)?(?:-ma)?|flac|truehd|atmos|opus)\b/i,
+  hdr: /\b(hdr10\+?|hdr|dolby[ .]?vision)\b/i
+}
+const SRC = { webdl: 'WEB-DL', webrip: 'WEBRip', bluray: 'BluRay', bdrip: 'BDRip', brrip: 'BRRip', hdtv: 'HDTV', dvdrip: 'DVDRip', hdrip: 'HDRip', remux: 'Remux', hdcam: 'CAM', camrip: 'CAM', telesync: 'TS', amzn: 'Amazon', nf: 'Netflix', dsnp: 'Disney+', hmax: 'Max' }
+const SERVICES = new Set(['amzn', 'nf', 'dsnp', 'hmax'])
+const clean = s => s.replace(/[._]+/g, ' ').replace(/\s+/g, ' ').replace(/^[\s\-–]+|[\s\-–]+$/g, '').trim()
+const title = s => s.replace(/\b([a-z])([a-z']*)/gi, (m, a, b) => (b.length || /^[a-z]$/i.test(m)) ? a.toUpperCase() + b : m)
+const stripBrackets = s => s.replace(/^\s*[[(][^\])]*[\])]\s*/, '').replace(/\s*[[(][^\])]*[\])]\s*$/g, '')
+
+export function parseFile (path, length = 0) {
+  const parts = path.split('/')
+  const fname = parts.pop()
+  const ext = extOf(fname)
+  const kind = KIND_BY_EXT[ext] || 'other'
+  const base = fname.replace(/\.[a-z0-9]{1,5}$/i, '')
+  const m = { kind, ext, size: length }
+  if (kind === 'video') parseVideo(m, base, parts)
+  else if (kind === 'audio') parseAudio(m, base, parts)
+  else m.title = clean(base)
+  m.label = labelOf(m)
+  return m
+}
+
+function parseVideo (m, base, folders) {
+  let b = base.replace(/^\s*\[[^\]]*\]\s*/, '') // leading [Group]
+  const g = b.match(/-([A-Za-z0-9]{2,12})$/)
+  if (g && !/^(\d+p|x26[45]|hevc|aac|dl|rip|e\d{1,3})$/i.test(g[1])) { m.group = g[1]; b = b.slice(0, g.index) }
+  const norm = b.replace(/[._]+/g, ' ')
+  let cut = norm.length
+  const mark = (rx, fn) => {
+    const r = norm.match(rx)
+    if (r) { fn(r); const at = rx === RX.year ? r.index : r.index; if (at < cut && at > 0) cut = at }
+    return r
+  }
+  let ep = mark(RX.se, r => { m.season = +r[1]; m.episode = +r[2]; if (r[3]) m.episodeEnd = +r[3] })
+  if (!ep) mark(RX.nx, r => { m.season = +r[1]; m.episode = +r[2] })
+  // last plausible year wins ("2001 A Space Odyssey 1968")
+  const ys = [...norm.matchAll(new RegExp(RX.year.source, 'g'))].filter(y => y.index > 0 || norm.slice(y[1].length).trim())
+  const yl = ys[ys.length - 1]
+  if (yl) { m.year = +yl[1]; const at = yl.index; if (at > 0 && at < cut) cut = at }
+  mark(RX.res, r => { m.resolution = /4k|uhd/i.test(r[1]) ? '2160p' : r[1].toLowerCase() })
+  // A streaming-service tag (AMZN, NF...) must not shadow the real source (WEBRip, BluRay...)
+  const srcs = [...norm.matchAll(new RegExp(RX.src.source, 'gi'))]
+  const srcKey = r => r[1].replace(/-/g, '').toLowerCase()
+  const real = srcs.find(r => !SERVICES.has(srcKey(r))) || srcs[0]
+  if (real) { m.source = SRC[srcKey(real)] || real[1]; if (real.index > 0 && real.index < cut) cut = real.index }
+  mark(RX.vc, r => { m.vcodec = r[1].toLowerCase().replace('h.', 'h').replace('h264', 'x264').replace('h265', 'x265') })
+  mark(RX.ac, r => { m.acodec = r[1].toUpperCase() })
+  mark(RX.hdr, r => { m.hdr = r[1].toUpperCase() })
+  let t = clean(stripBrackets(norm.slice(0, cut)))
+  if (RX.res.test(t) && t.length <= 5) t = '' // a bare "1080p.mkv" has no title of its own
+  if (!t || t.length < 2) {
+    // fall back to nearest folder that is not just "Season 1"
+    const f = [...folders].reverse().find(x => !/^(season|series|s)\s*\d+$/i.test(x) && x.length > 1)
+    t = f ? clean(f.replace(/[\s([._-]*(?:19|20)\d{2}[)\]]?\s*$/, '')) : clean(base)
+  }
+  // In a folder structure like Show/Season 1/ep.mkv, the show lives in the folder
+  if (m.season != null && (/^\s*(e|ep|episode)?\s*\d+\s*$/i.test(t) || /^S\d{1,2}[ ._-]?E\d{1,3}/i.test(t) || t.length < 2)) {
+    const f = folders.find(x => !/^(season|series)\s*\d+$/i.test(x))
+    if (f) t = clean(f)
+  }
+  m.title = title(t)
+  if (m.season != null) m.show = m.title
+}
+
+function parseAudio (m, base, folders) {
+  const dirs = folders.filter(f => !/^(cd|disc|disk)\s*\d+$/i.test(f))
+  const disc = folders.map(f => f.match(/^(?:cd|disc|disk)\s*(\d+)$/i)).find(Boolean)
+  if (disc) m.disc = +disc[1]
+  let name = clean(base)
+  const tr = name.match(/^(\d{1,3})(?:\/\d+)?\s*[-.)\]]?\s+(.+)$/)
+  if (tr) { m.track = +tr[1]; name = tr[2] }
+  // album / artist from folders
+  const albumDir = dirs[dirs.length - 1]
+  const artistDir = dirs.length > 1 ? dirs[dirs.length - 2] : null
+  const albumRaw = albumDir && clean(albumDir)
+  if (albumRaw) {
+    const y = albumRaw.match(RX.year)
+    if (y) m.year = +y[1]
+    let a = albumRaw.replace(/[[(][^\])]*[\])]/g, ' ').replace(/\s+/g, ' ').trim()
+    const dash = a.match(/^(.+?)\s+-\s+(.+)$/) // "Artist - Album"
+    if (dash && !artistDir) { m.artist = dash[1]; a = dash[2] }
+    m.album = a
+  }
+  if (artistDir) m.artist = clean(artistDir)
+  const dash = name.match(/^(.+?)\s+-\s+(.+)$/)
+  if (dash) { if (!m.artist) m.artist = dash[1]; name = dash[2] }
+  m.title = name
+}
+
+function labelOf (m) {
+  if (m.kind === 'video') {
+    if (m.season != null) return `${m.show || m.title} · S${String(m.season).padStart(2, '0')}E${String(m.episode).padStart(2, '0')}`
+    return m.year ? `${m.title} (${m.year})` : m.title
+  }
+  if (m.kind === 'audio') {
+    return (m.track ? String(m.track).padStart(2, '0') + ' · ' : '') + m.title
+  }
+  return m.title
+}
+
+// Describe the whole torrent from its files.
+export function classifyTorrent (files) {
+  const c = { video: 0, audio: 0, image: 0, other: 0, subtitle: 0, text: 0 }
+  let size = 0
+  for (const f of files) { c[f.m.kind] = (c[f.m.kind] || 0) + 1; size += f.l }
+  const media = c.video + c.audio
+  let kind = 'other'
+  let detail = ''
+  if (c.video && c.video >= c.audio) {
+    const eps = files.filter(f => f.m.kind === 'video' && f.m.season != null)
+    if (eps.length > 1) { kind = 'series'; const s = new Set(eps.map(f => f.m.season)); detail = `${s.size} season${s.size > 1 ? 's' : ''} · ${eps.length} episodes` } else if (c.video === 1) { kind = 'movie' } else { kind = 'video'; detail = `${c.video} videos` }
+  } else if (c.audio) {
+    const albums = new Set(files.filter(f => f.m.kind === 'audio').map(f => f.m.album || ''))
+    kind = albums.size === 1 && c.audio > 1 ? 'album' : (c.audio === 1 ? 'track' : 'music')
+    detail = `${c.audio} track${c.audio > 1 ? 's' : ''}`
+  } else if (c.image) { kind = 'images'; detail = `${c.image} images` }
+  return { kind, detail, media, counts: c, size }
+}
