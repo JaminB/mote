@@ -1,0 +1,135 @@
+// Just enough Matroska (MKV / WebM) to find where a moment lives in the file.
+//
+// "Fix audio" must hand ffmpeg the audio around the playhead. Copying a multi-GB file first takes
+// minutes, so instead we read the file's own index (Cues: time -> cluster byte offset) and fetch
+// only the header plus the clusters that cover the wanted seconds.
+//
+// read(start, length) -> Promise<Uint8Array> is the only I/O; everything else is pure.
+
+const ID = { EBML: 0x1a45dfa3, SEGMENT: 0x18538067, SEEKHEAD: 0x114d9b74, SEEK: 0x4dbb, SEEKID: 0x53ab, SEEKPOS: 0x53ac, INFO: 0x1549a966, SCALE: 0x2ad7b1, DURATION: 0x4489, CLUSTER: 0x1f43b675, CUES: 0x1c53bb6b, CUEPOINT: 0xbb, CUETIME: 0xb3, CUETRACKPOS: 0xb7, CUECLUSTERPOS: 0xf1 }
+const MAX_LEVEL1 = 400 // level-1 elements to step over before the first cluster (attachments, tags...)
+const MAX_BODY = 48 * 1024 * 1024 // refuse absurd SeekHead / Info / Cues sizes
+
+/** Element header at offset o: { id, size (-1 = unknown), len (header bytes) }, or null if bytes run out. */
+export function readHeader (b, o = 0) {
+  const first = b[o]
+  if (first === undefined || first === 0) return null
+  let idLen = 1
+  while (idLen <= 4 && !(first & (0x80 >> (idLen - 1)))) idLen++
+  if (idLen > 4 || o + idLen >= b.length) return null
+  let id = 0
+  for (let i = 0; i < idLen; i++) id = id * 256 + b[o + i]
+  const s0 = b[o + idLen]
+  if (s0 === 0) return null
+  let sLen = 1
+  while (sLen <= 8 && !(s0 & (0x80 >> (sLen - 1)))) sLen++
+  if (sLen > 8 || o + idLen + sLen > b.length) return null
+  let size = s0 & (0xff >> sLen)
+  let allOnes = size === (0xff >> sLen)
+  for (let i = 1; i < sLen; i++) { const v = b[o + idLen + i]; if (v !== 0xff) allOnes = false; size = size * 256 + v }
+  return { id, size: allOnes ? -1 : size, len: idLen + sLen }
+}
+
+export function readUint (b) { let n = 0; for (const v of b) n = n * 256 + v; return n }
+export function readFloat (b) {
+  const dv = new DataView(b.buffer, b.byteOffset, b.byteLength)
+  return b.byteLength === 4 ? dv.getFloat32(0) : b.byteLength === 8 ? dv.getFloat64(0) : NaN
+}
+
+/** Direct children of a master element's body: [{ id, data }]. Stops quietly at the first malformed child. */
+export function children (body) {
+  const out = []
+  let o = 0
+  while (o < body.length) {
+    const h = readHeader(body, o)
+    if (!h || h.size < 0 || o + h.len + h.size > body.length) break
+    out.push({ id: h.id, data: body.subarray(o + h.len, o + h.len + h.size) })
+    o += h.len + h.size
+  }
+  return out
+}
+
+export function parseCues (body, segStart, scale) {
+  const cues = []
+  for (const cp of children(body)) {
+    if (cp.id !== ID.CUEPOINT) continue
+    let t = null; let pos = null
+    for (const c of children(cp.data)) {
+      if (c.id === ID.CUETIME) t = readUint(c.data)
+      else if (c.id === ID.CUETRACKPOS && pos === null) {
+        const p = children(c.data).find(x => x.id === ID.CUECLUSTERPOS)
+        if (p) pos = readUint(p.data)
+      }
+    }
+    if (t !== null && pos !== null) cues.push({ t: t * scale / 1e9, pos: segStart + pos })
+  }
+  cues.sort((a, b) => a.pos - b.pos || a.t - b.t)
+  return cues.filter((c, i) => i === 0 || c.pos !== cues[i - 1].pos) // one entry per cluster: its earliest time
+}
+
+/**
+ * Index a Matroska file. Returns null when it is not Matroska or has no usable Cues (the caller
+ * then falls back to another way of feeding ffmpeg).
+ * -> { head, dataEnd, cues: [{ t seconds, pos bytes }], duration seconds | null }
+ *    head = offset of the first cluster: bytes [0, head) are the header ffmpeg needs.
+ */
+export async function indexMkv (read, size) {
+  const top = await read(0, 64)
+  const ebml = readHeader(top, 0)
+  if (!ebml || ebml.id !== ID.EBML || ebml.size < 0) return null
+  const segAt = ebml.len + ebml.size
+  const segBytes = segAt + 12 <= top.length ? top.subarray(segAt) : await read(segAt, 12)
+  const seg = readHeader(segBytes, 0)
+  if (!seg || seg.id !== ID.SEGMENT) return null
+  const segStart = segAt + seg.len
+
+  let off = segStart; let cuesAt = null; let head = null; let scale = 1e6; let duration = null
+  for (let i = 0; i < MAX_LEVEL1 && off < size; i++) {
+    const h = readHeader(await read(off, 12), 0)
+    if (!h) return null
+    if (h.id === ID.CLUSTER) { head = off; break }
+    if (h.size < 0 || h.size > size) return null
+    if (h.id === ID.CUES) cuesAt = off
+    else if ((h.id === ID.SEEKHEAD || h.id === ID.INFO) && h.size <= MAX_BODY) {
+      const kids = children(await read(off + h.len, h.size))
+      if (h.id === ID.INFO) {
+        for (const k of kids) { if (k.id === ID.SCALE) scale = readUint(k.data) || scale; else if (k.id === ID.DURATION) duration = readFloat(k.data) }
+      } else {
+        for (const s of kids) {
+          if (s.id !== ID.SEEK) continue
+          const e = children(s.data)
+          const sid = e.find(x => x.id === ID.SEEKID); const sp = e.find(x => x.id === ID.SEEKPOS)
+          if (sid && sp && readUint(sid.data) === ID.CUES) cuesAt = segStart + readUint(sp.data)
+        }
+      }
+    }
+    off += h.len + h.size
+  }
+  if (head === null || cuesAt === null || cuesAt >= size) return null
+
+  const ch = readHeader(await read(cuesAt, 12), 0)
+  if (!ch || ch.id !== ID.CUES || ch.size <= 0 || ch.size > MAX_BODY) return null
+  const cues = parseCues(await read(cuesAt + ch.len, ch.size), segStart, scale).filter(c => c.pos >= head && c.pos < size)
+  if (cues.length < 2) return null
+  return {
+    head,
+    dataEnd: cuesAt > head ? cuesAt : size, // Cues written after the clusters mark where they end
+    cues,
+    duration: Number.isFinite(duration) && duration > 0 ? duration * scale / 1e9 : null
+  }
+}
+
+/**
+ * Byte range [start, end) of whole clusters that holds every audio packet for seconds [t0, t1).
+ * Cues usually index video keyframes, and muxers interleave audio a little either side of them,
+ * so take `lead` seconds before and `tail` seconds after.
+ */
+export function clusterRange (index, t0, t1, lead = 0.5, tail = 1) {
+  const { cues, head, dataEnd } = index
+  let a = -1
+  for (let i = 0; i < cues.length && cues[i].t <= t0 - lead; i++) a = i
+  const start = a < 0 ? head : cues[a].pos
+  let end = dataEnd
+  for (let i = a + 1; i < cues.length; i++) if (cues[i].t >= t1 + tail && cues[i].pos > start) { end = cues[i].pos; break }
+  return { start, end }
+}

@@ -12,6 +12,11 @@ import { TAG_KEYS } from './tags.js'
 
 export const MOVIE_MIN_BYTES = 500 * 1024 * 1024 // an undated video this large is probably a film
 export const MOVIE_MIN_SECONDS = 40 * 60 // likewise for running time, once playback has told us
+// Audio codecs browsers cannot decode, as release names spell them: AC3, E-AC3 / DD+ / DDP5.1, DTS,
+// TrueHD, Atmos. Only a hint, used where the browser cannot tell us whether audio decoded.
+// Digits follow the letters directly in names like "DDP5.1" and "DD5.1", so no \b after "dd(p)".
+const UNDECODABLE_AUDIO = /(^|[^a-z0-9])(e-?ac-?3|ac-?3|dd[p+]?(?![a-z])|dts|truehd|atmos)/i
+export const hintsUndecodableAudio = path => UNDECODABLE_AUDIO.test(String(path || '').split('/').pop())
 export const SAMPLE_MAX_BYTES = 50 * 1024 * 1024
 export const ART_MAX_BYTES = 3 * 1024 * 1024
 
