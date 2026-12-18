@@ -15,7 +15,7 @@ for (const [k, v] of Object.entries(EXT)) for (const e of v.split(' ')) KIND_BY_
 export const extOf = p => (p.match(/\.([a-z0-9]{1,5})$/i) || ['', ''])[1].toLowerCase()
 export const kindOf = p => KIND_BY_EXT[extOf(p)] || 'other'
 
-const RX = {
+export const RX = {
   se: /\bS(\d{1,2})[ ._-]?E(\d{1,3})(?:[-E]+E?(\d{1,3}))?\b/i,
   nx: /\b(\d{1,2})x(\d{2,3})\b/i,
   year: /(?:^|[\s([._-])((?:19|20)\d{2})(?=$|[\s)\]._-])/,
@@ -27,8 +27,8 @@ const RX = {
 }
 const SRC = { webdl: 'WEB-DL', webrip: 'WEBRip', bluray: 'BluRay', bdrip: 'BDRip', brrip: 'BRRip', hdtv: 'HDTV', dvdrip: 'DVDRip', hdrip: 'HDRip', remux: 'Remux', hdcam: 'CAM', camrip: 'CAM', telesync: 'TS', amzn: 'Amazon', nf: 'Netflix', dsnp: 'Disney+', hmax: 'Max' }
 const SERVICES = new Set(['amzn', 'nf', 'dsnp', 'hmax'])
-const clean = s => s.replace(/[._]+/g, ' ').replace(/\s+/g, ' ').replace(/^[\s\-–]+|[\s\-–]+$/g, '').trim()
-const title = s => s.replace(/\b([a-z])([a-z']*)/gi, (m, a, b) => (b.length || /^[a-z]$/i.test(m)) ? a.toUpperCase() + b : m)
+export const clean = s => s.replace(/[._]+/g, ' ').replace(/\s+/g, ' ').replace(/^[\s\-–]+|[\s\-–]+$/g, '').trim()
+export const title = s => s.replace(/\b([a-z])([a-z']*)/gi, (m, a, b) => (b.length || /^[a-z]$/i.test(m)) ? a.toUpperCase() + b : m)
 const stripBrackets = s => s.replace(/^\s*[[(][^\])]*[\])]\s*/, '').replace(/\s*[[(][^\])]*[\])]\s*$/g, '')
 
 export function parseFile (path, length = 0) {
@@ -48,7 +48,7 @@ export function parseFile (path, length = 0) {
 function parseVideo (m, base, folders) {
   let b = base.replace(/^\s*\[[^\]]*\]\s*/, '') // leading [Group]
   const g = b.match(/-([A-Za-z0-9]{2,12})$/)
-  if (g && !/^(\d+p|x26[45]|hevc|aac|dl|rip|e\d{1,3})$/i.test(g[1])) { m.group = g[1]; b = b.slice(0, g.index) }
+  if (g && !/^(\d{1,4}|\d+p|x26[45]|hevc|aac|dl|rip|e\d{1,3})$/i.test(g[1])) { m.group = g[1]; b = b.slice(0, g.index) }
   const norm = b.replace(/[._]+/g, ' ')
   let cut = norm.length
   const mark = (rx, fn) => {
