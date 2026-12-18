@@ -23,6 +23,13 @@ describe('parseFile: video', () => {
     expect(parseFile('Show.S01E01-E02.mkv')).toMatchObject({ season: 1, episode: 1, episodeEnd: 2 })
     expect(parseFile('Show 3x05.mkv')).toMatchObject({ season: 3, episode: 5 })
   })
+  it('reads S01E01E02 and S01E01-02; a trailing number is not a release group', () => {
+    expect(parseFile('Show.S01E01E02.mkv')).toMatchObject({ season: 1, episode: 1, episodeEnd: 2 })
+    const m = parseFile('Show.S01E01-02.mkv')
+    expect(m).toMatchObject({ season: 1, episode: 1, episodeEnd: 2 })
+    expect(m.group).toBeUndefined()
+    expect(parseFile('News 2020-01-02.mkv').group).toBeUndefined()
+  })
   it('uses the last plausible year ("2001 A Space Odyssey (1968)")', () => {
     const m = parseFile('2001 A Space Odyssey (1968) BRRip 1080p.mkv')
     expect(m).toMatchObject({ title: '2001 A Space Odyssey', year: 1968, source: 'BRRip', resolution: '1080p' })
@@ -39,6 +46,13 @@ describe('parseFile: video', () => {
   it('falls back to the folder when the filename has no title', () => {
     expect(parseFile('Great Show/Season 1/S01E03.mkv')).toMatchObject({ show: 'Great Show', season: 1, episode: 3 })
     expect(parseFile('My Film (2011)/1080p.mkv').title).toBe('My Film')
+  })
+})
+
+describe('title case', () => {
+  it('capitalises words without breaking accents or apostrophes', () => {
+    expect(parseFile('amélie.2001.mkv').title).toBe('Amélie')
+    expect(parseFile('greys.o\'brien.and.grey\'s.2001.mkv').title).toBe('Greys O\'brien And Grey\'s')
   })
 })
 

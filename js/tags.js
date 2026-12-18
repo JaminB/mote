@@ -9,6 +9,14 @@ const syncsafe = (b, o) => (b[o] << 21) | (b[o + 1] << 14) | (b[o + 2] << 7) | b
 const be32 = (b, o) => ((b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]) >>> 0
 const le32 = (b, o) => (b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 3] << 24)) >>> 0
 
+// The fields a tag reader can teach the library (library.learn keeps exactly these).
+export const TAG_KEYS = ['title', 'artist', 'album', 'albumArtist', 'track', 'disc', 'year', 'genre', 'comp']
+
+// "2/3" -> 2; nothing usable -> undefined
+const num = v => parseInt(v, 10) || undefined
+// TCMP / COMPILATION: "1" means part of a compilation; anything else is not a claim either way
+const flag = v => /^\s*1/.test(v) || undefined
+
 export async function readRange (file, start, end, timeoutMs = 20000) {
   end = Math.min(end, file.length - 1)
   if (end < start) return new Uint8Array(0)
@@ -38,7 +46,7 @@ function parseId3 (b) {
   const hdr = ver === 2 ? 6 : 10
   let p = 10
   const end = Math.min(b.length, 10 + size)
-  const ids = { TIT2: 'title', TT2: 'title', TPE1: 'artist', TP1: 'artist', TALB: 'album', TAL: 'album', TPE2: 'albumArtist', TRCK: 'track', TRK: 'track', TYER: 'year', TYE: 'year', TDRC: 'year', TCON: 'genre', TCO: 'genre' }
+  const ids = { TIT2: 'title', TT2: 'title', TPE1: 'artist', TP1: 'artist', TALB: 'album', TAL: 'album', TPE2: 'albumArtist', TP2: 'albumArtist', TRCK: 'track', TRK: 'track', TPOS: 'disc', TPA: 'disc', TYER: 'year', TYE: 'year', TDRC: 'year', TCON: 'genre', TCO: 'genre', TCMP: 'comp', TCP: 'comp' }
   while (p + hdr < end) {
     const id = String.fromCharCode(...b.subarray(p, p + idLen))
     if (!/^[A-Z0-9]+$/.test(id)) break
@@ -51,8 +59,8 @@ function parseId3 (b) {
     if (ids[id]) {
       const v = dec(body.subarray(1), body[0])
       const k = ids[id]
-      if (k === 'track') out.track = parseInt(v, 10) || undefined
-      else if (k === 'year') out.year = parseInt(v, 10) || undefined
+      if (k === 'track' || k === 'disc' || k === 'year') out[k] = num(v)
+      else if (k === 'comp') out.comp = flag(v)
       else if (k === 'genre') out.genre = v.replace(/^\(\d+\)/, '') || undefined
       else out[k] = v
     } else if (id === 'APIC' || id === 'PIC') {
@@ -92,9 +100,11 @@ function parseFlac (b) {
         if (k === 'TITLE') out.title = v
         else if (k === 'ARTIST') out.artist = v
         else if (k === 'ALBUM') out.album = v
-        else if (k === 'ALBUMARTIST') out.albumArtist = v
-        else if (k === 'TRACKNUMBER') out.track = parseInt(v, 10) || undefined
-        else if (k === 'DATE') out.year = parseInt(v, 10) || undefined
+        else if (k === 'ALBUMARTIST' || k === 'ALBUM ARTIST') out.albumArtist = v
+        else if (k === 'TRACKNUMBER') out.track = num(v)
+        else if (k === 'DISCNUMBER') out.disc = num(v)
+        else if (k === 'DATE') out.year = num(v)
+        else if (k === 'COMPILATION') out.comp = flag(v)
         else if (k === 'GENRE') out.genre = v
       }
     } else if (type === 6 && !out.picture) {
