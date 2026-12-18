@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   identify, identifyAll, resolve, applyOverride, subtitleInfo, subtitlesFor, artworkFor, slug, sortTitle,
-  EXTRA_SUFFIXES, EXTRA_FOLDERS, MOVIE_MIN_BYTES, MOVIE_MIN_SECONDS
+  EXTRA_SUFFIXES, EXTRA_FOLDERS, MOVIE_MIN_BYTES, MOVIE_MIN_SECONDS, hintsUndecodableAudio
 } from '../js/naming.js'
 
 const GB = 1024 ** 3
@@ -352,5 +352,22 @@ describe('identifyAll: a lone feature video is a film', () => {
   })
   it('a lone sample is not promoted', () => {
     expect(all([['Film (2020)/sample.mkv', 20 * MB]])[0].type).toBe('other')
+  })
+})
+
+describe('hintsUndecodableAudio', () => {
+  it.each([
+    'Film.2026.1080p.WEBRip.10Bit.DDP5.1.x265-GRP.mkv', 'Film.2020.DD5.1.x264.mkv', 'Film.2020.DD+5.1.mkv', 'Film.DDP.Atmos.mkv',
+    'Film.2019.AC3.mkv', 'Film.EAC3.mkv', 'Film.E-AC-3.mkv', 'Film.DTS-HD.MA.mkv', 'Film.DTSX.mkv', 'Film.DTS-X.mkv', 'Film.TrueHD.7.1.mkv', 'Film [Atmos].mkv',
+    'Show.DTS.Pack/Episode.01.mkv', 'Show.S01.DDP5.1/Season 1/E01.mkv'
+  ])('%s -> true', p => expect(hintsUndecodableAudio(p)).toBe(true))
+  it.each([
+    'Film.2020.1080p.AAC2.0.x264.mkv', 'Film.2020.Opus.webm', 'Paddington.2014.mkv', 'Odds.and.Ends.mp4', 'Buddy.2003.AAC.mkv', 'Addams.Family.mkv',
+    'Atmosphere.2020.AAC.mkv', 'Atmosphere.2020.mkv', 'Show.AAC.Pack/Episode.01.mkv', 'Show.DTS.Pack/Episode.01.Opus.mkv'
+  ])('%s -> false', p => expect(hintsUndecodableAudio(p)).toBe(false))
+  it('lets the file name overrule its folders, and tolerates nothing', () => {
+    expect(hintsUndecodableAudio('Show.DTS.Pack/Episode.AAC.mkv')).toBe(false)
+    expect(hintsUndecodableAudio('Show.AAC.Pack/Episode.DTS.mkv')).toBe(true)
+    expect(hintsUndecodableAudio(undefined)).toBe(false)
   })
 })

@@ -17,20 +17,29 @@ const num = v => parseInt(v, 10) || undefined
 // TCMP / COMPILATION: "1" means part of a compilation; anything else is not a claim either way
 const flag = v => /^\s*1/.test(v) || undefined
 
-export async function readRange (file, start, end, timeoutMs = 20000) {
+/**
+ * Bytes [start, end] of a torrent file. On timeout it resolves with what arrived so far (callers that
+ * need every byte must check the length). With an AbortSignal it stops reading and rejects on abort.
+ */
+export async function readRange (file, start, end, timeoutMs = 20000, signal = null) {
+  const aborted = () => Object.assign(new Error('aborted'), { name: 'AbortError' })
+  if (signal?.aborted) throw aborted()
   end = Math.min(end, file.length - 1)
   if (end < start) return new Uint8Array(0)
   const reader = file.stream({ start, end }).getReader()
   const chunks = []
   let total = 0
-  const timer = setTimeout(() => reader.cancel().catch(() => {}), timeoutMs)
+  const stop = () => reader.cancel().catch(() => {})
+  const timer = setTimeout(stop, timeoutMs)
+  signal?.addEventListener('abort', stop, { once: true })
   try {
     for (;;) {
       const { value, done } = await reader.read()
       if (done) break
       chunks.push(value); total += value.length
     }
-  } finally { clearTimeout(timer) }
+  } finally { clearTimeout(timer); signal?.removeEventListener('abort', stop) }
+  if (signal?.aborted) throw aborted()
   const out = new Uint8Array(total)
   let o = 0
   for (const c of chunks) { out.set(c, o); o += c.length }

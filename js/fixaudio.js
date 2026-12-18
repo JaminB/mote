@@ -5,12 +5,14 @@
 // audio is comfortably AHEAD of the playhead, and held again if it ever falls behind (or after a far seek).
 // The wasm core (~32 MB) is fetched lazily, the first time this is needed. Video is never re-encoded.
 
-const CH = 10 // seconds of audio per conversion chunk
+export const CH = 10 // seconds of audio per conversion chunk
 const SR = 48000
 const AHEAD = 90 // keep converting until this far past the playhead
 const BACK = 30 // keep this much behind the playhead (for small rewinds)
 const START = 20 // buffered seconds needed before (re)starting playback
 const MIN = 3 // below this while playing -> pause both and rebuffer
+
+import { clusterRange, MAX_SLICE } from './mkv.js'
 
 const sleep = ms => new Promise(r => setTimeout(r, ms))
 
@@ -39,12 +41,18 @@ async function core () {
 export { core as ffmpeg }
 export function cancel () { try { ff?.terminate() } catch { /* already gone */ } ff = null; loading = null }
 
-/** Convert one chunk to an AudioBuffer (null = past the end). Exported for tests. */
-export async function convertChunk (ctx, idx, mountPath = '/in/input') {
+/**
+ * Convert one chunk to an AudioBuffer (null = past the end). Exported for tests.
+ * abs: the input is a slice of the file (header + the clusters around this chunk) whose packets keep
+ * their original timestamps, so keep them (-copyts) and cut at the absolute time on the output side.
+ * Otherwise the input is the whole file and ffmpeg seeks in it.
+ */
+export async function convertChunk (ctx, idx, { path = '/in/input', abs = false, start = 0 } = {}) {
   const f = await core()
   lastLog = []
   const out = `/c${idx % 4}.pcm`
-  const code = await f.exec(['-hide_banner', '-ss', String(idx * CH), '-t', String(CH), '-i', mountPath,
+  const cut = ['-ss', String(idx * CH + (abs ? start : 0)), '-t', String(CH)] // start: the file's first timestamp
+  const code = await f.exec(['-hide_banner', ...(abs ? ['-copyts', '-i', path, ...cut] : [...cut, '-i', path]),
     '-map', '0:a:0', '-vn', '-sn', '-dn', '-ac', '2', '-ar', String(SR), '-f', 's16le', '-y', out])
   const tail = lastLog.slice(-4).join(' | ')
   if (code !== 0) {
@@ -67,10 +75,25 @@ export async function convertChunk (ctx, idx, mountPath = '/in/input') {
   return buf
 }
 
+// A short read (a stalled download cut off by a timeout) must never reach ffmpeg: it would look like the
+// end of the audio. Try again, then give up loudly.
+async function fetchExactly (read, start, length) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const b = await read(start, length)
+    if (b.length === length) return b
+  }
+  throw new Error('could not read the file (download stalled)')
+}
+
 export class PcmPlayer {
-  /** file: lazily disk-backed File of the whole media file. video: the <video> to accompany. say(text): status sink. */
-  constructor (file, video, say = () => {}) {
-    this.file = new File([file], 'input') // mounted read-only; ffmpeg probes content, so no extension needed
+  /**
+   * source: either a disk-backed File of the whole media file, or { index, read } for a Matroska file,
+   * where index comes from mkv.js and read(start, length) fetches bytes on demand (nothing is copied).
+   * video: the <video> to accompany. say(text): status sink.
+   */
+  constructor (source, video, say = () => {}) {
+    if (source instanceof Blob) this.file = new File([source], 'input') // mounted read-only; ffmpeg probes content, so no extension needed
+    else this.src = source
     this.v = video; this.say = say
     this.chunks = new Map(); this.lastIdx = Infinity
     this.closed = false; this.holding = false; this.expectPause = false; this.want = false
@@ -165,20 +188,36 @@ export class PcmPlayer {
   async run () {
     const f = await core()
     await f.createDir('/in').catch(() => {})
-    await f.mount('WORKERFS', { files: [this.file] }, '/in')
+    if (this.file) await f.mount('WORKERFS', { files: [this.file] }, '/in')
     while (!this.closed) {
       const pi = Math.floor(this.v.currentTime / CH)
       for (const k of this.chunks.keys()) if (k < pi - BACK / CH) this.chunks.delete(k)
       let idx = null
       for (let i = pi; i <= Math.min(this.lastIdx, pi + Math.ceil(AHEAD / CH)); i++) if (!this.chunks.has(i)) { idx = i; break }
       if (idx === null) { await sleep(300); continue }
-      const buf = await convertChunk(this.ctx, idx)
+      const buf = this.src ? await this.sliceChunk(f, idx) : await convertChunk(this.ctx, idx)
       if (this.closed) return
       if (!buf) { this.lastIdx = Math.min(this.lastIdx, idx - 1); continue }
       this.chunks.set(idx, buf)
       if (buf.duration < CH * 0.98) this.lastIdx = Math.min(this.lastIdx, idx)
       if (!this.holding && !this.v.paused && !this.v.seeking) this.playChunk(idx, buf)
     }
+  }
+
+  /** Matroska: fetch the header once and just the clusters covering this chunk, and convert that. */
+  async sliceChunk (f, idx) {
+    const { index, read } = this.src
+    if (index.duration != null && idx * CH >= index.duration) return null
+    if (!this.head) this.head = new Blob([await fetchExactly(read, 0, index.head)])
+    const t0 = idx * CH + (index.start || 0)
+    const { start, end } = clusterRange(index, t0, t0 + CH)
+    if (end - start > MAX_SLICE) throw new Error('this file\'s index is too coarse to convert in place')
+    const body = await fetchExactly(read, start, end - start)
+    if (this.closed) return null
+    if (this.mounted) await f.unmount('/in').catch(() => {})
+    await f.mount('WORKERFS', { files: [new File([this.head, body], 'input')] }, '/in')
+    this.mounted = true
+    return convertChunk(this.ctx, idx, { abs: true, start: index.start || 0 })
   }
 
   stopAll () {
