@@ -124,16 +124,20 @@ function labelOf (m) {
   return m.title
 }
 
-// Describe the whole torrent from its files.
-export function classifyTorrent (files) {
-  const c = { video: 0, audio: 0, image: 0, other: 0, subtitle: 0, text: 0 }
+// Describe the whole torrent from its files. extra: counts by kind of files not in `files` (the
+// library index keeps only media files; it counts the rest).
+export function classifyTorrent (files, extra = null) {
+  // a sample is counted apart: it is neither a second video nor an episode, whether the full list
+  // is here or only the index's media files and counts are
+  const c = { video: 0, audio: 0, image: 0, other: 0, subtitle: 0, text: 0, sample: 0 }
   let size = 0
-  for (const f of files) { c[f.m.kind] = (c[f.m.kind] || 0) + 1; size += f.l }
+  for (const f of files) { const k = f.m.sample ? 'sample' : f.m.kind; c[k] = (c[k] || 0) + 1; size += f.l }
+  for (const [k, n] of Object.entries(extra || {})) if (Number.isInteger(n) && n > 0) c[k] = (c[k] || 0) + n
   const media = c.video + c.audio
   let kind = 'other'
   let detail = ''
   if (c.video && c.video >= c.audio) {
-    const eps = files.filter(f => f.m.kind === 'video' && f.m.season != null)
+    const eps = files.filter(f => f.m.kind === 'video' && !f.m.sample && f.m.season != null)
     if (eps.length > 1) { kind = 'series'; const s = new Set(eps.map(f => f.m.season)); detail = `${s.size} season${s.size > 1 ? 's' : ''} · ${eps.length} episodes` } else if (c.video === 1) { kind = 'movie' } else { kind = 'video'; detail = `${c.video} videos` }
   } else if (c.audio) {
     const albums = new Set(files.filter(f => f.m.kind === 'audio').map(f => f.m.album || ''))

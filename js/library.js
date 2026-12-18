@@ -1,66 +1,103 @@
-// Persistent inventory: magnet links, metadata pulled from them, and the file lists.
-// Stored as ONE deflate-compressed, base64 blob in localStorage. File contents are never stored.
+// The library: the torrents this browser knows, with what was learned about their files.
 //
-// Stored shape, v2:  { v: 2, items: [Entry], cols: [], prefs? }  (cols: reserved for collections)
-//   prefs  = { key: string | number | boolean }: small page settings, e.g. "continue without the
-//            bridge". Optional and additive, so a page that predates it still reads the blob (and
-//            drops the field when it writes); it is never exported or imported.
-//   Entry  = { h, n, size, tr, added, opened, th?, files?: [File], pos?, w?, ov? }
-//   File   = { p, l, x?, th?, tr? }
-//     x    what tags and playback taught: title, artist, album, ..., dur, w, h, tg (1 = tags read)
-//     tr   index of an earlier file with the identical thumbnail, which is stored only there
-//   pos[idx] = [t, d, at]  resume point     w[idx] = at  watched     ov[idx] = manual identify
-//   (`at` is unix seconds; `added` and `opened` are milliseconds, as in v1)
-// v1 was a bare array of entries whose files carried the derived metadata `m` and a `cls`.
+// Two tiers, both in the browser:
+//   index   localStorage, under one prefix (db.js): per torrent only what is needed to list, group,
+//           search, sort and resume without opening anything else. Light enough to load at once.
+//   detail  IndexedDB (detail.js): full file lists and thumbnails, read when something is opened.
 //
-// In memory every file also has `m` (naming.identifyAll + x + ov) and every entry `cls`. Both are
-// derived on load and never written, so better naming rules re-sort old libraries for free.
+// Index document (format 3), one per torrent:
+//   { h, u, n, size, tr, added, opened, pos?, w?, ov?, fc?, mf?, nm?, t?, fb? }
+//   u    last-updated stamp (docs.js says when it moves); tombstones are { h, u, x: 1 }
+//   fc   number of files in the torrent (absent: no file list yet)
+//   mf   the media files the catalog places: [[idx, path, length, x?], ...]; samples and every
+//        other file (subtitles, artwork, nfo...) live only in the detail tier
+//   nm   counts of the files left out of mf, by kind, so the torrent is still described right
+//   t    [torrent has a picture (0/1), ...file indexes with a picture]: local to this browser
+//   fb   the full file list is backed up to the bridge (sync.js): local to this browser
+//   pos[idx] = [t, d, at]  resume point   w[idx] = at  watched   ov[idx] = manual identify
+//   x    what tags and playback taught: title, artist, album, ..., dur, w, h, tg (1 = tags read)
+// `added`/`opened`/`u` are milliseconds, `at` unix seconds. Collections are the document `_cols`.
+//
+// In memory every entry has `files` (the full list once the detail is loaded, else a sparse array
+// holding only the media files, `partial: true`), `m` per file and `cls`, all derived on load and
+// never written, so better naming rules re-sort old libraries for free. A file's or torrent's `th`
+// in memory is a thumbnail key ('<hash>' or '<hash>:<idx>'): thumb(key) gives the picture.
+//
+// Before format 3 the whole library was ONE deflate+base64 blob, `mote:library:v1` (v2 payload
+// { v: 2, items, cols, prefs? }; v1 a bare array). It is migrated on load and kept as a backup
+// until both tiers have been written and read back.
+import { Store, FORMAT, PREFIX } from './db.js'
+import { createDetail, memoryBackend, readOnlyView, thumbKey, withPic } from './detail.js'
+import { createIndex } from './search.js'
+import { parse } from './query.js'
+import * as D from './docs.js'
 import { deflate, inflate, b64uEncode, b64uDecode } from './codec.js'
 import { identifyAll, resolve } from './naming.js'
 import { parseFile, classifyTorrent } from './infer.js'
 
-const KEY = 'mote:library:v1' // the name predates v2; the version lives inside the payload
-const OLD_KEY = 'magnetic:library:v1' // pre-rename name; migrated once on load
-export const VERSION = 2
+export const LEGACY_KEY = 'mote:library:v1' // the single blob of format 2 and before
+const OLD_KEY = 'magnetic:library:v1' // its pre-rename name
+export const VERSION = FORMAT
+export const EXPORT_VERSION = 2 // exports stay v2, so any version of the page can import them
 export const LIMIT = 5 * 1024 * 1024 // approximate: browsers budget localStorage per origin
 export const WATCHED_RATIO = 0.9 // played this far, it counts as watched
 const TAIL = 15 // or within this many seconds of the end
-const SHED_ATTEMPTS = 12
 const X_KEYS = ['title', 'artist', 'album', 'albumArtist', 'track', 'disc', 'year', 'genre', 'comp', 'dur', 'w', 'h', 'resolution', 'tg']
 const V1_TAGGED = ['title', 'artist', 'album', 'albumArtist', 'track', 'year', 'genre']
 const OV_KEYS = ['type', 'title', 'year', 'show', 'season', 'episode', 'edition']
 const OV_TYPES = new Set(['movie', 'episode', 'extra', 'track', 'other'])
 const HEX40 = /^[0-9a-f]{40}$/
-const te = new TextEncoder(); const td = new TextDecoder()
-
-let items = new Map() // infohash -> entry
-let cols = []
-let prefs = {}
-let keep = [] // stored entries that could not be read back; written out untouched
-let readOnly = false
-let rev = 0
-let timer = null
-const listeners = new Set()
-const errorListeners = new Set()
-export const onChange = fn => { listeners.add(fn); return () => listeners.delete(fn) }
-export const onError = fn => { errorListeners.add(fn); return () => errorListeners.delete(fn) }
-const emit = () => listeners.forEach(fn => fn())
-const sec = () => Math.floor(Date.now() / 1000)
-const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v)
-const finite = v => typeof v === 'number' && Number.isFinite(v)
 const MAX_PREFS = 32
 const PREF_TYPES = new Set(['string', 'number', 'boolean'])
+const te = new TextEncoder(); const td = new TextDecoder()
+
+const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v)
+const finite = v => typeof v === 'number' && Number.isFinite(v)
+const sec = () => Math.floor(Date.now() / 1000)
+const isMedia = m => (m?.kind === 'video' || m?.kind === 'audio') && !m.sample
+
+let cfg = { backend: undefined, lock: undefined }
+let store = null
+let detail = createDetail(null)
+// Built on first use (a search, or warmSearch() when the page is idle), then kept current.
+let index = null
+let items = new Map() // infohash -> entry (in memory)
+let tombs = new Map() // infohash -> tombstone document
+let cols = []; let colsU = 0
+let prefs = {}
+let bad = new Map() // documents that could not be read: written back untouched
+let dirty = new Set() // ids changed in memory, not yet settled into the index store
+let readOnly = false
+let mode = 'index' // 'legacy': the index could not be written beside the old blob; saving the old way
+let backup = null // { key, fp }: the old blob, kept because the detail tier could not take its data
+let rev = 0
+let timer = null
+let flushing = Promise.resolve()
+const listeners = new Set()
+const errorListeners = new Set()
+const stampListeners = new Set()
+export const onChange = fn => { listeners.add(fn); return () => listeners.delete(fn) }
+export const onError = fn => { errorListeners.add(fn); return () => errorListeners.delete(fn) }
+/** fn(id, kind): a document's synced content changed here (kind 'normal' | 'quiet'). For sync.js. */
+export const onStamp = fn => { stampListeners.add(fn); return () => stampListeners.delete(fn) }
+const emit = () => listeners.forEach(fn => fn())
+const fail = kind => errorListeners.forEach(fn => fn(kind))
+
+/** Before load(): backend for the detail tier (idb.js, or null for none), cross-tab lock for the index. */
+export function configure (o = {}) { cfg = { ...cfg, ...o } }
 
 /* --------------------------------------------------------------- migration */
 
-// Any stored or imported payload -> a v2 payload. Throws on something that is not a library;
+// Any stored or imported v1/v2 payload -> a v2 payload. Throws on something that is not a library;
 // a payload from a newer version throws an error with `newer: true`.
 export function migrate (payload) {
-  if (Array.isArray(payload)) return { v: VERSION, items: payload.map(e => entryOf(e, true)).filter(Boolean), cols: [], prefs: {} }
-  if (isObj(payload) && payload.v === VERSION) {
-    return { v: VERSION, items: (Array.isArray(payload.items) ? payload.items : []).map(e => entryOf(e, false)).filter(Boolean), cols: Array.isArray(payload.cols) ? payload.cols : [], prefs: prefsOf(payload.prefs) }
+  if (Array.isArray(payload)) return { v: 2, items: payload.map(e => entryOf(e, true)).filter(Boolean), cols: [], prefs: {} }
+  if (isObj(payload) && payload.v === 2) {
+    const out = { v: 2, items: (Array.isArray(payload.items) ? payload.items : []).map(e => entryOf(e, false)).filter(Boolean), cols: Array.isArray(payload.cols) ? payload.cols : [], prefs: prefsOf(payload.prefs) }
+    if (Array.isArray(payload.dead)) out.dead = payload.dead.filter(d => isObj(d) && typeof d.h === 'string' && HEX40.test(d.h) && finite(d.u)).map(d => D.tomb(d.h, d.u))
+    return out
   }
-  if (isObj(payload) && finite(payload.v) && payload.v > VERSION) throw Object.assign(new Error('Library was written by a newer version'), { newer: true })
+  if (isObj(payload) && finite(payload.v) && payload.v > 2) throw Object.assign(new Error('Library was written by a newer version'), { newer: true })
   throw new Error('Not a library')
 }
 
@@ -118,37 +155,401 @@ function fileOf (f, v1) {
   return r
 }
 
-/* ----------------------------------------------------- stored <-> in memory */
-
-function hydrate (s) {
+// A v2 stored entry -> { e: in-memory entry, files: [[p, l]] | null, art: record | null }.
+function fromV2 (s) {
+  const pics = []
+  let art = null
   const e = { ...s }
-  if (s.files) {
-    e.files = []
-    s.files.forEach((f, i) => {
+  delete e.files; delete e.th
+  if (Array.isArray(s.files)) {
+    e.files = s.files.map((f, i) => {
       const r = { p: f.p, l: f.l }
       if (f.x) r.x = f.x
-      const th = f.th || (Number.isInteger(f.tr) && f.tr >= 0 && f.tr < i ? e.files[f.tr].th : null)
-      if (th) r.th = th
-      e.files.push(r)
+      const pic = f.th || (Number.isInteger(f.tr) && f.tr >= 0 && f.tr < i ? pics[f.tr] : null)
+      pics[i] = pic || null
+      if (pic) { art = withPic(art, i, pic); r.th = thumbKey(s.h, i) }
+      return r
     })
+    e.partial = false
+  }
+  if (typeof s.th === 'string' && s.th) { art = withPic(art, null, s.th); e.th = s.h }
+  e.u = finite(s.u) ? s.u : D.lastActivity(s)
+  derive(e)
+  return { e, files: e.files ? e.files.map(f => [f.p, f.l]) : null, art }
+}
+
+/* --------------------------------------------------- index document <-> memory */
+
+// Recompute the derived metadata of one entry from its paths, x and overrides. A partial entry
+// (detail not loaded) derives from its media files alone, keeping their real indexes.
+function derive (e) {
+  if (!e.files) { delete e.cls; return }
+  if (!e.partial) {
+    const ms = identifyAll(e.files, e.n || '')
+    e.files.forEach((f, i) => { f.m = resolve(ms[i], f.x, e.ov?.[i]) })
+    e.cls = classifyTorrent(e.files)
+    return
+  }
+  const idx = []; const list = []
+  e.files.forEach((f, i) => { idx.push(i); list.push(f) })
+  const ms = identifyAll(list, e.n || '')
+  ms.forEach((m, k) => {
+    if (m.ownerIdx != null) m.ownerIdx = idx[m.ownerIdx]
+    list[k].m = resolve(m, list[k].x, e.ov?.[idx[k]])
+  })
+  e.cls = classifyTorrent(list, e.nm)
+}
+
+function hydrate (doc, full = null) {
+  // a copy: memory is edited in place (pos, w, ov), the stored document must not change with it
+  const { mf, fc, t, ...rest } = structuredClone(doc)
+  const e = rest
+  if (fc != null || mf) {
+    const n = Number.isInteger(fc) && fc >= 0 ? fc : 0
+    const whole = Array.isArray(full) && full.length === n
+    e.files = whole ? full.map(([p, l]) => ({ p, l })) : new Array(n)
+    e.partial = !whole
+    for (const r of Array.isArray(mf) ? mf : []) {
+      const [i, p, l, x] = Array.isArray(r) ? r : []
+      if (!Number.isInteger(i) || i < 0 || i >= n) continue
+      if (!whole) e.files[i] = { p: String(p ?? ''), l: finite(l) ? l : 0 }
+      if (isObj(x)) e.files[i].x = x
+    }
+  }
+  if (Array.isArray(t)) {
+    if (t[0]) e.th = e.h
+    // a file not loaded yet (partial) keeps its picture flag aside until its record arrives
+    const tx = []
+    for (const i of t.slice(1)) { if (e.files?.[i]) e.files[i].th = thumbKey(e.h, i); else if (Number.isInteger(i) && i >= 0 && i < (e.files?.length ?? 0)) tx.push(i) }
+    if (tx.length) e.tx = tx
   }
   derive(e)
   return e
 }
 
+function nonMedia (files) {
+  const c = {}
+  for (const f of files) if (f && !isMedia(f.m)) { const k = f.m?.sample ? 'sample' : f.m?.kind || 'other'; c[k] = (c[k] || 0) + 1 }
+  return c
+}
+
+const DERIVED = ['files', 'partial', 'cls', 'th', 'nm', 'tx']
+const omit = (o, keys) => { const r = { ...o }; for (const k of keys) delete r[k]; return r }
+
 function dehydrate (e) {
-  const s = { ...e }
-  delete s.cls
-  if (s.th == null) delete s.th
+  const { files, partial, th, nm, tx } = e
+  const d = structuredClone(omit(e, DERIVED)) // see hydrate: never share maps with memory
+  if (files) {
+    d.fc = files.length
+    const mf = []
+    files.forEach((f, i) => { if (isMedia(f.m)) mf.push(f.x && Object.keys(f.x).length ? [i, f.p, f.l, f.x] : [i, f.p, f.l]) })
+    if (mf.length) d.mf = mf
+    const n = partial ? nm : nonMedia(files)
+    if (n && Object.keys(n).length) d.nm = n
+  }
+  const pics = []
+  files?.forEach((f, i) => { if (f.th) pics.push(i) })
+  if (partial && tx) pics.push(...tx.filter(i => !pics.includes(i)))
+  pics.sort((a, b) => a - b)
+  if (th || pics.length) d.t = [th ? 1 : 0, ...pics]
+  for (const k of ['pos', 'w', 'ov']) if (d[k] && !Object.keys(d[k]).length) delete d[k]
+  for (const k of Object.keys(d)) if (d[k] === undefined || d[k] === null) delete d[k]
+  return d
+}
+
+// The index document this browser holds for an id, from memory.
+function docFor (id) {
+  if (items.has(id)) return dehydrate(items.get(id))
+  if (tombs.has(id)) return { ...tombs.get(id) }
+  if (id === D.COLS) return cols.length || colsU ? { h: D.COLS, u: colsU, cols } : null
+  return null
+}
+
+function setU (id, u) {
+  if (items.has(id)) items.get(id).u = u
+  else if (tombs.has(id)) tombs.get(id).u = u
+  else if (id === D.COLS) colsU = u
+}
+
+// Settle one changed id into the store: stamp it if what syncs changed (docs.js), write it if
+// anything changed at all.
+function settle (id) {
+  const next = docFor(id)
+  const prev = store.get(id)
+  if (!next) { if (prev && !bad.has(id)) store.del(id); return }
+  const kind = D.changeKind(prev, next)
+  if (kind) {
+    next.u = D.stamp(prev?.u, Date.now())
+    setU(id, next.u)
+  } else if (prev) { next.u = prev.u; setU(id, prev.u) }
+  if (!prev || D.canon(prev) !== D.canon(next)) store.put(id, next)
+  if (kind) stampListeners.forEach(fn => fn(id, kind))
+}
+function settleAll () { for (const id of dirty) settle(id); dirty.clear() }
+
+// A stored document (loaded, merged from another tab, or received from the bridge) -> memory.
+function adopt (id, doc) {
+  if (!doc) { items.delete(id); tombs.delete(id); index?.remove(id); return }
+  if (id === D.COLS) { cols = Array.isArray(doc.cols) ? doc.cols : []; colsU = doc.u || 0; return }
+  if (!HEX40.test(id)) return // a document kind from a newer page: kept in the store, untouched
+  if (D.isTomb(doc)) { items.delete(id); bad.delete(id); tombs.set(id, D.tomb(id, doc.u)); index?.remove(id); return }
+  try {
+    const e = hydrate(doc, detail.cachedFiles(id))
+    items.set(id, e); tombs.delete(id); bad.delete(id)
+    index?.put(e)
+  } catch (err) { bad.set(id, doc); items.delete(id); index?.remove(id); console.warn('library entry unreadable, kept as is', err) }
+}
+
+/* --------------------------------------------------------------- load/save */
+
+function reset () {
+  items = new Map(); tombs = new Map(); cols = []; colsU = 0; prefs = {}; bad = new Map(); dirty = new Set()
+  readOnly = false; mode = 'index'; backup = null; rev++
+  index = null
+  clearTimeout(timer); timer = null
+}
+
+// A cheap fingerprint of the old blob, so a later load can tell the untouched backup from a blob
+// an older page (still open in another tab) wrote after the migration.
+export function fingerprint (s) {
+  let x = 0x811c9dc5
+  for (let i = 0; i < s.length; i += 7) { x ^= s.charCodeAt(i); x = Math.imul(x, 0x01000193) >>> 0 }
+  return s.length + ':' + x.toString(36)
+}
+
+async function readLegacy () {
+  let key = LEGACY_KEY; let raw = localStorage.getItem(key)
+  if (raw == null) { key = OLD_KEY; raw = localStorage.getItem(key) }
+  if (raw == null) return null
+  try {
+    return { key, raw, lib: migrate(JSON.parse(td.decode(await inflate(b64uDecode(raw))))) }
+  } catch (err) { return { key, raw, error: err } }
+}
+
+export async function load () {
+  reset()
+  store = new Store(localStorage, { lock: cfg.lock })
+  const backend = cfg.backend === undefined ? memoryBackend() : cfg.backend
+  detail = createDetail(backend, { onError: kind => fail(kind), shed: shedArt })
+  let meta
+  try {
+    meta = await store.load()
+  } catch (err) {
+    // Never overwrite an index a newer page wrote, or one with a missing piece: run from memory.
+    goReadOnly(backend)
+    console.warn(err.newer ? 'library written by a newer version; not saving' : 'library index damaged; not saving', err)
+    for (const [id, doc] of store.docs) adopt(id, doc)
+    return
+  }
+  const legacy = await readLegacy()
+  if (legacy?.error) {
+    // a newer page's blob and no index: hands off. Unreadable: left exactly where it is, never
+    // overwritten (it is under its own key), and the page starts without it.
+    if (legacy.error.newer && !meta) { goReadOnly(backend); console.warn('library written by a newer version; not saving', legacy.error); return }
+    console.warn('old library blob unreadable, left untouched', legacy.error)
+  }
+  if (meta) {
+    prefs = prefsOf(meta.prefs)
+    for (const [id, doc] of store.docs) adopt(id, doc)
+    if (legacy?.lib) await absorb(legacy, meta.lg === fingerprint(legacy.raw))
+  } else if (legacy?.lib) await migrateLegacy(legacy)
+  purge()
+}
+
+// Nothing is saved, and the detail store (shared with the index's other readers) is not changed
+// either: what this visit learns stays in memory.
+function goReadOnly (backend) {
+  readOnly = true
+  detail = createDetail(readOnlyView(backend), { onError: kind => fail(kind) })
+}
+
+// Write the detail records; resolves true only when the store is durable and they read back as written.
+async function writeDetail (fileRecs, artRecs) {
+  const okF = await detail.putMany('files', fileRecs)
+  const okA = await detail.putMany('art', artRecs)
+  if (!detail.durable || !okF || !okA) return false
+  return await detail.verify('files', fileRecs) && await detail.verify('art', artRecs)
+}
+
+// Remove the old blob only if it is still the one that was read and written into the new tiers:
+// an older page in another tab may have saved a newer one meanwhile (the next load merges that).
+function dropLegacy (legacy) {
+  if (localStorage.getItem(legacy.key) === legacy.raw) localStorage.removeItem(legacy.key)
+}
+
+function collect (payload) {
+  const fileRecs = []; const artRecs = []; const entries = []
+  for (const s of payload.items) {
+    try {
+      const { e, files, art } = fromV2(s)
+      if (files) fileRecs.push([e.h, files])
+      if (art) artRecs.push([e.h, art])
+      entries.push(e)
+    } catch (err) { console.warn('library entry unreadable, kept as is', err); bad.set(s.h, { ...s, u: finite(s.u) ? s.u : D.lastActivity(s) }) }
+  }
+  return { fileRecs, artRecs, entries }
+}
+
+// Format 2 blob -> index + detail. The blob is removed only once both tiers read back.
+async function migrateLegacy (legacy) {
+  const lib = legacy.lib
+  prefs = lib.prefs
+  cols = lib.cols; colsU = lib.cols.length ? Date.now() : 0
+  const { fileRecs, artRecs, entries } = collect(lib)
+  for (const e of entries) { items.set(e.h, e); index?.put(e) }
+  for (const d of lib.dead || []) if (!items.has(d.h)) tombs.set(d.h, d)
+  const detailOk = await writeDetail(fileRecs, artRecs)
+  for (const id of [...items.keys(), ...tombs.keys(), ...(cols.length ? [D.COLS] : [])]) store.put(id, docFor(id))
+  for (const [id, doc] of bad) store.put(id, doc)
+  const fp = fingerprint(legacy.raw)
+  if (!detailOk) backup = { key: legacy.key, fp }
+  let indexOk = false
+  let ours = null // the manifest this tab committed (a merge on the way adopts another tab's id first)
+  try {
+    await store.commit(metaOf(), { all: true })
+    ours = store.token
+    const check = new Store(localStorage)
+    await check.load()
+    indexOk = check.size === store.size && [...store.ids()].every(id => D.canon(check.get(id)) === D.canon(store.get(id)))
+  } catch (err) { console.warn('library index could not be written beside the old blob', err) }
+  if (!indexOk) {
+    // Another tab finished the same migration first (both read "no index"): run on its index, and
+    // never wipe it, since that tab may already have removed the blob.
+    let other = null
+    try { other = store.readManifest() } catch { /* unreadable: treated as none */ }
+    if (other && other.id !== ours) return adoptIndex()
+    // Not enough room for both: the old blob stays THE library, saved in its own format, and the
+    // migration is tried again on the next load.
+    wipeIndex()
+    mode = 'legacy'
+    backup = { key: legacy.key, fp }
+    return
+  }
+  if (detailOk) dropLegacy(legacy)
+}
+
+// Throw away what this tab built and load the index another tab committed.
+async function adoptIndex () {
+  items = new Map(); tombs = new Map(); bad = new Map(); dirty = new Set(); index = null
+  cols = []; colsU = 0; backup = null; mode = 'index'
+  store = new Store(localStorage, { lock: cfg.lock })
+  let meta
+  try { meta = await store.load() } catch (err) { goReadOnly(cfg.backend === undefined ? memoryBackend() : cfg.backend); console.warn('library index unreadable', err) }
+  prefs = prefsOf(meta?.prefs)
+  for (const [id, doc] of store.docs) adopt(id, doc)
+}
+
+// Remove whatever part of a new index was written (the migration could not complete).
+function wipeIndex () {
+  const keys = []
+  for (let i = 0; i < (localStorage.length ?? 0); i++) { const k = localStorage.key(i); if (k?.startsWith(PREFIX)) keys.push(k) }
+  for (const k of keys) localStorage.removeItem(k)
+  store = new Store(localStorage, { lock: cfg.lock })
+}
+
+// An old blob next to an index: the kept backup (its detail still to move), or a blob an older page
+// wrote after the migration (its changes merged in, newest stamp wins).
+async function absorb (legacy, untouched) {
+  const { fileRecs, artRecs, entries } = collect(legacy.lib)
+  const won = new Set() // entries whose blob copy is newer: their detail replaces what is stored
+  if (!untouched) {
+    for (const e of entries) {
+      if (!D.wins(e, store.get(e.h))) continue
+      items.set(e.h, e); tombs.delete(e.h); index?.put(e); dirty.add(e.h); won.add(e.h)
+    }
+    for (const d of legacy.lib.dead || []) if (D.wins(d, store.get(d.h))) { items.delete(d.h); tombs.set(d.h, d); index?.remove(d.h); dirty.add(d.h) }
+  }
+  // the untouched backup only fills in what is missing; a winning entry brings its own detail
+  const have = new Set(await detail.keys('files'))
+  const haveArt = new Set(await detail.keys('art'))
+  const ok = await writeDetail(fileRecs.filter(([h]) => won.has(h) || !have.has(h)), artRecs.filter(([h]) => won.has(h) || !haveArt.has(h)))
+  if (ok) {
+    backup = null
+    if (await flush()) dropLegacy(legacy)
+    return
+  }
+  // no durable detail tier here: the blob stays, and is this tab's source of file lists and pictures
+  backup = { key: legacy.key, fp: fingerprint(legacy.raw) }
+  if (!untouched) await flush()
+}
+
+function metaOf () {
+  const m = { prefs }
+  if (backup?.fp) m.lg = backup.fp
+  return m
+}
+
+function purge (now = Date.now()) {
+  for (const [h, d] of tombs) if (D.expired(d, now)) { tombs.delete(h); if (store.get(h)) store.del(h) }
+}
+
+export function flush () {
+  clearTimeout(timer); timer = null
+  if (readOnly) return Promise.resolve(false)
+  // the file lists written with this change land too: flushed means both tiers are written
+  flushing = flushing.then(doFlush, doFlush).then(async ok => (await detail.settle()) && ok)
+  return flushing
+}
+
+async function doFlush () {
+  settleAll()
+  purge()
+  if (mode === 'legacy') return writeLegacy()
+  try {
+    const merged = await store.commit(metaOf())
+    if (merged.length) { for (const [id, doc] of merged) adopt(id, doc); rev++; emit() }
+    return true
+  } catch (err) {
+    if (err.busy) { schedule(2000); return false }
+    console.warn('library index not saved', err)
+    fail('index')
+    return false
+  }
+}
+
+function schedule (ms) { clearTimeout(timer); timer = setTimeout(flush, ms) }
+function touchIndex (h) {
+  dirty.add(h)
+  if (items.has(h)) index?.put(items.get(h)); else index?.remove(h)
+}
+function changed (h) { rev++; if (h) touchIndex(h); emit(); schedule(400) }
+function quiet (h) { rev++; touchIndex(h); schedule(1500) }
+
+/** Another tab saved the index (a storage event): merge its changes into this tab. */
+export async function refresh () {
+  if (readOnly || mode === 'legacy' || !store) return 0
+  settleAll() // edits not saved yet take part in the merge, stamped, so the newer one wins
+  let merged
+  try { merged = await store.refresh() } catch (err) { console.warn('library index unreadable after another tab saved', err); return 0 }
+  if (!merged.length) return 0
+  // an edit made here while the other tab's segments were read is newer than them: keep it, the
+  // next save stamps it over theirs
+  for (const [id, doc] of merged) if (!dirty.has(id)) adopt(id, doc)
+  rev++; emit()
+  return merged.length
+}
+
+/* ------------------------------------------------------- the old blob, still */
+
+async function exportEntry (e) {
+  let files = null
   if (e.files) {
+    const full = e.partial ? await detail.files(e.h) : null
+    if (!e.partial) files = e.files
+    else if (full?.length === e.files.length) files = full.map(([p, l], i) => ({ p, l, x: e.files[i]?.x }))
+    else files = Array.from(e.files, f => f ? { p: f.p, l: f.l, x: f.x } : { p: '', l: 0 })
+  }
+  const art = (e.th || e.tx || e.files?.some(f => f?.th)) ? await detail.art(e.h) : null
+  const s = omit(e, [...DERIVED, 'fb'])
+  const pic = i => { const v = i == null ? art?.e : art?.f?.[i]; return typeof v === 'number' ? art.f?.[v] : v }
+  if (pic(null)) s.th = pic(null)
+  if (files) {
     const seen = new Map()
-    s.files = e.files.map((f, i) => {
+    s.files = files.map((f, i) => {
       const r = { p: f.p, l: f.l }
       if (f.x && Object.keys(f.x).length) r.x = f.x
-      if (f.th) {
-        if (seen.has(f.th)) r.tr = seen.get(f.th)
-        else { seen.set(f.th, i); r.th = f.th }
-      }
+      const p = pic(i)
+      if (p) { if (seen.has(p)) r.tr = seen.get(p); else { seen.set(p, i); r.th = p } }
       return r
     })
   }
@@ -156,63 +557,40 @@ function dehydrate (e) {
   return s
 }
 
-// Recompute the derived metadata of one entry from its paths, x and overrides.
-function derive (e) {
-  if (!e.files) { delete e.cls; return }
-  const ms = identifyAll(e.files, e.n || '')
-  e.files.forEach((f, i) => { f.m = resolve(ms[i], f.x, e.ov?.[i]) })
-  e.cls = classifyTorrent(e.files)
+async function payload ({ withPrefs = false } = {}) {
+  const out = { v: EXPORT_VERSION, items: [], cols }
+  for (const e of items.values()) out.items.push(await exportEntry(e))
+  for (const d of bad.values()) out.items.push(d)
+  if (withPrefs && Object.keys(prefs).length) out.prefs = prefs
+  return out
 }
 
-/* --------------------------------------------------------------- load/save */
-
-export async function load () {
-  if (!localStorage.getItem(KEY) && localStorage.getItem(OLD_KEY)) {
-    localStorage.setItem(KEY, localStorage.getItem(OLD_KEY)); localStorage.removeItem(OLD_KEY)
-  }
-  const raw = localStorage.getItem(KEY)
-  items = new Map(); cols = []; prefs = {}; keep = []; readOnly = false; rev++
-  if (!raw) return
-  let lib
-  try {
-    lib = migrate(JSON.parse(td.decode(await inflate(b64uDecode(raw)))))
-  } catch (err) {
-    // Never overwrite a library a newer page wrote: run from memory until reloaded by that page.
-    if (err.newer) readOnly = true
-    console.warn(err.newer ? 'library written by a newer version; not saving' : 'library unreadable, starting fresh', err)
-    return
-  }
-  cols = lib.cols
-  prefs = lib.prefs
-  for (const s of lib.items) {
-    try { items.set(s.h, hydrate(s)) } catch (err) { keep.push(s); console.warn('library entry unreadable, kept as is', err) }
-  }
-}
-
-async function write (list) {
-  const out = { v: VERSION, items: list.map(dehydrate).concat(keep), cols }
-  if (Object.keys(prefs).length) out.prefs = prefs // absent rather than empty: unchanged blobs stay byte-identical
-  const json = JSON.stringify(out)
-  localStorage.setItem(KEY, b64uEncode(await deflate(te.encode(json))))
-}
-
-export async function flush () {
-  clearTimeout(timer); timer = null
-  if (readOnly) return false
-  const list = [...items.values()]
-  for (let attempt = 0; attempt < SHED_ATTEMPTS; attempt++) {
-    try { await write(list); return true } catch {
-      // Quota: shed the heaviest optional data first (thumbnails of oldest entries)
-      const oldest = [...list].sort((a, b) => (a.opened || 0) - (b.opened || 0)).find(x => x.th || x.files?.some(f => f.th))
-      if (!oldest) break
-      oldest.th = null; oldest.files?.forEach(f => { delete f.th })
+// Saving in the old single-blob format: only when the new index could not be written beside it.
+async function writeLegacy () {
+  for (let attempt = 0; attempt < 12; attempt++) {
+    const out = await payload({ withPrefs: true })
+    if (tombs.size) out.dead = [...tombs.values()]
+    try {
+      localStorage.setItem(backup?.key || LEGACY_KEY, b64uEncode(await deflate(te.encode(JSON.stringify(out)))))
+      return true
+    } catch {
+      if (!await shedArt()) break // quota: shed the oldest entries' pictures first
     }
   }
-  errorListeners.forEach(fn => fn())
+  fail('quota')
   return false
 }
-function changed () { rev++; emit(); clearTimeout(timer); timer = setTimeout(flush, 400) }
-function quiet () { rev++; clearTimeout(timer); timer = setTimeout(flush, 1500) }
+
+// Free room by dropping the pictures of the least recently opened entry that has any.
+async function shedArt () {
+  const oldest = [...items.values()].filter(e => e.th || e.tx || e.files?.some(f => f?.th)).sort((a, b) => (a.opened || 0) - (b.opened || 0))[0]
+  if (!oldest) return false
+  delete oldest.th; delete oldest.tx
+  oldest.files?.forEach(f => { if (f) delete f.th })
+  await detail.dropArt(oldest.h)
+  dirty.add(oldest.h)
+  return true
+}
 
 /* ------------------------------------------------------------------ reading */
 
@@ -220,36 +598,108 @@ export const all = () => [...items.values()].sort((a, b) => (b.opened || 0) - (a
 export const get = h => items.get(h)
 export const has = h => items.has(h)
 export const revision = () => rev // changes on every mutation, including quiet ones
-export const status = () => ({ readOnly })
 export const pref = k => prefs[k]
+/**
+ * readOnly: nothing is saved (a newer page's or a damaged index). legacy: saving in the old single
+ * blob (no room for the new index beside it). backup: the old blob is kept because the detail tier
+ * is not durable here. detail: 'idb' | 'memory' | 'none'.
+ */
+export const status = () => ({ readOnly, legacy: mode === 'legacy', backup: !!backup && mode !== 'legacy', detail: detail.durable ? 'idb' : detail.available ? 'memory' : 'none' })
 
 export function usage () {
-  const raw = localStorage.getItem(KEY) || ''
-  return { bytes: raw.length, count: items.size, limit: LIMIT }
+  const blob = backup ? (localStorage.getItem(backup.key) || '').length : 0
+  const bytes = mode === 'legacy' ? blob : (store?.bytes() || 0) + blob
+  return { bytes, count: items.size, limit: LIMIT }
+}
+
+/** The full file list of an entry, from the detail tier; the entry stays partial if it has none. */
+export async function loadDetail (h) {
+  const e = items.get(h)
+  if (!e?.files || !e.partial) return e
+  const full = await detail.files(h)
+  if (items.get(h) !== e || !e.partial || !Array.isArray(full) || full.length !== e.files.length) return e
+  const old = e.files
+  e.files = full.map(([p, l], i) => {
+    const f = { p, l }
+    if (old[i]?.x) f.x = old[i].x
+    if (old[i]?.th) f.th = old[i].th
+    return f
+  })
+  for (const i of e.tx || []) if (e.files[i]) e.files[i].th = thumbKey(h, i)
+  delete e.tx
+  e.partial = false
+  delete e.nm
+  derive(e)
+  quiet(h)
+  return e
+}
+
+export const thumb = key => detail.thumb(key)
+export const cachedThumb = key => detail.cachedThumb(key)
+
+/** Run a query (query.js syntax). ctx.disk(h, i) -> 'kept' | 'cached' | null. -> { q, hits } */
+export function search (text, ctx = {}) {
+  const q = parse(text, ctx.now ?? Date.now())
+  return { q, hits: warmSearch().run(q, ctx) }
+}
+/** Build the search index now (the page calls this when idle, so the first search is instant). */
+export function warmSearch () {
+  if (!index) { index = createIndex(); for (const e of items.values()) index.put(e) }
+  return index
 }
 
 /* ------------------------------------------------------------------ writing */
 
+// Pictures handed in as data: URLs go to the detail tier; memory keeps only their keys.
+function takePictures (e) {
+  if (typeof e.th === 'string' && e.th.startsWith('data:')) { detail.putThumb(e.h, null, e.th); e.th = e.h }
+  e.files?.forEach((f, i) => {
+    if (typeof f?.th === 'string' && f.th.startsWith('data:')) { detail.putThumb(e.h, i, f.th); f.th = thumbKey(e.h, i) }
+  })
+}
+
+function saveFiles (e) {
+  const list = e.files.map(f => [f.p, f.l])
+  const had = detail.cachedFiles(e.h)
+  if (had && D.canon(had) === D.canon(list)) return
+  delete e.fb
+  detail.putFiles(e.h, list)
+}
+
 export function upsert (h, patch) {
   const cur = items.get(h) || { h, added: Date.now(), opened: Date.now() }
+  tombs.delete(h) // opening a removed torrent again brings it back
   Object.assign(cur, patch)
+  if ('files' in patch) {
+    delete cur.nm
+    if (Array.isArray(patch.files)) { cur.partial = false; saveFiles(cur) } else { delete cur.files; delete cur.partial }
+  }
+  takePictures(cur)
   if ('files' in patch || 'n' in patch) derive(cur)
   items.set(h, cur)
-  changed()
+  changed(h)
   return cur
 }
-// A setting, saved with the library. null or undefined removes it. Not an onChange event: the
-// catalog does not depend on it.
+// A setting, saved with the index (this browser only: never synced or exported). null or
+// undefined removes it. Not an onChange event: the catalog does not depend on it.
 export function setPref (k, v) {
   const next = { ...prefs }
   if (v == null) delete next[k]
   else next[k] = v
   prefs = prefsOf(next)
-  clearTimeout(timer); timer = setTimeout(flush, 400)
+  schedule(400)
 }
-export function touch (h) { const e = items.get(h); if (e) { e.opened = Date.now(); changed() } }
-export function remove (h) { items.delete(h); changed() }
-export function clear () { items.clear(); keep = []; changed() }
+export function touch (h) { const e = items.get(h); if (e) { e.opened = Date.now(); changed(h) } }
+// Removing leaves a tombstone (stamped when saved), so the removal reaches other browsers; the
+// detail (file list, pictures) goes at once.
+export function remove (h) {
+  if (!items.has(h) && !bad.has(h)) return
+  items.delete(h); bad.delete(h)
+  tombs.set(h, D.tomb(h, 0))
+  detail.remove(h)
+  changed(h)
+}
+export function clear () { for (const h of [...items.keys(), ...bad.keys()]) remove(h) }
 
 // Merge learned values (tags, duration, dimensions) into one file. Returns its new metadata.
 export function learn (h, idx, patch) {
@@ -259,7 +709,7 @@ export function learn (h, idx, patch) {
   for (const k of X_KEYS) if (patch?.[k] != null && patch[k] !== '') x[k] = patch[k]
   f.x = x
   derive(e)
-  changed()
+  changed(h)
   return f.m
 }
 
@@ -267,14 +717,14 @@ export function learn (h, idx, patch) {
 export function setThumb (h, idx, dataUrl) {
   const e = items.get(h)
   if (!e || !dataUrl) return
-  if (idx == null) e.th = dataUrl
-  else {
+  if (idx == null) { detail.putThumb(h, null, dataUrl); e.th = h } else {
     const f = e.files?.[idx]
     if (!f) return
-    f.th = dataUrl
-    if (!e.th) e.th = dataUrl
+    detail.putThumb(h, idx, dataUrl)
+    f.th = thumbKey(h, idx)
+    if (!e.th) { detail.putThumb(h, null, dataUrl); e.th = h }
   }
-  changed()
+  changed(h)
 }
 
 // Called every few seconds during playback, so it saves quietly; finishing a file is a change.
@@ -285,10 +735,10 @@ export function setProgress (h, idx, t, d) {
     delete e.pos[idx]
     e.w = e.w || {}
     e.w[idx] = sec()
-    changed()
+    changed(h)
   } else {
     e.pos[idx] = [Math.floor(t), Math.floor(d || 0), sec()]
-    quiet()
+    quiet(h)
   }
 }
 
@@ -298,7 +748,7 @@ export function setWatched (h, idx, on) {
   if (on) e.w[idx] = sec()
   else delete e.w[idx]
   if (e.pos) delete e.pos[idx]
-  changed()
+  changed(h)
 }
 
 export function setOverride (h, idx, ov) {
@@ -310,20 +760,99 @@ export function setOverride (h, idx, ov) {
     e.ov[idx] = clean
   } else delete e.ov[idx]
   derive(e)
-  changed()
+  changed(h)
 }
 
 /* ------------------------------------------------------------ export/import */
 
+// v2, with file lists and pictures joined back in, so older pages can import it. No prefs.
 export async function exportJSON () {
-  return JSON.stringify({ v: VERSION, items: [...items.values()].map(dehydrate).concat(keep), cols })
+  return JSON.stringify(await payload())
 }
 
 // Accepts v1 (bare array) and v2 exports. Entries already in the library are left alone.
 export async function importJSON (text) {
   const lib = migrate(JSON.parse(text))
   let n = 0
-  for (const s of lib.items) if (!items.has(s.h)) { items.set(s.h, hydrate(s)); n++ }
+  for (const s of lib.items) {
+    if (items.has(s.h)) continue
+    let got
+    try { got = fromV2(s) } catch { continue }
+    const { e, files, art } = got
+    delete e.u // stamped when saved: importing is a change made here
+    if (files) await detail.putFiles(e.h, files)
+    if (art) await detail.putMany('art', [[e.h, art]])
+    items.set(e.h, e); tombs.delete(e.h); touchIndex(e.h)
+    n++
+  }
   changed()
   return n
+}
+
+/* --------------------------------------------------------------- for sync.js */
+
+/** Every document to offer the bridge (tombstones and _cols included), as sent. */
+export function syncDocs () {
+  settleAll()
+  return [...store.ids()].filter(D.isDocId).map(id => D.wire(store.get(id)))
+}
+/** One document as sent, or null. */
+export function wireDoc (id) {
+  if (dirty.has(id)) { settle(id); dirty.delete(id) }
+  const d = store.get(id)
+  return d ? D.wire(d) : null
+}
+
+/**
+ * Documents from the bridge, applied without stamping them again (so they are never echoed back).
+ * A document replaces ours when it is strictly newer (docs.js `wins`), or when it answers what we
+ * sent: `sent` maps id -> the u we sent, and the bridge's reply to it (a newer copy, a clamped
+ * future stamp, the stored side of a tie) is adopted as long as ours has not changed since.
+ * -> { applied: [ids], arrived, arrivedIds: the torrents this browser did not have }
+ */
+export function applyRemote (docs, sent = null) {
+  const applied = []; const arrivedIds = []
+  if (readOnly || !store) return { applied, arrived: 0, arrivedIds }
+  for (const d of Array.isArray(docs) ? docs : []) {
+    if (!isObj(d) || !D.isDocId(d.h) || D.isAttachmentId(d.h)) continue
+    const id = d.h
+    if (dirty.has(id)) { settle(id); dirty.delete(id) }
+    const local = store.get(id)
+    const answer = sent?.has(id) && (local?.u ?? null) === sent.get(id)
+    if (!answer && !D.wins(d, local)) continue
+    if (local && D.canon(D.wire(local)) === D.canon(D.wire(d))) continue
+    if (D.isTomb(d) && !local && D.expired(d)) continue // purged here long ago: nothing to delete
+    const next = { ...d }
+    if (local && !D.isTomb(d)) for (const k of D.LOCAL) if (local[k] != null) next[k] = local[k]
+    store.put(id, next)
+    if (D.isTomb(d) && items.has(id)) detail.remove(id)
+    if (HEX40.test(id) && !D.isTomb(d) && !items.has(id)) arrivedIds.push(id)
+    adopt(id, next)
+    applied.push(id)
+  }
+  if (applied.length) { rev++; emit(); schedule(400) }
+  return { applied, arrived: arrivedIds.length, arrivedIds }
+}
+
+/** Entries whose full file list the bridge does not have a backup of yet. */
+export const needsBackup = () => [...items.values()].filter(e => e.files && !e.fb).map(e => e.h)
+/** The `<hash>.fl` attachment document, or null when this browser has no full list for it. */
+export async function fileListDoc (h) {
+  const e = items.get(h)
+  if (!e?.files) return null
+  const list = e.partial ? await detail.files(h) : e.files.map(f => [f.p, f.l])
+  if (!Array.isArray(list) || list.length !== e.files.length) return null
+  return { h: D.fileListId(h), u: e.added || 1, files: list }
+}
+export function markBackedUp (h) { const e = items.get(h); if (e && !e.fb) { e.fb = 1; dirty.add(h); schedule(1500) } }
+/** A file list fetched from the bridge during a first-connection restore -> the detail tier. */
+export async function restoreFileList (doc) {
+  const h = typeof doc?.h === 'string' ? doc.h.slice(0, 40) : ''
+  const e = items.get(h)
+  if (!e?.files || !e.partial || !Array.isArray(doc.files) || doc.files.length !== e.files.length) return false
+  if (!doc.files.every(f => Array.isArray(f) && typeof f[0] === 'string' && finite(f[1]))) return false
+  if (!await detail.putFiles(h, doc.files.map(f => [f[0], f[1]]))) return false
+  markBackedUp(h)
+  await loadDetail(h)
+  return true
 }

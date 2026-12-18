@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { parseFile, classifyTorrent, kindOf, extOf } from '../js/infer.js'
+import { identifyAll } from '../js/naming.js'
 
 describe('extOf / kindOf', () => {
   it.each([
@@ -82,6 +83,26 @@ describe('classifyTorrent', () => {
   it('several episodes are a series', () => {
     const c = classifyTorrent([f('S.S01E01.mkv'), f('S.S01E02.mkv'), f('S.S02E01.mkv')])
     expect(c).toMatchObject({ kind: 'series', detail: '2 seasons · 3 episodes' })
+  })
+  it('counts files known only by number (an index entry without its full list)', () => {
+    const c = classifyTorrent([f('A.2020.mkv')], { subtitle: 2, other: 1, image: 0, bogus: -1, x: 1.5 })
+    expect(c.counts).toMatchObject({ video: 1, subtitle: 2, other: 1, image: 0 })
+    expect(c.counts.bogus).toBeUndefined()
+    expect(c.kind).toBe('movie')
+    expect(classifyTorrent([], { image: 3 })).toMatchObject({ kind: 'images', detail: '3 images' })
+  })
+  it('a sample is neither a video nor an episode, with or without the full list', () => {
+    // samples are recognised among siblings (naming.js), as the library derives them
+    const named = paths => { const fs = paths.map(p => ({ p, l: 10 })); identifyAll(fs, '').forEach((m, i) => { fs[i].m = m }); return fs }
+    const f = p => named([p])[0]
+    const full = named(['Movie (2001)/Movie.2001.mkv', 'Movie (2001)/Sample/sample.mkv'])
+    expect(classifyTorrent(full)).toMatchObject({ kind: 'movie', media: 1 })
+    const ep = named(['Show/Show.S01E01.mkv', 'Show/Sample/Show.S01E01.sample.mkv'])
+    const whole = classifyTorrent(ep)
+    const partial = classifyTorrent([ep[0]], { sample: 1 }) // the index keeps media files only, samples as a count
+    expect(partial).toMatchObject({ kind: whole.kind, detail: whole.detail, media: whole.media })
+    expect(f('x.mkv').m.kind).toBe('video')
+    expect(classifyTorrent(named(['S/S.S01E01.mkv', 'S/S.S01E02.mkv', 'S/Sample/S.S01E01.sample.mkv']))).toMatchObject({ kind: 'series', detail: '1 season · 2 episodes' })
   })
   it('several unrelated videos are "video"', () => expect(classifyTorrent([f('a.mkv'), f('b.mkv')])).toMatchObject({ kind: 'video', detail: '2 videos' }))
   it('one album is an album, mixed albums are music, one file is a track', () => {

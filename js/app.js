@@ -10,7 +10,12 @@ import { subtitlesFor, artworkFor, hintsUndecodableAudio } from './naming.js'
 import { BUILDS, currentPlatform, downloadUrl, SOURCE } from './platform.js'
 import { bridgeNotice, NOTICE_TEXT, recheckMessage, PREF } from './onboard.js'
 import { pipeline, torrentLine, LABEL, AUDIO_AHEAD } from './stages.js'
-import { KEY as PAIRING_KEY } from './bridge.js'
+import { KEY as PAIRING_KEY, library as bridgeLibrary, onLibrary } from './bridge.js'
+import { openIdb } from './idb.js'
+import { MANIFEST } from './db.js'
+import { createSync, syncLine, arrivedText } from './sync.js'
+import { group as groupHits, whyText, HINT, cap, rowsFor } from './search.js'
+import { isEmpty as emptyQuery } from './query.js'
 import {
   fileState, fileWords, fileActions, controlsFor, CONTROLS_TEXT, torrentSummary, torrentActions, MARK_LABEL, haveSpans,
   servingLine, forgetPlan, overview, adoptEntry, bridgeError, storageNote, pct
@@ -329,6 +334,7 @@ async function route () {
       case 'share': return await handleShare(r.value, r.v)
       case 'magnet': return await openMagnet(r.uri)
       case 'torrent': return showTorrent(r.hash, r.idx)
+      case 'search': return showSearch(r)
       default: return showSection(r)
     }
   } catch (err) { toast(err.message || String(err), 'bad') }
@@ -499,9 +505,35 @@ async function openInput (text) {
 function ib (name, label, onclick, { cls = '', tip = label, ...rest } = {}) {
   return h('button', { class: ('ib ' + cls).trim(), type: 'button', title: tip, 'aria-label': label, onclick, ...rest }, icon(name))
 }
-const artStyle = (th, seed) => th ? { backgroundImage: `url(${th})` } : { backgroundColor: tileTone(seed) }
+// A picture is a key into the detail store (IndexedDB). One already in memory is drawn at once;
+// otherwise the element carries data-th and fillArt() paints it when the read comes back, so a
+// screen never waits on IndexedDB to appear.
+function artProps (th, seed) {
+  const url = !th ? null : th.startsWith('data:') ? th : lib.cachedThumb(th)
+  if (url) return { style: { backgroundImage: `url(${url})` } }
+  if (th && url === undefined) wantArt(th)
+  return { style: seed != null ? { backgroundColor: tileTone(seed) } : null, data: th && url === undefined ? { th } : null }
+}
+const artWanted = new Set()
+let artTimer = null
+function wantArt (k) {
+  artWanted.add(k)
+  if (!artTimer) artTimer = setTimeout(fillArt, 0)
+}
+async function fillArt () {
+  artTimer = null
+  const keys = [...artWanted]; artWanted.clear()
+  await Promise.all(keys.map(async k => {
+    const url = await lib.thumb(k)
+    for (const el of document.querySelectorAll(`[data-th="${CSS.escape(k)}"]`)) {
+      delete el.dataset.th
+      if (url) { el.style.backgroundImage = `url(${url})`; el.style.backgroundColor = '' }
+    }
+  }))
+}
 const KIND_LABEL = { movie: 'movie', series: 'series', video: 'video', album: 'album', music: 'music', track: 'track', images: 'photos', other: 'files' }
 const SECTION_VIEWS = new Set(['home', 'movies', 'movie', 'collection', 'shows', 'show', 'music', 'artist', 'album', 'files', 'disk'])
+const REFRESH_VIEWS = new Set([...SECTION_VIEWS, 'search'])
 
 // The catalog is rebuilt lazily: only when something reads it after the library changed.
 let catalog = null
@@ -538,6 +570,7 @@ function showSection (r, { quiet = false } = {}) {
   }
   renderTabs(r)
   renderSubnav(null)
+  if (document.activeElement !== qInput) qInput.value = '' // left the search: the field no longer describes the screen
   const items = lib.all()
   const c = cat()
   let kids
@@ -571,15 +604,15 @@ lib.onChange(() => { clearTimeout(refreshTimer); refreshTimer = setTimeout(refre
 function refreshSection (force = false) {
   if (force) clearTimeout(refreshTimer)
   const r = parseRoute(location.hash)
-  if (!SECTION_VIEWS.has(r.view) || !theater.hidden || !$('#modal').hidden || S.cur) return
+  if (!REFRESH_VIEWS.has(r.view) || !theater.hidden || !$('#modal').hidden || S.cur) return
   const fk = focusKeyOf(document.activeElement)
   const y = scrollY
-  showSection(r, { quiet: true })
+  if (r.view === 'search') showSearch(r, { typing: true }); else showSection(r, { quiet: true })
   scrollTo(0, y)
   if (fk) byFocusKey(fk)?.focus({ preventScroll: true })
 }
 // Controls in catalog screens carry data-k; links are found again by their href.
-const focusKeyOf = el => el && view.contains(el) ? (el.dataset?.k ? 'k:' + el.dataset.k : el.getAttribute?.('href') ? 'href:' + el.getAttribute('href') : null) : null
+const focusKeyOf = el => el && view.contains(el) && el !== qInput ? (el.dataset?.k ? 'k:' + el.dataset.k : el.getAttribute?.('href') ? 'href:' + el.getAttribute('href') : null) : null
 function byFocusKey (fk) {
   const at = fk.indexOf(':')
   const v = CSS.escape(fk.slice(at + 1))
@@ -601,7 +634,7 @@ function playRef (ref, { fromStart = false } = {}) {
   location.hash = href.torrent(ref.h, ref.i)
 }
 function rememberOrigin () {
-  if (!SECTION_VIEWS.has(parseRoute(location.hash).view)) return
+  if (!REFRESH_VIEWS.has(parseRoute(location.hash).view)) return
   S.from = location.hash
   S.fromKey = focusKeyOf(document.activeElement)
 }
@@ -622,7 +655,7 @@ const shelf = (label, kids, { more, sq } = {}) => h('section', { class: 'shelf' 
 function mediaTile ({ link, title, sub, th, seed, sq, progress, unwatched, k, onclick, disk }) {
   return h('div', { class: 'tile' + (sq ? ' sq' : '') },
     h('a', { href: link, data: { k: k || link }, onclick },
-      h('div', { class: 'art', style: artStyle(th, seed) },
+      h('div', { class: 'art', ...artProps(th, seed) },
         !th && h('span', { class: 'tt', 'aria-hidden': 'true' }, title),
         disk && h('span', { class: 'badge disk ' + disk, 'aria-hidden': 'true' }, MARK_LABEL[disk]),
         unwatched && h('span', { class: 'unw', title: 'Unwatched' }),
@@ -682,6 +715,104 @@ function deckTile (x) {
   })
 }
 
+/* ---- search ---- */
+
+// One field in the header, on every screen. Typing updates #/search?q= in place (replaceState, so
+// each keystroke is not a history entry); Enter on a magnet link or info-hash opens it instead.
+const qInput = $('#q')
+let searchTimer = null
+qInput.addEventListener('input', () => {
+  clearTimeout(searchTimer)
+  searchTimer = setTimeout(() => {
+    const v = qInput.value
+    const target = href.search(v.trim() ? v : '')
+    if (parseRoute(location.hash).view === 'search') { history.replaceState(null, '', target); showSearch(parseRoute(target), { typing: true }) } else location.hash = target
+  }, 120)
+})
+qInput.addEventListener('keydown', ev => {
+  if (ev.key === 'Enter') {
+    const v = qInput.value.trim()
+    if (/^magnet:/i.test(v) || /^[0-9a-f]{40}$/i.test(v) || /^[a-z2-7]{32}$/i.test(v)) {
+      ev.preventDefault(); clearTimeout(searchTimer); qInput.value = ''
+      // openInput takes a hex hash bare; a base32 one goes through the magnet parser
+      openInput(/^[a-z2-7]{32}$/i.test(v) ? 'magnet:?xt=urn:btih:' + v : v)
+      return
+    }
+    clearTimeout(searchTimer); qInput.dispatchEvent(new Event('input')); clearTimeout(searchTimer)
+    const target = href.search(v)
+    if (location.hash !== target) location.hash = target; else showSearch(parseRoute(target))
+  } else if (ev.key === 'Escape') {
+    ev.preventDefault()
+    clearTimeout(searchTimer) // a pending keystroke must not reopen the search after leaving it
+    qInput.value = ''
+    if (parseRoute(location.hash).view === 'search') history.back()
+    qInput.blur()
+  } else if (ev.key === 'ArrowDown' && parseRoute(location.hash).view === 'search') {
+    const first = view.querySelector('.shelf a[href], .shelf button')
+    if (first) { ev.preventDefault(); first.focus() }
+  }
+})
+
+function showSearch (r, { typing = false } = {}) {
+  if (!typing) {
+    S.cur = null; V.hash = null; S.from = S.fromKey = null
+    closeTheater(false); gc()
+  }
+  const text = r.query.q || ''
+  if (document.activeElement !== qInput) qInput.value = text
+  renderTabs(r); renderSubnav(null)
+  view.replaceChildren(...searchView(text))
+  document.title = (text ? text + ' · ' : '') + 'search · Mote'
+  markNowPlaying()
+  // back from the theater: focus the result that started it, as showSection does
+  if (wantFocusKey) { const el = byFocusKey(wantFocusKey); wantFocusKey = null; if (el) el.focus() }
+}
+
+function searchView (text) {
+  const hint = h('p', { class: 'qhint', id: 'q-hint' }, HINT)
+  const { q, hits } = lib.search(text, { disk: refMark })
+  if (emptyQuery(q)) return [h('h1', { class: 'sr' }, 'search'), hint]
+  const g = groupHits(cat(), hits, hh => lib.get(hh), q.sort)
+  const status = h('p', { class: 'sr', role: 'status' }, g.total ? plural(g.total, 'result') : 'No results')
+  if (!g.total) return [h('h1', { class: 'sr' }, 'search'), status, empty('Nothing matches.'), hint]
+  const more = n => n > 0 && h('p', { class: 'quietline' }, `${n} more: narrow the search to see them`)
+  const sec = (label, list, body) => {
+    const c = cap(list)
+    return h('section', { class: 'shelf', 'aria-label': label }, heading(label, list.length), body(c.shown), more(c.more))
+  }
+  const tileWith = (t, w) => { if (w?.length) t.append(why(w)); return t }
+  const out = [h('h1', { class: 'sr' }, 'search results'), status]
+  if (g.movies.length) out.push(sec('movies', g.movies, rows => h('div', { class: 'grid' }, rows.map(x => tileWith(movieTile(x.item), x.why)))))
+  // tiles in one grid; a show or album whose match picks out some episodes or tracks lists them below
+  const tilesThenRows = (rows, tileOf, total, rowOf, sq) => {
+    const picked = rows.map(x => [x, rowsFor(x, total(x.item))]).filter(([, r]) => r.length)
+    return h('div', {},
+      h('div', { class: 'grid' + (sq ? ' sq' : '') }, rows.map(x => tileWith(tileOf(x.item), x.why))),
+      picked.map(([x, r]) => h('div', { class: 'qrows' }, h('h3', {}, x.item.title), h('div', { class: 'list' }, r.map(y => rowOf(x.item, y))))))
+  }
+  if (g.shows.length) out.push(sec('shows', g.shows, rows => tilesThenRows(rows, showTile, it => it.counts.episodes, episodeRow)))
+  if (g.music.length) out.push(sec('music', g.music, rows => tilesThenRows(rows, it => albumTile(it), it => it.tracks.length, trackRow, true)))
+  if (g.files.length) out.push(sec('files', g.files, rows => h('div', { class: 'list' }, rows.map(searchFileRow))))
+  out.push(hint)
+  return out
+}
+
+// A file or torrent the catalog does not place (or a torrent matched by its name).
+function searchFileRow (x) {
+  const e = x.entry
+  const f = x.i == null ? null : e.files?.[x.i]
+  const name = f ? f.p.split('/').pop() : e.n || e.h.slice(0, 12)
+  const link = f ? href.torrent(e.h, x.i) : href.torrent(e.h)
+  const k = f?.m?.kind
+  return h('div', { class: 'row', data: { ref: f ? key(e.h, x.i) : null } },
+    h('div', { class: 'ficon ' + (k || ''), ...artProps(f ? f.th : e.th) }, icon(k in { video: 1, audio: 1, image: 1, text: 1 } ? k : f ? 'file' : 'folder')),
+    h('div', { class: 'rmain' },
+      h('a', { class: 'rt', href: link, onclick: rememberOrigin, data: { k: 's:' + e.h.slice(0, 12) + ':' + x.i } }, name),
+      h('div', { class: 'rs' }, f && e.n && h('span', {}, e.n), h('span', {}, fmtBytes(f ? f.l : e.size || 0)), f && diskChip(e.h, x.i)),
+      why(x.why)))
+}
+const why = w => w?.length ? h('div', { class: 'why' }, whyText(w)) : null
+
 /* ---- files (torrent inventory) ---- */
 
 // files | on disk: the second only with a bridge that caches
@@ -706,7 +837,7 @@ function tile (e) {
   const mark = cacheTorrent(e.h) ? torrentSummary(cacheTorrent(e.h)).mark : null
   return h('div', { class: 'tile' },
     h('a', { href: href.torrent(e.h) },
-      h('div', { class: 'art', style: artStyle(e.th, e.h) },
+      h('div', { class: 'art', ...artProps(e.th, e.h) },
         !e.th && h('span', { class: 'tt', 'aria-hidden': 'true' }, name),
         (e.files || mark) && h('span', { class: 'badge' }, e.files && KIND_LABEL[k], e.files && mark && ' · ', mark && h('span', { class: 'disk ' + mark }, MARK_LABEL[mark]))),
       // Without art the title is already drawn inside the tile; keep this one for screen readers only.
@@ -782,6 +913,7 @@ function libraryFooter () {
     i.click()
   }
   return h('footer', { class: 'fine' },
+    h('p', { class: 'syncline', id: 'syncline' }, storeLine()),
     `${plural(u.count, 'torrent')} · ${(u.bytes / 1024).toFixed(1)} KB of ~${Math.round(u.limit / 1048576)} MB local storage · `,
     h('button', { class: 'link', type: 'button', onclick: exportLib }, 'export'), ' · ',
     h('button', { class: 'link', type: 'button', onclick: importLib }, 'import'))
@@ -822,7 +954,7 @@ function moviesView (c, query) {
 
 function otherRow (o) {
   return h('div', { class: 'row', data: { ref: key(o.ref.h, o.ref.i) } },
-    h('div', { class: 'ficon video', style: o.th ? artStyle(o.th) : null }, !o.th && icon('video')),
+    h('div', { class: 'ficon video', ...artProps(o.th) }, !o.th && icon('video')),
     h('div', { class: 'rmain' },
       h('a', { class: 'rt', href: href.torrent(o.ref.h, o.ref.i), onclick: rememberOrigin, data: { k: 'o:' + o.id } }, o.title),
       h('div', { class: 'rs' }, h('span', {}, fmtBytes(o.size)), lib.get(o.ref.h)?.n && h('span', {}, lib.get(o.ref.h).n), diskChip(o.ref.h, o.ref.i))),
@@ -850,7 +982,7 @@ function movieView (c, id) {
   return [
     h('a', { class: 'back', href: col ? href.collection(col.id) : href.list('movies') }, icon('back'), ' ', col ? h('span', { class: 'nm' }, col.name) : 'movies'),
     h('section', { class: 'detail' },
-      h('div', { class: 'dart', style: artStyle(mv.th, mv.id) }),
+      h('div', { class: 'dart', ...artProps(mv.th, mv.id) }),
       h('div', { class: 'dmain' },
         h('h1', { class: 'display' }, mv.title),
         mv.edition && h('p', { class: 'edition' }, mv.edition),
@@ -885,7 +1017,7 @@ function versionRow (ver, n) {
 function extraRow (x) {
   const f = lib.get(x.ref.h)?.files?.[x.ref.i]
   return h('div', { class: 'row', data: { ref: key(x.ref.h, x.ref.i) } },
-    h('div', { class: 'ficon video', style: f?.th ? artStyle(f.th) : null }, !f?.th && icon('video')),
+    h('div', { class: 'ficon video', ...artProps(f?.th) }, !f?.th && icon('video')),
     h('div', { class: 'rmain' },
       h('a', { class: 'rt', href: href.torrent(x.ref.h, x.ref.i), onclick: rememberOrigin, data: { k: 'x:' + key(x.ref.h, x.ref.i) } }, x.title),
       h('div', { class: 'rs' }, h('span', {}, EXTRA_LABEL[x.type] || 'extra'), f?.m.dur && h('span', {}, fmtDuration(f.m.dur)))))
@@ -935,7 +1067,7 @@ function showView (c, id, season) {
   return [
     h('a', { class: 'back', href: href.list('shows') }, icon('back'), ' shows'),
     h('section', { class: 'detail' },
-      h('div', { class: 'dart', style: artStyle(s.th, s.id) }),
+      h('div', { class: 'dart', ...artProps(s.th, s.id) }),
       h('div', { class: 'dmain' },
         h('h1', { class: 'display' }, s.title),
         h('p', { class: 'small' }, showLine(s) + (s.counts.unwatched && !s.watched ? ` · ${s.counts.unwatched} unwatched` : '')),
@@ -955,7 +1087,7 @@ function episodeRow (s, ep) {
   const p = ep.progress
   const bar = p && p.d > 0 ? p.t / p.d : 0
   return h('div', { class: 'row eprow' + (ep.watched ? ' seen' : ''), data: { ref: key(r.h, r.i) } },
-    h('div', { class: 'ficon video', style: artStyle(ep.th, s.id + ep.id) }),
+    h('div', { class: 'ficon video', ...artProps(ep.th, s.id + ep.id) }),
     h('div', { class: 'rmain' },
       h('a', { class: 'rt', href: href.torrent(r.h, r.i), onclick: rememberOrigin, data: { k: 'ep:' + ep.id } }, title),
       h('div', { class: 'rs' },
@@ -1001,7 +1133,7 @@ function albumView (c, id) {
   return [
     h('a', { class: 'back', href: href.artist(al.artistId) }, icon('back'), ' ', h('span', { class: 'nm' }, al.artist)),
     h('section', { class: 'detail album' },
-      h('div', { class: 'dart sq', style: artStyle(al.th, al.id) }),
+      h('div', { class: 'dart sq', ...artProps(al.th, al.id) }),
       h('div', { class: 'dmain' },
         h('h1', { class: 'display' }, al.title),
         h('p', { class: 'small' }, albumLine(al)),
@@ -1069,6 +1201,7 @@ function showTorrent (hash, idx) {
   if (!lib.has(hash)) lib.upsert(hash, {})
   lib.touch(hash)
   if (!same) renderTorrent()
+  if (lib.get(hash)?.partial) lib.loadDetail(hash).then(e => { if (S.cur === hash && !e?.partial) renderTorrent() })
   connect(hash).then(t => { if (S.cur === hash) { renderTorrent(); if (t.ready) maybeAutoplay(t) } }).catch(err => toast('Could not start torrent: ' + (err.message || err), 'bad'))
   if (idx != null) openFile(hash, idx)
   else { S.from = S.fromKey = null; if (S.video) closeTheater(false) }
@@ -1131,6 +1264,7 @@ function renderTorrent () {
       if (label == null) return h('div', { class: 'tree' }, body)
       return h('details', { open }, h('summary', {}, icon('folder'), ' ', label), h('div', { class: 'tree' }, body))
     }
+    if (e.partial) filesBox.append(h('p', { class: 'quietline' }, `Media files only: the other ${plural(e.files.length - e.files.filter(Boolean).length, 'file')} are listed once the torrent's metadata arrives.`))
     if (root) filesBox.append(h('div', { class: 'rootdir' }, icon('folder'), ' ', root))
     filesBox.append(build(top, null))
   } else {
@@ -1175,7 +1309,7 @@ function fileRow (hash, idx, f) {
   else main = h('a', { class: 'rt', title: f.p, href: href.torrent(hash, idx) }, title)
   const rc = h('div', { class: 'rc', hidden: true })
   const row = h('div', { class: 'row', data: { idx } },
-    h('div', { class: 'ficon ' + m.kind, style: f.th ? { backgroundImage: `url(${f.th})` } : null }, !f.th && icon(m.kind in { video: 1, audio: 1, image: 1, text: 1 } ? m.kind : 'file')),
+    h('div', { class: 'ficon ' + m.kind, ...artProps(f.th) }, !f.th && icon(m.kind in { video: 1, audio: 1, image: 1, text: 1 } ? m.kind : 'file')),
     h('div', { class: 'rmain' }, main,
       h('div', { class: 'rs' }, title !== name && h('span', {}, name), h('span', {}, fmtBytes(f.l)), subs), rc),
     h('div', { class: 'ract' },
@@ -1819,7 +1953,7 @@ function closeTheater (navigate) {
 const KEY_ACTIONS = {
   'close-theater': () => closeTheater(true),
   'close-modal': () => $('#modal').click(),
-  'focus-open': () => { const q = $('#open-q'); if (q) q.focus(); else $('#btn-open').click() },
+  'focus-search': () => { const q = $('#q'); q.focus(); q.select() },
   toggle: () => { const v = tv?.video; if (v) v.paused ? v.play().catch(() => {}) : v.pause() },
   'seek-back': () => { const v = tv?.video; if (v) v.currentTime = Math.max(0, v.currentTime - SEEK_STEP) },
   'seek-forward': () => { const v = tv?.video; if (v && isFinite(v.duration)) v.currentTime = Math.min(v.duration, v.currentTime + SEEK_STEP) },
@@ -1881,7 +2015,7 @@ function renderDock () {
     cur: h('time', {}, '0:00'), dur: h('time', {}, m.dur ? fmtTime(m.dur) : '–:––')
   }
   dock.replaceChildren(
-    h('div', { class: 'ficon audio', style: artStyle(cover, hash) }, !cover && icon('audio')),
+    h('div', { class: 'ficon audio', ...artProps(cover, hash) }, !cover && icon('audio')),
     h('div', { class: 'info' }, h('div', { class: 'tt' }, m.title || f.p.split('/').pop()),
       h('div', { class: 'ar' }, [m.artist, m.album].filter(Boolean).join(' · ') || e.n),
       h('div', { class: 'seek' }, dk.cur, dk.seek, dk.dur)),
@@ -2031,14 +2165,67 @@ addEventListener('drop', ev => {
 addEventListener('hashchange', route)
 $('#skip').addEventListener('click', ev => { ev.preventDefault(); view.focus() })
 navigator.storage?.getDirectory?.().then(async r => { for await (const [n] of r.entries()) if (n.startsWith('fx-')) r.removeEntry(n).catch(() => {}) }).catch(() => {})
-let storageWarned = false
-lib.onError(() => { if (!storageWarned) { storageWarned = true; toast('Local storage is full. Remove torrents or export the library.', 'bad') } })
+const warned = new Set()
+const STORE_WORDS = {
+  index: 'Local storage is full. Remove torrents or export the library.',
+  quota: 'Browser storage is full: older thumbnails were dropped and new ones are not kept.',
+  write: 'Could not save file lists in this browser. They are listed again when a torrent opens.'
+}
+lib.onError(kind => { const k = STORE_WORDS[kind] ? kind : 'index'; if (!warned.has(k)) { warned.add(k); toast(STORE_WORDS[k], 'bad') } })
+// Detail (file lists, thumbnails) lives in IndexedDB; navigator.locks keeps two tabs from writing
+// the index at the same moment. Without either the library still works (see library.js).
+lib.configure({
+  backend: await openIdb(),
+  lock: navigator.locks ? fn => navigator.locks.request('mote:db', () => fn()) : undefined
+})
 await lib.load()
 if (lib.status().readOnly) toast('Library was written by a newer version of Mote. Changes here are not saved.', 'bad')
+addEventListener('storage', e => { if (e.key === MANIFEST) lib.refresh() })
+
+// Sync with the bridge's copy of the library (bridge/API.md, "library"). The bridge only stores
+// documents; js/sync.js decides what to send and adopt.
+const SY = { status: null, reported: false }
+const sync = createSync({
+  transport: bridgeLibrary,
+  lib,
+  onStatus: st => {
+    const first = SY.status?.state !== 'synced' && st.state === 'synced' && st.arrived
+    SY.status = st
+    updateStoreLine()
+    if (first && arrivedText(st.arrived)) toast(arrivedText(st.arrived))
+  },
+  onReport: rep => {
+    if (SY.reported || !rep.rejected?.length) return
+    SY.reported = true
+    toast(`The bridge did not store ${plural(rep.rejected.length, 'library entry', 'library entries')} (${rep.rejected[0].why}). They stay in this browser.`, 'bad')
+  }
+})
+lib.onStamp((id, kind) => sync.changed(id, kind))
+onLibrary(rev => sync.remoteRev(rev))
+addEventListener('visibilitychange', () => { if (document.hidden) sync.flush() })
+// Where the library is kept, for the files footer.
+function storeLine () {
+  const st = lib.status()
+  const where = syncLine(SY.status, { bridge: engine.mode === 'bridge' })
+  const notes = [
+    st.legacy && 'Browser storage is too full for the new index; the library is kept in its older single-entry format.',
+    st.detail === 'none' && 'File lists and thumbnails are not kept between visits here (IndexedDB is unavailable).',
+    st.detail === 'memory' && 'File lists and thumbnails are kept for this visit only (IndexedDB is unavailable).'
+  ].filter(Boolean)
+  return [where, ...notes].join(' ')
+}
+function updateStoreLine () { const el = $('#syncline'); if (el) el.textContent = storeLine() }
+async function connectSync (st) {
+  if (engine.mode !== 'bridge') { sync.disconnect(); return }
+  await sync.connect(st?.library ?? null)
+}
 await engine.init() // bridge probe works on plain http too (e.g. a phone on the LAN); only in-page WebTorrent needs a secure context
 await refreshCache() // what is on disk, so the first view already marks it
 platform = await currentPlatform()
 renderMode()
+connectSync(C.state)
+// the search index is built when the page is idle, so the first search does not pay for it
+;(window.requestIdleCallback || setTimeout)(() => lib.warmSearch())
 if (!engine.supported() && !location.hash.startsWith('#b=')) {
   // no in-page streaming here (plain http): the bridge is the only way, so that is all this shows
   renderTabs(parseRoute(''))
@@ -2049,8 +2236,16 @@ if (!engine.supported() && !location.hash.startsWith('#b=')) {
 // What is on disk changes without the page (warming, eviction, another tab): read /state again every
 // few seconds while visible, and redraw catalog screens only when a cached/kept marker changed.
 setInterval(async () => {
-  if (engine.mode !== 'bridge' || document.hidden) return
+  if (engine.mode !== 'bridge') { if (sync.status().state !== 'off') { sync.disconnect(); updateStoreLine() } return }
+  if (document.hidden) return
   await refreshCache()
+  // /state says whether this bridge keeps a library and at which revision; the events stream's
+  // _lib usually gets there first, this catches a bridge that restarted or was swapped
+  const L = C.state?.library
+  const ss = sync.status().state
+  if (C.state && (ss === 'off' || (ss === 'local') === !!L?.available)) connectSync(C.state)
+  else if (L?.available) sync.remoteRev(L.rev)
+  updateStoreLine()
   const sig = (C.state?.torrents || []).map(t => t.infoHash + torrentSummary(t).mark + t.files.map(f => fileState(f).state).join('/')).join()
   const changed = sig !== C.sig
   const v = parseRoute(location.hash).view
@@ -2061,4 +2256,4 @@ setInterval(async () => {
 }, 3000)
 
 // expose for debugging
-window.__mote = { S, lib, engine, tv: () => tv }
+window.__mote = { S, lib, engine, sync, tv: () => tv }

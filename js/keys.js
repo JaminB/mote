@@ -22,7 +22,7 @@ export function keyAction (ev, ctx = {}) {
     if (key in THEATER_NATIVE) return ctx.onControl ? null : THEATER_NATIVE[key]
     return THEATER_LETTERS[key.toLowerCase()] || null
   }
-  return key === '/' ? 'focus-open' : null
+  return key === '/' ? 'focus-search' : null
 }
 
 // Focus decisions, kept pure so they are tested.

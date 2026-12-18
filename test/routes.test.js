@@ -119,6 +119,17 @@ describe('href', () => {
   })
 })
 
+describe('search', () => {
+  it('reads and builds the search route, the query kept verbatim', () => {
+    expect(parseRoute('#/search?q=year%3A2010..2019%20alien')).toEqual({ view: 'search', query: { q: 'year:2010..2019 alien' } })
+    expect(href.search('kind:movie "the wire"')).toBe('#/search?q=kind%3Amovie+%22the+wire%22')
+    expect(parseRoute(href.search('kind:movie "the wire"')).query.q).toBe('kind:movie "the wire"')
+    expect(href.search('')).toBe('#/search')
+    expect(parseRoute('#/search/x')).toEqual({ view: 'home', query: {} })
+  })
+  it('underlines no pivot', () => expect(pivotOf(parseRoute('#/search'))).toBeNull())
+})
+
 describe('pivots', () => {
   it('lists the five sections with files last', () => {
     expect(PIVOTS.map(p => p[0])).toEqual(['home', 'movies', 'shows', 'music', 'files'])

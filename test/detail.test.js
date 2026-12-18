@@ -1,0 +1,252 @@
+import { describe, it, expect, vi } from 'vitest'
+import { createDetail, memoryBackend, picOf, withPic, thumbKey, isQuota, STORES } from '../js/detail.js'
+import { openIdb } from '../js/idb.js'
+
+const H = 'a'.repeat(40)
+
+describe('detail: art records', () => {
+  it('stores a picture shared by several files once', () => {
+    let r = withPic(null, 0, 'data:x')
+    r = withPic(r, 1, 'data:x')
+    r = withPic(r, 2, 'data:y')
+    r = withPic(r, null, 'data:y')
+    expect(r).toEqual({ e: 2, f: { 0: 'data:x', 1: 0, 2: 'data:y' } })
+    expect(picOf(r, 1)).toBe('data:x')
+    expect(picOf(r, null)).toBe('data:y')
+    expect(picOf(r, 9)).toBeNull()
+    expect(picOf(null, 0)).toBeNull()
+    expect(withPic(r, 0, 'data:x')).toEqual(r) // the same picture again
+    expect(withPic(null, null, 'data:z')).toEqual({ e: 'data:z', f: {} })
+    expect(thumbKey(H, null)).toBe(H)
+    expect(thumbKey(H, 3)).toBe(H + ':3')
+    expect(isQuota({ name: 'QuotaExceededError' })).toBe(true)
+    expect(isQuota(new Error('quota exceeded'))).toBe(true)
+    expect(isQuota(null)).toBe(false)
+  })
+})
+
+describe('detail: store', () => {
+  it('files and pictures, cached in memory after the first read', async () => {
+    const be = { ...memoryBackend(), durable: true }
+    const get = vi.spyOn(be, 'get')
+    const d = createDetail(be)
+    expect(d.available).toBe(true)
+    expect(d.durable).toBe(true)
+    expect(d.cachedFiles(H)).toBeUndefined()
+    expect(await d.files(H)).toBeNull()
+    expect(await d.putFiles(H, [['a', 1]])).toBe(true)
+    expect(await d.files(H)).toEqual([['a', 1]])
+    expect(d.cachedFiles(H)).toEqual([['a', 1]])
+    expect(d.cachedThumb(H + ':0')).toBeUndefined()
+    await Promise.all([d.putThumb(H, 0, 'data:a'), d.putThumb(H, 1, 'data:a'), d.putThumb(H, null, 'data:own')])
+    expect(await be.get('art', H)).toEqual({ e: 'data:own', f: { 0: 'data:a', 1: 0 } })
+    expect(d.cachedThumb(H + ':1')).toBe('data:a')
+    expect(await d.thumb(H)).toBe('data:own')
+    const reads = get.mock.calls.length
+    await d.files(H); await d.art(H)
+    expect(get.mock.calls.length).toBe(reads)
+    expect(await d.keys('files')).toEqual([H])
+    await d.dropArt(H)
+    expect(d.cachedThumb(H)).toBeNull()
+    await d.remove(H)
+    expect(await be.get('files', H)).toBeUndefined()
+    expect(await d.files(H)).toBeNull()
+  })
+
+  it('evicts the least recently used from memory', async () => {
+    const be = memoryBackend()
+    const d = createDetail(be, { cache: 2 })
+    for (const k of ['a', 'b', 'c']) await d.putFiles(k, [[k, 1]])
+    expect(d.cachedFiles('a')).toBeUndefined()
+    expect(d.cachedFiles('c')).toEqual([['c', 1]])
+    expect(await d.files('a')).toEqual([['a', 1]]) // from the backend
+  })
+
+  it('with no backend: nothing stored, nothing thrown', async () => {
+    const d = createDetail(null)
+    expect(d.available).toBe(false)
+    expect(d.durable).toBe(false)
+    expect(await d.files(H)).toBeNull()
+    expect(await d.putFiles(H, [])).toBe(false)
+    expect(await d.putThumb(H, 0, 'data:x')).toBe(false)
+    expect(await d.putMany('files', [[H, []]])).toBe(false)
+    expect(await d.keys('files')).toEqual([])
+    await d.remove(H)
+  })
+
+  it('a backend that fails: reads count as missing, writes report once each', async () => {
+    const onError = vi.fn()
+    const be = { durable: true, get: async () => { throw new Error('x') }, put: async () => { throw new Error('disk') }, del: async () => { throw new Error('x') }, keys: async () => { throw new Error('x') } }
+    const d = createDetail(be, { onError })
+    expect(await d.files(H)).toBeNull()
+    expect(await d.putFiles(H, [])).toBe(false)
+    expect(onError).toHaveBeenCalledWith('write', expect.any(Error))
+    expect(await d.keys('art')).toEqual([])
+    await d.remove(H); await d.dropArt(H)
+    expect(await d.putMany('art', [[H, {}]])).toBe(false) // no putMany: one by one, and it fails
+  })
+
+  it('quota: sheds pictures and retries; reports when nothing is left to shed', async () => {
+    let room = 0
+    const be = memoryBackend(); delete be.putMany // file lists then go through put too
+    const real = be.put
+    be.put = async (s, k, v) => { if (room <= 0) throw Object.assign(new Error('full'), { name: 'QuotaExceededError' }); room--; return real(s, k, v) }
+    const onError = vi.fn()
+    let shedCalls = 0
+    const d = createDetail(be, { onError, shed: async () => { shedCalls++; room = 1; return true } })
+    expect(await d.putThumb(H, 0, 'data:a')).toBe(true)
+    expect(shedCalls).toBe(1)
+    const d2 = createDetail(be, { onError, shed: async () => false })
+    expect(await d2.putThumb(H, 1, 'data:b')).toBe(false)
+    expect(onError).toHaveBeenCalledWith('quota', expect.any(Error))
+    expect(await d2.putFiles(H, [])).toBe(false) // file lists are never a reason to shed
+  })
+})
+
+/* ------------------------------------------------- IndexedDB, with a fake */
+
+function fakeIndexedDB ({ fail = null, blocked = false, throwOpen = false, failTx = false } = {}) {
+  const dbs = new Map()
+  const later = fn => queueMicrotask(fn)
+  return {
+    dbs,
+    open (name, version) {
+      if (throwOpen) throw new Error('SecurityError')
+      const req = {}
+      later(() => {
+        if (fail) { req.error = new Error(fail); req.onerror?.(); return }
+        if (blocked) return // never answers
+        let db = dbs.get(name)
+        const upgrade = !db
+        if (!db) {
+          const stores = new Map()
+          db = {
+            version,
+            closed: false,
+            objectStoreNames: { contains: n => stores.has(n) },
+            createObjectStore: n => { stores.set(n, new Map()) },
+            close () { this.closed = true },
+            transaction (store, mode) {
+              if (failTx) throw new Error('InvalidStateError')
+              const data = stores.get(store)
+              const tx = { error: null }
+              const request = fn => { const r = {}; later(() => { r.result = fn(); later(() => tx.oncomplete?.()) }); return r }
+              tx.objectStore = () => ({
+                get: k => request(() => data.get(k)),
+                put: (v, k) => {
+                  if (v?.boom) { later(() => { tx.error = Object.assign(new Error('full'), { name: 'QuotaExceededError' }); tx.onabort?.() }); return {} }
+                  if (mode !== 'readwrite') throw new Error('ReadOnlyError')
+                  return request(() => { data.set(k, v); return k })
+                },
+                delete: k => request(() => data.delete(k)),
+                getAllKeys: () => request(() => [...data.keys()])
+              })
+              return tx
+            }
+          }
+          dbs.set(name, db)
+        }
+        req.result = db
+        if (upgrade) req.onupgradeneeded?.()
+        req.onsuccess?.()
+      })
+      return req
+    }
+  }
+}
+
+describe('idb: the IndexedDB backend', () => {
+  it('creates its stores and reads back what it wrote', async () => {
+    const f = fakeIndexedDB()
+    const be = await openIdb(f)
+    expect(be.durable).toBe(true)
+    await be.put('files', H, [['a', 1]])
+    expect(await be.get('files', H)).toEqual([['a', 1]])
+    await be.putMany('art', [[H, { e: 'x', f: {} }], ['b', { f: {} }]])
+    expect((await be.keys('art')).sort()).toEqual([H, 'b'])
+    await be.del('art', 'b')
+    expect(await be.keys('art')).toEqual([H])
+    expect(STORES.every(s => f.dbs.get('mote').objectStoreNames.contains(s))).toBe(true)
+    // opening again does not recreate anything
+    const again = await openIdb(f)
+    expect(await again.get('files', H)).toEqual([['a', 1]])
+    f.dbs.get('mote').onversionchange()
+    expect(f.dbs.get('mote').closed).toBe(true)
+  })
+
+  it('a failing write rejects with the transaction error', async () => {
+    const be = await openIdb(fakeIndexedDB())
+    await expect(be.put('art', H, { boom: true })).rejects.toMatchObject({ name: 'QuotaExceededError' })
+    const bad = await openIdb(fakeIndexedDB({ failTx: true }))
+    await expect(bad.get('files', H)).rejects.toThrow('InvalidStateError')
+  })
+
+  it('resolves null when IndexedDB is missing, refuses, throws or stays blocked', async () => {
+    expect(await openIdb(undefined)).toBeNull()
+    expect(await openIdb({})).toBeNull()
+    expect(await openIdb(fakeIndexedDB({ fail: 'denied' }))).toBeNull()
+    expect(await openIdb(fakeIndexedDB({ throwOpen: true }))).toBeNull()
+    expect(await openIdb(fakeIndexedDB({ blocked: true }), { timeout: 20 })).toBeNull()
+  })
+
+  it('closes a database that opens after it gave up waiting', async () => {
+    const f = fakeIndexedDB()
+    const slow = { open: (n, v) => { const req = f.open(n, v); const real = Object.getOwnPropertyDescriptor(req, 'onsuccess'); void real; return new Proxy(req, { set (t, k, val) { t[k] = k === 'onsuccess' ? () => setTimeout(val, 30) : val; return true } }) } }
+    expect(await openIdb(slow, { timeout: 5 })).toBeNull()
+    await new Promise(r => setTimeout(r, 60))
+    expect(f.dbs.get('mote').closed).toBe(true)
+  })
+})
+
+describe('detail: file lists written together', () => {
+  it('go to the backend in one transaction, and read back before it lands', async () => {
+    const be = { ...memoryBackend(), durable: true }
+    const many = vi.spyOn(be, 'putMany')
+    const d = createDetail(be, { cache: 1 })
+    const writes = Array.from({ length: 50 }, (_, i) => d.putFiles('h' + i, [['f' + i, i]]))
+    expect(await d.files('h3')).toEqual([['f3', 3]]) // not in the tiny cache: from the pending batch
+    expect(await d.settle()).toBe(true)
+    expect(await d.settle()).toBe(true) // nothing pending
+    expect(await Promise.all(writes)).toEqual(Array(50).fill(true))
+    expect(many).toHaveBeenCalledTimes(1)
+    expect(many.mock.calls[0][1]).toHaveLength(50)
+    expect(await be.get('files', 'h49')).toEqual([['f49', 49]])
+  })
+
+  it('a removal before the batch lands is not undone by it; a backend without putMany writes one by one', async () => {
+    const be = memoryBackend(); delete be.putMany
+    const d = createDetail(be)
+    const w = d.putFiles('a', [['x', 1]]); d.putFiles('b', [['y', 1]])
+    await d.remove('a')
+    expect(await w).toBe(true)
+    expect(await be.get('files', 'a')).toBeUndefined()
+    expect(await be.get('files', 'b')).toEqual([['y', 1]])
+  })
+
+  it('a failed batch is reported once', async () => {
+    const onError = vi.fn()
+    const be = { ...memoryBackend(), putMany: async () => { throw Object.assign(new Error('full'), { name: 'QuotaExceededError' }) } }
+    const d = createDetail(be, { onError })
+    expect(await Promise.all([d.putFiles('a', []), d.putFiles('b', [])])).toEqual([false, false])
+    expect(onError).toHaveBeenCalledTimes(1)
+    expect(onError).toHaveBeenCalledWith('quota', expect.any(Error))
+  })
+})
+
+describe('detail: review fixes', () => {
+  it('changing a picture other files point at gives them the old one, one hop deep', () => {
+    let r = withPic(null, 0, 'data:x')
+    r = withPic(r, 1, 'data:x')
+    r = withPic(r, 3, 'data:x')
+    r = withPic(r, null, 'data:x')
+    r = withPic(r, 2, 'data:y')
+    r = withPic(r, 0, 'data:y')
+    expect(picOf(r, 0)).toBe('data:y')
+    expect(picOf(r, 1)).toBe('data:x')
+    expect(picOf(r, 3)).toBe('data:x')
+    expect(picOf(r, null)).toBe('data:x')
+    expect(Object.values(r.f).every(v => typeof v === 'string' || typeof r.f[v] === 'string')).toBe(true)
+    const own = withPic(withPic(null, 0, 'data:a'), null, 'data:a') // only the torrent points at it
+    expect(picOf(withPic(own, 0, 'data:b'), null)).toBe('data:a')
+  })
+})

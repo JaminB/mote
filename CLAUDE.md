@@ -17,9 +17,11 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
 4. **The page has no build step and no framework.** Plain ES modules, loaded by the browser as
    written. No bundler, no TypeScript, no npm runtime dependencies: WebTorrent and ffmpeg.wasm
    are vendored in `vendor/`. `scripts/build.mjs` only copies files into `dist/`.
-5. **The page persists nothing except the library blob.** One deflate-compressed localStorage entry
-   (`mote:library:v1`): magnet inventory, metadata, file lists. Never file contents. Changing
-   its shape means a migration in `library.js` plus a test for it.
+5. **The page persists three things and nothing else:** the library index (localStorage keys under
+   `mote:db:`: a manifest plus deflate-compressed segments, metadata only), the bridge pairing
+   (`mote:bridge`), and one IndexedDB database (`mote`) holding each torrent's full file list and
+   thumbnails. Never file contents. The old single blob `mote:library:v1` is read for migration
+   only. Changing the shape of any of these means a migration in `library.js` plus a test for it.
 6. **`KNOWN_TRACKERS` in `codec.js` is append-only.** The index is part of the share-link
    format; reordering or removing an entry silently breaks every link already shared.
 7. **Share links stay short** and live in the URL fragment, so they never reach a server. The
@@ -72,7 +74,14 @@ index.html, style.css, sw.min.js   the page (sw.min.js is WebTorrent's service w
 js/codec.js     magnet parsing + share-link codec            (tested)
 js/infer.js     media metadata from file paths                (tested)
 js/tags.js      ID3v2 / FLAC tag + cover readers              (tested)
-js/library.js   the localStorage inventory                    (tested)
+js/library.js   the library: index (localStorage) + detail (IndexedDB), migration, stamps (tested)
+js/db.js        segmented localStorage store, crash-safe commit, two-tab merge (tested)
+js/detail.js    file lists + thumbnails by info-hash, in-memory cache   (tested)
+js/idb.js       thin IndexedDB adapter behind detail.js       (tested with a fake)
+js/docs.js      sync documents: ids, stamps, tombstones, last-writer-wins (tested)
+js/query.js     search syntax: text, field:value, ranges, -negation, "phrases", sort (tested)
+js/search.js    in-memory search index + grouping results like the catalog (tested)
+js/sync.js      library sync with the bridge: when to push, pull, adopt (tested against a fake bridge)
 js/format.js    sizes, times, counts, tile colour             (tested)
 js/routes.js    hash routes + link builders                   (tested)
 js/keys.js      keyboard shortcut decisions                   (tested)
@@ -94,8 +103,9 @@ scripts/build.mjs   copies the site into dist/
 
 ## How to test things
 
-* **Pure modules** (`codec`, `infer`, `tags`, `library`, `format`, `routes`, `keys`, `platform`, `onboard`, `stages`, `cache`): plain vitest. `library` runs against an
-  in-memory `localStorage` stub; `tags` runs against a fake file with a `stream({start,end})`.
+* **Pure modules** (`codec`, `infer`, `tags`, `library`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `keys`, `platform`, `onboard`, `stages`, `cache`): plain vitest. `library` and `db` run against
+  the in-memory `localStorage` in `test/storage.js` (it can fail a write mid-commit) and an in-memory
+  detail backend; `idb` against a fake IndexedDB; `sync` against a fake bridge that merges like the real one; `tags` runs against a fake file with a `stream({start,end})`.
   Build binary fixtures in the test (see `test/tags.test.js`), do not commit sample media.
 * **Rust**: keep decisions in small pure functions (`host_allowed`, `origin_allowed`,
   `parse_range`, and the cache's `plan`, `pick_evictions`, `file_ranges`, `resolve_dirs`,
@@ -131,8 +141,10 @@ before merge; merging to `main` deploys the site to GitHub Pages.
 * Bridge cache: only run by hand on Windows. The per-OS directory defaults are unit-tested for macOS,
   Linux and Android but never run there; moving kept files across volumes (copy + delete) is untested.
   A hard kill can lose up to 16 MiB of piece bookkeeping per torrent (refetched, never corrupt).
-* Library mirror: only run by hand on Windows (curl, no page yet). It is saved every 2 s and on a clean exit;
-  a hard kill can lose the last 2 s of changes (the page still has them and pushes them again). The
-  save on Ctrl+C has not been exercised by hand, only the 2 s save.
+* Library sync: run end to end by hand once, on Windows only (two Chrome profiles against one bridge:
+  add, arrival in a fresh browser, removal, re-add). Not run by hand: a bridge restart with a page
+  attached, two tabs of one browser, IndexedDB unavailable. The mirror is saved every 2 s and on a clean
+  exit; a hard kill can lose the last 2 s of changes (the page still has them and pushes them again).
+  The save on Ctrl+C has not been exercised by hand, only the 2 s save.
 * In-page WebTorrent needs a secure context; on plain http (e.g. a phone on the LAN) only the
   bridge works, and Fix audio is unavailable.
