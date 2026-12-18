@@ -61,6 +61,7 @@ js/library.js   the localStorage inventory                    (tested)
 js/format.js    sizes, times, counts, tile colour             (tested)
 js/routes.js    hash routes + link builders                   (tested)
 js/keys.js      keyboard shortcut decisions                   (tested)
+js/platform.js  which bridge build fits this device, install steps (tested)
 js/engine.js    WebTorrent / bridge switch                    (browser-bound)
 js/bridge.js    makes the bridge look like WebTorrent         (browser-bound)
 js/fixaudio.js  ffmpeg.wasm chunked PCM audio for AC3/DTS     (browser-bound)
@@ -73,7 +74,7 @@ scripts/build.mjs   copies the site into dist/
 
 ## How to test things
 
-* **Pure modules** (`codec`, `infer`, `tags`, `library`, `format`, `routes`, `keys`): plain vitest. `library` runs against an
+* **Pure modules** (`codec`, `infer`, `tags`, `library`, `format`, `routes`, `keys`, `platform`): plain vitest. `library` runs against an
   in-memory `localStorage` stub; `tags` runs against a fake file with a `stream({start,end})`.
   Build binary fixtures in the test (see `test/tags.test.js`), do not commit sample media.
 * **Rust**: keep decisions in small pure functions (`host_allowed`, `origin_allowed`,
@@ -101,5 +102,10 @@ before merge; merging to `main` deploys the site to GitHub Pages.
 
 * Fix audio, the bridge pairing flow and playback have only been verified by hand in Chrome.
   There is no automated browser (e2e) test yet; adding Playwright is the next quality step.
+* Bridge builds: file names in `.github/workflows/bridge-release.yml` and `js/platform.js` must match
+  (the page links to `releases/latest/download/<file>`). Only the Windows build has been run by hand.
+  The macOS and Linux builds are smoke-tested in CI (`--version`); the Android build is compiled only,
+  never run on a device, and cannot verify https certificates there (no Java runtime in Termux).
+  No build is code-signed or notarised.
 * In-page WebTorrent needs a secure context; on plain http (e.g. a phone on the LAN) only the
   bridge works, and Fix audio is unavailable.

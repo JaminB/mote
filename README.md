@@ -67,7 +67,32 @@ Vendored: `vendor/webtorrent.min.js` and `sw.min.js` (WebTorrent 3.0.21, MIT).
 
 - Loopback only, secret per-run token, Host + Origin checks; pieces go to a temp dir deleted on exit (and after 90 s with no page connected).
 - Routes: `POST /t`, `GET /t/<hash>/<i>` (Range), `DELETE /t/<hash>`, `GET /events` (SSE).
-- Flags: `--site <url>`, `--no-open`. The page falls back to in-browser WebRTC when no bridge answers.
+- Flags: `--site <url>`, `--no-open`, `--lan`, `--version`. The page falls back to in-browser WebRTC when no bridge answers.
+
+### Downloads
+Prebuilt bridges are attached to the latest [release](https://github.com/JaminB/mote/releases/latest). The page offers the
+right one for your device (select the `webrtc` indicator), with install steps.
+
+| System | File | Notes |
+| --- | --- | --- |
+| Windows x64 | `mote-bridge-windows-x64.exe` | Not code-signed: SmartScreen asks once ("More info", "Run anyway"). |
+| macOS | `mote-bridge-macos.tar.gz` | Universal (Apple silicon + Intel). Not notarised: fetch with `curl`, or clear quarantine with `xattr -d com.apple.quarantine mote-bridge`. |
+| Linux x86-64 | `mote-bridge-linux-x64.tar.gz` | Static (musl), any distribution. |
+| Linux ARM64 | `mote-bridge-linux-arm64.tar.gz` | Static (musl). |
+| Android ARM64 | `mote-bridge-android-arm64.tar.gz` | Runs inside [Termux](https://termux.dev). Trackers with `https` addresses are not used. |
+
+On macOS, Linux and Android (in Termux):
+
+    curl -LO https://github.com/JaminB/mote/releases/latest/download/<file>
+    tar xzf <file>
+    ./mote-bridge
+
+iPhone and iPad cannot run a bridge. `SHA256SUMS` is attached to each release.
+
+To publish a release: set `version` in `bridge/Cargo.toml`, merge, then push a tag `bridge-v<version>`.
+`.github/workflows/bridge-release.yml` builds every target and attaches the files. The same workflow builds every
+target, without publishing, on pull requests that touch `bridge/`. Forks set the repository variable `MOTE_SITE`
+to their own page address and change `RELEASES` in `js/platform.js`.
 
 ## Fix audio (ffmpeg.wasm)
 Browsers can't decode AC3 / E-AC3 / DTS / TrueHD audio (common in MKV WEBRips), so such videos would play silently.

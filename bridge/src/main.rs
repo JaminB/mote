@@ -42,6 +42,20 @@ fn arg(name: &str) -> Option<String> {
 }
 
 /// The address other devices on the LAN would use to reach us (UDP "connect" sends nothing).
+/// Opens the pairing link in the default browser. Failure is fine: the link is printed too.
+fn open_page(link: &str) {
+    // Termux (Android) has its own opener; the generic ones are usually absent there.
+    #[cfg(target_os = "android")]
+    if std::process::Command::new("termux-open-url")
+        .arg(link)
+        .status()
+        .is_ok_and(|s| s.success())
+    {
+        return;
+    }
+    let _ = open::that(link);
+}
+
 fn lan_ip() -> Option<std::net::IpAddr> {
     let s = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
     s.connect("192.0.2.1:9").ok()?;
@@ -68,6 +82,13 @@ fn sweep_stale(tmp: &std::path::Path) {
 
 #[tokio::main]
 async fn main() -> anyhow_free::Result {
+    if std::env::args().any(|a| a == "--version" || a == "-V") {
+        println!(
+            "mote-bridge {} (pairs with {SITE})",
+            env!("CARGO_PKG_VERSION")
+        );
+        return Ok(());
+    }
     let site = arg("--site").unwrap_or_else(|| SITE.to_string());
     let site = site.trim_end_matches('/').to_string();
     let origin = {
@@ -129,7 +150,7 @@ async fn main() -> anyhow_free::Result {
         }
     }
     if !std::env::args().any(|a| a == "--no-open") {
-        let _ = open::that(&link);
+        open_page(&link);
     }
 
     tokio::spawn(api::deadman(app.clone()));
