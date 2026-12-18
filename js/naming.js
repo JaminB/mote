@@ -14,9 +14,18 @@ export const MOVIE_MIN_BYTES = 500 * 1024 * 1024 // an undated video this large 
 export const MOVIE_MIN_SECONDS = 40 * 60 // likewise for running time, once playback has told us
 // Audio codecs browsers cannot decode, as release names spell them: AC3, E-AC3 / DD+ / DDP5.1, DTS,
 // TrueHD, Atmos. Only a hint, used where the browser cannot tell us whether audio decoded.
-// Digits follow the letters directly in names like "DDP5.1" and "DD5.1", so no \b after "dd(p)".
-const UNDECODABLE_AUDIO = /(^|[^a-z0-9])(e-?ac-?3|ac-?3|dd[p+]?(?![a-z])|dts|truehd|atmos)/i
-export const hintsUndecodableAudio = path => UNDECODABLE_AUDIO.test(String(path || '').split('/').pop())
+// Digits follow the letters directly in names like "DDP5.1" and "DD5.1", so a letter (not \b) ends the word:
+// "Atmosphere" and "Addams" must not match.
+const UNDECODABLE_AUDIO = /(^|[^a-z0-9])(e-?ac-?3|ac-?3|dd[p+]?|dts(-?hd|-?x)?|truehd|atmos)(?![a-z])/i
+const DECODABLE_AUDIO = /(^|[^a-z0-9])(aac|he-?aac|opus|flac|mp3|vorbis|l?pcm)(?![a-z])/i
+/** The file name decides. Only when it names no audio codec at all do the folders above it get a say (release packs). */
+export function hintsUndecodableAudio (path) {
+  const parts = String(path || '').split('/')
+  const name = parts.pop()
+  if (UNDECODABLE_AUDIO.test(name)) return true
+  if (DECODABLE_AUDIO.test(name)) return false
+  return parts.some(p => UNDECODABLE_AUDIO.test(p))
+}
 export const SAMPLE_MAX_BYTES = 50 * 1024 * 1024
 export const ART_MAX_BYTES = 3 * 1024 * 1024
 

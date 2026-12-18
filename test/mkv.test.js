@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { readHeader, readUint, readFloat, children, parseCues, indexMkv, clusterRange } from '../js/mkv.js'
+import { readHeader, readUint, readFloat, children, parseCues, indexMkv, clusterRange, largestRange, MAX_SLICE } from '../js/mkv.js'
 
 // --- a tiny EBML writer, so fixtures are built here instead of committing sample media ---
 const cat = parts => Uint8Array.from(parts.flatMap(p => [...p]))
@@ -14,7 +14,7 @@ const cuePoint = (t, pos) => el(0xbb, cat([el(0xb3, uint(t)), el(0xb7, cat([el(0
 const seek = (id, pos) => el(0x4dbb, cat([el(0x53ab, idBytes(id)), el(0x53ac, uint(pos))]))
 
 /** A file: EBML, Segment{ SeekHead?, Info, [Cues if front], clusters (100 bytes each, 5 s apart), [Cues if end], Tags }. */
-function build ({ clusters = 6, cuesAt = 'end', seekHead = true, scale = 1e6, duration = 30000, unknownSegment = false } = {}) {
+function build ({ clusters = 6, cuesAt = 'end', seekHead = true, scale = 1e6, duration = 30000, unknownSegment = false, t0 = 0 } = {}) {
   const ebml = el(EBML, [1, 2, 3])
   const info = el(INFO, cat([el(0x2ad7b1, uint(scale)), el(0x4489, f64(duration))]))
   const cl = Array.from({ length: clusters }, (_, i) => el(CLUSTER, new Uint8Array(92).fill(i + 1))) // 4 + 4 + 92 = 100 bytes
@@ -22,7 +22,7 @@ function build ({ clusters = 6, cuesAt = 'end', seekHead = true, scale = 1e6, du
   const sh = seekHead ? el(SEEKHEAD, seek(CUES, 0)).length : 0
   const cuesLen = el(CUES, cat(cl.map((_, i) => cuePoint(0, i)))).length
   const firstCluster = sh + info.length + (cuesAt === 'front' ? cuesLen : 0) // relative to segment data start
-  const cues = el(CUES, cat(cl.map((_, i) => cuePoint(i * 5000, firstCluster + i * 100))))
+  const cues = el(CUES, cat(cl.map((_, i) => cuePoint(t0 + i * 5000, firstCluster + i * 100))))
   const cuesPos = cuesAt === 'front' ? sh + info.length : firstCluster + clusters * 100
   const head = seekHead ? el(SEEKHEAD, seek(CUES, cuesPos)) : new Uint8Array(0)
   const body = cat([head, info, cuesAt === 'front' ? cues : [], ...cl, cuesAt === 'end' ? cues : [], el(TAGS, [9, 9])])
@@ -127,6 +127,23 @@ describe('indexMkv', () => {
     const cut = f.bytes.subarray(0, f.cuesOff)
     expect(await indexMkv(reader(cut), cut.length)).toBeNull()
   })
+  it('returns null when the Cues body arrives short (a timed-out read), rather than indexing part of the file', async () => {
+    const f = build()
+    const whole = reader(f.bytes)
+    const read = async (s, n) => { const b = await whole(s, n); return s > f.cuesOff ? b.subarray(0, b.length - 30) : b }
+    expect(await indexMkv(read, f.bytes.length)).toBeNull()
+  })
+  it('returns null when a header element arrives short', async () => {
+    const f = build()
+    const whole = reader(f.bytes)
+    const read = async (s, n) => { const b = await whole(s, n); return n > 12 && s < f.firstCluster && s > 0 ? b.subarray(0, b.length - 1) : b }
+    expect(await indexMkv(read, f.bytes.length)).toBeNull()
+  })
+  it('reports the first timestamp, which players subtract', async () => {
+    const zero = build(); const late = build({ t0: 7000 })
+    expect((await indexMkv(reader(zero.bytes), zero.bytes.length)).start).toBe(0)
+    expect((await indexMkv(reader(late.bytes), late.bytes.length)).start).toBe(7)
+  })
   it('returns null when what the SeekHead points at is not Cues', async () => {
     const f = build()
     const bytes = f.bytes.slice(); bytes[f.cuesOff] = 0x12; bytes[f.cuesOff + 1] = 0x54; bytes[f.cuesOff + 2] = 0xc3; bytes[f.cuesOff + 3] = 0x67
@@ -149,5 +166,21 @@ describe('clusterRange', () => {
   })
   it('honours custom lead and tail', () => {
     expect(clusterRange(ix, 10, 20, 0, 0)).toEqual({ start: 3000, end: 5000 })
+  })
+})
+
+describe('largestRange', () => {
+  it('finds the biggest slice any chunk needs', () => {
+    const even = { head: 1000, dataEnd: 7000, duration: 30, start: 0, cues: [0, 5, 10, 15, 20, 25].map((t, i) => ({ t, pos: 1000 + i * 1000 })) }
+    expect(largestRange(even, 10)).toBe(4000) // 10-20 s: from the cue at 5 s to the cue at 25 s
+  })
+  it('exposes an index too sparse to slice', () => {
+    const sparse = { head: 0, dataEnd: 2 * MAX_SLICE, duration: 7200, start: 0, cues: [{ t: 0, pos: 0 }, { t: 3600, pos: MAX_SLICE + 5 }] }
+    expect(largestRange(sparse, 10)).toBeGreaterThan(MAX_SLICE)
+  })
+  it('measures from the first timestamp, and without a duration uses the last cue', () => {
+    const late = { head: 100, dataEnd: 700, duration: null, start: 50, cues: [50, 60, 70].map((t, i) => ({ t, pos: 100 + i * 200 })) }
+    expect(largestRange(late, 10)).toBe(600)
+    expect(largestRange({ ...late, start: undefined }, 10)).toBe(600)
   })
 })

@@ -5,16 +5,15 @@
 // audio is comfortably AHEAD of the playhead, and held again if it ever falls behind (or after a far seek).
 // The wasm core (~32 MB) is fetched lazily, the first time this is needed. Video is never re-encoded.
 
-const CH = 10 // seconds of audio per conversion chunk
+export const CH = 10 // seconds of audio per conversion chunk
 const SR = 48000
 const AHEAD = 90 // keep converting until this far past the playhead
 const BACK = 30 // keep this much behind the playhead (for small rewinds)
 const START = 20 // buffered seconds needed before (re)starting playback
 const MIN = 3 // below this while playing -> pause both and rebuffer
 
-import { clusterRange } from './mkv.js'
+import { clusterRange, MAX_SLICE } from './mkv.js'
 
-const MAX_SLICE = 256 * 1024 * 1024 // a cluster range larger than this means the index is too coarse to use
 const sleep = ms => new Promise(r => setTimeout(r, ms))
 
 let ff = null
@@ -48,11 +47,11 @@ export function cancel () { try { ff?.terminate() } catch { /* already gone */ }
  * their original timestamps, so keep them (-copyts) and cut at the absolute time on the output side.
  * Otherwise the input is the whole file and ffmpeg seeks in it.
  */
-export async function convertChunk (ctx, idx, { path = '/in/input', abs = false } = {}) {
+export async function convertChunk (ctx, idx, { path = '/in/input', abs = false, start = 0 } = {}) {
   const f = await core()
   lastLog = []
   const out = `/c${idx % 4}.pcm`
-  const cut = ['-ss', String(idx * CH), '-t', String(CH)]
+  const cut = ['-ss', String(idx * CH + (abs ? start : 0)), '-t', String(CH)] // start: the file's first timestamp
   const code = await f.exec(['-hide_banner', ...(abs ? ['-copyts', '-i', path, ...cut] : [...cut, '-i', path]),
     '-map', '0:a:0', '-vn', '-sn', '-dn', '-ac', '2', '-ar', String(SR), '-f', 's16le', '-y', out])
   const tail = lastLog.slice(-4).join(' | ')
@@ -210,14 +209,15 @@ export class PcmPlayer {
     const { index, read } = this.src
     if (index.duration != null && idx * CH >= index.duration) return null
     if (!this.head) this.head = new Blob([await fetchExactly(read, 0, index.head)])
-    const { start, end } = clusterRange(index, idx * CH, (idx + 1) * CH)
+    const t0 = idx * CH + (index.start || 0)
+    const { start, end } = clusterRange(index, t0, t0 + CH)
     if (end - start > MAX_SLICE) throw new Error('this file\'s index is too coarse to convert in place')
     const body = await fetchExactly(read, start, end - start)
     if (this.closed) return null
     if (this.mounted) await f.unmount('/in').catch(() => {})
     await f.mount('WORKERFS', { files: [new File([this.head, body], 'input')] }, '/in')
     this.mounted = true
-    return convertChunk(this.ctx, idx, { abs: true })
+    return convertChunk(this.ctx, idx, { abs: true, start: index.start || 0 })
   }
 
   stopAll () {

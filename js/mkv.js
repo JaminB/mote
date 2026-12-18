@@ -8,6 +8,7 @@
 
 const ID = { EBML: 0x1a45dfa3, SEGMENT: 0x18538067, SEEKHEAD: 0x114d9b74, SEEK: 0x4dbb, SEEKID: 0x53ab, SEEKPOS: 0x53ac, INFO: 0x1549a966, SCALE: 0x2ad7b1, DURATION: 0x4489, CLUSTER: 0x1f43b675, CUES: 0x1c53bb6b, CUEPOINT: 0xbb, CUETIME: 0xb3, CUETRACKPOS: 0xb7, CUECLUSTERPOS: 0xf1 }
 const MAX_LEVEL1 = 400 // level-1 elements to step over before the first cluster (attachments, tags...)
+export const MAX_SLICE = 256 * 1024 * 1024 // most bytes worth fetching for one chunk of audio
 const MAX_BODY = 48 * 1024 * 1024 // refuse absurd SeekHead / Info / Cues sizes
 
 /** Element header at offset o: { id, size (-1 = unknown), len (header bytes) }, or null if bytes run out. */
@@ -70,7 +71,9 @@ export function parseCues (body, segStart, scale) {
 /**
  * Index a Matroska file. Returns null when it is not Matroska or has no usable Cues (the caller
  * then falls back to another way of feeding ffmpeg).
- * -> { head, dataEnd, cues: [{ t seconds, pos bytes }], duration seconds | null }
+ * -> { head, dataEnd, cues: [{ t seconds, pos bytes }], duration seconds | null, start seconds }
+ *    start = timestamp of the first cluster. Players show the film from 0, so add it to player time
+ *    to get a timestamp in the file.
  *    head = offset of the first cluster: bytes [0, head) are the header ffmpeg needs.
  */
 export async function indexMkv (read, size) {
@@ -91,7 +94,9 @@ export async function indexMkv (read, size) {
     if (h.size < 0 || h.size > size) return null
     if (h.id === ID.CUES) cuesAt = off
     else if ((h.id === ID.SEEKHEAD || h.id === ID.INFO) && h.size <= MAX_BODY) {
-      const kids = children(await read(off + h.len, h.size))
+      const body = await read(off + h.len, h.size)
+      if (body.length !== h.size) return null // a short read must not pass for a small header
+      const kids = children(body)
       if (h.id === ID.INFO) {
         for (const k of kids) { if (k.id === ID.SCALE) scale = readUint(k.data) || scale; else if (k.id === ID.DURATION) duration = readFloat(k.data) }
       } else {
@@ -109,12 +114,15 @@ export async function indexMkv (read, size) {
 
   const ch = readHeader(await read(cuesAt, 12), 0)
   if (!ch || ch.id !== ID.CUES || ch.size <= 0 || ch.size > MAX_BODY) return null
-  const cues = parseCues(await read(cuesAt + ch.len, ch.size), segStart, scale).filter(c => c.pos >= head && c.pos < size)
+  const cueBody = await read(cuesAt + ch.len, ch.size)
+  if (cueBody.length !== ch.size) return null // a partial table would silently lose the end of the file
+  const cues = parseCues(cueBody, segStart, scale).filter(c => c.pos >= head && c.pos < size)
   if (cues.length < 2) return null
   return {
     head,
     dataEnd: cuesAt > head ? cuesAt : size, // Cues written after the clusters mark where they end
     cues,
+    start: cues[0].pos === head ? cues[0].t : 0,
     duration: Number.isFinite(duration) && duration > 0 ? duration * scale / 1e9 : null
   }
 }
@@ -132,4 +140,17 @@ export function clusterRange (index, t0, t1, lead = 0.5, tail = 1) {
   let end = dataEnd
   for (let i = a + 1; i < cues.length; i++) if (cues[i].t >= t1 + tail && cues[i].pos > start) { end = cues[i].pos; break }
   return { start, end }
+}
+
+/** Size in bytes of the largest clusterRange any `chunk`-second slice of the file needs. */
+export function largestRange (index, chunk) {
+  const { cues } = index
+  const from = index.start || 0
+  const last = Math.max(cues[cues.length - 1].t, from + (index.duration || 0))
+  let max = 0
+  for (let t = from; t <= last; t += chunk) {
+    const r = clusterRange(index, t, t + chunk)
+    max = Math.max(max, r.end - r.start)
+  }
+  return max
 }
