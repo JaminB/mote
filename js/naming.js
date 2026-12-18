@@ -292,6 +292,11 @@ export function identifyAll (files, torrentName = '') {
     if (biggest.get(titleKey(x.m)) > x.f.l) { x.m.sample = true; x.m.type = 'other' }
   }
 
+  // A torrent's only feature video is a film, however short and whether or not its name has a year
+  // (a short such as "Sintel/Sintel.mp4"). Samples and extras do not count as features.
+  const features = vids.filter(x => !x.m.sample && x.m.type !== 'extra')
+  if (features.length === 1 && features[0].m.type === 'other') features[0].m.type = 'movie'
+
   // Episodes whose show is only in the torrent name ("Season 2/02.mkv").
   const fromTorrent = torrentShow(torrentName)
   for (const { m } of vids) {

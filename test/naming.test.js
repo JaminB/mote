@@ -331,3 +331,26 @@ describe('artworkFor', () => {
     expect(artworkFor([])).toEqual([])
   })
 })
+
+describe('identifyAll: a lone feature video is a film', () => {
+  it('a short with no year, alone in its torrent, is a movie', () => {
+    const ms = all([['Sintel/Sintel.mp4', 123 * MB], ['Sintel/Sintel.en.srt', 2000], ['Sintel/poster.jpg', 45000]], 'Sintel')
+    expect(ms[0]).toMatchObject({ type: 'movie', title: 'Sintel' })
+    expect(ms[0].year).toBeUndefined()
+  })
+  it('an extra beside it does not stop it being the only feature', () => {
+    const ms = all([['Short/Short.mp4', 80 * MB], ['Short/Short-trailer.mp4', 5 * MB]])
+    expect(ms[0].type).toBe('movie')
+    expect(ms[1].type).toBe('extra')
+  })
+  it('two undated short videos stay unclassified: nothing says which one is the film', () => {
+    const ms = all([['clips/a.mp4', 50 * MB], ['clips/b.mp4', 60 * MB]])
+    expect(ms.map(m => m.type)).toEqual(['other', 'other'])
+  })
+  it('a lone episode stays an episode', () => {
+    expect(all([['Show.S01E01.mkv', 200 * MB]])[0].type).toBe('episode')
+  })
+  it('a lone sample is not promoted', () => {
+    expect(all([['Film (2020)/sample.mkv', 20 * MB]])[0].type).toBe('other')
+  })
+})
