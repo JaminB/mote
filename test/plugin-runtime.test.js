@@ -56,7 +56,7 @@ describe('plugin-runtime: the plugin side', () => {
   it('reports a module that throws or exports nothing useful', () => {
     expect(start({ 'main.js': () => { throw new Error('x') } }).port.sent).toEqual([{ t: 'fatal', message: 'x' }])
     expect(start({ 'main.js': m => { m.exports = 5 } }).port.sent).toEqual([{ t: 'ready', provides: [] }])
-    expect(start({ 'main.js': () => { throw 'str' } }).port.sent).toEqual([{ t: 'fatal', message: 'str' }]) // eslint-disable-line no-throw-literal
+    expect(start({ 'main.js': () => { throw 'str' } }).port.sent).toEqual([{ t: 'fatal', message: 'str' }])  
   })
 
   it('resolves require() inside the package only', () => {
@@ -66,7 +66,7 @@ describe('plugin-runtime: the plugin side', () => {
       'lib/b.js': (m, e) => { e.v = 'b' },
       'd.json': { json: '{"x":3}' }
     }
-    const { port } = start({ ...mods, 'main.js': (m, e, require, mote) => { mods['main.js'](m, e, require); m.exports = { r: () => 1, ...m.exports } } })
+    const { port } = start({ ...mods, 'main.js': (m, e, require) => { mods['main.js'](m, e, require); m.exports = { r: () => 1, ...m.exports } } })
     expect(port.sent[0].t).toBe('ready')
     for (const [name, why] of [['../x', 'cannot leave'], ['nope', 'no such file'], [5, 'needs a path']]) {
       const s = start({ 'main.js': (m, e, require) => { require(name) } })
@@ -104,7 +104,7 @@ describe('plugin-runtime: the plugin side', () => {
     const { port } = start({
       'main.js': (m, e, r, mote) => {
         api = mote
-        m.exports = { add: (a, b) => a + b, nothing () {}, fail () { throw new Error('bad') }, failStr () { throw 'x' }, odd () { return { unclonable: true } } } // eslint-disable-line no-throw-literal
+        m.exports = { add: (a, b) => a + b, nothing () {}, fail () { throw new Error('bad') }, failStr () { throw 'x' }, odd () { return { unclonable: true } } }  
       }
     })
     expect(() => api.on('library')).toThrow('needs a function')
@@ -145,7 +145,7 @@ describe('plugin-runtime: the plugin side', () => {
     const src = runtimeSource({ id: 'a.b', main: 'main.js' }, '{}')
     expect(src.startsWith("'use strict';\n(function lockdown")).toBe(true)
     const self = { fetch () {} }
-    new Function('self', src)(self) // eslint-disable-line no-new-func
+    new Function('self', src)(self)  
     expect(self.fetch).toBeUndefined()
     expect(typeof self.onmessage).toBe('function')
   })

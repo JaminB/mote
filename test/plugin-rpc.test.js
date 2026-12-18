@@ -61,7 +61,7 @@ describe('plugin-rpc: calls from the plugin', () => {
     ])
   })
   it('turns thrown errors into answers', async () => {
-    const api = { p: { perm: null, fn: () => { throw new PluginError('limit', 'slow down') } }, q: { perm: null, fn: () => { throw new Error('plain') } }, r: { perm: null, fn: () => { throw 'str' } } } // eslint-disable-line no-throw-literal
+    const api = { p: { perm: null, fn: () => { throw new PluginError('limit', 'slow down') } }, q: { perm: null, fn: () => { throw new Error('plain') } }, r: { perm: null, fn: () => { throw 'str' } } }  
     const { port, send } = setup({ api })
     send({ t: 'call', id: 1, m: 'p', a: [] })
     send({ t: 'call', id: 2, m: 'q', a: [] })
