@@ -1,0 +1,183 @@
+import { describe, it, expect } from 'vitest'
+import { build, find } from '../js/catalog.js'
+import {
+  onDeck, recentlyAdded, recentlyPlayed, sortItems, filterItems, neighbors, playlist, versionFor,
+  ON_DECK_MAX_AGE_DAYS, ON_DECK_MAX, DEFAULT_DIR, SORTS
+} from '../js/shelves.js'
+import { entry } from './fixtures.js'
+
+const DAY = 86400
+const NOW = 2_000_000_000 // seconds
+const now = NOW * 1000
+const ago = days => NOW - days * DAY
+
+describe('onDeck', () => {
+  it('in progress beats next up for the same show', () => {
+    const e = entry(['S - s01e01.mkv', 'S - s01e02.mkv', 'S - s01e03.mkv'], { w: { 0: ago(2) }, pos: { 2: [300, 1200, ago(1)] } })
+    const deck = onDeck(build([e]), now)
+    expect(deck).toHaveLength(1)
+    expect(deck[0]).toMatchObject({ kind: 'episode', ref: { h: e.h, i: 2 }, t: 300, d: 1200, at: ago(1) })
+    expect(deck[0].next).toBeUndefined()
+  })
+  it('next up crosses a season boundary', () => {
+    const e = entry(['S - s01e01.mkv', 'S - s01e02.mkv', 'S - s02e01.mkv'], { w: { 0: ago(3), 1: ago(2) } })
+    const [x] = onDeck(build([e]), now)
+    expect(x).toMatchObject({ kind: 'episode', next: true, ref: { h: e.h, i: 2 }, at: ago(2) })
+    expect(x.item).toMatchObject({ season: 2, episode: 1 })
+    expect(x.show.title).toBe('S')
+  })
+  it('next up skips specials, unless a special was the last one watched', () => {
+    const e = entry(['S - s00e01.mkv', 'S - s01e01.mkv', 'S - s01e02.mkv'], { w: { 1: ago(2) } })
+    expect(onDeck(build([e]), now)[0].ref.i).toBe(2)
+    const sp = entry(['S - s00e01.mkv', 'S - s00e02.mkv', 'S - s01e01.mkv'], { w: { 0: ago(2) } })
+    expect(onDeck(build([sp]), now)[0].ref.i).toBe(1)
+  })
+  it('next up uses the most recently watched episode, and the same torrent when it can', () => {
+    const a = entry(['S - s01e01.mkv', 'S - s01e02.mkv', 'S - s01e03.mkv'], { w: { 2: ago(5), 0: ago(1) } })
+    const b = entry(['S - s01e02.mkv'])
+    const [x] = onDeck(build([b, a]), now)
+    expect(x.ref).toEqual({ h: a.h, i: 1 })
+  })
+  it('a fully watched show is absent; a show with nothing watched too', () => {
+    expect(onDeck(build([entry(['S - s01e01.mkv'], { w: { 0: ago(1) } })]), now)).toEqual([])
+    expect(onDeck(build([entry(['S - s01e01.mkv'])]), now)).toEqual([])
+  })
+  it('ignores the first minute and finished resume points', () => {
+    expect(onDeck(build([entry(['Heat (1995).mkv'], { pos: { 0: [59, 6000, ago(1)] } })]), now)).toEqual([])
+    expect(onDeck(build([entry(['Heat (1995).mkv'], { pos: { 0: [5900, 6000, ago(1)] } })]), now)).toEqual([])
+    const m = onDeck(build([entry(['Heat (1995).mkv'], { pos: { 0: [60, 0, ago(1)] } })]), now)
+    expect(m[0]).toMatchObject({ kind: 'movie', t: 60 })
+  })
+  it('drops anything older than the cut-off', () => {
+    const keep = entry(['Keep (2001).mkv'], { pos: { 0: [100, 6000, ago(ON_DECK_MAX_AGE_DAYS - 1)] } })
+    const drop = entry(['Drop (2001).mkv'], { pos: { 0: [100, 6000, ago(ON_DECK_MAX_AGE_DAYS + 1)] } })
+    expect(onDeck(build([keep, drop]), now).map(x => x.item.title)).toEqual(['Keep'])
+    expect(ON_DECK_MAX_AGE_DAYS).toBe(112)
+  })
+  it('caps at 12, newest first', () => {
+    const es = Array.from({ length: 15 }, (_, i) => entry([`Film${i} (2001).mkv`], { pos: { 0: [100, 6000, ago(i + 1)] } }))
+    const deck = onDeck(build(es), now)
+    expect(deck).toHaveLength(ON_DECK_MAX)
+    expect(deck[0].item.title).toBe('Film0')
+    expect(deck.map(x => x.at)).toEqual([...deck.map(x => x.at)].sort((a, b) => b - a))
+  })
+  it('never lists music', () => {
+    expect(onDeck(build([entry(['Band/Al/01 - a.mp3'], { pos: { 0: [100, 300, ago(1)] } })]), now)).toEqual([])
+  })
+})
+
+describe('recentlyAdded / recentlyPlayed', () => {
+  it('mixes movies, shows and albums by date added', () => {
+    const cat = build([
+      entry(['Heat (1995).mkv'], { added: 10 }), entry(['S - s01e01.mkv'], { added: 20 }), entry(['Band/Al/01 - a.mp3'], { added: 30 })
+    ])
+    expect(recentlyAdded(cat).map(x => x.kind)).toEqual(['album', 'show', 'movie'])
+    expect(recentlyAdded(cat, 1)).toHaveLength(1)
+  })
+  it('a show with new episodes comes back to the front', () => {
+    const cat = build([entry(['S - s01e01.mkv'], { added: 10 }), entry(['Heat (1995).mkv'], { added: 20 }), entry(['S - s02e01.mkv'], { added: 30 })])
+    expect(recentlyAdded(cat).map(x => x.title)).toEqual(['S', 'Heat'])
+  })
+  it('albums by last played', () => {
+    const cat = build([
+      entry(['A/One/01 - a.mp3'], { pos: { 0: [10, 100, 5] } }), entry(['B/Two/01 - a.mp3'], { w: { 0: 9 } }), entry(['C/Three/01 - a.mp3'])
+    ])
+    expect(recentlyPlayed(cat).map(a => a.title)).toEqual(['Two', 'One'])
+    expect(recentlyPlayed(cat, 1)).toHaveLength(1)
+  })
+})
+
+describe('sortItems', () => {
+  const items = [
+    { sortTitle: 'b', year: 2001, added: 5, lastPlayed: 0 },
+    { sortTitle: 'a', year: 1999, added: 9, lastPlayed: 7 },
+    { sortTitle: 'c', year: 2001, addedLatest: 7, added: 1, lastPlayed: 3 },
+    { sortTitle: 'a2', year: 2001, added: 9, lastPlayed: 7 }
+  ]
+  const t = list => list.map(x => x.sortTitle)
+  it.each([
+    ['title', 'asc', ['a', 'a2', 'b', 'c']], ['title', 'desc', ['c', 'b', 'a2', 'a']],
+    ['year', 'desc', ['a2', 'b', 'c', 'a']], ['year', 'asc', ['a', 'a2', 'b', 'c']],
+    ['added', 'desc', ['a', 'a2', 'c', 'b']], ['added', 'asc', ['b', 'c', 'a', 'a2']],
+    ['played', 'desc', ['a', 'a2', 'c', 'b']], ['played', 'asc', ['b', 'c', 'a', 'a2']]
+  ])('%s %s', (by, dir, want) => expect(t(sortItems(items, by, dir))).toEqual(want))
+  it('defaults: title ascending, the rest newest first; unknown keys sort by title', () => {
+    expect(t(sortItems(items))).toEqual(['a', 'a2', 'b', 'c'])
+    expect(t(sortItems(items, 'year'))).toEqual(['a2', 'b', 'c', 'a'])
+    expect(t(sortItems(items, 'nope'))).toEqual(['a', 'a2', 'b', 'c'])
+    expect(DEFAULT_DIR).toEqual({ title: 'asc', year: 'desc', added: 'desc', played: 'desc' })
+    expect(SORTS).toEqual(['title', 'year', 'added', 'played'])
+  })
+  it('is stable for full ties', () => {
+    const same = [{ sortTitle: 'x', id: 1 }, { sortTitle: 'x', id: 2 }, { sortTitle: 'x', id: 3 }]
+    expect(sortItems(same, 'year').map(x => x.id)).toEqual([1, 2, 3])
+  })
+  it('sorts numbers naturally', () => {
+    expect(t(sortItems([{ sortTitle: 'film 10' }, { sortTitle: 'film 9' }]))).toEqual(['film 9', 'film 10'])
+  })
+})
+
+describe('filterItems', () => {
+  const cat = build([
+    entry(['Heat (1995).mkv'], { w: { 0: 1 } }), entry(['Alien.1979.2160p.mkv']), entry(['Amélie (2001) 1080p.mkv']),
+    entry(['S - s01e01.mkv', 'S - s01e02.mkv'], { w: { 0: 1 } }), entry(['T - s01e01.mkv'], { w: { 0: 1 } }),
+    entry(['Band/Al/01 - a.mp3'], { x: { 0: { genre: 'Rock' } } }), entry(['Band/Bl/01 - a.mp3'], { x: { 0: { genre: 'Jazz' } } })
+  ])
+  const titles = list => list.map(x => x.title).sort()
+  it('unwatched movies and shows', () => {
+    expect(titles(filterItems(cat.movies, { unwatched: true }))).toEqual(['Alien', 'Amélie'])
+    expect(titles(filterItems(cat.shows, { unwatched: true }))).toEqual(['S'])
+  })
+  it('resolution, decade, genre, search', () => {
+    expect(titles(filterItems(cat.movies, { resolution: '2160p' }))).toEqual(['Alien'])
+    expect(titles(filterItems(cat.movies, { decade: '1990' }))).toEqual(['Heat'])
+    expect(titles(filterItems(cat.movies, { decade: 1970 }))).toEqual(['Alien'])
+    expect(titles(filterItems(cat.movies, { decade: '' }))).toHaveLength(3)
+    expect(titles(filterItems(cat.albums, { genre: 'rock' }))).toEqual(['Al'])
+    expect(titles(filterItems(cat.movies, { q: 'ame' }))).toEqual(['Amélie'])
+    expect(filterItems(cat.artists, { q: 'band' })).toHaveLength(1)
+    expect(filterItems(cat.movies)).toHaveLength(3)
+  })
+})
+
+describe('neighbors / playlist', () => {
+  it('steps through a show across torrents and stops at the ends', () => {
+    const a = entry(['S - s01e01.mkv', 'S - s01e02.mkv'])
+    const b = entry(['S - s01e03.mkv'])
+    const cat = build([a, b])
+    expect(neighbors(cat, { h: a.h, i: 0 })).toEqual({ prev: null, next: { h: a.h, i: 1 } })
+    expect(neighbors(cat, { h: a.h, i: 1 })).toEqual({ prev: { h: a.h, i: 0 }, next: { h: b.h, i: 0 } })
+    expect(neighbors(cat, { h: b.h, i: 0 }).next).toBeNull()
+  })
+  it('stays in the same torrent when an episode has two versions', () => {
+    const a = entry(['S.S01E01.720p.mkv', 'S.S01E02.720p.mkv'])
+    const b = entry(['S.S01E01.1080p.mkv', 'S.S01E02.1080p.mkv'])
+    const cat = build([a, b])
+    expect(neighbors(cat, { h: a.h, i: 0 }).next).toEqual({ h: a.h, i: 1 })
+    expect(neighbors(cat, { h: b.h, i: 0 }).next).toEqual({ h: b.h, i: 1 })
+  })
+  it('steps through an album across discs', () => {
+    const e = entry(['B/A/CD2/01 - c.mp3', 'B/A/CD1/02 - b.mp3', 'B/A/CD1/01 - a.mp3'])
+    const cat = build([e])
+    expect(playlist(cat, { h: e.h, i: 0 }).map(r => r.i)).toEqual([2, 1, 0])
+    expect(neighbors(cat, { h: e.h, i: 1 })).toEqual({ prev: { h: e.h, i: 2 }, next: { h: e.h, i: 0 } })
+  })
+  it('steps through the parts of a film', () => {
+    const e = entry(['M (2010) - pt2.avi', 'M (2010) - pt1.avi', 'Other (2011).mkv'])
+    expect(neighbors(build([e]), { h: e.h, i: 1 })).toEqual({ prev: null, next: { h: e.h, i: 0 } })
+  })
+  it('falls back to same-kind files of the torrent', () => {
+    const e = entry([['b.mp4', 10], ['a.mp4', 10], ['x.jpg', 1]])
+    expect(neighbors(build([e]), { h: e.h, i: 0 })).toEqual({ prev: { h: e.h, i: 1 }, next: null })
+    expect(neighbors(build([e]), { h: 'nope', i: 0 })).toEqual({ prev: null, next: null })
+  })
+  it('versionFor picks the version holding the ref, then the same torrent, then the best', () => {
+    const a = entry(['S.S01E01.720p.mkv'])
+    const b = entry(['S.S01E01.1080p.mkv'])
+    const ep = build([a, b]).shows[0].episodes[0]
+    expect(versionFor(ep, { h: a.h, i: 0 }).resolution).toBe('720p')
+    expect(versionFor(ep, { h: a.h, i: 9 }).resolution).toBe('720p')
+    expect(versionFor(ep, null).resolution).toBe('1080p')
+    expect(find(build([a]), 'show', 's')).toBeTruthy()
+  })
+})

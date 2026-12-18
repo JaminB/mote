@@ -1,0 +1,385 @@
+// The catalog: movies, shows -> seasons -> episodes, artists -> albums -> tracks, built from the
+// library's entries and their derived file metadata (f.m). Pure and never stored: it is rebuilt
+// whenever the library changes, so a removed torrent disappears from every group at once.
+//
+// A Ref is { h, i }: torrent hash + file index. Items keep `refs` (every file that makes them up).
+import { slug, sortTitle, subtitlesFor, applyOverride } from './naming.js'
+import { clean, RX } from './infer.js'
+
+export { applyOverride }
+export const UNKNOWN_SHOW = 'Unknown show'
+export const UNKNOWN_ARTIST = 'Unknown artist'
+export const VARIOUS = 'Various Artists'
+
+export const natural = (a, b) => String(a ?? '').localeCompare(String(b ?? ''), undefined, { numeric: true, sensitivity: 'base' })
+const resN = r => parseInt(r, 10) || 0
+const push = (map, k, v) => { if (!map.has(k)) map.set(k, []); map.get(k).push(v) }
+const refKey = (h, i) => h + ':' + i
+const minOf = xs => Math.min(...xs)
+const maxOf = xs => xs.length ? Math.max(...xs) : 0
+
+export function build (entries) {
+  const cat = { movies: [], shows: [], artists: [], albums: [], collections: [], others: [], byId: new Map(), byRef: new Map(), entries: new Map() }
+  const movieGroups = new Map(); const showGroups = new Map(); const extras = []; const tracks = []
+  for (const e of entries || []) {
+    if (!e?.files) continue
+    cat.entries.set(e.h, e)
+    e.files.forEach((f, i) => {
+      const m = f.m
+      if (!m || m.sample) return
+      const x = { e, f, i, m }
+      if (m.kind === 'video') {
+        if (m.type === 'movie') push(movieGroups, movieKey(m, e.h, i), x)
+        else if (m.type === 'episode') push(showGroups, showKey(m, e), x)
+        else if (m.type === 'extra') extras.push(x)
+        else other(cat, x)
+      } else if (m.kind === 'audio' && m.type === 'track') tracks.push(x)
+    })
+  }
+  mergeUndated(movieGroups, list => slug(list[0].m.title))
+  for (const [id, list] of movieGroups) add(cat, 'movie', movie(id, list))
+  mergeUndated(showGroups, list => slug(list[0].m.show))
+  for (const [id, list] of showGroups) add(cat, 'show', show(id, list))
+  for (const x of extras) attachExtra(cat, x)
+  music(cat, tracks)
+  collections(cat, movieGroups)
+  art(cat)
+  return cat
+}
+
+function add (cat, kind, item) {
+  cat[kind + 's'].push(item)
+  cat.byId.set(kind + ':' + item.id, item)
+  for (const r of item.refs || []) cat.byRef.set(refKey(r.h, r.i), { kind, item })
+}
+function other (cat, x) {
+  const item = { kind: 'other', id: refKey(x.e.h, x.i), title: x.m.extraTitle || x.m.title || x.f.p, ref: { h: x.e.h, i: x.i }, refs: [{ h: x.e.h, i: x.i }], th: x.f.th, size: x.f.l, added: x.e.added, ...play([x]) }
+  cat.others.push(item)
+  cat.byRef.set(refKey(x.e.h, x.i), { kind: 'other', item })
+}
+
+export const find = (cat, kind, id) => cat?.byId.get(kind + ':' + id) || null
+export const refOf = (cat, h, i) => cat?.byRef.get(refKey(h, i)) || null
+
+/* -------------------------------------------------------------- play state */
+
+// watched: any file watched. progress: the latest resume point. lastPlayed: latest of either.
+function play (xs) {
+  let watched = false; let progress = null; let lastPlayed = 0
+  for (const { e, i } of xs) {
+    const w = e.w?.[i]
+    if (w) { watched = true; lastPlayed = Math.max(lastPlayed, w) }
+    const p = e.pos?.[i]
+    if (p) {
+      lastPlayed = Math.max(lastPlayed, p[2] || 0)
+      if (!progress || (p[2] || 0) > progress.at) progress = { ref: { h: e.h, i }, t: p[0], d: p[1], at: p[2] || 0 }
+    }
+  }
+  return { watched, progress, lastPlayed }
+}
+
+// Files of one movie or episode -> versions; split parts of one release stack into one version.
+function versions (list) {
+  const byKey = new Map()
+  for (const x of list) push(byKey, x.e.h + '|' + (x.m.stack ?? x.i), x)
+  return [...byKey.values()].map(xs => {
+    xs.sort((a, b) => (a.m.part || 0) - (b.m.part || 0) || natural(a.f.p, b.f.p))
+    const m = xs[0].m
+    return {
+      parts: xs.map(x => ({ h: x.e.h, i: x.i })),
+      resolution: m.resolution,
+      source: m.source,
+      vcodec: m.vcodec,
+      hdr: m.hdr,
+      label: m.version,
+      size: xs.reduce((s, x) => s + (x.f.l || 0), 0),
+      dur: xs.reduce((s, x) => s + (x.m.dur || 0), 0) || undefined,
+      subs: subtitlesFor(xs[0].e.files, xs[0].i).map(s => ({ ...s, h: xs[0].e.h }))
+    }
+  }).sort((a, b) => resN(b.resolution) - resN(a.resolution) || b.size - a.size)
+}
+
+/* ------------------------------------------------------------------ movies */
+
+function movieKey (m, h, i) {
+  const ed = m.edition ? '~' + slug(m.edition) : ''
+  if (m.ids?.tmdb) return 'tmdb-' + m.ids.tmdb + ed
+  if (m.ids?.imdb) return 'imdb-' + m.ids.imdb + ed
+  const s = slug(m.title)
+  return (s ? s + '~' + (m.year ?? '') : refKey(h, i)) + ed
+}
+
+// An undated group joins the one dated group with the same name, never one of several.
+function mergeUndated (groups, base) {
+  const key = list => base(list) + '|' + slug(list[0].m.edition)
+  const dated = new Map()
+  for (const [k, list] of groups) if (yearOf(list) && base(list)) push(dated, key(list), k)
+  for (const [k, list] of [...groups]) {
+    if (yearOf(list) || !base(list)) continue
+    const target = dated.get(key(list))
+    if (target?.length === 1) { groups.get(target[0]).push(...list); groups.delete(k) }
+  }
+}
+const yearOf = list => list.map(x => x.m.type === 'movie' ? x.m.year : x.m.showYear).find(Boolean)
+
+function movie (id, list) {
+  const rep = [...list].sort((a, b) => !!b.m.year - !!a.m.year || b.f.l - a.f.l)[0].m
+  const vs = versions(list)
+  return {
+    kind: 'movie',
+    id,
+    title: rep.title,
+    sortTitle: sortTitle(rep.title),
+    year: rep.year,
+    edition: rep.edition,
+    ids: Object.assign({}, ...list.map(x => x.m.ids || {})),
+    versions: vs,
+    extras: [],
+    refs: list.map(x => ({ h: x.e.h, i: x.i })),
+    th: vs.flatMap(v => v.parts).map(r => list.find(x => x.e.h === r.h && x.i === r.i).f.th).find(Boolean),
+    added: minOf(list.map(x => x.e.added || 0)),
+    dur: vs[0].dur,
+    collection: null,
+    ...play(list)
+  }
+}
+
+/* ------------------------------------------------------------------- shows */
+
+function showKey (m, e) {
+  if (m.ids?.tvdb) return 'tvdb-' + m.ids.tvdb
+  if (m.ids?.tmdb) return 'tmdb-' + m.ids.tmdb
+  const s = slug(m.show)
+  return s ? s + (m.showYear ? '~' + m.showYear : '') : e.h
+}
+
+function show (id, list) {
+  const rep = list.find(x => x.m.show && x.m.showYear) || list.find(x => x.m.show) || list[0]
+  const eps = new Map()
+  for (const x of list) push(eps, x.m.date ? 'd' + x.m.date : x.m.season + '~' + x.m.episode, x)
+  const episodes = [...eps].map(([k, xs]) => {
+    const m = xs.find(x => x.m.epTitle)?.m || xs[0].m
+    const vs = versions(xs)
+    return {
+      kind: 'episode',
+      id: id + '/' + k,
+      showId: id,
+      season: m.season,
+      episode: m.episode,
+      episodeEnd: m.episodeEnd,
+      abs: m.abs,
+      date: m.date,
+      title: m.epTitle,
+      versions: vs,
+      refs: xs.map(x => ({ h: x.e.h, i: x.i })),
+      th: xs.map(x => x.f.th).find(Boolean),
+      added: minOf(xs.map(x => x.e.added || 0)),
+      dur: vs[0].dur,
+      span: m.episodeEnd > m.episode ? m.episodeEnd - m.episode + 1 : 1,
+      ...play(xs)
+    }
+  }).sort(episodeOrder)
+  const seasons = new Map()
+  for (const ep of episodes) push(seasons, ep.season, ep)
+  const s = {
+    kind: 'show',
+    id,
+    title: rep.m.show || UNKNOWN_SHOW,
+    sortTitle: sortTitle(rep.m.show || UNKNOWN_SHOW),
+    year: rep.m.showYear,
+    ids: Object.assign({}, ...list.map(x => x.m.ids || {})),
+    seasons: [...seasons].map(([n, episodes]) => ({ n, episodes })),
+    episodes,
+    dated: episodes.every(ep => ep.date),
+    absolute: episodes.every(ep => ep.abs != null),
+    extras: [],
+    refs: list.map(x => ({ h: x.e.h, i: x.i })),
+    th: episodes.map(ep => ep.th).find(Boolean),
+    added: minOf(list.map(x => x.e.added || 0)),
+    addedLatest: maxOf(list.map(x => x.e.added || 0)),
+    lastPlayed: maxOf(episodes.map(ep => ep.lastPlayed)),
+    counts: {
+      episodes: episodes.reduce((n, ep) => n + ep.span, 0),
+      unwatched: episodes.reduce((n, ep) => n + (ep.watched ? 0 : ep.span), 0)
+    }
+  }
+  s.watched = s.counts.unwatched === 0
+  return s
+}
+
+// Seasons ascending with specials (season 0) last; date-based episodes by date.
+export function episodeOrder (a, b) {
+  const sa = a.season === 0 ? Infinity : a.season
+  const sb = b.season === 0 ? Infinity : b.season
+  return sa - sb || natural(a.date, b.date) || (a.episode ?? 0) - (b.episode ?? 0)
+}
+
+// Index a byRef entry under each episode, so refOf finds the episode, not just the show.
+function indexEpisodes (cat) {
+  for (const s of cat.shows) {
+    for (const ep of s.episodes) {
+      cat.byId.set('episode:' + ep.id, ep)
+      for (const r of ep.refs) cat.byRef.set(refKey(r.h, r.i), { kind: 'episode', item: ep, show: s })
+    }
+  }
+}
+
+/* ------------------------------------------------------------------ extras */
+
+function attachExtra (cat, x) {
+  let owner = null
+  if (x.m.ownerIdx != null) {
+    const hit = cat.byRef.get(refKey(x.e.h, x.m.ownerIdx))?.item // a movie or a show
+    if (hit?.extras) owner = hit
+  }
+  if (!owner && x.m.title) owner = find(cat, 'movie', movieKey({ ...x.m, edition: undefined }, x.e.h, x.i))
+  const ref = { h: x.e.h, i: x.i }
+  if (!owner) return other(cat, x)
+  owner.extras.push({ ref, type: x.m.extra, title: x.m.extraTitle || x.m.title })
+  cat.byRef.set(refKey(x.e.h, x.i), { kind: 'extra', item: owner })
+}
+
+/* ------------------------------------------------------------------- music */
+
+function music (cat, tracks) {
+  // Pass 1: one torrent's tracks of one album decide together whether it is a compilation
+  // and whose album it is, so a guest artist on one track does not split the album.
+  const folders = new Map()
+  for (const x of tracks) push(folders, x.e.h + '|' + slug(x.m.album), x)
+  const albums = new Map()
+  for (const list of folders.values()) {
+    const comp = list.some(x => x.m.comp) || (!list.some(x => x.m.albumArtistTag) && new Set(list.map(x => slug(x.m.artist)).filter(Boolean)).size >= 3)
+    const artist = comp
+      ? VARIOUS
+      : list.find(x => x.m.albumArtistTag)?.m.albumArtist || list.find(x => x.m.albumArtist)?.m.albumArtist || mostCommon(list.map(x => x.m.artist)) || UNKNOWN_ARTIST
+    for (const x of list) push(albums, slug(artist) + '~' + slug(x.m.album), { ...x, artist, comp })
+  }
+  const artists = new Map()
+  for (const [id, list] of albums) {
+    const rep = list[0]
+    const discs = new Map()
+    const seen = new Set()
+    for (const x of [...list].sort((a, b) => (a.m.track || 999) - (b.m.track || 999) || natural(a.f.p, b.f.p))) {
+      const d = x.m.disc || 1
+      const k = d + '~' + (x.m.track ?? '') + '~' + slug(x.m.title)
+      if (seen.has(k)) continue // the same track from a second torrent
+      seen.add(k)
+      push(discs, d, { ref: { h: x.e.h, i: x.i }, track: x.m.track, title: x.m.title, artist: x.m.artist, dur: x.m.dur, disc: d, th: x.f.th })
+    }
+    const artistId = slug(rep.artist) || 'unknown'
+    const album = {
+      kind: 'album',
+      id,
+      artistId,
+      artist: rep.artist,
+      title: rep.m.album,
+      sortTitle: sortTitle(rep.m.album),
+      year: list.map(x => x.m.year).find(Boolean),
+      genre: list.map(x => x.m.genre).find(Boolean),
+      compilation: rep.comp,
+      discs: [...discs].sort((a, b) => a[0] - b[0]).map(([n, tracks]) => ({ n, tracks })),
+      refs: list.map(x => ({ h: x.e.h, i: x.i })),
+      th: list.map(x => x.f.th).find(Boolean),
+      added: minOf(list.map(x => x.e.added || 0)),
+      ...play(list)
+    }
+    album.tracks = album.discs.flatMap(d => d.tracks)
+    album.dur = album.tracks.reduce((s, t) => s + (t.dur || 0), 0) || undefined
+    add(cat, 'album', album)
+    if (!artists.has(artistId)) artists.set(artistId, { kind: 'artist', id: artistId, name: rep.artist, sortTitle: sortTitle(rep.artist), albums: [], added: album.added, lastPlayed: 0 })
+    const a = artists.get(artistId)
+    a.albums.push(album)
+    a.added = Math.min(a.added, album.added)
+    a.lastPlayed = Math.max(a.lastPlayed, album.lastPlayed)
+  }
+  for (const a of artists.values()) {
+    a.albums.sort((x, y) => (x.year || 0) - (y.year || 0) || natural(x.sortTitle, y.sortTitle))
+    a.th = a.albums.map(al => al.th).find(Boolean)
+    a.albumIds = a.albums.map(al => al.id)
+    cat.artists.push(a)
+    cat.byId.set('artist:' + a.id, a)
+  }
+}
+function mostCommon (xs) {
+  const n = new Map()
+  for (const x of xs) if (x) n.set(x, (n.get(x) || 0) + 1)
+  return [...n].sort((a, b) => b[1] - a[1])[0]?.[0]
+}
+
+/* ------------------------------------------------------------- collections */
+
+// A torrent holding two or more distinct movies is a collection, named after its folder.
+function collections (cat, groups) {
+  const byEntry = new Map()
+  for (const [id, list] of groups) for (const x of list) { if (!byEntry.has(x.e.h)) byEntry.set(x.e.h, { e: x.e, ids: new Set() }); byEntry.get(x.e.h).ids.add(id) }
+  const byId = new Map()
+  for (const { e, ids } of byEntry.values()) {
+    if (ids.size < 2) continue
+    const name = collectionName(e)
+    const id = slug(name) || e.h
+    if (!byId.has(id)) byId.set(id, { kind: 'collection', id, name, sortTitle: sortTitle(name), movieIds: [], added: e.added || 0 })
+    const c = byId.get(id)
+    for (const mid of ids) if (!c.movieIds.includes(mid)) c.movieIds.push(mid)
+  }
+  for (const c of byId.values()) {
+    c.movies = c.movieIds.map(mid => find(cat, 'movie', mid)).filter(Boolean).sort((a, b) => (a.year || 0) - (b.year || 0) || natural(a.sortTitle, b.sortTitle))
+    for (const mv of c.movies) if (!mv.collection) mv.collection = c.id
+    c.th = c.movies.map(mv => mv.th).find(Boolean)
+    c.refs = c.movies.flatMap(mv => mv.refs)
+    cat.collections.push(c)
+    cat.byId.set('collection:' + c.id, c)
+  }
+}
+
+export function collectionName (e) {
+  const tops = new Set((e.files || []).map(f => f.p.includes('/') ? f.p.slice(0, f.p.indexOf('/')) : ''))
+  const raw = tops.size === 1 && !tops.has('') ? [...tops][0] : (e.n || '')
+  let s = clean(raw).replace(/\[[^\]]*\]/g, ' ').replace(/\(?\b(?:19|20)\d{2}\s*[-–]\s*(?:19|20)\d{2}\b\)?/g, ' ')
+  let cut = s.length
+  for (const rx of [RX.res, RX.src, RX.vc, RX.ac, RX.hdr]) { const r = s.match(rx); if (r && r.index < cut) cut = r.index }
+  s = s.slice(0, cut).replace(/[()]/g, ' ').replace(/\s+/g, ' ').replace(/^[\s\-–]+|[\s\-–]+$/g, '').trim()
+  return s || e.n || 'Collection'
+}
+
+/* ------------------------------------------------------------------ artwork */
+
+// Items without a picture of their own borrow the torrent's, when the torrent is only about them.
+function art (cat) {
+  indexEpisodes(cat)
+  const owners = new Map()
+  for (const { kind, item } of cat.byRef.values()) {
+    if (kind === 'extra' || kind === 'other') continue
+    const top = kind === 'episode' ? cat.byId.get('show:' + item.showId) : item
+    for (const r of top.refs) { if (!owners.has(r.h)) owners.set(r.h, new Set()); owners.get(r.h).add(top) }
+  }
+  for (const [h, set] of owners) {
+    if (set.size !== 1) continue
+    const item = [...set][0]
+    const th = cat.entries.get(h)?.th
+    if (!item.th && th) item.th = th
+  }
+  for (const a of cat.artists) if (!a.th) a.th = a.albums.map(al => al.th).find(Boolean)
+  for (const c of cat.collections) if (!c.th) c.th = c.movies.map(mv => mv.th).find(Boolean)
+}
+
+/* -------------------------------------------------------------- per torrent */
+
+// What to play when a whole torrent is chosen: the first episode of a season pack, the main
+// film, the first track of an album, else the biggest picture.
+export function defaultRef (e) {
+  const fs = (e?.files || []).map((f, i) => ({ f, i, m: f.m || {} }))
+  const main = fs.filter(x => x.m.kind === 'video' && !x.m.sample && x.m.type !== 'extra').sort((a, b) => b.f.l - a.f.l)
+  if (main.length) {
+    if (main[0].m.type !== 'episode') return main[0].i
+    return main.filter(x => x.m.type === 'episode').sort((a, b) => episodeOrder(a.m, b.m) || natural(a.f.p, b.f.p))[0].i
+  }
+  const audio = fs.filter(x => x.m.kind === 'audio').sort(fileOrder)
+  if (audio.length) return audio[0].i
+  const img = fs.filter(x => x.m.kind === 'image').sort((a, b) => b.f.l - a.f.l)
+  return img.length ? img[0].i : null
+}
+
+// Catalog order inside one torrent: season/episode, then disc/track, then path.
+export const fileOrder = (a, b) =>
+  (a.m.season ?? 0) - (b.m.season ?? 0) || (a.m.episode ?? 0) - (b.m.episode ?? 0) ||
+  (a.m.disc ?? 0) - (b.m.disc ?? 0) || (a.m.track ?? 0) - (b.m.track ?? 0) || natural(a.f.p, b.f.p)

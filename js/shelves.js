@@ -1,0 +1,100 @@
+// Shelves, sorting, filtering and play order over a built catalog. Pure.
+import { refOf, fileOrder, natural } from './catalog.js'
+import { slug } from './naming.js'
+
+export const ON_DECK_MAX_AGE_DAYS = 112 // Plex's default is 16 weeks, as far as we know
+export const ON_DECK_MIN_SECONDS = 60 // a minute in; less than that was probably a misclick
+export const ON_DECK_MAX = 12
+const FINISHED = 0.9
+
+const live = p => !!p && p.t >= ON_DECK_MIN_SECONDS && !(p.d > 0 && p.t >= FINISHED * p.d)
+// Numeric order (specials first) for "what comes next": after a regular episode, specials are skipped.
+const numeric = (a, b) => a.season - b.season || natural(a.date, b.date) || (a.episode ?? 0) - (b.episode ?? 0)
+
+// The version to keep playing: the one holding ref, else one from the same torrent, else the best.
+export function versionFor (item, ref) {
+  const vs = item.versions
+  return vs.find(v => v.parts.some(p => p.h === ref?.h && p.i === ref?.i)) || vs.find(v => v.parts.some(p => p.h === ref?.h)) || vs[0]
+}
+
+// Continue watching: resume points, then the next episode of shows in progress. Music never.
+export function onDeck (cat, now = Date.now()) {
+  const oldest = now / 1000 - ON_DECK_MAX_AGE_DAYS * 86400
+  const out = []
+  for (const mv of cat.movies) {
+    if (live(mv.progress)) out.push({ kind: 'movie', item: mv, ref: mv.progress.ref, t: mv.progress.t, d: mv.progress.d, at: mv.progress.at })
+  }
+  for (const s of cat.shows) {
+    const cur = s.episodes.filter(ep => live(ep.progress)).sort((a, b) => b.progress.at - a.progress.at)[0]
+    if (cur) { out.push({ kind: 'episode', item: cur, show: s, ref: cur.progress.ref, t: cur.progress.t, d: cur.progress.d, at: cur.progress.at }); continue }
+    const seen = s.episodes.filter(ep => ep.watched)
+    if (!seen.length) continue
+    const last = seen.sort((a, b) => b.lastPlayed - a.lastPlayed)[0]
+    const order = [...s.episodes].sort(numeric)
+    const next = order.slice(order.indexOf(last) + 1).find(ep => !ep.watched && (last.season === 0 || ep.season !== 0))
+    if (next) out.push({ kind: 'episode', item: next, show: s, ref: versionFor(next, last.refs[0]).parts[0], next: true, at: last.lastPlayed })
+  }
+  return out.filter(x => x.at >= oldest).sort((a, b) => b.at - a.at).slice(0, ON_DECK_MAX)
+}
+
+// Movies, shows and albums by date added. A show counts from its newest torrent, so a new
+// season brings it back to the front.
+export function recentlyAdded (cat, n = 12) {
+  return [...cat.movies, ...cat.shows, ...cat.albums]
+    .map(item => ({ item, at: item.addedLatest || item.added || 0 }))
+    .sort((a, b) => b.at - a.at || natural(a.item.sortTitle, b.item.sortTitle))
+    .slice(0, n).map(x => x.item)
+}
+
+export function recentlyPlayed (cat, n = 8) {
+  return cat.albums.filter(a => a.lastPlayed > 0).sort((a, b) => b.lastPlayed - a.lastPlayed).slice(0, n)
+}
+
+export const SORTS = ['title', 'year', 'added', 'played']
+export const DEFAULT_DIR = { title: 'asc', year: 'desc', added: 'desc', played: 'desc' }
+const KEY = {
+  year: x => x.year || 0,
+  added: x => x.addedLatest || x.added || 0,
+  played: x => x.lastPlayed || 0
+}
+
+// Stable; ties fall back to title. Unknown keys sort by title.
+export function sortItems (list, by = 'title', dir) {
+  if (!KEY[by]) by = 'title'
+  const sign = (dir || DEFAULT_DIR[by]) === 'desc' ? -1 : 1
+  const cmp = by === 'title' ? (a, b) => natural(a.sortTitle, b.sortTitle) : (a, b) => KEY[by](a) - KEY[by](b)
+  return list.map((x, i) => ({ x, i }))
+    .sort((a, b) => sign * cmp(a.x, b.x) || natural(a.x.sortTitle, b.x.sortTitle) || a.i - b.i)
+    .map(o => o.x)
+}
+
+export function filterItems (list, f = {}) {
+  const q = f.q ? slug(f.q) : ''
+  return list.filter(x => {
+    if (f.unwatched && (x.kind === 'show' ? x.counts.unwatched === 0 : x.watched)) return false
+    if (f.resolution && !(x.versions || []).some(v => v.resolution === f.resolution)) return false
+    if (f.decade != null && f.decade !== '' && Math.floor((x.year || 0) / 10) * 10 !== +f.decade) return false
+    if (f.genre && slug(x.genre) !== slug(f.genre)) return false
+    if (q && !slug(x.title ?? x.name).includes(q)) return false
+    return true
+  })
+}
+
+// The files to step through from ref: a show's episodes (across torrents), an album's tracks
+// (across discs), a film's parts; anything else steps through same-kind files of its torrent.
+export function playlist (cat, ref) {
+  const hit = refOf(cat, ref.h, ref.i)
+  if (hit?.kind === 'episode') return hit.show.episodes.flatMap(ep => versionFor(ep, ref).parts)
+  if (hit?.kind === 'album') return hit.item.tracks.map(t => t.ref)
+  if (hit?.kind === 'movie') return versionFor(hit.item, ref).parts
+  const e = cat.entries.get(ref.h)
+  const kind = e?.files?.[ref.i]?.m?.kind
+  if (!kind) return []
+  return e.files.map((f, i) => ({ f, i, m: f.m || {} })).filter(x => x.m.kind === kind).sort(fileOrder).map(x => ({ h: ref.h, i: x.i }))
+}
+
+export function neighbors (cat, ref) {
+  const list = playlist(cat, ref)
+  const at = list.findIndex(r => r.h === ref.h && r.i === ref.i)
+  return { prev: at > 0 ? list[at - 1] : null, next: at >= 0 && at < list.length - 1 ? list[at + 1] : null }
+}
