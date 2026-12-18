@@ -1,0 +1,1144 @@
+//! The cache at run time: glues the librqbit session, the index and the two directories
+//! together. Decisions live in `cache.rs` and `paths.rs`; this file only carries them out.
+
+use crate::{
+    api::now,
+    cache::{
+        build_magnet, file_ranges, load_index, pick_evictions, pinned, plan, save_index,
+        torrent_bytes, CacheItem, FileEntry, FileView, Index, Mode, TorrentEntry,
+        PAGE_TIMEOUT_SECS, READ_GRACE_SECS,
+    },
+    paths::{join_inside, keep_rel_path, torrent_names_ok, Dirs},
+    App,
+};
+use librqbit::{
+    api::TorrentIdOrHash, dht::Id20, torrent_from_bytes, AddTorrent, AddTorrentOptions,
+    AddTorrentResponse, ManagedTorrent, ManagedTorrentState,
+};
+use serde_json::{json, Value};
+use std::{
+    collections::{HashMap, HashSet},
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    pin::Pin,
+    str::FromStr,
+    sync::{
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
+    task::{Context, Poll},
+};
+use tokio::io::{AsyncRead, ReadBuf};
+
+pub type Handle = Arc<ManagedTorrent>;
+
+/// An error the HTTP layer turns into a status code.
+#[derive(Debug)]
+pub enum Fail {
+    BadRequest(String),
+    NotFound(String),
+    Conflict(String),
+    Upstream(String),
+    Internal(String),
+}
+
+pub struct Store {
+    pub dirs: Dirs,
+    /// False with `--no-cache` (or when another bridge holds the directories): a temp dir
+    /// wiped on exit, only `stream` mode, everything dropped when no page is connected.
+    pub persistent: bool,
+    pub limit: u64,
+    index_path: PathBuf,
+    pub index: Mutex<Index>,
+    dirty: AtomicBool,
+    /// Serialises structural changes (add, mode, move, evict, delete).
+    pub ops: tokio::sync::Mutex<()>,
+    activity: Mutex<HashMap<(Id20, usize), Arc<Activity>>>,
+    /// Bytes fetched from peers in earlier live periods of this run (librqbit resets on pause).
+    fetched_base: Mutex<HashMap<Id20, u64>>,
+}
+
+/// Parsed torrent metadata from a stored info dict.
+pub struct Meta {
+    pub hash: Id20,
+    pub name: String,
+    /// (path components, length)
+    pub files: Vec<(Vec<String>, u64)>,
+}
+
+pub fn parse_info(info: &[u8]) -> Result<Meta, String> {
+    let tb = torrent_bytes(info, &[]);
+    let t = torrent_from_bytes(&tb).map_err(|e| format!("bad torrent: {e}"))?;
+    let hash = t.info_hash;
+    let v = t
+        .info
+        .data
+        .validate()
+        .map_err(|e| format!("bad torrent: {e}"))?;
+    let name = v.name().map(|n| n.into_owned()).unwrap_or_default();
+    let files = v
+        .iter_file_details()
+        .map(|d| (d.filename.to_vec(), d.len))
+        .collect();
+    Ok(Meta { hash, name, files })
+}
+
+/// Raw info dict and announce URLs of a .torrent file.
+fn split_torrent(bytes: &[u8]) -> Result<(Vec<u8>, Vec<String>), String> {
+    let t = torrent_from_bytes(bytes).map_err(|e| format!("bad torrent: {e}"))?;
+    let trackers = t
+        .iter_announce()
+        .filter_map(|b| std::str::from_utf8(b.as_ref()).ok().map(str::to_string))
+        .collect();
+    Ok((t.info.raw_bytes.as_ref().to_vec(), trackers))
+}
+
+fn display_paths(meta: &Meta) -> Vec<String> {
+    let multi = meta.files.len() > 1;
+    meta.files
+        .iter()
+        .map(|(parts, _)| {
+            let mut p = parts.clone();
+            if multi {
+                p.insert(0, meta.name.clone()); // match WebTorrent: multi-file paths start with the torrent name
+            }
+            p.join("/")
+        })
+        .collect()
+}
+
+fn rel_of(parts: &[String]) -> PathBuf {
+    parts.iter().collect()
+}
+
+/// Rename, or copy then delete when the directories are on different volumes.
+fn move_file(src: &Path, dst: &Path) -> std::io::Result<()> {
+    if let Some(p) = dst.parent() {
+        std::fs::create_dir_all(p)?;
+    }
+    if dst.exists() {
+        std::fs::remove_file(dst)?;
+    }
+    if std::fs::rename(src, dst).is_ok() {
+        return Ok(());
+    }
+    std::fs::copy(src, dst)?;
+    std::fs::remove_file(src)
+}
+
+/// Reading activity of one file, for "is it being played" and "cache versus peers".
+#[derive(Default)]
+pub struct Activity {
+    pub readers: AtomicUsize,
+    pub last: AtomicU64,
+    /// Bytes served that were already verified on disk when asked for.
+    pub from_disk: AtomicU64,
+    /// Bytes served only after waiting for peers to deliver them.
+    pub from_peers: AtomicU64,
+    pub waiting: AtomicBool,
+    pub last_from_peers: AtomicBool,
+}
+
+impl Activity {
+    pub fn reading(&self, t: u64) -> bool {
+        self.readers.load(Ordering::Relaxed) > 0
+            || t.saturating_sub(self.last.load(Ordering::Relaxed)) < READ_GRACE_SECS
+    }
+}
+
+/// Counts bytes as "from disk" unless the read had to wait (librqbit's stream only waits
+/// when the piece is not on disk yet).
+pub struct Tracked<R> {
+    inner: R,
+    act: Arc<Activity>,
+    waited: bool,
+    always_disk: bool,
+}
+
+impl<R> Tracked<R> {
+    pub fn new(inner: R, act: Arc<Activity>, always_disk: bool) -> Self {
+        act.readers.fetch_add(1, Ordering::Relaxed);
+        act.last.store(now(), Ordering::Relaxed);
+        Tracked {
+            inner,
+            act,
+            waited: false,
+            always_disk,
+        }
+    }
+}
+
+impl<R: AsyncRead + Unpin> AsyncRead for Tracked<R> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let before = buf.filled().len();
+        let this = &mut *self;
+        match Pin::new(&mut this.inner).poll_read(cx, buf) {
+            Poll::Pending => {
+                if !this.always_disk {
+                    this.waited = true;
+                    this.act.waiting.store(true, Ordering::Relaxed);
+                }
+                Poll::Pending
+            }
+            Poll::Ready(r) => {
+                let n = (buf.filled().len() - before) as u64;
+                if n > 0 {
+                    let peers = this.waited && !this.always_disk;
+                    let c = if peers {
+                        &this.act.from_peers
+                    } else {
+                        &this.act.from_disk
+                    };
+                    c.fetch_add(n, Ordering::Relaxed);
+                    this.act.last_from_peers.store(peers, Ordering::Relaxed);
+                }
+                this.waited = false;
+                this.act.waiting.store(false, Ordering::Relaxed);
+                this.act.last.store(now(), Ordering::Relaxed);
+                Poll::Ready(r)
+            }
+        }
+    }
+}
+
+impl<R> Drop for Tracked<R> {
+    fn drop(&mut self) {
+        self.act.readers.fetch_sub(1, Ordering::Relaxed);
+        self.act.last.store(now(), Ordering::Relaxed);
+        self.act.waiting.store(false, Ordering::Relaxed);
+    }
+}
+
+fn hex(id: Id20) -> String {
+    id.as_string()
+}
+
+fn state_name(h: &ManagedTorrent) -> &'static str {
+    h.with_state(|s| match s {
+        ManagedTorrentState::Initializing(_) => "checking",
+        ManagedTorrentState::Paused(_) => "paused",
+        ManagedTorrentState::Live(_) => "live",
+        _ => "error",
+    })
+}
+
+impl Store {
+    pub fn new(dirs: Dirs, persistent: bool, limit: u64) -> Store {
+        let index_path = dirs.data.join("index.json");
+        let (index, note) = load_index(&index_path, now());
+        if let Some(n) = note {
+            eprintln!("cache: {n}; starting with an empty index");
+        }
+        Store {
+            dirs,
+            persistent,
+            limit,
+            index_path,
+            index: Mutex::new(index),
+            dirty: AtomicBool::new(false),
+            ops: Default::default(),
+            activity: Default::default(),
+            fetched_base: Default::default(),
+        }
+    }
+
+    fn info_path(&self, hex: &str) -> PathBuf {
+        self.dirs.data.join("torrents").join(format!("{hex}.info"))
+    }
+
+    pub fn torrent_dir(&self, hex: &str) -> PathBuf {
+        self.dirs.cache.join(hex)
+    }
+
+    pub fn mark_dirty(&self) {
+        self.dirty.store(true, Ordering::Relaxed);
+    }
+
+    pub fn save(&self) {
+        if !self.dirty.swap(false, Ordering::Relaxed) {
+            return;
+        }
+        let snapshot = self.index.lock().unwrap().clone();
+        if let Err(e) = save_index(&self.index_path, &snapshot) {
+            eprintln!("cache: could not write the index: {e}");
+            self.mark_dirty();
+        }
+    }
+
+    pub fn touch(&self, hex: &str) {
+        if let Some(e) = self.index.lock().unwrap().torrents.get_mut(hex) {
+            e.last_used = now();
+            self.mark_dirty();
+        }
+    }
+
+    pub fn activity(&self, id: Id20, idx: usize) -> Arc<Activity> {
+        self.activity
+            .lock()
+            .unwrap()
+            .entry((id, idx))
+            .or_default()
+            .clone()
+    }
+
+    fn reading(&self, id: Id20, idx: usize, t: u64) -> bool {
+        self.activity
+            .lock()
+            .unwrap()
+            .get(&(id, idx))
+            .is_some_and(|a| a.reading(t))
+    }
+
+    fn ever_read(&self, id: Id20, idx: usize) -> bool {
+        self.activity.lock().unwrap().contains_key(&(id, idx))
+    }
+
+    fn any_readers(&self, id: Id20) -> bool {
+        self.activity
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|((h, _), a)| *h == id && a.readers.load(Ordering::Relaxed) > 0)
+    }
+
+    /// Per-file serving stats for the SSE stream.
+    pub fn serving(&self, id: Id20) -> serde_json::Map<String, Value> {
+        let t = now();
+        let mut m = serde_json::Map::new();
+        for ((h, i), a) in self.activity.lock().unwrap().iter() {
+            if *h != id || !a.reading(t) {
+                continue;
+            }
+            m.insert(
+                i.to_string(),
+                json!({
+                    "readers": a.readers.load(Ordering::Relaxed),
+                    "fromDisk": a.from_disk.load(Ordering::Relaxed),
+                    "fromPeers": a.from_peers.load(Ordering::Relaxed),
+                    "waiting": a.waiting.load(Ordering::Relaxed),
+                    "source": if a.last_from_peers.load(Ordering::Relaxed) { "peers" } else { "disk" },
+                }),
+            );
+        }
+        m
+    }
+
+    pub fn fetched(&self, h: &ManagedTorrent) -> u64 {
+        let base = self
+            .fetched_base
+            .lock()
+            .unwrap()
+            .get(&h.info_hash())
+            .copied()
+            .unwrap_or(0);
+        base + h.live().map_or(0, |l| l.stats_snapshot().fetched_bytes)
+    }
+
+    /// Kept file on disk, if it is still there.
+    pub fn kept_path(&self, f: &FileEntry) -> Option<PathBuf> {
+        let p = join_inside(&self.dirs.keep, f.kept.as_ref()?)?;
+        p.is_file().then_some(p)
+    }
+
+    pub fn entry(&self, hex: &str) -> Option<TorrentEntry> {
+        self.index.lock().unwrap().torrents.get(hex).cloned()
+    }
+}
+
+fn fail_internal(e: impl ToString) -> Fail {
+    Fail::Internal(e.to_string())
+}
+
+async fn pause(app: &App, h: &Handle) {
+    let f = app.store.fetched(h);
+    if app.session.pause(h).await.is_ok() {
+        app.store
+            .fetched_base
+            .lock()
+            .unwrap()
+            .insert(h.info_hash(), f);
+    }
+}
+
+async fn remove_from_session(app: &App, id: Id20, delete_files: bool) {
+    if let Some(h) = app.session.get(TorrentIdOrHash::Hash(id)) {
+        let f = app.store.fetched(&h);
+        app.store.fetched_base.lock().unwrap().insert(id, f);
+        if let Err(e) = app
+            .session
+            .delete(TorrentIdOrHash::Hash(id), delete_files)
+            .await
+        {
+            eprintln!("cache: removing {}: {e:#}", hex(id));
+        }
+    }
+}
+
+/// The torrent's handle, adding it back from the stored info dict if it is not loaded.
+/// librqbit re-checks whatever is on disk before it serves or fetches anything.
+pub async fn ensure_loaded(
+    app: &App,
+    hex: &str,
+    paused: bool,
+    peers: Vec<SocketAddr>,
+) -> Result<Handle, Fail> {
+    let id = Id20::from_str(hex).map_err(|_| Fail::BadRequest("bad info-hash".into()))?;
+    if let Some(h) = app.session.get(TorrentIdOrHash::Hash(id)) {
+        return Ok(h);
+    }
+    let entry = app
+        .store
+        .entry(hex)
+        .ok_or_else(|| Fail::NotFound("unknown torrent".into()))?;
+    let info = std::fs::read(app.store.info_path(hex))
+        .map_err(|_| Fail::NotFound("torrent metadata missing; add the magnet again".into()))?;
+    let dir = app.store.torrent_dir(hex);
+    let opts = AddTorrentOptions {
+        paused,
+        only_files: Some(vec![]),
+        overwrite: true,
+        output_folder: Some(
+            dir.to_str()
+                .ok_or("cache path is not UTF-8")
+                .map_err(fail_internal)?
+                .to_string(),
+        ),
+        initial_peers: (!peers.is_empty()).then_some(peers),
+        ..Default::default()
+    };
+    let bytes = torrent_bytes(&info, &entry.trackers);
+    let res = app
+        .session
+        .add_torrent(AddTorrent::TorrentFileBytes(bytes.into()), Some(opts))
+        .await
+        .map_err(|e| Fail::Internal(format!("{e:#}")))?;
+    let h = match res {
+        AddTorrentResponse::Added(_, h) | AddTorrentResponse::AlreadyManaged(_, h) => h,
+        _ => return Err(Fail::Internal("unexpected response".into())),
+    };
+    if h.info_hash() != id {
+        let _ = app
+            .session
+            .delete(TorrentIdOrHash::Hash(h.info_hash()), false)
+            .await;
+        return Err(Fail::Internal(
+            "stored metadata does not match its hash".into(),
+        ));
+    }
+    if let Some(e) = app.store.index.lock().unwrap().torrents.get_mut(hex) {
+        e.cached = true;
+    }
+    app.store.mark_dirty();
+    Ok(h)
+}
+
+/// Record a torrent (verified info dict + trackers) in the index and load it.
+async fn register(
+    app: &App,
+    info: Vec<u8>,
+    trackers: Vec<String>,
+    peers: Vec<SocketAddr>,
+) -> Result<String, Fail> {
+    let meta = parse_info(&info).map_err(Fail::BadRequest)?;
+    let parts: Vec<Vec<String>> = meta.files.iter().map(|(p, _)| p.clone()).collect();
+    if !torrent_names_ok(&parts, cfg!(windows)) {
+        return Err(Fail::BadRequest(
+            "the torrent has a file name this system cannot store safely".into(),
+        ));
+    }
+    let h = hex(meta.hash);
+    let ip = app.store.info_path(&h);
+    if !ip.exists() {
+        std::fs::create_dir_all(ip.parent().unwrap()).map_err(fail_internal)?;
+        let tmp = ip.with_extension("info.tmp");
+        std::fs::write(&tmp, &info).map_err(fail_internal)?;
+        std::fs::rename(&tmp, &ip).map_err(fail_internal)?;
+    }
+    {
+        let mut idx = app.store.index.lock().unwrap();
+        let t = now();
+        let paths = display_paths(&meta);
+        let e = idx
+            .torrents
+            .entry(h.clone())
+            .or_insert_with(|| TorrentEntry {
+                name: meta.name.clone(),
+                magnet: String::new(),
+                trackers: vec![],
+                files: paths
+                    .iter()
+                    .zip(&meta.files)
+                    .map(|(p, (_, len))| FileEntry {
+                        path: p.clone(),
+                        length: *len,
+                        mode: Mode::Stream,
+                        kept: None,
+                    })
+                    .collect(),
+                last_used: t,
+                added: t,
+                cached: false,
+            });
+        for tr in trackers {
+            if !e.trackers.contains(&tr) {
+                e.trackers.push(tr);
+            }
+        }
+        e.magnet = build_magnet(&h, &e.name, &e.trackers);
+        e.last_used = t;
+    }
+    app.store.mark_dirty();
+    ensure_loaded(app, &h, false, peers).await?;
+    Ok(h)
+}
+
+/// POST /t: magnet, http(s) .torrent URL, or .torrent bytes. Metadata from peers is fetched
+/// without creating any file; names are checked before librqbit ever sees an output folder.
+pub async fn add(app: &App, body: &[u8]) -> Result<Value, Fail> {
+    let text = std::str::from_utf8(body).ok().map(str::trim);
+    let (info, trackers, peers) = match text {
+        Some(t) if t.starts_with("magnet:") => {
+            let m = librqbit::Magnet::parse(t).map_err(|e| Fail::BadRequest(format!("{e:#}")))?;
+            let id = m
+                .as_id20()
+                .ok_or_else(|| Fail::BadRequest("magnet has no v1 info-hash".into()))?;
+            let h = hex(id);
+            if app.store.info_path(&h).exists() && app.store.entry(&h).is_some() {
+                let info = std::fs::read(app.store.info_path(&h)).map_err(fail_internal)?;
+                (info, m.trackers, vec![])
+            } else {
+                let lr = list_only(app, AddTorrent::Url(t.to_string().into())).await?;
+                let (info, _) = split_torrent(&lr.torrent_bytes).map_err(Fail::Upstream)?;
+                (info, m.trackers, lr.seen_peers)
+            }
+        }
+        Some(t) if t.starts_with("http://") || t.starts_with("https://") => {
+            let lr = list_only(app, AddTorrent::Url(t.to_string().into())).await?;
+            let (info, tr) = split_torrent(&lr.torrent_bytes).map_err(Fail::Upstream)?;
+            (info, tr, lr.seen_peers)
+        }
+        _ => {
+            let (info, tr) = split_torrent(body).map_err(Fail::BadRequest)?;
+            (info, tr, vec![])
+        }
+    };
+    let _g = app.store.ops.lock().await;
+    let h = register(app, info, trackers, peers).await?;
+    let e = app
+        .store
+        .entry(&h)
+        .ok_or_else(|| fail_internal("lost entry"))?;
+    let length: u64 = e.files.iter().map(|f| f.length).sum();
+    let files: Vec<Value> = e
+        .files
+        .iter()
+        .map(|f| json!({ "path": f.path, "length": f.length }))
+        .collect();
+    Ok(
+        json!({ "infoHash": h, "name": e.name, "length": length, "announce": e.trackers, "files": files, "magnet": e.magnet }),
+    )
+}
+
+async fn list_only(app: &App, add: AddTorrent<'_>) -> Result<librqbit::ListOnlyResponse, Fail> {
+    let opts = AddTorrentOptions {
+        list_only: true,
+        ..Default::default()
+    };
+    let res = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        app.session.add_torrent(add, Some(opts)),
+    )
+    .await;
+    match res {
+        Err(_) => Err(Fail::Upstream("no metadata from peers within 60s".into())),
+        Ok(Err(e)) => Err(Fail::BadRequest(format!("{e:#}"))),
+        Ok(Ok(AddTorrentResponse::ListOnly(lr))) => Ok(lr),
+        Ok(Ok(_)) => Err(fail_internal("unexpected response")),
+    }
+}
+
+/// What the cache knows about each file of a loaded torrent right now.
+fn views(app: &App, h: &ManagedTorrent, e: &TorrentEntry, page_alive: bool) -> Vec<FileView> {
+    let t = now();
+    let fp = h.stats().file_progress;
+    let id = h.info_hash();
+    e.files
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            let kept = app.store.kept_path(f).is_some();
+            FileView {
+                mode: f.mode,
+                complete: kept || fp.get(i).is_some_and(|&b| b >= f.length),
+                kept,
+                // --no-cache keeps the old rule: a file once read stays selected.
+                reading: if app.store.persistent {
+                    page_alive && app.store.reading(id, i, t)
+                } else {
+                    app.store.ever_read(id, i)
+                },
+            }
+        })
+        .collect()
+}
+
+pub fn page_alive(app: &App) -> bool {
+    now().saturating_sub(app.seen.load(Ordering::Relaxed)) < PAGE_TIMEOUT_SECS
+}
+
+/// Bring one torrent in line with the plan: which files librqbit fetches, whether it runs,
+/// and which finished keep files move out of the cache. Caller holds `ops`.
+pub async fn apply(app: &App, id: Id20) {
+    let Some(h) = app.session.get(TorrentIdOrHash::Hash(id)) else {
+        return;
+    };
+    if !matches!(state_name(&h), "paused" | "live") {
+        return;
+    }
+    let hx = hex(id);
+    let Some(e) = app.store.entry(&hx) else {
+        return;
+    };
+    let alive = page_alive(app);
+    let v = views(app, &h, &e, alive);
+    let touched = now().saturating_sub(e.last_used) < READ_GRACE_SECS;
+    let p = plan(&v, alive, touched);
+    let want: HashSet<usize> = p.fetch.iter().copied().collect();
+    let cur: Option<HashSet<usize>> = h.only_files().map(|v| v.into_iter().collect());
+    if cur.as_ref() != Some(&want) {
+        if let Err(e) = app.session.update_only_files(&h, &want).await {
+            eprintln!("cache: selecting files of {hx}: {e:#}");
+        }
+    }
+    if p.run && h.is_paused() {
+        if let Err(e) = app.session.unpause(&h).await {
+            eprintln!("cache: resuming {hx}: {e:#}");
+        }
+    } else if !p.run && app.store.persistent && state_name(&h) == "live" {
+        pause(app, &h).await;
+    }
+    if app.store.persistent && !app.store.any_readers(id) {
+        for i in p.move_to_keep {
+            if let Err(e) = move_to_keep(app, &hx, i).await {
+                eprintln!("cache: keeping file {i} of {hx}: {e:?}");
+            }
+        }
+    }
+}
+
+/// A complete keep-mode file leaves the cache for the keep directory. librqbit cannot
+/// relocate a live file, so: drop the torrent (files stay), move, add it back (re-check).
+async fn move_to_keep(app: &App, hx: &str, i: usize) -> Result<(), Fail> {
+    let id = Id20::from_str(hx).map_err(fail_internal)?;
+    let info = std::fs::read(app.store.info_path(hx)).map_err(fail_internal)?;
+    let meta = parse_info(&info).map_err(fail_internal)?;
+    let (parts, _) = meta
+        .files
+        .get(i)
+        .ok_or_else(|| fail_internal("no such file"))?;
+    let multi = meta.files.len() > 1;
+    let src = join_inside(&app.store.torrent_dir(hx), &rel_of(parts))
+        .ok_or_else(|| fail_internal("unsafe path"))?;
+    let name = app.store.entry(hx).map(|e| e.name).unwrap_or_default();
+    let rel = (0..1000)
+        .map(|n| keep_rel_path(&name, parts, multi, n))
+        .find(|r| !app.store.dirs.keep.join(r).exists())
+        .ok_or_else(|| fail_internal("no free name in the keep directory"))?;
+    let dst =
+        join_inside(&app.store.dirs.keep, &rel).ok_or_else(|| fail_internal("unsafe path"))?;
+    remove_from_session(app, id, false).await;
+    let moved = move_file(&src, &dst);
+    if moved.is_ok() {
+        if let Some(e) = app.store.index.lock().unwrap().torrents.get_mut(hx) {
+            e.files[i].kept = Some(rel);
+        }
+        app.store.mark_dirty();
+        println!("Kept {}", dst.display());
+    }
+    ensure_loaded(app, hx, true, vec![]).await?;
+    moved.map_err(fail_internal)
+}
+
+/// A kept file goes back under the cache rules: drop the torrent, move the file to its
+/// place in the cache, add the torrent back so librqbit re-verifies every piece.
+async fn move_from_keep(app: &App, hx: &str, i: usize) -> Result<(), Fail> {
+    let id = Id20::from_str(hx).map_err(fail_internal)?;
+    let e = app
+        .store
+        .entry(hx)
+        .ok_or_else(|| Fail::NotFound("unknown torrent".into()))?;
+    let Some(src) = app.store.kept_path(&e.files[i]) else {
+        return Ok(()); // already gone from the keep directory
+    };
+    if app.store.any_readers(id) {
+        return Err(Fail::Conflict("the torrent is being read".into()));
+    }
+    let info = std::fs::read(app.store.info_path(hx)).map_err(fail_internal)?;
+    let meta = parse_info(&info).map_err(fail_internal)?;
+    let dst = join_inside(&app.store.torrent_dir(hx), &rel_of(&meta.files[i].0))
+        .ok_or_else(|| fail_internal("unsafe path"))?;
+    remove_from_session(app, id, false).await;
+    let moved = move_file(&src, &dst);
+    ensure_loaded(app, hx, true, vec![]).await?;
+    moved.map_err(fail_internal)
+}
+
+/// PUT …/mode for some files of a torrent.
+pub async fn set_mode(
+    app: &App,
+    hx: &str,
+    files: Option<usize>,
+    mode: Mode,
+) -> Result<Value, Fail> {
+    if !app.store.persistent && mode != Mode::Stream {
+        return Err(Fail::Conflict("the cache is off (--no-cache)".into()));
+    }
+    let _g = app.store.ops.lock().await;
+    let e = app
+        .store
+        .entry(hx)
+        .ok_or_else(|| Fail::NotFound("unknown torrent".into()))?;
+    let idxs: Vec<usize> = match files {
+        Some(i) if i < e.files.len() => vec![i],
+        Some(_) => return Err(Fail::NotFound("no such file".into())),
+        None => (0..e.files.len()).collect(),
+    };
+    if mode == Mode::Warm {
+        let total: u64 = idxs.iter().map(|&i| e.files[i].length).sum();
+        if total > app.store.limit {
+            return Err(Fail::Conflict("larger than the cache limit".into()));
+        }
+    }
+    for &i in &idxs {
+        if mode != Mode::Keep && e.files[i].kept.is_some() {
+            move_from_keep(app, hx, i).await?;
+            if let Some(t) = app.store.index.lock().unwrap().torrents.get_mut(hx) {
+                t.files[i].kept = None;
+            }
+        }
+        if let Some(t) = app.store.index.lock().unwrap().torrents.get_mut(hx) {
+            t.files[i].mode = mode;
+            t.last_used = now();
+        }
+    }
+    app.store.mark_dirty();
+    let id = Id20::from_str(hx).map_err(fail_internal)?;
+    if mode != Mode::Stream {
+        ensure_loaded(app, hx, true, vec![]).await?;
+    }
+    apply(app, id).await;
+    app.store.save();
+    Ok(torrent_json(app, hx).unwrap_or(Value::Null))
+}
+
+/// Delete the cached data of a torrent; the index entry, magnet and kept files stay.
+async fn drop_cache_locked(app: &App, hx: &str) -> Result<(), Fail> {
+    let id = Id20::from_str(hx).map_err(fail_internal)?;
+    if app.store.any_readers(id) {
+        return Err(Fail::Conflict("the torrent is being read".into()));
+    }
+    remove_from_session(app, id, true).await;
+    if let Some(d) = join_inside(&app.store.dirs.cache, Path::new(hx)) {
+        let _ = std::fs::remove_dir_all(d);
+    }
+    if let Some(e) = app.store.index.lock().unwrap().torrents.get_mut(hx) {
+        e.cached = false;
+        for f in e.files.iter_mut() {
+            // The data is gone; warm or unfinished keep would fetch it straight back.
+            if f.kept.is_none() {
+                f.mode = Mode::Stream;
+            }
+        }
+    }
+    app.store.mark_dirty();
+    Ok(())
+}
+
+pub async fn drop_cache(app: &App, hx: &str) -> Result<(), Fail> {
+    let _g = app.store.ops.lock().await;
+    if app.store.entry(hx).is_none() {
+        return Err(Fail::NotFound("unknown torrent".into()));
+    }
+    drop_cache_locked(app, hx).await?;
+    app.store.save();
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeptAction {
+    Delete,
+    Leave,
+}
+
+fn delete_kept_file(app: &App, f: &FileEntry) {
+    let Some(p) = app.store.kept_path(f) else {
+        return;
+    };
+    let _ = std::fs::remove_file(&p);
+    // Remove now-empty folders we created, never the keep directory itself.
+    let mut d = p.parent();
+    while let Some(dir) = d {
+        if dir == app.store.dirs.keep || !dir.starts_with(&app.store.dirs.keep) {
+            break;
+        }
+        if std::fs::remove_dir(dir).is_err() {
+            break;
+        }
+        d = dir.parent();
+    }
+}
+
+/// Forget a torrent entirely: cached data, metadata and index entry. Kept files need an
+/// explicit choice.
+pub async fn forget(app: &App, hx: &str, kept: Option<KeptAction>) -> Result<(), Fail> {
+    let _g = app.store.ops.lock().await;
+    let Some(e) = app.store.entry(hx) else {
+        // Not in the index (e.g. never registered): still drop it from the session.
+        let id = Id20::from_str(hx).map_err(fail_internal)?;
+        return match app.session.get(TorrentIdOrHash::Hash(id)) {
+            Some(_) => {
+                remove_from_session(app, id, true).await;
+                Ok(())
+            }
+            None => Err(Fail::NotFound("unknown torrent".into())),
+        };
+    };
+    let has_kept = e.files.iter().any(|f| app.store.kept_path(f).is_some());
+    if has_kept && kept.is_none() {
+        return Err(Fail::Conflict(
+            "the torrent has kept files: add kept=delete or kept=leave".into(),
+        ));
+    }
+    drop_cache_locked(app, hx).await?;
+    if kept == Some(KeptAction::Delete) {
+        for f in &e.files {
+            delete_kept_file(app, f);
+        }
+    }
+    app.store.index.lock().unwrap().torrents.remove(hx);
+    let _ = std::fs::remove_file(app.store.info_path(hx));
+    let id = Id20::from_str(hx).map_err(fail_internal)?;
+    app.store
+        .activity
+        .lock()
+        .unwrap()
+        .retain(|(h, _), _| *h != id);
+    app.store.mark_dirty();
+    app.store.save();
+    Ok(())
+}
+
+/// DELETE …/{idx}/kept: delete one kept file from the keep directory.
+pub async fn delete_kept(app: &App, hx: &str, i: usize) -> Result<(), Fail> {
+    let _g = app.store.ops.lock().await;
+    let e = app
+        .store
+        .entry(hx)
+        .ok_or_else(|| Fail::NotFound("unknown torrent".into()))?;
+    let f = e
+        .files
+        .get(i)
+        .ok_or_else(|| Fail::NotFound("no such file".into()))?;
+    if f.kept.is_none() {
+        return Err(Fail::NotFound("file is not kept".into()));
+    }
+    delete_kept_file(app, f);
+    if let Some(t) = app.store.index.lock().unwrap().torrents.get_mut(hx) {
+        t.files[i].kept = None;
+        t.files[i].mode = Mode::Stream;
+    }
+    app.store.mark_dirty();
+    app.store.save();
+    Ok(())
+}
+
+/// Bytes of verified data per file of a loaded torrent (empty when not loaded/checking).
+fn progress(app: &App, id: Id20) -> (Vec<u64>, &'static str) {
+    match app.session.get(TorrentIdOrHash::Hash(id)) {
+        Some(h) => (h.stats().file_progress, state_name(&h)),
+        None => (vec![], "unloaded"),
+    }
+}
+
+fn torrent_json(app: &App, hx: &str) -> Option<Value> {
+    let e = app.store.entry(hx)?;
+    let id = Id20::from_str(hx).ok()?;
+    let (fp, state) = progress(app, id);
+    let files: Vec<Value> = e
+        .files
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            let kp = app.store.kept_path(f);
+            let have = if kp.is_some() {
+                f.length
+            } else {
+                fp.get(i).copied().unwrap_or(0)
+            };
+            json!({
+                "path": f.path,
+                "length": f.length,
+                "mode": f.mode,
+                "have": have,
+                "complete": have >= f.length,
+                "localPath": kp.map(|p| p.display().to_string()),
+            })
+        })
+        .collect();
+    Some(json!({
+        "infoHash": hx,
+        "name": e.name,
+        "magnet": e.magnet,
+        "lastUsed": e.last_used,
+        "added": e.added,
+        "cached": e.cached,
+        "state": state,
+        "files": files,
+    }))
+}
+
+/// Bytes of verified data in the cache directory per loaded torrent (kept files excluded:
+/// they are no longer part of the loaded torrent's data).
+fn cached_bytes(app: &App, id: Id20, e: &TorrentEntry) -> u64 {
+    let (fp, _) = progress(app, id);
+    fp.iter()
+        .enumerate()
+        .filter(|(i, _)| e.files.get(*i).is_none_or(|f| f.kept.is_none()))
+        .map(|(_, b)| b)
+        .sum()
+}
+
+pub fn state_json(app: &App) -> Value {
+    let hashes: Vec<String> = app
+        .store
+        .index
+        .lock()
+        .unwrap()
+        .torrents
+        .keys()
+        .cloned()
+        .collect();
+    let mut used = 0;
+    let mut torrents = Vec::new();
+    for hx in hashes {
+        if let (Ok(id), Some(e)) = (Id20::from_str(&hx), app.store.entry(&hx)) {
+            used += cached_bytes(app, id, &e);
+        }
+        if let Some(t) = torrent_json(app, &hx) {
+            torrents.push(t);
+        }
+    }
+    json!({
+        "cache": {
+            "dir": app.store.dirs.cache.display().to_string(),
+            "used": used,
+            "limit": app.store.limit,
+            "persistent": app.store.persistent,
+        },
+        "keepDir": if app.store.persistent { Some(app.store.dirs.keep.display().to_string()) } else { None },
+        "torrents": torrents,
+    })
+}
+
+/// GET …/have: merged byte ranges of the file that are verified on disk.
+pub fn have_ranges(app: &App, hx: &str, i: usize) -> Result<Value, Fail> {
+    let e = app
+        .store
+        .entry(hx)
+        .ok_or_else(|| Fail::NotFound("unknown torrent".into()))?;
+    let f = e
+        .files
+        .get(i)
+        .ok_or_else(|| Fail::NotFound("no such file".into()))?;
+    let range = |r: Vec<(u64, u64)>, checking: bool| {
+        let have: u64 = r.iter().map(|(s, e)| e - s).sum();
+        json!({ "length": f.length, "have": have, "complete": have >= f.length, "checking": checking,
+                "ranges": r.iter().map(|(s, e)| json!([s, e])).collect::<Vec<_>>() })
+    };
+    if app.store.kept_path(f).is_some() {
+        return Ok(range(
+            if f.length > 0 {
+                vec![(0, f.length)]
+            } else {
+                vec![]
+            },
+            false,
+        ));
+    }
+    let id = Id20::from_str(hx).map_err(fail_internal)?;
+    let Some(h) = app.session.get(TorrentIdOrHash::Hash(id)) else {
+        return Ok(range(vec![], false));
+    };
+    let geo = h.with_metadata(|m| {
+        (
+            m.lengths().default_piece_length() as u64,
+            m.lengths().total_length(),
+            m.file_infos.get(i).map(|fi| fi.offset_in_torrent),
+        )
+    });
+    let (piece, total, Some(off)) = geo.map_err(fail_internal)? else {
+        return Err(Fail::NotFound("no such file".into()));
+    };
+    let api = librqbit::Api::new(app.session.clone(), None);
+    match api.api_dump_haves(TorrentIdOrHash::Hash(id)) {
+        Ok((bf, _)) => Ok(range(
+            file_ranges(bf.as_raw_slice(), piece, total, off, f.length),
+            false,
+        )),
+        Err(_) => Ok(range(vec![], true)),
+    }
+}
+
+/// Once a second's worth of housekeeping, every 2 s: apply plans, evict, save.
+pub async fn housekeeping(app: Arc<App>) {
+    let mut t = tokio::time::interval(std::time::Duration::from_secs(2));
+    loop {
+        t.tick().await;
+        tick(&app).await;
+    }
+}
+
+pub async fn tick(app: &App) {
+    let _g = app.store.ops.lock().await;
+    let ids: Vec<Id20> = app
+        .session
+        .with_torrents(|it| it.map(|(_, h)| h.info_hash()).collect());
+    if !app.store.persistent && !page_alive(app) {
+        // --no-cache keeps the old dead-man switch: no page for 90 s, drop everything.
+        for id in ids {
+            remove_from_session(app, id, true).await;
+            app.store.index.lock().unwrap().torrents.remove(&hex(id));
+        }
+        app.store.activity.lock().unwrap().clear();
+        return;
+    }
+    for &id in &ids {
+        apply(app, id).await;
+    }
+    if app.store.persistent {
+        let alive = page_alive(app);
+        let mut rows: Vec<(String, u64, u64, bool)> = Vec::new();
+        for &id in &ids {
+            let hx = hex(id);
+            let (Some(h), Some(e)) = (
+                app.session.get(TorrentIdOrHash::Hash(id)),
+                app.store.entry(&hx),
+            ) else {
+                continue;
+            };
+            let checking = !matches!(state_name(&h), "paused" | "live");
+            let pin = checking || pinned(&views(app, &h, &e, alive)) || app.store.any_readers(id);
+            rows.push((hx, cached_bytes(app, id, &e), e.last_used, pin));
+        }
+        let items: Vec<CacheItem> = rows
+            .iter()
+            .map(|(h, b, l, p)| CacheItem {
+                hash: h,
+                bytes: *b,
+                last_used: *l,
+                pinned: *p,
+            })
+            .collect();
+        let evict: Vec<String> = pick_evictions(&items, app.store.limit)
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        for hx in evict {
+            println!("Cache over its limit: evicting {hx}");
+            if let Err(e) = drop_cache_locked(app, &hx).await {
+                eprintln!("cache: evicting {hx}: {e:?}");
+            }
+        }
+    }
+    app.store.save();
+}
+
+/// On start: make librqbit's restored session and the index agree.
+pub async fn reconcile(app: &App) {
+    let _g = app.store.ops.lock().await;
+    let handles: Vec<Handle> = app
+        .session
+        .with_torrents(|it| it.map(|(_, h)| h.clone()).collect());
+    for h in handles {
+        let id = h.info_hash();
+        let hx = hex(id);
+        if h.output_folder() != app.store.torrent_dir(&hx) {
+            // The cache directory changed since last run: reload from the new place.
+            let _ = app.session.delete(TorrentIdOrHash::Hash(id), false).await;
+            continue;
+        }
+        if app.store.entry(&hx).is_some() {
+            continue;
+        }
+        // In librqbit's session but not in the index (index lost or set aside): rebuild
+        // the entry from the verified metadata instead of losing track of the data.
+        let info = h.metadata.load().as_ref().map(|m| m.info_bytes.to_vec());
+        let trackers: Vec<String> = h.shared().trackers.iter().map(|u| u.to_string()).collect();
+        match info {
+            Some(info) => {
+                if let Err(e) = register(app, info, trackers, vec![]).await {
+                    eprintln!("cache: recovering {hx}: {e:?}");
+                }
+            }
+            None => {
+                let _ = app.session.delete(TorrentIdOrHash::Hash(id), false).await;
+            }
+        }
+    }
+    let entries: Vec<(String, TorrentEntry)> = app
+        .store
+        .index
+        .lock()
+        .unwrap()
+        .torrents
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    for (hx, e) in entries {
+        // A kept file the user deleted or moved: stop tracking it as kept, never re-fetch it behind their back.
+        let gone: Vec<usize> = e
+            .files
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| f.kept.is_some() && app.store.kept_path(f).is_none())
+            .map(|(i, _)| i)
+            .collect();
+        if !gone.is_empty() {
+            if let Some(t) = app.store.index.lock().unwrap().torrents.get_mut(&hx) {
+                for i in gone {
+                    t.files[i].kept = None;
+                    t.files[i].mode = Mode::Stream;
+                }
+            }
+            app.store.mark_dirty();
+        }
+        let wants_data = e.cached
+            || e.files
+                .iter()
+                .any(|f| f.mode != Mode::Stream && f.kept.is_none());
+        if wants_data {
+            if let Err(err) = ensure_loaded(app, &hx, true, vec![]).await {
+                eprintln!("cache: reloading {hx}: {err:?}");
+            }
+        }
+    }
+    app.store.save();
+}
+
+/// On exit: pause everything so librqbit's session records it paused.
+pub async fn pause_all(app: &App) {
+    let handles: Vec<Handle> = app
+        .session
+        .with_torrents(|it| it.map(|(_, h)| h.clone()).collect());
+    for h in handles {
+        if state_name(&h) == "live" {
+            pause(app, &h).await;
+        }
+    }
+    app.store.mark_dirty();
+    app.store.save();
+}

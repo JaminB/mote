@@ -1,10 +1,20 @@
-//! The whole page<->bridge surface: four token-guarded routes on loopback.
-//!   POST   /{token}/t              body = magnet text | .torrent bytes   -> metadata JSON
-//!   GET    /{token}/t/{hash}/{i}   file bytes (Range ok, ?dl=1 -> attachment)
-//!   DELETE /{token}/t/{hash}       forget + delete data
-//!   GET    /{token}/events         SSE, 1 Hz stats for every torrent
+//! The whole page<->bridge surface: token-guarded routes on loopback. See `API.md`.
+//!   POST   /{token}/t                     magnet | .torrent URL | .torrent bytes -> metadata
+//!   GET    /{token}/state                 cache usage, keep dir, every known torrent
+//!   GET    /{token}/t/{hash}/{i}          file bytes (Range ok, ?dl=1 -> attachment)
+//!   GET    /{token}/t/{hash}/{i}/have     byte ranges verified on disk
+//!   PUT    /{token}/t/{hash}/mode         {"mode": "stream"|"warm"|"keep"} for every file
+//!   PUT    /{token}/t/{hash}/{i}/mode     same, one file
+//!   DELETE /{token}/t/{hash}              forget (?scope=cache: drop cached data only;
+//!                                         kept files need ?kept=delete|leave)
+//!   DELETE /{token}/t/{hash}/{i}/kept     delete one kept file
+//!   GET    /{token}/events                SSE, 1 Hz stats for every loaded torrent
 
-use crate::App;
+use crate::{
+    cache::Mode,
+    store::{self, Fail, KeptAction, Tracked},
+    App,
+};
 use axum::{
     body::{Body, Bytes},
     extract::{Path, Query, Request, State},
@@ -14,12 +24,10 @@ use axum::{
         sse::{Event, KeepAlive, Sse},
         IntoResponse, Response,
     },
-    routing::{delete, get, post},
+    routing::{get, post, put},
     Json, Router,
 };
-use librqbit::{
-    api::TorrentIdOrHash, dht::Id20, AddTorrent, AddTorrentOptions, AddTorrentResponse,
-};
+use librqbit::dht::Id20;
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
@@ -28,12 +36,15 @@ use std::{
     sync::{atomic::Ordering, Arc},
     time::Duration,
 };
-use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeek, AsyncSeekExt};
 use tokio_stream::{wrappers::IntervalStream, StreamExt};
 use tokio_util::io::ReaderStream;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
 type S = State<Arc<App>>;
+
+trait ReadSeek: AsyncRead + AsyncSeek + Unpin + Send {}
+impl<T: AsyncRead + AsyncSeek + Unpin + Send> ReadSeek for T {}
 
 pub fn now() -> u64 {
     std::time::SystemTime::now()
@@ -47,7 +58,7 @@ pub fn router(app: Arc<App>) -> Router {
         .allow_origin(AllowOrigin::predicate(move |o: &HeaderValue, _| {
             o.to_str().is_ok_and(|o| origin_ok(&a, o))
         }))
-        .allow_methods([Method::GET, Method::POST, Method::DELETE])
+        .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE])
         .allow_headers([header::RANGE, header::CONTENT_TYPE])
         .expose_headers([
             header::CONTENT_RANGE,
@@ -57,8 +68,16 @@ pub fn router(app: Arc<App>) -> Router {
         .allow_private_network(true);
     Router::new()
         .route("/{token}/t", post(add))
-        .route("/{token}/t/{hash}", delete(remove))
+        .route("/{token}/state", get(state))
+        .route("/{token}/t/{hash}", axum::routing::delete(remove))
+        .route("/{token}/t/{hash}/mode", put(mode_all))
         .route("/{token}/t/{hash}/{idx}", get(file))
+        .route("/{token}/t/{hash}/{idx}/have", get(have))
+        .route("/{token}/t/{hash}/{idx}/mode", put(mode_one))
+        .route(
+            "/{token}/t/{hash}/{idx}/kept",
+            axum::routing::delete(remove_kept),
+        )
         .route("/{token}/events", get(events))
         .layer(from_fn_with_state(app.clone(), guard))
         .layer(cors) // outermost: answers preflights itself
@@ -125,90 +144,144 @@ async fn guard(State(app): S, req: Request, next: Next) -> Response {
 fn err(code: StatusCode, m: impl ToString) -> Response {
     (code, m.to_string()).into_response()
 }
-fn parse_hash(s: &str) -> Result<Id20, Response> {
-    Id20::from_str(s).map_err(|_| err(StatusCode::BAD_REQUEST, "bad info-hash"))
+
+impl IntoResponse for Fail {
+    fn into_response(self) -> Response {
+        match self {
+            Fail::BadRequest(m) => err(StatusCode::BAD_REQUEST, m),
+            Fail::NotFound(m) => err(StatusCode::NOT_FOUND, m),
+            Fail::Conflict(m) => err(StatusCode::CONFLICT, m),
+            Fail::Upstream(m) => err(StatusCode::GATEWAY_TIMEOUT, m),
+            Fail::Internal(m) => err(StatusCode::INTERNAL_SERVER_ERROR, m),
+        }
+    }
+}
+
+/// Lowercase 40-hex info-hash; anything else is refused before it can name a directory.
+fn parse_hash(s: &str) -> Result<(Id20, String), Response> {
+    let id = Id20::from_str(s).map_err(|_| err(StatusCode::BAD_REQUEST, "bad info-hash"))?;
+    Ok((id, id.as_string()))
 }
 
 async fn add(State(app): S, body: Bytes) -> Response {
-    let text = std::str::from_utf8(&body).ok().map(str::trim);
-    let add = match text {
-        Some(t)
-            if t.starts_with("magnet:")
-                || t.starts_with("http://")
-                || t.starts_with("https://") =>
-        {
-            AddTorrent::Url(t.to_string().into())
-        }
-        _ => AddTorrent::TorrentFileBytes(body.clone()),
-    };
-    let opts = AddTorrentOptions {
-        only_files: Some(vec![]), // metadata only; files are selected when the page streams them
-        overwrite: true,
-        ..Default::default()
-    };
-    let res = tokio::time::timeout(
-        Duration::from_secs(60),
-        app.session.add_torrent(add, Some(opts)),
-    )
-    .await;
-    let handle = match res {
-        Err(_) => {
-            return err(
-                StatusCode::GATEWAY_TIMEOUT,
-                "no metadata from peers within 60s",
-            )
-        }
-        Ok(Err(e)) => return err(StatusCode::BAD_REQUEST, e),
-        Ok(Ok(AddTorrentResponse::Added(_, h) | AddTorrentResponse::AlreadyManaged(_, h))) => h,
-        Ok(Ok(_)) => return err(StatusCode::INTERNAL_SERVER_ERROR, "unexpected response"),
-    };
-    let hash = handle.info_hash();
-    app.selected.lock().unwrap().entry(hash).or_default();
-    let name = handle.name().unwrap_or_default();
-    let files = handle.with_metadata(|m| {
-        let list: Vec<(Vec<String>, u64)> = m
-            .info
-            .iter_file_details()
-            .map(|d| (d.filename.to_vec(), d.len))
-            .collect();
-        list
-    });
-    let Ok(files) = files else {
-        return err(StatusCode::BAD_GATEWAY, "metadata unavailable");
-    };
-    let multi = files.len() > 1;
-    let files: Vec<Value> = files
-        .into_iter()
-        .map(|(parts, len)| {
-            let mut p = parts;
-            if multi {
-                p.insert(0, name.clone());
-            } // match WebTorrent: multi-file paths start with the torrent name
-            json!({ "path": p.join("/"), "length": len })
-        })
-        .collect();
-    let length: u64 = files
-        .iter()
-        .map(|f| f["length"].as_u64().unwrap_or(0))
-        .sum();
-    let announce: Vec<String> = handle
-        .shared()
-        .trackers
-        .iter()
-        .map(|u| u.to_string())
-        .collect();
-    Json(json!({ "infoHash": hash.as_string(), "name": name, "length": length, "announce": announce, "files": files })).into_response()
+    match store::add(&app, &body).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => e.into_response(),
+    }
 }
 
-async fn remove(State(app): S, Path((_t, hash)): Path<(String, String)>) -> Response {
-    let id = match parse_hash(&hash) {
-        Ok(i) => i,
+async fn state(State(app): S) -> Response {
+    Json(store::state_json(&app)).into_response()
+}
+
+fn parse_mode(body: &[u8]) -> Result<Mode, Response> {
+    serde_json::from_slice::<Value>(body)
+        .ok()
+        .and_then(|v| v.get("mode").and_then(|m| m.as_str()).and_then(Mode::parse))
+        .ok_or_else(|| {
+            err(
+                StatusCode::BAD_REQUEST,
+                r#"body must be {"mode":"stream"|"warm"|"keep"}"#,
+            )
+        })
+}
+
+async fn mode_all(
+    State(app): S,
+    Path((_t, hash)): Path<(String, String)>,
+    body: Bytes,
+) -> Response {
+    set_mode(&app, &hash, None, &body).await
+}
+
+async fn mode_one(
+    State(app): S,
+    Path((_t, hash, idx)): Path<(String, String, usize)>,
+    body: Bytes,
+) -> Response {
+    set_mode(&app, &hash, Some(idx), &body).await
+}
+
+async fn set_mode(app: &App, hash: &str, idx: Option<usize>, body: &[u8]) -> Response {
+    let (_, hx) = match parse_hash(hash) {
+        Ok(h) => h,
         Err(r) => return r,
     };
-    app.selected.lock().unwrap().remove(&id);
-    match app.session.delete(TorrentIdOrHash::Hash(id), true).await {
+    let mode = match parse_mode(body) {
+        Ok(m) => m,
+        Err(r) => return r,
+    };
+    match store::set_mode(app, &hx, idx, mode).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum DeleteWhat {
+    Forget(Option<KeptAction>),
+    CacheOnly,
+}
+
+/// `scope=cache` drops cached data only; otherwise forget, with `kept=delete|leave` when
+/// the torrent has kept files.
+fn delete_what(q: &HashMap<String, String>) -> Result<DeleteWhat, &'static str> {
+    let kept = match q.get("kept").map(String::as_str) {
+        None => None,
+        Some("delete") => Some(KeptAction::Delete),
+        Some("leave") => Some(KeptAction::Leave),
+        Some(_) => return Err("kept must be delete or leave"),
+    };
+    match q.get("scope").map(String::as_str) {
+        None | Some("all") => Ok(DeleteWhat::Forget(kept)),
+        Some("cache") if kept.is_none() => Ok(DeleteWhat::CacheOnly),
+        Some("cache") => Err("scope=cache never touches kept files"),
+        Some(_) => Err("scope must be cache or all"),
+    }
+}
+
+async fn remove(
+    State(app): S,
+    Path((_t, hash)): Path<(String, String)>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let (_, hx) = match parse_hash(&hash) {
+        Ok(h) => h,
+        Err(r) => return r,
+    };
+    let res = match delete_what(&q) {
+        Err(m) => return err(StatusCode::BAD_REQUEST, m),
+        Ok(DeleteWhat::CacheOnly) => store::drop_cache(&app, &hx).await,
+        Ok(DeleteWhat::Forget(k)) => store::forget(&app, &hx, k).await,
+    };
+    match res {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(e) => err(StatusCode::NOT_FOUND, e),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn remove_kept(
+    State(app): S,
+    Path((_t, hash, idx)): Path<(String, String, usize)>,
+) -> Response {
+    let (_, hx) = match parse_hash(&hash) {
+        Ok(h) => h,
+        Err(r) => return r,
+    };
+    match store::delete_kept(&app, &hx, idx).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn have(State(app): S, Path((_t, hash, idx)): Path<(String, String, usize)>) -> Response {
+    let (_, hx) = match parse_hash(&hash) {
+        Ok(h) => h,
+        Err(r) => return r,
+    };
+    match store::have_ranges(&app, &hx, idx) {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => e.into_response(),
     }
 }
 
@@ -218,44 +291,42 @@ async fn file(
     Query(q): Query<HashMap<String, String>>,
     headers: HeaderMap,
 ) -> Response {
-    let id = match parse_hash(&hash) {
-        Ok(i) => i,
+    let (id, hx) = match parse_hash(&hash) {
+        Ok(h) => h,
         Err(r) => return r,
     };
-    let Some(handle) = app.session.get(TorrentIdOrHash::Hash(id)) else {
+    let Some(entry) = app.store.entry(&hx) else {
         return err(StatusCode::NOT_FOUND, "unknown torrent");
     };
-    let fname = handle.with_metadata(|m| {
-        m.info
-            .iter_file_details()
-            .nth(idx)
-            .and_then(|d| d.filename.to_vec().pop())
-    });
-    let Ok(Some(fname)) = fname else {
+    let Some(f) = entry.files.get(idx) else {
         return err(StatusCode::NOT_FOUND, "no such file");
     };
+    let fname = f.path.rsplit('/').next().unwrap_or("").to_string();
+    app.store.touch(&hx);
+    let act = app.store.activity(id, idx);
 
-    // select this file on first use (idempotent), so only what is played gets downloaded
-    let to_update = {
-        let mut sel = app.selected.lock().unwrap();
-        let set = sel.entry(id).or_default();
-        if set.insert(idx) {
-            Some(set.clone())
-        } else {
-            None
+    // A kept file is served straight from the keep directory: no torrent, no peers.
+    let (reader, len): (Box<dyn ReadSeek>, u64) = if let Some(p) = app.store.kept_path(f) {
+        match tokio::fs::File::open(&p).await {
+            Ok(fh) => (Box::new(fh), f.length),
+            Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e),
         }
+    } else {
+        let handle = {
+            let _g = app.store.ops.lock().await;
+            match store::ensure_loaded(&app, &hx, true, vec![]).await {
+                Ok(h) => h,
+                Err(e) => return e.into_response(),
+            }
+        };
+        let s = match handle.clone().stream(idx).await {
+            Ok(s) => s,
+            Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e),
+        };
+        let len = s.len();
+        (Box::new(s), len)
     };
-    if let Some(set) = to_update {
-        if let Err(e) = app.session.update_only_files(&handle, &set).await {
-            return err(StatusCode::INTERNAL_SERVER_ERROR, e);
-        }
-    }
-
-    let mut stream = match handle.clone().stream(idx).await {
-        Ok(s) => s,
-        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e),
-    };
-    let len = stream.len();
+    let kept = app.store.kept_path(f).is_some();
     let (status, start, end) = match headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
         None => (StatusCode::OK, 0, len.saturating_sub(1)),
         Some(r) => match parse_range(r, len) {
@@ -270,12 +341,19 @@ async fn file(
         },
     };
     let n = if len == 0 { 0 } else { end - start + 1 };
-    if start > 0 && stream.seek(SeekFrom::Start(start)).await.is_err() {
+    let mut reader = reader;
+    if start > 0 && reader.seek(SeekFrom::Start(start)).await.is_err() {
         return err(StatusCode::INTERNAL_SERVER_ERROR, "seek failed");
+    }
+    // Register the reader, then select the file and resume the torrent if pieces are missing.
+    let tracked = Tracked::new(reader.take(n), act, kept);
+    if !kept {
+        let _g = app.store.ops.lock().await;
+        store::apply(&app, id).await;
     }
     let mime = mime_for(&fname);
     let mut res = Response::new(Body::from_stream(ReaderStream::with_capacity(
-        stream.take(n),
+        tracked,
         64 * 1024,
     )));
     *res.status_mut() = status;
@@ -385,33 +463,29 @@ async fn events(
 ) -> Sse<impl tokio_stream::Stream<Item = Result<Event, std::convert::Infallible>>> {
     let ticks = IntervalStream::new(tokio::time::interval(Duration::from_secs(1))).map(move |_| {
         app.seen.store(now(), Ordering::Relaxed);
-        let all = app.session.with_torrents(|it| it.map(|(_, h)| (h.info_hash().as_string(), h.stats())).collect::<Vec<_>>());
+        let all = app.session.with_torrents(|it| it.map(|(_, h)| h.clone()).collect::<Vec<_>>());
         let mut out = serde_json::Map::new();
-        for (hash, s) in all {
-            let (peers, down, up) = s.live.as_ref().map_or((0, 0, 0), |l| (l.snapshot.peer_stats.live, l.download_speed.as_bytes(), l.upload_speed.as_bytes()));
-            out.insert(hash, json!({ "peers": peers, "down": down, "up": up, "have": s.progress_bytes, "files": s.file_progress, "err": s.error }));
+        for h in all {
+            let s = h.stats();
+            let (peers, down, up) = s.live.as_ref().map_or((0, 0, 0), |l| {
+                (l.snapshot.peer_stats.live, l.download_speed.as_bytes(), l.upload_speed.as_bytes())
+            });
+            let on_disk: u64 = s.file_progress.iter().sum();
+            let state = match s.state {
+                librqbit::TorrentStatsState::Initializing { .. } => "checking",
+                librqbit::TorrentStatsState::Paused => "paused",
+                librqbit::TorrentStatsState::Live => "live",
+                librqbit::TorrentStatsState::Error => "error",
+            };
+            let id = h.info_hash();
+            out.insert(id.as_string(), json!({
+                "peers": peers, "down": down, "up": up, "have": s.progress_bytes, "files": s.file_progress, "err": s.error,
+                "state": state, "onDisk": on_disk, "fromPeers": app.store.fetched(&h), "serving": app.store.serving(id),
+            }));
         }
         Ok(Event::default().data(Value::Object(out).to_string()))
     });
     Sse::new(ticks).keep_alive(KeepAlive::default())
-}
-
-/// If no page has been in touch for 90s, drop everything so a closed tab doesn't keep us seeding/downloading.
-pub async fn deadman(app: Arc<App>) {
-    let mut t = tokio::time::interval(Duration::from_secs(10));
-    loop {
-        t.tick().await;
-        if now().saturating_sub(app.seen.load(Ordering::Relaxed)) < 90 {
-            continue;
-        }
-        let ids: Vec<_> = app
-            .session
-            .with_torrents(|it| it.map(|(id, _)| id).collect());
-        for id in ids {
-            let _ = app.session.delete(TorrentIdOrHash::Id(id), true).await;
-        }
-        app.selected.lock().unwrap().clear();
-    }
 }
 
 #[cfg(test)]
@@ -528,6 +602,63 @@ mod tests {
             Some((0, 1)),
             "first range only"
         );
+    }
+
+    fn q(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn delete_options() {
+        assert_eq!(
+            delete_what(&q(&[])),
+            Ok(DeleteWhat::Forget(None)),
+            "legacy form"
+        );
+        assert_eq!(
+            delete_what(&q(&[("scope", "cache")])),
+            Ok(DeleteWhat::CacheOnly)
+        );
+        assert_eq!(
+            delete_what(&q(&[("kept", "delete")])),
+            Ok(DeleteWhat::Forget(Some(KeptAction::Delete)))
+        );
+        assert_eq!(
+            delete_what(&q(&[("scope", "all"), ("kept", "leave")])),
+            Ok(DeleteWhat::Forget(Some(KeptAction::Leave)))
+        );
+        assert!(
+            delete_what(&q(&[("scope", "cache"), ("kept", "delete")])).is_err(),
+            "deleting kept files is never a side effect of dropping the cache"
+        );
+        assert!(delete_what(&q(&[("kept", "yes")])).is_err());
+        assert!(delete_what(&q(&[("scope", "everything")])).is_err());
+    }
+
+    #[test]
+    fn mode_bodies() {
+        assert_eq!(parse_mode(br#"{"mode":"warm"}"#).ok(), Some(Mode::Warm));
+        assert_eq!(parse_mode(br#"{"mode":"keep"}"#).ok(), Some(Mode::Keep));
+        assert!(parse_mode(br#"{"mode":"/etc"}"#).is_err());
+        assert!(parse_mode(br#"{"path":"C:/x"}"#).is_err());
+        assert!(parse_mode(b"warm").is_err());
+    }
+
+    #[test]
+    fn hashes_must_be_info_hashes() {
+        assert!(parse_hash("08ada5a7a6183aae1e09d831df6748d566095a10").is_ok());
+        assert_eq!(
+            parse_hash("08ADA5A7A6183AAE1E09D831DF6748D566095A10")
+                .unwrap()
+                .1,
+            "08ada5a7a6183aae1e09d831df6748d566095a10",
+            "directory names are always lowercase hex"
+        );
+        assert!(parse_hash("..").is_err());
+        assert!(parse_hash("../../etc/passwd").is_err());
     }
 
     #[test]

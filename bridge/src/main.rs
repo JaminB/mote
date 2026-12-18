@@ -1,15 +1,18 @@
 //! Mote bridge: opens real BitTorrent connections (TCP/uTP/DHT/UDP trackers) on behalf of
 //! the Mote web page, which talks to it over a token-guarded loopback HTTP API.
-//! Nothing is persisted: pieces live in a temp dir that is wiped on exit.
+//! Torrent data is cached on disk (verified by piece hash) under a directory the bridge
+//! chooses; `--no-cache` keeps the old behaviour (temp dir, wiped on exit).
 
 mod api;
+mod cache;
+mod paths;
+mod store;
 
-use librqbit::{dht::Id20, DhtSessionConfig, Session, SessionOptions};
+use librqbit::{DhtSessionConfig, Session, SessionOptions, SessionPersistenceConfig};
 use std::{
-    collections::{HashMap, HashSet},
     net::SocketAddr,
-    path::PathBuf,
-    sync::{atomic::AtomicU64, Arc, Mutex},
+    path::{Path, PathBuf},
+    sync::{atomic::AtomicU64, Arc},
     time::{Duration, SystemTime},
 };
 
@@ -28,8 +31,7 @@ pub struct App {
     pub lan: bool,
     /// Port of the site's origin (LAN pages are served from other hosts on the same port).
     pub site_port: Option<u16>,
-    /// Files currently selected per torrent (nothing downloads until the page streams a file).
-    pub selected: Mutex<HashMap<Id20, HashSet<usize>>>,
+    pub store: store::Store,
     /// Unix seconds of the last sign of life from a page.
     pub seen: AtomicU64,
 }
@@ -100,25 +102,9 @@ async fn main() -> anyhow_free::Result {
 
     let tmp = std::env::temp_dir();
     sweep_stale(&tmp);
-    let dir: PathBuf = tmp.join(format!("mote-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let (dirs, persistent, limit, _lock) = choose_dirs(&tmp)?;
 
-    let session = Session::new_with_opts(
-        dir.clone(),
-        SessionOptions {
-            // No DHT state file: nothing outside our temp dir, and two bridges can run side by side.
-            dht: Some(DhtSessionConfig {
-                persistence: None,
-                ..Default::default()
-            }),
-            listen: None, // outbound only: no open port, no UPnP, no firewall prompt
-            persistence: None,
-            fastresume: false,
-            ..Default::default()
-        },
-    )
-    .await
-    .map_err(|e| e.to_string())?;
+    let session = start_session(&dirs.cache, persistent).await?;
 
     let token: String = (0..2)
         .map(|_| format!("{:016x}", rand::random::<u64>()))
@@ -137,12 +123,28 @@ async fn main() -> anyhow_free::Result {
         origin: origin.clone(),
         lan,
         site_port: origin.rsplit(':').next().and_then(|p| p.parse().ok()),
-        selected: Default::default(),
         seen: AtomicU64::new(api::now()),
+        store: store::Store::new(dirs.clone(), persistent, limit),
     });
+    if persistent {
+        store::reconcile(&app).await;
+    }
 
     let link = format!("{site}/#b={port}.{token}");
-    println!("Mote bridge running on {}:{port}\nOpening {link}\n(Ctrl+C to quit; downloaded data is deleted on exit)", if lan { "0.0.0.0" } else { "127.0.0.1" });
+    println!(
+        "Mote bridge running on {}:{port}\nOpening {link}",
+        if lan { "0.0.0.0" } else { "127.0.0.1" }
+    );
+    if persistent {
+        println!(
+            "Cache: {} (limit {:.1} GB)\nKept files: {}\n(Ctrl+C to quit)",
+            dirs.cache.display(),
+            limit as f64 / 1e9,
+            dirs.keep.display()
+        );
+    } else {
+        println!("(Ctrl+C to quit; downloaded data is deleted on exit)");
+    }
     if lan {
         if let Some(ip) = lan_ip() {
             let sp = app.site_port.map(|p| format!(":{p}")).unwrap_or_default();
@@ -153,16 +155,109 @@ async fn main() -> anyhow_free::Result {
         open_page(&link);
     }
 
-    tokio::spawn(api::deadman(app.clone()));
+    tokio::spawn(store::housekeeping(app.clone()));
     let server = axum::serve(listener, api::router(app.clone()));
 
     tokio::select! {
         r = server => { if let Err(e) = r { eprintln!("server: {e}"); } }
         _ = shutdown() => {}
     }
+    store::pause_all(&app).await;
     session.stop().await;
-    let _ = std::fs::remove_dir_all(&dir);
+    if !persistent {
+        let _ = std::fs::remove_dir_all(&dirs.cache);
+    }
     Ok(())
+}
+
+fn flag(name: &str) -> bool {
+    std::env::args().any(|a| a == name)
+}
+
+/// Directories, whether they persist, the cache limit, and the lock that keeps a second
+/// bridge out of them (a second bridge falls back to a private temp dir).
+fn choose_dirs(tmp: &Path) -> Result<(paths::Dirs, bool, u64, Option<std::fs::File>), String> {
+    let limit = match arg("--cache-limit") {
+        Some(s) => paths::parse_size(&s).ok_or(format!("--cache-limit: cannot read {s:?}"))?,
+        None => cache::DEFAULT_CACHE_LIMIT,
+    };
+    let temp = || {
+        let d = tmp.join(format!("mote-{}", std::process::id()));
+        paths::Dirs {
+            data: d.join(".meta"),
+            cache: d.clone(),
+            keep: d.join(".nokeep"),
+        }
+    };
+    let make = |d: &paths::Dirs| -> Result<(), String> {
+        for p in [&d.data, &d.cache] {
+            std::fs::create_dir_all(p).map_err(|e| format!("{}: {e}", p.display()))?;
+        }
+        Ok(())
+    };
+    if flag("--no-cache") {
+        let d = temp();
+        make(&d)?;
+        return Ok((d, false, u64::MAX, None));
+    }
+    let flags = paths::DirFlags {
+        data: arg("--data-dir").map(PathBuf::from),
+        cache: arg("--cache-dir").map(PathBuf::from),
+        keep: arg("--keep-dir").map(PathBuf::from),
+    };
+    let dirs = paths::resolve_dirs(&paths::Env::current(), &flags)?;
+    make(&dirs)?;
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dirs.data.join("lock"))
+        .map_err(|e| e.to_string())?;
+    if lock.try_lock().is_err() {
+        eprintln!(
+            "Another bridge is using {}; this one runs without a cache (temp dir, wiped on exit).",
+            dirs.data.display()
+        );
+        let d = temp();
+        make(&d)?;
+        return Ok((d, false, u64::MAX, None));
+    }
+    Ok((dirs, true, limit, Some(lock)))
+}
+
+/// librqbit's own session file (torrent list + per-torrent piece bitfields, "fastresume")
+/// lives in `<cache>/.session`, so a restart does not re-hash the whole cache. A file it
+/// cannot read is set aside rather than deleted; the index then re-adds what it knows.
+async fn start_session(cache_dir: &Path, persistent: bool) -> Result<Arc<Session>, String> {
+    let opts = |persist: bool| SessionOptions {
+        // No DHT state file: nothing outside our directories, and two bridges can run side by side.
+        dht: Some(DhtSessionConfig {
+            persistence: None,
+            ..Default::default()
+        }),
+        listen: None, // outbound only: no open port, no UPnP, no firewall prompt
+        persistence: persist.then(|| SessionPersistenceConfig::Json {
+            folder: Some(cache_dir.join(".session")),
+        }),
+        fastresume: persist,
+        ..Default::default()
+    };
+    match Session::new_with_opts(cache_dir.to_path_buf(), opts(persistent)).await {
+        Ok(s) => Ok(s),
+        Err(e) if persistent => {
+            let from = cache_dir.join(".session");
+            let to = cache_dir.join(format!(".session.unusable-{}", api::now()));
+            eprintln!(
+                "cache: session state unreadable ({e:#}); moved to {}",
+                to.display()
+            );
+            std::fs::rename(&from, &to).map_err(|e| e.to_string())?;
+            Session::new_with_opts(cache_dir.to_path_buf(), opts(true))
+                .await
+                .map_err(|e| e.to_string())
+        }
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 async fn shutdown() {

@@ -1,0 +1,576 @@
+//! The cache's decisions, kept pure: the on-disk index, what to evict, what to fetch,
+//! which byte ranges of a file are on disk, and how a magnet is rebuilt.
+
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
+
+/// 20 GB of cached torrent data before the least recently used torrents are evicted.
+pub const DEFAULT_CACHE_LIMIT: u64 = 20_000_000_000;
+/// A file read this recently still counts as being played (players re-request ranges).
+pub const READ_GRACE_SECS: u64 = 30;
+/// With no page in touch for this long, only warm/keep downloads continue.
+pub const PAGE_TIMEOUT_SECS: u64 = 90;
+pub const INDEX_VERSION: u32 = 1;
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    /// Keep what playback fetched; fetch nothing more.
+    #[default]
+    Stream,
+    /// Fetch the whole file into the cache; evictable once complete.
+    Warm,
+    /// Fetch the whole file and move it to the keep directory; never evicted.
+    Keep,
+}
+
+impl Mode {
+    pub fn parse(s: &str) -> Option<Mode> {
+        match s {
+            "stream" => Some(Mode::Stream),
+            "warm" => Some(Mode::Warm),
+            "keep" => Some(Mode::Keep),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FileEntry {
+    /// Display path, `/`-separated (multi-file paths start with the torrent name).
+    pub path: String,
+    pub length: u64,
+    #[serde(default)]
+    pub mode: Mode,
+    /// Kept files: where they are, relative to the keep directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept: Option<PathBuf>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TorrentEntry {
+    pub name: String,
+    /// Always kept, so anything can be shared again after its data is gone.
+    pub magnet: String,
+    #[serde(default)]
+    pub trackers: Vec<String>,
+    pub files: Vec<FileEntry>,
+    /// Unix seconds.
+    pub last_used: u64,
+    pub added: u64,
+    /// True while the cache directory may hold data for this torrent.
+    #[serde(default)]
+    pub cached: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Index {
+    pub v: u32,
+    /// Keyed by lowercase hex info-hash.
+    pub torrents: BTreeMap<String, TorrentEntry>,
+}
+
+impl Default for Index {
+    fn default() -> Self {
+        Index {
+            v: INDEX_VERSION,
+            torrents: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Loaded {
+    Fresh(Index),
+    Ok(Index),
+    /// Unreadable or from a newer bridge: start empty, the caller sets the file aside.
+    Unusable(String),
+}
+
+/// Parse an index file's bytes (`None` = no file).
+pub fn parse_index(bytes: Option<&[u8]>) -> Loaded {
+    let Some(b) = bytes else {
+        return Loaded::Fresh(Index::default());
+    };
+    let v: serde_json::Value = match serde_json::from_slice(b) {
+        Ok(v) => v,
+        Err(e) => return Loaded::Unusable(format!("unreadable: {e}")),
+    };
+    match v.get("v").and_then(|x| x.as_u64()) {
+        Some(n) if n == INDEX_VERSION as u64 => {}
+        Some(n) => {
+            return Loaded::Unusable(format!("version {n}, this bridge reads {INDEX_VERSION}"))
+        }
+        None => return Loaded::Unusable("no version".into()),
+    }
+    match serde_json::from_value::<Index>(v) {
+        Ok(i) if i.torrents.keys().all(|k| is_hex_hash(k)) => Loaded::Ok(i),
+        Ok(_) => Loaded::Unusable("bad info-hash key".into()),
+        Err(e) => Loaded::Unusable(format!("bad shape: {e}")),
+    }
+}
+
+pub fn is_hex_hash(s: &str) -> bool {
+    s.len() == 40
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Read the index; an unusable file is renamed aside (never deleted) and we start empty.
+pub fn load_index(path: &Path, now: u64) -> (Index, Option<String>) {
+    let bytes = std::fs::read(path).ok();
+    match parse_index(bytes.as_deref()) {
+        Loaded::Fresh(i) | Loaded::Ok(i) => (i, None),
+        Loaded::Unusable(why) => {
+            let aside = path.with_extension(format!("json.unusable-{now}"));
+            let _ = std::fs::rename(path, &aside);
+            (
+                Index::default(),
+                Some(format!("index {why}; moved to {}", aside.display())),
+            )
+        }
+    }
+}
+
+/// Write atomically: temp file in the same directory, flushed, then renamed over the old one.
+pub fn save_index(path: &Path, index: &Index) -> std::io::Result<()> {
+    use std::io::Write;
+    let tmp = path.with_extension("json.tmp");
+    let mut f = std::fs::File::create(&tmp)?;
+    f.write_all(&serde_json::to_vec_pretty(index).map_err(std::io::Error::other)?)?;
+    f.sync_all()?;
+    drop(f);
+    std::fs::rename(&tmp, path)
+}
+
+/// One cached torrent as eviction sees it.
+pub struct CacheItem<'a> {
+    pub hash: &'a str,
+    pub bytes: u64,
+    pub last_used: u64,
+    /// Being read, being warmed, or holding an unfinished keep: never evicted.
+    pub pinned: bool,
+}
+
+/// Least recently used first, skipping pinned items, until the total fits the limit.
+/// Ties break by hash so the choice is stable.
+pub fn pick_evictions<'a>(items: &[CacheItem<'a>], limit: u64) -> Vec<&'a str> {
+    let mut total: u64 = items.iter().map(|i| i.bytes).sum();
+    let mut c: Vec<&CacheItem> = items.iter().filter(|i| !i.pinned).collect();
+    c.sort_by(|a, b| a.last_used.cmp(&b.last_used).then(a.hash.cmp(b.hash)));
+    let mut out = Vec::new();
+    for i in c {
+        if total <= limit {
+            break;
+        }
+        total -= i.bytes;
+        out.push(i.hash);
+    }
+    out
+}
+
+/// Byte ranges `[start, end)` of a file whose pieces are verified on disk, merged.
+/// `have` is the torrent's piece bitfield, most significant bit first (BitTorrent order).
+pub fn file_ranges(
+    have: &[u8],
+    piece_len: u64,
+    total_len: u64,
+    file_offset: u64,
+    file_len: u64,
+) -> Vec<(u64, u64)> {
+    let mut out: Vec<(u64, u64)> = Vec::new();
+    if piece_len == 0 || file_len == 0 {
+        return out;
+    }
+    let fend = (file_offset + file_len).min(total_len);
+    if file_offset >= fend {
+        return out;
+    }
+    let first = file_offset / piece_len;
+    let last = (fend - 1) / piece_len;
+    for p in first..=last {
+        let bit = have
+            .get((p / 8) as usize)
+            .is_some_and(|b| b & (0x80 >> (p % 8)) != 0);
+        if !bit {
+            continue;
+        }
+        let s = (p * piece_len).max(file_offset) - file_offset;
+        let e = ((p + 1) * piece_len).min(fend) - file_offset;
+        match out.last_mut() {
+            Some(l) if l.1 == s => l.1 = e,
+            _ => out.push((s, e)),
+        }
+    }
+    out
+}
+
+/// What the cache knows about one file when deciding what to fetch.
+#[derive(Clone, Copy, Debug)]
+pub struct FileView {
+    pub mode: Mode,
+    /// All of the file is verified on disk (or it is already in the keep directory).
+    pub complete: bool,
+    /// Already moved to the keep directory.
+    pub kept: bool,
+    /// Open readers, or the last read ended less than `READ_GRACE_SECS` ago.
+    pub reading: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Plan {
+    /// Files librqbit should fetch.
+    pub fetch: Vec<usize>,
+    /// Keep the torrent connected to peers.
+    pub run: bool,
+    /// Complete keep-mode files still in the cache: move them to the keep directory.
+    pub move_to_keep: Vec<usize>,
+}
+
+/// The whole download policy. Warm and keep run to completion with or without a page;
+/// reading only fetches while a page is in touch; a torrent with nothing to fetch is paused
+/// (so the bridge never sits seeding), except briefly after the page added or touched it.
+pub fn plan(files: &[FileView], page_alive: bool, recently_touched: bool) -> Plan {
+    let mut fetch = Vec::new();
+    let mut move_to_keep = Vec::new();
+    for (i, f) in files.iter().enumerate() {
+        if f.kept {
+            continue;
+        }
+        let wanted = matches!(f.mode, Mode::Warm | Mode::Keep) || (page_alive && f.reading);
+        if wanted && !f.complete {
+            fetch.push(i);
+        }
+        if f.mode == Mode::Keep && f.complete {
+            move_to_keep.push(i);
+        }
+    }
+    let run = !fetch.is_empty() || (page_alive && recently_touched);
+    Plan {
+        fetch,
+        run,
+        move_to_keep,
+    }
+}
+
+/// Is this torrent's cached data off limits to eviction?
+pub fn pinned(files: &[FileView]) -> bool {
+    files.iter().any(|f| {
+        f.reading || (f.mode == Mode::Warm && !f.complete) || (f.mode == Mode::Keep && !f.kept)
+    })
+}
+
+fn pct(s: &str) -> String {
+    s.bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect()
+}
+
+/// `magnet:?xt=urn:btih:<hash>&dn=<name>&tr=<tracker>…`
+pub fn build_magnet(hash: &str, name: &str, trackers: &[String]) -> String {
+    let mut m = format!("magnet:?xt=urn:btih:{hash}");
+    if !name.is_empty() {
+        m.push_str("&dn=");
+        m.push_str(&pct(name));
+    }
+    for t in trackers {
+        m.push_str("&tr=");
+        m.push_str(&pct(t));
+    }
+    m
+}
+
+fn bstr(out: &mut Vec<u8>, s: &[u8]) {
+    out.extend_from_slice(s.len().to_string().as_bytes());
+    out.push(b':');
+    out.extend_from_slice(s);
+}
+
+/// A minimal .torrent: the verified info dict plus trackers. This, not whatever the page
+/// uploaded, is what gets stored, so nothing written is outside the info-hash's guarantee
+/// except tracker URLs.
+pub fn torrent_bytes(info: &[u8], trackers: &[String]) -> Vec<u8> {
+    let mut o = b"d".to_vec();
+    if let Some(first) = trackers.first() {
+        bstr(&mut o, b"announce");
+        bstr(&mut o, first.as_bytes());
+        bstr(&mut o, b"announce-list");
+        o.push(b'l');
+        for t in trackers {
+            o.push(b'l');
+            bstr(&mut o, t.as_bytes());
+            o.push(b'e');
+        }
+        o.push(b'e');
+    }
+    bstr(&mut o, b"info");
+    o.extend_from_slice(info);
+    o.push(b'e');
+    o
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry() -> TorrentEntry {
+        TorrentEntry {
+            name: "Sintel".into(),
+            magnet: "magnet:?xt=urn:btih:08ada5a7a6183aae1e09d831df6748d566095a10".into(),
+            trackers: vec![],
+            files: vec![FileEntry {
+                path: "Sintel/Sintel.mp4".into(),
+                length: 10,
+                mode: Mode::Keep,
+                kept: Some(PathBuf::from("Sintel").join("Sintel.mp4")),
+            }],
+            last_used: 5,
+            added: 1,
+            cached: true,
+        }
+    }
+
+    #[test]
+    fn index_roundtrip_and_atomic_save() {
+        let dir = std::env::temp_dir().join(format!("mote-test-index-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("index.json");
+        let (i, note) = load_index(&path, 1);
+        assert_eq!(i, Index::default());
+        assert!(note.is_none(), "missing file is a fresh start");
+        let mut i = Index::default();
+        i.torrents
+            .insert("08ada5a7a6183aae1e09d831df6748d566095a10".into(), entry());
+        save_index(&path, &i).unwrap();
+        assert!(!path.with_extension("json.tmp").exists());
+        assert_eq!(load_index(&path, 2).0, i);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn index_unusable_is_set_aside_not_deleted() {
+        let dir = std::env::temp_dir().join(format!("mote-test-index-bad-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("index.json");
+        std::fs::write(&path, b"{ not json").unwrap();
+        let (i, note) = load_index(&path, 42);
+        assert_eq!(i, Index::default());
+        assert!(note.unwrap().contains("unreadable"));
+        assert!(!path.exists());
+        assert_eq!(
+            std::fs::read(dir.join("index.json.unusable-42")).unwrap(),
+            b"{ not json"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn index_versions_and_shapes() {
+        assert!(matches!(parse_index(None), Loaded::Fresh(_)));
+        assert!(matches!(
+            parse_index(Some(br#"{"v":1,"torrents":{}}"#)),
+            Loaded::Ok(_)
+        ));
+        assert!(matches!(
+            parse_index(Some(br#"{"v":2,"torrents":{},"future":1}"#)),
+            Loaded::Unusable(w) if w.contains("version 2")
+        ));
+        assert!(matches!(
+            parse_index(Some(br#"{"torrents":{}}"#)),
+            Loaded::Unusable(_)
+        ));
+        assert!(matches!(
+            parse_index(Some(br#"{"v":1,"torrents":[]}"#)),
+            Loaded::Unusable(_)
+        ));
+        assert!(
+            matches!(
+                parse_index(Some(br#"{"v":1,"torrents":{"../x":{"name":"","magnet":"","files":[],"lastUsed":0,"added":0}}}"#)),
+                Loaded::Unusable(_)
+            ),
+            "keys become directory names, so they must be hashes"
+        );
+        let old = br#"{"v":1,"torrents":{"08ada5a7a6183aae1e09d831df6748d566095a10":{"name":"n","magnet":"m","files":[{"path":"p","length":3}],"lastUsed":0,"added":0}}}"#;
+        let Loaded::Ok(i) = parse_index(Some(old)) else {
+            panic!()
+        };
+        let e = &i.torrents["08ada5a7a6183aae1e09d831df6748d566095a10"];
+        assert_eq!(e.files[0].mode, Mode::Stream, "mode defaults to stream");
+        assert!(!e.cached);
+    }
+
+    #[test]
+    fn eviction_lru_skips_pinned() {
+        let it = |hash, bytes, last_used, pinned| CacheItem {
+            hash,
+            bytes,
+            last_used,
+            pinned,
+        };
+        let items = [
+            it("a", 10, 100, false),
+            it("b", 10, 50, true),
+            it("c", 10, 70, false),
+            it("d", 10, 200, false),
+        ];
+        assert!(pick_evictions(&items, 40).is_empty(), "fits");
+        assert_eq!(pick_evictions(&items, 30), vec!["c"], "oldest unpinned");
+        assert_eq!(pick_evictions(&items, 15), vec!["c", "a", "d"]);
+        assert_eq!(
+            pick_evictions(&items, 0),
+            vec!["c", "a", "d"],
+            "pinned survives even over the limit"
+        );
+        let tie = [it("z", 5, 1, false), it("y", 5, 1, false)];
+        assert_eq!(pick_evictions(&tie, 5), vec!["y"]);
+        assert!(pick_evictions(&[], 0).is_empty());
+    }
+
+    #[test]
+    fn ranges_from_pieces() {
+        // 4 pieces of 10 bytes, total 35 (last piece 5).
+        let have = [0b1011_0000u8];
+        assert_eq!(
+            file_ranges(&have, 10, 35, 0, 35),
+            vec![(0, 10), (20, 35)],
+            "adjacent pieces merge"
+        );
+        // File starting mid-piece 0 and ending mid-piece 2.
+        assert_eq!(file_ranges(&have, 10, 35, 5, 20), vec![(0, 5), (15, 20)]);
+        // File entirely inside a missing piece.
+        assert!(file_ranges(&have, 10, 35, 11, 5).is_empty());
+        // File entirely inside a present piece.
+        assert_eq!(file_ranges(&have, 10, 35, 21, 3), vec![(0, 3)]);
+        // Empty file, zero piece length, offset past end, short bitfield.
+        assert!(file_ranges(&have, 10, 35, 0, 0).is_empty());
+        assert!(file_ranges(&have, 0, 35, 0, 35).is_empty());
+        assert!(file_ranges(&have, 10, 35, 40, 5).is_empty());
+        assert_eq!(file_ranges(&[], 10, 35, 0, 35), vec![]);
+        // Bit order across bytes: piece 8 is the top bit of the second byte.
+        let have = [0u8, 0b1000_0000];
+        assert_eq!(file_ranges(&have, 4, 40, 30, 10), vec![(2, 6)]);
+        // All present.
+        assert_eq!(file_ranges(&[0xff, 0xff], 4, 40, 3, 30), vec![(0, 30)]);
+    }
+
+    fn fv(mode: Mode, complete: bool, kept: bool, reading: bool) -> FileView {
+        FileView {
+            mode,
+            complete,
+            kept,
+            reading,
+        }
+    }
+
+    #[test]
+    fn plan_stream_only_while_read_and_page_alive() {
+        let files = [
+            fv(Mode::Stream, false, false, true),
+            fv(Mode::Stream, false, false, false),
+        ];
+        let p = plan(&files, true, false);
+        assert_eq!(p.fetch, vec![0]);
+        assert!(p.run);
+        let p = plan(&files, false, true);
+        assert!(p.fetch.is_empty(), "no page: stream stops");
+        assert!(!p.run);
+        let p = plan(&[fv(Mode::Stream, true, false, true)], true, false);
+        assert!(
+            p.fetch.is_empty() && !p.run,
+            "complete file: nothing to fetch"
+        );
+        let p = plan(&[fv(Mode::Stream, false, false, false)], true, true);
+        assert!(p.fetch.is_empty() && p.run, "just added: stay connected");
+    }
+
+    #[test]
+    fn plan_warm_and_keep_run_without_page_then_stop() {
+        let files = [
+            fv(Mode::Warm, false, false, false),
+            fv(Mode::Keep, false, false, false),
+            fv(Mode::Stream, false, false, true),
+        ];
+        let p = plan(&files, false, false);
+        assert_eq!(p.fetch, vec![0, 1]);
+        assert!(p.run);
+        let done = [
+            fv(Mode::Warm, true, false, false),
+            fv(Mode::Keep, true, false, false),
+        ];
+        let p = plan(&done, false, false);
+        assert!(
+            p.fetch.is_empty() && !p.run,
+            "paused when done: never a seeder"
+        );
+        assert_eq!(p.move_to_keep, vec![1]);
+        let p = plan(&[fv(Mode::Keep, true, true, true)], true, true);
+        assert!(p.fetch.is_empty() && p.move_to_keep.is_empty());
+    }
+
+    #[test]
+    fn pinning() {
+        assert!(!pinned(&[fv(Mode::Stream, false, false, false)]));
+        assert!(
+            pinned(&[fv(Mode::Stream, false, false, true)]),
+            "being read"
+        );
+        assert!(
+            pinned(&[fv(Mode::Warm, false, false, false)]),
+            "being warmed"
+        );
+        assert!(
+            !pinned(&[fv(Mode::Warm, true, false, false)]),
+            "warm and done"
+        );
+        assert!(
+            pinned(&[fv(Mode::Keep, true, false, false)]),
+            "keep not moved yet"
+        );
+        assert!(
+            !pinned(&[fv(Mode::Keep, true, true, false)]),
+            "kept: not in cache"
+        );
+    }
+
+    #[test]
+    fn magnets() {
+        let m = build_magnet(
+            "08ada5a7a6183aae1e09d831df6748d566095a10",
+            "Sintel & co",
+            &["udp://tracker.opentrackr.org:1337".into()],
+        );
+        assert_eq!(m, "magnet:?xt=urn:btih:08ada5a7a6183aae1e09d831df6748d566095a10&dn=Sintel%20%26%20co&tr=udp%3A%2F%2Ftracker.opentrackr.org%3A1337");
+        assert_eq!(build_magnet("ab", "", &[]), "magnet:?xt=urn:btih:ab");
+    }
+
+    #[test]
+    fn torrent_bytes_shape() {
+        let info = b"d4:name1:xe";
+        assert_eq!(torrent_bytes(info, &[]), b"d4:infod4:name1:xee".to_vec());
+        assert_eq!(
+            torrent_bytes(info, &["u1".into(), "u2".into()]),
+            b"d8:announce2:u113:announce-listll2:u1el2:u2ee4:infod4:name1:xee".to_vec()
+        );
+    }
+
+    #[test]
+    fn modes_parse() {
+        assert_eq!(Mode::parse("warm"), Some(Mode::Warm));
+        assert_eq!(Mode::parse("keep"), Some(Mode::Keep));
+        assert_eq!(Mode::parse("stream"), Some(Mode::Stream));
+        assert_eq!(Mode::parse("Keep"), None);
+        assert!(is_hex_hash("08ada5a7a6183aae1e09d831df6748d566095a10"));
+        assert!(!is_hex_hash("08ADA5A7A6183AAE1E09D831DF6748D566095A10"));
+    }
+}
