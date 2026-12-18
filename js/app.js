@@ -7,7 +7,7 @@ import { $, h, icon, fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtRemaining, plu
 import { build as buildCatalog, find, defaultRef, fileOrder } from './catalog.js'
 import { onDeck, recentlyAdded, recentlyPlayed, sortItems, filterItems, neighbors } from './shelves.js'
 import { subtitlesFor, artworkFor, hintsUndecodableAudio } from './naming.js'
-import { BUILDS, currentPlatform, downloadUrl } from './platform.js'
+import { BUILDS, currentPlatform, downloadUrl, SOURCE } from './platform.js'
 import { bridgeNotice, NOTICE_TEXT, recheckMessage, PREF } from './onboard.js'
 import { pipeline, torrentLine, LABEL, AUDIO_AHEAD } from './stages.js'
 import { KEY as PAIRING_KEY } from './bridge.js'
@@ -230,6 +230,8 @@ function bridgeGuide (id, onPick) {
   const others = Object.keys(BUILDS).filter(k => k !== id)
   out.push(h('p', { class: 'others' }, b ? 'Other systems: ' : 'Choose your system: ',
     ...others.flatMap((k, i) => [i ? ' · ' : '', h('button', { class: 'link', type: 'button', onclick: () => onPick(k) }, BUILDS[k].label)])))
+  const ext = (href, text) => h('a', { class: 'link', href, target: '_blank', rel: 'noopener' }, text)
+  out.push(h('p', { class: 'others src' }, 'Open source (MIT), on GitHub: ', ext(SOURCE.bridge, 'bridge source'), ' · ', ext(SOURCE.repo, 'whole project'), ' · ', ext(SOURCE.releases, 'release files and checksums')))
   return h('div', { class: 'guide' }, out)
 }
 

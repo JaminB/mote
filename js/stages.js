@@ -64,7 +64,7 @@ function bufferStep (s, target, label) {
   const base = { id: 'buffer', label, done }
   if (done) return { ...base, detail: m.ahead >= m.left - 0.25 ? 'to the end' : `${secs(m.ahead)} s ahead` }
   if (s.idle >= STALL_AFTER) return { ...base, warn: true, detail: WARN.stall }
-  if (!m?.loaded) return { ...base, detail: `${fmtBytes(s.received)} received · ${fmtSpeed(s.speed)}`, fraction: null }
+  if (!m?.loaded) return { ...base, detail: `${fmtBytes(s.received)} received · ${fmtSpeed(s.speed)} · ${plural(s.peers, 'peer')}`, fraction: null }
   // the seconds are there but the browser cannot show this position yet (it needs the keyframe before it)
   if (m.ahead >= target) return { ...base, detail: `${secs(m.ahead)} s buffered · preparing the picture`, fraction: null }
   return { ...base, detail: `${secs(Math.min(m.ahead, target))} s of ${target} s · ${fmtSpeed(s.speed)}`, fraction: clamp(m.ahead / target) }
@@ -79,8 +79,7 @@ function loadStep (s) {
 function audioStep (s) {
   const a = s.audio
   if (!a) return { id: 'audio', label: LABEL.audio, done: false, detail: 'can this browser decode the sound' }
-  const what = s.fix?.codec || 'this audio'
-  const detail = s.fix ? `${what} needs converting` : a === 'ok' ? 'decodable' : 'could not tell; playing as is'
+  const detail = s.fix ? (s.fix.codec ? `${s.fix.codec} needs converting` : 'needs converting') // short: the column is narrow : a === 'ok' ? 'decodable' : 'could not tell; playing as is'
   return { id: 'audio', label: LABEL.audio, done: true, detail }
 }
 

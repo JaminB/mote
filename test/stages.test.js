@@ -58,7 +58,7 @@ describe('pipeline: start of a video', () => {
   it('buffers by received bytes before the element knows the duration (no fake percentage)', () => {
     const r = pipeline({ ...base })
     expect(r.headline).toBe(LABEL.buffer)
-    expect(r.detail).toBe('4.8 MB received · 1.9 MB/s')
+    expect(r.detail).toBe('4.8 MB received · 1.9 MB/s · 3 peers')
     expect(r.fraction).toBeNull()
     expect(r.steps[1].detail).toBe('954 MB') // file details show the size
   })
@@ -130,7 +130,7 @@ describe('pipeline: preparing audio', () => {
   })
 
   it('names the audio generically when the codec is unknown', () => {
-    expect(pipeline({ ...base, media: media(5), audio: 'silent', fix: { phase: 'index' } }).steps[3].detail).toBe('this audio needs converting')
+    expect(pipeline({ ...base, media: media(5), audio: 'silent', fix: { phase: 'index' } }).steps[3].detail).toBe('needs converting')
   })
 
   it('reports copying with a real percentage', () => {

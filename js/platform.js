@@ -4,7 +4,10 @@
 // the dialog always lists every build, because user-agent strings lie (Chrome reports "Linux x86_64"
 // on ARM, an iPad reports itself as a Mac).
 
-export const RELEASES = 'https://github.com/JaminB/mote/releases/latest/download/'
+const REPO = 'https://github.com/JaminB/mote'
+export const RELEASES = REPO + '/releases/latest/download/'
+// Shown next to every download: people should be able to read what they are asked to run.
+export const SOURCE = { repo: REPO, bridge: REPO + '/tree/main/bridge', releases: REPO + '/releases/latest' }
 
 const unix = file => `curl -LO ${RELEASES}${file}\ntar xzf ${file}\n./mote-bridge`
 

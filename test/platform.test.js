@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { detectPlatform, currentPlatform, downloadUrl, BUILDS, RELEASES } from '../js/platform.js'
+import { detectPlatform, currentPlatform, downloadUrl, BUILDS, RELEASES, SOURCE } from '../js/platform.js'
 
 const UA = {
   winChrome: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36',
@@ -74,5 +74,15 @@ describe('BUILDS', () => {
       expect(code).toContain('./mote-bridge')
     }
     expect(RELEASES).toMatch(/^https:\/\/github\.com\/[^/]+\/[^/]+\/releases\/latest\/download\/$/)
+  })
+})
+
+describe('SOURCE', () => {
+  it('links to the same GitHub repository the downloads come from', () => {
+    const repo = RELEASES.replace(/\/releases\/latest\/download\/$/, '')
+    expect(SOURCE.repo).toBe(repo)
+    expect(SOURCE.bridge).toBe(repo + '/tree/main/bridge')
+    expect(SOURCE.releases).toBe(repo + '/releases/latest')
+    for (const u of Object.values(SOURCE)) expect(u).toMatch(/^https:\/\/github\.com\//)
   })
 })
