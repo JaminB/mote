@@ -22,8 +22,10 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    its shape means a migration in `library.js` plus a test for it.
 6. **`KNOWN_TRACKERS` in `codec.js` is append-only.** The index is part of the share-link
    format; reordering or removing an entry silently breaks every link already shared.
-7. **Share links stay short** and live in the URL fragment (`#m=…`), so they never reach a
-   server. A bare hash must stay under 40 characters (there is a test).
+7. **Share links stay short** and live in the URL fragment, so they never reach a server. The
+   current format is the bare fragment (`#<base64url>`, see `codec.js`): a torrent alone is exactly
+   27 characters and a typical link stays under 40 (there are tests). The name is left out by
+   default. Old `#m=…` links must keep opening.
 8. **The bridge is loopback-only by default and the page cannot name a path.** Every route needs the
    token, a loopback `Host` and the site's `Origin`. The bridge caches torrent data in directories it
    chooses itself (flags or per-OS defaults, never the page): it writes only librqbit-verified torrent

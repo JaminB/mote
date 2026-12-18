@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import {
   b64uEncode, b64uDecode, deflate, inflate, toHex, fromHex, parseMagnet, buildMagnet,
-  encodeShare, decodeShare, makeShareUrl, KNOWN_TRACKERS, DEFAULT_WS_TRACKERS
+  encodeShare, decodeShare, encodeLink, decodeLink, isLink, makeShareUrl, KNOWN_TRACKERS, DEFAULT_WS_TRACKERS
 } from '../js/codec.js'
 
 const HASH = '08ada5a7a6183aae1e09d831df6748d566095a10'
@@ -102,12 +102,85 @@ describe('share links', () => {
   it('makeShareUrl replaces any existing fragment', async () => {
     vi.stubGlobal('location', { href: 'https://example.com/mote/#old' })
     const u = await makeShareUrl({ hash: HASH })
-    expect(u.startsWith('https://example.com/mote/#m=')).toBe(true)
+    expect(u).toBe('https://example.com/mote/#' + encodeLink({ hash: HASH }))
+    vi.stubGlobal('location', { href: 'http://127.0.0.1:8137/index.html#/t/abc' })
+    expect(await makeShareUrl({ hash: HASH })).toBe('http://127.0.0.1:8137/#' + encodeLink({ hash: HASH }))
     vi.unstubAllGlobals()
   })
   it('KNOWN_TRACKERS is append-only: indices are part of the link format', () => {
     expect(KNOWN_TRACKERS[0]).toBe('wss://tracker.webtorrent.dev')
     expect(KNOWN_TRACKERS).toHaveLength(16)
     expect(DEFAULT_WS_TRACKERS.every(t => t.startsWith('wss://'))).toBe(true)
+  })
+})
+
+describe('share links, current format', () => {
+  const plain = { hash: HASH, name: '', trackers: [], file: null, play: false, time: 0 }
+  const rt = o => decodeLink(encodeLink(o))
+
+  it('a torrent alone is 27 characters: the info-hash and nothing else', () => {
+    const s = encodeLink({ hash: HASH })
+    expect(s).toHaveLength(27)
+    expect(decodeLink(s)).toEqual(plain)
+  })
+  it('play this file is one more character', () => {
+    expect(encodeLink({ hash: HASH, file: 0, play: true })).toHaveLength(28)
+    expect(rt({ hash: HASH, file: 0, play: true })).toEqual({ ...plain, file: 0, play: true })
+  })
+  it('a typical link (play a file at a time, usual trackers) stays under 40 characters', () => {
+    const trackers = [...KNOWN_TRACKERS.slice(5, 12), ...DEFAULT_WS_TRACKERS]
+    const o = { hash: HASH, file: 3, play: true, time: 3725, trackers }
+    expect(encodeLink(o).length).toBeLessThan(40)
+    expect(rt(o)).toEqual({ ...plain, file: 3, play: true, time: 3725, trackers: KNOWN_TRACKERS.slice(5, 12) })
+  })
+  it('round-trips every file index, small and large', () => {
+    for (const file of [0, 1, 13, 14, 15, 141, 142, 5000]) expect(rt({ hash: HASH, file }).file).toBe(file)
+    expect(rt({ hash: HASH }).file).toBeNull()
+  })
+  it('leaves the name out unless given, and round-trips it when given', () => {
+    expect(rt({ hash: HASH, name: 'Björk — Homogenic 日本', play: true })).toEqual({ ...plain, play: true, name: 'Björk — Homogenic 日本' })
+    expect(rt({ hash: HASH, name: 'n'.repeat(500) }).name).toHaveLength(200)
+  })
+  it('carries every known tracker in a bitmask, and never the defaults', () => {
+    expect(encodeLink({ hash: HASH, trackers: DEFAULT_WS_TRACKERS })).toBe(encodeLink({ hash: HASH }))
+    const all = KNOWN_TRACKERS.filter(t => !DEFAULT_WS_TRACKERS.includes(t))
+    expect(rt({ hash: HASH, trackers: KNOWN_TRACKERS }).trackers).toEqual(all)
+    expect(encodeLink({ hash: HASH, trackers: KNOWN_TRACKERS }).length).toBeLessThanOrEqual(32)
+    expect(rt({ hash: HASH, trackers: [KNOWN_TRACKERS[15] + '/'] }).trackers).toEqual([KNOWN_TRACKERS[15]])
+  })
+  it('drops unknown trackers when a known one applies', () => {
+    expect(rt({ hash: HASH, trackers: [KNOWN_TRACKERS[6], 'udp://private.example:1337/announce'] }).trackers).toEqual([KNOWN_TRACKERS[6]])
+  })
+  it('carries two unknown trackers, compactly, when no known one applies', () => {
+    const trackers = ['udp://private.example:1337/announce', 'https://t.example/a/b', 'http://third.example/announce', 'gopher://nope']
+    const got = rt({ hash: HASH, trackers, name: 'x', file: 20, time: 9 })
+    expect(got).toEqual({ ...plain, name: 'x', file: 20, time: 9, trackers: trackers.slice(0, 2) })
+    const one = encodeLink({ hash: HASH, trackers: ['udp://private.example:1337/announce'] })
+    expect(b64uDecode(one).length).toBe(20 + 1 + 2 + 'private.example:1337'.length)
+    expect(rt({ hash: HASH, trackers: ['gopher://nope'] })).toEqual(plain)
+    expect(rt({ hash: HASH, trackers: ['ws://w.example', 'wss://s.example:443/announce'] }).trackers).toEqual(['ws://w.example', 'wss://s.example:443/announce'])
+  })
+  it('accepts a plain 40-character info-hash', () => {
+    expect(decodeLink(HASH.toUpperCase())).toEqual(plain)
+  })
+  it('rejects what is not a link, too short, truncated or damaged', () => {
+    expect(() => decodeLink('m=abc')).toThrow(/Not a share link/)
+    expect(() => decodeLink('short')).toThrow(/Not a share link/)
+    expect(() => decodeLink('A'.repeat(26) + '/')).toThrow(/Not a share link/)
+    const cut = (head, ...rest) => { const raw = new Uint8Array(21 + rest.length); raw[20] = head; raw.set(rest, 21); return b64uEncode(raw) }
+    expect(() => decodeLink(cut(2))).toThrow(/truncated/) // time promised, absent
+    expect(() => decodeLink(cut(8, 5, 65))).toThrow(/truncated/) // name of 5 bytes, 1 present
+    expect(() => decodeLink(cut(0, 7, 0))).toThrow(/damaged/) // tracker with an unknown scheme
+    expect(() => decodeLink(cut(0, 16, 0))).toThrow(/damaged/)
+    expect(isLink(encodeLink({ hash: HASH }))).toBe(true)
+    expect(isLink('#/movies')).toBe(false)
+  })
+  it('ignores a tracker bit beyond the list instead of crashing', () => {
+    const raw = new Uint8Array(24); raw[20] = 4; raw.set([0x80, 0x80, 0x10], 21) // bit 18
+    expect(decodeLink(b64uEncode(raw)).trackers).toEqual([])
+  })
+  it('old #m= links still decode', async () => {
+    const old = await encodeShare({ hash: HASH, name: 'Sintel', file: 2, play: true, trackers: [KNOWN_TRACKERS[6]] })
+    expect(await decodeShare(old)).toMatchObject({ hash: HASH, name: 'Sintel', file: 2, play: true, trackers: [KNOWN_TRACKERS[6]] })
   })
 })

@@ -46,6 +46,8 @@ export function parseRoute (hash = '') {
   hash = String(hash)
   if (hash.startsWith('#b=')) return { view: 'pair', value: hash.slice(3), query: {} }
   if (hash.startsWith('#m=')) return { view: 'share', value: hash.slice(3), query: {} }
+  // current share links are the bare fragment: base64url has no '/', '=' or ':', so no other route looks like one
+  if (/^#[A-Za-z0-9_-]{27,}$/.test(hash)) return { view: 'share', value: hash.slice(1), v: 2, query: {} }
   if (/^#magnet:/i.test(hash)) {
     try { return { view: 'magnet', uri: decodeURIComponent(hash.slice(1)), query: {} } } catch { return home() }
   }

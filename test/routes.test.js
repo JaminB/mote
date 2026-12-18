@@ -50,6 +50,15 @@ describe('parseRoute: torrents', () => {
 describe('parseRoute: legacy hashes', () => {
   it('pairing', () => expect(parseRoute('#b=8080.secret')).toEqual({ view: 'pair', value: '8080.secret', query: {} }))
   it('share', () => expect(parseRoute('#m=AbC-_d')).toEqual({ view: 'share', value: 'AbC-_d', query: {} }))
+  it('share, current format: a bare base64url fragment of 27 or more characters', () => {
+    const v = 'AbC-_d' + 'x'.repeat(22)
+    expect(parseRoute('#' + v)).toEqual({ view: 'share', value: v, v: 2, query: {} })
+    expect(parseRoute('#' + 'a'.repeat(40))).toMatchObject({ view: 'share', v: 2 }) // a plain info-hash
+    expect(parseRoute('#' + 'x'.repeat(26)).view).not.toBe('share')
+    expect(parseRoute('#' + 'x'.repeat(30) + '/y').view).not.toBe('share')
+    expect(parseRoute('#/t/' + 'a'.repeat(40)).view).not.toBe('share')
+    expect(parseRoute('#b=54321.' + 'a'.repeat(32)).view).toBe('pair')
+  })
   it('magnet, encoded or not', () => {
     const uri = 'magnet:?xt=urn:btih:' + HASH + '&dn=Sintel'
     expect(parseRoute('#' + uri)).toEqual({ view: 'magnet', uri, query: {} })

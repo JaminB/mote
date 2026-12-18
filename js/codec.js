@@ -1,6 +1,16 @@
 // Magnet parsing + compact share-link codec.
 //
-// Share payload (all base64url, lives in the URL fragment so it never hits a server):
+// Current links (encodeLink / decodeLink) are the bare fragment, `site/#<base64url>`:
+//   0..19   infohash (raw bytes). A link to just a torrent is these 20 bytes: 27 characters.
+//   20      head, omitted when zero: 1=play 2=time 4=trackers 8=name, high nibble = file
+//           (0 none, 1..14 = index 0..13, 15 = varint(index - 14) follows)
+//   then    [varint seconds][varint bitmask over KNOWN_TRACKERS][varint len + utf8 name]
+//   rest    trackers we have no index for, only when none of the known ones applied (at most 2):
+//           1 byte (scheme index, +8 if it ends in /announce) + varint len + the text between
+// The name is left out unless asked for: the torrent's own metadata supplies it once peers answer.
+// `site/#<40 hex>` is also accepted: a plain info-hash.
+//
+// Old links (`#m=`, encodeShare / decodeShare) still open. Their payload:
 //   byte 0   flags: 1=play 2=file 4=name 8=trackers 16=time 128=tail-deflated
 //   1..20    infohash (raw bytes)
 //   tail     [varint file][varint seconds][varint len + utf8 name][count + trackers]
@@ -168,7 +178,77 @@ export async function decodeShare (str) {
   return r
 }
 
+// ---------- share, current format ----------
+const SCHEMES = ['udp://', 'http://', 'https://', 'wss://', 'ws://']
+const MASK_BITS = 48 // KNOWN_TRACKERS indexes a link can carry (a double holds 53 bits exactly)
+const LINK_RE = /^[A-Za-z0-9_-]{27,}$/
+export const isLink = s => LINK_RE.test(s)
+
+export function encodeLink ({ hash, name = '', trackers = [], file = null, play = false, time = 0 }) {
+  const tail = []
+  let head = 0
+  if (play) head |= 1
+  if (file != null) head |= (file <= 13 ? file + 1 : 15) << 4
+  if (file != null && file > 13) pushVarint(tail, file - 14)
+  if (time > 0) { head |= 2; pushVarint(tail, Math.round(time)) }
+  const defaults = new Set(DEFAULT_WS_TRACKERS.map(normTracker))
+  const extra = [...new Set(trackers.map(normTracker))].filter(t => !defaults.has(t))
+  let mask = 0
+  const unknown = []
+  for (const t of extra) {
+    const idx = KNOWN_TRACKERS.findIndex(k => normTracker(k) === t)
+    if (idx >= 0 && idx < MASK_BITS) mask += 2 ** idx
+    else if (idx < 0) unknown.push(t)
+  }
+  if (mask) { head |= 4; pushVarint(tail, mask) }
+  if (name) { head |= 8; const nb = te.encode(name.slice(0, 200)); pushVarint(tail, nb.length); tail.push(...nb) }
+  if (!mask) { // a torrent none of the usual trackers know: carry two of its own
+    for (const t of unknown.slice(0, 2)) {
+      const s = SCHEMES.findIndex(p => t.startsWith(p))
+      if (s < 0) continue
+      const ann = t.endsWith('/announce')
+      const b = te.encode(t.slice(SCHEMES[s].length, ann ? -9 : undefined))
+      tail.push(s | (ann ? 8 : 0)); pushVarint(tail, b.length); tail.push(...b)
+    }
+  }
+  const more = head !== 0 || tail.length > 0
+  const out = new Uint8Array(20 + (more ? 1 + tail.length : 0))
+  out.set(fromHex(hash), 0)
+  if (more) { out[20] = head; out.set(tail, 21) }
+  return b64uEncode(out)
+}
+
+export function decodeLink (str) {
+  if (/^[0-9a-f]{40}$/i.test(str)) return { hash: str.toLowerCase(), name: '', trackers: [], file: null, play: false, time: 0 }
+  if (!isLink(str)) throw new Error('Not a share link')
+  const raw = b64uDecode(str)
+  if (raw.length < 20) throw new Error('Share link is too short')
+  const r = { hash: toHex(raw.subarray(0, 20)), name: '', trackers: [], file: null, play: false, time: 0 }
+  if (raw.length === 20) return r
+  const head = raw[20]
+  const body = raw.subarray(21)
+  const pos = { i: 0 }
+  const text = () => { const n = readVarint(body, pos); if (pos.i + n > body.length) throw new Error('truncated'); const s = td.decode(body.subarray(pos.i, pos.i + n)); pos.i += n; return s }
+  r.play = !!(head & 1)
+  const fc = head >> 4
+  if (fc === 15) r.file = readVarint(body, pos) + 14
+  else if (fc) r.file = fc - 1
+  if (head & 2) r.time = readVarint(body, pos)
+  if (head & 4) {
+    const mask = readVarint(body, pos)
+    for (let i = 0; i < MASK_BITS; i++) if (Math.floor(mask / 2 ** i) % 2 && KNOWN_TRACKERS[i]) r.trackers.push(KNOWN_TRACKERS[i])
+  }
+  if (head & 8) r.name = text()
+  while (pos.i < body.length) {
+    const c = body[pos.i++]
+    const scheme = SCHEMES[c & 7]
+    if (!scheme || c > 15) throw new Error('Share link is damaged')
+    r.trackers.push(scheme + text() + (c & 8 ? '/announce' : ''))
+  }
+  return r
+}
+
 export async function makeShareUrl (opts) {
-  const base = location.href.split('#')[0]
-  return base + '#m=' + await encodeShare(opts)
+  const base = location.href.split('#')[0].replace(/index\.html$/, '')
+  return base + '#' + encodeLink(opts)
 }
