@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { createIndex, docsOf, group, WEIGHT } from '../js/search.js'
+import { createIndex, docsOf, group, WEIGHT, whyText, HINT, cap, SHOW_MAX, rowsFor } from '../js/search.js'
 import { parse } from '../js/query.js'
 import { build } from '../js/catalog.js'
 import { classifyTorrent } from '../js/infer.js'
@@ -128,7 +128,7 @@ describe('search: groups', () => {
     expect(g.shows[0].episodes.map(ep => ep.episode)).toEqual([1, 2])
     expect(g.music.map(r => r.item.title)).toEqual(['The Wall'])
     expect(g.music[0].tracks.map(t => t.title).sort()).toEqual(['In the Flesh', 'The Thin Ice'])
-    expect(g.files.map(r => r.entry.n).sort()).toEqual(['The Wall', 'The Wire S01'])
+    expect(g.files).toEqual([]) // both torrents are represented by their matching files
     expect(g.total).toBe(g.movies.length + g.shows.length + g.music.length + g.files.length)
     const m = group(cat, run('1979'), get)
     expect(m.movies.map(r => r.item.title)).toEqual(['Alien'])
@@ -157,5 +157,41 @@ describe('search: groups', () => {
     expect(group(cat, files, get, { by: 'added', dir: 'asc' }).files.map(r => r.entry.n)[0]).toBe('waiting for metadata')
     expect(group(cat, files, get, { by: 'played' }).files.length).toBeGreaterThan(0)
     expect(group(cat, files, get, { by: 'title', dir: 'desc' }).files.map(r => r.entry.n)[0]).toBe('waiting for metadata')
+  })
+})
+
+describe('search: words', () => {
+  it('says why, with a file reduced to its name', () => {
+    expect(whyText([{ field: 'file', text: 'a/b/c.mkv' }, { field: 'name', text: 'Some Torrent' }])).toBe('file: c.mkv · torrent: Some Torrent')
+    expect(whyText([{ field: 'odd', text: 1 }])).toBe('odd: 1')
+    expect(whyText(null)).toBe('')
+    expect(HINT).toMatch(/kind:movie/)
+  })
+  it('caps a long group', () => {
+    expect(cap([1, 2, 3], 2)).toEqual({ shown: [1, 2], more: 1 })
+    expect(cap([1]).more).toBe(0)
+    expect(SHOW_MAX).toBeGreaterThan(10)
+  })
+})
+
+describe('search: torrents and their files', () => {
+  it('a torrent is listed by itself only when none of its files matched', () => {
+    const { L, run } = setup()
+    const cat = build(Object.values(L))
+    const get = h => Object.values(L).find(e => e.h === h)
+    const g = group(cat, run('kind:music'), get)
+    expect(g.music).toHaveLength(1)
+    expect(g.files).toEqual([])
+    expect(g.total).toBe(1)
+    expect(group(cat, run('linux'), get).files.map(r => r.i)).toEqual([null]) // the ISO is not media: the torrent stands for it
+  })
+})
+
+describe('search: rows under a tile', () => {
+  it('lists episodes or tracks only when the match narrows them, a few at most', () => {
+    expect(rowsFor({ episodes: [1, 2], tracks: [] }, 10)).toEqual([1, 2])
+    expect(rowsFor({ episodes: [1, 2], tracks: [] }, 2)).toEqual([])
+    expect(rowsFor({ episodes: [], tracks: [1, 2, 3, 4, 5, 6, 7] }, 12)).toEqual([1, 2, 3, 4, 5])
+    expect(rowsFor({ episodes: [] }, 3)).toEqual([])
   })
 })

@@ -66,8 +66,13 @@ export function createDetail (backend, { cache = 64, onError = () => {}, shed = 
   const files = new Lru(cache)
   const art = new Lru(cache * 4)
   const chain = new Map()
+  // File lists written in the same task go to IndexedDB in one transaction: an import or a sync
+  // that brings thousands of torrents would otherwise queue thousands of transactions, and the
+  // read for the torrent someone opens next would wait behind all of them.
+  let batch = null
 
   async function read (store, lru, h) {
+    if (store === 'files' && batch?.list.has(h)) return batch.list.get(h)
     if (lru.has(h)) return lru.get(h)
     let v
     try { v = (await backend?.get(store, h)) ?? null } catch { v = null }
@@ -87,13 +92,35 @@ export function createDetail (backend, { cache = 64, onError = () => {}, shed = 
     }
   }
 
+  function putFiles (h, list) {
+    if (!backend) return Promise.resolve(false)
+    files.set(h, list)
+    if (!batch) {
+      const b = batch = { list: new Map() }
+      // a microtask: the upserts of one import or sync batch arrive in one synchronous loop
+      b.done = Promise.resolve().then(async () => {
+        batch = null
+        const entries = [...b.list]
+        try {
+          if (backend.putMany) await backend.putMany('files', entries)
+          else for (const [k, v] of entries) await backend.put('files', k, v)
+          return true
+        } catch (err) { onError(isQuota(err) ? 'quota' : 'write', err); return false }
+      })
+    }
+    batch.list.set(h, list)
+    return batch.done
+  }
+
   return {
     get available () { return !!backend },
     get durable () { return !!backend?.durable },
     /** -> [[path, length]] or null when the store does not have it. */
     files: h => read('files', files, h),
     cachedFiles: h => files.has(h) ? files.get(h) : undefined,
-    putFiles: (h, list) => write('files', h, list, files, false),
+    putFiles,
+    /** Resolves once file lists already handed to putFiles are written. */
+    settle: () => batch ? batch.done : Promise.resolve(true),
     art: h => read('art', art, h),
     /** undefined: not loaded yet (call thumb()); null: there is none. */
     cachedThumb (key) { const { h, i } = parseKey(key); return art.has(h) ? picOf(art.get(h), i) : undefined },
@@ -114,7 +141,7 @@ export function createDetail (backend, { cache = 64, onError = () => {}, shed = 
     },
     async dropArt (h) { art.set(h, null); try { await backend?.del('art', h) } catch { /* gone anyway */ } },
     async remove (h) {
-      files.delete(h); art.delete(h)
+      files.delete(h); art.delete(h); batch?.list.delete(h)
       for (const s of STORES) { try { await backend?.del(s, h) } catch { /* nothing to remove */ } }
     },
     async keys (store) { try { return (await backend?.keys(store)) || [] } catch { return [] } },

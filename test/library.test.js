@@ -396,6 +396,7 @@ describe('library: index and detail', () => {
     expect(await lib.loadDetail(H(9))).toBeUndefined()
     lib.upsert(H(1), { files }) // the torrent connected again: the detail is learned again
     expect(lib.get(H(1)).partial).toBe(false)
+    await lib.flush()
     expect(await backend.get('files', H(1))).toHaveLength(5)
   })
 
@@ -766,6 +767,17 @@ describe('library: search', () => {
     expect(lib.search('aliens').hits.map(x => x.id)).toContain(H(1) + ':0')
     lib.remove(H(1))
     expect(lib.search('alien').hits).toEqual([])
+  })
+  it('is built on first use from what was loaded, then kept current', async () => {
+    lib.upsert(H(1), { n: 'Pack', files: [{ p: 'Heat (1995)/Heat.1995.mkv', l: 2e9 }] })
+    await lib.flush()
+    lib = await fresh(durable())
+    lib.upsert(H(2), { n: 'Other', files: [{ p: 'Heat 2 (2026)/Heat.2.2026.mkv', l: 2e9 }] }) // before the index exists
+    const ix = lib.warmSearch()
+    expect(lib.warmSearch()).toBe(ix)
+    expect(lib.search('heat kind:movie').hits.map(x => x.h).sort()).toEqual([H(1), H(2)])
+    lib.remove(H(2))
+    expect(lib.search('heat').hits.map(x => x.h)).toEqual([H(1)])
   })
 })
 

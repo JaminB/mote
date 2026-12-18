@@ -9,6 +9,9 @@ if (!localStorage.getItem(KEY) && localStorage.getItem('magnetic:bridge')) { // 
 let cfg = null // { base, alive }
 const torrents = new Map()
 const latest = new Map() // info-hash -> its last events-stream entry, also for torrents this page has not opened
+const libListeners = new Set()
+// The library revision the events stream carries as `_lib`, present only when the bridge keeps a library.
+export const onLibrary = fn => { libListeners.add(fn); return () => libListeners.delete(fn) }
 
 export const active = () => !!cfg
 export const alive = () => !!cfg?.alive
@@ -44,6 +47,7 @@ export function probe () {
       let all; try { all = JSON.parse(ev.data) } catch { return }
       latest.clear()
       for (const [hash, s] of Object.entries(all)) {
+        if (hash === '_lib') { for (const fn of libListeners) fn(s); continue }
         latest.set(hash, s)
         const t = torrents.get(hash); if (!t) continue
         t.numPeers = s.peers; t.downloadSpeed = s.down; t.uploadSpeed = s.up; t.downloaded = s.onDisk ?? s.have; t._fp = s.files
@@ -156,3 +160,10 @@ export const dropCache = hash => call(`/t/${hash}?scope=cache`, { method: 'DELET
 // kept: null (refused with 409 if the torrent has kept files), 'leave' or 'delete'
 export const forget = (hash, kept = null) => call(`/t/${hash}?scope=all${kept ? '&kept=' + kept : ''}`, { method: 'DELETE' })
 export const deleteKept = (hash, idx) => call(`/t/${hash}/${idx}/kept`, { method: 'DELETE' })
+
+// The library sync contract (bridge/API.md, "library"); js/sync.js decides when to call these.
+export const library = {
+  push: body => call('/library', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+  pull: (since = 0, att = 0) => call(`/library?since=${since}&att=${att ? 1 : 0}`),
+  get: id => call('/library/' + encodeURIComponent(id))
+}

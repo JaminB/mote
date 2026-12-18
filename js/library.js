@@ -59,7 +59,8 @@ const isMedia = m => (m?.kind === 'video' || m?.kind === 'audio') && !m.sample
 let cfg = { backend: undefined, lock: undefined }
 let store = null
 let detail = createDetail(null)
-let index = createIndex()
+// Built on first use (a search, or warmSearch() when the page is idle), then kept current.
+let index = null
 let items = new Map() // infohash -> entry (in memory)
 let tombs = new Map() // infohash -> tombstone document
 let cols = []; let colsU = 0
@@ -282,15 +283,15 @@ function settleAll () { for (const id of dirty) settle(id); dirty.clear() }
 
 // A stored document (loaded, merged from another tab, or received from the bridge) -> memory.
 function adopt (id, doc) {
-  if (!doc) { items.delete(id); tombs.delete(id); index.remove(id); return }
+  if (!doc) { items.delete(id); tombs.delete(id); index?.remove(id); return }
   if (id === D.COLS) { cols = Array.isArray(doc.cols) ? doc.cols : []; colsU = doc.u || 0; return }
   if (!HEX40.test(id)) return // a document kind from a newer page: kept in the store, untouched
-  if (D.isTomb(doc)) { items.delete(id); bad.delete(id); tombs.set(id, D.tomb(id, doc.u)); index.remove(id); return }
+  if (D.isTomb(doc)) { items.delete(id); bad.delete(id); tombs.set(id, D.tomb(id, doc.u)); index?.remove(id); return }
   try {
     const e = hydrate(doc, detail.cachedFiles(id))
     items.set(id, e); tombs.delete(id); bad.delete(id)
-    index.put(e)
-  } catch (err) { bad.set(id, doc); items.delete(id); index.remove(id); console.warn('library entry unreadable, kept as is', err) }
+    index?.put(e)
+  } catch (err) { bad.set(id, doc); items.delete(id); index?.remove(id); console.warn('library entry unreadable, kept as is', err) }
 }
 
 /* --------------------------------------------------------------- load/save */
@@ -298,7 +299,7 @@ function adopt (id, doc) {
 function reset () {
   items = new Map(); tombs = new Map(); cols = []; colsU = 0; prefs = {}; bad = new Map(); dirty = new Set()
   readOnly = false; mode = 'index'; backup = null; rev++
-  index = createIndex()
+  index = null
   clearTimeout(timer); timer = null
 }
 
@@ -377,7 +378,7 @@ async function migrateLegacy (legacy) {
   prefs = lib.prefs
   cols = lib.cols; colsU = lib.cols.length ? Date.now() : 0
   const { fileRecs, artRecs, entries } = collect(lib)
-  for (const e of entries) { items.set(e.h, e); index.put(e) }
+  for (const e of entries) { items.set(e.h, e); index?.put(e) }
   for (const d of lib.dead || []) if (!items.has(d.h)) tombs.set(d.h, d)
   const detailOk = await writeDetail(fileRecs, artRecs)
   for (const id of [...items.keys(), ...tombs.keys(), ...(cols.length ? [D.COLS] : [])]) store.put(id, docFor(id))
@@ -417,9 +418,9 @@ async function absorb (legacy, untouched) {
   if (!untouched) {
     for (const e of entries) {
       if (!D.wins(e, store.get(e.h))) continue
-      items.set(e.h, e); tombs.delete(e.h); index.put(e); dirty.add(e.h)
+      items.set(e.h, e); tombs.delete(e.h); index?.put(e); dirty.add(e.h)
     }
-    for (const d of legacy.lib.dead || []) if (D.wins(d, store.get(d.h))) { items.delete(d.h); tombs.set(d.h, d); index.remove(d.h); dirty.add(d.h) }
+    for (const d of legacy.lib.dead || []) if (D.wins(d, store.get(d.h))) { items.delete(d.h); tombs.set(d.h, d); index?.remove(d.h); dirty.add(d.h) }
   }
   const have = new Set(await detail.keys('files'))
   const haveArt = new Set(await detail.keys('art'))
@@ -447,7 +448,8 @@ function purge (now = Date.now()) {
 export function flush () {
   clearTimeout(timer); timer = null
   if (readOnly) return Promise.resolve(false)
-  flushing = flushing.then(doFlush, doFlush)
+  // the file lists written with this change land too: flushed means both tiers are written
+  flushing = flushing.then(doFlush, doFlush).then(async ok => { await detail.settle(); return ok })
   return flushing
 }
 
@@ -470,7 +472,7 @@ async function doFlush () {
 function schedule (ms) { clearTimeout(timer); timer = setTimeout(flush, ms) }
 function touchIndex (h) {
   dirty.add(h)
-  if (items.has(h)) index.put(items.get(h)); else index.remove(h)
+  if (items.has(h)) index?.put(items.get(h)); else index?.remove(h)
 }
 function changed (h) { rev++; if (h) touchIndex(h); emit(); schedule(400) }
 function quiet (h) { rev++; touchIndex(h); schedule(1500) }
@@ -595,7 +597,12 @@ export const cachedThumb = key => detail.cachedThumb(key)
 /** Run a query (query.js syntax). ctx.disk(h, i) -> 'kept' | 'cached' | null. -> { q, hits } */
 export function search (text, ctx = {}) {
   const q = parse(text, ctx.now ?? Date.now())
-  return { q, hits: index.run(q, ctx) }
+  return { q, hits: warmSearch().run(q, ctx) }
+}
+/** Build the search index now (the page calls this when idle, so the first search is instant). */
+export function warmSearch () {
+  if (!index) { index = createIndex(); for (const e of items.values()) index.put(e) }
+  return index
 }
 
 /* ------------------------------------------------------------------ writing */

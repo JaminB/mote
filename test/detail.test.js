@@ -88,7 +88,7 @@ describe('detail: store', () => {
 
   it('quota: sheds pictures and retries; reports when nothing is left to shed', async () => {
     let room = 0
-    const be = memoryBackend()
+    const be = memoryBackend(); delete be.putMany // file lists then go through put too
     const real = be.put
     be.put = async (s, k, v) => { if (room <= 0) throw Object.assign(new Error('full'), { name: 'QuotaExceededError' }); room--; return real(s, k, v) }
     const onError = vi.fn()
@@ -195,5 +195,40 @@ describe('idb: the IndexedDB backend', () => {
     expect(await openIdb(slow, { timeout: 5 })).toBeNull()
     await new Promise(r => setTimeout(r, 60))
     expect(f.dbs.get('mote').closed).toBe(true)
+  })
+})
+
+describe('detail: file lists written together', () => {
+  it('go to the backend in one transaction, and read back before it lands', async () => {
+    const be = { ...memoryBackend(), durable: true }
+    const many = vi.spyOn(be, 'putMany')
+    const d = createDetail(be, { cache: 1 })
+    const writes = Array.from({ length: 50 }, (_, i) => d.putFiles('h' + i, [['f' + i, i]]))
+    expect(await d.files('h3')).toEqual([['f3', 3]]) // not in the tiny cache: from the pending batch
+    expect(await d.settle()).toBe(true)
+    expect(await d.settle()).toBe(true) // nothing pending
+    expect(await Promise.all(writes)).toEqual(Array(50).fill(true))
+    expect(many).toHaveBeenCalledTimes(1)
+    expect(many.mock.calls[0][1]).toHaveLength(50)
+    expect(await be.get('files', 'h49')).toEqual([['f49', 49]])
+  })
+
+  it('a removal before the batch lands is not undone by it; a backend without putMany writes one by one', async () => {
+    const be = memoryBackend(); delete be.putMany
+    const d = createDetail(be)
+    const w = d.putFiles('a', [['x', 1]]); d.putFiles('b', [['y', 1]])
+    await d.remove('a')
+    expect(await w).toBe(true)
+    expect(await be.get('files', 'a')).toBeUndefined()
+    expect(await be.get('files', 'b')).toEqual([['y', 1]])
+  })
+
+  it('a failed batch is reported once', async () => {
+    const onError = vi.fn()
+    const be = { ...memoryBackend(), putMany: async () => { throw Object.assign(new Error('full'), { name: 'QuotaExceededError' }) } }
+    const d = createDetail(be, { onError })
+    expect(await Promise.all([d.putFiles('a', []), d.putFiles('b', [])])).toEqual([false, false])
+    expect(onError).toHaveBeenCalledTimes(1)
+    expect(onError).toHaveBeenCalledWith('quota', expect.any(Error))
   })
 })

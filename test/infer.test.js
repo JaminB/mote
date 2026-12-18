@@ -83,6 +83,13 @@ describe('classifyTorrent', () => {
     const c = classifyTorrent([f('S.S01E01.mkv'), f('S.S01E02.mkv'), f('S.S02E01.mkv')])
     expect(c).toMatchObject({ kind: 'series', detail: '2 seasons · 3 episodes' })
   })
+  it('counts files known only by number (an index entry without its full list)', () => {
+    const c = classifyTorrent([f('A.2020.mkv')], { subtitle: 2, other: 1, image: 0, bogus: -1, x: 1.5 })
+    expect(c.counts).toMatchObject({ video: 1, subtitle: 2, other: 1, image: 0 })
+    expect(c.counts.bogus).toBeUndefined()
+    expect(c.kind).toBe('movie')
+    expect(classifyTorrent([], { image: 3 })).toMatchObject({ kind: 'images', detail: '3 images' })
+  })
   it('several unrelated videos are "video"', () => expect(classifyTorrent([f('a.mkv'), f('b.mkv')])).toMatchObject({ kind: 'video', detail: '2 videos' }))
   it('one album is an album, mixed albums are music, one file is a track', () => {
     expect(classifyTorrent([f('X/Al/01 a.mp3'), f('X/Al/02 b.mp3')]).kind).toBe('album')

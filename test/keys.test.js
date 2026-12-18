@@ -18,7 +18,7 @@ describe('keyAction', () => {
   })
 
   it('/ focuses the open input on the page, never while typing or in an overlay', () => {
-    expect(keyAction(k('/'))).toBe('focus-open')
+    expect(keyAction(k('/'))).toBe('focus-search')
     expect(keyAction(k('/'), { typing: true })).toBe(null)
     expect(keyAction(k('/'), { modal: true })).toBe(null)
     expect(keyAction(k('/'), { theater: true })).toBe(null)

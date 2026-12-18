@@ -5,7 +5,7 @@
 // of links already handed out; their shapes must not change.
 
 const HEX40 = /^[0-9a-f]{40}$/i
-const QUERY_KEYS = ['sort', 'f']
+const QUERY_KEYS = ['sort', 'f', 'q']
 
 // The top-level sections, in display order.
 export const PIVOTS = [
@@ -29,9 +29,10 @@ const PIVOT_OF = {
   album: 'music',
   files: 'files',
   disk: 'files',
-  torrent: 'files'
+  torrent: 'files',
+  search: null // results span every pivot, so none is underlined
 }
-export const pivotOf = route => PIVOT_OF[route?.view] || 'home'
+export const pivotOf = route => route?.view in PIVOT_OF ? PIVOT_OF[route.view] : 'home'
 
 const home = () => ({ view: 'home', query: {} })
 
@@ -68,6 +69,7 @@ export function parseRoute (hash = '') {
   switch (top) {
     case undefined: return { view: 'home', query }
     case 'videos': return n === 1 ? { view: 'movies', query } : home()
+    case 'search': return n === 1 ? { view: 'search', query } : home()
     case 'files':
       if (n === 1) return { view: 'files', query }
       if (n === 2 && a === 'disk') return { view: 'disk', query } // what the bridge has cached and kept
@@ -114,5 +116,6 @@ export const href = {
   artist: id => '#/music/' + enc(id),
   album: (artistId, albumId) => '#/music/' + enc(artistId) + '/' + enc(albumId),
   disk: () => '#/files/disk',
+  search: q => '#/search' + qs({ q }),
   torrent: (hash, idx) => '#/t/' + hash + (idx != null ? '/' + idx : '')
 }

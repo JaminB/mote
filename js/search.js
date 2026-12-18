@@ -155,7 +155,9 @@ export function createIndex () {
       }
       if (ok) out.push({ id, h: d.h, i: d.i, score, why })
     }
-    return out.sort((a, b) => b.score - a.score || natural(a.id, b.id))
+    // ids are hex plus a file number: a plain comparison is a stable order, and localeCompare
+    // over tens of thousands of hits is most of a broad query's time
+    return out.sort((a, b) => b.score - a.score || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
   }
 
   return { put, remove, run, get size () { return docs.size }, doc: id => docs.get(id) }
@@ -226,7 +228,10 @@ export function group (cat, hits, entry, sort = null) {
     for (const w of hit.why) if (!r.why.some(x => x.field === w.field && x.text === w.text) && r.why.length < 2) r.why.push(w)
     return r
   }
+  // a torrent is listed by itself only when none of its files matched: its files say more
+  const withFiles = new Set(hits.filter(x => x.i != null).map(x => x.h))
   for (const hit of hits) {
+    if (hit.i == null && withFiles.has(hit.h)) continue
     const e = entry(hit.h)
     if (!e) continue
     const ref = hit.i == null ? null : refOf(cat, hit.h, hit.i)
@@ -258,4 +263,25 @@ export function group (cat, hits, entry, sort = null) {
     files: fileOrder(files),
     total: movies.size + shows.size + music.size + files.length
   }
+}
+
+// The one-line syntax hint under the search field: what a person can type, by example.
+export const HINT = 'kind:movie  year:2010..2019  res:1080p  is:unwatched  added:<30d  -word  "a phrase"  sort:year'
+const WHY_LABEL = { title: 'title', show: 'show', artist: 'artist', album: 'album', name: 'torrent', file: 'file', extra: 'extra' }
+// Why a result matched, for when it is not obvious from what the row shows ("file: …mkv").
+export function whyText (why) {
+  return (why || []).map(w => {
+    const text = w.field === 'file' ? String(w.text).split('/').pop() : String(w.text)
+    return (WHY_LABEL[w.field] || w.field) + ': ' + text
+  }).join(' · ')
+}
+// How many results a group shows before "n more" (a broad query should not build 20,000 rows).
+export const SHOW_MAX = 60
+export const cap = (list, n = SHOW_MAX) => ({ shown: list.slice(0, n), more: Math.max(0, list.length - n) })
+// Which episodes or tracks to list under a show's or album's tile: only when the match picks some
+// of them out (a filter every episode passes says nothing the tile does not), and at most a few.
+export const ROWS_MAX = 5
+export function rowsFor (r, total) {
+  const list = r.episodes?.length ? r.episodes : r.tracks || []
+  return list.length && list.length < total ? list.slice(0, ROWS_MAX) : []
 }
