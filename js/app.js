@@ -7,6 +7,7 @@ import { $, h, icon, fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtRemaining, plu
 import { build as buildCatalog, find, defaultRef, fileOrder } from './catalog.js'
 import { onDeck, recentlyAdded, recentlyPlayed, sortItems, filterItems, neighbors } from './shelves.js'
 import { subtitlesFor, artworkFor } from './naming.js'
+import { BUILDS, currentPlatform, downloadUrl } from './platform.js'
 import {
   movieLine, movieTileLine, versionLine, episodeCode, episodeTitle, seasonLabel, showLine, defaultSeason, deckLine,
   albumLine, trackArtist, subLabel, listState, EXTRA_LABEL, SORT_LABEL
@@ -205,13 +206,37 @@ function renderMode () {
   const pill = $('#mode')
   pill.replaceChildren(h('span', { class: 'dot ' + (b ? 'live' : '') }), b ? 'bridge' : 'webrtc')
   pill.title = b ? 'Bridge: TCP, uTP and DHT peers' : 'WebRTC peers only. Select for bridge setup.'
-  pill.onclick = b ? null : bridgeHelp
+  pill.onclick = b ? null : () => bridgeHelp()
 }
-function bridgeHelp () {
+// Offers the bridge build for this device (guessed from the user agent), with install steps, and
+// every other build underneath because the guess can be wrong.
+async function bridgeHelp (pick) {
+  const opener = document.activeElement
+  const id = typeof pick === 'string' ? pick : await currentPlatform()
+  const b = BUILDS[id]
+  const body = []
+  if (id === 'ios') {
+    body.push(h('p', {}, 'iPhone and iPad cannot run the bridge: iOS does not let a web page reach a local program. This page still works here with WebRTC peers, or you can run the bridge on a computer and open its LAN link on this device.'))
+  } else if (b) {
+    body.push(h('p', { class: 'for' }, 'For ', h('strong', {}, b.label), ' · ', h('span', { class: 'mono' }, b.file)))
+    body.push(h('ol', { class: 'steps' }, ...b.steps.map(s => h('li', {}, s.text, s.code ? codeBlock(s.code) : null))))
+    for (const n of b.notes) body.push(h('p', { class: 'note' }, n))
+  }
+  const others = Object.keys(BUILDS).filter(k => k !== id)
   const close = modal(h('h3', {}, 'Bridge'),
-    h('p', {}, 'A browser can only reach WebRTC peers. The bridge is a local program that opens TCP, uTP and DHT connections for this page.'),
-    h('p', {}, '1. Start mote-bridge.  2. Open the pairing link it prints.  Fetched data is kept in a temp folder and deleted on exit.'),
-    h('div', { class: 'foot' }, h('span', {}, 'Access is limited to this page by a per-run token.'), h('button', { class: 'btn sm', onclick: () => close() }, 'Close')))
+    h('p', {}, 'A browser can only reach WebRTC peers. The bridge is a small local program that opens TCP, uTP and DHT connections for this page. Fetched data goes to a temp folder and is deleted on exit.'),
+    ...body,
+    h('p', { class: 'others' }, b ? 'Other systems: ' : 'Choose your system: ',
+      ...others.flatMap((k, i) => [i ? ' · ' : '', h('button', { class: 'link', onclick: () => { close(); opener?.focus?.(); bridgeHelp(k) } }, BUILDS[k].label)])),
+    h('div', { class: 'foot' }, h('span', {}, 'Access is limited to this page by a per-run token.'),
+      h('span', { class: 'acts' },
+        b && id === 'windows' ? h('a', { class: 'btn sm', href: downloadUrl(id), download: '' }, 'Download') : null,
+        b && id !== 'windows' ? h('a', { class: 'link', href: downloadUrl(id), download: '' }, 'Download file') : null,
+        h('button', { class: 'btn sm sec', onclick: () => close() }, 'Close'))))
+}
+function codeBlock (code) {
+  const btn = h('button', { class: 'link', onclick: async () => { try { await navigator.clipboard.writeText(code); btn.textContent = 'Copied' } catch { toast('Could not copy. Select the text instead.', 'bad') } } }, 'Copy')
+  return h('div', { class: 'code' }, h('pre', { tabindex: '0' }, code), btn)
 }
 
 async function handleShare (str) {
@@ -887,7 +912,8 @@ function updateLive () {
       const waited = (Date.now() - (t.__t0 || Date.now())) / 1000
       V.notice.hidden = !(t.numPeers === 0 && waited > 25)
       if (!V.notice.hidden && !V.notice.firstChild) {
-        V.notice.textContent = engine.mode === 'bridge' ? 'No peers yet. The swarm may be inactive.' : 'No WebRTC peers yet. Swarms with only TCP/UDP peers need the bridge.'
+        if (engine.mode === 'bridge') V.notice.textContent = 'No peers yet. The swarm may be inactive.'
+        else V.notice.replaceChildren('No WebRTC peers yet. Swarms with only TCP/UDP peers need the bridge. ', h('button', { class: 'link', onclick: () => bridgeHelp() }, 'Get the bridge'))
       }
     } else {
       V.dot.className = 'dot'; V.status.textContent = S.connecting.has(hash) ? 'Connecting…' : 'Offline · saved file list'

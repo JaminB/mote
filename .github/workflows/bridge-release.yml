@@ -1,0 +1,132 @@
+# Builds the bridge for every supported system.
+#
+# - Pull requests that touch the bridge: build every target, publish nothing (proves they still compile).
+# - A tag `bridge-vX.Y.Z` (matching bridge/Cargo.toml): build, then publish a GitHub release. The page's
+#   download links point at `releases/latest/download/<file>`, so file names here are part of that contract
+#   (see js/platform.js).
+name: Bridge release
+
+on:
+  push:
+    tags: ['bridge-v*']
+  pull_request:
+    paths: ['bridge/**', '.github/workflows/bridge-release.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bridge-release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # The page the bridge pairs with and accepts requests from. Forks: set a repository variable MOTE_SITE.
+  MOTE_SITE: ${{ vars.MOTE_SITE || 'https://jaminb.github.io/mote' }}
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Windows x64, os: windows-latest, target: x86_64-pc-windows-msvc, out: mote-bridge-windows-x64.exe }
+          - { name: macOS universal, os: macos-latest, target: universal-apple-darwin, out: mote-bridge-macos.tar.gz }
+          - { name: Linux x64, os: ubuntu-latest, target: x86_64-unknown-linux-musl, out: mote-bridge-linux-x64.tar.gz }
+          - { name: Linux ARM64, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, out: mote-bridge-linux-arm64.tar.gz }
+          - { name: Android ARM64, os: ubuntu-latest, target: aarch64-linux-android, out: mote-bridge-android-arm64.tar.gz }
+    defaults:
+      run:
+        shell: bash
+        working-directory: bridge
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target == 'universal-apple-darwin' && 'aarch64-apple-darwin,x86_64-apple-darwin' || matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: bridge
+          key: ${{ matrix.target }}
+
+      - name: Build (Windows)
+        if: matrix.target == 'x86_64-pc-windows-msvc'
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static # no Visual C++ runtime to install
+        run: |
+          cargo build --release --locked --target ${{ matrix.target }}
+          cp target/${{ matrix.target }}/release/mote-bridge.exe "$GITHUB_WORKSPACE/${{ matrix.out }}"
+
+      - name: Build (macOS, Apple silicon + Intel in one file)
+        if: matrix.target == 'universal-apple-darwin'
+        env:
+          MACOSX_DEPLOYMENT_TARGET: '11.0'
+        run: |
+          cargo build --release --locked --target aarch64-apple-darwin
+          cargo build --release --locked --target x86_64-apple-darwin
+          lipo -create -output mote-bridge target/aarch64-apple-darwin/release/mote-bridge target/x86_64-apple-darwin/release/mote-bridge
+          lipo -info mote-bridge
+          ./mote-bridge --version
+          tar czf "$GITHUB_WORKSPACE/${{ matrix.out }}" mote-bridge
+
+      - name: Build (Linux, static)
+        if: endsWith(matrix.target, '-linux-musl')
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q musl-tools
+          cargo build --release --locked --target ${{ matrix.target }}
+          cp target/${{ matrix.target }}/release/mote-bridge .
+          file mote-bridge
+          ./mote-bridge --version
+          tar czf "$GITHUB_WORKSPACE/${{ matrix.out }}" mote-bridge
+
+      - name: Build (Android, for Termux)
+        if: matrix.target == 'aarch64-linux-android'
+        env:
+          # A program outside an app has no Java runtime, so https certificate checks cannot work and
+          # would panic. Unwinding keeps that to the one failed tracker request instead of the process.
+          CARGO_PROFILE_RELEASE_PANIC: unwind
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          cargo install cargo-ndk --locked
+          cargo ndk --target arm64-v8a --platform 24 build --release --locked
+          cp target/${{ matrix.target }}/release/mote-bridge .
+          file mote-bridge
+          tar czf "$GITHUB_WORKSPACE/${{ matrix.out }}" mote-bridge
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.out }}
+          path: ${{ matrix.out }}
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Publish release
+    if: startsWith(github.ref, 'refs/tags/bridge-v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Tag must match bridge/Cargo.toml
+        run: |
+          want="bridge-v$(grep -m1 '^version' bridge/Cargo.toml | cut -d'"' -f2)"
+          [ "$GITHUB_REF_NAME" = "$want" ] || { echo "::error::tag $GITHUB_REF_NAME does not match $want"; exit 1; }
+      - uses: actions/download-artifact@v8
+        with:
+          path: out
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd out
+          sha256sum mote-bridge-* > SHA256SUMS
+          cat SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "Bridge ${GITHUB_REF_NAME#bridge-v}" --latest \
+            --notes "Bridge builds for Windows, macOS, Linux and Android (Termux). Open the page and select the webrtc indicator for install steps. Built for ${MOTE_SITE}." \
+            mote-bridge-* SHA256SUMS
