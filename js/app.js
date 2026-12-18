@@ -1,6 +1,6 @@
 import * as engine from './engine.js'
 import * as lib from './library.js'
-import { parseMagnet, buildMagnet, decodeShare, makeShareUrl, DEFAULT_WS_TRACKERS } from './codec.js'
+import { parseMagnet, buildMagnet, decodeShare, decodeLink, makeShareUrl, DEFAULT_WS_TRACKERS } from './codec.js'
 import { kindOf } from './infer.js'
 import { readTags, thumbnail, readRange } from './tags.js'
 import { $, h, icon, fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtRemaining, plural, tileTone, toast, modal, trapFocus } from './ui.js'
@@ -186,7 +186,7 @@ async function route () {
   try {
     switch (r.view) {
       case 'pair': return await handlePairing(r.value)
-      case 'share': return await handleShare(r.value)
+      case 'share': return await handleShare(r.value, r.v)
       case 'magnet': return await openMagnet(r.uri)
       case 'torrent': return showTorrent(r.hash, r.idx)
       default: return showSection(r)
@@ -307,9 +307,9 @@ function codeBlock (code) {
   return h('div', { class: 'code' }, h('pre', { tabindex: '0' }, code), btn)
 }
 
-async function handleShare (str) {
+async function handleShare (str, v) {
   let s
-  try { s = await decodeShare(str) } catch { toast('That share link is damaged.', 'bad'); history.replaceState(null, '', location.pathname); return showSection(parseRoute('')) }
+  try { s = v === 2 ? decodeLink(str) : await decodeShare(str) } catch { toast('That share link is damaged.', 'bad'); history.replaceState(null, '', location.pathname); return showSection(parseRoute('')) }
   const cur = lib.get(s.hash)
   lib.upsert(s.hash, { n: cur?.n || s.name, tr: extraTrackers([...(cur?.tr || []), ...s.trackers]) })
   if (s.time && s.file != null) S.start.set(key(s.hash, s.file), s.time)
@@ -347,6 +347,8 @@ async function openInput (text) {
   if (/^magnet:/i.test(text)) return openMagnet(text)
   if (/^[0-9a-f]{40}$/i.test(text)) return openMagnet('magnet:?xt=urn:btih:' + text)
   if (/#m=/.test(text)) { const u = text.slice(text.indexOf('#m=')); location.hash = u; return }
+  const link = /^https?:\/\/\S+#([A-Za-z0-9_-]{27,})$/.exec(text) // a pasted share link in the current format
+  if (link) { location.hash = '#' + link[1]; return }
   toast('Expected a magnet link, info-hash or .torrent file.', 'bad')
 }
 
@@ -1632,7 +1634,7 @@ async function openShare (hash, idx, time = 0) {
   const url = h('input', { class: 'url', readonly: true, onfocus: ev => ev.target.select() })
   const info = h('span', {})
   const refresh = async () => {
-    const link = await makeShareUrl({ hash, name: e.n || '', trackers: e.tr || [], file: idx, play: state.play, time: state.time ? time : 0 })
+    const link = await makeShareUrl({ hash, name: state.name ? e.n || '' : '', trackers: e.tr || [], file: idx, play: state.play, time: state.time ? time : 0 })
     url.value = link; info.textContent = `${link.length} characters`
   }
   const opt = (label, hint, prop, disabled) => h('label', { class: 'opt' },
@@ -1642,6 +1644,7 @@ async function openShare (hash, idx, time = 0) {
     url,
     opt('Play on open', '', 'play'),
     time > 0 && opt('Start at ' + fmtTime(time), '', 'time'),
+    e.n && opt('Include the name', 'longer link; the name loads from peers anyway', 'name'),
     h('div', { class: 'foot' }, info, h('div', { class: 'ract' },
       h('button', { class: 'btn sec sm', type: 'button', onclick: () => { navigator.clipboard.writeText(buildMagnet({ hash, name: e.n, trackers: e.tr })); toast('Magnet link copied') } }, 'Copy magnet'),
       h('button', { class: 'btn sm', type: 'button', onclick: async () => { await navigator.clipboard.writeText(url.value); toast('Link copied'); close() } }, 'Copy link'))))
