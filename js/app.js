@@ -321,7 +321,8 @@ function tile (e) {
       h('div', { class: 'art', style: artStyle(e.th, e.h) },
         !e.th && h('span', { class: 'tt', 'aria-hidden': 'true' }, name),
         e.files && h('span', { class: 'badge' }, KIND_LABEL[k])),
-      h('div', { class: 't' }, name),
+      // Without art the title is already drawn inside the tile; keep this one for screen readers only.
+      h('div', { class: e.th ? 't' : 't vh' }, name),
       h('div', { class: 's' }, e.files ? [e.cls?.detail, fmtBytes(e.size)].filter(Boolean).join(' · ') : 'No file list yet')),
     ib('close', 'Remove ' + name, () => { forget(e.h); rerender(); view.focus(); toast('Removed') }, { cls: 'x', tip: 'Remove' }))
 }
