@@ -7,7 +7,10 @@ import { $, h, icon, fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtRemaining, plu
 import { build as buildCatalog, find, defaultRef, fileOrder } from './catalog.js'
 import { onDeck, recentlyAdded, recentlyPlayed, sortItems, filterItems, neighbors } from './shelves.js'
 import { subtitlesFor, artworkFor, hintsUndecodableAudio } from './naming.js'
-import { BUILDS, currentPlatform, downloadUrl } from './platform.js'
+import { BUILDS, currentPlatform, downloadUrl, SOURCE } from './platform.js'
+import { bridgeNotice, NOTICE_TEXT, recheckMessage, PREF } from './onboard.js'
+import { pipeline, torrentLine, LABEL, AUDIO_AHEAD } from './stages.js'
+import { KEY as PAIRING_KEY } from './bridge.js'
 import {
   movieLine, movieTileLine, versionLine, episodeCode, episodeTitle, seasonLabel, showLine, defaultSeason, deckLine,
   albumLine, trackArtist, subLabel, listState, EXTRA_LABEL, SORT_LABEL
@@ -208,31 +211,96 @@ function renderMode () {
   pill.title = b ? 'Bridge: TCP, uTP and DHT peers' : 'WebRTC peers only. Select for bridge setup.'
   pill.onclick = b ? null : () => bridgeHelp()
 }
-// Offers the bridge build for this device (guessed from the user agent), with install steps, and
-// every other build underneath because the guess can be wrong.
+const BRIDGE_ABOUT = 'The bridge is a small local program that opens TCP, uTP and DHT connections for this page. Fetched data goes to a temp folder and is deleted on exit.'
+const BRIDGE_INTRO = 'A browser can only reach WebRTC peers. ' + BRIDGE_ABOUT
+
+// The build for one system: install steps, the download, and every other build because the
+// user-agent guess can be wrong. Shared by the home panel and the dialog. onPick(id) switches.
+function bridgeGuide (id, onPick) {
+  const b = BUILDS[id]
+  const out = []
+  if (b) {
+    out.push(h('p', { class: 'for', tabindex: '-1' }, 'For ', h('strong', {}, b.label), ' · ', h('span', { class: 'mono' }, b.file)))
+    out.push(h('p', { class: 'dl' }, id === 'windows'
+      ? h('a', { class: 'btn sm', href: downloadUrl(id), download: '' }, [icon('download'), 'download'])
+      : h('a', { class: 'link', href: downloadUrl(id), download: '' }, 'download the file instead')))
+    out.push(h('ol', { class: 'steps' }, ...b.steps.map(s => h('li', {}, s.text, s.code ? codeBlock(s.code) : null))))
+    for (const n of b.notes) out.push(h('p', { class: 'note' }, n))
+  }
+  const others = Object.keys(BUILDS).filter(k => k !== id)
+  out.push(h('p', { class: 'others' }, b ? 'Other systems: ' : 'Choose your system: ',
+    ...others.flatMap((k, i) => [i ? ' · ' : '', h('button', { class: 'link', type: 'button', onclick: () => onPick(k) }, BUILDS[k].label)])))
+  const ext = (href, text) => h('a', { class: 'link', href, target: '_blank', rel: 'noopener' }, text)
+  out.push(h('p', { class: 'others src' }, 'Open source (MIT), on GitHub: ', ext(SOURCE.bridge, 'bridge source'), ' · ', ext(SOURCE.repo, 'whole project'), ' · ', ext(SOURCE.releases, 'release files and checksums')))
+  return h('div', { class: 'guide' }, out)
+}
+
+// Offers the bridge build for this device (guessed from the user agent) in a dialog.
 async function bridgeHelp (pick) {
   const opener = document.activeElement
   const id = typeof pick === 'string' ? pick : await currentPlatform()
-  const b = BUILDS[id]
-  const body = []
-  if (id === 'ios') {
-    body.push(h('p', {}, 'iPhone and iPad cannot run the bridge: iOS does not let a web page reach a local program. This page still works here with WebRTC peers, or you can run the bridge on a computer and open its LAN link on this device.'))
-  } else if (b) {
-    body.push(h('p', { class: 'for' }, 'For ', h('strong', {}, b.label), ' · ', h('span', { class: 'mono' }, b.file)))
-    body.push(h('ol', { class: 'steps' }, ...b.steps.map(s => h('li', {}, s.text, s.code ? codeBlock(s.code) : null))))
-    for (const n of b.notes) body.push(h('p', { class: 'note' }, n))
-  }
-  const others = Object.keys(BUILDS).filter(k => k !== id)
-  const close = modal(h('h3', {}, 'Bridge'),
-    h('p', {}, 'A browser can only reach WebRTC peers. The bridge is a small local program that opens TCP, uTP and DHT connections for this page. Fetched data goes to a temp folder and is deleted on exit.'),
-    ...body,
-    h('p', { class: 'others' }, b ? 'Other systems: ' : 'Choose your system: ',
-      ...others.flatMap((k, i) => [i ? ' · ' : '', h('button', { class: 'link', onclick: () => { close(); opener?.focus?.(); bridgeHelp(k) } }, BUILDS[k].label)])),
+  const repick = k => { close(); opener?.focus?.(); bridgeHelp(k) }
+  const body = id === 'ios'
+    ? [h('p', {}, 'iPhone and iPad cannot run the bridge: iOS does not let a web page reach a local program. This page still works here with WebRTC peers, or you can run the bridge on a computer and open its LAN link on this device.'), bridgeGuide(null, repick)]
+    : [bridgeGuide(id, repick)]
+  const close = modal(h('h3', {}, 'Bridge'), h('p', {}, BRIDGE_INTRO), ...body,
     h('div', { class: 'foot' }, h('span', {}, 'Access is limited to this page by a per-run token.'),
-      h('span', { class: 'acts' },
-        b && id === 'windows' ? h('a', { class: 'btn sm', href: downloadUrl(id), download: '' }, 'Download') : null,
-        b && id !== 'windows' ? h('a', { class: 'link', href: downloadUrl(id), download: '' }, 'Download file') : null,
-        h('button', { class: 'btn sm sec', onclick: () => close() }, 'Close'))))
+      h('span', { class: 'acts' }, h('button', { class: 'btn sm sec', onclick: () => close() }, 'Close'))))
+}
+
+// Which bridge notice a view gets: onboard.js decides, this only gathers the facts.
+let platform = null // currentPlatform(), read once at boot
+const noticeFor = view => bridgeNotice({
+  bridge: engine.mode === 'bridge', platform, view, declined: !!lib.pref(PREF), webrtc: engine.supported()
+})
+
+// Probe for the bridge again: after "I've started it", or when another tab of this page paired.
+let rechecking = null
+function recheckBridge () {
+  rechecking ||= engine.init().then(() => {
+    rechecking = null
+    if (engine.mode !== 'bridge') return false
+    // Torrents opened before the bridge answered are WebRTC-only objects: drop them so the views
+    // re-open them through the bridge. One that is playing right now is left alone.
+    for (const [hash, t] of [...S.live]) {
+      if (tv?.hash === hash) continue
+      S.live.delete(hash)
+      try { t.destroy({ destroyStore: true }) } catch { /* already gone */ }
+    }
+    renderMode()
+    toast(recheckMessage(true))
+    route()
+    return true
+  }, () => { rechecking = null; return false })
+  return rechecking
+}
+// The bridge opens its pairing link in a new tab; that tab saves the pairing and this one hears it.
+addEventListener('storage', e => { if (e.key === PAIRING_KEY && e.newValue && engine.mode !== 'bridge') recheckBridge() })
+
+// The home screen without a bridge: getting it comes first, the open box second.
+function bridgePanel (kind, pick = platform) {
+  const msg = h('span', { class: 'msg', role: 'status' })
+  const again = h('button', {
+    class: 'btn sec',
+    type: 'button',
+    onclick: async () => {
+      again.disabled = true; msg.textContent = 'Looking for the bridge…'
+      const found = await recheckBridge()
+      if (!found && document.contains(again)) { again.disabled = false; msg.textContent = recheckMessage(false) }
+    }
+  }, 'I’ve started it')
+  const panel = h('section', { class: 'bridgefirst', 'aria-labelledby': 'bf-h' },
+    h('h1', { id: 'bf-h' }, 'get the bridge'),
+    h('p', { class: 'lead' }, NOTICE_TEXT[kind]),
+    h('p', {}, BRIDGE_ABOUT),
+    bridgeGuide(BUILDS[pick] ? pick : null, k => { const next = bridgePanel(kind, k); panel.replaceWith(next); next.querySelector('.for')?.focus() }),
+    h('div', { class: 'recheck' }, again, msg))
+  return panel
+}
+function declineBlock () {
+  return h('section', { class: 'decline' },
+    h('button', { class: 'link', type: 'button', onclick: () => { lib.setPref(PREF, 1); showSection(parseRoute(location.hash), { quiet: true }); $('#open-q')?.focus() } }, 'continue without the bridge'),
+    h('span', {}, ' · ' + NOTICE_TEXT.decline))
 }
 function codeBlock (code) {
   const btn = h('button', { class: 'link', onclick: async () => { try { await navigator.clipboard.writeText(code); btn.textContent = 'Copied' } catch { toast('Could not copy. Select the text instead.', 'bad') } } }, 'Copy')
@@ -423,8 +491,12 @@ const artistTile = a => mediaTile({ link: href.artist(a.id), title: a.name, sub:
 /* ---- home ---- */
 
 function homeView (c, items) {
+  const notice = noticeFor('home')
+  if (notice === 'panel') return [bridgePanel('panel'), declineBlock()]
+  if (notice === 'required') return [bridgePanel('required')]
+  const quiet = notice === 'ios' && h('p', { class: 'quietline' }, NOTICE_TEXT.ios)
   if (!items.length) {
-    return [h('section', { class: 'welcome' }, openForm(),
+    return [h('section', { class: 'welcome' }, openForm(), quiet,
       h('p', { class: 'hint' }, 'Drop a .torrent anywhere · ',
         h('button', { class: 'link', type: 'button', onclick: chooseFile }, 'choose file'), ' · ',
         h('button', { class: 'link', type: 'button', onclick: () => openMagnet(DEMO) }, 'load sample (Sintel)')))]
@@ -442,7 +514,7 @@ function homeView (c, items) {
     const recent = items.slice(0, 12)
     out.push(shelf('recent', recent.map(tile), { more: items.length > recent.length && h('a', { class: 'link more', href: href.list('files') }, 'all files') }))
   }
-  return out
+  return quiet ? [quiet, ...out] : out
 }
 
 function deckTile (x) {
@@ -808,7 +880,7 @@ function renderTorrent () {
   const name = e.n || t?.name || 'Waiting for metadata'
   document.title = (e.n || 'Torrent') + ' · Mote'
 
-  V.dot = h('span', { class: 'dot', 'aria-hidden': 'true' }); V.status = h('span', {}, 'Connecting…')
+  V.dot = h('span', { class: 'dot', 'aria-hidden': 'true' }); V.status = h('span', {}, LABEL.starting)
   V.peers = h('b', {}, '0'); V.down = h('b', {}, '0 B/s'); V.up = h('b', {}, '0 B/s'); V.cache = h('b', {}, '0 B')
   V.notice = h('div', { class: 'notice', hidden: true })
   const arrow = (glyph, word) => [h('span', { 'aria-hidden': 'true' }, glyph + ' '), h('span', { class: 'sr' }, word + ' ')]
@@ -842,10 +914,13 @@ function renderTorrent () {
     if (root) filesBox.append(h('div', { class: 'rootdir' }, icon('folder'), ' ', root))
     filesBox.append(build(top, null))
   } else {
-    filesBox.append(h('p', { class: 'empty' }, h('span', { class: 'spin', 'aria-hidden': 'true' }), 'Waiting for file list'))
+    filesBox.append(h('p', { class: 'empty' }, h('span', { class: 'dot wait', 'aria-hidden': 'true' }), LABEL.meta))
   }
-  view.replaceChildren(
-    h('a', { class: 'back', href: href.list('files') }, icon('back'), ' files'), head, stats, V.notice, filesBox,
+  // arriving by a share link or a torrent route without the bridge: say so, never block
+  const banner = ['banner', 'required'].includes(noticeFor('torrent')) &&
+    h('p', { class: 'notice bridgebar' }, NOTICE_TEXT.banner + ' ', h('button', { class: 'link', type: 'button', onclick: () => bridgeHelp() }, 'get the bridge'))
+  view.replaceChildren(...[
+    banner, h('a', { class: 'back', href: href.list('files') }, icon('back'), ' files'), head, stats, V.notice, filesBox].filter(Boolean),
     h('footer', { class: 'fine' }, 'Streamed data is temporary and discarded on exit. Only downloads are saved.'))
   const refocus = rowToRefocus(wantRowFocus, hash)
   if (refocus != null && theater.hidden && $('#modal').hidden && (document.activeElement === document.body || document.activeElement === view)) focusRow(refocus)
@@ -906,17 +981,23 @@ function updateLive () {
       V.down.textContent = fmtSpeed(t.downloadSpeed)
       V.up.textContent = fmtSpeed(t.uploadSpeed)
       V.cache.textContent = fmtBytes(t.downloaded)
-      const live = t.numPeers > 0 || (t.ready && t.files?.some(f => f.progress > 0))
-      V.dot.className = 'dot ' + (live ? 'live' : 'wait')
-      V.status.textContent = t.ready ? (live ? 'Connected' : 'Searching for peers') : 'Waiting for metadata'
-      const waited = (Date.now() - (t.__t0 || Date.now())) / 1000
-      V.notice.hidden = !(t.numPeers === 0 && waited > 25)
-      if (!V.notice.hidden && !V.notice.firstChild) {
-        if (engine.mode === 'bridge') V.notice.textContent = 'No peers yet. The swarm may be inactive.'
-        else V.notice.replaceChildren('No WebRTC peers yet. Swarms with only TCP/UDP peers need the bridge. ', h('button', { class: 'link', onclick: () => bridgeHelp() }, 'Get the bridge'))
-      }
-    } else {
-      V.dot.className = 'dot'; V.status.textContent = S.connecting.has(hash) ? 'Connecting…' : 'Offline · saved file list'
+    }
+    // the same words as the player's loader (stages.js), so the two never disagree
+    const line = torrentLine({
+      torrent: !!t,
+      connecting: S.connecting.has(hash),
+      metadata: !!t?.ready,
+      peers: t?.numPeers || 0,
+      received: t?.ready && t.files?.some(f => f.progress > 0) ? 1 : (t?.downloaded || 0),
+      waited: t ? (Date.now() - (t.__t0 || Date.now())) / 1000 : 0,
+      mode: engine.mode === 'bridge' ? 'bridge' : 'webrtc'
+    })
+    V.dot.className = 'dot ' + (line.tone === 'off' ? '' : line.tone)
+    if (V.status.textContent !== line.text) V.status.textContent = line.text
+    V.notice.hidden = !line.notice
+    if (line.notice && V.notice.dataset.text !== line.notice.text) {
+      V.notice.dataset.text = line.notice.text
+      V.notice.replaceChildren(line.notice.text + ' ', line.notice.hint === 'bridge' ? h('button', { class: 'link', type: 'button', onclick: () => bridgeHelp() }, 'get the bridge') : '')
     }
     for (const [idx, { row, bar }] of V.rows) {
       const d = S.dl.get(key(hash, idx))
@@ -957,9 +1038,15 @@ function openTheater (hash, idx) {
   disposeTheater()
   const e = lib.get(hash); const f = e.files[idx]
   S.video = { hash, idx }
-  const spin = h('div', { class: 'buffer', role: 'status' }, h('div', { class: 'spin' }), h('span', {}, 'Searching for peers'))
-  tv = { hash, idx, spin, stage: h('div', { class: 'stage' }, spin) }
-  tv.status = h('span', {})
+  const loader = makeLoader()
+  // phase 'start' until every step of the loader is done; then 'playing'. seek: { at, resume, since } while a
+  // seek is being buffered. fx: the audio conversion's progress (stages.js `fix`).
+  tv = {
+    hash, idx, kind: f.m.kind, loader, stage: h('div', { class: 'stage held' }, loader.el),
+    phase: 'start', wantPlay: true, seek: null, stall: false, stallAt: 0, verdict: null, fx: null, error: null, loaded: false,
+    opened: Date.now(), recv: -1, recvAt: Date.now(), activeId: null, activeAt: Date.now(), noticeShown: false, noticeUntil: 0,
+    codec: f.m.acodec || null
+  }
   tv.fixBtn = h('button', { class: 'btn sec sm', type: 'button', title: 'Convert the audio track on this device. Needed for AC3/DTS, which browsers cannot decode.', onclick: () => fixAudio(tv) }, 'fix audio')
   tv.prev = ib('prev', 'Previous', () => step(-1), { tip: 'Previous (p)' })
   tv.next = ib('next', 'Next', () => step(1), { tip: 'Next (n)' })
@@ -972,7 +1059,7 @@ function openTheater (hash, idx) {
         ib('download', 'Download', () => saveFile(hash, idx)))),
     tv.stage, h('footer', {},
       f.m.kind === 'video' && tv.fixBtn,
-      tv.status,
+      loader.live,
       h('span', { style: { marginLeft: 'auto' } }, f.m.show ? `${f.m.show} · S${f.m.season}E${f.m.episode} · ` : '', fmtBytes(f.l))))
   if (theater.hidden) {
     theaterOpener = document.activeElement
@@ -985,6 +1072,131 @@ function openTheater (hash, idx) {
   // swallows the arrows (keys.js onControl), so Space would close the player instead of pausing it.
   if (theaterTakesFocus(theater.contains(document.activeElement), !$('#modal').hidden)) theater.focus()
   syncStep()
+  const mine = tv
+  mine.tick = setInterval(() => tickTheater(mine), 250)
+  tickTheater(mine)
+}
+
+/* ---- the loader: one step list and one progress line, for the start and for seeks ---- */
+
+function makeLoader () {
+  const L = {}
+  L.head = h('span', { class: 'lh' }); L.pos = h('span', { class: 'lpos' })
+  L.bar = h('i'); L.line = h('div', { class: 'lline', 'aria-hidden': 'true' }, L.bar)
+  L.detail = h('p', { class: 'ldetail' })
+  L.steps = h('ol', { class: 'lsteps' })
+  L.acts = h('div', { class: 'lact' })
+  L.el = h('div', { class: 'loader', hidden: true }, h('div', { class: 'lbox' }, h('div', { class: 'lhead' }, L.head, L.pos), L.line, L.detail, L.steps, L.acts))
+  // Announces step changes only, never the ticking numbers. Outside the loader so hiding it does not silence it.
+  L.live = h('span', { class: 'sr', role: 'status', 'aria-live': 'polite' })
+  return L
+}
+
+const setText = (el, text) => { if (el.textContent !== text) el.textContent = text }
+const STATE_WORD = { done: 'done', active: 'in progress', pending: 'waiting', failed: 'failed' }
+
+function renderLoader (mine, r, show) {
+  const L = mine.loader
+  mine.stage.classList.toggle('held', mine.phase === 'start' && !r.error)
+  if (r.announce !== L.said) { L.said = r.announce; L.live.textContent = r.announce }
+  L.el.hidden = !show
+  if (!show) return
+  const notice = r.done && r.notice
+  L.el.classList.toggle('compact', r.compact || r.done)
+  setText(L.head, r.headline)
+  setText(L.pos, r.position && r.position.of > 1 ? `${r.position.n} of ${r.position.of}` : '')
+  setText(L.detail, notice || r.detail)
+  const act = r.steps.find(s => s.state === 'active')
+  L.detail.classList.toggle('warn', !!(act?.warn || r.error || notice))
+  L.line.hidden = !!r.error || !!notice
+  L.line.classList.toggle('ind', r.fraction == null && !r.done)
+  L.bar.style.width = r.fraction != null ? (r.fraction * 100).toFixed(1) + '%' : ''
+  L.steps.hidden = r.compact || r.done
+  const stepKey = r.steps.map(s => s.id + s.state + s.label).join('|')
+  if (stepKey !== L.stepKey) {
+    L.stepKey = stepKey
+    L.steps.replaceChildren(...r.steps.map(s => h('li', { class: s.state, data: { id: s.id } },
+      h('span', { class: 'mk', 'aria-hidden': 'true' }), h('span', { class: 'll' }, s.label, h('span', { class: 'sr' }, ', ' + STATE_WORD[s.state])), h('span', { class: 'ld' }))))
+  }
+  for (const s of r.steps) {
+    const li = L.steps.querySelector(`[data-id="${s.id}"] .ld`)
+    if (li) setText(li, s.state === 'done' ? s.detail : s.state === 'failed' ? 'failed' : '')
+  }
+  const actKey = r.actions.join() + r.hint
+  if (actKey !== L.actKey) {
+    L.actKey = actKey
+    L.acts.replaceChildren(...[
+      r.hint === 'bridge' && h('button', { class: 'link', type: 'button', onclick: () => bridgeHelp() }, 'get the bridge'),
+      r.actions.includes('skip-audio') && h('button', { class: 'btn sec sm', type: 'button', onclick: () => skipAudio(mine) }, 'play without sound'),
+      r.actions.includes('close') && h('button', { class: 'btn sec sm', type: 'button', onclick: () => closeTheater(true) }, 'cancel')
+    ].filter(Boolean))
+  }
+}
+
+// Seconds buffered past the playhead, and whether the element can play there.
+function mediaFacts (v) {
+  if (!v || v.readyState < 1) return null
+  const t = v.currentTime
+  let ahead = 0
+  for (let i = 0; i < v.buffered.length; i++) if (v.buffered.start(i) <= t + 0.1 && v.buffered.end(i) >= t) ahead = v.buffered.end(i) - t
+  return { loaded: true, ready: v.readyState >= 3, enough: v.readyState >= 4, ahead, left: isFinite(v.duration) ? v.duration - t : Infinity }
+}
+
+// Everything the loader needs to know, as plain values (stages.js turns them into steps).
+function factsOf (mine) {
+  const t = S.live.get(mine.hash)
+  const f = t?.ready ? t.files[mine.idx] : null
+  const now = Date.now()
+  const received = f?.downloaded || 0
+  if (received !== mine.recv) { mine.recv = received; mine.recvAt = now }
+  const player = mine.player && !mine.player.closed ? mine.player : null
+  const seek = mine.seek ? { at: mine.seek.at } : mine.phase === 'playing' && (mine.stall || player?.holding) ? { at: null } : null
+  let fix = mine.fx ? { ...mine.fx, codec: mine.codec } : null
+  if (seek) fix = player ? { phase: 'convert', ready: player.ahead(), need: AUDIO_AHEAD } : null
+  else if (player && fix?.phase === 'convert') fix.ready = player.ahead()
+  return {
+    kind: mine.kind,
+    mode: engine.mode === 'bridge' ? 'bridge' : 'webrtc',
+    seek,
+    peers: t?.numPeers || 0,
+    waited: (now - (t?.__t0 || mine.opened)) / 1000,
+    metadata: !!t?.ready,
+    received,
+    size: f?.length || 0,
+    speed: t?.downloadSpeed || 0,
+    idle: (now - Math.max(mine.recvAt, mine.activeAt)) / 1000,
+    media: mine.kind === 'video' ? mediaFacts(mine.video) : mine.loaded ? { ready: true } : null,
+    audio: mine.verdict,
+    fix,
+    error: mine.error
+  }
+}
+
+// Runs four times a second while the theater is open, and on the events that matter. Starts playback
+// once the start pipeline is done, resumes it once a seek's is.
+function tickTheater (mine) {
+  if (tv !== mine) return clearInterval(mine.tick)
+  const r = pipeline(factsOf(mine))
+  const now = Date.now()
+  const act = r.steps.find(s => s.state === 'active')?.id || null
+  if (act !== mine.activeId) { mine.activeId = act; mine.activeAt = now }
+  const v = mine.video
+  if (r.done && mine.phase === 'start' && (v || mine.kind !== 'video')) {
+    mine.phase = 'playing'
+    if (v && mine.wantPlay) { mine.wantPlay = false; v.play().catch(() => {}) } // may be refused without a user gesture: the controls are there
+  } else if (r.done && mine.seek) {
+    const go = mine.seek.resume
+    mine.seek = null
+    if (go) v.play().catch(() => {})
+  }
+  if (r.notice && !mine.noticeShown) { mine.noticeShown = true; mine.noticeUntil = now + 6000 }
+  // a seek inside what is already buffered finishes at once: do not flash the loader for it
+  const since = mine.seek ? mine.seek.since : mine.stall ? mine.stallAt : 0
+  // only while something is actually being waited for: ordinary playback with a short buffer is not loading
+  const busy = mine.phase === 'start' || !!mine.seek || !!mine.stall || !!mine.player?.holding
+  const show = !!r.error || (busy && !r.done && (mine.phase === 'start' || now - since > 300)) || (r.done && now < mine.noticeUntil)
+  renderLoader(mine, r, show)
+  return r
 }
 
 // Previous/next in catalog order: the next episode may be in another torrent, the next track on
@@ -1008,30 +1220,43 @@ async function fillTheater (t, idx, kind) {
   const mine = tv
   if (kind === 'image') {
     const img = h('img', { src: url, alt: f.name })
-    img.onload = () => mine.spin.remove()
+    img.onload = () => { mine.loaded = true; tickTheater(mine) }
+    img.onerror = () => { mine.error = 'This image could not be shown.'; tickTheater(mine) }
     mine.stage.append(img); return
   }
   if (kind === 'text') {
-    try { const b = await readRange(f, 0, 1 << 20, 30000); mine.spin.remove(); mine.stage.append(h('pre', {}, new TextDecoder().decode(b))) } catch { toast('Could not read file', 'bad') }
+    try { const b = await readRange(f, 0, 1 << 20, 30000); mine.stage.append(h('pre', {}, new TextDecoder().decode(b))); mine.loaded = true } catch { mine.error = 'Could not read this file.' }
+    tickTheater(mine)
     return
   }
   if (mine.video) return
   const v = h('video', { controls: true, playsinline: true, preload: 'auto', crossorigin: 'anonymous' })
   mine.video = v
-  gate(mine, 'Checking audio…')
-  // nothing may start before we know the audio is usable (or the converted audio is ahead)
-  v.addEventListener('play', () => { if (mine.gate && !mine.player) v.pause() })
-  v.addEventListener('waiting', () => { if (!mine.gate) { mine.spin.lastChild.textContent = 'Buffering…'; mine.spin.style.display = '' } })
+  // Nothing plays until the loader's steps are done: a play before that (autoplay, a key, the
+  // controls) is remembered and honoured when they are.
+  v.addEventListener('play', () => {
+    if (mine.phase !== 'start' && !mine.seek) return
+    if (mine.seek) mine.seek.resume = true; else mine.wantPlay = true
+    v.pause()
+    tickTheater(mine)
+  })
+  // After a seek, hold playback until the new position is buffered (and converted, when converting).
+  v.addEventListener('seeking', () => {
+    if (mine.phase !== 'playing') return
+    mine.stall = false
+    if (mine.seek) mine.seek.at = v.currentTime
+    else mine.seek = { at: v.currentTime, resume: !v.paused, since: Date.now() }
+    if (!v.paused) v.pause()
+  })
+  v.addEventListener('seeked', () => tickTheater(mine))
+  v.addEventListener('waiting', () => { if (mine.phase === 'playing' && !mine.seek && !v.seeking && !mine.stall) { mine.stall = true; mine.stallAt = Date.now() } })
   v.addEventListener('playing', () => {
-    if (!mine.gate) mine.spin.style.display = 'none'
+    mine.stall = false
     if (!mine.watch) mine.watch = setInterval(() => watchAudio(t, idx, v, mine), 1000)
   })
-  v.addEventListener('canplay', () => { if (!mine.gate) mine.spin.style.display = 'none' })
   v.addEventListener('error', () => {
-    mine.gate = false
-    mine.spin.style.display = ''
-    mine.spin.firstChild.className = ''
-    mine.spin.lastChild.textContent = 'This browser cannot play .' + (f.name.split('.').pop() || '?') + ' files. Download to play elsewhere.'
+    mine.error = 'This browser cannot play .' + (f.name.split('.').pop() || '?') + ' files. Download to play elsewhere.'
+    tickTheater(mine)
   })
   v.addEventListener('loadedmetadata', () => {
     const e = lib.get(t.infoHash); const rec = e?.files?.[idx]
@@ -1051,32 +1276,17 @@ async function fillTheater (t, idx, kind) {
   loadSubtitles(t, idx, v)
 
   // Decide BEFORE anything plays whether the browser can decode this file's audio.
-  const verdict = await probeAudio(url)
+  const verdict = await probeAudio(url, () => tv !== mine)
   if (tv !== mine) return
-  if (verdict === 'silent' || (verdict === 'unknown' && hintsUndecodableAudio(f.path))) {
-    const a = lib.get(t.infoHash)?.files?.[idx]?.m.acodec
-    toast(`Audio${a ? ' (' + a + ')' : ''} is not decodable in browsers. Converting; playback starts when ready.`)
-    fixAudio(mine, true)
-  } else {
-    ungate(mine)
-    v.play().catch(() => {}) // may be blocked without a user gesture; controls stay visible
-  }
+  mine.verdict = verdict
+  if (verdict === 'silent' || (verdict === 'unknown' && hintsUndecodableAudio(f.path))) fixAudio(mine, true)
+  tickTheater(mine)
 }
 
-function gate (mine, text) {
-  mine.gate = true
-  mine.spin.style.display = ''
-  mine.spin.firstChild.className = 'spin'
-  mine.spin.lastChild.textContent = text
-}
-function ungate (mine) {
-  mine.gate = false
-  mine.spin.style.display = 'none'
-}
-
-// Play the file muted in a hidden element for a moment and see whether any audio gets decoded.
-// Chromium: webkitAudioDecodedByteCount; Firefox: mozHasAudio. 'unknown' elsewhere.
-async function probeAudio (url, maxMs = 9000) {
+// Play the file muted in a hidden element and see whether any audio gets decoded.
+// Chromium: webkitAudioDecodedByteCount; Firefox: mozHasAudio. 'unknown' elsewhere. The 9 s budget
+// starts once the element has data: with slow peers the first frame can take far longer than that.
+async function probeAudio (url, gone = () => false, maxMs = 9000) {
   const p = document.createElement('video')
   const moz = 'mozHasAudio' in p
   if (p.webkitAudioDecodedByteCount === undefined && !moz) return 'unknown'
@@ -1086,13 +1296,16 @@ async function probeAudio (url, maxMs = 9000) {
   try {
     p.src = url
     await p.play().catch(() => {})
-    const t0 = Date.now()
-    while (Date.now() - t0 < maxMs) {
+    const begun = Date.now()
+    let t0 = begun
+    while (!gone() && Date.now() - begun < 300000) {
       await sleep(250)
       if (p.error) return 'unknown'
       if (moz) { if (p.readyState >= 1) return p.mozHasAudio ? 'ok' : 'silent'; continue }
+      if (p.readyState < 2) { t0 = Date.now(); continue }
       if (p.webkitAudioDecodedByteCount > 0) return 'ok'
       if (p.currentTime > 1.5) return 'silent' // 1.5 s of video decoded and not one byte of audio
+      if (Date.now() - t0 > maxMs) return 'unknown'
     }
     return 'unknown'
   } finally { p.pause(); p.removeAttribute('src'); p.load(); p.remove() }
@@ -1101,36 +1314,32 @@ async function probeAudio (url, maxMs = 9000) {
 // Mid-playback safety net (probe inconclusive, or the audio vanished later).
 function watchAudio (t, idx, v, mine) {
   if (tv !== mine) return clearInterval(mine.watch)
-  if (mine.fixing || mine.player || mine.autoTried || mine.gate || v.paused || v.currentTime < 3) return
+  if (mine.fixing || mine.player || mine.autoTried || mine.phase !== 'playing' || mine.seek || v.paused || v.currentTime < 3) return
   let silent
   if (v.webkitAudioDecodedByteCount !== undefined) silent = v.webkitAudioDecodedByteCount === 0
   else if (v.mozHasAudio === false) silent = true
   else silent = hintsUndecodableAudio(t.files[idx]?.path)
   if (!silent) { if (v.currentTime > 12) clearInterval(mine.watch); return }
   mine.autoTried = true; clearInterval(mine.watch)
-  toast('No decodable audio. Paused while it is converted.')
-  fixAudio(mine, false)
+  fixAudio(mine, false) // the loader comes back and says why
 }
 
 // Copy the file into temporary OPFS, then PcmPlayer (ffmpeg.wasm) converts its first audio track chunk by chunk.
-// Video + audio are held until ~20 s of converted audio is ahead of the playhead, and held again if it runs low.
+// The loader holds video + audio until ~20 s of converted audio is ahead of the playhead; the player holds
+// again if it runs low. Progress is reported as structured facts (stages.js words them).
 const MAX_MKV_HEAD = 64 * 1024 * 1024 // header (incl. attachments) kept in memory for in-place conversion
 async function fixAudio (mine, auto = false) {
   if (!mine?.video) return
-  if (mine.fixing) { mine.abort?.abort(); mine.player?.destroy(); mine.player = null; return }
+  if (mine.fixing) return skipAudio(mine)
   if (mine.player) return toast('Audio is already converted.')
   const v = mine.video; const hash = mine.hash; const idx = mine.idx
   const f = S.live.get(hash)?.files?.[idx]
   if (!f) return
-  const wantPlay = auto || !v.paused
-  const say = s => {
-    if (tv !== mine) return
-    mine.status.textContent = s
-    if (s) { mine.spin.style.display = ''; mine.spin.lastChild.textContent = s } else if (!mine.gate) mine.spin.style.display = 'none'
-  }
-  mine.fixing = true; mine.fixBtn.textContent = 'cancel'; mine.fixBtn.classList.add('sec')
-  gate(mine, 'Preparing audio…')
+  if (mine.phase === 'playing') { mine.wantPlay = auto || !v.paused; mine.phase = 'start'; mine.seek = null; mine.stall = false }
   if (!v.paused) v.pause()
+  const set = fx => { if (tv === mine && mine.fx?.phase !== 'off') mine.fx = fx }
+  mine.fx = { phase: 'index' }; mine.noticeShown = false
+  mine.fixing = true; mine.fixBtn.textContent = 'cancel'
   let ok = false
   try {
     if (v.readyState < 1) await new Promise(r => v.addEventListener('loadedmetadata', r, { once: true }))
@@ -1140,7 +1349,7 @@ async function fixAudio (mine, auto = false) {
     // (or an MKV without a usable index) is copied whole into temporary storage first, which is slow.
     let source = null
     if (/\.(mkv|mka|webm)$/i.test(f.path)) {
-      say('Preparing audio… reading the file index')
+      set({ phase: 'index' })
       const signal = mine.abort.signal
       const read = (start, length) => readRange(f, start, start + length - 1, 120000, signal) // rejects once cancelled
       const mkv = await import('./mkv.js')
@@ -1155,30 +1364,41 @@ async function fixAudio (mine, auto = false) {
       const fh = await root.getFileHandle(mine.opfsName, { create: true })
       const w = await fh.createWritable()
       let n = 0
-      say('Preparing audio… copying 0%')
-      const counter = new TransformStream({ transform (c, ctl) { n += c.length; say(`Preparing audio… copying ${Math.floor(n / f.length * 100)}%`); ctl.enqueue(c) } })
+      set({ phase: 'copy', done: 0, total: f.length })
+      const counter = new TransformStream({ transform (c, ctl) { n += c.length; set({ phase: 'copy', done: n, total: f.length }); ctl.enqueue(c) } })
       await f.stream().pipeThrough(counter).pipeTo(w, { signal: mine.abort.signal })
       source = await fh.getFile()
     }
-    say('Preparing audio… loading converter (first use, ~32 MB)')
-    const player = new fx.PcmPlayer(source, v, say)
+    if (tv !== mine || mine.abort.signal.aborted) return
+    set({ phase: 'loader' })
+    const player = new fx.PcmPlayer(source, v, set)
     mine.player = player
-    player.onFail = err => { if (tv === mine && !/terminate/i.test(err.message || '')) toast('Could not fix audio: ' + (err.message || err), 'bad') }
-    await player.start(wantPlay) // resolves when enough audio is ready and playback has been released
+    player.onFail = err => console.warn('fix audio', err) // the loader says so
+    // false: the loader starts playback once every step is done, not the player
+    await player.start(false)
     ok = !player.closed
   } catch (err) {
-    if (tv === mine && err.name !== 'AbortError' && !/terminate/i.test(err.message || '')) toast('Could not fix audio: ' + (err.message || err), 'bad')
+    if (err.name !== 'AbortError' && !/terminate/i.test(err.message || '')) console.warn('fix audio', err)
   } finally {
     mine.fixing = false
-    if (!ok) mine.player = null
+    if (!ok) { mine.player = null; set({ phase: 'failed' }) } // silent playback beats a frozen video
     if (tv === mine) {
-      ungate(mine)
       mine.fixBtn.textContent = ok ? 'audio fixed' : 'fix audio'
       mine.fixBtn.disabled = ok
-      if (ok) mine.status.textContent = ''
-      else { mine.status.textContent = ''; if (wantPlay) v.play().catch(() => {}) } // give up gracefully: silent playback beats a frozen video
+      tickTheater(mine)
     }
   }
+}
+
+// "play without sound": stop converting and let the loader finish without it.
+function skipAudio (mine) {
+  mine.fx = { phase: 'off' }
+  mine.autoTried = true // an explicit choice: the mid-playback watcher must not start converting again
+  if (mine.fixBtn && !mine.fixing) { mine.fixBtn.textContent = 'fix audio'; mine.fixBtn.disabled = false } // manual retry stays possible
+  mine.abort?.abort()
+  mine.player?.destroy(); mine.player = null
+  if (mine.fixing) import('./fixaudio.js').then(fx => fx.cancel())
+  tickTheater(mine)
 }
 
 function captureThumb (hash, idx, v) {
@@ -1208,7 +1428,7 @@ async function loadSubtitles (t, idx, v) {
 
 function disposeTheater () {
   if (!tv) return
-  clearInterval(tv.watch)
+  clearInterval(tv.watch); clearInterval(tv.tick)
   tv.abort?.abort()
   tv.player?.destroy()
   if (tv.fixing) import('./fixaudio.js').then(fx => fx.cancel())
@@ -1470,10 +1690,12 @@ lib.onError(() => { if (!storageWarned) { storageWarned = true; toast('Local sto
 await lib.load()
 if (lib.status().readOnly) toast('Library was written by a newer version of Mote. Changes here are not saved.', 'bad')
 await engine.init() // bridge probe works on plain http too (e.g. a phone on the LAN); only in-page WebTorrent needs a secure context
+platform = await currentPlatform()
 renderMode()
 if (!engine.supported() && !location.hash.startsWith('#b=')) {
+  // no in-page streaming here (plain http): the bridge is the only way, so that is all this shows
   renderTabs(parseRoute(''))
-  view.replaceChildren(h('p', { class: 'notice' }, 'In-browser streaming needs a secure context (https or localhost). Otherwise start mote-bridge and open its pairing link.'))
+  view.replaceChildren(...homeView(cat(), lib.all()))
 } else {
   await route()
 }

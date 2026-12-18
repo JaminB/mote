@@ -1,0 +1,236 @@
+import { describe, it, expect } from 'vitest'
+import { pipeline, torrentLine, LABEL, WARN, START_AHEAD, SEEK_AHEAD, AUDIO_AHEAD, NO_PEERS_AFTER, SLOW_META_AFTER, STALL_AFTER } from '../js/stages.js'
+
+const ids = r => r.steps.map(s => s.id)
+const states = r => Object.fromEntries(r.steps.map(s => [s.id, s.state]))
+const media = (ahead, extra = {}) => ({ loaded: true, ready: true, ahead, left: 600, ...extra })
+// a video start where everything before the step under test is done
+const base = { kind: 'video', mode: 'webrtc', peers: 3, metadata: true, size: 1e9, received: 5e6, speed: 2e6 }
+
+describe('pipeline: start of a video', () => {
+  it('begins with finding peers, everything else pending, an indeterminate line', () => {
+    const r = pipeline({ kind: 'video' })
+    expect(ids(r)).toEqual(['peers', 'meta', 'buffer', 'audio'])
+    expect(states(r)).toEqual({ peers: 'active', meta: 'pending', buffer: 'pending', audio: 'pending' })
+    expect(r.headline).toBe(LABEL.peers)
+    expect(r.position).toEqual({ n: 1, of: 4 })
+    expect(r.fraction).toBeNull()
+    expect(r.done).toBe(false)
+    expect(r.detail).toBe('webrtc peers only')
+    expect(r.actions).toEqual(['close'])
+    expect(r.compact).toBe(false)
+  })
+
+  it('names the bridge transports in bridge mode', () => {
+    expect(pipeline({ mode: 'bridge' }).detail).toBe('tcp, utp and dht')
+  })
+
+  it('counts peers once found, then waits for file details', () => {
+    const r = pipeline({ kind: 'video', peers: 2 })
+    expect(states(r)).toMatchObject({ peers: 'done', meta: 'active' })
+    expect(r.steps[0].detail).toBe('2 peers')
+    expect(r.detail).toBe('file list and sizes')
+  })
+
+  it('treats received data as found peers even when the count reads zero', () => {
+    expect(pipeline({ received: 10, metadata: true, size: 0 }).steps[0]).toMatchObject({ state: 'done', detail: 'receiving data' })
+    expect(pipeline({ received: 10, metadata: true }).steps[1].detail).toBe('')
+  })
+
+  it('warns, with the bridge hint, when no WebRTC peer turns up', () => {
+    const r = pipeline({ waited: NO_PEERS_AFTER })
+    expect(r.steps[0]).toMatchObject({ state: 'active', warn: true, detail: WARN.peersWebrtc, hint: 'bridge' })
+    expect(r.hint).toBe('bridge')
+    expect(r.announce).toBe(LABEL.peers + '. ' + WARN.peersWebrtc)
+  })
+
+  it('warns without the hint in bridge mode', () => {
+    const r = pipeline({ waited: NO_PEERS_AFTER, mode: 'bridge' })
+    expect(r.steps[0]).toMatchObject({ warn: true, detail: WARN.peersBridge, hint: null })
+    expect(r.hint).toBeNull()
+  })
+
+  it('warns when peers never send the file details', () => {
+    expect(pipeline({ peers: 1, waited: SLOW_META_AFTER - 1 }).steps[1].warn).toBe(false)
+    expect(pipeline({ peers: 1, waited: SLOW_META_AFTER }).steps[1]).toMatchObject({ warn: true, detail: WARN.meta })
+  })
+
+  it('buffers by received bytes before the element knows the duration (no fake percentage)', () => {
+    const r = pipeline({ ...base })
+    expect(r.headline).toBe(LABEL.buffer)
+    expect(r.detail).toBe('4.8 MB received · 1.9 MB/s · 3 peers')
+    expect(r.fraction).toBeNull()
+    expect(r.steps[1].detail).toBe('954 MB') // file details show the size
+  })
+
+  it('buffers by seconds once it does, with an honest fraction', () => {
+    const r = pipeline({ ...base, media: media(1, { ready: true }) })
+    expect(r.detail).toBe(`1.0 s of ${START_AHEAD} s · 1.9 MB/s`)
+    expect(r.fraction).toBeCloseTo(1 / START_AHEAD)
+    const notReady = pipeline({ ...base, media: media(9, { ready: false }) })
+    expect(notReady.headline).toBe(LABEL.buffer) // enough seconds, but the element cannot play yet
+    expect(notReady.detail).toBe('9.0 s buffered · preparing the picture')
+    expect(notReady.fraction).toBeNull() // no false "full" bar while it waits
+  })
+
+  it('finishes buffering at the target, or at the end of a short file', () => {
+    expect(pipeline({ ...base, media: media(START_AHEAD) }).steps[2]).toMatchObject({ state: 'done', detail: '4.0 s ahead' })
+    expect(pipeline({ ...base, media: media(1.9, { left: 2 }) }).steps[2]).toMatchObject({ state: 'done', detail: 'to the end' })
+  })
+
+  it('also finishes when the browser says it can play through, as long as something is buffered', () => {
+    expect(pipeline({ ...base, media: media(1, { enough: true }) }).steps[2]).toMatchObject({ state: 'done', detail: '1.0 s ahead' })
+    expect(pipeline({ ...base, media: media(0, { enough: true }) }).steps[2].state).toBe('active')
+  })
+
+  it('says when the download stalls', () => {
+    const r = pipeline({ ...base, idle: STALL_AFTER })
+    expect(r.steps[2]).toMatchObject({ warn: true, detail: WARN.stall })
+  })
+
+  it('checks audio after the video is buffered, and is done when it is decodable', () => {
+    const r = pipeline({ ...base, media: media(5) })
+    expect(r.headline).toBe(LABEL.audio)
+    expect(r.position).toEqual({ n: 4, of: 4 })
+    const ok = pipeline({ ...base, media: media(5), audio: 'ok' })
+    expect(ok.done).toBe(true)
+    expect(ok.headline).toBe(LABEL.ready)
+    expect(ok.steps[3].detail).toBe('decodable')
+    expect(ok.position).toBeNull()
+    expect(ok.fraction).toBeNull()
+    expect(ok.announce).toBe(LABEL.ready)
+    expect(ok.notice).toBeNull()
+    expect(ok.detail).toBe('')
+  })
+
+  it('plays as is when the check is inconclusive and nothing hints at a bad codec', () => {
+    const r = pipeline({ ...base, media: media(5), audio: 'unknown' })
+    expect(r.done).toBe(true)
+    expect(r.steps[3].detail).toBe('could not tell; playing as is')
+  })
+
+  it('a step can finish before an earlier one; the first unfinished step is the active one', () => {
+    const r = pipeline({ ...base, audio: 'ok' })
+    expect(states(r)).toEqual({ peers: 'done', meta: 'done', buffer: 'active', audio: 'done' })
+  })
+})
+
+describe('pipeline: preparing audio', () => {
+  const fixing = fix => pipeline({ ...base, media: media(5), audio: 'silent', fix: { codec: 'AC3', ...fix } })
+
+  it('appears only when the audio has to be converted', () => {
+    expect(ids(pipeline({ ...base, audio: 'ok' }))).not.toContain('fix')
+    const r = fixing({ phase: 'index' })
+    expect(ids(r)).toEqual(['peers', 'meta', 'buffer', 'audio', 'fix'])
+    expect(r.steps[3].detail).toBe('AC3 needs converting')
+    expect(r.headline).toBe(LABEL.fix)
+    expect(r.detail).toBe('reading the file index')
+    expect(r.fraction).toBeNull()
+    expect(r.actions).toEqual(['skip-audio', 'close'])
+  })
+
+  it('names the audio generically when the codec is unknown', () => {
+    expect(pipeline({ ...base, media: media(5), audio: 'silent', fix: { phase: 'index' } }).steps[3].detail).toBe('needs converting')
+  })
+
+  it('reports copying with a real percentage', () => {
+    const r = fixing({ phase: 'copy', done: 250, total: 1000 })
+    expect(r.detail).toBe('copying the file to temporary storage · 25%')
+    expect(r.fraction).toBe(0.25)
+  })
+
+  it('reports loading the converter as indeterminate', () => {
+    const r = fixing({ phase: 'loader' })
+    expect(r.detail).toMatch(/loading the converter/)
+    expect(r.fraction).toBeNull()
+  })
+
+  it(`holds until ${AUDIO_AHEAD} s of converted audio are ahead`, () => {
+    const r = fixing({ phase: 'convert', ready: 7.6, need: AUDIO_AHEAD })
+    expect(r.detail).toBe(`7 s of ${AUDIO_AHEAD} s converted`)
+    expect(r.fraction).toBeCloseTo(7.6 / AUDIO_AHEAD)
+    expect(r.done).toBe(false)
+    expect(fixing({ phase: 'convert' }).detail).toBe(`0 s of ${AUDIO_AHEAD} s converted`) // need defaults to the rule
+    const ready = fixing({ phase: 'convert', ready: Infinity, need: AUDIO_AHEAD })
+    expect(ready.done).toBe(true)
+    expect(ready.steps[4].detail).toBe('converted ahead')
+  })
+
+  it('is done once converted or skipped', () => {
+    expect(fixing({ phase: 'done' })).toMatchObject({ done: true, notice: null })
+    expect(fixing({ phase: 'off' }).steps[4].detail).toBe('skipped: playing without sound')
+  })
+
+  it('a failed conversion does not block: it says so and lets playback go on silently', () => {
+    const r = fixing({ phase: 'failed' })
+    expect(r.done).toBe(true)
+    expect(r.steps[4]).toMatchObject({ state: 'failed', detail: WARN.fixFailed })
+    expect(r.notice).toBe(WARN.fixFailed)
+    expect(r.announce).toBe(WARN.fixFailed)
+  })
+})
+
+describe('pipeline: seeking and stalls', () => {
+  it('uses a short pipeline in compact form', () => {
+    const r = pipeline({ ...base, seek: { at: 754 }, media: media(0.5) })
+    expect(r.compact).toBe(true)
+    expect(ids(r)).toEqual(['buffer'])
+    expect(r.headline).toBe('buffering at 12:34')
+    expect(r.detail).toBe(`0.5 s of ${SEEK_AHEAD} s · 1.9 MB/s`)
+    expect(r.actions).toEqual([])
+  })
+
+  it('a stall without a seek is plain buffering', () => {
+    expect(pipeline({ seek: { at: null }, media: media(0) }).headline).toBe('buffering')
+  })
+
+  it('converts audio at the new position when audio is being converted', () => {
+    const r = pipeline({ ...base, seek: { at: 60 }, media: media(SEEK_AHEAD), fix: { phase: 'convert', ready: 4, need: AUDIO_AHEAD } })
+    expect(ids(r)).toEqual(['buffer', 'fix'])
+    expect(r.headline).toBe(LABEL.fixSeek)
+    expect(r.actions).toEqual(['skip-audio'])
+    expect(pipeline({ ...base, seek: { at: 60 }, media: media(SEEK_AHEAD), fix: { phase: 'convert', ready: 20, need: AUDIO_AHEAD } }).done).toBe(true)
+  })
+})
+
+describe('pipeline: images, text and errors', () => {
+  it('loads an image with a fraction of its size', () => {
+    const r = pipeline({ kind: 'image', peers: 1, metadata: true, size: 1000, received: 500 })
+    expect(ids(r)).toEqual(['peers', 'meta', 'load'])
+    expect(r.fraction).toBe(0.5)
+    expect(pipeline({ kind: 'image', peers: 1, metadata: true, size: 0 }).fraction).toBeNull()
+    expect(pipeline({ kind: 'image', peers: 1, metadata: true, media: { ready: true } }).done).toBe(true)
+    // an empty text file is shown without a single peer or byte: the loader must not sit on "finding peers"
+    expect(pipeline({ kind: 'text', peers: 0, received: 0, metadata: true, size: 0, media: { ready: true } }).done).toBe(true)
+    expect(pipeline({ kind: 'video', peers: 0, received: 0, metadata: true, media: { ready: true, loaded: true, ahead: 9, left: 99 } }).done).toBe(false)
+  })
+
+  it('loads text without a fraction (only its first megabyte is read)', () => {
+    expect(pipeline({ kind: 'text', peers: 1, metadata: true, size: 1000, received: 500 }).fraction).toBeNull()
+  })
+
+  it('an error replaces the headline and leaves only close', () => {
+    const r = pipeline({ ...base, error: 'This browser cannot play .avi files.' })
+    expect(r).toMatchObject({ done: false, headline: 'cannot play', detail: 'This browser cannot play .avi files.', fraction: null, actions: ['close'] })
+    expect(r.announce).toBe('cannot play. This browser cannot play .avi files.')
+  })
+})
+
+describe('torrentLine', () => {
+  it('uses the loader words', () => {
+    expect(torrentLine()).toEqual({ tone: 'off', text: LABEL.offline, notice: null })
+    expect(torrentLine({ connecting: true })).toEqual({ tone: 'wait', text: LABEL.starting, notice: null })
+    expect(torrentLine({ torrent: true })).toMatchObject({ tone: 'wait', text: LABEL.peers })
+    expect(torrentLine({ torrent: true, peers: 2 })).toMatchObject({ tone: 'wait', text: LABEL.meta })
+    expect(torrentLine({ torrent: true, peers: 2, metadata: true })).toMatchObject({ tone: 'live', text: LABEL.connected })
+    expect(torrentLine({ torrent: true, received: 5, metadata: true })).toMatchObject({ tone: 'live', text: LABEL.connected })
+    expect(torrentLine({ torrent: true, metadata: true })).toMatchObject({ tone: 'wait', text: LABEL.peers })
+  })
+
+  it('gives the same no-peers notice as the loader, with the bridge hint in WebRTC mode', () => {
+    expect(torrentLine({ torrent: true, waited: NO_PEERS_AFTER - 1 }).notice).toBeNull()
+    expect(torrentLine({ torrent: true, waited: NO_PEERS_AFTER }).notice).toEqual({ text: WARN.peersWebrtc, hint: 'bridge' })
+    expect(torrentLine({ torrent: true, waited: NO_PEERS_AFTER, mode: 'bridge' }).notice).toEqual({ text: WARN.peersBridge, hint: null })
+    expect(torrentLine({ torrent: true, peers: 1, waited: 99 }).notice).toBeNull()
+  })
+})

@@ -9,10 +9,11 @@ export const CH = 10 // seconds of audio per conversion chunk
 const SR = 48000
 const AHEAD = 90 // keep converting until this far past the playhead
 const BACK = 30 // keep this much behind the playhead (for small rewinds)
-const START = 20 // buffered seconds needed before (re)starting playback
+const START = AUDIO_AHEAD // buffered seconds needed before (re)starting playback (the loader shows the same rule)
 const MIN = 3 // below this while playing -> pause both and rebuffer
 
 import { clusterRange, MAX_SLICE } from './mkv.js'
+import { AUDIO_AHEAD } from './stages.js'
 
 const sleep = ms => new Promise(r => setTimeout(r, ms))
 
@@ -89,12 +90,13 @@ export class PcmPlayer {
   /**
    * source: either a disk-backed File of the whole media file, or { index, read } for a Matroska file,
    * where index comes from mkv.js and read(start, length) fetches bytes on demand (nothing is copied).
-   * video: the <video> to accompany. say(text): status sink.
+   * video: the <video> to accompany. report(progress): structured progress for the loader (stages.js),
+   * { phase: 'convert', ready, need } while holding, { phase: 'done' } once released, { phase: 'failed', error }.
    */
-  constructor (source, video, say = () => {}) {
+  constructor (source, video, report = () => {}) {
     if (source instanceof Blob) this.file = new File([source], 'input') // mounted read-only; ffmpeg probes content, so no extension needed
     else this.src = source
-    this.v = video; this.say = say
+    this.v = video; this.report = report
     this.chunks = new Map(); this.lastIdx = Infinity
     this.closed = false; this.holding = false; this.expectPause = false; this.want = false
     this.ctx = new AudioContext({ sampleRate: SR })
@@ -115,7 +117,7 @@ export class PcmPlayer {
     on('pause', () => { if (this.expectPause) this.expectPause = false; else this.want = false; this.stopAll() })
     on('waiting', () => this.stopAll())
     on('seeking', () => this.stopAll())
-    on('seeked', () => { if (!this.holding && !v.paused) { if (this.ahead() >= MIN) this.schedule(); else this.hold('Buffering audio…') } })
+    on('seeked', () => { if (!this.holding && !v.paused) { if (this.ahead() >= MIN) this.schedule(); else this.hold() } })
     on('ratechange', () => this.schedule())
     on('volumechange', () => { this.gain.gain.value = v.muted ? 0 : v.volume })
     on('ended', () => this.stopAll())
@@ -137,7 +139,7 @@ export class PcmPlayer {
 
   fail (e) {
     if (this.closed) return
-    this.say('Could not convert audio: ' + (e.message || e))
+    this.report({ phase: 'failed', error: e.message || String(e) })
     this.destroy()
     this.onFail(e)
     if (this.want) this.v.play().catch(() => {}) // fall back to silent playback rather than a frozen video
@@ -156,19 +158,19 @@ export class PcmPlayer {
     return Math.max(0, end - t)
   }
 
-  hold (msg) {
+  hold () {
     if (!this.holding) {
       this.holding = true
       if (!this.v.paused) { this.want = true; this.expectPause = true; this.v.pause() }
       this.stopAll()
     }
-    if (msg) this.say(msg)
+    this.report({ phase: 'convert', ready: Math.min(START, this.ahead()), need: START })
   }
 
   release () {
     this.holding = false
     this._ready?.(); this._ready = null
-    this.say('')
+    this.report({ phase: 'done' })
     if (this.want) this.v.play().catch(() => {})
   }
 
@@ -177,10 +179,10 @@ export class PcmPlayer {
     const a = this.ahead()
     if (this.holding) {
       if (a >= START) return this.release()
-      return this.say(`Converting audio… ${Math.min(START, Math.floor(a))}s of ${START}s ready before playback`)
+      return this.report({ phase: 'convert', ready: Math.min(START, a), need: START })
     }
     if (this.v.paused || this.v.seeking) return
-    if (a < MIN) return this.hold('Buffering audio…')
+    if (a < MIN) return this.hold()
     const exp = this.mb + (this.ctx.currentTime - this.cb) * this.v.playbackRate
     if (Math.abs(exp - this.v.currentTime) > 0.15) this.schedule() // video clock and audio clock drifted: re-lock
   }

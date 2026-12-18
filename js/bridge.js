@@ -2,7 +2,7 @@
 // the app uses (torrent: infoHash/ready/files/numPeers/…; file: path/length/stream()/streamURL).
 import { parseMagnet } from './codec.js'
 
-const KEY = 'mote:bridge'
+export const KEY = 'mote:bridge' // the pairing; app.js listens for it changing in another tab
 if (!localStorage.getItem(KEY) && localStorage.getItem('magnetic:bridge')) { // pre-rename pairing
   localStorage.setItem(KEY, localStorage.getItem('magnetic:bridge')); localStorage.removeItem('magnetic:bridge')
 }
