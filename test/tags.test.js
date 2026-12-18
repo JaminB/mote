@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { readRange, readTags, thumbnail } from '../js/tags.js'
+import { readRange, readTags, thumbnail, TAG_KEYS } from '../js/tags.js'
 
 const fileOf = (name, bytes) => ({
   name, length: bytes.length,
@@ -52,6 +52,27 @@ describe('readTags: ID3v2', () => {
     expect(await readTags(fileOf('a.mp3', new Uint8Array(50)))).toBeNull()
   })
   it('ignores formats it does not read', async () => expect(await readTags(fileOf('a.ogg', id3([])))).toBeNull())
+  it('reads disc numbers and the compilation flag (v2.4)', async () => {
+    const t = await readTags(fileOf('a.mp3', id3([id3Frame('TPOS', text('2/3')), id3Frame('TCMP', text('1'))])))
+    expect(t).toMatchObject({ disc: 2, comp: true })
+  })
+  it('reads disc and compilation frames in v2.3', async () => {
+    const t = await readTags(fileOf('a.mp3', id3([id3Frame('TPOS', text('1'), 3), id3Frame('TCMP', text('0'), 3), id3Frame('TPE2', text('VA'), 3)], 3)))
+    expect(t.disc).toBe(1)
+    expect(t.comp).toBeUndefined() // "0" is not a compilation
+    expect(t.albumArtist).toBe('VA')
+  })
+  it('reads v2.2 three-letter frames, including TPA and TCP', async () => {
+    const f22 = (id, body) => concat([enc(id), [(body.length >> 16) & 255, (body.length >> 8) & 255, body.length & 255], body])
+    const t = await readTags(fileOf('a.mp3', id3([f22('TT2', text('Old')), f22('TPA', text('3/4')), f22('TCP', text('1')), f22('TP2', text('Band'))], 2)))
+    expect(t).toMatchObject({ title: 'Old', disc: 3, comp: true, albumArtist: 'Band' })
+  })
+  it('leaves an unreadable disc number undefined', async () => {
+    expect((await readTags(fileOf('a.mp3', id3([id3Frame('TPOS', text('x'))])))).disc).toBeUndefined()
+  })
+  it('exports the keys a tag can teach', () => {
+    expect(TAG_KEYS).toEqual(['title', 'artist', 'album', 'albumArtist', 'track', 'disc', 'year', 'genre', 'comp'])
+  })
 })
 
 describe('readTags: FLAC', () => {
@@ -65,6 +86,10 @@ describe('readTags: FLAC', () => {
   it('reads vorbis comments', async () => {
     const bytes = concat([enc('fLaC'), block(0, new Uint8Array(34)), block(4, comments(['TITLE=Song', 'artist=Me', 'ALBUM=LP', 'ALBUMARTIST=Them', 'TRACKNUMBER=7', 'DATE=2001-05', 'GENRE=Rock', 'broken']), true)])
     expect(await readTags(fileOf('a.flac', bytes))).toMatchObject({ title: 'Song', artist: 'Me', album: 'LP', albumArtist: 'Them', track: 7, year: 2001, genre: 'Rock' })
+  })
+  it('reads DISCNUMBER, COMPILATION and the "ALBUM ARTIST" spelling', async () => {
+    const bytes = concat([enc('fLaC'), block(4, comments(['DISCNUMBER=2/2', 'COMPILATION=1', 'ALBUM ARTIST=Various Artists']), true)])
+    expect(await readTags(fileOf('a.flac', bytes))).toEqual({ disc: 2, comp: true, albumArtist: 'Various Artists' })
   })
   it('reads an embedded picture', async () => {
     const mime = enc('image/jpeg')

@@ -2,7 +2,7 @@ import * as engine from './engine.js'
 import * as lib from './library.js'
 import { parseMagnet, buildMagnet, decodeShare, makeShareUrl, DEFAULT_WS_TRACKERS } from './codec.js'
 import { parseFile, classifyTorrent, kindOf } from './infer.js'
-import { readTags, thumbnail, readRange } from './tags.js'
+import { readTags, thumbnail, readRange, TAG_KEYS } from './tags.js'
 import { $, h, icon, fmtBytes, fmtSpeed, fmtTime, plural, tileTone, toast, modal, trapFocus } from './ui.js'
 import { parseRoute, pivotOf, href, PIVOTS } from './routes.js'
 import { keyAction, isTypingTarget, SEEK_STEP, theaterTakesFocus, afterTheaterFocus, rowToRefocus } from './keys.js'
@@ -153,7 +153,7 @@ async function applyTags (t, i) {
   let tags = null
   try { tags = await readTags(t.files[i]) } catch { /* tags are optional */ }
   if (!tags) return
-  for (const k of ['title', 'artist', 'album', 'albumArtist', 'track', 'year', 'genre']) if (tags[k]) f.m[k] = tags[k]
+  for (const k of TAG_KEYS) if (tags[k]) f.m[k] = tags[k]
   f.m.label = (f.m.track ? String(f.m.track).padStart(2, '0') + ' · ' : '') + f.m.title
   if (tags.picture) {
     const th = await thumbnail(tags.picture)
