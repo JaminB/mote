@@ -25,7 +25,11 @@ export const LABEL = {
   ready: 'ready',
   connected: 'connected',
   starting: 'starting',
-  offline: 'offline · saved file list'
+  offline: 'offline · saved file list',
+  cache: 'from the cache',
+  kept: 'from the kept file',
+  idle: 'idle · fetches when played',
+  checking: 'checking data on disk'
 }
 
 // Warnings are fixed sentences (no running numbers) so the live region reads each once.
@@ -41,6 +45,8 @@ const clamp = x => Math.max(0, Math.min(1, x))
 const secs = x => (Math.floor(x * 10) / 10).toFixed(1)
 
 function peersStep (s) {
+  // the whole file is on disk (bridge cache or kept): no peers are needed, so do not look for them
+  if (s.local) return { id: 'peers', label: s.local === 'kept' ? LABEL.kept : LABEL.cache, done: true, detail: 'no peers needed' }
   // a file that is already shown needs no peers (an empty text file loads without fetching a byte)
   const done = s.peers > 0 || s.received > 0 || (s.kind !== 'video' && !!s.media?.ready)
   if (done) return { id: 'peers', label: LABEL.peers, done, detail: s.peers > 0 ? plural(s.peers, 'peer') : 'receiving data' }
@@ -64,11 +70,14 @@ function bufferStep (s, target, label) {
   const done = !!m?.ready && (m.ahead >= target || m.ahead >= m.left - 0.25 || (!!m.enough && m.ahead > 0))
   const base = { id: 'buffer', label, done }
   if (done) return { ...base, detail: m.ahead >= m.left - 0.25 ? 'to the end' : `${secs(m.ahead)} s ahead` }
-  if (s.idle >= STALL_AFTER) return { ...base, warn: true, detail: WARN.stall }
-  if (!m?.loaded) return { ...base, detail: `${fmtBytes(s.received)} received · ${fmtSpeed(s.speed)} · ${plural(s.peers, 'peer')}`, fraction: null }
+  const disk = !!s.local || s.source === 'disk'
+  // bytes read from disk do not show up as received, so "no data for a while" would be false there
+  if (s.idle >= STALL_AFTER && !disk) return { ...base, warn: true, detail: WARN.stall }
+  const via = disk ? 'from the cache' : s.source === 'waiting' && s.peers === 0 ? 'waiting for peers' : `${fmtSpeed(s.speed)} · ${plural(s.peers, 'peer')}`
+  if (!m?.loaded) return { ...base, detail: disk ? 'reading from the cache' : `${fmtBytes(s.received)} received · ${via}`, fraction: null }
   // the seconds are there but the browser cannot show this position yet (it needs the keyframe before it)
   if (m.ahead >= target) return { ...base, detail: `${secs(m.ahead)} s buffered · preparing the picture`, fraction: null }
-  return { ...base, detail: `${secs(Math.min(m.ahead, target))} s of ${target} s · ${fmtSpeed(s.speed)}`, fraction: clamp(m.ahead / target) }
+  return { ...base, detail: `${secs(Math.min(m.ahead, target))} s of ${target} s · ${disk ? via : fmtSpeed(s.speed)}`, fraction: clamp(m.ahead / target) }
 }
 
 function loadStep (s) {
@@ -115,10 +124,12 @@ function fixStep (fix, label) {
  *   audio     null while checking, else 'ok' | 'silent' | 'unknown'
  *   fix       null, or { phase: 'index'|'copy'|'loader'|'convert'|'done'|'failed'|'off', done, total, ready, need, codec }
  *   error     null, or a sentence: the file cannot be played here
+ *   local     null, or 'cache' | 'kept': the whole file is on disk (bridge), so no peers are needed
+ *   source    null, or where the bridge served the latest bytes: 'disk' | 'peers' | 'waiting'
  * }
  */
 export function pipeline (s) {
-  const f = { kind: 'video', mode: 'webrtc', seek: null, peers: 0, waited: 0, metadata: false, received: 0, size: 0, speed: 0, idle: 0, media: null, audio: null, fix: null, error: null, ...s }
+  const f = { kind: 'video', mode: 'webrtc', seek: null, peers: 0, waited: 0, metadata: false, received: 0, size: 0, speed: 0, idle: 0, media: null, audio: null, fix: null, error: null, local: null, source: null, ...s }
   let raw
   if (f.seek) {
     raw = [bufferStep(f, SEEK_AHEAD, f.seek.at != null ? `buffering at ${fmtTime(f.seek.at)}` : 'buffering')]
@@ -160,11 +171,15 @@ export function pipeline (s) {
 
 /**
  * The torrent page's status line, in the loader's words so the two never disagree.
- * facts: { torrent (a torrent object exists), connecting, metadata, peers, received, waited, mode }
+ * facts: { torrent (a torrent object exists), connecting, metadata, peers, received, waited, mode,
+ *          state: the bridge's torrent state ('paused' | 'unloaded' | 'checking' | 'live' | 'error') or null }
  * -> { tone: 'live' | 'wait' | 'off', text, notice: null | { text, hint } }
  */
-export function torrentLine ({ torrent = false, connecting = false, metadata = false, peers = 0, received = 0, waited = 0, mode = 'webrtc' } = {}) {
+export function torrentLine ({ torrent = false, connecting = false, metadata = false, peers = 0, received = 0, waited = 0, mode = 'webrtc', state = null } = {}) {
   if (!torrent) return connecting ? { tone: 'wait', text: LABEL.starting, notice: null } : { tone: 'off', text: LABEL.offline, notice: null }
+  // the bridge pauses a torrent with nothing to fetch: that is not "looking for peers", and no warning
+  if (metadata && (state === 'paused' || state === 'unloaded')) return { tone: 'off', text: LABEL.idle, notice: null }
+  if (metadata && state === 'checking') return { tone: 'wait', text: LABEL.checking, notice: null }
   const live = peers > 0 || received > 0
   let notice = null
   if (peers === 0 && waited >= NO_PEERS_AFTER) {

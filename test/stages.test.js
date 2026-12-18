@@ -234,3 +234,36 @@ describe('torrentLine', () => {
     expect(torrentLine({ torrent: true, peers: 1, waited: 99 }).notice).toBeNull()
   })
 })
+
+describe('pipeline: a file on disk (bridge cache)', () => {
+  it('does not look for peers for a cached or kept file, and says why', () => {
+    const r = pipeline({ kind: 'video', mode: 'bridge', local: 'cache', waited: 99 })
+    expect(r.steps[0]).toMatchObject({ id: 'peers', label: LABEL.cache, state: 'done', detail: 'no peers needed', warn: false })
+    expect(r.headline).toBe(LABEL.meta)
+    expect(pipeline({ kind: 'video', local: 'kept' }).steps[0].label).toBe(LABEL.kept)
+  })
+
+  it('buffers from the cache without a stall warning (reads from disk are not counted as received)', () => {
+    const r = pipeline({ ...base, mode: 'bridge', peers: 0, received: 0, local: 'cache', idle: 99, media: null })
+    expect(r.steps.find(s => s.id === 'buffer')).toMatchObject({ state: 'active', warn: false, detail: 'reading from the cache' })
+    const loaded = pipeline({ ...base, local: 'cache', idle: 99, media: media(1) })
+    expect(loaded.detail).toBe('1.0 s of 4 s · from the cache')
+  })
+
+  it('names the source after a seek: the cache, or peers', () => {
+    expect(pipeline({ ...base, mode: 'bridge', seek: { at: 60 }, source: 'disk', idle: 99, media: media(0.5) }).detail).toBe('0.5 s of 2 s · from the cache')
+    expect(pipeline({ ...base, mode: 'bridge', seek: { at: 60 }, source: 'peers', media: { loaded: false } }).detail).toBe('4.8 MB received · 1.9 MB/s · 3 peers')
+    expect(pipeline({ ...base, mode: 'bridge', seek: { at: 60 }, peers: 0, source: 'waiting', media: { loaded: false } }).detail).toBe('4.8 MB received · waiting for peers')
+    expect(pipeline({ ...base, seek: { at: 60 }, source: 'peers', idle: 99, media: media(0.5) }).steps[0].warn).toBe(true)
+  })
+})
+
+describe('torrentLine: bridge states', () => {
+  it('says idle, without a no-peers warning, for a paused or unloaded torrent', () => {
+    expect(torrentLine({ torrent: true, metadata: true, state: 'paused', waited: 99, mode: 'bridge' })).toEqual({ tone: 'off', text: LABEL.idle, notice: null })
+    expect(torrentLine({ torrent: true, metadata: true, state: 'unloaded' }).text).toBe(LABEL.idle)
+    expect(torrentLine({ torrent: true, metadata: true, state: 'checking' })).toEqual({ tone: 'wait', text: LABEL.checking, notice: null })
+    expect(torrentLine({ torrent: true, metadata: true, state: 'live', peers: 1 }).text).toBe(LABEL.connected)
+    expect(torrentLine({ torrent: true, metadata: false, state: 'paused' }).text).toBe(LABEL.peers)
+  })
+})

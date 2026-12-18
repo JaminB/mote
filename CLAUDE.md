@@ -75,6 +75,7 @@ js/keys.js      keyboard shortcut decisions                   (tested)
 js/platform.js  which bridge build fits this device, install steps (tested)
 js/onboard.js   bridge first: which notice a view gets (panel/banner/none) (tested)
 js/stages.js    the loader steps (start, seek) + torrent status words (tested)
+js/cache.js     bridge cache: file/torrent states, warm/keep actions, have ranges, words (tested)
 js/engine.js    WebTorrent / bridge switch                    (browser-bound)
 js/bridge.js    makes the bridge look like WebTorrent         (browser-bound)
 js/fixaudio.js  ffmpeg.wasm chunked PCM audio for AC3/DTS     (browser-bound)
@@ -88,7 +89,7 @@ scripts/build.mjs   copies the site into dist/
 
 ## How to test things
 
-* **Pure modules** (`codec`, `infer`, `tags`, `library`, `format`, `routes`, `keys`, `platform`, `onboard`, `stages`): plain vitest. `library` runs against an
+* **Pure modules** (`codec`, `infer`, `tags`, `library`, `format`, `routes`, `keys`, `platform`, `onboard`, `stages`, `cache`): plain vitest. `library` runs against an
   in-memory `localStorage` stub; `tags` runs against a fake file with a `stream({start,end})`.
   Build binary fixtures in the test (see `test/tags.test.js`), do not commit sample media.
 * **Rust**: keep decisions in small pure functions (`host_allowed`, `origin_allowed`,
