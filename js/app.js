@@ -3,7 +3,9 @@ import * as lib from './library.js'
 import { parseMagnet, buildMagnet, decodeShare, makeShareUrl, DEFAULT_WS_TRACKERS } from './codec.js'
 import { parseFile, classifyTorrent, kindOf } from './infer.js'
 import { readTags, thumbnail, readRange } from './tags.js'
-import { $, h, icon, fmtBytes, fmtSpeed, fmtTime, gradientFor, toast, modal } from './ui.js'
+import { $, h, icon, fmtBytes, fmtSpeed, fmtTime, plural, tileTone, toast, modal, trapFocus } from './ui.js'
+import { parseRoute, pivotOf, href, PIVOTS } from './routes.js'
+import { keyAction, isTypingTarget, SEEK_STEP, theaterTakesFocus, afterTheaterFocus, rowToRefocus } from './keys.js'
 
 const DEMO = 'magnet:?xt=urn:btih:08ada5a7a6183aae1e09d831df6748d566095a10&dn=Sintel&tr=wss%3A%2F%2Ftracker.btorrent.xyz&tr=wss%3A%2F%2Ftracker.openwebtorrent.com&ws=https%3A%2F%2Fwebtorrent.io%2Ftorrents%2F&xs=https%3A%2F%2Fwebtorrent.io%2Ftorrents%2Fsintel.torrent'
 
@@ -165,45 +167,53 @@ async function applyTags (t, i) {
 
 /* ------------------------------------------------------------------- routing */
 
+let lastRoute = null
 async function route () {
-  const hash = location.hash
+  const r = parseRoute(location.hash)
+  // the entry animation plays once per navigation, not on every re-render of the same view
+  if (location.hash !== lastRoute) {
+    lastRoute = location.hash
+    view.classList.remove('enter'); void view.offsetWidth; view.classList.add('enter')
+    clearTimeout(route.t); route.t = setTimeout(() => view.classList.remove('enter'), 400)
+  }
   try {
-    if (hash.startsWith('#b=')) return await handlePairing(hash.slice(3))
-    if (hash.startsWith('#m=')) return await handleShare(hash.slice(3))
-    if (/^#magnet:/i.test(hash)) return await openMagnet(decodeURIComponent(hash.slice(1)))
-    const m = hash.match(/^#\/t\/([0-9a-f]{40})(?:\/(\d+))?/)
-    if (m) return showTorrent(m[1], m[2] != null ? +m[2] : null)
-    showHome(hash === '#/videos' ? 'videos' : hash === '#/music' ? 'music' : 'library')
+    switch (r.view) {
+      case 'pair': return await handlePairing(r.value)
+      case 'share': return await handleShare(r.value)
+      case 'magnet': return await openMagnet(r.uri)
+      case 'torrent': return showTorrent(r.hash, r.idx)
+      default: return showSection(r)
+    }
   } catch (err) { toast(err.message || String(err), 'bad') }
 }
 
 async function handlePairing (str) {
   const [port, token] = str.split('.')
   history.replaceState(null, '', location.pathname + location.search) // the token never lingers in the URL
-  try { engine.pair(port, token) } catch (e) { toast(e.message, 'bad'); return showHome('library') }
+  try { engine.pair(port, token) } catch (e) { toast(e.message, 'bad'); return showSection(parseRoute('')) }
   await engine.init()
-  toast(engine.mode === 'bridge' ? 'Bridge connected — real BitTorrent peers enabled' : 'Could not reach the bridge. Is it still running?', engine.mode === 'bridge' ? '' : 'bad')
+  toast(engine.mode === 'bridge' ? 'Bridge connected' : 'Bridge not reachable. Check that it is running.', engine.mode === 'bridge' ? '' : 'bad')
   renderMode()
-  showHome('library')
+  showSection(parseRoute(''))
 }
 
 function renderMode () {
   const b = engine.mode === 'bridge'
   const pill = $('#mode')
-  pill.replaceChildren(h('span', { class: 'dot ' + (b ? 'live' : '') }), b ? 'Bridge' : 'WebRTC')
-  pill.title = b ? 'Connected to the local bridge: real BitTorrent peers (TCP/uTP/DHT)' : 'In-browser WebRTC only. Click to learn how to reach every swarm.'
+  pill.replaceChildren(h('span', { class: 'dot ' + (b ? 'live' : '') }), b ? 'bridge' : 'webrtc')
+  pill.title = b ? 'Bridge: TCP, uTP and DHT peers' : 'WebRTC peers only. Select for bridge setup.'
   pill.onclick = b ? null : bridgeHelp
 }
 function bridgeHelp () {
-  const close = modal(h('h3', {}, 'Reach every swarm'),
-    h('p', {}, 'Browsers can only talk to WebRTC peers. Run the tiny Mote bridge on your computer and this page will use it to open real BitTorrent connections for you.'),
-    h('p', {}, '1. Download and start mote-bridge.  2. It opens this page already paired.  Data it fetches lives in a temp folder that is deleted when you quit.'),
-    h('div', { class: 'foot' }, h('span', {}, 'Only this site can talk to it, via a secret token.'), h('button', { class: 'btn sm', onclick: () => close() }, 'Got it')))
+  const close = modal(h('h3', {}, 'Bridge'),
+    h('p', {}, 'A browser can only reach WebRTC peers. The bridge is a local program that opens TCP, uTP and DHT connections for this page.'),
+    h('p', {}, '1. Start mote-bridge.  2. Open the pairing link it prints.  Fetched data is kept in a temp folder and deleted on exit.'),
+    h('div', { class: 'foot' }, h('span', {}, 'Access is limited to this page by a per-run token.'), h('button', { class: 'btn sm', onclick: () => close() }, 'Close')))
 }
 
 async function handleShare (str) {
   let s
-  try { s = await decodeShare(str) } catch { toast('That share link is damaged.', 'bad'); history.replaceState(null, '', location.pathname); return showHome('library') }
+  try { s = await decodeShare(str) } catch { toast('That share link is damaged.', 'bad'); history.replaceState(null, '', location.pathname); return showSection(parseRoute('')) }
   const cur = lib.get(s.hash)
   lib.upsert(s.hash, { n: cur?.n || s.name, tr: extraTrackers([...(cur?.tr || []), ...s.trackers]) })
   if (s.time && s.file != null) S.start.set(key(s.hash, s.file), s.time)
@@ -214,7 +224,7 @@ async function handleShare (str) {
 
 async function openMagnet (uri) {
   const m = parseMagnet(uri)
-  if (!m) return toast('That doesn’t look like a magnet link.', 'bad')
+  if (!m) return toast('Not a magnet link.', 'bad')
   const cur = lib.get(m.hash)
   lib.upsert(m.hash, { n: cur?.n || m.name, tr: extraTrackers([...(cur?.tr || []), ...m.trackers]) })
   lib.touch(m.hash)
@@ -241,69 +251,92 @@ async function openInput (text) {
   if (/^magnet:/i.test(text)) return openMagnet(text)
   if (/^[0-9a-f]{40}$/i.test(text)) return openMagnet('magnet:?xt=urn:btih:' + text)
   if (/#m=/.test(text)) { const u = text.slice(text.indexOf('#m=')); location.hash = u; return }
-  toast('Paste a magnet link, an info-hash, or drop a .torrent file.', 'bad')
+  toast('Expected a magnet link, info-hash or .torrent file.', 'bad')
 }
 
-/* --------------------------------------------------------------------- tabs */
+/* ------------------------------------------------------------------ sections */
 
-function renderTabs (tab) {
-  const tabs = [['library', 'Library', '#/'], ['videos', 'Video', '#/videos'], ['music', 'Music', '#/music']]
-  $('#tabs').replaceChildren(...tabs.map(([id, label, href]) => h('a', { href, class: tab === id ? 'on' : '' }, label)))
+// Icon button: the label is both the tooltip and the accessible name.
+function ib (name, label, onclick, { cls = '', tip = label, ...rest } = {}) {
+  return h('button', { class: ('ib ' + cls).trim(), type: 'button', title: tip, 'aria-label': label, onclick, ...rest }, icon(name))
+}
+const artStyle = (th, seed) => th ? { backgroundImage: `url(${th})` } : { backgroundColor: tileTone(seed) }
+const KIND_LABEL = { movie: 'movie', series: 'series', video: 'video', album: 'album', music: 'music', track: 'track', images: 'photos', other: 'files' }
+
+function renderTabs (r) {
+  const on = pivotOf(r)
+  $('#tabs').replaceChildren(...PIVOTS.map(([id, label, link]) => h('a', { href: link, 'aria-current': on === id ? 'page' : null }, label)))
 }
 
-/* ---------------------------------------------------------------------- home */
-
-function showHome (tab) {
+function showSection (r) {
   S.cur = null; V.hash = null
   closeTheater(false)
   gc()
-  renderTabs(tab)
+  renderTabs(r)
   const items = lib.all()
-  const omni = h('form', { class: 'omni', onsubmit: e => { e.preventDefault(); const i = e.target.q; const v = i.value; i.value = ''; openInput(v) } },
-    h('input', { name: 'q', placeholder: 'Paste a magnet link or info-hash…', autocomplete: 'off', spellcheck: 'false' }),
-    h('button', { class: 'btn', type: 'submit' }, 'Open'))
-  const kids = []
-  if (tab === 'library') {
-    kids.push(h('section', { class: 'hero' },
-      h('h1', {}, 'Your media, ', h('em', {}, 'weightless.')),
-      h('p', {}, 'An ultra-light media center. Open a magnet link or .torrent, browse the files and stream video and music instantly. Nothing is kept unless you save it.'),
-      omni,
-      h('div', { class: 'hint' }, 'or drop a .torrent file anywhere · ',
-        h('a', { onclick: () => $('#file-input').click() }, 'browse'), ' · ',
-        h('a', { onclick: () => openMagnet(DEMO) }, 'try a demo (Sintel)'))))
-    kids.push(h('div', { class: 'sec-h' }, h('h2', {}, 'Your library'), h('span', { class: 'n' }, items.length ? `${items.length} saved · stored locally, compressed` : '')))
-    kids.push(items.length
-      ? h('div', { class: 'grid' }, items.map(libraryCard))
-      : h('div', { class: 'empty' }, 'Magnets you open appear here with their file lists. Only metadata is kept — never the files.'))
-    if (items.length) kids.push(libraryFooter())
-  } else if (tab === 'videos') kids.push(...videoTab(items))
-  else kids.push(...musicTab(items))
+  // Until the catalog lands, the detail routes (movie, show, artist...) show their section's list.
+  const pivot = pivotOf(r)
+  const kids = pivot === 'movies'
+    ? moviesView(items)
+    : pivot === 'shows' ? showsView(items) : pivot === 'music' ? musicView(items) : pivot === 'files' ? filesView(items) : homeView(items)
   view.replaceChildren(...kids)
-  document.title = 'Mote — an ultra-light media center'
+  document.title = pivot === 'home' ? 'Mote' : pivot + ' · Mote'
+}
+const rerender = () => route()
+
+function openForm () {
+  return h('form', { class: 'omni', onsubmit: e => { e.preventDefault(); const i = e.target.q; const v = i.value; i.value = ''; openInput(v) } },
+    h('input', { name: 'q', id: 'open-q', placeholder: 'Magnet link or info-hash', 'aria-label': 'Magnet link or info-hash', autocomplete: 'off', spellcheck: 'false' }),
+    h('button', { class: 'btn', type: 'submit' }, 'open'))
+}
+const chooseFile = () => $('#file-input').click()
+
+function homeView (items) {
+  if (!items.length) {
+    return [h('section', { class: 'welcome' }, openForm(),
+      h('p', { class: 'hint' }, 'Drop a .torrent anywhere · ',
+        h('button', { class: 'link', type: 'button', onclick: chooseFile }, 'choose file'), ' · ',
+        h('button', { class: 'link', type: 'button', onclick: () => openMagnet(DEMO) }, 'load sample (Sintel)')))]
+  }
+  const recent = items.slice(0, 12)
+  return [h('section', { class: 'shelf' },
+    h('div', { class: 'sec-h' }, h('h2', {}, 'recent'), items.length > recent.length && h('a', { class: 'link more', href: href.list('files') }, 'all files')),
+    h('div', { class: 'grid' }, recent.map(tile)))]
 }
 
-function coverStyle (e) {
-  return e.th ? { backgroundImage: `url(${e.th})` } : { background: gradientFor(e.h) }
+function filesView (items) {
+  return [h('section', { class: 'shelf' },
+    h('div', { class: 'sec-h' }, h('h2', {}, 'files'), items.length > 0 && h('span', { class: 'n' }, plural(items.length, 'torrent'))),
+    items.length
+      ? h('div', { class: 'grid' }, items.map(tile))
+      : h('p', { class: 'empty' }, 'No torrents. Open a magnet link or .torrent file.')),
+  items.length > 0 && libraryFooter()].filter(Boolean)
 }
-const KIND_ICON = { movie: 'video', series: 'series', video: 'video', album: 'disc', music: 'audio', track: 'audio', images: 'image', other: 'folder' }
-const KIND_LABEL = { movie: 'Movie', series: 'Series', video: 'Video', album: 'Album', music: 'Music', track: 'Track', images: 'Photos', other: 'Files' }
 
-function libraryCard (e) {
+function tile (e) {
   const k = e.cls?.kind || 'other'
-  return h('a', { class: 'card', href: '#/t/' + e.h },
-    h('div', { class: 'cover', style: coverStyle(e) }, !e.th && icon(KIND_ICON[k]), e.files && h('span', { class: 'badge' }, KIND_LABEL[k])),
-    h('div', { class: 'meta' },
-      h('div', { class: 't' }, e.n || 'Fetching metadata… ' + e.h.slice(0, 8)),
-      h('div', { class: 's' }, e.files ? [e.cls?.detail, fmtBytes(e.size)].filter(Boolean).join(' · ') : 'metadata not fetched yet')),
-    h('button', { class: 'x', title: 'Forget', onclick: ev => { ev.preventDefault(); ev.stopPropagation(); forget(e.h); showHome('library'); toast('Removed from library') } }, icon('close')))
+  const name = e.n || 'Waiting for metadata ' + e.h.slice(0, 8)
+  return h('div', { class: 'tile' },
+    h('a', { href: href.torrent(e.h) },
+      h('div', { class: 'art', style: artStyle(e.th, e.h) },
+        !e.th && h('span', { class: 'tt', 'aria-hidden': 'true' }, name),
+        e.files && h('span', { class: 'badge' }, KIND_LABEL[k])),
+      // Without art the title is already drawn inside the tile; keep this one for screen readers only.
+      h('div', { class: e.th ? 't' : 't vh' }, name),
+      h('div', { class: 's' }, e.files ? [e.cls?.detail, fmtBytes(e.size)].filter(Boolean).join(' · ') : 'No file list yet')),
+    ib('close', 'Remove ' + name, () => { forget(e.h); rerender(); view.focus(); toast('Removed') }, { cls: 'x', tip: 'Remove' }))
 }
 
 function libraryFooter () {
   const u = lib.usage()
+  const importLib = () => {
+    const i = h('input', { type: 'file', accept: '.json', onchange: async () => { try { toast(`Imported ${await lib.importJSON(await i.files[0].text())} entries`); rerender() } catch { toast('Not a library export', 'bad') } } })
+    i.click()
+  }
   return h('footer', { class: 'fine' },
-    `Library: ${u.count} torrents · ${(u.bytes / 1024).toFixed(1)} KB in localStorage · `,
-    h('a', { class: 'lnk', style: { cursor: 'pointer', textDecoration: 'underline' }, onclick: exportLib }, 'export'), ' · ',
-    h('a', { style: { cursor: 'pointer', textDecoration: 'underline' }, onclick: () => { const i = h('input', { type: 'file', accept: '.json', onchange: async () => { try { toast(`Imported ${await lib.importJSON(await i.files[0].text())} entries`); showHome('library') } catch { toast('Not a Mote export', 'bad') } } }); i.click() } }, 'import'))
+    `${plural(u.count, 'torrent')} · ${(u.bytes / 1024).toFixed(1)} KB of ~5 MB local storage · `,
+    h('button', { class: 'link', type: 'button', onclick: exportLib }, 'export'), ' · ',
+    h('button', { class: 'link', type: 'button', onclick: importLib }, 'import'))
 }
 async function exportLib () {
   const a = h('a', { href: URL.createObjectURL(new Blob([await lib.exportJSON()], { type: 'application/json' })), download: 'mote-library.json' })
@@ -315,53 +348,62 @@ function mediaItems (items, kind) {
   for (const e of items) (e.files || []).forEach((f, i) => { if (f.m.kind === kind) out.push({ e, f, i }) })
   return out
 }
+// The title is the row's single link or button; CSS stretches it over the row.
 function mediaRow (x, sub) {
   const m = x.f.m
-  return h('div', { class: 'row', onclick: () => playFromList(x.e.h, x.i, m.kind) },
+  const title = m.kind === 'video' ? (m.season != null ? `E${String(m.episode).padStart(2, '0')} · ${m.title === m.show ? 'Episode ' + m.episode : m.title}` : m.label) : m.label
+  const play = () => playFromList(x.e.h, x.i, m.kind)
+  return h('div', { class: 'row' },
     h('div', { class: 'ficon ' + m.kind, style: x.f.th ? { backgroundImage: `url(${x.f.th})` } : null }, !x.f.th && icon(m.kind)),
-    h('div', { class: 'rmain' }, h('div', { class: 'rt' }, m.kind === 'video' ? (m.season != null ? `E${String(m.episode).padStart(2, '0')} · ${m.title === m.show ? 'Episode ' + m.episode : m.title}` : m.label) : m.label),
+    h('div', { class: 'rmain' },
+      m.kind === 'audio' ? h('button', { class: 'rt', type: 'button', onclick: play }, title) : h('a', { class: 'rt', href: href.torrent(x.e.h, x.i) }, title),
       h('div', { class: 'rs' }, sub, m.dur && h('span', {}, fmtTime(m.dur)), h('span', {}, fmtBytes(x.f.l)))),
-    h('div', { class: 'ract' }, h('button', { class: 'ib go', title: 'Play' }, icon('play'))))
+    h('div', { class: 'ract' }, ib('play', 'Play ' + title, play, { cls: 'go', tip: 'Play' })))
 }
 function playFromList (hash, idx, kind) {
-  if (kind === 'audio') { location.hash = '#/t/' + hash; setTimeout(() => openFile(hash, idx), 50) } else location.hash = `#/t/${hash}/${idx}`
+  if (kind === 'audio') { location.hash = href.torrent(hash); setTimeout(() => openFile(hash, idx), 50) } else location.hash = href.torrent(hash, idx)
 }
 
-function videoTab (items) {
-  const vids = mediaItems(items, 'video')
-  if (!vids.length) return [h('div', { class: 'sec-h' }, h('h2', {}, 'Video')), h('div', { class: 'empty' }, 'No video yet. Open a torrent and its videos are catalogued here — shows grouped by season, movies by year.')]
+function videoItems (items) {
   const shows = new Map(); const movies = []
-  for (const x of vids) {
+  for (const x of mediaItems(items, 'video')) {
     if (x.f.m.season != null) {
       const k = (x.f.m.show || x.f.m.title).toLowerCase()
       if (!shows.has(k)) shows.set(k, { name: x.f.m.show || x.f.m.title, eps: [] })
       shows.get(k).eps.push(x)
     } else movies.push(x)
   }
-  const out = []
-  if (shows.size) {
-    out.push(h('div', { class: 'sec-h' }, h('h2', {}, 'Series'), h('span', { class: 'n' }, shows.size)))
-    for (const s of [...shows.values()].sort((a, b) => natural(a.name, b.name))) {
-      s.eps.sort((a, b) => cmpFiles(a.f, b.f))
-      const seasons = new Set(s.eps.map(x => x.f.m.season))
-      const th = s.eps.find(x => x.f.th)?.f.th || s.eps[0].e.th
-      out.push(h('section', { class: 'group' },
-        h('header', {}, h('div', { class: 'ficon video', style: th ? { backgroundImage: `url(${th})` } : { background: gradientFor(s.eps[0].e.h) } }, !th && icon('series')),
-          h('div', {}, h('h3', {}, s.name), h('p', {}, `${seasons.size} season${seasons.size > 1 ? 's' : ''} · ${s.eps.length} episodes`))),
-        s.eps.map(x => mediaRow(x, [h('span', { class: 'chip' }, 'S' + String(x.f.m.season).padStart(2, '0')), x.f.m.resolution && h('span', { class: 'chip' }, x.f.m.resolution)]))))
-    }
-  }
-  if (movies.length) {
-    out.push(h('div', { class: 'sec-h' }, h('h2', {}, 'Movies & clips'), h('span', { class: 'n' }, movies.length)))
-    out.push(h('section', { class: 'group' }, movies.sort((a, b) => natural(a.f.m.title, b.f.m.title)).map(x =>
-      mediaRow(x, [x.f.m.year && h('span', { class: 'chip' }, x.f.m.year), x.f.m.resolution && h('span', { class: 'chip' }, x.f.m.resolution), x.f.m.source && h('span', { class: 'chip' }, x.f.m.source)]))))
+  return { shows: [...shows.values()].sort((a, b) => natural(a.name, b.name)), movies }
+}
+const heading = (label, n) => h('div', { class: 'sec-h' }, h('h2', {}, label), n > 0 && h('span', { class: 'n' }, n))
+
+function moviesView (items) {
+  const { movies } = videoItems(items)
+  if (!movies.length) return [heading('movies'), h('p', { class: 'empty' }, 'No movies.')]
+  return [heading('movies', movies.length),
+    h('section', { class: 'group' }, h('div', { class: 'list' }, movies.sort((a, b) => natural(a.f.m.title, b.f.m.title)).map(x =>
+      mediaRow(x, [x.f.m.year && h('span', {}, x.f.m.year), chip(x.f.m.resolution), chip(x.f.m.source)]))))]
+}
+
+function showsView (items) {
+  const { shows } = videoItems(items)
+  if (!shows.length) return [heading('shows'), h('p', { class: 'empty' }, 'No shows.')]
+  const out = [heading('shows', shows.length)]
+  for (const s of shows) {
+    s.eps.sort((a, b) => cmpFiles(a.f, b.f))
+    const seasons = new Set(s.eps.map(x => x.f.m.season))
+    const th = s.eps.find(x => x.f.th)?.f.th || s.eps[0].e.th
+    out.push(h('section', { class: 'group' },
+      h('header', {}, h('div', { class: 'ficon video', style: artStyle(th, s.eps[0].e.h) }),
+        h('div', {}, h('h3', {}, s.name), h('p', {}, `${plural(seasons.size, 'season')} · ${plural(s.eps.length, 'episode')}`))),
+      h('div', { class: 'list' }, s.eps.map(x => mediaRow(x, [chip('S' + String(x.f.m.season).padStart(2, '0')), chip(x.f.m.resolution)])))))
   }
   return out
 }
 
-function musicTab (items) {
+function musicView (items) {
   const tr = mediaItems(items, 'audio')
-  if (!tr.length) return [h('div', { class: 'sec-h' }, h('h2', {}, 'Music')), h('div', { class: 'empty' }, 'No music yet. Open an album torrent and tracks are grouped by artist and album, with cover art when tags are readable.')]
+  if (!tr.length) return [heading('music'), h('p', { class: 'empty' }, 'No music.')]
   const artists = new Map()
   for (const x of tr) {
     const a = x.f.m.albumArtist || x.f.m.artist || 'Unknown artist'
@@ -371,17 +413,16 @@ function musicTab (items) {
     if (!albums.has(al)) albums.set(al, [])
     albums.get(al).push(x)
   }
-  const out = []
+  const out = [heading('music', artists.size)]
   for (const [artist, albums] of [...artists].sort((a, b) => natural(a[0], b[0]))) {
-    out.push(h('div', { class: 'sec-h' }, h('h2', {}, artist)))
     for (const [album, list] of albums) {
       list.sort((a, b) => cmpFiles(a.f, b.f))
       const th = list.find(x => x.f.th)?.f.th || list[0].e.th
       const yr = list.find(x => x.f.m.year)?.f.m.year
-      out.push(h('section', { class: 'group' },
-        h('header', {}, h('div', { class: 'ficon audio', style: th ? { backgroundImage: `url(${th})` } : { background: gradientFor(list[0].e.h) } }, !th && icon('disc')),
-          h('div', {}, h('h3', {}, album), h('p', {}, [yr, `${list.length} track${list.length > 1 ? 's' : ''}`].filter(Boolean).join(' · ')))),
-        list.map(x => mediaRow(x, [x.f.m.artist && x.f.m.artist !== artist && h('span', {}, x.f.m.artist), x.f.m.genre && h('span', { class: 'chip' }, x.f.m.genre)]))))
+      out.push(h('section', { class: 'group music' },
+        h('header', {}, h('div', { class: 'ficon audio', style: artStyle(th, list[0].e.h) }),
+          h('div', {}, h('h3', {}, album), h('p', {}, [artist, yr, plural(list.length, 'track')].filter(Boolean).join(' · ')))),
+        h('div', { class: 'list' }, list.map(x => mediaRow(x, [x.f.m.artist && x.f.m.artist !== artist && h('span', {}, x.f.m.artist), chip(x.f.m.genre)])))))
     }
   }
   return out
@@ -390,7 +431,7 @@ function musicTab (items) {
 /* ------------------------------------------------------------- torrent view */
 
 function showTorrent (hash, idx) {
-  renderTabs('library')
+  renderTabs({ view: 'torrent' })
   const same = V.hash === hash && S.cur === hash
   S.cur = hash
   gc()
@@ -419,30 +460,32 @@ function renderTorrent () {
   const hash = S.cur; if (!hash) return
   const e = lib.get(hash) || { h: hash }
   const t = S.live.get(hash)
+  const focused = document.activeElement?.closest?.('.row[data-idx]')
+  // the rows on screen are V.hash's, which is another torrent's while the view is switching
+  if (focused && view.contains(focused) && V.hash === hash) wantRowFocus = { hash, idx: +focused.dataset.idx }
   V.hash = hash; V.rows.clear()
   const k = e.cls?.kind || 'other'
-  const name = e.n || t?.name || 'Fetching metadata…'
-  document.title = (e.n || 'Torrent') + ' — Mote'
+  const name = e.n || t?.name || 'Waiting for metadata'
+  document.title = (e.n || 'Torrent') + ' · Mote'
 
-  V.dot = h('span', { class: 'dot' }); V.status = h('span', {}, 'Connecting…')
+  V.dot = h('span', { class: 'dot', 'aria-hidden': 'true' }); V.status = h('span', {}, 'Connecting…')
   V.peers = h('b', {}, '0'); V.down = h('b', {}, '0 B/s'); V.up = h('b', {}, '0 B/s'); V.cache = h('b', {}, '0 B')
   V.notice = h('div', { class: 'notice', hidden: true })
+  const arrow = (glyph, word) => [h('span', { 'aria-hidden': 'true' }, glyph + ' '), h('span', { class: 'sr' }, word + ' ')]
   const stats = h('div', { class: 'stats' },
-    h('span', {}, V.dot, V.status), h('span', {}, 'Peers ', V.peers), h('span', {}, '↓ ', V.down), h('span', {}, '↑ ', V.up), h('span', {}, 'Cached ', V.cache))
+    h('span', {}, V.dot, V.status), h('span', {}, 'peers ', V.peers), h('span', {}, arrow('↓', 'down'), V.down), h('span', {}, arrow('↑', 'up'), V.up), h('span', {}, 'cached ', V.cache))
 
   const mediaCount = (e.files || []).filter(f => f.m.kind === 'video' || f.m.kind === 'audio').length
   const actions = h('div', { class: 'actions' },
-    mediaCount > 0 && h('button', { class: 'btn', onclick: () => { const i = defaultFile(hash); if (i != null) playFromList(hash, i, e.files[i].m.kind) } }, [icon('play'), ' Play']),
-    h('button', { class: 'btn sec', onclick: () => openShare(hash, null) }, [icon('share'), ' Share']),
-    e.files && 'showDirectoryPicker' in window && h('button', { class: 'btn sec', onclick: () => saveAll(hash) }, [icon('download'), ' Save all']),
-    h('button', { class: 'btn sec', onclick: () => { forget(hash); location.hash = '#/'; toast('Removed from library') } }, [icon('trash'), ' Forget']))
+    mediaCount > 0 && h('button', { class: 'btn', type: 'button', onclick: () => { const i = defaultFile(hash); if (i != null) playFromList(hash, i, e.files[i].m.kind) } }, [icon('play'), 'play']),
+    h('button', { class: 'btn sec', type: 'button', onclick: () => openShare(hash, null) }, [icon('share'), 'share']),
+    e.files && 'showDirectoryPicker' in window && h('button', { class: 'btn sec', type: 'button', onclick: () => saveAll(hash) }, [icon('download'), 'save all']),
+    h('button', { class: 'btn sec', type: 'button', onclick: () => { forget(hash); location.hash = href.list('files'); toast('Removed') } }, [icon('trash'), 'remove']))
 
   const head = h('div', { class: 'thead' },
-    h('div', { class: 'cover', style: coverStyle(e) }, !e.th && icon(KIND_ICON[k])),
-    h('div', { style: { minWidth: 0, flex: 1 } },
-      h('h1', {}, name),
-      h('div', { class: 'sub' }, e.files && h('span', {}, KIND_LABEL[k]), e.cls?.detail && h('span', {}, e.cls.detail), e.size && h('span', {}, fmtBytes(e.size)), h('span', {}, e.h.slice(0, 12) + '…')),
-      actions))
+    h('h1', { class: 'display' }, name),
+    h('div', { class: 'sub' }, e.files && h('span', {}, KIND_LABEL[k]), e.cls?.detail && h('span', {}, e.cls.detail), e.size && h('span', {}, fmtBytes(e.size)), h('span', { class: 'mono', title: e.h }, e.h.slice(0, 12))),
+    actions)
 
   const filesBox = h('div', { class: 'files' })
   if (e.files) {
@@ -459,11 +502,13 @@ function renderTorrent () {
     if (root) filesBox.append(h('div', { class: 'rootdir' }, icon('folder'), ' ', root))
     filesBox.append(build(top, null))
   } else {
-    filesBox.append(h('div', { class: 'empty', style: { border: 0 } }, h('div', { class: 'spin', style: { margin: '0 auto 14px' } }), 'Fetching the file list from peers…'))
+    filesBox.append(h('p', { class: 'empty' }, h('span', { class: 'spin', 'aria-hidden': 'true' }), 'Waiting for file list'))
   }
   view.replaceChildren(
-    h('a', { class: 'back', href: '#/' }, icon('back'), ' Library'), head, stats, V.notice, filesBox,
-    h('footer', { class: 'fine' }, 'Streamed pieces are cached in temporary browser storage and discarded when you leave. Nothing is saved unless you press download.'))
+    h('a', { class: 'back', href: href.list('files') }, icon('back'), ' files'), head, stats, V.notice, filesBox,
+    h('footer', { class: 'fine' }, 'Streamed data is temporary and discarded on exit. Only downloads are saved.'))
+  const refocus = rowToRefocus(wantRowFocus, hash)
+  if (refocus != null && theater.hidden && $('#modal').hidden && (document.activeElement === document.body || document.activeElement === view)) focusRow(refocus)
   updateLive()
 }
 
@@ -478,15 +523,20 @@ function fileRow (hash, idx, f) {
   if (m.kind === 'video') subs.push(chip(m.resolution), chip(m.source), chip(m.vcodec), chip(m.hdr), m.dur && h('span', {}, fmtTime(m.dur)))
   if (m.kind === 'audio') subs.push(m.artist && h('span', {}, m.artist), m.album && h('span', {}, m.album), m.year && h('span', {}, m.year), m.dur && h('span', {}, fmtTime(m.dur)))
   const bar = h('i')
+  const play = () => playFromList(hash, idx, m.kind)
+  const media = m.kind === 'video' || m.kind === 'audio'
+  let main
+  if (!playable) main = h('div', { class: 'rt', title: f.p }, title)
+  else if (m.kind === 'audio') main = h('button', { class: 'rt', type: 'button', title: f.p, onclick: play }, title)
+  else main = h('a', { class: 'rt', title: f.p, href: href.torrent(hash, idx) }, title)
   const row = h('div', { class: 'row', data: { idx } },
     h('div', { class: 'ficon ' + m.kind, style: f.th ? { backgroundImage: `url(${f.th})` } : null }, !f.th && icon(m.kind in { video: 1, audio: 1, image: 1, text: 1 } ? m.kind : 'file')),
-    h('div', { class: 'rmain', style: playable ? { cursor: 'pointer' } : null, onclick: playable ? () => playFromList(hash, idx, m.kind) : null },
-      h('div', { class: 'rt', title: f.p }, title),
+    h('div', { class: 'rmain' }, main,
       h('div', { class: 'rs' }, title !== name && h('span', {}, name), h('span', {}, fmtBytes(f.l)), subs)),
     h('div', { class: 'ract' },
-      playable && h('button', { class: 'ib go', title: 'Play / preview', onclick: () => playFromList(hash, idx, m.kind) }, icon(m.kind === 'video' || m.kind === 'audio' ? 'play' : 'image')),
-      h('button', { class: 'ib', title: 'Share link to this file', onclick: () => openShare(hash, idx) }, icon('link')),
-      h('button', { class: 'ib', title: 'Download to disk', onclick: () => saveFile(hash, idx) }, icon('download'))),
+      playable && ib(media ? 'play' : 'image', (media ? 'Play ' : 'Preview ') + title, play, { cls: 'go', tip: media ? 'Play' : 'Preview' }),
+      ib('link', 'Share link to ' + name, () => openShare(hash, idx), { tip: 'Share link' }),
+      ib('download', 'Download ' + name, () => saveFile(hash, idx), { tip: 'Download' })),
     h('div', { class: 'bar' }, bar))
   V.rows.set(idx, { row, bar })
   if (S.play?.hash === hash && S.play.idx === idx) row.classList.add('now')
@@ -513,14 +563,14 @@ function updateLive () {
       V.cache.textContent = fmtBytes(t.downloaded)
       const live = t.numPeers > 0 || (t.ready && t.files?.some(f => f.progress > 0))
       V.dot.className = 'dot ' + (live ? 'live' : 'wait')
-      V.status.textContent = t.ready ? (live ? 'Connected' : 'Looking for peers…') : 'Fetching metadata…'
+      V.status.textContent = t.ready ? (live ? 'Connected' : 'Searching for peers') : 'Waiting for metadata'
       const waited = (Date.now() - (t.__t0 || Date.now())) / 1000
       V.notice.hidden = !(t.numPeers === 0 && waited > 25)
       if (!V.notice.hidden && !V.notice.firstChild) {
-        V.notice.textContent = engine.mode === 'bridge' ? 'No peers found yet. The swarm may be dead or slow to announce — give it a minute.' : 'No peers yet. Browsers can only reach WebRTC peers (WebTorrent-compatible seeds and trackers). Swarms that only use TCP/UDP clients can’t be reached from a web page — it may take a while, or may never connect.'
+        V.notice.textContent = engine.mode === 'bridge' ? 'No peers yet. The swarm may be inactive.' : 'No WebRTC peers yet. Swarms with only TCP/UDP peers need the bridge.'
       }
     } else {
-      V.dot.className = 'dot'; V.status.textContent = S.connecting.has(hash) ? 'Connecting…' : 'Offline (showing saved file list)'
+      V.dot.className = 'dot'; V.status.textContent = S.connecting.has(hash) ? 'Connecting…' : 'Offline · saved file list'
     }
     for (const [idx, { row, bar }] of V.rows) {
       const d = S.dl.get(key(hash, idx))
@@ -548,35 +598,46 @@ async function openFile (hash, idx) {
   if (kind === 'audio') return playAudio(t, idx)
   if (kind === 'video' || kind === 'image' || kind === 'text') return fillTheater(t, idx, kind)
   closeTheater(true)
-  toast('No preview for this file type — use download.')
+  toast('No preview for this file type. Download it instead.')
 }
 
 /* ---- video / image / text theater ---- */
 const theater = $('#theater')
 let tv = null // { video, hash, idx, saveAt, thumbed }
+let theaterOpener = null // focus returns here when the theater closes
+let untrapTheater = null
 
 function openTheater (hash, idx) {
   disposeTheater()
   const e = lib.get(hash); const f = e.files[idx]
   S.video = { hash, idx }
-  const spin = h('div', { class: 'buffer' }, h('div', { class: 'spin' }), h('span', {}, 'Finding peers…'))
+  const spin = h('div', { class: 'buffer', role: 'status' }, h('div', { class: 'spin' }), h('span', {}, 'Searching for peers'))
   tv = { hash, idx, spin, stage: h('div', { class: 'stage' }, spin) }
   tv.status = h('span', {})
-  tv.fixBtn = h('button', { class: 'btn sec sm', title: 'No sound? Browsers can’t decode AC3/DTS audio. This converts just the audio track on your device.', onclick: () => fixAudio(tv) }, 'Fix audio')
-  tv.prev = h('button', { class: 'ib', title: 'Previous', onclick: () => step(-1) }, icon('prev'))
-  tv.next = h('button', { class: 'ib', title: 'Next', onclick: () => step(1) }, icon('next'))
+  tv.fixBtn = h('button', { class: 'btn sec sm', type: 'button', title: 'Convert the audio track on this device. Needed for AC3/DTS, which browsers cannot decode.', onclick: () => fixAudio(tv) }, 'fix audio')
+  tv.prev = ib('prev', 'Previous', () => step(-1), { tip: 'Previous (p)' })
+  tv.next = ib('next', 'Next', () => step(1), { tip: 'Next (n)' })
+  const close = ib('close', 'Close', () => closeTheater(true), { tip: 'Close (Esc)' })
   theater.replaceChildren(
-    h('header', {}, h('button', { class: 'ib', title: 'Close (Esc)', onclick: () => closeTheater(true) }, icon('close')),
-      h('div', { style: { minWidth: 0, flex: 1 } }, h('h2', {}, f.m.label || f.p.split('/').pop()), h('div', { class: 'rs' }, h('span', {}, e.n), f.m.resolution && chip(f.m.resolution), f.m.source && chip(f.m.source), f.m.vcodec && chip(f.m.vcodec))),
+    h('header', {}, close,
+      h('div', { style: { minWidth: 0, flex: 1 } }, h('h2', { id: 'theater-title' }, f.m.label || f.p.split('/').pop()), h('div', { class: 'rs' }, h('span', {}, e.n), chip(f.m.resolution), chip(f.m.source), chip(f.m.vcodec))),
       h('div', { class: 'ract' }, tv.prev, tv.next,
-        h('button', { class: 'ib', title: 'Share', onclick: () => openShare(hash, idx, tv.video && tv.video.currentTime > 5 ? tv.video.currentTime : 0) }, icon('link')),
-        h('button', { class: 'ib', title: 'Download', onclick: () => saveFile(hash, idx) }, icon('download')))),
+        ib('link', 'Share', () => openShare(hash, idx, tv.video && tv.video.currentTime > 5 ? tv.video.currentTime : 0)),
+        ib('download', 'Download', () => saveFile(hash, idx)))),
     tv.stage, h('footer', {},
       f.m.kind === 'video' && tv.fixBtn,
       tv.status,
       h('span', { style: { marginLeft: 'auto' } }, f.m.show ? `${f.m.show} · S${f.m.season}E${f.m.episode} · ` : '', fmtBytes(f.l))))
+  if (theater.hidden) {
+    theaterOpener = document.activeElement
+    untrapTheater = trapFocus(theater)
+  }
   theater.hidden = false
   document.body.style.overflow = 'hidden'
+  // not while a dialog is open above us: its close handler hands focus over (ui.js modal).
+  // Focus goes to the theater itself, not to a button in it: a focused button owns Space and
+  // swallows the arrows (keys.js onControl), so Space would close the player instead of pausing it.
+  if (theaterTakesFocus(theater.contains(document.activeElement), !$('#modal').hidden)) theater.focus()
   syncStep()
 }
 
@@ -627,7 +688,7 @@ async function fillTheater (t, idx, kind) {
     mine.gate = false
     mine.spin.style.display = ''
     mine.spin.firstChild.className = ''
-    mine.spin.lastChild.textContent = 'Your browser can’t play this format (' + (f.name.split('.').pop() || '?') + '). Use download to open it in a desktop player.'
+    mine.spin.lastChild.textContent = 'This browser cannot play .' + (f.name.split('.').pop() || '?') + ' files. Download to play elsewhere.'
   })
   v.addEventListener('loadedmetadata', () => {
     const e = lib.get(t.infoHash); const rec = e?.files?.[idx]
@@ -651,7 +712,7 @@ async function fillTheater (t, idx, kind) {
   if (tv !== mine) return
   if (verdict === 'silent' || (verdict === 'unknown' && BAD_AUDIO.test(f.path))) {
     const a = lib.get(t.infoHash)?.files?.[idx]?.m.acodec
-    toast(`This file’s audio${a ? ' (' + a + ')' : ''} can’t be decoded by browsers. Converting it first; playback starts when it’s ready.`)
+    toast(`Audio${a ? ' (' + a + ')' : ''} is not decodable in browsers. Converting; playback starts when ready.`)
     fixAudio(mine, true)
   } else {
     ungate(mine)
@@ -705,7 +766,7 @@ function watchAudio (t, idx, v, mine) {
   else silent = BAD_AUDIO.test(t.files[idx]?.path || '')
   if (!silent) { if (v.currentTime > 12) clearInterval(mine.watch); return }
   mine.autoTried = true; clearInterval(mine.watch)
-  toast('No sound: this file’s audio can’t be decoded by browsers. Pausing while it’s converted…')
+  toast('No decodable audio. Paused while it is converted.')
   fixAudio(mine, false)
 }
 
@@ -724,7 +785,7 @@ async function fixAudio (mine, auto = false) {
     mine.status.textContent = s
     if (s) { mine.spin.style.display = ''; mine.spin.lastChild.textContent = s } else if (!mine.gate) mine.spin.style.display = 'none'
   }
-  mine.fixing = true; mine.fixBtn.textContent = 'Cancel'; mine.fixBtn.classList.add('sec')
+  mine.fixing = true; mine.fixBtn.textContent = 'cancel'; mine.fixBtn.classList.add('sec')
   gate(mine, 'Preparing audio…')
   if (!v.paused) v.pause()
   let ok = false
@@ -754,7 +815,7 @@ async function fixAudio (mine, auto = false) {
     if (!ok) mine.player = null
     if (tv === mine) {
       ungate(mine)
-      mine.fixBtn.textContent = ok ? 'Audio fixed' : 'Fix audio'
+      mine.fixBtn.textContent = ok ? 'audio fixed' : 'fix audio'
       mine.fixBtn.disabled = ok
       if (ok) mine.status.textContent = ''
       else { mine.status.textContent = ''; if (wantPlay) v.play().catch(() => {}) } // give up gracefully: silent playback beats a frozen video
@@ -801,16 +862,58 @@ function disposeTheater () {
   if (tv.video) { tv.video.pause(); tv.video.removeAttribute('src'); tv.video.load() }
   tv = null
 }
+// A torrent view re-render replaces every row, which drops keyboard focus to the document. Remember
+// which file's row should have it and put it back after each render, until the user moves on.
+let wantRowFocus = null // { hash, idx }
+function focusRow (idx) {
+  const el = V.rows.get(idx)?.row.querySelector('.go, a[href], button')
+  if (!el || !document.contains(el)) return false
+  el.focus(); return true
+}
+for (const type of ['keydown', 'pointerdown']) addEventListener(type, () => { wantRowFocus = null }, true)
+
 function closeTheater (navigate) {
   const had = !theater.hidden
+  const idx = tv?.idx; const shown = tv?.hash
   disposeTheater()
   theater.hidden = true; theater.replaceChildren()
   document.body.style.overflow = ''
   S.video = null
-  if (had && navigate && S.cur) { if (/\/\d+$/.test(location.hash)) location.hash = '#/t/' + S.cur }
+  untrapTheater?.(); untrapTheater = null
+  if (had) {
+    const back = theaterOpener; theaterOpener = null
+    const alive = !!back && back !== document.body && document.contains(back)
+    const to = afterTheaterFocus(alive, idx != null && V.rows.has(idx))
+    if (to === 'opener') back.focus()
+    else if (to === 'row') focusRow(idx)
+    else view.focus()
+    wantRowFocus = idx != null ? { hash: shown, idx } : null // the view re-renders after navigation and when metadata arrives
+  }
+  if (had && navigate && S.cur) { if (/\/\d+$/.test(location.hash)) location.hash = href.torrent(S.cur) }
+}
+
+const KEY_ACTIONS = {
+  'close-theater': () => closeTheater(true),
+  'close-modal': () => $('#modal').click(),
+  'focus-open': () => { const q = $('#open-q'); if (q) q.focus(); else $('#btn-open').click() },
+  toggle: () => { const v = tv?.video; if (v) v.paused ? v.play().catch(() => {}) : v.pause() },
+  'seek-back': () => { const v = tv?.video; if (v) v.currentTime = Math.max(0, v.currentTime - SEEK_STEP) },
+  'seek-forward': () => { const v = tv?.video; if (v && isFinite(v.duration)) v.currentTime = Math.min(v.duration, v.currentTime + SEEK_STEP) },
+  fullscreen: () => { const v = tv?.video; if (!v) return; if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); else v.requestFullscreen?.().catch(() => {}) },
+  next: () => step(1),
+  prev: () => step(-1)
 }
 addEventListener('keydown', e => {
-  if (e.key === 'Escape') { if (!theater.hidden) closeTheater(true); else if (!$('#modal').hidden) $('#modal').click() }
+  const t = e.target
+  const action = keyAction(e, {
+    theater: !theater.hidden,
+    modal: !$('#modal').hidden,
+    typing: isTypingTarget(t),
+    onControl: !!t?.closest?.('button, a[href], video, summary, details')
+  })
+  if (!action) return
+  e.preventDefault()
+  KEY_ACTIONS[action]()
 })
 
 /* ---- audio dock ---- */
@@ -849,21 +952,21 @@ function renderDock () {
   const { list, at } = siblings(hash, idx)
   const cover = f.th || e.th
   dk = {
-    play: h('button', { class: 'ib go', onclick: () => (audio.paused ? audio.play() : audio.pause()) }, icon('play')),
-    seek: h('input', { type: 'range', min: 0, max: 1000, value: 0, oninput: ev => { if (audio.duration) audio.currentTime = ev.target.value / 1000 * audio.duration } }),
-    cur: h('span', {}, '0:00'), dur: h('span', {}, m.dur ? fmtTime(m.dur) : '–:––')
+    play: ib('play', 'Play', () => (audio.paused ? audio.play() : audio.pause()), { cls: 'go' }),
+    seek: h('input', { type: 'range', min: 0, max: 1000, value: 0, 'aria-label': 'Seek', oninput: ev => { if (audio.duration) audio.currentTime = ev.target.value / 1000 * audio.duration } }),
+    cur: h('time', {}, '0:00'), dur: h('time', {}, m.dur ? fmtTime(m.dur) : '–:––')
   }
   dock.replaceChildren(
-    h('div', { class: 'ficon audio', style: cover ? { backgroundImage: `url(${cover})` } : { background: gradientFor(hash) } }, !cover && icon('audio')),
+    h('div', { class: 'ficon audio', style: artStyle(cover, hash) }, !cover && icon('audio')),
     h('div', { class: 'info' }, h('div', { class: 'tt' }, m.title || f.p.split('/').pop()),
-      h('div', { class: 'ar' }, [m.artist, m.album].filter(Boolean).join(' — ') || e.n),
+      h('div', { class: 'ar' }, [m.artist, m.album].filter(Boolean).join(' · ') || e.n),
       h('div', { class: 'seek' }, dk.cur, dk.seek, dk.dur)),
     h('div', { class: 'ctl' },
-      h('button', { class: 'ib', disabled: at <= 0, onclick: () => stepAudio(-1) }, icon('prev')), dk.play,
-      h('button', { class: 'ib', disabled: at >= list.length - 1, onclick: () => stepAudio(1) }, icon('next')),
-      h('button', { class: 'ib', title: 'Share', onclick: () => openShare(hash, idx, audio.currentTime > 5 ? audio.currentTime : 0) }, icon('link')),
-      h('button', { class: 'ib', title: 'Download', onclick: () => saveFile(hash, idx) }, icon('download')),
-      h('button', { class: 'ib', title: 'Stop', onclick: stopAudio }, icon('close'))))
+      ib('prev', 'Previous track', () => stepAudio(-1), { disabled: at <= 0 }), dk.play,
+      ib('next', 'Next track', () => stepAudio(1), { disabled: at >= list.length - 1 }),
+      ib('link', 'Share', () => openShare(hash, idx, audio.currentTime > 5 ? audio.currentTime : 0)),
+      ib('download', 'Download', () => saveFile(hash, idx)),
+      ib('close', 'Stop', stopAudio)))
   dock.hidden = false
   document.body.classList.add('has-dock')
   syncPlayIcon()
@@ -873,7 +976,12 @@ function renderDock () {
     navigator.mediaSession.setActionHandler('nexttrack', () => stepAudio(1))
   }
 }
-function syncPlayIcon () { if (dk) dk.play.replaceChildren(icon(audio.paused ? 'play' : 'pause')) }
+function syncPlayIcon () {
+  if (!dk) return
+  const label = audio.paused ? 'Play' : 'Pause'
+  dk.play.replaceChildren(icon(audio.paused ? 'play' : 'pause'))
+  dk.play.setAttribute('aria-label', label); dk.play.title = label
+}
 function stepAudio (d) {
   if (!S.play) return
   const { list, at } = siblings(S.play.hash, S.play.idx)
@@ -883,7 +991,7 @@ function stopAudio () { audio.pause(); audio.removeAttribute('src'); audio.load(
 audio.addEventListener('play', syncPlayIcon)
 audio.addEventListener('pause', syncPlayIcon)
 audio.addEventListener('ended', () => { if (S.play) { lib.setProgress(S.play.hash, S.play.idx, audio.duration, audio.duration); stepAudio(1) } })
-audio.addEventListener('error', () => { if (S.play) toast('Your browser can’t play that audio format — try download.', 'bad') })
+audio.addEventListener('error', () => { if (S.play) toast('This browser cannot play that audio format. Download it instead.', 'bad') })
 let audioSaved = 0
 audio.addEventListener('timeupdate', () => {
   if (!dk || !S.play) return
@@ -904,7 +1012,7 @@ async function saveFile (hash, idx, dirHandle) {
   if (!fsa && !dirHandle) {
     // No File System Access API (Firefox/Safari): hand the stream URL to the browser's download manager.
     const a = h('a', { href: f.downloadURL || f.streamURL, download: f.name }); document.body.append(a); a.click(); a.remove()
-    toast('Download started in your browser’s download manager.')
+    toast('Download started.')
     return
   }
   try {
@@ -952,11 +1060,11 @@ async function openShare (hash, idx, time = 0) {
   const close = modal(
     h('h3', {}, 'Share'), h('p', {}, idx != null ? (e.files?.[idx]?.m.label || 'This file') : (e.n || 'This torrent')),
     url,
-    opt('Stream when opened', 'plays straight away', 'play'),
+    opt('Play on open', '', 'play'),
     time > 0 && opt('Start at ' + fmtTime(time), '', 'time'),
     h('div', { class: 'foot' }, info, h('div', { class: 'ract' },
-      h('button', { class: 'btn sec sm', onclick: () => { navigator.clipboard.writeText(buildMagnet({ hash, name: e.n, trackers: e.tr })); toast('Magnet link copied') } }, 'Copy magnet'),
-      h('button', { class: 'btn sm', onclick: async () => { await navigator.clipboard.writeText(url.value); toast('Link copied'); close() } }, 'Copy link'))))
+      h('button', { class: 'btn sec sm', type: 'button', onclick: () => { navigator.clipboard.writeText(buildMagnet({ hash, name: e.n, trackers: e.tr })); toast('Magnet link copied') } }, 'Copy magnet'),
+      h('button', { class: 'btn sm', type: 'button', onclick: async () => { await navigator.clipboard.writeText(url.value); toast('Link copied'); close() } }, 'Copy link'))))
   await refresh()
   url.focus(); url.select()
 }
@@ -964,11 +1072,13 @@ async function openShare (hash, idx, time = 0) {
 /* ---------------------------------------------------------------- open input */
 
 $('#btn-open').addEventListener('click', () => {
-  const input = h('input', { class: 'url', placeholder: 'magnet:?xt=urn:btih:…', style: { fontFamily: 'inherit', fontSize: '15px' } })
+  const input = h('input', { class: 'url', placeholder: 'magnet:?xt=urn:btih:…', 'aria-label': 'Magnet link or info-hash', style: { fontFamily: 'inherit', fontSize: '15px' } })
   const go = () => { const v = input.value; close(); if (v.trim()) openInput(v) }
-  const close = modal(h('h3', {}, 'Open a torrent'), h('p', {}, 'Paste a magnet link or info-hash, or choose a .torrent file.'), input,
-    h('div', { class: 'foot' }, h('button', { class: 'btn sec sm', onclick: () => { close(); $('#file-input').click() } }, 'Choose .torrent'), h('button', { class: 'btn sm', onclick: go }, 'Open')))
-  input.addEventListener('keydown', ev => { if (ev.key === 'Enter') go() })
+  const close = modal(h('h3', {}, 'Open'), h('p', {}, 'Magnet link, info-hash or .torrent file.'), input,
+    h('div', { class: 'foot' }, h('button', { class: 'btn sec sm', type: 'button', onclick: () => { close(); chooseFile() } }, 'choose file'), h('button', { class: 'btn sm', type: 'button', onclick: go }, 'open')))
+  // preventDefault: closing the dialog hands focus back to the button that opened it, and the
+  // browser would deliver this Enter's keypress there and open the dialog again
+  input.addEventListener('keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); go() } })
   input.focus()
 })
 $('#file-input').addEventListener('change', ev => { const f = ev.target.files[0]; ev.target.value = ''; if (f) openTorrentFile(f) })
@@ -993,12 +1103,14 @@ addEventListener('drop', ev => {
 /* --------------------------------------------------------------------- boot */
 
 addEventListener('hashchange', route)
+$('#skip').addEventListener('click', ev => { ev.preventDefault(); view.focus() })
 navigator.storage?.getDirectory?.().then(async r => { for await (const [n] of r.entries()) if (n.startsWith('fx-')) r.removeEntry(n).catch(() => {}) }).catch(() => {})
 await lib.load()
 await engine.init() // bridge probe works on plain http too (e.g. a phone on the LAN); only in-page WebTorrent needs a secure context
 renderMode()
 if (!engine.supported() && !location.hash.startsWith('#b=')) {
-  view.replaceChildren(h('div', { class: 'notice' }, 'Without the Mote bridge, this page needs a secure context (https:// or http://localhost) with WebRTC and service-worker support. Start mote-bridge on your computer and open the pairing link it prints, or serve this page over https.'))
+  renderTabs(parseRoute(''))
+  view.replaceChildren(h('p', { class: 'notice' }, 'In-browser streaming needs a secure context (https or localhost). Otherwise start mote-bridge and open its pairing link.'))
 } else {
   await route()
 }

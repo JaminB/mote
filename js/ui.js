@@ -1,3 +1,4 @@
+import { afterModalFocus, trapMove } from './keys.js'
 // Small DOM helpers. Everything user/torrent-supplied goes through textContent (never innerHTML).
 
 export const $ = (s, r = document) => r.querySelector(s)
@@ -43,47 +44,68 @@ const PATHS = {
 }
 export function icon (name) {
   const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
-  s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('class', 'i')
+  s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('class', 'i'); s.setAttribute('aria-hidden', 'true'); s.setAttribute('focusable', 'false')
   const p = document.createElementNS('http://www.w3.org/2000/svg', 'path')
   p.setAttribute('d', PATHS[name] || PATHS.file)
   s.append(p)
   return s
 }
 
-export const fmtBytes = (n) => {
-  if (!n) return '0 B'
-  const u = ['B', 'KB', 'MB', 'GB', 'TB']
-  const i = Math.min(u.length - 1, Math.floor(Math.log(n) / Math.log(1024)))
-  const v = n / 1024 ** i
-  return (v >= 100 || i === 0 ? v.toFixed(0) : v.toFixed(1)) + ' ' + u[i]
-}
-export const fmtSpeed = n => fmtBytes(n) + '/s'
-export function fmtTime (s) {
-  if (!isFinite(s) || s < 0) return '0:00'
-  s = Math.floor(s)
-  const hh = Math.floor(s / 3600); const mm = Math.floor((s % 3600) / 60); const ss = s % 60
-  return (hh ? hh + ':' + String(mm).padStart(2, '0') : mm) + ':' + String(ss).padStart(2, '0')
-}
+export { fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtRemaining, plural, tileTone } from './format.js'
 
-// deterministic gradient per infohash so every torrent gets its own colour
-export function gradientFor (seed) {
-  let n = 0
-  for (let i = 0; i < Math.min(seed.length, 12); i++) n = (n * 31 + seed.charCodeAt(i)) >>> 0
-  const a = n % 360; const b = (a + 40 + (n >> 8) % 80) % 360
-  return `linear-gradient(135deg, hsl(${a} 55% 38%), hsl(${b} 60% 22%))`
-}
-
+// Errors interrupt (role=alert); everything else is read politely by the #toasts live region.
 export function toast (msg, kind = '') {
-  const t = h('div', { class: 'toast ' + kind }, msg)
+  const t = h('div', { class: 'toast ' + kind, role: kind === 'bad' ? 'alert' : null }, msg)
   document.getElementById('toasts').append(t)
   setTimeout(() => t.remove(), kind === 'bad' ? 7000 : 3800)
 }
 
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]):not([type=hidden]), select:not([disabled]), textarea:not([disabled]), video[controls], [tabindex]:not([tabindex="-1"])'
+export const focusables = root => [...root.querySelectorAll(FOCUSABLE)].filter(el => !el.closest('[hidden]') && el.getClientRects().length)
+
+// Keep Tab and Shift+Tab inside an open dialog. Returns the uninstaller.
+export function trapFocus (root) {
+  const onKey = e => {
+    if (e.key !== 'Tab') return
+    const list = focusables(root)
+    if (!list.length) { e.preventDefault(); return }
+    const first = list[0]; const last = list[list.length - 1]
+    const at = document.activeElement
+    const to = trapMove({ shift: e.shiftKey, inside: root.contains(at), onRoot: at === root, onFirst: at === first, onLast: at === last })
+    if (!to) return
+    e.preventDefault()
+    const target = to === 'first' ? first : last
+    target.focus()
+  }
+  root.addEventListener('keydown', onKey)
+  return () => root.removeEventListener('keydown', onKey)
+}
+
+let dlgSeq = 0
 export function modal (...content) {
   const m = document.getElementById('modal')
-  const close = () => { m.hidden = true; m.replaceChildren() }
-  m.replaceChildren(h('div', { class: 'dlg', onclick: e => e.stopPropagation() }, ...content))
+  const opener = document.activeElement
+  const dlg = h('div', { class: 'dlg', role: 'dialog', 'aria-modal': 'true', tabindex: '-1', onclick: e => e.stopPropagation() }, ...content)
+  const title = dlg.querySelector('h1, h2, h3')
+  if (title) { if (!title.id) title.id = 'dlg-title-' + (++dlgSeq); dlg.setAttribute('aria-labelledby', title.id) }
+  m.untrap?.()
+  m.replaceChildren(dlg)
+  m.untrap = trapFocus(dlg)
+  let open = true
+  const close = () => {
+    if (!open) return
+    open = false
+    m.untrap?.(); m.untrap = null
+    m.hidden = true; m.replaceChildren()
+    const th = document.getElementById('theater')
+    const alive = !!opener && opener !== document.body && document.contains(opener)
+    const to = afterModalFocus(!!th && !th.hidden, !!th && alive && th.contains(opener), alive)
+    if (to === 'theater') th.focus()
+    else if (to === 'opener') opener.focus()
+  }
   m.onclick = close
   m.hidden = false
+  const first = focusables(dlg)[0]
+  if (first) first.focus()
   return close
 }
