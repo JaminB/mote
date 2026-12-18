@@ -64,7 +64,8 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    addresses (every resolved address checked, the connection pinned to them, every redirect checked again,
    no cookies, credentials or proxy), or with `lan: true` only an `ip:port` a discovery in this run recorded;
    `POST /lan/ssdp` (`ssdp.rs`) searches only for media targets and records a renderer only when its
-   `LOCATION` is the private IPv4 address that answered. A test-only scope (`cfg(test)`) is the only way to
+   `LOCATION` is the private IPv4 address that answered and the description fetched from there over
+   TCP is a media renderer and no gateway. Fetch also refuses this machine and its IPv6 /64. A test-only scope (`cfg(test)`) is the only way to
    reach loopback through the fetch code; never add a runtime switch for it. Torrent file names are hostile:
    they go through `paths::torrent_names_ok` before librqbit creates anything, and kept-file names through
    `paths::sanitize_component` + `join_inside` (tests in `paths.rs`). Kept files are never evicted, and
@@ -75,7 +76,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    contract is `bridge/API.md`; change it with the code.
 9. **Every change to the bridge's access rules (`host_allowed`, `origin_allowed`, the token
    check, the ticket route's `stream_host_ok` / `peer_ok` / ticket lookup, the fetch rules in `netguard.rs`,
-   the SSDP `accept`, the plugin zip `validate`) needs a test for the accepting case and the rejecting case.**
+   the SSDP `accept` / `description_ok`, `local_or_on_link`, the plugin zip `validate`) needs a test for the accepting case and the rejecting case.**
 
 ## Commands
 
@@ -198,8 +199,11 @@ before merge; merging to `main` deploys the site to GitHub Pages.
 * Plugin support in the bridge (fetch, SSDP discovery, stream tickets, plugin packages) is unit-tested only;
   never run against the real internet, a real LAN, a real renderer, or on macOS, Linux or Android. SSDP searches
   only from the default multicast interface, and on Windows the first discovery may raise a firewall prompt for
-  the bridge's UDP socket (unverified). Discovery trusts the LAN: any device there can answer as a renderer
-  (for its own address only), and a `lan: true` fetch can then reach that address and port.
+  the bridge's UDP socket (unverified; the fetch's local-address check binds a connected UDP
+  socket too, which sends nothing). A LAN device that serves a renderer description is admitted, and a
+  `lan: true` fetch can then reach that address and port. Fetch cannot recognise a router answering on its WAN
+  address from inside (hairpin), nor IPv4 subnet neighbours of a machine with a public IPv4. Quotas (8 fetches,
+  8 lookups, one discovery, 16 tickets) are bridge-wide; per-plugin fairness is the page's job.
 * In-page WebTorrent needs a secure context; on plain http (e.g. a phone on the LAN) only the
   bridge works, and Fix audio is unavailable. The service worker needs one too, so there the page is not
   installable and does not work offline.

@@ -133,7 +133,8 @@ a restart (of the page or of the bridge).
 ### `GET /{token}/t/{hash}/{i}`
 
 File bytes. Same as before: `Range` (`bytes=a-b`, `a-`, `-n`; first range only) gives `206`
-with `Content-Range`; `?dl=1` adds `Content-Disposition: attachment`. `Cache-Control: no-store`.
+with `Content-Range`; `?dl=1` adds `Content-Disposition: attachment`. `Cache-Control: no-store`,
+`X-Content-Type-Options: nosniff`.
 `Content-Type` is a media type by extension, never HTML or SVG.
 
 - A kept file is read straight from the keep directory: no torrent, no peers.
@@ -383,7 +384,7 @@ upstream sites see the user's IP address, as with any fetch from the user's mach
 | `body` | none | string, only with `POST`, at most 256 KiB (UTF-8 bytes) |
 | `lan` | `false` | `true`: talk to a discovered renderer instead (see below) |
 | `maxBytes` | 2 MiB | response body cap, a positive integer; larger values are clamped to 8 MiB |
-| `timeoutMs` | 15000 | whole exchange (resolution, every redirect, the body); clamped to 30000 |
+| `timeoutMs` | 15000 | whole exchange (resolution, every redirect, the body); clamped to 1000-30000 |
 
 **Response** whenever the upstream answered (whatever its status): `200`, the raw upstream body
 (decompressed), `Content-Type: application/octet-stream`, `X-Content-Type-Options: nosniff`,
@@ -429,6 +430,19 @@ Rules, applied to the first request and again to every redirect hop:
   on IPv6-only mobile networks) addresses are judged by the IPv4 address inside. Literal IPs in
   the URL, in any spelling the URL standard accepts (`2130706433`, `0x7f.1`, `127.1`), get the
   same check.
+- **Not this machine, not its IPv6 link**: a public address can still be the bridge's own
+  machine (a service bound to all interfaces) or, on an IPv6 network, a neighbour with a global
+  address. Before connecting, the bridge asks the OS which local address it would use toward each
+  checked address (a connected UDP socket; no packet is sent) and refuses the destination when it
+  is that local address, or for IPv6 when it shares that address's /64. Known limits: for IPv4
+  only "is it this machine" can be told, so a machine holding a public IPv4 directly can still
+  reach its subnet neighbours; and a router answering on its own WAN address from inside
+  (hairpin NAT) looks like any public server and cannot be recognised.
+- **Names**: a name that does not resolve, resolves to a refused address, or resolves to this
+  machine or its link gets one and the same answer, `403 blocked (address): <host> does not
+  resolve to a reachable public address`, so a plugin cannot tell which internal names exist (it
+  can still time the answer). At most 8 OS name lookups run at once, across all fetches; a
+  lookup keeps its place until the OS returns, even if its fetch already timed out (`429`).
 - **Pinning**: the connection goes only to the addresses that were checked; the HTTP client's
   own resolver refuses every name, so nothing is resolved a second time (no DNS rebinding).
 - **Redirects**: at most 5 are followed; a 6th `3xx` is returned as the result. `301`/`302`
@@ -447,15 +461,17 @@ Rules, applied to the first request and again to every redirect hop:
 - **TLS**: rustls with Mozilla's root certificates built in (webpki-roots), the same on every
   OS, Android included; the OS certificate store is not used, so a private CA the user installed
   is not trusted.
-- At most 8 fetches in flight.
+- At most 8 fetches in flight. This and every other quota on these routes (8 lookups, one
+  discovery at a time, 16 tickets) is **bridge-wide**, not per plugin: one plugin can use all of
+  it. The page must enforce fairness between plugins itself.
 
 | Code | When |
 | --- | --- |
 | 400 | body is not JSON / not an object; `url` missing, not absolute or over 8 KiB; bad `method`, `lan`, `maxBytes`, `timeoutMs`; `body` with a method other than `POST`; malformed or too many headers |
-| 403 | blocked, with the rule in the message: `blocked (scheme)`, `blocked (userinfo)`, `blocked (port)`, `blocked (address)` (never echoing what a public name resolved to), `blocked (lan)` |
+| 403 | blocked, with the rule in the message: `blocked (scheme)`, `blocked (userinfo)`, `blocked (port)`, `blocked (address)` (a literal address that is not public, or is this machine or on its link; for names one message whether the name is unknown, refused or this machine, never echoing an address), `blocked (lan)` |
 | 413 | `body` over 256 KiB (JSON), or the whole request over 1 MiB (plain text, from the framework) |
-| 429 | 8 fetches already in flight |
-| 502 | name did not resolve; connection refused/unreachable; TLS failure; HTTP protocol error; body unreadable |
+| 429 | 8 fetches already in flight, or 8 name lookups still running |
+| 502 | connection refused/unreachable; TLS failure; HTTP protocol error; body unreadable (a name that does not resolve is a `403`, see above) |
 | 504 | the exchange did not finish within `timeoutMs` |
 
 **`lan: true`**, for casting: the address rule is replaced by "the URL is `http`, its host is an
@@ -486,7 +502,9 @@ reconfigure the router), or make any device other than the one that answered rea
 `urn:dial-multiscreen-org:service:dial:1`. `waitMs` defaults to 2000 and is clamped to 500-4000.
 
 The bridge sends an SSDP `M-SEARCH` to `239.255.255.250:1900` (TTL 2, `MX` = wait in seconds
-minus one, 1-3; sent again after 300 ms), collects unicast replies for `waitMs`, and answers:
+minus one, 1-3; sent again after 300 ms), collects unicast replies for `waitMs`, then
+**verifies** each candidate (up to 2 s more, so the whole call takes up to `waitMs` + 2 s) and
+answers with the verified devices only:
 
 ```json
 { "devices": [
@@ -501,18 +519,39 @@ A reply is accepted only if: it is at most 4096 bytes of UTF-8, starts `HTTP/1.1
 `1.0`), every header line is well formed (no control characters, values at most 512
 characters, at most 32 lines); its `ST` equals the request; it has a `USN`; its `LOCATION` is an
 `http` URL without userinfo whose host is a private (RFC 1918) IPv4 literal **equal to the
-address the reply came from**. Devices are de-duplicated by `USN`, at most 64 per discovery. The
-`ip:port` of each accepted `LOCATION` is remembered as a renderer origin for this run (at most
-64, oldest dropped, forgotten when the bridge exits); that set is all a `lan: true` fetch can
-reach.
+address the reply came from**. Devices are de-duplicated by `USN`, at most 64 per discovery.
+
+A datagram alone admits nothing (UDP source addresses can be forged). For the first 16
+candidates the bridge fetches `LOCATION` over TCP (http, no redirects, no proxy, at most 64 KiB,
+2 s) and accepts the device only if that answers `200` with a description that:
+
+- is UTF-8 without a DTD, entity or CDATA section, with every `<deviceType>` closed and holding
+  plain text (at most 16 of them; comments are ignored). This is a small, tested scan for
+  `<deviceType>` values, not an XML parser;
+- has a `urn:schemas-upnp-org:device:MediaRenderer:*` device type, root or embedded (for the DIAL
+  search target, an `Application-URL` response header is accepted instead);
+- mentions no internet gateway anywhere (`InternetGatewayDevice`, `WANDevice`,
+  `WANConnectionDevice`, `WANIPConnection`, `WANPPPConnection`, `WANCommonInterfaceConfig`,
+  `Layer3Forwarding`): a router that also embeds a renderer is refused, because admitting its
+  port would open its gateway control to `lan: true` fetches.
+
+One of this machine's own addresses is never admitted. The `ip:port` of each verified device is
+remembered as a renderer origin for this run (at most 64, oldest dropped, forgotten when the
+bridge exits); that set is all a `lan: true` fetch can reach.
+
+`server`, `usn` and `location` are whatever the device sent (control characters removed by
+refusal, at most 512 characters): render them as text, never as HTML.
 
 Errors: `400` bad body or `st`; `429` a discovery is already running (one at a time); `502` the
 search could not be sent (no network).
 
-What this does **not** protect against: any device on the LAN can answer as a renderer and
-then be reached by `lan: true` fetches at the `ip:port` it announced (its own address only; UDP
-source addresses can be spoofed on a LAN, so a hostile LAN host can also put another private
-host's `ip:port` in the set). The search goes out on the default multicast interface only, so
+What this does **not** protect against: a device on the LAN that really serves a renderer
+description at an `ip:port` (its own, or any LAN host's port that it can make answer with one)
+is admitted, and `lan: true` fetches can then send it anything a plugin likes over http. A
+forged datagram can still make the bridge fetch one description URL on a private host (a GET
+with no body). Devices that serve their description elsewhere than their control port expose
+only the description's `ip:port`; plugins then cannot reach the control URL (a known
+limitation of keying on the `LOCATION` origin). The search goes out on the default multicast interface only, so
 renderers on a second network adapter are not found. On Windows the first discovery may raise a
 firewall prompt for the bridge's UDP socket; if it is declined, replies never arrive.
 
@@ -558,6 +597,10 @@ for renderers that look at the extension and is never used to find anything.
 - The peer must be a private (RFC 1918) or loopback address, else `403`.
 - Unknown, expired, revoked and malformed tickets: `404`. Refusals have empty bodies.
 - No CORS headers at all, so a web page elsewhere cannot read the file through a ticket URL.
+  `X-Content-Type-Options: nosniff` is set (as on the token-guarded stream route).
+- CGNAT peers (`100.64/10`, e.g. Tailscale) are refused on purpose: on some ISPs that range is
+  the shared space outside the home router, so it may hold other customers, and a TV on the home
+  LAN never needs it.
 
 Anyone on the LAN who learns a ticket URL (it travels to the renderer in clear text) can read
 that one file until the ticket expires or is revoked. Revoke tickets when casting stops.
@@ -584,23 +627,30 @@ startup).
 Body: the zip (`Content-Type: application/zip`; not checked). Everything is checked before
 anything is written; the first failed rule is named in a `400`:
 
-- `id` matches `^[a-z0-9]+(\.[a-z0-9-]+)+$`, at most 64 characters;
+- `id` matches `^[a-z0-9]+(\.[a-z0-9-]+)+$`, at most 64 characters, and does not start with a
+  DOS device name (`con`, `prn`, `aux`, `nul`, `com0`-`com9`, `lpt0`-`lpt9`, `conin$`,
+  `conout$`) before its first dot;
 - body at most 2 MiB (`413`);
 - a zip whose end-of-central-directory record ends the file exactly (no trailing bytes), not
   zip64, not multi-part, at most 200 entries, central directory consistent with its declared
   count and size;
 - every entry: UTF-8 name, at most 255 bytes, not absolute, no `..` anywhere, no backslash, no
-  NUL, no drive letter; no duplicate names; not encrypted; stored or deflate only; local header
-  inside the zip;
+  `:` (drive letters, alternate streams), no control characters; no two names that differ only in
+  case or a trailing `/`; no name that is both a file and a folder (`lib` and `lib/x.js`); not
+  encrypted; stored or deflate only;
+- every entry's local header exists and repeats the central directory's name, flags and
+  method; the entries' data ranges follow one another in central-directory order without
+  overlapping, and all end before the central directory;
 - declared uncompressed sizes add up to at most 8 MiB;
 - a root `plugin.json` declared at most 64 KiB, found through its local header (which must
   agree with the central directory), inflated under a hard 64 KiB output limit whatever the zip
   declares, and matching the declared size and CRC-32; it parses as a JSON object whose `"id"`
   equals `{id}` and whose `"version"` is a string of 1-64 characters.
 
-The central directory is trusted for the entry list (that is what an unzip program uses); only
-`plugin.json` is actually inflated. The declared sizes of other entries are bounded but not
-verified: the page must apply its own limits when it unpacks.
+The check is structural. The central directory is trusted for the entry list (that is what an
+unzip program uses) and cross-checked against the local headers; only `plugin.json` is actually
+inflated. The declared sizes and CRCs of other entries are bounded but not verified, so the page
+must still bound its own unpacking (sizes, ratio, count) and treat every file as untrusted.
 
 On success the package is written to `<data>/plugins/<id>.zip` (temp file, then rename) and:
 
@@ -618,10 +668,14 @@ absent, `400` bad id.
 
 #### `DELETE /{token}/plugins/{id}`
 
-`200` `{"deleted": "<id>"}` whether or not it existed; `400` bad id.
+`200` `{"deleted": "<id>"}` whether or not it existed; `400` bad id. Only a package the bridge
+stored or validated (one it lists) is removed; any other file in the directory is never
+touched.
 
-Packages found in `<data>/plugins/` at startup are validated again; a file that fails is left
-alone (never deleted) and not listed.
+Packages found in `<data>/plugins/` at startup are validated again; anything that is not a
+regular file (a link, a folder) or is over 2 MiB is not read, and a file that fails is left alone
+(never deleted) and not listed. The temp file of a write is created fresh (an existing one of
+that name, link or not, is removed first, and creation refuses to reuse one).
 
 Plugin storage is unavailable (`409` on every `/plugins` route, `plugins.available: false` in
 `/state`) in the same cases as library sync: `--no-cache`, or another bridge holds the data

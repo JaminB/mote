@@ -489,6 +489,10 @@ async fn serve(
     h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
     h.insert(header::CONTENT_LENGTH, n.into());
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
     if status == StatusCode::PARTIAL_CONTENT {
         h.insert(
             header::CONTENT_RANGE,
@@ -703,6 +707,10 @@ async fn fetch(State(app): S, body: Bytes) -> Response {
         }
         Err(FetchErr::Blocked(b)) => jerr(code(b.status()), b.message()),
         Err(FetchErr::Upstream(m)) => jerr(StatusCode::BAD_GATEWAY, m),
+        Err(FetchErr::Busy) => jerr(
+            StatusCode::TOO_MANY_REQUESTS,
+            "too many name lookups still running; retry shortly",
+        ),
         Err(FetchErr::Timeout(ms)) => jerr(
             StatusCode::GATEWAY_TIMEOUT,
             format!("no complete answer within {ms} ms"),
@@ -872,36 +880,52 @@ async fn plugin_put(
     Path((_t, id)): Path<(String, String)>,
     body: Bytes,
 ) -> Response {
-    let p = match plugins(&app) {
-        Ok(p) => p,
-        Err(r) => return r,
-    };
+    if let Err(r) = plugins(&app) {
+        return r;
+    }
     if body.len() > crate::plugins::MAX_ZIP {
         return jerr(StatusCode::PAYLOAD_TOO_LARGE, "package larger than 2 MiB");
     }
-    match p.put(&id, &body, now_ms()) {
-        Ok(v) => Json(v).into_response(),
-        Err(crate::plugins::PutErr::Bad(m)) => jerr(StatusCode::BAD_REQUEST, m),
-        Err(crate::plugins::PutErr::Full) => jerr(
+    let t = now_ms();
+    let r = on_plugins(app, move |p| p.put(&id, &body, t)).await;
+    match r {
+        None => jerr(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "plugin store task failed",
+        ),
+        Some(Ok(v)) => Json(v).into_response(),
+        Some(Err(crate::plugins::PutErr::Bad(m))) => jerr(StatusCode::BAD_REQUEST, m),
+        Some(Err(crate::plugins::PutErr::Full)) => jerr(
             StatusCode::CONFLICT,
             format!(
                 "at most {} plugin packages; delete one first",
                 crate::plugins::MAX_PACKAGES
             ),
         ),
-        Err(crate::plugins::PutErr::Io(m)) => jerr(StatusCode::INTERNAL_SERVER_ERROR, m),
+        Some(Err(crate::plugins::PutErr::Io(m))) => jerr(StatusCode::INTERNAL_SERVER_ERROR, m),
     }
 }
 
+/// Disk work of the plugin store on a blocking thread, never on an async worker.
+async fn on_plugins<T: Send + 'static>(
+    app: Arc<App>,
+    f: impl FnOnce(&crate::plugins::Plugins) -> T + Send + 'static,
+) -> Option<T> {
+    tokio::task::spawn_blocking(move || app.plugins.as_ref().map(f))
+        .await
+        .ok()
+        .flatten()
+}
+
 async fn plugin_get(State(app): S, Path((_t, id)): Path<(String, String)>) -> Response {
-    let p = match plugins(&app) {
-        Ok(p) => p,
-        Err(r) => return r,
-    };
+    if let Err(r) = plugins(&app) {
+        return r;
+    }
     if !crate::plugins::id_ok(&id) {
         return jerr(StatusCode::BAD_REQUEST, "bad plugin id");
     }
-    match p.get(&id) {
+    let i = id.clone();
+    match on_plugins(app, move |p| p.get(&i)).await.flatten() {
         Some(b) => {
             let mut res = Response::new(Body::from(b));
             let h = res.headers_mut();
@@ -924,16 +948,20 @@ async fn plugin_get(State(app): S, Path((_t, id)): Path<(String, String)>) -> Re
 }
 
 async fn plugin_delete(State(app): S, Path((_t, id)): Path<(String, String)>) -> Response {
-    let p = match plugins(&app) {
-        Ok(p) => p,
-        Err(r) => return r,
-    };
+    if let Err(r) = plugins(&app) {
+        return r;
+    }
     if !crate::plugins::id_ok(&id) {
         return jerr(StatusCode::BAD_REQUEST, "bad plugin id");
     }
-    match p.delete(&id) {
-        Ok(()) => Json(json!({ "deleted": id })).into_response(),
-        Err(m) => jerr(StatusCode::INTERNAL_SERVER_ERROR, m),
+    let i = id.clone();
+    match on_plugins(app, move |p| p.delete(&i)).await {
+        Some(Ok(())) => Json(json!({ "deleted": id })).into_response(),
+        Some(Err(m)) => jerr(StatusCode::INTERNAL_SERVER_ERROR, m),
+        None => jerr(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "plugin store task failed",
+        ),
     }
 }
 

@@ -18,6 +18,9 @@ pub const HARD_MAX_BYTES: u64 = 8 * 1024 * 1024;
 pub const MAX_REQUEST_BODY: usize = 256 * 1024;
 pub const DEFAULT_TIMEOUT_MS: u64 = 15_000;
 pub const HARD_TIMEOUT_MS: u64 = 30_000;
+/// Shorter timeouts are raised to this: a fetch that gives up at once would free its slot while
+/// the OS name lookup it started keeps a blocking thread busy.
+pub const MIN_TIMEOUT_MS: u64 = 1_000;
 pub const MAX_REDIRECTS: usize = 5;
 pub const MAX_IN_FLIGHT: usize = 8;
 const MAX_HEADERS: usize = 32;
@@ -135,8 +138,12 @@ pub enum Block {
     Port(u16),
     /// A literal IP in the URL that is not public.
     Address,
-    /// A host name that resolves to a non-public address (the address is never echoed).
+    /// A host name that does not resolve, resolves to a non-public address, or to this machine
+    /// or its on-link neighbours: one message for all, so a plugin cannot learn which internal
+    /// names exist (the addresses are never echoed).
     Resolves(String),
+    /// A literal address that is this machine or on its IPv6 link.
+    Local,
     /// `lan`: not an IPv4 literal of a discovered renderer.
     NotRenderer,
 }
@@ -156,7 +163,10 @@ impl Block {
             Block::Port(p) => format!("blocked (port): port {p} is on the refused-port list"),
             Block::Address => "blocked (address): the URL's address is not a public address".into(),
             Block::Resolves(h) => {
-                format!("blocked (address): {h} resolves to an address that is not public")
+                format!("blocked (address): {h} does not resolve to a reachable public address")
+            }
+            Block::Local => {
+                "blocked (address): the URL's address is this machine or on its local link".into()
             }
             Block::NotRenderer => "blocked (lan): lan fetches may only reach an http ip:port \
                                    origin found by a discovery in this bridge run"
@@ -245,6 +255,26 @@ pub fn addrs_ok(host: &str, addrs: &[SocketAddr], scope: &Scope) -> Result<(), B
         Ok(())
     } else {
         Err(Block::Resolves(host.to_string()))
+    }
+}
+
+/// Is `dest` this machine, or (IPv6) on its link? `local` is the address this machine would
+/// send from toward `dest` (see `tickets::local_ip_toward`). A public address passes the range
+/// check, yet may be the bridge's own machine (services bound to all interfaces) or, on an IPv6
+/// network, a neighbour in the same /64 (printers, NAS, cameras on global addresses). For IPv4
+/// only equality can be told: a machine holding a public IPv4 directly still reaches its
+/// subnet neighbours, and a router answering on its WAN address from inside (hairpin) cannot
+/// be recognised at all.
+pub fn local_or_on_link(dest: IpAddr, local: Option<IpAddr>) -> bool {
+    let dest = match dest {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(dest, IpAddr::V4),
+        v4 => v4,
+    };
+    match (dest, local) {
+        (_, None) => false,
+        (d, Some(l)) if d == l => true,
+        (IpAddr::V6(d), Some(IpAddr::V6(l))) => d.segments()[..4] == l.segments()[..4],
+        _ => false,
     }
 }
 
@@ -340,11 +370,16 @@ pub fn filter_headers(h: Option<&Value>, lan: bool) -> Result<(Headers, Vec<Stri
     Ok((keep, dropped))
 }
 
-fn limit(v: Option<&Value>, name: &str, default: u64, max: u64) -> Result<u64, Refusal> {
+fn limit(
+    v: Option<&Value>,
+    name: &str,
+    default: u64,
+    (min, max): (u64, u64),
+) -> Result<u64, Refusal> {
     match v {
         None | Some(Value::Null) => Ok(default),
         Some(n) => match n.as_u64() {
-            Some(n) if n >= 1 => Ok(n.min(max)),
+            Some(n) if n >= 1 => Ok(n.clamp(min, max)),
             _ => Err(bad(format!("{name} must be a positive integer"))),
         },
     }
@@ -403,13 +438,13 @@ pub fn parse_request(body: &[u8]) -> Result<FetchReq, Refusal> {
             o.get("maxBytes"),
             "maxBytes",
             DEFAULT_MAX_BYTES,
-            HARD_MAX_BYTES,
+            (1, HARD_MAX_BYTES),
         )?,
         timeout: Duration::from_millis(limit(
             o.get("timeoutMs"),
             "timeoutMs",
             DEFAULT_TIMEOUT_MS,
-            HARD_TIMEOUT_MS,
+            (MIN_TIMEOUT_MS, HARD_TIMEOUT_MS),
         )?),
     })
 }
@@ -583,6 +618,50 @@ mod tests {
         assert!(!v4_private(v4("8.8.8.8")));
         assert!(!v4_private(v4("169.254.1.1")));
         assert!(!v4_private(v4("100.64.0.1")));
+    }
+
+    #[test]
+    fn this_machine_and_its_ipv6_link_are_refused() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        // IPv4: only "is it us" can be told.
+        assert!(local_or_on_link(ip("203.0.113.5"), Some(ip("203.0.113.5"))));
+        assert!(!local_or_on_link(
+            ip("93.184.216.34"),
+            Some(ip("192.168.1.20"))
+        ));
+        assert!(
+            !local_or_on_link(ip("203.0.113.6"), Some(ip("203.0.113.5"))),
+            "v4 prefix unknown"
+        );
+        assert!(
+            local_or_on_link(ip("::ffff:203.0.113.5"), Some(ip("203.0.113.5"))),
+            "mapped"
+        );
+        // IPv6: us, or the same /64.
+        assert!(local_or_on_link(
+            ip("2001:470:1:2::10"),
+            Some(ip("2001:470:1:2::10"))
+        ));
+        assert!(
+            local_or_on_link(ip("2001:470:1:2:abcd::1"), Some(ip("2001:470:1:2::10"))),
+            "same /64"
+        );
+        assert!(
+            !local_or_on_link(ip("2001:470:1:3::1"), Some(ip("2001:470:1:2::10"))),
+            "other /64"
+        );
+        assert!(!local_or_on_link(
+            ip("2606:4700::1111"),
+            Some(ip("2001:470:1:2::10"))
+        ));
+        assert!(!local_or_on_link(
+            ip("2606:4700::1111"),
+            Some(ip("192.168.1.20"))
+        ));
+        assert!(
+            !local_or_on_link(ip("2606:4700::1111"), None),
+            "no route: the connect fails anyway"
+        );
     }
 
     #[test]
@@ -818,6 +897,12 @@ mod tests {
         assert_eq!(code(br#"{"url":"https://x.com","maxBytes":0}"#), 400);
         assert_eq!(code(br#"{"url":"https://x.com","timeoutMs":-1}"#), 400);
         assert_eq!(code(br#"{"url":"https://x.com","timeoutMs":1.5}"#), 400);
+        let r = parse_request(br#"{"url":"https://x.com","timeoutMs":1}"#).unwrap();
+        assert_eq!(
+            r.timeout,
+            Duration::from_millis(MIN_TIMEOUT_MS),
+            "raised to the floor"
+        );
         assert_eq!(code(br#"{"url":"https://x.com","lan":"yes"}"#), 400);
         let big = format!(
             r#"{{"url":"https://x.com","method":"POST","body":"{}"}}"#,

@@ -28,9 +28,10 @@ const MAX_ID: usize = 64;
 const MAX_NAME: usize = 255;
 const MAX_VERSION: usize = 64;
 
-/// `^[a-z0-9]+(\.[a-z0-9-]+)+$`, at most 64 characters (reverse DNS, lowercase).
+/// `^[a-z0-9]+(\.[a-z0-9-]+)+$`, at most 64 characters (reverse DNS, lowercase), and not
+/// starting with a DOS device name (`con.x.zip` can open the console on Windows).
 pub fn id_ok(id: &str) -> bool {
-    if id.is_empty() || id.len() > MAX_ID {
+    if id.is_empty() || id.len() > MAX_ID || crate::paths::windows_reserved(id) {
         return false;
     }
     let mut parts = id.split('.');
@@ -56,16 +57,47 @@ pub fn id_ok(id: &str) -> bool {
     rest >= 1
 }
 
-/// An entry name the page could unpack without escaping its folder on any OS.
+/// An entry name the page could unpack without escaping its folder on any OS. `:` covers
+/// drive letters and NTFS alternate streams.
 pub fn entry_name_ok(n: &str) -> bool {
-    let drive = n.len() >= 2 && n.as_bytes()[0].is_ascii_alphabetic() && n.as_bytes()[1] == b':';
     !n.is_empty()
         && n.len() <= MAX_NAME
         && !n.starts_with('/')
         && !n.contains("..")
         && !n.contains('\\')
-        && !n.contains('\0')
-        && !drive
+        && !n.contains(':')
+        && !n.chars().any(char::is_control)
+}
+
+/// Names compared the way case-insensitive file systems do, folders without their `/`.
+fn name_key(n: &str) -> String {
+    n.trim_end_matches('/').to_lowercase()
+}
+
+/// The local header of `e` must repeat the central directory's name, flags and method; returns
+/// (header start, end of its data). The data must end before the central directory.
+fn local_range(z: &[u8], e: &Central, cd_off: usize) -> Result<(usize, usize), String> {
+    let l = e.local as usize;
+    let g16 = |o| u16_at(z, l + o).unwrap_or(0);
+    if u32_at(z, l) != Some(LOC_SIG) {
+        return Err(format!("entry {:?}: no local header", e.name));
+    }
+    let (nlen, xlen) = (g16(26) as usize, g16(28) as usize);
+    if z.get(l + 30..l + 30 + nlen) != Some(e.name.as_bytes())
+        || g16(8) != e.method
+        || g16(6) != e.flags
+    {
+        return Err(format!(
+            "entry {:?}: local header disagrees with the central directory",
+            e.name
+        ));
+    }
+    let start = l + 30 + nlen + xlen;
+    let end = start
+        .checked_add(e.csize as usize)
+        .filter(|&end| end <= cd_off)
+        .ok_or_else(|| format!("entry {:?}: data outside the zip", e.name))?;
+    Ok((start, end))
 }
 
 fn u16_at(b: &[u8], i: usize) -> Option<u16> {
@@ -177,13 +209,22 @@ pub fn validate(id: &str, z: &[u8]) -> Result<String, String> {
     let (count, off, size) = eocd(z)?;
     let entries = central(z, count, off, size)?;
     let mut names = HashSet::new();
+    let mut parents = HashSet::new();
     let mut total: u64 = 0;
+    let mut prev_end = 0usize;
     for e in &entries {
         if !entry_name_ok(&e.name) {
             return Err(format!("unsafe entry name {:?}", e.name));
         }
-        if !names.insert(e.name.as_str()) {
-            return Err(format!("duplicate entry {:?}", e.name));
+        let key = name_key(&e.name);
+        for (i, _) in key.match_indices('/') {
+            parents.insert(key[..i].to_string());
+        }
+        if !names.insert(key) {
+            return Err(format!(
+                "duplicate entry {:?} (names that differ only in case or a trailing / count as one)",
+                e.name
+            ));
         }
         if e.flags & 0x0001 != 0 || e.flags & 0x0040 != 0 || e.flags & 0x2000 != 0 {
             return Err(format!("entry {:?} is encrypted", e.name));
@@ -197,13 +238,23 @@ pub fn validate(id: &str, z: &[u8]) -> Result<String, String> {
         if e.method == 0 && e.csize != e.usize {
             return Err(format!("entry {:?}: stored sizes disagree", e.name));
         }
-        if (e.local as usize).saturating_add(30) > off {
-            return Err(format!("entry {:?}: local header outside the zip", e.name));
+        if (e.local as usize) < prev_end || (e.local as usize).saturating_add(30) > off {
+            return Err(format!(
+                "entry {:?}: data overlaps another entry, is out of order or outside the zip",
+                e.name
+            ));
         }
+        prev_end = local_range(z, e, off)?.1;
         total += e.usize as u64;
         if total > MAX_UNCOMPRESSED {
             return Err("more than 8 MiB uncompressed".into());
         }
+    }
+    if let Some(e) = entries
+        .iter()
+        .find(|e| !e.name.ends_with('/') && parents.contains(&name_key(&e.name)))
+    {
+        return Err(format!("entry {:?} is both a file and a folder", e.name));
     }
     let m = entries
         .iter()
@@ -229,23 +280,7 @@ fn read_entry(z: &[u8], e: &Central, cd_off: usize) -> Result<Vec<u8>, String> {
     if e.usize as usize > MAX_MANIFEST {
         return Err("plugin.json larger than 64 KiB".into());
     }
-    let l = e.local as usize;
-    let g16 = |o| u16_at(z, l + o).unwrap_or(0);
-    if u32_at(z, l) != Some(LOC_SIG) {
-        return Err("plugin.json: no local header".into());
-    }
-    let (nlen, xlen) = (g16(26) as usize, g16(28) as usize);
-    let start = l + 30 + nlen + xlen;
-    if z.get(l + 30..l + 30 + nlen) != Some(e.name.as_bytes())
-        || g16(8) != e.method
-        || g16(6) & 0x0001 != 0
-    {
-        return Err("plugin.json: local header disagrees with the central directory".into());
-    }
-    let end = start
-        .checked_add(e.csize as usize)
-        .filter(|&end| end <= cd_off)
-        .ok_or("plugin.json: data outside the zip")?;
+    let (start, end) = local_range(z, e, cd_off)?;
     let data = &z[start..end];
     let out = if e.method == 0 {
         data.to_vec()
@@ -283,10 +318,30 @@ pub enum PutErr {
     Io(String),
 }
 
-/// The packages on disk plus an in-memory index of them.
+/// The packages on disk plus an in-memory index of them. `put`, `get` and `delete` touch the
+/// disk: call them from a blocking thread (`spawn_blocking`). `index` is only ever held briefly;
+/// `write` serialises writers for the whole write.
 pub struct Plugins {
     dir: PathBuf,
     index: Mutex<HashMap<String, Meta>>,
+    write: Mutex<()>,
+}
+
+/// A regular file (not a link, device or folder) of at most `MAX_ZIP` bytes, read with a hard
+/// limit even if it grows after the check.
+fn read_bounded(p: &Path) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let m = std::fs::symlink_metadata(p).ok()?;
+    if !m.is_file() || m.len() > MAX_ZIP as u64 {
+        return None;
+    }
+    let mut b = Vec::new();
+    std::fs::File::open(p)
+        .ok()?
+        .take(MAX_ZIP as u64 + 1)
+        .read_to_end(&mut b)
+        .ok()?;
+    (b.len() <= MAX_ZIP).then_some(b)
 }
 
 fn mtime_ms(p: &Path) -> u64 {
@@ -310,7 +365,8 @@ impl Plugins {
                 let Some(id) = name.strip_suffix(".zip").filter(|i| id_ok(i)) else {
                     continue;
                 };
-                let Ok(bytes) = std::fs::read(e.path()) else {
+                let Some(bytes) = read_bounded(&e.path()) else {
+                    eprintln!("plugins: ignoring {name}: not a regular file of at most 2 MiB");
                     continue;
                 };
                 match validate(id, &bytes) {
@@ -335,6 +391,7 @@ impl Plugins {
         Ok(Plugins {
             dir,
             index: Mutex::new(index),
+            write: Mutex::new(()),
         })
     }
 
@@ -363,15 +420,29 @@ impl Plugins {
     /// Validate, then write `<id>.zip` atomically (temp file + rename).
     pub fn put(&self, id: &str, z: &[u8], now_ms: u64) -> Result<Value, PutErr> {
         let version = validate(id, z).map_err(PutErr::Bad)?;
-        let mut idx = self.index.lock().unwrap();
-        if !idx.contains_key(id) && idx.len() >= MAX_PACKAGES {
-            return Err(PutErr::Full);
+        let _w = self.write.lock().unwrap();
+        {
+            let idx = self.index.lock().unwrap();
+            if !idx.contains_key(id) && idx.len() >= MAX_PACKAGES {
+                return Err(PutErr::Full);
+            }
         }
         let path = self.path(id);
         let tmp = self.dir.join(format!("{id}.zip.tmp"));
         let write = || -> std::io::Result<()> {
             use std::io::Write;
-            let mut f = std::fs::File::create(&tmp)?;
+            // A stale temp file of ours (or anything planted under its name, a link included:
+            // removing a link removes the link) goes first; create_new then refuses to follow or
+            // reuse whatever might appear there.
+            match std::fs::remove_file(&tmp) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp)?;
             f.write_all(z)?;
             f.sync_all()?;
             drop(f);
@@ -388,7 +459,7 @@ impl Plugins {
             updated: now_ms,
         };
         let out = json!({ "id": id, "version": meta.version, "sha256": meta.sha256, "bytes": meta.bytes });
-        idx.insert(id.to_string(), meta);
+        self.index.lock().unwrap().insert(id.to_string(), meta);
         Ok(out)
     }
 
@@ -396,20 +467,22 @@ impl Plugins {
         if !id_ok(id) || !self.index.lock().unwrap().contains_key(id) {
             return None;
         }
-        std::fs::read(self.path(id)).ok()
+        read_bounded(&self.path(id))
     }
 
+    /// Removes only a package the bridge stored or validated (in the index); anything else in
+    /// the directory is never touched.
     pub fn delete(&self, id: &str) -> Result<(), String> {
-        if !id_ok(id) {
+        let _w = self.write.lock().unwrap();
+        if !id_ok(id) || !self.index.lock().unwrap().contains_key(id) {
             return Ok(());
         }
-        let mut idx = self.index.lock().unwrap();
         match std::fs::remove_file(self.path(id)) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.to_string()),
         }
-        idx.remove(id);
+        self.index.lock().unwrap().remove(id);
         Ok(())
     }
 }
@@ -533,6 +606,140 @@ mod tests {
         ] {
             assert!(!id_ok(no), "{no}");
         }
+    }
+
+    #[test]
+    fn ids_never_start_with_a_dos_device_name() {
+        for no in [
+            "con.x",
+            "prn.example",
+            "aux.a",
+            "nul.b",
+            "com1.x",
+            "com0.x",
+            "lpt9.y",
+            "lpt0.z",
+            "conin$.x",
+        ] {
+            assert!(!id_ok(no), "{no}");
+        }
+        for ok in ["com.example", "console.x", "com10.x", "lpt.x", "nulls.x"] {
+            assert!(id_ok(ok), "{ok}");
+        }
+    }
+
+    #[test]
+    fn entry_names_refuse_controls_and_colons() {
+        for no in [
+            "a\u{1}b",
+            "a\tb",
+            "x\u{7f}",
+            "a:b",
+            "file.txt:stream",
+            "dir/x:y",
+        ] {
+            assert!(!entry_name_ok(no), "{no:?}");
+        }
+    }
+
+    #[test]
+    fn names_differing_only_in_case_or_slash_are_duplicates() {
+        let z = build(&[
+            entry("plugin.json", &manifest()),
+            entry("Main.js", b"1"),
+            entry("main.JS", b"2"),
+        ]);
+        assert!(err(ID, &z).starts_with("duplicate entry"));
+        let z = build(&[
+            entry("plugin.json", &manifest()),
+            entry("lib", b"1"),
+            entry("lib/", b""),
+        ]);
+        assert!(err(ID, &z).starts_with("duplicate entry"));
+    }
+
+    #[test]
+    fn a_name_cannot_be_both_file_and_folder() {
+        let z = build(&[
+            entry("plugin.json", &manifest()),
+            entry("lib", b"1"),
+            entry("lib/x.js", b"2"),
+        ]);
+        assert_eq!(err(ID, &z), "entry \"lib\" is both a file and a folder");
+        let z = build(&[
+            entry("plugin.json", &manifest()),
+            entry("a/b/c.js", b"2"),
+            entry("A/B", b"1"),
+        ]);
+        assert!(
+            err(ID, &z).contains("both a file and a folder"),
+            "case-insensitive"
+        );
+        let z = build(&[
+            entry("plugin.json", &manifest()),
+            entry("lib/", b""),
+            entry("lib/x.js", b"2"),
+        ]);
+        assert!(
+            validate(ID, &z).is_ok(),
+            "a folder entry and its contents are fine"
+        );
+    }
+
+    /// Offset of the n-th (0-based) central directory record.
+    fn central_at(z: &[u8], n: usize) -> usize {
+        (0..z.len() - 4)
+            .filter(|&i| u32_at(z, i) == Some(CEN_SIG))
+            .nth(n)
+            .unwrap()
+    }
+
+    #[test]
+    fn every_local_header_must_match_the_central_directory() {
+        let fresh = || {
+            build(&[
+                entry("plugin.json", &manifest()),
+                entry("main.js", b"export default 1"),
+            ])
+        };
+        let second = |z: &[u8]| u32_at(z, central_at(z, 1) + 42).unwrap() as usize;
+        let mut z = fresh();
+        let l = second(&z);
+        z[l + 30] = b'M'; // local name of main.js
+        assert!(err(ID, &z).contains("\"main.js\": local header disagrees"));
+        let mut z = fresh();
+        let l = second(&z);
+        z[l + 8] = 0; // local method stored, central deflate
+        assert!(err(ID, &z).contains("local header disagrees"));
+        let mut z = fresh();
+        let l = second(&z);
+        z[l + 6] = 0x08; // local flags differ (data descriptor bit)
+        assert!(err(ID, &z).contains("local header disagrees"));
+        let mut z = fresh();
+        let l = second(&z);
+        z[l..l + 4].copy_from_slice(b"XXXX");
+        assert!(err(ID, &z).contains("no local header"));
+    }
+
+    #[test]
+    fn data_ranges_must_be_ordered_disjoint_and_inside() {
+        // Two central entries sharing one local record.
+        let mut z = build(&[entry("plugin.json", &manifest()), entry("main.js", b"x")]);
+        let c = central_at(&z, 1);
+        z[c + 42..c + 46].copy_from_slice(&0u32.to_le_bytes());
+        assert!(err(ID, &z).contains("overlaps another entry"));
+        // Central order differs from the order of the data.
+        let mut z = build(&[entry("plugin.json", &manifest()), entry("main.js", b"x")]);
+        let (c0, c1) = (central_at(&z, 0), central_at(&z, 1));
+        let l1 = z[c1 + 42..c1 + 46].to_vec();
+        z.copy_within(c0 + 42..c0 + 46, c1 + 42);
+        z[c0 + 42..c0 + 46].copy_from_slice(&l1);
+        assert!(validate(ID, &z).is_err());
+        // Compressed size that runs into the central directory.
+        let mut z = build(&[entry("plugin.json", &manifest()), entry("main.js", b"x")]);
+        let c = central_at(&z, 1);
+        z[c + 20..c + 24].copy_from_slice(&1000u32.to_le_bytes());
+        assert!(err(ID, &z).contains("data outside the zip"));
     }
 
     #[test]
@@ -753,6 +960,43 @@ mod tests {
             d.join("plugins").join("org.bad.one.zip").exists(),
             "never deletes what it did not store"
         );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn store_never_deletes_or_reads_what_it_did_not_validate() {
+        let d = tmpdir("foreign");
+        let p = Plugins::open(&d).unwrap();
+        let foreign = d.join("plugins").join("org.hand.made.zip");
+        std::fs::write(&foreign, b"not a zip").unwrap();
+        p.delete("org.hand.made").unwrap();
+        assert!(foreign.exists(), "not in the index: left alone");
+        assert_eq!(p.get("org.hand.made"), None);
+        // A folder or an oversize file under a package name is skipped at startup.
+        std::fs::create_dir_all(d.join("plugins").join("org.a.dir.zip")).unwrap();
+        std::fs::write(
+            d.join("plugins").join("org.big.one.zip"),
+            vec![0u8; MAX_ZIP + 1],
+        )
+        .unwrap();
+        assert_eq!(Plugins::open(&d).unwrap().count(), 0);
+        assert_eq!(read_bounded(&d.join("plugins").join("org.a.dir.zip")), None);
+        assert_eq!(
+            read_bounded(&d.join("plugins").join("org.big.one.zip")),
+            None
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_stale_temp_file_does_not_block_or_leak_into_a_put() {
+        let d = tmpdir("stale");
+        let p = Plugins::open(&d).unwrap();
+        let tmp = d.join("plugins").join(format!("{ID}.zip.tmp"));
+        std::fs::write(&tmp, b"left over from a crash, longer than the new package will be ................................................................................................................................................................................................................................................................................................................................................................").unwrap();
+        p.put(ID, &good(), 1).unwrap();
+        assert!(!tmp.exists());
+        assert_eq!(p.get(ID), Some(good()), "nothing of the stale file remains");
         let _ = std::fs::remove_dir_all(&d);
     }
 

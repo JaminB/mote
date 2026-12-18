@@ -195,8 +195,151 @@ impl Collector {
     }
 }
 
-/// Send the M-SEARCH on the default multicast interface and collect replies for `wait`.
-/// Not unit tested (it sends multicast); everything it decides is in `Collector`.
+pub const MAX_DESCRIPTION: usize = 64 * 1024;
+/// Candidates whose description is fetched per discovery (the first to answer).
+pub const MAX_VERIFY: usize = 16;
+pub const VERIFY_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_DEVICE_TYPES: usize = 16;
+const RENDERER: &str = "urn:schemas-upnp-org:device:MediaRenderer:";
+/// Names that only an internet gateway's description carries (device and service types).
+const GATEWAY_MARKS: [&str; 7] = [
+    "InternetGatewayDevice",
+    "WANDevice",
+    "WANConnectionDevice",
+    "WANIPConnection",
+    "WANPPPConnection",
+    "WANCommonInterfaceConfig",
+    "Layer3Forwarding",
+];
+
+/// Every `<deviceType>` value of a UPnP device description, the root's and embedded devices'.
+/// A deliberately small scan, not an XML parser: comments are removed first; DTDs, entities and
+/// CDATA are refused outright (nothing legitimate in a description needs them); a tag that is
+/// opened but not closed, a value with markup in it, or too many values reject the document.
+pub fn device_types(xml: &str) -> Result<Vec<String>, &'static str> {
+    if xml.contains("<!DOCTYPE") || xml.contains("<!ENTITY") || xml.contains("<![CDATA[") {
+        return Err("DTD, entity or CDATA in the description");
+    }
+    let mut text = String::with_capacity(xml.len());
+    let mut rest = xml;
+    while let Some(i) = rest.find("<!--") {
+        text.push_str(&rest[..i]);
+        let after = &rest[i + 4..];
+        let j = after.find("-->").ok_or("unclosed comment")?;
+        rest = &after[j + 3..];
+    }
+    text.push_str(rest);
+    let mut out = Vec::new();
+    let mut rest = text.as_str();
+    while let Some(i) = rest.find("<deviceType>") {
+        let after = &rest[i + "<deviceType>".len()..];
+        let j = after.find("</deviceType>").ok_or("unclosed deviceType")?;
+        let v = after[..j].trim();
+        if v.is_empty() || v.len() > 256 || v.contains('<') || v.contains('&') {
+            return Err("bad deviceType value");
+        }
+        if out.len() >= MAX_DEVICE_TYPES {
+            return Err("too many devices in the description");
+        }
+        out.push(v.to_string());
+        rest = &after[j..];
+    }
+    Ok(out)
+}
+
+/// Is the description at a reply's `LOCATION` that of a media renderer? A description that
+/// mentions a gateway anywhere (the root or an embedded device or service) is refused even if it
+/// also embeds a renderer: admitting it would open that host and port, gateway control
+/// included, to `lan: true` fetches. A DIAL receiver may instead prove itself with the
+/// `Application-URL` response header the DIAL protocol requires.
+pub fn description_ok(
+    status: u16,
+    body: &[u8],
+    truncated: bool,
+    st: &str,
+    application_url: bool,
+) -> Result<(), &'static str> {
+    if status != 200 {
+        return Err("description did not answer 200");
+    }
+    if truncated || body.len() > MAX_DESCRIPTION {
+        return Err("description larger than 64 KiB");
+    }
+    let xml = std::str::from_utf8(body).map_err(|_| "description is not UTF-8")?;
+    let types = device_types(xml)?;
+    if GATEWAY_MARKS.iter().any(|m| xml.contains(m)) {
+        return Err("description is (or embeds) an internet gateway");
+    }
+    let renderer = types.iter().any(|t| t.starts_with(RENDERER));
+    let dial = st == "urn:dial-multiscreen-org:service:dial:1" && application_url;
+    if renderer || dial {
+        Ok(())
+    } else {
+        Err("description is not a media renderer")
+    }
+}
+
+/// GET the description: http only (the URL was checked by `accept`), no redirects, no DNS, no
+/// proxy, at most 64 KiB and `VERIFY_TIMEOUT`.
+pub async fn verify_at(url: &Url, st: &str) -> Result<(), &'static str> {
+    let fetch = async {
+        let c = crate::fetch::client(None, &[]).map_err(|_| "client")?;
+        let mut res = c
+            .get(url.clone())
+            .header("user-agent", crate::netguard::DEFAULT_USER_AGENT)
+            .send()
+            .await
+            .map_err(|_| "description unreachable")?;
+        let status = res.status().as_u16();
+        let app_url = res.headers().contains_key("application-url");
+        let mut body = Vec::new();
+        let mut truncated = false;
+        while let Some(chunk) = res.chunk().await.map_err(|_| "description unreadable")? {
+            if body.len() + chunk.len() > MAX_DESCRIPTION {
+                truncated = true;
+                break;
+            }
+            body.extend_from_slice(&chunk);
+        }
+        description_ok(status, &body, truncated, st, app_url)
+    };
+    tokio::time::timeout(VERIFY_TIMEOUT, fetch)
+        .await
+        .unwrap_or(Err("description timed out"))
+}
+
+/// Check up to `MAX_VERIFY` candidates at once; keep the verified ones, in arrival order.
+/// One of this machine's own addresses is never admitted.
+async fn verify_all(candidates: Vec<Device>, st: &str) -> Vec<Device> {
+    let mut set = tokio::task::JoinSet::new();
+    for (i, d) in candidates.into_iter().take(MAX_VERIFY).enumerate() {
+        let own = crate::tickets::local_ip_toward(std::net::SocketAddr::V4(d.addr))
+            == Some(IpAddr::V4(*d.addr.ip()));
+        if own {
+            continue;
+        }
+        let st = st.to_string();
+        set.spawn(async move {
+            let ok = match Url::parse(&d.location) {
+                Ok(u) => verify_at(&u, &st).await.is_ok(),
+                Err(_) => false,
+            };
+            (i, ok.then_some(d))
+        });
+    }
+    let mut out: Vec<(usize, Device)> = Vec::new();
+    while let Some(r) = set.join_next().await {
+        if let Ok((i, Some(d))) = r {
+            out.push((i, d));
+        }
+    }
+    out.sort_by_key(|(i, _)| *i);
+    out.into_iter().map(|(_, d)| d).collect()
+}
+
+/// Send the M-SEARCH on the default multicast interface, collect replies for `wait`, then
+/// verify each candidate's description (up to `VERIFY_TIMEOUT` more).
+/// Not unit tested (it sends multicast); what it decides is in `Collector` and `verify_at`.
 pub async fn discover(st: &str, wait: Duration) -> std::io::Result<Vec<Device>> {
     let sock = tokio::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await?;
     sock.set_multicast_ttl_v4(2)?; // UPnP's default: stays on the local network
@@ -229,7 +372,7 @@ pub async fn discover(st: &str, wait: Duration) -> std::io::Result<Vec<Device>> 
             Err(_) => {}
         }
     }
-    Ok(c.devices)
+    Ok(verify_all(c.devices, st).await)
 }
 
 #[cfg(test)]
@@ -412,6 +555,190 @@ mod tests {
             .replace("uuid:abc", "uuid:def");
         assert!(c.offer(b.as_bytes(), ip("192.168.1.50"), ST));
         assert_eq!(c.devices.len(), 2);
+    }
+
+    fn desc(device_type: &str, inner: &str) -> String {
+        format!(
+            r#"<?xml version="1.0"?>
+<root xmlns="urn:schemas-upnp-org:device-1-0">
+  <specVersion><major>1</major><minor>0</minor></specVersion>
+  <device>
+    <deviceType>{device_type}</deviceType>
+    <friendlyName>Living room</friendlyName>
+    {inner}
+  </device>
+</root>"#
+        )
+    }
+
+    #[test]
+    fn renderer_descriptions_are_accepted() {
+        let d = desc("urn:schemas-upnp-org:device:MediaRenderer:1", "");
+        assert_eq!(description_ok(200, d.as_bytes(), false, ST, false), Ok(()));
+        let d = desc(" urn:schemas-upnp-org:device:MediaRenderer:2 ", "");
+        assert_eq!(
+            description_ok(200, d.as_bytes(), false, ST, false),
+            Ok(()),
+            "whitespace"
+        );
+        // A media server that embeds a renderer is a renderer too.
+        let d = desc(
+            "urn:schemas-upnp-org:device:MediaServer:1",
+            "<deviceList><device><deviceType>urn:schemas-upnp-org:device:MediaRenderer:1</deviceType></device></deviceList>",
+        );
+        assert_eq!(description_ok(200, d.as_bytes(), false, ST, false), Ok(()));
+        // DIAL: the Application-URL header is the proof.
+        let dial = "urn:dial-multiscreen-org:service:dial:1";
+        let d = desc("urn:dial-multiscreen-org:device:dial:1", "");
+        assert_eq!(description_ok(200, d.as_bytes(), false, dial, true), Ok(()));
+        assert!(description_ok(200, d.as_bytes(), false, dial, false).is_err());
+        assert!(
+            description_ok(200, d.as_bytes(), false, ST, true).is_err(),
+            "header counts for DIAL only"
+        );
+    }
+
+    #[test]
+    fn gateways_and_other_devices_are_refused() {
+        let gw = desc("urn:schemas-upnp-org:device:InternetGatewayDevice:1", "");
+        assert_eq!(
+            description_ok(200, gw.as_bytes(), false, ST, false),
+            Err("description is (or embeds) an internet gateway")
+        );
+        // A gateway that also embeds a renderer: refused (decided: the port would expose gateway control).
+        let both = desc(
+            "urn:schemas-upnp-org:device:InternetGatewayDevice:1",
+            "<deviceList><device><deviceType>urn:schemas-upnp-org:device:MediaRenderer:1</deviceType></device></deviceList>",
+        );
+        assert!(description_ok(200, both.as_bytes(), false, ST, false).is_err());
+        // A renderer root that embeds WAN services: refused.
+        let wan = desc(
+            "urn:schemas-upnp-org:device:MediaRenderer:1",
+            "<serviceList><service><serviceType>urn:schemas-upnp-org:service:WANIPConnection:1</serviceType></service></serviceList>",
+        );
+        assert!(description_ok(200, wan.as_bytes(), false, ST, false).is_err());
+        let server = desc("urn:schemas-upnp-org:device:MediaServer:1", "");
+        assert_eq!(
+            description_ok(200, server.as_bytes(), false, ST, false),
+            Err("description is not a media renderer")
+        );
+        // A router's admin page at the advertised port.
+        assert!(description_ok(200, b"<html><body>Login</body></html>", false, ST, false).is_err());
+        let r = desc("urn:schemas-upnp-org:device:MediaRenderer:1", "");
+        assert!(description_ok(404, r.as_bytes(), false, ST, false).is_err());
+    }
+
+    #[test]
+    fn hostile_or_malformed_descriptions() {
+        let ok = |x: &str| description_ok(200, x.as_bytes(), false, ST, false);
+        let r = "urn:schemas-upnp-org:device:MediaRenderer:1";
+        // A renderer type only inside a comment does not count.
+        assert!(ok(&desc(
+            "urn:x:device:Thing:1",
+            &format!("<!-- <deviceType>{r}</deviceType> -->")
+        ))
+        .is_err());
+        assert_eq!(
+            ok(&format!("<root><!-- <deviceType>{r}</deviceType></root>")),
+            Err("unclosed comment")
+        );
+        assert_eq!(
+            ok(&format!("<root><deviceType>{r}</root>")),
+            Err("unclosed deviceType")
+        );
+        assert_eq!(
+            ok(&format!("<root><deviceType><x>{r}</x></deviceType></root>")),
+            Err("bad deviceType value")
+        );
+        assert_eq!(
+            ok("<root><deviceType></deviceType></root>"),
+            Err("bad deviceType value")
+        );
+        assert_eq!(
+            ok(&format!(
+                "<!DOCTYPE x [<!ENTITY a \"b\">]><root><deviceType>{r}</deviceType></root>"
+            )),
+            Err("DTD, entity or CDATA in the description")
+        );
+        assert_eq!(
+            ok(&format!(
+                "<root><deviceType><![CDATA[{r}]]></deviceType></root>"
+            )),
+            Err("DTD, entity or CDATA in the description")
+        );
+        let many: String = (0..20)
+            .map(|_| format!("<deviceType>{r}</deviceType>"))
+            .collect();
+        assert_eq!(ok(&many), Err("too many devices in the description"));
+        assert_eq!(
+            description_ok(200, &[0xff, 0xfe], false, ST, false),
+            Err("description is not UTF-8")
+        );
+        let d = desc(r, "");
+        assert_eq!(
+            description_ok(200, d.as_bytes(), true, ST, false),
+            Err("description larger than 64 KiB")
+        );
+        let big = desc(r, &" ".repeat(MAX_DESCRIPTION));
+        assert_eq!(
+            description_ok(200, big.as_bytes(), false, ST, false),
+            Err("description larger than 64 KiB")
+        );
+        assert!(ok("").is_err());
+    }
+
+    fn renderer_desc(head: &str, _port: u16) -> Vec<u8> {
+        use crate::fetch::testserver::resp;
+        let path = head.split(' ').nth(1).unwrap_or("");
+        match path {
+            "/renderer.xml" => resp(
+                "200 OK",
+                "Content-Type: text/xml\r\n",
+                desc("urn:schemas-upnp-org:device:MediaRenderer:1", "").as_bytes(),
+            ),
+            "/gateway.xml" => resp(
+                "200 OK",
+                "",
+                desc("urn:schemas-upnp-org:device:InternetGatewayDevice:1", "").as_bytes(),
+            ),
+            "/dial.xml" => resp(
+                "200 OK",
+                "Application-URL: http://127.0.0.1:1/apps/\r\n",
+                desc("urn:dial-multiscreen-org:device:dial:1", "").as_bytes(),
+            ),
+            "/moved" => resp("302 Found", "Location: /renderer.xml\r\n", b""),
+            "/huge" => resp("200 OK", "", &vec![b' '; MAX_DESCRIPTION + 10]),
+            _ => resp("404 Not Found", "", b""),
+        }
+    }
+
+    #[tokio::test]
+    async fn verify_fetches_and_checks_the_description() {
+        let p = crate::fetch::testserver::server(renderer_desc).await;
+        let u = |path: &str| Url::parse(&format!("http://127.0.0.1:{p}{path}")).unwrap();
+        assert_eq!(verify_at(&u("/renderer.xml"), ST).await, Ok(()));
+        assert!(verify_at(&u("/gateway.xml"), ST).await.is_err());
+        assert_eq!(
+            verify_at(&u("/dial.xml"), "urn:dial-multiscreen-org:service:dial:1").await,
+            Ok(())
+        );
+        assert_eq!(
+            verify_at(&u("/moved"), ST).await,
+            Err("description did not answer 200"),
+            "no redirects"
+        );
+        assert_eq!(
+            verify_at(&u("/huge"), ST).await,
+            Err("description larger than 64 KiB")
+        );
+        let free = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let dead = Url::parse(&format!("http://127.0.0.1:{free}/d.xml")).unwrap();
+        // Windows retries a refused connect for about 2 s, so this may end as a timeout instead.
+        assert!(verify_at(&dead, ST).await.is_err());
     }
 
     #[test]

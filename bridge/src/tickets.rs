@@ -140,7 +140,11 @@ pub fn url_name(path: &str) -> String {
 /// The local address the OS would use to reach `dest` (a connected UDP socket's local
 /// address; connecting a UDP socket sends nothing).
 pub fn local_ip_toward(dest: SocketAddr) -> Option<IpAddr> {
-    let s = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    let any: IpAddr = match dest {
+        SocketAddr::V4(_) => Ipv4Addr::UNSPECIFIED.into(),
+        SocketAddr::V6(_) => std::net::Ipv6Addr::UNSPECIFIED.into(),
+    };
+    let s = std::net::UdpSocket::bind((any, 0)).ok()?;
     s.connect(dest).ok()?;
     s.local_addr().ok().map(|a| a.ip())
 }

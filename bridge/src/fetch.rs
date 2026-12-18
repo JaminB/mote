@@ -7,8 +7,8 @@
 //! per hop: no connection reuse, no cookie jar, no proxy, no redirects of its own.
 
 use crate::netguard::{
-    addrs_ok, check_url, headers_after_redirect, redirect, Block, Dest, FetchReq, Method, Scope,
-    MAX_REDIRECTS,
+    addrs_ok, check_url, headers_after_redirect, local_or_on_link, redirect, Block, Dest, FetchReq,
+    Method, Scope, MAX_REDIRECTS,
 };
 use reqwest::{
     dns::{Name, Resolve, Resolving},
@@ -28,6 +28,8 @@ pub enum FetchErr {
     Upstream(String),
     /// 504: the whole exchange took longer than `timeoutMs`.
     Timeout(u64),
+    /// 429: too many name lookups still running (see `lookup`).
+    Busy,
 }
 
 #[derive(Debug)]
@@ -74,20 +76,54 @@ async fn destination(
     url: &Url,
     scope: &Scope,
 ) -> Result<(Option<String>, Vec<SocketAddr>), FetchErr> {
-    match check_url(url, scope).map_err(FetchErr::Blocked)? {
-        Dest::Addr(a) => Ok((None, vec![a])),
+    let (name, addrs) = match check_url(url, scope).map_err(FetchErr::Blocked)? {
+        Dest::Addr(a) => (None, vec![a]),
         Dest::Name(host, port) => {
-            let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), port))
-                .await
-                .map_err(|_| FetchErr::Upstream(format!("could not resolve {host}")))?
-                .collect();
+            let addrs = lookup(&host, port).await?;
             addrs_ok(&host, &addrs, scope).map_err(FetchErr::Blocked)?;
-            Ok((Some(host), addrs))
+            (Some(host), addrs)
         }
+    };
+    if matches!(scope, Scope::Public)
+        && addrs
+            .iter()
+            .any(|a| local_or_on_link(a.ip(), crate::tickets::local_ip_toward(*a)))
+    {
+        return Err(FetchErr::Blocked(match name {
+            Some(h) => Block::Resolves(h),
+            None => Block::Local,
+        }));
+    }
+    Ok((name, addrs))
+}
+
+/// At most this many OS name lookups at once, across all fetches.
+const MAX_LOOKUPS: usize = 8;
+
+/// The OS lookup runs on a blocking thread that nothing can cancel. The permit lives in a task
+/// that waits for the lookup to finish, so a fetch that times out still counts against
+/// `MAX_LOOKUPS` until its thread is free again. A name that does not resolve gets the same
+/// answer as one that resolves somewhere refused.
+async fn lookup(host: &str, port: u16) -> Result<Vec<SocketAddr>, FetchErr> {
+    static SLOTS: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
+    let permit = SLOTS
+        .get_or_init(|| Arc::new(tokio::sync::Semaphore::new(MAX_LOOKUPS)))
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| FetchErr::Busy)?;
+    let h = host.to_string();
+    let task = tokio::spawn(async move {
+        let r = tokio::net::lookup_host((h.as_str(), port)).await;
+        drop(permit);
+        r.map(|it| it.collect::<Vec<_>>())
+    });
+    match task.await {
+        Ok(Ok(a)) => Ok(a),
+        _ => Err(FetchErr::Blocked(Block::Resolves(host.to_string()))),
     }
 }
 
-fn client(name: Option<&str>, addrs: &[SocketAddr]) -> Result<reqwest::Client, FetchErr> {
+pub fn client(name: Option<&str>, addrs: &[SocketAddr]) -> Result<reqwest::Client, FetchErr> {
     let mut b = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -193,18 +229,15 @@ async fn exchange(req: FetchReq, scope: Scope) -> Result<Outcome, FetchErr> {
 }
 
 #[cfg(test)]
-mod tests {
-    //! In-process exchanges with a 127.0.0.1 server. They use `Scope::TestLoopback`, which
-    //! exists only under `cfg(test)`: a release build has no way to reach loopback.
-    use super::*;
-    use crate::netguard::parse_request;
+pub mod testserver {
+    //! A tiny HTTP/1.1 server on 127.0.0.1 for in-process tests.
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpListener,
     };
 
     /// A one-request-per-connection HTTP server: `route` maps the request head to a response.
-    async fn server(route: fn(&str, u16) -> Vec<u8>) -> u16 {
+    pub async fn server(route: fn(&str, u16) -> Vec<u8>) -> u16 {
         let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = l.local_addr().unwrap().port();
         tokio::spawn(async move {
@@ -248,7 +281,7 @@ mod tests {
         port
     }
 
-    fn resp(status: &str, extra: &str, body: &[u8]) -> Vec<u8> {
+    pub fn resp(status: &str, extra: &str, body: &[u8]) -> Vec<u8> {
         let mut v = format!(
             "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n{extra}\r\n",
             body.len()
@@ -257,6 +290,15 @@ mod tests {
         v.extend_from_slice(body);
         v
     }
+}
+
+#[cfg(test)]
+mod tests {
+    //! In-process exchanges with a 127.0.0.1 server. They use `Scope::TestLoopback`, which
+    //! exists only under `cfg(test)`: a release build has no way to reach loopback.
+    use super::testserver::{resp, server};
+    use super::*;
+    use crate::netguard::parse_request;
 
     fn routes(head: &str, port: u16) -> Vec<u8> {
         let first = head.lines().next().unwrap_or("");
@@ -467,12 +509,10 @@ mod tests {
     #[tokio::test]
     async fn timeout_is_504_and_refused_connection_is_502() {
         let p = server(routes).await;
-        let e = go(
-            p,
-            r#"{"url":"http://127.0.0.1:PORT/slow","timeoutMs":100}"#.into(),
-        )
-        .await
-        .unwrap_err();
+        let mut r =
+            parse_request(format!(r#"{{"url":"http://127.0.0.1:{p}/slow"}}"#).as_bytes()).unwrap();
+        r.timeout = std::time::Duration::from_millis(100); // under the request floor, for speed
+        let e = run(r, Scope::TestLoopback).await.unwrap_err();
         assert_eq!(e, FetchErr::Timeout(100));
         // A port nobody listens on (bound then dropped).
         let free = std::net::TcpListener::bind("127.0.0.1:0")
