@@ -144,14 +144,21 @@ export function torrentSummary (t, live = null) {
 export const MARK_LABEL = { kept: 'kept', cached: 'cached', partial: 'part cached' }
 
 /**
- * What can be done to a whole torrent. -> [{ id, mode?, label, tip }]
+ * What can be done to a whole torrent. -> [{ id, mode?, label, tip, only? }]
+ *   only: the file indexes to set one by one, when setting the whole torrent would touch kept files.
  *   warmAll / keepAll set every file; stopAll only when nothing is kept (setting a kept file to
  *   stream moves it back into the cache, which must be its own choice); drop deletes cached data.
  */
 export function torrentActions (sum) {
   const out = []
+  const isKept = f => f.state === 'kept' || f.state === 'keeping'
   const open = sum.files.filter(f => !f.ready && f.state !== 'warming' && f.state !== 'keeping')
-  if (open.length) out.push({ id: 'warmAll', mode: 'warm', label: 'warm all', tip: 'Fetch every file into the cache now' })
+  if (open.length) {
+    const a = { id: 'warmAll', mode: 'warm', label: 'warm all', tip: 'Fetch every file into the cache now' }
+    // Setting the whole torrent to warm would move kept files out of the keep folder: name the others instead.
+    if (sum.files.some(isKept)) a.only = sum.files.map((f, i) => isKept(f) ? -1 : i).filter(i => i >= 0)
+    out.push(a)
+  }
   if (sum.files.some(f => f.state !== 'kept' && f.state !== 'keeping')) out.push({ id: 'keepAll', mode: 'keep', label: 'keep all', tip: 'Download every file and keep it on disk' })
   if (sum.warming && !sum.keptFiles) out.push({ id: 'stopAll', mode: 'stream', label: 'stop fetching', tip: 'Back to streaming for every file. What is on disk stays cached.' })
   if (sum.cached > 0) out.push({ id: 'drop', mode: null, label: 'drop cached data', tip: 'Delete the cached data. The torrent stays in the library, and kept files stay on disk.' })

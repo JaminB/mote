@@ -134,7 +134,7 @@ function release (hash) {
 const C = { state: null, loading: null, sig: '' }
 function refreshCache () {
   if (engine.mode !== 'bridge') { C.state = null; return Promise.resolve(null) }
-  C.loading ||= engine.cacheState().then(st => { C.state = st; return st }, () => C.state).finally(() => { C.loading = null })
+  C.loading ||= engine.cacheState().then(st => { C.state = st; C.failed = false; return st }, () => C.state).finally(() => { C.loading = null })
   return C.loading
 }
 const cacheTorrent = hash => C.state?.torrents?.find(t => t.infoHash === hash) || null
@@ -165,6 +165,17 @@ async function setMode (hash, idx, mode) {
   try {
     putTorrent(await engine.setMode(hash, idx, mode))
   } catch (e) { toast(bridgeError(e.status, e.message), 'bad') }
+  await C.loading // a poll that started before the change would bring back the old state: let it land, then ask again
+  await refreshCache()
+  afterCacheChange()
+}
+
+// Several files of one torrent, one request each (used when the whole-torrent form would touch kept files).
+async function setModes (hash, idxs, mode) {
+  try {
+    for (const i of idxs) putTorrent(await engine.setMode(hash, i, mode))
+  } catch (e) { toast(bridgeError(e.status, e.message), 'bad') }
+  await C.loading // a poll that started before the change would bring back the old state: let it land, then ask again
   await refreshCache()
   afterCacheChange()
 }
@@ -711,7 +722,11 @@ function diskView () {
   if (engine.mode !== 'bridge') {
     return [heading('on disk', 0), h('p', { class: 'quietline' }, CONTROLS_TEXT.bridge + ' ', h('button', { class: 'link', type: 'button', onclick: () => bridgeHelp() }, 'get the bridge'))]
   }
-  if (!C.state) { refreshCache().then(() => refreshSection(true)); return [heading('on disk', 0), empty('Asking the bridge…')] }
+  if (!C.state) {
+    if (C.failed) return [heading('on disk', 0), h('p', { class: 'quietline' }, 'The bridge did not answer. ', h('button', { class: 'link', type: 'button', onclick: () => { C.failed = false; refreshSection(true) } }, 'try again'))]
+    refreshCache().then(st => { if (!st) C.failed = true; refreshSection(true) })
+    return [heading('on disk', 0), empty('Asking the bridge…')]
+  }
   const o = overview(C.state, hh => lib.has(hh))
   const u = o.usage
   const meter = u.fraction != null && h('div', { class: 'meter', role: 'img', 'aria-label': u.text }, h('i', { style: { width: (u.fraction * 100).toFixed(1) + '%' } }))
@@ -1245,7 +1260,7 @@ function renderDiskBar () {
     else if (!t) box.replaceChildren()
     else {
       box.replaceChildren(h('span', { class: 'dlabel' }, 'on disk'), V.dsum,
-        ...acts.map(a => h('button', { class: 'link', type: 'button', title: a.tip, onclick: () => a.id === 'drop' ? dropCached(hash) : setMode(hash, null, a.mode) }, a.label)),
+        ...acts.map(a => h('button', { class: 'link', type: 'button', title: a.tip, onclick: () => a.id === 'drop' ? dropCached(hash) : a.only ? setModes(hash, a.only, a.mode) : setMode(hash, null, a.mode) }, a.label)),
         h('a', { class: 'link', href: href.disk() }, 'all cached and kept'))
     }
   }
@@ -1517,7 +1532,7 @@ function drawStrip (mine) {
   if (v && isFinite(v.duration) && v.duration > 0) mine.head.style.left = (v.currentTime / v.duration * 100).toFixed(2) + '%'
   const hv = mine.have
   if (!hv) return
-  const sig = JSON.stringify(hv.ranges) + hv.length
+  const sig = JSON.stringify(hv.ranges) + hv.length + (hv.checking ? 'c' : '')
   if (sig === mine.stripKey) return
   mine.stripKey = sig
   const { spans, fraction } = haveSpans(hv.ranges, hv.length)
@@ -2036,12 +2051,12 @@ if (!engine.supported() && !location.hash.startsWith('#b=')) {
 setInterval(async () => {
   if (engine.mode !== 'bridge' || document.hidden) return
   await refreshCache()
-  const sig = (C.state?.torrents || []).map(t => t.infoHash + torrentSummary(t).mark + t.files.map(f => fileState(f).state[0]).join('')).join()
+  const sig = (C.state?.torrents || []).map(t => t.infoHash + torrentSummary(t).mark + t.files.map(f => fileState(f).state).join('/')).join()
   const changed = sig !== C.sig
-  C.sig = sig
   const v = parseRoute(location.hash).view
-  if (v === 'disk') refreshSection(true)
-  else if (changed && SECTION_VIEWS.has(v)) refreshSection(true)
+  const busy = !$('#modal').hidden // a dialog is open: keep the change for the next tick rather than redraw under it
+  if (!busy) C.sig = sig
+  if (v === 'disk') { if (!busy) refreshSection(true) } else if (changed && !busy && SECTION_VIEWS.has(v)) refreshSection(true)
   if (S.cur && V.hash === S.cur) renderDiskBar()
 }, 3000)
 

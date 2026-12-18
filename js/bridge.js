@@ -138,7 +138,7 @@ export const find = hash => torrents.get(hash) || null
 /* ---- cache, warm, keep (bridge/API.md); js/cache.js shapes and words the answers ---- */
 
 // The latest events-stream entry for a torrent loaded in the bridge, or null (unloaded or evicted).
-export const live = hash => latest.get(hash) || null
+export const live = hash => (cfg?.alive && latest.get(hash)) || null // nothing once the events stream is lost: old numbers are not current
 
 async function call (path, init) {
   if (!cfg) throw Object.assign(new Error('no bridge'), { status: 0 })

@@ -135,6 +135,12 @@ describe('torrentActions', () => {
   it('offers warm all and keep all for an untouched torrent, and nothing to drop', () => {
     expect(acts([file(), file()])).toEqual(['warmAll', 'keepAll'])
   })
+  it('warm all names the other files when one is kept, so the kept file is not moved back to the cache', () => {
+    const one = torrentActions(torrentSummary(torrent([file({ mode: 'keep', complete: true }), file(), file({ mode: 'keep' }), file()])))
+    expect(one.find(a => a.id === 'warmAll')).toMatchObject({ mode: 'warm', only: [1, 3] })
+    const none = torrentActions(torrentSummary(torrent([file(), file()])))
+    expect(none.find(a => a.id === 'warmAll').only).toBeUndefined()
+  })
   it('offers stop and drop while fetching, when nothing is kept', () => {
     expect(acts([file({ mode: 'warm', have: 1 }), file({ mode: 'warm' })])).toEqual(['keepAll', 'stopAll', 'drop'])
   })
