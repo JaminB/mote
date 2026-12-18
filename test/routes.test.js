@@ -229,3 +229,21 @@ describe('sharedHash: hostile input stays cheap', () => {
     expect(sharedHash('https://h/#nope https://h/#' + b64)).toBe('#' + b64)
   })
 })
+
+describe('plugins', () => {
+  it('has its own section and plugin tabs under #/x/<id>/<tab>', () => {
+    expect(parseRoute('#/plugins')).toEqual({ view: 'plugins', query: {} })
+    expect(parseRoute(href.plugins())).toEqual({ view: 'plugins', query: {} })
+    expect(parseRoute('#/x/org.example.books/shelf')).toEqual({ view: 'plugin', pid: 'org.example.books', tab: 'shelf', path: '', query: {} })
+    expect(parseRoute('#/x/org.example.books/shelf/book/abc')).toMatchObject({ path: 'book/abc' })
+    expect(parseRoute(href.plugin('org.a.b', 'tab', 'a_b/c-1.x'))).toMatchObject({ pid: 'org.a.b', tab: 'tab', path: 'a_b/c-1.x' })
+    expect(href.plugin('org.a.b', 'tab')).toBe('#/x/org.a.b/tab')
+    expect(pivotOf(parseRoute('#/x/org.a.b/tab/1'))).toBe('x:org.a.b:tab')
+    expect(pivotOf(parseRoute('#/plugins'))).toBeNull()
+  })
+  it('refuses malformed plugin routes', () => {
+    for (const h of ['#/plugins/x', '#/x', '#/x/org.a.b', '#/x/Org/tab', '#/x/org.a.b/Tab', '#/x/org.a.b/tab/..', '#/x/org.a.b/tab/a%2Fb', '#/x/org.a.b/tab/1/2/3/4/5/6/7/8/9', '#/x/org.a.b/tab/<x>']) {
+      expect(parseRoute(h).view, h).toBe('home')
+    }
+  })
+})

@@ -258,3 +258,16 @@ describe('defaultRef', () => {
     expect(defaultRef({ files: [{ p: 'x', l: 1 }] })).toBeNull()
   })
 })
+
+describe('catalog: plugin media types', () => {
+  it('leaves out the files a plugin claimed', () => {
+    const book = entry(['Book/01 - Chapter One.mp3', 'Book/02 - Chapter Two.mp3'], { n: 'Book' })
+    const album = entry(['Artist - Album/01 - Song.mp3'], { n: 'Artist - Album' })
+    const film = entry(['Film.2001.1080p.mkv'], { n: 'Film' })
+    const all = build([book, album, film])
+    const claimed = build([book, album, film], { skip: (e, f) => e === book && f.m.kind === 'audio' })
+    expect(claimed.albums.length).toBe(all.albums.length - 1)
+    expect(claimed.movies.length).toBe(all.movies.length)
+    expect(claimed.entries.has(book.h)).toBe(true) // still in files
+  })
+})

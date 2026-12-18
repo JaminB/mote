@@ -30,9 +30,13 @@ const PIVOT_OF = {
   files: 'files',
   disk: 'files',
   torrent: 'files',
-  search: null // results span every pivot, so none is underlined
+  search: null, // results span every pivot, so none is underlined
+  plugins: null
 }
-export const pivotOf = route => route?.view in PIVOT_OF ? PIVOT_OF[route.view] : 'home'
+export const pivotOf = route => route?.view === 'plugin' ? 'x:' + route.pid + ':' + route.tab : route?.view in PIVOT_OF ? PIVOT_OF[route.view] : 'home'
+
+const PLUGIN_ID = /^[a-z0-9]+(\.[a-z0-9-]+)+$/
+const PLUGIN_PART = /^[\w.~-]{1,64}$/
 
 const home = () => ({ view: 'home', query: {} })
 
@@ -129,6 +133,14 @@ export function parseRoute (hash = '') {
     case undefined: return { view: 'home', query }
     case 'videos': return n === 1 ? { view: 'movies', query } : home()
     case 'search': return n === 1 ? { view: 'search', query } : home()
+    case 'plugins': return n === 1 ? { view: 'plugins', query } : home()
+    // a plugin's tab: #/x/<plugin id>/<tab id>[/<the plugin's own path>]
+    case 'x': {
+      if (n < 3 || !PLUGIN_ID.test(a) || !/^[a-z][a-z0-9-]{0,31}$/.test(b)) return home()
+      const rest = seg.slice(3)
+      if (rest.length > 8 || rest.some(s => !PLUGIN_PART.test(s) || s === '.' || s === '..')) return home()
+      return { view: 'plugin', pid: a, tab: b, path: rest.join('/'), query }
+    }
     case 'files':
       if (n === 1) return { view: 'files', query }
       if (n === 2 && a === 'disk') return { view: 'disk', query } // what the bridge has cached and kept
@@ -176,5 +188,7 @@ export const href = {
   album: (artistId, albumId) => '#/music/' + enc(artistId) + '/' + enc(albumId),
   disk: () => '#/files/disk',
   search: q => '#/search' + qs({ q }),
-  torrent: (hash, idx) => '#/t/' + hash + (idx != null ? '/' + idx : '')
+  torrent: (hash, idx) => '#/t/' + hash + (idx != null ? '/' + idx : ''),
+  plugins: () => '#/plugins',
+  plugin: (pid, tab, path = '') => '#/x/' + pid + '/' + tab + (path ? '/' + path.split('/').map(enc).join('/') : '')
 }

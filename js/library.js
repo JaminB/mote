@@ -129,7 +129,23 @@ function entryOf (e, v1) {
     out.pos = pos
   } else delete out.pos
   for (const k of ['w', 'ov']) if (!isObj(out[k])) delete out[k]
+  if ('pa' in out) { const pa = annotationsOf(out.pa); if (pa) out.pa = pa; else delete out.pa }
   return out
+}
+
+// Plugins' notes on an item (plugin-api.js library.annotate): { <plugin id>: small JSON object }.
+// Synced and exported with the item like the rest of its index document.
+export const ANNOTATION_MAX = 4096
+const MAX_ANNOTATORS = 16
+const PLUGIN_ID = /^[a-z0-9]+(\.[a-z0-9-]+)+$/
+function annotationsOf (pa) {
+  if (!isObj(pa)) return null
+  const out = {}
+  for (const [id, v] of Object.entries(pa)) {
+    if (Object.keys(out).length >= MAX_ANNOTATORS) break
+    if (PLUGIN_ID.test(id) && id.length <= 64 && isObj(v) && JSON.stringify(v).length <= ANNOTATION_MAX) out[id] = v
+  }
+  return Object.keys(out).length ? out : null
 }
 
 function fileOf (f, v1) {
@@ -204,6 +220,7 @@ function hydrate (doc, full = null) {
   // a copy: memory is edited in place (pos, w, ov), the stored document must not change with it
   const { mf, fc, t, ...rest } = structuredClone(doc)
   const e = rest
+  if ('pa' in e) { const pa = annotationsOf(e.pa); if (pa) e.pa = pa; else delete e.pa } // from another browser: same rules
   if (fc != null || mf) {
     const n = Number.isInteger(fc) && fc >= 0 ? fc : 0
     const whole = Array.isArray(full) && full.length === n
@@ -252,7 +269,7 @@ function dehydrate (e) {
   if (partial && tx) pics.push(...tx.filter(i => !pics.includes(i)))
   pics.sort((a, b) => a - b)
   if (th || pics.length) d.t = [th ? 1 : 0, ...pics]
-  for (const k of ['pos', 'w', 'ov']) if (d[k] && !Object.keys(d[k]).length) delete d[k]
+  for (const k of ['pos', 'w', 'ov', 'pa']) if (d[k] && !Object.keys(d[k]).length) delete d[k]
   for (const k of Object.keys(d)) if (d[k] === undefined || d[k] === null) delete d[k]
   return d
 }
@@ -762,6 +779,31 @@ export function setOverride (h, idx, ov) {
   derive(e)
   changed(h)
 }
+
+// One plugin's note on one item; null removes it. Returns false when it does not fit.
+export function setAnnotation (h, pid, data) {
+  const e = items.get(h)
+  if (!e || !PLUGIN_ID.test(pid)) return false
+  const pa = { ...e.pa }
+  if (data == null) delete pa[pid]
+  else {
+    if (!isObj(data) || JSON.stringify(data).length > ANNOTATION_MAX) return false
+    if (!(pid in pa) && Object.keys(pa).length >= MAX_ANNOTATORS) return false
+    pa[pid] = structuredClone(data)
+  }
+  if (D.canon(pa) === D.canon(e.pa || {})) return true
+  if (Object.keys(pa).length) e.pa = pa
+  else delete e.pa
+  changed(h)
+  return true
+}
+// Every note a plugin left (when it is removed and the user chose to clear them). -> how many.
+export function clearAnnotations (pid) {
+  let n = 0
+  for (const e of items.values()) if (e.pa?.[pid] !== undefined) { setAnnotation(e.h, pid, null); n++ }
+  return n
+}
+export const annotatedBy = pid => [...items.values()].filter(e => e.pa?.[pid] !== undefined).length
 
 /* ------------------------------------------------------------ export/import */
 

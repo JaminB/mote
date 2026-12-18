@@ -1016,3 +1016,52 @@ describe('library: review fixes', () => {
     expect(await lib.thumb(e.files[1].th)).toBe('data:cover-own')
   })
 })
+
+describe('library: plugin annotations', () => {
+  it('keeps one small note per plugin per item, saved and reloaded with the index', async () => {
+    lib.upsert(H(1), { n: 'Book' })
+    expect(lib.setAnnotation(H(1), 'org.a.books', { kind: 'book', author: 'X' })).toBe(true)
+    expect(lib.setAnnotation(H(1), 'org.a.books', { kind: 'book', author: 'X' })).toBe(true) // no change
+    expect(lib.setAnnotation(H(1), 'org.b.other', { seen: 1 })).toBe(true)
+    expect(lib.annotatedBy('org.a.books')).toBe(1)
+    await lib.flush()
+    await reload()
+    expect(lib.get(H(1)).pa).toEqual({ 'org.a.books': { kind: 'book', author: 'X' }, 'org.b.other': { seen: 1 } })
+    expect((await indexDocs())[H(1)].pa).toEqual({ 'org.a.books': { kind: 'book', author: 'X' }, 'org.b.other': { seen: 1 } })
+  })
+  it('refuses notes that are not small objects or not from a plugin id, and unknown items', () => {
+    lib.upsert(H(1), {})
+    expect(lib.setAnnotation(H(2), 'org.a.b', {})).toBe(false)
+    expect(lib.setAnnotation(H(1), 'Not An Id', {})).toBe(false)
+    expect(lib.setAnnotation(H(1), 'org.a.b', [1])).toBe(false)
+    expect(lib.setAnnotation(H(1), 'org.a.b', { x: 'y'.repeat(lib.ANNOTATION_MAX) })).toBe(false)
+    for (let i = 0; i < 16; i++) expect(lib.setAnnotation(H(1), 'org.p.n' + i, { i })).toBe(true)
+    expect(lib.setAnnotation(H(1), 'org.p.more', { i: 17 })).toBe(false)
+    expect(lib.setAnnotation(H(1), 'org.p.n0', { i: 'replaced' })).toBe(true)
+  })
+  it('clears one plugin\'s notes and drops an emptied map', async () => {
+    lib.upsert(H(1), {}); lib.upsert(H(2), {})
+    lib.setAnnotation(H(1), 'org.a.b', { kind: 'x' })
+    lib.setAnnotation(H(2), 'org.a.b', { kind: 'x' })
+    lib.setAnnotation(H(2), 'org.c.d', { n: 1 })
+    expect(lib.clearAnnotations('org.a.b')).toBe(2)
+    expect(lib.get(H(1)).pa).toBeUndefined()
+    expect(lib.get(H(2)).pa).toEqual({ 'org.c.d': { n: 1 } })
+    expect(lib.setAnnotation(H(1), 'org.a.b', null)).toBe(true)
+    await lib.flush()
+    expect((await indexDocs())[H(1)].pa).toBeUndefined()
+  })
+  it('cleans notes arriving from elsewhere or from an old export', async () => {
+    await put({ v: 2, items: [{ h: H(1), n: 'a', pa: { 'org.a.b': { kind: 'x' }, BAD: { a: 1 }, 'org.c.d': 'text', 'org.e.f': { big: 'z'.repeat(5000) } } }, { h: H(2), pa: [] }, { h: H(3), pa: { bad: 1 } }] })
+    await reload()
+    expect(lib.get(H(1)).pa).toEqual({ 'org.a.b': { kind: 'x' } })
+    expect(lib.get(H(2)).pa).toBeUndefined()
+    expect(lib.get(H(3)).pa).toBeUndefined()
+    const many = {}
+    for (let i = 0; i < 20; i++) many['org.p.n' + i] = { i }
+    lib.applyRemote([{ h: H(4), u: 5, n: 'r', added: 1, opened: 1, pa: many }])
+    expect(Object.keys(lib.get(H(4)).pa).length).toBe(16)
+    lib.applyRemote([{ h: H(5), u: 5, n: 'r', added: 1, opened: 1, pa: 'junk' }])
+    expect(lib.get(H(5)).pa).toBeUndefined()
+  })
+})
