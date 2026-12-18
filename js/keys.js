@@ -35,4 +35,12 @@ export const afterTheaterFocus = (openerAlive, rowFound) => openerAlive ? 'opene
 export const afterModalFocus = (theaterOpen, openerInTheater, openerAlive) =>
   theaterOpen && !openerInTheater ? 'theater' : openerAlive ? 'opener' : 'none'
 
+// Tab inside an open dialog: where focus is sent instead of the browser's default, or null to leave
+// the key alone. The dialog itself is focusable (so a click on its text does not drop focus to the
+// page behind it), and from there Shift+Tab would otherwise walk out backwards.
+export const trapMove = ({ shift, inside, onRoot, onFirst, onLast } = {}) =>
+  !inside ? 'first' : shift ? (onFirst || onRoot ? 'last' : null) : onLast ? 'first' : null
+// A remembered file row belongs to one torrent: it is never restored into another torrent's list.
+export const rowToRefocus = (want, hash) => want && want.hash === hash ? want.idx : null
+
 export const SEEK_STEP = 10 // seconds per arrow press

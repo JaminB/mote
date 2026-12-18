@@ -1,4 +1,4 @@
-import { afterModalFocus } from './keys.js'
+import { afterModalFocus, trapMove } from './keys.js'
 // Small DOM helpers. Everything user/torrent-supplied goes through textContent (never innerHTML).
 
 export const $ = (s, r = document) => r.querySelector(s)
@@ -70,7 +70,12 @@ export function trapFocus (root) {
     const list = focusables(root)
     if (!list.length) { e.preventDefault(); return }
     const first = list[0]; const last = list[list.length - 1]
-    if (!root.contains(document.activeElement)) { e.preventDefault(); first.focus() } else if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus() } else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus() }
+    const at = document.activeElement
+    const to = trapMove({ shift: e.shiftKey, inside: root.contains(at), onRoot: at === root, onFirst: at === first, onLast: at === last })
+    if (!to) return
+    e.preventDefault()
+    const target = to === 'first' ? first : last
+    target.focus()
   }
   root.addEventListener('keydown', onKey)
   return () => root.removeEventListener('keydown', onKey)
@@ -80,7 +85,7 @@ let dlgSeq = 0
 export function modal (...content) {
   const m = document.getElementById('modal')
   const opener = document.activeElement
-  const dlg = h('div', { class: 'dlg', role: 'dialog', 'aria-modal': 'true', onclick: e => e.stopPropagation() }, ...content)
+  const dlg = h('div', { class: 'dlg', role: 'dialog', 'aria-modal': 'true', tabindex: '-1', onclick: e => e.stopPropagation() }, ...content)
   const title = dlg.querySelector('h1, h2, h3')
   if (title) { if (!title.id) title.id = 'dlg-title-' + (++dlgSeq); dlg.setAttribute('aria-labelledby', title.id) }
   m.untrap?.()
@@ -95,7 +100,7 @@ export function modal (...content) {
     const th = document.getElementById('theater')
     const alive = !!opener && opener !== document.body && document.contains(opener)
     const to = afterModalFocus(!!th && !th.hidden, !!th && alive && th.contains(opener), alive)
-    if (to === 'theater') focusables(th)[0]?.focus()
+    if (to === 'theater') th.focus()
     else if (to === 'opener') opener.focus()
   }
   m.onclick = close

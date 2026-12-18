@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { theaterTakesFocus, afterTheaterFocus, afterModalFocus } from '../js/keys.js'
+import { theaterTakesFocus, afterTheaterFocus, afterModalFocus, trapMove, rowToRefocus } from '../js/keys.js'
 import { keyAction, isTypingTarget, SEEK_STEP } from '../js/keys.js'
 
 const k = (key, mods = {}) => ({ key, ...mods })
@@ -79,6 +79,32 @@ describe('focus decisions', () => {
     expect(afterTheaterFocus(true, false)).toBe('opener')
     expect(afterTheaterFocus(false, true)).toBe('row')
     expect(afterTheaterFocus(false, false)).toBe('view')
+  })
+  it('Tab wraps at the ends of a dialog and never leaves it', () => {
+    expect(trapMove({ inside: true, onLast: true })).toBe('first')
+    expect(trapMove({ shift: true, inside: true, onFirst: true })).toBe('last')
+    expect(trapMove({ inside: true })).toBe(null) // in the middle: the browser's own Tab
+    expect(trapMove({ shift: true, inside: true })).toBe(null)
+    expect(trapMove({ inside: true, onFirst: true })).toBe(null)
+    expect(trapMove({ shift: true, inside: true, onLast: true })).toBe(null)
+    // a dialog with one control: both directions stay on it
+    expect(trapMove({ inside: true, onFirst: true, onLast: true })).toBe('first')
+    expect(trapMove({ shift: true, inside: true, onFirst: true, onLast: true })).toBe('last')
+  })
+  it('Tab from the dialog itself stays inside in both directions', () => {
+    expect(trapMove({ shift: true, inside: true, onRoot: true })).toBe('last') // would walk out backwards
+    expect(trapMove({ inside: true, onRoot: true })).toBe(null) // forwards lands on the first control anyway
+  })
+  it('Tab with focus outside the dialog is pulled in', () => {
+    expect(trapMove({ inside: false })).toBe('first')
+    expect(trapMove({ shift: true, inside: false })).toBe('first')
+    expect(trapMove()).toBe('first')
+  })
+  it('a remembered row is only restored into its own torrent', () => {
+    expect(rowToRefocus({ hash: 'a', idx: 5 }, 'a')).toBe(5)
+    expect(rowToRefocus({ hash: 'a', idx: 0 }, 'a')).toBe(0)
+    expect(rowToRefocus({ hash: 'a', idx: 5 }, 'b')).toBe(null) // another torrent is on screen now
+    expect(rowToRefocus(null, 'a')).toBe(null)
   })
   it('closing a dialog above the theater hands focus to the theater', () => {
     expect(afterModalFocus(true, false, true)).toBe('theater') // opener is behind the theater
