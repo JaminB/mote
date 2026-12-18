@@ -1,7 +1,7 @@
 {
   "name": "mote",
   "version": "1.0.0",
-  "description": "An ultra-light media center: a static page that streams magnet links, plus an optional tiny Rust bridge.",
+  "description": "Static page that streams magnet links, with an optional local bridge.",
   "license": "MIT",
   "private": true,
   "type": "module",

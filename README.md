@@ -1,14 +1,14 @@
 # Mote
 
-An ultra-light media center that is just a static web page. Open a magnet link, browse, and stream video and music — no server, no build step.
+A static web page that streams video and music from magnet links. No server, no build step.
 
-- Open a magnet link / info-hash / `.torrent` (paste, drop, or the Open button)
+- Open a magnet link / info-hash / `.torrent` (paste, drop, or the `open` button)
 - Browse the file tree; preview video, audio, images, text; subtitles (.srt/.vtt) auto-attach
 - Streaming uses a service worker (`sw.min.js`) + WebTorrent; pieces are cached in the browser's private OPFS
   (temporary, wiped on reload / when the torrent is closed). Torrents are added *deselected*: nothing downloads until you play or save.
 - Save to disk: single file or whole torrent (Chromium: File System Access API; other browsers fall back to the download manager)
 - Library: magnets + file lists + inferred/embedded metadata (+ tiny thumbnails) in one deflate-compressed localStorage blob. Export/import JSON.
-- Media catalogue: Video tab (series by season, movies) and Music tab (artist → album), from filename inference, ID3/FLAC tags, and the media element.
+- Sections: home, movies, shows (by season), music (artist → album) and files (the torrent inventory), from filename inference, ID3/FLAC tags, and the media element.
 - Share links: `#m=<base64url>` = binary-packed infohash + name + optional file index / start time / "stream" flag
   (+ non-default trackers, deflated). Typical link is ~75 characters in total.
 
@@ -26,7 +26,7 @@ Playback is limited to what the browser decodes (mp4/h264, webm, mp3, flac, aac,
 
 Vendored: `vendor/webtorrent.min.js` and `sw.min.js` (WebTorrent 3.0.21, MIT).
 
-## Bridge (reach every swarm)
+## Bridge
 `bridge/` is a small Rust program (librqbit) that makes the real BitTorrent connections (TCP/uTP/DHT/UDP trackers) for the page.
 
     cd bridge && MOTE_SITE=https://your.site cargo build --release
