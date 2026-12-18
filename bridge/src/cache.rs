@@ -250,7 +250,9 @@ pub fn plan(files: &[FileView], page_alive: bool, recently_touched: bool) -> Pla
             move_to_keep.push(i);
         }
     }
-    let run = !fetch.is_empty() || (page_alive && recently_touched);
+    // Just added or touched: stay connected so playback starts fast, unless all is on disk.
+    let missing = files.iter().any(|f| !f.complete && !f.kept);
+    let run = !fetch.is_empty() || (page_alive && recently_touched && missing);
     Plan {
         fetch,
         run,
@@ -492,6 +494,8 @@ mod tests {
         );
         let p = plan(&[fv(Mode::Stream, false, false, false)], true, true);
         assert!(p.fetch.is_empty() && p.run, "just added: stay connected");
+        let p = plan(&[fv(Mode::Stream, true, false, false)], true, true);
+        assert!(!p.run, "everything on disk: no peers needed");
     }
 
     #[test]

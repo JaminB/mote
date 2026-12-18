@@ -137,7 +137,7 @@ async fn main() -> anyhow_free::Result {
     );
     if persistent {
         println!(
-            "Cache: {} (limit {:.1} GB)\nKept files: {}\n(Ctrl+C to quit)",
+            "Cache: {} (limit {:.2} GB)\nKept files: {}\n(Ctrl+C to quit)",
             dirs.cache.display(),
             limit as f64 / 1e9,
             dirs.keep.display()

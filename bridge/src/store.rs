@@ -683,6 +683,9 @@ async fn move_from_keep(app: &App, hx: &str, i: usize) -> Result<(), Fail> {
         .ok_or_else(|| fail_internal("unsafe path"))?;
     remove_from_session(app, id, false).await;
     let moved = move_file(&src, &dst);
+    if moved.is_ok() {
+        prune_keep_dirs(app, &src);
+    }
     ensure_loaded(app, hx, true, vec![]).await?;
     moved.map_err(fail_internal)
 }
@@ -779,7 +782,11 @@ fn delete_kept_file(app: &App, f: &FileEntry) {
         return;
     };
     let _ = std::fs::remove_file(&p);
-    // Remove now-empty folders we created, never the keep directory itself.
+    prune_keep_dirs(app, &p);
+}
+
+/// Remove now-empty folders we created for a kept file, never the keep directory itself.
+fn prune_keep_dirs(app: &App, p: &Path) {
     let mut d = p.parent();
     while let Some(dir) = d {
         if dir == app.store.dirs.keep || !dir.starts_with(&app.store.dirs.keep) {
@@ -936,7 +943,7 @@ pub fn state_json(app: &App) -> Value {
         "cache": {
             "dir": app.store.dirs.cache.display().to_string(),
             "used": used,
-            "limit": app.store.limit,
+            "limit": if app.store.persistent { Some(app.store.limit) } else { None },
             "persistent": app.store.persistent,
         },
         "keepDir": if app.store.persistent { Some(app.store.dirs.keep.display().to_string()) } else { None },
