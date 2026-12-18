@@ -373,3 +373,65 @@ describe('sync: words', () => {
     expect(backoff(20)).toBe(RETRY_MAX)
   })
 })
+
+describe('sync: review fixes', () => {
+  const via = over => ({ push: b => bridge.push(b), pull: (...a) => bridge.pull(...a), get: id => bridge.get(id), ...over })
+
+  it('a handshake reply that arrives after disconnect is not applied and does not set the status', async () => {
+    let answer = null
+    wire({ transport: via({ push: () => new Promise(resolve => { answer = resolve }) }) })
+    const p = sync.connect({ available: true })
+    await vi.waitFor(() => expect(answer).toBeTypeOf('function'))
+    sync.disconnect()
+    answer({ rev: 3, accepted: 0, rejected: [], items: [{ h: H(9), u: 5, n: 'late', added: 1, opened: 1 }] })
+    await p
+    expect(lib.has(H(9))).toBe(false)
+    expect(sync.status().state).toBe('off')
+  })
+
+  it('a push reply that arrives after disconnect is not applied and does not set the status', async () => {
+    await sync.connect({ available: true })
+    let answer = null
+    const t = via({})
+    wire({ transport: t })
+    await sync.connect({ available: true })
+    t.push = () => new Promise(resolve => { answer = resolve })
+    lib.upsert(H(1), { n: 'a' }); await lib.flush()
+    const p = sync.flush()
+    await vi.waitFor(() => expect(answer).toBeTypeOf('function'))
+    sync.disconnect()
+    answer({ rev: 9, accepted: 0, rejected: [], items: [{ h: H(1), u: Date.now() + 1, n: 'from the past session' }] })
+    await p
+    expect(lib.get(H(1)).n).toBe('a')
+    expect(sync.status().state).toBe('off')
+  })
+
+  it('a file-list restore that failed is tried again at the next handshake', async () => {
+    lib.upsert(H(1), { n: 'a', files: [{ p: 'Movie (2001)/movie.mkv', l: 9e8 }, { p: 'Movie (2001)/movie.srt', l: 2 }] }); await lib.flush()
+    await sync.connect({ available: true })
+    vi.stubGlobal('localStorage', new MemStorage())
+    backend = { ...memoryBackend(), durable: true }
+    lib = await freshLib()
+    let fails = 1
+    wire({ transport: via({ get: async id => { if (fails-- > 0) throw Object.assign(new Error('bridge responded 500'), { status: 500 }); return bridge.get(id) } }) })
+    await sync.connect({ available: true })
+    expect(lib.get(H(1)).partial).toBe(true)
+    await sync.connect({ available: true })
+    expect(lib.get(H(1)).partial).toBe(false)
+    expect(sync.status().restored).toBe(1)
+  })
+
+  it('a pull that failed is retried even with nothing to push', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    let fails = 1
+    wire({ transport: via({ pull: async (...a) => { if (fails-- > 0) throw Object.assign(new Error('bridge responded 500'), { status: 500 }); return bridge.pull(...a) } }) })
+    await sync.connect({ available: true })
+    bridge.put({ h: H(5), u: 9, n: 'from another browser', added: 1, opened: 1 })
+    await sync.remoteRev(bridge.rev)
+    expect(sync.status().state).toBe('retrying')
+    expect(sync.pending).toBe(0)
+    await vi.advanceTimersByTimeAsync(RETRY_MAX)
+    await vi.waitFor(() => expect(lib.get(H(5))?.n).toBe('from another browser'))
+    expect(sync.status().state).toBe('synced')
+  })
+})

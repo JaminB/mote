@@ -228,3 +228,37 @@ describe('db: two tabs', () => {
     await expect(a.commit()).rejects.toMatchObject({ busy: true })
   })
 })
+
+describe('db: review fixes', () => {
+  it('a document changed while a commit compresses stays pending and is saved by the next one', async () => {
+    const st = new MemStorage(); const s = new Store(st)
+    s.put(H(1), doc(1, 1)); s.put(H(2), doc(2, 1))
+    const p = s.commit()
+    s.put(H(1), doc(1, 2, { by: 'later' })) // a bridge reply lands mid-commit
+    s.del(H(2))
+    await p
+    expect(s.dirty.has(H(1))).toBe(true)
+    expect(s.dirty.has(H(2))).toBe(true)
+    await s.commit()
+    const back = await saved(st)
+    expect(back.get(H(1)).by).toBe('later')
+    expect(back.get(H(2))).toBeUndefined()
+  })
+
+  it('loading while another tab commits and reclaims the old segments starts again from its manifest', async () => {
+    const st = new MemStorage(); const a = new Store(st)
+    for (let i = 0; i < 3000; i++) a.put(H(i * 1431655), doc(i, 1, { pad: 'p'.repeat(60) }))
+    await a.commit()
+    const before = new Map(st.m)
+    a.put(H(7 * 1431655), doc(7, 2)); await a.commit({}, { all: true }) // every segment rewritten, the old ones removed
+    const after = new Map(st.m)
+    const st2 = new MemStorage(); st2.m = new Map(before)
+    let swapped = false
+    const real = st2.getItem.bind(st2)
+    st2.getItem = k => { const v = real(k); if (!swapped && k.startsWith(PREFIX + 's')) { swapped = true; st2.m = new Map(after) } return v }
+    const b = new Store(st2)
+    await b.load()
+    expect(b.size).toBe(3000)
+    expect(b.get(H(7 * 1431655)).u).toBe(2)
+  })
+})

@@ -732,12 +732,18 @@ qInput.addEventListener('input', () => {
 qInput.addEventListener('keydown', ev => {
   if (ev.key === 'Enter') {
     const v = qInput.value.trim()
-    if (/^magnet:/i.test(v) || /^[0-9a-f]{40}$/i.test(v) || /^[a-z2-7]{32}$/i.test(v)) { ev.preventDefault(); qInput.value = ''; openInput(v); return }
+    if (/^magnet:/i.test(v) || /^[0-9a-f]{40}$/i.test(v) || /^[a-z2-7]{32}$/i.test(v)) {
+      ev.preventDefault(); clearTimeout(searchTimer); qInput.value = ''
+      // openInput takes a hex hash bare; a base32 one goes through the magnet parser
+      openInput(/^[a-z2-7]{32}$/i.test(v) ? 'magnet:?xt=urn:btih:' + v : v)
+      return
+    }
     clearTimeout(searchTimer); qInput.dispatchEvent(new Event('input')); clearTimeout(searchTimer)
     const target = href.search(v)
     if (location.hash !== target) location.hash = target; else showSearch(parseRoute(target))
   } else if (ev.key === 'Escape') {
     ev.preventDefault()
+    clearTimeout(searchTimer) // a pending keystroke must not reopen the search after leaving it
     qInput.value = ''
     if (parseRoute(location.hash).view === 'search') history.back()
     qInput.blur()
@@ -758,6 +764,8 @@ function showSearch (r, { typing = false } = {}) {
   view.replaceChildren(...searchView(text))
   document.title = (text ? text + ' · ' : '') + 'search · Mote'
   markNowPlaying()
+  // back from the theater: focus the result that started it, as showSection does
+  if (wantFocusKey) { const el = byFocusKey(wantFocusKey); wantFocusKey = null; if (el) el.focus() }
 }
 
 function searchView (text) {

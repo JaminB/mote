@@ -94,7 +94,7 @@ describe('search: running a query', () => {
     const disk = (h, i) => h === L.movie.h && i === 0 ? 'kept' : h === L.amelie.h && i === 0 ? 'cached' : null
     expect(run('disk:cached', { disk }).map(x => x.id).sort()).toEqual([L.amelie.h + ':0', L.movie.h + ':0'].sort())
     expect(run('disk:kept', { disk }).map(x => x.id)).toEqual([L.movie.h + ':0'])
-    expect(run('kind:movie -disk:cached', { disk }).map(x => x.id).sort()).toEqual([L.amelie.h, L.movie.h].sort()) // the torrents themselves
+    expect(run('kind:movie -disk:cached', { disk })).toEqual([]) // disk is about files: their torrents do not stand in for them
     expect(run('disk:kept')).toEqual([]) // no bridge: nothing is on disk
   })
 
@@ -193,5 +193,21 @@ describe('search: rows under a tile', () => {
     expect(rowsFor({ episodes: [1, 2], tracks: [] }, 2)).toEqual([])
     expect(rowsFor({ episodes: [], tracks: [1, 2, 3, 4, 5, 6, 7] }, 12)).toEqual([1, 2, 3, 4, 5])
     expect(rowsFor({ episodes: [] }, 3)).toEqual([])
+  })
+})
+
+describe('search: review fixes', () => {
+  it('a torrent does not slip past what excluded all its files', () => {
+    const { L, run } = setup()
+    const ids = q => run(q).map(x => x.id)
+    expect(ids('kind:show -is:watched -is:progress')).toEqual([])
+    expect(ids('kind:show -res:720p')).toEqual([])
+    expect(ids('wire -title:target -title:detail')).toEqual([])
+    expect(ids('-codec:x264 kind:movie').filter(id => id.startsWith(L.movie.h))).toEqual([])
+    const cat = build(Object.values(L))
+    expect(group(cat, run('kind:show -is:watched -is:progress'), h => Object.values(L).find(e => e.h === h)).total).toBe(0)
+    // what the torrent document itself carries still finds it
+    expect(ids('linux size:>1gb')).toEqual([L.iso.h])
+    expect(ids('"the wire s01"')).toContain(L.show.h)
   })
 })

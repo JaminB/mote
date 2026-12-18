@@ -84,10 +84,13 @@ function listValues (raw, norm) {
 
 // "2010", ">2010", "2010..2019", "..2019": a point value -> [lo, hi] inclusive.
 function range (raw, point) {
-  const m = /^(>=|<=|>|<)?(.*)$/.exec(raw)
+  const m = /^(>=|<=|>|<)?([^]*)$/.exec(raw) // [^]: a quoted value may hold a line break
+  if (!m) return null
   const op = m[1]; const body = m[2]
   if (!op && body.includes('..')) {
-    const [a, b] = body.split('..', 2)
+    const ends = body.split('..')
+    if (ends.length !== 2) return null // 2000..2001..2002 is not a range
+    const [a, b] = ends
     const lo = a === '' ? null : point(a); const hi = b === '' ? null : point(b)
     if ((a !== '' && !lo) || (b !== '' && !hi) || (a === '' && b === '')) return null
     return { min: lo ? Math.min(lo[0], hi ? hi[0] : Infinity) : -Infinity, max: hi ? Math.max(hi[1], lo ? lo[1] : -Infinity) : Infinity }
@@ -120,12 +123,14 @@ function datePoint (s, now) {
   if (mo != null && (mo < 0 || mo > 11)) return null
   if (d != null && (d < 1 || d > 31)) return null
   const start = Date.UTC(y, mo ?? 0, d ?? 1)
+  if (d != null && new Date(start).getUTCDate() !== d) return null // Feb 30 is not March 1
   const end = d != null ? Date.UTC(y, mo, d + 1) : mo != null ? Date.UTC(y, mo + 1, 1) : Date.UTC(y + 1, 0, 1)
   return [start, end - 1]
 }
 // Ages read the other way round: "added:<30d" is "added less than 30 days ago", so after now-30d.
 function dateRange (raw, now) {
-  const m = /^(>=|<=|>|<)?(.*)$/.exec(raw)
+  const m = /^(>=|<=|>|<)?([^]*)$/.exec(raw)
+  if (!m) return null
   const p = datePoint(m[2], now)
   if (p?.age && !m[2].includes('..')) {
     if (!m[1] || m[1] === '<' || m[1] === '<=') return { min: p[0], max: Infinity }
@@ -178,7 +183,9 @@ function fieldTerm (field, v, neg, now, quoted) {
 }
 
 function sortOf (v) {
-  const [by, dir] = fold(v).split(':')
+  const parts = fold(v).split(':')
+  if (parts.length > 2) return null
+  const [by, dir] = parts
   const b = by === 'score' ? 'relevance' : by === 'date' ? 'added' : by
   if (!SORTS.includes(b)) return null
   if (dir != null && dir !== 'asc' && dir !== 'desc') return null

@@ -837,3 +837,182 @@ describe('library: prefs', () => {
     expect(lib.pref('noBridge')).toBeUndefined()
   })
 })
+
+/* ----------------------------------------------------- review fixes (PR #10) */
+
+// ids spread over the bucket space, so a library of them spans several segments
+const HX = n => ((n * 2654435761) >>> 0).toString(16).padStart(8, '0') + 'a'.repeat(32)
+// A detail backend whose writes wait until release() is called.
+function gated () {
+  let release; const gate = new Promise(resolve => { release = resolve })
+  const be = durable()
+  const putMany = be.putMany
+  be.putMany = async (...a) => { await gate; return putMany(...a) }
+  return { be, release }
+}
+async function loading (be) {
+  vi.resetModules()
+  const mod = await import('../js/library.js')
+  mod.configure({ backend: be })
+  return { mod, done: mod.load() }
+}
+
+describe('library: review fixes', () => {
+  it('a second resume point after a save is stamped and saved (the index does not share maps with memory)', async () => {
+    lib.upsert(H(1), { n: 'x', files: [{ p: 'Movie (2001)/movie.mkv', l: 9e8 }] }); await lib.flush()
+    lib.setProgress(H(1), 0, 100, 1000); await lib.flush()
+    const u1 = (await indexDocs())[H(1)].u
+    lib.setProgress(H(1), 0, 200, 1000); await lib.flush()
+    expect((await indexDocs())[H(1)].pos[0][0]).toBe(200)
+    expect((await indexDocs())[H(1)].u).toBeGreaterThan(u1)
+    lib.setOverride(H(1), 0, { type: 'movie', title: 'T' }); await lib.flush()
+    lib.setOverride(H(1), 0, null); await lib.flush()
+    expect((await indexDocs())[H(1)].ov).toBeUndefined()
+    await reload()
+    lib.setProgress(H(1), 0, 300, 1000); await lib.flush() // an entry loaded from the index, too
+    lib.setWatched(H(1), 0, true); await lib.flush()
+    await reload()
+    expect(lib.get(H(1)).w[0]).toBeGreaterThan(0)
+    expect(lib.get(H(1)).pos?.[0]).toBeUndefined()
+  })
+
+  it('a refresh from another tab keeps an edit not saved here yet, and one made while it reads', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(1000)
+    const a = lib
+    a.upsert(H(1), { n: 'one' }); a.upsert(H(2), { n: 'two' }); await a.flush()
+    const b = await fresh()
+    vi.setSystemTime(2000); a.upsert(H(1), { n: 'a' }); a.upsert(H(2), { n: 'a2' }); await a.flush()
+    vi.setSystemTime(3000); b.upsert(H(1), { n: 'b' }) // newer, not saved yet
+    const r = b.refresh()
+    b.upsert(H(2), { n: 'b2' }) // while the refresh reads
+    await r
+    expect(b.get(H(1)).n).toBe('b')
+    expect(b.get(H(2)).n).toBe('b2')
+    await b.flush()
+    const c = await fresh()
+    expect(c.get(H(1)).n).toBe('b')
+    expect(c.get(H(2)).n).toBe('b2')
+  })
+
+  it('a migration that fails in one tab does not wipe the index another tab finished', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await put({ v: 2, items: [{ h: H(1), n: 'one', added: 1000, opened: 1000, files: [{ p: 'a.mkv', l: 1 }] }], cols: [] })
+    const g = gated()
+    const b = await loading(g.be) // tab B: read the blob, now waiting on its detail writes
+    lib = await fresh() // tab A migrates completely and removes the blob
+    expect(localStorage.getItem(KEY)).toBeNull()
+    localStorage.quota = [...localStorage.m].reduce((n, [k, v]) => n + k.length + v.length, 0) // B's index will not fit
+    g.release(); await b.done
+    expect(localStorage.getItem(MANIFEST)).not.toBeNull()
+    expect(b.mod.get(H(1)).n).toBe('one') // B runs on A's index
+    expect(b.mod.status().legacy).toBe(false)
+    localStorage.quota = Infinity
+    expect((await fresh()).get(H(1)).n).toBe('one')
+  })
+
+  it('removes only the blob it verified: one an older tab wrote meanwhile stays, for the next load', async () => {
+    await put({ v: 2, items: [{ h: H(1), n: 'one', added: 1000, opened: 1000 }], cols: [] }, 'magnetic:library:v1')
+    const g = gated()
+    const b = await loading(g.be)
+    await put({ v: 2, items: [{ h: H(1), n: 'one', added: 1000, opened: 1000 }, { h: H(2), n: 'two', added: 1000, opened: Date.now() + 5000 }], cols: [] })
+    const newer = localStorage.getItem(KEY)
+    g.release(); await b.done
+    expect(localStorage.getItem('magnetic:library:v1')).toBeNull()
+    expect(localStorage.getItem(KEY)).toBe(newer) // not the one migrated
+    await reload()
+    expect(lib.get(H(2)).n).toBe('two')
+    expect(localStorage.getItem(KEY)).toBeNull()
+  })
+
+  it('a blob changed while it was being absorbed is kept', async () => {
+    await put({ v: 2, items: [{ h: H(1), n: 'one', added: 1000, opened: 1000 }], cols: [] })
+    await reload()
+    await put({ v: 2, items: [{ h: H(1), n: 'one again', added: 1000, opened: Date.now() + 5000 }], cols: [] })
+    const g = gated()
+    const b = await loading(g.be)
+    await put({ v: 2, items: [{ h: H(3), n: 'three', added: 1000, opened: Date.now() + 9000 }], cols: [] })
+    const newest = localStorage.getItem(KEY)
+    g.release(); await b.done
+    expect(localStorage.getItem(KEY)).toBe(newest)
+  })
+
+  it('the winning entry of a blob written after the migration brings its own file list and picture', async () => {
+    await put({ v: 2, items: [{ h: H(1), n: 'one', added: 1000, opened: 1000, th: 'data:old', files: [{ p: 'a.mkv', l: 1 }] }], cols: [] })
+    await reload()
+    expect(await lib.thumb(H(1))).toBe('data:old')
+    await put({ v: 2, items: [{ h: H(1), n: 'one', added: 1000, opened: Date.now() + 5000, th: 'data:new', files: [{ p: 'b.mkv', l: 2 }, { p: 'b.srt', l: 3 }] }], cols: [] })
+    await reload()
+    expect(localStorage.getItem(KEY)).toBeNull()
+    expect(await backend.get('files', H(1))).toEqual([['b.mkv', 2], ['b.srt', 3]])
+    await reload()
+    expect(await lib.thumb(H(1))).toBe('data:new')
+  })
+
+  it('flush() is false when the file list did not reach the detail store', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    backend.putMany = async () => { throw new Error('disk gone') }
+    lib = await fresh()
+    lib.upsert(H(1), { n: 'x', files: [{ p: 'a.mkv', l: 1 }] })
+    await Promise.resolve(); await Promise.resolve() // the batch has failed before anyone asks
+    expect(await lib.flush()).toBe(false)
+  })
+
+  it('a failed file-list write is tried again when the same list comes back', async () => {
+    let fail = true
+    const putMany = backend.putMany
+    backend.putMany = async (...a) => { if (fail) throw new Error('blocked'); return putMany(...a) }
+    lib = await fresh()
+    lib.upsert(H(1), { n: 'x', files: [{ p: 'a.mkv', l: 1 }] }); await lib.flush()
+    fail = false
+    lib.upsert(H(1), { files: [{ p: 'a.mkv', l: 1 }] }); await lib.flush()
+    expect(await backend.get('files', H(1))).toEqual([['a.mkv', 1]])
+  })
+
+  it('restoreFileList is false when the list could not be saved', async () => {
+    lib = await fresh(null) // no detail store
+    lib.applyRemote([{ h: H(1), u: 5, n: 'x', added: 1, opened: 1, fc: 2, mf: [[0, 'a.mkv', 1]] }])
+    expect(await lib.restoreFileList({ h: H(1) + '.fl', files: [['a.mkv', 1], ['a.srt', 2]] })).toBe(false)
+    expect(lib.needsBackup()).toEqual([H(1)])
+  })
+
+  it('a read-only library never writes or deletes detail records', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    for (let n = 1; n <= 400; n++) lib.upsert(HX(n), { n: 'torrent ' + n + ' '.repeat(300), files: [{ p: 'f' + n + '.mkv', l: n }] })
+    lib.setThumb(HX(1), 0, 'data:one')
+    await lib.flush()
+    const m = JSON.parse(localStorage.getItem(MANIFEST))
+    const buckets = Object.keys(m.s)
+    expect(buckets.length).toBeGreaterThan(1)
+    const last = buckets[buckets.length - 1]
+    localStorage.removeItem('mote:db:s' + (+last).toString(16) + '.' + m.s[last])
+    await reload()
+    expect(lib.status().readOnly).toBe(true)
+    const h = lib.all()[0].h
+    const files = await backend.get('files', h)
+    const before = await backend.keys('art')
+    lib.remove(h)
+    lib.upsert(lib.all()[0].h, { files: [{ p: 'other.mkv', l: 9 }] })
+    lib.setThumb(lib.all()[0].h, null, 'data:x')
+    await lib.importJSON(JSON.stringify({ v: 2, items: [{ h: H(77), n: 'imported', files: [{ p: 'i.mkv', l: 1 }], th: 'data:i' }] }))
+    await lib.flush(); await new Promise(resolve => realSetTimeout(resolve, 0))
+    expect(await backend.get('files', h)).toEqual(files)
+    expect(await backend.get('files', lib.all()[0].h)).not.toEqual([['other.mkv', 9]])
+    expect(await backend.get('files', H(77))).toBeUndefined()
+    expect(await backend.keys('art')).toEqual(before)
+    expect(await lib.thumb(lib.all()[0].h)).toBe('data:x') // the change still shows, for this visit
+  })
+
+  it('keeps the picture of a file that is not loaded yet', async () => {
+    lib.upsert(H(1), { n: 'pics', files: [{ p: 'a.mkv', l: 1 }, { p: 'cover.jpg', l: 2 }] })
+    lib.setThumb(H(1), 1, 'data:cover-own')
+    lib.upsert(H(1), {}) // a save of the partial entry must keep the flag too
+    await lib.flush()
+    await reload()
+    expect(lib.get(H(1)).partial).toBe(true)
+    lib.touch(H(1)); await lib.flush() // saved while partial
+    await reload()
+    const e = await lib.loadDetail(H(1))
+    expect(e.files[1].th).toBe(H(1) + ':1')
+    expect(await lib.thumb(e.files[1].th)).toBe('data:cover-own')
+  })
+})

@@ -11,6 +11,8 @@
 //           art/<hash>   = { e?: pic, f: { <idx>: pic } }   pic: a data: URL, or a number naming
 //                          another file of the same record whose picture is identical (stored once)
 // Thumbnail keys, as the in-memory library hands them out: '<hash>' (the torrent's) or '<hash>:<idx>'.
+import { canon } from './docs.js'
+
 export const STORES = ['files', 'art']
 export const SHED_ATTEMPTS = 12
 
@@ -23,6 +25,30 @@ export function memoryBackend () {
     putMany: async (s, list) => { for (const [k, v] of list) m[s].set(k, v) },
     del: async (s, k) => { m[s].delete(k) },
     keys: async s => [...m[s].keys()]
+  }
+}
+
+// A read-only library (a newer page's or a damaged index) must not change what is stored: reads go
+// to the real backend, writes and deletions stay in memory for this visit.
+export function readOnlyView (be) {
+  if (!be) return null
+  const over = new Map() // store + '\n' + key -> value (undefined: deleted here)
+  const at = (s, k) => s + '\n' + k
+  return {
+    durable: false,
+    get: async (s, k) => over.has(at(s, k)) ? over.get(at(s, k)) : be.get(s, k),
+    put: async (s, k, v) => { over.set(at(s, k), v) },
+    putMany: async (s, list) => { for (const [k, v] of list) over.set(at(s, k), v) },
+    del: async (s, k) => { over.set(at(s, k), undefined) },
+    async keys (s) {
+      const out = new Set(await be.keys(s))
+      for (const [key, v] of over) {
+        const [st, k] = key.split('\n')
+        if (st !== s) continue
+        if (v === undefined) out.delete(k); else out.add(k)
+      }
+      return [...out]
+    }
   }
 }
 
@@ -50,6 +76,14 @@ export function picOf (rec, i) {
 // Art record with `pic` set for file i (null: the torrent's own), stored once if a sibling has it.
 export function withPic (rec, i, pic) {
   const out = { ...(rec?.e != null ? { e: rec.e } : {}), f: { ...(rec?.f || {}) } }
+  // file i's picture is about to change: whatever pointed at it gets that picture itself, so
+  // references stay one hop deep and a sibling never loses its own artwork
+  if (i != null && typeof out.f[i] === 'string' && out.f[i] !== pic) {
+    const old = out.f[i]
+    const deps = Object.keys(out.f).filter(k => out.f[k] === i)
+    if (deps.length) { out.f[deps[0]] = old; for (const k of deps.slice(1)) out.f[k] = +deps[0] }
+    if (out.e === i) out.e = deps.length ? +deps[0] : old
+  }
   const same = Object.keys(out.f).find(k => typeof out.f[k] === 'string' && out.f[k] === pic)
   if (i == null) out.e = same != null ? +same : pic
   else if (same == null || +same === i) out.f[i] = pic
@@ -70,6 +104,7 @@ export function createDetail (backend, { cache = 64, onError = () => {}, shed = 
   // that brings thousands of torrents would otherwise queue thousands of transactions, and the
   // read for the torrent someone opens next would wait behind all of them.
   let batch = null
+  let last = Promise.resolve(true) // the result of the latest batch, once it has gone
 
   async function read (store, lru, h) {
     if (store === 'files' && batch?.list.has(h)) return batch.list.get(h)
@@ -105,8 +140,14 @@ export function createDetail (backend, { cache = 64, onError = () => {}, shed = 
           if (backend.putMany) await backend.putMany('files', entries)
           else for (const [k, v] of entries) await backend.put('files', k, v)
           return true
-        } catch (err) { onError(isQuota(err) ? 'quota' : 'write', err); return false }
+        } catch (err) {
+          // the cache must not pass for a saved list: the next time the list comes, write it again
+          for (const [k, v] of entries) if (files.has(k) && files.get(k) === v) files.delete(k)
+          onError(isQuota(err) ? 'quota' : 'write', err)
+          return false
+        }
       })
+      last = b.done
     }
     batch.list.set(h, list)
     return batch.done
@@ -120,7 +161,15 @@ export function createDetail (backend, { cache = 64, onError = () => {}, shed = 
     cachedFiles: h => files.has(h) ? files.get(h) : undefined,
     putFiles,
     /** Resolves once file lists already handed to putFiles are written. */
-    settle: () => batch ? batch.done : Promise.resolve(true),
+    settle: () => batch ? batch.done : last,
+    /** True when the backend holds exactly these records (read past the cache): proof of a write. */
+    async verify (store, recs) {
+      if (!backend) return false
+      try {
+        for (const [k, v] of recs) if (canon(await backend.get(store, k)) !== canon(v)) return false
+        return true
+      } catch { return false }
+    },
     art: h => read('art', art, h),
     /** undefined: not loaded yet (call thumb()); null: there is none. */
     cachedThumb (key) { const { h, i } = parseKey(key); return art.has(h) ? picOf(art.get(h), i) : undefined },

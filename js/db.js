@@ -63,6 +63,8 @@ export class Store {
     this.sizes = new Map()
     this.dirty = new Set() // ids changed since the last commit
     this.gone = new Map() // id -> stamp of the document deleted here since the last commit
+    this.ver = new Map() // id -> change counter, so a commit clears only the changes it wrote
+    this.seq = 0
     this.bits = 0
     this.segs = {} // bucket -> gen
     this.token = null // the manifest id this tab last read or wrote; null: none
@@ -78,6 +80,7 @@ export class Store {
     this.sizes.set(id, n)
     this.docs.set(id, doc)
     this.dirty.add(id)
+    this.ver.set(id, ++this.seq)
   }
   del (id) {
     if (!this.docs.has(id)) return
@@ -85,6 +88,7 @@ export class Store {
     this.total -= this.sizes.get(id) || 0
     this.sizes.delete(id); this.docs.delete(id)
     this.dirty.add(id)
+    this.ver.set(id, ++this.seq)
   }
   // Characters this layout takes in localStorage (manifest + segments).
   bytes () {
@@ -111,13 +115,27 @@ export class Store {
 
   /** -> the manifest's meta, or null when there is no library. Throws { newer } or { damaged }. */
   async load () {
-    const m = this.readManifest()
-    this.docs = new Map(); this.sizes = new Map(); this.dirty = new Set(); this.gone = new Map(); this.total = 0
-    if (!m) { this.token = null; this.bits = 0; this.segs = {}; return null }
-    for (const [b, g] of Object.entries(m.s || {})) {
-      const docs = await this.readSeg(+b, g)
-      for (const [id, doc] of Object.entries(docs)) { this.put(id, doc) }
+    for (let attempt = 0; ; attempt++) {
+      const m = this.readManifest()
+      this.docs = new Map(); this.sizes = new Map(); this.dirty = new Set(); this.gone = new Map(); this.ver = new Map(); this.total = 0
+      if (!m) { this.token = null; this.bits = 0; this.segs = {}; return null }
+      try {
+        for (const [b, g] of Object.entries(m.s || {})) {
+          const docs = await this.readSeg(+b, g)
+          for (const [id, doc] of Object.entries(docs)) { this.put(id, doc) }
+        }
+      } catch (err) {
+        // another tab committed while we read and removed a segment we had yet to read: that is a
+        // normal save, not damage, so read its manifest instead
+        const now = (() => { try { return this.readManifest() } catch { return null } })()
+        if (err.damaged && attempt < 3 && now && now.id !== m.id) continue
+        throw err
+      }
+      return this.loaded(m)
     }
+  }
+
+  loaded (m) {
     this.dirty.clear(); this.gone.clear()
     this.bits = m.b || 0; this.segs = { ...m.s }; this.token = m.id
     return m.meta || {}
@@ -197,6 +215,8 @@ export class Store {
           const b = bucketOf(id, bits)
           if (rebucket || buckets.has(b)) { if (!members.has(b)) members.set(b, {}); members.get(b)[id] = this.docs.get(id); buckets.add(b) }
         }
+        // what this commit writes: a change made while it compresses stays pending for the next
+        const snap = new Map([...this.dirty].map(id => [id, this.ver.get(id)]))
         const gen = this.now().toString(36) + '-' + Math.floor(this.rand() * 36 ** 4).toString(36)
         const writes = []
         for (const b of buckets) if (members.has(b)) writes.push([b, segKey(b, gen), await encode(members.get(b))])
@@ -221,7 +241,8 @@ export class Store {
           for (const k of written) { try { this.storage.removeItem(k) } catch { /* best effort */ } }
           throw Object.assign(err instanceof Error ? err : new Error(String(err)), { quota: true })
         }
-        this.bits = bits; this.segs = segs; this.token = id; this.dirty.clear(); this.gone.clear()
+        this.bits = bits; this.segs = segs; this.token = id
+        for (const [k, v] of snap) if (this.ver.get(k) === v) { this.dirty.delete(k); this.gone.delete(k) }
         for (const k of old) { try { this.storage.removeItem(k) } catch { /* swept later */ } }
         return merged
       }

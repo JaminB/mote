@@ -128,3 +128,28 @@ describe('query: what does not parse is text', () => {
     expect(r.terms.flatMap(t => t.tokens)).toEqual(toks)
   })
 })
+
+describe('query: review fixes', () => {
+  it('a quoted value with a line break is text, never an exception', () => {
+    expect(() => p('year:"a\nb"')).not.toThrow()
+    expect(p('year:"a\nb"').filters).toEqual([])
+    expect(p('added:"2024\n05"').filters).toEqual([])
+    expect(p('played:"3\nd"').filters).toEqual([])
+  })
+  it('a range with more than two ends is text', () => {
+    expect(p('year:2000..2001..2002').filters).toEqual([])
+    expect(p('size:1..2..3').filters).toEqual([])
+    expect(p('year:2019..2010').filters[0]).toMatchObject({ min: 2010, max: 2019 })
+  })
+  it('a calendar date that does not exist is text; a leap day is a date', () => {
+    expect(p('added:2024-02-30').filters).toEqual([])
+    expect(p('added:2023-02-29').filters).toEqual([])
+    expect(p('added:2024-04-31').filters).toEqual([])
+    expect(p('added:2024-02-29').filters[0]).toMatchObject({ min: Date.UTC(2024, 1, 29), max: Date.UTC(2024, 2, 1) - 1 })
+  })
+  it('a sort with more than two parts is text', () => {
+    expect(p('sort:year:asc:garbage').sort).toBeNull()
+    expect(isEmpty(p('sort:year:asc:garbage'))).toBe(false)
+    expect(p('sort:year:asc').sort).toEqual({ by: 'year', dir: 'asc' })
+  })
+})

@@ -61,6 +61,8 @@ export function createSync ({ transport, lib, timers = globalThis, now = Date.no
   let timer = null; let timerDue = 0; let retryTimer = null; let failures = 0
   let queue = Promise.resolve()
   let wantFull = false
+  let wantRev = null // a pull that failed: the revision it was after, so the retry pulls again
+  const toRestore = new Set() // torrents whose file list is still to fetch; kept across retries and handshakes
 
   const set = patch => { Object.assign(st, patch); onStatus({ ...st }) }
   const live = () => st.state === 'synced' || st.state === 'syncing' || st.state === 'retrying'
@@ -80,7 +82,13 @@ export function createSync ({ transport, lib, timers = globalThis, now = Date.no
     failures++
     set({ state: 'retrying', error: err?.message || String(err) })
     timers.clearTimeout(retryTimer)
-    retryTimer = timers.setTimeout(() => { retryTimer = null; if (g === gen) (seen < 0 || wantFull ? full() : pushNow()) }, backoff(failures - 1))
+    retryTimer = timers.setTimeout(() => {
+      retryTimer = null
+      if (g !== gen) return
+      if (seen < 0 || wantFull) { full(); return }
+      if (wantRev != null) pull(wantRev)
+      pushNow()
+    }, backoff(failures - 1))
   }
 
   function checkRev (rev) {
@@ -134,6 +142,7 @@ export function createSync ({ transport, lib, timers = globalThis, now = Date.no
         let r = null
         if (total <= FULL_MAX_BYTES) {
           try { r = await transport.push({ full: true, items: docs }) } catch (err) { if (err?.status !== 413) throw err }
+          if (g !== gen) return // disconnected meanwhile: this answer belongs to a session that is over
         }
         if (r) {
           report(r.rejected)
@@ -142,9 +151,11 @@ export function createSync ({ transport, lib, timers = globalThis, now = Date.no
         } else {
           // Too big for one request: push in batches, then take everything the bridge has.
           const p = await pushDocs(docs)
+          if (g !== gen) return
           report(p.rejected)
           take(p.items, sent)
           const all = await transport.pull(0, 0)
+          if (g !== gen) return
           take(all?.items)
           rev = all?.rev
         }
@@ -152,10 +163,12 @@ export function createSync ({ transport, lib, timers = globalThis, now = Date.no
         seen = Number.isFinite(rev) ? rev : 0
         failures = 0
         set({ state: 'synced', at: now(), arrived: st.arrived + arrived, error: null })
-        if (came.length && fileLists) await restore(came, g)
+        for (const h of came) toRestore.add(h)
+        if (toRestore.size && fileLists) await restore(g)
         if (fileLists) await backupFileLists(g)
-        if (pending.size) schedule(PUSH_DELAY)
+        if (g === gen && pending.size) schedule(PUSH_DELAY)
       } catch (err) {
+        if (g !== gen) return
         for (const id of sent.keys()) if (!pending.has(id)) pending.set(id, 'normal')
         wantFull = true
         failed(err, g)
@@ -164,16 +177,23 @@ export function createSync ({ transport, lib, timers = globalThis, now = Date.no
   }
 
   // Torrents that just arrived: their file lists, from the bridge's backup, into the detail tier.
-  async function restore (ids, g) {
+  // An id leaves the queue once restored, or once there is nothing to restore (no backup, a
+  // tombstone, a list that does not fit); a failed request keeps it for the retry.
+  async function restore (g) {
     let n = 0
-    for (const h of ids) {
-      if (g !== gen) return
-      if (!lib.get(h)?.partial) continue
-      let doc
-      try { doc = await transport.get(h + '.fl') } catch (err) { if (err?.status === 404 || err?.status === 400) continue; throw err }
-      if (doc && !doc.x && await lib.restoreFileList(doc)) n++
+    try {
+      for (const h of [...toRestore]) {
+        if (g !== gen) return
+        if (!lib.get(h)?.partial) { toRestore.delete(h); continue }
+        let doc
+        try { doc = await transport.get(h + '.fl') } catch (err) { if (err?.status === 404 || err?.status === 400) { toRestore.delete(h); continue } throw err }
+        if (g !== gen) return
+        if (doc && !doc.x && await lib.restoreFileList(doc)) n++
+        toRestore.delete(h)
+      }
+    } finally {
+      if (n && g === gen) set({ restored: st.restored + n })
     }
-    if (n) set({ restored: st.restored + n })
   }
 
   // File lists the bridge has no backup of yet. A list it refuses is reported and not offered again.
@@ -186,6 +206,7 @@ export function createSync ({ transport, lib, timers = globalThis, now = Date.no
     }
     if (!docs.length) return
     const r = await pushDocs(docs)
+    if (g !== gen) return
     report(r.rejected)
     for (const d of docs) lib.markBackedUp(d.h.slice(0, 40))
   }
@@ -201,6 +222,7 @@ export function createSync ({ transport, lib, timers = globalThis, now = Date.no
       const sent = new Map(docs.map(d => [d.h, d.u ?? null]))
       try {
         const r = await pushDocs(docs)
+        if (g !== gen) return
         report(r.rejected)
         if (!checkRev(r.rev)) { full(); return }
         adopt(r.items, sent)
@@ -208,6 +230,7 @@ export function createSync ({ transport, lib, timers = globalThis, now = Date.no
         set({ state: 'synced', at: now(), error: null })
         if (fileLists) await backupFileLists(g)
       } catch (err) {
+        if (g !== gen) return // the next handshake pushes everything anyway
         for (const id of ids) if (!pending.has(id)) pending.set(id, 'normal')
         failed(err, g)
       }
@@ -232,8 +255,13 @@ export function createSync ({ transport, lib, timers = globalThis, now = Date.no
         if (!checkRev(r?.rev)) { full(); return }
         adopt(r?.items)
         seen = Math.max(seen, r?.rev ?? seen)
+        if (wantRev != null && wantRev <= seen) wantRev = null
         set({ state: 'synced', at: now(), error: null })
-      } catch (err) { failed(err, g) }
+      } catch (err) {
+        if (g !== gen) return
+        wantRev = Math.max(wantRev ?? -1, rev)
+        failed(err, g)
+      }
     })
   }
 

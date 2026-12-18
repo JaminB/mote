@@ -20,6 +20,8 @@ const FILE_KEY = { added: e => e.added || 0, played: e => e.opened || 0 }
 const isMedia = m => (m?.kind === 'video' || m?.kind === 'audio') && !m.sample
 
 /** The search documents of one library entry. */
+const TORRENT_FIELDS = new Set(['added', 'size', 'kind'])
+
 export function docsOf (e) {
   const out = [{
     id: e.h,
@@ -61,6 +63,7 @@ export function docsOf (e) {
   // a torrent whose media are all one kind is that kind (a film and its sample is a film)
   const kinds = new Set(out.slice(1).map(d => d.kind))
   if (kinds.size === 1) out[0].kind = [...kinds][0]
+  out[0].media = out.length > 1
   return out
 }
 
@@ -136,9 +139,14 @@ export function createIndex () {
     for (const f of q.filters) if (!f.neg && f.field !== 'disk') cand = intersect(cand, filterIds(f))
     for (const t of q.terms) if (!t.neg) cand = intersect(cand, termIds(t))
     const out = []
+    // a torrent with media files answers only for what it carries itself: a condition about files
+    // (watched, resolution, a title...) is theirs to meet, or the torrent would stand in for files
+    // the query excluded
+    const fileLevel = q.filters.some(f => !TORRENT_FIELDS.has(f.field)) || q.terms.some(t => t.neg && t.field !== 'name')
     for (const id of cand || docs.keys()) {
       const d = docs.get(id)
       if (!d) continue
+      if (d.i == null && d.media && fileLevel) continue
       let ok = true
       for (const f of q.filters) {
         const hit = f.field === 'disk' ? diskMatch(f, ctx.disk?.(d.h, d.i)) : filterMatch(d, f)
@@ -247,7 +255,8 @@ export function group (cat, hits, entry, sort = null) {
   const order = list => {
     if (!sort || sort.by === 'relevance') return list.sort((a, b) => b.score - a.score || natural(a.item.sortTitle, b.item.sortTitle))
     const sorted = sortItems(list.map(r => r.item), sort.by, sort.dir || DEFAULT_DIR[sort.by])
-    return sorted.map(it => list.find(r => r.item === it))
+    const rowOf = new Map(list.map(r => [r.item, r]))
+    return sorted.map(it => rowOf.get(it))
   }
   const fileOrder = list => {
     if (!sort || sort.by === 'relevance') return list.sort((a, b) => b.score - a.score || natural(a.entry.n, b.entry.n))

@@ -232,3 +232,21 @@ describe('detail: file lists written together', () => {
     expect(onError).toHaveBeenCalledWith('quota', expect.any(Error))
   })
 })
+
+describe('detail: review fixes', () => {
+  it('changing a picture other files point at gives them the old one, one hop deep', () => {
+    let r = withPic(null, 0, 'data:x')
+    r = withPic(r, 1, 'data:x')
+    r = withPic(r, 3, 'data:x')
+    r = withPic(r, null, 'data:x')
+    r = withPic(r, 2, 'data:y')
+    r = withPic(r, 0, 'data:y')
+    expect(picOf(r, 0)).toBe('data:y')
+    expect(picOf(r, 1)).toBe('data:x')
+    expect(picOf(r, 3)).toBe('data:x')
+    expect(picOf(r, null)).toBe('data:x')
+    expect(Object.values(r.f).every(v => typeof v === 'string' || typeof r.f[v] === 'string')).toBe(true)
+    const own = withPic(withPic(null, 0, 'data:a'), null, 'data:a') // only the torrent points at it
+    expect(picOf(withPic(own, 0, 'data:b'), null)).toBe('data:a')
+  })
+})
