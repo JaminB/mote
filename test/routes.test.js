@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { parseRoute, href, pivotOf, PIVOTS, sharedHash, launchHash } from '../js/routes.js'
+import { parseRoute, href, pivotOf, PIVOTS, sharedHash, launchHash, SHARED_MAX } from '../js/routes.js'
 
 const HASH = '08ada5a7a6183aae1e09d831df6748d566095a10'
 
@@ -202,5 +202,30 @@ describe('parseRoute: #open= (the magnet: protocol handler)', () => {
     expect(parseRoute('#open=hello')).toEqual({ view: 'home', query: {} })
     expect(parseRoute('#open=%E0%A4%A')).toEqual({ view: 'home', query: {} })
     expect(parseRoute('#open=')).toEqual({ view: 'home', query: {} })
+  })
+})
+
+describe('sharedHash: hostile input stays cheap', () => {
+  it('many URLs without a share fragment are rejected in linear time', () => {
+    const t0 = performance.now()
+    expect(sharedHash('https://x/'.repeat(20000))).toBeNull()
+    expect(parseRoute('#open=' + encodeURIComponent('https://x/'.repeat(20000)))).toEqual({ view: 'home', query: {} })
+    expect(sharedHash('https://x/ '.repeat(20000))).toBeNull()
+    expect(sharedHash('https://a#'.repeat(20000))).toBeNull()
+    expect(performance.now() - t0).toBeLessThan(250)
+  })
+  it('text past the cap is not read', () => {
+    const b64 = 'CKrapaYYOq4eCdgx32dI1mYJWhA'
+    expect(sharedHash('x'.repeat(SHARED_MAX - 60) + ' https://jaminb.github.io/mote/#' + b64)).toBe('#' + b64)
+    expect(sharedHash('x'.repeat(SHARED_MAX) + ' https://jaminb.github.io/mote/#' + b64)).toBeNull()
+  })
+  it('token boundaries: quotes, trailing punctuation, a second fragment character', () => {
+    const b64 = 'CKrapaYYOq4eCdgx32dI1mYJWhA'
+    expect(sharedHash('"https://h/#' + b64 + '".')).toBe('#' + b64)
+    expect(sharedHash('(https://h/#' + b64 + '),')).toBe('#' + b64)
+    expect(sharedHash('https://h/#' + b64 + '=')).toBeNull()
+    expect(sharedHash('https://h/#' + b64 + 'é')).toBe('#' + b64)
+    expect(sharedHash('xhttps://h/#m=abc')).toBe('#m=abc')
+    expect(sharedHash('https://h/#nope https://h/#' + b64)).toBe('#' + b64)
   })
 })

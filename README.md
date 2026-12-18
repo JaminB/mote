@@ -57,6 +57,10 @@ search, file lists and thumbnails work offline; finding peers does not, and the 
 bridge has cached or kept still play through it with no internet. Online, every load checks the site
 first, so a new version is used on the next load. Torrent data is never put in the cache.
 
+Text shared into the installed app from another app arrives in the address's query string (the platform
+requires it); the page moves it into the fragment at once, and the service worker keeps it from reaching
+the server, but if the service worker is not in place that one request does carry it to the server.
+
 ## Run
 Needs a secure context (https or localhost) for service workers:
 

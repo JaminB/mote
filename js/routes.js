@@ -49,13 +49,28 @@ function parseQuery (qs) {
  * another app (the share sheet, a magnet: link the OS handed over): it may be a bare magnet link,
  * a Mote share link, an info-hash, or any of those inside a sentence.
  */
+export const SHARED_MAX = 16384 // characters of shared text read; a magnet with many trackers fits easily
+
+// The fragment of one URL token, if it is a share link's. Anchored patterns on a slice: linear.
+function shareFragment (token) {
+  const at = token.search(/https?:\/\//i)
+  if (at < 0) return null
+  const hash = token.indexOf('#', at)
+  if (hash < 0) return null
+  const m = /^(#m=[A-Za-z0-9_-]+|#[A-Za-z0-9_-]{27,})(?![A-Za-z0-9_=-])/.exec(token.slice(hash))
+  return m ? m[1] : null
+}
+
 export function sharedHash (text) {
-  text = String(text ?? '')
+  // the text comes from another app or a URL: bounded, and every scan below is linear in it
+  text = String(text ?? '').slice(0, SHARED_MAX)
   const magnet = /magnet:\?[^\s"'<>]+/i.exec(text)
   // keep "magnet:" literal so parseRoute recognises it; the rest is encoded once, decoded once
   if (magnet) return '#magnet:' + encodeURIComponent(magnet[0].slice(7))
-  const share = /https?:\/\/\S*?(#m=[A-Za-z0-9_-]+|#[A-Za-z0-9_-]{27,})(?![A-Za-z0-9_=-])/.exec(text)
-  if (share) return share[1]
+  for (const token of text.split(/\s+/)) {
+    const share = shareFragment(token)
+    if (share) return share
+  }
   const hex = /(?:^|[^0-9a-z])([0-9a-f]{40})(?![0-9a-z])/i.exec(text)
   if (hex) return '#magnet:' + encodeURIComponent('?xt=urn:btih:' + hex[1].toLowerCase())
   return null

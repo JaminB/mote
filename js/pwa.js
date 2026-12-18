@@ -31,10 +31,9 @@ export function installOffer ({ prompt = false, standalone = false, installed = 
 
 /**
  * A new worker took control (sw.min.js activates every new version at once). Nothing reloads by
- * itself: a deploy reaches the page on its next load anyway. The header says so only when nobody is
- * watching, listening or saving, so the line never appears under a playing video.
- * facts: { hadController: a worker controlled the page when it loaded (false on a first visit,
- *          where the first worker taking control is not an update), changed: controllerchange fired,
+ * itself: a deploy reaches the page on its next load anyway. The header says so only while nobody
+ * is watching, listening or saving: it is hidden again whenever that starts.
+ * facts: { hadController, changed: see controllerChanged,
  *          busy: something is playing or being saved }
  * -> 'show' | 'wait' (show it once idle) | 'none'
  */
@@ -44,14 +43,24 @@ export function updateNotice ({ hadController = false, changed = false, busy = f
 }
 
 /**
+ * controllerchange fired. In a tab that started without a worker the first one taking control is
+ * the first install, not an update: it is recorded quietly, and every later change is an update.
+ * state: { hadController, changed } -> the next state (feed it to updateNotice).
+ */
+export function controllerChanged ({ hadController = false, changed = false } = {}) {
+  return hadController ? { hadController: true, changed: true } : { hadController: true, changed }
+}
+
+/**
  * What one launchQueue entry asks for. The first entry of a visit repeats the address the page
  * loaded with, which start-up has already handled; later ones come from a launch that focused this
  * window (launch_handler "focus-existing") and must be opened here.
- * params: { targetURL, fileCount }; bootUrl: location.href before start-up rewrote it
+ * params: { targetURL, fileCount }; bootUrl: location.href before start-up rewrote it;
+ * first: this is the visit's first entry (only that one can repeat the boot address)
  * -> { files: open the launched .torrent files, url: the address to open or null }
  */
-export function launchEntry ({ targetURL = null, fileCount = 0 } = {}, bootUrl = null) {
-  return { files: fileCount > 0, url: targetURL && targetURL !== bootUrl ? targetURL : null }
+export function launchEntry ({ targetURL = null, fileCount = 0 } = {}, bootUrl = null, first = false) {
+  return { files: fileCount > 0, url: targetURL && !(first && targetURL === bootUrl) ? targetURL : null }
 }
 
 /**

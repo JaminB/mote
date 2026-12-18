@@ -25,7 +25,7 @@ import {
   albumLine, trackArtist, subLabel, listState, EXTRA_LABEL, SORT_LABEL
 } from './labels.js'
 import { parseRoute, pivotOf, href, PIVOTS, launchHash } from './routes.js'
-import { installOffer, updateNotice, launchEntry, warmUrls, workerSupported, INSTALL_TEXT, UPDATE_TEXT } from './pwa.js'
+import { installOffer, updateNotice, controllerChanged, launchEntry, warmUrls, workerSupported, INSTALL_TEXT, UPDATE_TEXT } from './pwa.js'
 import { keyAction, isTypingTarget, SEEK_STEP, theaterTakesFocus, afterTheaterFocus, rowToRefocus } from './keys.js'
 
 // An app launch (share target, or a protocol handler forced into the query) carries its data in
@@ -2278,13 +2278,14 @@ setInterval(async () => {
 
 // The service worker (sw.js): WebTorrent's streams plus the app shell offline. Where the browser
 // cannot host one (plain http on the LAN) none of this runs and the page is as it always was.
-const SW = { had: false, changed: false }
+let SW = { hadController: false, changed: false }
 if (workerSupported({ serviceWorker: 'serviceWorker' in navigator, secure: window.isSecureContext })) {
   const sw = navigator.serviceWorker
-  SW.had = !!sw.controller
-  sw.addEventListener('controllerchange', () => { SW.changed = true; renderUpdate() })
+  const controlled = !!sw.controller
+  SW.hadController = controlled
+  sw.addEventListener('controllerchange', () => { SW = controllerChanged(SW); renderUpdate() })
   engine.registerWorker().then(async reg => {
-    const urls = warmUrls({ controlled: SW.had, page: location.href, entries: performance.getEntriesByType('resource') })
+    const urls = warmUrls({ controlled, page: location.href, entries: performance.getEntriesByType('resource') })
     if (urls.length) (await sw.ready).active?.postMessage({ type: 'mote:warm', urls })
     // a tab left open for days still learns about a new worker when it comes back into view
     let checked = Date.now()
@@ -2294,14 +2295,11 @@ if (workerSupported({ serviceWorker: 'serviceWorker' in navigator, secure: windo
 function renderUpdate () {
   const busy = !!(S.video || S.play || S.dl.size)
   const btn = $('#update')
-  const say = updateNotice({ hadController: SW.had, changed: SW.changed, busy })
-  if (say === 'show' && btn.hidden) {
-    btn.textContent = UPDATE_TEXT.button; btn.title = UPDATE_TEXT.title
-    btn.onclick = () => location.reload()
-    btn.hidden = false
-  }
+  const show = updateNotice({ ...SW, busy }) === 'show'
+  if (show && !btn.onclick) { btn.textContent = UPDATE_TEXT.button; btn.title = UPDATE_TEXT.title; btn.onclick = () => location.reload() }
+  btn.hidden = !show
 }
-setInterval(() => { if (SW.changed) renderUpdate() }, 5000) // 'wait' becomes 'show' once playback stops
+setInterval(() => { if (SW.changed) renderUpdate() }, 2000) // hidden while playing or saving, back when idle
 
 // Install: a quiet word in the header, only while the browser offers it (Chromium's
 // beforeinstallprompt); iOS has no prompt, so its home screen gets one line instead (homeView).
@@ -2326,9 +2324,11 @@ renderInstall()
 // Launches into the installed app: .torrent files (file_handlers) and links that focused this
 // window instead of opening another (launch_handler focus-existing).
 if ('launchQueue' in window) {
+  let firstLaunch = true
   window.launchQueue.setConsumer(async params => {
     const files = params.files || []
-    const what = launchEntry({ targetURL: params.targetURL || null, fileCount: files.length }, bootUrl)
+    const what = launchEntry({ targetURL: params.targetURL || null, fileCount: files.length }, bootUrl, firstLaunch)
+    firstLaunch = false
     if (what.files) {
       for (const handle of files) { try { await openTorrentFile(await handle.getFile()) } catch (err) { toast('Could not read torrent: ' + err.message, 'bad') } }
       return

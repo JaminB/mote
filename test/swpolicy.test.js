@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 // swpolicy.js is a classic script for the worker and a side-effect module here: it publishes MoteSW
 import '../js/swpolicy.js'
 
-const { CACHE, NAV_TIMEOUT, decide, storable, strategy, useSaved, warmList } = globalThis.MoteSW
+const { CACHE, NAV_TIMEOUT, FILE_TIMEOUT, decide, storable, strategy, useSaved, warmList, respond, refreshPlan, refreshAction } = globalThis.MoteSW
 
 const PAGES = 'https://jaminb.github.io/mote/'
 const LOCAL = 'http://127.0.0.1:8140/'
@@ -159,7 +159,10 @@ describe('strategy', () => {
   })
   it('a page loaded from the network takes fresh files and waits for them', () => {
     expect(strategy(file, 'network')).toEqual({ order: 'network', timeout: null })
-    expect(strategy(file, undefined)).toEqual({ order: 'network', timeout: null })
+  })
+  it('provenance unknown (the worker restarted since the page loaded): a bounded wait, then the saved copy', () => {
+    expect(strategy(file, undefined)).toEqual({ order: 'network', timeout: FILE_TIMEOUT })
+    expect(FILE_TIMEOUT).toBeGreaterThan(0)
   })
   it('a server error falls back to the saved copy; a 404 does not', () => {
     expect(useSaved(500)).toBe(true)
@@ -198,5 +201,147 @@ describe('warmList', () => {
   it('nothing in, nothing out', () => {
     expect(warmList(undefined, PAGES)).toEqual([])
     expect(warmList([], LOCAL)).toEqual([])
+  })
+})
+
+// A fake response: what respond() needs of one (status, type, redirected, clone).
+const R = (status = 200, tag = 'net') => ({ status, type: 'basic', redirected: false, tag, clone () { return { ...this, cloned: true } } })
+// I/O for respond(): every step can be made to fail or stall.
+function io ({ net = () => Promise.resolve(R()), saved = null, match, put, waitForever = false } = {}) {
+  const kept = []; const puts = []
+  const timers = []
+  return {
+    kept,
+    puts,
+    timers,
+    fire: () => timers.splice(0).forEach(r => r()),
+    fetch: net,
+    match: match || (() => Promise.resolve(saved || undefined)),
+    put: put || ((key, res) => { puts.push([key, res]); return Promise.resolve() }),
+    wait: () => new Promise(resolve => { if (!waitForever) timers.push(resolve) }),
+    keep: p => kept.push(p)
+  }
+}
+const settle = async x => { await Promise.all(x.kept); await new Promise(r => setTimeout(r, 0)) }
+
+describe('respond: the order of steps for one handled request', () => {
+  const page = decide(nav(PAGES), PAGES)
+  const file = decide(get(PAGES + 'vendor/ffmpeg/ffmpeg-core.wasm'), PAGES)
+
+  it('network first: answers with the network copy and stores a clone in the background', async () => {
+    const x = io()
+    const out = await respond(file, { order: 'network', timeout: null }, x)
+    expect(out).toMatchObject({ from: 'network', res: { tag: 'net' } })
+    await settle(x)
+    expect(x.puts).toEqual([[file.key, expect.objectContaining({ cloned: true })]])
+  })
+
+  it('a failing cache write never fails the live response (quota full while ffmpeg downloads)', async () => {
+    const x = io({ put: () => Promise.reject(new Error('QuotaExceededError')) })
+    const out = await respond(file, { order: 'network', timeout: null }, x)
+    expect(out).toMatchObject({ from: 'network', res: { tag: 'net' } })
+    await expect(Promise.all(x.kept)).resolves.toBeDefined() // the background write's failure is swallowed
+  })
+
+  it('a cache write that throws synchronously is swallowed too', async () => {
+    const x = io({ put: () => { throw new Error('no cache') } })
+    expect(await respond(file, { order: 'network', timeout: null }, x)).toMatchObject({ from: 'network' })
+    await settle(x)
+  })
+
+  it('an unreadable cache (caches.open rejects) falls through to the network', async () => {
+    const x = io({ match: () => Promise.reject(new Error('SecurityError')) })
+    expect(await respond(file, { order: 'cache', timeout: null }, x)).toMatchObject({ from: 'network' })
+    const y = io({ net: () => Promise.reject(new TypeError('offline')), match: () => Promise.reject(new Error('x')) })
+    await expect(respond(file, { order: 'network', timeout: null }, y)).rejects.toThrow('offline')
+  })
+
+  it('offline: the saved copy; offline with nothing saved: fails as the browser would', async () => {
+    const x = io({ net: () => Promise.reject(new TypeError('offline')), saved: R(200, 'saved') })
+    expect(await respond(file, { order: 'network', timeout: null }, x)).toMatchObject({ from: 'cache', res: { tag: 'saved' } })
+    const y = io({ net: () => Promise.reject(new TypeError('offline')) })
+    await expect(respond(file, { order: 'network', timeout: null }, y)).rejects.toThrow('offline')
+  })
+
+  it('a fetch that throws synchronously is treated like a failed one', async () => {
+    const x = io({ net: () => { throw new TypeError('bad request') }, saved: R(200, 'saved') })
+    expect(await respond(file, { order: 'network', timeout: null }, x)).toMatchObject({ from: 'cache' })
+  })
+
+  it('a server error with a saved copy: the saved copy; without one: the error, not stored', async () => {
+    const x = io({ net: () => Promise.resolve(R(503)), saved: R(200, 'saved') })
+    expect(await respond(file, { order: 'network', timeout: null }, x)).toMatchObject({ from: 'cache', res: { tag: 'saved' } })
+    const y = io({ net: () => Promise.resolve(R(503)) })
+    expect(await respond(file, { order: 'network', timeout: null }, y)).toMatchObject({ from: 'network', res: { status: 503 } })
+    await settle(y)
+    expect(y.puts).toEqual([])
+  })
+
+  it('a 404 is passed on and never stored', async () => {
+    const x = io({ net: () => Promise.resolve(R(404)), saved: R(200, 'saved') })
+    expect(await respond(file, { order: 'network', timeout: null }, x)).toMatchObject({ from: 'network', res: { status: 404 } })
+    await settle(x)
+    expect(x.puts).toEqual([])
+  })
+
+  it('a stalled network: the saved copy after the timeout, and the late copy is NOT stored', async () => {
+    let late
+    const x = io({ net: () => new Promise(resolve => { late = resolve }), saved: R(200, 'saved') })
+    const p = respond(page, { order: 'network', timeout: NAV_TIMEOUT }, x)
+    await new Promise(r => setTimeout(r, 0))
+    x.fire()
+    expect(await p).toMatchObject({ from: 'cache', res: { tag: 'saved' } })
+    late(R(200, 'late'))
+    await settle(x)
+    // the saved page stays the one its saved files belong to (no new page over old modules)
+    expect(x.puts).toEqual([])
+  })
+
+  it('a stalled network with nothing saved: waits for the network after all, and stores that', async () => {
+    let late
+    const x = io({ net: () => new Promise(resolve => { late = resolve }) })
+    const p = respond(page, { order: 'network', timeout: NAV_TIMEOUT }, x)
+    await new Promise(r => setTimeout(r, 0))
+    x.fire()
+    await new Promise(r => setTimeout(r, 0))
+    late(R(200, 'late'))
+    expect(await p).toMatchObject({ from: 'network', res: { tag: 'late' } })
+    await settle(x)
+    expect(x.puts.map(([k, r]) => [k, r.tag])).toEqual([[page.key, 'late']])
+  })
+
+  it('a network answer before the timeout wins', async () => {
+    const x = io({ saved: R(200, 'saved') })
+    expect(await respond(page, { order: 'network', timeout: NAV_TIMEOUT }, x)).toMatchObject({ from: 'network', res: { tag: 'net' } })
+  })
+
+  it('cache order: a saved copy without asking the network; none saved: the network', async () => {
+    let asked = 0
+    const x = io({ net: () => { asked++; return Promise.resolve(R()) }, saved: R(200, 'saved') })
+    expect(await respond(file, { order: 'cache', timeout: null }, x)).toMatchObject({ from: 'cache', res: { tag: 'saved' } })
+    expect(asked).toBe(0)
+    const y = io()
+    expect(await respond(file, { order: 'cache', timeout: null }, y)).toMatchObject({ from: 'network' })
+  })
+})
+
+describe('refreshPlan / refreshAction: after a page loaded from the network, every saved file is brought to that deploy', () => {
+  const keys = [PAGES, PAGES + 'js/app.js', PAGES + 'js/fixaudio.js', PAGES + 'vendor/ffmpeg/ffmpeg-core.wasm', PAGES + 'js/gone.js', PAGES + 'README.md', 'https://other.example/x.js']
+  it('refreshes what was not just checked, drops what the policy no longer admits', () => {
+    const now = 1e6
+    const checked = new Map([[PAGES + 'js/app.js', now - 5e3], [PAGES + 'js/fixaudio.js', now - 3600e3]])
+    expect(refreshPlan(keys, PAGES, checked, now)).toEqual({
+      refresh: [PAGES, PAGES + 'js/fixaudio.js', PAGES + 'vendor/ffmpeg/ffmpeg-core.wasm', PAGES + 'js/gone.js'],
+      drop: [PAGES + 'README.md', 'https://other.example/x.js']
+    })
+    expect(refreshPlan(undefined, PAGES, undefined, now)).toEqual({ refresh: [], drop: [] })
+  })
+  it('a new copy replaces, a file the deploy removed is deleted, anything else keeps the old copy', () => {
+    expect(refreshAction(R(200))).toBe('put')
+    expect(refreshAction(R(404))).toBe('delete')
+    expect(refreshAction(R(410))).toBe('delete')
+    expect(refreshAction(R(500))).toBe('keep')
+    expect(refreshAction(R(304))).toBe('keep')
+    expect(refreshAction(null)).toBe('keep')
   })
 })

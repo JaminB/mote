@@ -8,6 +8,8 @@
 ;(function (g) {
   const CACHE = 'mote-shell' // one cache; each URL's entry is replaced by the next good network copy
   const NAV_TIMEOUT = 3000 // ms a page load waits for the network before using the saved copy
+  const FILE_TIMEOUT = 3000 // the same for a file whose page's provenance this worker does not know
+  const RECHECKED = 60e3 // ms: a file checked with the server this recently is not checked again by refresh
 
   // The app shell: what the page itself loads, relative to the scope. Anything else is left alone.
   // vendor/ holds WebTorrent and ffmpeg.wasm; they are stored only once the page has fetched them,
@@ -62,17 +64,89 @@
    * How to answer a request the worker handles.
    * d: decide()'s answer; loadedFrom: 'cache' | 'network' | undefined, how the page that asked was
    * itself loaded. A page that came from the saved copy keeps taking its files from the saved copy,
-   * so one page never mixes files from two deploys; everything else asks the network first.
+   * so one page never mixes files from two deploys; a page that came from the network waits for its
+   * files from the network for the same reason. The worker keeps provenance in memory only, so after
+   * the browser restarts it a page's provenance is unknown: then a file gets a bounded wait and the
+   * saved copy after it. The trade-off: on a stalled network such a page can mix a few saved files
+   * with fresh ones, which is better than hanging until the browser gives up on the request.
    * -> { order: 'network' | 'cache', timeout: ms or null (wait as long as the network takes) }
    */
   function strategy (d, loadedFrom) {
     if (d.page) return { order: 'network', timeout: NAV_TIMEOUT }
     if (loadedFrom === 'cache') return { order: 'cache', timeout: null }
-    return { order: 'network', timeout: null }
+    if (loadedFrom === 'network') return { order: 'network', timeout: null }
+    return { order: 'network', timeout: FILE_TIMEOUT }
   }
 
   // A server error with a saved copy at hand: the saved copy is the better answer.
   const useSaved = status => status >= 500
+
+  const attempt = fn => { try { return Promise.resolve(fn()) } catch (e) { return Promise.reject(e) } }
+
+  /**
+   * Answers one handled request. All I/O is passed in so the order of steps is tested:
+   * io: { fetch() -> Promise<Response>, match(key) -> Promise<Response|undefined>, put(key, res),
+   *       wait(ms) -> Promise (a timer), keep(promise) (event.waitUntil) }
+   * -> Promise<{ res, from: 'network' | 'cache' }>, rejecting only when the network failed and
+   *    nothing is saved (the browser then fails the request as it would without a worker).
+   * Storage is optional: a failing cache read is a miss, a failing cache write is ignored, and
+   * neither can turn a good network answer into a failure. Only the answer actually given is
+   * stored: a late network copy that lost to the timeout is dropped, so a saved page is never
+   * replaced behind the files the saved copy was answered with.
+   */
+  async function respond (d, plan, io) {
+    const saved = () => attempt(() => io.match(d.key)).catch(() => undefined)
+    const store = res => {
+      if (!storable(res)) return
+      let copy
+      try { copy = res.clone() } catch { return }
+      io.keep(attempt(() => io.put(d.key, copy)).catch(() => {}))
+    }
+    if (plan.order === 'cache') {
+      const hit = await saved()
+      if (hit) return { res: hit, from: 'cache' }
+    }
+    const net = attempt(() => io.fetch())
+    net.catch(() => {}) // observed below; never an unhandled rejection
+    let res = null
+    try {
+      res = await (plan.timeout ? Promise.race([net, io.wait(plan.timeout).then(() => null)]) : net)
+    } catch { /* offline or refused: the saved copy below */ }
+    if (res && !useSaved(res.status)) { store(res); return { res, from: 'network' } }
+    const hit = await saved()
+    if (hit) return { res: hit, from: 'cache' }
+    if (res) return { res, from: 'network' } // a server error and nothing saved: pass it on
+    const late = await net // nothing saved: wait for the network, or fail as the browser would
+    store(late)
+    return { res: late, from: 'network' }
+  }
+
+  /**
+   * After a page loads from the network, every other saved file is checked with the server too, so
+   * the saved copy converges on that one deploy (files only some screens import, such as fixaudio.js,
+   * would otherwise stay a deploy behind). The cache's own keys are the list: no build step.
+   * keys: URLs in the cache; checked: Map url -> ms when last fetched from the network; now: ms
+   * -> { refresh: keys to fetch again, drop: keys the policy no longer admits }
+   */
+  function refreshPlan (keys, scope, checked, now) {
+    const refresh = []; const drop = []
+    for (const key of keys || []) {
+      let page
+      try { page = new URL(key).href === new URL(scope).href } catch { drop.push(key); continue }
+      const d = decide({ url: key, method: 'GET', mode: page ? 'navigate' : 'no-cors', range: null }, scope)
+      if (!d.handle || d.key !== key) drop.push(key)
+      else if (!(now - (checked?.get(key) ?? -Infinity) < RECHECKED)) refresh.push(key)
+    }
+    return { refresh, drop }
+  }
+
+  // What a refresh does with the server's answer: a new copy replaces the saved one, a file the
+  // deploy removed is deleted, anything else (an error, offline) keeps the saved one.
+  function refreshAction (res) {
+    if (storable(res)) return 'put'
+    if (res && (res.status === 404 || res.status === 410)) return 'delete'
+    return 'keep'
+  }
 
   /**
    * The page was loaded before this worker controlled it (first visit), so nothing it loaded went
@@ -90,5 +164,5 @@
     return [...out.values()]
   }
 
-  g.MoteSW = Object.freeze({ CACHE, NAV_TIMEOUT, decide, storable, strategy, useSaved, warmList })
+  g.MoteSW = Object.freeze({ CACHE, NAV_TIMEOUT, FILE_TIMEOUT, decide, storable, strategy, useSaved, respond, refreshPlan, refreshAction, warmList })
 })(globalThis)

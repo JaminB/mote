@@ -33,7 +33,12 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
 7. **Share links stay short** and live in the URL fragment, so they never reach a server. The
    current format is the bare fragment (`#<base64url>`, see `codec.js`): a torrent alone is exactly
    27 characters and a typical link stays under 40 (there are tests). The name is left out by
-   default. Old `#m=…` links must keep opening.
+   default. Old `#m=…` links must keep opening. One exception, imposed by the platform: the
+   installed app's share target is GET, so text shared into it arrives in the query string. When
+   `sw.js` controls the scope it strips the query before the page load reaches the network and the
+   page moves the text into the fragment at start-up; with no worker in place (installing does not
+   require one, and site data can be cleared or evicted while the app stays installed) that one
+   page request carries the shared text to the server, and GitHub Pages logs it.
 8. **The bridge is loopback-only by default and the page cannot name a path.** Every route needs the
    token, a loopback `Host` and the site's `Origin`. The bridge caches torrent data in directories it
    chooses itself (flags or per-OS defaults, never the page): it writes only librqbit-verified torrent
@@ -170,10 +175,16 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   worker were checked in headless Chrome only (local root and a `/mote/` prefix). Never run: an install on
   a real device, the `magnet:` protocol handler, the share target, `.torrent` file handling and
   `launch_handler` launched from an OS, iOS Add to Home Screen, and the worker together with the bridge.
+* Share target: shared text reaches the server in the launch request when no service worker is in place
+  (see rule 7). Not preventable for a GET share target; POST would send it in the body instead.
 * Updates: `sw.min.js` calls `skipWaiting()`, so every new worker takes over at once; the page never
   reloads itself and only offers "updated · reload" when idle. A tab left open keeps running the code it
   loaded; a page that loaded from the saved copy (network slower than 3 s) uses saved files throughout,
-  so it may be one deploy behind until the next load.
+  so it may be one deploy behind until the next load. After each page load from the network the worker
+  re-checks every saved file with the server (mostly 304s), so the saved copy converges on one deploy,
+  but not atomically: a load cut off in the middle can leave files from two deploys until the next one.
+  After the browser restarts the worker it no longer knows how an open page was loaded; that page's
+  files then wait at most 3 s for the network before the saved copy is used.
 * Cache Storage: the shell is about 0.6 MB; after the first Fix audio the converter adds about 32 MB
-  (`ffmpeg-core.wasm`), kept until the browser evicts it or site data is cleared. Entries for files a deploy
-  removes stay until then too (nothing prunes the cache).
+  (`ffmpeg-core.wasm`), kept until the browser evicts it or site data is cleared. A file a deploy removes is
+  deleted from the cache at the next re-check (the server answers 404).

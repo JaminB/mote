@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { installOffer, updateNotice, launchEntry, warmUrls, workerSupported, INSTALL_TEXT, UPDATE_TEXT } from '../js/pwa.js'
+import { installOffer, updateNotice, controllerChanged, launchEntry, warmUrls, workerSupported, INSTALL_TEXT, UPDATE_TEXT } from '../js/pwa.js'
 
 describe('workerSupported', () => {
   it('needs the API and a secure context; plain http on the LAN gets no worker', () => {
@@ -51,17 +51,44 @@ describe('updateNotice', () => {
   })
 })
 
+describe('controllerChanged: the first worker is not an update, every later one is', () => {
+  it('a tab that started without a worker records the first one quietly', () => {
+    let st = { hadController: false, changed: false }
+    st = controllerChanged(st)
+    expect(st).toEqual({ hadController: true, changed: false })
+    expect(updateNotice(st)).toBe('none')
+    st = controllerChanged(st) // a deploy later in the life of the same tab
+    expect(st).toEqual({ hadController: true, changed: true })
+    expect(updateNotice(st)).toBe('show')
+  })
+  it('a tab that started with a worker treats the first change as an update', () => {
+    expect(controllerChanged({ hadController: true, changed: false })).toEqual({ hadController: true, changed: true })
+    expect(controllerChanged(undefined)).toEqual({ hadController: true, changed: false })
+  })
+})
+
+describe('updateNotice drives visibility both ways', () => {
+  it('shown when idle, hidden again while something plays, back when idle', () => {
+    const st = { hadController: true, changed: true }
+    expect([false, true, false].map(busy => updateNotice({ ...st, busy }) === 'show')).toEqual([true, false, true])
+  })
+})
+
 describe('launchEntry', () => {
   const boot = 'https://jaminb.github.io/mote/?text=magnet%3Ax'
-  it('the entry repeating the boot address is already handled', () => {
-    expect(launchEntry({ targetURL: boot }, boot)).toEqual({ files: false, url: null })
+  it('the first entry repeating the boot address is already handled', () => {
+    expect(launchEntry({ targetURL: boot }, boot, true)).toEqual({ files: false, url: null })
+  })
+  it('a later launch to the same address as the boot one is opened (the page may have moved on)', () => {
+    expect(launchEntry({ targetURL: boot }, boot, false)).toEqual({ files: false, url: boot })
+    expect(launchEntry({ targetURL: boot }, boot)).toEqual({ files: false, url: boot })
   })
   it('a later launch into this window is opened here', () => {
     const t = 'https://jaminb.github.io/mote/#open=magnet%3A%3Fxt%3Durn%3Abtih%3Aabc'
     expect(launchEntry({ targetURL: t }, boot)).toEqual({ files: false, url: t })
   })
   it('launched files are opened', () => {
-    expect(launchEntry({ targetURL: boot, fileCount: 2 }, boot)).toEqual({ files: true, url: null })
+    expect(launchEntry({ targetURL: boot, fileCount: 2 }, boot, true)).toEqual({ files: true, url: null })
     expect(launchEntry({ fileCount: 1 }, boot)).toEqual({ files: true, url: null })
   })
   it('an empty entry asks for nothing', () => {

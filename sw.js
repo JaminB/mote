@@ -13,7 +13,9 @@
 importScripts('sw.min.js', 'js/swpolicy.js')
 
 const P = MoteSW
-const loadedFrom = new Map() // client id -> 'network' | 'cache': how that page's HTML was answered
+const loadedFrom = new Map() // client id -> 'network' | 'cache': how that page's HTML was answered (memory only)
+const checked = new Map() // url -> ms when it was last fetched from the network
+let refreshing = 0 // ms when the last refresh started
 
 function remember (id, how) {
   if (!id) return
@@ -23,37 +25,46 @@ function remember (id, how) {
 
 // A response to a page load must not be marked as redirected (the browser refuses it).
 const clean = res => res.redirected ? new Response(res.body, res) : res
+// Storage is optional: every cache operation may fail (quota, a cleared profile) and P.respond
+// treats a failure as a miss or a skipped write, never as a failed request.
+const open = () => caches.open(P.CACHE)
 
 async function answer (ev, d) {
-  const cache = await caches.open(P.CACHE)
   const plan = P.strategy(d, loadedFrom.get(ev.clientId))
-  if (plan.order === 'cache') {
-    const hit = await cache.match(d.key)
-    if (hit) return hit
-  }
-  // cache: 'no-cache' revalidates with the server (usually a 304), so a deploy is seen on the next
-  // load instead of after the HTTP cache's max-age
-  const net = fetch(d.fetch, { cache: 'no-cache', credentials: 'same-origin' }).then(async res => {
-    if (P.storable(res)) await cache.put(d.key, res.clone())
-    return res
+  const { res, from } = await P.respond(d, plan, {
+    // cache: 'no-cache' revalidates with the server (usually a 304), so a deploy is seen on the next
+    // load instead of after the HTTP cache's max-age
+    fetch: () => fetch(d.fetch, { cache: 'no-cache', credentials: 'same-origin' }).then(r => { checked.set(d.key, Date.now()); return r }),
+    match: key => open().then(c => c.match(key)),
+    put: (key, r) => open().then(c => c.put(key, r)),
+    wait: ms => new Promise(resolve => setTimeout(resolve, ms)),
+    keep: p => ev.waitUntil(p)
   })
-  ev.waitUntil(net.catch(() => {})) // finish storing even after the page has its answer
-  let res = null
+  if (d.page) {
+    remember(ev.resultingClientId, from)
+    if (from === 'network') ev.waitUntil(refresh())
+  }
+  return clean(res)
+}
+
+// After a page loaded from the network: bring every other saved file to that deploy (P.refreshPlan).
+// Late enough that the page's own requests go first; at most once a minute.
+async function refresh () {
+  if (Date.now() - refreshing < 60e3) return
+  refreshing = Date.now()
+  await new Promise(resolve => setTimeout(resolve, 5000))
   try {
-    res = await (plan.timeout ? Promise.race([net, new Promise(resolve => setTimeout(resolve, plan.timeout, null))]) : net)
-  } catch { /* offline or refused: the saved copy below */ }
-  if (res && !P.useSaved(res.status)) {
-    if (d.page) remember(ev.resultingClientId, 'network')
-    return clean(res)
-  }
-  const hit = await cache.match(d.key)
-  if (hit) {
-    if (d.page) remember(ev.resultingClientId, 'cache')
-    return hit
-  }
-  if (res) return clean(res)
-  if (d.page) remember(ev.resultingClientId, 'network')
-  return clean(await net) // nothing saved yet: wait for the network, or fail as the browser would
+    const cache = await open()
+    const { refresh: todo, drop } = P.refreshPlan((await cache.keys()).map(r => r.url), self.registration.scope, checked, Date.now())
+    for (const key of drop) await cache.delete(key)
+    for (const key of todo) {
+      let res = null
+      try { res = await fetch(key, { cache: 'no-cache', credentials: 'same-origin' }); checked.set(key, Date.now()) } catch { continue }
+      const act = P.refreshAction(res)
+      if (act === 'put') await cache.put(key, res)
+      else if (act === 'delete') await cache.delete(key)
+    }
+  } catch { /* storage unavailable: nothing to bring up to date */ }
 }
 
 self.addEventListener('fetch', ev => {
@@ -67,13 +78,14 @@ self.addEventListener('fetch', ev => {
 self.addEventListener('message', ev => {
   if (ev.data?.type !== 'mote:warm') return
   ev.waitUntil((async () => {
-    const cache = await caches.open(P.CACHE)
+    let cache
+    try { cache = await open() } catch { return } // no storage: nothing to warm
     for (const { key, fetch: url } of P.warmList(ev.data.urls, self.registration.scope)) {
-      if (await cache.match(key)) continue
       try {
+        if (await cache.match(key)) continue
         const res = await fetch(url, { credentials: 'same-origin' })
         if (P.storable(res)) await cache.put(key, res)
-      } catch { /* offline again: the next visit stores it */ }
+      } catch { /* offline again, or storage full: the next visit stores it */ }
     }
   })())
 })
