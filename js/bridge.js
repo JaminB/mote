@@ -8,6 +8,7 @@ if (!localStorage.getItem(KEY) && localStorage.getItem('magnetic:bridge')) { // 
 }
 let cfg = null // { base, alive }
 const torrents = new Map()
+const latest = new Map() // info-hash -> its last events-stream entry, also for torrents this page has not opened
 
 export const active = () => !!cfg
 export const alive = () => !!cfg?.alive
@@ -41,10 +42,13 @@ export function probe () {
     es.onmessage = ev => {
       if (cfg) cfg.alive = true
       let all; try { all = JSON.parse(ev.data) } catch { return }
+      latest.clear()
       for (const [hash, s] of Object.entries(all)) {
+        latest.set(hash, s)
         const t = torrents.get(hash); if (!t) continue
-        t.numPeers = s.peers; t.downloadSpeed = s.down; t.uploadSpeed = s.up; t.downloaded = s.have; t._fp = s.files
-        if (s.err) t.emit('error', new Error(s.err))
+        t.numPeers = s.peers; t.downloadSpeed = s.down; t.uploadSpeed = s.up; t.downloaded = s.onDisk ?? s.have; t._fp = s.files
+        if (s.err && s.err !== t._err) t.emit('error', new Error(s.err))
+        t._err = s.err
       }
     }
   })
@@ -67,10 +71,12 @@ class BTorrent {
     this.emit('metadata'); this.emit('ready')
   }
 
+  // Only lets go of this page's handle. The bridge keeps the cached data: it stops fetching once
+  // nothing reads the torrent and pauses it. Deleting data is always its own request (below).
   destroy (_opts, cb) {
     this.destroyed = true
     torrents.delete(this.infoHash)
-    fetch(`${cfg.base}/t/${this.infoHash}`, { method: 'DELETE' }).catch(() => {}).finally(() => { this.emit('close'); cb?.() })
+    queueMicrotask(() => { this.emit('close'); cb?.() })
   }
 }
 
@@ -128,3 +134,25 @@ export async function add (source) {
   return t
 }
 export const find = hash => torrents.get(hash) || null
+
+/* ---- cache, warm, keep (bridge/API.md); js/cache.js shapes and words the answers ---- */
+
+// The latest events-stream entry for a torrent loaded in the bridge, or null (unloaded or evicted).
+export const live = hash => latest.get(hash) || null
+
+async function call (path, init) {
+  if (!cfg) throw Object.assign(new Error('no bridge'), { status: 0 })
+  const r = await fetch(cfg.base + path, init)
+  if (!r.ok) throw Object.assign(new Error((await r.text().catch(() => '')) || 'bridge responded ' + r.status), { status: r.status })
+  return r.status === 204 ? null : r.json()
+}
+const json = body => ({ method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+
+export const state = () => call('/state')
+export const have = (hash, idx) => call(`/t/${hash}/${idx}/have`)
+// idx null: every file of the torrent. Resolves to the torrent as in /state.
+export const setMode = (hash, idx, mode) => call(idx == null ? `/t/${hash}/mode` : `/t/${hash}/${idx}/mode`, json({ mode }))
+export const dropCache = hash => call(`/t/${hash}?scope=cache`, { method: 'DELETE' })
+// kept: null (refused with 409 if the torrent has kept files), 'leave' or 'delete'
+export const forget = (hash, kept = null) => call(`/t/${hash}?scope=all${kept ? '&kept=' + kept : ''}`, { method: 'DELETE' })
+export const deleteKept = (hash, idx) => call(`/t/${hash}/${idx}/kept`, { method: 'DELETE' })

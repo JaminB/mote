@@ -12,6 +12,10 @@ import { bridgeNotice, NOTICE_TEXT, recheckMessage, PREF } from './onboard.js'
 import { pipeline, torrentLine, LABEL, AUDIO_AHEAD } from './stages.js'
 import { KEY as PAIRING_KEY } from './bridge.js'
 import {
+  fileState, fileWords, fileActions, controlsFor, CONTROLS_TEXT, torrentSummary, torrentActions, MARK_LABEL, haveSpans,
+  servingLine, forgetPlan, overview, adoptEntry, bridgeError, storageNote, pct
+} from './cache.js'
+import {
   movieLine, movieTileLine, versionLine, episodeCode, episodeTitle, seasonLabel, showLine, defaultSeason, deckLine,
   albumLine, trackArtist, subLabel, listState, EXTRA_LABEL, SORT_LABEL
 } from './labels.js'
@@ -115,12 +119,136 @@ function gc () {
   }
 }
 
-async function forget (hash) {
+// Stop using a torrent in this page (player, dock, handle). Deletes nothing anywhere.
+function release (hash) {
   const t = S.live.get(hash)
   if (S.play?.hash === hash) stopAudio()
   if (S.video?.hash === hash) closeTheater(false)
   if (t) { S.live.delete(hash); engine.destroy(t) }
-  lib.remove(hash)
+}
+
+/* ------------------------------------------------- the bridge cache (warm, keep) */
+
+// The bridge's /state: what is on disk. Read from the bridge every time, never stored by the page
+// (the bridge is the source of truth; the library keeps names and metadata).
+const C = { state: null, loading: null, sig: '' }
+function refreshCache () {
+  if (engine.mode !== 'bridge') { C.state = null; return Promise.resolve(null) }
+  C.loading ||= engine.cacheState().then(st => { C.state = st; return st }, () => C.state).finally(() => { C.loading = null })
+  return C.loading
+}
+const cacheTorrent = hash => C.state?.torrents?.find(t => t.infoHash === hash) || null
+const liveOf = hash => engine.mode === 'bridge' ? engine.liveStats(hash) : null
+function fileCache (hash, idx) {
+  const f = cacheTorrent(hash)?.files?.[idx]
+  return f ? fileState(f, liveOf(hash)?.files?.[idx] ?? null) : null
+}
+const controls = () => controlsFor({ bridge: engine.mode === 'bridge', cache: C.state?.cache })
+// A marker for a file that plays with no peers: 'kept' | 'cached' | null
+function refMark (hash, idx) {
+  const fs = fileCache(hash, idx)
+  return fs?.state === 'kept' ? 'kept' : fs?.ready ? 'cached' : null
+}
+function putTorrent (t) {
+  if (!C.state || !t?.infoHash) return
+  const list = C.state.torrents || (C.state.torrents = [])
+  const i = list.findIndex(x => x.infoHash === t.infoHash)
+  if (i < 0) list.push(t); else list[i] = t
+}
+function afterCacheChange () {
+  if (S.cur && V.hash === S.cur) { renderDiskBar(); updateLive() }
+  if (tv) renderPlayerDisk(tv, true)
+  if (parseRoute(location.hash).view === 'disk') refreshSection(true)
+}
+
+async function setMode (hash, idx, mode) {
+  try {
+    putTorrent(await engine.setMode(hash, idx, mode))
+  } catch (e) { toast(bridgeError(e.status, e.message), 'bad') }
+  await refreshCache()
+  afterCacheChange()
+}
+
+const copyText = async (text, what = 'Copied') => {
+  try { await navigator.clipboard.writeText(text); toast(what) } catch { toast('Could not copy. Select the text instead.', 'bad') }
+}
+// A kept file's location: text that can be selected and copied (the page cannot open folders).
+const pathText = (p, label = 'Copy location') => h('span', { class: 'kpath' },
+  h('code', { class: 'mono' }, p), ' ', h('button', { class: 'link', type: 'button', 'aria-label': label + ': ' + p, onclick: () => copyText(p, 'Location copied') }, 'copy'))
+
+// A yes/no dialog. buttons: [{ label, run, danger }]; resolves when one runs or the dialog closes.
+function confirmBox (title, body, buttons) {
+  const close = modal(h('h3', {}, title), ...body,
+    h('div', { class: 'foot' }, h('span', {}),
+      h('span', { class: 'acts' },
+        h('button', { class: 'btn sm sec', type: 'button', onclick: () => close() }, 'cancel'),
+        ...buttons.map(b => h('button', { class: 'btn sm' + (b.danger ? ' danger' : ''), type: 'button', onclick: () => { close(); b.run() } }, b.label)))))
+}
+
+// "drop cached data": the cache only. The library entry, the magnet and kept files stay.
+function dropCached (hash) {
+  const sum = torrentSummary(cacheTorrent(hash), liveOf(hash))
+  const name = lib.get(hash)?.n || cacheTorrent(hash)?.name || hash.slice(0, 12)
+  confirmBox('drop cached data?', [
+    h('p', {}, `${fmtBytes(sum.cached)} of ${name} is deleted from the bridge cache. The library entry, its share link`, sum.keptFiles ? ' and kept files stay.' : ' stay.'),
+    h('p', {}, 'Playing it again fetches from peers.')
+  ], [{
+    label: 'drop',
+    danger: true,
+    run: async () => {
+      try { await engine.dropCache(hash); toast('Cached data dropped') } catch (e) { toast(bridgeError(e.status, e.message), 'bad') }
+      await refreshCache(); afterCacheChange()
+    }
+  }])
+}
+
+// "delete file": one kept file, always confirmed. The torrent stays and can stream it again.
+function deleteKept (hash, idx) {
+  const f = cacheTorrent(hash)?.files?.[idx]
+  const name = (f?.path || '').split('/').pop() || 'this file'
+  confirmBox('delete kept file?', [
+    h('p', {}, h('strong', {}, name), ' is deleted from disk:'),
+    f?.localPath && h('p', { class: 'mono path' }, f.localPath),
+    h('p', {}, 'The torrent stays in the library and can stream the file again.')
+  ], [{
+    label: 'delete file',
+    danger: true,
+    run: async () => {
+      try { await engine.deleteKept(hash, idx); toast('Kept file deleted') } catch (e) { toast(bridgeError(e.status, e.message), 'bad') }
+      await refreshCache(); afterCacheChange()
+    }
+  }])
+}
+
+// "remove": forget the torrent in the library and, with the bridge, its cached data and record.
+// Asks first when anything is on disk; kept files need an explicit choice.
+async function removeTorrent (hash, done = () => {}) {
+  const name = lib.get(hash)?.n || cacheTorrent(hash)?.name || hash.slice(0, 12)
+  if (engine.mode !== 'bridge') { release(hash); lib.remove(hash); done(); return }
+  await refreshCache()
+  const finish = async kept => {
+    release(hash) // a torrent being played cannot be deleted (409)
+    try {
+      await engine.forgetTorrent(hash, kept)
+    } catch (e) {
+      if (e.status === 409 && /kept files/.test(e.message)) { await refreshCache(); return ask(forgetPlan(cacheTorrent(hash))) }
+      if (e.status !== 404) { toast(bridgeError(e.status, e.message), 'bad'); return } // 404: the bridge never had it
+    }
+    lib.remove(hash)
+    await refreshCache()
+    done()
+  }
+  const ask = plan => confirmBox('remove ' + name + '?', [
+    h('p', {}, plan.cached > 0
+      ? `It leaves the library, and the bridge deletes its ${fmtBytes(plan.cached)} of cached data and its record of the magnet.`
+      : 'It leaves the library, and the bridge forgets its record of the magnet.'),
+    plan.kept.length > 0 && h('p', {}, plural(plan.kept.length, 'kept file') + ' on disk:'),
+    plan.kept.length > 0 && h('ul', { class: 'kept' }, plan.kept.map(k => h('li', {}, h('span', { class: 'mono path' }, k.localPath || k.path), ' · ', fmtBytes(k.length))))
+  ], plan.kept.length
+    ? [{ label: 'remove, keep files', run: () => finish('leave') }, { label: 'remove and delete files', danger: true, run: () => finish('delete') }]
+    : [{ label: 'remove', danger: true, run: () => finish(null) }])
+  const plan = forgetPlan(cacheTorrent(hash))
+  if (plan.confirm) ask(plan); else finish(null)
 }
 
 /* ------------------------------------------------------------- enrich (tags) */
@@ -199,6 +327,7 @@ async function handlePairing (str) {
   history.replaceState(null, '', location.pathname + location.search) // the token never lingers in the URL
   try { engine.pair(port, token) } catch (e) { toast(e.message, 'bad'); return showSection(parseRoute('')) }
   await engine.init()
+  await refreshCache()
   toast(engine.mode === 'bridge' ? 'Bridge connected' : 'Bridge not reachable. Check that it is running.', engine.mode === 'bridge' ? '' : 'bad')
   renderMode()
   showSection(parseRoute(''))
@@ -211,7 +340,7 @@ function renderMode () {
   pill.title = b ? 'Bridge: TCP, uTP and DHT peers' : 'WebRTC peers only. Select for bridge setup.'
   pill.onclick = b ? null : () => bridgeHelp()
 }
-const BRIDGE_ABOUT = 'The bridge is a small local program that opens TCP, uTP and DHT connections for this page. Fetched data goes to a temp folder and is deleted on exit.'
+const BRIDGE_ABOUT = 'The bridge is a small local program that opens TCP, uTP and DHT connections for this page. What it fetches is cached on disk, up to a limit (20 GB by default), so playing again needs no peers; files you keep stay in Downloads/Mote. Run it with --no-cache to delete everything on exit.'
 const BRIDGE_INTRO = 'A browser can only reach WebRTC peers. ' + BRIDGE_ABOUT
 
 // The build for one system: install steps, the download, and every other build because the
@@ -269,7 +398,7 @@ function recheckBridge () {
     }
     renderMode()
     toast(recheckMessage(true))
-    route()
+    refreshCache().then(route)
     return true
   }, () => { rechecking = null; return false })
   return rechecking
@@ -358,7 +487,7 @@ function ib (name, label, onclick, { cls = '', tip = label, ...rest } = {}) {
 }
 const artStyle = (th, seed) => th ? { backgroundImage: `url(${th})` } : { backgroundColor: tileTone(seed) }
 const KIND_LABEL = { movie: 'movie', series: 'series', video: 'video', album: 'album', music: 'music', track: 'track', images: 'photos', other: 'files' }
-const SECTION_VIEWS = new Set(['home', 'movies', 'movie', 'collection', 'shows', 'show', 'music', 'artist', 'album', 'files'])
+const SECTION_VIEWS = new Set(['home', 'movies', 'movie', 'collection', 'shows', 'show', 'music', 'artist', 'album', 'files', 'disk'])
 
 // The catalog is rebuilt lazily: only when something reads it after the library changed.
 let catalog = null
@@ -408,6 +537,7 @@ function showSection (r, { quiet = false } = {}) {
     case 'artist': kids = artistView(c, r.id); break
     case 'album': kids = albumView(c, r.id); break
     case 'files': kids = filesView(items); break
+    case 'disk': kids = diskView(); break
     default: kids = homeView(c, items)
   }
   view.replaceChildren(...kids.filter(Boolean))
@@ -424,7 +554,8 @@ const rerender = () => route()
 // theater or a dialog is open: that would pull the page out from under them.
 let refreshTimer = null
 lib.onChange(() => { clearTimeout(refreshTimer); refreshTimer = setTimeout(refreshSection, 300) })
-function refreshSection () {
+function refreshSection (force = false) {
+  if (force) clearTimeout(refreshTimer)
   const r = parseRoute(location.hash)
   if (!SECTION_VIEWS.has(r.view) || !theater.hidden || !$('#modal').hidden || S.cur) return
   const fk = focusKeyOf(document.activeElement)
@@ -473,17 +604,21 @@ const shelf = (label, kids, { more, sq } = {}) => h('section', { class: 'shelf' 
 
 // A catalog tile. Without art the title is drawn inside the tile and the caption is for screen
 // readers only, as on the files tiles.
-function mediaTile ({ link, title, sub, th, seed, sq, progress, unwatched, k, onclick }) {
+// disk: 'kept' | 'cached' | null, from the bridge (the file plays with no peers)
+function mediaTile ({ link, title, sub, th, seed, sq, progress, unwatched, k, onclick, disk }) {
   return h('div', { class: 'tile' + (sq ? ' sq' : '') },
     h('a', { href: link, data: { k: k || link }, onclick },
       h('div', { class: 'art', style: artStyle(th, seed) },
         !th && h('span', { class: 'tt', 'aria-hidden': 'true' }, title),
+        disk && h('span', { class: 'badge disk ' + disk, 'aria-hidden': 'true' }, MARK_LABEL[disk]),
         unwatched && h('span', { class: 'unw', title: 'Unwatched' }),
         progress != null && h('span', { class: 'prog', 'aria-hidden': 'true' }, h('i', { style: { width: Math.min(100, Math.max(2, progress * 100)).toFixed(1) + '%' } }))),
-      h('div', { class: th ? 't' : 't vh' }, title, unwatched && h('span', { class: 'sr' }, ', unwatched')),
+      h('div', { class: th ? 't' : 't vh' }, title, unwatched && h('span', { class: 'sr' }, ', unwatched'), disk && h('span', { class: 'sr' }, ', ' + MARK_LABEL[disk])),
       sub && h('div', { class: 's' }, sub)))
 }
-const movieTile = mv => mediaTile({ link: href.movie(mv.id), title: mv.title, sub: [movieTileLine(mv), mv.edition].filter(Boolean).join(' · '), th: mv.th, seed: mv.id, unwatched: !mv.watched })
+const firstPart = item => item.versions?.[0]?.parts?.[0]
+const itemMark = item => { const r = firstPart(item); return r ? refMark(r.h, r.i) : null }
+const movieTile = mv => mediaTile({ link: href.movie(mv.id), title: mv.title, sub: [movieTileLine(mv), mv.edition].filter(Boolean).join(' · '), th: mv.th, seed: mv.id, unwatched: !mv.watched, disk: itemMark(mv) })
 const showTile = s => mediaTile({ link: href.show(s.id), title: s.title, sub: showLine(s) + (s.counts.unwatched && !s.watched ? ` · ${s.counts.unwatched} unwatched` : ''), th: s.th, seed: s.id })
 const albumTile = (al, sq = true) => mediaTile({ link: href.album(al.artistId, al.id), title: al.title, sub: [al.artist, al.year].filter(Boolean).join(' · '), th: al.th, seed: al.id, sq })
 const artistTile = a => mediaTile({ link: href.artist(a.id), title: a.name, sub: plural(a.albums.length, 'album'), th: a.th, seed: a.id, sq: true })
@@ -528,13 +663,21 @@ function deckTile (x) {
     sub: deckLine(x),
     th: f?.th || x.item.th || x.show?.th,
     seed: title,
-    progress: x.d > 0 && !x.next ? x.t / x.d : null
+    progress: x.d > 0 && !x.next ? x.t / x.d : null,
+    disk: refMark(x.ref.h, x.ref.i)
   })
 }
 
 /* ---- files (torrent inventory) ---- */
 
+// files | on disk: the second only with a bridge that caches
+function filesNav (on) {
+  if (controls() !== 'controls') return
+  renderSubnav([{ label: 'torrents', href: href.list('files'), on: on === 'files' }, { label: 'on disk', href: href.disk(), on: on === 'disk' }])
+}
+
 function filesView (items) {
+  filesNav('files')
   return [h('section', { class: 'shelf' },
     heading('files', 0, items.length > 0 && h('span', { class: 'n' }, plural(items.length, 'torrent'))),
     items.length
@@ -546,15 +689,72 @@ function filesView (items) {
 function tile (e) {
   const k = e.cls?.kind || 'other'
   const name = e.n || 'Waiting for metadata ' + e.h.slice(0, 8)
+  const mark = cacheTorrent(e.h) ? torrentSummary(cacheTorrent(e.h)).mark : null
   return h('div', { class: 'tile' },
     h('a', { href: href.torrent(e.h) },
       h('div', { class: 'art', style: artStyle(e.th, e.h) },
         !e.th && h('span', { class: 'tt', 'aria-hidden': 'true' }, name),
-        e.files && h('span', { class: 'badge' }, KIND_LABEL[k])),
+        (e.files || mark) && h('span', { class: 'badge' }, e.files && KIND_LABEL[k], e.files && mark && ' · ', mark && h('span', { class: 'disk ' + mark }, MARK_LABEL[mark]))),
       // Without art the title is already drawn inside the tile; keep this one for screen readers only.
       h('div', { class: e.th ? 't' : 't vh' }, name),
       h('div', { class: 's' }, e.files ? [e.cls?.detail, fmtBytes(e.size)].filter(Boolean).join(' · ') : 'No file list yet')),
-    ib('close', 'Remove ' + name, () => { forget(e.h); rerender(); view.focus(); toast('Removed') }, { cls: 'x', tip: 'Remove' }))
+    ib('close', 'Remove ' + name, () => removeTorrent(e.h, () => { rerender(); view.focus(); toast('Removed') }), { cls: 'x', tip: 'Remove' }))
+}
+
+/* ---- on disk: everything the bridge has cached and kept ---- */
+
+function diskView () {
+  filesNav('disk')
+  if (engine.mode !== 'bridge') {
+    return [heading('on disk', 0), h('p', { class: 'quietline' }, CONTROLS_TEXT.bridge + ' ', h('button', { class: 'link', type: 'button', onclick: () => bridgeHelp() }, 'get the bridge'))]
+  }
+  if (!C.state) { refreshCache().then(() => refreshSection(true)); return [heading('on disk', 0), empty('Asking the bridge…')] }
+  const o = overview(C.state, hh => lib.has(hh))
+  const u = o.usage
+  const meter = u.fraction != null && h('div', { class: 'meter', role: 'img', 'aria-label': u.text }, h('i', { style: { width: (u.fraction * 100).toFixed(1) + '%' } }))
+  const head = h('section', { class: 'diskhead' },
+    h('p', {}, h('strong', {}, u.text), o.totals.kept > 0 && ` · ${fmtBytes(o.totals.kept)} kept`),
+    meter,
+    C.state.cache?.dir && h('p', { class: 'small' }, 'cache: ', pathText(C.state.cache.dir, 'Copy the cache folder')),
+    o.keepDir && h('p', { class: 'small' }, 'kept files: ', pathText(o.keepDir, 'Copy the keep folder')),
+    !u.on && h('p', { class: 'quietline' }, CONTROLS_TEXT.off))
+  const out = [heading('on disk', o.rows.length), head]
+  out.push(o.rows.length ? h('div', { class: 'list' }, o.rows.map(diskRow)) : empty('Nothing cached or kept yet. Files you play, warm or keep appear here.'))
+  if (o.known.length) {
+    out.push(h('section', { class: 'dsec gap-top' },
+      h('div', { class: 'sec-h' }, h('h2', {}, 'known to the bridge, not in the library'),
+        h('button', { class: 'link more', type: 'button', data: { k: 'adopt-all' }, onclick: () => { for (const r of o.known) adopt(r.t); toast(`Added ${plural(o.known.length, 'torrent')}`) } }, 'add all')),
+      h('div', { class: 'list' }, o.known.map(diskRow))))
+  }
+  return out
+}
+
+function adopt (t) {
+  const m = parseMagnet(t.magnet || '')
+  lib.upsert(t.infoHash, adoptEntry(t, extraTrackers(m?.trackers || [])))
+}
+
+function diskRow (r) {
+  const sum = r.sum
+  const k = r.hash.slice(0, 12)
+  const keptFiles = (r.t.files || []).map((f, i) => ({ f, i, fs: sum.files[i] })).filter(x => x.fs.state === 'kept')
+  const title = r.inLibrary
+    ? h('a', { class: 'rt', href: href.torrent(r.hash), data: { k: 'd:' + k } }, lib.get(r.hash)?.n || r.name)
+    : h('div', { class: 'rt' }, r.name)
+  return h('div', { class: 'row disk', data: { disk: sum.mark || '' } },
+    h('div', { class: 'ficon' }, icon('folder')),
+    h('div', { class: 'rmain' }, title,
+      h('div', { class: 'rs' }, h('span', {}, sum.text), h('span', {}, 'of ' + fmtBytes(sum.total)), !r.inLibrary && h('span', {}, 'not in the library')),
+      keptFiles.length > 0 && h('ul', { class: 'kept' }, keptFiles.map(x => h('li', {},
+        h('span', { class: 'cs kept' }, 'kept'), ' ', x.f.path.split('/').pop(), ' · ', fmtBytes(x.fs.length), ' · ',
+        x.fs.localPath ? pathText(x.fs.localPath) : 'moving into the keep folder', ' ',
+        h('button', { class: 'link danger', type: 'button', data: { k: 'dk:' + k + ':' + x.i }, 'aria-label': 'Delete kept file ' + x.f.path, onclick: () => deleteKept(r.hash, x.i) }, 'delete file'))))),
+    h('div', { class: 'ract' },
+      r.inLibrary
+        ? ib('link', 'Share ' + r.name, () => openShare(r.hash, null), { tip: 'Share link', data: { k: 'ds:' + k } })
+        : h('button', { class: 'btn sec sm', type: 'button', data: { k: 'da:' + k }, onclick: () => { adopt(r.t); toast('Added to the library') } }, 'add to library'),
+      r.t.magnet && ib('share', 'Copy magnet link of ' + r.name, () => copyText(r.t.magnet, 'Magnet link copied'), { tip: 'Copy magnet', data: { k: 'dm:' + k } }),
+      sum.cached > 0 && ib('trash', 'Drop cached data of ' + r.name, () => dropCached(r.hash), { tip: 'Drop cached data', data: { k: 'dd:' + k } })))
 }
 
 function libraryFooter () {
@@ -607,7 +807,7 @@ function otherRow (o) {
     h('div', { class: 'ficon video', style: o.th ? artStyle(o.th) : null }, !o.th && icon('video')),
     h('div', { class: 'rmain' },
       h('a', { class: 'rt', href: href.torrent(o.ref.h, o.ref.i), onclick: rememberOrigin, data: { k: 'o:' + o.id } }, o.title),
-      h('div', { class: 'rs' }, h('span', {}, fmtBytes(o.size)), lib.get(o.ref.h)?.n && h('span', {}, lib.get(o.ref.h).n))),
+      h('div', { class: 'rs' }, h('span', {}, fmtBytes(o.size)), lib.get(o.ref.h)?.n && h('span', {}, lib.get(o.ref.h).n), diskChip(o.ref.h, o.ref.i))),
     h('div', { class: 'ract' }, ib('edit', 'Identify ' + o.title, () => identify(o.ref), { tip: 'Identify', data: { k: 'id:' + o.id } })))
 }
 
@@ -658,7 +858,7 @@ function versionRow (ver, n) {
     h('div', { class: 'ficon video' }, icon('video')),
     h('div', { class: 'rmain' },
       h('a', { class: 'rt', href: href.torrent(r.h, r.i), onclick: rememberOrigin, data: { k: 'v:' + key(r.h, r.i) } }, label),
-      h('div', { class: 'rs' }, h('span', {}, fmtBytes(ver.size)), ver.parts.length > 1 && h('span', {}, plural(ver.parts.length, 'part')), n === 0 && h('span', {}, 'default'), h('span', {}, lib.get(r.h)?.n || ''))),
+      h('div', { class: 'rs' }, h('span', {}, fmtBytes(ver.size)), ver.parts.length > 1 && h('span', {}, plural(ver.parts.length, 'part')), n === 0 && h('span', {}, 'default'), h('span', {}, lib.get(r.h)?.n || ''), diskChip(r.h, r.i))),
     h('div', { class: 'ract' },
       ib('link', 'Share ' + label, () => openShare(r.h, r.i), { tip: 'Share link' }),
       ib('download', 'Download ' + label, () => saveFile(r.h, r.i), { tip: 'Download' })))
@@ -744,7 +944,8 @@ function episodeRow (s, ep) {
         ep.dur && h('span', {}, fmtDuration(ep.dur)),
         v.resolution && h('span', {}, v.resolution),
         ep.versions.length > 1 && h('span', {}, plural(ep.versions.length, 'version')),
-        ep.watched ? h('span', { class: 'tick' }, icon('check'), ' watched') : p && h('span', {}, fmtRemaining(p.t, p.d)))),
+        ep.watched ? h('span', { class: 'tick' }, icon('check'), ' watched') : p && h('span', {}, fmtRemaining(p.t, p.d)),
+        diskChip(r.h, r.i))),
     h('div', { class: 'ract' },
       ib(ep.watched ? 'check' : 'circle', (ep.watched ? 'Mark unwatched: ' : 'Mark watched: ') + title, () => setWatchedAll(allParts(ep), !ep.watched), { tip: ep.watched ? 'Mark unwatched' : 'Mark watched', cls: ep.watched ? 'on' : '', data: { k: 'w:' + ep.id } }),
       ib('edit', 'Identify ' + title, () => identify(v.parts[0]), { tip: 'Identify', data: { k: 'id:' + ep.id } })),
@@ -883,6 +1084,7 @@ function renderTorrent () {
   V.dot = h('span', { class: 'dot', 'aria-hidden': 'true' }); V.status = h('span', {}, LABEL.starting)
   V.peers = h('b', {}, '0'); V.down = h('b', {}, '0 B/s'); V.up = h('b', {}, '0 B/s'); V.cache = h('b', {}, '0 B')
   V.notice = h('div', { class: 'notice', hidden: true })
+  V.disk = h('div', { class: 'diskbar' }); V.diskKey = null
   const arrow = (glyph, word) => [h('span', { 'aria-hidden': 'true' }, glyph + ' '), h('span', { class: 'sr' }, word + ' ')]
   const stats = h('div', { class: 'stats' },
     h('span', {}, V.dot, V.status), h('span', {}, 'peers ', V.peers), h('span', {}, arrow('↓', 'down'), V.down), h('span', {}, arrow('↑', 'up'), V.up), h('span', {}, 'cached ', V.cache))
@@ -892,7 +1094,7 @@ function renderTorrent () {
     mediaCount > 0 && h('button', { class: 'btn', type: 'button', onclick: () => { const i = defaultRef(lib.get(hash)); if (i != null) playFromList(hash, i, e.files[i].m.kind) } }, [icon('play'), 'play']),
     h('button', { class: 'btn sec', type: 'button', onclick: () => openShare(hash, null) }, [icon('share'), 'share']),
     e.files && 'showDirectoryPicker' in window && h('button', { class: 'btn sec', type: 'button', onclick: () => saveAll(hash) }, [icon('download'), 'save all']),
-    h('button', { class: 'btn sec', type: 'button', onclick: () => { forget(hash); location.hash = href.list('files'); toast('Removed') } }, [icon('trash'), 'remove']))
+    h('button', { class: 'btn sec', type: 'button', title: engine.mode === 'bridge' ? 'Remove from the library; the bridge deletes its cached data' : 'Remove from the library', onclick: () => removeTorrent(hash, () => { location.hash = href.list('files'); toast('Removed') }) }, [icon('trash'), 'remove']))
 
   const head = h('div', { class: 'thead' },
     h('h1', { class: 'display' }, name),
@@ -919,15 +1121,19 @@ function renderTorrent () {
   // arriving by a share link or a torrent route without the bridge: say so, never block
   const banner = ['banner', 'required'].includes(noticeFor('torrent')) &&
     h('p', { class: 'notice bridgebar' }, NOTICE_TEXT.banner + ' ', h('button', { class: 'link', type: 'button', onclick: () => bridgeHelp() }, 'get the bridge'))
+  V.banner = !!banner
   view.replaceChildren(...[
-    banner, h('a', { class: 'back', href: href.list('files') }, icon('back'), ' files'), head, stats, V.notice, filesBox].filter(Boolean),
-    h('footer', { class: 'fine' }, 'Streamed data is temporary and discarded on exit. Only downloads are saved.'))
+    banner, h('a', { class: 'back', href: href.list('files') }, icon('back'), ' files'), head, stats, V.notice, V.disk, filesBox].filter(Boolean),
+    h('footer', { class: 'fine' }, storageNote({ bridge: engine.mode === 'bridge', cache: C.state?.cache })))
+  renderDiskBar()
   const refocus = rowToRefocus(wantRowFocus, hash)
   if (refocus != null && theater.hidden && $('#modal').hidden && (document.activeElement === document.body || document.activeElement === view)) focusRow(refocus)
   updateLive()
 }
 
 function chip (x) { return x ? h('span', { class: 'chip' }, x) : null }
+// 'kept' / 'cached' after a row's details, in words (not colour alone)
+function diskChip (hash, idx) { const m = refMark(hash, idx); return m ? h('span', { class: 'cs ' + m }, MARK_LABEL[m]) : null }
 // In the file view audio plays in the dock right here; everything else opens the theater.
 function playFromList (hash, idx, kind) {
   if (kind === 'audio') openFile(hash, idx)
@@ -949,16 +1155,17 @@ function fileRow (hash, idx, f) {
   if (!playable) main = h('div', { class: 'rt', title: f.p }, title)
   else if (m.kind === 'audio') main = h('button', { class: 'rt', type: 'button', title: f.p, onclick: play }, title)
   else main = h('a', { class: 'rt', title: f.p, href: href.torrent(hash, idx) }, title)
+  const rc = h('div', { class: 'rc', hidden: true })
   const row = h('div', { class: 'row', data: { idx } },
     h('div', { class: 'ficon ' + m.kind, style: f.th ? { backgroundImage: `url(${f.th})` } : null }, !f.th && icon(m.kind in { video: 1, audio: 1, image: 1, text: 1 } ? m.kind : 'file')),
     h('div', { class: 'rmain' }, main,
-      h('div', { class: 'rs' }, title !== name && h('span', {}, name), h('span', {}, fmtBytes(f.l)), subs)),
+      h('div', { class: 'rs' }, title !== name && h('span', {}, name), h('span', {}, fmtBytes(f.l)), subs), rc),
     h('div', { class: 'ract' },
       playable && ib(media ? 'play' : 'image', (media ? 'Play ' : 'Preview ') + title, play, { cls: 'go', tip: media ? 'Play' : 'Preview' }),
       ib('link', 'Share link to ' + name, () => openShare(hash, idx), { tip: 'Share link' }),
       ib('download', 'Download ' + name, () => saveFile(hash, idx), { tip: 'Download' })),
     h('div', { class: 'bar' }, bar))
-  V.rows.set(idx, { row, bar })
+  V.rows.set(idx, { row, bar, rc, name, media })
   if (S.play?.hash === hash && S.play.idx === idx) row.classList.add('now')
   return row
 }
@@ -976,11 +1183,12 @@ function updateLive () {
   const hash = S.cur
   if (hash && V.hash === hash && V.status) {
     const t = S.live.get(hash)
+    const sum = engine.mode === 'bridge' && cacheTorrent(hash) ? torrentSummary(cacheTorrent(hash), liveOf(hash)) : null
     if (t) {
       V.peers.textContent = t.numPeers
       V.down.textContent = fmtSpeed(t.downloadSpeed)
       V.up.textContent = fmtSpeed(t.uploadSpeed)
-      V.cache.textContent = fmtBytes(t.downloaded)
+      V.cache.textContent = fmtBytes(sum ? sum.cached + sum.kept : t.downloaded)
     }
     // the same words as the player's loader (stages.js), so the two never disagree
     const line = torrentLine({
@@ -990,7 +1198,8 @@ function updateLive () {
       peers: t?.numPeers || 0,
       received: t?.ready && t.files?.some(f => f.progress > 0) ? 1 : (t?.downloaded || 0),
       waited: t ? (Date.now() - (t.__t0 || Date.now())) / 1000 : 0,
-      mode: engine.mode === 'bridge' ? 'bridge' : 'webrtc'
+      mode: engine.mode === 'bridge' ? 'bridge' : 'webrtc',
+      state: liveOf(hash)?.state || cacheTorrent(hash)?.state || null
     })
     V.dot.className = 'dot ' + (line.tone === 'off' ? '' : line.tone)
     if (V.status.textContent !== line.text) V.status.textContent = line.text
@@ -999,10 +1208,14 @@ function updateLive () {
       V.notice.dataset.text = line.notice.text
       V.notice.replaceChildren(line.notice.text + ' ', line.notice.hint === 'bridge' ? h('button', { class: 'link', type: 'button', onclick: () => bridgeHelp() }, 'get the bridge') : '')
     }
-    for (const [idx, { row, bar }] of V.rows) {
+    renderDiskBar()
+    for (const [idx, r] of V.rows) {
+      const { row, bar } = r
       const d = S.dl.get(key(hash, idx))
       const f = t?.ready ? t.files[idx] : null
-      const p = d ? d.written / (d.total || 1) : (f ? f.progress : 0)
+      const fs = sum?.files[idx]
+      const p = d ? d.written / (d.total || 1) : fs ? fs.fraction : (f ? f.progress : 0)
+      updateRowDisk(hash, idx, r, fs)
       bar.style.width = (p * 100).toFixed(1) + '%'
       bar.parentNode.style.opacity = (!d && p >= 1 && f && f.length < 1e6) ? 0 : 1
       row.classList.toggle('now', S.play?.hash === hash && S.play.idx === idx)
@@ -1010,6 +1223,56 @@ function updateLive () {
   }
 }
 setInterval(updateLive, 1000)
+
+// The torrent's line of cache state and whole-torrent actions, under the stats. Without the bridge
+// it says once that warming and keeping need it (unless the bridge banner above already says so).
+function renderDiskBar () {
+  const hash = S.cur; const box = V.disk
+  if (!box || V.hash !== hash || !document.contains(box)) return
+  const c = controls()
+  const t = c === 'controls' ? cacheTorrent(hash) : null
+  const sum = t ? torrentSummary(t, liveOf(hash)) : null
+  const acts = sum ? torrentActions(sum) : []
+  const k = c + '|' + (t ? 't' : '') + '|' + acts.map(a => a.id).join() + '|' + V.banner
+  if (k !== V.diskKey) {
+    V.diskKey = k
+    V.dsum = h('span', { class: 'dsum' })
+    if (c === 'bridge') box.replaceChildren(...(V.banner ? [] : [h('p', { class: 'quietline' }, CONTROLS_TEXT.bridge + ' ', h('button', { class: 'link', type: 'button', onclick: () => bridgeHelp() }, 'get the bridge'))]))
+    else if (c === 'off') box.replaceChildren(h('p', { class: 'quietline' }, CONTROLS_TEXT.off))
+    else if (!t) box.replaceChildren()
+    else {
+      box.replaceChildren(h('span', { class: 'dlabel' }, 'on disk'), V.dsum,
+        ...acts.map(a => h('button', { class: 'link', type: 'button', title: a.tip, onclick: () => a.id === 'drop' ? dropCached(hash) : setMode(hash, null, a.mode) }, a.label)),
+        h('a', { class: 'link', href: href.disk() }, 'all cached and kept'))
+    }
+  }
+  if (sum) setText(V.dsum, sum.text)
+}
+
+// One file's cache line: state in words, how far, and what can be done. Rebuilt only when the state
+// changes, so a focused button is not replaced under the keyboard.
+function updateRowDisk (hash, idx, r, fs) {
+  const show = controls() === 'controls' && !!fs && (fs.state !== 'none' || r.media)
+  r.rc.hidden = !show
+  r.row.dataset.disk = show ? fs.state : ''
+  if (!show) return
+  const w = fileWords(fs, liveOf(hash))
+  const k = fs.state + '|' + (fs.localPath || '')
+  if (r.rcKey !== k) {
+    r.rcKey = k
+    r.rcDetail = h('span', { class: 'cd' })
+    r.rc.replaceChildren(h('span', { class: 'cs ' + fs.state }, w.label), r.rcDetail,
+      fs.state === 'kept' && fs.localPath ? pathText(fs.localPath) : null,
+      ...fileActions(fs).map(a => h('button', {
+        class: 'link' + (a.id === 'deleteKept' ? ' danger' : ''),
+        type: 'button',
+        title: a.tip,
+        'aria-label': a.label + ': ' + r.name,
+        onclick: () => a.id === 'deleteKept' ? deleteKept(hash, idx) : setMode(hash, idx, a.mode)
+      }, a.label)))
+  }
+  setText(r.rcDetail, w.detail)
+}
 
 /* ----------------------------------------------------------------- playback */
 
@@ -1048,6 +1311,17 @@ function openTheater (hash, idx) {
     codec: f.m.acodec || null
   }
   tv.fixBtn = h('button', { class: 'btn sec sm', type: 'button', title: 'Convert the audio track on this device. Needed for AC3/DTS, which browsers cannot decode.', onclick: () => fixAudio(tv) }, 'fix audio')
+  // Bridge only: where the bytes come from, the ranges already on disk, warm and keep.
+  const viaBridge = engine.mode === 'bridge' && f.m.kind === 'video'
+  if (viaBridge) {
+    tv.srcLine = h('span', { class: 'srcline' })
+    tv.diskCtl = h('span', { class: 'pdisk' })
+    tv.spans = h('div', { class: 'spans' }); tv.head = h('i', { class: 'ph' })
+    tv.stripText = h('span', { class: 'stxt' })
+    tv.strip = h('div', { class: 'cstrip' },
+      h('div', { class: 'track', role: 'img', 'aria-label': 'parts of the file on disk' }, tv.spans, tv.head), tv.stripText)
+    refreshCache()
+  }
   tv.prev = ib('prev', 'Previous', () => step(-1), { tip: 'Previous (p)' })
   tv.next = ib('next', 'Next', () => step(1), { tip: 'Next (n)' })
   const close = ib('close', 'Close', () => closeTheater(true), { tip: 'Close (Esc)' })
@@ -1057,10 +1331,11 @@ function openTheater (hash, idx) {
       h('div', { class: 'ract' }, tv.prev, tv.next,
         ib('link', 'Share', () => openShare(hash, idx, tv.video && tv.video.currentTime > 5 ? tv.video.currentTime : 0)),
         ib('download', 'Download', () => saveFile(hash, idx)))),
-    tv.stage, h('footer', {},
+    tv.stage, tv.strip || null, h('footer', {},
       f.m.kind === 'video' && tv.fixBtn,
+      tv.srcLine || null,
       loader.live,
-      h('span', { style: { marginLeft: 'auto' } }, f.m.show ? `${f.m.show} · S${f.m.season}E${f.m.episode} · ` : '', fmtBytes(f.l))))
+      h('span', { style: { marginLeft: 'auto' } }, tv.diskCtl || null, f.m.show ? `${f.m.show} · S${f.m.season}E${f.m.episode} · ` : '', fmtBytes(f.l))))
   if (theater.hidden) {
     theaterOpener = document.activeElement
     untrapTheater = trapFocus(theater)
@@ -1147,6 +1422,8 @@ function factsOf (mine) {
   const t = S.live.get(mine.hash)
   const f = t?.ready ? t.files[mine.idx] : null
   const now = Date.now()
+  const fs = engine.mode === 'bridge' ? fileCache(mine.hash, mine.idx) : null
+  const sv = liveOf(mine.hash)?.serving?.[mine.idx]
   const received = f?.downloaded || 0
   if (received !== mine.recv) { mine.recv = received; mine.recvAt = now }
   const player = mine.player && !mine.player.closed ? mine.player : null
@@ -1168,7 +1445,9 @@ function factsOf (mine) {
     media: mine.kind === 'video' ? mediaFacts(mine.video) : mine.loaded ? { ready: true } : null,
     audio: mine.verdict,
     fix,
-    error: mine.error
+    error: mine.error,
+    local: fs?.ready ? (fs.state === 'kept' ? 'kept' : 'cache') : null,
+    source: sv ? (sv.waiting ? 'waiting' : sv.source) : null
   }
 }
 
@@ -1196,7 +1475,52 @@ function tickTheater (mine) {
   const busy = mine.phase === 'start' || !!mine.seek || !!mine.stall || !!mine.player?.holding
   const show = !!r.error || (busy && !r.done && (mine.phase === 'start' || now - since > 300)) || (r.done && now < mine.noticeUntil)
   renderLoader(mine, r, show)
+  renderPlayerDisk(mine)
   return r
+}
+
+// The player's view of the cache: the ranges on disk along the seek bar, where the bytes come from
+// right now (cache or peers), and warm/keep. Deleting and un-keeping stay in the torrent view: the
+// bridge refuses to move a file that is being read.
+const PLAYER_ACTIONS = new Set(['warm', 'keep', 'stopWarm', 'stopKeep'])
+function renderPlayerDisk (mine, force = false) {
+  if (tv !== mine || !mine.strip) return
+  const live = liveOf(mine.hash)
+  const fs = fileCache(mine.hash, mine.idx)
+  setText(mine.srcLine, servingLine(live?.serving?.[mine.idx] || null, live, fs).text)
+  const c = controls()
+  const acts = c === 'controls' && fs ? fileActions(fs).filter(a => PLAYER_ACTIONS.has(a.id)) : []
+  const k = c + (fs?.state || '') + acts.map(a => a.id).join()
+  if (k !== mine.diskKey) {
+    mine.diskKey = k
+    const name = lib.get(mine.hash)?.files?.[mine.idx]?.m.label || 'this file'
+    mine.diskCtl.replaceChildren(...[
+      fs && (fs.state === 'cached' || fs.state === 'kept') && h('span', { class: 'cs ' + fs.state }, fileWords(fs).label),
+      ...acts.map(a => h('button', { class: 'link', type: 'button', title: a.tip, 'aria-label': a.label + ': ' + name, onclick: () => setMode(mine.hash, mine.idx, a.mode) }, a.label))
+    ].filter(Boolean))
+  }
+  const now = Date.now()
+  if ((force || now - (mine.haveAt || 0) > 3000) && !mine.haveBusy) {
+    mine.haveAt = now; mine.haveBusy = true
+    engine.cacheHave(mine.hash, mine.idx).then(r => { if (!r.checking || !mine.have) mine.have = r }, () => {}).finally(() => { mine.haveBusy = false; drawStrip(mine) })
+  }
+  drawStrip(mine)
+}
+
+function drawStrip (mine) {
+  if (tv !== mine || !mine.strip) return
+  const v = mine.video
+  if (v && isFinite(v.duration) && v.duration > 0) mine.head.style.left = (v.currentTime / v.duration * 100).toFixed(2) + '%'
+  const hv = mine.have
+  if (!hv) return
+  const sig = JSON.stringify(hv.ranges) + hv.length
+  if (sig === mine.stripKey) return
+  mine.stripKey = sig
+  const { spans, fraction } = haveSpans(hv.ranges, hv.length)
+  mine.spans.replaceChildren(...spans.map(([l, w]) => h('i', { style: { left: (l * 100).toFixed(3) + '%', width: (w * 100).toFixed(3) + '%' } })))
+  const words = hv.checking ? 'checking data on disk' : `${pct(fraction)} on disk`
+  setText(mine.stripText, words)
+  mine.strip.querySelector('.track').setAttribute('aria-label', 'parts of the file on disk: ' + words)
 }
 
 // Previous/next in catalog order: the next episode may be in another torrent, the next track on
@@ -1339,7 +1663,8 @@ async function fixAudio (mine, auto = false) {
   if (!v.paused) v.pause()
   const set = fx => { if (tv === mine && mine.fx?.phase !== 'off') mine.fx = fx }
   mine.fx = { phase: 'index' }; mine.noticeShown = false
-  mine.fixing = true; mine.fixBtn.textContent = 'cancel'
+  // the loader offers "play without sound" (and cancel) while converting: one way out, not two
+  mine.fixing = true; mine.fixBtn.hidden = true
   let ok = false
   try {
     if (v.readyState < 1) await new Promise(r => v.addEventListener('loadedmetadata', r, { once: true }))
@@ -1383,6 +1708,7 @@ async function fixAudio (mine, auto = false) {
     mine.fixing = false
     if (!ok) { mine.player = null; set({ phase: 'failed' }) } // silent playback beats a frozen video
     if (tv === mine) {
+      mine.fixBtn.hidden = false
       mine.fixBtn.textContent = ok ? 'audio fixed' : 'fix audio'
       mine.fixBtn.disabled = ok
       tickTheater(mine)
@@ -1394,7 +1720,7 @@ async function fixAudio (mine, auto = false) {
 function skipAudio (mine) {
   mine.fx = { phase: 'off' }
   mine.autoTried = true // an explicit choice: the mid-playback watcher must not start converting again
-  if (mine.fixBtn && !mine.fixing) { mine.fixBtn.textContent = 'fix audio'; mine.fixBtn.disabled = false } // manual retry stays possible
+  if (mine.fixBtn && !mine.fixing) { mine.fixBtn.hidden = false; mine.fixBtn.textContent = 'fix audio'; mine.fixBtn.disabled = false } // manual retry stays possible
   mine.abort?.abort()
   mine.player?.destroy(); mine.player = null
   if (mine.fixing) import('./fixaudio.js').then(fx => fx.cancel())
@@ -1690,6 +2016,7 @@ lib.onError(() => { if (!storageWarned) { storageWarned = true; toast('Local sto
 await lib.load()
 if (lib.status().readOnly) toast('Library was written by a newer version of Mote. Changes here are not saved.', 'bad')
 await engine.init() // bridge probe works on plain http too (e.g. a phone on the LAN); only in-page WebTorrent needs a secure context
+await refreshCache() // what is on disk, so the first view already marks it
 platform = await currentPlatform()
 renderMode()
 if (!engine.supported() && !location.hash.startsWith('#b=')) {
@@ -1699,5 +2026,19 @@ if (!engine.supported() && !location.hash.startsWith('#b=')) {
 } else {
   await route()
 }
+// What is on disk changes without the page (warming, eviction, another tab): read /state again every
+// few seconds while visible, and redraw catalog screens only when a cached/kept marker changed.
+setInterval(async () => {
+  if (engine.mode !== 'bridge' || document.hidden) return
+  await refreshCache()
+  const sig = (C.state?.torrents || []).map(t => t.infoHash + torrentSummary(t).mark + t.files.map(f => fileState(f).state[0]).join('')).join()
+  const changed = sig !== C.sig
+  C.sig = sig
+  const v = parseRoute(location.hash).view
+  if (v === 'disk') refreshSection(true)
+  else if (changed && SECTION_VIEWS.has(v)) refreshSection(true)
+  if (S.cur && V.hash === S.cur) renderDiskBar()
+}, 3000)
+
 // expose for debugging
 window.__mote = { S, lib, engine, tv: () => tv }

@@ -245,6 +245,7 @@ input[type=range]::-moz-range-thumb { width: 12px; height: 12px; border-radius: 
 
 /* theater (video, images, text) */
 .theater { position: fixed; inset: 0; z-index: 40; background: #000; display: grid; grid-template-rows: auto 1fr auto; }
+.theater:has(> .cstrip) { grid-template-rows: auto 1fr auto auto; }
 .theater header, .theater footer { display: flex; align-items: center; gap: var(--s3); padding: var(--s3) var(--s5); }
 .theater header h2 { margin: 0; font-size: 17px; font-weight: 600; line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* one definite track: with an auto track the video's 100% height has nothing to resolve against, so a
@@ -283,6 +284,41 @@ input[type=range]::-moz-range-thumb { width: 12px; height: 12px; border-radius: 
 .loader.compact .lbox { width: min(360px, 100%); padding: var(--s3) var(--s4); background: rgba(13, 15, 16, .9); border-radius: var(--r); }
 .loader.compact .lh { font-size: 15px; font-weight: 400; }
 .loader.compact .lact { margin-top: var(--s3); }
+
+/* the bridge cache: states in words, a strip of the ranges on disk, the overview */
+.cs { font-size: 11px; line-height: 1.3; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--dim); }
+.cs.cached, .cs.kept { color: var(--accent); }
+.cs.warming, .cs.keeping { color: var(--text); }
+.rc { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--s3); margin-top: 2px; font-size: 13px; color: var(--dim); font-variant-numeric: tabular-nums; position: relative; z-index: 1; }
+.rc .cd:empty { display: none; }
+.rc .link, .diskbar .link, .pdisk .link, .kept .link, .kpath .link { font-size: 13px; text-transform: lowercase; }
+.link.danger:hover { color: var(--bad); }
+.btn.danger { background: var(--bad); color: #1a0705; }
+.kpath { display: inline; overflow-wrap: anywhere; }
+.kpath code { font-size: 12px; color: var(--dim); }
+.diskbar { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s1) var(--s4); margin-top: var(--s3); font-size: 13px; color: var(--dim); font-variant-numeric: tabular-nums; }
+.diskbar:empty { display: none; }
+.diskbar .quietline { margin: 0; }
+.diskbar .dlabel { text-transform: lowercase; }
+.diskbar .dsum { color: var(--text); }
+.badge .disk.cached, .badge .disk.kept, .badge.disk.cached, .badge.disk.kept { color: var(--accent); }
+.tile .art .badge.disk { left: auto; right: var(--s2); top: auto; bottom: var(--s2); }
+ul.kept { list-style: none; margin: var(--s1) 0 0; padding: 0; font-size: 13px; color: var(--dim); position: relative; z-index: 1; }
+ul.kept li { padding: 2px 0; overflow-wrap: anywhere; }
+.dlg ul.kept { margin: 0 0 var(--s4); }
+.diskhead { margin: 0 0 var(--s5); max-width: 720px; }
+.diskhead p { margin: 0 0 var(--s2); color: var(--dim); font-size: 13px; }
+.diskhead strong { color: var(--text); font-weight: 400; }
+.meter { height: 2px; margin: var(--s2) 0 var(--s3); background: var(--line); }
+.meter i { display: block; height: 100%; background: var(--accent); }
+.cstrip { display: flex; align-items: center; gap: var(--s3); padding: 0 var(--s5); }
+.cstrip .track { position: relative; flex: 1; height: 3px; background: var(--line); }
+.cstrip .spans i { position: absolute; top: 0; bottom: 0; background: var(--accent-lo); }
+.cstrip .ph { position: absolute; top: -2px; bottom: -2px; width: 2px; margin-left: -1px; background: var(--text); }
+.cstrip .stxt { font-size: 11px; color: var(--faint); font-variant-numeric: tabular-nums; white-space: nowrap; min-width: 9ch; text-align: right; }
+.srcline { color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.pdisk { display: inline-flex; gap: var(--s3); align-items: baseline; margin-right: var(--s4); }
+.pdisk:empty { display: none; }
 
 /* modal */
 .modal { position: fixed; inset: 0; z-index: 60; background: rgba(0,0,0,.7); display: grid; place-items: center; padding: var(--s5); }

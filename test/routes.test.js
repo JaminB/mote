@@ -86,6 +86,12 @@ describe('href', () => {
     expect(href.album('bjork', 'bjork~homogenic')).toBe('#/music/bjork/bjork~homogenic')
     expect(href.torrent(HASH)).toBe('#/t/' + HASH)
     expect(href.torrent(HASH, 0)).toBe('#/t/' + HASH + '/0')
+    expect(href.disk()).toBe('#/files/disk')
+  })
+  it('reads the cached-and-kept overview under files, and nothing else there', () => {
+    expect(parseRoute(href.disk())).toEqual({ view: 'disk', query: {} })
+    expect(pivotOf(parseRoute(href.disk()))).toBe('files')
+    expect(parseRoute('#/files/disk/x').view).toBe('home')
   })
   it('builds list routes with a query', () => {
     expect(href.list('movies')).toBe('#/movies')

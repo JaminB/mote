@@ -1,0 +1,284 @@
+// What the bridge holds on disk, shaped for drawing and put into words. Pure, so it is unit-tested;
+// bridge.js fetches the JSON (bridge/API.md) and app.js renders what this returns.
+//
+// The bridge is the source of truth for what is on disk. Nothing here is stored by the page: the
+// library keeps names and metadata, the bridge's /state keeps modes, sizes and kept paths, and the
+// views merge the two each time they draw.
+import { fmtBytes, fmtSpeed, plural } from './format.js'
+
+export const MODES = ['stream', 'warm', 'keep']
+
+const num = x => (typeof x === 'number' && isFinite(x) && x > 0 ? x : 0)
+const clamp = x => Math.max(0, Math.min(1, x))
+
+// Whole percent, never "100%" for something unfinished nor "0%" for something begun.
+export function pct (x) {
+  x = clamp(num(x))
+  if (x >= 1) return '100%'
+  if (x <= 0) return '0%'
+  if (x < 0.01) return '<1%'
+  return Math.min(99, Math.floor(x * 100)) + '%'
+}
+
+/**
+ * One file's state. f: a file of a /state torrent { length, mode, have, complete, localPath }.
+ * live: verified bytes from the events stream (files[i]) when the torrent is loaded, else null.
+ * -> { state, mode, have, length, fraction, localPath, ready }
+ *    state: 'none' | 'partial' | 'warming' | 'keeping' | 'cached' | 'kept'
+ *    ready: the whole file is on disk, so playing it needs no peers
+ */
+export function fileState (f = {}, live = null) {
+  const length = num(f.length)
+  const mode = MODES.includes(f.mode) ? f.mode : 'stream'
+  let have = Math.max(num(f.have), num(live))
+  if (length) have = Math.min(have, length)
+  const complete = !!f.complete || (length > 0 && have >= length)
+  if (complete) have = length
+  let state
+  if (mode === 'keep') state = complete ? 'kept' : 'keeping'
+  else if (complete) state = 'cached'
+  else if (mode === 'warm') state = 'warming'
+  else state = have > 0 ? 'partial' : 'none'
+  return { state, mode, have, length, fraction: length ? have / length : (complete ? 1 : 0), localPath: f.localPath || null, ready: complete }
+}
+
+export const STATE_LABEL = {
+  none: 'not cached',
+  partial: 'partly cached',
+  warming: 'warming',
+  keeping: 'keeping',
+  cached: 'cached',
+  kept: 'kept'
+}
+
+/**
+ * The words for a file's state. live: { peers, down, state } of its torrent (events stream) or null.
+ * -> { label, detail }
+ */
+export function fileWords (fs, live = null) {
+  const label = STATE_LABEL[fs.state]
+  const amount = `${pct(fs.fraction)} · ${fmtBytes(fs.have)} of ${fmtBytes(fs.length)}`
+  switch (fs.state) {
+    case 'partial': return { label, detail: amount }
+    case 'warming':
+    case 'keeping': return { label, detail: [amount, fetchWords(live)].filter(Boolean).join(' · ') }
+    case 'cached': return { label, detail: 'on disk · plays without peers' }
+    case 'kept': return { label, detail: fs.localPath ? 'on disk · plays without peers' : 'moving into the keep folder' }
+    default: return { label, detail: '' }
+  }
+}
+
+function fetchWords (live) {
+  if (!live) return 'starting'
+  if (live.state === 'checking') return 'checking data on disk'
+  if (live.state === 'error') return 'stopped by an error'
+  if (num(live.peers) === 0) return 'waiting for peers'
+  return `${fmtSpeed(live.down)} from ${plural(live.peers, 'peer')}`
+}
+
+export const ACTION = {
+  warm: { label: 'warm', tip: 'Fetch the whole file into the cache now, so it plays without waiting later' },
+  keep: { label: 'keep', tip: 'Download the whole file and keep it on disk; it is never evicted' },
+  stopWarm: { label: 'stop warming', tip: 'Back to streaming: fetch only while playing. What is on disk stays cached.' },
+  stopKeep: { label: 'stop keeping', tip: 'Back to streaming: fetch only while playing. What is on disk stays cached.' },
+  unkeep: { label: 'move to cache', tip: 'Move the file back into the cache, where it can be evicted when room is needed' },
+  deleteKept: { label: 'delete file', tip: 'Delete the kept file from disk' }
+}
+
+/**
+ * What can be done to one file. -> [{ id, mode?, label, tip }] in display order. mode: the mode the
+ * action sets (PUT …/mode); deleteKept is its own request and is always confirmed first.
+ */
+export function fileActions (fs) {
+  const a = (id, mode) => ({ id, mode, ...ACTION[id] })
+  switch (fs.state) {
+    case 'none':
+    case 'partial': return [a('warm', 'warm'), a('keep', 'keep')]
+    case 'warming': return [a('keep', 'keep'), a('stopWarm', 'stream')]
+    case 'keeping': return [a('stopKeep', 'stream')]
+    case 'cached': return [a('keep', 'keep')]
+    case 'kept': return [a('unkeep', 'stream'), { id: 'deleteKept', mode: null, ...ACTION.deleteKept }]
+    default: return []
+  }
+}
+
+/**
+ * Where warm and keep controls can be shown. cache: the /state `cache` object, or null before it
+ * has been read. -> 'controls' | 'bridge' (needs the bridge) | 'off' (bridge runs with --no-cache)
+ *    | 'unknown' (not known yet: draw nothing rather than something that may be wrong)
+ */
+export function controlsFor ({ bridge = false, cache = null } = {}) {
+  if (!bridge) return 'bridge'
+  if (!cache) return 'unknown'
+  return cache.persistent && cache.limit != null ? 'controls' : 'off'
+}
+
+export const CONTROLS_TEXT = {
+  bridge: 'Warming and keeping files on disk need the bridge.',
+  off: 'This bridge runs with --no-cache: nothing is kept after it exits, and warming and keeping are off.'
+}
+
+/**
+ * A torrent from /state, summarised. live: its entry in the events stream (files[], peers, down,
+ * state) or null. -> { files: [fileState], total, cached, kept, keptFiles, warming, mark, text }
+ *   cached: bytes in the cache (not kept), kept: bytes of kept files, warming: files being fetched
+ *   mark: the tile marker 'kept' | 'cached' | 'partial' | null
+ */
+export function torrentSummary (t, live = null) {
+  const files = (t?.files || []).map((f, i) => fileState(f, live?.files?.[i] ?? null))
+  let total = 0; let cached = 0; let kept = 0; let keptFiles = 0; let warming = 0; let ready = 0
+  for (const fs of files) {
+    total += fs.length
+    if (fs.state === 'kept') { kept += fs.have; keptFiles++ } else cached += fs.have
+    if (fs.state === 'warming' || fs.state === 'keeping') warming++
+    if (fs.ready) ready++
+  }
+  const mark = keptFiles ? 'kept' : ready ? 'cached' : cached > 0 ? 'partial' : null
+  const parts = []
+  if (cached > 0) parts.push(`${fmtBytes(cached)} cached`)
+  if (keptFiles) parts.push(`${plural(keptFiles, 'file')} kept (${fmtBytes(kept)})`)
+  if (warming) parts.push(`fetching ${plural(warming, 'file')}`)
+  return { files, total, cached, kept, keptFiles, warming, mark, text: parts.length ? parts.join(' · ') : 'nothing on disk' }
+}
+
+export const MARK_LABEL = { kept: 'kept', cached: 'cached', partial: 'part cached' }
+
+/**
+ * What can be done to a whole torrent. -> [{ id, mode?, label, tip }]
+ *   warmAll / keepAll set every file; stopAll only when nothing is kept (setting a kept file to
+ *   stream moves it back into the cache, which must be its own choice); drop deletes cached data.
+ */
+export function torrentActions (sum) {
+  const out = []
+  const open = sum.files.filter(f => !f.ready && f.state !== 'warming' && f.state !== 'keeping')
+  if (open.length) out.push({ id: 'warmAll', mode: 'warm', label: 'warm all', tip: 'Fetch every file into the cache now' })
+  if (sum.files.some(f => f.state !== 'kept' && f.state !== 'keeping')) out.push({ id: 'keepAll', mode: 'keep', label: 'keep all', tip: 'Download every file and keep it on disk' })
+  if (sum.warming && !sum.keptFiles) out.push({ id: 'stopAll', mode: 'stream', label: 'stop fetching', tip: 'Back to streaming for every file. What is on disk stays cached.' })
+  if (sum.cached > 0) out.push({ id: 'drop', mode: null, label: 'drop cached data', tip: 'Delete the cached data. The torrent stays in the library, and kept files stay on disk.' })
+  return out
+}
+
+/**
+ * The cache against its limit. cache: /state `cache`. -> { on, used, limit, fraction, text }
+ */
+export function cacheUsage (cache) {
+  if (!cache) return { on: false, used: 0, limit: null, fraction: null, text: '' }
+  const used = num(cache.used)
+  const on = !!cache.persistent && cache.limit != null
+  if (!on) return { on, used, limit: null, fraction: null, text: `${fmtBytes(used)} in a temporary folder, deleted on exit` }
+  const limit = num(cache.limit)
+  return { on, used, limit, fraction: limit ? clamp(used / limit) : null, text: `${fmtBytes(used)} of ${fmtBytes(limit)} cache used` }
+}
+
+/**
+ * Verified byte ranges ([start, end), from …/have) as fractions of the file, for the strip along
+ * the seek bar. Clamped, sorted and merged; ranges thinner than `min` are widened to it so a
+ * single piece stays visible. -> { spans: [[left, width]], fraction }
+ */
+export function haveSpans (ranges, length, min = 0.002) {
+  const L = num(length)
+  if (!L || !Array.isArray(ranges)) return { spans: [], fraction: 0 }
+  const rs = ranges
+    .filter(r => Array.isArray(r) && r.length === 2)
+    .map(([a, b]) => [Math.max(0, num(a)), Math.min(L, num(b))])
+    .filter(([a, b]) => b > a)
+    .sort((x, y) => x[0] - y[0])
+  const merged = []
+  for (const r of rs) {
+    const last = merged[merged.length - 1]
+    if (last && r[0] <= last[1]) last[1] = Math.max(last[1], r[1])
+    else merged.push([...r])
+  }
+  const bytes = merged.reduce((s, [a, b]) => s + b - a, 0)
+  const spans = merged.map(([a, b]) => {
+    const left = a / L
+    const width = Math.max(min, (b - a) / L)
+    return [left, Math.min(width, 1 - left)]
+  })
+  return { spans, fraction: clamp(bytes / L) }
+}
+
+/**
+ * The quiet line under the player: where the bytes being played come from right now, and how much
+ * of this file's reads came from the cache. s: the file's `serving` entry from the events stream (or
+ * null if it was not read in the last 30 s); live: { peers, down } of the torrent; fs: fileState.
+ * -> { source: 'disk' | 'peers' | 'waiting' | null, text, share: fraction from disk or null }
+ */
+export function servingLine (s, live = null, fs = null) {
+  const kept = fs?.state === 'kept'
+  const from = num(s?.fromDisk); const peersBytes = num(s?.fromPeers)
+  const total = from + peersBytes
+  const share = total > 0 ? from / total : null
+  let source = null; let now = ''
+  if (s?.waiting) {
+    source = 'waiting'
+    now = num(live?.peers) ? `waiting for data · ${plural(live.peers, 'peer')}` : 'waiting for peers'
+  } else if (s?.source === 'disk' || (!s && fs?.ready)) {
+    source = 'disk'
+    now = kept ? 'from the kept file' : 'from the cache'
+  } else if (s?.source === 'peers') {
+    source = 'peers'
+    now = `from ${plural(num(live?.peers), 'peer')} at ${fmtSpeed(live?.down)}`
+  }
+  const split = share == null || kept ? '' : `read ${pct(share)} from cache, ${pct(1 - share)} from peers`
+  return { source, text: [now, split].filter(Boolean).join(' · '), share }
+}
+
+/**
+ * Before forgetting a torrent: what it would delete. t: the /state torrent or null.
+ * -> { confirm, kept: [{ idx, path, localPath, length }], cached }
+ *   confirm: anything is on disk, so ask first; kept files then need "leave" or "delete".
+ */
+export function forgetPlan (t) {
+  if (!t) return { confirm: false, kept: [], cached: 0 }
+  const sum = torrentSummary(t)
+  const kept = (t.files || []).map((f, idx) => ({ idx, path: f.path, localPath: f.localPath || null, length: num(f.length) }))
+    .filter((f, i) => sum.files[i].state === 'kept')
+  return { confirm: sum.cached > 0 || kept.length > 0, kept, cached: sum.cached }
+}
+
+/**
+ * The cached-and-kept overview. state: /state; has(hash): the library knows it.
+ * -> { usage, keepDir, rows, known, totals: { cached, kept } }
+ *   rows: torrents with something on disk or being fetched, most recently used first
+ *   known: the other torrents the bridge remembers (magnet only), for adopting into the library
+ */
+export function overview (state, has = () => false) {
+  const torrents = state?.torrents || []
+  const rows = []; const known = []
+  let cached = 0; let kept = 0
+  for (const t of torrents) {
+    const sum = torrentSummary(t)
+    const row = { hash: t.infoHash, name: t.name || t.infoHash.slice(0, 12), magnet: t.magnet || '', inLibrary: !!has(t.infoHash), lastUsed: num(t.lastUsed), sum, t }
+    cached += sum.cached; kept += sum.kept
+    if (sum.cached > 0 || sum.keptFiles || sum.warming) rows.push(row)
+    else if (!row.inLibrary) known.push(row)
+  }
+  rows.sort((a, b) => b.lastUsed - a.lastUsed)
+  return { usage: cacheUsage(state?.cache), keepDir: state?.keepDir || null, rows, known, totals: { cached, kept } }
+}
+
+/** Library fields for a torrent the bridge knows and the page does not. trackers: from the magnet. */
+export function adoptEntry (t, trackers = []) {
+  const files = (t.files || []).map(f => ({ p: f.path, l: num(f.length) }))
+  return { n: t.name || '', size: files.reduce((s, f) => s + f.l, 0), files, tr: trackers }
+}
+
+/** A bridge refusal, in words for a toast. */
+export function bridgeError (status, text = '') {
+  const t = String(text || '').trim()
+  if (/being read/.test(t)) return 'It is being played right now. Close the player, wait a moment and try again.'
+  if (/cache limit/.test(t)) return 'That is larger than the cache limit. Keep it instead, or start the bridge with a bigger --cache-limit.'
+  if (/--no-cache/.test(t)) return CONTROLS_TEXT.off
+  if (/kept files/.test(t)) return 'This torrent has kept files. Choose whether they stay on disk.'
+  if (status === 404) return 'The bridge does not know this torrent or file any more.'
+  return t || `The bridge refused (${status}).`
+}
+
+/** The torrent page's footer: what happens to fetched data, for this mode. */
+export function storageNote ({ bridge = false, cache = null } = {}) {
+  if (!bridge) return 'Streamed data is held by this tab only and discarded when it closes. Only downloads are saved.'
+  const c = controlsFor({ bridge, cache })
+  if (c === 'off') return 'This bridge runs with --no-cache: fetched data is deleted when it exits.'
+  return 'What is played or warmed stays in the bridge cache until the room is needed. Kept files stay until you delete them.'
+}

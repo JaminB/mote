@@ -28,6 +28,7 @@ const PIVOT_OF = {
   artist: 'music',
   album: 'music',
   files: 'files',
+  disk: 'files',
   torrent: 'files'
 }
 export const pivotOf = route => PIVOT_OF[route?.view] || 'home'
@@ -65,7 +66,10 @@ export function parseRoute (hash = '') {
   switch (top) {
     case undefined: return { view: 'home', query }
     case 'videos': return n === 1 ? { view: 'movies', query } : home()
-    case 'files': return n === 1 ? { view: 'files', query } : home()
+    case 'files':
+      if (n === 1) return { view: 'files', query }
+      if (n === 2 && a === 'disk') return { view: 'disk', query } // what the bridge has cached and kept
+      return home()
     case 't': {
       if (!a || !HEX40.test(a) || n > 3) return home()
       if (n === 3 && !/^\d+$/.test(b)) return home()
@@ -107,5 +111,6 @@ export const href = {
   show: (id, season) => '#/shows/' + enc(id) + (season != null ? '/' + season : ''),
   artist: id => '#/music/' + enc(id),
   album: (artistId, albumId) => '#/music/' + enc(artistId) + '/' + enc(albumId),
+  disk: () => '#/files/disk',
   torrent: (hash, idx) => '#/t/' + hash + (idx != null ? '/' + idx : '')
 }

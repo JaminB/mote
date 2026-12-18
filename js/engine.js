@@ -1,7 +1,8 @@
 // Thin wrapper around WebTorrent: one client, a service-worker stream server,
 // and torrents that are added "deselected" so NOTHING downloads until the user
-// streams or saves a file. Pieces land in the browser's private OPFS (temporary,
-// wiped on next load / when the torrent is destroyed).
+// streams or saves a file. In-page, pieces land in the browser's private OPFS (temporary,
+// wiped on next load / when the torrent is destroyed). Through the bridge they land in its cache
+// on disk, which closing a torrent here never deletes.
 import WebTorrent from '../vendor/webtorrent.min.js'
 import { DEFAULT_WS_TRACKERS } from './codec.js'
 import * as bridge from './bridge.js'
@@ -67,6 +68,10 @@ export async function find (hash) {
   return (await client.get(hash)) || null
 }
 
+// Bridge only: the cache on disk (warm, keep, drop, forget). Callers check mode === 'bridge' first.
+export { state as cacheState, have as cacheHave, setMode, dropCache, forget as forgetTorrent, deleteKept, live as liveStats } from './bridge.js'
+
+// Lets go of a torrent in this page. Through the bridge this deletes nothing.
 export function destroy (torrent) {
   return new Promise(resolve => {
     if (mode === 'bridge') return torrent.destroy({}, resolve)
