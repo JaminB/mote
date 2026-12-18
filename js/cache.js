@@ -198,6 +198,13 @@ export function haveSpans (ranges, length, min = 0.002) {
   return { spans, fraction: clamp(bytes / L) }
 }
 
+// "75% from cache, 25%": the two parts always add up to 100, and neither reads 0 or 100 when both happened.
+function splitPct (share) {
+  let n = Math.round(clamp(share) * 100)
+  if (share > 0 && share < 1) n = Math.max(1, Math.min(99, n))
+  return `${n}% from cache, ${100 - n}%`
+}
+
 /**
  * The quiet line under the player: where the bytes being played come from right now, and how much
  * of this file's reads came from the cache. s: the file's `serving` entry from the events stream (or
@@ -220,7 +227,7 @@ export function servingLine (s, live = null, fs = null) {
     source = 'peers'
     now = `from ${plural(num(live?.peers), 'peer')} at ${fmtSpeed(live?.down)}`
   }
-  const split = share == null || kept ? '' : `read ${pct(share)} from cache, ${pct(1 - share)} from peers`
+  const split = share == null || kept ? '' : `read ${splitPct(share)} from peers`
   return { source, text: [now, split].filter(Boolean).join(' · '), share }
 }
 

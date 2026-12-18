@@ -238,7 +238,8 @@ async function removeTorrent (hash, done = () => {}) {
     await refreshCache()
     done()
   }
-  const ask = plan => confirmBox('remove ' + name + '?', [
+  const ask = plan => confirmBox('remove torrent?', [
+    h('p', {}, h('strong', {}, name)),
     h('p', {}, plan.cached > 0
       ? `It leaves the library, and the bridge deletes its ${fmtBytes(plan.cached)} of cached data and its record of the magnet.`
       : 'It leaves the library, and the bridge forgets its record of the magnet.'),
@@ -1252,7 +1253,8 @@ function renderDiskBar () {
 // One file's cache line: state in words, how far, and what can be done. Rebuilt only when the state
 // changes, so a focused button is not replaced under the keyboard.
 function updateRowDisk (hash, idx, r, fs) {
-  const show = controls() === 'controls' && !!fs && (fs.state !== 'none' || r.media)
+  // in a torrent of many small files, untouched non-media files stay one line each
+  const show = controls() === 'controls' && !!fs && (fs.state !== 'none' || r.media || V.rows.size <= 40)
   r.rc.hidden = !show
   r.row.dataset.disk = show ? fs.state : ''
   if (!show) return
@@ -1261,15 +1263,15 @@ function updateRowDisk (hash, idx, r, fs) {
   if (r.rcKey !== k) {
     r.rcKey = k
     r.rcDetail = h('span', { class: 'cd' })
-    r.rc.replaceChildren(h('span', { class: 'cs ' + fs.state }, w.label), r.rcDetail,
-      fs.state === 'kept' && fs.localPath ? pathText(fs.localPath) : null,
+    r.rc.replaceChildren(...[h('span', { class: 'cs ' + fs.state }, w.label), r.rcDetail,
+      fs.state === 'kept' && fs.localPath && pathText(fs.localPath),
       ...fileActions(fs).map(a => h('button', {
         class: 'link' + (a.id === 'deleteKept' ? ' danger' : ''),
         type: 'button',
         title: a.tip,
         'aria-label': a.label + ': ' + r.name,
         onclick: () => a.id === 'deleteKept' ? deleteKept(hash, idx) : setMode(hash, idx, a.mode)
-      }, a.label)))
+      }, a.label))].filter(Boolean))
   }
   setText(r.rcDetail, w.detail)
 }

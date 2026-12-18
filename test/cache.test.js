@@ -180,6 +180,12 @@ describe('servingLine', () => {
   it('says the cache when the latest bytes came from disk, and the split so far', () => {
     expect(servingLine({ source: 'disk', fromDisk: 75, fromPeers: 25 }, live)).toEqual({ source: 'disk', text: 'from the cache · read 75% from cache, 25% from peers', share: 0.75 })
   })
+  it('splits reads into parts that add up to 100', () => {
+    expect(servingLine({ source: 'disk', fromDisk: 465, fromPeers: 535 }).text).toBe('from the cache · read 47% from cache, 53% from peers')
+    expect(servingLine({ source: 'disk', fromDisk: 999, fromPeers: 1 }).text).toBe('from the cache · read 99% from cache, 1% from peers')
+    expect(servingLine({ source: 'peers', fromDisk: 1, fromPeers: 999 }).text).toMatch(/read 1% from cache, 99% from peers$/)
+    expect(servingLine({ source: 'disk', fromDisk: 5, fromPeers: 0 }).text).toBe('from the cache · read 100% from cache, 0% from peers')
+  })
   it('names peers and speed when the bytes come from peers', () => {
     expect(servingLine({ source: 'peers', fromDisk: 0, fromPeers: 10 }, live).text).toBe('from 3 peers at 2.0 MB/s · read 0% from cache, 100% from peers')
     expect(servingLine({ source: 'peers' }, null).text).toBe('from 0 peers at 0 B/s')
