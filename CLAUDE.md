@@ -29,9 +29,13 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
 8. **The bridge is loopback-only by default and the page cannot name a path.** Every route needs the
    token, a loopback `Host` and the site's `Origin`. The bridge caches torrent data in directories it
    chooses itself (flags or per-OS defaults, never the page): it writes only librqbit-verified torrent
-   content, the torrent's info dict and its own index, and reads only inside its cache, keep and data
-   directories. Never add an endpoint that writes page-supplied bytes to disk, takes a path, runs a
-   command, opens or reveals files, or reads outside those directories. Torrent file names are hostile:
+   content, the torrent's info dict, its own index and the library mirror, and reads only inside its
+   cache, keep and data directories. The library mirror (`POST /library`, `library.rs`) is the one route
+   that stores page-supplied content: bounded (16 MiB body, 256 KiB item, 50,000 items, 256 MiB total),
+   each item parsed as a JSON object with a validated id, written as JSON only into the one fixed file
+   `<data>/library.json`; the page still cannot name a path, and nothing in it is executed, opened or used
+   to read anything else. Never add another endpoint that writes page-supplied bytes to disk, and never one
+   that takes a path, runs a command, opens or reveals files, or reads outside those directories. Torrent file names are hostile:
    they go through `paths::torrent_names_ok` before librqbit creates anything, and kept-file names through
    `paths::sanitize_component` + `join_inside` (tests in `paths.rs`). Kept files are never evicted, and
    deleting one is always a separate, explicit request. The bridge stays outbound-only (`listen: None`)
@@ -81,7 +85,8 @@ js/bridge.js    makes the bridge look like WebTorrent         (browser-bound)
 js/fixaudio.js  ffmpeg.wasm chunked PCM audio for AC3/DTS     (browser-bound)
 js/app.js, ui.js  routing, views, theater, dock               (browser-bound)
 bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is the HTTP contract
-                api.rs routes + guard, store.rs cache runtime, cache.rs / paths.rs pure decisions (tested)
+                api.rs routes + guard, store.rs cache runtime, cache.rs / paths.rs pure decisions (tested),
+                library.rs the page's library mirror: merge, limits, library.json (tested)
 test/           vitest unit tests, one file per module
 scripts/build.mjs   copies the site into dist/
 .github/workflows/ci.yml   lint, test, coverage, build; deploys to GitHub Pages from main
@@ -94,7 +99,7 @@ scripts/build.mjs   copies the site into dist/
   Build binary fixtures in the test (see `test/tags.test.js`), do not commit sample media.
 * **Rust**: keep decisions in small pure functions (`host_allowed`, `origin_allowed`,
   `parse_range`, and the cache's `plan`, `pick_evictions`, `file_ranges`, `resolve_dirs`,
-  `component_ok` in `cache.rs` / `paths.rs`) and unit-test those. Do not try to construct the whole `App` in a test.
+  `component_ok` in `cache.rs` / `paths.rs`, the library's `merge`, `parse_item`, `parse_file` in `library.rs`) and unit-test those. Do not try to construct the whole `App` in a test.
 * **Browser-bound code** is verified by running it: start the page and bridge, open it in
   Chrome, and exercise the flow (pairing, playback, Fix audio). Say what you actually ran; do not
   claim a flow works from reading the code.
@@ -126,5 +131,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
 * Bridge cache: only run by hand on Windows. The per-OS directory defaults are unit-tested for macOS,
   Linux and Android but never run there; moving kept files across volumes (copy + delete) is untested.
   A hard kill can lose up to 16 MiB of piece bookkeeping per torrent (refetched, never corrupt).
+* Library mirror: only run by hand on Windows (curl, no page yet). It is saved every 2 s and on a clean exit;
+  a hard kill can lose the last 2 s of changes (the page still has them and pushes them again). The
+  save on Ctrl+C has not been exercised by hand, only the 2 s save.
 * In-page WebTorrent needs a secure context; on plain http (e.g. a phone on the LAN) only the
   bridge works, and Fix audio is unavailable.

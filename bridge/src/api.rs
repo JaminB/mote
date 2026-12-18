@@ -8,7 +8,10 @@
 //!   DELETE /{token}/t/{hash}              forget (?scope=cache: drop cached data only;
 //!                                         kept files need ?kept=delete|leave)
 //!   DELETE /{token}/t/{hash}/{i}/kept     delete one kept file
-//!   GET    /{token}/events                SSE, 1 Hz stats for every loaded torrent
+//!   GET    /{token}/events                SSE, 1 Hz stats for every loaded torrent (+ "_lib": rev)
+//!   POST   /{token}/library               {"full", "items"}: merge the page's library documents
+//!   GET    /{token}/library?since=&att=   documents changed after a rev
+//!   GET    /{token}/library/{id}          one stored document
 
 use crate::{
     cache::Mode,
@@ -17,6 +20,7 @@ use crate::{
 };
 use axum::{
     body::{Body, Bytes},
+    extract::DefaultBodyLimit,
     extract::{Path, Query, Request, State},
     http::{header, HeaderMap, HeaderValue, Method, StatusCode},
     middleware::{from_fn_with_state, Next},
@@ -79,6 +83,13 @@ pub fn router(app: Arc<App>) -> Router {
             axum::routing::delete(remove_kept),
         )
         .route("/{token}/events", get(events))
+        .route(
+            "/{token}/library",
+            post(library_push)
+                .get(library_get)
+                .layer(DefaultBodyLimit::max(crate::library::MAX_BODY)),
+        )
+        .route("/{token}/library/{id}", get(library_one))
         .layer(from_fn_with_state(app.clone(), guard))
         .layer(cors) // outermost: answers preflights itself
         .with_state(app)
@@ -271,6 +282,67 @@ async fn remove_kept(
     match store::delete_kept(&app, &hx, idx).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => e.into_response(),
+    }
+}
+
+/// Library routes need the data directory; without one they are 409.
+fn library(app: &App) -> Result<&crate::library::Library, Response> {
+    app.library.as_ref().ok_or_else(|| {
+        err(
+            StatusCode::CONFLICT,
+            "library sync needs the bridge's data directory: this bridge runs with --no-cache \
+             (or another bridge is using the data directory)",
+        )
+    })
+}
+
+fn json_bytes(b: Vec<u8>) -> Response {
+    (
+        [(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        )],
+        b,
+    )
+        .into_response()
+}
+
+async fn library_push(State(app): S, body: Bytes) -> Response {
+    let lib = match library(&app) {
+        Ok(l) => l,
+        Err(r) => return r,
+    };
+    match lib.push(&body) {
+        Ok(b) => json_bytes(b),
+        Err(m) => err(StatusCode::BAD_REQUEST, m),
+    }
+}
+
+async fn library_get(State(app): S, Query(q): Query<HashMap<String, String>>) -> Response {
+    let lib = match library(&app) {
+        Ok(l) => l,
+        Err(r) => return r,
+    };
+    match crate::library::parse_query(
+        q.get("since").map(String::as_str),
+        q.get("att").map(String::as_str),
+    ) {
+        Ok((since, att)) => json_bytes(lib.changes(since, att)),
+        Err(m) => err(StatusCode::BAD_REQUEST, m),
+    }
+}
+
+async fn library_one(State(app): S, Path((_t, id)): Path<(String, String)>) -> Response {
+    let lib = match library(&app) {
+        Ok(l) => l,
+        Err(r) => return r,
+    };
+    if !crate::library::id_ok(&id) {
+        return err(StatusCode::BAD_REQUEST, "bad library id");
+    }
+    match lib.one(&id) {
+        Some(d) => json_bytes(d.into_bytes()),
+        None => err(StatusCode::NOT_FOUND, "no such document"),
     }
 }
 
@@ -482,6 +554,10 @@ async fn events(
                 "peers": peers, "down": down, "up": up, "have": s.progress_bytes, "files": s.file_progress, "err": s.error,
                 "state": state, "onDisk": on_disk, "fromPeers": app.store.fetched(&h), "serving": app.store.serving(id),
             }));
+        }
+        // Not an info-hash, so pages that look every key up as a torrent ignore it.
+        if let Some(l) = &app.library {
+            out.insert("_lib".into(), l.rev().into());
         }
         Ok(Event::default().data(Value::Object(out).to_string()))
     });
