@@ -1,8 +1,7 @@
 # Mote
 
-An ultra-light media center: a **static web page** that streams magnet links (WebTorrent over
-WebRTC), plus an optional **tiny Rust bridge** (`bridge/`, librqbit) that opens the real
-TCP/UDP/DHT connections a browser cannot. No server, no database, no build step for the page.
+A **static web page** that streams magnet links (WebTorrent over WebRTC), plus an optional
+**Rust bridge** (`bridge/`, librqbit) that opens the TCP/UDP/DHT connections a browser cannot. No server, no database, no build step for the page.
 
 ## The rules that break the build if you get them wrong
 
@@ -59,6 +58,9 @@ js/codec.js     magnet parsing + share-link codec            (tested)
 js/infer.js     media metadata from file paths                (tested)
 js/tags.js      ID3v2 / FLAC tag + cover readers              (tested)
 js/library.js   the localStorage inventory                    (tested)
+js/format.js    sizes, times, counts, tile colour             (tested)
+js/routes.js    hash routes + link builders                   (tested)
+js/keys.js      keyboard shortcut decisions                   (tested)
 js/engine.js    WebTorrent / bridge switch                    (browser-bound)
 js/bridge.js    makes the bridge look like WebTorrent         (browser-bound)
 js/fixaudio.js  ffmpeg.wasm chunked PCM audio for AC3/DTS     (browser-bound)
@@ -71,7 +73,7 @@ scripts/build.mjs   copies the site into dist/
 
 ## How to test things
 
-* **Pure modules** (`codec`, `infer`, `tags`, `library`): plain vitest. `library` runs against an
+* **Pure modules** (`codec`, `infer`, `tags`, `library`, `format`, `routes`, `keys`): plain vitest. `library` runs against an
   in-memory `localStorage` stub; `tags` runs against a fake file with a `stream({start,end})`.
   Build binary fixtures in the test (see `test/tags.test.js`), do not commit sample media.
 * **Rust**: keep decisions in small pure functions (`host_allowed`, `origin_allowed`,
@@ -84,7 +86,8 @@ scripts/build.mjs   copies the site into dist/
 
 * Style is "standard": no semicolons, single quotes, 2-space indent. ESLint is the arbiter.
 * Comments explain *why* (a browser quirk, a format constraint), not what.
-* Dark UI, restrained: no new colours or fonts without a reason. Everything lives in `style.css`.
+* Dark, flat, one teal accent. Colours are the tokens in `style.css` `:root`; system fonts only,
+  never from a CDN. No slogans or marketing copy: this is a utility.
 * Third-party code is vendored, version-pinned in `package.json`'s history, and never edited.
 * Media is user-supplied via magnet links. Never bundle, link or hard-code copyrighted content;
   the demo torrent is Sintel (Blender Foundation, CC-BY).
