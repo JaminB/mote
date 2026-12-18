@@ -1,0 +1,27 @@
+// Keyboard shortcuts as a pure decision: (key event, UI state) -> action name. app.js only
+// performs the action, so which key does what in which state is unit-tested here.
+//
+// ctx: { theater, modal, typing, onControl }
+//   typing     focus is in a text field: only Escape is ours
+//   onControl  focus is on a button or the native <video> controls, which already use Space and
+//              the arrow keys; taking those keys there would fire twice or fight the browser
+
+const TYPING_TAGS = new Set(['INPUT', 'TEXTAREA', 'SELECT'])
+export const isTypingTarget = el => !!el && (TYPING_TAGS.has(el.tagName) || el.isContentEditable === true)
+
+const THEATER_LETTERS = { k: 'toggle', f: 'fullscreen', n: 'next', p: 'prev' }
+const THEATER_NATIVE = { ' ': 'toggle', ArrowLeft: 'seek-back', ArrowRight: 'seek-forward' }
+
+export function keyAction (ev, ctx = {}) {
+  const key = ev?.key
+  if (!key) return null
+  if (key === 'Escape') return ctx.theater ? 'close-theater' : ctx.modal ? 'close-modal' : null
+  if (ev.ctrlKey || ev.metaKey || ev.altKey || ctx.typing || ctx.modal) return null
+  if (ctx.theater) {
+    if (key in THEATER_NATIVE) return ctx.onControl ? null : THEATER_NATIVE[key]
+    return THEATER_LETTERS[key.toLowerCase()] || null
+  }
+  return key === '/' ? 'focus-open' : null
+}
+
+export const SEEK_STEP = 10 // seconds per arrow press
