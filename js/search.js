@@ -1,0 +1,261 @@
+// In-memory secondary indexes over the library, and running a parsed query (query.js) against
+// them. Pure. Nothing here is stored: the indexes are rebuilt at load (a few ms per thousand
+// torrents, see the measurements in the PR) and kept current by put/remove on every change.
+//
+// One search document per media file (id "<hash>:<idx>") and one per torrent (id "<hash>"), so a
+// hit can be grouped the way the catalog groups files: movies, shows/episodes, music, files.
+import { tokens, normCodec, normSource, normRes } from './query.js'
+import { refOf, natural } from './catalog.js'
+import { sortItems, DEFAULT_DIR } from './shelves.js'
+
+// How much a match in each field counts: the name on the tile first, file names last.
+export const WEIGHT = { title: 4, show: 3, artist: 3, album: 3, name: 1.5, file: 1 }
+const TEXT = Object.keys(WEIGHT)
+const EQ = ['kind', 'res', 'source', 'codec', 'is']
+const NUM = ['year', 'added', 'played', 'size']
+const KIND_OF_TYPE = { movie: 'movie', episode: 'show', track: 'music' }
+const KIND_OF_CLS = { movie: 'movie', series: 'show', album: 'music', music: 'music', track: 'music' }
+
+const FILE_KEY = { added: e => e.added || 0, played: e => e.opened || 0 }
+const isMedia = m => (m?.kind === 'video' || m?.kind === 'audio') && !m.sample
+
+/** The search documents of one library entry. */
+export function docsOf (e) {
+  const out = [{
+    id: e.h,
+    h: e.h,
+    i: null,
+    text: { name: e.n || '' },
+    kind: KIND_OF_CLS[e.cls?.kind] || 'other',
+    added: e.added || 0,
+    size: e.size || undefined
+  }]
+  ;(e.files || []).forEach((f, i) => {
+    const m = f?.m
+    if (!isMedia(m)) return
+    const w = e.w?.[i]; const p = e.pos?.[i]
+    const played = Math.max(w || 0, p?.[2] || 0)
+    out.push({
+      id: e.h + ':' + i,
+      h: e.h,
+      i,
+      text: {
+        title: m.type === 'episode' ? m.epTitle || '' : m.type === 'extra' ? m.extraTitle || m.title || '' : m.title || '',
+        show: m.type === 'episode' ? m.show || '' : '',
+        artist: [...new Set([m.artist, m.albumArtist].filter(Boolean))].join(' / '),
+        album: m.album || '',
+        name: e.n || '',
+        file: f.p || ''
+      },
+      kind: KIND_OF_TYPE[m.type] || 'other',
+      year: m.year ?? m.showYear,
+      res: m.resolution ? normRes(m.resolution) : undefined,
+      source: m.source ? normSource(m.source) : undefined,
+      codec: [m.vcodec, m.acodec].filter(Boolean).map(normCodec),
+      is: w ? 'watched' : p ? 'progress' : 'unwatched',
+      added: e.added || 0,
+      played: played ? played * 1000 : undefined,
+      size: f.l || undefined
+    })
+  })
+  // a torrent whose media are all one kind is that kind (a film and its sample is a film)
+  const kinds = new Set(out.slice(1).map(d => d.kind))
+  if (kinds.size === 1) out[0].kind = [...kinds][0]
+  return out
+}
+
+/* ------------------------------------------------------------------- index */
+
+export function createIndex () {
+  const docs = new Map()
+  const byEntry = new Map()
+  const post = new Map() // token -> Set(doc id)
+  let sorted = null // the tokens in order, for prefix lookups; rebuilt after a change
+  const eq = new Map(EQ.map(f => [f, new Map()]))
+  const num = new Map(NUM.map(f => [f, { vals: new Map(), arr: null }]))
+
+  const add = (map, k, id) => { if (!map.has(k)) map.set(k, new Set()); map.get(k).add(id) }
+  const drop = (map, k, id) => { const s = map.get(k); if (s) { s.delete(id); if (!s.size) map.delete(k) } }
+
+  function addDoc (d) {
+    d.toks = {}
+    for (const f of TEXT) {
+      const t = d.text[f] ? tokens(d.text[f]) : []
+      if (t.length) d.toks[f] = t
+      for (const x of t) { if (!post.has(x)) sorted = null; add(post, x, d.id) }
+    }
+    for (const f of EQ) for (const v of [].concat(d[f] ?? [])) add(eq.get(f), v, d.id)
+    for (const f of NUM) if (typeof d[f] === 'number') { num.get(f).vals.set(d.id, d[f]); num.get(f).arr = null }
+    docs.set(d.id, d)
+  }
+  function removeDoc (d) {
+    for (const t of Object.values(d.toks)) for (const x of t) { drop(post, x, d.id); if (!post.has(x)) sorted = null }
+    for (const f of EQ) for (const v of [].concat(d[f] ?? [])) drop(eq.get(f), v, d.id)
+    for (const f of NUM) if (num.get(f).vals.delete(d.id)) num.get(f).arr = null
+    docs.delete(d.id)
+  }
+
+  function put (e) {
+    remove(e.h)
+    const ds = docsOf(e)
+    ds.forEach(addDoc)
+    byEntry.set(e.h, ds.map(d => d.id))
+  }
+  function remove (h) {
+    for (const id of byEntry.get(h) || []) removeDoc(docs.get(id))
+    byEntry.delete(h)
+  }
+
+  // Every doc with a token starting with t.
+  function prefixIds (t) {
+    sorted ||= [...post.keys()].sort()
+    let lo = 0; let hi = sorted.length
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (sorted[mid] < t) lo = mid + 1; else hi = mid }
+    const out = new Set()
+    for (let i = lo; i < sorted.length && sorted[i].startsWith(t); i++) for (const id of post.get(sorted[i])) out.add(id)
+    return out
+  }
+  function rangeIds (f, min, max) {
+    const n = num.get(f)
+    n.arr ||= [...n.vals].sort((a, b) => a[1] - b[1])
+    let lo = 0; let hi = n.arr.length
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (n.arr[mid][1] < min) lo = mid + 1; else hi = mid }
+    const out = new Set()
+    for (let i = lo; i < n.arr.length && n.arr[i][1] <= max; i++) out.add(n.arr[i][0])
+    return out
+  }
+  const filterIds = f => f.values ? new Set(f.values.flatMap(v => [...(eq.get(f.field).get(v) || [])])) : rangeIds(f.field, f.min, f.max)
+  const termIds = t => t.tokens.map(prefixIds).reduce(intersect)
+
+  /**
+   * Run a parsed query. ctx.disk(h, i) -> 'kept' | 'cached' | null, from the bridge's cache state
+   * (not indexed: it changes by the second). -> [{ id, h, i, score, why: [{ field, text }] }]
+   */
+  function run (q, ctx = {}) {
+    let cand = null
+    for (const f of q.filters) if (!f.neg && f.field !== 'disk') cand = intersect(cand, filterIds(f))
+    for (const t of q.terms) if (!t.neg) cand = intersect(cand, termIds(t))
+    const out = []
+    for (const id of cand || docs.keys()) {
+      const d = docs.get(id)
+      if (!d) continue
+      let ok = true
+      for (const f of q.filters) {
+        const hit = f.field === 'disk' ? diskMatch(f, ctx.disk?.(d.h, d.i)) : filterMatch(d, f)
+        if (hit === f.neg) { ok = false; break }
+      }
+      if (!ok) continue
+      let score = 0; const why = []
+      for (const t of q.terms) {
+        const m = termMatch(d, t)
+        if (t.neg ? m : !m) { ok = false; break }
+        if (!m) continue
+        score += m.score
+        if (m.field !== (d.i == null ? 'name' : 'title') && !why.some(w => w.field === m.field)) why.push({ field: m.field, text: d.text[m.field] })
+      }
+      if (ok) out.push({ id, h: d.h, i: d.i, score, why })
+    }
+    return out.sort((a, b) => b.score - a.score || natural(a.id, b.id))
+  }
+
+  return { put, remove, run, get size () { return docs.size }, doc: id => docs.get(id) }
+}
+
+function intersect (a, b) {
+  if (!a) return b
+  if (!b) return a
+  const [small, big] = a.size <= b.size ? [a, b] : [b, a]
+  const out = new Set()
+  for (const x of small) if (big.has(x)) out.add(x)
+  return out
+}
+
+function filterMatch (d, f) {
+  if (f.values) return [].concat(d[f.field] ?? []).some(v => f.values.includes(v))
+  const v = d[f.field]
+  return typeof v === 'number' && v >= f.min && v <= f.max
+}
+const diskMatch = (f, mark) => f.values.some(v => v === 'kept' ? mark === 'kept' : mark === 'kept' || mark === 'cached')
+
+// The best field a term matches in: every token a word prefix (a phrase: in order, side by side).
+function termMatch (d, t) {
+  let best = null
+  for (const f of t.field ? [t.field] : TEXT) {
+    const toks = d.toks[f]
+    if (!toks) continue
+    const exact = t.phrase ? phraseAt(toks, t.tokens) : allPrefix(toks, t.tokens)
+    if (exact == null) continue
+    const score = WEIGHT[f] * (exact ? 1 : 0.75)
+    if (!best || score > best.score) best = { field: f, score }
+  }
+  return best
+}
+// null: no match; true: every token matched a whole word; false: some only as a prefix
+function allPrefix (toks, want) {
+  let exact = true
+  for (const w of want) {
+    if (toks.includes(w)) continue
+    if (!toks.some(x => x.startsWith(w))) return null
+    exact = false
+  }
+  return exact
+}
+function phraseAt (toks, want) {
+  for (let s = 0; s + want.length <= toks.length; s++) {
+    let ok = true
+    for (let k = 0; k < want.length && ok; k++) ok = k === want.length - 1 ? toks[s + k].startsWith(want[k]) : toks[s + k] === want[k]
+    if (ok) return toks[s + want.length - 1] === want[want.length - 1]
+  }
+  return null
+}
+
+/* ------------------------------------------------------------------ groups */
+
+/**
+ * Hits -> the catalog's groups. cat: catalog.build(); entry(h): the library entry.
+ * -> { movies, shows, music, files, total } where each row is { item, score, why, ... }:
+ *    shows rows carry the matching `episodes`, music rows (albums) the matching `tracks`,
+ *    files rows are { entry, i } (i null: the torrent itself).
+ */
+export function group (cat, hits, entry, sort = null) {
+  const movies = new Map(); const shows = new Map(); const music = new Map(); const files = []
+  const row = (map, item, hit) => {
+    let r = map.get(item.id)
+    if (!r) { r = { item, score: 0, why: [], episodes: [], tracks: [] }; map.set(item.id, r) }
+    r.score = Math.max(r.score, hit.score)
+    for (const w of hit.why) if (!r.why.some(x => x.field === w.field && x.text === w.text) && r.why.length < 2) r.why.push(w)
+    return r
+  }
+  for (const hit of hits) {
+    const e = entry(hit.h)
+    if (!e) continue
+    const ref = hit.i == null ? null : refOf(cat, hit.h, hit.i)
+    if (!ref) { files.push({ entry: e, i: hit.i, score: hit.score, why: hit.why }); continue }
+    if (ref.kind === 'movie') row(movies, ref.item, hit)
+    else if (ref.kind === 'episode') { const r = row(shows, ref.show, hit); if (!r.episodes.includes(ref.item)) r.episodes.push(ref.item) } else if (ref.kind === 'album') {
+      const r = row(music, ref.item, hit)
+      const t = ref.item.tracks.find(t => t.ref.h === hit.h && t.ref.i === hit.i)
+      if (t && !r.tracks.includes(t)) r.tracks.push(t)
+    } else if (ref.kind === 'extra') row(ref.item.kind === 'show' ? shows : movies, ref.item, { ...hit, why: [{ field: 'extra', text: e.files?.[hit.i]?.m?.extraTitle || e.files?.[hit.i]?.p || '' }] })
+    else files.push({ entry: e, i: hit.i, item: ref.item, score: hit.score, why: hit.why })
+  }
+  const order = list => {
+    if (!sort || sort.by === 'relevance') return list.sort((a, b) => b.score - a.score || natural(a.item.sortTitle, b.item.sortTitle))
+    const sorted = sortItems(list.map(r => r.item), sort.by, sort.dir || DEFAULT_DIR[sort.by])
+    return sorted.map(it => list.find(r => r.item === it))
+  }
+  const fileOrder = list => {
+    if (!sort || sort.by === 'relevance') return list.sort((a, b) => b.score - a.score || natural(a.entry.n, b.entry.n))
+    const sign = (sort.dir || DEFAULT_DIR[sort.by]) === 'desc' ? -1 : 1
+    const k = FILE_KEY[sort.by]
+    return list.sort((a, b) => k ? sign * (k(a.entry) - k(b.entry)) || natural(a.entry.n, b.entry.n) : sign * natural(a.entry.n, b.entry.n))
+  }
+  for (const r of shows.values()) r.episodes.sort((a, b) => (a.season ?? 0) - (b.season ?? 0) || (a.episode ?? 0) - (b.episode ?? 0))
+  return {
+    movies: order([...movies.values()]),
+    shows: order([...shows.values()]),
+    music: order([...music.values()]),
+    files: fileOrder(files),
+    total: movies.size + shows.size + music.size + files.length
+  }
+}

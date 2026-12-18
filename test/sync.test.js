@@ -1,0 +1,375 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { memoryBackend } from '../js/detail.js'
+import { canon } from '../js/docs.js'
+import { createSync, syncLine, ago, arrivedText, batches, backoff, FILE_LIST_BACKUP, QUIET_DELAY, PUSH_DELAY, RETRY_MAX } from '../js/sync.js'
+import { MemStorage } from './storage.js'
+
+const H = n => String(n).padStart(40, '0')
+const ID = /^(?:[0-9a-f]{40}(?:\.[a-z]{1,8})?|_[a-z]{1,16})$/
+
+// The bridge's library, as bridge/API.md describes it (including what the real bridge does beyond
+// the first contract: clamped future stamps are returned, ties with other content return the stored
+// copy, rejected entries may have h: null, a deleted torrent's attachments are tombstoned).
+class FakeBridge {
+  constructor () { this.docs = new Map(); this.revOf = new Map(); this.rev = 0; this.available = true; this.maxBody = Infinity; this.fail = 0; this.calls = []; this.clock = () => Date.now() }
+  guard (kind) {
+    this.calls.push(kind)
+    if (this.fail > 0) { this.fail--; throw Object.assign(new Error('bridge responded 500'), { status: 500 }) }
+    if (!this.available) throw Object.assign(new Error('library unavailable'), { status: 409 })
+  }
+
+  store (d) { this.rev++; this.docs.set(d.h, d); this.revOf.set(d.h, this.rev) }
+  merge (sent) {
+    if (typeof sent?.h !== 'string') return { rejected: { h: null, why: 'bad id' } }
+    if (!ID.test(sent.h)) return { rejected: { h: sent.h, why: 'bad id' } }
+    if (JSON.stringify(sent).length > 256 * 1024) return { rejected: { h: sent.h, why: 'item too large' } }
+    const now = this.clock()
+    const d = sent.u > now ? { ...sent, u: now } : sent
+    const cur = this.docs.get(d.h)
+    if (cur?.x && !d.x && d.h.includes('.')) return { back: cur }
+    if (!cur || d.u > cur.u) {
+      this.store(d)
+      if (d.x && !d.h.includes('.')) for (const [id, a] of this.docs) if (id.startsWith(d.h + '.') && !a.x) this.store({ h: id, u: d.u, x: 1 })
+      return { accepted: true, back: d !== sent ? d : null }
+    }
+    if (d.u === cur.u && canon(d) === canon(cur)) return {}
+    return { back: cur }
+  }
+
+  async push (body) {
+    this.guard('push')
+    if (JSON.stringify(body).length > this.maxBody) throw Object.assign(new Error('too large'), { status: 413 })
+    const out = { rev: 0, accepted: 0, rejected: [], items: [] }
+    const ids = new Set()
+    for (const sent of body.items) {
+      if (typeof sent?.h === 'string') ids.add(sent.h)
+      const r = this.merge(sent)
+      if (r.rejected) out.rejected.push(r.rejected)
+      if (r.accepted) out.accepted++
+      if (r.back) out.items.push(JSON.parse(JSON.stringify(r.back)))
+    }
+    if (body.full) for (const [id, d] of this.docs) if (!ids.has(id) && !id.includes('.')) out.items.push(d)
+    out.rev = this.rev
+    return out
+  }
+
+  async pull (since = 0, att = 1) {
+    this.guard('pull')
+    return { rev: this.rev, items: [...this.docs.values()].filter(d => this.revOf.get(d.h) > since && (att || !d.h.includes('.'))) }
+  }
+
+  async get (id) {
+    this.guard('get')
+    const d = this.docs.get(id)
+    if (!d) throw Object.assign(new Error('not found'), { status: 404 })
+    return d
+  }
+
+  // another browser writes directly
+  put (d) { this.store(d) }
+  reset () { this.docs.clear(); this.revOf.clear(); this.rev = 0 }
+}
+
+let lib; let bridge; let sync; let backend; let statuses; let reports
+
+async function freshLib (be = backend) {
+  vi.resetModules()
+  const mod = await import('../js/library.js')
+  mod.configure({ backend: be })
+  await mod.load()
+  return mod
+}
+function wire (opts = {}) {
+  statuses = []; reports = []
+  const s = createSync({ transport: bridge, lib, onStatus: x => statuses.push(x), onReport: r => reports.push(...r.rejected), ...opts })
+  lib.onStamp((id, kind) => s.changed(id, kind))
+  sync = s
+  return s
+}
+
+beforeEach(async () => {
+  vi.stubGlobal('localStorage', new MemStorage())
+  backend = { ...memoryBackend(), durable: true }
+  bridge = new FakeBridge()
+  lib = await freshLib()
+  wire()
+})
+afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); vi.restoreAllMocks() })
+
+describe('sync: connecting', () => {
+  it('a full push sends everything and adopts what the bridge has that this browser does not', async () => {
+    lib.upsert(H(1), { n: 'mine', files: [{ p: 'a.mkv', l: 1 }] }); await lib.flush()
+    bridge.put({ h: H(2), u: 5, n: 'theirs', added: 1, opened: 1 })
+    bridge.put({ h: H(3), u: 6, x: 1 })
+    await sync.connect({ available: true, rev: bridge.rev })
+    expect(bridge.docs.get(H(1)).n).toBe('mine')
+    expect(lib.get(H(2)).n).toBe('theirs')
+    expect(lib.has(H(3))).toBe(false)
+    expect(sync.status()).toMatchObject({ state: 'synced', arrived: 1 })
+    expect(sync.seen).toBeGreaterThan(0) // the handshake's revision (the file list backup after it is ours)
+    expect(arrivedText(sync.status().arrived)).toBe('1 torrent arrived from the bridge')
+  })
+
+  it('adopting is not a change: nothing is pushed back', async () => {
+    bridge.put({ h: H(2), u: 5, n: 'theirs', added: 1, opened: 1 })
+    await sync.connect({ available: true })
+    await lib.flush()
+    expect(sync.pending).toBe(0)
+    bridge.calls = []
+    await sync.flush()
+    expect(bridge.calls).toEqual([])
+  })
+
+  it('a newer copy on the bridge wins over an older local one, and the reverse', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(10_000)
+    lib.upsert(H(1), { n: 'old here' }); lib.upsert(H(2), { n: 'new here' }); await lib.flush()
+    bridge.put({ h: H(1), u: 20_000, n: 'newer there', added: 1, opened: 1 })
+    bridge.put({ h: H(2), u: 5_000, n: 'older there', added: 1, opened: 1 })
+    vi.setSystemTime(30_000)
+    await sync.connect({ available: true })
+    expect(lib.get(H(1)).n).toBe('newer there')
+    expect(bridge.docs.get(H(2)).n).toBe('new here')
+  })
+
+  it('adopts a stamp the bridge clamped, and does not stamp it again', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(1_000_000)
+    lib.upsert(H(1), { n: 'from the future' }); await lib.flush() // this browser's clock is ahead
+    bridge.clock = () => 500_000
+    const stamps = vi.fn(); lib.onStamp(stamps)
+    await sync.connect({ available: true })
+    expect(lib.get(H(1)).u).toBe(500_000)
+    expect(bridge.docs.get(H(1)).u).toBe(500_000)
+    await lib.flush()
+    expect(stamps).not.toHaveBeenCalled()
+    expect(sync.pending).toBe(0)
+  })
+
+  it('a tie with other content: the bridge keeps its copy and this browser adopts it', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(7_000)
+    lib.upsert(H(1), { n: 'here' }); await lib.flush()
+    bridge.put({ h: H(1), u: 7_000, n: 'there', added: 1, opened: 1 })
+    await sync.connect({ available: true })
+    expect(lib.get(H(1)).n).toBe('there')
+    // the same content with keys in another order: nothing comes back, nothing changes
+    const before = lib.revision()
+    await sync.connect({ available: true })
+    expect(lib.revision()).toBe(before)
+  })
+
+  it('a bridge without a library (409, older bridge 404, available: false) leaves the library local', async () => {
+    await sync.connect({ available: false })
+    expect(sync.status().state).toBe('local')
+    expect(bridge.calls).toEqual([])
+    await sync.connect(null)
+    expect(sync.status().state).toBe('local')
+    await sync.connect({ available: true, rev: 0 })
+    expect(sync.status().state).toBe('synced')
+    bridge.available = false
+    await sync.connect({ available: true })
+    expect(sync.status().state).toBe('local')
+    const old = { push: async () => { throw Object.assign(new Error('nope'), { status: 404 }) } }
+    wire({ transport: old })
+    await sync.connect({ available: true })
+    expect(sync.status().state).toBe('local')
+  })
+
+  it('a read-only library is not synced at all', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    localStorage.setItem('mote:db:m', JSON.stringify({ v: 9, id: 'x', s: {} }))
+    lib = await freshLib(); wire()
+    await sync.connect({ available: true })
+    expect(sync.status().state).toBe('readonly')
+    expect(bridge.calls).toEqual([])
+  })
+
+  it('a library too big for one request goes in batches, then everything is pulled', async () => {
+    for (let i = 1; i <= 30; i++) lib.upsert(H(i), { n: 'torrent ' + i + ' '.repeat(200) })
+    await lib.flush()
+    bridge.put({ h: H(99), u: 5, n: 'there only', added: 1, opened: 1 })
+    bridge.maxBody = 4000
+    await sync.connect({ available: true })
+    expect(bridge.docs.size).toBe(31)
+    expect(lib.get(H(99)).n).toBe('there only')
+    expect(bridge.calls.filter(c => c === 'push').length).toBeGreaterThan(2)
+    expect(sync.status().state).toBe('synced')
+  })
+})
+
+describe('sync: changes', () => {
+  beforeEach(async () => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] }); await sync.connect({ available: true }) })
+
+  it('pushes a change after a short delay, in one batch', async () => {
+    lib.upsert(H(1), { n: 'a' }); lib.upsert(H(2), { n: 'b' })
+    await lib.flush()
+    expect(bridge.docs.size).toBe(0)
+    await vi.advanceTimersByTimeAsync(PUSH_DELAY + 10)
+    await vi.waitFor(() => expect(bridge.docs.size).toBe(2))
+    expect(bridge.calls.filter(c => c === 'push')).toHaveLength(2) // the connect, then one batch
+  })
+
+  it('batches resume points: a position saved every few seconds is pushed once a minute', async () => {
+    lib.upsert(H(1), { n: 'a', files: [{ p: 'm.mkv', l: 1 }] }); await lib.flush()
+    await vi.advanceTimersByTimeAsync(PUSH_DELAY + 10)
+    await vi.waitFor(() => expect(bridge.docs.size).toBe(2)) // the torrent and its file list backup
+    const pushes = () => bridge.calls.filter(c => c === 'push').length
+    const n0 = pushes()
+    for (let s = 0; s < 6; s++) { lib.setProgress(H(1), 0, 100 + s * 5, 1000); await lib.flush(); await vi.advanceTimersByTimeAsync(5000) }
+    expect(pushes()).toBe(n0)
+    await vi.advanceTimersByTimeAsync(QUIET_DELAY)
+    await vi.waitFor(() => expect(pushes()).toBe(n0 + 1))
+    expect(bridge.docs.get(H(1)).pos[0][0]).toBe(125)
+  })
+
+  it('a removal is pushed as a tombstone, and the bridge tombstones its attachments', async () => {
+    lib.upsert(H(1), { n: 'a', files: [{ p: 'm.mkv', l: 1 }] }); await lib.flush()
+    await vi.advanceTimersByTimeAsync(PUSH_DELAY + 10)
+    await vi.waitFor(() => expect(bridge.docs.get(H(1) + '.fl')).toBeTruthy())
+    vi.setSystemTime(Date.now() + 1000)
+    lib.remove(H(1)); await lib.flush()
+    await vi.advanceTimersByTimeAsync(PUSH_DELAY + 10)
+    await vi.waitFor(() => expect(bridge.docs.get(H(1)).x).toBe(1))
+    expect(bridge.docs.get(H(1) + '.fl').x).toBe(1)
+  })
+
+  it('a failed request is retried with backoff and the change is not dropped', async () => {
+    lib.upsert(H(1), { n: 'a' }); await lib.flush()
+    bridge.fail = 2
+    await vi.advanceTimersByTimeAsync(PUSH_DELAY + 10)
+    await vi.waitFor(() => expect(sync.status().state).toBe('retrying'))
+    expect(syncLine(sync.status(), { bridge: true })).toMatch(/retrying/)
+    await vi.advanceTimersByTimeAsync(RETRY_MAX)
+    await vi.waitFor(() => expect(bridge.docs.get(H(1))?.n).toBe('a'))
+    expect(sync.status().state).toBe('synced')
+  })
+
+  it('splits a batch the bridge finds too large (413)', async () => {
+    for (let i = 1; i <= 8; i++) lib.upsert(H(i), { n: 'x'.repeat(300) })
+    await lib.flush()
+    bridge.maxBody = 1200
+    await sync.flush()
+    expect(bridge.docs.size).toBe(8)
+  })
+
+  it('reports a rejected document once and keeps it here', async () => {
+    lib.upsert(H(1), { n: 'big', junk: 'x'.repeat(300 * 1024) }); await lib.flush()
+    await sync.flush()
+    expect(reports).toEqual([{ h: H(1), why: 'too large to send (over 256 KiB)' }])
+    lib.upsert(H(1), { n: 'big again' }); await lib.flush()
+    await sync.flush()
+    expect(reports).toHaveLength(1)
+    expect(lib.get(H(1)).n).toBe('big again')
+  })
+
+  it('reports a rejection the bridge gives without an id', async () => {
+    const odd = { ...bridge, push: async () => ({ rev: 1, accepted: 0, rejected: [{ h: null, why: 'id is not a string' }], items: [] }) }
+    wire({ transport: odd })
+    await sync.connect({ available: true })
+    expect(reports).toEqual([{ h: null, why: 'id is not a string' }])
+  })
+
+  it('pulls when the events stream says the bridge is ahead, and only then', async () => {
+    bridge.put({ h: H(5), u: 9, n: 'from another browser', added: 1, opened: 1 })
+    await sync.remoteRev(sync.seen) // not ahead: nothing
+    expect(lib.has(H(5))).toBe(false)
+    await sync.remoteRev(bridge.rev)
+    expect(lib.get(H(5)).n).toBe('from another browser')
+    expect(sync.seen).toBe(bridge.rev)
+    bridge.put({ h: H(5), u: 10, x: 1 })
+    await sync.remoteRev(bridge.rev)
+    expect(lib.has(H(5))).toBe(false)
+  })
+
+  it('a revision lower than seen means the bridge was reset: push everything again', async () => {
+    lib.upsert(H(1), { n: 'a' }); await lib.flush(); await sync.flush()
+    await sync.remoteRev(bridge.rev) // the events stream reports our own push
+    expect(sync.seen).toBe(1)
+    bridge.reset()
+    await sync.remoteRev(0)
+    await vi.waitFor(() => expect(bridge.docs.get(H(1))?.n).toBe('a'))
+  })
+
+  it('two tabs: the second one pulling the first one\'s push does not push it back', async () => {
+    lib.upsert(H(1), { n: 'a' }); await lib.flush(); await sync.flush()
+    const tabA = { lib, sync }
+    lib = await freshLib(); wire() // tab B, same storage
+    await sync.connect({ available: true })
+    bridge.calls = []
+    tabA.lib.upsert(H(2), { n: 'b' }); await tabA.lib.flush(); await tabA.sync.flush()
+    await lib.refresh() // B hears the storage event
+    await sync.remoteRev(bridge.rev) // and the events stream
+    await lib.flush()
+    expect(sync.pending).toBe(0)
+    expect(bridge.calls.filter(c => c === 'push')).toHaveLength(1) // only A's
+  })
+})
+
+describe('sync: file lists', () => {
+  it('backs up each full file list once, as an attachment', async () => {
+    lib.upsert(H(1), { n: 'a', files: [{ p: 'a.mkv', l: 1 }, { p: 'a.srt', l: 2 }] }); await lib.flush()
+    await sync.connect({ available: true })
+    expect(bridge.docs.get(H(1) + '.fl').files).toEqual([['a.mkv', 1], ['a.srt', 2]])
+    bridge.calls = []
+    await sync.connect({ available: true })
+    expect(bridge.calls).toEqual(['push']) // the handshake only: the list is not sent again
+  })
+
+  it('a new browser restores the file lists of what arrived; nothing else ever reads them back', async () => {
+    lib.upsert(H(1), { n: 'a', files: [{ p: 'Movie (2001)/movie.mkv', l: 9e8 }, { p: 'Movie (2001)/movie.srt', l: 2 }] }); await lib.flush()
+    await sync.connect({ available: true })
+    // a brand-new browser: empty storage, empty detail store
+    vi.stubGlobal('localStorage', new MemStorage())
+    backend = { ...memoryBackend(), durable: true }
+    lib = await freshLib(); wire()
+    bridge.calls = []
+    await sync.connect({ available: true })
+    expect(bridge.calls).toEqual(['push', 'get']) // restored lists count as backed up: nothing to send
+    expect(lib.get(H(1)).partial).toBe(false)
+    expect(lib.get(H(1)).files.map(f => f.p)).toEqual(['Movie (2001)/movie.mkv', 'Movie (2001)/movie.srt'])
+    expect(await backend.get('files', H(1))).toHaveLength(2)
+    expect(sync.status().restored).toBe(1)
+    bridge.calls = []
+    await sync.remoteRev(bridge.rev + 1)
+    expect(bridge.calls.includes('get')).toBe(false)
+  })
+
+  it('with the switch off, file lists stay in this browser', async () => {
+    expect(FILE_LIST_BACKUP).toBe(true)
+    wire({ fileLists: false })
+    lib.upsert(H(1), { n: 'a', files: [{ p: 'a.mkv', l: 1 }] }); await lib.flush()
+    await sync.connect({ available: true })
+    expect([...bridge.docs.keys()]).toEqual([H(1)])
+  })
+
+  it('a restore that finds no backup leaves the torrent browsable from its index entry', async () => {
+    bridge.put({ h: H(1), u: 5, n: 'x', added: 1, opened: 1, fc: 2, mf: [[0, 'x.mkv', 9e8]] })
+    await sync.connect({ available: true })
+    expect(lib.get(H(1)).partial).toBe(true)
+    expect(lib.get(H(1)).files[0].m.type).toBe('movie')
+  })
+})
+
+describe('sync: words', () => {
+  it('says where the library is kept', () => {
+    const now = 10 * 60000
+    expect(syncLine(null)).toBe('Stored in this browser only.')
+    expect(syncLine({ state: 'synced', at: now }, { bridge: false })).toBe('Stored in this browser only.')
+    expect(syncLine({ state: 'local' }, { bridge: true })).toMatch(/browser only: this bridge keeps no library/)
+    expect(syncLine({ state: 'readonly' }, { bridge: true })).toMatch(/newer version/)
+    expect(syncLine({ state: 'syncing' }, { bridge: true })).toBe('Also stored by the bridge · syncing…')
+    expect(syncLine({ state: 'synced', at: now - 3 * 60000 }, { bridge: true, now })).toBe('Also stored by the bridge · synced 3 min ago')
+    expect(syncLine({ state: 'retrying', at: 0 }, { bridge: true, now })).toMatch(/not synced yet/)
+    expect(syncLine({ state: 'retrying', at: now }, { bridge: true, now })).toMatch(/last synced just now/)
+  })
+
+  it('ago, arrivals, batches, backoff', () => {
+    expect(ago(0, 30_000)).toBe('just now')
+    expect(ago(0, 2 * 3600_000)).toBe('2 h ago')
+    expect(ago(0, 3 * 86400_000)).toBe('3 d ago')
+    expect(arrivedText(0)).toBeNull()
+    expect(arrivedText(5)).toBe('5 torrents arrived from the bridge')
+    expect(batches([{ a: 'x'.repeat(10) }, { a: 'x'.repeat(10) }, { a: 'x'.repeat(10) }], 40).map(b => b.length)).toEqual([2, 1])
+    expect(batches([])).toEqual([])
+    expect(backoff(0)).toBe(2000)
+    expect(backoff(20)).toBe(RETRY_MAX)
+  })
+})

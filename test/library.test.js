@@ -1,20 +1,28 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { deflate, inflate, b64uEncode, b64uDecode } from '../js/codec.js'
+import { deflate, b64uEncode } from '../js/codec.js'
+import { memoryBackend } from '../js/detail.js'
+import { decode, MANIFEST } from '../js/db.js'
+import { build } from '../js/catalog.js'
+import { MemStorage } from './storage.js'
 
-class MemStorage {
-  constructor () { this.m = new Map(); this.quota = Infinity }
-  getItem (k) { return this.m.has(k) ? this.m.get(k) : null }
-  setItem (k, v) { if (String(v).length > this.quota) throw new Error('QuotaExceededError'); this.m.set(k, String(v)) }
-  removeItem (k) { this.m.delete(k) }
-}
 const H = n => String(n).padStart(40, '0')
+const durable = () => ({ ...memoryBackend(), durable: true })
 let lib
+let backend
+
+const fresh = async (be = backend) => {
+  vi.resetModules()
+  const mod = await import('../js/library.js')
+  mod.configure({ backend: be })
+  await mod.load()
+  return mod
+}
+const reload = async () => { lib = await fresh(); return lib }
 
 beforeEach(async () => {
   vi.stubGlobal('localStorage', new MemStorage())
-  vi.resetModules()
-  lib = await import('../js/library.js')
-  await lib.load()
+  backend = durable()
+  lib = await fresh()
 })
 // Each test gets a fresh storage and a fresh module, but a module instance left over from the test
 // before still holds its save timer, and `localStorage` is looked up when that timer fires: it would
@@ -22,31 +30,42 @@ beforeEach(async () => {
 const realSetTimeout = globalThis.setTimeout
 const pending = new Set()
 globalThis.setTimeout = (fn, ms, ...rest) => { const id = realSetTimeout(() => { pending.delete(id); fn(...rest) }, ms); pending.add(id); return id }
-afterEach(() => { for (const id of pending) clearTimeout(id); pending.clear(); vi.unstubAllGlobals(); vi.useRealTimers() })
+afterEach(() => { for (const id of pending) clearTimeout(id); pending.clear(); vi.unstubAllGlobals(); vi.useRealTimers(); vi.restoreAllMocks() })
+
+const KEY = 'mote:library:v1'
+const put = async (obj, key = KEY) => localStorage.setItem(key, b64uEncode(await deflate(new TextEncoder().encode(JSON.stringify(obj)))))
+const keys = () => [...localStorage.m.keys()]
+// Every index document as stored, by id.
+async function indexDocs () {
+  const m = JSON.parse(localStorage.getItem(MANIFEST))
+  const out = {}
+  for (const [b, g] of Object.entries(m.s)) Object.assign(out, await decode(localStorage.getItem('mote:db:s' + (+b).toString(16) + '.' + g)))
+  return out
+}
 
 describe('library', () => {
   it('starts empty', () => { expect(lib.all()).toEqual([]); expect(lib.usage()).toEqual({ bytes: 0, count: 0, limit: 5 * 1024 * 1024 }) })
 
-  it('persists a compressed blob and reloads it', async () => {
+  it('persists compressed index documents under one prefix and reloads them', async () => {
     lib.upsert(H(1), { name: 'Sintel', files: [{ p: 'a.mkv', l: 5 }] })
     expect(await lib.flush()).toBe(true)
-    const raw = localStorage.getItem('mote:library:v1')
-    expect(raw).not.toContain('Sintel') // compressed, not plain JSON
-    vi.resetModules()
-    const again = await import('../js/library.js')
-    await again.load()
-    expect(again.get(H(1)).name).toBe('Sintel')
-    expect(again.usage().count).toBe(1)
+    expect(keys().every(k => k.startsWith('mote:db:'))).toBe(true)
+    expect(keys().some(k => localStorage.getItem(k).includes('Sintel'))).toBe(false) // compressed, not plain JSON
+    await reload()
+    expect(lib.get(H(1)).name).toBe('Sintel')
+    expect(lib.usage().count).toBe(1)
+    expect(lib.usage().bytes).toBeGreaterThan(0)
   })
 
   it('orders by most recently opened and supports touch/remove/clear', () => {
-    vi.useFakeTimers(); vi.setSystemTime(1000)
+    vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(1000)
     lib.upsert(H(1), {}); vi.setSystemTime(2000); lib.upsert(H(2), {})
     expect(lib.all().map(e => e.h)).toEqual([H(2), H(1)])
     vi.setSystemTime(3000); lib.touch(H(1))
     expect(lib.all()[0].h).toBe(H(1))
     lib.touch(H(9)) // unknown: no-op
     lib.remove(H(1)); expect(lib.has(H(1))).toBe(false)
+    lib.remove(H(1)) // already gone: no-op
     lib.clear(); expect(lib.all()).toEqual([])
   })
 
@@ -59,25 +78,18 @@ describe('library', () => {
   it('debounces writes', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     lib.upsert(H(1), { a: 1 }); lib.upsert(H(1), { a: 2 })
-    expect(localStorage.getItem('mote:library:v1')).toBeNull()
+    expect(localStorage.getItem(MANIFEST)).toBeNull()
     await vi.advanceTimersByTimeAsync(500)
-    await vi.waitFor(() => expect(localStorage.getItem('mote:library:v1')).not.toBeNull(), { timeout: 2000, interval: 10 })
+    await vi.waitFor(() => expect(localStorage.getItem(MANIFEST)).not.toBeNull(), { timeout: 2000, interval: 10 })
   })
 
-  it('migrates the pre-rename key once', async () => {
-    lib.upsert(H(1), { name: 'Old' }); await lib.flush()
-    const blob = localStorage.getItem('mote:library:v1')
-    localStorage.removeItem('mote:library:v1'); localStorage.setItem('magnetic:library:v1', blob)
-    await lib.load()
-    expect(lib.get(H(1)).name).toBe('Old')
-    expect(localStorage.getItem('magnetic:library:v1')).toBeNull()
-  })
-
-  it('starts fresh (and warns) when the stored blob is corrupt', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    localStorage.setItem('mote:library:v1', 'not-a-valid-blob!!')
-    await lib.load()
-    expect(lib.all()).toEqual([]); expect(warn).toHaveBeenCalled()
+  it('reports when the index does not fit in localStorage', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const err = vi.fn(); lib.onError(err)
+    lib.upsert(H(1), { name: 'n'.repeat(2000) })
+    localStorage.quota = 5
+    expect(await lib.flush()).toBe(false)
+    expect(err).toHaveBeenCalledWith('index')
   })
 
   it('tracks playback position and forgets finished files', () => {
@@ -93,23 +105,6 @@ describe('library', () => {
     expect(lib.get(H(1)).pos[1]).toBeUndefined()
   })
 
-  it('sheds thumbnails, oldest first, when localStorage is full', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(1000)
-    const noise = n => Array.from({ length: n }, (_, i) => ((i * 2654435761) >>> 0).toString(36)).join('') // incompressible
-    lib.upsert(H(1), { th: noise(1500) }); vi.setSystemTime(2000)
-    lib.upsert(H(2), { th: noise(1500) + 'b' })
-    localStorage.quota = 3000
-    expect(await lib.flush()).toBe(true)
-    expect(lib.get(H(1)).th).toBeNull()
-    expect(lib.get(H(2)).th).toBeNull() // both had to go to fit
-  })
-
-  it('gives up cleanly when nothing more can be shed', async () => {
-    lib.upsert(H(1), { name: 'n'.repeat(2000) })
-    localStorage.quota = 5
-    expect(await lib.flush()).toBe(false)
-  })
-
   it('exports and imports, skipping invalid and duplicate entries', async () => {
     lib.upsert(H(1), { name: 'keep' })
     const text = await lib.exportJSON()
@@ -121,12 +116,7 @@ describe('library', () => {
   })
 })
 
-/* ------------------------------------------------------------------- v2 */
-
-const KEY = 'mote:library:v1'
-const put = async obj => localStorage.setItem(KEY, b64uEncode(await deflate(new TextEncoder().encode(JSON.stringify(obj)))))
-const stored = async () => JSON.parse(new TextDecoder().decode(await inflate(b64uDecode(localStorage.getItem(KEY)))))
-const reload = async () => { vi.resetModules(); lib = await import('../js/library.js'); await lib.load(); return lib }
+/* -------------------------------------------------- migration from the blob */
 
 // What a v1 page wrote: derived metadata in f.m (tags already written over the parsed values),
 // a cls, and two-element positions.
@@ -149,13 +139,13 @@ const V1 = [{
   ]
 }, { h: 'not-a-hash' }, null, { h: H(2), n: 'No files yet', files: 'nope', pos: 'x', w: [], ov: 3 }]
 
-describe('library v2: migration from v1', () => {
+describe('library: migration from the single blob (v1 and v2)', () => {
   it('loads a v1 blob without losing anything', async () => {
     await put(V1)
     await reload()
-    expect(lib.all().map(e => e.h)).toEqual([H(1), H(2)].sort((a, b) => lib.get(b).opened - lib.get(a).opened))
-    const e = lib.get(H(1))
-    expect(e).toMatchObject({ n: 'Band - Album', name: 'kept as is', size: 30, tr: ['wss://t.example'], added: 1_000_000, opened: 2_000_000, th: 'data:cover' })
+    expect(lib.all().map(e => e.h)).toEqual([H(1), H(2)])
+    const e = await lib.loadDetail(H(1))
+    expect(e).toMatchObject({ n: 'Band - Album', name: 'kept as is', size: 30, tr: ['wss://t.example'], added: 1_000_000, opened: 2_000_000 })
     expect(e.pos).toEqual({ 0: [61, 200, 2000] }) // stamped with when the entry was last opened
     expect(e.files[0].x).toEqual({ tg: 1, title: 'Real Song', genre: 'Rock', albumArtist: 'Band', dur: 200 })
     expect(e.files[0].m).toMatchObject({ title: 'Real Song', tagged: true, type: 'track', label: '01 · Real Song' })
@@ -163,44 +153,143 @@ describe('library v2: migration from v1', () => {
     expect(e.files[2].x).toEqual({ dur: 3000, w: 1280, h: 720, resolution: '720p' })
     expect(e.files[2].m.type).toBe('movie') // 50 minutes: a long undated video
     expect(e.files[3]).toMatchObject({ p: '', l: 0 }) // a broken record keeps its index
-    expect(e.files.map(f => f.th)).toEqual(['data:cover', 'data:cover', undefined, undefined])
+    expect(await Promise.all([e.th, ...e.files.map(f => f.th)].map(k => k ? lib.thumb(k) : null))).toEqual(['data:cover', 'data:cover', 'data:cover', null, null])
     expect(e.cls.kind).toBe('album') // derived again, not the stored one
     expect(lib.get(H(2))).toMatchObject({ n: 'No files yet', added: 0, opened: 0 })
     expect(lib.get(H(2)).files).toBeUndefined()
   })
 
-  it('writes v2: no derived fields, shared thumbnails stored once', async () => {
+  it('stamps unstamped items with their last activity, not with now', async () => {
     await put(V1)
     await reload()
-    expect(await lib.flush()).toBe(true)
-    const s = await stored()
-    expect(s.v).toBe(2)
-    expect(s.cols).toEqual([])
-    const e = s.items.find(x => x.h === H(1))
-    expect(e.cls).toBeUndefined()
-    expect(e.files.every(f => !('m' in f))).toBe(true)
-    expect(e.files[0].th).toBe('data:cover')
-    expect(e.files[1]).toEqual({ p: 'Band/Album/02 - Other.mp3', l: 10, tr: 0 })
-    expect(s.items.find(x => x.h === H(2)).pos).toBeUndefined()
+    expect(lib.get(H(1)).u).toBe(2_000_000) // opened, later than added and than the resume point
+    expect(lib.get(H(2)).u).toBe(0)
   })
 
-  it('loads an already-migrated blob to the same state', async () => {
+  it('writes a lean index: no thumbnails, no non-media files, no derived fields', async () => {
+    await put(V1)
+    await reload()
+    const docs = await indexDocs()
+    const d = docs[H(1)]
+    expect(d.cls).toBeUndefined()
+    expect(d.files).toBeUndefined()
+    expect(d.th).toBeUndefined()
+    expect(d.fc).toBe(4)
+    expect(d.mf.map(r => r[0])).toEqual([0, 1, 2])
+    expect(d.nm).toEqual({ other: 1 })
+    expect(d.t).toEqual([1, 0, 1]) // which pictures this browser has, not the pictures
+    expect(JSON.stringify(docs)).not.toContain('data:')
+    expect(docs[H(2)]).not.toHaveProperty('pos')
+    // the detail tier has the whole list and the pictures, the shared one stored once
+    expect(await backend.get('files', H(1))).toHaveLength(4)
+    expect(await backend.get('art', H(1))).toEqual({ e: 0, f: { 0: 'data:cover', 1: 0 } })
+  })
+
+  it('removes the blob only after both tiers read back', async () => {
+    await put(V1)
+    await reload()
+    expect(localStorage.getItem(KEY)).toBeNull()
+    expect(lib.status()).toEqual({ readOnly: false, legacy: false, backup: false, detail: 'idb' })
+  })
+
+  it('loads an already-migrated library to the same state', async () => {
     await put(V1)
     await reload()
     const before = await lib.exportJSON()
     await lib.flush()
     await reload()
     expect(await lib.exportJSON()).toBe(before)
-    await lib.flush()
+    expect(JSON.parse(before).items[0].files[1].tr).toBe(0) // the export joins the pictures back in
+  })
+
+  it('migrates the pre-rename key once', async () => {
+    await put({ v: 2, items: [{ h: H(1), n: 'Old' }], cols: [] }, 'magnetic:library:v1')
     await reload()
-    expect(await lib.exportJSON()).toBe(before)
-    expect(lib.get(H(1)).files[1].th).toBe('data:cover')
+    expect(lib.get(H(1)).n).toBe('Old')
+    expect(localStorage.getItem('magnetic:library:v1')).toBeNull()
+  })
+
+  it('keeps the blob as a backup when there is no durable detail store, and finishes later', async () => {
+    await put(V1)
+    lib = await fresh(memoryBackend()) // IndexedDB unavailable: detail lives in this tab only
+    expect(localStorage.getItem(KEY)).not.toBeNull()
+    expect(lib.status()).toMatchObject({ backup: true, detail: 'memory' })
+    expect((await lib.loadDetail(H(1))).partial).toBe(false) // this tab still has the full list
+    lib.setWatched(H(1), 0, true)
+    await lib.flush()
+    // reloaded, still without IndexedDB: the index wins, the backup only supplies detail
+    lib = await fresh(memoryBackend())
+    expect(lib.get(H(1)).w[0]).toBeGreaterThan(0)
+    expect(lib.status().backup).toBe(true)
+    // and with IndexedDB again: detail moves over, then the blob goes
+    lib = await fresh(backend)
+    expect(localStorage.getItem(KEY)).toBeNull()
+    expect(lib.status().backup).toBe(false)
+    expect((await lib.loadDetail(H(1))).files).toHaveLength(4)
+    expect(lib.get(H(1)).w[0]).toBeGreaterThan(0)
+  })
+
+  it('runs with no detail store at all: index only, nothing lost', async () => {
+    await put(V1)
+    lib = await fresh(null)
+    expect(lib.status().detail).toBe('none')
+    expect(localStorage.getItem(KEY)).not.toBeNull()
+    expect(lib.get(H(1)).files).toHaveLength(4) // this session still holds what it migrated
+    lib = await fresh(null)
+    expect(lib.get(H(1)).partial).toBe(true) // after a reload: the media files the index keeps
+    expect(lib.get(H(1)).files.filter(Boolean)).toHaveLength(3)
+    expect(lib.get(H(1)).cls.kind).toBe('album')
+  })
+
+  it('merges a blob an older page wrote after the migration, newest stamp winning', async () => {
+    await put({ v: 2, items: [{ h: H(1), n: 'one', added: 1000, opened: 1000 }, { h: H(2), n: 'two', added: 1000, opened: 1000 }], cols: [] })
+    await reload()
+    lib.upsert(H(2), { n: 'renamed here' }) // stamped now
+    await lib.flush()
+    // an old tab writes the blob again: H(1) opened later there, H(3) added there
+    await put({ v: 2, items: [{ h: H(1), n: 'one, opened again', added: 1000, opened: Date.now() + 5000 }, { h: H(2), n: 'two', added: 1000, opened: 1000 }, { h: H(3), n: 'three', added: 2000, opened: 2000 }], cols: [] })
+    await reload()
+    expect(lib.get(H(1)).n).toBe('one, opened again')
+    expect(lib.get(H(2)).n).toBe('renamed here')
+    expect(lib.get(H(3)).n).toBe('three')
+    expect(localStorage.getItem(KEY)).toBeNull()
+  })
+
+  it('a torn migration never loses the library: the blob stays until the index is complete', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await put(V1)
+    localStorage.failAt = localStorage.writes + 1 // the tab dies at the first write of the new index
+    lib = await fresh()
+    localStorage.failAt = null
+    expect(localStorage.getItem(KEY)).not.toBeNull()
+    expect(keys().filter(k => k.startsWith('mote:db:'))).toEqual([])
+    await reload()
+    expect(lib.get(H(1)).n).toBe('Band - Album')
+    expect(localStorage.getItem(KEY)).toBeNull()
+  })
+
+  it('without room for the index beside the blob, keeps saving the blob, then converts when it can', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const big = { v: 2, items: Array.from({ length: 40 }, (_, i) => ({ h: H(i + 1), n: 'torrent ' + i + ' ' + Math.random().toString(36).repeat(4), added: i, opened: i, files: [{ p: 'Movie ' + i + ' (2001)/m.mkv', l: 1e9 }] })), cols: [] }
+    await put(big)
+    localStorage.quota = localStorage.getItem(KEY).length + 500
+    lib = await fresh()
+    expect(lib.status().legacy).toBe(true)
+    expect(keys()).toEqual([KEY])
+    lib.setWatched(H(1), 0, true)
+    expect(await lib.flush()).toBe(true)
+    localStorage.quota = Infinity
+    await reload()
+    expect(lib.status().legacy).toBe(false)
+    expect(lib.get(H(1)).w[0]).toBeGreaterThan(0)
+    expect(localStorage.getItem(KEY)).toBeNull()
   })
 
   it('migrate() accepts v1 and v2 and refuses the rest', () => {
     expect(lib.migrate([])).toEqual({ v: 2, items: [], cols: [], prefs: {} })
     expect(lib.migrate({ v: 2, items: 'garbage', cols: 'x' })).toEqual({ v: 2, items: [], cols: [], prefs: {} })
     expect(lib.migrate({ v: 2, items: [{ h: H(3), pos: { 1: [5, 9, 77], 2: [6, 9] } }], cols: [] }).items[0].pos).toEqual({ 1: [5, 9, 77], 2: [6, 9, 0] })
+    expect(lib.migrate({ v: 2, items: [], dead: [{ h: H(4), u: 5, x: 1 }, { h: 'x', u: 1 }, { h: H(5) }] }).dead).toEqual([{ h: H(4), u: 5, x: 1 }])
     expect(() => lib.migrate({ v: 3 })).toThrow(expect.objectContaining({ newer: true }))
     expect(() => lib.migrate({ foo: 1 })).toThrow('Not a library')
     expect(() => lib.migrate(null)).toThrow('Not a library')
@@ -213,22 +302,45 @@ describe('library v2: migration from v1', () => {
     await reload()
     const err = vi.fn(); lib.onError(err)
     expect(lib.all()).toEqual([])
-    expect(lib.status()).toEqual({ readOnly: true })
+    expect(lib.status().readOnly).toBe(true)
     lib.upsert(H(5), { n: 'in memory only' })
     expect(lib.get(H(5)).n).toBe('in memory only')
     expect(await lib.flush()).toBe(false)
+    expect(keys()).toEqual([KEY])
     expect(localStorage.getItem(KEY)).toBe(raw)
     expect(err).not.toHaveBeenCalled()
     expect(warn).toHaveBeenCalled()
   })
 
-  it('a blob that is not a library starts fresh', async () => {
+  it('does not load or overwrite an index from a newer version', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    localStorage.setItem(MANIFEST, JSON.stringify({ v: 4, id: 'x', s: {} }))
+    await reload()
+    expect(lib.status().readOnly).toBe(true)
+    lib.upsert(H(5), {})
+    expect(await lib.flush()).toBe(false)
+    expect(JSON.parse(localStorage.getItem(MANIFEST)).v).toBe(4)
+  })
+
+  it('an index with a missing segment opens read-only rather than losing the rest', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    lib.upsert(H(1), { n: 'one' }); await lib.flush()
+    const m = JSON.parse(localStorage.getItem(MANIFEST))
+    m.s[5] = 'gone'
+    localStorage.setItem(MANIFEST, JSON.stringify(m))
+    await reload()
+    expect(lib.status().readOnly).toBe(true)
+  })
+
+  it('a blob that is not a library is left untouched and the page starts fresh', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    await put({ hello: 'world' })
+    localStorage.setItem(KEY, 'not-a-valid-blob!!')
     await reload()
     expect(lib.all()).toEqual([])
     expect(lib.status().readOnly).toBe(false)
     expect(warn).toHaveBeenCalled()
+    lib.upsert(H(1), {}); await lib.flush()
+    expect(localStorage.getItem(KEY)).toBe('not-a-valid-blob!!')
   })
 
   it('keeps an entry it cannot read, untouched, instead of dropping it', async () => {
@@ -240,25 +352,90 @@ describe('library v2: migration from v1', () => {
       return { ...real, identifyAll: (files, name) => { if (name === 'boom') throw new Error('bug'); return real.identifyAll(files, name) } }
     })
     lib = await import('../js/library.js')
+    lib.configure({ backend })
     await lib.load()
     vi.doUnmock('../js/naming.js')
     expect(lib.all().map(e => e.n)).toEqual(['fine'])
     expect(warn).toHaveBeenCalled()
     await lib.flush()
-    expect((await stored()).items.map(e => e.n)).toEqual(['fine', 'boom'])
+    expect(Object.values(await indexDocs()).map(e => e.n).sort()).toEqual(['boom', 'fine'])
     expect(JSON.parse(await lib.exportJSON()).items).toHaveLength(2)
+    expect(lib.syncDocs().map(d => d.n).sort()).toEqual(['boom', 'fine'])
   })
 })
 
-describe('library v2: thumbnails', () => {
-  it('stores identical thumbnails once and restores them all', async () => {
+/* ------------------------------------------------------------- two tiers */
+
+describe('library: index and detail', () => {
+  const files = [{ p: 'Show/Season 1/Show - s01e01.mkv', l: 9e8 }, { p: 'Show/Season 1/Show - s01e01.en.srt', l: 10 }, { p: 'Show/Season 1/Show - s01e02.mkv', l: 9e8 }, { p: 'Show/Sample/sample.mkv', l: 1e6 }, { p: 'Show/poster.jpg', l: 100 }]
+
+  it('after a reload, an entry is partial: its media files, enough for the catalog', async () => {
+    lib.upsert(H(1), { n: 'Show S01', files })
+    const full = build(lib.all())
+    await lib.flush()
+    await reload()
+    const e = lib.get(H(1))
+    expect(e.partial).toBe(true)
+    expect(e.files).toHaveLength(5)
+    expect(Object.keys(e.files).map(Number)).toEqual([0, 2])
+    const part = build(lib.all())
+    expect(part.shows.map(s => [s.title, s.episodes.length])).toEqual(full.shows.map(s => [s.title, s.episodes.length]))
+    expect(e.cls).toMatchObject({ kind: full.entries.get(H(1)).cls.kind, detail: full.entries.get(H(1)).cls.detail })
+    expect((await lib.loadDetail(H(1))).files.map(f => f.p)).toEqual(files.map(f => f.p))
+    expect(e.partial).toBe(false)
+  })
+
+  it('a missing detail record leaves the entry partial, never broken', async () => {
+    lib.upsert(H(1), { n: 'Show S01', files })
+    await lib.flush()
+    await backend.del('files', H(1))
+    await reload()
+    const e = await lib.loadDetail(H(1))
+    expect(e.partial).toBe(true)
+    expect(build(lib.all()).shows).toHaveLength(1)
+    expect(await lib.loadDetail(H(9))).toBeUndefined()
+    lib.upsert(H(1), { files }) // the torrent connected again: the detail is learned again
+    expect(lib.get(H(1)).partial).toBe(false)
+    expect(await backend.get('files', H(1))).toHaveLength(5)
+  })
+
+  it('a detail store that throws counts as missing', async () => {
+    const broken = { ...durable(), get: async () => { throw new Error('blocked') } }
+    lib.upsert(H(1), { n: 'Show S01', files })
+    await lib.flush()
+    lib = await fresh(broken)
+    expect((await lib.loadDetail(H(1))).partial).toBe(true)
+  })
+
+  it('removing a torrent removes its detail', async () => {
+    lib.upsert(H(1), { n: 'x', files })
+    lib.setThumb(H(1), 0, 'data:a')
+    await lib.flush()
+    lib.remove(H(1))
+    await new Promise(r => realSetTimeout(r, 0))
+    expect(await backend.get('files', H(1))).toBeUndefined()
+    expect(await backend.get('art', H(1))).toBeUndefined()
+  })
+
+  it('does not rewrite an unchanged file list', async () => {
+    lib.upsert(H(1), { n: 'x', files })
+    const spy = vi.spyOn(backend, 'put')
+    lib.upsert(H(1), { files: files.map(f => ({ ...f })) })
+    expect(spy).not.toHaveBeenCalled()
+  })
+})
+
+describe('library: thumbnails', () => {
+  it('stores identical thumbnails once and gives them all back', async () => {
     const th = 'data:image/jpeg;base64,' + 'A'.repeat(5000)
     lib.upsert(H(1), { files: Array.from({ length: 10 }, (_, i) => ({ p: `Al/${i + 1} - t.mp3`, l: 1, th })) })
     await lib.flush()
-    const json = JSON.stringify(await stored())
-    expect(json.split(th).length - 1).toBe(1)
+    await new Promise(r => realSetTimeout(r, 0))
+    expect(JSON.stringify(await backend.get('art', H(1))).split(th).length - 1).toBe(1)
     await reload()
-    expect(lib.get(H(1)).files.every(f => f.th === th)).toBe(true)
+    expect(lib.cachedThumb(H(1) + ':3')).toBeUndefined() // not loaded yet
+    expect(await lib.thumb(H(1) + ':3')).toBe(th)
+    expect(lib.cachedThumb(H(1) + ':9')).toBe(th)
   })
 
   it('ignores a thumbnail reference that does not point back', async () => {
@@ -267,35 +444,45 @@ describe('library v2: thumbnails', () => {
     expect(lib.get(H(1)).files.map(f => f.th)).toEqual([undefined, undefined])
   })
 
-  it('sheds thumbnails, including shared ones, when storage is full, then reports', async () => {
-    const noise = n => Array.from({ length: n }, (_, i) => ((i * 2654435761) >>> 0).toString(36)).join('')
-    lib.upsert(H(1), { files: [{ p: 'a.mp3', l: 1, th: noise(1500) }, { p: 'b.mp3', l: 1, th: noise(1500) }] })
-    localStorage.quota = 1200
-    expect(await lib.flush()).toBe(true)
-    expect(lib.get(H(1)).files.map(f => f.th)).toEqual([undefined, undefined])
-    const err = vi.fn(); lib.onError(err)
-    lib.upsert(H(2), { n: 'x'.repeat(5000) })
-    localStorage.quota = 10
-    expect(await lib.flush()).toBe(false)
-    expect(err).toHaveBeenCalledTimes(1)
-  })
-
-  it('setThumb sets the file and, if it has none, the torrent', () => {
+  it('setThumb sets the file and, if it has none, the torrent', async () => {
     lib.upsert(H(1), { files: [{ p: 'a.mkv', l: 1 }, { p: 'b.mkv', l: 1 }] })
     lib.setThumb(H(1), 1, 'data:b')
-    expect(lib.get(H(1))).toMatchObject({ th: 'data:b' })
+    expect(lib.get(H(1)).th).toBe(H(1))
+    expect(await lib.thumb(H(1))).toBe('data:b')
     lib.setThumb(H(1), 0, 'data:a')
-    expect(lib.get(H(1)).th).toBe('data:b')
+    expect(await lib.thumb(H(1))).toBe('data:b')
     lib.setThumb(H(1), null, 'data:own')
-    expect(lib.get(H(1)).th).toBe('data:own')
+    expect(await lib.thumb(H(1))).toBe('data:own')
     lib.setThumb(H(1), 7, 'data:x') // no such file
     lib.setThumb(H(9), 0, 'data:x') // no such entry
     lib.setThumb(H(1), 0, null)
-    expect(lib.get(H(1)).files[0].th).toBe('data:a')
+    expect(await lib.thumb(H(1) + ':0')).toBe('data:a')
+  })
+
+  it('sheds pictures of the oldest entries when the detail store is full, then reports once', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    let room = 2
+    const full = { ...durable() }
+    const realPut = full.put
+    full.put = async (s, k, v) => { if (s === 'art' && room <= 0) throw Object.assign(new Error('full'), { name: 'QuotaExceededError' }); if (s === 'art') room--; return realPut(s, k, v) }
+    full.del = async s => { if (s === 'art') room++ }
+    lib = await fresh(full)
+    const err = vi.fn(); lib.onError(err)
+    vi.setSystemTime(1000); lib.upsert(H(1), {}); lib.setThumb(H(1), null, 'data:1')
+    vi.setSystemTime(2000); lib.upsert(H(2), {}); lib.setThumb(H(2), null, 'data:2')
+    await new Promise(r => realSetTimeout(r, 0))
+    vi.setSystemTime(3000); lib.upsert(H(3), {}); lib.setThumb(H(3), null, 'data:3')
+    await vi.waitFor(() => expect(lib.get(H(1)).th).toBeUndefined())
+    expect(lib.get(H(3)).th).toBe(H(3))
+    expect(err).not.toHaveBeenCalled()
+    full.put = async () => { throw Object.assign(new Error('full'), { name: 'QuotaExceededError' }) }
+    full.del = async () => {}
+    lib.setThumb(H(3), null, 'data:again')
+    await vi.waitFor(() => expect(err).toHaveBeenCalledWith('quota'))
   })
 })
 
-describe('library v2: learning, progress, overrides', () => {
+describe('library: learning, progress, overrides', () => {
   beforeEach(() => lib.upsert(H(1), { n: 'Pack', files: [{ p: 'Band/Album/01 - Song.mp3', l: 1 }, { p: 'Movie (2010).mkv', l: 1 }] }))
 
   it('derives metadata for every file on upsert', () => {
@@ -303,7 +490,7 @@ describe('library v2: learning, progress, overrides', () => {
     expect(lib.get(H(1)).cls).toBeTruthy()
   })
 
-  it('learn() merges tags and recomputes', () => {
+  it('learn() merges tags and recomputes, and what was learned survives a reload', async () => {
     const m = lib.learn(H(1), 0, { title: 'Tagged', disc: 2, tg: 1, picture: 'not a key', artist: '' })
     expect(m).toMatchObject({ title: 'Tagged', disc: 2, tagged: true })
     expect(lib.get(H(1)).files[0].x).toEqual({ title: 'Tagged', disc: 2, tg: 1 })
@@ -311,6 +498,9 @@ describe('library v2: learning, progress, overrides', () => {
     expect(lib.get(H(1)).files[0].x).toEqual({ title: 'Tagged', disc: 2, tg: 1, dur: 180 })
     expect(lib.learn(H(1), 9, {})).toBeNull()
     expect(lib.learn(H(9), 0, {})).toBeNull()
+    await lib.flush(); await reload()
+    expect(lib.get(H(1)).files[0].m.title).toBe('Tagged')
+    expect((await lib.loadDetail(H(1))).files[0].x.dur).toBe(180)
   })
 
   it('counts 90% played as watched, 89% as in progress', () => {
@@ -339,14 +529,14 @@ describe('library v2: learning, progress, overrides', () => {
     expect(lib.get(H(1)).ov[1]).toEqual({ type: 'episode', show: 'Clips', season: 2, episode: 3 })
     expect(lib.get(H(1)).files[1].m).toMatchObject({ type: 'episode', show: 'Clips' })
     await lib.flush(); await reload()
-    expect(lib.get(H(1)).files[1].m.type).toBe('episode')
+    expect(lib.get(H(1)).files[1].m.type).toBe('episode') // from the index alone
     lib.setOverride(H(1), 1, null)
     expect(lib.get(H(1)).files[1].m.type).toBe('movie')
     lib.setOverride(H(1), 1, { type: 'bogus' })
     expect(lib.get(H(1)).ov[1]).toBeUndefined()
     lib.setOverride(H(1), 9, { type: 'movie' }) // no such file
     await lib.flush()
-    expect((await stored()).items[0].ov).toBeUndefined() // empty maps are not written
+    expect((await indexDocs())[H(1)].ov).toBeUndefined() // empty maps are not written
   })
 
   it('bumps the revision on every change, quiet ones included', () => {
@@ -369,22 +559,217 @@ describe('library v2: learning, progress, overrides', () => {
   })
 })
 
-describe('library v2: export and import', () => {
-  it('exports v2 and imports both v1 arrays and v2 exports', async () => {
-    lib.upsert(H(1), { n: 'one', files: [{ p: 'a.mkv', l: 1, th: 'data:t' }, { p: 'b.mkv', l: 1, th: 'data:t' }] })
-    const text = await lib.exportJSON()
-    expect(JSON.parse(text)).toMatchObject({ v: 2, cols: [] })
-    lib.clear()
-    expect(await lib.importJSON(text)).toBe(1)
-    expect(lib.get(H(1)).files[1].th).toBe('data:t')
-    expect(await lib.importJSON(JSON.stringify(V1))).toBe(1) // H(1) is already there; H(2) is new
-    expect(lib.get(H(2)).n).toBe('No files yet')
-    await expect(lib.importJSON(JSON.stringify({ v: 9 }))).rejects.toThrow('newer')
-    await expect(lib.importJSON('{"x":1}')).rejects.toThrow('Not a library')
+/* ---------------------------------------------------------------- stamps */
+
+describe('library: stamps and tombstones', () => {
+  it('stamps only what changes what is synced; a resume point is a quiet change', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(10_000)
+    const stamps = []; lib.onStamp((id, kind) => stamps.push([id, kind]))
+    lib.upsert(H(1), { n: 'x', files: [{ p: 'm.mkv', l: 1 }] })
+    await lib.flush()
+    expect(stamps).toEqual([[H(1), 'normal']])
+    expect(lib.get(H(1)).u).toBe(10_000)
+    vi.setSystemTime(20_000)
+    lib.upsert(H(1), { n: 'x', files: [{ p: 'm.mkv', l: 1 }] }) // the same again, as when a torrent is reopened
+    await lib.flush()
+    expect(stamps).toHaveLength(1)
+    lib.setProgress(H(1), 0, 100, 1000)
+    await lib.flush()
+    expect(stamps[1]).toEqual([H(1), 'quiet'])
+    lib.setThumb(H(1), 0, 'data:x') // local to this browser: written, never stamped
+    await lib.flush()
+    expect(stamps).toHaveLength(2)
+    expect((await indexDocs())[H(1)].t).toEqual([1, 0])
+    lib.setWatched(H(1), 0, true)
+    await lib.flush()
+    expect(stamps[2]).toEqual([H(1), 'normal'])
+    expect(lib.get(H(1)).u).toBe(20_001) // same millisecond as the quiet stamp: moved one past it
+  })
+
+  it('a stamp never goes back, even if the clock does', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(50_000)
+    lib.upsert(H(1), { n: 'a' }); await lib.flush()
+    vi.setSystemTime(10_000)
+    lib.upsert(H(1), { n: 'b' }); await lib.flush()
+    expect(lib.get(H(1)).u).toBe(50_001)
+  })
+
+  it('removing leaves a stamped tombstone; re-adding brings the torrent back', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(10_000)
+    lib.upsert(H(1), { n: 'x' }); await lib.flush()
+    vi.setSystemTime(20_000)
+    lib.remove(H(1)); await lib.flush()
+    expect((await indexDocs())[H(1)]).toEqual({ h: H(1), u: 20_000, x: 1 })
+    expect(lib.syncDocs()).toContainEqual({ h: H(1), u: 20_000, x: 1 })
+    vi.setSystemTime(30_000)
+    lib.upsert(H(1), { n: 'back' }); await lib.flush()
+    expect((await indexDocs())[H(1)]).toMatchObject({ n: 'back', u: 30_000 })
+  })
+
+  it('tombstones are kept 180 days, then purged', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(1_000_000)
+    lib.upsert(H(1), {}); lib.remove(H(1)); await lib.flush()
+    vi.setSystemTime(1_000_000 + 179 * 86400000)
+    await reload()
+    expect((await indexDocs())[H(1)]).toBeTruthy()
+    vi.setSystemTime(1_000_000 + 181 * 86400000)
+    await reload(); await lib.flush()
+    expect((await indexDocs())[H(1)]).toBeUndefined()
   })
 })
 
-describe('library v2: size', () => {
+/* -------------------------------------------------- documents from the bridge */
+
+describe('library: applying documents from elsewhere', () => {
+  const doc = (n, u, more = {}) => ({ h: H(n), u, n: 'remote ' + n, added: 1, opened: 1, ...more })
+
+  it('adopts newer documents without stamping them (no echo), and counts arrivals', async () => {
+    const stamps = vi.fn(); lib.onStamp(stamps)
+    lib.upsert(H(1), { n: 'local' }); await lib.flush()
+    const u = lib.get(H(1)).u
+    const r = lib.applyRemote([doc(1, u + 10), doc(2, 5), { h: 'bad', u: 1 }, null, { h: H(3) + '.fl', u: 1, files: [] }])
+    expect(r).toEqual({ applied: [H(1), H(2)], arrived: 1, arrivedIds: [H(2)] })
+    expect(lib.get(H(1)).n).toBe('remote 1')
+    await lib.flush()
+    expect(stamps).toHaveBeenCalledTimes(1) // only the local upsert
+    expect((await indexDocs())[H(2)].u).toBe(5)
+  })
+
+  it('keeps ours when it is newer or equal, unless the document answers what we sent', async () => {
+    lib.upsert(H(1), { n: 'local' }); await lib.flush()
+    const u = lib.get(H(1)).u
+    expect(lib.applyRemote([doc(1, u - 1)]).applied).toEqual([])
+    expect(lib.applyRemote([doc(1, u)]).applied).toEqual([]) // a tie keeps what is here
+    // the bridge clamped our future stamp, or kept its side of a tie: adopt, it answers what we sent
+    expect(lib.applyRemote([doc(1, u - 100)], new Map([[H(1), u]])).applied).toEqual([H(1)])
+    expect(lib.get(H(1)).u).toBe(u - 100)
+    // but not when ours changed after we sent it
+    lib.upsert(H(1), { n: 'changed since' })
+    expect(lib.applyRemote([doc(1, u - 50)], new Map([[H(1), u - 100]])).applied).toEqual([])
+    expect(lib.get(H(1)).n).toBe('changed since')
+  })
+
+  it('identical content with keys in another order is not a change', async () => {
+    lib.applyRemote([{ h: H(1), u: 5, n: 'a', added: 1, opened: 1 }])
+    expect(lib.applyRemote([{ opened: 1, added: 1, n: 'a', u: 5, h: H(1) }], new Map([[H(1), 5]])).applied).toEqual([])
+  })
+
+  it('a tombstone removes the torrent and its detail; an expired one for nothing here is ignored', async () => {
+    lib.upsert(H(1), { n: 'x', files: [{ p: 'a.mkv', l: 1 }] }); await lib.flush()
+    lib.applyRemote([{ h: H(1), u: Date.now() + 1000, x: 1 }, { h: H(2), u: 1, x: 1 }])
+    expect(lib.has(H(1))).toBe(false)
+    await new Promise(r => realSetTimeout(r, 0))
+    expect(await backend.get('files', H(1))).toBeUndefined()
+    await lib.flush()
+    expect((await indexDocs())[H(2)]).toBeUndefined()
+  })
+
+  it('keeps this browser\'s local fields when a newer copy arrives', async () => {
+    lib.upsert(H(1), { n: 'x', files: [{ p: 'a.mkv', l: 1 }] })
+    lib.setThumb(H(1), 0, 'data:a')
+    await lib.flush()
+    const d = lib.wireDoc(H(1))
+    expect(d.t).toBeUndefined() // never sent
+    lib.applyRemote([{ ...d, u: d.u + 5, n: 'renamed' }])
+    expect(lib.get(H(1)).th).toBe(H(1))
+    expect(lib.wireDoc(H(9))).toBeNull()
+  })
+
+  it('adopts _cols and settles an unsaved local change before comparing', async () => {
+    lib.applyRemote([{ h: '_cols', u: 9, cols: [{ id: 'c' }] }])
+    expect(lib.syncDocs().find(d => d.h === '_cols')).toEqual({ h: '_cols', u: 9, cols: [{ id: 'c' }] })
+    lib.upsert(H(1), { n: 'pending' }) // not flushed: stamped now, so an older remote copy loses
+    expect(lib.applyRemote([doc(1, 5)]).applied).toEqual([])
+  })
+
+  it('a read-only library takes nothing', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    localStorage.setItem(MANIFEST, JSON.stringify({ v: 4, id: 'x', s: {} }))
+    await reload()
+    expect(lib.applyRemote([doc(1, 5)]).applied).toEqual([])
+  })
+})
+
+describe('library: file list backups', () => {
+  it('offers the full list as an attachment until it is marked backed up', async () => {
+    lib.upsert(H(1), { n: 'x', added: 77, files: [{ p: 'a.mkv', l: 1 }, { p: 'a.srt', l: 2 }] })
+    lib.upsert(H(2), { n: 'no files yet' })
+    expect(lib.needsBackup()).toEqual([H(1)])
+    expect(await lib.fileListDoc(H(1))).toEqual({ h: H(1) + '.fl', u: 77, files: [['a.mkv', 1], ['a.srt', 2]] })
+    expect(await lib.fileListDoc(H(2))).toBeNull()
+    lib.markBackedUp(H(1))
+    expect(lib.needsBackup()).toEqual([])
+    await lib.flush(); await reload()
+    expect(lib.needsBackup()).toEqual([])
+    expect(lib.wireDoc(H(1)).fb).toBeUndefined()
+    expect((await lib.fileListDoc(H(1))).files).toHaveLength(2) // from the detail tier
+  })
+
+  it('restores a file list fetched from the bridge into the detail tier', async () => {
+    lib.applyRemote([{ h: H(1), u: 5, n: 'x', added: 1, opened: 1, fc: 2, mf: [[0, 'a.mkv', 1]] }])
+    expect(lib.get(H(1)).partial).toBe(true)
+    expect(await lib.restoreFileList({ h: H(1) + '.fl', files: [['a.mkv', 1]] })).toBe(false) // wrong length
+    expect(await lib.restoreFileList({ h: H(1) + '.fl', files: [['a.mkv', 1], [3, 'x']] })).toBe(false)
+    expect(await lib.restoreFileList({ h: H(9) + '.fl', files: [] })).toBe(false)
+    expect(await lib.restoreFileList({ h: H(1) + '.fl', files: [['a.mkv', 1], ['a.srt', 2]] })).toBe(true)
+    expect(lib.get(H(1)).partial).toBe(false)
+    expect(await backend.get('files', H(1))).toEqual([['a.mkv', 1], ['a.srt', 2]])
+    expect(lib.needsBackup()).toEqual([])
+  })
+})
+
+/* -------------------------------------------------------------- two tabs */
+
+describe('library: two tabs', () => {
+  it('a tab merges what another tab saved, and neither loses the other\'s changes', async () => {
+    const a = lib
+    a.upsert(H(1), { n: 'one' }); await a.flush()
+    const b = await fresh()
+    a.upsert(H(2), { n: 'from a' })
+    b.upsert(H(3), { n: 'from b' })
+    await a.flush()
+    await b.flush() // b commits over a's commit: merges it first
+    expect(b.has(H(2))).toBe(true)
+    expect(await a.refresh()).toBeGreaterThan(0)
+    expect([...a.all()].map(e => e.h).sort()).toEqual([H(1), H(2), H(3)])
+    expect(await a.refresh()).toBe(0)
+    const c = await fresh()
+    expect(c.all()).toHaveLength(3)
+  })
+
+  it('the newer stamp wins when both tabs changed the same torrent', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(1000)
+    const a = lib
+    a.upsert(H(1), { n: 'one' }); await a.flush()
+    const b = await fresh()
+    vi.setSystemTime(2000); a.upsert(H(1), { n: 'a' }); await a.flush()
+    vi.setSystemTime(3000); b.upsert(H(1), { n: 'b' }); await b.flush()
+    await a.refresh()
+    expect(a.get(H(1)).n).toBe('b')
+    vi.setSystemTime(4000); a.upsert(H(1), { n: 'a2' })
+    vi.setSystemTime(3500); await b.refresh()
+    expect(b.get(H(1)).n).toBe('b') // a's change is not saved yet
+  })
+})
+
+/* ---------------------------------------------------------------- search */
+
+describe('library: search', () => {
+  it('the index follows upsert, update and remove', () => {
+    lib.upsert(H(1), { n: 'Pack', files: [{ p: 'Alien (1979)/Alien.1979.1080p.mkv', l: 2e9 }] })
+    expect(lib.search('alien').hits.map(x => x.id)).toContain(H(1) + ':0')
+    expect(lib.search('alien year:1979').hits.map(x => x.id)).toEqual([H(1) + ':0'])
+    lib.setWatched(H(1), 0, true)
+    expect(lib.search('is:watched').hits.map(x => x.id)).toEqual([H(1) + ':0'])
+    lib.setOverride(H(1), 0, { type: 'movie', title: 'Aliens', year: 1986 })
+    expect(lib.search('year:1979').hits).toEqual([])
+    expect(lib.search('aliens').hits.map(x => x.id)).toContain(H(1) + ':0')
+    lib.remove(H(1))
+    expect(lib.search('alien').hits).toEqual([])
+  })
+})
+
+describe('library: size', () => {
   it('derives a 5,000-file library quickly', async () => {
     const files = Array.from({ length: 5000 }, (_, i) => ({ p: `Show/Season ${1 + (i % 9)}/Show - s0${1 + (i % 9)}e${String(i % 99).padStart(2, '0')} - Title.mkv`, l: 1e9 }))
     const t0 = performance.now()
@@ -395,7 +780,7 @@ describe('library v2: size', () => {
   })
 })
 
-describe('library v2: prefs', () => {
+describe('library: prefs', () => {
   it('migrate() gives v1 and pre-prefs v2 payloads empty prefs, and keeps only short scalars', () => {
     expect(lib.migrate([]).prefs).toEqual({})
     expect(lib.migrate({ v: 2, items: [] }).prefs).toEqual({})
@@ -407,34 +792,32 @@ describe('library v2: prefs', () => {
     expect(Object.keys(lib.migrate({ v: 2, items: [], prefs: many }).prefs)).toHaveLength(32)
   })
 
-  it('saves a pref inside the library blob, with no other storage key, and reads it back', async () => {
+  it('saves a pref in the index manifest, with no other storage key, and reads it back', async () => {
     expect(lib.pref('noBridge')).toBeUndefined()
     lib.setPref('noBridge', 1)
     expect(lib.pref('noBridge')).toBe(1)
     await lib.flush()
-    expect([...localStorage.m.keys()]).toEqual(['mote:library:v1'])
-    vi.resetModules()
-    const again = await import('../js/library.js')
-    await again.load()
-    expect(again.pref('noBridge')).toBe(1)
-    again.setPref('noBridge', null)
-    expect(again.pref('noBridge')).toBeUndefined()
-    again.setPref('bad', { x: 1 }) // not a scalar: dropped
-    expect(again.pref('bad')).toBeUndefined()
+    expect(keys()).toEqual([MANIFEST])
+    await reload()
+    expect(lib.pref('noBridge')).toBe(1)
+    lib.setPref('noBridge', null)
+    expect(lib.pref('noBridge')).toBeUndefined()
+    lib.setPref('bad', { x: 1 }) // not a scalar: dropped
+    expect(lib.pref('bad')).toBeUndefined()
   })
 
-  it('writes no prefs field while there are none, so existing blobs stay identical', async () => {
-    lib.upsert(H(1), { n: 'one' })
-    await lib.flush()
-    const raw = JSON.parse(new TextDecoder().decode(await inflate(b64uDecode(localStorage.getItem('mote:library:v1')))))
-    expect('prefs' in raw).toBe(false)
+  it('carries prefs over from the old blob', async () => {
+    await put({ v: 2, items: [], cols: [], prefs: { noBridge: 1 } })
+    await reload()
+    expect(lib.pref('noBridge')).toBe(1)
   })
 
-  it('never exports prefs and ignores them on import; clear() keeps them', async () => {
+  it('never exports or syncs prefs and ignores them on import; clear() keeps them', async () => {
     lib.setPref('noBridge', 1)
     lib.upsert(H(1), { n: 'one' })
     const text = await lib.exportJSON()
     expect('prefs' in JSON.parse(text)).toBe(false)
+    expect(JSON.stringify(lib.syncDocs())).not.toContain('noBridge')
     lib.clear()
     expect(lib.pref('noBridge')).toBe(1)
     lib.setPref('noBridge', null)

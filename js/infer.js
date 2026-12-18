@@ -124,11 +124,13 @@ function labelOf (m) {
   return m.title
 }
 
-// Describe the whole torrent from its files.
-export function classifyTorrent (files) {
+// Describe the whole torrent from its files. extra: counts by kind of files not in `files` (the
+// library index keeps only media files; it counts the rest).
+export function classifyTorrent (files, extra = null) {
   const c = { video: 0, audio: 0, image: 0, other: 0, subtitle: 0, text: 0 }
   let size = 0
   for (const f of files) { c[f.m.kind] = (c[f.m.kind] || 0) + 1; size += f.l }
+  for (const [k, n] of Object.entries(extra || {})) if (Number.isInteger(n) && n > 0) c[k] = (c[k] || 0) + n
   const media = c.video + c.audio
   let kind = 'other'
   let detail = ''

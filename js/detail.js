@@ -1,0 +1,132 @@
+// The detail tier: what the library index (localStorage) leaves out because it is heavy and only
+// needed when something is opened. Full file lists and thumbnails, keyed by info-hash, loaded on
+// demand and kept in a small in-memory cache. The storage behind it is a backend:
+//
+//   idb.js         IndexedDB (durable; the normal case)
+//   memoryBackend  a Map, for when IndexedDB is unavailable or blocked (private modes, some
+//                  Firefox setups): this tab keeps what it learns, and after a reload the page
+//                  works from the index alone and learns the detail again when a torrent is opened.
+//
+// Records:  files/<hash> = [[path, length], ...]   (learned tags live in the index, not here)
+//           art/<hash>   = { e?: pic, f: { <idx>: pic } }   pic: a data: URL, or a number naming
+//                          another file of the same record whose picture is identical (stored once)
+// Thumbnail keys, as the in-memory library hands them out: '<hash>' (the torrent's) or '<hash>:<idx>'.
+export const STORES = ['files', 'art']
+export const SHED_ATTEMPTS = 12
+
+export function memoryBackend () {
+  const m = Object.fromEntries(STORES.map(s => [s, new Map()]))
+  return {
+    durable: false,
+    get: async (s, k) => m[s].get(k),
+    put: async (s, k, v) => { m[s].set(k, v) },
+    putMany: async (s, list) => { for (const [k, v] of list) m[s].set(k, v) },
+    del: async (s, k) => { m[s].delete(k) },
+    keys: async s => [...m[s].keys()]
+  }
+}
+
+class Lru {
+  constructor (max) { this.max = max; this.m = new Map() }
+  has (k) { return this.m.has(k) }
+  get (k) { const v = this.m.get(k); if (this.m.has(k)) { this.m.delete(k); this.m.set(k, v) } return v }
+  set (k, v) { this.m.delete(k); this.m.set(k, v); if (this.m.size > this.max) this.m.delete(this.m.keys().next().value) }
+  delete (k) { this.m.delete(k) }
+}
+
+export const isQuota = err => /quota/i.test(err?.name || '') || /quota/i.test(err?.message || '')
+export const thumbKey = (h, i) => i == null ? h : h + ':' + i
+function parseKey (key) {
+  const at = String(key).indexOf(':')
+  return at < 0 ? { h: key, i: null } : { h: key.slice(0, at), i: +key.slice(at + 1) }
+}
+// A picture out of an art record: e or f[i], following one reference.
+export function picOf (rec, i) {
+  if (!rec) return null
+  const v = i == null ? rec.e : rec.f?.[i]
+  const pic = typeof v === 'number' ? rec.f?.[v] : v
+  return typeof pic === 'string' && pic ? pic : null
+}
+// Art record with `pic` set for file i (null: the torrent's own), stored once if a sibling has it.
+export function withPic (rec, i, pic) {
+  const out = { ...(rec?.e != null ? { e: rec.e } : {}), f: { ...(rec?.f || {}) } }
+  const same = Object.keys(out.f).find(k => typeof out.f[k] === 'string' && out.f[k] === pic)
+  if (i == null) out.e = same != null ? +same : pic
+  else if (same == null || +same === i) out.f[i] = pic
+  else out.f[i] = +same
+  return out
+}
+
+/**
+ * backend: as above, or null (no detail store at all). opts.onError(kind, err): a write failed
+ * for good (kind 'quota' | 'write'). opts.shed(): free room for thumbnails (delete the oldest
+ * entries' art); resolves false when there is nothing left to shed.
+ */
+export function createDetail (backend, { cache = 64, onError = () => {}, shed = async () => false } = {}) {
+  const files = new Lru(cache)
+  const art = new Lru(cache * 4)
+  const chain = new Map()
+
+  async function read (store, lru, h) {
+    if (lru.has(h)) return lru.get(h)
+    let v
+    try { v = (await backend?.get(store, h)) ?? null } catch { v = null }
+    lru.set(h, v)
+    return v
+  }
+
+  async function write (store, h, v, lru, sheddable) {
+    if (!backend) return false
+    lru.set(h, v)
+    for (let attempt = 0; ; attempt++) {
+      try { await backend.put(store, h, v); return true } catch (err) {
+        if (isQuota(err) && sheddable && attempt < SHED_ATTEMPTS && await shed()) continue
+        onError(isQuota(err) ? 'quota' : 'write', err)
+        return false
+      }
+    }
+  }
+
+  return {
+    get available () { return !!backend },
+    get durable () { return !!backend?.durable },
+    /** -> [[path, length]] or null when the store does not have it. */
+    files: h => read('files', files, h),
+    cachedFiles: h => files.has(h) ? files.get(h) : undefined,
+    putFiles: (h, list) => write('files', h, list, files, false),
+    art: h => read('art', art, h),
+    /** undefined: not loaded yet (call thumb()); null: there is none. */
+    cachedThumb (key) { const { h, i } = parseKey(key); return art.has(h) ? picOf(art.get(h), i) : undefined },
+    async thumb (key) {
+      const { h, i } = parseKey(key)
+      await chain.get(h)?.catch(() => {}) // a picture being saved right now is the one to give
+      return picOf(await read('art', art, h), i)
+    },
+    // One art record holds every picture of a torrent: read-modify-write, one at a time per torrent.
+    putThumb (h, i, pic) {
+      const run = (chain.get(h) || Promise.resolve()).then(async () => {
+        const rec = withPic(await read('art', art, h), i, pic)
+        return write('art', h, rec, art, true)
+      })
+      chain.set(h, run)
+      run.finally(() => { if (chain.get(h) === run) chain.delete(h) })
+      return run
+    },
+    async dropArt (h) { art.set(h, null); try { await backend?.del('art', h) } catch { /* gone anyway */ } },
+    async remove (h) {
+      files.delete(h); art.delete(h)
+      for (const s of STORES) { try { await backend?.del(s, h) } catch { /* nothing to remove */ } }
+    },
+    async keys (store) { try { return (await backend?.keys(store)) || [] } catch { return [] } },
+    // Many records at once (migration): one transaction where the backend can.
+    async putMany (store, list) {
+      if (!backend) return false
+      try {
+        if (backend.putMany) await backend.putMany(store, list)
+        else for (const [k, v] of list) await backend.put(store, k, v)
+        for (const [k, v] of list) (store === 'files' ? files : art).set(k, v)
+        return true
+      } catch (err) { onError(isQuota(err) ? 'quota' : 'write', err); return false }
+    }
+  }
+}
