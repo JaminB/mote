@@ -83,7 +83,7 @@ const dirOf = p => p.slice(0, Math.max(0, p.lastIndexOf('/')))
 const baseOf = p => p.slice(p.lastIndexOf('/') + 1)
 const cutAtTech = s => { let cut = s.length; for (const rx of TECH) { const r = s.match(rx); if (r && r.index < cut) cut = r.index } return s.slice(0, cut) }
 const tidy = s => clean(s).replace(/^[\s\-–:]+|[\s\-–:]+$/g, '')
-const bad = s => !s || s.length < 2 || /^\s*(?:e|ep|episode)?\s*\d{1,3}\s*$/i.test(s) || /^S\d{1,2}[ ._-]?E\d{1,3}/i.test(s) || SEASON_DIR.test(s)
+const bad = s => !s || /^\s*(?:e|ep|episode)?\s*\d{1,3}\s*$/i.test(s) || /^S\d{1,2}[ ._-]?E\d{1,3}/i.test(s) || SEASON_DIR.test(s)
 
 /* ------------------------------------------------------------------ identify */
 
@@ -157,23 +157,25 @@ function video (dirs, fname, length, edition) {
 function episodeFromToken (m, norm, ep, dirs) {
   const before = norm.slice(0, ep.index)
   const showDir = dirs.find(d => !SEASON_DIR.test(d) && !SPECIALS_DIR.test(d) && !EXTRA_FOLDERS[folderKey(d)])
-  let year = yearIn(before)
-  if (!year && showDir) year = yearIn(clean(showDir), true)
+  // the show is what comes before the token, minus a trailing year; a name that is only a year
+  // ("1923") is a title, not a year
+  const ys = [...before.matchAll(/(?:^|[\s(])((?:19|20)\d{2})\)?(?=\s|$)/g)].filter(y => y.index > 0)
+  const ly = ys[ys.length - 1]
+  let year = ly ? +ly[1] : undefined
+  if (!year && showDir) year = yearIn(clean(showDir))
   delete m.year
   if (year) { m.showYear = year; m.year = year }
-  if (bad(m.show)) {
-    const s = showDir && tidy(showDir.replace(/\s*\(\d{4}\)\s*$/, ''))
-    if (s && !bad(s)) { m.show = titleCase(s); m.title = m.show } else delete m.show
-  }
+  const named = tidy(ly ? before.slice(0, ly.index) : before)
+  const fromDir = showDir && tidy(showDir.replace(/\s*\(\d{4}\)\s*$/, ''))
+  const show = !bad(named) ? named : !bad(fromDir) ? fromDir : ''
+  if (show) { m.show = titleCase(show); m.title = m.show } else delete m.show
   const t = tidy(cutAtTech(norm.slice(ep.index + ep[0].length)))
   if (t) m.epTitle = t
 }
 
-// The last year in the show part of a name ("Doctor Who (2005)", "Show.2010.S01E01"); a name that
-// is only a year ("1923") is a title, not a year.
-function yearIn (s, parensOnly = false) {
-  const rx = parensOnly ? /\(((?:19|20)\d{2})\)/g : /(?:^|[\s(])((?:19|20)\d{2})\)?(?=\s|$)/g
-  const ys = [...s.matchAll(rx)].filter(y => parensOnly || y.index > 0)
+// A show folder's year: "Doctor Who (2005)". Only in parentheses, so "1923" stays a name.
+function yearIn (s) {
+  const ys = [...s.matchAll(/\(((?:19|20)\d{2})\)/g)]
   return ys.length ? +ys[ys.length - 1][1] : undefined
 }
 
@@ -204,7 +206,7 @@ function seasonFolderEpisode (m, norm, dirs) {
   delete m.year
   const showDir = dirs.slice(0, si).reverse().find(d => !EXTRA_FOLDERS[folderKey(d)])
   if (showDir) {
-    const year = yearIn(clean(showDir), true)
+    const year = yearIn(clean(showDir))
     if (year) { m.showYear = year; m.year = year }
     m.show = titleCase(tidy(showDir.replace(/\s*\(\d{4}\)\s*$/, '')))
     m.title = m.show

@@ -49,6 +49,13 @@ describe('parseFile: video', () => {
   })
 })
 
+describe('title case', () => {
+  it('capitalises words without breaking accents or apostrophes', () => {
+    expect(parseFile('amélie.2001.mkv').title).toBe('Amélie')
+    expect(parseFile('greys.o\'brien.and.grey\'s.2001.mkv').title).toBe('Greys O\'brien And Grey\'s')
+  })
+})
+
 describe('parseFile: audio', () => {
   it('reads artist/album/track from folders', () => {
     const m = parseFile('Björk/Homogenic (1997)/03 - Jóga.flac')

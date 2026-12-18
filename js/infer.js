@@ -28,7 +28,8 @@ export const RX = {
 const SRC = { webdl: 'WEB-DL', webrip: 'WEBRip', bluray: 'BluRay', bdrip: 'BDRip', brrip: 'BRRip', hdtv: 'HDTV', dvdrip: 'DVDRip', hdrip: 'HDRip', remux: 'Remux', hdcam: 'CAM', camrip: 'CAM', telesync: 'TS', amzn: 'Amazon', nf: 'Netflix', dsnp: 'Disney+', hmax: 'Max' }
 const SERVICES = new Set(['amzn', 'nf', 'dsnp', 'hmax'])
 export const clean = s => s.replace(/[._]+/g, ' ').replace(/\s+/g, ' ').replace(/^[\s\-–]+|[\s\-–]+$/g, '').trim()
-export const title = s => s.replace(/\b([a-z])([a-z']*)/gi, (m, a, b) => (b.length || /^[a-z]$/i.test(m)) ? a.toUpperCase() + b : m)
+// Capitalise the first letter of each word; Unicode-aware, so "amélie" is not "AméLie"
+export const title = s => s.replace(/(^|[^\p{L}\p{N}'’])(\p{L})/gu, (m, pre, c) => pre + c.toUpperCase())
 const stripBrackets = s => s.replace(/^\s*[[(][^\])]*[\])]\s*/, '').replace(/\s*[[(][^\])]*[\])]\s*$/g, '')
 
 export function parseFile (path, length = 0) {
