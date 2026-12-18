@@ -260,6 +260,13 @@ function recheckBridge () {
   rechecking ||= engine.init().then(() => {
     rechecking = null
     if (engine.mode !== 'bridge') return false
+    // Torrents opened before the bridge answered are WebRTC-only objects: drop them so the views
+    // re-open them through the bridge. One that is playing right now is left alone.
+    for (const [hash, t] of [...S.live]) {
+      if (tv?.hash === hash) continue
+      S.live.delete(hash)
+      try { t.destroy({ destroyStore: true }) } catch { /* already gone */ }
+    }
     renderMode()
     toast(recheckMessage(true))
     route()
@@ -1185,7 +1192,9 @@ function tickTheater (mine) {
   if (r.notice && !mine.noticeShown) { mine.noticeShown = true; mine.noticeUntil = now + 6000 }
   // a seek inside what is already buffered finishes at once: do not flash the loader for it
   const since = mine.seek ? mine.seek.since : mine.stall ? mine.stallAt : 0
-  const show = !!r.error || (!r.done && (mine.phase === 'start' || now - since > 300)) || (r.done && now < mine.noticeUntil)
+  // only while something is actually being waited for: ordinary playback with a short buffer is not loading
+  const busy = mine.phase === 'start' || !!mine.seek || !!mine.stall || !!mine.player?.holding
+  const show = !!r.error || (busy && !r.done && (mine.phase === 'start' || now - since > 300)) || (r.done && now < mine.noticeUntil)
   renderLoader(mine, r, show)
   return r
 }
@@ -1384,6 +1393,8 @@ async function fixAudio (mine, auto = false) {
 // "play without sound": stop converting and let the loader finish without it.
 function skipAudio (mine) {
   mine.fx = { phase: 'off' }
+  mine.autoTried = true // an explicit choice: the mid-playback watcher must not start converting again
+  if (mine.fixBtn && !mine.fixing) { mine.fixBtn.textContent = 'fix audio'; mine.fixBtn.disabled = false } // manual retry stays possible
   mine.abort?.abort()
   mine.player?.destroy(); mine.player = null
   if (mine.fixing) import('./fixaudio.js').then(fx => fx.cancel())

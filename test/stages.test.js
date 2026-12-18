@@ -200,6 +200,9 @@ describe('pipeline: images, text and errors', () => {
     expect(r.fraction).toBe(0.5)
     expect(pipeline({ kind: 'image', peers: 1, metadata: true, size: 0 }).fraction).toBeNull()
     expect(pipeline({ kind: 'image', peers: 1, metadata: true, media: { ready: true } }).done).toBe(true)
+    // an empty text file is shown without a single peer or byte: the loader must not sit on "finding peers"
+    expect(pipeline({ kind: 'text', peers: 0, received: 0, metadata: true, size: 0, media: { ready: true } }).done).toBe(true)
+    expect(pipeline({ kind: 'video', peers: 0, received: 0, metadata: true, media: { ready: true, loaded: true, ahead: 9, left: 99 } }).done).toBe(false)
   })
 
   it('loads text without a fraction (only its first megabyte is read)', () => {

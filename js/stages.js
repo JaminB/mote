@@ -41,7 +41,8 @@ const clamp = x => Math.max(0, Math.min(1, x))
 const secs = x => (Math.floor(x * 10) / 10).toFixed(1)
 
 function peersStep (s) {
-  const done = s.peers > 0 || s.received > 0
+  // a file that is already shown needs no peers (an empty text file loads without fetching a byte)
+  const done = s.peers > 0 || s.received > 0 || (s.kind !== 'video' && !!s.media?.ready)
   if (done) return { id: 'peers', label: LABEL.peers, done, detail: s.peers > 0 ? plural(s.peers, 'peer') : 'receiving data' }
   if (s.waited >= NO_PEERS_AFTER) {
     const webrtc = s.mode !== 'bridge'

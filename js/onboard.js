@@ -34,7 +34,7 @@ export function bridgeNotice ({ bridge = false, platform = null, view = 'home', 
 // Words for each answer, kept here so the panel, the banner and the dialog say the same thing.
 export const NOTICE_TEXT = {
   panel: 'Most torrents need the bridge. A browser on its own only reaches WebRTC peers, and most swarms have none.',
-  required: 'This page is not served over https, so the browser cannot stream on its own here. Start the bridge and open its pairing link.',
+  required: 'This browser cannot stream on its own here (that needs https, WebRTC and service workers). Start the bridge and open its pairing link.',
   banner: 'Without the bridge only WebRTC peers are reachable, and most torrents have none.',
   ios: 'iPhone and iPad cannot run the bridge, so this device only reaches WebRTC peers. Many torrents will find none.',
   decline: 'WebRTC peers only. Many torrents will find no peers.'
