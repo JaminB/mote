@@ -79,7 +79,7 @@ function loadStep (s) {
 function audioStep (s) {
   const a = s.audio
   if (!a) return { id: 'audio', label: LABEL.audio, done: false, detail: 'can this browser decode the sound' }
-  const detail = s.fix ? (s.fix.codec ? `${s.fix.codec} needs converting` : 'needs converting') // short: the column is narrow : a === 'ok' ? 'decodable' : 'could not tell; playing as is'
+  const detail = s.fix ? (s.fix.codec ? `${s.fix.codec} needs converting` : 'needs converting') : a === 'ok' ? 'decodable' : 'could not tell; playing as is'
   return { id: 'audio', label: LABEL.audio, done: true, detail }
 }
 
