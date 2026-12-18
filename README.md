@@ -74,6 +74,10 @@ Vendored: `vendor/webtorrent.min.js` and `sw.min.js` (WebTorrent 3.0.21, MIT).
 - The page never names a path: the bridge picks the directories (`%LOCALAPPDATA%\Mote`, `~/Library/Caches/Mote`,
   `~/.cache/mote`, Termux `$HOME`; kept files in `Downloads/Mote`), and writes only verified torrent data, the
   torrent's info dict and its index there.
+- **Library sync.** The bridge keeps a copy of the page's library in `<data>/library.json`, so every browser
+  paired with it (a new browser, a cleared profile, the hosted site and localhost) converges on one library.
+  Each item is merged by its last-change time (last writer wins; deletions are tombstones). The bridge stores
+  the items as JSON without interpreting them. Not available with `--no-cache`.
 - With no page connected for 90 s, playback fetching stops; warm/keep downloads finish, then pause. Nothing seeds
   once there is nothing left to fetch.
 - Routes and JSON: [`bridge/API.md`](bridge/API.md). Flags: `--site <url>`, `--no-open`, `--lan`, `--cache-dir`,
