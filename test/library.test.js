@@ -16,7 +16,13 @@ beforeEach(async () => {
   lib = await import('../js/library.js')
   await lib.load()
 })
-afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers() })
+// Each test gets a fresh storage and a fresh module, but a module instance left over from the test
+// before still holds its save timer, and `localStorage` is looked up when that timer fires: it would
+// write the old test's library into this test's storage. Cancel whatever a test left pending.
+const realSetTimeout = globalThis.setTimeout
+const pending = new Set()
+globalThis.setTimeout = (fn, ms, ...rest) => { const id = realSetTimeout(() => { pending.delete(id); fn(...rest) }, ms); pending.add(id); return id }
+afterEach(() => { for (const id of pending) clearTimeout(id); pending.clear(); vi.unstubAllGlobals(); vi.useRealTimers() })
 
 describe('library', () => {
   it('starts empty', () => { expect(lib.all()).toEqual([]); expect(lib.usage()).toEqual({ bytes: 0, count: 0, limit: 5 * 1024 * 1024 }) })
