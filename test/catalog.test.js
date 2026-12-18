@@ -16,6 +16,16 @@ describe('catalog: movies', () => {
     expect(find(cat, 'movie', 'heat~1995')).toBe(m)
     expect(refOf(cat, a.h, 0)).toEqual({ kind: 'movie', item: m })
   })
+  it('takes the running time from any version that knows it, not only the best one', () => {
+    const a = entry([['Heat (1995) - 1080p.mkv', 8 * GB]], { x: { 0: { dur: 10200 } } })
+    const b = entry([['Heat.1995.2160p.BluRay.mkv', 30 * GB]])
+    const ep = entry([['Show/Season 1/Show - S01E01.mkv', GB], ['Show/Season 1/Show.S01E01.2160p.mkv', 4 * GB]], { x: { 0: { dur: 2700 } } })
+    const cat = build([a, b, ep])
+    expect(cat.movies[0].versions[0].resolution).toBe('2160p')
+    expect(cat.movies[0].dur).toBe(10200)
+    expect(cat.shows[0].episodes[0].dur).toBe(2700)
+  })
+
   it('two versions in one torrent sort by size when the resolution ties', () => {
     const cat = build([entry([['Heat (1995) - A.mkv', 2 * GB], ['Heat (1995) - B.mkv', 5 * GB]])])
     expect(cat.movies[0].versions.map(v => v.label)).toEqual(['B', 'A'])

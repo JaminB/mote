@@ -1,0 +1,95 @@
+import { describe, it, expect } from 'vitest'
+import { build } from '../js/catalog.js'
+import {
+  movieLine, movieTileLine, versionLine, episodeCode, episodeTitle, seasonLabel, showLine, defaultSeason,
+  deckLine, albumLine, trackArtist, subLabel, listState, EXTRA_LABEL, SORT_LABEL
+} from '../js/labels.js'
+import { entry } from './fixtures.js'
+
+describe('movie lines', () => {
+  const one = build([entry(['Dune.Part.Two.2024.2160p.WEB-DL.HDR10.x265-GRP.mkv'], { x: { 0: { dur: 9960 } } })]).movies[0]
+  const two = build([entry(['Heat (1995) - 1080p.mkv', 'Heat (1995) - 2160p.mkv'])]).movies[0]
+  it('detail line', () => {
+    expect(movieLine(one)).toBe('2024 · 2h 46m · 2160p WEB-DL HDR10')
+    expect(movieLine({ versions: [], year: 2001 })).toBe('2001')
+  })
+  it('tile line', () => {
+    expect(movieTileLine(one)).toBe('2024 · 2160p')
+    expect(movieTileLine(two)).toBe('1995 · 2 versions')
+  })
+  it('version line drops a label that repeats the resolution', () => {
+    expect(versionLine(two.versions[0])).toBe('2160p')
+    expect(versionLine({ label: 'Director\'s Cut', resolution: '1080p', source: 'BluRay', vcodec: 'x265', hdr: 'HDR10' })).toBe('Director\'s Cut · 1080p · BluRay · x265 · HDR10')
+    expect(versionLine({})).toBe('file')
+  })
+})
+
+describe('episode labels', () => {
+  it.each([
+    [{ season: 2, episode: 7 }, 'S02 E07', 'Episode 7'],
+    [{ season: 2, episode: 7, title: 'Lockdown' }, 'S02 E07', '7 · Lockdown'],
+    [{ season: 1, episode: 7, episodeEnd: 8 }, 'S01 E07–08', '7–8'],
+    [{ season: 1, episode: 7, episodeEnd: 8, title: 'Two Parter' }, 'S01 E07–08', '7–8 · Two Parter'],
+    [{ season: 2011, date: '2011-11-15' }, '2011-11-15', '2011-11-15'],
+    [{ season: 2011, date: '2011-11-15', title: 'Guest' }, '2011-11-15', '2011-11-15 · Guest'],
+    [{ season: 1, episode: 105, abs: 105 }, 'E105', 'Episode 105']
+  ])('%o', (ep, code, title) => {
+    expect(episodeCode(ep)).toBe(code)
+    expect(episodeTitle(ep)).toBe(title)
+  })
+  it('season pivots', () => {
+    expect(seasonLabel({}, 1)).toBe('season 1')
+    expect(seasonLabel({}, 0)).toBe('specials')
+    expect(seasonLabel({ dated: true }, 2011)).toBe('2011')
+    expect(seasonLabel({ absolute: true }, 1)).toBe('episodes')
+  })
+  it('show line', () => {
+    const s = build([entry(['Lost (2004)/Season 01/Lost - s01e01.mkv', 'Lost (2004)/Season 02/Lost - s02e01.mkv', 'Lost (2004)/Specials/Lost - s00e01.mkv'])]).shows[0]
+    expect(showLine(s)).toBe('2004 · 2 seasons · 3 episodes')
+    const a = build([entry(['Frieren - 01.mkv', 'Frieren - 02.mkv'])]).shows[0]
+    expect(showLine(a)).toBe('2 episodes')
+  })
+  it('a show opens on the season to watch next, else the first', () => {
+    const files = ['S/Season 01/S - s01e01.mkv', 'S/Season 02/S - s02e01.mkv', 'S/Season 02/S - s02e02.mkv']
+    expect(defaultSeason(build([entry(files)]).shows[0])).toBe(1)
+    expect(defaultSeason(build([entry(files, { w: { 0: 5 } })]).shows[0])).toBe(2)
+    expect(defaultSeason(build([entry(files, { pos: { 2: [100, 2000, 9] } })]).shows[0])).toBe(2)
+    expect(defaultSeason({ seasons: [], episodes: [] })).toBeUndefined()
+  })
+})
+
+describe('deck, album, track and subtitle lines', () => {
+  const ep = { season: 2, episode: 7 }
+  it('deckLine', () => {
+    expect(deckLine({ kind: 'episode', item: ep, t: 60, d: 1440 })).toBe('S02 E07 · 23 min left')
+    expect(deckLine({ kind: 'episode', item: ep, next: true })).toBe('next up · S02 E07')
+    expect(deckLine({ kind: 'movie', t: 600, d: 6000 })).toBe('1h 30m left')
+    expect(deckLine({ kind: 'movie', t: 600, d: 0 })).toBe('in progress')
+  })
+  it('albumLine and trackArtist', () => {
+    const al = build([entry(['Björk/Homogenic (1997)/01 - a.flac', 'Björk/Homogenic (1997)/02 - b.flac'], { x: { 0: { dur: 1500 }, 1: { dur: 1080, artist: 'Björk feat. X' } } })]).albums[0]
+    expect(albumLine(al)).toBe('Björk · 1997 · 2 tracks · 43 min')
+    expect(trackArtist(al.tracks[0], al)).toBe('')
+    expect(trackArtist(al.tracks[1], al)).toBe('Björk feat. X')
+  })
+  it('subLabel', () => {
+    expect(subLabel({ lang: 'en' })).toBe('en')
+    expect(subLabel({ lang: 'en', forced: true })).toBe('en forced')
+    expect(subLabel({ lang: 'es', sdh: true })).toBe('es sdh')
+    expect(subLabel({})).toBe('unknown')
+  })
+  it('labels exist for every extra type and sort', () => {
+    expect(Object.keys(EXTRA_LABEL)).toHaveLength(8)
+    expect(SORT_LABEL.added).toBe('date added')
+  })
+})
+
+describe('listState', () => {
+  it('reads tab and sort, falling back to the defaults', () => {
+    expect(listState('movies', { f: 'unwatched', sort: 'year' })).toMatchObject({ tab: 'unwatched', sort: 'year' })
+    expect(listState('movies', { f: 'bogus', sort: 'bogus' })).toMatchObject({ tab: 'all', sort: 'title' })
+    expect(listState('shows', { sort: 'year' }).sort).toBe('title') // shows have no year sort
+    expect(listState('music', { f: 'albums' })).toMatchObject({ tab: 'albums', tabs: ['artists', 'albums'] })
+    expect(listState('home')).toMatchObject({ tab: 'all', sort: 'title' })
+  })
+})

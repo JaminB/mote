@@ -138,7 +138,7 @@ function movie (id, list) {
     refs: list.map(x => ({ h: x.e.h, i: x.i })),
     th: vs.flatMap(v => v.parts).map(r => list.find(x => x.e.h === r.h && x.i === r.i).f.th).find(Boolean),
     added: minOf(list.map(x => x.e.added || 0)),
-    dur: vs[0].dur,
+    dur: vs.map(v => v.dur).find(Boolean),
     collection: null,
     ...play(list)
   }
@@ -174,7 +174,7 @@ function show (id, list) {
       refs: xs.map(x => ({ h: x.e.h, i: x.i })),
       th: xs.map(x => x.f.th).find(Boolean),
       added: minOf(xs.map(x => x.e.added || 0)),
-      dur: vs[0].dur,
+      dur: vs.map(v => v.dur).find(Boolean),
       span: m.episodeEnd > m.episode ? m.episodeEnd - m.episode + 1 : 1,
       ...play(xs)
     }

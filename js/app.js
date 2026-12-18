@@ -3,7 +3,14 @@ import * as lib from './library.js'
 import { parseMagnet, buildMagnet, decodeShare, makeShareUrl, DEFAULT_WS_TRACKERS } from './codec.js'
 import { kindOf } from './infer.js'
 import { readTags, thumbnail, readRange } from './tags.js'
-import { $, h, icon, fmtBytes, fmtSpeed, fmtTime, plural, tileTone, toast, modal, trapFocus } from './ui.js'
+import { $, h, icon, fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtRemaining, plural, tileTone, toast, modal, trapFocus } from './ui.js'
+import { build as buildCatalog, find, defaultRef, fileOrder } from './catalog.js'
+import { onDeck, recentlyAdded, recentlyPlayed, sortItems, filterItems, neighbors } from './shelves.js'
+import { subtitlesFor, artworkFor } from './naming.js'
+import {
+  movieLine, movieTileLine, versionLine, episodeCode, episodeTitle, seasonLabel, showLine, defaultSeason, deckLine,
+  albumLine, trackArtist, subLabel, listState, EXTRA_LABEL, SORT_LABEL
+} from './labels.js'
 import { parseRoute, pivotOf, href, PIVOTS } from './routes.js'
 import { keyAction, isTypingTarget, SEEK_STEP, theaterTakesFocus, afterTheaterFocus, rowToRefocus } from './keys.js'
 
@@ -17,12 +24,15 @@ const S = {
   video: null, // { hash, idx } video in the theater
   dl: new Map(), // "hash:idx" -> { written, total, abort }
   start: new Map(), // "hash:idx" -> seconds (from share links)
-  autoplay: null // { hash, idx|null } pending from a share link
+  autoplay: null, // { hash, idx|null } pending from a share link
+  from: null, // the catalog screen a video was started from; closing the theater returns there
+  fromKey: null // and the control that started it, to focus again
 }
 const V = { hash: null, rows: new Map() } // refs into the rendered torrent view
 const view = $('#view')
 const key = (hash, idx) => hash + ':' + idx
 const natural = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })
+const cmpFiles = (a, b) => fileOrder({ m: a.m, f: a }, { m: b.m, f: b })
 const fsa = 'showSaveFilePicker' in window
 
 /* ------------------------------------------------------------------ torrents */
@@ -86,24 +96,11 @@ function maybeAutoplay (t) {
   const a = S.autoplay
   if (!a || a.hash !== t.infoHash) return
   S.autoplay = null
-  const idx = a.idx != null ? a.idx : defaultFile(t.infoHash)
+  const idx = a.idx != null ? a.idx : defaultRef(lib.get(t.infoHash))
   if (idx == null) return
   if (kindOf(t.files[idx]?.path || '') === 'audio') openFile(t.infoHash, idx)
   else location.hash = `#/t/${t.infoHash}/${idx}`
 }
-
-function defaultFile (hash) {
-  const files = lib.get(hash)?.files || []
-  const best = k => files.map((f, i) => ({ f, i })).filter(x => x.f.m.kind === k).sort((a, b) => b.f.l - a.f.l)
-  const v = best('video'); if (v.length) return v[0].i
-  const a = files.map((f, i) => ({ f, i })).filter(x => x.f.m.kind === 'audio').sort((x, y) => cmpFiles(x.f, y.f))
-  if (a.length) return a[0].i
-  const im = best('image'); return im.length ? im[0].i : null
-}
-
-const cmpFiles = (a, b) =>
-  (a.m.season ?? 0) - (b.m.season ?? 0) || (a.m.episode ?? 0) - (b.m.episode ?? 0) ||
-  (a.m.disc ?? 0) - (b.m.disc ?? 0) || (a.m.track ?? 0) - (b.m.track ?? 0) || natural(a.p, b.p)
 
 // Free peers/sockets for torrents nobody is looking at or listening to.
 function gc () {
@@ -133,6 +130,20 @@ async function enrichTags (t) {
     // wait for a peer before spending any bandwidth
     for (let i = 0; i < 60 && t.numPeers === 0 && !t.destroyed; i++) await sleep(1000)
     let budget = 60
+    // sidecar pictures (poster.jpg, cover.jpg...): at most 4, and only where nothing has art yet
+    for (const a of artworkFor(lib.get(hash)?.files || []).slice(0, 4)) {
+      const e = lib.get(hash)
+      if (!e?.files || t.destroyed) break
+      const bare = e.files.map((f, i) => ({ f, i })).filter(x => (x.f.m.kind === 'audio' || x.f.m.kind === 'video') && dirOf(x.f.p) === a.dir && !x.f.th)
+      if (!bare.length && (a.scope !== 'entry' || e.th)) continue
+      while (S.play || S.video) await sleep(2000) // never compete with playback
+      if (t.destroyed) break
+      budget--
+      const th = await sidecarThumb(t.files[a.i])
+      if (!th) continue
+      if (a.scope === 'entry' && !lib.get(hash)?.th) lib.setThumb(hash, null, th)
+      for (const x of bare) lib.setThumb(hash, x.i, th)
+    }
     for (let i = 0; i < t.files.length && budget > 0 && !t.destroyed; i++) {
       const e = lib.get(hash); const f = e?.files?.[i]
       if (!f || f.m.kind !== 'audio' || f.x?.tg) continue
@@ -145,6 +156,10 @@ async function enrichTags (t) {
   } catch (err) { console.warn('enrich', err) } finally { enriching.delete(hash) }
 }
 const sleep = ms => new Promise(r => setTimeout(r, ms))
+const dirOf = p => p.slice(0, Math.max(0, p.lastIndexOf('/')))
+async function sidecarThumb (file) {
+  try { return await thumbnail(new Blob([await readRange(file, 0, file.length - 1, 30000)]), 320) } catch { return null }
+}
 
 async function applyTags (t, i) {
   let tags = null
@@ -250,27 +265,108 @@ function ib (name, label, onclick, { cls = '', tip = label, ...rest } = {}) {
 }
 const artStyle = (th, seed) => th ? { backgroundImage: `url(${th})` } : { backgroundColor: tileTone(seed) }
 const KIND_LABEL = { movie: 'movie', series: 'series', video: 'video', album: 'album', music: 'music', track: 'track', images: 'photos', other: 'files' }
+const SECTION_VIEWS = new Set(['home', 'movies', 'movie', 'collection', 'shows', 'show', 'music', 'artist', 'album', 'files'])
+
+// The catalog is rebuilt lazily: only when something reads it after the library changed.
+let catalog = null
+let catalogRev = -1
+function cat () {
+  if (catalogRev !== lib.revision()) { catalog = buildCatalog(lib.all()); catalogRev = lib.revision() }
+  return catalog
+}
 
 function renderTabs (r) {
   const on = pivotOf(r)
   $('#tabs').replaceChildren(...PIVOTS.map(([id, label, link]) => h('a', { href: link, 'aria-current': on === id ? 'page' : null }, label)))
+  if (!r || !SECTION_VIEWS.has(r.view)) renderSubnav(null)
 }
 
-function showSection (r) {
-  S.cur = null; V.hash = null
-  closeTheater(false)
-  gc()
+// Sub-pivots under the pivots, plus an optional sort <select> on the right.
+function renderSubnav (links, sort) {
+  const nav = $('#subnav')
+  if (!links && !sort) { nav.hidden = true; nav.replaceChildren(); return }
+  nav.hidden = false
+  nav.replaceChildren(...[
+    ...(links || []).map(l => h('a', { href: l.href, 'aria-current': l.on ? 'page' : null }, l.label)),
+    sort && h('select', { 'aria-label': 'Sort by', onchange: ev => { location.hash = sort.href(ev.target.value) } },
+      sort.options.map(o => h('option', { value: o, selected: o === sort.value }, SORT_LABEL[o])))
+  ].filter(Boolean))
+}
+
+function showSection (r, { quiet = false } = {}) {
+  if (!quiet) {
+    S.cur = null; V.hash = null
+    S.from = S.fromKey = null // arrived here some other way than closing the theater
+    closeTheater(false)
+    gc()
+  }
   renderTabs(r)
+  renderSubnav(null)
   const items = lib.all()
-  // Until the catalog lands, the detail routes (movie, show, artist...) show their section's list.
+  const c = cat()
+  let kids
+  switch (r.view) {
+    case 'movies': kids = moviesView(c, r.query); break
+    case 'movie': kids = movieView(c, r.id); break
+    case 'collection': kids = collectionView(c, r.id); break
+    case 'shows': kids = showsView(c, r.query); break
+    case 'show': kids = showView(c, r.id, r.season); break
+    case 'music': kids = musicView(c, r.query); break
+    case 'artist': kids = artistView(c, r.id); break
+    case 'album': kids = albumView(c, r.id); break
+    case 'files': kids = filesView(items); break
+    default: kids = homeView(c, items)
+  }
+  view.replaceChildren(...kids.filter(Boolean))
   const pivot = pivotOf(r)
-  const kids = pivot === 'movies'
-    ? moviesView(items)
-    : pivot === 'shows' ? showsView(items) : pivot === 'music' ? musicView(items) : pivot === 'files' ? filesView(items) : homeView(items)
-  view.replaceChildren(...kids)
-  document.title = pivot === 'home' ? 'Mote' : pivot + ' · Mote'
+  const name = view.querySelector('h1')?.textContent || (pivot === 'home' ? '' : pivot)
+  document.title = name ? name + ' · Mote' : 'Mote'
+  markNowPlaying()
+  if (wantFocusKey) { const el = byFocusKey(wantFocusKey); wantFocusKey = null; if (el) el.focus() }
 }
 const rerender = () => route()
+
+// Re-render the open catalog screen when the library changes underneath it (tags arriving, a
+// thumbnail, a finished episode), keeping keyboard focus on the same control. Never while the
+// theater or a dialog is open: that would pull the page out from under them.
+let refreshTimer = null
+lib.onChange(() => { clearTimeout(refreshTimer); refreshTimer = setTimeout(refreshSection, 300) })
+function refreshSection () {
+  const r = parseRoute(location.hash)
+  if (!SECTION_VIEWS.has(r.view) || !theater.hidden || !$('#modal').hidden || S.cur) return
+  const fk = focusKeyOf(document.activeElement)
+  const y = scrollY
+  showSection(r, { quiet: true })
+  scrollTo(0, y)
+  if (fk) byFocusKey(fk)?.focus({ preventScroll: true })
+}
+// Controls in catalog screens carry data-k; links are found again by their href.
+const focusKeyOf = el => el && view.contains(el) ? (el.dataset?.k ? 'k:' + el.dataset.k : el.getAttribute?.('href') ? 'href:' + el.getAttribute('href') : null) : null
+function byFocusKey (fk) {
+  const at = fk.indexOf(':')
+  const v = CSS.escape(fk.slice(at + 1))
+  return view.querySelector(fk.slice(0, at) === 'k' ? `[data-k="${v}"]` : `[href="${v}"]`)
+}
+let wantFocusKey = null // set when the theater returns to a catalog screen
+
+function markNowPlaying () {
+  const k = S.play ? key(S.play.hash, S.play.idx) : null
+  for (const el of view.querySelectorAll('[data-ref]')) el.classList.toggle('now', el.dataset.ref === k)
+}
+
+// Videos open in the theater through the torrent route; S.from brings the user back here.
+function playRef (ref, { fromStart = false } = {}) {
+  const f = lib.get(ref.h)?.files?.[ref.i]
+  if (fromStart) S.start.set(key(ref.h, ref.i), 0)
+  if (f?.m.kind === 'audio') return openFile(ref.h, ref.i)
+  rememberOrigin()
+  location.hash = href.torrent(ref.h, ref.i)
+}
+function rememberOrigin () {
+  if (!SECTION_VIEWS.has(parseRoute(location.hash).view)) return
+  S.from = location.hash
+  S.fromKey = focusKeyOf(document.activeElement)
+}
 
 function openForm () {
   return h('form', { class: 'omni', onsubmit: e => { e.preventDefault(); const i = e.target.q; const v = i.value; i.value = ''; openInput(v) } },
@@ -278,27 +374,76 @@ function openForm () {
     h('button', { class: 'btn', type: 'submit' }, 'open'))
 }
 const chooseFile = () => $('#file-input').click()
+const heading = (label, n, more) => h('div', { class: 'sec-h' }, h('h2', {}, label), n > 0 && h('span', { class: 'n' }, n), more)
+const empty = text => h('p', { class: 'empty' }, text)
+const shelf = (label, kids, { more, sq } = {}) => h('section', { class: 'shelf' }, heading(label, 0, more), h('div', { class: 'grid' + (sq ? ' sq' : '') }, kids))
 
-function homeView (items) {
+// A catalog tile. Without art the title is drawn inside the tile and the caption is for screen
+// readers only, as on the files tiles.
+function mediaTile ({ link, title, sub, th, seed, sq, progress, unwatched, k, onclick }) {
+  return h('div', { class: 'tile' + (sq ? ' sq' : '') },
+    h('a', { href: link, data: { k: k || link }, onclick },
+      h('div', { class: 'art', style: artStyle(th, seed) },
+        !th && h('span', { class: 'tt', 'aria-hidden': 'true' }, title),
+        unwatched && h('span', { class: 'unw', title: 'Unwatched' }),
+        progress != null && h('span', { class: 'prog', 'aria-hidden': 'true' }, h('i', { style: { width: Math.min(100, Math.max(2, progress * 100)).toFixed(1) + '%' } }))),
+      h('div', { class: th ? 't' : 't vh' }, title, unwatched && h('span', { class: 'sr' }, ', unwatched')),
+      sub && h('div', { class: 's' }, sub)))
+}
+const movieTile = mv => mediaTile({ link: href.movie(mv.id), title: mv.title, sub: [movieTileLine(mv), mv.edition].filter(Boolean).join(' · '), th: mv.th, seed: mv.id, unwatched: !mv.watched })
+const showTile = s => mediaTile({ link: href.show(s.id), title: s.title, sub: showLine(s) + (s.counts.unwatched && !s.watched ? ` · ${s.counts.unwatched} unwatched` : ''), th: s.th, seed: s.id })
+const albumTile = (al, sq = true) => mediaTile({ link: href.album(al.artistId, al.id), title: al.title, sub: [al.artist, al.year].filter(Boolean).join(' · '), th: al.th, seed: al.id, sq })
+const artistTile = a => mediaTile({ link: href.artist(a.id), title: a.name, sub: plural(a.albums.length, 'album'), th: a.th, seed: a.id, sq: true })
+
+/* ---- home ---- */
+
+function homeView (c, items) {
   if (!items.length) {
     return [h('section', { class: 'welcome' }, openForm(),
       h('p', { class: 'hint' }, 'Drop a .torrent anywhere · ',
         h('button', { class: 'link', type: 'button', onclick: chooseFile }, 'choose file'), ' · ',
         h('button', { class: 'link', type: 'button', onclick: () => openMagnet(DEMO) }, 'load sample (Sintel)')))]
   }
-  const recent = items.slice(0, 12)
-  return [h('section', { class: 'shelf' },
-    h('div', { class: 'sec-h' }, h('h2', {}, 'recent'), items.length > recent.length && h('a', { class: 'link more', href: href.list('files') }, 'all files')),
-    h('div', { class: 'grid' }, recent.map(tile)))]
+  const deck = onDeck(c)
+  const added = recentlyAdded(c, 12)
+  const played = recentlyPlayed(c, 8)
+  const out = [
+    deck.length > 0 && shelf('continue watching', deck.map(deckTile)),
+    added.length > 0 && shelf('recently added', added.map(x => x.kind === 'movie' ? movieTile(x) : x.kind === 'show' ? showTile(x) : albumTile(x, false))),
+    played.length > 0 && shelf('recently played', played.map(al => albumTile(al)), { sq: true })
+  ].filter(Boolean)
+  // Nothing from the catalog yet (file lists still arriving, or no media): list the torrents.
+  if (!out.length) {
+    const recent = items.slice(0, 12)
+    out.push(shelf('recent', recent.map(tile), { more: items.length > recent.length && h('a', { class: 'link more', href: href.list('files') }, 'all files') }))
+  }
+  return out
 }
+
+function deckTile (x) {
+  const title = x.kind === 'movie' ? x.item.title : x.show.title
+  const f = lib.get(x.ref.h)?.files?.[x.ref.i]
+  return mediaTile({
+    link: href.torrent(x.ref.h, x.ref.i),
+    k: 'deck:' + key(x.ref.h, x.ref.i),
+    onclick: rememberOrigin,
+    title,
+    sub: deckLine(x),
+    th: f?.th || x.item.th || x.show?.th,
+    seed: title,
+    progress: x.d > 0 && !x.next ? x.t / x.d : null
+  })
+}
+
+/* ---- files (torrent inventory) ---- */
 
 function filesView (items) {
   return [h('section', { class: 'shelf' },
-    h('div', { class: 'sec-h' }, h('h2', {}, 'files'), items.length > 0 && h('span', { class: 'n' }, plural(items.length, 'torrent'))),
+    heading('files', 0, items.length > 0 && h('span', { class: 'n' }, plural(items.length, 'torrent'))),
     items.length
       ? h('div', { class: 'grid' }, items.map(tile))
-      : h('p', { class: 'empty' }, 'No torrents. Open a magnet link or .torrent file.')),
-  items.length > 0 && libraryFooter()].filter(Boolean)
+      : empty('No torrents. Open a magnet link or .torrent file.')),
+  items.length > 0 && libraryFooter()]
 }
 
 function tile (e) {
@@ -318,11 +463,11 @@ function tile (e) {
 function libraryFooter () {
   const u = lib.usage()
   const importLib = () => {
-    const i = h('input', { type: 'file', accept: '.json', onchange: async () => { try { toast(`Imported ${await lib.importJSON(await i.files[0].text())} entries`); rerender() } catch { toast('Not a library export', 'bad') } } })
+    const i = h('input', { type: 'file', accept: '.json', onchange: async () => { try { toast(`Imported ${await lib.importJSON(await i.files[0].text())} entries`); rerender() } catch (err) { toast(err.newer ? 'That export is from a newer version.' : 'Not a library export', 'bad') } } })
     i.click()
   }
   return h('footer', { class: 'fine' },
-    `${plural(u.count, 'torrent')} · ${(u.bytes / 1024).toFixed(1)} KB of ~5 MB local storage · `,
+    `${plural(u.count, 'torrent')} · ${(u.bytes / 1024).toFixed(1)} KB of ~${Math.round(u.limit / 1048576)} MB local storage · `,
     h('button', { class: 'link', type: 'button', onclick: exportLib }, 'export'), ' · ',
     h('button', { class: 'link', type: 'button', onclick: importLib }, 'import'))
 }
@@ -331,89 +476,271 @@ async function exportLib () {
   a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000)
 }
 
-function mediaItems (items, kind) {
-  const out = []
-  for (const e of items) (e.files || []).forEach((f, i) => { if (f.m.kind === kind) out.push({ e, f, i }) })
-  return out
+/* ---- movies ---- */
+
+// Sub-pivots and the sort select of a list screen; the defaults stay out of the URL.
+function listNav (viewName, st, labels) {
+  const link = (f, sort) => href.list(viewName, { f: f === st.tabs[0] ? null : f, sort: sort === st.sorts[0] ? null : sort })
+  renderSubnav(
+    st.tabs.map(t => ({ label: labels[t] || t, href: link(t, st.sort), on: t === st.tab })),
+    { options: st.sorts, value: st.sort, href: v => link(st.tab, v) })
 }
-// The title is the row's single link or button; CSS stretches it over the row.
-function mediaRow (x, sub) {
-  const m = x.f.m
-  const title = m.kind === 'video' ? (m.season != null ? `E${String(m.episode).padStart(2, '0')} · ${m.title === m.show ? 'Episode ' + m.episode : m.title}` : m.label) : m.label
-  const play = () => playFromList(x.e.h, x.i, m.kind)
-  return h('div', { class: 'row' },
-    h('div', { class: 'ficon ' + m.kind, style: x.f.th ? { backgroundImage: `url(${x.f.th})` } : null }, !x.f.th && icon(m.kind)),
+
+function moviesView (c, query) {
+  const st = listState('movies', query)
+  // collections and other videos only appear as tabs when there is something in them
+  const tabs = st.tabs.filter(t => t === st.tab || (t === 'collections' ? c.collections.length : t === 'other' ? c.others.length : true))
+  listNav('movies', { ...st, tabs }, { other: 'other videos' })
+  if (st.tab === 'collections') {
+    const list = sortItems(c.collections, st.sort === 'year' ? 'title' : st.sort)
+    return [heading('collections', list.length), list.length
+      ? h('div', { class: 'grid' }, list.map(col => mediaTile({ link: href.collection(col.id), title: col.name, sub: plural(col.movies.length, 'movie'), th: col.th, seed: col.id })))
+      : empty('No collections.')]
+  }
+  if (st.tab === 'other') {
+    const list = sortItems(c.others, st.sort)
+    return [heading('other videos', list.length), list.length ? h('div', { class: 'list' }, list.map(otherRow)) : empty('No other videos.')]
+  }
+  const list = sortItems(filterItems(c.movies, { unwatched: st.tab === 'unwatched' }), st.sort)
+  return [heading(st.tab === 'unwatched' ? 'unwatched' : 'movies', list.length), list.length ? h('div', { class: 'grid' }, list.map(movieTile)) : empty('No movies.')]
+}
+
+function otherRow (o) {
+  return h('div', { class: 'row', data: { ref: key(o.ref.h, o.ref.i) } },
+    h('div', { class: 'ficon video', style: o.th ? artStyle(o.th) : null }, !o.th && icon('video')),
     h('div', { class: 'rmain' },
-      m.kind === 'audio' ? h('button', { class: 'rt', type: 'button', onclick: play }, title) : h('a', { class: 'rt', href: href.torrent(x.e.h, x.i) }, title),
-      h('div', { class: 'rs' }, sub, m.dur && h('span', {}, fmtTime(m.dur)), h('span', {}, fmtBytes(x.f.l)))),
-    h('div', { class: 'ract' }, ib('play', 'Play ' + title, play, { cls: 'go', tip: 'Play' })))
-}
-function playFromList (hash, idx, kind) {
-  if (kind === 'audio') { location.hash = href.torrent(hash); setTimeout(() => openFile(hash, idx), 50) } else location.hash = href.torrent(hash, idx)
+      h('a', { class: 'rt', href: href.torrent(o.ref.h, o.ref.i), onclick: rememberOrigin, data: { k: 'o:' + o.id } }, o.title),
+      h('div', { class: 'rs' }, h('span', {}, fmtBytes(o.size)), lib.get(o.ref.h)?.n && h('span', {}, lib.get(o.ref.h).n))),
+    h('div', { class: 'ract' }, ib('edit', 'Identify ' + o.title, () => identify(o.ref), { tip: 'Identify', data: { k: 'id:' + o.id } })))
 }
 
-function videoItems (items) {
-  const shows = new Map(); const movies = []
-  for (const x of mediaItems(items, 'video')) {
-    if (x.f.m.season != null) {
-      const k = (x.f.m.show || x.f.m.title).toLowerCase()
-      if (!shows.has(k)) shows.set(k, { name: x.f.m.show || x.f.m.title, eps: [] })
-      shows.get(k).eps.push(x)
-    } else movies.push(x)
+function notFound (what, back) {
+  return [h('a', { class: 'back', href: back.href }, icon('back'), ' ' + back.label), h('h1', { class: 'display' }, what), empty('Not in the library.')]
+}
+
+// Every file behind an item, for "mark watched".
+const allParts = item => item.versions.flatMap(v => v.parts)
+function setWatchedAll (refs, on) { for (const r of refs) lib.setWatched(r.h, r.i, on) }
+const section = (label, kids) => h('section', { class: 'dsec' }, label && h('h2', {}, label), h('div', { class: 'list' }, kids))
+
+function movieView (c, id) {
+  const mv = find(c, 'movie', id)
+  if (!mv) return notFound('movie', { href: href.list('movies'), label: 'movies' })
+  const v = mv.versions[0]
+  const first = v.parts[0]
+  const p = mv.progress
+  const resume = p && p.t >= 60 && !(p.d > 0 && p.t >= p.d * 0.9)
+  const col = mv.collection && find(c, 'collection', mv.collection)
+  const subs = [...new Map(mv.versions.flatMap(ver => ver.subs).map(s => [subLabel(s) + s.loadable, s])).values()]
+  return [
+    h('a', { class: 'back', href: col ? href.collection(col.id) : href.list('movies') }, icon('back'), ' ', col ? h('span', { class: 'nm' }, col.name) : 'movies'),
+    h('section', { class: 'detail' },
+      h('div', { class: 'dart', style: artStyle(mv.th, mv.id) }),
+      h('div', { class: 'dmain' },
+        h('h1', { class: 'display' }, mv.title),
+        mv.edition && h('p', { class: 'edition' }, mv.edition),
+        h('p', { class: 'small' }, movieLine(mv)),
+        h('div', { class: 'actions' },
+          h('button', { class: 'btn', type: 'button', data: { k: 'play' }, onclick: () => playRef(first, { fromStart: true }) }, [icon('play'), 'play']),
+          resume && h('button', { class: 'btn sec', type: 'button', data: { k: 'resume' }, onclick: () => playRef(p.ref) }, 'resume ' + fmtTime(p.t)),
+          h('button', { class: 'btn sec', type: 'button', data: { k: 'share' }, onclick: () => openShare(first.h, first.i) }, [icon('share'), 'share']),
+          h('button', { class: 'btn sec', type: 'button', data: { k: 'watched' }, onclick: () => setWatchedAll(allParts(mv), !mv.watched) }, mv.watched ? 'mark unwatched' : 'mark watched'),
+          h('button', { class: 'btn sec', type: 'button', data: { k: 'identify' }, onclick: () => identify(first) }, 'edit')))),
+    mv.versions.length > 1 && section('versions', mv.versions.map((ver, n) => versionRow(ver, n))),
+    mv.extras.length > 0 && section('extras', mv.extras.map(extraRow)),
+    subs.length > 0 && h('section', { class: 'dsec' }, h('h2', {}, 'subtitles'),
+      h('div', { class: 'chips' }, subs.map(s => h('span', { class: 'chip' + (s.loadable ? '' : ' off'), title: s.loadable ? null : 'This format cannot be shown in the browser' }, subLabel(s))))),
+    sourceSection(mv.refs)
+  ]
+}
+
+function versionRow (ver, n) {
+  const r = ver.parts[0]
+  const label = versionLine(ver)
+  return h('div', { class: 'row', data: { ref: key(r.h, r.i) } },
+    h('div', { class: 'ficon video' }, icon('video')),
+    h('div', { class: 'rmain' },
+      h('a', { class: 'rt', href: href.torrent(r.h, r.i), onclick: rememberOrigin, data: { k: 'v:' + key(r.h, r.i) } }, label),
+      h('div', { class: 'rs' }, h('span', {}, fmtBytes(ver.size)), ver.parts.length > 1 && h('span', {}, plural(ver.parts.length, 'part')), n === 0 && h('span', {}, 'default'), h('span', {}, lib.get(r.h)?.n || ''))),
+    h('div', { class: 'ract' },
+      ib('link', 'Share ' + label, () => openShare(r.h, r.i), { tip: 'Share link' }),
+      ib('download', 'Download ' + label, () => saveFile(r.h, r.i), { tip: 'Download' })))
+}
+
+function extraRow (x) {
+  const f = lib.get(x.ref.h)?.files?.[x.ref.i]
+  return h('div', { class: 'row', data: { ref: key(x.ref.h, x.ref.i) } },
+    h('div', { class: 'ficon video', style: f?.th ? artStyle(f.th) : null }, !f?.th && icon('video')),
+    h('div', { class: 'rmain' },
+      h('a', { class: 'rt', href: href.torrent(x.ref.h, x.ref.i), onclick: rememberOrigin, data: { k: 'x:' + key(x.ref.h, x.ref.i) } }, x.title),
+      h('div', { class: 'rs' }, h('span', {}, EXTRA_LABEL[x.type] || 'extra'), f?.m.dur && h('span', {}, fmtDuration(f.m.dur)))))
+}
+
+function sourceSection (refs) {
+  const hashes = [...new Set(refs.map(r => r.h))]
+  return section('source', hashes.map(hh => {
+    const e = lib.get(hh)
+    return h('div', { class: 'row' },
+      h('div', { class: 'ficon' }, icon('folder')),
+      h('div', { class: 'rmain' },
+        h('a', { class: 'rt', href: href.torrent(hh) }, e?.n || hh.slice(0, 12)),
+        h('div', { class: 'rs' }, e?.size && h('span', {}, fmtBytes(e.size)), h('span', { class: 'mono' }, hh.slice(0, 12)))))
+  }))
+}
+
+function collectionView (c, id) {
+  const col = find(c, 'collection', id)
+  if (!col) return notFound('collection', { href: href.list('movies', { f: 'collections' }), label: 'collections' })
+  return [
+    h('a', { class: 'back', href: href.list('movies', { f: 'collections' }) }, icon('back'), ' collections'),
+    h('h1', { class: 'display' }, col.name),
+    h('p', { class: 'small' }, plural(col.movies.length, 'movie')),
+    h('div', { class: 'grid gap-top' }, col.movies.map(movieTile))
+  ]
+}
+
+/* ---- shows ---- */
+
+function showsView (c, query) {
+  const st = listState('shows', query)
+  listNav('shows', st, {})
+  const list = sortItems(filterItems(c.shows, { unwatched: st.tab === 'unwatched' }), st.sort)
+  return [heading(st.tab === 'unwatched' ? 'unwatched' : 'shows', list.length), list.length ? h('div', { class: 'grid' }, list.map(showTile)) : empty('No shows.')]
+}
+
+function showView (c, id, season) {
+  const s = find(c, 'show', id)
+  if (!s) return notFound('show', { href: href.list('shows'), label: 'shows' })
+  const n = s.seasons.some(x => x.n === season) ? season : defaultSeason(s)
+  const cur = s.seasons.find(x => x.n === n)
+  if (s.seasons.length > 1) renderSubnav(s.seasons.map(x => ({ label: seasonLabel(s, x.n), href: href.show(s.id, x.n), on: x.n === n })))
+  const next = onDeck({ movies: [], shows: [s] }, 0)[0]
+  const target = next?.ref || s.episodes[0]?.versions[0].parts[0]
+  const playLabel = next ? (next.next ? 'play ' : 'resume ') + episodeCode(next.item) : 'play'
+  return [
+    h('a', { class: 'back', href: href.list('shows') }, icon('back'), ' shows'),
+    h('section', { class: 'detail' },
+      h('div', { class: 'dart', style: artStyle(s.th, s.id) }),
+      h('div', { class: 'dmain' },
+        h('h1', { class: 'display' }, s.title),
+        h('p', { class: 'small' }, showLine(s) + (s.counts.unwatched && !s.watched ? ` · ${s.counts.unwatched} unwatched` : '')),
+        h('div', { class: 'actions' },
+          target && h('button', { class: 'btn', type: 'button', data: { k: 'play' }, onclick: () => playRef(target) }, [icon('play'), playLabel]),
+          h('button', { class: 'btn sec', type: 'button', data: { k: 'watched' }, onclick: () => setWatchedAll(s.episodes.flatMap(allParts), !s.watched) }, s.watched ? 'mark unwatched' : 'mark watched')))),
+    cur && section(seasonLabel(s, cur.n), cur.episodes.map(ep => episodeRow(s, ep))),
+    s.extras.length > 0 && section('extras', s.extras.map(extraRow)),
+    sourceSection(s.refs)
+  ]
+}
+
+function episodeRow (s, ep) {
+  const v = ep.versions[0]
+  const r = ep.progress?.ref || v.parts[0]
+  const title = episodeTitle(ep)
+  const p = ep.progress
+  const bar = p && p.d > 0 ? p.t / p.d : 0
+  return h('div', { class: 'row eprow' + (ep.watched ? ' seen' : ''), data: { ref: key(r.h, r.i) } },
+    h('div', { class: 'ficon video', style: artStyle(ep.th, s.id + ep.id) }),
+    h('div', { class: 'rmain' },
+      h('a', { class: 'rt', href: href.torrent(r.h, r.i), onclick: rememberOrigin, data: { k: 'ep:' + ep.id } }, title),
+      h('div', { class: 'rs' },
+        ep.dur && h('span', {}, fmtDuration(ep.dur)),
+        v.resolution && h('span', {}, v.resolution),
+        ep.versions.length > 1 && h('span', {}, plural(ep.versions.length, 'version')),
+        ep.watched ? h('span', { class: 'tick' }, icon('check'), ' watched') : p && h('span', {}, fmtRemaining(p.t, p.d)))),
+    h('div', { class: 'ract' },
+      ib(ep.watched ? 'check' : 'circle', (ep.watched ? 'Mark unwatched: ' : 'Mark watched: ') + title, () => setWatchedAll(allParts(ep), !ep.watched), { tip: ep.watched ? 'Mark unwatched' : 'Mark watched', cls: ep.watched ? 'on' : '', data: { k: 'w:' + ep.id } }),
+      ib('edit', 'Identify ' + title, () => identify(v.parts[0]), { tip: 'Identify', data: { k: 'id:' + ep.id } })),
+    bar > 0 && h('div', { class: 'bar' }, h('i', { style: { width: (bar * 100).toFixed(1) + '%' } })))
+}
+
+/* ---- music ---- */
+
+function musicView (c, query) {
+  const st = listState('music', query)
+  listNav('music', st, {})
+  if (st.tab === 'albums') {
+    const list = sortItems(c.albums, st.sort)
+    return [heading('albums', list.length), list.length ? h('div', { class: 'grid sq' }, list.map(al => albumTile(al))) : empty('No music.')]
   }
-  return { shows: [...shows.values()].sort((a, b) => natural(a.name, b.name)), movies }
-}
-const heading = (label, n) => h('div', { class: 'sec-h' }, h('h2', {}, label), n > 0 && h('span', { class: 'n' }, n))
-
-function moviesView (items) {
-  const { movies } = videoItems(items)
-  if (!movies.length) return [heading('movies'), h('p', { class: 'empty' }, 'No movies.')]
-  return [heading('movies', movies.length),
-    h('section', { class: 'group' }, h('div', { class: 'list' }, movies.sort((a, b) => natural(a.f.m.title, b.f.m.title)).map(x =>
-      mediaRow(x, [x.f.m.year && h('span', {}, x.f.m.year), chip(x.f.m.resolution), chip(x.f.m.source)]))))]
+  const list = sortItems(c.artists, st.sort === 'year' ? 'title' : st.sort)
+  return [heading('artists', list.length), list.length ? h('div', { class: 'grid sq' }, list.map(artistTile)) : empty('No music.')]
 }
 
-function showsView (items) {
-  const { shows } = videoItems(items)
-  if (!shows.length) return [heading('shows'), h('p', { class: 'empty' }, 'No shows.')]
-  const out = [heading('shows', shows.length)]
-  for (const s of shows) {
-    s.eps.sort((a, b) => cmpFiles(a.f, b.f))
-    const seasons = new Set(s.eps.map(x => x.f.m.season))
-    const th = s.eps.find(x => x.f.th)?.f.th || s.eps[0].e.th
-    out.push(h('section', { class: 'group' },
-      h('header', {}, h('div', { class: 'ficon video', style: artStyle(th, s.eps[0].e.h) }),
-        h('div', {}, h('h3', {}, s.name), h('p', {}, `${plural(seasons.size, 'season')} · ${plural(s.eps.length, 'episode')}`))),
-      h('div', { class: 'list' }, s.eps.map(x => mediaRow(x, [chip('S' + String(x.f.m.season).padStart(2, '0')), chip(x.f.m.resolution)])))))
-  }
-  return out
+function artistView (c, id) {
+  const a = find(c, 'artist', id)
+  if (!a) return notFound('artist', { href: href.list('music'), label: 'music' })
+  return [
+    h('a', { class: 'back', href: href.list('music') }, icon('back'), ' music'),
+    h('h1', { class: 'display' }, a.name),
+    h('p', { class: 'small' }, plural(a.albums.length, 'album')),
+    h('div', { class: 'grid sq gap-top' }, a.albums.map(al => albumTile(al)))
+  ]
 }
 
-function musicView (items) {
-  const tr = mediaItems(items, 'audio')
-  if (!tr.length) return [heading('music'), h('p', { class: 'empty' }, 'No music.')]
-  const artists = new Map()
-  for (const x of tr) {
-    const a = x.f.m.albumArtist || x.f.m.artist || 'Unknown artist'
-    const al = x.f.m.album || 'Unknown album'
-    if (!artists.has(a)) artists.set(a, new Map())
-    const albums = artists.get(a)
-    if (!albums.has(al)) albums.set(al, [])
-    albums.get(al).push(x)
-  }
-  const out = [heading('music', artists.size)]
-  for (const [artist, albums] of [...artists].sort((a, b) => natural(a[0], b[0]))) {
-    for (const [album, list] of albums) {
-      list.sort((a, b) => cmpFiles(a.f, b.f))
-      const th = list.find(x => x.f.th)?.f.th || list[0].e.th
-      const yr = list.find(x => x.f.m.year)?.f.m.year
-      out.push(h('section', { class: 'group music' },
-        h('header', {}, h('div', { class: 'ficon audio', style: artStyle(th, list[0].e.h) }),
-          h('div', {}, h('h3', {}, album), h('p', {}, [artist, yr, plural(list.length, 'track')].filter(Boolean).join(' · ')))),
-        h('div', { class: 'list' }, list.map(x => mediaRow(x, [x.f.m.artist && x.f.m.artist !== artist && h('span', {}, x.f.m.artist), chip(x.f.m.genre)])))))
+function albumView (c, id) {
+  const al = find(c, 'album', id)
+  if (!al) return notFound('album', { href: href.list('music', { f: 'albums' }), label: 'albums' })
+  const first = al.tracks[0]?.ref
+  return [
+    h('a', { class: 'back', href: href.artist(al.artistId) }, icon('back'), ' ', h('span', { class: 'nm' }, al.artist)),
+    h('section', { class: 'detail album' },
+      h('div', { class: 'dart sq', style: artStyle(al.th, al.id) }),
+      h('div', { class: 'dmain' },
+        h('h1', { class: 'display' }, al.title),
+        h('p', { class: 'small' }, albumLine(al)),
+        h('div', { class: 'actions' },
+          first && h('button', { class: 'btn', type: 'button', data: { k: 'play' }, onclick: () => playRef(first, { fromStart: true }) }, [icon('play'), 'play']),
+          first && h('button', { class: 'btn sec', type: 'button', data: { k: 'share' }, onclick: () => openShare(first.h, null) }, [icon('share'), 'share'])))),
+    ...al.discs.map(d => section(al.discs.length > 1 && 'disc ' + d.n, d.tracks.map(t => trackRow(al, t))))
+  ]
+}
+
+function trackRow (al, t) {
+  const other = trackArtist(t, al)
+  return h('div', { class: 'row trk', data: { ref: key(t.ref.h, t.ref.i) } },
+    h('span', { class: 'num' }, t.track ?? ''),
+    h('div', { class: 'rmain' },
+      h('button', { class: 'rt', type: 'button', data: { k: 't:' + key(t.ref.h, t.ref.i) }, onclick: () => openFile(t.ref.h, t.ref.i) }, t.title),
+      other && h('div', { class: 'rs' }, h('span', {}, other))),
+    h('time', { class: 'dur' }, t.dur ? fmtTime(t.dur) : ''))
+}
+
+/* ---- identify (manual match) ---- */
+
+const ID_TYPES = ['movie', 'episode', 'extra', 'other']
+function identify (ref) {
+  const e = lib.get(ref.h); const f = e?.files?.[ref.i]
+  if (!f) return
+  const m = f.m; const ov = e.ov?.[ref.i] || {}
+  const field = (label, name, value, attrs = {}) => h('label', { class: 'field' }, h('span', {}, label), h('input', { name, value: value ?? '', autocomplete: 'off', ...attrs }))
+  const type = h('select', { name: 'type' }, ID_TYPES.map(t => h('option', { value: t, selected: t === m.type }, t)))
+  const movieBox = h('div', { class: 'fields' },
+    field('title', 'title', m.type === 'movie' ? m.title : ''), field('year', 'year', m.type === 'movie' ? m.year : '', { inputmode: 'numeric' }), field('edition', 'edition', m.edition))
+  const epBox = h('div', { class: 'fields' },
+    field('show', 'show', m.show), field('season', 'season', m.season, { inputmode: 'numeric' }), field('episode', 'episode', m.episode, { inputmode: 'numeric' }))
+  const sync = () => { movieBox.hidden = type.value !== 'movie'; epBox.hidden = type.value !== 'episode' }
+  type.addEventListener('change', sync)
+  const num = v => v === '' || v == null || isNaN(+v) ? undefined : +v
+  const form = h('form', {
+    onsubmit: ev => {
+      ev.preventDefault()
+      const d = Object.fromEntries(new FormData(ev.target))
+      lib.setOverride(ref.h, ref.i, d.type === 'movie'
+        ? { type: d.type, title: d.title.trim(), year: num(d.year), edition: d.edition.trim() }
+        : d.type === 'episode' ? { type: d.type, show: d.show.trim(), season: num(d.season), episode: num(d.episode) } : { type: d.type })
+      close()
+      toast('Saved')
     }
-  }
-  return out
+  },
+  h('label', { class: 'field' }, h('span', {}, 'type'), type), movieBox, epBox,
+  h('div', { class: 'foot' },
+    h('span', {}, ov.type ? 'Set by hand.' : 'Read from the file name.'),
+    h('div', { class: 'ract' },
+      ov.type && h('button', { class: 'btn sec sm', type: 'button', onclick: () => { lib.setOverride(ref.h, ref.i, null); close(); toast('Reset') } }, 'reset'),
+      h('button', { class: 'btn sm', type: 'submit' }, 'save'))))
+  sync()
+  const close = modal(h('h3', {}, 'identify'), h('p', { class: 'mono path' }, f.p), form)
 }
 
 /* ------------------------------------------------------------- torrent view */
@@ -428,7 +755,7 @@ function showTorrent (hash, idx) {
   if (!same) renderTorrent()
   connect(hash).then(t => { if (S.cur === hash) { renderTorrent(); if (t.ready) maybeAutoplay(t) } }).catch(err => toast('Could not start torrent: ' + (err.message || err), 'bad'))
   if (idx != null) openFile(hash, idx)
-  else if (S.video) closeTheater(false)
+  else { S.from = S.fromKey = null; if (S.video) closeTheater(false) }
 }
 
 function treeOf (files) {
@@ -465,7 +792,7 @@ function renderTorrent () {
 
   const mediaCount = (e.files || []).filter(f => f.m.kind === 'video' || f.m.kind === 'audio').length
   const actions = h('div', { class: 'actions' },
-    mediaCount > 0 && h('button', { class: 'btn', type: 'button', onclick: () => { const i = defaultFile(hash); if (i != null) playFromList(hash, i, e.files[i].m.kind) } }, [icon('play'), 'play']),
+    mediaCount > 0 && h('button', { class: 'btn', type: 'button', onclick: () => { const i = defaultRef(lib.get(hash)); if (i != null) playFromList(hash, i, e.files[i].m.kind) } }, [icon('play'), 'play']),
     h('button', { class: 'btn sec', type: 'button', onclick: () => openShare(hash, null) }, [icon('share'), 'share']),
     e.files && 'showDirectoryPicker' in window && h('button', { class: 'btn sec', type: 'button', onclick: () => saveAll(hash) }, [icon('download'), 'save all']),
     h('button', { class: 'btn sec', type: 'button', onclick: () => { forget(hash); location.hash = href.list('files'); toast('Removed') } }, [icon('trash'), 'remove']))
@@ -501,6 +828,11 @@ function renderTorrent () {
 }
 
 function chip (x) { return x ? h('span', { class: 'chip' }, x) : null }
+// In the file view audio plays in the dock right here; everything else opens the theater.
+function playFromList (hash, idx, kind) {
+  if (kind === 'audio') openFile(hash, idx)
+  else location.hash = href.torrent(hash, idx)
+}
 
 function fileRow (hash, idx, f) {
   const m = f.m
@@ -508,8 +840,8 @@ function fileRow (hash, idx, f) {
   const name = f.p.split('/').pop()
   const title = (m.kind === 'video' || m.kind === 'audio') ? m.label : name
   const subs = []
-  if (m.kind === 'video') subs.push(chip(m.resolution), chip(m.source), chip(m.vcodec), chip(m.hdr), m.dur && h('span', {}, fmtTime(m.dur)))
-  if (m.kind === 'audio') subs.push(m.artist && h('span', {}, m.artist), m.album && h('span', {}, m.album), m.year && h('span', {}, m.year), m.dur && h('span', {}, fmtTime(m.dur)))
+  if (m.kind === 'video') subs.push(chip(m.sample ? 'sample' : m.extra ? EXTRA_LABEL[m.extra] : m.type), chip(m.resolution), chip(m.source), chip(m.vcodec), chip(m.hdr), m.dur && h('span', {}, fmtTime(m.dur)))
+  if (m.kind === 'audio') subs.push(chip(m.type), m.artist && h('span', {}, m.artist), m.album && h('span', {}, m.album), m.year && h('span', {}, m.year), m.dur && h('span', {}, fmtTime(m.dur)))
   const bar = h('i')
   const play = () => playFromList(hash, idx, m.kind)
   const media = m.kind === 'video' || m.kind === 'audio'
@@ -629,21 +961,18 @@ function openTheater (hash, idx) {
   syncStep()
 }
 
-function siblings (hash, idx) {
-  const e = lib.get(hash); const kind = e?.files?.[idx]?.m.kind
-  const list = (e?.files || []).map((f, i) => ({ f, i })).filter(x => x.f.m.kind === kind).sort((a, b) => cmpFiles(a.f, b.f))
-  return { list, at: list.findIndex(x => x.i === idx) }
-}
+// Previous/next in catalog order: the next episode may be in another torrent, the next track on
+// another disc. Files outside the catalog step through their own torrent.
+const around = (hash, idx) => neighbors(cat(), { h: hash, i: idx })
 function syncStep () {
   if (!tv) return
-  const { list, at } = siblings(tv.hash, tv.idx)
-  tv.prev.disabled = at <= 0; tv.next.disabled = at < 0 || at >= list.length - 1
+  const { prev, next } = around(tv.hash, tv.idx)
+  tv.prev.disabled = !prev; tv.next.disabled = !next
 }
 function step (d) {
   if (!tv) return
-  const { list, at } = siblings(tv.hash, tv.idx)
-  const n = list[at + d]
-  if (n) location.hash = `#/t/${tv.hash}/${n.i}`
+  const n = around(tv.hash, tv.idx)[d < 0 ? 'prev' : 'next']
+  if (n) location.hash = href.torrent(n.h, n.i)
 }
 
 async function fillTheater (t, idx, kind) {
@@ -690,7 +1019,7 @@ async function fillTheater (t, idx, kind) {
     if (!mine.saveAt || now - mine.saveAt > 5000) { mine.saveAt = now; lib.setProgress(t.infoHash, idx, v.currentTime, v.duration) }
     if (!mine.thumbed && v.currentTime > 3 && v.videoWidth) { mine.thumbed = true; captureThumb(t.infoHash, idx, v) }
   })
-  v.addEventListener('ended', () => { lib.setProgress(t.infoHash, idx, v.duration, v.duration); const { list, at } = siblings(t.infoHash, idx); if (list[at + 1]) step(1) })
+  v.addEventListener('ended', () => { lib.setProgress(t.infoHash, idx, v.duration, v.duration); if (around(t.infoHash, idx).next) step(1) })
   v.src = url
   mine.stage.prepend(v)
   loadSubtitles(t, idx, v)
@@ -812,6 +1141,7 @@ async function fixAudio (mine, auto = false) {
 }
 
 function captureThumb (hash, idx, v) {
+  if (lib.get(hash)?.files?.[idx]?.th) return // a poster or an earlier frame is already there
   try {
     const c = document.createElement('canvas'); const s = 220 / v.videoWidth
     c.width = 220; c.height = Math.round(v.videoHeight * s)
@@ -821,18 +1151,16 @@ function captureThumb (hash, idx, v) {
 }
 
 async function loadSubtitles (t, idx, v) {
-  const f = t.files[idx]
-  const dir = f.path.slice(0, f.path.lastIndexOf('/') + 1)
-  const stem = f.path.replace(/\.[^.]+$/, '')
-  const subs = t.files.filter(x => /\.(srt|vtt)$/i.test(x.path) && x.path.startsWith(dir) && x.length < 2e6)
-  const pick = subs.filter(x => x.path.startsWith(stem)).concat(subs.length && t.files.filter(x => kindOf(x.path) === 'video').length === 1 ? subs : []).slice(0, 4)
+  const files = t.files.map(f => ({ p: f.path, l: f.length }))
+  const pick = subtitlesFor(files, idx).filter(s => s.loadable && files[s.i].l < 2e6).slice(0, 4)
+  const first = pick.find(s => !s.forced) || pick[0]
   for (const s of pick) {
+    const sf = t.files[s.i]
     try {
-      let txt = new TextDecoder().decode(await readRange(s, 0, s.length - 1, 15000))
+      let txt = new TextDecoder().decode(await readRange(sf, 0, sf.length - 1, 15000))
       if (!/^WEBVTT/.test(txt)) txt = 'WEBVTT\n\n' + txt.replace(/\r/g, '').replace(/(\d\d:\d\d:\d\d),(\d{3})/g, '$1.$2')
       const url = URL.createObjectURL(new Blob([txt], { type: 'text/vtt' }))
-      const lang = (s.name.match(/\.([a-z]{2,3})\.(srt|vtt)$/i) || [])[1] || 'en'
-      v.append(h('track', { kind: 'subtitles', src: url, label: s.name.replace(/\.[^.]+$/, '').split('/').pop().slice(-24), srclang: lang, default: s === pick[0] }))
+      v.append(h('track', { kind: 'subtitles', src: url, label: s.lang ? subLabel(s) : sf.name.replace(/\.[^.]+$/, '').slice(-24), srclang: s.lang || 'und', default: s === first }))
     } catch { /* best effort */ }
   }
 }
@@ -874,7 +1202,12 @@ function closeTheater (navigate) {
     else view.focus()
     wantRowFocus = idx != null ? { hash: shown, idx } : null // the view re-renders after navigation and when metadata arrives
   }
-  if (had && navigate && S.cur) { if (/\/\d+$/.test(location.hash)) location.hash = href.torrent(S.cur) }
+  if (had && navigate && S.from) {
+    // back to the catalog screen the video was started from, with focus on what started it
+    wantFocusKey = S.fromKey
+    location.hash = S.from
+    S.from = S.fromKey = null
+  } else if (had && navigate && S.cur) { if (/\/\d+$/.test(location.hash)) location.hash = href.torrent(S.cur) }
 }
 
 const KEY_ACTIONS = {
@@ -931,10 +1264,10 @@ async function playAudio (t, idx) {
 }
 
 function renderDock () {
-  if (!S.play) { dock.hidden = true; document.body.classList.remove('has-dock'); return }
+  if (!S.play) { dock.hidden = true; document.body.classList.remove('has-dock'); markNowPlaying(); return }
   const { hash, idx } = S.play
   const e = lib.get(hash); const f = e.files[idx]; const m = f.m
-  const { list, at } = siblings(hash, idx)
+  const { prev, next } = around(hash, idx)
   const cover = f.th || e.th
   dk = {
     play: ib('play', 'Play', () => (audio.paused ? audio.play() : audio.pause()), { cls: 'go' }),
@@ -947,14 +1280,15 @@ function renderDock () {
       h('div', { class: 'ar' }, [m.artist, m.album].filter(Boolean).join(' · ') || e.n),
       h('div', { class: 'seek' }, dk.cur, dk.seek, dk.dur)),
     h('div', { class: 'ctl' },
-      ib('prev', 'Previous track', () => stepAudio(-1), { disabled: at <= 0 }), dk.play,
-      ib('next', 'Next track', () => stepAudio(1), { disabled: at >= list.length - 1 }),
+      ib('prev', 'Previous track', () => stepAudio(-1), { disabled: !prev }), dk.play,
+      ib('next', 'Next track', () => stepAudio(1), { disabled: !next }),
       ib('link', 'Share', () => openShare(hash, idx, audio.currentTime > 5 ? audio.currentTime : 0)),
       ib('download', 'Download', () => saveFile(hash, idx)),
       ib('close', 'Stop', stopAudio)))
   dock.hidden = false
   document.body.classList.add('has-dock')
   syncPlayIcon()
+  markNowPlaying()
   if ('mediaSession' in navigator) {
     navigator.mediaSession.metadata = new MediaMetadata({ title: m.title || '', artist: m.artist || '', album: m.album || e.n || '', artwork: cover ? [{ src: cover }] : [] })
     navigator.mediaSession.setActionHandler('previoustrack', () => stepAudio(-1))
@@ -969,8 +1303,8 @@ function syncPlayIcon () {
 }
 function stepAudio (d) {
   if (!S.play) return
-  const { list, at } = siblings(S.play.hash, S.play.idx)
-  const n = list[at + d]; if (n) openFile(S.play.hash, n.i)
+  const n = around(S.play.hash, S.play.idx)[d < 0 ? 'prev' : 'next']
+  if (n) openFile(n.h, n.i)
 }
 function stopAudio () { audio.pause(); audio.removeAttribute('src'); audio.load(); S.play = null; renderDock(); updateLive() }
 audio.addEventListener('play', syncPlayIcon)
@@ -1090,7 +1424,10 @@ addEventListener('drop', ev => {
 addEventListener('hashchange', route)
 $('#skip').addEventListener('click', ev => { ev.preventDefault(); view.focus() })
 navigator.storage?.getDirectory?.().then(async r => { for await (const [n] of r.entries()) if (n.startsWith('fx-')) r.removeEntry(n).catch(() => {}) }).catch(() => {})
+let storageWarned = false
+lib.onError(() => { if (!storageWarned) { storageWarned = true; toast('Local storage is full. Remove torrents or export the library.', 'bad') } })
 await lib.load()
+if (lib.status().readOnly) toast('Library was written by a newer version of Mote. Changes here are not saved.', 'bad')
 await engine.init() // bridge probe works on plain http too (e.g. a phone on the LAN); only in-page WebTorrent needs a secure context
 renderMode()
 if (!engine.supported() && !location.hash.startsWith('#b=')) {
