@@ -1,0 +1,488 @@
+//! `POST /fetch`: carries out one outbound HTTP exchange under the rules in `netguard.rs`.
+//!
+//! Every hop (the first request and each redirect) is checked from scratch: the URL, then the
+//! addresses its host resolves to. The connection is pinned to exactly those checked addresses
+//! (reqwest's per-name override) and reqwest's own resolver refuses every name, so nothing is
+//! ever resolved a second time between the check and the connect (DNS rebinding). One client
+//! per hop: no connection reuse, no cookie jar, no proxy, no redirects of its own.
+
+use crate::netguard::{
+    addrs_ok, check_url, headers_after_redirect, redirect, Block, Dest, FetchReq, Method, Scope,
+    MAX_REDIRECTS,
+};
+use reqwest::{
+    dns::{Name, Resolve, Resolving},
+    header::{HeaderName, HeaderValue, CONTENT_TYPE, LOCATION},
+    Url,
+};
+use std::{
+    net::SocketAddr,
+    sync::{Arc, OnceLock},
+};
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum FetchErr {
+    /// 403 (or 400 for a URL that is not one), with the rule that refused it.
+    Blocked(Block),
+    /// 502: could not resolve, connect, finish TLS, or speak HTTP with the upstream.
+    Upstream(String),
+    /// 504: the whole exchange took longer than `timeoutMs`.
+    Timeout(u64),
+}
+
+#[derive(Debug)]
+pub struct Outcome {
+    pub status: u16,
+    pub url: String,
+    pub content_type: Option<String>,
+    pub body: Vec<u8>,
+    pub truncated: bool,
+}
+
+/// reqwest's resolver for every name we did not pin: refuse.
+struct NoDns;
+
+impl Resolve for NoDns {
+    fn resolve(&self, _: Name) -> Resolving {
+        Box::pin(async { Err("name resolution is pinned by the bridge".into()) })
+    }
+}
+
+/// rustls with the bundled Mozilla roots (webpki-roots): the platform verifier needs a Java
+/// runtime on Android, which Termux does not have.
+fn tls() -> rustls::ClientConfig {
+    static CFG: OnceLock<rustls::ClientConfig> = OnceLock::new();
+    CFG.get_or_init(|| {
+        let roots = rustls::RootCertStore {
+            roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+        };
+        let mut c = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .expect("aws-lc-rs supports the default TLS versions")
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+        c.alpn_protocols = vec![b"http/1.1".to_vec()];
+        c
+    })
+    .clone()
+}
+
+/// Resolve (when the host is a name) and check every address.
+async fn destination(
+    url: &Url,
+    scope: &Scope,
+) -> Result<(Option<String>, Vec<SocketAddr>), FetchErr> {
+    match check_url(url, scope).map_err(FetchErr::Blocked)? {
+        Dest::Addr(a) => Ok((None, vec![a])),
+        Dest::Name(host, port) => {
+            let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), port))
+                .await
+                .map_err(|_| FetchErr::Upstream(format!("could not resolve {host}")))?
+                .collect();
+            addrs_ok(&host, &addrs, scope).map_err(FetchErr::Blocked)?;
+            Ok((Some(host), addrs))
+        }
+    }
+}
+
+fn client(name: Option<&str>, addrs: &[SocketAddr]) -> Result<reqwest::Client, FetchErr> {
+    let mut b = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .referer(false)
+        .http1_only()
+        .pool_max_idle_per_host(0)
+        .tls_backend_preconfigured(tls())
+        .dns_resolver(NoDns);
+    if let Some(n) = name {
+        b = b.resolve_to_addrs(n, addrs);
+    }
+    b.build()
+        .map_err(|_| FetchErr::Upstream("could not set up the HTTP client".into()))
+}
+
+fn upstream(e: &reqwest::Error) -> FetchErr {
+    // reqwest's text can carry the address it connected to: never echo it.
+    FetchErr::Upstream(
+        if e.is_connect() {
+            "could not connect to the upstream (connection refused, unreachable or TLS failure)"
+        } else if e.is_body() || e.is_decode() {
+            "the upstream body could not be read"
+        } else {
+            "upstream protocol error"
+        }
+        .into(),
+    )
+}
+
+pub async fn run(req: FetchReq, scope: Scope) -> Result<Outcome, FetchErr> {
+    let ms = req.timeout.as_millis() as u64;
+    match tokio::time::timeout(req.timeout, exchange(req, scope)).await {
+        Ok(r) => r,
+        Err(_) => Err(FetchErr::Timeout(ms)),
+    }
+}
+
+async fn exchange(req: FetchReq, scope: Scope) -> Result<Outcome, FetchErr> {
+    let mut url = req.url;
+    url.set_fragment(None);
+    let mut method = req.method;
+    let mut headers = req.headers;
+    let mut body = req.body;
+    let mut hops = 0;
+    loop {
+        let (name, addrs) = destination(&url, &scope).await?;
+        let c = client(name.as_deref(), &addrs)?;
+        let m = reqwest::Method::from_bytes(method.as_str().as_bytes()).expect("fixed methods");
+        let mut rb = c.request(m, url.clone());
+        for (k, v) in &headers {
+            if let (Ok(k), Ok(v)) = (
+                HeaderName::try_from(k.as_str()),
+                HeaderValue::try_from(v.as_str()),
+            ) {
+                rb = rb.header(k, v);
+            }
+        }
+        if let Some(b) = &body {
+            rb = rb.body(b.clone());
+        }
+        let mut res = rb.send().await.map_err(|e| upstream(&e))?;
+        let status = res.status().as_u16();
+        if hops < MAX_REDIRECTS {
+            let loc = res.headers().get(LOCATION).and_then(|v| v.to_str().ok());
+            if let Some(h) = redirect(status, loc, &url, method, body.is_some()) {
+                headers = headers_after_redirect(&headers, h.cross_origin, h.keep_body);
+                if !h.keep_body {
+                    body = None;
+                }
+                url = h.url;
+                method = h.method;
+                hops += 1;
+                continue;
+            }
+        }
+        let content_type = res
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let cap = req.max_bytes as usize;
+        let mut out = Vec::new();
+        let mut truncated = false;
+        if method != Method::Head {
+            while let Some(chunk) = res.chunk().await.map_err(|e| upstream(&e))? {
+                let room = cap - out.len();
+                if chunk.len() > room {
+                    out.extend_from_slice(&chunk[..room]);
+                    truncated = true;
+                    break;
+                }
+                out.extend_from_slice(&chunk);
+            }
+        }
+        return Ok(Outcome {
+            status,
+            url: url.to_string(),
+            content_type,
+            body: out,
+            truncated,
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! In-process exchanges with a 127.0.0.1 server. They use `Scope::TestLoopback`, which
+    //! exists only under `cfg(test)`: a release build has no way to reach loopback.
+    use super::*;
+    use crate::netguard::parse_request;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+
+    /// A one-request-per-connection HTTP server: `route` maps the request head to a response.
+    async fn server(route: fn(&str, u16) -> Vec<u8>) -> u16 {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut s, _)) = l.accept().await else {
+                    return;
+                };
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 65536];
+                    let mut n = 0;
+                    loop {
+                        let Ok(k) = s.read(&mut buf[n..]).await else {
+                            return;
+                        };
+                        if k == 0 {
+                            return;
+                        }
+                        n += k;
+                        let text = String::from_utf8_lossy(&buf[..n]).to_string();
+                        if let Some(end) = text.find("\r\n\r\n") {
+                            let len = text
+                                .lines()
+                                .find_map(|l| {
+                                    l.to_ascii_lowercase()
+                                        .strip_prefix("content-length:")
+                                        .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                                })
+                                .unwrap_or(0);
+                            if n >= end + 4 + len {
+                                if text.starts_with("GET /slow ") {
+                                    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+                                }
+                                let _ = s.write_all(&route(&text, port)).await;
+                                return;
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        port
+    }
+
+    fn resp(status: &str, extra: &str, body: &[u8]) -> Vec<u8> {
+        let mut v = format!(
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n{extra}\r\n",
+            body.len()
+        )
+        .into_bytes();
+        v.extend_from_slice(body);
+        v
+    }
+
+    fn routes(head: &str, port: u16) -> Vec<u8> {
+        let first = head.lines().next().unwrap_or("");
+        let path = first.split(' ').nth(1).unwrap_or("");
+        match path {
+            "/hello" => resp("200 OK", "Content-Type: text/html\r\n", b"<p>hi</p>"),
+            "/echo" => resp("200 OK", "Content-Type: text/plain\r\n", head.as_bytes()),
+            "/big" => resp("200 OK", "", &vec![b'x'; 10_000]),
+            "/missing" => resp("404 Not Found", "", b"nope"),
+            "/to-hello" => resp("302 Found", "Location: /hello\r\n", b""),
+            "/to-other-origin" => resp(
+                "307 Temporary Redirect",
+                &format!("Location: http://localhost:{port}/echo\r\n"),
+                b"",
+            ),
+            "/to-same-307" => resp("307 Temporary Redirect", "Location: /echo\r\n", b""),
+            "/to-private" => resp("302 Found", "Location: http://192.168.1.1/\r\n", b""),
+            "/loop" => resp("302 Found", "Location: /loop\r\n", b""),
+            "/gzip" => {
+                use std::io::Write;
+                let mut e =
+                    flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+                e.write_all(&vec![b'z'; 5000]).unwrap();
+                resp("200 OK", "Content-Encoding: gzip\r\n", &e.finish().unwrap())
+            }
+            "/slow" => resp("200 OK", "", b"late"),
+            _ => resp("500 Internal Server Error", "", b""),
+        }
+    }
+
+    async fn go(port: u16, json: String) -> Result<Outcome, FetchErr> {
+        let r = parse_request(json.replace("PORT", &port.to_string()).as_bytes()).unwrap();
+        run(r, Scope::TestLoopback).await
+    }
+
+    #[tokio::test]
+    async fn get_returns_body_status_type_and_final_url() {
+        let p = server(routes).await;
+        let o = go(p, r#"{"url":"http://127.0.0.1:PORT/hello"}"#.into())
+            .await
+            .unwrap();
+        assert_eq!(o.status, 200);
+        assert_eq!(o.body, b"<p>hi</p>");
+        assert_eq!(o.content_type.as_deref(), Some("text/html"));
+        assert!(!o.truncated);
+        let o = go(p, r#"{"url":"http://127.0.0.1:PORT/missing"}"#.into())
+            .await
+            .unwrap();
+        assert_eq!(
+            (o.status, o.body.as_slice()),
+            (404, &b"nope"[..]),
+            "upstream status passes through"
+        );
+    }
+
+    #[tokio::test]
+    async fn only_allowlisted_headers_reach_upstream() {
+        let p = server(routes).await;
+        let o = go(p, r#"{"url":"http://127.0.0.1:PORT/echo","headers":{"Accept":"x/y","Cookie":"c=1","Authorization":"Bearer t","Referer":"http://r"}}"#.into())
+            .await
+            .unwrap();
+        let head = String::from_utf8(o.body).unwrap().to_ascii_lowercase();
+        assert!(head.contains("accept: x/y"));
+        assert!(head.contains("user-agent: mozilla/5.0 (compatible; mote-bridge)"));
+        assert!(!head.contains("cookie"));
+        assert!(!head.contains("authorization"));
+        assert!(!head.contains("referer"));
+    }
+
+    #[tokio::test]
+    async fn post_sends_body_and_head_reads_none() {
+        let p = server(routes).await;
+        let o = go(p, r#"{"url":"http://127.0.0.1:PORT/echo","method":"POST","body":"q=1","headers":{"Content-Type":"application/x-www-form-urlencoded"}}"#.into())
+            .await
+            .unwrap();
+        let head = String::from_utf8(o.body).unwrap();
+        assert!(head.starts_with("POST /echo"));
+        assert!(head.ends_with("q=1"));
+        let o = go(
+            p,
+            r#"{"url":"http://127.0.0.1:PORT/hello","method":"HEAD"}"#.into(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(o.status, 200);
+        assert!(o.body.is_empty());
+    }
+
+    #[tokio::test]
+    async fn body_is_capped_and_marked_truncated() {
+        let p = server(routes).await;
+        let o = go(
+            p,
+            r#"{"url":"http://127.0.0.1:PORT/big","maxBytes":1000}"#.into(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(o.body.len(), 1000);
+        assert!(o.truncated);
+        let o = go(
+            p,
+            r#"{"url":"http://127.0.0.1:PORT/big","maxBytes":10000}"#.into(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(o.body.len(), 10000);
+        assert!(!o.truncated, "exactly at the cap is not truncated");
+    }
+
+    #[tokio::test]
+    async fn gzip_is_decompressed_and_the_cap_counts_decompressed_bytes() {
+        let p = server(routes).await;
+        let o = go(p, r#"{"url":"http://127.0.0.1:PORT/gzip"}"#.into())
+            .await
+            .unwrap();
+        assert_eq!(o.body, vec![b'z'; 5000]);
+        let o = go(
+            p,
+            r#"{"url":"http://127.0.0.1:PORT/gzip","maxBytes":100}"#.into(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(o.body.len(), 100);
+        assert!(o.truncated);
+    }
+
+    #[tokio::test]
+    async fn redirects_are_followed_and_rechecked() {
+        let p = server(routes).await;
+        let o = go(p, r#"{"url":"http://127.0.0.1:PORT/to-hello"}"#.into())
+            .await
+            .unwrap();
+        assert_eq!(o.body, b"<p>hi</p>");
+        assert_eq!(o.url, format!("http://127.0.0.1:{p}/hello"));
+        // A hop to a private address is refused even though the first hop was allowed.
+        let e = go(p, r#"{"url":"http://127.0.0.1:PORT/to-private"}"#.into())
+            .await
+            .unwrap_err();
+        assert_eq!(e, FetchErr::Blocked(Block::Address));
+        // At most 5 hops: the sixth 3xx is handed back as is.
+        let o = go(p, r#"{"url":"http://127.0.0.1:PORT/loop"}"#.into())
+            .await
+            .unwrap();
+        assert_eq!(o.status, 302);
+    }
+
+    #[tokio::test]
+    async fn body_never_crosses_origins() {
+        let p = server(routes).await;
+        // 307 to another origin with a body: handed back, not followed.
+        let o = go(
+            p,
+            r#"{"url":"http://127.0.0.1:PORT/to-other-origin","method":"POST","body":"secret"}"#
+                .into(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(o.status, 307);
+        // Same origin 307 keeps method and body.
+        let o = go(
+            p,
+            r#"{"url":"http://127.0.0.1:PORT/to-same-307","method":"POST","body":"keep"}"#.into(),
+        )
+        .await
+        .unwrap();
+        let head = String::from_utf8(o.body).unwrap();
+        assert!(head.starts_with("POST /echo") && head.ends_with("keep"));
+    }
+
+    #[tokio::test]
+    async fn redirect_to_a_name_is_resolved_and_checked_again() {
+        let p = server(routes).await;
+        // `localhost` resolves to loopback; in TestLoopback scope that is allowed, so the hop is
+        // followed through the pinned resolver; with GET there is no body to protect.
+        let o = go(
+            p,
+            r#"{"url":"http://127.0.0.1:PORT/to-other-origin","headers":{"Range":"bytes=0-"}}"#
+                .into(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(o.status, 200);
+        let head = String::from_utf8(o.body).unwrap().to_ascii_lowercase();
+        assert!(head.contains(&format!("host: localhost:{p}")));
+        assert!(
+            !head.contains("range:"),
+            "only cross-origin-safe headers follow"
+        );
+    }
+
+    #[tokio::test]
+    async fn public_scope_refuses_loopback_and_localhost() {
+        let p = server(routes).await;
+        let r =
+            parse_request(format!(r#"{{"url":"http://127.0.0.1:{p}/hello"}}"#).as_bytes()).unwrap();
+        assert_eq!(
+            run(r, Scope::Public).await.unwrap_err(),
+            FetchErr::Blocked(Block::Address)
+        );
+        let r =
+            parse_request(format!(r#"{{"url":"http://localhost:{p}/hello"}}"#).as_bytes()).unwrap();
+        assert_eq!(
+            run(r, Scope::Public).await.unwrap_err(),
+            FetchErr::Blocked(Block::Resolves("localhost".into()))
+        );
+    }
+
+    #[tokio::test]
+    async fn timeout_is_504_and_refused_connection_is_502() {
+        let p = server(routes).await;
+        let e = go(
+            p,
+            r#"{"url":"http://127.0.0.1:PORT/slow","timeoutMs":100}"#.into(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(e, FetchErr::Timeout(100));
+        // A port nobody listens on (bound then dropped).
+        let free = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let e = go(free, r#"{"url":"http://127.0.0.1:PORT/"}"#.into())
+            .await
+            .unwrap_err();
+        assert!(matches!(e, FetchErr::Upstream(_)));
+    }
+}

@@ -40,24 +40,42 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    require one, and site data can be cleared or evicted while the app stays installed) that one
    page request carries the shared text to the server, and GitHub Pages logs it.
 8. **The bridge is loopback-only by default and the page cannot name a path.** Every route needs the
-   token, a loopback `Host` and the site's `Origin`. The bridge caches torrent data in directories it
+   token, a loopback `Host` and the site's `Origin`, with exactly one exception: `GET`/`HEAD /s/{ticket}/{name}`
+   (`tickets.rs`), which a media renderer on the LAN uses without the token or an `Origin`. It answers only
+   with `--lan`, only for an IPv4-literal `Host` with the bridge's port, only to a private (RFC 1918) or loopback
+   peer, never with CORS headers, and only for a live ticket: 128 bits from the OS RNG, issued by a token-guarded
+   request, naming exactly one file of one torrent, read-only, expiring after 12 h and at exit, revocable, at
+   most 16. Never add another tokenless route. The bridge caches torrent data in directories it
    chooses itself (flags or per-OS defaults, never the page): it writes only librqbit-verified torrent
-   content, the torrent's info dict, its own index and the library mirror, and reads only inside its
-   cache, keep and data directories. The library mirror (`POST /library`, `library.rs`) is the one route
-   that stores page-supplied content: bounded (16 MiB body, 256 KiB item, 50,000 items, 256 MiB total),
-   each item parsed as a JSON object with a validated id, written as JSON only into the one fixed file
-   `<data>/library.json`; the page still cannot name a path, and nothing in it is executed, opened or used
-   to read anything else. Never add another endpoint that writes page-supplied bytes to disk, and never one
-   that takes a path, runs a command, opens or reveals files, or reads outside those directories. Torrent file names are hostile:
+   content, the torrent's info dict, its own index, the library mirror and plugin packages, and reads only
+   inside its cache, keep and data directories. Exactly two routes store page-supplied bytes:
+   the library mirror (`POST /library`, `library.rs`): bounded (16 MiB body, 256 KiB item, 50,000 items,
+   256 MiB total), each item parsed as a JSON object with a validated id, written as JSON only into the one
+   fixed file `<data>/library.json`; and plugin packages (`PUT /plugins/{id}`, `plugins.rs`): a zip validated
+   before anything is written (2 MiB, 200 entries, 8 MiB declared uncompressed, stored/deflate only, no
+   encryption, safe unique entry names, a root `plugin.json` inflated under a hard 64 KiB limit whose `id`
+   matches), at most 64 packages, written only into the one fixed directory `<data>/plugins/` as
+   `<id>.zip` with the name built from the validated id, and never unpacked, executed or served as anything
+   but an opaque `application/zip` attachment by the bridge. In both the page still cannot name a path, and
+   nothing stored is executed, opened or used to read anything else. Never add another endpoint that writes
+   page-supplied bytes to disk, and never one that takes a path, runs a command, opens or reveals files, or
+   reads outside those directories. Requests the page forwards for plugins must be safe even if the page's
+   own checks fail: `POST /fetch` (`netguard.rs` decides, `fetch.rs` carries out) reaches only public
+   addresses (every resolved address checked, the connection pinned to them, every redirect checked again,
+   no cookies, credentials or proxy), or with `lan: true` only an `ip:port` a discovery in this run recorded;
+   `POST /lan/ssdp` (`ssdp.rs`) searches only for media targets and records a renderer only when its
+   `LOCATION` is the private IPv4 address that answered. A test-only scope (`cfg(test)`) is the only way to
+   reach loopback through the fetch code; never add a runtime switch for it. Torrent file names are hostile:
    they go through `paths::torrent_names_ok` before librqbit creates anything, and kept-file names through
    `paths::sanitize_component` + `join_inside` (tests in `paths.rs`). Kept files are never evicted, and
    deleting one is always a separate, explicit request. The bridge stays outbound-only (`listen: None`)
    and pauses any torrent with nothing left to fetch, so it never sits seeding. `--lan` is opt-in and
-   widens only the `Host`/`Origin` checks to IPv4 literals; a hostname must never pass (that is what DNS
-   rebinding needs). `--no-cache` keeps the old temp-dir behaviour. The HTTP contract is `bridge/API.md`;
-   change it with the code.
+   widens only the `Host`/`Origin` checks to IPv4 literals (and enables the ticket route above); a hostname
+   must never pass (that is what DNS rebinding needs). `--no-cache` keeps the old temp-dir behaviour. The HTTP
+   contract is `bridge/API.md`; change it with the code.
 9. **Every change to the bridge's access rules (`host_allowed`, `origin_allowed`, the token
-   check) needs a test for the accepting case and the rejecting case.**
+   check, the ticket route's `stream_host_ok` / `peer_ok` / ticket lookup, the fetch rules in `netguard.rs`,
+   the SSDP `accept`, the plugin zip `validate`) needs a test for the accepting case and the rejecting case.**
 
 ## Commands
 
@@ -112,6 +130,11 @@ js/app.js, ui.js  routing, views, theater, dock               (browser-bound)
 bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is the HTTP contract
                 api.rs routes + guard, store.rs cache runtime, cache.rs / paths.rs pure decisions (tested),
                 library.rs the page's library mirror: merge, limits, library.json (tested)
+                netguard.rs fetch rules: addresses, ports, headers, redirects (tested); fetch.rs runs them
+                (tested in process against 127.0.0.1 through a cfg(test)-only scope)
+                ssdp.rs renderer discovery: parse + accept (tested), thin UDP code
+                tickets.rs stream tickets + the tokenless route's checks (tested)
+                plugins.rs plugin packages: zip validation, <data>/plugins store (tested)
 test/           vitest unit tests, one file per module
 scripts/build.mjs   copies the site into dist/
 scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by hand; PNGs are committed)
@@ -131,7 +154,11 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
   only show there. Never register or unregister a worker, or clear storage, on someone's real profile.
 * **Rust**: keep decisions in small pure functions (`host_allowed`, `origin_allowed`,
   `parse_range`, and the cache's `plan`, `pick_evictions`, `file_ranges`, `resolve_dirs`,
-  `component_ok` in `cache.rs` / `paths.rs`, the library's `merge`, `parse_item`, `parse_file` in `library.rs`) and unit-test those. Do not try to construct the whole `App` in a test.
+  `component_ok` in `cache.rs` / `paths.rs`, the library's `merge`, `parse_item`, `parse_file` in `library.rs`, `check_url`, `v4_public`, `v6_public`,
+  `filter_headers`, `redirect` in `netguard.rs`, `accept` in `ssdp.rs`, `Tickets`, `stream_host_ok`, `peer_ok` in
+  `tickets.rs`, `validate` in `plugins.rs`) and unit-test those. Build zip fixtures in the test
+  (`plugins::testzip`). Fetch tests run against an in-process `127.0.0.1` server; tests never bind `0.0.0.0` and
+  never send multicast. Do not try to construct the whole `App` in a test.
 * **Browser-bound code** is verified by running it: start the page and bridge, open it in
   Chrome, and exercise the flow (pairing, playback, Fix audio). Say what you actually ran; do not
   claim a flow works from reading the code.
@@ -168,6 +195,11 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   attached, two tabs of one browser, IndexedDB unavailable. The mirror is saved every 2 s and on a clean
   exit; a hard kill can lose the last 2 s of changes (the page still has them and pushes them again).
   The save on Ctrl+C has not been exercised by hand, only the 2 s save.
+* Plugin support in the bridge (fetch, SSDP discovery, stream tickets, plugin packages) is unit-tested only;
+  never run against the real internet, a real LAN, a real renderer, or on macOS, Linux or Android. SSDP searches
+  only from the default multicast interface, and on Windows the first discovery may raise a firewall prompt for
+  the bridge's UDP socket (unverified). Discovery trusts the LAN: any device there can answer as a renderer
+  (for its own address only), and a `lan: true` fetch can then reach that address and port.
 * In-page WebTorrent needs a secure context; on plain http (e.g. a phone on the LAN) only the
   bridge works, and Fix audio is unavailable. The service worker needs one too, so there the page is not
   installable and does not work offline.

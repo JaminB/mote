@@ -5,15 +5,20 @@
 
 mod api;
 mod cache;
+mod fetch;
 mod library;
+mod netguard;
 mod paths;
+mod plugins;
+mod ssdp;
 mod store;
+mod tickets;
 
 use librqbit::{DhtSessionConfig, Session, SessionOptions, SessionPersistenceConfig};
 use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
-    sync::{atomic::AtomicU64, Arc},
+    sync::{atomic::AtomicU64, Arc, Mutex},
     time::{Duration, SystemTime},
 };
 
@@ -36,8 +41,18 @@ pub struct App {
     /// The page's library mirror (`<data>/library.json`); `None` without a persistent data
     /// directory (`--no-cache`, or another bridge holds it).
     pub library: Option<library::Library>,
-    /// Unix seconds of the last sign of life from a page.
+    /// Unix seconds of the last sign of life from a page (or a renderer reading a ticket).
     pub seen: AtomicU64,
+    /// Plugin packages (`<data>/plugins`); `None` in the same cases as `library`.
+    pub plugins: Option<plugins::Plugins>,
+    /// `POST /fetch` in flight (at most `netguard::MAX_IN_FLIGHT`).
+    pub fetch_slots: tokio::sync::Semaphore,
+    /// One SSDP discovery at a time.
+    pub ssdp_slot: tokio::sync::Semaphore,
+    /// Renderer origins found by discoveries in this run: all a `lan: true` fetch may reach.
+    pub renderers: Mutex<ssdp::Renderers>,
+    /// Stream tickets (memory only: they end with the bridge).
+    pub tickets: Mutex<tickets::Tickets>,
 }
 
 fn arg(name: &str) -> Option<String> {
@@ -62,10 +77,8 @@ fn open_page(link: &str) {
     let _ = open::that(link);
 }
 
-fn lan_ip() -> Option<std::net::IpAddr> {
-    let s = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
-    s.connect("192.0.2.1:9").ok()?;
-    s.local_addr().ok().map(|a| a.ip())
+pub fn lan_ip() -> Option<std::net::IpAddr> {
+    tickets::local_ip_toward(SocketAddr::from(([192, 0, 2, 1], 9)))
 }
 
 fn sweep_stale(tmp: &std::path::Path) {
@@ -132,6 +145,13 @@ async fn main() -> anyhow_free::Result {
         library: persistent
             .then(|| library::Library::open(&dirs.data, api::now()))
             .and_then(|r| r.map_err(|e| eprintln!("library: {e}")).ok()),
+        plugins: persistent
+            .then(|| plugins::Plugins::open(&dirs.data))
+            .and_then(|r| r.map_err(|e| eprintln!("plugins: {e}")).ok()),
+        fetch_slots: tokio::sync::Semaphore::new(netguard::MAX_IN_FLIGHT),
+        ssdp_slot: tokio::sync::Semaphore::new(1),
+        renderers: Mutex::default(),
+        tickets: Mutex::default(),
     });
     if persistent {
         store::reconcile(&app).await;
@@ -163,7 +183,10 @@ async fn main() -> anyhow_free::Result {
     }
 
     tokio::spawn(store::housekeeping(app.clone()));
-    let server = axum::serve(listener, api::router(app.clone()));
+    let server = axum::serve(
+        listener,
+        api::router(app.clone()).into_make_service_with_connect_info::<SocketAddr>(),
+    );
 
     tokio::select! {
         r = server => { if let Err(e) = r { eprintln!("server: {e}"); } }

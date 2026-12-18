@@ -12,6 +12,14 @@
 //!   POST   /{token}/library               {"full", "items"}: merge the page's library documents
 //!   GET    /{token}/library?since=&att=   documents changed after a rev
 //!   GET    /{token}/library/{id}          one stored document
+//!   POST   /{token}/fetch                 outbound HTTP for plugins (public addresses only, see netguard.rs)
+//!   POST   /{token}/lan/ssdp              find media renderers on the LAN (media search targets only)
+//!   POST   /{token}/t/{hash}/{i}/ticket   tokenless stream URL for one file (--lan only)
+//!   DELETE /{token}/ticket/{ticket}       revoke it
+//!   GET    /{token}/plugins               stored plugin packages
+//!   PUT|GET|DELETE /{token}/plugins/{id}  one package (validated zip, opaque to the bridge)
+//!   GET|HEAD /s/{ticket}/{name}           the one route without the token: a ticket's file,
+//!                                         --lan only, IPv4-literal Host, private/loopback peer
 
 use crate::{
     cache::Mode,
@@ -21,14 +29,14 @@ use crate::{
 use axum::{
     body::{Body, Bytes},
     extract::DefaultBodyLimit,
-    extract::{Path, Query, Request, State},
-    http::{header, HeaderMap, HeaderValue, Method, StatusCode},
+    extract::{ConnectInfo, Path, Query, Request, State},
+    http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode},
     middleware::{from_fn_with_state, Next},
     response::{
         sse::{Event, KeepAlive, Sse},
         IntoResponse, Response,
     },
-    routing::{get, post, put},
+    routing::{delete, get, post, put},
     Json, Router,
 };
 use librqbit::dht::Id20;
@@ -36,6 +44,7 @@ use serde_json::{json, Value};
 use std::{
     collections::HashMap,
     io::SeekFrom,
+    net::SocketAddr,
     str::FromStr,
     sync::{atomic::Ordering, Arc},
     time::Duration,
@@ -68,9 +77,14 @@ pub fn router(app: Arc<App>) -> Router {
             header::CONTENT_RANGE,
             header::CONTENT_LENGTH,
             header::ACCEPT_RANGES,
+            HeaderName::from_static(X_STATUS),
+            HeaderName::from_static(X_URL),
+            HeaderName::from_static(X_CTYPE),
+            HeaderName::from_static(X_TRUNC),
+            HeaderName::from_static(X_DROPPED),
         ])
         .allow_private_network(true);
-    Router::new()
+    let api = Router::new()
         .route("/{token}/t", post(add))
         .route("/{token}/state", get(state))
         .route("/{token}/t/{hash}", axum::routing::delete(remove))
@@ -90,9 +104,29 @@ pub fn router(app: Arc<App>) -> Router {
                 .layer(DefaultBodyLimit::max(crate::library::MAX_BODY)),
         )
         .route("/{token}/library/{id}", get(library_one))
+        .route(
+            "/{token}/fetch",
+            post(fetch).layer(DefaultBodyLimit::max(FETCH_BODY_LIMIT)),
+        )
+        .route("/{token}/lan/ssdp", post(ssdp_discover))
+        .route("/{token}/t/{hash}/{idx}/ticket", post(ticket_issue))
+        .route("/{token}/ticket/{ticket}", delete(ticket_revoke))
+        .route("/{token}/plugins", get(plugins_list))
+        .route(
+            "/{token}/plugins/{id}",
+            put(plugin_put)
+                .get(plugin_get)
+                .delete(plugin_delete)
+                .layer(DefaultBodyLimit::max(crate::plugins::MAX_ZIP + 1)),
+        )
         .layer(from_fn_with_state(app.clone(), guard))
-        .layer(cors) // outermost: answers preflights itself
-        .with_state(app)
+        .layer(cors); // outermost: answers preflights itself
+
+    // Merged after the guard and CORS layers, so neither applies (see the test
+    // `routes_merged_after_a_layer_skip_it`): the one tokenless route, for a media renderer on the
+    // LAN, with its own checks (`ticket_stream`) and no CORS headers at all.
+    let stream = Router::new().route("/s/{ticket}/{name}", get(ticket_stream));
+    api.merge(stream).with_state(app)
 }
 
 /// Host must be loopback; with --lan also a bare IPv4 literal (never a hostname, which is what DNS rebinding needs).
@@ -367,6 +401,21 @@ async fn file(
         Ok(h) => h,
         Err(r) => return r,
     };
+    serve(app, id, hx, idx, &headers, q.contains_key("dl"), false).await
+}
+
+/// File bytes with Range support: the page's stream route and the ticket route share this.
+/// `renderer`: a LAN device reading through a ticket; its reads keep the bridge "in touch"
+/// (the page may be closed while the TV plays) and it gets the DLNA streaming headers.
+async fn serve(
+    app: Arc<App>,
+    id: Id20,
+    hx: String,
+    idx: usize,
+    headers: &HeaderMap,
+    dl: bool,
+    renderer: bool,
+) -> Response {
     let Some(entry) = app.store.entry(&hx) else {
         return err(StatusCode::NOT_FOUND, "unknown torrent");
     };
@@ -424,10 +473,16 @@ async fn file(
         store::apply(&app, id).await;
     }
     let mime = mime_for(&fname);
-    let mut res = Response::new(Body::from_stream(ReaderStream::with_capacity(
-        tracked,
-        64 * 1024,
-    )));
+    let chunks = ReaderStream::with_capacity(tracked, 64 * 1024);
+    let mut res = if renderer {
+        let a = app.clone();
+        Response::new(Body::from_stream(chunks.map(move |c| {
+            a.seen.store(now(), Ordering::Relaxed);
+            c
+        })))
+    } else {
+        Response::new(Body::from_stream(chunks))
+    };
     *res.status_mut() = status;
     let h = res.headers_mut();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
@@ -440,7 +495,19 @@ async fn file(
             HeaderValue::from_str(&format!("bytes {start}-{end}/{len}")).unwrap(),
         );
     }
-    if q.contains_key("dl") {
+    if renderer {
+        h.insert(
+            HeaderName::from_static("transfermode.dlna.org"),
+            HeaderValue::from_static("Streaming"),
+        );
+        h.insert(
+            HeaderName::from_static("contentfeatures.dlna.org"),
+            HeaderValue::from_static(
+                "DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000",
+            ),
+        );
+    }
+    if dl {
         let safe: String = fname
             .chars()
             .map(|c| {
@@ -564,9 +631,371 @@ async fn events(
     Sse::new(ticks).keep_alive(KeepAlive::default())
 }
 
+// ---- Plugin-facing routes. Errors are JSON `{"error": "..."}`. ----
+
+const X_STATUS: &str = "x-mote-status";
+const X_URL: &str = "x-mote-url";
+const X_CTYPE: &str = "x-mote-content-type";
+const X_TRUNC: &str = "x-mote-truncated";
+const X_DROPPED: &str = "x-mote-dropped";
+/// The JSON request: a 256 KiB body string may double when JSON-escaped, plus headers.
+const FETCH_BODY_LIMIT: usize = 1024 * 1024;
+
+fn jerr(code: StatusCode, m: impl ToString) -> Response {
+    (code, Json(json!({ "error": m.to_string() }))).into_response()
+}
+
+fn code(c: u16) -> StatusCode {
+    StatusCode::from_u16(c).unwrap_or(StatusCode::BAD_REQUEST)
+}
+
+async fn fetch(State(app): S, body: Bytes) -> Response {
+    use crate::{
+        fetch::FetchErr,
+        netguard::{dropped_header, parse_request, Scope},
+    };
+    let req = match parse_request(&body) {
+        Ok(r) => r,
+        Err((c, m)) => return jerr(code(c), m),
+    };
+    let Ok(_slot) = app.fetch_slots.try_acquire() else {
+        return jerr(
+            StatusCode::TOO_MANY_REQUESTS,
+            "too many fetches in flight (at most 8)",
+        );
+    };
+    let scope = if req.lan {
+        Scope::Lan(app.renderers.lock().unwrap().set())
+    } else {
+        Scope::Public
+    };
+    let dropped = dropped_header(&req.dropped);
+    match crate::fetch::run(req, scope).await {
+        Ok(o) => {
+            let mut res = Response::new(Body::from(o.body));
+            let h = res.headers_mut();
+            h.insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/octet-stream"),
+            );
+            h.insert(
+                header::X_CONTENT_TYPE_OPTIONS,
+                HeaderValue::from_static("nosniff"),
+            );
+            h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            h.insert(X_STATUS, o.status.into());
+            if let Ok(v) = HeaderValue::from_str(&o.url) {
+                h.insert(X_URL, v);
+            }
+            if let Some(v) = o.content_type.and_then(|c| HeaderValue::from_str(&c).ok()) {
+                h.insert(X_CTYPE, v);
+            }
+            h.insert(
+                X_TRUNC,
+                HeaderValue::from_static(if o.truncated { "1" } else { "0" }),
+            );
+            if let Ok(v) = HeaderValue::from_str(&dropped) {
+                if !dropped.is_empty() {
+                    h.insert(X_DROPPED, v);
+                }
+            }
+            res
+        }
+        Err(FetchErr::Blocked(b)) => jerr(code(b.status()), b.message()),
+        Err(FetchErr::Upstream(m)) => jerr(StatusCode::BAD_GATEWAY, m),
+        Err(FetchErr::Timeout(ms)) => jerr(
+            StatusCode::GATEWAY_TIMEOUT,
+            format!("no complete answer within {ms} ms"),
+        ),
+    }
+}
+
+async fn ssdp_discover(State(app): S, body: Bytes) -> Response {
+    let (st, wait) = match crate::ssdp::parse_request(&body) {
+        Ok(r) => r,
+        Err(m) => return jerr(StatusCode::BAD_REQUEST, m),
+    };
+    let Ok(_slot) = app.ssdp_slot.try_acquire() else {
+        return jerr(
+            StatusCode::TOO_MANY_REQUESTS,
+            "a discovery is already running",
+        );
+    };
+    match crate::ssdp::discover(&st, Duration::from_millis(wait)).await {
+        Ok(devices) => {
+            let mut r = app.renderers.lock().unwrap();
+            for d in &devices {
+                r.add(d.addr);
+            }
+            drop(r);
+            Json(json!({ "devices": devices })).into_response()
+        }
+        Err(e) => jerr(
+            StatusCode::BAD_GATEWAY,
+            format!("could not send the search on this network: {e}"),
+        ),
+    }
+}
+
+fn now_ms() -> u64 {
+    crate::library::now_ms()
+}
+
+async fn ticket_issue(
+    State(app): S,
+    Path((_t, hash, idx)): Path<(String, String, usize)>,
+    body: Bytes,
+) -> Response {
+    if !app.lan {
+        return jerr(
+            StatusCode::CONFLICT,
+            "casting needs the bridge to run with --lan, so devices on the network can reach it",
+        );
+    }
+    let hx = match Id20::from_str(&hash) {
+        Ok(id) => id.as_string(),
+        Err(_) => return jerr(StatusCode::BAD_REQUEST, "bad info-hash"),
+    };
+    let Some(entry) = app.store.entry(&hx) else {
+        return jerr(StatusCode::NOT_FOUND, "unknown torrent");
+    };
+    let Some(f) = entry.files.get(idx) else {
+        return jerr(StatusCode::NOT_FOUND, "no such file");
+    };
+    let toward = match parse_ticket_body(&body) {
+        Ok(t) => t,
+        Err(m) => return jerr(StatusCode::BAD_REQUEST, m),
+    };
+    let ip = match toward {
+        Some(a) => {
+            if !app.renderers.lock().unwrap().contains(&a) {
+                return jerr(
+                    StatusCode::BAD_REQUEST,
+                    "for must be an ip:port origin found by a discovery in this run",
+                );
+            }
+            crate::tickets::local_ip_toward(SocketAddr::V4(a))
+        }
+        None => crate::lan_ip(),
+    };
+    let Some(std::net::IpAddr::V4(ip)) = ip else {
+        return jerr(
+            StatusCode::CONFLICT,
+            "this machine has no IPv4 address on the network",
+        );
+    };
+    let id = match crate::tickets::new_id() {
+        Ok(i) => i,
+        Err(m) => return jerr(StatusCode::INTERNAL_SERVER_ERROR, m),
+    };
+    let url = format!(
+        "http://{ip}:{}/s/{id}/{}",
+        app.port,
+        crate::tickets::url_name(&f.path)
+    );
+    let expires = app.tickets.lock().unwrap().issue(id, &hx, idx, now_ms());
+    Json(json!({ "url": url, "expires": expires })).into_response()
+}
+
+/// Optional `{ "for": "ip:port" }`.
+fn parse_ticket_body(body: &[u8]) -> Result<Option<std::net::SocketAddrV4>, &'static str> {
+    if body.iter().all(u8::is_ascii_whitespace) {
+        return Ok(None);
+    }
+    let v: Value = serde_json::from_slice(body).map_err(|_| "body must be JSON")?;
+    match v.get("for") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => s
+            .parse()
+            .map(Some)
+            .map_err(|_| "for must be an IPv4 ip:port"),
+        Some(_) => Err("for must be an IPv4 ip:port"),
+    }
+}
+
+async fn ticket_revoke(State(app): S, Path((_t, ticket)): Path<(String, String)>) -> Response {
+    app.tickets.lock().unwrap().revoke(&ticket);
+    StatusCode::NO_CONTENT.into_response()
+}
+
+/// The tokenless route. Every refusal is a bare status with an empty body.
+async fn ticket_stream(
+    State(app): S,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path((ticket, _name)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    if !app.lan {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if !crate::tickets::stream_host_ok(host, app.port) || !crate::tickets::peer_ok(peer) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let found = app.tickets.lock().unwrap().get(&ticket, now_ms());
+    let Some((hx, idx)) = found else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Ok(id) = Id20::from_str(&hx) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let mut res = serve(app, id, hx, idx, &headers, false, true).await;
+    if !res.status().is_success() && res.status() != StatusCode::RANGE_NOT_SATISFIABLE {
+        // No bridge error text towards the LAN.
+        *res.body_mut() = Body::empty();
+    }
+    res
+}
+
+fn plugins(app: &App) -> Result<&crate::plugins::Plugins, Response> {
+    app.plugins.as_ref().ok_or_else(|| {
+        jerr(
+            StatusCode::CONFLICT,
+            "plugin storage needs the bridge's data directory: this bridge runs with --no-cache \
+             (or another bridge is using the data directory)",
+        )
+    })
+}
+
+async fn plugins_list(State(app): S) -> Response {
+    match plugins(&app) {
+        Ok(p) => Json(p.list()).into_response(),
+        Err(r) => r,
+    }
+}
+
+async fn plugin_put(
+    State(app): S,
+    Path((_t, id)): Path<(String, String)>,
+    body: Bytes,
+) -> Response {
+    let p = match plugins(&app) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    if body.len() > crate::plugins::MAX_ZIP {
+        return jerr(StatusCode::PAYLOAD_TOO_LARGE, "package larger than 2 MiB");
+    }
+    match p.put(&id, &body, now_ms()) {
+        Ok(v) => Json(v).into_response(),
+        Err(crate::plugins::PutErr::Bad(m)) => jerr(StatusCode::BAD_REQUEST, m),
+        Err(crate::plugins::PutErr::Full) => jerr(
+            StatusCode::CONFLICT,
+            format!(
+                "at most {} plugin packages; delete one first",
+                crate::plugins::MAX_PACKAGES
+            ),
+        ),
+        Err(crate::plugins::PutErr::Io(m)) => jerr(StatusCode::INTERNAL_SERVER_ERROR, m),
+    }
+}
+
+async fn plugin_get(State(app): S, Path((_t, id)): Path<(String, String)>) -> Response {
+    let p = match plugins(&app) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    if !crate::plugins::id_ok(&id) {
+        return jerr(StatusCode::BAD_REQUEST, "bad plugin id");
+    }
+    match p.get(&id) {
+        Some(b) => {
+            let mut res = Response::new(Body::from(b));
+            let h = res.headers_mut();
+            h.insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/zip"),
+            );
+            h.insert(
+                header::X_CONTENT_TYPE_OPTIONS,
+                HeaderValue::from_static("nosniff"),
+            );
+            h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            if let Ok(v) = HeaderValue::from_str(&format!("attachment; filename=\"{id}.zip\"")) {
+                h.insert(header::CONTENT_DISPOSITION, v);
+            }
+            res
+        }
+        None => jerr(StatusCode::NOT_FOUND, "no such plugin"),
+    }
+}
+
+async fn plugin_delete(State(app): S, Path((_t, id)): Path<(String, String)>) -> Response {
+    let p = match plugins(&app) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    if !crate::plugins::id_ok(&id) {
+        return jerr(StatusCode::BAD_REQUEST, "bad plugin id");
+    }
+    match p.delete(&id) {
+        Ok(()) => Json(json!({ "deleted": id })).into_response(),
+        Err(m) => jerr(StatusCode::INTERNAL_SERVER_ERROR, m),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `router()` relies on this axum rule: a layer covers only the routes added before it, and
+    /// `merge` keeps it that way. The guard and CORS must not wrap `/s/`, and must wrap the rest.
+    #[tokio::test]
+    async fn routes_merged_after_a_layer_skip_it() {
+        use tower::ServiceExt;
+        async fn deny(_req: Request, _next: Next) -> Response {
+            StatusCode::FORBIDDEN.into_response()
+        }
+        let guarded = Router::new()
+            .route("/{token}/state", get(|| async { "state" }))
+            .layer(axum::middleware::from_fn(deny));
+        let app =
+            guarded.merge(Router::new().route("/s/{ticket}/{name}", get(|| async { "file" })));
+        let status = |uri: &'static str| {
+            let app = app.clone();
+            async move {
+                let req = Request::builder().uri(uri).body(Body::empty()).unwrap();
+                app.oneshot(req).await.unwrap().status()
+            }
+        };
+        assert_eq!(status("/abc/state").await, StatusCode::FORBIDDEN);
+        assert_eq!(status("/s/abc/x.mp4").await, StatusCode::OK);
+    }
+
+    #[test]
+    fn ticket_body_names_an_ipv4_renderer_or_nothing() {
+        assert_eq!(parse_ticket_body(b""), Ok(None));
+        assert_eq!(parse_ticket_body(b"  "), Ok(None));
+        assert_eq!(parse_ticket_body(b"{}"), Ok(None));
+        assert_eq!(
+            parse_ticket_body(br#"{"for":"192.168.1.40:49152"}"#),
+            Ok(Some("192.168.1.40:49152".parse().unwrap()))
+        );
+        assert!(parse_ticket_body(br#"{"for":"tv.local:80"}"#).is_err());
+        assert!(parse_ticket_body(br#"{"for":"[::1]:80"}"#).is_err());
+        assert!(parse_ticket_body(br#"{"for":"192.168.1.40"}"#).is_err());
+        assert!(parse_ticket_body(br#"{"for":7}"#).is_err());
+        assert!(parse_ticket_body(b"nope").is_err());
+    }
+
+    #[test]
+    fn exposed_and_dlna_header_names_are_valid() {
+        // from_static panics on anything but lowercase tokens; router() and serve() use these.
+        for n in [
+            X_STATUS,
+            X_URL,
+            X_CTYPE,
+            X_TRUNC,
+            X_DROPPED,
+            "transfermode.dlna.org",
+            "contentfeatures.dlna.org",
+        ] {
+            assert_eq!(HeaderName::from_static(n).as_str(), n);
+        }
+    }
 
     #[test]
     fn host_loopback_only_by_default() {

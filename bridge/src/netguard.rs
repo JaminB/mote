@@ -1,0 +1,888 @@
+//! Decisions for `POST /fetch`: which URLs, addresses, ports and headers an outbound request
+//! may use. Pure and tested; `fetch.rs` only carries them out.
+//!
+//! The caller is the page, but the page forwards requests written by untrusted plugins, so
+//! these rules must hold even if the page's own per-plugin checks fail: no loopback, no
+//! private network (except discovered renderers under `lan`), no odd schemes, no credentials.
+
+use reqwest::Url;
+use serde_json::{Map, Value};
+use std::{
+    collections::HashSet,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4},
+    time::Duration,
+};
+
+pub const DEFAULT_MAX_BYTES: u64 = 2 * 1024 * 1024;
+pub const HARD_MAX_BYTES: u64 = 8 * 1024 * 1024;
+pub const MAX_REQUEST_BODY: usize = 256 * 1024;
+pub const DEFAULT_TIMEOUT_MS: u64 = 15_000;
+pub const HARD_TIMEOUT_MS: u64 = 30_000;
+pub const MAX_REDIRECTS: usize = 5;
+pub const MAX_IN_FLIGHT: usize = 8;
+const MAX_HEADERS: usize = 32;
+const MAX_HEADER_VALUE: usize = 8 * 1024;
+const MAX_URL: usize = 8 * 1024;
+pub const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (compatible; mote-bridge)";
+
+/// Request headers a caller may set. Everything else is dropped and reported.
+const FORWARD: [&str; 8] = [
+    "accept",
+    "accept-language",
+    "content-type",
+    "range",
+    "if-none-match",
+    "if-modified-since",
+    "x-requested-with",
+    "user-agent",
+];
+/// UPnP control (SOAP) needs this one; only for `lan` fetches to a discovered renderer.
+const FORWARD_LAN: [&str; 1] = ["soapaction"];
+/// Headers that may follow a redirect to another origin (no body, nothing about the body).
+const KEEP_ACROSS_ORIGINS: [&str; 4] = [
+    "accept",
+    "accept-language",
+    "user-agent",
+    "x-requested-with",
+];
+
+/// Ports browsers refuse to fetch from (the Fetch standard's "bad port" list): services that
+/// speak another protocol (mail, IRC, SIP, ...) and could be fed HTTP-shaped bytes from the
+/// user's address. Every other port is allowed, because real sites do use 8080, 8443 and so on.
+const BAD_PORTS: [u16; 83] = [
+    0, 1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95, 101,
+    102, 103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137, 139, 143, 161, 179, 389, 427,
+    465, 512, 513, 514, 515, 526, 530, 531, 532, 540, 548, 554, 556, 563, 587, 601, 636, 989, 990,
+    993, 995, 1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667,
+    6668, 6669, 6679, 6697, 10080,
+];
+
+pub fn port_ok(p: u16) -> bool {
+    !BAD_PORTS.contains(&p)
+}
+
+fn in_v4(ip: Ipv4Addr, net: [u8; 4], bits: u32) -> bool {
+    let (a, n) = (u32::from(ip), u32::from(Ipv4Addr::from(net)));
+    bits == 0 || (a >> (32 - bits)) == (n >> (32 - bits))
+}
+
+/// Globally routable IPv4 unicast: not this-network, private, CGNAT, loopback, link-local,
+/// IETF/benchmark/documentation ranges, the 6to4 relay, multicast, reserved or broadcast.
+pub fn v4_public(ip: Ipv4Addr) -> bool {
+    const BLOCKED: [([u8; 4], u32); 15] = [
+        ([0, 0, 0, 0], 8),
+        ([10, 0, 0, 0], 8),
+        ([100, 64, 0, 0], 10),
+        ([127, 0, 0, 0], 8),
+        ([169, 254, 0, 0], 16),
+        ([172, 16, 0, 0], 12),
+        ([192, 0, 0, 0], 24),
+        ([192, 0, 2, 0], 24),
+        ([192, 88, 99, 0], 24),
+        ([192, 168, 0, 0], 16),
+        ([198, 18, 0, 0], 15),
+        ([198, 51, 100, 0], 24),
+        ([203, 0, 113, 0], 24),
+        ([224, 0, 0, 0], 4),
+        ([240, 0, 0, 0], 4), // includes 255.255.255.255
+    ];
+    !BLOCKED.iter().any(|(n, b)| in_v4(ip, *n, *b))
+}
+
+/// Globally routable IPv6: only global unicast (2000::/3), minus the IETF protocol block
+/// (Teredo, ORCHID, benchmarking), documentation and 6to4 (which embeds any IPv4). IPv4-mapped
+/// and NAT64 (64:ff9b::/96, what DNS64 hands out on IPv6-only mobile networks) addresses are
+/// judged by the IPv4 address inside. Everything else (loopback, unspecified, IPv4-compatible,
+/// link-local, unique-local, site-local, multicast) is outside 2000::/3 and refused.
+pub fn v6_public(ip: Ipv6Addr) -> bool {
+    if let Some(v4) = ip.to_ipv4_mapped() {
+        return v4_public(v4);
+    }
+    let s = ip.segments();
+    if s[0] == 0x64 && s[1] == 0xff9b && s[2..6] == [0, 0, 0, 0] {
+        let o = ip.octets();
+        return v4_public(Ipv4Addr::new(o[12], o[13], o[14], o[15]));
+    }
+    if s[0] & 0xe000 != 0x2000 {
+        return false;
+    }
+    let blocked = (s[0] == 0x2001 && s[1] < 0x0200) // 2001::/23
+        || (s[0] == 0x2001 && s[1] == 0x0db8) // 2001:db8::/32 documentation
+        || s[0] == 0x2002 // 6to4
+        || (s[0] == 0x3fff && s[1] < 0x1000); // 3fff::/20 documentation
+    !blocked
+}
+
+pub fn ip_public(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v) => v4_public(v),
+        IpAddr::V6(v) => v6_public(v),
+    }
+}
+
+/// RFC 1918 private IPv4: where a home media renderer lives.
+pub fn v4_private(ip: Ipv4Addr) -> bool {
+    in_v4(ip, [10, 0, 0, 0], 8) || in_v4(ip, [172, 16, 0, 0], 12) || in_v4(ip, [192, 168, 0, 0], 16)
+}
+
+/// Why a URL or address was refused (403 unless noted).
+#[derive(Debug, PartialEq, Eq)]
+pub enum Block {
+    /// Not a URL at all: 400.
+    BadUrl(&'static str),
+    Scheme,
+    Userinfo,
+    Port(u16),
+    /// A literal IP in the URL that is not public.
+    Address,
+    /// A host name that resolves to a non-public address (the address is never echoed).
+    Resolves(String),
+    /// `lan`: not an IPv4 literal of a discovered renderer.
+    NotRenderer,
+}
+
+impl Block {
+    pub fn status(&self) -> u16 {
+        match self {
+            Block::BadUrl(_) => 400,
+            _ => 403,
+        }
+    }
+    pub fn message(&self) -> String {
+        match self {
+            Block::BadUrl(m) => (*m).to_string(),
+            Block::Scheme => "blocked (scheme): only http and https; lan fetches only http".into(),
+            Block::Userinfo => "blocked (userinfo): credentials in the URL are not allowed".into(),
+            Block::Port(p) => format!("blocked (port): port {p} is on the refused-port list"),
+            Block::Address => "blocked (address): the URL's address is not a public address".into(),
+            Block::Resolves(h) => {
+                format!("blocked (address): {h} resolves to an address that is not public")
+            }
+            Block::NotRenderer => "blocked (lan): lan fetches may only reach an http ip:port \
+                                   origin found by a discovery in this bridge run"
+                .into(),
+        }
+    }
+}
+
+/// Where a checked URL will connect.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Dest {
+    /// Literal address: connect exactly here.
+    Addr(SocketAddr),
+    /// A name: resolve it, check every address with `addrs_ok`, connect only to those.
+    Name(String, u16),
+}
+
+/// What a fetch may reach.
+#[derive(Debug, Clone)]
+pub enum Scope {
+    Public,
+    /// Exactly these renderer origins (from SSDP), http only.
+    Lan(HashSet<SocketAddrV4>),
+    /// Tests only: lets the in-process tests talk to a 127.0.0.1 server. It does not exist in a
+    /// non-test build, so no request can select it.
+    #[cfg(test)]
+    TestLoopback,
+}
+
+impl Scope {
+    pub fn addr_ok(&self, a: SocketAddr) -> bool {
+        match self {
+            Scope::Public => ip_public(a.ip()),
+            Scope::Lan(set) => match a {
+                SocketAddr::V4(v4) => set.contains(&v4),
+                SocketAddr::V6(_) => false,
+            },
+            #[cfg(test)]
+            Scope::TestLoopback => a.ip().is_loopback(),
+        }
+    }
+}
+
+/// Scheme, userinfo, port and (for literal hosts) address of one URL, before any connection.
+pub fn check_url(url: &Url, scope: &Scope) -> Result<Dest, Block> {
+    let lan = matches!(scope, Scope::Lan(_));
+    match url.scheme() {
+        "http" => {}
+        "https" if !lan => {}
+        _ => return Err(Block::Scheme),
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(Block::Userinfo);
+    }
+    let port = url
+        .port_or_known_default()
+        .ok_or(Block::BadUrl("URL has no port"))?;
+    if !port_ok(port) {
+        return Err(Block::Port(port));
+    }
+    let ip = match url.host() {
+        None => return Err(Block::BadUrl("URL has no host")),
+        Some(url::Host::Domain(d)) => {
+            if lan {
+                return Err(Block::NotRenderer);
+            }
+            return Ok(Dest::Name(d.to_string(), port));
+        }
+        Some(url::Host::Ipv4(v4)) => IpAddr::V4(v4),
+        Some(url::Host::Ipv6(v6)) => IpAddr::V6(v6),
+    };
+    let a = SocketAddr::new(ip, port);
+    if scope.addr_ok(a) {
+        Ok(Dest::Addr(a))
+    } else if lan {
+        Err(Block::NotRenderer)
+    } else {
+        Err(Block::Address)
+    }
+}
+
+/// Every address a name resolved to must pass, or none is used (a mix is what DNS rebinding
+/// and split-horizon tricks look like).
+pub fn addrs_ok(host: &str, addrs: &[SocketAddr], scope: &Scope) -> Result<(), Block> {
+    if !addrs.is_empty() && addrs.iter().all(|a| scope.addr_ok(*a)) {
+        Ok(())
+    } else {
+        Err(Block::Resolves(host.to_string()))
+    }
+}
+
+pub fn same_origin(a: &Url, b: &Url) -> bool {
+    a.scheme() == b.scheme()
+        && a.host() == b.host()
+        && a.port_or_known_default() == b.port_or_known_default()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Method {
+    Get,
+    Post,
+    Head,
+}
+
+impl Method {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Method::Get => "GET",
+            Method::Post => "POST",
+            Method::Head => "HEAD",
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct FetchReq {
+    pub url: Url,
+    pub method: Method,
+    /// Lowercase name, value; already filtered by the allowlist.
+    pub headers: Vec<(String, String)>,
+    pub dropped: Vec<String>,
+    pub body: Option<Vec<u8>>,
+    pub lan: bool,
+    pub max_bytes: u64,
+    pub timeout: Duration,
+}
+
+/// Lowercase name, value.
+pub type Headers = Vec<(String, String)>;
+
+/// A refused request: HTTP status and message.
+pub type Refusal = (u16, String);
+
+fn bad(m: impl Into<String>) -> Refusal {
+    (400, m.into())
+}
+
+fn token_ok(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+}
+
+/// Split the caller's headers into the forwarded ones and the dropped names.
+pub fn filter_headers(h: Option<&Value>, lan: bool) -> Result<(Headers, Vec<String>), Refusal> {
+    let map: Map<String, Value> = match h {
+        None | Some(Value::Null) => Map::new(),
+        Some(Value::Object(m)) => m.clone(),
+        Some(_) => return Err(bad("headers must be an object of strings")),
+    };
+    if map.len() > MAX_HEADERS {
+        return Err(bad(format!("at most {MAX_HEADERS} headers")));
+    }
+    let (mut keep, mut dropped) = (Vec::new(), Vec::new());
+    for (k, v) in map {
+        let Value::String(v) = v else {
+            return Err(bad("header values must be strings"));
+        };
+        if !token_ok(&k) {
+            return Err(bad("bad header name"));
+        }
+        if v.len() > MAX_HEADER_VALUE || v.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0) {
+            return Err(bad("bad header value"));
+        }
+        let name = k.to_ascii_lowercase();
+        let allowed =
+            FORWARD.contains(&name.as_str()) || (lan && FORWARD_LAN.contains(&name.as_str()));
+        if allowed {
+            keep.push((name, v));
+        } else {
+            dropped.push(name);
+        }
+    }
+    if !keep.iter().any(|(k, _)| k == "user-agent") {
+        keep.push(("user-agent".into(), DEFAULT_USER_AGENT.into()));
+    }
+    keep.sort();
+    dropped.sort();
+    Ok((keep, dropped))
+}
+
+fn limit(v: Option<&Value>, name: &str, default: u64, max: u64) -> Result<u64, Refusal> {
+    match v {
+        None | Some(Value::Null) => Ok(default),
+        Some(n) => match n.as_u64() {
+            Some(n) if n >= 1 => Ok(n.min(max)),
+            _ => Err(bad(format!("{name} must be a positive integer"))),
+        },
+    }
+}
+
+/// The JSON body of `POST /fetch`.
+pub fn parse_request(body: &[u8]) -> Result<FetchReq, Refusal> {
+    let v: Value = serde_json::from_slice(body).map_err(|_| bad("body must be JSON"))?;
+    let Value::Object(o) = v else {
+        return Err(bad("body must be a JSON object"));
+    };
+    let Some(Value::String(raw)) = o.get("url") else {
+        return Err(bad("url must be a string"));
+    };
+    if raw.len() > MAX_URL {
+        return Err(bad("url too long"));
+    }
+    let url = Url::parse(raw).map_err(|_| bad("url is not an absolute URL"))?;
+    let method = match o.get("method") {
+        None | Some(Value::Null) => Method::Get,
+        Some(Value::String(m)) => match m.to_ascii_uppercase().as_str() {
+            "GET" => Method::Get,
+            "POST" => Method::Post,
+            "HEAD" => Method::Head,
+            _ => return Err(bad("method must be GET, POST or HEAD")),
+        },
+        Some(_) => return Err(bad("method must be GET, POST or HEAD")),
+    };
+    let lan = match o.get("lan") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(bad("lan must be a boolean")),
+    };
+    let body = match o.get("body") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => {
+            if s.len() > MAX_REQUEST_BODY {
+                return Err((413, "request body over 256 KiB".into()));
+            }
+            if method != Method::Post {
+                return Err(bad("body is only allowed with POST"));
+            }
+            Some(s.clone().into_bytes())
+        }
+        Some(_) => return Err(bad("body must be a string")),
+    };
+    let (headers, dropped) = filter_headers(o.get("headers"), lan)?;
+    Ok(FetchReq {
+        url,
+        method,
+        headers,
+        dropped,
+        body,
+        lan,
+        max_bytes: limit(
+            o.get("maxBytes"),
+            "maxBytes",
+            DEFAULT_MAX_BYTES,
+            HARD_MAX_BYTES,
+        )?,
+        timeout: Duration::from_millis(limit(
+            o.get("timeoutMs"),
+            "timeoutMs",
+            DEFAULT_TIMEOUT_MS,
+            HARD_TIMEOUT_MS,
+        )?),
+    })
+}
+
+/// The next hop of a redirect, or `None` to hand the 3xx back to the caller.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Hop {
+    pub url: Url,
+    pub method: Method,
+    pub keep_body: bool,
+    pub cross_origin: bool,
+}
+
+pub fn redirect(
+    status: u16,
+    location: Option<&str>,
+    cur: &Url,
+    method: Method,
+    has_body: bool,
+) -> Option<Hop> {
+    if !matches!(status, 301 | 302 | 303 | 307 | 308) {
+        return None;
+    }
+    let mut next = cur.join(location?).ok()?;
+    next.set_fragment(None);
+    let cross = !same_origin(cur, &next);
+    let (method, keep_body) = match status {
+        // Browsers turn these into GET (HEAD stays HEAD) and drop the body.
+        301 | 302 if method == Method::Post => (Method::Get, false),
+        303 if method != Method::Head => (Method::Get, false),
+        301..=303 => (method, false),
+        // 307/308 keep method and body; a body never crosses origins, so hand it back.
+        _ if cross && has_body => return None,
+        _ => (method, has_body),
+    };
+    Some(Hop {
+        url: next,
+        method,
+        keep_body,
+        cross_origin: cross,
+    })
+}
+
+/// Headers still sent after a redirect: everything on the same origin, a fixed few across.
+pub fn headers_after_redirect(
+    h: &[(String, String)],
+    cross: bool,
+    keep_body: bool,
+) -> Vec<(String, String)> {
+    h.iter()
+        .filter(|(k, _)| {
+            if cross {
+                KEEP_ACROSS_ORIGINS.contains(&k.as_str())
+            } else {
+                keep_body || k != "content-type"
+            }
+        })
+        .cloned()
+        .collect()
+}
+
+/// `X-Mote-Dropped`: caller-supplied names, already token-checked, so a valid header value.
+pub fn dropped_header(names: &[String]) -> String {
+    names.join(", ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn v4(s: &str) -> Ipv4Addr {
+        s.parse().unwrap()
+    }
+    fn v6(s: &str) -> Ipv6Addr {
+        s.parse().unwrap()
+    }
+    fn u(s: &str) -> Url {
+        Url::parse(s).unwrap()
+    }
+
+    #[test]
+    fn ipv4_public_and_blocked() {
+        for ok in [
+            "8.8.8.8",
+            "1.1.1.1",
+            "93.184.216.34",
+            "100.63.255.255",
+            "100.128.0.1",
+            "172.32.0.1",
+            "192.0.3.1",
+            "198.20.0.1",
+            "223.255.255.254",
+        ] {
+            assert!(v4_public(v4(ok)), "{ok} is public");
+        }
+        for no in [
+            "0.0.0.0",
+            "0.1.2.3",
+            "10.0.0.1",
+            "10.255.255.255",
+            "100.64.0.1",
+            "100.127.255.254",
+            "127.0.0.1",
+            "127.255.255.255",
+            "169.254.169.254",
+            "172.16.0.1",
+            "172.31.255.255",
+            "192.0.0.8",
+            "192.0.2.1",
+            "192.88.99.1",
+            "192.168.1.1",
+            "198.18.0.1",
+            "198.19.255.255",
+            "198.51.100.7",
+            "203.0.113.9",
+            "224.0.0.251",
+            "239.255.255.250",
+            "240.0.0.1",
+            "255.255.255.255",
+        ] {
+            assert!(!v4_public(v4(no)), "{no} must be blocked");
+        }
+    }
+
+    #[test]
+    fn ipv6_public_and_blocked() {
+        for ok in [
+            "2606:4700:4700::1111",
+            "2a00:1450:4001::1",
+            "2001:4860:4860::8888",
+            "64:ff9b::808:808",
+            "::ffff:8.8.8.8",
+        ] {
+            assert!(v6_public(v6(ok)), "{ok} is public");
+        }
+        for no in [
+            "::",
+            "::1",
+            "::127.0.0.1",
+            "::ffff:127.0.0.1",
+            "::ffff:10.0.0.1",
+            "::ffff:169.254.169.254",
+            "::ffff:192.168.0.1",
+            "64:ff9b::7f00:1",
+            "64:ff9b::a00:1",
+            "64:ff9b:1::1",
+            "fe80::1",
+            "fc00::1",
+            "fd12:3456::1",
+            "fec0::1",
+            "ff02::1",
+            "ff05::c",
+            "2001:db8::1",
+            "2001::1",
+            "2001:10::1",
+            "2002:7f00:1::1",
+            "3fff::1",
+            "100::1",
+        ] {
+            assert!(!v6_public(v6(no)), "{no} must be blocked");
+        }
+    }
+
+    #[test]
+    fn private_v4_is_rfc1918_only() {
+        assert!(v4_private(v4("10.1.2.3")));
+        assert!(v4_private(v4("172.20.0.5")));
+        assert!(v4_private(v4("192.168.0.10")));
+        assert!(!v4_private(v4("172.32.0.1")));
+        assert!(!v4_private(v4("127.0.0.1")));
+        assert!(!v4_private(v4("8.8.8.8")));
+        assert!(!v4_private(v4("169.254.1.1")));
+        assert!(!v4_private(v4("100.64.0.1")));
+    }
+
+    #[test]
+    fn ports() {
+        for p in [80, 443, 8080, 8443, 3000, 49152] {
+            assert!(port_ok(p));
+        }
+        for p in [0, 22, 25, 110, 143, 465, 587, 993, 6667, 5060] {
+            assert!(!port_ok(p), "{p}");
+        }
+    }
+
+    #[test]
+    fn url_rules_public() {
+        let s = Scope::Public;
+        assert_eq!(
+            check_url(&u("https://example.com/x?y#z"), &s),
+            Ok(Dest::Name("example.com".into(), 443))
+        );
+        assert_eq!(
+            check_url(&u("http://example.com:8080/"), &s),
+            Ok(Dest::Name("example.com".into(), 8080))
+        );
+        assert_eq!(
+            check_url(&u("https://8.8.8.8/"), &s),
+            Ok(Dest::Addr("8.8.8.8:443".parse().unwrap()))
+        );
+        assert_eq!(check_url(&u("ftp://example.com/"), &s), Err(Block::Scheme));
+        assert_eq!(check_url(&u("file:///etc/passwd"), &s), Err(Block::Scheme));
+        assert_eq!(check_url(&u("data:text/plain,hi"), &s), Err(Block::Scheme));
+        assert_eq!(check_url(&u("ws://example.com/"), &s), Err(Block::Scheme));
+        assert_eq!(
+            check_url(&u("https://a:b@example.com/"), &s),
+            Err(Block::Userinfo)
+        );
+        assert_eq!(
+            check_url(&u("https://a@example.com/"), &s),
+            Err(Block::Userinfo)
+        );
+        assert_eq!(
+            check_url(&u("http://example.com:25/"), &s),
+            Err(Block::Port(25))
+        );
+        assert_eq!(check_url(&u("http://127.0.0.1/"), &s), Err(Block::Address));
+        assert_eq!(
+            check_url(&u("http://192.168.1.1:8080/"), &s),
+            Err(Block::Address)
+        );
+        assert_eq!(
+            check_url(&u("http://169.254.169.254/latest/"), &s),
+            Err(Block::Address)
+        );
+        assert_eq!(check_url(&u("http://[::1]/"), &s), Err(Block::Address));
+        assert_eq!(
+            check_url(&u("http://[::ffff:127.0.0.1]/"), &s),
+            Err(Block::Address)
+        );
+        assert_eq!(check_url(&u("http://[fe80::1]/"), &s), Err(Block::Address));
+    }
+
+    #[test]
+    fn url_odd_ipv4_spellings_are_normalised_then_blocked() {
+        let s = Scope::Public;
+        // The WHATWG parser turns these into 127.0.0.1 / 10.0.0.1 before we look.
+        for raw in [
+            "http://2130706433/",
+            "http://0x7f.1/",
+            "http://0177.0.0.1/",
+            "http://127.1/",
+            "http://012.0.0.1/",
+        ] {
+            assert_eq!(check_url(&u(raw), &s), Err(Block::Address), "{raw}");
+        }
+        // A name that only looks local is resolved and judged by its addresses.
+        assert_eq!(
+            check_url(&u("http://localhost/"), &s),
+            Ok(Dest::Name("localhost".into(), 80))
+        );
+    }
+
+    #[test]
+    fn resolved_addresses_must_all_be_public() {
+        let s = Scope::Public;
+        let a = |x: &str| x.parse::<SocketAddr>().unwrap();
+        assert!(addrs_ok("ex.com", &[a("93.184.216.34:443")], &s).is_ok());
+        assert!(addrs_ok(
+            "ex.com",
+            &[a("93.184.216.34:443"), a("[2606:4700::1]:443")],
+            &s
+        )
+        .is_ok());
+        assert_eq!(
+            addrs_ok("ex.com", &[a("93.184.216.34:443"), a("127.0.0.1:443")], &s),
+            Err(Block::Resolves("ex.com".into()))
+        );
+        assert!(addrs_ok("ex.com", &[a("10.0.0.5:80")], &s).is_err());
+        assert!(addrs_ok("ex.com", &[a("[::1]:80")], &s).is_err());
+        assert!(addrs_ok("ex.com", &[], &s).is_err(), "nothing resolved");
+        let m = Block::Resolves("ex.com".into()).message();
+        assert!(
+            !m.contains("127.0.0.1"),
+            "never echoes the resolved address"
+        );
+    }
+
+    #[test]
+    fn lan_scope_only_reaches_recorded_renderers() {
+        let r: SocketAddrV4 = "192.168.1.40:49152".parse().unwrap();
+        let s = Scope::Lan([r].into_iter().collect());
+        assert_eq!(
+            check_url(&u("http://192.168.1.40:49152/desc.xml"), &s),
+            Ok(Dest::Addr(SocketAddr::V4(r)))
+        );
+        assert_eq!(
+            check_url(&u("http://192.168.1.40:49153/"), &s),
+            Err(Block::NotRenderer),
+            "other port"
+        );
+        assert_eq!(
+            check_url(&u("http://192.168.1.41:49152/"), &s),
+            Err(Block::NotRenderer),
+            "other host"
+        );
+        assert_eq!(
+            check_url(&u("https://192.168.1.40:49152/"), &s),
+            Err(Block::Scheme),
+            "https"
+        );
+        assert_eq!(
+            check_url(&u("http://tv.local:49152/"), &s),
+            Err(Block::NotRenderer),
+            "name"
+        );
+        assert_eq!(
+            check_url(&u("http://8.8.8.8/"), &s),
+            Err(Block::NotRenderer),
+            "public is not lan"
+        );
+        assert_eq!(
+            check_url(&u("http://127.0.0.1:49152/"), &s),
+            Err(Block::NotRenderer)
+        );
+        let empty = Scope::Lan(HashSet::new());
+        assert_eq!(
+            check_url(&u("http://192.168.1.40:49152/"), &empty),
+            Err(Block::NotRenderer)
+        );
+        // Public scope never reaches a renderer.
+        assert_eq!(
+            check_url(&u("http://192.168.1.40:49152/"), &Scope::Public),
+            Err(Block::Address)
+        );
+    }
+
+    #[test]
+    fn headers_allowlist() {
+        let h = serde_json::json!({
+            "Accept": "text/html", "Cookie": "a=b", "Authorization": "x", "Host": "evil",
+            "Origin": "https://x", "Referer": "https://x", "Proxy-Authorization": "x",
+            "X-Forwarded-For": "1.2.3.4", "Range": "bytes=0-1", "SOAPAction": "\"x\""
+        });
+        let (keep, dropped) = filter_headers(Some(&h), false).unwrap();
+        let names: Vec<&str> = keep.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(names, ["accept", "range", "user-agent"]);
+        assert!(keep.contains(&("user-agent".into(), DEFAULT_USER_AGENT.into())));
+        assert_eq!(
+            dropped,
+            [
+                "authorization",
+                "cookie",
+                "host",
+                "origin",
+                "proxy-authorization",
+                "referer",
+                "soapaction",
+                "x-forwarded-for"
+            ]
+        );
+        let (keep, dropped) = filter_headers(Some(&h), true).unwrap();
+        assert!(
+            keep.iter().any(|(k, _)| k == "soapaction"),
+            "lan allows SOAPAction"
+        );
+        assert!(!dropped.contains(&"soapaction".to_string()));
+        assert!(dropped.contains(&"cookie".to_string()));
+        let ua = serde_json::json!({"User-Agent": "Plugin/1"});
+        let (keep, _) = filter_headers(Some(&ua), false).unwrap();
+        assert_eq!(keep, [("user-agent".to_string(), "Plugin/1".to_string())]);
+    }
+
+    #[test]
+    fn headers_malformed() {
+        assert!(filter_headers(Some(&serde_json::json!({"a": 1})), false).is_err());
+        assert!(filter_headers(Some(&serde_json::json!({"a b": "x"})), false).is_err());
+        assert!(filter_headers(
+            Some(&serde_json::json!({"Accept": "x\r\nCookie: y"})),
+            false
+        )
+        .is_err());
+        assert!(filter_headers(Some(&serde_json::json!(["accept"])), false).is_err());
+        let many: Map<String, Value> = (0..40)
+            .map(|i| (format!("h{i}"), Value::from("v")))
+            .collect();
+        assert!(filter_headers(Some(&Value::Object(many)), false).is_err());
+    }
+
+    #[test]
+    fn request_parsing_and_limits() {
+        let r = parse_request(br#"{"url":"https://example.com/a"}"#).unwrap();
+        assert_eq!(r.method, Method::Get);
+        assert_eq!(r.max_bytes, DEFAULT_MAX_BYTES);
+        assert_eq!(r.timeout, Duration::from_millis(DEFAULT_TIMEOUT_MS));
+        assert!(!r.lan);
+        let r = parse_request(
+            br#"{"url":"https://example.com/a","method":"post","body":"q=1","maxBytes":99999999,"timeoutMs":99999999,"lan":false}"#,
+        )
+        .unwrap();
+        assert_eq!(r.method, Method::Post);
+        assert_eq!(r.body.as_deref(), Some(&b"q=1"[..]));
+        assert_eq!(r.max_bytes, HARD_MAX_BYTES, "clamped");
+        assert_eq!(r.timeout, Duration::from_millis(HARD_TIMEOUT_MS), "clamped");
+        let code = |b: &[u8]| parse_request(b).unwrap_err().0;
+        assert_eq!(code(b"nope"), 400);
+        assert_eq!(code(br#"[1]"#), 400);
+        assert_eq!(code(br#"{}"#), 400);
+        assert_eq!(code(br#"{"url":"/relative"}"#), 400);
+        assert_eq!(code(br#"{"url":"https://x.com","method":"PUT"}"#), 400);
+        assert_eq!(
+            code(br#"{"url":"https://x.com","body":"x"}"#),
+            400,
+            "body with GET"
+        );
+        assert_eq!(code(br#"{"url":"https://x.com","maxBytes":0}"#), 400);
+        assert_eq!(code(br#"{"url":"https://x.com","timeoutMs":-1}"#), 400);
+        assert_eq!(code(br#"{"url":"https://x.com","timeoutMs":1.5}"#), 400);
+        assert_eq!(code(br#"{"url":"https://x.com","lan":"yes"}"#), 400);
+        let big = format!(
+            r#"{{"url":"https://x.com","method":"POST","body":"{}"}}"#,
+            "a".repeat(MAX_REQUEST_BODY + 1)
+        );
+        assert_eq!(code(big.as_bytes()), 413);
+        let ok = format!(
+            r#"{{"url":"https://x.com","method":"POST","body":"{}"}}"#,
+            "a".repeat(MAX_REQUEST_BODY)
+        );
+        assert!(parse_request(ok.as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn redirects() {
+        let cur = u("https://a.com/x");
+        let h = redirect(302, Some("/y#f"), &cur, Method::Get, false).unwrap();
+        assert_eq!(h.url.as_str(), "https://a.com/y");
+        assert!(!h.cross_origin);
+        let h = redirect(301, Some("https://b.com/"), &cur, Method::Post, true).unwrap();
+        assert_eq!(
+            (h.method, h.keep_body, h.cross_origin),
+            (Method::Get, false, true)
+        );
+        let h = redirect(303, Some("/z"), &cur, Method::Post, true).unwrap();
+        assert_eq!((h.method, h.keep_body), (Method::Get, false));
+        let h = redirect(307, Some("/z"), &cur, Method::Post, true).unwrap();
+        assert_eq!(
+            (h.method, h.keep_body),
+            (Method::Post, true),
+            "same origin keeps the body"
+        );
+        assert_eq!(
+            redirect(308, Some("https://b.com/"), &cur, Method::Post, true),
+            None,
+            "a body never crosses origins"
+        );
+        let h = redirect(308, Some("http://a.com/"), &cur, Method::Get, false).unwrap();
+        assert!(h.cross_origin, "scheme change is another origin");
+        assert_eq!(redirect(200, Some("/y"), &cur, Method::Get, false), None);
+        assert_eq!(redirect(302, None, &cur, Method::Get, false), None);
+        assert_eq!(redirect(304, Some("/y"), &cur, Method::Get, false), None);
+    }
+
+    #[test]
+    fn headers_across_origins() {
+        let h: Vec<(String, String)> = [
+            ("accept", "a"),
+            ("content-type", "c"),
+            ("range", "r"),
+            ("soapaction", "s"),
+            ("user-agent", "u"),
+        ]
+        .iter()
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .collect();
+        let names = |v: Vec<(String, String)>| v.into_iter().map(|(k, _)| k).collect::<Vec<_>>();
+        assert_eq!(
+            names(headers_after_redirect(&h, true, false)),
+            ["accept", "user-agent"]
+        );
+        assert_eq!(
+            names(headers_after_redirect(&h, false, false)),
+            ["accept", "range", "soapaction", "user-agent"]
+        );
+        assert_eq!(names(headers_after_redirect(&h, false, true)).len(), 5);
+    }
+}
