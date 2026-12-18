@@ -1,0 +1,80 @@
+import { describe, it, expect } from 'vitest'
+import { fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtRemaining, plural, tileHue, tileTone } from '../js/format.js'
+
+describe('fmtBytes / fmtSpeed', () => {
+  it.each([
+    [0, '0 B'], [NaN, '0 B'], [-5, '0 B'], [undefined, '0 B'], [Infinity, '0 B'], [0.5, '1 B'],
+    [1, '1 B'], [1023, '1023 B'], [1024, '1.0 KB'], [1536, '1.5 KB'], [100 * 1024, '100 KB'],
+    [1024 ** 2, '1.0 MB'], [5.25 * 1024 ** 3, '5.3 GB'], [2 * 1024 ** 4, '2.0 TB'], [3 * 1024 ** 5, '3072 TB']
+  ])('fmtBytes(%s) = %s', (n, out) => expect(fmtBytes(n)).toBe(out))
+  it('appends /s for speeds', () => {
+    expect(fmtSpeed(2.1 * 1024 ** 2)).toBe('2.1 MB/s')
+    expect(fmtSpeed(0)).toBe('0 B/s')
+  })
+})
+
+describe('fmtTime', () => {
+  it.each([
+    [0, '0:00'], [7, '0:07'], [59.9, '0:59'], [60, '1:00'], [245, '4:05'], [3599, '59:59'],
+    [3600, '1:00:00'], [3730, '1:02:10'], [-1, '0:00'], [NaN, '0:00'], [Infinity, '0:00']
+  ])('fmtTime(%s) = %s', (s, out) => expect(fmtTime(s)).toBe(out))
+})
+
+describe('fmtDuration', () => {
+  it.each([
+    [0, ''], [NaN, ''], [-60, ''], [undefined, ''], [Infinity, ''],
+    [10, '1 min'], [89, '1 min'], [90, '2 min'], [42 * 60, '42 min'], [59 * 60 + 29, '59 min'],
+    [59 * 60 + 30, '1h'], [3600, '1h'], [3660, '1h 1m'], [2 * 3600 + 46 * 60, '2h 46m'], [10 * 3600, '10h']
+  ])('fmtDuration(%s) = %s', (s, out) => expect(fmtDuration(s)).toBe(out))
+})
+
+describe('fmtRemaining', () => {
+  it('reports time left', () => {
+    expect(fmtRemaining(0, 2400)).toBe('40 min left')
+    expect(fmtRemaining(1020, 2400)).toBe('23 min left')
+    expect(fmtRemaining(-50, 600)).toBe('10 min left')
+    expect(fmtRemaining(0, 9960)).toBe('2h 46m left')
+  })
+  it('is empty when finished or unknown', () => {
+    expect(fmtRemaining(600, 600)).toBe('')
+    expect(fmtRemaining(700, 600)).toBe('')
+    expect(fmtRemaining(10, 0)).toBe('')
+    expect(fmtRemaining(10, NaN)).toBe('')
+    expect(fmtRemaining(NaN, 600)).toBe('')
+  })
+})
+
+describe('plural', () => {
+  it.each([[0, '0 torrents'], [1, '1 torrent'], [2, '2 torrents'], [12, '12 torrents']])('%s', (n, out) => expect(plural(n, 'torrent')).toBe(out))
+  it('takes an irregular plural', () => {
+    expect(plural(2, 'series', 'series')).toBe('2 series')
+    expect(plural(1, 'child', 'children')).toBe('1 child')
+    expect(plural(3, 'child', 'children')).toBe('3 children')
+  })
+})
+
+describe('tileHue / tileTone', () => {
+  it('is deterministic and stays in the teal band', () => {
+    const seeds = ['', '08ada5a7a6183aae1e09d831df6748d566095a10', 'a', 'zzzzzzzzzzzzzzzzzz', 'Heat (1995)', '千と千尋']
+    for (const s of seeds) {
+      const hue = tileHue(s)
+      expect(hue).toBe(tileHue(s))
+      expect(Number.isInteger(hue)).toBe(true)
+      expect(hue).toBeGreaterThanOrEqual(160)
+      expect(hue).toBeLessThanOrEqual(200)
+    }
+  })
+  it('spreads different seeds', () => {
+    const hues = new Set(Array.from({ length: 50 }, (_, i) => tileHue('seed' + i)))
+    expect(hues.size).toBeGreaterThan(10)
+  })
+  it('only looks at the first 12 characters and tolerates non-strings', () => {
+    expect(tileHue('abcdefghijklXXXX')).toBe(tileHue('abcdefghijklYYYY'))
+    expect(tileHue(null)).toBe(160)
+    expect(tileHue(undefined)).toBe(160)
+    expect(tileHue(42)).toBe(tileHue('42'))
+  })
+  it('builds a flat hsl colour', () => {
+    expect(tileTone('x')).toBe(`hsl(${tileHue('x')} 18% 16%)`)
+  })
+})

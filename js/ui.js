@@ -50,28 +50,7 @@ export function icon (name) {
   return s
 }
 
-export const fmtBytes = (n) => {
-  if (!n) return '0 B'
-  const u = ['B', 'KB', 'MB', 'GB', 'TB']
-  const i = Math.min(u.length - 1, Math.floor(Math.log(n) / Math.log(1024)))
-  const v = n / 1024 ** i
-  return (v >= 100 || i === 0 ? v.toFixed(0) : v.toFixed(1)) + ' ' + u[i]
-}
-export const fmtSpeed = n => fmtBytes(n) + '/s'
-export function fmtTime (s) {
-  if (!isFinite(s) || s < 0) return '0:00'
-  s = Math.floor(s)
-  const hh = Math.floor(s / 3600); const mm = Math.floor((s % 3600) / 60); const ss = s % 60
-  return (hh ? hh + ':' + String(mm).padStart(2, '0') : mm) + ':' + String(ss).padStart(2, '0')
-}
-
-// deterministic gradient per infohash so every torrent gets its own colour
-export function gradientFor (seed) {
-  let n = 0
-  for (let i = 0; i < Math.min(seed.length, 12); i++) n = (n * 31 + seed.charCodeAt(i)) >>> 0
-  const a = n % 360; const b = (a + 40 + (n >> 8) % 80) % 360
-  return `linear-gradient(135deg, hsl(${a} 55% 38%), hsl(${b} 60% 22%))`
-}
+export { fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtRemaining, plural, tileTone } from './format.js'
 
 export function toast (msg, kind = '') {
   const t = h('div', { class: 'toast ' + kind }, msg)

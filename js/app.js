@@ -3,7 +3,7 @@ import * as lib from './library.js'
 import { parseMagnet, buildMagnet, decodeShare, makeShareUrl, DEFAULT_WS_TRACKERS } from './codec.js'
 import { parseFile, classifyTorrent, kindOf } from './infer.js'
 import { readTags, thumbnail, readRange } from './tags.js'
-import { $, h, icon, fmtBytes, fmtSpeed, fmtTime, gradientFor, toast, modal } from './ui.js'
+import { $, h, icon, fmtBytes, fmtSpeed, fmtTime, tileTone, toast, modal } from './ui.js'
 
 const DEMO = 'magnet:?xt=urn:btih:08ada5a7a6183aae1e09d831df6748d566095a10&dn=Sintel&tr=wss%3A%2F%2Ftracker.btorrent.xyz&tr=wss%3A%2F%2Ftracker.openwebtorrent.com&ws=https%3A%2F%2Fwebtorrent.io%2Ftorrents%2F&xs=https%3A%2F%2Fwebtorrent.io%2Ftorrents%2Fsintel.torrent'
 
@@ -283,7 +283,7 @@ function showHome (tab) {
 }
 
 function coverStyle (e) {
-  return e.th ? { backgroundImage: `url(${e.th})` } : { background: gradientFor(e.h) }
+  return e.th ? { backgroundImage: `url(${e.th})` } : { background: tileTone(e.h) }
 }
 const KIND_ICON = { movie: 'video', series: 'series', video: 'video', album: 'disc', music: 'audio', track: 'audio', images: 'image', other: 'folder' }
 const KIND_LABEL = { movie: 'Movie', series: 'Series', video: 'Video', album: 'Album', music: 'Music', track: 'Track', images: 'Photos', other: 'Files' }
@@ -346,7 +346,7 @@ function videoTab (items) {
       const seasons = new Set(s.eps.map(x => x.f.m.season))
       const th = s.eps.find(x => x.f.th)?.f.th || s.eps[0].e.th
       out.push(h('section', { class: 'group' },
-        h('header', {}, h('div', { class: 'ficon video', style: th ? { backgroundImage: `url(${th})` } : { background: gradientFor(s.eps[0].e.h) } }, !th && icon('series')),
+        h('header', {}, h('div', { class: 'ficon video', style: th ? { backgroundImage: `url(${th})` } : { background: tileTone(s.eps[0].e.h) } }, !th && icon('series')),
           h('div', {}, h('h3', {}, s.name), h('p', {}, `${seasons.size} season${seasons.size > 1 ? 's' : ''} · ${s.eps.length} episodes`))),
         s.eps.map(x => mediaRow(x, [h('span', { class: 'chip' }, 'S' + String(x.f.m.season).padStart(2, '0')), x.f.m.resolution && h('span', { class: 'chip' }, x.f.m.resolution)]))))
     }
@@ -379,7 +379,7 @@ function musicTab (items) {
       const th = list.find(x => x.f.th)?.f.th || list[0].e.th
       const yr = list.find(x => x.f.m.year)?.f.m.year
       out.push(h('section', { class: 'group' },
-        h('header', {}, h('div', { class: 'ficon audio', style: th ? { backgroundImage: `url(${th})` } : { background: gradientFor(list[0].e.h) } }, !th && icon('disc')),
+        h('header', {}, h('div', { class: 'ficon audio', style: th ? { backgroundImage: `url(${th})` } : { background: tileTone(list[0].e.h) } }, !th && icon('disc')),
           h('div', {}, h('h3', {}, album), h('p', {}, [yr, `${list.length} track${list.length > 1 ? 's' : ''}`].filter(Boolean).join(' · ')))),
         list.map(x => mediaRow(x, [x.f.m.artist && x.f.m.artist !== artist && h('span', {}, x.f.m.artist), x.f.m.genre && h('span', { class: 'chip' }, x.f.m.genre)]))))
     }
@@ -854,7 +854,7 @@ function renderDock () {
     cur: h('span', {}, '0:00'), dur: h('span', {}, m.dur ? fmtTime(m.dur) : '–:––')
   }
   dock.replaceChildren(
-    h('div', { class: 'ficon audio', style: cover ? { backgroundImage: `url(${cover})` } : { background: gradientFor(hash) } }, !cover && icon('audio')),
+    h('div', { class: 'ficon audio', style: cover ? { backgroundImage: `url(${cover})` } : { background: tileTone(hash) } }, !cover && icon('audio')),
     h('div', { class: 'info' }, h('div', { class: 'tt' }, m.title || f.p.split('/').pop()),
       h('div', { class: 'ar' }, [m.artist, m.album].filter(Boolean).join(' — ') || e.n),
       h('div', { class: 'seek' }, dk.cur, dk.seek, dk.dur)),
