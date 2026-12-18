@@ -948,7 +948,21 @@ pub fn state_json(app: &App) -> Value {
         },
         "keepDir": if app.store.persistent { Some(app.store.dirs.keep.display().to_string()) } else { None },
         "torrents": torrents,
+        "library": library_json(app),
     })
+}
+
+fn library_json(app: &App) -> Value {
+    match &app.library {
+        Some(l) => {
+            let c = l.counts();
+            json!({ "available": true, "rev": c.rev, "items": c.items, "attachments": c.attachments,
+                    "tombstones": c.tombstones, "bytes": l.file_bytes() })
+        }
+        None => {
+            json!({ "available": false, "rev": 0, "items": 0, "attachments": 0, "tombstones": 0, "bytes": 0 })
+        }
+    }
 }
 
 /// GET …/have: merged byte ranges of the file that are verified on disk.
@@ -1006,6 +1020,9 @@ pub async fn housekeeping(app: Arc<App>) {
     loop {
         t.tick().await;
         tick(&app).await;
+        if let Some(l) = &app.library {
+            l.save();
+        }
     }
 }
 
