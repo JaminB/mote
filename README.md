@@ -65,9 +65,20 @@ Vendored: `vendor/webtorrent.min.js` and `sw.min.js` (WebTorrent 3.0.21, MIT).
     cd bridge && MOTE_SITE=https://your.site cargo build --release
     ./target/release/mote-bridge          # opens <site>/#b=<port>.<token>, pairing the page
 
-- Loopback only, secret per-run token, Host + Origin checks; pieces go to a temp dir deleted on exit (and after 90 s with no page connected).
-- Routes: `POST /t`, `GET /t/<hash>/<i>` (Range), `DELETE /t/<hash>`, `GET /events` (SSE).
-- Flags: `--site <url>`, `--no-open`, `--lan`, `--version`. The page falls back to in-browser WebRTC when no bridge answers.
+- Loopback only (unless `--lan`), secret per-run token, Host + Origin checks on every route.
+- **Cache.** Torrent data is kept on disk as the torrent's own files (sparse, verified by piece hash) in a
+  cache directory, so playing something again comes from disk. Each file is `stream` (keep what playback
+  fetched), `warm` (fetch it all now, evictable) or `keep` (fetch it all and move it to a keep folder under its
+  real name, never evicted). Least recently used torrents are evicted above `--cache-limit` (default 20 GB).
+  The magnet of every torrent is kept, even after its data is evicted.
+- The page never names a path: the bridge picks the directories (`%LOCALAPPDATA%\Mote`, `~/Library/Caches/Mote`,
+  `~/.cache/mote`, Termux `$HOME`; kept files in `Downloads/Mote`), and writes only verified torrent data, the
+  torrent's info dict and its index there.
+- With no page connected for 90 s, playback fetching stops; warm/keep downloads finish, then pause. Nothing seeds
+  once there is nothing left to fetch.
+- Routes and JSON: [`bridge/API.md`](bridge/API.md). Flags: `--site <url>`, `--no-open`, `--lan`, `--cache-dir`,
+  `--keep-dir`, `--data-dir`, `--cache-limit <size>`, `--no-cache` (old behaviour: temp dir wiped on exit),
+  `--version`. The page falls back to in-browser WebRTC when no bridge answers.
 
 ### Downloads
 Prebuilt bridges are attached to the latest [release](https://github.com/JaminB/mote/releases/latest). The page offers the

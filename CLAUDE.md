@@ -17,17 +17,26 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
 4. **The page has no build step and no framework.** Plain ES modules, loaded by the browser as
    written. No bundler, no TypeScript, no npm runtime dependencies: WebTorrent and ffmpeg.wasm
    are vendored in `vendor/`. `scripts/build.mjs` only copies files into `dist/`.
-5. **Nothing is persisted except the library blob.** One deflate-compressed localStorage entry
+5. **The page persists nothing except the library blob.** One deflate-compressed localStorage entry
    (`mote:library:v1`): magnet inventory, metadata, file lists. Never file contents. Changing
    its shape means a migration in `library.js` plus a test for it.
 6. **`KNOWN_TRACKERS` in `codec.js` is append-only.** The index is part of the share-link
    format; reordering or removing an entry silently breaks every link already shared.
 7. **Share links stay short** and live in the URL fragment (`#m=…`), so they never reach a
    server. A bare hash must stay under 40 characters (there is a test).
-8. **The bridge is bare bones and loopback-only by default.** It opens connections and nothing
-   else. Never add an endpoint that writes arbitrary data to disk, runs a command or reads
-   outside its own temp dir. `--lan` is opt-in and widens only the `Host`/`Origin` checks to IPv4
-   literals; a hostname must never pass (that is what DNS rebinding needs).
+8. **The bridge is loopback-only by default and the page cannot name a path.** Every route needs the
+   token, a loopback `Host` and the site's `Origin`. The bridge caches torrent data in directories it
+   chooses itself (flags or per-OS defaults, never the page): it writes only librqbit-verified torrent
+   content, the torrent's info dict and its own index, and reads only inside its cache, keep and data
+   directories. Never add an endpoint that writes page-supplied bytes to disk, takes a path, runs a
+   command, opens or reveals files, or reads outside those directories. Torrent file names are hostile:
+   they go through `paths::torrent_names_ok` before librqbit creates anything, and kept-file names through
+   `paths::sanitize_component` + `join_inside` (tests in `paths.rs`). Kept files are never evicted, and
+   deleting one is always a separate, explicit request. The bridge stays outbound-only (`listen: None`)
+   and pauses any torrent with nothing left to fetch, so it never sits seeding. `--lan` is opt-in and
+   widens only the `Host`/`Origin` checks to IPv4 literals; a hostname must never pass (that is what DNS
+   rebinding needs). `--no-cache` keeps the old temp-dir behaviour. The HTTP contract is `bridge/API.md`;
+   change it with the code.
 9. **Every change to the bridge's access rules (`host_allowed`, `origin_allowed`, the token
    check) needs a test for the accepting case and the rejecting case.**
 
@@ -68,7 +77,8 @@ js/engine.js    WebTorrent / bridge switch                    (browser-bound)
 js/bridge.js    makes the bridge look like WebTorrent         (browser-bound)
 js/fixaudio.js  ffmpeg.wasm chunked PCM audio for AC3/DTS     (browser-bound)
 js/app.js, ui.js  routing, views, theater, dock               (browser-bound)
-bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>
+bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is the HTTP contract
+                api.rs routes + guard, store.rs cache runtime, cache.rs / paths.rs pure decisions (tested)
 test/           vitest unit tests, one file per module
 scripts/build.mjs   copies the site into dist/
 .github/workflows/ci.yml   lint, test, coverage, build; deploys to GitHub Pages from main
@@ -80,7 +90,8 @@ scripts/build.mjs   copies the site into dist/
   in-memory `localStorage` stub; `tags` runs against a fake file with a `stream({start,end})`.
   Build binary fixtures in the test (see `test/tags.test.js`), do not commit sample media.
 * **Rust**: keep decisions in small pure functions (`host_allowed`, `origin_allowed`,
-  `parse_range`) and unit-test those. Do not try to construct the whole `App` in a test.
+  `parse_range`, and the cache's `plan`, `pick_evictions`, `file_ranges`, `resolve_dirs`,
+  `component_ok` in `cache.rs` / `paths.rs`) and unit-test those. Do not try to construct the whole `App` in a test.
 * **Browser-bound code** is verified by running it: start the page and bridge, open it in
   Chrome, and exercise the flow (pairing, playback, Fix audio). Say what you actually ran; do not
   claim a flow works from reading the code.
@@ -109,5 +120,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   The macOS and Linux builds are smoke-tested in CI (`--version`); the Android build is compiled only,
   never run on a device, and cannot verify https certificates there (no Java runtime in Termux).
   No build is code-signed or notarised.
+* Bridge cache: only run by hand on Windows. The per-OS directory defaults are unit-tested for macOS,
+  Linux and Android but never run there; moving kept files across volumes (copy + delete) is untested.
+  A hard kill can lose up to 16 MiB of piece bookkeeping per torrent (refetched, never corrupt).
 * In-page WebTorrent needs a secure context; on plain http (e.g. a phone on the LAN) only the
   bridge works, and Fix audio is unavailable.
