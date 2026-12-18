@@ -1,8 +1,8 @@
 import * as engine from './engine.js'
 import * as lib from './library.js'
 import { parseMagnet, buildMagnet, decodeShare, makeShareUrl, DEFAULT_WS_TRACKERS } from './codec.js'
-import { parseFile, classifyTorrent, kindOf } from './infer.js'
-import { readTags, thumbnail, readRange, TAG_KEYS } from './tags.js'
+import { kindOf } from './infer.js'
+import { readTags, thumbnail, readRange } from './tags.js'
 import { $, h, icon, fmtBytes, fmtSpeed, fmtTime, plural, tileTone, toast, modal, trapFocus } from './ui.js'
 import { parseRoute, pivotOf, href, PIVOTS } from './routes.js'
 import { keyAction, isTypingTarget, SEEK_STEP, theaterTakesFocus, afterTheaterFocus, rowToRefocus } from './keys.js'
@@ -73,11 +73,11 @@ function onReady (t) {
   const prev = lib.get(hash)
   const files = t.files.map((f, i) => {
     const old = prev?.files?.[i]
-    if (old && old.p === f.path && old.l === f.length) return old // keep tags/thumbs we already learned
-    return { p: f.path, l: f.length, m: parseFile(f.path, f.length) }
+    const r = { p: f.path, l: f.length }
+    if (old && old.p === f.path && old.l === f.length) { if (old.x) r.x = old.x; if (old.th) r.th = old.th } // keep what we already learned
+    return r
   })
-  const cls = classifyTorrent(files)
-  lib.upsert(hash, { n: t.name, size: t.length, files, cls, tr: extraTrackers(t.announce) })
+  lib.upsert(hash, { n: t.name, size: t.length, files, tr: extraTrackers(t.announce) })
   if (S.cur === hash) { renderTorrent(); maybeAutoplay(t) }
   enrichTags(t)
 }
@@ -135,12 +135,11 @@ async function enrichTags (t) {
     let budget = 60
     for (let i = 0; i < t.files.length && budget > 0 && !t.destroyed; i++) {
       const e = lib.get(hash); const f = e?.files?.[i]
-      if (!f || f.m.kind !== 'audio' || f.m.tagged) continue
+      if (!f || f.m.kind !== 'audio' || f.x?.tg) continue
       while (S.play || S.video) await sleep(2000) // never compete with playback
       if (t.destroyed) break
       budget--
       await applyTags(t, i)
-      lib.upsert(hash, { files: e.files })
       if (S.cur === hash) updateRow(hash, i)
     }
   } catch (err) { console.warn('enrich', err) } finally { enriching.delete(hash) }
@@ -148,21 +147,10 @@ async function enrichTags (t) {
 const sleep = ms => new Promise(r => setTimeout(r, ms))
 
 async function applyTags (t, i) {
-  const e = lib.get(t.infoHash); const f = e.files[i]
-  f.m.tagged = true
   let tags = null
   try { tags = await readTags(t.files[i]) } catch { /* tags are optional */ }
-  if (!tags) return
-  for (const k of TAG_KEYS) if (tags[k]) f.m[k] = tags[k]
-  f.m.label = (f.m.track ? String(f.m.track).padStart(2, '0') + ' · ' : '') + f.m.title
-  if (tags.picture) {
-    const th = await thumbnail(tags.picture)
-    if (th) {
-      f.th = th
-      // album siblings share the cover, store it once on the torrent
-      if (!e.th) e.th = th
-    }
-  }
+  lib.learn(t.infoHash, i, { ...tags, tg: 1 }) // tg: tried, so this file is not read again
+  if (tags?.picture) lib.setThumb(t.infoHash, i, await thumbnail(tags.picture))
 }
 
 /* ------------------------------------------------------------------- routing */
@@ -692,7 +680,7 @@ async function fillTheater (t, idx, kind) {
   })
   v.addEventListener('loadedmetadata', () => {
     const e = lib.get(t.infoHash); const rec = e?.files?.[idx]
-    if (rec) { rec.m.dur = Math.round(v.duration); rec.m.w = v.videoWidth; rec.m.h = v.videoHeight; if (!rec.m.resolution && v.videoHeight) rec.m.resolution = v.videoHeight + 'p'; lib.upsert(t.infoHash, { files: e.files }) }
+    if (rec) lib.learn(t.infoHash, idx, { dur: Math.round(v.duration), w: v.videoWidth, h: v.videoHeight, resolution: !rec.m.resolution && v.videoHeight ? v.videoHeight + 'p' : null })
     const start = S.start.get(key(t.infoHash, idx)) ?? e?.pos?.[idx]?.[0] ?? 0
     if (start > 10 && start < v.duration - 15) v.currentTime = start
     S.start.delete(key(t.infoHash, idx))
@@ -828,10 +816,7 @@ function captureThumb (hash, idx, v) {
     const c = document.createElement('canvas'); const s = 220 / v.videoWidth
     c.width = 220; c.height = Math.round(v.videoHeight * s)
     c.getContext('2d').drawImage(v, 0, 0, c.width, c.height)
-    const th = c.toDataURL('image/jpeg', 0.6)
-    const e = lib.get(hash); if (!e?.files?.[idx]) return
-    e.files[idx].th = th; if (!e.th) e.th = th
-    lib.upsert(hash, { files: e.files })
+    lib.setThumb(hash, idx, c.toDataURL('image/jpeg', 0.6))
   } catch { /* best effort */ }
 }
 
@@ -934,7 +919,7 @@ async function playAudio (t, idx) {
   S.start.delete(key(hash, idx))
   audio.onloadedmetadata = () => {
     const rec = lib.get(hash)?.files?.[idx]
-    if (rec && !rec.m.dur) { rec.m.dur = Math.round(audio.duration); lib.upsert(hash, { files: lib.get(hash).files }) }
+    if (rec && !rec.m.dur && isFinite(audio.duration)) lib.learn(hash, idx, { dur: Math.round(audio.duration) })
     if (start > 10 && start < audio.duration - 15) audio.currentTime = start
     audio.onloadedmetadata = null
   }
@@ -942,7 +927,7 @@ async function playAudio (t, idx) {
   renderDock()
   // tags are at the front of the file we are already streaming: read them now
   const rec = e?.files?.[idx]
-  if (rec && !rec.m.tagged) { await applyTags(t, idx); lib.upsert(hash, { files: e.files }); if (S.play?.idx === idx) renderDock(); updateRow(hash, idx) }
+  if (rec && !rec.x?.tg) { await applyTags(t, idx); if (S.play?.idx === idx) renderDock(); updateRow(hash, idx) }
 }
 
 function renderDock () {

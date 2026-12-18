@@ -282,9 +282,12 @@ export function identifyAll (files, torrentName = '') {
   }
 
   // A small video beside a bigger one with the same title is a sample (episodes share a title).
+  const biggest = new Map()
+  const titleKey = m => slug(m.title) + '~' + (m.year ?? '')
+  for (const y of vids) if (y.m.type !== 'extra') { const k = titleKey(y.m); biggest.set(k, Math.max(biggest.get(k) || 0, y.f.l)) }
   for (const x of vids) {
     if (x.m.sample || x.m.type === 'episode' || x.m.type === 'extra' || x.f.l >= SAMPLE_MAX_BYTES) continue
-    if (vids.some(y => y !== x && y.f.l > x.f.l && y.m.type !== 'extra' && slug(y.m.title) === slug(x.m.title) && y.m.year === x.m.year)) { x.m.sample = true; x.m.type = 'other' }
+    if (biggest.get(titleKey(x.m)) > x.f.l) { x.m.sample = true; x.m.type = 'other' }
   }
 
   // Episodes whose show is only in the torrent name ("Season 2/02.mkv").
