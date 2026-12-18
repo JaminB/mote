@@ -232,7 +232,7 @@ export function buildApi (plugin, deps) {
     'ui.navigate': {
       perm: 'ui',
       fn: route => {
-        if (typeof route !== 'string' || route.length > API_LIMITS.route || (route !== '' && !/^[\w.~-]+(\/[\w.~-]+)*$/.test(route))) throw bad('a route is a path such as "books/3"')
+        if (typeof route !== 'string' || route.length > API_LIMITS.route || (route !== '' && (!/^[\w.~-]+(\/[\w.~-]+)*$/.test(route) || route.split('/').some(s => s === '.' || s === '..')))) throw bad('a route is a path such as "books/3"')
         return deps.ui.navigate(id, route)
       }
     },

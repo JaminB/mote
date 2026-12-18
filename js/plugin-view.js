@@ -78,7 +78,7 @@ export function check (tree, ctx = {}) {
       return v.value === undefined ? { event: v.event } : { event: v.event, value: structuredClone(v.value) }
     }
     if (v.route != null) {
-      if (keys.length !== 1 || typeof v.route !== 'string' || v.route.length > 200 || (v.route !== '' && !ROUTE.test(v.route))) fail(path, 'route must be a path such as "book/3"')
+      if (keys.length !== 1 || typeof v.route !== 'string' || v.route.length > 200 || (v.route !== '' && (!ROUTE.test(v.route) || v.route.split('/').some(x => x === '.' || x === '..')))) fail(path, 'route must be a path such as "book/3"')
       return { route: v.route }
     }
     if (v.open != null) {

@@ -1,0 +1,100 @@
+import { describe, it, expect } from 'vitest'
+import { reconcile, runSync, mirrorRemoval, mirrorInstall, OFFER_TEXT } from '../js/plugin-disksync.js'
+import { compareVersions } from '../js/plugin-manifest.js'
+
+const p = (id, version, sha256) => ({ id, version, sha256 })
+const R = (args) => reconcile(args, compareVersions)
+
+describe('plugin-disksync: deciding', () => {
+  it('pushes what only this browser has, and keeps agreed packages agreed', () => {
+    const r = R({ local: [p('a.x', '1.0.0', 'A')], remote: [], memo: null })
+    expect(r).toMatchObject({ push: ['a.x'], del: [], offer: [], gone: [] })
+    const same = R({ local: [p('a.x', '1.0.0', 'A')], remote: [p('a.x', '1.0.0', 'A')], memo: null })
+    expect(same.memo.agreed).toEqual({ 'a.x': 'A' })
+    expect(same.push).toEqual([])
+  })
+  it('offers what only the disk has, and never installs it', () => {
+    const r = R({ local: [], remote: [p('b.x', '2.0.0', 'B')], memo: null })
+    expect(r.offer).toEqual([{ id: 'b.x', version: '2.0.0', sha256: 'B', why: 'new' }])
+    expect(OFFER_TEXT.new).toMatch('not installed')
+  })
+  it('asks before treating a removal elsewhere as a removal here', () => {
+    const r = R({ local: [p('a.x', '1.0.0', 'A')], remote: [], memo: { agreed: { 'a.x': 'A' } } })
+    expect(r.gone).toEqual(['a.x'])
+    expect(r.push).toEqual([])
+  })
+  it('deletes the disk copy of a plugin removed here, unless a different one arrived since', () => {
+    const memo = { agreed: {}, removed: { 'a.x': 'A', 'c.x': 'C' } }
+    const r = R({ local: [], remote: [p('a.x', '1.0.0', 'A'), p('c.x', '1.1.0', 'C2')], memo })
+    expect(r.del).toEqual(['a.x'])
+    expect(r.offer).toEqual([{ id: 'c.x', version: '1.1.0', sha256: 'C2', why: 'new' }])
+    expect(r.memo.removed).toEqual({ 'a.x': 'A' })
+    // a removal the disk no longer has is forgotten; reinstalling here clears it
+    expect(R({ local: [], remote: [], memo }).memo.removed).toEqual({})
+    expect(R({ local: [p('a.x', '1.0.0', 'A')], remote: [p('c.x', '1.0.0', 'C')], memo }).memo.removed).toEqual({ 'c.x': 'C' })
+  })
+  it('settles a package that changed on one side only, and offers a real conflict', () => {
+    const agreed = { agreed: { 'a.x': 'A1' } }
+    // changed here: push
+    expect(R({ local: [p('a.x', '1.1.0', 'A2')], remote: [p('a.x', '1.0.0', 'A1')], memo: agreed }).push).toEqual(['a.x'])
+    // changed on disk: offer as an update (newer) or conflict (not newer)
+    expect(R({ local: [p('a.x', '1.0.0', 'A1')], remote: [p('a.x', '1.1.0', 'A2')], memo: agreed }).offer[0].why).toBe('update')
+    expect(R({ local: [p('a.x', '1.0.0', 'A1')], remote: [p('a.x', '0.9.0', 'A0')], memo: agreed }).offer[0].why).toBe('conflict')
+    // changed on both sides, nothing agreed: the newer side wins; equal or older disk is offered
+    expect(R({ local: [p('a.x', '2.0.0', 'L')], remote: [p('a.x', '1.0.0', 'D')], memo: null }).push).toEqual(['a.x'])
+    expect(R({ local: [p('a.x', '1.0.0', 'L')], remote: [p('a.x', '2.0.0', 'D')], memo: null }).offer[0].why).toBe('update')
+    expect(R({ local: [p('a.x', '1.0.0', 'L')], remote: [p('a.x', '1.0.0', 'D')], memo: null }).offer[0].why).toBe('conflict')
+  })
+})
+
+function fakeBridgeStore ({ unavailable = false, failPut = [], failDel = [] } = {}) {
+  const disk = new Map()
+  const err = (status, msg) => Object.assign(new Error(msg), { status })
+  return {
+    disk,
+    t: {
+      list: async () => { if (unavailable) throw err(409, 'plugin storage is unavailable'); return [...disk.values()].map(({ id, version, sha256 }) => ({ id, version, sha256 })) },
+      put: async (id, zip) => { if (failPut.includes(id)) throw err(400, 'rejected'); const r = { id, version: zip.version, sha256: zip.sha }; disk.set(id, r); return r },
+      del: async id => { if (failDel.includes(id)) throw err(unavailable ? 409 : 500, 'nope'); disk.delete(id); return { deleted: id } }
+    }
+  }
+}
+const local = (id, version, sha) => ({ id, version, sha256: sha, zip: { version, sha } })
+
+describe('plugin-disksync: running against the bridge', () => {
+  it('pushes, deletes and reports offers', async () => {
+    const b = fakeBridgeStore()
+    b.disk.set('old.x', { id: 'old.x', version: '1.0.0', sha256: 'O' })
+    b.disk.set('new.x', { id: 'new.x', version: '1.0.0', sha256: 'N' })
+    const r = await runSync(b.t, [local('a.x', '1.0.0', 'A')], { agreed: {}, removed: { 'old.x': 'O' } }, compareVersions)
+    expect(r.state).toBe('synced')
+    expect([...b.disk.keys()].sort()).toEqual(['a.x', 'new.x'])
+    expect(r.offer.map(o => o.id)).toEqual(['new.x'])
+    expect(r.memo).toEqual({ agreed: { 'a.x': 'A' }, removed: {} })
+  })
+  it('does nothing when the bridge keeps no data, and reports other failures', async () => {
+    const off = await runSync(fakeBridgeStore({ unavailable: true }).t, [local('a.x', '1.0.0', 'A')], null, compareVersions)
+    expect(off).toMatchObject({ state: 'unavailable', offer: [], gone: [] })
+    const down = await runSync({ list: async () => { throw new Error('offline') } }, [], null, compareVersions)
+    expect(down).toMatchObject({ state: 'error', error: 'offline' })
+    const b = fakeBridgeStore({ failPut: ['a.x'], failDel: ['old.x'] })
+    b.disk.set('old.x', { id: 'old.x', version: '1.0.0', sha256: 'O' })
+    const r = await runSync(b.t, [local('a.x', '1.0.0', 'A')], { removed: { 'old.x': 'O' } }, compareVersions)
+    expect(r.state).toBe('error')
+    expect(r.error).toBe('a.x: rejected')
+    expect(r.memo.removed).toEqual({ 'old.x': 'O' }) // tried again next time
+  })
+  it('mirrors an install and a removal right away when it can, and remembers when it cannot', async () => {
+    const b = fakeBridgeStore()
+    let memo = await mirrorInstall(b.t, local('a.x', '1.0.0', 'A'), { removed: { 'a.x': 'old' } })
+    expect(memo).toEqual({ agreed: { 'a.x': 'A' }, removed: {} })
+    expect(await mirrorInstall(null, local('b.x', '1.0.0', 'B'), null)).toEqual({ agreed: {}, removed: {} })
+    expect(await mirrorInstall(fakeBridgeStore({ failPut: ['c.x'] }).t, local('c.x', '1.0.0', 'C'), null)).toEqual({ agreed: {}, removed: {} })
+    memo = await mirrorRemoval(b.t, 'a.x', 'A', memo)
+    expect(memo).toEqual({ agreed: {}, removed: {} })
+    expect(b.disk.size).toBe(0)
+    expect(await mirrorRemoval(null, 'a.x', 'A', null)).toEqual({ agreed: {}, removed: { 'a.x': 'A' } })
+    expect(await mirrorRemoval(fakeBridgeStore({ failDel: ['a.x'] }).t, 'a.x', 'A', null)).toEqual({ agreed: {}, removed: { 'a.x': 'A' } })
+    expect(await mirrorRemoval(fakeBridgeStore({ unavailable: true, failDel: ['a.x'] }).t, 'a.x', 'A', null)).toEqual({ agreed: {}, removed: {} })
+  })
+})

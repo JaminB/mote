@@ -1,0 +1,397 @@
+// The whole plugin path in-process: package -> worker script -> runtime -> channel -> API table -> fakes.
+import { describe, it, expect, afterEach } from 'vitest'
+import { runPlugin, fakeDeps, packageOf, nodeSandbox } from './pluginkit.js'
+import { createPluginHost, pick, START_WAIT } from '../js/plugin-host.js'
+import { createPluginStore } from '../js/plugin-store.js'
+import { workerSource } from '../js/plugin-package.js'
+import { buildApi } from '../js/plugin-api.js'
+import { validateManifest } from '../js/plugin-manifest.js'
+
+const H = 'a'.repeat(40)
+const manifest = (over = {}) => ({
+  mote: 1,
+  id: 'org.example.t',
+  name: 'T',
+  version: '1.0.0',
+  description: 'test',
+  author: 'me',
+  license: 'MIT',
+  main: 'main.js',
+  files: ['main.js', 'lib/util.js', 'data.json'],
+  permissions: ['storage', 'library.read', 'library.write', 'ui', 'player.control', 'player.read', 'open', 'media', 'cache.read', 'cache.write'],
+  contributes: {
+    media: [{ id: 'book', label: 'book', tab: 'shelf' }],
+    tabs: [{ id: 'shelf', label: 'shelf' }],
+    settings: [{ key: 'speed', label: 'speed', type: 'number', default: 1 }]
+  },
+  ...over
+})
+const MAIN = `
+const util = require('./lib/util')
+const data = require('./data.json')
+let events = []
+mote.on('library', d => { events.push(d) })
+module.exports = {
+  hello: name => util.greet(name) + data.mark,
+  store: async (k, v) => { await mote.storage.set(k, v); return mote.storage.get(k) },
+  usage: () => mote.storage.usage(),
+  lib: () => mote.library.query(''),
+  get: h => mote.library.get(h, { files: true }),
+  add: m => mote.library.add({ magnet: m, name: 'x' }),
+  claim: (h, kind) => mote.library.annotate(h, { kind }),
+  annotated: () => mote.library.annotated(),
+  play: () => mote.player.play({ h: '${H}', i: 0, rate: 1.5 }),
+  rate: r => mote.player.rate(r),
+  state: () => mote.player.state(),
+  open: l => mote.open(l),
+  toast: t => mote.ui.toast(t),
+  nav: r => mote.ui.navigate(r),
+  settings: () => mote.settings.get(),
+  cache: () => mote.cache.state('${H}'),
+  warm: () => mote.cache.warm('${H}', 0),
+  net: () => mote.net.fetch('https://archive.org/x'),
+  events: () => events,
+  info: () => mote.info,
+  boom: () => { throw new Error('nope') },
+  hang: () => new Promise(() => {}),
+  escape: () => require('../../outside.js'),
+  globals: () => ({ fetch: typeof self.fetch, Worker: typeof self.Worker, importScripts: typeof self.importScripts, indexedDB: typeof self.indexedDB, XMLHttpRequest: typeof self.XMLHttpRequest })
+}`
+const files = (over = {}, main = MAIN) => ({
+  'plugin.json': manifest(over),
+  'main.js': main,
+  'lib/util.js': 'exports.greet = n => "hi " + n',
+  'data.json': '{"mark":"!"}'
+})
+
+let run
+afterEach(() => run?.close())
+
+describe('plugin host: a plugin end to end', () => {
+  it('loads its modules and answers calls', async () => {
+    run = await runPlugin(files())
+    expect(await run.call('hello', 'you')).toBe('hi you!')
+    expect(run.host.list()[0]).toMatchObject({ id: 'org.example.t', state: 'running' })
+    expect(run.host.running('org.example.t')).toBe(true)
+    expect(await run.call('info')).toEqual({ id: 'org.example.t', name: 'T', version: '1.0.0', main: 'main.js' })
+  })
+
+  // in Node `self` is a stand-in object, not the global: the real worker global is checked in Chrome
+  it('locks the worker globals down before plugin code runs', async () => {
+    run = await runPlugin(files())
+    expect(await run.call('globals')).toEqual({ fetch: 'undefined', Worker: 'undefined', importScripts: 'undefined', indexedDB: 'undefined', XMLHttpRequest: 'undefined' })
+  })
+
+  it('keeps require() inside the package', async () => {
+    run = await runPlugin(files())
+    await expect(run.call('escape')).rejects.toThrow('cannot leave the package')
+  })
+
+  it('reports a plugin error to the caller without stopping the plugin', async () => {
+    run = await runPlugin(files())
+    await expect(run.call('boom')).rejects.toThrow('nope')
+    expect(await run.call('hello', 'again')).toBe('hi again!')
+    await expect(run.call('missing')).rejects.toThrow('does not provide missing')
+  })
+
+  it('gives each plugin its own storage with a quota', async () => {
+    run = await runPlugin(files())
+    expect(await run.call('store', 'k', { a: 1 })).toEqual({ a: 1 })
+    expect((await run.call('usage')).keys).toBe(1)
+  })
+
+  it('reads and writes the library through the API only', async () => {
+    run = await runPlugin(files())
+    const lib = run.deps.lib
+    lib.items.set(H, { h: H, n: 'Book', size: 10, files: [{ p: 'a/01.mp3', l: 5, m: { kind: 'audio', title: 'one' } }, null, { p: 'x.txt', l: 1 }], pos: [[3, 10, 5]], w: [1] })
+    expect(await run.call('lib')).toEqual([expect.objectContaining({ h: H, name: 'Book', files: 3, annotation: null })])
+    const d = await run.call('get', H)
+    expect(d.fileList).toHaveLength(2)
+    expect(d.fileList[0]).toMatchObject({ i: 0, media: true, position: { t: 3, d: 10, at: 5 }, watched: true })
+    expect(d.fileList[1]).toMatchObject({ i: 2, media: false, kind: 'other' })
+    expect(await run.call('add', 'magnet:?xt=urn:btih:' + 'b'.repeat(40))).toEqual({ h: 'b'.repeat(40), added: true })
+    expect(await run.call('add', 'magnet:?xt=urn:btih:' + 'b'.repeat(40))).toEqual({ h: 'b'.repeat(40), added: false })
+    await expect(run.call('add', 'nothing')).rejects.toThrow('not a magnet')
+    expect(await run.call('claim', H, 'book')).toBe(true)
+    expect(lib.items.get(H).pa).toEqual({ 'org.example.t': { kind: 'book' } })
+    expect(await run.call('annotated')).toEqual([expect.objectContaining({ h: H, annotation: { kind: 'book' } })])
+    await expect(run.call('claim', H, 'game')).rejects.toThrow('not one of the plugin')
+    await expect(run.call('claim', 'c'.repeat(40), 'book')).rejects.toThrow('not in the library')
+  })
+
+  it('drives the player, cache, open and ui through the fakes', async () => {
+    run = await runPlugin(files())
+    run.deps.lib.items.set(H, { h: H, files: [{ p: 'a.mp3', l: 1, m: { kind: 'audio' } }] })
+    await run.call('play')
+    await run.call('rate', 2)
+    await expect(run.call('rate', 9)).rejects.toThrow('between 0.5 and 3')
+    expect(await run.call('state')).toEqual({ playing: null })
+    expect(await run.call('open', 'magnet:?xt=urn:btih:' + H)).toBe(true)
+    await expect(run.call('open', 'https://evil.example')).rejects.toThrow('not a magnet')
+    expect(await run.call('toast', '  hello   there ')).toBe(true)
+    await expect(run.call('toast', 'again')).rejects.toThrow('one message every 3 seconds')
+    await run.call('nav', 'books/3')
+    await expect(run.call('nav', '../x')).rejects.toThrow('a route is a path')
+    expect(await run.call('settings')).toEqual({ speed: 1 })
+    expect(await run.call('cache')).toEqual({ files: [] })
+    await run.call('warm')
+    const names = run.deps.calls.map(c => c[0])
+    expect(names).toEqual(expect.arrayContaining(['play', 'rate', 'open', 'toast', 'navigate', 'mode']))
+    expect(run.deps.calls.find(c => c[0] === 'play')[1]).toEqual({ h: H, i: 0, at: null, rate: 1.5 })
+    expect(run.deps.calls.find(c => c[0] === 'toast')).toEqual(['toast', 'org.example.t', 'hello there'])
+  })
+
+  it('refuses calls the plugin has no permission for', async () => {
+    run = await runPlugin(files({ permissions: ['storage'], contributes: {} }))
+    await expect(run.call('lib')).rejects.toThrow('permission "library.read" was not granted')
+    await expect(run.call('net')).rejects.toThrow('permission "net" was not granted')
+    await expect(run.call('toast', 'x')).rejects.toThrow('permission "ui"')
+    await expect(run.call('play')).rejects.toThrow('permission "player.control"')
+  })
+
+  it('delivers subscribed events, and only with the permission they need', async () => {
+    run = await runPlugin(files())
+    await run.call('hello', 'x') // started, subscribed
+    run.host.emit('library', { changed: 1 })
+    run.host.emit('player', { nope: 1 })
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(await run.call('events')).toEqual([{ changed: 1 }])
+    expect(run.deps.calls).toContainEqual(['subscribe', 'org.example.t', 'library'])
+  })
+
+  it('refuses an event subscription without its permission', async () => {
+    run = await runPlugin(files({ permissions: ['storage'], contributes: {} }))
+    // mote.on('library') at load: the subscription is refused, the plugin still runs
+    expect(await run.call('hello', 'y')).toBe('hi y!')
+    expect(run.deps.calls.some(c => c[0] === 'subscribe')).toBe(false)
+  })
+})
+
+describe('plugin host: lifecycle', () => {
+  it('crashes a plugin that throws while loading, and does not start it again until restarted', async () => {
+    run = await runPlugin(files({}, 'throw new Error("bad load")'))
+    await expect(run.call('hello')).rejects.toThrow('bad load')
+    expect(run.host.list()[0]).toMatchObject({ state: 'crashed' })
+    await expect(run.call('hello')).rejects.toThrow('Restart it in plugins')
+    await run.host.restart(run.id)
+    expect(run.host.list()[0].state).toBe('crashed') // it threw again
+  })
+
+  it('crashes a plugin whose script does not even parse', async () => {
+    run = await runPlugin(files({}, 'this is not javascript ('))
+    await expect(run.call('hello')).rejects.toThrow()
+    expect(run.host.list()[0].state).toBe('crashed')
+    expect(run.host.list()[0].reason).toMatch('failed to start')
+  })
+
+  it('stops a plugin that does not answer in time', async () => {
+    run = await runPlugin(files())
+    await expect(run.host.call(run.id, 'hang', [], 30)).rejects.toThrow('did not answer in time')
+    expect(run.host.list()[0]).toMatchObject({ state: 'crashed', reason: 'it did not answer in time' })
+  })
+
+  it('crashes a plugin that never says it is ready', async () => {
+    const timers = { setTimeout: (fn, ms) => setTimeout(fn, ms === START_WAIT ? 5 : ms), clearTimeout }
+    const store = createPluginStore(null)
+    const host = createPluginHost({ store, sandbox: () => ({ port: { postMessage () {}, close () {} }, destroy () {} }), workerSource, makeApi: () => ({}), timers })
+    const pkg = await packageOf(files())
+    await host.install(pkg, { source: { kind: 'test' }, granted: { permissions: pkg.manifest.permissions, hosts: [] } })
+    await expect(host.start(pkg.manifest.id)).rejects.toThrow('did not start in time')
+    expect(host.list()[0].state).toBe('crashed')
+  })
+
+  it('turns off, on, updates and removes', async () => {
+    run = await runPlugin(files())
+    const { host, id } = run
+    await run.call('hello', 'x')
+    await host.setEnabled(id, false)
+    expect(host.list()[0].state).toBe('disabled')
+    await expect(run.call('hello')).rejects.toThrow('turned off')
+    await host.setEnabled(id, true)
+    expect(host.list()[0].state).toBe('idle')
+    await host.setSettings(id, { speed: '2', other: 1 })
+    expect(host.settings(id)).toEqual({ speed: 2 })
+
+    const v2 = await packageOf({ ...files({ version: '1.1.0' }) })
+    await host.update(v2, { source: { kind: 'test' } })
+    expect(host.get(id).rec).toMatchObject({ version: '1.1.0', settings: { speed: 2 } })
+    expect(await run.call('hello', 'z')).toBe('hi z!')
+
+    const more = await packageOf(files({ version: '1.2.0', permissions: [...manifest().permissions, 'search'], contributes: { ...manifest().contributes, search: [{ id: 's', label: 's' }] } }))
+    await expect(host.update(more, { source: {} })).rejects.toThrow('asks for more')
+    await host.update(more, { source: {}, granted: { permissions: more.manifest.permissions, hosts: [] } })
+    expect(host.get(id).rec.version).toBe('1.2.0')
+    await expect(host.update(await packageOf(files({ id: 'org.other.x' })), { source: {} })).rejects.toThrow('not installed')
+
+    expect(await host.remove(id)).toBe(true)
+    expect(await host.remove(id)).toBe(false)
+    expect(host.list()).toEqual([])
+    await expect(host.start(id)).rejects.toThrow('no such plugin')
+  })
+
+  it('needs full consent to install, and refuses a second copy', async () => {
+    const host = createPluginHost({ store: createPluginStore(null), sandbox: nodeSandbox(), workerSource, makeApi: () => ({}) })
+    const pkg = await packageOf(files())
+    await expect(host.install(pkg, { source: {}, granted: { permissions: [], hosts: [] } })).rejects.toThrow('did not agree')
+    await host.install(pkg, { source: {}, granted: { permissions: pkg.manifest.permissions, hosts: [] } })
+    await expect(host.install(pkg, { source: {}, granted: { permissions: pkg.manifest.permissions, hosts: [] } })).rejects.toThrow('already installed')
+  })
+
+  it('marks a plugin invalid when its stored package no longer checks out', async () => {
+    const store = createPluginStore(null)
+    const pkg = await packageOf(files())
+    const changes = []
+    const host = createPluginHost({ store, sandbox: nodeSandbox(), workerSource, makeApi: () => ({}), onChange: () => changes.push(1) })
+    await host.install(pkg, { source: {}, granted: { permissions: pkg.manifest.permissions, hosts: [] } })
+    const rec = await store.get(pkg.manifest.id)
+    await store.put({ ...rec, sha256: '0'.repeat(64) })
+    await host.load()
+    await expect(host.start(pkg.manifest.id)).rejects.toThrow('failed its checks')
+    expect(host.list()[0]).toMatchObject({ state: 'invalid', reason: 'the stored package does not match its checksum' })
+    await host.setEnabled(pkg.manifest.id, false)
+    expect(host.list()[0].state).toBe('invalid')
+
+    await store.put({ ...rec, zip: new Uint8Array([1, 2, 3]) })
+    await host.load()
+    await expect(host.start(pkg.manifest.id)).rejects.toThrow('failed its checks')
+
+    const other = await packageOf(files({ version: '9.9.9' }))
+    await store.put({ ...rec, zip: other.zip, sha256: other.sha256 })
+    await host.load()
+    await expect(host.start(pkg.manifest.id)).rejects.toThrow('failed its checks')
+    expect(host.list()[0].errors).toContain('the stored package is not the one that was installed')
+    expect(changes.length).toBeGreaterThan(0)
+  })
+
+  it('lists plugins in install order and ignores unknown ids', async () => {
+    let t = 0
+    const host = createPluginHost({ store: createPluginStore(null), sandbox: nodeSandbox(), workerSource, makeApi: () => ({}), now: () => ++t })
+    const b = await packageOf(files({ id: 'org.b.x' }))
+    const a = await packageOf(files({ id: 'org.a.x' }))
+    await host.install(b, { source: {}, granted: { permissions: b.manifest.permissions, hosts: [] } })
+    await host.install(a, { source: {}, granted: { permissions: a.manifest.permissions, hosts: [] } })
+    expect(host.list().map(p => p.id)).toEqual(['org.b.x', 'org.a.x'])
+    expect(host.get('nope')).toBeNull()
+    await host.setEnabled('nope', true)
+    await host.restart('nope')
+    await host.setSettings('nope', {})
+    host.stop('nope')
+    host.emitTo('nope', 'x', 1)
+    expect(host.settings('nope')).toEqual({})
+    expect(host.running('nope')).toBe(false)
+  })
+
+  it('turns a running plugin off', async () => {
+    run = await runPlugin(files())
+    const pending = run.host.call(run.id, 'hang', [], 5000)
+    await run.host.setEnabled(run.id, false)
+    await expect(pending).rejects.toThrow('stopped')
+  })
+
+  it('stops a start that is still checking the package', async () => {
+    const host = createPluginHost({ store: createPluginStore(null), sandbox: nodeSandbox(), workerSource, makeApi: () => ({}) })
+    const pkg = await packageOf(files())
+    await host.install(pkg, { source: {}, granted: { permissions: pkg.manifest.permissions, hosts: [] } })
+    await host.load() // forget the checked package
+    const p = host.start(pkg.manifest.id)
+    host.stop(pkg.manifest.id)
+    await expect(p).rejects.toThrow('stopped')
+  })
+
+  it('delivers settings to a plugin that listens', async () => {
+    run = await runPlugin(files({}, MAIN.replace("mote.on('library'", "mote.on('settings'")))
+    await run.call('hello', 'x')
+    await run.host.setSettings(run.id, { speed: 3 })
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(await run.call('events')).toEqual([{ speed: 3 }])
+  })
+})
+
+describe('plugin host: settings values', () => {
+  const m = validateManifest({
+    ...manifest(),
+    contributes: {
+      tabs: [{ id: 'shelf', label: 'shelf' }],
+      settings: [
+        { key: 'on', label: 'on', type: 'toggle' },
+        { key: 'n', label: 'n', type: 'number' },
+        { key: 't', label: 't', type: 'text' },
+        { key: 's', label: 's', type: 'select', options: [{ value: 'a', label: 'a' }] }
+      ]
+    }
+  }).manifest
+  it('keeps only declared keys of the declared type', () => {
+    expect(pick({ on: true, n: '4', t: 'x'.repeat(300), s: 'a', z: 1 }, m)).toEqual({ on: true, n: 4, t: 'x'.repeat(200), s: 'a' })
+    expect(pick({ on: 'yes', n: '', t: 5, s: 'b' }, m)).toEqual({})
+    expect(pick({ n: null }, m)).toEqual({})
+    expect(pick(null, m)).toEqual({})
+  })
+})
+
+describe('plugin host: the api table', () => {
+  it('only lets a plugin with "media" claim items', async () => {
+    const deps = fakeDeps()
+    deps.lib.items.set(H, { h: H })
+    const m = validateManifest({ ...manifest(), permissions: ['library.write', 'library.read'], contributes: {} }).manifest
+    const api = buildApi({ id: 'org.example.t', name: 'T', manifest: m, granted: new Set(m.permissions) }, { ...deps, store: createPluginStore(null) })
+    expect(() => api['library.annotate'].fn(H, { kind: 'book' })).toThrow('needs the "media" permission')
+    expect(api['library.annotate'].fn(H, { note: 1 })).toBe(true)
+    expect(() => api['library.annotate'].fn(H, [])).toThrow('JSON object')
+    expect(() => api['library.annotate'].fn(H, { big: 'x'.repeat(5000) })).toThrow('larger than 4096')
+    const cyc = {}
+    cyc.self = cyc
+    expect(() => api['library.annotate'].fn(H, cyc)).toThrow('must be JSON')
+    expect(api['library.annotate'].fn(H, null)).toBe(true)
+    expect(deps.lib.items.get(H).pa).toEqual({})
+    await expect(api['library.get'].fn('xyz')).rejects.toThrow('40-character')
+    expect(() => api['library.query'].fn(5)).toThrow('a query is text')
+    expect(() => api['library.add'].fn({ magnet: 'x', name: 5 })).toThrow('name must be text')
+    expect(() => api['library.add'].fn('x')).toThrow('add needs')
+    expect(() => api['events.subscribe'].fn('nothing')).toThrow('no such event')
+    expect(() => api['events.subscribe'].fn('player')).toThrow('needs the "player.read" permission')
+    expect(() => api['parse.links'].fn('<a>', 5)).toThrow('resolve against')
+    expect(api.info.fn()).toEqual({ id: 'org.example.t', name: 'T', version: '1.0.0', api: 1 })
+  })
+
+  it('checks player arguments', async () => {
+    const deps = fakeDeps()
+    deps.lib.items.set(H, { h: H, files: [{ p: 'a', l: 1 }] })
+    const m = validateManifest({ ...manifest(), contributes: {}, permissions: ['player.control', 'library.read', 'cache.write', 'ui'] }).manifest
+    const api = buildApi({ id: 'x.y', name: 'T', manifest: m, granted: new Set(m.permissions) }, { ...deps, store: createPluginStore(null) })
+    expect(() => api['player.play'].fn(null)).toThrow('play needs')
+    expect(() => api['player.play'].fn({ h: H, i: -1 })).toThrow('file index')
+    expect(() => api['player.play'].fn({ h: H, i: 0, at: -1 })).toThrow('seconds')
+    expect(() => api['player.play'].fn({ h: H, i: 0, rate: 5 })).toThrow('between')
+    expect(() => api['player.play'].fn({ h: H, i: 3 })).toThrow('no such file')
+    expect(() => api['player.seek'].fn(-2)).toThrow('seconds')
+    expect(api['player.seek'].fn(2)).toBe(true)
+    expect(api['player.pause'].fn()).toBe(true)
+    expect(() => api['cache.keep'].fn(H, 1.5)).toThrow('file index')
+    expect(api['cache.keep'].fn(H, 0)).toBe(true)
+    expect(() => api['ui.toast'].fn('  ')).toThrow('some text')
+    expect(() => api.open.fn(5)).toThrow('open needs')
+    expect(api['ui.refresh'].fn()).toBe(true)
+    expect(deps.calls).toContainEqual(['refresh', 'x.y'])
+  })
+
+  it('fetches only declared hosts and keeps to the rate limit', async () => {
+    const deps = fakeDeps()
+    let t = 0
+    deps.now = () => t
+    const seen = []
+    deps.net = {
+      bridge: () => null,
+      fetch: async (url, init) => { seen.push([url, init]); return new Response('{"ok":1}', { status: 200, headers: { 'content-type': 'application/json' } }) }
+    }
+    const m = validateManifest({ ...manifest(), contributes: {}, permissions: ['net'], hosts: ['archive.org'] }).manifest
+    const api = buildApi({ id: 'x.y', name: 'T', manifest: m, granted: new Set(m.permissions) }, { ...deps, store: createPluginStore(null) })
+    const r = await api['net.fetch'].fn({ url: 'https://archive.org/a', as: 'json' })
+    expect(r).toMatchObject({ status: 200, body: { ok: 1 } })
+    expect(seen[0][1]).toMatchObject({ credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer' })
+    await expect(api['net.fetch'].fn({ url: 'https://example.org/a' })).rejects.toThrow('not one of the plugin')
+    for (let i = 1; i < 60; i++) await api['net.fetch'].fn({ url: 'https://archive.org/a' })
+    await expect(api['net.fetch'].fn({ url: 'https://archive.org/a' })).rejects.toThrow('60 requests a minute')
+    t = 61000
+    await api['net.fetch'].fn({ url: 'https://archive.org/a' })
+  })
+})

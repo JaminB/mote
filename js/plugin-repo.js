@@ -76,10 +76,11 @@ export function checkIndex (json) {
   const plugins = json.plugins.map(p => {
     if (!isObj(p) || Object.keys(p).some(k => k !== 'id' && k !== 'path')) throw new Error(`${INDEX_FILE}: each plugin is { id, path }`)
     if (typeof p.id !== 'string' || !ID.test(p.id) || p.id.length > 64) throw new Error(`${INDEX_FILE}: bad plugin id ${JSON.stringify(p.id)}`)
-    if (typeof p.path !== 'string' || !DIR.test(p.path) || p.path.split('/').some(x => x === '.' || x === '..') || p.path.length > 200) throw new Error(`${INDEX_FILE}: bad path for ${p.id}`)
+    const path = typeof p.path === 'string' ? p.path.replace(/\/+$/, '') : null
+    if (!path || !DIR.test(path) || path.split('/').some(x => x === '.' || x === '..') || path.length > 200) throw new Error(`${INDEX_FILE}: bad path for ${p.id}`)
     if (seen.has(p.id)) throw new Error(`${INDEX_FILE} lists ${p.id} twice`)
     seen.add(p.id)
-    return { id: p.id, path: p.path.replace(/\/+$/, '') }
+    return { id: p.id, path }
   })
   return { name: json.name.trim(), plugins }
 }

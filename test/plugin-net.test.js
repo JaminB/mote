@@ -1,0 +1,151 @@
+import { describe, it, expect } from 'vitest'
+import { checkRequest, createLimiter, readCapped, send, bridgeMessage, NET_LIMITS } from '../js/plugin-net.js'
+
+const HOSTS = ['archive.org', '*.archive.org']
+const body = (...parts) => new ReadableStream({ start (c) { for (const p of parts) c.enqueue(new TextEncoder().encode(p)); c.close() } })
+
+describe('plugin-net: checking a request', () => {
+  it('normalises a request to a declared host', () => {
+    expect(checkRequest({ url: 'https://archive.org/a?b=1', headers: { Accept: 'application/json', Cookie: 'x', 'X-Evil': 'y', Range: 'bytes=0-1\r\nX: y' }, maxBytes: 1e9, timeoutMs: 1 }, HOSTS)).toEqual({
+      url: 'https://archive.org/a?b=1', method: 'GET', headers: { accept: 'application/json' }, body: null, maxBytes: NET_LIMITS.responseMax, timeoutMs: 1000, as: 'text', dropped: ['cookie', 'x-evil', 'range']
+    })
+    expect(checkRequest({ url: 'https://ia1.archive.org/', method: 'post', body: 'q', as: 'json' }, HOSTS)).toMatchObject({ method: 'POST', body: 'q', as: 'json', maxBytes: NET_LIMITS.response, timeoutMs: NET_LIMITS.timeout })
+  })
+  it('refuses everything but https to a declared host on the default port', () => {
+    const cases = {
+      'http://archive.org/': 'only https', 'https://u:p@archive.org/': 'credentials', 'https://archive.org:8443/': 'default https port',
+      'https://evil.org/': 'not one of', 'https://127.0.0.1/': 'not one of', 'https://localhost/': 'not one of', 'https://[::1]/': 'not one of',
+      'https://archive.org.evil.org/': 'not one of', 'https://2130706433/': 'not one of', 'file:///etc/passwd': 'only https', 'nope': 'not a valid url'
+    }
+    for (const [url, why] of Object.entries(cases)) expect(() => checkRequest({ url }, HOSTS), url).toThrow(why)
+    expect(checkRequest({ url: 'https://archive.org:443/' }, HOSTS).url).toBe('https://archive.org/')
+  })
+  it('refuses malformed requests', () => {
+    expect(() => checkRequest('https://archive.org', HOSTS)).toThrow('fetch needs')
+    expect(() => checkRequest({ url: 5 }, HOSTS)).toThrow('needs a url')
+    expect(() => checkRequest({ url: 'https://archive.org/' + 'a'.repeat(5000) }, HOSTS)).toThrow('needs a url')
+    expect(() => checkRequest({ url: 'https://archive.org/', method: 'PUT' }, HOSTS)).toThrow('GET, HEAD or POST')
+    expect(() => checkRequest({ url: 'https://archive.org/', headers: [] }, HOSTS)).toThrow('headers must be an object')
+    expect(() => checkRequest({ url: 'https://archive.org/', body: 'x' }, HOSTS)).toThrow('only POST')
+    expect(() => checkRequest({ url: 'https://archive.org/', method: 'POST', body: {} }, HOSTS)).toThrow('body must be text')
+    expect(() => checkRequest({ url: 'https://archive.org/', method: 'POST', body: 'x'.repeat(NET_LIMITS.body + 1) }, HOSTS)).toThrow('256 KiB')
+    expect(() => checkRequest({ url: 'https://archive.org/', as: 'blob' }, HOSTS)).toThrow('as must be')
+  })
+})
+
+describe('plugin-net: limits', () => {
+  it('caps requests per minute and at once', () => {
+    let t = 0
+    const l = createLimiter({ perMinute: 3, concurrent: 2, now: () => t })
+    const a = l.take(); const b = l.take()
+    expect(() => l.take()).toThrow('2 requests at once')
+    a(); a()
+    l.take()
+    expect(() => l.take()).toThrow('3 requests a minute')
+    t = 60001
+    b()
+    expect(typeof l.take()).toBe('function')
+  })
+  it('reads a body up to a cap', async () => {
+    expect(await readCapped(null, 5)).toEqual({ bytes: new Uint8Array(), truncated: false })
+    const r = await readCapped(body('abc', 'def'), 4)
+    expect([new TextDecoder().decode(r.bytes), r.truncated]).toEqual(['abcd', true])
+    const all = await readCapped(body('ab', 'c'), 10)
+    expect([new TextDecoder().decode(all.bytes), all.truncated]).toEqual(['abc', false])
+  })
+})
+
+describe('plugin-net: sending directly', () => {
+  it('sends without credentials, referrer or redirects and shapes the answer', async () => {
+    let seen
+    const fetch = async (url, init) => { seen = { url, init }; return { status: 200, url, headers: new Headers({ 'content-type': 'application/json' }), body: body('{"a":1}') } }
+    const r = await send(checkRequest({ url: 'https://archive.org/x', as: 'json' }, HOSTS), HOSTS, { bridge: null, fetch })
+    expect(r).toEqual({ status: 200, url: 'https://archive.org/x', type: 'application/json', truncated: false, dropped: [], body: { a: 1 } })
+    expect(seen.init).toMatchObject({ credentials: 'omit', referrerPolicy: 'no-referrer', redirect: 'error', mode: 'cors', cache: 'no-store' })
+    const bytes = await send(checkRequest({ url: 'https://archive.org/x', as: 'bytes' }, HOSTS), HOSTS, { bridge: null, fetch })
+    expect(bytes.body).toBeInstanceOf(Uint8Array)
+  })
+  it('refuses a final address off the declared hosts and reports failures plainly', async () => {
+    const away = async () => ({ status: 200, url: 'https://evil.org/', headers: new Headers(), body: body('x') })
+    await expect(send(checkRequest({ url: 'https://archive.org/' }, HOSTS), HOSTS, { fetch: away })).rejects.toThrow('redirected to evil.org')
+    const down = async () => { throw new TypeError('Failed to fetch') }
+    await expect(send(checkRequest({ url: 'https://archive.org/' }, HOSTS), HOSTS, { fetch: down })).rejects.toThrow('could not be reached')
+    const slow = async () => { const e = new Error('x'); e.name = 'AbortError'; throw e }
+    await expect(send(checkRequest({ url: 'https://archive.org/' }, HOSTS), HOSTS, { fetch: slow })).rejects.toThrow('did not answer in time')
+    const notJson = async () => ({ status: 200, url: '', headers: new Headers(), body: body('<html>') })
+    await expect(send(checkRequest({ url: 'https://archive.org/', as: 'json' }, HOSTS), HOSTS, { fetch: notJson })).rejects.toThrow('not JSON')
+    const cut = async () => ({ status: 200, url: 'https://archive.org/', headers: new Headers(), body: body('{"a":', '1}') })
+    await expect(send(checkRequest({ url: 'https://archive.org/', as: 'json', maxBytes: 3 }, HOSTS), HOSTS, { fetch: cut })).rejects.toThrow('cut off')
+  })
+  it('aborts a request that runs past its time', async () => {
+    const hang = (url, init) => new Promise((resolve, reject) => init.signal.addEventListener('abort', () => { const e = new Error('a'); e.name = 'AbortError'; reject(e) }))
+    await expect(send({ ...checkRequest({ url: 'https://archive.org/' }, HOSTS), timeoutMs: 5 }, HOSTS, { fetch: hang })).rejects.toThrow('did not answer in time')
+  })
+})
+
+// A fake of the bridge's POST /{token}/fetch as bridge/API.md describes it.
+function fakeBridge (answer) {
+  const seen = []
+  const bridge = async req => {
+    seen.push(req)
+    return answer(req)
+  }
+  return { bridge, seen }
+}
+const ok = (text, h = {}) => new Response(text, { status: 200, headers: { 'content-type': 'application/octet-stream', 'cache-control': 'no-store', 'x-mote-status': '200', 'x-mote-truncated': '0', ...h } })
+
+describe('plugin-net: sending through the bridge', () => {
+  it('posts the checked request and reads the X-Mote headers', async () => {
+    const { bridge, seen } = fakeBridge(req => ok('hello', { 'x-mote-url': req.url, 'x-mote-content-type': 'text/plain', 'x-mote-dropped': 'cookie' }))
+    const r = await send(checkRequest({ url: 'https://archive.org/a', headers: { 'X-Evil': '1' } }, HOSTS), HOSTS, { bridge })
+    expect(seen[0]).toEqual({ url: 'https://archive.org/a', method: 'GET', headers: {}, body: undefined, maxBytes: NET_LIMITS.response, timeoutMs: NET_LIMITS.timeout })
+    expect(r).toEqual({ status: 200, url: 'https://archive.org/a', type: 'text/plain', truncated: false, dropped: ['x-evil', 'cookie'], body: 'hello' })
+  })
+  it('never sends a body with GET and never asks for compression it cannot decode', async () => {
+    const { bridge, seen } = fakeBridge(req => ok('', { 'x-mote-url': req.url }))
+    await send(checkRequest({ url: 'https://archive.org/a', method: 'POST', body: 'q=1', headers: { 'Accept-Encoding': 'br' } }, HOSTS), HOSTS, { bridge })
+    expect(seen[0]).toMatchObject({ method: 'POST', body: 'q=1', headers: {} })
+    await send(checkRequest({ url: 'https://archive.org/a' }, HOSTS), HOSTS, { bridge })
+    expect(seen[1].body).toBeUndefined()
+  })
+  it('passes a 3xx the bridge did not follow back as the result', async () => {
+    const { bridge } = fakeBridge(req => ok('moved', { 'x-mote-status': '307', 'x-mote-url': req.url }))
+    expect(await send(checkRequest({ url: 'https://archive.org/a', method: 'POST', body: 'x' }, HOSTS), HOSTS, { bridge })).toMatchObject({ status: 307, url: 'https://archive.org/a', body: 'moved' })
+  })
+  it('refuses where the bridge was redirected to when it is not a declared host', async () => {
+    const { bridge } = fakeBridge(() => ok('x', { 'x-mote-url': 'https://dn1.example.net/file' }))
+    await expect(send(checkRequest({ url: 'https://archive.org/a' }, HOSTS), HOSTS, { bridge })).rejects.toThrow('redirected to dn1.example.net')
+    const { bridge: http } = fakeBridge(() => ok('x', { 'x-mote-url': 'http://archive.org/' }))
+    await expect(send(checkRequest({ url: 'https://archive.org/a' }, HOSTS), HOSTS, { bridge: http })).rejects.toThrow('redirected')
+    const { bridge: junk } = fakeBridge(() => ok('x', { 'x-mote-url': 'not a url' }))
+    await expect(send(checkRequest({ url: 'https://archive.org/a' }, HOSTS), HOSTS, { bridge: junk })).rejects.toThrow('bad final address')
+    const { bridge: none } = fakeBridge(() => ok('x', { 'x-mote-truncated': '1' }))
+    expect(await send(checkRequest({ url: 'https://archive.org/a' }, HOSTS), HOSTS, { bridge: none })).toMatchObject({ url: 'https://archive.org/a', truncated: true, status: 200 })
+  })
+  it('turns the bridge errors (JSON on the plugin routes, text for an oversize body) into plain reasons', async () => {
+    const cases = [
+      [403, '{"error":"blocked (address)"}', 'not a public internet address', 'blocked (address)', 'host'],
+      [403, '{"error":"blocked (port)"}', 'port', 'blocked (port)', 'host'],
+      [400, '{"error":"bad maxBytes"}', 'refused the request', 'bad maxBytes', 'failed'],
+      [413, 'Failed to buffer the request body: length limit exceeded', 'too large', 'length limit', 'failed'],
+      [429, '{"error":"busy"}', 'busy', 'busy', 'failed'],
+      [502, '{"error":"connect"}', 'could not be reached', 'connect', 'failed'],
+      [504, '', 'did not answer in time', null, 'failed'],
+      [409, '{"error":"x"}', 'answered 409', 'x', 'failed']
+    ]
+    for (const [status, text, why, detail, code] of cases) {
+      const { bridge } = fakeBridge(() => new Response(text, { status }))
+      const err = await send(checkRequest({ url: 'https://archive.org/a' }, HOSTS), HOSTS, { bridge }).catch(e => e)
+      expect(err.message, String(status)).toContain(why)
+      if (detail) expect(err.message).toContain(detail)
+      expect(err.code).toBe(code)
+    }
+  })
+  it('reads error bodies defensively', () => {
+    expect(bridgeMessage('{"error":"blocked (lan)"}')).toBe('blocked (lan)')
+    expect(bridgeMessage('{"other":1}')).toBe('{"other":1}')
+    expect(bridgeMessage('  plain text  ')).toBe('plain text')
+    expect(bridgeMessage(null)).toBe('')
+    expect(bridgeMessage('x'.repeat(400))).toHaveLength(300)
+  })
+})

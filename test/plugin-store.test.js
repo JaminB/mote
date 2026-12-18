@@ -1,0 +1,172 @@
+import { describe, it, expect } from 'vitest'
+import { createPluginStore, pluginMemory, STORAGE_LIMITS } from '../js/plugin-store.js'
+import { openIdb, STORES, PLUGIN_STORES } from '../js/idb.js'
+import { STORES as DETAIL_STORES } from '../js/detail.js'
+
+// An IndexedDB fake with versions: open() without a version opens the current one; a higher version
+// runs onupgradeneeded; a lower one fails with VersionError, as browsers do.
+function versionedIdb () {
+  const dbs = new Map() // name -> { version, stores: Map }
+  const later = fn => queueMicrotask(fn)
+  const handle = rec => ({
+    get version () { return rec.version },
+    objectStoreNames: { contains: n => rec.stores.has(n) },
+    createObjectStore: n => { rec.stores.set(n, new Map()) },
+    closed: false,
+    close () { this.closed = true },
+    transaction (store) {
+      const data = rec.stores.get(store)
+      if (!data) throw new Error('NotFoundError')
+      const tx = {}
+      const req = fn => { const r = {}; later(() => { r.result = fn(); later(() => tx.oncomplete?.()) }); return r }
+      tx.objectStore = () => ({ get: k => req(() => data.get(k)), put: (v, k) => req(() => data.set(k, v)), delete: k => req(() => data.delete(k)), getAllKeys: () => req(() => [...data.keys()]) })
+      return tx
+    }
+  })
+  return {
+    dbs,
+    opens: [],
+    open (name, version) {
+      this.opens.push(version)
+      const req = {}
+      later(() => {
+        let rec = dbs.get(name)
+        const fresh = !rec
+        if (!rec) { rec = { version: 0, stores: new Map() }; dbs.set(name, rec) }
+        const want = version ?? (fresh ? 1 : rec.version)
+        if (want < rec.version) { req.error = new Error('VersionError'); req.onerror?.(); return }
+        req.result = handle(rec)
+        if (want > rec.version) { rec.version = want; req.onupgradeneeded?.() }
+        req.onsuccess?.()
+      })
+      return req
+    }
+  }
+}
+
+const H = 'a'.repeat(40)
+
+describe('idb: upgrading the existing database', () => {
+  it('adds the plugin stores to a version 1 database and keeps its file lists and thumbnails', async () => {
+    const f = versionedIdb()
+    // what the current site leaves behind: version 1 with the detail stores and data in them
+    const v1 = await openIdb(f, { stores: DETAIL_STORES })
+    await v1.put('files', H, [['a.mkv', 10]])
+    await v1.put('art', H, { e: 'data:x' })
+    expect(f.dbs.get('mote').version).toBe(1)
+
+    const be = await openIdb(f)
+    expect(f.dbs.get('mote').version).toBe(2)
+    expect(f.opens).toEqual([undefined, undefined, 2])
+    expect(STORES.every(s => f.dbs.get('mote').stores.has(s))).toBe(true)
+    expect(await be.get('files', H)).toEqual([['a.mkv', 10]])
+    expect(await be.get('art', H)).toEqual({ e: 'data:x' })
+    await be.put('plugins', 'org.x.y', { id: 'org.x.y' })
+
+    // opening again changes nothing; an older page asking only for its own stores opens it as it is
+    await openIdb(f)
+    expect(f.dbs.get('mote').version).toBe(2)
+    const old = await openIdb(f, { stores: DETAIL_STORES })
+    expect(await old.get('files', H)).toEqual([['a.mkv', 10]])
+  })
+
+  it('creates every store in a new database at once', async () => {
+    const f = versionedIdb()
+    await openIdb(f)
+    expect(f.dbs.get('mote').version).toBe(1)
+    expect([...f.dbs.get('mote').stores.keys()].sort()).toEqual([...STORES].sort())
+    expect(PLUGIN_STORES).toEqual(['plugins', 'pdata', 'pmeta'])
+  })
+
+  it('gives up after a few upgrade attempts', async () => {
+    const f = versionedIdb()
+    const stubborn = { open: (n, v) => { const r = f.open(n, v); return new Proxy(r, { set (t, k, val) { t[k] = k === 'onupgradeneeded' ? () => {} : val; return true } }) } }
+    expect(await openIdb(stubborn)).toBeNull()
+  })
+})
+
+describe('plugin-store', () => {
+  const rec = (id, installed) => ({ id, installed, version: '1.0.0' })
+
+  it('lists, reads, writes and removes plugins in install order', async () => {
+    const s = createPluginStore(null)
+    expect(s.durable).toBe(false)
+    await s.put(rec('org.b.x', 2))
+    await s.put(rec('org.a.x', 2))
+    await s.put(rec('org.c.x', 1))
+    expect((await s.list()).map(r => r.id)).toEqual(['org.c.x', 'org.a.x', 'org.b.x'])
+    expect(await s.get('org.a.x')).toMatchObject({ id: 'org.a.x' })
+    expect(await s.get('nope')).toBeNull()
+    await s.kv('org.a.x').set('k', 1)
+    await s.host('org.a.x').set('memo', { v: 1 })
+    await s.kv('org.b.x').set('k', 2)
+    await s.remove('org.a.x')
+    expect(await s.get('org.a.x')).toBeNull()
+    expect(await s.kv('org.a.x').get('k')).toBeNull()
+    expect(await s.host('org.a.x').get('memo')).toBeNull()
+    expect(await s.kv('org.b.x').get('k')).toBe(2)
+  })
+
+  it('skips damaged records', async () => {
+    const be = pluginMemory()
+    await be.put('plugins', 'org.a.x', { id: 'org.other.x' })
+    await be.put('plugins', 'org.b.x', null)
+    expect(await createPluginStore(be).list()).toEqual([])
+  })
+
+  it('keeps each plugin to its own keys and its quota', async () => {
+    const s = createPluginStore(null)
+    const kv = s.kv('org.a.x')
+    expect(await kv.set('a', { x: [1, 2] })).toBe(true)
+    expect(await kv.get('a')).toEqual({ x: [1, 2] })
+    expect(await kv.get('none')).toBeNull()
+    expect(await s.kv('org.a.xy').keys()).toEqual([]) // a longer id is not a prefix match
+    await kv.set('b', 'text')
+    expect(await kv.keys()).toEqual(['a', 'b'])
+    expect((await kv.usage()).keys).toBe(2)
+    await kv.delete('b')
+    expect(await kv.keys()).toEqual(['a'])
+    for (const k of ['', 'x'.repeat(129), 'a\u0001b', 5, 'tab\there']) await expect(kv.set(k, 1)).rejects.toThrow('printable text')
+    await expect(kv.set('u', undefined)).rejects.toThrow('must be JSON')
+    await expect(kv.set('f', () => 1)).rejects.toThrow('must be JSON')
+    await expect(kv.set('big', 'x'.repeat(STORAGE_LIMITS.value))).rejects.toThrow('larger than 1 MiB')
+    for (let i = 0; i < 5; i++) await kv.set('fill' + i, 'x'.repeat(STORAGE_LIMITS.value - 100))
+    await expect(kv.set('more', 'x'.repeat(200000))).rejects.toThrow('storage is full')
+    await kv.set('fill0', 'small') // replacing a value counts its new size only
+  })
+
+  it('caps the number of keys', async () => {
+    const s = createPluginStore(null)
+    const kv = s.kv('org.a.x')
+    for (let i = 0; i < STORAGE_LIMITS.keys; i++) await kv.set('k' + i, 1)
+    await expect(kv.set('one-more', 1)).rejects.toThrow('more than 1000 keys')
+    await kv.set('k1', 2)
+  })
+
+  it('counts what was stored before this visit', async () => {
+    const be = pluginMemory()
+    await createPluginStore(be).kv('org.a.x').set('k', 'v')
+    await createPluginStore(be).host('org.a.x').set('memo', 1)
+    await be.put('pdata', 5, 'odd key')
+    const usage = await createPluginStore(be).kv('org.a.x').usage()
+    expect(usage).toEqual({ bytes: 3 + 'org.a.x\n'.length + 1, limit: STORAGE_LIMITS.bytes, keys: 1 })
+  })
+
+  it('keeps repositories and sync notes in pmeta', async () => {
+    const s = createPluginStore(null)
+    expect(await s.meta.get('repos')).toBeNull()
+    await s.meta.set('repos', ['github.com/a/b'])
+    expect(await s.meta.get('repos')).toEqual(['github.com/a/b'])
+  })
+
+  it('works on the IndexedDB backend', async () => {
+    const be = await openIdb(versionedIdb())
+    const s = createPluginStore(be)
+    expect(s.durable).toBe(true)
+    await s.put(rec('org.a.x', 1))
+    await s.kv('org.a.x').set('k', 1)
+    expect((await s.list()).length).toBe(1)
+    await s.remove('org.a.x')
+    expect(await be.keys('pdata')).toEqual([])
+  })
+})

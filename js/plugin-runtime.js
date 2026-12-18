@@ -122,7 +122,9 @@ export function pluginRuntime (g, modules, info) {
       const first = !listeners.has(name)
       if (first) listeners.set(name, [])
       listeners.get(name).push(fn)
-      return first ? call('events.subscribe', name) : Promise.resolve(true)
+      const p = first ? call('events.subscribe', name) : Promise.resolve(true)
+      p.catch(function () {}) // a plugin that does not wait for the answer must not get an unhandled rejection
+      return p
     }
   })
 
