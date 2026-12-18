@@ -6,7 +6,9 @@ import { dirname, join } from 'node:path'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const out = join(root, 'dist')
-const ENTRIES = ['index.html', 'style.css', 'sw.min.js', 'js', 'vendor']
+// sw.js is the service worker; it loads sw.min.js (WebTorrent's) and js/swpolicy.js. icons/ holds the
+// SVG sources next to the PNGs (scripts/icons.mjs renders them); both are served.
+const ENTRIES = ['index.html', 'style.css', 'manifest.webmanifest', 'sw.js', 'sw.min.js', 'icons', 'js', 'vendor']
 
 await rm(out, { recursive: true, force: true })
 await mkdir(out, { recursive: true })

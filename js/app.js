@@ -24,8 +24,18 @@ import {
   movieLine, movieTileLine, versionLine, episodeCode, episodeTitle, seasonLabel, showLine, defaultSeason, deckLine,
   albumLine, trackArtist, subLabel, listState, EXTRA_LABEL, SORT_LABEL
 } from './labels.js'
-import { parseRoute, pivotOf, href, PIVOTS } from './routes.js'
+import { parseRoute, pivotOf, href, PIVOTS, launchHash } from './routes.js'
+import { installOffer, updateNotice, launchEntry, warmUrls, workerSupported, INSTALL_TEXT, UPDATE_TEXT } from './pwa.js'
 import { keyAction, isTypingTarget, SEEK_STEP, theaterTakesFocus, afterTheaterFocus, rowToRefocus } from './keys.js'
+
+// An app launch (share target, or a protocol handler forced into the query) carries its data in
+// the query string. Move it into the fragment before anything else runs, so it never lingers in the
+// URL, history or a later request (rule 7). bootUrl is kept for launchQueue (see launchEntry).
+const bootUrl = location.href
+{
+  const moved = launchHash(location.search)
+  if (moved) history.replaceState(null, '', location.pathname + moved.search + (moved.hash || location.hash))
+}
 
 const DEMO = 'magnet:?xt=urn:btih:08ada5a7a6183aae1e09d831df6748d566095a10&dn=Sintel&tr=wss%3A%2F%2Ftracker.btorrent.xyz&tr=wss%3A%2F%2Ftracker.openwebtorrent.com&ws=https%3A%2F%2Fwebtorrent.io%2Ftorrents%2F&xs=https%3A%2F%2Fwebtorrent.io%2Ftorrents%2Fsintel.torrent'
 
@@ -397,6 +407,12 @@ async function bridgeHelp (pick) {
 
 // Which bridge notice a view gets: onboard.js decides, this only gathers the facts.
 let platform = null // currentPlatform(), read once at boot
+// Install offer state (see "installed app" near the end); homeView reads it during boot.
+const INST = { prompt: null, installed: false, dismissed: false }
+const standalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true
+function installState () {
+  return installOffer({ prompt: !!INST.prompt, standalone: standalone(), installed: INST.installed, dismissed: INST.dismissed, platform })
+}
 const noticeFor = view => bridgeNotice({
   bridge: engine.mode === 'bridge', platform, view, declined: !!lib.pref(PREF), webrtc: engine.supported()
 })
@@ -676,7 +692,8 @@ function homeView (c, items) {
   const notice = noticeFor('home')
   if (notice === 'panel') return [bridgePanel('panel'), declineBlock()]
   if (notice === 'required') return [bridgePanel('required')]
-  const quiet = notice === 'ios' && h('p', { class: 'quietline' }, NOTICE_TEXT.ios)
+  const iosInstall = installState() === 'ios' && INSTALL_TEXT.ios
+  const quiet = (notice === 'ios' || iosInstall) && h('p', { class: 'quietline' }, [notice === 'ios' && NOTICE_TEXT.ios, iosInstall].filter(Boolean).join(' '))
   if (!items.length) {
     return [h('section', { class: 'welcome' }, openForm(), quiet,
       h('p', { class: 'hint' }, 'Drop a .torrent anywhere · ',
@@ -1351,7 +1368,8 @@ function updateLive () {
       received: t?.ready && t.files?.some(f => f.progress > 0) ? 1 : (t?.downloaded || 0),
       waited: t ? (Date.now() - (t.__t0 || Date.now())) / 1000 : 0,
       mode: engine.mode === 'bridge' ? 'bridge' : 'webrtc',
-      state: liveOf(hash)?.state || cacheTorrent(hash)?.state || null
+      state: liveOf(hash)?.state || cacheTorrent(hash)?.state || null,
+      offline: !navigator.onLine
     })
     V.dot.className = 'dot ' + (line.tone === 'off' ? '' : line.tone)
     if (V.status.textContent !== line.text) V.status.textContent = line.text
@@ -1587,6 +1605,7 @@ function factsOf (mine) {
   return {
     kind: mine.kind,
     mode: engine.mode === 'bridge' ? 'bridge' : 'webrtc',
+    offline: !navigator.onLine,
     seek,
     peers: t?.numPeers || 0,
     waited: (now - (t?.__t0 || mine.opened)) / 1000,
@@ -2254,6 +2273,72 @@ setInterval(async () => {
   if (v === 'disk') { if (!busy) refreshSection(true) } else if (changed && !busy && SECTION_VIEWS.has(v)) refreshSection(true)
   if (S.cur && V.hash === S.cur) renderDiskBar()
 }, 3000)
+
+/* ---------------------------------------------------------- installed app */
+
+// The service worker (sw.js): WebTorrent's streams plus the app shell offline. Where the browser
+// cannot host one (plain http on the LAN) none of this runs and the page is as it always was.
+const SW = { had: false, changed: false }
+if (workerSupported({ serviceWorker: 'serviceWorker' in navigator, secure: window.isSecureContext })) {
+  const sw = navigator.serviceWorker
+  SW.had = !!sw.controller
+  sw.addEventListener('controllerchange', () => { SW.changed = true; renderUpdate() })
+  engine.registerWorker().then(async reg => {
+    const urls = warmUrls({ controlled: SW.had, page: location.href, entries: performance.getEntriesByType('resource') })
+    if (urls.length) (await sw.ready).active?.postMessage({ type: 'mote:warm', urls })
+    // a tab left open for days still learns about a new worker when it comes back into view
+    let checked = Date.now()
+    addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - checked > 3600e3) { checked = Date.now(); reg.update().catch(() => {}) } })
+  }).catch(err => console.warn('service worker', err))
+}
+function renderUpdate () {
+  const busy = !!(S.video || S.play || S.dl.size)
+  const btn = $('#update')
+  const say = updateNotice({ hadController: SW.had, changed: SW.changed, busy })
+  if (say === 'show' && btn.hidden) {
+    btn.textContent = UPDATE_TEXT.button; btn.title = UPDATE_TEXT.title
+    btn.onclick = () => location.reload()
+    btn.hidden = false
+  }
+}
+setInterval(() => { if (SW.changed) renderUpdate() }, 5000) // 'wait' becomes 'show' once playback stops
+
+// Install: a quiet word in the header, only while the browser offers it (Chromium's
+// beforeinstallprompt); iOS has no prompt, so its home screen gets one line instead (homeView).
+function renderInstall () {
+  const btn = $('#install')
+  const on = installState() === 'button'
+  btn.hidden = !on
+  if (!on) return
+  btn.textContent = INSTALL_TEXT.button; btn.title = INSTALL_TEXT.title
+  btn.onclick = async () => {
+    const p = INST.prompt; INST.prompt = null
+    p.prompt()
+    const { outcome } = await p.userChoice
+    if (outcome !== 'accepted') INST.dismissed = true
+    renderInstall()
+  }
+}
+addEventListener('beforeinstallprompt', ev => { ev.preventDefault(); INST.prompt = ev; renderInstall() })
+addEventListener('appinstalled', () => { INST.installed = true; INST.prompt = null; renderInstall() })
+renderInstall()
+
+// Launches into the installed app: .torrent files (file_handlers) and links that focused this
+// window instead of opening another (launch_handler focus-existing).
+if ('launchQueue' in window) {
+  window.launchQueue.setConsumer(async params => {
+    const files = params.files || []
+    const what = launchEntry({ targetURL: params.targetURL || null, fileCount: files.length }, bootUrl)
+    if (what.files) {
+      for (const handle of files) { try { await openTorrentFile(await handle.getFile()) } catch (err) { toast('Could not read torrent: ' + err.message, 'bad') } }
+      return
+    }
+    if (!what.url) return
+    const u = new URL(what.url)
+    const target = launchHash(u.search)?.hash || u.hash
+    if (target && target !== location.hash) location.hash = target
+  })
+}
 
 // expose for debugging
 window.__mote = { S, lib, engine, sync, tv: () => tv }

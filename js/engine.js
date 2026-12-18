@@ -20,11 +20,22 @@ export function supported () {
   return 'serviceWorker' in navigator && window.isSecureContext && 'RTCPeerConnection' in window
 }
 
+// sw.js is the one worker for the scope: WebTorrent's stream server (sw.min.js, imported) plus the
+// offline app shell. app.js registers it at start-up; WebTorrent asks again here and gets the same
+// registration. updateViaCache 'none': the browser checks sw.js and the scripts it imports against
+// the server, not the HTTP cache, so a deploy replaces the worker on the next load.
+let regP = null
+export function registerWorker () {
+  regP ||= navigator.serviceWorker.register('./sw.js', { scope: './', updateViaCache: 'none' })
+  regP.catch(() => { regP = null })
+  return regP
+}
+
 export function getClient () {
   if (clientP) return clientP
   clientP = (async () => {
     if (!supported()) throw new Error('This page must be served over https:// (or localhost) in a browser with WebRTC and service workers.')
-    const reg = await navigator.serviceWorker.register('./sw.min.js', { scope: './' })
+    const reg = await registerWorker()
     await navigator.serviceWorker.ready
     if (!navigator.serviceWorker.controller) {
       // first visit: wait for the worker to claim this page so stream URLs resolve

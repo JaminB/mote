@@ -29,7 +29,8 @@ export const LABEL = {
   cache: 'from the cache',
   kept: 'from the kept file',
   idle: 'idle · fetches when played',
-  checking: 'checking data on disk'
+  checking: 'checking data on disk',
+  noNetwork: 'no network'
 }
 
 // Warnings are fixed sentences (no running numbers) so the live region reads each once.
@@ -38,7 +39,9 @@ export const WARN = {
   peersBridge: 'No peers yet. The swarm may be inactive.',
   meta: 'Peers found, but none has sent the file details yet.',
   stall: 'No data for a while. Peers may have stopped sending.',
-  fixFailed: 'Could not convert the audio. Playing without sound.'
+  fixFailed: 'Could not convert the audio. Playing without sound.',
+  // in-page WebTorrent and the browser says it has no network: say so at once rather than spin
+  offline: 'No network connection. Finding peers needs one; the library and the bridge still work.'
 }
 
 const clamp = x => Math.max(0, Math.min(1, x))
@@ -50,6 +53,8 @@ function peersStep (s) {
   // a file that is already shown needs no peers (an empty text file loads without fetching a byte)
   const done = s.peers > 0 || s.received > 0 || (s.kind !== 'video' && !!s.media?.ready)
   if (done) return { id: 'peers', label: LABEL.peers, done, detail: s.peers > 0 ? plural(s.peers, 'peer') : 'receiving data' }
+  // only in-page: the bridge is on loopback and may have the file on disk, so it is never held back
+  if (s.offline && s.mode !== 'bridge') return { id: 'peers', label: LABEL.peers, done, warn: true, detail: WARN.offline }
   if (s.waited >= NO_PEERS_AFTER) {
     const webrtc = s.mode !== 'bridge'
     return { id: 'peers', label: LABEL.peers, done, warn: true, detail: webrtc ? WARN.peersWebrtc : WARN.peersBridge, hint: webrtc ? 'bridge' : null }
@@ -126,10 +131,11 @@ function fixStep (fix, label) {
  *   error     null, or a sentence: the file cannot be played here
  *   local     null, or 'cache' | 'kept': the whole file is on disk (bridge), so no peers are needed
  *   source    null, or where the bridge served the latest bytes: 'disk' | 'peers' | 'waiting'
+ *   offline   the browser reports no network (navigator.onLine false); ignored through the bridge
  * }
  */
 export function pipeline (s) {
-  const f = { kind: 'video', mode: 'webrtc', seek: null, peers: 0, waited: 0, metadata: false, received: 0, size: 0, speed: 0, idle: 0, media: null, audio: null, fix: null, error: null, local: null, source: null, ...s }
+  const f = { kind: 'video', mode: 'webrtc', offline: false, seek: null, peers: 0, waited: 0, metadata: false, received: 0, size: 0, speed: 0, idle: 0, media: null, audio: null, fix: null, error: null, local: null, source: null, ...s }
   let raw
   if (f.seek) {
     raw = [bufferStep(f, SEEK_AHEAD, f.seek.at != null ? `buffering at ${fmtTime(f.seek.at)}` : 'buffering')]
@@ -172,15 +178,17 @@ export function pipeline (s) {
 /**
  * The torrent page's status line, in the loader's words so the two never disagree.
  * facts: { torrent (a torrent object exists), connecting, metadata, peers, received, waited, mode,
- *          state: the bridge's torrent state ('paused' | 'unloaded' | 'checking' | 'live' | 'error') or null }
+ *          state: the bridge's torrent state ('paused' | 'unloaded' | 'checking' | 'live' | 'error') or null,
+ *          offline: the browser reports no network; only in-page WebTorrent is held back by that }
  * -> { tone: 'live' | 'wait' | 'off', text, notice: null | { text, hint } }
  */
-export function torrentLine ({ torrent = false, connecting = false, metadata = false, peers = 0, received = 0, waited = 0, mode = 'webrtc', state = null } = {}) {
+export function torrentLine ({ torrent = false, connecting = false, metadata = false, peers = 0, received = 0, waited = 0, mode = 'webrtc', state = null, offline = false } = {}) {
   if (!torrent) return connecting ? { tone: 'wait', text: LABEL.starting, notice: null } : { tone: 'off', text: LABEL.offline, notice: null }
   // the bridge pauses a torrent with nothing to fetch: that is not "looking for peers", and no warning
   if (metadata && (state === 'paused' || state === 'unloaded')) return { tone: 'off', text: LABEL.idle, notice: null }
   if (metadata && state === 'checking') return { tone: 'wait', text: LABEL.checking, notice: null }
   const live = peers > 0 || received > 0
+  if (offline && mode !== 'bridge' && !live) return { tone: 'off', text: LABEL.noNetwork, notice: { text: WARN.offline, hint: null } }
   let notice = null
   if (peers === 0 && waited >= NO_PEERS_AFTER) {
     notice = mode === 'bridge' ? { text: WARN.peersBridge, hint: null } : { text: WARN.peersWebrtc, hint: 'bridge' }

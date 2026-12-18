@@ -6,7 +6,14 @@
 <title>Mote</title>
 <meta name="description" content="Streams video and music from magnet links in the browser.">
 <meta name="theme-color" content="#0d0f10">
+<!-- same-origin requests carry only the origin as Referer, so data a launch put in the query string
+     (share target) is not sent along with the page's own file requests -->
+<meta name="referrer" content="strict-origin">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%230d0f10'/%3E%3Ccircle cx='16' cy='16' r='5' fill='%232dd4bf'/%3E%3C/svg%3E">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-title" content="Mote">
+<meta name="mobile-web-app-capable" content="yes">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -18,6 +25,8 @@
     <form class="qbox" role="search" onsubmit="return false">
       <input id="q" type="search" placeholder="search  /" aria-label="Search the library" aria-describedby="q-hint" autocomplete="off" spellcheck="false" enterkeyhint="search">
     </form>
+    <button id="update" class="textbtn" type="button" hidden></button>
+    <button id="install" class="textbtn" type="button" hidden></button>
     <button id="mode" class="textbtn mode" type="button"></button>
     <button id="btn-open" class="textbtn" type="button" title="Open a magnet link or .torrent file">open</button>
   </div>

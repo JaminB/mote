@@ -267,3 +267,24 @@ describe('torrentLine: bridge states', () => {
     expect(torrentLine({ torrent: true, metadata: false, state: 'paused' }).text).toBe(LABEL.peers)
   })
 })
+
+describe('offline (in-page only)', () => {
+  it('the torrent line says there is no network instead of looking for peers', () => {
+    expect(torrentLine({ torrent: true, offline: true })).toEqual({ tone: 'off', text: LABEL.noNetwork, notice: { text: WARN.offline, hint: null } })
+  })
+  it('the bridge is on loopback and may have the file: never held back', () => {
+    expect(torrentLine({ torrent: true, offline: true, mode: 'bridge' }).text).toBe(LABEL.peers)
+    expect(torrentLine({ torrent: true, offline: true, mode: 'bridge', metadata: true, peers: 1 }).text).toBe(LABEL.connected)
+  })
+  it('a torrent still receiving data is not called offline', () => {
+    expect(torrentLine({ torrent: true, offline: true, peers: 2, metadata: true }).text).toBe(LABEL.connected)
+  })
+  it('the loader warns at once on the peers step', () => {
+    const r = pipeline({ offline: true })
+    expect(r.steps[0]).toMatchObject({ id: 'peers', state: 'active', warn: true, detail: WARN.offline })
+    expect(r.announce).toBe(LABEL.peers + '. ' + WARN.offline)
+    expect(pipeline({ offline: true, mode: 'bridge' }).steps[0]).toMatchObject({ warn: false, detail: 'tcp, utp and dht' })
+    expect(pipeline({ offline: true, local: 'kept' }).steps[0]).toMatchObject({ state: 'done' })
+    expect(pipeline({ offline: true, peers: 1 }).steps[0]).toMatchObject({ state: 'done' })
+  })
+})

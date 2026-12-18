@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- Maskable: full bleed; the speck sits well inside the 80% safe circle (radius 204). Source of
+       maskable-512.png and apple-touch-icon.png -->
+  <rect width="512" height="512" fill="#0d0f10"/>
+  <circle cx="256" cy="256" r="80" fill="#2dd4bf"/>
+</svg>
