@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { imageType, safeImage as safeImg, hostWords, reduceMagnet, reduceLink, sourceLink, linkRules, LINK_NAME_MAX, sourceText, consentModel, rowModel, searchResults, safeImage, classifyPass, nextInTorrent, sizeWords, removeModel, STATE_TEXT } from '../js/plugin-page.js'
+import { providerState, IMAGE_FETCH, imageAnswerOk, IMAGE_LIMITS, imageType, safeImage as safeImg, hostWords, reduceMagnet, reduceLink, sourceLink, linkRules, LINK_NAME_MAX, sourceText, consentModel, rowModel, searchResults, safeImage, classifyPass, nextInTorrent, sizeWords, removeModel, STATE_TEXT } from '../js/plugin-page.js'
 import { validateManifest } from '../js/plugin-manifest.js'
 import { encodeLink, encodeShare, KNOWN_TRACKERS, parseMagnet } from '../js/codec.js'
 
@@ -260,5 +260,32 @@ describe('plugin-page: links of source results (sourceLink)', () => {
     const raw = { items: [{ fields: { title: 'Night of the Living Dead', infoHash: H, trackers: [...IA, 'http://evil.example/a'] } }] }
     expect(parseMagnet(searchResults(raw, ['archive.org', '*.archive.org'], 30, own).items[0].magnet).trackers).toEqual(IA)
     expect(parseMagnet(searchResults(raw, ['archive.org', '*.archive.org']).items[0].magnet).trackers).toEqual([])
+  })
+})
+
+describe('plugin-page: pictures the page fetches itself', () => {
+  it('sends no cookies or referrer and follows no redirect', () => {
+    expect(IMAGE_FETCH).toEqual({ credentials: 'omit', referrerPolicy: 'no-referrer', redirect: 'error', mode: 'cors' })
+    expect(Object.isFrozen(IMAGE_FETCH)).toBe(true)
+  })
+  it('shows only a 200 image within the size limit', () => {
+    expect(imageAnswerOk(200, 'image/png', 10)).toBe(true)
+    expect(imageAnswerOk(200, 'image/jpeg; charset=x', IMAGE_LIMITS.bytes)).toBe(true)
+    expect(imageAnswerOk(200, 'image/png', IMAGE_LIMITS.bytes + 1)).toBe(false)
+    expect(imageAnswerOk(200, 'image/svg+xml', 10)).toBe(false)
+    expect(imageAnswerOk(200, 'text/html', 10)).toBe(false)
+    expect(imageAnswerOk(206, 'image/png', 10)).toBe(false)
+  })
+})
+
+describe('plugin-page: a provider\'s section', () => {
+  it('offers "more" after an empty page when the provider says there are more', () => {
+    expect(providerState(undefined)).toBe('searching')
+    expect(providerState({ loading: true, pages: [] })).toBe('searching')
+    expect(providerState({ err: 'down', pages: [] })).toBe('error')
+    expect(providerState({ pages: [], more: false })).toBe('empty')
+    expect(providerState({ pages: [], more: true })).toBe('list')
+    expect(providerState({ pages: [{}], more: false })).toBe('list')
+    expect(providerState({ loading: true, pages: [{}] })).toBe('list')
   })
 })

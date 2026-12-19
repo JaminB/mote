@@ -340,3 +340,27 @@ describe('source-def: a source\'s own trackers', () => {
     expect(c({ a: 1 })).toContain('"const" must be short text')
   })
 })
+
+describe('source-def: names and values of the wrong type', () => {
+  const evil = { toString: null }
+  it('never throws, and an inherited name is not a field or a request', () => {
+    const cases = [
+      [d => { d.search.request = evil }, '"request" must name one of "requests"'],
+      [d => { d.search.request = 'toString' }, '"request" must name one of "requests"'],
+      [d => { d.detail.request = 'constructor' }, '"request" must name one of "requests"'],
+      [d => { d.requests.search.response = evil }, '"response" must be one of'],
+      [d => { d.search.paging.type = evil }, '"type" must be one of'],
+      [d => { d.search.paging.type = 'toString' }, '"type" must be one of'],
+      [d => { d.search.fields.toString = 'name' }, '"toString" is not a standard field'],
+      [d => { d.search.fields.constructor = 'name' }, '"constructor" is not a standard field'],
+      [d => { d.search.fields.summary = { field: evil } }, '"field" must name a field listed before this one ("{"toString":null}" is not)'],
+      [d => { d.search.keep = [{ field: evil, equals: 'x' }] }, '"field" must name a field this query extracts'],
+      [d => { d.detail.when = 'toString' }, '"when" must name a standard field']
+    ]
+    for (const [mut, why] of cases) {
+      let r
+      expect(() => { r = check(mut) }).not.toThrow()
+      expect(r.errors.join(' | ')).toContain(why)
+    }
+  })
+})

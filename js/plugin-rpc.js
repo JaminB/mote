@@ -118,7 +118,8 @@ export function createChannel ({ port, api, granted, hooks, limits = RPC_LIMITS,
   }
   function spend () {
     const t = now()
-    tokens = Math.min(limits.burst, tokens + (t - last) / 1000 * limits.perSecond)
+    // a wall clock may step back: that time is not refilled, but neither is it taken away
+    tokens = Math.min(limits.burst, tokens + Math.max(0, t - last) / 1000 * limits.perSecond)
     last = t
     if (tokens < 1) return false
     tokens -= 1

@@ -39,8 +39,8 @@ import { contributions, claimOf, leaves, toClassify } from './plugin-registry.js
 import { check as checkView, render as renderView } from './plugin-view.js'
 import { readCapped, bridgeMessage, RETRY_429 } from './plugin-net.js'
 import { parseRepo, listRepo, assemble, repoStatus, SUGGESTED as SUGGESTED_REPO } from './plugin-repo.js'
-import { runSync, mirrorInstall, mirrorRemoval, OFFER_TEXT, diskSyncDue } from './plugin-disksync.js'
-import { consentModel, rowModel, removeModel, searchResults, classifyPass, nextInTorrent, sizeWords, reduceLink, sourceLink, linkRules, imageType, IMAGE_LIMITS } from './plugin-page.js'
+import { runSync, mirrorInstall, uploadPackage, mirrorRemoval, OFFER_TEXT, diskSyncDue } from './plugin-disksync.js'
+import { consentModel, rowModel, removeModel, searchResults, classifyPass, nextInTorrent, sizeWords, reduceLink, sourceLink, linkRules, imageType, IMAGE_LIMITS, IMAGE_FETCH, imageAnswerOk, providerState } from './plugin-page.js'
 import { createDeclarative, supplied, suppliedLines } from './plugin-sources.js'
 import { suppliedOf } from './source-fields.js'
 
@@ -2378,7 +2378,21 @@ function fillPluginImages (root, pid, bucket = PL.blobs) {
     if (n >= IMAGE_LIMITS.perView) return img.remove()
     // a site that does not allow cross-origin use shows no picture rather than a broken one
     img.addEventListener('error', () => { img.hidden = true }, { once: true })
-    if (!viaBridge) { img.src = url; return }
+    if (!viaBridge) {
+      // fetched here (plugin-page.js IMAGE_FETCH), never handed to the element: no cookies, no redirects
+      fetch(url, IMAGE_FETCH)
+        .then(async res => {
+          const type = res.headers.get('content-type') || ''
+          if (+res.headers.get('content-length') > IMAGE_LIMITS.bytes) { await res.body?.cancel(); return }
+          const buf = await res.arrayBuffer()
+          if (!imageAnswerOk(res.status, type, buf.byteLength)) return
+          const u = URL.createObjectURL(new Blob([buf], { type: type.split(';')[0] }))
+          bucket.push(u)
+          img.src = u
+        })
+        .catch(() => { img.hidden = true })
+      return
+    }
     bridgePlugins.fetch({ url, maxBytes: IMAGE_LIMITS.bytes, timeoutMs: 15000, hosts })
       .then(async res => {
         const ok = res.status === 200 && +res.headers.get('x-mote-status') === 200 && res.headers.get('x-mote-truncated') !== '1' && imageType(res.headers.get('x-mote-content-type'))
@@ -2498,6 +2512,9 @@ async function showPluginTab (r) {
   }
   const attribution = () => h('p', { class: 'pfrom' }, icon('plug'), ` ${tab.label} · from ${p.rec.name}, a plugin`)
   const here = location.hash
+  // a newer render of the same route (a refresh after an event) wins over a slower, older one
+  const gen = (showPluginTab.gen = (showPluginTab.gen || 0) + 1)
+  const stale = () => location.hash !== here || gen !== showPluginTab.gen
   if (!view.querySelector('.pfrom')) view.replaceChildren(attribution(), h('p', { class: 'quietline', role: 'status' }, 'loading…'))
   document.title = tab.label + ' · Mote'
   let tree
@@ -2505,11 +2522,11 @@ async function showPluginTab (r) {
     const raw = await PL.host.call(r.pid, 'view', [{ tab: r.tab, path: r.path, query: r.query }])
     tree = checkView(raw, { hosts: p.rec.granted.hosts, assets: new Set(p.rec.manifest.files), thumbs: p.rec.granted.permissions.includes('library.read'), perms: new Set(p.rec.granted.permissions) })
   } catch (err) {
-    if (location.hash !== here) return
+    if (stale()) return
     view.replaceChildren(attribution(), h('h1', { class: 'display' }, tab.label), h('p', { class: 'notice' }, `${p.rec.name} could not show this: ${err.message}`), h('p', {}, h('a', { class: 'link', href: href.plugins() }, 'plugins')))
     return
   }
-  if (location.hash !== here) return
+  if (stale()) return
   const pkg = PL.host.get(r.pid)?.pkg
   const node = renderView(tree, {
     h,
@@ -2517,6 +2534,7 @@ async function showPluginTab (r) {
     label: p.rec.name,
     idPrefix: 'pv-' + r.pid.replace(/\W/g, '-'),
     href: a => a.route != null ? href.plugin(r.pid, r.tab, a.route) : null,
+    go: link => { location.hash = link },
     image: src => src.startsWith('asset:') ? assetUrl(pkg, src.slice(6)) : src.startsWith('thumb:') ? thumbUrl(src.slice(6)) : src,
     emit: (a, values) => pluginAction(r, a, values)
   })
@@ -2589,10 +2607,11 @@ function rerenderProvider (s, text) {
 }
 function fillProvider (sec, s, text, rec) {
   const head = h('div', { class: 'sec-h' }, h('h2', {}, s.label), h('span', { class: 'n' }, 'from ' + s.name))
-  if (!rec || (rec.loading && !rec.pages.length)) { sec.replaceChildren(head, h('p', { class: 'quietline' }, 'searching…')); return }
-  if (rec.err && !rec.pages.length) { sec.replaceChildren(head, h('p', { class: 'quietline' }, `${s.name} could not search: ${rec.err}`)); return }
-  if (!rec.pages.length) { sec.replaceChildren(head, h('p', { class: 'quietline' }, 'Nothing found.')); return }
-  sec.replaceChildren(head, h('div', { class: 'list' }, rec.pages.map((x, n) => providerRow(s, x, n))),
+  const state = providerState(rec)
+  if (state === 'searching') { sec.replaceChildren(head, h('p', { class: 'quietline' }, 'searching…')); return }
+  if (state === 'error') { sec.replaceChildren(head, h('p', { class: 'quietline' }, `${s.name} could not search: ${rec.err}`)); return }
+  if (state === 'empty') { sec.replaceChildren(head, h('p', { class: 'quietline' }, 'Nothing found.')); return }
+  sec.replaceChildren(head, rec.pages.length ? h('div', { class: 'list' }, rec.pages.map((x, n) => providerRow(s, x, n))) : h('p', { class: 'quietline' }, 'Nothing on this page.'),
     rec.err && h('p', { class: 'quietline' }, rec.err),
     rec.more && h('p', {}, h('button', { class: 'btn sec sm', type: 'button', disabled: rec.loading || null, data: { k: 'pm:' + s.pid }, onclick: () => loadProviderPage(s, text, rec, (rec.page || 1) + 1) }, rec.loading ? 'loading…' : 'more')))
   fillPluginImages(sec, s.pid, rec.blobs || (rec.blobs = []))
@@ -2701,7 +2720,11 @@ function removePlugin (row) {
   const run = clear => async () => {
     const p = PL.host.get(row.id)
     const drop = also?.checked ? lib.unopenedBy(row.id, onDiskByChoice) : []
-    await PL.host.remove(row.id)
+    // nothing else is cleaned up unless the store really deleted it: a failed removal stays listed (stopped)
+    // and can be repeated; one cut off by a closed tab is finished at the next start (plugin-store.js)
+    try {
+      if (!(await PL.host.remove(row.id))) { toast(`${row.name} was not removed: it is not installed`, 'bad'); showPlugins({ quiet: true }); return }
+    } catch (err) { toast(`${row.name} could not be removed: ${err.message}. Try again.`, 'bad'); showPlugins({ quiet: true }); return }
     if (clear) lib.clearAnnotations(row.id)
     for (const hh of drop) removeTorrent(hh, () => {})
     PL.sync = await mirrorRemoval(diskTransport(), row.id, p?.rec.sha256 || '', PL.sync)
@@ -2828,8 +2851,11 @@ async function keepGone (id) {
   const p = PL.host.get(id)
   if (!p) return
   delete PL.sync.agreed[id]
-  PL.sync = await mirrorInstall(diskTransport(), { id, sha256: p.rec.sha256, zip: p.rec.zip }, PL.sync)
+  const r = await uploadPackage(diskTransport(), { id, sha256: p.rec.sha256, zip: p.rec.zip }, PL.sync)
+  PL.sync = r.memo
   await saveMeta('sync', PL.sync)
+  // the notice goes only once the bridge has the copy again; otherwise it stays, to try again
+  if (!r.ok) { toast(`${p.rec.name}: the bridge did not take the copy. Try again.`, 'bad'); return }
   PL.gone = PL.gone.filter(x => x !== id)
   showPlugins({ quiet: true })
 }

@@ -50,7 +50,8 @@ const dirRepo = dir => {
 async function packageOf (dir) {
   const manifest = JSON.parse(await readFile(join(dir, 'plugin.json'), 'utf8'))
   const parent = resolve(dir, '..')
-  const r = await assemble(dirRepo(parent), { id: manifest.id, path: basename(resolve(dir)) }, diskFetcher)
+  // the name is one path segment of a file: URL: encoded, so # and % are not read as a fragment or an escape
+  const r = await assemble(dirRepo(parent), { id: manifest.id, path: encodeURIComponent(basename(resolve(dir))) }, diskFetcher)
   if (!r.ok) return r
   await readZip(r.pkg.zip) // throws if the writer ever produced something the reader refuses
   const again = await fromZip(r.pkg.zip)

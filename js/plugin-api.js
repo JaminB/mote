@@ -249,7 +249,7 @@ export function buildApi (plugin, deps) {
         const r = await reduceLink(link, linkRules()) // hash, plain name, known (and, with `trackers`, its own) trackers
         if (!r) throw bad('not a magnet link, info-hash or Mote share link')
         pressed('open works')
-        if (!deps.open(r.magnet, id)) throw bad('not a magnet link, info-hash or Mote share link')
+        if (!(await deps.open(r.magnet, id))) throw bad('not a magnet link, info-hash or Mote share link')
         return true
       }
     },

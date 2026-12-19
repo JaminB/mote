@@ -42,6 +42,10 @@ export const DATE_FORMATS = ['iso', 'rfc2822', 'epoch', 'epoch-ms', 'relative']
 const DATE_TOKENS = /YYYY|MMMM|MMM|MM|M|DD|D|HH|H|mm|ss/g
 const VALUE_KEYS = ['path', 'select', 'attr', 'all', 'const', 'var', 'field', 'first', 'each', 'pipe', 'if']
 const EACH_FIELDS = { cast: ['name', 'role'], files: ['path', 'size'] }
+// names from the definition are looked up as own names only ("toString" is not a field or a request), and
+// shown in messages without coercion (an object whose toString is null would throw)
+const isField = n => typeof n === 'string' && Object.hasOwn(FIELDS, n)
+const show = v => { if (typeof v === 'string') return v.slice(0, 60); try { return String(JSON.stringify(v)).slice(0, 60) } catch { return typeof v } }
 const ID = /^[a-z][a-z0-9-]{0,31}$/
 const VAR = /^[a-z][A-Za-z0-9]{0,31}$/
 const ATTR = /^[A-Za-z_:][\w:.-]{0,63}$/
@@ -248,7 +252,7 @@ function request (r, where, err, hosts) {
     }
   }
   if (!RESPONSES.includes(r.response)) err(where, `"response" must be one of: ${RESPONSES.join(', ')}`)
-  out.response = r.response
+  out.response = RESPONSES.includes(r.response) ? r.response : null
   if (r.maxBytes != null && (!Number.isInteger(r.maxBytes) || r.maxBytes < 1024 || r.maxBytes > 8 * 1024 * 1024)) err(where, '"maxBytes" must be between 1024 and 8 MiB')
   out.maxBytes = r.maxBytes || 2 * 1024 * 1024
   if ((out.response === 'html' || out.response === 'xml') && out.maxBytes > 2 * 1024 * 1024) err(where, 'an html or xml answer is read up to 2 MiB')
@@ -260,7 +264,7 @@ function query (q, where, ctx, isList) {
   if (!isObj(q)) { err(where, 'must be an object'); return null }
   const KEYS = ['request', 'vars', 'kinds', 'sorts', 'paging', 'rows', 'fields', 'keep', 'limit', ...(isList ? ['label', 'kind'] : [])]
   for (const k of Object.keys(q)) if (!KEYS.includes(k)) err(where, `unknown key "${k}"`)
-  const req = requests[q.request]
+  const req = typeof q.request === 'string' && Object.hasOwn(requests, q.request) ? requests[q.request] : null
   if (typeof q.request !== 'string' || !req) { err(where, '"request" must name one of "requests"'); return null }
   const out = { request: q.request, vars: {}, kinds: null, sorts: null, paging: null, rows: null, fields: {}, keep: [], limit: 50 }
   if (isList) {
@@ -321,7 +325,7 @@ function query (q, where, ctx, isList) {
         from: p.from != null ? value(p.from, pw + '.from', { ...vctx, rootOnly: true }) : null,
         total: p.total != null ? value(p.total, pw + '.total', { ...vctx, rootOnly: true }) : null
       }
-      const usesVar = { page: 'page', offset: 'offset', cursor: 'cursor' }[p.type]
+      const usesVar = ['page', 'offset', 'cursor'].includes(p.type) ? p.type : null
       if (usesVar && !req.slots.includes(usesVar) && !Object.values(out.vars).some(v => JSON.stringify(v).includes(`"var":"${usesVar}"`))) err(pw, `${p.type} paging needs the request to use {${usesVar}}`)
     }
   }
@@ -338,7 +342,7 @@ function detailStep (s, where, ctx, known, first) {
   const { requests, err } = ctx
   if (!isObj(s)) { err(where, 'must be an object'); return null }
   for (const k of Object.keys(s)) if (!['request', 'rows', 'fields', 'listing', 'when'].includes(k)) err(where, `unknown key "${k}"`)
-  const req = requests[s.request]
+  const req = typeof s.request === 'string' && Object.hasOwn(requests, s.request) ? requests[s.request] : null
   if (typeof s.request !== 'string' || !req) { err(where, '"request" must name one of "requests"'); return null }
   for (const slot of req.slots) {
     if (!slot.startsWith('row.')) err(where, `request "${s.request}" uses {${slot}}; in "detail" a request can use only {row.<field>}`)
@@ -347,7 +351,7 @@ function detailStep (s, where, ctx, known, first) {
   if (s.listing != null && (!first || !Number.isInteger(s.listing) || s.listing < 0 || s.listing > SOURCE_LIMITS.fanout)) err(where, `"listing" (detail requests made for a whole listing) must be 0 to ${SOURCE_LIMITS.fanout}, on the first step only`)
   let when = null
   if (s.when != null) {
-    if (typeof s.when !== 'string' || !FIELDS[s.when]) err(where, '"when" must name a standard field: the step runs only while that field is still missing')
+    if (typeof s.when !== 'string' || !isField(s.when)) err(where, '"when" must name a standard field: the step runs only while that field is still missing')
     else when = s.when
   }
   const vctx = { ...ctx, response: req.response, vars: new Set(), fieldsSoFar: new Set(known) }
@@ -378,7 +382,7 @@ function fields (f, where, ctx) {
   const out = {}
   const soFar = new Set(ctx.fieldsSoFar || [])
   for (const name of names.slice(0, SOURCE_LIMITS.fields)) {
-    if (!FIELDS[name]) { err(where, `"${name}" is not a standard field (SOURCES.md lists them)`); continue }
+    if (!isField(name)) { err(where, `"${name}" is not a standard field (SOURCES.md lists them)`); continue }
     const v = value(f[name], `${where}.${name}`, { ...ctx, fieldsSoFar: soFar, eachFor: name })
     if (v) out[name] = v
     soFar.add(name)
@@ -409,7 +413,7 @@ function condition (c, where, ctx, withSubject) {
     if (c.field != null && c.value != null) err(where, 'a condition tests a "field" (by name) or a "value", not both')
     else if (withSubject === true && c.field == null && c.value == null) err(where, 'a condition tests a "field" (by name) or a "value"')
     if (c.field != null) {
-      if (!ctx.fieldsSoFar.has(c.field)) err(where, `"field" must name a field this query extracts ("${c.field}" is not one)`)
+      if (!ctx.fieldsSoFar.has(c.field)) err(where, `"field" must name a field this query extracts ("${show(c.field)}" is not one)`)
       out.field = c.field
     } else if (c.value != null) out.value = value(c.value, where + '.value', ctx)
   }
@@ -466,7 +470,7 @@ function value (v, where, ctx) {
       out.var = v.var
       break
     case 'field':
-      if (!ctx.fieldsSoFar?.has(v.field)) err(where, `"field" must name a field listed before this one ("${v.field}" is not)`)
+      if (!ctx.fieldsSoFar?.has(v.field)) err(where, `"field" must name a field listed before this one ("${show(v.field)}" is not)`)
       out.field = v.field
       break
     case 'first':
@@ -474,7 +478,7 @@ function value (v, where, ctx) {
       else out.first = v.first.map((x, k) => value(x, `${where}.first[${k}]`, ctx)).filter(Boolean)
       break
     case 'each': {
-      const subs = EACH_FIELDS[ctx.eachFor]
+      const subs = Object.hasOwn(EACH_FIELDS, ctx.eachFor ?? '') ? EACH_FIELDS[ctx.eachFor] : null
       if (!subs || ctx.inEach) { err(where, `"each" makes a list of objects, only for ${Object.keys(EACH_FIELDS).join(' and ')}`); break }
       if (!isObj(v.each)) { err(where, '"each" must be { rows, fields }'); break }
       for (const k of Object.keys(v.each)) if (!['rows', 'fields'].includes(k)) err(where, `unknown key "each.${k}"`)

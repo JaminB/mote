@@ -145,6 +145,21 @@ describe('plugin host: a plugin end to end', () => {
     expect(run.deps.calls.find(c => c[0] === 'toast')).toEqual(['toast', 'org.example.t', 'hello there'])
   })
 
+  it('awaits the page\'s open (async, like openFromPlugin): a refusal or a failure is not reported as opened', async () => {
+    const deps = fakeDeps()
+    let answer = async () => false
+    deps.open = (...a) => answer(...a)
+    run = await runPlugin(files(), { deps })
+    run.press()
+    await expect(run.call('open', 'magnet:?xt=urn:btih:' + H)).rejects.toThrow('not a magnet')
+    answer = async () => { throw new Error('page broke') }
+    run.press()
+    await expect(run.call('open', 'magnet:?xt=urn:btih:' + H)).rejects.toThrow()
+    answer = async () => true
+    run.press()
+    expect(await run.call('open', 'magnet:?xt=urn:btih:' + H)).toBe(true)
+  })
+
   it('opens, plays, navigates and warms only right after a press in the plugin, once per press', async () => {
     run = await runPlugin(files())
     run.deps.lib.items.set(H, { h: H, files: [{ p: 'a.mp3', l: 1, m: { kind: 'audio' } }] })
@@ -524,5 +539,52 @@ describe('plugin host: the api table', () => {
     await expect(api['net.fetch'].fn({ url: 'https://archive.org/a' })).rejects.toThrow('60 requests a minute')
     t = 61000
     await api['net.fetch'].fn({ url: 'https://archive.org/a' })
+  })
+})
+
+describe('plugin host: memory follows what was stored', () => {
+  const failing = (store, what) => ({ ...store, [what]: async () => { throw new Error('disk full') } })
+  it('a failed install is not listed and can be tried again', async () => {
+    const store = createPluginStore(null)
+    const host = createPluginHost({ store: failing(store, 'put'), sandbox: nodeSandbox(), workerSource, makeApi: () => ({}) })
+    const pkg = await packageOf(files())
+    const g = { source: {}, granted: { permissions: pkg.manifest.permissions, hosts: [] } }
+    await expect(host.install(pkg, g)).rejects.toThrow('disk full')
+    expect(host.list()).toEqual([])
+    const ok = createPluginHost({ store, sandbox: nodeSandbox(), workerSource, makeApi: () => ({}) })
+    await ok.install(pkg, g)
+    expect(ok.list()).toHaveLength(1)
+  })
+  it('a failed update keeps the old version in memory, as stored', async () => {
+    const store = createPluginStore(null)
+    const host = createPluginHost({ store, sandbox: nodeSandbox(), workerSource, makeApi: () => ({}) })
+    const pkg = await packageOf(files())
+    await host.install(pkg, { source: {}, granted: { permissions: pkg.manifest.permissions, hosts: [] } })
+    store.put = async () => { throw new Error('disk full') }
+    const next = await packageOf(files({ version: '1.1.0' }))
+    await expect(host.update(next, { source: {} })).rejects.toThrow('disk full')
+    expect(host.get(pkg.manifest.id).rec.version).toBe(pkg.manifest.version)
+  })
+  it('a failed removal keeps the plugin listed (stopped), so it can be removed again; the next start finishes it', async () => {
+    const store = createPluginStore(null)
+    const host = createPluginHost({ store, sandbox: nodeSandbox(), workerSource, makeApi: () => ({}) })
+    const pkg = await packageOf(files())
+    await host.install(pkg, { source: {}, granted: { permissions: pkg.manifest.permissions, hosts: [] } })
+    const real = store.remove
+    store.remove = async () => { throw new Error('disk full') }
+    await expect(host.remove(pkg.manifest.id)).rejects.toThrow('disk full')
+    expect(host.get(pkg.manifest.id)).toBeTruthy()
+    store.remove = real
+    expect(await host.remove(pkg.manifest.id)).toBe(true)
+    expect(host.get(pkg.manifest.id)).toBeFalsy()
+  })
+  it('load finishes a removal a closed tab cut off: the plugin does not come back', async () => {
+    const store = createPluginStore(null)
+    await store.put({ id: 'org.a.x', name: 'X', installed: 1, enabled: true, manifest: {}, granted: { permissions: [], hosts: [] } })
+    await store.meta.set('removing:org.a.x', true)
+    const host = createPluginHost({ store, sandbox: nodeSandbox(), workerSource, makeApi: () => ({}) })
+    await host.load()
+    expect(host.list()).toEqual([])
+    expect(await store.get('org.a.x')).toBeNull()
   })
 })

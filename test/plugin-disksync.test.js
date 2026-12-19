@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { reconcile, runSync, mirrorRemoval, mirrorInstall, OFFER_TEXT, diskSyncDue, DISK_SYNC_EVERY } from '../js/plugin-disksync.js'
+import { reconcile, runSync, mirrorRemoval, mirrorInstall, uploadPackage, OFFER_TEXT, diskSyncDue, DISK_SYNC_EVERY } from '../js/plugin-disksync.js'
 import { compareVersions } from '../js/plugin-manifest.js'
 
 const p = (id, version, sha256) => ({ id, version, sha256 })
@@ -90,6 +90,10 @@ describe('plugin-disksync: running against the bridge', () => {
     expect(memo).toEqual({ agreed: { 'a.x': 'A' }, removed: {} })
     expect(await mirrorInstall(null, local('b.x', '1.0.0', 'B'), null)).toEqual({ agreed: {}, removed: {} })
     expect(await mirrorInstall(fakeBridgeStore({ failPut: ['c.x'] }).t, local('c.x', '1.0.0', 'C'), null)).toEqual({ agreed: {}, removed: {} })
+    // the page's "keep" on a disk-removal notice: it needs to know whether the bridge took it
+    expect((await uploadPackage(fakeBridgeStore({ failPut: ['c.x'] }).t, local('c.x', '1.0.0', 'C'), null)).ok).toBe(false)
+    expect((await uploadPackage(null, local('c.x', '1.0.0', 'C'), null)).ok).toBe(false)
+    expect(await uploadPackage(fakeBridgeStore().t, local('c.x', '1.0.0', 'C'), null)).toEqual({ memo: { agreed: { 'c.x': 'C' }, removed: {} }, ok: true })
     memo = await mirrorRemoval(b.t, 'a.x', 'A', memo)
     expect(memo).toEqual({ agreed: {}, removed: {} })
     expect(b.disk.size).toBe(0)

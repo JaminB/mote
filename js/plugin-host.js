@@ -37,6 +37,8 @@ export function createPluginHost (opts) {
 
   async function load () {
     plugins.clear()
+    // a removal a previous visit could not finish: done now, before anything is listed
+    await store.finishRemovals?.().catch(() => {})
     for (const rec of await store.list()) {
       const ended = rec.enabled && rec.ended
       plugins.set(rec.id, { rec, state: ended ? 'crashed' : initial(rec), reason: ended ? 'it stopped last time: ' + String(rec.ended.reason).slice(0, 300) : null, errors: [], pkg: null, run: null, local: null })
@@ -213,8 +215,8 @@ export function createPluginHost (opts) {
       settings: defaults(m)
     }
     const p = { rec, state: 'idle', reason: null, errors: [], pkg, run: null, local: null }
-    plugins.set(m.id, p)
-    await save(p)
+    plugins.set(m.id, p) // reserved while the write is awaited: a second install sees it
+    try { await save(p) } catch (err) { plugins.delete(m.id); changed(); throw err }
     return rec
   }
 
@@ -223,9 +225,9 @@ export function createPluginHost (opts) {
     const p = plugins.get(pkg.manifest.id)
     if (!p) throw new PluginError('not-found', 'not installed')
     if (grantDiff(granted || p.rec.granted, pkg.manifest).consent) throw new PluginError('consent', 'this update asks for more than was agreed to')
-    stop(p.rec.id, 'updated')
     const m = pkg.manifest
-    p.rec = {
+    // stored first: memory changes only once the new record is durable
+    const next = {
       ...fresh(p.rec),
       name: m.name,
       version: m.version,
@@ -238,10 +240,12 @@ export function createPluginHost (opts) {
       updated: now(),
       settings: { ...defaults(m), ...pick(p.rec.settings, m) }
     }
+    await store.put(next)
+    stop(p.rec.id, 'updated')
+    p.rec = next
     p.pkg = pkg
     p.errors = []
     set(p, initial(p.rec))
-    await save(p)
     return p.rec
   }
 
@@ -249,8 +253,10 @@ export function createPluginHost (opts) {
     const p = plugins.get(id)
     if (!p) return false
     stop(id, 'removed')
-    plugins.delete(id)
+    // forgotten only once the store has deleted it: a failed removal stays listed and can be repeated
+    // (and is finished at the next start, plugin-store.js)
     await store.remove(id)
+    plugins.delete(id)
     changed()
     return true
   }

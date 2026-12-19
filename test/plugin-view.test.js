@@ -195,3 +195,34 @@ describe('plugin-view: render', () => {
     expect(form.all().filter(e => e.tagName === 'LABEL').every(l => l.attrs.for == null || l.attrs.for.startsWith('pp-'))).toBe(true)
   })
 })
+
+describe('plugin-view: review fixes', () => {
+  it('a component type must be one of the names itself, not something that turns into one', () => {
+    expect(() => check({ type: ['text'], text: 'x' }, ctx)).toThrow('unknown component')
+    expect(() => check({ type: 'toString' }, ctx)).toThrow('unknown component')
+    expect(() => check({ type: 'constructor' }, ctx)).toThrow('unknown component')
+  })
+  it('route actions navigate, from a button, a form, an input, a select or a toggle; events still go to the plugin', () => {
+    const emitted = []
+    const went = []
+    const r = { h, icon: () => h('svg', {}), emit: (a, v) => emitted.push([a, v]), go: l => went.push(l), href: a => a.route != null ? '#/x/p/' + a.route : null, image: () => null, label: 'P' }
+    const tree = check({
+      type: 'stack',
+      children: [
+        { type: 'button', label: 'b', action: { route: 'book/1' } },
+        { type: 'button', label: 'e', action: 'ev' },
+        { type: 'row', children: [{ type: 'input', name: 'q', label: 'Q', action: { route: 'q' } }, { type: 'select', name: 's', label: 'S', options: [{ value: 'a', label: 'A' }], action: { route: 's' } }, { type: 'toggle', name: 't', label: 'T', action: { route: 't' } }] },
+        { type: 'form', submit: { label: 'go', action: { route: 'found' } }, children: [{ type: 'input', name: 'n', label: 'N' }] }
+      ]
+    }, ctx)
+    const el = render(tree, r)
+    const buttons = el.all().filter(e => e.tagName === 'BUTTON')
+    buttons.find(b => b.textContent === 'b').dispatch('click')
+    buttons.find(b => b.textContent === 'e').dispatch('click')
+    const [row, form] = el.elements.slice(-2)
+    for (const f of row.all().filter(e => e.name)) f.dispatch('change')
+    form.dispatch('submit', { preventDefault: () => {} })
+    expect(went).toEqual(['#/x/p/book/1', '#/x/p/q', '#/x/p/s', '#/x/p/t', '#/x/p/found'])
+    expect(emitted).toEqual([[{ event: 'ev' }, undefined]])
+  })
+})

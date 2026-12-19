@@ -28,6 +28,8 @@ jobs:
       - run: npm run lint
       # Fails below the coverage thresholds in vitest.config.js.
       - run: npm run coverage
+      # Every plugin in plugins/ and its fixtures (part of npm run check).
+      - run: npm run plugins
       - run: npm run build
       - uses: actions/upload-artifact@v7
         with:

@@ -224,3 +224,28 @@ describe('plugin-manifest: the trackers permission', () => {
     expect(consentLines(m).permissions.map(p => p.id)).toContain('trackers')
   })
 })
+
+describe('plugin-manifest: values of the wrong type never throw', () => {
+  // JSON can carry an object whose toString is null: String() of it throws
+  const evil = { toString: null }
+  const base = () => ({ mote: 1, id: 'org.example.p', name: 'P', version: '1.0.0', description: 'd', author: 'a', license: 'MIT', main: 'main.js', files: ['main.js'], permissions: ['ui', 'media', 'search', 'library.read'], contributes: { tabs: [{ id: 'b', label: 'B' }], media: [{ id: 'm', label: 'M', tab: 'b' }], settings: [{ key: 'k', label: 'K', type: 'text' }], search: [{ id: 's', label: 'S' }], actions: [{ id: 'a', label: 'A', on: 'torrent' }] } })
+  it('in permissions, contribution ids, a media tab and a setting key', () => {
+    expect(validateManifest(base()).errors).toEqual([])
+    const cases = [
+      [m => { m.permissions = [evil] }, 'each permission must be a name'],
+      [m => { m.permissions = [[evil]] }, 'each permission must be a name'],
+      [m => { m.contributes.tabs[0].id = evil }, 'ids must be short lowercase names'],
+      [m => { m.contributes.search[0].id = [evil] }, 'ids must be short lowercase names'],
+      [m => { m.contributes.actions[0].id = evil }, 'ids must be short lowercase names'],
+      [m => { m.contributes.media[0].id = evil }, 'ids must be short lowercase names'],
+      [m => { m.contributes.media[0].tab = evil }, '"contributes.media.tab" must be the id of one of its tabs'],
+      [m => { m.contributes.settings[0].key = evil; m.contributes.settings[0].default = 5 }, 'the default of setting "?" does not fit']
+    ]
+    for (const [mut, why] of cases) {
+      const m = base(); mut(m)
+      let r
+      expect(() => { r = validateManifest(m) }).not.toThrow()
+      expect(r.errors.join(' | ')).toContain(why)
+    }
+  })
+})

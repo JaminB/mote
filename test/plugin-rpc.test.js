@@ -135,6 +135,14 @@ describe('plugin-rpc: calls from the plugin', () => {
     s.send({ t: 'ret', id: 9 })
     expect(s.events.fatal).toBeNull()
   })
+  it('a wall clock stepping back does not drain the budget (and kill the plugin)', () => {
+    let t = 100000
+    const s = setup({ limits: { ...RPC_LIMITS, burst: 3, perSecond: 40 }, now: () => t })
+    s.send({ t: 'ret', id: 9 })
+    t -= 5000 // the system clock is corrected backwards
+    s.send({ t: 'ret', id: 9 })
+    expect(s.events.fatal).toBeNull()
+  })
   it('reports ready with the plugin\'s exported names', () => {
     const s = setup()
     s.send({ t: 'ready', provides: ['search', 5, 'view'] })

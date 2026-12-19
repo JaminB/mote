@@ -266,3 +266,11 @@ describe('source-fields: trackers', () => {
     expect(storedFields({ title: 'T', trackers: ['https://t.example.org/a'] }).md).toEqual({ title: 'T' })
   })
 })
+
+describe('source-fields: names from a site are looked up as own names only', () => {
+  it('"constructor" is not a language, a source, a codec or an HDR format', () => {
+    for (const f of ['language', 'source', 'videoCodec', 'hdr']) expect(normalize(f, 'constructor')).toBe(undefined)
+    expect(normalize('toString', 'x')).toBe(undefined)
+    expect(normalize('language', 'English')).toBe('en')
+  })
+})

@@ -61,6 +61,14 @@ describe('plugin-package: from a zip and from files', () => {
     expect(a.pkg.sha256).toBe(b.pkg.sha256)
     expect((await fromZip(a.pkg.zip)).pkg.sha256).toBe(a.pkg.sha256)
   })
+  it('refuses names a stored zip could not be read back with (case twins, a file that is also a folder)', async () => {
+    const twins = await fromFiles(entries({ 'plugin.json': manifest(['main.js', 'MAIN.js']), 'main.js': 'x', 'MAIN.js': 'y' }))
+    expect(twins.ok).toBe(false)
+    expect(twins.errors[0]).toMatch('appears twice')
+    const folder = await fromFiles(entries({ 'plugin.json': manifest(['main.js', 'a.js', 'a.js/b.js']), 'main.js': 'x', 'a.js': 'y', 'a.js/b.js': 'z' }))
+    expect(folder.ok).toBe(false)
+    expect(folder.errors[0]).toMatch('both a file and a folder')
+  })
   it('applies the zip limits to files too', async () => {
     const many = new Map([['plugin.json', te.encode('{}')]])
     for (let i = 0; i < ZIP_LIMITS.entries; i++) many.set(i + '.js', te.encode(''))
@@ -97,5 +105,12 @@ describe('plugin-package: assets and the worker script', () => {
     expect(src).not.toContain('readme')
     expect(src).toContain('"main":"main.js"')
     expect(encodeText('a')).toEqual(new Uint8Array([97]))
+  })
+  it('decodes only modules and data files: a package with real images still starts', async () => {
+    const r = await fromFiles(entries({ 'plugin.json': manifest(['main.js', 'i.png', 'j.jpg', 'w.webp']), 'main.js': 'module.exports = 1', 'i.png': PNG, 'j.jpg': JPG, 'w.webp': WEBP }))
+    expect(r.ok).toBe(true)
+    const src = workerSource(r.pkg)
+    expect(src).toContain('"main.js": function')
+    expect(src).not.toContain('i.png')
   })
 })

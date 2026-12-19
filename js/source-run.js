@@ -216,7 +216,8 @@ export function createSource (def, deps) {
   async function get (req) {
     const run = queue.then(async () => {
       const wait = last + def.delay - now()
-      if (def.delay && wait > 0) await sleep(wait)
+      // never longer than the delay itself: a wall clock stepping back must not stall the source
+      if (def.delay && wait > 0) await sleep(Math.min(wait, def.delay))
       last = now()
       return deps.fetch(req)
     })

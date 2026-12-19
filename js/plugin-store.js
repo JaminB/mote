@@ -7,7 +7,11 @@
 //            '<id>\n\u0001<key>' -> the host's own notes about the plugin (never shown to it)
 //   pmeta    'repos' -> added repositories; 'sync' -> what was last agreed with the bridge's copy
 //
-// Removing a plugin removes its record and every pdata key under its id.
+// Removing a plugin removes its record and every pdata key under its id. IndexedDB gives no transaction
+// across those deletes here, so a removal is marked first (pmeta 'removing:<id>'), deletes the data before
+// the record, and unmarks last: one cut off half way (a failed write, a closed tab) is finished by
+// finishRemovals at the next start, before anything is listed, so no plugin returns and none of its data
+// is left for a later install of the same id.
 import { PluginError } from './plugin-rpc.js'
 
 // For this visit only (no IndexedDB).
@@ -25,6 +29,7 @@ export function pluginMemory () {
 
 export const STORAGE_LIMITS = { bytes: 5 * 1024 * 1024, keys: 1000, key: 128, value: 1024 * 1024 }
 const HOST = '\u0001'
+const REMOVING = 'removing:'
 const te = new TextEncoder()
 const KEY = /^[\x20-\x7e]+$/ // printable ASCII: never the host's \u0001 prefix
 
@@ -66,9 +71,21 @@ export function createPluginStore (backend) {
     get: id => be.get('plugins', id).then(r => r ?? null),
     put: rec => be.put('plugins', rec.id, rec),
     async remove (id) {
-      await be.del('plugins', id)
-      for (const k of await be.keys('pdata')) if (typeof k === 'string' && k.startsWith(prefix(id))) await be.del('pdata', k)
+      await be.put('pmeta', REMOVING + id, true)
       sizes.delete(id)
+      for (const k of await be.keys('pdata')) if (typeof k === 'string' && k.startsWith(prefix(id))) await be.del('pdata', k)
+      await be.del('plugins', id)
+      await be.del('pmeta', REMOVING + id)
+    },
+    /** Ids whose removal was started and not finished. */
+    async pendingRemovals () {
+      return (await be.keys('pmeta')).filter(k => typeof k === 'string' && k.startsWith(REMOVING)).map(k => k.slice(REMOVING.length)).sort()
+    },
+    /** Finish every removal a previous visit left half done. -> the ids finished */
+    async finishRemovals () {
+      const ids = await this.pendingRemovals()
+      for (const id of ids) await this.remove(id)
+      return ids
     },
     /** The plugin's own storage, with its quota. Values are JSON. */
     kv (id) {

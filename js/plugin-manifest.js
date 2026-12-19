@@ -166,6 +166,8 @@ export function validateManifest (json) {
   if (!perms) errors.push('"permissions" must be a list')
   const P = new Set()
   for (const p of perms || []) {
+    // checked as text before any lookup or message: an object whose toString is null would throw
+    if (typeof p !== 'string') { errors.push('each permission must be a name (text)'); continue }
     if (RESERVED[p]) errors.push(`permission "${p}" is not available yet: ${RESERVED[p]}`)
     else if (!PERMISSIONS[p]) errors.push(`unknown permission "${p}"`)
     else if (P.has(p)) errors.push(`permission "${p}" is listed twice`)
@@ -231,8 +233,8 @@ function contrib (c, P, errors, files) {
   const entry = (name, e, extra = []) => {
     if (!isObj(e)) { errors.push(`each "contributes.${name}" entry must be an object`); return false }
     for (const k of Object.keys(e)) if (!['id', 'label', ...extra].includes(k)) errors.push(`unknown field "${k}" in "contributes.${name}"`)
-    if (typeof e.id !== 'string' || !LOCAL_ID.test(e.id)) errors.push(`"contributes.${name}" ids must be short lowercase names such as "books"`)
-    else if (localIds.has(name + ':' + e.id)) errors.push(`"contributes.${name}" has the id "${e.id}" twice`)
+    if (typeof e.id !== 'string' || !LOCAL_ID.test(e.id)) { errors.push(`"contributes.${name}" ids must be short lowercase names such as "books"`); return false }
+    if (localIds.has(name + ':' + e.id)) errors.push(`"contributes.${name}" has the id "${e.id}" twice`)
     localIds.add(name + ':' + e.id)
     text(errors, e.label, `contributes.${name}.label`, 32)
     if (typeof e.label === 'string' && imitates(e.label)) errors.push(`"contributes.${name}.label" must not be one of Mote's own names`)
@@ -281,7 +283,8 @@ function contrib (c, P, errors, files) {
     if (!entry('media', e, ['tab', 'from'])) continue
     const from = e.from == null ? ['music'] : e.from
     if (!Array.isArray(from) || !from.length || from.some(k => !KINDS.includes(k))) errors.push(`"contributes.media.from" must list some of: ${KINDS.join(', ')}`)
-    if (e.tab != null && !out.tabs.some(t => t.id === e.tab)) errors.push(`"contributes.media.tab" names a tab "${e.tab}" the plugin does not contribute`)
+    if (e.tab != null && typeof e.tab !== 'string') errors.push('"contributes.media.tab" must be the id of one of its tabs')
+    else if (e.tab != null && !out.tabs.some(t => t.id === e.tab)) errors.push(`"contributes.media.tab" names a tab "${e.tab}" the plugin does not contribute`)
     out.media.push({ id: e.id, label: e.label, tab: e.tab ?? null, from: Array.isArray(from) ? [...new Set(from)] : ['music'] })
   }
   if (out.media.length) need('media', 'media')
@@ -307,7 +310,7 @@ function contrib (c, P, errors, files) {
       (s.type === 'number' && Number.isFinite(s.default)) ||
       (s.type === 'toggle' && typeof s.default === 'boolean') ||
       (s.type === 'select' && opts.some(o => o.value === s.default))
-    if (!okDefault) errors.push(`the default of setting "${s.key}" does not fit its type`)
+    if (!okDefault) errors.push(`the default of setting "${typeof s.key === 'string' ? s.key.slice(0, 40) : '?'}" does not fit its type`)
     const d = s.default ?? (s.type === 'toggle' ? false : s.type === 'number' ? 0 : s.type === 'select' ? opts[0]?.value ?? '' : '')
     out.settings.push({ key: s.key, label: s.label, type: s.type, default: d, ...(opts.length ? { options: opts } : {}), ...(s.hint ? { hint: s.hint } : {}) })
   }

@@ -114,6 +114,9 @@ export async function fromFiles (files) {
   if (!pre.manifest) return { ok: false, errors: pre.errors, pkg: null }
   const zip = await writeZip(entries)
   if (zip.length > ZIP_LIMITS.bytes) return { ok: false, errors: [`the package is larger than ${ZIP_LIMITS.bytes / 1048576} MiB packed`], pkg: null }
+  // the stored zip is what every later start reads (fromZip): refuse what that reader refuses (names
+  // differing only in case, a file that is also a folder) now, not after it is saved
+  try { await readZip(zip) } catch (err) { return { ok: false, errors: [err.message], pkg: null } }
   return finish(entries, zip)
 }
 
@@ -137,6 +140,8 @@ export function workerSource (pkg) {
   const mods = []
   for (const name of pkg.manifest.files) {
     const ext = extOf(name)
+    // images and other assets stay bytes (assetUrl); the fatal decoder would refuse a real PNG or JPG
+    if (!['js', 'mjs', 'json'].includes(ext)) continue
     const src = td.decode(pkg.files.get(name))
     if (ext === 'js' || ext === 'mjs') mods.push(`${JSON.stringify(name)}: function (module, exports, require, mote) {\n${src}\n}`)
     else if (ext === 'json') mods.push(`${JSON.stringify(name)}: { json: ${JSON.stringify(src)} }`)

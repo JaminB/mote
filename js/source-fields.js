@@ -22,6 +22,8 @@ const LANGS = ('en eng english|fr fre fra french|de ger deu german|es spa spanis
   .split('|').reduce((m, row) => { const [code, ...names] = row.split(' '); m[code] = code; for (const x of names) m[x] = code; return m }, {})
 
 const T = 'text'
+// a table lookup by a name from a site or a definition: own names only ("constructor" is not a language)
+const own = (table, k) => typeof k === 'string' && Object.hasOwn(table, k) ? table[k] : undefined
 /**
  * Every standard field: type, limits, the group it belongs to in the documentation, and whether the
  * library keeps it on an item (`stored`). Unknown fields are refused by the definition validator.
@@ -212,7 +214,7 @@ const https = v => {
  * ctx.allowed(url): the host check (plugin-manifest.js hostAllowed bound to the hosts).
  */
 export function normalize (name, v, ctx = {}) {
-  const f = FIELDS[name]
+  const f = own(FIELDS, name)
   if (!f || v == null) return undefined
   const onHosts = u => u && (!ctx.allowed || ctx.allowed(new URL(u).hostname)) ? u : undefined
   switch (f.type) {
@@ -250,7 +252,7 @@ export function normalize (name, v, ctx = {}) {
       return p.d ? `${p.y}-${pad(p.m)}-${pad(p.d)}` : undefined
     }
     case 'duration': { const n = parseDuration(Array.isArray(v) ? v[0] : v); return n != null && n > 0 && n < 1e6 ? n : undefined }
-    case 'language': { const s = asText(v, 40)?.toLowerCase().replace(/[_-].*$/, ''); return s ? LANGS[s] : undefined }
+    case 'language': { const s = asText(v, 40)?.toLowerCase().replace(/[_-].*$/, ''); return own(LANGS, s) }
     case 'country': { const s = asText(v, 2)?.toUpperCase(); return s && /^[A-Z]{2}$/.test(s) && asText(v, 3).length === 2 ? s : undefined }
     case 'cast': {
       const out = []
@@ -305,10 +307,10 @@ export function normalize (name, v, ctx = {}) {
       if (wh) { const h = +wh[2]; return RESOLUTIONS.find(r => h >= parseInt(r, 10) * 0.9) }
       return undefined
     }
-    case 'source': return SOURCES[asText(v, 20)?.toLowerCase().replace(/[^a-z0-9]/g, '')]
-    case 'vcodec': return VCODECS[asText(v, 20)?.toLowerCase().replace(/[^a-z0-9]/g, '')]
+    case 'source': return own(SOURCES, asText(v, 20)?.toLowerCase().replace(/[^a-z0-9]/g, ''))
+    case 'vcodec': return own(VCODECS, asText(v, 20)?.toLowerCase().replace(/[^a-z0-9]/g, ''))
     case 'acodec': { const s = asText(v, 20)?.toUpperCase().replace(/[ ._]/g, '-').replace(/^DD\+$/, 'EAC3'); return ACODECS.includes(s) ? s : s === 'E-AC3' || s === 'E-AC-3' ? 'EAC3' : s === 'AC-3' ? 'AC3' : undefined }
-    case 'hdr': return HDRS[asText(v, 20)?.toLowerCase().replace(/[\s._-]/g, '')]
+    case 'hdr': return own(HDRS, asText(v, 20)?.toLowerCase().replace(/[\s._-]/g, ''))
   }
   return undefined
 }
@@ -343,7 +345,7 @@ const SUMMARY_STEPS = [2000, 1000, 500, 200]
  */
 export function storedFields (fields, max = 4000) {
   const md = {}
-  for (const [k, v] of Object.entries(fields || {})) if (FIELDS[k]?.stored && v !== undefined) md[k] = v
+  for (const [k, v] of Object.entries(fields || {})) if (own(FIELDS, k)?.stored && v !== undefined) md[k] = v
   const dropped = []
   const size = () => JSON.stringify(md).length
   for (const n of SUMMARY_STEPS) {

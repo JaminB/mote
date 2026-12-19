@@ -103,8 +103,9 @@ export function check (tree, ctx = {}) {
     if (++nodes > VIEW_LIMITS.nodes) fail(path, `has more than ${VIEW_LIMITS.nodes} components`)
     if (depth > VIEW_LIMITS.depth) fail(path, `is nested deeper than ${VIEW_LIMITS.depth}`)
     if (!isObj(n)) fail(path, 'must be a component object')
-    const s = SPEC[n.type]
-    if (!s) fail(path, `unknown component ${JSON.stringify(String(n.type).slice(0, 40))}`)
+    // the name itself: an array or an inherited name (toString) would otherwise find a schema
+    const s = typeof n.type === 'string' && Object.hasOwn(SPEC, n.type) ? SPEC[n.type] : null
+    if (!s) fail(path, `unknown component ${JSON.stringify(typeof n.type === 'string' ? n.type.slice(0, 40) : typeof n.type)}`)
     if (allowed !== 'any' && !allowed.includes(n.type)) fail(path, `a ${n.type} cannot go here`)
     const here = `${path}${path ? ' > ' : ''}${n.type}`
     const out = { type: n.type }
@@ -149,11 +150,16 @@ export function check (tree, ctx = {}) {
 
 /**
  * Build DOM from a checked tree. ctx: { h, icon, emit(action, values), href(action) -> a link for a
- * route action or null, image(src) -> a URL to load or null, label: the plugin's name }.
+ * route action or null, go(link): navigate to it (route actions on buttons, forms and fields), image(src) -> a URL to load or null, label: the plugin's name }.
  */
 export function render (tree, ctx) {
   const { h, icon } = ctx
-  const press = (action, values) => () => ctx.emit(action, values)
+  // a route action navigates (the same link a link element would get); everything else is the plugin's
+  const dispatch = (action, values) => {
+    const link = action?.route != null ? ctx.href(action) : null
+    if (link) { if (ctx.go) ctx.go(link) } else ctx.emit(action, values)
+  }
+  const press = (action, values) => () => dispatch(action, values)
   const img = (src, alt, cls) => {
     const url = src ? ctx.image(src) : null
     if (!url) return null
@@ -229,25 +235,25 @@ export function render (tree, ctx) {
       case 'form': {
         const form = h('form', {
           class: 'pform',
-          onsubmit: ev => { ev.preventDefault(); ctx.emit(n.submit.action, values(form)) }
+          onsubmit: ev => { ev.preventDefault(); dispatch(n.submit.action, values(form)) }
         }, kids(), h('div', { class: 'actions' }, h('button', { class: 'btn', type: 'submit' }, n.submit.label)))
         return form
       }
       case 'input': {
         const id = fieldId()
         const input = h('input', { id, name: n.name, value: n.value ?? '', placeholder: n.placeholder || null, type: n.kind === 'number' ? 'number' : n.kind === 'search' ? 'search' : 'text', autocomplete: 'off', spellcheck: 'false' })
-        if (n.action) input.addEventListener('change', () => ctx.emit(n.action, { [n.name]: input.value }))
+        if (n.action) input.addEventListener('change', () => dispatch(n.action, { [n.name]: input.value }))
         return h('label', { class: 'field', for: id }, h('span', {}, n.label), input)
       }
       case 'select': {
         const id = fieldId()
         const sel = h('select', { id, name: n.name }, n.options.map(o => h('option', { value: o.value, selected: o.value === n.value || null }, o.label)))
-        if (n.action) sel.addEventListener('change', () => ctx.emit(n.action, { [n.name]: sel.value }))
+        if (n.action) sel.addEventListener('change', () => dispatch(n.action, { [n.name]: sel.value }))
         return h('label', { class: 'field', for: id }, h('span', {}, n.label), sel)
       }
       case 'toggle': {
         const box = h('input', { type: 'checkbox', name: n.name, checked: n.checked || null })
-        if (n.action) box.addEventListener('change', () => ctx.emit(n.action, { [n.name]: box.checked }))
+        if (n.action) box.addEventListener('change', () => dispatch(n.action, { [n.name]: box.checked }))
         return h('label', { class: 'opt' }, box, n.label, n.hint && h('small', {}, ' ' + n.hint))
       }
     }

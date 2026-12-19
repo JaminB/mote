@@ -193,6 +193,15 @@ describe('source-run: searching', () => {
     await src.search({ query: 'c' })
     expect(waits).toEqual([1000, 1000])
   })
+  it('a clock stepping back never makes the wait longer than the delay', async () => {
+    const waits = []
+    let t = 3600000
+    const { src } = source(def({ delay: 1000 }), { 'https://example.org/api': { results: [] } }, { deps: { now: () => t, sleep: async ms => { waits.push(ms); t += ms } } })
+    await src.search({ query: 'a' })
+    t -= 3600000 // the system clock is corrected back an hour
+    await src.search({ query: 'b' })
+    expect(waits).toEqual([1000])
+  })
 })
 
 describe('source-run: HTML and XML answers', () => {

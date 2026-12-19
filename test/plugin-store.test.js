@@ -183,3 +183,38 @@ describe('plugin-store', () => {
     expect(await be.keys('pdata')).toEqual([])
   })
 })
+
+describe('plugin-store: a removal cut off half way is finished at the next start', () => {
+  // a backend whose deletes fail once asked to (a full disk, a closed tab), sharing its data with a fresh one
+  const flaky = () => {
+    const mem = pluginMemory()
+    let failAt = -1; let n = 0
+    return { mem, failAfter: k => { failAt = k; n = 0 }, be: { ...mem, del: async (s, k) => { if (failAt >= 0 && n++ >= failAt) throw new Error('disk full'); return mem.del(s, k) } } }
+  }
+  it('a failed delete leaves a marker; finishRemovals completes it and wipes every key', async () => {
+    const f = flaky()
+    const s = createPluginStore(f.be)
+    await s.put({ id: 'org.a.x', installed: 1 })
+    for (const k of ['a', 'b', 'c']) await s.kv('org.a.x').set(k, 1)
+    await s.host('org.a.x').set('memo', 1)
+    f.failAfter(1) // the second delete fails
+    await expect(s.remove('org.a.x')).rejects.toThrow('disk full')
+    f.failAfter(-1)
+    const again = createPluginStore(f.mem) // the next start
+    expect(await again.pendingRemovals()).toEqual(['org.a.x'])
+    expect(await again.finishRemovals()).toEqual(['org.a.x'])
+    expect(await again.get('org.a.x')).toBeNull()
+    expect(await f.mem.keys('pdata')).toEqual([])
+    expect(await again.pendingRemovals()).toEqual([])
+  })
+  it('the data goes before the record, so a cut-off removal never leaves data without its plugin unmarked', async () => {
+    const f = flaky()
+    const s = createPluginStore(f.be)
+    await s.put({ id: 'org.a.x', installed: 1 })
+    await s.kv('org.a.x').set('a', 1)
+    f.failAfter(1) // the data is deleted, the record is not
+    await expect(s.remove('org.a.x')).rejects.toThrow('disk full')
+    expect(await f.mem.get('plugins', 'org.a.x')).toBeTruthy()
+    expect(await s.pendingRemovals()).toEqual(['org.a.x'])
+  })
+})

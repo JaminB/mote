@@ -95,6 +95,25 @@ export async function reduceLink (text, rules) {
  */
 export const IMAGE_LIMITS = { perView: 120, bytes: 1024 * 1024 }
 export const imageType = ct => /^image\/(png|jpeg|webp|gif)(;|$)/i.test(String(ct || '').trim())
+/**
+ * How the page fetches a plugin's picture itself when no bridge does (then shown from a blob: URL): no
+ * cookies even for a same-origin address (an <img crossorigin="anonymous"> would send them), no
+ * referrer, and no redirects, which could lead to a host the plugin did not declare.
+ */
+export const IMAGE_FETCH = Object.freeze({ credentials: 'omit', referrerPolicy: 'no-referrer', redirect: 'error', mode: 'cors' })
+/**
+ * What a search provider's section shows: 'searching', 'error', 'empty' (nothing, and no more pages) or
+ * 'list' (rows, or none yet on a page while the provider says there are more: "more" stays offered).
+ */
+export function providerState (rec) {
+  if (!rec || (rec.loading && !rec.pages.length)) return 'searching'
+  if (rec.err && !rec.pages.length) return 'error'
+  if (!rec.pages.length && !rec.more) return 'empty'
+  return 'list'
+}
+
+/** A direct image answer worth showing: 200, an image type, within the size limit. */
+export const imageAnswerOk = (status, type, bytes) => status === 200 && imageType(type) && bytes <= IMAGE_LIMITS.bytes
 
 /** Where a plugin came from, in words. */
 export function sourceText (source) {

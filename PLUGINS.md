@@ -22,7 +22,12 @@ network, storage and worker constructors are removed (`js/plugin-runtime.js`). S
 
 * cannot read or change the page, its DOM, its address (the share link in the fragment), its storage,
   its service worker or its caches, or another plugin;
-* never sees the bridge's token or address, and cannot reach the bridge, this machine or your network;
+* never sees the bridge's token or address, and cannot name the bridge, this machine or your network: its
+  hosts must be public host names (no IP addresses, `localhost` or local suffixes). Through the bridge's
+  `/fetch` that also holds for where a name resolves (private, loopback and link-local addresses are
+  refused). Without a bridge the page fetches directly and cannot see the resolved address: a public
+  name that resolves to a local one is then up to the browser (some, such as recent Chrome, ask you
+  before a site reaches your local network);
 * can only reach the outside world through `mote.net.fetch`, to the hosts it declared, over https,
   without cookies, credentials or a referrer;
 * draws only Mote's own components (a declarative view tree, below); its text is always text, never HTML.

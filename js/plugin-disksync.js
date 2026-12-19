@@ -106,9 +106,17 @@ export async function mirrorRemoval (t, id, sha256, memo) {
 
 /** Installed or updated here: copy it to the bridge now (best effort; the next sync retries). */
 export async function mirrorInstall (t, p, memo) {
+  return (await uploadPackage(t, p, memo)).memo
+}
+
+/**
+ * mirrorInstall, saying whether the bridge took the package: { memo, ok }. The page's "keep it on the
+ * disk" answer clears its notice only when ok (a refused upload keeps the notice, to try again).
+ */
+export async function uploadPackage (t, p, memo) {
   const m = { agreed: { ...(memo?.agreed || {}) }, removed: { ...(memo?.removed || {}) } }
   delete m.removed[p.id]
-  if (!t) return m
-  try { const r = await t.put(p.id, p.zip); m.agreed[p.id] = r?.sha256 || p.sha256 } catch { /* the next sync pushes it */ }
-  return m
+  if (!t) return { memo: m, ok: false }
+  try { const r = await t.put(p.id, p.zip); m.agreed[p.id] = r?.sha256 || p.sha256 } catch { return { memo: m, ok: false } } // the next sync pushes it
+  return { memo: m, ok: true }
 }
