@@ -552,3 +552,57 @@ describe('source-run: what a .torrent supplies goes through the same checks', ()
     expect(full.files[0].path.length).toBeLessThanOrEqual(500)
   })
 })
+
+// CodeRabbit on 572b795: a timestamp out of Date's range threw instead of trying the next format
+describe('source-run: dates out of range', () => {
+  it('epoch, relative and token dates that cannot be dates give nothing, and the next format is tried', async () => {
+    const d = def({ search: { request: 'search', rows: 'r', fields: { title: 't', uploaded: { path: 'when', pipe: [{ date: ['epoch', 'YYYY-MM-DD'] }] }, released: { path: 'day', pipe: [{ date: 'DD/MM/YYYY' }] } } } })
+    const { src } = source(d, { 'https://example.org/api': { r: [{ t: 'A', when: '9000000000000', day: '29/02/2023' }, { t: 'B', when: '2024-01-02', day: '29/02/2024' }] } })
+    const r = await src.search({ query: 'x' })
+    expect(r.items[0].uploaded).toBeUndefined()
+    expect(r.items[0].released).toBeUndefined()
+    expect(r.items[1]).toMatchObject({ uploaded: '2024-01-02', released: '2024-02-29' })
+    const rel = def({ search: { request: 'search', rows: 'r', fields: { title: 't', uploaded: { path: 'when', pipe: [{ date: 'relative' }] } } } })
+    const { src: s2 } = source(rel, { 'https://example.org/api': { r: [{ t: 'A', when: '99999999999999 years ago' }] } })
+    expect((await s2.search({ query: 'x' })).items[0].uploaded).toBeUndefined()
+  })
+})
+
+// CodeRabbit on 572b795
+describe('source-run: paging decisions and stopping', () => {
+  it('a page is full by what the site sent, before keep or bad titles drop rows', async () => {
+    const { src } = source(def({
+      search: { request: 'search', paging: { type: 'page', size: 2, max: 5 }, rows: 'r', keep: [{ field: 'title', matches: '^ok' }], fields: { title: 't' } }
+    }), { 'https://example.org/api': { r: [{ t: 'ok one' }, { t: 'dropped' }] } })
+    const r = await src.search({ query: 'x' })
+    expect(r.items).toHaveLength(1)
+    expect(r.more).toBe(true)
+  })
+  it('a page read again without a continuation forgets the one it gave before', async () => {
+    let give = true
+    const { src } = source(def({
+      requests: { search: { url: 'https://example.org/api', query: { c: '{cursor}' }, response: 'json' } },
+      search: { request: 'search', paging: { type: 'cursor', from: '$.next', max: 3 }, rows: 'results', fields: { title: 'name' } }
+    }), { 'https://example.org/api': () => ({ ...(give ? { next: 'tok' } : {}), results: [{ name: 'a' }] }) })
+    expect((await src.search({ query: 'q', page: 1 })).more).toBe(true)
+    give = false
+    expect((await src.search({ query: 'q', page: 1 })).more).toBe(false)
+    await expect(src.search({ query: 'q', page: 2 })).rejects.toThrow('only be read after page 1')
+  })
+  it('a stopped detail ends even when it needs no request', async () => {
+    const { src } = source(def(), { 'https://example.org/api': { results: [] } })
+    const ctl = new AbortController()
+    ctl.abort()
+    await expect(src.detail({ title: 'A', infoHash: 'c'.repeat(40) }, { signal: ctl.signal })).rejects.toThrow('stopped')
+    expect(await src.detail({ title: 'A', infoHash: 'c'.repeat(40) })).toMatchObject({ title: 'A' })
+  })
+})
+
+describe('source-run: a case-blind pattern stays case-blind', () => {
+  it('keep with flags "i" matches FILM (CodeRabbit on 572b795)', async () => {
+    const { src } = source(def({ search: { request: 'search', rows: 'r', keep: [{ field: 'title', matches: '^film$', flags: 'i' }], fields: { title: 't' } } }), { 'https://example.org/api': { r: [{ t: 'FILM' }, { t: 'other' }] } })
+    expect((await src.search({ query: 'x' })).items.map(x => x.title)).toEqual(['FILM'])
+    const { src: strict } = source(def({ search: { request: 'search', rows: 'r', keep: [{ field: 'title', matches: '^film$' }], fields: { title: 't' } } }), { 'https://example.org/api': { r: [{ t: 'FILM' }, { t: 'film' }] } })
+    expect((await strict.search({ query: 'x' })).items.map(x => x.title)).toEqual(['film'])
+  })
+})

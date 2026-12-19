@@ -109,6 +109,10 @@ export async function mirrorRemoval (t, id, sha256, memo) {
   return m
 }
 
+/** After the user's "keep it on the disk": the memo to save. A refused upload changes nothing, so the
+ * agreement stays and the next sync still reports the copy as gone (its notice, the way to retry, stays). */
+export const afterKeep = (memo, out) => out.ok ? out.memo : memo
+
 /** Installed or updated here: copy it to the bridge now (best effort; the next sync retries). */
 export async function mirrorInstall (t, p, memo) {
   return (await uploadPackage(t, p, memo)).memo

@@ -109,6 +109,29 @@ export async function listRepo (repo, fetcher) {
   return { name: index.name, plugins }
 }
 
+/**
+ * A GitHub repository's ref resolved to one commit first, then listed from that commit: the listing, the
+ * package installed from it (assemble with the returned repo) and the commit the consent dialog names are
+ * then the same. A commit that cannot be verified is never named, and the ref is read as it is.
+ * -> { list, commit: sha | null, repo: the repository to assemble from }
+ */
+export async function readPinned (repo, fetcher) {
+  let commit = null
+  if (repo.kind === 'github' && repo.commitUrl) {
+    try {
+      const sha = JSON.parse(td.decode(await fetcher(repo.commitUrl, 512 * 1024)))?.sha
+      if (typeof sha === 'string' && /^[0-9a-f]{40}$/.test(sha)) commit = sha
+    } catch { commit = null }
+  }
+  const at = commit ? pinnedRepo(repo, commit) : repo
+  return { list: await listRepo(at, fetcher), commit, repo: at }
+}
+/** A GitHub repository read at one commit. */
+export function pinnedRepo (repo, sha) {
+  const m = /^https:\/\/raw\.githubusercontent\.com\/([^/]+)\/([^/]+)\//.exec(repo.base)
+  return { ...repo, base: `https://raw.githubusercontent.com/${m[1]}/${m[2]}/${sha}/` }
+}
+
 /** Fetch every file of one plugin and check the package exactly as a zip would be checked. */
 export async function assemble (repo, entry, fetcher) {
   const dir = repo.base + entry.path + '/'

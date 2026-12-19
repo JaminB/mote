@@ -81,7 +81,8 @@ describe('source-dom: reading XML', () => {
     expect(textOf(selectAll(items[1], 'title')[0])).toBe('Two & more')
     expect(selectAll(items[1], 'enclosure')[0].attrs.url).toBe('https://a.org/2.t')
     expect(selectAll(doc, 'guid')).toHaveLength(0) // case matters in XML
-    expect(selectAll(doc, 'Guid[ispermalink=false]')).toHaveLength(1) // attribute names do not
+    expect(selectAll(doc, 'Guid[isPermaLink=false]')).toHaveLength(1) // and attribute names too, as written
+    expect(selectAll(doc, 'Guid[ispermalink=false]')).toHaveLength(0)
   })
 })
 
@@ -190,5 +191,28 @@ describe('source-dom: raw-text elements cost what they hold', () => {
     expect(performance.now() - a).toBeLessThan(400)
     expect(selectAll(doc, 'title').length).toBe(3000)
     expect(textOf(parseDocument('<TITLE>a</Title>b<script>x</SCRIPT>c', 'html'))).toBe('abc')
+  })
+})
+
+// CodeRabbit on 572b795
+describe('source-dom: names and raw text', () => {
+  it('a raw-text element ends only at its own end tag, not at a longer name', () => {
+    const doc = parseDocument('<script>var a = "</scriptfoo><a class=row>x</a>"</script><a class=row>real</a>', 'html')
+    expect(selectAll(doc, 'a.row').map(n => textOf(n))).toEqual(['real'])
+    const t = parseDocument('<title>A </titles> B</title><p>p</p>', 'html')
+    expect(textOf(selectAll(t, 'title')[0])).toBe('A </titles> B')
+    expect(selectAll(parseDocument('<script>x</script >y', 'html'), 'script').length).toBe(1)
+  })
+  it('XML keeps the text of elements named like HTML raw-text tags', () => {
+    const doc = parseDocument('<root><script>Transcript</script><style>s</style></root>', 'xml')
+    expect(textOf(selectAll(doc, 'root')[0])).toBe('Transcripts')
+  })
+  it('XML attribute names keep their case; HTML ones do not', () => {
+    const doc = parseDocument('<items><item ID="one" id="two"/></items>', 'xml')
+    expect(selectAll(doc, 'item[id=two]').length).toBe(1)
+    expect(selectAll(doc, 'item[ID=one]').length).toBe(1)
+    expect(selectAll(doc, 'item[id=one]').length).toBe(0)
+    expect(selectAll(doc, 'item[ID=ONE i]').length).toBe(1)
+    expect(selectAll(parseDocument('<a DATA-X="v">t</a>', 'html'), '[Data-X=v]').length).toBe(1)
   })
 })

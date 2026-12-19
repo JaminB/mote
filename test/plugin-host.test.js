@@ -597,6 +597,43 @@ describe('plugin host: memory follows what was stored', () => {
     expect(await host.remove(pkg.manifest.id)).toBe(true)
     expect(host.get(pkg.manifest.id)).toBeFalsy()
   })
+  // CodeRabbit on 572b795: a plugin whose removal is pending must not run again
+  it('a removal that cannot finish at load keeps the plugin out of use (listed as being removed)', async () => {
+    const store = createPluginStore(null)
+    await store.put({ id: 'org.a.x', name: 'X', installed: 1, enabled: true, manifest: { contributes: {} }, granted: { permissions: [], hosts: [] } })
+    await store.meta.set('removing:org.a.x', true)
+    store.finishRemovals = async () => { throw new Error('disk') }
+    const host = createPluginHost({ store, sandbox: nodeSandbox(), workerSource, makeApi: () => ({}) })
+    await host.load()
+    expect(host.list().map(p => p.state)).toEqual(['removing'])
+    await expect(host.start('org.a.x')).rejects.toThrow('being removed')
+  })
+  it('while a removal waits for the store, the plugin cannot start, and a failure keeps it out of use until removed', async () => {
+    const store = createPluginStore(null)
+    const sandboxes = []
+    const host = createPluginHost({ store, sandbox: nodeSandbox(sandboxes), workerSource, makeApi: () => ({}) })
+    const pkg = await packageOf(files())
+    await host.install(pkg, { source: {}, granted: { permissions: pkg.manifest.permissions, hosts: [] } })
+    let fail
+    const real = store.remove
+    store.remove = () => new Promise((resolve, reject) => { fail = reject })
+    const removing = host.remove(pkg.manifest.id)
+    await expect(host.start(pkg.manifest.id)).rejects.toThrow('being removed')
+    const puts = []
+    const put = store.put
+    store.put = async r => { puts.push(r); return put(r) }
+    fail(new Error('disk full'))
+    await expect(removing).rejects.toThrow('disk full')
+    expect(host.get(pkg.manifest.id).state).toBe('removing')
+    await expect(host.call(pkg.manifest.id, 'search', [{ provider: 'x', query: 'q' }])).rejects.toThrow('being removed')
+    await expect(host.setEnabled(pkg.manifest.id, true)).rejects.toThrow('being removed')
+    await expect(host.restart(pkg.manifest.id)).rejects.toThrow('being removed')
+    await expect(host.setSettings(pkg.manifest.id, {})).rejects.toThrow('being removed')
+    expect(puts).toEqual([])
+    store.remove = real
+    expect(await host.remove(pkg.manifest.id)).toBe(true)
+    expect(sandboxes.length).toBe(0)
+  })
   it('load finishes a removal a closed tab cut off: the plugin does not come back', async () => {
     const store = createPluginStore(null)
     await store.put({ id: 'org.a.x', name: 'X', installed: 1, enabled: true, manifest: {}, granted: { permissions: [], hosts: [] } })

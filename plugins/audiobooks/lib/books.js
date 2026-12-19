@@ -15,7 +15,8 @@ const DONE = 0.97
 /**
  * How far through a book: -> { done (0..1), at: chapter index to resume, t: seconds into it, started,
  * finished: every chapter heard (then at and t point at the start) }. A chapter is heard when the player
- * marked it watched (it then drops the position) or its position is at the end. Chapters weigh their
+ * marked it watched (it then drops the position) or its position is at the end; a position part way
+ * through a watched chapter means it is being heard again, and wins. Chapters weigh their
  * length when every length is known; until then each chapter counts the same, so seconds are never
  * added to chapters of unknown length.
  */
@@ -23,7 +24,10 @@ exports.progress = function (chapters) {
   const none = { done: 0, at: 0, t: 0, started: false, finished: false }
   if (!chapters.length) return none
   const len = c => c.position?.d || c.dur || 0
-  const heardAll = c => !!c.watched || (len(c) > 0 && (c.position?.t || 0) / len(c) >= DONE)
+  const atEnd = c => len(c) > 0 && (c.position?.t || 0) / len(c) >= DONE
+  // a position part way through wins over watched: the chapter is being heard again ('listen again')
+  const replaying = c => (c.position?.t || 0) > 0 && !atEnd(c)
+  const heardAll = c => !replaying(c) && (!!c.watched || atEnd(c))
   const part = c => heardAll(c) ? 1 : len(c) ? Math.min(1, (c.position?.t || 0) / len(c)) : 0
   const timed = chapters.every(c => len(c) > 0)
   let total = 0; let heard = 0

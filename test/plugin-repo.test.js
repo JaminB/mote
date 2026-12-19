@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { parseRepo, checkIndex, listRepo, assemble, repoStatus, refreshRepo, SUGGESTED, INDEX_FILE } from '../js/plugin-repo.js'
+import { readPinned, parseRepo, checkIndex, listRepo, assemble, repoStatus, refreshRepo, SUGGESTED, INDEX_FILE } from '../js/plugin-repo.js'
 
 const te = new TextEncoder()
 
@@ -130,5 +130,33 @@ describe('plugin-repo: refreshing a repository', () => {
     expect(r).toMatchObject({ list: null, commit: null, error: 'offline', loading: false })
     expect(await refreshRepo(r, async () => ({ list: { name: 'y' } }))).toBe(true)
     expect(r).toMatchObject({ list: { name: 'y' }, commit: null, error: null })
+  })
+})
+
+// CodeRabbit on 572b795: the commit was looked up apart from the listing, and installs read the moving ref,
+// so the consent dialog could name a commit that did not supply the package
+describe('plugin-repo: one commit for the listing, the package and the consent', () => {
+  const sha = 'a'.repeat(40)
+  const enc = o => new TextEncoder().encode(JSON.stringify(o))
+  const site = (answers, asked) => async url => { asked.push(url); if (!(url in answers)) throw new Error('404 ' + url); return answers[url] }
+  it('resolves the ref first, then lists (and later assembles) from that commit', async () => {
+    const repo = parseRepo('github.com/a/b')
+    const base = `https://raw.githubusercontent.com/a/b/${sha}/`
+    const asked = []
+    const r = await readPinned(repo, site({ [repo.commitUrl]: enc({ sha }), [base + INDEX_FILE]: enc({ mote: 1, name: 'B', plugins: [] }) }, asked))
+    expect(r.commit).toBe(sha)
+    expect(r.repo.base).toBe(base)
+    expect(asked).toEqual([repo.commitUrl, base + INDEX_FILE])
+  })
+  it('without a verified commit nothing names one, and the ref is read as it is', async () => {
+    const repo = parseRepo('github.com/a/b')
+    for (const answer of [enc({ sha: 'not-a-sha' }), enc({}), new TextEncoder().encode('<html>')]) {
+      const r = await readPinned(repo, site({ [repo.commitUrl]: answer, [repo.base + INDEX_FILE]: enc({ mote: 1, name: 'B', plugins: [] }) }, []))
+      expect(r.commit).toBe(null)
+      expect(r.repo).toBe(repo)
+    }
+    const web = parseRepo('https://example.org/plugins/')
+    const r = await readPinned(web, site({ [web.base + INDEX_FILE]: enc({ mote: 1, name: 'W', plugins: [] }) }, []))
+    expect(r).toMatchObject({ commit: null, repo: web })
   })
 })

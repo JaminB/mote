@@ -70,6 +70,14 @@ describe('audiobooks: chapters, progress and shelves', () => {
     const gap = [f('1.mp3', { i: 0, dur: 100 }), f('2.mp3', { i: 1, dur: 100, position: { t: 99, d: 100, at: 3 } }), f('3.mp3', { i: 2, dur: 100, watched: true })]
     expect(books.progress(gap)).toMatchObject({ at: 0, t: 0, finished: false }) // wraps round to the one not heard
   })
+  // CodeRabbit on 572b795: after 'listen again' the new position was ignored because watched stayed set
+  it('a book heard again resumes where the replay is, not as finished', () => {
+    const list = [f('1.mp3', { i: 0, dur: 100, watched: true, position: { t: 30, d: 100, at: 9 } }), f('2.mp3', { i: 1, dur: 100, watched: true }), f('3.mp3', { i: 2, dur: 100, watched: true })]
+    expect(books.progress(list)).toMatchObject({ at: 0, t: 30, started: true, finished: false })
+    expect(books.progress(list).done).toBeCloseTo(230 / 300)
+    list[0].position = null // only watched again: the chapter counts as heard
+    expect(books.progress(list)).toMatchObject({ finished: true })
+  })
   it('weighs chapters by length only when every length is known, else counts chapters', () => {
     const three = [f('1.mp3', { dur: null, position: { t: 300, d: 600, at: 1 } }), f('2.mp3'), f('3.mp3')]
     expect(books.progress(three).done).toBeCloseTo(0.5 / 3) // half of one chapter of three, not 300/602
@@ -171,14 +179,26 @@ describe('audiobooks: views the host accepts with the plugin\'s own permissions'
     expect(JSON.stringify(v)).toMatch('Open it in the library')
     p.close()
   })
-  it('every book is on a shelf, also past the ones whose progress it reads, within the host\'s call budget', async () => {
+  // CodeRabbit on 572b795: 1000 books by 1000 authors made one screen of more than the host's 2000 components
+  it('every book is reachable through the shelf\'s pages, each screen within the host\'s limits and call budget', async () => {
     const deps = fakeDeps()
     const hx = n => n.toString(16).padStart(40, '0')
-    for (let n = 1; n <= 125; n++) deps.lib.items.set(hx(n), { h: hx(n), n: 'Book ' + n, added: n, files: [{ p: 'b.m4b', l: 1, m: { kind: 'audio' } }] })
-    const p = await runPlugin(readPluginDir(dir), { deps })
-    for (let n = 1; n <= 125; n++) deps.lib.annotate(hx(n), p.id, { kind: 'audiobook', title: 'Book ' + n, author: 'A' })
-    const v = JSON.stringify(check(await p.call('view', { tab: 'books', path: '', query: {} }), ctx))
-    for (let n = 1; n <= 125; n++) expect(v).toMatch('book/' + hx(n))
+    const N = 1000
+    let clock = 0 // the screens are a user's pages apart, not a burst: the host's message budget refills
+    for (let n = 1; n <= N; n++) deps.lib.items.set(hx(n), { h: hx(n), n: 'Book ' + n, added: n, files: [{ p: 'b.m4b', l: 1, m: { kind: 'audio' } }] })
+    const p = await runPlugin(readPluginDir(dir), { deps, now: () => clock })
+    for (let n = 1; n <= N; n++) deps.lib.annotate(hx(n), p.id, { kind: 'audiobook', title: 'Book ' + n, author: 'Author ' + n })
+    const seen = new Set()
+    let path = ''
+    for (let screens = 0; screens < 40 && path != null; screens++) {
+      clock += 5000
+      const v = check(await p.call('view', { tab: 'books', path, query: {} }), ctx) // throws past 2000 components
+      const text = JSON.stringify(v)
+      for (const m of text.matchAll(/book\/([0-9a-f]{40})/g)) seen.add(m[1])
+      const next = [...text.matchAll(/"label":"later[^"]*","action":\{"route":"(page\/\d+)"\}/g)][0]
+      path = next ? next[1] : null
+    }
+    expect(seen.size).toBe(N)
     p.close()
   })
 })

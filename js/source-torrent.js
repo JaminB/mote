@@ -43,7 +43,9 @@ function decode (b, i, depth, count) {
         prev = k
         const start = e
         const [v, e2] = decode(b, e, depth + 1, count)
-        const key = td.decode(k)
+        // the key's exact bytes (one character per byte): decoding as UTF-8 would make a BOM-prefixed
+        // "info" the same key as "info", so the hash and the name could come from two dictionaries
+        const key = String.fromCharCode(...k.subarray(0, 64)) + (k.length > 64 ? '\u0000' + k.length : '')
         out.set(key, v)
         keyAt.push([key, start, e2])
         j = e2
@@ -55,7 +57,7 @@ function decode (b, i, depth, count) {
   }
   if (c >= 0x30 && c <= 0x39) { // <len>:<bytes>
     let j = i
-    while (j < b.length && b[j] !== 0x3a && j - i < 12) j++
+    while (j < b.length && b[j] >= 0x30 && b[j] <= 0x39 && j - i < 12) j++ // decimal digits only (1e1 is not 10)
     if (b[j] !== 0x3a) throw new TorrentError('the .torrent file has a bad string')
     const n = Number(td.decode(b.subarray(i, j)))
     if (b[i] === 0x30 && j - i > 1) throw new TorrentError('the .torrent file has a bad string') // a length with leading zeros

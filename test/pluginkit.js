@@ -137,7 +137,7 @@ export function fakeDeps (over = {}) {
  * A host with one plugin installed and everything it asks for granted.
  * -> { host, id, deps, call(method, ...args), sandboxes, close() }
  */
-export async function runPlugin (pkgOrFiles, { deps = fakeDeps(), store = createPluginStore(null), timers } = {}) {
+export async function runPlugin (pkgOrFiles, { deps = fakeDeps(), store = createPluginStore(null), timers, now } = {}) {
   const pkg = pkgOrFiles.manifest ? pkgOrFiles : pkgOrFiles instanceof Map ? (await fromFiles(pkgOrFiles)).pkg : await packageOf(pkgOrFiles)
   if (!pkg) throw new Error('the package was refused')
   const sandboxes = []
@@ -150,7 +150,8 @@ export async function runPlugin (pkgOrFiles, { deps = fakeDeps(), store = create
     makeApi: p => buildApi(p, { ...deps, subscribe: (id, name) => { host.subscribe(id, name); deps.subscribe(id, name) }, settings: id => host.settings(id) }),
     // source definitions run in the host's interpreter; deps.page stands in for the page's open/add
     declarative: p => createDeclarative(p, { page: deps.page || null, sleep: async () => {} }),
-    ...(timers ? { timers } : {})
+    ...(timers ? { timers } : {}),
+    ...(now ? { now } : {})
   })
   await host.load()
   const m = pkg.manifest

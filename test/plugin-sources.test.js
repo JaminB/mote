@@ -221,6 +221,54 @@ describe('plugin-sources: a plugin made only of definitions', () => {
     await expect(fourth).rejects.toThrow('stopped')
     p.close()
   })
+  // CodeRabbit on 572b795: the interpreter was made after verification even if the plugin was stopped meanwhile
+  it('a plugin turned off while its interpreter is being prepared makes no interpreter and no request', async () => {
+    const deps = fakeDeps()
+    let asked = 0
+    deps.net = { bridge: () => null, fetch: async () => { asked++; return new Response('{}', { status: 200 }) } }
+    const p = await runPlugin(await packageOf(files()), { deps })
+    p.host.stop(p.id)
+    const pending = p.call('search', { provider: 'demo', query: 'one', page: 1 })
+    await p.host.setEnabled(p.id, false)
+    await expect(pending).rejects.toThrow(/stopped|turned off/)
+    expect(asked).toBe(0)
+    expect(p.host.get(p.id).local).toBeFalsy()
+    p.close()
+  })
+  // CodeRabbit on 572b795: an Open that timed out still opened later; a stopped view went on to its next shelf
+  it('an Open past its deadline does not act when the slow detail arrives', async () => {
+    const gates = []
+    const deps = fakeDeps()
+    const json = o => new Response(JSON.stringify(o), { status: 200, headers: { 'content-type': 'application/json' } })
+    deps.net = { bridge: () => null, fetch: url => new URL(url).pathname === '/api' ? json({ results: [{ name: 'A', id: 'a1' }] }) : new Promise(resolve => gates.push(() => resolve(json({ hash: H })))) }
+    const acted = []
+    deps.page = { open: async f => { acted.push(f.title); return true }, add: async () => true }
+    const timers = { setTimeout: (fn, ms) => setTimeout(fn, ms >= 10000 ? 30 : ms), clearTimeout: t => clearTimeout(t) }
+    const p = await runPlugin(await packageOf(files()), { deps, timers })
+    const pressed = p.call('event', { tab: 'browse', event: 'open', value: { source: 'demo', list: 'latest', n: 0 } })
+    await expect(pressed).rejects.toThrow('took longer')
+    gates.shift()?.()
+    await new Promise(resolve => setTimeout(resolve, 30))
+    expect(acted).toEqual([])
+    p.close()
+  })
+  it('a view stopped while its first shelf loads asks for no further shelf', async () => {
+    const gates = []
+    let asked = 0
+    const deps = fakeDeps()
+    deps.net = { bridge: () => null, fetch: () => { asked++; return new Promise(resolve => gates.push(() => resolve(new Response(JSON.stringify({ results: [] }), { status: 200, headers: { 'content-type': 'application/json' } })))) } }
+    const d = definition({ lists: { ...definition().lists, other: { ...definition().lists.latest, label: 'other' } } })
+    const m = manifest({ contributes: { ...manifest().contributes, tabs: [{ id: 'browse', label: 'demo', shelves: [{ source: 'demo', list: 'latest' }, { source: 'demo', list: 'other' }] }] } })
+    const p = await runPlugin(await packageOf(files(m, d)), { deps })
+    const v = p.call('view', { tab: 'browse', path: '' })
+    await new Promise(resolve => setTimeout(resolve, 20))
+    p.host.stopRuns()
+    gates.shift()?.()
+    await expect(v).rejects.toThrow('stopped')
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(asked).toBe(1)
+    p.close()
+  })
   it('a plugin with code can still use a definition for one provider', async () => {
     const m = manifest({ main: 'main.js', files: ['main.js', 'sources/demo.json'], contributes: { sources: ['sources/demo.json'], search: [{ id: 'mine', label: 'mine', source: 'demo' }] } })
     const pkg = await packageOf({ 'plugin.json': m, 'main.js': 'mote.provide({})', 'sources/demo.json': definition() })
@@ -269,5 +317,18 @@ describe('source-fixture', () => {
     expect(ran.problems[0]).toMatch('but it ran')
     const big = await runFixture(def, fx({ expect: {} }), ['example.org'], async () => new Uint8Array(3 * 1024 * 1024))
     expect(big.problems[0]).toMatch('larger than')
+  })
+})
+
+// CodeRabbit on 572b795: a detail fixture that expected rows passed whatever came out
+describe('source-fixture: expectations fit the run', () => {
+  const fx = (run, expect, input) => ({ 'mote-fixture': 1, source: 'demo', run, input: input || (run === 'detail' ? { fields: { title: 't' } } : run === 'list' ? { list: 'latest' } : { query: 'q' }), responses: [], expect })
+  it('detail fixtures expect fields (or an error); search and list fixtures expect rows (or an error)', () => {
+    for (const k of ['items', 'count', 'more']) expect(checkFixture(fx('detail', { [k]: k === 'items' ? [{ title: 'x' }] : k === 'count' ? 1 : true })).errors.join(), k).toMatch('detail')
+    expect(checkFixture(fx('search', { fields: { title: 'x' } })).errors.join()).toMatch('fields')
+    expect(checkFixture(fx('list', { fields: { title: 'x' } })).errors.join()).toMatch('fields')
+    for (const run of ['search', 'list', 'detail']) expect(checkFixture(fx(run, { error: 'x' })).errors, run).toEqual([])
+    expect(checkFixture(fx('detail', { fields: { title: 'x' } })).errors).toEqual([])
+    expect(checkFixture(fx('search', { count: 1, more: false, items: [{ title: 'x' }] })).errors).toEqual([])
   })
 })

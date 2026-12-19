@@ -330,7 +330,13 @@ function query (q, where, ctx, isList) {
         total: p.total != null ? value(p.total, pw + '.total', { ...vctx, rootOnly: true }) : null
       }
       const usesVar = ['page', 'offset', 'cursor'].includes(p.type) ? p.type : null
-      if (usesVar && !req.slots.includes(usesVar) && !Object.values(out.vars).some(v => JSON.stringify(v).includes(`"var":"${usesVar}"`))) err(pw, `${p.type} paging needs the request to use {${usesVar}}`)
+      // the request must really change with the page: a slot of the paging var itself, or of a var that
+      // (through other vars) is made from it; a var that is declared and never used does not count
+      if (usesVar) {
+        const refs = name => [...JSON.stringify(out.vars[name] ?? null).matchAll(/"var":"([^"]+)"/g)].map(m => m[1])
+        const reaches = (name, seen = new Set()) => name === usesVar || (Object.hasOwn(out.vars, name) && !seen.has(name) && (seen.add(name), refs(name).some(r => reaches(r, seen))))
+        if (!req.slots.some(s => reaches(s))) err(pw, `${p.type} paging needs the request to use {${usesVar}}`)
+      }
     }
   }
   if (q.limit != null && (!Number.isInteger(q.limit) || q.limit < 1 || q.limit > SOURCE_LIMITS.rows)) err(where, `"limit" must be between 1 and ${SOURCE_LIMITS.rows}`)
@@ -412,6 +418,7 @@ function condition (c, where, ctx, withSubject) {
   const op = ops[0]
   const arg = c[op]
   const out = { op, arg, not: c.not === true }
+  if (c.flags === 'i') out.flags = 'i' // kept: the runner compiles the pattern with it
   if (c.not != null && typeof c.not !== 'boolean') err(where, '"not" must be true or false')
   if (withSubject) {
     if (c.field != null && c.value != null) err(where, 'a condition tests a "field" (by name) or a "value", not both')

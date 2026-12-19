@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { reconcile, runSync, mirrorRemoval, mirrorInstall, uploadPackage, serial, OFFER_TEXT, diskSyncDue, DISK_SYNC_EVERY } from '../js/plugin-disksync.js'
+import { afterKeep, reconcile, runSync, mirrorRemoval, mirrorInstall, uploadPackage, serial, OFFER_TEXT, diskSyncDue, DISK_SYNC_EVERY } from '../js/plugin-disksync.js'
 import { compareVersions } from '../js/plugin-manifest.js'
 
 const p = (id, version, sha256) => ({ id, version, sha256 })
@@ -171,5 +171,21 @@ describe('plugin-disksync: when to read the bridge\'s disk', () => {
     const r = await runSync(t, [], { agreed: {}, removed: {} }, () => 0)
     expect(r.offer).toEqual([{ id: 'a.b', version: '1.0.0', sha256: 'x', why: 'new' }])
     expect(OFFER_TEXT[r.offer[0].why]).toMatch('bridge')
+  })
+})
+
+// CodeRabbit on 572b795: a failed "keep it on the disk" saved a memo without the agreement, so the next
+// sync read the missing copy as an ordinary upload and the notice (the way to retry) went away
+describe('plugin-disksync: a failed keep keeps its notice', () => {
+  it('only an accepted upload changes the memo; a refused one leaves the agreement, so the copy stays "gone"', async () => {
+    const memo = { agreed: { 'org.a.x': 'h1' }, removed: {} }
+    const refused = { put: async () => { throw new Error('down') } }
+    const out = await uploadPackage(refused, { id: 'org.a.x', sha256: 'h1', zip: new Uint8Array(1) }, { ...memo, agreed: {} })
+    expect(out.ok).toBe(false)
+    const kept = afterKeep(memo, out)
+    expect(kept).toBe(memo)
+    expect(reconcile({ local: [{ id: 'org.a.x', version: '1.0.0', sha256: 'h1' }], remote: [], memo: kept }, () => 0).gone).toEqual(['org.a.x'])
+    const ok = await uploadPackage({ put: async () => ({ sha256: 'h1' }) }, { id: 'org.a.x', sha256: 'h1', zip: new Uint8Array(1) }, { ...memo, agreed: {} })
+    expect(afterKeep(memo, ok)).toBe(ok.memo)
   })
 })

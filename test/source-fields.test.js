@@ -304,3 +304,28 @@ describe('source-fields: every value is capped before a pattern sees it', () => 
     expect(normalize('summary', 'word '.repeat(1000)).length).toBeLessThanOrEqual(2000)
   })
 })
+
+// CodeRabbit on 572b795
+describe('source-fields: odd values from a site', () => {
+  it('a cut never leaves half an emoji, so the link name can be encoded', () => {
+    const t = normalize('title', 'a'.repeat(199) + '😀')
+    expect(t).toBe('a'.repeat(199))
+    expect(() => encodeURIComponent(t)).not.toThrow()
+    const s = normalizeFields({ title: 'x', summary: 'b'.repeat(1999) + '😀' }).fields.summary
+    expect(() => encodeURIComponent(s)).not.toThrow()
+  })
+  it('skips elements that are not plain values before converting them', () => {
+    const bad = { toString: null }
+    expect(normalize('title', [bad, 'Good title'])).toBe('Good title')
+    expect(normalize('genres', [bad, 'Drama'])).toEqual(['Drama'])
+    expect(normalize('year', [bad])).toBeUndefined()
+    expect(normalize('year', bad)).toBeUndefined()
+  })
+  it('refuses days a month does not have', () => {
+    expect(normalize('released', '2023-02-29')).toBeUndefined()
+    expect(normalize('released', '2024-02-29')).toBe('2024-02-29')
+    expect(normalize('released', '2023-04-31')).toBeUndefined()
+    expect(normalize('uploaded', '2023-02-29T12:00:00Z')).toBeUndefined()
+    expect(normalize('uploaded', '2024-02-29T12:00:00Z')).toBe('2024-02-29T12:00:00Z')
+  })
+})

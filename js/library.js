@@ -672,6 +672,8 @@ export async function reindexOthers () {
     const r = await loadDetail(e.h).catch(() => null)
     if (r && !r.partial) out.push(e.h)
   }
+  // the entries may now belong elsewhere (an .m4b is music): the open catalog is told once, if anything changed
+  if (out.length) emit()
   return out
 }
 
@@ -814,6 +816,11 @@ export function setAnnotation (h, pid, data) {
     if (!isObj(data) || JSON.stringify(data).length > ANNOTATION_MAX) return false
     if (!(pid in pa) && Object.keys(pa).length >= MAX_ANNOTATORS) return false
     pa[pid] = structuredClone(data)
+    // md is written by the page alone (SOURCES.md): a note without it keeps the one already there
+    if (!('md' in data) && isObj(e.pa?.[pid]?.md)) {
+      pa[pid].md = e.pa[pid].md
+      if (JSON.stringify(pa[pid]).length > ANNOTATION_MAX) return false
+    }
   }
   if (D.canon(pa) === D.canon(e.pa || {})) return true
   const hadMd = !!suppliedOf(e.pa, { by: e.by })

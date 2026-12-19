@@ -163,8 +163,8 @@ function parse (src, icase) {
 }
 
 // ---- size: worked out from the tree before anything is generated ----
-// A node that can only ever match the empty string (nothing, an anchor, groups of those)
-const onlyEmpty = n => n.t === 'empty' || n.t === 'assert' || (n.t === 'group' && onlyEmpty(n.node)) || ((n.t === 'cat' || n.t === 'alt') && n.list.every(onlyEmpty))
+// A node that can only ever match the empty string (nothing, an anchor, a zero-count repeat, groups of those)
+const onlyEmpty = n => n.t === 'empty' || n.t === 'assert' || (n.t === 'rep' && (n.max === 0 || onlyEmpty(n.node))) || (n.t === 'group' && onlyEmpty(n.node)) || ((n.t === 'cat' || n.t === 'alt') && n.list.every(onlyEmpty))
 // instructions gen() would emit for a node, multiplied out (Infinity past any sane size); a repeat of
 // a node that can only match nothing is refused, so nothing is ever generated for nothing
 function size (n) {
@@ -189,8 +189,12 @@ function size (n) {
 function compile (tree) {
   if (size(tree) + 4 > REGEX_LIMITS.program) throw new PatternError(`the pattern is too large (more than ${REGEX_LIMITS.program} steps once compiled)`)
   const prog = []
+  // the compiler's own work, counted per node visited: whatever the size estimate says, a shape that
+  // makes gen() walk a subtree many times without emitting anything still stops here
+  let visits = 0
   const emit = op => { prog.push(op); if (prog.length > REGEX_LIMITS.program) throw new PatternError(`the pattern is too large (more than ${REGEX_LIMITS.program} steps once compiled)`); return prog.length - 1 }
   function gen (n) {
+    if (++visits > 8 * REGEX_LIMITS.program) throw new PatternError('the pattern is too large to compile')
     switch (n.t) {
       case 'empty': return
       case 'char': emit(['char', n.test]); return

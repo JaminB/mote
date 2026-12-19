@@ -46,3 +46,32 @@ describe('scripts/plugin.mjs and symbolic links', () => {
     expect(existsSync(join(scratch, 'linked.zip'))).toBe(false)
   })
 })
+
+// CodeRabbit on 572b795: a fixtures/ that is itself a link was followed, and a refused fixture read was
+// retried without the check
+describe('scripts/plugin.mjs: fixtures are read only through the plugin directory', () => {
+  const run = args => { try { execFileSync(process.execPath, [tool, ...args], { stdio: 'pipe' }); return '' } catch (e) { return String(e.stdout) + String(e.stderr) } }
+  it('refuses a fixtures/ directory that is a link, when listing and when running one', () => {
+    const dir = pluginDir('linkedfixtures')
+    const outside = join(scratch, 'elsewhere')
+    mkdirSync(outside, { recursive: true })
+    writeFileSync(join(outside, 'x.json'), '{"secret":"not for the tool"}')
+    try { symlinkSync(outside, join(dir, 'fixtures'), 'junction') } catch { return }
+    const listed = run(['validate', dir])
+    expect(listed).toMatch('symbolic link')
+    expect(listed).not.toMatch('not for the tool')
+    const one = run(['dry-run', dir, 'x.json'])
+    expect(one).toMatch('symbolic link')
+    expect(one).not.toMatch('not for the tool')
+  })
+  it('a fixture file that is a link is refused, never read some other way', () => {
+    const dir = pluginDir('linkedfixture')
+    mkdirSync(join(dir, 'fixtures'), { recursive: true })
+    const outside = join(scratch, 'secret-fixture.json')
+    writeFileSync(outside, '{"secret":"not for the tool"}')
+    try { symlinkSync(outside, join(dir, 'fixtures', 'y.json')) } catch { return }
+    const out = run(['dry-run', dir, join(dir, 'fixtures', 'y.json')])
+    expect(out).toMatch('symbolic link')
+    expect(out).not.toMatch('not for the tool')
+  })
+})

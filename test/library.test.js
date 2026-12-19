@@ -392,11 +392,16 @@ describe('library: index and detail', () => {
     await reload()
     expect(lib.get(H(1)).partial).toBe(true)
     expect(lib.get(H(2)).partial).toBe(true)
+    let told = 0
+    const off = lib.onChange(() => told++)
     expect(await lib.reindexOthers()).toEqual([H(1)]) // only the one with unrecognised files
+    expect(told).toBe(1) // the open catalog is told once (CodeRabbit on 572b795)
+    off()
     expect(lib.get(H(1)).partial).toBe(false)
     expect(lib.get(H(1)).files.map(f => f.p)).toEqual(['Book/01.mp3', 'Book/whole.qqq'])
     expect(lib.get(H(2)).partial).toBe(true) // left lazy
     expect(await lib.reindexOthers()).toEqual([]) // done once per visit
+    expect(told).toBe(1) // nothing changed: nobody is told
   })
   it('a missing detail record leaves the entry partial, never broken', async () => {
     lib.upsert(H(1), { n: 'Show S01', files })
@@ -1047,6 +1052,16 @@ describe('library: supplied metadata and its precedence', () => {
     lib.setAnnotation(H(1), 'org.a.source', null)
     expect(lib.get(H(1)).files[0].m.supplied).toBeUndefined()
     expect(build(lib.all()).movies[0].about).toBe(null)
+  })
+  // CodeRabbit on 572b795: a plugin's later note (or the classifier's) replaced the whole note and dropped md
+  it('a later note from the same plugin keeps the md the page wrote; null still removes everything', () => {
+    lib.upsert(H(1), { by: 'org.a.source', n: 'x', files: [{ p: 'x.mkv', l: 5e8 }] })
+    lib.setAnnotation(H(1), 'org.a.source', md({ title: 'Kept' }))
+    expect(lib.setAnnotation(H(1), 'org.a.source', { seen: 1 })).toBe(true)
+    expect(lib.get(H(1)).pa['org.a.source']).toMatchObject({ seen: 1, md: { title: 'Kept' } })
+    expect(lib.get(H(1)).files[0].m.title).toBe('Kept')
+    lib.setAnnotation(H(1), 'org.a.source', null)
+    expect(lib.get(H(1)).pa).toBeUndefined()
   })
   it('the user\'s own identify wins over supplied metadata', () => {
     lib.upsert(H(1), { by: 'org.a.source', n: 'x', files: [{ p: 'x.mkv', l: 5e8 }] })

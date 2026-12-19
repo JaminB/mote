@@ -67,6 +67,10 @@ export function createPluginStore (backend) {
     tail.then(() => { if (queues.get(id) === tail) queues.delete(id) })
     return run
   }
+  // ids being removed: their writes asked for from now on are refused; ones already queued run first,
+  // since the removal's sweep waits behind them in the same queue
+  const removing = new Set()
+  const notRemoving = id => { if (removing.has(id)) throw new PluginError('not-found', 'this plugin is being removed') }
   const checkKey = k => {
     if (typeof k !== 'string' || !k || k.length > STORAGE_LIMITS.key || !KEY.test(k)) throw new PluginError('bad-args', `storage keys are printable text of 1 to ${STORAGE_LIMITS.key} characters`)
   }
@@ -84,11 +88,17 @@ export function createPluginStore (backend) {
     get: id => be.get('plugins', id).then(r => r ?? null),
     put: rec => be.put('plugins', rec.id, rec),
     async remove (id) {
-      await be.put('pmeta', REMOVING + id, true)
-      sizes.delete(id)
-      for (const k of await be.keys('pdata')) if (typeof k === 'string' && k.startsWith(prefix(id))) await be.del('pdata', k)
-      await be.del('plugins', id)
-      await be.del('pmeta', REMOVING + id)
+      removing.add(id)
+      try {
+        await inOrder(id, async () => {
+          await be.put('pmeta', REMOVING + id, true)
+          sizes.delete(id)
+          for (const k of await be.keys('pdata')) if (typeof k === 'string' && k.startsWith(prefix(id))) await be.del('pdata', k)
+          await be.del('plugins', id)
+          await be.del('pmeta', REMOVING + id)
+          sizes.delete(id)
+        })
+      } finally { removing.delete(id) }
     },
     /** Ids whose removal was started and not finished. */
     async pendingRemovals () {
@@ -110,6 +120,7 @@ export function createPluginStore (backend) {
         },
         async set (k, value) {
           checkKey(k)
+          notRemoving(id)
           let text
           try { text = JSON.stringify(value) } catch { throw new PluginError('bad-args', 'storage values must be JSON') }
           if (text === undefined) throw new PluginError('bad-args', 'storage values must be JSON')
@@ -128,6 +139,7 @@ export function createPluginStore (backend) {
         },
         async delete (k) {
           checkKey(k)
+          notRemoving(id)
           return inOrder(id, async () => {
             const m = await sizesOf(id)
             await be.del('pdata', prefix(id) + k)

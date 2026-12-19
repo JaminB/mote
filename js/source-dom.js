@@ -148,7 +148,9 @@ export function parseDocument (text, mode = 'html', check = () => {}) {
       // once per document, not once per raw-text element; ASCII only, so every index stays where it was
       // (toLowerCase can change the length: 'İ' becomes two characters)
       lower ??= text.replace(/[A-Z]+/g, x => x.toLowerCase())
-      const end = lower.indexOf('</' + tag, i)
+      // its own end tag only: </scriptfoo> is text inside a script
+      let end = lower.indexOf('</' + tag, i)
+      while (end >= 0 && !/[\s/>]/.test(lower[end + 2 + tag.length] ?? '>')) end = lower.indexOf('</' + tag, end + 2)
       const body = text.slice(i, end < 0 ? n : end)
       if (RCDATA.has(tag)) node.children.push({ text: decodeEntities(body) })
       i = end < 0 ? n : text.indexOf('>', end) + 1 || n
@@ -167,7 +169,7 @@ export function textOf (node, max = DOM_LIMITS.text) {
     for (const c of nd.children) {
       if (out.length >= max) return
       if (c.text != null) out += c.text
-      else if (!RAW.has(c.tag)) walk(c)
+      else if (c.xml || !RAW.has(c.tag)) walk(c) // in XML a <script> is just a name
     }
   }
   walk(node)
@@ -235,7 +237,7 @@ export function compileSelector (sel) {
       const c = s[i]
       if (c === '#') { i++; const v = ident(); tests.push(n => n.attrs.id === v) } else if (c === '.') { i++; const v = ident(); tests.push(n => typeof n.attrs.class === 'string' && n.attrs.class.split(/\s+/).includes(v)) } else if (c === '[') {
         i++; ws()
-        const name = ident().toLowerCase(); ws()
+        const raw = ident(); const name = raw.toLowerCase(); ws() // XML names keep their case
         let op = null; let val = null; let ci = false
         const om = /^([~^$*|]?=)/.exec(s.slice(i))
         if (om) {
@@ -248,7 +250,7 @@ export function compileSelector (sel) {
         if (s[i++] !== ']') fail('a [ is never closed')
         const v = ci && val != null ? val.toLowerCase() : val
         tests.push(n => {
-          const key = n.xml ? Object.keys(n.attrs).find(k => k.toLowerCase() === name) : name
+          const key = n.xml ? raw : name
           let a = key != null && Object.hasOwn(n.attrs, key) ? n.attrs[key] : undefined
           if (a === undefined) return false
           if (!op) return true

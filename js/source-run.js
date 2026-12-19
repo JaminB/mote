@@ -7,7 +7,7 @@
 // in their normal form. Pure: network, clock and SHA-1 are handed in.
 import { PluginError } from './plugin-rpc.js'
 import { hostAllowed } from './plugin-manifest.js'
-import { normalize, normalizeFields, normalHash, parseDateParts, parseDuration } from './source-fields.js'
+import { normalize, normalizeFields, normalHash, parseDateParts, parseDuration, daysIn } from './source-fields.js'
 import { compilePattern, matchAll, replaceAll, PatternError } from './source-regex.js'
 import { parseDocument, selectAll, compileSelector, textOf, DomError } from './source-dom.js'
 import { torrentInfo, sha1hex, TorrentError, TORRENT_LIMITS } from './source-torrent.js'
@@ -120,24 +120,26 @@ export function parseSize (s, si = false) {
   const n = Math.round(+m[1].replace(',', '.') * base ** UNITS[(m[2] || 'b').toLowerCase()])
   return Number.isSafeInteger(n) ? n : null
 }
+// an ISO time, or null when the number is out of Date's range (new Date(9e15).toISOString() throws)
+const isoOf = ms => { const d = new Date(ms); return Number.isFinite(d.getTime()) ? d.toISOString() : null }
 function dateWith (s, fmt, now) {
   const str = String(s).trim()
   if (fmt === 'iso') { const p = parseDateParts(str); return p && /^\d{4}/.test(str) ? str.slice(0, 32) : null }
   if (fmt === 'rfc2822') { const t = Date.parse(str); return /[a-z]{3}/i.test(str) && Number.isFinite(t) ? new Date(t).toISOString() : null }
   if (fmt === 'epoch' || fmt === 'epoch-ms') {
     const n = typeof s === 'number' ? s : /^\d{1,14}$/.test(str) ? +str : NaN
-    return Number.isFinite(n) ? new Date(fmt === 'epoch' ? n * 1000 : n).toISOString() : null
+    return Number.isFinite(n) ? isoOf(fmt === 'epoch' ? n * 1000 : n) : null
   }
   if (fmt === 'relative') {
     const t = str.toLowerCase()
     const day = 86400000
-    if (t === 'today' || t === 'just now' || t === 'now') return new Date(now).toISOString()
-    if (t === 'yesterday') return new Date(now - day).toISOString()
+    if (t === 'today' || t === 'just now' || t === 'now') return isoOf(now)
+    if (t === 'yesterday') return isoOf(now - day)
     const m = /^(\d+|an?|one)\s+(second|sec|minute|min|hour|hr|day|week|month|year)s?\s+ago$/.exec(t)
     if (!m) return null
     const n = /^\d+$/.test(m[1]) ? +m[1] : 1
     const unit = { second: 1000, sec: 1000, minute: 60000, min: 60000, hour: 3600000, hr: 3600000, day, week: 7 * day, month: 30 * day, year: 365 * day }[m[2]]
-    return new Date(now - n * unit).toISOString()
+    return isoOf(now - n * unit)
   }
   // a pattern of tokens
   const groups = []
@@ -159,9 +161,10 @@ function dateWith (s, fmt, now) {
     else if (tok === 'mm') v.mi = +x
     else if (tok === 'ss') v.s = +x
   })
-  if (!v.y || v.mo < 1 || v.mo > 12 || v.d < 1 || v.d > 31) return null
+  if (!v.y || v.mo < 1 || v.mo > 12 || v.d < 1 || v.d > daysIn(v.y, v.mo)) return null
   const hasTime = groups.some(t => t === 'HH' || t === 'H')
-  const iso = new Date(Date.UTC(v.y, v.mo - 1, v.d, v.h, v.mi, v.s)).toISOString()
+  const iso = isoOf(Date.UTC(v.y, v.mo - 1, v.d, v.h, v.mi, v.s))
+  if (!iso) return null
   return hasTime ? iso.replace(/\.\d{3}Z$/, 'Z') : iso.slice(0, 10)
 }
 export function extractHash (s) {
@@ -420,7 +423,8 @@ export function createSource (def, deps) {
   function extractRows (q, doc, res, vars, check, budget) {
     const c = context(doc, res, vars, check, budget)
     const out = []
-    for (const r of rowsOf(q.rows, c, q.keep.length ? RUN_LIMITS.scan : q.limit)) {
+    const found = rowsOf(q.rows, c, q.keep.length ? RUN_LIMITS.scan : q.limit)
+    for (const r of found) {
       if (out.length >= q.limit) break
       const rc = { ...c, row: r, fields: {} }
       for (const [name, v] of Object.entries(q.fields)) rc.fields[name] = evalValue(v, rc)
@@ -429,7 +433,8 @@ export function createSource (def, deps) {
       if (!fields.title) continue
       out.push({ fields, dropped })
     }
-    return { rows: out, c }
+    // sent: how many rows the site's page held (counted before keep and bad titles), for "is it full?"
+    return { rows: out, c, sent: found.length }
   }
 
   async function runQuery (q, input, key, searching = false) {
@@ -468,7 +473,9 @@ export function createSource (def, deps) {
     work.start()
     const check = work.check
     const doc = read(res, r, check)
-    const { rows, c } = extractRows(q, doc, res, vars, check, budget)
+    const { rows, c, sent } = extractRows(q, doc, res, vars, check, budget)
+    // this answer replaces what an earlier read of the same page said about the pages after it
+    for (const k of Object.keys(st.tokens)) if (+k > page) delete st.tokens[k]
     // is there more?
     let more = false
     if (p) {
@@ -484,7 +491,7 @@ export function createSource (def, deps) {
       } else if (p.total) {
         const total = Number(transform({ t: 'number', a: null }, (x => Array.isArray(x) ? x[0] : x)(evalValue(p.total, { ...c, row: c.root })), c))
         more = Number.isFinite(total) && total > page * size && page < p.max
-      } else more = rows.length >= size && page < p.max
+      } else more = sent >= size && page < p.max
     }
     state.delete(key)
     state.set(key, st)
@@ -505,6 +512,7 @@ export function createSource (def, deps) {
 
   /** The rest of one result: the detail steps that still have something to add, then its .torrent. */
   async function detail (row, run = newRun()) {
+    stopped(run) // also a row that needs no request: a stopped search returns nothing more
     let fields = { ...row }
     for (const step of def.detail) {
       if (step.when && !empty(fields[step.when])) continue
@@ -535,6 +543,7 @@ export function createSource (def, deps) {
         if (!fields.files && t.files.length) { const f = normalize('files', t.files); if (f) fields.files = f }
       } catch (e) { throw fail(e instanceof TorrentError ? e.message : 'the .torrent file could not be read') }
     }
+    stopped(run)
     return fields
   }
 

@@ -29,7 +29,7 @@ import { listRepo, assemble, INDEX_FILE } from '../js/plugin-repo.js'
 import { checkFixture, runFixture } from '../js/source-fixture.js'
 import { createSource } from '../js/source-run.js'
 import { checkRequest, send } from '../js/plugin-net.js'
-import { plainFileIn } from '../js/plugin-paths.js'
+import { plainFileIn, plainDirIn } from '../js/plugin-paths.js'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const repoRoot = resolve(process.env.MOTE_PLUGINS_REPO || root) // validate a plugin repository other than this one
@@ -40,6 +40,11 @@ async function readPlain (inside, path) {
   const why = await plainFileIn(resolve(inside), resolve(path), { lstat, realpath, sep })
   if (why) throw new Error(`${relative(resolve(inside), resolve(path)) || basename(path)}: not read, ${why}`)
   return readFile(path)
+}
+async function listPlain (inside, path) {
+  const why = await plainDirIn(resolve(inside), resolve(path), { lstat, realpath, sep })
+  if (why) throw new Error(`${relative(resolve(inside), resolve(path)) || basename(path)}: not read, ${why}`)
+  return readdir(path)
 }
 
 // The page's repository reader, pointed at the disk: base is a directory URL; nothing outside `inside`.
@@ -68,22 +73,26 @@ async function packageOf (dir) {
   return again
 }
 
-// A file under the plugin's fixtures/, never outside it.
+// A file under the plugin's fixtures/, never outside it; checked from the plugin directory down, so a
+// fixtures/ that is itself a link is refused too.
 const fixtureReader = dir => async file => {
   const base = resolve(dir, 'fixtures')
   const path = resolve(base, file)
   if (!path.startsWith(base + sep)) throw new Error(`${file} is outside fixtures/`)
-  return new Uint8Array(await readPlain(base, path))
+  return new Uint8Array(await readPlain(dir, path))
 }
 
 async function fixturesOf (dir) {
   const fdir = join(dir, 'fixtures')
   let names
-  try { names = (await readdir(fdir)).filter(n => n.endsWith('.json')).sort() } catch { return [] }
+  try { await stat(fdir) } catch { return [] } // no fixtures/
+  names = (await listPlain(dir, fdir)).filter(n => n.endsWith('.json')).sort()
   const out = []
   for (const n of names) {
     let json
-    try { json = JSON.parse((await readPlain(fdir, join(fdir, n))).toString('utf8')) } catch { out.push({ name: n, errors: ['not valid JSON'] }); continue }
+    let text
+    try { text = (await readPlain(dir, join(fdir, n))).toString('utf8') } catch (e) { out.push({ name: n, errors: [e.message] }); continue }
+    try { json = JSON.parse(text) } catch { out.push({ name: n, errors: ['not valid JSON'] }); continue }
     if (json?.['mote-fixture'] == null) continue // a saved answer, not a fixture
     const { fixture, errors } = checkFixture(json)
     out.push({ name: n, fixture, errors })
@@ -163,7 +172,11 @@ async function dryRun (args) {
     // one fixture
     const r = await packageOf(dir)
     if (!r.ok) throw new Error(r.errors.join('; '))
-    const json = JSON.parse(await readPlain(resolve(dir, 'fixtures'), resolve(dir, 'fixtures', basename(second))).then(b => b.toString('utf8')).catch(() => readFile(resolve(second), 'utf8')))
+    // a fixture inside the plugin directory as named, else fixtures/<name>; always the guarded read, and a
+    // refusal is final (never retried some other way)
+    const named = resolve(second)
+    const at = named.startsWith(resolve(dir) + sep) ? named : resolve(dir, 'fixtures', basename(second))
+    const json = JSON.parse((await readPlain(dir, at)).toString('utf8'))
     const { fixture, errors } = checkFixture(json)
     if (!fixture) throw new Error(errors.join('; '))
     const def = r.pkg.sources?.[fixture.source]
@@ -180,7 +193,7 @@ async function dryRun (args) {
   const kind = flag(rest, '--kind')
   if (!response) throw new Error('dry-run needs --response <saved answer> (or a fixture file)')
   const { def, pkg } = await sourceOf(dir, second)
-  const body = new Uint8Array(await readFile(resolve(response)))
+  const body = new Uint8Array(await readPlain(dirname(resolve(response)), resolve(response))) // a file the author named, but never through a link
   const fixture = { 'mote-fixture': 1, source: def.id, run: what, input: what === 'list' ? { list: rest[0] } : { query: rest.join(' '), kind }, responses: [{ file: 'x' }], expect: {} }
   const out = await runFixture(def, fixture, pkg.manifest.hosts, async () => body)
   for (const u of out.requests) console.log('request ' + u)

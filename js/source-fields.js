@@ -99,15 +99,22 @@ export const FIELDS = {
   trackers: { type: 'trackers', count: 8, max: 300, group: 'link', stored: false }
 }
 export const FIELD_NAMES = Object.keys(FIELDS)
+// text cut to at most n UTF-16 units, never between the two halves of a character (a lone half cannot be
+// encoded into a link: encodeURIComponent throws)
+export const cutText = (s, n) => { const t = s.slice(0, n); const c = t.charCodeAt(t.length - 1); return c >= 0xd800 && c <= 0xdbff ? t.slice(0, -1) : t }
+// a plain value a site may send for text: never an object (whose conversion can throw or lie)
+const plain = x => typeof x === 'string' || typeof x === 'number' || typeof x === 'boolean'
+// days in a month (m 1-12)
+export const daysIn = (y, m) => new Date(Date.UTC(y, m, 0)).getUTCDate()
 // text cut to at most n characters, at the last space (no pattern: /\s+\S*$/ is quadratic on many spaces)
-const cutAtWord = (s, n) => { const t = s.slice(0, n); const at = t.lastIndexOf(' '); return (at > 0 ? t.slice(0, at) : t).trimEnd() }
+const cutAtWord = (s, n) => { const t = cutText(s, n); const at = t.lastIndexOf(' '); return (at > 0 ? t.slice(0, at) : t).trimEnd() }
 
 const clean = s => String(s).replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, ' ').replace(/\s+/g, ' ').trim()
 const asText = (v, max) => {
-  if (Array.isArray(v)) v = v.find(x => x != null && String(x).trim() !== '')
-  if (v == null || typeof v === 'object') return undefined
+  if (Array.isArray(v)) v = v.find(x => plain(x) && String(x).trim() !== '')
+  if (!plain(v)) return undefined
   const s = clean(v)
-  return s ? s.slice(0, max) : undefined
+  return s ? cutText(s, max) : undefined
 }
 const asNumber = v => {
   if (Array.isArray(v)) v = v[0]
@@ -157,7 +164,7 @@ export function parseDateParts (v) {
   if (m) {
     const y = +m[1]; const mo = m[2] ? +m[2] : undefined; const d = m[3] ? +m[3] : undefined
     if (mo != null && (mo < 1 || mo > 12)) return null
-    if (d != null && (d < 1 || d > 31)) return null
+    if (d != null && (d < 1 || d > daysIn(y, mo))) return null // 2023-02-29 is no day
     let t
     if (m[4] != null) {
       const ms = Date.UTC(y, mo - 1, d, +m[4], +m[5], +(m[6] || 0)) - offsetMs(m[7])
@@ -245,7 +252,8 @@ export function normalize (name, v, ctx = {}) {
     }
     case 'year': {
       const x = Array.isArray(v) ? v[0] : v
-      const p = typeof x === 'number' ? { y: x } : parseDateParts(String(x ?? '').trim().slice(0, 64)) || (/^\s*(\d{4})\b/.exec(String(x ?? '')) ? { y: +/^\s*(\d{4})/.exec(String(x))[1] } : null)
+      if (!plain(x)) return undefined
+      const p = typeof x === 'number' ? { y: x } : parseDateParts(String(x).trim().slice(0, 64)) || (/^\s*(\d{4})\b/.exec(String(x).slice(0, 64)) ? { y: +/^\s*(\d{4})/.exec(String(x))[1] } : null)
       return p && Number.isInteger(p.y) && p.y >= 1800 && p.y <= 2200 ? p.y : undefined
     }
     case 'date': {

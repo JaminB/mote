@@ -259,6 +259,24 @@ describe('plugin-store: storage accounting under overlapping calls', () => {
     expect(await kv.get('k')).toBe('v')
     expect(await kv.keys()).toEqual(['k'])
   })
+  // CodeRabbit on 572b795: a write queued before a removal could land after its sweep and outlive it
+  it('a removal waits for writes already queued, sweeps after them, and refuses writes asked for later', async () => {
+    const g = gated()
+    const store = createPluginStore(g.be)
+    const kv = store.kv('org.a.x')
+    const one = kv.set('a', 1)
+    const two = kv.set('b', 2)
+    await settle()
+    const removed = store.remove('org.a.x')
+    await expect(kv.set('c', 3)).rejects.toThrow('being removed')
+    await expect(kv.delete('a')).rejects.toThrow('being removed')
+    for (let n = 0; n < 20; n++) { await settle(); while (g.gates.length) g.gates.shift().go() }
+    await Promise.all([one, two, removed])
+    expect((await g.mem.keys('pdata')).filter(k => k.startsWith('org.a.x\n'))).toEqual([])
+    const later = kv.set('d', 4) // a later install of the same id starts afresh
+    for (let n = 0; n < 5; n++) { await settle(); while (g.gates.length) g.gates.shift().go() }
+    expect(await later).toBe(true)
+  })
   it('a failed first read of the sizes is tried again, not kept', async () => {
     const mem = pluginMemory()
     await mem.put('pdata', 'org.a.x\nk', '1')

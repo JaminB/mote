@@ -223,7 +223,7 @@ describe('source-def: refused, with the reason', () => {
     bad(d => { d.search.keep = [{ field: 'id', present: true, not: 'no' }] }, '"not" must be true or false')
     const ok = check(d => { d.search.keep = [{ field: 'id', matches: '^a', flags: 'i', not: true }, { value: 'size', below: 10 }, { field: 'title', contains: '{query}' }, { field: 'id', in: ['a', 1] }] })
     expect(ok.errors).toEqual([])
-    expect(ok.def.search.keep[0]).toEqual({ op: 'matches', arg: '^a', not: true, field: 'id' })
+    expect(ok.def.search.keep[0]).toEqual({ op: 'matches', arg: '^a', not: true, flags: 'i', field: 'id' })
   })
   it('transforms', () => {
     const t = (...pipe) => d => { d.search.fields.year = { path: 'y', pipe } }
@@ -385,5 +385,22 @@ describe('source-def: a fixed path says exactly what it means', () => {
       expect(check(d => { d.requests.search.url = url }).errors.join(' '), url).toMatch(/backslash|escaped/)
     }
     expect(check(d => { d.requests.search.url = 'https://example.org/a%20b/c' }).errors).toEqual([])
+  })
+})
+
+// CodeRabbit on 572b795
+describe('source-def: paging and flags', () => {
+  const base = (search, url = { url: 'https://example.org/api', query: { q: '{query}' }, response: 'json' }) => ({ 'mote-source': 1, id: 'x', name: 'x', description: 'x', kinds: ['movie'], requests: { search: url }, search })
+  it('a paging var must reach the request, directly or through a var the request uses', () => {
+    const paged = vars => ({ request: 'search', vars, paging: { type: 'page', size: 10 }, rows: 'r', fields: { title: 't' } })
+    expect(validateDefinition(base(paged({ p: { var: 'page' } })), { hosts: ['example.org'] }).errors.join()).toMatch('paging needs the request to use')
+    expect(validateDefinition(base(paged({ p: { var: 'page' } }), { url: 'https://example.org/api', query: { q: '{query}', n: '{p}' }, response: 'json' }), { hosts: ['example.org'] }).errors).toEqual([])
+    expect(validateDefinition(base(paged({ p: { var: 'page' }, n: { var: 'p' } }), { url: 'https://example.org/api', query: { q: '{query}', n: '{n}' }, response: 'json' }), { hosts: ['example.org'] }).errors).toEqual([])
+    expect(validateDefinition(base(paged({}), { url: 'https://example.org/api', query: { q: '{query}', n: '{page}' }, response: 'json' }), { hosts: ['example.org'] }).errors).toEqual([])
+  })
+  it('keeps the i flag of a condition', () => {
+    const r = validateDefinition(base({ request: 'search', rows: 'r', fields: { title: 't' }, keep: [{ field: 'title', matches: '^film$', flags: 'i' }, { field: 'title', matches: '^x' }] }), { hosts: ['example.org'] })
+    expect(r.def.search.keep[0].flags).toBe('i')
+    expect(r.def.search.keep[1].flags).toBeUndefined()
   })
 })

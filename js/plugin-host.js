@@ -39,9 +39,13 @@ export function createPluginHost (opts) {
     plugins.clear()
     // a removal a previous visit could not finish: done now, before anything is listed
     await store.finishRemovals?.().catch(() => {})
+    // one that still could not be finished is listed as being removed and never runs (remove it again)
+    const pending = new Set(await store.pendingRemovals?.().catch(() => []) || [])
     for (const rec of await store.list()) {
       const ended = rec.enabled && rec.ended
-      plugins.set(rec.id, { rec, state: ended ? 'crashed' : initial(rec), reason: ended ? 'it stopped last time: ' + String(rec.ended.reason).slice(0, 300) : null, errors: [], pkg: null, run: null, local: null })
+      const p = { rec, state: ended ? 'crashed' : initial(rec), reason: ended ? 'it stopped last time: ' + String(rec.ended.reason).slice(0, 300) : null, errors: [], pkg: null, run: null, local: null, gen: 0, removing: false }
+      if (pending.has(rec.id)) Object.assign(p, { removing: true, state: 'removing', reason: 'its removal did not finish; remove it again' })
+      plugins.set(rec.id, p)
     }
     changed()
   }
@@ -54,7 +58,8 @@ export function createPluginHost (opts) {
 
   function stop (id, reason = 'stopped') {
     const p = plugins.get(id)
-    if (p) { p.local?.stop?.(); p.local = null } // a search still running ends at its next step
+    // a search still running ends at its next step; an interpreter still being prepared is not kept
+    if (p) { p.local?.stop?.(); p.local = null; p.gen = (p.gen || 0) + 1 }
     if (!p?.run) return
     const run = p.run
     p.run = null
@@ -66,6 +71,7 @@ export function createPluginHost (opts) {
   }
   function crash (p, reason) {
     stop(p.rec.id, reason)
+    if (p.removing) return // a removal is under way: never write the record back
     set(p, 'crashed', reason)
     p.rec = { ...p.rec, ended: { reason: String(reason).slice(0, 300), at: now() } }
     store.put(p.rec).catch(() => {})
@@ -89,6 +95,7 @@ export function createPluginHost (opts) {
   function startable (id) {
     const p = plugins.get(id)
     if (!p) throw new PluginError('not-found', 'no such plugin')
+    if (p.removing) throw new PluginError('not-found', `${p.rec.name} is being removed`)
     if (!p.rec.enabled) throw new PluginError('disabled', `${p.rec.name} is turned off`)
     if (held) throw new PluginError('held', 'plugins wait until you leave the plugins section or start one there')
     if (p.state === 'crashed') throw new PluginError('crashed', `${p.rec.name} stopped: ${p.reason}. Restart it in plugins.`)
@@ -100,8 +107,11 @@ export function createPluginHost (opts) {
   async function local (id) {
     const p = startable(id)
     if (p.local) return p.local
+    const gen = p.gen
     const pkg = await verified(p)
     if (!pkg) throw new PluginError('invalid', `${p.rec.name} failed its checks: ${p.reason}`)
+    // stopped, turned off, updated or removed while the package was checked: this preparation is stale
+    if (p.gen !== gen || plugins.get(id) !== p || p.removing || !p.rec.enabled) throw new PluginError('stopped', `${p.rec.name} was stopped`)
     if (p.local) return p.local
     const granted = new Set(p.rec.granted.permissions)
     const plugin = { id, name: p.rec.name, manifest: pkg.manifest, granted, pkg }
@@ -176,7 +186,9 @@ export function createPluginHost (opts) {
     if (m && bySources(m, method, args[0])) {
       const l = await local(id)
       if (typeof l[method] !== 'function') throw new PluginError('unsupported', `${plugins.get(id).rec.name} does not provide ${method}`)
-      return timed(l[method](...args), timeout, method)
+      // the call's deadline also stops its work: an Open that timed out must not open later
+      const ctl = new AbortController()
+      return timed(l[method](args[0], { signal: ctl.signal }), timeout, method).catch(err => { ctl.abort(); throw err })
     }
     const run = await start(id)
     if (!run.provides.includes(method)) throw new PluginError('unsupported', `${plugins.get(id).rec.name} does not provide ${method}`)
@@ -192,6 +204,8 @@ export function createPluginHost (opts) {
   function emitTo (id, name, data) { if (subs.get(id)?.has(name)) plugins.get(id)?.run?.channel?.notify(name, data) }
 
   async function save (p) { await store.put(p.rec); changed() }
+  // nothing but a repeated removal touches a plugin being removed (a write would bring its record back)
+  const notRemoving = p => { if (p.removing) throw new PluginError('not-found', `${p.rec.name} is being removed`) }
 
   /** pkg: a checked package; granted: what the user agreed to ({ permissions, hosts }). */
   async function install (pkg, { source, granted }) {
@@ -224,6 +238,7 @@ export function createPluginHost (opts) {
   async function update (pkg, { source, granted = null }) {
     const p = plugins.get(pkg.manifest.id)
     if (!p) throw new PluginError('not-found', 'not installed')
+    notRemoving(p)
     if (grantDiff(granted || p.rec.granted, pkg.manifest).consent) throw new PluginError('consent', 'this update asks for more than was agreed to')
     const m = pkg.manifest
     // stored first: memory changes only once the new record is durable
@@ -252,10 +267,13 @@ export function createPluginHost (opts) {
   async function remove (id) {
     const p = plugins.get(id)
     if (!p) return false
+    // marked before anything else: from here it cannot start, and a crash cannot write its record back
+    p.removing = true
     stop(id, 'removed')
-    // forgotten only once the store has deleted it: a failed removal stays listed and can be repeated
-    // (and is finished at the next start, plugin-store.js)
-    await store.remove(id)
+    set(p, 'removing', null)
+    // forgotten only once the store has deleted it: a failed removal stays listed, out of use, and can be
+    // repeated (and is finished at the next start, plugin-store.js)
+    try { await store.remove(id) } catch (err) { set(p, 'removing', 'its removal did not finish; remove it again'); throw err }
     plugins.delete(id)
     changed()
     return true
@@ -264,6 +282,7 @@ export function createPluginHost (opts) {
   async function setEnabled (id, on) {
     const p = plugins.get(id)
     if (!p) return
+    notRemoving(p)
     if (!on) stop(id, 'turned off')
     p.rec = { ...fresh(p.rec), enabled: !!on }
     if (p.state !== 'invalid') { p.state = initial(p.rec); p.reason = null }
@@ -274,6 +293,7 @@ export function createPluginHost (opts) {
   async function restart (id) {
     const p = plugins.get(id)
     if (!p) return
+    notRemoving(p)
     stop(id, 'restarted')
     p.pkg = null // check the stored package again
     p.errors = []
@@ -286,6 +306,7 @@ export function createPluginHost (opts) {
   async function setSettings (id, values) {
     const p = plugins.get(id)
     if (!p) return
+    notRemoving(p)
     p.rec = { ...p.rec, settings: { ...p.rec.settings, ...pick(values, p.rec.manifest) } }
     await save(p)
     emitTo(id, 'settings', p.rec.settings)

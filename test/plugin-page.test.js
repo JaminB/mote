@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { settingInput, blobBucket, thumbPicture, providerState, IMAGE_FETCH, imageAnswerOk, IMAGE_LIMITS, imageType, safeImage as safeImg, hostWords, reduceMagnet, reduceLink, sourceLink, linkRules, LINK_NAME_MAX, sourceText, consentModel, rowModel, searchResults, safeImage, classifyPass, nextInTorrent, sizeWords, removeModel, STATE_TEXT } from '../js/plugin-page.js'
+import { readImage, providerPageDone, providerPageFailed, PROVIDER_ROWS, settingInput, blobBucket, thumbPicture, providerState, IMAGE_FETCH, imageAnswerOk, IMAGE_LIMITS, imageType, safeImage as safeImg, hostWords, reduceMagnet, reduceLink, sourceLink, linkRules, LINK_NAME_MAX, sourceText, consentModel, rowModel, searchResults, safeImage, classifyPass, nextInTorrent, sizeWords, removeModel, STATE_TEXT } from '../js/plugin-page.js'
 import { validateManifest } from '../js/plugin-manifest.js'
 import { encodeLink, encodeShare, KNOWN_TRACKERS, parseMagnet } from '../js/codec.js'
 import { toClassify } from '../js/plugin-registry.js'
@@ -325,6 +325,30 @@ describe('plugin-page: a provider\'s section', () => {
     expect(providerState({ pages: [{}], more: false })).toBe('list')
     expect(providerState({ loading: true, pages: [{}] })).toBe('list')
   })
+  // CodeRabbit on 572b795: a page of 50 lost rows 31-50; a stopped search was kept as an error; an
+  // error after an empty page with more hid the button that retries it
+  it('keeps the whole page a provider gives (up to the page limit), within the cap for one search', () => {
+    expect(PROVIDER_ROWS).toBeGreaterThanOrEqual(100)
+    const rec = { pages: [], more: false, page: 0, err: 'old', loading: true }
+    providerPageDone(rec, { items: Array.from({ length: 50 }, (_, i) => ({ title: 't' + i })), more: true }, 1)
+    expect(rec).toMatchObject({ more: true, page: 1, err: null })
+    expect(rec.pages).toHaveLength(50)
+    for (let p = 2; p < 9; p++) providerPageDone(rec, { items: Array.from({ length: 50 }, () => ({})), more: true }, p)
+    expect(rec.pages).toHaveLength(300)
+    expect(rec.more).toBe(false)
+  })
+  it('a stopped search is not an error: a first page is forgotten (asked again on return), a later one can be asked again', () => {
+    const stopped = Object.assign(new Error('the search was stopped'), { stopped: true })
+    expect(providerPageFailed({ pages: [], more: false, page: 0 }, stopped, 1)).toBe('forget')
+    const rec = { pages: [{}], more: true, page: 1, err: null }
+    expect(providerPageFailed(rec, stopped, 2)).toBe('keep')
+    expect(rec).toMatchObject({ err: null, more: true, page: 1 })
+    expect(providerPageFailed(rec, new Error('down'), 2)).toBe('keep')
+    expect(rec.err).toBe('down')
+    const empty = { pages: [], more: true, page: 1, err: 'down' }
+    expect(providerState(empty)).toBe('list') // the error shows with the button that retries page 2
+    expect(providerState({ pages: [], more: false, err: 'down' })).toBe('error')
+  })
 })
 
 describe('plugin-page: picture URLs made for one screen', () => {
@@ -358,6 +382,7 @@ describe('plugin-page: library pictures in a plugin screen', () => {
     const cache = new Map([['aa:1', 'data:x'], ['bb', null]])
     const cached = k => cache.get(k)
     expect(thumbPicture('aa:1', cached)).toEqual({ url: 'data:x', cold: null })
+    expect(thumbPicture('aa:01', cached)).toEqual({ url: 'data:x', cold: null }) // the index as a number (CodeRabbit on 572b795)
     expect(thumbPicture('bb', cached)).toEqual({ url: null, cold: null })
     expect(thumbPicture('cc:2', cached)).toEqual({ url: null, cold: 'cc:2' }) // not read from IndexedDB yet
     expect(thumbPicture('cc', cached)).toEqual({ url: null, cold: 'cc' })
@@ -368,5 +393,35 @@ describe('plugin-page: a setting\'s input', () => {
   it('a number setting takes any number (the host accepts 1.5), a text setting is text', () => {
     expect(settingInput({ type: 'number' })).toEqual({ type: 'number', step: 'any' })
     expect(settingInput({ type: 'text' })).toEqual({ type: 'text', step: null })
+  })
+})
+
+// CodeRabbit on 572b795: with no Content-Length the whole answer was buffered before the size check
+describe('plugin-page: reading a picture', () => {
+  const streamOf = (n, onPull) => new ReadableStream({ pull (c) { onPull(); c.enqueue(new Uint8Array(64 * 1024)); if (--n <= 0) c.close() } })
+  it('reads at most the limit (plus one chunk) of an answer without a length, and refuses it', async () => {
+    let pulled = 0
+    const res = new Response(streamOf(1000, () => pulled++), { status: 200, headers: { 'content-type': 'image/png' } })
+    expect(await readImage(res)).toBe(null)
+    expect(pulled * 64 * 1024).toBeLessThanOrEqual(IMAGE_LIMITS.bytes + 3 * 64 * 1024)
+  })
+  it('refuses a wrong status or type before reading, keeps a picture within the limit', async () => {
+    let pulled = 0
+    expect(await readImage(new Response(streamOf(2, () => pulled++), { status: 404, headers: { 'content-type': 'image/png' } }))).toBe(null)
+    expect(await readImage(new Response(streamOf(2, () => pulled++), { status: 200, headers: { 'content-type': 'text/html' } }))).toBe(null)
+    expect(pulled).toBeLessThanOrEqual(2)
+    const ok = await readImage(new Response(new Uint8Array(1000), { status: 200, headers: { 'content-type': 'image/jpeg; x=1' } }))
+    expect(ok.bytes.length).toBe(1000)
+    expect(ok.type).toBe('image/jpeg')
+    expect(await readImage(new Response(new Uint8Array(IMAGE_LIMITS.bytes), { status: 200, headers: { 'content-type': 'image/png' } }))).not.toBe(null)
+    expect(await readImage(new Response('x', { status: 200, headers: { 'content-type': 'image/png', 'content-length': String(IMAGE_LIMITS.bytes + 1) } }))).toBe(null)
+  })
+})
+
+describe('plugin-page: a link from a name with a broken character', () => {
+  it('mends the name and keeps the link (CodeRabbit on 572b795)', () => {
+    const l = sourceLink({ infoHash: 'c'.repeat(40), title: 'a'.repeat(199) + '\uD83D', trackers: [] }, { hosts: [], trackers: false })
+    expect(l.hash).toBe('c'.repeat(40))
+    expect(l.magnet).toMatch('dn=')
   })
 })

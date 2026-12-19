@@ -33,6 +33,10 @@ export function checkFixture (json) {
   if (!isObj(json.expect)) errors.push('"expect" must say what comes out (count, more, items)')
   else {
     for (const k of Object.keys(json.expect)) if (!['count', 'more', 'items', 'fields', 'error'].includes(k)) errors.push(`unknown key "expect.${k}"`)
+    // what a run gives: a detail gives fields, a search or a list gives rows; an expectation the run cannot
+    // meet would otherwise be skipped and pass
+    const fits = json.run === 'detail' ? ['fields', 'error'] : ['count', 'more', 'items', 'error']
+    for (const k of Object.keys(json.expect)) if (['count', 'more', 'items', 'fields'].includes(k) && !fits.includes(k)) errors.push(json.run === 'detail' ? `a detail fixture expects "fields", not "${k}"` : `a ${json.run} fixture expects rows (count, more, items), not "fields"`)
     for (const it of [...(json.expect.items || []), ...(json.expect.fields ? [json.expect.fields] : [])]) {
       if (!isObj(it)) { errors.push('expected rows are objects of standard fields'); continue }
       for (const f of Object.keys(it)) if (!FIELDS[f]) errors.push(`"${f}" in "expect" is not a standard field`)

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { plainFileIn } from '../js/plugin-paths.js'
+import { plainFileIn, plainDirIn } from '../js/plugin-paths.js'
 
 // Security review #7: the author tooling followed symbolic links out of a plugin directory.
 const fakeFs = tree => ({
@@ -29,5 +29,21 @@ describe('plugin-paths: what the author tooling may read', () => {
     expect(await plainFileIn('/r/p', '/r/p/none', fs)).toMatch('does not exist')
     expect(await plainFileIn('/r/p', '/r/p/odd', fs)).toMatch('outside') // a hard-to-see redirection
     expect(await plainFileIn('/r/p', '/r/p/a.json', { ...fs, realpath: async () => { throw new Error('x') } })).toMatch('does not exist')
+  })
+})
+
+// CodeRabbit on 572b795: only the children were checked, so a root that is a link carried every check elsewhere
+describe('plugin-paths: the root itself', () => {
+  it('refuses a root that is a link or not a directory; a directory to list is checked the same way', async () => {
+    const fs = fakeFs({ '/r/p': 'dir', '/r/p/fixtures': 'link', '/r/p/fixtures/x.json': 'file', '/r/l': 'link', '/r/l/a.json': 'file', '/r/f': 'file', '/r/p/d': 'dir', '/r/p/d/f': 'file' })
+    expect(await plainFileIn('/r/l', '/r/l/a.json', fs)).toMatch('symbolic link')
+    expect(await plainFileIn('/r/p/fixtures', '/r/p/fixtures/x.json', fs)).toMatch('symbolic link')
+    expect(await plainFileIn('/r/p', '/r/p/fixtures/x.json', fs)).toMatch('symbolic link')
+    expect(await plainFileIn('/r/f', '/r/f/x', fs)).toMatch('not a directory')
+    expect(await plainFileIn('/r/none', '/r/none/x', fs)).toMatch('does not exist')
+    expect(await plainDirIn('/r/p', '/r/p/fixtures', fs)).toMatch('symbolic link')
+    expect(await plainDirIn('/r/p', '/r/p/d', fs)).toBe(null)
+    expect(await plainDirIn('/r/p', '/r/p', fs)).toBe(null)
+    expect(await plainDirIn('/r/p', '/r/p/d/f', fs)).toMatch('not a directory')
   })
 })

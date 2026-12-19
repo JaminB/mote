@@ -73,3 +73,21 @@ describe('source-torrent: only canonical files', () => {
     expect((await torrentInfo(ok, sha1)).name).toBe('a')
   })
 })
+
+// CodeRabbit on 572b795
+describe('source-torrent: byte-exact keys and lengths', () => {
+  const te = new TextEncoder()
+  const P = 'x'.repeat(20)
+  it('a length is decimal digits only (1e1 is not 10)', async () => {
+    await expect(torrentInfo(te.encode('d4:infod6:lengthi1e4:name1e1:abcdefghij6:pieces20:' + P + 'ee'), sha1)).rejects.toThrow('bad string')
+    expect((await torrentInfo(te.encode('d4:infod6:lengthi1e4:name10:abcdefghij6:pieces20:' + P + 'ee'), sha1)).name).toBe('abcdefghij')
+  })
+  it('"info" is found by its exact bytes: a BOM-prefixed key is another key, and the hash and the name come from one dictionary', async () => {
+    const first = 'd6:lengthi1e4:name1:a6:pieces20:' + P + 'e'
+    const bom = '\uFEFFinfo' // 7 bytes in UTF-8, sorts after "info"
+    const b = te.encode('d4:info' + first + '7:' + bom + 'd6:lengthi999e4:name5:other6:pieces20:' + 'y'.repeat(20) + 'ee')
+    const t = await torrentInfo(b, sha1)
+    expect(t.infoHash).toBe(await sha1(te.encode(first)))
+    expect(t).toMatchObject({ name: 'a', size: 1 })
+  })
+})

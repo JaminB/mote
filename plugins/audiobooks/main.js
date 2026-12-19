@@ -32,22 +32,29 @@ exports.view = async function ({ path }) {
   const parts = path ? path.split('/') : []
   if (parts[0] === 'book' && /^[0-9a-f]{40}$/.test(parts[1] || '')) return bookView(parts[1])
   if (parts[0] === 'find') return findView()
-  return shelfView()
+  if (parts[0] === 'page' && /^\d{1,4}$/.test(parts[1] || '')) return shelfView(+parts[1])
+  return shelfView(0)
 }
 
-async function shelfView () {
+// One screen of the shelf holds PAGE books: the host refuses a screen of more than 2000 components, and
+// each book's progress is one call (it stops a plugin that makes more than 120 in a burst). Every book
+// is on some page; earlier/later move between them.
+const PAGE = 60
+
+async function shelfView (page) {
   const settings = await mote.settings.get()
   const list = (await mote.library.annotated()).filter(b => b.annotation && b.annotation.kind === 'audiobook')
   if (!list.length) {
     return { type: 'stack', children: [nav('shelf'), { type: 'heading', level: 1, text: 'audiobooks' }, { type: 'empty', text: 'No audiobooks in the library yet. Items with .m4b files, chapter folders or LibriVox recordings show up here.' }] }
   }
-  // progress needs each book's file list: read it for the 60 newest books only (each read is one call,
-  // and the host stops a plugin that makes more than 120 in a burst); every book is still on a shelf
+  // newest first; this page's books only, each with its progress (read from its file list)
   list.sort((a, b) => (b.opened || b.added) - (a.opened || a.added))
+  const pages = Math.ceil(list.length / PAGE)
+  page = Math.min(page, pages - 1)
   const detailed = []
-  for (const [n, b] of list.entries()) {
+  for (const b of list.slice(page * PAGE, (page + 1) * PAGE)) {
     let p = null
-    if (n < 60) try { p = books.progress(books.chapters(await mote.library.get(b.h, { files: true }))) } catch { /* removed meanwhile */ }
+    try { p = books.progress(books.chapters(await mote.library.get(b.h, { files: true }))) } catch { /* removed meanwhile */ }
     detailed.push(Object.assign({}, b, { progress: p }))
   }
   const going = detailed.filter(b => b.progress && b.progress.started && b.progress.done < 0.97)
@@ -61,8 +68,15 @@ async function shelfView () {
     action: { route: 'book/' + b.h }
   })
   const out = [nav('shelf'), { type: 'heading', level: 1, text: 'audiobooks', count: list.length }]
-  if (going.length) out.push({ type: 'shelf', title: 'continue', square: true, children: going.slice(0, 12).map(tile) })
+  if (going.length && page === 0) out.push({ type: 'shelf', title: 'continue', square: true, children: going.slice(0, 12).map(tile) })
   for (const s of books.shelves(detailed, settings.group)) out.push({ type: 'shelf', title: s.title, count: s.books.length, square: true, children: s.books.map(tile) })
+  if (pages > 1) {
+    const move = []
+    if (page > 0) move.push({ type: 'button', label: 'earlier', action: { route: page === 1 ? '' : 'page/' + (page - 1) } })
+    move.push({ type: 'text', text: `page ${page + 1} of ${pages}`, tone: 'dim' })
+    if (page < pages - 1) move.push({ type: 'button', label: 'later', action: { route: 'page/' + (page + 1) } })
+    out.push({ type: 'row', children: move })
+  }
   return { type: 'stack', children: out }
 }
 

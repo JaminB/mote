@@ -176,3 +176,37 @@ describe('source-regex: the caller\'s clock is consulted while a pattern runs', 
     expect(() => r.exec('ab'.repeat(8000), 0, { steps: REGEX_LIMITS.steps, check: () => { throw new Error('late') } })).toThrow('late')
   })
 })
+
+// CodeRabbit on 572b795: a zero-count repeat emits nothing, so the size estimate was 0 while the
+// compiler still walked the subtree once per enclosing repetition. The compiler counts its own work now.
+describe('source-regex: compiling is bounded for every shape', () => {
+  it('nested repeats around a zero-count repeat are refused quickly', () => {
+    for (const p of ['(?:(?:(?:a{0}){100}){100}){100}', '(?:(?:(?:a{0,0}){100}){100}){100}', '(?:(?:(?:(?:a{0})){99}){99}){99}x', '(?:(?:(?:(?:(?:a{0}){100}){100}){100}){100}){100}']) {
+      const t = performance.now()
+      expect(() => compilePattern(p), p).toThrow(/nothing|too large|too much work/)
+      expect(performance.now() - t, p).toBeLessThan(50)
+    }
+    expect(compilePattern('a{0}b').exec('b', 0, { steps: 1000 })).toBeTruthy() // a lone {0} still means nothing
+  })
+  it('fuzz: random nestings of repeats, groups and alternations compile or are refused within 50 ms', () => {
+    let seed = 7
+    const rnd = n => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed % n }
+    const atoms = ['a', '', '^', '\\b', '[a-z]', '.', 'a{0}', '(?:)', '()']
+    const quants = ['', '*', '+', '?', '{0}', '{0,0}', '{2}', '{0,3}', '{100}', '{99,100}', '{1,}']
+    const build = d => {
+      if (d === 0) return atoms[rnd(atoms.length)]
+      const k = rnd(3)
+      const inner = k === 0 ? build(d - 1) + build(d - 1) : k === 1 ? build(d - 1) + '|' + build(d - 1) : build(d - 1)
+      return '(?:' + inner + ')' + quants[rnd(quants.length)]
+    }
+    let worst = 0
+    for (let n = 0; n < 3000; n++) {
+      const p = build(1 + rnd(5))
+      if (p.length > REGEX_LIMITS.pattern) continue
+      const t = performance.now()
+      try { compilePattern(p) } catch (e) { if (!(e instanceof PatternError)) throw e }
+      worst = Math.max(worst, performance.now() - t)
+    }
+    expect(worst).toBeLessThan(50)
+  })
+})

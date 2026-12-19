@@ -87,30 +87,40 @@ export function createDeclarative (plugin, { page = null, now, sleep, clock: per
   // one before it (the user typed on), and stop() stops them all (the plugin was stopped or removed).
   const running = new Set()
   const searching = new Map() // provider -> its current search's controller
-  async function stoppable (fn, provider = null) {
+  // outer: the caller's own signal (the host's deadline for this call, a whole view's scope): it stops
+  // this run too
+  async function stoppable (fn, provider = null, outer = null) {
     const ctl = new AbortController()
     if (provider != null) { searching.get(provider)?.abort(); searching.set(provider, ctl) }
     running.add(ctl)
-    try { return await fn(ctl.signal) } finally {
+    const follow = () => ctl.abort()
+    if (outer?.aborted) ctl.abort(); else outer?.addEventListener('abort', follow, { once: true })
+    try {
+      if (ctl.signal.aborted) throw halted()
+      return await fn(ctl.signal)
+    } finally {
       running.delete(ctl)
+      outer?.removeEventListener('abort', follow)
       if (provider != null && searching.get(provider) === ctl) searching.delete(provider)
     }
   }
+  const halted = () => Object.assign(new PluginError('stopped', 'the search was stopped'), { stopped: true })
+  const wasStopped = (err, signal) => !!err?.stopped || !!signal?.aborted
   function stop () { for (const c of running) c.abort(); running.clear(); searching.clear() }
 
-  async function search ({ provider, query, page: n = 1 }) {
+  async function search ({ provider, query, page: n = 1 }, { signal: outer } = {}) {
     if (!granted.has('search')) throw new PluginError('permission', 'permission "search" was not granted')
     const input = providerInput(query)
     if (!input.query) return { items: [], more: false }
     const id = sourceOf(provider)
-    const r = await stoppable(signal => source(id).search({ query: input.query, kind: input.kind, page: n, signal }), provider)
+    const r = await stoppable(signal => source(id).search({ query: input.query, kind: input.kind, page: n, signal }), provider, outer)
     return { items: r.items.map(fields => ({ fields })), more: r.more }
   }
 
-  async function listItems (src, list) {
+  async function listItems (src, list, outer = null) {
     const k = src + '/' + list
     if (!lists.has(k)) {
-      const r = await stoppable(signal => source(src).list(list, { page: 1, signal }))
+      const r = await stoppable(signal => source(src).list(list, { page: 1, signal }), null, outer)
       lists.set(k, r.items)
     }
     return lists.get(k)
@@ -122,16 +132,21 @@ export function createDeclarative (plugin, { page = null, now, sleep, clock: per
   }
 
   // a tab of shelves: one per list; a tile opens the item's screen inside the tab
-  async function view ({ tab, path }) {
+  // One cancellation scope for the whole screen: stopped (the user left, the deadline passed), no
+  // further shelf is asked for; an ordinary shelf error is shown and the next shelf still loads.
+  async function view (arg, { signal: outer } = {}) { return stoppable(scope => viewIn(arg, scope), null, outer) }
+  async function viewIn ({ tab, path }, scope) {
     const t = tabOf(tab)
     const parts = String(path || '').split('/')
-    if (parts[0] === 'item' && parts.length === 4) return itemView(t, parts[1], parts[2], +parts[3])
+    if (parts[0] === 'item' && parts.length === 4) return itemView(t, parts[1], parts[2], +parts[3], scope)
     const out = [{ type: 'heading', level: 1, text: t.label }]
     for (const sh of t.shelves) {
       const def = pkg.sources[sh.source]
       const title = Object.hasOwn(def.lists, sh.list) ? def.lists[sh.list].label : sh.list
       let items
-      try { items = await listItems(sh.source, sh.list) } catch (err) {
+      if (scope.aborted) throw halted()
+      try { items = await listItems(sh.source, sh.list, scope) } catch (err) {
+        if (wasStopped(err, scope)) throw halted()
         out.push({ type: 'notice', text: `${title}: ${String(err.message || err).slice(0, 200)}` })
         continue
       }
@@ -149,10 +164,10 @@ export function createDeclarative (plugin, { page = null, now, sleep, clock: per
     return { type: 'stack', children: out }
   }
 
-  async function itemView (t, src, list, n) {
+  async function itemView (t, src, list, n, scope = null) {
     const back = { type: 'back', label: t.label, action: { route: '' } }
     if (!t.shelves.some(s => s.source === src && s.list === list)) return { type: 'stack', children: [back, { type: 'empty', text: 'Not found.' }] }
-    const items = await listItems(src, list)
+    const items = await listItems(src, list, scope)
     const f = Number.isInteger(n) ? items[n] : null
     if (!f) return { type: 'stack', children: [back, { type: 'empty', text: 'This item is no longer listed.' }] }
     const r = resultOf(f)
@@ -176,22 +191,25 @@ export function createDeclarative (plugin, { page = null, now, sleep, clock: per
   }
 
   // the user pressed open or add on an item screen: complete the result, then the page acts on it
-  async function event ({ tab, event: name, value }) {
+  async function event ({ tab, event: name, value }, { signal } = {}) {
     tabOf(tab)
     if (name !== 'open' && name !== 'add') return
     if (!page) throw new PluginError('unsupported', 'not available here')
     const src = String(value?.source || '')
-    const items = await listItems(src, String(value?.list || ''))
+    const items = await listItems(src, String(value?.list || ''), signal)
     const f = items[value?.n]
     if (!f) throw new PluginError('not-found', 'This item is no longer listed.')
-    const full = await resolve({ source: src, fields: f })
+    const full = await resolve({ source: src, fields: f }, { signal })
+    // the caller gave up (its deadline passed) while the detail was read: the page does not act after
+    // it has already said the action failed
+    if (signal?.aborted) throw halted()
     return name === 'open' ? page.open(full, plugin.id) : page.add(full, plugin.id)
   }
 
   /** The rest of one result (detail requests, its .torrent): what open and add need. */
-  async function resolve ({ source: src, provider, fields }) {
+  async function resolve ({ source: src, provider, fields }, { signal: outer } = {}) {
     const id = src || sourceOf(provider)
-    const full = await stoppable(signal => source(id).detail(fields || {}, { signal }))
+    const full = await stoppable(signal => source(id).detail(fields || {}, { signal }), null, outer)
     if (!full.infoHash) throw new PluginError('failed', 'the site gives no torrent for this item')
     return full
   }

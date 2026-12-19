@@ -5,9 +5,11 @@ import { consentLines, hostAllowed, compareVersions } from './plugin-manifest.js
 import { toClassify, classifyInput, claimsFrom, remember, entrySig } from './plugin-registry.js'
 import { parseMagnet, buildMagnet, decodeShare, decodeLink, KNOWN_TRACKERS } from './codec.js'
 import { resultOf, checkedFields } from './plugin-sources.js'
+import { cutText } from './source-fields.js'
+import { readCapped } from './plugin-net.js'
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v)
-const str = (v, max) => typeof v === 'string' && v.trim() ? v.replace(/\s+/g, ' ').trim().slice(0, max) : null
+const str = (v, max) => typeof v === 'string' && v.trim() ? cutText(v.replace(/\s+/g, ' ').trim(), max) : null
 
 /*
  * Links from plugins. A magnet carries addresses the torrent engine (WebTorrent, or the bridge) will
@@ -46,7 +48,7 @@ export function ownTrackerOk (t, hosts) {
 const ownTracker = ownTrackerOk
 export const LINK_NAME_MAX = 200
 const KNOWN = new Map(KNOWN_TRACKERS.map(t => [t.replace(/\/+$/, ''), t]))
-export const plainName = s => String(s || '').replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, LINK_NAME_MAX)
+export const plainName = s => cutText(String(s || '').replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, ' ').replace(/\s+/g, ' ').trim(), LINK_NAME_MAX)
 const reduced = (hash, name, trackers, rules) => {
   const own = rules?.trackers === true && Array.isArray(rules.hosts) && rules.hosts.length ? rules.hosts : null
   const tr = []
@@ -83,7 +85,8 @@ export const linkRules = granted => ({ hosts: [...(granted?.hosts || [])], track
 export function sourceLink (fields, rules) {
   if (!fields?.infoHash) return null
   const tr = Array.isArray(fields.trackers) ? fields.trackers : []
-  const dn = typeof fields.title === 'string' && fields.title ? '&dn=' + encodeURIComponent(fields.title.slice(0, LINK_NAME_MAX)) : ''
+  // a name with a broken character is mended, never a reason to lose the link (its hash is what matters)
+  const dn = typeof fields.title === 'string' && fields.title ? '&dn=' + encodeURIComponent(cutText(fields.title, LINK_NAME_MAX).toWellFormed()) : ''
   return reduceMagnet('magnet:?xt=urn:btih:' + fields.infoHash + dn + tr.map(t => '&tr=' + encodeURIComponent(t)).join(''), rules)
 }
 
@@ -122,9 +125,54 @@ export const IMAGE_FETCH = Object.freeze({ credentials: 'omit', referrerPolicy: 
  */
 export function providerState (rec) {
   if (!rec || (rec.loading && !rec.pages.length)) return 'searching'
-  if (rec.err && !rec.pages.length) return 'error'
+  if (rec.err && !rec.pages.length && !rec.more) return 'error'
   if (!rec.pages.length && !rec.more) return 'empty'
   return 'list'
+}
+
+// Rows from one page of one provider (a source definition's answer has at most 100), and from one search
+export const PROVIDER_ROWS = 100
+export const PROVIDER_TOTAL = 300
+
+/** One page arrived (res: searchResults()): every row of it kept, within the cap for one search. */
+export function providerPageDone (rec, res, page) {
+  rec.pages.push(...res.items.slice(0, Math.max(0, PROVIDER_TOTAL - rec.pages.length))) // bounded memory per search
+  rec.more = !!res.more && rec.pages.length < PROVIDER_TOTAL
+  rec.page = page
+  rec.err = null
+  return rec
+}
+
+/**
+ * One page failed. A stopped search (a newer one, the user left) is not the provider's error: a first
+ * page is forgotten so the search is asked again when the user returns ('forget'), a later page keeps
+ * the rows and "more" so it can be asked again. Anything else is shown ('keep').
+ */
+export function providerPageFailed (rec, err, page) {
+  if (err?.stopped || /the search was stopped/.test(String(err?.message || ''))) {
+    if (page === 1 && !rec.pages.length) return 'forget'
+    rec.err = null
+    return 'keep'
+  }
+  rec.err = String(err?.message || err)
+  return 'keep'
+}
+
+/**
+ * A picture's answer (a fetch Response, or the bridge's with its x-mote-* headers) -> { bytes, type } or
+ * null. Status and type are checked before anything is read, and the body is read with a cap, so a
+ * site that sends no length (or a wrong one) cannot make the page hold more than the limit.
+ */
+export async function readImage (res, { bridge = false } = {}) {
+  const hd = n => res.headers.get(n) || ''
+  const status = bridge ? (res.status === 200 ? +hd('x-mote-status') : res.status) : res.status
+  const type = bridge ? hd('x-mote-content-type') : hd('content-type')
+  const drop = async () => { await res.body?.cancel().catch(() => {}); return null }
+  if (status !== 200 || !imageType(type) || (bridge && hd('x-mote-truncated') === '1')) return drop()
+  if (+hd('content-length') > IMAGE_LIMITS.bytes) return drop()
+  const { bytes, truncated } = await readCapped(res.body, IMAGE_LIMITS.bytes + 1)
+  if (truncated || !imageAnswerOk(200, type, bytes.length)) return null
+  return { bytes, type: type.split(';')[0].trim() }
 }
 
 /** A direct image answer worth showing: 200, an image type, within the size limit. */
@@ -187,7 +235,8 @@ export const STATE_TEXT = {
   starting: 'starting',
   running: 'running',
   crashed: 'stopped after an error',
-  invalid: 'failed its checks'
+  invalid: 'failed its checks',
+  removing: 'being removed'
 }
 
 /** One row of the plugins section. usage: { bytes } of its storage or null. */
@@ -201,7 +250,7 @@ export function rowModel (p, { usage = null, annotated = 0, repo = null, added =
     description: m.description,
     source: sourceText(p.rec.source),
     state: STATE_TEXT[p.state] || p.state,
-    problem: p.state === 'crashed' || p.state === 'invalid' ? p.reason : null,
+    problem: p.state === 'crashed' || p.state === 'invalid' || p.state === 'removing' ? p.reason : null,
     canRestart: p.state === 'crashed' || p.state === 'invalid',
     enabled: !!p.rec.enabled,
     access: consentLines(m).permissions.map(x => x.text),
@@ -353,7 +402,8 @@ export function blobBucket (revoke) {
  */
 export function thumbPicture (k, cached) {
   const [h, i] = String(k).split(':')
-  const key = i == null ? h : h + ':' + i
+  // thumbnails are stored under the file's number: '01' is file 1
+  const key = i == null ? h : h + ':' + Number(i)
   const v = cached(key)
   return v === undefined ? { url: null, cold: key } : { url: v || null, cold: null }
 }

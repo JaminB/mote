@@ -37,9 +37,9 @@ import { grantDiff, compareVersions, hostAllowed } from './plugin-manifest.js'
 import { contributions, claimOf, leaves, toClassify, memoMoved } from './plugin-registry.js'
 import { check as checkView, render as renderView } from './plugin-view.js'
 import { readCapped, bridgeMessage, RETRY_429 } from './plugin-net.js'
-import { parseRepo, listRepo, assemble, repoStatus, refreshRepo, SUGGESTED as SUGGESTED_REPO } from './plugin-repo.js'
-import { runSync, mirrorInstall, uploadPackage, mirrorRemoval, serial, OFFER_TEXT, diskSyncDue } from './plugin-disksync.js'
-import { settingInput, blobBucket, thumbPicture, consentModel, rowModel, removeModel, searchResults, classifyPass, nextInTorrent, sizeWords, reduceLink, sourceLink, linkRules, imageType, IMAGE_LIMITS, IMAGE_FETCH, imageAnswerOk, providerState } from './plugin-page.js'
+import { parseRepo, pinnedRepo, readPinned, assemble, repoStatus, refreshRepo, SUGGESTED as SUGGESTED_REPO } from './plugin-repo.js'
+import { runSync, mirrorInstall, uploadPackage, afterKeep, mirrorRemoval, serial, OFFER_TEXT, diskSyncDue } from './plugin-disksync.js'
+import { readImage, settingInput, blobBucket, thumbPicture, consentModel, rowModel, removeModel, searchResults, classifyPass, nextInTorrent, sizeWords, reduceLink, sourceLink, linkRules, IMAGE_LIMITS, IMAGE_FETCH, providerState, providerPageDone, providerPageFailed, PROVIDER_ROWS } from './plugin-page.js'
 import { createDeclarative, supplied, suppliedLines } from './plugin-sources.js'
 import { suppliedOf } from './source-fields.js'
 
@@ -1488,13 +1488,16 @@ async function openFile (hash, idx) {
   const e = lib.get(hash)
   const known = e?.files?.[idx]
   if (known?.m.kind === 'video' || known?.m.kind === 'image' || known?.m.kind === 'text') openTheater(hash, idx)
+  // a start time asked for this play (a plugin's, a link's) belongs to this attempt only
+  const forgetStart = () => { S.exact.delete(key(hash, idx)); S.start.delete(key(hash, idx)) }
   let t
-  try { t = await connect(hash); await whenReady(t) } catch (err) { toast('Could not connect: ' + (err.message || err), 'bad'); closeTheater(true); return }
+  try { t = await connect(hash); await whenReady(t) } catch (err) { forgetStart(); toast('Could not connect: ' + (err.message || err), 'bad'); closeTheater(true); return }
   const f = t.files[idx]
-  if (!f) { toast('That file isn’t in this torrent.', 'bad'); closeTheater(true); return }
+  if (!f) { forgetStart(); toast('That file isn’t in this torrent.', 'bad'); closeTheater(true); return }
   const kind = kindOf(f.path)
   if (kind === 'audio') return playAudio(t, idx)
   if (kind === 'video' || kind === 'image' || kind === 'text') return fillTheater(t, idx, kind)
+  forgetStart()
   closeTheater(true)
   toast('No preview for this file type. Download it instead.')
 }
@@ -2388,11 +2391,9 @@ function fillPluginImages (root, pid, bucket = PL.blobs) {
       // fetched here (plugin-page.js IMAGE_FETCH), never handed to the element: no cookies, no redirects
       fetch(url, IMAGE_FETCH)
         .then(async res => {
-          const type = res.headers.get('content-type') || ''
-          if (+res.headers.get('content-length') > IMAGE_LIMITS.bytes) { await res.body?.cancel(); return }
-          const buf = await res.arrayBuffer()
-          if (!imageAnswerOk(res.status, type, buf.byteLength)) return
-          const u = URL.createObjectURL(new Blob([buf], { type: type.split(';')[0] }))
+          const pic = await readImage(res) // status and type first, then at most the limit is read
+          if (!pic) return
+          const u = URL.createObjectURL(new Blob([pic.bytes], { type: pic.type }))
           if (bucket.keep(g, u)) img.src = u
         })
         .catch(() => { img.hidden = true })
@@ -2400,10 +2401,9 @@ function fillPluginImages (root, pid, bucket = PL.blobs) {
     }
     bridgePlugins.fetch({ url, maxBytes: IMAGE_LIMITS.bytes, timeoutMs: 15000, hosts })
       .then(async res => {
-        const ok = res.status === 200 && +res.headers.get('x-mote-status') === 200 && res.headers.get('x-mote-truncated') !== '1' && imageType(res.headers.get('x-mote-content-type'))
-        if (!ok) { await res.body?.cancel(); return }
-        const blob = new Blob([await res.arrayBuffer()], { type: res.headers.get('x-mote-content-type').split(';')[0] })
-        const b = URL.createObjectURL(blob)
+        const pic = await readImage(res, { bridge: true })
+        if (!pic) return
+        const b = URL.createObjectURL(new Blob([pic.bytes], { type: pic.type }))
         if (bucket.keep(g, b)) img.src = b
       })
       .catch(() => {})
@@ -2612,10 +2612,11 @@ async function loadProviderPage (s, text, rec, page) {
   try {
     const raw = await PL.host.call(s.pid, 'search', [{ provider: s.id, query: text, page }])
     const granted = PL.host.get(s.pid)?.rec.granted
-    const res = searchResults(raw, granted?.hosts || [], 30, linkRules(granted))
-    rec.pages.push(...res.items.slice(0, Math.max(0, 300 - rec.pages.length))) // bounded memory per search
-    rec.more = res.more && rec.pages.length < 300; rec.page = page; rec.err = null
-  } catch (err) { rec.err = err.message || String(err) }
+    providerPageDone(rec, searchResults(raw, granted?.hosts || [], PROVIDER_ROWS, linkRules(granted)), page)
+  } catch (err) {
+    const k = `${s.pid}|${s.id}|${text}`
+    if (providerPageFailed(rec, err, page) === 'forget' && PL.results.get(k) === rec) { dropResult(k); return }
+  }
   rec.loading = false
   rerenderProvider(s, text)
 }
@@ -2780,7 +2781,9 @@ async function repoFetch (url, max) {
     const st = +res.headers.get('x-mote-status')
     if (st !== 200) throw new Error(`${url.split('/').slice(-2).join('/')}: ${st || 'no answer'}`)
     if (res.headers.get('x-mote-truncated') === '1') throw new Error(`${url.split('/').pop()} is too large`)
-    return new Uint8Array(await res.arrayBuffer())
+    const { bytes, truncated } = await readCapped(res.body, max) // the bridge caps it too; never trust one side alone
+    if (truncated) throw new Error(`${url.split('/').pop()} is too large`)
+    return bytes
   }
   let res
   try { res = await fetch(url, { credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store' }) } catch { throw new Error(`could not reach ${new URL(url).host} (without the bridge the site must allow cross-origin requests)`) }
@@ -2791,11 +2794,8 @@ async function repoFetch (url, max) {
 }
 async function loadRepo (r) {
   const done = refreshRepo(r, async () => {
-    const list = await listRepo(r.repo, repoFetch)
-    let commit = null
-    if (r.repo.commitUrl) {
-      try { commit = JSON.parse(new TextDecoder().decode(await repoFetch(r.repo.commitUrl, 512 * 1024))).sha || null } catch { commit = null }
-    }
+    // the ref resolved to one commit first; the listing, the install and the consent all use it
+    const { list, commit } = await readPinned(r.repo, repoFetch)
     return { list, commit }
   })
   showPlugins({ quiet: true })
@@ -2817,7 +2817,7 @@ async function removeRepo (r) {
 }
 async function installFromRepo (r, entry) {
   try {
-    const res = await assemble(r.repo, entry, repoFetch)
+    const res = await assemble(r.commit ? pinnedRepo(r.repo, r.commit) : r.repo, entry, repoFetch) // the listing's commit
     if (!res.ok) return refused(entry.id, res.errors)
     offerPackage(res.pkg, { kind: 'repo', address: r.repo.address, path: entry.path, commit: r.commit || null })
   } catch (err) { toast(`${entry.id}: ${err.message}`, 'bad') }
@@ -2883,8 +2883,8 @@ async function keepGone (id) {
     const memo = { ...PL.sync, agreed: { ...(PL.sync?.agreed || {}) } }
     delete memo.agreed[id]
     const out = await uploadPackage(diskTransport(), { id, sha256: p.rec.sha256, zip: p.rec.zip }, memo)
-    PL.sync = out.memo
-    await saveMeta('sync', PL.sync)
+    const next = afterKeep(PL.sync, out)
+    if (next !== PL.sync) { PL.sync = next; await saveMeta('sync', PL.sync) }
     return out
   })
   // the notice goes only once the bridge has the copy again; otherwise it stays, to try again
