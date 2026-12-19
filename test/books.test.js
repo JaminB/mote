@@ -19,6 +19,9 @@ describe('books: what a name says', () => {
     ['Jane Austen - Emma (1815) [MP3 64kbps]', { author: 'Jane Austen', title: 'Emma', year: 1815 }],
     ['Ann Leckie - Imperial Radch 02 - Ancillary Sword', { author: 'Ann Leckie', title: 'Ancillary Sword', series: 'Imperial Radch', seriesIndex: 2 }],
     ['The_Expanse_Book_2', { title: 'The Expanse Book 2', series: 'The Expanse', seriesIndex: 2 }],
+    ['alice_in_wonderland_librivox', { title: 'Alice In Wonderland' }],
+    ['game_of_life_0911_librivox', { title: 'Game Of Life' }],
+    ['1601_0903_librivox', { title: '1601' }],
     ['The.Time.Machine', { title: 'The Time Machine' }],
     ['Emma by Jane Austen (read by Moira Fogarty)', { author: 'Jane Austen', title: 'Emma', narrator: 'Moira Fogarty' }],
     ['Stand by Me', { title: 'Stand by Me' }],
@@ -147,6 +150,16 @@ describe('books: chapters', () => {
     expect(chapterOrder([c('Chapter 10'), c('Chapter 2'), c('Chapter 1')]).map(f => f.p)).toEqual(['Chapter 1', 'Chapter 2', 'Chapter 10'])
     expect(chapterOrder([c('a', 2, 1), c('b', 1, 2), c('c', 1, 1)]).map(f => f.p)).toEqual(['c', 'a', 'b'])
     expect(chapterOrder([c('b', 1), c('a', 1)]).map(f => f.p)).toEqual(['a', 'b'])
+  })
+  it('real LibriVox names: numbers, not file names, until tags say more', async () => {
+    const { build } = await import('../js/catalog.js')
+    const { entry } = await import('./fixtures.js')
+    const n = 'art_of_war_librivox'
+    const files = ['01-02', '03-04', '05-06'].flatMap(c => ['.mp3', '.ogg', '_64kb.mp3'].map(x => `${n}/art_of_war_${c}_sun_tzu${x}`))
+    const show = x => build([entry([...files, n + '/ArtOfWar-64kb_librivox.m4b'], { n, x })]).books.map(b => [b.title, b.versions.length, b.chapters.map(c => c.title)])
+    expect(show()).toEqual([['Art Of War', 4, ['Chapter 1', 'Chapter 2', 'Chapter 3']]])
+    const tags = Object.fromEntries(files.map((_, i) => [i, { album: 'The Art of War', artist: 'Sun Tzu', title: i % 2 ? 'art_of_war_01' : '1 Laying Plans' }]))
+    expect(show(tags)[0][2]).toEqual(['1 Laying Plans', 'Chapter 2', '1 Laying Plans'])
   })
   it('titles: the tag, else what the file name adds', () => {
     const t = (p, x, n = 4, count = 9) => chapterTitle({ p, x, m: { book: 'Emma', author: 'Jane Austen' } }, n, count)

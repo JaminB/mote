@@ -3,6 +3,7 @@
 // told apart from a music track the same way an episode is from a film: from file names, what a source
 // supplied, embedded tags and the user's own choice. Nothing here is stored.
 import { slug } from './naming.js'
+import { title as titleCase } from './infer.js'
 
 export const UNKNOWN_AUTHOR = 'Unknown author'
 /** One book's identity across torrents, formats and spellings; '' when its title has no letters. */
@@ -39,7 +40,8 @@ const spaced = s => { s = String(s ?? '').slice(0, NAME_MAX).replace(/_+/g, ' ')
  */
 export function parseBookName (raw) {
   const out = {}
-  let s = spaced(raw)
+  // LibriVox's item names end in the month it was catalogued: "game_of_life_0911_librivox"
+  let s = spaced(raw).replace(/\s+\d{4}(?=\s+librivox\s*$)/i, '')
   const by = BY.exec(s)
   if (by) { out.narrator = tidy(by[1]); s = s.slice(0, by.index) + ' ' + s.slice(by.index + by[0].length) }
   const y = YEAR.exec(s)
@@ -70,6 +72,7 @@ export function parseBookName (raw) {
     const m = /^(.+?)\s+by\s+(\p{Lu}[\p{L}.'’-]*(?:\s+\p{L}[\p{L}.'’-]*){1,3})$/u.exec(out.title)
     if (m) { out.title = m[1]; out.author = m[2] }
   }
+  if (out.title && !/\p{Lu}/u.test(raw)) out.title = titleCase(out.title) // a name typed all in small letters
   for (const k of Object.keys(out)) if (out[k] === '' || (typeof out[k] === 'number' && !Number.isFinite(out[k]))) delete out[k]
   return out
 }
@@ -192,6 +195,8 @@ export function markBooks (files, { name = '', md = null } = {}) {
     const forced = list.filter(f => f.ov?.type === 'chapter')
     if (!forced.length && md?.kind !== 'audiobook' && (music || !bookish(list, name))) continue
     const dirs = dir ? dir.split('/') : []
+    // a LibriVox file's name is the item's and a number ("art_of_war_01-02_sun_tzu"): no chapter title in it
+    const plain = /librivox/i.test(name + '/' + dir) || list.filter(f => LIBRIVOX.test(f.p)).length >= 3
     const units = wholeBooks(list) ? list.map(f => [f.p, [f], true]) : formats(list).map(([k, fs]) => [dir + '|' + k, fs, false])
     // one description for every format of a folder, so they meet as versions of one book
     const shared = units[0][2] ? null : describe(list, { dirs, name, md, ov: forced[0]?.ov })
@@ -199,6 +204,7 @@ export function markBooks (files, { name = '', md = null } = {}) {
       const b = shared || describe(fs, { dirs, own, name, md: units.length > 1 ? null : md, ov: fs[0].ov?.type === 'chapter' ? fs[0].ov : null })
       for (const f of fs) {
         const m = f.m
+        if (plain) m.plain = true
         Object.assign(m, { type: 'chapter', book: b.title, bookId: bookId(b.author, b.title), unit })
         for (const k of ['author', 'series', 'narrator']) if (b[k]) m[k] = String(b[k]); else delete m[k]
         if (b.seriesIndex != null) m.seriesIndex = +b.seriesIndex; else delete m.seriesIndex
@@ -219,10 +225,12 @@ export function chapterOrder (list) {
 /** A chapter's name for the list: its tagged title, else what the file name adds to the book's. */
 export function chapterTitle (f, n, count) {
   const book = f.m.book
-  const tagged = String(f.x?.title || '').trim()
+  let tagged = String(f.x?.title || '').trim()
+  if (/^[^\s_]+(?:_[^\s_]+)+$/.test(tagged)) tagged = '' // a file name put in the title tag
   if (tagged && slug(tagged) !== slug(book)) return tagged
   if (count === 1) return book
   const strip = (s, w) => { const at = w ? s.toLowerCase().indexOf(String(w).toLowerCase()) : -1; return at < 0 ? s : s.slice(0, at) + ' ' + s.slice(at + w.length) }
+  if (f.m.plain) return 'Chapter ' + n
   let s = spaced(stem(f.p).replace(/_\d{2,3}kb$/i, ''))
   s = tidy(strip(strip(s, book), f.m.author).replace(MB, ' ')).replace(/^\d{1,3}(?:\s*[-.):]\s*|\s+)(?=\S)/, '')
   // LibriVox's "emma_01_austen": a number between run-together names says no more than the number
