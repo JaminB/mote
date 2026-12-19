@@ -130,14 +130,22 @@ describe('search', () => {
   it('underlines no pivot', () => expect(pivotOf(parseRoute('#/search'))).toBeNull())
 })
 
+describe('audiobook routes', () => {
+  it('the list, a book and its link back', () => {
+    expect(parseRoute('#/audiobooks?f=authors&sort=added')).toEqual({ view: 'audiobooks', query: { f: 'authors', sort: 'added' } })
+    expect(parseRoute(href.book('jane-austen~emma'))).toEqual({ view: 'book', id: 'jane-austen~emma', query: {} })
+    expect(parseRoute('#/audiobooks/a/b')).toEqual({ view: 'home', query: {} })
+  })
+})
+
 describe('pivots', () => {
-  it('lists the five sections with files last', () => {
-    expect(PIVOTS.map(p => p[0])).toEqual(['home', 'movies', 'shows', 'music', 'files'])
+  it('lists the six sections with files last', () => {
+    expect(PIVOTS.map(p => p[0])).toEqual(['home', 'movies', 'shows', 'music', 'audiobooks', 'files'])
     for (const [id, , link] of PIVOTS) expect(pivotOf(parseRoute(link))).toBe(id)
   })
   it.each([
     ['#/movies/x', 'movies'], ['#/movies/c/x', 'movies'], ['#/videos', 'movies'], ['#/shows/x/1', 'shows'],
-    ['#/music/a', 'music'], ['#/music/a/b', 'music'], ['#/t/' + HASH, 'files'], ['#/t/' + HASH + '/1', 'files'],
+    ['#/music/a', 'music'], ['#/music/a/b', 'music'], ['#/audiobooks/x', 'audiobooks'], ['#/t/' + HASH, 'files'], ['#/t/' + HASH + '/1', 'files'],
     ['#b=1.2', 'home'], ['#m=x', 'home'], ['#/nope', 'home']
   ])('%s belongs to %s', (hash, pivot) => expect(pivotOf(parseRoute(hash))).toBe(pivot))
   it('copes with nothing', () => expect(pivotOf(undefined)).toBe('home'))

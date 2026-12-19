@@ -45,7 +45,7 @@ export function leaves (claim) {
   return f => {
     const m = f?.m
     if (!m) return false
-    if (m.kind === 'audio') return from.has('music')
+    if (m.kind === 'audio') return from.has(m.type === 'chapter' ? 'audiobooks' : 'music')
     if (m.kind === 'video') return m.type === 'episode' ? from.has('shows') : from.has('movies')
     return false
   }

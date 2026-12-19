@@ -45,13 +45,21 @@ The library blob is versioned (`v:2`); an older v1 library is migrated on first 
 the library before upgrading if it matters to you: a page from before this change cannot read
 a v2 library and replaces it with an empty one the next time it saves.
 
+## Audiobooks
+Audiobooks have their own section beside movies, shows and music, filled by the same rules: file and folder
+names, embedded tags, and what a source supplied. An `.m4b`, a name or genre that says audiobook, LibriVox file
+names, a folder of numbered chapters or a set of very long untagged files is a book; anything misread can be
+switched with **edit** on the album or the book. Names such as `Author/Series/02 - Title/`, `Author - Title
+(Series #2)` and `Author - Title (read by Reader)` fill in the rest. A book resumes where you stopped, and keeps
+a playback speed of its own. Chapters marked inside a single file are not read.
+
 ## Plugins
-Plugins add search sources, tabs and media types (for example audiobooks): zip files, or folders in a git
+Plugins add search sources, tabs and media types: zip files, or folders in a git
 repository with a `mote-plugins.json`. Each runs in a sandbox with only the access you agree to when you
 install it, and is removed in one step. Open **plugins** at the top of the page. The standard, the API and
 the security model are in [PLUGINS.md](PLUGINS.md). A plugin can also be a plain JSON description of a
-site that Mote reads itself, with no code at all: see [SOURCES.md](SOURCES.md). This repository offers two
-reference plugins in `plugins/` (Internet Archive search and browse, a definition only; audiobooks).
+site that Mote reads itself, with no code at all: see [SOURCES.md](SOURCES.md). This repository offers one
+reference plugin in `plugins/` (Internet Archive search and browse, a definition only).
 
 ## Install as an app
 On https (or localhost) the page is an installable app: an **install** link appears in the header when the

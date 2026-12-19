@@ -140,7 +140,16 @@ export function classifyTorrent (files, extra = null) {
     const eps = files.filter(f => f.m.kind === 'video' && !f.m.sample && f.m.season != null)
     if (eps.length > 1) { kind = 'series'; const s = new Set(eps.map(f => f.m.season)); detail = `${s.size} season${s.size > 1 ? 's' : ''} · ${eps.length} episodes` } else if (c.video === 1) { kind = 'movie' } else { kind = 'video'; detail = `${c.video} videos` }
   } else if (c.audio) {
-    const albums = new Set(files.filter(f => f.m.kind === 'audio').map(f => f.m.album || ''))
+    const audio = files.filter(f => f.m.kind === 'audio' && !f.m.sample)
+    const chapters = audio.filter(f => f.m.type === 'chapter')
+    if (chapters.length * 2 > audio.length) {
+      // formats of one book side by side are one book: count its longest recording (books.js, unit)
+      const books = new Map()
+      for (const { m } of chapters) { const k = m.author + '|' + m.book; if (!books.has(k)) books.set(k, new Map()); books.get(k).set(m.unit, (books.get(k).get(m.unit) || 0) + 1) }
+      const n = Math.max(...[...books.values()].flatMap(u => [...u.values()]))
+      return { kind: 'audiobook', detail: books.size > 1 ? `${books.size} books` : n > 1 ? `${n} chapters` : '', media, counts: c, size }
+    }
+    const albums = new Set(audio.map(f => f.m.album || ''))
     kind = albums.size === 1 && c.audio > 1 ? 'album' : (c.audio === 1 ? 'track' : 'music')
     detail = `${c.audio} track${c.audio > 1 ? 's' : ''}`
   } else if (c.image) { kind = 'images'; detail = `${c.image} images` }

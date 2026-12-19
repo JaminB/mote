@@ -164,7 +164,7 @@ installed one. Nothing is ever installed or updated automatically.
 |---|---|---|---|
 | `search` | ≤ 4 `{ id, label }` | `search` | a section of results on Mote's search page, after the library's own, named after the plugin |
 | `tabs` | ≤ 2 `{ id, label }` | `ui` | a tab after Mote's own, set apart and attributed, at `#/x/<plugin id>/<tab id>/...` |
-| `media` | ≤ 2 `{ id, label, tab?, from }` | `media` (+ `library.read`) | a media type: items the plugin claims leave `from` (`music`, `movies`, `shows`) while it is on |
+| `media` | ≤ 2 `{ id, label, tab?, from }` | `media` (+ `library.read`) | a media type: items the plugin claims leave `from` (`music`, `movies`, `shows`, `audiobooks`) while it is on |
 | `settings` | ≤ 16 `{ key, label, type, default, options?, hint? }` | `ui` | a settings form in the plugins section; `type` is `text`, `number`, `toggle` or `select` |
 | `actions` | ≤ 4 `{ id, label, on: "torrent" }` | `ui` | a button on a torrent's page |
 | `sources` | ≤ 8 `.json` files of the package | `net` | source definitions Mote runs itself ([SOURCES.md](SOURCES.md)). A `search` entry may add `"source": "<definition id>"`, and a tab may be `"shelves": [{ "source", "list" }]` (≤ 6) instead of code |
@@ -296,8 +296,9 @@ Reference plugins:
   sent. The Archive seeds over BitTorrent, not WebRTC, so in practice these play through the bridge.
   Searches ask only for items with a torrent, most downloaded first (the Archive's default relevance put
   podcasts that mention a film before the film).
-* `plugins/audiobooks`: an audiobook media type and tab: shelves by author or series, chapters, resume,
-  playback speed, and LibriVox search on the Internet Archive.
+
+Audiobooks were a plugin (`io.github.jaminb.audiobooks`) and are now a section of Mote itself. That id is
+retired: it cannot be installed, and a copy already installed is listed as not needed and never runs.
 
 Plugins must follow Mote's content rule: never bundle, link or hard-code copyrighted content or sites
 that exist to distribute it.

@@ -17,7 +17,7 @@ export function versionFor (item, ref) {
   return vs.find(v => v.parts.some(p => p.h === ref?.h && p.i === ref?.i)) || vs.find(v => v.parts.some(p => p.h === ref?.h)) || vs[0]
 }
 
-// Continue watching: resume points, then the next episode of shows in progress. Music never.
+// Continue: resume points, then the next episode of shows in progress and books part way through. Music never.
 export function onDeck (cat, now = Date.now()) {
   const oldest = now / 1000 - ON_DECK_MAX_AGE_DAYS * 86400
   const out = []
@@ -34,13 +34,20 @@ export function onDeck (cat, now = Date.now()) {
     const next = order.slice(order.indexOf(last) + 1).find(ep => !ep.watched && (last.season === 0 || ep.season !== 0))
     if (next) out.push({ kind: 'episode', item: next, show: s, ref: versionFor(next, last.refs[0]).parts[0], next: true, at: last.lastPlayed })
   }
+  for (const b of cat.books || []) {
+    const p = b.progress
+    const c = b.chapters[p.at]
+    // at a minute in, or after a whole chapter
+    if (!p.started || p.finished || (p.t < ON_DECK_MIN_SECONDS && !b.chapters.some(x => x.w))) continue
+    out.push({ kind: 'book', item: b, chapter: c, ref: c.ref, t: p.t, d: c.dur, done: p.done, left: p.left, at: b.lastPlayed })
+  }
   return out.filter(x => x.at >= oldest).sort((a, b) => b.at - a.at).slice(0, ON_DECK_MAX)
 }
 
-// Movies, shows and albums by date added. A show counts from its newest torrent, so a new
+// Movies, shows, albums and books by date added. A show counts from its newest torrent, so a new
 // season brings it back to the front.
 export function recentlyAdded (cat, n = 12) {
-  return [...cat.movies, ...cat.shows, ...cat.albums]
+  return [...cat.movies, ...cat.shows, ...cat.albums, ...cat.books]
     .map(item => ({ item, at: item.addedLatest || item.added || 0 }))
     .sort((a, b) => b.at - a.at || natural(a.item.sortTitle, b.item.sortTitle))
     .slice(0, n).map(x => x.item)
@@ -81,12 +88,12 @@ export function filterItems (list, f = {}) {
 }
 
 // The files to step through from ref: a show's episodes (across torrents), an album's tracks
-// (across discs), a film's parts; anything else steps through same-kind files of its torrent.
+// (across discs), a book's chapters, a film's parts; anything else steps through same-kind files of its torrent.
 export function playlist (cat, ref) {
   const hit = refOf(cat, ref.h, ref.i)
   if (hit?.kind === 'episode') return hit.show.episodes.flatMap(ep => versionFor(ep, ref).parts)
   if (hit?.kind === 'album') return hit.item.tracks.map(t => t.ref)
-  if (hit?.kind === 'movie') return versionFor(hit.item, ref).parts
+  if (hit?.kind === 'movie' || hit?.kind === 'book') return versionFor(hit.item, ref).parts
   const e = cat.entries.get(ref.h)
   const kind = e?.files?.[ref.i]?.m?.kind
   if (!kind) return []

@@ -1,7 +1,7 @@
 // What the page shows about plugins and how it handles what they hand back: words for the plugins
 // section and the consent dialog, search provider results, the classification pass, the dock's
 // chapter order for claimed items. Pure; app.js draws it.
-import { consentLines, hostAllowed, compareVersions } from './plugin-manifest.js'
+import { consentLines, hostAllowed, compareVersions, retired } from './plugin-manifest.js'
 import { toClassify, classifyInput, claimsFrom, remember, entrySig } from './plugin-registry.js'
 import { parseMagnet, buildMagnet, decodeShare, decodeLink, KNOWN_TRACKERS } from './codec.js'
 import { resultOf, checkedFields } from './plugin-sources.js'
@@ -249,9 +249,9 @@ export function rowModel (p, { usage = null, annotated = 0, repo = null, added =
     author: m.author,
     description: m.description,
     source: sourceText(p.rec.source),
-    state: STATE_TEXT[p.state] || p.state,
+    state: p.state === 'invalid' && retired(p.id) ? 'not needed any more' : STATE_TEXT[p.state] || p.state,
     problem: p.state === 'crashed' || p.state === 'invalid' || p.state === 'removing' ? p.reason : null,
-    canRestart: p.state === 'crashed' || p.state === 'invalid',
+    canRestart: (p.state === 'crashed' || p.state === 'invalid') && !retired(p.id),
     enabled: !!p.rec.enabled,
     access: consentLines(m).permissions.map(x => x.text),
     hosts: m.hosts,

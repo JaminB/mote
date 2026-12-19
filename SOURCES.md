@@ -342,7 +342,8 @@ it). `js/source-fields.js` is the reference.
   supplied < the files' embedded tags < the user's own identify**. A `movie` record names a torrent with
   one feature film (title, year, ids, and an *about*: summary, genres, directors, runtime). `show` /
   `season` name its episodes' show. `episode` names a single video. `album` / `audiobook` name the audio
-  files' album and album artist (an audiobook's author, with genre *Audiobook*). `track` names a single
+  files' album and album artist (an audiobook's author, with genre *Audiobook*); an
+  `audiobook` record also puts the files in the audiobooks section, with its narrator and series. `track` names a single
   audio file. A record that does not fit the files (a movie record on a torrent with three films)
   changes nothing. The torrent's page shows the stored record under *about*, with which plugin supplied
   it.

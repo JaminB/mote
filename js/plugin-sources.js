@@ -9,7 +9,7 @@ import { storedFields, normalizeFields } from './source-fields.js'
 import { hostAllowed } from './plugin-manifest.js'
 
 // Mote's search words -> what a source is asked: the plain words, and a kind when the search names one
-const KIND_OF = { movie: 'movie', show: 'show', music: 'album', other: 'other' }
+const KIND_OF = { movie: 'movie', show: 'show', music: 'album', audiobook: 'audiobook', other: 'other' }
 export function providerInput (text) {
   const q = parse(String(text || ''))
   const words = q.terms.filter(t => !t.neg && !t.field).map(t => t.raw).filter(Boolean)

@@ -140,6 +140,7 @@ js/swpolicy.js  the worker's decisions: which requests it handles, cache or netw
 js/pwa.js       installed app: install offer, update notice, launch entries (tested)
 js/codec.js     magnet parsing + share-link codec            (tested)
 js/infer.js     media metadata from file paths                (tested)
+js/books.js     audiobooks: which audio is a book, author/series from names, chapters, progress (tested)
 js/tags.js      ID3v2 / FLAC tag + cover readers              (tested)
 js/library.js   the library: index (localStorage) + detail (IndexedDB), migration, stamps (tested)
 js/db.js        segmented localStorage store, crash-safe commit, two-tab merge (tested)
@@ -206,7 +207,7 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
 
 ## How to test things
 
-* **Pure modules** (`codec`, `infer`, `tags`, `library`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `keys`, `platform`, `onboard`, `stages`, `cache`, `pwa`, `swpolicy`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
+* **Pure modules** (`codec`, `infer`, `books`, `tags`, `library`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `keys`, `platform`, `onboard`, `stages`, `cache`, `pwa`, `swpolicy`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
   the in-memory `localStorage` in `test/storage.js` (it can fail a write mid-commit) and an in-memory
   detail backend; `idb` against a fake IndexedDB; `sync` against a fake bridge that merges like the real one; `tags` runs against a fake file with a `stream({start,end})`.
   Build binary fixtures in the test (see `test/tags.test.js`), do not commit sample media.
@@ -253,6 +254,10 @@ before merge; merging to `main` deploys the site to GitHub Pages.
 
 ## Known gaps (do not paper over them)
 
+* Audiobooks are told from music by names, tags and lengths only (`books.js`): a book of plainly named, untagged,
+  unmeasured files looks like an album until the user says otherwise (**edit**), and chapter marks inside one
+  `.m4b` are not read (it is one long chapter). `io.github.jaminb.audiobooks`, the plugin this replaced, is
+  retired by id in `plugin-manifest.js`.
 * Source definitions: the interpreter, the data-only install, search, shelves, open/add and the stored
   record were run in headless Chrome without the bridge; playback of a torrent found through a source
   was not run (no bridge). Archive results carry the Archive's two trackers (the definition's `trackers`
@@ -308,10 +313,10 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   After the browser restarts the worker it no longer knows how an open page was loaded; that page's
   files then wait at most 3 s for the network before the saved copy is used.
 * Plugins: the sandbox, installs from a zip and from a repository served on loopback, live Internet Archive
-  and LibriVox searches, the audiobooks tab, settings, enable/disable and removal were run in headless
+  and LibriVox searches, a media type's tab, settings, enable/disable and removal were run in headless
   Chrome only (no bridge). Never run: anything against a real bridge (`/fetch`, the plugin store, disk
   copies and offers are tested against fakes of the documented contract only), installing from github.com
-  or gitlab.com (GitLab's raw files may lack CORS), playback started from the audiobooks tab, and any
+  or gitlab.com (GitLab's raw files may lack CORS), playback started from a plugin's tab, and any
   browser other than Chrome. Without the bridge a declared host that resolves to a private address is
   reached directly (the browser's own Private Network Access checks are the only guard there). The
   `cast`/`lan` permissions are reserved only. A plugin that crashed stays stopped until restarted.

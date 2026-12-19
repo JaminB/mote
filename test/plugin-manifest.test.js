@@ -128,7 +128,7 @@ describe('plugin-manifest: validation', () => {
       permissions: ['ui', 'search', 'media', 'library.read'],
       contributes: {
         search: [{ id: 'items', label: 'archive' }],
-        tabs: [{ id: 'books', label: 'audiobooks' }],
+        tabs: [{ id: 'books', label: 'my books' }],
         media: [{ id: 'audiobook', label: 'audiobook', tab: 'books' }],
         settings: [
           { key: 'speed', label: 'Speed', type: 'select', options: [{ value: '1', label: '1×' }, { value: '2', label: '2×' }], default: '2', hint: 'playback' },

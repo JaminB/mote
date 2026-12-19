@@ -38,6 +38,9 @@ describe('plugin-registry: media claims', () => {
     const music = leaves({ from: ['music'] })
     expect(music(audio('a.mp3'))).toBe(true)
     expect(music(video('a.mkv'))).toBe(false)
+    // an audiobook's chapters are their own section: a claim on music does not take them
+    const chapter = { m: { kind: 'audio', type: 'chapter' } }
+    expect([music(chapter), leaves({ from: ['audiobooks'] })(chapter)]).toEqual([false, true])
     const both = leaves({ from: ['movies', 'shows'] })
     expect(both(video('a.mkv', 'movie'))).toBe(true)
     expect(both(video('s01e01.mkv', 'episode'))).toBe(true)

@@ -1164,3 +1164,40 @@ describe('library: plugin annotations', () => {
     expect(lib.get(H(5)).pa).toBeUndefined()
   })
 })
+
+describe('library: audiobooks', () => {
+  const files = [1, 2, 3].map(n => ({ p: `Jane Austen - Emma/Chapter ${n}.mp3`, l: 1 }))
+  it('are told from music on load, with nothing new stored, whole list loaded or not', async () => {
+    lib.upsert(H(1), { n: 'Emma', files: [{ p: 'Jane Austen - Emma/cover.txt', l: 1 }, ...files] })
+    const want = [['chapter', 'Emma', 'Jane Austen'], ['chapter', 'Emma', 'Jane Austen'], ['chapter', 'Emma', 'Jane Austen']]
+    const got = () => lib.get(H(1)).files.slice(1).map(f => [f.m.type, f.m.book, f.m.author])
+    expect(got()).toEqual(want)
+    expect(lib.get(H(1)).cls).toMatchObject({ kind: 'audiobook', detail: '3 chapters' })
+    await lib.flush(); await lib.load()
+    expect(lib.get(H(1)).partial).toBe(true)
+    expect(got()).toEqual(want)
+    expect(JSON.stringify((await indexDocs())[H(1)])).not.toMatch('chapter"')
+  })
+  it('a choice for every chapter is kept, and can be taken back', async () => {
+    lib.upsert(H(1), { n: 'LP', files: [{ p: 'Band/LP/01 a.mp3', l: 1 }, { p: 'Band/LP/02 b.mp3', l: 1 }] })
+    const refs = [{ h: H(1), i: 0 }, { h: H(1), i: 1 }, { h: H(1), i: 9 }, { h: H(404), i: 0 }]
+    lib.setOverrides(refs, { type: 'chapter', title: 'Emma', author: 'Jane Austen', series: 'S', seriesIndex: 2, narrator: 'N', junk: 1 })
+    expect(lib.get(H(1)).ov).toEqual({ 0: { type: 'chapter', title: 'Emma', author: 'Jane Austen', series: 'S', seriesIndex: 2, narrator: 'N' }, 1: expect.any(Object) })
+    await lib.flush(); await lib.load()
+    expect(lib.get(H(1)).files[1].m).toMatchObject({ type: 'chapter', book: 'Emma', author: 'Jane Austen', seriesIndex: 2 })
+    lib.setOverrides(refs, null)
+    expect(lib.get(H(1)).files.map(f => f.m.type)).toEqual(['track', 'track'])
+  })
+  it('a long chapter is heard a minute from its end, not a tenth', () => {
+    lib.upsert(H(1), { n: 'Emma', files: [{ p: 'Emma.m4b', l: 1 }] })
+    lib.setProgress(H(1), 0, 36000, 39600) // an hour to go
+    expect(lib.get(H(1)).pos[0][0]).toBe(36000)
+    lib.setProgress(H(1), 0, 39550, 39600)
+    expect([lib.get(H(1)).pos[0], lib.get(H(1)).w[0] > 0]).toEqual([undefined, true])
+    lib.upsert(H(2), { n: 'Emma', files: [{ p: 'Emma.m4b', l: 1 }] })
+    lib.setProgress(H(2), 0, 50, 100) // a short one: the usual nine tenths
+    expect(lib.get(H(2)).w?.[0]).toBe(undefined)
+    lib.setProgress(H(2), 0, 90, 100)
+    expect(lib.get(H(2)).w[0]).toBeGreaterThan(0)
+  })
+})

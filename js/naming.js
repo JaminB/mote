@@ -46,7 +46,7 @@ export const EXTRA_FOLDERS = {
   'special features': 'other'
 }
 const LEARNED = [...TAG_KEYS, 'dur', 'w', 'h', 'resolution']
-const OV_TYPES = ['movie', 'episode', 'extra', 'track', 'other']
+const OV_TYPES = ['movie', 'episode', 'extra', 'track', 'chapter', 'other'] // chapter: books.js says of which book
 
 const ID_RX = /\s*[{[](tmdb|tvdb|imdb)(?:id)?-((?:tt)?\d+)[}\]]/gi
 const EDITION_RX = /\s*\{edition-([^}]+)\}/gi
