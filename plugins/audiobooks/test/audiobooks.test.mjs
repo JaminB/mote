@@ -76,6 +76,7 @@ describe('audiobooks: LibriVox on the Internet Archive', () => {
     expect(r).toHaveLength(1)
     expect(r[0]).toMatchObject({ title: 'Emma', author: 'Jane Austen' })
     expect(r[0].magnet).toMatch('xt=urn:btih:' + 'b'.repeat(40))
+    expect(r[0].magnet).toMatch('&tr=' + encodeURIComponent('http://bt1.archive.org:6969/announce') + '&tr=' + encodeURIComponent('http://bt2.archive.org:6969/announce'))
     expect(() => librivox.results({})).toThrow('does not understand')
   })
 })

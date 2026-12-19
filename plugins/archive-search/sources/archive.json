@@ -10,8 +10,9 @@
     "search": {
       "url": "https://archive.org/advancedsearch.php",
       "query": {
-        "q": "({terms}) AND {kind}",
+        "q": "(title:({terms}) OR creator:({terms}) OR subject:({terms})) AND {kind} AND btih:*",
         "fl[]": ["identifier", "title", "creator", "year", "date", "description", "runtime", "language", "subject", "collection", "item_size", "btih", "mediatype", "licenseurl", "publicdate"],
+        "sort[]": "downloads desc",
         "rows": "50",
         "page": "{page}",
         "output": "json"
@@ -86,6 +87,7 @@
       "license": "licenseurl",
       "size": "item_size",
       "infoHash": "btih",
+      "trackers": { "const": ["http://bt1.archive.org:6969/announce", "http://bt2.archive.org:6969/announce"] },
       "uploaded": "publicdate",
       "url": { "field": "id", "pipe": [{ "prefix": "https://archive.org/details/" }] },
       "poster": { "field": "id", "pipe": [{ "prefix": "https://archive.org/services/img/" }] }
@@ -114,6 +116,7 @@
         "license": "licenseurl",
         "size": "item_size",
         "infoHash": "btih",
+        "trackers": { "const": ["http://bt1.archive.org:6969/announce", "http://bt2.archive.org:6969/announce"] },
         "url": { "field": "id", "pipe": [{ "prefix": "https://archive.org/details/" }] },
         "poster": { "field": "id", "pipe": [{ "prefix": "https://archive.org/services/img/" }] }
       }
@@ -138,6 +141,7 @@
         "language": { "path": "language", "pipe": ["first"] },
         "size": "item_size",
         "infoHash": "btih",
+        "trackers": { "const": ["http://bt1.archive.org:6969/announce", "http://bt2.archive.org:6969/announce"] },
         "url": { "field": "id", "pipe": [{ "prefix": "https://archive.org/details/" }] },
         "poster": { "field": "id", "pipe": [{ "prefix": "https://archive.org/services/img/" }] }
       }

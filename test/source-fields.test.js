@@ -251,3 +251,18 @@ describe('source-fields: supplied metadata over file names', () => {
     expect(applySupplied([null, vid()], { kind: 'other' })).toEqual([null, vid()])
   })
 })
+
+describe('source-fields: trackers', () => {
+  it('keeps only the shape: addresses up to 300 characters, no spaces, no repeats, at most 8 candidates', () => {
+    expect(FIELDS.trackers).toMatchObject({ group: 'link', stored: false })
+    expect(normalize('trackers', 'http://bt1.archive.org:6969/announce')).toEqual(['http://bt1.archive.org:6969/announce'])
+    expect(normalize('trackers', [' udp://a.example.org:1 ', 'udp://a.example.org:1', 'not a url', 'http://x y', 'http://' + 'a'.repeat(300), 7, null, ''])).toEqual(['udp://a.example.org:1'])
+    expect(normalize('trackers', Array.from({ length: 12 }, (_, i) => `https://t${i}.example.org/a`))).toHaveLength(8)
+    expect(normalize('trackers', ['nope'])).toBe(undefined)
+    // which of them a link keeps is decided by reduceMagnet (plugin-page.js), not here
+    expect(normalize('trackers', ['http://10.0.0.1/a', 'ftp://evil.example/x'])).toEqual(['http://10.0.0.1/a', 'ftp://evil.example/x'])
+  })
+  it('are never stored on a library item', () => {
+    expect(storedFields({ title: 'T', trackers: ['https://t.example.org/a'] }).md).toEqual({ title: 'T' })
+  })
+})

@@ -77,8 +77,9 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `/fetch` with the plugin's declared `hosts` (checked on every redirect), which refuses private addresses.
    Plugin messages are walked as trees with node and depth caps before anything reads them. Every link
    from a plugin goes through `reduceMagnet` / `reduceLink` (`plugin-page.js`): info-hash, plain name and
-   `KNOWN_TRACKERS` only; never pass a plugin's trackers, web seeds or other URLs to the engine and never
-   merge them into an existing item. Anything the user sees happen (open, play, navigate, warm/keep)
+   `KNOWN_TRACKERS` only (plus, with the `trackers` permission, at most 4 of its own trackers on its declared
+   hosts; a source definition's `trackers` field takes the same path via `sourceLink`); never pass a plugin's
+   other trackers, web seeds or other URLs to the engine and never merge them into an existing item. Anything the user sees happen (open, play, navigate, warm/keep)
    needs a fresh press in that plugin's own UI (`createActivation`). A plugin that ended badly is not
    auto-started, and a load at `#/plugins` starts none. `cast` and `lan` are reserved and refused. Never add an
    API call without a permission, a limit and tests for the refusing case; never widen the sandbox or
@@ -225,8 +226,9 @@ before merge; merging to `main` deploys the site to GitHub Pages.
 
 * Source definitions: the interpreter, the data-only install, search, shelves, open/add and the stored
   record were run in headless Chrome without the bridge; playback of a torrent found through a source
-  was not run (no bridge). Archive torrents open without the Archive's trackers and web seeds (links
-  from plugins are reduced), so they rely on the DHT through the bridge. Sites without CORS (most RSS
+  was not run (no bridge). Archive results carry the Archive's two trackers (the definition's `trackers`
+  field, kept by the `trackers` permission); that a definition's trackers reach the engine was checked
+  only in unit tests and in the page's library record, not with a bridge. Sites without CORS (most RSS
   feeds, `.torrent` downloads) are reachable only with the bridge's `/fetch`. Supplied metadata applies
   to single-feature movies, a show's episodes, a single episode, albums, audiobooks and single tracks;
   anything else keeps what file names say.

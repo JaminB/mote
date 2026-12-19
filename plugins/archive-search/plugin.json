@@ -8,8 +8,8 @@
   "license": "MIT",
   "homepage": "https://github.com/JaminB/mote/tree/main/plugins/archive-search",
   "files": ["sources/archive.json", "README.md"],
-  "permissions": ["net", "search", "ui"],
-  "hosts": ["archive.org"],
+  "permissions": ["net", "search", "ui", "trackers"],
+  "hosts": ["archive.org", "*.archive.org"],
   "contributes": {
     "sources": ["sources/archive.json"],
     "search": [{ "id": "items", "label": "internet archive", "source": "archive" }],

@@ -118,6 +118,16 @@ describe('plugin-sources: a plugin made only of definitions', () => {
     await refused({ 'plugin.json': manifest({ files: ['sources/demo.json', 'sources/two.json'], contributes: { sources: ['sources/demo.json', 'sources/two.json'] } }), 'sources/demo.json': definition(), 'sources/two.json': definition() }, 'already has the id "demo"')
     await refused({ 'plugin.json': manifest(), 'sources/demo.json': te.encode('{' + ' '.repeat(70 * 1024) + '}') }, 'larger than 64 KiB')
   })
+  it('may ask for trackers; a definition that names trackers needs that permission and hosts', async () => {
+    const tr = definition({ search: { ...definition().search, fields: { ...definition().search.fields, trackers: { const: ['https://t.example.org/announce'] } } } })
+    const m = manifest({ permissions: ['net', 'search', 'ui', 'trackers'] })
+    expect(validateManifest(m).errors).toEqual([])
+    const pkg = await packageOf(files(m, tr))
+    expect(pkg.sources.demo.search.fields.trackers.const).toEqual(['https://t.example.org/announce'])
+    await expect(packageOf(files(manifest(), tr))).rejects.toThrow('the field "trackers" needs the plugin to ask for the "trackers" permission')
+    const c = consentModel(pkg.manifest, { kind: 'zip' })
+    expect(JSON.stringify(c)).toContain('trackers on the sites listed below')
+  })
   it('the consent dialog says it has no code', async () => {
     const pkg = await packageOf(files())
     const c = consentModel(pkg.manifest, { kind: 'zip' })

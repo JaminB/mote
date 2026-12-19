@@ -103,7 +103,7 @@ export function dateFormatOk (f) {
  * json: a parsed definition. opts.hosts: the plugin's declared hosts (every request must go to one).
  * -> { def: a normalised copy or null, errors: [plain sentences] }
  */
-export function validateDefinition (json, { hosts = null } = {}) {
+export function validateDefinition (json, { hosts = null, trackers = false } = {}) {
   const errors = []
   const err = (where, msg) => { if (errors.length < 50) errors.push(where ? `${where}: ${msg}` : msg) }
   if (!isObj(json)) return { def: null, errors: ['a source definition must be a JSON object'] }
@@ -172,6 +172,10 @@ export function validateDefinition (json, { hosts = null } = {}) {
       if (st) { def.detail.push(st); for (const f of Object.keys(st.fields)) known.add(f) }
     })
   }
+  // a source's own trackers are kept only with the `trackers` permission, on the declared hosts
+  // (plugin-page.js reduceMagnet decides each one); a definition that names them without that is refused
+  const named = [...allFields(def), ...def.detail.flatMap(s => Object.keys(s.fields || {}))]
+  if (named.includes('trackers') && !(trackers && hosts?.length)) err('', 'the field "trackers" needs the plugin to ask for the "trackers" permission and declare its hosts')
   return errors.length ? { def: null, errors } : { def, errors }
 }
 
@@ -453,7 +457,8 @@ function value (v, where, ctx) {
       out.all = v.all === true
       break
     case 'const':
-      if (!scalar(v.const) || (typeof v.const === 'string' && v.const.length > SOURCE_LIMITS.text)) err(where, '"const" must be short text, a number or true/false')
+      // a list of up to 8 short texts too, for fields that take a list (fixed tracker addresses)
+      if (Array.isArray(v.const) ? !v.const.length || v.const.length > 8 || v.const.some(x => typeof x !== 'string' || !x || x.length > SOURCE_LIMITS.text) : !scalar(v.const) || (typeof v.const === 'string' && v.const.length > SOURCE_LIMITS.text)) err(where, '"const" must be short text, a number, true/false or a list of up to 8 short texts')
       out.const = v.const
       break
     case 'var':

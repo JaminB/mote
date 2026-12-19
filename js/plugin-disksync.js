@@ -46,6 +46,20 @@ export function reconcile ({ local, remote, memo }, compare) {
   return { ...out, memo: { agreed, removed } }
 }
 
+export const DISK_SYNC_EVERY = 60000
+/**
+ * Whether to read the bridge's plugin store now. key: 'on' when a bridge with a plugin store is
+ * connected, else 'off' ('' before the first read). A bridge paired after start-up, or one that went
+ * away, is read at once; entering the plugins section reads it (offers run no plugin code, so being
+ * held never stops them); otherwise once a minute while a store is there.
+ */
+export function diskSyncDue ({ now, last, key, lastKey, view, lastView }) {
+  if (key !== lastKey) return true
+  if (key !== 'on') return false
+  if (view === 'plugins' && lastView !== 'plugins') return true
+  return now - (last || 0) > DISK_SYNC_EVERY
+}
+
 /** Words for an offer in the plugins section. */
 export const OFFER_TEXT = {
   new: 'on the bridge’s disk, not installed in this browser',

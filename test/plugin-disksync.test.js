@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { reconcile, runSync, mirrorRemoval, mirrorInstall, OFFER_TEXT } from '../js/plugin-disksync.js'
+import { reconcile, runSync, mirrorRemoval, mirrorInstall, OFFER_TEXT, diskSyncDue, DISK_SYNC_EVERY } from '../js/plugin-disksync.js'
 import { compareVersions } from '../js/plugin-manifest.js'
 
 const p = (id, version, sha256) => ({ id, version, sha256 })
@@ -97,5 +97,31 @@ describe('plugin-disksync: running against the bridge', () => {
     expect(await mirrorRemoval(null, 'a.x', 'A', { agreed: { 'a.x': 'A' }, removed: {} })).toEqual({ agreed: {}, removed: { 'a.x': 'A' } })
     expect(await mirrorRemoval(fakeBridgeStore({ failDel: ['a.x'] }).t, 'a.x', 'A', null)).toEqual({ agreed: {}, removed: { 'a.x': 'A' } })
     expect(await mirrorRemoval(fakeBridgeStore({ unavailable: true, failDel: ['a.x'] }).t, 'a.x', 'A', null)).toEqual({ agreed: {}, removed: {} })
+  })
+})
+
+// A browser paired after start-up (the #b= link) has a bridge only from then on: its disk must be read
+// as soon as it is there, not a minute later, and again on entering the plugins section.
+describe('plugin-disksync: when to read the bridge\'s disk', () => {
+  const base = { now: 100000, last: 99000, key: 'on', lastKey: 'on', view: 'home', lastView: 'home' }
+  it('reads it the moment a bridge with a plugin store appears or changes', () => {
+    expect(diskSyncDue({ ...base, lastKey: 'off' })).toBe(true)
+    expect(diskSyncDue({ ...base, lastKey: '' })).toBe(true)
+    expect(diskSyncDue({ ...base, key: 'off', lastKey: 'on' })).toBe(true) // gone: clear the offers
+  })
+  it('reads it on entering the plugins section, even while plugins are held (an offer runs no code)', () => {
+    expect(diskSyncDue({ ...base, view: 'plugins', lastView: 'home' })).toBe(true)
+    expect(diskSyncDue({ ...base, view: 'plugins', lastView: 'plugins' })).toBe(false)
+  })
+  it('otherwise once a minute, and never twice for nothing', () => {
+    expect(diskSyncDue(base)).toBe(false)
+    expect(diskSyncDue({ ...base, now: base.last + DISK_SYNC_EVERY + 1 })).toBe(true)
+    expect(diskSyncDue({ ...base, key: 'off', lastKey: 'off', now: base.last + DISK_SYNC_EVERY + 1 })).toBe(false)
+  })
+  it('reconciling a fresh browser against a bridge that holds a plugin offers it for install', async () => {
+    const t = { list: async () => [{ id: 'a.b', version: '1.0.0', sha256: 'x' }], put: async () => { throw new Error('no') }, del: async () => {} }
+    const r = await runSync(t, [], { agreed: {}, removed: {} }, () => 0)
+    expect(r.offer).toEqual([{ id: 'a.b', version: '1.0.0', sha256: 'x', why: 'new' }])
+    expect(OFFER_TEXT[r.offer[0].why]).toMatch('bridge')
   })
 })

@@ -19,6 +19,7 @@ export const PERMISSIONS = {
   storage: 'Keep up to 5 MiB of its own data in this browser.',
   ui: 'Add its own tab, settings, buttons and short messages, drawn with Mote’s own controls.',
   search: 'Add results from its sources when you search.',
+  trackers: 'Torrents it offers may contact trackers on the sites listed below, which lets those sites see what you download.',
   media: 'Sort library items into a new kind, which then moves out of its usual section.'
 }
 // Reserved for the casting seam (PLUGINS.md, "reserved"): known names, refused for now.
@@ -34,7 +35,7 @@ const KEYS = ['mote', 'id', 'name', 'version', 'description', 'author', 'license
 const CONTRIB = ['search', 'tabs', 'media', 'settings', 'actions', 'sources']
 // A plugin made only of source definitions (SOURCES.md) has no code: Mote reads its definitions itself.
 // It can ask only for what reading a site and showing the results needs.
-export const DATA_ONLY_PERMISSIONS = ['net', 'search', 'ui']
+export const DATA_ONLY_PERMISSIONS = ['net', 'search', 'ui', 'trackers']
 const ID = /^[a-z0-9]+(\.[a-z0-9-]+)+$/
 const LOCAL_ID = /^[a-z][a-z0-9-]{0,31}$/
 const SETTING_KEY = /^[a-zA-Z][\w-]{0,31}$/
@@ -180,6 +181,7 @@ export function validateManifest (json) {
     if (new Set(hosts).size !== hosts.length) errors.push('"hosts" lists a host twice')
     if (hosts.length && !P.has('net')) errors.push('"hosts" needs the "net" permission')
     if (P.has('net') && !hosts.length) errors.push('the "net" permission needs at least one host in "hosts"')
+    if (P.has('trackers') && !hosts.length) errors.push('the "trackers" permission needs at least one host in "hosts"')
   }
 
   const contributes = contrib(json.contributes, P, errors, files || [])

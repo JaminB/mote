@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { imageType, safeImage as safeImg, hostWords, reduceMagnet, reduceLink, LINK_NAME_MAX, sourceText, consentModel, rowModel, searchResults, safeImage, classifyPass, nextInTorrent, sizeWords, removeModel, STATE_TEXT } from '../js/plugin-page.js'
+import { imageType, safeImage as safeImg, hostWords, reduceMagnet, reduceLink, sourceLink, linkRules, LINK_NAME_MAX, sourceText, consentModel, rowModel, searchResults, safeImage, classifyPass, nextInTorrent, sizeWords, removeModel, STATE_TEXT } from '../js/plugin-page.js'
 import { validateManifest } from '../js/plugin-manifest.js'
 import { encodeLink, encodeShare, KNOWN_TRACKERS, parseMagnet } from '../js/codec.js'
 
@@ -70,7 +70,7 @@ describe('plugin-page: words', () => {
     expect(removeModel({ name: 'S', version: '1', storage: 0, annotated: 2 }).notes).toMatch('2 library items')
     expect(removeModel({ name: 'S', version: '1', storage: 0, annotated: 0 }).notes).toBeNull()
     expect(one.added).toBeNull()
-    expect(removeModel({ name: 'S', version: '1', storage: 0, annotated: 0, added: 3 }).added).toBe('Also remove the 3 items it added to the library that you never opened')
+    expect(removeModel({ name: 'S', version: '1', storage: 0, annotated: 0, added: 3 }).added).toBe('Also remove the 3 items it added to the library that you never played or kept')
     expect(removeModel({ name: 'S', version: '1', storage: 0, annotated: 0, added: 1 }).added).toMatch('the 1 item it')
   })
 })
@@ -195,5 +195,70 @@ describe('plugin-page: pictures', () => {
     for (const t of ['image/svg+xml', 'text/html', '', null, 'image/png2']) expect(imageType(t), String(t)).toBe(false)
     expect(safeImg('https://archive.org:444/x.png', ['archive.org'])).toBe(null)
     expect(safeImg('https://archive.org/x.png', ['archive.org'])).toBe('https://archive.org/x.png')
+  })
+})
+
+// The trackers permission: trackers on the plugin's own declared hosts may stay in its links
+describe('plugin-page: a plugin\'s own trackers, with the trackers permission', () => {
+  const H = 'f3f6bb15e1fd25d70cd8fa0771985134f6293003'
+  const own = { hosts: ['archive.org', '*.archive.org'], trackers: true }
+  const mag = (...tr) => 'magnet:?xt=urn:btih:' + H + '&dn=x' + tr.map(t => '&tr=' + encodeURIComponent(t)).join('') + '&ws=' + encodeURIComponent('https://archive.org/download/')
+  it('keeps trackers on its declared hosts (http, https, udp, wss), at most 4, and drops web seeds', () => {
+    const r = reduceMagnet(mag('http://bt1.archive.org:6969/announce', 'udp://bt2.archive.org:6969', 'https://ia.archive.org/a', 'wss://w.archive.org', 'http://bt9.archive.org/announce'), own)
+    expect(r.trackers).toEqual(['http://bt1.archive.org:6969/announce', 'udp://bt2.archive.org:6969', 'https://ia.archive.org/a', 'wss://w.archive.org'])
+    expect(r.magnet).not.toMatch('ws=')
+    expect(r.magnet).toMatch('tr=' + encodeURIComponent('http://bt1.archive.org:6969/announce'))
+  })
+  it('drops trackers off its hosts, on IP literals, with other schemes or credentials, and every one without the permission', () => {
+    const bad = ['http://evil.example/announce', 'http://127.0.0.1:6969/announce', 'http://[::1]/a', 'ws://bt1.archive.org/a', 'ftp://bt1.archive.org/a', 'http://u:p@bt1.archive.org/a', 'http://archive.org.evil.example/a', 'not a url']
+    expect(reduceMagnet(mag(...bad), own).trackers).toEqual([])
+    expect(reduceMagnet(mag('http://bt1.archive.org:6969/announce'), { hosts: own.hosts, trackers: false }).trackers).toEqual([])
+    expect(reduceMagnet(mag('http://bt1.archive.org:6969/announce')).trackers).toEqual([])
+  })
+  it('keeps Mote\'s own public trackers either way, and applies the same rule to share links', async () => {
+    const r = reduceMagnet(mag(KNOWN_TRACKERS[0], 'http://bt1.archive.org:6969/announce'), own)
+    expect(r.trackers).toEqual([KNOWN_TRACKERS[0], 'http://bt1.archive.org:6969/announce'])
+    const link = 'https://x.example/#' + encodeLink({ hash: H, name: '', trackers: ['http://bt1.archive.org:6969/announce', 'http://evil.example/a'] })
+    expect((await reduceLink(link, own))?.trackers).toEqual(['http://bt1.archive.org:6969/announce'])
+    expect((await reduceLink(link))?.trackers).toEqual([])
+  })
+  it('search results follow the same rule', () => {
+    const raw = { items: [{ title: 't', magnet: mag('http://bt1.archive.org:6969/announce', 'http://evil.example/a') }] }
+    expect(parseMagnet(searchResults(raw, own.hosts, 30, own).items[0].magnet).trackers).toEqual(['http://bt1.archive.org:6969/announce'])
+    expect(parseMagnet(searchResults(raw, own.hosts).items[0].magnet).trackers).toEqual([])
+  })
+})
+
+// A source definition's `trackers` field goes through the same reduceMagnet rule as every plugin link
+describe('plugin-page: links of source results (sourceLink)', () => {
+  const H = 'e'.repeat(40)
+  const own = linkRules({ hosts: ['archive.org', '*.archive.org'], permissions: ['net', 'search', 'trackers'] })
+  const IA = ['http://bt1.archive.org:6969/announce', 'http://bt2.archive.org:6969/announce']
+  it('keeps the definition\'s trackers with the permission, on its declared hosts, and the title as the name', () => {
+    const r = sourceLink({ infoHash: H, title: 'Night of the Living Dead', trackers: IA }, own)
+    expect(r).toMatchObject({ hash: H, name: 'Night of the Living Dead', trackers: IA })
+    expect(parseMagnet(r.magnet).trackers).toEqual(IA)
+  })
+  it('drops them without the permission, off the declared hosts, on IP literals or with credentials', () => {
+    const none = linkRules({ hosts: ['archive.org', '*.archive.org'], permissions: ['net', 'search'] })
+    expect(sourceLink({ infoHash: H, trackers: IA }, none).trackers).toEqual([])
+    expect(sourceLink({ infoHash: H, trackers: IA }).trackers).toEqual([])
+    const bad = ['http://evil.example/announce', 'http://127.0.0.1:6969/announce', 'http://u:p@bt1.archive.org/a', 'ftp://bt1.archive.org/a']
+    expect(sourceLink({ infoHash: H, trackers: bad }, own).trackers).toEqual([])
+  })
+  it('keeps at most 4 of its own, besides Mote\'s public trackers', () => {
+    const many = Array.from({ length: 7 }, (_, i) => `udp://t${i}.archive.org:6969`)
+    const r = sourceLink({ infoHash: H, trackers: [KNOWN_TRACKERS[0], ...many] }, own)
+    expect(r.trackers).toEqual([KNOWN_TRACKERS[0], ...many.slice(0, 4)])
+  })
+  it('needs an info-hash; no trackers is a plain hash link', () => {
+    expect(sourceLink({ title: 'x', trackers: IA }, own)).toBe(null)
+    expect(sourceLink(null, own)).toBe(null)
+    expect(sourceLink({ infoHash: H }, own)).toMatchObject({ hash: H, name: '', trackers: [], magnet: 'magnet:?xt=urn:btih:' + H })
+  })
+  it('search results of standard fields carry the kept trackers in their magnet', () => {
+    const raw = { items: [{ fields: { title: 'Night of the Living Dead', infoHash: H, trackers: [...IA, 'http://evil.example/a'] } }] }
+    expect(parseMagnet(searchResults(raw, ['archive.org', '*.archive.org'], 30, own).items[0].magnet).trackers).toEqual(IA)
+    expect(parseMagnet(searchResults(raw, ['archive.org', '*.archive.org']).items[0].magnet).trackers).toEqual([])
   })
 })

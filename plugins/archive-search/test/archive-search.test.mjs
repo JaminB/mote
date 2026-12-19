@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path'
 import { readPluginDir, runPlugin, fakeDeps } from '../../../test/pluginkit.js'
 import { fromFiles } from '../../../js/plugin-package.js'
 import { runFixture } from '../../../js/source-fixture.js'
+import { sourceLink, linkRules } from '../../../js/plugin-page.js'
 
 // The Internet Archive plugin is a source definition only (sources/archive.json): no code. Its
 // fixtures (answers the Archive gave, saved) are its regression tests, run here and by
@@ -23,9 +24,10 @@ describe('archive-search: the definition against saved answers', () => {
       expect(r.problems).toEqual([])
     })
   }
-  it('is a plugin without code that asks only for net, search and ui', () => {
+  it('is a plugin without code that asks for net, search, ui and trackers on archive.org', () => {
     expect(pkg.manifest.main).toBe(null)
-    expect(pkg.manifest.permissions).toEqual(['net', 'search', 'ui'])
+    expect(pkg.manifest.permissions).toEqual(['net', 'search', 'ui', 'trackers'])
+    expect(pkg.manifest.hosts).toEqual(['archive.org', '*.archive.org'])
     expect(Object.keys(pkg.sources)).toEqual(['archive'])
   })
 })
@@ -43,9 +45,27 @@ describe('archive-search: in the host', () => {
     const r = await p.call('search', { provider: 'items', query: 'sintel) OR (mediatype:texts', page: 1 })
     expect(p.sandboxes).toHaveLength(0)
     expect(p.host.list()[0].state).toBe('running')
-    expect(new URL(net.asked[0]).searchParams.get('q')).toBe('(sintel AND mediatype AND texts) AND mediatype:(movies OR audio)')
-    expect(r.more).toBe(true)
-    expect(r.items[0].fields).toMatchObject({ id: 'tweakers001907', kind: 'movie', year: 2010, infoHash: '5a424ff5a763b4816fbbd4304629787f2f8c774c' })
+    const T = 'sintel AND mediatype AND texts'
+    const asked = new URL(net.asked[0]).searchParams
+    // the words in the title, creator or subject; only items with a torrent, most downloaded first
+    expect(asked.get('q')).toBe(`(title:(${T}) OR creator:(${T}) OR subject:(${T})) AND mediatype:(movies OR audio) AND btih:*`)
+    expect(asked.getAll('sort[]')).toEqual(['downloads desc'])
+    expect(r.more).toBe(false) // 36 found, one page of 50
+    expect(r.items[0].fields).toMatchObject({ id: 'Sintel', kind: 'movie', infoHash: '5301d943b64fa79bc6e1ab36fae18dec67995bfb' })
+    p.close()
+  })
+  it('its links keep the Archive\'s two trackers, through the same rule as every plugin link', async () => {
+    const net = served(answer('search-sintel-1.json'))
+    const deps = fakeDeps()
+    deps.net = { bridge: () => null, fetch: net.fetch }
+    const p = await runPlugin(pkg, { deps })
+    const r = await p.call('search', { provider: 'items', query: 'sintel', page: 1 })
+    const IA = ['http://bt1.archive.org:6969/announce', 'http://bt2.archive.org:6969/announce']
+    expect(r.items[0].fields.trackers).toEqual(IA)
+    const granted = { hosts: pkg.manifest.hosts, permissions: pkg.manifest.permissions }
+    expect(sourceLink(r.items[0].fields, linkRules(granted))).toMatchObject({ hash: '5301d943b64fa79bc6e1ab36fae18dec67995bfb', name: 'Sintel', trackers: IA })
+    // granted without trackers (an older grant): the Archive's trackers are dropped
+    expect(sourceLink(r.items[0].fields, linkRules({ ...granted, permissions: ['net', 'search', 'ui'] })).trackers).toEqual([])
     p.close()
   })
   it('searches one kind when the search names it (kind:music -> audio that is not LibriVox)', async () => {
@@ -54,7 +74,7 @@ describe('archive-search: in the host', () => {
     deps.net = { bridge: () => null, fetch: net.fetch }
     const p = await runPlugin(pkg, { deps })
     await p.call('search', { provider: 'items', query: 'sintel kind:music', page: 1 })
-    expect(new URL(net.asked[0]).searchParams.get('q')).toBe('(sintel) AND mediatype:audio AND NOT collection:librivoxaudio')
+    expect(new URL(net.asked[0]).searchParams.get('q')).toBe('(title:(sintel) OR creator:(sintel) OR subject:(sintel)) AND mediatype:audio AND NOT collection:librivoxaudio AND btih:*')
     p.close()
   })
   it('draws its tab of shelves and opens an item from it through the page', async () => {

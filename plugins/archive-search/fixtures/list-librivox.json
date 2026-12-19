@@ -25,6 +25,10 @@
         "language": "en",
         "size": 1000102267,
         "infoHash": "3af8806e5bb6d4c143f73229f80a500a67f676c3",
+        "trackers": [
+          "http://bt1.archive.org:6969/announce",
+          "http://bt2.archive.org:6969/announce"
+        ],
         "url": "https://archive.org/details/underthestorm_2612_librivox",
         "poster": "https://archive.org/services/img/underthestorm_2612_librivox"
       },
@@ -39,6 +43,10 @@
         "language": "en",
         "size": 62059405,
         "infoHash": "66f3ae491b92a530d600fbd724c118e1796f9c61",
+        "trackers": [
+          "http://bt1.archive.org:6969/announce",
+          "http://bt2.archive.org:6969/announce"
+        ],
         "url": "https://archive.org/details/adventchristmasbibleverses_2612_librivox",
         "poster": "https://archive.org/services/img/adventchristmasbibleverses_2612_librivox"
       },
@@ -52,6 +60,10 @@
         "language": "en",
         "size": 493010272,
         "infoHash": "4c3eca09d78c03091a18e6e798e366a786fb08de",
+        "trackers": [
+          "http://bt1.archive.org:6969/announce",
+          "http://bt2.archive.org:6969/announce"
+        ],
         "url": "https://archive.org/details/babesintoyland_2612_librivox",
         "poster": "https://archive.org/services/img/babesintoyland_2612_librivox"
       }

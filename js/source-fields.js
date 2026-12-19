@@ -91,7 +91,10 @@ export const FIELDS = {
   infoHash: { type: 'hash', group: 'release', stored: false },
   // how to get the torrent (never stored: the library keeps the info-hash as the item's key)
   magnet: { type: 'magnet', group: 'link', stored: false },
-  torrent: { type: 'torrentUrl', group: 'link', stored: false }
+  torrent: { type: 'torrentUrl', group: 'link', stored: false },
+  // the site's own trackers: kept on a link only with the `trackers` permission, at most 4, on the
+  // plugin's declared hosts (plugin-page.js reduceMagnet, the one rule for every plugin link)
+  trackers: { type: 'trackers', count: 8, max: 300, group: 'link', stored: false }
 }
 export const FIELD_NAMES = Object.keys(FIELDS)
 
@@ -277,6 +280,18 @@ export function normalize (name, v, ctx = {}) {
     case 'uuid': { const s = asText(v, 36)?.toLowerCase(); return s && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(s) ? s : undefined }
     case 'isbn': return isbn(v)
     case 'hash': return normalHash(asText(v, 64))
+    case 'trackers': {
+      // only the shape here (an address of the right length); which ones stay is reduceMagnet's call
+      const out = []
+      for (const x of list(v)) {
+        const s = typeof x === 'string' ? x.trim() : ''
+        if (!s || s.length > f.max || /\s/.test(s) || out.includes(s)) continue
+        try { new URL(s) } catch { continue }
+        out.push(s)
+        if (out.length >= f.count) break
+      }
+      return out.length ? out : undefined
+    }
     case 'magnet': { const s = asText(v, 8192); return s && /^magnet:\?/i.test(s) ? s : undefined }
     case 'resolution': {
       const s = asText(v, 20)?.toLowerCase().replace(/\s+/g, '')

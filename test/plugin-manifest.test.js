@@ -112,7 +112,7 @@ describe('plugin-manifest: validation', () => {
     expect(errs(base({ permissions: ['lan'] })).join()).toMatch('reserved')
     expect(errs(base({ permissions: ['ui', 'ui'] })).join()).toMatch('listed twice')
     expect(errs(base({ permissions: 'ui' })).join()).toMatch('must be a list')
-    expect(Object.keys(PERMISSIONS)).toHaveLength(12)
+    expect(Object.keys(PERMISSIONS)).toHaveLength(13)
   })
   it('ties hosts to the net permission', () => {
     expect(errs(base({ hosts: ['archive.org'] })).join()).toMatch('needs the "net" permission')
@@ -210,5 +210,17 @@ describe('plugin-manifest: host matching agrees with the bridge', () => {
   it.each(table)('%s against %j -> %s', (host, patterns, want) => { expect(hostAllowed(host, patterns)).toBe(want) })
   it('only accepts patterns in the form the bridge accepts, at most 16 of them (the bridge takes 32)', () => {
     for (const p of ['Archive.org', 'archive.org.', '*.*.archive.org', 'a*.archive.org', 'ärchive.org', '-a.org', 'a-.org', '1.2.3.4']) expect(hostProblem(p), p).not.toBeNull()
+  })
+})
+
+describe('plugin-manifest: the trackers permission', () => {
+  const base = { mote: 1, id: 'org.example.t', name: 'Tracks', version: '1.0.0', description: 'd', author: 'a', license: 'MIT', main: 'main.js', files: ['main.js'], contributes: {} }
+  it('needs declared hosts, says what it means, and an update that adds it asks again', () => {
+    expect(validateManifest({ ...base, permissions: ['net', 'trackers'], hosts: ['*.archive.org'] }).errors).toEqual([])
+    expect(validateManifest({ ...base, permissions: ['trackers'] }).errors.join()).toMatch('"trackers" permission needs at least one host')
+    expect(PERMISSIONS.trackers).toBe('Torrents it offers may contact trackers on the sites listed below, which lets those sites see what you download.')
+    const m = validateManifest({ ...base, permissions: ['net', 'trackers'], hosts: ['*.archive.org'] }).manifest
+    expect(grantDiff({ permissions: ['net'], hosts: ['*.archive.org'] }, m)).toMatchObject({ consent: true, permissions: ['trackers'] })
+    expect(consentLines(m).permissions.map(p => p.id)).toContain('trackers')
   })
 })

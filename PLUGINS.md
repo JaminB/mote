@@ -55,10 +55,16 @@ the page: Mote starts and works with every plugin crashed.
   most 200 characters and only those trackers that are on Mote's own public list (`KNOWN_TRACKERS` in
   `js/codec.js`). Other trackers, web seeds (`ws=`), `xs=`, `as=` and every other parameter are dropped,
   so a plugin can never make the engine contact a host it chose. A torrent already in the library is
-  opened as it is: nothing a plugin sends is merged into it.
+  opened as it is: nothing a plugin sends is merged into it. One opt-in exception: with the `trackers`
+  permission, up to 4 trackers per link whose host is one of the plugin's declared hosts stay too
+  (`http`, `https`, `udp` or `wss`; no IP address; matched like `net.fetch`, so `*.archive.org` covers
+  `bt1.archive.org`). Web seeds stay dropped either way: Mote never hands them to an engine
+  (`buildMagnet` carries trackers only, and the bridge's librqbit ignores `ws=` in a magnet).
 * **Additions are bounded and attributed.** `library.add` takes at most 20 items a minute and 200 a day
   per plugin; `cache.warm` / `keep` 10 a minute and 100 an hour. Items a plugin adds (or opens new)
-  remember which plugin added them; removing the plugin offers to remove those you never opened.
+  remember which plugin added them; removing the plugin offers to remove those you never used: never
+  played (no resume point), never marked watched, and nothing of them kept, warming or fully cached on
+  the bridge. Looking at an item's page does not count, since the plugin's own open button does that.
 
 ## Package
 
@@ -105,7 +111,7 @@ Unknown fields are refused, so a typo never passes silently.
 | `name`, `description`, `author`, `license` | text with visible characters and no control, direction (bidi), zero-width or other invisible characters, nor line or paragraph separators (name ≤ 40, description ≤ 300, author ≤ 80). A name or label that reads as Mote's own (`mote`, `home`, `movies`, `shows`, `music`, `files`, `plugins`, `search`, `library`, `settings`, `bridge`, `open`, ignoring case, spaces and punctuation) is refused |
 | `homepage` | optional, an https address |
 | `version` | semver `MAJOR.MINOR.PATCH` (an optional `-pre` part) |
-| `main` | the file whose `module.exports` is the plugin; must be in `files`. Left out only by a plugin made of source definitions (SOURCES.md), which may then ask only for `net`, `search` and `ui` |
+| `main` | the file whose `module.exports` is the plugin; must be in `files`. Left out only by a plugin made of source definitions (SOURCES.md), which may then ask only for `net`, `search`, `ui` and `trackers` |
 | `files` | every file of the package except `plugin.json` |
 | `permissions` | names from the table below |
 | `hosts` | host names `net.fetch` and images may use: exact names, or `*.name` for subdomains. No IP addresses, no single-label or local names (`localhost`, `.local`, `.lan`, `.home`, `.internal`, `.test`, `.home.arpa`, ...) nor names that answer with any address (`nip.io`, `sslip.io`, `localtest.me`, `lvh.me`, ...), no wildcard over a country suffix or over a shared-hosting name (`*.github.io`, `*.cloudfront.net`, `*.herokuapp.com`, `*.blogspot.com`, `*.s3.amazonaws.com`, `*.kyoto.jp`, ...: a curated list in `js/plugin-manifest.js`, not the whole public suffix list). At most 16. `*.x` means every site under `x` (never `x` itself), and the install dialog says so |
@@ -129,6 +135,7 @@ The install dialog shows each requested permission in these words.
 | `storage` | Keep up to 5 MiB of its own data in this browser. |
 | `ui` | Add its own tab, settings, buttons and short messages, drawn with Mote's own controls. |
 | `search` | Add results from its sources when you search. |
+| `trackers` | Torrents it offers may contact trackers on the sites listed below, which lets those sites see what you download. Needs `hosts` |
 | `media` | Sort library items into a new kind, which then moves out of its usual section. |
 
 Parsing HTML and XML (`mote.parse`) needs no permission.
@@ -273,12 +280,13 @@ Reference plugins:
 
 * `plugins/archive-search`: Internet Archive search (films, audio and LibriVox audiobooks) and a tab of
   shelves (popular films, new LibriVox recordings), with **no code**: one source definition,
-  `sources/archive.json`, with fixtures saved from the Archive's API. Because links from plugins are
-  reduced, these torrents open without the Archive's own trackers (`bt1`/`bt2.archive.org`, plain
-  http) and web seeds. Peers come from Mote's public trackers and, with the bridge, the DHT. The
-  Archive seeds over BitTorrent, not WebRTC, so in practice they play through the bridge. Allowing a
-  plugin's own trackers or web seeds on its declared hosts was considered and left out: a tracker
-  learns who downloads what.
+  `sources/archive.json`, with fixtures saved from the Archive's API. It asks for `trackers` with
+  `*.archive.org`, and its definition supplies the Archive's own trackers in the `trackers` field
+  (`http://bt1.archive.org:6969/announce` and `bt2`, what the items' `.torrent` files announce to; the
+  metadata API does not list them). Without them the Archive's torrents find no peers. Web seeds are not
+  sent. The Archive seeds over BitTorrent, not WebRTC, so in practice these play through the bridge.
+  Searches ask only for items with a torrent, most downloaded first (the Archive's default relevance put
+  podcasts that mention a film before the film).
 * `plugins/audiobooks`: an audiobook media type and tab: shelves by author or series, chapters, resume,
   playback speed, and LibriVox search on the Internet Archive.
 

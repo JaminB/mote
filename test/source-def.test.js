@@ -35,10 +35,12 @@ const bad = (mut, ...why) => {
 
 describe('source-def: the shipped definition', () => {
   it('the Internet Archive definition is valid on its hosts and not on others', () => {
-    const r = validateDefinition(archive, { hosts: ['archive.org'] })
+    const r = validateDefinition(archive, { hosts: ['archive.org', '*.archive.org'], trackers: true })
     expect(r.errors).toEqual([])
     expect(Object.keys(r.def.lists)).toEqual(['films', 'librivox'])
-    expect(validateDefinition(archive, { hosts: ['example.org'] }).errors[0]).toContain('not one of the plugin\'s declared hosts')
+    expect(validateDefinition(archive, { hosts: ['example.org'], trackers: true }).errors[0]).toContain('not one of the plugin\'s declared hosts')
+    // it names its trackers, so it needs the permission
+    expect(validateDefinition(archive, { hosts: ['archive.org'] }).errors).toEqual(['the field "trackers" needs the plugin to ask for the "trackers" permission and declare its hosts'])
   })
   it('the small base is valid and normalised', () => {
     const r = check(() => {})
@@ -311,5 +313,30 @@ describe('source-def: paths, slots, date formats', () => {
   })
   it('limits are what the documentation says', () => {
     expect(SOURCE_LIMITS).toMatchObject({ rows: 100, pages: 20, fanout: 10, detailSteps: 2, delay: 60000, bytes: 65536 })
+  })
+})
+
+describe('source-def: a source\'s own trackers', () => {
+  const withTrackers = d => { d.search.fields.trackers = { const: ['https://tracker.example.org/announce', 'udp://t2.example.org:6969'] } }
+  it('are accepted only when the plugin has the trackers permission and declares hosts', () => {
+    expect(check(withTrackers, { hosts, trackers: true }).errors).toEqual([])
+    expect(check(withTrackers, { hosts, trackers: true }).def.search.fields.trackers.const).toHaveLength(2)
+    for (const opts of [{ hosts }, { hosts, trackers: false }, { hosts: [], trackers: true }, { trackers: true }]) {
+      expect(check(withTrackers, opts).errors.join(' | ')).toContain('the field "trackers" needs the plugin to ask for the "trackers" permission')
+    }
+  })
+  it('are refused in a list or a detail step too, and read from the answer as well as constant', () => {
+    expect(check(d => { d.detail.fields.trackers = 'announce' }, { hosts }).errors.join()).toContain('"trackers" permission')
+    expect(check(d => { d.lists = { latest: { request: 'search', label: 'latest', rows: 'results', fields: { title: 'name', trackers: 'tr' } } } }, { hosts }).errors.join()).toContain('"trackers" permission')
+    expect(check(d => { d.search.fields.trackers = 'announce' }, { hosts, trackers: true }).errors).toEqual([])
+  })
+  it('a constant list: 1 to 8 short texts', () => {
+    const c = v => check(d => { d.search.fields.trackers = { const: v } }, { hosts, trackers: true }).errors.join(' | ')
+    expect(c([])).toContain('a list of up to 8 short texts')
+    expect(c(Array(9).fill('https://t.example.org/a'))).toContain('a list of up to 8 short texts')
+    expect(c(['https://t.example.org/a', 3])).toContain('a list of up to 8 short texts')
+    expect(c(['x'.repeat(SOURCE_LIMITS.text + 1)])).toContain('a list of up to 8 short texts')
+    expect(c([''])).toContain('a list of up to 8 short texts')
+    expect(c({ a: 1 })).toContain('"const" must be short text')
   })
 })

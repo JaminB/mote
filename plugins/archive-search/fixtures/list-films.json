@@ -23,6 +23,10 @@
         "license": "http://creativecommons.org/publicdomain/mark/1.0/",
         "size": 20829,
         "infoHash": "8eb3feb47a28ad42f5234164c3060903ffe673cc",
+        "trackers": [
+          "http://bt1.archive.org:6969/announce",
+          "http://bt2.archive.org:6969/announce"
+        ],
         "url": "https://archive.org/details/HisNewJobCharlesChaplin-1915",
         "poster": "https://archive.org/services/img/HisNewJobCharlesChaplin-1915"
       },
@@ -39,6 +43,10 @@
         "license": "http://creativecommons.org/licenses/publicdomain/",
         "size": 2867135894,
         "infoHash": "c141e5cfd6271f4ca4c730babc518e05530b9628",
+        "trackers": [
+          "http://bt1.archive.org:6969/announce",
+          "http://bt2.archive.org:6969/announce"
+        ],
         "url": "https://archive.org/details/sex_madness",
         "poster": "https://archive.org/services/img/sex_madness"
       },
@@ -55,6 +63,10 @@
         "license": "http://creativecommons.org/licenses/publicdomain/",
         "size": 4022504089,
         "infoHash": "4a639b6f32f2bf65c9735c86ea855caec417adc5",
+        "trackers": [
+          "http://bt1.archive.org:6969/announce",
+          "http://bt2.archive.org:6969/announce"
+        ],
         "url": "https://archive.org/details/charlie_chaplin_film_fest",
         "poster": "https://archive.org/services/img/charlie_chaplin_film_fest"
       }

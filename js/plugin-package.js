@@ -66,7 +66,7 @@ function checkSources (manifest, entries, errors) {
   for (const name of manifest.contributes.sources) {
     const data = entries.get(name)
     if (data.length > SOURCE_LIMITS.bytes) { errors.push(`"${name}" is larger than ${SOURCE_LIMITS.bytes / 1024} KiB`); continue }
-    const { def, errors: e } = validateDefinition(JSON.parse(td.decode(data)), { hosts: manifest.hosts })
+    const { def, errors: e } = validateDefinition(JSON.parse(td.decode(data)), { hosts: manifest.hosts, trackers: manifest.permissions.includes('trackers') })
     if (!def) { for (const x of e) errors.push(`${name}: ${x}`); continue }
     if (out[def.id]) errors.push(`${name}: another definition already has the id "${def.id}"`)
     out[def.id] = def

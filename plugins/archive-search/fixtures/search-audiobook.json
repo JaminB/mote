@@ -9,7 +9,7 @@
   "responses": [
     {
       "file": "answers/search-audiobook-1.json",
-      "url": "https://archive.org/advancedsearch.php?q=%28sherlock+AND+holmes%29+AND+collection%3Alibrivoxaudio&fl%5B%5D=identifier&fl%5B%5D=title&fl%5B%5D=creator&fl%5B%5D=year&fl%5B%5D=date&fl%5B%5D=description&fl%5B%5D=runtime&fl%5B%5D=language&fl%5B%5D=subject&fl%5B%5D=collection&fl%5B%5D=item_size&fl%5B%5D=btih&fl%5B%5D=mediatype&fl%5B%5D=licenseurl&fl%5B%5D=publicdate&rows=50&page=1&output=json"
+      "url": "https://archive.org/advancedsearch.php?q=%28title%3A%28sherlock+AND+holmes%29+OR+creator%3A%28sherlock+AND+holmes%29+OR+subject%3A%28sherlock+AND+holmes%29%29+AND+collection%3Alibrivoxaudio+AND+btih%3A*&fl%5B%5D=identifier&fl%5B%5D=title&fl%5B%5D=creator&fl%5B%5D=year&fl%5B%5D=date&fl%5B%5D=description&fl%5B%5D=runtime&fl%5B%5D=language&fl%5B%5D=subject&fl%5B%5D=collection&fl%5B%5D=item_size&fl%5B%5D=btih&fl%5B%5D=mediatype&fl%5B%5D=licenseurl&fl%5B%5D=publicdate&sort%5B%5D=downloads+desc&rows=50&page=1&output=json"
     }
   ],
   "expect": {
@@ -17,88 +17,105 @@
     "more": true,
     "items": [
       {
-        "id": "hagar_pawnshop_1410_librivox",
-        "title": "Hagar of the Pawn-Shop",
+        "id": "adventures_holmes",
+        "title": "The Adventures of Sherlock Holmes",
         "kind": "audiobook",
-        "year": 2014,
-        "released": "2014-10-04",
-        "summary": "LibriVox recording of Hagar of the Pawn-Shop by Fergus Hume. Read in English by Grant Hurlock Hagar Stanley, a beautiful young Gypsy, is driven by sexual harassment to leave her tribe and seek refuge with her uncle Jacob, a miserly London pawnbroker. He dies after teaching Hagar the business, and she takes over running the popshop till the legitimate heir can be traced. In the odd assortment of objects that pass across her counter, Hagar uncovers one mystery after another. Some items are linked to actual crimes, others to iniquitous acts of human deceit and betrayal. Whether investigating independently or alongside the police, Hagar combines her native shrewdness with woman's intuition to help untangle the webs of wickedness she encounters, that justice might prevail in the end. Though the individual mysteries in Hagar of the Pawn-shop may be read separately, they are so arranged by Fergus Hume as to form a linked set, with characters from earlier stories popping up again later on, one as Hagar's love interest and another as her nemesis. - Summary by Grant Hurlock For further information, including links to online text, reader information, RSS feeds, CD cover or other formats (if available), please go to the LibriVox catalog page for this recording. For more free audio books or to become a volunteer reader, visit LibriVox.org . Download M4B(228mb)",
-        "author": "Fergus Hume",
-        "genres": [
-          "librivox",
-          "audiobooks",
-          "Mystery",
-          "London",
-          "victorian",
-          "gypsies",
-          "detection",
-          "pawnshop"
-        ],
-        "collections": [
-          "librivoxaudio",
-          "audio_bookspoetry"
-        ],
-        "runtime": 30118,
-        "language": "en",
-        "license": "http://creativecommons.org/publicdomain/mark/1.0/",
-        "size": 1755257744,
-        "infoHash": "a3fbea0dff4c8890a0ae3f2b611456c2ba861783",
-        "uploaded": "2014-10-04T20:19:59Z",
-        "url": "https://archive.org/details/hagar_pawnshop_1410_librivox",
-        "poster": "https://archive.org/services/img/hagar_pawnshop_1410_librivox"
-      },
-      {
-        "id": "poisonedpen_em_librivox",
-        "title": "The Poisoned Pen",
-        "kind": "audiobook",
-        "year": 2012,
-        "released": "2012-11-01",
-        "summary": "LibriVox recording of The Poisoned Pen, by Arthur B. Reeve. Read by Elliot Miller. The many adventures of Professor Craig Kennedy were chronicled by Arthur B. Reeve (October 15, 1880 - August 9, 1936). Reeve was an American mystery writer who created 82 Craig Kennedy mystery stories. The stories have a very Sherlock Holmes type feel, In fact Kennedy has been referred to as the \"American Sherlock Holmes\". Along with his reporter friend, Walter Jameson, Kennedy solves many crimes and unveils mysteries using science. This book contains twelve of Professor Kennedy's adventures. The interesting thing about these stories is Kennedy uses newly discovered science from his time period, which we take for granted today. The title story features the use of special inks. One which disappears in sunlight and one which appears in sunlight, so that the text on a note found in possession of a murder victim changes completely, making it almost impossible for Kennedy to track down the killer. Each story features a fascinating look at life in the early 20th century, and even includes some action along the way. (Introduction by Elliott Miller) For further information, including links to online text, reader information, RSS feeds, CD cover or other formats (if available), please go to the LibriVox catalog page for this recording. For more free audio books or to become a volunteer reader, visit LibriVox.org . M4B Audiobook (286MB)",
-        "author": "Arthur B. Reeve",
-        "genres": [
-          "LibriVox",
-          "audiobook",
-          "fiction",
-          "mystery",
-          "crime",
-          "technology"
-        ],
-        "collections": [
-          "librivoxaudio",
-          "audio_bookspoetry"
-        ],
-        "runtime": 36992,
-        "language": "en",
-        "license": "http://creativecommons.org/publicdomain/zero/1.0/",
-        "size": 1551263320,
-        "infoHash": "12f00f991acb7a48ea77f52abcee7fbfc00cf20e",
-        "uploaded": "2012-11-01T17:55:32Z",
-        "url": "https://archive.org/details/poisonedpen_em_librivox",
-        "poster": "https://archive.org/services/img/poisonedpen_em_librivox"
-      },
-      {
-        "id": "ascandalinbohemia_2207_librivox",
-        "title": "A Scandal in Bohemia",
-        "kind": "audiobook",
-        "year": 2022,
-        "released": "2022-07-20",
-        "summary": "LibriVox recording of A Scandal in Bohemia by Sir Arthur Conan Doyle. Read in English by Phil Chenevert This is the first story in The Adventures of Sherlock Holmes and one of the best in my opinion. Nothing misses his keen eye. Let Dr. Watson, his faithful companion, explain how he solves this riddle and mystery. For further information, including links to online text, reader information, RSS feeds, CD cover or other formats (if available), please go to the LibriVox catalog page for this recording. For more free audio books or to become a volunteer reader, visit librivox.org . M4B Audiobook (26MB)",
+        "year": 2007,
+        "released": "2007-03-10",
+        "summary": "Librivox recording of the Adventures of Sherlock Holmes. The Adventures of Sherlock Holmes is a collection of twelve stories by Arthur Conan Doyle, featuring his famous detective. They were originally published in the Strand Magazine from July 1891 to June 1892. The title character was named after famous American poet Oliver Wendell Holmes, Sr. (Summary from Wikipedia) For further information, including links to online text, reader information, RSS feeds, CD cover,m4b or other formats (if available), please go to the LibriVox catalog page for this recording. For more free audiobooks, or to become a volunteer reader, please visit librivox.org .",
         "author": "Sir Arthur Conan Doyle",
         "genres": [
           "librivox",
-          "audiobooks"
+          "audiobook",
+          "literature",
+          "Holmes",
+          "adventure",
+          "Doyle"
         ],
         "collections": [
           "librivoxaudio",
           "audio_bookspoetry"
         ],
-        "runtime": 3383,
+        "runtime": 37079,
         "language": "en",
-        "size": 163565507,
-        "infoHash": "c74ecf7631140c05a4a91c04cfce5489d6a5ef15",
-        "uploaded": "2022-07-20T16:36:18Z",
-        "url": "https://archive.org/details/ascandalinbohemia_2207_librivox",
-        "poster": "https://archive.org/services/img/ascandalinbohemia_2207_librivox"
+        "license": "http://creativecommons.org/licenses/publicdomain/",
+        "size": 3651881164,
+        "infoHash": "bc1de193bd7c63a9b4036a014127dd07492faeae",
+        "trackers": [
+          "http://bt1.archive.org:6969/announce",
+          "http://bt2.archive.org:6969/announce"
+        ],
+        "uploaded": "2007-03-10T13:17:53Z",
+        "url": "https://archive.org/details/adventures_holmes",
+        "poster": "https://archive.org/services/img/adventures_holmes"
+      },
+      {
+        "id": "adventures_sherlockholmes_1007_librivox",
+        "title": "The Adventures of Sherlock Holmes",
+        "kind": "audiobook",
+        "year": 2010,
+        "released": "2010-07-31",
+        "summary": "LibriVox recording of The Adventures of Sherlock Holmes, by Sir Arthur Conan Doyle. Read by Mark F. Smith. Dr. Watson chronicles here some of the more interesting detective cases that he and his good friend, Mr. Sherlock Holmes, have encountered during their association. We see the cases unfold as he does, scratch our heads as does he while the evidence is collected, and then marvel at the impeccable observations, remarkable insight, and doggedness which Holmes displays as he teases apart the tangled clues. Packaged as twelve distinct cases, by the end of this book your own senses of observation and deductive reasoning should be improved. It's easy to see why this book became a model for detective yarns! (Summary by Mark. F. Smith) For further information, including links to online text, reader information, RSS feeds, CD cover or other formats (if available), please go to the LibriVox catalog page for this recording. For more free audio books or to become a volunteer reader, visit LibriVox.org . Download M4B (311MB)",
+        "author": "Sir Arthur Conan Doyle",
+        "genres": [
+          "librivox",
+          "audiobook",
+          "doyle",
+          "mystery",
+          "sherlock holmes",
+          "literature",
+          "adventure"
+        ],
+        "collections": [
+          "librivoxaudio",
+          "audio_bookspoetry"
+        ],
+        "runtime": 40483,
+        "language": "en",
+        "license": "http://creativecommons.org/licenses/publicdomain/",
+        "size": 1687794665,
+        "infoHash": "bb7508a999bb12b7dc0ce6e69e596d3e05b9190e",
+        "trackers": [
+          "http://bt1.archive.org:6969/announce",
+          "http://bt2.archive.org:6969/announce"
+        ],
+        "uploaded": "2010-07-31T13:30:29Z",
+        "url": "https://archive.org/details/adventures_sherlockholmes_1007_librivox",
+        "poster": "https://archive.org/services/img/adventures_sherlockholmes_1007_librivox"
+      },
+      {
+        "id": "adventures_sherlock_holmes_rg_librivox",
+        "title": "The Adventures of Sherlock Holmes (Version 2)",
+        "kind": "audiobook",
+        "year": 2010,
+        "released": "2010-07-15",
+        "summary": "LibriVox recording of The Adventures of Sherlock Holmes , by Sir Arthur Conan Doyle. Read by Ruth Golding . A collection of twelve short stories featuring Conan Doyle's legendary detective, originally published as single stories in Strand Magazine and subsequently collected into a single volume. There is not always a crime committed nor a culprit to find, and when there is, Holmes does not invariably get his man. However, his extraordinary powers of deduction generally solve the mystery, often to the discomfiture of the official police force. Holmes is a man of many facets, and I do not share the common perception of Holmes as cold and humourless: his sense of fun can be sparkling, and there are moments of rare pathos. (Summary by Ruth Golding) Details of the source text may be found on the LibriVox catalogue page for this item. For more free audio books or to become a volunteer reader, visit LibriVox.org . Download M4B (368MB)",
+        "author": "Sir Arthur Conan Doyle",
+        "genres": [
+          "librivox",
+          "audio book",
+          "mystery",
+          "sherlock holmes",
+          "crime",
+          "detective",
+          "short stories"
+        ],
+        "collections": [
+          "librivoxaudio",
+          "audio_bookspoetry"
+        ],
+        "runtime": 48567,
+        "language": "en",
+        "license": "http://creativecommons.org/licenses/publicdomain/",
+        "size": 1961507701,
+        "infoHash": "caec6827f188bc497e27632d53156802c1b54a6e",
+        "trackers": [
+          "http://bt1.archive.org:6969/announce",
+          "http://bt2.archive.org:6969/announce"
+        ],
+        "uploaded": "2010-07-15T10:29:48Z",
+        "url": "https://archive.org/details/adventures_sherlock_holmes_rg_librivox",
+        "poster": "https://archive.org/services/img/adventures_sherlock_holmes_rg_librivox"
       }
     ]
   }

@@ -50,7 +50,7 @@ itself (package, permissions, hosts, repositories) is [PLUGINS.md](PLUGINS.md).
   plugin without `main`, an entry without `source` uses the definition whose id is the entry's id.
 * A tab with `"shelves"` (1 to 6 `{ source, list }`) is drawn by Mote: one shelf per list, and each
   tile opens an item screen with **open** and **add to library**. No code is needed.
-* A plugin without `main` may ask only for `net`, `search` and `ui`, must ask for `net`, and can have
+* A plugin without `main` may ask only for `net`, `search`, `ui` and `trackers`, must ask for `net`, and can have
   only tabs made of shelves (no media types, actions or settings). The install dialog says *This plugin
   contains no code*.
 
@@ -179,7 +179,7 @@ json answer and a CSS selector for html and xml. Written out, a value has exactl
 |---|---|
 | `{ "path": "a.b[0]" }` | a JSON path (below) from the current row (or `$` from the answer's root) |
 | `{ "select": "td.size", "attr": "href", "all": true }` | the text (or `attr`) of the first element matching the selector inside the row, or of every match with `all` (≤ 100). `attr` alone reads the row element's own attribute |
-| `{ "const": "movie" }` | a fixed text, number or true/false |
+| `{ "const": "movie" }` | a fixed text, number or true/false, or a list of up to 8 short texts (`{ "const": ["https://a", "https://b"] }`) for a field that takes a list |
 | `{ "var": "query" }` | a var (`query`, `page`, … or the query's own vars) |
 | `{ "field": "title" }` | a field listed before this one |
 | `{ "first": [v1, v2, …] }` | the first of 2 to 6 values that is not empty |
@@ -317,6 +317,7 @@ it). `js/source-fields.js` is the reference.
 | | `infoHash` | 40 lower-case hex (from hex or base32) | no (it is the item's key) |
 | link | `magnet` | a `magnet:?` link. Its hash becomes `infoHash`; everything else is dropped | no |
 | | `torrent` | https address of a `.torrent` file on a declared host | no |
+| | `trackers` | the site's own tracker addresses (up to 8 candidates, constant or read from the answer). Honoured only when the plugin has the `trackers` permission: see *Links* below | no |
 
 ## Where results go
 
@@ -356,9 +357,14 @@ CI). Nothing in it is ever executed.
   dots are refused. Every address taken from an answer (next page, detail link, `.torrent`, picture,
   page link) is checked again: https, no port or credentials, on a declared host. Otherwise it is
   dropped (a next page ends the listing, a detail request is refused).
-* **Links.** Results reach the library only as an info-hash. Open and add go through `reduceMagnet` /
-  `reduceLink`, the same as plugin code, so no tracker, web seed or other parameter from a site is ever
-  used.
+* **Links.** Results reach the library only as an info-hash, the title as its name and trackers. Open
+  and add build a magnet from `infoHash`, `title` and `trackers` (`sourceLink` in `plugin-page.js`) and
+  pass it through `reduceMagnet`, the same rule as for plugin code: trackers on Mote's public list stay;
+  a site's own trackers stay only when the plugin has the `trackers` permission, at most 4 per link, on
+  the plugin's declared hosts (`*.example.org` covers `tracker.example.org`), `http`, `https`, `udp` or
+  `wss`, no IP address, no credentials. Everything else, web seeds included, is dropped. A definition
+  that has a `trackers` field is refused at install when the plugin does not ask for `trackers` or
+  declares no hosts. The `magnet` field gives only its hash: its own trackers are not used.
 * **Work.** At most 100 rows from one answer (2000 looked at with `keep`), 20 pages, a detail fan-out of
   10, 2 detail steps, 8 requests, and 32 fields. Reading one answer (parsing and every value) has 1 s on
   the clock. Patterns have a step budget. HTML and XML are parsed by Mote's own parser: at most 2 MiB,
