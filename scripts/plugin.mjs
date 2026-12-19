@@ -20,7 +20,7 @@
 // A package holds plugin.json and exactly the files it lists; nothing else in the directory (tests,
 // fixtures, notes) is packed. Zips are written the way the bridge's plugin store accepts them (entries
 // in order, no data descriptors, no archive comment), and read back with the page's reader before saving.
-import { readFile, writeFile, readdir, stat, mkdir } from 'node:fs/promises'
+import { readFile, writeFile, readdir, stat, mkdir, lstat, realpath } from 'node:fs/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { dirname, join, resolve, basename, relative, sep } from 'node:path'
 import { readZip } from '../js/plugin-zip.js'
@@ -29,14 +29,23 @@ import { listRepo, assemble, INDEX_FILE } from '../js/plugin-repo.js'
 import { checkFixture, runFixture } from '../js/source-fixture.js'
 import { createSource } from '../js/source-run.js'
 import { checkRequest, send } from '../js/plugin-net.js'
+import { plainFileIn } from '../js/plugin-paths.js'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const repoRoot = resolve(process.env.MOTE_PLUGINS_REPO || root) // validate a plugin repository other than this one
 
-// The page's repository reader, pointed at the disk: base is a directory URL.
-const diskFetcher = async (url, max) => {
+// Read a file only when it is a regular file inside `inside`, reached through no symbolic link (a pull
+// request could otherwise point one at a file elsewhere and have it packed or printed: plugin-paths.js).
+async function readPlain (inside, path) {
+  const why = await plainFileIn(resolve(inside), resolve(path), { lstat, realpath, sep })
+  if (why) throw new Error(`${relative(resolve(inside), resolve(path)) || basename(path)}: not read, ${why}`)
+  return readFile(path)
+}
+
+// The page's repository reader, pointed at the disk: base is a directory URL; nothing outside `inside`.
+const diskFetcher = inside => async (url, max) => {
   const path = fileURLToPath(url)
-  const bytes = new Uint8Array(await readFile(path))
+  const bytes = new Uint8Array(await readPlain(inside, path))
   if (bytes.length > max) throw new Error(`${basename(path)} is too large`)
   return bytes
 }
@@ -48,10 +57,10 @@ const dirRepo = dir => {
 // One plugin directory -> its checked package (assembled exactly as from a repository, then the zip
 // written and read back as an uploaded zip would be).
 async function packageOf (dir) {
-  const manifest = JSON.parse(await readFile(join(dir, 'plugin.json'), 'utf8'))
+  const manifest = JSON.parse(await readPlain(dir, join(dir, 'plugin.json')).then(b => b.toString('utf8')))
   const parent = resolve(dir, '..')
   // the name is one path segment of a file: URL: encoded, so # and % are not read as a fragment or an escape
-  const r = await assemble(dirRepo(parent), { id: manifest.id, path: encodeURIComponent(basename(resolve(dir))) }, diskFetcher)
+  const r = await assemble(dirRepo(parent), { id: manifest.id, path: encodeURIComponent(basename(resolve(dir))) }, diskFetcher(dir))
   if (!r.ok) return r
   await readZip(r.pkg.zip) // throws if the writer ever produced something the reader refuses
   const again = await fromZip(r.pkg.zip)
@@ -64,7 +73,7 @@ const fixtureReader = dir => async file => {
   const base = resolve(dir, 'fixtures')
   const path = resolve(base, file)
   if (!path.startsWith(base + sep)) throw new Error(`${file} is outside fixtures/`)
-  return new Uint8Array(await readFile(path))
+  return new Uint8Array(await readPlain(base, path))
 }
 
 async function fixturesOf (dir) {
@@ -74,7 +83,7 @@ async function fixturesOf (dir) {
   const out = []
   for (const n of names) {
     let json
-    try { json = JSON.parse(await readFile(join(fdir, n), 'utf8')) } catch { out.push({ name: n, errors: ['not valid JSON'] }); continue }
+    try { json = JSON.parse((await readPlain(fdir, join(fdir, n))).toString('utf8')) } catch { out.push({ name: n, errors: ['not valid JSON'] }); continue }
     if (json?.['mote-fixture'] == null) continue // a saved answer, not a fixture
     const { fixture, errors } = checkFixture(json)
     out.push({ name: n, fixture, errors })
@@ -109,7 +118,7 @@ async function validateDir (dir) {
 }
 
 async function validateRepo () {
-  const list = await listRepo(dirRepo(repoRoot), diskFetcher)
+  const list = await listRepo(dirRepo(repoRoot), diskFetcher(repoRoot))
   const problems = []
   const listed = new Set()
   for (const p of list.plugins) {
@@ -154,7 +163,7 @@ async function dryRun (args) {
     // one fixture
     const r = await packageOf(dir)
     if (!r.ok) throw new Error(r.errors.join('; '))
-    const json = JSON.parse(await readFile(resolve(dir, 'fixtures', basename(second)), 'utf8').catch(() => readFile(resolve(second), 'utf8')))
+    const json = JSON.parse(await readPlain(resolve(dir, 'fixtures'), resolve(dir, 'fixtures', basename(second))).then(b => b.toString('utf8')).catch(() => readFile(resolve(second), 'utf8')))
     const { fixture, errors } = checkFixture(json)
     if (!fixture) throw new Error(errors.join('; '))
     const def = r.pkg.sources?.[fixture.source]

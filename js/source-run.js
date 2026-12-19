@@ -7,13 +7,13 @@
 // in their normal form. Pure: network, clock and SHA-1 are handed in.
 import { PluginError } from './plugin-rpc.js'
 import { hostAllowed } from './plugin-manifest.js'
-import { normalizeFields, normalHash, parseDateParts, parseDuration } from './source-fields.js'
+import { normalize, normalizeFields, normalHash, parseDateParts, parseDuration } from './source-fields.js'
 import { compilePattern, matchAll, replaceAll, PatternError } from './source-regex.js'
 import { parseDocument, selectAll, compileSelector, textOf, DomError } from './source-dom.js'
 import { torrentInfo, sha1hex, TorrentError, TORRENT_LIMITS } from './source-torrent.js'
 
 // scan: rows looked at when a query filters them with `keep` (at most `limit` are kept)
-export const RUN_LIMITS = { ms: 1000, steps: 4_000_000, values: 10_000, text: 100_000, slot: 1000, state: 50, scan: 2000 }
+export const RUN_LIMITS = { ms: 1000, steps: 4_000_000, values: 10_000, text: 100_000, listChars: 1024 * 1024, list: 1000, total: 60_000, requests: 32, bytes: 16 * 1024 * 1024, slot: 1000, state: 50, scan: 2000 }
 const fail = msg => new PluginError('failed', msg)
 const limit = msg => new PluginError('limit', msg)
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v)
@@ -102,6 +102,7 @@ export function walkPath (root, row, path, max = RUN_LIMITS.values) {
 // ---- transforms ----
 function parseNumber (s, { thousands = ',', decimal = '.' } = {}) {
   if (typeof s === 'number') return s
+  s = String(s).slice(0, 64)
   let t = String(s)
   if (thousands) t = t.split(thousands).join('')
   if (decimal !== '.') t = t.split(decimal).join('.')
@@ -111,10 +112,13 @@ function parseNumber (s, { thousands = ',', decimal = '.' } = {}) {
 const UNITS = { b: 0, k: 1, m: 2, g: 3, t: 4, p: 5 }
 export function parseSize (s, si = false) {
   if (typeof s === 'number') return Number.isFinite(s) && s >= 0 ? Math.round(s) : null
-  const m = /(\d+(?:[.,]\d+)?)\s*([kmgtp]?)(i?)(b|bytes?|o)?\b/i.exec(String(s).replace(/(\d),(\d{3})\b/g, '$1$2'))
-  if (!m || (!m[2] && !m[4] && /[a-z]/i.test(String(s).replace(m[0], '')))) return m && !m[2] && !m[4] ? Math.round(+m[1].replace(',', '.')) : null
+  // a size is short: only its first 64 characters are read (the pattern backtracks on long digit runs)
+  s = String(s).trim().slice(0, 64)
+  const m = /(?<![\d.,])(\d{1,20}(?:[.,]\d{1,20})?)(?!\d)\s{0,8}([kmgtp]?)(i?)(b|bytes?|o)?\b/i.exec(s.replace(/(\d),(\d{3})\b/g, '$1$2'))
+  if (!m || (!m[2] && !m[4] && /[a-z]/i.test(s.replace(m[0], '')))) return m && !m[2] && !m[4] && Number.isSafeInteger(Math.round(+m[1].replace(',', '.'))) ? Math.round(+m[1].replace(',', '.')) : null
   const base = si && !m[3] ? 1000 : 1024
-  return Math.round(+m[1].replace(',', '.') * base ** UNITS[(m[2] || 'b').toLowerCase()])
+  const n = Math.round(+m[1].replace(',', '.') * base ** UNITS[(m[2] || 'b').toLowerCase()])
+  return Number.isSafeInteger(n) ? n : null
 }
 function dateWith (s, fmt, now) {
   const str = String(s).trim()
@@ -212,17 +216,34 @@ export function createSource (def, deps) {
   let last = -Infinity
   let queue = Promise.resolve()
 
+  // One search, list or detail is one run: { until, requests, bytes, signal }. It ends when it is
+  // stopped (a newer search, the tab left, the plugin stopped), and it never runs past RUN_LIMITS.total
+  // of wall time, RUN_LIMITS.requests requests or RUN_LIMITS.bytes of answers: the work left (detail
+  // requests of a fan-out) is given up and the rows found so far are the answer.
+  const newRun = signal => ({ until: now() + RUN_LIMITS.total, requests: 0, bytes: 0, signal: signal || null })
+  const stopped = run => { if (run?.signal?.aborted) throw Object.assign(limit('the search was stopped'), { stopped: true }) }
+  const tick = deps.tick || (() => new Promise(resolve => setTimeout(resolve, 0)))
+
   // one request at a time per source, `delay` apart (what the site asked for, on top of the host's limits)
-  async function get (req) {
-    const run = queue.then(async () => {
+  async function get (req, run = newRun()) {
+    const go = queue.then(async () => {
+      stopped(run)
       const wait = last + def.delay - now()
       // never longer than the delay itself: a wall clock stepping back must not stall the source
-      if (def.delay && wait > 0) await sleep(Math.min(wait, def.delay))
+      const pause = def.delay && wait > 0 ? Math.min(wait, def.delay) : 0
+      if (now() + pause > run.until) throw limit('the search ran out of time')
+      if (++run.requests > RUN_LIMITS.requests) throw limit('the search made too many requests')
+      if (pause) await sleep(pause)
+      stopped(run)
       last = now()
-      return deps.fetch(req)
+      const res = await deps.fetch(req)
+      stopped(run)
+      run.bytes += typeof res?.body === 'string' ? res.body.length : res?.body?.length || 0
+      if (run.bytes > RUN_LIMITS.bytes) throw limit('the search read too much')
+      return res
     })
-    queue = run.catch(() => {})
-    return run
+    queue = go.catch(() => {})
+    return go
   }
 
   // read an answer as the request declared it; a wrong kind of answer is refused, never guessed at
@@ -274,7 +295,8 @@ export function createSource (def, deps) {
         return o
       })
     }
-    for (const t of v.pipe) out = transform(t, out, c)
+    out = bounded(out)
+    for (const t of v.pipe) out = bounded(transform(t, out, c))
     if (v.if && !v.if.every(k => testCondition({ ...k, budget: c.budget }, k.field ? c.fields[k.field] : k.value ? evalValue(k.value, c) : out, c.vars, rx))) out = null
     return out
   }
@@ -287,9 +309,35 @@ export function createSource (def, deps) {
     return selectAll(c.row?.children ? c.row : c.root, sel(spec.select), { max, check: c.check })
   }
 
-  const each = (v, fn) => Array.isArray(v) ? v.map(x => x == null ? x : fn(x)).filter(x => x != null && x !== '') : v == null ? null : fn(v)
+  // Every value leaving a transform is bounded: a text at most RUN_LIMITS.text characters, a list at
+  // most RUN_LIMITS.list items and RUN_LIMITS.listChars characters in all (a list over that ends the
+  // query: cutting it silently would give a different answer). Growing transforms build their text
+  // only up to the bound, so nothing larger is ever held.
+  function bounded (v) {
+    if (typeof v === 'string') return v.length > RUN_LIMITS.text ? v.slice(0, RUN_LIMITS.text) : v
+    if (!Array.isArray(v)) return v
+    const out = v.length > RUN_LIMITS.list ? v.slice(0, RUN_LIMITS.list) : v
+    let n = 0
+    for (let i = 0; i < out.length; i++) {
+      const x = out[i]
+      if (typeof x === 'string') { if (x.length > RUN_LIMITS.text) out[i] = x.slice(0, RUN_LIMITS.text); n += out[i].length } else n += 8
+      if (n > RUN_LIMITS.listChars) throw limit('a value in the definition grew too large')
+    }
+    return out
+  }
+  // parts joined with sep, built only up to max characters
+  function joinCapped (parts, sep, max = RUN_LIMITS.text) {
+    let out = ''
+    for (let i = 0; i < parts.length; i++) {
+      out += (i ? sep : '') + parts[i]
+      if (out.length >= max) return out.slice(0, max)
+    }
+    return out
+  }
   function transform ({ t, a }, v, c) {
     c.check()
+    // one look at the clock per item of a list
+    const each = (v, fn) => Array.isArray(v) ? v.map(x => { c.check(); return x == null ? x : fn(x) }).filter(x => x != null && x !== '') : v == null ? null : fn(v)
     const str = x => typeof x === 'string' ? x.slice(0, RUN_LIMITS.text) : String(x)
     const re = (p, f) => { try { return rx(p, f || '') } catch (e) { throw fail('pattern: ' + e.message) } }
     try {
@@ -299,12 +347,12 @@ export function createSource (def, deps) {
         case 'lower': return each(v, x => str(x).toLowerCase())
         case 'upper': return each(v, x => str(x).toUpperCase())
         case 'text': return each(v, x => textOf(parseDocument(str(x).slice(0, RUN_LIMITS.text), 'html', c.check), 20000).replace(/\s+/g, ' ').trim())
-        case 'prefix': return each(v, x => a + str(x))
-        case 'suffix': return each(v, x => str(x) + a)
+        case 'prefix': return each(v, x => (a + str(x)).slice(0, RUN_LIMITS.text))
+        case 'suffix': return each(v, x => (str(x) + a).slice(0, RUN_LIMITS.text))
         case 'remove': return each(v, x => [...str(x)].filter(ch => !a.includes(ch)).join(''))
         case 'replace': return Array.isArray(a)
-          ? each(v, x => str(x).split(a[0]).join(a[1]))
-          : each(v, x => replaceAll(re(a.pattern, a.flags), str(x), a.with ?? '', c.budget))
+          ? each(v, x => joinCapped(str(x).split(a[0]), a[1]))
+          : each(v, x => replaceAll(re(a.pattern, a.flags), str(x), a.with ?? '', c.budget).slice(0, RUN_LIMITS.text))
         case 'match': {
           const o = typeof a === 'string' ? { pattern: a } : a
           const r = re(o.pattern, o.flags)
@@ -312,8 +360,15 @@ export function createSource (def, deps) {
           if (o.all) return (Array.isArray(v) ? v : [v]).filter(x => x != null).flatMap(x => matchAll(r, str(x), 100, c.budget).map(m => m.groups[g])).filter(x => x != null && x !== '')
           return each(v, x => { const m = r.exec(str(x), 0, c.budget); return m ? m.groups[g] ?? null : null })
         }
-        case 'split': return (Array.isArray(v) ? v : v == null ? [] : [v]).flatMap(x => str(x).split(a).map(s => s.trim()).filter(Boolean)).slice(0, 1000)
-        case 'join': return Array.isArray(v) ? v.map(str).join(a) : v
+        case 'split': {
+          const out = []
+          for (const x of Array.isArray(v) ? v : v == null ? [] : [v]) {
+            c.check()
+            for (const s of str(x).split(a, RUN_LIMITS.list)) { const t = s.trim(); if (t) out.push(t); if (out.length >= RUN_LIMITS.list) return out }
+          }
+          return out
+        }
+        case 'join': return Array.isArray(v) ? joinCapped(v.map(str), a) : v
         case 'pick': { if (!Array.isArray(v)) return a === 0 || a === -1 ? v : null; const x = v[a < 0 ? v.length + a : a]; return x === undefined ? null : x }
         case 'first': return Array.isArray(v) ? v[0] ?? null : v
         case 'last': return Array.isArray(v) ? v[v.length - 1] ?? null : v
@@ -336,7 +391,7 @@ export function createSource (def, deps) {
         case 'map': return each(v, x => { const k = String(x); return hasOwn(a, k) ? a[k] : hasOwn(a, k.toLowerCase()) ? a[k.toLowerCase()] : hasOwn(a, '*') ? a['*'] : x })
         case 'default': return empty(v) ? a : v
         case 'test': return testCondition({ ...a, budget: c.budget }, v, c.vars, rx)
-        case 'filter': return (Array.isArray(v) ? v : v == null ? [] : [v]).filter(x => testCondition({ ...a, budget: c.budget }, x, c.vars, rx))
+        case 'filter': return (Array.isArray(v) ? v : v == null ? [] : [v]).filter(x => { c.check(); return testCondition({ ...a, budget: c.budget }, x, c.vars, rx) })
       }
     } catch (e) {
       if (e instanceof PatternError) throw limit('a pattern in the definition took too much work on this page')
@@ -351,9 +406,19 @@ export function createSource (def, deps) {
     const until = clock() + RUN_LIMITS.ms
     return () => { if (clock() > until) throw limit('reading the site\'s answer took too long') }
   }
-  const context = (doc, res, vars, check) => ({ root: doc, row: doc, base: res.url, vars, fields: {}, budget: { steps: RUN_LIMITS.steps }, check })
-  function extractRows (q, doc, res, vars, check) {
-    const c = context(doc, res, vars, check)
+  // the work of one query, its vars included, on one clock: the time spent waiting for the site is
+  // not counted, everything the page does itself is
+  function worktime () {
+    let used = 0; let from = null
+    return {
+      start () { from = clock() },
+      stop () { if (from != null) used += clock() - from; from = null },
+      check: () => { if (from != null && used + clock() - from > RUN_LIMITS.ms) throw limit('working out this query took too long') }
+    }
+  }
+  const context = (doc, res, vars, check, budget = { steps: RUN_LIMITS.steps, check }) => ({ root: doc, row: doc, base: res.url, vars, fields: {}, budget, check })
+  function extractRows (q, doc, res, vars, check, budget) {
+    const c = context(doc, res, vars, check, budget)
     const out = []
     for (const r of rowsOf(q.rows, c, q.keep.length ? RUN_LIMITS.scan : q.limit)) {
       if (out.length >= q.limit) break
@@ -368,6 +433,8 @@ export function createSource (def, deps) {
   }
 
   async function runQuery (q, input, key, searching = false) {
+    const run = newRun(input.signal)
+    stopped(run)
     const page = Math.max(1, Math.floor(input.page || 1))
     const p = q.paging
     if (p && page > p.max) return { items: [], more: false }
@@ -384,19 +451,24 @@ export function createSource (def, deps) {
     if (p?.type === 'offset') vars.offset = String((page - 1) * p.size)
     if (p?.type === 'cursor') vars.cursor = page === 1 ? '' : st.tokens[page] ?? null
     if ((p?.type === 'cursor' || p?.type === 'next') && page > 1 && st.tokens[page] == null) throw fail(`page ${page} can only be read after page ${page - 1}`)
-    const vc = { root: null, row: null, base: null, vars, fields: {}, budget: { steps: RUN_LIMITS.steps }, check: () => {} }
+    const work = worktime()
+    const budget = { steps: RUN_LIMITS.steps, check: work.check }
+    const vc = { root: null, row: null, base: null, vars, fields: {}, budget, check: work.check }
+    work.start()
     for (const [name, v] of Object.entries(q.vars)) {
       vars[name] = evalValue(v, vc)
       // the user's words, cleaned, came to nothing (only operators or brackets): there is nothing to ask
       // the site, and an empty group would be an error there
       if (searching && input.query && empty(vars[name]) && JSON.stringify(v).includes('"var":"query"')) return { items: [], more: false }
     }
+    work.stop()
     const r = def.requests[q.request]
     const req = p?.type === 'next' && page > 1 ? buildRequest({ ...r, whole: 'next', query: [] }, { next: st.tokens[page] }, hosts) : buildRequest(r, vars, hosts)
-    const res = await get(req)
-    const check = deadline()
+    const res = await get(req, run)
+    work.start()
+    const check = work.check
     const doc = read(res, r, check)
-    const { rows, c } = extractRows(q, doc, res, vars, check)
+    const { rows, c } = extractRows(q, doc, res, vars, check, budget)
     // is there more?
     let more = false
     if (p) {
@@ -417,18 +489,22 @@ export function createSource (def, deps) {
     state.delete(key)
     state.set(key, st)
     if (state.size > RUN_LIMITS.state) state.delete(state.keys().next().value)
+    work.stop()
     let items = rows.map(x => x.fields)
     const fan = def.detail[0]?.listing || 0
     if (fan) {
       const out = []
-      for (const [n, row] of items.entries()) out.push(n < fan ? await detail(row).catch(() => row) : row)
+      for (const [n, row] of items.entries()) {
+        // the page stays responsive between rows; a stopped search ends here, any other failure keeps the row
+        if (n < fan) { await tick(); out.push(await detail(row, run).catch(e => { if (e.stopped) throw e; return row })) } else out.push(row)
+      }
       items = out
     }
     return { items, more, dropped: rows.map(x => x.dropped) }
   }
 
   /** The rest of one result: the detail steps that still have something to add, then its .torrent. */
-  async function detail (row) {
+  async function detail (row, run = newRun()) {
     let fields = { ...row }
     for (const step of def.detail) {
       if (step.when && !empty(fields[step.when])) continue
@@ -437,7 +513,7 @@ export function createSource (def, deps) {
       const r = def.requests[step.request]
       let req
       try { req = buildRequest(r, vars, hosts) } catch (e) { if (e.code === 'host') throw e; continue }
-      const res = await get(req)
+      const res = await get(req, run)
       const check = deadline()
       const doc = read(res, r, check)
       const c = context(doc, res, vars, check)
@@ -448,14 +524,15 @@ export function createSource (def, deps) {
       fields = { ...fields, ...got }
     }
     if (!fields.infoHash && fields.torrent) {
-      const res = await get({ url: fields.torrent, method: 'GET', headers: {}, body: null, maxBytes: TORRENT_LIMITS.bytes, as: 'bytes' })
+      const res = await get({ url: fields.torrent, method: 'GET', headers: {}, body: null, maxBytes: TORRENT_LIMITS.bytes, as: 'bytes' }, run)
       if (res.status !== 200) throw fail(`the .torrent file could not be fetched (the site answered ${res.status})`)
       if (res.truncated) throw fail('the .torrent file is larger than 2 MiB')
       try {
         const t = await torrentInfo(res.body, sha1)
         fields.infoHash = t.infoHash
-        if (!fields.size && t.size) fields.size = t.size
-        if (!fields.files && t.files.length) fields.files = t.files
+        // the same checks and caps as any field the site supplies
+        if (!fields.size && t.size) { const s = normalize('size', t.size); if (s != null) fields.size = s }
+        if (!fields.files && t.files.length) { const f = normalize('files', t.files); if (f) fields.files = f }
       } catch (e) { throw fail(e instanceof TorrentError ? e.message : 'the .torrent file could not be read') }
     }
     return fields
@@ -471,10 +548,11 @@ export function createSource (def, deps) {
     },
     /** A browse list by its id. */
     async list (id, input = {}) {
-      const q = def.lists[id]
+      const q = hasOwn(def.lists, id) ? def.lists[id] : null
       if (!q) throw fail(`${def.name} has no list "${String(id).slice(0, 40)}"`)
       return runQuery(q, { ...input, query: '' }, JSON.stringify(['l', id, input.kind || '', input.sort || '']))
     },
-    detail
+    /** A result's detail (opts.signal stops it). */
+    detail: (row, opts) => detail(row, newRun(opts?.signal))
   }
 }

@@ -139,3 +139,56 @@ describe('source-dom: selectors', () => {
     expect(calls).toBeGreaterThan(5)
   })
 })
+
+// Security review #1: descendant and sibling combinators retried every ancestor or sibling, with no memo,
+// so a short selector against a small page ran for minutes and the caller's clock never fired.
+describe('source-dom: matching stays linear in the size of the page', () => {
+  const ms = fn => { const a = performance.now(); const r = fn(); return { r, t: performance.now() - a } }
+  it('"b a a a a a a" against 256 nested <a> (was 3 s for 4 parts, minutes for 5)', () => {
+    const doc = parseDocument('<a>'.repeat(256) + 'x', 'html')
+    const { r, t } = ms(() => selectAll(doc, 'b a a a a a a').length)
+    expect(r).toBe(0)
+    expect(t).toBeLessThan(500)
+    expect(selectAll(doc, 'a a a').length).toBe(254)
+  })
+  it('"b ~ a ~ a" and "a ~ a ~ a" over 3000 siblings (did not finish)', () => {
+    const doc = parseDocument('<a></a>'.repeat(3000), 'html')
+    expect(ms(() => selectAll(doc, 'b ~ a ~ a').length)).toMatchObject({ r: 0 })
+    const { r, t } = ms(() => selectAll(doc, 'a ~ a ~ a').length)
+    expect(r).toBe(2998)
+    expect(t).toBeLessThan(500)
+    expect(ms(() => selectAll(doc, 'a:nth-child(2n)').length).t).toBeLessThan(500)
+  })
+  it('the caller\'s clock is consulted inside matching, and a selector has at most 8 parts', () => {
+    const doc = parseDocument('<a>'.repeat(256), 'html')
+    let calls = 0
+    selectAll(doc, 'a', { check: () => calls++ })
+    const walkOnly = calls; calls = 0
+    selectAll(doc, 'b a a a', { check: () => calls++ })
+    expect(calls).toBeGreaterThan(walkOnly) // matching work counts too, not only the elements walked
+    expect(() => compileSelector('a b c d e f g h')).not.toThrow()
+    expect(() => compileSelector('a b c d e f g h i')).toThrow('at most 8')
+  })
+  it('same answers as before for ordinary selectors', () => {
+    const doc = parseDocument('<div><p class=x>1</p><span>s</span><p>2</p><p>3</p></div><div><p>4</p></div>', 'html')
+    const t = s => selectAll(doc, s).map(n => textOf(n))
+    expect(t('div p')).toEqual(['1', '2', '3', '4'])
+    expect(t('.x ~ p')).toEqual(['2', '3'])
+    expect(t('.x + span')).toEqual(['s'])
+    expect(t('span + p')).toEqual(['2'])
+    expect(t('div > p:last-child')).toEqual(['3', '4'])
+    expect(t('p:nth-of-type(2)')).toEqual(['2'])
+    expect(t('div:first-child p:first-child')).toEqual(['1'])
+  })
+})
+
+describe('source-dom: raw-text elements cost what they hold', () => {
+  it('3000 <title> elements in a 1.5 MB page parse in well under a second (the page was lower-cased for each)', () => {
+    const page = ('<title>t</title>' + 'x'.repeat(480)).repeat(3000)
+    const a = performance.now()
+    const doc = parseDocument(page, 'html')
+    expect(performance.now() - a).toBeLessThan(400)
+    expect(selectAll(doc, 'title').length).toBe(3000)
+    expect(textOf(parseDocument('<TITLE>a</Title>b<script>x</SCRIPT>c', 'html'))).toBe('abc')
+  })
+})

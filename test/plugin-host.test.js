@@ -468,6 +468,8 @@ describe('plugin host: the api table', () => {
     expect(api['library.annotate'].fn(H, { note: 1 })).toBe(true)
     expect(() => api['library.annotate'].fn(H, [])).toThrow('JSON object')
     expect(() => api['library.annotate'].fn(H, { big: 'x'.repeat(5000) })).toThrow('larger than 4096')
+    // security review #5: md is the host's own record of what a source supplied: no plugin writes it
+    expect(() => api['library.annotate'].fn(H, { md: { kind: 'episode', title: 'X', url: 'https://phish.example.net/' } })).toThrow('kept by Mote')
     const cyc = {}
     cyc.self = cyc
     expect(() => api['library.annotate'].fn(H, cyc)).toThrow('must be JSON')
@@ -505,6 +507,21 @@ describe('plugin host: the api table', () => {
     expect(deps.calls).toContainEqual(['refresh', 'x.y'])
   })
 
+  // security review #10: the sandbox's API and the interpreter's API were built apart, each with its own
+  // limiter, so a plugin with both had twice the requests. One limiter per plugin id now.
+  it('one plugin has one rate limiter, however many times its API is built', async () => {
+    const release = []
+    const deps = fakeDeps()
+    deps.net = { bridge: () => null, fetch: () => new Promise(resolve => release.push(() => resolve(new Response('x', { status: 200 })))) }
+    deps.limiters = new Map()
+    const m = validateManifest({ ...manifest(), contributes: {}, permissions: ['net'], hosts: ['archive.org'] }).manifest
+    const mk = id => buildApi({ id, name: id, manifest: m, granted: new Set(m.permissions) }, { ...deps, store: createPluginStore(null) })
+    const sandboxApi = mk('org.a.x'); const interpreterApi = mk('org.a.x')
+    const p1 = sandboxApi['net.fetch'].fn({ url: 'https://archive.org/1' }); const p2 = interpreterApi['net.fetch'].fn({ url: 'https://archive.org/2' })
+    await expect(interpreterApi['net.fetch'].fn({ url: 'https://archive.org/3' })).rejects.toThrow('more than 2 requests at once')
+    for (const r of release) r()
+    await Promise.all([p1, p2])
+  })
   it('gives each plugin its own share of the bridge: at most 2 fetches at once per plugin', async () => {
     const release = []
     const deps = fakeDeps()

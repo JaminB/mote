@@ -60,7 +60,7 @@ export function createDeclarative (plugin, { page = null, now, sleep, clock: per
   const runners = new Map()
   const lists = new Map() // `${source}/${list}` -> items of its first page, for the tab's item screens
   const source = id => {
-    const def = pkg.sources?.[id]
+    const def = pkg.sources && Object.hasOwn(pkg.sources, id) ? pkg.sources[id] : null
     if (!def) throw new PluginError('not-found', `no source definition "${String(id).slice(0, 40)}"`)
     if (!runners.has(id)) {
       runners.set(id, createSource(def, {
@@ -83,18 +83,34 @@ export function createDeclarative (plugin, { page = null, now, sleep, clock: per
     return s.source || s.id
   }
 
+  // Every run (a search, a list, a detail) can be stopped: a newer search for the same provider stops the
+  // one before it (the user typed on), and stop() stops them all (the plugin was stopped or removed).
+  const running = new Set()
+  const searching = new Map() // provider -> its current search's controller
+  async function stoppable (fn, provider = null) {
+    const ctl = new AbortController()
+    if (provider != null) { searching.get(provider)?.abort(); searching.set(provider, ctl) }
+    running.add(ctl)
+    try { return await fn(ctl.signal) } finally {
+      running.delete(ctl)
+      if (provider != null && searching.get(provider) === ctl) searching.delete(provider)
+    }
+  }
+  function stop () { for (const c of running) c.abort(); running.clear(); searching.clear() }
+
   async function search ({ provider, query, page: n = 1 }) {
     if (!granted.has('search')) throw new PluginError('permission', 'permission "search" was not granted')
     const input = providerInput(query)
     if (!input.query) return { items: [], more: false }
-    const r = await source(sourceOf(provider)).search({ query: input.query, kind: input.kind, page: n })
+    const id = sourceOf(provider)
+    const r = await stoppable(signal => source(id).search({ query: input.query, kind: input.kind, page: n, signal }), provider)
     return { items: r.items.map(fields => ({ fields })), more: r.more }
   }
 
   async function listItems (src, list) {
     const k = src + '/' + list
     if (!lists.has(k)) {
-      const r = await source(src).list(list, { page: 1 })
+      const r = await stoppable(signal => source(src).list(list, { page: 1, signal }))
       lists.set(k, r.items)
     }
     return lists.get(k)
@@ -113,7 +129,7 @@ export function createDeclarative (plugin, { page = null, now, sleep, clock: per
     const out = [{ type: 'heading', level: 1, text: t.label }]
     for (const sh of t.shelves) {
       const def = pkg.sources[sh.source]
-      const title = def.lists[sh.list].label
+      const title = Object.hasOwn(def.lists, sh.list) ? def.lists[sh.list].label : sh.list
       let items
       try { items = await listItems(sh.source, sh.list) } catch (err) {
         out.push({ type: 'notice', text: `${title}: ${String(err.message || err).slice(0, 200)}` })
@@ -175,7 +191,7 @@ export function createDeclarative (plugin, { page = null, now, sleep, clock: per
   /** The rest of one result (detail requests, its .torrent): what open and add need. */
   async function resolve ({ source: src, provider, fields }) {
     const id = src || sourceOf(provider)
-    const full = await source(id).detail(fields || {})
+    const full = await stoppable(signal => source(id).detail(fields || {}, { signal }))
     if (!full.infoHash) throw new PluginError('failed', 'the site gives no torrent for this item')
     return full
   }
@@ -184,7 +200,7 @@ export function createDeclarative (plugin, { page = null, now, sleep, clock: per
   if (manifest.contributes.search.some(s => s.source || !manifest.main)) provides.push('search')
   if (manifest.contributes.tabs.some(t => t.shelves)) provides.push('view', 'event')
   provides.push('resolve')
-  return { provides, search, view, event, resolve, source }
+  return { provides, search, view, event, resolve, source, stop }
 }
 
 const LABEL = { kind: 'kind', year: 'year', released: 'released', runtime: 'runtime', directors: 'directed by', writers: 'written by', studio: 'studio', network: 'network', artist: 'artist', albumArtist: 'album artist', author: 'author', narrator: 'read by', show: 'series', season: 'season', episode: 'episode', album: 'album', series: 'book series', genres: 'genres', collections: 'collections', language: 'language', country: 'country', contentRating: 'rating', license: 'license', imdb: 'IMDb', tmdb: 'TMDB', tvdb: 'TVDB', musicbrainz: 'MusicBrainz', isbn: 'ISBN', resolution: 'resolution', source: 'source', videoCodec: 'video', audioCodec: 'audio', releaseGroup: 'release group', uploaded: 'uploaded', url: 'page' }

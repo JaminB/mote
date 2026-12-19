@@ -110,6 +110,7 @@ export function itemDetail (e, pid, { files = false } = {}) {
   return out
 }
 
+export const RESERVED_NOTE_KEYS = ['md']
 /** An annotation is a small JSON object; `kind` in it claims the item for one of the plugin's media types. */
 export function checkAnnotation (data, manifest) {
   if (data === null) return null
@@ -117,6 +118,9 @@ export function checkAnnotation (data, manifest) {
   let text
   try { text = JSON.stringify(data) } catch { throw bad('an annotation must be JSON') }
   if (text.length > API_LIMITS.annotation) throw new PluginError('limit', `an annotation is larger than ${API_LIMITS.annotation} bytes`)
+  // the record of what a source supplied is written by the page itself (when the user adds a result), never
+  // by a plugin's code: otherwise any plugin could relabel any item and put its own links on it
+  for (const k of RESERVED_NOTE_KEYS) if (Object.hasOwn(data, k)) throw bad(`"${k}" in a note is kept by Mote itself`)
   if (data.kind != null) {
     if (!manifest.permissions.includes('media')) throw new PluginError('permission', 'claiming an item (kind) needs the "media" permission')
     if (!manifest.contributes.media.some(m => m.id === data.kind)) throw bad(`"${data.kind}" is not one of the plugin's media types`)
@@ -132,7 +136,8 @@ export function buildApi (plugin, deps) {
   // what links from this plugin may keep: its own trackers only with the `trackers` permission
   const linkRules = () => ({ hosts: plugin.manifest.hosts, trackers: plugin.granted.has('trackers') })
   const { id, manifest } = plugin
-  const limiter = createLimiter({ now: deps.now })
+  // one limiter per plugin however many times its API is built (the sandbox's and the interpreter's)
+  const limiter = deps.limiters ? deps.limiters.get(id) || deps.limiters.set(id, createLimiter({ now: deps.now })).get(id) : createLimiter({ now: deps.now })
   let lastToast = -Infinity
   const kv = () => deps.store.kv(id)
   const entry = h => { const e = deps.lib.get(hash(h)); if (!e) throw new PluginError('not-found', 'not in the library'); return e }

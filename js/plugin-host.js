@@ -54,7 +54,7 @@ export function createPluginHost (opts) {
 
   function stop (id, reason = 'stopped') {
     const p = plugins.get(id)
-    if (p) p.local = null
+    if (p) { p.local?.stop?.(); p.local = null } // a search still running ends at its next step
     if (!p?.run) return
     const run = p.run
     p.run = null
@@ -291,12 +291,16 @@ export function createPluginHost (opts) {
     emitTo(id, 'settings', p.rec.settings)
   }
 
+  /** Stop every search, list or detail the interpreter is still running (the user left the screen). */
+  function stopRuns () { for (const p of plugins.values()) p.local?.stop?.() }
+
   return {
     load,
     list,
     get,
     start,
     stop,
+    stopRuns,
     call,
     emit,
     emitTo,

@@ -381,6 +381,31 @@ describe('source-run: detail', () => {
     expect(r.items.map(x => x.summary ?? null)).toEqual(['zero', null, null, null, null])
     expect(asked).toHaveLength(3)
   })
+  // security review #9: one search has a total budget and can be stopped
+  it('a search stops at its next request once its signal is aborted', async () => {
+    const d = detailDef({ detail: [{ request: 'item', listing: 5, fields: { summary: 'about' } }] })
+    const rows = Array.from({ length: 5 }, (_, i) => ({ name: 'R' + i, id: 'r' + i }))
+    const ctl = new AbortController()
+    const answers = { 'https://example.org/api': { results: rows } }
+    for (let i = 0; i < 5; i++) answers['https://example.org/item/r' + i] = () => { if (i === 1) ctl.abort(); return { about: 'x' + i } }
+    const { src, asked } = source(d, answers)
+    await expect(src.search({ query: 'x', signal: ctl.signal })).rejects.toThrow('stopped')
+    expect(asked).toHaveLength(3) // the listing and two details, nothing after the abort
+    await expect(src.search({ query: 'x', signal: ctl.signal })).rejects.toThrow('stopped') // aborted before it starts
+  })
+  it('a search ends with what it has when its time or request budget runs out (delay up to 60 s per request)', async () => {
+    let t = 0
+    const d = detailDef({ delay: 20000, detail: [{ request: 'item', listing: 10, fields: { summary: 'about' } }] })
+    const rows = Array.from({ length: 10 }, (_, i) => ({ name: 'R' + i, id: 'r' + i }))
+    const answers = { 'https://example.org/api': { results: rows } }
+    for (let i = 0; i < 10; i++) answers['https://example.org/item/r' + i] = { about: 'x' + i }
+    const { src, asked } = source(d, answers, { deps: { now: () => t, sleep: async ms => { t += ms } } })
+    const r = await src.search({ query: 'x' })
+    expect(r.items).toHaveLength(10)
+    expect(t).toBeLessThanOrEqual(RUN_LIMITS.total)
+    expect(asked.length).toBeLessThan(5) // 20 s apart, within 60 s
+    expect(r.items.filter(x => x.summary).length).toBe(asked.length - 1)
+  })
 })
 
 // Every way a definition or a site could try to send Mote somewhere it was not allowed to go, or make
@@ -473,5 +498,57 @@ describe('source-run: hostile definitions and answers', () => {
     expect(await run('xml', { status: 200, type: 'text/plain', body: 'plain' })).toMatch('not XML')
     expect(await run('html', { r: [] })).toMatch('JSON, not a web page')
     expect(await run('json', { status: 500 })).toMatch('answered 500')
+  })
+})
+
+describe('source-run: sizes are read from a short slice', () => {
+  it('80k digits then a letter (was 29 s)', () => {
+    const a = performance.now()
+    expect(parseSize('1'.repeat(80000) + 'x')).toBe(null)
+    expect(performance.now() - a).toBeLessThan(50)
+    expect(parseSize('1.5 GiB')).toBe(Math.round(1.5 * 1024 ** 3))
+    expect(parseSize('1,234 MB')).toBe(1234 * 1024 ** 2)
+    expect(parseSize('  700 MB ' + 'x'.repeat(100000))).toBe(700 * 1024 ** 2)
+  })
+})
+
+// Security review #3: a definition's vars ran with no clock, and list transforms could grow without bound.
+describe('source-run: a query, its vars included, has one clock and bounded values', () => {
+  const A = 'a'.repeat(500)
+  const varsDef = pipe => def({ requests: { search: { url: 'https://example.org/api', query: { q: '{query}', v: '{v}' }, response: 'json' } }, search: { request: 'search', vars: { v: { const: 'a,'.repeat(250), pipe } }, rows: 'results', fields: { title: 'name' } } })
+  it('three chained replaces over a split list end with a limit, not the heap (was out of memory in 1.7 s)', async () => {
+    const { src, asked } = source(varsDef([{ replace: ['a', 'a,a,a,a,a,a,a,a,a,a'] }, { split: ',' }, { replace: ['a', A] }, { replace: ['a', A] }, { replace: ['a', A] }, 'upper', { limit: 1 }, { truncate: 1 }]), { 'https://example.org/api': { results: [] } })
+    const a = performance.now()
+    await expect(src.search({ query: 'q' })).rejects.toThrow(/too large|too long|too much/)
+    expect(performance.now() - a).toBeLessThan(1500)
+    expect(asked).toHaveLength(0)
+  })
+  it('many passes over a large list hit the clock before the request', async () => {
+    let t = 0
+    const pipe = [{ replace: ['a', 'a,a,a,a'] }, { split: ',' }, ...Array(12).fill({ remove: 'b' }), { limit: 1 }]
+    const { src, asked } = source(varsDef(pipe), {}, { deps: { clock: () => (t += 5) } }) // every look at the clock: 5 ms later
+    await expect(src.search({ query: 'q' })).rejects.toThrow('took too long')
+    expect(asked).toHaveLength(0)
+  })
+  it('one value never holds more than 100k characters; ordinary pipes are unchanged', async () => {
+    const { src, asked } = source(varsDef([{ replace: ['a', A] }]), { 'https://example.org/api': { results: [] } })
+    await src.search({ query: 'q' })
+    expect(new URL(asked[0].url).searchParams.get('v')).toHaveLength(100000) // 125,250 characters, cut
+    const ok = source(varsDef([{ split: ',' }, { join: '+' }, { prefix: '<' }, { suffix: '>' }]), { 'https://example.org/api': { results: [] } })
+    await ok.src.search({ query: 'q' })
+    expect(new URL(ok.asked[0].url).searchParams.get('v')).toBe('<' + Array(250).fill('a').join('+') + '>')
+  })
+})
+
+describe('source-run: what a .torrent supplies goes through the same checks', () => {
+  it('its size and files are normalised and capped like any field', async () => {
+    const info = { length: 2e15, name: 'x'.repeat(900), pieces: new Uint8Array(20) }
+    const d = def({ requests: { search: { url: 'https://example.org/api', response: 'json' }, file: { url: '{row.torrent}', response: 'json' } }, search: { request: 'search', rows: 'r', fields: { title: 't', torrent: 'u' } } })
+    const { src } = source(d, { 'https://example.org/api': { r: [{ t: 'A', u: 'https://example.org/a.torrent' }] }, 'https://example.org/a.torrent': bencode({ info }) })
+    const row = (await src.search({ query: 'x' })).items[0]
+    const full = await src.detail(row)
+    expect(full.infoHash).toMatch(/^[0-9a-f]{40}$/)
+    expect(full.size).toBeUndefined() // past the field's maximum
+    expect(full.files[0].path.length).toBeLessThanOrEqual(500)
   })
 })

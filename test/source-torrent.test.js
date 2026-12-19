@@ -56,3 +56,20 @@ describe('source-torrent: the info-hash of a .torrent file', () => {
     expect(await why(te.encode('d1:al' + 'i0e'.repeat(TORRENT_LIMITS.items + 1) + 'ee'))).toMatch('too many entries')
   })
 })
+
+// Security review #10: with two `info` keys the hash came from the first and the name, size and files
+// from the last. Only canonical bencoding is read now.
+describe('source-torrent: only canonical files', () => {
+  const te = new TextEncoder()
+  const P = 'x'.repeat(20)
+  it('refuses duplicate keys, unsorted keys and lengths with leading zeros', async () => {
+    const dup = te.encode('d4:infod6:lengthi1e4:name1:a6:pieces20:' + P + 'e4:infod6:lengthi999e4:name5:other6:pieces20:' + 'y'.repeat(20) + 'ee')
+    await expect(torrentInfo(dup, sha1)).rejects.toThrow('not in canonical order')
+    const unsorted = te.encode('d4:infod4:name1:a6:lengthi1e6:pieces20:' + P + 'ee')
+    await expect(torrentInfo(unsorted, sha1)).rejects.toThrow('not in canonical order')
+    const zeros = te.encode('d4:infod6:lengthi1e4:name01:a6:pieces20:' + P + 'ee')
+    await expect(torrentInfo(zeros, sha1)).rejects.toThrow('bad string')
+    const ok = te.encode('d4:infod6:lengthi1e4:name1:a6:pieces20:' + P + 'ee')
+    expect((await torrentInfo(ok, sha1)).name).toBe('a')
+  })
+})

@@ -1,7 +1,7 @@
 // scripts/plugin.mjs, the command-line tool: run as a program, against plugin directories made here.
 import { describe, it, expect, afterAll } from 'vitest'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -29,4 +29,20 @@ describe('scripts/plugin.mjs pack', () => {
       expect(existsSync(out)).toBe(true)
     })
   }
+})
+
+// Security review #7: a symbolic link in a plugin directory is never followed (where the OS lets us make one)
+describe('scripts/plugin.mjs and symbolic links', () => {
+  it('refuses to pack a plugin whose listed file is a link', () => {
+    const dir = pluginDir('linked')
+    const secret = join(scratch, 'secret.txt')
+    writeFileSync(secret, 'not for the package')
+    try { symlinkSync(secret, join(dir, 'notes.txt')) } catch { return } // no right to make links here (Windows without developer mode)
+    writeFileSync(join(dir, 'plugin.json'), JSON.stringify({ ...manifest, files: ['main.js', 'notes.txt'] }))
+    let out = ''
+    try { execFileSync(process.execPath, [tool, 'pack', dir, join(scratch, 'linked.zip')], { stdio: 'pipe' }) } catch (e) { out = String(e.stdout) + String(e.stderr) }
+    expect(out).toMatch('symbolic link')
+    expect(out).not.toMatch('not for the package')
+    expect(existsSync(join(scratch, 'linked.zip'))).toBe(false)
+  })
 })

@@ -364,3 +364,26 @@ describe('source-def: names and values of the wrong type', () => {
     }
   })
 })
+
+// Security review #4: values nested ~2600 deep overflowed the validator's stack.
+describe('source-def: values are nested at most 16 deep', () => {
+  const nested = n => { let v = { const: 'a' }; for (let i = 0; i < n; i++) v = { first: [v, { const: 'b' }] }; return v }
+  it('refuses deeper nesting with a reason, quickly, and keeps 16', () => {
+    const a = performance.now()
+    const r = check(d => { d.search.vars = { v: nested(2600) } })
+    expect(performance.now() - a).toBeLessThan(200)
+    expect(r.def).toBe(null)
+    expect(r.errors.join(' ')).toMatch('nested more than 16 deep')
+    expect(check(d => { d.search.vars = { v: nested(15) } }).errors).toEqual([])
+  })
+})
+
+// Security review #10: `\` and escaped dots or slashes in a fixed path become / and .. once parsed.
+describe('source-def: a fixed path says exactly what it means', () => {
+  it('refuses backslashes and escaped . / \\ in the url template', () => {
+    for (const url of ['https://example.org/a\\..\\x', 'https://example.org/a/%2e%2e/admin', 'https://example.org/a/%2E./x', 'https://example.org/a%2fb', 'https://example.org/a%5Cb', 'https://example.org/\\\\other.example.com/x']) {
+      expect(check(d => { d.requests.search.url = url }).errors.join(' '), url).toMatch(/backslash|escaped/)
+    }
+    expect(check(d => { d.requests.search.url = 'https://example.org/a%20b/c' }).errors).toEqual([])
+  })
+})

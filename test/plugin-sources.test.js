@@ -193,6 +193,34 @@ describe('plugin-sources: a plugin made only of definitions', () => {
     expect(() => d2.source('nope')).toThrow('no source definition')
     expect(d2.provides).toEqual(['search', 'view', 'event', 'resolve'])
   })
+  // security review #9: a newer search stops the one before it; stopping the plugin stops them all
+  it('a newer search for the same provider, or stopping the plugin, stops a search still running', async () => {
+    const gates = []
+    const deps = fakeDeps()
+    deps.net = { bridge: () => null, fetch: () => new Promise(resolve => gates.push(() => resolve(new Response(JSON.stringify({ results: [{ name: 'A', hash: H }] }), { status: 200, headers: { 'content-type': 'application/json' } })))) }
+    const p = await runPlugin(await packageOf(files()), { deps })
+    const first = p.call('search', { provider: 'demo', query: 'one', page: 1 })
+    await new Promise(resolve => setTimeout(resolve, 20))
+    const second = p.call('search', { provider: 'demo', query: 'two', page: 1 })
+    await new Promise(resolve => setTimeout(resolve, 20))
+    gates.shift()()
+    await expect(first).rejects.toThrow('stopped')
+    await new Promise(resolve => setTimeout(resolve, 20))
+    gates.shift()()
+    expect((await second).items).toHaveLength(1)
+    const third = p.call('search', { provider: 'demo', query: 'three', page: 1 })
+    await new Promise(resolve => setTimeout(resolve, 20))
+    p.host.stop(p.id)
+    gates.shift()?.()
+    await expect(third).rejects.toThrow('stopped')
+    // leaving the screen stops runs without stopping the plugin
+    const fourth = p.call('search', { provider: 'demo', query: 'four', page: 1 })
+    await new Promise(resolve => setTimeout(resolve, 20))
+    p.host.stopRuns()
+    gates.shift()?.()
+    await expect(fourth).rejects.toThrow('stopped')
+    p.close()
+  })
   it('a plugin with code can still use a definition for one provider', async () => {
     const m = manifest({ main: 'main.js', files: ['main.js', 'sources/demo.json'], contributes: { sources: ['sources/demo.json'], search: [{ id: 'mine', label: 'mine', source: 'demo' }] } })
     const pkg = await packageOf({ 'plugin.json': m, 'main.js': 'mote.provide({})', 'sources/demo.json': definition() })

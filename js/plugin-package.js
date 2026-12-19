@@ -68,20 +68,20 @@ function checkSources (manifest, entries, errors) {
     if (data.length > SOURCE_LIMITS.bytes) { errors.push(`"${name}" is larger than ${SOURCE_LIMITS.bytes / 1024} KiB`); continue }
     const { def, errors: e } = validateDefinition(JSON.parse(td.decode(data)), { hosts: manifest.hosts, trackers: manifest.permissions.includes('trackers') })
     if (!def) { for (const x of e) errors.push(`${name}: ${x}`); continue }
-    if (out[def.id]) errors.push(`${name}: another definition already has the id "${def.id}"`)
+    if (Object.hasOwn(out, def.id)) errors.push(`${name}: another definition already has the id "${def.id}"`)
     out[def.id] = def
   }
   const noCode = !manifest.main
   for (const s of manifest.contributes.search) {
     const id = s.source || (noCode ? s.id : null)
     if (!id) continue
-    if (!out[id]) errors.push(`"contributes.search" entry "${s.id}" needs a source definition with the id "${id}"`)
+    if (!Object.hasOwn(out, id)) errors.push(`"contributes.search" entry "${s.id}" needs a source definition with the id "${id}"`)
     else if (!out[id].search) errors.push(`the source definition "${id}" has no "search" for "contributes.search" entry "${s.id}"`)
   }
   for (const t of manifest.contributes.tabs) {
     for (const sh of t.shelves || []) {
-      if (!out[sh.source]) errors.push(`tab "${t.id}" shows a shelf of "${sh.source}", which is not one of the plugin's source definitions`)
-      else if (!out[sh.source].lists[sh.list]) errors.push(`tab "${t.id}" shows the list "${sh.list}", which the source definition "${sh.source}" does not have`)
+      if (!Object.hasOwn(out, sh.source)) errors.push(`tab "${t.id}" shows a shelf of "${sh.source}", which is not one of the plugin's source definitions`)
+      else if (!Object.hasOwn(out[sh.source].lists, sh.list)) errors.push(`tab "${t.id}" shows the list "${sh.list}", which the source definition "${sh.source}" does not have`)
     }
   }
   return out

@@ -11,7 +11,7 @@
 // Flags: `i`. Not supported, refused with a reason: backreferences, lookahead and lookbehind, named
 // groups, flags other than `i`. Counted repetition is at most {0,100}.
 
-export const REGEX_LIMITS = { pattern: 200, program: 1000, groups: 9, repeat: 100, input: 16 * 1024, steps: 2_000_000 }
+export const REGEX_LIMITS = { pattern: 200, program: 1000, groups: 9, repeat: 100, input: 16 * 1024, steps: 800_000 } // steps: about 50 ms of one call (security review #9)
 
 export class PatternError extends Error {}
 
@@ -162,9 +162,32 @@ function parse (src, icase) {
   return { tree, groups }
 }
 
+// ---- size: worked out from the tree before anything is generated ----
+// A node that can only ever match the empty string (nothing, an anchor, groups of those)
+const onlyEmpty = n => n.t === 'empty' || n.t === 'assert' || (n.t === 'group' && onlyEmpty(n.node)) || ((n.t === 'cat' || n.t === 'alt') && n.list.every(onlyEmpty))
+// instructions gen() would emit for a node, multiplied out (Infinity past any sane size); a repeat of
+// a node that can only match nothing is refused, so nothing is ever generated for nothing
+function size (n) {
+  switch (n.t) {
+    case 'empty': return 0
+    case 'char': case 'assert': return 1
+    case 'cat': return n.list.reduce((a, x) => a + size(x), 0)
+    case 'alt': return n.list.reduce((a, x) => a + size(x), 0) + 2 * (n.list.length - 1)
+    case 'group': return size(n.node) + 2
+    case 'rep': {
+      if (onlyEmpty(n.node)) throw new PatternError('a repeat (*, +, ?, {n}) of something that matches nothing')
+      const s = size(n.node)
+      const total = n.min * s + (n.max === Infinity ? s + 2 : (n.max - n.min) * (s + 1))
+      return total > 1e9 ? Infinity : total
+    }
+  }
+  return 0
+}
+
 // ---- compiler: tree -> program ----
 // ops: ['char', test] ['split', a, b] (a preferred) ['jmp', a] ['save', slot] ['assert', kind] ['match']
 function compile (tree) {
+  if (size(tree) + 4 > REGEX_LIMITS.program) throw new PatternError(`the pattern is too large (more than ${REGEX_LIMITS.program} steps once compiled)`)
   const prog = []
   const emit = op => { prog.push(op); if (prog.length > REGEX_LIMITS.program) throw new PatternError(`the pattern is too large (more than ${REGEX_LIMITS.program} steps once compiled)`); return prog.length - 1 }
   function gen (n) {
@@ -251,6 +274,7 @@ export function compilePattern (pattern, flags = '') {
           if (onList[p] === gen) continue
           onList[p] = gen
           if (--budget.steps < 0) throw new PatternError('the pattern took too much work on this text')
+          if ((budget.steps & 4095) === 0) budget.check?.() // the caller's clock, also inside one long match
           const op = prog[p]
           switch (op[0]) {
             case 'jmp': stack.push([op[1], c]); break

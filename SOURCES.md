@@ -333,7 +333,11 @@ it). `js/source-fields.js` is the reference.
   fields are given up in this order: `cast collections writers tagline backdrop thumb directors genres
   originalTitle sortTitle license studio network releaseGroup uploaded url id poster`. A typical
   Internet Archive record is 500–1500 bytes, so nothing is dropped. The note syncs with the library and
-  is removed with the plugin.
+  is removed with the plugin. Only the page writes it: a plugin's own code cannot put `md` in a note
+  (`library.annotate` refuses it), and only the note of the plugin that added the item counts. It is
+  checked again each time it is read: links and pictures must still be on that plugin's declared hosts.
+  If the plugin is removed and its notes kept, the record stays as plain text metadata, without links
+  or pictures, and the user's own identify still overrides it.
 * **The catalog** uses the stored record. The order of precedence is: **the file name < what the source
   supplied < the files' embedded tags < the user's own identify**. A `movie` record names a torrent with
   one feature film (title, year, ids, and an *about*: summary, genres, directors, runtime). `show` /
@@ -370,6 +374,34 @@ CI). Nothing in it is ever executed.
   the clock. Patterns have a step budget. HTML and XML are parsed by Mote's own parser: at most 2 MiB,
   100,000 elements, and nesting beyond 256 levels flattened. A larger answer is refused (*larger than …
   KiB*), and a match-all selector still yields at most 100 rows.
+* **One run.** A search, a list or a detail is one run with one budget: 60 s of wall time (a `delay`
+  counts against it), 32 requests and 16 MiB of answers. When it runs out, the work left (detail requests
+  of a fan-out) is skipped and the rows found so far are the answer; a run that cannot make its first
+  request ends with the reason. A newer search for the same provider stops the one before it, leaving the
+  search and plugin screens stops every run, and stopping or removing the plugin stops its runs, each at
+  its next request or row. Rows are read with a pause for the page between them. One pattern call stops
+  after about 50 ms of steps, and the run's 1 s clock is consulted inside long matches too. The work of one
+  answer is bounded by its size, not by what a definition makes of it: a selector has at most 8 parts and
+  costs at most (elements × parts), every transform's text is capped at 100,000 characters and a list at
+  1000 entries and 1 MiB, values are nested at most 16 deep, and a pattern that repeats something that
+  matches nothing (`(?:)*`, `(?:^){50}`) is refused, as is one whose compiled form would be too large.
+* **Why not a Worker.** The interpreter runs on the page's thread. A Worker would turn a stuck loop
+  into one that can be killed, but every loop here is bounded by the limits above and checks the clock
+  (selector matching, pattern steps, list transforms), so the longest stall is about one answer's 1 s.
+  Moving it would mean shipping parsed documents and every result across a message boundary and a second
+  copy of the network path; the bounds are the guarantee, and a Worker would only be a second line.
+* **Torrent files.** Only canonical bencoding is read: keys in order and never twice, no lengths with
+  leading zeros (with two `info` keys the hash and the name could come from different dictionaries).
+  The size and file list a `.torrent` gives go through the same checks and caps as any field.
+* **Fixed paths.** A request template's path may not contain `\` or an escaped `.`, `/` or
+  `\` (`%2e`, `%2f`, `%5c`): the address parser would turn them into `/` and `..`.
+* **Names.** Names a definition or a site chooses (request, list, field and attribute names, tag names,
+  entities) are only ever looked up as the object's own keys, so `constructor` or `__proto__` is just
+  an unknown name (`test/proto-keys.test.js`).
+* **Author tooling.** `scripts/plugin.mjs` reads only regular files inside the plugin (or repository)
+  directory, reached through no symbolic link, so a pull request cannot have it pack or print a file
+  elsewhere on the machine. The private plugin repository's CI runs only Mote's own tooling and its own
+  scripts: plugins there are definitions and fixtures, and nothing in a plugin is executed.
 * **Wrong answers.** A json request answered with a web page, an xml request answered with HTML or JSON,
   an html request answered with JSON, a status other than 200, or a cut-off answer is refused with the
   reason, never guessed at.

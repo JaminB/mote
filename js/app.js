@@ -33,7 +33,7 @@ import { createPluginHost } from './plugin-host.js'
 import { createSandbox } from './plugin-sandbox.js'
 import { buildApi, createActivation } from './plugin-api.js'
 import { fromZip, workerSource, assetUrl } from './plugin-package.js'
-import { grantDiff, compareVersions } from './plugin-manifest.js'
+import { grantDiff, compareVersions, hostAllowed } from './plugin-manifest.js'
 import { contributions, claimOf, leaves, toClassify, memoMoved } from './plugin-registry.js'
 import { check as checkView, render as renderView } from './plugin-view.js'
 import { readCapped, bridgeMessage, RETRY_429 } from './plugin-net.js'
@@ -1299,7 +1299,8 @@ function renderTorrent () {
     actions)
 
   // metadata a source supplied when this item was added from it (SOURCES.md): shown with where it came from
-  const sup = e.pa ? suppliedOf(e.pa) : null
+  // only the adding plugin's record, its links checked against that plugin's hosts as they are now
+  const sup = e.pa ? suppliedOf(e.pa, { by: e.by, allowed: hh => hostAllowed(hh, PL.host?.get(e.by)?.rec.granted.hosts || []) }) : null
   const about = sup && h('section', { class: 'dsec psupplied', 'aria-label': 'about this item' },
     h('h2', {}, 'about ', h('span', { class: 'n' }, 'from ' + pluginName(sup.pid))),
     sup.md.title && h('p', {}, h('b', {}, sup.md.title)),
@@ -2252,8 +2253,10 @@ const PL = {
 }
 const pluginName = pid => PL.host?.get(pid)?.rec.name || pid
 
+const PLUGIN_LIMITERS = new Map() // plugin id -> its one rate limiter (plugin-api.js)
 function pluginDeps () {
   return {
+    limiters: PLUGIN_LIMITERS,
     now: Date.now,
     parse: (text, mime) => new DOMParser().parseFromString(text, mime),
     store: PL.store,
@@ -2496,7 +2499,7 @@ lib.onChange(() => {
   clearTimeout(libEventTimer)
   libEventTimer = setTimeout(() => { PL.host?.emit('library', { revision: lib.revision() }); classifySoon() }, 1000)
 })
-addEventListener('hashchange', () => { const r = parseRoute(location.hash); if (r.view !== 'plugins') PL.host?.release(); if (r.view !== 'plugin') PL.blobs.clear(); PL.host?.emit('route', r.view === 'plugin' ? { view: 'plugin', pid: r.pid, tab: r.tab } : { view: r.view }) })
+addEventListener('hashchange', () => { const r = parseRoute(location.hash); if (r.view !== 'plugins') PL.host?.release(); if (r.view !== 'plugin') PL.blobs.clear(); if (r.view !== 'search' && r.view !== 'plugin') PL.host?.stopRuns(); PL.host?.emit('route', r.view === 'plugin' ? { view: 'plugin', pid: r.pid, tab: r.tab } : { view: r.view }) })
 const playerEvent = () => PL.host?.emit('player', pluginDeps().player.state())
 audio.addEventListener('play', playerEvent)
 audio.addEventListener('pause', playerEvent)

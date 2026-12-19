@@ -62,8 +62,12 @@ the page: Mote starts and works with every plugin crashed.
   so a plugin can never make the engine contact a host it chose. A torrent already in the library is
   opened as it is: nothing a plugin sends is merged into it. One opt-in exception: with the `trackers`
   permission, up to 4 trackers per link whose host is one of the plugin's declared hosts stay too
-  (`http`, `https`, `udp` or `wss`; no IP address; matched like `net.fetch`, so `*.archive.org` covers
-  `bt1.archive.org`). Web seeds stay dropped either way: Mote never hands them to an engine
+  (`http`, `https`, `udp` or `wss`; matched like `net.fetch`, so `*.archive.org` covers
+  `bt1.archive.org`). Their addresses are kept plain: a host name of letters, digits and hyphens (no IP
+  address, no escapes), no credentials, query or fragment, a path of at most 64 plain characters (`udp`:
+  none or `/announce`), and no port below 1024 other than 80 and 443. The plugin's author controls what
+  those names resolve to, and the page cannot see DNS: a declared name that resolves to a private or
+  loopback address is refused only by the bridge, not by the in-page engine. Web seeds stay dropped either way: Mote never hands them to an engine
   (`buildMagnet` carries trackers only, and the bridge's librqbit ignores `ws=` in a magnet).
 * **Additions are bounded and attributed.** `library.add` takes at most 20 items a minute and 200 a day
   per plugin; `cache.warm` / `keep` 10 a minute and 100 an hour. Items a plugin adds (or opens new)

@@ -17,6 +17,7 @@ export const SOURCE_LIMITS = {
   vars: 16,
   query: 32, // query parameters of one request
   pipe: 16, // transforms in one pipeline
+  depth: 16, // values inside values (first, each, conditions)
   first: 6, // alternatives in `first`
   keep: 8, // conditions
   rows: 100, // rows read from one answer
@@ -196,6 +197,9 @@ function request (r, where, err, hosts) {
   // the address: a fixed https host and path with {slots} in the path only, or one whole {slot}
   // holding an address read from an answer (checked against the declared hosts when it is used)
   if (typeof r.url !== 'string' || r.url.length > SOURCE_LIMITS.template) err(where, '"url" must be an address template')
+  // the address parser turns \ into / and %2e%2e into ..: a fixed path must say plainly what it is
+  else if (r.url.includes('\\')) err(where, '"url" must not contain a backslash')
+  else if (/%(2e|2f|5c)/i.test(r.url)) err(where, '"url" must not hold an escaped . / or \\ (write the path as it is)')
   else {
     const whole = /^\{(row\.[a-z][A-Za-z0-9]{0,31})\}$/.exec(r.url)
     if (whole) { out.whole = whole[1]; out.slots.push(whole[1]) } else {
@@ -435,6 +439,9 @@ function condition (c, where, ctx, withSubject) {
 
 function value (v, where, ctx) {
   const { err } = ctx
+  // nesting is bounded, so validating (and later running) a value never recurses far
+  ctx = { ...ctx, depth: (ctx.depth || 0) + 1 }
+  if (ctx.depth > SOURCE_LIMITS.depth) { err(where, `values are nested more than ${SOURCE_LIMITS.depth} deep`); return null }
   if (typeof v === 'string') {
     if (ctx.varsOnly) { err(where, 'a var is { "var": … } or { "const": … } with an optional "pipe"'); return null }
     v = ctx.response === 'json' ? { path: v } : { select: v }

@@ -67,6 +67,7 @@ export function parseDocument (text, mode = 'html', check = () => {}) {
   const xml = mode === 'xml'
   const doc = el('#document', {}, null)
   const stack = [doc]
+  let lower = null
   let count = 0
   let i = 0
   const n = text.length
@@ -132,8 +133,9 @@ export function parseDocument (text, mode = 'html', check = () => {}) {
       // implied end tags
       for (let k = stack.length - 1; k > 0; k--) {
         const open = stack[k].tag
-        if (CLOSED_BY[open]?.has(tag)) { stack.length = k; break }
-        if (!CLOSED_BY[open] || open === tag) break
+        const closers = Object.hasOwn(CLOSED_BY, open) ? CLOSED_BY[open] : null // a tag name is the page's text
+        if (closers?.has(tag)) { stack.length = k; break }
+        if (!closers || open === tag) break
       }
     }
     if (++count > DOM_LIMITS.elements) throw new DomError(`the document has more than ${DOM_LIMITS.elements} elements`)
@@ -143,7 +145,10 @@ export function parseDocument (text, mode = 'html', check = () => {}) {
     parent.children.push(node)
     if (self || (!xml && VOID.has(tag))) continue
     if (!xml && (RAW.has(tag) || RCDATA.has(tag))) {
-      const end = text.toLowerCase().indexOf('</' + tag, i)
+      // once per document, not once per raw-text element; ASCII only, so every index stays where it was
+      // (toLowerCase can change the length: 'İ' becomes two characters)
+      lower ??= text.replace(/[A-Z]+/g, x => x.toLowerCase())
+      const end = lower.indexOf('</' + tag, i)
       const body = text.slice(i, end < 0 ? n : end)
       if (RCDATA.has(tag)) node.children.push({ text: decodeEntities(body) })
       i = end < 0 ? n : text.indexOf('>', end) + 1 || n
@@ -171,7 +176,33 @@ export function textOf (node, max = DOM_LIMITS.text) {
 
 export const elements = node => node.children.filter(c => c.tag)
 
+// A parent's element children and each one's position, computed once per parent (the tree is not
+// changed after parsing): :nth-child and the sibling combinators would otherwise filter the list
+// again for every test, which is quadratic in the number of siblings.
+const SIBS = new WeakMap()
+function siblingsOf (n) {
+  const p = n.parent
+  if (!p) return { list: [n], at: new Map([[n, 0]]) }
+  let s = SIBS.get(p)
+  if (!s) {
+    const list = p.children.filter(x => x.tag)
+    s = { list, at: new Map(list.map((x, i) => [x, i])), types: null }
+    SIBS.set(p, s)
+  }
+  return s
+}
+function typePos (n) {
+  const s = siblingsOf(n)
+  if (!s.types) {
+    s.types = new Map()
+    const count = new Map()
+    for (const x of s.list) { const c = (count.get(x.tag) || 0) + 1; count.set(x.tag, c); s.types.set(x, c) }
+  }
+  return s.types.get(n)
+}
+
 // ---- selectors ----
+const SELECTOR_PARTS = 8
 // compiled: [ complex ], complex: [ { comb, compound } ] left to right; compound: [ simple tests ]
 const IDENT = /^(?:\\.|[\w\u00a0-\uffff-])+/
 const unesc = s => s.replace(/\\(.)/g, '$1')
@@ -218,7 +249,7 @@ export function compileSelector (sel) {
         const v = ci && val != null ? val.toLowerCase() : val
         tests.push(n => {
           const key = n.xml ? Object.keys(n.attrs).find(k => k.toLowerCase() === name) : name
-          let a = key != null ? n.attrs[key] : undefined
+          let a = key != null && Object.hasOwn(n.attrs, key) ? n.attrs[key] : undefined
           if (a === undefined) return false
           if (!op) return true
           if (ci) a = a.toLowerCase()
@@ -241,10 +272,9 @@ export function compileSelector (sel) {
           if (s[i] !== ')') fail('a ( is never closed')
           arg = s.slice(st + 1, i); i++
         }
-        const sibs = n => n.parent ? n.parent.children.filter(x => x.tag) : [n]
-        if (name === 'first-child') tests.push(n => sibs(n)[0] === n)
-        else if (name === 'last-child') tests.push(n => { const l = sibs(n); return l[l.length - 1] === n })
-        else if (name === 'nth-child' && arg != null) { const ab = nth(arg); tests.push(n => nthOk(ab, sibs(n).indexOf(n) + 1)) } else if (name === 'nth-of-type' && arg != null) { const ab = nth(arg); tests.push(n => nthOk(ab, sibs(n).filter(x => x.tag === n.tag).indexOf(n) + 1)) } else if (name === 'not' && arg != null) {
+        if (name === 'first-child') tests.push(n => siblingsOf(n).list[0] === n)
+        else if (name === 'last-child') tests.push(n => { const l = siblingsOf(n).list; return l[l.length - 1] === n })
+        else if (name === 'nth-child' && arg != null) { const ab = nth(arg); tests.push(n => nthOk(ab, siblingsOf(n).at.get(n) + 1)) } else if (name === 'nth-of-type' && arg != null) { const ab = nth(arg); tests.push(n => nthOk(ab, typePos(n))) } else if (name === 'not' && arg != null) {
           const inner = compileSelector(arg)
           if (inner.some(cx => cx.length > 1)) fail(':not() takes simple selectors only')
           tests.push((n, scope) => !inner.some(cx => cx[0].compound.every(t => t(n, scope))))
@@ -268,6 +298,7 @@ export function compileSelector (sel) {
       let comb = ' '
       if (c === '>' || c === '+' || c === '~') { comb = c; i++; ws() } else if (before === i) fail('unexpected "' + c + '"')
       complex.push({ comb, compound: compound() })
+      if (complex.length > SELECTOR_PARTS) fail(`a selector has at most ${SELECTOR_PARTS} parts`)
     }
     list.push(complex)
     if (s[i] === ',') { i++; ws(); continue }
@@ -277,22 +308,60 @@ export function compileSelector (sel) {
   return list
 }
 
-// Does node match complex selector `cx` (right to left)?
-function matches (node, cx, k, scope) {
-  const { compound } = cx[k]
-  if (!compound.every(t => t(node, scope))) return false
-  if (k === 0) return true
-  const prev = cx[k].comb
-  if (prev === '>') return !!node.parent?.tag && node.parent.tag !== '#document' && matches(node.parent, cx, k - 1, scope)
-  if (prev === ' ') {
-    for (let p = node.parent; p && p.tag !== '#document'; p = p.parent) if (matches(p, cx, k - 1, scope)) return true
-    return false
+// Matching, right to left, with every answer remembered per (node, part): "does this node match parts
+// 0..k", "does some ancestor" and "does some earlier sibling". Each is worked out once per node and part,
+// so a selector costs O(elements x parts) however its combinators are arranged. tick() counts the work
+// and lets the caller's clock end it.
+function matcher (scope, tick) {
+  const memo = new Map() // complex -> [ per part: { self, anc, sib } WeakMaps ]
+  const tables = cx => {
+    let t = memo.get(cx)
+    if (!t) { t = cx.map(() => ({ self: new WeakMap(), anc: new WeakMap(), sib: new WeakMap() })); memo.set(cx, t) }
+    return t
   }
-  const sibs = node.parent ? node.parent.children.filter(x => x.tag) : []
-  const at = sibs.indexOf(node)
-  if (prev === '+') return at > 0 && matches(sibs[at - 1], cx, k - 1, scope)
-  for (let j = at - 1; j >= 0; j--) if (matches(sibs[j], cx, k - 1, scope)) return true
-  return false
+  const real = n => !!n && !!n.tag && n.tag !== '#document'
+  function match (node, cx, k) {
+    const T = tables(cx)[k]
+    const known = T.self.get(node)
+    if (known !== undefined) return known
+    tick()
+    let r = cx[k].compound.every(t => t(node, scope))
+    if (r && k > 0) {
+      const comb = cx[k].comb
+      if (comb === '>') r = real(node.parent) && match(node.parent, cx, k - 1)
+      else if (comb === ' ') r = someAncestor(node, cx, k - 1)
+      else {
+        const s = siblingsOf(node); const at = s.at.get(node)
+        r = comb === '+' ? at > 0 && match(s.list[at - 1], cx, k - 1) : at > 0 && someEarlier(s, at - 1, cx, k - 1)
+      }
+    }
+    T.self.set(node, r)
+    return r
+  }
+  // does an ancestor of node match parts 0..k? (iterative: the tree may be 256 deep)
+  function someAncestor (node, cx, k) {
+    const T = tables(cx)[k].anc
+    const path = []
+    let r = false
+    for (let p = node.parent; real(p); p = p.parent) {
+      const known = T.get(p)
+      if (known !== undefined) { r = known; break }
+      path.push(p)
+    }
+    // path runs from the parent upwards; fill in from the top down
+    for (let j = path.length - 1; j >= 0; j--) { r = r || match(path[j], cx, k); T.set(path[j], r) }
+    return r
+  }
+  // does sibling list[0..j] hold one matching parts 0..k? (iterative: there may be thousands)
+  function someEarlier (s, j, cx, k) {
+    const T = tables(cx)[k].sib
+    let from = j
+    while (from >= 0 && T.get(s.list[from]) === undefined) from--
+    let r = from >= 0 ? T.get(s.list[from]) : false
+    for (let x = from + 1; x <= j; x++) { r = r || match(s.list[x], cx, k); T.set(s.list[x], r) }
+    return r
+  }
+  return (node, cx) => match(node, cx, cx.length - 1)
 }
 
 /**
@@ -303,11 +372,13 @@ export function selectAll (root, selector, { max = Infinity, check = () => {} } 
   const list = typeof selector === 'string' ? compileSelector(selector) : selector
   const out = []
   let seen = 0
+  const tick = () => { if ((++seen & 255) === 0) check() }
+  const matches = matcher(root, tick)
   const walk = nd => {
     for (const c of nd.children) {
       if (!c.tag) continue
-      if ((++seen & 255) === 0) check()
-      if (list.some(cx => matches(c, cx, cx.length - 1, root))) { out.push(c); if (out.length >= max) return true }
+      tick()
+      if (list.some(cx => matches(c, cx))) { out.push(c); if (out.length >= max) return true }
       if (walk(c)) return true
     }
     return false

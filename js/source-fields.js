@@ -99,6 +99,8 @@ export const FIELDS = {
   trackers: { type: 'trackers', count: 8, max: 300, group: 'link', stored: false }
 }
 export const FIELD_NAMES = Object.keys(FIELDS)
+// text cut to at most n characters, at the last space (no pattern: /\s+\S*$/ is quadratic on many spaces)
+const cutAtWord = (s, n) => { const t = s.slice(0, n); const at = t.lastIndexOf(' '); return (at > 0 ? t.slice(0, at) : t).trimEnd() }
 
 const clean = s => String(s).replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, ' ').replace(/\s+/g, ' ').trim()
 const asText = (v, max) => {
@@ -114,6 +116,12 @@ const asNumber = v => {
   return undefined
 }
 const list = v => Array.isArray(v) ? v : v == null ? [] : [v]
+// Whatever a site sent is cut to this before any pattern reads it (no field keeps more than 4096
+// characters, and a link longer than 2048 is refused, never shortened), so no pattern ever runs on
+// a long text: some of the patterns below backtrack.
+export const IN_MAX = 4096
+const cut = x => typeof x === 'string' && x.length > IN_MAX ? x.slice(0, IN_MAX) : x
+const capIn = v => Array.isArray(v) ? v.slice(0, 1000).map(x => x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).slice(0, 8).map(([k, y]) => [k, cut(y)])) : cut(x)) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).slice(0, 8).map(([k, y]) => [k, cut(y)])) : cut(v)
 const pad = n => String(n).padStart(2, '0')
 
 /** Seconds from "1:23:45", "95 min", "1h 35m", "PT1H35M", "14 minutes 48 seconds" or a number of seconds. */
@@ -216,13 +224,14 @@ const https = v => {
 export function normalize (name, v, ctx = {}) {
   const f = own(FIELDS, name)
   if (!f || v == null) return undefined
+  v = capIn(v)
   const onHosts = u => u && (!ctx.allowed || ctx.allowed(new URL(u).hostname)) ? u : undefined
   switch (f.type) {
     case 'enum': { const s = asText(v, 32)?.toLowerCase(); return f.values.includes(s) ? s : undefined }
     case T: return asText(v, f.max)
     case 'texts': {
       const out = []
-      for (const x of list(v).flatMap(x => typeof x === 'string' ? x.split(/\s*;\s*/) : [x])) {
+      for (const x of list(v).flatMap(x => typeof x === 'string' ? x.split(';') : [x])) {
         const s = asText(x, f.max)
         if (s && !out.some(o => o.toLowerCase() === s.toLowerCase())) out.push(s)
         if (out.length >= f.count) break
@@ -350,7 +359,7 @@ export function storedFields (fields, max = 4000) {
   const size = () => JSON.stringify(md).length
   for (const n of SUMMARY_STEPS) {
     if (size() <= max || !md.summary) break
-    if (md.summary.length > n) { md.summary = md.summary.slice(0, n - 1).replace(/\s+\S*$/, '') + '…'; if (!dropped.includes('summary')) dropped.push('summary') }
+    if (md.summary.length > n) { md.summary = cutAtWord(md.summary, n - 1) + '…'; if (!dropped.includes('summary')) dropped.push('summary') }
   }
   if (size() > max && md.summary) { delete md.summary; if (!dropped.includes('summary')) dropped.push('summary') }
   for (const k of DROP_ORDER) {
@@ -360,18 +369,19 @@ export function storedFields (fields, max = 4000) {
   return { md, dropped }
 }
 
-/** The supplied record of a library entry: the first plugin note (by plugin id) holding `md`, normalised again. */
+/**
+ * The supplied record of a library entry: the `md` in the note of the plugin that added the item
+ * (ctx.by, the entry's `by`) and no other plugin's, normalised again on every read. ctx.allowed(host):
+ * the adding plugin's declared hosts as they are now; without it (the plugin was removed, or the caller
+ * needs no links) links and pictures are dropped and the text fields stay.
+ */
 export function suppliedOf (pa, ctx = {}) {
-  if (!pa || typeof pa !== 'object') return null
-  for (const id of Object.keys(pa).sort()) {
-    const md = pa[id]?.md
-    if (md && typeof md === 'object' && !Array.isArray(md)) {
-      const { fields } = normalizeFields(md, ctx)
-      for (const k of Object.keys(fields)) if (!FIELDS[k].stored) delete fields[k]
-      if (Object.keys(fields).length) return { pid: id, md: fields }
-    }
-  }
-  return null
+  if (!pa || typeof pa !== 'object' || typeof ctx.by !== 'string' || !Object.hasOwn(pa, ctx.by)) return null
+  const md = pa[ctx.by]?.md
+  if (!md || typeof md !== 'object' || Array.isArray(md)) return null
+  const { fields } = normalizeFields(md, { ...ctx, allowed: ctx.allowed || (() => false) })
+  for (const k of Object.keys(fields)) if (!FIELDS[k].stored) delete fields[k]
+  return Object.keys(fields).length ? { pid: ctx.by, md: fields } : null
 }
 
 const feature = m => m.kind === 'video' && !m.sample && m.type !== 'extra'

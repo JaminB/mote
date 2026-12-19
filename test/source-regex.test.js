@@ -141,3 +141,38 @@ describe('source-regex: a stranger\'s pattern cannot hold the page', () => {
     expect(replaceAll(re, 'a'.repeat(REGEX_LIMITS.input + 10), 'x')).toHaveLength(REGEX_LIMITS.input)
   })
 })
+
+// Security review #4: counted repeats of an empty body generated nothing but looped min/max times each,
+// so the program-size limit never tripped (5 levels of {100}: 50 s inside validation).
+describe('source-regex: the compiled size is known before anything is generated', () => {
+  const nest = n => { let p = '(?:)'; for (let i = 0; i < n; i++) p = '(?:' + p + '{100})'; return p }
+  it('refuses a repeat of something that can only match nothing, at once', () => {
+    for (const n of [1, 3, 5, 8]) {
+      const a = performance.now()
+      expect(() => compilePattern(nest(n)), String(n)).toThrow(/matches nothing/)
+      expect(performance.now() - a).toBeLessThan(50)
+    }
+    expect(() => compilePattern('(?:^){2,9}')).toThrow(/matches nothing|cannot be repeated/)
+    expect(() => compilePattern('(\\b)*')).toThrow(/matches nothing|cannot be repeated/)
+  })
+  it('refuses a pattern too large once multiplied out, without building it', () => {
+    const a = performance.now()
+    expect(() => compilePattern('(?:(?:(?:(?:a{100}){100}){100}){100})')).toThrow('too large')
+    expect(() => compilePattern('(?:a{0,100}){0,100}')).toThrow('too large')
+    expect(performance.now() - a).toBeLessThan(50)
+    expect(compilePattern('(?:ab?){2,30}').exec('abababab').groups[0]).toBe('abababab')
+    expect(compilePattern('a{0,100}').exec('aaa').groups[0]).toBe('aaa')
+  })
+})
+
+// Security review #9: one call could hold the thread for most of a second inside its step budget; the
+// caller's clock is now consulted while it runs.
+describe('source-regex: the caller\'s clock is consulted while a pattern runs', () => {
+  it('calls budget.check every few thousand steps, and its throw ends the match', () => {
+    const r = compilePattern('(?:a|b)*c')
+    let calls = 0
+    r.exec('ab'.repeat(8000), 0, { steps: REGEX_LIMITS.steps, check: () => { calls++ } })
+    expect(calls).toBeGreaterThan(3)
+    expect(() => r.exec('ab'.repeat(8000), 0, { steps: REGEX_LIMITS.steps, check: () => { throw new Error('late') } })).toThrow('late')
+  })
+})

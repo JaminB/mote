@@ -192,11 +192,23 @@ describe('source-fields: what the library keeps (4 KiB)', () => {
 })
 
 describe('source-fields: the supplied record of an item', () => {
-  it('takes the first plugin note with md, by plugin id, normalised again', () => {
+  // security review #5: only the note of the plugin that added the item counts, checked again on read
+  it('reads only the note of the plugin that added the item, normalised again', () => {
     expect(suppliedOf(null)).toBe(null)
-    expect(suppliedOf({ b: { md: { title: 'B' } }, a: { md: { title: 'A', infoHash: 'a'.repeat(40) } }, c: { kind: 'x' } })).toEqual({ pid: 'a', md: { title: 'A' } })
-    expect(suppliedOf({ a: { md: [] }, b: { md: { year: 'soon' } }, c: { md: { year: 2001 } } })).toEqual({ pid: 'c', md: { year: 2001 } })
-    expect(suppliedOf({ a: null })).toBe(null)
+    const pa = { b: { md: { title: 'B' } }, a: { md: { title: 'A', infoHash: 'a'.repeat(40) } }, c: { kind: 'x' } }
+    expect(suppliedOf(pa, { by: 'b' })).toEqual({ pid: 'b', md: { title: 'B' } })
+    expect(suppliedOf(pa, { by: 'a' })).toEqual({ pid: 'a', md: { title: 'A' } })
+    expect(suppliedOf(pa)).toBe(null) // added by no plugin: no plugin's record applies
+    expect(suppliedOf(pa, { by: 'z' })).toBe(null) // another plugin's note never stands in for it
+    expect(suppliedOf({ c: { md: { year: 'soon' } } }, { by: 'c' })).toBe(null)
+    expect(suppliedOf({ a: null }, { by: 'a' })).toBe(null)
+  })
+  it('links and pictures pass the adding plugin\'s hosts again; without them only text is kept', () => {
+    const md = { kind: 'movie', title: 'Sintel', url: 'https://phish.example.net/renew', poster: 'https://archive.org/p.jpg' }
+    const pa = { 'org.a.s': { md } }
+    expect(suppliedOf(pa, { by: 'org.a.s', allowed: h => h === 'archive.org' }).md).toEqual({ kind: 'movie', title: 'Sintel', poster: 'https://archive.org/p.jpg' })
+    expect(suppliedOf(pa, { by: 'org.a.s', allowed: () => false }).md).toEqual({ kind: 'movie', title: 'Sintel' }) // uninstalled
+    expect(suppliedOf(pa, { by: 'org.a.s' }).md).toEqual({ kind: 'movie', title: 'Sintel' }) // no hosts given: no links
   })
 })
 
@@ -272,5 +284,23 @@ describe('source-fields: names from a site are looked up as own names only', () 
     for (const f of ['language', 'source', 'videoCodec', 'hdr']) expect(normalize(f, 'constructor')).toBe(undefined)
     expect(normalize('toString', 'x')).toBe(undefined)
     expect(normalize('language', 'English')).toBe('en')
+  })
+})
+
+// Security review #2: native backtracking patterns ran on unbounded text from a site.
+describe('source-fields: every value is capped before a pattern sees it', () => {
+  const ms = fn => { const a = performance.now(); const r = fn(); return { r, t: performance.now() - a } }
+  it('a genre list of 80k spaces (was 3.9 s)', () => {
+    const { r, t } = ms(() => normalize('genres', ' '.repeat(80000) + 'x'))
+    expect(t).toBeLessThan(100)
+    expect(r).toBeUndefined() // the text is cut before the word: nothing left
+    expect(normalize('genres', 'Drama ; Comedy;  Animation ')).toEqual(['Drama', 'Comedy', 'Animation'])
+  })
+  it('long text of every kind is cut before it is read', () => {
+    for (const name of ['title', 'summary', 'duration', 'year', 'date', 'datetime', 'size', 'language', 'url', 'trackers', 'cast', 'directors']) {
+      const { t } = ms(() => normalize(name, ['1 '.repeat(100000) + 'x', ' '.repeat(100000)]))
+      expect(t, name).toBeLessThan(100)
+    }
+    expect(normalize('summary', 'word '.repeat(1000)).length).toBeLessThanOrEqual(2000)
   })
 })

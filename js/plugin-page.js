@@ -18,17 +18,32 @@ const str = (v, max) => typeof v === 'string' && v.trim() ? v.replace(/\s+/g, ' 
  * list the share-link format uses). Mote's own engines add their default trackers; nothing else is kept.
  *
  * One exception, opt-in and shown at install: with the `trackers` permission (rules: { hosts, trackers:
- * true }), up to OWN_TRACKERS_MAX trackers on the plugin's own declared hosts stay too (http, https,
- * udp or wss; never an IP literal; no credentials). Web seeds stay dropped: Mote never hands them to
- * an engine (buildMagnet carries trackers only, and librqbit's magnet parser ignores ws=).
+ * true }), up to OWN_TRACKERS_MAX trackers on the plugin's own declared hosts stay too. The plugin's
+ * author controls what those names resolve to, so an address may say little: http, https, udp or wss;
+ * a DNS-shaped host name (letters, digits, hyphens; no escapes, no IP literal); no credentials, query
+ * or fragment; a path of at most 64 plain characters (udp: none, or /announce); no port below 1024
+ * except 80 and 443. A name that resolves to a private address is refused only by the bridge: the page
+ * cannot see DNS. Web seeds stay dropped: Mote never hands them to an engine (buildMagnet carries
+ * trackers only, and librqbit's magnet parser ignores ws=).
  */
 export const OWN_TRACKERS_MAX = 4
-const ownTracker = (t, hosts) => {
+const TRACKER = /^(https?|udp|wss):\/\/([A-Za-z0-9.-]{1,253})(?::(\d{1,5}))?(\/[A-Za-z0-9._~/-]{0,63})?$/
+const LABEL = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/
+export function ownTrackerOk (t, hosts) {
+  const s = String(t)
+  const m = TRACKER.exec(s)
+  if (!m) return false
+  const [, scheme, host, port, path = ''] = m
+  if (!host.split('.').every(l => LABEL.test(l))) return false
+  if (port != null && (+port < 1 || +port > 65535 || (+port < 1024 && +port !== 80 && +port !== 443))) return false
+  if (scheme === 'udp' && path !== '' && path !== '/' && path !== '/announce') return false
   let u
-  try { u = new URL(String(t)) } catch { return false }
-  if (!['http:', 'https:', 'udp:', 'wss:'].includes(u.protocol) || u.username || u.password) return false
+  try { u = new URL(s) } catch { return false }
+  // the address as written must be the address parsed: nothing normalised away or added
+  if (u.hostname !== host.toLowerCase() || u.username || u.password || u.search || u.hash) return false
   return hostAllowed(u.hostname, hosts) // refuses IP literals
 }
+const ownTracker = ownTrackerOk
 export const LINK_NAME_MAX = 200
 const KNOWN = new Map(KNOWN_TRACKERS.map(t => [t.replace(/\/+$/, ''), t]))
 export const plainName = s => String(s || '').replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, LINK_NAME_MAX)

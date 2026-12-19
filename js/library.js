@@ -204,7 +204,7 @@ function fromV2 (s) {
 // embedded tags (x) < the user's own identify (ov).
 function derive (e) {
   if (!e.files) { delete e.cls; return }
-  const md = e.pa ? suppliedOf(e.pa)?.md : null
+  const md = e.pa ? suppliedOf(e.pa, { by: e.by })?.md : null
   if (!e.partial) {
     const ms = applySupplied(identifyAll(e.files, e.n || ''), md)
     e.files.forEach((f, i) => { f.m = resolve(ms[i], f.x, e.ov?.[i]) })
@@ -816,10 +816,10 @@ export function setAnnotation (h, pid, data) {
     pa[pid] = structuredClone(data)
   }
   if (D.canon(pa) === D.canon(e.pa || {})) return true
-  const hadMd = !!suppliedOf(e.pa)
+  const hadMd = !!suppliedOf(e.pa, { by: e.by })
   if (Object.keys(pa).length) e.pa = pa
   else delete e.pa
-  if (hadMd || suppliedOf(e.pa)) derive(e) // supplied metadata changes what the catalog makes of it
+  if (hadMd || suppliedOf(e.pa, { by: e.by })) derive(e) // supplied metadata changes what the catalog makes of it
   changed(h)
   return true
 }

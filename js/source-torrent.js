@@ -9,6 +9,10 @@ export const TORRENT_LIMITS = { bytes: 2 * 1024 * 1024, depth: 32, items: 200_00
 export class TorrentError extends Error {}
 
 const td = new TextDecoder('utf-8')
+const compareBytes = (a, b) => {
+  for (let i = 0; i < Math.min(a.length, b.length); i++) if (a[i] !== b[i]) return a[i] - b[i]
+  return a.length - b.length
+}
 
 // one bencoded value starting at i -> [value, end]; strings stay bytes
 function decode (b, i, depth, count) {
@@ -28,10 +32,15 @@ function decode (b, i, depth, count) {
     const out = list ? [] : new Map()
     let j = i + 1
     const keyAt = []
+    let prev = null
     while (j < b.length && b[j] !== 0x65) {
       if (list) { const [v, e] = decode(b, j, depth + 1, count); out.push(v); j = e } else {
         const [k, e] = decode(b, j, depth + 1, count)
         if (!(k instanceof Uint8Array)) throw new TorrentError('the .torrent file has a dictionary key that is not text')
+        // canonical bencoding only: keys strictly ascending, so no key appears twice (with two `info`
+        // keys the hash and the name could otherwise come from different dictionaries)
+        if (prev && compareBytes(prev, k) >= 0) throw new TorrentError('the .torrent file\'s keys are not in canonical order')
+        prev = k
         const start = e
         const [v, e2] = decode(b, e, depth + 1, count)
         const key = td.decode(k)
@@ -49,6 +58,7 @@ function decode (b, i, depth, count) {
     while (j < b.length && b[j] !== 0x3a && j - i < 12) j++
     if (b[j] !== 0x3a) throw new TorrentError('the .torrent file has a bad string')
     const n = Number(td.decode(b.subarray(i, j)))
+    if (b[i] === 0x30 && j - i > 1) throw new TorrentError('the .torrent file has a bad string') // a length with leading zeros
     if (!Number.isSafeInteger(n) || j + 1 + n > b.length) throw new TorrentError('the .torrent file is cut off')
     return [b.subarray(j + 1, j + 1 + n), j + 1 + n]
   }

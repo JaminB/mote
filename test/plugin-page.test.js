@@ -252,6 +252,13 @@ describe('plugin-page: a plugin\'s own trackers, with the trackers permission', 
     expect((await reduceLink(link, own))?.trackers).toEqual(['http://bt1.archive.org:6969/announce'])
     expect((await reduceLink(link))?.trackers).toEqual([])
   })
+  // security review #6: a declared name may point anywhere, so what a tracker address can say is narrowed
+  it('keeps only plain addresses: DNS-shaped host, no query, fragment or escapes, a short path, no low ports', () => {
+    const bad = ['udp://evil.com%2f.archive.org:1337/announce', 'http://bt1.archive.org:8080/apply.cgi?x=1', 'http://bt1.archive.org:22/announce', 'http://bt1.archive.org/announce#x', 'udp://X.ARCHIVE.ORG./a', 'udp://bt1.archive.org:6969/other', 'http://bt1.archive.org/' + 'a'.repeat(70), 'http://bt1.archive.org/a%2e%2e', 'http://bt_1.archive.org/announce', 'http://bt1.archive.org:0/announce']
+    for (const t of bad) expect(reduceMagnet(mag(t), own).trackers, t).toEqual([])
+    const good = ['http://bt1.archive.org:6969/announce', 'udp://bt2.archive.org:6969/announce', 'http://bt3.archive.org/announce', 'https://bt4.archive.org:443/a/b-c_d.e~f']
+    expect(reduceMagnet(mag(...good), own).trackers).toEqual(good)
+  })
   it('search results follow the same rule', () => {
     const raw = { items: [{ title: 't', magnet: mag('http://bt1.archive.org:6969/announce', 'http://evil.example/a') }] }
     expect(parseMagnet(searchResults(raw, own.hosts, 30, own).items[0].magnet).trackers).toEqual(['http://bt1.archive.org:6969/announce'])
