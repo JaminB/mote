@@ -1,7 +1,8 @@
 # Mote bridge HTTP API
 
 For whoever writes the page against the bridge. Everything here is what the code in
-`bridge/src/api.rs`, `bridge/src/store.rs` and `bridge/src/library.rs` does today.
+`bridge/src/api.rs`, `bridge/src/store.rs`, `bridge/src/library.rs` and the plugin modules
+(`netguard.rs`, `fetch.rs`, `ssdp.rs`, `tickets.rs`, `plugins.rs`) does today.
 
 ## Pairing and access
 
@@ -14,8 +15,11 @@ The bridge prints and opens `<site>/#b=<port>.<token>`. Every route is
 - CORS allows `GET, POST, PUT, DELETE`, request headers `Range, Content-Type`, and exposes
   `Content-Range, Content-Length, Accept-Ranges`. Preflights are answered.
 - Any request that passes the guard counts as "the page is in touch" (see the dead-man switch below).
+- One route has no token and no `Origin` check: `GET`/`HEAD /s/{ticket}/{name}`, for a media
+  renderer on the LAN. See [Stream tickets](#stream-tickets).
 
-Errors other than the guard are `text/plain` messages with these codes:
+Errors other than the guard are `text/plain` messages with these codes (the plugin routes,
+[below](#plugin-support), answer JSON `{"error": "..."}` instead):
 
 | Code | Meaning |
 | --- | --- |
@@ -70,6 +74,41 @@ torrent (in the index), no peers are needed for metadata, even after eviction.
 Multi-file paths start with the torrent name (as WebTorrent does). Errors: `400` (bad input,
 or a file name this OS cannot store safely), `504` (no metadata within 60 s).
 
+**Trackers.** Every tracker the bridge hands to librqbit, from a magnet, a `.torrent` (uploaded or
+downloaded) or the stored index, is checked first, with the same address rules as
+[`POST /fetch`](#outbound-fetch-post-tokenfetch). A tracker is kept only if: its scheme is `http`,
+`https` or `udp` (the only ones librqbit announces to; `ws`/`wss` are dropped); it has no
+credentials; it has a port (udp needs one; http/https ports on the refused-port list are dropped);
+its host is a public IP literal or a dotted name that is not `localhost` or `*.localhost` (single
+labels such as `nas` and numeric spellings such as `udp://2130706433:6969` are dropped); and
+every address the name resolves to is public and not this machine. A name that does not resolve
+within the deadline is dropped as well (fail closed: librqbit could not announce to it at that
+moment either, and re-adding the magnet later checks it again). Names are resolved concurrently,
+all within 3 s per add, so adding a torrent is never held up longer than that; at most 32 trackers
+per torrent are kept.
+
+Refused trackers are dropped silently: they are not given to librqbit (for a magnet not even
+while it fetches metadata), not stored, and not in the `announce`/`magnet` the bridge returns.
+The bridge prints one line with the count; the page gets no error. At every start-up the stored
+trackers of every torrent are checked again (one resolution pass, same 3 s deadline), and a
+torrent librqbit restored with a tracker that no longer passes is reloaded without it.
+
+Consequences: a private tracker on your own LAN (or on this machine) is never used by the bridge.
+There is no switch for it.
+
+Limit, in plain words: the check happens when the tracker is added and at each start-up. librqbit
+resolves the name again on every announce and offers no way to pin the address or supply a
+resolver, so a tracker name whose DNS answers with a public address when checked and with a
+local one later (DNS rebinding) still makes the bridge announce to that local address until the
+next start-up. For the same reason a torrent restored by librqbit after a hard kill may announce
+once with its old trackers before the start-up check drops it. Peers that trackers, the DHT or
+other peers report are not filtered: the bridge may open BitTorrent connections to private
+addresses they name.
+
+An `http(s)://` `.torrent` URL is now downloaded under the `/fetch` rules (public addresses only,
+redirects checked, at most 8 MiB, 30 s) instead of by librqbit: a URL on the LAN or this machine
+is refused with `400` and the `/fetch` block message.
+
 ### `GET /{token}/state`
 
 The cache and every known torrent. This is how the page lists cached and kept content after
@@ -103,10 +142,17 @@ a restart (of the page or of the bridge).
     }
   ],
   "library": { "available": true, "rev": 42, "items": 118, "attachments": 97,
-               "tombstones": 6, "bytes": 1840221 }
+               "tombstones": 6, "bytes": 1840221 },
+  "plugins": { "available": true, "count": 2 },
+  "fetch": true,
+  "lan": { "discover": true, "tickets": false }
 }
 ```
 
+- `plugins`, `fetch`, `lan` (added with plugin support; older bridges lack them, so treat a
+  missing key as "not supported"): `"plugins": { "available": true, "count": 3 }` (see
+  [Plugin packages](#plugin-packages)), `"fetch": true`, `"lan": { "discover": true, "tickets":
+  false }` (`tickets` is `true` only when the bridge runs with `--lan`).
 - `library`: see [Library sync](#library-sync). `items`: live main documents (info-hash and
   singleton ids); `attachments`: live attachment documents; `tombstones`: deleted documents of
   either kind still remembered; `bytes`: size of `library.json` on disk (0 before the first
@@ -122,7 +168,8 @@ a restart (of the page or of the bridge).
 ### `GET /{token}/t/{hash}/{i}`
 
 File bytes. Same as before: `Range` (`bytes=a-b`, `a-`, `-n`; first range only) gives `206`
-with `Content-Range`; `?dl=1` adds `Content-Disposition: attachment`. `Cache-Control: no-store`.
+with `Content-Range`; `?dl=1` adds `Content-Disposition: attachment`. `Cache-Control: no-store`,
+`X-Content-Type-Options: nosniff`.
 `Content-Type` is a media type by extension, never HTML or SVG.
 
 - A kept file is read straight from the keep directory: no torrent, no peers.
@@ -338,13 +385,372 @@ library route, `library.available: false` in `/state`, no `_lib` in `/events`) w
 - `library.json` is unusable and could not be moved aside (the bridge says so at startup and
   does not overwrite it).
 
+## Plugin support
+
+Plugins are untrusted code that the page runs in a sandbox with no network access of its own.
+The page checks each plugin's declared permissions and forwards what it allows to these routes
+with the normal token. The routes are built to stay safe **even if those page-side checks fail**:
+a caller holding the token still cannot reach loopback or private-network services (except
+discovered renderers, below), name a path, run anything, or read outside the bridge's directories.
+
+All four answer errors as JSON, `{"error": "<message>"}`, except where the HTTP framework
+itself refuses an oversize body (`413`, plain text).
+
+### Outbound fetch: `POST /{token}/fetch`
+
+What it is for: a plugin searching and parsing external web sites that a browser cannot read
+because of CORS. What it cannot do: reach this machine, the LAN, link-local cloud metadata or any
+other non-public address; send cookies, credentials, `Origin` or `Referer`; keep any state
+between calls. It is an anonymous, size- and time-bounded HTTP client, nothing more. Note that
+upstream sites see the user's IP address, as with any fetch from the user's machine.
+
+```json
+{ "url": "https://example.org/search?q=sintel",
+  "method": "GET",
+  "headers": { "Accept": "text/html", "Accept-Language": "en" },
+  "maxBytes": 1048576, "timeoutMs": 10000 }
+```
+
+| Field | | |
+| --- | --- | --- |
+| `url` | required | absolute `http` or `https` URL, at most 8 KiB |
+| `method` | `GET` | `GET`, `POST` or `HEAD` (case-insensitive) |
+| `headers` | `{}` | object of string values, at most 32; see the allowlist |
+| `body` | none | string, only with `POST`, at most 256 KiB (UTF-8 bytes) |
+| `lan` | `false` | `true`: talk to a discovered renderer instead (see below) |
+| `hosts` | none | array of 1-32 host patterns; when given, the URL and every redirect hop must match one (see below). Not allowed with `lan: true` (`400`) |
+| `maxBytes` | 2 MiB | response body cap, a positive integer; larger values are clamped to 8 MiB |
+| `timeoutMs` | 15000 | whole exchange (resolution, every redirect, the body); clamped to 1000-30000 |
+
+**Response** whenever the upstream answered (whatever its status): `200`, the raw upstream body
+(decompressed), `Content-Type: application/octet-stream`, `X-Content-Type-Options: nosniff`,
+`Cache-Control: no-store`, and:
+
+| Header | |
+| --- | --- |
+| `X-Mote-Status` | upstream status, e.g. `404` |
+| `X-Mote-Url` | final URL after redirects (fragment removed) |
+| `X-Mote-Content-Type` | upstream `Content-Type`, when it sent one |
+| `X-Mote-Truncated` | `1` when the body was cut at `maxBytes`, else `0` |
+| `X-Mote-Dropped` | request header names that were not forwarded, lowercase, comma-separated (absent when none) |
+
+All five are in `Access-Control-Expose-Headers`.
+
+```
+HTTP/1.1 200 OK
+content-type: application/octet-stream
+x-content-type-options: nosniff
+x-mote-status: 200
+x-mote-url: https://example.org/search?q=sintel
+x-mote-content-type: text/html; charset=utf-8
+x-mote-truncated: 0
+x-mote-dropped: cookie
+
+<!doctype html>…
+```
+
+Rules, applied to the first request and again to every redirect hop:
+
+- **Scheme**: `http` or `https`; `lan` fetches `http` only. No userinfo (`user:pass@`).
+- **Port**: any, except the ports browsers refuse (the Fetch standard's "bad port" list: 21, 22,
+  23, 25, 110, 143, 465, 587, 993, 995, 6667, 5060 and the rest): those speak other protocols
+  (mail, IRC, SIP...) and could be fed HTTP-shaped bytes from the user's address. Other odd ports
+  (8080, 8443, 3000...) are allowed because real sites use them.
+- **Address**: the bridge resolves the host itself and refuses the request unless **every**
+  address is public. Refused: `0.0.0.0/8`, `10/8`, `100.64/10` (CGNAT), `127/8`, `169.254/16`,
+  `172.16/12`, `192.0.0/24`, `192.0.2/24`, `192.88.99/24`, `192.168/16`, `198.18/15`,
+  `198.51.100/24`, `203.0.113/24`, `224/4` (multicast), `240/4` (reserved, broadcast); for IPv6
+  everything outside `2000::/3` (loopback, unspecified, link-local, unique-local, site-local,
+  multicast, IPv4-compatible) plus `2001::/23`, `2001:db8::/32`, `2002::/16` (6to4) and
+  `3fff::/20`. IPv4-mapped (`::ffff:a.b.c.d`) and NAT64 (`64:ff9b::/96`, which DNS64 hands out
+  on IPv6-only mobile networks) addresses are judged by the IPv4 address inside. Literal IPs in
+  the URL, in any spelling the URL standard accepts (`2130706433`, `0x7f.1`, `127.1`), get the
+  same check.
+- **Not this machine, not its IPv6 link**: a public address can still be the bridge's own
+  machine (a service bound to all interfaces) or, on an IPv6 network, a neighbour with a global
+  address. Before connecting, the bridge asks the OS which local address it would use toward each
+  checked address (a connected UDP socket; no packet is sent) and refuses the destination when it
+  is that local address, or for IPv6 when it shares that address's /64. Known limits: for IPv4
+  only "is it this machine" can be told, so a machine holding a public IPv4 directly can still
+  reach its subnet neighbours; and a router answering on its own WAN address from inside
+  (hairpin NAT) looks like any public server and cannot be recognised.
+- **Names**: a name that does not resolve, resolves to a refused address, or resolves to this
+  machine or its link gets one and the same answer, `403 blocked (address): the host does not
+  resolve to a reachable public address`, so a plugin cannot tell which internal names exist (it
+  can still time the answer). At most 8 OS name lookups run at once, across all fetches; a
+  lookup keeps its place until the OS returns, even if its fetch already timed out (`429`).
+- **Pinning**: the connection goes only to the addresses that were checked; the HTTP client's
+  own resolver refuses every name, so nothing is resolved a second time (no DNS rebinding).
+- **`hosts`** (optional): each pattern is a lowercase ASCII host name (punycode `xn--` labels for
+  international names; labels of `a-z`, `0-9`, `-`, 1-63 characters, not starting or ending with
+  `-`; no trailing dot; not an IP address) or `*.` followed by one. A pattern matches the URL's host
+  as the URL standard normalises it (lowercase, punycode), with a trailing dot removed: exactly, or
+  for `*.example.org` any strict subdomain (`a.example.org`, `b.a.example.org`, but **not**
+  `example.org` itself, which must be listed separately). IP-literal hosts never match. The request
+  URL is checked first (`403 blocked (hosts)`), and each redirect before anything is resolved or
+  sent for it (`403 blocked (hosts): a redirect left the allowed hosts`): the off-list host
+  receives nothing. Without `hosts` redirects go to any host the other rules allow. Patterns that
+  are malformed, or more than 32, or an empty list: `400`. With `lan: true`: `400` (the
+  discovered renderers are that mode's scope).
+- **Redirects**: at most 5 are followed; a 6th `3xx` is returned as the result. `301`/`302`
+  after `POST` and every `303` become `GET` without a body; `307`/`308` keep method and body on the
+  same origin, and when they point to another origin with a body the `3xx` itself is returned
+  (a body never crosses origins). Across origins only `accept`, `accept-language`, `user-agent`
+  and `x-requested-with` are kept.
+- **Request headers**: only `accept`, `accept-language`, `content-type`, `range`,
+  `if-none-match`, `if-modified-since`, `x-requested-with` and `user-agent` are forwarded
+  (`soapaction` too, for `lan` fetches only). Everything else (`cookie`, `authorization`, `host`,
+  `origin`, `referer`, proxy and forwarding headers...) is dropped and listed in
+  `X-Mote-Dropped`. Without a `user-agent` the bridge sends `Mozilla/5.0 (compatible;
+  mote-bridge)`. No cookie jar, no proxy (system proxy settings are ignored), no connection reuse.
+- **Decompression**: `gzip` and `deflate` are decoded; `maxBytes` counts decoded bytes. `br` is
+  not offered.
+- **TLS**: rustls with Mozilla's root certificates built in (webpki-roots), the same on every
+  OS, Android included; the OS certificate store is not used, so a private CA the user installed
+  is not trusted.
+- At most 8 fetches in flight. This and every other quota on these routes (8 lookups, one
+  discovery at a time, 16 tickets) is **bridge-wide**, not per plugin: one plugin can use all of
+  it. The page must enforce fairness between plugins itself.
+
+| Code | When |
+| --- | --- |
+| 400 | body is not JSON / not an object; `url` missing, not absolute or over 8 KiB; bad `method`, `lan`, `maxBytes`, `timeoutMs`; `body` with a method other than `POST`; malformed or too many headers |
+| 403 | blocked; the message is always one of the fixed strings below, never an address, host, port or redirect target |
+| 413 | `body` over 256 KiB (JSON), or the whole request over 1 MiB (plain text, from the framework) |
+| 429 | 8 fetches already in flight, or 8 name lookups still running |
+| 502 | connection refused/unreachable; TLS failure; HTTP protocol error; body unreadable (a name that does not resolve is a `403`, see above) |
+| 504 | the exchange did not finish within `timeoutMs` |
+
+The complete set of `error` strings a `403` (or a refused redirect URL, `400`) can carry; the
+page may pass them to plugins as they are:
+
+| `error` | |
+| --- | --- |
+| `blocked (scheme): only http and https; lan fetches only http` | |
+| `blocked (userinfo): credentials in the URL are not allowed` | |
+| `blocked (port): the port is on the refused-port list` | |
+| `blocked (address): the URL's address is not a public address` | literal IP in the URL |
+| `blocked (address): the host does not resolve to a reachable public address` | a name: unknown, refused, or this machine |
+| `blocked (address): the URL's address is this machine or on its local link` | literal IP |
+| `blocked (lan): lan fetches may only reach an http ip:port origin found by a discovery in this bridge run` | |
+| `blocked (hosts)` | the request URL matches no `hosts` pattern |
+| `blocked (hosts): a redirect left the allowed hosts` | not followed, not requested |
+| `bad URL` | `400`: a redirect target without a host or port |
+
+**`lan: true`**, for casting: the address rule is replaced by "the URL is `http`, its host is an
+IPv4 literal, and its `ip:port` is a renderer origin recorded by a discovery in this bridge run"
+(see below). Redirects are followed only to such origins. Everything else is unchanged.
+
+```json
+{ "url": "http://192.168.1.40:49152/upnp/control/AVTransport1", "method": "POST", "lan": true,
+  "headers": { "Content-Type": "text/xml; charset=\"utf-8\"",
+               "SOAPAction": "\"urn:schemas-upnp-org:service:AVTransport:1#SetAVTransportURI\"" },
+  "body": "<?xml version=\"1.0\"?><s:Envelope …</s:Envelope>" }
+```
+
+### LAN discovery: `POST /{token}/lan/ssdp`
+
+What it is for: a cast plugin finding DLNA/UPnP media renderers and DIAL receivers, which a page
+cannot do (no UDP). What it cannot do: search for anything but media targets (in particular not
+`ssdp:all`, `upnp:rootdevice` or internet gateway devices, so a plugin cannot find and then
+reconfigure the router), or make any device other than the one that answered reachable.
+
+```json
+{ "st": "urn:schemas-upnp-org:device:MediaRenderer:1", "waitMs": 2000 }
+```
+
+`st` must be one of `urn:schemas-upnp-org:device:MediaRenderer:1`, `…:MediaRenderer:2`,
+`urn:schemas-upnp-org:service:AVTransport:1`, `…:AVTransport:2`,
+`urn:schemas-upnp-org:service:RenderingControl:1`, `…:RenderingControl:2`,
+`urn:dial-multiscreen-org:service:dial:1`. `waitMs` defaults to 2000 and is clamped to 500-4000.
+
+The bridge sends an SSDP `M-SEARCH` to `239.255.255.250:1900` (TTL 2, `MX` = wait in seconds
+minus one, 1-3; sent again after 300 ms), collects unicast replies for `waitMs`, then
+**verifies** each candidate (up to 2 s more, so the whole call takes up to `waitMs` + 2 s) and
+answers with the verified devices only:
+
+```json
+{ "devices": [
+  { "location": "http://192.168.1.40:49152/description.xml",
+    "st": "urn:schemas-upnp-org:device:MediaRenderer:1",
+    "usn": "uuid:4d696e69-444c-164e-9d41-b827eb000001::urn:schemas-upnp-org:device:MediaRenderer:1",
+    "server": "Linux/5.4 UPnP/1.0 MediaRenderer/1.0",
+    "origin": "192.168.1.40:49152" } ] }
+```
+
+A reply is accepted only if: it is at most 4096 bytes of UTF-8, starts `HTTP/1.1 200` (or
+`1.0`), every header line is well formed (no control characters, values at most 512
+characters, at most 32 lines); its `ST` equals the request; it has a `USN`; its `LOCATION` is an
+`http` URL without userinfo whose host is a private (RFC 1918) IPv4 literal **equal to the
+address the reply came from**. Devices are de-duplicated by `USN`, at most 64 per discovery.
+
+A datagram alone admits nothing (UDP source addresses can be forged). For the first 16
+candidates the bridge fetches `LOCATION` over TCP (http, no redirects, no proxy, at most 64 KiB,
+2 s) and accepts the device only if that answers `200` with a description that:
+
+- is UTF-8 without a DTD, entity or CDATA section, with every `<deviceType>` closed and holding
+  plain text (at most 16 of them; comments are ignored). This is a small, tested scan for
+  `<deviceType>` values, not an XML parser;
+- has a `urn:schemas-upnp-org:device:MediaRenderer:*` device type, root or embedded (for the DIAL
+  search target, an `Application-URL` response header is accepted instead);
+- mentions no internet gateway anywhere (`InternetGatewayDevice`, `WANDevice`,
+  `WANConnectionDevice`, `WANIPConnection`, `WANPPPConnection`, `WANCommonInterfaceConfig`,
+  `Layer3Forwarding`): a router that also embeds a renderer is refused, because admitting its
+  port would open its gateway control to `lan: true` fetches.
+
+One of this machine's own addresses is never admitted. The `ip:port` of each verified device is
+remembered as a renderer origin for this run (at most 64, oldest dropped, forgotten when the
+bridge exits); that set is all a `lan: true` fetch can reach.
+
+`server`, `usn` and `location` are whatever the device sent (control characters removed by
+refusal, at most 512 characters): render them as text, never as HTML.
+
+Errors: `400` bad body or `st`; `429` a discovery is already running (one at a time); `502` the
+search could not be sent (no network).
+
+What this does **not** protect against: a device on the LAN that really serves a renderer
+description at an `ip:port` (its own, or any LAN host's port that it can make answer with one)
+is admitted, and `lan: true` fetches can then send it anything a plugin likes over http. A
+forged datagram can still make the bridge fetch one description URL on a private host (a GET
+with no body). Devices that serve their description elsewhere than their control port expose
+only the description's `ip:port`; plugins then cannot reach the control URL (a known
+limitation of keying on the `LOCATION` origin). The search goes out on the default multicast interface only, so
+renderers on a second network adapter are not found. On Windows the first discovery may raise a
+firewall prompt for the bridge's UDP socket; if it is declined, replies never arrive.
+
+### Stream tickets
+
+What they are for: a renderer on the LAN (a TV) fetching one file while it plays, without ever
+seeing the token (it sends no `Origin`, and anything it is given may be logged or shown). What
+they cannot do: name any other file, write anything, or work without `--lan`.
+
+#### `POST /{token}/t/{hash}/{i}/ticket`
+
+Optional body `{"for": "192.168.1.40:49152"}`: a renderer origin recorded by a discovery in
+this run; the URL then carries the local address the OS would use to reach that device (useful
+with several network adapters). Without it, the address of the default route.
+
+```json
+{ "url": "http://192.168.1.20:52814/s/3f9c0a6e1b2d4c5e8f7a9b0c1d2e3f40/Sintel.mp4",
+  "expires": 1797659625000 }
+```
+
+The ticket is 128 bits from the OS random number generator, bound to exactly this file, valid
+for 12 hours (`expires`, ms since the epoch) and until the bridge exits (tickets live in memory
+only). At most 16 live tickets; issuing a 17th drops the oldest. Errors: `400` bad info-hash or
+body, or `for` is not a recorded renderer origin; `404` unknown torrent or file index; `409`
+the bridge runs without `--lan` ("casting needs `--lan`"), or this machine has no IPv4 address.
+
+#### `DELETE /{token}/ticket/{ticket}`
+
+Revokes it. `204`, whether or not it existed.
+
+#### `GET` / `HEAD /s/{ticket}/{name}`
+
+The one route without the token. Serves the ticket's file exactly as
+`GET /{token}/t/{hash}/{i}` does (same code: `Range`, `206`, `416`, kept files from the keep
+directory, fetching from peers when needed), plus `transferMode.dlna.org: Streaming` and a
+`contentFeatures.dlna.org` header for DLNA renderers. Reads through a ticket count as "the page is
+in touch", so playback on the TV keeps fetching after the page is closed. `{name}` is decoration
+for renderers that look at the extension and is never used to find anything.
+
+- Without `--lan`: always `404`. (Without `--lan` the bridge listens on `127.0.0.1` only, so the
+  route is unreachable from the LAN anyway.)
+- `Host` must be an IPv4 literal with the bridge's port; a name, even `localhost`, gets `403`.
+- The peer must be a private (RFC 1918) or loopback address, else `403`.
+- Unknown, expired, revoked and malformed tickets: `404`. Refusals have empty bodies.
+- No CORS headers at all, so a web page elsewhere cannot read the file through a ticket URL.
+  `X-Content-Type-Options: nosniff` is set (as on the token-guarded stream route).
+- CGNAT peers (`100.64/10`, e.g. Tailscale) are refused on purpose: on some ISPs that range is
+  the shared space outside the home router, so it may hold other customers, and a TV on the home
+  LAN never needs it.
+
+Anyone on the LAN who learns a ticket URL (it travels to the renderer in clear text) can read
+that one file until the ticket expires or is revoked. Revoke tickets when casting stops.
+
+### Plugin packages
+
+The page stores installed plugins in the browser and mirrors them here so they survive a cleared
+profile and reach other browsers. A package is a zip with `plugin.json` at its root. The bridge
+validates and stores it; it never unpacks it to disk, never executes anything in it, and serves
+it back only as an opaque download.
+
+#### `GET /{token}/plugins`
+
+```json
+{ "plugins": [ { "id": "org.example.search", "version": "1.2.0",
+                 "sha256": "9f2c…64 hex…", "bytes": 18234, "updated": 1797616425000 } ] }
+```
+
+Sorted by id. `updated`: ms since the epoch of the last `PUT` (file time for packages found at
+startup).
+
+#### `PUT /{token}/plugins/{id}`
+
+Body: the zip (`Content-Type: application/zip`; not checked). Everything is checked before
+anything is written; the first failed rule is named in a `400`:
+
+- `id` matches `^[a-z0-9]+(\.[a-z0-9-]+)+$`, at most 64 characters, and does not start with a
+  DOS device name (`con`, `prn`, `aux`, `nul`, `com0`-`com9`, `lpt0`-`lpt9`, `conin$`,
+  `conout$`) before its first dot;
+- body at most 2 MiB (`413`);
+- a zip whose end-of-central-directory record ends the file exactly (no trailing bytes), not
+  zip64, not multi-part, at most 200 entries, central directory consistent with its declared
+  count and size;
+- every entry: UTF-8 name, at most 255 bytes, not absolute, no `..` anywhere, no backslash, no
+  `:` (drive letters, alternate streams), no control characters; no two names that differ only in
+  case or a trailing `/`; no name that is both a file and a folder (`lib` and `lib/x.js`); not
+  encrypted; stored or deflate only;
+- every entry's local header exists and repeats the central directory's name, flags and
+  method; the entries' data ranges follow one another in central-directory order without
+  overlapping, and all end before the central directory;
+- declared uncompressed sizes add up to at most 8 MiB;
+- a root `plugin.json` declared at most 64 KiB, found through its local header (which must
+  agree with the central directory), inflated under a hard 64 KiB output limit whatever the zip
+  declares, and matching the declared size and CRC-32; it parses as a JSON object whose `"id"`
+  equals `{id}` and whose `"version"` is a string of 1-64 characters.
+
+The check is structural. The central directory is trusted for the entry list (that is what an
+unzip program uses) and cross-checked against the local headers; only `plugin.json` is actually
+inflated. The declared sizes and CRCs of other entries are bounded but not verified, so the page
+must still bound its own unpacking (sizes, ratio, count) and treat every file as untrusted.
+
+On success the package is written to `<data>/plugins/<id>.zip` (temp file, then rename) and:
+
+```json
+{ "id": "org.example.search", "version": "1.2.0", "sha256": "9f2c…", "bytes": 18234 }
+```
+
+`409` when 64 packages are stored and `{id}` is not one of them.
+
+#### `GET /{token}/plugins/{id}`
+
+The zip, `Content-Type: application/zip`, `X-Content-Type-Options: nosniff`,
+`Content-Disposition: attachment; filename="<id>.zip"`, `Cache-Control: no-store`. `404` if
+absent, `400` bad id.
+
+#### `DELETE /{token}/plugins/{id}`
+
+`200` `{"deleted": "<id>"}` whether or not it existed; `400` bad id. Only a package the bridge
+stored or validated (one it lists) is removed; any other file in the directory is never
+touched.
+
+Packages found in `<data>/plugins/` at startup are validated again; anything that is not a
+regular file (a link, a folder) or is over 2 MiB is not read, and a file that fails is left alone
+(never deleted) and not listed. The temp file of a write is created fresh (an existing one of
+that name, link or not, is removed first, and creation refuses to reuse one).
+
+Plugin storage is unavailable (`409` on every `/plugins` route, `plugins.available: false` in
+`/state`) in the same cases as library sync: `--no-cache`, or another bridge holds the data
+directory.
+
 ## Flags
 
 | Flag | Default | |
 | --- | --- | --- |
 | `--site <url>` | built-in `MOTE_SITE` | Page origin to pair with |
 | `--no-open` | | Do not open the browser |
-| `--lan` | | Listen on all interfaces (IPv4 literal Host/Origin) |
+| `--lan` | | Listen on all interfaces (IPv4 literal Host/Origin); enables stream tickets |
 | `--cache-dir <abs path>` | per OS, below | Cached torrent data |
 | `--keep-dir <abs path>` | per OS, below | Kept files |
 | `--data-dir <abs path>` | per OS, below | Index and stored metadata |
@@ -371,6 +777,7 @@ already uses the data directory (lock file), the second one runs as `--no-cache`
 <data>/torrents/<hash>.info    the torrent's info dict (what the info-hash is the SHA-1 of)
 <data>/lock                    held while a bridge runs
 <data>/library.json            the library mirror (written to library.json.tmp then renamed)
+<data>/plugins/<id>.zip        plugin packages (written to <id>.zip.tmp then renamed; never unpacked)
 <cache>/<hash>/<file path>     torrent files, sparse, as in the torrent (no name folder)
 <cache>/.session/              librqbit's session: torrent list + piece bitfields (fastresume)
 <keep>/<torrent name>/<path>   kept files of a multi-file torrent

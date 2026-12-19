@@ -172,9 +172,11 @@ fn check_dirs(dirs: Dirs) -> Result<Dirs, String> {
     Ok(dirs)
 }
 
-const RESERVED: [&str; 4] = ["CON", "PRN", "AUX", "NUL"];
+const RESERVED: [&str; 6] = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"];
 
-fn windows_reserved(c: &str) -> bool {
+/// A DOS device name (`CON`, `COM1`, ...) as the stem of a name: on Windows opening
+/// `com1.anything` can open the device instead of a file.
+pub fn windows_reserved(c: &str) -> bool {
     let stem = c
         .split('.')
         .next()
@@ -184,14 +186,14 @@ fn windows_reserved(c: &str) -> bool {
     if RESERVED.contains(&stem.as_str()) {
         return true;
     }
-    // COM1-9, LPT1-9, also with the superscript digits Windows treats the same way
+    // COM0-9, LPT0-9, also with the superscript digits Windows treats the same way
     let (Some(p), Some(d)) = (stem.get(..3), stem.get(3..)) else {
         return false;
     };
     (p == "COM" || p == "LPT")
         && matches!(
             d,
-            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
         )
 }
 
