@@ -28,7 +28,7 @@ export const RESERVED = {
   lan: 'reaching devices on your network is reserved for a later version of Mote'
 }
 export const EXTENSIONS = ['js', 'mjs', 'json', 'md', 'txt', 'svg', 'png', 'jpg', 'webp']
-export const KINDS = ['music', 'movies', 'shows'] // built-in sections a media type can take items from
+export const KINDS = ['music', 'movies', 'shows', 'audiobooks'] // built-in sections a media type can take items from
 export const SETTING_TYPES = ['text', 'number', 'toggle', 'select']
 
 const KEYS = ['mote', 'id', 'name', 'version', 'description', 'author', 'license', 'homepage', 'main', 'files', 'permissions', 'hosts', 'contributes', 'api']
@@ -43,7 +43,10 @@ const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?(
 const CONTROL = /[\p{Cc}\p{Cf}\p{Co}\p{Cn}\u2028\u2029]/u // controls, bidi and zero-width marks, private use, unassigned
 const VISIBLE = /[\p{L}\p{N}\p{P}\p{S}]/u
 // Names a plugin (or its tab and search labels) may not take: they would pass for Mote's own screens.
-export const RESERVED_NAMES = ['mote', 'home', 'movies', 'shows', 'music', 'files', 'plugins', 'search', 'library', 'settings', 'bridge', 'open']
+export const RESERVED_NAMES = ['mote', 'home', 'movies', 'shows', 'music', 'audiobooks', 'files', 'plugins', 'search', 'library', 'settings', 'bridge', 'open']
+/** Plugins whose work Mote now does itself: never installed or started, whatever copy turns up. */
+export const RETIRED = { 'io.github.jaminb.audiobooks': 'audiobooks are part of Mote now; this plugin is no longer needed and can be removed' }
+export const retired = id => Object.hasOwn(RETIRED, id) ? RETIRED[id] : null
 const imitates = v => RESERVED_NAMES.includes(v.normalize('NFKC').toLowerCase().replace(/[\s._-]+/g, ''))
 // Names that only ever mean "this machine" or "my network": never a host a plugin may reach.
 const LOCAL_SUFFIX = ['localhost', 'local', 'internal', 'lan', 'home', 'home.arpa', 'localdomain', 'intranet', 'corp', 'onion', 'test', 'invalid', 'example',
@@ -128,6 +131,7 @@ export function validateManifest (json) {
   if (typeof json.id !== 'string' || json.id.length > 64 || !ID.test(json.id)) errors.push('"id" must be a lowercase reverse-DNS name such as "org.example.search", at most 64 characters')
   // the bridge stores a package as <id>.zip: a Windows device name there would not be a file
   else if (/^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/.test(json.id.split('.')[0])) errors.push('"id" must not start with a Windows device name (con, prn, aux, nul, com0-9, lpt0-9)')
+  else if (retired(json.id)) errors.push(retired(json.id))
   text(errors, json.name, 'name', 40)
   if (typeof json.name === 'string' && imitates(json.name)) errors.push(`"name" must not be "${json.name.trim().slice(0, 40)}": that is one of Mote's own names`)
   if (!parseVersion(json.version)) errors.push('"version" must be a semantic version such as "1.2.0"')

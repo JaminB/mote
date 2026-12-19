@@ -394,9 +394,11 @@ describe('library: index and detail', () => {
     expect(lib.get(H(2)).partial).toBe(true)
     let told = 0
     const off = lib.onChange(() => told++)
+    expect(lib.needsReindex()).toBe(true)
     expect(await lib.reindexOthers()).toEqual([H(1)]) // only the one with unrecognised files
     expect(told).toBe(1) // the open catalog is told once (CodeRabbit on 572b795)
     off()
+    expect(lib.needsReindex()).toBe(false)
     expect(lib.get(H(1)).partial).toBe(false)
     expect(lib.get(H(1)).files.map(f => f.p)).toEqual(['Book/01.mp3', 'Book/whole.qqq'])
     expect(lib.get(H(2)).partial).toBe(true) // left lazy
@@ -1162,5 +1164,51 @@ describe('library: plugin annotations', () => {
     expect(Object.keys(lib.get(H(4)).pa).length).toBe(16)
     lib.applyRemote([{ h: H(5), u: 5, n: 'r', added: 1, opened: 1, pa: 'junk' }])
     expect(lib.get(H(5)).pa).toBeUndefined()
+  })
+})
+
+describe('library: audiobooks', () => {
+  const files = [1, 2, 3].map(n => ({ p: `Jane Austen - Emma/Chapter ${n}.mp3`, l: 1 }))
+  it('are told from music on load, with nothing new stored, whole list loaded or not', async () => {
+    lib.upsert(H(1), { n: 'Emma', files: [{ p: 'Jane Austen - Emma/cover.txt', l: 1 }, ...files] })
+    const want = [['chapter', 'Emma', 'Jane Austen'], ['chapter', 'Emma', 'Jane Austen'], ['chapter', 'Emma', 'Jane Austen']]
+    const got = () => lib.get(H(1)).files.slice(1).map(f => [f.m.type, f.m.book, f.m.author])
+    expect(got()).toEqual(want)
+    expect(lib.get(H(1)).cls).toMatchObject({ kind: 'audiobook', detail: '3 chapters' })
+    await lib.flush(); await lib.load()
+    expect(lib.get(H(1)).partial).toBe(true)
+    expect(got()).toEqual(want)
+    expect(JSON.stringify((await indexDocs())[H(1)])).not.toMatch('chapter"')
+  })
+  it('a choice for every chapter is kept, and can be taken back', async () => {
+    lib.upsert(H(1), { n: 'LP', files: [{ p: 'Band/LP/01 a.mp3', l: 1 }, { p: 'Band/LP/02 b.mp3', l: 1 }] })
+    const refs = [{ h: H(1), i: 0 }, { h: H(1), i: 1 }, { h: H(1), i: 9 }, { h: H(404), i: 0 }]
+    lib.setOverrides(refs, { type: 'chapter', title: 'Emma', author: 'Jane Austen', series: 'S', seriesIndex: 2, narrator: 'N', junk: 1 })
+    expect(lib.get(H(1)).ov).toEqual({ 0: { type: 'chapter', title: 'Emma', author: 'Jane Austen', series: 'S', seriesIndex: 2, narrator: 'N' }, 1: expect.any(Object) })
+    await lib.flush(); await lib.load()
+    expect(lib.get(H(1)).files[1].m).toMatchObject({ type: 'chapter', book: 'Emma', author: 'Jane Austen', seriesIndex: 2 })
+    lib.setOverrides(refs, null)
+    expect(lib.get(H(1)).files.map(f => f.m.type)).toEqual(['track', 'track'])
+  })
+  it('a field emptied in the editor stays empty after a reload', async () => {
+    lib.upsert(H(1), { n: 'x', files: [{ p: 'Jane Austen - Saga 02 - Emma/01.m4b', l: 1 }] })
+    expect(lib.get(H(1)).files[0].m.series).toBe('Saga')
+    lib.setOverrides([{ h: H(1), i: 0 }], { type: 'chapter', title: '', author: 'Jane Austen', series: '', seriesIndex: '', narrator: '', year: '' })
+    await lib.flush(); await lib.load()
+    expect(lib.get(H(1)).ov[0]).toEqual({ type: 'chapter', author: 'Jane Austen', series: '', seriesIndex: '', narrator: '', year: '' })
+    expect(lib.get(H(1)).files[0].m).toMatchObject({ book: 'Emma', author: 'Jane Austen' })
+    expect(lib.get(H(1)).files[0].m.series).toBe(undefined)
+  })
+  it('a long chapter is heard a minute from its end, not a tenth', () => {
+    lib.upsert(H(1), { n: 'Emma', files: [{ p: 'Emma.m4b', l: 1 }] })
+    lib.setProgress(H(1), 0, 36000, 39600) // an hour to go
+    expect(lib.get(H(1)).pos[0][0]).toBe(36000)
+    lib.setProgress(H(1), 0, 39550, 39600)
+    expect([lib.get(H(1)).pos[0], lib.get(H(1)).w[0] > 0]).toEqual([undefined, true])
+    lib.upsert(H(2), { n: 'Emma', files: [{ p: 'Emma.m4b', l: 1 }] })
+    lib.setProgress(H(2), 0, 50, 100) // a short one: the usual nine tenths
+    expect(lib.get(H(2)).w?.[0]).toBe(undefined)
+    lib.setProgress(H(2), 0, 90, 100)
+    expect(lib.get(H(2)).w[0]).toBeGreaterThan(0)
   })
 })

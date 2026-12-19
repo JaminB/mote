@@ -1,0 +1,288 @@
+// Audiobooks: which audio files are a book's chapters, whose book it is, and how far through it the
+// listener is. Pure. library.js runs markBooks() after naming.js has read every file, so a chapter is
+// told apart from a music track the same way an episode is from a film: from file names, what a source
+// supplied, embedded tags and the user's own choice. Nothing here is stored.
+import { slug } from './naming.js'
+import { title as titleCase } from './infer.js'
+
+export const UNKNOWN_AUTHOR = 'Unknown author'
+/** One book's identity across torrents, formats and spellings; '' when its title has no letters. */
+export const bookId = (author, title) => slug(title) ? (slug(author) || 'unknown') + '~' + slug(title) : ''
+
+const HINT = /\b(?:audio ?books?|h(?:ö|oe)rb(?:u|ü|ue)ch(?:er)?|livres? audio|librivox|unabridged|abridged|narrated by|read by)\b/i
+const GENRE = /\b(?:audio ?books?|h(?:ö|oe)rbuch|spoken ?word|speech)\b/i
+// "Part 3" and "Book 2" also name pieces of music, so they count only for files that are not song-length
+const CHAPTER = /(?:^|[^\p{L}])(?:chapter|chap|ch|kapitel|chapitre|cap[ií]tulo)[\s._-]*\d+/iu
+const PART = /(?:^|[^\p{L}])(?:part|section|book|side|track)[\s._-]*\d+/iu
+const BITRATE = /_(\d{2,3}kb)\.mp3$/i // the Internet Archive's smaller copies of any upload: name_64kb.mp3
+const LIBRIVOX = /_\d{1,3}(?:-\d{1,3})?_[a-z]\w*_\d{2,3}kb\.mp3$/i // LibriVox's own: title_01_author_64kb.mp3
+const DISC_DIR = /^(?:cd|disc|disk|part|side|tape)\s*[-_.]?\s*\d+$/i
+const SONG_MAX = 8 * 60
+const LONG = 20 * 60
+// A file this large is a whole book, not one chapter of the book its folder is named after.
+const WHOLE = { m4b: 60e6, other: 150e6 }
+const NAME_MAX = 300 // names are a stranger's text: nothing below reads more of one than this
+
+const MB = /\s*[[({]?\b(?:unabridged|abridged|audio ?books?|h(?:ö|oe)rbuch|librivox(?: recording)?|retail|mp3|m4b|m4a|flac|aac|vbr|\d{2,3} ?k(?:bps|b)?)\b[\])}]?/gi
+const BY = /\s*[[(,-]?\s*\b(?:narrated|read)\s+by\s+([^[\](){}]+?)\s*(?=$|[[\](){}])[\])]?/i
+const YEAR = /\s*[([]((?:1[5-9]|20)\d{2})[)\]]/
+const base = p => p.slice(p.lastIndexOf('/') + 1)
+const stem = p => base(p).replace(/\.[a-z0-9]{1,5}$/i, '')
+const extOf = p => (/\.([a-z0-9]{1,5})$/i.exec(p)?.[1] || '').toLowerCase()
+const natural = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })
+const tidy = s => s.replace(/[[({]\s*[\])}]/g, ' ').replace(/\s+/g, ' ').replace(/^[\s\-–,:;]+|[\s\-–,:;]+$/g, '').trim()
+// underscores are spaces; dots are too, in a name that has no spaces ("The.Time.Machine")
+const spaced = s => { s = String(s ?? '').slice(0, NAME_MAX).replace(/_+/g, ' '); return /\s/.test(s.trim()) ? s : s.replace(/\.+/g, ' ') }
+
+/**
+ * "Frank Herbert - Dune (Dune Chronicles #1) [Unabridged]" -> { author, title, series, seriesIndex,
+ * narrator, year }, only what the name says. lead: the number in front of a title ("02 - Emma").
+ */
+export function parseBookName (raw) {
+  const out = {}
+  // LibriVox's item names end in the month it was catalogued: "game_of_life_0911_librivox"
+  let s = spaced(raw).replace(/\s+\d{4}(?=\s+librivox\s*$)/i, '')
+  const by = BY.exec(s)
+  if (by) { out.narrator = tidy(by[1]); s = s.slice(0, by.index) + ' ' + s.slice(by.index + by[0].length) }
+  const y = YEAR.exec(s)
+  if (y) { out.year = +y[1]; s = s.replace(y[0], ' ') }
+  s = tidy(s.replace(MB, ' '))
+  const series = (name, n) => { name = tidy(name.replace(/[\s,]*(?:book|vol\.?|volume|no\.?|#)\s*$/i, '')); if (name) out.series = name; out.seriesIndex = +n }
+  const paren = /[([]\s*([^()[\]]*?)[\s,]*(?:\bbook|#|\bvol\.?|\bvolume|\bpart)\s*(\d{1,3}(?:\.\d)?)\s*[)\]]/i.exec(s)
+  if (paren) { series(paren[1], paren[2]); s = tidy(s.slice(0, paren.index) + ' ' + s.slice(paren.index + paren[0].length)) }
+  const bits = s.split(/\s+[-–]\s+/).map(tidy).filter(Boolean)
+  // a middle part with a number is the series: "Author - Saga 02 - Title", "Author - [Saga 02] - Title"
+  const NUMBERED = /^[[(]?(.*?)[\s,]*(?:\bbook|#|\bvol\.?|\bvolume)?\s*(\d{1,3}(?:\.\d)?)[\])]?$/i
+  const lead = /^(?:book|vol\.?|volume|#)?\s*(\d{1,3}(?:\.\d)?)$/i.exec(bits[0] || '')
+  if (lead && bits.length > 1) { out.lead = +lead[1]; bits.shift() } else {
+    const glued = /^(?:(?:book|vol\.?|volume|#)\s*(\d{1,3}(?:\.\d)?)[\s.:,)-]+|(\d{1,2})[.)]\s*|(0\d)\s+)(?=\S*\p{L})/iu.exec(bits[0] || '')
+    if (glued) { out.lead = +(glued[1] ?? glued[2] ?? glued[3]); bits[0] = bits[0].slice(glued[0].length) }
+  }
+  if (bits.length >= 3) {
+    const at = bits.findIndex((b, i) => i > 0 && i < bits.length - 1 && NUMBERED.test(b))
+    if (at > 0) { const m = NUMBERED.exec(bits[at]); series(m[1], m[2]); bits.splice(at, 1) }
+  }
+  if (bits.length >= 2) { out.author = bits.shift(); out.title = bits.join(' - ') } else out.title = bits[0] || ''
+  if (out.seriesIndex == null) {
+    // "The Expanse Book 2": the series, and the only title there is
+    const m = /^(.+?)[\s,]+(?:book|vol\.?|volume|#)\s*(\d{1,3}(?:\.\d)?)$/i.exec(out.title)
+    if (m) series(m[1], m[2])
+  }
+  if (!out.author) {
+    const m = /^(.+?)\s+by\s+(\p{Lu}[\p{L}.'’-]*(?:\s+\p{L}[\p{L}.'’-]*){1,3})$/u.exec(out.title)
+    if (m) { out.title = m[1]; out.author = m[2] }
+  }
+  if (out.title && !/\p{Lu}/u.test(raw)) out.title = titleCase(out.title) // a name typed all in small letters
+  for (const k of Object.keys(out)) if (out[k] === '' || (typeof out[k] === 'number' && !Number.isFinite(out[k]))) delete out[k]
+  return out
+}
+
+const average = xs => xs.length ? xs.reduce((n, x) => n + x, 0) / xs.length : 0
+
+// Is this folder of audio a book? files: [{ p, l, m, x }]. -> why, or null
+function bookish (files, name) {
+  if (files.some(f => f.m.ext === 'm4b' || extOf(f.p) === 'm4b')) return 'm4b'
+  // a folder says it in its own name or any above it, so "Audiobooks/Emma/01.mp3" counts
+  const says = s => HINT.test(spaced(s))
+  if (says(name) || files.some(f => f.p.split('/').some(says) || says(f.x?.album) || GENRE.test(f.x?.genre || ''))) return 'named'
+  if (files.length < 3) return null
+  // beside every 64 kb chapter there may be a 128 kb and an Ogg copy under a plainer name
+  if (files.filter(f => LIBRIVOX.test(f.p)).length >= Math.max(3, files.length / 4)) return 'librivox'
+  const times = files.map(f => f.m.dur).filter(d => d > 0)
+  const avg = average(times)
+  const many = rx => files.filter(f => rx.test(stem(f.p)) || rx.test(f.m.title || '')).length >= Math.max(3, files.length / 2)
+  if (many(CHAPTER)) return 'chapters'
+  if (avg > SONG_MAX && many(PART)) return 'chapters'
+  // long files alone are a book only when their tags do not name a kind of music (a set of mixes)
+  if (times.length >= 3 && avg >= LONG && !files.some(f => f.x?.genre)) return 'long'
+  return null
+}
+
+// The folder a file's book is in: its own, or the one above a "CD 2".
+function bookDir (p) {
+  const dirs = p.split('/').slice(0, -1)
+  while (dirs.length && DISC_DIR.test(dirs[dirs.length - 1])) dirs.pop()
+  return dirs
+}
+// A name without its part number: equal for "Emma part 1" and "Emma part 2"
+const unnumbered = p => slug(spaced(stem(p)).replace(/\b(?:part|pt|cd|disc|disk|chapter|chap|ch)?[\s.-]*\d+(?:\s*(?:of|-)\s*\d+)?\b/gi, ' '))
+
+// Does each file of a folder hold a whole book of its own?
+function wholeBooks (files) {
+  if (files.length < 2) return false
+  const albums = files.map(f => slug(f.x?.album))
+  if (albums.every(Boolean)) return new Set(albums).size === files.length
+  if (new Set(files.map(f => unnumbered(f.p))).size < files.length) return false
+  return files.every(f => f.l >= (extOf(f.p) === 'm4b' ? WHOLE.m4b : WHOLE.other))
+}
+
+// The same recording in several formats, side by side (the Internet Archive's items are: 64 kb MP3,
+// 128 kb MP3 and Ogg of every chapter, and perhaps one m4b): each format is a version of the book.
+function formats (files) {
+  const format = f => (BITRATE.exec(f.p)?.[1] || '').toLowerCase() + '.' + extOf(f.p)
+  const by = new Map()
+  for (const f of files) { const k = format(f); if (!by.has(k)) by.set(k, []); by.get(k).push(f) }
+  if (by.size < 2) return [['', files]]
+  const names = files.map(f => bookDir(f.p).join('/') + '/' + stem(f.p).replace(/_\d{2,3}kb$/i, ''))
+  const repeated = new Set(names).size <= files.length * 0.75
+  if (repeated) return [...by]
+  const m4b = by.get('.m4b')
+  return m4b ? [['.m4b', m4b], ['', files.filter(f => !m4b.includes(f))]] : [['', files]]
+}
+
+function mostCommon (xs) {
+  const n = new Map()
+  for (const x of xs) if (x) n.set(x, (n.get(x) || 0) + 1)
+  return [...n].sort((a, b) => b[1] - a[1])[0]?.[0]
+}
+const person = s => s && !/^(?:various(?: artists)?|va|unknown(?: artist)?|librivox(?:\.org)?)$/i.test(s.trim()) ? s.trim() : undefined
+
+// Whose book it is. Precedence as everywhere: names < supplied < embedded tags < the user.
+function describe (files, { dirs, own, name, md, ov }) {
+  const single = own || !dirs.length
+  const here = parseBookName(single ? (own || files.length === 1 ? stem(files[0].p) : name || stem(files[0].p)) : dirs[dirs.length - 1])
+  const above = single ? dirs : dirs.slice(0, -1)
+  const from = { ...here }
+  const up = above.length ? parseBookName(above[above.length - 1]) : null
+  if (up && !from.author) {
+    // "Jim Butcher/01 - Storm Front.m4b": the one folder over files that are whole books is their author
+    if (own && from.lead != null && !up.author && above.length === 1) from.author = up.title
+    else if (from.lead != null || up.author) {
+      // "Author - Saga/02 - Title": the folder above is the series
+      if (from.lead != null && !from.series) { from.series = up.title; from.seriesIndex = from.lead }
+      from.author = up.author
+      if (!from.author && above.length > 1) from.author = parseBookName(above[above.length - 2]).title
+    } else if (above.length > 1) { from.author = parseBookName(above[above.length - 2]).title; from.series ||= up.title } else from.author = up.title
+  } else if (from.lead != null && from.seriesIndex == null && from.author) from.seriesIndex = from.lead
+  // nothing but a shelf's name above ("Audiobooks/Emma"): that is not a person
+  if (from.author && !tidy(spaced(from.author).replace(MB, ' '))) delete from.author
+  if (single && !from.author && name) { const t = parseBookName(name); from.author = t.author; from.year ??= t.year; from.narrator ??= t.narrator }
+  const tag = k => mostCommon(files.map(f => f.x?.[k]))
+  const album = tag('album') ? parseBookName(tag('album')) : {}
+  const artists = new Set(files.map(f => slug(f.x?.artist)).filter(Boolean))
+  const supplied = md?.kind === 'audiobook' ? md : {}
+  const pick = (...xs) => xs.find(x => x != null && x !== '')
+  // a field the user emptied stays empty: what names and tags say must not come back
+  const said = (k, ...xs) => ov && Object.hasOwn(ov, k) ? (ov[k] === '' ? undefined : ov[k]) : pick(...xs)
+  return {
+    title: pick(ov?.title, album.title, supplied.title, supplied.album, from.title, name) || 'Untitled',
+    // one artist on every chapter is the author; several are the readers of a group recording
+    author: said('author', person(tag('albumArtist')), album.author, supplied.author, artists.size === 1 ? person(tag('artist')) : null, person(supplied.artist), person(from.author)),
+    series: said('series', album.series, supplied.series, from.series),
+    seriesIndex: said('seriesIndex', album.seriesIndex, supplied.seriesIndex, from.seriesIndex),
+    narrator: said('narrator', album.narrator, supplied.narrator, from.narrator),
+    year: said('year', tag('year'), supplied.year, from.year)
+  }
+}
+
+/**
+ * Turn the audio files that are a book's chapters from tracks into chapters. files: [{ p, l, x, m, ov }]
+ * of one torrent, m already resolved (naming.js); name: the torrent's; md: what a source supplied.
+ * Changed files get m.type 'chapter' with book, author, series, seriesIndex, narrator, year, and unit:
+ * which recording in this torrent they belong to. Everything else is left as it was.
+ */
+export function markBooks (files, { name = '', md = null } = {}) {
+  const audio = files.filter(f => f?.m?.kind === 'audio' && !f.m.sample && f.ov?.type !== 'track')
+  if (!audio.length) return
+  const music = md?.kind === 'album' || md?.kind === 'track'
+  const groups = new Map()
+  for (const f of audio) {
+    const k = bookDir(f.p).join('/')
+    if (!groups.has(k)) groups.set(k, [])
+    groups.get(k).push(f)
+  }
+  for (const [dir, list] of groups) {
+    const forced = list.filter(f => f.ov?.type === 'chapter')
+    if (!forced.length && md?.kind !== 'audiobook' && (music || !bookish(list, name))) continue
+    const dirs = dir ? dir.split('/') : []
+    // a LibriVox file's name is the item's and a number ("art_of_war_01-02_sun_tzu"): no chapter title in it
+    const plain = /librivox/i.test(name + '/' + dir) || list.filter(f => LIBRIVOX.test(f.p)).length >= 3
+    const units = wholeBooks(list) ? list.map(f => [f.p, [f], true]) : formats(list).map(([k, fs]) => [dir + '|' + k, fs, false])
+    // one description for every format of a folder, so they meet as versions of one book
+    const shared = units[0][2] ? null : describe(list, { dirs, name, md, ov: forced[0]?.ov })
+    for (const [unit, fs, own] of units) {
+      const b = shared || describe(fs, { dirs, own, name, md: units.length > 1 ? null : md, ov: fs[0].ov?.type === 'chapter' ? fs[0].ov : null })
+      for (const f of fs) {
+        const m = f.m
+        if (plain) m.plain = true
+        Object.assign(m, { type: 'chapter', book: b.title, bookId: bookId(b.author, b.title), unit })
+        for (const k of ['author', 'series', 'narrator']) if (b[k]) m[k] = String(b[k]); else delete m[k]
+        if (b.seriesIndex != null) m.seriesIndex = +b.seriesIndex; else delete m.seriesIndex
+        if (b.year) m.year = +b.year; else if (f.ov?.year === '') delete m.year
+        if (f.ov?.type === 'chapter') m.override = true
+      }
+    }
+  }
+}
+
+/** Chapters in reading order: by tagged disc and track when those are complete, else by path. */
+export function chapterOrder (list) {
+  const num = f => f.x?.track > 0 ? (f.x.disc || 1) * 1e4 + f.x.track : null
+  const tagged = list.every(f => num(f) != null) && new Set(list.map(num)).size === list.length
+  return [...list].sort(tagged ? (a, b) => num(a) - num(b) : (a, b) => natural(a.p, b.p))
+}
+
+/** A chapter's name for the list: its tagged title, else what the file name adds to the book's. */
+export function chapterTitle (f, n, count) {
+  const book = f.m.book
+  let tagged = String(f.x?.title || '').trim()
+  if (/^[^\s_]+(?:_[^\s_]+)+$/.test(tagged)) tagged = '' // a file name put in the title tag
+  if (tagged && slug(tagged) !== slug(book)) return tagged
+  if (count === 1) return book
+  const strip = (s, w) => { const at = w ? s.toLowerCase().indexOf(String(w).toLowerCase()) : -1; return at < 0 ? s : s.slice(0, at) + ' ' + s.slice(at + w.length) }
+  if (f.m.plain) return 'Chapter ' + n
+  let s = spaced(stem(f.p).replace(/_\d{2,3}kb$/i, ''))
+  s = tidy(strip(strip(s, book), f.m.author).replace(MB, ' ')).replace(/^\d{1,3}(?:\s*[-.):]\s*|\s+)(?=\S)/, '')
+  // LibriVox's "emma_01_austen": a number between run-together names says no more than the number
+  if (!s || /^\d+$/.test(s) || LIBRIVOX.test(f.p) || /^[a-z0-9]+_\d+_[a-z]+$/i.test(stem(f.p))) return 'Chapter ' + n
+  return tidy(s)
+}
+
+const DONE = 0.97
+
+/**
+ * How far through a book: chapters [{ dur, pos: [t, d, at] | null, w: heard at }] -> { done (0..1), at:
+ * chapter to go on with, t: seconds into it, started, finished, left: seconds or null }. A chapter is
+ * heard when the player marked it watched (it then drops the position) or its position is at the end; a
+ * position part way through a heard chapter means it is being heard again, and wins. Chapters weigh
+ * their length when every length is known; until then each counts the same, so seconds are never
+ * compared with chapters of unknown length.
+ */
+export function bookProgress (chapters) {
+  const none = { done: 0, at: 0, t: 0, started: false, finished: false, left: null }
+  if (!chapters.length) return none
+  const time = c => c.pos?.[0] || 0
+  const len = c => c.pos?.[1] || c.dur || 0
+  const atEnd = c => len(c) > 0 && time(c) / len(c) >= DONE && len(c) - time(c) <= 60
+  const heard = c => time(c) > 0 ? atEnd(c) : !!c.w
+  const part = c => heard(c) ? 1 : len(c) ? Math.min(1, time(c) / len(c)) : 0
+  const timed = chapters.every(c => len(c) > 0)
+  let total = 0; let sum = 0
+  for (const c of chapters) { const w = timed ? len(c) : 1; total += w; sum += part(c) * w }
+  const out = (at, t) => ({ done: Math.min(1, sum / total), at, t, started: true, finished: false, left: timed ? Math.max(0, Math.round(total - sum)) : null })
+  // the chapter last listened to, whether it was left part way or finished
+  let last = -1; let when = -Infinity
+  chapters.forEach((c, n) => { const at = Math.max(c.pos?.[2] || 0, c.w || 0); if ((c.pos || c.w) && at >= when) { last = n; when = at } })
+  if (last < 0) return none
+  if (!heard(chapters[last])) return out(last, time(chapters[last]))
+  for (let k = 1; k < chapters.length; k++) {
+    const n = (last + k) % chapters.length
+    if (!heard(chapters[n])) return out(n, time(chapters[n]))
+  }
+  return { done: 1, at: 0, t: 0, started: true, finished: true, left: 0 }
+}
+
+/** Books grouped for a shelf, by 'author' or by 'series' (books outside any series last). */
+export function bookShelves (books, by) {
+  const groups = new Map()
+  for (const b of books) {
+    const name = by === 'series' ? b.series || '' : b.author
+    const k = slug(name)
+    if (!groups.has(k)) groups.set(k, { name: name || 'not in a series', last: !name || name === UNKNOWN_AUTHOR, books: [] })
+    groups.get(k).books.push(b)
+  }
+  const num = b => b.seriesIndex ?? Infinity
+  const order = (a, b) => (by === 'series' && num(a) !== num(b) ? num(a) - num(b) : 0) || natural(a.sortTitle, b.sortTitle)
+  for (const g of groups.values()) g.books.sort(order)
+  return [...groups.values()].sort((a, b) => a.last - b.last || natural(a.name, b.name)).map(({ name, books }) => ({ name, books }))
+}

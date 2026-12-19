@@ -6,6 +6,7 @@ import { readTags, thumbnail, readRange } from './tags.js'
 import { $, h, icon, fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtRemaining, plural, tileTone, toast, modal, trapFocus } from './ui.js'
 import { build as buildCatalog, find, defaultRef, fileOrder } from './catalog.js'
 import { onDeck, recentlyAdded, recentlyPlayed, sortItems, filterItems, neighbors } from './shelves.js'
+import { bookShelves, UNKNOWN_AUTHOR } from './books.js'
 import { subtitlesFor, artworkFor, hintsUndecodableAudio } from './naming.js'
 import { BUILDS, currentPlatform, downloadUrl, SOURCE } from './platform.js'
 import { bridgeNotice, NOTICE_TEXT, recheckMessage, PREF } from './onboard.js'
@@ -22,7 +23,8 @@ import {
 } from './cache.js'
 import {
   movieLine, movieTileLine, versionLine, episodeCode, episodeTitle, seasonLabel, showLine, defaultSeason, deckLine,
-  albumLine, trackArtist, subLabel, listState, EXTRA_LABEL, SORT_LABEL
+  albumLine, trackArtist, subLabel, listState, EXTRA_LABEL, SORT_LABEL,
+  bookLine, bookTileLine, seriesLine, heardLine, recordingLine, playingLine
 } from './labels.js'
 import { parseRoute, pivotOf, href, PIVOTS, launchHash } from './routes.js'
 import { installOffer, updateNotice, controllerChanged, launchEntry, warmUrls, workerSupported, INSTALL_TEXT, UPDATE_TEXT } from './pwa.js'
@@ -63,6 +65,7 @@ const S = {
   dl: new Map(), // "hash:idx" -> { written, total, abort }
   start: new Map(), // "hash:idx" -> seconds (from share links)
   exact: new Map(), // "hash:idx" -> seconds a plugin asked to start at (applied as given, stages.js startAt)
+  rate: new Map(), // "hash:idx" -> a playback speed a plugin asked for with that file
   autoplay: null, // { hash, idx|null } pending from a share link
   from: null, // the catalog screen a video was started from; closing the theater returns there
   fromKey: null // and the control that started it, to focus again
@@ -568,8 +571,8 @@ async function fillArt () {
     }
   }))
 }
-const KIND_LABEL = { movie: 'movie', series: 'series', video: 'video', album: 'album', music: 'music', track: 'track', images: 'photos', other: 'files' }
-const SECTION_VIEWS = new Set(['home', 'movies', 'movie', 'collection', 'shows', 'show', 'music', 'artist', 'album', 'files', 'disk'])
+const KIND_LABEL = { movie: 'movie', series: 'series', video: 'video', album: 'album', music: 'music', track: 'track', audiobook: 'audiobook', images: 'photos', other: 'files' }
+const SECTION_VIEWS = new Set(['home', 'movies', 'movie', 'collection', 'shows', 'show', 'music', 'artist', 'album', 'audiobooks', 'book', 'files', 'disk'])
 const REFRESH_VIEWS = new Set([...SECTION_VIEWS, 'search'])
 
 // The catalog is rebuilt lazily: only when something reads it after the library changed.
@@ -587,6 +590,9 @@ function renderTabs (r) {
   const ptabs = PL.contrib.tabs.map(t => h('a', { class: 'ptabx', href: href.plugin(t.pid, t.id), title: `${t.label}, from ${t.name} (a plugin)`, 'aria-current': on === 'x:' + t.pid + ':' + t.id ? 'page' : null }, t.label))
   $('#tabs').replaceChildren(...PIVOTS.map(([id, label, link]) => h('a', { href: link, 'aria-current': on === id ? 'page' : null }, label)),
     ...(ptabs.length ? [h('span', { class: 'pdiv', 'aria-hidden': 'true' }), ...ptabs] : []))
+  // on a narrow screen the pivots scroll sideways: keep the current one in sight
+  const nav = $('#tabs'); const cur = nav.querySelector('[aria-current]')
+  if (cur) { const a = cur.getBoundingClientRect(); const b = nav.getBoundingClientRect(); if (a.right > b.right) nav.scrollLeft += a.right - b.right; else if (a.left < b.left) nav.scrollLeft -= b.left - a.left }
   if (!r || !SECTION_VIEWS.has(r.view)) renderSubnav(null)
 }
 
@@ -624,6 +630,8 @@ function showSection (r, { quiet = false } = {}) {
     case 'music': kids = musicView(c, r.query); break
     case 'artist': kids = artistView(c, r.id); break
     case 'album': kids = albumView(c, r.id); break
+    case 'audiobooks': kids = booksView(c, r.query); break
+    case 'book': kids = bookView(c, r.id); break
     case 'files': kids = filesView(items); break
     case 'disk': kids = diskView(); break
     default: kids = homeView(c, items)
@@ -710,6 +718,7 @@ const movieTile = mv => mediaTile({ link: href.movie(mv.id), title: mv.title, su
 const showTile = s => mediaTile({ link: href.show(s.id), title: s.title, sub: showLine(s) + (s.counts.unwatched && !s.watched ? ` · ${s.counts.unwatched} unwatched` : ''), th: s.th, seed: s.id })
 const albumTile = (al, sq = true) => mediaTile({ link: href.album(al.artistId, al.id), title: al.title, sub: [al.artist, al.year].filter(Boolean).join(' · '), th: al.th, seed: al.id, sq })
 const artistTile = a => mediaTile({ link: href.artist(a.id), title: a.name, sub: plural(a.albums.length, 'album'), th: a.th, seed: a.id, sq: true })
+const bookTile = (b, sq = true) => mediaTile({ link: href.book(b.id), title: b.title, sub: bookTileLine(b), th: b.th, seed: b.id, sq, progress: b.progress.started && !b.progress.finished ? b.progress.done : null, disk: itemMark(b) })
 
 /* ---- home ---- */
 
@@ -729,8 +738,8 @@ function homeView (c, items) {
   const added = recentlyAdded(c, 12)
   const played = recentlyPlayed(c, 8)
   const out = [
-    deck.length > 0 && shelf('continue watching', deck.map(deckTile)),
-    added.length > 0 && shelf('recently added', added.map(x => x.kind === 'movie' ? movieTile(x) : x.kind === 'show' ? showTile(x) : albumTile(x, false))),
+    deck.length > 0 && shelf('continue', deck.map(deckTile)),
+    added.length > 0 && shelf('recently added', added.map(x => x.kind === 'movie' ? movieTile(x) : x.kind === 'show' ? showTile(x) : x.kind === 'book' ? bookTile(x, false) : albumTile(x, false))),
     played.length > 0 && shelf('recently played', played.map(al => albumTile(al)), { sq: true })
   ].filter(Boolean)
   // Nothing from the catalog yet (file lists still arriving, or no media): list the torrents.
@@ -742,17 +751,19 @@ function homeView (c, items) {
 }
 
 function deckTile (x) {
-  const title = x.kind === 'movie' ? x.item.title : x.show.title
+  const book = x.kind === 'book'
+  const title = x.show ? x.show.title : x.item.title
   const f = lib.get(x.ref.h)?.files?.[x.ref.i]
   return mediaTile({
-    link: href.torrent(x.ref.h, x.ref.i),
+    link: book ? href.book(x.item.id) : href.torrent(x.ref.h, x.ref.i),
     k: 'deck:' + key(x.ref.h, x.ref.i),
-    onclick: rememberOrigin,
+    // a book plays in the dock, right here; its link still opens the book in a new tab
+    onclick: book ? ev => { if (ev.ctrlKey || ev.metaKey || ev.shiftKey) return; ev.preventDefault(); playRef(x.ref) } : rememberOrigin,
     title,
     sub: deckLine(x),
     th: f?.th || x.item.th || x.show?.th,
     seed: title,
-    progress: x.d > 0 && !x.next ? x.t / x.d : null,
+    progress: book ? x.done : x.d > 0 && !x.next ? x.t / x.d : null,
     disk: refMark(x.ref.h, x.ref.i)
   })
 }
@@ -835,6 +846,7 @@ function searchView (text) {
   }
   if (g.shows.length) out.push(sec('shows', g.shows, rows => tilesThenRows(rows, showTile, it => it.counts.episodes, episodeRow)))
   if (g.music.length) out.push(sec('music', g.music, rows => tilesThenRows(rows, it => albumTile(it), it => it.tracks.length, trackRow, true)))
+  if (g.books.length) out.push(sec('audiobooks', g.books, rows => tilesThenRows(rows, it => bookTile(it), it => it.chapters.length, chapterRow, true)))
   if (g.files.length) out.push(sec('files', g.files, rows => h('div', { class: 'list' }, rows.map(searchFileRow))))
   out.push(...providers, hint)
   return out
@@ -973,7 +985,7 @@ function listNav (viewName, st, labels) {
   const link = (f, sort) => href.list(viewName, { f: f === st.tabs[0] ? null : f, sort: sort === st.sorts[0] ? null : sort })
   renderSubnav(
     st.tabs.map(t => ({ label: labels[t] || t, href: link(t, st.sort), on: t === st.tab })),
-    { options: st.sorts, value: st.sort, href: v => link(st.tab, v) })
+    st.sorts.length > 0 && { options: st.sorts, value: st.sort, href: v => link(st.tab, v) })
 }
 
 function moviesView (c, query) {
@@ -1184,7 +1196,8 @@ function albumView (c, id) {
         h('p', { class: 'small' }, albumLine(al)),
         h('div', { class: 'actions' },
           first && h('button', { class: 'btn', type: 'button', data: { k: 'play' }, onclick: () => playRef(first, { fromStart: true }) }, [icon('play'), 'play']),
-          first && h('button', { class: 'btn sec', type: 'button', data: { k: 'share' }, onclick: () => openShare(first.h, null) }, [icon('share'), 'share'])))),
+          first && h('button', { class: 'btn sec', type: 'button', data: { k: 'share' }, onclick: () => openShare(first.h, null) }, [icon('share'), 'share']),
+          first && h('button', { class: 'btn sec', type: 'button', data: { k: 'identify' }, onclick: () => identifyAudio(al.refs, { type: 'track', title: al.title, author: al.artist }) }, 'edit')))),
     ...al.discs.map(d => section(al.discs.length > 1 && 'disc ' + d.n, d.tracks.map(t => trackRow(al, t))))
   ]
 }
@@ -1197,6 +1210,113 @@ function trackRow (al, t) {
       h('button', { class: 'rt', type: 'button', data: { k: 't:' + key(t.ref.h, t.ref.i) }, onclick: () => openFile(t.ref.h, t.ref.i) }, t.title),
       other && h('div', { class: 'rs' }, h('span', {}, other))),
     h('time', { class: 'dur' }, t.dur ? fmtTime(t.dur) : ''))
+}
+
+/* ---- audiobooks ---- */
+
+function booksView (c, query) {
+  const st = listState('audiobooks', query)
+  const tabs = st.tabs.filter(t => t === st.tab || t !== 'series' || c.books.some(b => b.series))
+  const grouped = st.tab === 'authors' || st.tab === 'series' // in order already: nothing to sort by
+  listNav('audiobooks', { ...st, tabs, sorts: grouped ? [] : st.sorts }, {})
+  if (!c.books.length) return [heading('audiobooks', 0), empty('No audiobooks.')]
+  const grid = list => h('div', { class: 'grid sq' }, list.map(b => bookTile(b)))
+  if (grouped) {
+    return bookShelves(c.books, st.tab === 'series' ? 'series' : 'author').map(g => h('section', { class: 'shelf' }, heading(g.name, g.books.length), grid(g.books)))
+  }
+  const list = sortItems(st.tab === 'unfinished' ? filterItems(c.books, { unwatched: true }) : c.books, st.sort)
+  return [heading('audiobooks', list.length), list.length ? grid(list) : empty('Every book is finished.')]
+}
+
+function bookView (c, id) {
+  const b = find(c, 'book', id)
+  if (!b) return notFound('audiobook', { href: href.list('audiobooks'), label: 'audiobooks' })
+  const p = b.progress
+  const go = b.chapters[p.at]
+  const heard = heardLine(b)
+  const going = p.started && !p.finished
+  return [
+    h('a', { class: 'back', href: href.list('audiobooks') }, icon('back'), ' audiobooks'),
+    h('section', { class: 'detail album' },
+      h('div', { class: 'dart sq', ...artProps(b.th, b.id) }),
+      h('div', { class: 'dmain' },
+        h('h1', { class: 'display' }, b.title),
+        b.series && h('p', { class: 'edition' }, seriesLine(b)),
+        h('p', { class: 'small' }, bookLine(b)),
+        heard && h('p', { class: 'small' }, heard),
+        going && h('div', { class: 'meter', 'aria-hidden': 'true' }, h('i', { style: { width: (p.done * 100).toFixed(1) + '%' } })),
+        h('div', { class: 'actions' },
+          h('button', { class: 'btn', type: 'button', data: { k: 'play' }, onclick: () => playRef(go.ref, { fromStart: !going }) },
+            [icon('play'), going ? p.t >= 10 ? 'resume ' + fmtTime(p.t) : 'continue' : p.finished ? 'listen again' : 'play']),
+          h('button', { class: 'btn sec', type: 'button', data: { k: 'share' }, onclick: () => openShare(go.ref.h, null) }, [icon('share'), 'share']),
+          h('button', { class: 'btn sec', type: 'button', data: { k: 'watched' }, onclick: () => setWatchedAll(b.chapters.map(x => x.ref), !p.finished) }, p.finished ? 'mark unfinished' : 'mark finished'),
+          h('button', { class: 'btn sec', type: 'button', data: { k: 'identify' }, onclick: () => identifyAudio(b.refs, { ...b, type: 'chapter', author: b.author === UNKNOWN_AUTHOR ? '' : b.author }) }, 'edit'),
+          h('label', { class: 'speed' }, 'speed ', h('select', { class: 'rate', 'aria-label': 'Audiobook speed', data: { k: 'speed' }, onchange: ev => setBookRate(+ev.target.value) },
+            rateChoices(bookRate()).map(r => h('option', { value: String(r), selected: r === bookRate() || null }, r + '×'))))))),
+    section(b.chapters.length > 1 && 'chapters', b.chapters.map(ch => chapterRow(b, ch))),
+    b.versions.length > 1 && section('other recordings', b.versions.slice(1).map(v => recordingRow(v))),
+    sourceSection(b.refs)
+  ]
+}
+
+function chapterRow (b, ch) {
+  const [t, d] = ch.pos || []
+  const state = t ? `${fmtTime(t)}${d ? ' of ' + fmtTime(d) : ''}` : ch.w ? 'heard' : ''
+  return h('div', { class: 'row trk', data: { ref: key(ch.ref.h, ch.ref.i) } },
+    h('span', { class: 'num' }, ch.n),
+    h('div', { class: 'rmain' },
+      h('button', { class: 'rt', type: 'button', data: { k: 'c:' + key(ch.ref.h, ch.ref.i) }, onclick: () => openFile(ch.ref.h, ch.ref.i) }, ch.title),
+      state && h('div', { class: 'rs' }, h('span', {}, state), diskChip(ch.ref.h, ch.ref.i))),
+    h('time', { class: 'dur' }, ch.dur ? fmtTime(ch.dur) : ''))
+}
+
+// Another recording or format of the same book: playing it makes it the one the page resumes.
+function recordingRow (v) {
+  const r = v.parts[0]
+  return h('div', { class: 'row' },
+    h('div', { class: 'ficon audio' }, icon('audio')),
+    h('div', { class: 'rmain' },
+      h('button', { class: 'rt', type: 'button', data: { k: 'r:' + key(r.h, r.i) }, onclick: () => openFile(r.h, r.i) }, recordingLine(v)),
+      h('div', { class: 'rs' }, h('span', {}, fmtBytes(v.size)), h('span', {}, lib.get(r.h)?.n || ''))))
+}
+
+// Music or audiobook, and whose: said once for every file of the album or book.
+function identifyAudio (refs, cur) {
+  const own = refs.some(r => lib.get(r.h)?.ov?.[r.i])
+  const field = (label, name, value, attrs = {}) => h('label', { class: 'field' }, h('span', {}, label), h('input', { name, value: value ?? '', autocomplete: 'off', ...attrs }))
+  const type = h('select', { name: 'type' }, [['track', 'music'], ['chapter', 'audiobook']].map(([v, t]) => h('option', { value: v, selected: v === cur.type }, t)))
+  const box = h('div', { class: 'fields' },
+    field('title', 'title', cur.title), field('author', 'author', cur.author), field('read by', 'narrator', cur.narrator),
+    field('series', 'series', cur.series), field('number', 'seriesIndex', cur.seriesIndex, { inputmode: 'decimal' }), field('year', 'year', cur.year, { inputmode: 'numeric' }))
+  const sync = () => { box.hidden = type.value !== 'chapter' }
+  type.addEventListener('change', sync)
+  const num = v => v.trim() === '' || isNaN(+v) ? '' : +v
+  const apply = ov => {
+    lib.setOverrides(refs, ov)
+    close()
+    toast(ov ? 'Saved' : 'Reset')
+    // its page may be gone: the album is a book now, or the title in the address changed
+    const now = cat().byRef.get(key(refs[0].h, refs[0].i))
+    const to = now?.kind === 'book' ? href.book(now.item.id) : now?.kind === 'album' ? href.album(now.item.artistId, now.item.id) : null
+    if (to && to !== location.hash) location.replace(to)
+  }
+  const form = h('form', {
+    onsubmit: ev => {
+      ev.preventDefault()
+      const d = Object.fromEntries(new FormData(ev.target))
+      apply(d.type === 'chapter'
+        ? { type: 'chapter', title: d.title.trim(), author: d.author.trim(), narrator: d.narrator.trim(), series: d.series.trim(), seriesIndex: num(d.seriesIndex), year: num(d.year) }
+        : { type: 'track' })
+    }
+  },
+  h('label', { class: 'field' }, h('span', {}, 'type'), type), box,
+  h('div', { class: 'foot' },
+    h('span', {}, own ? 'Set by hand.' : 'Read from names and tags.'),
+    h('div', { class: 'ract' },
+      own && h('button', { class: 'btn sec sm', type: 'button', onclick: () => apply(null) }, 'reset'),
+      h('button', { class: 'btn sm', type: 'submit' }, 'save'))))
+  sync()
+  const close = modal(h('h3', {}, 'identify'), form)
 }
 
 /* ---- identify (manual match) ---- */
@@ -1353,7 +1473,7 @@ function fileRow (hash, idx, f) {
   const title = (m.kind === 'video' || m.kind === 'audio') ? m.label : name
   const subs = []
   if (m.kind === 'video') subs.push(chip(m.sample ? 'sample' : m.extra ? EXTRA_LABEL[m.extra] : m.type), chip(m.resolution), chip(m.source), chip(m.vcodec), chip(m.hdr), m.dur && h('span', {}, fmtTime(m.dur)))
-  if (m.kind === 'audio') subs.push(chip(m.type), m.artist && h('span', {}, m.artist), m.album && h('span', {}, m.album), m.year && h('span', {}, m.year), m.dur && h('span', {}, fmtTime(m.dur)))
+  if (m.kind === 'audio') subs.push(chip(m.type), playingLine(m) && h('span', {}, playingLine(m)), m.year && h('span', {}, m.year), m.dur && h('span', {}, fmtTime(m.dur)))
   const bar = h('i')
   const play = () => playFromList(hash, idx, m.kind)
   const media = m.kind === 'video' || m.kind === 'audio'
@@ -1489,7 +1609,7 @@ async function openFile (hash, idx) {
   const known = e?.files?.[idx]
   if (known?.m.kind === 'video' || known?.m.kind === 'image' || known?.m.kind === 'text') openTheater(hash, idx)
   // a start time asked for this play (a plugin's, a link's) belongs to this attempt only
-  const forgetStart = () => { S.exact.delete(key(hash, idx)); S.start.delete(key(hash, idx)) }
+  const forgetStart = () => { S.rate.delete(key(hash, idx)); S.exact.delete(key(hash, idx)); S.start.delete(key(hash, idx)) }
   let t
   try { t = await connect(hash); await whenReady(t) } catch (err) { forgetStart(); toast('Could not connect: ' + (err.message || err), 'bad'); closeTheater(true); return }
   const f = t.files[idx]
@@ -2046,6 +2166,10 @@ async function playAudio (t, idx) {
   const e = lib.get(hash)
   const f = t.files[idx]
   S.play = { hash, idx }
+  // a speed a plugin asked for with this file comes first
+  const asked = S.rate.get(key(hash, idx))
+  S.rate.delete(key(hash, idx))
+  setRate(asked ?? (playingBook() ? bookRate() : musicRate))
   if (!tv && !theater.hidden) closeTheater(false)
   audio.src = f.streamURL
   const sk = key(hash, idx)
@@ -2075,13 +2199,13 @@ function renderDock () {
     play: ib('play', 'Play', () => (audio.paused ? audio.play() : audio.pause()), { cls: 'go' }),
     seek: h('input', { type: 'range', min: 0, max: 1000, value: 0, 'aria-label': 'Seek', oninput: ev => { if (audio.duration) audio.currentTime = ev.target.value / 1000 * audio.duration } }),
     cur: h('time', {}, '0:00'), dur: h('time', {}, m.dur ? fmtTime(m.dur) : '–:––'),
-    rate: h('select', { class: 'rate', 'aria-label': 'Playback speed', title: 'Playback speed', onchange: ev => setRate(+ev.target.value) },
+    rate: h('select', { class: 'rate', 'aria-label': 'Playback speed', title: 'Playback speed', onchange: ev => (m.type === 'chapter' ? setBookRate : setRate)(+ev.target.value) },
       rateChoices(audio.playbackRate).map(r => h('option', { value: String(r), selected: r === audio.playbackRate || null }, r + '×')))
   }
   dock.replaceChildren(
     h('div', { class: 'ficon audio', ...artProps(cover, hash) }, !cover && icon('audio')),
     h('div', { class: 'info' }, h('div', { class: 'tt' }, m.title || f.p.split('/').pop()),
-      h('div', { class: 'ar' }, [m.artist, m.album].filter(Boolean).join(' · ') || e.n),
+      h('div', { class: 'ar' }, playingLine(m) || e.n),
       h('div', { class: 'seek' }, dk.cur, dk.seek, dk.dur)),
     h('div', { class: 'ctl' },
       ib('prev', 'Previous track', () => stepAudio(-1), { disabled: !prev }), dk.play,
@@ -2094,7 +2218,7 @@ function renderDock () {
   syncPlayIcon()
   markNowPlaying()
   if ('mediaSession' in navigator) {
-    navigator.mediaSession.metadata = new MediaMetadata({ title: m.title || '', artist: m.artist || '', album: m.album || e.n || '', artwork: cover ? [{ src: cover }] : [] })
+    navigator.mediaSession.metadata = new MediaMetadata({ title: m.title || '', artist: m.author || m.artist || '', album: m.book || m.album || e.n || '', artwork: cover ? [{ src: cover }] : [] })
     navigator.mediaSession.setActionHandler('previoustrack', () => stepAudio(-1))
     navigator.mediaSession.setActionHandler('nexttrack', () => stepAudio(1))
   }
@@ -2107,8 +2231,8 @@ function syncPlayIcon () {
 }
 // A file a plugin's media type claimed is not in the catalog: step through its torrent's audio instead.
 function aroundPlaying (hash, idx) {
-  const n = around(hash, idx)
-  if (n.prev || n.next) return n
+  // one file of its own in the catalog (a book in one m4b) has no neighbours: that is the answer
+  if (cat().byRef.has(key(hash, idx))) return around(hash, idx)
   const e = lib.get(hash)
   return { prev: nextInTorrent(e, idx, -1, cmpRef), next: nextInTorrent(e, idx, 1, cmpRef) }
 }
@@ -2286,7 +2410,7 @@ function pluginDeps () {
       state: () => S.play ? { playing: { h: S.play.hash, i: S.play.idx, at: audio.currentTime || 0, duration: isFinite(audio.duration) ? audio.duration : null, paused: audio.paused, rate: audio.playbackRate } } : { playing: null },
       play: ({ h: hh, i, at, rate }) => {
         if (at != null) S.exact.set(key(hh, i), at)
-        if (rate != null) setRate(rate)
+        if (rate != null) S.rate.set(key(hh, i), rate)
         openFile(hh, i)
         return true
       },
@@ -2410,7 +2534,17 @@ function fillPluginImages (root, pid, bucket = PL.blobs) {
   })
 }
 
+// Books keep a speed of their own, remembered in this browser; music goes back to its own after one.
+let musicRate = 1
+const playingBook = () => S.play && lib.get(S.play.hash)?.files?.[S.play.idx]?.m?.type === 'chapter'
+const bookRate = () => { const r = lib.pref('bookRate'); return r >= 0.25 && r <= 4 ? r : 1 }
+function setBookRate (r) {
+  lib.setPref('bookRate', r)
+  if (playingBook()) setRate(r)
+  refreshSection()
+}
 function setRate (r) {
+  if (!playingBook()) musicRate = r
   audio.defaultPlaybackRate = r
   audio.playbackRate = r
   // a speed that is not a preset (a plugin may set 1.1) gets its own option, so the dock shows it
@@ -3039,6 +3173,8 @@ lib.configure({
   lock: navigator.locks ? fn => navigator.locks.request('mote:db', () => fn()) : undefined
 })
 await lib.load()
+// Audiobooks indexed before .m4b was known as audio: their file lists are read again, once per browser.
+if (!lib.pref('m4b')) (window.requestIdleCallback || setTimeout)(() => lib.reindexOthers().then(() => { if (!lib.needsReindex()) lib.setPref('m4b', 1) }).catch(() => {}))
 // plugins: loaded (not started) before the first view, so their tabs and claims are in place; a
 // broken plugin only shows up as broken in the plugins section
 try { await startPlugins(idb) } catch (err) { console.warn('plugins unavailable', err) }

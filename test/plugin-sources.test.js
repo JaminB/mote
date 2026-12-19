@@ -63,6 +63,7 @@ describe('plugin-sources: search words and rows', () => {
     expect(providerInput('sintel kind:movie -trailer year:2010')).toEqual({ query: 'sintel', kind: 'movie' })
     expect(providerInput('"big buck" kind:music')).toEqual({ query: 'big buck', kind: 'album' })
     expect(providerInput('x kind:movie,show')).toEqual({ query: 'x', kind: null })
+    expect(providerInput('emma kind:book').kind).toBe('audiobook')
     expect(providerInput('x kind:weird').kind).toBe(null)
     expect(providerInput(null)).toEqual({ query: '', kind: null })
   })

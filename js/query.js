@@ -3,7 +3,7 @@
 //   free text          every word must match (a prefix of a word in a title, name, file name...)
 //   "a phrase"         these words, in this order, in one field
 //   field:value        kind: year: res: source: codec: is: disk: added: played: size:
-//                      title: show: artist: album: file: name:   (text in that field only)
+//                      title: show: artist: album: author: book: series: file: name:   (text in that field only)
 //   a,b                any of these values (kind:movie,show)
 //   ranges             year:2010..2019  year:>=2000  size:>2gb  added:<30d  played:2024-05
 //   -term              exclude (-kind:show, -is:watched, -sample)
@@ -19,12 +19,12 @@ const UNIT_MS = { h: 3600000, d: DAY, w: 7 * DAY, m: 30 * DAY, y: 365 * DAY }
 const SIZE_UNIT = { b: 1, k: 1e3, kb: 1e3, m: 1e6, mb: 1e6, g: 1e9, gb: 1e9, t: 1e12, tb: 1e12, kib: 1024, mib: 1048576, gib: 1073741824, tib: 1099511627776 }
 
 const ENUMS = {
-  kind: { movie: ['movie', 'movies', 'film', 'films'], show: ['show', 'shows', 'tv', 'series', 'episode', 'episodes'], music: ['music', 'audio', 'album', 'albums', 'track', 'tracks', 'song', 'songs'], other: ['other', 'others', 'file', 'files'] },
+  kind: { movie: ['movie', 'movies', 'film', 'films'], show: ['show', 'shows', 'tv', 'series', 'episode', 'episodes'], music: ['music', 'audio', 'album', 'albums', 'track', 'tracks', 'song', 'songs'], audiobook: ['audiobook', 'audiobooks', 'book', 'books'], other: ['other', 'others', 'file', 'files'] },
   is: { watched: ['watched', 'seen', 'played'], unwatched: ['unwatched', 'unseen', 'new'], progress: ['progress', 'inprogress', 'started', 'resume', 'partial'] },
   disk: { cached: ['cached', 'cache', 'disk'], kept: ['kept', 'keep'] }
 }
-export const TEXT_FIELDS = ['title', 'show', 'artist', 'album', 'file', 'name']
-const ALIAS = { type: 'kind', resolution: 'res', quality: 'res', src: 'source', vcodec: 'codec', acodec: 'codec', status: 'is', date: 'added', track: 'title', ep: 'title', episode: 'title', movie: 'title', torrent: 'name', path: 'file', band: 'artist' }
+export const TEXT_FIELDS = ['title', 'show', 'artist', 'album', 'author', 'book', 'series', 'file', 'name']
+const ALIAS = { type: 'kind', resolution: 'res', quality: 'res', src: 'source', vcodec: 'codec', acodec: 'codec', status: 'is', date: 'added', track: 'title', ep: 'title', episode: 'title', movie: 'title', torrent: 'name', path: 'file', band: 'artist', narrator: 'author', reader: 'author', chapter: 'title' }
 export const FIELDS = ['kind', 'year', 'res', 'source', 'codec', 'is', 'disk', 'added', 'played', 'size', ...TEXT_FIELDS, 'sort']
 export const SORTS = ['relevance', 'title', 'year', 'added', 'played']
 const CODEC_ALIAS = { h264: 'x264', avc: 'x264', h265: 'x265', hevc: 'x265' }

@@ -35,6 +35,7 @@ import { deflate, inflate, b64uEncode, b64uDecode } from './codec.js'
 import { identifyAll, resolve } from './naming.js'
 import { parseFile, classifyTorrent } from './infer.js'
 import { applySupplied, suppliedOf } from './source-fields.js'
+import { markBooks } from './books.js'
 
 export const LEGACY_KEY = 'mote:library:v1' // the single blob of format 2 and before
 const OLD_KEY = 'magnetic:library:v1' // its pre-rename name
@@ -43,10 +44,12 @@ export const EXPORT_VERSION = 2 // exports stay v2, so any version of the page c
 export const LIMIT = 5 * 1024 * 1024 // approximate: browsers budget localStorage per origin
 export const WATCHED_RATIO = 0.9 // played this far, it counts as watched
 const TAIL = 15 // or within this many seconds of the end
+const CHAPTER_TAIL = 60 // an audiobook chapter: this close to the end, whatever its length
 const X_KEYS = ['title', 'artist', 'album', 'albumArtist', 'track', 'disc', 'year', 'genre', 'comp', 'dur', 'w', 'h', 'resolution', 'tg']
 const V1_TAGGED = ['title', 'artist', 'album', 'albumArtist', 'track', 'year', 'genre']
-const OV_KEYS = ['type', 'title', 'year', 'show', 'season', 'episode', 'edition']
-const OV_TYPES = new Set(['movie', 'episode', 'extra', 'track', 'other'])
+const OV_KEYS = ['type', 'title', 'year', 'show', 'season', 'episode', 'edition', 'author', 'series', 'seriesIndex', 'narrator']
+const BOOK_OPTIONAL = ['author', 'series', 'seriesIndex', 'narrator', 'year']
+const OV_TYPES = new Set(['movie', 'episode', 'extra', 'track', 'chapter', 'other'])
 const HEX40 = /^[0-9a-f]{40}$/
 const MAX_PREFS = 32
 const PREF_TYPES = new Set(['string', 'number', 'boolean'])
@@ -208,6 +211,7 @@ function derive (e) {
   if (!e.partial) {
     const ms = applySupplied(identifyAll(e.files, e.n || ''), md)
     e.files.forEach((f, i) => { f.m = resolve(ms[i], f.x, e.ov?.[i]) })
+    books(e, e.files, i => i, md)
     e.cls = classifyTorrent(e.files)
     return
   }
@@ -218,7 +222,12 @@ function derive (e) {
     if (m.ownerIdx != null) m.ownerIdx = idx[m.ownerIdx]
     list[k].m = resolve(m, list[k].x, e.ov?.[idx[k]])
   })
+  books(e, list, k => idx[k], md)
   e.cls = classifyTorrent(list, e.nm)
+}
+// Audio that is a book, not music (books.js): decided over a torrent's files together, once each is read.
+function books (e, list, indexOf, md) {
+  markBooks(list.map((f, k) => ({ p: f.p, l: f.l, x: f.x, m: f.m, ov: e.ov?.[indexOf(k)] })), { name: e.n || '', md })
 }
 
 function hydrate (doc, full = null) {
@@ -659,10 +668,12 @@ export async function loadDetail (h) {
 /**
  * Read the full file list again for entries whose index counted some files as unrecognised ("other"):
  * an extension the page learned since (.m4b became audio) is then classified, and the entry's index is
- * saved with it. Other entries stay lazy. Once per visit; the page calls it only when a plugin's media
- * type needs every audio file (nothing changes for anyone else). -> the hashes read again
+ * saved with it. Other entries stay lazy. Once per visit; the page calls it once per browser (audiobooks
+ * indexed before .m4b was audio) and when a plugin's media type needs every audio file. -> the hashes read again
  */
 let reindexed = false
+/** Are there entries reindexOthers() still has to read (or could not)? */
+export const needsReindex = () => [...items.values()].some(e => e.partial && e.nm?.other > 0)
 export async function reindexOthers () {
   if (reindexed) return []
   reindexed = true
@@ -672,7 +683,7 @@ export async function reindexOthers () {
     const r = await loadDetail(e.h).catch(() => null)
     if (r && !r.partial) out.push(e.h)
   }
-  // the entries may now belong elsewhere (an .m4b is music): the open catalog is told once, if anything changed
+  // the entries may now belong elsewhere (an .m4b is a book): the open catalog is told once, if anything changed
   if (out.length) emit()
   return out
 }
@@ -774,7 +785,9 @@ export function setThumb (h, idx, dataUrl) {
 export function setProgress (h, idx, t, d) {
   const e = items.get(h); if (!e || !finite(t)) return
   e.pos = e.pos || {}
-  if (d > 0 && (t >= WATCHED_RATIO * d || t > d - TAIL)) {
+  // a tenth of an hour-long chapter, or of a book in one file, is far more than end credits
+  const near = t >= WATCHED_RATIO * d && (e.files?.[idx]?.m?.type !== 'chapter' || d - t <= CHAPTER_TAIL)
+  if (d > 0 && (near || t > d - TAIL)) {
     delete e.pos[idx]
     e.w = e.w || {}
     e.w[idx] = sec()
@@ -794,16 +807,23 @@ export function setWatched (h, idx, on) {
   changed(h)
 }
 
-export function setOverride (h, idx, ov) {
-  const e = items.get(h); if (!e?.files?.[idx]) return
-  e.ov = e.ov || {}
-  if (ov && OV_TYPES.has(ov.type)) {
-    const clean = {}
-    for (const k of OV_KEYS) if (ov[k] != null && ov[k] !== '') clean[k] = ov[k]
-    e.ov[idx] = clean
-  } else delete e.ov[idx]
-  derive(e)
-  changed(h)
+export const setOverride = (h, idx, ov) => setOverrides([{ h, i: idx }], ov)
+// The same choice for many files (every chapter of a book), each torrent derived and saved once.
+export function setOverrides (refs, ov) {
+  const touched = new Set()
+  for (const { h, i } of refs) {
+    const e = items.get(h); if (!e?.files?.[i]) continue
+    e.ov = e.ov || {}
+    if (ov && OV_TYPES.has(ov.type)) {
+      const clean = {}
+      for (const k of OV_KEYS) if (ov[k] != null && ov[k] !== '') clean[k] = ov[k]
+      // of a book, an emptied field is an answer too ("in no series"): kept as ''
+      if (ov.type === 'chapter') for (const k of BOOK_OPTIONAL) if (ov[k] === '') clean[k] = ''
+      e.ov[i] = clean
+    } else delete e.ov[i]
+    touched.add(e)
+  }
+  for (const e of touched) { derive(e); changed(e.h) }
 }
 
 // One plugin's note on one item; null removes it. Returns false when it does not fit.

@@ -3,18 +3,18 @@
 // torrents, see the measurements in the PR) and kept current by put/remove on every change.
 //
 // One search document per media file (id "<hash>:<idx>") and one per torrent (id "<hash>"), so a
-// hit can be grouped the way the catalog groups files: movies, shows/episodes, music, files.
+// hit can be grouped the way the catalog groups files: movies, shows/episodes, music, books, files.
 import { tokens, normCodec, normSource, normRes } from './query.js'
 import { refOf, natural } from './catalog.js'
 import { sortItems, DEFAULT_DIR } from './shelves.js'
 
 // How much a match in each field counts: the name on the tile first, file names last.
-export const WEIGHT = { title: 4, show: 3, artist: 3, album: 3, name: 1.5, file: 1 }
+export const WEIGHT = { title: 4, show: 3, artist: 3, album: 3, author: 3, book: 3, series: 2, name: 1.5, file: 1 }
 const TEXT = Object.keys(WEIGHT)
 const EQ = ['kind', 'res', 'source', 'codec', 'is']
 const NUM = ['year', 'added', 'played', 'size']
-const KIND_OF_TYPE = { movie: 'movie', episode: 'show', track: 'music' }
-const KIND_OF_CLS = { movie: 'movie', series: 'show', album: 'music', music: 'music', track: 'music' }
+const KIND_OF_TYPE = { movie: 'movie', episode: 'show', track: 'music', chapter: 'audiobook' }
+const KIND_OF_CLS = { movie: 'movie', series: 'show', album: 'music', music: 'music', track: 'music', audiobook: 'audiobook' }
 
 const FILE_KEY = { added: e => e.added || 0, played: e => e.opened || 0 }
 const isMedia = m => (m?.kind === 'video' || m?.kind === 'audio') && !m.sample
@@ -37,6 +37,7 @@ export function docsOf (e) {
     if (!isMedia(m)) return
     const w = e.w?.[i]; const p = e.pos?.[i]
     const played = Math.max(w || 0, p?.[2] || 0)
+    const chapter = m.type === 'chapter' // its album and artist tags are the book's: said once, as a book
     out.push({
       id: e.h + ':' + i,
       h: e.h,
@@ -44,8 +45,11 @@ export function docsOf (e) {
       text: {
         title: m.type === 'episode' ? m.epTitle || '' : m.type === 'extra' ? m.extraTitle || m.title || '' : m.title || '',
         show: m.type === 'episode' ? m.show || '' : '',
-        artist: [...new Set([m.artist, m.albumArtist].filter(Boolean))].join(' / '),
-        album: m.album || '',
+        artist: chapter ? '' : [...new Set([m.artist, m.albumArtist].filter(Boolean))].join(' / '),
+        album: chapter ? '' : m.album || '',
+        author: chapter ? [m.author, m.narrator].filter(Boolean).join(' / ') : '',
+        book: chapter ? m.book || '' : '',
+        series: chapter ? m.series || '' : '',
         name: e.n || '',
         file: f.p || ''
       },
@@ -223,15 +227,16 @@ function phraseAt (toks, want) {
 
 /**
  * Hits -> the catalog's groups. cat: catalog.build(); entry(h): the library entry.
- * -> { movies, shows, music, files, total } where each row is { item, score, why, ... }:
+ * -> { movies, shows, music, books, files, total } where each row is { item, score, why, ... }:
  *    shows rows carry the matching `episodes`, music rows (albums) the matching `tracks`,
+ *    books rows the matching `chapters`,
  *    files rows are { entry, i } (i null: the torrent itself).
  */
 export function group (cat, hits, entry, sort = null) {
-  const movies = new Map(); const shows = new Map(); const music = new Map(); const files = []
+  const movies = new Map(); const shows = new Map(); const music = new Map(); const books = new Map(); const files = []
   const row = (map, item, hit) => {
     let r = map.get(item.id)
-    if (!r) { r = { item, score: 0, why: [], episodes: [], tracks: [] }; map.set(item.id, r) }
+    if (!r) { r = { item, score: 0, why: [], episodes: [], tracks: [], chapters: [] }; map.set(item.id, r) }
     r.score = Math.max(r.score, hit.score)
     for (const w of hit.why) if (!r.why.some(x => x.field === w.field && x.text === w.text) && r.why.length < 2) r.why.push(w)
     return r
@@ -249,6 +254,10 @@ export function group (cat, hits, entry, sort = null) {
       const r = row(music, ref.item, hit)
       const t = ref.item.tracks.find(t => t.ref.h === hit.h && t.ref.i === hit.i)
       if (t && !r.tracks.includes(t)) r.tracks.push(t)
+    } else if (ref.kind === 'book') {
+      const r = row(books, ref.item, hit)
+      const c = ref.item.versions.flatMap(v => v.chapters).find(c => c.ref.h === hit.h && c.ref.i === hit.i)
+      if (c && !r.chapters.includes(c)) r.chapters.push(c)
     } else if (ref.kind === 'extra') row(ref.item.kind === 'show' ? shows : movies, ref.item, { ...hit, why: [{ field: 'extra', text: e.files?.[hit.i]?.m?.extraTitle || e.files?.[hit.i]?.p || '' }] })
     else files.push({ entry: e, i: hit.i, item: ref.item, score: hit.score, why: hit.why })
   }
@@ -269,14 +278,15 @@ export function group (cat, hits, entry, sort = null) {
     movies: order([...movies.values()]),
     shows: order([...shows.values()]),
     music: order([...music.values()]),
+    books: order([...books.values()]),
     files: fileOrder(files),
-    total: movies.size + shows.size + music.size + files.length
+    total: movies.size + shows.size + music.size + books.size + files.length
   }
 }
 
 // The one-line syntax hint under the search field: what a person can type, by example.
 export const HINT = 'kind:movie  year:2010..2019  res:1080p  is:unwatched  added:<30d  -word  "a phrase"  sort:year'
-const WHY_LABEL = { title: 'title', show: 'show', artist: 'artist', album: 'album', name: 'torrent', file: 'file', extra: 'extra' }
+const WHY_LABEL = { title: 'title', show: 'show', artist: 'artist', album: 'album', author: 'author', book: 'book', series: 'series', name: 'torrent', file: 'file', extra: 'extra' }
 // Why a result matched, for when it is not obvious from what the row shows ("file: …mkv").
 export function whyText (why) {
   return (why || []).map(w => {
@@ -291,6 +301,6 @@ export const cap = (list, n = SHOW_MAX) => ({ shown: list.slice(0, n), more: Mat
 // of them out (a filter every episode passes says nothing the tile does not), and at most a few.
 export const ROWS_MAX = 5
 export function rowsFor (r, total) {
-  const list = r.episodes?.length ? r.episodes : r.tracks || []
+  const list = [r.episodes, r.tracks, r.chapters].find(x => x?.length) || []
   return list.length && list.length < total ? list.slice(0, ROWS_MAX) : []
 }

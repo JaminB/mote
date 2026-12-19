@@ -13,6 +13,7 @@ export const PIVOTS = [
   ['movies', 'movies', '#/movies'],
   ['shows', 'shows', '#/shows'],
   ['music', 'music', '#/music'],
+  ['audiobooks', 'audiobooks', '#/audiobooks'],
   ['files', 'files', '#/files']
 ]
 
@@ -27,6 +28,8 @@ const PIVOT_OF = {
   music: 'music',
   artist: 'music',
   album: 'music',
+  audiobooks: 'audiobooks',
+  book: 'audiobooks',
   files: 'files',
   disk: 'files',
   torrent: 'files',
@@ -176,6 +179,10 @@ export function parseRoute (hash = '') {
       if (n === 2) return { view: 'artist', id: a, query }
       if (n === 3) return { view: 'album', artistId: a, id: b, query }
       return home()
+    case 'audiobooks':
+      if (n === 1) return { view: 'audiobooks', query }
+      if (n === 2) return { view: 'book', id: a, query }
+      return home()
   }
   return home()
 }
@@ -197,6 +204,7 @@ export const href = {
   show: (id, season) => '#/shows/' + enc(id) + (season != null ? '/' + season : ''),
   artist: id => '#/music/' + enc(id),
   album: (artistId, albumId) => '#/music/' + enc(artistId) + '/' + enc(albumId),
+  book: id => '#/audiobooks/' + enc(id),
   disk: () => '#/files/disk',
   search: q => '#/search' + qs({ q }),
   torrent: (hash, idx) => '#/t/' + hash + (idx != null ? '/' + idx : ''),

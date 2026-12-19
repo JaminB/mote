@@ -5,13 +5,13 @@
 //
 // States: 'disabled' (turned off), 'idle' (enabled, not running), 'starting', 'running', 'crashed'
 // (it failed to start, threw, flooded the channel or stopped answering: stays down until restarted),
-// 'invalid' (its stored package no longer passes the checks; never started). A crash is saved with the
+// 'invalid' (its stored package no longer passes the checks, or Mote now does its work itself; never started). A crash is saved with the
 // plugin, so one that ended badly is not started again on the next page load until the user restarts
 // it: a plugin that freezes the page at start cannot lock the user out of the plugins section.
 // opts.held: start nothing at all until release() (the page loaded straight into the plugins section).
 import { fromZip } from './plugin-package.js'
 import { createChannel, PluginError } from './plugin-rpc.js'
-import { grantDiff } from './plugin-manifest.js'
+import { grantDiff, retired } from './plugin-manifest.js'
 
 export const START_WAIT = 10000 // ms from creating the sandbox to the plugin's 'ready'
 export const TIMEOUTS = { search: 20000, view: 10000, event: 10000, classify: 20000, action: 10000, resolve: 30000 }
@@ -33,7 +33,9 @@ export function createPluginHost (opts) {
   const changed = () => opts.onChange?.()
 
   const set = (p, state, reason = null) => { p.state = state; p.reason = reason; changed() }
-  const initial = rec => rec.enabled ? 'idle' : 'disabled'
+  // a retired plugin contributes nothing (its tab and claims would stand beside Mote's own) until removed
+  const initial = rec => !rec.enabled ? 'disabled' : retired(rec.id) ? 'invalid' : 'idle'
+  const rest = p => set(p, initial(p.rec), p.rec.enabled ? retired(p.rec.id) : null)
 
   async function load () {
     plugins.clear()
@@ -43,7 +45,8 @@ export function createPluginHost (opts) {
     const pending = new Set(await store.pendingRemovals?.().catch(() => []) || [])
     for (const rec of await store.list()) {
       const ended = rec.enabled && rec.ended
-      const p = { rec, state: ended ? 'crashed' : initial(rec), reason: ended ? 'it stopped last time: ' + String(rec.ended.reason).slice(0, 300) : null, errors: [], pkg: null, run: null, local: null, gen: 0, removing: false }
+      const over = rec.enabled && retired(rec.id)
+      const p = { rec, state: ended && !over ? 'crashed' : initial(rec), reason: over || (ended ? 'it stopped last time: ' + String(rec.ended.reason).slice(0, 300) : null), errors: [], pkg: null, run: null, local: null, gen: 0, removing: false }
       if (pending.has(rec.id)) Object.assign(p, { removing: true, state: 'removing', reason: 'its removal did not finish; remove it again' })
       plugins.set(rec.id, p)
     }
@@ -67,7 +70,7 @@ export function createPluginHost (opts) {
     run.channel?.close(reason)
     run.sandbox?.destroy()
     run.fail?.(new PluginError('stopped', 'the plugin stopped: ' + reason))
-    if (p.state === 'running' || p.state === 'starting') set(p, initial(p.rec))
+    if (p.state === 'running' || p.state === 'starting') rest(p)
   }
   function crash (p, reason) {
     stop(p.rec.id, reason)
@@ -260,7 +263,7 @@ export function createPluginHost (opts) {
     p.rec = next
     p.pkg = pkg
     p.errors = []
-    set(p, initial(p.rec))
+    rest(p)
     return p.rec
   }
 
@@ -285,7 +288,7 @@ export function createPluginHost (opts) {
     notRemoving(p)
     if (!on) stop(id, 'turned off')
     p.rec = { ...fresh(p.rec), enabled: !!on }
-    if (p.state !== 'invalid') { p.state = initial(p.rec); p.reason = null }
+    if (p.state !== 'invalid' || retired(id)) { p.state = initial(p.rec); p.reason = on ? retired(id) : null }
     await save(p)
   }
 
@@ -299,7 +302,7 @@ export function createPluginHost (opts) {
     p.errors = []
     held = false // the user acted
     if (p.rec.ended) { p.rec = fresh(p.rec); await store.put(p.rec) }
-    set(p, initial(p.rec))
+    rest(p)
     if (p.rec.enabled) await start(id).catch(() => {})
   }
 

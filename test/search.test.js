@@ -211,3 +211,40 @@ describe('search: review fixes', () => {
     expect(ids('"the wire s01"')).toContain(L.show.h)
   })
 })
+
+describe('search: audiobooks', () => {
+  const setupBooks = () => {
+    const book = withCls(entry([1, 2, 3].map(n => `Jane Austen/Highbury Tales/01 - Emma (read by Ann Reader)/Chapter ${n}.mp3`), { n: 'emma', x: { 0: { artist: 'Jane Austen', album: 'Emma', title: 'The Ball' } } }))
+    const album = withCls(entry(['Emma Band/Emma/01 - a.mp3', 'Emma Band/Emma/02 - b.mp3'], { n: 'lp' }))
+    const ix = createIndex()
+    for (const e of [book, album]) ix.put(e)
+    const cat = build([book, album])
+    const find = q => group(cat, ix.run(parse(q, NOW)), h => [book, album].find(e => e.h === h))
+    return { find, book }
+  }
+  it('are a kind and a group of their own, with author, narrator, book and series fields', () => {
+    const { find, book } = setupBooks()
+    expect(docsOf(book)[0].kind).toBe('audiobook')
+    for (const q of ['kind:audiobook', 'kind:books', 'author:austen', 'narrator:reader', 'book:emma', 'series:highbury']) {
+      const g = find(q)
+      expect([q, g.books.map(r => r.item.title), g.music.length]).toEqual([q, ['Emma'], 0])
+    }
+    expect(find('kind:music').books).toEqual([])
+    expect(find('artist:austen').total).toBe(0)
+  })
+  it('plain words find both, and a match that picks out a chapter lists it', () => {
+    const { find } = setupBooks()
+    const g = find('emma')
+    expect([g.books.length, g.music.length, g.total]).toEqual([1, 1, 2])
+    const r = find('ball').books[0]
+    expect(rowsFor(r, r.item.chapters.length).map(c => c.title)).toEqual(['The Ball'])
+    // a chapter only another recording has is still listed, and plays from that one
+    const a = withCls(entry(['Emma A (Unabridged)/Chapter 1.mp3', 'Emma A (Unabridged)/Chapter 2.mp3'].map(p => p.replace(' A', '')), { pos: { 0: [90, 600, 9] } }))
+    const b = withCls(entry(['Emma (Unabridged)/1.mp3', 'Emma (Unabridged)/2.mp3', 'Emma (Unabridged)/3.mp3'], { x: { 1: { title: 'Prologue' } } }))
+    const ix = createIndex(); ix.put(a); ix.put(b)
+    const [row] = group(build([a, b]), ix.run(parse('title:prologue', NOW)), h => h === a.h ? a : b).books
+    expect(row.item.versions).toHaveLength(2)
+    expect(row.chapters.map(c => [c.title, c.ref])).toEqual([['Prologue', { h: b.h, i: 1 }]])
+    expect(whyText(find('austen').books[0].why)).toBe('author: Jane Austen / Ann Reader')
+  })
+})

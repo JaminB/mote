@@ -9,6 +9,8 @@
 // or removing the plugin puts the item back where it was. When two enabled plugins claim one item, the
 // one installed first wins.
 
+import { retired } from './plugin-manifest.js'
+
 export const CONTRIBUTION_POINTS = ['search', 'tabs', 'media', 'settings', 'actions']
 export const RESERVED_POINTS = ['cast'] // documented seam; no plugin can contribute one yet
 
@@ -19,7 +21,8 @@ export const RESERVED_POINTS = ['cast'] // documented seam; no plugin can contri
 export function contributions (plugins) {
   const out = { tabs: [], search: [], media: [], actions: [] }
   for (const p of plugins) {
-    if (!p.rec.enabled || p.state === 'invalid') continue
+    // a retired one adds nothing in any state, also while its removal is pending
+    if (!p.rec.enabled || p.state === 'invalid' || retired(p.rec.id)) continue
     const { id, name, manifest } = p.rec
     const c = manifest.contributes
     for (const t of c.tabs) out.tabs.push({ pid: id, name, id: t.id, label: t.label })
@@ -45,7 +48,7 @@ export function leaves (claim) {
   return f => {
     const m = f?.m
     if (!m) return false
-    if (m.kind === 'audio') return from.has('music')
+    if (m.kind === 'audio') return from.has(m.type === 'chapter' ? 'audiobooks' : 'music')
     if (m.kind === 'video') return m.type === 'episode' ? from.has('shows') : from.has('movies')
     return false
   }

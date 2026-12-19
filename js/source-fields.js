@@ -440,7 +440,7 @@ export function applySupplied (ms, md) {
     mark(m)
   } else if ((md.kind === 'album' || md.kind === 'audiobook') && audio.length) {
     const album = md.album || md.title
-    const who = md.kind === 'audiobook' ? md.author || md.artist : md.albumArtist || md.artist
+    const who = md.kind === 'audiobook' ? md.author || md.artist : md.albumArtist || md.artist // books.js makes them chapters
     for (const m of audio) {
       if (album) m.album = album
       if (who) { m.albumArtist = who; if (!m.artist) m.artist = who }

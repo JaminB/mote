@@ -6,6 +6,8 @@ import { createPluginStore } from '../js/plugin-store.js'
 import { workerSource } from '../js/plugin-package.js'
 import { buildApi, createActivation, createBudget, ACTIVATION_MS } from '../js/plugin-api.js'
 import { validateManifest } from '../js/plugin-manifest.js'
+import { contributions } from '../js/plugin-registry.js'
+import { rowModel } from '../js/plugin-page.js'
 
 const H = 'a'.repeat(40)
 const manifest = (over = {}) => ({
@@ -642,5 +644,52 @@ describe('plugin host: memory follows what was stored', () => {
     await host.load()
     expect(host.list()).toEqual([])
     expect(await store.get('org.a.x')).toBeNull()
+  })
+})
+
+describe('plugin-host: a plugin Mote replaced', () => {
+  const id = 'io.github.jaminb.audiobooks'
+  const rec = (over = {}) => ({ id, name: 'Audiobooks', version: '1.3.0', enabled: true, installed: 1, manifest: validateManifest(manifest()).manifest, settings: {}, granted: { permissions: [], hosts: [] }, ...over })
+  const hostWith = async r => {
+    const store = createPluginStore(null)
+    await store.put(r)
+    const host = createPluginHost({ store, sandbox: () => { throw new Error('must not run') }, makeApi: () => ({}), workerSource: () => '', declarative: () => ({}) })
+    await host.load()
+    return host
+  }
+  it('cannot be installed again', () => {
+    const r = validateManifest({ ...manifest(), id })
+    expect(r.manifest).toBe(null)
+    expect(r.errors.join()).toMatch('part of Mote now')
+  })
+  it('stays listed but never runs or contributes, whatever state it was in, and can be removed', async () => {
+    for (const over of [{}, { ended: { reason: 'x', at: 1 } }]) {
+      const host = await hostWith(rec(over))
+      expect(host.get(id)).toMatchObject({ state: 'invalid', reason: expect.stringMatching('part of Mote now') })
+      expect(contributions(host.list()).tabs).toEqual([])
+      await expect(host.call(id, 'hello')).rejects.toThrow('part of Mote now')
+      expect(rowModel(host.list()[0])).toMatchObject({ canRestart: false, state: 'not needed any more' })
+      await host.remove(id)
+      expect(host.list()).toEqual([])
+    }
+  })
+  it('adds nothing while its removal is pending or has failed', async () => {
+    const store = createPluginStore(null)
+    await store.put(rec())
+    const broken = { ...store, remove: async () => { throw new Error('disk') }, finishRemovals: async () => [], pendingRemovals: async () => [id] }
+    const host = createPluginHost({ store: broken, sandbox: () => { throw new Error('must not run') }, makeApi: () => ({}), workerSource: () => '', declarative: () => ({}) })
+    await host.load()
+    expect(host.get(id).state).toBe('removing')
+    expect(contributions(host.list())).toMatchObject({ tabs: [], media: [] })
+    await expect(host.remove(id)).rejects.toThrow('disk')
+    expect(contributions(host.list())).toMatchObject({ tabs: [], media: [] })
+  })
+  it('turning it off and on does not bring it back', async () => {
+    const host = await hostWith(rec({ enabled: false }))
+    expect(host.get(id)).toMatchObject({ state: 'disabled', reason: null })
+    await host.setEnabled(id, true)
+    expect(host.get(id)).toMatchObject({ state: 'invalid', reason: expect.stringMatching('part of Mote now') })
+    await host.setEnabled(id, false)
+    expect(host.get(id)).toMatchObject({ state: 'disabled', reason: null })
   })
 })

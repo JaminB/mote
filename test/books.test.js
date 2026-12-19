@@ -1,0 +1,286 @@
+import { describe, it, expect } from 'vitest'
+import { parseBookName, markBooks, chapterOrder, chapterTitle, bookProgress, bookShelves, UNKNOWN_AUTHOR } from '../js/books.js'
+import { identifyAll, resolve } from '../js/naming.js'
+
+// files: paths, or [path, { l, x, ov }]
+function mark (files, name = '', md = null) {
+  const fs = files.map(f => Array.isArray(f) ? { p: f[0], l: 1e6, ...f[1] } : { p: f, l: 1e6 })
+  const ms = identifyAll(fs, name)
+  fs.forEach((f, i) => { f.m = resolve(ms[i], f.x, f.ov) })
+  markBooks(fs, { name, md })
+  return fs
+}
+const types = fs => fs.map(f => f.m.type)
+const of = f => ({ book: f.m.book, author: f.m.author, series: f.m.series, seriesIndex: f.m.seriesIndex })
+
+describe('books: what a name says', () => {
+  it.each([
+    ['Frank Herbert - Dune (Dune Chronicles #1) [Unabridged]', { author: 'Frank Herbert', title: 'Dune', series: 'Dune Chronicles', seriesIndex: 1 }],
+    ['Jane Austen - Emma (1815) [MP3 64kbps]', { author: 'Jane Austen', title: 'Emma', year: 1815 }],
+    ['Ann Leckie - Imperial Radch 02 - Ancillary Sword', { author: 'Ann Leckie', title: 'Ancillary Sword', series: 'Imperial Radch', seriesIndex: 2 }],
+    ['The_Expanse_Book_2', { title: 'The Expanse Book 2', series: 'The Expanse', seriesIndex: 2 }],
+    ['alice_in_wonderland_librivox', { title: 'Alice In Wonderland' }],
+    ['game_of_life_0911_librivox', { title: 'Game Of Life' }],
+    ['1601_0903_librivox', { title: '1601' }],
+    ['The.Time.Machine', { title: 'The Time Machine' }],
+    ['Emma by Jane Austen (read by Moira Fogarty)', { author: 'Jane Austen', title: 'Emma', narrator: 'Moira Fogarty' }],
+    ['Stand by Me', { title: 'Stand by Me' }],
+    ['02 - Fool Moon', { lead: 2, title: 'Fool Moon' }],
+    ['Book 1 - Storm Front', { lead: 1, title: 'Storm Front' }],
+    ['Book 3: Grave Peril', { lead: 3, title: 'Grave Peril' }],
+    ['', {}]
+  ])('%s', (name, want) => expect(parseBookName(name)).toEqual(want))
+  it('is quick on a long hostile name', () => {
+    const t = performance.now()
+    for (const s of ['(', ' - ', ' by A', 'a ', 'book ', '[1']) parseBookName(s.repeat(5000))
+    expect(performance.now() - t).toBeLessThan(500)
+  })
+})
+
+describe('books: what counts as an audiobook', () => {
+  const yes = (files, name, md) => expect(new Set(types(mark(files, name, md)))).toEqual(new Set(['chapter']))
+  const no = (files, name, md) => expect(new Set(types(mark(files, name, md)))).toEqual(new Set(['track']))
+  it('an m4b, a name that says so, a genre tag and LibriVox file names', () => {
+    yes(['Dune.m4b'], 'Dune')
+    yes(['01.mp3', '02.mp3'], 'Frank Herbert - Dune (Unabridged)')
+    yes(['Audiobooks/Emma/01.mp3'])
+    yes([['a/01.mp3', { x: { album: 'Dune Audiobook' } }]])
+    yes([['a/01.mp3', { x: { genre: 'Audiobook' } }]])
+    yes(['01', '02', '03'].map(n => `pride_${n}_austen_64kb.mp3`), 'pride')
+  })
+  it('a folder of numbered chapters, and long files nobody tagged as music', () => {
+    yes([1, 2, 3, 4].map(n => `Some Book/Chapter ${n}.mp3`))
+    yes([1, 2, 3].map(n => [`Some Book/Part ${n}.mp3`, { x: { dur: 2000 } }]))
+    yes([1, 2, 3].map(n => [`${n}.mp3`, { x: { dur: 1800 } }]), 'Talks')
+  })
+  it('leaves music alone', () => {
+    no([1, 2, 3, 4, 5].map(n => [`Band/Album/0${n} Song ${n}.mp3`, { x: { dur: 240 } }]))
+    no(['Chapter 1.mp3', 'Chapter 2.mp3'], 'Two chapters')
+    no(['a/Chapter 1.mp3', 'b/Chapter 2.mp3', 'c/Chapter 3.mp3'], 'scattered')
+    no([1, 2, 3].map(n => [`Suite/Part ${n}.mp3`, { x: { dur: 200 } }])) // pieces of a song
+    no([1, 2, 3].map(n => `Suite/Part ${n}.mp3`)) // nothing says how long they are
+    no([1, 2, 3].map(n => [`Mixes/${n}.mp3`, { x: { dur: 3600, genre: 'House' } }]))
+    no(['a', 'b', 'c'].map(n => `concert/01_song_${n}_64kb.mp3`)) // the Archive's smaller copies of a concert
+    no(['Band - Bookends/01.mp3', 'Band - Bookends/02.mp3', 'Band - Bookends/03.mp3'])
+  })
+  it('what a source supplied decides, and the user over it', () => {
+    yes(['a/01.mp3'], 'a', { kind: 'audiobook', title: 'Emma' })
+    no([1, 2, 3].map(n => `Some Book/Chapter ${n}.mp3`), '', { kind: 'album', title: 'LP' })
+    no([['Dune.m4b', { ov: { type: 'track' } }]], 'Dune')
+    const [f] = mark([['Band/LP/01 x.mp3', { ov: { type: 'chapter', title: 'Emma', author: 'Jane Austen', series: 'S', seriesIndex: 2, narrator: 'N', year: 1815 } }]], '', { kind: 'album', title: 'LP' })
+    expect(f.m).toMatchObject({ type: 'chapter', book: 'Emma', author: 'Jane Austen', series: 'S', seriesIndex: 2, narrator: 'N', year: 1815, override: true })
+  })
+  it('touches only audio, and nothing without any', () => {
+    expect(types(mark(['Dune (2021).mkv', 'Dune.m4b'], 'Dune Audiobook'))).toEqual(['movie', 'chapter'])
+    expect(() => markBooks([null, { p: 'x.txt', m: { kind: 'text' } }])).not.toThrow()
+  })
+})
+
+describe('books: whose book it is', () => {
+  it('reads author, title and series from the folders', () => {
+    expect(of(mark(['Jane Austen/Emma/Chapter 1.m4b'])[0])).toMatchObject({ book: 'Emma', author: 'Jane Austen', series: undefined })
+    expect(of(mark(['Jim Butcher/Dresden Files/02 - Fool Moon/01.m4b'])[0])).toEqual({ book: 'Fool Moon', author: 'Jim Butcher', series: 'Dresden Files', seriesIndex: 2 })
+    expect(of(mark(['Jim Butcher - Dresden Files/Book 2 - Fool Moon/01.m4b'])[0])).toEqual({ book: 'Fool Moon', author: 'Jim Butcher', series: 'Dresden Files', seriesIndex: 2 })
+    expect(of(mark(['Jim Butcher/Dresden Files/Fool Moon/01.m4b'])[0])).toMatchObject({ book: 'Fool Moon', author: 'Jim Butcher', series: 'Dresden Files' })
+    expect(of(mark(['Audiobooks/Emma/01.mp3'])[0])).toMatchObject({ book: 'Emma', author: undefined }) // a shelf is nobody
+    expect(of(mark(['Emma.m4b'], 'Jane Austen - Emma')[0])).toMatchObject({ book: 'Emma', author: 'Jane Austen' })
+    expect(of(mark(['01.mp3', '02.mp3'], 'Jane Austen - Emma (Unabridged)')[0])).toMatchObject({ book: 'Emma', author: 'Jane Austen' })
+  })
+  it('file names < supplied < tags < the user', () => {
+    const md = { kind: 'audiobook', title: 'Supplied', author: 'Supplied Author', narrator: 'N', series: 'S', seriesIndex: 3, year: 1900 }
+    const names = ['A B - Named/01.mp3', 'A B - Named/02.mp3']
+    expect(mark(names, '', md)[0].m).toMatchObject({ book: 'Supplied', author: 'Supplied Author', narrator: 'N', series: 'S', seriesIndex: 3, year: 1900 })
+    const tagged = names.map(p => [p, { x: { album: 'Tagged (Unabridged)', albumArtist: 'Tagged Author', artist: 'Reader' } }])
+    expect(mark(tagged, '', md).map(f => [f.m.book, f.m.author])).toEqual([['Tagged', 'Tagged Author'], ['Tagged', 'Tagged Author']])
+    tagged[0][1].ov = { type: 'chapter', title: 'Mine' }
+    expect(mark(tagged, '', md).map(f => [f.m.book, f.m.author])).toEqual([['Mine', 'Tagged Author'], ['Mine', 'Tagged Author']])
+  })
+  it('a source that names only the album names the book', () => {
+    expect(mark(['a/01.mp3'], '', { kind: 'audiobook', album: 'Emma' })[0].m.book).toBe('Emma')
+  })
+  it('a field the user emptied stays empty', () => {
+    const p = 'Jane Austen - Saga 02 - Emma (read by Ann Reader) (1815)/01.mp3'
+    expect(mark([[p, { ov: { type: 'chapter' } }]])[0].m).toMatchObject({ author: 'Jane Austen', series: 'Saga', seriesIndex: 2, narrator: 'Ann Reader', year: 1815 })
+    const { m } = mark([[p, { ov: { type: 'chapter', author: '', series: '', seriesIndex: '', narrator: '', year: '' } }]])[0]
+    expect([m.book, m.author, m.series, m.seriesIndex, m.narrator, m.year]).toEqual(['Emma', undefined, undefined, undefined, undefined, undefined])
+  })
+  it('one artist on every chapter is the author; several are readers, and LibriVox is nobody', () => {
+    const tag = artists => artists.map((artist, i) => [`Emma Audiobook/0${i + 1}.mp3`, { x: { artist, album: 'Emma' } }])
+    expect(mark(tag(['Jane Austen', 'Jane Austen']))[0].m.author).toBe('Jane Austen')
+    expect(mark(tag(['Ann', 'Bob']))[0].m.author).toBe(undefined)
+    expect(mark(tag(['LibriVox', 'LibriVox']))[0].m.author).toBe(undefined)
+  })
+  it('tags read one file at a time never split a book', () => {
+    const fs = mark([['Emma Audiobook/01.mp3', { x: { album: 'Emma' } }], 'Emma Audiobook/02.mp3'])
+    expect(fs.map(f => [f.m.book, f.m.unit])).toEqual([['Emma', fs[1].m.unit], ['Emma', fs[1].m.unit]])
+  })
+})
+
+describe('books: which files belong together', () => {
+  const units = fs => new Set(fs.map(f => f.m.unit)).size
+  const names = fs => [...new Set(fs.map(f => f.m.book))]
+  it('each folder is a book; discs are not', () => {
+    expect(names(mark(['Saga Audiobooks/01 - One/a.mp3', 'Saga Audiobooks/02 - Two/a.mp3']))).toEqual(['One', 'Two'])
+    expect(units(mark(['Emma (Unabridged)/CD 1/01.mp3', 'Emma (Unabridged)/CD 2/01.mp3']))).toBe(1)
+  })
+  it('a folder of whole books is one book per file, by tags or by size', () => {
+    const big = { l: 200e6 }
+    const fs = mark([['Jim Butcher/01 - Storm Front.m4b', big], ['Jim Butcher/02 - Fool Moon.m4b', big]])
+    expect(names(fs)).toEqual(['Storm Front', 'Fool Moon'])
+    expect(of(fs[0])).toMatchObject({ author: 'Jim Butcher', series: undefined })
+    expect(of(mark([['A B/Saga/01 - One.m4b', big], ['A B/Saga/02 - Two.m4b', big]])[1])).toEqual({ book: 'Two', author: 'A B', series: 'Saga', seriesIndex: 2 })
+    expect(names(mark([['x/1.m4b', { x: { album: 'One' } }], ['x/2.m4b', { x: { album: 'Two' } }]]))).toEqual(['One', 'Two'])
+    expect(names(mark([['Emma/Emma part 1.m4b', big], ['Emma/Emma part 2.m4b', big]]))).toEqual(['Emma'])
+    expect(names(mark([['Emma/Opening.m4b', { l: 5e6 }], ['Emma/Closing.m4b', { l: 5e6 }]]))).toEqual(['Emma'])
+  })
+  it('the same chapters in several formats are versions of one book (Internet Archive items)', () => {
+    const fs = mark(['01', '02', '03'].flatMap(n => [`emma_lv/emma_${n}_austen_64kb.mp3`, `emma_lv/emma_${n}_austen.mp3`, `emma_lv/emma_${n}_austen.ogg`]))
+    expect(units(fs)).toBe(3)
+    expect(names(fs)).toHaveLength(1)
+    const m4b = mark(['x/ch_01.mp3', 'x/ch_02.mp3', 'x/ch_03.mp3', 'x/Whole.m4b'])
+    expect(units(m4b)).toBe(2)
+    expect(names(m4b)).toHaveLength(1)
+    expect(units(mark(['Emma (Unabridged)/1.mp3', 'Emma (Unabridged)/2.ogg']))).toBe(1) // not a second copy of anything
+  })
+})
+
+describe('books: chapters', () => {
+  it('in path order, or by complete tags', () => {
+    const c = (p, track, disc) => ({ p, x: { track, disc } })
+    expect(chapterOrder([c('Chapter 10'), c('Chapter 2'), c('Chapter 1')]).map(f => f.p)).toEqual(['Chapter 1', 'Chapter 2', 'Chapter 10'])
+    expect(chapterOrder([c('a', 2, 1), c('b', 1, 2), c('c', 1, 1)]).map(f => f.p)).toEqual(['c', 'a', 'b'])
+    expect(chapterOrder([c('b', 1), c('a', 1)]).map(f => f.p)).toEqual(['a', 'b'])
+  })
+  it('real LibriVox names: numbers, not file names, until tags say more', async () => {
+    const { build } = await import('../js/catalog.js')
+    const { entry } = await import('./fixtures.js')
+    const n = 'art_of_war_librivox'
+    const files = ['01-02', '03-04', '05-06'].flatMap(c => ['.mp3', '.ogg', '_64kb.mp3'].map(x => `${n}/art_of_war_${c}_sun_tzu${x}`))
+    const show = x => build([entry([...files, n + '/ArtOfWar-64kb_librivox.m4b'], { n, x })]).books.map(b => [b.title, b.versions.length, b.chapters.map(c => c.title)])
+    expect(show()).toEqual([['Art Of War', 4, ['Chapter 1', 'Chapter 2', 'Chapter 3']]])
+    const tags = Object.fromEntries(files.map((_, i) => [i, { album: 'The Art of War', artist: 'Sun Tzu', title: i % 2 ? 'art_of_war_01' : '1 Laying Plans' }]))
+    expect(show(tags)[0][2]).toEqual(['1 Laying Plans', 'Chapter 2', '1 Laying Plans'])
+  })
+  it('titles: the tag, else what the file name adds', () => {
+    const t = (p, x, n = 4, count = 9) => chapterTitle({ p, x, m: { book: 'Emma', author: 'Jane Austen' } }, n, count)
+    expect(t('a/04.mp3', { title: 'The Ball' })).toBe('The Ball')
+    expect(t('a/04.mp3', { title: 'Emma' })).toBe('Chapter 4')
+    expect(t('a/Jane Austen - Emma - 04 - The Ball.mp3')).toBe('The Ball')
+    expect(t('a/emma_04_austen_64kb.mp3')).toBe('Chapter 4')
+    expect(t('a/emma_04_austen.mp3')).toBe('Chapter 4')
+    expect(t('Emma.m4b', undefined, 1, 1)).toBe('Emma')
+  })
+})
+
+describe('books: progress', () => {
+  const c = (dur, pos = null, w = 0) => ({ dur, pos, w })
+  it('not started, part way, and on to the next chapter', () => {
+    expect(bookProgress([])).toMatchObject({ started: false })
+    expect(bookProgress([c(100), c(100)])).toEqual({ done: 0, at: 0, t: 0, started: false, finished: false, left: null })
+    expect(bookProgress([c(100, null, 1), c(100, [30, 100, 2]), c(100)])).toEqual({ done: 130 / 300, at: 1, t: 30, started: true, finished: false, left: 170 })
+    expect(bookProgress([c(100, null, 1), c(100, null, 3), c(100)])).toMatchObject({ at: 2, t: 0 })
+  })
+  it('a chapter finished after another was left part way: goes on after the finished one', () => {
+    expect(bookProgress([c(100, [40, 100, 5]), c(100, null, 9), c(100)])).toMatchObject({ at: 2, t: 0 })
+    expect(bookProgress([c(100, [40, 100, 5]), c(100, null, 9)])).toMatchObject({ at: 0, t: 40 }) // wraps round
+  })
+  it('finished, and heard again', () => {
+    expect(bookProgress([c(100, null, 1), c(100, null, 2)])).toEqual({ done: 1, at: 0, t: 0, started: true, finished: true, left: 0 })
+    expect(bookProgress([c(100, [30, 100, 9], 1), c(100, null, 2)])).toMatchObject({ at: 0, t: 30, finished: false })
+  })
+  it('weighs chapters by length only when every length is known', () => {
+    expect(bookProgress([c(null, [300, 600, 1]), c(), c()])).toMatchObject({ done: 0.5 / 3, left: null })
+    expect(bookProgress([c(600, [300, 600, 1]), c(200)])).toMatchObject({ done: 300 / 800, left: 500 })
+    expect(bookProgress([c(null, [5, 0, 1]), c()])).toMatchObject({ done: 0, at: 0, t: 5 })
+  })
+  it('a book in one long file is not finished with half an hour to go', () => {
+    expect(bookProgress([c(60000, [58500, 60000, 1])])).toMatchObject({ finished: false, t: 58500, left: 1500 })
+    expect(bookProgress([c(60000, [59970, 60000, 1])])).toMatchObject({ finished: true })
+  })
+})
+
+describe('books: shelves', () => {
+  it('by author or series, in order, the nameless last', () => {
+    const b = (title, author, series, seriesIndex) => ({ title, sortTitle: title.toLowerCase(), author, series, seriesIndex })
+    const list = [b('B', 'Zed'), b('A', 'Amy'), b('Two', 'Amy', 'Saga', 2), b('One', 'Amy', 'Saga', 1), b('Lone', UNKNOWN_AUTHOR), b('Extra', 'Amy', 'saga')]
+    const s = by => bookShelves(list, by).map(g => [g.name, g.books.map(x => x.title)])
+    expect(s('author')).toEqual([['Amy', ['A', 'Extra', 'One', 'Two']], ['Zed', ['B']], [UNKNOWN_AUTHOR, ['Lone']]])
+    expect(s('series')).toEqual([['Saga', ['One', 'Two', 'Extra']], ['not in a series', ['A', 'B', 'Lone']]])
+  })
+})
+
+describe('books in the catalog', async () => {
+  const { build, find, refOf } = await import('../js/catalog.js')
+  const { onDeck, recentlyAdded, playlist, filterItems } = await import('../js/shelves.js')
+  const { entry } = await import('./fixtures.js')
+  const labels = await import('../js/labels.js')
+  const paths = [1, 2, 3].map(n => `Jane Austen - Emma (1815)/Chapter ${n}.mp3`)
+  const x = { 0: { dur: 600 }, 1: { dur: 600 }, 2: { dur: 600 } }
+
+  it('a book is its own item, not music', () => {
+    const e = entry(paths, { x, th: 'pic' })
+    const cat = build([e, entry(['Band/LP/01 a.mp3'])])
+    expect(cat.albums.map(a => a.title)).toEqual(['LP'])
+    expect(cat.books).toHaveLength(1)
+    expect(cat.books[0]).toMatchObject({ kind: 'book', id: 'jane-austen~emma', title: 'Emma', author: 'Jane Austen', year: 1815, dur: 1800, watched: false, th: 'pic' })
+    expect(cat.books[0].chapters.map(c => [c.n, c.title, c.ref.i])).toEqual([[1, 'Chapter 1', 0], [2, 'Chapter 2', 1], [3, 'Chapter 3', 2]])
+    expect(refOf(cat, e.h, 1)).toEqual({ kind: 'book', item: find(cat, 'book', 'jane-austen~emma') })
+    expect(recentlyAdded(cat).map(i => i.kind).sort()).toEqual(['album', 'book'])
+  })
+  it('a book with no letters in its name falls back to the file, and no author is said to be unknown', () => {
+    const e = entry(['!!!.m4b'], { n: '!!!' })
+    expect(build([e]).books[0]).toMatchObject({ id: e.h + ':0', author: UNKNOWN_AUTHOR })
+  })
+  it('two recordings are versions: the one last listened to leads, chapters are never mixed', () => {
+    const a = entry(paths, { x })
+    const b = entry(['Jane Austen - Emma.m4b'], { n: 'Jane Austen - Emma' })
+    let cat = build([a, b])
+    expect(cat.books).toHaveLength(1)
+    expect(cat.books[0].versions.map(v => v.ext)).toEqual(['MP3', 'M4B'])
+    b.pos = { 0: [500, 9000, 50] }
+    cat = build([a, b])
+    expect(cat.books[0].versions.map(v => v.ext)).toEqual(['M4B', 'MP3'])
+    expect(cat.books[0].chapters).toHaveLength(1)
+    expect(labels.recordingLine(cat.books[0].versions[1])).toBe('3 chapters · 30 min · MP3')
+    expect(playlist(cat, { h: a.h, i: 1 }).map(r => r.i)).toEqual([0, 1, 2])
+  })
+  it('names the reader of the recording shown, never of another', () => {
+    const p = ['Alice Able', 'Bob Baker'].map(r => `Jane Austen/Emma (read by ${r})/Chapter 1.mp3`)
+    const of = (files, pos) => build([entry(files, { pos })]).books.map(b => b.narrator)
+    expect(of(p, { 1: [100, 600, 5] })).toEqual(['Bob Baker'])
+    expect(of(p, { 0: [100, 600, 5] })).toEqual(['Alice Able'])
+    expect(of([p[0], 'Jane Austen/Emma (Unabridged)/Chapter 1.mp3'], { 1: [100, 600, 5] })).toEqual([undefined])
+  })
+  it('continue: part way or between chapters, not after a misclick or the end', () => {
+    const now = 1e12; const at = now / 1000 - 60
+    const deck = (pos, w) => onDeck(build([entry(paths, { x, pos, w })]), now)
+    expect(deck()).toEqual([])
+    expect(deck({ 0: [20, 600, at] })).toEqual([])
+    const [d] = deck({ 1: [300, 600, at] }, { 0: at - 9 })
+    expect(d).toMatchObject({ kind: 'book', t: 300, d: 600, left: 900, done: 0.5, ref: { i: 1 } })
+    expect(labels.deckLine(d)).toBe('chapter 2 of 3 · 15 min left')
+    expect(deck(undefined, { 0: at })[0]).toMatchObject({ t: 0, ref: { i: 1 } })
+    expect(deck(undefined, { 0: at, 1: at, 2: at })).toEqual([])
+    expect(labels.deckLine(onDeck(build([entry(['A B - Emma.m4b'], { pos: { 0: [100, 0, at] } })]), now)[0])).toBe('in progress')
+  })
+  it('lines for the book page and its tile', () => {
+    const at = 5
+    const b = (o = {}) => build([entry(paths, { x, ...o })]).books[0]
+    expect(labels.bookLine({ ...b(), narrator: 'N' })).toBe('Jane Austen · read by N · 1815 · 3 chapters · 30 min')
+    expect(labels.bookTileLine(b())).toBe('Jane Austen')
+    expect(labels.heardLine(b())).toBe('')
+    const half = b({ pos: { 1: [300, 600, at] }, w: { 0: 1 } })
+    expect(labels.bookTileLine(half)).toBe('Jane Austen · 50%')
+    expect(labels.heardLine(half)).toBe('50% heard · chapter 2 of 3 · 15 min left')
+    const all = b({ w: { 0: 1, 1: 2, 2: 3 } })
+    expect([labels.bookTileLine(all), labels.heardLine(all)]).toEqual(['Jane Austen · finished', 'finished'])
+    expect(filterItems([all, half], { unwatched: true })).toEqual([half])
+    expect(labels.heardLine(build([entry(['!.m4b'], { pos: { 0: [30, 0, at] } })]).books[0])).toBe('started')
+    expect(labels.bookTileLine({ ...b(), author: UNKNOWN_AUTHOR, series: 'S' })).toBe('S')
+    expect(labels.seriesLine({ series: 'S', seriesIndex: 2 })).toBe('S, book 2')
+    expect([labels.seriesLine({ series: 'S' }), labels.seriesLine({})]).toEqual(['S', ''])
+    expect(labels.playingLine({ type: 'chapter', author: 'A', book: 'B', artist: 'x' })).toBe('A · B')
+    expect(labels.playingLine({ type: 'track', artist: 'A', album: 'B' })).toBe('A · B')
+    expect(labels.listState('audiobooks', { f: 'series', sort: 'played' })).toMatchObject({ tab: 'series', sort: 'played' })
+  })
+})

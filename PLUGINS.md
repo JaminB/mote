@@ -117,7 +117,7 @@ Unknown fields are refused, so a typo never passes silently.
 |---|---|
 | `mote` | `1` |
 | `id` | lowercase reverse-DNS name, at most 64 characters, `[a-z0-9]` labels (later labels may contain `-`); the first label must not be a Windows device name (`con`, `prn`, `aux`, `nul`, `com0`–`com9`, `lpt0`–`lpt9`) |
-| `name`, `description`, `author`, `license` | text with visible characters and no control, direction (bidi), zero-width or other invisible characters, nor line or paragraph separators (name ≤ 40, description ≤ 300, author ≤ 80). A name or label that reads as Mote's own (`mote`, `home`, `movies`, `shows`, `music`, `files`, `plugins`, `search`, `library`, `settings`, `bridge`, `open`, ignoring case, spaces and punctuation) is refused |
+| `name`, `description`, `author`, `license` | text with visible characters and no control, direction (bidi), zero-width or other invisible characters, nor line or paragraph separators (name ≤ 40, description ≤ 300, author ≤ 80). A name or label that reads as Mote's own (`mote`, `home`, `movies`, `shows`, `music`, `audiobooks`, `files`, `plugins`, `search`, `library`, `settings`, `bridge`, `open`, ignoring case, spaces and punctuation) is refused |
 | `homepage` | optional, an https address |
 | `version` | semver `MAJOR.MINOR.PATCH` (an optional `-pre` part) |
 | `main` | the file whose `module.exports` is the plugin; must be in `files`. Left out only by a plugin made of source definitions (SOURCES.md), which may then ask only for `net`, `search`, `ui` and `trackers` |
@@ -164,7 +164,7 @@ installed one. Nothing is ever installed or updated automatically.
 |---|---|---|---|
 | `search` | ≤ 4 `{ id, label }` | `search` | a section of results on Mote's search page, after the library's own, named after the plugin |
 | `tabs` | ≤ 2 `{ id, label }` | `ui` | a tab after Mote's own, set apart and attributed, at `#/x/<plugin id>/<tab id>/...` |
-| `media` | ≤ 2 `{ id, label, tab?, from }` | `media` (+ `library.read`) | a media type: items the plugin claims leave `from` (`music`, `movies`, `shows`) while it is on |
+| `media` | ≤ 2 `{ id, label, tab?, from }` | `media` (+ `library.read`) | a media type: items the plugin claims leave `from` (`music`, `movies`, `shows`, `audiobooks`) while it is on |
 | `settings` | ≤ 16 `{ key, label, type, default, options?, hint? }` | `ui` | a settings form in the plugins section; `type` is `text`, `number`, `toggle` or `select` |
 | `actions` | ≤ 4 `{ id, label, on: "torrent" }` | `ui` | a button on a torrent's page |
 | `sources` | ≤ 8 `.json` files of the package | `net` | source definitions Mote runs itself ([SOURCES.md](SOURCES.md)). A `search` entry may add `"source": "<definition id>"`, and a tab may be `"shelves": [{ "source", "list" }]` (≤ 6) instead of code |
@@ -296,8 +296,9 @@ Reference plugins:
   sent. The Archive seeds over BitTorrent, not WebRTC, so in practice these play through the bridge.
   Searches ask only for items with a torrent, most downloaded first (the Archive's default relevance put
   podcasts that mention a film before the film).
-* `plugins/audiobooks`: an audiobook media type and tab: shelves by author or series, chapters, resume,
-  playback speed, and LibriVox search on the Internet Archive.
+
+Audiobooks were a plugin (`io.github.jaminb.audiobooks`) and are now a section of Mote itself. That id is
+retired: it cannot be installed, and a copy already installed is listed as not needed and never runs.
 
 Plugins must follow Mote's content rule: never bundle, link or hard-code copyrighted content or sites
 that exist to distribute it.

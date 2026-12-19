@@ -1,10 +1,11 @@
-// The catalog: movies, shows -> seasons -> episodes, artists -> albums -> tracks, built from the
+// The catalog: movies, shows -> seasons -> episodes, artists -> albums -> tracks, books -> chapters, built from the
 // library's entries and their derived file metadata (f.m). Pure and never stored: it is rebuilt
 // whenever the library changes, so a removed torrent disappears from every group at once.
 //
 // A Ref is { h, i }: torrent hash + file index. Items keep `refs` (every file that makes them up).
 import { slug, sortTitle, subtitlesFor, applyOverride } from './naming.js'
-import { clean, RX } from './infer.js'
+import { clean, RX, extOf } from './infer.js'
+import { chapterOrder, chapterTitle, bookProgress, UNKNOWN_AUTHOR } from './books.js'
 
 export { applyOverride }
 export const UNKNOWN_SHOW = 'Unknown show'
@@ -21,8 +22,8 @@ const maxOf = xs => xs.length ? Math.max(...xs) : 0
 // opts.skip(e, f): true for a file a plugin's media type has claimed (plugin-registry.js); it then
 // shows only in that plugin's tab.
 export function build (entries, opts = {}) {
-  const cat = { movies: [], shows: [], artists: [], albums: [], collections: [], others: [], byId: new Map(), byRef: new Map(), entries: new Map() }
-  const movieGroups = new Map(); const showGroups = new Map(); const extras = []; const tracks = []
+  const cat = { movies: [], shows: [], artists: [], albums: [], books: [], collections: [], others: [], byId: new Map(), byRef: new Map(), entries: new Map() }
+  const movieGroups = new Map(); const showGroups = new Map(); const extras = []; const tracks = []; const chapters = []
   for (const e of entries || []) {
     if (!e?.files) continue
     cat.entries.set(e.h, e)
@@ -36,6 +37,7 @@ export function build (entries, opts = {}) {
         else if (m.type === 'extra') extras.push(x)
         else other(cat, x)
       } else if (m.kind === 'audio' && m.type === 'track') tracks.push(x)
+      else if (m.kind === 'audio' && m.type === 'chapter') chapters.push(x)
     })
   }
   mergeUndated(movieGroups, list => slug(list[0].m.title))
@@ -44,6 +46,7 @@ export function build (entries, opts = {}) {
   for (const [id, list] of showGroups) add(cat, 'show', show(id, list))
   for (const x of extras) attachExtra(cat, x)
   music(cat, tracks)
+  books(cat, chapters)
   collections(cat, movieGroups)
   art(cat)
   return cat
@@ -308,6 +311,67 @@ function mostCommon (xs) {
   const n = new Map()
   for (const x of xs) if (x) n.set(x, (n.get(x) || 0) + 1)
   return [...n].sort((a, b) => b[1] - a[1])[0]?.[0]
+}
+
+/* ------------------------------------------------------------------- books */
+
+// Chapters of one title by one author are one book, whatever torrent they came from. Each recording
+// (a torrent's folder, or one format in it) is a version: the book shows and resumes the one last
+// listened to, else the best. Chapters of two recordings are never mixed.
+function books (cat, chapters) {
+  const groups = new Map()
+  for (const x of chapters) push(groups, x.m.bookId || refKey(x.e.h, x.i), x)
+  for (const [id, list] of groups) {
+    const units = new Map()
+    for (const x of list) push(units, x.e.h + '|' + x.m.unit, x)
+    const versions = [...units.values()].map(recording).sort((a, b) =>
+      b.lastPlayed - a.lastPlayed || (a.ext === 'OGG') - (b.ext === 'OGG') || (b.chapters.length > 1) - (a.chapters.length > 1) || b.size - a.size)
+    const v = versions[0]
+    const shown = list.find(x => x.e.h === v.parts[0].h && x.i === v.parts[0].i).m
+    const first = k => shown[k] ?? list.find(x => x.m[k] != null)?.m[k]
+    const progress = bookProgress(v.chapters)
+    add(cat, 'book', {
+      kind: 'book',
+      id,
+      title: first('book'),
+      sortTitle: sortTitle(first('book')),
+      author: first('author') || UNKNOWN_AUTHOR,
+      series: first('series'),
+      seriesIndex: first('seriesIndex'),
+      narrator: shown.narrator, // this recording's reader, never another's
+      year: first('year'),
+      versions,
+      chapters: v.chapters,
+      dur: v.dur,
+      refs: list.map(x => ({ h: x.e.h, i: x.i })),
+      th: list.map(x => x.f.th).find(Boolean),
+      added: minOf(list.map(x => x.e.added || 0)),
+      progress,
+      watched: progress.finished,
+      lastPlayed: v.lastPlayed
+    })
+  }
+}
+
+function recording (xs) {
+  const byPath = new Map(xs.map(x => [x.f.p, x]))
+  const list = chapterOrder(xs.map(x => ({ p: x.f.p, x: x.f.x, m: x.m })))
+  const chapters = list.map((c, n) => {
+    const { e, f, i, m } = byPath.get(c.p)
+    const pos = e.pos?.[i] || null
+    const w = e.w?.[i] || 0
+    const ref = { h: e.h, i }
+    return { ref, n: n + 1, title: chapterTitle(c, n + 1, list.length), dur: m.dur || pos?.[1] || undefined, pos, w, size: f.l || 0 }
+  })
+  return {
+    parts: chapters.map(c => c.ref),
+    chapters,
+    ext: extOf(list[0].p).toUpperCase(),
+    size: chapters.reduce((s, c) => s + c.size, 0),
+    // the running time only when every chapter's is known: part of it would read as the whole
+    dur: chapters.every(c => c.dur) ? chapters.reduce((s, c) => s + c.dur, 0) : undefined,
+    lastPlayed: maxOf(chapters.map(c => Math.max(c.pos?.[2] || 0, c.w)))
+  }
 }
 
 /* ------------------------------------------------------------- collections */
