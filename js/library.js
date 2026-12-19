@@ -130,6 +130,7 @@ function entryOf (e, v1) {
   } else delete out.pos
   for (const k of ['w', 'ov']) if (!isObj(out[k])) delete out[k]
   if ('pa' in out) { const pa = annotationsOf(out.pa); if (pa) out.pa = pa; else delete out.pa }
+  if ('by' in out && !(typeof out.by === 'string' && out.by.length <= 64 && PLUGIN_ID.test(out.by))) delete out.by
   return out
 }
 
@@ -804,6 +805,9 @@ export function clearAnnotations (pid) {
   return n
 }
 export const annotatedBy = pid => [...items.values()].filter(e => e.pa?.[pid] !== undefined).length
+// Items a plugin added (`by`, set by the page when a plugin adds or opens a torrent) that were never
+// opened or played since: what removing the plugin offers to remove with it.
+export const unopenedBy = pid => [...items.values()].filter(e => e.by === pid && e.opened <= e.added && !(e.pos && Object.keys(e.pos).length)).map(e => e.h)
 
 /* ------------------------------------------------------------ export/import */
 

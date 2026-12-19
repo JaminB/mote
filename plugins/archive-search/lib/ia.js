@@ -20,15 +20,11 @@ exports.searchUrl = function (text, page, extra) {
 const first = v => Array.isArray(v) ? v[0] : v
 const text = v => typeof first(v) === 'string' ? first(v).trim() : ''
 
-// Every archive.org item has a torrent named after its identifier, tracked by the Archive's two
-// trackers and web-seeded from its download URLs.
+// Every archive.org item has a torrent. Mote keeps only the info-hash and the name of a link a plugin
+// hands it (and trackers from its own public list), so the Archive's trackers and web seeds are not
+// sent: peers come from Mote's default trackers and, with the bridge, the DHT.
 exports.magnet = function (doc) {
-  const p = ['xt=urn:btih:' + doc.btih.toLowerCase(), 'dn=' + encodeURIComponent(text(doc.title) || doc.identifier)]
-  p.push('tr=' + encodeURIComponent('http://bt1.archive.org:6969/announce'))
-  p.push('tr=' + encodeURIComponent('http://bt2.archive.org:6969/announce'))
-  p.push('ws=' + encodeURIComponent('https://archive.org/download/'))
-  p.push('xs=' + encodeURIComponent('https://archive.org/download/' + doc.identifier + '/' + doc.identifier + '_archive.torrent'))
-  return 'magnet:?' + p.join('&')
+  return 'magnet:?xt=urn:btih:' + doc.btih.toLowerCase() + '&dn=' + encodeURIComponent(text(doc.title) || doc.identifier)
 }
 
 /** One page of results. -> { docs, more } (docs without a torrent are left out) */

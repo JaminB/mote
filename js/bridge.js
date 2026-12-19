@@ -1,7 +1,8 @@
 // Adapter: makes the local Rust bridge look like the small slice of the WebTorrent API
 // the app uses (torrent: infoHash/ready/files/numPeers/…; file: path/length/stream()/streamURL).
 import { parseMagnet } from './codec.js'
-import { bridgeMessage } from './plugin-net.js'
+import { bridgeMessage, readCapped } from './plugin-net.js'
+import { ZIP_LIMITS } from './plugin-zip.js'
 
 export const KEY = 'mote:bridge' // the pairing; app.js listens for it changing in another tab
 if (!localStorage.getItem(KEY) && localStorage.getItem('magnetic:bridge')) { // pre-rename pairing
@@ -182,6 +183,14 @@ export const plugins = {
   fetch: req => fetch(cfg.base + '/fetch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(req) }),
   list: () => pcall('/plugins').then(r => Array.isArray(r?.plugins) ? r.plugins : []),
   put: (id, zip) => pcall('/plugins/' + encodeURIComponent(id), { method: 'PUT', headers: { 'Content-Type': 'application/zip' }, body: zip }),
-  get: id => pcall('/plugins/' + encodeURIComponent(id), undefined, true),
+  // a package is at most 2 MiB: read no more than that, whatever the bridge sends
+  get: async id => {
+    if (!cfg) throw Object.assign(new Error('no bridge'), { status: 0 })
+    const r = await fetch(cfg.base + '/plugins/' + encodeURIComponent(id))
+    if (!r.ok) throw Object.assign(new Error(bridgeMessage(await r.text().catch(() => '')) || 'bridge responded ' + r.status), { status: r.status })
+    const { bytes, truncated } = await readCapped(r.body, ZIP_LIMITS.bytes)
+    if (truncated) throw new Error('the package on the bridge’s disk is larger than 2 MiB')
+    return bytes
+  },
   del: id => pcall('/plugins/' + encodeURIComponent(id), { method: 'DELETE' })
 }

@@ -74,7 +74,13 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    whatever its source (zip, repository, bridge disk), and nothing is installed or updated without the
    consent dialog; an update that adds a permission or host asks again. Network access goes only to
    declared https hosts (`plugin-net.js`), without credentials or referrer; through the bridge only via
-   `/fetch`, which refuses private addresses. `cast` and `lan` are reserved and refused. Never add an
+   `/fetch` with the plugin's declared `hosts` (checked on every redirect), which refuses private addresses.
+   Plugin messages are walked as trees with node and depth caps before anything reads them. Every link
+   from a plugin goes through `reduceMagnet` / `reduceLink` (`plugin-page.js`): info-hash, plain name and
+   `KNOWN_TRACKERS` only; never pass a plugin's trackers, web seeds or other URLs to the engine and never
+   merge them into an existing item. Anything the user sees happen (open, play, navigate, warm/keep)
+   needs a fresh press in that plugin's own UI (`createActivation`). A plugin that ended badly is not
+   auto-started, and a load at `#/plugins` starts none. `cast` and `lan` are reserved and refused. Never add an
    API call without a permission, a limit and tests for the refusing case; never widen the sandbox or
    the CSP; a change to any of these needs the hostile-plugin browser check (below) run again.
 

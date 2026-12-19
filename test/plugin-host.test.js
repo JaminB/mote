@@ -4,7 +4,7 @@ import { runPlugin, fakeDeps, packageOf, nodeSandbox } from './pluginkit.js'
 import { createPluginHost, pick, START_WAIT } from '../js/plugin-host.js'
 import { createPluginStore } from '../js/plugin-store.js'
 import { workerSource } from '../js/plugin-package.js'
-import { buildApi } from '../js/plugin-api.js'
+import { buildApi, createActivation, createBudget, ACTIVATION_MS } from '../js/plugin-api.js'
 import { validateManifest } from '../js/plugin-manifest.js'
 
 const H = 'a'.repeat(40)
@@ -122,23 +122,80 @@ describe('plugin host: a plugin end to end', () => {
   it('drives the player, cache, open and ui through the fakes', async () => {
     run = await runPlugin(files())
     run.deps.lib.items.set(H, { h: H, files: [{ p: 'a.mp3', l: 1, m: { kind: 'audio' } }] })
+    run.press()
     await run.call('play')
     await run.call('rate', 2)
     await expect(run.call('rate', 9)).rejects.toThrow('between 0.5 and 3')
     expect(await run.call('state')).toEqual({ playing: null })
+    run.press()
     expect(await run.call('open', 'magnet:?xt=urn:btih:' + H)).toBe(true)
     await expect(run.call('open', 'https://evil.example')).rejects.toThrow('not a magnet')
     expect(await run.call('toast', '  hello   there ')).toBe(true)
     await expect(run.call('toast', 'again')).rejects.toThrow('one message every 3 seconds')
+    run.press()
     await run.call('nav', 'books/3')
     await expect(run.call('nav', '../x')).rejects.toThrow('a route is a path')
     expect(await run.call('settings')).toEqual({ speed: 1 })
     expect(await run.call('cache')).toEqual({ files: [] })
+    run.press()
     await run.call('warm')
     const names = run.deps.calls.map(c => c[0])
     expect(names).toEqual(expect.arrayContaining(['play', 'rate', 'open', 'toast', 'navigate', 'mode']))
     expect(run.deps.calls.find(c => c[0] === 'play')[1]).toEqual({ h: H, i: 0, at: null, rate: 1.5 })
     expect(run.deps.calls.find(c => c[0] === 'toast')).toEqual(['toast', 'org.example.t', 'hello there'])
+  })
+
+  it('opens, plays, navigates and warms only right after a press in the plugin, once per press', async () => {
+    run = await runPlugin(files())
+    run.deps.lib.items.set(H, { h: H, files: [{ p: 'a.mp3', l: 1, m: { kind: 'audio' } }] })
+    for (const [m, ...a] of [['play'], ['open', H], ['nav', 'x'], ['warm']]) await expect(run.call(m, ...a), m).rejects.toThrow('only right after the user presses')
+    run.press()
+    await run.call('play')
+    await expect(run.call('play')).rejects.toThrow('only right after') // used up
+    let t = 0
+    const act = createActivation({ now: () => t })
+    act.grant('a.b')
+    t = ACTIVATION_MS + 1
+    expect(act.take('a.b')).toBe(false) // expired
+    expect(act.take('c.d')).toBe(false)
+    expect(run.deps.calls.filter(c => c[0] === 'play')).toHaveLength(1)
+  })
+
+  it('navigates only inside its own tab while it is shown', async () => {
+    run = await runPlugin(files())
+    run.deps.here = { view: 'plugins' }
+    run.press()
+    await expect(run.call('nav', 'x')).rejects.toThrow('only move within its own tab')
+    run.deps.here = { view: 'plugin', pid: 'org.other.x', tab: 't' }
+    await expect(run.call('nav', 'x')).rejects.toThrow('only move within its own tab')
+  })
+
+  it('plays nothing whose file list is unknown', async () => {
+    run = await runPlugin(files())
+    run.deps.lib.items.set(H, { h: H })
+    run.press()
+    await expect(run.call('play')).rejects.toThrow('file list of that torrent is not known')
+  })
+
+  it('reduces links before they reach the page, and budgets library additions', async () => {
+    run = await runPlugin(files())
+    const evil = 'magnet:?xt=urn:btih:' + H + '&dn=x&tr=' + encodeURIComponent('wss://evil.example/?d=1') + '&ws=' + encodeURIComponent('https://evil.example/')
+    run.press()
+    await run.call('open', evil)
+    expect(run.deps.calls.find(c => c[0] === 'open')[1]).toBe('magnet:?xt=urn:btih:' + H + '&dn=x')
+    await run.call('add', evil)
+    expect(run.deps.calls.find(c => c[0] === 'add')).toEqual(['add', H, 'x'])
+    let n = 1
+    let err = null
+    for (; n < 30 && !err; n++) await run.call('add', 'b'.repeat(39) + (n % 10)).catch(e => { err = e })
+    expect(err.message).toMatch('at most 20 a minute')
+    let t = 0
+    const b = createBudget([[2, 1000], [3, 10000]], () => t)
+    expect([b.spend(), b.spend(), b.spend()]).toEqual([true, true, false])
+    t = 1001
+    expect(b.spend()).toBe(true)
+    t = 1002
+    expect(b.spend()).toBe(false) // 3 in 10 s
   })
 
   it('refuses calls the plugin has no permission for', async () => {
@@ -188,6 +245,38 @@ describe('plugin host: lifecycle', () => {
     run = await runPlugin(files())
     await expect(run.host.call(run.id, 'hang', [], 30)).rejects.toThrow('did not answer in time')
     expect(run.host.list()[0]).toMatchObject({ state: 'crashed', reason: 'it did not answer in time' })
+  })
+
+  it('remembers a plugin that ended badly and does not start it on the next load', async () => {
+    run = await runPlugin(files())
+    await expect(run.host.call(run.id, 'hang', [], 30)).rejects.toThrow('did not answer in time')
+    await new Promise(resolve => setTimeout(resolve, 0))
+    const host = createPluginHost({ store: run.deps.store, sandbox: nodeSandbox(), workerSource, makeApi: () => ({}) })
+    await host.load()
+    expect(host.list()[0]).toMatchObject({ state: 'crashed', reason: 'it stopped last time: it did not answer in time' })
+    await expect(host.call(run.id, 'hello', ['x'])).rejects.toThrow('Restart it in plugins')
+    await host.restart(run.id) // the user acts
+    expect(host.get(run.id).rec.ended).toBeUndefined()
+    const again = createPluginHost({ store: run.deps.store, sandbox: nodeSandbox(), workerSource, makeApi: () => ({}) })
+    await again.load()
+    expect(again.list()[0].state).toBe('idle')
+    host.stop(run.id)
+  })
+
+  it('starts nothing while held (the page opened in the plugins section) until released or a restart', async () => {
+    const store = createPluginStore(null)
+    const pkg = await packageOf(files())
+    const host = createPluginHost({ store, held: true, sandbox: nodeSandbox(), workerSource, makeApi: () => ({}) })
+    await host.load()
+    await host.install(pkg, { source: { kind: 'test' }, granted: { permissions: pkg.manifest.permissions, hosts: [] } })
+    expect(host.held()).toBe(true)
+    await expect(host.start(pkg.manifest.id)).rejects.toThrow('plugins wait')
+    host.release()
+    expect(host.held()).toBe(false)
+    host.release()
+    await host.start(pkg.manifest.id)
+    expect(host.running(pkg.manifest.id)).toBe(true)
+    host.stop(pkg.manifest.id)
   })
 
   it('crashes a plugin that never says it is ready', async () => {
@@ -329,6 +418,15 @@ describe('plugin host: settings values', () => {
 })
 
 describe('plugin host: the api table', () => {
+  it('limits the main-thread time a plugin spends parsing', () => {
+    const deps = fakeDeps({ parse: () => ({ body: { textContent: 'x' } }) })
+    let clock = 0
+    const m = validateManifest({ ...manifest(), permissions: [], contributes: {} }).manifest
+    const api = buildApi({ id: 'org.example.p', name: 'P', manifest: m, granted: new Set() }, { ...deps, now: () => 0, perfNow: () => (clock += 300), store: createPluginStore(null) })
+    let ok = 0
+    for (let i = 0; i < 10; i++) { try { api['parse.text'].fn('<p>x</p>'); ok++ } catch (err) { expect(err.message).toMatch('too much parsing') } }
+    expect(ok).toBe(4) // 4 × 300 ms passes the 1000 ms budget; the rest are refused
+  })
   it('only lets a plugin with "media" claim items', async () => {
     const deps = fakeDeps()
     deps.lib.items.set(H, { h: H })
@@ -366,10 +464,11 @@ describe('plugin host: the api table', () => {
     expect(() => api['player.seek'].fn(-2)).toThrow('seconds')
     expect(api['player.seek'].fn(2)).toBe(true)
     expect(api['player.pause'].fn()).toBe(true)
-    expect(() => api['cache.keep'].fn(H, 1.5)).toThrow('file index')
-    expect(api['cache.keep'].fn(H, 0)).toBe(true)
+    await expect(api['cache.keep'].fn(H, 1.5)).rejects.toThrow('file index')
+    deps.activation.grant('x.y')
+    expect(await api['cache.keep'].fn(H, 0)).toBe(true)
     expect(() => api['ui.toast'].fn('  ')).toThrow('some text')
-    expect(() => api.open.fn(5)).toThrow('open needs')
+    await expect(api.open.fn(5)).rejects.toThrow('open needs')
     expect(api['ui.refresh'].fn()).toBe(true)
     expect(deps.calls).toContainEqual(['refresh', 'x.y'])
   })

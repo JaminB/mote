@@ -67,7 +67,7 @@ describe('plugin-net: sending directly', () => {
   })
   it('refuses a final address off the declared hosts and reports failures plainly', async () => {
     const away = async () => ({ status: 200, url: 'https://evil.org/', headers: new Headers(), body: body('x') })
-    await expect(send(checkRequest({ url: 'https://archive.org/' }, HOSTS), HOSTS, { fetch: away })).rejects.toThrow('redirected to evil.org')
+    await expect(send(checkRequest({ url: 'https://archive.org/' }, HOSTS), HOSTS, { fetch: away })).rejects.toThrow("the site redirected outside the plugin's declared hosts")
     const down = async () => { throw new TypeError('Failed to fetch') }
     await expect(send(checkRequest({ url: 'https://archive.org/' }, HOSTS), HOSTS, { fetch: down })).rejects.toThrow('could not be reached')
     const slow = async () => { const e = new Error('x'); e.name = 'AbortError'; throw e }
@@ -98,7 +98,7 @@ describe('plugin-net: sending through the bridge', () => {
   it('posts the checked request and reads the X-Mote headers', async () => {
     const { bridge, seen } = fakeBridge(req => ok('hello', { 'x-mote-url': req.url, 'x-mote-content-type': 'text/plain', 'x-mote-dropped': 'cookie' }))
     const r = await send(checkRequest({ url: 'https://archive.org/a', headers: { 'X-Evil': '1' } }, HOSTS), HOSTS, { bridge })
-    expect(seen[0]).toEqual({ url: 'https://archive.org/a', method: 'GET', headers: {}, body: undefined, maxBytes: NET_LIMITS.response, timeoutMs: NET_LIMITS.timeout })
+    expect(seen[0]).toEqual({ url: 'https://archive.org/a', method: 'GET', headers: {}, body: undefined, maxBytes: NET_LIMITS.response, timeoutMs: NET_LIMITS.timeout, hosts: HOSTS })
     expect(r).toEqual({ status: 200, url: 'https://archive.org/a', type: 'text/plain', truncated: false, dropped: ['x-evil', 'cookie'], body: 'hello' })
   })
   it('never sends a body with GET and never asks for compression it cannot decode', async () => {
@@ -114,7 +114,7 @@ describe('plugin-net: sending through the bridge', () => {
   })
   it('refuses where the bridge was redirected to when it is not a declared host', async () => {
     const { bridge } = fakeBridge(() => ok('x', { 'x-mote-url': 'https://dn1.example.net/file' }))
-    await expect(send(checkRequest({ url: 'https://archive.org/a' }, HOSTS), HOSTS, { bridge })).rejects.toThrow('redirected to dn1.example.net')
+    await expect(send(checkRequest({ url: 'https://archive.org/a' }, HOSTS), HOSTS, { bridge })).rejects.toThrow("the site redirected outside the plugin's declared hosts")
     const { bridge: http } = fakeBridge(() => ok('x', { 'x-mote-url': 'http://archive.org/' }))
     await expect(send(checkRequest({ url: 'https://archive.org/a' }, HOSTS), HOSTS, { bridge: http })).rejects.toThrow('redirected')
     const { bridge: junk } = fakeBridge(() => ok('x', { 'x-mote-url': 'not a url' }))
@@ -124,20 +124,22 @@ describe('plugin-net: sending through the bridge', () => {
   })
   it('turns the bridge errors (JSON on the plugin routes, text for an oversize body) into plain reasons', async () => {
     const cases = [
-      [403, '{"error":"blocked (address)"}', 'public internet address', 'blocked (address)', 'host'],
-      [403, '{"error":"blocked (port)"}', 'port', 'blocked (port)', 'host'],
-      [400, '{"error":"bad maxBytes"}', 'refused the request', 'bad maxBytes', 'failed'],
-      [413, 'Failed to buffer the request body: length limit exceeded', 'too large', 'length limit', 'failed'],
-      [403, '{"error":"blocked (address): nowhere.example does not resolve to a reachable public address"}', 'does not resolve', 'nowhere.example', 'host'],
-      [502, '{"error":"connect"}', 'could not be reached', 'connect', 'failed'],
-      [504, '', 'did not answer in time', null, 'failed'],
-      [409, '{"error":"x"}', 'answered 409', 'x', 'failed']
+      [403, '{"error":"blocked (address)"}', 'public internet address', 'host'],
+      [403, '{"error":"blocked (port)"}', 'not allowed', 'host'],
+      [403, '{"error":"blocked (hosts): a redirect left the allowed hosts"}', 'a redirect left the declared hosts', 'host'],
+      [400, '{"error":"bad maxBytes"}', 'refused the request', 'failed'],
+      [413, 'Failed to buffer the request body: length limit exceeded', 'too large', 'failed'],
+      [403, '{"error":"blocked (address): 10.0.0.7 nowhere.example does not resolve"}', 'not allowed', 'host'],
+      [502, '{"error":"connect 93.184.216.34:443"}', 'could not be reached', 'failed'],
+      [504, '', 'did not answer in time', 'failed'],
+      [409, '{"error":"x"}', 'answered 409', 'failed']
     ]
-    for (const [status, text, why, detail, code] of cases) {
+    for (const [status, text, why, code] of cases) {
       const { bridge } = fakeBridge(() => new Response(text, { status }))
       const err = await send(checkRequest({ url: 'https://archive.org/a' }, HOSTS), HOSTS, { bridge, sleep: async () => {} }).catch(e => e)
       expect(err.message, String(status)).toContain(why)
-      if (detail) expect(err.message).toContain(detail)
+      // never the bridge's own words: they can name a resolved address or a redirect target
+      expect(err.message).not.toMatch(/blocked \(|10\.0\.0\.7|nowhere|93\.184|bad maxBytes|length limit/)
       expect(err.code).toBe(code)
     }
   })
@@ -150,7 +152,7 @@ describe('plugin-net: sending through the bridge', () => {
     expect(waits).toEqual([300, 1000])
     const always = async () => new Response('{"error":"8 fetches already in flight"}', { status: 429 })
     const err = await send(checkRequest({ url: 'https://archive.org/a' }, HOSTS), HOSTS, { bridge: always, sleep: async () => {} }).catch(e => e)
-    expect(err.message).toMatch('try again shortly (8 fetches already in flight)')
+    expect(err.message).toBe('the bridge is busy with other requests; try again shortly')
     const real = await send(checkRequest({ url: 'https://archive.org/a' }, HOSTS), HOSTS, { bridge: (() => { let k = 0; return async req => ++k < 2 ? new Response('', { status: 429 }) : ok('x', { 'x-mote-url': req.url }) })() })
     expect(real.body).toBe('x') // the default wait
   })

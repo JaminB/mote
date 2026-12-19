@@ -118,9 +118,12 @@ function shape (r, as) {
 }
 
 export const RETRY_429 = [300, 1000, 3000] // ms between tries after a 429
+// What a plugin is told when the bridge refuses: fixed sentences only. The bridge's own text is never
+// passed on (it can name a resolved address or a redirect target the plugin must not learn).
+export const REDIRECT_REFUSED = 'the site redirected outside the plugin\'s declared hosts'
 const BRIDGE_ERRORS = {
   400: 'the bridge refused the request',
-  403: 'the bridge refused that address (it does not resolve to a public internet address, or uses a port it refuses)',
+  403: 'that address is not allowed: not one of the plugin\'s declared hosts, not a public internet address, or a redirect left the declared hosts',
   413: 'the request is too large',
   429: 'the bridge is busy with other requests; try again shortly',
   502: 'the site could not be reached',
@@ -144,7 +147,9 @@ export function bridgeMessage (text) {
  */
 export async function send (req, hosts, senders) {
   if (senders.bridge) {
-    const body = { url: req.url, method: req.method, headers: req.headers, body: req.body ?? undefined, maxBytes: req.maxBytes, timeoutMs: req.timeoutMs }
+    // hosts: the bridge checks the first request and every redirect hop against the declared hosts and
+    // contacts nothing outside them (bridge/API.md); the final-address check below is the second line
+    const body = { url: req.url, method: req.method, headers: req.headers, body: req.body ?? undefined, maxBytes: req.maxBytes, timeoutMs: req.timeoutMs, hosts: [...hosts].slice(0, 32) }
     // 429: every fetch slot or name lookup of the bridge is busy (shared by all plugins): wait and retry
     const sleep = senders.sleep || (ms => new Promise(resolve => setTimeout(resolve, ms)))
     let res = await senders.bridge(body)
@@ -155,14 +160,14 @@ export async function send (req, hosts, senders) {
       res = await senders.bridge(body)
     }
     if (res.status !== 200) {
-      const why = bridgeMessage(await res.text().catch(() => ''))
-      throw new PluginError(res.status === 403 ? 'host' : 'failed', (BRIDGE_ERRORS[res.status] || 'the bridge answered ' + res.status) + (why ? ` (${why})` : ''))
+      await res.text().catch(() => '')
+      throw new PluginError(res.status === 403 ? 'host' : 'failed', BRIDGE_ERRORS[res.status] || 'the bridge answered ' + res.status)
     }
     const url = res.headers.get('x-mote-url') || req.url
     let final
     try { final = new URL(url) } catch { throw new PluginError('failed', 'the bridge reported a bad final address') }
     // the bridge follows redirects to public addresses; the plugin still only gets what its hosts serve
-    if (final.protocol !== 'https:' || !hostAllowed(final.hostname, hosts)) throw new PluginError('host', `redirected to ${final.hostname}, which is not one of the plugin's declared hosts`)
+    if (final.protocol !== 'https:' || !hostAllowed(final.hostname, hosts)) throw new PluginError('host', REDIRECT_REFUSED)
     const { bytes, truncated } = await readCapped(res.body, req.maxBytes)
     const status = parseInt(res.headers.get('x-mote-status') || '0', 10)
     const dropped = [...req.dropped, ...String(res.headers.get('x-mote-dropped') || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean)]
@@ -190,7 +195,7 @@ export async function send (req, hosts, senders) {
     }
     let final
     try { final = new URL(res.url || req.url) } catch { final = new URL(req.url) }
-    if (!hostAllowed(final.hostname, hosts)) throw new PluginError('host', `redirected to ${final.hostname}, which is not one of the plugin's declared hosts`)
+    if (!hostAllowed(final.hostname, hosts)) throw new PluginError('host', REDIRECT_REFUSED)
     const { bytes, truncated } = await readCapped(res.body, req.maxBytes)
     return shape({ status: res.status, url: final.href, type: res.headers.get('content-type') || '', bytes, truncated, dropped: req.dropped }, req.as)
   } finally { clearTimeout(timer) }

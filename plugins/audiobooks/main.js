@@ -115,10 +115,7 @@ function findView () {
         icon: 'audio',
         title: r.title,
         subtitle: r.author || undefined,
-        actions: [
-          { type: 'button', label: 'add', small: true, style: 'secondary', action: { event: 'add', value: { magnet: r.magnet, name: r.title } } },
-          { type: 'button', label: 'open', small: true, action: { open: r.magnet } }
-        ]
+        actions: [{ type: 'button', label: 'add', small: true, action: { event: 'add', value: { magnet: r.magnet, name: r.title } } }]
       }))
     })
   }

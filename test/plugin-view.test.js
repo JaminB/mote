@@ -3,7 +3,7 @@ import { check, render, VIEW_LIMITS, COMPONENTS } from '../js/plugin-view.js'
 import { h } from './fakedom.js'
 
 const H = 'a'.repeat(40)
-const ctx = { hosts: ['archive.org'], assets: new Set(['cover.png', 'x.js']), thumbs: true }
+const ctx = { hosts: ['archive.org'], assets: new Set(['cover.png', 'x.js']), thumbs: true, perms: new Set(['open', 'player.control']) }
 
 describe('plugin-view: check', () => {
   it('accepts every component in its proper place', () => {
@@ -86,6 +86,8 @@ describe('plugin-view: check', () => {
     ]
     for (const [tree, why] of bad) expect(() => check(tree, ctx), JSON.stringify(tree).slice(0, 80)).toThrow(why)
     expect(() => check({ type: 'image', src: 'thumb:' + H, alt: '' }, { ...ctx, thumbs: false })).toThrow('thumb: images')
+    expect(() => check({ type: 'link', label: 'x', action: { open: H } }, { ...ctx, perms: new Set() })).toThrow('needs the "open" permission')
+    expect(() => check({ type: 'link', label: 'x', action: { play: { h: H, i: 0 } } }, { ...ctx, perms: new Set(['open']) })).toThrow('needs the "player.control" permission')
     expect(() => check({ type: 'image', src: 'https://archive.org/x', alt: '' })).toThrow('declared hosts')
   })
 
@@ -119,6 +121,17 @@ describe('plugin-view: render', () => {
   }
   const all = (el, tag) => el.all().filter(e => e.tagName === tag.toUpperCase())
 
+  it('a site\'s picture carries no cookies or referrer, and the page fills in its address', () => {
+    const { r } = setup()
+    r.image = src => src
+    const el = render(check({ type: 'image', src: 'https://archive.org/i.png', alt: 'a' }, ctx), r)
+    const img = el.all().find(e => e.tagName === 'IMG')
+    expect(img.getAttribute('src')).toBe(null)
+    expect(img.getAttribute('data-psrc')).toBe('https://archive.org/i.png')
+    expect(img.getAttribute('crossorigin')).toBe('anonymous')
+    expect(img.getAttribute('referrerpolicy')).toBe('no-referrer')
+    expect(() => check({ type: 'image', src: 'https://archive.org:8443/i.png', alt: 'a' }, ctx)).toThrow('default port')
+  })
   it('an item with an empty meta list shows no stray "0"', () => {
     const { r } = setup()
     const el = render(check({ type: 'item', title: 'Chapter 1', number: '1', meta: [] }), r)

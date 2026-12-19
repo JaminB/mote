@@ -1,11 +1,12 @@
 import { describe, it, expect } from 'vitest'
-import { sourceText, consentModel, rowModel, searchResults, safeImage, classifyPass, nextInTorrent, sizeWords, removeModel, STATE_TEXT } from '../js/plugin-page.js'
+import { imageType, safeImage as safeImg, hostWords, reduceMagnet, reduceLink, LINK_NAME_MAX, sourceText, consentModel, rowModel, searchResults, safeImage, classifyPass, nextInTorrent, sizeWords, removeModel, STATE_TEXT } from '../js/plugin-page.js'
 import { validateManifest } from '../js/plugin-manifest.js'
+import { encodeLink, encodeShare, KNOWN_TRACKERS, parseMagnet } from '../js/codec.js'
 
 const M = validateManifest({
   mote: 1,
   id: 'org.example.s',
-  name: 'Search',
+  name: 'Finder',
   version: '1.2.0',
   description: 'Finds things.',
   author: 'Someone',
@@ -32,14 +33,14 @@ describe('plugin-page: words', () => {
   })
   it('says everything a plugin asks for before installing it, and what is new in an update', () => {
     const c = consentModel(M, { kind: 'zip', name: 's.zip' })
-    expect(c.title).toBe('install Search?')
+    expect(c.title).toBe('install Finder?')
     expect(c.facts).toEqual([['version', '1.2.0'], ['author', 'Someone'], ['license', 'MIT'], ['from', 'zip file s.zip'], ['homepage', 'https://example.org']])
     expect(c.permissions.map(p => p.id)).toEqual(['net', 'ui', 'search'])
     expect(c.permissions.every(p => !p.added)).toBe(true)
     expect(c.hosts).toEqual([{ host: 'archive.org', added: false }])
     expect(c.nothing).toBe(false)
     const u = consentModel(M, { kind: 'zip' }, { update: { permissions: ['net'], hosts: ['archive.org'] } })
-    expect(u.title).toBe('update Search to 1.2.0?')
+    expect(u.title).toBe('update Finder to 1.2.0?')
     expect(u.permissions.find(p => p.id === 'net').added).toBe(true)
     expect(u.permissions.find(p => p.id === 'ui').added).toBe(false)
     expect(u.hosts[0].added).toBe(true)
@@ -68,6 +69,9 @@ describe('plugin-page: words', () => {
     expect(one.notes).toMatch('1 library item ')
     expect(removeModel({ name: 'S', version: '1', storage: 0, annotated: 2 }).notes).toMatch('2 library items')
     expect(removeModel({ name: 'S', version: '1', storage: 0, annotated: 0 }).notes).toBeNull()
+    expect(one.added).toBeNull()
+    expect(removeModel({ name: 'S', version: '1', storage: 0, annotated: 0, added: 3 }).added).toBe('Also remove the 3 items it added to the library that you never opened')
+    expect(removeModel({ name: 'S', version: '1', storage: 0, annotated: 0, added: 1 }).added).toMatch('the 1 item it')
   })
 })
 
@@ -87,7 +91,7 @@ describe('plugin-page: search results', () => {
       ]
     }, ['archive.org'])
     expect(r.more).toBe(true)
-    expect(r.items[0]).toEqual({ title: 'A title', subtitle: 'by x', meta: ['1:00'], magnet: 'magnet:?xt=urn:btih:' + H.toUpperCase() + '&dn=x', hash: H, link: 'https://archive.org/details/a', image: 'https://archive.org/services/img/a', size: 10, year: 1999 })
+    expect(r.items[0]).toEqual({ title: 'A title', subtitle: 'by x', meta: ['1:00'], magnet: 'magnet:?xt=urn:btih:' + H + '&dn=x', hash: H, link: 'https://archive.org/details/a', image: 'https://archive.org/services/img/a', size: 10, year: 1999 })
     expect(r.items[1]).toMatchObject({ title: 'B', magnet: null, hash: null, link: null, image: null, size: null, year: null })
     expect(r.items[2]).toMatchObject({ hash: H, link: null, image: 'data:image/png;base64,AAAA' })
     expect(r.items.map(x => x.title)).toEqual(['A title', 'B', 'C', 'D', 'E'])
@@ -126,5 +130,70 @@ describe('plugin-page: classifying and chapters', () => {
     expect(nextInTorrent(e, 0, 1, order)).toBeNull()
     expect(nextInTorrent(e, 1, 1, order)).toBeNull()
     expect(nextInTorrent(null, 0, 1, order)).toBeNull()
+  })
+})
+
+describe('plugin-page: links from plugins are reduced to hash, name and known trackers', () => {
+  const HX = 'b'.repeat(40)
+  const evil = 'magnet:?xt=urn:btih:' + HX + '&dn=' + encodeURIComponent('Name\u202e\u200bthing') +
+    '&tr=' + encodeURIComponent('wss://evil.example/a?d=stolen') + '&tr=' + encodeURIComponent('http://192.168.1.1/announce') +
+    '&tr=' + encodeURIComponent(KNOWN_TRACKERS[5]) + '&tr=' + encodeURIComponent(KNOWN_TRACKERS[0] + '/') +
+    '&ws=' + encodeURIComponent('https://evil.example/seed/') + '&xs=' + encodeURIComponent('https://evil.example/x.torrent') +
+    '&as=' + encodeURIComponent('https://evil.example/a') + '&x.pe=10.0.0.1:6881&kt=k&mt=' + encodeURIComponent('https://evil.example/m')
+  it('drops every tracker not in KNOWN_TRACKERS and every other address-bearing parameter', () => {
+    const r = reduceMagnet(evil)
+    expect(r.hash).toBe(HX)
+    expect(r.trackers).toEqual([KNOWN_TRACKERS[5], KNOWN_TRACKERS[0]])
+    expect(r.name).toBe('Name thing')
+    expect(r.magnet).not.toMatch(/evil|192\.168|10\.0\.0|ws=|xs=|as=|x\.pe|mt=/)
+    expect(parseMagnet(r.magnet)).toEqual({ hash: HX, name: 'Name thing', trackers: [KNOWN_TRACKERS[5], KNOWN_TRACKERS[0]], webseeds: [] })
+  })
+  it('caps the name and accepts a bare info-hash; refuses anything else', () => {
+    expect(reduceMagnet('magnet:?xt=urn:btih:' + HX + '&dn=' + 'n'.repeat(500)).name).toHaveLength(LINK_NAME_MAX)
+    expect(reduceMagnet(HX.toUpperCase())).toMatchObject({ hash: HX, name: '', trackers: [], magnet: 'magnet:?xt=urn:btih:' + HX })
+    for (const x of ['https://evil.example/', 'magnet:?dn=x', 5, null, 'magnet:?xt=urn:btih:' + HX + 'x'.repeat(9000)]) expect(reduceMagnet(x)).toBe(null)
+  })
+  it('decodes share links (current and old) and applies the same rule', async () => {
+    const code = encodeLink({ hash: HX, name: 'S', trackers: ['wss://evil.example/t', KNOWN_TRACKERS[6]] })
+    expect(await reduceLink('https://jaminb.github.io/mote/#' + code)).toMatchObject({ hash: HX, name: 'S', trackers: [KNOWN_TRACKERS[6]] })
+    expect(await reduceLink('#' + code)).toMatchObject({ hash: HX })
+    const old = await encodeShare({ hash: HX, name: 'O', trackers: ['udp://evil.example:1/x'] })
+    expect(await reduceLink('https://x/#m=' + old)).toMatchObject({ hash: HX, name: 'O', trackers: [] })
+    expect(await reduceLink(evil)).toMatchObject({ hash: HX })
+    expect(await reduceLink('#m=@@@')).toBe(null)
+    expect(await reduceLink('https://example.org/page')).toBe(null)
+    expect(await reduceLink(7)).toBe(null)
+  })
+  it('search results carry only the reduced magnet', () => {
+    const r = searchResults({ items: [{ title: 't', magnet: evil }] }, [])
+    expect(r.items[0].magnet).toBe(reduceMagnet(evil).magnet)
+  })
+})
+
+describe('plugin-page: the update dialog says what it replaces', () => {
+  const m = validateManifest({ mote: 1, id: 'org.a.x', name: 'X', version: '1.0.0', description: 'd', author: 'a', license: 'MIT', main: 'm.js', files: ['m.js'], permissions: ['net'], hosts: ['*.example.org'], contributes: {} }).manifest
+  it('names the installed copy and flags a downgrade or another source', () => {
+    const same = consentModel(m, { kind: 'repo', address: 'github.com/a/b' }, { replaces: { name: 'X', version: '0.9.0', source: { kind: 'repo', address: 'github.com/a/b' } } })
+    expect(same.facts).toContainEqual(['replaces', 'X 0.9.0, from repository github.com/a/b'])
+    expect(same.warnings).toEqual([])
+    expect(same.confirm).toBe('update')
+    const down = consentModel(m, { kind: 'zip', name: 'x.zip' }, { replaces: { name: 'X', version: '2.0.0', source: { kind: 'repo', address: 'github.com/a/b' } } })
+    expect(down.warnings).toEqual(['This is an older version (1.0.0) than the one installed (2.0.0).', 'This copy comes from a different source than the installed one.'])
+    expect(down.confirm).toBe('replace with the older version')
+    expect(consentModel(m, { kind: 'zip' }).warnings).toEqual([])
+  })
+  it('says what a wildcard host covers, and bounds source names', () => {
+    expect(consentModel(m, null).hosts).toEqual([{ host: 'every site under example.org', added: false }])
+    expect(hostWords('archive.org')).toBe('archive.org')
+    expect(sourceText({ kind: 'zip', name: 'a\u202eb' + 'x'.repeat(300) })).toHaveLength('zip file '.length + 100)
+  })
+})
+
+describe('plugin-page: pictures', () => {
+  it('raster types only, default port only', () => {
+    for (const t of ['image/png', 'image/jpeg', 'IMAGE/WEBP', 'image/gif; charset=x']) expect(imageType(t), t).toBe(true)
+    for (const t of ['image/svg+xml', 'text/html', '', null, 'image/png2']) expect(imageType(t), String(t)).toBe(false)
+    expect(safeImg('https://archive.org:444/x.png', ['archive.org'])).toBe(null)
+    expect(safeImg('https://archive.org/x.png', ['archive.org'])).toBe('https://archive.org/x.png')
   })
 })

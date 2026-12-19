@@ -170,7 +170,25 @@ describe('plugin-zip: what the bridge refuses is refused here too', () => {
     const rec = 46 + 4
     const first = z.slice(cd, cd + rec); const second = z.slice(cd + rec, cd + 2 * rec)
     z.set(second, cd); z.set(first, cd + rec)
-    await expect(readZip(z)).rejects.toThrow('out of order')
+    await expect(readZip(z)).rejects.toThrow(/out of order|unexplained bytes/)
+  })
+  it('refuses bytes before the first entry and gaps between entries', async () => {
+    // shift everything from `at` on by `n` junk bytes, fixing the offsets that point past it
+    const shifted = (z, at, n) => {
+      const out = new Uint8Array(z.length + n)
+      out.set(z.subarray(0, at)); out.set(z.subarray(at), at + n)
+      const dv = new DataView(out.buffer)
+      const end = out.length - 22
+      const cd = dv.getUint32(end + 16, true) + n
+      dv.setUint32(end + 16, cd, true)
+      for (let p = cd; p < end; p += 46 + dv.getUint16(p + 28, true)) { const l = dv.getUint32(p + 42, true); if (l >= at) dv.setUint32(p + 42, l + n, true) }
+      return out
+    }
+    const z = rawZip([{ name: 'a.js', data: 'xx' }, { name: 'b.js', data: 'yy' }])
+    await expect(readZip(shifted(z, 0, 8))).rejects.toThrow('unexplained bytes before "a.js"')
+    await expect(readZip(shifted(z, 30 + 4 + 2, 8))).rejects.toThrow('unexplained bytes before "b.js"')
+    await expect(readZip(shifted(z, 2 * (30 + 4 + 2), 8))).rejects.toThrow('unexplained bytes before its directory')
+    expect((await readZip(z)).entries.size).toBe(2)
   })
   it('refuses a crafted local header with a different size', async () => {
     const z = rawZip([{ name: 'a.js', data: 'xyz' }])

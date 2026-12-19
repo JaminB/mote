@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { createChannel, sizeOf, PluginError, RPC_LIMITS } from '../js/plugin-rpc.js'
+import { createChannel, sizeOf, checkMessage, PluginError, RPC_LIMITS } from '../js/plugin-rpc.js'
 
 // A port pair that delivers synchronously-queued messages to the other side.
 function pair () {
@@ -186,5 +186,42 @@ describe('plugin-rpc: calls to the plugin', () => {
     const s = setup()
     s.port.postMessage = () => { throw new Error('DataCloneError') }
     await expect(s.ch.request('x', [])).rejects.toThrow('could not send to the plugin')
+  })
+})
+
+describe('plugin-rpc: messages are walked as trees, not graphs', () => {
+  // a = [a, a] nested 24 deep: ~400 bytes as a graph, 2^24 values once expanded
+  const bomb = (n = 24) => { let a = ['x']; for (let i = 0; i < n; i++) a = [a, a]; return a }
+  it('refuses a shared-structure bomb in bounded time', () => {
+    expect(sizeOf(bomb())).toBeLessThan(1000) // what the old check measured
+    const t0 = performance.now()
+    expect(checkMessage({ t: 'call', id: 1, m: 'ui.toast', a: [bomb()] })).toBe('too many values')
+    expect(performance.now() - t0).toBeLessThan(500)
+  })
+  it('stops the plugin that sends one, before any host call runs', async () => {
+    let called = 0
+    const api = { 'ui.toast': { perm: null, fn: v => { called++; return String(v) } } }
+    const { send, events } = setup({ api })
+    const t0 = performance.now()
+    send({ t: 'call', id: 1, m: 'ui.toast', a: [bomb()] })
+    await tick()
+    expect(performance.now() - t0).toBeLessThan(500)
+    expect(called).toBe(0)
+    expect(events.fatal).toBe('it sent a message that is not plain data (too many values)')
+  })
+  it('accepts plain data and bytes, refuses everything else', () => {
+    expect(checkMessage({ a: [1, 'x', null, undefined, true, { b: new Uint8Array(4) }], c: new ArrayBuffer(2), d: Object.create(null) })).toBe(null)
+    let deep = 1
+    for (let i = 0; i < 70; i++) deep = [deep]
+    expect(checkMessage(deep)).toBe('nested too deeply')
+    expect(checkMessage(new Map())).toBe('not plain data')
+    expect(checkMessage([new Set()])).toBe('not plain data')
+    expect(checkMessage(new Date(0))).toBe('not plain data')
+    expect(checkMessage(new Uint16Array(2))).toBe('not plain data')
+    expect(checkMessage(10n)).toBe('not plain data')
+    expect(checkMessage([1, , 3])).toBe('a sparse or decorated list') // eslint-disable-line no-sparse-arrays
+    expect(checkMessage(Object.assign([1], { x: 2 }))).toBe('a sparse or decorated list')
+    expect(checkMessage('x'.repeat(RPC_LIMITS.message))).toBe('too large')
+    expect(checkMessage(['x'.repeat(RPC_LIMITS.message / 2), 'y'.repeat(10)])).toBe('too large')
   })
 })

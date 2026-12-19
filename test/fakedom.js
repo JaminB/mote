@@ -74,6 +74,7 @@ export function h (tag, props = {}, ...kids) {
   for (const [k, v] of Object.entries(props || {})) {
     if (v == null || v === false) continue
     if (k === 'style') Object.assign(el.style, v)
+    else if (k === 'data') for (const [dk, dv] of Object.entries(v)) { if (dv != null) el.attrs['data-' + dk] = String(dv) }
     else if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2), v)
     else el.attrs[k] = v === true ? '' : String(v)
   }

@@ -28,11 +28,39 @@ rate-limited; a plugin that floods the host, sends an oversized message, or does
 stopped and shown as *stopped after an error* with a **restart** button. A broken plugin never stops
 the page: Mote starts and works with every plugin crashed.
 
+* **Messages are walked as trees.** Every message from a plugin is checked value by value before the
+  host touches it: plain objects, dense arrays, strings, numbers, booleans, null and byte arrays only, at
+  most 100,000 values and 64 levels deep, the whole counted as if every shared part were copied (so a
+  400-byte message whose parts refer to each other cannot unfold into millions). Anything else stops
+  the plugin. The platform delivers a message in one piece first, so one oversized message is still
+  copied once (one spike) before it is refused; the second is never read.
+* **Parsing has a budget.** `parse.extract` asks for at most 4,000 item × field values and stops after
+  250 ms; one plugin may spend at most 1 s parsing in any 5 s.
+* **A plugin that ended badly is not started again by itself.** A crash, a timeout or being stopped is
+  remembered across page loads; the plugin stays stopped until the user presses **restart**.
+* **Safe start.** When the page is opened straight at `#/plugins`, no plugin is started at all (the
+  section says so and offers **start plugins**); plugins start when the user leaves the section or
+  starts one there. So the plugins section, and **remove**, are always reachable.
+* **Nothing visible without a press.** `open`, `player.play` / `resume` / `next` / `prev`,
+  `ui.navigate` and `cache.warm` / `keep` work only within 5 s after the user pressed something in that
+  plugin's own tab, search results or torrent buttons, once per press. A plugin with no screen on show
+  cannot open or play anything. `ui.navigate` moves only within the plugin's own tab while it is shown.
+* **Links from plugins are reduced.** Every magnet, info-hash or share link a plugin hands Mote (search
+  results, `open`, `library.add`, a view's `{ open }`) is reduced to its info-hash, a plain name of at
+  most 200 characters and only those trackers that are on Mote's own public list (`KNOWN_TRACKERS` in
+  `js/codec.js`). Other trackers, web seeds (`ws=`), `xs=`, `as=` and every other parameter are dropped,
+  so a plugin can never make the engine contact a host it chose. A torrent already in the library is
+  opened as it is: nothing a plugin sends is merged into it.
+* **Additions are bounded and attributed.** `library.add` takes at most 20 items a minute and 200 a day
+  per plugin; `cache.warm` / `keep` 10 a minute and 100 an hour. Items a plugin adds (or opens new)
+  remember which plugin added them; removing the plugin offers to remove those you never opened.
+
 ## Package
 
 * A zip of at most **2 MiB**, at most **200 entries**, at most **8 MiB unpacked**; only stored or
   deflated entries; no encryption, zip64, data descriptors, archive comment or bytes after the end
-  record; local headers identical to the central directory; entries in order, not overlapping.
+  record; local headers identical to the central directory; entries in order, packed from the first
+  byte to the directory with nothing before, between or after them (as the bridge requires).
 * Names: relative, `/`-separated, no `..`, `.`, `\`, `:`, control characters or empty parts; at most
   200 characters; no two names that differ only in case or a trailing `/`; no name that is both a file
   and a folder.
@@ -69,13 +97,13 @@ Unknown fields are refused, so a typo never passes silently.
 |---|---|
 | `mote` | `1` |
 | `id` | lowercase reverse-DNS name, at most 64 characters, `[a-z0-9]` labels (later labels may contain `-`); the first label must not be a Windows device name (`con`, `prn`, `aux`, `nul`, `com0`–`com9`, `lpt0`–`lpt9`) |
-| `name`, `description`, `author`, `license` | text, no control characters (name ≤ 40, description ≤ 300, author ≤ 80) |
+| `name`, `description`, `author`, `license` | text with visible characters and no control, direction (bidi), zero-width or other invisible characters, nor line or paragraph separators (name ≤ 40, description ≤ 300, author ≤ 80). A name or label that reads as Mote's own (`mote`, `home`, `movies`, `shows`, `music`, `files`, `plugins`, `search`, `library`, `settings`, `bridge`, `open`, ignoring case, spaces and punctuation) is refused |
 | `homepage` | optional, an https address |
 | `version` | semver `MAJOR.MINOR.PATCH` (an optional `-pre` part) |
 | `main` | the file whose `module.exports` is the plugin; must be in `files` |
 | `files` | every file of the package except `plugin.json` |
 | `permissions` | names from the table below |
-| `hosts` | host names `net.fetch` and images may use: exact names, or `*.name` for subdomains. No IP addresses, no single-label or local names (`localhost`, `.local`, `.lan`, `.home.arpa`, ...), no wildcard over a country suffix |
+| `hosts` | host names `net.fetch` and images may use: exact names, or `*.name` for subdomains. No IP addresses, no single-label or local names (`localhost`, `.local`, `.lan`, `.home`, `.internal`, `.test`, `.home.arpa`, ...) nor names that answer with any address (`nip.io`, `sslip.io`, `localtest.me`, `lvh.me`, ...), no wildcard over a country suffix or over a shared-hosting name (`*.github.io`, `*.cloudfront.net`, `*.herokuapp.com`, `*.blogspot.com`, `*.s3.amazonaws.com`, `*.kyoto.jp`, ...: a curated list in `js/plugin-manifest.js`, not the whole public suffix list). At most 16. `*.x` means every site under `x` (never `x` itself), and the install dialog says so |
 | `contributes` | what the plugin adds (below) |
 | `api` | optional: the lowest API level it needs (this page is level 1) |
 
@@ -85,7 +113,7 @@ The install dialog shows each requested permission in these words.
 
 | permission | what the user reads |
 |---|---|
-| `net` | Send requests to the sites listed below, without your cookies or logins. |
+| `net` | Send requests to the sites listed below and show pictures from them, without your cookies or logins. |
 | `library.read` | See your library: names, file lists, what you watched and where you stopped. |
 | `library.write` | Add torrents to your library and attach its own notes to items. It cannot remove or rename anything it did not add. |
 | `open` | Open torrents and links for you to view. |
@@ -105,7 +133,9 @@ that every page refuses today with a clear message. They are kept for a later ve
 version implements them.
 
 An update that asks for a permission or host the installed version did not have shows the dialog
-again, with the new items marked. Nothing is ever installed or updated automatically.
+again, with the new items marked. Every update dialog says what it replaces (name, version and where it
+came from), and warns before an older version or a package from a different source replaces the
+installed one. Nothing is ever installed or updated automatically.
 
 ## Contributions
 
@@ -149,7 +179,7 @@ The host API, on the global `mote` (every call returns a promise):
 | `net.fetch(url | { url, method, headers, body, as, maxBytes, timeoutMs })` | `net`; https, declared hosts only; `as`: `text`, `json` or `bytes` |
 | `library.query(text, { limit })`, `library.get(h, { files })`, `library.annotated()` | `library.read` |
 | `library.add({ magnet, name })`, `library.annotate(h, data)` | `library.write` |
-| `open(link)` | `open` |
+| `open(link)` | `open`, and a press (above); an unknown torrent becomes a library item, as when you open one |
 | `player.state()` | `player.read` |
 | `player.play({ h, i, at?, rate? })`, `pause()`, `resume()`, `seek(t)`, `rate(r)`, `next()`, `prev()` | `player.control` |
 | `cache.state(h)` / `cache.warm(h, i)`, `cache.keep(h, i)` | `cache.read` / `cache.write` |
@@ -162,8 +192,11 @@ The host API, on the global `mote` (every call returns a promise):
 8 MiB at most, 15 s timeout by default and 30 s at most, 60 requests a minute and 2 at once per plugin.
 Without the bridge, requests go from the page with `credentials: "omit"`, no referrer and no redirects
 (the site must allow cross-origin requests). With a bridge that offers `/fetch`, they go through the
-bridge, which refuses private, loopback and link-local addresses and checks every redirect; a redirect
-to an undeclared host is refused.
+bridge, which refuses private, loopback and link-local addresses. Every request carries the plugin's
+declared hosts (`"hosts"` in `POST /fetch`, `bridge/API.md`): the bridge checks the address and every
+redirect hop against them and contacts nothing off the list; the page checks the final address again.
+A refused request gets one of a few fixed messages: never the bridge's own text, an address it
+resolved, or where a redirect pointed.
 
 ## Views
 
@@ -172,9 +205,14 @@ A tab's screen is a tree of plain JSON objects. Components: `stack`, `row`, `hea
 `image`, `tabs`, `form`, `input`, `select`, `toggle` (properties in `js/plugin-view.js`). Unknown
 components or properties are refused: there is no `style`, `class`, `html` or event-handler property.
 Images are `data:` images, `asset:<file>` from the package, `thumb:<hash>[:<file>]` (library thumbnails,
-with `library.read`), or https images on the declared hosts, loaded without a referrer. Actions are
-`"name"` / `{ event, value }` (calls `event`), `{ route: "a/b" }` (a path in the plugin's tab),
-`{ open: link }` and `{ play: { h, i }, at }`.
+with `library.read`), or https images on the declared hosts on the default port. Raster types only.
+At most 120 pictures a screen. With a bridge that fetches, pictures come through it (no cookies exist
+there; at most 1 MiB, PNG, JPEG, WebP or GIF) into `blob:` addresses that are released when the screen
+changes. Without one they load with `crossorigin="anonymous"` and no referrer: no cookies are sent,
+and a site that does not allow cross-origin use (the Internet Archive's thumbnails, for one) shows no
+picture. Actions are `"name"` / `{ event, value }` (calls `event`), `{ route: "a/b" }` (a path in the
+plugin's tab), `{ open: link }` (needs `open`; the link is reduced as above) and
+`{ play: { h, i }, at }` (needs `player.control`).
 
 ## Storage
 
@@ -224,7 +262,11 @@ plugin in the real host with a faked page (`runPlugin`, `fakeDeps`).
 Reference plugins:
 
 * `plugins/archive-search`: Internet Archive search (films and audio), results with the Archive's
-  torrents, descriptions read with `mote.parse.text`.
+  torrents, descriptions read with `mote.parse.text`. Because links from plugins are reduced, these
+  torrents open without the Archive's own trackers (`bt1`/`bt2.archive.org`, plain http) and web seeds;
+  peers come from Mote's public trackers and, with the bridge, the DHT. The Archive seeds over
+  BitTorrent, not WebRTC, so in practice they play through the bridge. Allowing a plugin's own trackers
+  or web seeds on its declared hosts was considered and left out: a tracker learns who downloads what.
 * `plugins/audiobooks`: an audiobook media type and tab: shelves by author or series, chapters, resume,
   playback speed, and LibriVox search on the Internet Archive.
 

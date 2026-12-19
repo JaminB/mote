@@ -135,6 +135,17 @@ describe('plugin-store', () => {
     await kv.set('fill0', 'small') // replacing a value counts its new size only
   })
 
+  it('cannot pass its quota with writes made at the same time', async () => {
+    const s = createPluginStore(pluginMemory())
+    const kv = s.kv('org.a.x')
+    const all = await Promise.allSettled(Array.from({ length: 32 }, (_, i) => kv.set('k' + i, 'x'.repeat(STORAGE_LIMITS.value - 100))))
+    expect(all.filter(r => r.status === 'fulfilled')).toHaveLength(5)
+    expect((await kv.usage()).bytes).toBeLessThanOrEqual(STORAGE_LIMITS.bytes)
+    const failing = createPluginStore({ ...pluginMemory(), put: async () => { throw new Error('disk') } }).kv('org.b.x')
+    await expect(failing.set('a', 1)).rejects.toThrow('disk')
+    expect((await failing.usage()).keys).toBe(0) // the reservation is given back
+  })
+
   it('caps the number of keys', async () => {
     const s = createPluginStore(null)
     const kv = s.kv('org.a.x')

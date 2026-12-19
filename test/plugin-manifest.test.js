@@ -34,7 +34,7 @@ describe('plugin-manifest: versions', () => {
 
 describe('plugin-manifest: hosts', () => {
   it('accepts public names and one leading wildcard', () => {
-    for (const ok of ['archive.org', '*.archive.org', 'api.example.co.uk', '*.example.co.uk', 'xn--bcher-kva.example', 'a-b.example.com']) expect(hostProblem(ok)).toBeNull()
+    for (const ok of ['archive.org', '*.archive.org', 'api.example.co.uk', '*.example.co.uk', 'xn--bcher-kva.de', 'a-b.example.com', 'user.github.io', '*.user.github.io', 'example.com']) expect(hostProblem(ok)).toBeNull()
   })
   it('refuses IP literals, local names, single labels, bare suffix wildcards and odd shapes', () => {
     const cases = {
@@ -43,6 +43,8 @@ describe('plugin-manifest: hosts', () => {
       'Archive.org': 'lowercase', '*.*.org': 'one wildcard', 'a*.org': 'one wildcard', '-a.org': 'host name', '': 'empty', 'a..org': 'host name', 'x.onion': 'local'
     }
     for (const [h, why] of Object.entries(cases)) expect(hostProblem(h), h).toMatch(why)
+    for (const h of ['*.github.io', '*.cloudfront.net', '*.herokuapp.com', '*.blogspot.com', '*.s3.amazonaws.com', '*.kyoto.jp']) expect(hostProblem(h), h).toBe('covers sites run by many different people')
+    for (const h of ['*.nip.io', '1.2.3.4.nip.io', 'localtest.me', 'x.lvh.me', 'nas.home', 'router.lan', 'a.local', 'svc.internal', 'x.localhost', 'site.test', '*.sslip.io']) expect(hostProblem(h), h).toBe('names this machine or a local network')
     expect(hostProblem(5)).toBe('is empty')
     expect(hostProblem(Array.from({ length: 5 }, () => 'b'.repeat(60)).join('.') + '.org')).toBe('is too long')
   })
@@ -79,7 +81,13 @@ describe('plugin-manifest: validation', () => {
     expect(errs(base({ id: 'console.example' }))).toEqual([])
     expect(errs(base({ name: '' })).join()).toMatch('"name" must be some text')
     expect(errs(base({ name: 'x'.repeat(41) })).join()).toMatch('longer than 40')
-    expect(errs(base({ name: 'a\u0007b' })).join()).toMatch('control characters')
+    expect(errs(base({ name: 'a\u0007b' })).join()).toMatch('control, direction or invisible characters')
+    for (const name of ['Mote\u202e', 'a\u200bb', 'x\u2028y', 'x\u2029y', 'a\u2066b', '\ufeffa', 'a\ue000']) expect(errs(base({ name })).join(), JSON.stringify(name)).toMatch('invisible characters')
+    expect(errs(base({ name: '\u3000\u00a0' })).join()).toMatch(/some text|visible characters/)
+    expect(errs(base({ name: '\u0300\u0301' })).join()).toMatch('visible characters')
+    for (const name of ['Mote', 'MOTE', 'm o t e', 'Ｍｏｔｅ', 'plugins', 'Music']) expect(errs(base({ name })).join(), name).toMatch('one of Mote')
+    expect(errs(base({ contributes: { tabs: [{ id: 'x', label: 'movies' }] }, permissions: ['ui'] })).join()).toMatch('own names')
+    expect(errs(base({ name: 'Mote helper' }))).toEqual([])
     expect(errs(base({ version: '1' })).join()).toMatch('semantic version')
     expect(errs(base({ homepage: 'http://x.org' })).join()).toMatch('https address')
     expect(errs(base({ homepage: 'nope' })).join()).toMatch('https address')
@@ -179,5 +187,28 @@ describe('plugin-manifest: consent', () => {
     expect(grantDiff({ permissions: ['net', 'search'], hosts: ['archive.org'] }, m)).toEqual({ consent: false, permissions: [], hosts: [] })
     expect(grantDiff({ permissions: ['search'], hosts: [] }, m)).toEqual({ consent: true, permissions: ['net'], hosts: ['archive.org'] })
     expect(grantDiff(null, m).consent).toBe(true)
+  })
+})
+
+// The same table is the contract of the bridge's /fetch "hosts" matcher (bridge/API.md): exact host, or
+// "*." + name = any strict subdomain at any depth, never the name itself; IP literals never match.
+describe('plugin-manifest: host matching agrees with the bridge', () => {
+  const table = [
+    ['archive.org', ['archive.org'], true],
+    ['www.archive.org', ['archive.org'], false],
+    ['a.archive.org', ['*.archive.org'], true],
+    ['a.b.archive.org', ['*.archive.org'], true],
+    ['archive.org', ['*.archive.org'], false],
+    ['xarchive.org', ['*.archive.org'], false],
+    ['archive.org.evil.com', ['archive.org'], false],
+    ['127.0.0.1', ['127.0.0.1'], false],
+    ['[::1]', ['*.archive.org'], false],
+    ['::1', ['::1'], false],
+    ['1.2.3.4', ['*.4'], false],
+    ['', ['archive.org'], false]
+  ]
+  it.each(table)('%s against %j -> %s', (host, patterns, want) => { expect(hostAllowed(host, patterns)).toBe(want) })
+  it('only accepts patterns in the form the bridge accepts, at most 16 of them (the bridge takes 32)', () => {
+    for (const p of ['Archive.org', 'archive.org.', '*.*.archive.org', 'a*.archive.org', 'ärchive.org', '-a.org', 'a-.org', '1.2.3.4']) expect(hostProblem(p), p).not.toBeNull()
   })
 })

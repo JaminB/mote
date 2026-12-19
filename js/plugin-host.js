@@ -5,7 +5,10 @@
 //
 // States: 'disabled' (turned off), 'idle' (enabled, not running), 'starting', 'running', 'crashed'
 // (it failed to start, threw, flooded the channel or stopped answering: stays down until restarted),
-// 'invalid' (its stored package no longer passes the checks; never started).
+// 'invalid' (its stored package no longer passes the checks; never started). A crash is saved with the
+// plugin, so one that ended badly is not started again on the next page load until the user restarts
+// it: a plugin that freezes the page at start cannot lock the user out of the plugins section.
+// opts.held: start nothing at all until release() (the page loaded straight into the plugins section).
 import { fromZip } from './plugin-package.js'
 import { createChannel, PluginError } from './plugin-rpc.js'
 import { grantDiff } from './plugin-manifest.js'
@@ -19,6 +22,7 @@ export const TIMEOUTS = { search: 20000, view: 10000, event: 10000, classify: 20
  */
 export function createPluginHost (opts) {
   const { store, now = Date.now, timers = globalThis } = opts
+  let held = !!opts.held
   const plugins = new Map() // id -> { rec, state, reason, errors, pkg, run }
   const subs = new Map() // id -> Set(event names)
   const changed = () => opts.onChange?.()
@@ -28,7 +32,10 @@ export function createPluginHost (opts) {
 
   async function load () {
     plugins.clear()
-    for (const rec of await store.list()) plugins.set(rec.id, { rec, state: initial(rec), reason: null, errors: [], pkg: null, run: null })
+    for (const rec of await store.list()) {
+      const ended = rec.enabled && rec.ended
+      plugins.set(rec.id, { rec, state: ended ? 'crashed' : initial(rec), reason: ended ? 'it stopped last time: ' + String(rec.ended.reason).slice(0, 300) : null, errors: [], pkg: null, run: null })
+    }
     changed()
   }
 
@@ -52,7 +59,11 @@ export function createPluginHost (opts) {
   function crash (p, reason) {
     stop(p.rec.id, reason)
     set(p, 'crashed', reason)
+    p.rec = { ...p.rec, ended: { reason: String(reason).slice(0, 300), at: now() } }
+    store.put(p.rec).catch(() => {})
   }
+  // the user turned it back on, restarted or updated it: forget how it ended
+  const fresh = rec => { const r = { ...rec }; delete r.ended; return r }
 
   // The stored package, checked again before every start: storage can be damaged, and a stricter
   // page must not run what it would now refuse.
@@ -72,6 +83,7 @@ export function createPluginHost (opts) {
     const p = plugins.get(id)
     if (!p) throw new PluginError('not-found', 'no such plugin')
     if (!p.rec.enabled) throw new PluginError('disabled', `${p.rec.name} is turned off`)
+    if (held) throw new PluginError('held', 'plugins wait until you leave the plugins section or start one there')
     if (p.state === 'crashed') throw new PluginError('crashed', `${p.rec.name} stopped: ${p.reason}. Restart it in plugins.`)
     if (p.state === 'invalid') throw new PluginError('invalid', `${p.rec.name} failed its checks: ${p.reason}`)
     if (p.run) return p.run.ready
@@ -166,7 +178,7 @@ export function createPluginHost (opts) {
     stop(p.rec.id, 'updated')
     const m = pkg.manifest
     p.rec = {
-      ...p.rec,
+      ...fresh(p.rec),
       name: m.name,
       version: m.version,
       manifest: m,
@@ -199,7 +211,7 @@ export function createPluginHost (opts) {
     const p = plugins.get(id)
     if (!p) return
     if (!on) stop(id, 'turned off')
-    p.rec = { ...p.rec, enabled: !!on }
+    p.rec = { ...fresh(p.rec), enabled: !!on }
     if (p.state !== 'invalid') { p.state = initial(p.rec); p.reason = null }
     await save(p)
   }
@@ -211,6 +223,8 @@ export function createPluginHost (opts) {
     stop(id, 'restarted')
     p.pkg = null // check the stored package again
     p.errors = []
+    held = false // the user acted
+    if (p.rec.ended) { p.rec = fresh(p.rec); await store.put(p.rec) }
     set(p, initial(p.rec))
     if (p.rec.enabled) await start(id).catch(() => {})
   }
@@ -240,7 +254,9 @@ export function createPluginHost (opts) {
     setSettings,
     subscribe (id, name) { if (!subs.has(id)) subs.set(id, new Set()); subs.get(id).add(name) },
     settings: id => ({ ...(plugins.get(id)?.rec.settings || {}) }),
-    running: id => !!plugins.get(id)?.run?.provides
+    running: id => !!plugins.get(id)?.run?.provides,
+    held: () => held,
+    release () { if (held) { held = false; changed() } }
   }
 }
 

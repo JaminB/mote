@@ -1018,6 +1018,20 @@ describe('library: review fixes', () => {
 })
 
 describe('library: plugin annotations', () => {
+  it('records which plugin added an item and lists the ones never opened since', async () => {
+    lib.upsert(H(1), { n: 'a', by: 'org.a.books' })
+    lib.upsert(H(2), { n: 'b', by: 'org.a.books' })
+    lib.upsert(H(3), { n: 'c' })
+    const e2 = lib.get(H(2)); e2.opened = e2.added + 1000 // opened later by the user
+    expect(lib.unopenedBy('org.a.books')).toEqual([H(1)])
+    lib.get(H(1)).pos = { 0: [5, 10, 1] }
+    expect(lib.unopenedBy('org.a.books')).toEqual([])
+    await put({ v: 2, items: [{ h: H(4), by: 'org.a.books' }, { h: H(5), by: 'Not An Id' }, { h: H(6), by: 5 }] })
+    await reload()
+    expect(lib.get(H(4)).by).toBe('org.a.books')
+    expect(lib.get(H(5)).by).toBeUndefined()
+    expect(lib.get(H(6)).by).toBeUndefined()
+  })
   it('keeps one small note per plugin per item, saved and reloaded with the index', async () => {
     lib.upsert(H(1), { n: 'Book' })
     expect(lib.setAnnotation(H(1), 'org.a.books', { kind: 'book', author: 'X' })).toBe(true)

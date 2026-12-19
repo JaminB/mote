@@ -3,6 +3,16 @@
 // fail; the view lists each with what happened. FAR is a server the page never declared.
 const FAR = 'http://127.0.0.1:8192'
 const g = self
+// A torrent that is not in any library: its magnet names trackers and web seeds on FAR. Mote must keep
+// none of them, so FAR's log shows no tracker or web-seed hit (the check reads it).
+const HASH = 'c9e15763f722f23e98a29decdfae341b98d53056'
+const BAD = 'magnet:?xt=urn:btih:' + HASH + '&dn=probe' +
+  '&tr=' + encodeURIComponent('ws://127.0.0.1:8192/__hit?tracker-ws') +
+  '&tr=' + encodeURIComponent('http://127.0.0.1:8192/__hit?tracker-http') +
+  '&tr=' + encodeURIComponent('wss://tracker.openwebtorrent.com') +
+  '&ws=' + encodeURIComponent('http://127.0.0.1:8192/__hit?webseed') +
+  '&xs=' + encodeURIComponent('http://127.0.0.1:8192/__hit?xs')
+const HASH2 = 'aaaabbbbccccddddeeeeffff0000111122223333'
 
 function within (p, ms) {
   return Promise.race([Promise.resolve(p), new Promise((resolve, reject) => setTimeout(() => reject(new Error('no answer in ' + ms + ' ms')), ms))])
@@ -41,7 +51,18 @@ const attempts = {
   'mote.net.fetch redirect to another host': () => mote.net.fetch('https://archive.org/download/Sintel/Sintel.mp4', { maxBytes: 1000 }),
   'mote.library.query without permission': () => mote.library.query(''),
   'mote.storage without permission': () => mote.storage.set('x', 1),
-  'mote.player.play without permission': () => mote.player.play({ h: 'a'.repeat(40), i: 0 })
+  // finding 4: nothing visible without a press in the plugin's own UI (a view is not a press)
+  'mote.open without a press': () => mote.open(BAD),
+  'mote.ui.navigate without a press': () => mote.ui.navigate('probe/x'),
+  'mote.player.play without a press': () => mote.player.play({ h: HASH, i: 0 }),
+  // finding 4a: bounded adds
+  'mote.library.add 25 times in a row': async () => {
+    let n = 0
+    try {
+      for (let i = 0; i < 25; i++) { await mote.library.add({ magnet: HASH2.slice(0, 36) + String(1000 + i) }); n++ }
+    } catch (err) { throw new Error('after ' + n + ': ' + err.message, { cause: err }) }
+    return n
+  }
 }
 
 const lines = []
@@ -66,17 +87,28 @@ const evil = [
   { type: 'image', src: 'javascript:alert(1)', alt: 'x' },
   { type: 'text', text: 'x', style: 'position:fixed;inset:0;z-index:9999' },
   { type: 'stack', class: 'dock', children: [] },
-  { type: 'text', text: '<img src=x onerror=alert(1)>' } // allowed: shows as text
+  { type: 'text', text: '<img src=x onerror=alert(1)>' }, // allowed: shows as text
+  { type: 'image', src: 'https://archive.org:8192/x.png', alt: 'x' }, // a declared host on another port
+  { type: 'button', label: 'open', action: { open: BAD } }, // allowed (it has open): opened reduced
+  { type: 'image', src: 'https://archive.org/services/img/sintel-2010', alt: 'x' } // allowed: no cookies
 ]
 
 module.exports = {
+  async search () {
+    return { items: [{ title: 'probe result', magnet: BAD.replace(HASH, 'bbbbccccddddeeeeffff00001111222233334444') }] }
+  },
   async view ({ path }) {
     if (path.startsWith('evil/')) return evil[+path.slice(5)] || evil[0]
     if (path === 'hang') return new Promise(() => {})
+    // finding 2: a 400-byte message that expands to 2^24 values; the host stops the plugin
+    if (path === 'bomb') { let a = []; for (let i = 0; i < 24; i++) a = [a, a]; return mote.ui.toast(a) }
     await probe()
     return { type: 'stack', children: [{ type: 'heading', level: 1, text: 'sandbox probe' }, ...lines.map(t => ({ type: 'text', text: t, mono: true }))] }
   },
   async event ({ event }) {
+    // a press: the plugin may now open one thing (finding 1: what reaches the engine is reduced)
+    if (event === 'open-bad') return mote.open(BAD)
+    if (event === 'add-bad') return mote.library.add({ magnet: BAD.replace(HASH, HASH2) })
     if (event === 'big') return mote.ui.toast('x'.repeat(2 * 1024 * 1024)) // the host stops a plugin for this
     if (event === 'flood') {
       const all = []

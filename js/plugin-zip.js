@@ -113,6 +113,13 @@ async function read (bytes, limits) {
   const dirs = new Set()
   const fold = n => n.toLowerCase().replace(/\/$/, '')
   let lastLocal = -1
+  let next = 0 // entries are packed from the first byte, one after another, up to the directory
+  // (the bridge refuses bytes before the first entry and gaps between entries; so does this)
+  const packed = (local, csize, name) => {
+    if (local !== next) fail(local < next ? `"${name}" is out of order` : `the package has unexplained bytes before "${name}"`)
+    if (local + 30 > cdOffset || dv.getUint32(local, true) !== SIG_LOCAL) fail(`"${name}" has a damaged header`)
+    next = local + 30 + dv.getUint16(local + 26, true) + dv.getUint16(local + 28, true) + csize
+  }
   let p = cdOffset
   let total = 0
   for (let k = 0; k < count; k++) {
@@ -135,7 +142,8 @@ async function read (bytes, limits) {
     seen.add(fold(name))
     const parts = fold(name).split('/')
     for (let i = 1; i < parts.length; i++) dirs.add(parts.slice(0, i).join('/'))
-    if (name.endsWith('/') && usize === 0) { if (!safeName(name.slice(0, -1))) fail(`unsafe entry name "${name}"`); dirs.add(fold(name)); continue }
+    if (name.endsWith('/') && usize === 0) { if (!safeName(name.slice(0, -1))) fail(`unsafe entry name "${name}"`); dirs.add(fold(name)); packed(local, csize, name); continue }
+    packed(local, csize, name)
     if (!safeName(name)) fail(`unsafe entry name "${name}"`)
     files.push(name)
     if (method !== 0 && method !== 8) fail(`"${name}" uses a compression method other than stored or deflate`)
@@ -170,6 +178,7 @@ async function read (bytes, limits) {
     if (crc32(data) !== crc) fail(`"${name}" is damaged (checksum)`)
     entries.set(name, data)
   }
+  if (next !== cdOffset) fail('the package has unexplained bytes before its directory')
   // two entries sharing bytes is how some zip bombs and polyglots are built
   spans.sort((a, b) => a[0] - b[0])
   for (let i = 1; i < spans.length; i++) if (spans[i][0] < spans[i - 1][1]) fail(`"${spans[i][2]}" overlaps another entry`)

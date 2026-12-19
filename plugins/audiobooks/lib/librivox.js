@@ -21,8 +21,6 @@ exports.results = function (json) {
     title: String(one(d.title) || d.identifier).slice(0, 200),
     author: one(d.creator) ? String(one(d.creator)).slice(0, 100) : null,
     size: Number.isFinite(d.item_size) ? d.item_size : null,
-    magnet: 'magnet:?xt=urn:btih:' + d.btih.toLowerCase() + '&dn=' + encodeURIComponent(String(one(d.title) || d.identifier)) +
-      '&tr=' + encodeURIComponent('http://bt1.archive.org:6969/announce') + '&tr=' + encodeURIComponent('http://bt2.archive.org:6969/announce') +
-      '&ws=' + encodeURIComponent('https://archive.org/download/')
+    magnet: 'magnet:?xt=urn:btih:' + d.btih.toLowerCase() + '&dn=' + encodeURIComponent(String(one(d.title) || d.identifier))
   }))
 }

@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { fromFiles, workerSource } from '../js/plugin-package.js'
 import { createPluginHost } from '../js/plugin-host.js'
 import { createPluginStore } from '../js/plugin-store.js'
-import { buildApi } from '../js/plugin-api.js'
+import { buildApi, createActivation } from '../js/plugin-api.js'
 import { MessageChannel } from 'node:worker_threads'
 
 const te = new TextEncoder()
@@ -113,6 +113,7 @@ export function fakeDeps (over = {}) {
       }
     },
     open: link => { calls.push(['open', link]); return /^magnet:|^[0-9a-f]{40}$/i.test(link) },
+    activation: createActivation(),
     player: {
       state: () => ({ playing: null }),
       play: rec('play'),
@@ -124,7 +125,7 @@ export function fakeDeps (over = {}) {
       prev: rec('prev')
     },
     cache: { state: () => ({ files: [] }), mode: rec('mode') },
-    ui: { toast: rec('toast'), refresh: rec('refresh'), navigate: rec('navigate') },
+    ui: { toast: rec('toast'), refresh: rec('refresh'), navigate: rec('navigate'), route: () => deps.here ?? null },
     calls,
     ...over
   }
@@ -150,6 +151,7 @@ export async function runPlugin (pkgOrFiles, { deps = fakeDeps(), store = create
   })
   await host.load()
   const m = pkg.manifest
+  if (deps.here === undefined) deps.here = { view: 'plugin', pid: m.id, tab: 'tab', path: '' } // the user is in its tab
   await host.install(pkg, { source: { kind: 'test' }, granted: { permissions: m.permissions, hosts: m.hosts } })
   return {
     host,
@@ -157,7 +159,9 @@ export async function runPlugin (pkgOrFiles, { deps = fakeDeps(), store = create
     deps,
     pkg,
     sandboxes,
-    call: (method, ...args) => host.call(m.id, method, args),
+    // like the page: a press handed to the plugin (event, action) grants it one visible call
+    call: (method, ...args) => { if (method === 'event' || method === 'action') deps.activation.grant(m.id); return host.call(m.id, method, args) },
+    press: () => deps.activation.grant(m.id),
     close: () => { host.stop(m.id, 'test over'); sandbox.closeAll() }
   }
 }

@@ -8,7 +8,7 @@ export const MANIFEST_MAX = 64 * 1024 // bytes of plugin.json
 
 // What a plugin may ask for, and the words the user reads before agreeing.
 export const PERMISSIONS = {
-  net: 'Send requests to the sites listed below, without your cookies or logins.',
+  net: 'Send requests to the sites listed below and show pictures from them, without your cookies or logins.',
   'library.read': 'See your library: names, file lists, what you watched and where you stopped.',
   'library.write': 'Add torrents to your library and attach its own notes to items. It cannot remove or rename anything it did not add.',
   open: 'Open torrents and links for you to view.',
@@ -36,9 +36,22 @@ const ID = /^[a-z0-9]+(\.[a-z0-9-]+)+$/
 const LOCAL_ID = /^[a-z][a-z0-9-]{0,31}$/
 const SETTING_KEY = /^[a-zA-Z][\w-]{0,31}$/
 const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/
-const CONTROL = /[\x00-\x1f\x7f]/ // eslint-disable-line no-control-regex
+const CONTROL = /[\p{Cc}\p{Cf}\p{Co}\p{Cn}\u2028\u2029]/u // controls, bidi and zero-width marks, private use, unassigned
+const VISIBLE = /[\p{L}\p{N}\p{P}\p{S}]/u
+// Names a plugin (or its tab and search labels) may not take: they would pass for Mote's own screens.
+export const RESERVED_NAMES = ['mote', 'home', 'movies', 'shows', 'music', 'files', 'plugins', 'search', 'library', 'settings', 'bridge', 'open']
+const imitates = v => RESERVED_NAMES.includes(v.normalize('NFKC').toLowerCase().replace(/[\s._-]+/g, ''))
 // Names that only ever mean "this machine" or "my network": never a host a plugin may reach.
-const LOCAL_SUFFIX = ['localhost', 'local', 'internal', 'lan', 'home.arpa', 'localdomain', 'intranet', 'corp', 'onion']
+const LOCAL_SUFFIX = ['localhost', 'local', 'internal', 'lan', 'home', 'home.arpa', 'localdomain', 'intranet', 'corp', 'onion', 'test', 'invalid', 'example',
+  // public names that answer with any address you write into them, loopback and LAN included
+  'nip.io', 'sslip.io', 'xip.io', 'localtest.me', 'lvh.me', 'vcap.me', 'lacolhost.com', 'readme.localtest.me']
+// Wildcards over these would cover sites run by many unrelated people (a small curated list, not the
+// whole public suffix list): *.github.io is everyone's GitHub Pages site.
+export const SHARED_SUFFIX = ['github.io', 'githubusercontent.com', 'gitlab.io', 'cloudfront.net', 'herokuapp.com', 'blogspot.com',
+  'amazonaws.com', 'appspot.com', 'azurewebsites.net', 'cloudapp.net', 'netlify.app', 'vercel.app', 'pages.dev', 'workers.dev',
+  'firebaseapp.com', 'web.app', 'glitch.me', 'fly.dev', 'onrender.com', 'ngrok.io', 'ngrok-free.app', 'trycloudflare.com',
+  'duckdns.org', 'no-ip.org', 'dyndns.org', 'ddns.net', 'neocities.org', 'wordpress.com', 'tumblr.com', 'substack.com',
+  'kyoto.jp', 'tokyo.jp', 'osaka.jp', 'city.kawasaki.jp', 'k12.ca.us', 'nyc.mn']
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v)
 
@@ -77,6 +90,7 @@ export function hostProblem (p) {
   if (LOCAL_SUFFIX.some(s => name === s || name.endsWith('.' + s))) return 'names this machine or a local network'
   // *.co.uk, *.com.au: a wildcard over a two-part public suffix would cover every site under it
   if (wild && labels.length === 2 && tld.length === 2 && labels[0].length <= 3) return 'covers a whole country suffix'
+  if (wild && SHARED_SUFFIX.some(s => name === s || (s === 'amazonaws.com' && name.endsWith('.' + s)))) return 'covers sites run by many different people'
   return null
 }
 
@@ -84,6 +98,7 @@ export function hostProblem (p) {
 export function hostAllowed (host, patterns) {
   host = String(host || '').toLowerCase().replace(/\.$/, '')
   if (!host) return false
+  if (/^[\d.]+$/.test(host) || host.includes(':') || host.startsWith('[')) return false // IP literals never match
   return (patterns || []).some(p => p.startsWith('*.') ? host.endsWith(p.slice(1)) && host.length > p.length - 1 : host === p)
 }
 
@@ -91,7 +106,8 @@ const text = (errors, v, field, max, { optional = false } = {}) => {
   if (v == null && optional) return undefined
   if (typeof v !== 'string' || !v.trim()) { errors.push(`"${field}" must be some text`); return undefined }
   if (v.length > max) errors.push(`"${field}" is longer than ${max} characters`)
-  if (CONTROL.test(v)) errors.push(`"${field}" contains control characters`)
+  if (CONTROL.test(v)) errors.push(`"${field}" contains control, direction or invisible characters`)
+  else if (!VISIBLE.test(v)) errors.push(`"${field}" must contain visible characters`)
   return v
 }
 const extOf = name => (/\.([a-z0-9]+)$/i.exec(name)?.[1] || '').toLowerCase()
@@ -109,6 +125,7 @@ export function validateManifest (json) {
   // the bridge stores a package as <id>.zip: a Windows device name there would not be a file
   else if (/^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/.test(json.id.split('.')[0])) errors.push('"id" must not start with a Windows device name (con, prn, aux, nul, com0-9, lpt0-9)')
   text(errors, json.name, 'name', 40)
+  if (typeof json.name === 'string' && imitates(json.name)) errors.push(`"name" must not be "${json.name.trim().slice(0, 40)}": that is one of Mote's own names`)
   if (!parseVersion(json.version)) errors.push('"version" must be a semantic version such as "1.2.0"')
   text(errors, json.description, 'description', 300)
   text(errors, json.author, 'author', 80)
@@ -204,6 +221,7 @@ function contrib (c, P, errors) {
     else if (localIds.has(name + ':' + e.id)) errors.push(`"contributes.${name}" has the id "${e.id}" twice`)
     localIds.add(name + ':' + e.id)
     text(errors, e.label, `contributes.${name}.label`, 32)
+    if (typeof e.label === 'string' && imitates(e.label)) errors.push(`"contributes.${name}.label" must not be one of Mote's own names`)
     return true
   }
   for (const e of list(errors, c.search, 'search', 4)) if (entry('search', e)) out.search.push({ id: e.id, label: e.label })

@@ -9,8 +9,51 @@ import { PluginError } from './plugin-rpc.js'
 import { checkRequest, send, createLimiter } from './plugin-net.js'
 import { run as runExtract, links as runLinks, text as runText } from './plugin-extract.js'
 import { API_LEVEL } from './plugin-manifest.js'
+import { reduceMagnet, reduceLink, plainName, LINK_NAME_MAX } from './plugin-page.js'
+
+export const PARSE_BUDGET = { ms: 1000, window: 5000 } // a fifth of the main thread at most, per plugin
+const perfNow = () => globalThis.performance?.now?.() ?? Date.now()
 
 export const API_LIMITS = { annotation: 4096, query: 200, results: 100, toastText: 200, toastEvery: 3000, route: 200 }
+// Side effects a plugin may cause on its own, per plugin (counted in a sliding window).
+export const BUDGETS = {
+  add: [[20, 60 * 1000], [200, 24 * 60 * 60 * 1000]], // library.add: 20 a minute, 200 a day
+  cache: [[10, 60 * 1000], [100, 60 * 60 * 1000]] // cache.warm / cache.keep
+}
+
+/**
+ * A user press inside a plugin's own tab, search results or item action grants that plugin one call
+ * that starts something visible (open, play, navigate, warm or keep), for ACTIVATION_MS. The host grants
+ * it when it hands the press to the plugin; the call that uses it consumes it. A plugin running in the
+ * background never holds one, so it cannot open torrents, start playback or move the page by itself.
+ */
+export const ACTIVATION_MS = 5000
+export function createActivation ({ now = Date.now, ms = ACTIVATION_MS } = {}) {
+  const grants = new Map() // plugin id -> expires
+  return {
+    grant (pid) { grants.set(pid, now() + ms) },
+    take (pid) {
+      const until = grants.get(pid)
+      grants.delete(pid)
+      return until != null && now() <= until
+    }
+  }
+}
+
+/** A sliding-window counter: -> spend() true while every [count, windowMs] rule allows one more. */
+export function createBudget (rules, now = Date.now) {
+  let times = []
+  const longest = Math.max(...rules.map(([, w]) => w))
+  return {
+    spend () {
+      const t = now()
+      times = times.filter(x => x > t - longest)
+      if (rules.some(([n, w]) => times.filter(x => x > t - w).length >= n)) return false
+      times.push(t)
+      return true
+    }
+  }
+}
 // Events a plugin can subscribe to, and the permission each needs.
 export const EVENTS = { library: 'library.read', player: 'player.read', route: 'ui', settings: null }
 
@@ -91,18 +134,39 @@ export function buildApi (plugin, deps) {
   const kv = () => deps.store.kv(id)
   const entry = h => { const e = deps.lib.get(hash(h)); if (!e) throw new PluginError('not-found', 'not in the library'); return e }
   const player = name => (...a) => deps.player[name](...a)
+  const adds = createBudget(BUDGETS.add, deps.now)
+  const caches = createBudget(BUDGETS.cache, deps.now)
+  // calls that start something visible need a fresh press in the plugin's own UI (createActivation)
+  const pressed = what => { if (!deps.activation?.take(id)) throw new PluginError('activation', `${what} only right after the user presses something in this plugin`) }
+  // main-thread time spent parsing for this plugin: at most PARSE_BUDGET.ms in any PARSE_BUDGET.window
+  let parseSpent = []
+  const parsing = fn => (...a) => {
+    const t = deps.now()
+    parseSpent = parseSpent.filter(([at]) => at > t - PARSE_BUDGET.window)
+    if (parseSpent.reduce((n, [, ms]) => n + ms, 0) >= PARSE_BUDGET.ms) throw new PluginError('limit', 'too much parsing; slow down')
+    const t0 = (deps.perfNow || perfNow)()
+    try { return fn(...a) } finally { parseSpent.push([t, (deps.perfNow || perfNow)() - t0]) }
+  }
+
+  async function cacheMode (h, i, mode) {
+    entry(h)
+    index(i)
+    pressed(mode + ' works')
+    if (!caches.spend()) throw new PluginError('limit', 'too many cache requests; at most 10 a minute and 100 an hour')
+    try { return await deps.cache.mode(h, i, mode) } catch (err) { throw new PluginError('failed', String(err?.message || err).slice(0, 200)) }
+  }
 
   return {
     // parsing: pure, no permission
-    'parse.extract': { perm: null, fn: (input, spec) => runExtract(input, spec, deps.parse) },
+    'parse.extract': { perm: null, fn: parsing((input, spec) => runExtract(input, spec, deps.parse, deps.parseBudget)) },
     'parse.links': {
       perm: null,
-      fn: (input, base) => {
+      fn: parsing((input, base) => {
         if (typeof base !== 'string') throw bad('links needs the page address to resolve against')
-        return runLinks(input, base, deps.parse)
-      }
+        return runLinks(input, base, deps.parse, deps.parseBudget)
+      })
     },
-    'parse.text': { perm: null, fn: input => runText(input, deps.parse) },
+    'parse.text': { perm: null, fn: parsing(input => runText(input, deps.parse)) },
     'settings.get': { perm: null, fn: () => deps.settings(id) },
     'events.subscribe': {
       perm: null,
@@ -157,8 +221,12 @@ export function buildApi (plugin, deps) {
       perm: 'library.write',
       fn: item => {
         if (!isObj(item) || typeof item.magnet !== 'string' || item.magnet.length > 8192) throw bad('add needs { magnet } (a magnet link or info-hash)')
-        if (item.name != null && (typeof item.name !== 'string' || item.name.length > 300)) throw bad('name must be text')
-        const r = deps.lib.add(item.magnet, item.name || null)
+        if (item.name != null && (typeof item.name !== 'string' || item.name.length > LINK_NAME_MAX)) throw bad(`name must be text of at most ${LINK_NAME_MAX} characters`)
+        // only the hash, a plain name and known public trackers reach the library (reduceMagnet)
+        const link = reduceMagnet(item.magnet)
+        if (!link) throw bad('not a magnet link or info-hash')
+        if (!adds.spend()) throw new PluginError('limit', 'too many items added; at most 20 a minute and 200 a day')
+        const r = deps.lib.add(link.magnet, (item.name != null ? plainName(item.name) : link.name) || null, id)
         if (!r) throw bad('not a magnet link or info-hash')
         return r // { h, added }: an item already in the library is left exactly as it is
       }
@@ -174,9 +242,12 @@ export function buildApi (plugin, deps) {
 
     open: {
       perm: 'open',
-      fn: link => {
+      fn: async link => {
         if (typeof link !== 'string' || link.length > 8192) throw bad('open needs a magnet link, info-hash or share link')
-        if (!deps.open(link)) throw bad('not a magnet link, info-hash or Mote share link')
+        const r = await reduceLink(link) // hash, plain name, known trackers only
+        if (!r) throw bad('not a magnet link, info-hash or Mote share link')
+        pressed('open works')
+        if (!deps.open(r.magnet, id)) throw bad('not a magnet link, info-hash or Mote share link')
         return true
       }
     },
@@ -190,12 +261,14 @@ export function buildApi (plugin, deps) {
         index(ref.i)
         if (ref.at != null && (!Number.isFinite(ref.at) || ref.at < 0)) throw bad('at must be seconds')
         if (ref.rate != null && !(ref.rate >= 0.5 && ref.rate <= 3)) throw bad('rate must be between 0.5 and 3')
-        if (e.files && !e.files[ref.i]) throw new PluginError('not-found', 'no such file in that torrent')
+        if (!e.files) throw new PluginError('not-found', 'the file list of that torrent is not known yet')
+        if (!e.files[ref.i]) throw new PluginError('not-found', 'no such file in that torrent')
+        pressed('play works')
         return deps.player.play({ h: ref.h, i: ref.i, at: ref.at ?? null, rate: ref.rate ?? null })
       }
     },
     'player.pause': { perm: 'player.control', fn: player('pause') },
-    'player.resume': { perm: 'player.control', fn: player('resume') },
+    'player.resume': { perm: 'player.control', fn: () => { pressed('resume works'); return deps.player.resume() } },
     'player.seek': {
       perm: 'player.control',
       fn: t => { if (!Number.isFinite(t) || t < 0) throw bad('seek needs seconds'); return deps.player.seek(t) }
@@ -204,12 +277,12 @@ export function buildApi (plugin, deps) {
       perm: 'player.control',
       fn: r => { if (!(r >= 0.5 && r <= 3)) throw bad('rate must be between 0.5 and 3'); return deps.player.rate(r) }
     },
-    'player.next': { perm: 'player.control', fn: player('next') },
-    'player.prev': { perm: 'player.control', fn: player('prev') },
+    'player.next': { perm: 'player.control', fn: () => { pressed('next works'); return deps.player.next() } },
+    'player.prev': { perm: 'player.control', fn: () => { pressed('prev works'); return deps.player.prev() } },
 
     'cache.state': { perm: 'cache.read', fn: h => { entry(h); return deps.cache.state(h) } },
-    'cache.warm': { perm: 'cache.write', fn: (h, i) => { entry(h); return deps.cache.mode(h, index(i), 'warm') } },
-    'cache.keep': { perm: 'cache.write', fn: (h, i) => { entry(h); return deps.cache.mode(h, index(i), 'keep') } },
+    'cache.warm': { perm: 'cache.write', fn: (h, i) => cacheMode(h, i, 'warm') },
+    'cache.keep': { perm: 'cache.write', fn: (h, i) => cacheMode(h, i, 'keep') },
 
     'storage.get': { perm: 'storage', fn: k => kv().get(k) },
     'storage.set': { perm: 'storage', fn: (k, v) => kv().set(k, v) },
@@ -233,6 +306,10 @@ export function buildApi (plugin, deps) {
       perm: 'ui',
       fn: route => {
         if (typeof route !== 'string' || route.length > API_LIMITS.route || (route !== '' && (!/^[\w.~-]+(\/[\w.~-]+)*$/.test(route) || route.split('/').some(s => s === '.' || s === '..')))) throw bad('a route is a path such as "books/3"')
+        // only inside its own tab, while the user is there (never away from Mote's own screens)
+        const here = deps.ui.route?.()
+        if (!here || here.view !== 'plugin' || here.pid !== id) throw new PluginError('limit', 'a plugin can only move within its own tab, while it is shown')
+        pressed('navigate works')
         return deps.ui.navigate(id, route)
       }
     },

@@ -34,16 +34,20 @@ export function createPluginStore (backend) {
   const sizes = new Map() // id -> Map(key -> bytes), filled on first use
   const prefix = id => id + '\n'
 
-  async function sizesOf (id) {
-    if (sizes.has(id)) return sizes.get(id)
-    const m = new Map()
-    for (const k of await be.keys('pdata')) {
-      if (typeof k !== 'string' || !k.startsWith(prefix(id)) || k.startsWith(prefix(id) + HOST)) continue
-      const v = await be.get('pdata', k)
-      m.set(k.slice(prefix(id).length), te.encode(String(v ?? '')).length + k.length)
+  // one Map per plugin, shared by every call (the promise is kept, so concurrent first calls agree)
+  function sizesOf (id) {
+    if (!sizes.has(id)) {
+      sizes.set(id, (async () => {
+        const m = new Map()
+        for (const k of await be.keys('pdata')) {
+          if (typeof k !== 'string' || !k.startsWith(prefix(id)) || k.startsWith(prefix(id) + HOST)) continue
+          const v = await be.get('pdata', k)
+          m.set(k.slice(prefix(id).length), te.encode(String(v ?? '')).length + k.length)
+        }
+        return m
+      })())
     }
-    sizes.set(id, m)
-    return m
+    return sizes.get(id)
   }
   const checkKey = k => {
     if (typeof k !== 'string' || !k || k.length > STORAGE_LIMITS.key || !KEY.test(k)) throw new PluginError('bad-args', `storage keys are printable text of 1 to ${STORAGE_LIMITS.key} characters`)
@@ -86,8 +90,11 @@ export function createPluginStore (backend) {
           let total = n
           for (const [key, b] of m) if (key !== k) total += b
           if (total > STORAGE_LIMITS.bytes) throw new PluginError('limit', 'storage is full (5 MiB)')
-          await be.put('pdata', prefix(id) + k, text)
+          // reserve before the write is awaited: concurrent sets see each other's sizes
+          const had = m.has(k)
+          const before = m.get(k)
           m.set(k, n)
+          try { await be.put('pdata', prefix(id) + k, text) } catch (err) { if (had) m.set(k, before); else m.delete(k); throw err }
           return true
         },
         async delete (k) {

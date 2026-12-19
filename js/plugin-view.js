@@ -45,7 +45,8 @@ const DATA_IMG = /^data:image\/(png|jpeg|webp|gif|svg\+xml);base64,[A-Za-z0-9+/]
 const ASSET_IMG = /\.(png|jpg|webp|svg)$/
 
 /**
- * ctx: { hosts: declared hosts, assets: Set of package file names, thumbs: may use library thumbnails }
+ * ctx: { hosts: declared hosts, assets: Set of package file names, thumbs: may use library thumbnails,
+ *        perms: Set of granted permissions (open and play actions need theirs) }
  * -> the tree with only known properties, or throws a PluginError naming where it went wrong.
  */
 export function check (tree, ctx = {}) {
@@ -63,7 +64,7 @@ export function check (tree, ctx = {}) {
     if (v.startsWith('data:')) { if (!DATA_IMG.test(v)) fail(path, 'only base64 png, jpeg, webp, gif or svg data is allowed'); return v }
     let u
     try { u = new URL(v) } catch { fail(path, 'is not an image reference') }
-    if (u.protocol !== 'https:' || u.username || u.password || !hostAllowed(u.hostname, ctx.hosts || [])) fail(path, 'images must come from the plugin\'s declared hosts over https')
+    if (u.protocol !== 'https:' || u.username || u.password || u.port || !hostAllowed(u.hostname, ctx.hosts || [])) fail(path, 'images must come from the plugin\'s declared hosts over https (default port)')
     return u.href
   }
   const action = (v, path) => {
@@ -82,10 +83,12 @@ export function check (tree, ctx = {}) {
       return { route: v.route }
     }
     if (v.open != null) {
+      if (!ctx.perms?.has('open')) fail(path, 'an open action needs the "open" permission')
       if (keys.length !== 1 || typeof v.open !== 'string' || v.open.length > 4096) fail(path, 'open must be a magnet link, info-hash or share link')
       return { open: v.open }
     }
     if (v.play != null) {
+      if (!ctx.perms?.has('player.control')) fail(path, 'a play action needs the "player.control" permission')
       if (keys.some(k => k !== 'play' && k !== 'at') || !isObj(v.play) || !HEX40.test(v.play.h) || !Number.isInteger(v.play.i) || v.play.i < 0) fail(path, 'play needs { h, i } of a library file')
       if (v.at != null && (!Number.isFinite(v.at) || v.at < 0)) fail(path, 'at must be seconds')
       return v.at != null ? { play: { h: v.play.h, i: v.play.i }, at: v.at } : { play: { h: v.play.h, i: v.play.i } }
@@ -153,7 +156,10 @@ export function render (tree, ctx) {
   const press = (action, values) => () => ctx.emit(action, values)
   const img = (src, alt, cls) => {
     const url = src ? ctx.image(src) : null
-    return url ? h('img', { class: cls, src: url, alt: alt || '', referrerpolicy: 'no-referrer', loading: 'lazy', decoding: 'async' }) : null
+    if (!url) return null
+    // a site's picture: no cookies, no referrer; the page may fill in src itself (ctx.remote) instead
+    if (/^https:/.test(url)) return h('img', { class: cls, alt: alt || '', crossorigin: 'anonymous', referrerpolicy: 'no-referrer', loading: 'lazy', decoding: 'async', data: { psrc: url } })
+    return h('img', { class: cls, src: url, alt: alt || '', referrerpolicy: 'no-referrer', loading: 'lazy', decoding: 'async' })
   }
   const target = (action, props, ...kids) => {
     const link = action ? ctx.href(action) : null

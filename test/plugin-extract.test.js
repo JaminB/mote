@@ -84,3 +84,17 @@ describe('plugin-extract: extracting', () => {
     expect(run('', { fields: { t: { select: 'i' } } }, parse(d)).item.t).toBeNull() // empty text
   })
 })
+
+describe('plugin-extract: a work budget, so no spec holds the main thread', () => {
+  it('caps items × fields', () => {
+    const fields = Object.fromEntries(Array.from({ length: 32 }, (_, i) => ['f' + i, '.x']))
+    expect(checkSpec({ items: 'a', fields }).limit).toBe(Math.floor(EXTRACT_LIMITS.work / 32))
+    expect(checkSpec({ items: 'a', limit: 3, fields }).limit).toBe(3)
+  })
+  it('stops when reading takes longer than its time', () => {
+    let t = 0
+    const budget = { now: () => (t += 100), ms: 250 }
+    expect(() => run('<x>', { items: '.result', fields: { t: '.title', y: '.year' } }, parse(page()), budget)).toThrow('took too long')
+    expect(run('<x>', { items: '.result', fields: { t: '.title' } }, parse(page()), { now: () => 0, ms: 250 }).items).toHaveLength(2)
+  })
+})

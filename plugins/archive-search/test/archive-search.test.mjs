@@ -18,12 +18,8 @@ describe('archive-search: the Internet Archive API', () => {
     expect(u.searchParams.getAll('fl[]')).toContain('btih')
     expect(u.searchParams.get('page')).toBe('2')
   })
-  it('makes a magnet with the Archive\'s trackers and web seed', () => {
-    const m = ia.magnet(doc())
-    expect(m).toMatch('xt=urn:btih:' + HASH)
-    expect(m).toMatch('tr=' + encodeURIComponent('http://bt1.archive.org:6969/announce'))
-    expect(m).toMatch('ws=' + encodeURIComponent('https://archive.org/download/'))
-    expect(m).toMatch(encodeURIComponent('https://archive.org/download/sintel-2010/sintel-2010_archive.torrent'))
+  it('makes a magnet of the info-hash and title only (Mote drops anything else a plugin sends)', () => {
+    expect(ia.magnet(doc())).toBe('magnet:?xt=urn:btih:' + HASH + '&dn=Sintel')
   })
   it('keeps only items with an identifier and a torrent, and knows when there is more', () => {
     const r = ia.page({ response: { numFound: 45, docs: [doc(), doc({ btih: undefined }), doc({ identifier: '../x' }), null] } }, 1)
