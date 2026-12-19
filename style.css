@@ -383,3 +383,51 @@ body.has-dock .toasts { bottom: calc(var(--dockh) + var(--s4)); }
 .qrows h3 { margin: 0 0 var(--s2); font-size: 13px; font-weight: 600; color: var(--dim); }
 .syncline { margin: 0 0 var(--s1); }
 @media (max-width: 640px) { .qbox { flex-basis: 140px; } }
+
+/* ---- plugins (PLUGINS.md): same tokens, same components; only what plugin views need */
+.pivots .pdiv { flex: none; width: 1px; align-self: stretch; margin: var(--s1) 0 var(--s3); background: var(--line); }
+.pivots a.ptabx { color: var(--faint); }
+.pivots a.ptabx:hover, .pivots a.ptabx[aria-current="page"] { color: var(--text); }
+.pfrom { display: flex; align-items: center; gap: var(--s2); margin: 0 0 var(--s4); font-size: 13px; color: var(--faint); text-transform: lowercase; }
+.pfrom svg { width: 14px; height: 14px; }
+.pstack { display: grid; gap: var(--s5); }
+.prow { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s3); }
+.ptext { margin: 0; max-width: 72ch; }
+.ptext.dim { color: var(--dim); }
+.ptext.faint { color: var(--faint); }
+.ptile { display: block; width: 100%; padding: 0; border: 0; background: none; color: inherit; text-align: left; font: inherit; }
+.pimg { width: 100%; height: 100%; object-fit: cover; display: block; border-radius: var(--r); }
+.ficon .pimg { width: 40px; height: 40px; }
+.tile .art .pimg { position: absolute; inset: 0; }
+.dart .pimg { position: absolute; inset: 0; }
+.pimage { max-width: 480px; }
+.pimage.sq { max-width: 320px; aspect-ratio: 1; }
+.pmeter { display: grid; gap: var(--s1); max-width: 480px; }
+.pform { display: grid; gap: var(--s2); max-width: 560px; }
+.pform .field small { grid-column: 2; color: var(--faint); }
+.ptabs { padding: 0; }
+.ptab { background: none; border: 0; padding: 0 0 var(--s1); font: inherit; text-transform: lowercase; color: var(--dim); border-bottom: 2px solid transparent; }
+.ptab[aria-current="page"] { color: var(--text); border-bottom-color: var(--accent); }
+.psearch .sec-h .n { text-transform: lowercase; }
+.plist { display: grid; gap: var(--s3); }
+.pitem { padding: var(--s4); border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); }
+.phead { display: flex; gap: var(--s4); align-items: flex-start; justify-content: space-between; }
+.pmain { min-width: 0; }
+.pmain h3 { margin: 0; font-size: 17px; font-weight: 600; }
+.pver { color: var(--faint); font-weight: 400; font-size: 13px; font-family: var(--mono); }
+.pmain .small { margin: var(--s1) 0; }
+.pmain .rs { display: flex; flex-wrap: wrap; gap: var(--s3); margin: 0; font-size: 13px; color: var(--faint); }
+.pstate.bad, .bad { color: var(--bad); }
+.ptoggle { flex: none; }
+.pitem details { margin-top: var(--s3); font-size: 13px; }
+.pitem summary { cursor: pointer; color: var(--dim); text-transform: lowercase; }
+.paccess { margin: var(--s2) 0; padding-left: var(--s5); line-height: 1.5; }
+.paccess .chip { margin-left: var(--s2); color: var(--accent); }
+.pfacts { display: grid; grid-template-columns: auto 1fr; gap: var(--s1) var(--s4); margin: var(--s3) 0; font-size: 13px; }
+.pfacts dt { color: var(--faint); text-transform: lowercase; }
+.pfacts dd { margin: 0; overflow-wrap: anywhere; }
+.pfail ul, .perrs { margin: var(--s2) 0; padding-left: var(--s5); }
+.dock .rate { height: 30px; background: var(--raised); color: var(--dim); border: 1px solid var(--line); border-radius: var(--r); font: inherit; font-size: 13px; padding: 0 var(--s1); }
+.pstack > .field { max-width: 360px; }
+.summary { max-width: 70ch; line-height: 1.5; color: var(--dim); margin: var(--s2) 0; }
+.psupplied h2 .n { font-weight: 400; color: var(--faint); font-size: 13px; }

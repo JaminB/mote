@@ -1,0 +1,186 @@
+// Run Mote plugins in Node, for the framework's tests and for plugin authors' own tests
+// (plugins/<dir>/test/*.test.js). The plugin's real worker script (workerSource) runs in-process with a
+// MessageChannel instead of a sandboxed frame: the same runtime, the same RPC checks, the same API
+// table, with the page's side (library, player, network) replaced by fakes. This is not a sandbox;
+// the browser's isolation is verified in Chrome (PLUGINS.md, "security model").
+import { readFileSync, readdirSync, statSync } from 'node:fs'
+import { join } from 'node:path'
+import { fromFiles, workerSource } from '../js/plugin-package.js'
+import { createPluginHost } from '../js/plugin-host.js'
+import { createPluginStore } from '../js/plugin-store.js'
+import { buildApi, createActivation } from '../js/plugin-api.js'
+import { createDeclarative } from '../js/plugin-sources.js'
+import { MessageChannel } from 'node:worker_threads'
+
+const te = new TextEncoder()
+
+/** A sandbox stand-in: evaluates the worker script with a fake `self` and wires a MessageChannel. */
+export function nodeSandbox (log = []) {
+  const live = []
+  const make = (source, hooks) => {
+    const ch = new MessageChannel()
+    const self = {}
+    try {
+      // the worker script, exactly as the browser would run it (test-only evaluation)
+      new Function('self', source)(self)
+    } catch (err) {
+      queueMicrotask(() => hooks.onError?.(err.message))
+      return { port: { postMessage () {}, close () {} }, destroy () {} }
+    }
+    const port = adapt(ch.port1)
+    const inner = adapt(ch.port2)
+    self.onmessage({ data: { t: 'port' }, ports: [inner] })
+    const sb = { port, destroy () { ch.port1.close(); ch.port2.close(); sb.destroyed = true }, destroyed: false, self }
+    live.push(sb)
+    log.push(sb)
+    return sb
+  }
+  make.closeAll = () => { for (const s of live) s.destroy() }
+  return make
+}
+
+// node:worker_threads ports deliver the data itself; the browser delivers an event: make them alike.
+function adapt (p) {
+  let fn = null
+  return {
+    postMessage: (m, t) => p.postMessage(m, t),
+    close: () => p.close(),
+    get onmessage () { return fn },
+    set onmessage (f) {
+      fn = f
+      p.removeAllListeners('message')
+      if (f) p.on('message', data => f({ data }))
+      else p.unref?.()
+    }
+  }
+}
+
+/** Every file of a plugin directory, as a package would hold them (plugin.json plus "files"). */
+export function readPluginDir (dir) {
+  const manifest = JSON.parse(readFileSync(join(dir, 'plugin.json'), 'utf8'))
+  const files = new Map([['plugin.json', readFileSync(join(dir, 'plugin.json'))]])
+  for (const f of manifest.files || []) files.set(f, new Uint8Array(readFileSync(join(dir, f))))
+  return files
+}
+export function listDir (dir, base = dir) {
+  const out = []
+  for (const n of readdirSync(dir)) {
+    const p = join(dir, n)
+    if (statSync(p).isDirectory()) out.push(...listDir(p, base)); else out.push(p.slice(base.length + 1).replace(/\\/g, '/'))
+  }
+  return out
+}
+
+/** A package from an object of file contents ({ 'plugin.json': {...}, 'main.js': '...' }). */
+export async function packageOf (obj) {
+  const files = new Map()
+  for (const [k, v] of Object.entries(obj)) files.set(k, v instanceof Uint8Array ? v : te.encode(typeof v === 'string' ? v : JSON.stringify(v)))
+  const r = await fromFiles(files)
+  if (!r.ok) throw new Error('package refused: ' + r.errors.join('; '))
+  return r.pkg
+}
+
+/** The page's side, faked: an in-memory library, player, network and UI that record what happened. */
+export function fakeDeps (over = {}) {
+  const items = new Map()
+  const calls = []
+  const rec = name => (...a) => { calls.push([name, ...a]); return true }
+  const deps = {
+    now: () => Date.now(),
+    parse: over.parse || (() => { throw new Error('no DOMParser in this test') }),
+    settings: () => ({}),
+    subscribe: rec('subscribe'),
+    net: { bridge: () => null, fetch: async () => { throw new Error('no network in tests') } },
+    lib: {
+      items,
+      get: h => items.get(h),
+      all: () => [...items.values()],
+      search: text => [...items.values()].filter(e => !text || (e.n || '').toLowerCase().includes(text.toLowerCase())).map(e => e.h),
+      loadDetail: async h => items.get(h),
+      add (magnet, name) {
+        const m = /([0-9a-f]{40})/i.exec(magnet)
+        if (!m) return null
+        const h = m[1].toLowerCase()
+        if (items.has(h)) return { h, added: false }
+        items.set(h, { h, n: name, added: Date.now() })
+        calls.push(['add', h, name])
+        return { h, added: true }
+      },
+      annotate (h, pid, data) {
+        const e = items.get(h)
+        e.pa = { ...(e.pa || {}) }
+        if (data == null) delete e.pa[pid]; else e.pa[pid] = data
+        calls.push(['annotate', h, pid, data])
+      }
+    },
+    open: link => { calls.push(['open', link]); return /^magnet:|^[0-9a-f]{40}$/i.test(link) },
+    activation: createActivation(),
+    player: {
+      state: () => ({ playing: null }),
+      play: rec('play'),
+      pause: rec('pause'),
+      resume: rec('resume'),
+      seek: rec('seek'),
+      rate: rec('rate'),
+      next: rec('next'),
+      prev: rec('prev')
+    },
+    cache: { state: () => ({ files: [] }), mode: rec('mode') },
+    ui: { toast: rec('toast'), refresh: rec('refresh'), navigate: rec('navigate'), route: () => deps.here ?? null },
+    calls,
+    ...over
+  }
+  return deps
+}
+
+/**
+ * A host with one plugin installed and everything it asks for granted.
+ * -> { host, id, deps, call(method, ...args), sandboxes, close() }
+ */
+export async function runPlugin (pkgOrFiles, { deps = fakeDeps(), store = createPluginStore(null), timers, now } = {}) {
+  const pkg = pkgOrFiles.manifest ? pkgOrFiles : pkgOrFiles instanceof Map ? (await fromFiles(pkgOrFiles)).pkg : await packageOf(pkgOrFiles)
+  if (!pkg) throw new Error('the package was refused')
+  const sandboxes = []
+  const sandbox = nodeSandbox(sandboxes)
+  deps.store = deps.store || store
+  const host = createPluginHost({
+    store,
+    sandbox,
+    workerSource,
+    makeApi: p => buildApi(p, { ...deps, subscribe: (id, name) => { host.subscribe(id, name); deps.subscribe(id, name) }, settings: id => host.settings(id) }),
+    // source definitions run in the host's interpreter; deps.page stands in for the page's open/add
+    declarative: p => createDeclarative(p, { page: deps.page || null, sleep: async () => {} }),
+    ...(timers ? { timers } : {}),
+    ...(now ? { now } : {})
+  })
+  await host.load()
+  const m = pkg.manifest
+  if (deps.here === undefined) deps.here = { view: 'plugin', pid: m.id, tab: 'tab', path: '' } // the user is in its tab
+  await host.install(pkg, { source: { kind: 'test' }, granted: { permissions: m.permissions, hosts: m.hosts } })
+  return {
+    host,
+    id: m.id,
+    deps,
+    pkg,
+    sandboxes,
+    // like the page: a press handed to the plugin (event, action) grants it one visible call
+    call: (method, ...args) => { if (method === 'event' || method === 'action') deps.activation.grant(m.id); return host.call(m.id, method, args) },
+    press: () => deps.activation.grant(m.id),
+    close: () => { host.stop(m.id, 'test over'); sandbox.closeAll() }
+  }
+}
+
+// bencode, for building .torrent files in the test (no sample files are committed)
+const enc8 = s => new TextEncoder().encode(s)
+export function bencode (v) {
+  const parts = []
+  const enc = x => {
+    if (typeof x === 'number') parts.push(enc8(`i${x}e`))
+    else if (typeof x === 'string' || x instanceof Uint8Array) { const b = typeof x === 'string' ? new TextEncoder().encode(x) : x; parts.push(enc8(b.length + ':'), b) } else if (Array.isArray(x)) { parts.push(enc8('l')); x.forEach(enc); parts.push(enc8('e')) } else { parts.push(enc8('d')); for (const k of Object.keys(x).sort()) { enc(k); enc(x[k]) } parts.push(enc8('e')) }
+  }
+  enc(v)
+  const out = new Uint8Array(parts.reduce((a, p) => a + p.length, 0))
+  let o = 0
+  for (const p of parts) { out.set(p, o); o += p.length }
+  return out
+}

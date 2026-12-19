@@ -4,7 +4,7 @@
 
 const EXT = {
   video: 'mp4 m4v webm mkv mov avi ogv ts m2ts wmv flv mpg mpeg 3gp',
-  audio: 'mp3 flac wav ogg oga opus m4a aac wma aiff aif alac mka weba',
+  audio: 'mp3 flac wav ogg oga opus m4a m4b aac wma aiff aif alac mka weba',
   image: 'jpg jpeg png gif webp avif bmp svg',
   subtitle: 'srt vtt ass ssa sub',
   text: 'txt nfo md log cue'

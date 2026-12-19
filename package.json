@@ -11,7 +11,8 @@
     "test": "vitest run",
     "coverage": "vitest run --coverage",
     "build": "node scripts/build.mjs",
-    "check": "npm run lint && npm run coverage && npm run build"
+    "plugins": "node scripts/plugin.mjs validate",
+    "check": "npm run lint && npm run coverage && npm run plugins && npm run build"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

@@ -1,0 +1,18 @@
+{
+  "mote": 1,
+  "id": "io.github.jaminb.archive-search",
+  "name": "Internet Archive",
+  "version": "2.0.0",
+  "description": "Search the Internet Archive's films, audio and LibriVox audiobooks from Mote's search, and browse its popular films and new LibriVox recordings. No code: a source definition Mote reads itself.",
+  "author": "Mote",
+  "license": "MIT",
+  "homepage": "https://github.com/JaminB/mote/tree/main/plugins/archive-search",
+  "files": ["sources/archive.json", "README.md"],
+  "permissions": ["net", "search", "ui", "trackers"],
+  "hosts": ["archive.org", "*.archive.org"],
+  "contributes": {
+    "sources": ["sources/archive.json"],
+    "search": [{ "id": "items", "label": "internet archive", "source": "archive" }],
+    "tabs": [{ "id": "browse", "label": "archive", "shelves": [{ "source": "archive", "list": "films" }, { "source": "archive", "list": "librivox" }] }]
+  }
+}

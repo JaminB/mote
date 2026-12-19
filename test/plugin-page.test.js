@@ -1,0 +1,427 @@
+import { describe, it, expect } from 'vitest'
+import { readImage, providerPageDone, providerPageFailed, PROVIDER_ROWS, settingInput, blobBucket, thumbPicture, providerState, IMAGE_FETCH, imageAnswerOk, IMAGE_LIMITS, imageType, safeImage as safeImg, hostWords, reduceMagnet, reduceLink, sourceLink, linkRules, LINK_NAME_MAX, sourceText, consentModel, rowModel, searchResults, safeImage, classifyPass, nextInTorrent, sizeWords, removeModel, STATE_TEXT } from '../js/plugin-page.js'
+import { validateManifest } from '../js/plugin-manifest.js'
+import { encodeLink, encodeShare, KNOWN_TRACKERS, parseMagnet } from '../js/codec.js'
+import { toClassify } from '../js/plugin-registry.js'
+
+const M = validateManifest({
+  mote: 1,
+  id: 'org.example.s',
+  name: 'Finder',
+  version: '1.2.0',
+  description: 'Finds things.',
+  author: 'Someone',
+  license: 'MIT',
+  homepage: 'https://example.org',
+  main: 'main.js',
+  files: ['main.js'],
+  permissions: ['net', 'search', 'ui'],
+  hosts: ['archive.org'],
+  contributes: { search: [{ id: 'items', label: 'archive' }], settings: [{ key: 'n', label: 'n', type: 'number' }] }
+}).manifest
+
+describe('plugin-page: words', () => {
+  it('names sources', () => {
+    expect(sourceText({ kind: 'zip', name: 'a.zip' })).toBe('zip file a.zip')
+    expect(sourceText({ kind: 'zip' })).toBe('zip file')
+    expect(sourceText({ kind: 'repo', address: 'github.com/a/b', commit: '0123456789abc' })).toBe('repository github.com/a/b @ 0123456')
+    expect(sourceText({ kind: 'repo', address: 'github.com/a/b' })).toBe('repository github.com/a/b')
+    expect(sourceText({ kind: 'disk' })).toBe('the bridge’s disk')
+    expect(sourceText({ kind: 'dir', name: 'x' })).toBe('folder x')
+    expect(sourceText({ kind: 'dir' })).toBe('folder ')
+    expect(sourceText({ kind: '?' })).toBe('unknown source')
+    expect(sourceText(null)).toBe('unknown source')
+  })
+  it('says everything a plugin asks for before installing it, and what is new in an update', () => {
+    const c = consentModel(M, { kind: 'zip', name: 's.zip' })
+    expect(c.title).toBe('install Finder?')
+    expect(c.facts).toEqual([['version', '1.2.0'], ['author', 'Someone'], ['license', 'MIT'], ['from', 'zip file s.zip'], ['homepage', 'https://example.org']])
+    expect(c.permissions.map(p => p.id)).toEqual(['net', 'ui', 'search'])
+    expect(c.permissions.every(p => !p.added)).toBe(true)
+    expect(c.hosts).toEqual([{ host: 'archive.org', added: false }])
+    expect(c.nothing).toBe(false)
+    const u = consentModel(M, { kind: 'zip' }, { update: { permissions: ['net'], hosts: ['archive.org'] } })
+    expect(u.title).toBe('update Finder to 1.2.0?')
+    expect(u.permissions.find(p => p.id === 'net').added).toBe(true)
+    expect(u.permissions.find(p => p.id === 'ui').added).toBe(false)
+    expect(u.hosts[0].added).toBe(true)
+    expect(u.confirm).toBe('update')
+    const bare = validateManifest({ mote: 1, id: 'a.b', name: 'B', version: '1.0.0', description: 'd', author: 'a', license: 'MIT', main: 'm.js', files: ['m.js'] }).manifest
+    expect(consentModel(bare, null).nothing).toBe(true)
+    expect(consentModel(bare, null).facts.map(f => f[0])).not.toContain('homepage')
+  })
+  it('describes a row of the plugins section', () => {
+    const p = { id: M.id, state: 'crashed', reason: 'it threw', rec: { name: 'Search', version: '1.2.0', manifest: M, source: { kind: 'zip' }, enabled: true, bytes: 900 } }
+    const r = rowModel(p, { usage: { bytes: 12 }, annotated: 3, repo: { status: 'update', version: '1.3.0' } })
+    expect(r).toMatchObject({ name: 'Search', state: STATE_TEXT.crashed, problem: 'it threw', canRestart: true, storage: 12, package: 900, annotated: 3, update: '1.3.0', hosts: ['archive.org'] })
+    expect(r.access).toHaveLength(3)
+    const ok = rowModel({ ...p, state: 'weird', reason: null, rec: { ...p.rec, enabled: false, bytes: undefined } })
+    expect(ok).toMatchObject({ state: 'weird', problem: null, canRestart: false, enabled: false, storage: 0, package: 0, update: null })
+    expect(rowModel({ ...p, state: 'idle' }, { repo: { status: 'installed' } }).update).toBeNull()
+  })
+  it('sizes and the remove dialog', () => {
+    expect(sizeWords(0)).toBe('0 B')
+    expect(sizeWords(500)).toBe('500 B')
+    expect(sizeWords(1536)).toBe('1.5 KB')
+    expect(sizeWords(20 * 1024)).toBe('20 KB')
+    expect(sizeWords(3 * 1024 * 1024)).toBe('3.0 MB')
+    const one = removeModel({ name: 'S', version: '1', storage: 0, annotated: 1 })
+    expect(one.title).toBe('remove S?')
+    expect(one.notes).toMatch('1 library item ')
+    expect(removeModel({ name: 'S', version: '1', storage: 0, annotated: 2 }).notes).toMatch('2 library items')
+    expect(removeModel({ name: 'S', version: '1', storage: 0, annotated: 0 }).notes).toBeNull()
+    expect(one.added).toBeNull()
+    expect(removeModel({ name: 'S', version: '1', storage: 0, annotated: 0, added: 3 }).added).toBe('Also remove the 3 items it added to the library that you never played or kept')
+    expect(removeModel({ name: 'S', version: '1', storage: 0, annotated: 0, added: 1 }).added).toMatch('the 1 item it')
+  })
+})
+
+describe('plugin-page: search results', () => {
+  const H = 'ab'.repeat(20)
+  it('keeps checked fields only', () => {
+    const r = searchResults({
+      more: true,
+      items: [
+        { title: '  A  title ', subtitle: 'by x', meta: ['1:00', 5, '  '], magnet: 'magnet:?xt=urn:btih:' + H.toUpperCase() + '&dn=x', link: 'https://archive.org/details/a', image: 'https://archive.org/services/img/a', size: 10, year: 1999, extra: 'ignored' },
+        { title: 'B', magnet: 'not a magnet', link: 'javascript:alert(1)', image: 'https://evil.org/x.png', size: -1, year: 99 },
+        { title: 'C', magnet: H, link: 'http://archive.org/', image: 'data:image/png;base64,AAAA' },
+        { title: '' },
+        'junk',
+        { title: 'D', link: 'https://u:p@x.org/', image: 'data:text/html;base64,AA', meta: 'x' },
+        { title: 'E', link: 'not a url', image: 'nope' }
+      ]
+    }, ['archive.org'])
+    expect(r.more).toBe(true)
+    expect(r.items[0]).toEqual({ title: 'A title', subtitle: 'by x', meta: ['1:00'], magnet: 'magnet:?xt=urn:btih:' + H + '&dn=x', hash: H, link: 'https://archive.org/details/a', image: 'https://archive.org/services/img/a', size: 10, year: 1999, fields: null, resolvable: false })
+    expect(r.items[1]).toMatchObject({ title: 'B', magnet: null, hash: null, link: null, image: null, size: null, year: null })
+    expect(r.items[2]).toMatchObject({ hash: H, link: null, image: 'data:image/png;base64,AAAA' })
+    expect(r.items.map(x => x.title)).toEqual(['A title', 'B', 'C', 'D', 'E'])
+    expect(r.items[3]).toMatchObject({ link: null, image: null, meta: [] })
+    expect(searchResults(null, []).items).toEqual([])
+    expect(searchResults({ items: Array.from({ length: 50 }, () => ({ title: 'x' })) }, [], 5).items).toHaveLength(5)
+    expect(safeImage(5, [])).toBeNull()
+    expect(safeImage('https://u:p@archive.org/x', ['archive.org'])).toBeNull()
+  })
+})
+
+describe('plugin-page: classifying and chapters', () => {
+  const audio = p => ({ p, l: 1, m: { kind: 'audio' } })
+  const media = { id: 'book', from: ['music'] }
+  it('asks, writes claims and remembers what it saw', async () => {
+    const entries = [{ h: '1', n: 'Book', files: [audio('01.mp3')] }, { h: '2', n: 'Album', files: [audio('a.mp3')] }]
+    const notes = []
+    let memo = null
+    const deps = {
+      version: '1.0.0',
+      get memo () { return memo },
+      call: async list => list.map(x => ({ h: x.h, kind: x.name === 'Book' ? 'book' : null })),
+      annotate: (h, v) => notes.push([h, v]),
+      saveMemo: m => { memo = m }
+    }
+    expect(await classifyPass(entries, media, deps)).toBe(1)
+    expect(notes).toEqual([['1', { kind: 'book' }]])
+    expect(Object.keys(memo.seen)).toEqual(['1', '2'])
+    expect(await classifyPass(entries, media, deps)).toBe(0) // nothing new
+  })
+  it('a note the library refused is not remembered as done, so it is asked about again', async () => {
+    const entries = [{ h: '1', n: 'Book', files: [audio('01.mp3')] }, { h: '2', n: 'Book', files: [audio('a.mp3')] }]
+    let memo = null
+    const deps = {
+      version: '1.0.0',
+      get memo () { return memo },
+      call: async list => list.map(x => ({ h: x.h, kind: 'book' })),
+      annotate: h => h !== '2', // the library is full for item 2 (too many plugins left notes)
+      saveMemo: m => { memo = m }
+    }
+    expect(await classifyPass(entries, media, deps)).toBe(1)
+    expect(Object.keys(memo.seen)).toEqual(['1'])
+    deps.annotate = () => { throw new Error('no') }
+    expect(await classifyPass(entries, media, deps)).toBe(0)
+    expect(Object.keys(memo.seen)).toEqual(['1'])
+  })
+  it('remembers an entry as it was sent, not as it became while the plugin was thinking', async () => {
+    const e = { h: '1', n: 'Album', files: [audio('01.mp3')] }
+    let memo = null
+    const deps = {
+      version: '1.0.0',
+      get memo () { return memo },
+      call: async list => { e.n = 'Audiobook'; return list.map(x => ({ h: x.h, kind: null })) }, // renamed meanwhile
+      annotate: () => true,
+      saveMemo: m => { memo = m }
+    }
+    await classifyPass([e], media, deps)
+    expect(toClassify([e], media, memo, '1.0.0').map(x => x.h)).toEqual(['1']) // still to be asked
+  })
+  it('steps through a torrent\'s audio in order', () => {
+    const e = { h: 'x', files: [audio('02.mp3'), { p: 'c.jpg', m: { kind: 'image' } }, audio('01.mp3'), { p: 's.mp3', m: { kind: 'audio', sample: true } }, null] }
+    const order = (a, b) => a.f.p.localeCompare(b.f.p)
+    expect(nextInTorrent(e, 2, 1, order)).toEqual({ h: 'x', i: 0 })
+    expect(nextInTorrent(e, 0, -1, order)).toEqual({ h: 'x', i: 2 })
+    expect(nextInTorrent(e, 0, 1, order)).toBeNull()
+    expect(nextInTorrent(e, 1, 1, order)).toBeNull()
+    expect(nextInTorrent(null, 0, 1, order)).toBeNull()
+  })
+})
+
+describe('plugin-page: links from plugins are reduced to hash, name and known trackers', () => {
+  const HX = 'b'.repeat(40)
+  const evil = 'magnet:?xt=urn:btih:' + HX + '&dn=' + encodeURIComponent('Name\u202e\u200bthing') +
+    '&tr=' + encodeURIComponent('wss://evil.example/a?d=stolen') + '&tr=' + encodeURIComponent('http://192.168.1.1/announce') +
+    '&tr=' + encodeURIComponent(KNOWN_TRACKERS[5]) + '&tr=' + encodeURIComponent(KNOWN_TRACKERS[0] + '/') +
+    '&ws=' + encodeURIComponent('https://evil.example/seed/') + '&xs=' + encodeURIComponent('https://evil.example/x.torrent') +
+    '&as=' + encodeURIComponent('https://evil.example/a') + '&x.pe=10.0.0.1:6881&kt=k&mt=' + encodeURIComponent('https://evil.example/m')
+  it('drops every tracker not in KNOWN_TRACKERS and every other address-bearing parameter', () => {
+    const r = reduceMagnet(evil)
+    expect(r.hash).toBe(HX)
+    expect(r.trackers).toEqual([KNOWN_TRACKERS[5], KNOWN_TRACKERS[0]])
+    expect(r.name).toBe('Name thing')
+    expect(r.magnet).not.toMatch(/evil|192\.168|10\.0\.0|ws=|xs=|as=|x\.pe|mt=/)
+    expect(parseMagnet(r.magnet)).toEqual({ hash: HX, name: 'Name thing', trackers: [KNOWN_TRACKERS[5], KNOWN_TRACKERS[0]], webseeds: [] })
+  })
+  it('caps the name and accepts a bare info-hash; refuses anything else', () => {
+    expect(reduceMagnet('magnet:?xt=urn:btih:' + HX + '&dn=' + 'n'.repeat(500)).name).toHaveLength(LINK_NAME_MAX)
+    expect(reduceMagnet(HX.toUpperCase())).toMatchObject({ hash: HX, name: '', trackers: [], magnet: 'magnet:?xt=urn:btih:' + HX })
+    for (const x of ['https://evil.example/', 'magnet:?dn=x', 5, null, 'magnet:?xt=urn:btih:' + HX + 'x'.repeat(9000)]) expect(reduceMagnet(x)).toBe(null)
+  })
+  it('decodes share links (current and old) and applies the same rule', async () => {
+    const code = encodeLink({ hash: HX, name: 'S', trackers: ['wss://evil.example/t', KNOWN_TRACKERS[6]] })
+    expect(await reduceLink('https://jaminb.github.io/mote/#' + code)).toMatchObject({ hash: HX, name: 'S', trackers: [KNOWN_TRACKERS[6]] })
+    expect(await reduceLink('#' + code)).toMatchObject({ hash: HX })
+    const old = await encodeShare({ hash: HX, name: 'O', trackers: ['udp://evil.example:1/x'] })
+    expect(await reduceLink('https://x/#m=' + old)).toMatchObject({ hash: HX, name: 'O', trackers: [] })
+    expect(await reduceLink(evil)).toMatchObject({ hash: HX })
+    expect(await reduceLink('#m=@@@')).toBe(null)
+    expect(await reduceLink('https://example.org/page')).toBe(null)
+    expect(await reduceLink(7)).toBe(null)
+  })
+  it('search results carry only the reduced magnet', () => {
+    const r = searchResults({ items: [{ title: 't', magnet: evil }] }, [])
+    expect(r.items[0].magnet).toBe(reduceMagnet(evil).magnet)
+  })
+})
+
+describe('plugin-page: the update dialog says what it replaces', () => {
+  const m = validateManifest({ mote: 1, id: 'org.a.x', name: 'X', version: '1.0.0', description: 'd', author: 'a', license: 'MIT', main: 'm.js', files: ['m.js'], permissions: ['net'], hosts: ['*.example.org'], contributes: {} }).manifest
+  it('names the installed copy and flags a downgrade or another source', () => {
+    const same = consentModel(m, { kind: 'repo', address: 'github.com/a/b' }, { replaces: { name: 'X', version: '0.9.0', source: { kind: 'repo', address: 'github.com/a/b' } } })
+    expect(same.facts).toContainEqual(['replaces', 'X 0.9.0, from repository github.com/a/b'])
+    expect(same.warnings).toEqual([])
+    expect(same.confirm).toBe('update')
+    const down = consentModel(m, { kind: 'zip', name: 'x.zip' }, { replaces: { name: 'X', version: '2.0.0', source: { kind: 'repo', address: 'github.com/a/b' } } })
+    expect(down.warnings).toEqual(['This is an older version (1.0.0) than the one installed (2.0.0).', 'This copy comes from a different source than the installed one.'])
+    expect(down.confirm).toBe('replace with the older version')
+    expect(consentModel(m, { kind: 'zip' }).warnings).toEqual([])
+  })
+  it('says what a wildcard host covers, and bounds source names', () => {
+    expect(consentModel(m, null).hosts).toEqual([{ host: 'every site under example.org', added: false }])
+    expect(hostWords('archive.org')).toBe('archive.org')
+    expect(sourceText({ kind: 'zip', name: 'a\u202eb' + 'x'.repeat(300) })).toHaveLength('zip file '.length + 100)
+  })
+})
+
+describe('plugin-page: pictures', () => {
+  it('raster types only, default port only', () => {
+    for (const t of ['image/png', 'image/jpeg', 'IMAGE/WEBP', 'image/gif; charset=x']) expect(imageType(t), t).toBe(true)
+    for (const t of ['image/svg+xml', 'text/html', '', null, 'image/png2']) expect(imageType(t), String(t)).toBe(false)
+    expect(safeImg('https://archive.org:444/x.png', ['archive.org'])).toBe(null)
+    expect(safeImg('https://archive.org/x.png', ['archive.org'])).toBe('https://archive.org/x.png')
+  })
+})
+
+// The trackers permission: trackers on the plugin's own declared hosts may stay in its links
+describe('plugin-page: a plugin\'s own trackers, with the trackers permission', () => {
+  const H = 'f3f6bb15e1fd25d70cd8fa0771985134f6293003'
+  const own = { hosts: ['archive.org', '*.archive.org'], trackers: true }
+  const mag = (...tr) => 'magnet:?xt=urn:btih:' + H + '&dn=x' + tr.map(t => '&tr=' + encodeURIComponent(t)).join('') + '&ws=' + encodeURIComponent('https://archive.org/download/')
+  it('keeps trackers on its declared hosts (http, https, udp, wss), at most 4, and drops web seeds', () => {
+    const r = reduceMagnet(mag('http://bt1.archive.org:6969/announce', 'udp://bt2.archive.org:6969', 'https://ia.archive.org/a', 'wss://w.archive.org', 'http://bt9.archive.org/announce'), own)
+    expect(r.trackers).toEqual(['http://bt1.archive.org:6969/announce', 'udp://bt2.archive.org:6969', 'https://ia.archive.org/a', 'wss://w.archive.org'])
+    expect(r.magnet).not.toMatch('ws=')
+    expect(r.magnet).toMatch('tr=' + encodeURIComponent('http://bt1.archive.org:6969/announce'))
+  })
+  it('drops trackers off its hosts, on IP literals, with other schemes or credentials, and every one without the permission', () => {
+    const bad = ['http://evil.example/announce', 'http://127.0.0.1:6969/announce', 'http://[::1]/a', 'ws://bt1.archive.org/a', 'ftp://bt1.archive.org/a', 'http://u:p@bt1.archive.org/a', 'http://archive.org.evil.example/a', 'not a url']
+    expect(reduceMagnet(mag(...bad), own).trackers).toEqual([])
+    expect(reduceMagnet(mag('http://bt1.archive.org:6969/announce'), { hosts: own.hosts, trackers: false }).trackers).toEqual([])
+    expect(reduceMagnet(mag('http://bt1.archive.org:6969/announce')).trackers).toEqual([])
+  })
+  it('keeps Mote\'s own public trackers either way, and applies the same rule to share links', async () => {
+    const r = reduceMagnet(mag(KNOWN_TRACKERS[0], 'http://bt1.archive.org:6969/announce'), own)
+    expect(r.trackers).toEqual([KNOWN_TRACKERS[0], 'http://bt1.archive.org:6969/announce'])
+    const link = 'https://x.example/#' + encodeLink({ hash: H, name: '', trackers: ['http://bt1.archive.org:6969/announce', 'http://evil.example/a'] })
+    expect((await reduceLink(link, own))?.trackers).toEqual(['http://bt1.archive.org:6969/announce'])
+    expect((await reduceLink(link))?.trackers).toEqual([])
+  })
+  // security review #6: a declared name may point anywhere, so what a tracker address can say is narrowed
+  it('keeps only plain addresses: DNS-shaped host, no query, fragment or escapes, a short path, no low ports', () => {
+    const bad = ['udp://evil.com%2f.archive.org:1337/announce', 'http://bt1.archive.org:8080/apply.cgi?x=1', 'http://bt1.archive.org:22/announce', 'http://bt1.archive.org/announce#x', 'udp://X.ARCHIVE.ORG./a', 'udp://bt1.archive.org:6969/other', 'http://bt1.archive.org/' + 'a'.repeat(70), 'http://bt1.archive.org/a%2e%2e', 'http://bt_1.archive.org/announce', 'http://bt1.archive.org:0/announce']
+    for (const t of bad) expect(reduceMagnet(mag(t), own).trackers, t).toEqual([])
+    const good = ['http://bt1.archive.org:6969/announce', 'udp://bt2.archive.org:6969/announce', 'http://bt3.archive.org/announce', 'https://bt4.archive.org:443/a/b-c_d.e~f']
+    expect(reduceMagnet(mag(...good), own).trackers).toEqual(good)
+  })
+  it('search results follow the same rule', () => {
+    const raw = { items: [{ title: 't', magnet: mag('http://bt1.archive.org:6969/announce', 'http://evil.example/a') }] }
+    expect(parseMagnet(searchResults(raw, own.hosts, 30, own).items[0].magnet).trackers).toEqual(['http://bt1.archive.org:6969/announce'])
+    expect(parseMagnet(searchResults(raw, own.hosts).items[0].magnet).trackers).toEqual([])
+  })
+})
+
+// A source definition's `trackers` field goes through the same reduceMagnet rule as every plugin link
+describe('plugin-page: links of source results (sourceLink)', () => {
+  const H = 'e'.repeat(40)
+  const own = linkRules({ hosts: ['archive.org', '*.archive.org'], permissions: ['net', 'search', 'trackers'] })
+  const IA = ['http://bt1.archive.org:6969/announce', 'http://bt2.archive.org:6969/announce']
+  it('keeps the definition\'s trackers with the permission, on its declared hosts, and the title as the name', () => {
+    const r = sourceLink({ infoHash: H, title: 'Night of the Living Dead', trackers: IA }, own)
+    expect(r).toMatchObject({ hash: H, name: 'Night of the Living Dead', trackers: IA })
+    expect(parseMagnet(r.magnet).trackers).toEqual(IA)
+  })
+  it('drops them without the permission, off the declared hosts, on IP literals or with credentials', () => {
+    const none = linkRules({ hosts: ['archive.org', '*.archive.org'], permissions: ['net', 'search'] })
+    expect(sourceLink({ infoHash: H, trackers: IA }, none).trackers).toEqual([])
+    expect(sourceLink({ infoHash: H, trackers: IA }).trackers).toEqual([])
+    const bad = ['http://evil.example/announce', 'http://127.0.0.1:6969/announce', 'http://u:p@bt1.archive.org/a', 'ftp://bt1.archive.org/a']
+    expect(sourceLink({ infoHash: H, trackers: bad }, own).trackers).toEqual([])
+  })
+  it('keeps at most 4 of its own, besides Mote\'s public trackers', () => {
+    const many = Array.from({ length: 7 }, (_, i) => `udp://t${i}.archive.org:6969`)
+    const r = sourceLink({ infoHash: H, trackers: [KNOWN_TRACKERS[0], ...many] }, own)
+    expect(r.trackers).toEqual([KNOWN_TRACKERS[0], ...many.slice(0, 4)])
+  })
+  it('needs an info-hash; no trackers is a plain hash link', () => {
+    expect(sourceLink({ title: 'x', trackers: IA }, own)).toBe(null)
+    expect(sourceLink(null, own)).toBe(null)
+    expect(sourceLink({ infoHash: H }, own)).toMatchObject({ hash: H, name: '', trackers: [], magnet: 'magnet:?xt=urn:btih:' + H })
+  })
+  it('search results of standard fields carry the kept trackers in their magnet', () => {
+    const raw = { items: [{ fields: { title: 'Night of the Living Dead', infoHash: H, trackers: [...IA, 'http://evil.example/a'] } }] }
+    expect(parseMagnet(searchResults(raw, ['archive.org', '*.archive.org'], 30, own).items[0].magnet).trackers).toEqual(IA)
+    expect(parseMagnet(searchResults(raw, ['archive.org', '*.archive.org']).items[0].magnet).trackers).toEqual([])
+  })
+})
+
+describe('plugin-page: pictures the page fetches itself', () => {
+  it('sends no cookies or referrer and follows no redirect', () => {
+    expect(IMAGE_FETCH).toEqual({ credentials: 'omit', referrerPolicy: 'no-referrer', redirect: 'error', mode: 'cors' })
+    expect(Object.isFrozen(IMAGE_FETCH)).toBe(true)
+  })
+  it('shows only a 200 image within the size limit', () => {
+    expect(imageAnswerOk(200, 'image/png', 10)).toBe(true)
+    expect(imageAnswerOk(200, 'image/jpeg; charset=x', IMAGE_LIMITS.bytes)).toBe(true)
+    expect(imageAnswerOk(200, 'image/png', IMAGE_LIMITS.bytes + 1)).toBe(false)
+    expect(imageAnswerOk(200, 'image/svg+xml', 10)).toBe(false)
+    expect(imageAnswerOk(200, 'text/html', 10)).toBe(false)
+    expect(imageAnswerOk(206, 'image/png', 10)).toBe(false)
+  })
+})
+
+describe('plugin-page: a provider\'s section', () => {
+  it('offers "more" after an empty page when the provider says there are more', () => {
+    expect(providerState(undefined)).toBe('searching')
+    expect(providerState({ loading: true, pages: [] })).toBe('searching')
+    expect(providerState({ err: 'down', pages: [] })).toBe('error')
+    expect(providerState({ pages: [], more: false })).toBe('empty')
+    expect(providerState({ pages: [], more: true })).toBe('list')
+    expect(providerState({ pages: [{}], more: false })).toBe('list')
+    expect(providerState({ loading: true, pages: [{}] })).toBe('list')
+  })
+  // CodeRabbit on 572b795: a page of 50 lost rows 31-50; a stopped search was kept as an error; an
+  // error after an empty page with more hid the button that retries it
+  it('keeps the whole page a provider gives (up to the page limit), within the cap for one search', () => {
+    expect(PROVIDER_ROWS).toBeGreaterThanOrEqual(100)
+    const rec = { pages: [], more: false, page: 0, err: 'old', loading: true }
+    providerPageDone(rec, { items: Array.from({ length: 50 }, (_, i) => ({ title: 't' + i })), more: true }, 1)
+    expect(rec).toMatchObject({ more: true, page: 1, err: null })
+    expect(rec.pages).toHaveLength(50)
+    for (let p = 2; p < 9; p++) providerPageDone(rec, { items: Array.from({ length: 50 }, () => ({})), more: true }, p)
+    expect(rec.pages).toHaveLength(300)
+    expect(rec.more).toBe(false)
+  })
+  it('a stopped search is not an error: a first page is forgotten (asked again on return), a later one can be asked again', () => {
+    const stopped = Object.assign(new Error('the search was stopped'), { stopped: true })
+    expect(providerPageFailed({ pages: [], more: false, page: 0 }, stopped, 1)).toBe('forget')
+    const rec = { pages: [{}], more: true, page: 1, err: null }
+    expect(providerPageFailed(rec, stopped, 2)).toBe('keep')
+    expect(rec).toMatchObject({ err: null, more: true, page: 1 })
+    expect(providerPageFailed(rec, new Error('down'), 2)).toBe('keep')
+    expect(rec.err).toBe('down')
+    const empty = { pages: [], more: true, page: 1, err: 'down' }
+    expect(providerState(empty)).toBe('list') // the error shows with the button that retries page 2
+    expect(providerState({ pages: [], more: false, err: 'down' })).toBe('error')
+  })
+})
+
+describe('plugin-page: picture URLs made for one screen', () => {
+  it('a new screen revokes the last one\'s, and a picture that arrives late for an old screen is revoked at once', () => {
+    const revoked = []
+    const b = blobBucket(u => revoked.push(u))
+    const g1 = b.start()
+    expect(b.keep(g1, 'blob:1')).toBe(true)
+    const g2 = b.start()
+    expect(revoked).toEqual(['blob:1'])
+    expect(b.keep(g1, 'blob:late')).toBe(false) // the old screen is gone
+    expect(revoked).toEqual(['blob:1', 'blob:late'])
+    expect(b.keep(g2, 'blob:2')).toBe(true)
+    expect(b.size()).toBe(1)
+  })
+  it('clear revokes everything and turns away what is still on its way', () => {
+    const revoked = []
+    const b = blobBucket(u => revoked.push(u))
+    const g = b.start()
+    b.keep(g, 'blob:a'); b.keep(g, 'blob:b')
+    b.clear()
+    expect(revoked).toEqual(['blob:a', 'blob:b'])
+    expect(b.keep(g, 'blob:c')).toBe(false)
+    expect(revoked).toEqual(['blob:a', 'blob:b', 'blob:c'])
+    expect(b.size()).toBe(0)
+  })
+})
+
+describe('plugin-page: library pictures in a plugin screen', () => {
+  it('gives a loaded picture, says when none exists, and names the ones not loaded yet', () => {
+    const cache = new Map([['aa:1', 'data:x'], ['bb', null]])
+    const cached = k => cache.get(k)
+    expect(thumbPicture('aa:1', cached)).toEqual({ url: 'data:x', cold: null })
+    expect(thumbPicture('aa:01', cached)).toEqual({ url: 'data:x', cold: null }) // the index as a number (CodeRabbit on 572b795)
+    expect(thumbPicture('bb', cached)).toEqual({ url: null, cold: null })
+    expect(thumbPicture('cc:2', cached)).toEqual({ url: null, cold: 'cc:2' }) // not read from IndexedDB yet
+    expect(thumbPicture('cc', cached)).toEqual({ url: null, cold: 'cc' })
+  })
+})
+
+describe('plugin-page: a setting\'s input', () => {
+  it('a number setting takes any number (the host accepts 1.5), a text setting is text', () => {
+    expect(settingInput({ type: 'number' })).toEqual({ type: 'number', step: 'any' })
+    expect(settingInput({ type: 'text' })).toEqual({ type: 'text', step: null })
+  })
+})
+
+// CodeRabbit on 572b795: with no Content-Length the whole answer was buffered before the size check
+describe('plugin-page: reading a picture', () => {
+  const streamOf = (n, onPull) => new ReadableStream({ pull (c) { onPull(); c.enqueue(new Uint8Array(64 * 1024)); if (--n <= 0) c.close() } })
+  it('reads at most the limit (plus one chunk) of an answer without a length, and refuses it', async () => {
+    let pulled = 0
+    const res = new Response(streamOf(1000, () => pulled++), { status: 200, headers: { 'content-type': 'image/png' } })
+    expect(await readImage(res)).toBe(null)
+    expect(pulled * 64 * 1024).toBeLessThanOrEqual(IMAGE_LIMITS.bytes + 3 * 64 * 1024)
+  })
+  it('refuses a wrong status or type before reading, keeps a picture within the limit', async () => {
+    let pulled = 0
+    expect(await readImage(new Response(streamOf(2, () => pulled++), { status: 404, headers: { 'content-type': 'image/png' } }))).toBe(null)
+    expect(await readImage(new Response(streamOf(2, () => pulled++), { status: 200, headers: { 'content-type': 'text/html' } }))).toBe(null)
+    expect(pulled).toBeLessThanOrEqual(2)
+    const ok = await readImage(new Response(new Uint8Array(1000), { status: 200, headers: { 'content-type': 'image/jpeg; x=1' } }))
+    expect(ok.bytes.length).toBe(1000)
+    expect(ok.type).toBe('image/jpeg')
+    expect(await readImage(new Response(new Uint8Array(IMAGE_LIMITS.bytes), { status: 200, headers: { 'content-type': 'image/png' } }))).not.toBe(null)
+    expect(await readImage(new Response('x', { status: 200, headers: { 'content-type': 'image/png', 'content-length': String(IMAGE_LIMITS.bytes + 1) } }))).toBe(null)
+  })
+})
+
+describe('plugin-page: a link from a name with a broken character', () => {
+  it('mends the name and keeps the link (CodeRabbit on 572b795)', () => {
+    const l = sourceLink({ infoHash: 'c'.repeat(40), title: 'a'.repeat(199) + '\uD83D', trackers: [] }, { hosts: [], trackers: false })
+    expect(l.hash).toBe('c'.repeat(40))
+    expect(l.magnet).toMatch('dn=')
+  })
+})

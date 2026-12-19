@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { pipeline, torrentLine, LABEL, WARN, START_AHEAD, SEEK_AHEAD, AUDIO_AHEAD, NO_PEERS_AFTER, SLOW_META_AFTER, STALL_AFTER } from '../js/stages.js'
+import { pipeline, torrentLine, LABEL, WARN, START_AHEAD, SEEK_AHEAD, AUDIO_AHEAD, NO_PEERS_AFTER, SLOW_META_AFTER, STALL_AFTER, startAt, rateChoices, RATES } from '../js/stages.js'
 
 const ids = r => r.steps.map(s => s.id)
 const states = r => Object.fromEntries(r.steps.map(s => [s.id, s.state]))
@@ -286,5 +286,34 @@ describe('offline (in-page only)', () => {
     expect(pipeline({ offline: true, mode: 'bridge' }).steps[0]).toMatchObject({ warn: false, detail: 'tcp, utp and dht' })
     expect(pipeline({ offline: true, local: 'kept' }).steps[0]).toMatchObject({ state: 'done' })
     expect(pipeline({ offline: true, peers: 1 }).steps[0]).toMatchObject({ state: 'done' })
+  })
+})
+
+describe('stages: where playback starts', () => {
+  it('a saved or shared start keeps the resume margins (unchanged for everyone)', () => {
+    expect(startAt({ start: 5, duration: 600 })).toBe(null)
+    expect(startAt({ start: 300, duration: 600 })).toBe(300)
+    expect(startAt({ start: 590, duration: 600 })).toBe(null)
+    expect(startAt({ saved: 120, duration: 600 })).toBe(120)
+    expect(startAt({ start: 0, saved: 120, duration: 600 })).toBe(null) // "from the start" wins over saved progress
+    expect(startAt({ duration: 600 })).toBe(null)
+  })
+  it('an exact time (a plugin asked for it) is applied as given, zero included, within the duration', () => {
+    expect(startAt({ exact: 5, saved: 300, duration: 600 })).toBe(5)
+    expect(startAt({ exact: 0, saved: 300, duration: 600 })).toBe(0)
+    expect(startAt({ exact: 599.5, duration: 600 })).toBe(599.5)
+    expect(startAt({ exact: 900, duration: 600 })).toBe(null)
+    expect(startAt({ exact: -1, duration: 600 })).toBe(null)
+    expect(startAt({ exact: 5, duration: NaN })).toBe(5)
+  })
+})
+
+describe('stages: playback speeds offered', () => {
+  it('the presets, plus the current speed when a plugin set another', () => {
+    expect(rateChoices(1)).toEqual(RATES)
+    expect(rateChoices(1.5)).toEqual(RATES)
+    expect(rateChoices(1.1)).toEqual([0.75, 1, 1.1, 1.25, 1.5, 1.75, 2])
+    expect(rateChoices(3)).toEqual([...RATES, 3])
+    expect(rateChoices(NaN)).toEqual(RATES)
   })
 })

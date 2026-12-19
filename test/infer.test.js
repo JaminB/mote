@@ -115,3 +115,7 @@ describe('classifyTorrent', () => {
     expect(classifyTorrent([f('a.zip')]).kind).toBe('other')
   })
 })
+
+describe('parseFile: audiobook files', () => {
+  it('reads .m4b as audio', () => expect(kindOf('Book.m4b')).toBe('audio'))
+})

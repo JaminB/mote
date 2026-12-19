@@ -1,0 +1,122 @@
+{
+  "mote-fixture": 1,
+  "source": "archive",
+  "run": "search",
+  "input": {
+    "query": "sherlock holmes",
+    "kind": "audiobook"
+  },
+  "responses": [
+    {
+      "file": "answers/search-audiobook-1.json",
+      "url": "https://archive.org/advancedsearch.php?q=%28title%3A%28sherlock+AND+holmes%29+OR+creator%3A%28sherlock+AND+holmes%29+OR+subject%3A%28sherlock+AND+holmes%29%29+AND+collection%3Alibrivoxaudio+AND+btih%3A*&fl%5B%5D=identifier&fl%5B%5D=title&fl%5B%5D=creator&fl%5B%5D=year&fl%5B%5D=date&fl%5B%5D=description&fl%5B%5D=runtime&fl%5B%5D=language&fl%5B%5D=subject&fl%5B%5D=collection&fl%5B%5D=item_size&fl%5B%5D=btih&fl%5B%5D=mediatype&fl%5B%5D=licenseurl&fl%5B%5D=publicdate&sort%5B%5D=downloads+desc&rows=50&page=1&output=json"
+    }
+  ],
+  "expect": {
+    "count": 4,
+    "more": true,
+    "items": [
+      {
+        "id": "adventures_holmes",
+        "title": "The Adventures of Sherlock Holmes",
+        "kind": "audiobook",
+        "year": 2007,
+        "released": "2007-03-10",
+        "summary": "Librivox recording of the Adventures of Sherlock Holmes. The Adventures of Sherlock Holmes is a collection of twelve stories by Arthur Conan Doyle, featuring his famous detective. They were originally published in the Strand Magazine from July 1891 to June 1892. The title character was named after famous American poet Oliver Wendell Holmes, Sr. (Summary from Wikipedia) For further information, including links to online text, reader information, RSS feeds, CD cover,m4b or other formats (if available), please go to the LibriVox catalog page for this recording. For more free audiobooks, or to become a volunteer reader, please visit librivox.org .",
+        "author": "Sir Arthur Conan Doyle",
+        "genres": [
+          "librivox",
+          "audiobook",
+          "literature",
+          "Holmes",
+          "adventure",
+          "Doyle"
+        ],
+        "collections": [
+          "librivoxaudio",
+          "audio_bookspoetry"
+        ],
+        "runtime": 37079,
+        "language": "en",
+        "license": "http://creativecommons.org/licenses/publicdomain/",
+        "size": 3651881164,
+        "infoHash": "bc1de193bd7c63a9b4036a014127dd07492faeae",
+        "trackers": [
+          "http://bt1.archive.org:6969/announce",
+          "http://bt2.archive.org:6969/announce"
+        ],
+        "uploaded": "2007-03-10T13:17:53Z",
+        "url": "https://archive.org/details/adventures_holmes",
+        "poster": "https://archive.org/services/img/adventures_holmes"
+      },
+      {
+        "id": "adventures_sherlockholmes_1007_librivox",
+        "title": "The Adventures of Sherlock Holmes",
+        "kind": "audiobook",
+        "year": 2010,
+        "released": "2010-07-31",
+        "summary": "LibriVox recording of The Adventures of Sherlock Holmes, by Sir Arthur Conan Doyle. Read by Mark F. Smith. Dr. Watson chronicles here some of the more interesting detective cases that he and his good friend, Mr. Sherlock Holmes, have encountered during their association. We see the cases unfold as he does, scratch our heads as does he while the evidence is collected, and then marvel at the impeccable observations, remarkable insight, and doggedness which Holmes displays as he teases apart the tangled clues. Packaged as twelve distinct cases, by the end of this book your own senses of observation and deductive reasoning should be improved. It's easy to see why this book became a model for detective yarns! (Summary by Mark. F. Smith) For further information, including links to online text, reader information, RSS feeds, CD cover or other formats (if available), please go to the LibriVox catalog page for this recording. For more free audio books or to become a volunteer reader, visit LibriVox.org . Download M4B (311MB)",
+        "author": "Sir Arthur Conan Doyle",
+        "genres": [
+          "librivox",
+          "audiobook",
+          "doyle",
+          "mystery",
+          "sherlock holmes",
+          "literature",
+          "adventure"
+        ],
+        "collections": [
+          "librivoxaudio",
+          "audio_bookspoetry"
+        ],
+        "runtime": 40483,
+        "language": "en",
+        "license": "http://creativecommons.org/licenses/publicdomain/",
+        "size": 1687794665,
+        "infoHash": "bb7508a999bb12b7dc0ce6e69e596d3e05b9190e",
+        "trackers": [
+          "http://bt1.archive.org:6969/announce",
+          "http://bt2.archive.org:6969/announce"
+        ],
+        "uploaded": "2010-07-31T13:30:29Z",
+        "url": "https://archive.org/details/adventures_sherlockholmes_1007_librivox",
+        "poster": "https://archive.org/services/img/adventures_sherlockholmes_1007_librivox"
+      },
+      {
+        "id": "adventures_sherlock_holmes_rg_librivox",
+        "title": "The Adventures of Sherlock Holmes (Version 2)",
+        "kind": "audiobook",
+        "year": 2010,
+        "released": "2010-07-15",
+        "summary": "LibriVox recording of The Adventures of Sherlock Holmes , by Sir Arthur Conan Doyle. Read by Ruth Golding . A collection of twelve short stories featuring Conan Doyle's legendary detective, originally published as single stories in Strand Magazine and subsequently collected into a single volume. There is not always a crime committed nor a culprit to find, and when there is, Holmes does not invariably get his man. However, his extraordinary powers of deduction generally solve the mystery, often to the discomfiture of the official police force. Holmes is a man of many facets, and I do not share the common perception of Holmes as cold and humourless: his sense of fun can be sparkling, and there are moments of rare pathos. (Summary by Ruth Golding) Details of the source text may be found on the LibriVox catalogue page for this item. For more free audio books or to become a volunteer reader, visit LibriVox.org . Download M4B (368MB)",
+        "author": "Sir Arthur Conan Doyle",
+        "genres": [
+          "librivox",
+          "audio book",
+          "mystery",
+          "sherlock holmes",
+          "crime",
+          "detective",
+          "short stories"
+        ],
+        "collections": [
+          "librivoxaudio",
+          "audio_bookspoetry"
+        ],
+        "runtime": 48567,
+        "language": "en",
+        "license": "http://creativecommons.org/licenses/publicdomain/",
+        "size": 1961507701,
+        "infoHash": "caec6827f188bc497e27632d53156802c1b54a6e",
+        "trackers": [
+          "http://bt1.archive.org:6969/announce",
+          "http://bt2.archive.org:6969/announce"
+        ],
+        "uploaded": "2010-07-15T10:29:48Z",
+        "url": "https://archive.org/details/adventures_sherlock_holmes_rg_librivox",
+        "poster": "https://archive.org/services/img/adventures_sherlock_holmes_rg_librivox"
+      }
+    ]
+  }
+}

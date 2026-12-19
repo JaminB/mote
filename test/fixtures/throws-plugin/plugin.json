@@ -1,0 +1,14 @@
+{
+  "mote": 1,
+  "id": "test.mote.throws",
+  "name": "Throws at load",
+  "version": "1.0.0",
+  "description": "Not a real plugin: throws as soon as it is loaded, to show a broken plugin never stops the page.",
+  "author": "Mote tests",
+  "license": "MIT",
+  "main": "main.js",
+  "files": ["main.js"],
+  "permissions": ["ui", "search"],
+  "hosts": [],
+  "contributes": { "tabs": [{ "id": "broken", "label": "broken" }], "search": [{ "id": "broken", "label": "broken search" }] }
+}

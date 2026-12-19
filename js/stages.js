@@ -196,3 +196,26 @@ export function torrentLine ({ torrent = false, connecting = false, metadata = f
   if (!metadata) return { tone: 'wait', text: peers > 0 ? LABEL.meta : LABEL.peers, notice }
   return live ? { tone: 'live', text: LABEL.connected, notice } : { tone: 'wait', text: LABEL.peers, notice }
 }
+
+/**
+ * Where playback of a file starts, in seconds, or null to leave it at the start. start: a time from a
+ * share link or "from the start" (0); saved: the resume point. Both keep the resume margins (not in the
+ * first 10 s, not in the last 15 s). exact: a time a plugin asked for, applied as given (0 included)
+ * when it lies within the file; only plugins set it, so nothing changes for anyone else.
+ */
+export function startAt ({ exact = null, start = null, saved = null, duration = NaN } = {}) {
+  if (exact != null) {
+    if (!(exact >= 0)) return null
+    return Number.isFinite(duration) && exact > duration ? null : exact
+  }
+  const s = start ?? saved ?? 0
+  return s > 10 && s < duration - 15 ? s : null
+}
+
+/** The dock's playback speeds. */
+export const RATES = [0.75, 1, 1.25, 1.5, 1.75, 2]
+/** RATES, plus the current speed when it is not one of them (a plugin may set e.g. 1.1). */
+export function rateChoices (current) {
+  if (!Number.isFinite(current) || RATES.includes(current)) return RATES
+  return [...RATES, current].sort((a, b) => a - b)
+}

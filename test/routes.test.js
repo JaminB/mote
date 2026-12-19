@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { parseRoute, href, pivotOf, PIVOTS, sharedHash, launchHash, SHARED_MAX } from '../js/routes.js'
+import { parseRoute, href, pivotOf, PIVOTS, sharedHash, launchHash, SHARED_MAX, pluginPathOk } from '../js/routes.js'
 
 const HASH = '08ada5a7a6183aae1e09d831df6748d566095a10'
 
@@ -227,5 +227,40 @@ describe('sharedHash: hostile input stays cheap', () => {
     expect(sharedHash('https://h/#' + b64 + 'é')).toBe('#' + b64)
     expect(sharedHash('xhttps://h/#m=abc')).toBe('#m=abc')
     expect(sharedHash('https://h/#nope https://h/#' + b64)).toBe('#' + b64)
+  })
+})
+
+describe('plugins', () => {
+  it('has its own section and plugin tabs under #/x/<id>/<tab>', () => {
+    expect(parseRoute('#/plugins')).toEqual({ view: 'plugins', query: {} })
+    expect(parseRoute(href.plugins())).toEqual({ view: 'plugins', query: {} })
+    expect(parseRoute('#/x/org.example.books/shelf')).toEqual({ view: 'plugin', pid: 'org.example.books', tab: 'shelf', path: '', query: {} })
+    expect(parseRoute('#/x/org.example.books/shelf/book/abc')).toMatchObject({ path: 'book/abc' })
+    expect(parseRoute(href.plugin('org.a.b', 'tab', 'a_b/c-1.x'))).toMatchObject({ pid: 'org.a.b', tab: 'tab', path: 'a_b/c-1.x' })
+    expect(href.plugin('org.a.b', 'tab')).toBe('#/x/org.a.b/tab')
+    expect(pivotOf(parseRoute('#/x/org.a.b/tab/1'))).toBe('x:org.a.b:tab')
+    expect(pivotOf(parseRoute('#/plugins'))).toBeNull()
+  })
+  it('refuses malformed plugin routes', () => {
+    for (const h of ['#/plugins/x', '#/x', '#/x/org.a.b', '#/x/Org/tab', '#/x/org.a.b/Tab', '#/x/org.a.b/tab/..', '#/x/org.a.b/tab/a%2Fb', '#/x/org.a.b/tab/1/2/3/4/5/6/7/8/9', '#/x/org.a.b/tab/<x>']) {
+      expect(parseRoute(h).view, h).toBe('home')
+    }
+  })
+})
+
+describe('routes: a plugin\'s own path, the same rule wherever it is made or read', () => {
+  it('takes up to eight segments of up to 64 safe characters', () => {
+    expect(pluginPathOk('')).toBe(true)
+    expect(pluginPathOk('book/3')).toBe(true)
+    expect(pluginPathOk('a/'.repeat(7) + 'a')).toBe(true)
+    expect(pluginPathOk('a/'.repeat(8) + 'a')).toBe(false)
+    expect(pluginPathOk('x'.repeat(64))).toBe(true)
+    expect(pluginPathOk('x'.repeat(65))).toBe(false)
+    for (const bad of ['../x', 'a/./b', 'a//b', '/a', 'a/', 'a b', 'a%2Fb', 5, null]) expect(pluginPathOk(bad), String(bad)).toBe(false)
+  })
+  it('every path it accepts survives the trip through a link', () => {
+    for (const p of ['book/3', 'a/'.repeat(7) + 'a', 'x'.repeat(64), 'a.b~c-d_e']) {
+      expect(parseRoute(href.plugin('org.example.x', 'books', p))).toMatchObject({ view: 'plugin', path: p })
+    }
   })
 })

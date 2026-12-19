@@ -34,6 +34,7 @@ import * as D from './docs.js'
 import { deflate, inflate, b64uEncode, b64uDecode } from './codec.js'
 import { identifyAll, resolve } from './naming.js'
 import { parseFile, classifyTorrent } from './infer.js'
+import { applySupplied, suppliedOf } from './source-fields.js'
 
 export const LEGACY_KEY = 'mote:library:v1' // the single blob of format 2 and before
 const OLD_KEY = 'magnetic:library:v1' // its pre-rename name
@@ -129,7 +130,24 @@ function entryOf (e, v1) {
     out.pos = pos
   } else delete out.pos
   for (const k of ['w', 'ov']) if (!isObj(out[k])) delete out[k]
+  if ('pa' in out) { const pa = annotationsOf(out.pa); if (pa) out.pa = pa; else delete out.pa }
+  if ('by' in out && !(typeof out.by === 'string' && out.by.length <= 64 && PLUGIN_ID.test(out.by))) delete out.by
   return out
+}
+
+// Plugins' notes on an item (plugin-api.js library.annotate): { <plugin id>: small JSON object }.
+// Synced and exported with the item like the rest of its index document.
+export const ANNOTATION_MAX = 4096
+const MAX_ANNOTATORS = 16
+const PLUGIN_ID = /^[a-z0-9]+(\.[a-z0-9-]+)+$/
+function annotationsOf (pa) {
+  if (!isObj(pa)) return null
+  const out = {}
+  for (const [id, v] of Object.entries(pa)) {
+    if (Object.keys(out).length >= MAX_ANNOTATORS) break
+    if (PLUGIN_ID.test(id) && id.length <= 64 && isObj(v) && JSON.stringify(v).length <= ANNOTATION_MAX) out[id] = v
+  }
+  return Object.keys(out).length ? out : null
 }
 
 function fileOf (f, v1) {
@@ -181,18 +199,21 @@ function fromV2 (s) {
 /* --------------------------------------------------- index document <-> memory */
 
 // Recompute the derived metadata of one entry from its paths, x and overrides. A partial entry
-// (detail not loaded) derives from its media files alone, keeping their real indexes.
+// (detail not loaded) derives from its media files alone, keeping their real indexes. Metadata a
+// source supplied (a plugin's note { md }, SOURCES.md) sits between the two: file names < supplied <
+// embedded tags (x) < the user's own identify (ov).
 function derive (e) {
   if (!e.files) { delete e.cls; return }
+  const md = e.pa ? suppliedOf(e.pa, { by: e.by })?.md : null
   if (!e.partial) {
-    const ms = identifyAll(e.files, e.n || '')
+    const ms = applySupplied(identifyAll(e.files, e.n || ''), md)
     e.files.forEach((f, i) => { f.m = resolve(ms[i], f.x, e.ov?.[i]) })
     e.cls = classifyTorrent(e.files)
     return
   }
   const idx = []; const list = []
   e.files.forEach((f, i) => { idx.push(i); list.push(f) })
-  const ms = identifyAll(list, e.n || '')
+  const ms = applySupplied(identifyAll(list, e.n || ''), md)
   ms.forEach((m, k) => {
     if (m.ownerIdx != null) m.ownerIdx = idx[m.ownerIdx]
     list[k].m = resolve(m, list[k].x, e.ov?.[idx[k]])
@@ -204,6 +225,7 @@ function hydrate (doc, full = null) {
   // a copy: memory is edited in place (pos, w, ov), the stored document must not change with it
   const { mf, fc, t, ...rest } = structuredClone(doc)
   const e = rest
+  if ('pa' in e) { const pa = annotationsOf(e.pa); if (pa) e.pa = pa; else delete e.pa } // from another browser: same rules
   if (fc != null || mf) {
     const n = Number.isInteger(fc) && fc >= 0 ? fc : 0
     const whole = Array.isArray(full) && full.length === n
@@ -252,7 +274,7 @@ function dehydrate (e) {
   if (partial && tx) pics.push(...tx.filter(i => !pics.includes(i)))
   pics.sort((a, b) => a - b)
   if (th || pics.length) d.t = [th ? 1 : 0, ...pics]
-  for (const k of ['pos', 'w', 'ov']) if (d[k] && !Object.keys(d[k]).length) delete d[k]
+  for (const k of ['pos', 'w', 'ov', 'pa']) if (d[k] && !Object.keys(d[k]).length) delete d[k]
   for (const k of Object.keys(d)) if (d[k] === undefined || d[k] === null) delete d[k]
   return d
 }
@@ -634,6 +656,27 @@ export async function loadDetail (h) {
   return e
 }
 
+/**
+ * Read the full file list again for entries whose index counted some files as unrecognised ("other"):
+ * an extension the page learned since (.m4b became audio) is then classified, and the entry's index is
+ * saved with it. Other entries stay lazy. Once per visit; the page calls it only when a plugin's media
+ * type needs every audio file (nothing changes for anyone else). -> the hashes read again
+ */
+let reindexed = false
+export async function reindexOthers () {
+  if (reindexed) return []
+  reindexed = true
+  const out = []
+  for (const e of [...items.values()]) {
+    if (!e.partial || !(e.nm?.other > 0)) continue
+    const r = await loadDetail(e.h).catch(() => null)
+    if (r && !r.partial) out.push(e.h)
+  }
+  // the entries may now belong elsewhere (an .m4b is music): the open catalog is told once, if anything changed
+  if (out.length) emit()
+  return out
+}
+
 export const thumb = key => detail.thumb(key)
 export const cachedThumb = key => detail.cachedThumb(key)
 
@@ -762,6 +805,45 @@ export function setOverride (h, idx, ov) {
   derive(e)
   changed(h)
 }
+
+// One plugin's note on one item; null removes it. Returns false when it does not fit.
+export function setAnnotation (h, pid, data) {
+  const e = items.get(h)
+  if (!e || !PLUGIN_ID.test(pid)) return false
+  const pa = { ...e.pa }
+  if (data == null) delete pa[pid]
+  else {
+    if (!isObj(data) || JSON.stringify(data).length > ANNOTATION_MAX) return false
+    if (!(pid in pa) && Object.keys(pa).length >= MAX_ANNOTATORS) return false
+    pa[pid] = structuredClone(data)
+    // md is written by the page alone (SOURCES.md): a note without it keeps the one already there
+    if (!('md' in data) && isObj(e.pa?.[pid]?.md)) {
+      pa[pid].md = e.pa[pid].md
+      if (JSON.stringify(pa[pid]).length > ANNOTATION_MAX) return false
+    }
+  }
+  if (D.canon(pa) === D.canon(e.pa || {})) return true
+  const hadMd = !!suppliedOf(e.pa, { by: e.by })
+  if (Object.keys(pa).length) e.pa = pa
+  else delete e.pa
+  if (hadMd || suppliedOf(e.pa, { by: e.by })) derive(e) // supplied metadata changes what the catalog makes of it
+  changed(h)
+  return true
+}
+// Every note a plugin left (when it is removed and the user chose to clear them). -> how many.
+export function clearAnnotations (pid) {
+  let n = 0
+  for (const e of items.values()) if (e.pa?.[pid] !== undefined) { setAnnotation(e.h, pid, null); n++ }
+  return n
+}
+export const annotatedBy = pid => [...items.values()].filter(e => e.pa?.[pid] !== undefined).length
+// Items a plugin added (`by`, set by the page when a plugin adds or opens a torrent) that were never
+// opened or played since: what removing the plugin offers to remove with it.
+// Items a plugin added that the user never used: never played (no resume point), never marked
+// watched, and (onDisk, from the bridge's cache state) nothing of it cached or kept. Looking at its
+// page does not count: a plugin's own open button does that, so it cannot be the line.
+const used = o => !!(o && Object.keys(o).length)
+export const unopenedBy = (pid, onDisk = () => false) => [...items.values()].filter(e => e.by === pid && !used(e.pos) && !used(e.w) && !onDisk(e.h)).map(e => e.h)
 
 /* ------------------------------------------------------------ export/import */
 

@@ -1,0 +1,137 @@
+{
+ "files": [
+  {
+   "name": "__ia_thumb.jpg",
+   "source": "original",
+   "mtime": "1711184104",
+   "size": "6654",
+   "md5": "8ae6ad091e273f03cdd9219f5ac2e071",
+   "crc32": "02abb481",
+   "sha1": "b79f842d9aa581291358a80cd6cb80952490c2c8",
+   "format": "Item Tile"
+  },
+  {
+   "name": "tweakers001907.gif",
+   "source": "derivative",
+   "format": "Animated GIF",
+   "original": "tweakers001907.mp4",
+   "mtime": "1406643121",
+   "size": "289981",
+   "md5": "4bd72d9f04084a41f7bf9c5c05474dd4",
+   "crc32": "77def76a",
+   "sha1": "b9a9849e6ad3068ba6193517e96394da9af4f05c"
+  },
+  {
+   "name": "tweakers001907.mp4",
+   "source": "original",
+   "format": "MPEG4",
+   "length": "888",
+   "height": "720",
+   "width": "1280",
+   "mtime": "1406636954",
+   "size": "267513013",
+   "md5": "90dc5aa396f9e7ea65d228a9bb0d5ea0",
+   "crc32": "2def18fd",
+   "sha1": "744e50c67b7b39d6e7abe87b3dbf9428a1f06b95"
+  },
+  {
+   "name": "tweakers001907.ogv",
+   "source": "derivative",
+   "format": "Ogg Video",
+   "original": "tweakers001907.mp4",
+   "mtime": "1406645370",
+   "size": "69059872",
+   "md5": "3467dc60126b4cda19fe7daa579b36f2",
+   "crc32": "36072041",
+   "sha1": "62d1dcc580deddcbc1e6b4a3fe527d359badcdfd",
+   "length": "888",
+   "height": "300",
+   "width": "532"
+  },
+  {
+   "name": "tweakers001907.thumbs/tweakers001907_000001.jpg",
+   "source": "derivative",
+   "format": "Thumbnail",
+   "original": "tweakers001907.mp4",
+   "mtime": "1406643128",
+   "size": "4361",
+   "md5": "9b4f7c423894a088a0b22da39aa6ed65",
+   "crc32": "cd25bf09",
+   "sha1": "13f8b22b3f2a54f9507b377f1e4e59d4bfc87a41"
+  },
+  {
+   "name": "tweakers001907.thumbs/tweakers001907_000045.jpg",
+   "source": "derivative",
+   "format": "Thumbnail",
+   "original": "tweakers001907.mp4",
+   "mtime": "1406643143",
+   "size": "5634",
+   "md5": "e2f9d279fc986c3b9ad68d430503f2a5",
+   "crc32": "f0ac288d",
+   "sha1": "250b1b2119e96aed6bbbda53418d9ab51337f055"
+  },
+  {
+   "name": "tweakers001907.thumbs/tweakers001907_000075.jpg",
+   "source": "derivative",
+   "format": "Thumbnail",
+   "original": "tweakers001907.mp4",
+   "mtime": "1406643157",
+   "size": "4618",
+   "md5": "11668ad1d56cf87561de12651275e81c",
+   "crc32": "5c6d27bd",
+   "sha1": "59f76da2c9844f5100242427e4fb5e90ed1071a3"
+  },
+  {
+   "name": "tweakers001907.thumbs/tweakers001907_000105.jpg",
+   "source": "derivative",
+   "format": "Thumbnail",
+   "original": "tweakers001907.mp4",
+   "mtime": "1406643171",
+   "size": "2674",
+   "md5": "96471b777b535ab20d12dd4239cfb016",
+   "crc32": "70556cd4",
+   "sha1": "b2d0800d1462152be51dcbcfd17d95447c305320"
+  },
+  {
+   "name": "tweakers001907_archive.torrent",
+   "source": "metadata",
+   "btih": "5a424ff5a763b4816fbbd4304629787f2f8c774c",
+   "mtime": "1475131281",
+   "size": "14864",
+   "md5": "3437ae2a8584d0c026c6a6339b0d5cda",
+   "crc32": "6063f3fb",
+   "sha1": "290e26ba535cc29358cc9ebbfdc45e40b528dd2c",
+   "format": "Archive BitTorrent"
+  }
+ ],
+ "files_count": 38,
+ "item_size": 337041644,
+ "metadata": {
+  "identifier": "tweakers001907",
+  "addeddate": "2014-07-02 22:20:49",
+  "collection": [
+   "tweakers",
+   "computersandtechvideos"
+  ],
+  "contributor": "Arkiver",
+  "curation": "[curator]validator@archive.org[/curator][date]20140702222124[/date][comment]checked for malware[/comment]",
+  "date": "2010-10-03 12:10:00",
+  "language": "dut",
+  "mediatype": "movies",
+  "publicdate": "2014-07-02 22:20:49",
+  "publisher": "Dimitri Reijerman",
+  "title": "tweakers / 1907 / Sintel",
+  "description": [
+   "Sintel is een korte animatiefilm van de Blender Foundation en gemaakt met het opensource 3d-renderingpakket Blender. Sintel is uitgebracht op basis van een Creative Commons Attribution 3.0-licentie.",
+   "Original url: http://tweakers.net/video/1907/sintel.html"
+  ],
+  "subject": [
+   "tweakers",
+   "1907",
+   "Sintel is een korte animatiefilm van de Blender Foundation en gemaakt met het opensource 3d-renderingpakket Blender. Sintel is uitgebracht op basis van een Creative Commons Attribution 3.0-licentie."
+  ],
+  "uploader": "Arkiver@hotmail.com",
+  "backup_location": "ia905809_33"
+ },
+ "solo": true
+}

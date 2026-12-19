@@ -385,6 +385,24 @@ describe('library: index and detail', () => {
     expect(e.partial).toBe(false)
   })
 
+  it('reads the full list again for entries whose index left files out as unrecognised (an extension learned since, e.g. .m4b)', async () => {
+    lib.upsert(H(1), { n: 'Book', files: [{ p: 'Book/01.mp3', l: 5 }, { p: 'Book/whole.qqq', l: 9 }] })
+    lib.upsert(H(2), { n: 'Show S01', files })
+    await lib.flush()
+    await reload()
+    expect(lib.get(H(1)).partial).toBe(true)
+    expect(lib.get(H(2)).partial).toBe(true)
+    let told = 0
+    const off = lib.onChange(() => told++)
+    expect(await lib.reindexOthers()).toEqual([H(1)]) // only the one with unrecognised files
+    expect(told).toBe(1) // the open catalog is told once (CodeRabbit on 572b795)
+    off()
+    expect(lib.get(H(1)).partial).toBe(false)
+    expect(lib.get(H(1)).files.map(f => f.p)).toEqual(['Book/01.mp3', 'Book/whole.qqq'])
+    expect(lib.get(H(2)).partial).toBe(true) // left lazy
+    expect(await lib.reindexOthers()).toEqual([]) // done once per visit
+    expect(told).toBe(1) // nothing changed: nobody is told
+  })
   it('a missing detail record leaves the entry partial, never broken', async () => {
     lib.upsert(H(1), { n: 'Show S01', files })
     await lib.flush()
@@ -1014,5 +1032,135 @@ describe('library: review fixes', () => {
     const e = await lib.loadDetail(H(1))
     expect(e.files[1].th).toBe(H(1) + ':1')
     expect(await lib.thumb(e.files[1].th)).toBe('data:cover-own')
+  })
+})
+
+// Metadata a source supplied (a plugin's note { md }, SOURCES.md): file name < supplied < embedded
+// tags < the user's own identify.
+describe('library: supplied metadata and its precedence', () => {
+  const md = (extra = {}) => ({ md: { kind: 'movie', title: 'Sintel', year: 2010, imdb: 'tt1727587', summary: 'A girl and a dragon.', genres: ['Animation'], ...extra } })
+  it('names a movie from what its source said over what the file name says', () => {
+    lib.upsert(H(1), { by: 'org.a.source', n: 'sintel.2010.1080p', files: [{ p: 'sintel.2010.1080p.x264.mkv', l: 5e8 }] })
+    expect(lib.get(H(1)).files[0].m.title).not.toBe('Sintel (supplied)')
+    expect(lib.setAnnotation(H(1), 'org.a.source', md({ title: 'Sintel (supplied)', year: 2011 }))).toBe(true)
+    const m = lib.get(H(1)).files[0].m
+    expect(m).toMatchObject({ type: 'movie', title: 'Sintel (supplied)', year: 2011, supplied: true, ids: { imdb: 'tt1727587' } })
+    const mv = build(lib.all()).movies[0]
+    expect(mv).toMatchObject({ title: 'Sintel (supplied)', year: 2011 })
+    expect(mv.about).toMatchObject({ summary: 'A girl and a dragon.', genres: ['Animation'] })
+    // removing the note goes back to the file name
+    lib.setAnnotation(H(1), 'org.a.source', null)
+    expect(lib.get(H(1)).files[0].m.supplied).toBeUndefined()
+    expect(build(lib.all()).movies[0].about).toBe(null)
+  })
+  // CodeRabbit on 572b795: a plugin's later note (or the classifier's) replaced the whole note and dropped md
+  it('a later note from the same plugin keeps the md the page wrote; null still removes everything', () => {
+    lib.upsert(H(1), { by: 'org.a.source', n: 'x', files: [{ p: 'x.mkv', l: 5e8 }] })
+    lib.setAnnotation(H(1), 'org.a.source', md({ title: 'Kept' }))
+    expect(lib.setAnnotation(H(1), 'org.a.source', { seen: 1 })).toBe(true)
+    expect(lib.get(H(1)).pa['org.a.source']).toMatchObject({ seen: 1, md: { title: 'Kept' } })
+    expect(lib.get(H(1)).files[0].m.title).toBe('Kept')
+    lib.setAnnotation(H(1), 'org.a.source', null)
+    expect(lib.get(H(1)).pa).toBeUndefined()
+  })
+  it('the user\'s own identify wins over supplied metadata', () => {
+    lib.upsert(H(1), { by: 'org.a.source', n: 'x', files: [{ p: 'x.mkv', l: 5e8 }] })
+    lib.setAnnotation(H(1), 'org.a.source', md())
+    lib.setOverride(H(1), 0, { type: 'movie', title: 'My Title', year: 1999 })
+    expect(lib.get(H(1)).files[0].m).toMatchObject({ title: 'My Title', year: 1999 })
+    lib.setOverride(H(1), 0, null)
+    expect(lib.get(H(1)).files[0].m).toMatchObject({ title: 'Sintel', year: 2010 })
+  })
+  it('embedded tags win over supplied metadata for audio', () => {
+    lib.upsert(H(1), { by: 'org.a.source', n: 'book', files: [{ p: 'book/01.mp3', l: 1 }, { p: 'book/02.mp3', l: 1 }] })
+    lib.setAnnotation(H(1), 'org.a.source', { md: { kind: 'audiobook', title: 'A Study in Scarlet', author: 'Arthur Conan Doyle' } })
+    expect(lib.get(H(1)).files.map(f => [f.m.album, f.m.albumArtist, f.m.genre])).toEqual([['A Study in Scarlet', 'Arthur Conan Doyle', 'Audiobook'], ['A Study in Scarlet', 'Arthur Conan Doyle', 'Audiobook']])
+    lib.learn(H(1), 0, { album: 'Tagged Album', tg: 1 })
+    expect(lib.get(H(1)).files[0].m.album).toBe('Tagged Album')
+    expect(lib.get(H(1)).files[1].m.album).toBe('A Study in Scarlet')
+  })
+  it('a note without md, a bad md or another plugin\'s note change nothing; md survives a reload', async () => {
+    lib.upsert(H(1), { by: 'org.a.source', n: 'x', files: [{ p: 'Some Film (2001).mkv', l: 5e8 }] })
+    const before = lib.get(H(1)).files[0].m.title
+    lib.setAnnotation(H(1), 'org.b.other', { seen: 1 })
+    lib.setAnnotation(H(1), 'org.c.bad', { md: { kind: 'movie', year: 'soon' } })
+    expect(lib.get(H(1)).files[0].m.title).toBe(before)
+    lib.setAnnotation(H(1), 'org.a.source', md())
+    await lib.flush(); await reload()
+    expect(lib.get(H(1)).files[0].m).toMatchObject({ title: 'Sintel', supplied: true })
+  })
+  it('applies to an item whose full file list is not loaded yet', async () => {
+    await put({ v: 2, items: [{ h: H(1), by: 'org.a.source', n: 'x', files: [{ p: 'x.mkv', l: 5e8 }], pa: { 'org.a.source': md() } }], cols: [] })
+    await reload()
+    expect(lib.get(H(1)).files[0].m).toMatchObject({ title: 'Sintel', supplied: true })
+  })
+})
+
+describe('library: plugin annotations', () => {
+  it('records which plugin added an item and lists the ones never opened since', async () => {
+    lib.upsert(H(1), { n: 'a', by: 'org.a.books' })
+    lib.upsert(H(2), { n: 'b', by: 'org.a.books' })
+    lib.upsert(H(3), { n: 'c' })
+    // looking at an item's page (opening it from the plugin's button does that) is not using it: only
+    // playing it, marking it watched, or files of it on the bridge's disk count
+    lib.touch(H(2)); lib.get(H(2)).opened = lib.get(H(2)).added + 1000
+    expect(lib.unopenedBy('org.a.books')).toEqual([H(1), H(2)])
+    lib.get(H(1)).pos = { 0: [5, 10, 1] }
+    expect(lib.unopenedBy('org.a.books')).toEqual([H(2)])
+    lib.get(H(2)).w = { 0: 1 }
+    expect(lib.unopenedBy('org.a.books')).toEqual([])
+    delete lib.get(H(2)).w
+    expect(lib.unopenedBy('org.a.books', h => h === H(2))).toEqual([]) // cached or kept on the bridge
+    await put({ v: 2, items: [{ h: H(4), by: 'org.a.books' }, { h: H(5), by: 'Not An Id' }, { h: H(6), by: 5 }] })
+    await reload()
+    expect(lib.get(H(4)).by).toBe('org.a.books')
+    expect(lib.get(H(5)).by).toBeUndefined()
+    expect(lib.get(H(6)).by).toBeUndefined()
+  })
+  it('keeps one small note per plugin per item, saved and reloaded with the index', async () => {
+    lib.upsert(H(1), { n: 'Book' })
+    expect(lib.setAnnotation(H(1), 'org.a.books', { kind: 'book', author: 'X' })).toBe(true)
+    expect(lib.setAnnotation(H(1), 'org.a.books', { kind: 'book', author: 'X' })).toBe(true) // no change
+    expect(lib.setAnnotation(H(1), 'org.b.other', { seen: 1 })).toBe(true)
+    expect(lib.annotatedBy('org.a.books')).toBe(1)
+    await lib.flush()
+    await reload()
+    expect(lib.get(H(1)).pa).toEqual({ 'org.a.books': { kind: 'book', author: 'X' }, 'org.b.other': { seen: 1 } })
+    expect((await indexDocs())[H(1)].pa).toEqual({ 'org.a.books': { kind: 'book', author: 'X' }, 'org.b.other': { seen: 1 } })
+  })
+  it('refuses notes that are not small objects or not from a plugin id, and unknown items', () => {
+    lib.upsert(H(1), {})
+    expect(lib.setAnnotation(H(2), 'org.a.b', {})).toBe(false)
+    expect(lib.setAnnotation(H(1), 'Not An Id', {})).toBe(false)
+    expect(lib.setAnnotation(H(1), 'org.a.b', [1])).toBe(false)
+    expect(lib.setAnnotation(H(1), 'org.a.b', { x: 'y'.repeat(lib.ANNOTATION_MAX) })).toBe(false)
+    for (let i = 0; i < 16; i++) expect(lib.setAnnotation(H(1), 'org.p.n' + i, { i })).toBe(true)
+    expect(lib.setAnnotation(H(1), 'org.p.more', { i: 17 })).toBe(false)
+    expect(lib.setAnnotation(H(1), 'org.p.n0', { i: 'replaced' })).toBe(true)
+  })
+  it('clears one plugin\'s notes and drops an emptied map', async () => {
+    lib.upsert(H(1), {}); lib.upsert(H(2), {})
+    lib.setAnnotation(H(1), 'org.a.b', { kind: 'x' })
+    lib.setAnnotation(H(2), 'org.a.b', { kind: 'x' })
+    lib.setAnnotation(H(2), 'org.c.d', { n: 1 })
+    expect(lib.clearAnnotations('org.a.b')).toBe(2)
+    expect(lib.get(H(1)).pa).toBeUndefined()
+    expect(lib.get(H(2)).pa).toEqual({ 'org.c.d': { n: 1 } })
+    expect(lib.setAnnotation(H(1), 'org.a.b', null)).toBe(true)
+    await lib.flush()
+    expect((await indexDocs())[H(1)].pa).toBeUndefined()
+  })
+  it('cleans notes arriving from elsewhere or from an old export', async () => {
+    await put({ v: 2, items: [{ h: H(1), n: 'a', pa: { 'org.a.b': { kind: 'x' }, BAD: { a: 1 }, 'org.c.d': 'text', 'org.e.f': { big: 'z'.repeat(5000) } } }, { h: H(2), pa: [] }, { h: H(3), pa: { bad: 1 } }] })
+    await reload()
+    expect(lib.get(H(1)).pa).toEqual({ 'org.a.b': { kind: 'x' } })
+    expect(lib.get(H(2)).pa).toBeUndefined()
+    expect(lib.get(H(3)).pa).toBeUndefined()
+    const many = {}
+    for (let i = 0; i < 20; i++) many['org.p.n' + i] = { i }
+    lib.applyRemote([{ h: H(4), u: 5, n: 'r', added: 1, opened: 1, pa: many }])
+    expect(Object.keys(lib.get(H(4)).pa).length).toBe(16)
+    lib.applyRemote([{ h: H(5), u: 5, n: 'r', added: 1, opened: 1, pa: 'junk' }])
+    expect(lib.get(H(5)).pa).toBeUndefined()
   })
 })

@@ -1,0 +1,360 @@
+// Installed plugins and their lifecycle: install (after the user agreed), update, enable/disable,
+// remove; start on first use, stop at any time, and the states a broken plugin ends up in. Pure: the
+// store, the sandbox and the API table are handed in (app.js), so tests drive it with an in-process
+// worker. No plugin runs until something needs it, and nothing here assumes a plugin stays alive.
+//
+// States: 'disabled' (turned off), 'idle' (enabled, not running), 'starting', 'running', 'crashed'
+// (it failed to start, threw, flooded the channel or stopped answering: stays down until restarted),
+// 'invalid' (its stored package no longer passes the checks; never started). A crash is saved with the
+// plugin, so one that ended badly is not started again on the next page load until the user restarts
+// it: a plugin that freezes the page at start cannot lock the user out of the plugins section.
+// opts.held: start nothing at all until release() (the page loaded straight into the plugins section).
+import { fromZip } from './plugin-package.js'
+import { createChannel, PluginError } from './plugin-rpc.js'
+import { grantDiff } from './plugin-manifest.js'
+
+export const START_WAIT = 10000 // ms from creating the sandbox to the plugin's 'ready'
+export const TIMEOUTS = { search: 20000, view: 10000, event: 10000, classify: 20000, action: 10000, resolve: 30000 }
+
+/**
+ * opts: { store, sandbox(source, hooks) -> { port, destroy }, makeApi(plugin) -> api table,
+ *         workerSource(pkg), declarative(plugin) -> { provides, search, view, event, resolve },
+ *         now, timers, onChange() }
+ *
+ * Source definitions (SOURCES.md) are data, read by Mote's own interpreter: a plugin without `main`
+ * never gets a sandbox, a worker or a channel, and in a plugin with code, a search entry with a
+ * `source` and a tab of `shelves` are served by the interpreter too, without starting the code.
+ */
+export function createPluginHost (opts) {
+  const { store, now = Date.now, timers = globalThis } = opts
+  let held = !!opts.held
+  const plugins = new Map() // id -> { rec, state, reason, errors, pkg, run }
+  const subs = new Map() // id -> Set(event names)
+  const changed = () => opts.onChange?.()
+
+  const set = (p, state, reason = null) => { p.state = state; p.reason = reason; changed() }
+  const initial = rec => rec.enabled ? 'idle' : 'disabled'
+
+  async function load () {
+    plugins.clear()
+    // a removal a previous visit could not finish: done now, before anything is listed
+    await store.finishRemovals?.().catch(() => {})
+    // one that still could not be finished is listed as being removed and never runs (remove it again)
+    const pending = new Set(await store.pendingRemovals?.().catch(() => []) || [])
+    for (const rec of await store.list()) {
+      const ended = rec.enabled && rec.ended
+      const p = { rec, state: ended ? 'crashed' : initial(rec), reason: ended ? 'it stopped last time: ' + String(rec.ended.reason).slice(0, 300) : null, errors: [], pkg: null, run: null, local: null, gen: 0, removing: false }
+      if (pending.has(rec.id)) Object.assign(p, { removing: true, state: 'removing', reason: 'its removal did not finish; remove it again' })
+      plugins.set(rec.id, p)
+    }
+    changed()
+  }
+
+  function list () {
+    return [...plugins.values()].sort((a, b) => (a.rec.installed || 0) - (b.rec.installed || 0) || (a.rec.id < b.rec.id ? -1 : 1))
+      .map(p => ({ id: p.rec.id, rec: p.rec, state: p.state, reason: p.reason, errors: p.errors, provides: p.run?.provides || null }))
+  }
+  const get = id => plugins.get(id) || null
+
+  function stop (id, reason = 'stopped') {
+    const p = plugins.get(id)
+    // a search still running ends at its next step; an interpreter still being prepared is not kept
+    if (p) { p.local?.stop?.(); p.local = null; p.gen = (p.gen || 0) + 1 }
+    if (!p?.run) return
+    const run = p.run
+    p.run = null
+    subs.delete(id)
+    run.channel?.close(reason)
+    run.sandbox?.destroy()
+    run.fail?.(new PluginError('stopped', 'the plugin stopped: ' + reason))
+    if (p.state === 'running' || p.state === 'starting') set(p, initial(p.rec))
+  }
+  function crash (p, reason) {
+    stop(p.rec.id, reason)
+    if (p.removing) return // a removal is under way: never write the record back
+    set(p, 'crashed', reason)
+    p.rec = { ...p.rec, ended: { reason: String(reason).slice(0, 300), at: now() } }
+    store.put(p.rec).catch(() => {})
+  }
+  // the user turned it back on, restarted or updated it: forget how it ended
+  const fresh = rec => { const r = { ...rec }; delete r.ended; return r }
+
+  // The stored package, checked again before every start: storage can be damaged, and a stricter
+  // page must not run what it would now refuse.
+  async function verified (p) {
+    if (p.pkg) return p.pkg
+    const r = await fromZip(p.rec.zip)
+    const errors = r.ok ? [] : [...r.errors]
+    if (r.ok && r.pkg.sha256 !== p.rec.sha256) errors.push('the stored package does not match its checksum')
+    if (r.ok && (r.pkg.manifest.id !== p.rec.id || r.pkg.manifest.version !== p.rec.version)) errors.push('the stored package is not the one that was installed')
+    if (errors.length) { p.errors = errors; set(p, 'invalid', errors[0]); return null }
+    p.pkg = r.pkg
+    return p.pkg
+  }
+
+  function startable (id) {
+    const p = plugins.get(id)
+    if (!p) throw new PluginError('not-found', 'no such plugin')
+    if (p.removing) throw new PluginError('not-found', `${p.rec.name} is being removed`)
+    if (!p.rec.enabled) throw new PluginError('disabled', `${p.rec.name} is turned off`)
+    if (held) throw new PluginError('held', 'plugins wait until you leave the plugins section or start one there')
+    if (p.state === 'crashed') throw new PluginError('crashed', `${p.rec.name} stopped: ${p.reason}. Restart it in plugins.`)
+    if (p.state === 'invalid') throw new PluginError('invalid', `${p.rec.name} failed its checks: ${p.reason}`)
+    return p
+  }
+
+  /** The interpreter for a plugin's source definitions (no sandbox: definitions are data). */
+  async function local (id) {
+    const p = startable(id)
+    if (p.local) return p.local
+    const gen = p.gen
+    const pkg = await verified(p)
+    if (!pkg) throw new PluginError('invalid', `${p.rec.name} failed its checks: ${p.reason}`)
+    // stopped, turned off, updated or removed while the package was checked: this preparation is stale
+    if (p.gen !== gen || plugins.get(id) !== p || p.removing || !p.rec.enabled) throw new PluginError('stopped', `${p.rec.name} was stopped`)
+    if (p.local) return p.local
+    const granted = new Set(p.rec.granted.permissions)
+    const plugin = { id, name: p.rec.name, manifest: pkg.manifest, granted, pkg }
+    p.local = opts.declarative({ ...plugin, api: opts.makeApi(plugin) })
+    if (!pkg.manifest.main && !p.run) {
+      p.run = { provides: p.local.provides, local: p.local, ready: Promise.resolve(null) }
+      p.run.ready = Promise.resolve(p.run)
+      set(p, 'running')
+    }
+    return p.local
+  }
+  // Is this call one for the interpreter rather than the plugin's code?
+  function bySources (m, method, arg) {
+    if (!m.main) return true
+    if (method === 'resolve') return true
+    if (method === 'search') return !!m.contributes.search.find(s => s.id === arg?.provider)?.source
+    if (method === 'view' || method === 'event') return !!m.contributes.tabs.find(t => t.id === arg?.tab)?.shelves
+    return false
+  }
+  const timed = (promise, ms, what) => new Promise((resolve, reject) => {
+    const t = timers.setTimeout(() => reject(new PluginError('timeout', `${what} took longer than ${Math.round(ms / 1000)} s`)), ms)
+    promise.then(v => { timers.clearTimeout(t); resolve(v) }, e => { timers.clearTimeout(t); reject(e) })
+  })
+
+  /** Make sure the plugin runs; -> its live record. Throws when it cannot. */
+  async function start (id) {
+    const p = startable(id)
+    if (!p.rec.manifest.main) { await local(id); return p.run }
+    if (p.run) return p.run.ready
+    const run = { provides: null, channel: null, sandbox: null }
+    p.run = run
+    run.ready = (async () => {
+      const pkg = await verified(p)
+      if (!pkg) { if (p.run === run) p.run = null; throw new PluginError('invalid', `${p.rec.name} failed its checks: ${p.reason}`) }
+      if (p.run !== run) throw new PluginError('stopped', 'the plugin stopped')
+      set(p, 'starting')
+      const granted = new Set(p.rec.granted.permissions)
+      const api = opts.makeApi({ id, name: p.rec.name, manifest: pkg.manifest, granted, pkg })
+      return await new Promise((resolve, reject) => {
+        run.fail = reject
+        const timer = timers.setTimeout(() => { if (p.run === run) crash(p, 'it did not start in time') }, START_WAIT)
+        run.sandbox = opts.sandbox(opts.workerSource(pkg), {
+          onError: msg => { if (p.run === run) crash(p, run.provides ? 'it threw an error: ' + msg : 'it failed to start: ' + msg) }
+        })
+        run.channel = createChannel({
+          port: run.sandbox.port,
+          api,
+          granted,
+          now,
+          timers,
+          hooks: {
+            onReady: provides => {
+              timers.clearTimeout(timer)
+              if (run.provides) return
+              run.provides = provides
+              run.fail = null
+              set(p, 'running')
+              resolve(run)
+            },
+            onFatal: reason => { timers.clearTimeout(timer); if (p.run === run) crash(p, reason) }
+          }
+        })
+      })
+    })()
+    run.ready.catch(() => {})
+    return run.ready
+  }
+
+  /** Run one of the plugin's exports. Starts it if needed. */
+  async function call (id, method, args = [], timeout = TIMEOUTS[method] || 10000) {
+    const m = plugins.get(id)?.rec.manifest
+    if (m && bySources(m, method, args[0])) {
+      const l = await local(id)
+      if (typeof l[method] !== 'function') throw new PluginError('unsupported', `${plugins.get(id).rec.name} does not provide ${method}`)
+      // the call's deadline also stops its work: an Open that timed out must not open later
+      const ctl = new AbortController()
+      return timed(l[method](args[0], { signal: ctl.signal }), timeout, method).catch(err => { ctl.abort(); throw err })
+    }
+    const run = await start(id)
+    if (!run.provides.includes(method)) throw new PluginError('unsupported', `${plugins.get(id).rec.name} does not provide ${method}`)
+    return run.channel.request(method, args, timeout)
+  }
+
+  function emit (name, data) {
+    for (const [id, names] of subs) {
+      if (!names.has(name)) continue
+      plugins.get(id)?.run?.channel?.notify(name, data)
+    }
+  }
+  function emitTo (id, name, data) { if (subs.get(id)?.has(name)) plugins.get(id)?.run?.channel?.notify(name, data) }
+
+  async function save (p) { await store.put(p.rec); changed() }
+  // nothing but a repeated removal touches a plugin being removed (a write would bring its record back)
+  const notRemoving = p => { if (p.removing) throw new PluginError('not-found', `${p.rec.name} is being removed`) }
+
+  /** pkg: a checked package; granted: what the user agreed to ({ permissions, hosts }). */
+  async function install (pkg, { source, granted }) {
+    const m = pkg.manifest
+    if (plugins.has(m.id)) throw new PluginError('exists', `${m.name} is already installed`)
+    if (grantDiff(granted, m).consent) throw new PluginError('consent', 'the user did not agree to everything this plugin asks for')
+    const t = now()
+    const rec = {
+      id: m.id,
+      name: m.name,
+      version: m.version,
+      manifest: m,
+      zip: pkg.zip,
+      sha256: pkg.sha256,
+      bytes: pkg.bytes,
+      source,
+      granted: { permissions: [...m.permissions], hosts: [...m.hosts] },
+      enabled: true,
+      installed: t,
+      updated: t,
+      settings: defaults(m)
+    }
+    const p = { rec, state: 'idle', reason: null, errors: [], pkg, run: null, local: null }
+    plugins.set(m.id, p) // reserved while the write is awaited: a second install sees it
+    try { await save(p) } catch (err) { plugins.delete(m.id); changed(); throw err }
+    return rec
+  }
+
+  /** A newer (or different) package for an installed plugin. New permissions or hosts need `granted`. */
+  async function update (pkg, { source, granted = null }) {
+    const p = plugins.get(pkg.manifest.id)
+    if (!p) throw new PluginError('not-found', 'not installed')
+    notRemoving(p)
+    if (grantDiff(granted || p.rec.granted, pkg.manifest).consent) throw new PluginError('consent', 'this update asks for more than was agreed to')
+    const m = pkg.manifest
+    // stored first: memory changes only once the new record is durable
+    const next = {
+      ...fresh(p.rec),
+      name: m.name,
+      version: m.version,
+      manifest: m,
+      zip: pkg.zip,
+      sha256: pkg.sha256,
+      bytes: pkg.bytes,
+      source,
+      granted: { permissions: [...m.permissions], hosts: [...m.hosts] },
+      updated: now(),
+      settings: { ...defaults(m), ...pick(p.rec.settings, m) }
+    }
+    await store.put(next)
+    stop(p.rec.id, 'updated')
+    p.rec = next
+    p.pkg = pkg
+    p.errors = []
+    set(p, initial(p.rec))
+    return p.rec
+  }
+
+  async function remove (id) {
+    const p = plugins.get(id)
+    if (!p) return false
+    // marked before anything else: from here it cannot start, and a crash cannot write its record back
+    p.removing = true
+    stop(id, 'removed')
+    set(p, 'removing', null)
+    // forgotten only once the store has deleted it: a failed removal stays listed, out of use, and can be
+    // repeated (and is finished at the next start, plugin-store.js)
+    try { await store.remove(id) } catch (err) { set(p, 'removing', 'its removal did not finish; remove it again'); throw err }
+    plugins.delete(id)
+    changed()
+    return true
+  }
+
+  async function setEnabled (id, on) {
+    const p = plugins.get(id)
+    if (!p) return
+    notRemoving(p)
+    if (!on) stop(id, 'turned off')
+    p.rec = { ...fresh(p.rec), enabled: !!on }
+    if (p.state !== 'invalid') { p.state = initial(p.rec); p.reason = null }
+    await save(p)
+  }
+
+  /** After a crash: let it start again (on next use, or now). */
+  async function restart (id) {
+    const p = plugins.get(id)
+    if (!p) return
+    notRemoving(p)
+    stop(id, 'restarted')
+    p.pkg = null // check the stored package again
+    p.errors = []
+    held = false // the user acted
+    if (p.rec.ended) { p.rec = fresh(p.rec); await store.put(p.rec) }
+    set(p, initial(p.rec))
+    if (p.rec.enabled) await start(id).catch(() => {})
+  }
+
+  async function setSettings (id, values) {
+    const p = plugins.get(id)
+    if (!p) return
+    notRemoving(p)
+    p.rec = { ...p.rec, settings: { ...p.rec.settings, ...pick(values, p.rec.manifest) } }
+    await save(p)
+    emitTo(id, 'settings', p.rec.settings)
+  }
+
+  /** Stop every search, list or detail the interpreter is still running (the user left the screen). */
+  function stopRuns () { for (const p of plugins.values()) p.local?.stop?.() }
+
+  return {
+    load,
+    list,
+    get,
+    start,
+    stop,
+    stopRuns,
+    call,
+    emit,
+    emitTo,
+    install,
+    update,
+    remove,
+    setEnabled,
+    restart,
+    setSettings,
+    subscribe (id, name) { if (!subs.has(id)) subs.set(id, new Set()); subs.get(id).add(name) },
+    settings: id => ({ ...(plugins.get(id)?.rec.settings || {}) }),
+    running: id => !!plugins.get(id)?.run?.provides,
+    local,
+    held: () => held,
+    release () { if (held) { held = false; changed() } }
+  }
+}
+
+function defaults (m) {
+  const out = {}
+  for (const s of m.contributes.settings) out[s.key] = s.default
+  return out
+}
+// Only declared settings, each of its declared type.
+export function pick (values, m) {
+  const out = {}
+  for (const s of m.contributes.settings) {
+    const v = values?.[s.key]
+    if (v === undefined) continue
+    if (s.type === 'toggle' && typeof v === 'boolean') out[s.key] = v
+    else if (s.type === 'number' && v !== '' && v !== null && Number.isFinite(+v)) out[s.key] = +v
+    else if (s.type === 'text' && typeof v === 'string') out[s.key] = v.slice(0, 200)
+    else if (s.type === 'select' && s.options.some(o => o.value === v)) out[s.key] = v
+  }
+  return out
+}

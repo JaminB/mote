@@ -18,7 +18,9 @@ const refKey = (h, i) => h + ':' + i
 const minOf = xs => Math.min(...xs)
 const maxOf = xs => xs.length ? Math.max(...xs) : 0
 
-export function build (entries) {
+// opts.skip(e, f): true for a file a plugin's media type has claimed (plugin-registry.js); it then
+// shows only in that plugin's tab.
+export function build (entries, opts = {}) {
   const cat = { movies: [], shows: [], artists: [], albums: [], collections: [], others: [], byId: new Map(), byRef: new Map(), entries: new Map() }
   const movieGroups = new Map(); const showGroups = new Map(); const extras = []; const tracks = []
   for (const e of entries || []) {
@@ -26,7 +28,7 @@ export function build (entries) {
     cat.entries.set(e.h, e)
     e.files.forEach((f, i) => {
       const m = f.m
-      if (!m || m.sample) return
+      if (!m || m.sample || opts.skip?.(e, f)) return
       const x = { e, f, i, m }
       if (m.kind === 'video') {
         if (m.type === 'movie') push(movieGroups, movieKey(m, e.h, i), x)
@@ -140,6 +142,8 @@ function movie (id, list) {
     added: minOf(list.map(x => x.e.added || 0)),
     dur: vs.map(v => v.dur).find(Boolean),
     collection: null,
+    // what a source said about the film (summary, genres, ...), when one supplied its metadata
+    about: list.map(x => x.m.about).find(Boolean) || null,
     ...play(list)
   }
 }
