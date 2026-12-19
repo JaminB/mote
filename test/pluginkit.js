@@ -9,6 +9,7 @@ import { fromFiles, workerSource } from '../js/plugin-package.js'
 import { createPluginHost } from '../js/plugin-host.js'
 import { createPluginStore } from '../js/plugin-store.js'
 import { buildApi, createActivation } from '../js/plugin-api.js'
+import { createDeclarative } from '../js/plugin-sources.js'
 import { MessageChannel } from 'node:worker_threads'
 
 const te = new TextEncoder()
@@ -147,6 +148,8 @@ export async function runPlugin (pkgOrFiles, { deps = fakeDeps(), store = create
     sandbox,
     workerSource,
     makeApi: p => buildApi(p, { ...deps, subscribe: (id, name) => { host.subscribe(id, name); deps.subscribe(id, name) }, settings: id => host.settings(id) }),
+    // source definitions run in the host's interpreter; deps.page stands in for the page's open/add
+    declarative: p => createDeclarative(p, { page: deps.page || null, sleep: async () => {} }),
     ...(timers ? { timers } : {})
   })
   await host.load()
@@ -164,4 +167,19 @@ export async function runPlugin (pkgOrFiles, { deps = fakeDeps(), store = create
     press: () => deps.activation.grant(m.id),
     close: () => { host.stop(m.id, 'test over'); sandbox.closeAll() }
   }
+}
+
+// bencode, for building .torrent files in the test (no sample files are committed)
+const enc8 = s => new TextEncoder().encode(s)
+export function bencode (v) {
+  const parts = []
+  const enc = x => {
+    if (typeof x === 'number') parts.push(enc8(`i${x}e`))
+    else if (typeof x === 'string' || x instanceof Uint8Array) { const b = typeof x === 'string' ? new TextEncoder().encode(x) : x; parts.push(enc8(b.length + ':'), b) } else if (Array.isArray(x)) { parts.push(enc8('l')); x.forEach(enc); parts.push(enc8('e')) } else { parts.push(enc8('d')); for (const k of Object.keys(x).sort()) { enc(k); enc(x[k]) } parts.push(enc8('e')) }
+  }
+  enc(v)
+  const out = new Uint8Array(parts.reduce((a, p) => a + p.length, 0))
+  let o = 0
+  for (const p of parts) { out.set(p, o); o += p.length }
+  return out
 }

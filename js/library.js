@@ -34,6 +34,7 @@ import * as D from './docs.js'
 import { deflate, inflate, b64uEncode, b64uDecode } from './codec.js'
 import { identifyAll, resolve } from './naming.js'
 import { parseFile, classifyTorrent } from './infer.js'
+import { applySupplied, suppliedOf } from './source-fields.js'
 
 export const LEGACY_KEY = 'mote:library:v1' // the single blob of format 2 and before
 const OLD_KEY = 'magnetic:library:v1' // its pre-rename name
@@ -198,18 +199,21 @@ function fromV2 (s) {
 /* --------------------------------------------------- index document <-> memory */
 
 // Recompute the derived metadata of one entry from its paths, x and overrides. A partial entry
-// (detail not loaded) derives from its media files alone, keeping their real indexes.
+// (detail not loaded) derives from its media files alone, keeping their real indexes. Metadata a
+// source supplied (a plugin's note { md }, SOURCES.md) sits between the two: file names < supplied <
+// embedded tags (x) < the user's own identify (ov).
 function derive (e) {
   if (!e.files) { delete e.cls; return }
+  const md = e.pa ? suppliedOf(e.pa)?.md : null
   if (!e.partial) {
-    const ms = identifyAll(e.files, e.n || '')
+    const ms = applySupplied(identifyAll(e.files, e.n || ''), md)
     e.files.forEach((f, i) => { f.m = resolve(ms[i], f.x, e.ov?.[i]) })
     e.cls = classifyTorrent(e.files)
     return
   }
   const idx = []; const list = []
   e.files.forEach((f, i) => { idx.push(i); list.push(f) })
-  const ms = identifyAll(list, e.n || '')
+  const ms = applySupplied(identifyAll(list, e.n || ''), md)
   ms.forEach((m, k) => {
     if (m.ownerIdx != null) m.ownerIdx = idx[m.ownerIdx]
     list[k].m = resolve(m, list[k].x, e.ov?.[idx[k]])
@@ -793,8 +797,10 @@ export function setAnnotation (h, pid, data) {
     pa[pid] = structuredClone(data)
   }
   if (D.canon(pa) === D.canon(e.pa || {})) return true
+  const hadMd = !!suppliedOf(e.pa)
   if (Object.keys(pa).length) e.pa = pa
   else delete e.pa
+  if (hadMd || suppliedOf(e.pa)) derive(e) // supplied metadata changes what the catalog makes of it
   changed(h)
   return true
 }

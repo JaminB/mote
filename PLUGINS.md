@@ -8,6 +8,11 @@ kept in this browser and can be removed in one step from **plugins** (the link a
 This file is the standard. Everything in it is implemented by the page as of API level 1; the code is in
 `js/plugin-*.js`, each with its tests.
 
+A plugin can also be made **without code**: one or more **source definitions**, JSON files that describe
+a site (its requests, where the rows and fields are in its answers, how a result is followed to its
+torrent) and that Mote reads itself. Such a plugin gets no sandbox at all. The format, the standard
+metadata fields and the tooling are in [SOURCES.md](SOURCES.md).
+
 ## What a plugin can and cannot do
 
 A plugin is untrusted code. It runs in a **Worker inside a sandboxed iframe**
@@ -100,7 +105,7 @@ Unknown fields are refused, so a typo never passes silently.
 | `name`, `description`, `author`, `license` | text with visible characters and no control, direction (bidi), zero-width or other invisible characters, nor line or paragraph separators (name ≤ 40, description ≤ 300, author ≤ 80). A name or label that reads as Mote's own (`mote`, `home`, `movies`, `shows`, `music`, `files`, `plugins`, `search`, `library`, `settings`, `bridge`, `open`, ignoring case, spaces and punctuation) is refused |
 | `homepage` | optional, an https address |
 | `version` | semver `MAJOR.MINOR.PATCH` (an optional `-pre` part) |
-| `main` | the file whose `module.exports` is the plugin; must be in `files` |
+| `main` | the file whose `module.exports` is the plugin; must be in `files`. Left out only by a plugin made of source definitions (SOURCES.md), which may then ask only for `net`, `search` and `ui` |
 | `files` | every file of the package except `plugin.json` |
 | `permissions` | names from the table below |
 | `hosts` | host names `net.fetch` and images may use: exact names, or `*.name` for subdomains. No IP addresses, no single-label or local names (`localhost`, `.local`, `.lan`, `.home`, `.internal`, `.test`, `.home.arpa`, ...) nor names that answer with any address (`nip.io`, `sslip.io`, `localtest.me`, `lvh.me`, ...), no wildcard over a country suffix or over a shared-hosting name (`*.github.io`, `*.cloudfront.net`, `*.herokuapp.com`, `*.blogspot.com`, `*.s3.amazonaws.com`, `*.kyoto.jp`, ...: a curated list in `js/plugin-manifest.js`, not the whole public suffix list). At most 16. `*.x` means every site under `x` (never `x` itself), and the install dialog says so |
@@ -146,6 +151,7 @@ installed one. Nothing is ever installed or updated automatically.
 | `media` | ≤ 2 `{ id, label, tab?, from }` | `media` (+ `library.read`) | a media type: items the plugin claims leave `from` (`music`, `movies`, `shows`) while it is on |
 | `settings` | ≤ 16 `{ key, label, type, default, options?, hint? }` | `ui` | a settings form in the plugins section; `type` is `text`, `number`, `toggle` or `select` |
 | `actions` | ≤ 4 `{ id, label, on: "torrent" }` | `ui` | a button on a torrent's page |
+| `sources` | ≤ 8 `.json` files of the package | `net` | source definitions Mote runs itself ([SOURCES.md](SOURCES.md)). A `search` entry may add `"source": "<definition id>"`, and a tab may be `"shelves": [{ "source", "list" }]` (≤ 6) instead of code |
 
 ## Code
 
@@ -251,22 +257,28 @@ This repository is one: `github.com/JaminB/mote` offers the reference plugins in
 ## Writing a plugin
 
 ```
-node scripts/plugin.mjs validate plugins/example     # the page's own checks
+node scripts/plugin.mjs validate plugins/example     # the page's own checks, and every source fixture
 node scripts/plugin.mjs pack plugins/example out.zip # a package, checked and read back
+node scripts/plugin.mjs dry-run plugins/example <fixture.json>   # a source definition against saved answers
+node scripts/plugin.mjs live plugins/example <source> search <words>   # against the real site (by hand)
 ```
 
-`npm run check` validates every plugin listed in this repository's `mote-plugins.json`. A plugin's tests
+`npm run check` validates every plugin listed in this repository's `mote-plugins.json`, and runs every
+source definition's fixtures (SOURCES.md, "testing"). Set `MOTE_PLUGINS_REPO=<folder>` to validate
+another plugin repository with the same checks. A plugin's tests
 live in its folder (`plugins/<name>/test/*.test.mjs`) and run with `npm test`; `test/pluginkit.js` runs a
 plugin in the real host with a faked page (`runPlugin`, `fakeDeps`).
 
 Reference plugins:
 
-* `plugins/archive-search`: Internet Archive search (films and audio), results with the Archive's
-  torrents, descriptions read with `mote.parse.text`. Because links from plugins are reduced, these
-  torrents open without the Archive's own trackers (`bt1`/`bt2.archive.org`, plain http) and web seeds;
-  peers come from Mote's public trackers and, with the bridge, the DHT. The Archive seeds over
-  BitTorrent, not WebRTC, so in practice they play through the bridge. Allowing a plugin's own trackers
-  or web seeds on its declared hosts was considered and left out: a tracker learns who downloads what.
+* `plugins/archive-search`: Internet Archive search (films, audio and LibriVox audiobooks) and a tab of
+  shelves (popular films, new LibriVox recordings), with **no code**: one source definition,
+  `sources/archive.json`, with fixtures saved from the Archive's API. Because links from plugins are
+  reduced, these torrents open without the Archive's own trackers (`bt1`/`bt2.archive.org`, plain
+  http) and web seeds. Peers come from Mote's public trackers and, with the bridge, the DHT. The
+  Archive seeds over BitTorrent, not WebRTC, so in practice they play through the bridge. Allowing a
+  plugin's own trackers or web seeds on its declared hosts was considered and left out: a tracker
+  learns who downloads what.
 * `plugins/audiobooks`: an audiobook media type and tab: shelves by author or series, chapters, resume,
   playback speed, and LibriVox search on the Internet Archive.
 

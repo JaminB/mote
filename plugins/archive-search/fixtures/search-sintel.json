@@ -1,0 +1,74 @@
+{
+  "mote-fixture": 1,
+  "source": "archive",
+  "run": "search",
+  "input": {
+    "query": "sintel",
+    "kind": null
+  },
+  "responses": [
+    {
+      "file": "answers/search-sintel-1.json",
+      "url": "https://archive.org/advancedsearch.php?q=%28sintel%29+AND+mediatype%3A%28movies+OR+audio%29&fl%5B%5D=identifier&fl%5B%5D=title&fl%5B%5D=creator&fl%5B%5D=year&fl%5B%5D=date&fl%5B%5D=description&fl%5B%5D=runtime&fl%5B%5D=language&fl%5B%5D=subject&fl%5B%5D=collection&fl%5B%5D=item_size&fl%5B%5D=btih&fl%5B%5D=mediatype&fl%5B%5D=licenseurl&fl%5B%5D=publicdate&rows=50&page=1&output=json"
+    }
+  ],
+  "expect": {
+    "count": 4,
+    "more": true,
+    "items": [
+      {
+        "id": "tweakers001907",
+        "title": "tweakers / 1907 / Sintel",
+        "kind": "movie",
+        "year": 2010,
+        "released": "2010-10-03",
+        "summary": "Sintel is een korte animatiefilm van de Blender Foundation en gemaakt met het opensource 3d-renderingpakket Blender. Sintel is uitgebracht op basis van een Creative Commons Attribution 3.0-licentie. Original url: http://tweakers.net/video/1907/sintel.html",
+        "genres": [
+          "tweakers",
+          "1907"
+        ],
+        "collections": [
+          "tweakers",
+          "computersandtechvideos"
+        ],
+        "language": "nl",
+        "size": 337041644,
+        "infoHash": "5a424ff5a763b4816fbbd4304629787f2f8c774c",
+        "uploaded": "2014-07-02T22:20:49Z",
+        "url": "https://archive.org/details/tweakers001907",
+        "poster": "https://archive.org/services/img/tweakers001907"
+      },
+      {
+        "id": "sintel-vo",
+        "title": "Sintel VO",
+        "kind": "movie",
+        "summary": "Une jeune femme nommée Sintel part à la recherche de son dragon de compagnie, disparu après une attaque. Son voyage à travers un monde fantastique et dangereux la confronte à des épreuves qui testeront sa détermination et révéleront des secrets du passé.",
+        "genres": [
+          "ANIMATION"
+        ],
+        "collections": [
+          "opensource_movies"
+        ],
+        "size": 40287257,
+        "infoHash": "c665c86da37400120060cd121eaf3977ac77b6f8",
+        "uploaded": "2026-04-21T10:09:52Z",
+        "url": "https://archive.org/details/sintel-vo",
+        "poster": "https://archive.org/services/img/sintel-vo"
+      },
+      {
+        "id": "sintel.2010.720p.mkv",
+        "title": "Sintel.2010.720p.mkv",
+        "kind": "movie",
+        "collections": [
+          "opensource_movies",
+          "community"
+        ],
+        "size": 489272,
+        "infoHash": "d52b0fe9244658d08234d732da6c526a6b9b9323",
+        "uploaded": "2014-04-28T09:26:30Z",
+        "url": "https://archive.org/details/sintel.2010.720p.mkv",
+        "poster": "https://archive.org/services/img/sintel.2010.720p.mkv"
+      }
+    ]
+  }
+}

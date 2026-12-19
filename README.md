@@ -49,8 +49,9 @@ a v2 library and replaces it with an empty one the next time it saves.
 Plugins add search sources, tabs and media types (for example audiobooks): zip files, or folders in a git
 repository with a `mote-plugins.json`. Each runs in a sandbox with only the access you agree to when you
 install it, and is removed in one step. Open **plugins** at the top of the page. The standard, the API and
-the security model are in [PLUGINS.md](PLUGINS.md); this repository offers two reference plugins in
-`plugins/` (Internet Archive search, audiobooks).
+the security model are in [PLUGINS.md](PLUGINS.md). A plugin can also be a plain JSON description of a
+site that Mote reads itself, with no code at all: see [SOURCES.md](SOURCES.md). This repository offers two
+reference plugins in `plugins/` (Internet Archive search and browse, a definition only; audiobooks).
 
 ## Install as an app
 On https (or localhost) the page is an installable app: an **install** link appears in the header when the

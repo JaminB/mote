@@ -1,0 +1,60 @@
+{
+  "mote-fixture": 1,
+  "source": "archive",
+  "run": "list",
+  "input": {
+    "list": "librivox"
+  },
+  "responses": [
+    {
+      "file": "answers/list-librivox-1.json",
+      "url": "https://archive.org/advancedsearch.php?q=collection%3Alibrivoxaudio&fl%5B%5D=identifier&fl%5B%5D=title&fl%5B%5D=creator&fl%5B%5D=year&fl%5B%5D=date&fl%5B%5D=description&fl%5B%5D=runtime&fl%5B%5D=language&fl%5B%5D=subject&fl%5B%5D=collection&fl%5B%5D=item_size&fl%5B%5D=btih&fl%5B%5D=mediatype&fl%5B%5D=licenseurl&fl%5B%5D=publicdate&sort%5B%5D=addeddate+desc&rows=30&page=1&output=json"
+    }
+  ],
+  "expect": {
+    "count": 4,
+    "more": true,
+    "items": [
+      {
+        "id": "underthestorm_2612_librivox",
+        "title": "Under the Storm or Steadfast's Charge",
+        "kind": "audiobook",
+        "author": "Charlotte Mary Yonge",
+        "year": 2026,
+        "summary": "LibriVox recording of Under the Storm or Steadfast's Charge by Charlotte Mary Yonge. Read in English by Deon Gines. Under the Storm tells the story of Steadfast Kenton, a young man who, after his parent's death, protects and supports his younger siblings during the English Civil War. He also safeguards a trust left to him by his father until the end of the conflict. (Summary by Deon Gines) For further information, including links to online text, reader information, RSS feeds, CD cover or other formats (if available), please go to the LibriVox catalog page for this recording. For more free audio books or to become a volunteer reader, visit librivox.org .",
+        "language": "en",
+        "size": 1000102267,
+        "infoHash": "3af8806e5bb6d4c143f73229f80a500a67f676c3",
+        "url": "https://archive.org/details/underthestorm_2612_librivox",
+        "poster": "https://archive.org/services/img/underthestorm_2612_librivox"
+      },
+      {
+        "id": "adventchristmasbibleverses_2612_librivox",
+        "title": "Advent Christmas Bible Verses",
+        "kind": "audiobook",
+        "author": "King James Version (KJV)",
+        "year": 2026,
+        "summary": "LibriVox recording of Advent Christmas Bible Verses by King James Version (KJV). Read in English by Kylie6Q and Phil Schempf. The Story of Christmas pulled from various books of the Holy Bible (KJV). Meant for a section to be listened to for each day of December, until the 24th. Thanks for Listening! - Summary by Kylie6Q For further information, including links to online text, reader information, RSS feeds, CD cover or other formats (if available), please go to the LibriVox catalog page for this recording. For more free audio books or to become a volunteer reader, visit librivox.org .",
+        "runtime": 1484,
+        "language": "en",
+        "size": 62059405,
+        "infoHash": "66f3ae491b92a530d600fbd724c118e1796f9c61",
+        "url": "https://archive.org/details/adventchristmasbibleverses_2612_librivox",
+        "poster": "https://archive.org/services/img/adventchristmasbibleverses_2612_librivox"
+      },
+      {
+        "id": "babesintoyland_2612_librivox",
+        "title": "Babes in Toyland",
+        "kind": "audiobook",
+        "author": "Anna Alice Chapin; Glen MacDonough",
+        "year": 2026,
+        "summary": "LibriVox recording of Babes in Toyland by Anna Alice Chapin; Glen MacDonough. Read in English by Barry Eads. Orphans Alan and Jane are living with their cruel Uncle Barnabas, but he tries to have them drowned. Rescued from the shipwreck they were on, they are taken in by gypsies, and during their adventures visit Mary Contrary's Garden, the Noah's Ark House, the Tin Railway, and Mean Town. When they return home, they are taken in by the village's kindly widow, Mrs. Piper. - Summary by Barry Eads For further information, including links to online text, reader information, RSS feeds, CD cover or other formats (if available), please go to the LibriVox catalog page for this recording. For more free audio books or to become a volunteer reader, visit librivox.org .",
+        "language": "en",
+        "size": 493010272,
+        "infoHash": "4c3eca09d78c03091a18e6e798e366a786fb08de",
+        "url": "https://archive.org/details/babesintoyland_2612_librivox",
+        "poster": "https://archive.org/services/img/babesintoyland_2612_librivox"
+      }
+    ]
+  }
+}

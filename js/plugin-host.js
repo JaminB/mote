@@ -14,11 +14,16 @@ import { createChannel, PluginError } from './plugin-rpc.js'
 import { grantDiff } from './plugin-manifest.js'
 
 export const START_WAIT = 10000 // ms from creating the sandbox to the plugin's 'ready'
-export const TIMEOUTS = { search: 20000, view: 10000, event: 10000, classify: 20000, action: 10000 }
+export const TIMEOUTS = { search: 20000, view: 10000, event: 10000, classify: 20000, action: 10000, resolve: 30000 }
 
 /**
  * opts: { store, sandbox(source, hooks) -> { port, destroy }, makeApi(plugin) -> api table,
- *         workerSource(pkg), now, timers, onChange() }
+ *         workerSource(pkg), declarative(plugin) -> { provides, search, view, event, resolve },
+ *         now, timers, onChange() }
+ *
+ * Source definitions (SOURCES.md) are data, read by Mote's own interpreter: a plugin without `main`
+ * never gets a sandbox, a worker or a channel, and in a plugin with code, a search entry with a
+ * `source` and a tab of `shelves` are served by the interpreter too, without starting the code.
  */
 export function createPluginHost (opts) {
   const { store, now = Date.now, timers = globalThis } = opts
@@ -34,7 +39,7 @@ export function createPluginHost (opts) {
     plugins.clear()
     for (const rec of await store.list()) {
       const ended = rec.enabled && rec.ended
-      plugins.set(rec.id, { rec, state: ended ? 'crashed' : initial(rec), reason: ended ? 'it stopped last time: ' + String(rec.ended.reason).slice(0, 300) : null, errors: [], pkg: null, run: null })
+      plugins.set(rec.id, { rec, state: ended ? 'crashed' : initial(rec), reason: ended ? 'it stopped last time: ' + String(rec.ended.reason).slice(0, 300) : null, errors: [], pkg: null, run: null, local: null })
     }
     changed()
   }
@@ -47,6 +52,7 @@ export function createPluginHost (opts) {
 
   function stop (id, reason = 'stopped') {
     const p = plugins.get(id)
+    if (p) p.local = null
     if (!p?.run) return
     const run = p.run
     p.run = null
@@ -78,14 +84,50 @@ export function createPluginHost (opts) {
     return p.pkg
   }
 
-  /** Make sure the plugin runs; -> its live record. Throws when it cannot. */
-  async function start (id) {
+  function startable (id) {
     const p = plugins.get(id)
     if (!p) throw new PluginError('not-found', 'no such plugin')
     if (!p.rec.enabled) throw new PluginError('disabled', `${p.rec.name} is turned off`)
     if (held) throw new PluginError('held', 'plugins wait until you leave the plugins section or start one there')
     if (p.state === 'crashed') throw new PluginError('crashed', `${p.rec.name} stopped: ${p.reason}. Restart it in plugins.`)
     if (p.state === 'invalid') throw new PluginError('invalid', `${p.rec.name} failed its checks: ${p.reason}`)
+    return p
+  }
+
+  /** The interpreter for a plugin's source definitions (no sandbox: definitions are data). */
+  async function local (id) {
+    const p = startable(id)
+    if (p.local) return p.local
+    const pkg = await verified(p)
+    if (!pkg) throw new PluginError('invalid', `${p.rec.name} failed its checks: ${p.reason}`)
+    if (p.local) return p.local
+    const granted = new Set(p.rec.granted.permissions)
+    const plugin = { id, name: p.rec.name, manifest: pkg.manifest, granted, pkg }
+    p.local = opts.declarative({ ...plugin, api: opts.makeApi(plugin) })
+    if (!pkg.manifest.main && !p.run) {
+      p.run = { provides: p.local.provides, local: p.local, ready: Promise.resolve(null) }
+      p.run.ready = Promise.resolve(p.run)
+      set(p, 'running')
+    }
+    return p.local
+  }
+  // Is this call one for the interpreter rather than the plugin's code?
+  function bySources (m, method, arg) {
+    if (!m.main) return true
+    if (method === 'resolve') return true
+    if (method === 'search') return !!m.contributes.search.find(s => s.id === arg?.provider)?.source
+    if (method === 'view' || method === 'event') return !!m.contributes.tabs.find(t => t.id === arg?.tab)?.shelves
+    return false
+  }
+  const timed = (promise, ms, what) => new Promise((resolve, reject) => {
+    const t = timers.setTimeout(() => reject(new PluginError('timeout', `${what} took longer than ${Math.round(ms / 1000)} s`)), ms)
+    promise.then(v => { timers.clearTimeout(t); resolve(v) }, e => { timers.clearTimeout(t); reject(e) })
+  })
+
+  /** Make sure the plugin runs; -> its live record. Throws when it cannot. */
+  async function start (id) {
+    const p = startable(id)
+    if (!p.rec.manifest.main) { await local(id); return p.run }
     if (p.run) return p.run.ready
     const run = { provides: null, channel: null, sandbox: null }
     p.run = run
@@ -128,6 +170,12 @@ export function createPluginHost (opts) {
 
   /** Run one of the plugin's exports. Starts it if needed. */
   async function call (id, method, args = [], timeout = TIMEOUTS[method] || 10000) {
+    const m = plugins.get(id)?.rec.manifest
+    if (m && bySources(m, method, args[0])) {
+      const l = await local(id)
+      if (typeof l[method] !== 'function') throw new PluginError('unsupported', `${plugins.get(id).rec.name} does not provide ${method}`)
+      return timed(l[method](...args), timeout, method)
+    }
     const run = await start(id)
     if (!run.provides.includes(method)) throw new PluginError('unsupported', `${plugins.get(id).rec.name} does not provide ${method}`)
     return run.channel.request(method, args, timeout)
@@ -164,7 +212,7 @@ export function createPluginHost (opts) {
       updated: t,
       settings: defaults(m)
     }
-    const p = { rec, state: 'idle', reason: null, errors: [], pkg, run: null }
+    const p = { rec, state: 'idle', reason: null, errors: [], pkg, run: null, local: null }
     plugins.set(m.id, p)
     await save(p)
     return rec
@@ -255,6 +303,7 @@ export function createPluginHost (opts) {
     subscribe (id, name) { if (!subs.has(id)) subs.set(id, new Set()); subs.get(id).add(name) },
     settings: id => ({ ...(plugins.get(id)?.rec.settings || {}) }),
     running: id => !!plugins.get(id)?.run?.provides,
+    local,
     held: () => held,
     release () { if (held) { held = false; changed() } }
   }

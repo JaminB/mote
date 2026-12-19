@@ -67,7 +67,7 @@ describe('plugin-manifest: validation', () => {
     const { manifest, errors } = validateManifest(base({ homepage: 'https://example.org/x', api: 1 }))
     expect(errors).toEqual([])
     expect(manifest).toMatchObject({ id: 'org.example.test', permissions: [], hosts: [], api: 1, homepage: 'https://example.org/x' })
-    expect(manifest.contributes).toEqual({ search: [], tabs: [], media: [], settings: [], actions: [] })
+    expect(manifest.contributes).toEqual({ search: [], tabs: [], media: [], settings: [], actions: [], sources: [] })
   })
   it('refuses what is not an object, unknown fields and a wrong standard version', () => {
     expect(validateManifest(null).errors).toEqual(['plugin.json must be a JSON object'])

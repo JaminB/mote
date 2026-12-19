@@ -31,7 +31,10 @@ export const KINDS = ['music', 'movies', 'shows'] // built-in sections a media t
 export const SETTING_TYPES = ['text', 'number', 'toggle', 'select']
 
 const KEYS = ['mote', 'id', 'name', 'version', 'description', 'author', 'license', 'homepage', 'main', 'files', 'permissions', 'hosts', 'contributes', 'api']
-const CONTRIB = ['search', 'tabs', 'media', 'settings', 'actions']
+const CONTRIB = ['search', 'tabs', 'media', 'settings', 'actions', 'sources']
+// A plugin made only of source definitions (SOURCES.md) has no code: Mote reads its definitions itself.
+// It can ask only for what reading a site and showing the results needs.
+export const DATA_ONLY_PERMISSIONS = ['net', 'search', 'ui']
 const ID = /^[a-z0-9]+(\.[a-z0-9-]+)+$/
 const LOCAL_ID = /^[a-z][a-z0-9-]{0,31}$/
 const SETTING_KEY = /^[a-zA-Z][\w-]{0,31}$/
@@ -152,8 +155,10 @@ export function validateManifest (json) {
       if (!EXTENSIONS.includes(extOf(f))) errors.push(`"${f}": files of this type are not allowed (allowed: ${EXTENSIONS.map(e => '.' + e).join(' ')})`)
     }
   }
-  if (typeof json.main !== 'string' || !/\.js$/.test(json.main)) errors.push('"main" must name the entry script, a .js file')
-  else if (files && !files.includes(json.main)) errors.push(`"main" (${json.main}) is not in "files"`)
+  const hasSources = Array.isArray(json.contributes?.sources) && json.contributes.sources.length > 0
+  if (json.main == null && !hasSources) errors.push('"main" must name the entry script (only a plugin made of source definitions has none)')
+  else if (json.main != null && (typeof json.main !== 'string' || !/\.js$/.test(json.main))) errors.push('"main" must name the entry script, a .js file')
+  else if (json.main != null && files && !files.includes(json.main)) errors.push(`"main" (${json.main}) is not in "files"`)
 
   // permissions
   const perms = Array.isArray(json.permissions) ? json.permissions : json.permissions == null ? [] : null
@@ -177,7 +182,13 @@ export function validateManifest (json) {
     if (P.has('net') && !hosts.length) errors.push('the "net" permission needs at least one host in "hosts"')
   }
 
-  const contributes = contrib(json.contributes, P, errors)
+  const contributes = contrib(json.contributes, P, errors, files || [])
+  if (json.main == null && hasSources) {
+    for (const p of P) if (!DATA_ONLY_PERMISSIONS.includes(p)) errors.push(`permission "${p}" needs code: a plugin without "main" can ask only for ${DATA_ONLY_PERMISSIONS.join(', ')}`)
+    if (!P.has('net')) errors.push('a plugin made of source definitions needs the "net" permission and its sites in "hosts"')
+    if (contributes.tabs.some(t => !t.shelves)) errors.push('a plugin without "main" can only have tabs made of "shelves" of its sources\' lists')
+    for (const k of ['media', 'actions', 'settings']) if (contributes[k].length) errors.push(`"contributes.${k}" needs code: a plugin without "main" cannot have it`)
+  }
   if (P.has('media') && !P.has('library.read')) errors.push('the "media" permission needs "library.read" (a media type lists the items it claims)')
 
   if (errors.length) return { manifest: null, errors }
@@ -189,7 +200,7 @@ export function validateManifest (json) {
     description: json.description.trim(),
     author: json.author.trim(),
     license: json.license.trim(),
-    main: json.main,
+    main: json.main ?? null,
     files: [...files],
     permissions: [...P],
     hosts: [...hosts],
@@ -207,8 +218,9 @@ function list (errors, v, name, max) {
   return v.slice(0, max)
 }
 
-function contrib (c, P, errors) {
-  const out = { search: [], tabs: [], media: [], settings: [], actions: [] }
+const SOURCE_FILE = /^[\w.-]+(\/[\w.-]+)*\.json$/
+function contrib (c, P, errors, files) {
+  const out = { search: [], tabs: [], media: [], settings: [], actions: [], sources: [] }
   if (c == null) return out
   if (!isObj(c)) { errors.push('"contributes" must be an object'); return out }
   for (const k of Object.keys(c)) if (!CONTRIB.includes(k)) errors.push(`unknown field "contributes.${k}"`)
@@ -224,9 +236,44 @@ function contrib (c, P, errors) {
     if (typeof e.label === 'string' && imitates(e.label)) errors.push(`"contributes.${name}.label" must not be one of Mote's own names`)
     return true
   }
-  for (const e of list(errors, c.search, 'search', 4)) if (entry('search', e)) out.search.push({ id: e.id, label: e.label })
+  // sources: the definition files, read by Mote's interpreter (checked against "files" here and as
+  // definitions by plugin-package.js)
+  for (const f of list(errors, c.sources, 'sources', 8)) {
+    if (typeof f !== 'string' || !SOURCE_FILE.test(f)) { errors.push(`"contributes.sources" entries must be .json files of the package (${JSON.stringify(f).slice(0, 60)} is not)`); continue }
+    if (!files.includes(f)) errors.push(`"contributes.sources" names "${f}", which is not in "files"`)
+    else if (out.sources.includes(f)) errors.push(`"contributes.sources" lists "${f}" twice`)
+    else out.sources.push(f)
+  }
+  if (out.sources.length) need('sources', 'net')
+  const sourceRef = (e, name) => {
+    if (e.source == null) return null
+    if (typeof e.source !== 'string' || !LOCAL_ID.test(e.source)) { errors.push(`"contributes.${name}.source" must be the id of one of the plugin's source definitions`); return null }
+    if (!out.sources.length) errors.push(`"contributes.${name}.source" needs "contributes.sources"`)
+    return e.source
+  }
+  for (const e of list(errors, c.search, 'search', 4)) {
+    if (!entry('search', e, ['source'])) continue
+    const source = sourceRef(e, 'search')
+    out.search.push({ id: e.id, label: e.label, ...(source ? { source } : {}) })
+  }
   if (out.search.length) need('search', 'search')
-  for (const e of list(errors, c.tabs, 'tabs', 2)) if (entry('tabs', e)) out.tabs.push({ id: e.id, label: e.label })
+  for (const e of list(errors, c.tabs, 'tabs', 2)) {
+    if (!entry('tabs', e, ['shelves'])) continue
+    const t = { id: e.id, label: e.label }
+    if (e.shelves != null) {
+      // a tab Mote draws itself: one shelf per list of a source definition
+      if (!Array.isArray(e.shelves) || !e.shelves.length || e.shelves.length > 6) errors.push('"contributes.tabs.shelves" must list 1 to 6 { source, list }')
+      else {
+        t.shelves = []
+        for (const sh of e.shelves.slice(0, 6)) {
+          if (!isObj(sh) || Object.keys(sh).some(k => !['source', 'list'].includes(k)) || typeof sh.source !== 'string' || !LOCAL_ID.test(sh.source) || typeof sh.list !== 'string' || !LOCAL_ID.test(sh.list)) { errors.push('each "contributes.tabs.shelves" entry is { "source": <definition id>, "list": <list id> }'); continue }
+          if (!out.sources.length) errors.push('"contributes.tabs.shelves" needs "contributes.sources"')
+          t.shelves.push({ source: sh.source, list: sh.list })
+        }
+      }
+    }
+    out.tabs.push(t)
+  }
   if (out.tabs.length) need('tabs', 'ui')
   for (const e of list(errors, c.media, 'media', 2)) {
     if (!entry('media', e, ['tab', 'from'])) continue

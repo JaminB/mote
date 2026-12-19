@@ -4,6 +4,7 @@
 import { readZip, writeZip, ZIP_LIMITS } from './plugin-zip.js'
 import { validateManifest, MANIFEST_MAX } from './plugin-manifest.js'
 import { runtimeSource } from './plugin-runtime.js'
+import { validateDefinition, SOURCE_LIMITS } from './source-def.js'
 
 const td = new TextDecoder('utf-8', { fatal: true })
 const te = new TextEncoder()
@@ -51,13 +52,45 @@ export function checkPackage (entries) {
       if (!ok) errors.push(`"${name}" is not a real .${ext} image`)
     }
   }
-  return errors.length ? { manifest: null, errors } : { manifest, errors }
+  const sources = errors.length ? null : checkSources(manifest, entries, errors)
+  return errors.length ? { manifest: null, errors } : { manifest, errors, sources }
+}
+
+/**
+ * The plugin's source definitions (SOURCES.md), each checked by the interpreter's own validator
+ * against the plugin's declared hosts, and what the manifest says about them (search entries and
+ * tab shelves name real definitions and lists). -> { id: definition }
+ */
+function checkSources (manifest, entries, errors) {
+  const out = {}
+  for (const name of manifest.contributes.sources) {
+    const data = entries.get(name)
+    if (data.length > SOURCE_LIMITS.bytes) { errors.push(`"${name}" is larger than ${SOURCE_LIMITS.bytes / 1024} KiB`); continue }
+    const { def, errors: e } = validateDefinition(JSON.parse(td.decode(data)), { hosts: manifest.hosts })
+    if (!def) { for (const x of e) errors.push(`${name}: ${x}`); continue }
+    if (out[def.id]) errors.push(`${name}: another definition already has the id "${def.id}"`)
+    out[def.id] = def
+  }
+  const noCode = !manifest.main
+  for (const s of manifest.contributes.search) {
+    const id = s.source || (noCode ? s.id : null)
+    if (!id) continue
+    if (!out[id]) errors.push(`"contributes.search" entry "${s.id}" needs a source definition with the id "${id}"`)
+    else if (!out[id].search) errors.push(`the source definition "${id}" has no "search" for "contributes.search" entry "${s.id}"`)
+  }
+  for (const t of manifest.contributes.tabs) {
+    for (const sh of t.shelves || []) {
+      if (!out[sh.source]) errors.push(`tab "${t.id}" shows a shelf of "${sh.source}", which is not one of the plugin's source definitions`)
+      else if (!out[sh.source].lists[sh.list]) errors.push(`tab "${t.id}" shows the list "${sh.list}", which the source definition "${sh.source}" does not have`)
+    }
+  }
+  return out
 }
 
 async function finish (entries, zip) {
-  const { manifest, errors } = checkPackage(entries)
+  const { manifest, errors, sources } = checkPackage(entries)
   if (!manifest) return { ok: false, errors, pkg: null }
-  return { ok: true, errors: [], pkg: { manifest, files: entries, zip, sha256: await sha256hex(zip), bytes: zip.length } }
+  return { ok: true, errors: [], pkg: { manifest, files: entries, zip, sha256: await sha256hex(zip), bytes: zip.length, sources } }
 }
 
 /** A zip as uploaded, synced or stored. -> { ok, errors, pkg: { manifest, files, zip, sha256, bytes } } */

@@ -4,6 +4,7 @@
 import { consentLines, hostAllowed, compareVersions } from './plugin-manifest.js'
 import { toClassify, classifyInput, claimsFrom, remember } from './plugin-registry.js'
 import { parseMagnet, buildMagnet, decodeShare, decodeLink, KNOWN_TRACKERS } from './codec.js'
+import { resultOf, checkedFields } from './plugin-sources.js'
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v)
 const str = (v, max) => typeof v === 'string' && v.trim() ? v.replace(/\s+/g, ' ').trim().slice(0, max) : null
@@ -101,7 +102,10 @@ export function consentModel (manifest, source, { update = null, replaces = null
     permissions: permissions.map(p => ({ ...p, added: !!update && isNew(p.id) })),
     hosts: hosts.map(hh => ({ host: hostWords(hh), added: !!update && newHost(hh) })),
     nothing: !permissions.length,
-    note: 'Plugins run in a sandbox: they cannot read this page, your other plugins, the bridge or your files. They get only what is listed here.',
+    note: manifest.main
+      ? 'Plugins run in a sandbox: they cannot read this page, your other plugins, the bridge or your files. They get only what is listed here.'
+      : 'This plugin contains no code: it is a description of ' + (manifest.contributes.sources.length === 1 ? 'a site' : 'sites') + ' that Mote reads itself. It can only search the sites listed here and show what they answer.',
+    dataOnly: !manifest.main,
     confirm: replaces && compareVersions(manifest.version, replaces.version) < 0 ? 'replace with the older version' : update || replaces ? 'update' : 'install'
   }
 }
@@ -147,8 +151,15 @@ export function rowModel (p, { usage = null, annotated = 0, repo = null, added =
  */
 export function searchResults (raw, hosts, max = 30) {
   const items = []
-  for (const r of Array.isArray(raw?.items) ? raw.items.slice(0, max) : []) {
+  for (let r of Array.isArray(raw?.items) ? raw.items.slice(0, max) : []) {
     if (!isObj(r)) continue
+    // standard fields (a source definition's row, or a plugin's own): checked, then shown the same way
+    let fields = null
+    if (isObj(r.fields)) {
+      fields = checkedFields(r.fields, hosts)
+      const v = resultOf(fields)
+      r = { ...v, magnet: v.hash || null }
+    }
     const title = str(r.title, 200)
     if (!title) continue
     const link = reduceMagnet(r.magnet)
@@ -163,7 +174,11 @@ export function searchResults (raw, hosts, max = 30) {
       link: safeLink(r.link),
       image: safeImage(r.image, hosts),
       size: Number.isFinite(r.size) && r.size >= 0 ? r.size : null,
-      year: Number.isInteger(r.year) && r.year > 1800 && r.year < 3000 ? r.year : null
+      year: Number.isInteger(r.year) && r.year > 1800 && r.year < 3000 ? r.year : null,
+      // with standard fields: kept for the library, and a result without an info-hash yet can be
+      // completed by its source's detail requests when the user opens or adds it
+      fields,
+      resolvable: !!fields && !hash
     })
   }
   return { items, more: raw?.more === true }

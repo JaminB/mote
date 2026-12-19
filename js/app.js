@@ -40,7 +40,9 @@ import { check as checkView, render as renderView } from './plugin-view.js'
 import { readCapped, bridgeMessage, RETRY_429 } from './plugin-net.js'
 import { parseRepo, listRepo, assemble, repoStatus, SUGGESTED as SUGGESTED_REPO } from './plugin-repo.js'
 import { runSync, mirrorInstall, mirrorRemoval, OFFER_TEXT } from './plugin-disksync.js'
-import { consentModel, rowModel, removeModel, searchResults, classifyPass, nextInTorrent, sizeWords, reduceLink, imageType, IMAGE_LIMITS } from './plugin-page.js'
+import { consentModel, rowModel, removeModel, searchResults, classifyPass, nextInTorrent, sizeWords, reduceLink, reduceMagnet, imageType, IMAGE_LIMITS } from './plugin-page.js'
+import { createDeclarative, supplied, suppliedLines } from './plugin-sources.js'
+import { suppliedOf } from './source-fields.js'
 
 // An app launch (share target, or a protocol handler forced into the query) carries its data in
 // the query string. Move it into the fragment before anything else runs, so it never lingers in the
@@ -1025,6 +1027,8 @@ function movieView (c, id) {
         h('h1', { class: 'display' }, mv.title),
         mv.edition && h('p', { class: 'edition' }, mv.edition),
         h('p', { class: 'small' }, movieLine(mv)),
+        mv.about?.genres && h('p', { class: 'small' }, mv.about.genres.slice(0, 5).join(', ')),
+        mv.about?.summary && h('p', { class: 'summary' }, mv.about.summary),
         h('div', { class: 'actions' },
           h('button', { class: 'btn', type: 'button', data: { k: 'play' }, onclick: () => playRef(first, { fromStart: true }) }, [icon('play'), 'play']),
           resume && h('button', { class: 'btn sec', type: 'button', data: { k: 'resume' }, onclick: () => playRef(p.ref) }, 'resume ' + fmtTime(p.t)),
@@ -1291,6 +1295,13 @@ function renderTorrent () {
     h('div', { class: 'sub' }, e.files && h('span', {}, KIND_LABEL[k]), e.cls?.detail && h('span', {}, e.cls.detail), e.size && h('span', {}, fmtBytes(e.size)), h('span', { class: 'mono', title: e.h }, e.h.slice(0, 12))),
     actions)
 
+  // metadata a source supplied when this item was added from it (SOURCES.md): shown with where it came from
+  const sup = e.pa ? suppliedOf(e.pa) : null
+  const about = sup && h('section', { class: 'dsec psupplied', 'aria-label': 'about this item' },
+    h('h2', {}, 'about ', h('span', { class: 'n' }, 'from ' + pluginName(sup.pid))),
+    sup.md.title && h('p', {}, h('b', {}, sup.md.title)),
+    sup.md.summary && h('p', { class: 'summary' }, sup.md.summary),
+    h('dl', { class: 'pfacts' }, suppliedLines(sup.md).flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, k === 'page' ? h('a', { class: 'link', href: v, target: '_blank', rel: 'noopener noreferrer' }, v) : v)])))
   const filesBox = h('div', { class: 'files' })
   if (e.files) {
     const { top, name: root } = treeOf(e.files)
@@ -1314,7 +1325,7 @@ function renderTorrent () {
     h('p', { class: 'notice bridgebar' }, NOTICE_TEXT.banner + ' ', h('button', { class: 'link', type: 'button', onclick: () => bridgeHelp() }, 'get the bridge'))
   V.banner = !!banner
   view.replaceChildren(...[
-    banner, h('a', { class: 'back', href: href.list('files') }, icon('back'), ' files'), head, stats, V.notice, V.disk, filesBox].filter(Boolean),
+    banner, h('a', { class: 'back', href: href.list('files') }, icon('back'), ' files'), head, stats, V.notice, V.disk, about, filesBox].filter(Boolean),
     h('footer', { class: 'fine' }, storageNote({ bridge: engine.mode === 'bridge', cache: C.state?.cache })))
   renderDiskBar()
   const refocus = rowToRefocus(wantRowFocus, hash)
@@ -2248,11 +2259,12 @@ function pluginDeps () {
       search: text => [...new Set(lib.search(text).hits.map(x => x.h))],
       loadDetail: hh => lib.loadDetail(hh),
       // magnet: already reduced (plugin-page.js reduceMagnet): hash, plain name, known trackers only
-      add: (magnet, name, pid) => {
+      add: (magnet, name, pid, fields = null) => {
         const m = parseMagnet(magnet)
         if (!m) return null
         if (lib.has(m.hash)) return { h: m.hash, added: false } // never touched: no trackers merged in
         lib.upsert(m.hash, { n: name || m.name, tr: extraTrackers(m.trackers), by: pid })
+        keepSupplied(m.hash, pid, fields)
         return { h: m.hash, added: true }
       },
       annotate: (hh, pid, v) => { if (!lib.setAnnotation(hh, pid, v)) throw new Error('the note was not kept (too large, or too many plugins left notes on this item)') }
@@ -2311,14 +2323,41 @@ const saveMeta = (k, v) => emptyMeta(v) ? PL.store.meta.delete(k) : PL.store.met
 
 // A link from a plugin (search result, view action, mote.open), after a press: reduced to hash, plain
 // name and known trackers; an existing library item is opened as it is, a new one remembers the plugin.
-async function openFromPlugin (link, pid) {
+async function openFromPlugin (link, pid, fields = null) {
   const r = await reduceLink(link)
   if (!r) return false
-  if (!lib.has(r.hash)) lib.upsert(r.hash, { n: r.name || undefined, tr: extraTrackers(r.trackers), by: pid })
+  if (!lib.has(r.hash)) { lib.upsert(r.hash, { n: r.name || undefined, tr: extraTrackers(r.trackers), by: pid }); keepSupplied(r.hash, pid, fields) }
   lib.touch(r.hash)
   const target = '#/t/' + r.hash
   if (location.hash === target) route(); else location.hash = target
   return true
+}
+
+// A new library item from a result with standard fields: the fields the library keeps go on the item
+// as the plugin's note ({ md }, at most 4 KiB; what does not fit is left out, plugin-sources.js).
+function keepSupplied (hash, pid, fields) {
+  if (!fields) return
+  const { note } = supplied(fields)
+  if (Object.keys(note.md).length) lib.setAnnotation(hash, pid, note)
+}
+// A result from a source, after the user pressed open or add: completed by its detail requests when
+// the listing had no info-hash, then reduced like any plugin link (hash, plain name, known trackers).
+async function sourceResult (pid, x, provider) {
+  let fields = x.fields
+  if (!x.hash) fields = await PL.host.call(pid, 'resolve', [{ provider, fields: x.fields }])
+  const link = reduceMagnet(fields.infoHash)
+  if (!link) throw new Error('no torrent for this result')
+  return { magnet: link.magnet, fields }
+}
+const pageActions = {
+  open: async (fields, pid) => { const link = reduceMagnet(fields.infoHash); if (!link || !(await openFromPlugin(link.magnet, pid, fields))) throw new Error('no torrent for this item'); return true },
+  add: (fields, pid) => {
+    const link = reduceMagnet(fields.infoHash)
+    if (!link) throw new Error('no torrent for this item')
+    const r = pluginDeps().lib.add(link.magnet, fields.title, pid, fields)
+    toast(r?.added ? 'Added to the library' : 'Already in the library')
+    return true
+  }
 }
 
 // Pictures named by a plugin (plugin-view.js leaves https ones as data-psrc). Through the bridge when it
@@ -2364,6 +2403,8 @@ async function startPlugins (backend) {
     sandbox: (source, hooks) => createSandbox(source, hooks, { document, window, MessageChannel, crypto, parent: document.body }),
     workerSource,
     makeApi: p => buildApi(p, { ...pluginDeps(), settings: id => PL.host.settings(id), subscribe: (id, name) => PL.host.subscribe(id, name) }),
+    // source definitions: read by Mote's own interpreter, no sandbox (plugin-sources.js)
+    declarative: p => createDeclarative(p, { page: pageActions }),
     onChange: pluginsChanged
   })
   await PL.host.load()
@@ -2558,12 +2599,27 @@ function providerRow (s, x, n) {
   return h('div', { class: 'row' },
     h('div', { class: 'ficon' }, pic),
     h('div', { class: 'rmain' },
-      x.hash ? h('a', { class: 'rt', href: href.torrent(x.hash), onclick: ev => { ev.preventDefault(); openFromPlugin(x.magnet, s.pid) }, data: { k: 'p:' + s.pid + ':' + n } }, x.title) : h('span', { class: 'rt' }, x.title),
+      x.hash ? h('a', { class: 'rt', href: href.torrent(x.hash), onclick: ev => { ev.preventDefault(); openFromPlugin(x.magnet, s.pid, x.fields) }, data: { k: 'p:' + s.pid + ':' + n } }, x.title) : h('span', { class: 'rt' }, x.title),
       h('div', { class: 'rs' }, x.subtitle && h('span', {}, x.subtitle), x.year && h('span', {}, String(x.year)), x.size != null && h('span', {}, fmtBytes(x.size)), x.meta.map(m => h('span', {}, m)),
         x.link && h('a', { class: 'link', href: x.link, target: '_blank', rel: 'noopener noreferrer' }, 'page'))),
     h('div', { class: 'ract' },
-      x.hash && h('button', { class: 'btn sm sec', type: 'button', disabled: inLib || null, onclick: ev => { const b = ev.currentTarget; pluginDeps().lib.add(x.magnet, x.title, s.pid); b.disabled = true; b.textContent = 'in library'; toast('Added to the library') } }, inLib ? 'in library' : 'add'),
-      x.hash && h('button', { class: 'btn sm', type: 'button', onclick: () => openFromPlugin(x.magnet, s.pid) }, 'open')))
+      x.hash && h('button', { class: 'btn sm sec', type: 'button', disabled: inLib || null, onclick: ev => { const b = ev.currentTarget; pluginDeps().lib.add(x.magnet, x.title, s.pid, x.fields); b.disabled = true; b.textContent = 'in library'; toast('Added to the library') } }, inLib ? 'in library' : 'add'),
+      x.hash && h('button', { class: 'btn sm', type: 'button', onclick: () => openFromPlugin(x.magnet, s.pid, x.fields) }, 'open'),
+      // a result whose info-hash is on its detail page or in its .torrent file: fetched on the press
+      x.resolvable && h('button', { class: 'btn sm sec', type: 'button', onclick: ev => resolvedAction(ev, s, x, 'add') }, 'add'),
+      x.resolvable && h('button', { class: 'btn sm', type: 'button', onclick: ev => resolvedAction(ev, s, x, 'open') }, 'open')))
+}
+
+async function resolvedAction (ev, s, x, what) {
+  const b = ev.currentTarget
+  const label = b.textContent
+  b.disabled = true; b.textContent = 'fetching…'
+  try {
+    const { magnet, fields } = await sourceResult(s.pid, x, s.id)
+    if (what === 'open') await openFromPlugin(magnet, s.pid, fields)
+    else { const r = pluginDeps().lib.add(magnet, fields.title, s.pid, fields); toast(r?.added ? 'Added to the library' : 'Already in the library') }
+    b.textContent = what === 'add' ? 'in library' : label
+  } catch (err) { b.disabled = false; b.textContent = label; toast(`${s.name}: ${err.message}`, 'bad') }
 }
 
 /* ---- item actions on a torrent's page ---- */

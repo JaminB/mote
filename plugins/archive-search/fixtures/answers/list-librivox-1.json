@@ -1,0 +1,110 @@
+{
+ "response": {
+  "numFound": 22031,
+  "start": 0,
+  "docs": [
+   {
+    "btih": "3af8806e5bb6d4c143f73229f80a500a67f676c3",
+    "collection": [
+     "librivoxaudio",
+     "audio_bookspoetry"
+    ],
+    "creator": "Charlotte Mary Yonge",
+    "date": "2026-12-18T00:00:00Z",
+    "description": "LibriVox recording of Under the Storm or Steadfast's Charge by Charlotte Mary Yonge. Read in English by Deon Gines. Under the Storm tells the story of Steadfast Kenton, a young man who, after his parent's death, protects and supports his younger siblings during the English Civil War. He also safeguards a trust left to him by his father until the end of the conflict. (Summary by Deon Gines) For further information, including links to online text, reader information, RSS feeds, CD cover or other formats (if available), please go to the LibriVox catalog page for this recording. For more free audio books or to become a volunteer reader, visit librivox.org .",
+    "identifier": "underthestorm_2612_librivox",
+    "item_size": 1000102267,
+    "language": "eng",
+    "licenseurl": "http://creativecommons.org/publicdomain/mark/1.0/",
+    "mediatype": "audio",
+    "publicdate": "2026-12-18T23:17:30Z",
+    "subject": [
+     "librivox",
+     "audiobooks",
+     "English History"
+    ],
+    "title": "Under the Storm or Steadfast's Charge",
+    "year": 2026
+   },
+   {
+    "btih": "66f3ae491b92a530d600fbd724c118e1796f9c61",
+    "collection": [
+     "librivoxaudio",
+     "audio_bookspoetry"
+    ],
+    "creator": "King James Version (KJV)",
+    "date": "2026-12-18T00:00:00Z",
+    "description": "LibriVox recording of Advent Christmas Bible Verses by King James Version (KJV). Read in English by Kylie6Q and Phil Schempf. The Story of Christmas pulled from various books of the Holy Bible (KJV). Meant for a section to be listened to for each day of December, until the 24th. Thanks for Listening! - Summary by Kylie6Q For further information, including links to online text, reader information, RSS feeds, CD cover or other formats (if available), please go to the LibriVox catalog page for this recording. For more free audio books or to become a volunteer reader, visit librivox.org .",
+    "identifier": "adventchristmasbibleverses_2612_librivox",
+    "item_size": 62059405,
+    "language": "eng",
+    "licenseurl": "http://creativecommons.org/publicdomain/mark/1.0/",
+    "mediatype": "audio",
+    "publicdate": "2026-12-18T21:51:12Z",
+    "runtime": "00:24:44",
+    "subject": [
+     "librivox",
+     "audiobooks",
+     "bible",
+     "Christmas",
+     "Advent",
+     "bible verses",
+     "kjv bible"
+    ],
+    "title": "Advent Christmas Bible Verses",
+    "year": 2026
+   },
+   {
+    "btih": "4c3eca09d78c03091a18e6e798e366a786fb08de",
+    "collection": [
+     "librivoxaudio",
+     "audio_bookspoetry"
+    ],
+    "creator": "Anna Alice Chapin; Glen MacDonough",
+    "date": "2026-12-18T00:00:00Z",
+    "description": "LibriVox recording of Babes in Toyland by Anna Alice Chapin; Glen MacDonough. Read in English by Barry Eads. Orphans Alan and Jane are living with their cruel Uncle Barnabas, but he tries to have them drowned. Rescued from the shipwreck they were on, they are taken in by gypsies, and during their adventures visit Mary Contrary's Garden, the Noah's Ark House, the Tin Railway, and Mean Town. When they return home, they are taken in by the village's kindly widow, Mrs. Piper. - Summary by Barry Eads For further information, including links to online text, reader information, RSS feeds, CD cover or other formats (if available), please go to the LibriVox catalog page for this recording. For more free audio books or to become a volunteer reader, visit librivox.org .",
+    "identifier": "babesintoyland_2612_librivox",
+    "item_size": 493010272,
+    "language": "eng",
+    "licenseurl": "http://creativecommons.org/publicdomain/mark/1.0/",
+    "mediatype": "audio",
+    "publicdate": "2026-12-18T16:53:00Z",
+    "subject": [
+     "librivox",
+     "audiobooks",
+     "fairy tales",
+     "childrens stories",
+     "mary contrary",
+     "march of the toy soldiers"
+    ],
+    "title": "Babes in Toyland",
+    "year": 2026
+   },
+   {
+    "btih": "ba7874f35098691251c0c765f211f25dbdc94a3f",
+    "collection": [
+     "librivoxaudio",
+     "audio_bookspoetry"
+    ],
+    "creator": "Salomón de la Selva",
+    "date": "2026-12-17T00:00:00Z",
+    "description": "LibriVox recording of El Soldado Desconocido by Salomón de la Selva. Read in Spanish by mpinedag. Entre trincheras de la Gran Guerra, entre sombras y recuerdos, El Soldado Desconocido da voz a quienes la historia dejó sin rostro. En estos poemas, Salomón de la Selva convierte la experiencia de la guerra en una conmovedora elegía a la fragilidad, a la grandeza, y a la muerte del ser humano. (Introducción por mpinedag) For further information, including links to online text, reader information, RSS feeds, CD cover or other formats (if available), please go to the LibriVox catalog page for this recording. For more free audio books or to become a volunteer reader, visit librivox.org .",
+    "identifier": "soldadodesconocido_2612_librivox",
+    "item_size": 183417836,
+    "language": "spa",
+    "licenseurl": "http://creativecommons.org/publicdomain/mark/1.0/",
+    "mediatype": "audio",
+    "publicdate": "2026-12-17T23:43:17Z",
+    "subject": [
+     "librivox",
+     "audiobooks",
+     "poesia",
+     "nicaragua",
+     "primera guerra mundial"
+    ],
+    "title": "El Soldado Desconocido",
+    "year": 2026
+   }
+  ]
+ }
+}

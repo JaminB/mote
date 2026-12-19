@@ -142,6 +142,8 @@ function movie (id, list) {
     added: minOf(list.map(x => x.e.added || 0)),
     dur: vs.map(v => v.dur).find(Boolean),
     collection: null,
+    // what a source said about the film (summary, genres, ...), when one supplied its metadata
+    about: list.map(x => x.m.about).find(Boolean) || null,
     ...play(list)
   }
 }

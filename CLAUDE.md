@@ -83,6 +83,12 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    auto-started, and a load at `#/plugins` starts none. `cast` and `lan` are reserved and refused. Never add an
    API call without a permission, a limit and tests for the refusing case; never widen the sandbox or
    the CSP; a change to any of these needs the hostile-plugin browser check (below) run again.
+   **Source definitions** (SOURCES.md) are a stranger's data run by trusted code (`source-*.js`): they are
+   never evaluated, their requests go only through the plugin's `net.fetch`, every address built from or
+   read out of an answer is re-checked against the declared hosts, their patterns run only on the
+   linear-time engine in `source-regex.js` (never `RegExp`), and every limit in `SOURCE_LIMITS` /
+   `RUN_LIMITS` / `DOM_LIMITS` has a test for the refusing case. Never add an expression language, a
+   header beyond `HEADERS`, or a way for a definition to name code.
 
 ## Commands
 
@@ -150,14 +156,24 @@ js/plugin-registry.js  contributions, media-type claims, what to classify (teste
 js/plugin-repo.js      repositories: addresses, mote-plugins.json, assembling a package (tested)
 js/plugin-disksync.js  copies on the bridge's disk: reconcile, offers, removals (tested against a fake)
 js/plugin-page.js      the plugins section's decisions: consent, rows, results, classify pass (tested)
-plugins/        reference plugins (listed in mote-plugins.json), each with test/*.test.mjs; not shipped
+js/plugin-sources.js   a plugin's source definitions as providers, shelves tabs, resolve (tested in the host)
+js/source-def.js       source definitions: the format, validation with plain-language errors (tested)
+js/source-run.js       the interpreter: requests, rows, fields, transforms, paging, detail (tested)
+js/source-fields.js    the standard metadata fields, normal forms, stored record, precedence (tested)
+js/source-regex.js     linear-time pattern engine (Pike VM) for definitions (tested)
+js/source-dom.js       HTML/XML parser + CSS selectors, same in the page and Node (tested)
+js/source-torrent.js   .torrent -> v1 info-hash, name, size, files (tested)
+js/source-fixture.js   fixtures: a definition against saved answers (CLI, CI, tests)
+plugins/        reference plugins (listed in mote-plugins.json), each with test/*.test.mjs, and fixtures/ for
+                source definitions; not shipped. SOURCES.md documents the definition format
 mote-plugins.json  makes this repository a plugin repository
 bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is the HTTP contract
                 api.rs routes + guard, store.rs cache runtime, cache.rs / paths.rs pure decisions (tested),
                 library.rs the page's library mirror: merge, limits, library.json (tested)
 test/           vitest unit tests, one file per module
 scripts/build.mjs   copies the site into dist/ (never plugins/ or test/)
-scripts/plugin.mjs  validate / pack plugins with the page's own checks (npm run plugins, part of check)
+scripts/plugin.mjs  validate / pack / dry-run / live: plugins with the page's own checks and every source
+                    fixture (npm run plugins, part of check)
 scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by hand; PNGs are committed)
 .github/workflows/ci.yml   lint, test, coverage, build; deploys to GitHub Pages from main
 ```
@@ -180,6 +196,9 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
   hostile plugin in `test/fixtures/hostile-plugin` installed from a zip on a port of your own; its tab
   lists every escape it tried, and every line must say blocked. `test/fixtures/throws-plugin` shows the
   page starting normally with a plugin that throws at load.
+* **Source definitions**: every definition needs fixtures (saved answers + expected rows) in its plugin's
+  `fixtures/`; `npm run plugins` runs them. Build hostile definitions and answers in the test
+  (`test/source-run.test.js`). `node scripts/plugin.mjs live …` asks a real site; never in CI or tests.
 * **Rust**: keep decisions in small pure functions (`host_allowed`, `origin_allowed`,
   `parse_range`, and the cache's `plan`, `pick_evictions`, `file_ranges`, `resolve_dirs`,
   `component_ok` in `cache.rs` / `paths.rs`, the library's `merge`, `parse_item`, `parse_file` in `library.rs`) and unit-test those. Do not try to construct the whole `App` in a test.
@@ -203,6 +222,14 @@ Never commit to `main` after the initial import. Branch, push, `gh pr create`. C
 before merge; merging to `main` deploys the site to GitHub Pages.
 
 ## Known gaps (do not paper over them)
+
+* Source definitions: the interpreter, the data-only install, search, shelves, open/add and the stored
+  record were run in headless Chrome without the bridge; playback of a torrent found through a source
+  was not run (no bridge). Archive torrents open without the Archive's trackers and web seeds (links
+  from plugins are reduced), so they rely on the DHT through the bridge. Sites without CORS (most RSS
+  feeds, `.torrent` downloads) are reachable only with the bridge's `/fetch`. Supplied metadata applies
+  to single-feature movies, a show's episodes, a single episode, albums, audiobooks and single tracks;
+  anything else keeps what file names say.
 
 * Fix audio, the bridge pairing flow and playback have only been verified by hand in Chrome.
   There is no automated browser (e2e) test yet; adding Playwright is the next quality step.

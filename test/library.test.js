@@ -1017,6 +1017,57 @@ describe('library: review fixes', () => {
   })
 })
 
+// Metadata a source supplied (a plugin's note { md }, SOURCES.md): file name < supplied < embedded
+// tags < the user's own identify.
+describe('library: supplied metadata and its precedence', () => {
+  const md = (extra = {}) => ({ md: { kind: 'movie', title: 'Sintel', year: 2010, imdb: 'tt1727587', summary: 'A girl and a dragon.', genres: ['Animation'], ...extra } })
+  it('names a movie from what its source said over what the file name says', () => {
+    lib.upsert(H(1), { n: 'sintel.2010.1080p', files: [{ p: 'sintel.2010.1080p.x264.mkv', l: 5e8 }] })
+    expect(lib.get(H(1)).files[0].m.title).not.toBe('Sintel (supplied)')
+    expect(lib.setAnnotation(H(1), 'org.a.source', md({ title: 'Sintel (supplied)', year: 2011 }))).toBe(true)
+    const m = lib.get(H(1)).files[0].m
+    expect(m).toMatchObject({ type: 'movie', title: 'Sintel (supplied)', year: 2011, supplied: true, ids: { imdb: 'tt1727587' } })
+    const mv = build(lib.all()).movies[0]
+    expect(mv).toMatchObject({ title: 'Sintel (supplied)', year: 2011 })
+    expect(mv.about).toMatchObject({ summary: 'A girl and a dragon.', genres: ['Animation'] })
+    // removing the note goes back to the file name
+    lib.setAnnotation(H(1), 'org.a.source', null)
+    expect(lib.get(H(1)).files[0].m.supplied).toBeUndefined()
+    expect(build(lib.all()).movies[0].about).toBe(null)
+  })
+  it('the user\'s own identify wins over supplied metadata', () => {
+    lib.upsert(H(1), { n: 'x', files: [{ p: 'x.mkv', l: 5e8 }] })
+    lib.setAnnotation(H(1), 'org.a.source', md())
+    lib.setOverride(H(1), 0, { type: 'movie', title: 'My Title', year: 1999 })
+    expect(lib.get(H(1)).files[0].m).toMatchObject({ title: 'My Title', year: 1999 })
+    lib.setOverride(H(1), 0, null)
+    expect(lib.get(H(1)).files[0].m).toMatchObject({ title: 'Sintel', year: 2010 })
+  })
+  it('embedded tags win over supplied metadata for audio', () => {
+    lib.upsert(H(1), { n: 'book', files: [{ p: 'book/01.mp3', l: 1 }, { p: 'book/02.mp3', l: 1 }] })
+    lib.setAnnotation(H(1), 'org.a.source', { md: { kind: 'audiobook', title: 'A Study in Scarlet', author: 'Arthur Conan Doyle' } })
+    expect(lib.get(H(1)).files.map(f => [f.m.album, f.m.albumArtist, f.m.genre])).toEqual([['A Study in Scarlet', 'Arthur Conan Doyle', 'Audiobook'], ['A Study in Scarlet', 'Arthur Conan Doyle', 'Audiobook']])
+    lib.learn(H(1), 0, { album: 'Tagged Album', tg: 1 })
+    expect(lib.get(H(1)).files[0].m.album).toBe('Tagged Album')
+    expect(lib.get(H(1)).files[1].m.album).toBe('A Study in Scarlet')
+  })
+  it('a note without md, a bad md or another plugin\'s note change nothing; md survives a reload', async () => {
+    lib.upsert(H(1), { n: 'x', files: [{ p: 'Some Film (2001).mkv', l: 5e8 }] })
+    const before = lib.get(H(1)).files[0].m.title
+    lib.setAnnotation(H(1), 'org.b.other', { seen: 1 })
+    lib.setAnnotation(H(1), 'org.c.bad', { md: { kind: 'movie', year: 'soon' } })
+    expect(lib.get(H(1)).files[0].m.title).toBe(before)
+    lib.setAnnotation(H(1), 'org.a.source', md())
+    await lib.flush(); await reload()
+    expect(lib.get(H(1)).files[0].m).toMatchObject({ title: 'Sintel', supplied: true })
+  })
+  it('applies to an item whose full file list is not loaded yet', async () => {
+    await put({ v: 2, items: [{ h: H(1), n: 'x', files: [{ p: 'x.mkv', l: 5e8 }], pa: { 'org.a.source': md() } }], cols: [] })
+    await reload()
+    expect(lib.get(H(1)).files[0].m).toMatchObject({ title: 'Sintel', supplied: true })
+  })
+})
+
 describe('library: plugin annotations', () => {
   it('records which plugin added an item and lists the ones never opened since', async () => {
     lib.upsert(H(1), { n: 'a', by: 'org.a.books' })

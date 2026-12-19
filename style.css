@@ -429,3 +429,5 @@ body.has-dock .toasts { bottom: calc(var(--dockh) + var(--s4)); }
 .pfail ul, .perrs { margin: var(--s2) 0; padding-left: var(--s5); }
 .dock .rate { height: 30px; background: var(--raised); color: var(--dim); border: 1px solid var(--line); border-radius: var(--r); font: inherit; font-size: 13px; padding: 0 var(--s1); }
 .pstack > .field { max-width: 360px; }
+.summary { max-width: 70ch; line-height: 1.5; color: var(--dim); margin: var(--s2) 0; }
+.psupplied h2 .n { font-weight: 400; color: var(--faint); font-size: 13px; }
