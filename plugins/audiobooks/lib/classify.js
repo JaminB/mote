@@ -1,7 +1,9 @@
 // Is a library item an audiobook? Pure: it sees what the host's classifier input holds (name, size
 // and media files with their tags), never file contents.
 
-const AUDIO = /\.(mp3|m4a|m4b|aac|ogg|opus|flac|wma)$/i
+// the host's audio kind (js/infer.js); the extension list is the same one, for input without kinds
+const AUDIO = /\.(mp3|flac|wav|ogg|oga|opus|m4a|m4b|aac|wma|aiff|aif|alac|mka|weba)$/i
+const isAudio = f => f.kind ? f.kind === 'audio' : AUDIO.test(f.path)
 const HINT = /\b(audio ?books?|h(ö|oe)rbuch|librivox|unabridged|abridged|narrated by|read by)\b/i
 const CHAPTER = /\b(chapter|chap|ch|part|section|kapitel|chapitre|book|disc)[\s._-]*\d+/i
 const LIBRIVOX_FILE = /_\d{2,3}kb\.mp3$/i // LibriVox's own file names: title_01_author_64kb.mp3
@@ -11,7 +13,7 @@ const folder = p => p.split('/').slice(0, -1).join('/')
 
 /** -> { kind: 'audiobook', data } or null */
 exports.classify = function (item) {
-  const files = (item.files || []).filter(f => AUDIO.test(f.path))
+  const files = (item.files || []).filter(isAudio)
   if (!files.length) return null
   const name = item.name || ''
   let why = null

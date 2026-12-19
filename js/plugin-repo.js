@@ -133,3 +133,20 @@ export function repoStatus (manifest, installed) {
   const c = compareVersions(manifest.version, installed.version)
   return c > 0 ? 'update' : c < 0 ? 'older' : 'installed'
 }
+
+/**
+ * Refresh a repository's listing in place. read() -> { list, commit }. Overlapping refreshes may finish
+ * in any order: only the newest one writes, and it writes list, commit and error together, so an older
+ * answer arriving late can neither replace a newer listing nor pair one listing with another's commit.
+ * -> true when this refresh was the one that wrote.
+ */
+export async function refreshRepo (r, read) {
+  const gen = (r.gen || 0) + 1
+  r.gen = gen
+  r.loading = true
+  let out
+  try { const v = await read(); out = { list: v.list, commit: v.commit ?? null, error: null } } catch (err) { out = { list: null, commit: null, error: err.message } }
+  if (r.gen !== gen) return false
+  Object.assign(r, out, { loading: false })
+  return true
+}

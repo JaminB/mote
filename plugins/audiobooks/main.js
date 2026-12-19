@@ -5,6 +5,13 @@ const books = require('./lib/books.js')
 const librivox = require('./lib/librivox.js')
 
 let find = { query: '', results: null, error: null } // the LibriVox search, kept while the plugin runs
+// a speed chosen on a book's page before it plays (kept while the plugin runs; the API has no settings.set)
+const chosen = new Map()
+const speedOf = async h => {
+  const state = await mote.player.state()
+  if (state.playing && state.playing.h === h) return state.playing.rate
+  return chosen.get(h) || +(await mote.settings.get()).rate || 1
+}
 
 exports.classify = async function ({ items }) {
   return items.map(item => {
@@ -34,12 +41,13 @@ async function shelfView () {
   if (!list.length) {
     return { type: 'stack', children: [nav('shelf'), { type: 'heading', level: 1, text: 'audiobooks' }, { type: 'empty', text: 'No audiobooks in the library yet. Items with .m4b files, chapter folders or LibriVox recordings show up here.' }] }
   }
-  // progress needs each book's file list: read at most 120 books, newest first
+  // progress needs each book's file list: read it for the 60 newest books only (each read is one call,
+  // and the host stops a plugin that makes more than 120 in a burst); every book is still on a shelf
   list.sort((a, b) => (b.opened || b.added) - (a.opened || a.added))
   const detailed = []
-  for (const b of list.slice(0, 120)) {
+  for (const [n, b] of list.entries()) {
     let p = null
-    try { p = books.progress(books.chapters(await mote.library.get(b.h, { files: true }))) } catch { /* removed meanwhile */ }
+    if (n < 60) try { p = books.progress(books.chapters(await mote.library.get(b.h, { files: true }))) } catch { /* removed meanwhile */ }
     detailed.push(Object.assign({}, b, { progress: p }))
   }
   const going = detailed.filter(b => b.progress && b.progress.started && b.progress.done < 0.97)
@@ -65,21 +73,22 @@ async function bookView (h) {
   const ch = books.chapters(d)
   const p = books.progress(ch)
   const state = await mote.player.state()
-  const settings = await mote.settings.get()
-  const rate = state.playing && state.playing.h === h ? state.playing.rate : +settings.rate || 1
+  const rate = await speedOf(h)
   const lines = [a.author, a.series ? a.series + (a.number != null ? ' · book ' + a.number : '') : null, ch.length + (ch.length === 1 ? ' file' : ' chapters')].filter(Boolean)
   const buttons = []
   if (ch.length) {
     const resume = ch[p.at]
-    buttons.push({ type: 'button', label: p.started ? 'resume · ' + (resume.title || 'chapter ' + (p.at + 1)) : 'start', icon: 'play', action: { event: 'play', value: { i: resume.i, at: p.t } } })
+    const label = p.finished ? 'listen again' : p.started ? 'resume · ' + (resume.title || 'chapter ' + (p.at + 1)) : 'start'
+    buttons.push({ type: 'button', label, icon: 'play', action: { event: 'play', value: { i: resume.i, at: p.t } } })
   }
-  if (!d.complete) buttons.push({ type: 'link', label: 'open in the library to load its chapters', action: { open: h } })
   return {
     type: 'stack',
     children: [
       { type: 'back', label: 'audiobooks', action: { route: '' } },
       { type: 'detail', title: a.title || d.name || 'untitled', lines, image: 'thumb:' + h, square: true, children: [{ type: 'row', children: buttons }] },
-      p.started ? { type: 'meter', value: p.done, label: Math.round(p.done * 100) + '% heard' } : { type: 'text', text: 'Not started.', tone: 'dim' },
+      p.started ? { type: 'meter', value: p.done, label: p.finished ? 'heard' : Math.round(p.done * 100) + '% heard' } : { type: 'text', text: 'Not started.', tone: 'dim' },
+      // (opening it is the page's own action, not one this plugin asks for: words, not a button)
+      !d.complete && { type: 'text', tone: 'dim', text: 'Not every chapter is known yet. Open it in the library to load its file list.' },
       { type: 'select', name: 'rate', label: 'speed', value: String(rate), action: 'rate', options: ['0.75', '1', '1.25', '1.5', '1.75', '2', '2.5'].map(v => ({ value: v, label: v + '×' })) },
       ch.length
         ? {
@@ -96,7 +105,7 @@ async function bookView (h) {
             }))
           }
         : { type: 'empty', text: 'No chapters yet: the file list has not been loaded.' }
-    ]
+    ].filter(Boolean)
   }
 }
 
@@ -125,12 +134,16 @@ function findView () {
 exports.event = async function ({ path, event, value, values }) {
   if (event === 'play') {
     const h = (path || '').split('/')[1]
-    // a book keeps the speed it is playing at; one started here begins at the speed in the settings
-    const state = await mote.player.state()
-    const rate = state.playing && state.playing.h === h ? state.playing.rate : +(await mote.settings.get()).rate || 1
-    return mote.player.play({ h, i: value.i, at: value.at || 0, rate })
+    // a book keeps the speed it is playing at; one started here begins at the speed chosen on its page,
+    // else the one in the settings
+    return mote.player.play({ h, i: value.i, at: value.at || 0, rate: await speedOf(h) })
   }
-  if (event === 'rate') return mote.player.rate(+((values && values.rate) || value || 1))
+  if (event === 'rate') {
+    const r = +((values && values.rate) || value || 1)
+    const h = (path || '').split('/')[1]
+    if (/^[0-9a-f]{40}$/.test(h || '')) chosen.set(h, r)
+    return mote.player.rate(r)
+  }
   if (event === 'find') {
     const q = String((values && values.q) || '').trim()
     find = { query: q, results: null, error: null }

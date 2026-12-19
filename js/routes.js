@@ -37,6 +37,17 @@ export const pivotOf = route => route?.view === 'plugin' ? 'x:' + route.pid + ':
 
 const PLUGIN_ID = /^[a-z0-9]+(\.[a-z0-9-]+)+$/
 const PLUGIN_PART = /^[\w.~-]{1,64}$/
+/**
+ * A plugin's own path inside its tab ('' or up to 8 segments of 1 to 64 safe characters, never . or ..).
+ * The one rule for every place that makes one (a route action in a view, ui.navigate) and for the parser,
+ * so a path a plugin is allowed to produce is one the page can open.
+ */
+export function pluginPathOk (p) {
+  if (p === '') return true
+  if (typeof p !== 'string') return false
+  const seg = p.split('/')
+  return seg.length <= 8 && seg.every(s => PLUGIN_PART.test(s) && s !== '.' && s !== '..')
+}
 
 const home = () => ({ view: 'home', query: {} })
 
@@ -138,7 +149,7 @@ export function parseRoute (hash = '') {
     case 'x': {
       if (n < 3 || !PLUGIN_ID.test(a) || !/^[a-z][a-z0-9-]{0,31}$/.test(b)) return home()
       const rest = seg.slice(3)
-      if (rest.length > 8 || rest.some(s => !PLUGIN_PART.test(s) || s === '.' || s === '..')) return home()
+      if (rest.some(s => s.includes('/')) || !pluginPathOk(rest.join('/'))) return home()
       return { view: 'plugin', pid: a, tab: b, path: rest.join('/'), query }
     }
     case 'files':

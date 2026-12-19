@@ -385,6 +385,19 @@ describe('library: index and detail', () => {
     expect(e.partial).toBe(false)
   })
 
+  it('reads the full list again for entries whose index left files out as unrecognised (an extension learned since, e.g. .m4b)', async () => {
+    lib.upsert(H(1), { n: 'Book', files: [{ p: 'Book/01.mp3', l: 5 }, { p: 'Book/whole.qqq', l: 9 }] })
+    lib.upsert(H(2), { n: 'Show S01', files })
+    await lib.flush()
+    await reload()
+    expect(lib.get(H(1)).partial).toBe(true)
+    expect(lib.get(H(2)).partial).toBe(true)
+    expect(await lib.reindexOthers()).toEqual([H(1)]) // only the one with unrecognised files
+    expect(lib.get(H(1)).partial).toBe(false)
+    expect(lib.get(H(1)).files.map(f => f.p)).toEqual(['Book/01.mp3', 'Book/whole.qqq'])
+    expect(lib.get(H(2)).partial).toBe(true) // left lazy
+    expect(await lib.reindexOthers()).toEqual([]) // done once per visit
+  })
   it('a missing detail record leaves the entry partial, never broken', async () => {
     lib.upsert(H(1), { n: 'Show S01', files })
     await lib.flush()

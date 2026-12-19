@@ -9,7 +9,7 @@ import { onDeck, recentlyAdded, recentlyPlayed, sortItems, filterItems, neighbor
 import { subtitlesFor, artworkFor, hintsUndecodableAudio } from './naming.js'
 import { BUILDS, currentPlatform, downloadUrl, SOURCE } from './platform.js'
 import { bridgeNotice, NOTICE_TEXT, recheckMessage, PREF } from './onboard.js'
-import { pipeline, torrentLine, LABEL, AUDIO_AHEAD } from './stages.js'
+import { pipeline, torrentLine, LABEL, AUDIO_AHEAD, startAt, rateChoices } from './stages.js'
 import { KEY as PAIRING_KEY, library as bridgeLibrary, onLibrary } from './bridge.js'
 import { openIdb } from './idb.js'
 import { MANIFEST } from './db.js'
@@ -28,19 +28,18 @@ import { parseRoute, pivotOf, href, PIVOTS, launchHash } from './routes.js'
 import { installOffer, updateNotice, controllerChanged, launchEntry, warmUrls, workerSupported, INSTALL_TEXT, UPDATE_TEXT } from './pwa.js'
 import { keyAction, isTypingTarget, SEEK_STEP, theaterTakesFocus, afterTheaterFocus, rowToRefocus } from './keys.js'
 import { plugins as bridgePlugins } from './bridge.js'
-import { thumbKey } from './detail.js'
 import { createPluginStore } from './plugin-store.js'
 import { createPluginHost } from './plugin-host.js'
 import { createSandbox } from './plugin-sandbox.js'
 import { buildApi, createActivation } from './plugin-api.js'
 import { fromZip, workerSource, assetUrl } from './plugin-package.js'
 import { grantDiff, compareVersions } from './plugin-manifest.js'
-import { contributions, claimOf, leaves, toClassify } from './plugin-registry.js'
+import { contributions, claimOf, leaves, toClassify, memoMoved } from './plugin-registry.js'
 import { check as checkView, render as renderView } from './plugin-view.js'
 import { readCapped, bridgeMessage, RETRY_429 } from './plugin-net.js'
-import { parseRepo, listRepo, assemble, repoStatus, SUGGESTED as SUGGESTED_REPO } from './plugin-repo.js'
-import { runSync, mirrorInstall, uploadPackage, mirrorRemoval, OFFER_TEXT, diskSyncDue } from './plugin-disksync.js'
-import { consentModel, rowModel, removeModel, searchResults, classifyPass, nextInTorrent, sizeWords, reduceLink, sourceLink, linkRules, imageType, IMAGE_LIMITS, IMAGE_FETCH, imageAnswerOk, providerState } from './plugin-page.js'
+import { parseRepo, listRepo, assemble, repoStatus, refreshRepo, SUGGESTED as SUGGESTED_REPO } from './plugin-repo.js'
+import { runSync, mirrorInstall, uploadPackage, mirrorRemoval, serial, OFFER_TEXT, diskSyncDue } from './plugin-disksync.js'
+import { settingInput, blobBucket, thumbPicture, consentModel, rowModel, removeModel, searchResults, classifyPass, nextInTorrent, sizeWords, reduceLink, sourceLink, linkRules, imageType, IMAGE_LIMITS, IMAGE_FETCH, imageAnswerOk, providerState } from './plugin-page.js'
 import { createDeclarative, supplied, suppliedLines } from './plugin-sources.js'
 import { suppliedOf } from './source-fields.js'
 
@@ -63,6 +62,7 @@ const S = {
   video: null, // { hash, idx } video in the theater
   dl: new Map(), // "hash:idx" -> { written, total, abort }
   start: new Map(), // "hash:idx" -> seconds (from share links)
+  exact: new Map(), // "hash:idx" -> seconds a plugin asked to start at (applied as given, stages.js startAt)
   autoplay: null, // { hash, idx|null } pending from a share link
   from: null, // the catalog screen a video was started from; closing the theater returns there
   fromKey: null // and the control that started it, to focus again
@@ -1793,9 +1793,10 @@ async function fillTheater (t, idx, kind) {
   v.addEventListener('loadedmetadata', () => {
     const e = lib.get(t.infoHash); const rec = e?.files?.[idx]
     if (rec) lib.learn(t.infoHash, idx, { dur: Math.round(v.duration), w: v.videoWidth, h: v.videoHeight, resolution: !rec.m.resolution && v.videoHeight ? v.videoHeight + 'p' : null })
-    const start = S.start.get(key(t.infoHash, idx)) ?? e?.pos?.[idx]?.[0] ?? 0
-    if (start > 10 && start < v.duration - 15) v.currentTime = start
-    S.start.delete(key(t.infoHash, idx))
+    const k = key(t.infoHash, idx)
+    const at = startAt({ exact: S.exact.get(k), start: S.start.get(k), saved: e?.pos?.[idx]?.[0], duration: v.duration })
+    if (at != null) v.currentTime = at
+    S.start.delete(k); S.exact.delete(k)
   })
   v.addEventListener('timeupdate', () => {
     const now = Date.now()
@@ -2043,12 +2044,14 @@ async function playAudio (t, idx) {
   S.play = { hash, idx }
   if (!tv && !theater.hidden) closeTheater(false)
   audio.src = f.streamURL
-  const start = S.start.get(key(hash, idx)) ?? e?.pos?.[idx]?.[0] ?? 0
-  S.start.delete(key(hash, idx))
+  const sk = key(hash, idx)
+  const want = { exact: S.exact.get(sk), start: S.start.get(sk), saved: e?.pos?.[idx]?.[0] }
+  S.start.delete(sk); S.exact.delete(sk)
   audio.onloadedmetadata = () => {
     const rec = lib.get(hash)?.files?.[idx]
     if (rec && !rec.m.dur && isFinite(audio.duration)) lib.learn(hash, idx, { dur: Math.round(audio.duration) })
-    if (start > 10 && start < audio.duration - 15) audio.currentTime = start
+    const at = startAt({ ...want, duration: audio.duration })
+    if (at != null) audio.currentTime = at
     audio.onloadedmetadata = null
   }
   audio.play().catch(() => {})
@@ -2069,7 +2072,7 @@ function renderDock () {
     seek: h('input', { type: 'range', min: 0, max: 1000, value: 0, 'aria-label': 'Seek', oninput: ev => { if (audio.duration) audio.currentTime = ev.target.value / 1000 * audio.duration } }),
     cur: h('time', {}, '0:00'), dur: h('time', {}, m.dur ? fmtTime(m.dur) : '–:––'),
     rate: h('select', { class: 'rate', 'aria-label': 'Playback speed', title: 'Playback speed', onchange: ev => setRate(+ev.target.value) },
-      RATES.map(r => h('option', { value: String(r), selected: r === audio.playbackRate || null }, r + '×')))
+      rateChoices(audio.playbackRate).map(r => h('option', { value: String(r), selected: r === audio.playbackRate || null }, r + '×')))
   }
   dock.replaceChildren(
     h('div', { class: 'ficon audio', ...artProps(cover, hash) }, !cover && icon('audio')),
@@ -2099,7 +2102,6 @@ function syncPlayIcon () {
   dk.play.setAttribute('aria-label', label); dk.play.title = label
 }
 // A file a plugin's media type claimed is not in the catalog: step through its torrent's audio instead.
-const RATES = [0.75, 1, 1.25, 1.5, 1.75, 2]
 function aroundPlaying (hash, idx) {
   const n = around(hash, idx)
   if (n.prev || n.next) return n
@@ -2245,7 +2247,7 @@ const PL = {
   failed: null, // { title, errors } of the last refused package
   results: new Map(), // `${pid}|${provider}|${text}` -> { pages, more, page, err, loading }
   activation: createActivation(), // a press in a plugin's own UI: one visible call (plugin-api.js)
-  blobs: [], // picture blob: URLs of the current plugin screen, revoked when it is redrawn
+  blobs: blobBucket(u => URL.revokeObjectURL(u)), // picture blob: URLs of the current plugin screen (plugin-page.js)
   usage: new Map()
 }
 const pluginName = pid => PL.host?.get(pid)?.rec.name || pid
@@ -2277,7 +2279,7 @@ function pluginDeps () {
     player: {
       state: () => S.play ? { playing: { h: S.play.hash, i: S.play.idx, at: audio.currentTime || 0, duration: isFinite(audio.duration) ? audio.duration : null, paused: audio.paused, rate: audio.playbackRate } } : { playing: null },
       play: ({ h: hh, i, at, rate }) => {
-        if (at != null) S.start.set(key(hh, i), at)
+        if (at != null) S.exact.set(key(hh, i), at)
         if (rate != null) setRate(rate)
         openFile(hh, i)
         return true
@@ -2367,9 +2369,10 @@ const pageActions = {
 
 // Pictures named by a plugin (plugin-view.js leaves https ones as data-psrc). Through the bridge when it
 // fetches (no cookies exist there, the declared hosts go along), else straight from the site with
-// crossorigin="anonymous". At most IMAGE_LIMITS.perView per screen; blob: URLs revoked on the next one.
+// crossorigin="anonymous". At most IMAGE_LIMITS.perView per screen; blob: URLs revoked on the next one,
+// when the screen is left, or when a search's results are dropped; one arriving after that is revoked at once.
 function fillPluginImages (root, pid, bucket = PL.blobs) {
-  for (const u of bucket.splice(0)) URL.revokeObjectURL(u)
+  const g = bucket.start()
   const hosts = PL.host?.get(pid)?.rec.granted.hosts || []
   const viaBridge = engine.mode === 'bridge' && C.state?.fetch === true
   ;[...root.querySelectorAll('img[data-psrc]')].forEach((img, n) => {
@@ -2387,8 +2390,7 @@ function fillPluginImages (root, pid, bucket = PL.blobs) {
           const buf = await res.arrayBuffer()
           if (!imageAnswerOk(res.status, type, buf.byteLength)) return
           const u = URL.createObjectURL(new Blob([buf], { type: type.split(';')[0] }))
-          bucket.push(u)
-          img.src = u
+          if (bucket.keep(g, u)) img.src = u
         })
         .catch(() => { img.hidden = true })
       return
@@ -2399,8 +2401,7 @@ function fillPluginImages (root, pid, bucket = PL.blobs) {
         if (!ok) { await res.body?.cancel(); return }
         const blob = new Blob([await res.arrayBuffer()], { type: res.headers.get('x-mote-content-type').split(';')[0] })
         const b = URL.createObjectURL(blob)
-        bucket.push(b)
-        img.src = b
+        if (bucket.keep(g, b)) img.src = b
       })
       .catch(() => {})
   })
@@ -2409,7 +2410,8 @@ function fillPluginImages (root, pid, bucket = PL.blobs) {
 function setRate (r) {
   audio.defaultPlaybackRate = r
   audio.playbackRate = r
-  if (dk?.rate) dk.rate.value = String(r)
+  // a speed that is not a preset (a plugin may set 1.1) gets its own option, so the dock shows it
+  if (dk?.rate) { dk.rate.replaceChildren(...rateChoices(r).map(x => h('option', { value: String(x) }, x + '×'))); dk.rate.value = String(r) }
 }
 
 async function startPlugins (backend) {
@@ -2465,6 +2467,8 @@ async function classifyAll () {
   if (classifying || !PL.host || PL.host.held()) return
   classifying = true
   try {
+    // entries indexed before an extension was known (.m4b) are read again once, so a media type sees them
+    if (PL.contrib.media.length) await lib.reindexOthers()
     for (const m of PL.contrib.media) {
       const p = PL.host.get(m.pid)
       if (!p || p.state === 'crashed' || p.state === 'invalid') continue
@@ -2479,7 +2483,8 @@ async function classifyAll () {
           annotate: (hh, v) => lib.setAnnotation(hh, m.pid, v),
           saveMemo: next => notes.set(memoKey, next)
         }).catch(err => { console.warn('plugin classify', m.pid, err); return -1 })
-        if (n < 0 || !toClassify(lib.all(), m, await notes.get(memoKey), p.rec.version, 1).length) break
+        const after = await notes.get(memoKey)
+        if (n < 0 || !memoMoved(memo, after) || !toClassify(lib.all(), m, after, p.rec.version, 1).length) break
       }
     }
   } finally { classifying = false }
@@ -2491,14 +2496,14 @@ lib.onChange(() => {
   clearTimeout(libEventTimer)
   libEventTimer = setTimeout(() => { PL.host?.emit('library', { revision: lib.revision() }); classifySoon() }, 1000)
 })
-addEventListener('hashchange', () => { const r = parseRoute(location.hash); if (r.view !== 'plugins') PL.host?.release(); PL.host?.emit('route', r.view === 'plugin' ? { view: 'plugin', pid: r.pid, tab: r.tab } : { view: r.view }) })
+addEventListener('hashchange', () => { const r = parseRoute(location.hash); if (r.view !== 'plugins') PL.host?.release(); if (r.view !== 'plugin') PL.blobs.clear(); PL.host?.emit('route', r.view === 'plugin' ? { view: 'plugin', pid: r.pid, tab: r.tab } : { view: r.view }) })
 const playerEvent = () => PL.host?.emit('player', pluginDeps().player.state())
 audio.addEventListener('play', playerEvent)
 audio.addEventListener('pause', playerEvent)
 audio.addEventListener('ended', playerEvent)
 
 /* ---- a plugin's tab ---- */
-async function showPluginTab (r) {
+async function showPluginTab (r, { warmed = false } = {}) {
   S.cur = null; V.hash = null; S.from = S.fromKey = null
   closeTheater(false); gc()
   renderTabs(r); renderSubnav(null)
@@ -2528,6 +2533,7 @@ async function showPluginTab (r) {
   }
   if (stale()) return
   const pkg = PL.host.get(r.pid)?.pkg
+  const cold = new Set()
   const node = renderView(tree, {
     h,
     icon,
@@ -2535,7 +2541,7 @@ async function showPluginTab (r) {
     idPrefix: 'pv-' + r.pid.replace(/\W/g, '-'),
     href: a => a.route != null ? href.plugin(r.pid, r.tab, a.route) : null,
     go: link => { location.hash = link },
-    image: src => src.startsWith('asset:') ? assetUrl(pkg, src.slice(6)) : src.startsWith('thumb:') ? thumbUrl(src.slice(6)) : src,
+    image: src => src.startsWith('asset:') ? assetUrl(pkg, src.slice(6)) : src.startsWith('thumb:') ? thumbUrl(src.slice(6), cold) : src,
     emit: (a, values) => pluginAction(r, a, values)
   })
   const fk = focusKeyOf(document.activeElement)
@@ -2543,10 +2549,17 @@ async function showPluginTab (r) {
   fillPluginImages(node, r.pid)
   markNowPlaying()
   if (fk) byFocusKey(fk)?.focus({ preventScroll: true })
+  // pictures not read from IndexedDB yet: read them, then draw this screen again if it is still the one shown
+  // (once: a picture that cannot be read stays missing rather than redrawing again and again)
+  if (cold.size && !warmed) {
+    await Promise.all([...cold].map(k => lib.thumb(k).catch(() => null)))
+    if (!stale()) showPluginTab(r, { warmed: true })
+  }
 }
-function thumbUrl (k) {
-  const [hh, i] = k.split(':')
-  return lib.cachedThumb(i == null ? hh : thumbKey(hh, +i)) || null
+function thumbUrl (k, cold) {
+  const { url, cold: key } = thumbPicture(k, lib.cachedThumb)
+  if (key) cold?.add(key)
+  return url
 }
 async function pluginAction (r, a, values) {
   try {
@@ -2562,6 +2575,9 @@ async function pluginAction (r, a, values) {
 
 /* ---- search providers: their own attributed sections, after the library's own results ---- */
 let providerTimer = null
+// a search's results leave memory with their pictures
+function dropResult (k) { PL.results.get(k)?.blobs?.clear(); PL.results.delete(k) }
+function clearResults () { for (const k of [...PL.results.keys()]) dropResult(k) }
 function providerSections (text) {
   if (!PL.contrib.search.length || text.trim().length < 2) return []
   const out = []
@@ -2583,7 +2599,7 @@ function runProviders (text, list) {
     if (PL.results.has(k)) continue
     const rec = { pages: [], more: false, page: 0, err: null, loading: true }
     PL.results.set(k, rec)
-    if (PL.results.size > 60) PL.results.delete(PL.results.keys().next().value)
+    if (PL.results.size > 60) dropResult(PL.results.keys().next().value)
     loadProviderPage(s, text, rec, 1)
   }
 }
@@ -2614,7 +2630,7 @@ function fillProvider (sec, s, text, rec) {
   sec.replaceChildren(head, rec.pages.length ? h('div', { class: 'list' }, rec.pages.map((x, n) => providerRow(s, x, n))) : h('p', { class: 'quietline' }, 'Nothing on this page.'),
     rec.err && h('p', { class: 'quietline' }, rec.err),
     rec.more && h('p', {}, h('button', { class: 'btn sec sm', type: 'button', disabled: rec.loading || null, data: { k: 'pm:' + s.pid }, onclick: () => loadProviderPage(s, text, rec, (rec.page || 1) + 1) }, rec.loading ? 'loading…' : 'more')))
-  fillPluginImages(sec, s.pid, rec.blobs || (rec.blobs = []))
+  fillPluginImages(sec, s.pid, rec.blobs || (rec.blobs = blobBucket(u => URL.revokeObjectURL(u))))
 }
 function providerRow (s, x, n) {
   const inLib = x.hash && lib.has(x.hash)
@@ -2694,10 +2710,12 @@ function offerPackage (pkg, source) {
       if (cur) await PL.host.update(pkg, { source, granted })
       else await PL.host.install(pkg, { source, granted })
       PL.failed = null
-      PL.sync = await mirrorInstall(diskTransport(), { id: m.id, sha256: pkg.sha256, zip: pkg.zip }, PL.sync)
-      await saveMeta('sync', PL.sync)
+      await diskQueue(async () => {
+        PL.sync = await mirrorInstall(diskTransport(), { id: m.id, sha256: pkg.sha256, zip: pkg.zip }, PL.sync)
+        await saveMeta('sync', PL.sync)
+      })
       PL.offers = PL.offers.filter(o => o.id !== m.id)
-      PL.results.clear()
+      clearResults()
       toast(`${m.name} ${m.version} ${cur ? 'updated' : 'installed'}`)
       showPlugins({ quiet: true })
     } catch (err) { toast(err.message, 'bad') }
@@ -2727,11 +2745,13 @@ function removePlugin (row) {
     } catch (err) { toast(`${row.name} could not be removed: ${err.message}. Try again.`, 'bad'); showPlugins({ quiet: true }); return }
     if (clear) lib.clearAnnotations(row.id)
     for (const hh of drop) removeTorrent(hh, () => {})
-    PL.sync = await mirrorRemoval(diskTransport(), row.id, p?.rec.sha256 || '', PL.sync)
-    await saveMeta('sync', PL.sync)
+    await diskQueue(async () => {
+      PL.sync = await mirrorRemoval(diskTransport(), row.id, p?.rec.sha256 || '', PL.sync)
+      await saveMeta('sync', PL.sync)
+    })
     PL.usage.delete(row.id)
     PL.gone = PL.gone.filter(x => x !== row.id)
-    PL.results.clear()
+    clearResults()
     toast(`${row.name} removed`)
     showPlugins({ quiet: true })
   }
@@ -2767,16 +2787,16 @@ async function repoFetch (url, max) {
   return bytes
 }
 async function loadRepo (r) {
-  r.loading = true; r.error = null
-  showPlugins({ quiet: true })
-  try {
-    r.list = await listRepo(r.repo, repoFetch)
+  const done = refreshRepo(r, async () => {
+    const list = await listRepo(r.repo, repoFetch)
+    let commit = null
     if (r.repo.commitUrl) {
-      try { r.commit = JSON.parse(new TextDecoder().decode(await repoFetch(r.repo.commitUrl, 512 * 1024))).sha || null } catch { r.commit = null }
+      try { commit = JSON.parse(new TextDecoder().decode(await repoFetch(r.repo.commitUrl, 512 * 1024))).sha || null } catch { commit = null }
     }
-  } catch (err) { r.error = err.message; r.list = null }
-  r.loading = false
+    return { list, commit }
+  })
   showPlugins({ quiet: true })
+  if (await done) showPlugins({ quiet: true })
 }
 async function addRepo (text) {
   const repo = parseRepo(text)
@@ -2811,6 +2831,9 @@ function repoInfo (id) {
 // what is there and not here. Nothing from it is installed without the consent dialog.
 const diskTransport = () => engine.mode === 'bridge' && C.state?.plugins?.available ? { list: bridgePlugins.list, put: bridgePlugins.put, del: bridgePlugins.del } : null
 let diskSyncing = false
+// the periodic reconciliation and every mirror of a user's change take turns, each reading PL.sync and the
+// installed plugins when its turn comes: a listing taken before a removal can then not upload it again
+const diskQueue = serial()
 let diskSig = ''
 const diskSeen = { last: 0, key: '', view: '' }
 // called on every state poll and route change; diskSyncDue (plugin-disksync.js) decides
@@ -2830,10 +2853,13 @@ async function syncPluginsDisk () {
   if (!t) { if (PL.offers.length || PL.gone.length) { PL.offers = []; PL.gone = []; pluginsChanged() } return }
   diskSyncing = true
   try {
-    const local = PL.host.list().map(p => ({ id: p.id, version: p.rec.version, sha256: p.rec.sha256, zip: p.rec.zip }))
-    const r = await runSync(t, local, PL.sync, compareVersions)
-    PL.sync = r.memo
-    await saveMeta('sync', PL.sync)
+    const local = () => PL.host.list().map(p => ({ id: p.id, version: p.rec.version, sha256: p.rec.sha256, zip: p.rec.zip }))
+    const r = await diskQueue(async () => {
+      const out = await runSync(t, local, PL.sync, compareVersions)
+      PL.sync = out.memo
+      await saveMeta('sync', PL.sync)
+      return out
+    })
     PL.offers = r.offer; PL.gone = r.gone
     const sig = JSON.stringify([r.offer, r.gone])
     if (sig !== diskSig && parseRoute(location.hash).view === 'plugins' && $('#modal').hidden) showPlugins({ quiet: true })
@@ -2850,10 +2876,14 @@ async function installDiskOffer (o) {
 async function keepGone (id) {
   const p = PL.host.get(id)
   if (!p) return
-  delete PL.sync.agreed[id]
-  const r = await uploadPackage(diskTransport(), { id, sha256: p.rec.sha256, zip: p.rec.zip }, PL.sync)
-  PL.sync = r.memo
-  await saveMeta('sync', PL.sync)
+  const r = await diskQueue(async () => {
+    const memo = { ...PL.sync, agreed: { ...(PL.sync?.agreed || {}) } }
+    delete memo.agreed[id]
+    const out = await uploadPackage(diskTransport(), { id, sha256: p.rec.sha256, zip: p.rec.zip }, memo)
+    PL.sync = out.memo
+    await saveMeta('sync', PL.sync)
+    return out
+  })
   // the notice goes only once the bridge has the copy again; otherwise it stays, to try again
   if (!r.ok) { toast(`${p.rec.name}: the bridge did not take the copy. Try again.`, 'bad'); return }
   PL.gone = PL.gone.filter(x => x !== id)
@@ -2867,7 +2897,7 @@ function settingsForm (row) {
     if (s.type === 'toggle') return h('label', { class: 'opt' }, h('input', { type: 'checkbox', name: s.key, checked: !!vals[s.key] || null }), s.label, s.hint && h('small', {}, ' ' + s.hint))
     const input = s.type === 'select'
       ? h('select', { id, name: s.key }, s.options.map(o => h('option', { value: o.value, selected: o.value === vals[s.key] || null }, o.label)))
-      : h('input', { id, name: s.key, type: s.type === 'number' ? 'number' : 'text', value: vals[s.key] ?? '', autocomplete: 'off' })
+      : h('input', { id, name: s.key, ...settingInput(s), value: vals[s.key] ?? '', autocomplete: 'off' })
     return h('label', { class: 'field', for: id }, h('span', {}, s.label), input, s.hint && h('small', {}, s.hint))
   })
   return h('form', {
@@ -2910,7 +2940,7 @@ function repoBlock (r) {
   return h('section', { class: 'dsec', 'aria-label': 'repository ' + r.address },
     h('div', { class: 'sec-h' }, h('h3', {}, r.list?.name || r.address), h('span', { class: 'n mono' }, r.address),
       h('span', { class: 'acts' },
-        h('button', { class: 'link', type: 'button', onclick: () => loadRepo(r) }, r.loading ? 'loading…' : 'refresh'), ' ',
+        h('button', { class: 'link', type: 'button', disabled: r.loading || null, onclick: () => loadRepo(r) }, r.loading ? 'loading…' : 'refresh'), ' ',
         h('button', { class: 'link', type: 'button', onclick: () => removeRepo(r) }, 'remove'))),
     r.error && h('p', { class: 'notice' }, 'Could not read this repository: ' + r.error),
     !r.list && !r.error && !r.loading && h('p', { class: 'quietline' }, h('button', { class: 'link', type: 'button', onclick: () => loadRepo(r) }, 'list its plugins')),

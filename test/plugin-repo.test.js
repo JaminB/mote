@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { parseRepo, checkIndex, listRepo, assemble, repoStatus, SUGGESTED, INDEX_FILE } from '../js/plugin-repo.js'
+import { parseRepo, checkIndex, listRepo, assemble, repoStatus, refreshRepo, SUGGESTED, INDEX_FILE } from '../js/plugin-repo.js'
 
 const te = new TextEncoder()
 
@@ -106,5 +106,29 @@ describe('plugin-repo: listing and assembling', () => {
     expect(repoStatus({ version: '1.1.0' }, { version: '1.0.0' })).toBe('update')
     expect(repoStatus({ version: '1.0.0' }, { version: '1.0.0' })).toBe('installed')
     expect(repoStatus({ version: '0.9.0' }, { version: '1.0.0' })).toBe('older')
+  })
+})
+
+describe('plugin-repo: refreshing a repository', () => {
+  it('keeps only the newest answer: an older refresh that ends later changes nothing', async () => {
+    const r = { list: null, commit: null, error: null }
+    const gates = []
+    const read = () => new Promise(resolve => gates.push(resolve))
+    const first = refreshRepo(r, read)
+    expect(r.loading).toBe(true)
+    const second = refreshRepo(r, read)
+    gates[1]({ list: { name: 'new' }, commit: 'n' })
+    await second
+    expect(r).toMatchObject({ list: { name: 'new' }, commit: 'n', error: null, loading: false })
+    gates[0]({ list: { name: 'old' }, commit: 'o' })
+    expect(await first).toBe(false)
+    expect(r).toMatchObject({ list: { name: 'new' }, commit: 'n', error: null, loading: false })
+  })
+  it('a failure sets the error and clears list and commit together', async () => {
+    const r = { list: { name: 'x' }, commit: 'c', error: null }
+    expect(await refreshRepo(r, async () => { throw new Error('offline') })).toBe(true)
+    expect(r).toMatchObject({ list: null, commit: null, error: 'offline', loading: false })
+    expect(await refreshRepo(r, async () => ({ list: { name: 'y' } }))).toBe(true)
+    expect(r).toMatchObject({ list: { name: 'y' }, commit: null, error: null })
   })
 })

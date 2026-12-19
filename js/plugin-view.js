@@ -5,6 +5,7 @@
 // Pure: render() takes the element factory (ui.js h) and the host's hooks.
 import { PluginError } from './plugin-rpc.js'
 import { hostAllowed } from './plugin-manifest.js'
+import { pluginPathOk } from './routes.js'
 
 export const VIEW_LIMITS = { nodes: 2000, depth: 12, text: 2000, bytes: 512 * 1024, dataUrl: 256 * 1024 }
 export const ICONS = ['play', 'pause', 'prev', 'next', 'download', 'share', 'video', 'audio', 'image', 'file', 'folder', 'link', 'text', 'disc', 'check', 'circle', 'edit', 'trash', 'close', 'back']
@@ -39,7 +40,6 @@ export const COMPONENTS = Object.keys(SPEC)
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v)
 const NAME = /^[A-Za-z][\w-]{0,31}$/
-const ROUTE = /^[\w.~-]+(\/[\w.~-]+)*$/
 const HEX40 = /^[0-9a-f]{40}$/
 const DATA_IMG = /^data:image\/(png|jpeg|webp|gif|svg\+xml);base64,[A-Za-z0-9+/]+={0,2}$/
 const ASSET_IMG = /\.(png|jpg|webp|svg)$/
@@ -79,7 +79,7 @@ export function check (tree, ctx = {}) {
       return v.value === undefined ? { event: v.event } : { event: v.event, value: structuredClone(v.value) }
     }
     if (v.route != null) {
-      if (keys.length !== 1 || typeof v.route !== 'string' || v.route.length > 200 || (v.route !== '' && (!ROUTE.test(v.route) || v.route.split('/').some(x => x === '.' || x === '..')))) fail(path, 'route must be a path such as "book/3"')
+      if (keys.length !== 1 || !pluginPathOk(v.route)) fail(path, 'route must be a path such as "book/3" (up to 8 parts of up to 64 letters, digits, . _ ~ -)')
       return { route: v.route }
     }
     if (v.open != null) {

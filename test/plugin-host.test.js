@@ -135,6 +135,8 @@ describe('plugin host: a plugin end to end', () => {
     run.press()
     await run.call('nav', 'books/3')
     await expect(run.call('nav', '../x')).rejects.toThrow('a route is a path')
+    await expect(run.call('nav', 'x'.repeat(65))).rejects.toThrow('a route is a path') // the page could not open it
+    await expect(run.call('nav', 'a/'.repeat(8) + 'a')).rejects.toThrow('a route is a path')
     expect(await run.call('settings')).toEqual({ speed: 1 })
     expect(await run.call('cache')).toEqual({ files: [] })
     run.press()

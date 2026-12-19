@@ -2,7 +2,7 @@
   "mote": 1,
   "id": "io.github.jaminb.audiobooks",
   "name": "Audiobooks",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Audiobooks get their own tab: a shelf by author and series, chapters, resume where you stopped, and playback speed. Can search LibriVox's public-domain recordings on the Internet Archive.",
   "author": "Mote",
   "license": "MIT",

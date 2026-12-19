@@ -57,11 +57,26 @@ function inSections (e, from) {
   return (e.files || []).some(f => isMedia(f) && leaves({ from })(f))
 }
 
-/** A short signature of what a classifier saw of an entry: when it changes, classify again. */
+/**
+ * A short signature of what a classifier saw of an entry: when it changes, classify again. Tags read
+ * later (title, artist, album, track, duration) are part of it, through a short hash, so a book
+ * recognisable only by its tags is asked about again once they arrive.
+ */
 export function entrySig (e) {
-  let n = 0; let len = 0
-  for (const f of e.files || []) if (isMedia(f)) { n++; len += f.l || 0 }
-  return [e.files?.length ?? 0, n, len, e.n || '', e.partial ? 'p' : 'f'].join('|')
+  let n = 0; let len = 0; let tags = ''
+  for (const f of e.files || []) {
+    if (!isMedia(f)) continue
+    n++; len += f.l || 0
+    const m = f.m
+    if (m.title || m.artist || m.album || m.track != null || m.dur != null) tags += `${n}\u0001${m.title || ''}\u0001${m.artist || ''}\u0001${m.album || ''}\u0001${m.track ?? ''}\u0001${m.dur ?? ''}\u0002`
+  }
+  const base = [e.files?.length ?? 0, n, len, e.n || '', e.partial ? 'p' : 'f'].join('|')
+  return tags ? base + '|' + fnv(tags) : base
+}
+function fnv (s) {
+  let x = 0x811c9dc5
+  for (let i = 0; i < s.length; i++) x = Math.imul(x ^ s.charCodeAt(i), 0x01000193)
+  return (x >>> 0).toString(36)
 }
 
 /**
@@ -113,9 +128,23 @@ export function claimsFrom (results, asked, mediaIds) {
   return out
 }
 
-/** The memo after a classifier answered about `asked` entries. */
-export function remember (memo, version, asked) {
+/**
+ * The memo after a classifier answered about `asked` entries. sigs (optional): { h: signature } taken
+ * when they were sent, so an entry that changed while the plugin was answering stays to be asked.
+ */
+export function remember (memo, version, asked, sigs = null) {
   const seen = memo?.version === version ? { ...(memo.seen || {}) } : {}
-  for (const e of asked) seen[e.h] = entrySig(e)
+  for (const e of asked) seen[e.h] = sigs ? sigs[e.h] : entrySig(e)
   return { version, seen }
+}
+
+/**
+ * Whether a classifying round recorded anything new. A round whose notes were all refused by the library
+ * leaves the memo as it was; the page then stops instead of asking the plugin about the same items again.
+ */
+export function memoMoved (before, after) {
+  if ((before?.version ?? null) !== (after?.version ?? null)) return true
+  const a = before?.seen || {}; const b = after?.seen || {}
+  const ka = Object.keys(a); const kb = Object.keys(b)
+  return ka.length !== kb.length || kb.some(k => a[k] !== b[k])
 }

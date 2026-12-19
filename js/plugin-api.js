@@ -9,6 +9,7 @@ import { PluginError } from './plugin-rpc.js'
 import { checkRequest, send, createLimiter } from './plugin-net.js'
 import { run as runExtract, links as runLinks, text as runText } from './plugin-extract.js'
 import { API_LEVEL } from './plugin-manifest.js'
+import { pluginPathOk } from './routes.js'
 import { reduceMagnet, reduceLink, plainName, LINK_NAME_MAX } from './plugin-page.js'
 
 export const PARSE_BUDGET = { ms: 1000, window: 5000 } // a fifth of the main thread at most, per plugin
@@ -307,7 +308,7 @@ export function buildApi (plugin, deps) {
     'ui.navigate': {
       perm: 'ui',
       fn: route => {
-        if (typeof route !== 'string' || route.length > API_LIMITS.route || (route !== '' && (!/^[\w.~-]+(\/[\w.~-]+)*$/.test(route) || route.split('/').some(s => s === '.' || s === '..')))) throw bad('a route is a path such as "books/3"')
+        if (!pluginPathOk(route)) throw bad('a route is a path such as "books/3" (up to 8 parts of up to 64 letters, digits, . _ ~ -)')
         // only inside its own tab, while the user is there (never away from Mote's own screens)
         const here = deps.ui.route?.()
         if (!here || here.view !== 'plugin' || here.pid !== id) throw new PluginError('limit', 'a plugin can only move within its own tab, while it is shown')

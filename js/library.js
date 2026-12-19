@@ -656,6 +656,25 @@ export async function loadDetail (h) {
   return e
 }
 
+/**
+ * Read the full file list again for entries whose index counted some files as unrecognised ("other"):
+ * an extension the page learned since (.m4b became audio) is then classified, and the entry's index is
+ * saved with it. Other entries stay lazy. Once per visit; the page calls it only when a plugin's media
+ * type needs every audio file (nothing changes for anyone else). -> the hashes read again
+ */
+let reindexed = false
+export async function reindexOthers () {
+  if (reindexed) return []
+  reindexed = true
+  const out = []
+  for (const e of [...items.values()]) {
+    if (!e.partial || !(e.nm?.other > 0)) continue
+    const r = await loadDetail(e.h).catch(() => null)
+    if (r && !r.partial) out.push(e.h)
+  }
+  return out
+}
+
 export const thumb = key => detail.thumb(key)
 export const cachedThumb = key => detail.cachedThumb(key)
 

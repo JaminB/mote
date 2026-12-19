@@ -1,7 +1,8 @@
 import { describe, it, expect } from 'vitest'
-import { providerState, IMAGE_FETCH, imageAnswerOk, IMAGE_LIMITS, imageType, safeImage as safeImg, hostWords, reduceMagnet, reduceLink, sourceLink, linkRules, LINK_NAME_MAX, sourceText, consentModel, rowModel, searchResults, safeImage, classifyPass, nextInTorrent, sizeWords, removeModel, STATE_TEXT } from '../js/plugin-page.js'
+import { settingInput, blobBucket, thumbPicture, providerState, IMAGE_FETCH, imageAnswerOk, IMAGE_LIMITS, imageType, safeImage as safeImg, hostWords, reduceMagnet, reduceLink, sourceLink, linkRules, LINK_NAME_MAX, sourceText, consentModel, rowModel, searchResults, safeImage, classifyPass, nextInTorrent, sizeWords, removeModel, STATE_TEXT } from '../js/plugin-page.js'
 import { validateManifest } from '../js/plugin-manifest.js'
 import { encodeLink, encodeShare, KNOWN_TRACKERS, parseMagnet } from '../js/codec.js'
+import { toClassify } from '../js/plugin-registry.js'
 
 const M = validateManifest({
   mote: 1,
@@ -121,6 +122,35 @@ describe('plugin-page: classifying and chapters', () => {
     expect(notes).toEqual([['1', { kind: 'book' }]])
     expect(Object.keys(memo.seen)).toEqual(['1', '2'])
     expect(await classifyPass(entries, media, deps)).toBe(0) // nothing new
+  })
+  it('a note the library refused is not remembered as done, so it is asked about again', async () => {
+    const entries = [{ h: '1', n: 'Book', files: [audio('01.mp3')] }, { h: '2', n: 'Book', files: [audio('a.mp3')] }]
+    let memo = null
+    const deps = {
+      version: '1.0.0',
+      get memo () { return memo },
+      call: async list => list.map(x => ({ h: x.h, kind: 'book' })),
+      annotate: h => h !== '2', // the library is full for item 2 (too many plugins left notes)
+      saveMemo: m => { memo = m }
+    }
+    expect(await classifyPass(entries, media, deps)).toBe(1)
+    expect(Object.keys(memo.seen)).toEqual(['1'])
+    deps.annotate = () => { throw new Error('no') }
+    expect(await classifyPass(entries, media, deps)).toBe(0)
+    expect(Object.keys(memo.seen)).toEqual(['1'])
+  })
+  it('remembers an entry as it was sent, not as it became while the plugin was thinking', async () => {
+    const e = { h: '1', n: 'Album', files: [audio('01.mp3')] }
+    let memo = null
+    const deps = {
+      version: '1.0.0',
+      get memo () { return memo },
+      call: async list => { e.n = 'Audiobook'; return list.map(x => ({ h: x.h, kind: null })) }, // renamed meanwhile
+      annotate: () => true,
+      saveMemo: m => { memo = m }
+    }
+    await classifyPass([e], media, deps)
+    expect(toClassify([e], media, memo, '1.0.0').map(x => x.h)).toEqual(['1']) // still to be asked
   })
   it('steps through a torrent\'s audio in order', () => {
     const e = { h: 'x', files: [audio('02.mp3'), { p: 'c.jpg', m: { kind: 'image' } }, audio('01.mp3'), { p: 's.mp3', m: { kind: 'audio', sample: true } }, null] }
@@ -287,5 +317,49 @@ describe('plugin-page: a provider\'s section', () => {
     expect(providerState({ pages: [], more: true })).toBe('list')
     expect(providerState({ pages: [{}], more: false })).toBe('list')
     expect(providerState({ loading: true, pages: [{}] })).toBe('list')
+  })
+})
+
+describe('plugin-page: picture URLs made for one screen', () => {
+  it('a new screen revokes the last one\'s, and a picture that arrives late for an old screen is revoked at once', () => {
+    const revoked = []
+    const b = blobBucket(u => revoked.push(u))
+    const g1 = b.start()
+    expect(b.keep(g1, 'blob:1')).toBe(true)
+    const g2 = b.start()
+    expect(revoked).toEqual(['blob:1'])
+    expect(b.keep(g1, 'blob:late')).toBe(false) // the old screen is gone
+    expect(revoked).toEqual(['blob:1', 'blob:late'])
+    expect(b.keep(g2, 'blob:2')).toBe(true)
+    expect(b.size()).toBe(1)
+  })
+  it('clear revokes everything and turns away what is still on its way', () => {
+    const revoked = []
+    const b = blobBucket(u => revoked.push(u))
+    const g = b.start()
+    b.keep(g, 'blob:a'); b.keep(g, 'blob:b')
+    b.clear()
+    expect(revoked).toEqual(['blob:a', 'blob:b'])
+    expect(b.keep(g, 'blob:c')).toBe(false)
+    expect(revoked).toEqual(['blob:a', 'blob:b', 'blob:c'])
+    expect(b.size()).toBe(0)
+  })
+})
+
+describe('plugin-page: library pictures in a plugin screen', () => {
+  it('gives a loaded picture, says when none exists, and names the ones not loaded yet', () => {
+    const cache = new Map([['aa:1', 'data:x'], ['bb', null]])
+    const cached = k => cache.get(k)
+    expect(thumbPicture('aa:1', cached)).toEqual({ url: 'data:x', cold: null })
+    expect(thumbPicture('bb', cached)).toEqual({ url: null, cold: null })
+    expect(thumbPicture('cc:2', cached)).toEqual({ url: null, cold: 'cc:2' }) // not read from IndexedDB yet
+    expect(thumbPicture('cc', cached)).toEqual({ url: null, cold: 'cc' })
+  })
+})
+
+describe('plugin-page: a setting\'s input', () => {
+  it('a number setting takes any number (the host accepts 1.5), a text setting is text', () => {
+    expect(settingInput({ type: 'number' })).toEqual({ type: 'number', step: 'any' })
+    expect(settingInput({ type: 'text' })).toEqual({ type: 'text', step: null })
   })
 })

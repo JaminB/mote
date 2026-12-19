@@ -55,6 +55,8 @@ describe('plugin-view: check', () => {
       [{ type: 'image', src: 5, alt: '' }, 'image reference'],
       [{ type: 'button', label: 'x', action: { route: 'javascript:alert(1)' } }, 'route must be a path'],
       [{ type: 'button', label: 'x', action: { route: '../../settings' } }, 'route must be a path'],
+      [{ type: 'button', label: 'x', action: { route: 'x'.repeat(65) } }, 'route must be a path'],
+      [{ type: 'button', label: 'x', action: { route: 'a/'.repeat(8) + 'a' } }, 'route must be a path'],
       [{ type: 'button', label: 'x', action: { route: 'a', event: 'b' } }, 'only event and value'],
       [{ type: 'button', label: 'x', action: { route: 'a', open: 'b' } }, 'route must be a path'],
       [{ type: 'button', label: 'x', action: { href: 'x' } }, 'is not an action'],

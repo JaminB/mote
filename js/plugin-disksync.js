@@ -69,7 +69,8 @@ export const OFFER_TEXT = {
 
 /**
  * Run one reconciliation. t: { list() -> [{ id, version, sha256 }], put(id, zip) -> { sha256 },
- * del(id) }. local: [{ id, version, sha256, zip }]. -> { state: 'synced' | 'unavailable' | 'error',
+ * del(id) }. local: [{ id, version, sha256, zip }], or a function giving it: called once the bridge has
+ * answered, so a plugin removed while the listing was on its way is not uploaded again. -> { state: 'synced' | 'unavailable' | 'error',
  * offer, gone, memo, error? }. A 409 means the bridge keeps no data: nothing to mirror.
  */
 export async function runSync (t, local, memo, compare) {
@@ -77,15 +78,19 @@ export async function runSync (t, local, memo, compare) {
   try { remote = await t.list() } catch (err) {
     return { state: err.status === 409 ? 'unavailable' : 'error', offer: [], gone: [], memo, error: err.message }
   }
-  const plan = reconcile({ local, remote, memo }, compare)
+  const mine = typeof local === 'function' ? local() : local
+  const plan = reconcile({ local: mine, remote, memo }, compare)
   const m = plan.memo
   const errors = []
-  for (const id of plan.push) {
-    const p = local.find(x => x.id === id)
-    try { const r = await t.put(id, p.zip); m.agreed[id] = r?.sha256 || p.sha256 } catch (err) { errors.push(`${id}: ${err.message}`) }
-  }
+  // Deletes first: the bridge's DELETE takes no expected hash (bridge/API.md), so a copy another browser
+  // put there after our listing would be deleted too. Sending them before the uploads keeps that window
+  // to one request instead of the whole upload batch.
   for (const id of plan.del) {
     try { await t.del(id); delete m.removed[id]; delete m.agreed[id] } catch (err) { errors.push(`${id}: ${err.message}`) }
+  }
+  for (const id of plan.push) {
+    const p = mine.find(x => x.id === id)
+    try { const r = await t.put(id, p.zip); m.agreed[id] = r?.sha256 || p.sha256 } catch (err) { errors.push(`${id}: ${err.message}`) }
   }
   return { state: errors.length ? 'error' : 'synced', offer: plan.offer, gone: plan.gone, memo: m, error: errors[0] }
 }
@@ -116,7 +121,24 @@ export async function mirrorInstall (t, p, memo) {
 export async function uploadPackage (t, p, memo) {
   const m = { agreed: { ...(memo?.agreed || {}) }, removed: { ...(memo?.removed || {}) } }
   delete m.removed[p.id]
-  if (!t) return { memo: m, ok: false }
-  try { const r = await t.put(p.id, p.zip); m.agreed[p.id] = r?.sha256 || p.sha256 } catch { return { memo: m, ok: false } } // the next sync pushes it
+  // not copied: an agreement on an older package would make the next sync read the missing copy as
+  // "removed from disk elsewhere" instead of uploading this one, so it is forgotten
+  const failed = () => { if (m.agreed[p.id] !== p.sha256) delete m.agreed[p.id]; return { memo: m, ok: false } }
+  if (!t) return failed()
+  try { const r = await t.put(p.id, p.zip); m.agreed[p.id] = r?.sha256 || p.sha256 } catch { return failed() } // the next sync pushes it
   return { memo: m, ok: true }
+}
+
+/**
+ * One queue for everything that reads or writes the sync memo and the bridge's plugin store (the
+ * periodic reconciliation, mirroring an install or a removal, "keep it on the disk"): run(fn) starts fn
+ * after every job queued before it has settled, and gives fn's result. A failed job does not stop the queue.
+ */
+export function serial () {
+  let tail = Promise.resolve()
+  return fn => {
+    const out = tail.then(() => fn())
+    tail = out.catch(() => {})
+    return out
+  }
 }

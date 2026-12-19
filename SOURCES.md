@@ -121,7 +121,7 @@ plugin is checked. A path slot whose value is empty or only dots stops the reque
 | key | rule |
 |---|---|
 | `request` | the name of a request |
-| `vars` | up to 16 values, worked out before the request from `{ "var": … }`, `{ "const": … }` or `{ "first": [...] }` with a `pipe`. Usable as `{name}` in the request |
+| `vars` | up to 16 values, worked out before the request from `{ "var": … }`, `{ "const": … }` or `{ "first": [...] }` with a `pipe`. Usable as `{name}` in the request. In a search, a var made from `query` that comes out empty (the words were only operators or brackets) ends the search with no results and no request |
 | `kinds` | Mote's kind → the text for `{kind}`. `*` is used when no kind is asked for. A kind the map lacks means the site has nothing of it, and no request is sent |
 | `sorts` | sort name → the text for `{sort}`. `*` is the default |
 | `paging` | how pages work (below). Without it, there is one page |

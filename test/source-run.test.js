@@ -122,6 +122,17 @@ describe('source-run: searching', () => {
     expect((await src.search({ query: 'film', page: 4 })).items).toEqual([])
     expect(asked).toHaveLength(2)
   })
+  it('a search whose words all fall away (only operators or brackets) asks the site nothing', async () => {
+    const vars = { terms: { var: 'query', pipe: [{ replace: { pattern: '\\b(?:AND|OR)\\b|[()]', with: ' ' } }, 'collapse'] } }
+    const { src, asked } = source(def({
+      requests: { search: { url: 'https://example.org/api', query: { q: '({terms})' }, response: 'json' } },
+      search: { request: 'search', vars, rows: 'results', fields: { title: 'name' } }
+    }), { 'https://example.org/api': { results: [{ name: 'A' }] } })
+    expect(await src.search({ query: 'OR ()' })).toEqual({ items: [], more: false })
+    expect(asked).toHaveLength(0)
+    expect((await src.search({ query: 'film OR' })).items).toEqual([{ title: 'A' }])
+    expect(new URL(asked[0].url).searchParams.get('q')).toBe('(film)')
+  })
   it('drops rows without a title and fields that do not fit, and says which', async () => {
     const { src } = source(def({ search: { request: 'search', rows: 'results', fields: { title: 'name', year: 'y', infoHash: 'hash' } } }), { 'https://example.org/api': { results: [{ name: '' }, { name: 'A', y: 'soon', hash: 'nothex' }, 'scalar', { name: 'B', y: 2001 }] } })
     const r = await src.search({ query: 'x' })

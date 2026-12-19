@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { contributions, claimOf, leaves, entrySig, toClassify, classifyInput, claimsFrom, remember, CONTRIBUTION_POINTS, RESERVED_POINTS } from '../js/plugin-registry.js'
+import { contributions, claimOf, leaves, entrySig, toClassify, classifyInput, claimsFrom, remember, memoMoved, CONTRIBUTION_POINTS, RESERVED_POINTS } from '../js/plugin-registry.js'
 
 const c = (over = {}) => ({ search: [], tabs: [], media: [], settings: [], actions: [], ...over })
 const plug = (id, contributes, { enabled = true, state = 'idle' } = {}) => ({ state, rec: { id, name: id.toUpperCase(), enabled, manifest: { contributes } } })
@@ -72,6 +72,14 @@ describe('plugin-registry: classifying', () => {
     expect(entrySig({ ...e1, partial: true })).toMatch(/\|p$/)
     expect(entrySig({})).toBe('0|0|0||f')
   })
+  it('asks again once tags arrive: titles, artists, albums and durations are part of what it saw', () => {
+    const memo = remember(null, '1.0.0', [e1])
+    const tagged = { ...e1, files: [{ ...e1.files[0], m: { ...e1.files[0].m, album: 'A Book', artist: 'Someone', dur: 3600 } }, ...e1.files.slice(1)] }
+    expect(toClassify([tagged], m, memo, '1.0.0')).toHaveLength(1)
+    expect(toClassify([tagged], m, remember(memo, '1.0.0', [tagged]), '1.0.0')).toHaveLength(0)
+    expect(entrySig(tagged)).not.toBe(entrySig(e1))
+    expect(entrySig({ ...e1 })).toBe(entrySig(e1)) // unchanged input stays memoised
+  })
   it('hands a classifier names and media files only', () => {
     const files = [{ p: 'a/01 - One.mp3', l: 5, m: { kind: 'audio', title: 'One', artist: 'X', album: 'B', track: 1, dur: 60, cover: 'data:...' } }, { p: 'c.jpg', l: 1, m: { kind: 'image' } }, null]
     expect(classifyInput({ h: '1', n: 'B', size: 6, files, pa: { 'other.x': {} } })).toEqual({
@@ -96,5 +104,15 @@ describe('plugin-registry: classifying', () => {
     ], ['1', '2', '3', '4', '5', '6'], ['book'])
     expect(r).toEqual([{ h: '1', value: { author: 'X', kind: 'book' } }, { h: '4', value: { kind: 'book' } }])
     expect(claimsFrom('junk', ['1'], ['book'])).toEqual([])
+  })
+})
+
+describe('plugin-registry: a classifying run stops when a round changes nothing', () => {
+  it('compares the memo before and after a round', () => {
+    expect(memoMoved(null, { version: '1', seen: { a: 'x' } })).toBe(true)
+    expect(memoMoved({ version: '1', seen: { a: 'x' } }, { version: '1', seen: { a: 'x' } })).toBe(false) // only refused notes: stop
+    expect(memoMoved({ version: '1', seen: { a: 'x' } }, { version: '1', seen: { a: 'y' } })).toBe(true)
+    expect(memoMoved({ version: '1', seen: { a: 'x' } }, { version: '2', seen: { a: 'x' } })).toBe(true)
+    expect(memoMoved(null, null)).toBe(false)
   })
 })

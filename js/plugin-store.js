@@ -39,10 +39,11 @@ export function createPluginStore (backend) {
   const sizes = new Map() // id -> Map(key -> bytes), filled on first use
   const prefix = id => id + '\n'
 
-  // one Map per plugin, shared by every call (the promise is kept, so concurrent first calls agree)
+  // one Map per plugin, shared by every call (the promise is kept, so concurrent first calls agree;
+  // a scan that failed is dropped, so the next call reads again)
   function sizesOf (id) {
     if (!sizes.has(id)) {
-      sizes.set(id, (async () => {
+      const scan = (async () => {
         const m = new Map()
         for (const k of await be.keys('pdata')) {
           if (typeof k !== 'string' || !k.startsWith(prefix(id)) || k.startsWith(prefix(id) + HOST)) continue
@@ -50,9 +51,21 @@ export function createPluginStore (backend) {
           m.set(k.slice(prefix(id).length), te.encode(String(v ?? '')).length + k.length)
         }
         return m
-      })())
+      })()
+      sizes.set(id, scan)
+      scan.catch(() => { if (sizes.get(id) === scan) sizes.delete(id) })
     }
     return sizes.get(id)
+  }
+  // A plugin's writes and deletes run one at a time, each with its quota check and its accounting, so an
+  // overlapping set or delete of the same key can neither undo nor drop another's accounting.
+  const queues = new Map()
+  function inOrder (id, fn) {
+    const run = (queues.get(id) || Promise.resolve()).then(fn)
+    const tail = run.catch(() => {})
+    queues.set(id, tail)
+    tail.then(() => { if (queues.get(id) === tail) queues.delete(id) })
+    return run
   }
   const checkKey = k => {
     if (typeof k !== 'string' || !k || k.length > STORAGE_LIMITS.key || !KEY.test(k)) throw new PluginError('bad-args', `storage keys are printable text of 1 to ${STORAGE_LIMITS.key} characters`)
@@ -102,23 +115,25 @@ export function createPluginStore (backend) {
           if (text === undefined) throw new PluginError('bad-args', 'storage values must be JSON')
           const n = te.encode(text).length + prefix(id).length + k.length
           if (n > STORAGE_LIMITS.value) throw new PluginError('limit', 'one value is larger than 1 MiB')
-          const m = await sizesOf(id)
-          if (!m.has(k) && m.size >= STORAGE_LIMITS.keys) throw new PluginError('limit', `more than ${STORAGE_LIMITS.keys} keys`)
-          let total = n
-          for (const [key, b] of m) if (key !== k) total += b
-          if (total > STORAGE_LIMITS.bytes) throw new PluginError('limit', 'storage is full (5 MiB)')
-          // reserve before the write is awaited: concurrent sets see each other's sizes
-          const had = m.has(k)
-          const before = m.get(k)
-          m.set(k, n)
-          try { await be.put('pdata', prefix(id) + k, text) } catch (err) { if (had) m.set(k, before); else m.delete(k); throw err }
-          return true
+          return inOrder(id, async () => {
+            const m = await sizesOf(id)
+            if (!m.has(k) && m.size >= STORAGE_LIMITS.keys) throw new PluginError('limit', `more than ${STORAGE_LIMITS.keys} keys`)
+            let total = n
+            for (const [key, b] of m) if (key !== k) total += b
+            if (total > STORAGE_LIMITS.bytes) throw new PluginError('limit', 'storage is full (5 MiB)')
+            await be.put('pdata', prefix(id) + k, text)
+            m.set(k, n)
+            return true
+          })
         },
         async delete (k) {
           checkKey(k)
-          await be.del('pdata', prefix(id) + k)
-          ;(await sizesOf(id)).delete(k)
-          return true
+          return inOrder(id, async () => {
+            const m = await sizesOf(id)
+            await be.del('pdata', prefix(id) + k)
+            m.delete(k)
+            return true
+          })
         },
         async keys () { return [...(await sizesOf(id)).keys()].sort() },
         async usage () {

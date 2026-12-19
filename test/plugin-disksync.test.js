@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { reconcile, runSync, mirrorRemoval, mirrorInstall, uploadPackage, OFFER_TEXT, diskSyncDue, DISK_SYNC_EVERY } from '../js/plugin-disksync.js'
+import { reconcile, runSync, mirrorRemoval, mirrorInstall, uploadPackage, serial, OFFER_TEXT, diskSyncDue, DISK_SYNC_EVERY } from '../js/plugin-disksync.js'
 import { compareVersions } from '../js/plugin-manifest.js'
 
 const p = (id, version, sha256) => ({ id, version, sha256 })
@@ -81,7 +81,7 @@ describe('plugin-disksync: running against the bridge', () => {
     b.disk.set('old.x', { id: 'old.x', version: '1.0.0', sha256: 'O' })
     const r = await runSync(b.t, [local('a.x', '1.0.0', 'A')], { removed: { 'old.x': 'O' } }, compareVersions)
     expect(r.state).toBe('error')
-    expect(r.error).toBe('a.x: rejected')
+    expect(r.error).toBe('old.x: nope') // deletes go first
     expect(r.memo.removed).toEqual({ 'old.x': 'O' }) // tried again next time
   })
   it('mirrors an install and a removal right away when it can, and remembers when it cannot', async () => {
@@ -101,6 +101,50 @@ describe('plugin-disksync: running against the bridge', () => {
     expect(await mirrorRemoval(null, 'a.x', 'A', { agreed: { 'a.x': 'A' }, removed: {} })).toEqual({ agreed: {}, removed: { 'a.x': 'A' } })
     expect(await mirrorRemoval(fakeBridgeStore({ failDel: ['a.x'] }).t, 'a.x', 'A', null)).toEqual({ agreed: {}, removed: { 'a.x': 'A' } })
     expect(await mirrorRemoval(fakeBridgeStore({ unavailable: true, failDel: ['a.x'] }).t, 'a.x', 'A', null)).toEqual({ agreed: {}, removed: {} })
+  })
+})
+
+describe('plugin-disksync: ordering against changes made meanwhile', () => {
+  it('reads the installed plugins after the bridge answers, so a removal during the listing is not re-uploaded', async () => {
+    const b = fakeBridgeStore()
+    let installed = [local('a.x', '1.0.0', 'A')]
+    const list = b.t.list
+    b.t.list = async () => { const r = await list(); installed = []; return r } // removed here while the list was on its way
+    const r = await runSync(b.t, () => installed, { agreed: {}, removed: {} }, compareVersions)
+    expect(b.disk.size).toBe(0)
+    expect(r.memo.agreed).toEqual({})
+  })
+  it('deletes before it uploads, so a delete waits on nothing (the window for a copy put there meanwhile is one request)', async () => {
+    const b = fakeBridgeStore()
+    b.disk.set('old.x', { id: 'old.x', version: '1.0.0', sha256: 'O' })
+    const order = []
+    const put = b.t.put; const del = b.t.del
+    b.t.put = async (...a) => { order.push('put'); return put(...a) }
+    b.t.del = async (...a) => { order.push('del'); return del(...a) }
+    await runSync(b.t, [local('a.x', '1.0.0', 'A')], { agreed: {}, removed: { 'old.x': 'O' } }, compareVersions)
+    expect(order).toEqual(['del', 'put'])
+  })
+  it('an install that could not be copied forgets the old agreement, so the next sync uploads it rather than calling it removed', async () => {
+    const memo = { agreed: { 'a.x': 'A' }, removed: {} }
+    const r = await uploadPackage(fakeBridgeStore({ failPut: ['a.x'] }).t, local('a.x', '1.1.0', 'B'), memo)
+    expect(r).toEqual({ memo: { agreed: {}, removed: {} }, ok: false })
+    expect(reconcile({ local: [local('a.x', '1.1.0', 'B')], remote: [], memo: r.memo }, compareVersions).push).toEqual(['a.x'])
+    // the same package failing again keeps its own agreement (nothing new to upload)
+    const same = await uploadPackage(null, local('a.x', '1.0.0', 'A'), memo)
+    expect(same.memo.agreed).toEqual({ 'a.x': 'A' })
+  })
+  it('serial runs one job at a time, in order, and a failure does not stop the next', async () => {
+    const run = serial()
+    const seen = []
+    let open
+    const first = run(() => new Promise(resolve => { open = resolve })).then(v => seen.push('first ' + v))
+    const second = run(async () => { seen.push('second'); throw new Error('x') }).catch(e => seen.push('caught ' + e.message))
+    const third = run(async () => seen.push('third'))
+    await Promise.resolve(); await Promise.resolve()
+    expect(seen).toEqual([])
+    open(1)
+    await Promise.all([first, second, third])
+    expect(seen).toEqual(['first 1', 'second', 'caught x', 'third'])
   })
 })
 

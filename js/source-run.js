@@ -367,7 +367,7 @@ export function createSource (def, deps) {
     return { rows: out, c }
   }
 
-  async function runQuery (q, input, key) {
+  async function runQuery (q, input, key, searching = false) {
     const page = Math.max(1, Math.floor(input.page || 1))
     const p = q.paging
     if (p && page > p.max) return { items: [], more: false }
@@ -385,7 +385,12 @@ export function createSource (def, deps) {
     if (p?.type === 'cursor') vars.cursor = page === 1 ? '' : st.tokens[page] ?? null
     if ((p?.type === 'cursor' || p?.type === 'next') && page > 1 && st.tokens[page] == null) throw fail(`page ${page} can only be read after page ${page - 1}`)
     const vc = { root: null, row: null, base: null, vars, fields: {}, budget: { steps: RUN_LIMITS.steps }, check: () => {} }
-    for (const [name, v] of Object.entries(q.vars)) vars[name] = evalValue(v, vc)
+    for (const [name, v] of Object.entries(q.vars)) {
+      vars[name] = evalValue(v, vc)
+      // the user's words, cleaned, came to nothing (only operators or brackets): there is nothing to ask
+      // the site, and an empty group would be an error there
+      if (searching && input.query && empty(vars[name]) && JSON.stringify(v).includes('"var":"query"')) return { items: [], more: false }
+    }
     const r = def.requests[q.request]
     const req = p?.type === 'next' && page > 1 ? buildRequest({ ...r, whole: 'next', query: [] }, { next: st.tokens[page] }, hosts) : buildRequest(r, vars, hosts)
     const res = await get(req)
@@ -462,7 +467,7 @@ export function createSource (def, deps) {
     async search (input) {
       if (!def.search) throw fail(`${def.name} has no search`)
       const query = String(input?.query ?? '').slice(0, 200)
-      return runQuery(def.search, { ...input, query }, JSON.stringify(['s', query, input?.kind || '', input?.sort || '']))
+      return runQuery(def.search, { ...input, query }, JSON.stringify(['s', query, input?.kind || '', input?.sort || '']), true)
     },
     /** A browse list by its id. */
     async list (id, input = {}) {

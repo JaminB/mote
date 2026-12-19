@@ -218,3 +218,54 @@ describe('plugin-store: a removal cut off half way is finished at the next start
     expect(await s.pendingRemovals()).toEqual(['org.a.x'])
   })
 })
+
+describe('plugin-store: storage accounting under overlapping calls', () => {
+  // a backend whose writes wait until released, one gate per call
+  function gated () {
+    const mem = pluginMemory()
+    const gates = []
+    const hold = fn => (...a) => new Promise((resolve, reject) => gates.push({ go: () => fn(...a).then(resolve, reject), fail: err => reject(err) }))
+    return { be: { ...mem, put: hold(mem.put), del: hold(mem.del) }, mem, gates }
+  }
+  const settle = () => new Promise(resolve => setTimeout(resolve, 0))
+
+  it('a failed write does not take away the accounting of a later write to the same key that succeeded', async () => {
+    const g = gated()
+    const kv = createPluginStore(g.be).kv('org.a.x')
+    const first = kv.set('k', 'one')
+    const second = kv.set('k', 'two')
+    await settle()
+    g.gates[0].fail(new Error('disk'))
+    await expect(first).rejects.toThrow('disk')
+    await settle()
+    g.gates[1]?.go()
+    await second
+    expect(await kv.get('k')).toBe('two')
+    expect(await kv.keys()).toEqual(['k'])
+    expect((await kv.usage()).keys).toBe(1)
+  })
+  it('a set started while a delete of the same key is pending stays counted', async () => {
+    const g = gated()
+    const kv = createPluginStore(g.be).kv('org.a.x')
+    await settle()
+    const del = kv.delete('k')
+    const set = kv.set('k', 'v')
+    await settle()
+    g.gates[0].go()
+    await del
+    await settle()
+    g.gates[1]?.go()
+    await set
+    expect(await kv.get('k')).toBe('v')
+    expect(await kv.keys()).toEqual(['k'])
+  })
+  it('a failed first read of the sizes is tried again, not kept', async () => {
+    const mem = pluginMemory()
+    await mem.put('pdata', 'org.a.x\nk', '1')
+    let fail = true
+    const kv = createPluginStore({ ...mem, keys: async s => { if (fail) throw new Error('busy'); return mem.keys(s) } }).kv('org.a.x')
+    await expect(kv.keys()).rejects.toThrow('busy')
+    fail = false
+    expect(await kv.keys()).toEqual(['k'])
+  })
+})

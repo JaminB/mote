@@ -94,3 +94,23 @@ describe('archive-search: in the host', () => {
     p.close()
   })
 })
+
+describe('archive-search: words the Archive\'s query language would choke on', () => {
+  const served = () => {
+    const asked = []
+    return { asked, fetch: async url => { asked.push(url); return new Response('{"response":{"numFound":0,"docs":[]}}', { status: 200, headers: { 'content-type': 'application/json' } }) } }
+  }
+  it('sends nothing for a search of only operators or brackets, and keeps slashes and long words out of the query syntax', async () => {
+    const net = served()
+    const deps = fakeDeps()
+    deps.net = { bridge: () => null, fetch: net.fetch }
+    const p = await runPlugin(pkg, { deps })
+    expect((await p.call('search', { provider: 'items', query: 'OR ()', page: 1 })).items).toEqual([])
+    expect(net.asked).toHaveLength(0)
+    await p.call('search', { provider: 'items', query: 'AC/DC', page: 1 })
+    expect(new URL(net.asked[0]).searchParams.get('q')).toMatch(/^\(title:\(AC AND DC\) OR /)
+    await p.call('search', { provider: 'items', query: 'a'.repeat(196) + ' b', page: 1 })
+    expect(new URL(net.asked[1]).searchParams.get('q')).toMatch(/^\(title:\(a{196} AND b\) OR /) // no cut operator
+    p.close()
+  })
+})

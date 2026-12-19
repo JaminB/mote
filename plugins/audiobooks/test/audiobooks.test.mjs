@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
+import fs from 'node:fs'
 import { readPluginDir, runPlugin, fakeDeps } from '../../../test/pluginkit.js'
 import { check } from '../../../js/plugin-view.js'
 
@@ -39,22 +40,47 @@ describe('audiobooks: what counts as an audiobook', () => {
 })
 
 describe('audiobooks: chapters, progress and shelves', () => {
-  const ch = [f('b/Chapter 10.mp3', { i: 2, dur: 100 }), f('b/Chapter 2.mp3', { i: 1, dur: 100 }), f('b/Chapter 1.mp3', { i: 0, dur: 100 }), f('b/cover.jpg', { i: 3 })]
+  const ch = [f('b/Chapter 10.mp3', { i: 2, dur: 100 }), f('b/Chapter 2.mp3', { i: 1, dur: 100 }), f('b/Chapter 1.mp3', { i: 0, dur: 100 }), f('b/cover.jpg', { i: 3, kind: 'image' })]
   it('orders chapters by number, audio only', () => {
     expect(books.chapters({ fileList: ch }).map(c => c.i)).toEqual([0, 1, 2])
     expect(books.chapters({})).toEqual([])
   })
   it('resumes where you stopped and moves on after a finished chapter', () => {
     const list = books.chapters({ fileList: ch })
-    expect(books.progress(list)).toEqual({ done: 0, at: 0, t: 0, started: false })
+    expect(books.progress(list)).toEqual({ done: 0, at: 0, t: 0, started: false, finished: false })
     expect(books.progress([])).toMatchObject({ started: false })
     list[0].position = { t: 100, d: 100, at: 1 }
     list[1].position = { t: 30, d: 100, at: 2 }
-    expect(books.progress(list)).toEqual({ done: 130 / 300, at: 1, t: 30, started: true })
+    expect(books.progress(list)).toEqual({ done: 130 / 300, at: 1, t: 30, started: true, finished: false })
     list[1].position = { t: 99, d: 100, at: 3 }
     expect(books.progress(list)).toMatchObject({ at: 2, t: 0 })
     const unknown = [f('a.mp3', { position: { t: 5, d: 0, at: 1 } }), f('b.mp3')]
-    expect(books.progress(unknown)).toMatchObject({ done: 0.5, at: 0, t: 5 })
+    expect(books.progress(unknown)).toMatchObject({ done: 0, at: 0, t: 5, started: true }) // how far is not known yet
+  })
+  it('a chapter the player marked watched counts as heard, and resume moves to the next unfinished one', () => {
+    // the player drops a finished chapter's position and records watched instead
+    const list = [f('1.mp3', { i: 0, dur: 100, watched: true }), f('2.mp3', { i: 1, dur: 100 }), f('3.mp3', { i: 2, dur: 100 })]
+    expect(books.progress(list)).toEqual({ done: 100 / 300, at: 1, t: 0, started: true, finished: false })
+    list[1].position = { t: 40, d: 100, at: 7 }
+    expect(books.progress(list)).toEqual({ done: 140 / 300, at: 1, t: 40, started: true, finished: false })
+    // the chapter being heard finished: go on after it, past ones already heard
+    list[1] = { ...list[1], position: null, watched: true }
+    list[2].watched = true
+    expect(books.progress(list)).toEqual({ done: 1, at: 0, t: 0, started: true, finished: true })
+    const gap = [f('1.mp3', { i: 0, dur: 100 }), f('2.mp3', { i: 1, dur: 100, position: { t: 99, d: 100, at: 3 } }), f('3.mp3', { i: 2, dur: 100, watched: true })]
+    expect(books.progress(gap)).toMatchObject({ at: 0, t: 0, finished: false }) // wraps round to the one not heard
+  })
+  it('weighs chapters by length only when every length is known, else counts chapters', () => {
+    const three = [f('1.mp3', { dur: null, position: { t: 300, d: 600, at: 1 } }), f('2.mp3'), f('3.mp3')]
+    expect(books.progress(three).done).toBeCloseTo(0.5 / 3) // half of one chapter of three, not 300/602
+    const known = [f('1.mp3', { dur: 600, position: { t: 300, d: 600, at: 1 } }), f('2.mp3', { dur: 200 })]
+    expect(books.progress(known).done).toBeCloseTo(300 / 800)
+  })
+  it('counts every audio file the host knows as audio (WAV, AIFF, Matroska audio...), and no other', () => {
+    const files = ['a.wav', 'b.aiff', 'c.mka', 'd.weba', 'e.oga', 'f.alac', 'g.aif'].map((p, i) => f(p, { i }))
+    expect(books.chapters({ fileList: [...files, f('cover.jpg', { kind: 'image', i: 9 })] })).toHaveLength(7)
+    expect(classify({ h: H, name: 'Dune (Unabridged)', files: [f('Dune.wav')] })?.data.why).toBe('named')
+    expect(classify({ h: H, name: 'Dune (Unabridged)', files: [f('Dune.jpg', { kind: 'image' })] })).toBe(null)
   })
   it('groups by author or by series, in order', () => {
     const b = (title, author, series, number) => ({ annotation: { title, author, series, number } })
@@ -105,6 +131,12 @@ describe('audiobooks: the plugin, run in the host', () => {
     expect(deps.calls).toContainEqual(['play', { h: H, i: 1, at: 120, rate: 1 }])
     await p.call('event', { tab: 'books', path: 'book/' + H, event: 'rate', value: null, values: { rate: '1.5' } })
     expect(deps.calls).toContainEqual(['rate', 1.5])
+    // a speed chosen before anything plays is kept for the book: shown, and used when it starts
+    await p.call('event', { tab: 'books', path: 'book/' + H, event: 'rate', value: null, values: { rate: '1.75' } })
+    const again = check(await p.call('view', { tab: 'books', path: 'book/' + H, query: {} }), ctx)
+    expect(JSON.stringify(again)).toMatch('"name":"rate","label":"speed","value":"1.75"')
+    await p.call('event', { tab: 'books', path: 'book/' + H, event: 'play', value: { i: 0, at: 0 }, values: null })
+    expect(deps.calls).toContainEqual(['play', { h: H, i: 0, at: 0, rate: 1.75 }])
     const gone = check(await p.call('view', { tab: 'books', path: 'book/' + 'c'.repeat(40), query: {} }), ctx)
     expect(JSON.stringify(gone)).toMatch('no longer in the library')
     p.close()
@@ -123,6 +155,30 @@ describe('audiobooks: the plugin, run in the host', () => {
     deps.net.fetch = async () => new Response('{}', { status: 500 })
     await p.call('event', { tab: 'books', path: 'find', event: 'find', value: null, values: { q: 'x' } })
     expect(JSON.stringify(await p.call('view', { tab: 'books', path: 'find', query: {} }))).toMatch('Could not search')
+    p.close()
+  })
+})
+
+describe('audiobooks: views the host accepts with the plugin\'s own permissions', () => {
+  const man = JSON.parse(fs.readFileSync(join(dir, 'plugin.json'), 'utf8'))
+  const ctx = { hosts: man.hosts, assets: new Set(), thumbs: true, perms: new Set(man.permissions) }
+  it('a book whose file list is not loaded still shows, with words instead of an action it may not use', async () => {
+    const deps = fakeDeps()
+    deps.lib.items.set(H, { h: H, n: 'Emma', added: 1, partial: true, files: [{ p: 'Emma/Chapter 1.mp3', l: 10, m: { kind: 'audio' } }] })
+    const p = await runPlugin(readPluginDir(dir), { deps })
+    deps.lib.annotate(H, p.id, { kind: 'audiobook', title: 'Emma' })
+    const v = check(await p.call('view', { tab: 'books', path: 'book/' + H, query: {} }), ctx)
+    expect(JSON.stringify(v)).toMatch('Open it in the library')
+    p.close()
+  })
+  it('every book is on a shelf, also past the ones whose progress it reads, within the host\'s call budget', async () => {
+    const deps = fakeDeps()
+    const hx = n => n.toString(16).padStart(40, '0')
+    for (let n = 1; n <= 125; n++) deps.lib.items.set(hx(n), { h: hx(n), n: 'Book ' + n, added: n, files: [{ p: 'b.m4b', l: 1, m: { kind: 'audio' } }] })
+    const p = await runPlugin(readPluginDir(dir), { deps })
+    for (let n = 1; n <= 125; n++) deps.lib.annotate(hx(n), p.id, { kind: 'audiobook', title: 'Book ' + n, author: 'A' })
+    const v = JSON.stringify(check(await p.call('view', { tab: 'books', path: '', query: {} }), ctx))
+    for (let n = 1; n <= 125; n++) expect(v).toMatch('book/' + hx(n))
     p.close()
   })
 })

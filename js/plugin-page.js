@@ -2,7 +2,7 @@
 // section and the consent dialog, search provider results, the classification pass, the dock's
 // chapter order for claimed items. Pure; app.js draws it.
 import { consentLines, hostAllowed, compareVersions } from './plugin-manifest.js'
-import { toClassify, classifyInput, claimsFrom, remember } from './plugin-registry.js'
+import { toClassify, classifyInput, claimsFrom, remember, entrySig } from './plugin-registry.js'
 import { parseMagnet, buildMagnet, decodeShare, decodeLink, KNOWN_TRACKERS } from './codec.js'
 import { resultOf, checkedFields } from './plugin-sources.js'
 
@@ -261,11 +261,20 @@ export function safeImage (v, hosts) {
 export async function classifyPass (entries, media, deps, batch = 25) {
   const asked = toClassify(entries, media, deps.memo, deps.version, batch)
   if (!asked.length) return 0
+  // signatures of what was sent, taken before the plugin answers (the entries are live library records)
+  const sigs = Object.fromEntries(asked.map(e => [e.h, entrySig(e)]))
   const results = await deps.call(asked.map(classifyInput))
   const claims = claimsFrom(results, asked.map(e => e.h), [media.id])
-  for (const c of claims) deps.annotate(c.h, c.value)
-  await deps.saveMemo(remember(deps.memo, deps.version, asked))
-  return claims.length
+  // a note the library refused (false, or an error: too many plugins left notes on the item) is not done
+  const refused = new Set()
+  let written = 0
+  for (const c of claims) {
+    let ok
+    try { ok = deps.annotate(c.h, c.value) !== false } catch { ok = false }
+    if (ok) written++; else refused.add(c.h)
+  }
+  await deps.saveMemo(remember(deps.memo, deps.version, asked.filter(e => !refused.has(e.h)), sigs))
+  return written
 }
 
 /** The next or previous audio file in the same torrent (chapters of a claimed book), or null. */
@@ -300,4 +309,41 @@ export function removeModel (row) {
       ? `It left notes on ${row.annotated} library ${row.annotated === 1 ? 'item' : 'items'} (such as which items are its media type). Keep them, in case you install it again, or clear them?`
       : null
   }
+}
+
+/**
+ * The blob: URLs made for one plugin screen (or one search provider's section). start() begins a new
+ * screen: the last one's URLs are revoked and its generation retired. keep(gen, url) keeps a URL that
+ * belongs to the current screen and revokes it at once when it arrives for a screen already replaced or
+ * cleared (a slow picture answering after the user moved on). clear() revokes everything (a result set
+ * evicted or dropped).
+ */
+export function blobBucket (revoke) {
+  let gen = 0
+  let urls = []
+  const start = () => { for (const u of urls) revoke(u); urls = []; return ++gen }
+  return {
+    start,
+    keep (g, url) { if (g !== gen) { revoke(url); return false } urls.push(url); return true },
+    clear () { start() },
+    size: () => urls.length
+  }
+}
+
+/**
+ * A "thumb:<hash>[:<file>]" picture in a plugin screen. cached(key): the in-memory picture, null when
+ * there is none, undefined when it was not read yet. -> { url, cold }: cold is the key to load (then the
+ * screen is drawn again if it is still the one shown), so a screen opened first after start-up gets its
+ * pictures too.
+ */
+export function thumbPicture (k, cached) {
+  const [h, i] = String(k).split(':')
+  const key = i == null ? h : h + ':' + i
+  const v = cached(key)
+  return v === undefined ? { url: null, cold: key } : { url: v || null, cold: null }
+}
+
+/** The input type for a text or number setting. A number input's default step (1) would refuse 1.5. */
+export function settingInput (s) {
+  return s.type === 'number' ? { type: 'number', step: 'any' } : { type: 'text', step: null }
 }
