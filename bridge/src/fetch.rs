@@ -7,8 +7,8 @@
 //! per hop: no connection reuse, no cookie jar, no proxy, no redirects of its own.
 
 use crate::netguard::{
-    addrs_ok, check_url, headers_after_redirect, local_or_on_link, redirect, Block, Dest, FetchReq,
-    Method, Scope, MAX_REDIRECTS,
+    addrs_ok, check_url, headers_after_redirect, host_matches, local_or_on_link, redirect, Block,
+    Dest, FetchReq, Method, Scope, MAX_REDIRECTS,
 };
 use reqwest::{
     dns::{Name, Resolve, Resolving},
@@ -90,7 +90,7 @@ async fn destination(
             .any(|a| local_or_on_link(a.ip(), crate::tickets::local_ip_toward(*a)))
     {
         return Err(FetchErr::Blocked(match name {
-            Some(h) => Block::Resolves(h),
+            Some(_) => Block::Resolves,
             None => Block::Local,
         }));
     }
@@ -119,7 +119,7 @@ async fn lookup(host: &str, port: u16) -> Result<Vec<SocketAddr>, FetchErr> {
     });
     match task.await {
         Ok(Ok(a)) => Ok(a),
-        _ => Err(FetchErr::Blocked(Block::Resolves(host.to_string()))),
+        _ => Err(FetchErr::Blocked(Block::Resolves)),
     }
 }
 
@@ -168,6 +168,12 @@ async fn exchange(req: FetchReq, scope: Scope) -> Result<Outcome, FetchErr> {
     let mut headers = req.headers;
     let mut body = req.body;
     let mut hops = 0;
+    let hosts = req.hosts;
+    if let Some(h) = &hosts {
+        if !host_matches(&url, h) {
+            return Err(FetchErr::Blocked(Block::Hosts));
+        }
+    }
     loop {
         let (name, addrs) = destination(&url, &scope).await?;
         let c = client(name.as_deref(), &addrs)?;
@@ -189,6 +195,10 @@ async fn exchange(req: FetchReq, scope: Scope) -> Result<Outcome, FetchErr> {
         if hops < MAX_REDIRECTS {
             let loc = res.headers().get(LOCATION).and_then(|v| v.to_str().ok());
             if let Some(h) = redirect(status, loc, &url, method, body.is_some()) {
+                // Checked before anything is resolved or requested for the next hop.
+                if hosts.as_ref().is_some_and(|p| !host_matches(&h.url, p)) {
+                    return Err(FetchErr::Blocked(Block::HostsRedirect));
+                }
                 headers = headers_after_redirect(&headers, h.cross_origin, h.keep_body);
                 if !h.keep_body {
                     body = None;
@@ -502,8 +512,80 @@ mod tests {
             parse_request(format!(r#"{{"url":"http://localhost:{p}/hello"}}"#).as_bytes()).unwrap();
         assert_eq!(
             run(r, Scope::Public).await.unwrap_err(),
-            FetchErr::Blocked(Block::Resolves("localhost".into()))
+            FetchErr::Blocked(Block::Resolves)
         );
+    }
+
+    static OTHER_PORT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+    static OTHER_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    fn bouncer(head: &str, port: u16) -> Vec<u8> {
+        let other = OTHER_PORT.load(std::sync::atomic::Ordering::SeqCst);
+        let path = head.split(' ').nth(1).unwrap_or("");
+        match path {
+            "/to-ip" => resp(
+                "302 Found",
+                &format!("Location: http://127.0.0.1:{other}/\r\n"),
+                b"",
+            ),
+            "/to-name" => resp(
+                "302 Found",
+                &format!("Location: http://other.example:{other}/\r\n"),
+                b"",
+            ),
+            "/to-self" => resp(
+                "302 Found",
+                &format!("Location: http://localhost:{port}/ok\r\n"),
+                b"",
+            ),
+            "/ok" => resp("200 OK", "", b"ok"),
+            _ => resp("404 Not Found", "", b""),
+        }
+    }
+
+    fn other(_: &str, _: u16) -> Vec<u8> {
+        OTHER_HITS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        resp("200 OK", "", b"should never be read")
+    }
+
+    #[tokio::test]
+    async fn hosts_bound_the_request_and_every_redirect() {
+        let o = server(other).await;
+        OTHER_PORT.store(o, std::sync::atomic::Ordering::SeqCst);
+        let p = server(bouncer).await;
+        let req = |path: &str, hosts: &str| {
+            parse_request(
+                format!(r#"{{"url":"http://localhost:{p}{path}","hosts":{hosts}}}"#).as_bytes(),
+            )
+            .unwrap()
+        };
+        // Allowed host, redirect to the same allowed host: followed.
+        let r = run(req("/to-self", r#"["localhost"]"#), Scope::TestLoopback)
+            .await
+            .unwrap();
+        assert_eq!(r.body, b"ok");
+        // Redirect to an IP literal or an unlisted name: refused before it is resolved or requested.
+        for path in ["/to-ip", "/to-name"] {
+            let e = run(req(path, r#"["localhost"]"#), Scope::TestLoopback)
+                .await
+                .unwrap_err();
+            assert_eq!(e, FetchErr::Blocked(Block::HostsRedirect), "{path}");
+        }
+        // The initial URL must match too.
+        let e = run(req("/ok", r#"["*.localhost"]"#), Scope::TestLoopback)
+            .await
+            .unwrap_err();
+        assert_eq!(e, FetchErr::Blocked(Block::Hosts));
+        assert_eq!(
+            OTHER_HITS.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "the other host saw nothing"
+        );
+        // Without hosts the same redirect is followed (control: the counter does count).
+        let r =
+            parse_request(format!(r#"{{"url":"http://localhost:{p}/to-ip"}}"#).as_bytes()).unwrap();
+        assert_eq!(run(r, Scope::TestLoopback).await.unwrap().status, 200);
+        assert_eq!(OTHER_HITS.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

@@ -383,6 +383,7 @@ upstream sites see the user's IP address, as with any fetch from the user's mach
 | `headers` | `{}` | object of string values, at most 32; see the allowlist |
 | `body` | none | string, only with `POST`, at most 256 KiB (UTF-8 bytes) |
 | `lan` | `false` | `true`: talk to a discovered renderer instead (see below) |
+| `hosts` | none | array of 1-32 host patterns; when given, the URL and every redirect hop must match one (see below). Not allowed with `lan: true` (`400`) |
 | `maxBytes` | 2 MiB | response body cap, a positive integer; larger values are clamped to 8 MiB |
 | `timeoutMs` | 15000 | whole exchange (resolution, every redirect, the body); clamped to 1000-30000 |
 
@@ -439,12 +440,23 @@ Rules, applied to the first request and again to every redirect hop:
   reach its subnet neighbours; and a router answering on its own WAN address from inside
   (hairpin NAT) looks like any public server and cannot be recognised.
 - **Names**: a name that does not resolve, resolves to a refused address, or resolves to this
-  machine or its link gets one and the same answer, `403 blocked (address): <host> does not
+  machine or its link gets one and the same answer, `403 blocked (address): the host does not
   resolve to a reachable public address`, so a plugin cannot tell which internal names exist (it
   can still time the answer). At most 8 OS name lookups run at once, across all fetches; a
   lookup keeps its place until the OS returns, even if its fetch already timed out (`429`).
 - **Pinning**: the connection goes only to the addresses that were checked; the HTTP client's
   own resolver refuses every name, so nothing is resolved a second time (no DNS rebinding).
+- **`hosts`** (optional): each pattern is a lowercase ASCII host name (punycode `xn--` labels for
+  international names; labels of `a-z`, `0-9`, `-`, 1-63 characters, not starting or ending with
+  `-`; no trailing dot; not an IP address) or `*.` followed by one. A pattern matches the URL's host
+  as the URL standard normalises it (lowercase, punycode), with a trailing dot removed: exactly, or
+  for `*.example.org` any strict subdomain (`a.example.org`, `b.a.example.org`, but **not**
+  `example.org` itself, which must be listed separately). IP-literal hosts never match. The request
+  URL is checked first (`403 blocked (hosts)`), and each redirect before anything is resolved or
+  sent for it (`403 blocked (hosts): a redirect left the allowed hosts`): the off-list host
+  receives nothing. Without `hosts` redirects go to any host the other rules allow. Patterns that
+  are malformed, or more than 32, or an empty list: `400`. With `lan: true`: `400` (the
+  discovered renderers are that mode's scope).
 - **Redirects**: at most 5 are followed; a 6th `3xx` is returned as the result. `301`/`302`
   after `POST` and every `303` become `GET` without a body; `307`/`308` keep method and body on the
   same origin, and when they point to another origin with a body the `3xx` itself is returned
@@ -468,11 +480,27 @@ Rules, applied to the first request and again to every redirect hop:
 | Code | When |
 | --- | --- |
 | 400 | body is not JSON / not an object; `url` missing, not absolute or over 8 KiB; bad `method`, `lan`, `maxBytes`, `timeoutMs`; `body` with a method other than `POST`; malformed or too many headers |
-| 403 | blocked, with the rule in the message: `blocked (scheme)`, `blocked (userinfo)`, `blocked (port)`, `blocked (address)` (a literal address that is not public, or is this machine or on its link; for names one message whether the name is unknown, refused or this machine, never echoing an address), `blocked (lan)` |
+| 403 | blocked; the message is always one of the fixed strings below, never an address, host, port or redirect target |
 | 413 | `body` over 256 KiB (JSON), or the whole request over 1 MiB (plain text, from the framework) |
 | 429 | 8 fetches already in flight, or 8 name lookups still running |
 | 502 | connection refused/unreachable; TLS failure; HTTP protocol error; body unreadable (a name that does not resolve is a `403`, see above) |
 | 504 | the exchange did not finish within `timeoutMs` |
+
+The complete set of `error` strings a `403` (or a refused redirect URL, `400`) can carry; the
+page may pass them to plugins as they are:
+
+| `error` | |
+| --- | --- |
+| `blocked (scheme): only http and https; lan fetches only http` | |
+| `blocked (userinfo): credentials in the URL are not allowed` | |
+| `blocked (port): the port is on the refused-port list` | |
+| `blocked (address): the URL's address is not a public address` | literal IP in the URL |
+| `blocked (address): the host does not resolve to a reachable public address` | a name: unknown, refused, or this machine |
+| `blocked (address): the URL's address is this machine or on its local link` | literal IP |
+| `blocked (lan): lan fetches may only reach an http ip:port origin found by a discovery in this bridge run` | |
+| `blocked (hosts)` | the request URL matches no `hosts` pattern |
+| `blocked (hosts): a redirect left the allowed hosts` | not followed, not requested |
+| `bad URL` | `400`: a redirect target without a host or port |
 
 **`lan: true`**, for casting: the address rule is replaced by "the URL is `http`, its host is an
 IPv4 literal, and its `ip:port` is a renderer origin recorded by a discovery in this bridge run"

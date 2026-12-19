@@ -140,13 +140,32 @@ pub enum Block {
     Address,
     /// A host name that does not resolve, resolves to a non-public address, or to this machine
     /// or its on-link neighbours: one message for all, so a plugin cannot learn which internal
-    /// names exist (the addresses are never echoed).
-    Resolves(String),
+    /// names exist. Carries no name: the host may be a redirect target the page never saw.
+    Resolves,
     /// A literal address that is this machine or on its IPv6 link.
     Local,
     /// `lan`: not an IPv4 literal of a discovered renderer.
     NotRenderer,
+    /// `hosts` given and the request URL's host matches none of them.
+    Hosts,
+    /// `hosts` given and a redirect pointed outside them (not followed, not requested).
+    HostsRedirect,
 }
+
+/// Every 403/400 text `/fetch` can produce from a `Block`. Fixed strings only: the page passes
+/// them to plugins, so they must never carry an address, a host or a redirect target.
+pub const BLOCK_MESSAGES: [&str; 10] = [
+    "blocked (scheme): only http and https; lan fetches only http",
+    "blocked (userinfo): credentials in the URL are not allowed",
+    "blocked (port): the port is on the refused-port list",
+    "blocked (address): the URL's address is not a public address",
+    "blocked (address): the host does not resolve to a reachable public address",
+    "blocked (address): the URL's address is this machine or on its local link",
+    "blocked (lan): lan fetches may only reach an http ip:port origin found by a discovery in this bridge run",
+    "blocked (hosts)",
+    "blocked (hosts): a redirect left the allowed hosts",
+    "bad URL",
+];
 
 impl Block {
     pub fn status(&self) -> u16 {
@@ -155,22 +174,18 @@ impl Block {
             _ => 403,
         }
     }
-    pub fn message(&self) -> String {
+    pub fn message(&self) -> &'static str {
         match self {
-            Block::BadUrl(m) => (*m).to_string(),
-            Block::Scheme => "blocked (scheme): only http and https; lan fetches only http".into(),
-            Block::Userinfo => "blocked (userinfo): credentials in the URL are not allowed".into(),
-            Block::Port(p) => format!("blocked (port): port {p} is on the refused-port list"),
-            Block::Address => "blocked (address): the URL's address is not a public address".into(),
-            Block::Resolves(h) => {
-                format!("blocked (address): {h} does not resolve to a reachable public address")
-            }
-            Block::Local => {
-                "blocked (address): the URL's address is this machine or on its local link".into()
-            }
-            Block::NotRenderer => "blocked (lan): lan fetches may only reach an http ip:port \
-                                   origin found by a discovery in this bridge run"
-                .into(),
+            Block::Scheme => BLOCK_MESSAGES[0],
+            Block::Userinfo => BLOCK_MESSAGES[1],
+            Block::Port(_) => BLOCK_MESSAGES[2],
+            Block::Address => BLOCK_MESSAGES[3],
+            Block::Resolves => BLOCK_MESSAGES[4],
+            Block::Local => BLOCK_MESSAGES[5],
+            Block::NotRenderer => BLOCK_MESSAGES[6],
+            Block::Hosts => BLOCK_MESSAGES[7],
+            Block::HostsRedirect => BLOCK_MESSAGES[8],
+            Block::BadUrl(_) => BLOCK_MESSAGES[9],
         }
     }
 }
@@ -250,11 +265,11 @@ pub fn check_url(url: &Url, scope: &Scope) -> Result<Dest, Block> {
 
 /// Every address a name resolved to must pass, or none is used (a mix is what DNS rebinding
 /// and split-horizon tricks look like).
-pub fn addrs_ok(host: &str, addrs: &[SocketAddr], scope: &Scope) -> Result<(), Block> {
+pub fn addrs_ok(_host: &str, addrs: &[SocketAddr], scope: &Scope) -> Result<(), Block> {
     if !addrs.is_empty() && addrs.iter().all(|a| scope.addr_ok(*a)) {
         Ok(())
     } else {
-        Err(Block::Resolves(host.to_string()))
+        Err(Block::Resolves)
     }
 }
 
@@ -310,8 +325,70 @@ pub struct FetchReq {
     pub dropped: Vec<String>,
     pub body: Option<Vec<u8>>,
     pub lan: bool,
+    /// `hosts`: when present, the request URL and every redirect hop must match one.
+    pub hosts: Option<Vec<String>>,
     pub max_bytes: u64,
     pub timeout: Duration,
+}
+
+pub const MAX_HOST_PATTERNS: usize = 32;
+
+/// One `hosts` pattern: a lowercase ASCII host name (`example.org`, punycode `xn--…` included)
+/// or `*.` + one. Labels 1-63 of `a-z 0-9 -`, not starting or ending with `-`, at most 253 in all,
+/// no trailing dot, not all digits and dots (that would be an IPv4 address, which never matches).
+pub fn host_pattern_ok(p: &str) -> bool {
+    let name = p.strip_prefix("*.").unwrap_or(p);
+    !name.is_empty()
+        && name.len() <= 253
+        && !name.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+        && name.split('.').all(|l| {
+            !l.is_empty()
+                && l.len() <= 63
+                && !l.starts_with('-')
+                && !l.ends_with('-')
+                && l.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+}
+
+/// Does the URL's host match a pattern? Compared on the URL parser's normalised ASCII host
+/// (lowercase, punycode), trailing dot removed. `*.x` matches strict subdomains of `x` only;
+/// IP-literal hosts never match.
+pub fn host_matches(url: &Url, patterns: &[String]) -> bool {
+    let Some(url::Host::Domain(d)) = url.host() else {
+        return false;
+    };
+    let d = d.strip_suffix('.').unwrap_or(d);
+    patterns.iter().any(|p| match p.strip_prefix("*.") {
+        Some(base) => {
+            d.len() > base.len() + 1
+                && d.ends_with(base)
+                && d.as_bytes()[d.len() - base.len() - 1] == b'.'
+        }
+        None => d == p,
+    })
+}
+
+fn parse_hosts(v: Option<&Value>) -> Result<Option<Vec<String>>, Refusal> {
+    let list = match v {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::Array(a)) => a,
+        Some(_) => return Err(bad("hosts must be an array of host patterns")),
+    };
+    if list.is_empty() || list.len() > MAX_HOST_PATTERNS {
+        return Err(bad(format!(
+            "hosts must list 1-{MAX_HOST_PATTERNS} patterns"
+        )));
+    }
+    list.iter()
+        .map(|p| match p.as_str() {
+            Some(p) if host_pattern_ok(p) => Ok(p.to_string()),
+            _ => Err(bad(
+                "each hosts entry must be a lowercase host name or *. followed by one",
+            )),
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map(Some)
 }
 
 /// Lowercase name, value.
@@ -427,6 +504,12 @@ pub fn parse_request(body: &[u8]) -> Result<FetchReq, Refusal> {
         Some(_) => return Err(bad("body must be a string")),
     };
     let (headers, dropped) = filter_headers(o.get("headers"), lan)?;
+    let hosts = parse_hosts(o.get("hosts"))?;
+    if lan && hosts.is_some() {
+        return Err(bad(
+            "hosts cannot be combined with lan: the discovered renderers are its scope",
+        ));
+    }
     Ok(FetchReq {
         url,
         method,
@@ -434,6 +517,7 @@ pub fn parse_request(body: &[u8]) -> Result<FetchReq, Refusal> {
         dropped,
         body,
         lan,
+        hosts,
         max_bytes: limit(
             o.get("maxBytes"),
             "maxBytes",
@@ -665,6 +749,155 @@ mod tests {
     }
 
     #[test]
+    fn block_messages_are_a_fixed_set() {
+        let all = [
+            Block::BadUrl("x"),
+            Block::Scheme,
+            Block::Userinfo,
+            Block::Port(25),
+            Block::Address,
+            Block::Resolves,
+            Block::Local,
+            Block::NotRenderer,
+            Block::Hosts,
+            Block::HostsRedirect,
+        ];
+        for b in &all {
+            assert!(BLOCK_MESSAGES.contains(&b.message()), "{b:?}");
+            assert!(
+                !b.message().chars().any(|c| c.is_ascii_digit()),
+                "no address or port in {b:?}"
+            );
+        }
+        assert_eq!(
+            Block::Port(25).message(),
+            Block::Port(8).message(),
+            "payload never shows"
+        );
+        assert_eq!(Block::Hosts.message(), "blocked (hosts)");
+        assert_eq!(
+            Block::HostsRedirect.message(),
+            "blocked (hosts): a redirect left the allowed hosts"
+        );
+    }
+
+    #[test]
+    fn host_patterns() {
+        for ok in [
+            "example.org",
+            "*.example.org",
+            "localhost",
+            "xn--bcher-kva.example",
+            "a-b.c1.io",
+            "*.co.uk",
+        ] {
+            assert!(host_pattern_ok(ok), "{ok}");
+        }
+        for no in [
+            "",
+            "*",
+            "*.",
+            "Example.org",
+            "example.org.",
+            ".example.org",
+            "ex ample.org",
+            "*.*.org",
+            "a.*.org",
+            "example.org/",
+            "http://example.org",
+            "-a.org",
+            "a-.org",
+            "127.0.0.1",
+            "1.2.3",
+            "[::1]",
+            "a..b",
+            "bücher.example",
+            &format!("{}.org", "a".repeat(64)),
+        ] {
+            assert!(!host_pattern_ok(no), "{no:?}");
+        }
+    }
+
+    #[test]
+    fn host_matching() {
+        let p = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let m = |url: &str, pats: &[&str]| host_matches(&u(url), &p(pats));
+        assert!(m("https://example.org/x", &["example.org"]));
+        assert!(m("https://EXAMPLE.org/", &["example.org"]), "case");
+        assert!(m("https://example.org./", &["example.org"]), "trailing dot");
+        assert!(m("https://a.example.org/", &["*.example.org"]));
+        assert!(
+            m("https://b.a.example.org/", &["*.example.org"]),
+            "any depth"
+        );
+        assert!(
+            !m("https://example.org/", &["*.example.org"]),
+            "apex not matched by the wildcard"
+        );
+        assert!(m("https://example.org/", &["*.example.org", "example.org"]));
+        assert!(
+            !m("https://evilexample.org/", &["example.org"]),
+            "suffix trick"
+        );
+        assert!(
+            !m("https://evilexample.org/", &["*.example.org"]),
+            "suffix trick, wildcard"
+        );
+        assert!(!m("https://example.org.evil.com/", &["example.org"]));
+        assert!(
+            !m("https://sub.example.org/", &["example.org"]),
+            "exact means exact"
+        );
+        assert!(
+            !m("https://93.184.216.34/", &["93.184.216.34"]),
+            "IP literals never match"
+        );
+        assert!(!m("http://[2606:4700::1111]/", &["*.example.org"]));
+        assert!(
+            m("https://bücher.example/", &["xn--bcher-kva.example"]),
+            "punycode"
+        );
+        assert!(m(
+            "https://www.bücher.example/",
+            &["*.xn--bcher-kva.example"]
+        ));
+        assert!(!m("https://other.org/", &[]));
+    }
+
+    #[test]
+    fn hosts_field() {
+        let r = parse_request(
+            br#"{"url":"https://a.example.org/","hosts":["*.example.org","example.org"]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            r.hosts,
+            Some(vec!["*.example.org".to_string(), "example.org".to_string()])
+        );
+        assert_eq!(
+            parse_request(br#"{"url":"https://a.org/"}"#).unwrap().hosts,
+            None
+        );
+        let code = |b: &str| parse_request(b.as_bytes()).unwrap_err().0;
+        assert_eq!(code(r#"{"url":"https://a.org/","hosts":[]}"#), 400);
+        assert_eq!(code(r#"{"url":"https://a.org/","hosts":"a.org"}"#), 400);
+        assert_eq!(code(r#"{"url":"https://a.org/","hosts":["A.org"]}"#), 400);
+        assert_eq!(code(r#"{"url":"https://a.org/","hosts":[1]}"#), 400);
+        assert_eq!(
+            code(r#"{"url":"http://192.168.1.4/","lan":true,"hosts":["a.org"]}"#),
+            400
+        );
+        let many: Vec<String> = (0..33).map(|i| format!("\"h{i}.org\"")).collect();
+        assert_eq!(
+            code(&format!(
+                r#"{{"url":"https://a.org/","hosts":[{}]}}"#,
+                many.join(",")
+            )),
+            400
+        );
+    }
+
+    #[test]
     fn ports() {
         for p in [80, 443, 8080, 8443, 3000, 49152] {
             assert!(port_ok(p));
@@ -755,15 +988,14 @@ mod tests {
         .is_ok());
         assert_eq!(
             addrs_ok("ex.com", &[a("93.184.216.34:443"), a("127.0.0.1:443")], &s),
-            Err(Block::Resolves("ex.com".into()))
+            Err(Block::Resolves)
         );
         assert!(addrs_ok("ex.com", &[a("10.0.0.5:80")], &s).is_err());
         assert!(addrs_ok("ex.com", &[a("[::1]:80")], &s).is_err());
         assert!(addrs_ok("ex.com", &[], &s).is_err(), "nothing resolved");
-        let m = Block::Resolves("ex.com".into()).message();
         assert!(
-            !m.contains("127.0.0.1"),
-            "never echoes the resolved address"
+            !Block::Resolves.message().contains("ex.com"),
+            "never echoes the name"
         );
     }
 
