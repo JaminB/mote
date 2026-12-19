@@ -124,22 +124,35 @@ describe('plugin-net: sending through the bridge', () => {
   })
   it('turns the bridge errors (JSON on the plugin routes, text for an oversize body) into plain reasons', async () => {
     const cases = [
-      [403, '{"error":"blocked (address)"}', 'not a public internet address', 'blocked (address)', 'host'],
+      [403, '{"error":"blocked (address)"}', 'public internet address', 'blocked (address)', 'host'],
       [403, '{"error":"blocked (port)"}', 'port', 'blocked (port)', 'host'],
       [400, '{"error":"bad maxBytes"}', 'refused the request', 'bad maxBytes', 'failed'],
       [413, 'Failed to buffer the request body: length limit exceeded', 'too large', 'length limit', 'failed'],
-      [429, '{"error":"busy"}', 'busy', 'busy', 'failed'],
+      [403, '{"error":"blocked (address): nowhere.example does not resolve to a reachable public address"}', 'does not resolve', 'nowhere.example', 'host'],
       [502, '{"error":"connect"}', 'could not be reached', 'connect', 'failed'],
       [504, '', 'did not answer in time', null, 'failed'],
       [409, '{"error":"x"}', 'answered 409', 'x', 'failed']
     ]
     for (const [status, text, why, detail, code] of cases) {
       const { bridge } = fakeBridge(() => new Response(text, { status }))
-      const err = await send(checkRequest({ url: 'https://archive.org/a' }, HOSTS), HOSTS, { bridge }).catch(e => e)
+      const err = await send(checkRequest({ url: 'https://archive.org/a' }, HOSTS), HOSTS, { bridge, sleep: async () => {} }).catch(e => e)
       expect(err.message, String(status)).toContain(why)
       if (detail) expect(err.message).toContain(detail)
       expect(err.code).toBe(code)
     }
+  })
+  it('waits and retries when the bridge is busy (429), then gives up', async () => {
+    const waits = []
+    let n = 0
+    const busyThenOk = async req => ++n < 3 ? new Response('{"error":"too many name lookups still running; retry shortly"}', { status: 429 }) : ok('fine', { 'x-mote-url': req.url })
+    const r = await send(checkRequest({ url: 'https://archive.org/a' }, HOSTS), HOSTS, { bridge: busyThenOk, sleep: async ms => { waits.push(ms) } })
+    expect(r.body).toBe('fine')
+    expect(waits).toEqual([300, 1000])
+    const always = async () => new Response('{"error":"8 fetches already in flight"}', { status: 429 })
+    const err = await send(checkRequest({ url: 'https://archive.org/a' }, HOSTS), HOSTS, { bridge: always, sleep: async () => {} }).catch(e => e)
+    expect(err.message).toMatch('try again shortly (8 fetches already in flight)')
+    const real = await send(checkRequest({ url: 'https://archive.org/a' }, HOSTS), HOSTS, { bridge: (() => { let k = 0; return async req => ++k < 2 ? new Response('', { status: 429 }) : ok('x', { 'x-mote-url': req.url }) })() })
+    expect(real.body).toBe('x') // the default wait
   })
   it('reads error bodies defensively', () => {
     expect(bridgeMessage('{"error":"blocked (lan)"}')).toBe('blocked (lan)')

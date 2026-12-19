@@ -75,6 +75,8 @@ describe('plugin-manifest: validation', () => {
   })
   it('checks identity fields', () => {
     for (const id of ['Org.example', 'example', 'org..x', 'org.' + 'x'.repeat(70), 'org.ex ample', 5]) expect(errs(base({ id })).join()).toMatch('"id"')
+    for (const id of ['con.example.x', 'nul.a', 'com1.x', 'lpt9.y', 'aux.b', 'prn.c']) expect(errs(base({ id })).join(), id).toMatch('Windows device name')
+    expect(errs(base({ id: 'console.example' }))).toEqual([])
     expect(errs(base({ name: '' })).join()).toMatch('"name" must be some text')
     expect(errs(base({ name: 'x'.repeat(41) })).join()).toMatch('longer than 40')
     expect(errs(base({ name: 'a\u0007b' })).join()).toMatch('control characters')

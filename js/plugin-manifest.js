@@ -106,6 +106,8 @@ export function validateManifest (json) {
   for (const k of Object.keys(json)) if (!KEYS.includes(k)) errors.push(`unknown field "${k}"`)
   if (json.mote !== 1) errors.push('"mote" must be 1 (the version of this standard)')
   if (typeof json.id !== 'string' || json.id.length > 64 || !ID.test(json.id)) errors.push('"id" must be a lowercase reverse-DNS name such as "org.example.search", at most 64 characters')
+  // the bridge stores a package as <id>.zip: a Windows device name there would not be a file
+  else if (/^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/.test(json.id.split('.')[0])) errors.push('"id" must not start with a Windows device name (con, prn, aux, nul, com0-9, lpt0-9)')
   text(errors, json.name, 'name', 40)
   if (!parseVersion(json.version)) errors.push('"version" must be a semantic version such as "1.2.0"')
   text(errors, json.description, 'description', 300)

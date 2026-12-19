@@ -70,8 +70,8 @@ describe('plugin-zip: round trip', () => {
   it('refuses to write an unsafe name', async () => {
     await expect(writeZip(files({ '../x': 'a' }))).rejects.toThrow('unsafe')
   })
-  it('skips directory entries and finds the end record past a comment', async () => {
-    const { entries } = await readZip(rawZip([{ name: 'lib/', data: '' }, { name: 'lib/a.js', data: 'A' }], { comment: 'hi there' }))
+  it('skips directory entries', async () => {
+    const { entries } = await readZip(rawZip([{ name: 'lib/', data: '' }, { name: 'lib/a.js', data: 'A' }]))
     expect([...entries.keys()]).toEqual(['lib/a.js'])
     await expect(readZip(rawZip([{ name: '../', data: '' }]))).rejects.toThrow('unsafe entry name')
   })
@@ -127,7 +127,7 @@ describe('plugin-zip: trusts nothing in the archive', () => {
     const renamed = rawZip([{ name: 'a.js', data: 'x', lname: 'b.js' }])
     await expect(readZip(renamed)).rejects.toThrow('damaged header')
     const method = rawZip([{ name: 'a.js', data: 'x', lmethod: 8 }])
-    await expect(readZip(method)).rejects.toThrow('damaged header')
+    await expect(readZip(method)).rejects.toThrow('disagrees with the directory')
   })
   it('refuses a damaged directory', async () => {
     const z = rawZip([{ name: 'a.js', data: 'x' }])
@@ -138,5 +138,49 @@ describe('plugin-zip: trusts nothing in the archive', () => {
     const badName = rawZip([{ name: 'a.js', data: 'x' }])
     badName[badName.length - 22 - 4] = 0xff // last byte of the central name: invalid UTF-8
     await expect(readZip(badName)).rejects.toThrow()
+  })
+})
+
+describe('plugin-zip: what the bridge refuses is refused here too', () => {
+  const ok = { name: 'a.js', data: 'x' }
+  const fails = async (list, why, opts) => expect(readZip(rawZip(list, opts))).rejects.toThrow(why)
+  it('refuses an archive comment or bytes after the end record', async () => {
+    await fails([ok], 'archive comment', { comment: 'hi' })
+    const z = rawZip([ok])
+    const padded = new Uint8Array(z.length + 1); padded.set(z)
+    await expect(readZip(padded)).rejects.toThrow('not a zip file')
+  })
+  it('refuses colons and names differing only in case or a trailing slash', async () => {
+    await fails([{ name: 'a:b.js', data: 'x' }], 'unsafe entry name')
+    await fails([ok, { name: 'A.js', data: 'y' }], 'appears twice')
+    await fails([{ name: 'lib/', data: '' }, { name: 'LIB/', data: '' }], 'appears twice')
+    await fails([{ name: 'lib', data: 'x' }, { name: 'lib/', data: '' }], 'appears twice')
+  })
+  it('refuses a name that is both a file and a folder', async () => {
+    await fails([{ name: 'lib', data: 'x' }, { name: 'lib/a.js', data: 'y' }], 'both a file and a folder')
+    await fails([{ name: 'Lib/a.js', data: 'y' }, { name: 'lib', data: 'x' }], 'both a file and a folder')
+  })
+  it('refuses local headers that disagree with the directory, data descriptors and entries out of order', async () => {
+    await fails([{ name: 'a.js', data: 'x', lmethod: 8 }], 'disagrees with the directory')
+    const z = rawZip([{ name: 'a.js', data: 'xx' }, { name: 'b.js', data: 'yy' }])
+    // swap the two directory records: entry data no longer in directory order
+    const dv = new DataView(z.buffer)
+    const end = z.length - 22
+    const cd = dv.getUint32(end + 16, true)
+    const rec = 46 + 4
+    const first = z.slice(cd, cd + rec); const second = z.slice(cd + rec, cd + 2 * rec)
+    z.set(second, cd); z.set(first, cd + rec)
+    await expect(readZip(z)).rejects.toThrow('out of order')
+  })
+  it('refuses a crafted local header with a different size', async () => {
+    const z = rawZip([{ name: 'a.js', data: 'xyz' }])
+    new DataView(z.buffer).setUint32(22, 99, true) // local uncompressed size
+    await expect(readZip(z)).rejects.toThrow('disagrees with the directory')
+  })
+  it('writes zips that pass every rule', async () => {
+    const z = await writeZip(new Map([['plugin.json', te.encode('{}')], ['lib/a.js', te.encode('x'.repeat(400))], ['b.png', new Uint8Array(10)]]))
+    const { entries } = await readZip(z)
+    expect(entries.size).toBe(3)
+    expect(new DataView(z.buffer).getUint16(z.length - 2, true)).toBe(0) // no comment
   })
 })

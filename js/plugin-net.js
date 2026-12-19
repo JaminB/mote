@@ -13,7 +13,8 @@ export const NET_LIMITS = {
   timeout: 15000,
   timeoutMax: 30000,
   perMinute: 60,
-  concurrent: 4
+  // per plugin: the bridge's limits (8 fetches, 8 name lookups) are shared by every plugin and the page
+  concurrent: 2
 }
 // The request headers a plugin may set (the bridge forwards the same list and drops the rest).
 export const HEADERS = ['accept', 'accept-language', 'content-type', 'range', 'if-none-match', 'if-modified-since', 'x-requested-with', 'user-agent']
@@ -116,11 +117,12 @@ function shape (r, as) {
   return out
 }
 
+export const RETRY_429 = [300, 1000, 3000] // ms between tries after a 429
 const BRIDGE_ERRORS = {
   400: 'the bridge refused the request',
-  403: 'the bridge refused that address (not a public internet address, or a port it does not use)',
+  403: 'the bridge refused that address (it does not resolve to a public internet address, or uses a port it refuses)',
   413: 'the request is too large',
-  429: 'the bridge is busy with other requests',
+  429: 'the bridge is busy with other requests; try again shortly',
   502: 'the site could not be reached',
   504: 'the site did not answer in time'
 }
@@ -142,7 +144,16 @@ export function bridgeMessage (text) {
  */
 export async function send (req, hosts, senders) {
   if (senders.bridge) {
-    const res = await senders.bridge({ url: req.url, method: req.method, headers: req.headers, body: req.body ?? undefined, maxBytes: req.maxBytes, timeoutMs: req.timeoutMs })
+    const body = { url: req.url, method: req.method, headers: req.headers, body: req.body ?? undefined, maxBytes: req.maxBytes, timeoutMs: req.timeoutMs }
+    // 429: every fetch slot or name lookup of the bridge is busy (shared by all plugins): wait and retry
+    const sleep = senders.sleep || (ms => new Promise(resolve => setTimeout(resolve, ms)))
+    let res = await senders.bridge(body)
+    for (const wait of RETRY_429) {
+      if (res.status !== 429) break
+      await res.text().catch(() => '')
+      await sleep(wait)
+      res = await senders.bridge(body)
+    }
     if (res.status !== 200) {
       const why = bridgeMessage(await res.text().catch(() => ''))
       throw new PluginError(res.status === 403 ? 'host' : 'failed', (BRIDGE_ERRORS[res.status] || 'the bridge answered ' + res.status) + (why ? ` (${why})` : ''))

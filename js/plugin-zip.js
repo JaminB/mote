@@ -42,7 +42,8 @@ const fail = msg => { throw new ZipError(msg) }
 export function safeName (name) {
   if (typeof name !== 'string' || !name || name.length > ZIP_LIMITS.nameLength) return false
   if (name.startsWith('/') || /^[A-Za-z]:/.test(name)) return false
-  if (/[\\\0]/.test(name) || /[\x00-\x1f\x7f]/.test(name)) return false // eslint-disable-line no-control-regex
+  // no backslash, colon (drive letters, NTFS streams) or control characters: the bridge refuses them too
+  if (/[\\:]/.test(name) || /[\x00-\x1f\x7f]/.test(name)) return false // eslint-disable-line no-control-regex
   const parts = name.split('/')
   return parts.every(p => p !== '' && p !== '.' && p !== '..')
 }
@@ -90,12 +91,10 @@ async function read (bytes, limits) {
   if (bytes.length > limits.bytes) fail(`the package is larger than ${limits.bytes / 1048576} MiB`)
   if (bytes.length < 22) fail('not a zip file')
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-  // the end-of-central-directory record: within the last 64 KiB + 22 bytes (the comment)
-  let end = -1
-  for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 22 - 65535); i--) {
-    if (dv.getUint32(i, true) === SIG_END) { end = i; break }
-  }
-  if (end < 0) fail('not a zip file')
+  // the end-of-central-directory record ends the file exactly: no archive comment, nothing after it
+  // (the bridge's plugin store refuses the same, so whatever installs here can be mirrored there)
+  const end = bytes.length - 22
+  if (dv.getUint32(end, true) !== SIG_END) fail('not a zip file (or it has an archive comment or bytes after its end)')
   const disk = dv.getUint16(end + 4, true)
   const cdDisk = dv.getUint16(end + 6, true)
   const countDisk = dv.getUint16(end + 8, true)
@@ -105,10 +104,15 @@ async function read (bytes, limits) {
   if (disk !== 0 || cdDisk !== 0 || countDisk !== count) fail('multi-part zip files are not supported')
   if (count === 0xffff || cdOffset === 0xffffffff) fail('zip64 archives are not supported')
   if (count > limits.entries) fail(`the package has more than ${limits.entries} entries`)
-  if (cdOffset + cdSize > end) fail('the zip directory is damaged')
+  if (cdOffset + cdSize !== end) fail('the zip directory is damaged')
 
   const entries = new Map()
   const spans = []
+  const seen = new Set() // names folded the way case-insensitive file systems see them
+  const files = []
+  const dirs = new Set()
+  const fold = n => n.toLowerCase().replace(/\/$/, '')
+  let lastLocal = -1
   let p = cdOffset
   let total = 0
   for (let k = 0; k < count; k++) {
@@ -127,9 +131,13 @@ async function read (bytes, limits) {
     try { name = new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(p + 46, p + 46 + nlen)) } catch { fail('an entry name is not valid text') }
     p += 46 + nlen + xlen + clen
     if (flags & 0x1 || flags & 0x40) fail(`"${name}" is encrypted`)
-    if (name.endsWith('/') && usize === 0) { if (!safeName(name.slice(0, -1))) fail(`unsafe entry name "${name}"`); continue }
+    if (seen.has(fold(name))) fail(`"${name}" appears twice (names differing only in case or a trailing / count as one)`)
+    seen.add(fold(name))
+    const parts = fold(name).split('/')
+    for (let i = 1; i < parts.length; i++) dirs.add(parts.slice(0, i).join('/'))
+    if (name.endsWith('/') && usize === 0) { if (!safeName(name.slice(0, -1))) fail(`unsafe entry name "${name}"`); dirs.add(fold(name)); continue }
     if (!safeName(name)) fail(`unsafe entry name "${name}"`)
-    if (entries.has(name)) fail(`"${name}" appears twice`)
+    files.push(name)
     if (method !== 0 && method !== 8) fail(`"${name}" uses a compression method other than stored or deflate`)
     if (csize === 0xffffffff || usize === 0xffffffff) fail('zip64 archives are not supported')
     total += usize
@@ -140,7 +148,12 @@ async function read (bytes, limits) {
     const lxlen = dv.getUint16(local + 28, true)
     const lname = bytes.subarray(local + 30, local + 30 + lnlen)
     if (lnlen !== nlen || new TextDecoder().decode(lname) !== name) fail(`"${name}" has a damaged header`)
-    if (dv.getUint16(local + 8, true) !== method) fail(`"${name}" has a damaged header`)
+    // flags, method, checksum and sizes exactly as in the directory (so no data descriptors), and
+    // entries stored in directory order
+    if (dv.getUint16(local + 6, true) !== flags || dv.getUint16(local + 8, true) !== method || dv.getUint32(local + 14, true) !== crc ||
+      dv.getUint32(local + 18, true) !== csize || dv.getUint32(local + 22, true) !== usize) fail(`"${name}" has a local header that disagrees with the directory`)
+    if (local <= lastLocal) fail(`"${name}" is out of order`)
+    lastLocal = local
     const start = local + 30 + lnlen + lxlen
     const stop = start + csize
     if (stop > cdOffset) fail(`"${name}" runs past the end of the data`)
@@ -160,6 +173,7 @@ async function read (bytes, limits) {
   // two entries sharing bytes is how some zip bombs and polyglots are built
   spans.sort((a, b) => a[0] - b[0])
   for (let i = 1; i < spans.length; i++) if (spans[i][0] < spans[i - 1][1]) fail(`"${spans[i][2]}" overlaps another entry`)
+  for (const f of files) if (dirs.has(fold(f))) fail(`"${f}" is both a file and a folder`)
   return { entries }
 }
 

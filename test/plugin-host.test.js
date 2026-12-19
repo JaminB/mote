@@ -374,6 +374,23 @@ describe('plugin host: the api table', () => {
     expect(deps.calls).toContainEqual(['refresh', 'x.y'])
   })
 
+  it('gives each plugin its own share of the bridge: at most 2 fetches at once per plugin', async () => {
+    const release = []
+    const deps = fakeDeps()
+    deps.net = { bridge: () => null, fetch: () => new Promise(resolve => release.push(() => resolve(new Response('x', { status: 200 })))) }
+    const m = validateManifest({ ...manifest(), contributes: {}, permissions: ['net'], hosts: ['archive.org'] }).manifest
+    const mk = id => buildApi({ id, name: id, manifest: m, granted: new Set(m.permissions) }, { ...deps, store: createPluginStore(null) })
+    const a = mk('org.a.x'); const b = mk('org.b.x')
+    const a1 = a['net.fetch'].fn({ url: 'https://archive.org/1' }); const a2 = a['net.fetch'].fn({ url: 'https://archive.org/2' })
+    await expect(a['net.fetch'].fn({ url: 'https://archive.org/3' })).rejects.toThrow('more than 2 requests at once')
+    const b1 = b['net.fetch'].fn({ url: 'https://archive.org/4' }) // another plugin is not starved
+    for (const r of release) r()
+    expect((await Promise.all([a1, a2, b1])).map(r => r.body)).toEqual(['x', 'x', 'x'])
+    const a3 = a['net.fetch'].fn({ url: 'https://archive.org/5' }) // slots are given back
+    release.at(-1)()
+    expect((await a3).body).toBe('x')
+  })
+
   it('fetches only declared hosts and keeps to the rate limit', async () => {
     const deps = fakeDeps()
     let t = 0
