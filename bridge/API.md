@@ -74,6 +74,41 @@ torrent (in the index), no peers are needed for metadata, even after eviction.
 Multi-file paths start with the torrent name (as WebTorrent does). Errors: `400` (bad input,
 or a file name this OS cannot store safely), `504` (no metadata within 60 s).
 
+**Trackers.** Every tracker the bridge hands to librqbit, from a magnet, a `.torrent` (uploaded or
+downloaded) or the stored index, is checked first, with the same address rules as
+[`POST /fetch`](#outbound-fetch-post-tokenfetch). A tracker is kept only if: its scheme is `http`,
+`https` or `udp` (the only ones librqbit announces to; `ws`/`wss` are dropped); it has no
+credentials; it has a port (udp needs one; http/https ports on the refused-port list are dropped);
+its host is a public IP literal or a dotted name that is not `localhost` or `*.localhost` (single
+labels such as `nas` and numeric spellings such as `udp://2130706433:6969` are dropped); and
+every address the name resolves to is public and not this machine. A name that does not resolve
+within the deadline is dropped as well (fail closed: librqbit could not announce to it at that
+moment either, and re-adding the magnet later checks it again). Names are resolved concurrently,
+all within 3 s per add, so adding a torrent is never held up longer than that; at most 32 trackers
+per torrent are kept.
+
+Refused trackers are dropped silently: they are not given to librqbit (for a magnet not even
+while it fetches metadata), not stored, and not in the `announce`/`magnet` the bridge returns.
+The bridge prints one line with the count; the page gets no error. At every start-up the stored
+trackers of every torrent are checked again (one resolution pass, same 3 s deadline), and a
+torrent librqbit restored with a tracker that no longer passes is reloaded without it.
+
+Consequences: a private tracker on your own LAN (or on this machine) is never used by the bridge.
+There is no switch for it.
+
+Limit, in plain words: the check happens when the tracker is added and at each start-up. librqbit
+resolves the name again on every announce and offers no way to pin the address or supply a
+resolver, so a tracker name whose DNS answers with a public address when checked and with a
+local one later (DNS rebinding) still makes the bridge announce to that local address until the
+next start-up. For the same reason a torrent restored by librqbit after a hard kill may announce
+once with its old trackers before the start-up check drops it. Peers that trackers, the DHT or
+other peers report are not filtered: the bridge may open BitTorrent connections to private
+addresses they name.
+
+An `http(s)://` `.torrent` URL is now downloaded under the `/fetch` rules (public addresses only,
+redirects checked, at most 8 MiB, 30 s) instead of by librqbit: a URL on the LAN or this machine
+is refused with `400` and the `/fetch` block message.
+
 ### `GET /{token}/state`
 
 The cache and every known torrent. This is how the page lists cached and kept content after

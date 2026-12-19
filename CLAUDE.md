@@ -136,6 +136,7 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 ssdp.rs renderer discovery: parse + accept (tested), thin UDP code
                 tickets.rs stream tickets + the tokenless route's checks (tested)
                 plugins.rs plugin packages: zip validation, <data>/plugins store (tested)
+                trackers.rs tracker check before librqbit: resolve with a deadline, keep public only
 test/           vitest unit tests, one file per module
 scripts/build.mjs   copies the site into dist/
 scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by hand; PNGs are committed)
@@ -157,7 +158,7 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
   `parse_range`, and the cache's `plan`, `pick_evictions`, `file_ranges`, `resolve_dirs`,
   `component_ok` in `cache.rs` / `paths.rs`, the library's `merge`, `parse_item`, `parse_file` in `library.rs`, `check_url`, `v4_public`, `v6_public`,
   `filter_headers`, `redirect` in `netguard.rs`, `accept` in `ssdp.rs`, `Tickets`, `stream_host_ok`, `peer_ok` in
-  `tickets.rs`, `validate` in `plugins.rs`) and unit-test those. Build zip fixtures in the test
+  `tickets.rs`, `validate` in `plugins.rs`, `tracker_target` / `decide_trackers` in `netguard.rs`) and unit-test those. Build zip fixtures in the test
   (`plugins::testzip`). Fetch tests run against an in-process `127.0.0.1` server; tests never bind `0.0.0.0` and
   never send multicast. Do not try to construct the whole `App` in a test.
 * **Browser-bound code** is verified by running it: start the page and bridge, open it in
@@ -204,6 +205,11 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   `lan: true` fetch can then reach that address and port. Fetch cannot recognise a router answering on its WAN
   address from inside (hairpin), nor IPv4 subnet neighbours of a machine with a public IPv4. Quotas (8 fetches,
   8 lookups, one discovery, 16 tickets) are bridge-wide; per-plugin fairness is the page's job.
+* Trackers (`trackers.rs`, decisions in `netguard.rs`): only trackers whose addresses are all public are handed
+  to librqbit or stored, checked at add and at each start-up. Not binding: librqbit 9.1 resolves tracker names
+  itself on every announce with no hook to pin them, so DNS rebinding after the check still reaches a local
+  address until the next start-up. Peer addresses from trackers, DHT and PEX are not filtered. A tracker on the
+  user's own LAN is never used (no opt-out).
 * In-page WebTorrent needs a secure context; on plain http (e.g. a phone on the LAN) only the
   bridge works, and Fix audio is unavailable. The service worker needs one too, so there the page is not
   installable and does not work offline.

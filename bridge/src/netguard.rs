@@ -293,6 +293,100 @@ pub fn local_or_on_link(dest: IpAddr, local: Option<IpAddr>) -> bool {
     }
 }
 
+/// Trackers per torrent that are checked and handed to librqbit; the rest are dropped.
+pub const MAX_TRACKERS: usize = 32;
+
+/// Where a tracker URL would make librqbit send its announces, before any resolution.
+#[derive(Debug, PartialEq, Eq, Hash, Clone)]
+pub enum TrackerTarget {
+    Addr(SocketAddr),
+    Name(String, u16),
+}
+
+/// Form of one tracker URL: `http`, `https` or `udp` (the only schemes librqbit 9.1 announces
+/// to), no credentials, an explicit or default port (not on the refused-port list for http/https),
+/// and a host that is a public IP literal or a dotted name that is not `localhost`. `udp:` is not a
+/// special scheme for the URL standard, so its host is not normalised: a host that parses as an IP,
+/// or whose last label is numeric (`2130706433`, `0x7f.1`, `127.1`, which the OS resolver reads
+/// as addresses), is treated as an address spelling and judged or refused here.
+pub fn tracker_target(raw: &str) -> Result<TrackerTarget, &'static str> {
+    let url = Url::parse(raw.trim()).map_err(|_| "not a URL")?;
+    let scheme = url.scheme();
+    if !matches!(scheme, "http" | "https" | "udp") {
+        return Err("scheme");
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("credentials");
+    }
+    let port = url.port_or_known_default().ok_or("no port")?;
+    if port == 0 || (scheme != "udp" && !port_ok(port)) {
+        return Err("port");
+    }
+    let literal = |ip: IpAddr| {
+        if ip_public(ip) {
+            Ok(TrackerTarget::Addr(SocketAddr::new(ip, port)))
+        } else {
+            Err("address")
+        }
+    };
+    match url.host() {
+        None => Err("no host"),
+        Some(url::Host::Ipv4(v4)) => literal(IpAddr::V4(v4)),
+        Some(url::Host::Ipv6(v6)) => literal(IpAddr::V6(v6)),
+        Some(url::Host::Domain(d)) => {
+            let d = d.strip_suffix('.').unwrap_or(d).to_ascii_lowercase();
+            if let Ok(ip) = d.parse::<IpAddr>() {
+                return literal(ip);
+            }
+            let last = d.rsplit('.').next().unwrap_or("");
+            if last.bytes().all(|b| b.is_ascii_digit()) || last.starts_with("0x") {
+                return Err("address spelling");
+            }
+            if d == "localhost" || d.ends_with(".localhost") || !d.contains('.') {
+                return Err("local name");
+            }
+            Ok(TrackerTarget::Name(d, port))
+        }
+    }
+}
+
+/// After resolution: every address public and none of them this machine (or its IPv6 link).
+/// `None` (did not resolve, or not in time) is refused too.
+pub fn tracker_addrs_ok(
+    addrs: Option<&[SocketAddr]>,
+    is_self: &dyn Fn(&SocketAddr) -> bool,
+) -> bool {
+    addrs.is_some_and(|a| !a.is_empty() && a.iter().all(|x| ip_public(x.ip()) && !is_self(x)))
+}
+
+/// Split a tracker list into the ones librqbit may use, given what each name resolved to.
+/// Order is kept, duplicates removed, at most `MAX_TRACKERS` kept. Returns (kept, refused count).
+pub fn decide_trackers(
+    list: &[String],
+    resolved: &std::collections::HashMap<TrackerTarget, Vec<SocketAddr>>,
+    is_self: &dyn Fn(&SocketAddr) -> bool,
+) -> (Vec<String>, usize) {
+    let mut kept: Vec<String> = Vec::new();
+    let mut refused = 0;
+    for t in list {
+        if kept.contains(t) {
+            continue;
+        }
+        let ok = kept.len() < MAX_TRACKERS
+            && match tracker_target(t) {
+                Ok(TrackerTarget::Addr(a)) => tracker_addrs_ok(Some(&[a]), is_self),
+                Ok(n) => tracker_addrs_ok(resolved.get(&n).map(Vec::as_slice), is_self),
+                Err(_) => false,
+            };
+        if ok {
+            kept.push(t.clone());
+        } else {
+            refused += 1;
+        }
+    }
+    (kept, refused)
+}
+
 pub fn same_origin(a: &Url, b: &Url) -> bool {
     a.scheme() == b.scheme()
         && a.host() == b.host()
@@ -895,6 +989,156 @@ mod tests {
             )),
             400
         );
+    }
+
+    #[test]
+    fn tracker_forms() {
+        let ok = |t: &str| tracker_target(t).is_ok();
+        let why = |t: &str| tracker_target(t).unwrap_err();
+        assert_eq!(
+            tracker_target("udp://tracker.opentrackr.org:1337/announce"),
+            Ok(TrackerTarget::Name("tracker.opentrackr.org".into(), 1337))
+        );
+        assert_eq!(
+            tracker_target("https://Tracker.Example.org/announce"),
+            Ok(TrackerTarget::Name("tracker.example.org".into(), 443))
+        );
+        assert_eq!(
+            tracker_target("http://93.184.216.34:6969/announce"),
+            Ok(TrackerTarget::Addr("93.184.216.34:6969".parse().unwrap()))
+        );
+        assert_eq!(
+            tracker_target("udp://93.184.216.34:6969"),
+            Ok(TrackerTarget::Addr("93.184.216.34:6969".parse().unwrap())),
+            "udp literal, opaque host"
+        );
+        assert!(ok("udp://[2606:4700::1111]:80"));
+        assert!(ok("http://t.example.org./announce"), "trailing dot");
+        // Loopback, private, link-local, CGNAT, unique-local, mapped.
+        for t in [
+            "http://127.0.0.1/announce",
+            "udp://127.0.0.1:6969",
+            "http://[::1]:80/a",
+            "udp://[::1]:6969",
+            "http://192.168.1.1:8080/a",
+            "udp://10.0.0.2:6969",
+            "http://172.16.5.4/a",
+            "http://169.254.169.254/latest",
+            "udp://100.64.1.1:6969",
+            "http://[fd00::1]/a",
+            "udp://[fe80::1]:6969",
+            "http://[::ffff:127.0.0.1]/a",
+            "udp://[::ffff:192.168.0.1]:1",
+            "http://0.0.0.0/a",
+        ] {
+            assert_eq!(why(t), "address", "{t}");
+        }
+        // Decimal, hex and short IPv4 spellings: normalised for http, refused as spellings for udp.
+        assert_eq!(why("http://2130706433/a"), "address");
+        assert_eq!(why("http://0x7f.1/a"), "address");
+        assert_eq!(why("udp://2130706433:6969"), "address spelling");
+        assert_eq!(why("udp://0x7f.1:6969"), "address spelling");
+        assert_eq!(why("udp://127.1:6969"), "address spelling");
+        assert_eq!(why("udp://0177.0.0.1:6969"), "address spelling");
+        for t in [
+            "http://localhost/a",
+            "udp://localhost:6969",
+            "http://tracker.localhost/a",
+            "udp://nas:6969",
+            "http://router/a",
+            "http://localhost./a",
+        ] {
+            assert_eq!(why(t), "local name", "{t}");
+        }
+        assert_eq!(why("http://user:pw@t.example.org/a"), "credentials");
+        assert_eq!(why("udp://user@t.example.org:6969"), "credentials");
+        for t in [
+            "ws://t.example.org/a",
+            "wss://t.example.org/a",
+            "ftp://t.example.org/a",
+            "file:///etc/passwd",
+            "dht://x",
+        ] {
+            assert_eq!(why(t), "scheme", "{t}");
+        }
+        assert_eq!(why("udp://t.example.org"), "no port");
+        assert_eq!(why("http://t.example.org:25/a"), "port");
+        assert_eq!(why("udp://t.example.org:0"), "port");
+        assert_eq!(why("not a url"), "not a URL");
+    }
+
+    #[test]
+    fn tracker_addresses_after_resolution() {
+        let a = |s: &str| s.parse::<SocketAddr>().unwrap();
+        let none = |_: &SocketAddr| false;
+        assert!(tracker_addrs_ok(Some(&[a("93.184.216.34:80")]), &none));
+        assert!(tracker_addrs_ok(
+            Some(&[a("93.184.216.34:80"), a("[2606:4700::1]:80")]),
+            &none
+        ));
+        assert!(
+            !tracker_addrs_ok(Some(&[a("93.184.216.34:80"), a("127.0.0.1:80")]), &none),
+            "any private refuses"
+        );
+        assert!(!tracker_addrs_ok(Some(&[a("192.168.1.2:80")]), &none));
+        assert!(!tracker_addrs_ok(Some(&[]), &none));
+        assert!(!tracker_addrs_ok(None, &none), "did not resolve");
+        let me = |x: &SocketAddr| {
+            x.ip() == "203.0.113.7".parse::<IpAddr>().unwrap()
+                || x.ip() == "93.184.216.99".parse::<IpAddr>().unwrap()
+        };
+        assert!(
+            !tracker_addrs_ok(Some(&[a("93.184.216.99:80")]), &me),
+            "this machine"
+        );
+    }
+
+    #[test]
+    fn deciding_a_mixed_list_keeps_exactly_the_public_ones() {
+        let a = |s: &str| s.parse::<SocketAddr>().unwrap();
+        let resolved: std::collections::HashMap<TrackerTarget, Vec<SocketAddr>> = [
+            (
+                TrackerTarget::Name("good.example.org".into(), 6969),
+                vec![a("93.184.216.34:6969")],
+            ),
+            (
+                TrackerTarget::Name("rebind.example.org".into(), 8080),
+                vec![a("127.0.0.1:8080")],
+            ),
+            (
+                TrackerTarget::Name("lan.example.org".into(), 80),
+                vec![a("192.168.1.10:80")],
+            ),
+        ]
+        .into_iter()
+        .collect();
+        let list: Vec<String> = [
+            "udp://good.example.org:6969/announce",
+            "http://rebind.example.org:8080/announce",
+            "http://lan.example.org/announce",
+            "udp://dead.example.org:6969",
+            "udp://127.0.0.1:6969",
+            "http://93.184.216.34/announce",
+            "udp://good.example.org:6969/announce",
+            "ws://good.example.org/",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let (kept, refused) = decide_trackers(&list, &resolved, &|_| false);
+        assert_eq!(
+            kept,
+            [
+                "udp://good.example.org:6969/announce",
+                "http://93.184.216.34/announce"
+            ]
+        );
+        assert_eq!(refused, 5, "duplicates are not counted");
+        let many: Vec<String> = (0..40)
+            .map(|i| format!("http://93.184.216.34/a{i}"))
+            .collect();
+        let (kept, refused) = decide_trackers(&many, &resolved, &|_| false);
+        assert_eq!((kept.len(), refused), (MAX_TRACKERS, 8));
     }
 
     #[test]

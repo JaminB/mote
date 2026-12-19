@@ -13,6 +13,7 @@ mod plugins;
 mod ssdp;
 mod store;
 mod tickets;
+mod trackers;
 
 use librqbit::{DhtSessionConfig, Session, SessionOptions, SessionPersistenceConfig};
 use std::{
