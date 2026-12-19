@@ -113,7 +113,8 @@ export function createPluginStore (backend) {
     },
     meta: {
       get: async k => (await be.get('pmeta', k)) ?? null,
-      set: (k, v) => be.put('pmeta', k, v)
+      set: (k, v) => be.put('pmeta', k, v),
+      delete: k => be.del('pmeta', k)
     }
   }
 }

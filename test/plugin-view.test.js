@@ -119,6 +119,11 @@ describe('plugin-view: render', () => {
   }
   const all = (el, tag) => el.all().filter(e => e.tagName === tag.toUpperCase())
 
+  it('an item with an empty meta list shows no stray "0"', () => {
+    const { r } = setup()
+    const el = render(check({ type: 'item', title: 'Chapter 1', number: '1', meta: [] }), r)
+    expect(el.textContent).toBe('1Chapter 1')
+  })
   it('builds Mote elements, text as text, links for routes and events for the rest', () => {
     const { r, emitted } = setup()
     const tree = check({

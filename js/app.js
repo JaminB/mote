@@ -2297,6 +2297,10 @@ function pluginDeps () {
   }
 }
 
+// pmeta keys are deleted when empty, so removing the last plugin or repository leaves nothing behind
+const emptyMeta = v => Array.isArray(v) ? !v.length : !Object.keys(v.agreed).length && !Object.keys(v.removed).length
+const saveMeta = (k, v) => emptyMeta(v) ? PL.store.meta.delete(k) : PL.store.meta.set(k, v)
+
 function setRate (r) {
   audio.defaultPlaybackRate = r
   audio.playbackRate = r
@@ -2549,7 +2553,7 @@ function offerPackage (pkg, source) {
       else await PL.host.install(pkg, { source, granted })
       PL.failed = null
       PL.sync = await mirrorInstall(diskTransport(), { id: m.id, sha256: pkg.sha256, zip: pkg.zip }, PL.sync)
-      await PL.store.meta.set('sync', PL.sync)
+      await saveMeta('sync', PL.sync)
       PL.offers = PL.offers.filter(o => o.id !== m.id)
       PL.results.clear()
       toast(`${m.name} ${m.version} ${cur ? 'updated' : 'installed'}`)
@@ -2574,7 +2578,7 @@ function removePlugin (row) {
     await PL.host.remove(row.id)
     if (clear) lib.clearAnnotations(row.id)
     PL.sync = await mirrorRemoval(diskTransport(), row.id, p?.rec.sha256 || '', PL.sync)
-    await PL.store.meta.set('sync', PL.sync)
+    await saveMeta('sync', PL.sync)
     PL.usage.delete(row.id)
     PL.gone = PL.gone.filter(x => x !== row.id)
     PL.results.clear()
@@ -2630,12 +2634,12 @@ async function addRepo (text) {
   if (PL.repos.some(r => r.repo.address === repo.address)) { toast('That repository is already added.'); return }
   const r = { address: repo.address, repo, list: null, error: null }
   PL.repos.push(r)
-  await PL.store.meta.set('repos', PL.repos.map(x => x.address))
+  await saveMeta('repos', PL.repos.map(x => x.address))
   loadRepo(r)
 }
 async function removeRepo (r) {
   PL.repos = PL.repos.filter(x => x !== r)
-  await PL.store.meta.set('repos', PL.repos.map(x => x.address))
+  await saveMeta('repos', PL.repos.map(x => x.address))
   showPlugins({ quiet: true })
 }
 async function installFromRepo (r, entry) {
@@ -2667,7 +2671,7 @@ async function syncPluginsDisk () {
     const local = PL.host.list().map(p => ({ id: p.id, version: p.rec.version, sha256: p.rec.sha256, zip: p.rec.zip }))
     const r = await runSync(t, local, PL.sync, compareVersions)
     PL.sync = r.memo
-    await PL.store.meta.set('sync', PL.sync)
+    await saveMeta('sync', PL.sync)
     PL.offers = r.offer; PL.gone = r.gone
     const sig = JSON.stringify([r.offer, r.gone])
     if (sig !== diskSig && parseRoute(location.hash).view === 'plugins' && $('#modal').hidden) showPlugins({ quiet: true })
@@ -2686,7 +2690,7 @@ async function keepGone (id) {
   if (!p) return
   delete PL.sync.agreed[id]
   PL.sync = await mirrorInstall(diskTransport(), { id, sha256: p.rec.sha256, zip: p.rec.zip }, PL.sync)
-  await PL.store.meta.set('sync', PL.sync)
+  await saveMeta('sync', PL.sync)
   PL.gone = PL.gone.filter(x => x !== id)
   showPlugins({ quiet: true })
 }

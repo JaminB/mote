@@ -20,12 +20,17 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
 5. **The page persists four things and nothing else:** the library index (localStorage keys under
    `mote:db:`: a manifest plus deflate-compressed segments, metadata only), the bridge pairing
    (`mote:bridge`), one IndexedDB database (`mote`) holding each torrent's full file list and
-   thumbnails, and one Cache Storage cache (`mote-shell`, written only by `sw.js`) holding copies of
+   thumbnails and, in the stores `plugins`, `pdata` and `pmeta`, installed plugin packages (checked by
+   `plugin-package.js` before they are stored), each plugin's settings and its own bounded data (5 MiB,
+   wiped on removal), added plugin repositories and the disk-copy bookkeeping, and one Cache Storage cache (`mote-shell`, written only by `sw.js`) holding copies of
    the page's own files and the vendored libraries exactly as the site served them. Never file
    contents: no torrent data, no WebTorrent stream response and no bridge response is ever cached.
    What may enter the cache is decided only by `decide()` in `js/swpolicy.js` (same origin, inside
    the scope, GET, no Range header, not under `webtorrent/`, a fixed list of shell paths), with a
-   test for every case; widening it needs a test for the case it admits. The old single blob
+   test for every case; widening it needs a test for the case it admits. Plugin code is never cached
+   or loaded as a page file: it lives only in IndexedDB and runs only in the sandbox (rule 10). The
+   database is opened without a version and upgraded by one only when a store is missing (`idb.js`,
+   tested from an older database keeping its data). The old single blob
    `mote:library:v1` is read for migration only. Changing the shape of the localStorage or
    IndexedDB data means a migration in `library.js` plus a test for it.
 6. **`KNOWN_TRACKERS` in `codec.js` is append-only.** The index is part of the share-link
@@ -58,6 +63,20 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    change it with the code.
 9. **Every change to the bridge's access rules (`host_allowed`, `origin_allowed`, the token
    check) needs a test for the accepting case and the rejecting case.**
+10. **Plugins are untrusted code, and the page is the boundary** (PLUGINS.md). Plugin code runs only in
+   a Worker inside an `allow-scripts`-only sandboxed iframe under the CSP in `plugin-sandbox.js`
+   (`connect-src 'none'`, no eval, workers from blob: only), after `lockdown()`; it is never evaluated
+   in the page, never given the DOM, the URL fragment, the bridge token or address, library storage or
+   Cache Storage. It reaches the page only through the RPC channel (`plugin-rpc.js`: size, rate and
+   in-flight limits, timeouts) and the API table in `plugin-api.js`, one permission per call; its UI is
+   a view tree checked by `plugin-view.js` and drawn with Mote's own components, text as text. Every
+   package passes `plugin-zip.js` / `plugin-package.js` / `plugin-manifest.js` before it is stored,
+   whatever its source (zip, repository, bridge disk), and nothing is installed or updated without the
+   consent dialog; an update that adds a permission or host asks again. Network access goes only to
+   declared https hosts (`plugin-net.js`), without credentials or referrer; through the bridge only via
+   `/fetch`, which refuses private addresses. `cast` and `lan` are reserved and refused. Never add an
+   API call without a permission, a limit and tests for the refusing case; never widen the sandbox or
+   the CSP; a change to any of these needs the hostile-plugin browser check (below) run again.
 
 ## Commands
 
@@ -108,12 +127,31 @@ js/cache.js     bridge cache: file/torrent states, warm/keep actions, have range
 js/engine.js    WebTorrent / bridge switch                    (browser-bound)
 js/bridge.js    makes the bridge look like WebTorrent         (browser-bound)
 js/fixaudio.js  ffmpeg.wasm chunked PCM audio for AC3/DTS     (browser-bound)
-js/app.js, ui.js  routing, views, theater, dock               (browser-bound)
+js/app.js, ui.js  routing, views, theater, dock, plugin glue   (browser-bound)
+js/plugin-zip.js       zip reader/writer with the package limits      (tested)
+js/plugin-manifest.js  plugin.json: validation, permissions, hosts, consent words, versions (tested)
+js/plugin-package.js   package checks, the worker script, assets   (tested)
+js/plugin-sandbox.js   sandboxed iframe + worker + CSP             (tested with a fake document; run in Chrome)
+js/plugin-runtime.js   lockdown + the `mote` API inside the worker (tested; lockdown verified in Chrome)
+js/plugin-rpc.js       the message channel: limits, timeouts, errors (tested)
+js/plugin-api.js       the host API table, one permission per call (tested)
+js/plugin-net.js       net.fetch: declared hosts, limits, direct or via the bridge's /fetch (tested)
+js/plugin-extract.js   parse.extract / links / text on an inert parser (tested)
+js/plugin-view.js      view trees: check + render with Mote's components (tested)
+js/plugin-store.js     plugins / pdata / pmeta in IndexedDB, storage quota (tested)
+js/plugin-host.js      install, update, remove, enable, start, crash, restart (tested end to end in Node)
+js/plugin-registry.js  contributions, media-type claims, what to classify (tested)
+js/plugin-repo.js      repositories: addresses, mote-plugins.json, assembling a package (tested)
+js/plugin-disksync.js  copies on the bridge's disk: reconcile, offers, removals (tested against a fake)
+js/plugin-page.js      the plugins section's decisions: consent, rows, results, classify pass (tested)
+plugins/        reference plugins (listed in mote-plugins.json), each with test/*.test.mjs; not shipped
+mote-plugins.json  makes this repository a plugin repository
 bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is the HTTP contract
                 api.rs routes + guard, store.rs cache runtime, cache.rs / paths.rs pure decisions (tested),
                 library.rs the page's library mirror: merge, limits, library.json (tested)
 test/           vitest unit tests, one file per module
-scripts/build.mjs   copies the site into dist/
+scripts/build.mjs   copies the site into dist/ (never plugins/ or test/)
+scripts/plugin.mjs  validate / pack plugins with the page's own checks (npm run plugins, part of check)
 scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by hand; PNGs are committed)
 .github/workflows/ci.yml   lint, test, coverage, build; deploys to GitHub Pages from main
 ```
@@ -129,6 +167,13 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
   lists manifest errors, `Page.getInstallabilityErrors` must be empty; reload with the server stopped to prove
   the shell comes from Cache Storage; serve `dist/` under a `/mote/` prefix as well, since base-path mistakes
   only show there. Never register or unregister a worker, or clear storage, on someone's real profile.
+* **Plugins**: the plugin-*.js modules are plain vitest. `test/pluginkit.js` runs a whole plugin in the
+  real host, RPC and runtime with a Node stand-in for the sandbox (`runPlugin`, `fakeDeps`); a plugin's own
+  tests use it (`plugins/*/test/*.test.mjs`). The Node stand-in is not a sandbox: the isolation itself
+  (CSP, opaque origin, lockdown of the real worker globals) is verified only in headless Chrome, with the
+  hostile plugin in `test/fixtures/hostile-plugin` installed from a zip on a port of your own; its tab
+  lists every escape it tried, and every line must say blocked. `test/fixtures/throws-plugin` shows the
+  page starting normally with a plugin that throws at load.
 * **Rust**: keep decisions in small pure functions (`host_allowed`, `origin_allowed`,
   `parse_range`, and the cache's `plan`, `pick_evictions`, `file_ranges`, `resolve_dirs`,
   `component_ok` in `cache.rs` / `paths.rs`, the library's `merge`, `parse_item`, `parse_file` in `library.rs`) and unit-test those. Do not try to construct the whole `App` in a test.
@@ -185,6 +230,14 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   but not atomically: a load cut off in the middle can leave files from two deploys until the next one.
   After the browser restarts the worker it no longer knows how an open page was loaded; that page's
   files then wait at most 3 s for the network before the saved copy is used.
+* Plugins: the sandbox, installs from a zip and from a repository served on loopback, live Internet Archive
+  and LibriVox searches, the audiobooks tab, settings, enable/disable and removal were run in headless
+  Chrome only (no bridge). Never run: anything against a real bridge (`/fetch`, the plugin store, disk
+  copies and offers are tested against fakes of the documented contract only), installing from github.com
+  or gitlab.com (GitLab's raw files may lack CORS), playback started from the audiobooks tab, and any
+  browser other than Chrome. Without the bridge a declared host that resolves to a private address is
+  reached directly (the browser's own Private Network Access checks are the only guard there). The
+  `cast`/`lan` permissions are reserved only. A plugin that crashed stays stopped until restarted.
 * Cache Storage: the shell is about 0.6 MB; after the first Fix audio the converter adds about 32 MB
   (`ffmpeg-core.wasm`), kept until the browser evicts it or site data is cleared. A file a deploy removes is
   deleted from the cache at the next re-check (the server answers 404).

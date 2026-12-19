@@ -2,7 +2,8 @@
 // collection, each with a torrent. Pure.
 
 exports.searchUrl = function (text) {
-  const terms = String(text).replace(/[()":\\]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200)
+  // every word must match (the Archive's default is any word); operators the user typed are just words
+  const terms = String(text).replace(/[()":\\]/g, ' ').replace(/\b(AND|OR|NOT)\b/g, ' ').trim().split(/\s+/).slice(0, 20).join(' AND ').slice(0, 300)
   const p = new URLSearchParams()
   p.set('q', '(' + terms + ') AND collection:librivoxaudio')
   for (const f of ['identifier', 'title', 'creator', 'btih', 'item_size']) p.append('fl[]', f)

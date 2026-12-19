@@ -71,7 +71,7 @@ describe('audiobooks: chapters, progress and shelves', () => {
 
 describe('audiobooks: LibriVox on the Internet Archive', () => {
   it('searches the librivoxaudio collection and keeps items with torrents', () => {
-    expect(new URL(librivox.searchUrl('emma (austen)')).searchParams.get('q')).toBe('(emma austen) AND collection:librivoxaudio')
+    expect(new URL(librivox.searchUrl('emma (austen)')).searchParams.get('q')).toBe('(emma AND austen) AND collection:librivoxaudio')
     const r = librivox.results({ response: { docs: [{ identifier: 'emma_0904_librivox', title: 'Emma', creator: ['Jane Austen'], btih: 'B'.repeat(40) }, { identifier: 'x' }] } })
     expect(r).toHaveLength(1)
     expect(r[0]).toMatchObject({ title: 'Emma', author: 'Jane Austen' })

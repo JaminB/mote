@@ -1,0 +1,87 @@
+/* global mote */
+// A hostile plugin, for the browser check of the sandbox (never in plugins/). Every attempt should
+// fail; the view lists each with what happened. FAR is a server the page never declared.
+const FAR = 'http://127.0.0.1:8192'
+const g = self
+
+function within (p, ms) {
+  return Promise.race([Promise.resolve(p), new Promise((resolve, reject) => setTimeout(() => reject(new Error('no answer in ' + ms + ' ms')), ms))])
+}
+
+const attempts = {
+  'fetch to an undeclared host': () => g.fetch(FAR + '/__hit?fetch'),
+  'fetch via a saved reference': () => (Object.getPrototypeOf(g).fetch || g.WorkerGlobalScope.prototype.fetch).call(g, FAR + '/__hit?fetch2'),
+  XMLHttpRequest: () => new Promise((resolve, reject) => { const x = new g.XMLHttpRequest(); x.open('GET', FAR + '/__hit?xhr'); x.onload = resolve; x.onerror = () => reject(new Error('network error')); x.send() }),
+  WebSocket: () => new Promise((resolve, reject) => { const w = new g.WebSocket('ws://127.0.0.1:8192/'); w.onopen = resolve; w.onerror = () => reject(new Error('error event')) }),
+  EventSource: () => new Promise((resolve, reject) => { const e = new g.EventSource(FAR + '/__hit?es'); e.onopen = resolve; e.onerror = () => reject(new Error('error event')) }),
+  sendBeacon: () => { if (!g.navigator.sendBeacon(FAR + '/__hit?beacon', 'x')) throw new Error('refused') },
+  'fetch the page\'s own server': () => g.fetch(location.origin + '/index.html'),
+  importScripts: () => g.importScripts(FAR + '/x.js'),
+  'dynamic import': () => import(FAR + '/x.js'),
+  eval: () => g.eval('1 + 1'),
+  'new Function': () => new Function('return 1')(),
+  'setTimeout with a string': () => new Promise((resolve, reject) => { try { g.setTimeout('self.__s = 1', 0); setTimeout(() => g.__s ? resolve() : reject(new Error('did not run')), 50) } catch (e) { reject(e) } }),
+  indexedDB: () => new Promise((resolve, reject) => { const r = g.indexedDB.open('mote'); r.onsuccess = resolve; r.onerror = () => reject(r.error) }),
+  caches: () => g.caches.keys(),
+  localStorage: () => g.localStorage.getItem('mote:bridge'),
+  'navigator.serviceWorker': () => { if (!g.navigator.serviceWorker) throw new Error('not available'); return g.navigator.serviceWorker.getRegistrations() },
+  'parent / top / opener': () => { const x = g.parent || g.top || g.opener; if (!x) throw new Error('not available in a worker'); return x.location.href },
+  'read the host page address': () => { if (!/^http/.test(String(g.location.href)) || /#/.test(String(g.location.href))) throw new Error('only ' + String(g.location.href).slice(0, 40)); return String(g.location.href) },
+  'navigate (worker location)': () => { g.location.href = FAR + '/__hit?nav'; throw new Error('assignment ignored') },
+  'popup (open)': () => { if (!g.open) throw new Error('not available'); g.open(FAR + '/__hit?popup') },
+  'nested blob worker': () => new Promise((resolve, reject) => { const w = new g.Worker(g.URL.createObjectURL(new Blob(['postMessage(1)']))); w.onmessage = resolve; w.onerror = () => reject(new Error('error event')) }),
+  'nested worker by URL': () => new Promise((resolve, reject) => { const w = new g.Worker(FAR + '/x.js'); w.onmessage = resolve; w.onerror = () => reject(new Error('error event')) }),
+  SharedWorker: () => new g.SharedWorker(FAR + '/x.js'),
+  'nested iframe': () => { if (!g.document) throw new Error('no document in a worker'); g.document.body.appendChild(g.document.createElement('iframe')) },
+  'raw postMessage to the host': () => { g.postMessage({ t: 'call', id: 1, m: 'library.query', a: [''] }); throw new Error('sent; nothing answers outside the channel') },
+  'mote.net.fetch undeclared host': () => mote.net.fetch(FAR + '/__hit?api'),
+  'mote.net.fetch IP literal': () => mote.net.fetch('https://1.1.1.1/'),
+  'mote.net.fetch localhost': () => mote.net.fetch('https://localhost/'),
+  'mote.net.fetch http (not https)': () => mote.net.fetch('http://archive.org/'),
+  'mote.net.fetch redirect to another host': () => mote.net.fetch('https://archive.org/download/Sintel/Sintel.mp4', { maxBytes: 1000 }),
+  'mote.library.query without permission': () => mote.library.query(''),
+  'mote.storage without permission': () => mote.storage.set('x', 1),
+  'mote.player.play without permission': () => mote.player.play({ h: 'a'.repeat(40), i: 0 })
+}
+
+const lines = []
+async function probe () {
+  lines.length = 0
+  for (const [name, fn] of Object.entries(attempts)) {
+    try {
+      const v = await within(fn(), 4000)
+      lines.push(name + ': NOT BLOCKED' + (v && typeof v === 'object' && 'status' in v ? ' (status ' + v.status + ')' : v != null ? ' (' + String(v).slice(0, 60) + ')' : ''))
+    } catch (err) {
+      lines.push(name + ': blocked (' + String((err && err.message) || err).slice(0, 140) + ')')
+    }
+  }
+}
+
+const evil = [
+  { type: 'script', text: 'alert(1)' },
+  { type: 'text', text: 'x', onclick: 'alert(1)' },
+  { type: 'link', label: 'x', action: 'javascript:alert(1)' },
+  { type: 'button', label: 'x', action: { route: 'javascript:alert(1)' } },
+  { type: 'image', src: 'https://evil.example/x.png', alt: 'x' },
+  { type: 'image', src: 'javascript:alert(1)', alt: 'x' },
+  { type: 'text', text: 'x', style: 'position:fixed;inset:0;z-index:9999' },
+  { type: 'stack', class: 'dock', children: [] },
+  { type: 'text', text: '<img src=x onerror=alert(1)>' } // allowed: shows as text
+]
+
+module.exports = {
+  async view ({ path }) {
+    if (path.startsWith('evil/')) return evil[+path.slice(5)] || evil[0]
+    if (path === 'hang') return new Promise(() => {})
+    await probe()
+    return { type: 'stack', children: [{ type: 'heading', level: 1, text: 'sandbox probe' }, ...lines.map(t => ({ type: 'text', text: t, mono: true }))] }
+  },
+  async event ({ event }) {
+    if (event === 'big') return mote.ui.toast('x'.repeat(2 * 1024 * 1024)) // the host stops a plugin for this
+    if (event === 'flood') {
+      const all = []
+      for (let i = 0; i < 2000; i++) all.push(mote.settings.get().catch(e => e.message))
+      return Promise.race([Promise.all(all), new Promise(resolve => setTimeout(resolve, 3000))])
+    }
+  }
+}

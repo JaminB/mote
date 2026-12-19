@@ -157,6 +157,8 @@ describe('plugin-store', () => {
     expect(await s.meta.get('repos')).toBeNull()
     await s.meta.set('repos', ['github.com/a/b'])
     expect(await s.meta.get('repos')).toEqual(['github.com/a/b'])
+    await s.meta.delete('repos')
+    expect(await s.meta.get('repos')).toBeNull()
   })
 
   it('works on the IndexedDB backend', async () => {

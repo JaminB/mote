@@ -201,7 +201,7 @@ export function render (tree, ctx) {
         return h('div', { class: 'row' + (n.number != null ? ' trk' : '') + (n.current ? ' now' : '') },
           n.number != null ? h('span', { class: 'num' }, n.number) : h('div', { class: 'ficon' }, pic, !pic && icon(n.icon || 'file')),
           h('div', { class: 'rmain' }, main,
-            (n.subtitle || n.meta?.length) && h('div', { class: 'rs' }, n.subtitle && h('span', {}, n.subtitle), (n.meta || []).map(m => h('span', {}, m)))),
+            (n.subtitle || n.meta?.length > 0) && h('div', { class: 'rs' }, n.subtitle && h('span', {}, n.subtitle), (n.meta || []).map(m => h('span', {}, m)))),
           h('div', { class: 'ract' }, (n.actions || []).map(el)),
           n.progress != null && h('div', { class: 'bar' }, h('i', { style: { width: pct(n.progress) } })))
       }

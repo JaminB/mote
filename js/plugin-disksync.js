@@ -79,7 +79,10 @@ export async function runSync (t, local, memo, compare) {
 /** A plugin removed in this browser: delete the bridge copy, or remember to when it is reachable. */
 export async function mirrorRemoval (t, id, sha256, memo) {
   const m = { agreed: { ...(memo?.agreed || {}) }, removed: { ...(memo?.removed || {}) } }
+  const mirrored = id in m.agreed
   delete m.agreed[id]
+  // never copied to a bridge from here: nothing to remember (a copy put there from elsewhere is only offered)
+  if (!t && !mirrored) return m
   if (t) {
     try { await t.del(id); delete m.removed[id]; return m } catch (err) { if (err.status === 409) return m }
   }

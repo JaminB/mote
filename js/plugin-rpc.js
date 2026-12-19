@@ -4,7 +4,9 @@
 // floods the channel, sends something oversized, or does not answer the host in time.
 
 export const RPC_LIMITS = {
-  message: 1024 * 1024, // bytes of one message, measured as JSON
+  message: 1024 * 1024, // bytes of one message from the plugin, measured as JSON
+  // a host answer can be larger: net.fetch may hand back up to NET_LIMITS.responseMax (8 MiB) of text
+  result: 20 * 1024 * 1024,
   args: 6, // arguments of one call
   inFlight: 32, // the plugin's calls the host is still working on
   burst: 120, // calls in a burst...
@@ -91,7 +93,7 @@ export function createChannel ({ port, api, granted, hooks, limits = RPC_LIMITS,
     inFlight++
     try {
       const v = await entry.fn(...d.a)
-      if (sizeOf(v, limits.message) > limits.message) reply(d.id, false, new PluginError('limit', 'the result is too large'))
+      if (sizeOf(v, limits.result) > limits.result) reply(d.id, false, new PluginError('limit', 'the result is too large'))
       else reply(d.id, true, v === undefined ? null : v)
     } catch (err) {
       reply(d.id, false, err instanceof PluginError ? err : new PluginError('failed', err?.message || String(err)))

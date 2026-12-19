@@ -1,0 +1,14 @@
+{
+  "mote": 1,
+  "id": "test.mote.hostile",
+  "name": "Hostile test plugin",
+  "version": "1.0.0",
+  "description": "Not a real plugin: tries every way out of the sandbox and reports which were blocked. Used only for the browser check described in PLUGINS.md.",
+  "author": "Mote tests",
+  "license": "MIT",
+  "main": "main.js",
+  "files": ["main.js"],
+  "permissions": ["ui", "net"],
+  "hosts": ["archive.org"],
+  "contributes": { "tabs": [{ "id": "probe", "label": "probe" }] }
+}

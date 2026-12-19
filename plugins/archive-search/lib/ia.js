@@ -5,7 +5,8 @@ const FIELDS = ['identifier', 'title', 'creator', 'year', 'item_size', 'btih', '
 
 // Search terms as the user typed them, kept inside a group so they cannot change the filter.
 exports.searchUrl = function (text, page, extra) {
-  const terms = String(text).replace(/[()":\\]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200)
+  // every word must match (the Archive's default is any word); operators the user typed are just words
+  const terms = String(text).replace(/[()":\\]/g, ' ').replace(/\b(AND|OR|NOT)\b/g, ' ').trim().split(/\s+/).slice(0, 20).join(' AND ').slice(0, 300)
   const q = '(' + terms + ') AND mediatype:(movies OR audio)' + (extra ? ' AND ' + extra : '')
   const p = new URLSearchParams()
   p.set('q', q)

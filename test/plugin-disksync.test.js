@@ -93,7 +93,8 @@ describe('plugin-disksync: running against the bridge', () => {
     memo = await mirrorRemoval(b.t, 'a.x', 'A', memo)
     expect(memo).toEqual({ agreed: {}, removed: {} })
     expect(b.disk.size).toBe(0)
-    expect(await mirrorRemoval(null, 'a.x', 'A', null)).toEqual({ agreed: {}, removed: { 'a.x': 'A' } })
+    expect(await mirrorRemoval(null, 'a.x', 'A', null)).toEqual({ agreed: {}, removed: {} }) // never mirrored: leaves no trace
+    expect(await mirrorRemoval(null, 'a.x', 'A', { agreed: { 'a.x': 'A' }, removed: {} })).toEqual({ agreed: {}, removed: { 'a.x': 'A' } })
     expect(await mirrorRemoval(fakeBridgeStore({ failDel: ['a.x'] }).t, 'a.x', 'A', null)).toEqual({ agreed: {}, removed: { 'a.x': 'A' } })
     expect(await mirrorRemoval(fakeBridgeStore({ unavailable: true, failDel: ['a.x'] }).t, 'a.x', 'A', null)).toEqual({ agreed: {}, removed: {} })
   })

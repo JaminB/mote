@@ -69,9 +69,17 @@ describe('plugin-rpc: calls from the plugin', () => {
     await tick()
     expect(port.sent.map(m => m.e)).toEqual([{ code: 'limit', message: 'slow down' }, { code: 'failed', message: 'plain' }, { code: 'failed', message: 'str' }])
   })
+  it('answers with more than a plugin may send: a fetched page can exceed the message limit', async () => {
+    expect(RPC_LIMITS.result).toBeGreaterThan(8 * 1024 * 1024 * 2) // the largest response, escaped as JSON
+    const api = { page: { perm: null, fn: () => 'x'.repeat(300) } }
+    const { port, send } = setup({ api, limits: { ...RPC_LIMITS, message: 150, result: 1000 } })
+    send({ t: 'call', id: 1, m: 'page', a: [] })
+    await tick()
+    expect(port.sent[0]).toMatchObject({ t: 'ret', id: 1, ok: true })
+  })
   it('refuses a result that is too large, or one that cannot be sent', async () => {
     const api = { big: { perm: null, fn: () => 'x'.repeat(100) }, odd: { perm: null, fn: () => ({ bad: true }) } }
-    const { port, send } = setup({ api, limits: { ...RPC_LIMITS, message: 150 } })
+    const { port, send } = setup({ api, limits: { ...RPC_LIMITS, result: 150 } })
     send({ t: 'call', id: 1, m: 'big', a: [] })
     send({ t: 'call', id: 2, m: 'odd', a: [] })
     await tick()

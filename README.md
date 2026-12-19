@@ -45,6 +45,13 @@ The library blob is versioned (`v:2`); an older v1 library is migrated on first 
 the library before upgrading if it matters to you: a page from before this change cannot read
 a v2 library and replaces it with an empty one the next time it saves.
 
+## Plugins
+Plugins add search sources, tabs and media types (for example audiobooks): zip files, or folders in a git
+repository with a `mote-plugins.json`. Each runs in a sandbox with only the access you agree to when you
+install it, and is removed in one step. Open **plugins** at the top of the page. The standard, the API and
+the security model are in [PLUGINS.md](PLUGINS.md); this repository offers two reference plugins in
+`plugins/` (Internet Archive search, audiobooks).
+
 ## Install as an app
 On https (or localhost) the page is an installable app: an **install** link appears in the header when the
 browser offers it (Chrome, Edge, Android); on iPhone and iPad use Share, then Add to Home Screen. Installed,
@@ -151,7 +158,7 @@ Fix audio (OPFS) are unavailable on the phone; bridge playback works. Allow both
 
 ## Development
     npm ci
-    npm run check        # eslint + unit tests with enforced coverage + build dist/
+    npm run check        # eslint + unit tests with enforced coverage + plugin checks + build dist/
 
 Bridge: `cd bridge && cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo test --locked`.
 

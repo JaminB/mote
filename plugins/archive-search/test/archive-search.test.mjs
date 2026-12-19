@@ -14,7 +14,7 @@ describe('archive-search: the Internet Archive API', () => {
   it('builds a search that keeps the user\'s words inside their group', () => {
     const u = new URL(ia.searchUrl('sintel) OR (mediatype:texts', 2))
     expect(u.host).toBe('archive.org')
-    expect(u.searchParams.get('q')).toBe('(sintel OR mediatype texts) AND mediatype:(movies OR audio)')
+    expect(u.searchParams.get('q')).toBe('(sintel AND mediatype AND texts) AND mediatype:(movies OR audio)')
     expect(u.searchParams.getAll('fl[]')).toContain('btih')
     expect(u.searchParams.get('page')).toBe('2')
   })
