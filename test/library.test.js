@@ -1022,10 +1022,16 @@ describe('library: plugin annotations', () => {
     lib.upsert(H(1), { n: 'a', by: 'org.a.books' })
     lib.upsert(H(2), { n: 'b', by: 'org.a.books' })
     lib.upsert(H(3), { n: 'c' })
-    const e2 = lib.get(H(2)); e2.opened = e2.added + 1000 // opened later by the user
-    expect(lib.unopenedBy('org.a.books')).toEqual([H(1)])
+    // looking at an item's page (opening it from the plugin's button does that) is not using it: only
+    // playing it, marking it watched, or files of it on the bridge's disk count
+    lib.touch(H(2)); lib.get(H(2)).opened = lib.get(H(2)).added + 1000
+    expect(lib.unopenedBy('org.a.books')).toEqual([H(1), H(2)])
     lib.get(H(1)).pos = { 0: [5, 10, 1] }
+    expect(lib.unopenedBy('org.a.books')).toEqual([H(2)])
+    lib.get(H(2)).w = { 0: 1 }
     expect(lib.unopenedBy('org.a.books')).toEqual([])
+    delete lib.get(H(2)).w
+    expect(lib.unopenedBy('org.a.books', h => h === H(2))).toEqual([]) // cached or kept on the bridge
     await put({ v: 2, items: [{ h: H(4), by: 'org.a.books' }, { h: H(5), by: 'Not An Id' }, { h: H(6), by: 5 }] })
     await reload()
     expect(lib.get(H(4)).by).toBe('org.a.books')

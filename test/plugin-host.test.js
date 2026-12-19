@@ -198,6 +198,21 @@ describe('plugin host: a plugin end to end', () => {
     expect(b.spend()).toBe(false) // 3 in 10 s
   })
 
+  it('keeps trackers on its own hosts only with the trackers permission', async () => {
+    const own = 'http://bt1.archive.org:6969/announce'
+    const link = 'magnet:?xt=urn:btih:' + H + '&dn=x&tr=' + encodeURIComponent(own) + '&tr=' + encodeURIComponent('http://evil.example/a')
+    const perms = manifest().permissions.concat(['net', 'trackers'])
+    run = await runPlugin(files({ permissions: perms, hosts: ['*.archive.org'] }))
+    run.press()
+    await run.call('open', link)
+    expect(run.deps.calls.find(c => c[0] === 'open')[1]).toBe('magnet:?xt=urn:btih:' + H + '&dn=x&tr=' + encodeURIComponent(own))
+    run.close()
+    run = await runPlugin(files({ permissions: perms.filter(p => p !== 'trackers'), hosts: ['*.archive.org'] }))
+    run.press()
+    await run.call('open', link)
+    expect(run.deps.calls.find(c => c[0] === 'open')[1]).toBe('magnet:?xt=urn:btih:' + H + '&dn=x')
+  })
+
   it('refuses calls the plugin has no permission for', async () => {
     run = await runPlugin(files({ permissions: ['storage'], contributes: {} }))
     await expect(run.call('lib')).rejects.toThrow('permission "library.read" was not granted')

@@ -50,10 +50,16 @@ the page: Mote starts and works with every plugin crashed.
   most 200 characters and only those trackers that are on Mote's own public list (`KNOWN_TRACKERS` in
   `js/codec.js`). Other trackers, web seeds (`ws=`), `xs=`, `as=` and every other parameter are dropped,
   so a plugin can never make the engine contact a host it chose. A torrent already in the library is
-  opened as it is: nothing a plugin sends is merged into it.
+  opened as it is: nothing a plugin sends is merged into it. One opt-in exception: with the `trackers`
+  permission, up to 4 trackers per link whose host is one of the plugin's declared hosts stay too
+  (`http`, `https`, `udp` or `wss`; no IP address; matched like `net.fetch`, so `*.archive.org` covers
+  `bt1.archive.org`). Web seeds stay dropped either way: Mote never hands them to an engine
+  (`buildMagnet` carries trackers only, and the bridge's librqbit ignores `ws=` in a magnet).
 * **Additions are bounded and attributed.** `library.add` takes at most 20 items a minute and 200 a day
   per plugin; `cache.warm` / `keep` 10 a minute and 100 an hour. Items a plugin adds (or opens new)
-  remember which plugin added them; removing the plugin offers to remove those you never opened.
+  remember which plugin added them; removing the plugin offers to remove those you never used: never
+  played (no resume point), never marked watched, and nothing of them kept, warming or fully cached on
+  the bridge. Looking at an item's page does not count, since the plugin's own open button does that.
 
 ## Package
 
@@ -124,6 +130,7 @@ The install dialog shows each requested permission in these words.
 | `storage` | Keep up to 5 MiB of its own data in this browser. |
 | `ui` | Add its own tab, settings, buttons and short messages, drawn with Mote's own controls. |
 | `search` | Add results from its sources when you search. |
+| `trackers` | Torrents it offers may contact trackers on the sites listed below, which lets those sites see what you download. Needs `hosts` |
 | `media` | Sort library items into a new kind, which then moves out of its usual section. |
 
 Parsing HTML and XML (`mote.parse`) needs no permission.
@@ -262,11 +269,13 @@ plugin in the real host with a faked page (`runPlugin`, `fakeDeps`).
 Reference plugins:
 
 * `plugins/archive-search`: Internet Archive search (films and audio), results with the Archive's
-  torrents, descriptions read with `mote.parse.text`. Because links from plugins are reduced, these
-  torrents open without the Archive's own trackers (`bt1`/`bt2.archive.org`, plain http) and web seeds;
-  peers come from Mote's public trackers and, with the bridge, the DHT. The Archive seeds over
-  BitTorrent, not WebRTC, so in practice they play through the bridge. Allowing a plugin's own trackers
-  or web seeds on its declared hosts was considered and left out: a tracker learns who downloads what.
+  torrents, descriptions read with `mote.parse.text`. It asks for `trackers` with `*.archive.org`, so its
+  links keep the Archive's own trackers (`http://bt1.archive.org:6969/announce` and `bt2`, what the
+  items' `.torrent` files announce to; the metadata API does not list them, so they are written in the
+  plugin). Without them the Archive's torrents find no peers. Web seeds are not sent. The Archive seeds
+  over BitTorrent, not WebRTC, so in practice these play through the bridge. Searches ask only for items
+  with a torrent, most downloaded first (the Archive's default relevance put podcasts that mention a
+  film before the film).
 * `plugins/audiobooks`: an audiobook media type and tab: shelves by author or series, chapters, resume,
   playback speed, and LibriVox search on the Internet Archive.
 

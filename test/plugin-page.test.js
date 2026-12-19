@@ -70,7 +70,7 @@ describe('plugin-page: words', () => {
     expect(removeModel({ name: 'S', version: '1', storage: 0, annotated: 2 }).notes).toMatch('2 library items')
     expect(removeModel({ name: 'S', version: '1', storage: 0, annotated: 0 }).notes).toBeNull()
     expect(one.added).toBeNull()
-    expect(removeModel({ name: 'S', version: '1', storage: 0, annotated: 0, added: 3 }).added).toBe('Also remove the 3 items it added to the library that you never opened')
+    expect(removeModel({ name: 'S', version: '1', storage: 0, annotated: 0, added: 3 }).added).toBe('Also remove the 3 items it added to the library that you never played or kept')
     expect(removeModel({ name: 'S', version: '1', storage: 0, annotated: 0, added: 1 }).added).toMatch('the 1 item it')
   })
 })
@@ -195,5 +195,36 @@ describe('plugin-page: pictures', () => {
     for (const t of ['image/svg+xml', 'text/html', '', null, 'image/png2']) expect(imageType(t), String(t)).toBe(false)
     expect(safeImg('https://archive.org:444/x.png', ['archive.org'])).toBe(null)
     expect(safeImg('https://archive.org/x.png', ['archive.org'])).toBe('https://archive.org/x.png')
+  })
+})
+
+// The trackers permission: trackers on the plugin's own declared hosts may stay in its links
+describe('plugin-page: a plugin\'s own trackers, with the trackers permission', () => {
+  const H = 'f3f6bb15e1fd25d70cd8fa0771985134f6293003'
+  const own = { hosts: ['archive.org', '*.archive.org'], trackers: true }
+  const mag = (...tr) => 'magnet:?xt=urn:btih:' + H + '&dn=x' + tr.map(t => '&tr=' + encodeURIComponent(t)).join('') + '&ws=' + encodeURIComponent('https://archive.org/download/')
+  it('keeps trackers on its declared hosts (http, https, udp, wss), at most 4, and drops web seeds', () => {
+    const r = reduceMagnet(mag('http://bt1.archive.org:6969/announce', 'udp://bt2.archive.org:6969', 'https://ia.archive.org/a', 'wss://w.archive.org', 'http://bt9.archive.org/announce'), own)
+    expect(r.trackers).toEqual(['http://bt1.archive.org:6969/announce', 'udp://bt2.archive.org:6969', 'https://ia.archive.org/a', 'wss://w.archive.org'])
+    expect(r.magnet).not.toMatch('ws=')
+    expect(r.magnet).toMatch('tr=' + encodeURIComponent('http://bt1.archive.org:6969/announce'))
+  })
+  it('drops trackers off its hosts, on IP literals, with other schemes or credentials, and every one without the permission', () => {
+    const bad = ['http://evil.example/announce', 'http://127.0.0.1:6969/announce', 'http://[::1]/a', 'ws://bt1.archive.org/a', 'ftp://bt1.archive.org/a', 'http://u:p@bt1.archive.org/a', 'http://archive.org.evil.example/a', 'not a url']
+    expect(reduceMagnet(mag(...bad), own).trackers).toEqual([])
+    expect(reduceMagnet(mag('http://bt1.archive.org:6969/announce'), { hosts: own.hosts, trackers: false }).trackers).toEqual([])
+    expect(reduceMagnet(mag('http://bt1.archive.org:6969/announce')).trackers).toEqual([])
+  })
+  it('keeps Mote\'s own public trackers either way, and applies the same rule to share links', async () => {
+    const r = reduceMagnet(mag(KNOWN_TRACKERS[0], 'http://bt1.archive.org:6969/announce'), own)
+    expect(r.trackers).toEqual([KNOWN_TRACKERS[0], 'http://bt1.archive.org:6969/announce'])
+    const link = 'https://x.example/#' + encodeLink({ hash: H, name: '', trackers: ['http://bt1.archive.org:6969/announce', 'http://evil.example/a'] })
+    expect((await reduceLink(link, own))?.trackers).toEqual(['http://bt1.archive.org:6969/announce'])
+    expect((await reduceLink(link))?.trackers).toEqual([])
+  })
+  it('search results follow the same rule', () => {
+    const raw = { items: [{ title: 't', magnet: mag('http://bt1.archive.org:6969/announce', 'http://evil.example/a') }] }
+    expect(parseMagnet(searchResults(raw, own.hosts, 30, own).items[0].magnet).trackers).toEqual(['http://bt1.archive.org:6969/announce'])
+    expect(parseMagnet(searchResults(raw, own.hosts).items[0].magnet).trackers).toEqual([])
   })
 })

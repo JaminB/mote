@@ -128,6 +128,8 @@ export function checkAnnotation (data, manifest) {
  * -> { method: { perm, fn } }
  */
 export function buildApi (plugin, deps) {
+  // what links from this plugin may keep: its own trackers only with the `trackers` permission
+  const linkRules = () => ({ hosts: plugin.manifest.hosts, trackers: plugin.granted.has('trackers') })
   const { id, manifest } = plugin
   const limiter = createLimiter({ now: deps.now })
   let lastToast = -Infinity
@@ -223,7 +225,7 @@ export function buildApi (plugin, deps) {
         if (!isObj(item) || typeof item.magnet !== 'string' || item.magnet.length > 8192) throw bad('add needs { magnet } (a magnet link or info-hash)')
         if (item.name != null && (typeof item.name !== 'string' || item.name.length > LINK_NAME_MAX)) throw bad(`name must be text of at most ${LINK_NAME_MAX} characters`)
         // only the hash, a plain name and known public trackers reach the library (reduceMagnet)
-        const link = reduceMagnet(item.magnet)
+        const link = reduceMagnet(item.magnet, linkRules())
         if (!link) throw bad('not a magnet link or info-hash')
         if (!adds.spend()) throw new PluginError('limit', 'too many items added; at most 20 a minute and 200 a day')
         const r = deps.lib.add(link.magnet, (item.name != null ? plainName(item.name) : link.name) || null, id)
@@ -244,7 +246,7 @@ export function buildApi (plugin, deps) {
       perm: 'open',
       fn: async link => {
         if (typeof link !== 'string' || link.length > 8192) throw bad('open needs a magnet link, info-hash or share link')
-        const r = await reduceLink(link) // hash, plain name, known trackers only
+        const r = await reduceLink(link, linkRules()) // hash, plain name, known (and, with `trackers`, its own) trackers
         if (!r) throw bad('not a magnet link, info-hash or Mote share link')
         pressed('open works')
         if (!deps.open(r.magnet, id)) throw bad('not a magnet link, info-hash or Mote share link')

@@ -2,15 +2,15 @@
   "mote": 1,
   "id": "io.github.jaminb.archive-search",
   "name": "Internet Archive",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Search the Internet Archive's films and audio from Mote's search. Results that have a torrent can be opened or added to the library.",
   "author": "Mote",
   "license": "MIT",
   "homepage": "https://github.com/JaminB/mote/tree/main/plugins/archive-search",
   "main": "main.js",
   "files": ["main.js", "lib/ia.js", "README.md"],
-  "permissions": ["net", "search"],
-  "hosts": ["archive.org"],
+  "permissions": ["net", "search", "trackers"],
+  "hosts": ["archive.org", "*.archive.org"],
   "contributes": {
     "search": [{ "id": "items", "label": "internet archive" }]
   }

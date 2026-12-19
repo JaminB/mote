@@ -807,7 +807,11 @@ export function clearAnnotations (pid) {
 export const annotatedBy = pid => [...items.values()].filter(e => e.pa?.[pid] !== undefined).length
 // Items a plugin added (`by`, set by the page when a plugin adds or opens a torrent) that were never
 // opened or played since: what removing the plugin offers to remove with it.
-export const unopenedBy = pid => [...items.values()].filter(e => e.by === pid && e.opened <= e.added && !(e.pos && Object.keys(e.pos).length)).map(e => e.h)
+// Items a plugin added that the user never used: never played (no resume point), never marked
+// watched, and (onDisk, from the bridge's cache state) nothing of it cached or kept. Looking at its
+// page does not count: a plugin's own open button does that, so it cannot be the line.
+const used = o => !!(o && Object.keys(o).length)
+export const unopenedBy = (pid, onDisk = () => false) => [...items.values()].filter(e => e.by === pid && !used(e.pos) && !used(e.w) && !onDisk(e.h)).map(e => e.h)
 
 /* ------------------------------------------------------------ export/import */
 

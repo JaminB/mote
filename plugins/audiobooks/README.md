@@ -10,4 +10,5 @@ with its chapters, a resume button and the playback speed. *find on librivox* se
 public-domain recordings on the Internet Archive and adds them to the library.
 
 Asks for: `library.read`, `library.write` (adding LibriVox results), `media`, `ui`, `player.read`,
-`player.control` and `net` (only `archive.org`).
+`player.control`, `net` and `trackers` (`archive.org` and every site under it: LibriVox torrents
+need the Archive's own trackers, `bt1`/`bt2.archive.org`, to find peers).

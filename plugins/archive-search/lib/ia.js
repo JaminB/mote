@@ -7,9 +7,12 @@ const FIELDS = ['identifier', 'title', 'creator', 'year', 'item_size', 'btih', '
 exports.searchUrl = function (text, page, extra) {
   // every word must match (the Archive's default is any word); operators the user typed are just words
   const terms = String(text).replace(/[()":\\]/g, ' ').replace(/\b(AND|OR|NOT)\b/g, ' ').trim().split(/\s+/).slice(0, 20).join(' AND ').slice(0, 300)
-  const q = '(' + terms + ') AND mediatype:(movies OR audio)' + (extra ? ' AND ' + extra : '')
+  // only items with a torrent; most downloaded first (the default relevance puts podcasts that mention
+  // a film before the film)
+  const q = '(' + terms + ') AND mediatype:(movies OR audio) AND btih:*' + (extra ? ' AND ' + extra : '')
   const p = new URLSearchParams()
   p.set('q', q)
+  p.append('sort[]', 'downloads desc')
   for (const f of FIELDS) p.append('fl[]', f)
   p.set('rows', String(ROWS))
   p.set('page', String(page))
@@ -20,11 +23,13 @@ exports.searchUrl = function (text, page, extra) {
 const first = v => Array.isArray(v) ? v[0] : v
 const text = v => typeof first(v) === 'string' ? first(v).trim() : ''
 
-// Every archive.org item has a torrent. Mote keeps only the info-hash and the name of a link a plugin
-// hands it (and trackers from its own public list), so the Archive's trackers and web seeds are not
-// sent: peers come from Mote's default trackers and, with the bridge, the DHT.
+// The trackers every archive.org torrent announces to (read from the items' _archive.torrent files; the
+// metadata API does not list them). Mote keeps them only because this plugin has the `trackers`
+// permission and *.archive.org among its hosts; web seeds would be dropped, so none are sent.
+exports.TRACKERS = ['http://bt1.archive.org:6969/announce', 'http://bt2.archive.org:6969/announce']
 exports.magnet = function (doc) {
-  return 'magnet:?xt=urn:btih:' + doc.btih.toLowerCase() + '&dn=' + encodeURIComponent(text(doc.title) || doc.identifier)
+  return 'magnet:?xt=urn:btih:' + doc.btih.toLowerCase() + '&dn=' + encodeURIComponent(text(doc.title) || doc.identifier) +
+    exports.TRACKERS.map(t => '&tr=' + encodeURIComponent(t)).join('')
 }
 
 /** One page of results. -> { docs, more } (docs without a torrent are left out) */

@@ -19,6 +19,7 @@ export const PERMISSIONS = {
   storage: 'Keep up to 5 MiB of its own data in this browser.',
   ui: 'Add its own tab, settings, buttons and short messages, drawn with Mote’s own controls.',
   search: 'Add results from its sources when you search.',
+  trackers: 'Torrents it offers may contact trackers on the sites listed below, which lets those sites see what you download.',
   media: 'Sort library items into a new kind, which then moves out of its usual section.'
 }
 // Reserved for the casting seam (PLUGINS.md, "reserved"): known names, refused for now.
@@ -175,6 +176,7 @@ export function validateManifest (json) {
     if (new Set(hosts).size !== hosts.length) errors.push('"hosts" lists a host twice')
     if (hosts.length && !P.has('net')) errors.push('"hosts" needs the "net" permission')
     if (P.has('net') && !hosts.length) errors.push('the "net" permission needs at least one host in "hosts"')
+    if (P.has('trackers') && !hosts.length) errors.push('the "trackers" permission needs at least one host in "hosts"')
   }
 
   const contributes = contrib(json.contributes, P, errors)

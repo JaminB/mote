@@ -14,12 +14,18 @@ describe('archive-search: the Internet Archive API', () => {
   it('builds a search that keeps the user\'s words inside their group', () => {
     const u = new URL(ia.searchUrl('sintel) OR (mediatype:texts', 2))
     expect(u.host).toBe('archive.org')
-    expect(u.searchParams.get('q')).toBe('(sintel AND mediatype AND texts) AND mediatype:(movies OR audio)')
+    expect(u.searchParams.get('q')).toBe('(sintel AND mediatype AND texts) AND mediatype:(movies OR audio) AND btih:*')
     expect(u.searchParams.getAll('fl[]')).toContain('btih')
     expect(u.searchParams.get('page')).toBe('2')
   })
-  it('makes a magnet of the info-hash and title only (Mote drops anything else a plugin sends)', () => {
-    expect(ia.magnet(doc())).toBe('magnet:?xt=urn:btih:' + HASH + '&dn=Sintel')
+  it('makes a magnet with the Archive\'s own two trackers (what its torrents announce to) and no web seed', () => {
+    expect(ia.magnet(doc())).toBe('magnet:?xt=urn:btih:' + HASH + '&dn=Sintel' +
+      '&tr=' + encodeURIComponent('http://bt1.archive.org:6969/announce') + '&tr=' + encodeURIComponent('http://bt2.archive.org:6969/announce'))
+  })
+  it('ranks by downloads, so the item people mean comes before podcasts that mention it', () => {
+    const u = new URL(ia.searchUrl('sintel', 1))
+    expect(u.searchParams.getAll('sort[]')).toEqual(['downloads desc'])
+    expect(u.searchParams.get('q')).toMatch('btih:*')
   })
   it('keeps only items with an identifier and a torrent, and knows when there is more', () => {
     const r = ia.page({ response: { numFound: 45, docs: [doc(), doc({ btih: undefined }), doc({ identifier: '../x' }), null] } }, 1)

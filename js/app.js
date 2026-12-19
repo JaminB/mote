@@ -39,8 +39,8 @@ import { contributions, claimOf, leaves, toClassify } from './plugin-registry.js
 import { check as checkView, render as renderView } from './plugin-view.js'
 import { readCapped, bridgeMessage, RETRY_429 } from './plugin-net.js'
 import { parseRepo, listRepo, assemble, repoStatus, SUGGESTED as SUGGESTED_REPO } from './plugin-repo.js'
-import { runSync, mirrorInstall, mirrorRemoval, OFFER_TEXT } from './plugin-disksync.js'
-import { consentModel, rowModel, removeModel, searchResults, classifyPass, nextInTorrent, sizeWords, reduceLink, imageType, IMAGE_LIMITS } from './plugin-page.js'
+import { runSync, mirrorInstall, mirrorRemoval, OFFER_TEXT, diskSyncDue } from './plugin-disksync.js'
+import { consentModel, rowModel, removeModel, searchResults, classifyPass, nextInTorrent, sizeWords, reduceLink, linkRules, imageType, IMAGE_LIMITS } from './plugin-page.js'
 
 // An app launch (share target, or a protocol handler forced into the query) carries its data in
 // the query string. Move it into the fragment before anything else runs, so it never lingers in the
@@ -167,6 +167,9 @@ function refreshCache () {
   return C.loading
 }
 const cacheTorrent = hash => C.state?.torrents?.find(t => t.infoHash === hash) || null
+// kept, warmed or fully cached on the bridge: the user (or a plugin they pressed) wanted it there. A
+// partial file is not counted: reading a torrent's page for tags and pictures leaves those behind.
+const onDiskByChoice = hash => !!cacheTorrent(hash)?.files?.some(f => ['kept', 'keeping', 'warming', 'cached'].includes(fileState(f).state))
 const liveOf = hash => engine.mode === 'bridge' ? engine.liveStats(hash) : null
 function fileCache (hash, idx) {
   const f = cacheTorrent(hash)?.files?.[idx]
@@ -2312,7 +2315,7 @@ const saveMeta = (k, v) => emptyMeta(v) ? PL.store.meta.delete(k) : PL.store.met
 // A link from a plugin (search result, view action, mote.open), after a press: reduced to hash, plain
 // name and known trackers; an existing library item is opened as it is, a new one remembers the plugin.
 async function openFromPlugin (link, pid) {
-  const r = await reduceLink(link)
+  const r = await reduceLink(link, linkRules(PL.host?.get(pid)?.rec.granted))
   if (!r) return false
   if (!lib.has(r.hash)) lib.upsert(r.hash, { n: r.name || undefined, tr: extraTrackers(r.trackers), by: pid })
   lib.touch(r.hash)
@@ -2528,7 +2531,8 @@ async function loadProviderPage (s, text, rec, page) {
   rerenderProvider(s, text)
   try {
     const raw = await PL.host.call(s.pid, 'search', [{ provider: s.id, query: text, page }])
-    const res = searchResults(raw, PL.host.get(s.pid)?.rec.manifest.hosts || [])
+    const granted = PL.host.get(s.pid)?.rec.granted
+    const res = searchResults(raw, granted?.hosts || [], 30, linkRules(granted))
     rec.pages.push(...res.items.slice(0, Math.max(0, 300 - rec.pages.length))) // bounded memory per search
     rec.more = res.more && rec.pages.length < 300; rec.page = page; rec.err = null
   } catch (err) { rec.err = err.message || String(err) }
@@ -2638,7 +2642,7 @@ function removePlugin (row) {
   const also = model.added && h('input', { type: 'checkbox', id: 'prm-added' })
   const run = clear => async () => {
     const p = PL.host.get(row.id)
-    const drop = also?.checked ? lib.unopenedBy(row.id) : []
+    const drop = also?.checked ? lib.unopenedBy(row.id, onDiskByChoice) : []
     await PL.host.remove(row.id)
     if (clear) lib.clearAnnotations(row.id)
     for (const hh of drop) removeTorrent(hh, () => {})
@@ -2727,6 +2731,18 @@ function repoInfo (id) {
 const diskTransport = () => engine.mode === 'bridge' && C.state?.plugins?.available ? { list: bridgePlugins.list, put: bridgePlugins.put, del: bridgePlugins.del } : null
 let diskSyncing = false
 let diskSig = ''
+const diskSeen = { last: 0, key: '', view: '' }
+// called on every state poll and route change; diskSyncDue (plugin-disksync.js) decides
+function maybeSyncPluginsDisk () {
+  const key = diskTransport() ? 'on' : 'off'
+  const view = parseRoute(location.hash).view
+  const now = Date.now()
+  const due = diskSyncDue({ now, last: diskSeen.last, key, lastKey: diskSeen.key, view, lastView: diskSeen.view })
+  diskSeen.view = view
+  if (!due || !PL.host || diskSyncing) return
+  diskSeen.key = key; diskSeen.last = now
+  syncPluginsDisk()
+}
 async function syncPluginsDisk () {
   if (!PL.host || diskSyncing) return
   const t = diskTransport()
@@ -2784,7 +2800,7 @@ function settingsForm (row) {
 
 function pluginRow (p) {
   const ri = repoInfo(p.id)
-  const row = rowModel(p, { usage: PL.usage.get(p.id) || null, annotated: lib.annotatedBy(p.id), repo: ri, added: lib.unopenedBy(p.id).length })
+  const row = rowModel(p, { usage: PL.usage.get(p.id) || null, annotated: lib.annotatedBy(p.id), repo: ri, added: lib.unopenedBy(p.id, onDiskByChoice).length })
   const tid = 'pt-' + p.id.replace(/\W/g, '-')
   return h('section', { class: 'pitem', 'aria-labelledby': tid + '-n' },
     h('div', { class: 'phead' },
@@ -2888,6 +2904,7 @@ function showPlugins ({ quiet = false } = {}) {
 /* --------------------------------------------------------------------- boot */
 
 addEventListener('hashchange', route)
+addEventListener('hashchange', () => maybeSyncPluginsDisk())
 $('#skip').addEventListener('click', ev => { ev.preventDefault(); view.focus() })
 navigator.storage?.getDirectory?.().then(async r => { for await (const [n] of r.entries()) if (n.startsWith('fx-')) r.removeEntry(n).catch(() => {}) }).catch(() => {})
 const warned = new Set()
@@ -2953,7 +2970,7 @@ await refreshCache() // what is on disk, so the first view already marks it
 platform = await currentPlatform()
 renderMode()
 connectSync(C.state)
-syncPluginsDisk.at = Date.now(); syncPluginsDisk()
+maybeSyncPluginsDisk()
 // the search index is built when the page is idle, so the first search does not pay for it
 ;(window.requestIdleCallback || setTimeout)(() => lib.warmSearch())
 if (!engine.supported() && !location.hash.startsWith('#b=')) {
@@ -2976,7 +2993,7 @@ setInterval(async () => {
   if (C.state && (ss === 'off' || (ss === 'local') === !!L?.available)) connectSync(C.state)
   else if (L?.available) sync.remoteRev(L.rev)
   updateStoreLine()
-  if (Date.now() - (syncPluginsDisk.at || 0) > 60000) { syncPluginsDisk.at = Date.now(); syncPluginsDisk() }
+  maybeSyncPluginsDisk()
   const sig = (C.state?.torrents || []).map(t => t.infoHash + torrentSummary(t).mark + t.files.map(f => fileState(f).state).join('/')).join()
   const changed = sig !== C.sig
   const v = parseRoute(location.hash).view

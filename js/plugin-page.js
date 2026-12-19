@@ -15,35 +15,60 @@ const str = (v, max) => typeof v === 'string' && v.trim() ? v.replace(/\s+/g, ' 
  * link that comes from a plugin, by any path (search results, mote.open, library.add, view actions),
  * is reduced to the info-hash, a short plain name and only trackers in KNOWN_TRACKERS (the same public
  * list the share-link format uses). Mote's own engines add their default trackers; nothing else is kept.
+ *
+ * One exception, opt-in and shown at install: with the `trackers` permission (rules: { hosts, trackers:
+ * true }), up to OWN_TRACKERS_MAX trackers on the plugin's own declared hosts stay too (http, https,
+ * udp or wss; never an IP literal; no credentials). Web seeds stay dropped: Mote never hands them to
+ * an engine (buildMagnet carries trackers only, and librqbit's magnet parser ignores ws=).
  */
+export const OWN_TRACKERS_MAX = 4
+const ownTracker = (t, hosts) => {
+  let u
+  try { u = new URL(String(t)) } catch { return false }
+  if (!['http:', 'https:', 'udp:', 'wss:'].includes(u.protocol) || u.username || u.password) return false
+  return hostAllowed(u.hostname, hosts) // refuses IP literals
+}
 export const LINK_NAME_MAX = 200
 const KNOWN = new Map(KNOWN_TRACKERS.map(t => [t.replace(/\/+$/, ''), t]))
 export const plainName = s => String(s || '').replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, LINK_NAME_MAX)
-const reduced = (hash, name, trackers) => {
-  const tr = [...new Set((trackers || []).map(t => KNOWN.get(String(t).replace(/\/+$/, ''))).filter(Boolean))]
+const reduced = (hash, name, trackers, rules) => {
+  const own = rules?.trackers === true && Array.isArray(rules.hosts) && rules.hosts.length ? rules.hosts : null
+  const tr = []
+  let mine = 0
+  for (const t of trackers || []) {
+    const k = KNOWN.get(String(t).replace(/\/+$/, ''))
+    if (k) { if (!tr.includes(k)) tr.push(k); continue }
+    if (own && mine < OWN_TRACKERS_MAX && ownTracker(t, own) && !tr.includes(String(t))) { tr.push(String(t)); mine++ }
+  }
   const n = plainName(name)
   return { hash, name: n, trackers: tr, magnet: buildMagnet({ hash, name: n, trackers: tr }) }
 }
 
-/** A magnet link or info-hash from a plugin -> { hash, name, trackers, magnet } (reduced), or null. */
-export function reduceMagnet (text) {
+/**
+ * A magnet link or info-hash from a plugin -> { hash, name, trackers, magnet } (reduced), or null.
+ * rules: { hosts, trackers } of the plugin's grant (linkRules), or nothing for the strict form.
+ */
+export function reduceMagnet (text, rules) {
   if (typeof text !== 'string' || text.length > 8192) return null
   const s = text.trim()
   if (/^[0-9a-f]{40}$/i.test(s)) return reduced(s.toLowerCase(), '', [])
   const m = /^magnet:\?/i.test(s) ? parseMagnet(s) : null
-  return m ? reduced(m.hash, m.name, m.trackers) : null
+  return m ? reduced(m.hash, m.name, m.trackers, rules) : null
 }
 
+/** What a plugin's links may keep, from its grant: { hosts, trackers } for reduceMagnet / reduceLink. */
+export const linkRules = granted => ({ hosts: [...(granted?.hosts || [])], trackers: !!granted?.permissions?.includes('trackers') })
+
 /** reduceMagnet, and Mote share links (current `#<code>` and old `#m=`) decoded and reduced the same way. */
-export async function reduceLink (text) {
-  const m = reduceMagnet(text)
+export async function reduceLink (text, rules) {
+  const m = reduceMagnet(text, rules)
   if (m) return m
   if (typeof text !== 'string' || text.length > 8192) return null
   const s = text.trim()
   try {
-    if (/#m=/.test(s)) { const d = await decodeShare(s.slice(s.indexOf('#m=') + 3)); return reduced(d.hash, d.name, d.trackers) }
+    if (/#m=/.test(s)) { const d = await decodeShare(s.slice(s.indexOf('#m=') + 3)); return reduced(d.hash, d.name, d.trackers, rules) }
     const link = /^(?:https?:\/\/\S*)?#([A-Za-z0-9_-]{27,})$/.exec(s)
-    if (link) { const d = decodeLink(link[1]); return reduced(d.hash, d.name, d.trackers) }
+    if (link) { const d = decodeLink(link[1]); return reduced(d.hash, d.name, d.trackers, rules) }
   } catch { return null }
   return null
 }
@@ -145,13 +170,13 @@ export function rowModel (p, { usage = null, annotated = 0, repo = null, added =
  * https, images only from the plugin's declared hosts (or base64 data), a torrent is an info-hash.
  * raw: { items: [{ title, subtitle?, meta?: [texts], magnet?, link?, image?, size?, year? }], more? }
  */
-export function searchResults (raw, hosts, max = 30) {
+export function searchResults (raw, hosts, max = 30, rules) {
   const items = []
   for (const r of Array.isArray(raw?.items) ? raw.items.slice(0, max) : []) {
     if (!isObj(r)) continue
     const title = str(r.title, 200)
     if (!title) continue
-    const link = reduceMagnet(r.magnet)
+    const link = reduceMagnet(r.magnet, rules)
     const magnet = link?.magnet || null
     const hash = link?.hash || null
     items.push({
@@ -223,7 +248,7 @@ export function removeModel (row) {
     body: `${row.name} ${row.version}, its settings and its stored data (${sizeWords(row.storage)}) are deleted from this browser` +
       ', and its copy on the bridge’s disk when one is connected.',
     // items it added that were never opened since: offered for removal with it (a checkbox, off)
-    added: row.added > 0 ? `Also remove the ${row.added} ${row.added === 1 ? 'item' : 'items'} it added to the library that you never opened` : null,
+    added: row.added > 0 ? `Also remove the ${row.added} ${row.added === 1 ? 'item' : 'items'} it added to the library that you never played or kept` : null,
     notes: row.annotated > 0
       ? `It left notes on ${row.annotated} library ${row.annotated === 1 ? 'item' : 'items'} (such as which items are its media type). Keep them, in case you install it again, or clear them?`
       : null

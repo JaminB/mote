@@ -2,8 +2,8 @@
 
 A search provider: typing in Mote's search also searches the Internet Archive's films and audio
 (`mediatype:movies` or `audio`). Every archive.org item has a torrent; a result opens or is added to
-the library as a magnet link of its info-hash and title. Mote drops the trackers and web seeds of
-links a plugin hands it, so peers come from Mote's own trackers and, with the bridge, the DHT; the
-Archive seeds over BitTorrent, not WebRTC, so in practice these play through the bridge.
+the library as a magnet link with the Archive's two trackers (`bt1`/`bt2.archive.org`), which its
+torrents need to find peers; Mote keeps them because the plugin asks for `trackers`. Results are items
+with a torrent, most downloaded first.
 
-Asks for: `net` (only `archive.org`) and `search`.
+Asks for: `net` and `trackers` (`archive.org` and every site under it) and `search`.
