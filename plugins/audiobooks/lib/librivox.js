@@ -1,0 +1,27 @@
+// LibriVox recordings (public domain) are archived on the Internet Archive in the "librivoxaudio"
+// collection, each with a torrent. Pure.
+
+exports.searchUrl = function (text) {
+  const terms = String(text).replace(/[()":\\]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200)
+  const p = new URLSearchParams()
+  p.set('q', '(' + terms + ') AND collection:librivoxaudio')
+  for (const f of ['identifier', 'title', 'creator', 'btih', 'item_size']) p.append('fl[]', f)
+  p.set('rows', '25')
+  p.set('output', 'json')
+  return 'https://archive.org/advancedsearch.php?' + p.toString()
+}
+
+exports.results = function (json) {
+  const docs = json && json.response && Array.isArray(json.response.docs) ? json.response.docs : null
+  if (!docs) throw new Error('the Internet Archive sent an answer this plugin does not understand')
+  const one = v => Array.isArray(v) ? v[0] : v
+  return docs.filter(d => d && /^[\w.-]+$/.test(d.identifier || '') && /^[0-9a-f]{40}$/i.test(d.btih || '')).map(d => ({
+    id: d.identifier,
+    title: String(one(d.title) || d.identifier).slice(0, 200),
+    author: one(d.creator) ? String(one(d.creator)).slice(0, 100) : null,
+    size: Number.isFinite(d.item_size) ? d.item_size : null,
+    magnet: 'magnet:?xt=urn:btih:' + d.btih.toLowerCase() + '&dn=' + encodeURIComponent(String(one(d.title) || d.identifier)) +
+      '&tr=' + encodeURIComponent('http://bt1.archive.org:6969/announce') + '&tr=' + encodeURIComponent('http://bt2.archive.org:6969/announce') +
+      '&ws=' + encodeURIComponent('https://archive.org/download/')
+  }))
+}

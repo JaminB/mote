@@ -1,0 +1,22 @@
+{
+  "mote": 1,
+  "id": "io.github.jaminb.audiobooks",
+  "name": "Audiobooks",
+  "version": "1.0.0",
+  "description": "Audiobooks get their own tab: a shelf by author and series, chapters, resume where you stopped, and playback speed. Can search LibriVox's public-domain recordings on the Internet Archive.",
+  "author": "Mote",
+  "license": "MIT",
+  "homepage": "https://github.com/JaminB/mote/tree/main/plugins/audiobooks",
+  "main": "main.js",
+  "files": ["main.js", "lib/classify.js", "lib/books.js", "lib/librivox.js", "README.md"],
+  "permissions": ["library.read", "library.write", "media", "ui", "player.read", "player.control", "net"],
+  "hosts": ["archive.org"],
+  "contributes": {
+    "tabs": [{ "id": "books", "label": "audiobooks" }],
+    "media": [{ "id": "audiobook", "label": "audiobooks", "tab": "books", "from": ["music"] }],
+    "settings": [
+      { "key": "group", "label": "shelves by", "type": "select", "default": "author", "options": [{ "value": "author", "label": "author" }, { "value": "series", "label": "series" }] },
+      { "key": "rate", "label": "speed", "type": "select", "default": "1", "hint": "for books started from this tab", "options": [{ "value": "1", "label": "1×" }, { "value": "1.25", "label": "1.25×" }, { "value": "1.5", "label": "1.5×" }, { "value": "1.75", "label": "1.75×" }, { "value": "2", "label": "2×" }] }
+    ]
+  }
+}

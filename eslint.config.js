@@ -7,5 +7,8 @@ export default [
   { files: ['js/**/*.js'], languageOptions: { globals: globals.browser } },
   // the service worker is a classic script (it importScripts() WebTorrent's vendored worker)
   { files: ['sw.js'], languageOptions: { sourceType: 'script', globals: globals.serviceworker } },
-  { files: ['test/**/*.js', 'scripts/**/*.mjs', '*.config.js'], languageOptions: { globals: { ...globals.node, ...globals.browser } } }
+  { files: ['test/**/*.js', 'scripts/**/*.mjs', '*.config.js'], languageOptions: { globals: { ...globals.node, ...globals.browser } } },
+  // plugin code runs in Mote's plugin worker: CommonJS-style modules, the `mote` API object, no DOM (PLUGINS.md)
+  { files: ['plugins/*/**/*.js'], languageOptions: { sourceType: 'commonjs', globals: { mote: 'readonly', console: 'readonly', URL: 'readonly', URLSearchParams: 'readonly' } } },
+  { files: ['plugins/*/test/*.mjs'], languageOptions: { globals: { ...globals.node } } }
 ]

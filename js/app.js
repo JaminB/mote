@@ -27,6 +27,20 @@ import {
 import { parseRoute, pivotOf, href, PIVOTS, launchHash } from './routes.js'
 import { installOffer, updateNotice, controllerChanged, launchEntry, warmUrls, workerSupported, INSTALL_TEXT, UPDATE_TEXT } from './pwa.js'
 import { keyAction, isTypingTarget, SEEK_STEP, theaterTakesFocus, afterTheaterFocus, rowToRefocus } from './keys.js'
+import { plugins as bridgePlugins } from './bridge.js'
+import { thumbKey } from './detail.js'
+import { createPluginStore } from './plugin-store.js'
+import { createPluginHost } from './plugin-host.js'
+import { createSandbox } from './plugin-sandbox.js'
+import { buildApi } from './plugin-api.js'
+import { fromZip, workerSource, assetUrl } from './plugin-package.js'
+import { grantDiff, compareVersions } from './plugin-manifest.js'
+import { contributions, claimOf, leaves, toClassify } from './plugin-registry.js'
+import { check as checkView, render as renderView } from './plugin-view.js'
+import { readCapped, bridgeMessage, RETRY_429 } from './plugin-net.js'
+import { parseRepo, listRepo, assemble, repoStatus, SUGGESTED as SUGGESTED_REPO } from './plugin-repo.js'
+import { runSync, mirrorInstall, mirrorRemoval, OFFER_TEXT } from './plugin-disksync.js'
+import { consentModel, rowModel, removeModel, searchResults, classifyPass, nextInTorrent, sizeWords } from './plugin-page.js'
 
 // An app launch (share target, or a protocol handler forced into the query) carries its data in
 // the query string. Move it into the fragment before anything else runs, so it never lingers in the
@@ -345,6 +359,8 @@ async function route () {
       case 'magnet': return await openMagnet(r.uri)
       case 'torrent': return showTorrent(r.hash, r.idx)
       case 'search': return showSearch(r)
+      case 'plugins': return showPlugins()
+      case 'plugin': return await showPluginTab(r)
       default: return showSection(r)
     }
   } catch (err) { toast(err.message || String(err), 'bad') }
@@ -555,13 +571,17 @@ const REFRESH_VIEWS = new Set([...SECTION_VIEWS, 'search'])
 let catalog = null
 let catalogRev = -1
 function cat () {
-  if (catalogRev !== lib.revision()) { catalog = buildCatalog(lib.all()); catalogRev = lib.revision() }
+  const rev = lib.revision() + ':' + PL.rev
+  if (catalogRev !== rev) { catalog = buildCatalog(lib.all(), { skip: claimSkip() }); catalogRev = rev }
   return catalog
 }
 
 function renderTabs (r) {
   const on = pivotOf(r)
-  $('#tabs').replaceChildren(...PIVOTS.map(([id, label, link]) => h('a', { href: link, 'aria-current': on === id ? 'page' : null }, label)))
+  // plugin tabs come after Mote's own, set apart and named after the plugin that adds them
+  const ptabs = PL.contrib.tabs.map(t => h('a', { class: 'ptabx', href: href.plugin(t.pid, t.id), title: `${t.label}, from ${t.name} (a plugin)`, 'aria-current': on === 'x:' + t.pid + ':' + t.id ? 'page' : null }, t.label))
+  $('#tabs').replaceChildren(...PIVOTS.map(([id, label, link]) => h('a', { href: link, 'aria-current': on === id ? 'page' : null }, label)),
+    ...(ptabs.length ? [h('span', { class: 'pdiv', 'aria-hidden': 'true' }), ...ptabs] : []))
   if (!r || !SECTION_VIEWS.has(r.view)) renderSubnav(null)
 }
 
@@ -789,9 +809,10 @@ function searchView (text) {
   const hint = h('p', { class: 'qhint', id: 'q-hint' }, HINT)
   const { q, hits } = lib.search(text, { disk: refMark })
   if (emptyQuery(q)) return [h('h1', { class: 'sr' }, 'search'), hint]
+  const providers = providerSections(text) // plugins' own sections: filled in as they answer, never waited for
   const g = groupHits(cat(), hits, hh => lib.get(hh), q.sort)
   const status = h('p', { class: 'sr', role: 'status' }, g.total ? plural(g.total, 'result') : 'No results')
-  if (!g.total) return [h('h1', { class: 'sr' }, 'search'), status, empty('Nothing matches.'), hint]
+  if (!g.total) return [h('h1', { class: 'sr' }, 'search'), status, empty('Nothing in the library matches.'), ...providers, hint]
   const more = n => n > 0 && h('p', { class: 'quietline' }, `${n} more: narrow the search to see them`)
   const sec = (label, list, body) => {
     const c = cap(list)
@@ -810,7 +831,7 @@ function searchView (text) {
   if (g.shows.length) out.push(sec('shows', g.shows, rows => tilesThenRows(rows, showTile, it => it.counts.episodes, episodeRow)))
   if (g.music.length) out.push(sec('music', g.music, rows => tilesThenRows(rows, it => albumTile(it), it => it.tracks.length, trackRow, true)))
   if (g.files.length) out.push(sec('files', g.files, rows => h('div', { class: 'list' }, rows.map(searchFileRow))))
-  out.push(hint)
+  out.push(...providers, hint)
   return out
 }
 
@@ -1262,7 +1283,8 @@ function renderTorrent () {
     mediaCount > 0 && h('button', { class: 'btn', type: 'button', onclick: () => { const i = defaultRef(lib.get(hash)); if (i != null) playFromList(hash, i, e.files[i].m.kind) } }, [icon('play'), 'play']),
     h('button', { class: 'btn sec', type: 'button', onclick: () => openShare(hash, null) }, [icon('share'), 'share']),
     e.files && 'showDirectoryPicker' in window && h('button', { class: 'btn sec', type: 'button', onclick: () => saveAll(hash) }, [icon('download'), 'save all']),
-    h('button', { class: 'btn sec', type: 'button', title: engine.mode === 'bridge' ? 'Remove from the library; the bridge deletes its cached data' : 'Remove from the library', onclick: () => removeTorrent(hash, () => { location.hash = href.list('files'); toast('Removed') }) }, [icon('trash'), 'remove']))
+    h('button', { class: 'btn sec', type: 'button', title: engine.mode === 'bridge' ? 'Remove from the library; the bridge deletes its cached data' : 'Remove from the library', onclick: () => removeTorrent(hash, () => { location.hash = href.list('files'); toast('Removed') }) }, [icon('trash'), 'remove']),
+    ...pluginActions(hash))
 
   const head = h('div', { class: 'thead' },
     h('h1', { class: 'display' }, name),
@@ -2026,12 +2048,14 @@ function renderDock () {
   if (!S.play) { dock.hidden = true; document.body.classList.remove('has-dock'); markNowPlaying(); return }
   const { hash, idx } = S.play
   const e = lib.get(hash); const f = e.files[idx]; const m = f.m
-  const { prev, next } = around(hash, idx)
+  const { prev, next } = aroundPlaying(hash, idx)
   const cover = f.th || e.th
   dk = {
     play: ib('play', 'Play', () => (audio.paused ? audio.play() : audio.pause()), { cls: 'go' }),
     seek: h('input', { type: 'range', min: 0, max: 1000, value: 0, 'aria-label': 'Seek', oninput: ev => { if (audio.duration) audio.currentTime = ev.target.value / 1000 * audio.duration } }),
-    cur: h('time', {}, '0:00'), dur: h('time', {}, m.dur ? fmtTime(m.dur) : '–:––')
+    cur: h('time', {}, '0:00'), dur: h('time', {}, m.dur ? fmtTime(m.dur) : '–:––'),
+    rate: h('select', { class: 'rate', 'aria-label': 'Playback speed', title: 'Playback speed', onchange: ev => setRate(+ev.target.value) },
+      RATES.map(r => h('option', { value: String(r), selected: r === audio.playbackRate || null }, r + '×')))
   }
   dock.replaceChildren(
     h('div', { class: 'ficon audio', ...artProps(cover, hash) }, !cover && icon('audio')),
@@ -2040,7 +2064,7 @@ function renderDock () {
       h('div', { class: 'seek' }, dk.cur, dk.seek, dk.dur)),
     h('div', { class: 'ctl' },
       ib('prev', 'Previous track', () => stepAudio(-1), { disabled: !prev }), dk.play,
-      ib('next', 'Next track', () => stepAudio(1), { disabled: !next }),
+      ib('next', 'Next track', () => stepAudio(1), { disabled: !next }), dk.rate,
       ib('link', 'Share', () => openShare(hash, idx, audio.currentTime > 5 ? audio.currentTime : 0)),
       ib('download', 'Download', () => saveFile(hash, idx)),
       ib('close', 'Stop', stopAudio)))
@@ -2060,9 +2084,18 @@ function syncPlayIcon () {
   dk.play.replaceChildren(icon(audio.paused ? 'play' : 'pause'))
   dk.play.setAttribute('aria-label', label); dk.play.title = label
 }
+// A file a plugin's media type claimed is not in the catalog: step through its torrent's audio instead.
+const RATES = [0.75, 1, 1.25, 1.5, 1.75, 2]
+function aroundPlaying (hash, idx) {
+  const n = around(hash, idx)
+  if (n.prev || n.next) return n
+  const e = lib.get(hash)
+  return { prev: nextInTorrent(e, idx, -1, cmpRef), next: nextInTorrent(e, idx, 1, cmpRef) }
+}
+const cmpRef = (a, b) => fileOrder({ m: a.f.m, f: a.f }, { m: b.f.m, f: b.f })
 function stepAudio (d) {
   if (!S.play) return
-  const n = around(S.play.hash, S.play.idx)[d < 0 ? 'prev' : 'next']
+  const n = aroundPlaying(S.play.hash, S.play.idx)[d < 0 ? 'prev' : 'next']
   if (n) openFile(n.h, n.i)
 }
 function stopAudio () { audio.pause(); audio.removeAttribute('src'); audio.load(); S.play = null; renderDock(); updateLive() }
@@ -2175,9 +2208,611 @@ addEventListener('drop', ev => {
   ev.preventDefault(); dragDepth = 0; $('#drop').hidden = true
   const file = [...(ev.dataTransfer?.files || [])].find(f => /\.torrent$/i.test(f.name))
   if (file) return openTorrentFile(file)
+  const zip = [...(ev.dataTransfer?.files || [])].find(f => /\.zip$/i.test(f.name))
+  if (zip && PL.host) return addZip(zip)
   const text = ev.dataTransfer?.getData('text/plain') || ev.dataTransfer?.getData('text/uri-list') || ''
   if (text) openInput(text)
 })
+
+/* ------------------------------------------------------------------- plugins */
+// Plugins (PLUGINS.md): untrusted code in a sandboxed frame's worker, reached only through the API
+// table in plugin-api.js. What this section decides lives in the plugin-*.js modules; this is the
+// glue to the page. A plugin that fails never stops the page: every call into one is caught here.
+
+const PL = {
+  host: null,
+  store: null,
+  rev: 0, // bumps when what plugins contribute changes (the catalog depends on claims)
+  contrib: { tabs: [], search: [], media: [], actions: [] },
+  repos: [], // [{ address, repo, list, error, loading, commit }]
+  offers: [], // packages on the bridge's disk not installed here
+  gone: [], // installed here, removed from the bridge's disk elsewhere
+  sync: { agreed: {}, removed: {} },
+  failed: null, // { title, errors } of the last refused package
+  results: new Map(), // `${pid}|${provider}|${text}` -> { pages, more, page, err, loading }
+  usage: new Map()
+}
+const pluginName = pid => PL.host?.get(pid)?.rec.name || pid
+
+function pluginDeps () {
+  return {
+    now: Date.now,
+    parse: (text, mime) => new DOMParser().parseFromString(text, mime),
+    store: PL.store,
+    net: { bridge: () => engine.mode === 'bridge' && C.state?.fetch === true ? bridgePlugins.fetch : null, fetch: (u, i) => fetch(u, i) },
+    lib: {
+      get: hh => lib.get(hh),
+      all: () => lib.all(),
+      search: text => [...new Set(lib.search(text).hits.map(x => x.h))],
+      loadDetail: hh => lib.loadDetail(hh),
+      add: (magnet, name) => {
+        const m = parseMagnet(/^[0-9a-f]{40}$/i.test(magnet) ? 'magnet:?xt=urn:btih:' + magnet : magnet)
+        if (!m) return null
+        if (lib.has(m.hash)) return { h: m.hash, added: false }
+        lib.upsert(m.hash, { n: name || m.name, tr: extraTrackers(m.trackers) })
+        return { h: m.hash, added: true }
+      },
+      annotate: (hh, pid, v) => { if (!lib.setAnnotation(hh, pid, v)) throw new Error('the note was not kept (too large, or too many plugins left notes on this item)') }
+    },
+    open: link => {
+      const s = String(link).trim()
+      if (!(/^magnet:\?/i.test(s) || /^[0-9a-f]{40}$/i.test(s) || /#m=|^https?:\/\/\S+#[A-Za-z0-9_-]{27,}$/.test(s))) return false
+      openInput(s)
+      return true
+    },
+    player: {
+      state: () => S.play ? { playing: { h: S.play.hash, i: S.play.idx, at: audio.currentTime || 0, duration: isFinite(audio.duration) ? audio.duration : null, paused: audio.paused, rate: audio.playbackRate } } : { playing: null },
+      play: ({ h: hh, i, at, rate }) => {
+        if (at != null) S.start.set(key(hh, i), at)
+        if (rate != null) setRate(rate)
+        openFile(hh, i)
+        return true
+      },
+      pause: () => { audio.pause(); return true },
+      resume: () => { if (S.play) audio.play().catch(() => {}); return !!S.play },
+      seek: t => { if (!S.play) return false; audio.currentTime = t; return true },
+      rate: r => { setRate(r); return true },
+      next: () => { stepAudio(1); return !!S.play },
+      prev: () => { stepAudio(-1); return !!S.play }
+    },
+    cache: {
+      state: hh => {
+        const t = cacheTorrent(hh)
+        if (!t) return { bridge: engine.mode === 'bridge', files: [] }
+        return { bridge: true, files: t.files.map((f, i) => ({ i, ...fileState(f, liveOf(hh)?.files?.[i] ?? null) })) }
+      },
+      mode: async (hh, i, m) => { if (engine.mode !== 'bridge') throw new Error('warming and keeping need the bridge'); await setMode(hh, i, m); return true }
+    },
+    ui: {
+      toast: (pid, text) => toast(pluginName(pid) + ': ' + text),
+      refresh: pid => { const r = parseRoute(location.hash); if (r.view === 'plugin' && r.pid === pid) route() },
+      navigate: (pid, path) => {
+        const r = parseRoute(location.hash)
+        const tab = r.view === 'plugin' && r.pid === pid ? r.tab : PL.contrib.tabs.find(t => t.pid === pid)?.id
+        if (!tab) throw new Error('the plugin has no tab to show')
+        location.hash = href.plugin(pid, tab, path)
+        return true
+      }
+    }
+  }
+}
+
+function setRate (r) {
+  audio.defaultPlaybackRate = r
+  audio.playbackRate = r
+  if (dk?.rate) dk.rate.value = String(r)
+}
+
+async function startPlugins (backend) {
+  PL.store = createPluginStore(backend)
+  PL.host = createPluginHost({
+    store: PL.store,
+    sandbox: (source, hooks) => createSandbox(source, hooks, { document, window, MessageChannel, crypto, parent: document.body }),
+    workerSource,
+    makeApi: p => buildApi(p, { ...pluginDeps(), settings: id => PL.host.settings(id), subscribe: (id, name) => PL.host.subscribe(id, name) }),
+    onChange: pluginsChanged
+  })
+  await PL.host.load()
+  PL.repos = ((await PL.store.meta.get('repos')) || []).map(address => ({ address, repo: parseRepo(address), list: null, error: null })).filter(r => r.repo)
+  PL.sync = (await PL.store.meta.get('sync')) || { agreed: {}, removed: {} }
+  pluginsChanged()
+}
+
+let pluginsTimer = null
+function pluginsChanged () {
+  if (!PL.host) return
+  const next = contributions(PL.host.list())
+  if (JSON.stringify(next) !== JSON.stringify(PL.contrib)) { PL.contrib = next; PL.rev++ }
+  clearTimeout(pluginsTimer)
+  pluginsTimer = setTimeout(() => {
+    const r = parseRoute(location.hash)
+    if (r.view === 'plugins') { if ($('#modal').hidden) showPlugins({ quiet: true }) } else if (SECTION_VIEWS.has(r.view) || r.view === 'search') refreshSection(true)
+    else renderTabs(r)
+    classifySoon()
+  }, 50)
+}
+
+// The catalog leaves out files a plugin's media type claimed (plugin-registry.js).
+function claimSkip () {
+  if (!PL.contrib.media.length) return undefined
+  const memo = new Map()
+  return (e, f) => {
+    if (!e.pa) return false
+    if (!memo.has(e.h)) memo.set(e.h, leaves(claimOf(e, PL.contrib.media)))
+    return memo.get(e.h)(f)
+  }
+}
+
+/* ---- classification: a media type's classifier sees new and changed library items ---- */
+let classifyTimer = null
+let classifying = false
+function classifySoon (ms = 1500) { clearTimeout(classifyTimer); classifyTimer = setTimeout(classifyAll, ms) }
+async function classifyAll () {
+  if (classifying || !PL.host) return
+  classifying = true
+  try {
+    for (const m of PL.contrib.media) {
+      const p = PL.host.get(m.pid)
+      if (!p || p.state === 'crashed' || p.state === 'invalid') continue
+      const notes = PL.store.host(m.pid)
+      const memoKey = 'classify:' + m.id
+      for (let round = 0; round < 40; round++) {
+        const memo = await notes.get(memoKey)
+        const n = await classifyPass(lib.all(), m, {
+          version: p.rec.version,
+          memo,
+          call: list => PL.host.call(m.pid, 'classify', [{ media: m.id, items: list }]),
+          annotate: (hh, v) => lib.setAnnotation(hh, m.pid, v),
+          saveMemo: next => notes.set(memoKey, next)
+        }).catch(err => { console.warn('plugin classify', m.pid, err); return -1 })
+        if (n < 0 || !toClassify(lib.all(), m, await notes.get(memoKey), p.rec.version, 1).length) break
+      }
+    }
+  } finally { classifying = false }
+}
+
+/* ---- events: what a subscribed plugin hears ---- */
+let libEventTimer = null
+lib.onChange(() => {
+  clearTimeout(libEventTimer)
+  libEventTimer = setTimeout(() => { PL.host?.emit('library', { revision: lib.revision() }); classifySoon() }, 1000)
+})
+addEventListener('hashchange', () => { const r = parseRoute(location.hash); PL.host?.emit('route', r.view === 'plugin' ? { view: 'plugin', pid: r.pid, tab: r.tab } : { view: r.view }) })
+const playerEvent = () => PL.host?.emit('player', pluginDeps().player.state())
+audio.addEventListener('play', playerEvent)
+audio.addEventListener('pause', playerEvent)
+audio.addEventListener('ended', playerEvent)
+
+/* ---- a plugin's tab ---- */
+async function showPluginTab (r) {
+  S.cur = null; V.hash = null; S.from = S.fromKey = null
+  closeTheater(false); gc()
+  renderTabs(r); renderSubnav(null)
+  if (document.activeElement !== qInput) qInput.value = ''
+  const tab = PL.contrib.tabs.find(t => t.pid === r.pid && t.id === r.tab)
+  const p = PL.host?.get(r.pid)
+  if (!tab || !p) {
+    view.replaceChildren(h('h1', { class: 'display' }, 'not available'), empty('This plugin is not installed or is turned off.'), h('p', {}, h('a', { class: 'link', href: href.plugins() }, 'plugins')))
+    document.title = 'plugins · Mote'
+    return
+  }
+  const attribution = () => h('p', { class: 'pfrom' }, icon('plug'), ` ${tab.label} · from ${p.rec.name}, a plugin`)
+  const here = location.hash
+  if (!view.querySelector('.pfrom')) view.replaceChildren(attribution(), h('p', { class: 'quietline', role: 'status' }, 'loading…'))
+  document.title = tab.label + ' · Mote'
+  let tree
+  try {
+    const raw = await PL.host.call(r.pid, 'view', [{ tab: r.tab, path: r.path, query: r.query }])
+    tree = checkView(raw, { hosts: p.rec.manifest.hosts, assets: new Set(p.rec.manifest.files), thumbs: p.rec.granted.permissions.includes('library.read') })
+  } catch (err) {
+    if (location.hash !== here) return
+    view.replaceChildren(attribution(), h('h1', { class: 'display' }, tab.label), h('p', { class: 'notice' }, `${p.rec.name} could not show this: ${err.message}`), h('p', {}, h('a', { class: 'link', href: href.plugins() }, 'plugins')))
+    return
+  }
+  if (location.hash !== here) return
+  const pkg = PL.host.get(r.pid)?.pkg
+  const node = renderView(tree, {
+    h,
+    icon,
+    label: p.rec.name,
+    idPrefix: 'pv-' + r.pid.replace(/\W/g, '-'),
+    href: a => a.route != null ? href.plugin(r.pid, r.tab, a.route) : null,
+    image: src => src.startsWith('asset:') ? assetUrl(pkg, src.slice(6)) : src.startsWith('thumb:') ? thumbUrl(src.slice(6)) : src,
+    emit: (a, values) => pluginAction(r, a, values)
+  })
+  const fk = focusKeyOf(document.activeElement)
+  view.replaceChildren(attribution(), node)
+  markNowPlaying()
+  if (fk) byFocusKey(fk)?.focus({ preventScroll: true })
+}
+function thumbUrl (k) {
+  const [hh, i] = k.split(':')
+  return lib.cachedThumb(i == null ? hh : thumbKey(hh, +i)) || null
+}
+async function pluginAction (r, a, values) {
+  try {
+    if (a.open != null) { if (!pluginDeps().open(a.open)) toast('That is not a magnet link or share link.', 'bad'); return }
+    if (a.play) { if (lib.get(a.play.h)?.files?.[a.play.i]) pluginDeps().player.play({ ...a.play, at: a.at ?? null }); return }
+    await PL.host.call(r.pid, 'event', [{ tab: r.tab, path: r.path, event: a.event, value: a.value ?? null, values: values ?? null }])
+    const now = parseRoute(location.hash)
+    if (now.view === 'plugin' && now.pid === r.pid) showPluginTab(now)
+  } catch (err) { toast(`${pluginName(r.pid)}: ${err.message}`, 'bad') }
+}
+
+/* ---- search providers: their own attributed sections, after the library's own results ---- */
+let providerTimer = null
+function providerSections (text) {
+  if (!PL.contrib.search.length || text.trim().length < 2) return []
+  const out = []
+  const missing = []
+  for (const s of PL.contrib.search) {
+    const rec = PL.results.get(`${s.pid}|${s.id}|${text}`)
+    const sec = h('section', { class: 'shelf psearch', 'aria-label': `${s.label}, from ${s.name}`, data: { prov: s.pid + '|' + s.id } })
+    fillProvider(sec, s, text, rec)
+    if (!rec) missing.push(s)
+    out.push(sec)
+  }
+  if (missing.length) { clearTimeout(providerTimer); providerTimer = setTimeout(() => runProviders(text, missing), 500) }
+  return out
+}
+function runProviders (text, list) {
+  if ((parseRoute(location.hash).query.q || '') !== text) return
+  for (const s of list) {
+    const k = `${s.pid}|${s.id}|${text}`
+    if (PL.results.has(k)) continue
+    const rec = { pages: [], more: false, page: 0, err: null, loading: true }
+    PL.results.set(k, rec)
+    if (PL.results.size > 60) PL.results.delete(PL.results.keys().next().value)
+    loadProviderPage(s, text, rec, 1)
+  }
+}
+async function loadProviderPage (s, text, rec, page) {
+  rec.loading = true
+  rerenderProvider(s, text)
+  try {
+    const raw = await PL.host.call(s.pid, 'search', [{ provider: s.id, query: text, page }])
+    const res = searchResults(raw, PL.host.get(s.pid)?.rec.manifest.hosts || [])
+    rec.pages.push(...res.items); rec.more = res.more; rec.page = page; rec.err = null
+  } catch (err) { rec.err = err.message || String(err) }
+  rec.loading = false
+  rerenderProvider(s, text)
+}
+function rerenderProvider (s, text) {
+  if ((parseRoute(location.hash).query.q || '') !== text) return
+  const sec = view.querySelector(`[data-prov="${CSS.escape(s.pid + '|' + s.id)}"]`)
+  if (sec) fillProvider(sec, s, text, PL.results.get(`${s.pid}|${s.id}|${text}`))
+}
+function fillProvider (sec, s, text, rec) {
+  const head = h('div', { class: 'sec-h' }, h('h2', {}, s.label), h('span', { class: 'n' }, 'from ' + s.name))
+  if (!rec || (rec.loading && !rec.pages.length)) { sec.replaceChildren(head, h('p', { class: 'quietline' }, 'searching…')); return }
+  if (rec.err && !rec.pages.length) { sec.replaceChildren(head, h('p', { class: 'quietline' }, `${s.name} could not search: ${rec.err}`)); return }
+  if (!rec.pages.length) { sec.replaceChildren(head, h('p', { class: 'quietline' }, 'Nothing found.')); return }
+  sec.replaceChildren(head, h('div', { class: 'list' }, rec.pages.map((x, n) => providerRow(s, x, n))),
+    rec.err && h('p', { class: 'quietline' }, rec.err),
+    rec.more && h('p', {}, h('button', { class: 'btn sec sm', type: 'button', disabled: rec.loading || null, data: { k: 'pm:' + s.pid }, onclick: () => loadProviderPage(s, text, rec, (rec.page || 1) + 1) }, rec.loading ? 'loading…' : 'more')))
+}
+function providerRow (s, x, n) {
+  const inLib = x.hash && lib.has(x.hash)
+  const pic = x.image ? h('img', { class: 'pimg', src: x.image, alt: '', referrerpolicy: 'no-referrer', loading: 'lazy', decoding: 'async' }) : icon('link')
+  return h('div', { class: 'row' },
+    h('div', { class: 'ficon' }, pic),
+    h('div', { class: 'rmain' },
+      x.hash ? h('a', { class: 'rt', href: href.torrent(x.hash), onclick: ev => { ev.preventDefault(); openInput(x.magnet) }, data: { k: 'p:' + s.pid + ':' + n } }, x.title) : h('span', { class: 'rt' }, x.title),
+      h('div', { class: 'rs' }, x.subtitle && h('span', {}, x.subtitle), x.year && h('span', {}, String(x.year)), x.size != null && h('span', {}, fmtBytes(x.size)), x.meta.map(m => h('span', {}, m)),
+        x.link && h('a', { class: 'link', href: x.link, target: '_blank', rel: 'noopener noreferrer' }, 'page'))),
+    h('div', { class: 'ract' },
+      x.hash && h('button', { class: 'btn sm sec', type: 'button', disabled: inLib || null, onclick: ev => { const b = ev.currentTarget; pluginDeps().lib.add(x.magnet, x.title); b.disabled = true; b.textContent = 'in library'; toast('Added to the library') } }, inLib ? 'in library' : 'add'),
+      x.hash && h('button', { class: 'btn sm', type: 'button', onclick: () => openInput(x.magnet) }, 'open')))
+}
+
+/* ---- item actions on a torrent's page ---- */
+function pluginActions (hash) {
+  return PL.contrib.actions.filter(a => a.on === 'torrent').map(a =>
+    h('button', {
+      class: 'btn sec',
+      type: 'button',
+      title: `${a.label} (${a.name}, a plugin)`,
+      onclick: async () => {
+        try {
+          const v = await PL.host.call(a.pid, 'action', [{ action: a.id, h: hash }])
+          if (typeof v === 'string' && v.trim()) toast(`${a.name}: ${v.trim().slice(0, 200)}`)
+        } catch (err) { toast(`${a.name}: ${err.message}`, 'bad') }
+      }
+    }, [icon('plug'), a.label]))
+}
+
+/* ---- the plugins section ---- */
+async function addZip (file) {
+  if (file.size > 2 * 1024 * 1024) return refused(file.name, ['the file is larger than 2 MiB'])
+  const r = await fromZip(new Uint8Array(await file.arrayBuffer()))
+  if (!r.ok) return refused(file.name, r.errors)
+  offerPackage(r.pkg, { kind: 'zip', name: file.name.slice(0, 80) })
+}
+function refused (title, errors) {
+  PL.failed = { title, errors }
+  if (parseRoute(location.hash).view !== 'plugins') location.hash = href.plugins()
+  else showPlugins({ quiet: true })
+  toast(`${title} was not installed: it failed the checks.`, 'bad')
+}
+
+// Install or update after the user agreed to exactly what this package asks for.
+function offerPackage (pkg, source) {
+  const m = pkg.manifest
+  const cur = PL.host.get(m.id)
+  if (cur && cur.rec.sha256 === pkg.sha256) { toast(`${m.name} ${m.version} is already installed.`); return }
+  const diff = cur ? grantDiff(cur.rec.granted, m) : null
+  const model = consentModel(m, source, { update: cur ? (diff.consent ? diff : { permissions: [], hosts: [] }) : null })
+  const go = async () => {
+    try {
+      const granted = { permissions: [...m.permissions], hosts: [...m.hosts] }
+      if (cur) await PL.host.update(pkg, { source, granted })
+      else await PL.host.install(pkg, { source, granted })
+      PL.failed = null
+      PL.sync = await mirrorInstall(diskTransport(), { id: m.id, sha256: pkg.sha256, zip: pkg.zip }, PL.sync)
+      await PL.store.meta.set('sync', PL.sync)
+      PL.offers = PL.offers.filter(o => o.id !== m.id)
+      PL.results.clear()
+      toast(`${m.name} ${m.version} ${cur ? 'updated' : 'installed'}`)
+      showPlugins({ quiet: true })
+    } catch (err) { toast(err.message, 'bad') }
+  }
+  confirmBox(model.title, [
+    h('p', {}, model.description),
+    h('dl', { class: 'pfacts' }, model.facts.flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])),
+    model.nothing
+      ? h('p', {}, 'It asks for no access.')
+      : h('div', {}, h('p', {}, cur ? 'It may:' : 'It asks to:'), h('ul', { class: 'paccess' }, model.permissions.map(p => h('li', {}, p.text, p.added && h('span', { class: 'chip' }, 'new'))))),
+    model.hosts.length > 0 && h('div', {}, h('p', {}, 'Sites it may contact:'), h('ul', { class: 'paccess mono' }, model.hosts.map(x => h('li', {}, x.host, x.added && h('span', { class: 'chip' }, 'new'))))),
+    h('p', { class: 'small' }, model.note)
+  ].filter(Boolean), [{ label: model.confirm, run: go }])
+}
+
+function removePlugin (row) {
+  const model = removeModel(row)
+  const run = clear => async () => {
+    const p = PL.host.get(row.id)
+    await PL.host.remove(row.id)
+    if (clear) lib.clearAnnotations(row.id)
+    PL.sync = await mirrorRemoval(diskTransport(), row.id, p?.rec.sha256 || '', PL.sync)
+    await PL.store.meta.set('sync', PL.sync)
+    PL.usage.delete(row.id)
+    PL.gone = PL.gone.filter(x => x !== row.id)
+    PL.results.clear()
+    toast(`${row.name} removed`)
+    showPlugins({ quiet: true })
+  }
+  confirmBox(model.title, [h('p', {}, model.body), model.notes && h('p', {}, model.notes)].filter(Boolean),
+    model.notes
+      ? [{ label: 'remove, keep notes', run: run(false), danger: true }, { label: 'remove, clear notes', run: run(true), danger: true }]
+      : [{ label: 'remove', run: run(false), danger: true }])
+}
+
+// Repositories: fetched through the bridge when one with /fetch is connected (no CORS limits), else
+// directly without credentials. A repository on this machine (developing a plugin) is always fetched
+// directly: the bridge refuses loopback addresses.
+async function repoFetch (url, max) {
+  const loop = /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\//.test(url)
+  if (!loop && engine.mode === 'bridge' && C.state?.fetch === true) {
+    let res
+    for (const wait of [0, ...RETRY_429]) {
+      if (wait) await new Promise(resolve => setTimeout(resolve, wait))
+      res = await bridgePlugins.fetch({ url, maxBytes: Math.max(1, Math.min(max, 8 * 1024 * 1024)), timeoutMs: 20000 })
+      if (res.status !== 429) break
+    }
+    if (res.status !== 200) throw new Error(bridgeMessage(await res.text().catch(() => '')) || 'the bridge answered ' + res.status)
+    const st = +res.headers.get('x-mote-status')
+    if (st !== 200) throw new Error(`${url.split('/').slice(-2).join('/')}: ${st || 'no answer'}`)
+    if (res.headers.get('x-mote-truncated') === '1') throw new Error(`${url.split('/').pop()} is too large`)
+    return new Uint8Array(await res.arrayBuffer())
+  }
+  let res
+  try { res = await fetch(url, { credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store' }) } catch { throw new Error(`could not reach ${new URL(url).host} (without the bridge the site must allow cross-origin requests)`) }
+  if (!res.ok) throw new Error(`${url.split('/').slice(-2).join('/')}: ${res.status}`)
+  const { bytes, truncated } = await readCapped(res.body, max)
+  if (truncated) throw new Error(`${url.split('/').pop()} is too large`)
+  return bytes
+}
+async function loadRepo (r) {
+  r.loading = true; r.error = null
+  showPlugins({ quiet: true })
+  try {
+    r.list = await listRepo(r.repo, repoFetch)
+    if (r.repo.commitUrl) {
+      try { r.commit = JSON.parse(new TextDecoder().decode(await repoFetch(r.repo.commitUrl, 512 * 1024))).sha || null } catch { r.commit = null }
+    }
+  } catch (err) { r.error = err.message; r.list = null }
+  r.loading = false
+  showPlugins({ quiet: true })
+}
+async function addRepo (text) {
+  const repo = parseRepo(text)
+  if (!repo) { toast('Not a repository address. Use github.com/owner/repo, gitlab.com/group/project or an https address.', 'bad'); return }
+  if (PL.repos.some(r => r.repo.address === repo.address)) { toast('That repository is already added.'); return }
+  const r = { address: repo.address, repo, list: null, error: null }
+  PL.repos.push(r)
+  await PL.store.meta.set('repos', PL.repos.map(x => x.address))
+  loadRepo(r)
+}
+async function removeRepo (r) {
+  PL.repos = PL.repos.filter(x => x !== r)
+  await PL.store.meta.set('repos', PL.repos.map(x => x.address))
+  showPlugins({ quiet: true })
+}
+async function installFromRepo (r, entry) {
+  try {
+    const res = await assemble(r.repo, entry, repoFetch)
+    if (!res.ok) return refused(entry.id, res.errors)
+    offerPackage(res.pkg, { kind: 'repo', address: r.repo.address, path: entry.path, commit: r.commit || null })
+  } catch (err) { toast(`${entry.id}: ${err.message}`, 'bad') }
+}
+function repoInfo (id) {
+  for (const r of PL.repos) {
+    const e = r.list?.plugins.find(p => p.id === id && p.manifest)
+    if (e) return { status: repoStatus(e.manifest, PL.host.get(id)?.rec), version: e.manifest.version, r, e }
+  }
+  return null
+}
+
+// The bridge's plugin store (bridge/API.md, "Plugin packages"): mirror installs and removals, offer
+// what is there and not here. Nothing from it is installed without the consent dialog.
+const diskTransport = () => engine.mode === 'bridge' && C.state?.plugins?.available ? { list: bridgePlugins.list, put: bridgePlugins.put, del: bridgePlugins.del } : null
+let diskSyncing = false
+let diskSig = ''
+async function syncPluginsDisk () {
+  if (!PL.host || diskSyncing) return
+  const t = diskTransport()
+  if (!t) { if (PL.offers.length || PL.gone.length) { PL.offers = []; PL.gone = []; pluginsChanged() } return }
+  diskSyncing = true
+  try {
+    const local = PL.host.list().map(p => ({ id: p.id, version: p.rec.version, sha256: p.rec.sha256, zip: p.rec.zip }))
+    const r = await runSync(t, local, PL.sync, compareVersions)
+    PL.sync = r.memo
+    await PL.store.meta.set('sync', PL.sync)
+    PL.offers = r.offer; PL.gone = r.gone
+    const sig = JSON.stringify([r.offer, r.gone])
+    if (sig !== diskSig && parseRoute(location.hash).view === 'plugins' && $('#modal').hidden) showPlugins({ quiet: true })
+    diskSig = sig
+  } catch (err) { console.warn('plugin disk sync', err) } finally { diskSyncing = false }
+}
+async function installDiskOffer (o) {
+  try {
+    const r = await fromZip(await bridgePlugins.get(o.id))
+    if (!r.ok) return refused(o.id + ' (on the bridge’s disk)', r.errors)
+    offerPackage(r.pkg, { kind: 'disk' })
+  } catch (err) { toast(err.message, 'bad') }
+}
+async function keepGone (id) {
+  const p = PL.host.get(id)
+  if (!p) return
+  delete PL.sync.agreed[id]
+  PL.sync = await mirrorInstall(diskTransport(), { id, sha256: p.rec.sha256, zip: p.rec.zip }, PL.sync)
+  await PL.store.meta.set('sync', PL.sync)
+  PL.gone = PL.gone.filter(x => x !== id)
+  showPlugins({ quiet: true })
+}
+
+function settingsForm (row) {
+  const vals = PL.host.settings(row.id)
+  const fields = row.settings.map(s => {
+    const id = `ps-${row.id.replace(/\W/g, '-')}-${s.key}`
+    if (s.type === 'toggle') return h('label', { class: 'opt' }, h('input', { type: 'checkbox', name: s.key, checked: !!vals[s.key] || null }), s.label, s.hint && h('small', {}, ' ' + s.hint))
+    const input = s.type === 'select'
+      ? h('select', { id, name: s.key }, s.options.map(o => h('option', { value: o.value, selected: o.value === vals[s.key] || null }, o.label)))
+      : h('input', { id, name: s.key, type: s.type === 'number' ? 'number' : 'text', value: vals[s.key] ?? '', autocomplete: 'off' })
+    return h('label', { class: 'field', for: id }, h('span', {}, s.label), input, s.hint && h('small', {}, s.hint))
+  })
+  return h('form', {
+    class: 'pform',
+    onsubmit: async ev => {
+      ev.preventDefault()
+      const out = {}
+      for (const el of ev.target.querySelectorAll('input, select')) out[el.name] = el.type === 'checkbox' ? el.checked : el.value
+      await PL.host.setSettings(row.id, out)
+      toast('Settings saved')
+    }
+  }, fields, h('div', { class: 'actions' }, h('button', { class: 'btn sm', type: 'submit' }, 'save')))
+}
+
+function pluginRow (p) {
+  const ri = repoInfo(p.id)
+  const row = rowModel(p, { usage: PL.usage.get(p.id) || null, annotated: lib.annotatedBy(p.id), repo: ri })
+  const tid = 'pt-' + p.id.replace(/\W/g, '-')
+  return h('section', { class: 'pitem', 'aria-labelledby': tid + '-n' },
+    h('div', { class: 'phead' },
+      h('div', { class: 'pmain' },
+        h('h3', { id: tid + '-n' }, row.name, h('span', { class: 'pver' }, ' ' + row.version)),
+        h('p', { class: 'small' }, row.description),
+        h('p', { class: 'rs' }, h('span', {}, 'by ' + row.author), h('span', {}, row.source), h('span', {}, 'stores ' + sizeWords(row.storage)), h('span', { class: row.problem ? 'pstate bad' : 'pstate' }, row.state))),
+      h('label', { class: 'opt ptoggle', for: tid },
+        h('input', { id: tid, type: 'checkbox', checked: row.enabled || null, data: { k: 'pon:' + p.id }, onchange: ev => PL.host.setEnabled(p.id, ev.target.checked) }), 'on')),
+    row.problem && h('p', { class: 'notice' }, row.problem, ' ', row.canRestart && h('button', { class: 'link', type: 'button', onclick: () => PL.host.restart(p.id) }, 'restart')),
+    (p.errors || []).length > 1 && h('ul', { class: 'perrs' }, p.errors.map(e => h('li', {}, e))),
+    h('details', {}, h('summary', {}, 'access'),
+      row.access.length ? h('ul', { class: 'paccess' }, row.access.map(a => h('li', {}, a))) : h('p', { class: 'small' }, 'No access.'),
+      row.hosts.length > 0 && h('p', { class: 'small' }, 'Sites: ', h('span', { class: 'mono' }, row.hosts.join(', ')))),
+    row.settings.length > 0 && h('details', {}, h('summary', {}, 'settings'), settingsForm(row)),
+    h('div', { class: 'actions' },
+      row.update && ri && h('button', { class: 'btn sm', type: 'button', onclick: () => installFromRepo(ri.r, ri.e) }, 'update to ' + row.update),
+      h('button', { class: 'btn sm sec', type: 'button', data: { k: 'prm:' + p.id }, onclick: () => removePlugin(row) }, [icon('trash'), 'remove'])))
+}
+
+function repoBlock (r) {
+  const items = r.list?.plugins || []
+  return h('section', { class: 'dsec', 'aria-label': 'repository ' + r.address },
+    h('div', { class: 'sec-h' }, h('h3', {}, r.list?.name || r.address), h('span', { class: 'n mono' }, r.address),
+      h('span', { class: 'acts' },
+        h('button', { class: 'link', type: 'button', onclick: () => loadRepo(r) }, r.loading ? 'loading…' : 'refresh'), ' ',
+        h('button', { class: 'link', type: 'button', onclick: () => removeRepo(r) }, 'remove'))),
+    r.error && h('p', { class: 'notice' }, 'Could not read this repository: ' + r.error),
+    !r.list && !r.error && !r.loading && h('p', { class: 'quietline' }, h('button', { class: 'link', type: 'button', onclick: () => loadRepo(r) }, 'list its plugins')),
+    items.length > 0 && h('div', { class: 'list' }, items.map(e => {
+      const st = e.manifest ? repoStatus(e.manifest, PL.host.get(e.id)?.rec) : null
+      return h('div', { class: 'row' },
+        h('div', { class: 'ficon' }, icon('plug')),
+        h('div', { class: 'rmain' },
+          h('span', { class: 'rt' }, e.manifest?.name || e.id, e.manifest && h('span', { class: 'pver' }, ' ' + e.manifest.version)),
+          h('div', { class: 'rs' }, e.manifest ? h('span', {}, e.manifest.description) : h('span', { class: 'bad' }, e.errors.join(' · ')))),
+        h('div', { class: 'ract' },
+          st === 'install' && h('button', { class: 'btn sm', type: 'button', data: { k: 'pin:' + e.id }, onclick: () => installFromRepo(r, e) }, 'install'),
+          st === 'update' && h('button', { class: 'btn sm', type: 'button', onclick: () => installFromRepo(r, e) }, 'update'),
+          (st === 'installed' || st === 'older') && h('span', { class: 'small' }, st === 'installed' ? 'installed' : 'older than installed')))
+    })))
+}
+
+function showPlugins ({ quiet = false } = {}) {
+  const r = parseRoute(location.hash)
+  if (r.view !== 'plugins') return
+  if (!quiet) { S.cur = null; V.hash = null; S.from = S.fromKey = null; closeTheater(false); gc() }
+  renderTabs(r); renderSubnav(null)
+  if (document.activeElement !== qInput) qInput.value = ''
+  document.title = 'plugins · Mote'
+  if (!PL.host) { view.replaceChildren(h('h1', { class: 'display' }, 'plugins'), empty('Plugins are not available here.')); return }
+  const list = PL.host.list()
+  const fk = focusKeyOf(document.activeElement)
+  const y = scrollY
+  const zipInput = h('input', { type: 'file', accept: '.zip,application/zip', hidden: true, onchange: ev => { const f = ev.target.files?.[0]; ev.target.value = ''; if (f) addZip(f) } })
+  const repoForm = h('form', { class: 'omni', onsubmit: ev => { ev.preventDefault(); const v = ev.target.repo.value; ev.target.repo.value = ''; addRepo(v) } },
+    h('input', { name: 'repo', id: 'repo-q', placeholder: 'github.com/owner/repo', 'aria-label': 'Repository address', autocomplete: 'off', spellcheck: 'false' }),
+    h('button', { class: 'btn', type: 'submit' }, 'add'))
+  const suggested = !PL.repos.some(x => x.repo.address === SUGGESTED_REPO) &&
+    h('p', { class: 'quietline' }, 'Mote’s own repository: ', h('span', { class: 'mono' }, SUGGESTED_REPO), ' ', h('button', { class: 'link', type: 'button', onclick: () => addRepo(SUGGESTED_REPO) }, 'add it'))
+  const failed = PL.failed && h('div', { class: 'notice pfail', role: 'alert' },
+    h('p', {}, `${PL.failed.title} was not installed. It failed these checks:`),
+    h('ul', {}, PL.failed.errors.slice(0, 20).map(e => h('li', {}, e))),
+    h('button', { class: 'link', type: 'button', onclick: () => { PL.failed = null; showPlugins({ quiet: true }) } }, 'dismiss'))
+  const disk = (PL.offers.length > 0 || PL.gone.length > 0) && h('section', { class: 'dsec' }, h('h2', {}, 'on the bridge’s disk'),
+    h('div', { class: 'list' },
+      PL.offers.map(o => h('div', { class: 'row' }, h('div', { class: 'ficon' }, icon('plug')),
+        h('div', { class: 'rmain' }, h('span', { class: 'rt' }, o.id, h('span', { class: 'pver' }, ' ' + o.version)), h('div', { class: 'rs' }, h('span', {}, OFFER_TEXT[o.why]))),
+        h('div', { class: 'ract' }, h('button', { class: 'btn sm', type: 'button', onclick: () => installDiskOffer(o) }, o.why === 'new' ? 'install' : 'use this copy')))),
+      PL.gone.map(id => h('div', { class: 'row' }, h('div', { class: 'ficon' }, icon('plug')),
+        h('div', { class: 'rmain' }, h('span', { class: 'rt' }, pluginName(id)), h('div', { class: 'rs' }, h('span', {}, 'removed from the bridge’s disk elsewhere'))),
+        h('div', { class: 'ract' },
+          h('button', { class: 'btn sm sec', type: 'button', onclick: () => keepGone(id) }, 'keep'),
+          h('button', { class: 'btn sm sec', type: 'button', onclick: () => { const p = PL.host.get(id); if (p) removePlugin(rowModel(p, { annotated: lib.annotatedBy(id) })) } }, 'remove here'))))))
+  view.replaceChildren(...[
+    h('h1', { class: 'display' }, 'plugins'),
+    h('p', { class: 'small' }, 'Plugins add search sources, tabs and media types. Each runs in a sandbox with only the access you agreed to. ',
+      h('a', { class: 'link', href: 'https://github.com/JaminB/mote/blob/main/PLUGINS.md', target: '_blank', rel: 'noopener noreferrer' }, 'how plugins work')),
+    failed,
+    h('section', { class: 'shelf' }, heading('installed', list.length),
+      list.length ? h('div', { class: 'plist' }, list.map(pluginRow)) : empty('No plugins. Add one from a zip file or a repository.'),
+      h('div', { class: 'actions' }, zipInput, h('button', { class: 'btn', type: 'button', onclick: () => zipInput.click() }, 'add from zip'), h('span', { class: 'small' }, 'or drop a .zip on the page')),
+      !PL.store.durable && h('p', { class: 'quietline' }, 'IndexedDB is unavailable: plugins are kept for this visit only.')),
+    disk,
+    h('section', { class: 'shelf' }, heading('repositories', PL.repos.length), repoForm, suggested, ...PL.repos.map(repoBlock))
+  ].filter(Boolean))
+  if (quiet) scrollTo(0, y)
+  if (fk) byFocusKey(fk)?.focus({ preventScroll: true })
+  // storage used: read after drawing, so the list never waits on IndexedDB
+  for (const p of list) {
+    PL.store.kv(p.id).usage().then(u => {
+      const was = PL.usage.get(p.id)?.bytes
+      PL.usage.set(p.id, u)
+      if (was !== u.bytes && parseRoute(location.hash).view === 'plugins' && $('#modal').hidden) showPlugins({ quiet: true })
+    }).catch(() => {})
+  }
+}
 
 /* --------------------------------------------------------------------- boot */
 
@@ -2193,11 +2828,15 @@ const STORE_WORDS = {
 lib.onError(kind => { const k = STORE_WORDS[kind] ? kind : 'index'; if (!warned.has(k)) { warned.add(k); toast(STORE_WORDS[k], 'bad') } })
 // Detail (file lists, thumbnails) lives in IndexedDB; navigator.locks keeps two tabs from writing
 // the index at the same moment. Without either the library still works (see library.js).
+const idb = await openIdb()
 lib.configure({
-  backend: await openIdb(),
+  backend: idb,
   lock: navigator.locks ? fn => navigator.locks.request('mote:db', () => fn()) : undefined
 })
 await lib.load()
+// plugins: loaded (not started) before the first view, so their tabs and claims are in place; a
+// broken plugin only shows up as broken in the plugins section
+try { await startPlugins(idb) } catch (err) { console.warn('plugins unavailable', err) }
 if (lib.status().readOnly) toast('Library was written by a newer version of Mote. Changes here are not saved.', 'bad')
 addEventListener('storage', e => { if (e.key === MANIFEST) lib.refresh() })
 
@@ -2243,6 +2882,7 @@ await refreshCache() // what is on disk, so the first view already marks it
 platform = await currentPlatform()
 renderMode()
 connectSync(C.state)
+syncPluginsDisk.at = Date.now(); syncPluginsDisk()
 // the search index is built when the page is idle, so the first search does not pay for it
 ;(window.requestIdleCallback || setTimeout)(() => lib.warmSearch())
 if (!engine.supported() && !location.hash.startsWith('#b=')) {
@@ -2265,6 +2905,7 @@ setInterval(async () => {
   if (C.state && (ss === 'off' || (ss === 'local') === !!L?.available)) connectSync(C.state)
   else if (L?.available) sync.remoteRev(L.rev)
   updateStoreLine()
+  if (Date.now() - (syncPluginsDisk.at || 0) > 60000) { syncPluginsDisk.at = Date.now(); syncPluginsDisk() }
   const sig = (C.state?.torrents || []).map(t => t.infoHash + torrentSummary(t).mark + t.files.map(f => fileState(f).state).join('/')).join()
   const changed = sig !== C.sig
   const v = parseRoute(location.hash).view
@@ -2341,4 +2982,4 @@ if ('launchQueue' in window) {
 }
 
 // expose for debugging
-window.__mote = { S, lib, engine, sync, tv: () => tv }
+window.__mote = { S, lib, engine, sync, tv: () => tv, PL }

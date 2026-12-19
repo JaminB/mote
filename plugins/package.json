@@ -1,0 +1,5 @@
+{
+  "//": "Plugin code is CommonJS-style (module.exports, require of the package's own files): see PLUGINS.md. This tells Node so for the plugins' own tests; it is not part of any plugin.",
+  "type": "commonjs",
+  "private": true
+}

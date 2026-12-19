@@ -6,7 +6,7 @@ import { defineConfig } from 'vitest/config'
 // needs a reason in the PR.
 export default defineConfig({
   test: {
-    include: ['test/**/*.test.js'],
+    include: ['test/**/*.test.js', 'plugins/*/test/*.test.mjs'], // each reference plugin carries its own tests
     environment: 'node',
     coverage: {
       provider: 'v8',
