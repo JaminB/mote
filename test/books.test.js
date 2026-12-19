@@ -92,6 +92,15 @@ describe('books: whose book it is', () => {
     tagged[0][1].ov = { type: 'chapter', title: 'Mine' }
     expect(mark(tagged, '', md).map(f => [f.m.book, f.m.author])).toEqual([['Mine', 'Tagged Author'], ['Mine', 'Tagged Author']])
   })
+  it('a source that names only the album names the book', () => {
+    expect(mark(['a/01.mp3'], '', { kind: 'audiobook', album: 'Emma' })[0].m.book).toBe('Emma')
+  })
+  it('a field the user emptied stays empty', () => {
+    const p = 'Jane Austen - Saga 02 - Emma (read by Ann Reader) (1815)/01.mp3'
+    expect(mark([[p, { ov: { type: 'chapter' } }]])[0].m).toMatchObject({ author: 'Jane Austen', series: 'Saga', seriesIndex: 2, narrator: 'Ann Reader', year: 1815 })
+    const { m } = mark([[p, { ov: { type: 'chapter', author: '', series: '', seriesIndex: '', narrator: '', year: '' } }]])[0]
+    expect([m.book, m.author, m.series, m.seriesIndex, m.narrator, m.year]).toEqual(['Emma', undefined, undefined, undefined, undefined, undefined])
+  })
   it('one artist on every chapter is the author; several are readers, and LibriVox is nobody', () => {
     const tag = artists => artists.map((artist, i) => [`Emma Audiobook/0${i + 1}.mp3`, { x: { artist, album: 'Emma' } }])
     expect(mark(tag(['Jane Austen', 'Jane Austen']))[0].m.author).toBe('Jane Austen')
@@ -115,6 +124,8 @@ describe('books: which files belong together', () => {
     const big = { l: 200e6 }
     const fs = mark([['Jim Butcher/01 - Storm Front.m4b', big], ['Jim Butcher/02 - Fool Moon.m4b', big]])
     expect(names(fs)).toEqual(['Storm Front', 'Fool Moon'])
+    expect(of(fs[0])).toMatchObject({ author: 'Jim Butcher', series: undefined })
+    expect(of(mark([['A B/Saga/01 - One.m4b', big], ['A B/Saga/02 - Two.m4b', big]])[1])).toEqual({ book: 'Two', author: 'A B', series: 'Saga', seriesIndex: 2 })
     expect(names(mark([['x/1.m4b', { x: { album: 'One' } }], ['x/2.m4b', { x: { album: 'Two' } }]]))).toEqual(['One', 'Two'])
     expect(names(mark([['Emma/Emma part 1.m4b', big], ['Emma/Emma part 2.m4b', big]]))).toEqual(['Emma'])
     expect(names(mark([['Emma/Opening.m4b', { l: 5e6 }], ['Emma/Closing.m4b', { l: 5e6 }]]))).toEqual(['Emma'])
@@ -219,6 +230,13 @@ describe('books in the catalog', async () => {
     expect(cat.books[0].chapters).toHaveLength(1)
     expect(labels.recordingLine(cat.books[0].versions[1])).toBe('3 chapters · 30 min · MP3')
     expect(playlist(cat, { h: a.h, i: 1 }).map(r => r.i)).toEqual([0, 1, 2])
+  })
+  it('names the reader of the recording shown, never of another', () => {
+    const p = ['Alice Able', 'Bob Baker'].map(r => `Jane Austen/Emma (read by ${r})/Chapter 1.mp3`)
+    const of = (files, pos) => build([entry(files, { pos })]).books.map(b => b.narrator)
+    expect(of(p, { 1: [100, 600, 5] })).toEqual(['Bob Baker'])
+    expect(of(p, { 0: [100, 600, 5] })).toEqual(['Alice Able'])
+    expect(of([p[0], 'Jane Austen/Emma (Unabridged)/Chapter 1.mp3'], { 1: [100, 600, 5] })).toEqual([undefined])
   })
   it('continue: part way or between chapters, not after a misclick or the end', () => {
     const now = 1e12; const at = now / 1000 - 60

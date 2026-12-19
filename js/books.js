@@ -5,6 +5,8 @@
 import { slug } from './naming.js'
 
 export const UNKNOWN_AUTHOR = 'Unknown author'
+/** One book's identity across torrents, formats and spellings; '' when its title has no letters. */
+export const bookId = (author, title) => slug(title) ? (slug(author) || 'unknown') + '~' + slug(title) : ''
 
 const HINT = /\b(?:audio ?books?|h(?:ö|oe)rb(?:u|ü|ue)ch(?:er)?|livres? audio|librivox|unabridged|abridged|narrated by|read by)\b/i
 const GENRE = /\b(?:audio ?books?|h(?:ö|oe)rbuch|spoken ?word|speech)\b/i
@@ -140,7 +142,9 @@ function describe (files, { dirs, own, name, md, ov }) {
   const from = { ...here }
   const up = above.length ? parseBookName(above[above.length - 1]) : null
   if (up && !from.author) {
-    if (from.lead != null || up.author) {
+    // "Jim Butcher/01 - Storm Front.m4b": the one folder over files that are whole books is their author
+    if (own && from.lead != null && !up.author && above.length === 1) from.author = up.title
+    else if (from.lead != null || up.author) {
       // "Author - Saga/02 - Title": the folder above is the series
       if (from.lead != null && !from.series) { from.series = up.title; from.seriesIndex = from.lead }
       from.author = up.author
@@ -155,14 +159,16 @@ function describe (files, { dirs, own, name, md, ov }) {
   const artists = new Set(files.map(f => slug(f.x?.artist)).filter(Boolean))
   const supplied = md?.kind === 'audiobook' ? md : {}
   const pick = (...xs) => xs.find(x => x != null && x !== '')
+  // a field the user emptied stays empty: what names and tags say must not come back
+  const said = (k, ...xs) => ov && Object.hasOwn(ov, k) ? (ov[k] === '' ? undefined : ov[k]) : pick(...xs)
   return {
-    title: pick(ov?.title, album.title, supplied.title, from.title, name) || 'Untitled',
+    title: pick(ov?.title, album.title, supplied.title, supplied.album, from.title, name) || 'Untitled',
     // one artist on every chapter is the author; several are the readers of a group recording
-    author: pick(ov?.author, person(tag('albumArtist')), album.author, supplied.author, artists.size === 1 ? person(tag('artist')) : null, person(supplied.artist), person(from.author)),
-    series: pick(ov?.series, album.series, supplied.series, from.series),
-    seriesIndex: pick(ov?.seriesIndex, album.seriesIndex, supplied.seriesIndex, from.seriesIndex),
-    narrator: pick(ov?.narrator, album.narrator, supplied.narrator, from.narrator),
-    year: pick(ov?.year, tag('year'), supplied.year, from.year)
+    author: said('author', person(tag('albumArtist')), album.author, supplied.author, artists.size === 1 ? person(tag('artist')) : null, person(supplied.artist), person(from.author)),
+    series: said('series', album.series, supplied.series, from.series),
+    seriesIndex: said('seriesIndex', album.seriesIndex, supplied.seriesIndex, from.seriesIndex),
+    narrator: said('narrator', album.narrator, supplied.narrator, from.narrator),
+    year: said('year', tag('year'), supplied.year, from.year)
   }
 }
 
@@ -193,10 +199,10 @@ export function markBooks (files, { name = '', md = null } = {}) {
       const b = shared || describe(fs, { dirs, own, name, md: units.length > 1 ? null : md, ov: fs[0].ov?.type === 'chapter' ? fs[0].ov : null })
       for (const f of fs) {
         const m = f.m
-        Object.assign(m, { type: 'chapter', book: b.title, unit })
+        Object.assign(m, { type: 'chapter', book: b.title, bookId: bookId(b.author, b.title), unit })
         for (const k of ['author', 'series', 'narrator']) if (b[k]) m[k] = String(b[k]); else delete m[k]
         if (b.seriesIndex != null) m.seriesIndex = +b.seriesIndex; else delete m.seriesIndex
-        if (b.year) m.year = +b.year
+        if (b.year) m.year = +b.year; else if (f.ov?.year === '') delete m.year
         if (f.ov?.type === 'chapter') m.override = true
       }
     }

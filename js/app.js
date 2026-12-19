@@ -65,7 +65,7 @@ const S = {
   dl: new Map(), // "hash:idx" -> { written, total, abort }
   start: new Map(), // "hash:idx" -> seconds (from share links)
   exact: new Map(), // "hash:idx" -> seconds a plugin asked to start at (applied as given, stages.js startAt)
-  rate: null, // { k: "hash:idx", rate } a playback speed a plugin asked for with that file
+  rate: new Map(), // "hash:idx" -> a playback speed a plugin asked for with that file
   autoplay: null, // { hash, idx|null } pending from a share link
   from: null, // the catalog screen a video was started from; closing the theater returns there
   fromKey: null // and the control that started it, to focus again
@@ -1290,7 +1290,7 @@ function identifyAudio (refs, cur) {
     field('series', 'series', cur.series), field('number', 'seriesIndex', cur.seriesIndex, { inputmode: 'decimal' }), field('year', 'year', cur.year, { inputmode: 'numeric' }))
   const sync = () => { box.hidden = type.value !== 'chapter' }
   type.addEventListener('change', sync)
-  const num = v => v.trim() === '' || isNaN(+v) ? undefined : +v
+  const num = v => v.trim() === '' || isNaN(+v) ? '' : +v
   const apply = ov => {
     lib.setOverrides(refs, ov)
     close()
@@ -1609,7 +1609,7 @@ async function openFile (hash, idx) {
   const known = e?.files?.[idx]
   if (known?.m.kind === 'video' || known?.m.kind === 'image' || known?.m.kind === 'text') openTheater(hash, idx)
   // a start time asked for this play (a plugin's, a link's) belongs to this attempt only
-  const forgetStart = () => { S.exact.delete(key(hash, idx)); S.start.delete(key(hash, idx)) }
+  const forgetStart = () => { S.rate.delete(key(hash, idx)); S.exact.delete(key(hash, idx)); S.start.delete(key(hash, idx)) }
   let t
   try { t = await connect(hash); await whenReady(t) } catch (err) { forgetStart(); toast('Could not connect: ' + (err.message || err), 'bad'); closeTheater(true); return }
   const f = t.files[idx]
@@ -2167,8 +2167,8 @@ async function playAudio (t, idx) {
   const f = t.files[idx]
   S.play = { hash, idx }
   // a speed a plugin asked for with this file comes first
-  const asked = S.rate?.k === key(hash, idx) ? S.rate.rate : null
-  S.rate = null
+  const asked = S.rate.get(key(hash, idx))
+  S.rate.delete(key(hash, idx))
   setRate(asked ?? (playingBook() ? bookRate() : musicRate))
   if (!tv && !theater.hidden) closeTheater(false)
   audio.src = f.streamURL
@@ -2231,8 +2231,8 @@ function syncPlayIcon () {
 }
 // A file a plugin's media type claimed is not in the catalog: step through its torrent's audio instead.
 function aroundPlaying (hash, idx) {
-  const n = around(hash, idx)
-  if (n.prev || n.next) return n
+  // one file of its own in the catalog (a book in one m4b) has no neighbours: that is the answer
+  if (cat().byRef.has(key(hash, idx))) return around(hash, idx)
   const e = lib.get(hash)
   return { prev: nextInTorrent(e, idx, -1, cmpRef), next: nextInTorrent(e, idx, 1, cmpRef) }
 }
@@ -2410,7 +2410,7 @@ function pluginDeps () {
       state: () => S.play ? { playing: { h: S.play.hash, i: S.play.idx, at: audio.currentTime || 0, duration: isFinite(audio.duration) ? audio.duration : null, paused: audio.paused, rate: audio.playbackRate } } : { playing: null },
       play: ({ h: hh, i, at, rate }) => {
         if (at != null) S.exact.set(key(hh, i), at)
-        if (rate != null) S.rate = { k: key(hh, i), rate }
+        if (rate != null) S.rate.set(key(hh, i), rate)
         openFile(hh, i)
         return true
       },
@@ -3174,7 +3174,7 @@ lib.configure({
 })
 await lib.load()
 // Audiobooks indexed before .m4b was known as audio: their file lists are read again, once per browser.
-if (!lib.pref('m4b')) (window.requestIdleCallback || setTimeout)(() => lib.reindexOthers().then(() => lib.setPref('m4b', 1)).catch(() => {}))
+if (!lib.pref('m4b')) (window.requestIdleCallback || setTimeout)(() => lib.reindexOthers().then(() => { if (!lib.needsReindex()) lib.setPref('m4b', 1) }).catch(() => {}))
 // plugins: loaded (not started) before the first view, so their tabs and claims are in place; a
 // broken plugin only shows up as broken in the plugins section
 try { await startPlugins(idb) } catch (err) { console.warn('plugins unavailable', err) }

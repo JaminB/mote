@@ -673,6 +673,17 @@ describe('plugin-host: a plugin Mote replaced', () => {
       expect(host.list()).toEqual([])
     }
   })
+  it('adds nothing while its removal is pending or has failed', async () => {
+    const store = createPluginStore(null)
+    await store.put(rec())
+    const broken = { ...store, remove: async () => { throw new Error('disk') }, finishRemovals: async () => [], pendingRemovals: async () => [id] }
+    const host = createPluginHost({ store: broken, sandbox: () => { throw new Error('must not run') }, makeApi: () => ({}), workerSource: () => '', declarative: () => ({}) })
+    await host.load()
+    expect(host.get(id).state).toBe('removing')
+    expect(contributions(host.list())).toMatchObject({ tabs: [], media: [] })
+    await expect(host.remove(id)).rejects.toThrow('disk')
+    expect(contributions(host.list())).toMatchObject({ tabs: [], media: [] })
+  })
   it('turning it off and on does not bring it back', async () => {
     const host = await hostWith(rec({ enabled: false }))
     expect(host.get(id)).toMatchObject({ state: 'disabled', reason: null })

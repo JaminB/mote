@@ -145,7 +145,7 @@ export function classifyTorrent (files, extra = null) {
     if (chapters.length * 2 > audio.length) {
       // formats of one book side by side are one book: count its longest recording (books.js, unit)
       const books = new Map()
-      for (const { m } of chapters) { const k = m.author + '|' + m.book; if (!books.has(k)) books.set(k, new Map()); books.get(k).set(m.unit, (books.get(k).get(m.unit) || 0) + 1) }
+      for (const { m } of chapters) { const k = m.bookId || m.unit; if (!books.has(k)) books.set(k, new Map()); books.get(k).set(m.unit, (books.get(k).get(m.unit) || 0) + 1) }
       const n = Math.max(...[...books.values()].flatMap(u => [...u.values()]))
       return { kind: 'audiobook', detail: books.size > 1 ? `${books.size} books` : n > 1 ? `${n} chapters` : '', media, counts: c, size }
     }

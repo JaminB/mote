@@ -256,7 +256,7 @@ export function group (cat, hits, entry, sort = null) {
       if (t && !r.tracks.includes(t)) r.tracks.push(t)
     } else if (ref.kind === 'book') {
       const r = row(books, ref.item, hit)
-      const c = ref.item.chapters.find(c => c.ref.h === hit.h && c.ref.i === hit.i)
+      const c = ref.item.versions.flatMap(v => v.chapters).find(c => c.ref.h === hit.h && c.ref.i === hit.i)
       if (c && !r.chapters.includes(c)) r.chapters.push(c)
     } else if (ref.kind === 'extra') row(ref.item.kind === 'show' ? shows : movies, ref.item, { ...hit, why: [{ field: 'extra', text: e.files?.[hit.i]?.m?.extraTitle || e.files?.[hit.i]?.p || '' }] })
     else files.push({ entry: e, i: hit.i, item: ref.item, score: hit.score, why: hit.why })

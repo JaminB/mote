@@ -238,6 +238,13 @@ describe('search: audiobooks', () => {
     expect([g.books.length, g.music.length, g.total]).toEqual([1, 1, 2])
     const r = find('ball').books[0]
     expect(rowsFor(r, r.item.chapters.length).map(c => c.title)).toEqual(['The Ball'])
+    // a chapter only another recording has is still listed, and plays from that one
+    const a = withCls(entry(['Emma A (Unabridged)/Chapter 1.mp3', 'Emma A (Unabridged)/Chapter 2.mp3'].map(p => p.replace(' A', '')), { pos: { 0: [90, 600, 9] } }))
+    const b = withCls(entry(['Emma (Unabridged)/1.mp3', 'Emma (Unabridged)/2.mp3', 'Emma (Unabridged)/3.mp3'], { x: { 1: { title: 'Prologue' } } }))
+    const ix = createIndex(); ix.put(a); ix.put(b)
+    const [row] = group(build([a, b]), ix.run(parse('title:prologue', NOW)), h => h === a.h ? a : b).books
+    expect(row.item.versions).toHaveLength(2)
+    expect(row.chapters.map(c => [c.title, c.ref])).toEqual([['Prologue', { h: b.h, i: 1 }]])
     expect(whyText(find('austen').books[0].why)).toBe('author: Jane Austen / Ann Reader')
   })
 })

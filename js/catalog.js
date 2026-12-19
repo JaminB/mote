@@ -320,14 +320,15 @@ function mostCommon (xs) {
 // listened to, else the best. Chapters of two recordings are never mixed.
 function books (cat, chapters) {
   const groups = new Map()
-  for (const x of chapters) push(groups, slug(x.m.book) ? (slug(x.m.author) || 'unknown') + '~' + slug(x.m.book) : refKey(x.e.h, x.i), x)
+  for (const x of chapters) push(groups, x.m.bookId || refKey(x.e.h, x.i), x)
   for (const [id, list] of groups) {
     const units = new Map()
     for (const x of list) push(units, x.e.h + '|' + x.m.unit, x)
     const versions = [...units.values()].map(recording).sort((a, b) =>
       b.lastPlayed - a.lastPlayed || (a.ext === 'OGG') - (b.ext === 'OGG') || (b.chapters.length > 1) - (a.chapters.length > 1) || b.size - a.size)
     const v = versions[0]
-    const first = k => (list.find(x => x.e.h === v.parts[0].h && x.m[k] != null) || list.find(x => x.m[k] != null))?.m[k]
+    const shown = list.find(x => x.e.h === v.parts[0].h && x.i === v.parts[0].i).m
+    const first = k => shown[k] ?? list.find(x => x.m[k] != null)?.m[k]
     const progress = bookProgress(v.chapters)
     add(cat, 'book', {
       kind: 'book',
@@ -337,7 +338,7 @@ function books (cat, chapters) {
       author: first('author') || UNKNOWN_AUTHOR,
       series: first('series'),
       seriesIndex: first('seriesIndex'),
-      narrator: first('narrator'),
+      narrator: shown.narrator, // this recording's reader, never another's
       year: first('year'),
       versions,
       chapters: v.chapters,

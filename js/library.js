@@ -48,6 +48,7 @@ const CHAPTER_TAIL = 60 // an audiobook chapter: this close to the end, whatever
 const X_KEYS = ['title', 'artist', 'album', 'albumArtist', 'track', 'disc', 'year', 'genre', 'comp', 'dur', 'w', 'h', 'resolution', 'tg']
 const V1_TAGGED = ['title', 'artist', 'album', 'albumArtist', 'track', 'year', 'genre']
 const OV_KEYS = ['type', 'title', 'year', 'show', 'season', 'episode', 'edition', 'author', 'series', 'seriesIndex', 'narrator']
+const BOOK_OPTIONAL = ['author', 'series', 'seriesIndex', 'narrator', 'year']
 const OV_TYPES = new Set(['movie', 'episode', 'extra', 'track', 'chapter', 'other'])
 const HEX40 = /^[0-9a-f]{40}$/
 const MAX_PREFS = 32
@@ -671,6 +672,8 @@ export async function loadDetail (h) {
  * indexed before .m4b was audio) and when a plugin's media type needs every audio file. -> the hashes read again
  */
 let reindexed = false
+/** Are there entries reindexOthers() still has to read (or could not)? */
+export const needsReindex = () => [...items.values()].some(e => e.partial && e.nm?.other > 0)
 export async function reindexOthers () {
   if (reindexed) return []
   reindexed = true
@@ -814,6 +817,8 @@ export function setOverrides (refs, ov) {
     if (ov && OV_TYPES.has(ov.type)) {
       const clean = {}
       for (const k of OV_KEYS) if (ov[k] != null && ov[k] !== '') clean[k] = ov[k]
+      // of a book, an emptied field is an answer too ("in no series"): kept as ''
+      if (ov.type === 'chapter') for (const k of BOOK_OPTIONAL) if (ov[k] === '') clean[k] = ''
       e.ov[i] = clean
     } else delete e.ov[i]
     touched.add(e)

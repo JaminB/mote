@@ -394,9 +394,11 @@ describe('library: index and detail', () => {
     expect(lib.get(H(2)).partial).toBe(true)
     let told = 0
     const off = lib.onChange(() => told++)
+    expect(lib.needsReindex()).toBe(true)
     expect(await lib.reindexOthers()).toEqual([H(1)]) // only the one with unrecognised files
     expect(told).toBe(1) // the open catalog is told once (CodeRabbit on 572b795)
     off()
+    expect(lib.needsReindex()).toBe(false)
     expect(lib.get(H(1)).partial).toBe(false)
     expect(lib.get(H(1)).files.map(f => f.p)).toEqual(['Book/01.mp3', 'Book/whole.qqq'])
     expect(lib.get(H(2)).partial).toBe(true) // left lazy
@@ -1187,6 +1189,15 @@ describe('library: audiobooks', () => {
     expect(lib.get(H(1)).files[1].m).toMatchObject({ type: 'chapter', book: 'Emma', author: 'Jane Austen', seriesIndex: 2 })
     lib.setOverrides(refs, null)
     expect(lib.get(H(1)).files.map(f => f.m.type)).toEqual(['track', 'track'])
+  })
+  it('a field emptied in the editor stays empty after a reload', async () => {
+    lib.upsert(H(1), { n: 'x', files: [{ p: 'Jane Austen - Saga 02 - Emma/01.m4b', l: 1 }] })
+    expect(lib.get(H(1)).files[0].m.series).toBe('Saga')
+    lib.setOverrides([{ h: H(1), i: 0 }], { type: 'chapter', title: '', author: 'Jane Austen', series: '', seriesIndex: '', narrator: '', year: '' })
+    await lib.flush(); await lib.load()
+    expect(lib.get(H(1)).ov[0]).toEqual({ type: 'chapter', author: 'Jane Austen', series: '', seriesIndex: '', narrator: '', year: '' })
+    expect(lib.get(H(1)).files[0].m).toMatchObject({ book: 'Emma', author: 'Jane Austen' })
+    expect(lib.get(H(1)).files[0].m.series).toBe(undefined)
   })
   it('a long chapter is heard a minute from its end, not a tenth', () => {
     lib.upsert(H(1), { n: 'Emma', files: [{ p: 'Emma.m4b', l: 1 }] })

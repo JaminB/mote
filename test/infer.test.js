@@ -1,3 +1,4 @@
+import { entry } from './fixtures.js'
 import { describe, it, expect } from 'vitest'
 import { parseFile, classifyTorrent, kindOf, extOf } from '../js/infer.js'
 import { identifyAll } from '../js/naming.js'
@@ -121,12 +122,13 @@ describe('parseFile: audiobook files', () => {
 })
 
 describe('classifyTorrent: audiobooks', () => {
-  const c = (paths, type = 'chapter', unit = () => 'u', book = () => 'B') => classifyTorrent(paths.map(p => ({ p, l: 1, m: { ...parseFile(p), type, unit: unit(p), book: book(p) } })))
+  const c = (paths, type = 'chapter', unit = () => 'u', book = () => 'B') => classifyTorrent(paths.map(p => ({ p, l: 1, m: { ...parseFile(p), type, unit: unit(p), bookId: book(p) } })))
   it('counts chapters once however many formats, and books when there are several', () => {
     expect(c(['1.mp3', '2.mp3'])).toMatchObject({ kind: 'audiobook', detail: '2 chapters', media: 2 })
     expect(c(['1.mp3', '2.mp3', '1.ogg', '2.ogg'], 'chapter', p => p.slice(-3)).detail).toBe('2 chapters')
     expect(c(['a.m4b'])).toMatchObject({ kind: 'audiobook', detail: '' })
     expect(c(['a.m4b', 'b.m4b'], 'chapter', p => p, p => p).detail).toBe('2 books')
+    expect(entry(['Jane Austen/Emma (Unabridged)/Chapter 1.mp3', 'Jane Austen/EMMA (Unabridged)/Chapter 1.mp3']).files.map(f => f.m.bookId)).toEqual(['jane-austen~emma', 'jane-austen~emma']) // the catalog's one book
     expect(c(['1.mp3', '2.mp3'], 'track').kind).toBe('album')
   })
 })
