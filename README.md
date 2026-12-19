@@ -102,6 +102,12 @@ Vendored: `vendor/webtorrent.min.js` and `sw.min.js` (WebTorrent 3.0.21, MIT).
   paired with it (a new browser, a cleared profile, the hosted site and localhost) converges on one library.
   Each item is merged by its last-change time (last writer wins; deletions are tombstones). The bridge stores
   the items as JSON without interpreting them. Not available with `--no-cache`.
+- **Plugins.** The bridge does a few things for page plugins that a browser cannot: an outbound HTTP fetch
+  (`POST /fetch`) that reaches only public internet addresses (checked on every redirect, connection pinned to
+  the checked address, no cookies or credentials forwarded), an SSDP search for media renderers on the LAN
+  (media search targets only), and short-lived stream tickets so a TV on the LAN can play one file without the
+  token (only with `--lan`). It also stores validated plugin packages (zips, at most 2 MiB each, 64 in all) in
+  `<data>/plugins/`; it never unpacks or runs them. Details and limits: [`bridge/API.md`](bridge/API.md).
 - With no page connected for 90 s, playback fetching stops; warm/keep downloads finish, then pause. Nothing seeds
   once there is nothing left to fetch.
 - Routes and JSON: [`bridge/API.md`](bridge/API.md). Flags: `--site <url>`, `--no-open`, `--lan`, `--cache-dir`,

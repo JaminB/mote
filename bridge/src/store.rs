@@ -507,23 +507,31 @@ pub async fn add(app: &App, body: &[u8]) -> Result<Value, Fail> {
                 .as_id20()
                 .ok_or_else(|| Fail::BadRequest("magnet has no v1 info-hash".into()))?;
             let h = hex(id);
+            // Checked before librqbit sees any of them: it announces to a magnet's trackers
+            // while it fetches metadata.
+            let trackers = checked_trackers(&h, &m.trackers).await;
             if app.store.info_path(&h).exists() && app.store.entry(&h).is_some() {
                 let info = std::fs::read(app.store.info_path(&h)).map_err(fail_internal)?;
-                (info, m.trackers, vec![])
+                (info, trackers, vec![])
             } else {
-                let lr = list_only(app, AddTorrent::Url(t.to_string().into())).await?;
+                let safe = build_magnet(&h, m.name.as_deref().unwrap_or(""), &trackers);
+                let lr = list_only(app, AddTorrent::Url(safe.into())).await?;
                 let (info, _) = split_torrent(&lr.torrent_bytes).map_err(Fail::Upstream)?;
-                (info, m.trackers, lr.seen_peers)
+                (info, trackers, lr.seen_peers)
             }
         }
         Some(t) if t.starts_with("http://") || t.starts_with("https://") => {
-            let lr = list_only(app, AddTorrent::Url(t.to_string().into())).await?;
-            let (info, tr) = split_torrent(&lr.torrent_bytes).map_err(Fail::Upstream)?;
-            (info, tr, lr.seen_peers)
+            // Downloaded under the same rules as POST /fetch (public addresses only), not by
+            // librqbit's own client, then handled like uploaded bytes.
+            let bytes = download_torrent(t).await?;
+            let (info, tr) = split_torrent(&bytes).map_err(Fail::BadRequest)?;
+            let h = parse_info(&info).map(|m| hex(m.hash)).unwrap_or_default();
+            (info, checked_trackers(&h, &tr).await, vec![])
         }
         _ => {
             let (info, tr) = split_torrent(body).map_err(Fail::BadRequest)?;
-            (info, tr, vec![])
+            let h = parse_info(&info).map(|m| hex(m.hash)).unwrap_or_default();
+            (info, checked_trackers(&h, &tr).await, vec![])
         }
     };
     let _g = app.store.ops.lock().await;
@@ -541,6 +549,41 @@ pub async fn add(app: &App, body: &[u8]) -> Result<Value, Fail> {
     Ok(
         json!({ "infoHash": h, "name": e.name, "length": length, "announce": e.trackers, "files": files, "magnet": e.magnet }),
     )
+}
+
+/// Trackers that pass `trackers::filter`; the refused ones are dropped silently (a log line).
+async fn checked_trackers(h: &str, list: &[String]) -> Vec<String> {
+    let (kept, refused) = crate::trackers::filter(list).await;
+    if refused > 0 {
+        println!(
+            "Trackers: dropped {refused} of {} for {h} (not public, not resolvable, or over the limit)",
+            list.len()
+        );
+    }
+    kept
+}
+
+/// A .torrent from an http(s) URL, through the `/fetch` guard: at most 8 MiB, 30 s.
+async fn download_torrent(url: &str) -> Result<Vec<u8>, Fail> {
+    use crate::{fetch::FetchErr, netguard};
+    let body = serde_json::json!({ "url": url, "maxBytes": netguard::HARD_MAX_BYTES,
+                                   "timeoutMs": netguard::HARD_TIMEOUT_MS });
+    let req = netguard::parse_request(body.to_string().as_bytes())
+        .map_err(|(_, m)| Fail::BadRequest(m))?;
+    match crate::fetch::run(req, netguard::Scope::Public).await {
+        Ok(o) if o.status == 200 && !o.truncated => Ok(o.body),
+        Ok(o) if o.truncated => Err(Fail::BadRequest(".torrent larger than 8 MiB".into())),
+        Ok(o) => Err(Fail::BadRequest(format!(
+            ".torrent URL answered {}",
+            o.status
+        ))),
+        Err(FetchErr::Blocked(b)) => Err(Fail::BadRequest(b.message().into())),
+        Err(FetchErr::Timeout(_)) => {
+            Err(Fail::Upstream("the .torrent did not arrive in time".into()))
+        }
+        Err(FetchErr::Upstream(m)) => Err(Fail::Upstream(m)),
+        Err(FetchErr::Busy) => Err(Fail::Conflict("too many downloads at once; retry".into())),
+    }
 }
 
 async fn list_only(app: &App, add: AddTorrent<'_>) -> Result<librqbit::ListOnlyResponse, Fail> {
@@ -949,6 +992,12 @@ pub fn state_json(app: &App) -> Value {
         "keepDir": if app.store.persistent { Some(app.store.dirs.keep.display().to_string()) } else { None },
         "torrents": torrents,
         "library": library_json(app),
+        "plugins": {
+            "available": app.plugins.is_some(),
+            "count": app.plugins.as_ref().map_or(0, |p| p.count()),
+        },
+        "fetch": true,
+        "lan": { "discover": true, "tickets": app.lan },
     })
 }
 
@@ -1081,9 +1130,49 @@ pub async fn tick(app: &App) {
     app.store.save();
 }
 
+/// On start: check every stored torrent's trackers again (one bounded resolution pass over the
+/// distinct names) and keep only those that pass, in the index and its magnets.
+async fn recheck_trackers(app: &App) {
+    let entries: Vec<(String, Vec<String>)> = app
+        .store
+        .index
+        .lock()
+        .unwrap()
+        .torrents
+        .iter()
+        .filter(|(_, e)| !e.trackers.is_empty())
+        .map(|(k, e)| (k.clone(), e.trackers.clone()))
+        .collect();
+    if entries.is_empty() {
+        return;
+    }
+    let lists: Vec<Vec<String>> = entries.iter().map(|(_, t)| t.clone()).collect();
+    let verdicts = crate::trackers::filter_many(&lists).await;
+    let mut dropped = 0;
+    let mut idx = app.store.index.lock().unwrap();
+    for ((h, _), (kept, refused)) in entries.iter().zip(verdicts) {
+        if refused == 0 {
+            continue;
+        }
+        dropped += refused;
+        if let Some(e) = idx.torrents.get_mut(h) {
+            e.trackers = kept;
+            e.magnet = build_magnet(h, &e.name, &e.trackers);
+        }
+    }
+    drop(idx);
+    if dropped > 0 {
+        println!(
+            "Trackers: dropped {dropped} stored tracker(s) that are no longer public or resolvable"
+        );
+        app.store.mark_dirty();
+    }
+}
+
 /// On start: make librqbit's restored session and the index agree.
 pub async fn reconcile(app: &App) {
     let _g = app.store.ops.lock().await;
+    recheck_trackers(app).await;
     let handles: Vec<Handle> = app
         .session
         .with_torrents(|it| it.map(|(_, h)| h.clone()).collect());
@@ -1095,13 +1184,25 @@ pub async fn reconcile(app: &App) {
             let _ = app.session.delete(TorrentIdOrHash::Hash(id), false).await;
             continue;
         }
-        if app.store.entry(&hx).is_some() {
+        if let Some(e) = app.store.entry(&hx) {
+            // librqbit restored this torrent with the trackers it was given last time; if any
+            // is no longer allowed, drop the handle (data stays) so it is loaded again below
+            // from the index with the checked list.
+            let have: Vec<String> = h.shared().trackers.iter().map(|u| u.to_string()).collect();
+            if !have.iter().all(|t| {
+                e.trackers.iter().any(|k| {
+                    crate::trackers::same_set(std::slice::from_ref(k), std::slice::from_ref(t))
+                })
+            }) {
+                let _ = app.session.delete(TorrentIdOrHash::Hash(id), false).await;
+            }
             continue;
         }
         // In librqbit's session but not in the index (index lost or set aside): rebuild
         // the entry from the verified metadata instead of losing track of the data.
         let info = h.metadata.load().as_ref().map(|m| m.info_bytes.to_vec());
-        let trackers: Vec<String> = h.shared().trackers.iter().map(|u| u.to_string()).collect();
+        let all: Vec<String> = h.shared().trackers.iter().map(|u| u.to_string()).collect();
+        let trackers = checked_trackers(&hx, &all).await;
         match info {
             Some(info) => {
                 if let Err(e) = register(app, info, trackers, vec![]).await {
