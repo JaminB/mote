@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { readHeader, readUint, readFloat, children, parseCues, indexMkv, clusterRange, largestRange, MAX_SLICE } from '../js/mkv.js'
+import { readHeader, readUint, readFloat, children, parseCues, indexMkv, clusterRange, largestRange, MAX_SLICE, mkvPeek, pickCover, PEEK_LIMITS } from '../js/mkv.js'
 
 // --- a tiny EBML writer, so fixtures are built here instead of committing sample media ---
 const cat = parts => Uint8Array.from(parts.flatMap(p => [...p]))
@@ -182,5 +182,89 @@ describe('largestRange', () => {
     const late = { head: 100, dataEnd: 700, duration: null, start: 50, cues: [50, 60, 70].map((t, i) => ({ t, pos: 100 + i * 200 })) }
     expect(largestRange(late, 10)).toBe(600)
     expect(largestRange({ ...late, start: undefined }, 10)).toBe(600)
+  })
+})
+
+describe('mkvPeek', () => {
+  const str = s => [...new TextEncoder().encode(s)]
+  const JPEG = [0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4, 5, 6, 7, 8]
+  const ATTACH = 0x1941a469; const TRACKS = 0x1654ae6b
+  const file = (name, mime, bytes) => el(0x61a7, cat([el(0x466e, str(name)), el(0x4660, str(mime)), el(0x465c, bytes), el(0x46ae, uint(1, 8))]))
+  const video = (w, h) => el(0xae, cat([el(0xd7, [1]), el(0x83, [1]), el(0xe0, cat([el(0xb0, uint(w, 2)), el(0xba, uint(h, 2))]))]))
+  const audio = el(0xae, cat([el(0xd7, [2]), el(0x83, [2])]))
+  const info = (title, dur = 5400000) => el(INFO, cat([el(0x2ad7b1, uint(1e6)), el(0x4489, f64(dur)), title ? el(0x7ba9, str(title)) : []]))
+  function mk (level1, { after = [] } = {}) {
+    const body = cat([...level1, el(CLUSTER, new Uint8Array(500)), ...after])
+    return cat([el(EBML, [1, 2, 3]), [...idBytes(SEG), ...sizeBytes(body.length, 8)], body])
+  }
+  it('reads length, picture size, title and the cover attachment', async () => {
+    const bytes = mk([info('A Film'), el(TRACKS, cat([audio, video(1920, 1080)])), el(ATTACH, cat([file('font.ttf', 'font/ttf', new Uint8Array(10000)), file('small_cover.jpg', 'image/jpeg', [9, 9]), file('cover.jpg', 'image/jpeg', JPEG)]))])
+    const read = reader(bytes)
+    const r = await mkvPeek(read, bytes.length)
+    expect(r).toMatchObject({ title: 'A Film', dur: 5400, w: 1920, h: 1080 })
+    expect([...r.picture]).toEqual(JPEG)
+    // the font's data was never read
+    expect(read.calls.some(([, n]) => n > PEEK_LIMITS.fileHead)).toBe(false)
+  })
+  it('follows the SeekHead to attachments after the clusters', async () => {
+    const att = el(ATTACH, file('cover.png', 'image/png', JPEG))
+    const ebml = el(EBML, [1, 2, 3])
+    const sh = l => el(SEEKHEAD, seek(ATTACH, l))
+    const front = cat([sh(0), info(null), el(CLUSTER, new Uint8Array(50))])
+    const body = cat([sh(front.length), info(null), el(CLUSTER, new Uint8Array(50)), att])
+    const bytes = cat([ebml, [...idBytes(SEG), ...sizeBytes(body.length, 8)], body])
+    const r = await mkvPeek(reader(bytes), bytes.length)
+    expect(r.dur).toBe(5400)
+    expect([...r.picture]).toEqual(JPEG)
+  })
+  it('picks the cover by name and type, or none', () => {
+    expect(pickCover([{ name: 'a.ttf', mime: 'font/ttf' }, { name: 'x.png', mime: '' }, { name: 'poster.jpg', mime: 'image/jpeg' }])).toBe(2)
+    expect(pickCover([{ name: 'still', mime: 'image/webp' }])).toBe(0)
+    expect(pickCover([{ name: 'cover.svg', mime: 'image/svg+xml' }, {}])).toBe(-1)
+  })
+  it('refuses a cover past its cap, or one that runs past the end of the file', async () => {
+    const huge = el(ATTACH, el(0x61a7, cat([el(0x466e, str('cover.jpg')), [...idBytes(0x465c), ...sizeBytes(PEEK_LIMITS.picture + 1, 8)]])))
+    const bytes = mk([huge])
+    const read = reader(bytes)
+    expect((await mkvPeek(read, bytes.length)).picture).toBeUndefined()
+    expect(Math.max(...read.calls.map(c => c[1]))).toBeLessThanOrEqual(PEEK_LIMITS.fileHead)
+  })
+  it('does not read an Info or Tracks body past its cap', async () => {
+    const bigInfo = el(INFO, new Uint8Array(PEEK_LIMITS.info + 1))
+    const bigTracks = el(TRACKS, new Uint8Array(PEEK_LIMITS.tracks + 1))
+    const bytes = mk([bigInfo, bigTracks])
+    const read = reader(bytes)
+    expect(await mkvPeek(read, bytes.length)).toEqual({})
+    expect(Math.max(...read.calls.map(c => c[1]))).toBeLessThan(100)
+  })
+  it('stops after a bounded number of level-1 elements', async () => {
+    const bytes = mk(Array.from({ length: PEEK_LIMITS.level1 + 5 }, () => el(0xec, [0])).concat([info('late')]))
+    const read = reader(bytes)
+    expect(await mkvPeek(read, bytes.length)).toEqual({})
+    expect(read.calls.length).toBeLessThanOrEqual(PEEK_LIMITS.level1 + 3)
+  })
+  it('stops after a bounded number of attachments', async () => {
+    const many = el(ATTACH, cat(Array.from({ length: PEEK_LIMITS.files + 3 }, () => file('f.ttf', 'font/ttf', [0]))))
+    const read = reader(mk([many]))
+    await mkvPeek(read, mk([many]).length)
+    expect(read.calls.filter(([, n]) => n === 12).length).toBeLessThan(PEEK_LIMITS.files + 8)
+  })
+  it('is not Matroska, or is cut short: null or nothing', async () => {
+    expect(await mkvPeek(reader(new Uint8Array(64)), 64)).toBeNull()
+    const noSeg = cat([el(EBML, [1]), el(0xec, new Uint8Array(20))])
+    expect(await mkvPeek(reader(noSeg), noSeg.length)).toBeNull()
+    const tiny = el(EBML, [1])
+    expect(await mkvPeek(reader(tiny), tiny.length)).toBeNull()
+    const unknown = cat([el(EBML, [1]), idBytes(SEG), [0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff], idBytes(INFO), [0xff]])
+    expect(await mkvPeek(reader(unknown), unknown.length)).toEqual({})
+  })
+  it('ignores a SeekHead entry that points at the wrong element or past the end', async () => {
+    const ebml = el(EBML, [1, 2, 3])
+    const body = cat([el(SEEKHEAD, cat([seek(ATTACH, 0), seek(TRACKS, 1e9)])), el(CLUSTER, new Uint8Array(10))])
+    const bytes = cat([ebml, [...idBytes(SEG), ...sizeBytes(body.length, 8)], body])
+    expect(await mkvPeek(reader(bytes), bytes.length)).toEqual({})
+  })
+  it('passes a failed read on', async () => {
+    await expect(mkvPeek(async () => { throw new Error('short') }, 100)).rejects.toThrow('short')
   })
 })

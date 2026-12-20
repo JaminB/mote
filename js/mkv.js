@@ -154,3 +154,124 @@ export function largestRange (index, chunk) {
   }
   return max
 }
+
+/* ------------------------------------------------------------------ peek */
+
+// What a library tile can show without playing the file: running time, picture size, title and an
+// attached cover (mkvmerge's cover.jpg / small_cover.jpg). Attachments are often fonts of tens of MB,
+// so only their small leading fields are read, and the data of the one picture chosen.
+const P = { TRACKS: 0x1654ae6b, ATTACH: 0x1941a469, TITLE: 0x7ba9, ENTRY: 0xae, TYPE: 0x83, VIDEO: 0xe0, PW: 0xb0, PH: 0xba, FILE: 0x61a7, FNAME: 0x466e, FMIME: 0x4660, FDATA: 0x465c }
+export const PEEK_LIMITS = { level1: 64, info: 64 * 1024, tracks: 256 * 1024, files: 64, fileHead: 4096, picture: 4 << 20 }
+const COVER_RANK = ['cover', 'poster', 'folder', 'cover_land', 'small_cover']
+const IMAGE_NAME = /\.(?:jpe?g|png|webp)$/i
+const utf8 = b => new TextDecoder().decode(b).replace(/\0+$/, '').trim()
+
+// Headers of the children in a buffer that may end inside the last one: [{ id, at (body offset), size }].
+function headers (b) {
+  const out = []
+  let o = 0
+  while (o < b.length && out.length < 64) {
+    const h = readHeader(b, o)
+    if (!h || h.size < 0) break
+    out.push({ id: h.id, at: o + h.len, size: h.size })
+    o += h.len + h.size
+  }
+  return out
+}
+
+/** Which of an MKV's attachments to show: an image, cover names first. [{ name, mime }] -> index or -1 */
+export function pickCover (files) {
+  let best = -1; let rank = Infinity
+  files.forEach((f, i) => {
+    if (!/^image\/(?:jpeg|png|webp)$/i.test(f.mime || '') && !IMAGE_NAME.test(f.name || '')) return
+    const stem = String(f.name || '').toLowerCase().replace(/\.[a-z0-9]+$/, '')
+    const at = COVER_RANK.indexOf(stem)
+    const r = at < 0 ? COVER_RANK.length : at
+    if (r < rank) { rank = r; best = i }
+  })
+  return best
+}
+
+/**
+ * -> { title, dur, w, h, picture: Uint8Array } (what was found), or null when it is not Matroska.
+ * Throws whatever read throws.
+ */
+export async function mkvPeek (read, size) {
+  const top = await read(0, Math.min(64, size))
+  const ebml = readHeader(top, 0)
+  if (!ebml || ebml.id !== ID.EBML || ebml.size < 0) return null
+  const segAt = ebml.len + ebml.size
+  if (segAt + 12 > size) return null
+  const seg = readHeader(await read(segAt, 12), 0)
+  if (!seg || seg.id !== ID.SEGMENT) return null
+  const segStart = segAt + seg.len
+  const at = new Map() // level-1 id -> offset
+  const out = {}
+  let off = segStart
+  for (let i = 0; i < PEEK_LIMITS.level1 && off + 2 < size; i++) {
+    const h = readHeader(await read(off, Math.min(12, size - off)), 0)
+    if (!h || h.size < 0) break
+    if (!at.has(h.id)) at.set(h.id, off)
+    if (h.id === ID.CLUSTER) break
+    if (h.id === ID.SEEKHEAD && h.size <= PEEK_LIMITS.info) {
+      for (const s of children(await read(off + h.len, h.size))) {
+        if (s.id !== ID.SEEK) continue
+        const e = children(s.data)
+        const sid = e.find(x => x.id === ID.SEEKID); const sp = e.find(x => x.id === ID.SEEKPOS)
+        if (sid && sp) { const id = readUint(sid.data); if (!at.has(id)) at.set(id, segStart + readUint(sp.data)) }
+      }
+    }
+    off += h.len + h.size
+  }
+  const body = async (id, max) => {
+    const o = at.get(id)
+    if (o == null || o + 2 >= size) return null
+    const h = readHeader(await read(o, Math.min(12, size - o)), 0)
+    if (!h || h.id !== id || h.size < 0) return null
+    return { at: o + h.len, size: h.size, data: h.size <= max ? await read(o + h.len, h.size) : null }
+  }
+  const info = await body(ID.INFO, PEEK_LIMITS.info)
+  if (info?.data) {
+    let scale = 1e6; let d = null
+    for (const k of children(info.data)) {
+      if (k.id === ID.SCALE) scale = readUint(k.data) || scale
+      else if (k.id === ID.DURATION) d = readFloat(k.data)
+      else if (k.id === P.TITLE) { const t = utf8(k.data); if (t) out.title = t }
+    }
+    if (Number.isFinite(d) && d > 0) out.dur = d * scale / 1e9
+  }
+  const tracks = await body(P.TRACKS, PEEK_LIMITS.tracks)
+  for (const t of tracks?.data ? children(tracks.data) : []) {
+    if (t.id !== P.ENTRY) continue
+    const kids = children(t.data)
+    if (readUint(kids.find(x => x.id === P.TYPE)?.data || []) !== 1) continue
+    const v = kids.find(x => x.id === P.VIDEO)
+    const vk = v ? children(v.data) : []
+    const w = readUint(vk.find(x => x.id === P.PW)?.data || []); const h = readUint(vk.find(x => x.id === P.PH)?.data || [])
+    if (w > 0 && h > 0 && w * h > (out.w || 0) * (out.h || 0)) { out.w = w; out.h = h }
+  }
+  const att = await body(P.ATTACH, 0) // only its header: the files are read one by one
+  if (att) {
+    const files = []
+    let o = att.at
+    const end = Math.min(att.at + att.size, size)
+    for (let i = 0; i < PEEK_LIMITS.files && o + 2 < end; i++) {
+      const h = readHeader(await read(o, Math.min(12, end - o)), 0)
+      if (!h || h.size < 0) break
+      if (h.id === P.FILE) {
+        const head = await read(o + h.len, Math.min(h.size, PEEK_LIMITS.fileHead, end - o - h.len))
+        const f = { name: '', mime: '', data: null }
+        for (const c of headers(head)) {
+          if (c.id === P.FNAME && c.at + c.size <= head.length) f.name = utf8(head.subarray(c.at, c.at + c.size))
+          else if (c.id === P.FMIME && c.at + c.size <= head.length) f.mime = utf8(head.subarray(c.at, c.at + c.size))
+          else if (c.id === P.FDATA) f.data = { at: o + h.len + c.at, size: c.size }
+        }
+        files.push(f)
+      }
+      o += h.len + h.size
+    }
+    const pick = files[pickCover(files)]
+    if (pick?.data && pick.data.size > 0 && pick.data.size <= PEEK_LIMITS.picture && pick.data.at + pick.data.size <= size) out.picture = await read(pick.data.at, pick.data.size)
+  }
+  return out
+}

@@ -326,6 +326,21 @@ describe('artworkFor', () => {
       { i: 1, dir: 'Pack', scope: 'entry' }, { i: 0, dir: 'Pack/Album', scope: 'folder' }, { i: 3, dir: 'Pack/Season 01', scope: 'folder' }
     ])
   })
+  it('takes the only picture beside audio as its cover ("Dune.jpg" in an audiobook)', () => {
+    expect(artworkFor([{ p: 'Dune/Dune.jpg', l: 900 }, { p: 'Dune/01.mp3', l: 9 }, { p: 'Dune/02.mp3', l: 9 }])).toEqual([{ i: 0, dir: 'Dune', scope: 'entry' }])
+    expect(artworkFor([{ p: 'A/Book/scan.png', l: 9 }, { p: 'A/Book/x.m4b', l: 9 }, { p: 'A/z.mp3', l: 9 }])).toEqual([{ i: 0, dir: 'A/Book', scope: 'folder' }])
+  })
+  it('not when there are several pictures, a named cover, no audio, or it is too big', () => {
+    expect(artworkFor([{ p: 'B/a.jpg', l: 9 }, { p: 'B/b.jpg', l: 9 }, { p: 'B/1.mp3', l: 9 }])).toEqual([])
+    expect(artworkFor([{ p: 'B/scan.jpg', l: 9 }, { p: 'B/cover.jpg', l: 9 }, { p: 'B/1.mp3', l: 9 }])).toEqual([{ i: 1, dir: 'B', scope: 'entry' }])
+    expect(artworkFor([{ p: 'F/still.jpg', l: 9 }, { p: 'F/film.mkv', l: 9 }])).toEqual([])
+    expect(artworkFor([{ p: 'B/huge.jpg', l: 5 * MB }, { p: 'B/1.mp3', l: 9 }])).toEqual([])
+  })
+  it('not a lone picture that is plainly no cover (a spectrogram, a back, a disc)', () => {
+    for (const name of ['Spectrogram.png', 'spek.png', 'Screenshot 1.jpg', 'back.jpg', 'CD1.jpg', 'disc.png', 'tracklist.png', 'log.jpg'])
+      expect(artworkFor([{ p: 'B/' + name, l: 9 }, { p: 'B/1.flac', l: 9 }])).toEqual([])
+    expect(artworkFor([{ p: 'B/Discovery.jpg', l: 9 }, { p: 'B/1.flac', l: 9 }])).toEqual([{ i: 0, dir: 'B', scope: 'entry' }])
+  })
   it('handles root files and empty lists', () => {
     expect(artworkFor([{ p: 'folder.jpg', l: 5 }])).toEqual([{ i: 0, dir: '', scope: 'entry' }])
     expect(artworkFor([])).toEqual([])

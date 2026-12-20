@@ -80,6 +80,9 @@ const SUB_LOADABLE = new Set(['srt', 'vtt'])
 const LANG3 = new Set('ara bul chi zho cze ces dan dut nld eng est fin fre fra ger deu gre ell heb hin hrv hun ind ita jpn kor lav lit may msa nor per fas pol por rum ron rus slo slk slv spa srp swe tha tur ukr vie'.split(' '))
 const ART_NAMES = ['poster', 'folder', 'cover', 'front', 'album', 'movie', 'show']
 const ART_RX = /^(poster|folder|cover|front|album|movie|show|season\s?\d{1,2}|season-specials)$/i
+// Pictures music and book rips carry that are not the cover: a lone one must not stand in for it
+// (it would also hide the cover embedded in every file, which is read after sidecars).
+const NOT_COVER_RX = /spectr|\bspek\b|screen[\s_-]?shot|^(?:back|inlay|tray|matrix|label|booklet|tracklist|log|cd\s?\d*|dis[ck]\s?\d*)$/i
 
 // "Amélie" -> "amelie", "千と千尋" -> "千と千尋", "Tom & Jerry" -> "tom-and-jerry"
 export function slug (s) {
@@ -439,16 +442,25 @@ export function artworkFor (files) {
   const dirs = files.map(f => dirOf(f.p))
   const top = dirs.reduce((a, d) => (a == null ? d : common(a, d)), null) ?? ''
   const out = []
+  const pics = new Map() // dir -> pictures in it that have no artwork name
+  const audioDirs = new Set()
   files.forEach((f, i) => {
     const name = baseOf(f.p)
     const ext = name.slice(name.lastIndexOf('.') + 1).toLowerCase()
+    if (kindOf(f.p) === 'audio') audioDirs.add(dirOf(f.p))
     if (!/^(?:jpe?g|png|webp)$/.test(ext) || !(f.l > 0) || f.l > ART_MAX_BYTES) return
     const stem = stripExt(name)
-    if (!ART_RX.test(stem)) return
     const dir = dirOf(f.p)
+    if (!ART_RX.test(stem)) { if (!pics.has(dir)) pics.set(dir, []); pics.get(dir).push(NOT_COVER_RX.test(stem) ? -1 : i); return }
     const rank = ART_NAMES.indexOf(stem.toLowerCase())
     out.push({ i, dir, scope: dir === top ? 'entry' : 'folder', rank: rank < 0 ? ART_NAMES.length : rank })
   })
+  // an audiobook or album often carries one picture named after itself ("Dune.jpg"): beside audio,
+  // the only picture of a folder without a cover.jpg is its cover
+  for (const [dir, list] of pics) {
+    if (list.length !== 1 || list[0] < 0 || !audioDirs.has(dir) || out.some(a => a.dir === dir)) continue
+    out.push({ i: list[0], dir, scope: dir === top ? 'entry' : 'folder', rank: ART_NAMES.length + 1 })
+  }
   return out.sort((a, b) => a.rank - b.rank || a.dir.length - b.dir.length).map(x => ({ i: x.i, dir: x.dir, scope: x.scope }))
 }
 function common (a, b) {

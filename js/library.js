@@ -15,7 +15,8 @@
 //   t    [torrent has a picture (0/1), ...file indexes with a picture]: local to this browser
 //   fb   the full file list is backed up to the bridge (sync.js): local to this browser
 //   pos[idx] = [t, d, at]  resume point   w[idx] = at  watched   ov[idx] = manual identify
-//   x    what tags and playback taught: title, artist, album, ..., dur, w, h, tg (1 = tags read)
+//   x    what tags and playback taught: title, artist, album, ..., dur, w, h, tg (1: read by the old tag
+//        reader; 2: read by peek.js, complete, whatever it found)
 // `added`/`opened`/`u` are milliseconds, `at` unix seconds. Collections are the document `_cols`.
 //
 // In memory every entry has `files` (the full list once the detail is loaded, else a sparse array
