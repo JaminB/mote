@@ -44,6 +44,8 @@ import { parseRepo, pinnedRepo, readPinned, assemble, repoStatus, refreshRepo, S
 import { runSync, mirrorInstall, uploadPackage, afterKeep, mirrorRemoval, serial, OFFER_TEXT, diskSyncDue } from './plugin-disksync.js'
 import { readImage, settingInput, blobBucket, thumbPicture, consentModel, rowModel, removeModel, searchResults, classifyPass, nextInTorrent, sizeWords, reduceLink, sourceLink, linkRules, IMAGE_LIMITS, IMAGE_FETCH, providerState, providerPageDone, providerPageFailed, PROVIDER_ROWS } from './plugin-page.js'
 import { createDeclarative, supplied, suppliedLines } from './plugin-sources.js'
+import { LIMITS as FILE_LIMITS, fileName as libFileName, fileKind, select as selectParts, pluginSection, pack, packBackup, measure, unpack, countParts, errorText as fileErrorText } from './libfile.js'
+import { plan as importPlan, batchOf, touchedHashes, undoOf, undoBatch, kindCounts, kindsLine, fits, previewModel, resultModel, undoneText, pluginRows, zipCheck, exportRows, saveLabel, IO_TEXT } from './libplan.js'
 import { suppliedOf } from './source-fields.js'
 
 // An app launch (share target, or a protocol handler forced into the query) carries its data in
@@ -369,6 +371,7 @@ async function route () {
       case 'torrent': return showTorrent(r.hash, r.idx)
       case 'search': return showSearch(r)
       case 'plugins': return showPlugins()
+      case 'backup': return showBackup()
       case 'plugin': return await showPluginTab(r)
       default: return showSection(r)
     }
@@ -595,6 +598,7 @@ function renderTabs (r) {
   const nav = $('#tabs'); const cur = nav.querySelector('[aria-current]')
   if (cur) { const a = cur.getBoundingClientRect(); const b = nav.getBoundingClientRect(); if (a.right > b.right) nav.scrollLeft += a.right - b.right; else if (a.left < b.left) nav.scrollLeft -= b.left - a.left }
   if (!r || !SECTION_VIEWS.has(r.view)) renderSubnav(null)
+  if (r?.view === 'backup') filesNav('backup')
 }
 
 // Sub-pivots under the pivots, plus an optional sort <select> on the right.
@@ -733,7 +737,8 @@ function homeView (c, items) {
     return [h('section', { class: 'welcome' }, openForm(), quiet,
       h('p', { class: 'hint' }, 'Drop a .torrent anywhere · ',
         h('button', { class: 'link', type: 'button', onclick: chooseFile }, 'choose file'), ' · ',
-        h('button', { class: 'link', type: 'button', onclick: () => openMagnet(DEMO) }, 'load sample (Sintel)')))]
+        h('button', { class: 'link', type: 'button', onclick: () => openMagnet(DEMO) }, 'load sample (Sintel)'), ' · ',
+        h('a', { class: 'link', href: href.backup() }, 'import a library')))]
   }
   const deck = onDeck(c)
   const added = recentlyAdded(c, 12)
@@ -871,10 +876,13 @@ const why = w => w?.length ? h('div', { class: 'why' }, whyText(w)) : null
 
 /* ---- files (torrent inventory) ---- */
 
-// files | on disk: the second only with a bridge that caches
+// torrents | on disk | backup: on disk only with a bridge that caches
 function filesNav (on) {
-  if (controls() !== 'controls') return
-  renderSubnav([{ label: 'torrents', href: href.list('files'), on: on === 'files' }, { label: 'on disk', href: href.disk(), on: on === 'disk' }])
+  renderSubnav([
+    { label: 'torrents', href: href.list('files'), on: on === 'files' },
+    controls() === 'controls' && { label: 'on disk', href: href.disk(), on: on === 'disk' },
+    { label: 'backup', href: href.backup(), on: on === 'backup' }
+  ].filter(Boolean))
 }
 
 function filesView (items) {
@@ -883,7 +891,7 @@ function filesView (items) {
     heading('files', 0, items.length > 0 && h('span', { class: 'n' }, plural(items.length, 'torrent'))),
     items.length
       ? h('div', { class: 'grid' }, items.map(tile))
-      : empty('No torrents. Open a magnet link or .torrent file.')),
+      : h('p', { class: 'empty' }, 'No torrents. Open a magnet link or .torrent file, or ', h('a', { class: 'link', href: href.backup() }, 'import a library'), '.')),
   items.length > 0 && libraryFooter()]
 }
 
@@ -964,19 +972,10 @@ function diskRow (r) {
 
 function libraryFooter () {
   const u = lib.usage()
-  const importLib = () => {
-    const i = h('input', { type: 'file', accept: '.json', onchange: async () => { try { toast(`Imported ${await lib.importJSON(await i.files[0].text())} entries`); rerender() } catch (err) { toast(err.newer ? 'That export is from a newer version.' : 'Not a library export', 'bad') } } })
-    i.click()
-  }
   return h('footer', { class: 'fine' },
     h('p', { class: 'syncline', id: 'syncline' }, storeLine()),
     `${plural(u.count, 'torrent')} · ${(u.bytes / 1024).toFixed(1)} KB of ~${Math.round(u.limit / 1048576)} MB local storage · `,
-    h('button', { class: 'link', type: 'button', onclick: exportLib }, 'export'), ' · ',
-    h('button', { class: 'link', type: 'button', onclick: importLib }, 'import'))
-}
-async function exportLib () {
-  const a = h('a', { href: URL.createObjectURL(new Blob([await lib.exportJSON()], { type: 'application/json' })), download: 'mote-library.json' })
-  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000)
+    h('a', { class: 'link', href: href.backup() }, 'export or import'))
 }
 
 /* ---- movies ---- */
@@ -2410,6 +2409,8 @@ $('#file-input').addEventListener('change', ev => { const f = ev.target.files[0]
 
 addEventListener('paste', ev => {
   if (/input|textarea/i.test(ev.target.tagName)) return
+  const libs = [...(ev.clipboardData?.files || [])].filter(f => fileKind(f.name) === 'library')
+  if (libs.length) { ev.preventDefault(); openLibraryFiles(libs); return }
   const text = ev.clipboardData?.getData('text') || ''
   if (/^magnet:/i.test(text.trim())) { ev.preventDefault(); openInput(text) }
 })
@@ -2419,10 +2420,14 @@ addEventListener('dragleave', () => { if (--dragDepth <= 0) { dragDepth = 0; $('
 addEventListener('dragover', ev => ev.preventDefault())
 addEventListener('drop', ev => {
   ev.preventDefault(); dragDepth = 0; $('#drop').hidden = true
-  const file = [...(ev.dataTransfer?.files || [])].find(f => /\.torrent$/i.test(f.name))
+  document.querySelector('.iodrop.over')?.classList.remove('over')
+  const files = [...(ev.dataTransfer?.files || [])]
+  const file = files.find(f => fileKind(f.name) === 'torrent')
   if (file) return openTorrentFile(file)
-  const zip = [...(ev.dataTransfer?.files || [])].find(f => /\.zip$/i.test(f.name))
+  const zip = files.find(f => fileKind(f.name) === 'plugin')
   if (zip && PL.host) return addZip(zip)
+  const libs = files.filter(f => fileKind(f.name) === 'library')
+  if (libs.length) return openLibraryFiles(libs)
   const text = ev.dataTransfer?.getData('text/plain') || ev.dataTransfer?.getData('text/uri-list') || ''
   if (text) openInput(text)
 })
@@ -2901,21 +2906,25 @@ function refused (title, errors) {
   toast(`${title} was not installed: it failed the checks.`, 'bad')
 }
 
-// Install or update after the user agreed to exactly what this package asks for.
-function offerPackage (pkg, source) {
+// Install or update after the user agreed to exactly what this package asks for. opts.settings: values
+// to apply once it is installed (a plugin from a library file); the host keeps only declared ones.
+function offerPackage (pkg, source, { settings = null } = {}) {
   const m = pkg.manifest
   const cur = PL.host.get(m.id)
   if (cur && cur.rec.sha256 === pkg.sha256) { toast(`${m.name} ${m.version} is already installed.`); return }
   const diff = cur ? grantDiff(cur.rec.granted, m) : null
+  const withSettings = !!settings && Object.keys(settings).length > 0
   const model = consentModel(m, source, {
     update: cur ? (diff.consent ? diff : { permissions: [], hosts: [] }) : null,
-    replaces: cur ? { name: cur.rec.name, version: cur.rec.version, source: cur.rec.source } : null
+    replaces: cur ? { name: cur.rec.name, version: cur.rec.version, source: cur.rec.source } : null,
+    settings: withSettings
   })
   const go = async () => {
     try {
       const granted = { permissions: [...m.permissions], hosts: [...m.hosts] }
       if (cur) await PL.host.update(pkg, { source, granted })
       else await PL.host.install(pkg, { source, granted })
+      if (withSettings) await PL.host.setSettings(m.id, settings)
       PL.failed = null
       await diskQueue(async () => {
         PL.sync = await mirrorInstall(diskTransport(), { id: m.id, sha256: pkg.sha256, zip: pkg.zip }, PL.sync)
@@ -2925,6 +2934,7 @@ function offerPackage (pkg, source) {
       clearResults()
       toast(`${m.name} ${m.version} ${cur ? 'updated' : 'installed'}`)
       showPlugins({ quiet: true })
+      if (parseRoute(location.hash).view === 'backup') showBackup({ quiet: true })
     } catch (err) { toast(err.message, 'bad') }
   }
   confirmBox(model.title, [
@@ -2935,7 +2945,8 @@ function offerPackage (pkg, source) {
       ? h('p', {}, 'It asks for no access.')
       : h('div', {}, h('p', {}, cur ? 'It may:' : 'It asks to:'), h('ul', { class: 'paccess' }, model.permissions.map(p => h('li', {}, p.text, p.added && h('span', { class: 'chip' }, 'new'))))),
     model.hosts.length > 0 && h('div', {}, h('p', {}, 'Sites it may contact:'), h('ul', { class: 'paccess mono' }, model.hosts.map(x => h('li', {}, x.host, x.added && h('span', { class: 'chip' }, 'new'))))),
-    h('p', { class: 'small' }, model.note)
+    h('p', { class: 'small' }, model.note),
+    model.settingsNote && h('p', { class: 'small' }, model.settingsNote)
   ].filter(Boolean), [{ label: model.confirm, run: go }])
 }
 
@@ -3221,6 +3232,396 @@ function showPlugins ({ quiet = false } = {}) {
   }
 }
 
+/* ------------------------------------------------------------------- backup */
+// Export and import the library as one file. Every decision and every word is in libfile.js and
+// libplan.js; this only draws them. The pending file and the undo record live here, in memory: a
+// reload drops them (rule 5: nothing new is persisted).
+const IO = {
+  pending: null, // a File that arrived on another screen (drop, launch, paste)
+  stage: 'idle', // idle | reading | preview | running | result
+  file: null, // { name, size, data: unpack(), counts, checks, kinds }
+  local: null, // snapshot({ art: false }) the preview compares with
+  rev: null, // lib.revision() when `local` was taken
+  mode: 'add',
+  take: { progress: true, edits: true, art: true },
+  backup: true,
+  plan: null,
+  error: null, // a notice above the drop zone
+  status: '', // the import column's status line
+  progress: null, // { done, total }
+  result: null, // resultModel() or the undo line
+  undo: null,
+  ex: { key: null, snap: null, plug: null, m: null, parts: null, bytes: null, seq: 0, timer: null, status: '', alert: false, building: false }
+}
+const pluginSig = () => (PL.host?.list() || []).map(p => p.id + ':' + p.rec.sha256 + ':' + JSON.stringify(p.rec.settings || {})).join()
+const coarse = () => matchMedia('(pointer: coarse)').matches
+// one painted frame; a hidden tab paints none, so a timer stands in
+const frame = () => new Promise(resolve => { requestAnimationFrame(() => setTimeout(resolve, 0)); setTimeout(resolve, 100) })
+
+function downloadBytes (bytes, name) {
+  const a = h('a', { href: URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' })), download: name, hidden: true })
+  document.body.append(a); a.click(); a.remove()
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000)
+}
+
+/** A library file from anywhere: read here, or kept until the backup page opens. */
+function openLibraryFiles (files) {
+  const file = files[0]
+  if (files.length > 1) toast(IO_TEXT.oneAtATime(file.name))
+  if (parseRoute(location.hash).view === 'backup') { readLibFile(file); return }
+  IO.pending = file
+  location.hash = href.backup()
+}
+
+// Export: one snapshot per library revision, then a pack per choice of parts (debounced, newest wins).
+async function ensureExport () {
+  const key = lib.revision() + ':' + pluginSig()
+  if (IO.ex.key === key || IO.ex.building) return
+  IO.ex.building = true
+  try {
+    const snap = await lib.snapshot()
+    const plug = await pluginSection(PL.host?.list() || [])
+    const m = await measure(snap, plug)
+    Object.assign(IO.ex, { key, snap, plug, m, bytes: null })
+    if (!IO.ex.parts) IO.ex.parts = { progress: true, edits: true, art: true, plugins: true }
+    for (const k of ['progress', 'edits', 'art', 'plugins']) if (!m[k].n) IO.ex.parts[k] = false
+  } catch (err) {
+    IO.ex.status = IO_TEXT.buildFailed(err.message || String(err)); IO.ex.alert = true
+  } finally { IO.ex.building = false }
+  if (parseRoute(location.hash).view === 'backup') {
+    if (IO.stage === 'running') updateSave(); else showBackup({ quiet: true })
+  }
+  // the library changed while the snapshot was taken: take it again
+  if (IO.ex.key && IO.ex.key !== lib.revision() + ':' + pluginSig() && parseRoute(location.hash).view === 'backup') ensureExport()
+}
+function repack (wait = 200) {
+  clearTimeout(IO.ex.timer)
+  IO.ex.bytes = null
+  updateSave()
+  IO.ex.timer = setTimeout(async () => {
+    const seq = ++IO.ex.seq
+    const { snap, plug, parts } = IO.ex
+    if (!snap) return
+    try {
+      const bytes = await pack(selectParts(snap, parts), parts.plugins ? plug : null)
+      if (seq !== IO.ex.seq) return
+      IO.ex.bytes = bytes
+    } catch (err) { IO.ex.status = IO_TEXT.buildFailed(err.message || String(err)); IO.ex.alert = true }
+    updateSave()
+  }, wait)
+}
+function updateSave () {
+  const btn = $('#io-save'); if (!btn) return
+  const b = IO.ex.bytes
+  const big = b != null && b.length > FILE_LIMITS.file
+  btn.textContent = saveLabel(b == null ? null : b.length)
+  btn.disabled = b == null || big
+  btn.setAttribute('aria-busy', b == null ? 'true' : 'false')
+  const n = $('#io-big'); if (n) n.hidden = !big
+  const st = $('#io-exstatus'); if (st) { st.textContent = IO.ex.status; st.setAttribute('role', IO.ex.alert ? 'alert' : 'status') }
+}
+
+// The summary block: this library (export) or the file (import) read the same way.
+function ioCard (total, kinds, pics) {
+  return h('div', { class: 'iocard' },
+    h('p', { class: 'tot' }, h('b', {}, total.split(' ')[0]), ' ' + total.split(' ').slice(1).join(' ')),
+    kinds && h('p', { class: 'kinds' }, kinds),
+    pics.length > 0 && h('div', { class: 'iomosaic', 'aria-hidden': 'true' }, pics.map(([th, seed]) => h('i', artProps(th, seed)))))
+}
+
+function exportColumn () {
+  const items = lib.all()
+  const m = IO.ex.m
+  const parts = IO.ex.parts
+  const hasPlugins = (PL.host?.list() || []).length > 0
+  const out = [h('h2', { id: 'io-ex-h' }, 'export')]
+  if (!items.length && !hasPlugins) return h('section', { class: 'ioex', 'aria-labelledby': 'io-ex-h' }, out, empty(IO_TEXT.nothing))
+  if (items.length) {
+    const withArt = items.filter(e => e.th).slice(0, 8)
+    const pics = [...withArt, ...items.filter(e => !e.th)].slice(0, 8).map(e => [e.th || null, e.h])
+    out.push(ioCard(plural(items.length, 'torrent').replace(/^\d+/, items.length.toLocaleString('en-US')), kindsLine(kindCounts(items.map(e => e.cls?.kind))), pics))
+  }
+  const rows = m
+    ? exportRows(m)
+    : exportRows({ torrents: { n: items.length, bytes: 0 }, progress: { n: 1 }, edits: { n: 1 }, art: { n: 1 }, plugins: { n: hasPlugins ? 1 : 0 } }).map(r => ({ ...r, count: '…', size: '…', off: false }))
+  const shown = rows.filter(r => items.length ? true : r.id === 'plugins')
+  const opt = r => {
+    const on = r.fixed || (!r.off && (parts ? parts[r.id] : true))
+    return h('label', { class: 'opt' + (r.off ? ' off' : ''), title: r.hint || null },
+      h('input', { type: 'checkbox', checked: on || null, disabled: r.fixed || r.off || !m || null, data: { k: 'io-part:' + r.id }, onchange: ev => { IO.ex.parts[r.id] = ev.target.checked; repack() } }),
+      h('span', {}, r.label, r.hint && h('small', { class: 'small' }, r.hint)),
+      h('span', { class: 'n' }, r.count),
+      h('span', { class: 'sz' }, r.size))
+  }
+  const name = libFileName(new Date())
+  out.push(
+    h('fieldset', { class: 'ioparts' }, h('legend', { class: 'sr' }, 'what to include'), shown.map(opt)),
+    h('p', { class: 'small never' }, IO_TEXT.never),
+    h('div', { class: 'iosave' },
+      h('button', { class: 'btn', type: 'button', id: 'io-save', data: { k: 'io-save' }, disabled: true, 'aria-busy': 'true', onclick: () => {
+        if (!IO.ex.bytes) return
+        downloadBytes(IO.ex.bytes, name)
+        IO.ex.status = IO_TEXT.saved(name); IO.ex.alert = false; updateSave()
+      } }, saveLabel(null)),
+      h('span', { class: 'mono' }, name)),
+    h('p', { class: 'notice', id: 'io-big', hidden: true }, IO_TEXT.tooBig),
+    h('p', { class: 'iostatus', id: 'io-exstatus', role: 'status' }, IO.ex.status))
+  return h('section', { class: 'ioex', 'aria-labelledby': 'io-ex-h' }, out)
+}
+
+// Import
+// no `accept`: Android's picker greys out extensions it has no type for; the content decides anyway
+const libInput = h('input', { type: 'file', id: 'lib-input', hidden: true, onchange: ev => { const f = ev.target.files?.[0]; ev.target.value = ''; if (f) readLibFile(f) } })
+document.body.append(libInput)
+const chooseLibFile = () => libInput.click()
+
+function dropZone () {
+  const btn = h('button', {
+    class: 'iodrop',
+    type: 'button',
+    id: 'io-drop',
+    data: { k: 'io-drop' },
+    'aria-describedby': 'io-reads',
+    onclick: chooseLibFile,
+    ondragenter: () => btn.classList.add('over'),
+    ondragover: ev => { ev.preventDefault(); btn.classList.add('over') },
+    ondragleave: () => btn.classList.remove('over')
+  }, coarse() ? 'choose file' : h('span', {}, 'drop a library file here', h('br'), 'or ', h('span', { class: 'or' }, 'choose file')))
+  return btn
+}
+
+async function readLibFile (file) {
+  if (IO.stage === 'running') return
+  Object.assign(IO, { stage: 'reading', error: null, status: IO_TEXT.reading(plainFileName(file.name)), result: null, plan: null, file: null })
+  showBackup({ quiet: true })
+  let data
+  try {
+    if (file.size > FILE_LIMITS.file) throw Object.assign(new Error(), { code: 'too-large' })
+    let bytes
+    try { bytes = new Uint8Array(await file.arrayBuffer()) } catch { throw Object.assign(new Error(), { code: 'unreadable' }) }
+    data = await unpack(bytes, { migrate: lib.migrate, cleanOverride: lib.cleanOverride })
+  } catch (err) {
+    Object.assign(IO, { stage: 'idle', error: fileErrorText(err.code), status: '' })
+    showBackup({ quiet: true })
+    $('#io-drop')?.focus()
+    return
+  }
+  const checks = new Map()
+  for (const p of data.plugins) checks.set(p.id, zipCheck(p, p.zip ? await fromZip(p.zip) : null))
+  const kinds = new Map()
+  const kindOf = e => { if (!kinds.has(e.h)) kinds.set(e.h, lib.kindOf(e)); return kinds.get(e.h) }
+  IO.file = { name: plainFileName(file.name), size: file.size, data, counts: countParts(data.payload), checks, kindOf }
+  Object.assign(IO, { mode: 'add', take: { progress: true, edits: true, art: true }, backup: true })
+  IO.local = await lib.snapshot({ art: false })
+  IO.rev = lib.revision()
+  await frame() // the status paints before the plan is worked out
+  replan()
+  Object.assign(IO, { stage: 'preview', status: '' })
+  showBackup({ quiet: true })
+  $('#io-im-h')?.focus()
+}
+const plainFileName = n => String(n || 'library file').replace(/[\p{Cc}\p{Cf}]/gu, '').slice(0, 80)
+function replan () {
+  IO.plan = importPlan(IO.local, IO.file.data.payload, { mode: IO.mode, parts: IO.take, hasArt: lib.hasArt, kindOf: IO.file.kindOf })
+}
+const planSig = p => JSON.stringify([p.adds.map(a => a.h), p.updates.map(u => [u.h, u.what]), p.removes.map(r => r.h)])
+
+function cancelImport () {
+  Object.assign(IO, { stage: 'idle', file: null, plan: null, local: null, error: null, status: '' })
+  showBackup({ quiet: true })
+  $('#io-drop')?.focus()
+}
+
+async function runImport () {
+  // a second press while the library is looked at again below must not start a second import
+  if (IO.stage !== 'preview') return
+  IO.stage = 'running'
+  if (lib.revision() !== IO.rev) {
+    const was = planSig(IO.plan)
+    try {
+      IO.local = await lib.snapshot({ art: false }); IO.rev = lib.revision()
+      replan()
+    } catch (err) { Object.assign(IO, { stage: 'preview', error: String(err.message || err) }); showBackup({ quiet: true }); return }
+    if (planSig(IO.plan) !== was) { IO.stage = 'preview'; IO.status = IO_TEXT.changed; showBackup({ quiet: true }); return }
+  }
+  const p = IO.plan
+  IO.stage = 'running'; IO.error = null; IO.status = ''
+  const big = p.adds.length + p.updates.length + p.removes.length > 200 || p.adds.some(a => a.entry.th || a.entry.files?.some(f => f.th)) || p.updates.some(u => u.takesArt)
+  IO.progress = big ? { done: 0, total: p.adds.length + p.updates.length + p.removes.length } : null
+  showBackup({ quiet: true })
+  try {
+    if (p.mode === 'replace' && IO.backup) {
+      try {
+        // a backup that is too large to import again would be no backup: packBackup keeps it under the limit
+        const { bytes } = await packBackup(await lib.snapshot(), await pluginSection(PL.host?.list() || []))
+        downloadBytes(bytes, libFileName(new Date(), 'before-import'))
+      } catch {
+        Object.assign(IO, { stage: 'preview', status: '', error: IO_TEXT.backupFailed, progress: null })
+        showBackup({ quiet: true }); return
+      }
+    }
+    const before = await lib.snapshot({ only: touchedHashes(p), art: true })
+    let shown = 0
+    const res = await lib.applyImport(batchOf(p), {
+      onProgress: (done, total) => {
+        const bar = $('#io-meter'); if (bar) { bar.style.width = (100 * done / Math.max(1, total)).toFixed(1) + '%'; bar.parentElement.setAttribute('aria-valuenow', String(done)) }
+        if (Date.now() - shown >= 1000) { shown = Date.now(); const t = $('#io-progress'); if (t) t.textContent = IO_TEXT.importing(done, total) }
+      }
+    })
+    if (!res.ok) {
+      const back = await lib.applyImport(undoBatch(undoOf(p, before, res.stamps), lib.stampOf), { exactArt: true })
+      Object.assign(IO, { stage: 'preview', error: back.ok ? IO_TEXT.full : IO_TEXT.fullStuck, progress: null })
+      IO.local = await lib.snapshot({ art: false }); IO.rev = lib.revision(); replan()
+      showBackup({ quiet: true }); return
+    }
+    IO.undo = undoOf(p, before, res.stamps)
+    Object.assign(IO, { stage: 'result', result: resultModel(p, true), progress: null })
+  } catch (err) {
+    Object.assign(IO, { stage: 'preview', error: err.code === 'readonly' ? IO_TEXT.readOnly : String(err.message || err), progress: null })
+  }
+  showBackup({ quiet: true })
+  $('#io-done')?.focus()
+}
+
+async function undoImport () {
+  if (!IO.undo) return
+  const b = undoBatch(IO.undo, lib.stampOf)
+  IO.undo = null
+  const res = await lib.applyImport(b, { exactArt: true }).catch(err => ({ ok: false, err }))
+  IO.result = { line: res.ok ? undoneText(b.skipped) : IO_TEXT.fullStuck, note: null, undo: false, undone: true }
+  showBackup({ quiet: true })
+  $('#io-done')?.focus()
+}
+
+function previewBlock () {
+  const f = IO.file
+  const p = IO.plan
+  const st = lib.status()
+  const model = previewModel(p, { ...f.data.meta, dropped: f.data.dropped }, {
+    fileName: f.name,
+    fileBytes: f.size,
+    fileCounts: f.counts,
+    localParts: (() => { const c = countParts(IO.local); return { progress: c.progress > 0, edits: c.edits > 0 || IO.local.cols?.length > 0 } })(),
+    tight: fits(lib.usage(), p) === 'tight',
+    detail: st.detail
+  })
+  const pics = f.data.payload.items.filter(e => e.th).slice(0, 8).map(e => [e.th, e.h])
+  const again = () => { replan(); showBackup({ quiet: true }) }
+  const row = r => {
+    const head = [h('b', { class: r.bad ? 'bad' : null }, r.verb + ' ' + r.n), h('span', {}, r.words)]
+    if (!r.names) return h('div', { class: 'plain' }, head)
+    return h('details', {}, h('summary', { data: { k: 'io-row:' + r.verb } }, head),
+      h('ul', {}, r.names.map(n => h('li', {}, n)), r.more && h('li', {}, r.more)))
+  }
+  return [
+    h('p', { class: 'iometa' }, h('span', { class: 'mono' }, model.name), h('span', {}, model.made), h('span', {}, model.size),
+      h('button', { class: 'link', type: 'button', data: { k: 'io-another' }, onclick: chooseLibFile }, 'choose another file')),
+    ioCard(model.total, model.kinds, pics),
+    model.newer && h('p', { class: 'small' }, model.newer),
+    model.left && h('p', { class: 'small' }, model.left),
+    h('p', { class: 'iolead', id: 'io-lead' }, model.lead),
+    model.rows.length > 0 && h('div', { class: 'ioout', 'aria-labelledby': 'io-lead' }, model.rows.map(row)),
+    model.take.length > 0 && h('fieldset', { class: 'ioparts' }, h('legend', { class: 'small' }, 'take from the file'),
+      model.take.map(t => h('label', { class: 'opt' },
+        h('input', { type: 'checkbox', checked: IO.take[t.id] || null, data: { k: 'io-take:' + t.id }, onchange: ev => { IO.take[t.id] = ev.target.checked; again() } }),
+        h('span', {}, t.label), h('span', { class: 'sz' }, t.count)))),
+    h('fieldset', { class: 'iomode' }, h('legend', { class: 'sr' }, 'how to import'),
+      model.modes.map(m => h('label', {},
+        h('input', { type: 'radio', name: 'io-mode', value: m.id, checked: IO.mode === m.id || null, 'aria-describedby': 'io-mode-' + m.id, data: { k: 'io-mode:' + m.id }, onchange: () => { IO.mode = m.id; again() } }),
+        h('span', {}, m.label), h('small', { id: 'io-mode-' + m.id }, m.words)))),
+    model.backupOffer && h('label', { class: 'opt' }, h('input', { type: 'checkbox', checked: IO.backup || null, data: { k: 'io-backup' }, onchange: ev => { IO.backup = ev.target.checked } }), 'save a backup of this library first'),
+    ...model.notices.map(n => h('p', { class: 'notice' }, n)),
+    h('div', { class: 'ioact' },
+      h('button', { class: 'btn' + (model.button.danger ? ' danger' : ''), type: 'button', data: { k: 'io-go' }, disabled: model.button.disabled || null, onclick: runImport }, model.button.label),
+      h('button', { class: 'btn sec', type: 'button', data: { k: 'io-cancel' }, onclick: cancelImport }, 'cancel'))
+  ]
+}
+
+function pluginsBlock () {
+  const list = IO.file?.data.plugins || []
+  if (!list.length) return null
+  const rows = pluginRows(list, PL.host?.list() || [], IO.file.checks)
+  const review = async e => {
+    const r = await fromZip(e.zip)
+    const c = zipCheck(e, r)
+    if (!c.ok) { toast(`${e.name}: failed the checks: ${c.error}`, 'bad'); return }
+    offerPackage(r.pkg, { kind: 'library', name: IO.file.name }, { settings: e.settings })
+  }
+  const useSettings = (e, name) => confirmBox(IO_TEXT.settingsTitle, [h('p', {}, IO_TEXT.settingsBody(name))], [{
+    label: 'use them',
+    run: async () => { await PL.host.setSettings(e.id, e.settings); toast('Settings saved'); showBackup({ quiet: true }) }
+  }])
+  return h('section', { class: 'ioplug', 'aria-labelledby': 'io-pl-h' },
+    h('h3', { id: 'io-pl-h' }, 'plugins in this file'),
+    h('p', { class: 'small' }, IO_TEXT.pluginsLead),
+    h('div', { class: 'list' }, rows.map(r => {
+      const e = list.find(x => x.id === r.id)
+      return h('div', { class: 'row' },
+        h('div', { class: 'rmain' }, h('span', { class: 'rt' }, r.name, h('span', { class: 'pver' }, ' ' + r.version)), h('div', { class: 'rs' }, h('span', { class: r.failed ? 'bad' : null }, r.text))),
+        h('div', { class: 'ract' },
+          PL.host && r.action === 'review' && h('button', { class: 'btn sm sec', type: 'button', data: { k: r.key }, onclick: () => review(e) }, 'review'),
+          PL.host && r.action === 'settings' && h('button', { class: 'link', type: 'button', data: { k: r.key }, onclick: () => useSettings(e, r.name) }, 'use its settings')))
+    })))
+}
+
+function importColumn () {
+  const out = [h('h2', { id: 'io-im-h', tabindex: '-1', data: { k: 'io-im-h' } }, 'import')]
+  if (lib.status().readOnly) return h('section', { class: 'ioim', 'aria-labelledby': 'io-im-h' }, out, h('p', { class: 'notice' }, IO_TEXT.readOnly))
+  const status = h('p', { class: 'iostatus', role: 'status', id: 'io-status' }, IO.status)
+  if (IO.stage === 'reading') out.push(status)
+  else if (IO.stage === 'running') {
+    out.push(h('p', { id: 'io-progress', 'aria-live': 'polite' }, IO.progress ? IO_TEXT.importing(0, IO.progress.total) : ''))
+    if (IO.progress) out.push(h('div', { class: 'meter', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': String(IO.progress.total), 'aria-valuenow': '0', 'aria-label': 'Importing' }, h('i', { id: 'io-meter', style: { width: '0%' } })))
+  } else if (IO.stage === 'preview') {
+    out.push(IO.error && h('p', { class: 'notice', role: 'alert' }, IO.error), status, ...previewBlock(), pluginsBlock())
+  } else if (IO.stage === 'result' && IO.result) {
+    const r = IO.result
+    out.push(h('div', { role: 'status' },
+      h('p', { class: 'iodone', id: 'io-done', tabindex: '-1', data: { k: 'io-done' } }, r.line, r.undo && h('button', { class: 'btn sm sec', type: 'button', data: { k: 'io-undo' }, onclick: undoImport }, 'undo')),
+      r.note && h('p', { class: 'small' }, r.note)))
+    if (r.undone) out.push(dropZone(), h('p', { class: 'small', id: 'io-reads' }, IO_TEXT.reads))
+    else out.push(h('p', { class: 'small' }, h('a', { class: 'link', href: href.list('files') }, 'go to files'), ' · ', h('button', { class: 'link', type: 'button', data: { k: 'io-another' }, onclick: chooseLibFile }, 'import another file')))
+    out.push(pluginsBlock())
+  } else {
+    out.push(IO.error && h('p', { class: 'notice', role: 'alert' }, IO.error), status, dropZone(), h('p', { class: 'small', id: 'io-reads' }, IO_TEXT.reads))
+  }
+  return h('section', { class: 'ioim', 'aria-labelledby': 'io-im-h' }, out)
+}
+
+function showBackup ({ quiet = false } = {}) {
+  const r = parseRoute(location.hash)
+  if (r.view !== 'backup') return
+  if (!quiet) { S.cur = null; V.hash = null; S.from = S.fromKey = null; closeTheater(false); gc() }
+  renderTabs(r); filesNav('backup')
+  if (document.activeElement !== qInput) qInput.value = ''
+  document.title = 'backup · Mote'
+  const fk = focusKeyOf(document.activeElement)
+  const y = scrollY
+  let sst = null
+  try { sst = SY.status } catch { /* a redraw before the sync is set up at boot */ }
+  const ss = sst?.state
+  view.replaceChildren(
+    h('h1', { class: 'display' }, 'backup'),
+    h('p', { class: 'small' }, IO_TEXT.intro),
+    h('p', { class: 'small' }, syncLine(sst, { bridge: engine.mode === 'bridge' }) + (engine.mode === 'bridge' && (ss === 'synced' || ss === 'syncing') ? IO_TEXT.shared : '')),
+    h('div', { class: 'io' }, exportColumn(), importColumn()))
+  if (quiet) scrollTo(0, y)
+  if (fk) byFocusKey(fk)?.focus({ preventScroll: true })
+  updateSave()
+  // the last snapshot is packed even when the library moved on since (playback saves progress every
+  // few seconds): waiting for one that is current could keep "save file" disabled for as long as it plays
+  if (IO.ex.snap && IO.ex.bytes == null) repack(0)
+  ensureExport()
+  if (!quiet && IO.pending) { const f = IO.pending; IO.pending = null; readLibFile(f) }
+}
+// The library changed under the page (sync, another tab, playback): the export is made again; an
+// open preview is checked again when its button is pressed.
+lib.onChange(() => {
+  if (parseRoute(location.hash).view !== 'backup' || IO.stage === 'running' || IO.stage === 'reading' || !$('#modal').hidden) return
+  clearTimeout(IO.ex.redraw)
+  IO.ex.redraw = setTimeout(() => { if (IO.stage !== 'running') { showBackup({ quiet: true }) } }, 500)
+})
+
 /* --------------------------------------------------------------------- boot */
 
 addEventListener('hashchange', route)
@@ -3381,7 +3782,14 @@ if ('launchQueue' in window) {
     const what = launchEntry({ targetURL: params.targetURL || null, fileCount: files.length }, bootUrl, firstLaunch)
     firstLaunch = false
     if (what.files) {
-      for (const handle of files) { try { await openTorrentFile(await handle.getFile()) } catch (err) { toast('Could not read torrent: ' + err.message, 'bad') } }
+      const libs = []
+      for (const handle of files) {
+        try {
+          const f = await handle.getFile()
+          if (fileKind(f.name) === 'library') libs.push(f); else await openTorrentFile(f)
+        } catch (err) { toast('Could not read the file: ' + err.message, 'bad') }
+      }
+      if (libs.length) openLibraryFiles(libs)
       return
     }
     if (!what.url) return
