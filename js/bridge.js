@@ -155,6 +155,10 @@ async function call (path, init) {
 const json = body => ({ method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
 
 export const state = () => call('/state')
+// This bridge: version, uptime, traffic, directories and settings (404 from bridges before 0.5).
+export const info = () => call('/bridge')
+export const saveSettings = patch => call('/settings', json(patch))
+export const restart = () => call('/restart', { method: 'POST' })
 export const have = (hash, idx) => call(`/t/${hash}/${idx}/have`)
 // idx null: every file of the torrent. Resolves to the torrent as in /state.
 export const setMode = (hash, idx, mode) => call(idx == null ? `/t/${hash}/mode` : `/t/${hash}/${idx}/mode`, json({ mode }))

@@ -10,16 +10,23 @@ mod library;
 mod netguard;
 mod paths;
 mod plugins;
+mod settings;
 mod ssdp;
 mod store;
 mod tickets;
 mod trackers;
 
-use librqbit::{DhtSessionConfig, Session, SessionOptions, SessionPersistenceConfig};
+use librqbit::{
+    limits::LimitsConfig, DhtSessionConfig, Session, SessionOptions, SessionPersistenceConfig,
+};
 use std::{
     net::SocketAddr,
+    num::NonZeroU32,
     path::{Path, PathBuf},
-    sync::{atomic::AtomicU64, Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, AtomicU64},
+        Arc, Mutex,
+    },
     time::{Duration, SystemTime},
 };
 
@@ -54,6 +61,21 @@ pub struct App {
     pub renderers: Mutex<ssdp::Renderers>,
     /// Stream tickets (memory only: they end with the bridge).
     pub tickets: Mutex<tickets::Tickets>,
+    /// The site the page is served from (for display).
+    pub site: String,
+    /// Unix seconds when this bridge started.
+    pub started: u64,
+    /// What the page saved (`<data>/settings.json`); `None` without a persistent data directory.
+    pub settings: Option<Mutex<settings::Settings>>,
+    /// What is in effect now: start-time fields as this run started, live fields as last applied.
+    pub running: Mutex<settings::Settings>,
+    /// Fields a start flag decides.
+    pub locks: settings::Locks,
+    /// `POST /fetch` and `POST /lan/ssdp` allowed (settings `fetch`, `discover`).
+    pub fetch_on: AtomicBool,
+    pub discover_on: AtomicBool,
+    /// `POST /restart` asked for: shut down cleanly, then start this program again.
+    pub restart: tokio::sync::Notify,
 }
 
 fn arg(name: &str) -> Option<String> {
@@ -100,8 +122,15 @@ fn sweep_stale(tmp: &std::path::Path) {
     }
 }
 
-#[tokio::main]
-async fn main() -> anyhow_free::Result {
+/// What a restart hands from the old process to the new one, once the old one is fully stopped.
+struct Restart {
+    exe: PathBuf,
+    port: u16,
+    token: String,
+    lock: Option<std::fs::File>,
+}
+
+fn main() -> anyhow_free::Result {
     if std::env::args().any(|a| a == "--version" || a == "-V") {
         println!(
             "mote-bridge {} (pairs with {SITE})",
@@ -109,6 +138,19 @@ async fn main() -> anyhow_free::Result {
         );
         return Ok(());
     }
+    let rt = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
+    let restart = rt.block_on(run());
+    // every task (housekeeping, librqbit's own, open file handles) ends with the runtime, before the
+    // data directory lock is released: the new process must never share the cache with this one
+    rt.shutdown_timeout(Duration::from_secs(10));
+    if let Some(r) = restart? {
+        drop(r.lock);
+        relaunch(&r.exe, r.port, &r.token)?;
+    }
+    Ok(())
+}
+
+async fn run() -> Result<Option<Restart>, String> {
     let site = arg("--site").unwrap_or_else(|| SITE.to_string());
     let site = site.trim_end_matches('/').to_string();
     let origin = {
@@ -118,20 +160,46 @@ async fn main() -> anyhow_free::Result {
         format!("{scheme}://{}", rest.split('/').next().unwrap_or(rest))
     };
 
+    // Set only by a bridge that restarted itself (POST /restart): same port and token, so the
+    // page stays paired.
+    let resume = std::env::var("MOTE_RESUME")
+        .ok()
+        .and_then(|s| settings::parse_resume(&s));
     let tmp = std::env::temp_dir();
     sweep_stale(&tmp);
-    let (dirs, persistent, limit, _lock) = choose_dirs(&tmp)?;
+    let (dirs, persistent, limit, lock) = choose_dirs(&tmp, resume.is_some()).await?;
 
-    let session = start_session(&dirs.cache, persistent).await?;
+    let locks = settings::Locks {
+        lan: flag("--lan"),
+        cache_limit: arg("--cache-limit").is_some(),
+    };
+    let saved = if persistent {
+        settings::load(&dirs.data, api::now())
+    } else {
+        None
+    };
+    let s = saved.clone().unwrap_or_default();
+    let limit = match s.cache_limit {
+        Some(l) if persistent && !locks.cache_limit => l,
+        _ => limit,
+    };
+    let lan = locks.lan || s.lan;
+    let mut running = s.clone();
+    running.lan = lan;
+    if locks.cache_limit {
+        running.cache_limit = Some(limit); // what --cache-limit set, not what the file says
+    }
 
-    let token: String = (0..2)
-        .map(|_| format!("{:016x}", rand::random::<u64>()))
-        .collect();
-    let lan = std::env::args().any(|a| a == "--lan");
+    let session = start_session(&dirs.cache, persistent, &s).await?;
+
+    let token: String = match &resume {
+        Some((_, t)) => t.clone(),
+        None => (0..2)
+            .map(|_| format!("{:016x}", rand::random::<u64>()))
+            .collect(),
+    };
     let bind_ip: [u8; 4] = if lan { [0, 0, 0, 0] } else { [127, 0, 0, 1] };
-    let listener = tokio::net::TcpListener::bind(SocketAddr::from((bind_ip, 0)))
-        .await
-        .map_err(|e| e.to_string())?;
+    let listener = bind(bind_ip, resume.as_ref().map(|r| r.0)).await?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
 
     let app = Arc::new(App {
@@ -153,12 +221,31 @@ async fn main() -> anyhow_free::Result {
         ssdp_slot: tokio::sync::Semaphore::new(1),
         renderers: Mutex::default(),
         tickets: Mutex::default(),
+        site: site.clone(),
+        started: api::now(),
+        fetch_on: AtomicBool::new(s.fetch),
+        discover_on: AtomicBool::new(s.discover),
+        settings: saved.map(Mutex::new),
+        running: Mutex::new(running),
+        locks,
+        restart: tokio::sync::Notify::new(),
     });
     if persistent {
         store::reconcile(&app).await;
     }
 
     let link = format!("{site}/#b={port}.{token}");
+    if resume.is_some() {
+        println!("Restarted by the page, which stays paired.");
+        #[cfg(unix)]
+        println!(
+            "Ctrl+C no longer reaches this bridge from this terminal; stop it with: kill {}",
+            std::process::id()
+        );
+    }
+    if lan && !locks.lan {
+        println!("LAN mode was turned on in the bridge settings (from the page).");
+    }
     println!(
         "Mote bridge running on {}:{port}\nOpening {link}",
         if lan { "0.0.0.0" } else { "127.0.0.1" }
@@ -189,9 +276,11 @@ async fn main() -> anyhow_free::Result {
         api::router(app.clone()).into_make_service_with_connect_info::<SocketAddr>(),
     );
 
+    let mut restart = false;
     tokio::select! {
         r = server => { if let Err(e) = r { eprintln!("server: {e}"); } }
         _ = shutdown() => {}
+        _ = app.restart.notified() => { restart = true; println!("Restarting…"); }
     }
     if let Some(l) = &app.library {
         l.save();
@@ -201,7 +290,45 @@ async fn main() -> anyhow_free::Result {
     if !persistent {
         let _ = std::fs::remove_dir_all(&dirs.cache);
     }
+    if !restart {
+        return Ok(None);
+    }
+    // resolved while running: once this process is gone its own path is still the one it started from
+    let exe = std::env::current_exe().map_err(|e| format!("restart: {e}"))?;
+    Ok(Some(Restart {
+        exe,
+        port,
+        token,
+        lock,
+    }))
+}
+
+/// Start this same program again, from the same path, with the arguments it was started with
+/// (never anything from the page) and the port and token, so the page stays paired.
+fn relaunch(exe: &Path, port: u16, token: &str) -> Result<(), String> {
+    std::process::Command::new(exe)
+        .args(std::env::args().skip(1).filter(|a| a != "--no-open"))
+        .arg("--no-open")
+        .env("MOTE_RESUME", format!("{port}.{token}"))
+        .spawn()
+        .map_err(|e| format!("restart: {e}"))?;
     Ok(())
+}
+
+/// The API's listener: a fresh port, or after a restart the old one, which the previous
+/// process may still be releasing.
+async fn bind(ip: [u8; 4], port: Option<u16>) -> Result<tokio::net::TcpListener, String> {
+    let mut tries = if port.is_some() { 50 } else { 1 };
+    loop {
+        match tokio::net::TcpListener::bind(SocketAddr::from((ip, port.unwrap_or(0)))).await {
+            Ok(l) => return Ok(l),
+            Err(e) if tries <= 1 => return Err(e.to_string()),
+            Err(_) => {
+                tries -= 1;
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        }
+    }
 }
 
 fn flag(name: &str) -> bool {
@@ -210,7 +337,10 @@ fn flag(name: &str) -> bool {
 
 /// Directories, whether they persist, the cache limit, and the lock that keeps a second
 /// bridge out of them (a second bridge falls back to a private temp dir).
-fn choose_dirs(tmp: &Path) -> Result<(paths::Dirs, bool, u64, Option<std::fs::File>), String> {
+async fn choose_dirs(
+    tmp: &Path,
+    resuming: bool,
+) -> Result<(paths::Dirs, bool, u64, Option<std::fs::File>), String> {
     let limit = match arg("--cache-limit") {
         Some(s) => paths::parse_size(&s).ok_or(format!("--cache-limit: cannot read {s:?}"))?,
         None => cache::DEFAULT_CACHE_LIMIT,
@@ -247,7 +377,20 @@ fn choose_dirs(tmp: &Path) -> Result<(paths::Dirs, bool, u64, Option<std::fs::Fi
         .write(true)
         .open(dirs.data.join("lock"))
         .map_err(|e| e.to_string())?;
-    if lock.try_lock().is_err() {
+    // after a restart the previous process may hold the lock for a moment longer
+    // (one successful try_lock only: on Windows a second lock through the same handle fails)
+    let mut tries = if resuming { 50 } else { 1 };
+    let locked = loop {
+        if lock.try_lock().is_ok() {
+            break true;
+        }
+        tries -= 1;
+        if tries == 0 {
+            break false;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+    if !locked {
         eprintln!(
             "Another bridge is using {}; this one runs without a cache (temp dir, wiped on exit).",
             dirs.data.display()
@@ -262,13 +405,25 @@ fn choose_dirs(tmp: &Path) -> Result<(paths::Dirs, bool, u64, Option<std::fs::Fi
 /// librqbit's own session file (torrent list + per-torrent piece bitfields, "fastresume")
 /// lives in `<cache>/.session`, so a restart does not re-hash the whole cache. A file it
 /// cannot read is set aside rather than deleted; the index then re-adds what it knows.
-async fn start_session(cache_dir: &Path, persistent: bool) -> Result<Arc<Session>, String> {
+async fn start_session(
+    cache_dir: &Path,
+    persistent: bool,
+    s: &settings::Settings,
+) -> Result<Arc<Session>, String> {
+    let bps = |v: Option<u64>| v.and_then(|n| NonZeroU32::new(n.min(u32::MAX as u64) as u32));
     let opts = |persist: bool| SessionOptions {
         // No DHT state file: nothing outside our directories, and two bridges can run side by side.
-        dht: Some(DhtSessionConfig {
+        dht: s.dht.then(|| DhtSessionConfig {
             persistence: None,
             ..Default::default()
         }),
+        disable_local_service_discovery: !s.local_discovery,
+        disable_upload: !s.upload,
+        peer_limit: s.peer_limit.map(|n| n as usize),
+        ratelimits: LimitsConfig {
+            download_bps: bps(s.down_limit),
+            upload_bps: bps(s.up_limit),
+        },
         listen: None, // outbound only: no open port, no UPnP, no firewall prompt
         persistence: persist.then(|| SessionPersistenceConfig::Json {
             folder: Some(cache_dir.join(".session")),

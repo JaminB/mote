@@ -433,6 +433,34 @@ body.has-dock .toasts { bottom: calc(var(--dockh) + var(--s4)); }
 .summary { max-width: 70ch; line-height: 1.5; color: var(--dim); margin: var(--s2) 0; }
 .psupplied h2 .n { font-weight: 400; color: var(--faint); font-size: 13px; }
 
+/* ---- the bridge page */
+.bline { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); margin: 0 0 var(--s4); color: var(--dim); font-size: 15px; text-transform: lowercase; }
+.bline .dot { margin-right: var(--s1); }
+.bsep { width: 1px; height: 14px; background: var(--line); }
+.bfig { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: var(--s5); margin: var(--s6) 0 var(--s7); max-width: 960px; }
+.bfig div { display: grid; gap: var(--s1); }
+.bfig dt { color: var(--faint); font-size: 13px; text-transform: lowercase; }
+.bfig dd { margin: 0; font-size: clamp(22px, 2.6vw, 28px); font-weight: 300; font-variant-numeric: tabular-nums; }
+.bh { margin: 0 0 var(--s2); font-size: 20px; font-weight: 300; text-transform: lowercase; }
+.bmeter { max-width: 560px; height: 4px; }
+.bmeter.warn i { background: var(--warn); }
+.bplace { display: contents; }
+.bpending { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s3); margin: 0 0 var(--s6); border-left-color: var(--accent); }
+.bpending p { margin: 0; }
+.bset { display: grid; gap: var(--s6); max-width: 720px; margin-bottom: var(--s7); }
+.bgroup { margin: 0; padding: 0; border: 0; display: grid; gap: var(--s3); }
+.bgroup legend { padding: 0; margin-bottom: var(--s2); font-size: 20px; font-weight: 300; text-transform: lowercase; }
+.bfield { display: grid; gap: 2px; padding-bottom: var(--s3); border-bottom: 1px solid var(--line); }
+.bfield .field { grid-template-columns: minmax(140px, 200px) 1fr; margin: 0; color: var(--text); font-size: 15px; }
+.bfield .opt { padding: var(--s1) 0; }
+.bfield small { color: var(--faint); font-size: 13px; line-height: 1.4; }
+.bfield small.bpend { color: var(--accent); }
+.bin { display: inline-flex; align-items: center; gap: var(--s2); }
+.bin input { width: 18ch; }
+.bin .unit { color: var(--faint); font-size: 13px; text-transform: none; }
+.bin input::placeholder { color: var(--faint); }
+.bfield input[aria-invalid="true"] { border-color: var(--bad); }
+@media (max-width: 640px) { .bfield .field { grid-template-columns: 1fr; gap: var(--s1); } .bsep { display: none; } }
 /* ---- backup: export and import the library (js/libfile.js, js/libplan.js) */
 .io { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--s7); align-items: start; margin-top: var(--s6); }
 .io h2 { margin: 0 0 var(--s3); font-size: 20px; line-height: 1.3; font-weight: 300; text-transform: lowercase; }

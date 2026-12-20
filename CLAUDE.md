@@ -53,7 +53,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    most 16. Never add another tokenless route. The bridge caches torrent data in directories it
    chooses itself (flags or per-OS defaults, never the page): it writes only librqbit-verified torrent
    content, the torrent's info dict, its own index, the library mirror and plugin packages, and reads only
-   inside its cache, keep and data directories. Exactly two routes store page-supplied bytes:
+   inside its cache, keep and data directories. Exactly three routes store page-supplied data:
    the library mirror (`POST /library`, `library.rs`): bounded (16 MiB body, 256 KiB item, 50,000 items,
    256 MiB total), each item parsed as a JSON object with a validated id, written as JSON only into the one
    fixed file `<data>/library.json`; and plugin packages (`PUT /plugins/{id}`, `plugins.rs`): a zip validated
@@ -61,7 +61,13 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    encryption, safe unique entry names, a root `plugin.json` inflated under a hard 64 KiB limit whose `id`
    matches), at most 64 packages, written only into the one fixed directory `<data>/plugins/` as
    `<id>.zip` with the name built from the validated id, and never unpacked, executed or served as anything
-   but an opaque `application/zip` attachment by the bridge. In both the page still cannot name a path, and
+   but an opaque `application/zip` attachment by the bridge; and settings (`PUT /settings`, `settings.rs`): a closed set
+   of typed fields (sizes, rates, counts and booleans; no string, path, host or command), each checked against
+   bounds, all or nothing, and written as the bridge's own serialisation into the one fixed file
+   `<data>/settings.json`. A start flag (`--lan`, `--cache-limit`) always wins over the file. LAN mode may be
+   turned on from the page only for the next start, and the console says so when it starts that way.
+   `POST /restart` re-executes only the bridge's own executable with its own original arguments (plus
+   `--no-open`) and `MOTE_RESUME=<port>.<token>`; never anything from the page. In both the page still cannot name a path, and
    nothing stored is executed, opened or used to read anything else. Never add another endpoint that writes
    page-supplied bytes to disk, and never one that takes a path, runs a command, opens or reveals files, or
    reads outside those directories. Requests the page forwards for plugins must be safe even if the page's
@@ -81,7 +87,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    contract is `bridge/API.md`; change it with the code.
 9. **Every change to the bridge's access rules (`host_allowed`, `origin_allowed`, the token
    check, the ticket route's `stream_host_ok` / `peer_ok` / ticket lookup, the fetch rules in `netguard.rs`,
-   the SSDP `accept` / `description_ok`, `local_or_on_link`, the plugin zip `validate`) needs a test for the accepting case and the rejecting case.**
+   the SSDP `accept` / `description_ok`, `local_or_on_link`, the plugin zip `validate`, the settings `patch` / `parse_file` and `parse_resume` in `settings.rs`) needs a test for the accepting case and the rejecting case.**
 10. **Plugins are untrusted code, and the page is the boundary** (PLUGINS.md). Plugin code runs only in
    a Worker inside an `allow-scripts`-only sandboxed iframe under the CSP in `plugin-sandbox.js`
    (`connect-src 'none'`, no eval, workers from blob: only), after `lockdown()`; it is never evaluated
@@ -155,6 +161,7 @@ js/sync.js      library sync with the bridge: when to push, pull, adopt (tested 
 js/format.js    sizes, times, counts, tile colour             (tested)
 js/routes.js    hash routes + link builders, shared text and app launches -> fragment (tested)
 js/keys.js      keyboard shortcut decisions                   (tested)
+js/bridgeinfo.js the bridge page: what the running bridge reports, its settings as fields, their bounds (tested)
 js/platform.js  which bridge build fits this device, install steps (tested)
 js/onboard.js   bridge first: which notice a view gets (panel/banner/none) (tested)
 js/stages.js    the loader steps (start, seek) + torrent status words (tested)
@@ -199,6 +206,7 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 ssdp.rs renderer discovery: parse + accept (tested), thin UDP code
                 tickets.rs stream tickets + the tokenless route's checks (tested)
                 plugins.rs plugin packages: zip validation, <data>/plugins store (tested)
+                settings.rs what the page may change: checked fields, <data>/settings.json, restart hand-over (tested)
                 trackers.rs tracker check before librqbit: resolve with a deadline, keep public only
 test/           vitest unit tests, one file per module
 scripts/build.mjs   copies the site into dist/ (never plugins/ or test/)
@@ -290,6 +298,11 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   attached, two tabs of one browser, IndexedDB unavailable. The mirror is saved every 2 s and on a clean
   exit; a hard kill can lose the last 2 s of changes (the page still has them and pushes them again).
   The save on Ctrl+C has not been exercised by hand, only the 2 s save.
+* Bridge page and settings (0.5): the settings rules are unit-tested; the page, saving, a live change and a
+  restart were run in headless Chrome against a debug build on Windows only. Never run: a restart on macOS,
+  Linux or Android (there the new process leaves the terminal's foreground), a restart into LAN mode
+  (binding every interface may raise a firewall prompt), and DHT, local discovery, upload or peer limit
+  changed against real swarms.
 * Plugin support in the bridge (fetch, SSDP discovery, stream tickets, plugin packages) is unit-tested only;
   never run against the real internet, a real LAN, a real renderer, or on macOS, Linux or Android. SSDP searches
   only from the default multicast interface, and on Windows the first discovery may raise a firewall prompt for

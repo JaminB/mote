@@ -283,3 +283,12 @@ describe('routes: a plugin\'s own path, the same rule wherever it is made or rea
     }
   })
 })
+
+describe('bridge', () => {
+  it('has its own page, under no pivot', () => {
+    expect(parseRoute('#/bridge')).toEqual({ view: 'bridge', query: {} })
+    expect(parseRoute(href.bridge())).toEqual({ view: 'bridge', query: {} })
+    expect(parseRoute('#/bridge/x')).toEqual({ view: 'home', query: {} })
+    expect(pivotOf(parseRoute('#/bridge'))).toBeNull()
+  })
+})

@@ -1,6 +1,6 @@
 {
   "name": "mote",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "description": "Static page that streams magnet links, with an optional local bridge.",
   "license": "MIT",
   "private": true,
