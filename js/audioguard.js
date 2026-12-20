@@ -15,7 +15,8 @@ const known = d => Number.isFinite(d) && d > 0
  */
 export function createChunkPlan ({ chunk, duration = null }) {
   const last = known(duration) ? Math.max(0, Math.ceil(duration / chunk - 0.02) - 1) : Infinity
-  const tries = new Map()
+  const tries = new Map() // chunk -> conversions that failed
+  const waits = new Map() // chunk -> reads that failed: these do not use up its conversions
   let used = 0; let good = 0; let lost = 0
   return {
     last,
@@ -23,7 +24,7 @@ export function createChunkPlan ({ chunk, duration = null }) {
     restarted () { used = 0 },
     /** A run finished with this many seconds of sound. -> { pad: fill up to a whole chunk, last: index of the final chunk } */
     converted (idx, seconds) {
-      used++; tries.delete(idx); lost = 0
+      used++; tries.delete(idx); waits.delete(idx); lost = 0
       if (seconds > 0) good++
       if (last !== Infinity) return { pad: idx < last, last }
       if (seconds <= 0) return { pad: false, last: idx - 1 }
@@ -36,8 +37,9 @@ export function createChunkPlan ({ chunk, duration = null }) {
      */
     failed (idx, kind) {
       used++
-      const n = (tries.get(idx) || 0) + 1
-      tries.set(idx, n)
+      const count = kind === 'read' ? waits : tries
+      const n = (count.get(idx) || 0) + 1
+      count.set(idx, n)
       if (kind === 'read') return { act: 'retry', delay: Math.min(15000, 500 * 2 ** (n - 1)), restart: false }
       if (kind === 'fatal' && !good) return { act: 'fail' }
       if (n <= RETRIES) return { act: 'retry', delay: 0, restart: true }

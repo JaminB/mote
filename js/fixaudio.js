@@ -33,7 +33,9 @@ async function core () {
     if (!wasm) {
       const r = await fetch(new URL('../vendor/ffmpeg/ffmpeg-core.wasm', import.meta.url))
       if (!r.ok) throw new Error('could not load the converter: ' + r.status)
-      wasm = URL.createObjectURL(new Blob([await r.arrayBuffer()], { type: 'application/wasm' }))
+      const bytes = await r.arrayBuffer()
+      // cancelled meanwhile: a newer load makes its own copy, and a second one would never be freed
+      if (loading === mine) wasm = URL.createObjectURL(new Blob([bytes], { type: 'application/wasm' }))
     }
     if (loading !== mine) throw new Error('called FFmpeg.terminate()') // cancelled while fetching
     const f = booting = new FFmpeg()

@@ -1913,15 +1913,21 @@ async function fillTheater (t, idx, kind) {
   })
   // A stream can stop delivering, with an error or without one: load it again where it was.
   const reload = async (delay = 0) => {
-    const at = v.readyState ? v.currentTime : mine.guard.place // nothing loaded: the element has lost its place
-    const go = !v.paused
+    const was = v.currentTime; const rate = v.playbackRate; const playing = !v.paused
+    let at = v.readyState ? was : mine.guard.place // nothing loaded: the element has lost its place
     console.warn('stream lost: loading it again at', at)
     mine.stall = true; mine.stallAt = Date.now()
+    await sleep(0)
+    const byBrowser = playing && v.paused // Chrome pauses a video with controls when it fails
     await sleep(delay)
     await engine.readyToStream().catch(() => {})
     if (tv !== mine) return
+    if (v.currentTime !== was) at = v.currentTime // a seek while waiting wins, and so does a pause
+    // nor is it the viewer's pause when the converter holds the video to catch up
+    const go = byBrowser || (mine.player?.holding ? mine.player.want : !v.paused)
     S.exact.set(key(t.infoHash, idx), at)
     v.src = f.streamURL
+    v.playbackRate = rate
     if (go) v.play().catch(() => {})
   }
   mine.guard = createStreamGuard()
@@ -2285,15 +2291,19 @@ audio.addEventListener('ended', () => { if (S.play) { lib.setProgress(S.play.has
 let audioGuard = createStreamGuard()
 // The stream stopped delivering: load it again where it was, at the same speed.
 async function reloadAudio (delay = 0) {
-  const at = audio.readyState ? audio.currentTime : audioGuard.place // nothing loaded: the element has lost its place
-  const go = !audio.paused; const ask = audioAsk
-  const rate = audio.playbackRate; const { hash, idx } = S.play
+  const was = audio.currentTime; const ask = audioAsk; const playing = !audio.paused
+  let at = audio.readyState ? was : audioGuard.place // nothing loaded: the element has lost its place
+  const { hash, idx } = S.play
   const f = S.live.get(hash)?.files?.[idx]
   if (!f) return
   console.warn('stream lost: loading it again at', at)
+  await sleep(0)
+  const byBrowser = playing && audio.paused // some browsers pause an element that fails
   await sleep(delay)
   await engine.readyToStream().catch(() => {})
   if (ask !== audioAsk || !S.play) return
+  if (audio.currentTime !== was) at = audio.currentTime // a seek, pause or speed chosen while waiting wins
+  const go = byBrowser || !audio.paused; const rate = audio.playbackRate
   audio.onloadedmetadata = () => { audio.onloadedmetadata = null; audio.currentTime = at }
   audio.src = f.streamURL
   audio.playbackRate = rate

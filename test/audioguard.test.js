@@ -56,6 +56,10 @@ describe('createChunkPlan', () => {
     expect(d.every(x => x.act === 'retry' && !x.restart)).toBe(true)
     expect(d.slice(0, 3).map(x => x.delay)).toEqual([500, 1000, 2000])
     expect(d.at(-1).delay).toBe(15000)
+    // and none of that waiting uses up the chunk's conversions
+    p.converted(0, 10)
+    for (let i = 0; i < RETRIES; i++) expect(p.failed(3, 'convert').act).toBe('retry')
+    expect(p.failed(3, 'convert').act).toBe('silence')
   })
 })
 
