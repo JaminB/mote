@@ -10,6 +10,7 @@ import { bookShelves, UNKNOWN_AUTHOR } from './books.js'
 import { subtitlesFor, artworkFor, hintsUndecodableAudio } from './naming.js'
 import { BUILDS, currentPlatform, downloadUrl, SOURCE } from './platform.js'
 import { bridgeNotice, NOTICE_TEXT, recheckMessage, PREF } from './onboard.js'
+import { summary as bridgeSummary, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, pillTitle } from './bridgeinfo.js'
 import { pipeline, torrentLine, LABEL, AUDIO_AHEAD, startAt, rateChoices } from './stages.js'
 import { createStreamGuard, createSoundWatch } from './audioguard.js'
 import { KEY as PAIRING_KEY, library as bridgeLibrary, onLibrary } from './bridge.js'
@@ -369,6 +370,7 @@ async function route () {
       case 'torrent': return showTorrent(r.hash, r.idx)
       case 'search': return showSearch(r)
       case 'plugins': return showPlugins()
+      case 'bridge': return showBridge()
       case 'plugin': return await showPluginTab(r)
       default: return showSection(r)
     }
@@ -390,8 +392,8 @@ function renderMode () {
   const b = engine.mode === 'bridge'
   const pill = $('#mode')
   pill.replaceChildren(h('span', { class: 'dot ' + (b ? 'live' : '') }), b ? 'bridge' : 'webrtc')
-  pill.title = b ? 'Bridge: TCP, uTP and DHT peers' : 'WebRTC peers only. Select for bridge setup.'
-  pill.onclick = b ? null : () => bridgeHelp()
+  pill.title = b ? pillTitle(BR.info) : 'WebRTC peers only. Select for bridge setup.'
+  pill.onclick = b ? () => { location.hash = href.bridge() } : () => bridgeHelp()
 }
 const BRIDGE_ABOUT = 'The bridge is a small local program that opens TCP, uTP and DHT connections for this page. What it fetches is cached on disk, up to a limit (20 GB by default), so playing again needs no peers; files you keep stay in Downloads/Mote. Run it with --no-cache to delete everything on exit.'
 const BRIDGE_INTRO = 'A browser can only reach WebRTC peers. ' + BRIDGE_ABOUT
@@ -3162,6 +3164,177 @@ function repoBlock (r) {
           st === 'update' && h('button', { class: 'btn sm', type: 'button', onclick: () => installFromRepo(r, e) }, 'update'),
           (st === 'installed' || st === 'older') && h('span', { class: 'small' }, st === 'installed' ? 'installed' : 'older than installed')))
     })))
+}
+
+/* ---- the bridge page: what is running, and what it may do ---- */
+// info: the latest GET /bridge (null before the first, or from a bridge before 0.5); errors: field -> words.
+const BR = { info: null, missing: false, errors: {}, busy: null, restarting: false, latest: null, timer: null }
+
+async function loadBridgeInfo () {
+  if (engine.mode !== 'bridge') { BR.info = null; return null }
+  try { BR.info = await engine.bridgeInfo(); BR.missing = false } catch (e) { BR.missing = e.status === 404; if (!BR.missing) throw e }
+  return BR.info
+}
+
+function showBridge ({ quiet = false } = {}) {
+  const r = parseRoute(location.hash)
+  if (r.view !== 'bridge') { clearInterval(BR.timer); BR.timer = null; return }
+  if (!quiet) { S.cur = null; V.hash = null; S.from = S.fromKey = null; closeTheater(false); gc() }
+  renderTabs(r); renderSubnav(null)
+  if (document.activeElement !== qInput) qInput.value = ''
+  document.title = 'bridge · Mote'
+  if (engine.mode !== 'bridge') {
+    view.replaceChildren(h('h1', { class: 'display' }, 'bridge'), h('p', { class: 'quietline' }, 'No bridge is connected. ',
+      h('button', { class: 'link', type: 'button', onclick: () => bridgeHelp() }, 'get the bridge')))
+    return
+  }
+  // figures change every few seconds: refresh them while the page is shown, never the form under a cursor
+  BR.timer ||= setInterval(() => {
+    if (parseRoute(location.hash).view !== 'bridge') { clearInterval(BR.timer); BR.timer = null; return }
+    if (BR.restarting || BR.busy || view.contains(document.activeElement) && document.activeElement.matches('input:not([type=checkbox]), select')) return
+    loadBridgeInfo().then(() => refreshCache()).then(() => showBridge({ quiet: true })).catch(() => {})
+  }, 3000)
+  if (!BR.info && !BR.missing) {
+    view.replaceChildren(h('h1', { class: 'display' }, 'bridge'), h('p', { class: 'quietline' }, 'reading the bridge…'))
+    loadBridgeInfo().then(() => refreshCache()).then(() => showBridge({ quiet: true }), e => toast(bridgeError(e.status, e.message), 'bad'))
+    return
+  }
+  const fk = focusKeyOf(document.activeElement)
+  const y = scrollY
+  view.replaceChildren(...bridgePage().filter(Boolean))
+  if (fk) byFocusKey(fk)?.focus({ preventScroll: true })
+  scrollTo(0, y)
+}
+
+const extLink = (href, text) => h('a', { class: 'link', href, target: '_blank', rel: 'noopener' }, text)
+
+function bridgePage () {
+  const head = h('h1', { class: 'display' }, 'bridge')
+  if (BR.missing) {
+    return [head, h('p', { class: 'notice' }, 'This bridge is older than 0.5 and cannot report itself or take settings from the page. ',
+      extLink(SOURCE.releases, 'get the latest bridge'))]
+  }
+  const info = BR.info
+  const s = bridgeSummary(info)
+  const meter = cacheMeter(C.state, info)
+  const model = settingsModel(info)
+  const plan = restartPlan(info)
+  const place = (label, path) => !!path && h('div', { class: 'bplace' }, h('dt', {}, label), h('dd', { class: 'mono' }, path))
+  const latest = BR.latest
+  return [
+    head,
+    h('p', { class: 'bline' },
+      h('span', {}, h('span', { class: 'dot live' }), ' ', BR.restarting ? 'restarting…' : `running ${s.uptime}`),
+      h('span', { class: 'bsep' }), h('span', {}, 'version ' + s.version),
+      h('span', { class: 'bsep' }), h('span', {}, s.system),
+      h('span', { class: 'bsep' }), h('span', {}, s.address)),
+    !!s.lanLink && h('p', { class: 'small' }, 'Phones on this network open ', h('span', { class: 'mono' }, s.lanLink), ' and then pair with the bridge’s link.'),
+    h('dl', { class: 'bfig' }, s.figures.map(f => h('div', {}, h('dt', {}, f.label), h('dd', {}, f.value)))),
+    h('section', { class: 'shelf' }, h('h2', { class: 'bh' }, 'on disk'),
+      h('p', { class: 'small' }, meter.text),
+      meter.fraction != null && h('div', { class: 'meter bmeter' + (meter.warn ? ' warn' : '') }, h('i', { style: { width: (meter.fraction * 100).toFixed(1) + '%' } })),
+      h('dl', { class: 'pfacts' }, place('cache', info.dirs?.cache), place('kept files', info.dirs?.keep), place('library and settings', info.dirs?.data))),
+    pendingBar(info, plan),
+    model
+      ? h('form', { class: 'bset', onsubmit: ev => ev.preventDefault() }, model.map(g => h('fieldset', { class: 'bgroup' },
+        h('legend', {}, g.label),
+        g.fields.map(bridgeField))))
+      : h('p', { class: 'notice' }, 'This bridge keeps no settings: it runs without a cache (--no-cache, or another bridge holds its folders).'),
+    h('section', { class: 'shelf' }, h('h2', { class: 'bh' }, 'this program'),
+      h('p', { class: 'small' }, `process ${info.pid} · started ${new Date(info.started * 1000).toLocaleString()} · ${plural(info.torrents?.loaded || 0, 'torrent')} loaded`,
+        info.renderers ? ` · ${plural(info.renderers, 'device')} found` : '', info.tickets ? ` · ${plural(info.tickets, 'stream link')} open` : ''),
+      h('div', { class: 'actions' },
+        h('button', { class: 'btn sec', type: 'button', disabled: BR.restarting || null, onclick: () => askRestart() }, 'restart the bridge'),
+        h('button', { class: 'btn sec', type: 'button', disabled: latest?.checking || null, onclick: () => checkBridgeUpdate() }, latest?.checking ? 'checking…' : 'check for a newer bridge'),
+        latest && !latest.checking && h('span', { class: 'small', role: 'status' }, latest.error ? 'Could not reach GitHub.' : latest.newer ? ['Bridge ', latest.tag.replace('bridge-v', ''), ' is out. ', extLink(SOURCE.releases, 'release page')] : 'This is the latest bridge.')),
+      h('p', { class: 'small' }, 'The check asks GitHub, only when you press it.'))
+  ]
+}
+
+function pendingBar (info, plan) {
+  if (!info.pending?.length) return null
+  return h('div', { class: 'notice bpending', role: 'status' },
+    h('p', {}, plan.changes.replace('It starts again with', 'Waiting for a restart')),
+    h('button', { class: 'btn sm', type: 'button', disabled: BR.restarting || null, onclick: () => askRestart() }, 'restart now'))
+}
+
+function bridgeField (f) {
+  const id = 'bset-' + f.key
+  const err = BR.errors[f.key]
+  const note = h('small', { id: id + '-n', class: err ? 'bad' : f.pending ? 'bpend' : '' }, err || [f.help, f.note].filter(Boolean).join(' · '))
+  const describe = { 'aria-describedby': id + '-n' }
+  if (f.kind === 'toggle') {
+    return h('div', { class: 'bfield' },
+      h('label', { class: 'opt', for: id },
+        h('input', { id, type: 'checkbox', checked: f.input || null, disabled: f.locked || BR.busy === f.key || null, data: { k: id }, ...describe, onchange: ev => saveBridgeField(f.key, ev.target.checked) }),
+        f.label),
+      note)
+  }
+  const input = h('input', {
+    id, type: 'text', inputmode: 'decimal', value: f.input, placeholder: f.empty, autocomplete: 'off', size: 8,
+    disabled: f.locked || null, 'aria-invalid': err ? 'true' : null, data: { k: id }, ...describe,
+    onchange: ev => saveBridgeField(f.key, ev.target.value),
+    onkeydown: ev => { if (ev.key === 'Enter') { ev.preventDefault(); saveBridgeField(f.key, ev.target.value) } }
+  })
+  return h('div', { class: 'bfield' },
+    h('label', { class: 'field', for: id }, f.label, h('span', { class: 'bin' }, input, f.unit && h('span', { class: 'unit' }, f.unit))),
+    note)
+}
+
+async function saveBridgeField (key, raw) {
+  const r = parseField(key, raw)
+  if (r.error) { BR.errors[key] = r.error; showBridge({ quiet: true }); return }
+  delete BR.errors[key]
+  if (BR.info?.settings?.[key] === r.value) { showBridge({ quiet: true }); return }
+  BR.busy = key
+  try {
+    BR.info = await engine.saveBridgeSettings({ [key]: r.value })
+    if (key === 'cacheLimit') await refreshCache()
+    const restart = BR.info.atStart?.includes(key)
+    toast(restart ? 'Saved. It applies when the bridge restarts.' : 'Saved.')
+  } catch (e) { BR.errors[key] = e.message || 'not saved' }
+  BR.busy = null
+  showBridge({ quiet: true })
+}
+
+function askRestart () {
+  const plan = restartPlan(BR.info)
+  confirmBox('restart the bridge?', [h('p', {}, plan.changes), plan.warning && h('p', { class: 'notice' }, plan.warning), h('p', {}, plan.effect)].filter(Boolean),
+    [{ label: 'restart', run: restartNow }])
+}
+
+async function restartNow () {
+  const before = BR.info?.started
+  BR.restarting = true; showBridge({ quiet: true })
+  try { await engine.restartBridge() } catch (e) { BR.restarting = false; toast(bridgeError(e.status, e.message), 'bad'); showBridge({ quiet: true }); return }
+  // the same port and token come back; wait for an answer from the new process
+  const until = Date.now() + 45000
+  while (Date.now() < until) {
+    await sleep(1000)
+    const info = await engine.bridgeInfo().catch(() => null)
+    if (info && info.started !== before) {
+      BR.info = info; BR.restarting = false
+      await refreshCache(); renderMode()
+      toast('Bridge restarted.')
+      showBridge({ quiet: true })
+      return
+    }
+  }
+  BR.restarting = false
+  toast('The bridge did not come back. Start it again by hand.', 'bad')
+  showBridge({ quiet: true })
+}
+
+// Asks GitHub, only when the button is pressed.
+async function checkBridgeUpdate () {
+  BR.latest = { checking: true }; showBridge({ quiet: true })
+  try {
+    const r = await fetch('https://api.github.com/repos/JaminB/mote/releases/latest', { headers: { Accept: 'application/vnd.github+json' }, credentials: 'omit', referrerPolicy: 'no-referrer' })
+    if (!r.ok) throw new Error(r.status)
+    const tag = (await r.json()).tag_name
+    BR.latest = { tag, newer: newerRelease(BR.info?.version, tag) }
+  } catch { BR.latest = { error: true } }
+  showBridge({ quiet: true })
 }
 
 function showPlugins ({ quiet = false } = {}) {

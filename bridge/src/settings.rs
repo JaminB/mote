@@ -1,0 +1,351 @@
+//! What the page may change about the bridge, and the one file that remembers it.
+//!
+//! The page sends a JSON patch of a closed set of typed fields; nothing it sends is written as
+//! it came: every value is checked here, and the bridge writes its own serialisation to the one
+//! fixed file `<data>/settings.json`. No field names a path, a host or a command.
+//!
+//! Some fields apply at once (`LIVE`); the rest when the bridge next starts (`AT_START`), which
+//! the page can ask for with `POST /restart`. A start flag (`--lan`, `--cache-limit`) wins over
+//! the file, and the field is then `locked`: the page sees it but cannot change it.
+
+use serde_json::{json, Map, Value};
+use std::path::{Path, PathBuf};
+
+pub const FILE: &str = "settings.json";
+const VERSION: u64 = 1;
+
+pub const MIN_CACHE: u64 = 500_000_000;
+pub const MAX_CACHE: u64 = 1 << 50; // 1 PiB: anything larger is a typo
+pub const MIN_RATE: u64 = 16 * 1024; // bytes/s; below this a torrent barely moves
+pub const MAX_RATE: u64 = u32::MAX as u64; // librqbit's limiter counts in u32 bytes/s
+pub const MIN_PEERS: u64 = 5;
+pub const MAX_PEERS: u64 = 500;
+
+/// Applied the moment they are saved.
+pub const LIVE: &[&str] = &["cacheLimit", "downLimit", "upLimit", "fetch", "discover"];
+/// Applied when the bridge starts.
+pub const AT_START: &[&str] = &["lan", "dht", "localDiscovery", "upload", "peerLimit"];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Settings {
+    /// Bytes; `None`: the default (or `--cache-limit`).
+    pub cache_limit: Option<u64>,
+    /// Bytes per second; `None`: no limit.
+    pub down_limit: Option<u64>,
+    pub up_limit: Option<u64>,
+    /// Plugins may fetch through the bridge (`POST /fetch`).
+    pub fetch: bool,
+    /// Plugins may look for media renderers on the LAN (`POST /lan/ssdp`).
+    pub discover: bool,
+    /// Listen on every interface, as `--lan` does.
+    pub lan: bool,
+    pub dht: bool,
+    /// librqbit's local service discovery (multicast on the LAN).
+    pub local_discovery: bool,
+    /// Send pieces to other peers while fetching.
+    pub upload: bool,
+    /// Peers per torrent; `None`: librqbit's default.
+    pub peer_limit: Option<u64>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            cache_limit: None,
+            down_limit: None,
+            up_limit: None,
+            fetch: true,
+            discover: true,
+            lan: false,
+            dht: true,
+            local_discovery: true,
+            upload: true,
+            peer_limit: None,
+        }
+    }
+}
+
+/// Which fields a start flag decides.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Locks {
+    pub lan: bool,
+    pub cache_limit: bool,
+}
+
+impl Locks {
+    pub fn names(&self) -> Vec<&'static str> {
+        let mut v = Vec::new();
+        if self.cache_limit {
+            v.push("cacheLimit");
+        }
+        if self.lan {
+            v.push("lan");
+        }
+        v
+    }
+}
+
+fn opt(v: Option<u64>) -> Value {
+    v.map_or(Value::Null, Value::from)
+}
+
+impl Settings {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "cacheLimit": opt(self.cache_limit),
+            "downLimit": opt(self.down_limit),
+            "upLimit": opt(self.up_limit),
+            "fetch": self.fetch,
+            "discover": self.discover,
+            "lan": self.lan,
+            "dht": self.dht,
+            "localDiscovery": self.local_discovery,
+            "upload": self.upload,
+            "peerLimit": opt(self.peer_limit),
+        })
+    }
+
+    /// The start-time fields that differ: what a restart would change.
+    pub fn pending(&self, running: &Settings) -> Vec<&'static str> {
+        let (a, b) = (self.to_json(), running.to_json());
+        AT_START
+            .iter()
+            .copied()
+            .filter(|k| a[*k] != b[*k])
+            .collect()
+    }
+
+    /// Apply a patch from the page: an object of known fields only, each checked. All or nothing.
+    pub fn patch(&self, body: &[u8], locks: Locks) -> Result<Settings, String> {
+        let v: Value = serde_json::from_slice(body).map_err(|_| "body must be a JSON object")?;
+        let Value::Object(m) = v else {
+            return Err("body must be a JSON object".into());
+        };
+        if m.is_empty() {
+            return Err("nothing to change".into());
+        }
+        let mut s = self.clone();
+        for (k, v) in &m {
+            if (k == "lan" && locks.lan) || (k == "cacheLimit" && locks.cache_limit) {
+                return Err(format!("{k} is set by a start flag"));
+            }
+            match k.as_str() {
+                "cacheLimit" => s.cache_limit = size(k, v, MIN_CACHE, MAX_CACHE)?,
+                "downLimit" => s.down_limit = size(k, v, MIN_RATE, MAX_RATE)?,
+                "upLimit" => s.up_limit = size(k, v, MIN_RATE, MAX_RATE)?,
+                "peerLimit" => s.peer_limit = size(k, v, MIN_PEERS, MAX_PEERS)?,
+                "fetch" => s.fetch = boolean(k, v)?,
+                "discover" => s.discover = boolean(k, v)?,
+                "lan" => s.lan = boolean(k, v)?,
+                "dht" => s.dht = boolean(k, v)?,
+                "localDiscovery" => s.local_discovery = boolean(k, v)?,
+                "upload" => s.upload = boolean(k, v)?,
+                _ => return Err(format!("unknown setting {k:?}")),
+            }
+        }
+        Ok(s)
+    }
+
+    /// Read back a file this module wrote. Anything else is an error (the caller sets it aside).
+    pub fn parse_file(bytes: &[u8]) -> Result<Settings, String> {
+        let v: Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+        let Value::Object(mut m) = v else {
+            return Err("not an object".into());
+        };
+        if m.remove("v") != Some(Value::from(VERSION)) {
+            return Err("written by another version".into());
+        }
+        if m.is_empty() {
+            return Ok(Settings::default());
+        }
+        Settings::default().patch(&Value::Object(m).to_string().into_bytes(), Locks::default())
+    }
+
+    pub fn file_bytes(&self) -> Vec<u8> {
+        let mut m: Map<String, Value> = match self.to_json() {
+            Value::Object(m) => m,
+            _ => unreachable!(),
+        };
+        m.insert("v".into(), Value::from(VERSION));
+        serde_json::to_vec_pretty(&Value::Object(m)).unwrap_or_default()
+    }
+}
+
+fn boolean(k: &str, v: &Value) -> Result<bool, String> {
+    v.as_bool()
+        .ok_or_else(|| format!("{k} must be true or false"))
+}
+
+/// A whole number within bounds, or null for "the default / no limit".
+fn size(k: &str, v: &Value, min: u64, max: u64) -> Result<Option<u64>, String> {
+    if v.is_null() {
+        return Ok(None);
+    }
+    match v.as_u64() {
+        Some(n) if (min..=max).contains(&n) => Ok(Some(n)),
+        _ => Err(format!(
+            "{k} must be null or a whole number from {min} to {max}"
+        )),
+    }
+}
+
+/// The settings file: read at start; an unreadable or newer one is set aside, never deleted.
+pub fn load(dir: &Path, now: u64) -> Settings {
+    let p = dir.join(FILE);
+    match std::fs::read(&p) {
+        Ok(b) => Settings::parse_file(&b).unwrap_or_else(|e| {
+            let to = dir.join(format!("{FILE}.unusable-{now}"));
+            eprintln!("settings: {e}; moved to {}", to.display());
+            let _ = std::fs::rename(&p, &to);
+            Settings::default()
+        }),
+        Err(_) => Settings::default(),
+    }
+}
+
+pub fn save(dir: &Path, s: &Settings) -> std::io::Result<()> {
+    let tmp: PathBuf = dir.join(format!("{FILE}.tmp"));
+    std::fs::write(&tmp, s.file_bytes())?;
+    std::fs::rename(&tmp, dir.join(FILE))
+}
+
+/// `MOTE_RESUME=<port>.<token>`: set only by the bridge when it restarts itself, so the page
+/// stays paired. Anything malformed is ignored (a fresh port and token are chosen).
+pub fn parse_resume(s: &str) -> Option<(u16, String)> {
+    let (p, t) = s.split_once('.')?;
+    let port: u16 = p.parse().ok().filter(|p| *p >= 1024)?;
+    let ok = t.len() == 32
+        && t.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    ok.then(|| (port, t.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn patch(s: &str) -> Result<Settings, String> {
+        Settings::default().patch(s.as_bytes(), Locks::default())
+    }
+
+    #[test]
+    fn accepts_every_field_within_bounds() {
+        let s = patch(r#"{"cacheLimit":1000000000,"downLimit":16384,"upLimit":4294967295,"fetch":false,"discover":false,"lan":true,"dht":false,"localDiscovery":false,"upload":false,"peerLimit":5}"#).unwrap();
+        assert_eq!(s.cache_limit, Some(1_000_000_000));
+        assert_eq!((s.down_limit, s.up_limit), (Some(16384), Some(MAX_RATE)));
+        assert!(!s.fetch && !s.discover && s.lan && !s.dht && !s.local_discovery && !s.upload);
+        assert_eq!(s.peer_limit, Some(5));
+        // null goes back to the default
+        let back = s
+            .patch(
+                br#"{"cacheLimit":null,"downLimit":null,"peerLimit":null}"#,
+                Locks::default(),
+            )
+            .unwrap();
+        assert_eq!(
+            (back.cache_limit, back.down_limit, back.peer_limit),
+            (None, None, None)
+        );
+    }
+
+    #[test]
+    fn refuses_anything_else_and_changes_nothing() {
+        for bad in [
+            "",
+            "[]",
+            "{}",
+            "null",
+            r#"{"cacheDir":"C:\\"}"#,
+            r#"{"fetch":"yes"}"#,
+            r#"{"fetch":1}"#,
+            r#"{"cacheLimit":499999999}"#,
+            r#"{"cacheLimit":1.5e9}"#,
+            r#"{"cacheLimit":-1}"#,
+            r#"{"cacheLimit":"1GB"}"#,
+            r#"{"downLimit":1024}"#,
+            r#"{"upLimit":4294967296}"#,
+            r#"{"peerLimit":4}"#,
+            r#"{"peerLimit":501}"#,
+            r#"{"dht":false,"site":"https://evil.example"}"#,
+            r#"{"dht":false,"__proto__":{}}"#,
+        ] {
+            assert!(patch(bad).is_err(), "accepted {bad}");
+        }
+    }
+
+    #[test]
+    fn a_start_flag_locks_its_field() {
+        let locks = Locks {
+            lan: true,
+            cache_limit: true,
+        };
+        let d = Settings::default();
+        assert!(d.patch(br#"{"lan":false}"#, locks).is_err());
+        assert!(d.patch(br#"{"cacheLimit":null}"#, locks).is_err());
+        assert!(d.patch(br#"{"dht":false}"#, locks).is_ok());
+        assert_eq!(locks.names(), ["cacheLimit", "lan"]);
+        assert!(Locks::default().names().is_empty());
+    }
+
+    #[test]
+    fn pending_lists_only_start_time_fields_that_differ() {
+        let run = Settings::default();
+        let s =
+            patch(r#"{"lan":true,"peerLimit":50,"fetch":false,"cacheLimit":600000000}"#).unwrap();
+        assert_eq!(s.pending(&run), ["lan", "peerLimit"]);
+        assert!(run.pending(&run).is_empty());
+    }
+
+    #[test]
+    fn the_file_round_trips_and_refuses_other_versions() {
+        let s = patch(r#"{"lan":true,"upLimit":100000,"peerLimit":40}"#).unwrap();
+        assert_eq!(Settings::parse_file(&s.file_bytes()).unwrap(), s);
+        assert_eq!(
+            Settings::parse_file(br#"{"v":1}"#).unwrap(),
+            Settings::default()
+        );
+        for bad in [
+            &br#"{"v":2,"lan":true}"#[..],
+            br#"{"lan":true}"#,
+            b"garbage",
+            br#"{"v":1,"lan":"on"}"#,
+        ] {
+            assert!(Settings::parse_file(bad).is_err());
+        }
+    }
+
+    #[test]
+    fn load_sets_an_unreadable_file_aside() {
+        let dir = std::env::temp_dir().join(format!("mote-settings-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(load(&dir, 1), Settings::default()); // no file yet
+        let s = patch(r#"{"dht":false}"#).unwrap();
+        save(&dir, &s).unwrap();
+        assert_eq!(load(&dir, 2), s);
+        std::fs::write(dir.join(FILE), b"{nope").unwrap();
+        assert_eq!(load(&dir, 3), Settings::default());
+        assert!(dir.join(format!("{FILE}.unusable-3")).is_file());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn resume_accepts_only_a_port_and_a_token() {
+        let t = "0123456789abcdef0123456789abcdef";
+        assert_eq!(
+            parse_resume(&format!("50123.{t}")),
+            Some((50123, t.to_string()))
+        );
+        for bad in [
+            String::new(),
+            format!("80.{t}"),
+            format!("70000.{t}"),
+            format!("50123.{}", &t[1..]),
+            format!("50123.{}", t.to_uppercase()),
+            format!("50123.{t}0"),
+            format!("x.{t}"),
+            "50123".into(),
+        ] {
+            assert_eq!(parse_resume(&bad), None, "accepted {bad}");
+        }
+    }
+}

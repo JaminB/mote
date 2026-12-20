@@ -744,6 +744,72 @@ Plugin storage is unavailable (`409` on every `/plugins` route, `plugins.availab
 `/state`) in the same cases as library sync: `--no-cache`, or another bridge holds the data
 directory.
 
+## This bridge and its settings
+
+Added in 0.5. Older bridges answer `404` here; the page then says so and offers the release page.
+
+### `GET /{token}/bridge`
+
+```json
+{
+  "version": "0.5.0", "os": "windows", "arch": "x86_64", "pid": 4120,
+  "started": 1797800000, "uptime": 8040, "site": "https://jaminb.github.io/mote", "port": 50123,
+  "lan": { "on": false, "address": null, "sitePort": null },
+  "persistent": true,
+  "dirs": { "data": "C:\\Users\\a\\AppData\\Local\\Mote", "cache": "…\\Cache", "keep": "…\\Downloads\\Mote" },
+  "cacheLimit": 20000000000,
+  "traffic": { "down": 2400000, "up": 1024, "fetched": 3000000000, "uploaded": 1000000, "peers": 12 },
+  "torrents": { "known": 30, "loaded": 4, "live": 2 },
+  "renderers": 0, "tickets": 0,
+  "settings": { "cacheLimit": null, "downLimit": null, "upLimit": null, "fetch": true, "discover": true,
+                "lan": false, "dht": true, "localDiscovery": true, "upload": true, "peerLimit": null },
+  "running": { "…": "the same fields, as in effect now" },
+  "locked": [], "pending": [],
+  "live": ["cacheLimit", "downLimit", "upLimit", "fetch", "discover"],
+  "atStart": ["lan", "dht", "localDiscovery", "upload", "peerLimit"]
+}
+```
+
+- `down`/`up`: bytes per second now; `fetched`/`uploaded`: bytes since this process started.
+- `lan.address`: the IPv4 address other devices use, only with LAN mode on.
+- `dirs`: for display only; the page can never send a path. `data` and `keep` are `null` without a
+  persistent data directory.
+- `settings`: what is saved; `null` without a persistent data directory (`--no-cache`, or another
+  bridge holds it). `running`: what is in effect. `pending`: start-time fields whose saved value differs
+  from what runs (a restart applies them). `locked`: fields a start flag decides (`--lan` → `lan`,
+  `--cache-limit` → `cacheLimit`); the page shows them but cannot change them.
+
+### `PUT /{token}/settings`
+
+Body: a JSON object with any of the fields below (at most 4 KiB). Unknown fields, wrong types and
+values out of range are refused with `400` and nothing changes. `null` returns a field to its default.
+Answers with `GET /bridge`'s body. `409` without a persistent data directory.
+
+| Field | Type | Applies | |
+| --- | --- | --- | --- |
+| `cacheLimit` | bytes, 500 000 000 to 2^50, or `null` (20 GB) | now | refused while `--cache-limit` is given |
+| `downLimit`, `upLimit` | bytes/s, 16 384 to 4 294 967 295, or `null` (none) | now | librqbit's rate limiter |
+| `fetch` | bool | now | `POST /fetch` answers `403` `turned off in the bridge settings` when false |
+| `discover` | bool | now | `POST /lan/ssdp` the same |
+| `lan` | bool | at start | as `--lan`; refused while `--lan` is given |
+| `dht`, `localDiscovery`, `upload` | bool | at start | librqbit's DHT, local service discovery, uploading |
+| `peerLimit` | 5 to 500, or `null` | at start | peers per torrent |
+
+The bridge writes its own serialisation of the checked values to `<data>/settings.json`
+(`{"v":1, …the fields…}`, via a `.tmp` file and a rename). An unreadable file, or one from another
+version, is renamed `settings.json.unusable-<time>` and the defaults apply.
+
+### `POST /{token}/restart`
+
+Answers `202 {"restarting": true}`, then shuts down as Ctrl+C does (library saved, torrents paused)
+and starts the same executable again (`current_exe`), with the arguments it was started with plus
+`--no-open`. The environment variable `MOTE_RESUME=<port>.<token>` hands over the port and token, so
+the page stays paired; the new process waits up to 10 s for the old one to release the port and the
+data directory lock. Nothing from the page reaches the command line. With LAN mode turned on in the
+settings, the new process listens on every interface and its console says the setting came from the
+page. On Linux and macOS the new process is no longer the terminal's foreground job: stop it with
+`kill <pid>` (its console says so).
+
 ## Flags
 
 | Flag | Default | |
@@ -777,6 +843,7 @@ already uses the data directory (lock file), the second one runs as `--no-cache`
 <data>/torrents/<hash>.info    the torrent's info dict (what the info-hash is the SHA-1 of)
 <data>/lock                    held while a bridge runs
 <data>/library.json            the library mirror (written to library.json.tmp then renamed)
+<data>/settings.json           settings changed from the page (written to settings.json.tmp then renamed)
 <data>/plugins/<id>.zip        plugin packages (written to <id>.zip.tmp then renamed; never unpacked)
 <cache>/<hash>/<file path>     torrent files, sparse, as in the torrent (no name folder)
 <cache>/.session/              librqbit's session: torrent list + piece bitfields (fastresume)

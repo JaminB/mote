@@ -1,0 +1,133 @@
+import { describe, it, expect } from 'vitest'
+import { fmtUptime, summary, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, pillTitle, LIMITS, GB } from '../js/bridgeinfo.js'
+
+const info = (o = {}) => ({
+  version: '0.5.0', os: 'windows', arch: 'x86_64', uptime: 8040, port: 50123,
+  lan: { on: false, address: null, sitePort: 8137 }, persistent: true, cacheLimit: 20e9,
+  traffic: { down: 2.5e6, up: 1024, fetched: 3e9, uploaded: 1e6, peers: 12 },
+  torrents: { known: 30, loaded: 4, live: 2 },
+  settings: { cacheLimit: null, downLimit: null, upLimit: 500000, fetch: true, discover: true, lan: false, dht: true, localDiscovery: true, upload: true, peerLimit: null },
+  running: { cacheLimit: null, downLimit: null, upLimit: 500000, fetch: true, discover: true, lan: false, dht: true, localDiscovery: true, upload: true, peerLimit: null },
+  locked: [], pending: [],
+  live: ['cacheLimit', 'downLimit', 'upLimit', 'fetch', 'discover'],
+  atStart: ['lan', 'dht', 'localDiscovery', 'upload', 'peerLimit'],
+  ...o
+})
+
+describe('fmtUptime', () => {
+  it.each([[0, '0 s'], [40, '40 s'], [300, '5 min'], [8040, '2 h 14 min'], [277200, '3 d 5 h'], [-1, ''], [NaN, ''], [undefined, '']])('%s -> %s', (s, out) => expect(fmtUptime(s)).toBe(out))
+})
+
+describe('summary', () => {
+  it('says what runs where', () => {
+    const s = summary(info())
+    expect([s.version, s.system, s.uptime, s.address, s.lanLink]).toEqual(['0.5.0', 'windows x64', '2 h 14 min', '127.0.0.1:50123 · this device only', null])
+    expect(s.figures.map(f => f.label + ' ' + f.value)).toEqual(['down 2.4 MB/s', 'up 1.0 KB/s', 'peers 12', 'torrents 2 live of 30', 'fetched 2.8 GB', 'sent 977 KB'])
+  })
+  it('in lan mode, the address phones use', () => {
+    const s = summary(info({ lan: { on: true, address: '192.168.1.20', sitePort: 8137 }, os: 'plan9', arch: 'aarch64' }))
+    expect([s.address, s.lanLink, s.system]).toEqual(['all networks · port 50123', 'http://192.168.1.20:8137', 'plan9 arm64'])
+    expect(summary(info({ lan: { on: true, address: '10.0.0.2', sitePort: null } })).lanLink).toBe('http://10.0.0.2')
+    expect(summary(info({ lan: { on: true, address: null } })).lanLink).toBe(null)
+  })
+  it('copes with missing numbers', () => {
+    const s = summary({ version: '0.4.0', port: 1 })
+    expect(s.figures.map(f => f.value)).toEqual(['0 B/s', '0 B/s', '0', '0', '0 B', '0 B'])
+    expect(s.system).toBe('')
+  })
+})
+
+describe('cacheMeter', () => {
+  it('used of limit, warning when nearly full', () => {
+    expect(cacheMeter({ cache: { used: 5e9 } }, info())).toEqual({ text: '4.7 GB of 18.6 GB', fraction: 0.25, warn: false })
+    expect(cacheMeter({ cache: { used: 19e9 } }, info()).warn).toBe(true)
+    expect(cacheMeter({ cache: { used: 30e9 } }, info()).fraction).toBe(1)
+    expect(cacheMeter({ cache: { used: 1, limit: 4 } }, info({ cacheLimit: null })).fraction).toBe(0.25)
+  })
+  it('a temporary cache has no limit', () => {
+    expect(cacheMeter({ cache: { used: 1024 } }, info({ persistent: false, cacheLimit: null }))).toEqual({ text: '1.0 KB · deleted when the bridge stops', fraction: null })
+    expect(cacheMeter(null, info({ persistent: false })).text).toMatch(/^0 B/)
+  })
+})
+
+describe('settingsModel', () => {
+  it('groups every field with its value as typed, and when it applies', () => {
+    const m = settingsModel(info())
+    expect(m.map(g => g.id)).toEqual(['storage', 'speed', 'network', 'plugins'])
+    const f = Object.fromEntries(m.flatMap(g => g.fields).map(x => [x.key, x]))
+    expect(Object.keys(f).sort()).toEqual(Object.keys(info().settings).sort())
+    expect([f.cacheLimit.input, f.upLimit.input, f.dht.input, f.peerLimit.input]).toEqual(['', '0.5', true, ''])
+    expect([f.cacheLimit.note, f.dht.note]).toEqual(['', 'applies at restart'])
+    expect(f.lan.restart && !f.fetch.restart).toBe(true)
+  })
+  it('marks pending and locked fields', () => {
+    const m = settingsModel(info({ settings: { ...info().settings, lan: true, cacheLimit: 5e10, peerLimit: 40 }, pending: ['peerLimit'], locked: ['lan', 'cacheLimit'] }))
+    const f = Object.fromEntries(m.flatMap(g => g.fields).map(x => [x.key, x]))
+    expect([f.lan.locked, f.lan.note]).toEqual([true, 'set by --lan when the bridge was started'])
+    expect(f.cacheLimit.note).toBe('set by --cache-limit when the bridge was started')
+    expect([f.peerLimit.pending, f.peerLimit.note, f.peerLimit.input]).toEqual([true, 'applies when the bridge restarts', '40'])
+    expect(f.cacheLimit.input).toBe('50')
+  })
+  it('none without settings (--no-cache, or an older bridge)', () => {
+    expect(settingsModel(info({ settings: null }))).toBe(null)
+    expect(settingsModel(null)).toBe(null)
+    expect(settingsModel({ settings: {} })[0].fields[0].restart).toBe(false)
+  })
+})
+
+describe('parseField', () => {
+  it('reads sizes in GB, speeds in MB/s, counts and toggles', () => {
+    expect(parseField('cacheLimit', '50')).toEqual({ value: 50 * GB })
+    expect(parseField('cacheLimit', ' 0,5 ')).toEqual({ value: 0.5 * GB })
+    expect(parseField('downLimit', '1.5')).toEqual({ value: 1_500_000 })
+    expect(parseField('peerLimit', '80')).toEqual({ value: 80 })
+    expect(parseField('dht', false)).toEqual({ value: false })
+    expect(parseField('upLimit', '')).toEqual({ value: null })
+    expect(parseField('cacheLimit', null)).toEqual({ value: null })
+  })
+  it('says what is wrong, with the same bounds as the bridge', () => {
+    expect(parseField('cacheLimit', '0.4')).toEqual({ error: 'at least 500 MB' })
+    expect(parseField('downLimit', '0.01')).toEqual({ error: 'at least 0.02 MB/s' })
+    expect(parseField('upLimit', '5000')).toEqual({ error: 'at most 4294.97 MB/s' })
+    expect(parseField('peerLimit', '4')).toEqual({ error: 'at least 5' })
+    expect(parseField('peerLimit', '501')).toEqual({ error: 'at most 500' })
+    expect(parseField('peerLimit', '5.5')).toEqual({ error: 'a whole number' })
+    expect(parseField('cacheLimit', '1e3')).toEqual({ error: 'a number, or leave it empty' })
+    expect(parseField('cacheLimit', '-1')).toEqual({ error: 'a number, or leave it empty' })
+    expect(parseField('cacheLimit', '2000000')).toEqual({ error: 'at most 1125899.91 GB' })
+    expect(parseField('dht', 'yes')).toEqual({ error: 'on or off' })
+    expect(parseField('cacheDir', 'C:\\')).toEqual({ error: 'unknown setting' })
+  })
+  it('bounds match the bridge (bridge/src/settings.rs)', () => {
+    expect(LIMITS).toEqual({ cacheLimit: { min: 500000000, max: 2 ** 50 }, downLimit: { min: 16384, max: 4294967295 }, upLimit: { min: 16384, max: 4294967295 }, peerLimit: { min: 5, max: 500 } })
+  })
+})
+
+describe('restartPlan', () => {
+  it('lists what changes and warns when LAN mode turns on', () => {
+    const r = restartPlan(info({ pending: ['lan', 'peerLimit'], settings: { ...info().settings, lan: true } }))
+    expect(r.changes).toBe('It starts again with: lan mode, peers per torrent.')
+    expect(r.warning).toMatch(/any device on this network/)
+    expect(r.effect).toMatch(/stays paired/)
+  })
+  it('no warning when LAN mode turns off, or nothing waits', () => {
+    expect(restartPlan(info({ pending: ['lan'], settings: { ...info().settings, lan: false } })).warning).toBe(null)
+    expect(restartPlan(info()).changes).toMatch(/^Nothing waits/)
+    expect(restartPlan({ pending: ['odd'] }).changes).toBe('It starts again with: odd.')
+  })
+})
+
+describe('newerRelease', () => {
+  it.each([
+    ['0.4.0', 'bridge-v0.5.0', true], ['0.4.0', 'bridge-v0.4.1', true], ['0.4.0', 'bridge-v1.0.0', true],
+    ['0.5.0', 'bridge-v0.5.0', false], ['0.5.0', 'bridge-v0.4.9', false], ['0.10.0', 'bridge-v0.9.0', false],
+    ['0.4.0', 'v0.5.0', false], ['0.4.0', null, false], [undefined, 'bridge-v1.0.0', false]
+  ])('%s vs %s', (v, t, out) => expect(newerRelease(v, t)).toBe(out))
+})
+
+describe('pillTitle', () => {
+  it('a short line', () => {
+    expect(pillTitle(info())).toBe('Bridge 0.5.0 · running 2 h 14 min · 12 peers')
+    expect(pillTitle(null)).toBe('Bridge: TCP, uTP and DHT peers')
+  })
+})

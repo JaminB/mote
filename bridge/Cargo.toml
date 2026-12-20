@@ -1,12 +1,12 @@
 [package]
 name = "mote-bridge"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 description = "Local bridge that opens real BitTorrent connections for the Mote web page"
 license = "MIT"
 
 [dependencies]
-librqbit = { version = "9.1", default-features = false, features = ["rust-tls"] }
+librqbit = { version = "9.1", default-features = false, features = ["rust-tls", "disable-upload"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "net", "time", "fs", "io-util", "sync"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json", "query"] }
 tower-http = { version = "0.6", features = ["cors"] }

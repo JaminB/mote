@@ -34,7 +34,8 @@ const PIVOT_OF = {
   disk: 'files',
   torrent: 'files',
   search: null, // results span every pivot, so none is underlined
-  plugins: null
+  plugins: null,
+  bridge: null
 }
 export const pivotOf = route => route?.view === 'plugin' ? 'x:' + route.pid + ':' + route.tab : route?.view in PIVOT_OF ? PIVOT_OF[route.view] : 'home'
 
@@ -148,6 +149,7 @@ export function parseRoute (hash = '') {
     case 'videos': return n === 1 ? { view: 'movies', query } : home()
     case 'search': return n === 1 ? { view: 'search', query } : home()
     case 'plugins': return n === 1 ? { view: 'plugins', query } : home()
+    case 'bridge': return n === 1 ? { view: 'bridge', query } : home() // the running bridge: what it is, its settings
     // a plugin's tab: #/x/<plugin id>/<tab id>[/<the plugin's own path>]
     case 'x': {
       if (n < 3 || !PLUGIN_ID.test(a) || !/^[a-z][a-z0-9-]{0,31}$/.test(b)) return home()
@@ -209,5 +211,6 @@ export const href = {
   search: q => '#/search' + qs({ q }),
   torrent: (hash, idx) => '#/t/' + hash + (idx != null ? '/' + idx : ''),
   plugins: () => '#/plugins',
+  bridge: () => '#/bridge',
   plugin: (pid, tab, path = '') => '#/x/' + pid + '/' + tab + (path ? '/' + path.split('/').map(enc).join('/') : '')
 }
