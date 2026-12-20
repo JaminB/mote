@@ -33,6 +33,7 @@ const PIVOT_OF = {
   files: 'files',
   disk: 'files',
   torrent: 'files',
+  backup: 'files',
   search: null, // results span every pivot, so none is underlined
   plugins: null,
   bridge: null
@@ -150,6 +151,7 @@ export function parseRoute (hash = '') {
     case 'search': return n === 1 ? { view: 'search', query } : home()
     case 'plugins': return n === 1 ? { view: 'plugins', query } : home()
     case 'bridge': return n === 1 ? { view: 'bridge', query } : home() // the running bridge: what it is, its settings
+    case 'backup': return n === 1 ? { view: 'backup', query: {} } : home() // export and import the library
     // a plugin's tab: #/x/<plugin id>/<tab id>[/<the plugin's own path>]
     case 'x': {
       if (n < 3 || !PLUGIN_ID.test(a) || !/^[a-z][a-z0-9-]{0,31}$/.test(b)) return home()
@@ -212,5 +214,6 @@ export const href = {
   torrent: (hash, idx) => '#/t/' + hash + (idx != null ? '/' + idx : ''),
   plugins: () => '#/plugins',
   bridge: () => '#/bridge',
+  backup: () => '#/backup',
   plugin: (pid, tab, path = '') => '#/x/' + pid + '/' + tab + (path ? '/' + path.split('/').map(enc).join('/') : '')
 }

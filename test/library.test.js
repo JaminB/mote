@@ -4,6 +4,7 @@ import { memoryBackend } from '../js/detail.js'
 import { decode, MANIFEST } from '../js/db.js'
 import { build } from '../js/catalog.js'
 import { MemStorage } from './storage.js'
+import * as D from '../js/docs.js'
 
 const H = n => String(n).padStart(40, '0')
 const durable = () => ({ ...memoryBackend(), durable: true })
@@ -1210,5 +1211,183 @@ describe('library: audiobooks', () => {
     expect(lib.get(H(2)).w?.[0]).toBe(undefined)
     lib.setProgress(H(2), 0, 90, 100)
     expect(lib.get(H(2)).w[0]).toBeGreaterThan(0)
+  })
+})
+
+/* ------------------------------------------------------ library files (backup) */
+
+describe('snapshot and applyImport', () => {
+  const PIC = 'data:image/jpeg;base64,/9j/AAAA'
+  const PIC2 = 'data:image/png;base64,iVBORw0K'
+  const noU = p => ({ ...p, items: p.items.map(e => { const r = { ...e }; delete r.u; return r }).sort((a, b) => a.h < b.h ? -1 : 1) })
+  const seed = async () => {
+    lib.upsert(H(1), { n: 'One', files: [{ p: 'One (2001)/one.mkv', l: 9 }, { p: 'One (2001)/x.srt', l: 1 }] })
+    lib.setThumb(H(1), 0, PIC)
+    lib.upsert(H(2), { n: 'Two', files: [{ p: 'two.mp3', l: 3 }] })
+    lib.setWatched(H(2), 0, true)
+    expect(await lib.flush()).toBe(true)
+  }
+
+  it('snapshots everything, some hashes, or without pictures', async () => {
+    await seed()
+    const all = await lib.snapshot()
+    expect(all.v).toBe(2)
+    expect(all.items.map(e => e.h).sort()).toEqual([H(1), H(2)])
+    const one = all.items.find(e => e.h === H(1))
+    expect(one.th).toBe(PIC); expect(one.files[0].th).toBe(PIC); expect(one.u).toBeGreaterThan(0)
+    const some = await lib.snapshot({ only: [H(2)] })
+    expect(some.items.map(e => e.h)).toEqual([H(2)])
+    const bare = await lib.snapshot({ art: false })
+    expect(bare.items.find(e => e.h === H(1)).th).toBeUndefined()
+    expect(JSON.parse(await lib.exportJSON()).items).toHaveLength(2)
+  })
+
+  it('tells pictures, kinds, overrides and stamps', async () => {
+    await seed()
+    expect(lib.hasArt(H(1))).toBe(true)
+    expect(lib.hasArt(H(2))).toBe(false)
+    expect(lib.hasArt(H(9))).toBe(false)
+    expect(lib.kindOf({ h: H(5), n: 'Film', files: [{ p: 'Film (1999)/film.mkv', l: 1e9, th: PIC }] })).toBe('movie')
+    expect(lib.kindOf({ h: H(5), n: 'x' })).toBe('other')
+    expect(lib.kindOf(null)).toBe('other')
+    expect(lib.cleanOverride({ type: 'movie', title: 'T', bad: 1, year: {} })).toEqual({ type: 'movie', title: 'T' })
+    expect(lib.cleanOverride({ type: 'chapter', series: '', title: '' })).toEqual({ type: 'chapter', series: '' })
+    expect(lib.cleanOverride({ type: 'nope' })).toBe(null)
+    expect(lib.cleanOverride(null)).toBe(null)
+    expect(lib.stampOf(H(1))).toBe(lib.get(H(1)).u)
+    lib.remove(H(2)); await lib.flush()
+    expect(lib.stampOf(H(2))).toBeGreaterThan(0)
+    expect(lib.stampOf(H(9))).toBeUndefined()
+  })
+
+  it('adds, updates, keeps or replaces pictures, removes with tombstones, sets collections, once', async () => {
+    await seed()
+    const stamped = []; lib.onStamp(id => stamped.push(id))
+    const changes = vi.fn(); lib.onChange(changes)
+    const progress = vi.fn()
+    const res = await lib.applyImport({
+      put: [
+        { h: H(1), n: 'One renamed', added: 1, opened: 1, files: [{ p: 'One (2001)/one.mkv', l: 9 }, { p: 'One (2001)/x.srt', l: 1 }] },
+        { h: H(3), n: 'Three', added: 1, opened: 1, th: PIC2, files: [{ p: 'three.mkv', l: 1, th: PIC2 }, { p: 'b.mkv', l: 1, tr: 0 }] },
+        { h: 'bad' },
+        { h: H(4), files: 'nope', n: { not: 'a string' } }
+      ],
+      remove: [H(2), H(8)],
+      cols: [{ id: 'c' }]
+    }, { onProgress: progress, chunk: 2 })
+    expect(res.ok).toBe(true)
+    expect([res.put, res.removed, res.skipped]).toEqual([3, 1, 1])
+    expect(changes).toHaveBeenCalledTimes(1)
+    expect(progress).toHaveBeenCalledWith(6, 6)
+    expect(progress.mock.calls.length).toBeGreaterThan(1)
+    expect(lib.get(H(1)).n).toBe('One renamed')
+    expect(lib.hasArt(H(1))).toBe(true) // the entry carried no pictures: the stored ones stay
+    expect(await lib.thumb(H(1) + ':0')).toBe(PIC)
+    expect(await lib.thumb(H(3) + ':1')).toBe(PIC2)
+    expect(lib.has(H(2))).toBe(false)
+    expect(res.stamps.get(H(2))).toBe(lib.stampOf(H(2)))
+    expect(res.stamps.get(H(1))).toBe(lib.get(H(1)).u)
+    expect(stamped).toEqual(expect.arrayContaining([H(1), H(2), H(3), '_cols']))
+    expect((await lib.snapshot()).cols).toEqual([{ id: 'c' }])
+    await reload()
+    expect(lib.get(H(3)).n).toBe('Three')
+    expect(lib.has(H(2))).toBe(false)
+    expect(lib.get(H(1)).th).toBeTruthy()
+  })
+
+  it('replaces pictures when the entry brings its own, and drops them with exactArt', async () => {
+    await seed()
+    const one = (await lib.snapshot({ only: [H(1)] })).items[0]
+    await lib.applyImport({ put: [{ ...one, th: PIC2, files: one.files.map((f, i) => i ? f : { ...f, th: PIC2 }) }] })
+    expect(await lib.thumb(H(1) + ':0')).toBe(PIC2)
+    const bare = { ...one }; delete bare.th; bare.files = one.files.map(f => ({ p: f.p, l: f.l }))
+    await lib.applyImport({ put: [bare] }, { exactArt: true })
+    expect(lib.hasArt(H(1))).toBe(false)
+    expect(await lib.thumb(H(1))).toBe(null)
+  })
+
+  it('keeps the backed-up mark when the file list is the one already here', async () => {
+    await seed()
+    lib.markBackedUp(H(2)); await lib.flush()
+    const two = (await lib.snapshot({ only: [H(2)] })).items[0]
+    await lib.applyImport({ put: [two] })
+    expect(lib.get(H(2)).fb).toBe(1)
+    await lib.applyImport({ put: [{ ...two, files: [{ p: 'other.mp3', l: 1 }] }] })
+    expect(lib.get(H(2)).fb).toBeUndefined()
+  })
+
+  it('is not ok when the detail tier refuses the pictures', async () => {
+    await seed()
+    const err = Object.assign(new Error('full'), { name: 'QuotaExceededError' })
+    backend.putMany = async () => { throw err }
+    const res = await lib.applyImport({ put: [{ h: H(5), n: 'Five', added: 1, opened: 1, th: PIC2 }] })
+    expect(res.ok).toBe(false)
+    expect(res.stamps.get(H(5))).toBe(lib.stampOf(H(5)))
+    // without pictures nothing is refused
+    const plain = await lib.applyImport({ put: [{ h: H(6), n: 'Six', added: 1, opened: 1 }] })
+    expect(plain.ok).toBe(true)
+  })
+
+  it('refuses a read-only library', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    localStorage.setItem(MANIFEST, JSON.stringify({ v: 4, id: 'x', s: {} }))
+    await reload()
+    await expect(lib.applyImport({ put: [{ h: H(1) }] })).rejects.toMatchObject({ code: 'readonly' })
+  })
+
+  it('reports a failed save, and an undo batch puts the previous documents back', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await seed()
+    const before = await lib.snapshot({ only: [H(1), H(2)] })
+    const docs = await indexDocs()
+    localStorage.quota = [...localStorage.m].reduce((n, [k, v]) => n + k.length + v.length, 0) // nothing more fits
+    const big = Array.from({ length: 30 }, (_, i) => ({ h: H(100 + i), n: 'big ' + i + Math.random().toString(36).repeat(20), added: 1, opened: 1 }))
+    const res = await lib.applyImport({ put: [...big, { ...before.items[0], n: 'changed' }], remove: [H(2)] }, { retryMs: 1 })
+    expect(res.ok).toBe(false)
+    expect(await indexDocs()).toEqual(docs) // nothing on disk changed
+    // the crash-safe commit needs room for new segments beside the old ones: room comes back (the
+    // page reports "rollback also failed" when it does not)
+    localStorage.quota = Infinity
+    const undo = await lib.applyImport({ put: before.items, remove: big.map(e => e.h) }, { exactArt: true, retryMs: 1 })
+    expect(undo.ok).toBe(true)
+    const now = await indexDocs()
+    const strip = d => { const r = { ...d }; delete r.u; return D.canon(r) }
+    for (const h of [H(1), H(2)]) expect(strip(now[h])).toBe(strip(docs[h]))
+    expect(lib.get(H(1)).n).toBe('One')
+    expect(await lib.thumb(H(1) + ':0')).toBe(PIC)
+  })
+
+  it('works in the old single-blob mode', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const big = { v: 2, items: Array.from({ length: 40 }, (_, i) => ({ h: H(i + 1), n: 'torrent ' + i + ' ' + Math.random().toString(36).repeat(4), added: i, opened: i, files: [{ p: 'Movie ' + i + ' (2001)/m.mkv', l: 1e9 }] })), cols: [] }
+    await put(big)
+    localStorage.quota = localStorage.getItem(KEY).length + 500
+    lib = await fresh()
+    expect(lib.status().legacy).toBe(true)
+    const res = await lib.applyImport({ put: [{ ...big.items[0], n: 'renamed' }] })
+    expect(res.ok).toBe(true)
+    localStorage.quota = Infinity
+    await reload()
+    expect(lib.get(H(1)).n).toBe('renamed')
+  })
+
+  it('round-trips: snapshot -> pack -> unpack -> plan(replace) -> applyImport into an empty library', async () => {
+    const { pack, unpack } = await import('../js/libfile.js')
+    const { plan, batchOf } = await import('../js/libplan.js')
+    await seed()
+    lib.setOverride(H(1), 0, { type: 'movie', title: 'Uno' })
+    lib.setProgress(H(1), 0, 30, 1000)
+    await lib.flush()
+    const a = await lib.snapshot()
+    const bytes = await pack(a, null)
+    localStorage.m.clear(); backend = durable()
+    await reload()
+    expect(lib.all()).toEqual([])
+    const file = await unpack(bytes, { migrate: lib.migrate, cleanOverride: lib.cleanOverride })
+    const p = plan(await lib.snapshot({ art: false }), file.payload, { mode: 'replace', hasArt: lib.hasArt, kindOf: lib.kindOf })
+    expect(p.adds).toHaveLength(2)
+    const res = await lib.applyImport(batchOf(p))
+    expect(res.ok).toBe(true)
+    expect(noU(await lib.snapshot())).toEqual(noU(a))
   })
 })

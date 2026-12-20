@@ -238,6 +238,17 @@ describe('sharedHash: hostile input stays cheap', () => {
   })
 })
 
+describe('backup', () => {
+  it('is a page of the files pivot, with no sub-paths or query', () => {
+    expect(parseRoute('#/backup')).toEqual({ view: 'backup', query: {} })
+    expect(parseRoute(href.backup())).toEqual({ view: 'backup', query: {} })
+    expect(parseRoute('#/backup?q=x')).toEqual({ view: 'backup', query: {} })
+    expect(href.backup()).toBe('#/backup')
+    expect(parseRoute('#/backup/x')).toEqual({ view: 'home', query: {} })
+    expect(pivotOf(parseRoute('#/backup'))).toBe('files')
+  })
+})
+
 describe('plugins', () => {
   it('has its own section and plugin tabs under #/x/<id>/<tab>', () => {
     expect(parseRoute('#/plugins')).toEqual({ view: 'plugins', query: {} })
