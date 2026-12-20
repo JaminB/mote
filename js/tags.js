@@ -189,7 +189,9 @@ export function parseFlac (b) {
   if (b[0] !== 0x66 || b[1] !== 0x4c || b[2] !== 0x61 || b[3] !== 0x43) return null
   const out = {}
   let p = 4
-  while (p + 4 <= b.length) {
+  for (;;) {
+    // the bytes end inside the next block's header: more is needed to know what it is
+    if (p + 4 > b.length) { out.more = p + 4; break }
     const last = b[p] & 0x80
     const type = b[p] & 0x7f
     const len = (b[p + 1] << 16) | (b[p + 2] << 8) | b[p + 3]
@@ -207,13 +209,17 @@ export function parseFlac (b) {
   return out
 }
 
+// The first packet of a Vorbis or Opus stream (an Ogg file can open with a Skeleton stream instead).
+const oggHead = pkt => String.fromCharCode(...pkt.subarray(0, 8)) === 'OpusHead' || (pkt[0] === 1 && String.fromCharCode(...pkt.subarray(1, 7)) === 'vorbis')
+
 /**
- * The first logical stream's second packet (the comment header) out of Ogg pages, or null when it
- * is not Ogg. { packet } when complete, { more: true } when the bytes end before it does.
+ * The first Vorbis or Opus stream's second packet (the comment header) out of Ogg pages, or null when
+ * it is not Ogg. { packet } when complete, { more: true } when the bytes end before it does.
  */
 export function oggComments (b) {
   if (b[0] !== 0x4f || b[1] !== 0x67 || b[2] !== 0x67 || b[3] !== 0x53) return null
   let p = 0; let serial = null
+  const skipped = new Set() // streams whose first packet is not Vorbis or Opus (Skeleton, Theora)
   const packets = []; let cur = []
   for (let pages = 0; pages < TAG_LIMITS.oggPages; pages++) {
     if (p + 27 > b.length) return { more: true }
@@ -221,17 +227,20 @@ export function oggComments (b) {
     const n = b[p + 26]
     if (p + 27 + n > b.length) return { more: true }
     const s = le32(b, p + 14)
-    serial ??= s
+    if (serial === null && !skipped.has(s)) serial = s
     let d = p + 27 + n
     for (let i = 0; i < n; i++) {
       const l = b[p + 27 + i]
-      if (s === serial) { if (d + l > b.length) return { more: true }; cur.push(b.subarray(d, d + l)) }
+      const mine = s === serial
+      if (mine) { if (d + l > b.length) return { more: true }; cur.push(b.subarray(d, d + l)) }
       d += l
-      if (s === serial && l < 255) {
+      if (mine && l < 255) {
         const total = cur.reduce((t, c) => t + c.length, 0)
         const pkt = new Uint8Array(total); let o = 0
         for (const c of cur) { pkt.set(c, o); o += c.length }
-        packets.push(pkt); cur = []
+        cur = []
+        if (!packets.length && !oggHead(pkt)) { skipped.add(s); serial = null; continue }
+        packets.push(pkt)
         if (packets.length === 2) return { packet: packets[1] }
       }
     }

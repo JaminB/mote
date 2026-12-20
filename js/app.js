@@ -152,8 +152,11 @@ function maybeAutoplay (t) {
 // Free peers/sockets for torrents nobody is looking at or listening to.
 function gc () {
   for (const [hash, t] of S.live) {
+    // the background queue lets go of what it connected itself, also while it waits for metadata
+    if (peekBusy(hash) || peekWaiting.has(hash)) continue
     // a peek in flight lets the torrent go itself when it is done (peekTorrent)
-    if (!peekBusy(hash) && !peeking.has(hash)) { S.live.delete(hash); engine.destroy(t) }
+    if (peeking.has(hash)) { peekRelease.add(hash); continue }
+    S.live.delete(hash); engine.destroy(t)
   }
 }
 
@@ -312,6 +315,8 @@ async function removeTorrent (hash, done = () => {}) {
 // file, never kept: pictures become small JPEG thumbnails, tags go into the index).
 const peekVisit = meter(LIMITS.visitBytes)
 const peeking = new Map() // hash -> the pass in flight
+const peekRelease = new Set() // gc skipped these while they were peeked: let them go when the pass ends
+const peekWaiting = new Set() // connected by the background queue, which lets them go itself
 const peekOn = () => lib.pref('peek') !== 0
 const peekBusy = hash => S.cur === hash || S.play?.hash === hash || S.video?.hash === hash || [...S.dl.keys()].some(k => k.startsWith(hash))
 const peekStats = { bytes: 0, torrents: 0, files: 0, pictures: 0, failed: 0 } // for automated checks
@@ -321,8 +326,9 @@ function peekTorrent (t) {
   const run = peekPass(t).catch(err => { peekStats.failed++; if (!(err instanceof PeekLimit) && !(err instanceof ShortRead)) console.warn('peek', err) })
     .finally(() => {
       peeking.delete(hash)
-      // nobody opened, plays or saves it meanwhile: let it go, so nothing else is fetched
-      if (!peekBusy(hash) && S.live.get(hash) === t) { S.live.delete(hash); engine.destroy(t) }
+      // gc wanted it gone meanwhile and nobody opened, plays or saves it since: let it go, so nothing
+      // else is fetched (a torrent someone else connected, say a download handed to the browser, stays)
+      if (peekRelease.delete(hash) && !peekBusy(hash) && !peekWaiting.has(hash) && S.live.get(hash) === t) { S.live.delete(hash); engine.destroy(t) }
     })
   peeking.set(hash, run)
   return run
@@ -333,14 +339,17 @@ async function peekPass (t) {
   const bridge = engine.mode === 'bridge'
   // wait for a peer (or a web seed) before spending anything; one that never comes is tried next visit
   for (let i = 0; i < LIMITS.metadataMs / 1000 && t.numPeers === 0 && !t.destroyed; i++) await sleep(1000)
-  if (t.destroyed || t.numPeers === 0) throw new ShortRead(1, 0)
+  // the bridge pauses a torrent it holds whole (no peers) and still reads it from disk; a dead one
+  // there fails its first read instead
+  if (t.destroyed || (t.numPeers === 0 && !bridge)) throw new ShortRead(1, 0)
   const e = await lib.loadDetail(hash)
   if (!e?.files) return
   const plan = planTorrent(e, { limit: open() ? LIMITS.filesOpen : bridge ? LIMITS.filesBridge : LIMITS.filesInPage })
   const tm = peekVisit.child(LIMITS.torrentBytes, 'torrent')
   const torrent = { meter: tm, pieceLength: bridge ? 0 : t.pieceLength, seen: new Set() }
   const readerOf = i => metered(fileReader(t.files[i], LIMITS.readMs), { length: t.files[i].length, offset: bridge ? 0 : t.files[i].offset }, torrent)
-  const holdForPlayback = async () => { while (open() && (S.play || S.video) && !t.destroyed) await sleep(2000) } // the open torrent never competes with its own playback
+  // never next to a film in the theater, and the open torrent never competes with its own playback
+  const holdForPlayback = async () => { while ((S.video || (open() && S.play)) && !t.destroyed) await sleep(2000) }
   peekStats.torrents++
   try {
     // sidecar pictures (poster.jpg, cover.jpg, the one picture of a book's folder): for every bare file there
@@ -370,8 +379,10 @@ async function peekPass (t) {
 async function peekFile (t, i, read) {
   const hash = t.infoHash
   let r = null
-  try { r = await readTags(t.files[i], { read }) } catch (err) {
-    if (err instanceof ShortRead || (err instanceof PeekLimit && err.scope !== 'file')) throw err
+  let failed = null // what the transport threw (slow peers, a cap, a stream that broke): not the file's fault
+  const tracked = (start, length) => read(start, length).catch(err => { failed = err; throw err })
+  try { r = await readTags(t.files[i], { read: tracked }) } catch (err) {
+    if (err === failed && !(err instanceof PeekLimit && err.scope === 'file')) throw err
     // a file cap or a parser that choked on a stranger's bytes: that is what this file is
   }
   const f = lib.get(hash)?.files?.[i]
@@ -393,13 +404,18 @@ const peekQueue = createPeekQueue({
   blocked: () => !!S.video, // never next to a film playing in the theater
   run: async hash => {
     if (engine.mode === 'webtorrent' && !engine.supported()) return
-    const t = await connect(hash)
+    // already live (opened, playing, saving): read it, but whoever connected it lets it go
+    const ours = !S.live.has(hash)
+    if (ours) peekWaiting.add(hash)
+    let t = null
     try {
+      t = await connect(hash)
       await Promise.race([whenReady(t), sleep(LIMITS.metadataMs).then(() => { throw new ShortRead(1, 0) })])
       await peekTorrent(t)
     } finally {
-      // no metadata in time: nothing was read, let it go (peekTorrent does that after a read)
-      if (!peekBusy(hash) && !peeking.has(hash) && S.live.get(hash) === t) { S.live.delete(hash); engine.destroy(t) }
+      if (ours) peekWaiting.delete(hash)
+      // read or not (no metadata in time), what the queue connected goes again unless someone uses it now
+      if (t && (ours || peekRelease.delete(hash)) && !peekBusy(hash) && !peeking.has(hash) && S.live.get(hash) === t) { S.live.delete(hash); engine.destroy(t) }
     }
   }
 })
@@ -425,9 +441,10 @@ function watchTiles () {
 const sleep = ms => new Promise(r => setTimeout(r, ms))
 const dirOf = p => p.slice(0, Math.max(0, p.lastIndexOf('/')))
 
-// The file the dock starts playing: its tags are at the front of what is being streamed anyway.
+// The file the dock starts playing: its tags are at the front of what is being streamed anyway, so the
+// read has its own cap and neither counts against nor is refused by the background's visit budget.
 async function applyTags (t, i) {
-  try { await peekFile(t, i, metered(fileReader(t.files[i], LIMITS.readMs), { length: t.files[i].length }, { meter: peekVisit.child(LIMITS.torrentBytes, 'torrent') })) } catch { /* tags are optional */ }
+  try { await peekFile(t, i, metered(fileReader(t.files[i], LIMITS.readMs), { length: t.files[i].length }, { meter: meter(LIMITS.torrentBytes, 'torrent') })) } catch { /* tags are optional */ }
 }
 
 /* ------------------------------------------------------------------- routing */

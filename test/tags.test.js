@@ -172,6 +172,13 @@ describe('readTags: Ogg Vorbis and Opus', () => {
     const t = await readTags(fileOf('a.ogg', ogg([id, tags], { other: 9, perPage: 1 })))
     expect(t).toEqual({ title: 'Song', genre: 'Spoken Word' })
   })
+  it('passes over a Skeleton stream that comes first', async () => {
+    const fishead = concat([enc('fishead'), [0], new Uint8Array(56)])
+    const fisbone = concat([enc('fisbone'), [0], new Uint8Array(44)])
+    const tags = concat([enc('OpusTags'), comments(['TITLE=Ch 2'])])
+    const t = await readTags(fileOf('a.opus', concat([ogg([fishead], { serial: 7 }), ogg([opusHead, tags], { serial: 3 }), ogg([fisbone], { serial: 7 })])))
+    expect(t).toEqual({ title: 'Ch 2' })
+  })
   it('reads more when a big picture runs past the first look, but never past the cap', async () => {
     const pic = new Uint8Array(TAG_LIMITS.oggFirst * 2); pic.set(JPEG)
     const tags = concat([enc('OpusTags'), comments(['METADATA_BLOCK_PICTURE=' + b64(flacPic('image/jpeg', pic))])])
@@ -227,6 +234,15 @@ describe('readTags: FLAC duration and long metadata', () => {
   it('a picture block that lies about its lengths gives no picture', () => {
     const bad = [concat([be(3), be(999)]), concat([be(3), be(0), be(0), new Uint8Array(16), be(50), [1]]), concat([be(3), be(0), be(9999)]), new Uint8Array(3)]
     for (const b of bad) expect(parseFlac(concat([enc('fLaC'), block(6, b, true)])).picture).toBeUndefined()
+  })
+  it('reads on when the first look ends inside a block header', async () => {
+    // STREAMINFO, then padding that ends 2 bytes before the first look does: the picture's header is cut
+    const pad = new Uint8Array(TAG_LIMITS.flacFirst - 4 - 38 - 4 - 2)
+    const bytes = concat([enc('fLaC'), block(0, streaminfo(48000, 48000 * 60)), block(1, pad), block(6, flacPic('image/png', JPEG), true), new Uint8Array(100)])
+    expect(parseFlac(bytes.subarray(0, TAG_LIMITS.flacFirst)).more).toBe(TAG_LIMITS.flacFirst + 2)
+    const t = await readTags(fileOf('a.flac', bytes))
+    expect(t.picture.type).toBe('image/png')
+    expect(t.more).toBeUndefined()
   })
   it('gives up after a bounded number of extra reads', async () => {
     const blocks = Array.from({ length: 40 }, () => block(1, new Uint8Array(TAG_LIMITS.flacFirst)))

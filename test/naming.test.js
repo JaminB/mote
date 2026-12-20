@@ -336,6 +336,11 @@ describe('artworkFor', () => {
     expect(artworkFor([{ p: 'F/still.jpg', l: 9 }, { p: 'F/film.mkv', l: 9 }])).toEqual([])
     expect(artworkFor([{ p: 'B/huge.jpg', l: 5 * MB }, { p: 'B/1.mp3', l: 9 }])).toEqual([])
   })
+  it('not a lone picture that is plainly no cover (a spectrogram, a back, a disc)', () => {
+    for (const name of ['Spectrogram.png', 'spek.png', 'Screenshot 1.jpg', 'back.jpg', 'CD1.jpg', 'disc.png', 'tracklist.png', 'log.jpg'])
+      expect(artworkFor([{ p: 'B/' + name, l: 9 }, { p: 'B/1.flac', l: 9 }])).toEqual([])
+    expect(artworkFor([{ p: 'B/Discovery.jpg', l: 9 }, { p: 'B/1.flac', l: 9 }])).toEqual([{ i: 0, dir: 'B', scope: 'entry' }])
+  })
   it('handles root files and empty lists', () => {
     expect(artworkFor([{ p: 'folder.jpg', l: 5 }])).toEqual([{ i: 0, dir: '', scope: 'entry' }])
     expect(artworkFor([])).toEqual([])
