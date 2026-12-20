@@ -10,7 +10,7 @@ import { bookShelves, UNKNOWN_AUTHOR } from './books.js'
 import { subtitlesFor, artworkFor, hintsUndecodableAudio } from './naming.js'
 import { BUILDS, currentPlatform, downloadUrl, SOURCE } from './platform.js'
 import { bridgeNotice, NOTICE_TEXT, recheckMessage, PREF } from './onboard.js'
-import { summary as bridgeSummary, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, pillTitle, overLan } from './bridgeinfo.js'
+import { summary as bridgeSummary, noSettings, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, pillTitle, overLan } from './bridgeinfo.js'
 import { pipeline, torrentLine, LABEL, AUDIO_AHEAD, startAt, rateChoices } from './stages.js'
 import { createStreamGuard, createSoundWatch } from './audioguard.js'
 import { KEY as PAIRING_KEY, library as bridgeLibrary, onLibrary } from './bridge.js'
@@ -3250,7 +3250,8 @@ function bridgePage () {
       ? h('form', { class: 'bset', onsubmit: ev => ev.preventDefault() }, model.map(g => h('fieldset', { class: 'bgroup' },
         h('legend', {}, g.label),
         g.fields.map(bridgeField))))
-      : h('p', { class: 'notice' }, 'This bridge keeps no settings: it runs without a cache (--no-cache, or another bridge holds its folders).'),
+      : h('div', { class: 'notice bpending', role: 'status' }, h('p', {}, noSettings(info)),
+        h('button', { class: 'btn sm', type: 'button', data: { k: 'br-restart-held' }, disabled: BR.restarting || null, onclick: () => askRestart() }, 'restart this bridge')),
     h('section', { class: 'shelf' }, h('h2', { class: 'bh' }, 'this program'),
       h('p', { class: 'small' }, `process ${info.pid} · started ${new Date(info.started * 1000).toLocaleString()} · ${plural(info.torrents?.loaded || 0, 'torrent')} loaded`,
         info.renderers ? ` · ${plural(info.renderers, 'device')} found` : '', info.tickets ? ` · ${plural(info.tickets, 'stream link')} open` : ''),

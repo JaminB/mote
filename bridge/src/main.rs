@@ -67,6 +67,8 @@ pub struct App {
     pub started: u64,
     /// What the page saved (`<data>/settings.json`); `None` without a persistent data directory.
     pub settings: Option<Mutex<settings::Settings>>,
+    /// The process id of another bridge that holds the data directory (this one then runs in a temp dir).
+    pub held_by: Option<u32>,
     /// What is in effect now: start-time fields as this run started, live fields as last applied.
     pub running: Mutex<settings::Settings>,
     /// Fields a start flag decides.
@@ -167,7 +169,7 @@ async fn run() -> Result<Option<Restart>, String> {
         .and_then(|s| settings::parse_resume(&s));
     let tmp = std::env::temp_dir();
     sweep_stale(&tmp);
-    let (dirs, persistent, limit, lock) = choose_dirs(&tmp, resume.is_some()).await?;
+    let (dirs, persistent, limit, lock, held_by) = choose_dirs(&tmp, resume.is_some()).await?;
 
     let locks = settings::Locks {
         lan: flag("--lan"),
@@ -226,6 +228,7 @@ async fn run() -> Result<Option<Restart>, String> {
         fetch_on: AtomicBool::new(s.fetch),
         discover_on: AtomicBool::new(s.discover),
         settings: saved.map(Mutex::new),
+        held_by,
         running: Mutex::new(running),
         locks,
         restart: tokio::sync::Notify::new(),
@@ -340,7 +343,7 @@ fn flag(name: &str) -> bool {
 async fn choose_dirs(
     tmp: &Path,
     resuming: bool,
-) -> Result<(paths::Dirs, bool, u64, Option<std::fs::File>), String> {
+) -> Result<(paths::Dirs, bool, u64, Option<std::fs::File>, Option<u32>), String> {
     let limit = match arg("--cache-limit") {
         Some(s) => paths::parse_size(&s).ok_or(format!("--cache-limit: cannot read {s:?}"))?,
         None => cache::DEFAULT_CACHE_LIMIT,
@@ -362,7 +365,7 @@ async fn choose_dirs(
     if flag("--no-cache") {
         let d = temp();
         make(&d)?;
-        return Ok((d, false, u64::MAX, None));
+        return Ok((d, false, u64::MAX, None, None));
     }
     let flags = paths::DirFlags {
         data: arg("--data-dir").map(PathBuf::from),
@@ -391,15 +394,25 @@ async fn choose_dirs(
         tokio::time::sleep(Duration::from_millis(200)).await;
     };
     if !locked {
+        let held_by = std::fs::read_to_string(dirs.data.join(paths::PID_FILE))
+            .ok()
+            .and_then(|s| paths::parse_pid(&s));
+        let who = held_by
+            .map(|p| format!(" (process {p})"))
+            .unwrap_or_default();
         eprintln!(
-            "Another bridge is using {}; this one runs without a cache (temp dir, wiped on exit).",
+            "Another bridge{who} is using {}; this one runs without a cache (temp dir, wiped on exit). Close the other one, then restart this one.",
             dirs.data.display()
         );
         let d = temp();
         make(&d)?;
-        return Ok((d, false, u64::MAX, None));
+        return Ok((d, false, u64::MAX, None, held_by));
     }
-    Ok((dirs, true, limit, Some(lock)))
+    let _ = std::fs::write(
+        dirs.data.join(paths::PID_FILE),
+        std::process::id().to_string(),
+    );
+    Ok((dirs, true, limit, Some(lock), None))
 }
 
 /// librqbit's own session file (torrent list + per-torrent piece bitfields, "fastresume")

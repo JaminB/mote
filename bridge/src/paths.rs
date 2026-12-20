@@ -307,6 +307,19 @@ pub fn join_inside(root: &Path, rel: &Path) -> Option<PathBuf> {
 
 /// Human size: `20GB`, `500MB`, `1.5GiB`, `750M`, plain bytes. Decimal for B/KB/MB/GB/TB
 /// (and bare K/M/G/T), binary for KiB/MiB/GiB/TiB.
+/// `<data>/bridge.pid`: written by the bridge that holds the data directory, read only by a second
+/// bridge that could not take it, so the page can say which program to close.
+pub const PID_FILE: &str = "bridge.pid";
+
+/// The holder's process id from `bridge.pid`; anything else is ignored.
+pub fn parse_pid(s: &str) -> Option<u32> {
+    let t = s.trim();
+    (!t.is_empty() && t.len() <= 10 && t.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| t.parse().ok())
+        .flatten()
+        .filter(|p| *p > 0)
+}
+
 pub fn parse_size(s: &str) -> Option<u64> {
     let s = s.trim();
     let split = s
@@ -328,6 +341,29 @@ pub fn parse_size(s: &str) -> Option<u64> {
     };
     let v = n * mult;
     (v.is_finite() && (0.0..1.8e19).contains(&v)).then_some(v as u64)
+}
+
+#[cfg(test)]
+mod pid_tests {
+    use super::parse_pid;
+
+    #[test]
+    fn reads_only_a_process_id() {
+        assert_eq!(parse_pid("32856"), Some(32856));
+        assert_eq!(parse_pid(" 4120\r\n"), Some(4120));
+        for bad in [
+            "",
+            "0",
+            "-1",
+            "12a",
+            "99999999999",
+            "4294967296",
+            "1 2",
+            "0x10",
+        ] {
+            assert_eq!(parse_pid(bad), None, "{bad:?}");
+        }
+    }
 }
 
 #[cfg(test)]

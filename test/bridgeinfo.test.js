@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { fmtDec, overLan, fmtUptime, summary, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, pillTitle, LIMITS, GB } from '../js/bridgeinfo.js'
+import { noSettings, fmtDec, overLan, fmtUptime, summary, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, pillTitle, LIMITS, GB } from '../js/bridgeinfo.js'
 
 const info = (o = {}) => ({
   version: '0.5.0', os: 'windows', arch: 'x86_64', uptime: 8040, port: 50123,
@@ -24,6 +24,17 @@ describe('overLan', () => {
     [{ protocol: 'https:', hostname: '10.0.0.2' }, false], [{ protocol: 'http:', hostname: 'localhost' }, false],
     [{ protocol: 'http:' }, false], [null, false]
   ])('%o -> %s', (loc, out) => expect(overLan(loc)).toBe(out))
+})
+
+describe('noSettings', () => {
+  it('names the bridge that holds the folders', () => {
+    expect(noSettings(info({ settings: null, persistent: false, heldBy: 32856 }))).toMatch(/^Another bridge \(process 32856\).*Close the other bridge, then restart this one\.$/)
+  })
+  it('without a known holder: --no-cache or a lost race; or a settings file that could not be kept', () => {
+    expect(noSettings(info({ settings: null, persistent: false, heldBy: null }))).toMatch(/--no-cache/)
+    expect(noSettings(info({ settings: null, persistent: true }))).toMatch(/settings file/)
+    expect(noSettings(info())).toBe(null)
+  })
 })
 
 describe('fmtUptime', () => {

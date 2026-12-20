@@ -51,7 +51,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    peer, never with CORS headers, and only for a live ticket: 128 bits from the OS RNG, issued by a token-guarded
    request, naming exactly one file of one torrent, read-only, expiring after 12 h and at exit, revocable, at
    most 16. Never add another tokenless route. The bridge caches torrent data in directories it
-   chooses itself (flags or per-OS defaults, never the page): it writes only librqbit-verified torrent
+   chooses itself (flags or per-OS defaults, never the page): it writes only its own lock and `bridge.pid`, librqbit-verified torrent
    content, the torrent's info dict, its own index, the library mirror and plugin packages, and reads only
    inside its cache, keep and data directories. Exactly three routes store page-supplied data:
    the library mirror (`POST /library`, `library.rs`): bounded (16 MiB body, 256 KiB item, 50,000 items,
