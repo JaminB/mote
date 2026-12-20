@@ -142,7 +142,9 @@ js/codec.js     magnet parsing + share-link codec            (tested)
 js/infer.js     media metadata from file paths                (tested)
 js/books.js     audiobooks: which audio is a book, author/series from names, chapters, progress (tested)
 js/tags.js      ID3v2 / FLAC tag + cover readers              (tested)
-js/library.js   the library: index (localStorage) + detail (IndexedDB), migration, stamps (tested)
+js/library.js   the library: index (localStorage) + detail (IndexedDB), migration, stamps, snapshot/applyImport (tested)
+js/libfile.js   library files (.mote): gzip'd v2 JSON, limits, cleaning a stranger's file, plugin entries (tested)
+js/libplan.js   importing one: merge per file, add/replace plan, undo batch, every word of the backup page (tested)
 js/db.js        segmented localStorage store, crash-safe commit, two-tab merge (tested)
 js/detail.js    file lists + thumbnails by info-hash, in-memory cache   (tested)
 js/idb.js       thin IndexedDB adapter behind detail.js       (tested with a fake)
@@ -208,7 +210,7 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
 
 ## How to test things
 
-* **Pure modules** (`codec`, `infer`, `books`, `tags`, `library`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `keys`, `platform`, `onboard`, `stages`, `cache`, `pwa`, `swpolicy`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
+* **Pure modules** (`codec`, `infer`, `books`, `tags`, `library`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `keys`, `platform`, `onboard`, `stages`, `cache`, `pwa`, `swpolicy`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
   the in-memory `localStorage` in `test/storage.js` (it can fail a write mid-commit) and an in-memory
   detail backend; `idb` against a fake IndexedDB; `sync` against a fake bridge that merges like the real one; `tags` runs against a fake file with a `stream({start,end})`.
   Build binary fixtures in the test (see `test/tags.test.js`), do not commit sample media.
@@ -326,6 +328,14 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   browser other than Chrome. Without the bridge a declared host that resolves to a private address is
   reached directly (the browser's own Private Network Access checks are the only guard there). The
   `cast`/`lan` permissions are reserved only. A plugin that crashed stays stopped until restarted.
+* Library files (`#/backup`, `libfile.js` / `libplan.js`): export, import (add and replace), undo, the old
+  `mote-library.json`, damaged / non-library / newer files, a hostile picture address, drop on another screen,
+  plugins in a file (consent dialog, settings, the hostile plugin's tab all "blocked"), 390 px width and keyboard
+  use were run in headless Chrome only, with fixtures of 30 torrents; never on a phone, never with the bridge
+  attached (so sync during an import is reasoned, not run), never with a library near the localStorage limit
+  (the storage-full rollback is unit-tested only). `.mote` file handling launched from an OS was never run.
+  Undo lives in memory and does not survive a reload. Up to 128 MiB of JSON is parsed in one piece: a very large
+  file can exhaust a small phone's memory. Plugin `repos` are not written to the file (optional in the design).
 * Cache Storage: the shell is about 0.6 MB; after the first Fix audio the converter adds about 32 MB
   (`ffmpeg-core.wasm`), kept until the browser evicts it or site data is cleared. A file a deploy removes is
   deleted from the cache at the next re-check (the server answers 404).

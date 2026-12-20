@@ -7,7 +7,7 @@ A static web page that streams video and music from magnet links. No server, no 
 - Streaming uses a service worker (`sw.js`, which loads WebTorrent's `sw.min.js`) + WebTorrent; pieces are cached in the browser's private OPFS
   (temporary, wiped on reload / when the torrent is closed). Torrents are added *deselected*: nothing downloads until you play or save.
 - Save to disk: single file or whole torrent (Chromium: File System Access API; other browsers fall back to the download manager)
-- Library: magnets + file lists + inferred/embedded metadata (+ tiny thumbnails) in one deflate-compressed localStorage blob. Export/import JSON.
+- Library: magnets + file lists + inferred/embedded metadata (+ tiny thumbnails) in one deflate-compressed localStorage blob. Back it up or move it with one `.mote` library file (files · backup): a preview before anything changes, add or replace, undo; older `mote-library.json` exports still import.
 - Catalog: home (continue watching, recently added, recently played), movies, shows, music and files (the torrent inventory). See below.
 - Share links: `#m=<base64url>` = binary-packed infohash + name + optional file index / start time / "stream" flag
   (+ non-default trackers, deflated). Typical link is ~75 characters in total.

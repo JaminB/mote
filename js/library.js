@@ -562,7 +562,7 @@ export async function refresh () {
 
 /* ------------------------------------------------------- the old blob, still */
 
-async function exportEntry (e) {
+async function exportEntry (e, withArt = true) {
   let files = null
   if (e.files) {
     const full = e.partial ? await detail.files(e.h) : null
@@ -570,7 +570,7 @@ async function exportEntry (e) {
     else if (full?.length === e.files.length) files = full.map(([p, l], i) => ({ p, l, x: e.files[i]?.x }))
     else files = Array.from(e.files, f => f ? { p: f.p, l: f.l, x: f.x } : { p: '', l: 0 })
   }
-  const art = (e.th || e.tx || e.files?.some(f => f?.th)) ? await detail.art(e.h) : null
+  const art = withArt && hasArt(e.h) ? await detail.art(e.h) : null
   const s = omit(e, [...DERIVED, 'fb'])
   const pic = i => { const v = i == null ? art?.e : art?.f?.[i]; return typeof v === 'number' ? art.f?.[v] : v }
   if (pic(null)) s.th = pic(null)
@@ -588,10 +588,16 @@ async function exportEntry (e) {
   return s
 }
 
-async function payload ({ withPrefs = false } = {}) {
-  const out = { v: EXPORT_VERSION, items: [], cols }
-  for (const e of items.values()) out.items.push(await exportEntry(e))
-  for (const d of bad.values()) out.items.push(d)
+/**
+ * The library as a v2 payload ({ v, items, cols }), file lists and pictures joined back in: what an
+ * export writes and what an import is compared with. art: false skips reading pictures (fast);
+ * only: a list of hashes to copy (what an import is about to change, so undo can put it back).
+ */
+export async function snapshot ({ art = true, only = null, withPrefs = false } = {}) {
+  const want = only ? new Set(only) : null
+  const out = { v: EXPORT_VERSION, items: [], cols: structuredClone(cols) }
+  for (const e of items.values()) if (!want || want.has(e.h)) out.items.push(await exportEntry(e, art))
+  for (const d of bad.values()) if (!want || want.has(d.h)) out.items.push(d)
   if (withPrefs && Object.keys(prefs).length) out.prefs = prefs
   return out
 }
@@ -599,7 +605,7 @@ async function payload ({ withPrefs = false } = {}) {
 // Saving in the old single-blob format: only when the new index could not be written beside it.
 async function writeLegacy () {
   for (let attempt = 0; attempt < 12; attempt++) {
-    const out = await payload({ withPrefs: true })
+    const out = await snapshot({ withPrefs: true })
     if (tombs.size) out.dead = [...tombs.values()]
     try {
       localStorage.setItem(backup?.key || LEGACY_KEY, b64uEncode(await deflate(te.encode(JSON.stringify(out)))))
@@ -628,6 +634,19 @@ async function shedArt () {
 export const all = () => [...items.values()].sort((a, b) => (b.opened || 0) - (a.opened || 0))
 export const get = h => items.get(h)
 export const has = h => items.has(h)
+/** Does this browser hold any picture for the torrent? */
+export const hasArt = h => { const e = items.get(h); return !!(e && (e.th || e.tx?.length || e.files?.some(f => f?.th))) }
+/** The stamp of an entry or its tombstone (undo compares it with the one an import left). */
+export const stampOf = h => items.get(h)?.u ?? tombs.get(h)?.u
+/** What a v2 entry (one from a file) is: the catalog's kind, or 'other'. */
+export function kindOf (s) {
+  try {
+    const bare = { ...s }
+    delete bare.th
+    if (Array.isArray(bare.files)) bare.files = bare.files.map(f => ({ p: f?.p, l: f?.l, x: f?.x }))
+    return fromV2(bare).e.cls?.kind || 'other'
+  } catch { return 'other' }
+}
 export const revision = () => rev // changes on every mutation, including quiet ones
 export const pref = k => prefs[k]
 /**
@@ -811,19 +830,24 @@ export const setOverride = (h, idx, ov) => setOverrides([{ h, i: idx }], ov)
 // The same choice for many files (every chapter of a book), each torrent derived and saved once.
 export function setOverrides (refs, ov) {
   const touched = new Set()
+  const clean = cleanOverride(ov)
   for (const { h, i } of refs) {
     const e = items.get(h); if (!e?.files?.[i]) continue
     e.ov = e.ov || {}
-    if (ov && OV_TYPES.has(ov.type)) {
-      const clean = {}
-      for (const k of OV_KEYS) if (ov[k] != null && ov[k] !== '') clean[k] = ov[k]
-      // of a book, an emptied field is an answer too ("in no series"): kept as ''
-      if (ov.type === 'chapter') for (const k of BOOK_OPTIONAL) if (ov[k] === '') clean[k] = ''
-      e.ov[i] = clean
-    } else delete e.ov[i]
+    if (clean) e.ov[i] = { ...clean }
+    else delete e.ov[i]
     touched.add(e)
   }
   for (const e of touched) { derive(e); changed(e.h) }
+}
+/** One file's manual identify, reduced to the keys and types the page knows; null when it is none. */
+export function cleanOverride (ov) {
+  if (!isObj(ov) || !OV_TYPES.has(ov.type)) return null
+  const clean = {}
+  for (const k of OV_KEYS) if (ov[k] != null && ov[k] !== '' && (typeof ov[k] === 'string' || finite(ov[k]))) clean[k] = ov[k]
+  // of a book, an emptied field is an answer too ("in no series"): kept as ''
+  if (ov.type === 'chapter') for (const k of BOOK_OPTIONAL) if (ov[k] === '') clean[k] = ''
+  return clean
 }
 
 // One plugin's note on one item; null removes it. Returns false when it does not fit.
@@ -869,7 +893,74 @@ export const unopenedBy = (pid, onDisk = () => false) => [...items.values()].fil
 
 // v2, with file lists and pictures joined back in, so older pages can import it. No prefs.
 export async function exportJSON () {
-  return JSON.stringify(await payload())
+  return JSON.stringify(await snapshot())
+}
+
+// The picture flags of the entry in memory, carried onto its replacement (whose file carries none).
+function keepArtFlags (cur, e) {
+  if (!cur) return
+  if (cur.th) e.th = e.h
+  const n = e.files?.length ?? 0
+  const idx = new Set([...(cur.files || []).map((f, i) => f?.th ? i : -1), ...(cur.tx || [])].filter(i => i >= 0 && i < n))
+  for (const i of idx) e.files[i].th = thumbKey(e.h, i)
+}
+
+/**
+ * Apply an import (libplan.js batchOf / undoBatch) in one go: one change event and one save at the
+ * end, not one per torrent. put: v2 entries; each replaces what is here, stamped as a change made
+ * here. An entry that carries no pictures keeps the ones stored for it, unless exactArt (an undo:
+ * the torrent is to be exactly as it was). remove: hashes, removed with tombstones as remove() does.
+ * cols: when given, replaces the collections. -> { ok: saved, put, removed, skipped, stamps: Map(h -> u) }
+ */
+export async function applyImport ({ put = [], remove: gone = [], cols: nextCols } = {}, { onProgress, exactArt = false, chunk = 50, retryMs = 2500 } = {}) {
+  if (readOnly) throw Object.assign(new Error('This library is read-only.'), { code: 'readonly' })
+  const total = put.length + gone.length
+  let done = 0; let skipped = 0; let n = 0; let removed = 0
+  let arts = []
+  const touched = []
+  const step = async () => {
+    if (++done % chunk) return
+    if (arts.length) { await detail.putMany('art', arts); arts = [] }
+    onProgress?.(done, total)
+    await new Promise(resolve => setTimeout(resolve, 0)) // let the page paint between chunks
+  }
+  for (const s of put) {
+    let got = null
+    try { const clean = entryOf(s, false); if (clean) got = fromV2(clean) } catch { got = null }
+    if (!got) { skipped++; await step(); continue }
+    const { e, files, art } = got
+    delete e.u // stamped when saved: importing is a change made here
+    const cur = items.get(e.h) // read now: a document that arrived from the bridge meanwhile is the one replaced
+    if (files) {
+      const had = detail.cachedFiles(e.h)
+      if (had && D.canon(had) === D.canon(files)) { if (cur?.fb) e.fb = cur.fb } else detail.putFiles(e.h, files)
+    }
+    if (art) arts.push([e.h, art])
+    else if (exactArt) await detail.dropArt(e.h)
+    else keepArtFlags(cur, e)
+    items.set(e.h, e); tombs.delete(e.h); bad.delete(e.h); touchIndex(e.h)
+    touched.push(e.h); n++
+    await step()
+  }
+  for (const h of gone) {
+    if (items.has(h) || bad.has(h)) {
+      items.delete(h); bad.delete(h)
+      tombs.set(h, D.tomb(h, 0))
+      detail.remove(h)
+      touchIndex(h)
+      touched.push(h); removed++
+    }
+    await step()
+  }
+  if (arts.length) await detail.putMany('art', arts)
+  if (Array.isArray(nextCols)) { cols = structuredClone(nextCols); dirty.add(D.COLS) }
+  onProgress?.(total, total)
+  rev++; emit()
+  let ok = await flush()
+  // flush() is false for a lock another tab holds too (it retries in 2 s): one more try before failing
+  if (!ok) { await new Promise(resolve => setTimeout(resolve, retryMs)); ok = await flush() }
+  const stamps = new Map(touched.map(h => [h, stampOf(h)]))
+  return { ok, put: n, removed, skipped, stamps }
 }
 
 // Accepts v1 (bare array) and v2 exports. Entries already in the library are left alone.

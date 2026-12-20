@@ -186,6 +186,7 @@ export function sourceText (source) {
   if (source.kind === 'repo') return 'repository ' + t(source.address) + (source.commit ? ' @ ' + t(source.commit).slice(0, 7) : '')
   if (source.kind === 'disk') return 'the bridge’s disk'
   if (source.kind === 'dir') return 'folder ' + t(source.name)
+  if (source.kind === 'library') return 'library file' + (source.name ? ' ' + t(source.name) : '')
   return 'unknown source'
 }
 const sameSource = (a, b) => isObj(a) && isObj(b) && a.kind === b.kind && (a.kind !== 'repo' || a.address === b.address)
@@ -197,7 +198,7 @@ export const hostWords = p => p.startsWith('*.') ? 'every site under ' + p.slice
  * update: { permissions, hosts } that are new; replaces: the installed { name, version, source }.
  * An older version, or a copy from another source, is called out even when the access is the same.
  */
-export function consentModel (manifest, source, { update = null, replaces = null } = {}) {
+export function consentModel (manifest, source, { update = null, replaces = null, settings = false } = {}) {
   const { permissions, hosts } = consentLines(manifest)
   const isNew = p => !update || update.permissions.includes(p)
   const newHost = hst => !update || update.hosts.includes(hst)
@@ -225,6 +226,8 @@ export function consentModel (manifest, source, { update = null, replaces = null
       ? 'Plugins run in a sandbox: they cannot read this page, your other plugins, the bridge or your files. They get only what is listed here.'
       : 'This plugin contains no code: it is a description of ' + (manifest.contributes.sources.length === 1 ? 'a site' : 'sites') + ' that Mote reads itself. It can only search the sites listed here and show what they answer.',
     dataOnly: !manifest.main,
+    // a plugin from a library file can bring the settings it had there (applied after the install)
+    settingsNote: settings ? 'Its settings from the file are applied after it is installed.' : null,
     confirm: replaces && compareVersions(manifest.version, replaces.version) < 0 ? 'replace with the older version' : update || replaces ? 'update' : 'install'
   }
 }
