@@ -10,69 +10,89 @@ const SR = 48000
 const AHEAD = 90 // keep converting until this far past the playhead
 const BACK = 30 // keep this much behind the playhead (for small rewinds)
 const START = AUDIO_AHEAD // buffered seconds needed before (re)starting playback (the loader shows the same rule)
+const CONVERT_TIMEOUT = 120000 // a converter silent for this long on one chunk is hung
 const MIN = 3 // below this while playing -> pause both and rebuffer
 
 import { clusterRange, MAX_SLICE } from './mkv.js'
 import { AUDIO_AHEAD } from './stages.js'
+import { createChunkPlan } from './audioguard.js'
 
 const sleep = ms => new Promise(r => setTimeout(r, ms))
 
 let ff = null
+let booting = null // the instance being loaded, so cancel() can stop it too
 let loading = null
 let lastLog = []
+let wasm = null // blob URL of the converter: it is started afresh now and then, which must not need the network
 
 async function core () {
   if (ff) return ff
   if (loading) return loading
-  loading = (async () => {
+  const mine = loading = Promise.resolve().then(async () => {
     const { FFmpeg } = await import('../vendor/ffmpeg/index.js')
-    const f = new FFmpeg()
+    if (!wasm) {
+      const r = await fetch(new URL('../vendor/ffmpeg/ffmpeg-core.wasm', import.meta.url))
+      if (!r.ok) throw new Error('could not load the converter: ' + r.status)
+      const bytes = await r.arrayBuffer()
+      // cancelled meanwhile: a newer load makes its own copy, and a second one would never be freed
+      if (loading === mine) wasm = URL.createObjectURL(new Blob([bytes], { type: 'application/wasm' }))
+    }
+    if (loading !== mine) throw new Error('called FFmpeg.terminate()') // cancelled while fetching
+    const f = booting = new FFmpeg()
     f.on('log', ({ message }) => { lastLog.push(message); if (lastLog.length > 40) lastLog.shift() })
     await f.load({
       coreURL: new URL('../vendor/ffmpeg/ffmpeg-core.js', import.meta.url).href,
-      wasmURL: new URL('../vendor/ffmpeg/ffmpeg-core.wasm', import.meta.url).href
+      wasmURL: wasm
     })
-    ff = f
+    if (booting === f) { ff = f; booting = null }
     return f
-  })()
-  loading.catch(() => { loading = null })
-  return loading
+  })
+  mine.catch(() => { if (loading === mine) loading = null })
+  return mine
 }
 
 export { core as ffmpeg }
-export function cancel () { try { ff?.terminate() } catch { /* already gone */ } ff = null; loading = null }
+export function cancel () { for (const f of [ff, booting]) { try { f?.terminate() } catch { /* already gone */ } } ff = null; booting = null; loading = null }
+
+const fault = (kind, message) => Object.assign(new Error(message), { kind })
 
 /**
- * Convert one chunk to an AudioBuffer (null = past the end). Exported for tests.
+ * Convert one chunk to interleaved 16-bit stereo PCM (empty = no audio in that time). Throws when ffmpeg fails.
  * abs: the input is a slice of the file (header + the clusters around this chunk) whose packets keep
  * their original timestamps, so keep them (-copyts) and cut at the absolute time on the output side.
  * Otherwise the input is the whole file and ffmpeg seeks in it.
  */
-export async function convertChunk (ctx, idx, { path = '/in/input', abs = false, start = 0 } = {}) {
+export async function convertChunk (idx, { path = '/in/input', abs = false, start = 0 } = {}) {
   const f = await core()
   lastLog = []
   const out = `/c${idx % 4}.pcm`
-  const cut = ['-ss', String(idx * CH + (abs ? start : 0)), '-t', String(CH)] // start: the file's first timestamp
-  const code = await f.exec(['-hide_banner', ...(abs ? ['-copyts', '-i', path, ...cut] : [...cut, '-i', path]),
-    '-map', '0:a:0', '-vn', '-sn', '-dn', '-ac', '2', '-ar', String(SR), '-f', 's16le', '-y', out])
-  const tail = lastLog.slice(-4).join(' | ')
-  if (code !== 0) {
-    if (idx === 0 || /matches no streams|no audio/i.test(tail)) throw new Error('ffmpeg could not read the audio: ' + tail)
-    return null
-  }
-  let data
-  try { data = await f.readFile(out) } catch { data = new Uint8Array(0) }
-  await f.deleteFile(out).catch(() => {})
+  const from = idx * CH + (abs ? start : 0) // start: the file's first timestamp
+  const cut = ['-ss', String(from), '-t', String(CH)]
+  // aresample: time without audio packets (a gap, or a track that starts late) becomes silence, so what
+  // follows stays in sync instead of sliding forward
+  const fill = ['-af', `aresample=${SR}:async=1:first_pts=${Math.round((abs ? from : 0) * SR)}`]
+  let timer
+  const hung = new Promise((resolve, reject) => { timer = setTimeout(() => reject(fault('convert', 'the converter stopped responding')), CONVERT_TIMEOUT) })
+  const work = (async () => {
+    const code = await f.exec(['-hide_banner', ...(abs ? ['-copyts', '-i', path, ...cut] : [...cut, '-i', path]),
+      '-map', '0:a:0', '-vn', '-sn', '-dn', ...fill, '-ac', '2', '-ar', String(SR), '-f', 's16le', '-y', out])
+    const tail = lastLog.slice(-4).join(' | ')
+    if (code !== 0) throw fault(/matches no streams|no audio/i.test(tail) ? 'fatal' : 'convert', 'ffmpeg could not read the audio: ' + tail)
+    const data = await f.readFile(out)
+    await f.deleteFile(out).catch(() => {})
+    return data
+  })()
+  work.catch(() => {}) // when it lost the race to the timeout
+  try { return await Promise.race([work, hung]) } finally { clearTimeout(timer) }
+}
+
+// PCM -> AudioBuffer, filled up with silence to `seconds` when that is longer.
+function toBuffer (data, seconds = 0) {
   const n = Math.floor(data.byteLength / 4)
-  if (!n) return null
-  // The audio stream may start slightly after t=0 (codec delay, ~35 ms for AC3). Later chunks are cut at exact
-  // offsets so they stay aligned; for the first one, pad the front so it lines up too.
-  const short = CH * SR - n
-  const pad = idx === 0 && short > 0 && short < 0.25 * SR ? short : 0
-  const buf = ctx.createBuffer(2, n + pad, SR)
+  const buf = new AudioBuffer({ numberOfChannels: 2, length: Math.max(1, n, Math.round(seconds * SR)), sampleRate: SR })
   const l = buf.getChannelData(0); const r = buf.getChannelData(1)
   const dv = new DataView(data.buffer, data.byteOffset, data.byteLength)
-  for (let i = 0; i < n; i++) { l[pad + i] = dv.getInt16(i * 4, true) / 32768; r[pad + i] = dv.getInt16(i * 4 + 2, true) / 32768 }
+  for (let i = 0; i < n; i++) { l[i] = dv.getInt16(i * 4, true) / 32768; r[i] = dv.getInt16(i * 4 + 2, true) / 32768 }
   return buf
 }
 
@@ -80,10 +100,10 @@ export async function convertChunk (ctx, idx, { path = '/in/input', abs = false,
 // end of the audio. Try again, then give up loudly.
 async function fetchExactly (read, start, length) {
   for (let attempt = 0; attempt < 3; attempt++) {
-    const b = await read(start, length)
+    const b = await read(start, length).catch(e => { throw e.name === 'AbortError' ? e : fault('read', e.message) })
     if (b.length === length) return b
   }
-  throw new Error('could not read the file (download stalled)')
+  throw fault('read', 'could not read the file (download stalled)')
 }
 
 export class PcmPlayer {
@@ -99,11 +119,25 @@ export class PcmPlayer {
     this.v = video; this.report = report
     this.chunks = new Map(); this.lastIdx = Infinity
     this.closed = false; this.holding = false; this.expectPause = false; this.want = false
-    this.ctx = new AudioContext({ sampleRate: SR })
-    this.gain = this.ctx.createGain(); this.gain.connect(this.ctx.destination)
+    this.openContext()
     this.sources = new Set(); this.sched = new Set(); this.cb = 0; this.mb = 0
     this.offs = []
     this.onFail = () => {}
+  }
+
+  openContext () {
+    this.ctx = new AudioContext({ sampleRate: SR })
+    this.gain = this.ctx.createGain(); this.gain.connect(this.ctx.destination)
+    this.gain.gain.value = this.v.muted ? 0 : this.v.volume
+    this.clock = { t: -1, at: Date.now() }
+  }
+
+  // The audio output can stop under us: headphones unplugged, a phone call, the system suspending audio.
+  // Its clock then stands still. Asking it to resume (schedule) usually does it; if not, open a new one.
+  outputStuck () {
+    const t = this.ctx.currentTime; const now = Date.now()
+    if (t !== this.clock.t) { this.clock = { t, at: now }; return false }
+    return now - this.clock.at > 3000
   }
 
   /** Resolves once enough audio is ready and playback has been released. wantPlay: should we play when ready? */
@@ -181,27 +215,62 @@ export class PcmPlayer {
       if (a >= START) return this.release()
       return this.report({ phase: 'convert', ready: Math.min(START, a), need: START })
     }
-    if (this.v.paused || this.v.seeking) return
+    if (this.v.paused || this.v.seeking) { this.clock.at = Date.now(); return }
     if (a < MIN) return this.hold()
+    if (this.outputStuck()) {
+      this.stopAll()
+      this.ctx.close().catch(() => {})
+      this.openContext()
+      return this.schedule()
+    }
+    // converted audio for this moment, but nothing queued to play it (a pause that ended without an event)
+    if (!this.sources.size && this.chunks.has(Math.floor(this.v.currentTime / CH))) return this.schedule()
     const exp = this.mb + (this.ctx.currentTime - this.cb) * this.v.playbackRate
     if (Math.abs(exp - this.v.currentTime) > 0.15) this.schedule() // video clock and audio clock drifted: re-lock
   }
 
-  async run () {
-    const f = await core()
+  // A converter ready to work: the loaded one, or a fresh one with the input mounted again.
+  async boot () {
+    // mid-film a converter that will not load is most likely a network hiccup: wait it out
+    const f = await core().catch(e => { throw this.chunks.size ? fault('read', e.message) : e })
+    if (this.f === f) return f
     await f.createDir('/in').catch(() => {})
     if (this.file) await f.mount('WORKERFS', { files: [this.file] }, '/in')
+    this.f = f; this.mounted = false
+    return f
+  }
+
+  restart () { cancel(); this.f = null; this.plan.restarted() }
+
+  async run () {
+    this.plan = createChunkPlan({ chunk: CH, duration: this.src?.index.duration ?? this.v.duration })
+    this.lastIdx = this.plan.last
     while (!this.closed) {
       const pi = Math.floor(this.v.currentTime / CH)
       for (const k of this.chunks.keys()) if (k < pi - BACK / CH) this.chunks.delete(k)
       let idx = null
       for (let i = pi; i <= Math.min(this.lastIdx, pi + Math.ceil(AHEAD / CH)); i++) if (!this.chunks.has(i)) { idx = i; break }
       if (idx === null) { await sleep(300); continue }
-      const buf = this.src ? await this.sliceChunk(f, idx) : await convertChunk(this.ctx, idx)
-      if (this.closed) return
-      if (!buf) { this.lastIdx = Math.min(this.lastIdx, idx - 1); continue }
+      let buf
+      try {
+        if (this.plan.needsRestart()) this.restart()
+        const f = await this.boot()
+        const data = this.src ? await this.sliceChunk(f, idx) : await convertChunk(idx)
+        if (this.closed) return
+        const r = this.plan.converted(idx, data.byteLength / 4 / SR)
+        this.lastIdx = Math.min(this.lastIdx, r.last)
+        if (idx > this.lastIdx) continue
+        buf = toBuffer(data, r.pad ? CH : 0)
+      } catch (e) {
+        if (this.closed) return
+        const d = this.plan.failed(idx, e.kind)
+        console.warn('fix audio', `chunk ${idx}: ${d.act}`, e)
+        if (d.act === 'fail') throw e
+        if (d.restart) this.restart()
+        if (d.act === 'retry') { await sleep(d.delay); continue }
+        buf = toBuffer(new Uint8Array(0), CH)
+      }
       this.chunks.set(idx, buf)
-      if (buf.duration < CH * 0.98) this.lastIdx = Math.min(this.lastIdx, idx)
       if (!this.holding && !this.v.paused && !this.v.seeking) this.playChunk(idx, buf)
     }
   }
@@ -209,17 +278,16 @@ export class PcmPlayer {
   /** Matroska: fetch the header once and just the clusters covering this chunk, and convert that. */
   async sliceChunk (f, idx) {
     const { index, read } = this.src
-    if (index.duration != null && idx * CH >= index.duration) return null
     if (!this.head) this.head = new Blob([await fetchExactly(read, 0, index.head)])
     const t0 = idx * CH + (index.start || 0)
     const { start, end } = clusterRange(index, t0, t0 + CH)
     if (end - start > MAX_SLICE) throw new Error('this file\'s index is too coarse to convert in place')
     const body = await fetchExactly(read, start, end - start)
-    if (this.closed) return null
+    if (this.closed) return new Uint8Array(0)
     if (this.mounted) await f.unmount('/in').catch(() => {})
     await f.mount('WORKERFS', { files: [new File([this.head, body], 'input')] }, '/in')
     this.mounted = true
-    return convertChunk(this.ctx, idx, { abs: true, start: index.start || 0 })
+    return convertChunk(idx, { abs: true, start: index.start || 0 })
   }
 
   stopAll () {

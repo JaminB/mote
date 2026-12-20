@@ -1,0 +1,105 @@
+// Keeping sound going: what to do when a chunk of converted audio fails or comes out short, when a stream
+// stops delivering, and when a video's own sound disappears. Pure decisions; fixaudio.js and app.js act on them.
+
+// ffmpeg.wasm leaks a fixed amount of memory on every run and dies with "memory access out of bounds" on the
+// 122nd, whatever the file (measured with the vendored core). Start a fresh one long before that.
+export const CORE_CHUNKS = 50
+export const RETRIES = 2 // times a chunk that cannot be converted is tried again, each time in a fresh converter
+export const MAX_LOST = 6 // chunks in a row replaced by silence before giving up and saying so
+
+const known = d => Number.isFinite(d) && d > 0
+
+/**
+ * One file's conversion, chunk by chunk. Only the file's duration says where the audio ends: a short or
+ * failed chunk in the middle is a gap, and the sound has to come back after it.
+ */
+export function createChunkPlan ({ chunk, duration = null }) {
+  const last = known(duration) ? Math.max(0, Math.ceil(duration / chunk - 0.02) - 1) : Infinity
+  const tries = new Map() // chunk -> conversions that failed
+  const waits = new Map() // chunk -> reads that failed: these do not use up its conversions
+  let used = 0; let good = 0; let lost = 0
+  return {
+    last,
+    needsRestart: () => used >= CORE_CHUNKS,
+    restarted () { used = 0 },
+    /** A run finished with this many seconds of sound. -> { pad: fill up to a whole chunk, last: index of the final chunk } */
+    converted (idx, seconds) {
+      used++; tries.delete(idx); waits.delete(idx); lost = 0
+      if (seconds > 0) good++
+      if (last !== Infinity) return { pad: idx < last, last }
+      if (seconds <= 0) return { pad: false, last: idx - 1 }
+      return { pad: false, last: seconds < chunk * 0.98 ? idx : Infinity }
+    },
+    /**
+     * kind 'read': the bytes did not arrive (peers come and go: keep trying, the loader says it is waiting);
+     * 'fatal': the file has no audio ffmpeg can read; anything else: the converter failed.
+     * -> { act: 'retry', delay ms, restart } | { act: 'silence', restart } | { act: 'fail' }
+     */
+    failed (idx, kind) {
+      used++
+      const count = kind === 'read' ? waits : tries
+      const n = (count.get(idx) || 0) + 1
+      count.set(idx, n)
+      if (kind === 'read') return { act: 'retry', delay: Math.min(15000, 500 * 2 ** (n - 1)), restart: false }
+      if (kind === 'fatal' && !good) return { act: 'fail' }
+      if (n <= RETRIES) return { act: 'retry', delay: 0, restart: true }
+      tries.delete(idx)
+      if (!good || ++lost >= MAX_LOST) return { act: 'fail' }
+      return { act: 'silence', restart: true }
+    }
+  }
+}
+
+/**
+ * Watches a playing media element and says when to load its stream again: no progress for a while (a stream
+ * can die without any error), or an error after it had been playing. Waits longer after each try, so slow
+ * peers are not disturbed; progress starts it over.
+ */
+export function createStreamGuard ({ first = 8000, max = 120000, errors = 3 } = {}) {
+  let t = null; let since = 0; let wait = first; let failures = 0; let place = null
+  return {
+    /** playing: should be moving now (not paused, ended, seeking or held). -> true: reload */
+    sample ({ t: at, playing, now }) {
+      if (!playing) { t = null; return false }
+      if (t === null) { t = at; since = now; return false }
+      if (at !== t) {
+        // a jump is a seek (or a reload going back to its place), not playback
+        if (at > t && at - t < 5) { place = at; wait = first; failures = 0 }
+        t = at; since = now
+        return false
+      }
+      if (now - since < wait) return false
+      since = now; wait = Math.min(max, wait * 2)
+      return true
+    },
+    /** The element reported an error. -> ms to wait before a reload, or null: give up (never played, or it keeps failing) */
+    error () { return place !== null && ++failures <= errors ? 1000 * 2 ** (failures - 1) : null },
+    get played () { return place !== null },
+    /** Where playback last really moved: the place to return to when the element has lost its own. */
+    get place () { return place ?? 0 }
+  }
+}
+
+/**
+ * Sound that stops while the picture goes on: no audio decoded over `quiet` seconds of playback. First a nudge
+ * (a seek to the same spot restarts the browser's audio decoder), then converting it ourselves; not near the
+ * end, where a soundtrack may simply be over.
+ * sample({ t, bytes, duration }) about once a second while playing -> null | 'nudge' | 'convert'
+ */
+export function createSoundWatch ({ quiet = 15 } = {}) {
+  let at = null; let seen = null; let silent = 0; let nudged = false
+  return {
+    sample ({ t, bytes, duration }) {
+      const step = at === null ? 0 : t - at
+      at = t
+      if (seen === null || bytes !== seen) { if (seen !== null && bytes > seen) nudged = false; seen = bytes; silent = 0; return null }
+      if (step > 0 && step < 5) silent += step // a jump is a seek, not playback
+      if (silent < quiet) return null
+      silent = 0
+      if (known(duration) && t > duration * 0.9) return null
+      if (nudged) return 'convert'
+      nudged = true
+      return 'nudge'
+    }
+  }
+}

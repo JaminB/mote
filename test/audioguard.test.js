@@ -1,0 +1,124 @@
+import { describe, it, expect } from 'vitest'
+import { createChunkPlan, createStreamGuard, createSoundWatch, CORE_CHUNKS, RETRIES, MAX_LOST } from '../js/audioguard.js'
+
+describe('createChunkPlan', () => {
+  it('restarts the converter well before the run that kills it', () => {
+    expect(CORE_CHUNKS).toBeLessThan(121 / 2)
+    const p = createChunkPlan({ chunk: 10, duration: 7200 })
+    for (let i = 0; i < CORE_CHUNKS; i++) { expect(p.needsRestart()).toBe(false); p.converted(i, 10) }
+    expect(p.needsRestart()).toBe(true)
+    p.restarted()
+    expect(p.needsRestart()).toBe(false)
+  })
+  it('a short or empty chunk in the middle is a gap, not the end', () => {
+    const p = createChunkPlan({ chunk: 10, duration: 300 })
+    expect(p.last).toBe(29)
+    expect(p.converted(6, 9)).toEqual({ pad: true, last: 29 })
+    expect(p.converted(9, 0)).toEqual({ pad: true, last: 29 })
+    expect(p.converted(29, 4)).toEqual({ pad: false, last: 29 })
+  })
+  it('a sliver past a whole chunk is not a chunk of its own', () => {
+    expect(createChunkPlan({ chunk: 10, duration: 300.1 }).last).toBe(29)
+    expect(createChunkPlan({ chunk: 10, duration: 301 }).last).toBe(30)
+    expect(createChunkPlan({ chunk: 10, duration: 0.1 }).last).toBe(0)
+  })
+  it('without a duration a short chunk is the only sign of the end', () => {
+    for (const duration of [null, NaN, Infinity, 0]) {
+      const p = createChunkPlan({ chunk: 10, duration })
+      expect(p.last).toBe(Infinity)
+      expect(p.converted(3, 10)).toEqual({ pad: false, last: Infinity })
+      expect(p.converted(4, 5)).toEqual({ pad: false, last: 4 })
+      expect(p.converted(5, 0)).toEqual({ pad: false, last: 4 })
+    }
+  })
+  it('a crash is retried in a fresh converter, then costs one chunk of silence', () => {
+    const p = createChunkPlan({ chunk: 10, duration: 300 })
+    p.converted(0, 10)
+    for (let i = 0; i < RETRIES; i++) expect(p.failed(1, 'convert')).toEqual({ act: 'retry', delay: 0, restart: true })
+    expect(p.failed(1, 'convert')).toEqual({ act: 'silence', restart: true })
+  })
+  it('gives up when nothing ever converts, or too much in a row is lost', () => {
+    const none = createChunkPlan({ chunk: 10, duration: 300 })
+    for (let i = 0; i < RETRIES; i++) none.failed(0, 'convert')
+    expect(none.failed(0, 'convert')).toEqual({ act: 'fail' })
+    expect(createChunkPlan({ chunk: 10, duration: 300 }).failed(0, 'fatal')).toEqual({ act: 'fail' })
+    const lose = (p, i) => { for (let n = 0; n < RETRIES; n++) p.failed(i, 'convert'); return p.failed(i, 'convert').act }
+    const p = createChunkPlan({ chunk: 10, duration: 900 })
+    p.converted(0, 10)
+    for (let i = 1; i < MAX_LOST; i++) expect(lose(p, i)).toBe('silence')
+    p.converted(MAX_LOST, 10) // one good chunk starts the count over
+    for (let i = 1; i < MAX_LOST; i++) expect(lose(p, 20 + i)).toBe('silence')
+    expect(lose(p, 40)).toBe('fail')
+  })
+  it('missing bytes are waited for, however long it takes', () => {
+    const p = createChunkPlan({ chunk: 10, duration: 300 })
+    const d = Array.from({ length: 12 }, () => p.failed(3, 'read'))
+    expect(d.every(x => x.act === 'retry' && !x.restart)).toBe(true)
+    expect(d.slice(0, 3).map(x => x.delay)).toEqual([500, 1000, 2000])
+    expect(d.at(-1).delay).toBe(15000)
+    // and none of that waiting uses up the chunk's conversions
+    p.converted(0, 10)
+    for (let i = 0; i < RETRIES; i++) expect(p.failed(3, 'convert').act).toBe('retry')
+    expect(p.failed(3, 'convert').act).toBe('silence')
+  })
+})
+
+describe('createStreamGuard', () => {
+  it('reloads a stream that stops without an error, less and less often', () => {
+    const g = createStreamGuard({ first: 10, max: 30 })
+    const at = []
+    g.sample({ t: 1, playing: true, now: 0 }); g.sample({ t: 2, playing: true, now: 1 })
+    for (let now = 2; now < 100; now++) if (g.sample({ t: 2, playing: true, now })) at.push(now)
+    expect(at).toEqual([11, 31, 61, 91])
+    g.sample({ t: 3, playing: true, now: 100 })
+    expect(g.sample({ t: 3, playing: true, now: 109 })).toBe(false)
+    expect(g.sample({ t: 3, playing: true, now: 110 })).toBe(true)
+  })
+  it('leaves a paused or held element alone, and counts from when it plays again', () => {
+    const g = createStreamGuard({ first: 10 })
+    g.sample({ t: 1, playing: true, now: 0 })
+    expect(g.sample({ t: 1, playing: false, now: 50 })).toBe(false)
+    expect(g.sample({ t: 1, playing: true, now: 60 })).toBe(false)
+    expect(g.sample({ t: 1, playing: true, now: 69 })).toBe(false)
+    expect(g.sample({ t: 1, playing: true, now: 70 })).toBe(true)
+  })
+  it('an error is retried only once it had been playing, and only a few times without progress', () => {
+    const g = createStreamGuard({ errors: 2 })
+    expect(g.error()).toBe(null) // a format the browser cannot play
+    expect(g.played).toBe(false)
+    g.sample({ t: 5, playing: true, now: 0 }); g.sample({ t: 1, playing: true, now: 1 })
+    expect([g.played, g.place]).toEqual([false, 0]) // moving back is not playing
+    g.sample({ t: 2, playing: true, now: 2 })
+    expect([g.error(), g.error(), g.error()]).toEqual([1000, 2000, null])
+    g.sample({ t: 0, playing: true, now: 3 }); g.sample({ t: 60, playing: true, now: 4 })
+    expect(g.place).toBe(2)
+    expect(g.error()).toBe(null) // going back to its place after a reload is not progress
+    g.sample({ t: 61, playing: true, now: 5 })
+    expect(g.error()).toBe(1000)
+  })
+})
+
+describe('createSoundWatch', () => {
+  const run = (w, from, n, bytes, duration = 1000) => Array.from({ length: n }, (_, i) => w.sample({ t: from + i, bytes: bytes(i), duration })).filter(Boolean)
+  it('says nothing while sound is being decoded', () => {
+    expect(run(createSoundWatch(), 0, 100, i => i * 10)).toEqual([])
+  })
+  it('sound gone: a nudge, then converting', () => {
+    const w = createSoundWatch({ quiet: 10 })
+    run(w, 0, 5, i => i)
+    expect(run(w, 5, 11, () => 4)).toEqual(['nudge'])
+    expect(run(w, 16, 11, () => 4)).toEqual(['convert'])
+  })
+  it('a nudge that worked is forgotten', () => {
+    const w = createSoundWatch({ quiet: 10 })
+    run(w, 0, 12, () => 4)
+    run(w, 12, 3, i => 5 + i)
+    expect(run(w, 15, 12, () => 7)).toEqual(['nudge'])
+  })
+  it('seeks and pauses are not silence, nor is a soundtrack that ends before the picture', () => {
+    const w = createSoundWatch({ quiet: 10 })
+    expect([0, 100, 200, 200, 200, 50].map(t => w.sample({ t, bytes: 1, duration: 1000 })).filter(Boolean)).toEqual([])
+    expect(run(createSoundWatch({ quiet: 10 }), 950, 40, () => 1)).toEqual([])
+    expect(run(createSoundWatch({ quiet: 10 }), 950, 12, () => 1, NaN)).toEqual(['nudge'])
+  })
+})

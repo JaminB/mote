@@ -11,6 +11,7 @@ import { subtitlesFor, artworkFor, hintsUndecodableAudio } from './naming.js'
 import { BUILDS, currentPlatform, downloadUrl, SOURCE } from './platform.js'
 import { bridgeNotice, NOTICE_TEXT, recheckMessage, PREF } from './onboard.js'
 import { pipeline, torrentLine, LABEL, AUDIO_AHEAD, startAt, rateChoices } from './stages.js'
+import { createStreamGuard, createSoundWatch } from './audioguard.js'
 import { KEY as PAIRING_KEY, library as bridgeLibrary, onLibrary } from './bridge.js'
 import { openIdb } from './idb.js'
 import { MANIFEST } from './db.js'
@@ -1910,8 +1911,31 @@ async function fillTheater (t, idx, kind) {
     mine.stall = false
     if (!mine.watch) mine.watch = setInterval(() => watchAudio(t, idx, v, mine), 1000)
   })
+  // A stream can stop delivering, with an error or without one: load it again where it was.
+  const reload = async (delay = 0) => {
+    const was = v.currentTime; const rate = v.playbackRate; const playing = !v.paused
+    let at = v.readyState ? was : mine.guard.place // nothing loaded: the element has lost its place
+    console.warn('stream lost: loading it again at', at)
+    mine.stall = true; mine.stallAt = Date.now()
+    await sleep(0)
+    const byBrowser = playing && v.paused // Chrome pauses a video with controls when it fails
+    await sleep(delay)
+    await engine.readyToStream().catch(() => {})
+    if (tv !== mine) return
+    if (v.currentTime !== was) at = v.currentTime // a seek while waiting wins, and so does a pause
+    // nor is it the viewer's pause when the converter holds the video to catch up
+    const go = byBrowser || (mine.player?.holding ? mine.player.want : !v.paused)
+    S.exact.set(key(t.infoHash, idx), at)
+    v.src = f.streamURL
+    v.playbackRate = rate
+    if (go) v.play().catch(() => {})
+  }
+  mine.guard = createStreamGuard()
+  mine.alive = setInterval(() => { if (mine.guard.sample({ t: v.currentTime, playing: mine.phase === 'playing' && !mine.seek && !v.paused && !v.ended && !v.error, now: Date.now() })) reload() }, 1000)
   v.addEventListener('error', () => {
-    mine.error = 'This browser cannot play .' + (f.name.split('.').pop() || '?') + ' files. Download to play elsewhere.'
+    const wait = mine.phase === 'playing' ? mine.guard.error() : null
+    if (wait != null) return void reload(wait)
+    mine.error = mine.guard.played ? 'Playback stopped: the file can no longer be read.' : 'This browser cannot play .' + (f.name.split('.').pop() || '?') + ' files. Download to play elsewhere.'
     tickTheater(mine)
   })
   v.addEventListener('loadedmetadata', () => {
@@ -1928,6 +1952,8 @@ async function fillTheater (t, idx, kind) {
     if (!mine.thumbed && v.currentTime > 3 && v.videoWidth) { mine.thumbed = true; captureThumb(t.infoHash, idx, v) }
   })
   v.addEventListener('ended', () => { lib.setProgress(t.infoHash, idx, v.duration, v.duration); if (around(t.infoHash, idx).next) step(1) })
+  await engine.readyToStream().catch(() => {})
+  if (tv !== mine) return
   v.src = url
   mine.stage.prepend(v)
   loadSubtitles(t, idx, v)
@@ -1976,7 +2002,12 @@ function watchAudio (t, idx, v, mine) {
   if (v.webkitAudioDecodedByteCount !== undefined) silent = v.webkitAudioDecodedByteCount === 0
   else if (v.mozHasAudio === false) silent = true
   else silent = hintsUndecodableAudio(t.files[idx]?.path)
-  if (!silent) { if (v.currentTime > 12) clearInterval(mine.watch); return }
+  if (!silent) {
+    if (v.webkitAudioDecodedByteCount === undefined) { if (v.currentTime > 12) clearInterval(mine.watch); return }
+    const act = (mine.sound ||= createSoundWatch()).sample({ t: v.currentTime, bytes: v.webkitAudioDecodedByteCount, duration: v.duration })
+    if (act === 'nudge') v.currentTime = Math.max(0, v.currentTime - 0.1)
+    if (act !== 'convert') return
+  }
   mine.autoTried = true; clearInterval(mine.watch)
   fixAudio(mine, false) // the loader comes back and says why
 }
@@ -2031,7 +2062,13 @@ async function fixAudio (mine, auto = false) {
     set({ phase: 'loader' })
     const player = new fx.PcmPlayer(source, v, set)
     mine.player = player
-    player.onFail = err => console.warn('fix audio', err) // the loader says so
+    // the loader says so; once it had been playing, offer converting again
+    player.onFail = err => {
+      console.warn('fix audio', err)
+      if (mine.player !== player || mine.fixing) return
+      mine.player = null; mine.autoTried = true
+      mine.fixBtn.textContent = 'fix audio'; mine.fixBtn.disabled = false
+    }
     // false: the loader starts playback once every step is done, not the player
     await player.start(false)
     ok = !player.closed
@@ -2087,7 +2124,7 @@ async function loadSubtitles (t, idx, v) {
 
 function disposeTheater () {
   if (!tv) return
-  clearInterval(tv.watch); clearInterval(tv.tick)
+  clearInterval(tv.watch); clearInterval(tv.tick); clearInterval(tv.alive)
   tv.abort?.abort()
   tv.player?.destroy()
   if (tv.fixing) import('./fixaudio.js').then(fx => fx.cancel())
@@ -2161,7 +2198,11 @@ audio.crossOrigin = 'anonymous'
 const dock = $('#dock')
 let dk = null
 
+let audioAsk = 0 // the latest request to play (or stop): an older one still waiting gives way
 async function playAudio (t, idx) {
+  const ask = ++audioAsk
+  await engine.readyToStream().catch(() => {})
+  if (ask !== audioAsk) return
   const hash = t.infoHash
   const e = lib.get(hash)
   const f = t.files[idx]
@@ -2171,6 +2212,7 @@ async function playAudio (t, idx) {
   S.rate.delete(key(hash, idx))
   setRate(asked ?? (playingBook() ? bookRate() : musicRate))
   if (!tv && !theater.hidden) closeTheater(false)
+  audioGuard = createStreamGuard()
   audio.src = f.streamURL
   const sk = key(hash, idx)
   const want = { exact: S.exact.get(sk), start: S.start.get(sk), saved: e?.pos?.[idx]?.[0] }
@@ -2242,11 +2284,38 @@ function stepAudio (d) {
   const n = aroundPlaying(S.play.hash, S.play.idx)[d < 0 ? 'prev' : 'next']
   if (n) openFile(n.h, n.i)
 }
-function stopAudio () { audio.pause(); audio.removeAttribute('src'); audio.load(); S.play = null; renderDock(); updateLive() }
+function stopAudio () { audioAsk++; audio.pause(); audio.removeAttribute('src'); audio.load(); S.play = null; renderDock(); updateLive() }
 audio.addEventListener('play', syncPlayIcon)
 audio.addEventListener('pause', syncPlayIcon)
 audio.addEventListener('ended', () => { if (S.play) { lib.setProgress(S.play.hash, S.play.idx, audio.duration, audio.duration); stepAudio(1) } })
-audio.addEventListener('error', () => { if (S.play) toast('This browser cannot play that audio format. Download it instead.', 'bad') })
+let audioGuard = createStreamGuard()
+// The stream stopped delivering: load it again where it was, at the same speed.
+async function reloadAudio (delay = 0) {
+  const was = audio.currentTime; const ask = audioAsk; const playing = !audio.paused
+  let at = audio.readyState ? was : audioGuard.place // nothing loaded: the element has lost its place
+  const { hash, idx } = S.play
+  const f = S.live.get(hash)?.files?.[idx]
+  if (!f) return
+  console.warn('stream lost: loading it again at', at)
+  await sleep(0)
+  const byBrowser = playing && audio.paused // some browsers pause an element that fails
+  await sleep(delay)
+  await engine.readyToStream().catch(() => {})
+  if (ask !== audioAsk || !S.play) return
+  if (audio.currentTime !== was) at = audio.currentTime // a seek, pause or speed chosen while waiting wins
+  const go = byBrowser || !audio.paused; const rate = audio.playbackRate
+  audio.onloadedmetadata = () => { audio.onloadedmetadata = null; audio.currentTime = at }
+  audio.src = f.streamURL
+  audio.playbackRate = rate
+  if (go) audio.play().catch(() => {})
+}
+setInterval(() => { if (S.play && audioGuard.sample({ t: audio.currentTime, playing: !audio.paused && !audio.ended && !audio.seeking && !audio.error, now: Date.now() })) reloadAudio() }, 1000)
+audio.addEventListener('error', () => {
+  if (!S.play) return
+  const wait = audioGuard.error()
+  if (wait != null) return void reloadAudio(wait)
+  toast(audioGuard.played ? 'Playback stopped: the file can no longer be read.' : 'This browser cannot play that audio format. Download it instead.', 'bad')
+})
 let audioSaved = 0
 audio.addEventListener('timeupdate', () => {
   if (!dk || !S.play) return
@@ -3271,7 +3340,7 @@ if (workerSupported({ serviceWorker: 'serviceWorker' in navigator, secure: windo
     if (urls.length) (await sw.ready).active?.postMessage({ type: 'mote:warm', urls })
     // a tab left open for days still learns about a new worker when it comes back into view
     let checked = Date.now()
-    addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - checked > 3600e3) { checked = Date.now(); reg.update().catch(() => {}) } })
+    addEventListener('visibilitychange', () => { if (!document.hidden && !S.play && !tv && Date.now() - checked > 3600e3) { checked = Date.now(); reg.update().catch(() => {}) } })
   }).catch(err => console.warn('service worker', err))
 }
 function renderUpdate () {

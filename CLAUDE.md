@@ -159,6 +159,7 @@ js/stages.js    the loader steps (start, seek) + torrent status words (tested)
 js/cache.js     bridge cache: file/torrent states, warm/keep actions, have ranges, words (tested)
 js/engine.js    WebTorrent / bridge switch                    (browser-bound)
 js/bridge.js    makes the bridge look like WebTorrent         (browser-bound)
+js/audioguard.js  keeping sound going: chunk retries and converter restarts, stream reloads, vanished sound (tested)
 js/fixaudio.js  ffmpeg.wasm chunked PCM audio for AC3/DTS     (browser-bound)
 js/app.js, ui.js  routing, views, theater, dock, plugin glue   (browser-bound)
 js/plugin-zip.js       zip reader/writer with the package limits      (tested)
@@ -267,6 +268,11 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   to single-feature movies, a show's episodes, a single episode, albums, audiobooks and single tracks;
   anything else keeps what file names say.
 
+* Long playback: the vendored ffmpeg.wasm leaks on every run and dies on the 122nd (`CORE_CHUNKS` restarts it
+  at 50). That, gaps in a soundtrack, stalled reads, a stopped service worker and a lost stream were run in
+  headless Chrome with generated files. Never run: a real audio device being unplugged or interrupted, other
+  browsers, a phone, and recovery with the bridge. A bridge that was restarted has a new address, so a page
+  paired with the old one cannot recover its stream.
 * Fix audio, the bridge pairing flow and playback have only been verified by hand in Chrome.
   There is no automated browser (e2e) test yet; adding Playwright is the next quality step.
 * Bridge builds: file names in `.github/workflows/bridge-release.yml` and `js/platform.js` must match

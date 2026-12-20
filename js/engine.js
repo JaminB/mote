@@ -53,6 +53,17 @@ export function getClient () {
   return clientP
 }
 
+// WebTorrent tells its worker once per page load that this browser cancels streams properly. The browser
+// stops an idle worker and starts it again at will, and a deploy replaces it: the new one has forgotten, and
+// then drops every stream that is not read for 5 s, which is what a player with a full buffer looks like.
+// Playback then stops for good where the buffer ends. So tell it again before each stream, and when it changes.
+export async function readyToStream () {
+  if (mode === 'bridge' || !clientP || !navigator.serviceWorker?.controller) return
+  const told = fetch(new URL('webtorrent/cancel/', (await registerWorker()).scope)).then(r => r.body?.cancel())
+  await Promise.race([told.catch(() => {}), new Promise(resolve => setTimeout(resolve, 1000))])
+}
+if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('controllerchange', () => { readyToStream().catch(() => {}) })
+
 const opts = extra => ({
   announce: DEFAULT_WS_TRACKERS,
   deselect: true,
