@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { fmtUptime, summary, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, pillTitle, LIMITS, GB } from '../js/bridgeinfo.js'
+import { fmtDec, overLan, fmtUptime, summary, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, pillTitle, LIMITS, GB } from '../js/bridgeinfo.js'
 
 const info = (o = {}) => ({
   version: '0.5.0', os: 'windows', arch: 'x86_64', uptime: 8040, port: 50123,
@@ -14,6 +14,18 @@ const info = (o = {}) => ({
   ...o
 })
 
+describe('fmtDec: the same decimal units as the fields', () => {
+  it.each([[0, '0 B'], [-1, '0 B'], [NaN, '0 B'], [Infinity, '0 B'], [999, '999 B'], [1000, '1.0 KB'], [2e6, '2.0 MB'], [20e9, '20.0 GB'], [150e9, '150 GB'], [3e15, '3.0 PB'], [5e18, '5000 PB']])('%s -> %s', (n, out) => expect(fmtDec(n)).toBe(out))
+})
+
+describe('overLan', () => {
+  it.each([
+    [{ protocol: 'http:', hostname: '192.168.1.20' }, true], [{ protocol: 'http:', hostname: '127.0.0.1' }, false],
+    [{ protocol: 'https:', hostname: '10.0.0.2' }, false], [{ protocol: 'http:', hostname: 'localhost' }, false],
+    [{ protocol: 'http:' }, false], [null, false]
+  ])('%o -> %s', (loc, out) => expect(overLan(loc)).toBe(out))
+})
+
 describe('fmtUptime', () => {
   it.each([[0, '0 s'], [40, '40 s'], [300, '5 min'], [8040, '2 h 14 min'], [277200, '3 d 5 h'], [-1, ''], [NaN, ''], [undefined, '']])('%s -> %s', (s, out) => expect(fmtUptime(s)).toBe(out))
 })
@@ -22,7 +34,7 @@ describe('summary', () => {
   it('says what runs where', () => {
     const s = summary(info())
     expect([s.version, s.system, s.uptime, s.address, s.lanLink]).toEqual(['0.5.0', 'windows x64', '2 h 14 min', '127.0.0.1:50123 · this device only', null])
-    expect(s.figures.map(f => f.label + ' ' + f.value)).toEqual(['down 2.4 MB/s', 'up 1.0 KB/s', 'peers 12', 'torrents 2 live of 30', 'fetched 2.8 GB', 'sent 977 KB'])
+    expect(s.figures.map(f => f.label + ' ' + f.value)).toEqual(['down 2.5 MB/s', 'up 1.0 KB/s', 'peers 12', 'torrents 2 live of 30', 'fetched 3.0 GB', 'sent 1.0 MB'])
   })
   it('in lan mode, the address phones use', () => {
     const s = summary(info({ lan: { on: true, address: '192.168.1.20', sitePort: 8137 }, os: 'plan9', arch: 'aarch64' }))
@@ -39,7 +51,7 @@ describe('summary', () => {
 
 describe('cacheMeter', () => {
   it('used of limit, warning when nearly full', () => {
-    expect(cacheMeter({ cache: { used: 5e9 } }, info())).toEqual({ text: '4.7 GB of 18.6 GB', fraction: 0.25, warn: false })
+    expect(cacheMeter({ cache: { used: 5e9 } }, info())).toEqual({ text: '5.0 GB of 20.0 GB', fraction: 0.25, warn: false })
     expect(cacheMeter({ cache: { used: 19e9 } }, info()).warn).toBe(true)
     expect(cacheMeter({ cache: { used: 30e9 } }, info()).fraction).toBe(1)
     expect(cacheMeter({ cache: { used: 1, limit: 4 } }, info({ cacheLimit: null })).fraction).toBe(0.25)
@@ -109,6 +121,13 @@ describe('restartPlan', () => {
     expect(r.changes).toBe('It starts again with: lan mode, peers per torrent.')
     expect(r.warning).toMatch(/any device on this network/)
     expect(r.effect).toMatch(/stays paired/)
+  })
+  it('a device on the network that turns LAN mode off is told it will lose the bridge', () => {
+    const off = info({ pending: ['lan'], settings: { ...info().settings, lan: false } })
+    const r = restartPlan(off, { remote: true })
+    expect([r.cutOff, /loses the bridge/.test(r.warning), /own computer/.test(r.effect)]).toEqual([true, true, true])
+    expect(restartPlan(off).cutOff).toBe(false)
+    expect(restartPlan(info({ pending: ['dht'] }), { remote: true }).cutOff).toBe(false)
   })
   it('no warning when LAN mode turns off, or nothing waits', () => {
     expect(restartPlan(info({ pending: ['lan'], settings: { ...info().settings, lan: false } })).warning).toBe(null)

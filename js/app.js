@@ -10,7 +10,7 @@ import { bookShelves, UNKNOWN_AUTHOR } from './books.js'
 import { subtitlesFor, artworkFor, hintsUndecodableAudio } from './naming.js'
 import { BUILDS, currentPlatform, downloadUrl, SOURCE } from './platform.js'
 import { bridgeNotice, NOTICE_TEXT, recheckMessage, PREF } from './onboard.js'
-import { summary as bridgeSummary, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, pillTitle } from './bridgeinfo.js'
+import { summary as bridgeSummary, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, pillTitle, overLan } from './bridgeinfo.js'
 import { pipeline, torrentLine, LABEL, AUDIO_AHEAD, startAt, rateChoices } from './stages.js'
 import { createStreamGuard, createSoundWatch } from './audioguard.js'
 import { KEY as PAIRING_KEY, library as bridgeLibrary, onLibrary } from './bridge.js'
@@ -3218,7 +3218,7 @@ function bridgePage () {
   const s = bridgeSummary(info)
   const meter = cacheMeter(C.state, info)
   const model = settingsModel(info)
-  const plan = restartPlan(info)
+  const plan = restartPlan(info, { remote: overLan(location) })
   const place = (label, path) => !!path && h('div', { class: 'bplace' }, h('dt', {}, label), h('dd', { class: 'mono' }, path))
   const latest = BR.latest
   return [
@@ -3266,13 +3266,13 @@ function bridgeField (f) {
   if (f.kind === 'toggle') {
     return h('div', { class: 'bfield' },
       h('label', { class: 'opt', for: id },
-        h('input', { id, type: 'checkbox', checked: f.input || null, disabled: f.locked || BR.busy === f.key || null, data: { k: id }, ...describe, onchange: ev => saveBridgeField(f.key, ev.target.checked) }),
+        h('input', { id, type: 'checkbox', checked: f.input || null, disabled: f.locked || !!BR.busy || null, data: { k: id }, ...describe, onchange: ev => saveBridgeField(f.key, ev.target.checked) }),
         f.label),
       note)
   }
   const input = h('input', {
     id, type: 'text', inputmode: 'decimal', value: f.input, placeholder: f.empty, autocomplete: 'off', size: 8,
-    disabled: f.locked || null, 'aria-invalid': err ? 'true' : null, data: { k: id }, ...describe,
+    disabled: f.locked || !!BR.busy || null, 'aria-invalid': err ? 'true' : null, data: { k: id }, ...describe,
     onchange: ev => saveBridgeField(f.key, ev.target.value),
     onkeydown: ev => { if (ev.key === 'Enter') { ev.preventDefault(); saveBridgeField(f.key, ev.target.value) } }
   })
@@ -3286,6 +3286,7 @@ async function saveBridgeField (key, raw) {
   if (r.error) { BR.errors[key] = r.error; showBridge({ quiet: true }); return }
   delete BR.errors[key]
   if (BR.info?.settings?.[key] === r.value) { showBridge({ quiet: true }); return }
+  if (BR.busy) return // one save at a time (the bridge applies them one by one too)
   BR.busy = key
   try {
     BR.info = await engine.saveBridgeSettings({ [key]: r.value })
@@ -3298,15 +3299,17 @@ async function saveBridgeField (key, raw) {
 }
 
 function askRestart () {
-  const plan = restartPlan(BR.info)
+  const plan = restartPlan(BR.info, { remote: overLan(location) })
   confirmBox('restart the bridge?', [h('p', {}, plan.changes), plan.warning && h('p', { class: 'notice' }, plan.warning), h('p', {}, plan.effect)].filter(Boolean),
-    [{ label: 'restart', run: restartNow }])
+    [{ label: 'restart', run: () => restartNow(plan.cutOff) }])
 }
 
-async function restartNow () {
+async function restartNow (cutOff) {
   const before = BR.info?.started
   BR.restarting = true; showBridge({ quiet: true })
   try { await engine.restartBridge() } catch (e) { BR.restarting = false; toast(bridgeError(e.status, e.message), 'bad'); showBridge({ quiet: true }); return }
+  // it now listens on its own computer only: nothing to wait for from here
+  if (cutOff) { BR.restarting = false; toast('The bridge restarted for its own computer only. This device no longer reaches it.'); return }
   // the same port and token come back; wait for an answer from the new process
   const until = Date.now() + 45000
   while (Date.now() < until) {

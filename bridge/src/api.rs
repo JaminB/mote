@@ -722,21 +722,23 @@ async fn settings_put(State(app): S, body: Bytes) -> Response {
             "settings need a persistent data directory (not with --no-cache)",
         );
     };
-    let next = {
-        let cur = cell.lock().unwrap().clone();
-        match cur.patch(&body, app.locks) {
+    // one change at a time, from read to file to memory: two quick saves must not both start from the
+    // same old settings (or write settings.json.tmp at once). Nothing in here awaits.
+    {
+        let mut cur = cell.lock().unwrap();
+        let next = match cur.patch(&body, app.locks) {
             Ok(n) => n,
             Err(m) => return jerr(StatusCode::BAD_REQUEST, m),
+        };
+        if let Err(e) = crate::settings::save(&app.store.dirs.data, &next) {
+            return jerr(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("saving settings: {e}"),
+            );
         }
-    };
-    if let Err(e) = crate::settings::save(&app.store.dirs.data, &next) {
-        return jerr(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("saving settings: {e}"),
-        );
+        *cur = next;
+        apply_live(&app, &cur);
     }
-    *cell.lock().unwrap() = next.clone();
-    apply_live(&app, &next);
     Json(info_json(&app)).into_response()
 }
 

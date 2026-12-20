@@ -1,7 +1,7 @@
 // The bridge page: what the running bridge reports (GET /bridge, bridge/API.md) in words, its settings as
 // form fields, and the checks a value passes before it is sent. Pure; app.js draws it. The bridge checks
 // every value again (bridge/src/settings.rs): these bounds must match its own.
-import { fmtBytes, fmtSpeed, plural } from './format.js'
+import { plural } from './format.js'
 
 export const GB = 1e9
 export const MB = 1e6
@@ -12,6 +12,22 @@ export const LIMITS = {
   peerLimit: { min: 5, max: 500 }
 }
 export const DEFAULT_CACHE = 20 * GB
+
+/**
+ * Sizes in decimal units (1 GB = 10^9 bytes) on this page only: the settings are typed in GB and
+ * MB/s, so the figures beside them must use the same units (a 2 MB/s limit reads 2.0 MB/s, not 1.9).
+ */
+export function fmtDec (n) {
+  if (!(n > 0) || !isFinite(n)) return '0 B'
+  const u = ['B', 'KB', 'MB', 'GB', 'TB', 'PB']
+  const i = Math.min(u.length - 1, Math.floor(Math.log10(n) / 3))
+  const v = n / 1000 ** i
+  return i === 0 ? `${Math.round(v)} B` : `${v >= 100 ? Math.round(v) : v.toFixed(1)} ${u[i]}`
+}
+const fmtRate = n => fmtDec(n) + '/s'
+
+/** The page reached the bridge over the network (a plain-http IPv4 address other than loopback). */
+export const overLan = loc => loc?.protocol === 'http:' && /^\d+\.\d+\.\d+\.\d+$/.test(loc.hostname || '') && loc.hostname !== '127.0.0.1'
 
 /** Seconds -> "3 d 4 h", "2 h 14 min", "5 min", "40 s". */
 export function fmtUptime (s) {
@@ -38,12 +54,12 @@ export function summary (info) {
     address: info.lan?.on ? `all networks · port ${info.port}` : `127.0.0.1:${info.port} · this device only`,
     lanLink: info.lan?.on && info.lan.address ? `http://${info.lan.address}${info.lan.sitePort ? ':' + info.lan.sitePort : ''}` : null,
     figures: [
-      { label: 'down', value: fmtSpeed(t.down || 0) },
-      { label: 'up', value: fmtSpeed(t.up || 0) },
+      { label: 'down', value: fmtRate(t.down || 0) },
+      { label: 'up', value: fmtRate(t.up || 0) },
       { label: 'peers', value: String(t.peers || 0) },
       { label: 'torrents', value: n.live ? `${n.live} live of ${n.known || 0}` : String(n.known || 0) },
-      { label: 'fetched', value: fmtBytes(t.fetched || 0) },
-      { label: 'sent', value: fmtBytes(t.uploaded || 0) }
+      { label: 'fetched', value: fmtDec(t.fetched || 0) },
+      { label: 'sent', value: fmtDec(t.uploaded || 0) }
     ]
   }
 }
@@ -52,9 +68,9 @@ export function summary (info) {
 export function cacheMeter (state, info) {
   const used = state?.cache?.used || 0
   const limit = info.cacheLimit || state?.cache?.limit || null
-  if (!info.persistent || !limit) return { text: `${fmtBytes(used)} · deleted when the bridge stops`, fraction: null }
+  if (!info.persistent || !limit) return { text: `${fmtDec(used)} · deleted when the bridge stops`, fraction: null }
   const f = Math.min(1, used / limit)
-  return { text: `${fmtBytes(used)} of ${fmtBytes(limit)}`, fraction: f, warn: f > 0.9 }
+  return { text: `${fmtDec(used)} of ${fmtDec(limit)}`, fraction: f, warn: f > 0.9 }
 }
 
 const sizeWords = n => n >= GB ? `${+(n / GB).toFixed(2)} GB` : `${Math.round(n / MB)} MB`
@@ -139,14 +155,22 @@ export function parseField (key, raw) {
   return { value: n }
 }
 
-/** The restart dialog: what changes, and a plain warning when the bridge will open to the network. */
-export function restartPlan (info) {
+/**
+ * The restart dialog: what changes, and a plain warning when the bridge will open to the network, or
+ * when this device (remote: it reaches the bridge over the network) will lose it.
+ */
+export function restartPlan (info, { remote = false } = {}) {
   const pending = (info.pending || []).map(k => FIELDS[k]?.label || k)
-  const lanOn = (info.pending || []).includes('lan') && info.settings?.lan
+  const lanChange = (info.pending || []).includes('lan')
+  const lanOn = lanChange && !!info.settings?.lan
+  const cutOff = remote && lanChange && !lanOn
   return {
     changes: pending.length ? `It starts again with: ${pending.join(', ')}.` : 'Nothing waits for a restart; it starts again as it is.',
-    warning: lanOn ? 'LAN mode will be on: any device on this network that has the bridge’s link can use it.' : null,
-    effect: 'Playback pauses for a few seconds. This page stays paired.'
+    warning: lanOn
+      ? 'LAN mode will be on: any device on this network that has the bridge’s link can use it.'
+      : cutOff ? 'LAN mode will be off, so this device loses the bridge. Use Mote on the bridge’s own computer to turn it on again.' : null,
+    effect: cutOff ? 'The bridge keeps running on its own computer.' : 'Playback pauses for a few seconds. This page stays paired.',
+    cutOff
   }
 }
 

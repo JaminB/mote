@@ -122,8 +122,14 @@ fn sweep_stale(tmp: &std::path::Path) {
     }
 }
 
-#[tokio::main]
-async fn main() -> anyhow_free::Result {
+/// What a restart hands from the old process to the new one, once the old one is fully stopped.
+struct Restart {
+    port: u16,
+    token: String,
+    lock: Option<std::fs::File>,
+}
+
+fn main() -> anyhow_free::Result {
     if std::env::args().any(|a| a == "--version" || a == "-V") {
         println!(
             "mote-bridge {} (pairs with {SITE})",
@@ -131,6 +137,19 @@ async fn main() -> anyhow_free::Result {
         );
         return Ok(());
     }
+    let rt = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
+    let restart = rt.block_on(run());
+    // every task (housekeeping, librqbit's own, open file handles) ends with the runtime, before the
+    // data directory lock is released: the new process must never share the cache with this one
+    rt.shutdown_timeout(Duration::from_secs(10));
+    if let Some(r) = restart? {
+        drop(r.lock);
+        relaunch(r.port, &r.token)?;
+    }
+    Ok(())
+}
+
+async fn run() -> Result<Option<Restart>, String> {
     let site = arg("--site").unwrap_or_else(|| SITE.to_string());
     let site = site.trim_end_matches('/').to_string();
     let origin = {
@@ -263,11 +282,7 @@ async fn main() -> anyhow_free::Result {
     if !persistent {
         let _ = std::fs::remove_dir_all(&dirs.cache);
     }
-    if restart {
-        drop(lock); // the new process takes the data directory over
-        relaunch(port, &token)?;
-    }
-    Ok(())
+    Ok(restart.then_some(Restart { port, token, lock }))
 }
 
 /// Start this same program again, from the same path, with the arguments it was started with
