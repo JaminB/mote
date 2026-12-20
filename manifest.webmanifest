@@ -25,7 +25,8 @@
     "params": { "title": "title", "text": "text", "url": "url" }
   },
   "file_handlers": [
-    { "action": "./", "accept": { "application/x-bittorrent": [".torrent"] } }
+    { "action": "./", "accept": { "application/x-bittorrent": [".torrent"] } },
+    { "action": "./", "accept": { "application/x-mote-library": [".mote"] } }
   ],
   "launch_handler": { "client_mode": ["focus-existing", "auto"] }
 }

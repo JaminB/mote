@@ -1,0 +1,338 @@
+// What importing a library file would do, and every word the backup page shows about it. Pure:
+// app.js only draws these models (rule 3), library.js applies the batches.
+//
+// Add mode merges and never removes. Where both sides have a torrent, the copy changed more recently
+// (its `u`, docs.js) is the base, and what each side learned per file is combined: watched marks,
+// resume points, learned tags, edits, plugin notes. That is finer than the sync's whole-document
+// last-writer-wins and needs no question to the user. Replace mode makes the library the file.
+import { wins, canon } from './docs.js'
+import { select, countParts } from './libfile.js'
+import { plural, fmtBytes } from './format.js'
+import { compareVersions } from './plugin-manifest.js'
+import { plainName } from './plugin-page.js'
+
+export const TRACKER_CAP = 50
+export const LIST_MAX = 50
+const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v)
+const num = n => n.toLocaleString('en-US')
+
+/* ------------------------------------------------------------------ merging */
+
+const PICTURE_KEYS = ['th']
+function withoutArt (e) {
+  const r = { ...e }
+  for (const k of PICTURE_KEYS) delete r[k]
+  if (Array.isArray(r.files)) r.files = r.files.map(f => { const x = { ...f }; delete x.th; delete x.tr; return x })
+  return r
+}
+export const hasPictures = e => !!(e?.th || (Array.isArray(e?.files) && e.files.some(f => f?.th)))
+function emptyOut (e) {
+  for (const k of ['pos', 'w', 'ov', 'pa']) if (k in e && !(isObj(e[k]) && Object.keys(e[k]).length)) delete e[k]
+  if (Array.isArray(e.files)) for (const f of e.files) if ('x' in f && !(isObj(f.x) && Object.keys(f.x).length)) delete f.x
+  return e
+}
+// How two entries compare: without the stamp, pictures and empty containers.
+const norm = e => { const r = emptyOut(withoutArt(e)); delete r.u; return r }
+
+/** Section 4 of the design: local and incoming are v2 entries of one torrent -> the merged entry, no `u`. */
+export function mergeEntry (local, incoming) {
+  const inWins = wins(incoming, local)
+  const base = structuredClone(inWins ? incoming : local)
+  const other = structuredClone(inWins ? local : incoming)
+  const out = { ...other, ...base }
+  delete out.u
+  const pos = [local.added, incoming.added].filter(v => typeof v === 'number' && v > 0)
+  if (pos.length) out.added = Math.min(...pos)
+  out.opened = Math.max(local.opened || 0, incoming.opened || 0)
+  if (Array.isArray(base.tr) || Array.isArray(other.tr)) out.tr = [...new Set([...(base.tr || []), ...(other.tr || [])])].slice(0, TRACKER_CAP)
+  if (Array.isArray(base.files) && Array.isArray(other.files) && base.files.length === other.files.length) {
+    out.files = base.files.map((f, i) => {
+      const x = { ...other.files[i]?.x, ...f.x }
+      return Object.keys(x).length ? { ...f, x } : f
+    })
+  } else out.files = base.files ?? other.files
+  if (!out.files) delete out.files
+  const w = { ...other.w }
+  for (const [k, at] of Object.entries(base.w || {})) if (!(at <= w[k])) w[k] = at
+  out.w = w
+  const p = { ...other.pos }
+  for (const [k, v] of Object.entries(base.pos || {})) if (!(p[k] && p[k][2] > v[2])) p[k] = v
+  // finishing a file clears its resume point (library.js setProgress): a mark as new or newer wins
+  for (const k of Object.keys(p)) if (w[k] != null && w[k] >= p[k][2]) delete p[k]
+  out.pos = p
+  out.ov = { ...other.ov, ...base.ov }
+  out.pa = { ...other.pa, ...base.pa }
+  return emptyOut(out)
+}
+
+/** The words for what changed from `a` to `b` (both v2 entries, compared without pictures). */
+export function whatDiffers (a, b) {
+  const x = norm(a); const y = norm(b)
+  const diff = k => canon(x[k]) !== canon(y[k])
+  const out = []
+  if (diff('n')) out.push('name')
+  const list = e => Array.isArray(e.files) ? e.files.map(f => [f.p, f.l]) : null
+  if (canon(list(x)) !== canon(list(y))) out.push('file list')
+  if (diff('pos') || diff('w')) out.push('progress')
+  if (diff('ov')) out.push('edits')
+  // learned tags count as details only where the file lists are the same (else the list is what changed)
+  const sameList = canon(list(x)) === canon(list(y))
+  const rest = e => { const r = { ...e, files: sameList && Array.isArray(e.files) ? e.files.map(f => f.x || null) : null }; for (const k of ['n', 'pos', 'w', 'ov']) delete r[k]; return r }
+  if (canon(rest(x)) !== canon(rest(y))) out.push('details')
+  return out
+}
+
+// A file entry's pictures put onto the merged entry (add mode, when this browser has none for it).
+function takePictures (merged, incoming) {
+  const out = { ...merged }
+  if (incoming.th) out.th = incoming.th
+  if (Array.isArray(out.files) && Array.isArray(incoming.files) && out.files.length === incoming.files.length) {
+    out.files = out.files.map((f, i) => {
+      const g = incoming.files[i]
+      return g?.th ? { ...f, th: g.th } : Number.isInteger(g?.tr) ? { ...f, tr: g.tr } : f
+    })
+  }
+  return out
+}
+
+/* ------------------------------------------------------------------ the plan */
+
+const BUCKET = { movie: 'movies', video: 'movies', series: 'shows', album: 'music', music: 'music', track: 'music', audiobook: 'audiobooks' }
+/** The catalog's kinds -> the five words of the summary. */
+export function kindCounts (kinds) {
+  const out = { movies: 0, shows: 0, music: 0, audiobooks: 0, other: 0 }
+  for (const k of kinds) out[BUCKET[k] || 'other']++
+  return out
+}
+const KIND_WORDS = { movies: ['movie', 'movies'], shows: ['show', 'shows'], music: ['album', 'albums'], audiobooks: ['audiobook', 'audiobooks'], other: ['other', 'other'] }
+/** '148 movies · 12 shows · 31 albums': kinds with nothing left out. */
+export const kindsLine = k => Object.keys(KIND_WORDS).filter(x => k[x] > 0).map(x => num(k[x]) + ' ' + KIND_WORDS[x][k[x] === 1 ? 0 : 1]).join(' · ')
+
+const nameOf = e => plainName(e.n) || 'Waiting for metadata ' + e.h.slice(0, 8)
+const noU = e => { const r = { ...e }; delete r.u; return r }
+
+/**
+ * local, file: v2 payloads (local without pictures is enough). opts.mode: 'add' | 'replace';
+ * opts.parts: { progress, edits, art } taken from the file (missing = taken); hasArt(h): this browser
+ * has pictures for the torrent; kindOf(entry): its catalog kind.
+ */
+export function plan (local, file, { mode = 'add', parts = {}, hasArt = () => false, kindOf = () => 'other' } = {}) {
+  const take = { progress: parts.progress !== false, edits: parts.edits !== false, art: parts.art !== false }
+  const incoming = select(file, take)
+  const here = new Map((local.items || []).map(e => [e.h, e]))
+  const inFile = new Set(incoming.items.map(e => e.h))
+  const adds = []; const updates = []; let same = 0
+  for (const inc of incoming.items) {
+    const loc = here.get(inc.h)
+    if (!loc) { adds.push({ h: inc.h, name: nameOf(inc), kind: kindOf(inc), entry: noU(inc) }); continue }
+    if (mode === 'replace') {
+      // the library becomes the file; a part not taken from it stays as it is here
+      const entry = noU(withoutArt(inc))
+      if (!take.progress) { delete entry.pos; delete entry.w; if (loc.pos) entry.pos = loc.pos; if (loc.w) entry.w = loc.w }
+      if (!take.edits) { delete entry.ov; if (loc.ov) entry.ov = loc.ov }
+      const art = take.art && hasPictures(inc)
+      updates.push({ h: inc.h, name: nameOf(inc), what: [...whatDiffers(loc, entry), ...(art ? ['thumbnails'] : [])], entry: art ? takePictures(entry, inc) : emptyOut(entry), takesArt: art })
+      continue
+    }
+    const merged = mergeEntry(loc, inc)
+    const takesArt = take.art && !hasArt(inc.h) && hasPictures(inc)
+    const what = whatDiffers(loc, merged)
+    if (takesArt) what.push('thumbnails')
+    if (!what.length) { same++; continue }
+    updates.push({ h: inc.h, name: nameOf(merged), what, entry: takesArt ? takePictures(merged, inc) : withoutArt(merged), takesArt })
+  }
+  const outside = [...here.values()].filter(e => !inFile.has(e.h)).map(e => ({ h: e.h, name: nameOf(e) }))
+  let cols
+  if (take.edits && incoming.cols?.length) {
+    if (mode === 'replace' || !local.cols?.length) cols = incoming.cols
+  } else if (mode === 'replace' && take.edits) cols = []
+  return {
+    mode,
+    adds,
+    updates,
+    same,
+    removes: mode === 'replace' ? outside : [],
+    outside: outside.length,
+    cols,
+    kinds: kindCounts(file.items.map(kindOf)),
+    total: file.items.length
+  }
+}
+
+/** What library.js applyImport takes. */
+export const batchOf = p => ({ put: [...p.adds.map(a => a.entry), ...p.updates.map(u => u.entry)], remove: p.removes.map(r => r.h), cols: p.cols })
+/** The torrents undo must copy (with pictures) before the import. */
+export const touchedHashes = p => [...p.updates.map(u => u.h), ...p.removes.map(r => r.h)]
+/** before: snapshot({ only: touchedHashes(plan) }); stamps: applyImport's. */
+export const undoOf = (p, before, stamps) => ({ put: before.items, remove: p.adds.map(a => a.h), cols: p.cols !== undefined ? before.cols : undefined, stamps })
+/**
+ * The batch that puts back what an import changed, leaving out every torrent changed since (its stamp
+ * moved: something was played or edited). currentU(h): the stamp now, of an entry or its tombstone.
+ */
+export function undoBatch (undo, currentU) {
+  let skipped = 0
+  const put = []; const remove = []
+  for (const e of undo.put) { if (currentU(e.h) === undo.stamps.get(e.h)) put.push(e); else skipped++ }
+  for (const h of undo.remove) {
+    const u = currentU(h)
+    if (u === undo.stamps.get(h)) remove.push(h)
+    else if (u !== undefined) skipped++ // removed since: nothing to undo, quietly
+  }
+  return { put, remove, cols: undo.cols, skipped }
+}
+
+/** Will this import fit in the index's storage? usage: library.js usage(). -> 'ok' | 'tight' */
+export function fits (usage, p) {
+  const per = usage.count ? Math.max(600, usage.bytes / usage.count) : 600
+  return usage.bytes + p.adds.length * per > 0.9 * usage.limit ? 'tight' : 'ok'
+}
+
+/* -------------------------------------------------------------------- words */
+
+export const IO_TEXT = {
+  intro: 'A library file holds your torrents, where you stopped, your edits, thumbnails and plugins. Keep it as a copy, or open it in another browser to move.',
+  shared: ' Browsers paired with the same bridge already share this library.',
+  never: 'Never in the file: the bridge pairing, this browser’s settings, anything on disk.',
+  reads: 'Reads .mote files and older mote-library.json files. Nothing changes until you have seen what is in the file.',
+  nothing: 'Nothing to export yet.',
+  pluginsHint: 'Settings can hold keys you typed in. Leave this out of a file you give to someone else.',
+  tooBig: 'This file would be too large to import again (64 MB at most). Leave out thumbnails.',
+  readOnly: 'This library was written by a newer version of Mote. Reload the page to update it, then import.',
+  changed: 'The library changed while this was open. The numbers are updated: check them and press again.',
+  tight: 'This browser may not have room for all of it. If it does not fit, nothing is changed.',
+  noDetail: 'File lists and thumbnails are not kept between visits here, so only part of this file will stay.',
+  newer: 'Made by a newer version of Mote: anything this version does not know is left out.',
+  backupFailed: 'The backup could not be made, so nothing was replaced.',
+  full: 'Not imported: this browser’s storage is full. Nothing was changed. Leave out thumbnails, or remove torrents first.',
+  fullStuck: 'Not imported: this browser’s storage is full. Reload the page; what was saved before is still there.',
+  undoNote: 'Undo stays here until you reload or leave Mote.',
+  pluginsLead: 'Plugins are never installed with an import. Review each one.',
+  settingsTitle: 'use the file’s settings?',
+  modeAdd: 'Nothing here is removed. Where both have a torrent, the newer copy is kept and progress from both is combined.',
+  oneAtATime: name => `One library file at a time. Opening ${name}.`,
+  reading: name => `Reading ${name}…`,
+  importing: (n, total) => `Importing ${num(n)} of ${num(total)}…`,
+  saved: name => `Saved ${name} to your downloads.`,
+  buildFailed: msg => `The file could not be made: ${msg}.`,
+  settingsBody: name => `Replaces ${name}’s current settings with the ones in the file.`
+}
+
+/** The export rows: label, count and size of each part, and whether it can be chosen. m: measure(). */
+export function exportRows (m) {
+  const row = (id, label, part, fixed = false) => ({ id, label, n: part.n, count: part.n ? num(part.n) : '0', size: part.n ? fmtBytes(part.bytes) : '—', off: !part.n, fixed })
+  return [
+    row('torrents', 'torrents and file lists', m.torrents, true),
+    row('progress', 'progress and watched', m.progress),
+    row('edits', 'edits', m.edits),
+    row('art', 'thumbnails', m.art),
+    { ...row('plugins', 'plugins and their settings', m.plugins), hint: IO_TEXT.pluginsHint }
+  ]
+}
+/** The save button's label. bytes: the packed file's length, or null while it is being made. */
+export const saveLabel = bytes => bytes == null ? 'preparing…' : 'save file · ' + fmtBytes(bytes)
+
+const list = items => ({ names: items.slice(0, LIST_MAX).map(x => x.text), more: items.length > LIST_MAX ? `and ${num(items.length - LIST_MAX)} more` : null })
+const WHAT_WORDS = { name: 'names on', 'file list': 'file lists on', progress: 'progress on', edits: 'edits on', details: 'details on', thumbnails: 'thumbnails for' }
+
+function madeWords (meta) {
+  if (meta.legacy || !meta.made) return 'older format'
+  return 'made ' + new Date(meta.made).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })
+}
+
+/**
+ * Every string of the preview. meta: unpack()'s, with `dropped`; fileCounts: countParts() of the
+ * file; localParts: { progress, edits } this library has data for; status: { detail, readOnly }.
+ */
+export function previewModel (p, meta, { fileName = '', fileBytes = 0, fileCounts = { progress: 0, edits: 0, art: 0 }, localParts = {}, tight = false, detail = 'idb' } = {}) {
+  const rows = []
+  const updWords = Object.keys(WHAT_WORDS).map(w => [w, p.updates.filter(u => u.what.includes(w)).length]).filter(([, n]) => n).map(([w, n]) => WHAT_WORDS[w] + ' ' + num(n)).join(' · ')
+  if (p.adds.length) rows.push({ verb: 'add', n: num(p.adds.length), words: 'new here', ...list(p.adds.map(a => ({ text: a.name }))) })
+  if (p.mode === 'replace') {
+    if (p.updates.length) rows.push({ verb: 'replace', n: num(p.updates.length), words: 'with the file’s copy', ...list(p.updates.map(u => ({ text: u.name }))) })
+    if (p.removes.length) rows.push({ verb: 'remove', n: num(p.removes.length), words: 'not in the file', bad: true, ...list(p.removes.map(r => ({ text: r.name }))) })
+  } else {
+    if (p.updates.length) rows.push({ verb: 'update', n: num(p.updates.length), words: updWords, ...list(p.updates.map(u => ({ text: u.name + ' — ' + u.what.join(', ') }))) })
+    if (p.same) rows.push({ verb: 'leave', n: num(p.same), words: 'already the same', names: null, more: null })
+  }
+  const n = p.adds.length + p.updates.length
+  const nothing = p.mode === 'add' && n === 0
+  const dropped = meta.dropped || {}
+  const left = [dropped.pictures && plural(dropped.pictures, 'picture'), dropped.trackers && plural(dropped.trackers, 'tracker'), dropped.plugins && plural(dropped.plugins, 'plugin')].filter(Boolean)
+  const notices = []
+  if (p.mode === 'replace' && localParts.progress && !meta.parts.includes('progress')) notices.push('This file has no progress or watched marks. Replacing removes yours.')
+  if (p.mode === 'replace' && localParts.edits && !meta.parts.includes('edits')) notices.push('This file has no edits. Replacing removes yours.')
+  if (detail !== 'idb') notices.push(IO_TEXT.noDetail)
+  if (tight) notices.push(IO_TEXT.tight)
+  const take = [
+    fileCounts.progress > 0 && { id: 'progress', label: 'progress and watched', count: plural(fileCounts.progress, 'file').replace(/^\d+/, num(fileCounts.progress)) },
+    fileCounts.edits > 0 && { id: 'edits', label: 'edits', count: plural(fileCounts.edits, 'file').replace(/^\d+/, num(fileCounts.edits)) },
+    fileCounts.art > 0 && { id: 'art', label: 'thumbnails', count: num(fileCounts.art) }
+  ].filter(Boolean)
+  const removeWords = p.outside === 0 ? 'This library becomes the file.' : `This library becomes the file. ${plural(p.outside, 'torrent').replace(/^\d+/, num(p.outside))} here that ${p.outside === 1 ? 'is' : 'are'} not in the file ${p.outside === 1 ? 'is' : 'are'} removed.`
+  return {
+    name: plainName(fileName).slice(0, 80),
+    made: madeWords(meta),
+    size: fmtBytes(fileBytes),
+    newer: meta.newer ? IO_TEXT.newer : null,
+    total: plural(p.total, 'torrent').replace(/^\d+/, num(p.total)),
+    kinds: kindsLine(p.kinds),
+    left: left.length ? `Left out: ${left.length > 1 ? left.slice(0, -1).join(', ') + ' and ' + left.at(-1) : left[0]} that ${left.length === 1 && /^1 /.test(left[0]) ? 'was' : 'were'} not usable.` : null,
+    lead: nothing ? 'Everything in this file is already here.' : 'in this library it would',
+    rows,
+    take,
+    modes: [
+      { id: 'add', label: 'add to this library', words: IO_TEXT.modeAdd },
+      { id: 'replace', label: 'replace this library', words: removeWords }
+    ],
+    backupOffer: p.mode === 'replace',
+    notices,
+    button: p.mode === 'replace'
+      ? { label: 'replace library', disabled: false, danger: true }
+      : nothing ? { label: 'nothing to import', disabled: true, danger: false } : { label: 'import ' + plural(n, 'torrent').replace(/^\d+/, num(n)), disabled: false, danger: false }
+  }
+}
+
+/** The line after an import. undoable: the undo record is kept. */
+export function resultModel (p, undoable = true) {
+  const part = (n, w) => n ? num(n) + ' ' + w : null
+  const line = p.mode === 'replace'
+    ? 'Library replaced. ' + ([part(p.adds.length, 'added'), part(p.updates.length, 'replaced'), part(p.removes.length, 'removed')].filter(Boolean).join(' · ') || 'Nothing changed') + '.'
+    : 'Imported. ' + ([part(p.adds.length, 'added'), part(p.updates.length, 'updated')].filter(Boolean).join(' · ') || 'Nothing changed') + '.'
+  return { line, note: undoable ? IO_TEXT.undoNote : null, undo: undoable }
+}
+/** The line after an undo. skipped: undoBatch's. */
+export const undoneText = skipped => skipped ? `Undone, except ${plural(skipped, 'torrent')} that changed since the import.` : 'Undone. The library is as it was.'
+
+/* ------------------------------------------------------------------ plugins */
+
+/** A file's plugin entry checked through fromZip (r): the package it says it is? -> { ok, error } */
+export function zipCheck (entry, r) {
+  if (entry.error) return { ok: false, error: entry.error }
+  if (!r?.ok) return { ok: false, error: r?.errors?.[0] || 'the package could not be read' }
+  if (r.pkg.sha256 !== entry.sha256) return { ok: false, error: 'the package does not match its checksum' }
+  if (r.pkg.manifest.id !== entry.id) return { ok: false, error: 'the package is a different plugin' }
+  return { ok: true, error: null }
+}
+
+/**
+ * The rows of "plugins in this file". installed: host.list() rows; checks: Map(id -> zipCheck()).
+ * action: 'review' (the consent dialog), 'settings' (use the file's settings) or null.
+ */
+export function pluginRows (filePlugins, installed, checks) {
+  return filePlugins.map(e => {
+    const base = { id: e.id, key: 'io:' + e.id, name: plainName(e.name).slice(0, 80), version: plainName(e.version).slice(0, 32) }
+    const c = checks.get(e.id)
+    if (!c?.ok) return { ...base, text: 'failed the checks: ' + (c?.error || 'not checked'), action: null, failed: true }
+    const cur = installed.find(p => p.id === e.id)?.rec
+    if (!cur) return { ...base, text: 'not installed here', action: 'review' }
+    if (cur.sha256 === e.sha256) {
+      const differ = Object.entries(e.settings || {}).some(([k, v]) => cur.settings?.[k] !== v)
+      return { ...base, text: 'installed, same version', action: differ ? 'settings' : null }
+    }
+    const cmp = compareVersions(e.version, cur.version)
+    const text = cmp > 0 ? `newer than yours (${cur.version})` : cmp < 0 ? `older than yours (${cur.version})` : `a different copy of ${cur.version}`
+    return { ...base, text, action: 'review' }
+  })
+}
+
+export { countParts }

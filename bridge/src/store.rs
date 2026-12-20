@@ -47,7 +47,8 @@ pub struct Store {
     /// False with `--no-cache` (or when another bridge holds the directories): a temp dir
     /// wiped on exit, only `stream` mode, everything dropped when no page is connected.
     pub persistent: bool,
-    pub limit: u64,
+    /// The cache limit in bytes (the page may change it: settings `cacheLimit`).
+    limit: AtomicU64,
     index_path: PathBuf,
     pub index: Mutex<Index>,
     dirty: AtomicBool,
@@ -217,7 +218,7 @@ fn hex(id: Id20) -> String {
     id.as_string()
 }
 
-fn state_name(h: &ManagedTorrent) -> &'static str {
+pub fn state_name(h: &ManagedTorrent) -> &'static str {
     h.with_state(|s| match s {
         ManagedTorrentState::Initializing(_) => "checking",
         ManagedTorrentState::Paused(_) => "paused",
@@ -227,6 +228,14 @@ fn state_name(h: &ManagedTorrent) -> &'static str {
 }
 
 impl Store {
+    pub fn limit(&self) -> u64 {
+        self.limit.load(Ordering::Relaxed)
+    }
+
+    pub fn set_limit(&self, n: u64) {
+        self.limit.store(n, Ordering::Relaxed)
+    }
+
     pub fn new(dirs: Dirs, persistent: bool, limit: u64) -> Store {
         let index_path = dirs.data.join("index.json");
         let (index, note) = load_index(&index_path, now());
@@ -236,7 +245,7 @@ impl Store {
         Store {
             dirs,
             persistent,
-            limit,
+            limit: AtomicU64::new(limit),
             index_path,
             index: Mutex::new(index),
             dirty: AtomicBool::new(false),
@@ -755,7 +764,7 @@ pub async fn set_mode(
     };
     if mode == Mode::Warm {
         let total: u64 = idxs.iter().map(|&i| e.files[i].length).sum();
-        if total > app.store.limit {
+        if total > app.store.limit() {
             return Err(Fail::Conflict("larger than the cache limit".into()));
         }
     }
@@ -986,7 +995,7 @@ pub fn state_json(app: &App) -> Value {
         "cache": {
             "dir": app.store.dirs.cache.display().to_string(),
             "used": used,
-            "limit": if app.store.persistent { Some(app.store.limit) } else { None },
+            "limit": if app.store.persistent { Some(app.store.limit()) } else { None },
             "persistent": app.store.persistent,
         },
         "keepDir": if app.store.persistent { Some(app.store.dirs.keep.display().to_string()) } else { None },
@@ -996,8 +1005,8 @@ pub fn state_json(app: &App) -> Value {
             "available": app.plugins.is_some(),
             "count": app.plugins.as_ref().map_or(0, |p| p.count()),
         },
-        "fetch": true,
-        "lan": { "discover": true, "tickets": app.lan },
+        "fetch": app.fetch_on.load(Ordering::Relaxed),
+        "lan": { "discover": app.discover_on.load(Ordering::Relaxed), "tickets": app.lan },
     })
 }
 
@@ -1116,7 +1125,7 @@ pub async fn tick(app: &App) {
                 pinned: *p,
             })
             .collect();
-        let evict: Vec<String> = pick_evictions(&items, app.store.limit)
+        let evict: Vec<String> = pick_evictions(&items, app.store.limit())
             .into_iter()
             .map(str::to_string)
             .collect();

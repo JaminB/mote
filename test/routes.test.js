@@ -238,6 +238,17 @@ describe('sharedHash: hostile input stays cheap', () => {
   })
 })
 
+describe('backup', () => {
+  it('is a page of the files pivot, with no sub-paths or query', () => {
+    expect(parseRoute('#/backup')).toEqual({ view: 'backup', query: {} })
+    expect(parseRoute(href.backup())).toEqual({ view: 'backup', query: {} })
+    expect(parseRoute('#/backup?q=x')).toEqual({ view: 'backup', query: {} })
+    expect(href.backup()).toBe('#/backup')
+    expect(parseRoute('#/backup/x')).toEqual({ view: 'home', query: {} })
+    expect(pivotOf(parseRoute('#/backup'))).toBe('files')
+  })
+})
+
 describe('plugins', () => {
   it('has its own section and plugin tabs under #/x/<id>/<tab>', () => {
     expect(parseRoute('#/plugins')).toEqual({ view: 'plugins', query: {} })
@@ -270,5 +281,14 @@ describe('routes: a plugin\'s own path, the same rule wherever it is made or rea
     for (const p of ['book/3', 'a/'.repeat(7) + 'a', 'x'.repeat(64), 'a.b~c-d_e']) {
       expect(parseRoute(href.plugin('org.example.x', 'books', p))).toMatchObject({ view: 'plugin', path: p })
     }
+  })
+})
+
+describe('bridge', () => {
+  it('has its own page, under no pivot', () => {
+    expect(parseRoute('#/bridge')).toEqual({ view: 'bridge', query: {} })
+    expect(parseRoute(href.bridge())).toEqual({ view: 'bridge', query: {} })
+    expect(parseRoute('#/bridge/x')).toEqual({ view: 'home', query: {} })
+    expect(pivotOf(parseRoute('#/bridge'))).toBeNull()
   })
 })

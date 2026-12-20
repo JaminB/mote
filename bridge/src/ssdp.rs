@@ -158,6 +158,10 @@ pub struct Renderers {
 }
 
 impl Renderers {
+    pub fn len(&self) -> usize {
+        self.order.len()
+    }
+
     pub fn add(&mut self, a: SocketAddrV4) {
         self.order.retain(|x| *x != a);
         self.order.push_back(a);

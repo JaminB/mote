@@ -18,6 +18,9 @@
 //!   DELETE /{token}/ticket/{ticket}       revoke it
 //!   GET    /{token}/plugins               stored plugin packages
 //!   PUT|GET|DELETE /{token}/plugins/{id}  one package (validated zip, opaque to the bridge)
+//!   GET    /{token}/bridge                this bridge: version, uptime, traffic, directories, settings
+//!   PUT    /{token}/settings              change settings (a closed set of checked fields, settings.rs)
+//!   POST   /{token}/restart               shut down cleanly and start this program again, still paired
 //!   GET|HEAD /s/{ticket}/{name}           the one route without the token: a ticket's file,
 //!                                         --lan only, IPv4-literal Host, private/loopback peer
 
@@ -119,6 +122,12 @@ pub fn router(app: Arc<App>) -> Router {
                 .delete(plugin_delete)
                 .layer(DefaultBodyLimit::max(crate::plugins::MAX_ZIP + 1)),
         )
+        .route("/{token}/bridge", get(bridge_info))
+        .route(
+            "/{token}/settings",
+            put(settings_put).layer(DefaultBodyLimit::max(SETTINGS_BODY_LIMIT)),
+        )
+        .route("/{token}/restart", post(restart))
         .layer(from_fn_with_state(app.clone(), guard))
         .layer(cors); // outermost: answers preflights itself
 
@@ -635,6 +644,136 @@ async fn events(
     Sse::new(ticks).keep_alive(KeepAlive::default())
 }
 
+// ---- This bridge: what it is, what it may do, and starting it again. ----
+
+const SETTINGS_BODY_LIMIT: usize = 4096;
+const TURNED_OFF: &str = "turned off in the bridge settings";
+
+async fn bridge_info(State(app): S) -> Response {
+    Json(info_json(&app)).into_response()
+}
+
+fn info_json(app: &App) -> Value {
+    let snap = serde_json::to_value(app.session.stats_snapshot()).unwrap_or(Value::Null);
+    let mbps = |k: &str| (snap[k]["mbps"].as_f64().unwrap_or(0.0) * 1024.0 * 1024.0) as u64;
+    let states: Vec<&str> = app
+        .session
+        .with_torrents(|it| it.map(|(_, h)| store::state_name(h)).collect());
+    let (loaded, live) = (
+        states.len(),
+        states.iter().filter(|s| **s == "live").count(),
+    );
+    let known = app.store.index.lock().unwrap().torrents.len();
+    let running = app.running.lock().unwrap().clone();
+    let saved = app.settings.as_ref().map(|s| s.lock().unwrap().clone());
+    let pending: Vec<&str> = saved
+        .as_ref()
+        .map(|s| s.pending(&running))
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|k| !app.locks.names().contains(k))
+        .collect();
+    let lan_address = app
+        .lan
+        .then(crate::lan_ip)
+        .flatten()
+        .map(|ip| ip.to_string());
+    json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "pid": std::process::id(),
+        "started": app.started,
+        "uptime": now().saturating_sub(app.started),
+        "site": app.site,
+        "port": app.port,
+        "lan": { "on": app.lan, "address": lan_address, "sitePort": app.site_port },
+        "persistent": app.store.persistent,
+        "dirs": {
+            "data": app.store.persistent.then(|| app.store.dirs.data.display().to_string()),
+            "cache": app.store.dirs.cache.display().to_string(),
+            "keep": app.store.persistent.then(|| app.store.dirs.keep.display().to_string()),
+        },
+        "cacheLimit": app.store.persistent.then(|| app.store.limit()),
+        "traffic": {
+            "down": mbps("download_speed"),
+            "up": mbps("upload_speed"),
+            "fetched": snap["counters"]["fetched_bytes"].as_u64().unwrap_or(0),
+            "uploaded": snap["counters"]["uploaded_bytes"].as_u64().unwrap_or(0),
+            "peers": snap["peers"]["live"].as_u64().unwrap_or(0),
+        },
+        "torrents": { "known": known, "loaded": loaded, "live": live },
+        "renderers": app.renderers.lock().unwrap().len(),
+        "tickets": app.tickets.lock().unwrap().len(),
+        "settings": saved.as_ref().map(|s| s.to_json()),
+        "running": running.to_json(),
+        "locked": app.locks.names(),
+        "pending": pending,
+        "live": crate::settings::LIVE,
+        "atStart": crate::settings::AT_START,
+    })
+}
+
+/// Change settings: checked as a whole (settings.rs), saved, and the live ones applied at once.
+async fn settings_put(State(app): S, body: Bytes) -> Response {
+    let Some(cell) = &app.settings else {
+        return jerr(
+            StatusCode::CONFLICT,
+            "settings need a persistent data directory (not with --no-cache)",
+        );
+    };
+    // one change at a time, from read to file to memory: two quick saves must not both start from the
+    // same old settings (or write settings.json.tmp at once). Nothing in here awaits.
+    {
+        let mut cur = cell.lock().unwrap();
+        let next = match cur.patch(&body, app.locks) {
+            Ok(n) => n,
+            Err(m) => return jerr(StatusCode::BAD_REQUEST, m),
+        };
+        if let Err(e) = crate::settings::save(&app.store.dirs.data, &next) {
+            return jerr(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("saving settings: {e}"),
+            );
+        }
+        *cur = next;
+        apply_live(&app, &cur);
+    }
+    Json(info_json(&app)).into_response()
+}
+
+fn apply_live(app: &App, s: &crate::settings::Settings) {
+    use std::num::NonZeroU32;
+    if !app.locks.cache_limit {
+        app.store
+            .set_limit(s.cache_limit.unwrap_or(crate::cache::DEFAULT_CACHE_LIMIT));
+    }
+    let bps = |v: Option<u64>| v.and_then(|n| NonZeroU32::new(n.min(u32::MAX as u64) as u32));
+    app.session.ratelimits.set_download_bps(bps(s.down_limit));
+    app.session.ratelimits.set_upload_bps(bps(s.up_limit));
+    app.fetch_on.store(s.fetch, Ordering::Relaxed);
+    app.discover_on.store(s.discover, Ordering::Relaxed);
+    let mut r = app.running.lock().unwrap();
+    if !app.locks.cache_limit {
+        r.cache_limit = s.cache_limit;
+    }
+    r.down_limit = s.down_limit;
+    r.up_limit = s.up_limit;
+    r.fetch = s.fetch;
+    r.discover = s.discover;
+}
+
+/// Answer first, then shut down cleanly; `main` starts the same program again (same path, same
+/// arguments, same port and token). The page sees the events stream drop and come back.
+async fn restart(State(app): S) -> Response {
+    let a = app.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        a.restart.notify_one();
+    });
+    (StatusCode::ACCEPTED, Json(json!({ "restarting": true }))).into_response()
+}
+
 // ---- Plugin-facing routes. Errors are JSON `{"error": "..."}`. ----
 
 const X_STATUS: &str = "x-mote-status";
@@ -654,6 +793,9 @@ fn code(c: u16) -> StatusCode {
 }
 
 async fn fetch(State(app): S, body: Bytes) -> Response {
+    if !app.fetch_on.load(Ordering::Relaxed) {
+        return jerr(StatusCode::FORBIDDEN, TURNED_OFF);
+    }
     use crate::{
         fetch::FetchErr,
         netguard::{dropped_header, parse_request, Scope},
@@ -719,6 +861,9 @@ async fn fetch(State(app): S, body: Bytes) -> Response {
 }
 
 async fn ssdp_discover(State(app): S, body: Bytes) -> Response {
+    if !app.discover_on.load(Ordering::Relaxed) {
+        return jerr(StatusCode::FORBIDDEN, TURNED_OFF);
+    }
     let (st, wait) = match crate::ssdp::parse_request(&body) {
         Ok(r) => r,
         Err(m) => return jerr(StatusCode::BAD_REQUEST, m),

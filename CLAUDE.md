@@ -53,7 +53,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    most 16. Never add another tokenless route. The bridge caches torrent data in directories it
    chooses itself (flags or per-OS defaults, never the page): it writes only librqbit-verified torrent
    content, the torrent's info dict, its own index, the library mirror and plugin packages, and reads only
-   inside its cache, keep and data directories. Exactly two routes store page-supplied bytes:
+   inside its cache, keep and data directories. Exactly three routes store page-supplied data:
    the library mirror (`POST /library`, `library.rs`): bounded (16 MiB body, 256 KiB item, 50,000 items,
    256 MiB total), each item parsed as a JSON object with a validated id, written as JSON only into the one
    fixed file `<data>/library.json`; and plugin packages (`PUT /plugins/{id}`, `plugins.rs`): a zip validated
@@ -61,7 +61,13 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    encryption, safe unique entry names, a root `plugin.json` inflated under a hard 64 KiB limit whose `id`
    matches), at most 64 packages, written only into the one fixed directory `<data>/plugins/` as
    `<id>.zip` with the name built from the validated id, and never unpacked, executed or served as anything
-   but an opaque `application/zip` attachment by the bridge. In both the page still cannot name a path, and
+   but an opaque `application/zip` attachment by the bridge; and settings (`PUT /settings`, `settings.rs`): a closed set
+   of typed fields (sizes, rates, counts and booleans; no string, path, host or command), each checked against
+   bounds, all or nothing, and written as the bridge's own serialisation into the one fixed file
+   `<data>/settings.json`. A start flag (`--lan`, `--cache-limit`) always wins over the file. LAN mode may be
+   turned on from the page only for the next start, and the console says so when it starts that way.
+   `POST /restart` re-executes only the bridge's own executable with its own original arguments (plus
+   `--no-open`) and `MOTE_RESUME=<port>.<token>`; never anything from the page. In both the page still cannot name a path, and
    nothing stored is executed, opened or used to read anything else. Never add another endpoint that writes
    page-supplied bytes to disk, and never one that takes a path, runs a command, opens or reveals files, or
    reads outside those directories. Requests the page forwards for plugins must be safe even if the page's
@@ -81,7 +87,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    contract is `bridge/API.md`; change it with the code.
 9. **Every change to the bridge's access rules (`host_allowed`, `origin_allowed`, the token
    check, the ticket route's `stream_host_ok` / `peer_ok` / ticket lookup, the fetch rules in `netguard.rs`,
-   the SSDP `accept` / `description_ok`, `local_or_on_link`, the plugin zip `validate`) needs a test for the accepting case and the rejecting case.**
+   the SSDP `accept` / `description_ok`, `local_or_on_link`, the plugin zip `validate`, the settings `patch` / `parse_file` and `parse_resume` in `settings.rs`) needs a test for the accepting case and the rejecting case.**
 10. **Plugins are untrusted code, and the page is the boundary** (PLUGINS.md). Plugin code runs only in
    a Worker inside an `allow-scripts`-only sandboxed iframe under the CSP in `plugin-sandbox.js`
    (`connect-src 'none'`, no eval, workers from blob: only), after `lockdown()`; it is never evaluated
@@ -145,7 +151,9 @@ js/tags.js      tag + cover readers: ID3v2, FLAC, Ogg Vorbis/Opus; MP4 and MKV t
 js/mp4.js       MP4 / M4A / M4B boxes: iTunes tags, covr, running time, picture size (tested)
 js/mkv.js       Matroska: cue index for Fix audio, and the peek (length, size, attached cover) (tested)
 js/peek.js      reading inside files when a torrent arrives: caps, byte meters, plan, queue (tested)
-js/library.js   the library: index (localStorage) + detail (IndexedDB), migration, stamps (tested)
+js/library.js   the library: index (localStorage) + detail (IndexedDB), migration, stamps, snapshot/applyImport (tested)
+js/libfile.js   library files (.mote): gzip'd v2 JSON, limits, cleaning a stranger's file, plugin entries (tested)
+js/libplan.js   importing one: merge per file, add/replace plan, undo batch, every word of the backup page (tested)
 js/db.js        segmented localStorage store, crash-safe commit, two-tab merge (tested)
 js/detail.js    file lists + thumbnails by info-hash, in-memory cache   (tested)
 js/idb.js       thin IndexedDB adapter behind detail.js       (tested with a fake)
@@ -156,6 +164,7 @@ js/sync.js      library sync with the bridge: when to push, pull, adopt (tested 
 js/format.js    sizes, times, counts, tile colour             (tested)
 js/routes.js    hash routes + link builders, shared text and app launches -> fragment (tested)
 js/keys.js      keyboard shortcut decisions                   (tested)
+js/bridgeinfo.js the bridge page: what the running bridge reports, its settings as fields, their bounds (tested)
 js/platform.js  which bridge build fits this device, install steps (tested)
 js/onboard.js   bridge first: which notice a view gets (panel/banner/none) (tested)
 js/stages.js    the loader steps (start, seek) + torrent status words (tested)
@@ -200,6 +209,7 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 ssdp.rs renderer discovery: parse + accept (tested), thin UDP code
                 tickets.rs stream tickets + the tokenless route's checks (tested)
                 plugins.rs plugin packages: zip validation, <data>/plugins store (tested)
+                settings.rs what the page may change: checked fields, <data>/settings.json, restart hand-over (tested)
                 trackers.rs tracker check before librqbit: resolve with a deadline, keep public only
 test/           vitest unit tests, one file per module
 scripts/build.mjs   copies the site into dist/ (never plugins/ or test/)
@@ -211,7 +221,7 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
 
 ## How to test things
 
-* **Pure modules** (`codec`, `infer`, `books`, `tags`, `mp4`, `mkv`, `peek`, `library`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `keys`, `platform`, `onboard`, `stages`, `cache`, `pwa`, `swpolicy`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
+* **Pure modules** (`codec`, `infer`, `books`, `tags`, `mp4`, `mkv`, `peek`, `library`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `keys`, `platform`, `onboard`, `stages`, `cache`, `pwa`, `swpolicy`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
   the in-memory `localStorage` in `test/storage.js` (it can fail a write mid-commit) and an in-memory
   detail backend; `idb` against a fake IndexedDB; `sync` against a fake bridge that merges like the real one; `tags` runs against a fake file with a `stream({start,end})`, `mp4`/`mkv` against a `read(start, length)` over bytes built in the test. Every cap in `LIMITS` (peek.js), `TAG_LIMITS`, `MP4_LIMITS` and `PEEK_LIMITS` (mkv.js) has a test for the refusing case.
   Build binary fixtures in the test (see `test/tags.test.js`), do not commit sample media.
@@ -303,6 +313,11 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   attached, two tabs of one browser, IndexedDB unavailable. The mirror is saved every 2 s and on a clean
   exit; a hard kill can lose the last 2 s of changes (the page still has them and pushes them again).
   The save on Ctrl+C has not been exercised by hand, only the 2 s save.
+* Bridge page and settings (0.5): the settings rules are unit-tested; the page, saving, a live change and a
+  restart were run in headless Chrome against a debug build on Windows only. Never run: a restart on macOS,
+  Linux or Android (there the new process leaves the terminal's foreground), a restart into LAN mode
+  (binding every interface may raise a firewall prompt), and DHT, local discovery, upload or peer limit
+  changed against real swarms.
 * Plugin support in the bridge (fetch, SSDP discovery, stream tickets, plugin packages) is unit-tested only;
   never run against the real internet, a real LAN, a real renderer, or on macOS, Linux or Android. SSDP searches
   only from the default multicast interface, and on Windows the first discovery may raise a firewall prompt for
@@ -341,6 +356,14 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   browser other than Chrome. Without the bridge a declared host that resolves to a private address is
   reached directly (the browser's own Private Network Access checks are the only guard there). The
   `cast`/`lan` permissions are reserved only. A plugin that crashed stays stopped until restarted.
+* Library files (`#/backup`, `libfile.js` / `libplan.js`): export, import (add and replace), undo, the old
+  `mote-library.json`, damaged / non-library / newer files, a hostile picture address, drop on another screen,
+  plugins in a file (consent dialog, settings, the hostile plugin's tab all "blocked"), 390 px width and keyboard
+  use were run in headless Chrome only, with fixtures of 30 torrents; never on a phone, never with the bridge
+  attached (so sync during an import is reasoned, not run), never with a library near the localStorage limit
+  (the storage-full rollback is unit-tested only). `.mote` file handling launched from an OS was never run.
+  Undo lives in memory and does not survive a reload. Up to 128 MiB of JSON is parsed in one piece: a very large
+  file can exhaust a small phone's memory. Plugin `repos` are not written to the file (optional in the design).
 * Cache Storage: the shell is about 0.6 MB; after the first Fix audio the converter adds about 32 MB
   (`ffmpeg-core.wasm`), kept until the browser evicts it or site data is cleared. A file a deploy removes is
   deleted from the cache at the next re-check (the server answers 404).
