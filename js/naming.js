@@ -439,16 +439,25 @@ export function artworkFor (files) {
   const dirs = files.map(f => dirOf(f.p))
   const top = dirs.reduce((a, d) => (a == null ? d : common(a, d)), null) ?? ''
   const out = []
+  const pics = new Map() // dir -> pictures in it that have no artwork name
+  const audioDirs = new Set()
   files.forEach((f, i) => {
     const name = baseOf(f.p)
     const ext = name.slice(name.lastIndexOf('.') + 1).toLowerCase()
+    if (kindOf(f.p) === 'audio') audioDirs.add(dirOf(f.p))
     if (!/^(?:jpe?g|png|webp)$/.test(ext) || !(f.l > 0) || f.l > ART_MAX_BYTES) return
     const stem = stripExt(name)
-    if (!ART_RX.test(stem)) return
     const dir = dirOf(f.p)
+    if (!ART_RX.test(stem)) { if (!pics.has(dir)) pics.set(dir, []); pics.get(dir).push(i); return }
     const rank = ART_NAMES.indexOf(stem.toLowerCase())
     out.push({ i, dir, scope: dir === top ? 'entry' : 'folder', rank: rank < 0 ? ART_NAMES.length : rank })
   })
+  // an audiobook or album often carries one picture named after itself ("Dune.jpg"): beside audio,
+  // the only picture of a folder without a cover.jpg is its cover
+  for (const [dir, list] of pics) {
+    if (list.length !== 1 || !audioDirs.has(dir) || out.some(a => a.dir === dir)) continue
+    out.push({ i: list[0], dir, scope: dir === top ? 'entry' : 'folder', rank: ART_NAMES.length + 1 })
+  }
   return out.sort((a, b) => a.rank - b.rank || a.dir.length - b.dir.length).map(x => ({ i: x.i, dir: x.dir, scope: x.scope }))
 }
 function common (a, b) {

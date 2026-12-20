@@ -2,12 +2,13 @@ import * as engine from './engine.js'
 import * as lib from './library.js'
 import { parseMagnet, buildMagnet, decodeShare, decodeLink, makeShareUrl, DEFAULT_WS_TRACKERS } from './codec.js'
 import { kindOf } from './infer.js'
-import { readTags, thumbnail, readRange } from './tags.js'
+import { readTags, thumbnail, readRange, fileReader, ShortRead } from './tags.js'
+import { LIMITS, PeekLimit, meter, metered, imageType, needsPeek, wantsPeek, planTorrent, learnedFrom, createPeekQueue } from './peek.js'
 import { $, h, icon, fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtRemaining, plural, tileTone, toast, modal, trapFocus } from './ui.js'
 import { build as buildCatalog, find, defaultRef, fileOrder } from './catalog.js'
 import { onDeck, recentlyAdded, recentlyPlayed, sortItems, filterItems, neighbors } from './shelves.js'
 import { bookShelves, UNKNOWN_AUTHOR } from './books.js'
-import { subtitlesFor, artworkFor, hintsUndecodableAudio } from './naming.js'
+import { subtitlesFor, hintsUndecodableAudio } from './naming.js'
 import { BUILDS, currentPlatform, downloadUrl, SOURCE } from './platform.js'
 import { bridgeNotice, NOTICE_TEXT, recheckMessage, PREF } from './onboard.js'
 import { pipeline, torrentLine, LABEL, AUDIO_AHEAD, startAt, rateChoices } from './stages.js'
@@ -132,7 +133,7 @@ function onReady (t) {
   })
   lib.upsert(hash, { n: t.name, size: t.length, files, tr: extraTrackers(t.announce) })
   if (S.cur === hash) { renderTorrent(); maybeAutoplay(t) }
-  enrichTags(t)
+  peekTorrent(t)
 }
 
 function maybeAutoplay (t) {
@@ -148,9 +149,8 @@ function maybeAutoplay (t) {
 // Free peers/sockets for torrents nobody is looking at or listening to.
 function gc () {
   for (const [hash, t] of S.live) {
-    const busy = S.cur === hash || S.play?.hash === hash || S.video?.hash === hash ||
-      [...S.dl.keys()].some(k => k.startsWith(hash))
-    if (!busy) { S.live.delete(hash); engine.destroy(t) }
+    // a peek in flight lets the torrent go itself when it is done (peekTorrent)
+    if (!peekBusy(hash) && !peeking.has(hash)) { S.live.delete(hash); engine.destroy(t) }
   }
 }
 
@@ -301,53 +301,130 @@ async function removeTorrent (hash, done = () => {}) {
   if (plan.confirm) ask(plan); else finish(null)
 }
 
-/* ------------------------------------------------------------- enrich (tags) */
+/* -------------------------------------------- peek: covers and tags from inside the files */
 
-let enriching = new Set()
-async function enrichTags (t) {
+// peek.js decides what to read and how much; this carries it out. A torrent is read when it is
+// opened (as always) and, in the background, as soon as it is in the library: connected without
+// selecting anything, a few bytes read from each chosen file, then let go again (rule: never a whole
+// file, never kept: pictures become small JPEG thumbnails, tags go into the index).
+const peekVisit = meter(LIMITS.visitBytes)
+const peeking = new Map() // hash -> the pass in flight
+const peekOn = () => lib.pref('peek') !== 0
+const peekBusy = hash => S.cur === hash || S.play?.hash === hash || S.video?.hash === hash || [...S.dl.keys()].some(k => k.startsWith(hash))
+const peekStats = { bytes: 0, torrents: 0, files: 0, pictures: 0, failed: 0 } // for automated checks
+function peekTorrent (t) {
   const hash = t.infoHash
-  if (enriching.has(hash)) return
-  enriching.add(hash)
+  if (peeking.has(hash)) return peeking.get(hash)
+  const run = peekPass(t).catch(err => { peekStats.failed++; if (!(err instanceof PeekLimit) && !(err instanceof ShortRead)) console.warn('peek', err) })
+    .finally(() => {
+      peeking.delete(hash)
+      // nobody opened, plays or saves it meanwhile: let it go, so nothing else is fetched
+      if (!peekBusy(hash) && S.live.get(hash) === t) { S.live.delete(hash); engine.destroy(t) }
+    })
+  peeking.set(hash, run)
+  return run
+}
+async function peekPass (t) {
+  const hash = t.infoHash
+  const open = () => S.cur === hash
+  const bridge = engine.mode === 'bridge'
+  // wait for a peer (or a web seed) before spending anything; one that never comes is tried next visit
+  for (let i = 0; i < LIMITS.metadataMs / 1000 && t.numPeers === 0 && !t.destroyed; i++) await sleep(1000)
+  if (t.destroyed || t.numPeers === 0) throw new ShortRead(1, 0)
+  const e = await lib.loadDetail(hash)
+  if (!e?.files) return
+  const plan = planTorrent(e, { limit: open() ? LIMITS.filesOpen : bridge ? LIMITS.filesBridge : LIMITS.filesInPage })
+  const tm = peekVisit.child(LIMITS.torrentBytes, 'torrent')
+  const torrent = { meter: tm, pieceLength: bridge ? 0 : t.pieceLength, seen: new Set() }
+  const readerOf = i => metered(fileReader(t.files[i], LIMITS.readMs), { length: t.files[i].length, offset: bridge ? 0 : t.files[i].offset }, torrent)
+  const holdForPlayback = async () => { while (open() && (S.play || S.video) && !t.destroyed) await sleep(2000) } // the open torrent never competes with its own playback
+  peekStats.torrents++
   try {
-    // wait for a peer before spending any bandwidth
-    for (let i = 0; i < 60 && t.numPeers === 0 && !t.destroyed; i++) await sleep(1000)
-    let budget = 60
-    // sidecar pictures (poster.jpg, cover.jpg...): at most 4, and only where nothing has art yet
-    for (const a of artworkFor(lib.get(hash)?.files || []).slice(0, 4)) {
-      const e = lib.get(hash)
-      if (!e?.files || t.destroyed) break
-      const bare = e.files.map((f, i) => ({ f, i })).filter(x => (x.f.m.kind === 'audio' || x.f.m.kind === 'video') && dirOf(x.f.p) === a.dir && !x.f.th)
-      if (!bare.length && (a.scope !== 'entry' || e.th)) continue
-      while (S.play || S.video) await sleep(2000) // never compete with playback
-      if (t.destroyed) break
-      budget--
-      const th = await sidecarThumb(t.files[a.i])
+    // sidecar pictures (poster.jpg, cover.jpg, the one picture of a book's folder): for every bare file there
+    for (const a of plan.art) {
+      if (t.destroyed) return
+      await holdForPlayback()
+      const f = t.files[a.i]
+      const bytes = await readerOf(a.i)(0, f.length)
+      const th = imageType(bytes) ? await thumbnail(new Blob([bytes]), 320) : null
       if (!th) continue
-      if (a.scope === 'entry' && !lib.get(hash)?.th) lib.setThumb(hash, null, th)
-      for (const x of bare) lib.setThumb(hash, x.i, th)
+      peekStats.pictures++
+      const cur = lib.get(hash)
+      if (a.scope === 'entry' && !cur?.th) lib.setThumb(hash, null, th)
+      cur?.files?.forEach((x, i) => { if ((x.m.kind === 'audio' || x.m.kind === 'video') && !x.th && dirOf(x.p) === a.dir) lib.setThumb(hash, i, th) })
     }
-    for (let i = 0; i < t.files.length && budget > 0 && !t.destroyed; i++) {
-      const e = lib.get(hash); const f = e?.files?.[i]
-      if (!f || f.m.kind !== 'audio' || f.x?.tg) continue
-      while (S.play || S.video) await sleep(2000) // never compete with playback
-      if (t.destroyed) break
-      budget--
-      await applyTags(t, i)
+    for (const i of plan.files) {
+      if (t.destroyed) return
+      await holdForPlayback()
+      await peekFile(t, i, readerOf(i))
       if (S.cur === hash) updateRow(hash, i)
     }
-  } catch (err) { console.warn('enrich', err) } finally { enriching.delete(hash) }
-}
-const sleep = ms => new Promise(r => setTimeout(r, ms))
-const dirOf = p => p.slice(0, Math.max(0, p.lastIndexOf('/')))
-async function sidecarThumb (file) {
-  try { return await thumbnail(new Blob([await readRange(file, 0, file.length - 1, 30000)]), 320) } catch { return null }
+  } finally { peekStats.bytes = peekVisit.spent }
 }
 
+// One file: its tags and its own picture. A read cut short (slow peers) or refused by a cap throws and
+// leaves the file unmarked, to be read another time; anything the file itself holds (or lacks) marks it.
+async function peekFile (t, i, read) {
+  const hash = t.infoHash
+  let r = null
+  try { r = await readTags(t.files[i], { read }) } catch (err) {
+    if (err instanceof ShortRead || (err instanceof PeekLimit && err.scope !== 'file')) throw err
+    // a file cap or a parser that choked on a stranger's bytes: that is what this file is
+  }
+  const f = lib.get(hash)?.files?.[i]
+  if (!f) return
+  peekStats.files++
+  lib.learn(hash, i, learnedFrom(r, f.m))
+  if (!r?.picture || f.th) return
+  const bytes = new Uint8Array(await r.picture.arrayBuffer())
+  const type = imageType(bytes)
+  const th = type ? await thumbnail(new Blob([bytes], { type }), 240, 0.75) : null
+  if (th) { peekStats.pictures++; lib.setThumb(hash, i, th) }
+}
+
+// The background: every torrent in the library that still has something to read, best first. It
+// connects the torrent itself and lets it go afterwards unless the user started using it meanwhile.
+const peekQueue = createPeekQueue({
+  concurrency: LIMITS.concurrencyInPage,
+  enabled: peekOn,
+  blocked: () => !!S.video, // never next to a film playing in the theater
+  run: async hash => {
+    if (engine.mode === 'webtorrent' && !engine.supported()) return
+    const t = await connect(hash)
+    try {
+      await Promise.race([whenReady(t), sleep(LIMITS.metadataMs).then(() => { throw new ShortRead(1, 0) })])
+      await peekTorrent(t)
+    } finally {
+      // no metadata in time: nothing was read, let it go (peekTorrent does that after a read)
+      if (!peekBusy(hash) && !peeking.has(hash) && S.live.get(hash) === t) { S.live.delete(hash); engine.destroy(t) }
+    }
+  }
+})
+let peekScan = null
+function schedulePeekScan () {
+  if (peekScan || !peekOn()) return
+  peekScan = setTimeout(() => {
+    peekScan = null
+    peekQueue.setConcurrency(engine.mode === 'bridge' ? LIMITS.concurrencyBridge : LIMITS.concurrencyInPage)
+    for (const e of lib.all()) if (!peekQueue.tried(e.h) && wantsPeek(e)) peekQueue.add(e.h, e.added || 0)
+  }, 1500)
+}
+// Tiles still without a picture tell the queue they are on screen, so what the user is looking at goes first.
+const peekSeen = 'IntersectionObserver' in window
+  ? new IntersectionObserver(list => { for (const x of list) if (x.isIntersecting && x.target.dataset.ph) peekQueue.prefer(x.target.dataset.ph) })
+  : null
+function watchTiles () {
+  if (!peekSeen) return
+  peekSeen.disconnect()
+  for (const el of view.querySelectorAll('[data-ph]')) peekSeen.observe(el)
+}
+
+const sleep = ms => new Promise(r => setTimeout(r, ms))
+const dirOf = p => p.slice(0, Math.max(0, p.lastIndexOf('/')))
+
+// The file the dock starts playing: its tags are at the front of what is being streamed anyway.
 async function applyTags (t, i) {
-  let tags = null
-  try { tags = await readTags(t.files[i]) } catch { /* tags are optional */ }
-  lib.learn(t.infoHash, i, { ...tags, tg: 1 }) // tg: tried, so this file is not read again
-  if (tags?.picture) lib.setThumb(t.infoHash, i, await thumbnail(tags.picture))
+  try { await peekFile(t, i, metered(fileReader(t.files[i], LIMITS.readMs), { length: t.files[i].length }, { meter: peekVisit.child(LIMITS.torrentBytes, 'torrent') })) } catch { /* tags are optional */ }
 }
 
 /* ------------------------------------------------------------------- routing */
@@ -638,6 +715,7 @@ function showSection (r, { quiet = false } = {}) {
     default: kids = homeView(c, items)
   }
   view.replaceChildren(...kids.filter(Boolean))
+  watchTiles()
   const pivot = pivotOf(r)
   const name = view.querySelector('h1')?.textContent || (pivot === 'home' ? '' : pivot)
   document.title = name ? name + ' · Mote' : 'Mote'
@@ -702,10 +780,12 @@ const shelf = (label, kids, { more, sq } = {}) => h('section', { class: 'shelf' 
 // A catalog tile. Without art the title is drawn inside the tile and the caption is for screen
 // readers only, as on the files tiles.
 // disk: 'kept' | 'cached' | null, from the bridge (the file plays with no peers)
-function mediaTile ({ link, title, sub, th, seed, sq, progress, unwatched, k, onclick, disk }) {
+function mediaTile ({ link, title, sub, th, seed, sq, progress, unwatched, k, onclick, disk, ph }) {
+  const art = artProps(th, seed)
+  if (!th && ph) art.data = { ...art.data, ph } // no picture yet: on screen, it is read first (peek)
   return h('div', { class: 'tile' + (sq ? ' sq' : '') },
     h('a', { href: link, data: { k: k || link }, onclick },
-      h('div', { class: 'art', ...artProps(th, seed) },
+      h('div', { class: 'art', ...art },
         !th && h('span', { class: 'tt', 'aria-hidden': 'true' }, title),
         disk && h('span', { class: 'badge disk ' + disk, 'aria-hidden': 'true' }, MARK_LABEL[disk]),
         unwatched && h('span', { class: 'unw', title: 'Unwatched' }),
@@ -714,12 +794,13 @@ function mediaTile ({ link, title, sub, th, seed, sq, progress, unwatched, k, on
       sub && h('div', { class: 's' }, sub)))
 }
 const firstPart = item => item.versions?.[0]?.parts?.[0]
+const hashOf = item => item.refs?.[0]?.h || firstPart(item)?.h
 const itemMark = item => { const r = firstPart(item); return r ? refMark(r.h, r.i) : null }
-const movieTile = mv => mediaTile({ link: href.movie(mv.id), title: mv.title, sub: [movieTileLine(mv), mv.edition].filter(Boolean).join(' · '), th: mv.th, seed: mv.id, unwatched: !mv.watched, disk: itemMark(mv) })
-const showTile = s => mediaTile({ link: href.show(s.id), title: s.title, sub: showLine(s) + (s.counts.unwatched && !s.watched ? ` · ${s.counts.unwatched} unwatched` : ''), th: s.th, seed: s.id })
-const albumTile = (al, sq = true) => mediaTile({ link: href.album(al.artistId, al.id), title: al.title, sub: [al.artist, al.year].filter(Boolean).join(' · '), th: al.th, seed: al.id, sq })
+const movieTile = mv => mediaTile({ link: href.movie(mv.id), title: mv.title, sub: [movieTileLine(mv), mv.edition].filter(Boolean).join(' · '), th: mv.th, seed: mv.id, unwatched: !mv.watched, disk: itemMark(mv), ph: hashOf(mv) })
+const showTile = s => mediaTile({ link: href.show(s.id), title: s.title, sub: showLine(s) + (s.counts.unwatched && !s.watched ? ` · ${s.counts.unwatched} unwatched` : ''), th: s.th, seed: s.id, ph: hashOf(s) })
+const albumTile = (al, sq = true) => mediaTile({ link: href.album(al.artistId, al.id), title: al.title, sub: [al.artist, al.year].filter(Boolean).join(' · '), th: al.th, seed: al.id, sq, ph: hashOf(al) })
 const artistTile = a => mediaTile({ link: href.artist(a.id), title: a.name, sub: plural(a.albums.length, 'album'), th: a.th, seed: a.id, sq: true })
-const bookTile = (b, sq = true) => mediaTile({ link: href.book(b.id), title: b.title, sub: bookTileLine(b), th: b.th, seed: b.id, sq, progress: b.progress.started && !b.progress.finished ? b.progress.done : null, disk: itemMark(b) })
+const bookTile = (b, sq = true) => mediaTile({ link: href.book(b.id), title: b.title, sub: bookTileLine(b), th: b.th, seed: b.id, sq, progress: b.progress.started && !b.progress.finished ? b.progress.done : null, disk: itemMark(b), ph: hashOf(b) })
 
 /* ---- home ---- */
 
@@ -972,7 +1053,9 @@ function libraryFooter () {
     h('p', { class: 'syncline', id: 'syncline' }, storeLine()),
     `${plural(u.count, 'torrent')} · ${(u.bytes / 1024).toFixed(1)} KB of ~${Math.round(u.limit / 1048576)} MB local storage · `,
     h('button', { class: 'link', type: 'button', onclick: exportLib }, 'export'), ' · ',
-    h('button', { class: 'link', type: 'button', onclick: importLib }, 'import'))
+    h('button', { class: 'link', type: 'button', onclick: importLib }, 'import'),
+    h('p', { class: 'peekline' }, peekOn() ? 'Covers and tags are read from inside new torrents (a few MB at most each) · ' : 'Covers and tags are read only from torrents you open · ',
+      h('button', { class: 'link', type: 'button', onclick: () => { lib.setPref('peek', peekOn() ? 0 : null); if (peekOn()) { schedulePeekScan(); peekQueue.pump() } refreshSection(true) } }, peekOn() ? 'turn off' : 'turn on')))
 }
 async function exportLib () {
   const a = h('a', { href: URL.createObjectURL(new Blob([await lib.exportJSON()], { type: 'application/json' })), download: 'mote-library.json' })
@@ -1368,7 +1451,7 @@ function showTorrent (hash, idx) {
   lib.touch(hash)
   if (!same) renderTorrent()
   if (lib.get(hash)?.partial) lib.loadDetail(hash).then(e => { if (S.cur === hash && !e?.partial) renderTorrent() })
-  connect(hash).then(t => { if (S.cur === hash) { renderTorrent(); if (t.ready) maybeAutoplay(t) } }).catch(err => toast('Could not start torrent: ' + (err.message || err), 'bad'))
+  connect(hash).then(t => { if (S.cur === hash) { renderTorrent(); if (t.ready) { maybeAutoplay(t); peekTorrent(t) } } }).catch(err => toast('Could not start torrent: ' + (err.message || err), 'bad'))
   if (idx != null) openFile(hash, idx)
   else { S.from = S.fromKey = null; if (S.video) closeTheater(false) }
 }
@@ -2228,7 +2311,7 @@ async function playAudio (t, idx) {
   renderDock()
   // tags are at the front of the file we are already streaming: read them now
   const rec = e?.files?.[idx]
-  if (rec && !rec.x?.tg) { await applyTags(t, idx); if (S.play?.idx === idx) renderDock(); updateRow(hash, idx) }
+  if (rec && needsPeek(rec)) { await applyTags(t, idx); if (S.play?.idx === idx) renderDock(); updateRow(hash, idx) }
 }
 
 function renderDock () {
@@ -3302,6 +3385,9 @@ if (!engine.supported() && !location.hash.startsWith('#b=')) {
 } else {
   await route()
 }
+// covers and tags from inside the files: whatever is in the library and still has something to read
+lib.onChange(schedulePeekScan)
+schedulePeekScan()
 // What is on disk changes without the page (warming, eviction, another tab): read /state again every
 // few seconds while visible, and redraw catalog screens only when a cached/kept marker changed.
 setInterval(async () => {
@@ -3392,5 +3478,5 @@ if ('launchQueue' in window) {
 }
 
 // expose for debugging
-window.__mote = { S, lib, engine, sync, tv: () => tv }
+window.__mote = { S, lib, engine, sync, tv: () => tv, peek: peekStats }
 if (navigator.webdriver) window.__mote.PL = PL // the plugin host only for automated browser checks

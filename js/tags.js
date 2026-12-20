@@ -1,5 +1,17 @@
-// Tiny embedded-tag readers (ID3v2 for MP3, Vorbis comments + pictures for FLAC).
-// They only need the first couple of MB of a file, so they stream just that range.
+// Tiny embedded-tag readers: ID3v2 (MP3), FLAC, Ogg Vorbis / Opus comments and pictures, and through
+// mp4.js / mkv.js the iTunes tags of MP4 / M4A / M4B and Matroska's attachments. They read only the
+// few bytes that hold the tags, each with a hard cap (TAG_LIMITS), and never trust a length field.
+import { readMp4 } from './mp4.js'
+import { mkvPeek } from './mkv.js'
+
+export const TAG_LIMITS = {
+  id3: 4 << 20, // most of an ID3v2 tag read (it holds the cover)
+  flacFirst: 64 * 1024, // first look at FLAC's metadata blocks
+  flac: 4 << 20, // most of them read
+  oggFirst: 64 * 1024,
+  ogg: 2 << 20, // the comment packet, base64 picture included
+  oggPages: 512
+}
 
 const dec = (bytes, enc) => {
   const label = ['iso-8859-1', 'utf-16', 'utf-16be', 'utf-8'][enc] || 'utf-8'
@@ -46,15 +58,45 @@ export async function readRange (file, start, end, timeoutMs = 20000, signal = n
   return out
 }
 
-function parseId3 (b) {
+/** A read that arrived short: the peers were too slow. Not the same as a file without tags. */
+export class ShortRead extends Error {
+  constructor (want, got) { super(`short read: ${got} of ${want} bytes`); this.name = 'ShortRead' }
+}
+
+/** read(start, length) over a torrent file, throwing ShortRead when fewer bytes arrive than exist. */
+export const fileReader = (file, timeoutMs) => async (start, length) => {
+  const want = Math.max(0, Math.min(length, file.length - start))
+  if (!want) return new Uint8Array(0)
+  const b = await readRange(file, start, start + want - 1, timeoutMs)
+  if (b.length < want) throw new ShortRead(want, b.length)
+  return b
+}
+
+// ID3v2.3 unsynchronisation: every 0xFF 0x00 stands for 0xFF.
+function unsync (b) {
+  const out = new Uint8Array(b.length)
+  let n = 0
+  for (let i = 0; i < b.length; i++) { out[n++] = b[i]; if (b[i] === 0xff && b[i + 1] === 0) i++ }
+  return out.subarray(0, n)
+}
+
+export function parseId3 (b) {
   if (b[0] !== 0x49 || b[1] !== 0x44 || b[2] !== 0x33) return null
   const ver = b[3]
+  const flags = b[5]
   const size = syncsafe(b, 6)
   const out = {}
   const idLen = ver === 2 ? 3 : 4
   const hdr = ver === 2 ? 6 : 10
+  let end = Math.min(b.length, 10 + size)
+  if (ver === 3 && flags & 0x80) {
+    const body = unsync(b.subarray(10, end))
+    const whole = new Uint8Array(10 + body.length); whole.set(b.subarray(0, 10)); whole.set(body, 10)
+    b = whole; end = b.length
+  }
   let p = 10
-  const end = Math.min(b.length, 10 + size)
+  // an extended header sits before the frames (v2.4 counts itself, v2.3 does not)
+  if (ver >= 3 && flags & 0x40 && end >= 14) p += ver === 4 ? syncsafe(b, 10) : be32(b, 10) + 4
   const ids = { TIT2: 'title', TT2: 'title', TPE1: 'artist', TP1: 'artist', TALB: 'album', TAL: 'album', TPE2: 'albumArtist', TP2: 'albumArtist', TRCK: 'track', TRK: 'track', TPOS: 'disc', TPA: 'disc', TYER: 'year', TYE: 'year', TDRC: 'year', TCON: 'genre', TCO: 'genre', TCMP: 'comp', TCP: 'comp' }
   while (p + hdr < end) {
     const id = String.fromCharCode(...b.subarray(p, p + idLen))
@@ -86,7 +128,64 @@ function parseId3 (b) {
   return out
 }
 
-function parseFlac (b) {
+// Vorbis comments (FLAC block 4, Ogg's comment packet) from offset o. Returns the offset after them.
+function vorbisComments (body, o, out) {
+  if (o + 4 > body.length) return o
+  o += 4 + le32(body, o)
+  if (o + 4 > body.length) return o
+  const n = le32(body, o); o += 4
+  for (let i = 0; i < n && o + 4 <= body.length; i++) {
+    const l = le32(body, o); o += 4
+    if (o + l > body.length) break
+    const s = new TextDecoder().decode(body.subarray(o, o + l)); o += l
+    const eq = s.indexOf('=')
+    if (eq < 0) continue
+    const k = s.slice(0, eq).toUpperCase(); const v = s.slice(eq + 1)
+    if (k === 'TITLE') out.title = v
+    else if (k === 'ARTIST') out.artist = v
+    else if (k === 'ALBUM') out.album = v
+    else if (k === 'ALBUMARTIST' || k === 'ALBUM ARTIST') out.albumArtist = v
+    else if (k === 'TRACKNUMBER') out.track = num(v)
+    else if (k === 'DISCNUMBER') out.disc = num(v)
+    else if (k === 'DATE') out.year = num(v)
+    else if (k === 'COMPILATION') out.comp = flag(v)
+    else if (k === 'GENRE') out.genre = v
+    else if (k === 'METADATA_BLOCK_PICTURE' && !out.picture) {
+      const pic = flacPicture(fromBase64(v))
+      if (pic) out.picture = pic
+    }
+  }
+  return o
+}
+
+function fromBase64 (s) {
+  try {
+    const bin = atob(s.replace(/\s+/g, ''))
+    const out = new Uint8Array(bin.length)
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i)
+    return out
+  } catch { return new Uint8Array(0) }
+}
+
+// A FLAC PICTURE block body (also what Ogg's METADATA_BLOCK_PICTURE carries) -> Blob, or null.
+function flacPicture (body) {
+  let o = 4
+  if (o + 4 > body.length) return null
+  const ml = be32(body, o); o += 4
+  if (o + ml + 4 > body.length) return null
+  const mime = new TextDecoder().decode(body.subarray(o, o + ml)); o += ml
+  const dl = be32(body, o); o += 4 + dl + 16
+  if (o + 4 > body.length) return null
+  const pl = be32(body, o); o += 4
+  if (!pl || o + pl > body.length) return null
+  return new Blob([body.slice(o, o + pl)], { type: mime || 'image/jpeg' })
+}
+
+/**
+ * FLAC metadata blocks -> { fields, dur?, picture? }, or null when it is not FLAC. `more`: the block
+ * runs past the bytes given; read up to that offset and call again.
+ */
+export function parseFlac (b) {
   if (b[0] !== 0x66 || b[1] !== 0x4c || b[2] !== 0x61 || b[3] !== 0x43) return null
   const out = {}
   let p = 4
@@ -95,53 +194,119 @@ function parseFlac (b) {
     const type = b[p] & 0x7f
     const len = (b[p + 1] << 16) | (b[p + 2] << 8) | b[p + 3]
     const body = b.subarray(p + 4, p + 4 + len)
+    if (body.length < len) { out.more = p + 4 + len; break }
     p += 4 + len
-    if (body.length < len) break
-    if (type === 4) {
-      let o = 4 + le32(body, 0)
-      const n = le32(body, o); o += 4
-      for (let i = 0; i < n && o + 4 <= body.length; i++) {
-        const l = le32(body, o); o += 4
-        const s = new TextDecoder().decode(body.subarray(o, o + l)); o += l
-        const eq = s.indexOf('=')
-        if (eq < 0) continue
-        const k = s.slice(0, eq).toUpperCase(); const v = s.slice(eq + 1)
-        if (k === 'TITLE') out.title = v
-        else if (k === 'ARTIST') out.artist = v
-        else if (k === 'ALBUM') out.album = v
-        else if (k === 'ALBUMARTIST' || k === 'ALBUM ARTIST') out.albumArtist = v
-        else if (k === 'TRACKNUMBER') out.track = num(v)
-        else if (k === 'DISCNUMBER') out.disc = num(v)
-        else if (k === 'DATE') out.year = num(v)
-        else if (k === 'COMPILATION') out.comp = flag(v)
-        else if (k === 'GENRE') out.genre = v
-      }
-    } else if (type === 6 && !out.picture) {
-      let o = 4
-      const ml = be32(body, o); o += 4
-      const mime = new TextDecoder().decode(body.subarray(o, o + ml)); o += ml
-      const dl = be32(body, o); o += 4 + dl + 16
-      const pl = be32(body, o); o += 4
-      out.picture = new Blob([body.slice(o, o + pl)], { type: mime || 'image/jpeg' })
-    }
+    if (type === 0 && len >= 18) {
+      const rate = (body[10] << 12) | (body[11] << 4) | (body[12] >> 4)
+      const total = (body[13] & 0x0f) * 4294967296 + be32(body, 14)
+      if (rate > 0 && total > 0) out.dur = total / rate
+    } else if (type === 4) vorbisComments(body, 0, out)
+    else if (type === 6 && !out.picture) { const pic = flacPicture(body); if (pic) out.picture = pic }
     if (last) break
   }
   return out
 }
 
-export async function readTags (file) {
-  const ext = file.name.split('.').pop().toLowerCase()
-  if (ext !== 'mp3' && ext !== 'flac') return null
-  const head = await readRange(file, 0, 9)
-  if (head.length < 10) return null
-  let want = 1 << 18
-  if (head[0] === 0x49 && head[1] === 0x44) want = Math.min(10 + syncsafe(head, 6), 3 << 20)
-  else if (ext === 'flac') want = 2 << 20
-  const buf = await readRange(file, 0, want)
-  return parseId3(buf) || parseFlac(buf)
+/**
+ * The first logical stream's second packet (the comment header) out of Ogg pages, or null when it
+ * is not Ogg. { packet } when complete, { more: true } when the bytes end before it does.
+ */
+export function oggComments (b) {
+  if (b[0] !== 0x4f || b[1] !== 0x67 || b[2] !== 0x67 || b[3] !== 0x53) return null
+  let p = 0; let serial = null
+  const packets = []; let cur = []
+  for (let pages = 0; pages < TAG_LIMITS.oggPages; pages++) {
+    if (p + 27 > b.length) return { more: true }
+    if (le32(b, p) !== 0x5367674f) return {} // lost sync: no comments to be had
+    const n = b[p + 26]
+    if (p + 27 + n > b.length) return { more: true }
+    const s = le32(b, p + 14)
+    serial ??= s
+    let d = p + 27 + n
+    for (let i = 0; i < n; i++) {
+      const l = b[p + 27 + i]
+      if (s === serial) { if (d + l > b.length) return { more: true }; cur.push(b.subarray(d, d + l)) }
+      d += l
+      if (s === serial && l < 255) {
+        const total = cur.reduce((t, c) => t + c.length, 0)
+        const pkt = new Uint8Array(total); let o = 0
+        for (const c of cur) { pkt.set(c, o); o += c.length }
+        packets.push(pkt); cur = []
+        if (packets.length === 2) return { packet: packets[1] }
+      }
+    }
+    p = d
+  }
+  return {}
 }
 
-// Shrink a picture blob into a small JPEG data-URL that is cheap to keep in localStorage.
+/** The comment packet -> fields (Vorbis: "\x03vorbis", Opus: "OpusTags"). */
+export function parseOggComments (pkt) {
+  const out = {}
+  const head = String.fromCharCode(...pkt.subarray(0, 8))
+  if (head === 'OpusTags') vorbisComments(pkt, 8, out)
+  else if (head.slice(1, 7) === 'vorbis' && pkt[0] === 3) vorbisComments(pkt, 7, out)
+  return out
+}
+
+const EXT = { mp3: 'id3', flac: 'flac', ogg: 'ogg', oga: 'ogg', opus: 'ogg', m4a: 'mp4', m4b: 'mp4', mp4: 'mp4', m4v: 'mp4', mov: 'mp4', mkv: 'mkv', mka: 'mkv', webm: 'mkv' }
+/** Which reader a file name gets, or null for formats that carry nothing readable here. */
+export const readerFor = name => EXT[String(name).split('.').pop().toLowerCase()] || null
+
+const blobOf = (bytes, type = 'image/jpeg') => bytes?.length ? new Blob([bytes], { type }) : undefined
+
+/**
+ * Embedded tags + picture of a torrent file, or null when it has none readable. read(start, length)
+ * defaults to the file's own stream and throws ShortRead when the peers are too slow, so a slow read
+ * never passes for a file without tags. -> { title, artist, ..., dur?, w?, h?, picture?: Blob }
+ */
+export async function readTags (file, { read = fileReader(file) } = {}) {
+  const kind = readerFor(file.name)
+  if (!kind) return null
+  const size = file.length
+  if (kind === 'mp4' || kind === 'mkv') {
+    const r = kind === 'mp4' ? await readMp4(read, size) : await mkvPeek(read, size)
+    if (!r) return null
+    if (r.picture) r.picture = blobOf(r.picture); else delete r.picture
+    return r
+  }
+  if (kind === 'ogg') {
+    let n = Math.min(size, TAG_LIMITS.oggFirst)
+    let buf = await read(0, n)
+    for (;;) {
+      const r = oggComments(buf)
+      if (!r) return null
+      if (r.packet) return parseOggComments(r.packet)
+      if (!r.more || n >= Math.min(size, TAG_LIMITS.ogg)) return {}
+      const next = Math.min(size, TAG_LIMITS.ogg, n * 4)
+      const tail = await read(n, next - n)
+      const joined = new Uint8Array(n + tail.length); joined.set(buf); joined.set(tail, n)
+      buf = joined; n = next
+    }
+  }
+  const head = await read(0, 10)
+  if (head.length < 10) return null
+  if (head[0] === 0x49 && head[1] === 0x44 && head[2] === 0x33) {
+    const r = parseId3(await read(0, Math.min(10 + syncsafe(head, 6), TAG_LIMITS.id3)))
+    // FLAC with an ID3 tag in front is rare and not worth a second walk
+    return r
+  }
+  if (kind !== 'flac') return null
+  let n = Math.min(size, TAG_LIMITS.flacFirst)
+  let buf = await read(0, n)
+  // each pass reads to the end of the block that ran over, plus the next block's header
+  for (let i = 0; ; i++) {
+    const r = parseFlac(buf)
+    if (!r) return null
+    if (!r.more || r.more > TAG_LIMITS.flac || n >= size || i >= 16) { delete r.more; return r }
+    const next = Math.min(size, r.more + 4)
+    const tail = await read(n, next - n)
+    const joined = new Uint8Array(n + tail.length); joined.set(buf); joined.set(tail, n)
+    buf = joined; n = next
+  }
+}
+
+// Shrink a picture blob into a small JPEG data-URL that is cheap to keep.
 export async function thumbnail (source, size = 120, quality = 0.7) {
   try {
     const bmp = await createImageBitmap(source)
@@ -149,6 +314,7 @@ export async function thumbnail (source, size = 120, quality = 0.7) {
     const c = document.createElement('canvas')
     c.width = Math.max(1, Math.round(bmp.width * s)); c.height = Math.max(1, Math.round(bmp.height * s))
     c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height)
+    bmp.close?.()
     return c.toDataURL('image/jpeg', quality)
   } catch { return null }
 }

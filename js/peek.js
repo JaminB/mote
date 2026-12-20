@@ -1,0 +1,218 @@
+// Reading a few bytes from inside a torrent's files as soon as it is in the library, so tiles, albums,
+// audiobooks and films get their real pictures and tags without anyone opening them. The decisions
+// live here (what to read, in what order, how much, when to give up); app.js only carries them out.
+// The readers themselves are tags.js, mp4.js and mkv.js.
+import { TAG_KEYS, readerFor } from './tags.js'
+import { artworkFor } from './naming.js'
+
+const MiB = 1 << 20
+export const LIMITS = {
+  fileBytes: 6 * MiB, // requested from one file: a 4 MiB cover plus headers, never a whole film
+  torrentBytes: 24 * MiB, // moved for one torrent in one pass (whole pieces, see pieceCost)
+  visitBytes: 256 * MiB, // moved by every automatic read in one visit of the page
+  torrentsPerVisit: 24, // torrents read automatically in one visit
+  filesInPage: 8, // media files read per torrent, per pass, without the bridge
+  filesBridge: 3, // with it: each read keeps the bridge fetching that file for 30 s (API.md)
+  filesOpen: 60, // the torrent the user has open: what opening it always read
+  sidecars: 4, // cover.jpg-style pictures per torrent
+  metadataMs: 60000, // a torrent with no peers by then is tried again next visit
+  readMs: 20000, // one read
+  concurrencyInPage: 2,
+  concurrencyBridge: 1
+}
+
+/** A read refused because it would pass a cap. scope: 'file' | 'torrent' | 'visit'. */
+export class PeekLimit extends Error {
+  constructor (scope, want, left) { super(`peek ${scope} limit: ${want} bytes wanted, ${left} left`); this.name = 'PeekLimit'; this.scope = scope }
+}
+
+/**
+ * A byte meter. charge(n) takes n from this meter and every parent, or throws PeekLimit (taking
+ * nothing) when any of them has less left. add(n) records what moved anyway (a frame grab is
+ * measured afterwards). child(limit, scope) makes a nested one.
+ */
+export function meter (limit, scope = 'visit', parent = null) {
+  let spent = 0
+  const m = {
+    scope,
+    get spent () { return spent },
+    left: () => Math.min(limit - spent, parent ? parent.left() : Infinity),
+    check (n) {
+      if (n > limit - spent) throw new PeekLimit(scope, n, Math.max(0, limit - spent))
+      parent?.check(n)
+    },
+    charge (n) { m.check(n); m.add(n) },
+    add (n) { spent += n; parent?.add(n) },
+    child: (l, s) => meter(l, s, m)
+  }
+  return m
+}
+
+/**
+ * Bytes the transport moves to deliver file bytes [start, end] (inclusive): whole pieces, except
+ * those in `seen` (already fetched for this torrent). offset: the file's start in the torrent;
+ * pieceLength 0/unknown: the bytes asked for. -> { cost, pieces: [piece indexes charged] }
+ */
+export function pieceCost (offset, start, end, pieceLength, seen = null) {
+  if (end < start) return { cost: 0, pieces: [] }
+  if (!(pieceLength > 0)) return { cost: end - start + 1, pieces: [] }
+  const pieces = []
+  for (let p = Math.floor((offset + start) / pieceLength); p <= Math.floor((offset + end) / pieceLength); p++) if (!seen?.has(p)) pieces.push(p)
+  return { cost: pieces.length * pieceLength, pieces }
+}
+
+/**
+ * read(start, length) for one file that refuses before any byte moves: the file's own asks are
+ * capped at fileLimit, the transfer (pieceCost) is charged to the torrent's meter (and through it
+ * the visit's). raw(start, length) reads. file: { length, offset? }; t: { meter, pieceLength?, seen? }.
+ */
+export function metered (raw, file, t, fileLimit = LIMITS.fileBytes) {
+  let asked = 0
+  const read = async (start, length) => {
+    const want = Math.max(0, Math.min(length, file.length - start))
+    if (!want) return new Uint8Array(0)
+    if (want > fileLimit - asked) throw new PeekLimit('file', want, fileLimit - asked)
+    const { cost, pieces } = pieceCost(file.offset || 0, start, start + want - 1, t.pieceLength, t.seen)
+    t.meter.charge(cost)
+    for (const p of pieces) t.seen?.add(p)
+    asked += want
+    return raw(start, want)
+  }
+  read.asked = () => asked
+  return read
+}
+
+const SIG = [
+  ['image/jpeg', [0xff, 0xd8, 0xff]],
+  ['image/png', [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]],
+  ['image/gif', [0x47, 0x49, 0x46, 0x38]]
+]
+/** What a picture really is, by its first bytes (never the name or the container's word): mime or null. */
+export function imageType (b) {
+  if (!b || b.length < 12) return null
+  for (const [mime, sig] of SIG) if (sig.every((v, i) => b[i] === v)) return mime
+  const s = (o, n) => String.fromCharCode(...b.subarray(o, o + n))
+  if (s(0, 4) === 'RIFF' && s(8, 4) === 'WEBP') return 'image/webp'
+  return null
+}
+
+const isMedia = f => (f?.m?.kind === 'audio' || f?.m?.kind === 'video') && !f.m.sample
+const learnedTags = x => TAG_KEYS.some(k => x?.[k] != null && x[k] !== '')
+
+/**
+ * Does this file still want its insides read? tg 2: read by this reader, whatever it found. tg 1 (the
+ * old reader, which also marked m4b / Ogg it could not read and reads cut short by slow peers): only
+ * when it taught nothing and gave no picture, so it is read once more.
+ */
+export function needsPeek (f) {
+  if (!isMedia(f) || !readerFor(f.p)) return false
+  const tg = f.x?.tg
+  if (tg === 2) return false
+  if (tg) return !f.th && !learnedTags(f.x)
+  return true
+}
+
+/** Is there anything to read in this torrent? An entry without a file list needs its metadata first. */
+export const wantsPeek = e => !!e && (!Array.isArray(e.files) || e.files.some(needsPeek))
+
+const dirOf = p => p.slice(0, Math.max(0, p.lastIndexOf('/')))
+const natural = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })
+
+/**
+ * What to read in one torrent, in order: { art: [{ i, dir, scope }] sidecar pictures, files: [i]
+ * media files }. limit: media files this pass. The first file of every folder comes first (it gives
+ * the folder its picture), the biggest video before anything else.
+ */
+export function planTorrent (e, { limit = LIMITS.filesInPage } = {}) {
+  const files = Array.isArray(e?.files) ? e.files : []
+  const want = []
+  files.forEach((f, i) => { if (f && needsPeek(f)) want.push({ i, f }) })
+  want.sort((a, b) => (b.f.m.kind === 'video') - (a.f.m.kind === 'video') || (a.f.m.kind === 'video' ? b.f.l - a.f.l : 0) || natural(a.f.p, b.f.p))
+  const first = []; const rest = []; const dirs = new Set()
+  for (const x of want) { const d = dirOf(x.f.p); if (dirs.has(d)) rest.push(x.i); else { dirs.add(d); first.push(x.i) } }
+  const list = [...first, ...rest].slice(0, Math.max(0, limit))
+  // a sidecar is worth reading only for media that has no picture yet (or a torrent without one)
+  const dense = files.every(Boolean)
+  const art = !dense
+    ? []
+    : artworkFor(files).filter(a => (a.scope === 'entry' && !e.th) || files.some(f => isMedia(f) && !f.th && dirOf(f.p) === a.dir)).slice(0, LIMITS.sidecars)
+  return { art, files: list }
+}
+
+const clean = (s, max = 300) => typeof s === 'string' && s.trim() ? s.trim().slice(0, max) : undefined
+const int = (v, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi ? v : undefined
+
+/**
+ * What a read teaches the library about one file (library.learn's patch). Video learns no names (a
+ * release's title tag would undo naming.js) but its running time and picture size; audio learns its
+ * tags. Every value is checked: a stranger's file wrote them. Always tg: 2, so it is not read again.
+ */
+export function learnedFrom (r, m = {}) {
+  const out = { tg: 2 }
+  if (!r) return out
+  const dur = typeof r.dur === 'number' && r.dur > 0 && r.dur < 1e6 ? Math.round(r.dur) : undefined
+  if (dur) out.dur = dur
+  if (m.kind === 'video') {
+    const w = int(r.w, 1, 16384); const h = int(r.h, 1, 16384)
+    if (w && h) { out.w = w; out.h = h; if (!m.resolution) out.resolution = h + 'p' }
+    return out
+  }
+  for (const k of ['title', 'artist', 'album', 'albumArtist', 'genre']) { const v = clean(r[k]); if (v) out[k] = v }
+  const track = int(r.track, 1, 9999); if (track) out.track = track
+  const disc = int(r.disc, 1, 999); if (disc) out.disc = disc
+  const year = int(r.year, 1000, 2999); if (year) out.year = year
+  if (r.comp === true) out.comp = true
+  return out
+}
+
+// No frame is grabbed from a video here: a <video> element asks for an open-ended range, WebTorrent then
+// selects the rest of the file, and on a fast link all of it arrives before anything can stop it. A
+// video's picture still comes from an attachment, a poster.jpg, or the frame taken when it is played.
+
+export const PRIORITY = { added: 1, visible: 2 }
+
+/**
+ * The background queue: torrents to read, best first (on screen, then newest), `concurrency` at a
+ * time, each at most once per visit and at most `max` in all. run(h) -> Promise does the work;
+ * blocked() true holds every start back (a film is playing in the theater) and retries after
+ * `wait` ms. enabled(): the user's setting.
+ */
+export function createPeekQueue ({ run, concurrency = 1, max = LIMITS.torrentsPerVisit, blocked = () => false, enabled = () => true, wait = 2000, timer = setTimeout } = {}) {
+  const pending = new Map() // h -> { prio, at }
+  const tried = new Set()
+  let running = 0; let started = 0; let held = null
+  const best = () => {
+    let pick = null
+    for (const [h, x] of pending) if (!pick || x.prio > pick.x.prio || (x.prio === pick.x.prio && x.at > pick.x.at)) pick = { h, x }
+    return pick?.h ?? null
+  }
+  function pump () {
+    while (running < concurrency && pending.size && started < max && enabled()) {
+      if (blocked()) { if (!held) held = timer(() => { held = null; pump() }, wait); return }
+      const h = best()
+      pending.delete(h); tried.add(h); running++; started++
+      Promise.resolve().then(() => run(h)).catch(() => {}).finally(() => { running--; pump() })
+    }
+  }
+  return {
+    /** Queue h (once per visit). at: when it was added (newer first among equals). */
+    add (h, at = 0, prio = PRIORITY.added) {
+      if (tried.has(h)) return false
+      const cur = pending.get(h)
+      pending.set(h, { prio: Math.max(prio, cur?.prio || 0), at: Math.max(at, cur?.at || 0) })
+      pump()
+      return true
+    },
+    /** h is on screen: it goes before the rest (when it is queued). */
+    prefer (h) { const x = pending.get(h); if (x && x.prio < PRIORITY.visible) { x.prio = PRIORITY.visible; return true } return false },
+    has: h => pending.has(h),
+    tried: h => tried.has(h),
+    pump,
+    clear () { pending.clear() },
+    /** With the bridge one at a time (each read keeps it fetching); takes effect for the next start. */
+    setConcurrency (n) { concurrency = n; pump() },
+    get running () { return running },
+    get started () { return started },
+    get size () { return pending.size }
+  }
+}
