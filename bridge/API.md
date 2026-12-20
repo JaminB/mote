@@ -775,20 +775,21 @@ Added in 0.5. Older bridges answer `404` here; the page then says so and offers 
 - `dirs`: for display only; the page can never send a path. `data` and `keep` are `null` without a
   persistent data directory.
 - `settings`: what is saved; `null` without a persistent data directory (`--no-cache`, or another
-  bridge holds it). `running`: what is in effect. `pending`: start-time fields whose saved value differs
+  bridge holds it), or when an unusable `settings.json` could not be moved aside. `running`: what is in effect. `pending`: start-time fields whose saved value differs
   from what runs (a restart applies them). `locked`: fields a start flag decides (`--lan` → `lan`,
   `--cache-limit` → `cacheLimit`); the page shows them but cannot change them.
 
 ### `PUT /{token}/settings`
 
 Body: a JSON object with any of the fields below (at most 4 KiB). Unknown fields, wrong types and
-values out of range are refused with `400` and nothing changes. `null` returns a field to its default.
+values out of range are refused with `400` and nothing changes. `null` returns `cacheLimit`,
+`downLimit`, `upLimit` or `peerLimit` to its default; the switches take only `true` or `false`.
 Answers with `GET /bridge`'s body. `409` without a persistent data directory.
 
 | Field | Type | Applies | |
 | --- | --- | --- | --- |
 | `cacheLimit` | bytes, 500 000 000 to 2^50, or `null` (20 GB) | now | refused while `--cache-limit` is given |
-| `downLimit`, `upLimit` | bytes/s, 16 384 to 4 294 967 295, or `null` (none) | now | librqbit's rate limiter |
+| `downLimit`, `upLimit` | bytes/s, 16 384 to 1 000 000 000, or `null` (none) | now | librqbit's rate limiter (it cannot limit above 1e9) |
 | `fetch` | bool | now | `POST /fetch` answers `403` `turned off in the bridge settings` when false |
 | `discover` | bool | now | `POST /lan/ssdp` the same |
 | `lan` | bool | at start | as `--lan`; refused while `--lan` is given |

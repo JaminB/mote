@@ -7,8 +7,8 @@ export const GB = 1e9
 export const MB = 1e6
 export const LIMITS = {
   cacheLimit: { min: 500_000_000, max: 2 ** 50 },
-  downLimit: { min: 16 * 1024, max: 2 ** 32 - 1 },
-  upLimit: { min: 16 * 1024, max: 2 ** 32 - 1 },
+  downLimit: { min: 16 * 1024, max: 1e9 },
+  upLimit: { min: 16 * 1024, max: 1e9 },
   peerLimit: { min: 5, max: 500 }
 }
 export const DEFAULT_CACHE = 20 * GB
@@ -130,8 +130,9 @@ export function settingsModel (info) {
 function toInput (kind, v) {
   if (kind === 'toggle') return !!v
   if (v == null) return ''
-  if (kind === 'size') return String(+(v / GB).toFixed(2))
-  if (kind === 'rate') return String(+(v / MB).toFixed(2))
+  // exact, so saving the field unchanged saves the same number
+  if (kind === 'size') return String(v / GB)
+  if (kind === 'rate') return String(v / MB)
   return String(v)
 }
 

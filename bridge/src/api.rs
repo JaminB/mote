@@ -754,7 +754,9 @@ fn apply_live(app: &App, s: &crate::settings::Settings) {
     app.fetch_on.store(s.fetch, Ordering::Relaxed);
     app.discover_on.store(s.discover, Ordering::Relaxed);
     let mut r = app.running.lock().unwrap();
-    r.cache_limit = s.cache_limit;
+    if !app.locks.cache_limit {
+        r.cache_limit = s.cache_limit;
+    }
     r.down_limit = s.down_limit;
     r.up_limit = s.up_limit;
     r.fetch = s.fetch;

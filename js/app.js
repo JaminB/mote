@@ -3244,8 +3244,8 @@ function bridgePage () {
       h('p', { class: 'small' }, `process ${info.pid} · started ${new Date(info.started * 1000).toLocaleString()} · ${plural(info.torrents?.loaded || 0, 'torrent')} loaded`,
         info.renderers ? ` · ${plural(info.renderers, 'device')} found` : '', info.tickets ? ` · ${plural(info.tickets, 'stream link')} open` : ''),
       h('div', { class: 'actions' },
-        h('button', { class: 'btn sec', type: 'button', disabled: BR.restarting || null, onclick: () => askRestart() }, 'restart the bridge'),
-        h('button', { class: 'btn sec', type: 'button', disabled: latest?.checking || null, onclick: () => checkBridgeUpdate() }, latest?.checking ? 'checking…' : 'check for a newer bridge'),
+        h('button', { class: 'btn sec', type: 'button', data: { k: 'br-restart' }, disabled: BR.restarting || null, onclick: () => askRestart() }, 'restart the bridge'),
+        h('button', { class: 'btn sec', type: 'button', data: { k: 'br-update' }, disabled: latest?.checking || null, onclick: () => checkBridgeUpdate() }, latest?.checking ? 'checking…' : 'check for a newer bridge'),
         latest && !latest.checking && h('span', { class: 'small', role: 'status' }, latest.error ? 'Could not reach GitHub.' : latest.newer ? ['Bridge ', latest.tag.replace('bridge-v', ''), ' is out. ', extLink(SOURCE.releases, 'release page')] : 'This is the latest bridge.')),
       h('p', { class: 'small' }, 'The check asks GitHub, only when you press it.'))
   ]
@@ -3255,7 +3255,7 @@ function pendingBar (info, plan) {
   if (!info.pending?.length) return null
   return h('div', { class: 'notice bpending', role: 'status' },
     h('p', {}, plan.changes.replace('It starts again with', 'Waiting for a restart')),
-    h('button', { class: 'btn sm', type: 'button', disabled: BR.restarting || null, onclick: () => askRestart() }, 'restart now'))
+    h('button', { class: 'btn sm', type: 'button', data: { k: 'br-restart-now' }, disabled: BR.restarting || null, onclick: () => askRestart() }, 'restart now'))
 }
 
 function bridgeField (f) {
@@ -3305,17 +3305,19 @@ function askRestart () {
 }
 
 async function restartNow (cutOff) {
-  const before = BR.info?.started
+  const before = BR.info?.pid
+  const until = Date.now() + 45000
+  // every request is bounded by the one deadline, so a stalled answer cannot leave the page "restarting…"
+  const bounded = p => Promise.race([p, sleep(Math.max(0, until - Date.now())).then(() => { throw new Error('timed out') })])
   BR.restarting = true; showBridge({ quiet: true })
-  try { await engine.restartBridge() } catch (e) { BR.restarting = false; toast(bridgeError(e.status, e.message), 'bad'); showBridge({ quiet: true }); return }
+  try { await bounded(engine.restartBridge()) } catch (e) { BR.restarting = false; toast(bridgeError(e.status, e.message), 'bad'); showBridge({ quiet: true }); return }
   // it now listens on its own computer only: nothing to wait for from here
   if (cutOff) { BR.restarting = false; toast('The bridge restarted for its own computer only. This device no longer reaches it.'); return }
   // the same port and token come back; wait for an answer from the new process
-  const until = Date.now() + 45000
   while (Date.now() < until) {
     await sleep(1000)
-    const info = await engine.bridgeInfo().catch(() => null)
-    if (info && info.started !== before) {
+    const info = await bounded(engine.bridgeInfo()).catch(() => null)
+    if (info && info.pid !== before) { // a new process (start times are whole seconds)
       BR.info = info; BR.restarting = false
       await refreshCache(); renderMode()
       toast('Bridge restarted.')

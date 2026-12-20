@@ -17,7 +17,9 @@ const VERSION: u64 = 1;
 pub const MIN_CACHE: u64 = 500_000_000;
 pub const MAX_CACHE: u64 = 1 << 50; // 1 PiB: anything larger is a typo
 pub const MIN_RATE: u64 = 16 * 1024; // bytes/s; below this a torrent barely moves
-pub const MAX_RATE: u64 = u32::MAX as u64; // librqbit's limiter counts in u32 bytes/s
+                                     // librqbit 9.1 hands the rate to governor as its burst, and governor's period (1e9 ns / rate) bottoms out
+                                     // at 1 ns: anything above 1e9 bytes/s limits exactly like 1e9 does, so nothing higher is offered
+pub const MAX_RATE: u64 = 1_000_000_000;
 pub const MIN_PEERS: u64 = 5;
 pub const MAX_PEERS: u64 = 500;
 
@@ -190,16 +192,31 @@ fn size(k: &str, v: &Value, min: u64, max: u64) -> Result<Option<u64>, String> {
 }
 
 /// The settings file: read at start; an unreadable or newer one is set aside, never deleted.
-pub fn load(dir: &Path, now: u64) -> Settings {
+/// The saved settings, or the defaults when there is no file. A file that cannot be read or used is
+/// moved aside first; `None` when even that fails, so the page cannot save over a file nobody kept.
+pub fn load(dir: &Path, now: u64) -> Option<Settings> {
     let p = dir.join(FILE);
-    match std::fs::read(&p) {
-        Ok(b) => Settings::parse_file(&b).unwrap_or_else(|e| {
-            let to = dir.join(format!("{FILE}.unusable-{now}"));
-            eprintln!("settings: {e}; moved to {}", to.display());
-            let _ = std::fs::rename(&p, &to);
-            Settings::default()
-        }),
-        Err(_) => Settings::default(),
+    let problem = match std::fs::read(&p) {
+        Ok(b) => match Settings::parse_file(&b) {
+            Ok(s) => return Some(s),
+            Err(e) => e,
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(Settings::default()),
+        Err(e) => format!("cannot read it: {e}"),
+    };
+    let to = dir.join(format!("{FILE}.unusable-{now}"));
+    match std::fs::rename(&p, &to) {
+        Ok(()) => {
+            eprintln!("settings: {problem}; moved to {}", to.display());
+            Some(Settings::default())
+        }
+        Err(e) => {
+            eprintln!(
+                "settings: {problem}, and it could not be moved aside ({e}); settings from the page are off until {} is fixed",
+                p.display()
+            );
+            None
+        }
     }
 }
 
@@ -230,7 +247,7 @@ mod tests {
 
     #[test]
     fn accepts_every_field_within_bounds() {
-        let s = patch(r#"{"cacheLimit":1000000000,"downLimit":16384,"upLimit":4294967295,"fetch":false,"discover":false,"lan":true,"dht":false,"localDiscovery":false,"upload":false,"peerLimit":5}"#).unwrap();
+        let s = patch(r#"{"cacheLimit":1000000000,"downLimit":16384,"upLimit":1000000000,"fetch":false,"discover":false,"lan":true,"dht":false,"localDiscovery":false,"upload":false,"peerLimit":5}"#).unwrap();
         assert_eq!(s.cache_limit, Some(1_000_000_000));
         assert_eq!((s.down_limit, s.up_limit), (Some(16384), Some(MAX_RATE)));
         assert!(!s.fetch && !s.discover && s.lan && !s.dht && !s.local_discovery && !s.upload);
@@ -263,7 +280,7 @@ mod tests {
             r#"{"cacheLimit":-1}"#,
             r#"{"cacheLimit":"1GB"}"#,
             r#"{"downLimit":1024}"#,
-            r#"{"upLimit":4294967296}"#,
+            r#"{"upLimit":1000000001}"#,
             r#"{"peerLimit":4}"#,
             r#"{"peerLimit":501}"#,
             r#"{"dht":false,"site":"https://evil.example"}"#,
@@ -318,13 +335,18 @@ mod tests {
     fn load_sets_an_unreadable_file_aside() {
         let dir = std::env::temp_dir().join(format!("mote-settings-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        assert_eq!(load(&dir, 1), Settings::default()); // no file yet
+        assert_eq!(load(&dir, 1), Some(Settings::default())); // no file yet
         let s = patch(r#"{"dht":false}"#).unwrap();
         save(&dir, &s).unwrap();
-        assert_eq!(load(&dir, 2), s);
+        assert_eq!(load(&dir, 2), Some(s));
         std::fs::write(dir.join(FILE), b"{nope").unwrap();
-        assert_eq!(load(&dir, 3), Settings::default());
+        assert_eq!(load(&dir, 3), Some(Settings::default()));
         assert!(dir.join(format!("{FILE}.unusable-3")).is_file());
+        // a "file" that cannot be read (a directory here) and cannot be moved aside: no settings,
+        // so nothing the page sends can replace it
+        std::fs::create_dir_all(dir.join(FILE)).unwrap();
+        std::fs::create_dir_all(dir.join(format!("{FILE}.unusable-4")).join("x")).unwrap();
+        assert_eq!(load(&dir, 4), None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

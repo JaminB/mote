@@ -72,6 +72,12 @@ describe('settingsModel', () => {
     expect([f.cacheLimit.note, f.dht.note]).toEqual(['', 'applies at restart'])
     expect(f.lan.restart && !f.fetch.restart).toBe(true)
   })
+  it('shows saved values exactly, so they save back unchanged', () => {
+    const m = settingsModel(info({ settings: { ...info().settings, cacheLimit: 1234000000, downLimit: 1e9, upLimit: 16384 } }))
+    const f = Object.fromEntries(m.flatMap(g => g.fields).map(x => [x.key, x]))
+    expect([f.cacheLimit.input, f.downLimit.input, f.upLimit.input]).toEqual(['1.234', '1000', '0.016384'])
+    for (const k of ['cacheLimit', 'downLimit', 'upLimit']) expect(parseField(k, f[k].input)).toEqual({ value: f[k].value })
+  })
   it('marks pending and locked fields', () => {
     const m = settingsModel(info({ settings: { ...info().settings, lan: true, cacheLimit: 5e10, peerLimit: 40 }, pending: ['peerLimit'], locked: ['lan', 'cacheLimit'] }))
     const f = Object.fromEntries(m.flatMap(g => g.fields).map(x => [x.key, x]))
@@ -100,7 +106,7 @@ describe('parseField', () => {
   it('says what is wrong, with the same bounds as the bridge', () => {
     expect(parseField('cacheLimit', '0.4')).toEqual({ error: 'at least 500 MB' })
     expect(parseField('downLimit', '0.01')).toEqual({ error: 'at least 0.02 MB/s' })
-    expect(parseField('upLimit', '5000')).toEqual({ error: 'at most 4294.97 MB/s' })
+    expect(parseField('upLimit', '5000')).toEqual({ error: 'at most 1000 MB/s' })
     expect(parseField('peerLimit', '4')).toEqual({ error: 'at least 5' })
     expect(parseField('peerLimit', '501')).toEqual({ error: 'at most 500' })
     expect(parseField('peerLimit', '5.5')).toEqual({ error: 'a whole number' })
@@ -111,7 +117,7 @@ describe('parseField', () => {
     expect(parseField('cacheDir', 'C:\\')).toEqual({ error: 'unknown setting' })
   })
   it('bounds match the bridge (bridge/src/settings.rs)', () => {
-    expect(LIMITS).toEqual({ cacheLimit: { min: 500000000, max: 2 ** 50 }, downLimit: { min: 16384, max: 4294967295 }, upLimit: { min: 16384, max: 4294967295 }, peerLimit: { min: 5, max: 500 } })
+    expect(LIMITS).toEqual({ cacheLimit: { min: 500000000, max: 2 ** 50 }, downLimit: { min: 16384, max: 1e9 }, upLimit: { min: 16384, max: 1e9 }, peerLimit: { min: 5, max: 500 } })
   })
 })
 

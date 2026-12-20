@@ -124,6 +124,7 @@ fn sweep_stale(tmp: &std::path::Path) {
 
 /// What a restart hands from the old process to the new one, once the old one is fully stopped.
 struct Restart {
+    exe: PathBuf,
     port: u16,
     token: String,
     lock: Option<std::fs::File>,
@@ -144,7 +145,7 @@ fn main() -> anyhow_free::Result {
     rt.shutdown_timeout(Duration::from_secs(10));
     if let Some(r) = restart? {
         drop(r.lock);
-        relaunch(r.port, &r.token)?;
+        relaunch(&r.exe, r.port, &r.token)?;
     }
     Ok(())
 }
@@ -172,7 +173,11 @@ async fn run() -> Result<Option<Restart>, String> {
         lan: flag("--lan"),
         cache_limit: arg("--cache-limit").is_some(),
     };
-    let saved = persistent.then(|| settings::load(&dirs.data, api::now()));
+    let saved = if persistent {
+        settings::load(&dirs.data, api::now())
+    } else {
+        None
+    };
     let s = saved.clone().unwrap_or_default();
     let limit = match s.cache_limit {
         Some(l) if persistent && !locks.cache_limit => l,
@@ -181,6 +186,9 @@ async fn run() -> Result<Option<Restart>, String> {
     let lan = locks.lan || s.lan;
     let mut running = s.clone();
     running.lan = lan;
+    if locks.cache_limit {
+        running.cache_limit = Some(limit); // what --cache-limit set, not what the file says
+    }
 
     let session = start_session(&dirs.cache, persistent, &s).await?;
 
@@ -282,13 +290,22 @@ async fn run() -> Result<Option<Restart>, String> {
     if !persistent {
         let _ = std::fs::remove_dir_all(&dirs.cache);
     }
-    Ok(restart.then_some(Restart { port, token, lock }))
+    if !restart {
+        return Ok(None);
+    }
+    // resolved while running: once this process is gone its own path is still the one it started from
+    let exe = std::env::current_exe().map_err(|e| format!("restart: {e}"))?;
+    Ok(Some(Restart {
+        exe,
+        port,
+        token,
+        lock,
+    }))
 }
 
 /// Start this same program again, from the same path, with the arguments it was started with
 /// (never anything from the page) and the port and token, so the page stays paired.
-fn relaunch(port: u16, token: &str) -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| format!("restart: {e}"))?;
+fn relaunch(exe: &Path, port: u16, token: &str) -> Result<(), String> {
     std::process::Command::new(exe)
         .args(std::env::args().skip(1).filter(|a| a != "--no-open"))
         .arg("--no-open")
