@@ -910,17 +910,20 @@ function keepArtFlags (cur, e) {
  * end, not one per torrent. put: v2 entries; each replaces what is here, stamped as a change made
  * here. An entry that carries no pictures keeps the ones stored for it, unless exactArt (an undo:
  * the torrent is to be exactly as it was). remove: hashes, removed with tombstones as remove() does.
- * cols: when given, replaces the collections. -> { ok: saved, put, removed, skipped, stamps: Map(h -> u) }
+ * cols: when given, replaces the collections. -> { ok: saved, pictures included, put, removed, skipped,
+ * stamps: Map(h -> u) }
  */
 export async function applyImport ({ put = [], remove: gone = [], cols: nextCols } = {}, { onProgress, exactArt = false, chunk = 50, retryMs = 2500 } = {}) {
   if (readOnly) throw Object.assign(new Error('This library is read-only.'), { code: 'readonly' })
   const total = put.length + gone.length
   let done = 0; let skipped = 0; let n = 0; let removed = 0
   let arts = []
+  let artLost = false // pictures the detail tier refused (its quota): the import did not fit
+  const putArts = async () => { if (arts.length && !(await detail.putMany('art', arts)) && detail.available) artLost = true; arts = [] }
   const touched = []
   const step = async () => {
     if (++done % chunk) return
-    if (arts.length) { await detail.putMany('art', arts); arts = [] }
+    await putArts()
     onProgress?.(done, total)
     await new Promise(resolve => setTimeout(resolve, 0)) // let the page paint between chunks
   }
@@ -952,7 +955,7 @@ export async function applyImport ({ put = [], remove: gone = [], cols: nextCols
     }
     await step()
   }
-  if (arts.length) await detail.putMany('art', arts)
+  await putArts()
   if (Array.isArray(nextCols)) { cols = structuredClone(nextCols); dirty.add(D.COLS) }
   onProgress?.(total, total)
   rev++; emit()
@@ -960,7 +963,8 @@ export async function applyImport ({ put = [], remove: gone = [], cols: nextCols
   // flush() is false for a lock another tab holds too (it retries in 2 s): one more try before failing
   if (!ok) { await new Promise(resolve => setTimeout(resolve, retryMs)); ok = await flush() }
   const stamps = new Map(touched.map(h => [h, stampOf(h)]))
-  return { ok, put: n, removed, skipped, stamps }
+  // saved, but without pictures it says it has: not ok, so the caller puts the library back
+  return { ok: ok && !artLost, put: n, removed, skipped, stamps }
 }
 
 // Accepts v1 (bare array) and v2 exports. Entries already in the library are left alone.

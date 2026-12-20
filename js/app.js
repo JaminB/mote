@@ -44,7 +44,7 @@ import { parseRepo, pinnedRepo, readPinned, assemble, repoStatus, refreshRepo, S
 import { runSync, mirrorInstall, uploadPackage, afterKeep, mirrorRemoval, serial, OFFER_TEXT, diskSyncDue } from './plugin-disksync.js'
 import { readImage, settingInput, blobBucket, thumbPicture, consentModel, rowModel, removeModel, searchResults, classifyPass, nextInTorrent, sizeWords, reduceLink, sourceLink, linkRules, IMAGE_LIMITS, IMAGE_FETCH, providerState, providerPageDone, providerPageFailed, PROVIDER_ROWS } from './plugin-page.js'
 import { createDeclarative, supplied, suppliedLines } from './plugin-sources.js'
-import { LIMITS as FILE_LIMITS, fileName as libFileName, fileKind, select as selectParts, pluginSection, pack, measure, unpack, countParts, errorText as fileErrorText } from './libfile.js'
+import { LIMITS as FILE_LIMITS, fileName as libFileName, fileKind, select as selectParts, pluginSection, pack, packBackup, measure, unpack, countParts, errorText as fileErrorText } from './libfile.js'
 import { plan as importPlan, batchOf, touchedHashes, undoOf, undoBatch, kindCounts, kindsLine, fits, previewModel, resultModel, undoneText, pluginRows, zipCheck, exportRows, saveLabel, IO_TEXT } from './libplan.js'
 import { suppliedOf } from './source-fields.js'
 
@@ -3292,7 +3292,7 @@ async function ensureExport () {
     if (IO.stage === 'running') updateSave(); else showBackup({ quiet: true })
   }
   // the library changed while the snapshot was taken: take it again
-  if (IO.ex.key && IO.ex.key !== lib.revision() + ':' + pluginSig()) ensureExport()
+  if (IO.ex.key && IO.ex.key !== lib.revision() + ':' + pluginSig() && parseRoute(location.hash).view === 'backup') ensureExport()
 }
 function repack (wait = 200) {
   clearTimeout(IO.ex.timer)
@@ -3433,11 +3433,16 @@ function cancelImport () {
 }
 
 async function runImport () {
+  // a second press while the library is looked at again below must not start a second import
+  if (IO.stage !== 'preview') return
+  IO.stage = 'running'
   if (lib.revision() !== IO.rev) {
     const was = planSig(IO.plan)
-    IO.local = await lib.snapshot({ art: false }); IO.rev = lib.revision()
-    replan()
-    if (planSig(IO.plan) !== was) { IO.status = IO_TEXT.changed; showBackup({ quiet: true }); return }
+    try {
+      IO.local = await lib.snapshot({ art: false }); IO.rev = lib.revision()
+      replan()
+    } catch (err) { Object.assign(IO, { stage: 'preview', error: String(err.message || err) }); showBackup({ quiet: true }); return }
+    if (planSig(IO.plan) !== was) { IO.stage = 'preview'; IO.status = IO_TEXT.changed; showBackup({ quiet: true }); return }
   }
   const p = IO.plan
   IO.stage = 'running'; IO.error = null; IO.status = ''
@@ -3447,7 +3452,8 @@ async function runImport () {
   try {
     if (p.mode === 'replace' && IO.backup) {
       try {
-        const bytes = await pack(await lib.snapshot(), await pluginSection(PL.host?.list() || []))
+        // a backup that is too large to import again would be no backup: packBackup keeps it under the limit
+        const { bytes } = await packBackup(await lib.snapshot(), await pluginSection(PL.host?.list() || []))
         downloadBytes(bytes, libFileName(new Date(), 'before-import'))
       } catch {
         Object.assign(IO, { stage: 'preview', status: '', error: IO_TEXT.backupFailed, progress: null })
@@ -3602,7 +3608,9 @@ function showBackup ({ quiet = false } = {}) {
   if (quiet) scrollTo(0, y)
   if (fk) byFocusKey(fk)?.focus({ preventScroll: true })
   updateSave()
-  if (IO.ex.key === lib.revision() + ':' + pluginSig() && IO.ex.bytes == null) repack(0)
+  // the last snapshot is packed even when the library moved on since (playback saves progress every
+  // few seconds): waiting for one that is current could keep "save file" disabled for as long as it plays
+  if (IO.ex.snap && IO.ex.bytes == null) repack(0)
   ensureExport()
   if (!quiet && IO.pending) { const f = IO.pending; IO.pending = null; readLibFile(f) }
 }

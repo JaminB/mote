@@ -1316,6 +1316,18 @@ describe('snapshot and applyImport', () => {
     expect(lib.get(H(2)).fb).toBeUndefined()
   })
 
+  it('is not ok when the detail tier refuses the pictures', async () => {
+    await seed()
+    const err = Object.assign(new Error('full'), { name: 'QuotaExceededError' })
+    backend.putMany = async () => { throw err }
+    const res = await lib.applyImport({ put: [{ h: H(5), n: 'Five', added: 1, opened: 1, th: PIC2 }] })
+    expect(res.ok).toBe(false)
+    expect(res.stamps.get(H(5))).toBe(lib.stampOf(H(5)))
+    // without pictures nothing is refused
+    const plain = await lib.applyImport({ put: [{ h: H(6), n: 'Six', added: 1, opened: 1 }] })
+    expect(plain.ok).toBe(true)
+  })
+
   it('refuses a read-only library', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     localStorage.setItem(MANIFEST, JSON.stringify({ v: 4, id: 'x', s: {} }))

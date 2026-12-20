@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { LIMITS, PARTS, fileName, fileKind, select, countParts, pluginSection, pack, measure, unpack, clean, cleanPicture, errorText, LibFileError } from '../js/libfile.js'
+import { LIMITS, PARTS, fileName, fileKind, select, countParts, pluginSection, pack, packBackup, measure, unpack, clean, cleanPicture, errorText, LibFileError } from '../js/libfile.js'
 import { migrate, cleanOverride } from '../js/library.js'
 import { b64uEncode } from '../js/codec.js'
 import { ZIP_LIMITS } from '../js/plugin-zip.js'
@@ -87,6 +87,20 @@ describe('pack and unpack', () => {
     expect(r.plugins[0].settings).toEqual({ key: 'x' })
     expect(r.meta).toEqual({ legacy: false, made: 1766200000000, parts: ['progress', 'edits', 'art', 'plugins'], f: 1, newer: false })
     expect(r.dropped).toEqual({ pictures: 0, trackers: 0, plugins: 0 })
+  })
+
+  it('keeps the backup before a replace importable: pictures go first, then it refuses', async () => {
+    const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+    let noise = ''
+    for (let i = 0; i < 40000; i++) noise += chars[(i * 7919 + (i >> 3) * 104729) % 64 ^ (i % 13)] || 'A'
+    const payload = { v: 2, items: [{ h: H(1), n: 'One', added: 1, opened: 1, th: 'data:image/png;base64,' + noise }], cols: [] }
+    const whole = await pack(payload, null, { now: 1 })
+    const bare = await pack(select(payload, { art: false }), null, { now: 1 })
+    expect(whole.length).toBeGreaterThan(bare.length)
+    expect(await packBackup(payload, null, { now: 1 })).toEqual({ bytes: whole, art: true })
+    const between = { ...LIMITS, file: bare.length }
+    expect(await packBackup(payload, null, { now: 1, limits: between })).toEqual({ bytes: bare, art: false })
+    expect(await code(packBackup(payload, null, { now: 1, limits: { ...LIMITS, file: bare.length - 1 } }))).toBe('too-large')
   })
 
   it('claims only the parts present', async () => {
@@ -217,6 +231,13 @@ describe('clean', () => {
     const many = run([{ h: H(1) }], { plugins: Array.from({ length: 70 }, (_, i) => ({ ...good, id: 'io.example.p' + i })) })
     expect(many.plugins).toHaveLength(LIMITS.plugins)
     expect(many.dropped.plugins).toBe(6)
+  })
+
+  it('keeps collections that fit one synced document, and leaves out larger ones', () => {
+    const fits = [{ id: 'c', n: 'x' }]
+    expect(run([{ h: H(1) }], { cols: [...fits, 'not an object', null] }).payload.cols).toEqual(fits)
+    const big = [{ id: 'c', n: 'x'.repeat(LIMITS.cols) }]
+    expect(run([{ h: H(1) }], { cols: big }).payload.cols).toEqual([])
   })
 })
 

@@ -21,7 +21,8 @@ export const LIMITS = {
   trackers: 50,
   tracker: 512,
   plugins: 64,
-  name: 1000
+  name: 1000,
+  cols: 256 * 1024 // characters of the collections' JSON: one synced document, the bridge's item limit
 }
 export const PARTS = ['progress', 'edits', 'art', 'plugins']
 export const FILE_REVISION = 1
@@ -174,6 +175,18 @@ export async function pack (payload, plug, { now = Date.now() } = {}) {
   return gzip(JSON.stringify(out))
 }
 
+/**
+ * The backup made before a replace: it must import again, so it stays under limits.file, leaving out
+ * pictures when it has to. -> { bytes, art: pictures included }. Throws LibFileError('too-large').
+ */
+export async function packBackup (payload, plug, { limits = LIMITS, now = Date.now() } = {}) {
+  const whole = await pack(payload, plug, { now })
+  if (whole.length <= limits.file) return { bytes: whole, art: true }
+  const bare = await pack(select(payload, { art: false }), plug, { now })
+  if (bare.length <= limits.file) return { bytes: bare, art: false }
+  throw new LibFileError('too-large')
+}
+
 /** The size of each part, gzipped on its own, and how much of it there is. */
 export async function measure (payload, plug) {
   const c = countParts(payload)
@@ -278,8 +291,11 @@ export function clean (payload, { limits = LIMITS, cleanOverride } = {}) {
     const c = plugins.length < limits.plugins ? cleanPluginEntry(p) : null
     if (c && !plugins.some(x => x.id === c.id)) plugins.push(c); else dropped.plugins++
   }
+  // collections are one document: past the size the bridge takes for one, the file's are left out
+  let cols = Array.isArray(payload.cols) ? payload.cols.filter(isObj) : []
+  if (JSON.stringify(cols).length > limits.cols) cols = []
   return {
-    payload: { v: 2, items: [...byHash.values()], cols: Array.isArray(payload.cols) ? payload.cols.filter(isObj) : [] },
+    payload: { v: 2, items: [...byHash.values()], cols },
     plugins,
     dropped
   }
