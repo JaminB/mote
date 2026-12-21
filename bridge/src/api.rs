@@ -106,6 +106,31 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/{token}/state", get(state))
         .route("/{token}/t/{hash}", axum::routing::delete(remove))
         .route("/{token}/t/{hash}/mode", put(mode_all))
+        .route(
+            "/{token}/t/{hash}/pause",
+            post(pause_torrent).layer(DefaultBodyLimit::max(NO_BODY_LIMIT)),
+        )
+        .route(
+            "/{token}/t/{hash}/resume",
+            post(resume_torrent).layer(DefaultBodyLimit::max(NO_BODY_LIMIT)),
+        )
+        .route(
+            "/{token}/t/{hash}/{idx}/pause",
+            post(pause_file).layer(DefaultBodyLimit::max(NO_BODY_LIMIT)),
+        )
+        .route(
+            "/{token}/t/{hash}/{idx}/resume",
+            post(resume_file).layer(DefaultBodyLimit::max(NO_BODY_LIMIT)),
+        )
+        .route("/{token}/downloads", get(downloads_get))
+        .route(
+            "/{token}/downloads/stop",
+            post(downloads_stop).layer(DefaultBodyLimit::max(NO_BODY_LIMIT)),
+        )
+        .route(
+            "/{token}/downloads/resume",
+            post(downloads_resume).layer(DefaultBodyLimit::max(NO_BODY_LIMIT)),
+        )
         .route("/{token}/t/{hash}/{idx}", get(file))
         .route("/{token}/t/{hash}/{idx}/have", get(have))
         .route("/{token}/t/{hash}/{idx}/mode", put(mode_one))
@@ -276,6 +301,7 @@ impl IntoResponse for Fail {
             Fail::Conflict(m) => err(StatusCode::CONFLICT, m),
             Fail::Upstream(m) => err(StatusCode::GATEWAY_TIMEOUT, m),
             Fail::Internal(m) => err(StatusCode::INTERNAL_SERVER_ERROR, m),
+            Fail::Busy(m) => err(StatusCode::SERVICE_UNAVAILABLE, m),
         }
     }
 }
@@ -286,11 +312,101 @@ fn parse_hash(s: &str) -> Result<(Id20, String), Response> {
     Ok((id, id.as_string()))
 }
 
-async fn add(State(app): S, body: Bytes) -> Response {
-    match store::add(&app, &body).await {
+/// `?bg=1`: the page's background resolve, which waits while a stream plays (503).
+async fn add(State(app): S, Query(q): Query<HashMap<String, String>>, body: Bytes) -> Response {
+    match store::add(&app, &body, q.contains_key("bg")).await {
         Ok(v) => Json(v).into_response(),
         Err(e) => e.into_response(),
     }
+}
+
+// ---- "fetching now" (downloads.rs): a hash and an index from the bridge's own index, no body. ----
+
+fn json_str(s: Arc<str>) -> Response {
+    (
+        [(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        )],
+        s.to_string(),
+    )
+        .into_response()
+}
+
+async fn downloads_get(State(app): S) -> Response {
+    let s = app.downloads.lock().unwrap().clone();
+    json_str(s)
+}
+
+async fn hold_route(
+    app: Arc<App>,
+    hash: &str,
+    idx: Option<usize>,
+    body: &[u8],
+    pause: bool,
+) -> Response {
+    if !body.is_empty() {
+        return err(StatusCode::BAD_REQUEST, "no body");
+    }
+    let (_, hx) = match parse_hash(hash) {
+        Ok(h) => h,
+        Err(r) => return r,
+    };
+    let r = if pause {
+        store::pause_files(&app, &hx, idx).await
+    } else {
+        store::resume_files(&app, &hx, idx).await
+    };
+    match r {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn pause_torrent(
+    State(app): S,
+    Path((_t, hash)): Path<(String, String)>,
+    body: Bytes,
+) -> Response {
+    hold_route(app, &hash, None, &body, true).await
+}
+
+async fn resume_torrent(
+    State(app): S,
+    Path((_t, hash)): Path<(String, String)>,
+    body: Bytes,
+) -> Response {
+    hold_route(app, &hash, None, &body, false).await
+}
+
+async fn pause_file(
+    State(app): S,
+    Path((_t, hash, idx)): Path<(String, String, usize)>,
+    body: Bytes,
+) -> Response {
+    hold_route(app, &hash, Some(idx), &body, true).await
+}
+
+async fn resume_file(
+    State(app): S,
+    Path((_t, hash, idx)): Path<(String, String, usize)>,
+    body: Bytes,
+) -> Response {
+    hold_route(app, &hash, Some(idx), &body, false).await
+}
+
+async fn downloads_stop(State(app): S, body: Bytes) -> Response {
+    if !body.is_empty() {
+        return err(StatusCode::BAD_REQUEST, "no body");
+    }
+    Json(store::stop_all(&app).await).into_response()
+}
+
+async fn downloads_resume(State(app): S, body: Bytes) -> Response {
+    if !body.is_empty() {
+        return err(StatusCode::BAD_REQUEST, "no body");
+    }
+    Json(store::resume_all(&app).await).into_response()
 }
 
 async fn state(State(app): S) -> Response {
@@ -517,6 +633,21 @@ async fn serve(
     let fname = f.path.rsplit('/').next().unwrap_or("").to_string();
     if how != Reader::Peek {
         app.store.touch(&hx);
+    } else if let Some(why) = store::blocked(&app) {
+        // While a stream plays (or all is stopped) a peek reads only what is on disk already.
+        let on_disk = app.store.kept_path(f).is_some()
+            || app
+                .session
+                .get(librqbit::api::TorrentIdOrHash::Hash(id))
+                .is_some_and(|h| {
+                    h.stats()
+                        .file_progress
+                        .get(idx)
+                        .is_some_and(|&b| b >= f.length)
+                });
+        if !on_disk {
+            return err(StatusCode::SERVICE_UNAVAILABLE, why);
+        }
     }
     let act = app.store.activity(id, idx);
 
@@ -568,6 +699,9 @@ async fn serve(
     };
     if !kept {
         let _g = app.store.ops.lock().await;
+        if how != Reader::Peek {
+            store::observe(&app);
+        }
         store::apply(&app, id).await;
     }
     let mime = mime_for(&fname);
@@ -728,7 +862,16 @@ async fn events(
         if let Some(l) = &app.library {
             out.insert("_lib".into(), l.rev().into());
         }
-        Ok(Event::default().data(Value::Object(out).to_string()))
+        // "fetching now", as built on the last tick, spliced in without parsing it again.
+        let mut s = Value::Object(out).to_string();
+        s.pop();
+        if s.len() > 1 {
+            s.push(',');
+        }
+        s.push_str("\"_dl\":");
+        s.push_str(&app.downloads.lock().unwrap());
+        s.push('}');
+        Ok(Event::default().data(s))
     });
     Sse::new(ticks).keep_alive(KeepAlive::default())
 }
@@ -1001,6 +1144,7 @@ async fn viewing(State(app): S, body: Bytes) -> Response {
     hashes.sort();
     hashes.dedup();
     let _g = app.store.ops.lock().await;
+    store::observe(&app);
     for h in hashes {
         if let Ok(id) = Id20::from_str(&h) {
             store::apply(&app, id).await;
@@ -1949,6 +2093,14 @@ mod tests {
                 "/{token}/pairing/rotate",
                 post(|| async { StatusCode::ACCEPTED }),
             )
+            .route("/{token}/t/{hash}/{idx}", get(|| async { "file" }))
+            .route("/{token}/t/{hash}/pause", post(|| async { "p" }))
+            .route("/{token}/t/{hash}/resume", post(|| async { "r" }))
+            .route("/{token}/t/{hash}/{idx}/pause", post(|| async { "p" }))
+            .route("/{token}/t/{hash}/{idx}/resume", post(|| async { "r" }))
+            .route("/{token}/downloads", get(|| async { "{}" }))
+            .route("/{token}/downloads/stop", post(|| async { "{}" }))
+            .route("/{token}/downloads/resume", post(|| async { "{}" }))
             .layer(axum::middleware::from_fn(gate));
         let send = |m: Method, path: String, host: &'static str, origin: Option<&'static str>| {
             let app = app.clone();
@@ -1969,6 +2121,25 @@ mod tests {
             (Method::POST, "quit"),
             (Method::POST, "update"),
             (Method::POST, "pairing/rotate"),
+            (
+                Method::POST,
+                "t/08ada5a7a6183aae1e09d831df6748d566095a10/pause",
+            ),
+            (
+                Method::POST,
+                "t/08ada5a7a6183aae1e09d831df6748d566095a10/resume",
+            ),
+            (
+                Method::POST,
+                "t/08ada5a7a6183aae1e09d831df6748d566095a10/3/pause",
+            ),
+            (
+                Method::POST,
+                "t/08ada5a7a6183aae1e09d831df6748d566095a10/3/resume",
+            ),
+            (Method::GET, "downloads"),
+            (Method::POST, "downloads/stop"),
+            (Method::POST, "downloads/resume"),
         ] {
             let good = format!("/{TOKEN}/{route}");
             let ok = send(m.clone(), good.clone(), "127.0.0.1:5000", site).await;
@@ -2004,6 +2175,26 @@ mod tests {
                 "{route}: another site"
             );
         }
+        let h = "08ada5a7a6183aae1e09d831df6748d566095a10";
+        assert_eq!(
+            send(
+                Method::GET,
+                format!("/{TOKEN}/t/{h}/pause"),
+                "127.0.0.1:5000",
+                site
+            )
+            .await,
+            StatusCode::METHOD_NOT_ALLOWED,
+            "pause is POST only, and never read as a file index"
+        );
+        assert!(send(
+            Method::GET,
+            format!("/{TOKEN}/t/{h}/3"),
+            "127.0.0.1:5000",
+            site
+        )
+        .await
+        .is_success());
     }
 
     #[tokio::test]

@@ -8,6 +8,7 @@ use crate::{
         torrent_bytes, CacheItem, FileEntry, FileView, Index, Mode, TorrentEntry,
         PAGE_TIMEOUT_SECS, READ_GRACE_SECS,
     },
+    downloads::{self, Facts, Hold},
     paths::{join_inside, keep_rel_path, torrent_names_ok, Dirs},
     App,
 };
@@ -40,6 +41,33 @@ pub enum Fail {
     Conflict(String),
     Upstream(String),
     Internal(String),
+    /// Background work that waits (a stream plays, or everything is stopped): 503.
+    Busy(String),
+}
+
+/// A magnet whose metadata is being fetched from peers, for "fetching now".
+pub struct Resolving {
+    id: u64,
+    pub hash: String,
+    pub name: String,
+    pub since: u64,
+    pub background: bool,
+}
+
+/// Takes a resolve off the list however its future ends (done, failed, timed out, dropped).
+struct ResolvingGuard<'a> {
+    store: &'a Store,
+    id: u64,
+}
+
+impl Drop for ResolvingGuard<'_> {
+    fn drop(&mut self) {
+        self.store
+            .resolving
+            .lock()
+            .unwrap()
+            .retain(|r| r.id != self.id);
+    }
 }
 
 pub struct Store {
@@ -57,6 +85,12 @@ pub struct Store {
     activity: Mutex<HashMap<(Id20, usize), Arc<Activity>>>,
     /// Bytes fetched from peers in earlier live periods of this run (librqbit resets on pause).
     fetched_base: Mutex<HashMap<Id20, u64>>,
+    /// Held files that were watched when paused (`Hold::Stopped`); the index's `held` alone means
+    /// `Parked`. Memory only: after a restart every surviving hold is parked.
+    stopped: Mutex<HashSet<(String, usize)>>,
+    pub resolving: Mutex<Vec<Resolving>>,
+    next_resolve: AtomicU64,
+    rates: Mutex<downloads::Rates>,
 }
 
 /// Parsed torrent metadata from a stored info dict.
@@ -275,6 +309,45 @@ impl Store {
             ops: Default::default(),
             activity: Default::default(),
             fetched_base: Default::default(),
+            stopped: Default::default(),
+            resolving: Default::default(),
+            next_resolve: AtomicU64::new(0),
+            rates: Default::default(),
+        }
+    }
+
+    fn hold(&self, hx: &str, i: usize, held: bool) -> Hold {
+        if !held {
+            Hold::None
+        } else if self.stopped.lock().unwrap().contains(&(hx.to_string(), i)) {
+            Hold::Stopped
+        } else {
+            Hold::Parked
+        }
+    }
+
+    /// Record a hold in the index (`held`) and, for `Stopped`, in memory.
+    fn set_hold(&self, hx: &str, i: usize, h: Hold) {
+        let key = (hx.to_string(), i);
+        if h == Hold::Stopped {
+            self.stopped.lock().unwrap().insert(key);
+        } else {
+            self.stopped.lock().unwrap().remove(&key);
+        }
+        if let Some(e) = self.index.lock().unwrap().torrents.get_mut(hx) {
+            if let Some(f) = e.files.get_mut(i) {
+                if f.held != (h != Hold::None) {
+                    f.held = h != Hold::None;
+                    self.mark_dirty();
+                }
+            }
+        }
+    }
+
+    /// Mode changes, dropped data and deleted kept files end the user's hold on those files.
+    fn clear_holds(&self, hx: &str, files: &[usize]) {
+        for &i in files {
+            self.set_hold(hx, i, Hold::None);
         }
     }
 
@@ -315,14 +388,6 @@ impl Store {
             .entry((id, idx))
             .or_default()
             .clone()
-    }
-
-    fn reading(&self, id: Id20, idx: usize, t: u64) -> bool {
-        self.activity
-            .lock()
-            .unwrap()
-            .get(&(id, idx))
-            .is_some_and(|a| a.reading(t))
     }
 
     /// Any open read of the torrent, peeks included: its files are in use.
@@ -522,6 +587,7 @@ async fn register(
                         length: *len,
                         mode: Mode::Stream,
                         kept: None,
+                        held: false,
                     })
                     .collect(),
                 last_used: t,
@@ -543,7 +609,7 @@ async fn register(
 
 /// POST /t: magnet, http(s) .torrent URL, or .torrent bytes. Metadata from peers is fetched
 /// without creating any file; names are checked before librqbit ever sees an output folder.
-pub async fn add(app: &App, body: &[u8]) -> Result<Value, Fail> {
+pub async fn add(app: &App, body: &[u8], background: bool) -> Result<Value, Fail> {
     let text = std::str::from_utf8(body).ok().map(str::trim);
     let (info, trackers, peers) = match text {
         Some(t) if t.starts_with("magnet:") => {
@@ -559,8 +625,43 @@ pub async fn add(app: &App, body: &[u8]) -> Result<Value, Fail> {
                 let info = std::fs::read(app.store.info_path(&h)).map_err(fail_internal)?;
                 (info, trackers, vec![])
             } else {
-                let safe = build_magnet(&h, m.name.as_deref().unwrap_or(""), &trackers);
-                let lr = list_only(app, AddTorrent::Url(safe.into())).await?;
+                // A background resolve (the page's peek queue) waits while a stream plays or
+                // everything is stopped; one the user asked for never does.
+                if background {
+                    if let Some(why) = blocked(app) {
+                        return Err(Fail::Busy(why.into()));
+                    }
+                }
+                let name = m.name.clone().unwrap_or_default();
+                let safe = build_magnet(&h, &name, &trackers);
+                let id = app.store.next_resolve.fetch_add(1, Ordering::Relaxed);
+                {
+                    let mut r = app.store.resolving.lock().unwrap();
+                    r.push(Resolving {
+                        id,
+                        hash: h.clone(),
+                        name,
+                        since: now(),
+                        background,
+                    });
+                }
+                let _guard = ResolvingGuard {
+                    store: &app.store,
+                    id,
+                };
+                let mut level = app.level.subscribe();
+                let stream_starts = async {
+                    if background {
+                        let _ = level.wait_for(|l| l.stream_first).await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                };
+                let lr = tokio::select! {
+                    r = list_only(app, AddTorrent::Url(safe.into())) => r?,
+                    _ = stream_starts => return Err(Fail::Busy("a stream is playing".into())),
+                    _ = app.stop_resolves.notified() => return Err(Fail::Conflict("stopped".into())),
+                };
                 let (info, _) = split_torrent(&lr.torrent_bytes).map_err(Fail::Upstream)?;
                 (info, trackers, lr.seen_peers)
             }
@@ -650,29 +751,85 @@ async fn list_only(app: &App, add: AddTorrent<'_>) -> Result<librqbit::ListOnlyR
 }
 
 /// What the cache knows about each file of a loaded torrent right now.
-fn views(app: &App, h: &ManagedTorrent, e: &TorrentEntry, page_alive: bool) -> Vec<FileView> {
+fn facts(app: &App, id: Id20, fp: &[u64], e: &TorrentEntry, page_alive: bool) -> Vec<Facts> {
     let t = now();
-    let fp = h.stats().file_progress;
-    let id = h.info_hash();
     let hx = hex(id);
     let viewers = app.viewers.lock().unwrap();
+    let act = app.store.activity.lock().unwrap();
     e.files
         .iter()
         .enumerate()
         .map(|(i, f)| {
             let kept = app.store.kept_path(f).is_some();
-            FileView {
+            let a = act.get(&(id, i));
+            let readers = a.is_some_and(|a| a.readers.load(Ordering::Relaxed) > 0);
+            Facts {
                 mode: f.mode,
                 complete: kept || fp.get(i).is_some_and(|&b| b >= f.length),
                 kept,
                 active: crate::viewers::file_active(
-                    app.store.reading(id, i, t),
+                    a.is_some_and(|a| a.reading(t)),
                     page_alive,
                     viewers.view(t, &hx, i),
                 ),
+                hold: app.store.hold(&hx, i, f.held),
+                peeking: a.is_some_and(|a| a.peekers.load(Ordering::Relaxed) > 0),
+                reader_waiting: readers && a.is_some_and(|a| a.waiting.load(Ordering::Relaxed)),
             }
         })
         .collect()
+}
+
+fn views(app: &App, h: &ManagedTorrent, e: &TorrentEntry, page_alive: bool) -> Vec<FileView> {
+    facts(app, h.info_hash(), &h.stats().file_progress, e, page_alive)
+        .iter()
+        .map(view_of)
+        .collect()
+}
+
+fn view_of(f: &Facts) -> FileView {
+    FileView {
+        mode: f.mode,
+        complete: f.complete,
+        kept: f.kept,
+        active: f.active,
+        hold: f.hold,
+    }
+}
+
+/// Why background work waits right now, if it does.
+pub fn blocked(app: &App) -> Option<&'static str> {
+    downloads::background_blocked(*app.level.borrow(), app.quiet.load(Ordering::Relaxed))
+}
+
+/// Facts of every loaded torrent, for the stream-first level.
+fn all_facts(app: &App) -> Vec<Facts> {
+    let alive = page_alive(app);
+    let handles: Vec<Handle> = app
+        .session
+        .with_torrents(|it| it.map(|(_, h)| h.clone()).collect());
+    let mut out = Vec::new();
+    for h in handles {
+        if let Some(e) = app.store.entry(&hex(h.info_hash())) {
+            out.extend(facts(
+                app,
+                h.info_hash(),
+                &h.stats().file_progress,
+                &e,
+                alive,
+            ));
+        }
+    }
+    out
+}
+
+/// A lease or a player's read arrived: raise stream-first at once if a watched file is
+/// incomplete (the starve count moves only on ticks).
+pub fn observe(app: &App) {
+    let incomplete = downloads::stream_incomplete(&all_facts(app));
+    let l = app.pressure.lock().unwrap().observe(now(), incomplete);
+    app.level
+        .send_if_modified(|cur| std::mem::replace(cur, l) != l);
 }
 
 pub fn page_alive(app: &App) -> bool {
@@ -693,9 +850,21 @@ pub async fn apply(app: &App, id: Id20) {
         return;
     };
     let alive = page_alive(app);
-    let v = views(app, &h, &e, alive);
+    let mut f = facts(app, id, &h.stats().file_progress, &e, alive);
+    for (i, x) in f.iter_mut().enumerate() {
+        let n = downloads::next_hold(x);
+        if n != x.hold {
+            app.store.set_hold(&hx, i, n);
+            x.hold = n;
+        }
+    }
+    let v: Vec<FileView> = f.iter().map(view_of).collect();
     let touched = now().saturating_sub(e.last_used) < READ_GRACE_SECS;
-    let p = plan(&v, alive, touched, app.store.any_peekers(id));
+    let any_hold = f.iter().any(|x| x.hold != Hold::None);
+    let level = *app.level.borrow();
+    // A peek keeps the torrent connected only while background work may run.
+    let probing = app.store.any_peekers(id) && blocked(app).is_none();
+    let p = plan(&v, alive, touched && !any_hold, probing, level.starved);
     let want: HashSet<usize> = p.fetch.iter().copied().collect();
     let cur: Option<HashSet<usize>> = h.only_files().map(|v| v.into_iter().collect());
     if cur.as_ref() != Some(&want) {
@@ -817,6 +986,7 @@ pub async fn set_mode(
             t.last_used = now();
         }
     }
+    app.store.clear_holds(hx, &idxs);
     app.store.mark_dirty();
     let id = Id20::from_str(hx).map_err(fail_internal)?;
     if mode != Mode::Stream {
@@ -837,7 +1007,11 @@ async fn drop_cache_locked(app: &App, hx: &str) -> Result<(), Fail> {
     if let Some(d) = join_inside(&app.store.dirs.cache, Path::new(hx)) {
         let _ = std::fs::remove_dir_all(d);
     }
-    if let Some(e) = app.store.index.lock().unwrap().torrents.get_mut(hx) {
+    let n = {
+        let mut idx = app.store.index.lock().unwrap();
+        let Some(e) = idx.torrents.get_mut(hx) else {
+            return Ok(());
+        };
         e.cached = false;
         for f in e.files.iter_mut() {
             // The data is gone; warm or unfinished keep would fetch it straight back.
@@ -845,7 +1019,9 @@ async fn drop_cache_locked(app: &App, hx: &str) -> Result<(), Fail> {
                 f.mode = Mode::Stream;
             }
         }
-    }
+        e.files.len()
+    };
+    app.store.clear_holds(hx, &(0..n).collect::<Vec<_>>());
     app.store.mark_dirty();
     Ok(())
 }
@@ -947,6 +1123,7 @@ pub async fn delete_kept(app: &App, hx: &str, i: usize) -> Result<(), Fail> {
         t.files[i].kept = None;
         t.files[i].mode = Mode::Stream;
     }
+    app.store.clear_holds(hx, &[i]);
     app.store.mark_dirty();
     app.store.save();
     Ok(())
@@ -981,6 +1158,7 @@ fn torrent_json(app: &App, hx: &str) -> Option<Value> {
                 "mode": f.mode,
                 "have": have,
                 "complete": have >= f.length,
+                "held": f.held,
                 "localPath": kp.map(|p| p.display().to_string()),
             })
         })
@@ -1132,6 +1310,16 @@ pub async fn housekeeping(app: Arc<App>) {
 pub async fn tick(app: &App) {
     let _g = app.store.ops.lock().await;
     app.viewers.lock().unwrap().sweep(now());
+    {
+        let f = all_facts(app);
+        let l = app.pressure.lock().unwrap().tick(
+            now(),
+            downloads::stream_incomplete(&f),
+            downloads::reader_waiting(&f),
+        );
+        app.level
+            .send_if_modified(|cur| std::mem::replace(cur, l) != l);
+    }
     let ids: Vec<Id20> = app
         .session
         .with_torrents(|it| it.map(|(_, h)| h.info_hash()).collect());
@@ -1183,6 +1371,211 @@ pub async fn tick(app: &App) {
         }
     }
     app.store.save();
+    refresh_downloads(app);
+}
+
+// ---- "fetching now": the user's pauses, stop all, and the list. ----
+
+/// The files a pause or resume names: one, or the whole torrent.
+fn scope(app: &App, hx: &str, idx: Option<usize>) -> Result<(TorrentEntry, Vec<usize>), Fail> {
+    let e = app
+        .store
+        .entry(hx)
+        .ok_or_else(|| Fail::NotFound("unknown torrent".into()))?;
+    let files = match idx {
+        Some(i) if i < e.files.len() => vec![i],
+        Some(_) => return Err(Fail::NotFound("no such file".into())),
+        None => (0..e.files.len()).collect(),
+    };
+    Ok((e, files))
+}
+
+fn loaded_progress(app: &App, id: Id20) -> Vec<u64> {
+    app.session
+        .get(TorrentIdOrHash::Hash(id))
+        .map(|h| h.stats().file_progress)
+        .unwrap_or_default()
+}
+
+/// Hold what is being fetched of these files now (files that would start later are not held).
+fn hold_files(app: &App, id: Id20, e: &TorrentEntry, files: &[usize]) {
+    let hx = hex(id);
+    let f = facts(app, id, &loaded_progress(app, id), e, page_alive(app));
+    for &i in files {
+        if let Some(h) = f.get(i).and_then(downloads::hold_for_pause) {
+            app.store.set_hold(&hx, i, h);
+        }
+    }
+}
+
+async fn settle(app: &App, ids: &[Id20]) -> Value {
+    for &id in ids {
+        apply(app, id).await;
+    }
+    app.store.save();
+    refresh_downloads(app)
+}
+
+/// POST …/pause: hold a torrent's (or one file's) fetching files.
+pub async fn pause_files(app: &App, hx: &str, idx: Option<usize>) -> Result<Value, Fail> {
+    let _g = app.store.ops.lock().await;
+    let (e, files) = scope(app, hx, idx)?;
+    let id = Id20::from_str(hx).map_err(fail_internal)?;
+    hold_files(app, id, &e, &files);
+    Ok(settle(app, &[id]).await)
+}
+
+/// POST …/resume: end the user's hold on a torrent (or one file).
+pub async fn resume_files(app: &App, hx: &str, idx: Option<usize>) -> Result<Value, Fail> {
+    let _g = app.store.ops.lock().await;
+    let (_, files) = scope(app, hx, idx)?;
+    let id = Id20::from_str(hx).map_err(fail_internal)?;
+    app.store.clear_holds(hx, &files);
+    if files.iter().any(|&i| {
+        app.store
+            .entry(hx)
+            .is_some_and(|e| e.files[i].mode != Mode::Stream)
+    }) {
+        let _ = ensure_loaded(app, hx, true, vec![]).await;
+    }
+    Ok(settle(app, &[id]).await)
+}
+
+/// POST /downloads/stop: hold everything fetching, cancel every resolve, and make background
+/// work wait until `resume all`.
+pub async fn stop_all(app: &App) -> Value {
+    app.quiet.store(true, Ordering::Relaxed);
+    app.stop_resolves.notify_waiters();
+    let _g = app.store.ops.lock().await;
+    let ids: Vec<Id20> = app
+        .session
+        .with_torrents(|it| it.map(|(_, h)| h.info_hash()).collect());
+    for &id in &ids {
+        if let Some(e) = app.store.entry(&hex(id)) {
+            hold_files(app, id, &e, &(0..e.files.len()).collect::<Vec<_>>());
+        }
+    }
+    settle(app, &ids).await
+}
+
+/// POST /downloads/resume: every hold ends, and background work may run again.
+pub async fn resume_all(app: &App) -> Value {
+    app.quiet.store(false, Ordering::Relaxed);
+    let _g = app.store.ops.lock().await;
+    let held: Vec<(String, Vec<usize>)> = app
+        .store
+        .index
+        .lock()
+        .unwrap()
+        .torrents
+        .iter()
+        .map(|(h, e)| {
+            let f: Vec<usize> = (0..e.files.len()).filter(|&i| e.files[i].held).collect();
+            (h.clone(), f)
+        })
+        .filter(|(_, f)| !f.is_empty())
+        .collect();
+    app.store.stopped.lock().unwrap().clear();
+    for (hx, files) in &held {
+        app.store.clear_holds(hx, files);
+        let _ = ensure_loaded(app, hx, true, vec![]).await;
+    }
+    let ids: Vec<Id20> = app
+        .session
+        .with_torrents(|it| it.map(|(_, h)| h.info_hash()).collect());
+    settle(app, &ids).await
+}
+
+/// Rebuild the "fetching now" list (every tick and after every pause): `GET /downloads` and
+/// `_dl` on the events stream serve it as built.
+pub fn refresh_downloads(app: &App) -> Value {
+    let alive = page_alive(app);
+    let t = now();
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    let handles: Vec<Handle> = app
+        .session
+        .with_torrents(|it| it.map(|(_, h)| h.clone()).collect());
+    let mut torrents = Vec::new();
+    let mut sampled_keys: HashSet<(String, usize)> = HashSet::new();
+    for h in handles {
+        let id = h.info_hash();
+        let hx = hex(id);
+        let Some(e) = app.store.entry(&hx) else {
+            continue;
+        };
+        let s = h.stats();
+        let f = facts(app, id, &s.file_progress, &e, alive);
+        let (peers, down, up) = s.live.as_ref().map_or((0, 0, 0), |l| {
+            (
+                l.snapshot.peer_stats.live as u64,
+                l.download_speed.as_bytes(),
+                l.upload_speed.as_bytes(),
+            )
+        });
+        let mut files = Vec::new();
+        for (i, x) in f.iter().enumerate() {
+            let candidate = !x.complete
+                && !x.kept
+                && (x.active || x.mode != Mode::Stream || x.peeking || x.hold != Hold::None);
+            if !candidate {
+                continue;
+            }
+            let have = s.file_progress.get(i).copied().unwrap_or(0);
+            let sampled = app
+                .store
+                .rates
+                .lock()
+                .unwrap()
+                .sample((&hx, i), have, now_ms);
+            sampled_keys.insert((hx.clone(), i));
+            files.push(downloads::FileIn {
+                index: i,
+                path: e.files[i].path.clone(),
+                length: e.files[i].length,
+                have,
+                facts: *x,
+                sampled,
+            });
+        }
+        torrents.push(downloads::TorrentIn {
+            hash: hx,
+            name: e.name.clone(),
+            state: state_name(&h),
+            peers,
+            down,
+            up,
+            files,
+        });
+    }
+    app.store
+        .rates
+        .lock()
+        .unwrap()
+        .retain(|h, i| sampled_keys.contains(&(h.to_string(), i)));
+    let resolving: Vec<downloads::ResolvingIn> = app
+        .store
+        .resolving
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|r| downloads::ResolvingIn {
+            hash: r.hash.clone(),
+            name: r.name.clone(),
+            since: r.since,
+            background: r.background,
+        })
+        .collect();
+    let v = downloads::snapshot(&downloads::Input {
+        at: t,
+        level: *app.level.borrow(),
+        quiet: app.quiet.load(Ordering::Relaxed),
+        torrents,
+        resolving,
+    });
+    *app.downloads.lock().unwrap() = Arc::from(v.to_string());
+    v
 }
 
 /// On start: check every stored torrent's trackers again (one bounded resolution pass over the

@@ -5,6 +5,7 @@
 
 mod api;
 mod cache;
+mod downloads;
 mod fetch;
 mod install;
 mod library;
@@ -112,6 +113,16 @@ pub struct App {
     pub update: Mutex<update::Status>,
     /// Set by `POST /pairing/rotate`: the token the restarted bridge uses.
     pub next_token: Mutex<Option<String>>,
+    /// Stream first (`downloads.rs`): what watched streams hold back right now. A watch channel,
+    /// so a background resolve in flight can stop the moment a stream starts.
+    pub level: tokio::sync::watch::Sender<downloads::Level>,
+    pub pressure: Mutex<downloads::Pressure>,
+    /// Stop all: background resolves and peeks wait until resume all (memory only).
+    pub quiet: AtomicBool,
+    /// Cancels every resolve in flight (stop all).
+    pub stop_resolves: tokio::sync::Notify,
+    /// The "fetching now" list as last built (`store::refresh_downloads`).
+    pub downloads: Mutex<Arc<str>>,
 }
 
 fn arg(name: &str) -> Option<String> {
@@ -485,6 +496,11 @@ async fn run(
         exe,
         update: Mutex::default(),
         next_token: Mutex::new(None),
+        level: tokio::sync::watch::Sender::new(downloads::Level::default()),
+        pressure: Mutex::default(),
+        quiet: AtomicBool::new(false),
+        stop_resolves: tokio::sync::Notify::new(),
+        downloads: Mutex::new(Arc::from(downloads::EMPTY)),
     });
     if persistent {
         store::reconcile(&app).await;

@@ -1,6 +1,7 @@
 //! The cache's decisions, kept pure: the on-disk index, what to evict, what to fetch,
 //! which byte ranges of a file are on disk, and how a magnet is rebuilt.
 
+use crate::downloads::Hold;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -49,6 +50,13 @@ pub struct FileEntry {
     /// Kept files: where they are, relative to the keep directory.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kept: Option<PathBuf>,
+    /// Paused by the user ("fetching now"): its background fetch stays off across restarts.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub held: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -221,6 +229,8 @@ pub struct FileView {
     /// Someone is looking at it: `viewers::file_active` (a watching lease, or open readers / a read
     /// less than `READ_GRACE_SECS` ago while a page is in touch and no lease holds it idle).
     pub active: bool,
+    /// The user's hold on it (`downloads::Hold`).
+    pub hold: Hold,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -233,19 +243,26 @@ pub struct Plan {
     pub move_to_keep: Vec<usize>,
 }
 
-/// The whole download policy. Warm and keep run to completion with or without a page; a
-/// stream-mode file is fetched only while it is looked at (`active`); a torrent with nothing to
-/// fetch is paused (so the bridge never sits seeding), except while a peek read is open
-/// (`probing`: librqbit fetches the pieces an open stream asks for, and only a running torrent
-/// has peers) and briefly after the page added or opened it.
-pub fn plan(files: &[FileView], page_alive: bool, recently_touched: bool, probing: bool) -> Plan {
+/// The whole download policy. Warm and keep run to completion with or without a page, except
+/// while a watched stream starves (`starved`) or the user holds them; a stream-mode file is
+/// fetched only while it is looked at (`active`); a torrent with nothing to fetch is paused (so
+/// the bridge never sits seeding), except while a peek read is open (`probing`: librqbit fetches
+/// the pieces an open stream asks for, and only a running torrent has peers) and briefly after
+/// the page added or opened it.
+pub fn plan(
+    files: &[FileView],
+    page_alive: bool,
+    recently_touched: bool,
+    probing: bool,
+    starved: bool,
+) -> Plan {
     let mut fetch = Vec::new();
     let mut move_to_keep = Vec::new();
     for (i, f) in files.iter().enumerate() {
         if f.kept {
             continue;
         }
-        let wanted = matches!(f.mode, Mode::Warm | Mode::Keep) || f.active;
+        let wanted = crate::downloads::wanted(f.mode, f.active, f.hold, starved);
         if wanted && !f.complete {
             fetch.push(i);
         }
@@ -339,6 +356,7 @@ mod tests {
                 length: 10,
                 mode: Mode::Keep,
                 kept: Some(PathBuf::from("Sintel").join("Sintel.mp4")),
+                held: false,
             }],
             last_used: 5,
             added: 1,
@@ -475,6 +493,7 @@ mod tests {
             complete,
             kept,
             active,
+            hold: Hold::None,
         }
     }
 
@@ -484,36 +503,61 @@ mod tests {
             fv(Mode::Stream, false, false, true),
             fv(Mode::Stream, false, false, false),
         ];
-        let p = plan(&files, true, false, false);
+        let p = plan(&files, true, false, false, false);
         assert_eq!(p.fetch, vec![0]);
         assert!(p.run);
         // `active` already folds in the page and the lease (viewers::file_active): a watched file
         // is fetched even when the page's other signs of life are late
-        let p = plan(&files, false, false, false);
+        let p = plan(&files, false, false, false, false);
         assert_eq!(p.fetch, vec![0]);
         let idle = [fv(Mode::Stream, false, false, false)];
-        let p = plan(&idle, false, true, false);
+        let p = plan(&idle, false, true, false, false);
         assert!(p.fetch.is_empty() && !p.run, "nobody looking: paused");
-        let p = plan(&[fv(Mode::Stream, true, false, true)], true, false, false);
+        let p = plan(
+            &[fv(Mode::Stream, true, false, true)],
+            true,
+            false,
+            false,
+            false,
+        );
         assert!(
             p.fetch.is_empty() && !p.run,
             "complete and watched: nothing to fetch, nothing to upload"
         );
-        let p = plan(&idle, true, true, false);
+        let p = plan(&idle, true, true, false, false);
         assert!(p.fetch.is_empty() && p.run, "just opened: stay connected");
-        let p = plan(&[fv(Mode::Stream, true, false, false)], true, true, false);
+        let p = plan(
+            &[fv(Mode::Stream, true, false, false)],
+            true,
+            true,
+            false,
+            false,
+        );
         assert!(!p.run, "everything on disk: no peers needed");
     }
 
     #[test]
     fn plan_a_peek_runs_without_selecting_anything() {
-        let p = plan(&[fv(Mode::Stream, false, false, false)], true, false, true);
+        let p = plan(
+            &[fv(Mode::Stream, false, false, false)],
+            true,
+            false,
+            true,
+            false,
+        );
         assert!(p.fetch.is_empty(), "a peek never selects a file");
         assert!(p.run, "its stream needs peers");
-        let p = plan(&[fv(Mode::Stream, true, false, false)], true, false, true);
+        let p = plan(
+            &[fv(Mode::Stream, true, false, false)],
+            true,
+            false,
+            true,
+            false,
+        );
         assert!(!p.run, "all on disk: a peek reads from disk");
         let p = plan(
             &[fv(Mode::Stream, false, false, false)],
+            false,
             false,
             false,
             false,
@@ -528,21 +572,87 @@ mod tests {
             fv(Mode::Keep, false, false, false),
             fv(Mode::Stream, false, false, false),
         ];
-        let p = plan(&files, false, false, false);
+        let p = plan(&files, false, false, false, false);
         assert_eq!(p.fetch, vec![0, 1]);
         assert!(p.run);
         let done = [
             fv(Mode::Warm, true, false, false),
             fv(Mode::Keep, true, false, false),
         ];
-        let p = plan(&done, false, false, false);
+        let p = plan(&done, false, false, false, false);
         assert!(
             p.fetch.is_empty() && !p.run,
             "paused when done: never a seeder"
         );
         assert_eq!(p.move_to_keep, vec![1]);
-        let p = plan(&[fv(Mode::Keep, true, true, true)], true, true, false);
+        let p = plan(
+            &[fv(Mode::Keep, true, true, true)],
+            true,
+            true,
+            false,
+            false,
+        );
         assert!(p.fetch.is_empty() && p.move_to_keep.is_empty());
+    }
+
+    #[test]
+    fn plan_holds_and_a_starved_stream() {
+        let held = |mode, active, hold| FileView {
+            hold,
+            ..fv(mode, false, false, active)
+        };
+        let files = [
+            fv(Mode::Stream, false, false, true),
+            fv(Mode::Warm, false, false, false),
+            held(Mode::Keep, false, Hold::Parked),
+        ];
+        let p = plan(&files, true, false, false, false);
+        assert_eq!(p.fetch, vec![0, 1], "parked keep waits");
+        let p = plan(&files, true, false, false, true);
+        assert_eq!(p.fetch, vec![0], "starved: only the watched file");
+        let p = plan(
+            &[held(Mode::Keep, true, Hold::Parked)],
+            true,
+            false,
+            false,
+            true,
+        );
+        assert_eq!(p.fetch, vec![0], "a parked file plays");
+        let p = plan(
+            &[held(Mode::Stream, true, Hold::Stopped)],
+            true,
+            false,
+            false,
+            false,
+        );
+        assert!(p.fetch.is_empty() && !p.run, "stopped: nothing fetched");
+        let p = plan(
+            &[held(Mode::Warm, false, Hold::None)],
+            false,
+            false,
+            false,
+            true,
+        );
+        assert!(
+            !p.run,
+            "a warm torrent alone pauses for a starved stream elsewhere"
+        );
+    }
+
+    #[test]
+    fn held_is_written_only_when_true() {
+        let mut e = entry();
+        let s = serde_json::to_string(&e).unwrap();
+        assert!(!s.contains("held"));
+        e.files[0].held = true;
+        let s = serde_json::to_string(&e).unwrap();
+        assert!(s.contains(r#""held":true"#));
+        let back: TorrentEntry = serde_json::from_str(&s).unwrap();
+        assert!(back.files[0].held);
+        let Loaded::Ok(i) = parse_index(Some(br#"{"v":1,"torrents":{"08ada5a7a6183aae1e09d831df6748d566095a10":{"name":"n","magnet":"m","files":[{"path":"p","length":3}],"lastUsed":0,"added":0}}}"#)) else {
+            panic!()
+        };
+        assert!(!i.torrents["08ada5a7a6183aae1e09d831df6748d566095a10"].files[0].held);
     }
 
     #[test]
