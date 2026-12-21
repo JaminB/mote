@@ -445,7 +445,7 @@ export function applySupplied (ms, md) {
       if (album) m.album = album
       if (who) { m.albumArtist = who; if (!m.artist) m.artist = who }
       if (md.year) m.year = md.year
-      if (md.kind === 'audiobook') m.genre = 'Audiobook'
+      if (md.kind === 'audiobook') { m.genre = 'Audiobook'; if (Object.keys(about).length) m.about = about }
       else if (md.genres) m.genre = md.genres[0]
       mark(m)
     }

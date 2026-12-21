@@ -1,6 +1,7 @@
 // Shelves, sorting, filtering and play order over a built catalog. Pure.
 import { refOf, fileOrder, natural } from './catalog.js'
 import { slug } from './naming.js'
+import { nextInSeries } from './books.js'
 
 export const ON_DECK_MAX_AGE_DAYS = 112 // Plex's default is 16 weeks, as far as we know
 export const ON_DECK_MIN_SECONDS = 60 // a minute in; less than that was probably a misclick
@@ -34,14 +35,28 @@ export function onDeck (cat, now = Date.now()) {
     const next = order.slice(order.indexOf(last) + 1).find(ep => !ep.watched && (last.season === 0 || ep.season !== 0))
     if (next) out.push({ kind: 'episode', item: next, show: s, ref: versionFor(next, last.refs[0]).parts[0], next: true, at: last.lastPlayed })
   }
+  out.push(...listening(cat))
+  return out.filter(x => x.at >= oldest).sort((a, b) => b.at - a.at).slice(0, ON_DECK_MAX)
+}
+
+/** Books part way through, last heard first, however long ago: a book is put down for months. */
+export function listening (cat) {
+  const out = []
   for (const b of cat.books || []) {
     const p = b.progress
+    // a minute in, or past the first of its files
+    if (!p.started || p.finished || (p.at === 0 && p.t < ON_DECK_MIN_SECONDS)) continue
     const c = b.chapters[p.at]
-    // at a minute in, or after a whole chapter
-    if (!p.started || p.finished || (p.t < ON_DECK_MIN_SECONDS && !b.chapters.some(x => x.w))) continue
-    out.push({ kind: 'book', item: b, chapter: c, ref: c.ref, t: p.t, d: c.dur, done: p.done, left: p.left, at: b.lastPlayed })
+    out.push({ kind: 'book', item: b, ref: c.ref, t: p.t, d: c.dur, done: p.done, left: p.left, at: b.lastPlayed })
   }
-  return out.filter(x => x.at >= oldest).sort((a, b) => b.at - a.at).slice(0, ON_DECK_MAX)
+  // a finished book leads to the next of its series, unless one of the series is being heard already
+  const last = new Map()
+  for (const b of cat.books || []) { const k = slug(b.series || ''); if (k && b.lastPlayed > (last.get(k)?.lastPlayed || 0)) last.set(k, b) }
+  for (const b of last.values()) {
+    const next = b.progress.finished && nextInSeries(cat.books, b)
+    if (next && !next.progress.started) out.push({ kind: 'book', item: next, ref: next.chapters[0].ref, t: 0, d: next.chapters[0].dur, done: 0, left: null, next: true, at: b.lastPlayed })
+  }
+  return out.sort((a, b) => b.at - a.at)
 }
 
 // Movies, shows, albums and books by date added. A show counts from its newest torrent, so a new

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { pipeline, torrentLine, LABEL, WARN, START_AHEAD, SEEK_AHEAD, AUDIO_AHEAD, NO_PEERS_AFTER, SLOW_META_AFTER, STALL_AFTER, startAt, rateChoices, RATES } from '../js/stages.js'
+import { pipeline, torrentLine, LABEL, WARN, START_AHEAD, SEEK_AHEAD, AUDIO_AHEAD, NO_PEERS_AFTER, SLOW_META_AFTER, STALL_AFTER, startAt, rateChoices, RATES, BOOK_RATES } from '../js/stages.js'
 
 const ids = r => r.steps.map(s => s.id)
 const states = r => Object.fromEntries(r.steps.map(s => [s.id, s.state]))
@@ -315,6 +315,9 @@ describe('stages: playback speeds offered', () => {
     expect(rateChoices(1.1)).toEqual([0.75, 1, 1.1, 1.25, 1.5, 1.75, 2])
     expect(rateChoices(3)).toEqual([...RATES, 3])
     expect(rateChoices(NaN)).toEqual(RATES)
+    expect(rateChoices(1.1, BOOK_RATES)).toEqual(BOOK_RATES)
+    expect(rateChoices(1.15, BOOK_RATES)).toEqual([0.75, 0.9, 1, 1.1, 1.15, ...BOOK_RATES.slice(4)])
+    for (const r of RATES) expect(BOOK_RATES).toContain(r)
   })
 })
 

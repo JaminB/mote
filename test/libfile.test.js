@@ -206,6 +206,10 @@ describe('clean', () => {
     expect(r.dropped.trackers).toBe(4 + 11)
   })
 
+  it('chapter marks are the one list a file keeps, checked', () => {
+    const r = run([{ h: H(1), files: [{ p: 'a.m4b', l: 1, x: { tg: 3, ch: [[0, 'One'], [60, 'Two'], ['x']] } }, { p: 'b.m4b', l: 1, x: { ch: 'no' } }] }])
+    expect(r.payload.items[0].files.map(f => f.x)).toEqual([{ tg: 3, ch: [[0, 'One'], [60, 'Two']] }, {}])
+  })
   it('reduces edits to the known keys and types', () => {
     const r = run([{ h: H(1), ov: { 0: { type: 'movie', title: 'T', evil: '<x>', year: { a: 1 } }, 1: { type: 'nope' }, x: { type: 'movie' } }, files: [{ p: 'a', l: 1, x: { title: 'a', bad: { deep: 1 } } }] }, { h: H(2), ov: { 0: null } }])
     expect(r.payload.items[0].ov).toEqual({ 0: { type: 'movie', title: 'T' } })

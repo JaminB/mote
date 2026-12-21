@@ -5,7 +5,7 @@
 // A Ref is { h, i }: torrent hash + file index. Items keep `refs` (every file that makes them up).
 import { slug, sortTitle, subtitlesFor, applyOverride } from './naming.js'
 import { clean, RX, extOf } from './infer.js'
-import { chapterOrder, chapterTitle, bookProgress, UNKNOWN_AUTHOR } from './books.js'
+import { chapterOrder, chapterTitle, realChapters, bookMarks, fillLengths, bookProgress, UNKNOWN_AUTHOR } from './books.js'
 
 export { applyOverride }
 export const UNKNOWN_SHOW = 'Unknown show'
@@ -20,7 +20,7 @@ const minOf = xs => Math.min(...xs)
 const maxOf = xs => xs.length ? Math.max(...xs) : 0
 
 // opts.skip(e, f): true for a file a plugin's media type has claimed (plugin-registry.js); it then
-// shows only in that plugin's tab.
+// shows only in that plugin's tab. opts.info(bookId): what was looked up about a book (bookinfo.js), or null.
 export function build (entries, opts = {}) {
   const cat = { movies: [], shows: [], artists: [], albums: [], books: [], collections: [], others: [], byId: new Map(), byRef: new Map(), entries: new Map() }
   const movieGroups = new Map(); const showGroups = new Map(); const extras = []; const tracks = []; const chapters = []
@@ -46,9 +46,11 @@ export function build (entries, opts = {}) {
   for (const [id, list] of showGroups) add(cat, 'show', show(id, list))
   for (const x of extras) attachExtra(cat, x)
   music(cat, tracks)
-  books(cat, chapters)
+  books(cat, chapters, opts.info)
   collections(cat, movieGroups)
   art(cat)
+  // a looked-up cover only where neither the files nor the torrent have a picture
+  for (const b of cat.books) if (!b.th && b.info?.th) b.th = b.info.th
   return cat
 }
 
@@ -318,7 +320,7 @@ function mostCommon (xs) {
 // Chapters of one title by one author are one book, whatever torrent they came from. Each recording
 // (a torrent's folder, or one format in it) is a version: the book shows and resumes the one last
 // listened to, else the best. Chapters of two recordings are never mixed.
-function books (cat, chapters) {
+function books (cat, chapters, lookup) {
   const groups = new Map()
   for (const x of chapters) push(groups, x.m.bookId || refKey(x.e.h, x.i), x)
   for (const [id, list] of groups) {
@@ -330,18 +332,25 @@ function books (cat, chapters) {
     const shown = list.find(x => x.e.h === v.parts[0].h && x.i === v.parts[0].i).m
     const first = k => shown[k] ?? list.find(x => x.m[k] != null)?.m[k]
     const progress = bookProgress(v.chapters)
+    const info = lookup?.(id) || null
+    // names and tags give a recording's year; a book's is when it was first published. The user's word wins
+    const said = shown.override
     add(cat, 'book', {
       kind: 'book',
       id,
       title: first('book'),
       sortTitle: sortTitle(first('book')),
-      author: first('author') || UNKNOWN_AUTHOR,
+      author: first('author') || (!said && info?.author) || UNKNOWN_AUTHOR,
       series: first('series'),
       seriesIndex: first('seriesIndex'),
       narrator: shown.narrator, // this recording's reader, never another's
-      year: first('year'),
+      year: said ? first('year') : info?.year ?? first('year'),
+      about: list.map(x => x.m.about).find(Boolean) || null,
+      info,
       versions,
       chapters: v.chapters,
+      listed: v.listed, // its files are chapters worth listing, not just the pieces it came in
+      marks: v.marks, // its chapters as the listener knows them (books.js bookMarks)
       dur: v.dur,
       refs: list.map(x => ({ h: x.e.h, i: x.i })),
       th: list.map(x => x.f.th).find(Boolean),
@@ -356,16 +365,21 @@ function books (cat, chapters) {
 function recording (xs) {
   const byPath = new Map(xs.map(x => [x.f.p, x]))
   const list = chapterOrder(xs.map(x => ({ p: x.f.p, x: x.f.x, m: x.m })))
-  const chapters = list.map((c, n) => {
+  const first = list[0].m
+  const chapters = fillLengths(list.map((c, n) => {
     const { e, f, i, m } = byPath.get(c.p)
     const pos = e.pos?.[i] || null
     const w = e.w?.[i] || 0
     const ref = { h: e.h, i }
     return { ref, n: n + 1, title: chapterTitle(c, n + 1, list.length), dur: m.dur || pos?.[1] || undefined, pos, w, size: f.l || 0 }
-  })
+  }), { stated: first.stated, kbps: first.kbps })
+  const listed = realChapters(chapters.map((c, n) => ({ title: c.title, file: list[n].p, tag: list[n].x?.title })))
   return {
     parts: chapters.map(c => c.ref),
     chapters,
+    listed,
+    marks: bookMarks(chapters, { listed, inside: list.map(c => c.x?.ch) }),
+    narrator: first.narrator,
     ext: extOf(list[0].p).toUpperCase(),
     size: chapters.reduce((s, c) => s + c.size, 0),
     // the running time only when every chapter's is known: part of it would read as the whole

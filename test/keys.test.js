@@ -124,3 +124,17 @@ describe('focus decisions', () => {
     expect(afterModalFocus(false, false, false)).toBe('none')
   })
 })
+
+describe('an audiobook in the dock', () => {
+  const at = (key, ev = {}, ctx = {}) => keyAction({ key, ...ev }, { book: true, ...ctx })
+  it('plays, skips and changes chapter from any screen', () => {
+    expect([at(' '), at('k'), at('ArrowLeft'), at('ArrowRight'), at('/')]).toEqual(['book-toggle', 'book-toggle', 'book-back', 'book-ahead', 'focus-search'])
+    expect([at('ArrowLeft', { shiftKey: true }), at('ArrowRight', { shiftKey: true }), at(' ', { shiftKey: true })]).toEqual(['book-prev', 'book-next', null])
+  })
+  it('leaves keys alone where they mean something else', () => {
+    for (const ctx of [{ typing: true }, { onControl: true }, { modal: true }, { book: false }]) expect(at(' ', {}, ctx)).toBeNull()
+    expect(at('ArrowLeft', { altKey: true })).toBeNull() // the browser's own Back
+    expect(at('ArrowLeft', {}, { theater: true })).toBe('seek-back')
+    expect(at('x')).toBeNull()
+  })
+})

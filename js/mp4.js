@@ -9,7 +9,9 @@ export const MP4_LIMITS = {
   topBoxes: 32, // top-level boxes stepped over looking for moov
   children: 256, // children of moov walked by header
   wholeMoov: 1 << 20, // a moov this small is read in one go
-  udta: 4 << 20 // most bytes read for the tags + cover
+  udta: 4 << 20, // most bytes read for the tags + cover
+  marks: 255, // chapter marks (the count is one byte)
+  markTitle: 80
 }
 
 const be32 = (b, o) => ((b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]) >>> 0
@@ -92,6 +94,35 @@ export function parseMvhd (b) {
   return s > 0 && Number.isFinite(s) ? s : undefined
 }
 
+/** Chapter marks [[seconds, title]] with everything doubtful left out: in order, bounded, plain titles. */
+export function cleanMarks (list) {
+  const out = []
+  for (const m of Array.isArray(list) ? list.slice(0, MP4_LIMITS.marks) : []) {
+    if (!Array.isArray(m) || !(m[0] >= 0 && m[0] < 1e6) || (out.length && m[0] <= out.at(-1)[0])) continue
+    // eslint-disable-next-line no-control-regex
+    const title = typeof m[1] === 'string' ? m[1].slice(0, 400).replace(/[\x00-\x20\x7f]+/g, ' ').trim().slice(0, MP4_LIMITS.markTitle) : ''
+    out.push([Math.round(m[0] * 10) / 10, title])
+  }
+  return out
+}
+
+/**
+ * chpl body (Nero chapters, what ffmpeg and most audiobook tools write in moov/udta) -> [[seconds, title]]:
+ * version and flags, four more bytes in version 1, a count, then a start in 100 ns units and a short title each.
+ */
+export function parseChpl (b) {
+  const out = []
+  let o = b[0] ? 8 : 4
+  const count = b[o++] || 0
+  while (out.length < count && o + 9 <= b.length) {
+    const n = b[o + 8]
+    if (o + 9 + n > b.length) break
+    out.push([be64(b, o) / 1e7, new TextDecoder().decode(b.subarray(o + 9, o + 9 + n))])
+    o += 9 + n
+  }
+  return cleanMarks(out)
+}
+
 /** tkhd body -> { w, h } of a picture track, or null (audio tracks are 0 x 0). */
 export function parseTkhd (b) {
   const at = b[0] === 1 ? 88 : 76
@@ -104,6 +135,9 @@ export function parseTkhd (b) {
 function fromMoovChildren (kids, out) {
   for (const k of kids) {
     if (k.type === 'mvhd') { const d = parseMvhd(k.data); if (d) out.dur = d } else if (k.type === 'trak') { const t = find(k.data, 'tkhd'); const wh = t && parseTkhd(t); if (wh && wh.w * wh.h > (out.w || 0) * (out.h || 0)) Object.assign(out, wh) } else if (k.type === 'udta' || k.type === 'meta') {
+      const chpl = k.type === 'udta' && find(k.data, 'chpl')
+      const marks = chpl ? parseChpl(chpl) : []
+      if (marks.length && !out.chapters) out.chapters = marks
       const meta = k.type === 'meta' ? k.data : find(k.data, 'meta')
       const ilst = meta && metaChildren(meta).find(x => x.type === 'ilst')?.data
       if (ilst) for (const [key, v] of Object.entries(parseIlst(ilst))) if (out[key] === undefined) out[key] = v
@@ -114,7 +148,7 @@ function fromMoovChildren (kids, out) {
 
 /**
  * Read an MP4 family file. -> { title, artist, album, albumArtist, track, disc, year, genre, comp,
- * dur, w, h, picture: Uint8Array } (only what was found), or null when it is not MP4 or has no moov
+ * dur, w, h, chapters: [[seconds, title]], picture: Uint8Array } (only what was found), or null when it is not MP4 or has no moov
  * within reach. Throws whatever read throws (a short read must not pass for a file without tags).
  */
 export async function readMp4 (read, size) {

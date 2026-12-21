@@ -22,7 +22,9 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    (`mote:bridge`), one IndexedDB database (`mote`) holding each torrent's full file list and
    thumbnails and, in the stores `plugins`, `pdata` and `pmeta`, installed plugin packages (checked by
    `plugin-package.js` before they are stored), each plugin's settings and its own bounded data (5 MiB,
-   wiped on removal), added plugin repositories and the disk-copy bookkeeping, and one Cache Storage cache (`mote-shell`, written only by `sw.js`) holding copies of
+   wiped on removal), added plugin repositories and the disk-copy bookkeeping, and, in the store `books`, what was looked up
+   about each audiobook (`bookinfo.js`: summary, author, dates, a small cover; checked again when read, never
+   synced or exported), and one Cache Storage cache (`mote-shell`, written only by `sw.js`) holding copies of
    the page's own files and the vendored libraries exactly as the site served them. Never file
    contents: no torrent data, no WebTorrent stream response and no bridge response is ever cached.
    What may enter the cache is decided only by `decide()` in `js/swpolicy.js` (same origin, inside
@@ -212,9 +214,12 @@ js/swpolicy.js  the worker's decisions: which requests it handles, cache or netw
 js/pwa.js       installed app: install offer, update notice, launch entries (tested)
 js/codec.js     magnet parsing + share-link codec            (tested)
 js/infer.js     media metadata from file paths                (tested)
-js/books.js     audiobooks: which audio is a book, author/series from names, chapters, progress (tested)
-js/tags.js      tag + cover readers: ID3v2, FLAC, Ogg Vorbis/Opus; MP4 and MKV through mp4.js / mkv.js (tested)
-js/mp4.js       MP4 / M4A / M4B boxes: iTunes tags, covr, running time, picture size (tested)
+js/books.js     audiobooks: which audio is a book, author/series from names, one timeline over all
+                its files, chapters, progress (tested)
+js/listening.js audiobooks: resuming a little earlier, sleep timer, way back after a jump, another device's newer place (tested)
+js/bookinfo.js  audiobook lookups at Open Library and Apple Books: matching, cleaning, queue, stored records (tested)
+js/tags.js      tag + cover readers, MP3 running time: ID3v2, FLAC, Ogg Vorbis/Opus; MP4 and MKV through mp4.js / mkv.js (tested)
+js/mp4.js       MP4 / M4A / M4B boxes: iTunes tags, covr, running time, picture size, chapter marks (tested)
 js/mkv.js       Matroska: cue index for Fix audio, and the peek (length, size, attached cover) (tested)
 js/peek.js      reading inside files when a torrent arrives: caps, byte meters, plan, queue (tested)
 js/library.js   the library: index (localStorage) + detail (IndexedDB), migration, stamps, snapshot/applyImport (tested)
@@ -305,7 +310,7 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
 
 ## How to test things
 
-* **Pure modules** (`codec`, `infer`, `books`, `tags`, `mp4`, `mkv`, `peek`, `library`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `subtitles`, `keys`, `platform`, `onboard`, `stages`, `cache`, `remotes`, `nearby`, `qr`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
+* **Pure modules** (`codec`, `infer`, `books`, `listening`, `bookinfo`, `tags`, `mp4`, `mkv`, `peek`, `library`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `subtitles`, `keys`, `platform`, `onboard`, `stages`, `cache`, `remotes`, `nearby`, `qr`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
   the in-memory `localStorage` in `test/storage.js` (it can fail a write mid-commit) and an in-memory
   detail backend; `idb` against a fake IndexedDB; `sync` against a fake bridge that merges like the real one; `tags` runs against a fake file with a `stream({start,end})`, `mp4`/`mkv` against a `read(start, length)` over bytes built in the test. Every cap in `LIMITS` (peek.js), `TAG_LIMITS`, `MP4_LIMITS` and `PEEK_LIMITS` (mkv.js) has a test for the refusing case.
   Build binary fixtures in the test (see `test/tags.test.js`), do not commit sample media.
@@ -360,9 +365,20 @@ before merge; merging to `main` deploys the site to GitHub Pages.
 
 ## Known gaps (do not paper over them)
 
+* Audiobook player and lookups: playing over file ends, seeking across files, resuming after a reload, the
+  lookups and covers were run in headless Chrome with generated files and a stand-in bridge in Node. Never
+  run: the real bridge, in-page WebTorrent, a phone, headset or lock-screen buttons. A book's clock uses
+  estimated lengths (file sizes) until each file was read or played, so it can shift by a little then. There is a short
+  gap between two files. Lookups send a title and an author to openlibrary.org and itunes.apple.com (covers
+  come from Open Library's host, archive.org), on by default, at most 200 books a visit; the audiobooks view
+  says so and turns it off. The sleep timer, resuming earlier, the way back, chapters and the next book of a
+  series ran in the same setup with a moved clock; a second device only as a change written to the library, never
+  as two real devices. Two devices playing one book at once still overwrite each other's place. iOS ignores the volume a page sets, so
+  there the timer stops without fading. A wrong match is possible when title and author agree; **edit** wins over author and year.
 * Audiobooks are told from music by names, tags and lengths only (`books.js`): a book of plainly named, untagged,
-  unmeasured files looks like an album until the user says otherwise (**edit**), and chapter marks inside one
-  `.m4b` are not read (it is one long chapter; its tags, cover and length are). `io.github.jaminb.audiobooks`, the plugin this replaced, is
+  unmeasured files looks like an album until the user says otherwise (**edit**). Chapter marks are read from
+  the `chpl` box only (Nero style, `x.ch`): a file with only a QuickTime chapter track, or an MP3 with ID3 `CHAP`,
+  shows none. `io.github.jaminb.audiobooks`, the plugin this replaced, is
   retired by id in `plugin-manifest.js`.
 * Source definitions: the interpreter, the data-only install, search, shelves, open/add and the stored
   record were run in headless Chrome without the bridge; playback of a torrent found through a source
@@ -377,7 +393,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   loopback WebSocket tracker, with media generated by ffmpeg (mp3, m4b, flac, mkv, mp4). Never run with the
   bridge: there it is checked only in unit tests against API.md. Through the bridge peeks use `?peek=1`, which
   neither counts as playback nor keeps fetching after the read (unit-tested only). In the page whole pieces move (a 16 MiB-piece torrent
-  costs 16 MiB per read; the 24 MiB per-torrent cap then stops it). MP4 chapter tracks, Ogg running times,
+  costs 16 MiB per read; the 24 MiB per-torrent cap then stops it). MP4 chapter tracks (QuickTime style), Ogg running times,
   ID3 in front of FLAC and ID3v2.4 per-frame unsynchronisation are not read. Failures (no peers, slow reads)
   are remembered for the visit only, so a dead torrent is tried again once per visit. No video frame is
   grabbed in the background: a `<video>` asks for an open-ended range and WebTorrent then fetches the rest of

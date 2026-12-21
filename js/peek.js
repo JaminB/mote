@@ -2,6 +2,7 @@
 // audiobooks and films get their real pictures and tags without anyone opening them. The decisions
 // live here (what to read, in what order, how much, when to give up); app.js only carries them out.
 // The readers themselves are tags.js, mp4.js and mkv.js.
+import { cleanMarks } from './mp4.js'
 import { TAG_KEYS, readerFor } from './tags.js'
 import { artworkFor } from './naming.js'
 
@@ -99,6 +100,8 @@ export function imageType (b) {
 const isMedia = f => (f?.m?.kind === 'audio' || f?.m?.kind === 'video') && !f.m.sample
 const learnedTags = x => TAG_KEYS.some(k => x?.[k] != null && x[k] !== '')
 
+const MARKED = /\.m4[ab]$/i // may hold chapter marks
+
 /**
  * Does this file still want its insides read? tg 2: read by this reader, whatever it found. tg 1 (the
  * old reader, which also marked m4b / Ogg it could not read and reads cut short by slow peers): only
@@ -107,7 +110,9 @@ const learnedTags = x => TAG_KEYS.some(k => x?.[k] != null && x[k] !== '')
 export function needsPeek (f) {
   if (!isMedia(f) || !readerFor(f.p)) return false
   const tg = f.x?.tg
-  if (tg === 2) return false
+  // tg 3: an m4b read since chapter marks are; one read before that (2) is read once more for them
+  if (tg === 3) return false
+  if (tg === 2) return MARKED.test(f.p) && f.m.type === 'chapter'
   if (tg) return !f.th && !learnedTags(f.x)
   return true
 }
@@ -145,10 +150,11 @@ const int = (v, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi ? v : undef
 /**
  * What a read teaches the library about one file (library.learn's patch). Video learns no names (a
  * release's title tag would undo naming.js) but its running time and picture size; audio learns its
- * tags. Every value is checked: a stranger's file wrote them. Always tg: 2, so it is not read again.
+ * tags. Every value is checked: a stranger's file wrote them. Always tg: 2 (3 for an m4b / m4a, by its
+ * path), so it is not read again.
  */
-export function learnedFrom (r, m = {}) {
-  const out = { tg: 2 }
+export function learnedFrom (r, m = {}, path = '') {
+  const out = { tg: MARKED.test(path) ? 3 : 2 }
   if (!r) return out
   const dur = typeof r.dur === 'number' && r.dur > 0 && r.dur < 1e6 ? Math.round(r.dur) : undefined
   if (dur) out.dur = dur
@@ -162,6 +168,7 @@ export function learnedFrom (r, m = {}) {
   const disc = int(r.disc, 1, 999); if (disc) out.disc = disc
   const year = int(r.year, 1000, 2999); if (year) out.year = year
   if (r.comp === true) out.comp = true
+  const ch = cleanMarks(r.chapters); if (ch.length) out.ch = ch
   return out
 }
 

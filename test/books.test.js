@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { parseBookName, markBooks, chapterOrder, chapterTitle, bookProgress, bookShelves, UNKNOWN_AUTHOR } from '../js/books.js'
+import { parseBookName, markBooks, chapterOrder, chapterTitle, realChapters, fillLengths, timeline, placeAt, bookTime, chapterTail, lengthOff, bookMarks, markAt, markLeft, nextInSeries, bookProgress, bookShelves, UNKNOWN_AUTHOR } from '../js/books.js'
 import { identifyAll, resolve } from '../js/naming.js'
 
 // files: paths, or [path, { l, x, ov }]
@@ -28,6 +28,10 @@ describe('books: what a name says', () => {
     ['02 - Fool Moon', { lead: 2, title: 'Fool Moon' }],
     ['Book 1 - Storm Front', { lead: 1, title: 'Storm Front' }],
     ['Book 3: Grave Peril', { lead: 3, title: 'Grave Peril' }],
+    ['1911 - The Garden (Reader) 128k 10.20.30 {600mb}', { year: 1911, title: 'The Garden', narrator: 'Reader', kbps: 128, dur: 37230 }],
+    ['1902a - Lake (NA) 64k 09.08.07', { year: 1902, title: 'Lake', kbps: 64, dur: 32887 }],
+    ['1984', { title: '1984' }],
+    ['Talk 12.05.21', { title: 'Talk 12.05.21' }], // a date: no bit rate beside it
     ['', {}]
   ])('%s', (name, want) => expect(parseBookName(name)).toEqual(want))
   it('is quick on a long hostile name', () => {
@@ -62,6 +66,21 @@ describe('books: what counts as an audiobook', () => {
     no([1, 2, 3].map(n => [`Mixes/${n}.mp3`, { x: { dur: 3600, genre: 'House' } }]))
     no(['a', 'b', 'c'].map(n => `concert/01_song_${n}_64kb.mp3`)) // the Archive's smaller copies of a concert
     no(['Band - Bookends/01.mp3', 'Band - Bookends/02.mp3', 'Band - Bookends/03.mp3'])
+  })
+  it('a folder that states hours of running time', () => {
+    yes(['x - Gates (D) 64k 09.10.00 {260mb}/Gates 00.mp3', 'x - Gates (D) 64k 09.10.00 {260mb}/Gates 01.mp3'])
+    no(['Band - Live 320k 01.10.00/a.mp3', 'Band - Live 320k 01.10.00/b.mp3'])
+  })
+  it('a folder nothing is known of goes with the books beside it, unless music is there too', () => {
+    const dir = (d, x) => [1, 2, 3].map(n => [`Author/${d}/${d} 0${n}.mp3`, x && { x }])
+    const said = { genre: 'Audio Book' }
+    const kinds = fs => ['One', 'Two', 'Three'].map(d => fs.find(f => f.p.includes(d))?.m.type)
+    expect(kinds(mark([...dir('One', said), ...dir('Two', said), ...dir('Three')]))).toEqual(['chapter', 'chapter', 'chapter'])
+    expect(kinds(mark([...dir('One', said), ...dir('Two', { genre: 'Jazz' }), ...dir('Three')]))).toEqual(['chapter', 'track', 'track'])
+    const music = dir('Four').map(([p]) => [p, { ov: { type: 'track' } }])
+    expect(kinds(mark([...dir('One', said), ...dir('Two', said), ...music, ...dir('Three')]))[2]).toBe('track') // the user said so
+    expect(kinds(mark([...dir('One', said), ...dir('Two')]))).toEqual(['chapter', 'track', undefined]) // one is not a pattern
+    expect(kinds(mark([...dir('One', said), ...dir('Two', said), ...dir('Four', { genre: 'Jazz' }), ...dir('Three')]))[2]).toBe('track')
   })
   it('what a source supplied decides, and the user over it', () => {
     yes(['a/01.mp3'], 'a', { kind: 'audiobook', title: 'Emma' })
@@ -133,6 +152,25 @@ describe('books: which files belong together', () => {
     expect(names(mark([['Emma/Emma part 1.m4b', big], ['Emma/Emma part 2.m4b', big]]))).toEqual(['Emma'])
     expect(names(mark([['Emma/Opening.m4b', { l: 5e6 }], ['Emma/Closing.m4b', { l: 5e6 }]]))).toEqual(['Emma'])
   })
+  it('a folder of short stories is a book each, not one book, whatever anthology they were cut from', () => {
+    const x = album => ({ x: { album, albumArtist: 'A Writer', genre: 'Audio Book' } })
+    const fs = mark([
+      ['A Writer/1870 - The Bell (Ann) 40k 00.40.00 {12mb}.mp3', x('Big Anthology')],
+      ['A Writer/1910 - Red Fox (Bob) 64k 00.30.00 {14mb}.mp3', x('Magazine 5')],
+      'A Writer/1910 - Red Fox (Cid) 64k 00.40.00 {19mb}.mp3'
+    ])
+    expect(fs.map(f => [f.m.book, f.m.author, f.m.narrator, f.m.year, f.m.stated])).toEqual([
+      ['The Bell', 'A Writer', 'Ann', 1870, 2400], ['Red Fox', 'A Writer', 'Bob', 1910, 1800], ['Red Fox', 'A Writer', 'Cid', 1910, 2400]])
+    expect(units(fs)).toBe(3)
+    const sized = mark([1, 2].map(n => [`Dune (Unabridged)/Dune part ${n} 64k 01.00.00 {2${n}mb}.mp3`, { x: { album: 'Dune' } }]))
+    expect(units(sized)).toBe(1) // their sizes differ, their name does not
+    const parts = mark([1, 2, 3].map(n => `Dune (Unabridged)/Dune ${n} 64k 01.00.0${n}.mp3`)) // parts of one book
+    expect(units(parts)).toBe(1)
+  })
+  it('a year in front of an album tag is not its author', () => {
+    const [f] = mark([['A B/2004 - Title/2004 - Title.m4b', { x: { album: '2004 - Title', artist: 'A B' } }]])
+    expect(f.m).toMatchObject({ book: 'Title', author: 'A B', year: 2004 })
+  })
   it('the same chapters in several formats are versions of one book (Internet Archive items)', () => {
     const fs = mark(['01', '02', '03'].flatMap(n => [`emma_lv/emma_${n}_austen_64kb.mp3`, `emma_lv/emma_${n}_austen.mp3`, `emma_lv/emma_${n}_austen.ogg`]))
     expect(units(fs)).toBe(3)
@@ -153,6 +191,19 @@ describe('books: which files belong together', () => {
     expect(lists.map(l => l.length).sort()).toEqual([2000, 2000])
     expect(lists.find(l => l[0].endsWith('.m4b')).every(p => p.endsWith('.m4b'))).toBe(true)
     expect(lists.find(l => l[0].endsWith('.mp3')).every(p => p.endsWith('.mp3'))).toBe(true)
+  })
+})
+
+describe('books: what a source said', () => {
+  it('its summary of a collection is not that of each book in it', () => {
+    const about = { summary: 'Six novels.' }; const md = { kind: 'audiobook', title: 'Novels', author: 'Jane Austen', ...about }
+    const said = paths => {
+      const fs = paths.map(p => ({ p, l: 2e8, m: { kind: 'audio', type: 'track', title: 'x', about } }))
+      markBooks(fs, { name: 'Novels', md })
+      return fs.map(f => f.m.about)
+    }
+    expect(said(['Novels/Emma.m4b', 'Novels/Persuasion.m4b'])).toEqual([undefined, undefined])
+    expect(said(['Novels/Emma.m4b'])).toEqual([about])
   })
 })
 
@@ -181,6 +232,101 @@ describe('books: chapters', () => {
     expect(t('a/emma_04_austen_64kb.mp3')).toBe('Chapter 4')
     expect(t('a/emma_04_austen.mp3')).toBe('Chapter 4')
     expect(t('Emma.m4b', undefined, 1, 1)).toBe('Emma')
+    expect(t('a/Emma part 04.mp3')).toBe('Chapter 4')
+    expect(t('a/04.mp3', { title: 'Emma - Part 4 of 9' })).toBe('Chapter 4')
+    const of = (p, book) => chapterTitle({ p, m: { book } }, 1, 9)
+    expect(of('a/Turn of the Screw 01.mp3', 'The Turn of the Screw')).toBe('Chapter 1')
+    expect(of('a/Gulliver’s Travels 01.mp3', "Gulliver's Travels")).toBe('Chapter 1')
+    // the book's name is taken out as words, never from inside one
+    expect(of('a/03 - Walls have ears.mp3', 'The Wall')).toBe('Walls have ears')
+    expect(of('a/05 - Broadway.mp3', 'The Road')).toBe('Broadway')
+  })
+  it('names are quick to read, whatever they hold', () => {
+    const t = performance.now()
+    for (const s of ['1', '1 ', 'part ', 'part 1', '1 of ', '1-', '__1']) chapterTitle({ p: 'a/' + s.repeat(400) + 'x.mp3', x: { title: s.repeat(400) + '!' }, m: { book: 'Emma' } }, 1, 9)
+    expect(performance.now() - t).toBeLessThan(500)
+  })
+  it('lists chapters with names of their own, not the pieces a book was cut into', () => {
+    const list = (...cs) => realChapters(cs.map(([title, file, tag]) => ({ title, file, tag })))
+    expect(list(['Chapter 1', 'a/Emma 01.mp3'], ['Chapter 2', 'a/Emma 02.mp3'])).toBe(false)
+    expect(list(['Chapter 1', 'a/Chapter 1.mp3'], ['Chapter 2', 'a/Chapter 2.mp3'])).toBe(true)
+    expect(list(['Chapter 1', 'a/1.mp3', 'Chapter 1'], ['Chapter 2', 'a/2.mp3', 'Chapter 2'])).toBe(true)
+    expect(list(['Intro', 'a/01 Intro.mp3'], ['The Ball', 'a/02 The Ball.mp3'], ['Chapter 3', 'a/03.mp3'])).toBe(true)
+    expect(list(['Emma', 'Emma.m4b'])).toBe(false)
+    expect(realChapters([{ title: 'Chapter 1' }, { title: 'Chapter 2' }])).toBe(false)
+  })
+})
+
+describe('books: one timeline', () => {
+  const lens = (cs, o) => fillLengths(cs, o).map(c => c.dur)
+  it('fills in lengths from the stated total, the files already known, or the bit rate', () => {
+    const cs = [{ dur: 100, size: 1000 }, { size: 3000 }, { size: 1000 }]
+    expect(lens(cs, { stated: 500 })).toEqual([100, 300, 100])
+    expect(fillLengths(cs, { stated: 500 }).map(c => !!c.est)).toEqual([false, true, true])
+    expect(lens(cs)).toEqual([100, 300, 100])
+    expect(lens(cs, { stated: 50 })).toEqual([100, 300, 100]) // the name is wrong: go by the file
+    expect(lens([{ size: 8000 }, { size: 16000 }], { kbps: 64 })).toEqual([1, 2])
+  })
+  it('leaves them out with nothing to go by', () => {
+    expect(lens([{ size: 5 }, { size: 6 }])).toEqual([undefined, undefined])
+    expect(lens([{ dur: 5, size: 0 }, { size: 6 }])).toEqual([5, undefined])
+    expect(lens([{ dur: 5, size: 5 }, { size: 0 }], { kbps: 64 })).toEqual([5, undefined])
+    const all = [{ dur: 5 }]
+    expect(fillLengths(all)).toBe(all)
+  })
+  it('a time in the book is a file and a time in it, both ways', () => {
+    const cs = [{ dur: 100 }, { dur: 50 }, { dur: 200 }]
+    expect(timeline(cs)).toEqual({ starts: [0, 100, 150], total: 350 })
+    expect([0, 99, 100, 149.5, 150, 340].map(s => placeAt(cs, s))).toEqual([{ at: 0, t: 0 }, { at: 0, t: 99 }, { at: 1, t: 0 }, { at: 1, t: 49.5 }, { at: 2, t: 0 }, { at: 2, t: 190 }])
+    expect([placeAt(cs, -5), placeAt(cs, 9999), placeAt(cs, NaN)]).toEqual([{ at: 0, t: 0 }, { at: 2, t: 199 }, { at: 0, t: 0 }])
+    expect([bookTime(cs, 1, 20), bookTime(cs, 1, 70), bookTime(cs, 9, 0)]).toEqual([120, 150, null])
+    expect([timeline([]), timeline([{ dur: 5 }, {}]), bookTime([{}], 0, 5), placeAt([{}], 5)]).toEqual([null, null, null, { at: 0, t: 0 }])
+  })
+  it('a length read from a file gives way to the one it plays with, unless they agree', () => {
+    expect([[undefined, 100], [400, 100], [100, 400]].map(x => lengthOff(...x))).toEqual([true, true, true])
+    expect([[100, 101.4], [100, NaN], [100, Infinity], [undefined, 0]].map(x => lengthOff(...x))).toEqual([false, false, false, false])
+  })
+  it('only the last file has credits to skip', () => expect([chapterTail(0, 2), chapterTail(1, 2), chapterTail(0, 1)]).toEqual([2, 60, 60]))
+})
+
+describe('books: chapters as the listener knows them', () => {
+  const inside = [[0, 'Opening'], [60, '002'], [200, ''], [900, 'past the end']]
+  it('from the marks in one file', () => {
+    const m = bookMarks([{ dur: 300, title: 'Emma' }], { inside: [inside] })
+    expect(m).toEqual([{ at: 0, t: 0, title: 'Opening', time: 0 }, { at: 0, t: 60, title: 'Chapter 2', time: 60 }, { at: 0, t: 200, title: 'Chapter 3', time: 200 }])
+    expect([0, 59, 60, 250].map(t => markAt(m, 0, t))).toEqual([0, 0, 1, 2])
+    expect([markLeft(m, 0, [{ dur: 300 }], 20), markLeft(m, 2, [{ dur: 300 }], 250), markLeft(m, 0, [{}], 20), markLeft([], -1, [{ dur: 300 }], 20)]).toEqual([40, 50, null, null])
+  })
+  it('across files: marks where there are some, else the file', () => {
+    const cs = [{ dur: 100, title: 'Part 1' }, { dur: 100, title: 'Epilogue' }]
+    const m = bookMarks(cs, { inside: [[[0, 'A'], [50, 'B']]] })
+    expect(m.map(x => [x.at, x.title, x.time])).toEqual([[0, 'A', 0], [0, 'B', 50], [1, 'Epilogue', 100]])
+    expect([markAt(m, 1, 0), markAt(m, 0, 99)]).toEqual([2, 1])
+  })
+  it('from the files when they are chapters, also without lengths', () => {
+    const cs = [{ title: 'The Mole' }, { title: 'The Road' }]
+    expect(bookMarks(cs, { listed: true })).toEqual([{ at: 0, t: 0, title: 'The Mole', time: null }, { at: 1, t: 0, title: 'The Road', time: null }])
+  })
+  it('none for pieces, one mark, or nonsense', () => {
+    const cs = [{ dur: 9, title: 'Chapter 1' }, { dur: 9, title: 'Chapter 2' }]
+    expect(bookMarks(cs)).toEqual([])
+    expect(bookMarks([{ dur: 9, title: 'E' }], { inside: [[[0, 'E']]] })).toEqual([])
+    expect(bookMarks([{ dur: 9, title: 'E' }], { inside: ['x'], listed: true })).toEqual([])
+    expect(markAt([], 0, 5)).toBe(-1)
+  })
+})
+
+describe('books: the next in a series', () => {
+  const b = (id, seriesIndex, finished = false, series = 'The Set') => ({ id, series, seriesIndex, progress: { finished } })
+  const one = b('1', 1, true)
+  it('is the next number not finished, gaps and halves included', () => {
+    expect(nextInSeries([b('4', 4), one, b('2.5', 2.5), b('2', 2, true), b('x', 2, false, 'Other')], one).id).toBe('2.5')
+    expect(nextInSeries([one, b('2', 2, false, 'the set')], one).id).toBe('2')
+  })
+  it('is nothing at the end, outside a series, or without a number', () => {
+    expect(nextInSeries([one, b('0', 0)], one)).toBeNull()
+    expect(nextInSeries([one], b('9', 1, true, ''))).toBeNull()
+    expect(nextInSeries([one, b('n', undefined)], b('9', undefined))).toBeNull()
   })
 })
 
@@ -194,11 +340,18 @@ describe('books: progress', () => {
   })
   it('a chapter finished after another was left part way: goes on after the finished one', () => {
     expect(bookProgress([c(100, [40, 100, 5]), c(100, null, 9), c(100)])).toMatchObject({ at: 2, t: 0 })
-    expect(bookProgress([c(100, [40, 100, 5]), c(100, null, 9)])).toMatchObject({ at: 0, t: 40 }) // wraps round
+    expect(bookProgress([c(100, [40, 100, 5]), c(100, null, 9)])).toMatchObject({ finished: true }) // its end was reached: a skipped start does not keep it open
   })
   it('finished, and heard again', () => {
     expect(bookProgress([c(100, null, 1), c(100, null, 2)])).toEqual({ done: 1, at: 0, t: 0, started: true, finished: true, left: 0 })
     expect(bookProgress([c(100, [30, 100, 9], 1), c(100, null, 2)])).toMatchObject({ at: 0, t: 30, finished: false })
+  })
+  it('is one place on one timeline: jumping ahead or back moves it, and a file runs on into the next', () => {
+    expect(bookProgress([c(100), c(100, [50, 100, 9]), c(100)])).toMatchObject({ done: 0.5, left: 150 })
+    expect(bookProgress([c(100, [10, 100, 9]), c(100, [50, 100, 5]), c(100)])).toMatchObject({ at: 0, done: 10 / 300 })
+    expect(bookProgress([c(1000, null, 9), c(100, [50, 100, 5]), c(100)])).toMatchObject({ at: 1, t: 0 })
+    expect(bookProgress([c(3000, [2970, 3000, 9]), c(3000)])).toMatchObject({ at: 0, t: 2970 }) // 30 s to go, and they matter
+    expect(bookProgress([c(3000), c(3000, [2970, 3000, 9])])).toMatchObject({ finished: true })
   })
   it('weighs chapters by length only when every length is known', () => {
     expect(bookProgress([c(null, [300, 600, 1]), c(), c()])).toMatchObject({ done: 0.5 / 3, left: null })
@@ -253,7 +406,8 @@ describe('books in the catalog', async () => {
     cat = build([a, b])
     expect(cat.books[0].versions.map(v => v.ext)).toEqual(['M4B', 'MP3'])
     expect(cat.books[0].chapters).toHaveLength(1)
-    expect(labels.recordingLine(cat.books[0].versions[1])).toBe('3 chapters · 30 min · MP3')
+    expect(labels.recordingLine(cat.books[0].versions[1])).toBe('30 min · MP3')
+    expect(labels.recordingLine({ narrator: 'N', dur: 1800, ext: 'MP3' })).toBe('read by N · 30 min · MP3')
     expect(playlist(cat, { h: a.h, i: 1 }).map(r => r.i)).toEqual([0, 1, 2])
   })
   it('names the reader of the recording shown, never of another', () => {
@@ -270,7 +424,7 @@ describe('books in the catalog', async () => {
     expect(deck({ 0: [20, 600, at] })).toEqual([])
     const [d] = deck({ 1: [300, 600, at] }, { 0: at - 9 })
     expect(d).toMatchObject({ kind: 'book', t: 300, d: 600, left: 900, done: 0.5, ref: { i: 1 } })
-    expect(labels.deckLine(d)).toBe('chapter 2 of 3 · 15 min left')
+    expect(labels.deckLine(d)).toBe('15 min left')
     expect(deck(undefined, { 0: at })[0]).toMatchObject({ t: 0, ref: { i: 1 } })
     expect(deck(undefined, { 0: at, 1: at, 2: at })).toEqual([])
     expect(labels.deckLine(onDeck(build([entry(['A B - Emma.m4b'], { pos: { 0: [100, 0, at] } })]), now)[0])).toBe('in progress')
@@ -278,12 +432,12 @@ describe('books in the catalog', async () => {
   it('lines for the book page and its tile', () => {
     const at = 5
     const b = (o = {}) => build([entry(paths, { x, ...o })]).books[0]
-    expect(labels.bookLine({ ...b(), narrator: 'N' })).toBe('Jane Austen · read by N · 1815 · 3 chapters · 30 min')
+    expect(labels.bookLine({ ...b(), narrator: 'N' })).toBe('Jane Austen · read by N · 1815 · 30 min')
     expect(labels.bookTileLine(b())).toBe('Jane Austen')
     expect(labels.heardLine(b())).toBe('')
     const half = b({ pos: { 1: [300, 600, at] }, w: { 0: 1 } })
     expect(labels.bookTileLine(half)).toBe('Jane Austen · 50%')
-    expect(labels.heardLine(half)).toBe('50% heard · chapter 2 of 3 · 15 min left')
+    expect(labels.heardLine(half)).toBe('50% · 15 min left')
     const all = b({ w: { 0: 1, 1: 2, 2: 3 } })
     expect([labels.bookTileLine(all), labels.heardLine(all)]).toEqual(['Jane Austen · finished', 'finished'])
     expect(filterItems([all, half], { unwatched: true })).toEqual([half])
@@ -294,5 +448,43 @@ describe('books in the catalog', async () => {
     expect(labels.playingLine({ type: 'chapter', author: 'A', book: 'B', artist: 'x' })).toBe('A · B')
     expect(labels.playingLine({ type: 'track', artist: 'A', album: 'B' })).toBe('A · B')
     expect(labels.listState('audiobooks', { f: 'series', sort: 'played' })).toMatchObject({ tab: 'series', sort: 'played' })
+  })
+  it('continue listening keeps a book however long ago it was put down', async () => {
+    const { listening } = await import('../js/shelves.js')
+    const old = entry(paths, { x, pos: { 1: [5, 600, 50] } }); const later = entry(['A B - Dune.m4b'], { pos: { 0: [500, 9000, 90] } })
+    const cat = build([old, later, entry(['C D - Ubik.m4b'], { pos: { 0: [9, 9000, 99] } })])
+    expect(listening(cat).map(d => [d.item.title, d.ref.i, d.t])).toEqual([['Dune', 0, 500], ['Emma', 1, 5]])
+    expect(onDeck(cat, 1e12)).toEqual([])
+    expect(listening({})).toEqual([])
+  })
+  it('a finished book leads to the next of its series, one being heard does not', async () => {
+    const { listening } = await import('../js/shelves.js')
+    const vol = (n, o) => entry([[`A B/Set/0${n} - Vol ${n}/Vol ${n}.m4b`, 5]], o)
+    const got = (...es) => listening(build(es)).map(x => [x.item.title, !!x.next, labels.deckLine(x)])
+    const done = { x: { 0: { dur: 9000 } }, w: { 0: 50 } }
+    expect(got(vol(1, done), vol(2), vol(3))).toEqual([['Vol 2', true, 'next up · book 2']])
+    expect(got(vol(1, done), vol(2, { x: { 0: { dur: 9000 } }, pos: { 0: [500, 9000, 90] } }), vol(3)).map(x => x.slice(0, 2))).toEqual([['Vol 2', false]])
+    expect(got(vol(1, done))).toEqual([])
+  })
+  it('marks inside an m4b are its chapters', () => {
+    const [b] = build([entry(['A B - Emma.m4b'], { x: { 0: { dur: 300, ch: [[0, 'One'], [60, 'Two']] } } })]).books
+    expect(b.marks.map(m => m.title)).toEqual(['One', 'Two'])
+    expect(b.listed).toBe(false)
+  })
+  it('what was looked up fills gaps and dates the book, the user wins', () => {
+    const info = { author: 'Jane Austen', year: 1815, published: 'December 1815', summary: 'S', th: 'data:image/jpeg;base64,AA' }
+    const one = (ov, x) => build([entry(['Emma.m4b'], { n: 'Emma', x: { 0: x }, ov: ov ? { 0: ov } : {} })], { info: id => id.endsWith('~emma') ? info : null }).books[0]
+    expect(one(null, { year: 2007 })).toMatchObject({ author: 'Jane Austen', year: 1815, th: info.th, info })
+    expect(labels.bookLine(one())).toBe('Jane Austen · December 1815')
+    expect(one({ type: 'chapter', title: 'Emma', author: '', year: 1999 })).toMatchObject({ author: UNKNOWN_AUTHOR, year: 1999 })
+    expect(one(null, { th: 'pic' }).th).toBe('pic')
+    expect(build([entry(['Emma.m4b'])]).books[0].info).toBe(null)
+  })
+  it('a book cut into pieces has a length, and no list of them', () => {
+    const d = '1888 - Gates (Dee) 64k 09.00.00 {260mb}'
+    const [b] = build([entry([[`A/${d}/Gates 00.mp3`, 1e6], [`A/${d}/Gates 01.mp3`, 2e6]])]).books
+    expect(b).toMatchObject({ dur: 32400, listed: false, narrator: 'Dee', author: 'A' })
+    expect(b.chapters.map(c => c.dur)).toEqual([10800, 21600])
+    expect(build([entry(paths)]).books[0].listed).toBe(true)
   })
 })

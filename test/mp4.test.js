@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { boxHeader, boxes, parseIlst, parseMvhd, parseTkhd, readMp4, MP4_LIMITS } from '../js/mp4.js'
+import { boxHeader, boxes, parseIlst, parseMvhd, parseTkhd, parseChpl, cleanMarks, readMp4, MP4_LIMITS } from '../js/mp4.js'
 
 // --- a tiny ISO-BMFF writer: fixtures are built here, no sample media is committed ---
 const cat = parts => { const n = parts.reduce((t, p) => t + p.length, 0); const o = new Uint8Array(n); let at = 0; for (const p of parts) { o.set(p, at); at += p.length } return o }
@@ -154,5 +154,35 @@ describe('readMp4', () => {
   it('stops walking a big moov at a malformed child', async () => {
     const file = cat([ftyp, box('moov', mvhd(1, 4), be(3), latin('junk'), new Uint8Array(MP4_LIMITS.wholeMoov))])
     expect(await readMp4(reader(file), file.length)).toEqual({ dur: 4 })
+  })
+})
+
+describe('chapter marks', () => {
+  const mark = (s, title) => { const t = new TextEncoder().encode(title); return cat([be(Math.floor(s * 1e7 / 4294967296)), be((s * 1e7) % 4294967296), u8([t.length]), t]) }
+  const chpl = (version, marks, count = marks.length) => cat([u8([version, 0, 0, 0]), ...(version ? [be(0)] : []), u8([count]), ...marks])
+  it('reads both versions of chpl', () => {
+    const marks = [mark(0, 'Opening'), mark(3600.5, 'Café')]
+    for (const v of [0, 1]) expect(parseChpl(chpl(v, marks))).toEqual([[0, 'Opening'], [3600.5, 'Café']])
+  })
+  it('stops where the bytes end, and is empty for none', () => {
+    const b = chpl(1, [mark(0, 'One'), mark(60, 'Two')], 9)
+    expect(parseChpl(b)).toHaveLength(2)
+    expect(parseChpl(b.subarray(0, b.length - 1))).toEqual([[0, 'One']])
+    expect(parseChpl(u8([]))).toEqual([])
+    expect(parseChpl(u8([1, 0, 0, 0]))).toEqual([])
+  })
+  it('keeps only marks in order, bounded, with plain titles', () => {
+    expect(cleanMarks([[0, 'a\u0000\n b'], [5, 7], [5, 'again'], [3, 'back'], ['x', 'y'], null, [-1, 'n'], [NaN, 'n'], [2e6, 'far'], [9, 'x'.repeat(500)]]))
+      .toEqual([[0, 'a b'], [5, ''], [9, 'x'.repeat(MP4_LIMITS.markTitle)]])
+    expect(cleanMarks(Array.from({ length: 999 }, (_, i) => [i, 't']))).toHaveLength(MP4_LIMITS.marks)
+    for (const v of [null, 'x', { 0: [0, 'a'] }]) expect(cleanMarks(v)).toEqual([])
+  })
+  it('come with the tags, from a small and from a big moov', async () => {
+    const meta = full('meta', box('hdlr', new Uint8Array(25)), ilst(...tags))
+    const u = box('udta', box('chpl', chpl(1, [mark(0, 'One'), mark(60, 'Two')])), meta)
+    for (const pad of [10, MP4_LIMITS.wholeMoov]) {
+      const file = cat([box('ftyp', latin('M4B '), be(0)), box('moov', mvhd(1, 90), box('free', new Uint8Array(pad)), u)])
+      expect(await readMp4(reader(file), file.length)).toMatchObject({ title: 'Chapter One', dur: 90, chapters: [[0, 'One'], [60, 'Two']] })
+    }
   })
 })

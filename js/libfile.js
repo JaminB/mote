@@ -12,6 +12,7 @@
 // remote address in a file would make every tile that shows it fetch from that address.
 import { b64uEncode, b64uDecode } from './codec.js'
 import { ZIP_LIMITS } from './plugin-zip.js'
+import { cleanMarks } from './mp4.js'
 
 export const LIMITS = {
   file: 64 * 1024 * 1024, // compressed, checked on File.size before anything is read
@@ -256,7 +257,11 @@ function cleanEntry (s, dropped, opts) {
       if ('th' in r && !cleanPicture(r.th, limits)) { if (r.th) dropped.pictures++; delete r.th }
       // a reference names an earlier file that kept its picture, or it goes with that picture
       if ('tr' in r && !(Number.isInteger(r.tr) && r.tr >= 0 && r.tr < i && has[r.tr])) delete r.tr
-      if (isObj(r.x)) r.x = Object.fromEntries(Object.entries(r.x).filter(([, v]) => scalar(v)))
+      if (isObj(r.x)) {
+        const ch = cleanMarks(r.x.ch) // chapter marks: the one value that is a list
+        r.x = Object.fromEntries(Object.entries(r.x).filter(([k, v]) => k !== 'ch' && scalar(v)))
+        if (ch.length) r.x.ch = ch
+      }
       has[i] = !!r.th
       return r
     })

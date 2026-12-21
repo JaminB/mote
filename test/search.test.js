@@ -245,6 +245,10 @@ describe('search: audiobooks', () => {
     const [row] = group(build([a, b]), ix.run(parse('title:prologue', NOW)), h => h === a.h ? a : b).books
     expect(row.item.versions).toHaveLength(2)
     expect(row.chapters.map(c => [c.title, c.ref])).toEqual([['Prologue', { h: b.h, i: 1 }]])
+    // pieces without names of their own are not listed
+    const pieces = withCls(entry([1, 2, 3].map(n => `Emma (Unabridged)/Emma 0${n}.mp3`)))
+    const iy = createIndex(); iy.put(pieces)
+    expect(group(build([pieces]), iy.run(parse('emma', NOW)), () => pieces).books[0].chapters).toEqual([])
     expect(whyText(find('austen').books[0].why)).toBe('author: Jane Austen / Ann Reader')
   })
 })

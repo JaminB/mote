@@ -1200,6 +1200,40 @@ describe('library: audiobooks', () => {
     expect(lib.get(H(1)).files[0].m).toMatchObject({ book: 'Emma', author: 'Jane Austen' })
     expect(lib.get(H(1)).files[0].m.series).toBe(undefined)
   })
+  it('a short last file is heard at its end, not from its start', () => {
+    lib.upsert(H(1), { n: 'b', files })
+    lib.setProgress(H(1), 0, 1, 45, { tail: 60 })
+    expect(lib.get(H(1)).pos[0].slice(0, 2)).toEqual([1, 45])
+    lib.setProgress(H(1), 0, 42, 45, { tail: 60 })
+    expect(lib.get(H(1)).pos[0]).toBeUndefined()
+  })
+  it('chapter marks are kept with what tags taught, over a reload and in an export', async () => {
+    const ch = [[0, 'One'], [60, 'Two']]
+    lib.upsert(H(1), { n: 'b', files: [{ p: 'Emma.m4b', l: 5 }] })
+    lib.learn(H(1), 0, { tg: 3, ch })
+    await lib.flush()
+    expect((await lib.snapshot()).items[0].files[0].x).toEqual({ tg: 3, ch })
+    lib = await fresh()
+    expect(lib.get(H(1)).files[0].x.ch).toEqual(ch)
+  })
+  it('chapter marks of a huge collection stop before its document is too large to sync', () => {
+    const ch = Array.from({ length: 255 }, (_, i) => [i * 60, 'Ж'.repeat(80)])
+    lib.upsert(H(1), { n: 'all of them', files: Array.from({ length: 12 }, (_, i) => ({ p: `Book ${i}.m4b`, l: 5 })) })
+    for (let i = 0; i < 12; i++) lib.learn(H(1), i, { tg: 3, title: 'T' + i, ch })
+    const xs = lib.get(H(1)).files.map(f => f.x)
+    expect(xs[0].ch).toEqual(ch)
+    expect([xs[11].ch, xs[11].title, xs[11].tg]).toEqual([undefined, 'T11', 3])
+    expect(new TextEncoder().encode(JSON.stringify(xs)).length).toBeLessThan(200 * 1024)
+    lib.learn(H(1), 0, { ch }) // read again: its own marks do not count against it
+    expect(lib.get(H(1)).files[0].x.ch).toEqual(ch)
+  })
+  it('a file in the middle of a book is heard only at its very end', () => {
+    lib.upsert(H(1), { n: 'b', files })
+    lib.setProgress(H(1), 0, 3570, 3600, { tail: 2 })
+    expect(lib.get(H(1)).pos[0].slice(0, 2)).toEqual([3570, 3600])
+    lib.setProgress(H(1), 0, 3599, 3600, { tail: 2 })
+    expect([lib.get(H(1)).pos[0], !!lib.get(H(1)).w[0]]).toEqual([undefined, true])
+  })
   it('a long chapter is heard a minute from its end, not a tenth', () => {
     lib.upsert(H(1), { n: 'Emma', files: [{ p: 'Emma.m4b', l: 1 }] })
     lib.setProgress(H(1), 0, 36000, 39600) // an hour to go

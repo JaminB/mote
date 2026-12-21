@@ -1,0 +1,283 @@
+import { describe, it, expect, vi } from 'vitest'
+import {
+  titleKey, samePerson, searchUrl, appleUrl, coverUrl, pickWork, readWork, pickApple, cleanSummary, recordOf, wantsInfo, createBookInfo, httpGet, INFO_LIMITS, RETRY_MISS, RETRY_PART
+} from '../js/bookinfo.js'
+
+const doc = (title, author, o = {}) => ({ key: '/works/OL1W', title, author_name: [author], first_publish_year: 1965, edition_count: 50, cover_i: 7, ...o })
+const LONG = 'A summary long enough to say something.'
+
+describe('book info: is it the same book', () => {
+  it.each([
+    ['The Turn of the Screw', 'Turn of the Screw'], ['Dune: Book One', 'Dune'], ['03 - The Time Machine (BBC Adaptation)', 'The Time Machine'],
+    ['Emma [Unabridged]', 'EMMA'], ["Gulliver's Travels", 'Gulliver’s Travels']
+  ])('%s = %s', (a, b) => expect(titleKey(a)).toBe(titleKey(b)))
+  it('keeps different books apart', () => {
+    expect(titleKey('Dune Messiah')).not.toBe(titleKey('Dune'))
+    expect(titleKey('A')).toBe('a')
+    expect(titleKey(null)).toBe('')
+  })
+  it('people', () => {
+    for (const [a, b] of [['Arthur Doyle', 'Arthur C. Doyle'], ['Doyle, Arthur', 'Arthur Doyle'], ['Arthur Doyle', 'Doyle, Arthur C'], ['J.R.R. Tolkien', 'J. R. R. Tolkien'], ['Austen', 'Jane Austen']]) expect(samePerson(a, b)).toBe(true)
+    for (const [a, b] of [['Jane Austen', 'Paul Austen'], ['Frank Herbert', 'Brian Herbert'], ['', 'A B'], ['Mary Shelley', 'Percy Shelley']]) expect(samePerson(a, b)).toBe(false)
+  })
+})
+
+describe('book info: Open Library', () => {
+  it('asks for a title and an author and nothing else', () => {
+    expect(searchUrl({ title: '03 - Emma (Unabridged)', author: 'Jane Austen' })).toBe('https://openlibrary.org/search.json?title=Emma&author=Jane%20Austen&limit=10&fields=key%2Ctitle%2Cauthor_name%2Cfirst_publish_year%2Ccover_i%2Cedition_count')
+    expect(searchUrl({ title: 'Emma', author: '' })).not.toContain('author=')
+    expect(appleUrl({ title: 'Emma', author: 'Jane Austen' })).toContain('term=Emma%20Jane%20Austen&media=audiobook')
+    expect(coverUrl(7)).toBe('https://covers.openlibrary.org/b/id/7-M.jpg?default=false')
+  })
+  it('takes the most printed work with that title by that author', () => {
+    const json = { docs: [doc('Dune Messiah', 'Frank Herbert'), doc('Dune', 'Study Guides', { edition_count: 900 }), doc('Dune', 'Frank Herbert', { key: '/works/OL2W', edition_count: 2 }), doc('Dune', 'Frank Herbert', { key: '/works/OL3W' })] }
+    expect(pickWork(json, { title: 'Dune', author: 'Frank Herbert' })).toEqual({ key: '/works/OL3W', title: 'Dune', author: 'Frank Herbert', year: 1965, cover: 7 })
+    expect(pickWork(json, { title: 'Dune', author: 'Jane Austen' })).toBeNull()
+  })
+  it('volumes that share the words before the colon are not each other', () => {
+    const vol = (n, title, edition_count) => doc(title, 'Timothy Zahn', { key: `/works/OL${n}W`, edition_count })
+    const key = (title, ...docs) => pickWork({ docs }, { title, author: 'Timothy Zahn' })?.key
+    const thrawn = vol(1, 'Star Wars: Thrawn', 9); const heir = vol(2, 'Star Wars: Heir to the Empire', 50)
+    expect(key('Star Wars: Thrawn', heir, thrawn)).toBe('/works/OL1W')
+    expect(key('Star Wars: Thrawn', heir)).toBeUndefined()
+    // the whole title, then the volume under its own name, then the name they share
+    expect(key('Star Wars - Thrawn', vol(3, 'Star Wars', 900), vol(4, 'Thrawn', 5))).toBe('/works/OL4W')
+    expect(key('Star Wars: Thrawn', vol(3, 'Star Wars', 900))).toBe('/works/OL3W')
+    expect(key('Thrawn', vol(5, 'Thrawn: A Novel', 5))).toBe('/works/OL5W')
+    const apple = { results: [heir, thrawn].map(d => ({ collectionName: d.title + ' (Unabridged)', artistName: 'Timothy Zahn', description: d.title + ', ' + LONG })) }
+    expect(pickApple(apple, { title: 'Star Wars: Thrawn', author: 'Timothy Zahn' }).title).toBe('Star Wars: Thrawn (Unabridged)')
+  })
+  it('without an author, only a title that clearly is one writer\'s', () => {
+    const pick = (...docs) => pickWork({ docs }, { title: 'Emma', author: '' })?.author
+    expect(pick(doc('Emma', 'Jane Austen'), doc('Emma', 'Someone Else', { edition_count: 2 }))).toBe('Jane Austen')
+    expect(pick(doc('Emma', 'Jane Austen'), doc('Emma', 'Someone Else', { edition_count: 40 }))).toBeUndefined()
+    expect(pick(doc('Emma', 'Jane Austen', { edition_count: 1 }))).toBeUndefined()
+  })
+  it('refuses what is not an answer', () => {
+    for (const j of [null, {}, { docs: 'x' }, { docs: [null, { key: '/works/../x', title: 'Emma', author_name: ['A B'] }, { key: '/works/OL1W', title: 'Emma' }] }]) expect(pickWork(j, { title: 'Emma', author: 'A B' })).toBeNull()
+    expect(pickWork({ docs: [doc('!!!', 'A B')] }, { title: '', author: 'A B' })).toBeNull()
+    expect(pickWork({ docs: [doc('Emma', 'A B', { first_publish_year: 99999, cover_i: -1, edition_count: 'x' })] }, { title: 'Emma', author: 'A B' })).toEqual({ key: '/works/OL1W', title: 'Emma', author: 'A B' })
+  })
+  it('a work: its description in either shape, and a date that says more than the year', () => {
+    expect(readWork({ description: { value: LONG }, first_publish_date: 'August 1965' }, 1965)).toEqual({ summary: LONG, published: 'August 1965' })
+    expect(readWork({ description: LONG, first_publish_date: '1965' }, 1965)).toEqual({ summary: LONG })
+    expect(readWork({ first_publish_date: 'May 2003' }, 1965)).toEqual({})
+    expect(readWork(null, 1965)).toEqual({})
+  })
+})
+
+describe('book info: summaries are text', () => {
+  it('loses markup, links and lists of editions', () => {
+    expect(cleanSummary('<p>One &amp; <i>two</i>&#39;s tale&#x2014;long.</p><br/>Next &bogus; &#0;&#xD800;line')).toBe("One & two's tale—long.\n\nNext &bogus; line")
+    expect(cleanSummary('A **bold** tale of [Emma][1] and [others](https://x.y/z), long enough. ([source][2])\n[1]: https://a.b\n\n----------\nAlso contained in: X')).toBe('A bold tale of Emma and others, long enough.')
+  })
+  it('is cut at a word, and says nothing when there is nothing', () => {
+    const s = cleanSummary('word '.repeat(2000))
+    expect(s.length).toBeLessThanOrEqual(INFO_LIMITS.summary)
+    expect(s.endsWith('word…')).toBe(true)
+    for (const v of ['Novel', '', null, 5, { value: 3 }]) expect(cleanSummary(v)).toBeUndefined()
+  })
+  it('is quick on hostile text', () => {
+    const t = performance.now()
+    for (const s of ['<', '[', '*', '([', '&#', '\n', ' \n', '**a', '[a](']) cleanSummary(s.repeat(20000))
+    expect(performance.now() - t).toBeLessThan(1500)
+  })
+  it('Apple: the same title and author, with something to say', () => {
+    const r = (collectionName, artistName, description) => ({ collectionName, artistName, description })
+    const want = { title: 'Emma', author: 'Jane Austen' }
+    expect(pickApple({ results: [null, r('Emma', 'Other Writer', LONG), r('Emma', 'Jane Austen', 'x'), r('Emma (Unabridged)', 'Someone & Jane Austen', `<b>${LONG}</b>`)] }, want)).toEqual({ title: 'Emma (Unabridged)', author: 'Jane Austen', summary: LONG })
+    expect(pickApple({ results: [r('Emma', 'Jane Austen', LONG)] }, { title: 'Emma', author: '' })).toBeNull()
+    expect(pickApple(null, want)).toBeNull()
+  })
+})
+
+describe('book info: stored records', () => {
+  it('are checked again on the way out', () => {
+    const good = { v: 1, at: 5, title: 'T', author: 'A', year: 1965, published: 'May 1965', summary: 'S', cover: 7, th: 'data:image/jpeg;base64,AAAA', page: 'https://openlibrary.org/works/OL1W', from: 'openlibrary' }
+    expect(recordOf(good)).toEqual(good)
+    expect(recordOf({ v: 1, at: 5, title: 3, year: 1, cover: 'x', th: 'https://evil', page: 'javascript:1', from: 'x', summary: {}, more: 1 })).toEqual({ v: 1, at: 5 })
+    expect(recordOf({ ...good, th: 'data:image/jpeg;base64,' + 'A'.repeat(INFO_LIMITS.cover) }).th).toBeUndefined()
+    expect(recordOf({ v: 1, at: 5, miss: 1, title: 'T' })).toEqual({ v: 1, at: 5, miss: 1 })
+    for (const r of [null, 'x', { v: 2, at: 5 }, { v: 1 }]) expect(recordOf(r)).toBeNull()
+  })
+  it('a book a source described in full is not looked up', () => {
+    expect(wantsInfo({ title: 'Emma', author: 'A', year: 1815, about: { summary: 'S' } })).toBe(false)
+    expect(wantsInfo({ title: 'Emma', author: 'A', year: 1815 })).toBe(true)
+    expect(wantsInfo({ title: '!!!' })).toBe(false)
+  })
+})
+
+describe('book info: looking up', () => {
+  const memory = (init = []) => { const m = new Map(init); return { m, get: async k => m.get(k), put: async (k, v) => { m.set(k, v) }, del: async k => { m.delete(k) }, keys: async () => [...m.keys()] } }
+  const book = (id, o = {}) => ({ id, title: 'Dune', author: 'Frank Herbert', th: 'pic', ...o })
+  const ok = json => ({ status: 200, json })
+  // a site that knows Dune: search, the work, Apple
+  const site = ({ work = { description: LONG }, docs = [doc('Dune', 'Frank Herbert')], apple = { results: [] } } = {}) => vi.fn(async url => ok(url.includes('/search.json') ? { docs } : url.includes('itunes') ? apple : work))
+  const make = o => createBookInfo({ sleep: async () => {}, now: () => 1e12, ...o })
+
+  it('finds a book once, keeps it, and says so', async () => {
+    const get = site(); const store = memory(); const onChange = vi.fn()
+    const info = make({ get, store, onChange })
+    await info.want([book('a'), book('b', { title: '!!!' })])
+    expect(info.get('a')).toMatchObject({ author: 'Frank Herbert', year: 1965, summary: LONG, page: 'https://openlibrary.org/works/OL1W', from: 'openlibrary' })
+    expect(info.get('a').th).toBeUndefined()
+    expect(onChange.mock.calls).toEqual([['a']])
+    expect(get.mock.calls.map(c => c[0])).toEqual([searchUrl(book('a')), 'https://openlibrary.org/works/OL1W.json'])
+    await info.want([book('a')])
+    expect(get).toHaveBeenCalledTimes(2)
+    const again = make({ get, store: { ...store, keys: async () => ['a', 'junk'] } })
+    await again.load()
+    expect(again.get('a').summary).toBe(LONG)
+    expect(again.get('junk')).toBeNull()
+  })
+  it('an unknown author is not sent as a name', async () => {
+    const get = site(); const info = make({ get })
+    await info.want([book('a', { author: 'Unknown author' })], { unknownAuthor: 'Unknown author' })
+    expect(get.mock.calls[0][0]).not.toContain('author=')
+    expect(info.get('a').author).toBe('Frank Herbert')
+  })
+  it('a cover only for a book without one; one that fails costs nothing else', async () => {
+    const cover = vi.fn(async () => 'data:image/jpeg;base64,AAAA')
+    const info = make({ get: site(), cover })
+    await info.want([book('a'), book('b', { th: null })])
+    expect(cover.mock.calls).toEqual([[coverUrl(7)]])
+    expect(info.get('b').th).toBe('data:image/jpeg;base64,AAAA')
+    const bad = make({ get: site(), cover: async () => { throw new Error('x') } })
+    await bad.want([book('a', { th: null })])
+    expect(bad.get('a')).toMatchObject({ summary: LONG })
+  })
+  it('asks Apple only for a summary that is missing, no faster than it allows', async () => {
+    const apple = { results: [{ collectionName: 'Dune', artistName: 'Frank Herbert', description: LONG }] }
+    const slept = []
+    const info = make({ get: site({ work: {}, apple }), sleep: async ms => { slept.push(ms) } })
+    await info.want([book('a'), book('b')])
+    expect(info.get('a')).toMatchObject({ year: 1965, summary: LONG, from: 'apple' })
+    expect(slept).toEqual([INFO_LIMITS.gapMs, INFO_LIMITS.appleGapMs])
+    const only = make({ get: site({ docs: [], apple }) })
+    await only.want([book('a')])
+    expect(only.get('a')).toMatchObject({ title: 'Dune', author: 'Frank Herbert', summary: LONG })
+  })
+  it('Apple being down keeps what Open Library said', async () => {
+    const down = docs => async url => { if (url.includes('itunes')) throw new Error('down'); return ok(url.includes('search') ? { docs } : {}) }
+    const info = make({ get: down([doc('Dune', 'Frank Herbert')]) })
+    await info.want([book('a')])
+    expect(info.get('a')).toMatchObject({ year: 1965 })
+    // nobody answered in full: not recorded as unknown, so the next visit asks again
+    const store = memory()
+    await make({ store, get: down([]) }).want([book('a')])
+    expect(store.m.size).toBe(0)
+  })
+  it('a record a site left incomplete is completed another day', async () => {
+    let t = 1e12; let up = false; const store = memory()
+    const get = vi.fn(async url => { if (url.includes('itunes') && !up) throw new Error('down'); return ok(url.includes('search.json') ? { docs: [doc('Dune', 'Frank Herbert')] } : url.includes('itunes') ? { results: [{ collectionName: 'Dune', artistName: 'Frank Herbert', description: LONG }] } : {}) })
+    const visit = async (o = {}) => { const i = make({ get, store, now: () => t, ...o }); await i.load(); await i.want([book('a', o.book)]); return i.get('a') }
+    expect(await visit()).toMatchObject({ year: 1965, part: 1 })
+    up = true
+    expect((await visit()).summary).toBeUndefined()
+    t += RETRY_PART + 1
+    expect(await visit()).toMatchObject({ summary: LONG })
+    expect((await visit()).part).toBeUndefined()
+    store.m.clear()
+    expect(await visit({ book: { th: null }, cover: async () => { throw new Error('x') } })).toMatchObject({ part: 1, summary: LONG })
+  })
+  it('completing a record keeps the cover it had, also when the cover site is down that day', async () => {
+    const pic = 'data:image/jpeg;base64,AAAA'; const store = memory(); let t = 1e12
+    const get = async url => { if (url.includes('itunes')) throw new Error('down'); return ok(url.includes('search.json') ? { docs: [doc('Dune', 'Frank Herbert')] } : {}) }
+    // as the catalog hands it over: the looked-up cover is the book's picture once there is one
+    const visit = async cover => { const i = make({ get, store, cover, now: () => t }); await i.load(); const info = i.get('a'); await i.want([book('a', { th: info?.th || null, info })]); return i.get('a') }
+    expect(await visit(async () => pic)).toMatchObject({ th: pic, part: 1 })
+    t += RETRY_PART + 1
+    expect(await visit(async () => pic)).toMatchObject({ at: t, th: pic })
+    t += RETRY_PART + 1
+    expect(await visit(async () => { throw new Error('x') })).toMatchObject({ at: t, th: pic })
+  })
+  it('a described book whose author is unknown is still looked up', async () => {
+    const get = site(); const info = make({ get })
+    const told = { year: 1965, about: { summary: 'S' } }
+    await info.want([book('a', { ...told, author: 'Unknown author' }), book('b', told)], { unknownAuthor: 'Unknown author' })
+    expect([info.get('a')?.author, info.get('b')]).toEqual(['Frank Herbert', null])
+  })
+  it('turned off in the middle of a book: nothing more is asked, and it goes on when turned on', async () => {
+    let on = true; const real = site({ docs: [], work: {} }); const cover = vi.fn()
+    const get = vi.fn(async url => { on = false; return real(url) })
+    const info = make({ get, cover, enabled: () => on })
+    await info.want([book('a')])
+    expect([get.mock.calls.length, info.size, cover.mock.calls.length]).toEqual([1, 1, 0])
+    on = true
+    get.mockImplementation(site())
+    await info.want([])
+    expect(info.get('a')).toMatchObject({ summary: LONG })
+  })
+  it('a book nobody knows is asked again only after a month', async () => {
+    let t = 1e12; const get = site({ docs: [] }); const store = memory()
+    const first = make({ get, store, now: () => t })
+    await first.want([book('a')])
+    expect([first.get('a'), store.m.get('a')]).toEqual([null, { v: 1, at: t, miss: 1 }])
+    const visit = async () => { const i = make({ get, store, now: () => t }); await i.load(); get.mockClear(); await i.want([book('a')]); return get.mock.calls.length }
+    expect(await visit()).toBe(0)
+    t += RETRY_MISS + 1
+    expect(await visit()).toBe(2)
+  })
+  it('waits when a site is busy, then goes on with the same book', async () => {
+    let n = 0; const real = site(); const slept = []
+    const info = make({ get: async url => ++n === 1 ? { status: 429, json: null } : real(url), sleep: async ms => { slept.push(ms) } })
+    await info.want([book('a')])
+    expect(info.get('a')).toBeTruthy()
+    expect(slept[0]).toBe(INFO_LIMITS.busyMs)
+  })
+  it('stops after three failures in a row, at the visit\'s cap, and when turned off', async () => {
+    const many = Array.from({ length: 9 }, (_, i) => book('b' + i))
+    const down = vi.fn(async () => { throw new Error('offline') })
+    await make({ get: down }).want(many)
+    expect(down).toHaveBeenCalledTimes(INFO_LIMITS.failures)
+    const wrong = vi.fn(async () => ({ status: 500, json: null }))
+    await make({ get: wrong }).want(many)
+    expect(wrong).toHaveBeenCalledTimes(3)
+    const get = site()
+    await make({ get, limits: { ...INFO_LIMITS, perVisit: 2 } }).want(many)
+    expect(get).toHaveBeenCalledTimes(4)
+    const off = site()
+    await make({ get: off, enabled: () => false }).want(many)
+    expect(off).not.toHaveBeenCalled()
+  })
+  it('a work page that is gone leaves the rest; full storage keeps it for the visit', async () => {
+    const get = async url => url.includes('/works/') ? { status: 404, json: null } : ok(url.includes('itunes') ? {} : { docs: [doc('Dune', 'Frank Herbert')] })
+    const info = make({ get, store: { ...memory(), put: async () => { throw new Error('quota') }, keys: async () => { throw new Error('x') } } })
+    await info.load()
+    await info.want([book('a')])
+    expect(info.get('a')).toMatchObject({ year: 1965 })
+  })
+  it('the book on screen goes first, and stop() empties the queue', async () => {
+    const order = []; let release
+    const gate = new Promise(resolve => { release = resolve })
+    const info = make({ get: async url => { await gate; if (url.includes('search.json')) order.push(/title=(\w+)/.exec(url)[1]); return ok({ docs: [] }) } })
+    const done = info.want(['Ant', 'Bee', 'Cat', 'Dog'].map(t => book(t, { title: t })))
+    expect(info.first('Dog')).toBe(true)
+    expect(info.first('Ant')).toBe(false) // on its way already
+    release(); await done
+    expect(order).toEqual(['Ant', 'Dog', 'Bee', 'Cat'])
+    const idle = make({ get: site(), enabled: () => false })
+    await idle.want([book('a')])
+    expect(idle.size).toBe(1)
+    idle.stop()
+    expect(idle.size).toBe(0)
+  })
+  it('forgets books that left the library a week ago', async () => {
+    const at = 1e12 - 8 * 86400e3
+    const store = memory([['gone', { v: 1, at, title: 'G' }], ['new', { v: 1, at: 1e12, title: 'N' }], ['here', { v: 1, at, title: 'H' }]])
+    const info = make({ get: site(), store })
+    await info.load(); await info.prune(new Set(['here']))
+    expect([...store.m.keys()]).toEqual(['new', 'here'])
+  })
+  it('one request: no cookies, no referrer, capped', async () => {
+    const answer = (status, body, headers = {}) => vi.fn(async () => new Response(body, { status, headers }))
+    const good = answer(200, '{"a":1}')
+    expect(await httpGet('https://x.y/', good)).toEqual({ status: 200, json: { a: 1 } })
+    expect(good.mock.calls[0][1]).toMatchObject({ credentials: 'omit', referrerPolicy: 'no-referrer' })
+    expect(await httpGet('https://x.y/', answer(429, 'busy'))).toEqual({ status: 429, json: null })
+    const small = { ...INFO_LIMITS, answer: 5 }
+    await expect(httpGet('https://x.y/', answer(200, '{}', { 'content-length': '50' }), small)).rejects.toThrow('too long')
+    await expect(httpGet('https://x.y/', answer(200, '{"a":12345}'), small)).rejects.toThrow('too long')
+    await expect(httpGet('https://x.y/', answer(200, '<html>'))).rejects.toThrow()
+  })
+})

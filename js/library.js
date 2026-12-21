@@ -46,7 +46,8 @@ export const LIMIT = 5 * 1024 * 1024 // approximate: browsers budget localStorag
 export const WATCHED_RATIO = 0.9 // played this far, it counts as watched
 const TAIL = 15 // or within this many seconds of the end
 const CHAPTER_TAIL = 60 // an audiobook chapter: this close to the end, whatever its length
-const X_KEYS = ['title', 'artist', 'album', 'albumArtist', 'track', 'disc', 'year', 'genre', 'comp', 'dur', 'w', 'h', 'resolution', 'tg']
+const X_KEYS = ['title', 'artist', 'album', 'albumArtist', 'track', 'disc', 'year', 'genre', 'comp', 'dur', 'w', 'h', 'resolution', 'tg', 'ch']
+const MARKS_MAX = 128 * 1024 // bytes of chapter marks kept per torrent: the bridge refuses an item over 256 KiB (sync.js)
 const V1_TAGGED = ['title', 'artist', 'album', 'albumArtist', 'track', 'year', 'genre']
 const OV_KEYS = ['type', 'title', 'year', 'show', 'season', 'episode', 'edition', 'author', 'series', 'seriesIndex', 'narrator']
 const BOOK_OPTIONAL = ['author', 'series', 'seriesIndex', 'narrator', 'year']
@@ -775,12 +776,15 @@ export function remove (h) {
 }
 export function clear () { for (const h of [...items.keys(), ...bad.keys()]) remove(h) }
 
+const marksSize = lists => lists.reduce((n, ch) => n + (ch ? te.encode(JSON.stringify(ch)).length : 0), 0)
 // Merge learned values (tags, duration, dimensions) into one file. Returns its new metadata.
 export function learn (h, idx, patch) {
   const e = items.get(h); const f = e?.files?.[idx]
   if (!f) return null
   const x = { ...f.x }
   for (const k of X_KEYS) if (patch?.[k] != null && patch[k] !== '') x[k] = patch[k]
+  // a collection of hundreds of books goes without the last ones' chapters rather than without sync
+  if (patch?.ch && marksSize(e.files.map((o, i) => i === idx ? x.ch : o?.x?.ch)) > MARKS_MAX) delete x.ch
   f.x = x
   derive(e)
   changed(h)
@@ -802,12 +806,14 @@ export function setThumb (h, idx, dataUrl) {
 }
 
 // Called every few seconds during playback, so it saves quietly; finishing a file is a change.
-export function setProgress (h, idx, t, d) {
+// tail: how close to its end this file counts as heard (books.js chapterTail: a book's files run on into
+// each other, so only the last one has credits to skip).
+export function setProgress (h, idx, t, d, { tail = null } = {}) {
   const e = items.get(h); if (!e || !finite(t)) return
   e.pos = e.pos || {}
   // a tenth of an hour-long chapter, or of a book in one file, is far more than end credits
   const near = t >= WATCHED_RATIO * d && (e.files?.[idx]?.m?.type !== 'chapter' || d - t <= CHAPTER_TAIL)
-  if (d > 0 && (near || t > d - TAIL)) {
+  if (d > 0 && (tail != null ? t >= d - Math.min(tail, d / 10) : near || t > d - TAIL)) {
     delete e.pos[idx]
     e.w = e.w || {}
     e.w[idx] = sec()
