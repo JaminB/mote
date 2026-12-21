@@ -21,8 +21,17 @@
 //!   GET    /{token}/bridge                this bridge: version, uptime, traffic, directories, settings
 //!   PUT    /{token}/settings              change settings (a closed set of checked fields, settings.rs)
 //!   POST   /{token}/restart               shut down cleanly and start this program again, still paired
+//!   GET|PUT /{token}/share                sharing this bridge's list with other bridges (share.rs)
+//!   POST   /{token}/share/links           a new share link (at most 8)
+//!   DELETE /{token}/share/links/{id}      revoke one
+//!   GET|POST /{token}/remotes             other bridges this one connects to (remotes.rs)
+//!   PUT|DELETE /{token}/remotes/{id}      rename, forget
+//!   GET    /{token}/remotes/{id}/list     that bridge's list, asked for and checked
 //!   GET|HEAD /s/{ticket}/{name}           the one route without the token: a ticket's file,
 //!                                         --lan only, IPv4-literal Host, private/loopback peer
+//!
+//! The share listener (only while sharing is on) is another router (`share_router`) with exactly one
+//! route, GET|HEAD /guest/{key}/list: metadata only. No torrent data is ever served to another bridge.
 
 use crate::{
     cache::Mode,
@@ -128,6 +137,22 @@ pub fn router(app: Arc<App>) -> Router {
             put(settings_put).layer(DefaultBodyLimit::max(SETTINGS_BODY_LIMIT)),
         )
         .route("/{token}/restart", post(restart))
+        .route("/{token}/share", get(share_get).put(share_put))
+        .route("/{token}/share/links", post(share_link_new))
+        .route("/{token}/share/links/{id}", delete(share_link_revoke))
+        .route(
+            "/{token}/remotes",
+            get(remotes_list)
+                .post(remotes_add)
+                .layer(DefaultBodyLimit::max(REMOTE_BODY_LIMIT)),
+        )
+        .route(
+            "/{token}/remotes/{id}",
+            put(remotes_rename)
+                .delete(remotes_remove)
+                .layer(DefaultBodyLimit::max(REMOTE_BODY_LIMIT)),
+        )
+        .route("/{token}/remotes/{id}/list", get(remotes_relay_list))
         .layer(from_fn_with_state(app.clone(), guard))
         .layer(cors); // outermost: answers preflights itself
 
@@ -1110,6 +1135,432 @@ async fn plugin_delete(State(app): S, Path((_t, id)): Path<(String, String)>) ->
     }
 }
 
+// ---- Sharing this bridge's list (share.rs) and other bridges (remotes.rs). Errors are JSON. ----
+
+const REMOTE_BODY_LIMIT: usize = 4096;
+const NO_DATA_DIR: &str =
+    "sharing and other bridges need the bridge's data directory: this bridge \
+                           runs with --no-cache (or another bridge is using the data directory)";
+
+/// The share listener's port while it is open.
+pub fn share_port(app: &App) -> Option<u16> {
+    app.share_listener.lock().unwrap().as_ref().map(|(p, _)| *p)
+}
+
+/// Every torrent of the index as the guest list sees it (from the index, never the library mirror).
+fn share_torrents(app: &App) -> Vec<crate::share::ListTorrent> {
+    let entries: Vec<(String, crate::cache::TorrentEntry)> = app
+        .store
+        .index
+        .lock()
+        .unwrap()
+        .torrents
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    entries
+        .into_iter()
+        .map(|(hx, e)| crate::share::ListTorrent {
+            info_hash: hx,
+            name: e.name,
+            magnet: e.magnet,
+            added: e.added,
+            files: e
+                .files
+                .iter()
+                .map(|f| crate::share::ListFile {
+                    path: f.path.clone(),
+                    length: f.length,
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+fn share_json(app: &App) -> Value {
+    let Some(cell) = &app.shares else {
+        return crate::share::Shares::default().to_json(
+            crate::share::ShareFacts {
+                available: false,
+                listening: None,
+                addr: None,
+                torrents: 0,
+            },
+            &Default::default(),
+        );
+    };
+    let torrents = app.store.index.lock().unwrap().torrents.len();
+    let facts = crate::share::ShareFacts {
+        available: true,
+        listening: share_port(app),
+        addr: crate::share::link_addr(crate::lan_ip()),
+        torrents,
+    };
+    let usage = app.share_usage.lock().unwrap().clone();
+    cell.lock().unwrap().to_json(facts, &usage)
+}
+
+fn save_shares(app: &App, s: &crate::share::Shares) -> Result<(), Response> {
+    crate::share::save_file(&app.store.dirs.data, crate::share::FILE, &s.file_bytes()).map_err(
+        |e| {
+            jerr(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("saving share.json: {e}"),
+            )
+        },
+    )
+}
+
+async fn share_get(State(app): S) -> Response {
+    Json(share_json(&app)).into_response()
+}
+
+/// `{"on": true|false}`.
+async fn share_put(State(app): S, body: Bytes) -> Response {
+    let Some(cell) = &app.shares else {
+        return jerr(StatusCode::CONFLICT, NO_DATA_DIR);
+    };
+    let Some(on) = serde_json::from_slice::<Value>(&body)
+        .ok()
+        .and_then(|v| v.get("on").and_then(Value::as_bool))
+    else {
+        return jerr(
+            StatusCode::BAD_REQUEST,
+            r#"body must be {"on": true|false}"#,
+        );
+    };
+    let _g = app.share_op.lock().await;
+    if on {
+        if share_port(&app).is_none() {
+            if let Err((c, m)) = start_sharing(&app).await {
+                return jerr(c, m);
+            }
+        }
+    } else {
+        stop_sharing(&app);
+        let mut s = cell.lock().unwrap();
+        s.on = false;
+        if let Err(r) = save_shares(&app, &s) {
+            return r;
+        }
+    }
+    Json(share_json(&app)).into_response()
+}
+
+/// Open the share listener on every interface: the saved port, else 6683, else one the OS picks.
+/// Saves `on` and the port, and makes the first link if there is none.
+pub async fn start_sharing(app: &Arc<App>) -> Result<u16, (StatusCode, String)> {
+    let Some(cell) = &app.shares else {
+        return Err((StatusCode::CONFLICT, NO_DATA_DIR.into()));
+    };
+    if crate::share::link_addr(crate::lan_ip()).is_none() {
+        return Err((
+            StatusCode::CONFLICT,
+            "this computer has no private IPv4 address on a network".into(),
+        ));
+    }
+    let saved = cell.lock().unwrap().port;
+    let mut got: Option<std::net::TcpListener> = None;
+    crate::share::pick_port(saved, |p| {
+        got = std::net::TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], p))).ok();
+        got.is_some()
+    })
+    .map_err(|m| (StatusCode::INTERNAL_SERVER_ERROR, m))?;
+    let std_listener = got.ok_or((StatusCode::INTERNAL_SERVER_ERROR, "no listener".into()))?;
+    let fail = |e: std::io::Error| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+    std_listener.set_nonblocking(true).map_err(fail)?;
+    let port = std_listener.local_addr().map_err(fail)?.port();
+    let listener = tokio::net::TcpListener::from_std(std_listener).map_err(fail)?;
+    {
+        let mut s = cell.lock().unwrap();
+        s.on = true;
+        s.port = Some(port);
+        if s.links.is_empty() {
+            let (id, key) =
+                crate::share::new_link().map_err(|m| (StatusCode::INTERNAL_SERVER_ERROR, m))?;
+            let _ = s.add_link(id, key, now());
+        }
+        crate::share::save_file(&app.store.dirs.data, crate::share::FILE, &s.file_bytes())
+            .map_err(fail)?;
+    }
+    let router = share_router(app.clone());
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await;
+    });
+    *app.share_listener.lock().unwrap() = Some((port, task));
+    Ok(port)
+}
+
+/// Close the share listener. A connection kept open is refused at its next request (`guest_guard`).
+fn stop_sharing(app: &App) {
+    if let Some((_, task)) = app.share_listener.lock().unwrap().take() {
+        task.abort();
+    }
+}
+
+async fn share_link_new(State(app): S) -> Response {
+    let Some(cell) = &app.shares else {
+        return jerr(StatusCode::CONFLICT, NO_DATA_DIR);
+    };
+    let (id, key) = match crate::share::new_link() {
+        Ok(x) => x,
+        Err(m) => return jerr(StatusCode::INTERNAL_SERVER_ERROR, m),
+    };
+    {
+        let mut s = cell.lock().unwrap();
+        if s.add_link(id, key, now()).is_err() {
+            return jerr(
+                StatusCode::CONFLICT,
+                format!(
+                    "at most {} links; revoke one first",
+                    crate::share::MAX_LINKS
+                ),
+            );
+        }
+        if let Err(r) = save_shares(&app, &s) {
+            return r;
+        }
+    }
+    Json(share_json(&app)).into_response()
+}
+
+async fn share_link_revoke(State(app): S, Path((_t, id)): Path<(String, String)>) -> Response {
+    let Some(cell) = &app.shares else {
+        return jerr(StatusCode::CONFLICT, NO_DATA_DIR);
+    };
+    let mut s = cell.lock().unwrap();
+    if s.links.iter().any(|l| l.id == id) {
+        s.revoke(&id);
+        if let Err(r) = save_shares(&app, &s) {
+            return r;
+        }
+    }
+    StatusCode::NO_CONTENT.into_response()
+}
+
+/// The share listener's router: the one guest route and nothing else, ever. Metadata only: no
+/// torrent data is ever served to another bridge.
+pub fn share_router(app: Arc<App>) -> Router {
+    Router::new()
+        .route(crate::share::GUEST_LIST, get(guest_list))
+        .layer(from_fn_with_state(app.clone(), guest_guard))
+        .with_state(app)
+}
+
+/// Method, `Host`, peer, no `Origin`, then a live key. Refusals have empty bodies.
+async fn guest_guard(
+    State(app): S,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let Some(port) = share_port(&app) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let h = req.headers();
+    let host = h
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let origin = h.get(header::ORIGIN).map(|v| v.as_bytes());
+    if let Err(code) = crate::share::guest_request_ok(req.method(), host, port, peer, origin) {
+        return code.into_response();
+    }
+    let key = req.uri().path().split('/').nth(2).unwrap_or("");
+    let id = app
+        .shares
+        .as_ref()
+        .and_then(|s| s.lock().unwrap().check(key).map(str::to_string));
+    let Some(id) = id else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    app.share_usage.lock().unwrap().note(&id, now(), peer.ip());
+    let mut res = next.run(req).await;
+    let h = res.headers_mut();
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    res
+}
+
+async fn guest_list(State(app): S, Query(q): Query<HashMap<String, String>>) -> Response {
+    let Ok(_slot) = app.guest_slots.clone().try_acquire_owned() else {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    };
+    let full = crate::share::listing(
+        &crate::share::host_name(),
+        share_torrents(&app),
+        crate::share::LIST_MAX_BYTES,
+    );
+    let v = crate::share::list_answer(full, q.get("etag").map(String::as_str));
+    json_bytes(v.to_string().into_bytes())
+}
+
+fn remotes(app: &App) -> Result<&std::sync::Mutex<crate::remotes::Remotes>, Response> {
+    app.remotes
+        .as_ref()
+        .ok_or_else(|| jerr(StatusCode::CONFLICT, NO_DATA_DIR))
+}
+
+fn relay_err(e: crate::remotes::RelayErr) -> Response {
+    jerr(e.status(), e.message())
+}
+
+fn save_remotes(app: &App, r: &crate::remotes::Remotes) -> Result<(), Response> {
+    crate::share::save_file(&app.store.dirs.data, crate::remotes::FILE, &r.file_bytes()).map_err(
+        |e| {
+            jerr(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("saving remotes.json: {e}"),
+            )
+        },
+    )
+}
+
+async fn remotes_list(State(app): S) -> Response {
+    match remotes(&app) {
+        Ok(c) => Json(c.lock().unwrap().to_json()).into_response(),
+        Err(r) => r,
+    }
+}
+
+/// Checked, then the other bridge is asked for its list once; only when it answers is anything stored.
+async fn remotes_add(State(app): S, body: Bytes) -> Response {
+    use crate::remotes::{self as rm, RelayErr, Scope};
+    let cell = match remotes(&app) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    let n = match rm::parse_remote(&body) {
+        Ok(n) => n,
+        Err(m) => return jerr(StatusCode::BAD_REQUEST, m),
+    };
+    let _g = app.remote_op.lock().await;
+    if !rm::dest_allowed(Scope::Lan, n.ip, n.port) {
+        return relay_err(RelayErr::Blocked);
+    }
+    if !cell.lock().unwrap().room_for(&n.key) {
+        return jerr(
+            StatusCode::CONFLICT,
+            format!(
+                "this bridge already remembers {} others; remove one first",
+                rm::MAX_REMOTES
+            ),
+        );
+    }
+    let probe = rm::Remote {
+        id: String::new(),
+        ip: n.ip,
+        port: n.port,
+        key: n.key.clone(),
+        name: String::new(),
+        added: 0,
+    };
+    let list = match rm::fetch_list(Scope::Lan, &probe, None, rm::ADD_TIMEOUT).await {
+        Ok(b) => b,
+        Err(e) => return relay_err(e),
+    };
+    let reported = serde_json::from_slice::<Value>(&list)
+        .ok()
+        .and_then(|v| v.get("name").and_then(Value::as_str).map(str::to_string));
+    let name = rm::final_name(&n.name, reported.as_deref(), &probe.addr());
+    let id = match rm::new_id() {
+        Ok(i) => i,
+        Err(m) => return jerr(StatusCode::INTERNAL_SERVER_ERROR, m),
+    };
+    let mut c = cell.lock().unwrap();
+    let (r, updated) = match c.put(&n, &name, id, now()) {
+        Ok(x) => x,
+        Err(_) => return jerr(StatusCode::CONFLICT, "at most 8 other bridges"),
+    };
+    if let Err(res) = save_remotes(&app, &c) {
+        return res;
+    }
+    let mut v = r.to_json();
+    v["updated"] = updated.into();
+    Json(v).into_response()
+}
+
+async fn remotes_rename(
+    State(app): S,
+    Path((_t, id)): Path<(String, String)>,
+    body: Bytes,
+) -> Response {
+    let cell = match remotes(&app) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    let name = match crate::remotes::parse_rename(&body) {
+        Ok(n) => n,
+        Err(m) => return jerr(StatusCode::BAD_REQUEST, m),
+    };
+    let mut c = cell.lock().unwrap();
+    if !c.rename(&id, &name) {
+        return jerr(StatusCode::NOT_FOUND, "no such bridge");
+    }
+    if let Err(r) = save_remotes(&app, &c) {
+        return r;
+    }
+    Json(c.get(&id).map(|r| r.to_json()).unwrap_or(Value::Null)).into_response()
+}
+
+async fn remotes_remove(State(app): S, Path((_t, id)): Path<(String, String)>) -> Response {
+    let cell = match remotes(&app) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    let mut c = cell.lock().unwrap();
+    if c.get(&id).is_some() {
+        c.remove(&id);
+        if let Err(r) = save_remotes(&app, &c) {
+            return r;
+        }
+    }
+    StatusCode::NO_CONTENT.into_response()
+}
+
+fn remote_of(app: &App, id: &str) -> Result<crate::remotes::Remote, Response> {
+    remotes(app)?
+        .lock()
+        .unwrap()
+        .get(id)
+        .ok_or_else(|| jerr(StatusCode::NOT_FOUND, "no such bridge"))
+}
+
+async fn remotes_relay_list(
+    State(app): S,
+    Path((_t, id)): Path<(String, String)>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let r = match remote_of(&app, &id) {
+        Ok(r) => r,
+        Err(res) => return res,
+    };
+    let etag = q.get("etag").map(String::as_str);
+    match crate::remotes::fetch_list(
+        crate::remotes::Scope::Lan,
+        &r,
+        etag,
+        crate::remotes::LIST_TIMEOUT,
+    )
+    .await
+    {
+        Ok(b) => {
+            let mut res = json_bytes(b);
+            res.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            res
+        }
+        Err(e) => relay_err(e),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1136,6 +1587,67 @@ mod tests {
         };
         assert_eq!(status("/abc/state").await, StatusCode::FORBIDDEN);
         assert_eq!(status("/s/abc/x.mp4").await, StatusCode::OK);
+    }
+
+    /// The share listener's router shape: built from the same path `share_router` uses, it
+    /// answers those and nothing else; the owner's paths are not on it, and its paths do not open
+    /// the owner's routes (a share key is not a token).
+    #[tokio::test]
+    async fn the_share_router_holds_the_one_guest_route_only() {
+        use tower::ServiceExt;
+        let share = Router::new().route(crate::share::GUEST_LIST, get(|| async { "list" }));
+        let status = |app: Router, uri: &'static str, m: Method| async move {
+            let req = Request::builder()
+                .method(m)
+                .uri(uri)
+                .body(Body::empty())
+                .unwrap();
+            app.oneshot(req).await.unwrap().status()
+        };
+        let key = "/guest/3f9c0a6e1b2d4c5e8f7a9b0c1d2e3f40";
+        let list: &'static str = Box::leak(format!("{key}/list").into_boxed_str());
+        let file: &'static str = Box::leak(
+            format!("{key}/t/08ada5a7a6183aae1e09d831df6748d566095a10/0").into_boxed_str(),
+        );
+        assert_eq!(
+            status(share.clone(), list, Method::GET).await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            status(share.clone(), list, Method::HEAD).await,
+            StatusCode::OK
+        );
+        // No file route: a guest can never ask this bridge for torrent data.
+        assert_eq!(
+            status(share.clone(), file, Method::GET).await,
+            StatusCode::NOT_FOUND
+        );
+        for owner in [
+            "/3f9c0a6e1b2d4c5e8f7a9b0c1d2e3f40/state",
+            "/3f9c0a6e1b2d4c5e8f7a9b0c1d2e3f40/share",
+            "/3f9c0a6e1b2d4c5e8f7a9b0c1d2e3f40/remotes",
+            "/s/abc/x.mp4",
+        ] {
+            assert_eq!(
+                status(share.clone(), owner, Method::GET).await,
+                StatusCode::NOT_FOUND,
+                "{owner}"
+            );
+        }
+        assert_eq!(
+            status(share.clone(), list, Method::POST).await,
+            StatusCode::METHOD_NOT_ALLOWED
+        );
+        // The main router's paths never take the guest shape: with a share key in the token's
+        // place, a guest path matches no owner route.
+        let owner = Router::new()
+            .route("/{token}/state", get(|| async { "state" }))
+            .route("/{token}/t/{hash}/{idx}", get(|| async { "file" }))
+            .route("/{token}/remotes/{id}/list", get(|| async { "relay" }));
+        assert_eq!(
+            status(owner, list, Method::GET).await,
+            StatusCode::NOT_FOUND
+        );
     }
 
     #[test]

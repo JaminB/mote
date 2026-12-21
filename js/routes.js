@@ -36,9 +36,12 @@ const PIVOT_OF = {
   backup: 'files',
   search: null, // results span every pivot, so none is underlined
   plugins: null,
-  bridge: null
+  bridge: null,
+  bridges: null
 }
-export const pivotOf = route => route?.view === 'plugin' ? 'x:' + route.pid + ':' + route.tab : route?.view in PIVOT_OF ? PIVOT_OF[route.view] : 'home'
+export const pivotOf = route => route?.view === 'plugin'
+  ? 'x:' + route.pid + ':' + route.tab
+  : route?.view === 'on' ? 'on:' + route.id : route?.view in PIVOT_OF ? PIVOT_OF[route.view] : 'home'
 
 const PLUGIN_ID = /^[a-z0-9]+(\.[a-z0-9-]+)+$/
 const PLUGIN_PART = /^[\w.~-]{1,64}$/
@@ -126,6 +129,8 @@ export function parseRoute (hash = '') {
     return inner ? parseRoute(inner) : home()
   }
   if (hash.startsWith('#b=')) return { view: 'pair', value: hash.slice(3), query: {} }
+  // another bridge's join link (#j=<a>.<b>.<c>.<d>.<port>.<key>): only ever opens a dialog
+  if (hash.startsWith('#j=')) return { view: 'join', value: hash.slice(3), query: {} }
   if (hash.startsWith('#m=')) return { view: 'share', value: hash.slice(3), query: {} }
   // current share links are the bare fragment: base64url has no '/', '=' or ':', so no other route looks like one
   if (/^#[A-Za-z0-9_-]{27,}$/.test(hash)) return { view: 'share', value: hash.slice(1), v: 2, query: {} }
@@ -151,6 +156,8 @@ export function parseRoute (hash = '') {
     case 'search': return n === 1 ? { view: 'search', query } : home()
     case 'plugins': return n === 1 ? { view: 'plugins', query } : home()
     case 'bridge': return n === 1 ? { view: 'bridge', query } : home() // the running bridge: what it is, its settings
+    case 'bridges': return n === 1 ? { view: 'bridges', query: {} } : home() // sharing, and other bridges
+    case 'on': return n === 2 && /^[0-9a-f]{8}$/.test(a) ? { view: 'on', id: a, query: {} } : home() // another bridge's disk
     case 'backup': return n === 1 ? { view: 'backup', query: {} } : home() // export and import the library
     // a plugin's tab: #/x/<plugin id>/<tab id>[/<the plugin's own path>]
     case 'x': {
@@ -214,6 +221,8 @@ export const href = {
   torrent: (hash, idx) => '#/t/' + hash + (idx != null ? '/' + idx : ''),
   plugins: () => '#/plugins',
   bridge: () => '#/bridge',
+  bridges: () => '#/bridges',
+  on: id => '#/on/' + id,
   backup: () => '#/backup',
   plugin: (pid, tab, path = '') => '#/x/' + pid + '/' + tab + (path ? '/' + path.split('/').map(enc).join('/') : '')
 }

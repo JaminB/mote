@@ -22,8 +22,12 @@ import { group as groupHits, whyText, HINT, cap, rowsFor } from './search.js'
 import { isEmpty as emptyQuery } from './query.js'
 import {
   fileState, fileWords, fileActions, controlsFor, CONTROLS_TEXT, torrentSummary, torrentActions, MARK_LABEL, haveSpans,
-  servingLine, forgetPlan, overview, adoptEntry, bridgeError, storageNote, pct
+  servingLine, forgetPlan, overview, adoptEntry, bridgeError, storageNote, pct, cacheUsage
 } from './cache.js'
+import {
+  parseJoin, joinLink, cleanName, shortName, checkListing, entryOf, shelves as remoteShelves, statusOf, STATE_DOT, PIVOT_OFF,
+  TEXT as BTEXT, stateWords, joinError, joinDone, shareLine, diskShareLine, linkLine, remoteLine, pollDue, MAX_NAME
+} from './remotes.js'
 import {
   movieLine, movieTileLine, versionLine, episodeCode, episodeTitle, seasonLabel, showLine, defaultSeason, deckLine,
   albumLine, trackArtist, subLabel, listState, EXTRA_LABEL, SORT_LABEL,
@@ -467,6 +471,9 @@ async function route () {
       case 'search': return showSearch(r)
       case 'plugins': return showPlugins()
       case 'bridge': return showBridge()
+      case 'join': return handleJoin(r.value)
+      case 'bridges': return showBridges()
+      case 'on': return showRemote()
       case 'backup': return showBackup()
       case 'plugin': return await showPluginTab(r)
       default: return showSection(r)
@@ -482,6 +489,7 @@ async function handlePairing (str) {
   await refreshCache()
   toast(engine.mode === 'bridge' ? 'Bridge connected' : 'Bridge not reachable. Check that it is running.', engine.mode === 'bridge' ? '' : 'bad')
   renderMode()
+  loadRemotes()
   showSection(parseRoute(''))
 }
 
@@ -556,7 +564,7 @@ function recheckBridge () {
     }
     renderMode()
     toast(recheckMessage(true))
-    refreshCache().then(route)
+    refreshCache().then(loadRemotes).then(route)
     return true
   }, () => { rechecking = null; return false })
   return rechecking
@@ -636,6 +644,8 @@ async function openInput (text) {
   if (/#m=/.test(text)) { const u = text.slice(text.indexOf('#m=')); location.hash = u; return }
   const link = /^https?:\/\/\S+#([A-Za-z0-9_-]{27,})$/.exec(text) // a pasted share link in the current format
   if (link) { location.hash = '#' + link[1]; return }
+  const join = parseJoin(text) // a link from another bridge: only ever opens the connect dialog
+  if (join) return askJoin(join)
   toast('Expected a magnet link, info-hash or .torrent file.', 'bad')
 }
 
@@ -685,16 +695,25 @@ function cat () {
 }
 
 function renderTabs (r) {
+  drawTabs(r)
+  if (!r || !SECTION_VIEWS.has(r.view)) renderSubnav(null)
+  if (r?.view === 'backup') filesNav('backup')
+}
+// The pivots alone (other bridges' states change them while any view is open).
+function drawTabs (r) {
   const on = pivotOf(r)
-  // plugin tabs come after Mote's own, set apart and named after the plugin that adds them
+  // another bridge's pivot after Mote's own; plugin tabs after those, each group set apart
+  const btabs = R.list.map(x => {
+    const st = R.status.get(x.id) || 'asking'
+    return h('a', { class: 'btab' + (PIVOT_OFF.has(st) ? ' off' : ''), href: href.on(x.id), title: `${x.name}: another bridge, ${stateWords(st).row}`, 'aria-current': on === 'on:' + x.id ? 'page' : null }, shortName(x.name))
+  })
   const ptabs = PL.contrib.tabs.map(t => h('a', { class: 'ptabx', href: href.plugin(t.pid, t.id), title: `${t.label}, from ${t.name} (a plugin)`, 'aria-current': on === 'x:' + t.pid + ':' + t.id ? 'page' : null }, t.label))
+  const div = () => h('span', { class: 'pdiv', 'aria-hidden': 'true' })
   $('#tabs').replaceChildren(...PIVOTS.map(([id, label, link]) => h('a', { href: link, 'aria-current': on === id ? 'page' : null }, label)),
-    ...(ptabs.length ? [h('span', { class: 'pdiv', 'aria-hidden': 'true' }), ...ptabs] : []))
+    ...(btabs.length ? [div(), ...btabs] : []), ...(ptabs.length ? [div(), ...ptabs] : []))
   // on a narrow screen the pivots scroll sideways: keep the current one in sight
   const nav = $('#tabs'); const cur = nav.querySelector('[aria-current]')
   if (cur) { const a = cur.getBoundingClientRect(); const b = nav.getBoundingClientRect(); if (a.right > b.right) nav.scrollLeft += a.right - b.right; else if (a.left < b.left) nav.scrollLeft -= b.left - a.left }
-  if (!r || !SECTION_VIEWS.has(r.view)) renderSubnav(null)
-  if (r?.view === 'backup') filesNav('backup')
 }
 
 // Sub-pivots under the pivots, plus an optional sort <select> on the right.
@@ -1030,7 +1049,8 @@ function diskView () {
     meter,
     C.state.cache?.dir && h('p', { class: 'small' }, 'cache: ', pathText(C.state.cache.dir, 'Copy the cache folder')),
     o.keepDir && h('p', { class: 'small' }, 'kept files: ', pathText(o.keepDir, 'Copy the keep folder')),
-    !u.on && h('p', { class: 'quietline' }, CONTROLS_TEXT.off))
+    !u.on && h('p', { class: 'quietline' }, CONTROLS_TEXT.off),
+    diskShareLine(C.state) && h('p', { class: 'small' }, diskShareLine(C.state).text, h('a', { class: 'link', href: href.bridges() }, diskShareLine(C.state).link)))
   const out = [heading('on disk', o.rows.length), head]
   out.push(o.rows.length ? h('div', { class: 'list' }, o.rows.map(diskRow)) : empty('Nothing cached or kept yet. Files you play, warm or keep appear here.'))
   if (o.known.length) {
@@ -3340,6 +3360,7 @@ function bridgePage () {
       h('span', { class: 'bsep' }), h('span', {}, s.system),
       h('span', { class: 'bsep' }), h('span', {}, s.address)),
     !!s.lanLink && h('p', { class: 'small' }, 'Phones on this network open ', h('span', { class: 'mono' }, s.lanLink), ' and then pair with the bridge’s link.'),
+    h('p', { class: 'small' }, 'Sharing this bridge’s list, and other bridges: ', h('a', { class: 'link', href: href.bridges(), data: { k: 'br-bridges' } }, 'bridges')),
     h('dl', { class: 'bfig' }, s.figures.map(f => h('div', {}, h('dt', {}, f.label), h('dd', {}, f.value)))),
     h('section', { class: 'shelf' }, h('h2', { class: 'bh' }, 'on disk'),
       h('p', { class: 'small' }, meter.text),
@@ -3451,6 +3472,287 @@ async function checkBridgeUpdate () {
     BR.latest = { tag, newer: newerRelease(BR.info?.version, tag) }
   } catch { BR.latest = { error: true } }
   showBridge({ quiet: true })
+}
+
+/* ---- other bridges: sharing this bridge's list (metadata only), and the bridges this one connects to ---- */
+// Every decision and word is in js/remotes.js. Everything here comes from this bridge at run time and
+// lives in memory only (rule 5: the page stores nothing about other bridges). A name, address or file
+// name from another bridge is always text (h() children), never markup.
+const R = { list: [], loaded: false, listings: new Map(), status: new Map(), last: new Map(), asking: new Set(), share: null }
+const remotesKnown = () => engine.mode === 'bridge' && !!C.state && 'remotes' in C.state
+const remotesOn = () => remotesKnown() && !!C.state.remotes.available
+
+async function loadRemotes () {
+  if (!remotesOn()) { R.list = []; R.loaded = engine.mode === 'bridge' && !!C.state; drawTabs(parseRoute(location.hash)); return }
+  try { R.list = await engine.remotes.list() } catch { /* keep what we had */ }
+  R.loaded = true
+  for (const id of [...R.listings.keys()]) if (!R.list.some(x => x.id === id)) { R.listings.delete(id); R.status.delete(id); R.last.delete(id) }
+  drawTabs(parseRoute(location.hash))
+}
+
+async function askListing (id) {
+  if (R.asking.has(id)) return
+  R.asking.add(id); R.last.set(id, Date.now())
+  try {
+    const l = checkListing(await engine.remotes.listing(id, R.listings.get(id)?.etag))
+    if (!l) R.status.set(id, 'bad')
+    else {
+      if (!l.same) { l.entries = l.torrents.map(t => { const e = entryOf(t); lib.derive(e); return e }); R.listings.set(id, l) }
+      R.status.set(id, 'online')
+    }
+  } catch (e) { R.status.set(id, statusOf({ status: e.status ?? 0, error: e.message })) }
+  R.asking.delete(id)
+  drawTabs(parseRoute(location.hash))
+  const r = parseRoute(location.hash)
+  const calm = $('#modal').hidden && !(view.contains(document.activeElement) && document.activeElement.matches('input'))
+  if (r.view === 'on' && r.id === id && calm) showRemote({ quiet: true })
+  if (r.view === 'bridges' && calm) showBridges({ quiet: true })
+}
+
+// Lists: at start, every 30 s while a bridge's view (or the bridges view) is open, every 2 min otherwise.
+setInterval(() => {
+  if (!remotesOn()) return
+  const r = parseRoute(location.hash)
+  for (const x of R.list) {
+    const watching = r.view === 'bridges' || (r.view === 'on' && r.id === x.id)
+    if (pollDue({ now: Date.now(), last: R.last.get(x.id) || 0, visible: !document.hidden, watching })) askListing(x.id)
+  }
+}, 3000)
+
+async function loadShare () {
+  try { R.share = await engine.share.get() } catch (e) { R.share = { available: false, error: e.message } }
+  if (parseRoute(location.hash).view === 'bridges' && $('#modal').hidden) showBridges({ quiet: true })
+}
+
+function noBridgeHere (head) {
+  view.replaceChildren(head, h('p', { class: 'quietline' }, BTEXT.needsBridge, ' ',
+    h('button', { class: 'link', type: 'button', onclick: () => bridgeHelp() }, 'get the bridge')))
+}
+
+function leaveForPage (r) {
+  S.cur = null; V.hash = null; S.from = S.fromKey = null; closeTheater(false); gc()
+  renderTabs(r); renderSubnav(null)
+  if (document.activeElement !== qInput) qInput.value = ''
+}
+
+function showBridges ({ quiet = false } = {}) {
+  const r = parseRoute(location.hash)
+  if (r.view !== 'bridges') return
+  if (!quiet) leaveForPage(r); else drawTabs(r)
+  document.title = 'bridges · Mote'
+  const head = h('h1', { class: 'display' }, BTEXT.title)
+  if (engine.mode !== 'bridge') return noBridgeHere(head)
+  if (!C.state) { view.replaceChildren(head, h('p', { class: 'quietline' }, 'reading the bridge…')); refreshCache().then(st => st && loadRemotes()).then(() => showBridges({ quiet: true })); return }
+  if (!remotesKnown()) {
+    view.replaceChildren(head, h('p', { class: 'notice' }, BTEXT.tooOld, ' ', h('button', { class: 'link', type: 'button', onclick: () => bridgeHelp() }, 'get the bridge')))
+    return
+  }
+  if (!quiet) { loadShare(); loadRemotes().then(() => { for (const x of R.list) if (!R.last.has(x.id)) askListing(x.id) }) }
+  const fk = focusKeyOf(document.activeElement); const y = scrollY
+  view.replaceChildren(...bridgesPage().filter(Boolean))
+  if (fk) byFocusKey(fk)?.focus({ preventScroll: true })
+  if (quiet) scrollTo(0, y)
+}
+
+function bridgesPage () {
+  const u = cacheUsage(C.state?.cache)
+  const sep = () => h('span', { class: 'bsep' })
+  const s = R.share
+  const out = [
+    h('h1', { class: 'display' }, BTEXT.title),
+    h('section', { class: 'dsec' }, h('h2', {}, BTEXT.thisBridge),
+      h('p', { class: 'bline' }, h('span', {}, h('span', { class: 'dot live' }), ' connected'), u.text && [sep(), h('span', {}, u.text)],
+        sep(), h('a', { class: 'link', href: href.disk() }, 'on disk'), sep(), h('a', { class: 'link', href: href.bridge() }, 'settings'))),
+    h('section', { class: 'dsec' }, h('h2', {}, BTEXT.sharing),
+      h('p', {}, shareLine(s)),
+      s?.available && !s.on && h('div', { class: 'actions' }, h('button', { class: 'btn', type: 'button', data: { k: 'sh-on' }, onclick: askShare }, BTEXT.shareButton)),
+      s?.on && h('p', { class: 'mono addr' }, s.addr ? `${s.addr}:${s.port}` : 'This computer has no address on a home network right now.'),
+      s?.on && s.links?.length > 0 && h('div', { class: 'list' }, s.links.map((l, i) => linkRow(s, l, i))),
+      s?.on && h('p', {}, h('button', { class: 'link', type: 'button', data: { k: 'sh-new' }, onclick: newShareLink }, 'new link'), ' · ',
+        h('button', { class: 'link', type: 'button', data: { k: 'sh-off' }, onclick: stopSharing }, 'stop sharing')),
+      s?.on && h('p', { class: 'small' }, BTEXT.linkNote)),
+    h('section', { class: 'dsec' }, h('h2', {}, BTEXT.others),
+      h('form', { class: 'omni', onsubmit: ev => { ev.preventDefault(); const i = ev.target.j; const j = parseJoin(i.value); if (!j) { toast(joinError(400).text, 'bad'); return } i.value = ''; askJoin(j) } },
+        h('input', { name: 'j', id: 'join-q', placeholder: BTEXT.connectPlaceholder, 'aria-label': BTEXT.connectPlaceholder, autocomplete: 'off', spellcheck: 'false', data: { k: 'join-q' } }),
+        h('button', { class: 'btn', type: 'submit' }, 'connect')),
+      !C.state.remotes.available && h('p', { class: 'quietline' }, BTEXT.noData),
+      R.list.length ? h('div', { class: 'list' }, R.list.map(remoteRow)) : h('p', { class: 'quietline' }, BTEXT.noneYet))
+  ]
+  return out
+}
+
+function linkRow (s, l, i) {
+  const link = s.addr && joinLink(location.origin + location.pathname, { ip: s.addr, port: s.port, key: l.key })
+  return h('div', { class: 'row' },
+    h('div', { class: 'ficon' }, icon('link')),
+    h('div', { class: 'rmain' }, h('span', { class: 'rt' }, 'link ' + (i + 1)), h('div', { class: 'rs' }, h('span', {}, linkLine(l, Date.now() / 1000)))),
+    h('div', { class: 'ract' },
+      link && h('button', { class: 'btn sec sm', type: 'button', data: { k: 'cp:' + l.id }, onclick: () => copyText(link, BTEXT.linkCopied) }, 'copy link'),
+      h('button', { class: 'link danger', type: 'button', data: { k: 'rv:' + l.id }, 'aria-label': `Revoke link ${i + 1}`, onclick: () => askRevoke(l) }, 'revoke')))
+}
+
+function remoteRow (x) {
+  const st = R.status.get(x.id) || 'asking'
+  const l = R.listings.get(x.id)
+  return h('div', { class: 'row', data: { remote: st } },
+    h('div', { class: 'ficon' }, h('span', { class: 'dot ' + STATE_DOT[st], 'aria-hidden': 'true' })),
+    h('div', { class: 'rmain' }, h('a', { class: 'rt', href: href.on(x.id), data: { k: 'on:' + x.id } }, x.name),
+      h('div', { class: 'rs' }, h('span', {}, stateWords(st, { count: l?.torrents.length || 0 }).row), h('span', { class: 'mono addr' }, x.addr.split(':')[0]))),
+    h('div', { class: 'ract' },
+      st !== 'revoked' && h('button', { class: 'link', type: 'button', data: { k: 'rn:' + x.id }, 'aria-label': 'Rename ' + x.name, onclick: () => askRename(x) }, 'rename'),
+      h('button', { class: 'link danger', type: 'button', data: { k: 'rm:' + x.id }, 'aria-label': 'Remove ' + x.name, onclick: () => askRemove(x) }, 'remove')))
+}
+
+function askShare () {
+  confirmBox(BTEXT.shareAsk, BTEXT.shareBody.map(p => h('p', {}, p)), [{
+    label: 'share',
+    run: async () => {
+      try { R.share = await engine.share.set(true); toast(BTEXT.sharingOn) } catch (e) { toast('Could not start sharing: ' + e.message, 'bad') }
+      await refreshCache(); showBridges({ quiet: true })
+    }
+  }])
+}
+async function stopSharing () {
+  try { R.share = await engine.share.set(false); toast(BTEXT.sharingStopped) } catch (e) { toast(e.message, 'bad') }
+  await refreshCache(); showBridges({ quiet: true })
+}
+async function newShareLink () {
+  try { R.share = await engine.share.newLink() } catch (e) { toast(e.status === 409 ? BTEXT.linksFull : e.message, 'bad') }
+  showBridges({ quiet: true })
+}
+function askRevoke (l) {
+  confirmBox(BTEXT.revokeAsk, [h('p', {}, BTEXT.revokeBody)], [{
+    label: 'revoke',
+    danger: true,
+    run: async () => {
+      try { await engine.share.revoke(l.id); toast(BTEXT.linkRevoked) } catch (e) { toast(e.message, 'bad') }
+      await refreshCache(); loadShare()
+    }
+  }])
+}
+
+// #j=…: the fragment leaves the URL at once; nothing is contacted before "connect" is pressed.
+function handleJoin (value) {
+  history.replaceState(null, '', location.pathname + location.search + href.bridges())
+  const j = parseJoin('#j=' + value)
+  showBridges()
+  if (!j) { toast(joinError(400).text, 'bad'); return }
+  askJoin(j)
+}
+
+function askJoin (j) {
+  const addr = `${j.ip}:${j.port}`
+  if (engine.mode !== 'bridge') {
+    confirmBox(BTEXT.connectAsk, [h('p', { class: 'mono' }, addr), h('p', {}, BTEXT.needsBridge)], [{ label: 'get the bridge', run: () => bridgeHelp() }])
+    return
+  }
+  const name = h('input', { id: 'join-name', type: 'text', placeholder: BTEXT.namePlaceholder, maxlength: MAX_NAME, autocomplete: 'off', spellcheck: 'false' })
+  confirmBox(BTEXT.connectAsk, [
+    h('p', { class: 'mono' }, addr),
+    h('p', {}, BTEXT.connectBody),
+    h('label', { class: 'field', for: 'join-name' }, 'name ', name)
+  ], [{ label: 'connect', run: () => doJoin(j, cleanName(name.value)) }])
+  name.focus()
+}
+
+async function doJoin (j, name) {
+  try {
+    const r = await engine.remotes.add({ ...j, name })
+    toast(joinDone(r))
+    await refreshCache(); await loadRemotes()
+    R.last.delete(r.id); R.listings.delete(r.id); R.status.delete(r.id)
+    location.hash = href.on(r.id)
+    askListing(r.id)
+  } catch (e) { toast(joinError(e.status ?? 0, e.message, `${j.ip}:${j.port}`).text, 'bad') }
+}
+
+function askRename (x) {
+  const name = h('input', { id: 'rename-q', type: 'text', value: x.name, maxlength: MAX_NAME, autocomplete: 'off', spellcheck: 'false' })
+  confirmBox('rename ' + x.name, [h('label', { class: 'field', for: 'rename-q' }, 'name ', name)], [{
+    label: 'rename',
+    run: async () => {
+      const n = cleanName(name.value)
+      if (!n) return
+      try { await engine.remotes.rename(x.id, n) } catch (e) { toast(e.message, 'bad') }
+      await loadRemotes(); route()
+    }
+  }])
+  name.focus()
+}
+
+function askRemove (x) {
+  confirmBox(BTEXT.removeAsk(x.name), [h('p', {}, BTEXT.removeBody)], [{
+    label: 'remove',
+    danger: true,
+    run: async () => {
+      try { await engine.remotes.remove(x.id) } catch (e) { toast(e.message, 'bad') }
+      R.listings.delete(x.id); R.status.delete(x.id); R.last.delete(x.id)
+      await refreshCache(); await loadRemotes()
+      if (parseRoute(location.hash).view === 'on') location.hash = href.bridges(); else showBridges({ quiet: true })
+    }
+  }])
+}
+
+const SHELF_LABEL = { movies: 'movies', shows: 'shows', music: 'music', audiobooks: 'audiobooks', other: 'other' }
+
+// #/on/<id>: what another bridge has on its disk, grouped like the catalog.
+function showRemote ({ quiet = false } = {}) {
+  const r = parseRoute(location.hash)
+  if (r.view !== 'on') return
+  if (!quiet) leaveForPage(r); else drawTabs(r)
+  const back = h('a', { class: 'back', href: href.bridges() }, icon('back'), ' bridges')
+  if (engine.mode !== 'bridge') return noBridgeHere(h('h1', { class: 'display' }, BTEXT.title))
+  const x = R.list.find(e => e.id === r.id)
+  if (!x) {
+    if (!R.loaded) { view.replaceChildren(back, h('p', { class: 'quietline' }, 'reading the bridge…')); refreshCache().then(loadRemotes).then(() => showRemote({ quiet: true })); return }
+    view.replaceChildren(back, h('h1', { class: 'display' }, BTEXT.title), h('p', { class: 'quietline' }, BTEXT.unknown, ' ', h('a', { class: 'link', href: href.bridges() }, 'bridges')))
+    document.title = 'bridges · Mote'
+    return
+  }
+  if (!R.last.has(x.id)) askListing(x.id)
+  document.title = x.name + ' · Mote'
+  const st = R.status.get(x.id) || 'asking'
+  const l = R.listings.get(x.id)
+  const words = stateWords(st, { name: x.name, addr: x.addr, count: l?.torrents.length || 0 })
+  const bytes = l ? l.entries.reduce((n, e) => n + e.size, 0) : 0
+  const head = h('div', { class: 'thead' }, h('h1', { class: 'display' }, x.name),
+    h('div', { class: 'sub' }, h('span', {}, h('span', { class: 'dot ' + STATE_DOT[st], 'aria-hidden': 'true' }), ' ', remoteLine({ state: st, count: l?.torrents.length || 0, bytes, addr: x.addr }))))
+  const body = []
+  if (st !== 'online' && st !== 'asking') {
+    body.push(h('p', { class: 'notice', role: 'status' }, words.view, ' ',
+      st === 'offline' && h('button', { class: 'link', type: 'button', data: { k: 'retry' }, onclick: () => askListing(x.id) }, 'try again'),
+      st === 'revoked' && h('button', { class: 'link danger', type: 'button', onclick: () => askRemove(x) }, 'remove')))
+    if (words.hint) body.push(h('p', { class: 'small' }, words.hint))
+  } else if (!l) body.push(empty(words.view))
+  if (l) {
+    const groups = remoteShelves(l.entries)
+    if (!groups.length && st === 'online') body.push(empty(words.view))
+    for (const g of groups) body.push(h('section', { class: 'shelf' }, heading(SHELF_LABEL[g.id], g.items.length), h('div', { class: 'grid' }, g.items.map(e => remoteTile(x, e)))))
+    if (l.truncated) body.push(h('p', { class: 'small' }, BTEXT.shown(l.torrents.length)))
+  }
+  const fk = focusKeyOf(document.activeElement); const y = scrollY
+  view.replaceChildren(back, head, ...body, h('footer', { class: 'fine' }, BTEXT.footer(x.name)))
+  if (fk) byFocusKey(fk)?.focus({ preventScroll: true })
+  if (quiet) scrollTo(0, y)
+}
+
+function remoteTile (x, e) {
+  const k = e.cls?.kind || 'other'
+  const line = [e.cls?.detail, fmtBytes(e.size), lib.has(e.h) && 'in your library'].filter(Boolean).join(' · ')
+  return h('div', { class: 'tile' },
+    h('a', { href: href.torrent(e.h), data: { k: 'rt:' + e.h.slice(0, 12) }, onclick: () => openFromRemote(e) },
+      h('div', { class: 'art', ...artProps(lib.get(e.h)?.th, e.h) },
+        !lib.get(e.h)?.th && h('span', { class: 'tt', 'aria-hidden': 'true' }, e.n),
+        h('span', { class: 'badge' }, KIND_LABEL[k])),
+      h('div', { class: lib.get(e.h)?.th ? 't' : 't vh' }, e.n),
+      h('div', { class: 's' }, line)))
+}
+
+// Opening one adds it to the user's own library, as a share link does: its name, its trackers and
+// (until the torrent's own metadata replaces it) the file list. Nothing else crosses over.
+function openFromRemote (e) {
+  const cur = lib.get(e.h)
+  lib.upsert(e.h, { n: cur?.n || e.n, tr: extraTrackers([...(cur?.tr || []), ...e.tr]), ...(cur?.files ? {} : { size: e.size, files: e.files.map(f => ({ p: f.p, l: f.l })) }) })
 }
 
 function showPlugins ({ quiet = false } = {}) {
@@ -3970,6 +4272,7 @@ await engine.init() // bridge probe works on plain http too (e.g. a phone on the
 await refreshCache() // what is on disk, so the first view already marks it
 platform = await currentPlatform()
 renderMode()
+await loadRemotes() // other bridges' pivots are there from the first view; their lists arrive later
 connectSync(C.state)
 maybeSyncPluginsDisk()
 // the search index is built when the page is idle, so the first search does not pay for it

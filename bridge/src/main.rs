@@ -10,7 +10,9 @@ mod library;
 mod netguard;
 mod paths;
 mod plugins;
+mod remotes;
 mod settings;
+mod share;
 mod ssdp;
 mod store;
 mod tickets;
@@ -76,6 +78,20 @@ pub struct App {
     pub discover_on: AtomicBool,
     /// `POST /restart` asked for: shut down cleanly, then start this program again.
     pub restart: tokio::sync::Notify,
+    /// Sharing this bridge's list (`<data>/share.json`); `None` without a persistent data directory.
+    pub shares: Option<Mutex<share::Shares>>,
+    /// Last guest request per share link in this run.
+    pub share_usage: Mutex<share::Usage>,
+    /// The share listener while it is open: its port and its task.
+    pub share_listener: Mutex<Option<(u16, tokio::task::JoinHandle<()>)>>,
+    /// One sharing change at a time.
+    pub share_op: tokio::sync::Mutex<()>,
+    /// Guest responses in flight (at most `share::MAX_GUEST_IN_FLIGHT`).
+    pub guest_slots: Arc<tokio::sync::Semaphore>,
+    /// Other bridges (`<data>/remotes.json`); `None` without a persistent data directory.
+    pub remotes: Option<Mutex<remotes::Remotes>>,
+    /// One add at a time.
+    pub remote_op: tokio::sync::Mutex<()>,
 }
 
 fn arg(name: &str) -> Option<String> {
@@ -229,6 +245,33 @@ async fn run() -> Result<Option<Restart>, String> {
         running: Mutex::new(running),
         locks,
         restart: tokio::sync::Notify::new(),
+        shares: persistent
+            .then(|| {
+                share::load_file(
+                    &dirs.data,
+                    share::FILE,
+                    api::now(),
+                    share::Shares::parse_file,
+                )
+            })
+            .flatten()
+            .map(Mutex::new),
+        share_usage: Mutex::default(),
+        share_listener: Mutex::new(None),
+        share_op: tokio::sync::Mutex::new(()),
+        guest_slots: Arc::new(tokio::sync::Semaphore::new(share::MAX_GUEST_IN_FLIGHT)),
+        remotes: persistent
+            .then(|| {
+                share::load_file(
+                    &dirs.data,
+                    remotes::FILE,
+                    api::now(),
+                    remotes::Remotes::parse_file,
+                )
+            })
+            .flatten()
+            .map(Mutex::new),
+        remote_op: tokio::sync::Mutex::new(()),
     });
     if persistent {
         store::reconcile(&app).await;
@@ -264,6 +307,23 @@ async fn run() -> Result<Option<Restart>, String> {
         if let Some(ip) = lan_ip() {
             let sp = app.site_port.map(|p| format!(":{p}")).unwrap_or_default();
             println!("\nLAN mode: anyone on this network who gets the link below can drive the bridge. Open it on your phone:\n  http://{ip}{sp}/#b={port}.{token}");
+        }
+    }
+    let saved_on = app.shares.as_ref().is_some_and(|s| s.lock().unwrap().on);
+    if flag("--share") && app.shares.is_none() {
+        println!("\nCould not start sharing: it needs the bridge's data directory (not with --no-cache, or while another bridge uses it).");
+    }
+    if share::start_on(flag("--share"), saved_on) && app.shares.is_some() {
+        match api::start_sharing(&app).await {
+            Ok(p) => {
+                let links = app
+                    .shares
+                    .as_ref()
+                    .map_or(0, |s| s.lock().unwrap().links.len());
+                let ip = share::link_addr(lan_ip()).unwrap_or_default();
+                println!("\nSharing this bridge's list (names and file lists, never the files) at {ip}:{p} ({links} links). Turn it off under \"bridges\" in the page.");
+            }
+            Err((_, m)) => println!("\nCould not start sharing: {m}"),
         }
     }
     if !std::env::args().any(|a| a == "--no-open") {

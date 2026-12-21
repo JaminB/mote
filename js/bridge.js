@@ -198,3 +198,21 @@ export const plugins = {
   },
   del: id => pcall('/plugins/' + encodeURIComponent(id), { method: 'DELETE' })
 }
+
+// Other bridges and sharing (bridge/API.md, "Other bridges"). Errors are JSON { "error": "..." }.
+// The page never reaches another bridge itself: these all go to this bridge, which asks the other for its list (metadata only).
+const jbody = (method, body) => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+export const remotes = {
+  list: () => pcall('/remotes').then(r => Array.isArray(r?.remotes) ? r.remotes : []),
+  add: ({ ip, port, key, name }) => pcall('/remotes', jbody('POST', { ip, port, key, name })),
+  rename: (id, name) => pcall('/remotes/' + encodeURIComponent(id), jbody('PUT', { name })),
+  remove: id => call('/remotes/' + encodeURIComponent(id), { method: 'DELETE' }),
+  // the other bridge's list, as JSON: js/remotes.js checkListing() reads it as a stranger's data
+  listing: (id, etag) => pcall('/remotes/' + encodeURIComponent(id) + '/list' + (etag ? '?etag=' + encodeURIComponent(etag) : ''))
+}
+export const share = {
+  get: () => pcall('/share'),
+  set: on => pcall('/share', jbody('PUT', { on: !!on })),
+  newLink: () => pcall('/share/links', { method: 'POST' }),
+  revoke: id => call('/share/links/' + encodeURIComponent(id), { method: 'DELETE' })
+}

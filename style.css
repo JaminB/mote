@@ -388,6 +388,11 @@ body.has-dock .toasts { bottom: calc(var(--dockh) + var(--s4)); }
 .pivots .pdiv { flex: none; width: 1px; align-self: stretch; margin: var(--s1) 0 var(--s3); background: var(--line); }
 .pivots a.ptabx { color: var(--faint); }
 .pivots a.ptabx:hover, .pivots a.ptabx[aria-current="page"] { color: var(--text); }
+/* another bridge's pivot (js/remotes.js): faint while it does not answer */
+.pivots a.btab { white-space: nowrap; }
+.pivots a.btab.off { color: var(--faint); }
+.pivots a.btab.off[aria-current="page"] { color: var(--dim); }
+.addr { overflow-wrap: anywhere; }
 .pfrom { display: flex; align-items: center; gap: var(--s2); margin: 0 0 var(--s4); font-size: 13px; color: var(--faint); text-transform: lowercase; }
 .pfrom svg { width: 14px; height: 14px; }
 .pstack { display: grid; gap: var(--s5); }

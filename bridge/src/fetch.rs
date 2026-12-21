@@ -42,7 +42,7 @@ pub struct Outcome {
 }
 
 /// reqwest's resolver for every name we did not pin: refuse.
-struct NoDns;
+pub(crate) struct NoDns;
 
 impl Resolve for NoDns {
     fn resolve(&self, _: Name) -> Resolving {
@@ -52,7 +52,7 @@ impl Resolve for NoDns {
 
 /// rustls with the bundled Mozilla roots (webpki-roots): the platform verifier needs a Java
 /// runtime on Android, which Termux does not have.
-fn tls() -> rustls::ClientConfig {
+pub(crate) fn tls() -> rustls::ClientConfig {
     static CFG: OnceLock<rustls::ClientConfig> = OnceLock::new();
     CFG.get_or_init(|| {
         let roots = rustls::RootCertStore {

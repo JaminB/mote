@@ -1,0 +1,802 @@
+//! Sharing this bridge's list with other bridges on the home network (the host side).
+//!
+//! Off by default. While sharing is on (`--share`, or the owner's `PUT /share`, saved in
+//! `share.json`), a second listener, the share listener, binds every interface on its own port. Its
+//! router holds exactly one read-only route, `GET`/`HEAD /guest/{key}/list`, and nothing else. It
+//! needs a live share key (128 bits from the OS RNG, at most 8, revocable), an IPv4-literal `Host`
+//! with the share port, a private, CGNAT or loopback peer and no `Origin`; no CORS headers are ever
+//! sent. It answers metadata only, from the bridge's own index: info-hashes, names, magnets, file
+//! paths and lengths. No torrent data is ever served to another bridge: a guest that opens an item
+//! fetches it from the swarm itself. The decisions are the pure functions below; the routes in
+//! `api.rs` carry them out.
+
+use crate::netguard::v4_private;
+use axum::http::{Method, StatusCode};
+use serde_json::{json, Value};
+use std::{
+    collections::HashMap,
+    net::{IpAddr, SocketAddr},
+    path::Path,
+};
+
+pub const MAX_LINKS: usize = 8;
+/// The port tried first when sharing is turned on and no port was saved.
+pub const DEFAULT_PORT: u16 = 6683;
+/// Guest list answers in flight at once.
+pub const MAX_GUEST_IN_FLIGHT: usize = 16;
+/// A list larger than this leaves out its oldest torrents (and says `truncated`).
+pub const LIST_MAX_BYTES: usize = 16 * 1024 * 1024;
+pub const FILE: &str = "share.json";
+const VERSION: u64 = 1;
+/// The only route of the share listener (also used by the router-shape test).
+pub const GUEST_LIST: &str = "/guest/{key}/list";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Link {
+    pub id: String,
+    pub key: String,
+    pub made: u64,
+}
+
+/// What `share.json` holds: values the bridge made itself (a flag, a port, keys).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Shares {
+    pub on: bool,
+    pub port: Option<u16>,
+    pub links: Vec<Link>,
+}
+
+/// Last guest request per link in this run (memory only).
+#[derive(Clone, Debug, Default)]
+pub struct Usage(HashMap<String, (u64, IpAddr)>);
+
+impl Usage {
+    pub fn note(&mut self, id: &str, now: u64, from: IpAddr) {
+        self.0.insert(id.to_string(), (now, from));
+    }
+    pub fn of(&self, id: &str) -> Option<(u64, IpAddr)> {
+        self.0.get(id).copied()
+    }
+}
+
+/// 32 lowercase hex characters (a share key).
+pub fn key_ok(s: &str) -> bool {
+    crate::tickets::id_ok(s)
+}
+
+/// `k` + 7 lowercase hex.
+pub fn link_id_ok(s: &str) -> bool {
+    s.len() == 8
+        && s.starts_with('k')
+        && s[1..]
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+impl Shares {
+    /// The link a key belongs to, only while sharing is on. Unknown, revoked, malformed and
+    /// "sharing is off" all look the same: `None`.
+    pub fn check(&self, key: &str) -> Option<&str> {
+        if !self.on || !key_ok(key) {
+            return None;
+        }
+        self.links
+            .iter()
+            .find(|l| l.key == key)
+            .map(|l| l.id.as_str())
+    }
+
+    /// A new link; `Err` at `MAX_LINKS`.
+    pub fn add_link(&mut self, id: String, key: String, now: u64) -> Result<(), ()> {
+        if self.links.len() >= MAX_LINKS {
+            return Err(());
+        }
+        self.links.push(Link { id, key, made: now });
+        Ok(())
+    }
+
+    pub fn revoke(&mut self, id: &str) {
+        self.links.retain(|l| l.id != id);
+    }
+
+    pub fn file_bytes(&self) -> Vec<u8> {
+        let links: Vec<Value> = self
+            .links
+            .iter()
+            .map(|l| json!({ "id": l.id, "key": l.key, "made": l.made }))
+            .collect();
+        serde_json::to_vec_pretty(
+            &json!({ "v": VERSION, "on": self.on, "port": self.port, "links": links }),
+        )
+        .unwrap_or_default()
+    }
+
+    /// Read back a file this module wrote. Anything else is an error (the caller sets it aside).
+    pub fn parse_file(bytes: &[u8]) -> Result<Shares, String> {
+        let v: Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+        if v.get("v") != Some(&Value::from(VERSION)) {
+            return Err("written by another version".into());
+        }
+        let on = v
+            .get("on")
+            .and_then(Value::as_bool)
+            .ok_or("on must be true or false")?;
+        let port = match v.get("port") {
+            None | Some(Value::Null) => None,
+            Some(p) => Some(
+                p.as_u64()
+                    .filter(|p| (1024..=65535).contains(p))
+                    .ok_or("bad port")? as u16,
+            ),
+        };
+        let mut s = Shares {
+            on,
+            port,
+            links: vec![],
+        };
+        for l in v
+            .get("links")
+            .and_then(Value::as_array)
+            .ok_or("links must be a list")?
+        {
+            let id = l.get("id").and_then(Value::as_str).unwrap_or("");
+            let key = l.get("key").and_then(Value::as_str).unwrap_or("");
+            let made = l.get("made").and_then(Value::as_u64).ok_or("bad link")?;
+            if !link_id_ok(id) || !key_ok(key) || s.links.iter().any(|x| x.id == id) {
+                return Err("bad link".into());
+            }
+            s.add_link(id.into(), key.into(), made)
+                .map_err(|_| "too many links")?;
+        }
+        Ok(s)
+    }
+
+    /// The `GET /share` answer.
+    pub fn to_json(&self, f: ShareFacts, usage: &Usage) -> Value {
+        if !f.available {
+            return json!({ "available": false, "on": false, "port": null, "addr": null,
+                           "torrents": 0, "links": [] });
+        }
+        let links: Vec<Value> = self
+            .links
+            .iter()
+            .map(|l| {
+                let u = usage.of(&l.id);
+                json!({ "id": l.id, "key": l.key, "made": l.made,
+                        "used": u.map(|x| x.0), "from": u.map(|x| x.1.to_string()) })
+            })
+            .collect();
+        json!({ "available": true, "on": f.listening.is_some(), "port": f.listening.or(self.port),
+                "addr": f.addr, "torrents": f.torrents, "links": links })
+    }
+
+    /// The `/state` summary.
+    pub fn state_json(&self, available: bool, listening: Option<u16>) -> Value {
+        json!({ "available": available, "on": available && listening.is_some(),
+                "port": listening, "links": if available { self.links.len() } else { 0 } })
+    }
+}
+
+pub struct ShareFacts {
+    pub available: bool,
+    pub listening: Option<u16>,
+    pub addr: Option<String>,
+    pub torrents: usize,
+}
+
+/// `k` + 7 hex from the OS RNG.
+pub fn new_link() -> Result<(String, String), String> {
+    let key = crate::tickets::new_id()?;
+    let id = crate::tickets::new_id()?;
+    Ok((format!("k{}", &id[..7]), key))
+}
+
+/// Which port to bind: the saved one (never silently changed, since links carry it), else the
+/// default, else one the OS picks. `Ok(port)` or `Err(message)`; `bind` tries one port.
+pub fn pick_port(saved: Option<u16>, mut bind: impl FnMut(u16) -> bool) -> Result<u16, String> {
+    if let Some(p) = saved {
+        return if bind(p) {
+            Ok(p)
+        } else {
+            Err(format!("port {p} is in use"))
+        };
+    }
+    if bind(DEFAULT_PORT) {
+        return Ok(DEFAULT_PORT);
+    }
+    if bind(0) {
+        return Ok(0);
+    }
+    Err("no port could be opened".into())
+}
+
+/// Shared address space (RFC 6598, `100.64.0.0/10`): carrier-grade NAT, and the addresses
+/// Tailscale gives each machine.
+pub fn v4_cgnat(ip: std::net::Ipv4Addr) -> bool {
+    let o = ip.octets();
+    o[0] == 100 && (o[1] & 0xc0) == 64
+}
+
+/// Who may ask for the list: a private (RFC 1918), CGNAT/Tailscale (`100.64.0.0/10`) or loopback
+/// peer, also as an IPv4-mapped IPv6 address. Never a public address or other IPv6.
+pub fn guest_peer_ok(peer: SocketAddr) -> bool {
+    let v4 = match peer.ip() {
+        IpAddr::V4(v4) => Some(v4),
+        IpAddr::V6(v6) => v6.to_ipv4_mapped(),
+    };
+    crate::tickets::peer_ok(peer) || v4.is_some_and(v4_cgnat)
+}
+
+/// `Host` of a guest request: an IPv4 literal with the share port. Never a name (DNS
+/// rebinding), not even `localhost`.
+pub fn guest_host_ok(host: &str, port: u16) -> bool {
+    crate::tickets::stream_host_ok(host, port)
+}
+
+/// Does sharing start with the bridge? `--share` always turns it on (a start flag wins over the
+/// file); without it, whatever `share.json` last said. The page can still turn it off for this run.
+pub fn start_on(flag: bool, saved_on: bool) -> bool {
+    flag || saved_on
+}
+
+/// The share listener's checks, in order, before the key: method, `Host`, peer, `Origin`.
+/// A browser always sends `Origin` on a cross-origin request, so no web page can use these routes.
+pub fn guest_request_ok(
+    method: &Method,
+    host: &str,
+    port: u16,
+    peer: SocketAddr,
+    origin: Option<&[u8]>,
+) -> Result<(), StatusCode> {
+    if method != Method::GET && method != Method::HEAD {
+        return Err(StatusCode::METHOD_NOT_ALLOWED);
+    }
+    if !guest_host_ok(host, port) || !guest_peer_ok(peer) || origin.is_some() {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    Ok(())
+}
+
+pub struct ListFile {
+    pub path: String,
+    pub length: u64,
+}
+
+pub struct ListTorrent {
+    pub info_hash: String,
+    pub name: String,
+    pub magnet: String,
+    pub added: u64,
+    pub files: Vec<ListFile>,
+}
+
+/// The computer's name for the list: `COMPUTERNAME` or `HOSTNAME`, control characters removed,
+/// at most 32 characters.
+pub fn clean_name(s: &str) -> String {
+    s.chars()
+        .filter(|c| !c.is_control())
+        .take(32)
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+pub fn host_name() -> String {
+    let v = std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .unwrap_or_default();
+    clean_name(&v)
+}
+
+fn sha16(b: &[u8]) -> String {
+    crate::plugins::sha256_hex(b)[..16].to_string()
+}
+
+/// The guest list: every torrent of the index, newest first, with its files' paths and lengths.
+/// Nothing else from the index (no local paths, modes, progress or times of use): whether this
+/// bridge has a file on disk is not the guest's business, since it never gets the bytes from here.
+/// Over `max` bytes the oldest are left out.
+pub fn listing(name: &str, mut ts: Vec<ListTorrent>, max: usize) -> Value {
+    ts.sort_by(|a, b| {
+        b.added
+            .cmp(&a.added)
+            .then_with(|| a.info_hash.cmp(&b.info_hash))
+    });
+    let mut items: Vec<Value> = ts
+        .into_iter()
+        .map(|t| {
+            let files: Vec<Value> = t
+                .files
+                .into_iter()
+                .map(|f| json!({ "path": f.path, "length": f.length }))
+                .collect();
+            json!({ "infoHash": t.info_hash, "name": t.name, "magnet": t.magnet,
+                    "added": t.added, "files": files })
+        })
+        .collect();
+    let overhead = 256 + name.len() * 6;
+    let mut size: usize = items.iter().map(|v| v.to_string().len() + 1).sum();
+    let mut truncated = false;
+    while size + overhead > max {
+        let Some(last) = items.pop() else { break };
+        size -= last.to_string().len() + 1;
+        truncated = true;
+    }
+    let torrents = Value::Array(items);
+    let etag = sha16(torrents.to_string().as_bytes());
+    json!({ "v": 1, "name": name, "etag": etag, "truncated": truncated, "torrents": torrents })
+}
+
+/// With `?etag=` equal to the list's own, the short answer.
+pub fn list_answer(full: Value, asked: Option<&str>) -> Value {
+    match (asked, full.get("etag").and_then(Value::as_str)) {
+        (Some(a), Some(e)) if a == e => json!({ "v": 1, "same": true, "etag": e }),
+        _ => full,
+    }
+}
+
+/// A stored file (`share.json`, `remotes.json`): read at start; an unreadable or newer one is
+/// moved aside, never deleted. `None` when it could not even be moved aside, so nothing the page
+/// sends can replace a file nobody kept.
+pub fn load_file<T: Default>(
+    dir: &Path,
+    file: &str,
+    now: u64,
+    parse: impl Fn(&[u8]) -> Result<T, String>,
+) -> Option<T> {
+    let p = dir.join(file);
+    let problem = match std::fs::read(&p) {
+        Ok(b) => match parse(&b) {
+            Ok(s) => return Some(s),
+            Err(e) => e,
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(T::default()),
+        Err(e) => format!("cannot read it: {e}"),
+    };
+    let to = dir.join(format!("{file}.unusable-{now}"));
+    match std::fs::rename(&p, &to) {
+        Ok(()) => {
+            eprintln!("{file}: {problem}; moved to {}", to.display());
+            Some(T::default())
+        }
+        Err(e) => {
+            eprintln!("{file}: {problem}, and it could not be moved aside ({e})");
+            None
+        }
+    }
+}
+
+/// Written to `<file>.tmp`, then renamed.
+pub fn save_file(dir: &Path, file: &str, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = dir.join(format!("{file}.tmp"));
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, dir.join(file))
+}
+
+/// The private IPv4 a link should carry (the default route's address), if it is one.
+pub fn link_addr(ip: Option<IpAddr>) -> Option<String> {
+    match ip {
+        Some(IpAddr::V4(v)) if v4_private(v) => Some(v.to_string()),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    fn key(n: u8) -> String {
+        format!("{n:032x}")
+    }
+
+    fn shares_with(n: u8) -> Shares {
+        let mut s = Shares {
+            on: true,
+            ..Default::default()
+        };
+        for i in 0..n {
+            s.add_link(format!("k{i:07x}"), key(i + 1), 10).unwrap();
+        }
+        s
+    }
+
+    #[test]
+    fn a_live_key_and_nothing_else_opens_the_share() {
+        let mut s = shares_with(2);
+        assert_eq!(s.check(&key(1)), Some("k0000000"));
+        assert_eq!(s.check(&key(2)), Some("k0000001"));
+        assert_eq!(s.check(&key(9)), None, "unknown");
+        assert_eq!(s.check(&key(1)[1..]), None, "31 characters");
+        assert_eq!(s.check(&(key(1) + "0")), None, "33 characters");
+        assert_eq!(s.check(&key(1).replace('0', "A")), None);
+        assert_eq!(
+            s.check(
+                &"0123456789ABCDEF0123456789ABCDEF"
+                    .to_lowercase()
+                    .replace('a', "A")
+            ),
+            None,
+            "uppercase"
+        );
+        assert_eq!(
+            s.check("0123456789abcdef0123456789abcdee"),
+            None,
+            "an owner token is not a share key"
+        );
+        s.revoke("k0000000");
+        assert_eq!(s.check(&key(1)), None, "revoked");
+        assert_eq!(
+            s.check(&key(2)),
+            Some("k0000001"),
+            "other links keep working"
+        );
+        s.on = false;
+        assert_eq!(s.check(&key(2)), None, "any key while sharing is off");
+    }
+
+    #[test]
+    fn at_most_eight_links() {
+        let mut s = shares_with(7);
+        assert!(s.add_link("k0000007".into(), key(8), 1).is_ok(), "the 8th");
+        assert!(s.add_link("k0000008".into(), key(9), 1).is_err(), "the 9th");
+        assert_eq!(s.links.len(), MAX_LINKS);
+    }
+
+    #[test]
+    fn new_links_are_random_and_well_formed() {
+        let (a, ka) = new_link().unwrap();
+        let (b, kb) = new_link().unwrap();
+        assert!(link_id_ok(&a) && link_id_ok(&b) && key_ok(&ka) && key_ok(&kb));
+        assert_ne!(ka, kb);
+        assert!(!link_id_ok("k123456"));
+        assert!(!link_id_ok("x1234567"));
+        assert!(!link_id_ok("k123456G"));
+    }
+
+    #[test]
+    fn the_file_round_trips_and_refuses_anything_else() {
+        let mut s = shares_with(3);
+        s.port = Some(6683);
+        assert_eq!(Shares::parse_file(&s.file_bytes()).unwrap(), s);
+        let off = Shares::default();
+        assert_eq!(Shares::parse_file(&off.file_bytes()).unwrap(), off);
+        let k = key(1);
+        for bad in [
+            "garbage".to_string(),
+            r#"{"v":2,"on":true,"port":6683,"links":[]}"#.into(),
+            r#"{"on":true,"port":6683,"links":[]}"#.into(),
+            r#"{"v":1,"on":"yes","links":[]}"#.into(),
+            r#"{"v":1,"on":true,"port":80,"links":[]}"#.into(),
+            r#"{"v":1,"on":true,"port":null}"#.into(),
+            format!(
+                r#"{{"v":1,"on":true,"links":[{{"id":"k0000000","key":"{}","made":1}}]}}"#,
+                "3F9C0A6E1B2D4C5E8F7A9B0C1D2E3F40"
+            ),
+            format!(r#"{{"v":1,"on":true,"links":[{{"id":"../x","key":"{k}","made":1}}]}}"#),
+            format!(
+                r#"{{"v":1,"on":true,"links":[{{"id":"k0000000","key":"{k}","made":1}},{{"id":"k0000000","key":"{k}","made":1}}]}}"#
+            ),
+        ] {
+            assert!(
+                Shares::parse_file(bad.as_bytes()).is_err(),
+                "accepted {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_sets_a_bad_file_aside_and_never_overwrites_it() {
+        let dir = std::env::temp_dir().join(format!("mote-share-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let s = shares_with(1);
+        assert_eq!(
+            load_file(&dir, FILE, 1, Shares::parse_file),
+            Some(Shares::default())
+        );
+        save_file(&dir, FILE, &s.file_bytes()).unwrap();
+        assert_eq!(load_file(&dir, FILE, 2, Shares::parse_file), Some(s));
+        std::fs::write(dir.join(FILE), br#"{"v":2}"#).unwrap();
+        assert_eq!(
+            load_file(&dir, FILE, 3, Shares::parse_file),
+            Some(Shares::default())
+        );
+        assert_eq!(
+            std::fs::read(dir.join(format!("{FILE}.unusable-3"))).unwrap(),
+            br#"{"v":2}"#,
+            "set aside as it was"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_saved_port_is_never_changed_silently() {
+        assert_eq!(pick_port(Some(7000), |_| true), Ok(7000));
+        assert_eq!(
+            pick_port(Some(7000), |_| false),
+            Err("port 7000 is in use".into())
+        );
+        assert_eq!(pick_port(None, |_| true), Ok(DEFAULT_PORT));
+        assert_eq!(pick_port(None, |p| p == 0), Ok(0), "the OS picks");
+        assert!(pick_port(None, |_| false).is_err());
+    }
+
+    #[test]
+    fn guest_host_is_an_ipv4_literal_with_the_share_port() {
+        assert!(guest_host_ok("192.168.1.5:6683", 6683));
+        assert!(guest_host_ok("127.0.0.1:6683", 6683));
+        for bad in [
+            "localhost:6683",
+            "desk-pc:6683",
+            "evil.example:6683",
+            "192.168.1.5:6684",
+            "192.168.1.5",
+            "[::1]:6683",
+            "",
+        ] {
+            assert!(!guest_host_ok(bad, 6683), "accepted {bad}");
+        }
+    }
+
+    #[test]
+    fn the_share_flag_wins_over_the_file() {
+        assert!(start_on(true, false), "--share with sharing saved off");
+        assert!(start_on(true, true));
+        assert!(start_on(false, true), "saved on, no flag");
+        assert!(!start_on(false, false), "off by default");
+    }
+
+    /// The addresses just below 100.64.0.0 and just above 100.127.255.255.
+    pub(crate) fn cgnat_neighbours() -> (std::net::Ipv4Addr, std::net::Ipv4Addr) {
+        let low = u32::from(std::net::Ipv4Addr::new(100, 64, 0, 0));
+        let high = u32::from(std::net::Ipv4Addr::new(100, 127, 255, 255));
+        ((low - 1).into(), (high + 1).into())
+    }
+
+    #[test]
+    fn cgnat_is_exactly_100_64_slash_10() {
+        let v = |s: &str| v4_cgnat(s.parse().unwrap());
+        for ok in [
+            "100.64.0.0",
+            "100.64.0.1",
+            "100.100.100.100",
+            "100.127.255.255",
+        ] {
+            assert!(v(ok), "{ok}");
+        }
+        for bad in ["10.64.0.1", "192.168.1.1", "203.0.113.7"] {
+            assert!(!v(bad), "{bad}");
+        }
+        // the neighbours just outside the block (computed: no public address is written down)
+        let (below, above) = cgnat_neighbours();
+        assert!(!v4_cgnat(below) && !v4_cgnat(above), "{below} {above}");
+    }
+
+    #[test]
+    fn guest_requests_need_get_a_private_peer_and_no_origin() {
+        let p = |s: &str| s.parse::<SocketAddr>().unwrap();
+        let ok = |m: &Method, peer: &str, origin: Option<&[u8]>| {
+            guest_request_ok(m, "192.168.1.5:6683", 6683, p(peer), origin)
+        };
+        for peer in [
+            "192.168.1.40:1",
+            "10.0.0.2:1",
+            "172.16.0.9:1",
+            "127.0.0.1:1",
+            "[::ffff:192.168.1.4]:1",
+            "100.64.0.1:1",
+            "100.101.102.103:1",
+            "100.127.255.254:1",
+            "[::ffff:100.100.1.1]:1",
+        ] {
+            assert_eq!(ok(&Method::GET, peer, None), Ok(()), "{peer}");
+        }
+        assert_eq!(ok(&Method::HEAD, "10.0.0.2:1", None), Ok(()));
+        for peer in [
+            "203.0.113.7:1",
+            "198.51.100.64:1",
+            "169.254.1.1:1",
+            "[fe80::1]:1",
+            "[2001:db8::1]:1",
+        ] {
+            assert_eq!(
+                ok(&Method::GET, peer, None),
+                Err(StatusCode::FORBIDDEN),
+                "{peer}"
+            );
+        }
+        let (below, above) = cgnat_neighbours();
+        for ip in [below, above] {
+            assert_eq!(
+                ok(&Method::GET, &format!("{ip}:1"), None),
+                Err(StatusCode::FORBIDDEN),
+                "just outside 100.64.0.0/10: {ip}"
+            );
+        }
+        for origin in [
+            &b"https://jaminb.github.io"[..],
+            b"null",
+            b"http://192.168.1.5:8137",
+            b"",
+        ] {
+            assert_eq!(
+                ok(&Method::GET, "10.0.0.2:1", Some(origin)),
+                Err(StatusCode::FORBIDDEN),
+                "any Origin header"
+            );
+        }
+        for m in [Method::POST, Method::PUT, Method::DELETE, Method::OPTIONS] {
+            assert_eq!(
+                ok(&m, "10.0.0.2:1", None),
+                Err(StatusCode::METHOD_NOT_ALLOWED),
+                "{m}"
+            );
+        }
+        assert_eq!(
+            guest_request_ok(&Method::GET, "desk-pc:6683", 6683, p("10.0.0.2:1"), None),
+            Err(StatusCode::FORBIDDEN)
+        );
+    }
+
+    fn t(hash: char, added: u64, files: &[bool]) -> ListTorrent {
+        ListTorrent {
+            info_hash: hash.to_string().repeat(40),
+            name: format!("T{hash}"),
+            magnet: format!("magnet:?xt=urn:btih:{}", hash.to_string().repeat(40)),
+            added,
+            files: files
+                .iter()
+                .enumerate()
+                .map(|(i, _)| ListFile {
+                    path: format!("T{hash}/f{i}.mkv"),
+                    length: 1000 + i as u64,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn the_list_holds_every_torrent_and_nothing_private() {
+        let v = listing(
+            "DESK-PC",
+            vec![
+                t('a', 1, &[true, false]),
+                t('b', 3, &[false]),
+                t('c', 2, &[true]),
+            ],
+            LIST_MAX_BYTES,
+        );
+        assert_eq!(v["v"], 1);
+        assert_eq!(v["name"], "DESK-PC");
+        assert_eq!(v["truncated"], false);
+        let ts = v["torrents"].as_array().unwrap();
+        assert_eq!(ts.len(), 3);
+        assert_eq!(ts[0]["infoHash"], "b".repeat(40), "newest first");
+        assert_eq!(ts[2]["files"].as_array().unwrap().len(), 2, "all its files");
+        assert_eq!(
+            ts[2]["files"][1],
+            json!({ "path": "Ta/f1.mkv", "length": 1001 }),
+            "a path and a length, nothing more"
+        );
+        let text = v.to_string();
+        for private in [
+            "localPath",
+            "mode",
+            "lastUsed",
+            "have",
+            "kept",
+            "complete",
+            "onDisk",
+        ] {
+            assert!(!text.contains(private), "{private} leaked");
+        }
+        assert_eq!(v["etag"].as_str().unwrap().len(), 16);
+        let again = listing(
+            "DESK-PC",
+            vec![
+                t('c', 2, &[true]),
+                t('b', 3, &[false]),
+                t('a', 1, &[true, false]),
+            ],
+            LIST_MAX_BYTES,
+        );
+        assert_eq!(again["etag"], v["etag"], "the etag follows the content");
+        let changed = listing("DESK-PC", vec![t('c', 2, &[true])], LIST_MAX_BYTES);
+        assert_ne!(changed["etag"], v["etag"]);
+    }
+
+    #[test]
+    fn an_oversize_list_leaves_out_the_oldest() {
+        let all: Vec<ListTorrent> = "abcdef"
+            .chars()
+            .enumerate()
+            .map(|(i, c)| t(c, i as u64, &[true]))
+            .collect();
+        let v = listing("x", all, 1000);
+        assert_eq!(v["truncated"], true);
+        let ts = v["torrents"].as_array().unwrap();
+        assert!(!ts.is_empty() && ts.len() < 6);
+        assert_eq!(ts[0]["infoHash"], "f".repeat(40), "the newest stay");
+        assert!(v.to_string().len() <= 1000);
+    }
+
+    #[test]
+    fn the_same_etag_gets_the_short_answer() {
+        let v = listing("x", vec![t('a', 1, &[true])], LIST_MAX_BYTES);
+        let e = v["etag"].as_str().unwrap().to_string();
+        assert_eq!(
+            list_answer(v.clone(), Some(&e)),
+            json!({ "v": 1, "same": true, "etag": e })
+        );
+        assert_eq!(list_answer(v.clone(), Some("0000000000000000")), v);
+        assert_eq!(list_answer(v.clone(), None), v);
+    }
+
+    #[test]
+    fn names_are_cleaned() {
+        assert_eq!(clean_name("DESK-PC"), "DESK-PC");
+        assert_eq!(clean_name("a\nb\u{7}c"), "abc");
+        assert_eq!(clean_name(&"x".repeat(40)).len(), 32);
+        assert_eq!(clean_name(""), "");
+    }
+
+    #[test]
+    fn the_link_carries_a_private_ipv4_only() {
+        assert_eq!(
+            link_addr(Some("192.168.1.20".parse().unwrap())),
+            Some("192.168.1.20".into())
+        );
+        assert_eq!(link_addr(Some("100.64.0.1".parse().unwrap())), None);
+        assert_eq!(link_addr(Some("::1".parse().unwrap())), None);
+        assert_eq!(link_addr(None), None);
+    }
+
+    #[test]
+    fn the_answers_say_what_is_shared_and_never_more_when_unavailable() {
+        let mut s = shares_with(1);
+        s.port = Some(6683);
+        let mut u = Usage::default();
+        u.note("k0000000", 99, "192.168.1.33".parse().unwrap());
+        let v = s.to_json(
+            ShareFacts {
+                available: true,
+                listening: Some(6683),
+                addr: Some("192.168.1.20".into()),
+                torrents: 4,
+            },
+            &u,
+        );
+        assert_eq!(v["on"], true);
+        assert_eq!(v["links"][0]["used"], 99);
+        assert_eq!(v["links"][0]["from"], "192.168.1.33");
+        let off = s.to_json(
+            ShareFacts {
+                available: true,
+                listening: None,
+                addr: None,
+                torrents: 0,
+            },
+            &Usage::default(),
+        );
+        assert_eq!(off["on"], false);
+        assert_eq!(off["port"], 6683, "the saved port");
+        assert_eq!(off["links"][0]["used"], Value::Null);
+        let na = s.to_json(
+            ShareFacts {
+                available: false,
+                listening: None,
+                addr: None,
+                torrents: 0,
+            },
+            &u,
+        );
+        assert_eq!(na["links"], json!([]));
+        assert_eq!(
+            s.state_json(true, Some(6683)),
+            json!({ "available": true, "on": true, "port": 6683, "links": 1 })
+        );
+        assert_eq!(
+            s.state_json(false, None),
+            json!({ "available": false, "on": false, "port": null, "links": 0 })
+        );
+    }
+}
