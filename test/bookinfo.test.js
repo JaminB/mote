@@ -34,6 +34,19 @@ describe('book info: Open Library', () => {
     expect(pickWork(json, { title: 'Dune', author: 'Frank Herbert' })).toEqual({ key: '/works/OL3W', title: 'Dune', author: 'Frank Herbert', year: 1965, cover: 7 })
     expect(pickWork(json, { title: 'Dune', author: 'Jane Austen' })).toBeNull()
   })
+  it('volumes that share the words before the colon are not each other', () => {
+    const vol = (n, title, edition_count) => doc(title, 'Timothy Zahn', { key: `/works/OL${n}W`, edition_count })
+    const key = (title, ...docs) => pickWork({ docs }, { title, author: 'Timothy Zahn' })?.key
+    const thrawn = vol(1, 'Star Wars: Thrawn', 9); const heir = vol(2, 'Star Wars: Heir to the Empire', 50)
+    expect(key('Star Wars: Thrawn', heir, thrawn)).toBe('/works/OL1W')
+    expect(key('Star Wars: Thrawn', heir)).toBeUndefined()
+    // the whole title, then the volume under its own name, then the name they share
+    expect(key('Star Wars - Thrawn', vol(3, 'Star Wars', 900), vol(4, 'Thrawn', 5))).toBe('/works/OL4W')
+    expect(key('Star Wars: Thrawn', vol(3, 'Star Wars', 900))).toBe('/works/OL3W')
+    expect(key('Thrawn', vol(5, 'Thrawn: A Novel', 5))).toBe('/works/OL5W')
+    const apple = { results: [heir, thrawn].map(d => ({ collectionName: d.title + ' (Unabridged)', artistName: 'Timothy Zahn', description: d.title + ', ' + LONG })) }
+    expect(pickApple(apple, { title: 'Star Wars: Thrawn', author: 'Timothy Zahn' }).title).toBe('Star Wars: Thrawn (Unabridged)')
+  })
   it('without an author, only a title that clearly is one writer\'s', () => {
     const pick = (...docs) => pickWork({ docs }, { title: 'Emma', author: '' })?.author
     expect(pick(doc('Emma', 'Jane Austen'), doc('Emma', 'Someone Else', { edition_count: 2 }))).toBe('Jane Austen')
@@ -166,6 +179,23 @@ describe('book info: looking up', () => {
     expect((await visit()).part).toBeUndefined()
     store.m.clear()
     expect(await visit({ book: { th: null }, cover: async () => { throw new Error('x') } })).toMatchObject({ part: 1, summary: LONG })
+  })
+  it('completing a record keeps the cover it had, also when the cover site is down that day', async () => {
+    const pic = 'data:image/jpeg;base64,AAAA'; const store = memory(); let t = 1e12
+    const get = async url => { if (url.includes('itunes')) throw new Error('down'); return ok(url.includes('search.json') ? { docs: [doc('Dune', 'Frank Herbert')] } : {}) }
+    // as the catalog hands it over: the looked-up cover is the book's picture once there is one
+    const visit = async cover => { const i = make({ get, store, cover, now: () => t }); await i.load(); const info = i.get('a'); await i.want([book('a', { th: info?.th || null, info })]); return i.get('a') }
+    expect(await visit(async () => pic)).toMatchObject({ th: pic, part: 1 })
+    t += RETRY_PART + 1
+    expect(await visit(async () => pic)).toMatchObject({ at: t, th: pic })
+    t += RETRY_PART + 1
+    expect(await visit(async () => { throw new Error('x') })).toMatchObject({ at: t, th: pic })
+  })
+  it('a described book whose author is unknown is still looked up', async () => {
+    const get = site(); const info = make({ get })
+    const told = { year: 1965, about: { summary: 'S' } }
+    await info.want([book('a', { ...told, author: 'Unknown author' }), book('b', told)], { unknownAuthor: 'Unknown author' })
+    expect([info.get('a')?.author, info.get('b')]).toEqual(['Frank Herbert', null])
   })
   it('turned off in the middle of a book: nothing more is asked, and it goes on when turned on', async () => {
     let on = true; const real = site({ docs: [], work: {} }); const cover = vi.fn()

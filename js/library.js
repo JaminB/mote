@@ -47,6 +47,7 @@ export const WATCHED_RATIO = 0.9 // played this far, it counts as watched
 const TAIL = 15 // or within this many seconds of the end
 const CHAPTER_TAIL = 60 // an audiobook chapter: this close to the end, whatever its length
 const X_KEYS = ['title', 'artist', 'album', 'albumArtist', 'track', 'disc', 'year', 'genre', 'comp', 'dur', 'w', 'h', 'resolution', 'tg', 'ch']
+const MARKS_MAX = 128 * 1024 // bytes of chapter marks kept per torrent: the bridge refuses an item over 256 KiB (sync.js)
 const V1_TAGGED = ['title', 'artist', 'album', 'albumArtist', 'track', 'year', 'genre']
 const OV_KEYS = ['type', 'title', 'year', 'show', 'season', 'episode', 'edition', 'author', 'series', 'seriesIndex', 'narrator']
 const BOOK_OPTIONAL = ['author', 'series', 'seriesIndex', 'narrator', 'year']
@@ -775,12 +776,15 @@ export function remove (h) {
 }
 export function clear () { for (const h of [...items.keys(), ...bad.keys()]) remove(h) }
 
+const marksSize = lists => lists.reduce((n, ch) => n + (ch ? te.encode(JSON.stringify(ch)).length : 0), 0)
 // Merge learned values (tags, duration, dimensions) into one file. Returns its new metadata.
 export function learn (h, idx, patch) {
   const e = items.get(h); const f = e?.files?.[idx]
   if (!f) return null
   const x = { ...f.x }
   for (const k of X_KEYS) if (patch?.[k] != null && patch[k] !== '') x[k] = patch[k]
+  // a collection of hundreds of books goes without the last ones' chapters rather than without sync
+  if (patch?.ch && marksSize(e.files.map((o, i) => i === idx ? x.ch : o?.x?.ch)) > MARKS_MAX) delete x.ch
   f.x = x
   derive(e)
   changed(h)

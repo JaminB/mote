@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { parseBookName, markBooks, chapterOrder, chapterTitle, realChapters, fillLengths, timeline, placeAt, bookTime, chapterTail, bookMarks, markAt, markLeft, nextInSeries, bookProgress, bookShelves, UNKNOWN_AUTHOR } from '../js/books.js'
+import { parseBookName, markBooks, chapterOrder, chapterTitle, realChapters, fillLengths, timeline, placeAt, bookTime, chapterTail, lengthOff, bookMarks, markAt, markLeft, nextInSeries, bookProgress, bookShelves, UNKNOWN_AUTHOR } from '../js/books.js'
 import { identifyAll, resolve } from '../js/naming.js'
 
 // files: paths, or [path, { l, x, ov }]
@@ -194,6 +194,19 @@ describe('books: which files belong together', () => {
   })
 })
 
+describe('books: what a source said', () => {
+  it('its summary of a collection is not that of each book in it', () => {
+    const about = { summary: 'Six novels.' }; const md = { kind: 'audiobook', title: 'Novels', author: 'Jane Austen', ...about }
+    const said = paths => {
+      const fs = paths.map(p => ({ p, l: 2e8, m: { kind: 'audio', type: 'track', title: 'x', about } }))
+      markBooks(fs, { name: 'Novels', md })
+      return fs.map(f => f.m.about)
+    }
+    expect(said(['Novels/Emma.m4b', 'Novels/Persuasion.m4b'])).toEqual([undefined, undefined])
+    expect(said(['Novels/Emma.m4b'])).toEqual([about])
+  })
+})
+
 describe('books: chapters', () => {
   it('in path order, or by complete tags', () => {
     const c = (p, track, disc) => ({ p, x: { track, disc } })
@@ -224,6 +237,9 @@ describe('books: chapters', () => {
     const of = (p, book) => chapterTitle({ p, m: { book } }, 1, 9)
     expect(of('a/Turn of the Screw 01.mp3', 'The Turn of the Screw')).toBe('Chapter 1')
     expect(of('a/Gulliver’s Travels 01.mp3', "Gulliver's Travels")).toBe('Chapter 1')
+    // the book's name is taken out as words, never from inside one
+    expect(of('a/03 - Walls have ears.mp3', 'The Wall')).toBe('Walls have ears')
+    expect(of('a/05 - Broadway.mp3', 'The Road')).toBe('Broadway')
   })
   it('names are quick to read, whatever they hold', () => {
     const t = performance.now()
@@ -265,6 +281,10 @@ describe('books: one timeline', () => {
     expect([placeAt(cs, -5), placeAt(cs, 9999), placeAt(cs, NaN)]).toEqual([{ at: 0, t: 0 }, { at: 2, t: 199 }, { at: 0, t: 0 }])
     expect([bookTime(cs, 1, 20), bookTime(cs, 1, 70), bookTime(cs, 9, 0)]).toEqual([120, 150, null])
     expect([timeline([]), timeline([{ dur: 5 }, {}]), bookTime([{}], 0, 5), placeAt([{}], 5)]).toEqual([null, null, null, { at: 0, t: 0 }])
+  })
+  it('a length read from a file gives way to the one it plays with, unless they agree', () => {
+    expect([[undefined, 100], [400, 100], [100, 400]].map(x => lengthOff(...x))).toEqual([true, true, true])
+    expect([[100, 101.4], [100, NaN], [100, Infinity], [undefined, 0]].map(x => lengthOff(...x))).toEqual([false, false, false, false])
   })
   it('only the last file has credits to skip', () => expect([chapterTail(0, 2), chapterTail(1, 2), chapterTail(0, 1)]).toEqual([2, 60, 60]))
 })

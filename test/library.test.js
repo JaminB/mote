@@ -1216,6 +1216,17 @@ describe('library: audiobooks', () => {
     lib = await fresh()
     expect(lib.get(H(1)).files[0].x.ch).toEqual(ch)
   })
+  it('chapter marks of a huge collection stop before its document is too large to sync', () => {
+    const ch = Array.from({ length: 255 }, (_, i) => [i * 60, 'Ж'.repeat(80)])
+    lib.upsert(H(1), { n: 'all of them', files: Array.from({ length: 12 }, (_, i) => ({ p: `Book ${i}.m4b`, l: 5 })) })
+    for (let i = 0; i < 12; i++) lib.learn(H(1), i, { tg: 3, title: 'T' + i, ch })
+    const xs = lib.get(H(1)).files.map(f => f.x)
+    expect(xs[0].ch).toEqual(ch)
+    expect([xs[11].ch, xs[11].title, xs[11].tg]).toEqual([undefined, 'T11', 3])
+    expect(new TextEncoder().encode(JSON.stringify(xs)).length).toBeLessThan(200 * 1024)
+    lib.learn(H(1), 0, { ch }) // read again: its own marks do not count against it
+    expect(lib.get(H(1)).files[0].x.ch).toEqual(ch)
+  })
   it('a file in the middle of a book is heard only at its very end', () => {
     lib.upsert(H(1), { n: 'b', files })
     lib.setProgress(H(1), 0, 3570, 3600, { tail: 2 })

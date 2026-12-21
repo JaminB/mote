@@ -43,6 +43,22 @@ export function titleKey (s) {
   const main = slug(bare.split(/:\s|\s[-–—]\s/)[0]) || slug(bare) || slug(s)
   return main.replace(/^(?:the|a|an)-(?=.)/, '')
 }
+/**
+ * How well a found title fits the one wanted, 0: not at all. 3: the whole title; 2: the volume under its own
+ * name ("The Two Towers" for "The Lord of the Rings: The Two Towers"); 1: the same up to a subtitle only one
+ * of them has. Two different subtitles are two volumes of one series.
+ */
+function titleFit (wanted, found) {
+  const a = titleParts(wanted); const b = titleParts(found)
+  if (!a.main || !b.main) return 0
+  if (a.main === b.main && a.sub === b.sub) return 3
+  if (a.sub && a.sub === b.main && !b.sub) return 2
+  return a.main === b.main && !(a.sub && b.sub) ? 1 : 0
+}
+function titleParts (s) {
+  const cut = String(s ?? '').slice(0, 300).replace(LEAD, '').split(/:\s|\s[-–—]\s/)
+  return { main: titleKey(s), sub: cut.length > 1 && slug(cut[0]) ? titleKey(cut.slice(1).join(' ')) : '' }
+}
 const names = s => slug(s).split('-').filter(Boolean)
 /** The same person? The last names agree and so do the first initials ("Arthur Doyle", "Arthur C. Doyle"). */
 export function samePerson (a, b) {
@@ -69,14 +85,14 @@ export const coverUrl = id => `https://covers.openlibrary.org/b/id/${id}-M.jpg?d
  * the wrong one is worse than naming none.
  */
 export function pickWork (json, { title, author }) {
-  const want = titleKey(title)
-  const docs = (Array.isArray(json?.docs) ? json.docs : []).filter(d => d && /^\/works\/OL\d{1,12}W$/.test(d.key) && Array.isArray(d.author_name) && want && titleKey(d.title) === want)
+  const fit = d => titleFit(title, d.title)
+  const docs = (Array.isArray(json?.docs) ? json.docs : []).filter(d => d && /^\/works\/OL\d{1,12}W$/.test(d.key) && Array.isArray(d.author_name) && fit(d) && (author || fit(d) !== 2))
   const n = d => Number.isFinite(d.edition_count) ? d.edition_count : 0
-  const by = who => docs.filter(d => d.author_name.some(a => samePerson(a, who))).sort((a, b) => n(b) - n(a))
+  const by = who => docs.filter(d => d.author_name.some(a => samePerson(a, who))).sort((a, b) => fit(b) - fit(a) || n(b) - n(a))
   let best
   if (author) best = by(author)[0]
   else {
-    best = [...docs].sort((a, b) => n(b) - n(a))[0]
+    best = [...docs].sort((a, b) => fit(b) - fit(a) || n(b) - n(a))[0]
     if (!best || n(best) < 3 || docs.some(d => !d.author_name.some(a => samePerson(a, best.author_name[0])) && n(d) * 4 > n(best))) return null
   }
   if (!best) return null
@@ -123,8 +139,8 @@ export function readWork (json, y) {
 /** The matching audiobook in Apple's answer -> { summary?, author, title } or null. */
 export function pickApple (json, { title, author }) {
   if (!author) return null // a title alone names too many books there
-  const want = titleKey(title)
-  const hit = (Array.isArray(json?.results) ? json.results : []).find(r => r && titleKey(r.collectionName) === want && want &&
+  const fit = r => titleFit(title, r.collectionName)
+  const hit = (Array.isArray(json?.results) ? json.results : []).filter(r => r && fit(r)).sort((a, b) => fit(b) - fit(a)).find(r =>
     String(r.artistName || '').split(/\s*(?:&|,|\band\b)\s*/).some(a => samePerson(a, author)) && cleanSummary(r.description))
   return hit ? { title: text(hit.collectionName, INFO_LIMITS.text), author: text(author, INFO_LIMITS.text), summary: cleanSummary(hit.description) } : null
 }
@@ -144,7 +160,7 @@ export function recordOf (r) {
 }
 
 /** Does this catalog book need looking up? One a source described in full does not. */
-export const wantsInfo = b => !!slug(b?.title) && !(b.about?.summary && b.year && b.author)
+export const wantsInfo = (b, unknownAuthor = '') => !!slug(b?.title) && !(b.about?.summary && b.year && b.author && b.author !== unknownAuthor)
 
 /**
  * The lookups. get(url) -> { status, json }: one request (httpGet below). store: { get, put, del, keys }
@@ -206,6 +222,8 @@ export function createBookInfo ({ get, cover = async () => null, store = null, e
       done++
       try {
         const rec = recordOf(await lookup(b))
+        const was = records.get(id)
+        if (b.bare && !rec.th && was?.th && was.cover === rec.cover) rec.th = was.th // the cover's site is down today
         failures = 0
         tried.add(id)
         records.set(id, rec)
@@ -231,8 +249,9 @@ export function createBookInfo ({ get, cover = async () => null, store = null, e
     /** Look up these catalog books, those not known yet. -> resolves when the queue is empty. */
     want (books, { unknownAuthor = '' } = {}) {
       for (const b of books) {
-        if (tried.has(b.id) || pending.has(b.id) || fresh(b.id) || !wantsInfo(b)) continue
-        pending.set(b.id, { title: b.title, author: b.author === unknownAuthor ? '' : b.author, bare: !b.th })
+        if (tried.has(b.id) || pending.has(b.id) || fresh(b.id) || !wantsInfo(b, unknownAuthor)) continue
+        // a picture that came from here is not the book's own: a record made again needs it again
+        pending.set(b.id, { title: b.title, author: b.author === unknownAuthor ? '' : b.author, bare: !b.th || b.th === b.info?.th })
       }
       return pump()
     },

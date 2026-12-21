@@ -249,6 +249,7 @@ export function markBooks (files, { name = '', md = null } = {}) {
       for (const f of fs) {
         const m = f.m
         if (plain) m.plain = true
+        if (own) delete m.about // a source described the whole collection, not this book
         Object.assign(m, { type: 'chapter', book: b.title, bookId: bookId(b.author, b.title), unit })
         for (const k of ['author', 'series', 'narrator']) if (b[k]) m[k] = String(b[k]); else delete m[k]
         if (b.seriesIndex != null) m.seriesIndex = +b.seriesIndex; else delete m.seriesIndex
@@ -277,9 +278,11 @@ const numberOnly = s => /\d/.test(s) && NUMBER_WORDS.test(s)
 /** A chapter's name for the list: its tagged title, else what the file name adds to the book's. */
 export function chapterTitle (f, n, count) {
   const book = f.m.book
+  // as words, never from inside one: "The Wall" leaves "Walls have ears" alone
+  const letter = c => /\p{L}/u.test(c || '')
   const strip = (s, w) => {
     const at = w ? s.toLowerCase().indexOf(quotes(w).toLowerCase()) : -1
-    return at < 0 ? s : s.slice(0, at) + ' ' + s.slice(at + w.length)
+    return at < 0 || letter(s[at - 1]) || letter(s[at + w.length]) ? s : s.slice(0, at) + ' ' + s.slice(at + w.length)
   }
   // files often leave out the article: "Turn of the Screw 01" of "The Turn of the Screw"
   const bare = s => tidy(strip(strip(strip(quotes(s), book), book.replace(/^(?:the|an?)\s+(?=\S)/i, '')), f.m.author).replace(MB, ' '))
@@ -328,6 +331,12 @@ export function fillLengths (chapters, { stated = 0, kbps = 0 } = {}) {
   if (!(rate > 0)) return chapters
   return chapters.map(c => c.dur > 0 ? c : { ...c, dur: Math.max(1, Math.round(c.size / rate)), est: true })
 }
+
+/**
+ * Is the length a file plays with another than the one known? An MP3 without a frame count is measured by
+ * its first frame's bit rate, which can be far off: the clock would stop short or run past the end.
+ */
+export const lengthOff = (known, real) => real > 0 && Number.isFinite(real) && !(Math.abs((known || 0) - real) <= 2)
 
 /** Chapters with every length known -> { starts: [seconds], total }, else null. */
 export function timeline (chapters) {
