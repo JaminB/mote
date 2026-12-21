@@ -1,0 +1,59 @@
+// What this page is looking at, for the bridge's viewing lease (PUT /viewing, bridge/API.md). The bridge
+// fetches a streamed file only while some page watches it, so it never sits seeding: a player that is
+// showing a file "watches" it; one that has been paused a while, ended, or is paused in a hidden tab holds
+// it "idle". Pure; app.js gathers the players and sends what this decides.
+
+export const HEARTBEAT_MS = 20000
+export const PAUSE_GRACE_MS = 5 * 60000
+export const MAX_ENTRIES = 8 // the bridge refuses more (viewers.rs)
+
+/** One random id per page load: 16 hex digits. rand(n) fills n bytes (crypto.getRandomValues). */
+export function newClientId (rand = n => crypto.getRandomValues(new Uint8Array(n))) {
+  return Array.from(rand(8), b => b.toString(16).padStart(2, '0')).join('')
+}
+
+const HASH = /^[0-9a-f]{40}$/
+
+/**
+ * players: [{ hash, idx, playing, pausedFor, ended, hidden }] -> { watch, idle }: lists of [hash, idx],
+ * deduplicated, a file watched by one player never idle because of another, at most MAX_ENTRIES each.
+ */
+export function leaseFor (players = []) {
+  const watch = []; const idle = []
+  const has = (list, h, i) => list.some(([a, b]) => a === h && b === i)
+  for (const p of players) {
+    if (!p || !HASH.test(p.hash || '') || !Number.isInteger(p.idx) || p.idx < 0) continue
+    const resting = p.ended || (!p.playing && (p.hidden || (p.pausedFor || 0) >= PAUSE_GRACE_MS))
+    const list = resting ? idle : watch
+    if (!has(list, p.hash, p.idx)) list.push([p.hash, p.idx])
+  }
+  return {
+    watch: watch.slice(0, MAX_ENTRIES),
+    idle: idle.filter(([h, i]) => !has(watch, h, i)).slice(0, MAX_ENTRIES)
+  }
+}
+
+const key = list => list.map(([h, i]) => h + ':' + i).sort().join(',')
+export const sameLease = (a, b) => !!a && !!b && key(a.watch) === key(b.watch) && key(a.idle) === key(b.idle)
+export const emptyLease = () => ({ watch: [], idle: [] })
+export const isEmpty = l => !l || (!l.watch.length && !l.idle.length)
+
+/**
+ * Whether to tell the bridge now: on a change, or when the heartbeat is due (a lease the bridge holds
+ * ends after 90 s without one). An empty lease is sent once (a release), then not repeated.
+ */
+export function shouldSend (last, next, { now, sentAt }) {
+  if (!last) return !isEmpty(next)
+  if (!sameLease(last, next)) return true
+  return !isEmpty(next) && now - sentAt >= HEARTBEAT_MS
+}
+
+/**
+ * How long each player has been paused: remembers when it stopped playing. since: Map key -> ms.
+ * Returns the pausedFor for this player and updates the map.
+ */
+export function pausedFor (since, key, playing, now) {
+  if (playing) { since.delete(key); return 0 }
+  if (!since.has(key)) since.set(key, now)
+  return now - since.get(key)
+}

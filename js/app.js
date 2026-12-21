@@ -11,7 +11,8 @@ import { bookShelves, UNKNOWN_AUTHOR } from './books.js'
 import { subtitlesFor, hintsUndecodableAudio } from './naming.js'
 import { BUILDS, currentPlatform, downloadUrl, SOURCE } from './platform.js'
 import { bridgeNotice, NOTICE_TEXT, recheckMessage, PREF } from './onboard.js'
-import { summary as bridgeSummary, noSettings, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, pillTitle, overLan } from './bridgeinfo.js'
+import { summary as bridgeSummary, noSettings, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, pillTitle, overLan, installLine, updateModel, updateConfirm, quitPlan } from './bridgeinfo.js'
+import { newClientId, leaseFor, shouldSend, pausedFor, emptyLease, isEmpty as emptyLease_ } from './viewing.js'
 import { pipeline, torrentLine, LABEL, AUDIO_AHEAD, startAt, rateChoices } from './stages.js'
 import { createStreamGuard, createSoundWatch } from './audioguard.js'
 import { KEY as PAIRING_KEY, library as bridgeLibrary, onLibrary } from './bridge.js'
@@ -533,7 +534,7 @@ async function bridgeHelp (pick) {
     ? [h('p', {}, 'iPhone and iPad cannot run the bridge: iOS does not let a web page reach a local program. This page still works here with WebRTC peers, or you can run the bridge on a computer and open its LAN link on this device.'), bridgeGuide(null, repick)]
     : [bridgeGuide(id, repick)]
   const close = modal(h('h3', {}, 'Bridge'), h('p', {}, BRIDGE_INTRO), ...body,
-    h('div', { class: 'foot' }, h('span', {}, 'Access is limited to this page by a per-run token.'),
+    h('div', { class: 'foot' }, h('span', {}, 'Access is limited to this page by a token kept for this install; new pairing under bridge changes it.'),
       h('span', { class: 'acts' }, h('button', { class: 'btn sm sec', onclick: () => close() }, 'Close'))))
 }
 
@@ -1782,6 +1783,7 @@ function openTheater (hash, idx) {
     codec: f.m.acodec || null
   }
   tv.fixBtn = h('button', { class: 'btn sec sm', type: 'button', title: 'Convert the audio track on this device. Needed for AC3/DTS, which browsers cannot decode.', onclick: () => fixAudio(tv) }, 'fix audio')
+  updateViewing()
   // Bridge only: where the bytes come from, the ranges already on disk, warm and keep.
   const viaBridge = engine.mode === 'bridge' && f.m.kind === 'video'
   if (viaBridge) {
@@ -2028,6 +2030,7 @@ async function fillTheater (t, idx, kind) {
   if (mine.video) return
   const v = h('video', { controls: true, playsinline: true, preload: 'auto', crossorigin: 'anonymous' })
   mine.video = v
+  for (const ev of ['play', 'pause', 'ended']) v.addEventListener(ev, () => updateViewing())
   // Nothing plays until the loader's steps are done: a play before that (autoplay, a key, the
   // controls) is remembered and honoured when they are.
   v.addEventListener('play', () => {
@@ -2288,6 +2291,7 @@ function closeTheater (navigate) {
   theater.hidden = true; theater.replaceChildren()
   document.body.style.overflow = ''
   S.video = null
+  updateViewing()
   untrapTheater?.(); untrapTheater = null
   if (had) {
     const back = theaterOpener; theaterOpener = null
@@ -2346,6 +2350,7 @@ async function playAudio (t, idx) {
   const e = lib.get(hash)
   const f = t.files[idx]
   S.play = { hash, idx }
+  updateViewing()
   // a speed a plugin asked for with this file comes first
   const asked = S.rate.get(key(hash, idx))
   S.rate.delete(key(hash, idx))
@@ -2423,9 +2428,44 @@ function stepAudio (d) {
   const n = aroundPlaying(S.play.hash, S.play.idx)[d < 0 ? 'prev' : 'next']
   if (n) openFile(n.h, n.i)
 }
-function stopAudio () { audioAsk++; audio.pause(); audio.removeAttribute('src'); audio.load(); S.play = null; renderDock(); updateLive() }
+function stopAudio () { audioAsk++; audio.pause(); audio.removeAttribute('src'); audio.load(); S.play = null; renderDock(); updateLive(); updateViewing() }
 audio.addEventListener('play', syncPlayIcon)
 audio.addEventListener('pause', syncPlayIcon)
+
+/* ---- the viewing lease: through the bridge, a streamed file is fetched only while a page watches it ---- */
+// js/viewing.js decides; this gathers the theater and the dock. One random client id per page load.
+const VW = { client: newClientId(), last: null, sentAt: 0, paused: new Map() }
+function viewingPlayers () {
+  const now = Date.now(); const hidden = document.hidden; const out = []
+  if (tv && (tv.kind === 'video' || tv.kind === 'audio')) {
+    const v = tv.video
+    // still loading, or converting the sound (Fix audio holds the file for its whole run): watching
+    const fixing = !!tv.player || (!!tv.fx && !['off', 'failed'].includes(tv.fx.phase))
+    const playing = !v || tv.phase === 'start' || fixing || !v.paused
+    out.push({ hash: tv.hash, idx: tv.idx, playing, ended: !!v?.ended && !fixing, hidden, pausedFor: pausedFor(VW.paused, `t:${tv.hash}:${tv.idx}`, playing, now) })
+  }
+  if (S.play) {
+    const playing = !audio.paused || !audio.currentSrc // a track still being fetched counts as playing
+    out.push({ hash: S.play.hash, idx: S.play.idx, playing, ended: audio.ended, hidden, pausedFor: pausedFor(VW.paused, `a:${S.play.hash}:${S.play.idx}`, playing, now) })
+  }
+  return out
+}
+function updateViewing () {
+  if (engine.mode !== 'bridge') return
+  const next = leaseFor(viewingPlayers())
+  const now = Date.now()
+  if (!shouldSend(VW.last, next, { now, sentAt: VW.sentAt })) return
+  VW.last = next; VW.sentAt = now
+  engine.viewing(VW.client, next).catch(() => {})
+}
+// the heartbeat and the 5-minute pause are checked here; shouldSend sends only a change or a due heartbeat
+setInterval(updateViewing, 5000)
+for (const ev of ['play', 'pause', 'ended']) audio.addEventListener(ev, () => updateViewing())
+addEventListener('visibilitychange', () => updateViewing())
+addEventListener('pagehide', () => {
+  if (engine.mode !== 'bridge' || emptyLease_(VW.last)) return
+  engine.releaseViewing(VW.client); VW.last = emptyLease()
+})
 audio.addEventListener('ended', () => { if (S.play) { lib.setProgress(S.play.hash, S.play.idx, audio.duration, audio.duration); stepAudio(1) } })
 let audioGuard = createStreamGuard()
 // The stream stopped delivering: load it again where it was, at the same speed.
@@ -3317,11 +3357,14 @@ function repoBlock (r) {
 
 /* ---- the bridge page: what is running, and what it may do ---- */
 // info: the latest GET /bridge (null before the first, or from a bridge before 0.5); errors: field -> words.
-const BR = { info: null, missing: false, errors: {}, busy: null, restarting: false, latest: null, timer: null }
+// updated: { to } once this page saw an update restart the bridge; gone: the bridge quit from this page.
+const BR = { info: null, missing: false, errors: {}, busy: null, restarting: false, latest: null, timer: null, updated: null, gone: false }
 
 async function loadBridgeInfo () {
   if (engine.mode !== 'bridge') { BR.info = null; return null }
-  try { BR.info = await engine.bridgeInfo(); BR.missing = false } catch (e) { BR.missing = e.status === 404; if (!BR.missing) throw e }
+  try { BR.info = await engine.bridgeInfo(); BR.missing = false; BR.gone = false } catch (e) { BR.missing = e.status === 404; if (!BR.missing) throw e }
+  const u = BR.info?.update
+  if (u?.found && (u.phase === 'ready' || u.phase === 'restarting')) BR.updated = { to: u.found }
   return BR.info
 }
 
@@ -3363,6 +3406,9 @@ function bridgePage () {
     return [head, h('p', { class: 'notice' }, 'This bridge is older than 0.5 and cannot report itself or take settings from the page. ',
       extLink(SOURCE.releases, 'get the latest bridge'))]
   }
+  if (BR.gone) {
+    return [head, h('p', { class: 'notice', role: 'status' }, quitPlan(BR.info).gone)]
+  }
   const info = BR.info
   const s = bridgeSummary(info)
   const meter = cacheMeter(C.state, info)
@@ -3392,14 +3438,81 @@ function bridgePage () {
       : h('div', { class: 'notice bpending', role: 'status' }, h('p', {}, noSettings(info)),
         h('button', { class: 'btn sm', type: 'button', data: { k: 'br-restart-held' }, disabled: BR.restarting || null, onclick: () => askRestart() }, 'restart this bridge')),
     h('section', { class: 'shelf' }, h('h2', { class: 'bh' }, 'this program'),
+      installLine(info) && h('p', { class: 'small binstall' }, installLine(info)),
       h('p', { class: 'small' }, `process ${info.pid} · started ${new Date(info.started * 1000).toLocaleString()} · ${plural(info.torrents?.loaded || 0, 'torrent')} loaded`,
         info.renderers ? ` · ${plural(info.renderers, 'device')} found` : '', info.tickets ? ` · ${plural(info.tickets, 'stream link')} open` : ''),
       h('div', { class: 'actions' },
         h('button', { class: 'btn sec', type: 'button', data: { k: 'br-restart' }, disabled: BR.restarting || null, onclick: () => askRestart() }, 'restart the bridge'),
-        h('button', { class: 'btn sec', type: 'button', data: { k: 'br-update' }, disabled: latest?.checking || null, onclick: () => checkBridgeUpdate() }, latest?.checking ? 'checking…' : 'check for a newer bridge'),
-        latest && !latest.checking && h('span', { class: 'small', role: 'status' }, latest.error ? 'Could not reach GitHub.' : latest.newer ? ['Bridge ', latest.tag.replace('bridge-v', ''), ' is out. ', extLink(SOURCE.releases, 'release page')] : 'This is the latest bridge.')),
-      h('p', { class: 'small' }, 'The check asks GitHub, only when you press it.'))
+        info.install && h('button', { class: 'btn sec', type: 'button', data: { k: 'br-quit' }, disabled: BR.restarting || null, onclick: () => askQuit() }, 'quit the bridge'),
+        info.install && h('button', { class: 'btn sec', type: 'button', data: { k: 'br-pair' }, disabled: BR.restarting || null, onclick: () => askNewPairing() }, 'new pairing')),
+      bridgeUpdateRow(info, latest))
   ]
+}
+
+// Updating: the bridge updates itself (signed releases only) when it is installed; otherwise, and for
+// bridges before 0.6, the page only asks GitHub whether a newer one is out and links the release page.
+function bridgeUpdateRow (info, latest) {
+  const um = updateModel(info, { mem: BR.updated, latest: latest?.tag ? latest : null })
+  const check = [
+    h('button', { class: 'btn sec', type: 'button', data: { k: 'br-check' }, disabled: latest?.checking || null, onclick: () => checkBridgeUpdate() }, latest?.checking ? 'checking…' : 'check for a newer bridge'),
+    latest && !latest.checking && h('span', { class: 'small', role: 'status' }, latest.error ? 'Could not reach GitHub.' : latest.newer ? ['Bridge ', latest.tag.replace('bridge-v', ''), ' is out. ', extLink(SOURCE.releases, 'release page')] : 'This is the latest bridge.')
+  ]
+  if (!um?.action) {
+    return [
+      h('h3', { class: 'bh3' }, 'updates'),
+      um?.text && h('p', { class: 'small' }, um.text),
+      h('div', { class: 'actions' }, ...check),
+      h('p', { class: 'small' }, 'The check asks GitHub, only when you press it.')
+    ]
+  }
+  return [
+    h('h3', { class: 'bh3' }, 'updates'),
+    h('div', { class: 'actions' },
+      h('button', { class: 'btn sec', type: 'button', data: { k: 'br-update' }, disabled: um.busy || BR.restarting || null, onclick: () => um.action === 'now' ? startUpdate() : askUpdate() }, um.label),
+      um.text && h('span', { class: 'small', role: 'status' }, um.text)),
+    h('p', { class: 'small' }, 'The bridge asks GitHub for a release signed by Mote, only when you press it, and installs it once nothing plays.')
+  ]
+}
+
+function askUpdate () {
+  const c = updateConfirm()
+  confirmBox(c.title, [h('p', {}, c.body)], [{ label: 'update', run: () => startUpdate() }])
+}
+
+async function startUpdate () {
+  try {
+    const r = await engine.updateBridge()
+    if (BR.info && r?.update) BR.info.update = r.update
+  } catch (e) { toast(bridgeError(e.status, e.message), 'bad') }
+  showBridge({ quiet: true })
+}
+
+function askQuit () {
+  const q = quitPlan(BR.info)
+  confirmBox(q.title, [h('p', {}, q.body)], [{ label: 'quit', danger: true, run: () => quitNow() }])
+}
+
+async function quitNow () {
+  try { await engine.quitBridge() } catch (e) { toast(bridgeError(e.status, e.message), 'bad'); return }
+  BR.gone = true
+  toast('The bridge quit.')
+  showBridge({ quiet: true })
+}
+
+function askNewPairing () {
+  confirmBox('new pairing?', [
+    h('p', {}, 'Every page paired with this bridge, this one included, loses it. Use this if the bridge’s link reached someone it should not have.'),
+    h('p', {}, 'The bridge restarts and opens its new pairing link on its own computer.')
+  ], [{ label: 'new pairing', danger: true, run: () => newPairing() }])
+}
+
+async function newPairing () {
+  try { await engine.rotatePairing() } catch (e) { toast(bridgeError(e.status, e.message), 'bad'); return }
+  engine.forgetBridge()
+  BR.info = null
+  renderMode()
+  toast('The bridge has a new pairing link. Open it from the bridge’s computer to pair this page again.')
+  showBridge({ quiet: true })
 }
 
 function pendingBar (info, plan) {

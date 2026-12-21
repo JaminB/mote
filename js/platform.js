@@ -11,6 +11,11 @@ export const SOURCE = { repo: REPO, bridge: REPO + '/tree/main/bridge', releases
 
 const unix = file => `curl -LO ${RELEASES}${file}\ntar xzf ${file}\n./mote-bridge`
 
+// Desktop builds install themselves for the user on their first run (bridge/src/install.rs) and start at
+// login; quit or stop them from the bridge page. Android (Termux) runs where it is.
+const INSTALLS = 'It installs itself for this user and starts at login. Turn that off under bridge.'
+export const installs = id => !!BUILDS[id]?.steps.some(s => s.text === INSTALLS)
+
 /** id -> { label, file, steps: [{ text, code? }], notes: [] }. Order is the order shown under "other systems". */
 export const BUILDS = {
   windows: {
@@ -19,7 +24,8 @@ export const BUILDS = {
     steps: [
       { text: 'Download the program and run it.' },
       { text: 'Windows may warn that the publisher is unknown, because the file is not code-signed. Choose "More info", then "Run anyway".' },
-      { text: 'A browser tab opens and pairs with the bridge. Close the bridge window to stop it.' }
+      { text: 'A browser tab opens and pairs with the bridge.' },
+      { text: 'It installs itself for this user and starts at login. Turn that off under bridge.' }
     ],
     notes: []
   },
@@ -28,7 +34,8 @@ export const BUILDS = {
     file: 'mote-bridge-macos.tar.gz',
     steps: [
       { text: 'Open Terminal and paste:', code: unix('mote-bridge-macos.tar.gz') },
-      { text: 'A browser tab opens and pairs with the bridge. Press Ctrl+C in Terminal to stop it.' }
+      { text: 'A browser tab opens and pairs with the bridge.' },
+      { text: 'It installs itself for this user and starts at login. Turn that off under bridge.' }
     ],
     notes: [
       'One file for both Apple silicon and Intel Macs.',
@@ -40,7 +47,8 @@ export const BUILDS = {
     file: 'mote-bridge-linux-x64.tar.gz',
     steps: [
       { text: 'Open a terminal and paste:', code: unix('mote-bridge-linux-x64.tar.gz') },
-      { text: 'A browser tab opens and pairs with the bridge. Press Ctrl+C to stop it.' }
+      { text: 'A browser tab opens and pairs with the bridge.' },
+      { text: 'It installs itself for this user and starts at login. Turn that off under bridge.' }
     ],
     notes: ['Statically linked: no packages to install, any distribution.']
   },
@@ -49,7 +57,8 @@ export const BUILDS = {
     file: 'mote-bridge-linux-arm64.tar.gz',
     steps: [
       { text: 'Open a terminal and paste:', code: unix('mote-bridge-linux-arm64.tar.gz') },
-      { text: 'A browser tab opens and pairs with the bridge. Press Ctrl+C to stop it.' }
+      { text: 'A browser tab opens and pairs with the bridge.' },
+      { text: 'It installs itself for this user and starts at login. Turn that off under bridge.' }
     ],
     notes: ['Statically linked: no packages to install. For 64-bit ARM boards and laptops, such as a Raspberry Pi 4 or 5 with a 64-bit system.']
   },

@@ -103,7 +103,8 @@ class BFile {
     const start = o.start ?? 0; const end = Math.min(o.end ?? this.length - 1, this.length - 1)
     if (this.length === 0 || end < start) return new ReadableStream({ start (c) { c.close() } })
     const ctl = new AbortController(); let reader
-    const url = this._url
+    // a peek (tags, covers) must not make the bridge treat the file as watched (bridge/API.md, ?peek=1)
+    const url = this._url + (o.peek ? '?peek=1' : '')
     return new ReadableStream({
       async start () {
         const r = await fetch(url, { headers: { Range: `bytes=${start}-${end}` }, signal: ctl.signal })
@@ -159,6 +160,25 @@ export const state = () => call('/state')
 export const info = () => call('/bridge')
 export const saveSettings = patch => call('/settings', json(patch))
 export const restart = () => call('/restart', { method: 'POST' })
+export const quit = () => call('/quit', { method: 'POST' })
+// update.rs: answers at once with the run's state; GET /bridge follows it
+export const update = () => pcall('/update', { method: 'POST' })
+// a new token: every page pairs again (the bridge opens its new link on its own computer)
+export const rotatePairing = () => pcall('/pairing/rotate', { method: 'POST' })
+
+// The viewing lease (js/viewing.js decides it): what this page's players show. A bridge before 0.6
+// answers 404; the page then simply does not send it again.
+let leaseGone = false
+export async function viewing (client, lease) {
+  if (!cfg || leaseGone) return
+  const r = await fetch(cfg.base + '/viewing', json({ client, watch: lease.watch, idle: lease.idle })).catch(() => null)
+  if (r?.status === 404) leaseGone = true
+}
+// On pagehide: the request must outlive the page.
+export function release (client) {
+  if (!cfg || leaseGone) return
+  fetch(cfg.base + '/viewing', { ...json({ client, watch: [], idle: [] }), keepalive: true }).catch(() => {})
+}
 export const have = (hash, idx) => call(`/t/${hash}/${idx}/have`)
 // idx null: every file of the torrent. Resolves to the torrent as in /state.
 export const setMode = (hash, idx, mode) => call(idx == null ? `/t/${hash}/mode` : `/t/${hash}/${idx}/mode`, json({ mode }))

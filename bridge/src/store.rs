@@ -131,6 +131,9 @@ fn move_file(src: &Path, dst: &Path) -> std::io::Result<()> {
 #[derive(Default)]
 pub struct Activity {
     pub readers: AtomicUsize,
+    /// Open peek reads (`?peek=1`): reading inside a file for tags and covers. They keep the
+    /// torrent connected while open but never make the file count as looked at.
+    pub peekers: AtomicUsize,
     pub last: AtomicU64,
     /// Bytes served that were already verified on disk when asked for.
     pub from_disk: AtomicU64,
@@ -154,6 +157,7 @@ pub struct Tracked<R> {
     act: Arc<Activity>,
     waited: bool,
     always_disk: bool,
+    peek: bool,
 }
 
 impl<R> Tracked<R> {
@@ -165,6 +169,19 @@ impl<R> Tracked<R> {
             act,
             waited: false,
             always_disk,
+            peek: false,
+        }
+    }
+
+    /// A peek read: counted apart, and it never moves `last` (the read grace is for players).
+    pub fn new_peek(inner: R, act: Arc<Activity>, always_disk: bool) -> Self {
+        act.peekers.fetch_add(1, Ordering::Relaxed);
+        Tracked {
+            inner,
+            act,
+            waited: false,
+            always_disk,
+            peek: true,
         }
     }
 }
@@ -199,7 +216,9 @@ impl<R: AsyncRead + Unpin> AsyncRead for Tracked<R> {
                 }
                 this.waited = false;
                 this.act.waiting.store(false, Ordering::Relaxed);
-                this.act.last.store(now(), Ordering::Relaxed);
+                if !this.peek {
+                    this.act.last.store(now(), Ordering::Relaxed);
+                }
                 Poll::Ready(r)
             }
         }
@@ -208,8 +227,12 @@ impl<R: AsyncRead + Unpin> AsyncRead for Tracked<R> {
 
 impl<R> Drop for Tracked<R> {
     fn drop(&mut self) {
-        self.act.readers.fetch_sub(1, Ordering::Relaxed);
-        self.act.last.store(now(), Ordering::Relaxed);
+        if self.peek {
+            self.act.peekers.fetch_sub(1, Ordering::Relaxed);
+        } else {
+            self.act.readers.fetch_sub(1, Ordering::Relaxed);
+            self.act.last.store(now(), Ordering::Relaxed);
+        }
         self.act.waiting.store(false, Ordering::Relaxed);
     }
 }
@@ -302,16 +325,29 @@ impl Store {
             .is_some_and(|a| a.reading(t))
     }
 
-    fn ever_read(&self, id: Id20, idx: usize) -> bool {
-        self.activity.lock().unwrap().contains_key(&(id, idx))
+    /// Any open read of the torrent, peeks included: its files are in use.
+    pub fn any_readers(&self, id: Id20) -> bool {
+        self.activity.lock().unwrap().iter().any(|((h, _), a)| {
+            *h == id
+                && (a.readers.load(Ordering::Relaxed) > 0 || a.peekers.load(Ordering::Relaxed) > 0)
+        })
     }
 
-    fn any_readers(&self, id: Id20) -> bool {
+    pub fn any_peekers(&self, id: Id20) -> bool {
         self.activity
             .lock()
             .unwrap()
             .iter()
-            .any(|((h, _), a)| *h == id && a.readers.load(Ordering::Relaxed) > 0)
+            .any(|((h, _), a)| *h == id && a.peekers.load(Ordering::Relaxed) > 0)
+    }
+
+    /// Any player reading anything (peeks are not players): what an update waits for.
+    pub fn any_players(&self) -> bool {
+        self.activity
+            .lock()
+            .unwrap()
+            .values()
+            .any(|a| a.readers.load(Ordering::Relaxed) > 0)
     }
 
     /// Per-file serving stats for the SSE stream.
@@ -618,6 +654,8 @@ fn views(app: &App, h: &ManagedTorrent, e: &TorrentEntry, page_alive: bool) -> V
     let t = now();
     let fp = h.stats().file_progress;
     let id = h.info_hash();
+    let hx = hex(id);
+    let viewers = app.viewers.lock().unwrap();
     e.files
         .iter()
         .enumerate()
@@ -627,12 +665,11 @@ fn views(app: &App, h: &ManagedTorrent, e: &TorrentEntry, page_alive: bool) -> V
                 mode: f.mode,
                 complete: kept || fp.get(i).is_some_and(|&b| b >= f.length),
                 kept,
-                // --no-cache keeps the old rule: a file once read stays selected.
-                reading: if app.store.persistent {
-                    page_alive && app.store.reading(id, i, t)
-                } else {
-                    app.store.ever_read(id, i)
-                },
+                active: crate::viewers::file_active(
+                    app.store.reading(id, i, t),
+                    page_alive,
+                    viewers.view(t, &hx, i),
+                ),
             }
         })
         .collect()
@@ -658,7 +695,7 @@ pub async fn apply(app: &App, id: Id20) {
     let alive = page_alive(app);
     let v = views(app, &h, &e, alive);
     let touched = now().saturating_sub(e.last_used) < READ_GRACE_SECS;
-    let p = plan(&v, alive, touched);
+    let p = plan(&v, alive, touched, app.store.any_peekers(id));
     let want: HashSet<usize> = p.fetch.iter().copied().collect();
     let cur: Option<HashSet<usize>> = h.only_files().map(|v| v.into_iter().collect());
     if cur.as_ref() != Some(&want) {
@@ -670,7 +707,7 @@ pub async fn apply(app: &App, id: Id20) {
         if let Err(e) = app.session.unpause(&h).await {
             eprintln!("cache: resuming {hx}: {e:#}");
         }
-    } else if !p.run && app.store.persistent && state_name(&h) == "live" {
+    } else if !p.run && state_name(&h) == "live" {
         pause(app, &h).await;
     }
     if app.store.persistent && !app.store.any_readers(id) {
@@ -1094,6 +1131,7 @@ pub async fn housekeeping(app: Arc<App>) {
 
 pub async fn tick(app: &App) {
     let _g = app.store.ops.lock().await;
+    app.viewers.lock().unwrap().sweep(now());
     let ids: Vec<Id20> = app
         .session
         .with_torrents(|it| it.map(|(_, h)| h.info_hash()).collect());

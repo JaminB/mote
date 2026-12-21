@@ -1,7 +1,8 @@
 //! The whole page<->bridge surface: token-guarded routes on loopback. See `API.md`.
 //!   POST   /{token}/t                     magnet | .torrent URL | .torrent bytes -> metadata
 //!   GET    /{token}/state                 cache usage, keep dir, every known torrent
-//!   GET    /{token}/t/{hash}/{i}          file bytes (Range ok, ?dl=1 -> attachment)
+//!   GET    /{token}/t/{hash}/{i}          file bytes (Range ok, ?dl=1 -> attachment, ?peek=1 -> a read
+//!                                         for tags and covers that never makes the file "watched")
 //!   GET    /{token}/t/{hash}/{i}/have     byte ranges verified on disk
 //!   PUT    /{token}/t/{hash}/mode         {"mode": "stream"|"warm"|"keep"} for every file
 //!   PUT    /{token}/t/{hash}/{i}/mode     same, one file
@@ -21,6 +22,10 @@
 //!   GET    /{token}/bridge                this bridge: version, uptime, traffic, directories, settings
 //!   PUT    /{token}/settings              change settings (a closed set of checked fields, settings.rs)
 //!   POST   /{token}/restart               shut down cleanly and start this program again, still paired
+//!   POST   /{token}/quit                  shut down cleanly, like Ctrl+C
+//!   POST   /{token}/update                update the installed program (signed releases only, update.rs)
+//!   POST   /{token}/pairing/rotate        a new token: every page pairs again
+//!   PUT    /{token}/viewing               this page's viewing lease: what its players show (viewers.rs)
 //!   GET|PUT /{token}/share                sharing this bridge's list with other bridges (share.rs)
 //!   POST   /{token}/share/links           a new share link (at most 8)
 //!   DELETE /{token}/share/links/{id}      revoke one
@@ -137,6 +142,22 @@ pub fn router(app: Arc<App>) -> Router {
             put(settings_put).layer(DefaultBodyLimit::max(SETTINGS_BODY_LIMIT)),
         )
         .route("/{token}/restart", post(restart))
+        .route(
+            "/{token}/quit",
+            post(quit).layer(DefaultBodyLimit::max(NO_BODY_LIMIT)),
+        )
+        .route(
+            "/{token}/update",
+            post(update).layer(DefaultBodyLimit::max(NO_BODY_LIMIT)),
+        )
+        .route(
+            "/{token}/pairing/rotate",
+            post(pairing_rotate).layer(DefaultBodyLimit::max(NO_BODY_LIMIT)),
+        )
+        .route(
+            "/{token}/viewing",
+            put(viewing).layer(DefaultBodyLimit::max(crate::viewers::BODY_LIMIT)),
+        )
         .route("/{token}/share", get(share_get).put(share_put))
         .route("/{token}/share/links", post(share_link_new))
         .route("/{token}/share/links/{id}", delete(share_link_revoke))
@@ -164,10 +185,6 @@ pub fn router(app: Arc<App>) -> Router {
 }
 
 /// Host must be loopback; with --lan also a bare IPv4 literal (never a hostname, which is what DNS rebinding needs).
-fn host_ok(app: &App, host: &str) -> bool {
-    host_allowed(host, app.port, app.lan)
-}
-
 fn host_allowed(host: &str, port: u16, lan: bool) -> bool {
     if host == format!("127.0.0.1:{port}") || host == format!("localhost:{port}") {
         return true;
@@ -200,24 +217,51 @@ fn origin_allowed(origin: &str, site: &str, lan: bool, site_port: Option<u16>) -
 
 /// Host must be our loopback address (DNS-rebinding), Origin (if any) must be the page, token in path.
 async fn guard(State(app): S, req: Request, next: Next) -> Response {
-    let h = req.headers();
-    let host = h
-        .get(header::HOST)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    if !host_ok(&app, host) {
-        return StatusCode::FORBIDDEN.into_response();
-    }
-    if let Some(o) = h.get(header::ORIGIN) {
-        if !o.to_str().is_ok_and(|o| origin_ok(&app, o)) {
-            return StatusCode::FORBIDDEN.into_response();
-        }
-    }
-    if req.uri().path().split('/').nth(1) != Some(app.token.as_str()) {
-        return StatusCode::NOT_FOUND.into_response();
+    let gate = Gate {
+        port: app.port,
+        lan: app.lan,
+        site: &app.origin,
+        site_port: app.site_port,
+        token: &app.token,
+    };
+    if let Err(code) = gate.check(req.headers(), req.uri().path()) {
+        return code.into_response();
     }
     app.seen.store(now(), Ordering::Relaxed);
     next.run(req).await
+}
+
+/// What the guard checks a request against.
+struct Gate<'a> {
+    port: u16,
+    lan: bool,
+    site: &'a str,
+    site_port: Option<u16>,
+    token: &'a str,
+}
+
+impl Gate<'_> {
+    fn check(&self, h: &HeaderMap, path: &str) -> Result<(), StatusCode> {
+        let host = h
+            .get(header::HOST)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        if !host_allowed(host, self.port, self.lan) {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        if let Some(o) = h.get(header::ORIGIN) {
+            if !o
+                .to_str()
+                .is_ok_and(|o| origin_allowed(o, self.site, self.lan, self.site_port))
+            {
+                return Err(StatusCode::FORBIDDEN);
+            }
+        }
+        if path.split('/').nth(1) != Some(self.token) {
+            return Err(StatusCode::NOT_FOUND);
+        }
+        Ok(())
+    }
 }
 
 fn err(code: StatusCode, m: impl ToString) -> Response {
@@ -435,7 +479,20 @@ async fn file(
         Ok(h) => h,
         Err(r) => return r,
     };
-    serve(app, id, hx, idx, &headers, q.contains_key("dl"), false).await
+    let how = if q.contains_key("peek") {
+        Reader::Peek
+    } else {
+        Reader::Page
+    };
+    serve(app, id, hx, idx, &headers, q.contains_key("dl"), how).await
+}
+
+/// Who reads: a page's player, a page reading inside the file (`?peek=1`), or a LAN renderer.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reader {
+    Page,
+    Peek,
+    Renderer,
 }
 
 /// File bytes with Range support: the page's stream route and the ticket route share this.
@@ -448,8 +505,9 @@ async fn serve(
     idx: usize,
     headers: &HeaderMap,
     dl: bool,
-    renderer: bool,
+    how: Reader,
 ) -> Response {
+    let renderer = how == Reader::Renderer;
     let Some(entry) = app.store.entry(&hx) else {
         return err(StatusCode::NOT_FOUND, "unknown torrent");
     };
@@ -457,7 +515,9 @@ async fn serve(
         return err(StatusCode::NOT_FOUND, "no such file");
     };
     let fname = f.path.rsplit('/').next().unwrap_or("").to_string();
-    app.store.touch(&hx);
+    if how != Reader::Peek {
+        app.store.touch(&hx);
+    }
     let act = app.store.activity(id, idx);
 
     // A kept file is served straight from the keep directory: no torrent, no peers.
@@ -501,7 +561,11 @@ async fn serve(
         return err(StatusCode::INTERNAL_SERVER_ERROR, "seek failed");
     }
     // Register the reader, then select the file and resume the torrent if pieces are missing.
-    let tracked = Tracked::new(reader.take(n), act, kept);
+    let tracked = if how == Reader::Peek {
+        Tracked::new_peek(reader.take(n), act, kept)
+    } else {
+        Tracked::new(reader.take(n), act, kept)
+    };
     if !kept {
         let _g = app.store.ops.lock().await;
         store::apply(&app, id).await;
@@ -737,6 +801,30 @@ fn info_json(app: &App) -> Value {
         "pending": pending,
         "live": crate::settings::LIVE,
         "atStart": crate::settings::AT_START,
+        "install": install_json(app),
+        "update": update_json(app),
+    })
+}
+
+/// Where this program runs from (display only: the page cannot name a path) and start at login.
+fn install_json(app: &App) -> Value {
+    use crate::install::State;
+    let env = crate::paths::Env::current();
+    let installed = app.install == State::Installed;
+    let path = match (&app.install_target, installed) {
+        (Some(t), true) => t.display().to_string(),
+        _ => app.exe.display().to_string(),
+    };
+    let supported = installed && crate::install::autostart_supported(&env);
+    let on = supported
+        && app
+            .install_target
+            .as_deref()
+            .is_some_and(|t| crate::install::autostart_on(&env, t));
+    json!({
+        "state": app.install.name(),
+        "path": path,
+        "autostart": { "supported": supported, "on": on },
     })
 }
 
@@ -756,6 +844,20 @@ async fn settings_put(State(app): S, body: Bytes) -> Response {
             Ok(n) => n,
             Err(m) => return jerr(StatusCode::BAD_REQUEST, m),
         };
+        // start at login changes the system first; if that fails nothing is saved
+        if next.autostart != cur.autostart {
+            let env = crate::paths::Env::current();
+            let res = match &app.install_target {
+                Some(t) => crate::install::set_autostart(&env, t, next.autostart),
+                None => Err(crate::settings::AUTOSTART_LOCKED.to_string()),
+            };
+            if let Err(e) = res {
+                return jerr(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("start at login: {e}"),
+                );
+            }
+        }
         if let Err(e) = crate::settings::save(&app.store.dirs.data, &next) {
             return jerr(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -787,6 +889,7 @@ fn apply_live(app: &App, s: &crate::settings::Settings) {
     r.up_limit = s.up_limit;
     r.fetch = s.fetch;
     r.discover = s.discover;
+    r.autostart = s.autostart;
 }
 
 /// Answer first, then shut down cleanly; `main` starts the same program again (same path, same
@@ -798,6 +901,112 @@ async fn restart(State(app): S) -> Response {
         a.restart.notify_one();
     });
     (StatusCode::ACCEPTED, Json(json!({ "restarting": true }))).into_response()
+}
+
+/// `/quit`, `/update` and `/pairing/rotate` carry nothing.
+const NO_BODY_LIMIT: usize = 16;
+
+/// Answer first, then shut down as Ctrl+C does.
+async fn quit(State(app): S, body: Bytes) -> Response {
+    if !body.is_empty() {
+        return jerr(StatusCode::BAD_REQUEST, "no body");
+    }
+    let a = app.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        a.quit.notify_one();
+    });
+    (StatusCode::ACCEPTED, Json(json!({ "quitting": true }))).into_response()
+}
+
+fn update_can(app: &App) -> Result<(), &'static str> {
+    crate::update::can(
+        app.install,
+        crate::update::keys(crate::update::KEYS_FILE).len(),
+        app.store.persistent,
+    )
+}
+
+fn update_json(app: &App) -> Value {
+    app.update.lock().unwrap().to_json(update_can(app))
+}
+
+/// Start an update (update.rs), or, while one waits for playback to stop, apply it now.
+async fn update(State(app): S, body: Bytes) -> Response {
+    if !body.is_empty() {
+        return jerr(StatusCode::BAD_REQUEST, "no body");
+    }
+    if let Err(why) = update_can(&app) {
+        return jerr(StatusCode::CONFLICT, why);
+    }
+    {
+        let mut s = app.update.lock().unwrap();
+        match s.phase {
+            p if p.busy() => {}
+            crate::update::Phase::Ready => s.now = true,
+            _ => {
+                *s = crate::update::Status {
+                    phase: crate::update::Phase::Checking,
+                    ..Default::default()
+                };
+                tokio::spawn(crate::update::run(app.clone()));
+            }
+        }
+    }
+    (
+        StatusCode::ACCEPTED,
+        Json(json!({ "update": update_json(&app) })),
+    )
+        .into_response()
+}
+
+/// A new token, saved, then a restart: every page holding the old link loses the bridge, and the
+/// new process opens its pairing link on this computer.
+async fn pairing_rotate(State(app): S, body: Bytes) -> Response {
+    if !body.is_empty() {
+        return jerr(StatusCode::BAD_REQUEST, "no body");
+    }
+    let token = crate::pairing::new_token();
+    if app.store.persistent {
+        if let Err(e) = crate::pairing::save(&app.store.dirs.data, app.port, &token) {
+            return jerr(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("saving the pairing: {e}"),
+            );
+        }
+    }
+    *app.next_token.lock().unwrap() = Some(token);
+    let a = app.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        a.restart.notify_one();
+    });
+    (StatusCode::ACCEPTED, Json(json!({ "rotating": true }))).into_response()
+}
+
+/// This page's lease: replaces its last one; an empty one releases it at once. Any torrent named
+/// now or before is brought in line straight away, so a release pauses at once.
+async fn viewing(State(app): S, body: Bytes) -> Response {
+    let (client, lease) = match crate::viewers::parse(&body) {
+        Ok(x) => x,
+        Err(m) => return err(StatusCode::BAD_REQUEST, m),
+    };
+    let mut hashes: Vec<String> = lease.hashes().map(str::to_string).collect();
+    let old = app.viewers.lock().unwrap().set(now(), client, lease);
+    match old {
+        Ok(Some(o)) => hashes.extend(o.hashes().map(str::to_string)),
+        Ok(None) => {}
+        Err(m) => return err(StatusCode::CONFLICT, m),
+    }
+    hashes.sort();
+    hashes.dedup();
+    let _g = app.store.ops.lock().await;
+    for h in hashes {
+        if let Ok(id) = Id20::from_str(&h) {
+            store::apply(&app, id).await;
+        }
+    }
+    StatusCode::NO_CONTENT.into_response()
 }
 
 // ---- Plugin-facing routes. Errors are JSON `{"error": "..."}`. ----
@@ -1021,7 +1230,7 @@ async fn ticket_stream(
     let Ok(id) = Id20::from_str(&hx) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let mut res = serve(app, id, hx, idx, &headers, false, true).await;
+    let mut res = serve(app, id, hx, idx, &headers, false, Reader::Renderer).await;
     if !res.status().is_success() && res.status() != StatusCode::RANGE_NOT_SATISFIABLE {
         // No bridge error text towards the LAN.
         *res.body_mut() = Body::empty();
@@ -1711,6 +1920,90 @@ mod tests {
             status(owner, list, Method::GET).await,
             StatusCode::NOT_FOUND
         );
+    }
+
+    /// The 0.6 routes (`/viewing`, `/quit`, `/update`, `/pairing/rotate`) sit behind the same gate as
+    /// every other: the token, a loopback Host and the site's Origin (none for a plain request).
+    #[tokio::test]
+    async fn the_new_routes_need_token_host_and_origin() {
+        use tower::ServiceExt;
+        const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+        async fn gate(req: Request, next: Next) -> Response {
+            let g = Gate {
+                port: 5000,
+                lan: false,
+                site: "https://jaminb.github.io",
+                site_port: None,
+                token: TOKEN,
+            };
+            match g.check(req.headers(), req.uri().path()) {
+                Ok(()) => next.run(req).await,
+                Err(c) => c.into_response(),
+            }
+        }
+        let app = Router::new()
+            .route("/{token}/viewing", put(|| async { StatusCode::NO_CONTENT }))
+            .route("/{token}/quit", post(|| async { StatusCode::ACCEPTED }))
+            .route("/{token}/update", post(|| async { StatusCode::ACCEPTED }))
+            .route(
+                "/{token}/pairing/rotate",
+                post(|| async { StatusCode::ACCEPTED }),
+            )
+            .layer(axum::middleware::from_fn(gate));
+        let send = |m: Method, path: String, host: &'static str, origin: Option<&'static str>| {
+            let app = app.clone();
+            async move {
+                let mut b = Request::builder().method(m).uri(path).header("host", host);
+                if let Some(o) = origin {
+                    b = b.header("origin", o);
+                }
+                app.oneshot(b.body(Body::empty()).unwrap())
+                    .await
+                    .unwrap()
+                    .status()
+            }
+        };
+        let site = Some("https://jaminb.github.io");
+        for (m, route) in [
+            (Method::PUT, "viewing"),
+            (Method::POST, "quit"),
+            (Method::POST, "update"),
+            (Method::POST, "pairing/rotate"),
+        ] {
+            let good = format!("/{TOKEN}/{route}");
+            let ok = send(m.clone(), good.clone(), "127.0.0.1:5000", site).await;
+            assert!(ok.is_success(), "{route}: {ok}");
+            assert!(send(m.clone(), good.clone(), "localhost:5000", None)
+                .await
+                .is_success());
+            assert_eq!(
+                send(
+                    m.clone(),
+                    format!("/{}/{route}", "f".repeat(32)),
+                    "127.0.0.1:5000",
+                    site
+                )
+                .await,
+                StatusCode::NOT_FOUND,
+                "{route}: wrong token"
+            );
+            assert_eq!(
+                send(m.clone(), good.clone(), "evil.example:5000", site).await,
+                StatusCode::FORBIDDEN,
+                "{route}: rebinding Host"
+            );
+            assert_eq!(
+                send(
+                    m.clone(),
+                    good.clone(),
+                    "127.0.0.1:5000",
+                    Some("https://evil.example")
+                )
+                .await,
+                StatusCode::FORBIDDEN,
+                "{route}: another site"
+            );
+        }
     }
 
     #[tokio::test]

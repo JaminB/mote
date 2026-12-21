@@ -6,8 +6,10 @@
 mod api;
 mod cache;
 mod fetch;
+mod install;
 mod library;
 mod netguard;
+mod pairing;
 mod paths;
 mod plugins;
 mod remotes;
@@ -17,6 +19,8 @@ mod ssdp;
 mod store;
 mod tickets;
 mod trackers;
+mod update;
+mod viewers;
 
 use librqbit::{
     limits::LimitsConfig, DhtSessionConfig, Session, SessionOptions, SessionPersistenceConfig,
@@ -94,6 +98,20 @@ pub struct App {
     pub remotes: Option<Mutex<remotes::Remotes>>,
     /// One add at a time.
     pub remote_op: tokio::sync::Mutex<()>,
+    /// The pages' viewing leases (`PUT /viewing`), memory only.
+    pub viewers: Mutex<viewers::Viewers>,
+    /// `POST /quit` asked for: shut down as Ctrl+C does.
+    pub quit: tokio::sync::Notify,
+    /// Where this program runs from, as `install::decide` found it.
+    pub install: install::State,
+    /// The computed install path (`install::target`); `None` where there is none (Android).
+    pub install_target: Option<PathBuf>,
+    /// This program's own path, read once at start: what a restart starts again.
+    pub exe: PathBuf,
+    /// The update run (`POST /update`).
+    pub update: Mutex<update::Status>,
+    /// Set by `POST /pairing/rotate`: the token the restarted bridge uses.
+    pub next_token: Mutex<Option<String>>,
 }
 
 fn arg(name: &str) -> Option<String> {
@@ -145,7 +163,30 @@ struct Restart {
     exe: PathBuf,
     port: u16,
     token: String,
+    /// A new token (`POST /pairing/rotate`): the new process opens its pairing link.
+    open: bool,
     lock: Option<std::fs::File>,
+}
+
+/// Set only by a restart after `POST /pairing/rotate`: open the new pairing link.
+const OPEN_PAIRING: &str = "MOTE_OPEN_PAIRING";
+
+/// The process id of a bridge holding this data directory's lock, if one runs (0: unknown).
+/// Opens an existing lock file only; creates nothing.
+fn running_bridge(data: &Path) -> Option<u32> {
+    let f = std::fs::OpenOptions::new()
+        .write(true)
+        .open(data.join("lock"))
+        .ok()?;
+    if f.try_lock().is_ok() {
+        return None; // dropped at once: nobody holds it
+    }
+    Some(
+        std::fs::read_to_string(data.join(paths::PID_FILE))
+            .ok()
+            .and_then(|s| paths::parse_pid(&s))
+            .unwrap_or(0),
+    )
 }
 
 fn main() -> anyhow_free::Result {
@@ -156,19 +197,155 @@ fn main() -> anyhow_free::Result {
         );
         return Ok(());
     }
+    // Before any runtime, socket or lock: the first run of a release build installs itself and
+    // hands over, so only the installed copy ever listens (one firewall prompt, for one path).
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let env = paths::Env::current();
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let target = install::target(&env);
+    let data = paths::resolve_dirs(
+        &env,
+        &paths::DirFlags {
+            data: arg("--data-dir").map(PathBuf::from),
+            ..Default::default()
+        },
+    )
+    .ok()
+    .map(|d| d.data);
+    let facts = install::Facts {
+        debug: cfg!(debug_assertions),
+        os: env.os,
+        args: args.clone(),
+        resume: std::env::var("MOTE_RESUME")
+            .ok()
+            .and_then(|s| settings::parse_resume(&s))
+            .is_some(),
+        no_install_env: std::env::var_os("MOTE_NO_INSTALL").is_some(),
+        exe: exe.clone(),
+        target_exists: target.as_ref().is_some_and(|t| t.is_file()),
+        installed_version: target.as_deref().and_then(install::read_version),
+        target: target.clone(),
+        own_version: install::Version::own(),
+        running_pid: data.as_deref().and_then(running_bridge),
+    };
+    let state = match install::decide(&facts) {
+        install::Step::RunHere(s) => s,
+        install::Step::Uninstall => return install::uninstall(&env, &exe, facts.running_pid),
+        install::Step::HandOff => {
+            let t = facts.target.clone().unwrap_or_default();
+            println!(
+                "a newer bridge ({}) is installed; starting that one.",
+                facts
+                    .installed_version
+                    .map(|v| v.to_string())
+                    .unwrap_or_default()
+            );
+            return install::hand_off(&t, &args);
+        }
+        install::Step::Install | install::Step::Replace => {
+            let t = facts.target.clone().unwrap_or_default();
+            match install_copy(&env, &exe, &t, data.as_deref()) {
+                Ok(()) => {
+                    if let Some(pid) = facts.running_pid {
+                        println!("mote-bridge {} is installed. another bridge is running (process {pid}): restart it from the page to switch.", facts.own_version);
+                        std::thread::sleep(Duration::from_secs(10));
+                        return Ok(());
+                    }
+                    println!(
+                        "mote-bridge {} is installed for this user at {}; starting it there.",
+                        facts.own_version,
+                        t.display()
+                    );
+                    return install::hand_off(&t, &args);
+                }
+                Err(e) => {
+                    println!("Could not install the bridge ({e}); running it from here.");
+                    install::State::Portable
+                }
+            }
+        }
+    };
+    // A second copy started by hand while one runs: open the running bridge's pairing link.
+    let plain = args.iter().all(|a| a == "--no-open" || a == "--autostart");
+    if let (Some(pid), true, Some(d)) = (facts.running_pid, plain, data.as_deref()) {
+        if let Some((port, token)) = pairing::load(d) {
+            if flag("--autostart") {
+                return Ok(());
+            }
+            let site = arg("--site").unwrap_or_else(|| SITE.to_string());
+            let link = format!("{}/#b={port}.{token}", site.trim_end_matches('/'));
+            println!("A bridge is already running (process {pid}). Its pairing link:\n{link}");
+            if !flag("--no-open") {
+                open_page(&link);
+            }
+            return Ok(());
+        }
+    }
+    if state == install::State::Installed {
+        if let Some(t) = &target {
+            install::tidy(t);
+            // a program set aside by a swap may still be running for a moment
+            let t = t.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(30));
+                install::tidy(&t);
+            });
+        }
+        #[cfg(windows)]
+        if flag("--autostart") && !flag("--background") {
+            // started at login from a console program: carry on without a window
+            use std::os::windows::process::CommandExt;
+            std::process::Command::new(&exe)
+                .args(&args)
+                .arg("--background")
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn()
+                .map_err(|e| e.to_string())?;
+            return Ok(());
+        }
+    }
     let rt = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
-    let restart = rt.block_on(run());
+    let restart = rt.block_on(run(state, target, exe));
     // every task (housekeeping, librqbit's own, open file handles) ends with the runtime, before the
     // data directory lock is released: the new process must never share the cache with this one
     rt.shutdown_timeout(Duration::from_secs(10));
     if let Some(r) = restart? {
         drop(r.lock);
-        relaunch(&r.exe, r.port, &r.token)?;
+        relaunch(&r.exe, r.port, &r.token, r.open)?;
     }
     Ok(())
 }
 
-async fn run() -> Result<Option<Restart>, String> {
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// First run (or an older copy installed): copy in, note the version, start at login as saved
+/// (on unless the page turned it off).
+fn install_copy(
+    env: &paths::Env,
+    exe: &Path,
+    target: &Path,
+    data: Option<&Path>,
+) -> Result<(), String> {
+    install::copy_in(exe, target)?;
+    install::write_version(target, install::Version::own())?;
+    let on = data
+        .and_then(|d| std::fs::read(d.join(settings::FILE)).ok())
+        .and_then(|b| settings::Settings::parse_file(&b).ok())
+        .is_none_or(|s| s.autostart);
+    if install::autostart_supported(env) {
+        if let Err(e) = install::set_autostart(env, target, on) {
+            println!("Could not set start at login: {e}");
+        }
+    }
+    Ok(())
+}
+
+async fn run(
+    state: install::State,
+    install_target: Option<PathBuf>,
+    exe: PathBuf,
+) -> Result<Option<Restart>, String> {
     let site = arg("--site").unwrap_or_else(|| SITE.to_string());
     let site = site.trim_end_matches('/').to_string();
     let origin = {
@@ -190,6 +367,7 @@ async fn run() -> Result<Option<Restart>, String> {
     let locks = settings::Locks {
         lan: flag("--lan"),
         cache_limit: arg("--cache-limit").is_some(),
+        autostart: state != install::State::Installed,
     };
     let saved = if persistent {
         settings::load(&dirs.data, api::now())
@@ -208,17 +386,42 @@ async fn run() -> Result<Option<Restart>, String> {
         running.cache_limit = Some(limit); // what --cache-limit set, not what the file says
     }
 
+    if state == install::State::Installed && persistent {
+        // the start-at-login entry follows the saved setting (someone may have removed it by hand)
+        let env = paths::Env::current();
+        if let Some(t) = &install_target {
+            if install::autostart_supported(&env) && install::autostart_on(&env, t) != s.autostart {
+                if let Err(e) = install::set_autostart(&env, t, s.autostart) {
+                    eprintln!("start at login: {e}");
+                }
+            }
+        }
+    }
+
     let session = start_session(&dirs.cache, persistent, &s).await?;
 
-    let token: String = match &resume {
-        Some((_, t)) => t.clone(),
-        None => (0..2)
-            .map(|_| format!("{:016x}", rand::random::<u64>()))
-            .collect(),
+    // The pairing is remembered (pairing.json): the same token every start, and the same port when
+    // it is free, so a page stays paired across logins.
+    let saved_pair = persistent.then(|| pairing::load(&dirs.data)).flatten();
+    let token: String = match (&resume, &saved_pair) {
+        (Some((_, t)), _) | (None, Some((_, t))) => t.clone(),
+        _ => pairing::new_token(),
     };
     let bind_ip: [u8; 4] = if lan { [0, 0, 0, 0] } else { [127, 0, 0, 1] };
-    let listener = bind(bind_ip, resume.as_ref().map(|r| r.0)).await?;
+    let listener = match (&resume, &saved_pair) {
+        (Some((p, _)), _) => bind(bind_ip, Some(*p), 50).await?,
+        (None, Some((p, _))) => match bind(bind_ip, Some(*p), 1).await {
+            Ok(l) => l,
+            Err(_) => bind(bind_ip, None, 1).await?,
+        },
+        _ => bind(bind_ip, None, 1).await?,
+    };
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+    if persistent && saved_pair.as_ref() != Some(&(port, token.clone())) {
+        if let Err(e) = pairing::save(&dirs.data, port, &token) {
+            eprintln!("pairing: could not save it ({e}); the page pairs again next start");
+        }
+    }
 
     let app = Arc::new(App {
         session: session.clone(),
@@ -275,6 +478,13 @@ async fn run() -> Result<Option<Restart>, String> {
             .flatten()
             .map(Mutex::new),
         remote_op: tokio::sync::Mutex::new(()),
+        viewers: Mutex::default(),
+        quit: tokio::sync::Notify::new(),
+        install: state,
+        install_target,
+        exe,
+        update: Mutex::default(),
+        next_token: Mutex::new(None),
     });
     if persistent {
         store::reconcile(&app).await;
@@ -282,7 +492,11 @@ async fn run() -> Result<Option<Restart>, String> {
 
     let link = format!("{site}/#b={port}.{token}");
     if resume.is_some() {
-        println!("Restarted by the page, which stays paired.");
+        if std::env::var_os(OPEN_PAIRING).is_some() {
+            println!("Restarted with a new pairing: pages paired before must pair again.");
+        } else {
+            println!("Restarted by the page, which stays paired.");
+        }
         #[cfg(unix)]
         println!(
             "Ctrl+C no longer reaches this bridge from this terminal; stop it with: kill {}",
@@ -292,9 +506,12 @@ async fn run() -> Result<Option<Restart>, String> {
     if lan && !locks.lan {
         println!("LAN mode was turned on in the bridge settings (from the page).");
     }
+    let open =
+        std::env::var_os(OPEN_PAIRING).is_some() || !(flag("--no-open") || flag("--autostart"));
     println!(
-        "Mote bridge running on {}:{port}\nOpening {link}",
-        if lan { "0.0.0.0" } else { "127.0.0.1" }
+        "Mote bridge running on {}:{port}\n{} {link}",
+        if lan { "0.0.0.0" } else { "127.0.0.1" },
+        if open { "Opening" } else { "Pairing link:" }
     );
     if persistent {
         println!(
@@ -329,7 +546,7 @@ async fn run() -> Result<Option<Restart>, String> {
             Err((_, m)) => println!("\nCould not start sharing: {m}"),
         }
     }
-    if !std::env::args().any(|a| a == "--no-open") {
+    if open {
         open_page(&link);
     }
 
@@ -344,6 +561,7 @@ async fn run() -> Result<Option<Restart>, String> {
         r = server => { if let Err(e) = r { eprintln!("server: {e}"); } }
         _ = shutdown() => {}
         _ = app.restart.notified() => { restart = true; println!("Restarting…"); }
+        _ = app.quit.notified() => { println!("Quit from the page."); }
     }
     if let Some(l) = &app.library {
         l.save();
@@ -356,32 +574,47 @@ async fn run() -> Result<Option<Restart>, String> {
     if !restart {
         return Ok(None);
     }
-    // resolved while running: once this process is gone its own path is still the one it started from
-    let exe = std::env::current_exe().map_err(|e| format!("restart: {e}"))?;
+    // the path read once at start: after an update swapped the file, this is the new program; on
+    // Linux /proc/self/exe would now say "(deleted)"
+    let next = app.next_token.lock().unwrap().take();
     Ok(Some(Restart {
-        exe,
+        exe: app.exe.clone(),
         port,
-        token,
+        open: next.is_some(),
+        token: next.unwrap_or(token),
         lock,
     }))
 }
 
 /// Start this same program again, from the same path, with the arguments it was started with
-/// (never anything from the page) and the port and token, so the page stays paired.
-fn relaunch(exe: &Path, port: u16, token: &str) -> Result<(), String> {
-    std::process::Command::new(exe)
-        .args(std::env::args().skip(1).filter(|a| a != "--no-open"))
+/// (never anything from the page) and the port and token, so the page stays paired (or, after a
+/// new pairing, opens the new link).
+fn relaunch(exe: &Path, port: u16, token: &str, open: bool) -> Result<(), String> {
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(std::env::args().skip(1).filter(|a| a != "--no-open"))
         .arg("--no-open")
         .env("MOTE_RESUME", format!("{port}.{token}"))
-        .spawn()
-        .map_err(|e| format!("restart: {e}"))?;
+        .env_remove(OPEN_PAIRING);
+    if open {
+        cmd.env(OPEN_PAIRING, "1");
+    }
+    #[cfg(windows)]
+    if flag("--background") {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd.spawn().map_err(|e| format!("restart: {e}"))?;
     Ok(())
 }
 
-/// The API's listener: a fresh port, or after a restart the old one, which the previous
-/// process may still be releasing.
-async fn bind(ip: [u8; 4], port: Option<u16>) -> Result<tokio::net::TcpListener, String> {
-    let mut tries = if port.is_some() { 50 } else { 1 };
+/// The API's listener on a port of the OS's choosing, or on a given one (`tries` times, 200 ms
+/// apart: after a restart the previous process may still be releasing it).
+async fn bind(
+    ip: [u8; 4],
+    port: Option<u16>,
+    tries: u32,
+) -> Result<tokio::net::TcpListener, String> {
+    let mut tries = tries.max(1);
     loop {
         match tokio::net::TcpListener::bind(SocketAddr::from((ip, port.unwrap_or(0)))).await {
             Ok(l) => return Ok(l),
