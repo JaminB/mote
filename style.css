@@ -467,6 +467,11 @@ body.has-dock .toasts { bottom: calc(var(--dockh) + var(--s4)); }
 .speed { display: inline-flex; align-items: center; gap: var(--s2); color: var(--dim); font-size: 13px; }
 .dock .rate, .speed .rate { height: 30px; background: var(--raised); color: var(--dim); border: 1px solid var(--line); border-radius: var(--r); font: inherit; font-size: 13px; padding: 0 var(--s1); }
 .pstack > .field { max-width: 360px; }
+.about .summary { white-space: pre-line; margin: 0 0 var(--s2); }
+.dock .tt a { color: inherit; text-decoration: none; }
+.dock .tt a:hover { text-decoration: underline; }
+.chaps > summary { cursor: pointer; font-size: 20px; line-height: 1.3; font-weight: 300; padding: 0 0 var(--s3); }
+.chaps > summary:hover { color: var(--accent); }
 .summary { max-width: 70ch; line-height: 1.5; color: var(--dim); margin: var(--s2) 0; }
 .psupplied h2 .n { font-weight: 400; color: var(--faint); font-size: 13px; }
 

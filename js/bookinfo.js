@@ -1,0 +1,246 @@
+// What an audiobook is about: its summary, author and the year it was first published, looked up by title
+// and author at Open Library, with Apple's audiobook catalogue asked only for a summary Open Library lacks.
+// Only a book's title and author are ever sent, without cookies or a referrer, one book at a time, and the
+// user can turn it off. What comes back is a stranger's text: every field is checked and capped here, and
+// the page draws it as text.
+//
+// Records are kept in this browser (IndexedDB store "books", idb.js), by the catalog's book id:
+//   { v: 1, at, title, author, year?, published?, summary?, cover?, th?, page?, from?: 'openlibrary' | 'apple' }
+//   { v: 1, at, miss: 1 }   nobody knew it: asked again after RETRY_MISS
+import { slug } from './naming.js'
+
+export const STORE = 'books'
+export const INFO_LIMITS = {
+  answer: 2 << 20, // most characters read of one answer
+  summary: 2000,
+  text: 200,
+  cover: 120000, // characters of a cover's small data: URL
+  perVisit: 200, // books looked up in one visit
+  failures: 3, // in a row: the network or the site is down, leave it for this visit
+  gapMs: 1200, // between two books
+  appleGapMs: 3500, // Apple allows about 20 requests a minute
+  busyMs: 60000, // after a "too many requests"
+  timeoutMs: 20000
+}
+export const RETRY_MISS = 30 * 86400e3
+const PRUNE_AFTER = 7 * 86400e3
+export const INFO_TEXT = {
+  on: 'Summaries, authors, dates and missing covers come from Open Library and Apple Books, which are sent each audiobook\'s title and author.',
+  off: 'Summaries, authors and dates are not looked up.'
+}
+
+const OL = 'https://openlibrary.org'
+const text = (v, max) => typeof v === 'string' && v.trim() ? v.replace(/\s+/g, ' ').trim().slice(0, max) : undefined
+const year = v => Number.isInteger(v) && v >= 1000 && v <= 2999 ? v : undefined
+
+const LEAD = /^\s*\d{1,3}\s*[-–.:]\s+(?=\S)/ // "03 - Emma": a place on a shelf
+/** A title reduced to what two spellings share: no article, no subtitle, nothing in brackets. */
+export function titleKey (s) {
+  const bare = String(s ?? '').slice(0, 300).replace(LEAD, '').replace(/\s*[([][^()[\]]*[)\]]/g, ' ')
+  const main = slug(bare.split(/:\s|\s[-–—]\s/)[0]) || slug(bare) || slug(s)
+  return main.replace(/^(?:the|a|an)-(?=.)/, '')
+}
+const names = s => slug(s).split('-').filter(Boolean)
+/** The same person? The last names agree and so do the first initials ("Arthur Doyle", "Arthur C. Doyle"). */
+export function samePerson (a, b) {
+  const x = names(a); const y = names(b)
+  if (!x.length || !y.length) return false
+  const flat = n => n.join('')
+  if (flat(x) === flat(y)) return true
+  // "Doyle, Arthur" as well as "Arthur Doyle"
+  const match = (p, q) => p.at(-1) === q.at(-1) && (p.length === 1 || q.length === 1 || p[0][0] === q[0][0])
+  return match(x, y) || (/,/.test(a) && match([...x.slice(1), x[0]], y)) || (/,/.test(b) && match(x, [...y.slice(1), y[0]]))
+}
+
+const query = o => Object.entries(o).map(([k, v]) => k + '=' + encodeURIComponent(v)).join('&')
+const askTitle = t => String(t).replace(LEAD, '').replace(/\s*[([][^()[\]]*[)\]]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 150) || String(t).slice(0, 150)
+export const searchUrl = ({ title, author }) => OL + '/search.json?' + query({
+  title: askTitle(title), ...(author ? { author: String(author).slice(0, 100) } : {}), limit: 10, fields: 'key,title,author_name,first_publish_year,cover_i,edition_count'
+})
+export const appleUrl = ({ title, author }) => 'https://itunes.apple.com/search?' + query({ term: [askTitle(title), author].filter(Boolean).join(' ').slice(0, 200), media: 'audiobook', entity: 'audiobook', limit: 10 })
+export const coverUrl = id => `https://covers.openlibrary.org/b/id/${id}-M.jpg?default=false`
+
+/**
+ * The work an answer of Open Library's search means, or null. The title must agree, and the author when
+ * the library knows one. Without an author only a title that clearly belongs to one writer counts: naming
+ * the wrong one is worse than naming none.
+ */
+export function pickWork (json, { title, author }) {
+  const want = titleKey(title)
+  const docs = (Array.isArray(json?.docs) ? json.docs : []).filter(d => d && /^\/works\/OL\d{1,12}W$/.test(d.key) && Array.isArray(d.author_name) && want && titleKey(d.title) === want)
+  const n = d => Number.isFinite(d.edition_count) ? d.edition_count : 0
+  const by = who => docs.filter(d => d.author_name.some(a => samePerson(a, who))).sort((a, b) => n(b) - n(a))
+  let best
+  if (author) best = by(author)[0]
+  else {
+    best = [...docs].sort((a, b) => n(b) - n(a))[0]
+    if (!best || n(best) < 3 || docs.some(d => !d.author_name.some(a => samePerson(a, best.author_name[0])) && n(d) * 4 > n(best))) return null
+  }
+  if (!best) return null
+  const out = { key: best.key, title: text(best.title, INFO_LIMITS.text), author: text(author ? best.author_name.find(a => samePerson(a, author)) : best.author_name[0], INFO_LIMITS.text) }
+  const y = year(best.first_publish_year); if (y) out.year = y
+  if (Number.isInteger(best.cover_i) && best.cover_i > 0) out.cover = best.cover_i
+  return out
+}
+
+const ENTITY = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', mdash: '—', ndash: '–', hellip: '…', rsquo: '’', lsquo: '‘', rdquo: '”', ldquo: '“', eacute: 'é' }
+/** Site text (HTML or Open Library's markdown) as plain paragraphs, cut at a word. */
+export function cleanSummary (v) {
+  if (v && typeof v === 'object') v = v.value
+  if (typeof v !== 'string') return undefined
+  let s = v.slice(0, 20000).replace(/\r/g, '')
+    .replace(/<br\s*\/?>|<\/p>/gi, '\n').replace(/<[^<>]{0,500}>/g, '')
+    .replace(/&(#x?[0-9a-f]{1,6}|[a-z]{2,8});/gi, (m, e) => {
+      if (e[0] !== '#') return Object.hasOwn(ENTITY, e.toLowerCase()) ? ENTITY[e.toLowerCase()] : m
+      const n = /^#x/i.test(e) ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10)
+      return n >= 32 && n <= 0x10ffff && !(n >= 0xd800 && n <= 0xdfff) ? String.fromCodePoint(n) : ''
+    })
+  // Open Library: what follows a rule is a list of editions; links are [words][1] or [words](address)
+  s = s.split(/\n[ \t]*(?:-{4,}|\*{3,}|_{4,})/)[0]
+    .replace(/\(\[[^[\]]{0,200}\]\[\d{1,3}\]\)/g, '').replace(/^[ \t]*\[\d{1,3}\]:.*$/gm, '')
+    .replace(/\[([^[\]]{1,300})\](?:\[\d{1,3}\]|\([^()\s]{1,500}\))/g, '$1').replace(/\*\*?([^*\n]{1,300})\*\*?/g, '$1')
+    .replace(/[ \t]+/g, ' ').replace(/ ?\n ?/g, '\n').replace(/\n{2,}/g, '\n\n').trim()
+  if (s.length < 20) return undefined // "TBD", "Novel": says nothing
+  if (s.length <= INFO_LIMITS.summary) return s
+  s = s.slice(0, INFO_LIMITS.summary - 1)
+  return s.slice(0, Math.max(s.lastIndexOf(' '), 1)).trimEnd() + '…'
+}
+
+/** A work's own page at Open Library -> { summary?, published? } (the date as printed: "August 1965"). */
+export function readWork (json, y) {
+  const out = {}
+  const summary = cleanSummary(json?.description)
+  if (summary) out.summary = summary
+  const date = text(json?.first_publish_date, 30)
+  // only a date that says more than the year, and agrees with it
+  if (date && y && date.includes(String(y)) && date !== String(y)) out.published = date
+  return out
+}
+
+/** The matching audiobook in Apple's answer -> { summary?, author, title } or null. */
+export function pickApple (json, { title, author }) {
+  if (!author) return null // a title alone names too many books there
+  const want = titleKey(title)
+  const hit = (Array.isArray(json?.results) ? json.results : []).find(r => r && titleKey(r.collectionName) === want && want &&
+    String(r.artistName || '').split(/\s*(?:&|,|\band\b)\s*/).some(a => samePerson(a, author)) && cleanSummary(r.description))
+  return hit ? { title: text(hit.collectionName, INFO_LIMITS.text), author: text(author, INFO_LIMITS.text), summary: cleanSummary(hit.description) } : null
+}
+
+const RECORD = { title: 'text', author: 'text', published: 'text', year: 'year', cover: 'id', th: 'pic', summary: 'summary', page: 'page', from: 'from' }
+/** A stored record, checked again on the way out; null for anything else. */
+export function recordOf (r) {
+  if (!r || typeof r !== 'object' || r.v !== 1 || !Number.isFinite(r.at)) return null
+  if (r.miss) return { v: 1, at: r.at, miss: 1 }
+  const out = { v: 1, at: r.at }
+  for (const [k, kind] of Object.entries(RECORD)) {
+    const v = r[k]
+    if (kind === 'text') { const t = text(v, INFO_LIMITS.text); if (t) out[k] = t } else if (kind === 'year') { if (year(v)) out[k] = v } else if (kind === 'id') { if (Number.isInteger(v) && v > 0) out[k] = v } else if (kind === 'pic') { if (typeof v === 'string' && v.length <= INFO_LIMITS.cover && /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(v)) out[k] = v } else if (kind === 'summary') { if (typeof v === 'string' && v) out[k] = v.slice(0, INFO_LIMITS.summary) } else if (kind === 'page') { if (/^https:\/\/openlibrary\.org\/works\/OL\d{1,12}W$/.test(v)) out[k] = v } else if (v === 'openlibrary' || v === 'apple') out[k] = v
+  }
+  return out
+}
+
+/** Does this catalog book need looking up? One a source described in full does not. */
+export const wantsInfo = b => !!slug(b?.title) && !(b.about?.summary && b.year && b.author)
+
+/**
+ * The lookups. get(url) -> { status, json }: one request (httpGet below). store: { get, put, del, keys }
+ * over the "books" store, or null for this visit only. cover(url) -> a small JPEG data: URL or null, asked
+ * only for a book without a picture of its own. enabled(): the user's setting. onChange(id): a
+ * record arrived. sleep(ms) and now() are the clock.
+ */
+export function createBookInfo ({ get, cover = async () => null, store = null, enabled = () => true, onChange = () => {}, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), now = Date.now, limits = INFO_LIMITS } = {}) {
+  const records = new Map()
+  const pending = new Map() // id -> { title, author }
+  const tried = new Set()
+  let running = null; let failures = 0; let done = 0; let appleAt = -Infinity
+
+  const fresh = id => { const r = records.get(id); return !!r && !(r.miss && now() - r.at > RETRY_MISS) }
+
+  async function ask (url) {
+    const r = await get(url)
+    if (r.status === 429 || r.status === 403 || r.status === 503) throw Object.assign(new Error('busy'), { busy: true })
+    if (r.status === 404) return null
+    if (r.status !== 200) throw new Error('answered ' + r.status)
+    return r.json
+  }
+
+  async function apple (b) {
+    const wait = appleAt + limits.appleGapMs - now()
+    if (wait > 0) await sleep(wait)
+    appleAt = now()
+    // an extra: Apple being busy or down costs the summary, not the record
+    try { return pickApple(await ask(appleUrl(b)), b) } catch { return undefined }
+  }
+
+  async function lookup (b) {
+    const work = pickWork(await ask(searchUrl(b)), b)
+    const rec = { v: 1, at: now() }
+    if (work) {
+      const { key, ...rest } = work
+      Object.assign(rec, rest, { page: OL + key, from: 'openlibrary' }, readWork(await ask(OL + key + '.json'), work.year))
+    }
+    if (!rec.summary) {
+      const hit = await apple({ title: b.title, author: b.author || rec.author })
+      if (hit) { rec.summary = hit.summary; rec.author ||= hit.author; rec.title ||= hit.title; rec.from = 'apple' } else if (hit === undefined && !work) throw new Error('no answer')
+    }
+    if (rec.cover && b.bare) { const th = await cover(coverUrl(rec.cover)).catch(() => null); if (th) rec.th = th }
+    return rec.from ? rec : { v: 1, at: rec.at, miss: 1 }
+  }
+
+  async function run () {
+    while (pending.size && enabled() && failures < limits.failures && done < limits.perVisit) {
+      const [id, b] = pending.entries().next().value
+      pending.delete(id)
+      if (fresh(id)) continue
+      done++
+      try {
+        const rec = recordOf(await lookup(b))
+        failures = 0
+        tried.add(id)
+        records.set(id, rec)
+        try { await store?.put(id, rec) } catch { /* storage full: known for this visit */ }
+        if (!rec.miss) onChange(id)
+      } catch (err) {
+        failures++
+        if (err.busy) { done--; pending.set(id, b); await sleep(limits.busyMs) } else tried.add(id) // next visit
+      }
+      if (pending.size) await sleep(limits.gapMs)
+    }
+  }
+  const pump = () => { running ||= run().finally(() => { running = null }); return running }
+
+  return {
+    /** Read what is stored. Records that are not ours are ignored. */
+    async load () {
+      try { for (const id of await store?.keys() || []) { const r = recordOf(await store.get(id)); if (r) records.set(id, r) } } catch { /* none, then */ }
+    },
+    /** What is known about a book, or null. */
+    get: id => { const r = records.get(id); return r && !r.miss ? r : null },
+    /** Look up these catalog books, those not known yet. -> resolves when the queue is empty. */
+    want (books, { unknownAuthor = '' } = {}) {
+      for (const b of books) {
+        if (tried.has(b.id) || pending.has(b.id) || fresh(b.id) || !wantsInfo(b)) continue
+        pending.set(b.id, { title: b.title, author: b.author === unknownAuthor ? '' : b.author, bare: !b.th })
+      }
+      return pump()
+    },
+    /** This one is on screen: it goes first. */
+    first (id) { const b = pending.get(id); if (!b) return false; const rest = [...pending]; pending.clear(); pending.set(id, b); for (const [k, v] of rest) pending.set(k, v); return true },
+    /** Forget records of books that left the library a while ago. */
+    async prune (ids) {
+      for (const [id, r] of [...records]) if (!ids.has(id) && now() - r.at > PRUNE_AFTER) { records.delete(id); try { await store?.del(id) } catch { /* next time */ } }
+    },
+    stop () { pending.clear() },
+    get size () { return pending.size }
+  }
+}
+
+/** One request: no cookies, no referrer, a time limit, a cap on what is read. fetch: the browser's. */
+export async function httpGet (url, fetch, limits = INFO_LIMITS) {
+  const res = await fetch(url, { credentials: 'omit', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(limits.timeoutMs) })
+  if (res.status !== 200) return { status: res.status, json: null }
+  if (+res.headers.get('content-length') > limits.answer) throw new Error('answer too long')
+  const body = await res.text()
+  if (body.length > limits.answer) throw new Error('answer too long')
+  return { status: 200, json: JSON.parse(body) }
+}

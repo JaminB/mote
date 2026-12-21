@@ -70,10 +70,10 @@ export function defaultSeason (show) {
   return next ? next.item.season : show.seasons[0]?.n
 }
 
-// Continue subtitle: "S02 E07 · 23 min left", "next up · S02 E08" or "chapter 3 of 12 · 4h 2m left"
+// Continue subtitle: "S02 E07 · 23 min left", "next up · S02 E08" or "4h 2m left"
 export function deckLine (x) {
   if (x.kind === 'movie') return fmtRemaining(x.t, x.d) || 'in progress'
-  if (x.kind === 'book') return join([chapterOf(x.item, x.chapter.n), x.left ? fmtDuration(x.left) + ' left' : '']) || 'in progress'
+  if (x.kind === 'book') return x.left ? fmtDuration(x.left) + ' left' : heardPct(x.item) || 'in progress'
   if (x.next) return 'next up · ' + episodeCode(x.item)
   return join([episodeCode(x.item), fmtRemaining(x.t, x.d)])
 }
@@ -83,16 +83,18 @@ export function albumLine (al) {
   return join([al.artist, al.year, plural(al.tracks.length, 'track'), fmtDuration(al.dur)])
 }
 
-const chapterOf = (b, n) => b.chapters.length > 1 ? `chapter ${n} of ${b.chapters.length}` : ''
 const knownAuthor = b => b.author === UNKNOWN_AUTHOR ? '' : b.author
 
 // "Dune Chronicles, book 2"
 export const seriesLine = b => b.series ? b.series + (b.seriesIndex != null ? ', book ' + b.seriesIndex : '') : ''
 
-// "Jane Austen · read by Karen Savage · 1815 · 55 chapters · 15h 42m"
+// "Jane Austen · read by Karen Savage · 1815 · 15h 42m". How many files it came in is not said.
 export function bookLine (b) {
-  return join([knownAuthor(b), b.narrator && 'read by ' + b.narrator, b.year, b.chapters.length > 1 && plural(b.chapters.length, 'chapter'), fmtDuration(b.dur)])
+  return join([knownAuthor(b), b.narrator && 'read by ' + b.narrator, publishedOf(b), fmtDuration(b.dur)])
 }
+
+// "August 1965" when that is known and agrees with the year shown, else the year
+const publishedOf = b => b.info?.published?.includes(String(b.year)) ? b.info.published : b.year
 
 // Tile subtitle: the author, and how far the listener is
 export function bookTileLine (b) {
@@ -100,17 +102,16 @@ export function bookTileLine (b) {
 }
 const heardPct = b => b.progress.started && !b.progress.finished && b.progress.done >= 0.01 ? Math.min(99, Math.round(b.progress.done * 100)) + '%' : ''
 
-// "43% heard · chapter 3 of 12 · 4h 2m left"; empty before the book is started
+// "43% · 4h 2m left"; empty before the book is started
 export function heardLine (b) {
   const p = b.progress
   if (!p.started) return ''
   if (p.finished) return 'finished'
-  const pct = heardPct(b)
-  return join([pct && pct + ' heard', chapterOf(b, p.at + 1), p.left ? fmtDuration(p.left) + ' left' : '']) || 'started'
+  return join([heardPct(b), p.left ? fmtDuration(p.left) + ' left' : '']) || 'started'
 }
 
-// A recording among a book's several: "55 chapters · 15h 42m · MP3"
-export const recordingLine = v => join([plural(v.chapters.length, v.chapters.length > 1 ? 'chapter' : 'file'), fmtDuration(v.dur), v.ext])
+// A recording among a book's several: "read by Karen Savage · 15h 42m · MP3"
+export const recordingLine = v => join([v.narrator && 'read by ' + v.narrator, fmtDuration(v.dur), v.ext])
 
 // What the player says under the title: whose track, from what album; whose book, which one
 export const playingLine = m => join(m.type === 'chapter' ? [m.author, m.book] : [m.artist, m.album])

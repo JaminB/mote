@@ -802,12 +802,14 @@ export function setThumb (h, idx, dataUrl) {
 }
 
 // Called every few seconds during playback, so it saves quietly; finishing a file is a change.
-export function setProgress (h, idx, t, d) {
+// tail: how close to its end this file counts as heard (books.js chapterTail: a book's files run on into
+// each other, so only the last one has credits to skip).
+export function setProgress (h, idx, t, d, { tail = null } = {}) {
   const e = items.get(h); if (!e || !finite(t)) return
   e.pos = e.pos || {}
   // a tenth of an hour-long chapter, or of a book in one file, is far more than end credits
   const near = t >= WATCHED_RATIO * d && (e.files?.[idx]?.m?.type !== 'chapter' || d - t <= CHAPTER_TAIL)
-  if (d > 0 && (near || t > d - TAIL)) {
+  if (d > 0 && (tail != null ? t >= d - tail : near || t > d - TAIL)) {
     delete e.pos[idx]
     e.w = e.w || {}
     e.w[idx] = sec()

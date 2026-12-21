@@ -49,9 +49,15 @@ a v2 library and replaces it with an empty one the next time it saves.
 Audiobooks have their own section beside movies, shows and music, filled by the same rules: file and folder
 names, embedded tags, and what a source supplied. An `.m4b`, a name or genre that says audiobook, LibriVox file
 names, a folder of numbered chapters or a set of very long untagged files is a book; anything misread can be
-switched with **edit** on the album or the book. Names such as `Author/Series/02 - Title/`, `Author - Title
-(Series #2)` and `Author - Title (read by Reader)` fill in the rest. A book resumes where you stopped, and keeps
-a playback speed of its own. Chapters marked inside a single file are not read.
+switched with **edit** on the album or the book. A book split over many files is shown and played as one: one
+length, one seek bar, one place; its files are listed in **files**, and chapters with names on the book's page. Names such as `Author/Series/02 - Title/`, `Author - Title
+(Series #2)` and `Author - Title (read by Reader)` fill in the rest. A book resumes where you stopped, from
+**continue listening** or its own page, and keeps a playback speed of its own. Chapters marked inside a single
+file are not read.
+
+Summaries, authors, publication dates and missing covers are looked up at Open Library, with Apple Books for
+summaries it lacks. They are sent each audiobook's title and author; the audiobooks page has a switch to turn
+this off.
 
 ## Plugins
 Plugins add search sources, tabs and media types: zip files, or folders in a git

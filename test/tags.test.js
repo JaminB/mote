@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { readRange, readTags, thumbnail, TAG_KEYS, TAG_LIMITS, ShortRead, fileReader, readerFor, parseFlac, oggComments, parseOggComments, parseId3 } from '../js/tags.js'
+import { readRange, readTags, thumbnail, TAG_KEYS, TAG_LIMITS, ShortRead, fileReader, readerFor, parseFlac, oggComments, parseOggComments, parseId3, mp3Duration } from '../js/tags.js'
 
 const fileOf = (name, bytes) => ({
   name, length: bytes.length,
@@ -330,5 +330,43 @@ describe('fileReader', () => {
     const slow = { length: 100, stream: () => new Blob([new Uint8Array(3)]).stream() }
     await expect(fileReader(slow)(0, 10)).rejects.toBeInstanceOf(ShortRead)
     await expect(readTags({ ...slow, name: 'a.mp3' })).rejects.toMatchObject({ name: 'ShortRead' })
+  })
+})
+
+describe('readTags: how long an MP3 is', () => {
+  // an MPEG 1 layer III frame header: 64 kbit/s (5), 44100 Hz, mono; the frame is 208 bytes
+  const frame = (rate = 5, b1 = 0xfb, mode = 0xc0) => { const f = new Uint8Array(208); f.set([0xff, b1, rate << 4, mode]); return f }
+  const u32 = n => [n >>> 24, (n >>> 16) & 255, (n >>> 8) & 255, n & 255]
+  it('by its constant bit rate', () => {
+    const b = concat([frame(), frame(), frame()])
+    expect(mp3Duration(b, 8000 * 60)).toBe(60)
+    expect(mp3Duration(concat([new Uint8Array(10), b]), 8000 * 60 + 10)).toBe(60)
+  })
+  it('by the count an encoder left (Xing, Info, VBRI)', () => {
+    const x = frame(); x.set(enc('Xing'), 21); x.set([0, 0, 0, 1], 25); x.set(u32(44100), 29)
+    expect(mp3Duration(concat([x, frame()]), 1)).toBe(1152)
+    const v = frame(); v.set(enc('VBRI'), 36); v.set(u32(44100), 50)
+    expect(mp3Duration(concat([v, frame()]), 1)).toBe(1152)
+  })
+  it('MPEG 2 at half the rate', () => {
+    // 64 kbit/s is entry 8 there, 22050 Hz: 208 bytes a frame, 576 samples
+    const f = frame(8, 0xf3); const x = frame(8, 0xf3); x.set(enc('Info'), 13); x.set([0, 0, 0, 1], 17); x.set(u32(22050), 21)
+    expect(mp3Duration(concat([f, f]), 8000 * 9)).toBe(9)
+    expect(mp3Duration(concat([x, f]), 1)).toBe(576)
+  })
+  it('nothing for bytes that only look like a frame', () => {
+    expect(mp3Duration(concat([frame(), new Uint8Array(300)]), 9e9)).toBeUndefined()
+    for (const f of [frame(0), frame(15), frame(5, 0xeb), frame(5, 0xfd)]) expect(mp3Duration(concat([f, f]), 9e9)).toBeUndefined()
+    expect(mp3Duration(new Uint8Array(0), 5)).toBeUndefined()
+  })
+  it('is learned with the tags or without any, and a cap reached there keeps the tags', async () => {
+    const body = concat(Array.from({ length: 40 }, () => frame()))
+    const tagged = concat([id3([id3Frame('TIT2', text('T'))]), body])
+    expect(await readTags(fileOf('a.mp3', tagged))).toMatchObject({ title: 'T', dur: body.length / 8000 })
+    expect(await readTags(fileOf('a.mp3', body))).toEqual({ dur: body.length / 8000 })
+    const f = fileOf('a.mp3', tagged); const real = fileReader(f)
+    const failing = name => ({ read: (s, l) => l >= 4000 ? Promise.reject(Object.assign(new Error('x'), { name })) : real(s, l) })
+    expect(await readTags(f, failing('PeekLimit'))).toMatchObject({ title: 'T' })
+    await expect(readTags(f, failing('ShortRead'))).rejects.toThrow('x')
   })
 })

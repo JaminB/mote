@@ -8,10 +8,11 @@
 // there (file lists, thumbnails) are never touched, and a database a newer page upgraded further
 // opens here as it is instead of failing with a VersionError.
 import { STORES as DETAIL_STORES } from './detail.js'
+import { STORE as BOOKS } from './bookinfo.js'
 
 export const DB_NAME = 'mote'
 export const PLUGIN_STORES = ['plugins', 'pdata', 'pmeta'] // plugin-store.js
-export const STORES = [...DETAIL_STORES, ...PLUGIN_STORES]
+export const STORES = [...DETAIL_STORES, ...PLUGIN_STORES, BOOKS]
 
 export function openIdb (factory = globalThis.indexedDB, { name = DB_NAME, timeout = 3000, stores = STORES } = {}) {
   if (!factory?.open) return Promise.resolve(null)

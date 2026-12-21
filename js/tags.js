@@ -10,7 +10,8 @@ export const TAG_LIMITS = {
   flac: 4 << 20, // most of them read
   oggFirst: 64 * 1024,
   ogg: 2 << 20, // the comment packet, base64 picture included
-  oggPages: 512
+  oggPages: 512,
+  mp3: 4096 // the first frames, for the running time
 }
 
 const dec = (bytes, enc) => {
@@ -128,6 +129,43 @@ export function parseId3 (b) {
     }
   }
   return out
+}
+
+const MP3_RATES = {
+  1: [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320], // MPEG 1 layer III, kbit/s
+  2: [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160] // MPEG 2 and 2.5
+}
+const MP3_HZ = [44100, 48000, 32000]
+function mp3Frame (b, o) {
+  if (b[o] !== 0xff || (b[o + 1] & 0xe0) !== 0xe0) return null
+  const ver = (b[o + 1] >> 3) & 3 // 3: MPEG 1, 2: MPEG 2, 0: MPEG 2.5
+  if (ver === 1 || ((b[o + 1] >> 1) & 3) !== 1) return null // layer III only
+  const kbps = MP3_RATES[ver === 3 ? 1 : 2][b[o + 2] >> 4]
+  const hz = MP3_HZ[(b[o + 2] >> 2) & 3] / (ver === 3 ? 1 : ver === 2 ? 2 : 4)
+  if (!kbps || !hz) return null
+  const samples = ver === 3 ? 1152 : 576
+  const mono = b[o + 3] >> 6 === 3
+  return { kbps, hz, samples, bytes: Math.floor(samples / 8 * kbps * 1000 / hz) + ((b[o + 2] >> 1) & 1), side: ver === 3 ? (mono ? 17 : 32) : (mono ? 9 : 17) }
+}
+/**
+ * Seconds of an MP3 from its first bytes after the tag and the size of its audio: counted by the encoder
+ * (a Xing / Info or VBRI header), else by its constant bit rate. undefined when no frame is found.
+ */
+export function mp3Duration (b, audioBytes) {
+  for (let o = 0; o + 4 <= b.length; o++) {
+    const f = mp3Frame(b, o)
+    if (!f) continue
+    // a frame follows a frame: two bytes that only look like one do not count
+    if (o + f.bytes + 4 <= b.length && !mp3Frame(b, o + f.bytes)) continue
+    const at = o + 4 + f.side
+    const word = p => String.fromCharCode(...b.subarray(p, p + 4))
+    let frames = 0
+    if (/^(?:Xing|Info)$/.test(word(at)) && at + 12 <= b.length && b[at + 7] & 1) frames = be32(b, at + 8)
+    else if (word(o + 36) === 'VBRI' && o + 54 <= b.length) frames = be32(b, o + 50)
+    const s = frames ? frames * f.samples / f.hz : (audioBytes - o) / (f.kbps * 125)
+    return s > 0 ? s : undefined
+  }
+  return undefined
 }
 
 // Vorbis comments (FLAC block 4, Ogg's comment packet) from offset o. Returns the offset after them.
@@ -298,9 +336,15 @@ export async function readTags (file, { read = fileReader(file) } = {}) {
   const head = await read(0, 10)
   if (head.length < 10) return null
   if (head[0] === 0x49 && head[1] === 0x44 && head[2] === 0x33) {
-    const r = parseId3(await read(0, Math.min(10 + syncsafe(head, 6), TAG_LIMITS.id3)))
+    const end = 10 + syncsafe(head, 6)
+    const r = parseId3(await read(0, Math.min(end, TAG_LIMITS.id3)))
     // FLAC with an ID3 tag in front is rare and not worth a second walk
+    if (r && kind === 'id3') await withLength(r, read, end, size)
     return r
+  }
+  if (kind === 'id3') {
+    const r = await withLength({}, read, 0, size)
+    return r.dur ? r : null
   }
   if (kind !== 'flac') return null
   let n = Math.min(size, TAG_LIMITS.flacFirst)
@@ -315,6 +359,17 @@ export async function readTags (file, { read = fileReader(file) } = {}) {
     const joined = new Uint8Array(n + tail.length); joined.set(buf); joined.set(tail, n)
     buf = joined; n = next
   }
+}
+
+// An MP3 says nothing of its length in its tags: read its first frames too. A cap reached here (a cover
+// that took the file's allowance) costs the length, never the tags already read; slow peers still throw.
+async function withLength (r, read, at, size) {
+  if (at >= size) return r
+  let b
+  try { b = await read(at, Math.min(TAG_LIMITS.mp3, size - at)) } catch (err) { if (err?.name === 'PeekLimit') return r; throw err }
+  const dur = mp3Duration(b, size - at)
+  if (dur) r.dur = dur
+  return r
 }
 
 // Shrink a picture blob into a small JPEG data-URL that is cheap to keep.

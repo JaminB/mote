@@ -1200,6 +1200,13 @@ describe('library: audiobooks', () => {
     expect(lib.get(H(1)).files[0].m).toMatchObject({ book: 'Emma', author: 'Jane Austen' })
     expect(lib.get(H(1)).files[0].m.series).toBe(undefined)
   })
+  it('a file in the middle of a book is heard only at its very end', () => {
+    lib.upsert(H(1), { n: 'b', files })
+    lib.setProgress(H(1), 0, 3570, 3600, { tail: 2 })
+    expect(lib.get(H(1)).pos[0].slice(0, 2)).toEqual([3570, 3600])
+    lib.setProgress(H(1), 0, 3599, 3600, { tail: 2 })
+    expect([lib.get(H(1)).pos[0], !!lib.get(H(1)).w[0]]).toEqual([undefined, true])
+  })
   it('a long chapter is heard a minute from its end, not a tenth', () => {
     lib.upsert(H(1), { n: 'Emma', files: [{ p: 'Emma.m4b', l: 1 }] })
     lib.setProgress(H(1), 0, 36000, 39600) // an hour to go
