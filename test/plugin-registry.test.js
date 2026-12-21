@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { contributions, claimOf, leaves, entrySig, toClassify, classifyInput, claimsFrom, remember, memoMoved, CONTRIBUTION_POINTS, RESERVED_POINTS } from '../js/plugin-registry.js'
+import { subtitlePlugins, contributions, claimOf, leaves, entrySig, toClassify, classifyInput, claimsFrom, remember, memoMoved, CONTRIBUTION_POINTS, RESERVED_POINTS } from '../js/plugin-registry.js'
 
 const c = (over = {}) => ({ search: [], tabs: [], media: [], settings: [], actions: [], ...over })
 const plug = (id, contributes, { enabled = true, state = 'idle' } = {}) => ({ state, rec: { id, name: id.toUpperCase(), enabled, manifest: { contributes } } })
@@ -21,6 +21,14 @@ describe('plugin-registry: contributions', () => {
     expect(out.actions).toEqual([{ pid: 'a.x', name: 'A.X', id: 'act', label: 'A', on: 'torrent' }])
     expect(CONTRIBUTION_POINTS).toContain('media')
     expect(RESERVED_POINTS).toEqual(['cast'])
+  })
+})
+
+describe('plugin-registry: subtitles', () => {
+  it('names the plugins whose subtitles may stay on the video', () => {
+    const p = (id, permissions, over) => { const x = plug(id, c(), over); x.rec.granted = { permissions }; return x }
+    const S = ['player.subtitles']
+    expect([...subtitlePlugins([p('a.x', S), p('b.x', S, { enabled: false }), p('c.x', S, { state: 'invalid' }), p('d.x', ['ui']), p('e.x', S, { state: 'crashed' })])]).toEqual(['a.x', 'e.x'])
   })
 })
 

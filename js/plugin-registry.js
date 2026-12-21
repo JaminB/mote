@@ -14,6 +14,12 @@ import { retired } from './plugin-manifest.js'
 export const CONTRIBUTION_POINTS = ['search', 'tabs', 'media', 'settings', 'actions']
 export const RESERVED_POINTS = ['cast'] // documented seam; no plugin can contribute one yet
 
+// a retired one adds nothing in any state, also while its removal is pending
+const contributing = p => p.rec.enabled && p.state !== 'invalid' && !retired(p.rec.id)
+
+/** Ids of the plugins whose subtitles may stay on the video: on, sound, and still granted it. */
+export const subtitlePlugins = plugins => new Set(plugins.filter(p => contributing(p) && p.rec.granted.permissions.includes('player.subtitles')).map(p => p.rec.id))
+
 /**
  * plugins: [{ rec, state }] in install order (plugin-host list()). Only enabled plugins whose package
  * checked out contribute anything. -> { tabs, search, media, actions }, each entry carrying pid + name.
@@ -21,8 +27,7 @@ export const RESERVED_POINTS = ['cast'] // documented seam; no plugin can contri
 export function contributions (plugins) {
   const out = { tabs: [], search: [], media: [], actions: [] }
   for (const p of plugins) {
-    // a retired one adds nothing in any state, also while its removal is pending
-    if (!p.rec.enabled || p.state === 'invalid' || retired(p.rec.id)) continue
+    if (!contributing(p)) continue
     const { id, name, manifest } = p.rec
     const c = manifest.contributes
     for (const t of c.tabs) out.tabs.push({ pid: id, name, id: t.id, label: t.label })

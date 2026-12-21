@@ -11,6 +11,8 @@ import { run as runExtract, links as runLinks, text as runText } from './plugin-
 import { API_LEVEL } from './plugin-manifest.js'
 import { pluginPathOk } from './routes.js'
 import { reduceMagnet, reduceLink, plainName, LINK_NAME_MAX } from './plugin-page.js'
+import { SUB_LIMITS, parseSubtitles, langTag } from './subtitles.js'
+import { cutText } from './source-fields.js'
 
 export const PARSE_BUDGET = { ms: 1000, window: 5000 } // a fifth of the main thread at most, per plugin
 const perfNow = () => globalThis.performance?.now?.() ?? Date.now()
@@ -19,12 +21,13 @@ export const API_LIMITS = { annotation: 4096, query: 200, results: 100, toastTex
 // Side effects a plugin may cause on its own, per plugin (counted in a sliding window).
 export const BUDGETS = {
   add: [[20, 60 * 1000], [200, 24 * 60 * 60 * 1000]], // library.add: 20 a minute, 200 a day
-  cache: [[10, 60 * 1000], [100, 60 * 60 * 1000]] // cache.warm / cache.keep
+  cache: [[10, 60 * 1000], [100, 60 * 60 * 1000]], // cache.warm / cache.keep
+  subtitles: [[10, 60 * 1000]] // player.subtitles.set: each one is parsed on the main thread
 }
 
 /**
  * A user press inside a plugin's own tab, search results or item action grants that plugin one call
- * that starts something visible (open, play, navigate, warm or keep), for ACTIVATION_MS. The host grants
+ * that starts something visible (open, play, navigate, warm, keep or subtitles), for ACTIVATION_MS. The host grants
  * it when it hands the press to the plugin; the call that uses it consumes it. A plugin running in the
  * background never holds one, so it cannot open torrents, start playback or move the page by itself.
  */
@@ -144,6 +147,8 @@ export function buildApi (plugin, deps) {
   const player = name => (...a) => deps.player[name](...a)
   const adds = createBudget(BUDGETS.add, deps.now)
   const caches = createBudget(BUDGETS.cache, deps.now)
+  const subs = createBudget(BUDGETS.subtitles, deps.now)
+  const offsetOf = s => { if (!Number.isFinite(s) || Math.abs(s) > SUB_LIMITS.offset) throw bad(`offset must be seconds, at most ${SUB_LIMITS.offset} either way`); return s }
   // calls that start something visible need a fresh press in the plugin's own UI (createActivation)
   const pressed = what => { if (!deps.activation?.take(id)) throw new PluginError('activation', `${what} only right after the user presses something in this plugin`) }
   // main-thread time spent parsing for this plugin: at most PARSE_BUDGET.ms in any PARSE_BUDGET.window
@@ -155,6 +160,8 @@ export function buildApi (plugin, deps) {
     const t0 = (deps.perfNow || perfNow)()
     try { return fn(...a) } finally { parseSpent.push([t, (deps.perfNow || perfNow)() - t0]) }
   }
+
+  const readSubtitles = parsing(parseSubtitles)
 
   async function cacheMode (h, i, mode) {
     entry(h)
@@ -287,6 +294,41 @@ export function buildApi (plugin, deps) {
     },
     'player.next': { perm: 'player.control', fn: () => { pressed('next works'); return deps.player.next() } },
     'player.prev': { perm: 'player.control', fn: () => { pressed('prev works'); return deps.player.prev() } },
+
+    'player.subtitles.set': {
+      perm: 'player.subtitles',
+      fn: track => {
+        if (!isObj(track)) throw bad('set needs { h, i, text, label }')
+        const { h, i, text, label, lang } = track
+        hash(h)
+        index(i)
+        if (typeof text !== 'string') throw bad('text must be the subtitles, as SRT or WebVTT')
+        const words = typeof label === 'string' ? cutText(plainName(label), SUB_LIMITS.label).trim() : ''
+        if (!words) throw bad('label must say what these subtitles are')
+        const offset = offsetOf(track.offset ?? 0)
+        // the file the plugin fetched them for: the user may be watching another by now
+        const now = deps.player.subtitles.current()
+        if (!now || now.h !== h || now.i !== i) throw new PluginError('not-found', 'that video is not the one playing now')
+        pressed('subtitles work')
+        if (!subs.spend()) throw new PluginError('limit', 'too many subtitles; at most 10 a minute')
+        // the plugin's text goes no further than this: the page gets cues, and writes its own file
+        let read
+        try { read = readSubtitles(text) } catch (err) { throw new PluginError('limit', err.message) }
+        if (!read.cues.length) throw bad('no subtitles could be read from that text')
+        if (!deps.player.subtitles.set(id, { cues: read.cues, label: words, lang: langTag(lang), offset })) throw new PluginError('limit', `at most ${SUB_LIMITS.tracks} plugins can show subtitles at once`)
+        return { cues: read.cues.length, dropped: read.dropped }
+      }
+    },
+    'player.subtitles.offset': {
+      perm: 'player.subtitles',
+      fn: s => {
+        offsetOf(s)
+        pressed('subtitles work')
+        if (!deps.player.subtitles.offset(id, s)) throw new PluginError('not-found', 'this plugin has no subtitles on the video')
+        return true
+      }
+    },
+    'player.subtitles.clear': { perm: 'player.subtitles', fn: () => { deps.player.subtitles.clear(id); return true } },
 
     'cache.state': { perm: 'cache.read', fn: h => { entry(h); return deps.cache.state(h) } },
     'cache.warm': { perm: 'cache.write', fn: (h, i) => cacheMode(h, i, 'warm') },

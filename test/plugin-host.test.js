@@ -8,6 +8,7 @@ import { buildApi, createActivation, createBudget, ACTIVATION_MS } from '../js/p
 import { validateManifest } from '../js/plugin-manifest.js'
 import { contributions } from '../js/plugin-registry.js'
 import { rowModel } from '../js/plugin-page.js'
+import { SUB_LIMITS } from '../js/subtitles.js'
 
 const H = 'a'.repeat(40)
 const manifest = (over = {}) => ({
@@ -484,7 +485,7 @@ describe('plugin host: the api table', () => {
     expect(() => api['events.subscribe'].fn('nothing')).toThrow('no such event')
     expect(() => api['events.subscribe'].fn('player')).toThrow('needs the "player.read" permission')
     expect(() => api['parse.links'].fn('<a>', 5)).toThrow('resolve against')
-    expect(api.info.fn()).toEqual({ id: 'org.example.t', name: 'T', version: '1.0.0', api: 1 })
+    expect(api.info.fn()).toEqual({ id: 'org.example.t', name: 'T', version: '1.0.0', api: 2 })
   })
 
   it('checks player arguments', async () => {
@@ -507,6 +508,89 @@ describe('plugin host: the api table', () => {
     await expect(api.open.fn(5)).rejects.toThrow('open needs')
     expect(api['ui.refresh'].fn()).toBe(true)
     expect(deps.calls).toContainEqual(['refresh', 'x.y'])
+  })
+
+  describe('subtitles on the video', () => {
+    const SRT = '1\n00:00:01,000 --> 00:00:02,000\n<font color="red"><i>Hi</i></font>\n\n2\n00:00:03,000 --> 00:00:02,000\nbackwards\n'
+    const track = (over = {}) => ({ h: H, i: 0, text: SRT, label: 'English', ...over })
+    const setup = (over = {}) => {
+      let clock = 0
+      const deps = fakeDeps({ now: () => clock, video: { h: H, i: 0 }, ...over })
+      const m = validateManifest({ ...manifest(), contributes: {}, permissions: ['player.subtitles'] }).manifest
+      const api = buildApi({ id: 'x.y', name: 'T', manifest: m, granted: new Set(m.permissions) }, { ...deps, store: createPluginStore(null) })
+      const call = (name, ...a) => { deps.activation.grant('x.y'); return api['player.subtitles.' + name].fn(...a) }
+      const sent = () => deps.calls.filter(([n]) => n.startsWith('subtitles.'))
+      return { deps, api, call, sent, pass: ms => { clock += ms } }
+    }
+
+    it('hands the page cues, never the text', () => {
+      const { call, sent } = setup()
+      expect(call('set', track({ label: ' En\u202eglish\n' + 'x'.repeat(100), lang: 'en', offset: -1.5 }))).toEqual({ cues: 1, dropped: 1 })
+      const [[, pid, got]] = sent()
+      expect(pid).toBe('x.y')
+      expect(got).toMatchObject({ cues: [{ start: 1, end: 2, text: '<i>Hi</i>' }], lang: 'en', offset: -1.5 })
+      expect(got.label.length).toBeLessThanOrEqual(SUB_LIMITS.label)
+      expect(got.label).toMatch(/^En glish x+$/)
+      call('set', track({ lang: '"><script>' }))
+      expect(sent()[1][2]).toMatchObject({ lang: 'und', offset: 0 })
+      expect(call('offset', 2)).toBe(true)
+      expect(sent()[2]).toEqual(['subtitles.offset', 'x.y', 2])
+    })
+
+    it('needs its permission, for every call', async () => {
+      const main = 'module.exports = { set: t => mote.player.subtitles.set(t), offset: s => mote.player.subtitles.offset(s), clear: () => mote.player.subtitles.clear() }'
+      const one = permissions => runPlugin({ 'plugin.json': { ...manifest({ permissions, contributes: {} }), files: ['main.js'] }, 'main.js': main }, { deps: fakeDeps({ video: { h: H, i: 0 } }) })
+      const without = await one(['player.control', 'player.read'])
+      for (const [m, a] of [['set', track()], ['offset', 1], ['clear']]) await expect(without.call(m, a)).rejects.toThrow('"player.subtitles" was not granted')
+      without.close()
+      const granted = await one(['player.subtitles'])
+      await expect(granted.call('set', track())).rejects.toThrow('only right after the user presses')
+      granted.press()
+      expect(await granted.call('set', track())).toEqual({ cues: 1, dropped: 1 })
+      granted.press()
+      expect(await granted.call('offset', 1)).toBe(true)
+      expect(await granted.call('clear')).toBe(true) // taking them off needs no press
+      granted.close()
+    })
+
+    it('refuses what is not subtitles for the video that is playing', () => {
+      const { deps, api, call, sent } = setup()
+      expect(() => call('set', null)).toThrow('set needs')
+      expect(() => call('set', track({ h: 'x' }))).toThrow('40-character')
+      expect(() => call('set', track({ i: -1 }))).toThrow('file index')
+      expect(() => call('set', track({ text: 5 }))).toThrow('as SRT or WebVTT')
+      for (const label of [undefined, 5, ' \u200b ']) expect(() => call('set', track({ label }))).toThrow('label must say')
+      for (const offset of ['1', NaN, 601, -601]) expect(() => call('set', track({ offset }))).toThrow('offset must be seconds')
+      expect(() => call('offset', 601)).toThrow('offset must be seconds')
+      expect(() => call('set', track({ text: 'hello' }))).toThrow('no subtitles could be read')
+      expect(() => call('set', track({ text: 'x'.repeat(SUB_LIMITS.text + 1) }))).toThrow('longer than')
+      expect(() => call('set', track({ i: 1 }))).toThrow('not the one playing')
+      expect(() => call('set', track({ h: 'b'.repeat(40) }))).toThrow('not the one playing')
+      deps.activation.take('x.y')
+      expect(() => api['player.subtitles.set'].fn(track())).toThrow('only right after the user presses')
+      expect(() => api['player.subtitles.offset'].fn(1)).toThrow('only right after the user presses')
+      deps.video = null
+      expect(() => call('set', track())).toThrow('not the one playing')
+      expect(sent()).toEqual([])
+    })
+
+    it('counts reading them as parsing: a fifth of the main thread at most', () => {
+      let t = 0
+      const { call } = setup({ perfNow: () => (t += 400) })
+      for (let n = 0; n < 3; n++) call('set', track())
+      expect(() => call('set', track())).toThrow('too much parsing')
+    })
+
+    it('takes at most 10 a minute, and says when the page has no place or no track', () => {
+      const { call, pass, deps } = setup()
+      for (let n = 0; n < 10; n++) call('set', track())
+      expect(() => call('set', track())).toThrow('at most 10 a minute')
+      pass(60001)
+      deps.player.subtitles.set = () => false
+      expect(() => call('set', track())).toThrow('at most 4 plugins')
+      deps.player.subtitles.offset = () => false
+      expect(() => call('offset', 1)).toThrow('has no subtitles')
+    })
   })
 
   // security review #10: the sandbox's API and the interpreter's API were built apart, each with its own

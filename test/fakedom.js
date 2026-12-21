@@ -20,6 +20,12 @@ export class El {
     }
   }
 
+  replaceChildren (...kids) { for (const c of [...this.children]) c.parent = null; this.children = []; this.append(...kids) }
+  get ownerDocument () { let p = this; while (p.parent) p = p.parent; return p.tagName === '#DOCUMENT' ? p : null }
+  get isConnected () { return !!this.ownerDocument }
+  contains (el) { for (let p = el; p; p = p.parent) if (p === this) return true; return false }
+  focus () { if (this.ownerDocument) this.ownerDocument.activeElement = this }
+  setSelectionRange (a, b) { this.selectionStart = a; this.selectionEnd = b }
   get textContent () { return this.children.map(c => c.isText ? c.text : c.textContent).join('') }
   getAttribute (k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null }
   setAttribute (k, v) { this.attrs[k] = String(v) }
@@ -83,6 +89,7 @@ export function h (tag, props = {}, ...kids) {
     el.name = el.attrs.name
     el.type = el.attrs.type || (tag === 'select' ? 'select-one' : 'text')
     el.checked = 'checked' in el.attrs
+    if (el.type === 'text' || el.type === 'search') el.selectionStart = el.selectionEnd = 0
     if (tag === 'select') {
       const opts = el.elements.filter(o => o.tagName === 'OPTION')
       el.value = (opts.find(o => 'selected' in o.attrs) || opts[0])?.attrs.value ?? ''

@@ -1,0 +1,43 @@
+{
+  "mote": 1,
+  "id": "io.github.jaminb.subtitles",
+  "name": "Subtitles",
+  "version": "1.0.0",
+  "description": "Search for subtitles while a video plays and show them on it at once, with timing adjustment. Uses OpenSubtitles through Stremio's public add-on, and Gestdown for shows. No account or key.",
+  "author": "Mote",
+  "license": "MIT",
+  "main": "main.js",
+  "files": ["main.js", "lib/lang.js", "lib/terms.js", "lib/rank.js", "lib/providers.js", "lib/remember.js", "lib/queue.js", "lib/panel.js", "README.md"],
+  "permissions": ["net", "ui", "player.read", "player.subtitles", "storage"],
+  "hosts": ["opensubtitles-v3.strem.io", "v3-cinemeta.strem.io", "subs5.strem.io", "api.gestdown.info"],
+  "contributes": {
+    "actions": [{ "id": "subtitles", "label": "subtitles", "on": "player" }],
+    "settings": [
+      {
+        "key": "language", "label": "language", "type": "select", "default": "en",
+        "options": [
+          { "value": "en", "label": "English" }, { "value": "es", "label": "Spanish" },
+          { "value": "fr", "label": "French" }, { "value": "de", "label": "German" },
+          { "value": "it", "label": "Italian" }, { "value": "pt", "label": "Portuguese" },
+          { "value": "pt-BR", "label": "Portuguese (Brazil)" }, { "value": "nl", "label": "Dutch" },
+          { "value": "sv", "label": "Swedish" }, { "value": "da", "label": "Danish" },
+          { "value": "no", "label": "Norwegian" }, { "value": "fi", "label": "Finnish" },
+          { "value": "pl", "label": "Polish" }, { "value": "ru", "label": "Russian" },
+          { "value": "tr", "label": "Turkish" }, { "value": "ar", "label": "Arabic" },
+          { "value": "he", "label": "Hebrew" }, { "value": "ja", "label": "Japanese" },
+          { "value": "ko", "label": "Korean" }, { "value": "zh", "label": "Chinese" }
+        ],
+        "hint": "The language searched first. The panel offers more."
+      },
+      {
+        "key": "hearing", "label": "subtitles for the hearing impaired", "type": "select", "default": "avoid",
+        "options": [
+          { "value": "avoid", "label": "list them last" },
+          { "value": "allow", "label": "no preference" },
+          { "value": "prefer", "label": "list them first" }
+        ]
+      }
+    ]
+  },
+  "api": 2
+}

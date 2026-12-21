@@ -5,7 +5,7 @@ in a git repository) holding `plugin.json` and the files it lists. Mote checks e
 is installed, shows what the plugin asks for, and installs nothing without your agreement. Plugins are
 kept in this browser and can be removed in one step from **plugins** (the link at the top of the page).
 
-This file is the standard. Everything in it is implemented by the page as of API level 1; the code is in
+This file is the standard. Everything in it is implemented by the page as of API level 2; the code is in
 `js/plugin-*.js`, each with its tests.
 
 A plugin can also be made **without code**: one or more **source definitions**, JSON files that describe
@@ -52,8 +52,9 @@ the page: Mote starts and works with every plugin crashed.
   section says so and offers **start plugins**); plugins start when the user leaves the section or
   starts one there. So the plugins section, and **remove**, are always reachable.
 * **Nothing visible without a press.** `open`, `player.play` / `resume` / `next` / `prev`,
+  `player.subtitles.set` / `offset`,
   `ui.navigate` and `cache.warm` / `keep` work only within 5 s after the user pressed something in that
-  plugin's own tab, search results or torrent buttons, once per press. A plugin with no screen on show
+  plugin's own tab, player panel, search results or torrent buttons, once per press. A plugin with no screen on show
   cannot open or play anything. `ui.navigate` moves only within the plugin's own tab while it is shown.
 * **Links from plugins are reduced.** Every magnet, info-hash or share link a plugin hands Mote (search
   results, `open`, `library.add`, a view's `{ open }`) is reduced to its info-hash, a plain name of at
@@ -125,7 +126,7 @@ Unknown fields are refused, so a typo never passes silently.
 | `permissions` | names from the table below |
 | `hosts` | host names `net.fetch` and images may use: exact names, or `*.name` for subdomains. No IP addresses, no single-label or local names (`localhost`, `.local`, `.lan`, `.home`, `.internal`, `.test`, `.home.arpa`, ...) nor names that answer with any address (`nip.io`, `sslip.io`, `localtest.me`, `lvh.me`, ...), no wildcard over a country suffix or over a shared-hosting name (`*.github.io`, `*.cloudfront.net`, `*.herokuapp.com`, `*.blogspot.com`, `*.s3.amazonaws.com`, `*.kyoto.jp`, ...: a curated list in `js/plugin-manifest.js`, not the whole public suffix list). At most 16. `*.x` means every site under `x` (never `x` itself), and the install dialog says so |
 | `contributes` | what the plugin adds (below) |
-| `api` | optional: the lowest API level it needs (this page is level 1) |
+| `api` | optional: the lowest API level it needs (this page is level 2: level 2 added `player.subtitles` and actions on the player). An older page refuses a plugin that asks for more |
 
 ## Permissions
 
@@ -139,6 +140,7 @@ The install dialog shows each requested permission in these words.
 | `open` | Open torrents and links for you to view. |
 | `player.read` | See what is playing and how far along it is. |
 | `player.control` | Play, pause, seek, skip and change playback speed. |
+| `player.subtitles` | Show subtitles it supplies on the video you are playing. |
 | `cache.read` | See which files the bridge has on disk. |
 | `cache.write` | Ask the bridge to fetch (warm) or keep files on disk. It cannot delete anything. |
 | `storage` | Keep up to 5 MiB of its own data in this browser. |
@@ -166,7 +168,7 @@ installed one. Nothing is ever installed or updated automatically.
 | `tabs` | ≤ 2 `{ id, label }` | `ui` | a tab after Mote's own, set apart and attributed, at `#/x/<plugin id>/<tab id>/...` |
 | `media` | ≤ 2 `{ id, label, tab?, from }` | `media` (+ `library.read`) | a media type: items the plugin claims leave `from` (`music`, `movies`, `shows`, `audiobooks`) while it is on |
 | `settings` | ≤ 16 `{ key, label, type, default, options?, hint? }` | `ui` | a settings form in the plugins section; `type` is `text`, `number`, `toggle` or `select` |
-| `actions` | ≤ 4 `{ id, label, on: "torrent" }` | `ui` | a button on a torrent's page |
+| `actions` | ≤ 4 `{ id, label, on }` | `ui` (+ `player.read` for `player`) | `on: "torrent"`: a button on a torrent's page. `on: "player"`: a button under a playing video, which opens the plugin's panel (below) |
 | `sources` | ≤ 8 `.json` files of the package | `net` | source definitions Mote runs itself ([SOURCES.md](SOURCES.md)). A `search` entry may add `"source": "<definition id>"`, and a tab may be `"shelves": [{ "source", "list" }]` (≤ 6) instead of code |
 
 ## Code
@@ -188,7 +190,9 @@ module.exports = {
   // contributes.media: [{ h, name, size, files: [{ i, path, size, kind, title, artist, album, track, dur }] }]
   //   -> [{ h, kind: <media id> | null, data? }]   (data: a small object kept on the item for you)
   async classify ({ media, items }) {},
-  // contributes.actions: -> optional text shown as a message
+  // contributes.actions on "player": view({ panel, h, i, media, showing, path: '', query: {} }) and
+  //   event({ panel, h, i, media, showing, event, value, values }), where panel is the action's id
+  // contributes.actions on "torrent": -> optional text shown as a message
   async action ({ action, h }) {}
 }
 ```
@@ -204,6 +208,7 @@ The host API, on the global `mote` (every call returns a promise):
 | `open(link)` | `open`, and a press (above); an unknown torrent becomes a library item, as when you open one |
 | `player.state()` | `player.read` |
 | `player.play({ h, i, at?, rate? })`, `pause()`, `resume()`, `seek(t)`, `rate(r)`, `next()`, `prev()` | `player.control` |
+| `player.subtitles.set({ h, i, text, label, lang?, offset? })` -> `{ cues, dropped }`, `.offset(seconds)`, `.clear()` | `player.subtitles`; `set` and `offset` need a press |
 | `cache.state(h)` / `cache.warm(h, i)`, `cache.keep(h, i)` | `cache.read` / `cache.write` |
 | `storage.get/set/delete/keys/usage` | `storage` |
 | `ui.toast(text)`, `ui.refresh()`, `ui.navigate(path)` | `ui` |
@@ -235,6 +240,39 @@ and a site that does not allow cross-origin use (the Internet Archive's thumbnai
 picture. Actions are `"name"` / `{ event, value }` (calls `event`), `{ route: "a/b" }` (a path in the
 plugin's tab), `{ open: link }` (needs `open`; the link is reduced as above) and
 `{ play: { h, i }, at }` (needs `player.control`).
+
+When a screen is drawn again (after an `event`, or by `ui.refresh()`), Mote keeps what the user changed in a named
+field since its value last went to the plugin, and puts focus back on the same field or button; otherwise a field
+shows the `value` the view gives it. A field's `action` runs when the user changes it, not when the screen it is
+on is replaced: a refresh is never a press.
+
+## The player panel
+
+An action with `"on": "player"` is a button under the video. Pressing it opens a dialog over the video, which
+keeps playing, and Mote draws the plugin's view tree in it: `view({ panel, h, i, media, showing, ... })`, where `panel` is
+the action's id, `h` and `i` name the file, and `media` says what Mote knows about it: `{ name, file, size, type,
+title, year, show, season, episode, epTitle, dur, imdb }`, null where it knows nothing (`type` is `movie`,
+`episode` or `extra`). `showing` is the plugin's own subtitles on this video, `{ label, offset }`, or null when it
+has none; go by it rather than by what the plugin remembers, since tracks end when the video is closed. Another
+plugin's are never told. Presses go to `event({ panel, h, i, media, showing, event, value, values })` and the panel is drawn again,
+as it is by `ui.refresh()`. It has no address of its own: `{ route }` actions do nothing, and `{ open }` and
+`{ play }` are refused, since they would close the video. The panel closes when the file changes.
+`player.state()` and the `player` event are about the audio dock only, not the video.
+
+`player.subtitles.set` puts one track per plugin on that video, shown at once in place of any other; a second
+`set` replaces it. `text` is SRT or WebVTT of at most 400,000 characters and 10,000 cues. Mote reads the times
+and the words and writes its own file: `<i>`, `<b>` and `<u>` stay, and every other tag, style, region, note and
+position is left out; numeric and common named character references (`&#39;`, `&eacute;`) are read. Cues with
+impossible times, no text or more than 1,000 characters without their tags are skipped (`dropped`).
+`label` (≤ 60 characters) is what the player's subtitle menu shows, with the plugin's name; `lang` is a tag such
+as `en`; `offset` moves every cue by up to 600 seconds either way. `offset(seconds)` moves the track that is on
+(from its own times, not from the last offset) and `clear()` removes it; the subtitles that were on before come
+back, unless the user has changed them since. Limits: 10 `set` calls a minute, reading them counts as parsing
+(at most 1 s in any 5 s), and
+tracks from at most 4 plugins on one video. `set` fails with `not-found` when `{ h, i }` is not the video on
+screen, so an answer that arrives after the user moved on is never shown on the wrong one. A press lasts 5 s: when
+a download took longer, `set` fails with `activation`; keep the text and ask for one more press. A track set
+before the video has loaded is kept and shown when it has. Tracks end with the video, when the plugin is turned off or removed, and are not remembered by Mote.
 
 ## Storage
 
@@ -300,5 +338,11 @@ Reference plugins:
 Audiobooks were a plugin (`io.github.jaminb.audiobooks`) and are now a section of Mote itself. That id is
 retired: it cannot be installed, and a copy already installed is listed as not needed and never runs.
 
+* `plugins/subtitles`: a **code** plugin with a button on the player that searches for subtitles for the playing
+  video and shows the one picked at once (`on: "player"`, `player.subtitles`). OpenSubtitles through Stremio's
+  public add-on, and Gestdown for shows; no account or key. Searches run detached, and a download is waited for
+  only as long as the press lasts: the pattern for anything slower than a call may be.
+
 Plugins must follow Mote's content rule: never bundle, link or hard-code copyrighted content or sites
-that exist to distribute it.
+that exist to distribute it. `plugins/subtitles` is the one approved exception (CLAUDE.md,
+conventions).

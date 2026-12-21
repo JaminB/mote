@@ -97,7 +97,12 @@ export function pluginRuntime (g, modules, info) {
       seek: function (t) { return call('player.seek', t) },
       rate: function (r) { return call('player.rate', r) },
       next: function () { return call('player.next') },
-      prev: function () { return call('player.prev') }
+      prev: function () { return call('player.prev') },
+      subtitles: Object.freeze({
+        set: function (track) { return call('player.subtitles.set', track) },
+        offset: function (seconds) { return call('player.subtitles.offset', seconds) },
+        clear: function () { return call('player.subtitles.clear') }
+      })
     }),
     cache: Object.freeze({
       state: function (h) { return call('cache.state', h) },

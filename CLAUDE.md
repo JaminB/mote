@@ -157,7 +157,9 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `KNOWN_TRACKERS` only (plus, with the `trackers` permission, at most 4 of its own trackers on its declared
    hosts; a source definition's `trackers` field takes the same path via `sourceLink`); never pass a plugin's
    other trackers, web seeds or other URLs to the engine and never merge them into an existing item. Anything the user sees happen (open, play, navigate, warm/keep)
-   needs a fresh press in that plugin's own UI (`createActivation`). A plugin that ended badly is not
+   needs a fresh press in that plugin's own UI (`createActivation`). A field's `change` counts as one only while the field
+   is still on the page (`plugin-view.js`): a browser also fires it on a field that a redraw removes. Subtitles, from a plugin or a torrent, reach a
+   `<track>` only as a file `toVtt` wrote from `parseSubtitles`' cues, never as the text that was supplied. A plugin that ended badly is not
    auto-started, and a load at `#/plugins` starts none. `cast` and `lan` are reserved and refused. Never add an
    API call without a permission, a limit and tests for the refusing case; never widen the sandbox or
    the CSP; a change to any of these needs the hostile-plugin browser check (below) run again.
@@ -215,6 +217,7 @@ js/search.js    in-memory search index + grouping results like the catalog (test
 js/sync.js      library sync with the bridge: when to push, pull, adopt (tested against a fake bridge)
 js/format.js    sizes, times, counts, tile colour, sideways scroll edges (tested)
 js/routes.js    hash routes + link builders, shared text and app launches -> fragment (tested)
+js/subtitles.js subtitles from torrents and plugins: SRT/WebVTT -> cues -> a clean file, plugins' tracks (tested)
 js/keys.js      keyboard shortcut decisions                   (tested)
 js/bridgeinfo.js the bridge page: what the running bridge reports, its settings as fields, their bounds (tested)
 js/platform.js  which bridge build fits this device, install steps (tested)
@@ -286,7 +289,7 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
 
 ## How to test things
 
-* **Pure modules** (`codec`, `infer`, `books`, `tags`, `mp4`, `mkv`, `peek`, `library`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `keys`, `platform`, `onboard`, `stages`, `cache`, `remotes`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
+* **Pure modules** (`codec`, `infer`, `books`, `tags`, `mp4`, `mkv`, `peek`, `library`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `subtitles`, `keys`, `platform`, `onboard`, `stages`, `cache`, `remotes`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
   the in-memory `localStorage` in `test/storage.js` (it can fail a write mid-commit) and an in-memory
   detail backend; `idb` against a fake IndexedDB; `sync` against a fake bridge that merges like the real one; `tags` runs against a fake file with a `stream({start,end})`, `mp4`/`mkv` against a `read(start, length)` over bytes built in the test. Every cap in `LIMITS` (peek.js), `TAG_LIMITS`, `MP4_LIMITS` and `PEEK_LIMITS` (mkv.js) has a test for the refusing case.
   Build binary fixtures in the test (see `test/tags.test.js`), do not commit sample media.
@@ -329,6 +332,10 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
 * Third-party code is vendored, version-pinned in `package.json`'s history, and never edited.
 * Media is user-supplied via magnet links. Never bundle, link or hard-code copyrighted content;
   the demo torrent is Sintel (Blender Foundation, CC-BY).
+  One approved exception (2026-12-20): `plugins/subtitles` searches and downloads subtitles, whose users write
+  them often for copyrighted titles, from exactly four hosts: `opensubtitles-v3.strem.io`,
+  `v3-cinemeta.strem.io`, `subs5.strem.io` and `api.gestdown.info`. Subtitle text only, never torrents or
+  video. Another host needs its own approval, and nothing else may cite this. Its tests use openly licensed titles.
 
 ## Git workflow
 
@@ -432,6 +439,14 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   browser other than Chrome. Without the bridge a declared host that resolves to a private address is
   reached directly (the browser's own Private Network Access checks are the only guard there). The
   `cast`/`lan` permissions are reserved only. A plugin that crashed stays stopped until restarted.
+* Subtitles and the player panel (`subtitles.js`, `redraw` in `plugin-view.js`, actions on `player`): the parser, the
+  limits, the API and the track bookkeeping are unit-tested. Run in headless Chrome without a bridge:
+  over a playing video, the panel (also from a direct link), a track applied, moved, taken off and kept after
+  `src` is set again, keys typed in the panel, a plugin that redraws itself while the user types (it gets no
+  press), and the hostile-plugin check at API level 2. Never run: a track during Fix audio, turning a plugin off
+  with its track on the video, two plugins' tracks at once, and any of it with the bridge attached.
+  Torrent subtitles lose their cue positions and styles now that
+  they go through the same parser. Only UTF-8 files read correctly, as before.
 * Library files (`#/backup`, `libfile.js` / `libplan.js`): export, import (add and replace), undo, the old
   `mote-library.json`, damaged / non-library / newer files, a hostile picture address, drop on another screen,
   plugins in a file (consent dialog, settings, the hostile plugin's tab all "blocked"), 390 px width and keyboard

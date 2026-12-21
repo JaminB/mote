@@ -415,3 +415,33 @@ export function thumbPicture (k, cached) {
 export function settingInput (s) {
   return s.type === 'number' ? { type: 'number', step: 'any' } : { type: 'text', step: null }
 }
+
+/** Buttons plugins add under what is playing: only a video has a place for them. */
+export const playerActions = (contrib, kind) => kind === 'video' ? contrib.actions.filter(a => a.on === 'player') : []
+
+/**
+ * What a plugin's panel is told about the video that is playing (needs player.read): names as plain text,
+ * numbers as numbers, null where Mote does not know. e: a library entry; i: the file. -> object or null
+ */
+export function playerMedia (e, i) {
+  const f = e?.files?.[i]
+  if (!f) return null
+  const m = f.m || {}
+  const words = v => typeof v === 'string' ? plainName(v) || null : null
+  const whole = v => Number.isInteger(v) && v >= 0 ? v : null
+  const imdb = m.ids?.imdb
+  return {
+    name: words(e.n),
+    file: words(String(f.p).split('/').pop()),
+    size: whole(f.l),
+    type: ['movie', 'episode', 'extra'].includes(m.type) ? m.type : null,
+    title: words(m.title),
+    year: whole(m.year),
+    show: words(m.show),
+    season: whole(m.season),
+    episode: whole(m.episode),
+    epTitle: words(m.epTitle),
+    dur: m.dur > 0 && Number.isFinite(m.dur) ? Math.round(m.dur) : null,
+    imdb: typeof imdb === 'string' && /^tt\d{6,10}$/.test(imdb) ? imdb : null
+  }
+}

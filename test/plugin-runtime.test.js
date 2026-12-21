@@ -80,13 +80,13 @@ describe('plugin-runtime: the plugin side', () => {
     const calls = [
       api.parse.extract('h', {}), api.parse.links('h', 'b'), api.parse.text('h'), api.net.fetch('https://x.org', { as: 'json' }), api.net.fetch({ url: 'u' }),
       api.library.query('q'), api.library.get('h'), api.library.annotated(), api.library.add({}), api.library.annotate('h', {}), api.open('l'),
-      api.player.state(), api.player.play({}), api.player.pause(), api.player.resume(), api.player.seek(1), api.player.rate(1), api.player.next(), api.player.prev(),
+      api.player.state(), api.player.play({}), api.player.pause(), api.player.resume(), api.player.seek(1), api.player.rate(1), api.player.next(), api.player.prev(), api.player.subtitles.set({}), api.player.subtitles.offset(1), api.player.subtitles.clear(),
       api.cache.state('h'), api.cache.warm('h', 0), api.cache.keep('h', 0), api.storage.get('k'), api.storage.set('k', 1), api.storage.delete('k'), api.storage.keys(), api.storage.usage(),
       api.ui.toast('t'), api.ui.refresh(), api.ui.navigate('r'), api.settings.get()
     ]
     const sent = port.sent.slice(1)
     expect(sent.map(m => m.m)).toEqual(['parse.extract', 'parse.links', 'parse.text', 'net.fetch', 'net.fetch', 'library.query', 'library.get', 'library.annotated', 'library.add', 'library.annotate', 'open',
-      'player.state', 'player.play', 'player.pause', 'player.resume', 'player.seek', 'player.rate', 'player.next', 'player.prev', 'cache.state', 'cache.warm', 'cache.keep',
+      'player.state', 'player.play', 'player.pause', 'player.resume', 'player.seek', 'player.rate', 'player.next', 'player.prev', 'player.subtitles.set', 'player.subtitles.offset', 'player.subtitles.clear', 'cache.state', 'cache.warm', 'cache.keep',
       'storage.get', 'storage.set', 'storage.delete', 'storage.keys', 'storage.usage', 'ui.toast', 'ui.refresh', 'ui.navigate', 'settings.get'])
     expect(sent[3].a).toEqual([{ as: 'json', url: 'https://x.org' }])
     for (const m of sent) port.onmessage({ data: { t: 'ret', id: m.id, ok: m.id % 2 === 0, v: m.id, e: m.id === 3 ? undefined : { message: 'no', code: 'c' } } })
