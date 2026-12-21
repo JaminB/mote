@@ -53,17 +53,24 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    most 16. The one other exception is the **share listener** (`share.rs`, `share_router` in `api.rs`), for
    other Mote bridges: off until the user turns it on (`--share` at start-up, or `PUT /share` from the page;
    it then starts again at start-up while `<data>/share.json` says on), a separate listener on its own port
-   with exactly one route, `GET`/`HEAD /guest/{key}/list`: metadata only, from the bridge's own index
+   with exactly three routes. The first is `GET`/`HEAD /guest/{key}/list`: metadata only, from the bridge's own index
    (info-hashes, names, magnets, file paths and lengths; never the library mirror, local paths, modes,
    progress or plugin data). It needs an IPv4-literal `Host` with the share port, a private (RFC 1918),
    CGNAT/Tailscale (`100.64.0.0/10`) or loopback peer, no `Origin`, no CORS, and a live link key: 128 bits
    from the OS RNG, made by a token-guarded request, at most 8, revocable (`DELETE /share/links/{id}`).
+   The other two are for bridges on the same home network (`nearby.rs`): `POST /knock` asks for access (IPv4-literal
+   `Host`, an on-link RFC 1918 peer only, no `Origin`, `application/json`, 512 bytes, strict fields, rate limits; it
+   changes nothing until the owner allows it in the page), and `GET`/`HEAD /pair/{pid}/list` is the same metadata for a
+   bridge the owner allowed (peer as for a guest, a MAC under the pair's secret, the answer sealed). Beside them the
+   **UDP responder** on 6683, open only while sharing is on: it answers a well-formed 300-byte question from an on-link
+   address, only on subnets the owner made this bridge visible on, with name, install id, port and public key, never
+   more bytes than it was asked with; nothing is announced unasked. Asking never works over Tailscale or carrier NAT.
    **No torrent data is ever served to another bridge, and none is ever fetched from one**: a torrent
    opened from another bridge's list is added to the library and fetched from the swarm; every device keeps
-   its own cache. Never add a route to the share listener. Never add another tokenless route. The bridge caches torrent data in directories it
+   its own cache. Never add a fourth route to the share listener or another UDP message. Never add another tokenless route. The bridge caches torrent data in directories it
    chooses itself (flags or per-OS defaults, never the page): it writes only its own lock and `bridge.pid`, librqbit-verified torrent
-   content, the torrent's info dict, its own index, the library mirror, plugin packages, `share.json` and
-   `remotes.json`, and reads only
+   content, the torrent's info dict, its own index, the library mirror, plugin packages, `share.json`,
+   `remotes.json` and `nearby.json`, and reads only
    inside its cache, keep and data directories. Exactly four kinds of route store page-supplied data:
    the library mirror (`POST /library`, `library.rs`): bounded (16 MiB body, 256 KiB item, 50,000 items,
    256 MiB total), each item parsed as a JSON object with a validated id, written as JSON only into the one
@@ -76,10 +83,11 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    of typed fields (sizes, rates, counts and booleans; no string, path, host or command), each checked against
    bounds, all or nothing, and written as the bridge's own serialisation into the one fixed file
    `<data>/settings.json`; and other bridges (`POST /remotes`, `PUT /remotes/{id}`, `remotes.rs`): an IPv4
-   literal, a port, a 32-hex key and a name of at most 32 characters (4 KiB body, no other fields), at most
+   literal, a port, a 32-hex key, a name of at most 32 characters and optionally a second IPv4 literal (4 KiB body, no other fields), at most
    8, stored only after that address answered as a bridge, written as the bridge's own serialisation into
    the one fixed file `<data>/remotes.json`. (`share.json` holds only what the bridge made itself: on/off,
-   its port, its keys.) A start flag (`--lan`, `--cache-limit`, `--share`) always wins over the file. LAN mode may be
+   its port, its keys. `nearby.json` holds the pairs' secrets, so it is owner-only like `pairing.json`; through
+   the `/nearby` routes the page sends only booleans and ids the bridge made, never an address or a name.) A start flag (`--lan`, `--cache-limit`, `--share`) always wins over the file. LAN mode may be
    turned on from the page only for the next start, and the console says so when it starts that way.
    `POST /restart` re-executes only the bridge's own executable (the path it read once at start) with its own
    original arguments (plus `--no-open`) and `MOTE_RESUME=<port>.<token>`; never anything from the page.
@@ -114,9 +122,12 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `LOCATION` is the private IPv4 address that answered and the description fetched from there over
    TCP is a media renderer and no gateway. Fetch also refuses this machine and its IPv6 /64. A test-only scope (`cfg(test)`) is the only way to
    reach loopback through the fetch code; never add a runtime switch for it. Requests to other bridges
-   (`remotes.rs`) are only for their list, and go only to a stored private (RFC 1918) or CGNAT/Tailscale
+   (`remotes.rs`, `nearby.rs`) are only for their list or to knock, and go only to an address a search in this run
+   recorded (a knock) or to a stored private (RFC 1918) or CGNAT/Tailscale
    (`100.64.0.0/10`) IPv4 literal that is not this machine (no names, no DNS, no IPv6 or public address),
    without proxy, redirects, cookies or `Referer`, and only a JSON object of at most 16 MiB is passed back.
+   A search broadcasts only on this machine's own home subnets. A link's key is never sent to an address a search
+   found. Never log or send to the page a pair's secret.
    The same `cfg(test)` scope is the only way they reach loopback. Torrent file names are hostile:
    they go through `paths::torrent_names_ok` before librqbit creates anything, and kept-file names through
    `paths::sanitize_component` + `join_inside` (tests in `paths.rs`). Kept files are never evicted, and
@@ -138,7 +149,8 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `pairing::parse`, `update::verify` / `parse_manifest` / `unpack` / `can`, `install::decide`, `downloads::wanted` / `next_hold` /
    `background_blocked`, the share listener's
    `guest_request_ok` / `guest_host_ok` / `guest_peer_ok` / `v4_cgnat` / `Shares::check` / `listing` /
-   `start_on` in `share.rs`, and `parse_remote` / `remote_dest_ok` / `dest_allowed` / `check_list` in
+   `start_on` / `knock_request_ok` / `pair_request_ok` in `share.rs`, `home_nets` / `on_link` / `tailscale_ip` / `parse_query` / `accept_reply` /
+   `parse_knock` / `Nearby::knock` / `check_pair` / `parse_change` in `nearby.rs`, and `parse_remote` / `remote_dest_ok` / `dest_allowed` / `check_list` in
    `remotes.rs`) needs a test for the accepting case and the rejecting case.**
 10. **Plugins are untrusted code, and the page is the boundary** (PLUGINS.md). Plugin code runs only in
    a Worker inside an `allow-scripts`-only sandboxed iframe under the CSP in `plugin-sandbox.js`
@@ -227,6 +239,8 @@ js/cache.js     bridge cache: file/torrent states, warm/keep actions, have range
 js/viewing.js   the viewing lease: what this page's players watch (tested)
 js/downloads.js "fetching now" on the bridge page: the bridge's list checked, rows, pause/resume (tested)
 js/remotes.js   other bridges: join links, a remote list's checks, shelves, states, words (tested)
+js/nearby.js    bridges nearby: what the owner is asked, the asker's rows, when to search, words (tested)
+js/qr.js        QR codes for links: byte mode, level M, versions 1-10 (tested; read back with jsqr, a devDependency)
 js/engine.js    WebTorrent / bridge switch                    (browser-bound)
 js/bridge.js    makes the bridge look like WebTorrent         (browser-bound)
 js/audioguard.js  keeping sound going: chunk retries and converter restarts, stream reloads, vanished sound (tested)
@@ -278,6 +292,8 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 share.rs sharing the list with other bridges: links, share.json, the guest checks (tested)
                 remotes.rs other bridges: remotes.json, addresses, asking for their lists (tested in
                 process against 127.0.0.1 through a cfg(test)-only scope)
+                nearby.rs bridges on the home network: finding, asking (codes, limits), sealed lists, nearby.json
+                (tested in process on 127.0.0.1; tests never broadcast)
                 trackers.rs tracker check before librqbit: resolve with a deadline, keep public only
 test/           vitest unit tests, one file per module
 scripts/build.mjs   copies the site into dist/ (never plugins/ or test/)
@@ -289,7 +305,7 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
 
 ## How to test things
 
-* **Pure modules** (`codec`, `infer`, `books`, `tags`, `mp4`, `mkv`, `peek`, `library`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `subtitles`, `keys`, `platform`, `onboard`, `stages`, `cache`, `remotes`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
+* **Pure modules** (`codec`, `infer`, `books`, `tags`, `mp4`, `mkv`, `peek`, `library`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `subtitles`, `keys`, `platform`, `onboard`, `stages`, `cache`, `remotes`, `nearby`, `qr`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
   the in-memory `localStorage` in `test/storage.js` (it can fail a write mid-commit) and an in-memory
   detail backend; `idb` against a fake IndexedDB; `sync` against a fake bridge that merges like the real one; `tags` runs against a fake file with a `stream({start,end})`, `mp4`/`mkv` against a `read(start, length)` over bytes built in the test. Every cap in `LIMITS` (peek.js), `TAG_LIMITS`, `MP4_LIMITS` and `PEEK_LIMITS` (mkv.js) has a test for the refusing case.
   Build binary fixtures in the test (see `test/tags.test.js`), do not commit sample media.
@@ -313,12 +329,12 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
   `component_ok` in `cache.rs` / `paths.rs`, the library's `merge`, `parse_item`, `parse_file` in `library.rs`, `check_url`, `v4_public`, `v6_public`,
   `filter_headers`, `redirect` in `netguard.rs`, `accept` in `ssdp.rs`, `Tickets`, `stream_host_ok`, `peer_ok` in
   `tickets.rs`, `validate` in `plugins.rs`, `tracker_target` / `decide_trackers` in `netguard.rs`,
-  `Shares`, `pick_port`, `start_on`, `guest_request_ok`, `listing` in `share.rs`, `parse_remote`, `remote_dest_ok`, `check_list` in `remotes.rs`,
+  `Shares`, `pick_port`, `start_on`, `guest_request_ok`, `listing` in `share.rs`, `parse_remote`, `remote_dest_ok`, `check_list`, `attempts` in `remotes.rs`, everything but the loops in `nearby.rs` (time, addresses and networks are passed in),
   `Viewers` / `parse` / `file_active` in `viewers.rs`, `Gate::check` in `api.rs`, `wanted` / `next_hold` / `Pressure` / `row` / `snapshot` in `downloads.rs`, `decide` / `target` / `run_value` / `plist` /
   `desktop_entry` / `swap_with` in `install.rs`, `verify` / `parse_manifest` / `unpack` in `update.rs`, `parse` in `pairing.rs`) and unit-test those.
   Signature tests use keys made in the test or the openssl fixture in `bridge/testdata/`; never a real key. Build zip fixtures in the test
   (`plugins::testzip`). Fetch tests run against an in-process `127.0.0.1` server; tests never bind `0.0.0.0` and
-  never send multicast. Do not try to construct the whole `App` in a test.
+  never send multicast or broadcast. Do not try to construct the whole `App` in a test.
 * **Browser-bound code** is verified by running it: start the page and bridge, open it in
   Chrome, and exercise the flow (pairing, playback, Fix audio). Say what you actually ran; do not
   claim a flow works from reading the code.
@@ -406,9 +422,19 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   LAN or over Tailscale; the Windows firewall prompt it will likely raise the first time it is turned on
   (unverified). Guests are told apart only by link key, not by machine: anyone on the network who has a link
   can read the list (names, file lists, magnet links with trackers) until it is revoked. The join link carries the machine's LAN
-  address; over Tailscale it has to be edited by hand to the Tailscale address. No IPv6. A bridge whose
-  address changes (DHCP) needs a new link or a re-add. The list is read every 30 s while its view is open
+  address and, when it has one, its Tailscale address. Link traffic is plain HTTP on the LAN. No IPv6. A bridge connected by
+  link whose address changes (DHCP) needs a new link or a re-add. The list is read every 30 s while its view is open
   and every 2 min otherwise; nothing is pushed.
+* Bridges nearby (`nearby.rs`, `js/nearby.js`, `js/qr.js`): unit-tested, ask → allow → sealed list in process on 127.0.0.1, and the
+  page in headless Chrome against a fake bridge. Never run: any of it between two real bridges or on a real
+  network, so also not the broadcast and its 1.5 s window, the firewall prompt on Windows (one is expected for TCP and
+  UDP together), the Local Network prompt of macOS 15 for a bridge started at login, telling Tailscale's interface from others on
+  each system, a DHCP change, and a phone camera reading the code from the screen (the code was read back from screenshots). Android
+  filters incoming broadcasts, so a Termux bridge can search and ask but is not found. A network is remembered by
+  its subnet only: another network with the same subnet (a café on `192.168.1.0/24`) counts as home until the owner
+  presses hide. Whoever is on a chosen network can read the computer's name. The four digits help only an owner who
+  compares them; a wrong guess has 1 chance in 10,000 per rate-limited attempt. Blocking is by install id, which
+  a hostile device can change; the rate limits are the bound. While the video element itself is fullscreen a request cannot be drawn and waits.
 * Trackers (`trackers.rs`, decisions in `netguard.rs`): only trackers whose addresses are all public are handed
   to librqbit or stored, checked at add and at each start-up. Not binding: librqbit 9.1 resolves tracker names
   itself on every announce with no hook to pin them, so DNS rebinding after the check still reaches a local
