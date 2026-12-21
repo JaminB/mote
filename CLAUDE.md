@@ -61,7 +61,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    **No torrent data is ever served to another bridge, and none is ever fetched from one**: a torrent
    opened from another bridge's list is added to the library and fetched from the swarm; every device keeps
    its own cache. Never add a route to the share listener. Never add another tokenless route. The bridge caches torrent data in directories it
-   chooses itself (flags or per-OS defaults, never the page): it writes only librqbit-verified torrent
+   chooses itself (flags or per-OS defaults, never the page): it writes only its own lock and `bridge.pid`, librqbit-verified torrent
    content, the torrent's info dict, its own index, the library mirror, plugin packages, `share.json` and
    `remotes.json`, and reads only
    inside its cache, keep and data directories. Exactly four kinds of route store page-supplied data:

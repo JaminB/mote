@@ -779,6 +779,8 @@ Added in 0.5. Older bridges answer `404` here; the page then says so and offers 
 
 - `down`/`up`: bytes per second now; `fetched`/`uploaded`: bytes since this process started.
 - `lan.address`: the IPv4 address other devices use, only with LAN mode on.
+- `heldBy`: the process id of another bridge that holds the data directory, so this one runs in a
+  temporary directory without settings (`null` otherwise). Read from `<data>/bridge.pid`.
 - `dirs`: for display only; the page can never send a path. `data` and `keep` are `null` without a
   persistent data directory.
 - `settings`: what is saved; `null` without a persistent data directory (`--no-cache`, or another
@@ -980,6 +982,7 @@ already uses the data directory (lock file), the second one runs as `--no-cache`
 <data>/torrents/<hash>.info    the torrent's info dict (what the info-hash is the SHA-1 of)
 <data>/lock                    held while a bridge runs
 <data>/library.json            the library mirror (written to library.json.tmp then renamed)
+<data>/bridge.pid              the process id of the bridge holding the data directory
 <data>/settings.json           settings changed from the page (written to settings.json.tmp then renamed)
 <data>/plugins/<id>.zip        plugin packages (written to <id>.zip.tmp then renamed; never unpacked)
 <data>/share.json              sharing: on/off, its port, the links (keys) (written to share.json.tmp then renamed)
