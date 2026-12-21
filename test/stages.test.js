@@ -317,3 +317,11 @@ describe('stages: playback speeds offered', () => {
     expect(rateChoices(NaN)).toEqual(RATES)
   })
 })
+
+describe('torrentLine when paused under bridge', () => {
+  it('says so instead of warning about peers', () => {
+    expect(torrentLine({ torrent: true, metadata: true, held: true, waited: 999, mode: 'bridge' })).toEqual({ tone: 'off', text: LABEL.held, notice: null })
+    expect(LABEL.held).toBe('paused in the bridge')
+    expect(torrentLine({ torrent: false, held: true }).text).toBe(LABEL.offline)
+  })
+})

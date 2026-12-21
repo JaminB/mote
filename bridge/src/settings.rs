@@ -24,7 +24,14 @@ pub const MIN_PEERS: u64 = 5;
 pub const MAX_PEERS: u64 = 500;
 
 /// Applied the moment they are saved.
-pub const LIVE: &[&str] = &["cacheLimit", "downLimit", "upLimit", "fetch", "discover"];
+pub const LIVE: &[&str] = &[
+    "cacheLimit",
+    "downLimit",
+    "upLimit",
+    "fetch",
+    "discover",
+    "autostart",
+];
 /// Applied when the bridge starts.
 pub const AT_START: &[&str] = &["lan", "dht", "localDiscovery", "upload", "peerLimit"];
 
@@ -48,6 +55,8 @@ pub struct Settings {
     pub upload: bool,
     /// Peers per torrent; `None`: librqbit's default.
     pub peer_limit: Option<u64>,
+    /// The installed bridge starts at login (install.rs `set_autostart`).
+    pub autostart: bool,
 }
 
 impl Default for Settings {
@@ -63,6 +72,7 @@ impl Default for Settings {
             local_discovery: true,
             upload: true,
             peer_limit: None,
+            autostart: true,
         }
     }
 }
@@ -72,7 +82,11 @@ impl Default for Settings {
 pub struct Locks {
     pub lan: bool,
     pub cache_limit: bool,
+    /// Not the installed copy (portable, a development build, Android): start at login is off limits.
+    pub autostart: bool,
 }
+
+pub const AUTOSTART_LOCKED: &str = "autostart needs the installed bridge";
 
 impl Locks {
     pub fn names(&self) -> Vec<&'static str> {
@@ -82,6 +96,9 @@ impl Locks {
         }
         if self.lan {
             v.push("lan");
+        }
+        if self.autostart {
+            v.push("autostart");
         }
         v
     }
@@ -104,6 +121,7 @@ impl Settings {
             "localDiscovery": self.local_discovery,
             "upload": self.upload,
             "peerLimit": opt(self.peer_limit),
+            "autostart": self.autostart,
         })
     }
 
@@ -131,6 +149,9 @@ impl Settings {
             if (k == "lan" && locks.lan) || (k == "cacheLimit" && locks.cache_limit) {
                 return Err(format!("{k} is set by a start flag"));
             }
+            if k == "autostart" && locks.autostart {
+                return Err(AUTOSTART_LOCKED.into());
+            }
             match k.as_str() {
                 "cacheLimit" => s.cache_limit = size(k, v, MIN_CACHE, MAX_CACHE)?,
                 "downLimit" => s.down_limit = size(k, v, MIN_RATE, MAX_RATE)?,
@@ -142,6 +163,7 @@ impl Settings {
                 "dht" => s.dht = boolean(k, v)?,
                 "localDiscovery" => s.local_discovery = boolean(k, v)?,
                 "upload" => s.upload = boolean(k, v)?,
+                "autostart" => s.autostart = boolean(k, v)?,
                 _ => return Err(format!("unknown setting {k:?}")),
             }
         }
@@ -295,6 +317,7 @@ mod tests {
         let locks = Locks {
             lan: true,
             cache_limit: true,
+            autostart: false,
         };
         let d = Settings::default();
         assert!(d.patch(br#"{"lan":false}"#, locks).is_err());
@@ -302,6 +325,44 @@ mod tests {
         assert!(d.patch(br#"{"dht":false}"#, locks).is_ok());
         assert_eq!(locks.names(), ["cacheLimit", "lan"]);
         assert!(Locks::default().names().is_empty());
+    }
+
+    #[test]
+    fn autostart_only_on_the_installed_bridge() {
+        let d = Settings::default();
+        assert!(d.autostart, "on by default");
+        let s = patch(r#"{"autostart":false}"#).unwrap();
+        assert!(!s.autostart);
+        assert!(
+            s.patch(br#"{"autostart":true}"#, Locks::default())
+                .unwrap()
+                .autostart
+        );
+        for bad in [
+            r#"{"autostart":"yes"}"#,
+            r#"{"autostart":null}"#,
+            r#"{"autostart":0}"#,
+        ] {
+            assert!(patch(bad).is_err(), "accepted {bad}");
+        }
+        let portable = Locks {
+            autostart: true,
+            ..Locks::default()
+        };
+        assert_eq!(
+            d.patch(br#"{"autostart":false}"#, portable).unwrap_err(),
+            AUTOSTART_LOCKED
+        );
+        assert!(d.patch(br#"{"upload":false}"#, portable).is_ok());
+        assert_eq!(portable.names(), ["autostart"]);
+        assert!(LIVE.contains(&"autostart") && !AT_START.contains(&"autostart"));
+        // round trip, and a file written before 0.6 (no autostart) reads as on
+        assert_eq!(Settings::parse_file(&s.file_bytes()).unwrap(), s);
+        assert!(
+            Settings::parse_file(br#"{"v":1,"dht":false}"#)
+                .unwrap()
+                .autostart
+        );
     }
 
     #[test]

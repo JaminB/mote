@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { detectPlatform, currentPlatform, downloadUrl, BUILDS, RELEASES, SOURCE } from '../js/platform.js'
+import { detectPlatform, currentPlatform, downloadUrl, installs, BUILDS, RELEASES, SOURCE } from '../js/platform.js'
 
 const UA = {
   winChrome: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36',
@@ -84,5 +84,16 @@ describe('SOURCE', () => {
     expect(SOURCE.bridge).toBe(repo + '/tree/main/bridge')
     expect(SOURCE.releases).toBe(repo + '/releases/latest')
     for (const u of Object.values(SOURCE)) expect(u).toMatch(/^https:\/\/github\.com\//)
+  })
+})
+
+describe('installs', () => {
+  it('desktop builds install themselves and start at login; Android runs where it is', () => {
+    for (const id of ['windows', 'macos', 'linux-x64', 'linux-arm64']) {
+      expect(installs(id)).toBe(true)
+      expect(BUILDS[id].steps.at(-1).text).toBe('It installs itself for this user and starts at login. Turn that off under bridge.')
+    }
+    expect(installs('android')).toBe(false)
+    expect(installs('ios')).toBe(false)
   })
 })

@@ -27,9 +27,14 @@ url = "2"
 miniz_oxide = { version = "0.9", features = ["with-alloc"] }
 crc32fast = "1"
 aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
+# Self-update: unpacking the .tar.gz builds (already in the tree through reqwest's gzip).
+flate2 = "1"
+
+# Start at login on Windows: the HKCU Run value, without running reg.exe.
+[target.'cfg(windows)'.dependencies]
+winreg = "0.56"
 
 [dev-dependencies]
-flate2 = "1"
 tower = { version = "0.5", features = ["util"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "io-util"] }
 

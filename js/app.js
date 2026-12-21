@@ -3,7 +3,8 @@ import * as lib from './library.js'
 import { parseMagnet, buildMagnet, decodeShare, decodeLink, makeShareUrl, DEFAULT_WS_TRACKERS } from './codec.js'
 import { kindOf } from './infer.js'
 import { readTags, thumbnail, readRange, fileReader, ShortRead } from './tags.js'
-import { LIMITS, PeekLimit, meter, metered, imageType, needsPeek, wantsPeek, planTorrent, learnedFrom, createPeekQueue } from './peek.js'
+import { LIMITS, PeekLimit, meter, metered, imageType, needsPeek, wantsPeek, planTorrent, learnedFrom, createPeekQueue, holdReason, deferred } from './peek.js'
+import { checkSnapshot, blocked as dlBlocked, heldFor, panelModel, actionOf } from './downloads.js'
 import { $, h, icon, fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtRemaining, plural, tileTone, toast, modal, trapFocus, scrollEdges, sidewaysWheel } from './ui.js'
 import { build as buildCatalog, find, defaultRef, fileOrder } from './catalog.js'
 import { onDeck, recentlyAdded, recentlyPlayed, sortItems, filterItems, neighbors } from './shelves.js'
@@ -11,7 +12,8 @@ import { bookShelves, UNKNOWN_AUTHOR } from './books.js'
 import { subtitlesFor, hintsUndecodableAudio } from './naming.js'
 import { BUILDS, currentPlatform, downloadUrl, SOURCE } from './platform.js'
 import { bridgeNotice, NOTICE_TEXT, recheckMessage, PREF } from './onboard.js'
-import { summary as bridgeSummary, noSettings, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, pillTitle, overLan } from './bridgeinfo.js'
+import { summary as bridgeSummary, noSettings, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, pillTitle, overLan, installLine, updateModel, updateConfirm, quitPlan, stillQuit } from './bridgeinfo.js'
+import { newClientId, leaseFor, pausedFor, playerState, createLeaseSender, streamingIncomplete } from './viewing.js'
 import { pipeline, torrentLine, LABEL, AUDIO_AHEAD, startAt, rateChoices } from './stages.js'
 import { createStreamGuard, createSoundWatch } from './audioguard.js'
 import { KEY as PAIRING_KEY, library as bridgeLibrary, onLibrary } from './bridge.js'
@@ -21,7 +23,7 @@ import { createSync, syncLine, arrivedText } from './sync.js'
 import { group as groupHits, whyText, HINT, cap, rowsFor } from './search.js'
 import { isEmpty as emptyQuery } from './query.js'
 import {
-  fileState, fileWords, fileActions, controlsFor, CONTROLS_TEXT, torrentSummary, torrentActions, MARK_LABEL, haveSpans,
+  fileState, fileWords, fileActions, rowKey, controlsFor, CONTROLS_TEXT, torrentSummary, torrentActions, MARK_LABEL, haveSpans,
   servingLine, forgetPlan, overview, adoptEntry, bridgeError, storageNote, pct, cacheUsage
 } from './cache.js'
 import {
@@ -113,21 +115,29 @@ function attach (t) {
   whenReady(t).then(onReady).catch(() => {})
 }
 
-async function connect (hash) {
-  if (S.live.has(hash)) return S.live.get(hash)
-  if (S.connecting.has(hash)) return S.connecting.get(hash)
+// bg: the background peek queue (the bridge then makes it wait while a stream plays)
+async function connect (hash, { bg = false } = {}) {
+  // a background add the user now wants becomes theirs: a stream elsewhere no longer defers it, and the
+  // background queue no longer lets it go (gc does)
+  const mine = t => { if (!bg) { t.__wanted = true; t.promote?.() } return t }
+  const live = S.live.get(hash)
+  if (live && !live.deferred) return mine(live)
+  if (S.connecting.has(hash)) {
+    const t = await S.connecting.get(hash)
+    return bg || !t.deferred ? mine(t) : connect(hash)
+  }
   const p = (async () => {
     let t = await engine.find(hash)
     if (!t) {
       const e = lib.get(hash)
-      t = await engine.add(buildMagnet({ hash, name: e?.n, trackers: e?.tr || [] }))
+      t = await engine.add(buildMagnet({ hash, name: e?.n, trackers: e?.tr || [] }), { bg })
     }
     attach(t)
     return t
   })()
   S.connecting.set(hash, p)
   p.then(() => S.connecting.delete(hash), () => S.connecting.delete(hash))
-  return p
+  return mine(await p)
 }
 
 function onReady (t) {
@@ -208,6 +218,71 @@ function afterCacheChange () {
   if (S.cur && V.hash === S.cur) { renderDiskBar(); updateLive() }
   if (tv) renderPlayerDisk(tv, true)
   if (parseRoute(location.hash).view === 'disk') refreshSection(true)
+}
+
+/* ---- "fetching now" (bridge 0.6): what the bridge fetches, the user's pauses (js/downloads.js decides) ---- */
+const DL = { snap: null, busy: new Set() }
+engine.onDownloads(raw => {
+  DL.snap = checkSnapshot(raw)
+  if (parseRoute(location.hash).view === 'bridge') drawNow()
+  if (tv) renderPlayerDisk(tv)
+})
+const dlSnap = () => engine.mode === 'bridge' && engine.downloads() ? DL.snap : null
+// this page's own player still missing data: background reading waits (page-only mode included)
+const localStreaming = () => streamingIncomplete(viewingPlayers(), (h, i) => S.live.get(h)?.files?.[i]?.progress)
+const backgroundHold = () => holdReason({ video: !!S.video, local: localStreaming(), bridge: dlBlocked(dlSnap()) })
+
+async function holdAction (op, hash, idx) {
+  const k = op + '|' + hash + '|' + (idx ?? '')
+  if (DL.busy.has(k)) return
+  DL.busy.add(k); drawNow()
+  try {
+    const call = op === 'pause' ? engine.pauseDownload : op === 'resume' ? engine.resumeDownload : null
+    const r = call ? await call(hash, idx) : op === 'stop' ? await engine.stopAllDownloads() : await engine.resumeAllDownloads()
+    DL.snap = checkSnapshot(r) || DL.snap
+  } catch (e) { toast(bridgeError(e.status, e.message), 'bad') }
+  DL.busy.delete(k)
+  drawNow()
+  await refreshCache()
+  afterCacheChange()
+}
+
+// The panel has its own box, redrawn on every events message without touching the settings form;
+// the focused button is found again by its action.
+function drawNow () {
+  const box = document.getElementById('bnow')
+  if (!box) return
+  const focused = box.contains(document.activeElement) ? document.activeElement.dataset.act : null
+  box.replaceChildren(...nowPanel())
+  if (focused) box.querySelector(`[data-act="${CSS.escape(focused)}"]`)?.focus()
+}
+
+function nowPanel () {
+  const m = panelModel(DL.snap, { title: hash => lib.get(hash)?.n || null })
+  const btn = (act, label, extra = '') => {
+    const busy = DL.busy.has(act)
+    return h('button', { class: 'btn sm sec ' + extra, type: 'button', data: { act }, disabled: busy || null, onclick: () => runAct(act) }, label)
+  }
+  const head = h('div', { class: 'nowhead' }, h('h2', { class: 'bh' }, 'fetching now'),
+    m && h('span', { class: 'nowall' }, m.stopAll && btn('stop||', 'stop all'), m.resumeAll && btn('resumeall||', 'resume all')))
+  if (!m) return [head, h('p', { class: 'small' }, engine.downloads() ? '' : 'This bridge does not list what it fetches. Bridge 0.6 does.')]
+  if (m.empty) return [head, m.note && h('p', { class: 'small' }, m.note), h('p', { class: 'small' }, 'nothing is fetching.')]
+  return [head, m.note && h('p', { class: 'small', role: 'status' }, m.note),
+    h('div', { class: 'nowlist' }, ...m.groups.map(g => h('div', { class: 'nowgroup' },
+      h('div', { class: 'nowrow' }, h('span', { class: 'nowname' }, g.name), g.action ? btn(g.action, g.label) : h('span', {})),
+      h('p', { class: 'nowline small' }, g.line),
+      ...g.files.map(f => h('div', { class: 'nowfile' },
+        h('div', { class: 'nowrow' }, h('span', { class: 'nowname' }, f.name), f.action ? btn(f.action, f.label) : h('span', {})),
+        h('p', { class: 'nowline small' }, [f.why, f.text].filter(Boolean).join(' · ')),
+        h('div', { class: 'meter nowmeter', role: 'presentation' }, h('i', { style: { width: (f.fraction * 100).toFixed(1) + '%' } })))),
+      g.more && h('p', { class: 'small' }, g.more))))]
+}
+
+function runAct (act) {
+  if (act === 'stop||') return holdAction('stop')
+  if (act === 'resumeall||') return holdAction('resumeall')
+  const a = actionOf(act)
+  if (a) holdAction(a.op, a.hash, a.idx)
 }
 
 async function setMode (hash, idx, mode) {
@@ -328,7 +403,10 @@ const peekStats = { bytes: 0, torrents: 0, files: 0, pictures: 0, failed: 0 } //
 function peekTorrent (t) {
   const hash = t.infoHash
   if (peeking.has(hash)) return peeking.get(hash)
-  const run = peekPass(t).catch(err => { peekStats.failed++; if (!(err instanceof PeekLimit) && !(err instanceof ShortRead)) console.warn('peek', err) })
+  const run = peekPass(t).catch(err => {
+    if (err?.deferred) return 'deferred'
+    peekStats.failed++; if (!(err instanceof PeekLimit) && !(err instanceof ShortRead)) console.warn('peek', err)
+  })
     .finally(() => {
       peeking.delete(hash)
       // gc wanted it gone meanwhile and nobody opened, plays or saves it since: let it go, so nothing
@@ -354,7 +432,8 @@ async function peekPass (t) {
   const torrent = { meter: tm, pieceLength: bridge ? 0 : t.pieceLength, seen: new Set() }
   const readerOf = i => metered(fileReader(t.files[i], LIMITS.readMs), { length: t.files[i].length, offset: bridge ? 0 : t.files[i].offset }, torrent)
   // never next to a film in the theater, and the open torrent never competes with its own playback
-  const holdForPlayback = async () => { while ((S.video || (open() && S.play)) && !t.destroyed) await sleep(2000) }
+  // and nothing while a stream is still missing data, here or (through the bridge) anywhere
+  const holdForPlayback = async () => { while ((S.video || (open() && S.play) || backgroundHold()) && !t.destroyed) await sleep(2000) }
   peekStats.torrents++
   try {
     // sidecar pictures (poster.jpg, cover.jpg, the one picture of a book's folder): for every bare file there
@@ -376,6 +455,9 @@ async function peekPass (t) {
       await peekFile(t, i, readerOf(i))
       if (S.cur === hash) updateRow(hash, i)
     }
+  } catch (err) {
+    if (err?.status === 503) throw deferred() // the bridge: a stream started meanwhile; read it later
+    throw err
   } finally { peekStats.bytes = peekVisit.spent }
 }
 
@@ -406,7 +488,7 @@ async function peekFile (t, i, read) {
 const peekQueue = createPeekQueue({
   concurrency: LIMITS.concurrencyInPage,
   enabled: peekOn,
-  blocked: () => !!S.video, // never next to a film playing in the theater
+  blocked: () => !!backgroundHold(), // never next to a film in the theater, nor while a stream is missing data
   run: async hash => {
     if (engine.mode === 'webtorrent' && !engine.supported()) return
     // already live (opened, playing, saving): read it, but whoever connected it lets it go
@@ -414,13 +496,16 @@ const peekQueue = createPeekQueue({
     if (ours) peekWaiting.add(hash)
     let t = null
     try {
-      t = await connect(hash)
-      await Promise.race([whenReady(t), sleep(LIMITS.metadataMs).then(() => { throw new ShortRead(1, 0) })])
-      await peekTorrent(t)
+      t = await connect(hash, { bg: true })
+      // the bridge said a stream plays (503): the torrent closes with `deferred`; read it later
+      const closed = new Promise((resolve, reject) => t.once('close', () => reject(t.deferred ? deferred() : new ShortRead(1, 0))))
+      closed.catch(() => {})
+      await Promise.race([whenReady(t), closed, sleep(LIMITS.metadataMs).then(() => { throw new ShortRead(1, 0) })])
+      if (await peekTorrent(t) === 'deferred') throw deferred()
     } finally {
       if (ours) peekWaiting.delete(hash)
       // read or not (no metadata in time), what the queue connected goes again unless someone uses it now
-      if (t && (ours || peekRelease.delete(hash)) && !peekBusy(hash) && !peeking.has(hash) && S.live.get(hash) === t) { S.live.delete(hash); engine.destroy(t) }
+      if (t && (ours || peekRelease.delete(hash)) && !t.__wanted && !peekBusy(hash) && !peeking.has(hash) && S.live.get(hash) === t) { S.live.delete(hash); engine.destroy(t) }
     }
   }
 })
@@ -534,7 +619,7 @@ async function bridgeHelp (pick) {
     ? [h('p', {}, 'iPhone and iPad cannot run the bridge: iOS does not let a web page reach a local program. This page still works here with WebRTC peers, or you can run the bridge on a computer and open its LAN link on this device.'), bridgeGuide(null, repick)]
     : [bridgeGuide(id, repick)]
   const close = modal(h('h3', {}, 'Bridge'), h('p', {}, BRIDGE_INTRO), ...body,
-    h('div', { class: 'foot' }, h('span', {}, 'Access is limited to this page by a per-run token.'),
+    h('div', { class: 'foot' }, h('span', {}, 'Access is limited to this page by a token kept for this install; new pairing under bridge changes it.'),
       h('span', { class: 'acts' }, h('button', { class: 'btn sm sec', onclick: () => close() }, 'Close'))))
 }
 
@@ -1726,7 +1811,7 @@ function updateRowDisk (hash, idx, r, fs) {
   r.row.dataset.disk = show ? fs.state : ''
   if (!show) return
   const w = fileWords(fs, liveOf(hash))
-  const k = fs.state + '|' + (fs.localPath || '')
+  const k = rowKey(fs)
   if (r.rcKey !== k) {
     r.rcKey = k
     r.rcDetail = h('span', { class: 'cd' })
@@ -1737,7 +1822,7 @@ function updateRowDisk (hash, idx, r, fs) {
         type: 'button',
         title: a.tip,
         'aria-label': a.label + ': ' + r.name,
-        onclick: () => a.id === 'deleteKept' ? deleteKept(hash, idx) : setMode(hash, idx, a.mode)
+        onclick: () => a.id === 'deleteKept' ? deleteKept(hash, idx) : a.id === 'resume' ? holdAction('resume', hash, idx) : setMode(hash, idx, a.mode)
       }, a.label))].filter(Boolean))
   }
   setText(r.rcDetail, w.detail)
@@ -1786,6 +1871,7 @@ function openTheater (hash, idx) {
   tv.pluginBtns = h('span', { class: 'pbtns' })
   drawPlayerActions(tv)
   tv.fixBtn = h('button', { class: 'btn sec sm', type: 'button', title: 'Convert the audio track on this device. Needed for AC3/DTS, which browsers cannot decode.', onclick: () => fixAudio(tv) }, 'fix audio')
+  updateViewing()
   // Bridge only: where the bytes come from, the ranges already on disk, warm and keep.
   const viaBridge = engine.mode === 'bridge' && f.m.kind === 'video'
   if (viaBridge) {
@@ -1967,11 +2053,14 @@ function renderPlayerDisk (mine, force = false) {
   setText(mine.srcLine, servingLine(live?.serving?.[mine.idx] || null, live, fs).text)
   const c = controls()
   const acts = c === 'controls' && fs ? fileActions(fs).filter(a => PLAYER_ACTIONS.has(a.id)) : []
-  const k = c + (fs?.state || '') + acts.map(a => a.id).join()
+  const held = heldFor(dlSnap(), mine.hash, mine.idx)
+  const k = c + (fs?.state || '') + acts.map(a => a.id).join() + held
   if (k !== mine.diskKey) {
     mine.diskKey = k
     const name = lib.get(mine.hash)?.files?.[mine.idx]?.m.label || 'this file'
     mine.diskCtl.replaceChildren(...[
+      held && h('span', { class: 'cs', role: 'status' }, LABEL.held),
+      held && h('button', { class: 'link', type: 'button', 'aria-label': 'resume: ' + name, onclick: () => holdAction('resume', mine.hash, mine.idx) }, 'resume'),
       fs && (fs.state === 'cached' || fs.state === 'kept') && h('span', { class: 'cs ' + fs.state }, fileWords(fs).label),
       ...acts.map(a => h('button', { class: 'link', type: 'button', title: a.tip, 'aria-label': a.label + ': ' + name, onclick: () => setMode(mine.hash, mine.idx, a.mode) }, a.label))
     ].filter(Boolean))
@@ -2034,6 +2123,7 @@ async function fillTheater (t, idx, kind) {
   const v = h('video', { controls: true, playsinline: true, preload: 'auto', crossorigin: 'anonymous' })
   mine.video = v
   mine.tracks.attach() // subtitles a plugin supplied while the file was still being found
+  for (const ev of ['play', 'pause', 'ended']) v.addEventListener(ev, () => updateViewing())
   // Nothing plays until the loader's steps are done: a play before that (autoplay, a key, the
   // controls) is remembered and honoured when they are.
   v.addEventListener('play', () => {
@@ -2076,7 +2166,8 @@ async function fillTheater (t, idx, kind) {
     if (go) v.play().catch(() => {})
   }
   mine.guard = createStreamGuard()
-  mine.alive = setInterval(() => { if (mine.guard.sample({ t: v.currentTime, playing: mine.phase === 'playing' && !mine.seek && !v.paused && !v.ended && !v.error, now: Date.now() })) reload() }, 1000)
+  // paused under bridge: no data is coming on purpose, so the stall guard must not reload the player
+  mine.alive = setInterval(() => { if (!heldFor(dlSnap(), mine.hash, mine.idx) && mine.guard.sample({ t: v.currentTime, playing: mine.phase === 'playing' && !mine.seek && !v.paused && !v.ended && !v.error, now: Date.now() })) reload() }, 1000)
   v.addEventListener('error', () => {
     const wait = mine.phase === 'playing' ? mine.guard.error() : null
     if (wait != null) return void reload(wait)
@@ -2322,6 +2413,7 @@ function closeTheater (navigate) {
   theater.hidden = true; theater.replaceChildren()
   document.body.style.overflow = ''
   S.video = null
+  updateViewing()
   untrapTheater?.(); untrapTheater = null
   if (had) {
     const back = theaterOpener; theaterOpener = null
@@ -2380,6 +2472,7 @@ async function playAudio (t, idx) {
   const e = lib.get(hash)
   const f = t.files[idx]
   S.play = { hash, idx }
+  updateViewing()
   // a speed a plugin asked for with this file comes first
   const asked = S.rate.get(key(hash, idx))
   S.rate.delete(key(hash, idx))
@@ -2457,9 +2550,39 @@ function stepAudio (d) {
   const n = aroundPlaying(S.play.hash, S.play.idx)[d < 0 ? 'prev' : 'next']
   if (n) openFile(n.h, n.i)
 }
-function stopAudio () { audioAsk++; audio.pause(); audio.removeAttribute('src'); audio.load(); S.play = null; renderDock(); updateLive() }
+function stopAudio () { audioAsk++; audio.pause(); audio.removeAttribute('src'); audio.load(); S.play = null; renderDock(); updateLive(); updateViewing() }
 audio.addEventListener('play', syncPlayIcon)
 audio.addEventListener('pause', syncPlayIcon)
+
+/* ---- the viewing lease: through the bridge, a streamed file is fetched only while a page watches it ---- */
+// js/viewing.js decides; this gathers the theater and the dock. One random client id per page load.
+const VW = { client: newClientId(), paused: new Map() }
+VW.sender = createLeaseSender({ send: lease => engine.viewing(VW.client, lease) })
+function viewingPlayers () {
+  const now = Date.now(); const hidden = document.hidden; const out = []
+  if (tv && (tv.kind === 'video' || tv.kind === 'audio')) {
+    const v = tv.video
+    const { playing, ended } = playerState({ hasVideo: !!v, paused: v?.paused, ended: v?.ended, phase: tv.phase, fixing: tv.fixing, holding: tv.player?.holding && !tv.player.closed })
+    out.push({ hash: tv.hash, idx: tv.idx, playing, ended, hidden, pausedFor: pausedFor(VW.paused, `t:${tv.hash}:${tv.idx}`, playing, now) })
+  }
+  if (S.play) {
+    const playing = !audio.paused || !audio.currentSrc // a track still being fetched counts as playing
+    out.push({ hash: S.play.hash, idx: S.play.idx, playing, ended: audio.ended, hidden, pausedFor: pausedFor(VW.paused, `a:${S.play.hash}:${S.play.idx}`, playing, now) })
+  }
+  return out
+}
+function updateViewing () {
+  if (engine.mode !== 'bridge') return
+  VW.sender.update(leaseFor(viewingPlayers()))
+}
+// the heartbeat, the 5-minute pause and a send that failed are looked at here; the sender sends only what is due
+setInterval(updateViewing, 5000)
+for (const ev of ['play', 'pause', 'ended']) audio.addEventListener(ev, () => updateViewing())
+addEventListener('visibilitychange', () => updateViewing())
+addEventListener('pagehide', () => {
+  if (engine.mode !== 'bridge' || !VW.sender.holds()) return
+  engine.releaseViewing(VW.client); VW.sender.released()
+})
 audio.addEventListener('ended', () => { if (S.play) { lib.setProgress(S.play.hash, S.play.idx, audio.duration, audio.duration); stepAudio(1) } })
 let audioGuard = createStreamGuard()
 // The stream stopped delivering: load it again where it was, at the same speed.
@@ -2482,7 +2605,7 @@ async function reloadAudio (delay = 0) {
   audio.playbackRate = rate
   if (go) audio.play().catch(() => {})
 }
-setInterval(() => { if (S.play && audioGuard.sample({ t: audio.currentTime, playing: !audio.paused && !audio.ended && !audio.seeking && !audio.error, now: Date.now() })) reloadAudio() }, 1000)
+setInterval(() => { if (S.play && !heldFor(dlSnap(), S.play.hash, S.play.idx) && audioGuard.sample({ t: audio.currentTime, playing: !audio.paused && !audio.ended && !audio.seeking && !audio.error, now: Date.now() })) reloadAudio() }, 1000)
 audio.addEventListener('error', () => {
   if (!S.play) return
   const wait = audioGuard.error()
@@ -3436,11 +3559,18 @@ function repoBlock (r) {
 
 /* ---- the bridge page: what is running, and what it may do ---- */
 // info: the latest GET /bridge (null before the first, or from a bridge before 0.5); errors: field -> words.
-const BR = { info: null, missing: false, errors: {}, busy: null, restarting: false, latest: null, timer: null }
+// updated: { to } once this page saw an update restart the bridge; gone: the process id of the bridge that quit from this page.
+const BR = { info: null, missing: false, errors: {}, busy: null, restarting: false, latest: null, timer: null, updated: null, gone: null }
 
 async function loadBridgeInfo () {
   if (engine.mode !== 'bridge') { BR.info = null; return null }
-  try { BR.info = await engine.bridgeInfo(); BR.missing = false } catch (e) { BR.missing = e.status === 404; if (!BR.missing) throw e }
+  try {
+    const info = await engine.bridgeInfo()
+    if (stillQuit(BR.gone, info)) return BR.info
+    BR.info = info; BR.missing = false; BR.gone = null
+  } catch (e) { BR.missing = e.status === 404; if (!BR.missing) throw e }
+  const u = BR.info?.update
+  if (u?.found && (u.phase === 'ready' || u.phase === 'restarting')) BR.updated = { to: u.found }
   return BR.info
 }
 
@@ -3482,6 +3612,9 @@ function bridgePage () {
     return [head, h('p', { class: 'notice' }, 'This bridge is older than 0.5 and cannot report itself or take settings from the page. ',
       extLink(SOURCE.releases, 'get the latest bridge'))]
   }
+  if (BR.gone) {
+    return [head, h('p', { class: 'notice', role: 'status' }, quitPlan(BR.info).gone)]
+  }
   const info = BR.info
   const s = bridgeSummary(info)
   const meter = cacheMeter(C.state, info)
@@ -3499,6 +3632,7 @@ function bridgePage () {
     !!s.lanLink && h('p', { class: 'small' }, 'Phones on this network open ', h('span', { class: 'mono' }, s.lanLink), ' and then pair with the bridge’s link.'),
     h('p', { class: 'small' }, 'Sharing this bridge’s list, and other bridges: ', h('a', { class: 'link', href: href.bridges(), data: { k: 'br-bridges' } }, 'bridges')),
     h('dl', { class: 'bfig' }, s.figures.map(f => h('div', {}, h('dt', {}, f.label), h('dd', {}, f.value)))),
+    h('section', { class: 'shelf bnow', id: 'bnow', 'aria-label': 'fetching now' }, ...nowPanel()),
     h('section', { class: 'shelf' }, h('h2', { class: 'bh' }, 'on disk'),
       h('p', { class: 'small' }, meter.text),
       meter.fraction != null && h('div', { class: 'meter bmeter' + (meter.warn ? ' warn' : '') }, h('i', { style: { width: (meter.fraction * 100).toFixed(1) + '%' } })),
@@ -3511,14 +3645,81 @@ function bridgePage () {
       : h('div', { class: 'notice bpending', role: 'status' }, h('p', {}, noSettings(info)),
         h('button', { class: 'btn sm', type: 'button', data: { k: 'br-restart-held' }, disabled: BR.restarting || null, onclick: () => askRestart() }, 'restart this bridge')),
     h('section', { class: 'shelf' }, h('h2', { class: 'bh' }, 'this program'),
+      installLine(info) && h('p', { class: 'small binstall' }, installLine(info)),
       h('p', { class: 'small' }, `process ${info.pid} · started ${new Date(info.started * 1000).toLocaleString()} · ${plural(info.torrents?.loaded || 0, 'torrent')} loaded`,
         info.renderers ? ` · ${plural(info.renderers, 'device')} found` : '', info.tickets ? ` · ${plural(info.tickets, 'stream link')} open` : ''),
       h('div', { class: 'actions' },
         h('button', { class: 'btn sec', type: 'button', data: { k: 'br-restart' }, disabled: BR.restarting || null, onclick: () => askRestart() }, 'restart the bridge'),
-        h('button', { class: 'btn sec', type: 'button', data: { k: 'br-update' }, disabled: latest?.checking || null, onclick: () => checkBridgeUpdate() }, latest?.checking ? 'checking…' : 'check for a newer bridge'),
-        latest && !latest.checking && h('span', { class: 'small', role: 'status' }, latest.error ? 'Could not reach GitHub.' : latest.newer ? ['Bridge ', latest.tag.replace('bridge-v', ''), ' is out. ', extLink(SOURCE.releases, 'release page')] : 'This is the latest bridge.')),
-      h('p', { class: 'small' }, 'The check asks GitHub, only when you press it.'))
+        info.install && h('button', { class: 'btn sec', type: 'button', data: { k: 'br-quit' }, disabled: BR.restarting || null, onclick: () => askQuit() }, 'quit the bridge'),
+        info.install && h('button', { class: 'btn sec', type: 'button', data: { k: 'br-pair' }, disabled: BR.restarting || null, onclick: () => askNewPairing() }, 'new pairing')),
+      bridgeUpdateRow(info, latest))
   ]
+}
+
+// Updating: the bridge updates itself (signed releases only) when it is installed; otherwise, and for
+// bridges before 0.6, the page only asks GitHub whether a newer one is out and links the release page.
+function bridgeUpdateRow (info, latest) {
+  const um = updateModel(info, { mem: BR.updated, latest: latest?.tag ? latest : null })
+  const check = [
+    h('button', { class: 'btn sec', type: 'button', data: { k: 'br-check' }, disabled: latest?.checking || null, onclick: () => checkBridgeUpdate() }, latest?.checking ? 'checking…' : 'check for a newer bridge'),
+    latest && !latest.checking && h('span', { class: 'small', role: 'status' }, latest.error ? 'Could not reach GitHub.' : latest.newer ? ['Bridge ', latest.tag.replace('bridge-v', ''), ' is out. ', extLink(SOURCE.releases, 'release page')] : 'This is the latest bridge.')
+  ]
+  if (!um?.action) {
+    return [
+      h('h3', { class: 'bh3' }, 'updates'),
+      um?.text && h('p', { class: 'small' }, um.text),
+      h('div', { class: 'actions' }, ...check),
+      h('p', { class: 'small' }, 'The check asks GitHub, only when you press it.')
+    ]
+  }
+  return [
+    h('h3', { class: 'bh3' }, 'updates'),
+    h('div', { class: 'actions' },
+      h('button', { class: 'btn sec', type: 'button', data: { k: 'br-update' }, disabled: um.busy || BR.restarting || null, onclick: () => um.action === 'now' ? startUpdate() : askUpdate() }, um.label),
+      um.text && h('span', { class: 'small', role: 'status' }, um.text)),
+    h('p', { class: 'small' }, 'The bridge asks GitHub for a release signed by Mote, only when you press it, and installs it once nothing plays.')
+  ]
+}
+
+function askUpdate () {
+  const c = updateConfirm()
+  confirmBox(c.title, [h('p', {}, c.body)], [{ label: 'update', run: () => startUpdate() }])
+}
+
+async function startUpdate () {
+  try {
+    const r = await engine.updateBridge()
+    if (BR.info && r?.update) BR.info.update = r.update
+  } catch (e) { toast(bridgeError(e.status, e.message), 'bad') }
+  showBridge({ quiet: true })
+}
+
+function askQuit () {
+  const q = quitPlan(BR.info)
+  confirmBox(q.title, [h('p', {}, q.body)], [{ label: 'quit', danger: true, run: () => quitNow() }])
+}
+
+async function quitNow () {
+  try { await engine.quitBridge() } catch (e) { toast(bridgeError(e.status, e.message), 'bad'); return }
+  BR.gone = BR.info?.pid || true // the process that quit: another one answering means a bridge is back
+  toast('The bridge quit.')
+  showBridge({ quiet: true })
+}
+
+function askNewPairing () {
+  confirmBox('new pairing?', [
+    h('p', {}, 'Every page paired with this bridge, this one included, loses it. Use this if the bridge’s link reached someone it should not have.'),
+    h('p', {}, 'The bridge restarts and opens its new pairing link on its own computer.')
+  ], [{ label: 'new pairing', danger: true, run: () => newPairing() }])
+}
+
+async function newPairing () {
+  try { await engine.rotatePairing() } catch (e) { toast(bridgeError(e.status, e.message), 'bad'); return }
+  engine.forgetBridge()
+  BR.info = null
+  renderMode()
+  toast('The bridge has a new pairing link. Open it from the bridge’s computer to pair this page again.')
+  showBridge({ quiet: true })
 }
 
 function pendingBar (info, plan) {
@@ -3653,7 +3854,7 @@ setInterval(() => {
   const r = parseRoute(location.hash)
   for (const x of R.list) {
     const watching = r.view === 'bridges' || (r.view === 'on' && r.id === x.id)
-    if (pollDue({ now: Date.now(), last: R.last.get(x.id) || 0, visible: !document.hidden, watching })) askListing(x.id)
+    if (pollDue({ now: Date.now(), last: R.last.get(x.id) || 0, visible: !document.hidden, watching, busy: !!backgroundHold() })) askListing(x.id)
   }
 }, 3000)
 

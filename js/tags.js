@@ -32,13 +32,15 @@ const flag = v => /^\s*1/.test(v) || undefined
 /**
  * Bytes [start, end] of a torrent file. On timeout it resolves with what arrived so far (callers that
  * need every byte must check the length). With an AbortSignal it stops reading and rejects on abort.
+ * peek: a read inside the file for its tags or picture, not playback; the bridge then neither counts the
+ * file as watched nor keeps fetching it (`?peek=1`). WebTorrent ignores the option.
  */
-export async function readRange (file, start, end, timeoutMs = 20000, signal = null) {
+export async function readRange (file, start, end, timeoutMs = 20000, signal = null, peek = false) {
   const aborted = () => Object.assign(new Error('aborted'), { name: 'AbortError' })
   if (signal?.aborted) throw aborted()
   end = Math.min(end, file.length - 1)
   if (end < start) return new Uint8Array(0)
-  const reader = file.stream({ start, end }).getReader()
+  const reader = file.stream(peek ? { start, end, peek: true } : { start, end }).getReader()
   const chunks = []
   let total = 0
   const stop = () => reader.cancel().catch(() => {})
@@ -63,11 +65,11 @@ export class ShortRead extends Error {
   constructor (want, got) { super(`short read: ${got} of ${want} bytes`); this.name = 'ShortRead' }
 }
 
-/** read(start, length) over a torrent file, throwing ShortRead when fewer bytes arrive than exist. */
+/** read(start, length) over a torrent file, throwing ShortRead when fewer bytes arrive than exist. Peek reads. */
 export const fileReader = (file, timeoutMs) => async (start, length) => {
   const want = Math.max(0, Math.min(length, file.length - start))
   if (!want) return new Uint8Array(0)
-  const b = await readRange(file, start, start + want - 1, timeoutMs)
+  const b = await readRange(file, start, start + want - 1, timeoutMs, null, true)
   if (b.length < want) throw new ShortRead(want, b.length)
   return b
 }
