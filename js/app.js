@@ -44,11 +44,11 @@ import { buildApi, createActivation } from './plugin-api.js'
 import { fromZip, workerSource, assetUrl } from './plugin-package.js'
 import { grantDiff, compareVersions, hostAllowed } from './plugin-manifest.js'
 import { contributions, claimOf, leaves, toClassify, memoMoved, subtitlePlugins } from './plugin-registry.js'
-import { check as checkView, render as renderView } from './plugin-view.js'
+import { check as checkView, render as renderView, redraw } from './plugin-view.js'
 import { readCapped, bridgeMessage, RETRY_429 } from './plugin-net.js'
 import { parseRepo, pinnedRepo, readPinned, assemble, repoStatus, refreshRepo, SUGGESTED as SUGGESTED_REPO } from './plugin-repo.js'
 import { runSync, mirrorInstall, uploadPackage, afterKeep, mirrorRemoval, serial, OFFER_TEXT, diskSyncDue } from './plugin-disksync.js'
-import { parseSubtitles, toVtt, createTracks, FILE_SUB_LIMITS } from './subtitles.js'
+import { parseSubtitles, toVtt, createTracks, createModes, FILE_SUB_LIMITS } from './subtitles.js'
 import { playerActions, playerMedia, readImage, settingInput, blobBucket, thumbPicture, consentModel, rowModel, removeModel, searchResults, classifyPass, nextInTorrent, sizeWords, reduceLink, sourceLink, linkRules, IMAGE_LIMITS, IMAGE_FETCH, providerState, providerPageDone, providerPageFailed, PROVIDER_ROWS } from './plugin-page.js'
 import { createDeclarative, supplied, suppliedLines } from './plugin-sources.js'
 import { LIMITS as FILE_LIMITS, fileName as libFileName, fileKind, select as selectParts, pluginSection, pack, packBackup, measure, unpack, countParts, errorText as fileErrorText } from './libfile.js'
@@ -2033,6 +2033,7 @@ async function fillTheater (t, idx, kind) {
   if (mine.video) return
   const v = h('video', { controls: true, playsinline: true, preload: 'auto', crossorigin: 'anonymous' })
   mine.video = v
+  mine.tracks.attach() // subtitles a plugin supplied while the file was still being found
   // Nothing plays until the loader's steps are done: a play before that (autoplay, a key, the
   // controls) is remembered and honoured when they are.
   v.addEventListener('play', () => {
@@ -2272,22 +2273,23 @@ async function loadSubtitles (t, idx, v) {
 // Subtitles from plugins on this video (subtitles.js decides, this makes the elements). They stay on
 // the <video> when its source is loaded again, and go with it when the file changes.
 function pluginTracks (mine) {
+  const modes = createModes(() => [...mine.video.textTracks])
   return createTracks({
     make: (vtt, { pid, label, lang }, ready) => {
       const url = URL.createObjectURL(new Blob([vtt], { type: 'text/vtt' }))
       const el = h('track', { kind: 'subtitles', src: url, label: `${label} · ${pluginName(pid)}`, srclang: lang })
       const shown = () => {
         if (!el.parentNode) return // taken off before it had loaded
-        for (const t of mine.video.textTracks) if (t !== el.track) t.mode = 'disabled'
-        el.track.mode = 'showing'
+        modes.show(el.track)
         ready()
       }
       el.addEventListener('load', shown, { once: true })
+      modes.adding(el.track)
       mine.video.append(el)
       el.track.mode = 'hidden' // loads the cues without drawing them over the track this one replaces
       return { el, url }
     },
-    drop: ({ el, url }) => { el.remove(); URL.revokeObjectURL(url) }
+    drop: ({ el, url }) => { modes.hide(el.track); el.remove(); URL.revokeObjectURL(url) }
   })
 }
 
@@ -2668,7 +2670,7 @@ function pluginDeps () {
       next: () => { stepAudio(1); return !!S.play },
       prev: () => { stepAudio(-1); return !!S.play },
       subtitles: {
-        current: () => tv?.video ? { h: tv.hash, i: tv.idx } : null,
+        current: () => tv?.kind === 'video' ? { h: tv.hash, i: tv.idx } : null,
         set: (pid, track) => tv.tracks.set(pid, track), // checked against current() in the same turn (plugin-api.js)
         offset: (pid, s) => !!tv?.tracks.offset(pid, s),
         clear: pid => { tv?.tracks.clear(pid) }
@@ -2937,10 +2939,13 @@ async function showPluginTab (r, { warmed = false } = {}) {
     emit: (a, values) => pluginAction(r, a, values)
   })
   const fk = focusKeyOf(document.activeElement)
-  view.replaceChildren(attribution(), node)
+  const put = () => view.replaceChildren(attribution(), node)
+  // the same screen again keeps what the user is typing; another screen of the tab starts afresh
+  const kept = showPluginTab.shown === here ? redraw(view, put) : put()
+  showPluginTab.shown = here
   fillPluginImages(node, r.pid)
   markNowPlaying()
-  if (fk) byFocusKey(fk)?.focus({ preventScroll: true })
+  if (fk && !kept) byFocusKey(fk)?.focus({ preventScroll: true })
   // pictures not read from IndexedDB yet: read them, then draw this screen again if it is still the one shown
   // (once: a picture that cannot be read stays missing rather than redrawing again and again)
   if (cold.size && !warmed) {
@@ -3133,29 +3138,17 @@ async function drawPanel (p) {
     if (stale()) return
     node = h('p', { class: 'notice' }, `${p.name} could not show this: ${err.message}`)
   }
-  // results may land while the user is typing: keep what they typed, and their place in it
-  const fields = [...p.root.querySelectorAll('input[name]:not([type=checkbox])')].filter(f => f.value !== f.defaultValue && !p.sent)
-  const at = p.root.contains(document.activeElement) ? document.activeElement : null
-  const caret = at?.name ? at.selectionStart ?? null : null
-  p.sent = false
-  p.root.replaceChildren(node)
-  const field = name => name ? [...p.root.querySelectorAll('input, select')].find(f => f.name === name) : null
-  for (const f of fields) { const now = field(f.name); if (now) now.value = f.value }
-  if (at) {
-    const to = field(at.name) || p.root.closest('.dlg')
-    to.focus({ preventScroll: true })
-    if (caret != null && to.type !== 'number') to.setSelectionRange?.(caret, caret)
-  }
+  // results may land while the user is typing: redraw() keeps what they typed, and their place
+  if (redraw(p.root, () => p.root.replaceChildren(node)) === false) p.root.closest('.dlg').focus({ preventScroll: true })
   fillPluginImages(node, p.pid, p.bucket)
 }
 async function panelAction (p, a, values) {
   if (a.event == null || !panelShown(p)) return
   try {
     PL.activation.grant(p.pid) // the press goes to the plugin: it may do one visible thing
-    p.sent = true // the plugin has the form's values now: its next view says what the fields hold
     await PL.host.call(p.pid, 'event', [{ ...panelArgs(p), event: a.event, value: a.value ?? null, values: values ?? null }])
-  } catch (err) { p.sent = false; toast(`${p.name}: ${err.message}`, 'bad') }
-  if (PL.panel === p) drawPanel(p)
+    if (PL.panel === p) drawPanel(p)
+  } catch (err) { toast(`${p.name}: ${err.message}`, 'bad') } // the screen stays, with what was typed in it
 }
 
 /* ---- the plugins section ---- */

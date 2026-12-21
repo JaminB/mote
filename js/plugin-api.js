@@ -161,6 +161,8 @@ export function buildApi (plugin, deps) {
     try { return fn(...a) } finally { parseSpent.push([t, (deps.perfNow || perfNow)() - t0]) }
   }
 
+  const readSubtitles = parsing(parseSubtitles)
+
   async function cacheMode (h, i, mode) {
     entry(h)
     index(i)
@@ -311,7 +313,7 @@ export function buildApi (plugin, deps) {
         if (!subs.spend()) throw new PluginError('limit', 'too many subtitles; at most 10 a minute')
         // the plugin's text goes no further than this: the page gets cues, and writes its own file
         let read
-        try { read = parseSubtitles(text) } catch (err) { throw new PluginError('limit', err.message) }
+        try { read = readSubtitles(text) } catch (err) { throw new PluginError('limit', err.message) }
         if (!read.cues.length) throw bad('no subtitles could be read from that text')
         if (!deps.player.subtitles.set(id, { cues: read.cues, label: words, lang: langTag(lang), offset })) throw new PluginError('limit', `at most ${SUB_LIMITS.tracks} plugins can show subtitles at once`)
         return { cues: read.cues.length, dropped: read.dropped }

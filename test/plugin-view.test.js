@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest'
-import { check, render, VIEW_LIMITS, COMPONENTS } from '../js/plugin-view.js'
-import { h } from './fakedom.js'
+import { check, render, redraw, VIEW_LIMITS, COMPONENTS } from '../js/plugin-view.js'
+import { h, doc } from './fakedom.js'
+
+const settled = () => new Promise(resolve => setTimeout(resolve, 0)) // a field's change is told after the event
 
 const H = 'a'.repeat(40)
 const ctx = { hosts: ['archive.org'], assets: new Set(['cover.png', 'x.js']), thumbs: true, perms: new Set(['open', 'player.control']) }
@@ -139,7 +141,7 @@ describe('plugin-view: render', () => {
     const el = render(check({ type: 'item', title: 'Chapter 1', number: '1', meta: [] }), r)
     expect(el.textContent).toBe('1Chapter 1')
   })
-  it('builds Mote elements, text as text, links for routes and events for the rest', () => {
+  it('builds Mote elements, text as text, links for routes and events for the rest', async () => {
     const { r, emitted } = setup()
     const tree = check({
       type: 'stack',
@@ -183,11 +185,13 @@ describe('plugin-view: render', () => {
     expect(buttons.find(b => b.textContent === 'VV').attrs.disabled).toBe('')
     expect(emitted.map(e => e[0])).toEqual([{ event: 'u' }, { event: 'x' }, { open: 'magnet:x' }, { event: 'b' }])
 
+    doc(el)
     const [live, form] = el.elements.slice(-2)
     const [inp, sel, box] = live.all().filter(e => e.name)
     inp.value = '7'; inp.dispatch('change')
     sel.value = 'a'; sel.dispatch('change')
     box.checked = true; box.dispatch('change')
+    await settled()
     expect(emitted.slice(-3).map(e => e[1])).toEqual([{ q: '7' }, { s: 'a' }, { t: true }])
 
     let prevented = false
@@ -204,7 +208,7 @@ describe('plugin-view: review fixes', () => {
     expect(() => check({ type: 'toString' }, ctx)).toThrow('unknown component')
     expect(() => check({ type: 'constructor' }, ctx)).toThrow('unknown component')
   })
-  it('route actions navigate, from a button, a form, an input, a select or a toggle; events still go to the plugin', () => {
+  it('route actions navigate, from a button, a form, an input, a select or a toggle; events still go to the plugin', async () => {
     const emitted = []
     const went = []
     const r = { h, icon: () => h('svg', {}), emit: (a, v) => emitted.push([a, v]), go: l => went.push(l), href: a => a.route != null ? '#/x/p/' + a.route : null, image: () => null, label: 'P' }
@@ -221,10 +225,123 @@ describe('plugin-view: review fixes', () => {
     const buttons = el.all().filter(e => e.tagName === 'BUTTON')
     buttons.find(b => b.textContent === 'b').dispatch('click')
     buttons.find(b => b.textContent === 'e').dispatch('click')
+    doc(el)
     const [row, form] = el.elements.slice(-2)
     for (const f of row.all().filter(e => e.name)) f.dispatch('change')
+    await settled()
     form.dispatch('submit', { preventDefault: () => {} })
     expect(went).toEqual(['#/x/p/book/1', '#/x/p/q', '#/x/p/s', '#/x/p/t', '#/x/p/found'])
     expect(emitted).toEqual([[{ event: 'ev' }, undefined]])
+  })
+})
+
+describe('plugin-view: drawing a screen again', () => {
+  const FORM = {
+    type: 'stack',
+    children: [
+      { type: 'form', submit: { label: 'go', action: 'go' }, children: [{ type: 'input', name: 'q', label: 'Q', value: 'pre' }, { type: 'select', name: 'l', label: 'L', value: 'en', options: [{ value: 'en', label: 'en' }, { value: 'fr', label: 'fr' }] }, { type: 'toggle', name: 'hi', label: 'hi' }] },
+      { type: 'input', name: 'live', label: 'live', action: 'typed' },
+      { type: 'button', label: 'use', action: { event: 'use', value: 1 } },
+      { type: 'button', label: 'use', action: { event: 'use', value: 2 } }
+    ]
+  }
+  const setup = () => {
+    const root = h('div')
+    const page = doc(root)
+    const sent = []
+    const draw = (tree = FORM) => redraw(root, () => root.replaceChildren(render(check(tree, ctx), { h, icon: () => null, href: () => null, image: () => null, label: 'P', emit: (a, v) => sent.push([a.event, v ?? a.value]) })))
+    draw()
+    const f = name => root.all().find(e => e.name === name)
+    const uses = () => root.all().filter(e => e.tagName === 'BUTTON' && e.textContent === 'use')
+    const submit = () => root.querySelector('form').dispatch('submit', { preventDefault () {} })
+    return { root, page, sent, draw, f, uses, submit }
+  }
+
+  it('a field taken off the page says nothing: that is no press', async () => {
+    const { draw, f, sent, root } = setup()
+    const old = f('live')
+    // Chrome fires change on an edited, focused field as it is removed
+    old.value = 'abc'
+    old.dispatch('change')
+    draw()
+    await settled()
+    expect(sent).toEqual([])
+    f('live').value = 'abcd'
+    f('live').dispatch('change')
+    root.remove() // the dialog closed
+    await settled()
+    expect(sent).toEqual([])
+  })
+  it('a change by the user still goes to the plugin', async () => {
+    const { f, sent } = setup()
+    f('live').value = 'abc'
+    f('live').dispatch('change')
+    await settled()
+    expect(sent).toEqual([['typed', { live: 'abc' }]])
+  })
+  it('text put back tells the plugin once the user leaves it, since the browser no longer sees a change', async () => {
+    const { page, draw, f, sent, uses } = setup()
+    f('live').focus()
+    f('live').value = 'abc'
+    draw()
+    f('live').dispatch('blur') // another window came to the front: the field still has focus
+    await settled()
+    expect(sent).toEqual([])
+    uses()[0].focus()
+    f('live').dispatch('blur')
+    f('live').dispatch('blur')
+    await settled()
+    expect(page.activeElement).toBe(uses()[0])
+    expect(sent).toEqual([['typed', { live: 'abc' }]])
+  })
+  it('keeps every field the user changed, not only text, over any number of redraws', () => {
+    const { draw, f } = setup()
+    f('q').value = 'abc'
+    f('l').value = 'fr'
+    f('hi').checked = true
+    draw(); draw()
+    expect([f('q').value, f('l').value, f('hi').checked, f('live').value]).toEqual(['abc', 'fr', true, ''])
+  })
+  it('takes the plugin\'s values for what was sent, and keeps what was typed since', () => {
+    const { draw, f, submit, sent } = setup()
+    f('q').value = 'abc'
+    f('l').value = 'fr'
+    submit()
+    expect(sent).toEqual([['go', { q: 'abc', l: 'fr', hi: false }]])
+    f('q').value = 'abcxyz' // while the plugin is still answering
+    draw()
+    expect([f('q').value, f('l').value]).toEqual(['abcxyz', 'en'])
+    draw()
+    expect(f('q').value).toBe('abcxyz')
+  })
+  it('leaves out a choice that is no longer offered, and a field that is gone or another kind', () => {
+    const { draw, f } = setup()
+    f('l').value = 'fr'
+    f('q').value = 'abc'
+    f('hi').checked = true
+    draw({ type: 'form', submit: { label: 'go', action: 'go' }, children: [{ type: 'select', name: 'l', label: 'L', options: [{ value: 'de', label: 'de' }] }, { type: 'input', name: 'hi', label: 'hi', value: 'x' }] })
+    expect([f('l').value, f('hi').value, f('q')]).toEqual(['de', 'x', undefined])
+  })
+  it('gives focus back to the same field, with the caret, and to the same button', () => {
+    const { page, draw, f, uses } = setup()
+    f('q').focus()
+    f('q').setSelectionRange(1, 2)
+    expect(draw()).toBe(true)
+    expect(page.activeElement).toBe(f('q'))
+    expect([f('q').selectionStart, f('q').selectionEnd]).toEqual([1, 2])
+    uses()[1].focus()
+    // a new row above it: the same label, but not the same button
+    expect(draw({ type: 'stack', children: [{ type: 'button', label: 'use', action: { event: 'use', value: 9 } }, ...FORM.children] })).toBe(true)
+    expect(page.activeElement).toBe(uses()[2])
+  })
+  it('says when focus was inside but has nowhere to go, or was not inside', () => {
+    const { page, draw, uses } = setup()
+    expect(draw()).toBe(null)
+    uses()[0].focus()
+    expect(draw({ type: 'text', text: 'x' })).toBe(false)
+    page.activeElement = null
+    draw()
+    uses()[0].focus()
+    expect(draw({ type: 'button', label: 'use', action: { event: 'use', value: 1 }, disabled: true })).toBe(false)
   })
 })

@@ -241,6 +241,11 @@ picture. Actions are `"name"` / `{ event, value }` (calls `event`), `{ route: "a
 plugin's tab), `{ open: link }` (needs `open`; the link is reduced as above) and
 `{ play: { h, i }, at }` (needs `player.control`).
 
+When a screen is drawn again (after an `event`, or by `ui.refresh()`), Mote keeps what the user changed in a named
+field since its value last went to the plugin, and puts focus back on the same field or button; otherwise a field
+shows the `value` the view gives it. A field's `action` runs when the user changes it, not when the screen it is
+on is replaced: a refresh is never a press.
+
 ## The player panel
 
 An action with `"on": "player"` is a button under the video. Pressing it opens a dialog over the video, which
@@ -257,14 +262,17 @@ as it is by `ui.refresh()`. It has no address of its own: `{ route }` actions do
 `player.subtitles.set` puts one track per plugin on that video, shown at once in place of any other; a second
 `set` replaces it. `text` is SRT or WebVTT of at most 400,000 characters and 10,000 cues. Mote reads the times
 and the words and writes its own file: `<i>`, `<b>` and `<u>` stay, and every other tag, style, region, note and
-position is left out. Cues with impossible times, no text or more than 1,000 characters are skipped (`dropped`).
+position is left out; numeric and common named character references (`&#39;`, `&eacute;`) are read. Cues with
+impossible times, no text or more than 1,000 characters without their tags are skipped (`dropped`).
 `label` (≤ 60 characters) is what the player's subtitle menu shows, with the plugin's name; `lang` is a tag such
 as `en`; `offset` moves every cue by up to 600 seconds either way. `offset(seconds)` moves the track that is on
-(from its own times, not from the last offset) and `clear()` removes it. Limits: 10 `set` calls a minute, and
+(from its own times, not from the last offset) and `clear()` removes it; the subtitles that were on before come
+back, unless the user has changed them since. Limits: 10 `set` calls a minute, reading them counts as parsing
+(at most 1 s in any 5 s), and
 tracks from at most 4 plugins on one video. `set` fails with `not-found` when `{ h, i }` is not the video on
 screen, so an answer that arrives after the user moved on is never shown on the wrong one. A press lasts 5 s: when
-a download took longer, `set` fails with `activation`; keep the text and ask for one more press. Tracks end with
-the video, when the plugin is turned off or removed, and are not remembered by Mote.
+a download took longer, `set` fails with `activation`; keep the text and ask for one more press. A track set
+before the video has loaded is kept and shown when it has. Tracks end with the video, when the plugin is turned off or removed, and are not remembered by Mote.
 
 ## Storage
 

@@ -127,7 +127,8 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `KNOWN_TRACKERS` only (plus, with the `trackers` permission, at most 4 of its own trackers on its declared
    hosts; a source definition's `trackers` field takes the same path via `sourceLink`); never pass a plugin's
    other trackers, web seeds or other URLs to the engine and never merge them into an existing item. Anything the user sees happen (open, play, navigate, warm/keep)
-   needs a fresh press in that plugin's own UI (`createActivation`). Subtitles, from a plugin or a torrent, reach a
+   needs a fresh press in that plugin's own UI (`createActivation`). A field's `change` counts as one only while the field
+   is still on the page (`plugin-view.js`): a browser also fires it on a field that a redraw removes. Subtitles, from a plugin or a torrent, reach a
    `<track>` only as a file `toVtt` wrote from `parseSubtitles`' cues, never as the text that was supplied. A plugin that ended badly is not
    auto-started, and a load at `#/plugins` starts none. `cast` and `lan` are reserved and refused. Never add an
    API call without a permission, a limit and tests for the refusing case; never widen the sandbox or
@@ -394,13 +395,14 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   browser other than Chrome. Without the bridge a declared host that resolves to a private address is
   reached directly (the browser's own Private Network Access checks are the only guard there). The
   `cast`/`lan` permissions are reserved only. A plugin that crashed stays stopped until restarted.
-* Subtitles and the player panel (`subtitles.js`, actions on `player`): the parser, the limits, the API and the
-  track bookkeeping are unit-tested. Run in headless Chrome without a bridge: the panel over the theater (also
-  from a direct link), a track applied while playing, a change of offset, a track after `src` is set again,
-  typing and Escape in the panel, close and reopen, and the hostile-plugin check at API level 2. Never run: a
-  track during Fix audio, turning a plugin off with its track on the video, two plugins' tracks at once, and
-  anything here with the bridge attached. Torrent subtitles lose their cue
-  positions and styles now that they go through the same parser. Only UTF-8 files read correctly, as before.
+* Subtitles and the player panel (`subtitles.js`, `redraw` in `plugin-view.js`, actions on `player`): the parser, the
+  limits, the API and the track bookkeeping are unit-tested. Run in headless Chrome without a bridge:
+  over a playing video, the panel (also from a direct link), a track applied, moved, taken off and kept after
+  `src` is set again, keys typed in the panel, a plugin that redraws itself while the user types (it gets no
+  press), and the hostile-plugin check at API level 2. Never run: a track during Fix audio, turning a plugin off
+  with its track on the video, two plugins' tracks at once, and any of it with the bridge attached.
+  Torrent subtitles lose their cue positions and styles now that
+  they go through the same parser. Only UTF-8 files read correctly, as before.
 * Library files (`#/backup`, `libfile.js` / `libplan.js`): export, import (add and replace), undo, the old
   `mote-library.json`, damaged / non-library / newer files, a hostile picture address, drop on another screen,
   plugins in a file (consent dialog, settings, the hostile plugin's tab all "blocked"), 390 px width and keyboard

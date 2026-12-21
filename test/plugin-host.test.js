@@ -574,6 +574,13 @@ describe('plugin host: the api table', () => {
       expect(sent()).toEqual([])
     })
 
+    it('counts reading them as parsing: a fifth of the main thread at most', () => {
+      let t = 0
+      const { call } = setup({ perfNow: () => (t += 400) })
+      for (let n = 0; n < 3; n++) call('set', track())
+      expect(() => call('set', track())).toThrow('too much parsing')
+    })
+
     it('takes at most 10 a minute, and says when the page has no place or no track', () => {
       const { call, pass, deps } = setup()
       for (let n = 0; n < 10; n++) call('set', track())

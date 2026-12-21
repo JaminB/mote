@@ -148,6 +148,61 @@ export function check (tree, ctx = {}) {
   return node(tree, '', 0, 'any')
 }
 
+// A field drawn by render(): what it held when it was drawn or its value last went to the plugin.
+const told = new WeakMap()
+// What a drawn field or button is, to find it again on the next screen: its name, or its label and action.
+const keyOf = new WeakMap()
+const heldBy = f => f.type === 'checkbox' ? !!f.checked : String(f.value ?? '')
+const putBack = new WeakSet() // fields whose text redraw() wrote back
+
+/**
+ * Draw a plugin's screen again without losing the user's place. swap() puts the new screen into `root`.
+ * A field the user changed since its value last went to the plugin keeps that value (when the new
+ * screen still has it); focus goes back to the same field, button or link.
+ * -> true: focus is back; false: it was in root and has nowhere to go; null: it was not in root.
+ */
+export function redraw (root, swap) {
+  const find = () => {
+    const seen = new Map()
+    const out = new Map()
+    // the same thing drawn twice is told apart by its place among the two
+    for (const el of root.querySelectorAll('input, select, button, a')) {
+      const k = keyOf.get(el)
+      if (k == null) continue
+      const n = seen.get(k) || 0
+      seen.set(k, n + 1)
+      out.set(k + ' ' + n, el)
+    }
+    return out
+  }
+  const at = root.ownerDocument?.activeElement
+  let focus = null
+  let caret = null
+  const kept = []
+  for (const [k, el] of find()) {
+    if (el === at) {
+      focus = k
+      if (el.selectionStart != null) caret = [el.selectionStart, el.selectionEnd]
+    }
+    if (told.has(el) && heldBy(el) !== told.get(el)) kept.push([k, el.type, heldBy(el)])
+  }
+  const inside = !!at && root.contains(at)
+  swap()
+  const now = find()
+  for (const [k, type, value] of kept) {
+    const el = now.get(k)
+    if (!el || el.type !== type) continue
+    if (type === 'checkbox') el.checked = value
+    else if (el.tagName !== 'SELECT' || [...el.querySelectorAll('option')].some(o => o.getAttribute('value') === value)) { el.value = value; putBack.add(el) }
+  }
+  if (!inside) return null
+  const to = focus && now.get(focus)
+  if (!to || to.getAttribute('disabled') != null) return false
+  to.focus({ preventScroll: true })
+  if (caret && to.selectionStart != null) to.setSelectionRange(...caret)
+  return true
+}
+
 /**
  * Build DOM from a checked tree. ctx: { h, icon, emit(action, values), href(action) -> a link for a
  * route action or null, go(link): navigate to it (route actions on buttons, forms and fields), image(src) -> a URL to load or null, label: the plugin's name }.
@@ -160,6 +215,25 @@ export function render (tree, ctx) {
     if (link) { if (ctx.go) ctx.go(link) } else ctx.emit(action, values)
   }
   const press = (action, values) => () => dispatch(action, values)
+  const known = (key, el) => { keyOf.set(el, key); return el }
+  // A field, and what the plugin hears of it. A change counts as the user's (and as a press) only when
+  // the field is still on the page once the event is over: Chrome also fires change on an edited field
+  // that is being removed, and a plugin can have its own screen redrawn whenever it likes.
+  const field = (n, el) => {
+    known('field ' + n.name, el)
+    told.set(el, heldBy(el))
+    if (!n.action) return el
+    const tell = still => queueMicrotask(() => {
+      if (!el.isConnected || !still()) return
+      told.set(el, heldBy(el))
+      putBack.delete(el)
+      dispatch(n.action, { [n.name]: heldBy(el) })
+    })
+    el.addEventListener('change', () => tell(() => true))
+    // the browser compares with the text it had on focus, so text put back by redraw() is no change to it
+    el.addEventListener('blur', () => tell(() => putBack.has(el) && heldBy(el) !== told.get(el) && el.ownerDocument.activeElement !== el))
+    return el
+  }
   const img = (src, alt, cls) => {
     const url = src ? ctx.image(src) : null
     if (!url) return null
@@ -169,8 +243,9 @@ export function render (tree, ctx) {
   }
   const target = (action, props, ...kids) => {
     const link = action ? ctx.href(action) : null
-    if (link) return h('a', { href: link, ...props }, ...kids)
-    return h('button', { type: 'button', ...props, onclick: action ? press(action) : null, disabled: !action || null }, ...kids)
+    const key = JSON.stringify([props.class, action])
+    if (link) return known(key, h('a', { href: link, ...props }, ...kids))
+    return known(key, h('button', { type: 'button', ...props, onclick: action ? press(action) : null, disabled: !action || null }, ...kids))
   }
   const pct = v => Math.min(100, Math.max(0, v * 100)).toFixed(1) + '%'
   let fid = 0
@@ -217,12 +292,12 @@ export function render (tree, ctx) {
           h('div', { class: 'ract' }, (n.actions || []).map(el)),
           n.progress != null && h('div', { class: 'bar' }, h('i', { style: { width: pct(n.progress) } })))
       }
-      case 'button': return h('button', {
+      case 'button': return known(JSON.stringify([n.label, n.action]), h('button', {
         type: 'button',
         class: 'btn' + (n.style === 'secondary' ? ' sec' : '') + (n.small ? ' sm' : ''),
         disabled: n.disabled || null,
         onclick: press(n.action)
-      }, n.icon && icon(n.icon), n.label)
+      }, n.icon && icon(n.icon), n.label))
       case 'link': return target(n.action, { class: 'link' }, n.label)
       case 'chips': return h('div', { class: 'chips' }, n.items.map(x => h('span', { class: 'chip' }, x)))
       case 'notice': return h('p', { class: 'notice' }, n.text)
@@ -235,25 +310,26 @@ export function render (tree, ctx) {
       case 'form': {
         const form = h('form', {
           class: 'pform',
-          onsubmit: ev => { ev.preventDefault(); dispatch(n.submit.action, values(form)) }
-        }, kids(), h('div', { class: 'actions' }, h('button', { class: 'btn', type: 'submit' }, n.submit.label)))
+          onsubmit: ev => {
+            ev.preventDefault()
+            for (const f of form.querySelectorAll('input, select')) told.set(f, heldBy(f))
+            dispatch(n.submit.action, values(form))
+          }
+        }, kids(), h('div', { class: 'actions' }, known(JSON.stringify(['submit', n.submit]), h('button', { class: 'btn', type: 'submit' }, n.submit.label))))
         return form
       }
       case 'input': {
         const id = fieldId()
-        const input = h('input', { id, name: n.name, value: n.value ?? '', placeholder: n.placeholder || null, type: n.kind === 'number' ? 'number' : n.kind === 'search' ? 'search' : 'text', autocomplete: 'off', spellcheck: 'false' })
-        if (n.action) input.addEventListener('change', () => dispatch(n.action, { [n.name]: input.value }))
+        const input = field(n, h('input', { id, name: n.name, value: n.value ?? '', placeholder: n.placeholder || null, type: n.kind === 'number' ? 'number' : n.kind === 'search' ? 'search' : 'text', autocomplete: 'off', spellcheck: 'false' }))
         return h('label', { class: 'field', for: id }, h('span', {}, n.label), input)
       }
       case 'select': {
         const id = fieldId()
-        const sel = h('select', { id, name: n.name }, n.options.map(o => h('option', { value: o.value, selected: o.value === n.value || null }, o.label)))
-        if (n.action) sel.addEventListener('change', () => dispatch(n.action, { [n.name]: sel.value }))
+        const sel = field(n, h('select', { id, name: n.name }, n.options.map(o => h('option', { value: o.value, selected: o.value === n.value || null }, o.label))))
         return h('label', { class: 'field', for: id }, h('span', {}, n.label), sel)
       }
       case 'toggle': {
-        const box = h('input', { type: 'checkbox', name: n.name, checked: n.checked || null })
-        if (n.action) box.addEventListener('change', () => dispatch(n.action, { [n.name]: box.checked }))
+        const box = field(n, h('input', { type: 'checkbox', name: n.name, checked: n.checked || null }))
         return h('label', { class: 'opt' }, box, n.label, n.hint && h('small', {}, ' ' + n.hint))
       }
     }
@@ -267,7 +343,7 @@ function values (form) {
   const out = {}
   for (const f of form.querySelectorAll('input, select')) {
     if (!f.name) continue
-    out[f.name] = f.type === 'checkbox' ? !!f.checked : String(f.value ?? '')
+    out[f.name] = heldBy(f)
   }
   return out
 }
