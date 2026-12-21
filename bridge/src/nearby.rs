@@ -1,0 +1,2954 @@
+//! Bridges on the same home network: finding each other, asking for access, and the sealed list an
+//! allowed bridge reads. The wire format is in `API.md` ("Bridges nearby").
+//!
+//! Three things happen here, each only while sharing is on (host side) or the owner looks for other
+//! bridges (guest side):
+//!
+//! * **Find** (UDP 6683): the seeker broadcasts a padded query on its own home subnets; a host that
+//!   its owner made visible on that subnet answers the sender with its name. Nothing is announced
+//!   unasked, and an answer is never longer than its question.
+//! * **Ask** (`POST /knock` on the share listener): X25519 between a key per host run and a key per
+//!   ask. Both sides show a 4-digit code made from the shared secret and from one random value each;
+//!   the guest commits to its value before it sees the host's, so neither side, nor anyone between
+//!   them, can try keys until a code matches. The owner sees a request only after the reveal.
+//! * **Read** (`GET /pair/{pid}/list`): the request carries a MAC and the answer is
+//!   ChaCha20-Poly1305 under keys of the pair, so nobody on the network learns a key or the list.
+//!
+//! The decisions are pure (time and addresses are passed in); the UDP and HTTP parts are thin loops
+//! over them. No secret is ever printed or sent to the page.
+
+use crate::{
+    netguard::v4_private,
+    remotes::{etag_ok, ipv4_strict, Scope, MAX_REMOTES},
+    share::clean_name,
+};
+use aws_lc_rs::{aead, agreement, constant_time, digest, hkdf, hmac};
+use serde_json::{json, Map, Value};
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4},
+    time::Duration,
+};
+use tokio::net::UdpSocket;
+
+pub const FILE: &str = "nearby.json";
+const VERSION: u64 = 1;
+/// The discovery port (UDP), the same number as the share listener's default (TCP).
+pub const UDP_PORT: u16 = crate::share::DEFAULT_PORT;
+pub const QUERY_LEN: usize = 300;
+pub const REPLY_MAX: usize = 300;
+/// How long a search listens: inside the 3 s in which Windows lets answers to a broadcast in.
+const SEARCH_WINDOW: Duration = Duration::from_millis(1500);
+const SEARCH_AGAIN: Duration = Duration::from_millis(300);
+const MAX_FOUND: usize = 16;
+/// Bridges remembered from this run's searches (the only ones that can be asked).
+const MAX_SEEN: usize = 64;
+
+pub const KNOCK_BODY_LIMIT: usize = 512;
+/// A request waits this long for the owner.
+pub const ASK_TTL_MS: u64 = 600_000;
+/// A knock whose commitment is not opened.
+const REVEAL_MS: u64 = 15_000;
+/// A request whose bridge stopped asking for the answer (cancelled, or gone).
+const ABANDONED_MS: u64 = 30_000;
+/// How long `yes` is repeated.
+const YES_MS: u64 = 60_000;
+const POLL_MIN_MS: u64 = 1000;
+const COOL_MS: u64 = 600_000;
+const HELD_MS: u64 = 120_000;
+const MAX_PENDING: usize = 4;
+const MAX_PAIRS: usize = 16;
+const MAX_BLOCKED: usize = 32;
+const MAX_NETS: usize = 4;
+pub const MAX_OUT: usize = 2;
+/// How often the guest asks for the answer.
+pub const POLL_EVERY: Duration = Duration::from_secs(2);
+const KNOCK_TIMEOUT: Duration = Duration::from_secs(4);
+const KNOCK_ANSWER_MAX: usize = 1024;
+
+// ---- small parts ----
+
+pub fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// Exactly `N` bytes of lowercase hex.
+pub fn unhex<const N: usize>(s: &str) -> Option<[u8; N]> {
+    let b = s.as_bytes();
+    if b.len() != N * 2 {
+        return None;
+    }
+    let d = |c: u8| match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        _ => None,
+    };
+    let mut out = [0u8; N];
+    for (i, o) in out.iter_mut().enumerate() {
+        *o = (d(b[2 * i])? << 4) | d(b[2 * i + 1])?;
+    }
+    Some(out)
+}
+
+pub fn random<const N: usize>() -> Result<[u8; N], String> {
+    let mut b = [0u8; N];
+    aws_lc_rs::rand::fill(&mut b).map_err(|_| "no random numbers from the system")?;
+    Ok(b)
+}
+
+/// 16 lowercase hex: a bridge's install id.
+pub fn bid_ok(s: &str) -> bool {
+    unhex::<8>(s).is_some()
+}
+
+/// `p` + 7 lowercase hex: a pair's id.
+pub fn pid_ok(s: &str) -> bool {
+    s.len() == 8
+        && s.starts_with('p')
+        && s[1..]
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn text<'a>(m: &'a Map<String, Value>, k: &str) -> Option<&'a str> {
+    m.get(k).and_then(Value::as_str)
+}
+
+/// A name as another bridge sent it: at most 32 characters, cleaned.
+fn sent_name(m: &Map<String, Value>) -> Option<String> {
+    text(m, "name")
+        .filter(|s| s.chars().count() <= 32)
+        .map(clean_name)
+}
+
+fn object(b: &[u8]) -> Option<Map<String, Value>> {
+    match serde_json::from_slice::<Value>(b) {
+        Ok(Value::Object(m)) => Some(m),
+        _ => None,
+    }
+}
+
+// ---- this machine's networks ----
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Iface {
+    pub name: String,
+    pub ip: Ipv4Addr,
+    pub mask: Ipv4Addr,
+    pub internal: bool,
+}
+
+/// This machine's address on one network.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Net {
+    pub ip: Ipv4Addr,
+    pub mask: Ipv4Addr,
+}
+
+impl Net {
+    fn bits(&self) -> u32 {
+        u32::from(self.mask)
+    }
+    fn base(&self) -> u32 {
+        u32::from(self.ip) & self.bits()
+    }
+    /// `192.168.1.0/24`: how a subnet is remembered.
+    pub fn cidr(&self) -> String {
+        format!(
+            "{}/{}",
+            Ipv4Addr::from(self.base()),
+            self.bits().count_ones()
+        )
+    }
+    pub fn broadcast(&self) -> Ipv4Addr {
+        (self.base() | !self.bits()).into()
+    }
+    /// Another machine's address on this network: not this one's, the network's or the broadcast's.
+    fn holds(&self, ip: Ipv4Addr) -> bool {
+        u32::from(ip) & self.bits() == self.base()
+            && ip != self.ip
+            && u32::from(ip) != self.base()
+            && ip != self.broadcast()
+    }
+}
+
+fn prefix(mask: Ipv4Addr) -> Option<u32> {
+    let m = u32::from(mask);
+    (m.leading_ones() == m.count_ones()).then_some(m.count_ones())
+}
+
+fn named_tailscale(name: &str) -> bool {
+    name.to_ascii_lowercase().starts_with("tailscale")
+}
+
+/// The home networks this machine is on: a private (RFC 1918) address with a /16 to /30 mask, on an
+/// interface that is neither internal nor Tailscale's. Every address inside such a network is
+/// private too, which `on_link` relies on.
+pub fn home_nets(ifaces: &[Iface]) -> Vec<Net> {
+    ifaces
+        .iter()
+        .filter(|i| {
+            !i.internal
+                && !named_tailscale(&i.name)
+                && v4_private(i.ip)
+                && prefix(i.mask).is_some_and(|p| (16..=30).contains(&p))
+        })
+        .map(|i| Net {
+            ip: i.ip,
+            mask: i.mask,
+        })
+        .collect()
+}
+
+/// The home network another machine's address is on, if it is on one.
+pub fn on_link(nets: &[Net], ip: Ipv4Addr) -> Option<Net> {
+    if nets.iter().any(|n| n.ip == ip) {
+        return None;
+    }
+    nets.iter().find(|n| n.holds(ip)).copied()
+}
+
+/// This machine's Tailscale address: one in `100.64.0.0/10` on an interface called `tailscale…` or
+/// with a /32 mask. Carriers use the same block for the shared space behind their own NAT, but on an
+/// interface with a real subnet or with a modem's name.
+pub fn tailscale_ip(ifaces: &[Iface]) -> Option<Ipv4Addr> {
+    const MODEMS: [&str; 5] = ["rmnet", "ccmni", "wwan", "pdp", "cellular"];
+    let candidate = |i: &&Iface| !i.internal && crate::share::v4_cgnat(i.ip);
+    ifaces
+        .iter()
+        .filter(candidate)
+        .find(|i| named_tailscale(&i.name))
+        .or_else(|| {
+            ifaces.iter().filter(candidate).find(|i| {
+                let n = i.name.to_ascii_lowercase();
+                prefix(i.mask) == Some(32) && !MODEMS.iter().any(|m| n.starts_with(m))
+            })
+        })
+        .map(|i| i.ip)
+}
+
+/// This machine's IPv4 addresses; `None` when the system does not list them.
+pub fn ifaces() -> Option<Vec<Iface>> {
+    use network_interface::{Addr, NetworkInterface, NetworkInterfaceConfig};
+    let all = NetworkInterface::show().ok()?;
+    let mut out = Vec::new();
+    for i in all {
+        for a in &i.addr {
+            if let Addr::V4(v) = a {
+                let Some(mask) = v.netmask else { continue };
+                out.push(Iface {
+                    name: i.name.clone(),
+                    ip: v.ip,
+                    mask,
+                    internal: i.internal || v.ip.is_loopback(),
+                });
+            }
+        }
+    }
+    Some(out)
+}
+
+/// The home network the default route uses (`lan`), else the first one.
+pub fn here(nets: &[Net], lan: Option<IpAddr>) -> Option<Net> {
+    nets.iter()
+        .find(|n| lan == Some(IpAddr::V4(n.ip)))
+        .or(nets.first())
+        .copied()
+}
+
+// ---- limits ----
+
+/// At most `each` per address in `each_ms` and `all` in `all_ms`.
+#[derive(Debug)]
+pub struct Window {
+    each: usize,
+    each_ms: u64,
+    all: usize,
+    all_ms: u64,
+    hits: VecDeque<(u64, Ipv4Addr)>,
+}
+
+impl Window {
+    pub fn new(each: usize, each_ms: u64, all: usize, all_ms: u64) -> Window {
+        Window {
+            each,
+            each_ms,
+            all,
+            all_ms,
+            hits: VecDeque::new(),
+        }
+    }
+
+    fn within(&self, now: u64, ms: u64) -> impl Iterator<Item = &(u64, Ipv4Addr)> {
+        self.hits
+            .iter()
+            .filter(move |(at, _)| now.saturating_sub(*at) < ms)
+    }
+
+    /// Is there room for one more from `src`? Then it is counted.
+    pub fn take(&mut self, now: u64, src: Ipv4Addr) -> bool {
+        let keep = self.each_ms.max(self.all_ms);
+        self.hits.retain(|(at, _)| now.saturating_sub(*at) < keep);
+        let mine = self
+            .within(now, self.each_ms)
+            .filter(|(_, s)| *s == src)
+            .count();
+        let ok = self.within(now, self.all_ms).count() < self.all && mine < self.each;
+        if ok {
+            self.hits.push_back((now, src));
+        }
+        ok
+    }
+
+    /// Count one whatever the limits say (a knock that turned out to be dishonest).
+    pub fn charge(&mut self, now: u64, src: Ipv4Addr) {
+        self.hits.push_back((now, src));
+    }
+}
+
+// ---- discovery ----
+
+/// `MOTE-FIND 1 <nonce>`, padded so that the answer is never longer than the question.
+pub fn query(nonce: &str) -> Vec<u8> {
+    let mut b = format!("MOTE-FIND 1 {nonce}").into_bytes();
+    b.resize(QUERY_LEN - 1, b' ');
+    b.push(b'\n');
+    b
+}
+
+pub fn parse_query(b: &[u8]) -> Option<String> {
+    if b.len() != QUERY_LEN || b[QUERY_LEN - 1] != b'\n' {
+        return None;
+    }
+    let s = std::str::from_utf8(&b[..QUERY_LEN - 1]).ok()?;
+    let nonce = s.strip_prefix("MOTE-FIND 1 ")?.trim_end_matches(' ');
+    bid_ok(nonce).then(|| nonce.to_string())
+}
+
+/// The answer, at most `REPLY_MAX` bytes (a name that would not fit is cut).
+pub fn reply_for(nonce: &str, bid: &str, name: &str, port: u16, pk: &[u8; 32]) -> Vec<u8> {
+    let mut name = clean_name(name);
+    loop {
+        let v = json!({ "bid": bid, "name": name, "port": port, "pk": hex(pk) });
+        let b = format!("MOTE-HERE 1 {nonce} {v}").into_bytes();
+        if b.len() <= REPLY_MAX || name.pop().is_none() {
+            return b;
+        }
+    }
+}
+
+/// A bridge that answered a search.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Found {
+    pub bid: String,
+    pub name: String,
+    pub ip: Ipv4Addr,
+    pub port: u16,
+    pub pk: [u8; 32],
+}
+
+/// An answer is used only if it repeats the nonce, comes from another machine on one of our home
+/// networks, and holds exactly the four fields. The address is the one it came from, never a field.
+pub fn accept_reply(
+    b: &[u8],
+    nonce: &str,
+    src: Ipv4Addr,
+    nets: &[Net],
+    own_bid: &str,
+) -> Option<Found> {
+    if b.len() > REPLY_MAX {
+        return None;
+    }
+    on_link(nets, src)?;
+    let s = std::str::from_utf8(b)
+        .ok()?
+        .strip_prefix("MOTE-HERE 1 ")?
+        .strip_prefix(nonce)?
+        .strip_prefix(' ')?;
+    let m = object(s.as_bytes()).filter(|m| m.len() == 4)?;
+    let bid = text(&m, "bid").filter(|b| bid_ok(b) && *b != own_bid)?;
+    let port = u16::try_from(m.get("port")?.as_u64()?)
+        .ok()
+        .filter(|p| *p >= 1024 && crate::netguard::port_ok(*p))?;
+    let name = sent_name(&m)?;
+    Some(Found {
+        bid: bid.to_string(),
+        name: or_ip(&name, src),
+        ip: src,
+        port,
+        pk: unhex(text(&m, "pk")?)?,
+    })
+}
+
+fn or_ip(name: &str, ip: Ipv4Addr) -> String {
+    if name.is_empty() {
+        ip.to_string()
+    } else {
+        name.to_string()
+    }
+}
+
+/// One entry per bridge. A bridge on two of our networks answers twice: the address already stored
+/// for it wins, so it is not seen to move at every search.
+pub fn one_each(all: Vec<Found>, hosts: &[Host]) -> Vec<Found> {
+    let mut out: Vec<Found> = Vec::new();
+    for f in all {
+        let stored = hosts.iter().any(|h| h.bid == f.bid && h.ip == f.ip);
+        match out.iter_mut().find(|x| x.bid == f.bid) {
+            Some(x) if stored => *x = f,
+            Some(_) => {}
+            None => out.push(f),
+        }
+    }
+    out.truncate(MAX_FOUND);
+    out
+}
+
+/// Ask on every home network at once and gather what answers.
+pub async fn search(nets: &[Net], own_bid: &str) -> Result<Vec<Found>, String> {
+    let nonce = hex(&random::<8>()?);
+    let mut set = tokio::task::JoinSet::new();
+    for n in nets {
+        let Ok(s) = std::net::UdpSocket::bind((n.ip, 0)) else {
+            continue;
+        };
+        if s.set_broadcast(true).is_err() || s.set_nonblocking(true).is_err() {
+            continue;
+        }
+        let Ok(sock) = UdpSocket::from_std(s) else {
+            continue;
+        };
+        let to = SocketAddrV4::new(n.broadcast(), UDP_PORT);
+        let (nets, bid, nonce) = (nets.to_vec(), own_bid.to_string(), nonce.clone());
+        set.spawn(async move { search_on(&sock, to, &nets, &bid, &nonce, SEARCH_WINDOW).await });
+    }
+    let mut out = Vec::new();
+    while let Some(r) = set.join_next().await {
+        out.extend(r.unwrap_or_default());
+    }
+    Ok(out)
+}
+
+/// One socket's search: the question twice, then whatever answers within `window`, once per address.
+async fn search_on(
+    sock: &UdpSocket,
+    to: SocketAddrV4,
+    nets: &[Net],
+    own_bid: &str,
+    nonce: &str,
+    window: Duration,
+) -> Vec<Found> {
+    let q = query(nonce);
+    let _ = sock.send_to(&q, to).await;
+    let start = tokio::time::Instant::now();
+    let mut again = Some(start + SEARCH_AGAIN);
+    let mut out: Vec<Found> = Vec::new();
+    let mut buf = [0u8; REPLY_MAX + 1];
+    while out.len() < MAX_FOUND {
+        let until = again.unwrap_or(start + window);
+        match tokio::time::timeout_at(until, sock.recv_from(&mut buf)).await {
+            Ok(Ok((n, SocketAddr::V4(src)))) => {
+                if let Some(f) = accept_reply(&buf[..n], nonce, *src.ip(), nets, own_bid) {
+                    if !out.iter().any(|x| x.ip == f.ip) {
+                        out.push(f);
+                    }
+                }
+            }
+            Ok(Ok(_)) => {}
+            // an oversize datagram, or a refusal an earlier one caused (Windows reports both here)
+            Ok(Err(_)) => tokio::time::sleep(Duration::from_millis(10)).await,
+            Err(_) if again.take().is_some() => {
+                let _ = sock.send_to(&q, to).await;
+            }
+            Err(_) => break,
+        }
+    }
+    out
+}
+
+/// Answer searches: `answer` decides, from the datagram and its sender.
+pub async fn respond(sock: UdpSocket, mut answer: impl FnMut(&[u8], Ipv4Addr) -> Option<Vec<u8>>) {
+    let mut buf = [0u8; QUERY_LEN + 1];
+    loop {
+        match sock.recv_from(&mut buf).await {
+            Ok((n, SocketAddr::V4(src))) => {
+                if let Some(r) = answer(&buf[..n], *src.ip()) {
+                    let _ = sock.send_to(&r, src).await;
+                }
+            }
+            Ok(_) => {}
+            Err(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+        }
+    }
+}
+
+// ---- keys ----
+
+const COMMIT_LABEL: &[u8] = b"mote-nearby-commit-1";
+
+pub struct KeyPair {
+    key: agreement::PrivateKey,
+    pub pk: [u8; 32],
+}
+
+impl KeyPair {
+    pub fn new() -> Result<KeyPair, String> {
+        const BAD: &str = "no key from the system";
+        let key = agreement::PrivateKey::generate(&agreement::X25519).map_err(|_| BAD)?;
+        let pk = key
+            .compute_public_key()
+            .ok()
+            .and_then(|p| p.as_ref().try_into().ok())
+            .ok_or(BAD)?;
+        Ok(KeyPair { key, pk })
+    }
+
+    /// X25519 with `peer`. A result of all zeroes (a low-order key) is refused.
+    fn dh(&self, peer: &[u8; 32]) -> Option<Vec<u8>> {
+        let peer = agreement::UnparsedPublicKey::new(&agreement::X25519, &peer[..]);
+        agreement::agree(&self.key, peer, (), |s| Ok(s.to_vec()))
+            .ok()
+            .filter(|s| s.iter().any(|b| *b != 0))
+    }
+}
+
+/// Who asks whom: both keys and both install ids go into the pair's secret.
+#[derive(Clone, Debug)]
+pub struct Parties {
+    pub gpk: [u8; 32],
+    pub hpk: [u8; 32],
+    pub gbid: String,
+    pub hbid: String,
+}
+
+/// The pair's secret. `peer` is the other side's public key.
+pub fn derive(own: &KeyPair, peer: &[u8; 32], p: &Parties) -> Option<[u8; 32]> {
+    let dh = own.dh(peer)?;
+    let prk = hkdf::Salt::new(hkdf::HKDF_SHA256, b"mote-nearby-1").extract(&dh);
+    let info: [&[u8]; 5] = [
+        b"pair",
+        &p.gpk,
+        &p.hpk,
+        p.gbid.as_bytes(),
+        p.hbid.as_bytes(),
+    ];
+    let mut out = [0u8; 32];
+    prk.expand(&info, hkdf::HKDF_SHA256)
+        .and_then(|okm| okm.fill(&mut out))
+        .ok()?;
+    Some(out)
+}
+
+pub fn mac(key: &[u8; 32], msg: &[u8]) -> [u8; 32] {
+    let t = hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, key), msg);
+    let mut out = [0u8; 32];
+    out.copy_from_slice(t.as_ref());
+    out
+}
+
+/// Constant time.
+pub fn mac_ok(key: &[u8; 32], msg: &[u8], tag: &[u8]) -> bool {
+    hmac::verify(&hmac::Key::new(hmac::HMAC_SHA256, key), msg, tag).is_ok()
+}
+
+/// What the guest sends before it knows the host's value.
+pub fn commitment(gpk: &[u8; 32], gn: &[u8; 16]) -> [u8; 32] {
+    let mut c = digest::Context::new(&digest::SHA256);
+    c.update(COMMIT_LABEL);
+    c.update(gpk);
+    c.update(gn);
+    let mut out = [0u8; 32];
+    out.copy_from_slice(c.finish().as_ref());
+    out
+}
+
+fn same(a: &[u8], b: &[u8]) -> bool {
+    constant_time::verify_slices_are_equal(a, b).is_ok()
+}
+
+/// The four digits both people compare.
+pub fn code_of(secret: &[u8; 32], gn: &[u8; 16], hn: &[u8; 16]) -> String {
+    let m = mac(secret, &[b"code", &gn[..], &hn[..]].concat());
+    let n = u32::from_be_bytes([m[0], m[1], m[2], m[3]]);
+    format!("{:04}", n % 10_000)
+}
+
+fn tag_msg(pid: &str) -> Vec<u8> {
+    format!("ok\n{pid}").into_bytes()
+}
+
+fn list_msg(pid: &str, n: &str, etag: &str) -> Vec<u8> {
+    format!("list\n{pid}\n{n}\n{etag}").into_bytes()
+}
+
+fn list_aad(pid: &str, n: &str) -> Vec<u8> {
+    format!("list\n{pid}\n{n}").into_bytes()
+}
+
+fn list_key(secret: &[u8; 32]) -> Option<aead::LessSafeKey> {
+    aead::UnboundKey::new(&aead::CHACHA20_POLY1305, &mac(secret, b"res"))
+        .ok()
+        .map(aead::LessSafeKey::new)
+}
+
+/// What sealing adds: a random 12-byte nonce in front, a 16-byte tag behind.
+pub const SEAL_EXTRA: usize = 28;
+
+/// The list for one request (`n`) of one pair.
+pub fn seal(secret: &[u8; 32], pid: &str, n: &str, mut plain: Vec<u8>) -> Option<Vec<u8>> {
+    let nonce: [u8; 12] = random().ok()?;
+    list_key(secret)?
+        .seal_in_place_append_tag(
+            aead::Nonce::assume_unique_for_key(nonce),
+            aead::Aad::from(list_aad(pid, n)),
+            &mut plain,
+        )
+        .ok()?;
+    let mut out = nonce.to_vec();
+    out.append(&mut plain);
+    Some(out)
+}
+
+pub fn open(secret: &[u8; 32], pid: &str, n: &str, sealed: &[u8]) -> Option<Vec<u8>> {
+    let (nonce, body) = sealed.split_first_chunk::<12>()?;
+    let mut body = body.to_vec();
+    let len = list_key(secret)?
+        .open_in_place(
+            aead::Nonce::assume_unique_for_key(*nonce),
+            aead::Aad::from(list_aad(pid, n)),
+            &mut body,
+        )
+        .ok()?
+        .len();
+    body.truncate(len);
+    Some(body)
+}
+
+/// The path of one sealed request, with its MAC.
+pub fn list_path(secret: &[u8; 32], pid: &str, n: &str, etag: Option<&str>) -> String {
+    let e = etag.filter(|e| etag_ok(e)).unwrap_or("");
+    let m = hex(&mac(&mac(secret, b"req"), &list_msg(pid, n, e)));
+    let e = if e.is_empty() {
+        String::new()
+    } else {
+        format!("&etag={e}")
+    };
+    format!("/pair/{pid}/list?n={n}{e}&m={m}")
+}
+
+// ---- <data>/nearby.json ----
+
+/// A bridge its owner allowed to read this one's list.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Pair {
+    pub pid: String,
+    pub secret: [u8; 32],
+    pub name: String,
+    pub bid: String,
+    pub ip: Ipv4Addr,
+    pub made: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Blocked {
+    pub bid: String,
+    pub name: String,
+    pub at: u64,
+}
+
+/// A bridge that allowed this one.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Host {
+    pub id: String,
+    pub pid: String,
+    pub secret: [u8; 32],
+    pub bid: String,
+    pub ip: Ipv4Addr,
+    pub port: u16,
+    /// Its Tailscale address, as it said itself inside a sealed list.
+    pub alt: Option<Ipv4Addr>,
+    pub name: String,
+    pub added: u64,
+}
+
+impl Host {
+    pub fn addr(&self) -> String {
+        format!("{}:{}", self.ip, self.port)
+    }
+    /// What the page sees: never the secret.
+    pub fn to_json(&self) -> Value {
+        json!({ "id": self.id, "name": self.name, "addr": self.addr(), "added": self.added,
+                "via": "nearby" })
+    }
+}
+
+/// What `nearby.json` holds. The secrets are why it is written owner-only, and why nothing that
+/// carries one derives `Debug`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Data {
+    pub bid: String,
+    pub visible: bool,
+    pub asks: bool,
+    pub nets: Vec<String>,
+    pub pairs: Vec<Pair>,
+    pub blocked: Vec<Blocked>,
+    pub hosts: Vec<Host>,
+}
+
+impl Default for Data {
+    fn default() -> Data {
+        Data {
+            bid: String::new(),
+            visible: false,
+            asks: true,
+            nets: vec![],
+            pairs: vec![],
+            blocked: vec![],
+            hosts: vec![],
+        }
+    }
+}
+
+/// A subnet exactly as `Net::cidr` writes it.
+fn cidr_ok(s: &str) -> bool {
+    let Some((ip, bits)) = s.split_once('/') else {
+        return false;
+    };
+    let (Some(ip), Ok(bits)) = (ipv4_strict(ip), bits.parse::<u32>()) else {
+        return false;
+    };
+    if !(16..=30).contains(&bits) || !v4_private(ip) {
+        return false;
+    }
+    let mask = (!0u32 << (32 - bits)).into();
+    Net { ip, mask }.cidr() == s
+}
+
+fn twice<'a>(ids: impl Iterator<Item = &'a String>) -> bool {
+    let mut seen = HashSet::new();
+    ids.into_iter().any(|i| !seen.insert(i))
+}
+
+impl Data {
+    pub fn file_bytes(&self) -> Vec<u8> {
+        let pairs: Vec<Value> = self
+            .pairs
+            .iter()
+            .map(|p| {
+                json!({ "pid": p.pid, "secret": hex(&p.secret), "name": p.name, "bid": p.bid,
+                        "ip": p.ip.to_string(), "made": p.made })
+            })
+            .collect();
+        let blocked: Vec<Value> = self
+            .blocked
+            .iter()
+            .map(|b| json!({ "bid": b.bid, "name": b.name, "at": b.at }))
+            .collect();
+        let hosts: Vec<Value> = self
+            .hosts
+            .iter()
+            .map(|h| {
+                json!({ "id": h.id, "pid": h.pid, "secret": hex(&h.secret), "bid": h.bid,
+                        "ip": h.ip.to_string(), "port": h.port,
+                        "alt": h.alt.map(|a| a.to_string()), "name": h.name, "added": h.added })
+            })
+            .collect();
+        let v = json!({ "v": VERSION, "bid": self.bid, "visible": self.visible, "asks": self.asks,
+                        "nets": self.nets, "pairs": pairs, "blocked": blocked, "hosts": hosts });
+        serde_json::to_vec_pretty(&v).unwrap_or_default()
+    }
+
+    /// Read back a file this module wrote; every entry is checked again.
+    pub fn parse_file(bytes: &[u8]) -> Result<Data, String> {
+        let m = object(bytes).ok_or("not a JSON object")?;
+        if m.get("v") != Some(&Value::from(VERSION)) {
+            return Err("written by another version".into());
+        }
+        let flag = |k: &str| m.get(k).and_then(Value::as_bool).ok_or("bad flag");
+        let list = |k: &str| {
+            m.get(k)
+                .and_then(Value::as_array)
+                .ok_or("a list is missing")
+        };
+        let d = Data {
+            bid: text(&m, "bid")
+                .filter(|b| bid_ok(b))
+                .ok_or("bad id")?
+                .to_string(),
+            visible: flag("visible")?,
+            asks: flag("asks")?,
+            nets: list("nets")?
+                .iter()
+                .map(|n| n.as_str().filter(|n| cidr_ok(n)).map(str::to_string))
+                .collect::<Option<_>>()
+                .ok_or("bad network")?,
+            pairs: list("pairs")?
+                .iter()
+                .map(parse_pair)
+                .collect::<Option<_>>()
+                .ok_or("bad entry in pairs")?,
+            blocked: list("blocked")?
+                .iter()
+                .map(parse_blocked)
+                .collect::<Option<_>>()
+                .ok_or("bad entry in blocked")?,
+            hosts: list("hosts")?
+                .iter()
+                .map(parse_host)
+                .collect::<Option<_>>()
+                .ok_or("bad entry in hosts")?,
+        };
+        if d.nets.len() > MAX_NETS
+            || d.pairs.len() > MAX_PAIRS
+            || d.blocked.len() > MAX_BLOCKED
+            || d.hosts.len() > MAX_REMOTES
+            || twice(d.pairs.iter().map(|p| &p.pid))
+            || twice(d.hosts.iter().map(|h| &h.id))
+        {
+            return Err("too many entries, or one twice".into());
+        }
+        Ok(d)
+    }
+
+    /// Findable on `net` from now on (the 4 networks chosen last are remembered).
+    pub fn show_on(&mut self, net: &str) {
+        self.visible = true;
+        self.nets.retain(|n| n != net);
+        self.nets.push(net.to_string());
+        if self.nets.len() > MAX_NETS {
+            self.nets.remove(0);
+        }
+    }
+
+    /// Store a bridge that allowed this one. The same bridge again keeps its id and place.
+    pub fn put_host(&mut self, h: Host) -> Host {
+        match self.hosts.iter_mut().find(|x| x.bid == h.bid) {
+            Some(x) => {
+                let id = x.id.clone();
+                *x = Host { id, ..h };
+                x.clone()
+            }
+            None => {
+                self.hosts.push(h.clone());
+                h
+            }
+        }
+    }
+}
+
+fn stored_name(e: &Value) -> Option<String> {
+    let n = e.get("name")?.as_str()?;
+    (!n.is_empty() && clean_name(n) == n).then(|| n.to_string())
+}
+
+fn stored_bid(e: &Value) -> Option<String> {
+    let b = e.get("bid")?.as_str()?;
+    bid_ok(b).then(|| b.to_string())
+}
+
+fn stored_pid(e: &Value) -> Option<String> {
+    let p = e.get("pid")?.as_str()?;
+    pid_ok(p).then(|| p.to_string())
+}
+
+fn parse_pair(e: &Value) -> Option<Pair> {
+    Some(Pair {
+        pid: stored_pid(e)?,
+        secret: unhex(e.get("secret")?.as_str()?)?,
+        name: stored_name(e)?,
+        bid: stored_bid(e)?,
+        ip: ipv4_strict(e.get("ip")?.as_str()?)?,
+        made: e.get("made")?.as_u64()?,
+    })
+}
+
+fn parse_blocked(e: &Value) -> Option<Blocked> {
+    Some(Blocked {
+        bid: stored_bid(e)?,
+        name: stored_name(e)?,
+        at: e.get("at")?.as_u64()?,
+    })
+}
+
+fn parse_host(e: &Value) -> Option<Host> {
+    let port = u16::try_from(e.get("port")?.as_u64()?).ok()?;
+    let ip = ipv4_strict(e.get("ip")?.as_str()?)
+        .filter(|ip| crate::remotes::remote_dest_ok(*ip, port, None))?;
+    let alt = match e.get("alt") {
+        None | Some(Value::Null) => None,
+        Some(a) => Some(ipv4_strict(a.as_str()?).filter(|a| crate::share::v4_cgnat(*a))?),
+    };
+    let id = e.get("id")?.as_str().filter(|i| crate::remotes::id_ok(i))?;
+    Some(Host {
+        id: id.to_string(),
+        pid: stored_pid(e)?,
+        secret: unhex(e.get("secret")?.as_str()?)?,
+        bid: stored_bid(e)?,
+        ip,
+        port,
+        alt,
+        name: stored_name(e)?,
+        added: e.get("added")?.as_u64()?,
+    })
+}
+
+// ---- what the page and other bridges send ----
+
+/// A `POST /knock` body, checked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Knock {
+    pub pk: [u8; 32],
+    pub hpk: [u8; 32],
+    pub bid: String,
+    pub name: String,
+    pub c: [u8; 32],
+    pub gn: Option<[u8; 16]>,
+}
+
+/// Exactly `v`, `pk`, `hpk`, `bid`, `name`, `c`, and `gn` once it is revealed.
+pub fn parse_knock(b: &[u8]) -> Option<Knock> {
+    if b.len() > KNOCK_BODY_LIMIT {
+        return None;
+    }
+    let m = object(b)?;
+    let gn = match m.get("gn") {
+        None => None,
+        Some(g) => Some(unhex(g.as_str()?)?),
+    };
+    if m.len() != 6 + usize::from(gn.is_some()) || m.get("v") != Some(&json!(1)) {
+        return None;
+    }
+    Some(Knock {
+        pk: unhex(text(&m, "pk")?)?,
+        hpk: unhex(text(&m, "hpk")?)?,
+        bid: text(&m, "bid").filter(|b| bid_ok(b))?.to_string(),
+        name: sent_name(&m)?,
+        c: unhex(text(&m, "c")?)?,
+        gn,
+    })
+}
+
+/// The owner's answer to one request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Verdict {
+    pub rid: String,
+    pub allow: bool,
+    pub block: bool,
+}
+
+/// `{"rid", "allow", "block"}`, and never allow and block at once.
+pub fn parse_answer(b: &[u8]) -> Option<Verdict> {
+    let m = object(b).filter(|m| m.len() == 3)?;
+    let rid = text(&m, "rid").filter(|r| crate::remotes::id_ok(r))?;
+    let v = Verdict {
+        rid: rid.to_string(),
+        allow: m.get("allow")?.as_bool()?,
+        block: m.get("block")?.as_bool()?,
+    };
+    (!(v.allow && v.block)).then_some(v)
+}
+
+/// `{"bid"}` of a bridge a search found.
+pub fn parse_ask(b: &[u8]) -> Option<String> {
+    let m = object(b).filter(|m| m.len() == 1)?;
+    text(&m, "bid").filter(|b| bid_ok(b)).map(str::to_string)
+}
+
+/// What `PUT /nearby` may change.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Change {
+    Visible(bool),
+    Asks(bool),
+    /// Visible on the network this machine is on now.
+    Here,
+}
+
+/// Exactly one of `{"visible": bool}`, `{"asks": bool}`, `{"here": true}`.
+pub fn parse_change(b: &[u8]) -> Option<Change> {
+    let m = object(b).filter(|m| m.len() == 1)?;
+    let (k, v) = m.iter().next()?;
+    match (k.as_str(), v.as_bool()?) {
+        ("visible", on) => Some(Change::Visible(on)),
+        ("asks", on) => Some(Change::Asks(on)),
+        ("here", true) => Some(Change::Here),
+        _ => None,
+    }
+}
+
+// ---- asking, host side ----
+
+enum AskState {
+    /// The commitment is not opened yet: the owner does not see it.
+    Closed,
+    Waiting {
+        code: String,
+        secret: [u8; 32],
+    },
+    Allowed {
+        pid: String,
+        tag: [u8; 32],
+        until: u64,
+    },
+}
+
+struct Ask {
+    rid: String,
+    pk: [u8; 32],
+    c: [u8; 32],
+    gn: Option<[u8; 16]>,
+    hn: [u8; 16],
+    bid: String,
+    name: String,
+    ip: Ipv4Addr,
+    at: u64,
+    polled: u64,
+    state: AskState,
+}
+
+impl Ask {
+    /// Not answered yet.
+    fn open(&self) -> bool {
+        !matches!(self.state, AskState::Allowed { .. })
+    }
+    /// The code, once the owner may see the request.
+    fn shown(&self) -> Option<&str> {
+        match &self.state {
+            AskState::Waiting { code, .. } => Some(code),
+            _ => None,
+        }
+    }
+    fn left(&self, now: u64) -> u64 {
+        (self.at + ASK_TTL_MS).saturating_sub(now) / 1000
+    }
+}
+
+struct Cool {
+    ip: Ipv4Addr,
+    bid: String,
+    until: u64,
+}
+
+/// A knock's answer: status and JSON (an empty body when `None`).
+pub type Reply = (u16, Option<Value>);
+
+fn nothing() -> Reply {
+    (404, None)
+}
+
+fn opened(a: &Ask) -> Reply {
+    let v = json!({ "v": 1, "state": "open", "hn": hex(&a.hn) });
+    (200, Some(v))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum AnswerErr<E> {
+    /// The request is gone (it expired, or another page answered it).
+    Gone,
+    /// 16 bridges are allowed already.
+    Full,
+    Save(E),
+}
+
+// ---- asking, guest side ----
+
+/// What an answer means for the guest.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Step {
+    /// The host is committed to its value: open ours.
+    Reveal,
+    Wait,
+    /// Allowed, and proven by a tag only the host can make.
+    Yes(String),
+    No,
+    /// The host restarted: its key is another one.
+    Gone,
+    Busy,
+    /// No usable answer this time.
+    Silent,
+    /// Not how a bridge answers, or it changed its value: the ask ends.
+    Bad,
+}
+
+/// One ask in progress. Its key and its value live only as long as it does.
+pub struct Asker {
+    who: Parties,
+    name: String,
+    gn: [u8; 16],
+    hn: Option<[u8; 16]>,
+    secret: [u8; 32],
+}
+
+impl Asker {
+    pub fn new(f: &Found, own_bid: &str, own_name: &str) -> Result<Asker, String> {
+        let key = KeyPair::new()?;
+        let who = Parties {
+            gpk: key.pk,
+            hpk: f.pk,
+            gbid: own_bid.to_string(),
+            hbid: f.bid.clone(),
+        };
+        let secret = derive(&key, &f.pk, &who).ok_or("that bridge's key is not usable")?;
+        Ok(Asker {
+            who,
+            name: clean_name(own_name),
+            gn: random()?,
+            hn: None,
+            secret,
+        })
+    }
+
+    /// The body to post: our value is in it only once the host is committed to its own.
+    pub fn body(&self) -> Value {
+        let c = commitment(&self.who.gpk, &self.gn);
+        let mut v = json!({ "v": 1, "pk": hex(&self.who.gpk), "hpk": hex(&self.who.hpk),
+                            "bid": self.who.gbid, "name": self.name, "c": hex(&c) });
+        if self.hn.is_some() {
+            v["gn"] = hex(&self.gn).into();
+        }
+        v
+    }
+
+    /// Computable once the host sent its value.
+    pub fn code(&self) -> Option<String> {
+        self.hn.map(|hn| code_of(&self.secret, &self.gn, &hn))
+    }
+
+    pub fn secret(&self) -> [u8; 32] {
+        self.secret
+    }
+
+    pub fn step(&mut self, status: u16, v: &Value) -> Step {
+        let committed = self.hn.is_some();
+        match status {
+            200 => {}
+            409 => return Step::Gone,
+            429 if committed => return Step::Wait,
+            429 => return Step::Busy,
+            404 if !committed => return Step::No,
+            _ => return Step::Silent,
+        }
+        if v.get("v") != Some(&json!(1)) {
+            return Step::Bad;
+        }
+        let field = |k: &str| v.get(k).and_then(Value::as_str);
+        match field("state") {
+            Some("open") => match field("hn").and_then(unhex) {
+                Some(hn) if *self.hn.get_or_insert(hn) == hn => Step::Reveal,
+                _ => Step::Bad,
+            },
+            Some("no") => Step::No,
+            Some("wait") if committed => Step::Wait,
+            Some("yes") if committed => {
+                let pid = field("pid").filter(|p| pid_ok(p));
+                match (pid, field("tag").and_then(unhex::<32>)) {
+                    (Some(p), Some(t)) if mac_ok(&self.secret, &tag_msg(p), &t) => {
+                        Step::Yes(p.to_string())
+                    }
+                    _ => Step::Bad,
+                }
+            }
+            _ => Step::Bad,
+        }
+    }
+}
+
+/// Post the ask's body once and read the answer. The caller passes only an address a search
+/// recorded; it must still be one this bridge may call.
+pub async fn exchange(scope: Scope, a: &mut Asker, ip: Ipv4Addr, port: u16) -> Step {
+    if !crate::remotes::dest_allowed(scope, ip, port) {
+        return Step::Silent;
+    }
+    let body = a.body().to_string();
+    let go = async {
+        let mut res = crate::remotes::client()
+            .ok()?
+            .post(format!("http://{ip}:{port}{}", crate::share::KNOCK))
+            .header("content-type", "application/json")
+            .body(body)
+            .send()
+            .await
+            .ok()?;
+        let status = res.status().as_u16();
+        let mut out = Vec::new();
+        while let Some(c) = res.chunk().await.ok()? {
+            if out.len() + c.len() > KNOCK_ANSWER_MAX {
+                return Some((status, Value::Null));
+            }
+            out.extend_from_slice(&c);
+        }
+        Some((status, serde_json::from_slice(&out).unwrap_or(Value::Null)))
+    };
+    match tokio::time::timeout(KNOCK_TIMEOUT, go).await {
+        Ok(Some((status, v))) => a.step(status, &v),
+        _ => Step::Silent,
+    }
+}
+
+/// The opening of an ask: commit, then reveal. `Wait` when the owner now sees it.
+pub async fn begin(scope: Scope, a: &mut Asker, ip: Ipv4Addr, port: u16) -> Step {
+    match exchange(scope, a, ip, port).await {
+        Step::Reveal => match exchange(scope, a, ip, port).await {
+            Step::Reveal => Step::Bad,
+            s => s,
+        },
+        // an answer to a value we have not sent
+        Step::Wait | Step::Yes(_) => Step::Bad,
+        s => s,
+    }
+}
+
+/// Where an ask stands after one more poll. `missed`: polls in a row without an answer.
+pub fn next_state(step: &Step, missed: &mut u32, waited_ms: u64) -> &'static str {
+    if !matches!(step, Step::Silent) {
+        *missed = 0;
+    }
+    match step {
+        Step::Yes(_) => "yes",
+        Step::No => "no",
+        Step::Gone => "gone",
+        Step::Busy => "busy",
+        Step::Bad | Step::Reveal => "bad",
+        Step::Silent => {
+            *missed += 1;
+            if *missed >= 3 {
+                "silent"
+            } else {
+                "wait"
+            }
+        }
+        Step::Wait if waited_ms >= ASK_TTL_MS => "timeout",
+        Step::Wait => "wait",
+    }
+}
+
+/// An ask as the page sees it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Out {
+    pub id: String,
+    pub bid: String,
+    pub name: String,
+    pub addr: String,
+    pub code: Option<String>,
+    /// `wait`, `yes`, `no`, `timeout`, `silent`, `gone`, `busy`, `bad`, `full` or `error`.
+    pub state: &'static str,
+    pub at: u64,
+    /// The connected bridge's id once allowed.
+    pub remote: Option<String>,
+}
+
+impl Out {
+    pub fn to_json(&self, now: u64) -> Value {
+        let left = (self.at + ASK_TTL_MS).saturating_sub(now) / 1000;
+        json!({ "id": self.id, "bid": self.bid, "name": self.name, "addr": self.addr,
+                "code": self.code, "state": self.state, "left": left, "remote": self.remote })
+    }
+}
+
+// ---- everything of this run ----
+
+/// What `GET /nearby` needs to know from outside.
+pub struct Facts<'a> {
+    pub name: &'a str,
+    /// The network this machine is on now.
+    pub here: Option<String>,
+    /// The discovery port is open.
+    pub port: bool,
+}
+
+pub struct Nearby {
+    pub data: Data,
+    key: KeyPair,
+    asks: Vec<Ask>,
+    knocks: Window,
+    replies: Window,
+    cool: Vec<Cool>,
+    held: Vec<(u64, Ipv4Addr)>,
+    listed: HashMap<String, u64>,
+    used: HashMap<String, (u64, IpAddr)>,
+    seen: Vec<Found>,
+    pub out: Vec<Out>,
+}
+
+impl Nearby {
+    /// `data` as loaded; a first start makes the install id (then `true`: save it).
+    pub fn new(mut data: Data) -> Result<(Nearby, bool), String> {
+        let fresh = data.bid.is_empty();
+        if fresh {
+            data.bid = hex(&random::<8>()?);
+        }
+        let n = Nearby {
+            data,
+            key: KeyPair::new()?,
+            asks: vec![],
+            knocks: Window::new(3, 600_000, 12, 600_000),
+            replies: Window::new(1, 1000, 20, 1000),
+            cool: vec![],
+            held: vec![],
+            listed: HashMap::new(),
+            used: HashMap::new(),
+            seen: vec![],
+            out: vec![],
+        };
+        Ok((n, fresh))
+    }
+
+    fn sweep(&mut self, now: u64) {
+        self.asks.retain(|a| match a.state {
+            AskState::Closed => now < a.at + REVEAL_MS,
+            AskState::Waiting { .. } => now < a.at + ASK_TTL_MS && now < a.polled + ABANDONED_MS,
+            AskState::Allowed { until, .. } => now < until,
+        });
+        self.cool.retain(|c| now < c.until);
+        self.held.retain(|(at, _)| now < at + HELD_MS);
+    }
+
+    fn hold_back(&mut self, now: u64, src: Ipv4Addr) -> Reply {
+        self.held.retain(|(_, s)| *s != src);
+        if self.held.len() < 64 {
+            self.held.push((now, src));
+        }
+        (429, None)
+    }
+
+    /// Is `src` on a home network the owner made this bridge visible on?
+    fn shown_on(&self, nets: &[Net], src: Ipv4Addr) -> bool {
+        on_link(nets, src).is_some_and(|n| self.data.nets.contains(&n.cidr()))
+    }
+
+    /// The answer to a search, or silence. `nets`: this machine's home networks.
+    pub fn discovery(
+        &mut self,
+        now: u64,
+        b: &[u8],
+        src: Ipv4Addr,
+        nets: &[Net],
+        name: &str,
+        port: u16,
+    ) -> Option<Vec<u8>> {
+        let nonce = parse_query(b)?;
+        if !self.data.visible || !self.shown_on(nets, src) || !self.replies.take(now, src) {
+            return None;
+        }
+        Some(reply_for(&nonce, &self.data.bid, name, port, &self.key.pk))
+    }
+
+    /// One `POST /knock`, after the request itself was checked (`share::knock_request_ok`).
+    pub fn knock(&mut self, now: u64, src: Ipv4Addr, nets: &[Net], k: &Knock) -> Reply {
+        self.sweep(now);
+        if !self.data.asks || !self.shown_on(nets, src) {
+            return nothing();
+        }
+        if k.hpk != self.key.pk {
+            return (409, Some(json!({ "state": "gone" })));
+        }
+        if let Some(i) = self.asks.iter().position(|a| a.pk == k.pk) {
+            return self.known_knock(now, src, k, i);
+        }
+        if self.data.blocked.iter().any(|b| b.bid == k.bid)
+            || self.cool.iter().any(|c| c.ip == src || c.bid == k.bid)
+        {
+            return (200, Some(json!({ "v": 1, "state": "no" })));
+        }
+        // a value without its commitment is an ask that ended here; and while hidden, whoever
+        // found this bridge earlier starts nothing new
+        if k.gn.is_some() || !self.data.visible {
+            return nothing();
+        }
+        // one request per address: a new one takes the place of the last
+        let others = self.asks.iter().filter(|a| a.open() && a.ip != src).count();
+        if others >= MAX_PENDING || !self.knocks.take(now, src) {
+            return self.hold_back(now, src);
+        }
+        self.asks.retain(|a| !a.open() || a.ip != src);
+        let (Ok(hn), Ok(rid)) = (random::<16>(), random::<4>()) else {
+            return (500, None);
+        };
+        let a = Ask {
+            rid: hex(&rid),
+            pk: k.pk,
+            c: k.c,
+            gn: None,
+            hn,
+            bid: k.bid.clone(),
+            name: or_ip(&k.name, src),
+            ip: src,
+            at: now,
+            polled: now,
+            state: AskState::Closed,
+        };
+        let r = opened(&a);
+        self.asks.push(a);
+        r
+    }
+
+    /// A knock whose key is known: the reveal, or a poll.
+    fn known_knock(&mut self, now: u64, src: Ipv4Addr, k: &Knock, i: usize) -> Reply {
+        let a = &mut self.asks[i];
+        if a.ip != src {
+            return nothing(); // bound to the address that asked first
+        }
+        let honest = same(&a.c, &k.c)
+            && a.bid == k.bid
+            && match (&a.gn, &k.gn) {
+                (None, Some(gn)) => same(&commitment(&a.pk, gn), &a.c),
+                (Some(x), Some(y)) => same(x, y),
+                _ => true,
+            };
+        if !honest {
+            // another value than the one it committed to: the ask ends, and costs a second knock
+            self.asks.remove(i);
+            self.knocks.charge(now, src);
+            return nothing();
+        }
+        let Some(gn) = k.gn else {
+            // the first knock again (its answer was lost), but never after the reveal
+            return if a.gn.is_none() { opened(a) } else { nothing() };
+        };
+        if a.gn.is_none() {
+            let who = Parties {
+                gpk: a.pk,
+                hpk: self.key.pk,
+                gbid: a.bid.clone(),
+                hbid: self.data.bid.clone(),
+            };
+            let Some(secret) = derive(&self.key, &a.pk, &who) else {
+                self.asks.remove(i);
+                return (400, None);
+            };
+            a.gn = Some(gn);
+            a.state = AskState::Waiting {
+                code: code_of(&secret, &gn, &a.hn),
+                secret,
+            };
+        } else if now < a.polled + POLL_MIN_MS {
+            return (429, None);
+        }
+        a.polled = now;
+        let v = match &a.state {
+            AskState::Allowed { pid, tag, .. } => {
+                json!({ "v": 1, "state": "yes", "pid": pid, "tag": hex(tag) })
+            }
+            _ => json!({ "v": 1, "state": "wait", "ttl": a.left(now) }),
+        };
+        (200, Some(v))
+    }
+
+    /// How many requests the owner can see.
+    pub fn asking(&mut self, now: u64) -> usize {
+        self.sweep(now);
+        self.asks.iter().filter(|a| a.shown().is_some()).count()
+    }
+
+    /// The owner's answer. `secs`: Unix time. Saved before anything is granted.
+    /// -> the name of the bridge it was about
+    pub fn answer<E>(
+        &mut self,
+        now: u64,
+        secs: u64,
+        v: &Verdict,
+        save: impl FnOnce(&Data) -> Result<(), E>,
+    ) -> Result<String, AnswerErr<E>> {
+        self.sweep(now);
+        let i = self
+            .asks
+            .iter()
+            .position(|a| a.rid == v.rid)
+            .ok_or(AnswerErr::Gone)?;
+        let a = &mut self.asks[i];
+        let AskState::Waiting { secret, .. } = a.state else {
+            return Err(AnswerErr::Gone);
+        };
+        let name = a.name.clone();
+        if v.allow {
+            let pid = loop {
+                let r = random::<4>().map_err(|_| AnswerErr::Gone)?;
+                let pid = format!("p{}", &hex(&r)[..7]);
+                if !self.data.pairs.iter().any(|p| p.pid == pid) {
+                    break pid;
+                }
+            };
+            let pair = Pair {
+                pid: pid.clone(),
+                secret,
+                name: a.name.clone(),
+                bid: a.bid.clone(),
+                ip: a.ip,
+                made: secs,
+            };
+            crate::share::commit(
+                &mut self.data,
+                |d| {
+                    // the same bridge again takes its own place
+                    d.pairs.retain(|p| p.bid != pair.bid);
+                    if d.pairs.len() >= MAX_PAIRS {
+                        return Err(AnswerErr::Full);
+                    }
+                    d.pairs.push(pair);
+                    Ok(())
+                },
+                |d| save(d).map_err(AnswerErr::Save),
+            )?;
+            a.state = AskState::Allowed {
+                tag: mac(&secret, &tag_msg(&pid)),
+                pid,
+                until: now + YES_MS,
+            };
+            return Ok(name);
+        }
+        if v.block {
+            let b = Blocked {
+                bid: a.bid.clone(),
+                name: a.name.clone(),
+                at: secs,
+            };
+            crate::share::commit(
+                &mut self.data,
+                |d| {
+                    d.blocked.retain(|x| x.bid != b.bid);
+                    if d.blocked.len() >= MAX_BLOCKED {
+                        d.blocked.remove(0);
+                    }
+                    d.blocked.push(b);
+                    Ok(())
+                },
+                |d| save(d).map_err(AnswerErr::Save),
+            )?;
+        }
+        let a = self.asks.remove(i);
+        self.cool.push(Cool {
+            ip: a.ip,
+            bid: a.bid,
+            until: now + COOL_MS,
+        });
+        Ok(name)
+    }
+
+    /// Unblocked: it can ask again at once.
+    pub fn forget_denial(&mut self, bid: &str) {
+        self.cool.retain(|c| c.bid != bid);
+    }
+
+    /// Sharing stopped, or no more requests are taken: nothing waits any longer.
+    pub fn drop_requests(&mut self) {
+        self.asks.clear();
+        self.held.clear();
+    }
+
+    /// A sealed list request: a live pair, a MAC under its key, at most one a second.
+    /// -> the pair's secret, or the status to refuse with
+    pub fn check_pair(
+        &mut self,
+        now: u64,
+        pid: &str,
+        (n, etag, m): (&str, &str, &str),
+    ) -> Result<[u8; 32], u16> {
+        let p = self
+            .data
+            .pairs
+            .iter()
+            .find(|p| p.pid == pid)
+            .ok_or(404u16)?;
+        let tag = unhex::<32>(m).ok_or(404u16)?;
+        if unhex::<12>(n).is_none()
+            || !(etag.is_empty() || etag_ok(etag))
+            || !mac_ok(&mac(&p.secret, b"req"), &list_msg(pid, n, etag), &tag)
+        {
+            return Err(404);
+        }
+        if self.listed.get(pid).is_some_and(|at| now < at + 1000) {
+            return Err(429);
+        }
+        self.listed.insert(pid.to_string(), now);
+        Ok(p.secret)
+    }
+
+    pub fn note_use(&mut self, pid: &str, secs: u64, from: IpAddr) {
+        self.used.insert(pid.to_string(), (secs, from));
+    }
+
+    /// Remember what a search found: the only bridges `POST /nearby/ask` accepts.
+    pub fn record(&mut self, found: &[Found]) {
+        for f in found {
+            self.seen.retain(|x| x.bid != f.bid);
+            self.seen.push(f.clone());
+        }
+        let over = self.seen.len().saturating_sub(MAX_SEEN);
+        self.seen.drain(..over);
+    }
+
+    pub fn found(&self, bid: &str) -> Option<Found> {
+        self.seen.iter().find(|f| f.bid == bid).cloned()
+    }
+
+    /// Asks of our own that have not ended.
+    pub fn asks_out(&self) -> usize {
+        self.out.iter().filter(|o| o.state == "wait").count()
+    }
+
+    pub fn view(&mut self, now: u64, f: &Facts) -> Value {
+        self.sweep(now);
+        self.out.retain(|o| now < o.at + 2 * ASK_TTL_MS);
+        let d = &self.data;
+        let alike = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
+        let shown = || self.asks.iter().filter(|a| a.shown().is_some());
+        let asking: Vec<Value> = shown()
+            .map(|a| {
+                let clash = d
+                    .pairs
+                    .iter()
+                    .any(|p| p.bid != a.bid && alike(&p.name, &a.name))
+                    || shown().any(|b| b.rid != a.rid && alike(&b.name, &a.name));
+                json!({ "rid": a.rid, "name": a.name, "ip": a.ip.to_string(), "code": a.shown(),
+                        "left": a.left(now), "clash": clash })
+            })
+            .collect();
+        let pairs: Vec<Value> = d
+            .pairs
+            .iter()
+            .map(|p| {
+                let u = self.used.get(&p.pid);
+                json!({ "pid": p.pid, "name": p.name, "ip": p.ip.to_string(), "made": p.made,
+                        "used": u.map(|x| x.0), "from": u.map(|x| x.1.to_string()) })
+            })
+            .collect();
+        let blocked: Vec<Value> = d
+            .blocked
+            .iter()
+            .map(|b| json!({ "bid": b.bid, "name": b.name, "at": b.at }))
+            .collect();
+        let out: Vec<Value> = self.out.iter().map(|o| o.to_json(now)).collect();
+        let allowed = f.here.as_ref().is_some_and(|h| d.nets.contains(h));
+        json!({ "available": true, "name": f.name, "visible": d.visible, "asks": d.asks,
+                "net": { "here": f.here, "allowed": allowed }, "port": f.port, "pairs": pairs,
+                "blocked": blocked, "asking": asking, "out": out, "held": self.held.len() })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Pure, or in process on 127.0.0.1 with `Scope::TestLoopback`; nothing here ever broadcasts.
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    const NONCE: &str = "00112233445566ff";
+    const BID: &str = "aaaaaaaaaaaaaaaa";
+    const GUEST: &str = "bbbbbbbbbbbbbbbb";
+
+    fn ip(s: &str) -> Ipv4Addr {
+        s.parse().unwrap()
+    }
+
+    fn net(i: &str, mask: &str) -> Net {
+        Net {
+            ip: ip(i),
+            mask: ip(mask),
+        }
+    }
+
+    fn home() -> Vec<Net> {
+        vec![net("192.168.1.20", "255.255.255.0")]
+    }
+
+    fn iface(name: &str, i: &str, mask: &str) -> Iface {
+        Iface {
+            name: name.into(),
+            ip: ip(i),
+            mask: ip(mask),
+            internal: i.starts_with("127."),
+        }
+    }
+
+    /// A host that is visible on the home network and takes requests.
+    fn host() -> Nearby {
+        let mut n = Nearby::new(Data {
+            bid: BID.into(),
+            ..Data::default()
+        })
+        .unwrap()
+        .0;
+        n.data.show_on("192.168.1.0/24");
+        n
+    }
+
+    fn found(n: &Nearby, i: &str) -> Found {
+        Found {
+            bid: n.data.bid.clone(),
+            name: "DESK-PC".into(),
+            ip: ip(i),
+            port: 6683,
+            pk: n.key.pk,
+        }
+    }
+
+    fn asker(n: &Nearby) -> Asker {
+        Asker::new(&found(n, "192.168.1.20"), GUEST, "anna-laptop").unwrap()
+    }
+
+    fn body(a: &Asker) -> Knock {
+        parse_knock(a.body().to_string().as_bytes()).unwrap()
+    }
+
+    /// One exchange without a network.
+    fn turn(n: &mut Nearby, a: &mut Asker, now: u64, src: &str) -> Step {
+        let (code, v) = n.knock(now, ip(src), &home(), &body(a));
+        a.step(code, &v.unwrap_or(Value::Null))
+    }
+
+    fn saved(_: &Data) -> Result<(), ()> {
+        Ok(())
+    }
+
+    fn facts() -> Facts<'static> {
+        Facts {
+            name: "DESK-PC",
+            here: Some("192.168.1.0/24".into()),
+            port: true,
+        }
+    }
+
+    /// The one request the owner sees.
+    fn rid(n: &mut Nearby, now: u64) -> String {
+        n.view(now, &facts())["asking"][0]["rid"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+
+    fn verdict(rid: &str, allow: bool, block: bool) -> Verdict {
+        Verdict {
+            rid: rid.into(),
+            allow,
+            block,
+        }
+    }
+
+    // ---- networks ----
+
+    #[test]
+    fn home_networks_are_private_real_subnets() {
+        let nets = home_nets(&[
+            iface("Ethernet", "192.168.1.20", "255.255.255.0"),
+            iface("eth1", "10.1.2.3", "255.255.0.0"),
+            iface("lo", "127.0.0.1", "255.0.0.0"),
+            iface("big", "10.9.0.1", "255.0.0.0"),
+            iface("point", "192.168.9.1", "255.255.255.255"),
+            iface("point31", "192.168.9.1", "255.255.255.254"),
+            iface("wan", "203.0.113.7", "255.255.255.0"),
+            iface("autoconf", "169.254.3.3", "255.255.0.0"),
+            iface("Tailscale", "100.101.102.103", "255.255.255.255"),
+            iface("tailscale0", "192.168.7.7", "255.255.255.0"),
+            iface("odd mask", "192.168.8.8", "255.0.255.0"),
+        ]);
+        let all: Vec<String> = nets.iter().map(Net::cidr).collect();
+        assert_eq!(all, ["192.168.1.0/24", "10.1.0.0/16"]);
+        assert_eq!(nets[0].broadcast(), ip("192.168.1.255"));
+        assert_eq!(nets[1].broadcast(), ip("10.1.255.255"));
+    }
+
+    #[test]
+    fn on_link_is_another_machine_on_the_same_subnet() {
+        let nets = [
+            net("192.168.1.20", "255.255.255.0"),
+            net("192.168.1.21", "255.255.255.0"),
+            net("10.0.0.5", "255.255.255.128"),
+        ];
+        assert_eq!(on_link(&nets, ip("192.168.1.33")), Some(nets[0]));
+        assert_eq!(on_link(&nets, ip("10.0.0.100")), Some(nets[2]));
+        for no in [
+            "192.168.1.20", // this machine
+            "192.168.1.21", // this machine, seen from its other interface
+            "192.168.1.0",
+            "192.168.1.255",
+            "192.168.2.33",
+            "10.0.0.200",
+            "203.0.113.7",
+            "127.0.0.1",
+        ] {
+            assert_eq!(on_link(&nets, ip(no)), None, "{no}");
+        }
+    }
+
+    #[test]
+    fn tailscale_is_told_from_carrier_nat() {
+        let ts = |l: &[Iface]| tailscale_ip(l).map(|i| i.to_string());
+        let lan = iface("Ethernet", "192.168.1.20", "255.255.255.0");
+        let ours = "100.101.102.103";
+        let ok = Some(ours.to_string());
+        for name in ["Tailscale", "tailscale0", "TAILSCALE"] {
+            assert_eq!(ts(&[lan.clone(), iface(name, ours, "255.192.0.0")]), ok);
+        }
+        assert_eq!(ts(&[iface("utun4", ours, "255.255.255.255")]), ok);
+        assert_eq!(ts(&[iface("tun0", ours, "255.255.255.255")]), ok);
+        // the named one wins over another /32
+        assert_eq!(
+            ts(&[
+                iface("tun0", "100.64.0.9", "255.255.255.255"),
+                iface("tailscale0", ours, "255.255.255.255")
+            ]),
+            ok
+        );
+        for name in ["rmnet_data0", "ccmni1", "wwan0", "pdp_ip0", "Cellular"] {
+            assert_eq!(ts(&[iface(name, ours, "255.255.255.255")]), None, "{name}");
+        }
+        assert_eq!(ts(&[iface("eth0", ours, "255.255.255.0")]), None);
+        assert_eq!(ts(&[lan]), None);
+        assert_eq!(
+            ts(&[iface("Tailscale", "169.254.83.107", "255.255.0.0")]),
+            None,
+            "installed but not connected"
+        );
+        assert_eq!(ts(&[]), None);
+    }
+
+    #[test]
+    fn here_is_the_default_routes_network() {
+        let nets = [
+            net("172.20.0.1", "255.255.240.0"),
+            net("192.168.1.20", "255.255.255.0"),
+        ];
+        let at = |s: &str| here(&nets, Some(s.parse().unwrap())).map(|n| n.cidr());
+        assert_eq!(at("192.168.1.20"), Some("192.168.1.0/24".into()));
+        assert_eq!(at("100.101.102.103"), Some("172.20.0.0/20".into()));
+        assert_eq!(here(&[], None), None);
+    }
+
+    // ---- discovery ----
+
+    #[test]
+    fn a_query_is_exactly_300_bytes_with_a_nonce() {
+        let q = query(NONCE);
+        assert_eq!(q.len(), 300);
+        assert_eq!(parse_query(&q), Some(NONCE.into()));
+        let mut long = q.clone();
+        long.push(b'\n');
+        let mut no_end = q.clone();
+        no_end[299] = b' ';
+        let mut tail = q.clone();
+        tail[200] = b'x';
+        let short = format!("MOTE-FIND 1 {NONCE}\n").into_bytes();
+        for bad in [
+            &q[..299],
+            &long,
+            &no_end,
+            &tail,
+            &short,
+            &query("0011"),
+            &query("00112233445566FF"),
+            &query(&format!("{NONCE} x")),
+            &[0xff; 300],
+            b"",
+        ] {
+            assert_eq!(parse_query(bad), None);
+        }
+        let other: Vec<u8> = [b"MOTE-FIND 2 ", &q[12..]].concat();
+        assert_eq!(parse_query(&other), None);
+    }
+
+    #[test]
+    fn an_answer_is_never_longer_than_its_question() {
+        for name in ["x".repeat(40), "\u{1f600}".repeat(32), "\"\\".repeat(16)] {
+            let r = reply_for(NONCE, BID, &name, 65535, &[0xff; 32]);
+            assert!(r.len() <= QUERY_LEN, "{}", r.len());
+            assert!(accept_reply(&r, NONCE, ip("192.168.1.33"), &home(), GUEST).is_some());
+        }
+    }
+
+    #[test]
+    fn answers_are_checked_and_keep_the_senders_address() {
+        let src = ip("192.168.1.33");
+        let r = reply_for(NONCE, BID, "DESK\u{202e}-PC", 6683, &[7; 32]);
+        let f = accept_reply(&r, NONCE, src, &home(), GUEST).unwrap();
+        assert_eq!(
+            f,
+            Found {
+                bid: BID.into(),
+                name: "DESK-PC".into(),
+                ip: src,
+                port: 6683,
+                pk: [7; 32]
+            }
+        );
+        let nameless = reply_for(NONCE, BID, "", 6683, &[7; 32]);
+        let f = accept_reply(&nameless, NONCE, src, &home(), GUEST).unwrap();
+        assert_eq!(f.name, "192.168.1.33");
+        assert_eq!(
+            accept_reply(&r, "ffffffffffffffff", src, &home(), GUEST),
+            None
+        );
+        assert_eq!(
+            accept_reply(&r, NONCE, src, &home(), BID),
+            None,
+            "our own id"
+        );
+        for from in ["203.0.113.7", "192.168.2.33", "192.168.1.20", "127.0.0.1"] {
+            assert_eq!(accept_reply(&r, NONCE, ip(from), &home(), GUEST), None);
+        }
+        let pk = "07".repeat(32);
+        let say = |j: String| {
+            let b = format!("MOTE-HERE 1 {NONCE} {j}");
+            accept_reply(b.as_bytes(), NONCE, src, &home(), GUEST).is_some()
+        };
+        let j = |bid: &str, name: &str, port: &str, pk: &str| {
+            format!(r#"{{"bid":"{bid}","name":{name},"port":{port},"pk":"{pk}"}}"#)
+        };
+        assert!(say(j(BID, "\"x\"", "6683", &pk)));
+        for bad in [
+            j("AAAAAAAAAAAAAAAA", "\"x\"", "6683", &pk),
+            j(BID, "7", "6683", &pk),
+            j(BID, &format!("\"{}\"", "x".repeat(33)), "6683", &pk),
+            j(BID, "\"x\"", "80", &pk),
+            j(BID, "\"x\"", "6667", &pk),
+            j(BID, "\"x\"", "70000", &pk),
+            j(BID, "\"x\"", "\"6683\"", &pk),
+            j(BID, "\"x\"", "6683", &pk[2..]),
+            j(BID, "\"x\"", "6683", &pk).replace("}", ",\"ip\":\"10.0.0.1\"}"),
+            r#"{"bid":"aaaaaaaaaaaaaaaa"}"#.into(),
+            "[1]".into(),
+            "nope".into(),
+            format!("{}{}", j(BID, "\"x\"", "6683", &pk), " ".repeat(200)),
+        ] {
+            assert!(!say(bad.clone()), "accepted {bad}");
+        }
+    }
+
+    #[test]
+    fn a_host_answers_only_where_it_was_made_visible() {
+        let q = query(NONCE);
+        let src = ip("192.168.1.33");
+        let ask = |n: &mut Nearby, now: u64, from: Ipv4Addr| {
+            n.discovery(now, &q, from, &home(), "DESK-PC", 6683)
+                .is_some()
+        };
+        let mut n = host();
+        assert!(ask(&mut n, 10, src));
+        assert!(!ask(&mut n, 300, src), "one a second per address");
+        assert!(ask(&mut n, 1010, src));
+        assert!(!ask(&mut n, 5000, ip("192.168.2.33")), "another network");
+        assert!(!ask(&mut n, 5000, ip("203.0.113.7")));
+        assert!(!ask(&mut n, 5000, ip("100.101.102.103")));
+        assert_eq!(n.discovery(5000, b"x", src, &home(), "DESK-PC", 6683), None);
+        n.data.nets = vec!["192.168.7.0/24".into()];
+        assert!(!ask(&mut n, 9000, src), "this network was never allowed");
+        n.data.nets = vec!["192.168.1.0/24".into()];
+        n.data.visible = false;
+        assert!(!ask(&mut n, 9000, src), "hidden");
+        // a fresh install: no answers before the owner shares
+        let mut n = Nearby::new(Data::default()).unwrap().0;
+        assert!(!ask(&mut n, 9000, src));
+        let mut n = host();
+        let got = (0..30u8)
+            .filter(|i| ask(&mut n, 10, Ipv4Addr::new(192, 168, 1, 100 + i)))
+            .count();
+        assert_eq!(got, 20, "20 a second in all");
+    }
+
+    fn at(i: &str) -> Found {
+        Found {
+            bid: BID.into(),
+            name: "x".into(),
+            ip: ip(i),
+            port: 6683,
+            pk: [0; 32],
+        }
+    }
+
+    fn stored(i: &str) -> Host {
+        Host {
+            id: "a1b2c3d4".into(),
+            pid: "p3f9c0a6".into(),
+            secret: [9; 32],
+            bid: BID.into(),
+            ip: ip(i),
+            port: 6683,
+            alt: None,
+            name: "DESK-PC".into(),
+            added: 5,
+        }
+    }
+
+    #[test]
+    fn a_bridge_with_two_addresses_is_one_and_does_not_seem_to_move() {
+        let both = vec![at("192.168.1.33"), at("192.168.1.34")];
+        assert_eq!(one_each(both.clone(), &[])[0].ip, ip("192.168.1.33"));
+        let f = one_each(both, &[stored("192.168.1.34")]);
+        assert_eq!((f.len(), f[0].ip), (1, ip("192.168.1.34")));
+        let many: Vec<Found> = (0..40)
+            .map(|i| Found {
+                bid: format!("{i:016x}"),
+                ..at("192.168.1.33")
+            })
+            .collect();
+        assert_eq!(one_each(many, &[]).len(), MAX_FOUND);
+    }
+
+    #[tokio::test]
+    async fn a_search_finds_an_answering_bridge() {
+        // unicast on 127.0.0.1: the loop, without a broadcast. The "network" is 127.0.0.0/8, on which
+        // this machine is said to be 127.0.0.2.
+        let nets = vec![net("127.0.0.2", "255.0.0.0")];
+        let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let SocketAddr::V4(to) = sock.local_addr().unwrap() else {
+            panic!()
+        };
+        let mut n = host();
+        n.data.nets = vec![nets[0].cidr()];
+        let pk = n.key.pk;
+        let seen = nets.clone();
+        let task = tokio::spawn(respond(sock, move |b, src| {
+            n.discovery(5, b, src, &seen, "DESK-PC", 6683)
+        }));
+        let s = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let w = Duration::from_millis(500);
+        let f = search_on(&s, to, &nets, GUEST, NONCE, w).await;
+        assert_eq!(f.len(), 1, "asked twice, listed once");
+        assert_eq!((f[0].name.as_str(), f[0].pk), ("DESK-PC", pk));
+        let none = search_on(&s, to, &nets, BID, NONCE, w).await;
+        assert!(none.is_empty(), "its own answer");
+        task.abort();
+        assert_eq!(
+            search(&[], GUEST).await,
+            Ok(vec![]),
+            "no network, no search"
+        );
+    }
+
+    // ---- keys ----
+
+    #[test]
+    fn both_sides_derive_one_secret_and_nobody_else_does() {
+        let (g, h, x) = (
+            KeyPair::new().unwrap(),
+            KeyPair::new().unwrap(),
+            KeyPair::new().unwrap(),
+        );
+        let who = Parties {
+            gpk: g.pk,
+            hpk: h.pk,
+            gbid: GUEST.into(),
+            hbid: BID.into(),
+        };
+        let s = derive(&g, &h.pk, &who).unwrap();
+        assert_eq!(derive(&h, &g.pk, &who), Some(s));
+        assert_ne!(derive(&x, &g.pk, &who), Some(s), "another key");
+        let swapped = Parties {
+            gbid: BID.into(),
+            hbid: GUEST.into(),
+            ..who.clone()
+        };
+        assert_ne!(derive(&h, &g.pk, &swapped), Some(s), "other parties");
+        // the low-order points give an all-zero result: refused
+        for low in [0u8, 1] {
+            let mut pk = [0u8; 32];
+            pk[0] = low;
+            assert_eq!(derive(&g, &pk, &who), None, "low-order {low}");
+        }
+    }
+
+    #[test]
+    fn the_code_is_four_digits_of_both_values() {
+        let (s, gn, hn) = ([1u8; 32], [2u8; 16], [3u8; 16]);
+        let c = code_of(&s, &gn, &hn);
+        assert!(c.len() == 4 && c.bytes().all(|b| b.is_ascii_digit()));
+        assert_eq!(c, code_of(&s, &gn, &hn));
+        // some code starts with a zero and keeps it
+        assert!((0..200u8).any(|i| code_of(&s, &[i; 16], &hn).starts_with('0')));
+        let all: HashSet<String> = (0..50u8).map(|i| code_of(&s, &gn, &[i; 16])).collect();
+        assert!(all.len() > 40, "the host's value changes it");
+        let all: HashSet<String> = (0..50u8).map(|i| code_of(&s, &[i; 16], &hn)).collect();
+        assert!(all.len() > 40, "so does the guest's");
+        assert_ne!(
+            commitment(&[1; 32], &gn),
+            commitment(&[2; 32], &gn),
+            "the commitment names the key"
+        );
+    }
+
+    #[test]
+    fn macs_accept_their_own_message_only() {
+        let t = mac(&[1; 32], b"list");
+        assert!(mac_ok(&[1; 32], b"list", &t));
+        assert!(!mac_ok(&[1; 32], b"lisT", &t));
+        assert!(!mac_ok(&[2; 32], b"list", &t));
+        assert!(!mac_ok(&[1; 32], b"list", &t[..31]));
+        assert!(!mac_ok(&[1; 32], b"list", b""));
+    }
+
+    #[test]
+    fn a_sealed_list_opens_with_its_pair_and_request_only() {
+        let (s, n) = ([1u8; 32], "000102030405060708090a0b");
+        let b = seal(&s, "p3f9c0a6", n, b"{\"v\":1}".to_vec()).unwrap();
+        assert_eq!(b.len(), 7 + SEAL_EXTRA);
+        assert!(
+            !b.windows(4).any(|w| w == b"\"v\":"),
+            "not readable on the way"
+        );
+        assert_eq!(
+            open(&s, "p3f9c0a6", n, &b).as_deref(),
+            Some(&b"{\"v\":1}"[..])
+        );
+        assert_eq!(open(&[2; 32], "p3f9c0a6", n, &b), None, "another key");
+        assert_eq!(open(&s, "p3f9c0a7", n, &b), None, "another pair");
+        let later = "ff0102030405060708090a0b";
+        assert_eq!(open(&s, "p3f9c0a6", later, &b), None, "an old answer");
+        for i in [0, 12, b.len() - 1] {
+            let mut t = b.clone();
+            t[i] ^= 1;
+            assert_eq!(open(&s, "p3f9c0a6", n, &t), None, "byte {i} changed");
+        }
+        assert_eq!(open(&s, "p3f9c0a6", n, &b[..b.len() - 1]), None, "cut");
+        assert_eq!(open(&s, "p3f9c0a6", n, &b[..11]), None);
+        assert_ne!(b, seal(&s, "p3f9c0a6", n, b"{\"v\":1}".to_vec()).unwrap());
+    }
+
+    // ---- the file ----
+
+    fn full_data() -> Data {
+        let mut d = Data {
+            bid: BID.into(),
+            visible: true,
+            asks: false,
+            nets: vec!["192.168.1.0/24".into(), "10.1.0.0/16".into()],
+            ..Data::default()
+        };
+        d.pairs.push(Pair {
+            pid: "p3f9c0a6".into(),
+            secret: [3; 32],
+            name: "anna-laptop".into(),
+            bid: GUEST.into(),
+            ip: ip("192.168.1.33"),
+            made: 7,
+        });
+        d.blocked.push(Blocked {
+            bid: "cccccccccccccccc".into(),
+            name: "x".into(),
+            at: 8,
+        });
+        d.hosts.push(Host {
+            alt: Some(ip("100.101.102.103")),
+            ..stored("192.168.1.40")
+        });
+        d.hosts.push(Host {
+            id: "00000001".into(),
+            bid: "dddddddddddddddd".into(),
+            ..stored("192.168.1.41")
+        });
+        d
+    }
+
+    #[test]
+    fn the_file_round_trips_and_refuses_anything_else() {
+        let d = full_data();
+        let ok = String::from_utf8(d.file_bytes()).unwrap();
+        assert!(Data::parse_file(ok.as_bytes()).unwrap() == d);
+        let empty = Data {
+            bid: BID.into(),
+            ..Data::default()
+        };
+        assert!(Data::parse_file(&empty.file_bytes()).unwrap() == empty);
+        for (what, with) in [
+            ("\"v\": 1", "\"v\": 2"),
+            (BID, "AAAAAAAAAAAAAAAA"),
+            ("\"visible\": true", "\"visible\": 1"),
+            ("192.168.1.0/24", "192.168.1.7/24"),
+            ("192.168.1.0/24", "203.0.113.0/24"),
+            ("192.168.1.0/24", "10.0.0.0/8"),
+            ("192.168.1.0/24", "evil"),
+            ("p3f9c0a6", "../../xx"),
+            (&"03".repeat(32), "03"),
+            ("192.168.1.40", "203.0.113.7"),
+            ("192.168.1.40", "evil.example"),
+            ("192.168.1.40", "127.0.0.1"),
+            ("6683", "80"),
+            ("100.101.102.103", "192.168.1.9"),
+            ("a1b2c3d4", "00000001"),
+            ("anna-laptop", ""),
+            ("anna-laptop", "anna\u{202e}laptop"),
+            ("\"made\"", "\"maid\""),
+            ("\"hosts\"", "\"guests\""),
+        ] {
+            let bad = ok.replacen(what, with, 1);
+            assert_ne!(bad, ok, "{what}");
+            assert!(
+                Data::parse_file(bad.as_bytes()).is_err(),
+                "{what} -> {with}"
+            );
+        }
+        assert!(Data::parse_file(b"garbage").is_err());
+        let mut many = full_data();
+        many.nets = (0..5).map(|i| format!("192.168.{i}.0/24")).collect();
+        assert!(Data::parse_file(&many.file_bytes()).is_err());
+    }
+
+    #[test]
+    fn the_file_is_written_owner_only_and_a_bad_one_set_aside() {
+        let dir = std::env::temp_dir().join(format!("mote-nearby-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let load = |now| crate::share::load_file(&dir, FILE, now, Data::parse_file);
+        let first = load(1).unwrap();
+        assert!(
+            !first.visible && first.asks && first.nets.is_empty(),
+            "an update finds nothing on"
+        );
+        let (n, fresh) = Nearby::new(first).unwrap();
+        assert!(fresh && bid_ok(&n.data.bid));
+        crate::pairing::save_private(&dir, FILE, &n.data.file_bytes()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dir.join(FILE))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        let again = load(2).unwrap();
+        assert!(again == n.data);
+        assert!(!Nearby::new(again).unwrap().1, "the id stays");
+        std::fs::write(dir.join(FILE), b"garbage").unwrap();
+        assert!(load(3).unwrap() == Data::default());
+        assert!(dir.join(format!("{FILE}.unusable-3")).exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn four_networks_are_remembered_and_a_bridge_keeps_its_place() {
+        let mut d = Data::default();
+        for i in 1..=5 {
+            d.show_on(&format!("192.168.{i}.0/24"));
+        }
+        d.show_on("192.168.3.0/24");
+        assert_eq!(
+            d.nets,
+            [
+                "192.168.2.0/24",
+                "192.168.4.0/24",
+                "192.168.5.0/24",
+                "192.168.3.0/24"
+            ]
+        );
+        assert!(d.visible);
+        d.put_host(stored("192.168.1.40"));
+        let again = d.put_host(Host {
+            id: "ffffffff".into(),
+            pid: "p0000001".into(),
+            ..stored("192.168.1.50")
+        });
+        assert_eq!((again.id.as_str(), d.hosts.len()), ("a1b2c3d4", 1));
+        assert_eq!(d.hosts[0].pid, "p0000001");
+    }
+
+    // ---- what is sent ----
+
+    #[test]
+    fn knock_bodies_are_exactly_what_a_bridge_sends() {
+        let n = host();
+        let mut a = asker(&n);
+        assert_eq!(body(&a).gn, None, "the first knock keeps the value back");
+        a.hn = Some([1; 16]);
+        assert_eq!(body(&a).gn, Some(a.gn));
+        a.name = "\"".repeat(32);
+        let b = a.body().to_string();
+        assert!(b.len() <= KNOCK_BODY_LIMIT, "{}", b.len());
+        assert!(parse_knock(b.as_bytes()).is_some());
+        let bad = |k: &str, v: Value| {
+            let mut x = a.body();
+            x[k] = v;
+            parse_knock(x.to_string().as_bytes()).is_none()
+        };
+        assert!(bad("v", 2.into()));
+        assert!(bad("pk", "00".into()));
+        assert!(bad("hpk", "ZZ".repeat(32).into()));
+        assert!(bad("bid", "../..".into()));
+        assert!(bad("name", "x".repeat(33).into()));
+        assert!(bad("name", 7.into()));
+        assert!(bad("c", Value::Null));
+        assert!(bad("gn", Value::Null));
+        assert!(bad("gn", "00".into()));
+        assert!(bad("path", "C:/".into()));
+        assert!(parse_knock(b"[]").is_none() && parse_knock(b"").is_none());
+        let long = [b, " ".repeat(KNOCK_BODY_LIMIT)].concat();
+        assert!(parse_knock(long.as_bytes()).is_none());
+    }
+
+    #[test]
+    fn the_pages_bodies_are_parsed_strictly() {
+        let v = parse_answer(br#"{"rid":"a1b2c3d4","allow":true,"block":false}"#);
+        assert_eq!(v, Some(verdict("a1b2c3d4", true, false)));
+        for bad in [
+            &br#"{"rid":"a1b2c3d4","allow":true,"block":true}"#[..],
+            br#"{"rid":"a1b2c3d4","allow":true}"#,
+            br#"{"rid":"a1b2c3d4","allow":1,"block":false}"#,
+            br#"{"rid":"../","allow":true,"block":false}"#,
+            br#"{"rid":"a1b2c3d4","allow":true,"block":false,"x":1}"#,
+            b"x",
+        ] {
+            assert_eq!(parse_answer(bad), None);
+        }
+        assert_eq!(
+            parse_ask(br#"{"bid":"aaaaaaaaaaaaaaaa"}"#),
+            Some(BID.into())
+        );
+        for bad in [
+            &br#"{"bid":"192.168.1.20"}"#[..],
+            br#"{"bid":"aaaaaaaaaaaaaaaa","ip":"10.0.0.1"}"#,
+            br#"{}"#,
+            b"x",
+        ] {
+            assert_eq!(parse_ask(bad), None);
+        }
+        assert_eq!(
+            parse_change(br#"{"visible":true}"#),
+            Some(Change::Visible(true))
+        );
+        assert_eq!(
+            parse_change(br#"{"asks":false}"#),
+            Some(Change::Asks(false))
+        );
+        assert_eq!(parse_change(br#"{"here":true}"#), Some(Change::Here));
+        for bad in [
+            &br#"{"here":false}"#[..],
+            br#"{"here":"192.168.1.0/24"}"#,
+            br#"{"nets":true}"#,
+            br#"{"visible":true,"asks":true}"#,
+            br#"{}"#,
+            b"true",
+        ] {
+            assert_eq!(parse_change(bad), None);
+        }
+    }
+
+    // ---- asking ----
+
+    #[test]
+    fn the_owner_sees_a_request_only_after_the_reveal_and_both_see_one_code() {
+        let mut n = host();
+        let mut a = asker(&n);
+        let src = "192.168.1.33";
+        assert_eq!(turn(&mut n, &mut a, 0, src), Step::Reveal);
+        assert_eq!(n.asking(1), 0, "nothing to see yet");
+        assert_eq!(turn(&mut n, &mut a, 5, src), Step::Wait);
+        assert_eq!(n.asking(6), 1);
+        let v = n.view(6, &facts());
+        assert_eq!(v["asking"][0]["name"], "anna-laptop");
+        assert_eq!(v["asking"][0]["ip"], src);
+        assert_eq!(v["asking"][0]["code"].as_str().unwrap(), a.code().unwrap());
+        assert_eq!(v["asking"][0]["clash"], false);
+        let (code, _) = n.knock(500, ip(src), &home(), &body(&a));
+        assert_eq!(code, 429, "polled again within a second");
+        assert_eq!(turn(&mut n, &mut a, 2005, src), Step::Wait);
+        let r = rid(&mut n, 2006);
+        assert_eq!(
+            n.answer(2006, 77, &verdict(&r, true, false), saved),
+            Ok("anna-laptop".into())
+        );
+        assert_eq!(n.asking(2006), 0);
+        let Step::Yes(pid) = turn(&mut n, &mut a, 4005, src) else {
+            panic!("allowed")
+        };
+        assert_eq!(
+            turn(&mut n, &mut a, 6005, src),
+            Step::Yes(pid.clone()),
+            "repeated"
+        );
+        let p = &n.data.pairs[0];
+        assert!(p.pid == pid && p.secret == a.secret() && p.made == 77);
+        assert_eq!(
+            turn(&mut n, &mut a, 2006 + YES_MS, src),
+            Step::Silent,
+            "for a minute only"
+        );
+        let v = n.view(9000, &facts()).to_string();
+        assert!(!v.contains(&hex(&a.secret())), "never the secret");
+    }
+
+    #[test]
+    fn a_first_knock_is_repeatable_and_a_poll_belongs_to_its_address() {
+        let mut n = host();
+        let mut a = asker(&n);
+        let first = n.knock(0, ip("192.168.1.33"), &home(), &body(&a));
+        assert_eq!(n.knock(1, ip("192.168.1.33"), &home(), &body(&a)), first);
+        a.step(first.0, &first.1.unwrap());
+        // someone who overheard the reveal posts it from another address: nothing, and no harm
+        assert_eq!(
+            n.knock(2, ip("192.168.1.66"), &home(), &body(&a)),
+            nothing()
+        );
+        assert_eq!(turn(&mut n, &mut a, 3, "192.168.1.33"), Step::Wait);
+        assert_eq!(n.asking(4), 1);
+        a.hn = None; // the opener once more after the reveal
+        assert_eq!(
+            n.knock(9, ip("192.168.1.33"), &home(), &body(&a)),
+            nothing()
+        );
+    }
+
+    #[test]
+    fn a_value_that_was_not_committed_to_ends_the_ask_and_costs_a_knock() {
+        let src = ip("192.168.1.33");
+        let mut n = host();
+        let mut a = asker(&n);
+        assert_eq!(turn(&mut n, &mut a, 0, "192.168.1.33"), Step::Reveal);
+        let mut k = body(&a);
+        k.gn = Some([9; 16]);
+        assert_eq!(n.knock(1, src, &home(), &k), nothing());
+        assert_eq!(
+            turn(&mut n, &mut a, 2, "192.168.1.33"),
+            Step::Silent,
+            "it is over"
+        );
+        // that was two of the three knocks of this address
+        assert_eq!(
+            turn(&mut n, &mut asker(&host()), 3, "192.168.1.33"),
+            Step::Gone
+        );
+        let mut b = asker(&n);
+        assert_eq!(turn(&mut n, &mut b, 4, "192.168.1.33"), Step::Reveal);
+        assert_eq!(turn(&mut n, &mut b, 5, "192.168.1.33"), Step::Wait);
+        // a second reveal with another value
+        let mut k = body(&b);
+        k.gn = Some([9; 16]);
+        assert_eq!(n.knock(2000, src, &home(), &k), nothing());
+        assert_eq!(n.asking(2001), 0);
+        let mut c = asker(&n);
+        assert_eq!(turn(&mut n, &mut c, 2002, "192.168.1.33"), Step::Busy);
+        // a changed commitment or id for a known key is no better
+        let mut n = host();
+        let mut a = asker(&n);
+        assert_eq!(turn(&mut n, &mut a, 0, "192.168.1.33"), Step::Reveal);
+        let mut k = body(&a);
+        k.bid = "cccccccccccccccc".into();
+        assert_eq!(n.knock(1, src, &home(), &k), nothing());
+        assert_eq!(turn(&mut n, &mut a, 2, "192.168.1.33"), Step::Silent);
+    }
+
+    #[test]
+    fn someone_in_the_middle_gets_two_different_codes() {
+        // m answers the guest as the host and asks the host as the guest; each leg has its own key,
+        // and its own values are committed to before the other side's are known
+        let (mut h, mut m) = (host(), host());
+        let mut guest = asker(&m);
+        let mut relay = asker(&h);
+        for t in [0, 1] {
+            turn(&mut m, &mut guest, t, "192.168.1.33");
+            turn(&mut h, &mut relay, t, "192.168.1.66");
+        }
+        assert_eq!((m.asking(2), h.asking(2)), (1, 1));
+        assert_ne!(guest.secret(), relay.secret());
+    }
+
+    #[test]
+    fn requests_are_limited_by_address_and_in_all() {
+        let mut n = host();
+        // one per address: a second takes the first one's place
+        for (t, want) in [(0, Step::Reveal), (100, Step::Reveal), (200, Step::Reveal)] {
+            let mut old = asker(&n_like(&n));
+            assert_eq!(turn(&mut n, &mut old, t, "192.168.1.33"), Step::Gone);
+            let mut a = asker(&n);
+            assert_eq!(turn(&mut n, &mut a, t, "192.168.1.33"), want);
+            assert_eq!(turn(&mut n, &mut a, t + 1, "192.168.1.33"), Step::Wait);
+            assert_eq!(n.asking(t + 2), 1);
+        }
+        let mut fourth = asker(&n);
+        assert_eq!(turn(&mut n, &mut fourth, 300, "192.168.1.33"), Step::Busy);
+        assert_eq!(n.view(301, &facts())["held"], 1);
+        // four at once
+        for i in 34..37 {
+            let mut a = asker(&n);
+            let src = format!("192.168.1.{i}");
+            assert_eq!(turn(&mut n, &mut a, 400, &src), Step::Reveal);
+            assert_eq!(turn(&mut n, &mut a, 401, &src), Step::Wait);
+        }
+        assert_eq!(n.asking(402), 4);
+        let mut fifth = asker(&n);
+        assert_eq!(turn(&mut n, &mut fifth, 402, "192.168.1.40"), Step::Busy);
+        assert_eq!(n.view(403, &facts())["held"], 2);
+        assert_eq!(n.view(403 + HELD_MS, &facts())["held"], 0);
+        // twelve in ten minutes, whoever knocks
+        let mut n = host();
+        let open = (0..20u8)
+            .filter(|i| {
+                let mut a = asker(&n);
+                let src = format!("192.168.1.{}", 100 + i);
+                let t = u64::from(*i) * REVEAL_MS;
+                turn(&mut n, &mut a, t, &src) == Step::Reveal
+            })
+            .count();
+        assert_eq!(open, 12, "knocks never revealed count too");
+    }
+
+    /// Another run of the same bridge: the same id, another key.
+    fn n_like(n: &Nearby) -> Nearby {
+        Nearby::new(n.data.clone()).unwrap().0
+    }
+
+    #[test]
+    fn requests_expire() {
+        let src = "192.168.1.33";
+        let mut n = host();
+        let mut a = asker(&n);
+        assert_eq!(turn(&mut n, &mut a, 0, src), Step::Reveal);
+        assert_eq!(
+            turn(&mut n, &mut a, REVEAL_MS, src),
+            Step::Silent,
+            "never opened in time"
+        );
+        let mut a = asker(&n);
+        assert_eq!(turn(&mut n, &mut a, 20_000, src), Step::Reveal);
+        assert_eq!(turn(&mut n, &mut a, 20_001, src), Step::Wait);
+        assert_eq!(n.asking(20_000 + ABANDONED_MS), 1);
+        assert_eq!(n.asking(20_001 + ABANDONED_MS), 0, "the asker went away");
+        let mut a = asker(&n);
+        let t0 = 100_000;
+        assert_eq!(turn(&mut n, &mut a, t0, src), Step::Reveal);
+        for t in (0..ASK_TTL_MS).step_by(2000) {
+            assert_eq!(turn(&mut n, &mut a, t0 + t, src), Step::Wait, "{t}");
+        }
+        assert_eq!(n.asking(t0 + ASK_TTL_MS - 1), 1, "ten minutes");
+        assert_eq!(n.asking(t0 + ASK_TTL_MS), 0);
+    }
+
+    #[test]
+    fn denied_means_no_more_prompts_for_ten_minutes() {
+        let mut n = host();
+        let mut a = asker(&n);
+        for t in [0, 1] {
+            turn(&mut n, &mut a, t, "192.168.1.33");
+        }
+        let r = rid(&mut n, 2);
+        assert_eq!(
+            n.answer(2, 1, &verdict(&r, false, false), saved),
+            Ok("anna-laptop".into())
+        );
+        assert_eq!(turn(&mut n, &mut a, 2001, "192.168.1.33"), Step::No);
+        let mut b = asker(&n);
+        assert_eq!(
+            turn(&mut n, &mut b, 3000, "192.168.1.33"),
+            Step::No,
+            "same address"
+        );
+        assert_eq!(
+            turn(&mut n, &mut b, 3000, "192.168.1.44"),
+            Step::No,
+            "same bridge"
+        );
+        assert_eq!(n.asking(3000), 0);
+        assert_eq!(
+            turn(&mut n, &mut b, 2 + COOL_MS, "192.168.1.33"),
+            Step::Reveal
+        );
+        assert_eq!(
+            n.answer(3, 1, &verdict(&r, true, false), saved),
+            Err(AnswerErr::Gone),
+            "another page answered first"
+        );
+    }
+
+    #[test]
+    fn blocked_bridges_never_ask_again_until_unblocked() {
+        let mut n = host();
+        let mut a = asker(&n);
+        for t in [0, 1] {
+            turn(&mut n, &mut a, t, "192.168.1.33");
+        }
+        let r = rid(&mut n, 2);
+        let v = verdict(&r, false, true);
+        assert_eq!(
+            n.answer(2, 9, &v, |_| Err("disk full")),
+            Err(AnswerErr::Save("disk full"))
+        );
+        assert_eq!(n.asking(3), 1, "nothing changed");
+        assert!(n.answer(3, 9, &v, saved).is_ok());
+        assert_eq!(n.data.blocked[0].name, "anna-laptop");
+        let mut b = asker(&n);
+        assert_eq!(turn(&mut n, &mut b, 9 * COOL_MS, "192.168.1.55"), Step::No);
+        n.data.blocked.clear();
+        n.forget_denial(GUEST);
+        assert_eq!(turn(&mut n, &mut b, 10, "192.168.1.55"), Step::Reveal);
+    }
+
+    #[test]
+    fn a_grant_that_cannot_be_saved_or_is_one_too_many_grants_nothing() {
+        let mut n = host();
+        let mut a = asker(&n);
+        for t in [0, 1] {
+            turn(&mut n, &mut a, t, "192.168.1.33");
+        }
+        let r = rid(&mut n, 2);
+        let v = verdict(&r, true, false);
+        assert_eq!(n.answer(2, 9, &v, |_| Err(())), Err(AnswerErr::Save(())));
+        assert!(n.data.pairs.is_empty());
+        for i in 0..MAX_PAIRS {
+            n.data.pairs.push(Pair {
+                pid: format!("p{i:07x}"),
+                secret: [0; 32],
+                name: "Anna-Laptop".into(),
+                bid: format!("{i:016x}"),
+                ip: ip("192.168.1.9"),
+                made: 1,
+            });
+        }
+        assert_eq!(n.view(3, &facts())["asking"][0]["clash"], true);
+        assert_eq!(n.answer(2, 9, &v, saved), Err(AnswerErr::Full));
+        assert_eq!(
+            n.asking(3),
+            1,
+            "it can still be allowed after one is removed"
+        );
+        n.data.pairs[3].bid = GUEST.into();
+        assert!(
+            n.answer(2, 9, &v, saved).is_ok(),
+            "the same bridge takes its own place"
+        );
+        assert_eq!(n.data.pairs.len(), MAX_PAIRS);
+    }
+
+    #[test]
+    fn no_knock_gets_in_when_requests_are_off_hidden_or_from_elsewhere() {
+        let mut n = host();
+        let mut a = asker(&n);
+        assert_eq!(turn(&mut n, &mut a, 0, "192.168.2.33"), Step::No);
+        assert_eq!(turn(&mut n, &mut a, 0, "100.101.102.103"), Step::No);
+        n.data.asks = false;
+        assert_eq!(turn(&mut n, &mut a, 0, "192.168.1.33"), Step::No);
+        n.data.asks = true;
+        n.data.visible = false;
+        assert_eq!(turn(&mut n, &mut a, 0, "192.168.1.33"), Step::No);
+        n.data.visible = true;
+        assert_eq!(turn(&mut n, &mut a, 0, "192.168.1.33"), Step::Reveal);
+        assert_eq!(turn(&mut n, &mut a, 1, "192.168.1.33"), Step::Wait);
+        n.drop_requests();
+        assert_eq!(n.asking(2), 0);
+        assert_eq!(turn(&mut n, &mut a, 2000, "192.168.1.33"), Step::Silent);
+    }
+
+    #[test]
+    fn the_guest_accepts_only_a_consistent_and_proven_story() {
+        let n = host();
+        let fresh = || asker(&n);
+        let hn = |x: &str| json!({ "v": 1, "state": "open", "hn": x.repeat(16) });
+        let yes = json!({ "v": 1, "state": "yes", "pid": "p3f9c0a6", "tag": "00".repeat(32) });
+        let mut a = fresh();
+        assert_eq!(a.code(), None);
+        assert_eq!(
+            a.step(200, &json!({"v":1,"state":"wait","ttl":5})),
+            Step::Bad
+        );
+        assert_eq!(a.step(200, &yes), Step::Bad, "before anything was opened");
+        assert_eq!(a.step(429, &Value::Null), Step::Busy);
+        assert_eq!(a.step(404, &Value::Null), Step::No);
+        assert_eq!(a.step(500, &Value::Null), Step::Silent);
+        assert_eq!(a.step(409, &json!({"state":"gone"})), Step::Gone);
+        assert_eq!(a.step(200, &json!({"v":2,"state":"no"})), Step::Bad);
+        assert_eq!(
+            a.step(200, &json!({"v":1,"state":"open","hn":"zz"})),
+            Step::Bad
+        );
+        assert_eq!(a.step(200, &hn("01")), Step::Reveal);
+        let code = a.code().unwrap();
+        assert_eq!(a.step(200, &hn("02")), Step::Bad, "a value that changes");
+        assert_eq!(a.code().unwrap(), code);
+        assert_eq!(a.step(200, &yes), Step::Bad, "a tag it cannot make");
+        assert_eq!(a.step(429, &Value::Null), Step::Wait);
+        assert_eq!(a.step(404, &Value::Null), Step::Silent);
+        assert_eq!(a.step(200, &json!({"v":1,"state":"no"})), Step::No);
+        let tag = hex(&mac(&a.secret, b"ok\np3f9c0a6"));
+        let ok = json!({ "v": 1, "state": "yes", "pid": "p3f9c0a6", "tag": tag });
+        assert_eq!(a.step(200, &ok), Step::Yes("p3f9c0a6".into()));
+        let other = json!({ "v": 1, "state": "yes", "pid": "p0000000", "tag": tag });
+        assert_eq!(a.step(200, &other), Step::Bad, "another id's tag");
+        let mut low = found(&n, "192.168.1.20");
+        low.pk = [0; 32];
+        assert!(Asker::new(&low, GUEST, "x").is_err());
+    }
+
+    #[test]
+    fn an_ask_ends_in_words_the_page_knows() {
+        let mut missed = 0;
+        let mut s = |x: Step, t: u64| next_state(&x, &mut missed, t);
+        assert_eq!(s(Step::Wait, 1000), "wait");
+        assert_eq!(s(Step::Silent, 1000), "wait");
+        assert_eq!(s(Step::Silent, 1000), "wait");
+        assert_eq!(
+            s(Step::Wait, 1000),
+            "wait",
+            "an answer starts the count again"
+        );
+        assert_eq!(s(Step::Silent, 1000), "wait");
+        assert_eq!(s(Step::Silent, 1000), "wait");
+        assert_eq!(s(Step::Silent, 1000), "silent");
+        assert_eq!(s(Step::Wait, ASK_TTL_MS), "timeout");
+        assert_eq!(s(Step::Yes("p".into()), ASK_TTL_MS), "yes");
+        assert_eq!(s(Step::No, 0), "no");
+        assert_eq!(s(Step::Gone, 0), "gone");
+        assert_eq!(s(Step::Busy, 0), "busy");
+        assert_eq!(s(Step::Bad, 0), "bad");
+    }
+
+    #[test]
+    fn only_bridges_a_search_found_are_known() {
+        let mut n = host();
+        assert_eq!(n.found(GUEST), None);
+        let f = |i: u32| Found {
+            bid: format!("{i:016x}"),
+            ..at("192.168.1.33")
+        };
+        n.record(&[f(1)]);
+        let moved = Found {
+            ip: ip("192.168.1.99"),
+            ..f(1)
+        };
+        n.record(&[moved]);
+        assert_eq!(
+            n.found(&f(1).bid).unwrap().ip,
+            ip("192.168.1.99"),
+            "the last answer"
+        );
+        for i in 2..80 {
+            n.record(&[f(i)]);
+        }
+        assert_eq!(n.seen.len(), MAX_SEEN);
+        assert_eq!(n.found(&f(1).bid), None, "the oldest go first");
+    }
+
+    // ---- the list ----
+
+    #[test]
+    fn a_list_request_needs_a_live_pair_and_its_mac() {
+        let mut n = host();
+        n.data.pairs = full_data().pairs;
+        let s = [3u8; 32];
+        let num = "000102030405060708090a0b";
+        let parts = |p: String| -> (String, String, String) {
+            let q: HashMap<String, String> = p
+                .split_once('?')
+                .unwrap()
+                .1
+                .split('&')
+                .map(|x| x.split_once('=').unwrap())
+                .map(|(k, v)| (k.into(), v.into()))
+                .collect();
+            let g = |k: &str| q.get(k).cloned().unwrap_or_default();
+            (g("n"), g("etag"), g("m"))
+        };
+        let (nn, e, m) = parts(list_path(&s, "p3f9c0a6", num, Some("0123456789abcdef")));
+        assert_eq!(e, "0123456789abcdef");
+        assert_eq!(n.check_pair(0, "p3f9c0a6", (&nn, &e, &m)), Ok(s));
+        assert_eq!(n.check_pair(500, "p3f9c0a6", (&nn, &e, &m)), Err(429));
+        assert_eq!(n.check_pair(1000, "p3f9c0a6", (&nn, &e, &m)), Ok(s));
+        for (pid, a, b, c) in [
+            ("p0000000", nn.as_str(), e.as_str(), m.as_str()),
+            ("p3f9c0a6", "ff0102030405060708090a0b", &e, &m),
+            ("p3f9c0a6", &nn, "", &m),
+            ("p3f9c0a6", &nn, &e, &"0".repeat(64)),
+            ("p3f9c0a6", &nn, &e, ""),
+        ] {
+            assert_eq!(n.check_pair(9000, pid, (a, b, c)), Err(404));
+        }
+        let (nn, e, m) = parts(list_path(&s, "p3f9c0a6", num, Some("../../x")));
+        assert_eq!(e, "", "a malformed etag is left out");
+        assert_eq!(n.check_pair(9000, "p3f9c0a6", (&nn, &e, &m)), Ok(s));
+        n.data.pairs.clear();
+        assert_eq!(
+            n.check_pair(20_000, "p3f9c0a6", (&nn, &e, &m)),
+            Err(404),
+            "removed"
+        );
+    }
+
+    // ---- in process, over HTTP on 127.0.0.1 ----
+
+    type Shared = Arc<Mutex<Nearby>>;
+
+    /// The host side as `api.rs` serves it, on the "network" 127.0.0.0/8.
+    async fn serve(n: Shared) -> u16 {
+        use axum::{
+            body::Bytes,
+            extract::{Path, Query, State},
+            routing::{get, post},
+            Json, Router,
+        };
+        let nets = vec![net("127.0.0.2", "255.0.0.0")];
+        n.lock().unwrap().data.nets = vec![nets[0].cidr()];
+        let start = std::time::Instant::now();
+        let ms = move || start.elapsed().as_millis() as u64;
+        let code = |c: u16| axum::http::StatusCode::from_u16(c).unwrap();
+        let knock = move |State(n): State<Shared>, b: Bytes| async move {
+            let k = parse_knock(&b).unwrap();
+            let (c, v) = n
+                .lock()
+                .unwrap()
+                .knock(ms(), Ipv4Addr::LOCALHOST, &nets, &k);
+            (code(c), Json(v))
+        };
+        type Q = Query<HashMap<String, String>>;
+        let list = move |State(n): State<Shared>, Path(pid): Path<String>, Query(q): Q| async move {
+            let of = |k: &str| q.get(k).cloned().unwrap_or_default();
+            let (num, etag, m) = (of("n"), of("etag"), of("m"));
+            let ok = n.lock().unwrap().check_pair(ms(), &pid, (&num, &etag, &m));
+            match ok {
+                Ok(s) => {
+                    let v = json!({ "v": 1, "name": "DESK-PC", "torrents": [], "asked": etag,
+                                    "addrs": ["192.168.1.20", "100.101.102.103"] });
+                    let b = seal(&s, &pid, &num, v.to_string().into_bytes()).unwrap();
+                    (code(200), b)
+                }
+                Err(c) => (code(c), vec![]),
+            }
+        };
+        let app = Router::new()
+            .route(crate::share::KNOCK, post(knock))
+            .route(crate::share::PAIR_LIST, get(list))
+            .with_state(n);
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(l, app).await });
+        port
+    }
+
+    #[tokio::test]
+    async fn ask_allow_and_read_the_list_over_http() {
+        use crate::remotes::{fetch_sealed, said_alt, RelayErr, LIST_TIMEOUT};
+        const TEST: Scope = Scope::TestLoopback;
+        let me = Ipv4Addr::LOCALHOST;
+        let n: Shared = Arc::new(Mutex::new(host()));
+        let port = serve(n.clone()).await;
+        let f = Found {
+            port,
+            ..found(&n.lock().unwrap(), "127.0.0.1")
+        };
+        let mut a = Asker::new(&f, GUEST, "anna-laptop").unwrap();
+        assert_eq!(
+            begin(Scope::Lan, &mut a, me, port).await,
+            Step::Silent,
+            "never loopback"
+        );
+        assert_eq!(begin(TEST, &mut a, me, port).await, Step::Wait);
+        {
+            let mut n = n.lock().unwrap();
+            let v = n.view(0, &facts());
+            assert_eq!(v["asking"][0]["code"].as_str().unwrap(), a.code().unwrap());
+            let r = rid(&mut n, 0);
+            n.answer(0, 1, &verdict(&r, true, false), saved).unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(1050)).await;
+        let Step::Yes(pid) = exchange(TEST, &mut a, me, port).await else {
+            panic!("allowed")
+        };
+        let h = Host {
+            pid,
+            secret: a.secret(),
+            ip: me,
+            port,
+            ..stored("127.0.0.1")
+        };
+        let get = |h: Host, etag: Option<&'static str>| async move {
+            fetch_sealed(TEST, &h, None, etag, LIST_TIMEOUT).await
+        };
+        let list = get(h.clone(), Some("0123456789abcdef")).await.unwrap();
+        assert!(crate::remotes::list_envelope_ok(&list));
+        assert_eq!(said_alt(&list), Some(ip("100.101.102.103")));
+        assert!(String::from_utf8(list)
+            .unwrap()
+            .contains("0123456789abcdef"));
+        // two pages at once: the second waits its second out
+        assert!(get(h.clone(), None).await.is_ok());
+        let wrong = Host {
+            secret: [1; 32],
+            ..h.clone()
+        };
+        assert_eq!(get(wrong, None).await, Err(RelayErr::Refused));
+        assert_eq!(
+            fetch_sealed(Scope::Lan, &h, None, None, LIST_TIMEOUT).await,
+            Err(RelayErr::Blocked)
+        );
+        n.lock().unwrap().data.pairs.clear();
+        assert_eq!(
+            get(h, None).await,
+            Err(RelayErr::Refused),
+            "access taken away"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_sealed_answer_made_by_someone_else_is_a_bad_answer() {
+        use crate::fetch::testserver::{resp, server};
+        use crate::remotes::{fetch_sealed, RelayErr, LIST_TIMEOUT};
+        const OLD: &str = "000102030405060708090a0b";
+        fn answer(kind: u8) -> Vec<u8> {
+            let good = |n: &str| seal(&[9; 32], "p3f9c0a6", n, b"{\"v\":1}".to_vec()).unwrap();
+            match kind {
+                0 => good(OLD),                // replayed: sealed for an earlier request
+                1 => good(OLD)[..20].to_vec(), // cut
+                2 => b"{\"v\":1}".to_vec(),    // in the clear
+                _ => vec![],
+            }
+        }
+        let routes: [fn(&str, u16) -> Vec<u8>; 5] = [
+            |_, _| resp("200 OK", "", &answer(0)),
+            |_, _| resp("200 OK", "", &answer(1)),
+            |_, _| resp("200 OK", "", &answer(2)),
+            |_, _| resp("200 OK", "", &answer(3)),
+            |_, _| resp("302 Found", "Location: http://203.0.113.7/\r\n", b""),
+        ];
+        for r in routes {
+            let port = server(r).await;
+            let h = Host {
+                ip: Ipv4Addr::LOCALHOST,
+                port,
+                ..stored("127.0.0.1")
+            };
+            assert_eq!(
+                fetch_sealed(Scope::TestLoopback, &h, None, None, LIST_TIMEOUT).await,
+                Err(RelayErr::BadAnswer)
+            );
+        }
+        // sealed with the pair's key for this very request, but no list inside
+        let port = server(|head, _| {
+            let n = head.split("n=").nth(1).unwrap()[..24].to_string();
+            let b = seal(&[9; 32], "p3f9c0a6", &n, b"[1]".to_vec()).unwrap();
+            resp("200 OK", "", &b)
+        })
+        .await;
+        let h = Host {
+            ip: Ipv4Addr::LOCALHOST,
+            port,
+            ..stored("127.0.0.1")
+        };
+        assert_eq!(
+            fetch_sealed(Scope::TestLoopback, &h, None, None, LIST_TIMEOUT).await,
+            Err(RelayErr::BadAnswer)
+        );
+    }
+
+    #[test]
+    fn what_the_page_sees_holds_no_secret() {
+        let mut n = Nearby::new(full_data()).unwrap().0;
+        n.note_use("p3f9c0a6", 99, "192.168.1.34".parse().unwrap());
+        n.out.push(Out {
+            id: "00000009".into(),
+            bid: BID.into(),
+            name: "attic".into(),
+            addr: "192.168.1.50:6683".into(),
+            code: Some("0042".into()),
+            state: "wait",
+            at: 0,
+            remote: None,
+        });
+        assert_eq!(n.asks_out(), 1);
+        let v = n.view(1000, &facts());
+        assert_eq!(
+            v["net"],
+            json!({ "here": "192.168.1.0/24", "allowed": true })
+        );
+        assert_eq!(v["pairs"][0]["used"], 99);
+        assert_eq!(v["pairs"][0]["from"], "192.168.1.34");
+        assert_eq!(v["blocked"][0]["name"], "x");
+        assert_eq!(v["out"][0]["code"], "0042");
+        assert_eq!(v["out"][0]["left"], 599);
+        let all = v.to_string() + &n.data.hosts[0].to_json().to_string();
+        assert!(!all.contains(&"03".repeat(32)) && !all.contains(&"09".repeat(32)));
+        assert_eq!(n.data.hosts[0].to_json()["via"], "nearby");
+        let v = n.view(2 * ASK_TTL_MS, &facts());
+        assert_eq!(v["out"], json!([]), "old asks are forgotten");
+    }
+}

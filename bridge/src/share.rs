@@ -2,13 +2,14 @@
 //!
 //! Off by default. While sharing is on (`--share`, or the owner's `PUT /share`, saved in
 //! `share.json`), a second listener, the share listener, binds every interface on its own port. Its
-//! router holds exactly one read-only route, `GET`/`HEAD /guest/{key}/list`, and nothing else. It
-//! needs a live share key (128 bits from the OS RNG, at most 8, revocable), an IPv4-literal `Host`
-//! with the share port, a private, CGNAT or loopback peer and no `Origin`; no CORS headers are ever
-//! sent. It answers metadata only, from the bridge's own index: info-hashes, names, magnets, file
-//! paths and lengths. No torrent data is ever served to another bridge: a guest that opens an item
-//! fetches it from the swarm itself. The decisions are the pure functions below; the routes in
-//! `api.rs` carry them out.
+//! router holds exactly three routes. `GET`/`HEAD /guest/{key}/list` (a link) needs a live share key
+//! (128 bits from the OS RNG, at most 8, revocable), an IPv4-literal `Host` with the share port, a
+//! private, CGNAT or loopback peer and no `Origin`; no CORS headers are ever sent. `POST /knock` (a
+//! bridge nearby asks for access) and `GET`/`HEAD /pair/{pid}/list` (an allowed one reads the list,
+//! sealed) are in `nearby.rs`; their request checks are here. A list is metadata only, from the
+//! bridge's own index: info-hashes, names, magnets, file paths and lengths. No torrent data is ever
+//! served to another bridge: a guest that opens an item fetches it from the swarm itself. The
+//! decisions are the pure functions below; the routes in `api.rs` carry them out.
 
 use crate::netguard::v4_private;
 use axum::http::{Method, StatusCode};
@@ -28,8 +29,10 @@ pub const MAX_GUEST_IN_FLIGHT: usize = 16;
 pub const LIST_MAX_BYTES: usize = 16 * 1024 * 1024;
 pub const FILE: &str = "share.json";
 const VERSION: u64 = 1;
-/// The only route of the share listener (also used by the router-shape test).
+/// The only routes of the share listener (also used by the router-shape test).
 pub const GUEST_LIST: &str = "/guest/{key}/list";
+pub const KNOCK: &str = "/knock";
+pub const PAIR_LIST: &str = "/pair/{pid}/list";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Link {
@@ -155,6 +158,7 @@ impl Shares {
     pub fn to_json(&self, f: ShareFacts, usage: &Usage) -> Value {
         if !f.available {
             return json!({ "available": false, "on": false, "port": null, "addr": null,
+                           "tailscale": null, "site": f.site, "name": f.name,
                            "torrents": 0, "links": [] });
         }
         let links: Vec<Value> = self
@@ -167,7 +171,8 @@ impl Shares {
             })
             .collect();
         json!({ "available": true, "on": f.listening.is_some(), "port": f.listening.or(self.port),
-                "addr": f.addr, "torrents": f.torrents, "links": links })
+                "addr": f.addr, "tailscale": f.tailscale, "site": f.site, "name": f.name,
+                "torrents": f.torrents, "links": links })
     }
 
     /// The `/state` summary.
@@ -177,10 +182,17 @@ impl Shares {
     }
 }
 
+#[derive(Default)]
 pub struct ShareFacts {
     pub available: bool,
     pub listening: Option<u16>,
     pub addr: Option<String>,
+    /// This machine's Tailscale address (`nearby::tailscale_ip`).
+    pub tailscale: Option<String>,
+    /// The page's address, for links that open the hosted page.
+    pub site: String,
+    /// The name other bridges see.
+    pub name: String,
     pub torrents: usize,
 }
 
@@ -259,6 +271,56 @@ pub fn guest_request_ok(
     Ok(())
 }
 
+/// Who may knock: a private (RFC 1918) address on one of this machine's own home networks. Never
+/// CGNAT/Tailscale (asking happens at home only), never this machine (loopback only in tests).
+pub fn knock_peer_ok(peer: SocketAddr, nets: &[crate::nearby::Net]) -> bool {
+    match peer.ip() {
+        IpAddr::V4(v4) => {
+            (v4_private(v4) && crate::nearby::on_link(nets, v4).is_some())
+                || (cfg!(test) && v4.is_loopback())
+        }
+        IpAddr::V6(_) => false,
+    }
+}
+
+/// `POST /knock`, in order: method, `Host`, peer, no `Origin` (browsers send one on every
+/// cross-origin POST, so no page can knock), and exactly JSON.
+pub fn knock_request_ok(
+    method: &Method,
+    (host, port): (&str, u16),
+    peer: SocketAddr,
+    nets: &[crate::nearby::Net],
+    origin: Option<&[u8]>,
+    content_type: Option<&[u8]>,
+) -> Result<(), StatusCode> {
+    if method != Method::POST {
+        return Err(StatusCode::METHOD_NOT_ALLOWED);
+    }
+    if !guest_host_ok(host, port) || !knock_peer_ok(peer, nets) || origin.is_some() {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    if content_type != Some(b"application/json") {
+        return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    }
+    Ok(())
+}
+
+/// `GET`/`HEAD /pair/{pid}/list`: the checks of a guest request, then the id's shape. The MAC is
+/// checked with the pair (`Nearby::check_pair`).
+pub fn pair_request_ok(
+    method: &Method,
+    (host, port): (&str, u16),
+    peer: SocketAddr,
+    origin: Option<&[u8]>,
+    pid: &str,
+) -> Result<(), StatusCode> {
+    guest_request_ok(method, host, port, peer, origin)?;
+    if !crate::nearby::pid_ok(pid) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    Ok(())
+}
+
 pub struct ListFile {
     pub path: String,
     pub length: u64,
@@ -272,22 +334,60 @@ pub struct ListTorrent {
     pub files: Vec<ListFile>,
 }
 
-/// The computer's name for the list: `COMPUTERNAME` or `HOSTNAME`, control characters removed,
-/// at most 32 characters.
+/// Characters that draw nothing or turn the text around: with them one name can look like another.
+fn hidden_char(c: char) -> bool {
+    matches!(c,
+        '\u{ad}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{180e}' | '\u{3164}' | '\u{feff}' | '\u{ffa0}'
+        | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}'
+        | '\u{e0000}'..='\u{e007f}')
+}
+
+/// A computer's name: control, zero-width and text-direction characters removed, at most 32
+/// characters.
 pub fn clean_name(s: &str) -> String {
     s.chars()
-        .filter(|c| !c.is_control())
+        .filter(|c| !c.is_control() && !hidden_char(*c))
         .take(32)
         .collect::<String>()
         .trim()
         .to_string()
 }
 
+/// The name to show for this computer out of what the system calls it: `localhost` says nothing, and
+/// macOS adds `.local`.
+pub fn usable_name(s: &str) -> String {
+    let n = clean_name(s.trim().trim_end_matches(".local"));
+    if n.eq_ignore_ascii_case("localhost") {
+        String::new()
+    } else {
+        n
+    }
+}
+
+/// `COMPUTERNAME` or `HOSTNAME`, else what the system says (a login start has neither on macOS and
+/// Linux). Empty when nothing usable is known.
 pub fn host_name() -> String {
-    let v = std::env::var("COMPUTERNAME")
-        .or_else(|_| std::env::var("HOSTNAME"))
-        .unwrap_or_default();
-    clean_name(&v)
+    ["COMPUTERNAME", "HOSTNAME"]
+        .into_iter()
+        .filter_map(|k| std::env::var(k).ok())
+        .chain(system_name())
+        .map(|n| usable_name(&n))
+        .find(|n| !n.is_empty())
+        .unwrap_or_default()
+}
+
+#[cfg(unix)]
+fn system_name() -> Option<String> {
+    let mut b = [0u8; 256];
+    // SAFETY: gethostname writes at most `len` bytes into the buffer it is given.
+    let r = unsafe { libc::gethostname(b.as_mut_ptr().cast(), b.len() - 1) };
+    let end = b.iter().position(|c| *c == 0)?;
+    (r == 0).then(|| String::from_utf8_lossy(&b[..end]).into_owned())
+}
+
+#[cfg(not(unix))]
+fn system_name() -> Option<String> {
+    None // COMPUTERNAME is always set
 }
 
 fn sha16(b: &[u8]) -> String {
@@ -826,6 +926,139 @@ pub(crate) mod tests {
         assert_eq!(clean_name("a\nb\u{7}c"), "abc");
         assert_eq!(clean_name(&"x".repeat(40)).len(), 32);
         assert_eq!(clean_name(""), "");
+        // look-alikes: text direction, zero width, soft hyphen, line separator, tag characters
+        assert_eq!(
+            clean_name("an\u{202e}na\u{200b}-\u{2066}lap\u{ad}top\u{2028}\u{feff}\u{e0041}"),
+            "anna-laptop"
+        );
+        assert_eq!(
+            clean_name("Büro 2 – 書斎"),
+            "Büro 2 – 書斎",
+            "other scripts stay"
+        );
+    }
+
+    #[test]
+    fn a_system_name_that_says_nothing_is_none() {
+        assert_eq!(usable_name("anna-laptop\n"), "anna-laptop");
+        assert_eq!(usable_name("Annas-MacBook.local"), "Annas-MacBook");
+        assert_eq!(usable_name("localhost"), "");
+        assert_eq!(usable_name("LOCALHOST"), "");
+        assert_eq!(usable_name(""), "");
+    }
+
+    #[test]
+    fn a_knock_needs_post_json_and_a_peer_on_a_home_network() {
+        let p = |s: &str| s.parse::<SocketAddr>().unwrap();
+        let nets = [crate::nearby::Net {
+            ip: "192.168.1.20".parse().unwrap(),
+            mask: "255.255.255.0".parse().unwrap(),
+        }];
+        const JSON: Option<&[u8]> = Some(b"application/json");
+        let host = ("192.168.1.20:6683", 6683);
+        let ask = |m: &Method, h, peer: &str, o, ct| knock_request_ok(m, h, p(peer), &nets, o, ct);
+        let anna = "192.168.1.33:5000";
+        assert_eq!(ask(&Method::POST, host, anna, None, JSON), Ok(()));
+        for m in [Method::GET, Method::HEAD, Method::PUT, Method::OPTIONS] {
+            assert_eq!(
+                ask(&m, host, anna, None, JSON),
+                Err(StatusCode::METHOD_NOT_ALLOWED)
+            );
+        }
+        for h in [
+            ("desk-pc:6683", 6683),
+            ("localhost:6683", 6683),
+            ("192.168.1.20:80", 6683),
+            ("", 6683),
+        ] {
+            assert_eq!(
+                ask(&Method::POST, h, anna, None, JSON),
+                Err(StatusCode::FORBIDDEN),
+                "{h:?}"
+            );
+        }
+        for peer in [
+            "192.168.2.33:1", // private, but on another network
+            "10.0.0.2:1",
+            "192.168.1.20:1",    // this machine
+            "100.101.102.103:1", // Tailscale: asking happens at home only
+            "203.0.113.7:1",
+            "169.254.1.1:1",
+            "[fe80::1]:1",
+            "[::ffff:192.168.1.33]:1",
+        ] {
+            assert_eq!(
+                ask(&Method::POST, host, peer, None, JSON),
+                Err(StatusCode::FORBIDDEN),
+                "{peer}"
+            );
+        }
+        for o in [&b"https://jaminb.github.io"[..], b"null", b""] {
+            assert_eq!(
+                ask(&Method::POST, host, anna, Some(o), JSON),
+                Err(StatusCode::FORBIDDEN)
+            );
+        }
+        for ct in [
+            None,
+            Some(&b"text/plain"[..]),
+            Some(b"application/json; charset=utf-8"),
+        ] {
+            assert_eq!(
+                ask(&Method::POST, host, anna, None, ct),
+                Err(StatusCode::UNSUPPORTED_MEDIA_TYPE)
+            );
+        }
+    }
+
+    #[test]
+    fn a_sealed_list_request_is_checked_like_a_guest_and_names_a_pair() {
+        let p = |s: &str| s.parse::<SocketAddr>().unwrap();
+        let host = ("192.168.1.20:6683", 6683);
+        let ask = |m: &Method, h, peer: &str, o, pid| pair_request_ok(m, h, p(peer), o, pid);
+        for peer in ["192.168.1.33:1", "100.101.102.103:1", "127.0.0.1:1"] {
+            assert_eq!(ask(&Method::GET, host, peer, None, "p3f9c0a6"), Ok(()));
+        }
+        assert_eq!(
+            ask(&Method::HEAD, host, "10.0.0.2:1", None, "p3f9c0a6"),
+            Ok(())
+        );
+        assert_eq!(
+            ask(&Method::POST, host, "10.0.0.2:1", None, "p3f9c0a6"),
+            Err(StatusCode::METHOD_NOT_ALLOWED)
+        );
+        assert_eq!(
+            ask(&Method::GET, host, "203.0.113.7:1", None, "p3f9c0a6"),
+            Err(StatusCode::FORBIDDEN)
+        );
+        assert_eq!(
+            ask(
+                &Method::GET,
+                ("desk-pc:6683", 6683),
+                "10.0.0.2:1",
+                None,
+                "p3f9c0a6"
+            ),
+            Err(StatusCode::FORBIDDEN)
+        );
+        assert_eq!(
+            ask(&Method::GET, host, "10.0.0.2:1", Some(b"null"), "p3f9c0a6"),
+            Err(StatusCode::FORBIDDEN)
+        );
+        for pid in [
+            "",
+            "p3f9c0a",
+            "k3f9c0a6",
+            "p3F9C0A6",
+            "p3f9c0a61",
+            "p../../",
+        ] {
+            assert_eq!(
+                ask(&Method::GET, host, "10.0.0.2:1", None, pid),
+                Err(StatusCode::NOT_FOUND),
+                "{pid}"
+            );
+        }
     }
 
     #[test]
@@ -850,34 +1083,30 @@ pub(crate) mod tests {
                 available: true,
                 listening: Some(6683),
                 addr: Some("192.168.1.20".into()),
+                tailscale: Some("100.101.102.103".into()),
+                site: "https://jaminb.github.io/mote".into(),
+                name: "DESK-PC".into(),
                 torrents: 4,
             },
             &u,
         );
         assert_eq!(v["on"], true);
+        assert_eq!(v["tailscale"], "100.101.102.103");
+        assert_eq!(v["site"], "https://jaminb.github.io/mote");
+        assert_eq!(v["name"], "DESK-PC");
         assert_eq!(v["links"][0]["used"], 99);
         assert_eq!(v["links"][0]["from"], "192.168.1.33");
         let off = s.to_json(
             ShareFacts {
                 available: true,
-                listening: None,
-                addr: None,
-                torrents: 0,
+                ..Default::default()
             },
             &Usage::default(),
         );
         assert_eq!(off["on"], false);
         assert_eq!(off["port"], 6683, "the saved port");
         assert_eq!(off["links"][0]["used"], Value::Null);
-        let na = s.to_json(
-            ShareFacts {
-                available: false,
-                listening: None,
-                addr: None,
-                torrents: 0,
-            },
-            &u,
-        );
+        let na = s.to_json(ShareFacts::default(), &u);
         assert_eq!(na["links"], json!([]));
         assert_eq!(
             s.state_json(true, Some(6683)),

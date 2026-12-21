@@ -9,6 +9,7 @@ mod downloads;
 mod fetch;
 mod install;
 mod library;
+mod nearby;
 mod netguard;
 mod pairing;
 mod paths;
@@ -99,6 +100,14 @@ pub struct App {
     pub remotes: Option<Mutex<remotes::Remotes>>,
     /// One add at a time.
     pub remote_op: tokio::sync::Mutex<()>,
+    /// Bridges nearby (`<data>/nearby.json` and this run's requests); `None` like `remotes`.
+    pub nearby: Option<Mutex<nearby::Nearby>>,
+    /// Answers searches while sharing is on; `None` also when the discovery port is taken.
+    pub nearby_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// One search at a time.
+    pub search_slot: tokio::sync::Semaphore,
+    /// What `nearby` measures its limits with (never set back, unlike the system's clock).
+    pub clock: std::time::Instant,
     /// The pages' viewing leases (`PUT /viewing`), memory only.
     pub viewers: Mutex<viewers::Viewers>,
     /// `POST /quit` asked for: shut down as Ctrl+C does.
@@ -505,6 +514,13 @@ async fn run(
             .flatten()
             .map(Mutex::new),
         remote_op: tokio::sync::Mutex::new(()),
+        nearby: persistent
+            .then(|| load_nearby(&dirs.data))
+            .flatten()
+            .map(Mutex::new),
+        nearby_task: Mutex::new(None),
+        search_slot: tokio::sync::Semaphore::new(1),
+        clock: std::time::Instant::now(),
         viewers: Mutex::default(),
         quit: tokio::sync::Notify::new(),
         install: state,
@@ -576,7 +592,8 @@ async fn run(
                     .shares
                     .as_ref()
                     .map_or(0, |s| s.lock().unwrap().links.len());
-                let ip = share::link_addr(lan_ip()).unwrap_or_default();
+                let (lan, tailscale) = api::share_addrs();
+                let ip = lan.or(tailscale).unwrap_or_default();
                 println!("\nSharing this bridge's list (names, file lists and magnet links, never the files) at {ip}:{p} ({links} links). Turn it off under \"bridges\" in the page.");
             }
             Err((_, m)) => println!("\nCould not start sharing: {m}"),
@@ -620,6 +637,20 @@ async fn run(
         token: next.unwrap_or(token),
         lock,
     }))
+}
+
+/// `<data>/nearby.json`, with an install id made on the first start.
+fn load_nearby(data: &Path) -> Option<nearby::Nearby> {
+    let d = share::load_file(data, nearby::FILE, api::now(), nearby::Data::parse_file)?;
+    let (n, fresh) = nearby::Nearby::new(d)
+        .map_err(|e| eprintln!("nearby: {e}"))
+        .ok()?;
+    if fresh {
+        if let Err(e) = pairing::save_private(data, nearby::FILE, &n.data.file_bytes()) {
+            eprintln!("nearby: could not save {} ({e})", nearby::FILE);
+        }
+    }
+    Some(n)
 }
 
 /// The pairing outlives this run, and what a login start prints may end up in a log someone else can

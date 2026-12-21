@@ -34,6 +34,8 @@ pub struct Remote {
     pub key: String,
     pub name: String,
     pub added: u64,
+    /// The link's second address, usually the other machine's Tailscale address.
+    pub alt: Option<Ipv4Addr>,
 }
 
 impl Remote {
@@ -42,7 +44,8 @@ impl Remote {
     }
     /// What the page sees: never the key.
     pub fn to_json(&self) -> Value {
-        json!({ "id": self.id, "name": self.name, "addr": self.addr(), "added": self.added })
+        json!({ "id": self.id, "name": self.name, "addr": self.addr(), "added": self.added,
+                "via": "link" })
     }
 }
 
@@ -53,6 +56,7 @@ pub struct NewRemote {
     pub port: u16,
     pub key: String,
     pub name: String,
+    pub alt: Option<Ipv4Addr>,
 }
 
 /// Four decimal octets 0-255 without leading zeros (`010` would be octal to some parsers).
@@ -87,14 +91,14 @@ fn port_in_range(p: u64) -> Option<u16> {
         .filter(|p| port_ok(*p))
 }
 
-/// `{ "ip", "port", "key", "name" }`: each field parsed, nothing else accepted.
+/// `{ "ip", "port", "key", "name", "alt" }`: each field parsed, nothing else accepted.
 pub fn parse_remote(body: &[u8]) -> Result<NewRemote, String> {
     let v: Value = serde_json::from_slice(body).map_err(|_| "body must be JSON")?;
     let Value::Object(m) = v else {
         return Err("body must be a JSON object".into());
     };
     for k in m.keys() {
-        if !["ip", "port", "key", "name"].contains(&k.as_str()) {
+        if !["ip", "port", "key", "name", "alt"].contains(&k.as_str()) {
             return Err(format!("unknown field {k:?}"));
         }
     }
@@ -118,11 +122,21 @@ pub fn parse_remote(body: &[u8]) -> Result<NewRemote, String> {
         Some(Value::String(s)) if name_ok(s) => s.as_str(),
         _ => return Err("name must be at most 32 characters, without control characters".into()),
     };
+    let alt = match m.get("alt") {
+        None | Some(Value::Null) => None,
+        Some(a) => Some(
+            a.as_str()
+                .and_then(ipv4_strict)
+                .filter(|a| *a != ip && remote_dest_ok(*a, port, None))
+                .ok_or("alt must be another private or Tailscale IPv4 address")?,
+        ),
+    };
     Ok(NewRemote {
         ip,
         port,
         key: key.to_string(),
         name: name.trim().to_string(),
+        alt,
     })
 }
 
@@ -187,9 +201,10 @@ impl Remotes {
         self.list.iter().find(|r| r.id == id).cloned()
     }
 
-    /// Room for this key: it is stored already (an update) or there are fewer than 8.
-    pub fn room_for(&self, key: &str) -> bool {
-        self.list.iter().any(|r| r.key == key) || self.list.len() < MAX_REMOTES
+    /// Room for this key: it is stored already (an update) or there are fewer than 8, together with
+    /// `nearby` bridges connected without a link (`nearby.json`).
+    pub fn room_for(&self, key: &str, nearby: usize) -> bool {
+        self.list.iter().any(|r| r.key == key) || self.list.len() + nearby < MAX_REMOTES
     }
 
     /// Store `n` under `name`. The same key again updates that entry's address and name.
@@ -203,6 +218,7 @@ impl Remotes {
     ) -> Result<(Remote, bool), Full> {
         if let Some(r) = self.list.iter_mut().find(|r| r.key == n.key) {
             r.ip = n.ip;
+            r.alt = n.alt;
             r.port = n.port;
             r.name = name.to_string();
             return Ok((r.clone(), true));
@@ -217,6 +233,7 @@ impl Remotes {
             key: n.key.clone(),
             name: name.to_string(),
             added: now,
+            alt: n.alt,
         };
         self.list.push(r.clone());
         Ok((r, false))
@@ -246,7 +263,8 @@ impl Remotes {
             .iter()
             .map(|r| {
                 json!({ "id": r.id, "ip": r.ip.to_string(), "port": r.port, "key": r.key,
-                             "name": r.name, "added": r.added })
+                             "name": r.name, "added": r.added,
+                             "alt": r.alt.map(|a| a.to_string()) })
             })
             .collect();
         serde_json::to_vec_pretty(&json!({ "v": VERSION, "remotes": list })).unwrap_or_default()
@@ -267,7 +285,7 @@ impl Remotes {
             let id = e.get("id").and_then(Value::as_str).unwrap_or("");
             let added = e.get("added").and_then(Value::as_u64).ok_or("bad entry")?;
             let body = json!({ "ip": e.get("ip"), "port": e.get("port"), "key": e.get("key"),
-                               "name": e.get("name") });
+                               "name": e.get("name"), "alt": e.get("alt") });
             let n = parse_remote(body.to_string().as_bytes())?;
             if !id_ok(id) || out.list.iter().any(|r| r.id == id || r.key == n.key) {
                 return Err("bad entry".into());
@@ -368,7 +386,7 @@ pub fn etag_ok(s: &str) -> bool {
 
 /// One HTTP client for other bridges: plain HTTP, no proxy, no redirects, no cookies, no
 /// `Origin` or `Referer`, no compression, never a name lookup.
-fn client() -> Result<reqwest::Client, RelayErr> {
+pub fn client() -> Result<reqwest::Client, RelayErr> {
     reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -385,8 +403,149 @@ fn client() -> Result<reqwest::Client, RelayErr> {
         .map_err(|_| RelayErr::Unreachable)
 }
 
+/// In which order a bridge's addresses are tried. With Tailscale running here its address goes
+/// first: that way is encrypted, and leads to the same machine from anywhere. Without Tailscale a
+/// `100.64.0.0/10` address may belong to a stranger behind the same carrier, so a key is not sent
+/// there while there is another address (`None`: this machine's addresses are not known, so it is tried last).
+pub fn attempts(ip: Ipv4Addr, alt: Option<Ipv4Addr>, tailscale: Option<bool>) -> Vec<Ipv4Addr> {
+    let Some(alt) = alt else { return vec![ip] };
+    let cg = crate::share::v4_cgnat;
+    let (lan, ts) = match (cg(ip), cg(alt)) {
+        (false, true) => (ip, alt),
+        (true, false) => (alt, ip),
+        _ => return vec![ip, alt],
+    };
+    match tailscale {
+        Some(true) => vec![ts, lan],
+        Some(false) => vec![lan],
+        None => vec![lan, ts],
+    }
+}
+
+/// Try each address in turn; the next one only when nothing answered at the last.
+async fn first_of<T, F>(
+    addrs: &[Ipv4Addr],
+    mut ask: impl FnMut(Ipv4Addr) -> F,
+) -> Result<T, RelayErr>
+where
+    F: std::future::Future<Output = Result<T, RelayErr>>,
+{
+    let mut last = Err(RelayErr::Blocked);
+    for ip in addrs {
+        let r = ask(*ip).await;
+        match r {
+            Err(RelayErr::Unreachable) => last = r,
+            // blocked says nothing about the other address, but never hides a real answer
+            Err(RelayErr::Blocked) => {}
+            _ => return r,
+        }
+    }
+    last
+}
+
+/// The other bridge's list over whichever of its addresses answers.
+pub async fn fetch_any(
+    scope: Scope,
+    r: &Remote,
+    tailscale: Option<bool>,
+    etag: Option<&str>,
+    within: Duration,
+) -> Result<Vec<u8>, RelayErr> {
+    first_of(&attempts(r.ip, r.alt, tailscale), |ip| {
+        let r = Remote { ip, ..r.clone() };
+        async move { fetch_list(scope, &r, etag, within).await }
+    })
+    .await
+}
+
+/// The list of a bridge that allowed this one, sealed on the way: asked for with a MAC under the
+/// pair's key, opened and checked here. Anything not made with that key is a bad answer.
+pub async fn fetch_sealed(
+    scope: Scope,
+    h: &crate::nearby::Host,
+    tailscale: Option<bool>,
+    etag: Option<&str>,
+    within: Duration,
+) -> Result<Vec<u8>, RelayErr> {
+    first_of(&attempts(h.ip, h.alt, tailscale), |ip| async move {
+        match sealed_once(scope, h, ip, etag, within).await {
+            // one request a second per pair: two pages asked at once
+            Err(None) => {
+                tokio::time::sleep(Duration::from_millis(1100)).await;
+                sealed_once(scope, h, ip, etag, within)
+                    .await
+                    .map_err(|e| e.unwrap_or(RelayErr::Unreachable))
+            }
+            r => r.map_err(|e| e.unwrap_or(RelayErr::Unreachable)),
+        }
+    })
+    .await
+}
+
+/// `Err(None)`: asked too soon.
+async fn sealed_once(
+    scope: Scope,
+    h: &crate::nearby::Host,
+    ip: Ipv4Addr,
+    etag: Option<&str>,
+    within: Duration,
+) -> Result<Vec<u8>, Option<RelayErr>> {
+    use crate::nearby::{hex, list_path, open, random, SEAL_EXTRA};
+    if !dest_allowed(scope, ip, h.port) {
+        return Err(Some(RelayErr::Blocked));
+    }
+    let n = hex(&random::<12>().map_err(|_| RelayErr::Unreachable)?);
+    let url = format!(
+        "http://{ip}:{}{}",
+        h.port,
+        list_path(&h.secret, &h.pid, &n, etag)
+    );
+    let (status, body, truncated) = get(url, LIST_MAX_BYTES + SEAL_EXTRA, within).await?;
+    match status {
+        200 if !truncated => {}
+        404 => return Err(Some(RelayErr::Refused)),
+        429 => return Err(None),
+        _ => return Err(Some(RelayErr::BadAnswer)),
+    }
+    let plain = open(&h.secret, &h.pid, &n, &body).ok_or(RelayErr::BadAnswer)?;
+    check_list(200, &plain, false)?;
+    Ok(plain)
+}
+
+/// The Tailscale address a paired bridge gives for itself (`addrs` in its sealed list).
+pub fn said_alt(list: &[u8]) -> Option<Ipv4Addr> {
+    let v: Value = serde_json::from_slice(list).ok()?;
+    v.get("addrs")?
+        .as_array()?
+        .iter()
+        .take(4)
+        .filter_map(|a| a.as_str().and_then(ipv4_strict))
+        .find(|a| crate::share::v4_cgnat(*a))
+}
+
 fn base(r: &Remote) -> String {
     format!("http://{}:{}/guest/{}", r.ip, r.port, r.key)
+}
+
+/// One GET, read up to `cap`. -> (status, body of a 200, was it cut)
+async fn get(url: String, cap: usize, within: Duration) -> Result<(u16, Vec<u8>, bool), RelayErr> {
+    let go = async {
+        let mut res = client()?.get(url).send().await.map_err(|e| transport(&e))?;
+        let status = res.status().as_u16();
+        let mut out = Vec::new();
+        if status == 200 {
+            while let Some(c) = res.chunk().await.map_err(|e| transport(&e))? {
+                if out.len() + c.len() > cap {
+                    return Ok((status, out, true));
+                }
+                out.extend_from_slice(&c);
+            }
+        }
+        Ok((status, out, false))
+    };
+    tokio::time::timeout(within, go)
+        .await
+        .unwrap_or(Err(RelayErr::Unreachable))
 }
 
 fn transport(e: &reqwest::Error) -> RelayErr {
@@ -411,26 +570,9 @@ pub async fn fetch_list(
     if let Some(e) = etag.filter(|e| etag_ok(e)) {
         url = format!("{url}?etag={e}");
     }
-    let go = async {
-        let mut res = client()?.get(url).send().await.map_err(|e| transport(&e))?;
-        let status = res.status().as_u16();
-        let mut out = Vec::new();
-        let mut truncated = false;
-        if status == 200 {
-            while let Some(c) = res.chunk().await.map_err(|e| transport(&e))? {
-                if out.len() + c.len() > LIST_MAX_BYTES {
-                    truncated = true;
-                    break;
-                }
-                out.extend_from_slice(&c);
-            }
-        }
-        check_list(status, &out, truncated)?;
-        Ok(out)
-    };
-    tokio::time::timeout(within, go)
-        .await
-        .unwrap_or(Err(RelayErr::Unreachable))
+    let (status, out, truncated) = get(url, LIST_MAX_BYTES, within).await?;
+    check_list(status, &out, truncated)?;
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -500,7 +642,8 @@ mod tests {
                 ip: "192.168.1.20".parse().unwrap(),
                 port: 6683,
                 key: KEY.into(),
-                name: "desk-pc".into()
+                name: "desk-pc".into(),
+                alt: None,
             }
         );
         let empty = format!(r#"{{"ip":"10.0.0.2","port":6683,"key":"{KEY}","name":""}}"#);
@@ -571,6 +714,7 @@ mod tests {
             port: 6683,
             key: key.into(),
             name: String::new(),
+            alt: None,
         }
     }
 
@@ -595,7 +739,7 @@ mod tests {
             )
             .unwrap();
         assert!(!updated && e.name == "eighth", "the 8th");
-        assert!(!r.room_for(&format!("{:032x}", 8)));
+        assert!(!r.room_for(&format!("{:032x}", 8), 0));
         assert_eq!(
             r.put(
                 &n("10.0.0.9", &format!("{:032x}", 8)),
@@ -606,7 +750,7 @@ mod tests {
             Err(Full),
             "the 9th"
         );
-        assert!(r.room_for(&format!("{:032x}", 0)));
+        assert!(r.room_for(&format!("{:032x}", 0), 0));
         let (e, updated) = r
             .put(
                 &n("10.0.0.99", &format!("{:032x}", 0)),
@@ -726,6 +870,7 @@ mod tests {
             key: key.into(),
             name: "t".into(),
             added: 0,
+            alt: None,
         }
     }
 
@@ -828,5 +973,140 @@ mod tests {
         ] {
             assert!(!e.message().is_empty() && e.status().as_u16() >= 400);
         }
+    }
+
+    #[test]
+    fn a_link_may_name_a_second_address() {
+        let with = |alt: &str| {
+            parse_remote(
+                format!(r#"{{"ip":"192.168.1.20","port":6683,"key":"{KEY}","alt":{alt}}}"#)
+                    .as_bytes(),
+            )
+        };
+        let ts: Ipv4Addr = "100.101.102.103".parse().unwrap();
+        assert_eq!(with("\"100.101.102.103\"").unwrap().alt, Some(ts));
+        assert_eq!(with("null").unwrap().alt, None);
+        for bad in [
+            "\"203.0.113.7\"",
+            "\"127.0.0.1\"",
+            "\"desk-pc\"",
+            "\"192.168.1.20\"",
+            "\"100.101.102.103:80\"",
+            "7",
+        ] {
+            assert!(with(bad).is_err(), "{bad}");
+        }
+        let mut r = Remotes::default();
+        let n = with("\"100.101.102.103\"").unwrap();
+        r.put(&n, "desk-pc", "a1b2c3d4".into(), 9).unwrap();
+        assert_eq!(Remotes::parse_file(&r.file_bytes()).unwrap(), r);
+        assert_eq!(r.to_json()["remotes"][0]["via"], "link");
+        // a file 0.6 wrote has no such field
+        let old = format!(
+            r#"{{"v":1,"remotes":[{{"id":"a1b2c3d4","ip":"192.168.1.20","port":6683,"key":"{KEY}","name":"","added":1}}]}}"#
+        );
+        assert_eq!(
+            Remotes::parse_file(old.as_bytes()).unwrap().list[0].alt,
+            None
+        );
+    }
+
+    #[test]
+    fn links_and_nearby_bridges_share_the_eight_places() {
+        let mut r = Remotes::default();
+        r.put(&n("10.0.0.1", KEY), "x", "00000000".into(), 1)
+            .unwrap();
+        assert!(r.room_for(MOVED, 6));
+        assert!(!r.room_for(MOVED, 7));
+        assert!(r.room_for(KEY, 7), "an update needs no room");
+    }
+
+    #[test]
+    fn tailscale_goes_first_when_it_runs_here() {
+        let ip = |s: &str| s.parse::<Ipv4Addr>().unwrap();
+        let (lan, ts) = (ip("192.168.1.20"), ip("100.101.102.103"));
+        assert_eq!(attempts(lan, None, Some(true)), [lan]);
+        assert_eq!(attempts(ts, None, Some(false)), [ts], "the only address");
+        assert_eq!(attempts(lan, Some(ts), Some(true)), [ts, lan]);
+        assert_eq!(attempts(ts, Some(lan), Some(true)), [ts, lan]);
+        assert_eq!(
+            attempts(lan, Some(ts), Some(false)),
+            [lan],
+            "without Tailscale that address is a stranger's"
+        );
+        assert_eq!(attempts(ts, Some(lan), Some(false)), [lan]);
+        assert_eq!(attempts(lan, Some(ts), None), [lan, ts]);
+        let lan2 = ip("10.0.0.2");
+        assert_eq!(attempts(lan, Some(lan2), Some(true)), [lan, lan2]);
+    }
+
+    #[tokio::test]
+    async fn the_next_address_is_tried_only_when_nothing_answers() {
+        let ip = |s: &str| s.parse::<Ipv4Addr>().unwrap();
+        let (a, b) = (ip("192.168.1.20"), ip("100.101.102.103"));
+        let run = |ra: Result<u8, RelayErr>, rb: Result<u8, RelayErr>| async move {
+            let mut asked = vec![];
+            let r = first_of(&[a, b], |x| {
+                asked.push(x);
+                let r = match (x == a, &ra, &rb) {
+                    (true, Ok(n), _) | (false, _, Ok(n)) => Ok(*n),
+                    (true, Err(e), _) | (false, _, Err(e)) => Err(match e {
+                        RelayErr::Refused => RelayErr::Refused,
+                        RelayErr::Unreachable => RelayErr::Unreachable,
+                        RelayErr::BadAnswer => RelayErr::BadAnswer,
+                        RelayErr::Blocked => RelayErr::Blocked,
+                    }),
+                };
+                async move { r }
+            })
+            .await;
+            (r, asked.len())
+        };
+        use RelayErr::*;
+        assert_eq!(run(Ok(1), Ok(2)).await, (Ok(1), 1));
+        assert_eq!(run(Err(Unreachable), Ok(2)).await, (Ok(2), 2));
+        assert_eq!(run(Err(Blocked), Ok(2)).await, (Ok(2), 2));
+        assert_eq!(run(Err(Refused), Ok(2)).await, (Err(Refused), 1));
+        assert_eq!(run(Err(BadAnswer), Ok(2)).await, (Err(BadAnswer), 1));
+        assert_eq!(
+            run(Err(Unreachable), Err(Blocked)).await,
+            (Err(Unreachable), 2)
+        );
+        assert_eq!(run(Err(Blocked), Err(Blocked)).await, (Err(Blocked), 2));
+    }
+
+    #[tokio::test]
+    async fn a_list_is_read_over_the_address_that_answers() {
+        let p = server(hostile).await;
+        let r = Remote {
+            alt: Some(Ipv4Addr::LOCALHOST),
+            ip: Ipv4Addr::new(192, 168, 1, 20), // refused by the test scope
+            ..at(p, KEY)
+        };
+        let l = fetch_any(Scope::TestLoopback, &r, None, None, LIST_TIMEOUT).await;
+        assert!(l.is_ok());
+        assert_eq!(
+            fetch_any(Scope::Lan, &at(p, KEY), None, None, LIST_TIMEOUT).await,
+            Err(RelayErr::Blocked)
+        );
+    }
+
+    #[test]
+    fn only_a_tailscale_address_is_learned_from_a_list() {
+        let ts: Ipv4Addr = "100.101.102.103".parse().unwrap();
+        let of = |a: &str| said_alt(format!(r#"{{"v":1,"addrs":{a}}}"#).as_bytes());
+        assert_eq!(of(r#"["192.168.1.20","100.101.102.103"]"#), Some(ts));
+        assert_eq!(of(r#"["100.101.102.103"]"#), Some(ts));
+        for none in [
+            "[]",
+            r#"["192.168.1.20"]"#,
+            r#"["203.0.113.7"]"#,
+            r#"[7]"#,
+            r#""100.101.102.103""#,
+            r#"["1","2","3","4","100.101.102.103"]"#,
+        ] {
+            assert_eq!(of(none), None, "{none}");
+        }
+        assert_eq!(said_alt(b"{}"), None);
     }
 }

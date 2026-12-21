@@ -1,6 +1,6 @@
 [package]
 name = "mote-bridge"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2021"
 description = "Local bridge that opens real BitTorrent connections for the Mote web page"
 license = "MIT"
@@ -27,12 +27,18 @@ url = "2"
 miniz_oxide = { version = "0.9", features = ["with-alloc"] }
 crc32fast = "1"
 aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
+# Nearby bridges: this machine's addresses and masks (already in the tree through librqbit).
+network-interface = "2.0.5"
 # Self-update: unpacking the .tar.gz builds (already in the tree through reqwest's gzip).
 flate2 = "1"
 
 # Start at login on Windows: the HKCU Run value, without running reg.exe.
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"
+
+# The computer's name (gethostname), where no environment variable gives it.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

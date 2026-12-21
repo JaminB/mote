@@ -46,10 +46,14 @@ pub fn load(dir: &Path) -> Option<(u16, String)> {
     parse(&std::fs::read(dir.join(FILE)).ok()?)
 }
 
-/// Write through a temp file, owner-only from the start.
 pub fn save(dir: &Path, port: u16, token: &str) -> std::io::Result<()> {
+    save_private(dir, FILE, &file_bytes(port, token))
+}
+
+/// Write a file that holds secrets: through a temp file, owner-only from the start.
+pub fn save_private(dir: &Path, file: &str, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-    let tmp = dir.join(format!("{FILE}.tmp"));
+    let tmp = dir.join(format!("{file}.tmp"));
     let _ = std::fs::remove_file(&tmp);
     let mut o = std::fs::OpenOptions::new();
     o.write(true).create_new(true);
@@ -59,10 +63,10 @@ pub fn save(dir: &Path, port: u16, token: &str) -> std::io::Result<()> {
         o.mode(0o600);
     }
     let mut f = o.open(&tmp)?;
-    f.write_all(&file_bytes(port, token))?;
+    f.write_all(bytes)?;
     f.sync_all()?;
     drop(f);
-    std::fs::rename(&tmp, dir.join(FILE))
+    std::fs::rename(&tmp, dir.join(file))
 }
 
 /// Make and save the token the restarted bridge uses. The lock is held over the file and the memory
