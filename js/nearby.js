@@ -158,8 +158,8 @@ export function outWords ({ state, name, code }) {
     case 'timeout': return again(`No answer from ${name}. Mote has to be open there.`)
     case 'silent': return again(`${name} stopped answering.`)
     case 'gone': return again(`${name} restarted.`)
-    case 'busy': return { text: `${name} has too many requests right now. Try again in a few minutes.`, note: '', act: null }
-    case 'full': return { text: FULL, note: '', act: null }
+    case 'busy': return again(`${name} has too many requests right now. Try again in a few minutes.`)
+    case 'full': return again(FULL)
     case 'error': return again('This bridge could not save the connection.')
     default: return again(`${name} sent an answer this page cannot read.`)
   }
@@ -176,9 +176,10 @@ export function nearbyRows ({ found = [], out = [], remotes = [], revoked = new 
     const base = { bid: f.bid, name: f.name, addr: f.addr.split(':')[0], note: '', act: null, id: null }
     if (starting === f.bid) return { ...base, state: 'wait', text: `Asking ${f.name}…` }
     const o = out.find(x => x.bid === f.bid && x.state !== 'yes')
-    if (o) { const w = outWords(o); return { ...base, ...w, state: o.state, id: w.act === 'cancel' ? o.id : null } }
     const id = remotes.find(r => r.id === f.known || r.addr === f.addr)?.id
-    if (id && !revoked.has(id)) return { ...base, state: 'known', text: 'connected', act: 'open', id }
+    // connected since, by a link or from another page: how an earlier ask ended does not matter then
+    if (id && !revoked.has(id) && o?.state !== 'wait') return { ...base, state: 'known', text: 'connected', act: 'open', id }
+    if (o) { const w = outWords(o); return { ...base, ...w, state: o.state, id: w.act === 'cancel' ? o.id : null } }
     return { ...base, state: 'found', text: '', act: 'ask' }
   }
   const missed = out.filter(o => o.state === 'wait' && !found.some(f => f.bid === o.bid))

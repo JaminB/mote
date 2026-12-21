@@ -348,7 +348,7 @@ ul.kept li { padding: 2px 0; overflow-wrap: anywhere; }
 
 /* another bridge asks for access: over any view, also over a dialog and the theater */
 .askbar { position: fixed; z-index: 70; top: 128px; right: var(--gutter); width: 360px; }
-.theater > .askbar { top: 72px; right: var(--s5); }
+.askbar.over { top: 72px; right: var(--s5); }
 .askcard { background: var(--raised); border: 1px solid var(--ctl); border-top: 2px solid var(--accent); border-radius: var(--r); padding: var(--s4); text-align: left; }
 .askcard p { margin: 0; }
 .askt { font-size: 17px; line-height: 1.35; overflow-wrap: anywhere; }
@@ -386,7 +386,7 @@ body.has-dock .toasts { bottom: calc(var(--dockh) + var(--s4)); }
   .row { grid-template-columns: 40px 1fr; } .ract { grid-column: 2; }
   .row.eprow { grid-template-columns: 72px 1fr; } .row.eprow .ficon { width: 72px; height: 40px; }
   .group > header .ficon { width: 72px; height: 40px; }
-  .askbar, .theater > .askbar { top: 0; left: 0; right: 0; width: auto; }
+  .askbar, .askbar.over { top: 0; left: 0; right: 0; width: auto; }
   .askcard { border-width: 0 0 1px; }
   .askacts .btn { flex: 1; height: 44px; justify-content: center; }
   .askacts .link { min-height: 44px; margin: 0 0 0 var(--s2); }

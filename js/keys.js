@@ -35,11 +35,22 @@ export const afterTheaterFocus = (openerAlive, rowFound) => openerAlive ? 'opene
 export const afterModalFocus = (theaterOpen, openerInTheater, openerAlive) =>
   theaterOpen && !openerInTheater ? 'theater' : openerAlive ? 'opener' : 'none'
 
-// Tab inside an open dialog: where focus is sent instead of the browser's default, or null to leave
-// the key alone. The dialog itself is focusable (so a click on its text does not drop focus to the
-// page behind it), and from there Shift+Tab would otherwise walk out backwards.
-export const trapMove = ({ shift, inside, onRoot, onFirst, onLast } = {}) =>
-  !inside ? 'first' : shift ? (onFirst || onRoot ? 'last' : null) : onLast ? 'first' : null
+// Tab inside an open dialog: which control focus is sent to instead of the browser's default, or null to
+// leave the key alone. The question from another bridge (#askbar) is reachable from every dialog but stands
+// apart from it in the document: `bar` controls there and `own` in the dialog make one ring, the bar's
+// first. at: the focused control's place in it, -1 for none of them. The dialog itself is focusable (so
+// a click on its text does not drop focus to the page behind it), and from there Shift+Tab would
+// otherwise walk out backwards.
+export const trapMove = ({ shift, inside, onRoot, at = -1, bar = 0, own = 0 } = {}) => {
+  const n = bar + own
+  if (!n) return null
+  if (!inside) return own ? bar : 0
+  if (onRoot) return shift ? n - 1 : bar ? 0 : null // forwards lands on the dialog's first control anyway
+  if (at < 0) return null
+  const first = at < bar ? 0 : bar; const last = (at < bar ? bar : n) - 1
+  if (shift) return at === first ? (at + n - 1) % n : null
+  return at === last ? (at + 1) % n : null
+}
 // A remembered file row belongs to one torrent: it is never restored into another torrent's list.
 export const rowToRefocus = (want, hash) => want && want.hash === hash ? want.idx : null
 

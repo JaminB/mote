@@ -1912,7 +1912,7 @@ function openTheater (hash, idx) {
   // not while a dialog is open above us: its close handler hands focus over (ui.js modal).
   // Focus goes to the theater itself, not to a button in it: a focused button owns Space and
   // swallows the arrows (keys.js onControl), so Space would close the player instead of pausing it.
-  if (theaterTakesFocus(theater.contains(document.activeElement), !$('#modal').hidden)) theater.focus()
+  if (theaterTakesFocus(theater.contains(document.activeElement) || askbar.contains(document.activeElement), !$('#modal').hidden)) theater.focus()
   syncStep()
   const mine = tv
   mine.tick = setInterval(() => tickTheater(mine), 250)
@@ -4227,12 +4227,10 @@ function askUnpair (p) {
   confirmBox(NTEXT.removeAsk(p.name), [h('p', {}, NTEXT.removeBody)], [{ label: 'remove', danger: true, run: () => afterNearby(engine.nearby.unpair(p.pid)) }])
 }
 
-// The question itself, over any view. It never takes the focus, never pauses anything, and sits inside
-// the theater while that is open (its focus trap keeps everything else out of reach).
-function placeAsk () {
-  const at = theater.hidden ? document.body : theater
-  if (askbar.parentNode !== at) at.prepend(askbar)
-}
+// The question itself, over any view, the theater and any dialog: a child of the body, since inside the
+// theater it would lie under a dialog. It never takes the focus and never pauses anything; Tab reaches
+// it from a dialog and from the theater (ui.js trapFocus).
+const placeAsk = () => askbar.classList.toggle('over', !theater.hidden)
 function drawAsk () {
   const p = promptOf(N.data, { fullscreen: !!document.fullscreenElement })
   const sig = JSON.stringify(p)
@@ -4243,7 +4241,7 @@ function drawAsk () {
   const had = askbar.querySelector('.askcard')
   const fk = had?.contains(document.activeElement) ? document.activeElement.dataset.k : null
   had?.remove()
-  if (!p) { if (fk) (theater.hidden ? view : theater).focus({ preventScroll: true }); return }
+  if (!p) { if (fk) ($('#modal .dlg') || (theater.hidden ? view : theater)).focus({ preventScroll: true }); return }
   const say = (allow, block) => () => answerAsk(p, allow, block)
   askbar.append(h('div', { class: 'askcard', role: 'group', 'aria-label': NTEXT.region },
     h('p', { class: 'askt' }, p.title, p.count && h('span', { class: 'askn' }, p.count)),

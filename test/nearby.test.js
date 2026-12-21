@@ -82,8 +82,8 @@ describe('searches and asks', () => {
     ['timeout', 'No answer from DESK-PC. Mote has to be open there.', 'ask'],
     ['silent', 'DESK-PC stopped answering.', 'ask'],
     ['gone', 'DESK-PC restarted.', 'ask'],
-    ['busy', 'DESK-PC has too many requests right now. Try again in a few minutes.', null],
-    ['full', 'This bridge already remembers 8 others. Remove one first.', null],
+    ['busy', 'DESK-PC has too many requests right now. Try again in a few minutes.', 'ask'],
+    ['full', 'This bridge already remembers 8 others. Remove one first.', 'ask'],
     ['error', 'This bridge could not save the connection.', 'ask'],
     ['bad', 'DESK-PC sent an answer this page cannot read.', 'ask']
   ])('%s: %s', (state, text, act) => {
@@ -131,6 +131,15 @@ describe('nearbyRows', () => {
     expect(nearbyRows({ out: [checkOut(ask({ state: 'no' }))] })).toEqual([])
     expect(row({ out: [checkOut(ask({ state: 'timeout' }))] })[0]).toMatchObject({ state: 'timeout', act: 'ask', id: null })
     expect(row({ out: [checkOut(ask({ state: 'yes', remote: 'a1b2c3d4' }))] })[0].state).toBe('found')
+  })
+  it('goes by an ask that waits, then the connection, then how an ask ended', () => {
+    const remotes = [{ id: 'a1b2c3d4', addr: '192.168.1.20:6683' }]
+    const out = state => [checkOut(ask({ state }))]
+    expect(row({ remotes, out: out('wait') })[0]).toMatchObject({ state: 'wait', act: 'cancel' })
+    for (const st of ['no', 'timeout', 'silent', 'gone', 'busy', 'bad', 'full', 'error']) {
+      expect(row({ remotes, out: out(st) })[0]).toMatchObject({ state: 'known', act: 'open', id: 'a1b2c3d4' })
+      expect(row({ remotes, out: out(st), revoked: new Set(['a1b2c3d4']) })[0].state).toBe(st)
+    }
   })
   it('says it looks, and what to do when two searches found nothing', () => {
     expect(emptyLine(0, 0)).toBe(TEXT.looking)
