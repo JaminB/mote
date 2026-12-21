@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import {
-  titleKey, samePerson, searchUrl, appleUrl, coverUrl, pickWork, readWork, pickApple, cleanSummary, recordOf, wantsInfo, createBookInfo, httpGet, INFO_LIMITS, RETRY_MISS
+  titleKey, samePerson, searchUrl, appleUrl, coverUrl, pickWork, readWork, pickApple, cleanSummary, recordOf, wantsInfo, createBookInfo, httpGet, INFO_LIMITS, RETRY_MISS, RETRY_PART
 } from '../js/bookinfo.js'
 
 const doc = (title, author, o = {}) => ({ key: '/works/OL1W', title, author_name: [author], first_publish_year: 1965, edition_count: 50, cover_i: 7, ...o })
@@ -153,6 +153,30 @@ describe('book info: looking up', () => {
     const store = memory()
     await make({ store, get: down([]) }).want([book('a')])
     expect(store.m.size).toBe(0)
+  })
+  it('a record a site left incomplete is completed another day', async () => {
+    let t = 1e12; let up = false; const store = memory()
+    const get = vi.fn(async url => { if (url.includes('itunes') && !up) throw new Error('down'); return ok(url.includes('search.json') ? { docs: [doc('Dune', 'Frank Herbert')] } : url.includes('itunes') ? { results: [{ collectionName: 'Dune', artistName: 'Frank Herbert', description: LONG }] } : {}) })
+    const visit = async (o = {}) => { const i = make({ get, store, now: () => t, ...o }); await i.load(); await i.want([book('a', o.book)]); return i.get('a') }
+    expect(await visit()).toMatchObject({ year: 1965, part: 1 })
+    up = true
+    expect((await visit()).summary).toBeUndefined()
+    t += RETRY_PART + 1
+    expect(await visit()).toMatchObject({ summary: LONG })
+    expect((await visit()).part).toBeUndefined()
+    store.m.clear()
+    expect(await visit({ book: { th: null }, cover: async () => { throw new Error('x') } })).toMatchObject({ part: 1, summary: LONG })
+  })
+  it('turned off in the middle of a book: nothing more is asked, and it goes on when turned on', async () => {
+    let on = true; const real = site({ docs: [], work: {} }); const cover = vi.fn()
+    const get = vi.fn(async url => { on = false; return real(url) })
+    const info = make({ get, cover, enabled: () => on })
+    await info.want([book('a')])
+    expect([get.mock.calls.length, info.size, cover.mock.calls.length]).toEqual([1, 1, 0])
+    on = true
+    get.mockImplementation(site())
+    await info.want([])
+    expect(info.get('a')).toMatchObject({ summary: LONG })
   })
   it('a book nobody knows is asked again only after a month', async () => {
     let t = 1e12; const get = site({ docs: [] }); const store = memory()

@@ -809,7 +809,7 @@ export function setProgress (h, idx, t, d, { tail = null } = {}) {
   e.pos = e.pos || {}
   // a tenth of an hour-long chapter, or of a book in one file, is far more than end credits
   const near = t >= WATCHED_RATIO * d && (e.files?.[idx]?.m?.type !== 'chapter' || d - t <= CHAPTER_TAIL)
-  if (d > 0 && (tail != null ? t >= d - tail : near || t > d - TAIL)) {
+  if (d > 0 && (tail != null ? t >= d - Math.min(tail, d / 10) : near || t > d - TAIL)) {
     delete e.pos[idx]
     e.w = e.w || {}
     e.w[idx] = sec()

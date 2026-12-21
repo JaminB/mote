@@ -123,7 +123,7 @@ function bookDir (p) {
   return dirs
 }
 // A name without its part number: equal for "Emma part 1" and "Emma part 2"
-const unnumbered = p => slug(spaced(stem(p)).replace(/\b(?:part|pt|cd|disc|disk|chapter|chap|ch)?[\s.-]*\d+(?:\s*(?:of|-)\s*\d+)?\b/gi, ' '))
+const unnumbered = p => slug(spaced(stem(p).replace(SPEC, ' ')).replace(/\b(?:part|pt|cd|disc|disk|chapter|chap|ch)?[\s.-]*\d+(?:\s*(?:of|-)\s*\d+)?\b/gi, ' '))
 
 // Does each file of a folder hold a whole book of its own?
 function wholeBooks (files) {
@@ -223,13 +223,13 @@ export function markBooks (files, { name = '', md = null } = {}) {
   // unless any of them was read and turned out to be music.
   const above = dir => dir.slice(0, Math.max(0, dir.lastIndexOf('/')))
   const kin = new Map()
+  const kinOf = k => { if (!kin.has(k)) kin.set(k, { books: 0, music: 0 }); return kin.get(k) }
+  // what the user called music counts too, though it is no longer looked at here
+  for (const f of files) if (f?.ov?.type === 'track') kinOf(above(bookDir(f.p).join('/'))).music++
   for (const [dir, list] of groups) {
     if (!dir) continue
-    const k = above(dir)
-    const why = bookish(list, name)
-    if (!kin.has(k)) kin.set(k, { books: 0, music: 0 })
-    if (why) kin.get(k).books++
-    else if (list.some(f => f.x?.genre || f.ov?.type === 'track')) kin.get(k).music++
+    if (bookish(list, name)) kinOf(above(dir)).books++
+    else if (list.some(f => f.x?.genre)) kinOf(above(dir)).music++
   }
   const likeKin = (dir, list) => {
     const k = dir && list.length >= 3 && !list.some(f => f.x?.genre) && kin.get(above(dir))

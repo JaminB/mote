@@ -77,6 +77,8 @@ describe('books: what counts as an audiobook', () => {
     const kinds = fs => ['One', 'Two', 'Three'].map(d => fs.find(f => f.p.includes(d))?.m.type)
     expect(kinds(mark([...dir('One', said), ...dir('Two', said), ...dir('Three')]))).toEqual(['chapter', 'chapter', 'chapter'])
     expect(kinds(mark([...dir('One', said), ...dir('Two', { genre: 'Jazz' }), ...dir('Three')]))).toEqual(['chapter', 'track', 'track'])
+    const music = dir('Four').map(([p]) => [p, { ov: { type: 'track' } }])
+    expect(kinds(mark([...dir('One', said), ...dir('Two', said), ...music, ...dir('Three')]))[2]).toBe('track') // the user said so
     expect(kinds(mark([...dir('One', said), ...dir('Two')]))).toEqual(['chapter', 'track', undefined]) // one is not a pattern
     expect(kinds(mark([...dir('One', said), ...dir('Two', said), ...dir('Four', { genre: 'Jazz' }), ...dir('Three')]))[2]).toBe('track')
   })
@@ -160,6 +162,8 @@ describe('books: which files belong together', () => {
     expect(fs.map(f => [f.m.book, f.m.author, f.m.narrator, f.m.year, f.m.stated])).toEqual([
       ['The Bell', 'A Writer', 'Ann', 1870, 2400], ['Red Fox', 'A Writer', 'Bob', 1910, 1800], ['Red Fox', 'A Writer', 'Cid', 1910, 2400]])
     expect(units(fs)).toBe(3)
+    const sized = mark([1, 2].map(n => [`Dune (Unabridged)/Dune part ${n} 64k 01.00.00 {2${n}mb}.mp3`, { x: { album: 'Dune' } }]))
+    expect(units(sized)).toBe(1) // their sizes differ, their name does not
     const parts = mark([1, 2, 3].map(n => `Dune (Unabridged)/Dune ${n} 64k 01.00.0${n}.mp3`)) // parts of one book
     expect(units(parts)).toBe(1)
   })

@@ -246,6 +246,8 @@ describe('source-fields: supplied metadata over file names', () => {
     const [x, y] = applySupplied([aud(), aud({ artist: 'Reader' })], { kind: 'audiobook', title: 'A Study in Scarlet', author: 'Arthur Conan Doyle', year: 1887 })
     expect(x).toMatchObject({ album: 'A Study in Scarlet', albumArtist: 'Arthur Conan Doyle', artist: 'Arthur Conan Doyle', genre: 'Audiobook', year: 1887 })
     expect(y.artist).toBe('Reader')
+    expect(x.about).toBeUndefined()
+    expect(applySupplied([aud()], { kind: 'audiobook', title: 'T', summary: 'What it is about.' })[0].about).toMatchObject({ summary: 'What it is about.' })
     const [z] = applySupplied([aud()], { kind: 'album', album: 'LP', artist: 'Band', genres: ['Rock'] })
     expect(z).toMatchObject({ album: 'LP', albumArtist: 'Band', genre: 'Rock' })
     const [w] = applySupplied([aud()], { kind: 'album' })

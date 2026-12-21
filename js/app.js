@@ -1089,7 +1089,7 @@ function searchView (text) {
   }
   if (g.shows.length) out.push(sec('shows', g.shows, rows => tilesThenRows(rows, showTile, it => it.counts.episodes, episodeRow)))
   if (g.music.length) out.push(sec('music', g.music, rows => tilesThenRows(rows, it => albumTile(it), it => it.tracks.length, trackRow, true)))
-  if (g.books.length) out.push(sec('audiobooks', g.books, rows => tilesThenRows(rows, it => bookTile(it), it => it.listed ? it.chapters.length : 0, foundChapter, true)))
+  if (g.books.length) out.push(sec('audiobooks', g.books, rows => tilesThenRows(rows, it => bookTile(it), it => Math.max(...it.versions.map(v => v.chapters.length)), foundChapter, true)))
   if (g.files.length) out.push(sec('files', g.files, rows => h('div', { class: 'list' }, rows.map(searchFileRow))))
   out.push(...providers, hint)
   return out
@@ -1527,7 +1527,8 @@ const openChapters = new Set() // books whose chapter list is open: a redraw kee
 function foundChapter (b, ch) {
   const v = versionFor(b, ch.ref)
   const n = v.marks.findIndex(m => m.at === ch.n - 1)
-  return n >= 0 && markRow(b, v, n, -1)
+  // a named file among unnamed ones has no list to be in, and still plays
+  return n >= 0 ? markRow(b, v, n, -1) : markRow(b, { ...v, marks: [{ at: ch.n - 1, t: 0, title: ch.title, time: null }] }, 0, -1)
 }
 
 // Another recording or format of the same book: playing it makes it the one the page resumes.
@@ -1869,7 +1870,7 @@ async function openFile (hash, idx) {
   const known = e?.files?.[idx]
   if (known?.m.kind === 'video' || known?.m.kind === 'image' || known?.m.kind === 'text') openTheater(hash, idx)
   // a start time asked for this play (a plugin's, a link's) belongs to this attempt only
-  const forgetStart = () => { S.going = null; S.rate.delete(key(hash, idx)); S.exact.delete(key(hash, idx)); S.start.delete(key(hash, idx)) }
+  const forgetStart = () => { S.going = null; S.hold.delete(key(hash, idx)); S.rate.delete(key(hash, idx)); S.exact.delete(key(hash, idx)); S.start.delete(key(hash, idx)) }
   let t
   try { t = await connect(hash); await whenReady(t) } catch (err) { forgetStart(); toast('Could not connect: ' + (err.message || err), 'bad'); closeTheater(true); return }
   const f = t.files[idx]

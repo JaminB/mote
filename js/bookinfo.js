@@ -6,12 +6,14 @@
 //
 // Records are kept in this browser (IndexedDB store "books", idb.js), by the catalog's book id:
 //   { v: 1, at, title, author, year?, published?, summary?, cover?, th?, page?, from?: 'openlibrary' | 'apple' }
+//   part: 1 in either: a site did not answer, so it is asked again after RETRY_PART
 //   { v: 1, at, miss: 1 }   nobody knew it: asked again after RETRY_MISS
 import { slug } from './naming.js'
+import { readCapped } from './plugin-net.js'
 
 export const STORE = 'books'
 export const INFO_LIMITS = {
-  answer: 2 << 20, // most characters read of one answer
+  answer: 2 << 20, // most bytes read of one answer
   summary: 2000,
   text: 200,
   cover: 120000, // characters of a cover's small data: URL
@@ -23,6 +25,7 @@ export const INFO_LIMITS = {
   timeoutMs: 20000
 }
 export const RETRY_MISS = 30 * 86400e3
+export const RETRY_PART = 86400e3
 const PRUNE_AFTER = 7 * 86400e3
 export const INFO_TEXT = {
   on: 'Summaries, authors, dates and missing covers come from Open Library and Apple Books, which are sent each audiobook\'s title and author.',
@@ -132,6 +135,7 @@ export function recordOf (r) {
   if (!r || typeof r !== 'object' || r.v !== 1 || !Number.isFinite(r.at)) return null
   if (r.miss) return { v: 1, at: r.at, miss: 1 }
   const out = { v: 1, at: r.at }
+  if (r.part) out.part = 1
   for (const [k, kind] of Object.entries(RECORD)) {
     const v = r[k]
     if (kind === 'text') { const t = text(v, INFO_LIMITS.text); if (t) out[k] = t } else if (kind === 'year') { if (year(v)) out[k] = v } else if (kind === 'id') { if (Number.isInteger(v) && v > 0) out[k] = v } else if (kind === 'pic') { if (typeof v === 'string' && v.length <= INFO_LIMITS.cover && /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(v)) out[k] = v } else if (kind === 'summary') { if (typeof v === 'string' && v) out[k] = v.slice(0, INFO_LIMITS.summary) } else if (kind === 'page') { if (/^https:\/\/openlibrary\.org\/works\/OL\d{1,12}W$/.test(v)) out[k] = v } else if (v === 'openlibrary' || v === 'apple') out[k] = v
@@ -154,9 +158,12 @@ export function createBookInfo ({ get, cover = async () => null, store = null, e
   const tried = new Set()
   let running = null; let failures = 0; let done = 0; let appleAt = -Infinity
 
-  const fresh = id => { const r = records.get(id); return !!r && !(r.miss && now() - r.at > RETRY_MISS) }
+  const fresh = id => { const r = records.get(id); return !!r && !(now() - r.at > (r.part ? RETRY_PART : r.miss ? RETRY_MISS : Infinity)) }
 
+  // Asked again before every request: turning it off counts from that moment, not from the next book.
+  const allowed = () => { if (!enabled()) throw Object.assign(new Error('turned off'), { off: true }) }
   async function ask (url) {
+    allowed()
     const r = await get(url)
     if (r.status === 429 || r.status === 403 || r.status === 503) throw Object.assign(new Error('busy'), { busy: true })
     if (r.status === 404) return null
@@ -169,7 +176,7 @@ export function createBookInfo ({ get, cover = async () => null, store = null, e
     if (wait > 0) await sleep(wait)
     appleAt = now()
     // an extra: Apple being busy or down costs the summary, not the record
-    try { return pickApple(await ask(appleUrl(b)), b) } catch { return undefined }
+    try { return pickApple(await ask(appleUrl(b)), b) } catch (err) { if (err.off) throw err; return undefined }
   }
 
   async function lookup (b) {
@@ -181,9 +188,13 @@ export function createBookInfo ({ get, cover = async () => null, store = null, e
     }
     if (!rec.summary) {
       const hit = await apple({ title: b.title, author: b.author || rec.author })
-      if (hit) { rec.summary = hit.summary; rec.author ||= hit.author; rec.title ||= hit.title; rec.from = 'apple' } else if (hit === undefined && !work) throw new Error('no answer')
+      if (hit) { rec.summary = hit.summary; rec.author ||= hit.author; rec.title ||= hit.title; rec.from = 'apple' } else if (hit === undefined) { if (!work) throw new Error('no answer'); rec.part = 1 }
     }
-    if (rec.cover && b.bare) { const th = await cover(coverUrl(rec.cover)).catch(() => null); if (th) rec.th = th }
+    if (rec.cover && b.bare) {
+      allowed()
+      const th = await cover(coverUrl(rec.cover)).catch(() => { rec.part = 1; return null })
+      if (th) rec.th = th
+    }
     return rec.from ? rec : { v: 1, at: rec.at, miss: 1 }
   }
 
@@ -201,6 +212,7 @@ export function createBookInfo ({ get, cover = async () => null, store = null, e
         try { await store?.put(id, rec) } catch { /* storage full: known for this visit */ }
         if (!rec.miss) onChange(id)
       } catch (err) {
+        if (err.off) { done--; pending.set(id, b); break }
         failures++
         if (err.busy) { done--; pending.set(id, b); await sleep(limits.busyMs) } else tried.add(id) // next visit
       }
@@ -240,7 +252,7 @@ export async function httpGet (url, fetch, limits = INFO_LIMITS) {
   const res = await fetch(url, { credentials: 'omit', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(limits.timeoutMs) })
   if (res.status !== 200) return { status: res.status, json: null }
   if (+res.headers.get('content-length') > limits.answer) throw new Error('answer too long')
-  const body = await res.text()
-  if (body.length > limits.answer) throw new Error('answer too long')
-  return { status: 200, json: JSON.parse(body) }
+  const { bytes, truncated } = await readCapped(res.body, limits.answer)
+  if (truncated) throw new Error('answer too long')
+  return { status: 200, json: JSON.parse(new TextDecoder().decode(bytes)) }
 }
