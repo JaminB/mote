@@ -689,6 +689,7 @@ fn info_json(app: &App) -> Value {
         "port": app.port,
         "lan": { "on": app.lan, "address": lan_address, "sitePort": app.site_port },
         "persistent": app.store.persistent,
+        "heldBy": app.held_by,
         "dirs": {
             "data": app.store.persistent.then(|| app.store.dirs.data.display().to_string()),
             "cache": app.store.dirs.cache.display().to_string(),

@@ -156,6 +156,15 @@ export function parseField (key, raw) {
   return { value: n }
 }
 
+/** Why there is no settings form, in words; null when there is one. */
+export function noSettings (info) {
+  if (info?.settings) return null
+  if (info?.heldBy) return `Another bridge (process ${info.heldBy}) is using the library folders, so this one runs without them: it keeps no settings, and what it fetches is deleted when it stops. Close the other bridge, then restart this one.`
+  return info?.persistent === false
+    ? 'This bridge keeps no settings: it was started with --no-cache, or another bridge was using its folders. Close any other bridge, then restart this one.'
+    : 'This bridge keeps no settings: its settings file could not be read or moved aside (see its console).'
+}
+
 /**
  * The restart dialog: what changes, and a plain warning when the bridge will open to the network, or
  * when this device (remote: it reaches the bridge over the network) will lose it.
