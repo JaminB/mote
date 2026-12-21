@@ -70,7 +70,7 @@ function cueText (raw, max) {
     }
   }
   words(s.length)
-  if (length > max) return ''
+  if (length > max || !out.replace(/<[^>]*>/g, '').trim()) return '' // formatting alone is no words
   while (open.length) out += `</${open.pop()}>`
   // a blank line would end the cue in the file toVtt() writes
   return out.split('\n').map(l => l.trim()).filter(Boolean).join('\n')
@@ -105,7 +105,8 @@ export function parseSubtitles (text, limits = SUB_LIMITS) {
     if (i < lines.length && lines[i] !== '' && /^\s*\d+\s*$/.test(body.at(-1) ?? '')) body.pop()
     const start = secondsOf(t[1], t[2], t[3], t[4])
     const end = secondsOf(t[5], t[6], t[7], t[8])
-    const words = start < end && end <= limits.seconds ? cueText(body.join('\n'), limits.cueText) : ''
+    const real = [t[2], t[3], t[6], t[7]].every(n => n < 60)
+    const words = real && start < end && end <= limits.seconds ? cueText(body.join('\n'), limits.cueText) : ''
     if (!words) { dropped++; continue }
     if (cues.length >= limits.cues) throw new RangeError(`the subtitles have more than ${limits.cues} cues`)
     cues.push({ start, end, text: words })

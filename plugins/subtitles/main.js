@@ -63,6 +63,7 @@ function newState (arg, settings, saved) {
     active: null,
     saved,
     downloading: '',
+    moving: null, // the offset asked for and not yet answered: a quick second press adds to it
     press: 0, // the newest press that decides what is on the video
     texts: new Map()
   }
@@ -114,6 +115,7 @@ async function show (s, sub) {
     return
   }
   s.active = sub
+  s.moving = null
   await keep(s)
 }
 
@@ -166,11 +168,14 @@ async function use (s, key) {
 
 async function shift (s, by) {
   if (!s.active || !Number.isFinite(by)) return
-  const offset = Math.max(-MAX_SHIFT, Math.min(MAX_SHIFT, Math.round((s.active.offset + by) * 10) / 10))
+  const track = s.active.key
+  const offset = Math.max(-MAX_SHIFT, Math.min(MAX_SHIFT, Math.round(((s.moving ?? s.active.offset) + by) * 10) / 10))
+  s.moving = offset
   try { await mote.player.subtitles.offset(offset) } catch (err) {
     s.message = 'The timing could not be changed: ' + reason(err)
     return
-  }
+  } finally { if (s.moving === offset) s.moving = null }
+  if (!s.active || s.active.key !== track) return // other subtitles by now
   s.active = { ...s.active, offset }
   await keep(s)
 }

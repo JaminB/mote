@@ -241,6 +241,20 @@ describe('subtitles: which track shows', () => {
   })
 })
 
+describe('cues that are not there', () => {
+  const read = body => parseSubtitles('1\n00:00:01,000 --> 00:00:02,000\n' + body + '\n')
+  it('drops a cue of formatting alone', () => {
+    for (const body of ['<i></i>', '<b> </b>', '<i>&nbsp;</i>', '<u>\n</u>']) expect(read(body)).toEqual({ cues: [], dropped: 1 })
+    expect(read('<i>a</i>').cues[0].text).toBe('<i>a</i>')
+  })
+  it('drops impossible minutes and seconds, and does not show them as speech', () => {
+    for (const time of ['00:61:00.000 --> 00:62:00.000', '00:00:01.000 --> 00:00:75.000', '00:00:60,000 --> 00:01:10,000']) {
+      expect(parseSubtitles('A\n' + time + '\nB\n')).toEqual({ cues: [], dropped: 1 })
+    }
+    expect(parseSubtitles('59:59.000 --> 01:00:00.000\nB').cues).toEqual([{ start: 3599, end: 3600, text: 'B' }])
+  })
+})
+
 describe('the track a plugin takes the place of', () => {
   const four = () => { const [de, en, mine] = ['showing', 'disabled', 'disabled'].map(mode => ({ mode })); return { de, en, mine, modes: createModes(() => [de, en, mine]) } }
   it('is the one showing before the new one was added, not one the browser turned on because of it', () => {

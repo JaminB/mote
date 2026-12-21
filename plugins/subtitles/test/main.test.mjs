@@ -196,6 +196,28 @@ test('a track this run did not put up can still be moved and turned off', async 
   assert.equal(log.clear, 1)
 })
 
+test('quick timing presses all count', async () => {
+  const { plugin, log } = load()
+  const there = { showing: { label: 'x', offset: 0 } }
+  await view(plugin, there)
+  const g = gate()
+  const offsets = globalThis.mote.player.subtitles
+  let fail = false
+  offsets.offset = async s => { log.offset.push(s); await g.wait; if (fail) throw new Error('no') }
+  const presses = [0.1, 0.1, 0.5].map(value => plugin.event({ ...at, ...there, event: 'shift', value }))
+  await tick()
+  g.open()
+  await Promise.all(presses)
+  assert.deepEqual(log.offset, [0.1, 0.2, 0.7])
+  assert.match(await view(plugin, there), /0\.7 s later/)
+  // one that fails is not counted by the next
+  fail = true
+  await plugin.event({ ...at, ...there, event: 'shift', value: 0.5 })
+  fail = false
+  await plugin.event({ ...at, ...there, event: 'shift', value: 0.1 })
+  assert.equal(log.offset.at(-1), 0.8)
+})
+
 test('timing stays within what Mote takes', async () => {
   const { plugin, log } = load()
   await plugin.event({ ...at, showing: { label: 'x', offset: 599.9 }, event: 'shift', value: 0.5 })
