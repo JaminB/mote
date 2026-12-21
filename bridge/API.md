@@ -989,8 +989,8 @@ command.
 Every download goes only to `github.com`, `objects.githubusercontent.com` and
 `release-assets.githubusercontent.com` over https, every redirect checked against that list before it
 is followed, resolved and pinned like `/fetch` (public addresses only), with no proxy, cookies or
-credentials. A staged file left by a quit is never applied; the next update, or a start a day later,
-deletes it.
+credentials. A staged file left by a quit is never applied; the next update writes over
+it (a start leaves it, since another bridge may be waiting to swap it in).
 
 The manifest (UTF-8, LF):
 

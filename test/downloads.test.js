@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { checkSnapshot, blocked, heldFor, whyWord, etaWords, actionKey, actionOf, panelModel, NOTE, SNAPSHOT_LIMITS } from '../js/downloads.js'
+import { checkSnapshot, blocked, heldFor, whyWord, etaWords, actionKey, actionOf, panelModel, NOTE, MAX_GROUPS } from '../js/downloads.js'
 
 const H = '08ada5a7a6183aae1e09d831df6748d566095a10'
 const H2 = 'c9e1aa7a6183aae1e09d831df6748d566095a10f'
@@ -15,14 +15,22 @@ describe('checkSnapshot', () => {
     expect(s.items[1]).toEqual({ infoHash: H2, name: '', state: 'resolving', since: 12, background: true, files: [] })
     expect(checkSnapshot(snap({ items: [item({ eta: null, files: [file({ eta: null, have: 2e9 })] })] })).items[0].files[0]).toMatchObject({ eta: null, have: 129241752 })
   })
-  it('takes any number of torrents, drawing at most its limit', () => {
-    const many = n => snap({ held: n, items: Array.from({ length: n }, (_, i) => item({ infoHash: i.toString(16).padStart(40, '0') })) })
-    expect(checkSnapshot(many(201)).items).toHaveLength(201)
-    const s = checkSnapshot(many(SNAPSHOT_LIMITS.items + 5))
-    expect(s.items).toHaveLength(SNAPSHOT_LIMITS.items)
-    expect(panelModel(s)).toMatchObject({ stopAll: true, resumeAll: true })
-    // one bad entry within the limit still refuses the list
-    expect(checkSnapshot(snap({ items: [...many(201).items, 7] }))).toBe(null)
+  it('keeps any number of torrents, and caps only what is drawn', () => {
+    const hash = i => i.toString(16).padStart(40, '0')
+    const many = (n, status) => Array.from({ length: n }, (_, i) => item({ infoHash: hash(i), files: [file({ status: status(i) })] }))
+    const last = MAX_GROUPS + 1
+    // only the last torrent, past what is drawn, is fetching: stop all must still be offered
+    const s = checkSnapshot(snap({ items: many(last + 1, i => i === last ? 'fetching' : 'paused') }))
+    expect(s.items).toHaveLength(last + 1)
+    const m = panelModel(s)
+    expect(m.groups).toHaveLength(MAX_GROUPS)
+    expect([m.stopAll, m.more]).toEqual([true, 'and 2 more torrents'])
+    // only the last one is paused: its player must still know
+    const p = checkSnapshot(snap({ items: many(last + 1, i => i === last ? 'paused' : 'fetching') }))
+    expect([heldFor(p, hash(last), 5), heldFor(p, hash(0), 5)]).toEqual([true, false])
+    expect(panelModel(checkSnapshot(snap({ items: many(201, () => 'paused') }))).more).toBe('')
+    // one bad entry still refuses the list, wherever it is
+    expect(checkSnapshot(snap({ items: [...many(last, () => 'paused'), 7] }))).toBe(null)
   })
   it.each([
     ['not an object', null],
@@ -79,7 +87,7 @@ describe('words', () => {
 describe('panelModel', () => {
   it('nothing fetching', () => {
     expect(panelModel(null)).toBe(null)
-    expect(panelModel(checkSnapshot(snap({ items: [] })))).toEqual({ empty: true, note: '', stopAll: false, resumeAll: false, groups: [] })
+    expect(panelModel(checkSnapshot(snap({ items: [] })))).toEqual({ empty: true, more: '', note: '', stopAll: false, resumeAll: false, groups: [] })
   })
   it('a watched film: torrent line, file line, pause', () => {
     const m = panelModel(checkSnapshot(snap({ streamFirst: true })))

@@ -3,7 +3,9 @@
 // stream as `_dl`; this checks it and turns it into rows. Pure: no DOM, so it is unit-tested.
 import { fmtSpeed } from './format.js'
 
-export const SNAPSHOT_LIMITS = { items: 1000, files: 50, name: 1000, path: 4096 }
+export const SNAPSHOT_LIMITS = { files: 50, name: 1000, path: 4096 }
+/** Torrents the panel draws. The rest are counted; pausing and "stop all" still know them. */
+export const MAX_GROUPS = 1000
 const STATES = new Set(['live', 'paused', 'checking', 'resolving', 'error'])
 const WHYS = new Set(['watching', 'keep', 'warm', 'peek'])
 const STATUSES = new Set(['fetching', 'paused', 'waiting'])
@@ -35,12 +37,12 @@ function checkItem (it) {
 
 /**
  * The bridge's list, checked: right types, within the caps. null when anything is off. The bridge sends
- * every torrent it fetches, however many: a longer list than the page draws is cut, not refused.
+ * every torrent it fetches, however many, and all are kept: only the drawing is capped (MAX_GROUPS).
  */
 export function checkSnapshot (raw) {
   if (!raw || typeof raw !== 'object' || !Array.isArray(raw.items)) return null
   if (!num(raw.at) || !num(raw.down) || !num(raw.up) || !num(raw.held)) return null
-  const items = raw.items.slice(0, SNAPSHOT_LIMITS.items).map(checkItem)
+  const items = raw.items.map(checkItem)
   if (items.some(i => !i)) return null
   return { at: raw.at, streamFirst: raw.streamFirst === true, starved: raw.starved === true, quiet: raw.quiet === true, down: raw.down, up: raw.up, held: raw.held, items }
 }
@@ -141,10 +143,12 @@ function groupOf (it, title) {
  */
 export function panelModel (snap, { title } = {}) {
   if (!snap) return null
-  const groups = snap.items.map(it => groupOf(it, title))
+  const groups = snap.items.slice(0, MAX_GROUPS).map(it => groupOf(it, title))
   const fetching = snap.items.some(it => it.state === 'resolving' || it.files.some(f => f.status !== 'paused' && f.why !== 'peek'))
+  const rest = snap.items.length - groups.length
   return {
     empty: groups.length === 0,
+    more: rest ? `and ${rest} more ${rest === 1 ? 'torrent' : 'torrents'}` : '',
     note: NOTE[blocked(snap)] || '',
     stopAll: fetching,
     resumeAll: snap.quiet || snap.held > 0,

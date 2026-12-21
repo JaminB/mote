@@ -31,7 +31,7 @@ import {
   TEXT as BTEXT, stateWords, joinError, joinDone, shareLine, diskShareLine, linkLine, remoteLine, pollDue, MAX_NAME
 } from './remotes.js'
 import {
-  checkNearby, checkFound, checkOut, nearbyLine, nearbyRows, emptyLine, pairLine, blockedLine, promptOf, pressOk, answerError, askError, searchDue, TEXT as NTEXT
+  checkNearby, checkFound, checkOut, nearbyLine, nearbyRows, emptyLine, pairLine, blockedLine, promptOf, pressOk, answerError, askError, searchDue, newest, TEXT as NTEXT
 } from './nearby.js'
 import { encode as encodeQr, svgPath } from './qr.js'
 import {
@@ -279,7 +279,8 @@ function nowPanel () {
         h('div', { class: 'nowrow' }, h('span', { class: 'nowname' }, f.name), f.action ? btn(f.action, f.label) : h('span', {})),
         h('p', { class: 'nowline small' }, [f.why, f.text].filter(Boolean).join(' · ')),
         h('div', { class: 'meter nowmeter', role: 'presentation' }, h('i', { style: { width: (f.fraction * 100).toFixed(1) + '%' } })))),
-      g.more && h('p', { class: 'small' }, g.more))))]
+      g.more && h('p', { class: 'small' }, g.more)))),
+    m.more && h('p', { class: 'small' }, m.more)].filter(Boolean)
 }
 
 function runAct (act) {
@@ -3986,7 +3987,7 @@ function askShare () {
       try {
         R.share = await engine.share.set(true); toast(BTEXT.sharingOn)
         // "can find this computer by name", as the dialog said. Refused without a home network (Tailscale only).
-        if (nearbyOn()) N.data = checkNearby(await engine.nearby.set({ here: true }).catch(() => engine.nearby.get()))
+        if (nearbyOn()) N.data = checkNearby(await N.reads.after(engine.nearby.set({ here: true })).catch(() => N.reads.load()))
       } catch (e) { toast('Could not start sharing: ' + e.message, 'bad') }
       await refreshCache(); showBridges({ quiet: true })
     }
@@ -4086,6 +4087,7 @@ function askRemove (x) {
 /* ---- bridges nearby: finding them, asking, and the owner's allow or deny (js/nearby.js decides and words) ---- */
 const N = {
   data: null, asking: 0, loading: null, at: 0, // GET /nearby
+  reads: newest(() => engine.nearby.get()), // every change goes through reads.after, so an older read cannot undo it on screen
   found: [], searches: 0, opened: 0, last: 0, busy: false, off: false, // searches, while the bridges view is open
   starting: null, mine: new Set(), // the asks this page started: it says so when one is allowed
   sig: '', prompt: '', rid: null, shownAt: 0, answering: false
@@ -4108,7 +4110,7 @@ function drawNearby () {
 
 function loadNearby () {
   N.at = Date.now()
-  N.loading ||= engine.nearby.get().then(j => { N.data = checkNearby(j) }, () => {}).finally(() => {
+  N.loading ||= N.reads.load().then(j => { N.data = checkNearby(j) }, () => {}).finally(() => {
     N.loading = null
     for (const o of N.data?.out || []) if (N.mine.has(o.id) && o.state !== 'wait') { N.mine.delete(o.id); if (o.state === 'yes') askAllowed(o) }
     drawNearby()
@@ -4119,6 +4121,7 @@ function loadNearby () {
 engine.onAsk(n => {
   if (n === N.asking) return
   N.asking = n
+  N.reads.changed()
   if (!n && N.data) N.data.asking = []
   loadNearby()
 })
@@ -4149,7 +4152,7 @@ async function askNearby (bid, name) {
   if (N.starting) return
   N.starting = bid; drawNearby()
   try {
-    const o = checkOut(await engine.nearby.ask(bid))
+    const o = checkOut(await N.reads.after(engine.nearby.ask(bid)))
     if (o?.state === 'wait') N.mine.add(o.id)
     if (o && N.data) N.data.out = [...N.data.out.filter(x => x.bid !== bid), o]
   } catch (e) {
@@ -4162,7 +4165,7 @@ async function askNearby (bid, name) {
 }
 async function cancelAsk (id) {
   N.mine.delete(id)
-  try { await engine.nearby.cancel(id) } catch (e) { toast(e.message, 'bad') }
+  try { await N.reads.after(engine.nearby.cancel(id)) } catch (e) { toast(e.message, 'bad') }
   loadNearby()
 }
 async function askAllowed (o) {
@@ -4198,7 +4201,7 @@ function nearbyList () {
 }
 
 async function changeNearby (change) {
-  try { N.data = checkNearby(await engine.nearby.set(change)); if (change.asks === false) toast(NTEXT.stopped) } catch (e) { toast(e.message, 'bad') }
+  try { N.data = checkNearby(await N.reads.after(engine.nearby.set(change))); if (change.asks === false) toast(NTEXT.stopped) } catch (e) { toast(e.message, 'bad') }
   drawNearby()
 }
 const stopAsksLine = () => h('p', { class: 'small' }, NTEXT.held, ' ', h('button', { class: 'link', type: 'button', data: { k: 'ask-stop' }, onclick: () => changeNearby({ asks: false }) }, NTEXT.stopAsks))
@@ -4222,7 +4225,7 @@ function allowParts (n) {
       h('div', { class: 'list' }, n.blocked.map(b => person(b.name, blockedLine(b), 'bl:' + b.bid, 'unblock', () => afterNearby(engine.nearby.unblock(b.bid)), 'Unblock ' + b.name)))]
   ]
 }
-const afterNearby = p => p.catch(e => toast(e.message, 'bad')).then(loadNearby)
+const afterNearby = p => N.reads.after(p).catch(e => toast(e.message, 'bad')).then(loadNearby)
 function askUnpair (p) {
   confirmBox(NTEXT.removeAsk(p.name), [h('p', {}, NTEXT.removeBody)], [{ label: 'remove', danger: true, run: () => afterNearby(engine.nearby.unpair(p.pid)) }])
 }
@@ -4258,7 +4261,7 @@ async function answerAsk (p, allow, block) {
   if (N.answering || !pressOk(N.shownAt, performance.now())) return
   N.answering = true
   try {
-    N.data = checkNearby(await engine.nearby.answer(p.rid, allow, block))
+    N.data = checkNearby(await N.reads.after(engine.nearby.answer(p.rid, allow, block)))
     toast(allow ? NTEXT.allowedToast(p.name) : block ? NTEXT.blockedToast(p.name) : NTEXT.denied)
     drawNearby()
   } catch (e) { toast(answerError(e.status ?? 0, e.message), 'bad'); await loadNearby() }

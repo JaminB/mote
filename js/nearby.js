@@ -197,6 +197,31 @@ export function searchDue ({ now, opened, last = 0, visible = true, busy = false
   return !last || now - last >= (now - opened < SEARCH.eager ? SEARCH.soon : SEARCH.later)
 }
 
+/**
+ * Reads of a state that other calls change. A read that was under way when a change was made may bring
+ * back the state from before it, so it is thrown away and made again. One read at a time.
+ * -> { load, changed, after }; load() resolves to the newest state and rejects when it cannot be read;
+ * after(promise) passes on a change's own answer, or its failure, and marks the change.
+ */
+export function newest (get) {
+  let gen = 0; let loading = null
+  const changed = () => { gen++ }
+  const read = async () => {
+    for (;;) {
+      const at = gen
+      const got = await get().then(value => ({ value }), error => ({ error }))
+      if (at !== gen) continue
+      if ('error' in got) throw got.error
+      return got.value
+    }
+  }
+  return {
+    changed,
+    load: () => (loading ||= read().finally(() => { loading = null })),
+    after: promise => promise.finally(changed)
+  }
+}
+
 /** Why asking did not start: { text, again } (again: the search is out of date, look anew). */
 export function askError (status, error = '', name = '') {
   const e = String(error)
