@@ -367,26 +367,15 @@ fn repair_files(target: &Path) -> bool {
     !target.exists() && old.is_file() && std::fs::rename(&old, target).is_ok()
 }
 
-/// A staged update may belong to a running bridge that waits for playback to end; only one this old
-/// is certainly left over.
-const STALE_UPDATE_SECS: u64 = 24 * 3600;
-
 /// Delete leftovers. The caller holds the install lock, so no swap or install is under way: `.old`
-/// and `.setup` belong to nobody. A left-over staged file is never applied.
-fn tidy_files(target: &Path, now: std::time::SystemTime) {
+/// and `.setup` belong to nobody. A staged update stays whatever its age: a running bridge may be
+/// waiting, for as long as something plays, to swap it in. One that was left over is never applied; the
+/// next update writes over it.
+fn tidy_files(target: &Path) {
     if target.is_file() {
         let _ = std::fs::remove_file(sibling(target, "old"));
     }
     let _ = std::fs::remove_file(Staged::Setup.path(target));
-    let new = Staged::Update.path(target);
-    let stale = std::fs::metadata(&new)
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| now.duration_since(t).ok())
-        .is_some_and(|d| d.as_secs() > STALE_UPDATE_SECS);
-    if stale {
-        let _ = std::fs::remove_file(&new);
-    }
 }
 
 /// One install, swap or clean-up at a time, over every bridge process of this user. Released when
@@ -520,7 +509,7 @@ pub fn tidy(target: &Path) {
         return;
     }
     if let Ok(_lock) = lock_files(target, std::time::Duration::ZERO) {
-        tidy_files(target, std::time::SystemTime::now());
+        tidy_files(target);
     }
 }
 
@@ -1088,17 +1077,17 @@ mod tests {
         swap_with(&t, Staged::Setup, true, &mut |a, b| std::fs::rename(a, b)).unwrap();
         assert_eq!(std::fs::read(&t).unwrap(), b"copied");
         assert_eq!(std::fs::read(Staged::Update.path(&t)).unwrap(), b"signed");
-        // a clean-up keeps a staged update that may still be waiting, and drops an old one
-        let now = std::time::SystemTime::now();
+        // a clean-up keeps a staged update however old: a bridge may be waiting for playback to end
+        let two_days = std::time::SystemTime::now() - std::time::Duration::from_secs(48 * 3600);
+        std::fs::File::options()
+            .write(true)
+            .open(Staged::Update.path(&t))
+            .and_then(|f| f.set_modified(two_days))
+            .unwrap();
         stage_files(&t, Staged::Setup, b"left").unwrap();
-        tidy_files(&t, now);
+        tidy_files(&t);
         assert!(!sibling(&t, "old").exists() && !Staged::Setup.path(&t).exists());
-        assert!(Staged::Update.path(&t).exists());
-        tidy_files(
-            &t,
-            now + std::time::Duration::from_secs(STALE_UPDATE_SECS + 60),
-        );
-        assert!(!Staged::Update.path(&t).exists());
+        assert_eq!(std::fs::read(Staged::Update.path(&t)).unwrap(), b"signed");
         assert_eq!(std::fs::read(&t).unwrap(), b"copied");
         std::fs::remove_dir_all(&d).unwrap();
     }
@@ -1109,7 +1098,7 @@ mod tests {
         let t = d.join("mote-bridge.exe");
         std::fs::write(sibling(&t, "old"), b"old").unwrap();
         // a clean-up must not delete the only copy
-        tidy_files(&t, std::time::SystemTime::now());
+        tidy_files(&t);
         assert!(sibling(&t, "old").exists());
         assert!(repair_files(&t));
         assert_eq!(std::fs::read(&t).unwrap(), b"old");

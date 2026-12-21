@@ -1212,9 +1212,20 @@ pub async fn exchange(scope: Scope, a: &mut Asker, ip: Ipv4Addr, port: u16) -> S
     }
 }
 
-/// The opening of an ask: commit, then reveal. `Wait` when the owner now sees it.
-pub async fn begin(scope: Scope, a: &mut Asker, ip: Ipv4Addr, port: u16) -> Step {
+/// The opening of an ask: commit, then reveal. `Wait` when the owner now sees it. `alive`: the ask was
+/// not cancelled; without the reveal its owner never sees it.
+pub async fn begin(
+    scope: Scope,
+    a: &mut Asker,
+    ip: Ipv4Addr,
+    port: u16,
+    alive: impl Fn() -> bool,
+) -> Step {
+    if !alive() {
+        return Step::Silent;
+    }
     match exchange(scope, a, ip, port).await {
+        Step::Reveal if !alive() => Step::Silent,
         Step::Reveal => match exchange(scope, a, ip, port).await {
             Step::Reveal => Step::Bad,
             s => s,
@@ -1293,7 +1304,8 @@ pub async fn run_ask<F: Future<Output = ()>>(
 ) {
     let _ends = Ends { cell, id };
     let step = if line.near {
-        begin(line.scope, &mut asker, f.ip, f.port).await
+        let alive = || cell.lock().unwrap().waiting(id).is_some();
+        begin(line.scope, &mut asker, f.ip, f.port, alive).await
     } else {
         Step::Silent
     };
@@ -3188,11 +3200,11 @@ mod tests {
         };
         let mut a = Asker::new(&f, GUEST, "anna-laptop").unwrap();
         assert_eq!(
-            begin(Scope::Lan, &mut a, me, port).await,
+            begin(Scope::Lan, &mut a, me, port, || true).await,
             Step::Silent,
             "never loopback"
         );
-        assert_eq!(begin(TEST, &mut a, me, port).await, Step::Wait);
+        assert_eq!(begin(TEST, &mut a, me, port, || true).await, Step::Wait);
         {
             let mut n = n.lock().unwrap();
             let v = n.view(0, &facts());
@@ -3320,6 +3332,22 @@ mod tests {
         let o = ended(&g).await;
         assert_eq!(o.state, "yes");
         assert_eq!(o.remote.as_ref(), Some(&g.lock().unwrap().data.hosts[0].id));
+    }
+
+    #[tokio::test]
+    async fn an_ask_cancelled_while_it_starts_is_never_shown_to_the_owner() {
+        let n: Shared = Arc::new(Mutex::new(host()));
+        let port = serve(n.clone()).await;
+        // cancelled before the first knock, then between the knock and the reveal
+        for (checks, knocked) in [(0u32, 0), (1, 1)] {
+            let (_, f, mut a) = guest(&n, port);
+            let left = std::cell::Cell::new(checks);
+            let alive = || left.replace(left.get().saturating_sub(1)) > 0;
+            let step = begin(Scope::TestLoopback, &mut a, f.ip, port, alive).await;
+            assert_eq!(step, Step::Silent);
+            let mut n = n.lock().unwrap();
+            assert_eq!((n.asks.len(), n.asking(0)), (knocked, 0));
+        }
     }
 
     #[tokio::test]

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   checkNearby, checkFound, checkOut, nearbyLine, nearbyRows, outWords, emptyLine, pairLine, blockedLine, promptOf,
-  pressOk, PRESS_AFTER, answerError, askError, searchDue, SEARCH, TEXT
+  pressOk, PRESS_AFTER, answerError, askError, searchDue, newest, SEARCH, TEXT
 } from '../js/nearby.js'
 
 const A = 'aaaaaaaaaaaaaaaa'; const B = 'bbbbbbbbbbbbbbbb'
@@ -147,6 +147,48 @@ describe('nearbyRows', () => {
     expect(emptyLine(0, 1)).toBe(TEXT.looking)
     expect(emptyLine(0, 2)).toBe(TEXT.nothing)
     expect(emptyLine(1, 2)).toBe('')
+  })
+})
+
+describe('newest', () => {
+  // each read waits until the test answers it
+  const reads = () => {
+    const open = []
+    return { open, get: () => new Promise((resolve, reject) => open.push({ resolve, reject })) }
+  }
+  const settle = () => new Promise(resolve => setTimeout(resolve))
+  it('shares a read under way, and reads again later', async () => {
+    const r = reads(); const n = newest(r.get)
+    const a = n.load(); const b = n.load()
+    expect(r.open).toHaveLength(1)
+    r.open[0].resolve('one')
+    expect([await a, await b]).toEqual(['one', 'one'])
+    n.load()
+    expect(r.open).toHaveLength(2)
+  })
+  it('throws away what was read before a change, also a failure', async () => {
+    const r = reads(); const n = newest(r.get)
+    const got = n.load()
+    expect(await n.after(Promise.resolve('answered'))).toBe('answered')
+    r.open[0].resolve('request still there')
+    await settle()
+    n.changed()
+    r.open[1].reject(new Error('old'))
+    await settle()
+    r.open[2].resolve('request gone')
+    expect(await got).toBe('request gone')
+    expect(r.open).toHaveLength(3)
+  })
+  it('passes on failures, and a failed change counts too', async () => {
+    const r = reads(); const n = newest(r.get)
+    const got = n.load()
+    await expect(n.after(Promise.reject(new Error('404')))).rejects.toThrow('404')
+    r.open[0].resolve('old')
+    await settle()
+    r.open[1].reject(new Error('gone'))
+    await expect(got).rejects.toThrow('gone')
+    n.load()
+    expect(r.open).toHaveLength(3)
   })
 })
 
