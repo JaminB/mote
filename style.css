@@ -453,6 +453,22 @@ body.has-dock .toasts { bottom: calc(var(--dockh) + var(--s4)); }
 .bh { margin: 0 0 var(--s2); font-size: 20px; font-weight: 300; text-transform: lowercase; }
 .bh3 { margin: var(--s5) 0 var(--s2); font-size: 15px; font-weight: 400; color: var(--dim); text-transform: lowercase; }
 .binstall { overflow-wrap: anywhere; }
+/* "fetching now": rows are name + button on one line, words under, a thin meter; no table, no sideways scroll */
+.bnow { max-width: 760px; }
+.nowhead { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--s2) var(--s3); }
+.nowall { display: flex; gap: var(--s2); }
+.nowgroup { padding: var(--s3) 0; border-top: 1px solid var(--line); }
+.nowgroup:first-child { border-top: 0; }
+.nowrow { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--s3); }
+.nowname { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nowgroup > .nowrow .nowname { font-weight: 500; }
+.nowfile { margin: var(--s2) 0 0 var(--s4); }
+.nowline { margin: var(--s1) 0 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.nowmeter { margin: var(--s1) 0 0; }
+@media (max-width: 600px) {
+  .bnow .btn.sm { height: 44px; }
+  .nowfile { margin-left: 0; }
+}
 .bmeter { max-width: 560px; height: 4px; }
 .bmeter.warn i { background: var(--warn); }
 .bplace { display: contents; }

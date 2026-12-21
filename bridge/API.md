@@ -59,6 +59,15 @@ otherwise it is paused, with `--no-cache` too. Uploading (setting `upload`) happ
 torrent runs: never after the watched file is complete, never for a finished `warm`/`keep` file. librqbit
 cannot switch uploading per torrent, so a `warm`/`keep` download uploads while it downloads.
 
+**Stream first** (0.6, `downloads.rs`). While a watched file is incomplete (`streamFirst`, held 10 s
+after the last such moment), the bridge resolves no background magnet (`POST /t?bg=1` answers `503`) and
+serves no peek of missing data (`?peek=1` answers `503`). While such a stream also waits on peers on two
+ticks in a row (about 4 s, `starved`), `warm`/`keep` files step aside: a `warm`/`keep` torrent elsewhere
+pauses and such files inside the watched torrent are deselected, until 60 s after the stream last waited.
+A file the user paused ([fetching now](#what-is-fetching-now)) is not fetched: a paused watched file
+(`stopped`) not at all until it is resumed or watched afresh; a paused `warm`/`keep` file (`parked`) only
+while it is watched.
+
 The magnet (with trackers) of every torrent the bridge has seen is kept in the index until
 the torrent is forgotten (`DELETE` without `scope=cache`). Eviction and `scope=cache` never
 remove it.
@@ -68,6 +77,12 @@ remove it.
 ### `POST /{token}/t`
 
 Body: a magnet link, an `http(s)://` URL of a `.torrent`, or raw `.torrent` bytes.
+
+`?bg=1` (0.6): a background resolve (the page's peek queue). For a magnet whose metadata the bridge does
+not have yet it answers `503` `a stream is playing` while a stream is incomplete, or `503` `stopped` after
+stop all; one already in flight ends with the same `503` when a stream starts. Without `bg` a resolve is
+never deferred; only stop all cancels it (`409` `stopped`). Stored metadata and `.torrent` bytes or URLs
+are never refused.
 
 Returns the metadata (same shape as before, plus `magnet`). If the bridge already knows the
 torrent (in the index), no peers are needed for metadata, even after eviction.
@@ -201,7 +216,8 @@ with `Content-Range`; `?dl=1` adds `Content-Disposition: attachment`. `Cache-Con
 - `?peek=1`: a read inside the file (tags, a cover, a length), not playback. It does not update
   `lastUsed`, does not count as a reader or start the 30 s grace, and never selects the file. While
   it is open the torrent stays connected so the read can finish (librqbit fetches the pieces an open
-  stream asks for), and it pauses again when the read ends.
+  stream asks for), and it pauses again when the read ends. While a stream plays or after stop all, a
+  peek of a file that is not complete on disk (or kept) answers `503` at once.
 
 ### `PUT /{token}/viewing`
 
@@ -275,6 +291,48 @@ pauses the torrent. Use `scope=cache` for "remove from cache" and the plain form
 Delete one kept file from the keep directory (and empty folders the bridge created for it).
 The file becomes `stream`. `204`; `404` if the file is not kept.
 
+### What is fetching now
+
+Added in 0.6. The bridge page's list of what the bridge fetches, with pause and resume. Every route takes
+only an info-hash in the bridge's own index (else `404` `unknown torrent`) and a file index within it
+(else `404` `no such file`); the `POST`s take no body (`400` otherwise) and answer the new list. Nothing
+to pause is not an error.
+
+| Route | |
+| --- | --- |
+| `GET /{token}/downloads` | the list |
+| `POST /{token}/t/{hash}/pause`, `/resume` | every file of the torrent that is being fetched now / every held file |
+| `POST /{token}/t/{hash}/{i}/pause`, `/resume` | one file |
+| `POST /{token}/downloads/stop` | stop all: holds every fetching file, cancels every resolve in flight, and makes background resolves and peeks wait (`503` `stopped`) until resume all or a restart |
+| `POST /{token}/downloads/resume` | resume all: every hold ends |
+
+The same list rides every `/events` message as `_dl`, rebuilt every 2 s and after every pause.
+
+```json
+{ "at": 1766264000, "streamFirst": true, "starved": false, "quiet": false,
+  "down": 1234567, "up": 2345, "held": 1,
+  "items": [
+    { "infoHash": "08ad…", "name": "Sintel", "state": "live", "peers": 12,
+      "down": 1200000, "up": 30000, "have": 54000000, "length": 129241752, "eta": 63, "more": 0,
+      "files": [ { "index": 0, "path": "Sintel/Sintel.mp4", "length": 129241752, "have": 54000000,
+                   "why": "watching", "mode": "stream", "status": "fetching", "down": 1200000, "eta": 63 } ] },
+    { "infoHash": "c9e1…", "name": "", "state": "resolving", "why": "metadata",
+      "since": 12, "background": true, "files": [] } ] }
+```
+
+- A torrent is listed when one of its files is being fetched, paused, waiting for a starved stream, or
+  peeked; a magnet while its metadata is fetched (`resolving`, `since` in seconds). At most 50 files per
+  torrent (fetching first, the watched file first of those; `more` counts the rest) and 32 resolves.
+- `why`: `watching` > `keep` > `warm` > `peek`. `status`: `fetching`, `paused` (held by the user) or
+  `waiting` (a `warm`/`keep` file yielding to a starved stream). `path` is the display path, never a
+  filesystem path. A torrent's `have`/`length`/`eta` are over its listed files.
+- `down` per file is the torrent's rate when one file fetches, otherwise estimated from that file's
+  progress; `eta` is `null` below 1 KiB/s. Upload is per torrent only.
+- `held` in `GET /state`'s file objects: the user paused it.
+- Holds on `warm`/`keep` files are written to `index.json` (`"held": true`) and survive a restart as
+  parked; a paused watched stream, stop all's `quiet` and the levels are memory only. Changing a file's
+  mode, dropping its data or deleting its kept file ends its hold.
+
 ### `GET /{token}/events`
 
 Server-sent events, one `data:` line per second: a JSON object keyed by info-hash, for every
@@ -296,6 +354,7 @@ torrent loaded in librqbit (not for unloaded/evicted ones: use `/state`).
 | Field | Meaning |
 | --- | --- |
 | `_lib` | Top-level, beside the info-hashes: the library's current `rev`. Present only when library sync is available. When it differs from the `rev` the page last saw, another tab or browser changed the library: `GET /library?since=<that rev>`. It is not a 40-hex key, so code that looks every key up as a torrent ignores it. |
+| `_dl` | Top-level (0.6): the [fetching now](#what-is-fetching-now) list, as `GET /downloads` answers it. Always present. |
 | `peers`, `down`, `up` | Live peers, download/upload speed in bytes/s (0 when paused). |
 | `have` | Unchanged legacy field: verified bytes of the *selected* files. Use `onDisk`. |
 | `files` | Verified bytes on disk per file index. |
@@ -1160,6 +1219,8 @@ reserved Windows names, trailing dots/spaces, length). An existing file is never
   bridge does not sit seeding. Viewing leases are memory only: a restart forgets them and the page
   sends its lease again within 20 s.
 - The pairing (`pairing.json`): the same token, and the same port when it is free.
+- Pauses ("fetching now"): a paused `warm`/`keep` file stays paused (it plays when watched); a paused
+  stream and stop all are forgotten.
 - Sharing: on/off, its port and the links (`share.json`); when it says `on` (or with `--share`),
   sharing starts again at start-up. Other bridges (`remotes.json`). When a link was last used is not kept. An unreadable
   `share.json` or `remotes.json` (or `"v"` other than 1) is renamed `<file>.unusable-<time>` and the

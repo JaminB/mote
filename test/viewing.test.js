@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { HEARTBEAT_MS, PAUSE_GRACE_MS, MAX_ENTRIES, newClientId, leaseFor, sameLease, emptyLease, isEmpty, shouldSend, pausedFor } from '../js/viewing.js'
+import { HEARTBEAT_MS, PAUSE_GRACE_MS, MAX_ENTRIES, newClientId, leaseFor, sameLease, emptyLease, isEmpty, shouldSend, pausedFor, streamingIncomplete } from '../js/viewing.js'
 
 const H = '08ada5a7a6183aae1e09d831df6748d566095a10'
 const H2 = 'c9e15763f722f23e98a29decdfae341b98d53056'
@@ -75,5 +75,17 @@ describe('pausedFor', () => {
     expect(pausedFor(since, 'a', true, 5000)).toBe(0)
     expect(since.has('a')).toBe(false)
     expect(pausedFor(since, 'a', false, 9000)).toBe(0)
+  })
+})
+
+describe('streamingIncomplete', () => {
+  const H = '08ada5a7a6183aae1e09d831df6748d566095a10'
+  const p = (o = {}) => ({ hash: H, idx: 0, playing: true, ...o })
+  it('a watched file still missing data holds background work', () => {
+    expect(streamingIncomplete([p()], () => 0.4)).toBe(true)
+    expect(streamingIncomplete([p()], () => undefined)).toBe(true)
+    expect(streamingIncomplete([p()], () => 1)).toBe(false)
+    expect(streamingIncomplete([p({ playing: false, ended: true })], () => 0.4)).toBe(false)
+    expect(streamingIncomplete([], () => 0)).toBe(false)
   })
 })

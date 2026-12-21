@@ -120,14 +120,19 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    and a torrent runs only while it has something to fetch: a file being watched (a viewing lease, or for
    pages without one, open readers and a 30 s grace), a `warm`/`keep` file, an open peek read of a missing
    part, or 30 s after the page opened it. Everything else is paused, so the bridge never seeds a finished
-   file or a torrent nobody watches. `--lan` is opt-in and
+   file or a torrent nobody watches. Stream first (`downloads.rs`): while a watched file is incomplete the
+   bridge resolves no background magnet (`POST /t?bg=1`) and serves no peek of missing data; warm/keep
+   yield while a stream waits on peers; a user hold stops a file until it is resumed or played. The
+   "fetching now" routes (`/t/{hash}[/{idx}]/pause|resume`, `/downloads[/stop|/resume]`) take only a hash
+   and index from the bridge's own index and carry no body; they write only the `held` flag in index.json. `--lan` is opt-in and
    widens only the `Host`/`Origin` checks to IPv4 literals (and enables the ticket route above); a hostname
    must never pass (that is what DNS rebinding needs). `--no-cache` keeps the old temp-dir behaviour. The HTTP
    contract is `bridge/API.md`; change it with the code.
 9. **Every change to the bridge's access rules (`host_allowed`, `origin_allowed`, the token
    check, the ticket route's `stream_host_ok` / `peer_ok` / ticket lookup, the fetch rules in `netguard.rs`,
    the SSDP `accept` / `description_ok`, `local_or_on_link`, the plugin zip `validate`, the settings `patch` / `parse_file` and `parse_resume` in `settings.rs`, the guard's `Gate::check` in `api.rs`, `viewers::parse`,
-   `pairing::parse`, `update::verify` / `parse_manifest` / `unpack` / `can`, `install::decide`, the share listener's
+   `pairing::parse`, `update::verify` / `parse_manifest` / `unpack` / `can`, `install::decide`, `downloads::wanted` / `next_hold` /
+   `background_blocked`, the share listener's
    `guest_request_ok` / `guest_host_ok` / `guest_peer_ok` / `v4_cgnat` / `Shares::check` / `listing` /
    `start_on` in `share.rs`, and `parse_remote` / `remote_dest_ok` / `dest_allowed` / `check_list` in
    `remotes.rs`) needs a test for the accepting case and the rejecting case.**
@@ -212,6 +217,8 @@ js/platform.js  which bridge build fits this device, install steps (tested)
 js/onboard.js   bridge first: which notice a view gets (panel/banner/none) (tested)
 js/stages.js    the loader steps (start, seek) + torrent status words (tested)
 js/cache.js     bridge cache: file/torrent states, warm/keep actions, have ranges, words (tested)
+js/viewing.js   the viewing lease: what this page's players watch (tested)
+js/downloads.js "fetching now" on the bridge page: the bridge's list checked, rows, pause/resume (tested)
 js/remotes.js   other bridges: join links, a remote list's checks, shelves, states, words (tested)
 js/engine.js    WebTorrent / bridge switch                    (browser-bound)
 js/bridge.js    makes the bridge look like WebTorrent         (browser-bound)
@@ -255,6 +262,7 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 plugins.rs plugin packages: zip validation, <data>/plugins store (tested)
                 settings.rs what the page may change: checked fields, <data>/settings.json, restart hand-over (tested)
                 viewers.rs viewing leases: parse, expiry, union, file_active (tested)
+                downloads.rs stream first and "fetching now": holds, levels, rows, rates, the list (tested)
                 pairing.rs <data>/pairing.json: the per-install token and port (tested in a temp dir)
                 install.rs self-install, start at login, swap with rollback: decide, targets, entries (tested;
                 every function that changes the system does nothing in a debug build)
@@ -274,7 +282,7 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
 
 ## How to test things
 
-* **Pure modules** (`codec`, `infer`, `books`, `tags`, `mp4`, `mkv`, `peek`, `library`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `keys`, `platform`, `onboard`, `stages`, `cache`, `remotes`, `viewing`, `bridgeinfo`, `pwa`, `swpolicy`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
+* **Pure modules** (`codec`, `infer`, `books`, `tags`, `mp4`, `mkv`, `peek`, `library`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `keys`, `platform`, `onboard`, `stages`, `cache`, `remotes`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
   the in-memory `localStorage` in `test/storage.js` (it can fail a write mid-commit) and an in-memory
   detail backend; `idb` against a fake IndexedDB; `sync` against a fake bridge that merges like the real one; `tags` runs against a fake file with a `stream({start,end})`, `mp4`/`mkv` against a `read(start, length)` over bytes built in the test. Every cap in `LIMITS` (peek.js), `TAG_LIMITS`, `MP4_LIMITS` and `PEEK_LIMITS` (mkv.js) has a test for the refusing case.
   Build binary fixtures in the test (see `test/tags.test.js`), do not commit sample media.
@@ -299,7 +307,7 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
   `filter_headers`, `redirect` in `netguard.rs`, `accept` in `ssdp.rs`, `Tickets`, `stream_host_ok`, `peer_ok` in
   `tickets.rs`, `validate` in `plugins.rs`, `tracker_target` / `decide_trackers` in `netguard.rs`,
   `Shares`, `pick_port`, `start_on`, `guest_request_ok`, `listing` in `share.rs`, `parse_remote`, `remote_dest_ok`, `check_list` in `remotes.rs`,
-  `Viewers` / `parse` / `file_active` in `viewers.rs`, `Gate::check` in `api.rs`, `decide` / `target` / `run_value` / `plist` /
+  `Viewers` / `parse` / `file_active` in `viewers.rs`, `Gate::check` in `api.rs`, `wanted` / `next_hold` / `Pressure` / `row` / `snapshot` in `downloads.rs`, `decide` / `target` / `run_value` / `plist` /
   `desktop_entry` / `swap_with` in `install.rs`, `verify` / `parse_manifest` / `unpack` in `update.rs`, `parse` in `pairing.rs`) and unit-test those.
   Signature tests use keys made in the test or the openssl fixture in `bridge/testdata/`; never a real key. Build zip fixtures in the test
   (`plugins::testzip`). Fetch tests run against an in-process `127.0.0.1` server; tests never bind `0.0.0.0` and
@@ -441,4 +449,10 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   install by hand.
 * Viewing leases: only through the bridge. In-page WebTorrent (no bridge) keeps seeding a finished file while
   the page is open; stopping it after the file is done was not verified between two browsers and is not done.
-  `warm`/`keep` downloads upload while they download (librqbit switches uploading per session only).
+  `warm`/`keep` downloads upload while they download (librqbit switches uploading per session only).* Stream first and "fetching now": unit-tested, and the panel run in headless Chrome against a fake bridge
+  only (1280 and 390 px: rows, pause, stop all, resume all). Never run against a real bridge: holds through
+  a restart, a second device's stream holding this page's queue, the peek queue waiting during a film,
+  pausing a watched film and resuming it from the theater, and starved warm/keep yielding. A page cached
+  from before 0.6 sends no `bg` flag, so its background resolves are not deferred. While a paused stream's
+  torrent still runs for another file, an open reader keeps up to 32 MiB of it arriving. Per-file rates are
+  estimated from progress. Without the bridge there is no panel; the page defers only its own peek queue.

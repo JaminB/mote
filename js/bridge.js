@@ -12,8 +12,13 @@ let cfg = null // { base, alive }
 const torrents = new Map()
 const latest = new Map() // info-hash -> its last events-stream entry, also for torrents this page has not opened
 const libListeners = new Set()
+const dlListeners = new Set()
+let dl = null // the last "fetching now" list (`_dl`), unchecked: js/downloads.js checks it
 // The library revision the events stream carries as `_lib`, present only when the bridge keeps a library.
 export const onLibrary = fn => { libListeners.add(fn); return () => libListeners.delete(fn) }
+// "fetching now" (bridge 0.6): every events message carries it as `_dl`; bridges before 0.6 never do.
+export const onDownloads = fn => { dlListeners.add(fn); return () => dlListeners.delete(fn) }
+export const downloads = () => (cfg?.alive && dl) || null
 
 export const active = () => !!cfg
 export const alive = () => !!cfg?.alive
@@ -50,6 +55,7 @@ export function probe () {
       latest.clear()
       for (const [hash, s] of Object.entries(all)) {
         if (hash === '_lib') { for (const fn of libListeners) fn(s); continue }
+        if (hash === '_dl') { dl = s; for (const fn of dlListeners) fn(s); continue }
         latest.set(hash, s)
         const t = torrents.get(hash); if (!t) continue
         t.numPeers = s.peers; t.downloadSpeed = s.down; t.uploadSpeed = s.up; t.downloaded = s.onDisk ?? s.have; t._fp = s.files
@@ -108,7 +114,8 @@ class BFile {
     return new ReadableStream({
       async start () {
         const r = await fetch(url, { headers: { Range: `bytes=${start}-${end}` }, signal: ctl.signal })
-        if (!r.ok) throw new Error('bridge responded ' + r.status)
+        // 503: a peek while a stream plays (stream first); the caller defers it
+        if (!r.ok) throw Object.assign(new Error('bridge responded ' + r.status), { status: r.status })
         reader = r.body.getReader()
       },
       async pull (c) { const { value, done } = await reader.read(); if (done) c.close(); else c.enqueue(value) },
@@ -117,21 +124,25 @@ class BFile {
   }
 }
 
-async function post (body) {
-  const r = await fetch(cfg.base + '/t', { method: 'POST', body })
-  if (!r.ok) throw new Error((await r.text()) || 'bridge responded ' + r.status)
+async function post (body, bg = false) {
+  const r = await fetch(cfg.base + '/t' + (bg ? '?bg=1' : ''), { method: 'POST', body })
+  if (!r.ok) throw Object.assign(new Error((await r.text()) || 'bridge responded ' + r.status), { status: r.status })
   return r.json()
 }
 
 // magnet string -> torrent object immediately (metadata arrives later, like WebTorrent)
 // .torrent bytes -> resolves once the bridge has parsed them (info-hash is unknown until then)
-export async function add (source) {
+// bg: a background read (the peek queue). While a stream plays the bridge answers 503; the torrent then
+// closes quietly with `deferred` set, instead of an error the user would see.
+export async function add (source, { bg = false } = {}) {
   if (typeof source === 'string') {
     const m = parseMagnet(source)
     if (!m) throw new Error('Not a magnet link')
     if (torrents.has(m.hash)) throw new Error('Cannot add duplicate torrent')
     const t = new BTorrent(m.hash); torrents.set(m.hash, t)
-    post(source).then(info => t.fill(info), e => t.emit('error', e))
+    post(source, bg).then(info => t.fill(info), e => {
+      if (bg && e.status === 503) { t.deferred = true; t.destroy() } else t.emit('error', e)
+    })
     return t
   }
   const info = await post(source)
@@ -161,6 +172,12 @@ export const info = () => call('/bridge')
 export const saveSettings = patch => call('/settings', json(patch))
 export const restart = () => call('/restart', { method: 'POST' })
 export const quit = () => call('/quit', { method: 'POST' })
+// "fetching now": the answer is the new list
+const hold = (op, hash, idx) => call(`/t/${hash}${idx == null ? '' : '/' + idx}/${op}`, { method: 'POST' })
+export const pauseDownload = (hash, idx) => hold('pause', hash, idx)
+export const resumeDownload = (hash, idx) => hold('resume', hash, idx)
+export const stopAll = () => call('/downloads/stop', { method: 'POST' })
+export const resumeAll = () => call('/downloads/resume', { method: 'POST' })
 // update.rs: answers at once with the run's state; GET /bridge follows it
 export const update = () => pcall('/update', { method: 'POST' })
 // a new token: every page pairs again (the bridge opens its new link on its own computer)

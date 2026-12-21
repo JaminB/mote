@@ -264,9 +264,12 @@ export function remoteLine ({ state, count = 0, bytes = 0, addr = '' }) {
 
 export const POLL = { watching: 30000, background: 120000 }
 
-/** Is a bridge's list due? last: ms of the last ask (0: never). Never while the page is hidden. */
-export function pollDue ({ now, last = 0, visible = true, watching = false }) {
-  if (!visible) return false
+/**
+ * Is a bridge's list due? last: ms of the last ask (0: never). Never while the page is hidden. busy: a stream
+ * is playing (stream first): then only the list the user is looking at is asked for.
+ */
+export function pollDue ({ now, last = 0, visible = true, watching = false, busy = false }) {
+  if (!visible || (busy && !watching)) return false
   if (!last) return true
   return now - last >= (watching ? POLL.watching : POLL.background)
 }

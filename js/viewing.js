@@ -33,6 +33,14 @@ export function leaseFor (players = []) {
   }
 }
 
+/**
+ * A file a player watches is still missing data: background work (covers, file details) waits.
+ * fractionOf(hash, idx) -> 0..1, or undefined when unknown (unknown counts as missing).
+ */
+export function streamingIncomplete (players, fractionOf) {
+  return leaseFor(players).watch.some(([h, i]) => !((fractionOf(h, i) ?? 0) >= 1))
+}
+
 const key = list => list.map(([h, i]) => h + ':' + i).sort().join(',')
 export const sameLease = (a, b) => !!a && !!b && key(a.watch) === key(b.watch) && key(a.idle) === key(b.idle)
 export const emptyLease = () => ({ watch: [], idle: [] })

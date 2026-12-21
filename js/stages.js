@@ -30,7 +30,8 @@ export const LABEL = {
   kept: 'from the kept file',
   idle: 'idle · fetches when played',
   checking: 'checking data on disk',
-  noNetwork: 'no network'
+  noNetwork: 'no network',
+  held: 'paused in the bridge'
 }
 
 // Warnings are fixed sentences (no running numbers) so the live region reads each once.
@@ -182,7 +183,9 @@ export function pipeline (s) {
  *          offline: the browser reports no network; only in-page WebTorrent is held back by that }
  * -> { tone: 'live' | 'wait' | 'off', text, notice: null | { text, hint } }
  */
-export function torrentLine ({ torrent = false, connecting = false, metadata = false, peers = 0, received = 0, waited = 0, mode = 'webrtc', state = null, offline = false } = {}) {
+export function torrentLine ({ torrent = false, connecting = false, metadata = false, peers = 0, received = 0, waited = 0, mode = 'webrtc', state = null, offline = false, held = false } = {}) {
+  // the user paused it under bridge: not a stall, nothing to warn about
+  if (held && torrent) return { tone: 'off', text: LABEL.held, notice: null }
   if (!torrent) return connecting ? { tone: 'wait', text: LABEL.starting, notice: null } : { tone: 'off', text: LABEL.offline, notice: null }
   // the bridge pauses a torrent with nothing to fetch: that is not "looking for peers", and no warning
   if (metadata && (state === 'paused' || state === 'unloaded')) return { tone: 'off', text: LABEL.idle, notice: null }

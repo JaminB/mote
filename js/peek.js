@@ -172,10 +172,27 @@ export function learnedFrom (r, m = {}) {
 export const PRIORITY = { added: 1, visible: 2 }
 
 /**
+ * Why background reading waits, if it does. video: a film plays in the theater; local: this page's own
+ * player is still missing data (viewing.js streamingIncomplete); bridge: the bridge's word for the same,
+ * over every page and device (downloads.js blocked: 'stream' | 'stopped' | null).
+ * -> null | 'theater' | 'stream' | 'stopped'
+ */
+export function holdReason ({ video = false, local = false, bridge = null } = {}) {
+  if (video) return 'theater'
+  if (bridge === 'stopped') return 'stopped'
+  if (local || bridge === 'stream') return 'stream'
+  return null
+}
+
+/** What run() throws when the bridge said to wait (503): the torrent goes back in the queue. */
+export const deferred = () => Object.assign(new Error('deferred'), { deferred: true })
+
+/**
  * The background queue: torrents to read, best first (on screen, then newest), `concurrency` at a
  * time, each at most once per visit and at most `max` in all. run(h) -> Promise does the work;
  * blocked() true holds every start back (a film is playing in the theater) and retries after
- * `wait` ms. enabled(): the user's setting.
+ * `wait` ms. enabled(): the user's setting. A run that rejects with `deferred: true` was not a try:
+ * it goes back with its priority, does not count against `max`, and the queue waits `wait` ms.
  */
 export function createPeekQueue ({ run, concurrency = 1, max = LIMITS.torrentsPerVisit, blocked = () => false, enabled = () => true, wait = 2000, timer = setTimeout } = {}) {
   const pending = new Map() // h -> { prio, at }
@@ -189,9 +206,15 @@ export function createPeekQueue ({ run, concurrency = 1, max = LIMITS.torrentsPe
   function pump () {
     while (running < concurrency && pending.size && started < max && enabled()) {
       if (blocked()) { if (!held) held = timer(() => { held = null; pump() }, wait); return }
-      const h = best()
+      const h = best(); const x = pending.get(h)
       pending.delete(h); tried.add(h); running++; started++
-      Promise.resolve().then(() => run(h)).catch(() => {}).finally(() => { running--; pump() })
+      // deferred (the bridge said a stream plays): not a try; back in the queue with its priority
+      Promise.resolve().then(() => run(h)).catch(err => {
+        if (!err?.deferred) return
+        tried.delete(h); started--
+        if (!pending.has(h)) pending.set(h, x)
+        if (!held) held = timer(() => { held = null; pump() }, wait)
+      }).finally(() => { running--; if (!held) pump() })
     }
   }
   return {

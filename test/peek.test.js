@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import {
   LIMITS, PeekLimit, meter, pieceCost, metered, imageType, needsPeek, wantsPeek, planTorrent, learnedFrom,
-  createPeekQueue, PRIORITY
+  createPeekQueue, PRIORITY, holdReason, deferred
 } from '../js/peek.js'
 
 const MiB = 1 << 20
@@ -265,4 +265,43 @@ describe('createPeekQueue', () => {
     await flush()
     expect(run).toHaveBeenCalledTimes(1)
   })
+  it('a deferred run goes back in the queue with its priority, not counted against max', async () => {
+    const timers = []
+    let defer = true
+    const run = vi.fn(async h => { if (defer && h === 'a') throw deferred() })
+    const q = createPeekQueue({ run, max: 2, timer: (fn, ms) => { timers.push([fn, ms]); return timers.length } })
+    q.add('a', 1, PRIORITY.visible); q.add('b', 9)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(run.mock.calls.map(c => c[0])).toEqual(['a'])
+    expect(q.tried('a')).toBe(false)
+    expect(q.started).toBe(0)
+    expect(q.has('a')).toBe(true)
+    expect(timers).toHaveLength(1)
+    expect(timers[0][1]).toBe(2000)
+    defer = false
+    timers[0][0]()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(run.mock.calls.map(c => c[0])).toEqual(['a', 'a', 'b'])
+    expect(q.started).toBe(2)
+  })
+  it('a deferred run does not duplicate an entry queued again meanwhile', async () => {
+    let q
+    const run = vi.fn(async h => { q.add(h, 7); throw deferred() })
+    q = createPeekQueue({ run, timer: () => 1 })
+    q.add('a', 1)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(q.size).toBe(1)
+    expect(run).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('holdReason', () => {
+  it.each([
+    [{}, null],
+    [undefined, null],
+    [{ video: true, bridge: 'stopped' }, 'theater'],
+    [{ bridge: 'stopped', local: true }, 'stopped'],
+    [{ local: true }, 'stream'],
+    [{ bridge: 'stream' }, 'stream']
+  ])('%o -> %s', (o, r) => expect(holdReason(o)).toBe(r))
 })

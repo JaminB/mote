@@ -279,3 +279,18 @@ describe('storageNote', () => {
     expect(storageNote({ bridge: true })).toMatch(/stays in the bridge cache/)
   })
 })
+
+describe('held files (paused under bridge)', () => {
+  it('state, words and the resume action', () => {
+    const w = fileState({ length: 100, have: 40, mode: 'warm', held: true })
+    expect(w.held).toBe(true)
+    expect(fileWords(w).detail).toBe('40% · 40 B of 100 B · paused')
+    expect(fileActions(w).map(a => a.id)).toEqual(['resume', 'keep', 'stopWarm'])
+    expect(fileActions(w)[0]).toMatchObject({ mode: null, label: 'resume' })
+    const s = fileState({ length: 100, have: 40, held: true })
+    expect(fileWords(s).detail).toBe('40% · 40 B of 100 B · paused')
+    expect(fileState({ length: 100, have: 100, held: true }).held).toBe(false)
+    expect(fileState({ length: 100, held: 'yes' }).held).toBe(false)
+    expect(fileActions(fileState({ length: 100, have: 40 })).map(a => a.id)).toEqual(['warm', 'keep'])
+  })
+})
