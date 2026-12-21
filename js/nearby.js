@@ -18,7 +18,7 @@ const addr = v => {
   const m = typeof v === 'string' && /^([\d.]{7,15}):\d{4,5}$/.exec(v)
   return m && ip(m[1]) ? v : null
 }
-const STATES = ['wait', 'yes', 'no', 'timeout', 'silent', 'gone', 'busy', 'bad', 'full', 'error']
+const STATES = ['wait', 'yes', 'no', 'off', 'timeout', 'silent', 'gone', 'busy', 'bad', 'full', 'error']
 
 /** The first `max` entries of a list that `read` accepts. */
 function each (json, key, max, read) {
@@ -155,6 +155,7 @@ export function outWords ({ state, name, code }) {
       ? { text: `Waiting for ${name} to allow it · code ${code}`, note: `Check that ${name} shows the same code.`, act: 'cancel' }
       : { text: `Asking ${name}…`, note: '', act: 'cancel' }
     case 'no': return { text: `${name} said no.`, note: '', act: null }
+    case 'off': return again(`${name} isn’t taking requests right now.`)
     case 'timeout': return again(`No answer from ${name}. Mote has to be open there.`)
     case 'silent': return again(`${name} stopped answering.`)
     case 'gone': return again(`${name} restarted.`)

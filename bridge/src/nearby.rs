@@ -1084,7 +1084,10 @@ pub enum Step {
     Wait,
     /// Allowed, and proven by a tag only the host can make.
     Yes(String),
+    /// Denied or blocked.
     No,
+    /// It takes no requests now (turned off, hidden, or another network): nobody said no.
+    Off,
     /// The host restarted: its key is another one.
     Gone,
     Busy,
@@ -1149,7 +1152,7 @@ impl Asker {
             409 => return Step::Gone,
             429 if committed => return Step::Wait,
             429 => return Step::Busy,
-            404 if !committed => return Step::No,
+            404 if !committed => return Step::Off,
             _ => return Step::Silent,
         }
         if v.get("v") != Some(&json!(1)) {
@@ -1231,6 +1234,7 @@ pub fn next_state(step: &Step, missed: &mut u32, waited_ms: u64) -> &'static str
     match step {
         Step::Yes(_) => "yes",
         Step::No => "no",
+        Step::Off => "off",
         Step::Gone => "gone",
         Step::Busy => "busy",
         Step::Bad | Step::Reveal => "bad",
@@ -2796,7 +2800,7 @@ mod tests {
         assert_eq!(turn(&mut n, &mut a, 2000, "192.168.1.33"), Step::Yes(pid));
         assert_eq!(turn(&mut n, &mut b, 2000, "192.168.1.44"), Step::Silent);
         let mut c = asker(&n);
-        assert_eq!(turn(&mut n, &mut c, 2000, "192.168.1.55"), Step::No);
+        assert_eq!(turn(&mut n, &mut c, 2000, "192.168.1.55"), Step::Off);
     }
 
     /// An ask of ours as `POST /nearby/ask` lists it.
@@ -2966,13 +2970,13 @@ mod tests {
     fn no_knock_gets_in_when_requests_are_off_hidden_or_from_elsewhere() {
         let mut n = host();
         let mut a = asker(&n);
-        assert_eq!(turn(&mut n, &mut a, 0, "192.168.2.33"), Step::No);
-        assert_eq!(turn(&mut n, &mut a, 0, "100.101.102.103"), Step::No);
+        assert_eq!(turn(&mut n, &mut a, 0, "192.168.2.33"), Step::Off);
+        assert_eq!(turn(&mut n, &mut a, 0, "100.101.102.103"), Step::Off);
         n.data.asks = false;
-        assert_eq!(turn(&mut n, &mut a, 0, "192.168.1.33"), Step::No);
+        assert_eq!(turn(&mut n, &mut a, 0, "192.168.1.33"), Step::Off);
         n.data.asks = true;
         n.data.visible = false;
-        assert_eq!(turn(&mut n, &mut a, 0, "192.168.1.33"), Step::No);
+        assert_eq!(turn(&mut n, &mut a, 0, "192.168.1.33"), Step::Off);
         n.data.visible = true;
         assert_eq!(turn(&mut n, &mut a, 0, "192.168.1.33"), Step::Reveal);
         assert_eq!(turn(&mut n, &mut a, 1, "192.168.1.33"), Step::Wait);
@@ -2995,7 +2999,7 @@ mod tests {
         );
         assert_eq!(a.step(200, &yes), Step::Bad, "before anything was opened");
         assert_eq!(a.step(429, &Value::Null), Step::Busy);
-        assert_eq!(a.step(404, &Value::Null), Step::No);
+        assert_eq!(a.step(404, &Value::Null), Step::Off);
         assert_eq!(a.step(500, &Value::Null), Step::Silent);
         assert_eq!(a.step(409, &json!({"state":"gone"})), Step::Gone);
         assert_eq!(a.step(200, &json!({"v":2,"state":"no"})), Step::Bad);
@@ -3026,6 +3030,8 @@ mod tests {
         let mut missed = 0;
         let mut s = |x: Step, t: u64| next_state(&x, &mut missed, t);
         assert_eq!(s(Step::Wait, 1000), "wait");
+        assert_eq!(s(Step::No, 1000), "no");
+        assert_eq!(s(Step::Off, 1000), "off");
         assert_eq!(s(Step::Silent, 1000), "wait");
         assert_eq!(s(Step::Silent, 1000), "wait");
         assert_eq!(

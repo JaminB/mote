@@ -1248,7 +1248,7 @@ Tailscale. `m = HMAC(HMAC(S, "req"), "list\n{pid}\n{n}\n{etag or empty}")`, chec
 - `net.here`: the home network this machine is on now (`null`: none); `allowed`: visible there.
 - `asking`: requests for the owner, oldest first. `clash`: an allowed bridge or another request has the same name.
   `held`: addresses turned away by the limits in the last 2 minutes.
-- `out`: asks of this bridge. `state` is `wait`, `yes` (then `remote` is the new bridge's id), `no`, `timeout`, `silent` (three polls without
+- `out`: asks of this bridge. `state` is `wait`, `yes` (then `remote` is the new bridge's id), `no` (denied or blocked), `off` (it takes no requests now: `404` to the first knock), `timeout`, `silent` (three polls without
   an answer), `gone` (restarted), `busy`, `bad`, `full` (8 bridges remembered) or `error` (could not be saved, or this bridge failed). After 10 minutes no answer is `timeout`, also when the
   other bridge no longer knows the request.
 - `{"available": false}` without a data directory; the other routes then answer `409`.

@@ -79,6 +79,7 @@ describe('searches and asks', () => {
   it.each([
     ['wait', 'Waiting for DESK-PC to allow it · code 4827', 'cancel'],
     ['no', 'DESK-PC said no.', null],
+    ['off', 'DESK-PC isn’t taking requests right now.', 'ask'],
     ['timeout', 'No answer from DESK-PC. Mote has to be open there.', 'ask'],
     ['silent', 'DESK-PC stopped answering.', 'ask'],
     ['gone', 'DESK-PC restarted.', 'ask'],
@@ -136,7 +137,7 @@ describe('nearbyRows', () => {
     const remotes = [{ id: 'a1b2c3d4', addr: '192.168.1.20:6683' }]
     const out = state => [checkOut(ask({ state }))]
     expect(row({ remotes, out: out('wait') })[0]).toMatchObject({ state: 'wait', act: 'cancel' })
-    for (const st of ['no', 'timeout', 'silent', 'gone', 'busy', 'bad', 'full', 'error']) {
+    for (const st of ['no', 'off', 'timeout', 'silent', 'gone', 'busy', 'bad', 'full', 'error']) {
       expect(row({ remotes, out: out(st) })[0]).toMatchObject({ state: 'known', act: 'open', id: 'a1b2c3d4' })
       expect(row({ remotes, out: out(st), revoked: new Set(['a1b2c3d4']) })[0].state).toBe(st)
     }
