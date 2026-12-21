@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
-  parseJoin, joinLink, isPrivate, cleanName, shortName, checkListing, LIST_LIMITS, entryOf, shelves, statusOf,
+  parseJoin, joinLink, linkBase, shareLink, joinTries, linkNote, isPrivate, cleanName, shortName, checkListing, LIST_LIMITS, entryOf, shelves, statusOf,
   stateWords, joinError, joinDone, shareLine, diskShareLine, linkLine, remoteLine, pollDue, POLL, TEXT, STATE_DOT, PIVOT_OFF
 } from '../js/remotes.js'
 import { SHARED_MAX } from '../js/routes.js'
@@ -50,6 +50,57 @@ describe('parseJoin', () => {
   })
 })
 
+describe('links with two addresses', () => {
+  const TS = '100.101.102.103'
+  const dual = { ...J, alt: TS }
+  it('round-trips, also in a sentence', () => {
+    const link = joinLink('https://example.org/mote/', dual)
+    expect(link).toBe('https://example.org/mote/#j=' + CODE + '-' + TS)
+    expect(parseJoin(link)).toEqual(dual)
+    expect(parseJoin(`open ${link}. Thanks`)).toEqual(dual)
+    expect(parseJoin(CODE + '-' + J.ip)).toEqual(J)
+  })
+  it('refuses a public address, and never reads half of one', () => {
+    expect(parseJoin(CODE + '-203.0.113.7')).toBe(null)
+    expect(parseJoin(CODE + '-100.101.102.1034')).toEqual(J)
+    expect(parseJoin(CODE + '-100.101.102.103.4')).toEqual(J)
+    expect(parseJoin(CODE + '-desk')).toEqual(J)
+  })
+  it('a page of 0.6 reads the first address and ignores the rest', () => {
+    const octet = '(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)'
+    const old = new RegExp(`(?:^|[^0-9A-Za-z.])(${octet}\\.${octet}\\.${octet}\\.${octet})\\.(\\d{4,5})\\.([0-9a-f]{32})(?![0-9A-Za-z])`)
+    expect(old.exec(' ' + CODE + '-' + TS).slice(1)).toEqual([J.ip, '6683', KEY])
+  })
+  it('gives a bridge both, one before 0.7 each in turn', () => {
+    expect(joinTries(dual, true)).toEqual([dual])
+    expect(joinTries(J, false)).toEqual([J])
+    expect(joinTries(dual, false)).toEqual([J, { ...J, ip: TS }])
+    expect(joinTries(dual, false).some(x => 'alt' in x)).toBe(false)
+  })
+  it('names every address this bridge has', () => {
+    const at = 'https://example.org/'
+    expect(shareLink(at, { addr: J.ip, port: 6683 }, KEY)).toBe(at + '#j=' + CODE)
+    expect(shareLink(at, { addr: J.ip, tailscale: TS, port: 6683 }, KEY)).toBe(at + '#j=' + CODE + '-' + TS)
+    expect(shareLink(at, { addr: null, tailscale: TS, port: 6683 }, KEY)).toBe(at + `#j=${TS}.6683.${KEY}`)
+    expect(shareLink(at, { addr: null, tailscale: null, port: 6683 }, KEY)).toBe(null)
+    expect(shareLink(at, null, KEY)).toBe(null)
+  })
+  it('opens the public page when this one is served from here', () => {
+    const loc = u => new URL(u)
+    const site = 'https://example.org/mote'
+    for (const u of ['http://127.0.0.1:8000/', 'http://localhost:8000/x', 'http://192.168.1.20:8000/', 'http://[::1]:8000/']) expect(linkBase(loc(u), site)).toBe(site + '/')
+    expect(linkBase(loc('https://fork.example/mote/'), site)).toBe('https://fork.example/mote/')
+    for (const bad of [undefined, 'http://127.0.0.1:8000', 'javascript:1', 7]) expect(linkBase(loc('http://127.0.0.1:8000/'), bad)).toBe('http://127.0.0.1:8000/')
+  })
+  it('says where a link works', () => {
+    expect(linkNote({ addr: J.ip, tailscale: TS })).toBe('A link works without asking, on this network and over Tailscale (100.101.102.103) for people on your tailnet or who you shared this computer with. Anyone who has it can see the list until you revoke it.')
+    expect(linkNote({ addr: J.ip, tailscale: null })).toBe('A link works without asking, on this network only. Anyone who has it can see the list until you revoke it.')
+    expect(linkNote({ addr: null, tailscale: TS })).toContain('over Tailscale only, for people on your tailnet')
+    expect(linkNote({ addr: J.ip })).toBe(TEXT.linkNote)
+    expect(linkNote(null)).toBe(TEXT.linkNote)
+  })
+})
+
 describe('names and addresses', () => {
   it('knows RFC 1918 and CGNAT/Tailscale', () => {
     for (const ip of ['10.0.0.1', '172.16.0.1', '172.31.255.255', '192.168.1.20', '100.64.0.1', '100.127.255.254']) expect(isPrivate(ip)).toBe(true)
@@ -64,6 +115,8 @@ describe('names and addresses', () => {
     expect(cleanName('a\nb\u0007c\u0085')).toBe('abc')
     expect(cleanName('x'.repeat(40))).toHaveLength(32)
     expect(cleanName(null)).toBe('')
+    expect(cleanName('an\u202ena\u200b-\u2066lap\u00adtop\u2028\ufeff\u{e0041}')).toBe('anna-laptop')
+    expect(cleanName('Büro 2 – 書斎')).toBe('Büro 2 – 書斎')
     expect(shortName('desk-pc')).toBe('desk-pc')
     expect(shortName('a-very-long-bridge-name')).toBe('a-very-long-bri…')
     expect([...shortName('a-very-long-bridge-name')]).toHaveLength(16)
@@ -198,6 +251,9 @@ describe('states and words', () => {
     expect(stateWords('online', { name: 'desk-pc' })).toEqual({ row: 'no torrents yet', view: 'desk-pc has no torrents yet.' })
     expect(stateWords('offline', { name: 'attic', addr: '10.0.0.4:6683' }).view).toBe('attic is not answering at 10.0.0.4:6683. It may be off, on another network, or have a new address.')
     expect(stateWords('revoked', { name: 'x' }).view).toBe('x no longer accepts this link. Ask for a new one.')
+    expect(stateWords('revoked', { name: 'x', via: 'nearby' }).view).toBe('x no longer allows this computer.')
+    expect(stateWords('offline', { name: 'x', via: 'nearby' })).toMatchObject({ view: 'x is not answering. It may be off or on another network.', hint: 'If it has a new address on this network, open bridges: it is found again by itself.' })
+    expect(remoteLine({ state: 'revoked', via: 'nearby', addr: '10.0.0.2:1' })).toBe('no longer allowed · 10.0.0.2')
     expect(stateWords().row).toBe('unexpected answer')
     expect(PIVOT_OFF.has('online')).toBe(false)
     expect(PIVOT_OFF.has('offline')).toBe(true)
@@ -227,6 +283,8 @@ describe('states and words', () => {
     expect(shareLine({ available: true, on: false })).toBe(TEXT.shareOff)
     expect(shareLine({ available: true, on: true, torrents: 42 })).toContain('the 42 torrents this bridge knows: names, file lists, magnet links. Never the files.')
     expect(shareLine({ available: true, on: true })).toContain('0 torrents')
+    expect(shareLine({ available: true, on: true, torrents: 12 }, true)).toBe('On. Bridges you allow can see the 12 torrents this bridge knows: names, file lists, magnet links. Never the files.')
+    expect(shareLine({ available: true, on: true, torrents: 12 })).toContain('Bridges with a link')
     expect(diskShareLine(null)).toBe(null)
     expect(diskShareLine({ share: { available: false } })).toBe(null)
     expect(diskShareLine({ share: { available: true, on: false } })).toEqual({ text: 'sharing: off · ', link: 'share this bridge’s list' })

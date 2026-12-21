@@ -1,0 +1,209 @@
+import { describe, it, expect } from 'vitest'
+import {
+  checkNearby, checkFound, checkOut, nearbyLine, nearbyRows, outWords, emptyLine, pairLine, blockedLine, promptOf,
+  pressOk, PRESS_AFTER, answerError, askError, searchDue, SEARCH, TEXT
+} from '../js/nearby.js'
+
+const A = 'aaaaaaaaaaaaaaaa'; const B = 'bbbbbbbbbbbbbbbb'
+const request = (over = {}) => ({ rid: 'a1b2c3d4', name: 'anna-laptop', ip: '192.168.1.33', code: '4827', left: 500, clash: false, ...over })
+const ask = (over = {}) => ({ id: '00000001', bid: A, name: 'DESK-PC', addr: '192.168.1.20:6683', code: '4827', state: 'wait', left: 500, remote: null, ...over })
+const answer = (over = {}) => ({
+  available: true,
+  name: 'DESK-PC',
+  visible: true,
+  asks: true,
+  net: { here: '192.168.1.0/24', allowed: true },
+  port: true,
+  held: 0,
+  pairs: [{ pid: 'p3f9c0a6', name: 'anna-laptop', ip: '192.168.1.33', made: 5, used: 9, from: '100.101.102.103' }],
+  blocked: [{ bid: B, name: 'x', at: 7 }],
+  asking: [request()],
+  out: [ask()],
+  ...over
+})
+const model = over => checkNearby(answer(over))
+
+describe('checkNearby', () => {
+  it('reads what the bridge says', () => {
+    expect(model()).toEqual({
+      name: 'DESK-PC',
+      visible: true,
+      asks: true,
+      here: true,
+      allowed: true,
+      port: true,
+      held: 0,
+      pairs: [{ pid: 'p3f9c0a6', name: 'anna-laptop', ip: '192.168.1.33', made: 5, used: 9, from: '100.101.102.103' }],
+      blocked: [{ bid: B, name: 'x', at: 7 }],
+      asking: [{ rid: 'a1b2c3d4', name: 'anna-laptop', ip: '192.168.1.33', code: '4827', clash: false }],
+      out: [{ id: '00000001', bid: A, name: 'DESK-PC', addr: '192.168.1.20:6683', code: '4827', state: 'wait', remote: null }]
+    })
+  })
+  it('is null for a bridge that does not do this', () => {
+    for (const v of [null, 7, [], {}, { available: false }, JSON.parse('{"__proto__":{"available":true}}')]) expect(checkNearby(v)).toBe(null)
+  })
+  it('stands anything missing or odd', () => {
+    expect(checkNearby({ available: true })).toEqual({ name: '', visible: false, asks: false, here: false, allowed: false, port: false, held: 0, pairs: [], blocked: [], asking: [], out: [] })
+    expect(model({ name: 7, net: [], held: -1, visible: 1, pairs: {}, blocked: 'x' })).toMatchObject({ name: '', here: false, held: 0, visible: false, pairs: [], blocked: [] })
+  })
+  it('leaves out requests it could not show honestly', () => {
+    const bad = [null, 7, request({ rid: '../x' }), request({ code: '48' }), request({ code: 4827 }), request({ ip: '203.0.113.7' }), request({ ip: null })]
+    expect(model({ asking: bad.slice(0, 4) }).asking).toEqual([])
+    expect(model({ asking: bad.slice(3) }).asking).toEqual([])
+    expect(model({ asking: Array.from({ length: 9 }, () => request()) }).asking).toHaveLength(4)
+    expect(model({ pairs: [{ pid: 'x' }], blocked: [{ bid: 'x' }], out: [ask({ id: 'x' }), ask({ bid: 'x' }), ask({ addr: 'evil.example:1' }), ask({ addr: '203.0.113.7:6683' })] })).toMatchObject({ pairs: [], blocked: [], out: [] })
+  })
+  it('cleans names and falls back to the address', () => {
+    expect(model({ asking: [request({ name: 'an\u202ena\u200b' })] }).asking[0].name).toBe('anna')
+    expect(model({ asking: [request({ name: '\u200b' })] }).asking[0].name).toBe('192.168.1.33')
+    expect(model({ asking: [request({ name: null })] }).asking[0].name).toBe('192.168.1.33')
+    expect(model({ asking: [request({ name: 'x'.repeat(5000) })] }).asking[0].name).toHaveLength(32)
+    expect(model({ blocked: [{ bid: B }] }).blocked[0]).toEqual({ bid: B, name: 'unknown', at: 0 })
+  })
+})
+
+describe('searches and asks', () => {
+  it('reads what a search found', () => {
+    const f = { bid: A, name: 'DESK-PC', addr: '192.168.1.20:6683', known: null }
+    expect(checkFound({ found: [f, { ...f, bid: 'x' }, { ...f, addr: '203.0.113.7:6683' }, { ...f, known: '../' }] })).toEqual([f, f])
+    expect(checkFound({ found: Array.from({ length: 40 }, () => f) })).toHaveLength(16)
+    expect(checkFound({ found: [{ ...f, name: '', known: 'a1b2c3d4' }] })).toEqual([{ ...f, name: '192.168.1.20', known: 'a1b2c3d4' }])
+    for (const v of [null, [], {}, { found: 7 }]) expect(checkFound(v)).toEqual([])
+  })
+  it('reads the answer to an ask', () => {
+    expect(checkOut(ask())).toMatchObject({ id: '00000001', state: 'wait', code: '4827' })
+    expect(checkOut(ask({ state: 'surprise', code: 'x' }))).toMatchObject({ state: 'bad', code: null })
+    expect(checkOut(null)).toBe(null)
+    expect(checkOut({})).toBe(null)
+  })
+  it.each([
+    ['wait', 'Waiting for DESK-PC to allow it · code 4827', 'cancel'],
+    ['no', 'DESK-PC said no.', null],
+    ['timeout', 'No answer from DESK-PC. Mote has to be open there.', 'ask'],
+    ['silent', 'DESK-PC stopped answering.', 'ask'],
+    ['gone', 'DESK-PC restarted.', 'ask'],
+    ['busy', 'DESK-PC has too many requests right now. Try again in a few minutes.', null],
+    ['full', 'This bridge already remembers 8 others. Remove one first.', null],
+    ['error', 'This bridge could not save the connection.', 'ask'],
+    ['bad', 'DESK-PC sent an answer this page cannot read.', 'ask']
+  ])('%s: %s', (state, text, act) => {
+    const w = outWords({ state, name: 'DESK-PC', code: '4827' })
+    expect(w).toMatchObject({ text, act })
+    expect(w.note).toBe(state === 'wait' ? 'Check that DESK-PC shows the same code.' : '')
+  })
+  it('shows no code before there is one', () => expect(outWords({ state: 'wait', name: 'x', code: null })).toEqual({ text: 'Asking x…', note: '', act: 'cancel' }))
+
+  it.each([
+    [409, 'this bridge already remembers 8 others; remove one first', 'remembers 8 others. Remove one'],
+    [409, 'turned off in the bridge settings', 'turned off in this bridge’s settings'],
+    [429, 'x', 'Two bridges are being asked already'],
+    [404, 'x', 'DESK-PC is not on this network any more.'],
+    [500, 'disk full', 'disk full'],
+    [0, '', 'did not answer']
+  ])('asking failed %s %s', (s, e, words) => expect(askError(s, e, 'DESK-PC').text).toContain(words))
+  it('looks anew when the search is out of date', () => {
+    expect(askError(404).again).toBe(true)
+    expect(askError(429).again).toBe(undefined)
+  })
+})
+
+describe('nearbyRows', () => {
+  const found = [{ bid: A, name: 'DESK-PC', addr: '192.168.1.20:6683', known: null }]
+  const row = over => nearbyRows({ found, ...over })
+  it('offers to ask', () => {
+    expect(row()).toEqual([{ bid: A, name: 'DESK-PC', addr: '192.168.1.20', state: 'found', text: '', note: '', act: 'ask', id: null }])
+    expect(nearbyRows({})).toEqual([])
+  })
+  it('opens one that is connected, by its id or a link to its address', () => {
+    const remotes = [{ id: 'a1b2c3d4', addr: '192.168.1.20:6683' }]
+    expect(row({ remotes })[0]).toMatchObject({ state: 'known', text: 'connected', act: 'open', id: 'a1b2c3d4' })
+    const moved = [{ id: 'a1b2c3d4', addr: '192.168.1.9:6683' }]
+    expect(row({ remotes: moved })[0].act).toBe('ask')
+    expect(nearbyRows({ found: [{ ...found[0], known: 'a1b2c3d4' }], remotes: moved })[0].act).toBe('open')
+    expect(nearbyRows({ found: [{ ...found[0], known: 'a1b2c3d4' }] })[0].act).toBe('ask') // removed since
+    expect(row({ remotes, revoked: new Set(['a1b2c3d4']) })[0].act).toBe('ask') // it no longer lets us in
+  })
+  it('follows an ask, also when the last search missed the bridge', () => {
+    expect(row({ starting: A })[0]).toMatchObject({ state: 'wait', text: 'Asking DESK-PC…', act: null })
+    const out = [checkOut(ask())]
+    expect(row({ out })[0]).toMatchObject({ state: 'wait', act: 'cancel', id: '00000001' })
+    expect(nearbyRows({ out })).toHaveLength(1)
+    expect(nearbyRows({ out: [checkOut(ask({ state: 'no' }))] })).toEqual([])
+    expect(row({ out: [checkOut(ask({ state: 'timeout' }))] })[0]).toMatchObject({ state: 'timeout', act: 'ask', id: null })
+    expect(row({ out: [checkOut(ask({ state: 'yes', remote: 'a1b2c3d4' }))] })[0].state).toBe('found')
+  })
+  it('says it looks, and what to do when two searches found nothing', () => {
+    expect(emptyLine(0, 0)).toBe(TEXT.looking)
+    expect(emptyLine(0, 1)).toBe(TEXT.looking)
+    expect(emptyLine(0, 2)).toBe(TEXT.nothing)
+    expect(emptyLine(1, 2)).toBe('')
+  })
+})
+
+describe('searchDue', () => {
+  const t = 1e6
+  it('every 5 s for a minute, then every 15', () => {
+    expect(searchDue({ now: t, opened: t })).toBe(true)
+    expect(searchDue({ now: t + SEARCH.soon, opened: t, last: t })).toBe(true)
+    expect(searchDue({ now: t + SEARCH.soon - 1, opened: t, last: t })).toBe(false)
+    const late = t + SEARCH.eager
+    expect(searchDue({ now: late, opened: t, last: late - SEARCH.soon })).toBe(false)
+    expect(searchDue({ now: late, opened: t, last: late - SEARCH.later })).toBe(true)
+  })
+  it('never hidden, twice at once, or when turned off', () => {
+    for (const no of [{ visible: false }, { busy: true }, { off: true }]) expect(searchDue({ now: t, opened: t, ...no })).toBe(false)
+  })
+})
+
+describe('the owner’s side', () => {
+  it.each([
+    [{}, 'Visible as DESK-PC. Bridges here can ask; you allow or deny.', 'hide', { visible: false }],
+    [{ name: '' }, 'Visible by its address. Bridges here can ask; you allow or deny.', 'hide', { visible: false }],
+    [{ visible: false }, 'Hidden. Bridges here cannot find this computer.', 'let them find it', { here: true }],
+    [{ net: { here: '10.0.0.0/24', allowed: false } }, 'Not visible on this network.', 'make visible here', { here: true }],
+    [{ asks: false }, 'Not taking requests.', 'take requests', { asks: true }]
+  ])('%j', (over, text, label, change) => expect(nearbyLine(model(over))).toEqual({ text, act: { label, change } }))
+  it('offers nothing it cannot do', () => {
+    expect(nearbyLine(model({ port: false }))).toEqual({ text: 'Another program uses the discovery port, so this bridge cannot be found. Links still work.', act: null })
+    expect(nearbyLine(model({ net: { here: null, allowed: false } })).act).toBe(null)
+  })
+  it('words the lists', () => {
+    const made = new Date(2026, 11, 21, 12).getTime() / 1000
+    const p = { name: 'anna-laptop', ip: '192.168.1.33', made, used: made, from: '192.168.1.33' }
+    expect(pairLine(p, made + 120)).toBe('192.168.1.33 · allowed 21 Dec · last asked 2 min ago')
+    expect(pairLine({ ...p, from: '100.101.102.103' }, made)).toBe('192.168.1.33 · allowed 21 Dec · last asked just now from 100.101.102.103')
+    expect(pairLine({ ...p, used: 0 }, made)).toBe('192.168.1.33 · allowed 21 Dec')
+    expect(blockedLine({ at: made })).toBe('blocked 21 Dec')
+    expect(TEXT.removeAsk('anna')).toBe('remove anna?')
+    expect(TEXT.allowedToast('anna')).toBe('anna can see this bridge’s list')
+    expect(TEXT.blockedToast('anna')).toBe('anna is blocked')
+    expect(TEXT.connected('DESK-PC')).toBe('Connected to DESK-PC')
+  })
+})
+
+describe('promptOf', () => {
+  it('asks about one request, with its address and code', () => {
+    expect(promptOf(model())).toEqual({
+      rid: 'a1b2c3d4', name: 'anna-laptop', title: 'anna-laptop wants to see this bridge’s list', ip: '192.168.1.33', code: '4827', check: 'check that it shows the same code', clash: '', count: '', held: false
+    })
+  })
+  it('counts several, warns of a name used twice and of requests held back', () => {
+    const p = promptOf(model({ asking: [request({ clash: true }), request({ rid: 'ffffffff', name: 'b' })], held: 2 }))
+    expect(p).toMatchObject({ name: 'anna-laptop', count: '1 of 2', clash: 'Another device already uses this name.', held: true })
+  })
+  it('waits while a video fills the screen, and when nobody asks', () => {
+    expect(promptOf(model(), { fullscreen: true })).toBe(null)
+    expect(promptOf(model({ asking: [] }))).toBe(null)
+    expect(promptOf(null)).toBe(null)
+  })
+  it('does not take a press meant for the request before', () => {
+    expect(pressOk(1000, 1000 + PRESS_AFTER - 1)).toBe(false)
+    expect(pressOk(1000, 1000 + PRESS_AFTER)).toBe(true)
+  })
+  it('says why an answer did not count', () => {
+    expect(answerError(404, 'that request is gone')).toBe('That request is over.')
+    expect(answerError(409, 'at most 16 bridges can be allowed; remove one first')).toBe(TEXT.allowFull)
+    expect(answerError(500, 'saving nearby.json: x')).toBe('saving nearby.json: x')
+    expect(answerError(0)).toBe('The bridge did not answer.')
+  })
+})
