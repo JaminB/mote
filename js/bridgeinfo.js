@@ -94,7 +94,7 @@ const FIELDS = {
   peerLimit: { label: 'peers per torrent', kind: 'count', unit: '', empty: 'default', help: '' },
   lan: { label: 'lan mode', kind: 'toggle', help: 'Lets phones and other devices on this network use the bridge with its link. Anyone on the network who has the link can drive it.' },
   fetch: { label: 'plugin requests', kind: 'toggle', help: 'Plugins may reach the sites they declared through the bridge (needed for most search plugins).' },
-  discover: { label: 'find devices', kind: 'toggle', help: 'Plugins may look for TVs and speakers on this network.' },
+  discover: { label: 'find devices', kind: 'toggle', help: 'Finds other bridges on this network. Plugins may look for TVs and speakers on it.' },
   autostart: { label: 'start at login', kind: 'toggle', help: 'The bridge starts with this computer, in the background.' }
 }
 const LOCKED = { lan: 'set by --lan when the bridge was started', cacheLimit: 'set by --cache-limit when the bridge was started', autostart: 'needs the installed bridge' }

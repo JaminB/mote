@@ -14,11 +14,14 @@ const torrents = new Map()
 const latest = new Map() // info-hash -> its last events-stream entry, also for torrents this page has not opened
 const libListeners = new Set()
 const dlListeners = new Set()
+const askListeners = new Set()
 let dl = null // the last "fetching now" list (`_dl`), unchecked: js/downloads.js checks it
 // The library revision the events stream carries as `_lib`, present only when the bridge keeps a library.
 export const onLibrary = fn => { libListeners.add(fn); return () => libListeners.delete(fn) }
 // "fetching now" (bridge 0.6): every events message carries it as `_dl`; bridges before 0.6 never do.
 export const onDownloads = fn => { dlListeners.add(fn); return () => dlListeners.delete(fn) }
+// How many bridges nearby ask for access (`_ask`, bridge 0.7); 0 when the bridge stops answering.
+export const onAsk = fn => { askListeners.add(fn); return () => askListeners.delete(fn) }
 export const downloads = () => (cfg?.alive && dl) || null
 
 export const active = () => !!cfg
@@ -47,6 +50,7 @@ export function probe () {
       clearTimeout(timer)
       if (!cfg) { es.close(); resolve(false) } else {
         cfg.alive = false
+        for (const fn of askListeners) fn(0)
         for (const t of torrents.values()) t.emit('bridge-lost')
       }
     }
@@ -57,6 +61,7 @@ export function probe () {
       for (const [hash, s] of Object.entries(all)) {
         if (hash === '_lib') { for (const fn of libListeners) fn(s); continue }
         if (hash === '_dl') { dl = s; for (const fn of dlListeners) fn(s); continue }
+        if (hash === '_ask') { for (const fn of askListeners) fn(Number(s) || 0); continue }
         latest.set(hash, s)
         const t = torrents.get(hash); if (!t) continue
         t.numPeers = s.peers; t.downloadSpeed = s.down; t.uploadSpeed = s.up; t.downloaded = s.onDisk ?? s.have; t._fp = s.files
@@ -253,7 +258,7 @@ export const plugins = {
 const jbody = (method, body) => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
 export const remotes = {
   list: () => pcall('/remotes').then(r => Array.isArray(r?.remotes) ? r.remotes : []),
-  add: ({ ip, port, key, name }) => pcall('/remotes', jbody('POST', { ip, port, key, name })),
+  add: ({ ip, port, key, name, alt }) => pcall('/remotes', jbody('POST', { ip, port, key, name, ...(alt && { alt }) })),
   rename: (id, name) => pcall('/remotes/' + encodeURIComponent(id), jbody('PUT', { name })),
   remove: id => call('/remotes/' + encodeURIComponent(id), { method: 'DELETE' }),
   // the other bridge's list, as JSON: js/remotes.js checkListing() reads it as a stranger's data
@@ -264,4 +269,15 @@ export const share = {
   set: on => pcall('/share', jbody('PUT', { on: !!on })),
   newLink: () => pcall('/share/links', { method: 'POST' }),
   revoke: id => call('/share/links/' + encodeURIComponent(id), { method: 'DELETE' })
+}
+// Bridges on the same network (bridge/API.md, "Bridges nearby"): js/nearby.js reads and words the answers.
+export const nearby = {
+  get: () => pcall('/nearby'),
+  set: change => pcall('/nearby', jbody('PUT', change)),
+  search: () => pcall('/nearby/search', { method: 'POST' }),
+  ask: bid => pcall('/nearby/ask', jbody('POST', { bid })),
+  cancel: id => call('/nearby/ask/' + encodeURIComponent(id), { method: 'DELETE' }),
+  answer: (rid, allow, block) => pcall('/nearby/answer', jbody('POST', { rid, allow, block })),
+  unpair: pid => call('/nearby/pairs/' + encodeURIComponent(pid), { method: 'DELETE' }),
+  unblock: bid => call('/nearby/blocked/' + encodeURIComponent(bid), { method: 'DELETE' })
 }
