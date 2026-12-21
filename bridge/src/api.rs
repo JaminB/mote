@@ -2199,7 +2199,7 @@ async fn nearby_ask(State(app): S, body: Bytes) -> Response {
         Err(m) => return jerr(StatusCode::INTERNAL_SERVER_ERROR, m),
     };
     let room = room_for_host(&app, &bid);
-    let (f, mut asker) = {
+    let (f, asker) = {
         let mut n = cell.lock().unwrap();
         let Some(f) = n.found(&bid) else {
             return jerr(StatusCode::NOT_FOUND, "no search found that bridge");
@@ -2232,6 +2232,25 @@ async fn nearby_ask(State(app): S, body: Bytes) -> Response {
             remote: None,
         });
         (f, asker)
+    };
+    // on its own task: a page that closes now drops this request, and the ask must still go on or end
+    match tokio::spawn(begin_ask(app.clone(), id, f, asker)).await {
+        Ok(r) => r,
+        Err(_) => jerr(StatusCode::INTERNAL_SERVER_ERROR, "the ask failed"),
+    }
+}
+
+/// The opening of an ask whose entry is in the list, up to the point where the other owner sees it.
+async fn begin_ask(
+    app: Arc<App>,
+    id: String,
+    f: crate::nearby::Found,
+    mut asker: crate::nearby::Asker,
+) -> Response {
+    use crate::nearby as nb;
+    let cell = match nearby(&app) {
+        Ok(c) => c,
+        Err(r) => return r,
     };
     let step = if nb::on_link(&home_nets(), f.ip).is_some() {
         nb::begin(crate::remotes::Scope::Lan, &mut asker, f.ip, f.port).await
