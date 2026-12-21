@@ -1256,7 +1256,8 @@ Tailscale. `m = HMAC(HMAC(S, "req"), "list\n{pid}\n{n}\n{etag or empty}")`, chec
 #### `PUT /{token}/nearby`
 
 Exactly one of `{"visible": bool}`, `{"asks": bool}`, `{"here": true}`. `here` and `visible: true` make this bridge visible
-on the network it is on now (`409` when on none). `asks: false` drops what waits. Answers like `GET`.
+on the network it is on now (`409` when on none). `asks: false` drops what waits; a bridge allowed a moment ago is still told.
+Answers like `GET`.
 
 After an update from 0.6 a bridge is not visible until its owner says so.
 
@@ -1276,7 +1277,7 @@ bridges. The bridge keeps asking without the page, also when the page goes away 
 #### `POST /{token}/nearby/answer`
 
 Exactly `{"rid": "a1b2c3d4", "allow": bool, "block": bool}` (not both `true`). Deny keeps that address and `bid` away for 10
-minutes; `block` keeps the `bid` away until unblocked (at most 32, the oldest forgotten). `404` when the request is over;
+minutes; `block` keeps the `bid` away until unblocked (at most 32, the oldest forgotten) and takes away the access it had. `404` when the request is over;
 `409` at 16 allowed bridges. Answers like `GET`.
 
 #### `DELETE /{token}/nearby/pairs/{pid}` and `DELETE /{token}/nearby/blocked/{bid}`

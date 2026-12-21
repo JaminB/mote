@@ -183,11 +183,31 @@ fn named_tailscale(name: &str) -> bool {
     name.to_ascii_lowercase().starts_with("tailscale")
 }
 
+/// The switch a virtual machine or container system puts on this computer (WSL, Hyper-V, Docker, …).
+fn named_virtual(name: &str) -> bool {
+    const SWITCHES: [&str; 11] = [
+        "vethernet",
+        "veth",
+        "docker",
+        "br-",
+        "virbr",
+        "vmnet",
+        "vmware",
+        "vboxnet",
+        "virtualbox",
+        "podman",
+        "lxc",
+    ];
+    let n = name.to_ascii_lowercase();
+    SWITCHES.iter().any(|s| n.starts_with(s))
+}
+
 /// The home networks this machine is on: a private (RFC 1918) address with a /16 to /30 mask, on an
 /// interface that is neither internal nor Tailscale's. Every address inside such a network is
-/// private too, which `on_link` relies on.
+/// private too, which `on_link` relies on. Virtual switches come last: when the default route leads
+/// elsewhere (a VPN, an exit node) the first network is taken for the home (`here`).
 pub fn home_nets(ifaces: &[Iface]) -> Vec<Net> {
-    ifaces
+    let mut real: Vec<&Iface> = ifaces
         .iter()
         .filter(|i| {
             !i.internal
@@ -195,6 +215,9 @@ pub fn home_nets(ifaces: &[Iface]) -> Vec<Net> {
                 && v4_private(i.ip)
                 && prefix(i.mask).is_some_and(|p| (16..=30).contains(&p))
         })
+        .collect();
+    real.sort_by_key(|i| named_virtual(&i.name));
+    real.iter()
         .map(|i| Net {
             ip: i.ip,
             mask: i.mask,
@@ -1434,7 +1457,9 @@ impl Nearby {
     /// One `POST /knock`, after the request itself was checked (`share::knock_request_ok`).
     pub fn knock(&mut self, now: u64, src: Ipv4Addr, nets: &[Net], k: &Knock) -> Reply {
         self.sweep(now);
-        if !self.data.asks || !self.shown_on(nets, src) {
+        // a bridge that was just allowed still gets its yes
+        let allowed = self.asks.iter().any(|a| a.pk == k.pk && !a.open());
+        if !(self.data.asks || allowed) || !self.shown_on(nets, src) {
             return nothing();
         }
         if k.hpk != self.key.pk {
@@ -1603,6 +1628,8 @@ impl Nearby {
             crate::share::commit(
                 &mut self.data,
                 |d| {
+                    // blocked means the list too, if it was allowed before
+                    d.pairs.retain(|p| p.bid != b.bid);
                     d.blocked.retain(|x| x.bid != b.bid);
                     if d.blocked.len() >= MAX_BLOCKED {
                         d.blocked.remove(0);
@@ -1643,9 +1670,10 @@ impl Nearby {
         self.cool.retain(|c| c.bid != bid);
     }
 
-    /// Sharing stopped, or no more requests are taken: nothing waits any longer.
+    /// Sharing stopped, or no more requests are taken: nothing waits any longer. A yes the other bridge
+    /// has not fetched yet stays: its pair is stored, and only this tells it so.
     pub fn drop_requests(&mut self) {
-        self.asks.clear();
+        self.asks.retain(|a| !a.open());
         self.held.clear();
     }
 
@@ -1918,6 +1946,30 @@ mod tests {
         assert_eq!(all, ["192.168.1.0/24", "10.1.0.0/16"]);
         assert_eq!(nets[0].broadcast(), ip("192.168.1.255"));
         assert_eq!(nets[1].broadcast(), ip("10.1.255.255"));
+    }
+
+    #[test]
+    fn a_virtual_switch_is_not_taken_for_the_home_network() {
+        for name in [
+            "vEthernet (WSL (Hyper-V firewall))",
+            "docker0",
+            "br-1a2b3c",
+            "virbr0",
+            "vmnet8",
+            "vboxnet0",
+            "VMware Network Adapter VMnet1",
+        ] {
+            let switch = iface(name, "172.20.0.1", "255.255.240.0");
+            let nets = home_nets(&[
+                switch.clone(),
+                iface("Ethernet", "192.168.1.20", "255.255.255.0"),
+            ]);
+            // the default route leads elsewhere, as with a Tailscale exit node
+            let at = here(&nets, Some("100.101.102.103".parse().unwrap()));
+            assert_eq!(at.unwrap().cidr(), "192.168.1.0/24", "{name}");
+            assert_eq!(nets.len(), 2, "still one of this machine's networks");
+            assert_eq!(home_nets(&[switch]).len(), 1);
+        }
     }
 
     #[test]
@@ -2728,6 +2780,25 @@ mod tests {
         assert_eq!(turn(&mut n, &mut a, 6000, src), Step::Silent);
     }
 
+    #[test]
+    fn a_bridge_just_allowed_is_told_when_requests_are_turned_off() {
+        let mut n = host();
+        let (mut a, mut b) = (asker(&n), asker(&n));
+        for t in [0, 1] {
+            turn(&mut n, &mut a, t, "192.168.1.33");
+            turn(&mut n, &mut b, t, "192.168.1.44");
+        }
+        let r = rid(&mut n, 2);
+        n.answer(2, 1, &verdict(&r, true, false), saved).unwrap();
+        n.data.asks = false;
+        n.drop_requests();
+        let pid = n.data.pairs[0].pid.clone();
+        assert_eq!(turn(&mut n, &mut a, 2000, "192.168.1.33"), Step::Yes(pid));
+        assert_eq!(turn(&mut n, &mut b, 2000, "192.168.1.44"), Step::Silent);
+        let mut c = asker(&n);
+        assert_eq!(turn(&mut n, &mut c, 2000, "192.168.1.55"), Step::No);
+    }
+
     /// An ask of ours as `POST /nearby/ask` lists it.
     fn out(id: &str) -> Out {
         Out {
@@ -2834,6 +2905,25 @@ mod tests {
         n.data.blocked.clear();
         n.forget_denial(GUEST);
         assert_eq!(turn(&mut n, &mut b, 10, "192.168.1.55"), Step::Reveal);
+    }
+
+    #[test]
+    fn blocking_a_bridge_takes_the_access_it_had() {
+        let mut n = host();
+        for (at, allow) in [(0, true), (10, false)] {
+            let mut a = asker(&n);
+            for t in [at, at + 1] {
+                turn(&mut n, &mut a, t, "192.168.1.33");
+            }
+            let r = rid(&mut n, at + 2);
+            n.answer(at + 2, 1, &verdict(&r, allow, !allow), |d| {
+                assert_eq!(d.pairs.len(), usize::from(allow), "saved like that too");
+                Ok::<(), ()>(())
+            })
+            .unwrap();
+            assert_eq!(n.data.pairs.len(), usize::from(allow));
+        }
+        assert_eq!(n.data.blocked.len(), 1);
     }
 
     #[test]
