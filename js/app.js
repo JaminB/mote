@@ -4,7 +4,7 @@ import { parseMagnet, buildMagnet, decodeShare, decodeLink, makeShareUrl, DEFAUL
 import { kindOf } from './infer.js'
 import { readTags, thumbnail, readRange, fileReader, ShortRead } from './tags.js'
 import { LIMITS, PeekLimit, meter, metered, imageType, needsPeek, wantsPeek, planTorrent, learnedFrom, createPeekQueue } from './peek.js'
-import { $, h, icon, fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtRemaining, plural, tileTone, toast, modal, trapFocus } from './ui.js'
+import { $, h, icon, fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtRemaining, plural, tileTone, toast, modal, trapFocus, scrollEdges, sidewaysWheel } from './ui.js'
 import { build as buildCatalog, find, defaultRef, fileOrder } from './catalog.js'
 import { onDeck, recentlyAdded, recentlyPlayed, sortItems, filterItems, neighbors } from './shelves.js'
 import { bookShelves, UNKNOWN_AUTHOR } from './books.js'
@@ -713,8 +713,23 @@ function drawTabs (r) {
     ...(btabs.length ? [div(), ...btabs] : []), ...(ptabs.length ? [div(), ...ptabs] : []))
   // on a narrow screen the pivots scroll sideways: keep the current one in sight
   const nav = $('#tabs'); const cur = nav.querySelector('[aria-current]')
-  if (cur) { const a = cur.getBoundingClientRect(); const b = nav.getBoundingClientRect(); if (a.right > b.right) nav.scrollLeft += a.right - b.right; else if (a.left < b.left) nav.scrollLeft -= b.left - a.left }
+  // the current pivot comes into sight clear of the edge fade (TAB_FADE, style.css .pivots.more-*)
+  if (cur) { const a = cur.getBoundingClientRect(); const b = nav.getBoundingClientRect(); if (a.right > b.right - TAB_FADE) nav.scrollLeft += a.right - b.right + TAB_FADE; else if (a.left < b.left + TAB_FADE) nav.scrollLeft -= b.left + TAB_FADE - a.left }
+  markTabEdges()
 }
+// The pivots run off the edge when there are many (other bridges, plugin tabs): the side with more
+// fades out, and a mouse wheel moves them, since the scrollbar is hidden.
+const TAB_FADE = 56
+function markTabEdges () {
+  const nav = $('#tabs'); const e = scrollEdges(nav)
+  nav.classList.toggle('more-l', e.left); nav.classList.toggle('more-r', e.right)
+}
+$('#tabs').addEventListener('scroll', markTabEdges, { passive: true })
+addEventListener('resize', markTabEdges, { passive: true })
+$('#tabs').addEventListener('wheel', ev => {
+  const nav = ev.currentTarget; const d = sidewaysWheel(ev, nav)
+  if (d) { ev.preventDefault(); nav.scrollLeft += d }
+})
 
 // Sub-pivots under the pivots, plus an optional sort <select> on the right.
 function renderSubnav (links, sort) {

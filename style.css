@@ -390,6 +390,10 @@ body.has-dock .toasts { bottom: calc(var(--dockh) + var(--s4)); }
 .pivots a.ptabx:hover, .pivots a.ptabx[aria-current="page"] { color: var(--text); }
 /* another bridge's pivot (js/remotes.js): faint while it does not answer */
 .pivots a.btab { white-space: nowrap; }
+/* more pivots to that side (markTabEdges in app.js): the row fades out instead of cutting a word hard */
+.pivots.more-r { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 56px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 56px), transparent); }
+.pivots.more-l { -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 56px), transparent); mask-image: linear-gradient(to left, #000 calc(100% - 56px), transparent); }
+.pivots.more-l.more-r { -webkit-mask-image: linear-gradient(to right, transparent, #000 56px, #000 calc(100% - 56px), transparent); mask-image: linear-gradient(to right, transparent, #000 56px, #000 calc(100% - 56px), transparent); }
 .pivots a.btab.off { color: var(--faint); }
 .pivots a.btab.off[aria-current="page"] { color: var(--dim); }
 .addr { overflow-wrap: anywhere; }

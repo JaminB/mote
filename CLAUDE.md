@@ -183,7 +183,7 @@ js/docs.js      sync documents: ids, stamps, tombstones, last-writer-wins (teste
 js/query.js     search syntax: text, field:value, ranges, -negation, "phrases", sort (tested)
 js/search.js    in-memory search index + grouping results like the catalog (tested)
 js/sync.js      library sync with the bridge: when to push, pull, adopt (tested against a fake bridge)
-js/format.js    sizes, times, counts, tile colour             (tested)
+js/format.js    sizes, times, counts, tile colour, sideways scroll edges (tested)
 js/routes.js    hash routes + link builders, shared text and app launches -> fragment (tested)
 js/keys.js      keyboard shortcut decisions                   (tested)
 js/bridgeinfo.js the bridge page: what the running bridge reports, its settings as fields, their bounds (tested)

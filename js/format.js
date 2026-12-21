@@ -50,3 +50,21 @@ export function tileHue (seed) {
   return 160 + n % 41
 }
 export const tileTone = seed => `hsl(${tileHue(seed)} 18% 16%)`
+
+/**
+ * A row that scrolls sideways (the pivots): is there more to the left / right? m: the element's
+ * scrollLeft, clientWidth, scrollWidth. A pixel of slack, since zoom makes them fractional.
+ */
+export function scrollEdges ({ scrollLeft = 0, clientWidth = 0, scrollWidth = 0 } = {}) {
+  return { left: scrollLeft > 1, right: scrollLeft + clientWidth < scrollWidth - 1 }
+}
+
+/**
+ * A mouse wheel over that row: how far to move it sideways (0: leave the event alone, so the page
+ * scrolls). Only a mostly vertical turn, and only when the row can move that way.
+ */
+export function sidewaysWheel ({ deltaX = 0, deltaY = 0 } = {}, m) {
+  if (!deltaY || Math.abs(deltaX) >= Math.abs(deltaY)) return 0
+  const e = scrollEdges(m)
+  return (deltaY > 0 ? e.right : e.left) ? deltaY : 0
+}
