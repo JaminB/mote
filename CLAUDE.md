@@ -81,8 +81,29 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    the one fixed file `<data>/remotes.json`. (`share.json` holds only what the bridge made itself: on/off,
    its port, its keys.) A start flag (`--lan`, `--cache-limit`, `--share`) always wins over the file. LAN mode may be
    turned on from the page only for the next start, and the console says so when it starts that way.
-   `POST /restart` re-executes only the bridge's own executable with its own original arguments (plus
-   `--no-open`) and `MOTE_RESUME=<port>.<token>`; never anything from the page. In both the page still cannot name a path, and
+   `POST /restart` re-executes only the bridge's own executable (the path it read once at start) with its own
+   original arguments (plus `--no-open`) and `MOTE_RESUME=<port>.<token>`; never anything from the page.
+   `POST /quit`, `POST /update` and `POST /pairing/rotate` take no body. The pairing is per install, not per
+   run: `<data>/pairing.json` (owner-only, the bridge's own `{"v":1,"port","token"}`) keeps the port and token
+   across starts, and only `POST /pairing/rotate` changes the token. `PUT /viewing` (`viewers.rs`) holds
+   leases in memory only (4 KiB, exactly `client`/`watch`/`idle`, 8 entries each, 16 clients, 90 s).
+   `autostart` in `PUT /settings` is a boolean; the bridge writes only its own fixed start-at-login entry
+   (HKCU `Run` value `MoteBridge`, a LaunchAgent plist, an XDG autostart file) naming its own install path.
+   **Self-install and self-update** (`install.rs`, `update.rs`): a release build started without flags copies
+   itself only to its per-user install path (`%LOCALAPPDATA%\Programs\mote`, `~/Applications/Mote`,
+   `~/.local/bin`); never with admin rights, never a downgrade: an installed program is replaced only when it
+   said itself (`--version`, asked under the install lock) that it is older; there is no separate version
+   record to go stale. An install and an update stage under their own names and swap one at a time
+   (`mote-bridge.lock`). `POST /update` names nothing: it fetches only
+   the fixed release URLs on GitHub's hosts (https, every redirect checked against that list, pinned like
+   `/fetch`, size and time capped), verifies the manifest's Ed25519 signature against the keys built in from
+   `bridge/release-keys.txt` before reading it (an empty key list means updates are unavailable), requires a
+   strictly newer version, checks the download's SHA-256, unpacks exactly one regular file under a cap, and
+   writes only `mote-bridge[.new|.old][.exe]` and the empty `mote-bridge.lock` in its own install directory,
+   with rollback (an install stages as `mote-bridge.setup[.exe]`); a start repairs a swap that was cut off.
+   A start with `--autostart` or `--background` never prints a pairing link. Every function that changes the system (copy, swap, autostart, hand-off, uninstall) starts
+   with `if cfg!(debug_assertions)` returning without doing anything, so tests and `cargo run` never
+   install, write the registry or replace a program. Never sign in CI outside the `release` environment. In both the page still cannot name a path, and
    nothing stored is executed, opened or used to read anything else. Never add another endpoint that writes
    page-supplied bytes to disk, and never one that takes a path, runs a command, opens or reveals files, or
    reads outside those directories. Requests the page forwards for plugins must be safe even if the page's
@@ -100,13 +121,22 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    they go through `paths::torrent_names_ok` before librqbit creates anything, and kept-file names through
    `paths::sanitize_component` + `join_inside` (tests in `paths.rs`). Kept files are never evicted, and
    deleting one is always a separate, explicit request. librqbit stays outbound-only (`listen: None`)
-   and the bridge pauses any torrent with nothing left to fetch, so it never sits seeding. `--lan` is opt-in and
+   and a torrent runs only while it has something to fetch: a file being watched (a viewing lease, or for
+   pages without one, open readers and a 30 s grace), a `warm`/`keep` file, an open peek read of a missing
+   part, or 30 s after the page opened it. Everything else is paused, so the bridge never seeds a finished
+   file or a torrent nobody watches. Stream first (`downloads.rs`): while a watched file is incomplete the
+   bridge resolves no background magnet (`POST /t?bg=1`) and serves no peek of missing data; warm/keep
+   yield while a stream waits on peers; a user hold stops a file until it is resumed or played. The
+   "fetching now" routes (`/t/{hash}[/{idx}]/pause|resume`, `/downloads[/stop|/resume]`) take only a hash
+   and index from the bridge's own index and carry no body; they write only the `held` flag in index.json. `--lan` is opt-in and
    widens only the `Host`/`Origin` checks to IPv4 literals (and enables the ticket route above); a hostname
    must never pass (that is what DNS rebinding needs). `--no-cache` keeps the old temp-dir behaviour. The HTTP
    contract is `bridge/API.md`; change it with the code.
 9. **Every change to the bridge's access rules (`host_allowed`, `origin_allowed`, the token
    check, the ticket route's `stream_host_ok` / `peer_ok` / ticket lookup, the fetch rules in `netguard.rs`,
-   the SSDP `accept` / `description_ok`, `local_or_on_link`, the plugin zip `validate`, the settings `patch` / `parse_file` and `parse_resume` in `settings.rs`, the share listener's
+   the SSDP `accept` / `description_ok`, `local_or_on_link`, the plugin zip `validate`, the settings `patch` / `parse_file` and `parse_resume` in `settings.rs`, the guard's `Gate::check` in `api.rs`, `viewers::parse`,
+   `pairing::parse`, `update::verify` / `parse_manifest` / `unpack` / `can`, `install::decide`, `downloads::wanted` / `next_hold` /
+   `background_blocked`, the share listener's
    `guest_request_ok` / `guest_host_ok` / `guest_peer_ok` / `v4_cgnat` / `Shares::check` / `listing` /
    `start_on` in `share.rs`, and `parse_remote` / `remote_dest_ok` / `dest_allowed` / `check_list` in
    `remotes.rs`) needs a test for the accepting case and the rejecting case.**
@@ -191,6 +221,8 @@ js/platform.js  which bridge build fits this device, install steps (tested)
 js/onboard.js   bridge first: which notice a view gets (panel/banner/none) (tested)
 js/stages.js    the loader steps (start, seek) + torrent status words (tested)
 js/cache.js     bridge cache: file/torrent states, warm/keep actions, have ranges, words (tested)
+js/viewing.js   the viewing lease: what this page's players watch (tested)
+js/downloads.js "fetching now" on the bridge page: the bridge's list checked, rows, pause/resume (tested)
 js/remotes.js   other bridges: join links, a remote list's checks, shelves, states, words (tested)
 js/engine.js    WebTorrent / bridge switch                    (browser-bound)
 js/bridge.js    makes the bridge look like WebTorrent         (browser-bound)
@@ -233,6 +265,13 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 tickets.rs stream tickets + the tokenless route's checks (tested)
                 plugins.rs plugin packages: zip validation, <data>/plugins store (tested)
                 settings.rs what the page may change: checked fields, <data>/settings.json, restart hand-over (tested)
+                viewers.rs viewing leases: parse, expiry, union, file_active (tested)
+                downloads.rs stream first and "fetching now": holds, levels, rows, rates, the list (tested)
+                pairing.rs <data>/pairing.json: the per-install token and port (tested in a temp dir)
+                install.rs self-install, start at login, swap with rollback: decide, targets, entries (tested;
+                every function that changes the system does nothing in a debug build)
+                update.rs signed self-update: verify, manifest, unpack, phases (tested with in-test keys and an
+                openssl fixture in testdata/); release-keys.txt holds the public keys it trusts
                 share.rs sharing the list with other bridges: links, share.json, the guest checks (tested)
                 remotes.rs other bridges: remotes.json, addresses, asking for their lists (tested in
                 process against 127.0.0.1 through a cfg(test)-only scope)
@@ -247,7 +286,7 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
 
 ## How to test things
 
-* **Pure modules** (`codec`, `infer`, `books`, `tags`, `mp4`, `mkv`, `peek`, `library`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `keys`, `platform`, `onboard`, `stages`, `cache`, `remotes`, `pwa`, `swpolicy`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
+* **Pure modules** (`codec`, `infer`, `books`, `tags`, `mp4`, `mkv`, `peek`, `library`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `keys`, `platform`, `onboard`, `stages`, `cache`, `remotes`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
   the in-memory `localStorage` in `test/storage.js` (it can fail a write mid-commit) and an in-memory
   detail backend; `idb` against a fake IndexedDB; `sync` against a fake bridge that merges like the real one; `tags` runs against a fake file with a `stream({start,end})`, `mp4`/`mkv` against a `read(start, length)` over bytes built in the test. Every cap in `LIMITS` (peek.js), `TAG_LIMITS`, `MP4_LIMITS` and `PEEK_LIMITS` (mkv.js) has a test for the refusing case.
   Build binary fixtures in the test (see `test/tags.test.js`), do not commit sample media.
@@ -271,7 +310,10 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
   `component_ok` in `cache.rs` / `paths.rs`, the library's `merge`, `parse_item`, `parse_file` in `library.rs`, `check_url`, `v4_public`, `v6_public`,
   `filter_headers`, `redirect` in `netguard.rs`, `accept` in `ssdp.rs`, `Tickets`, `stream_host_ok`, `peer_ok` in
   `tickets.rs`, `validate` in `plugins.rs`, `tracker_target` / `decide_trackers` in `netguard.rs`,
-  `Shares`, `pick_port`, `start_on`, `guest_request_ok`, `listing` in `share.rs`, `parse_remote`, `remote_dest_ok`, `check_list` in `remotes.rs`) and unit-test those. Build zip fixtures in the test
+  `Shares`, `pick_port`, `start_on`, `guest_request_ok`, `listing` in `share.rs`, `parse_remote`, `remote_dest_ok`, `check_list` in `remotes.rs`,
+  `Viewers` / `parse` / `file_active` in `viewers.rs`, `Gate::check` in `api.rs`, `wanted` / `next_hold` / `Pressure` / `row` / `snapshot` in `downloads.rs`, `decide` / `target` / `run_value` / `plist` /
+  `desktop_entry` / `swap_with` in `install.rs`, `verify` / `parse_manifest` / `unpack` in `update.rs`, `parse` in `pairing.rs`) and unit-test those.
+  Signature tests use keys made in the test or the openssl fixture in `bridge/testdata/`; never a real key. Build zip fixtures in the test
   (`plugins::testzip`). Fetch tests run against an in-process `127.0.0.1` server; tests never bind `0.0.0.0` and
   never send multicast. Do not try to construct the whole `App` in a test.
 * **Browser-bound code** is verified by running it: start the page and bridge, open it in
@@ -310,10 +352,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
 
 * Reading inside files (`peek.js`): run in headless Chrome only, in-page WebTorrent between two browsers on a
   loopback WebSocket tracker, with media generated by ffmpeg (mp3, m4b, flac, mkv, mp4). Never run with the
-  bridge: there it is checked only in unit tests against API.md. Through the bridge every read marks the file
-  as played and the bridge keeps fetching it for 30 s after the last read, so a peek there moves far more
-  than it asks for (it reads only 3 files per torrent, one torrent at a time); a bridge read that does not
-  keep fetching is the fix. In the page whole pieces move (a 16 MiB-piece torrent
+  bridge: there it is checked only in unit tests against API.md. Through the bridge peeks use `?peek=1`, which
+  neither counts as playback nor keeps fetching after the read (unit-tested only). In the page whole pieces move (a 16 MiB-piece torrent
   costs 16 MiB per read; the 24 MiB per-torrent cap then stops it). MP4 chapter tracks, Ogg running times,
   ID3 in front of FLAC and ID3v2.4 per-frame unsynchronisation are not read. Failures (no peers, slow reads)
   are remembered for the visit only, so a dead torrent is tried again once per visit. No video frame is
@@ -403,3 +443,30 @@ before merge; merging to `main` deploys the site to GitHub Pages.
 * Cache Storage: the shell is about 0.6 MB; after the first Fix audio the converter adds about 32 MB
   (`ffmpeg-core.wasm`), kept until the browser evicts it or site data is cleared. A file a deploy removes is
   deleted from the cache at the next re-check (the server answers 404).
+* Bridge 0.6 install, start at login, self-update and uninstall: the decisions, entries, swap and rollback,
+  signature checks and archive parsing are unit-tested; none of it has been run as a release build on any
+  system (debug builds do nothing by design). Run by hand on Windows before trusting it: first start
+  installs and hands off, login start, update from a signed release, `--uninstall`. Never on macOS, Linux.
+  On Windows the login start may flash a console window for a moment before it restarts itself hidden.
+  Headless Linux (no desktop session) has no start at login. Builds are not notarised (macOS) or
+  Authenticode-signed (Windows); a release key that is lost means shipping a new key list in a build users
+  install by hand.
+* Viewing leases: only through the bridge. In-page WebTorrent (no bridge) keeps seeding a finished file while
+  the page is open; stopping it after the file is done was not verified between two browsers and is not done.
+  `warm`/`keep` downloads upload while they download (librqbit switches uploading per session only).
+* Going back to an older bridge: a 0.5 bridge refuses a `settings.json` that holds `autostart`: it sets the
+  whole file aside and starts with the defaults (so `fetch`, `discover` or `upload` turned off are on again,
+  and LAN mode is off). It also does not know `held`: it fetches paused `warm`/`keep` files, and drops the
+  pauses when it writes the index. The set-aside file stays on disk; nothing restores it.
+* Start at login is one entry per user, but the setting is saved per data directory: two installed bridges
+  with different `--data-dir`s can each turn it on or off, and the last one started wins. An entry the
+  desktop switched off (Linux `Hidden=true`) is written again at the next start while the setting is on.
+* A pause of a `warm`/`keep` file is answered once it holds in memory; if the index cannot be written it is
+  tried again every 2 s and logged, so a bridge that stops while the disk is full can forget it.
+* Stream first and "fetching now": unit-tested, and the panel run in headless Chrome against a fake bridge
+  only (1280 and 390 px: rows, pause, stop all, resume all). Never run against a real bridge: holds through
+  a restart, a second device's stream holding this page's queue, the peek queue waiting during a film,
+  pausing a watched film and resuming it from the theater, and starved warm/keep yielding. A page cached
+  from before 0.6 sends no `bg` flag, so its background resolves are not deferred. While a paused stream's
+  torrent still runs for another file, an open reader keeps up to 32 MiB of it arriving. Per-file rates are
+  estimated from progress. Without the bridge there is no panel; the page defers only its own peek queue.

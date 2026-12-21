@@ -265,3 +265,11 @@ describe('pollDue', () => {
   })
 })
 
+
+describe('pollDue while a stream plays', () => {
+  it('asks only for the list the user is on', () => {
+    expect(pollDue({ now: 1e6, last: 1, busy: true })).toBe(false)
+    expect(pollDue({ now: 1e6, last: 1, busy: true, watching: true })).toBe(true)
+    expect(pollDue({ now: 1e6, last: 0, busy: true })).toBe(false)
+  })
+})

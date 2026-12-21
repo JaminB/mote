@@ -81,7 +81,8 @@ const GROUPS = [
   { id: 'storage', label: 'storage', fields: ['cacheLimit'] },
   { id: 'speed', label: 'speed', fields: ['downLimit', 'upLimit'] },
   { id: 'network', label: 'network', fields: ['dht', 'localDiscovery', 'upload', 'peerLimit', 'lan'] },
-  { id: 'plugins', label: 'plugins', fields: ['fetch', 'discover'] }
+  { id: 'plugins', label: 'plugins', fields: ['fetch', 'discover'] },
+  { id: 'startup', label: 'startup', fields: ['autostart'] }
 ]
 const FIELDS = {
   cacheLimit: { label: 'cache limit', kind: 'size', unit: 'GB', empty: 'default (20 GB)', help: 'Least recently played data is deleted beyond this. Kept files never count.' },
@@ -89,12 +90,14 @@ const FIELDS = {
   upLimit: { label: 'upload', kind: 'rate', unit: 'MB/s', empty: 'no limit', help: 'Peers send faster to those who send back.' },
   dht: { label: 'dht', kind: 'toggle', help: 'Finds peers without trackers. Most torrents need it.' },
   localDiscovery: { label: 'local peer discovery', kind: 'toggle', help: 'Announces your torrents on this network, so nearby peers can find them.' },
-  upload: { label: 'send to peers', kind: 'toggle', help: 'Off: fetch only. Some peers then send slower.' },
+  upload: { label: 'send to peers', kind: 'toggle', help: 'While a torrent is fetching, never after it is done. Off: fetch only; some peers then send slower.' },
   peerLimit: { label: 'peers per torrent', kind: 'count', unit: '', empty: 'default', help: '' },
   lan: { label: 'lan mode', kind: 'toggle', help: 'Lets phones and other devices on this network use the bridge with its link. Anyone on the network who has the link can drive it.' },
   fetch: { label: 'plugin requests', kind: 'toggle', help: 'Plugins may reach the sites they declared through the bridge (needed for most search plugins).' },
-  discover: { label: 'find devices', kind: 'toggle', help: 'Plugins may look for TVs and speakers on this network.' }
+  discover: { label: 'find devices', kind: 'toggle', help: 'Plugins may look for TVs and speakers on this network.' },
+  autostart: { label: 'start at login', kind: 'toggle', help: 'The bridge starts with this computer, in the background.' }
 }
+const LOCKED = { lan: 'set by --lan when the bridge was started', cacheLimit: 'set by --cache-limit when the bridge was started', autostart: 'needs the installed bridge' }
 
 /**
  * The form: groups of fields with their saved value, what runs now, and why one cannot change.
@@ -108,7 +111,8 @@ export function settingsModel (info) {
   return GROUPS.map(g => ({
     id: g.id,
     label: g.label,
-    fields: g.fields.map(key => {
+    // a bridge older than a field does not report it: leave it out rather than show a wrong value
+    fields: g.fields.filter(key => key in info.settings).map(key => {
       const f = FIELDS[key]
       const value = info.settings[key]
       return {
@@ -120,10 +124,10 @@ export function settingsModel (info) {
         restart: atStart.has(key),
         pending: pending.has(key),
         locked: locked.has(key),
-        note: locked.has(key) ? `set by ${key === 'lan' ? '--lan' : '--cache-limit'} when the bridge was started` : pending.has(key) ? 'applies when the bridge restarts' : atStart.has(key) ? 'applies at restart' : ''
+        note: locked.has(key) ? LOCKED[key] : pending.has(key) ? 'applies when the bridge restarts' : atStart.has(key) ? 'applies at restart' : ''
       }
     })
-  }))
+  })).filter(g => g.fields.length)
 }
 
 // A saved value as the text box shows it ('' = the default / no limit).
@@ -193,9 +197,74 @@ export function newerRelease (version, tag) {
   return false
 }
 
+/** Where this bridge runs from (GET /bridge `install`; display only). null from a bridge before 0.6. */
+export function installLine (info) {
+  const i = info?.install
+  if (!i) return null
+  if (i.state === 'installed') return `installed · ${i.path}`
+  if (i.state === 'dev') return 'development build'
+  if (i.state === 'unsupported') return `runs from ${i.path} · this system has no install`
+  return `not installed · runs from ${i.path}`
+}
+
+const WHY = {
+  'not installed': 'This bridge is not installed, so it cannot update itself. Start it once without flags.',
+  'development build': 'A development build does not update itself.',
+  'unsupported system': 'On this system the bridge does not update itself. Get the new one from the release page.',
+  'no release key': 'This build has no release key, so it cannot update itself.',
+  'no data directory': 'Another bridge is using the library folders, so this one cannot update itself.'
+}
+const FAIL = {
+  network: 'Could not reach GitHub.',
+  signature: 'Not signed by Mote. Nothing was changed.',
+  replace: 'Could not replace the program. Nothing was changed.',
+  system: 'There is no build for this system in the release. Nothing was changed.'
+}
+const mbOf = (n, t) => `${(n / MB).toFixed(1)} of ${(t / MB).toFixed(1)} MB`
+
+/**
+ * The update row: what it says, and which button it offers.
+ * mem: what this page remembers ({ to } once it saw an update restart the bridge); latest: the
+ * release check ({ tag, newer }) or null.
+ * -> null for a bridge before 0.6, else { text, action: null | 'update' | 'now', label, busy, why }
+ */
+export function updateModel (info, { mem = null, latest = null } = {}) {
+  const u = info?.update
+  if (!u) return null
+  if (!u.can) return { text: WHY[u.why] || u.why || '', action: null, label: null, busy: false, why: u.why }
+  const v = u.found
+  const out = (text, action = null, label = null, busy = false) => ({ text, action, label, busy, why: null })
+  switch (u.phase) {
+    case 'checking': return out('checking…', null, null, true)
+    case 'downloading': return out(`downloading ${v}${u.total ? ' · ' + mbOf(u.received, u.total) : ''}`, null, null, true)
+    case 'verifying': return out('checking the signature…', null, null, true)
+    case 'ready': return out('ready · restarts when playback stops', 'now', 'update now')
+    case 'restarting': return out('restarting…', null, null, true)
+    case 'failed': return out(FAIL[u.error] || 'The update failed. Nothing was changed.', 'update', 'try again')
+  }
+  if (mem?.to && mem.to === info.version) return out(`updated to ${info.version}`, 'update', 'check for updates')
+  if (u.result === 'latest') return out(`${info.version} is the latest`, 'update', 'check for updates')
+  const tag = latest?.newer ? latest.tag.replace('bridge-v', '') : null
+  return tag ? out(`bridge ${tag} is out`, 'update', `update to ${tag}`) : out('', 'update', 'check for updates')
+}
+
+/** The update dialog. */
+export const updateConfirm = () => ({ title: 'update the bridge?', body: 'Playback pauses for a few seconds. This page stays paired.' })
+
+/** The quit dialog: whether it comes back by itself. */
+export function quitPlan (info) {
+  const back = info?.install?.state === 'installed' && !!info.install.autostart?.on
+  const body = back ? 'It starts again at login.' : 'Start it again yourself.'
+  return { title: 'quit the bridge?', body, gone: 'The bridge has quit. ' + body }
+}
+
 /** One line for the torrent page and the pill's tooltip. */
 export function pillTitle (info) {
   if (!info) return 'Bridge: TCP, uTP and DHT peers'
   const s = summary(info)
   return `Bridge ${s.version} · running ${s.uptime} · ${plural(info.traffic?.peers || 0, 'peer')}`
 }
+
+// A bridge told to quit may answer once more on its way out: that answer does not mean it is back.
+// Another process id does. gone: the pid that quit (true when it was not known), or null.
+export const stillQuit = (gone, info) => !!gone && info?.pid === gone

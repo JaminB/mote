@@ -39,7 +39,8 @@ export function fileState (f = {}, live = null) {
   else if (complete) state = 'cached'
   else if (mode === 'warm') state = 'warming'
   else state = have > 0 ? 'partial' : 'none'
-  return { state, mode, have, length, fraction: length ? have / length : (complete ? 1 : 0), localPath: f.localPath || null, ready: complete }
+  // held: the user paused it under bridge ("fetching now"); a complete file has nothing to pause
+  return { state, mode, have, length, fraction: length ? have / length : (complete ? 1 : 0), localPath: f.localPath || null, ready: complete, held: !complete && f.held === true }
 }
 
 export const STATE_LABEL = {
@@ -59,9 +60,9 @@ export function fileWords (fs, live = null) {
   const label = STATE_LABEL[fs.state]
   const amount = `${pct(fs.fraction)} · ${fmtBytes(fs.have)} of ${fmtBytes(fs.length)}`
   switch (fs.state) {
-    case 'partial': return { label, detail: amount }
+    case 'partial': return { label, detail: fs.held ? amount + ' · paused' : amount }
     case 'warming':
-    case 'keeping': return { label, detail: [amount, fetchWords(live)].filter(Boolean).join(' · ') }
+    case 'keeping': return { label, detail: [amount, fs.held ? 'paused' : fetchWords(live)].filter(Boolean).join(' · ') }
     case 'cached': return { label, detail: 'on disk · plays without peers' }
     case 'kept': return { label, detail: fs.localPath ? 'on disk · plays without peers' : 'moving into the keep folder' }
     default: return { label, detail: '' }
@@ -82,7 +83,8 @@ export const ACTION = {
   stopWarm: { label: 'stop warming', tip: 'Back to streaming: fetch only while playing. What is on disk stays cached.' },
   stopKeep: { label: 'stop keeping', tip: 'Back to streaming: fetch only while playing. What is on disk stays cached.' },
   unkeep: { label: 'move to cache', tip: 'Move the file back into the cache, where it can be evicted when room is needed' },
-  deleteKept: { label: 'delete file', tip: 'Delete the kept file from disk' }
+  deleteKept: { label: 'delete file', tip: 'Delete the kept file from disk' },
+  resume: { label: 'resume', tip: 'Paused under bridge: fetch it again' }
 }
 
 /**
@@ -91,6 +93,14 @@ export const ACTION = {
  */
 export function fileActions (fs) {
   const a = (id, mode) => ({ id, mode, ...ACTION[id] })
+  const rest = actionsByState(fs, a)
+  return fs.held ? [{ id: 'resume', mode: null, ...ACTION.resume }, ...rest] : rest
+}
+
+/** What a file's row is built from: it is rebuilt when this changes (a pause changes its buttons, not its state). */
+export const rowKey = fs => [fs.state, fs.localPath || '', ...fileActions(fs).map(a => a.id)].join('|')
+
+function actionsByState (fs, a) {
   switch (fs.state) {
     case 'none':
     case 'partial': return [a('warm', 'warm'), a('keep', 'keep')]

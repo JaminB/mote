@@ -1,0 +1,5 @@
+# Mote release signing keys (Ed25519 public keys, 64 hex digits per line; '#' starts a comment).
+# The bridge verifies its update manifest against these before it reads anything else from it.
+# The private key lives only in the GitHub environment 'release' (secret MOTE_RELEASE_KEY) and offline.
+# An empty list (comments only) means this build cannot update itself.
+ae49fafc3d92fea15855be22731b3a74b34e0674f0690a80b31658632ccd02f6

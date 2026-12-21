@@ -238,6 +238,98 @@ async fn exchange(req: FetchReq, scope: Scope) -> Result<Outcome, FetchErr> {
     }
 }
 
+/// One download for the bridge's own update (`update.rs`): GET only, https only, every hop's host
+/// on `hosts` (checked before anything is resolved), resolved and pinned like `/fetch`, at most
+/// `max` bytes, the whole exchange within `total` and no `stall` without a byte. `sink` hears the
+/// bytes so far and the length the server announced (0 when it did not). Anything but a final 200
+/// is an error. The messages never carry an address.
+pub async fn get_capped(
+    url: &str,
+    hosts: &[&str],
+    max: u64,
+    total: std::time::Duration,
+    stall: std::time::Duration,
+    scope: Scope,
+    sink: &mut (dyn FnMut(u64, u64) + Send),
+) -> Result<Vec<u8>, String> {
+    match tokio::time::timeout(total, get_capped_inner(url, hosts, max, stall, scope, sink)).await {
+        Ok(r) => r,
+        Err(_) => Err("the download took too long".into()),
+    }
+}
+
+async fn get_capped_inner(
+    url: &str,
+    hosts: &[&str],
+    max: u64,
+    stall: std::time::Duration,
+    scope: Scope,
+    sink: &mut (dyn FnMut(u64, u64) + Send),
+) -> Result<Vec<u8>, String> {
+    let hosts: Vec<String> = hosts.iter().map(|h| h.to_string()).collect();
+    let mut url = Url::parse(url).map_err(|_| "bad URL".to_string())?;
+    let mut hops = 0;
+    loop {
+        #[cfg(test)]
+        let https_only = !matches!(scope, Scope::TestLoopback);
+        #[cfg(not(test))]
+        let https_only = true;
+        if https_only && url.scheme() != "https" {
+            return Err("not an https address".into());
+        }
+        if !host_matches(&url, &hosts) {
+            return Err("an address outside the release hosts".into());
+        }
+        let (name, addrs) = destination(&url, &scope)
+            .await
+            .map_err(|_| "could not reach the release host".to_string())?;
+        let c = client(name.as_deref(), &addrs).map_err(|_| "no HTTP client".to_string())?;
+        let mut res = tokio::time::timeout(
+            stall,
+            c.get(url.clone())
+                .header(
+                    reqwest::header::USER_AGENT,
+                    crate::netguard::DEFAULT_USER_AGENT,
+                )
+                .send(),
+        )
+        .await
+        .map_err(|_| "no answer in time".to_string())?
+        .map_err(|_| "could not reach the release host".to_string())?;
+        let status = res.status().as_u16();
+        let loc = res.headers().get(LOCATION).and_then(|v| v.to_str().ok());
+        if let Some(h) = redirect(status, loc, &url, Method::Get, false) {
+            hops += 1;
+            if hops > MAX_REDIRECTS {
+                return Err("too many redirects".into());
+            }
+            url = h.url;
+            continue;
+        }
+        if status != 200 {
+            return Err(format!("the release host answered {status}"));
+        }
+        let announced = res.content_length().unwrap_or(0);
+        if announced > max {
+            return Err("larger than allowed".into());
+        }
+        let mut out: Vec<u8> = Vec::new();
+        loop {
+            let chunk = tokio::time::timeout(stall, res.chunk())
+                .await
+                .map_err(|_| "the download stalled".to_string())?
+                .map_err(|_| "the download broke off".to_string())?;
+            let Some(chunk) = chunk else { break };
+            if out.len() as u64 + chunk.len() as u64 > max {
+                return Err("larger than allowed".into());
+            }
+            out.extend_from_slice(&chunk);
+            sink(out.len() as u64, announced);
+        }
+        return Ok(out);
+    }
+}
+
 #[cfg(test)]
 pub mod testserver {
     //! A tiny HTTP/1.1 server on 127.0.0.1 for in-process tests.
@@ -586,6 +678,100 @@ mod tests {
             parse_request(format!(r#"{{"url":"http://localhost:{p}/to-ip"}}"#).as_bytes()).unwrap();
         assert_eq!(run(r, Scope::TestLoopback).await.unwrap().status, 200);
         assert_eq!(OTHER_HITS.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    fn release(head: &str, port: u16) -> Vec<u8> {
+        let path = head.split(' ').nth(1).unwrap_or("");
+        match path {
+            "/asset" => resp("200 OK", "", &vec![b'a'; 3000]),
+            "/to-asset" => resp(
+                "302 Found",
+                &format!("Location: http://localhost:{port}/asset\r\n"),
+                b"",
+            ),
+            "/to-elsewhere" => resp(
+                "302 Found",
+                &format!("Location: http://elsewhere.localhost:{port}/asset\r\n"),
+                b"",
+            ),
+            "/to-ip" => resp(
+                "302 Found",
+                &format!("Location: http://127.0.0.1:{port}/asset\r\n"),
+                b"",
+            ),
+            "/gone" => resp("404 Not Found", "", b""),
+            "/slow" => resp("200 OK", "", b"late"),
+            _ => resp("500 Internal Server Error", "", b""),
+        }
+    }
+
+    async fn capped(p: u16, path: &str, max: u64, stall_ms: u64) -> Result<Vec<u8>, String> {
+        let mut seen = 0;
+        let r = get_capped(
+            &format!("http://localhost:{p}{path}"),
+            &["localhost"],
+            max,
+            std::time::Duration::from_secs(10),
+            std::time::Duration::from_millis(stall_ms),
+            Scope::TestLoopback,
+            &mut |n, _| seen = n,
+        )
+        .await;
+        if let Ok(b) = &r {
+            assert_eq!(seen, b.len() as u64, "the sink heard every byte");
+        }
+        r
+    }
+
+    #[tokio::test]
+    async fn get_capped_follows_listed_hosts_within_the_cap() {
+        let p = server(release).await;
+        assert_eq!(capped(p, "/asset", 3000, 5000).await.unwrap().len(), 3000);
+        assert_eq!(
+            capped(p, "/to-asset", 3000, 5000).await.unwrap().len(),
+            3000
+        );
+        // over the cap: refused, not cut short
+        assert!(capped(p, "/asset", 2999, 5000).await.is_err());
+        // a hop off the list, or to an address literal, is refused before it is requested
+        assert!(capped(p, "/to-elsewhere", 9999, 5000)
+            .await
+            .unwrap_err()
+            .contains("outside"));
+        assert!(capped(p, "/to-ip", 9999, 5000).await.is_err());
+        // anything but 200
+        assert!(capped(p, "/gone", 9999, 5000)
+            .await
+            .unwrap_err()
+            .contains("404"));
+        // nothing for longer than the stall limit
+        assert!(capped(p, "/slow", 9999, 100).await.is_err());
+        // the first address must be listed too
+        let e = get_capped(
+            &format!("http://localhost:{p}/asset"),
+            &["github.com"],
+            9999,
+            std::time::Duration::from_secs(5),
+            std::time::Duration::from_secs(5),
+            Scope::TestLoopback,
+            &mut |_, _| {},
+        )
+        .await
+        .unwrap_err();
+        assert!(e.contains("outside"));
+        // a public build accepts https only
+        let e = get_capped(
+            &format!("http://localhost:{p}/asset"),
+            &["localhost"],
+            9999,
+            std::time::Duration::from_secs(5),
+            std::time::Duration::from_secs(5),
+            Scope::Public,
+            &mut |_, _| {},
+        )
+        .await
+        .unwrap_err();
+        assert!(e.contains("https"));
     }
 
     #[tokio::test]

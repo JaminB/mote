@@ -10,6 +10,13 @@ For whoever writes the page against the bridge. Everything here is what the code
 The bridge prints and opens `<site>/#b=<port>.<token>`. Every route is
 `http://127.0.0.1:<port>/<token>/...`.
 
+The pairing is remembered (0.6): `<data>/pairing.json` holds the port and the token, owner-only. The
+token is per install, not per run: every start reuses it, and the saved port when that port is free
+(otherwise a new port with the same token; the page then pairs again from the printed or opened link).
+A bridge started at login (`--autostart`) opens nothing and prints no link, since the link outlives the
+run and its output may be kept in a log. A second copy started by hand while one runs
+opens the running bridge's link and exits. `POST /pairing/rotate` makes a new token.
+
 - Wrong or missing token: `404` with an empty body.
 - `Host` must be `127.0.0.1:<port>` or `localhost:<port>` (with `--lan`, also `<IPv4>:<port>`). Otherwise `403`.
 - `Origin`, when present, must be the site (with `--lan`, also `http://<IPv4>:<site port>`). Otherwise `403`.
@@ -43,9 +50,24 @@ Every file has one mode. The default is `stream`.
 
 | Mode | Fetches | Where it lives | Evicted |
 | --- | --- | --- | --- |
-| `stream` | Only while the page reads the file (and for 30 s after the last read). Pieces already fetched stay in the cache. | cache dir | yes, least recently used first |
+| `stream` | Only while it is watched: a page's [viewing lease](#put-tokenviewing) lists it, or (for pages without a lease) it has open readers, or had one in the last 30 s, while a page is in touch and no lease holds it idle. Peek reads (`?peek=1`) never count. Pieces already fetched stay in the cache. | cache dir | yes, least recently used first |
 | `warm` | The whole file, in the background, even with no page connected. The torrent pauses when done. | cache dir | yes, once complete (never while warming) |
 | `keep` | The whole file, even with no page connected. When complete, the file is moved to the keep dir under its real name. | keep dir | never |
+
+A torrent runs (is connected to peers) only while it has something to fetch, while a peek read of it
+is open and part of it is missing, or for 30 s after the page opened it (so playback starts fast);
+otherwise it is paused, with `--no-cache` too. Uploading (setting `upload`) happens only while a
+torrent runs: never after the watched file is complete, never for a finished `warm`/`keep` file. librqbit
+cannot switch uploading per torrent, so a `warm`/`keep` download uploads while it downloads.
+
+**Stream first** (0.6, `downloads.rs`). While a watched file is incomplete (`streamFirst`, held 10 s
+after the last such moment), the bridge resolves no background magnet (`POST /t?bg=1` answers `503`) and
+serves no peek of missing data (`?peek=1` answers `503`). While such a stream also waits on peers on two
+ticks in a row (about 4 s, `starved`), `warm`/`keep` files step aside: a `warm`/`keep` torrent elsewhere
+pauses and such files inside the watched torrent are deselected, until 60 s after the stream last waited.
+A file the user paused ([fetching now](#what-is-fetching-now)) is not fetched: a paused watched file
+(`stopped`) not at all until it is resumed or watched afresh; a paused `warm`/`keep` file (`parked`) only
+while it is watched.
 
 The magnet (with trackers) of every torrent the bridge has seen is kept in the index until
 the torrent is forgotten (`DELETE` without `scope=cache`). Eviction and `scope=cache` never
@@ -56,6 +78,13 @@ remove it.
 ### `POST /{token}/t`
 
 Body: a magnet link, an `http(s)://` URL of a `.torrent`, or raw `.torrent` bytes.
+
+`?bg=1` (0.6): a background resolve (the page's peek queue). For a magnet whose metadata the bridge does
+not have yet it answers `503` `a stream is playing` while a stream is incomplete, or `503` `stopped` after
+stop all; one already in flight ends with the same `503` when a stream starts or everything is stopped, also when
+its metadata had just arrived. Without `bg` a resolve is
+never deferred; only stop all cancels it (`409` `stopped`). Stored metadata and `.torrent` bytes or URLs
+are never refused.
 
 Returns the metadata (same shape as before, plus `magnet`). If the bridge already knows the
 torrent (in the index), no peers are needed for metadata, even after eviction.
@@ -183,8 +212,36 @@ with `Content-Range`; `?dl=1` adds `Content-Disposition: attachment`. `Cache-Con
 - Otherwise the torrent is loaded if needed (from stored metadata, no peers needed), the
   file is selected, and the torrent is resumed if any requested piece is missing. Reads wait
   for missing pieces.
-- Reading marks the file as being played: it keeps fetching while there are readers and for
-  30 s after the last one ends. The torrent's `lastUsed` is updated (eviction order).
+- Reading marks the file as being played for a page that sends no [viewing lease](#put-tokenviewing):
+  it keeps fetching while there are readers and for 30 s after the last one ends, unless a lease holds
+  the file idle. The torrent's `lastUsed` is updated (eviction order).
+- `?peek=1`: a read inside the file (tags, a cover, a length), not playback. It does not update
+  `lastUsed`, does not count as a reader or start the 30 s grace, and never selects the file. While
+  it is open the torrent stays connected so the read can finish (librqbit fetches the pieces an open
+  stream asks for), and it pauses again when the read ends. While a stream plays or after stop all, a
+  peek of a file that is not complete on disk (or kept) answers `503` at once; a peek of an incomplete
+  file the user paused answers `409` `paused`.
+
+### `PUT /{token}/viewing`
+
+Added in 0.6. What this page's players show, so the bridge fetches a streamed file only while
+someone is looking at it. Body (at most 4 KiB), exactly:
+
+```json
+{ "client": "<16 lowercase hex>", "watch": [["<info-hash>", 0]], "idle": [["<info-hash>", 3]] }
+```
+
+- `client`: one random id per page load. Each client has one lease; a new `PUT` replaces it.
+- `watch`: files a player shows (playing, loading, briefly paused, or converting its sound). `idle`:
+  files a player holds but nobody watches (paused over 5 minutes, ended, or paused in a hidden tab).
+  At most 8 each, index at most 100 000. Unknown fields, bad hashes and anything else: `400`, plain text.
+- A lease lasts 90 s; the page sends it again every 20 s and on every change. An empty lease
+  (`"watch": [], "idle": []`) ends it at once (the page sends one on `pagehide`, with `keepalive`).
+- At most 16 clients; a 17th is refused with `409` until one ends or expires.
+- Leases are unioned: a file one client watches is watched, whatever another holds idle.
+- Answers `204`. Every torrent named in the new or the replaced lease is brought in line at once, so
+  a release pauses it straight away: for 45 s after a client lets go of a file (an empty lease, or a new
+  one without it) only open readers count for it, not the 30 s grace, unless some lease names it. Kept in memory only; nothing is written.
 
 ### `GET /{token}/t/{hash}/{i}/have`
 
@@ -238,6 +295,52 @@ pauses the torrent. Use `scope=cache` for "remove from cache" and the plain form
 Delete one kept file from the keep directory (and empty folders the bridge created for it).
 The file becomes `stream`. `204`; `404` if the file is not kept.
 
+### What is fetching now
+
+Added in 0.6. The bridge page's list of what the bridge fetches, with pause and resume. Every route takes
+only an info-hash in the bridge's own index (else `404` `unknown torrent`) and a file index within it
+(else `404` `no such file`); the `POST`s take no body (`400` otherwise) and answer the new list. Nothing
+to pause is not an error.
+
+| Route | |
+| --- | --- |
+| `GET /{token}/downloads` | the list |
+| `POST /{token}/t/{hash}/pause`, `/resume` | every file of the torrent that is being fetched now / every held file |
+| `POST /{token}/t/{hash}/{i}/pause`, `/resume` | one file |
+| `POST /{token}/downloads/stop` | stop all: holds every fetching file, cancels every resolve in flight, and makes background resolves and peeks wait (`503` `stopped`) until resume all or a restart |
+| `POST /{token}/downloads/resume` | resume all: every hold ends. A torrent that cannot be loaded again keeps its hold, the rest resume, and the answer is the error |
+
+Resuming a `warm`/`keep` file of an unloaded torrent loads it first; if that fails (its metadata is
+gone: `404`) the answer is the error and the file stays paused.
+
+The same list rides every `/events` message as `_dl`, rebuilt every 2 s and after every pause.
+
+```json
+{ "at": 1766264000, "streamFirst": true, "starved": false, "quiet": false,
+  "down": 1234567, "up": 2345, "held": 1,
+  "items": [
+    { "infoHash": "08ad…", "name": "Sintel", "state": "live", "peers": 12,
+      "down": 1200000, "up": 30000, "have": 54000000, "length": 129241752, "eta": 63, "more": 0,
+      "files": [ { "index": 0, "path": "Sintel/Sintel.mp4", "length": 129241752, "have": 54000000,
+                   "why": "watching", "mode": "stream", "status": "fetching", "down": 1200000, "eta": 63 } ] },
+    { "infoHash": "c9e1…", "name": "", "state": "resolving", "why": "metadata",
+      "since": 12, "background": true, "files": [] } ] }
+```
+
+- A torrent is listed when one of its files is being fetched, paused, waiting for a starved stream, or
+  peeked; a magnet while its metadata is fetched (`resolving`, `since` in seconds). At most 50 files per
+  torrent (fetching first, the watched file first of those; `more` counts the rest) and 32 resolves; any number of torrents. A name is cut to 300
+  characters, a path to its last 1000.
+- `why`: `watching` > `keep` > `warm` > `peek`. `status`: `fetching`, `paused` (held by the user) or
+  `waiting` (a `warm`/`keep` file yielding to a starved stream). `path` is the display path, never a
+  filesystem path. A torrent's `have`/`length`/`eta` are over its listed files.
+- `down` per file is the torrent's rate when one file fetches, otherwise estimated from that file's
+  progress; `eta` is `null` below 1 KiB/s. Upload is per torrent only.
+- `held` in `GET /state`'s file objects: the user paused it.
+- Holds on `warm`/`keep` files are written to `index.json` (`"held": true`) and survive a restart as
+  parked; a paused watched stream, stop all's `quiet` and the levels are memory only. Changing a file's
+  mode, dropping its data or deleting its kept file ends its hold.
+
 ### `GET /{token}/events`
 
 Server-sent events, one `data:` line per second: a JSON object keyed by info-hash, for every
@@ -259,6 +362,7 @@ torrent loaded in librqbit (not for unloaded/evicted ones: use `/state`).
 | Field | Meaning |
 | --- | --- |
 | `_lib` | Top-level, beside the info-hashes: the library's current `rev`. Present only when library sync is available. When it differs from the `rev` the page last saw, another tab or browser changed the library: `GET /library?since=<that rev>`. It is not a 40-hex key, so code that looks every key up as a torrent ignores it. |
+| `_dl` | Top-level (0.6): the [fetching now](#what-is-fetching-now) list, as `GET /downloads` answers it. Always present. |
 | `peers`, `down`, `up` | Live peers, download/upload speed in bytes/s (0 when paused). |
 | `have` | Unchanged legacy field: verified bytes of the *selected* files. Use `onDisk`. |
 | `files` | Verified bytes on disk per file index. |
@@ -772,8 +876,12 @@ Added in 0.5. Older bridges answer `404` here; the page then says so and offers 
                 "lan": false, "dht": true, "localDiscovery": true, "upload": true, "peerLimit": null },
   "running": { "…": "the same fields, as in effect now" },
   "locked": [], "pending": [],
-  "live": ["cacheLimit", "downLimit", "upLimit", "fetch", "discover"],
-  "atStart": ["lan", "dht", "localDiscovery", "upload", "peerLimit"]
+  "live": ["cacheLimit", "downLimit", "upLimit", "fetch", "discover", "autostart"],
+  "atStart": ["lan", "dht", "localDiscovery", "upload", "peerLimit"],
+  "install": { "state": "installed", "path": "C:\\Users\\a\\AppData\\Local\\Programs\\mote\\mote-bridge.exe",
+               "autostart": { "supported": true, "on": true } },
+  "update": { "can": true, "why": null, "phase": "idle", "found": null, "result": null, "error": null,
+              "received": 0, "total": 0 }
 }
 ```
 
@@ -786,7 +894,19 @@ Added in 0.5. Older bridges answer `404` here; the page then says so and offers 
 - `settings`: what is saved; `null` without a persistent data directory (`--no-cache`, or another
   bridge holds it), or when an unusable `settings.json` could not be moved aside. `running`: what is in effect. `pending`: start-time fields whose saved value differs
   from what runs (a restart applies them). `locked`: fields a start flag decides (`--lan` → `lan`,
-  `--cache-limit` → `cacheLimit`); the page shows them but cannot change them.
+  `--cache-limit` → `cacheLimit`); the page shows them but cannot change them. `autostart` is locked
+  unless this is the installed copy.
+- `install` (0.6): `state` is `installed` (running from the install path), `portable` (another copy:
+  started with flags, `--no-install`, or the install failed), `dev` (a debug build) or `unsupported`
+  (Android). `path`: the program's path, for display only. `autostart.supported`: this copy can start
+  at login; `on`: the entry is there and names this program.
+- `update` (0.6): see [`POST /update`](#post-tokenupdate). `can`/`why`: whether this bridge can update
+  itself (`why`: `not installed`, `development build`, `unsupported system`, `no release key`,
+  `no data directory`). `phase`: `idle`, `checking`, `downloading`, `verifying`, `ready`,
+  `restarting`, `failed`. `found`: the signed version being installed. `result`: `latest` after a
+  check found nothing newer. `error`: `network`, `signature` (unsigned, tampered, or a checksum that
+  does not match), `replace` (the new program would not run or could not be put in place), `system`
+  (no build for this system). `received`/`total`: download progress in bytes.
 
 ### `PUT /{token}/settings`
 
@@ -804,6 +924,7 @@ Answers with `GET /bridge`'s body. `409` without a persistent data directory.
 | `lan` | bool | at start | as `--lan`; refused while `--lan` is given |
 | `dht`, `localDiscovery`, `upload` | bool | at start | librqbit's DHT, local service discovery, uploading |
 | `peerLimit` | 5 to 500, or `null` | at start | peers per torrent |
+| `autostart` | bool (default `true`) | now | start at login; refused (`autostart needs the installed bridge`) unless this is the installed copy. The bridge changes the start-at-login entry first; if that fails, `500` and nothing is saved; if saving fails, the entry is put back |
 
 The bridge writes its own serialisation of the checked values to `<data>/settings.json`
 (`{"v":1, …the fields…}`, via a `.tmp` file and a rename). An unreadable file, or one from another
@@ -812,13 +933,69 @@ version, is renamed `settings.json.unusable-<time>` and the defaults apply.
 ### `POST /{token}/restart`
 
 Answers `202 {"restarting": true}`, then shuts down as Ctrl+C does (library saved, torrents paused)
-and starts the same executable again (`current_exe`), with the arguments it was started with plus
-`--no-open`. The environment variable `MOTE_RESUME=<port>.<token>` hands over the port and token, so
+and starts the same executable again (the program path it read once at start, so after an update it
+is the new program at the same path), with the arguments it was started with plus `--no-open`. The environment variable `MOTE_RESUME=<port>.<token>` hands over the port and token, so
 the page stays paired; the new process waits up to 10 s for the old one to release the port and the
 data directory lock. Nothing from the page reaches the command line. With LAN mode turned on in the
 settings, the new process listens on every interface and its console says the setting came from the
 page. On Linux and macOS the new process is no longer the terminal's foreground job: stop it with
 `kill <pid>` (its console says so).
+
+### `POST /{token}/quit`
+
+Added in 0.6. No body (`400` otherwise). Answers `202 {"quitting": true}`, then shuts down as Ctrl+C
+does. The installed bridge starts again at the next login if start at login is on.
+
+### `POST /{token}/pairing/rotate`
+
+Added in 0.6. No body. Makes a new token, saves it in `pairing.json`, answers
+`202 {"rotating": true}` and restarts (as `POST /restart`, same port). Every page holding the old
+link, this one included, loses the bridge; the new process opens its new pairing link on its own
+computer (environment `MOTE_OPEN_PAIRING=1`, set only by this restart). A second request before the
+restart joins the first: there is one new token, the one saved. If it cannot be saved: `500`, nothing changes.
+
+### `POST /{token}/update`
+
+Added in 0.6. No body. Only the installed copy updates itself; otherwise `409` with
+`{"error": "<why>"}` (the same words as `update.why`). Answers `202 {"update": {…}}` (as in
+`GET /bridge`) and runs in the background; a second `POST` while one runs changes nothing, and a
+`POST` while it waits in `ready` applies it now. The page names nothing: no URL, version, path or
+command.
+
+1. `checking`: fetches `https://github.com/JaminB/mote/releases/latest/download/mote-bridge.manifest`
+   (at most 16 KiB, 30 s) and `mote-bridge.manifest.sig` (exactly 64 bytes, 30 s), and checks the
+   Ed25519 signature over the exact manifest bytes against the public keys built into the program
+   (`bridge/release-keys.txt`) before reading the manifest. Unsigned or not parseable: `failed`
+   (`signature`). Not strictly newer than the running version: `idle`, `result: "latest"`.
+2. `downloading`: `https://github.com/JaminB/mote/releases/download/bridge-v<signed version>/<this
+   system's file>` (at most 64 MiB, 10 min, no 30 s without a byte); its SHA-256 must be the one the
+   manifest gives.
+3. `verifying`: unpacks it (a `.exe` as it is; a `.tar.gz` must hold exactly one regular file named
+   `mote-bridge`, inflated under a 128 MiB cap), checks it is a program for this system, writes it as
+   `mote-bridge.new[.exe]` beside the installed program, and runs it with `--version` (10 s); it must
+   name the signed version.
+4. `ready`: waits until no lease watches anything and no player reads (checked every 2 s).
+5. Swap: takes the install lock, re-hashes the staged file, asks the installed program its version (it
+   must still be older), sets the old program aside (`mote-bridge.old[.exe]`, Windows) or
+   renames over it (macOS, Linux). A failure puts the old one back
+   and ends in `failed` (`replace`).
+6. `restarting`: restarts as `POST /restart` does, at the same path, still paired.
+
+Every download goes only to `github.com`, `objects.githubusercontent.com` and
+`release-assets.githubusercontent.com` over https, every redirect checked against that list before it
+is followed, resolved and pinned like `/fetch` (public addresses only), with no proxy, cookies or
+credentials. A staged file left by a quit is never applied; the next update, or a start a day later,
+deletes it.
+
+The manifest (UTF-8, LF):
+
+```
+mote-bridge-manifest 1
+version 0.6.1
+sha256 <64 hex> mote-bridge-windows-x64.exe
+sha256 <64 hex> mote-bridge-macos.tar.gz
+…
+```
 
 ## Other bridges
 
@@ -957,6 +1134,10 @@ Requests to other bridges: plain HTTP/1.1, no proxy, no redirects followed, no c
 | --- | --- | --- |
 | `--site <url>` | built-in `MOTE_SITE` | Page origin to pair with |
 | `--no-open` | | Do not open the browser |
+| `--install` | | Install even when other flags are given (normally a copy started with flags runs where it is) |
+| `--no-install` | | Run from here; never install or update (also the environment variable `MOTE_NO_INSTALL`) |
+| `--uninstall` | | Remove the installed program, its version file and the start-at-login entry; refused while a bridge runs (`quit the bridge first`). Data, cache and kept files stay; their paths are printed. On Windows, run from the installed copy, it prints the folder to delete |
+| `--autostart` | | Given by the start-at-login entry: no browser, and on Windows no window (it starts itself again with `--background`) |
 | `--share` | | Share this bridge's list with other bridges at start-up (see [Other bridges](#other-bridges)); the page can turn it off for that run |
 | `--lan` | | Listen on all interfaces (IPv4 literal Host/Origin); enables stream tickets |
 | `--cache-dir <abs path>` | per OS, below | Cached torrent data |
@@ -976,7 +1157,28 @@ Defaults:
 | Android (Termux) | `~/.local/share/mote` | `~/.cache/mote` | `~/storage/downloads/Mote` if `termux-setup-storage` was run, else `~/Downloads/Mote` |
 
 The cache and keep directories must not contain each other (startup error). If another bridge
-already uses the data directory (lock file), the second one runs as `--no-cache` and says so.
+already uses the data directory (lock file), a second copy started without flags opens the running
+bridge's pairing link and exits; one started with flags runs as `--no-cache` and says so.
+
+### Install and start at login (0.6)
+
+A release build started without flags (other than `--no-open`) installs itself for the user, before
+it opens any socket or the data directory: it copies itself to the install path,
+registers start at login (as saved, on by default) and starts the installed copy, which is the only
+one that ever listens. If a program is installed already it is asked its version (`--version`): the
+same or a newer one is started instead (never downgraded), an older one is replaced, and one that does
+not answer is left alone (this copy then runs where it is; `--uninstall` clears the way). Installs and
+updates take turns (`mote-bridge.lock`), and a swap that was cut off is undone at the next start. A copy started with other flags, `--no-install`,
+`MOTE_NO_INSTALL`, a restart, a debug build, or Android runs where it is. If a bridge is already
+running, the new version is installed and the console says to quit that one and then start the installed
+one (a restart from the page starts the program it ran from, which may be another path).
+
+| OS | Program | Start at login |
+| --- | --- | --- |
+| Windows | `%LOCALAPPDATA%\Programs\mote\mote-bridge.exe` | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, value `MoteBridge` = `"<path>" --autostart` |
+| macOS | `~/Applications/Mote/mote-bridge` | `~/Library/LaunchAgents/io.github.jaminb.mote-bridge.plist` (`RunAtLoad`, never `KeepAlive`; `launchctl` is never run) |
+| Linux | `~/.local/bin/mote-bridge` | `$XDG_CONFIG_HOME/autostart/mote-bridge.desktop` or `~/.config/autostart/` (a path the `Exec` key cannot hold safely: no autostart) |
+| Android (Termux) | none | none |
 
 ## On disk
 
@@ -990,6 +1192,12 @@ already uses the data directory (lock file), the second one runs as `--no-cache`
 <data>/plugins/<id>.zip        plugin packages (written to <id>.zip.tmp then renamed; never unpacked)
 <data>/share.json              sharing: on/off, its port, the links (keys) (written to share.json.tmp then renamed)
 <data>/remotes.json            other bridges: address, port, key, name (written to remotes.json.tmp then renamed)
+<data>/pairing.json            the pairing: {"v":1,"port":N,"token":"…"}, owner-only (written to pairing.json.tmp then renamed)
+<install dir>/mote-bridge[.exe]          the installed program (release builds; see Install above)
+<install dir>/mote-bridge.lock           empty; held during an install or a swap
+<install dir>/mote-bridge.new[.exe]      transient: a staged update
+<install dir>/mote-bridge.setup[.exe]    transient: a staged install; deleted at the next start
+<install dir>/mote-bridge.old[.exe]      transient (Windows): the program set aside by a swap; deleted at the next start
 <cache>/<hash>/<file path>     torrent files, sparse, as in the torrent (no name folder)
 <cache>/.session/              librqbit's session: torrent list + piece bitfields (fastresume)
 <keep>/<torrent name>/<path>   kept files of a multi-file torrent
@@ -1021,9 +1229,13 @@ reserved Windows names, trailing dots/spaces, length). An existing file is never
   an empty library (`rev` 0); nothing is deleted. File shape:
   `{"v":1,"rev":7,"items":[{"r":3,"d":{…the document…}}, …]}` (`r`: the `rev` at which the
   item last changed).
-- With no page in touch for 90 s, reading stops; `warm`/`keep` downloads continue until done,
-  then the torrent pauses. A torrent with nothing to fetch is always paused, so the bridge does
-  not sit seeding.
+- With no page in touch for 90 s and no live lease, reading stops; `warm`/`keep` downloads continue
+  until done, then the torrent pauses. A torrent with nothing to fetch is always paused, so the
+  bridge does not sit seeding. Viewing leases are memory only: a restart forgets them and the page
+  sends its lease again within 20 s.
+- The pairing (`pairing.json`): the same token, and the same port when it is free.
+- Pauses ("fetching now"): a paused `warm`/`keep` file stays paused (it plays when watched); a paused
+  stream and stop all are forgotten.
 - Sharing: on/off, its port and the links (`share.json`); when it says `on` (or with `--share`),
   sharing starts again at start-up. Other bridges (`remotes.json`). When a link was last used is not kept. An unreadable
   `share.json` or `remotes.json` (or `"v"` other than 1) is renamed `<file>.unusable-<time>` and the

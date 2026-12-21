@@ -172,10 +172,46 @@ export function learnedFrom (r, m = {}) {
 export const PRIORITY = { added: 1, visible: 2 }
 
 /**
+ * Why background reading waits, if it does. video: a film plays in the theater; local: this page's own
+ * player is still missing data (viewing.js streamingIncomplete); bridge: the bridge's word for the same,
+ * over every page and device (downloads.js blocked: 'stream' | 'stopped' | null).
+ * -> null | 'theater' | 'stream' | 'stopped'
+ */
+export function holdReason ({ video = false, local = false, bridge = null } = {}) {
+  if (video) return 'theater'
+  if (bridge === 'stopped') return 'stopped'
+  if (local || bridge === 'stream') return 'stream'
+  return null
+}
+
+/** What run() throws when the bridge said to wait (503): the torrent goes back in the queue. */
+export const deferred = () => Object.assign(new Error('deferred'), { deferred: true })
+
+/**
+ * One add to the bridge that background reading and the user may share. post(bg) asks the bridge; a
+ * background one it defers (503) closes quietly with defer(), unless promote() was called meanwhile
+ * (the user opened the torrent): then it is asked again as the user's own, which the bridge never defers.
+ * gone(): the page let go of the torrent; nothing is reported then.
+ */
+export function sharedResolve ({ bg = false, post, fill, defer, fail, gone = () => false }) {
+  const go = () => {
+    const asked = bg
+    post(asked).then(fill, err => {
+      if (gone()) return
+      if (!asked || err?.status !== 503) return fail(err)
+      if (bg) defer(); else go()
+    })
+  }
+  go()
+  return { promote () { bg = false } }
+}
+
+/**
  * The background queue: torrents to read, best first (on screen, then newest), `concurrency` at a
  * time, each at most once per visit and at most `max` in all. run(h) -> Promise does the work;
  * blocked() true holds every start back (a film is playing in the theater) and retries after
- * `wait` ms. enabled(): the user's setting.
+ * `wait` ms. enabled(): the user's setting. A run that rejects with `deferred: true` was not a try:
+ * it goes back with its priority, does not count against `max`, and the queue waits `wait` ms.
  */
 export function createPeekQueue ({ run, concurrency = 1, max = LIMITS.torrentsPerVisit, blocked = () => false, enabled = () => true, wait = 2000, timer = setTimeout } = {}) {
   const pending = new Map() // h -> { prio, at }
@@ -187,11 +223,18 @@ export function createPeekQueue ({ run, concurrency = 1, max = LIMITS.torrentsPe
     return pick?.h ?? null
   }
   function pump () {
+    if (held) return // waiting for its timer, whoever asks
     while (running < concurrency && pending.size && started < max && enabled()) {
-      if (blocked()) { if (!held) held = timer(() => { held = null; pump() }, wait); return }
-      const h = best()
+      if (blocked()) { held = timer(() => { held = null; pump() }, wait); return }
+      const h = best(); const x = pending.get(h)
       pending.delete(h); tried.add(h); running++; started++
-      Promise.resolve().then(() => run(h)).catch(() => {}).finally(() => { running--; pump() })
+      // deferred (the bridge said a stream plays): not a try; back in the queue with its priority
+      Promise.resolve().then(() => run(h)).catch(err => {
+        if (!err?.deferred) return
+        tried.delete(h); started--
+        if (!pending.has(h)) pending.set(h, x)
+        if (!held) held = timer(() => { held = null; pump() }, wait)
+      }).finally(() => { running--; pump() })
     }
   }
   return {

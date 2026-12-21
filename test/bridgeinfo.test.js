@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { noSettings, fmtDec, overLan, fmtUptime, summary, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, pillTitle, LIMITS, GB } from '../js/bridgeinfo.js'
+import { noSettings, fmtDec, overLan, fmtUptime, summary, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, pillTitle, installLine, updateModel, updateConfirm, quitPlan, LIMITS, GB, stillQuit } from '../js/bridgeinfo.js'
 
 const info = (o = {}) => ({
   version: '0.5.0', os: 'windows', arch: 'x86_64', uptime: 8040, port: 50123,
@@ -97,10 +97,24 @@ describe('settingsModel', () => {
     expect([f.peerLimit.pending, f.peerLimit.note, f.peerLimit.input]).toEqual([true, 'applies when the bridge restarts', '40'])
     expect(f.cacheLimit.input).toBe('50')
   })
+  it('start at login: its own group, locked unless installed; left out by bridges before 0.6', () => {
+    const s = { ...info().settings, autostart: true }
+    const m = settingsModel(info({ settings: s }))
+    expect(m.map(g => g.id)).toEqual(['storage', 'speed', 'network', 'plugins', 'startup'])
+    const a = m.at(-1).fields[0]
+    expect([a.key, a.label, a.input, a.locked, a.note, a.restart]).toEqual(['autostart', 'start at login', true, false, '', false])
+    expect(a.help).toBe('The bridge starts with this computer, in the background.')
+    const l = settingsModel(info({ settings: s, locked: ['autostart'] })).at(-1).fields[0]
+    expect([l.locked, l.note]).toEqual([true, 'needs the installed bridge'])
+    expect(settingsModel(info()).some(g => g.id === 'startup')).toBe(false)
+    const up = settingsModel(info()).flatMap(g => g.fields).find(f => f.key === 'upload')
+    expect(up.help).toMatch(/^While a torrent is fetching, never after it is done\./)
+  })
   it('none without settings (--no-cache, or an older bridge)', () => {
     expect(settingsModel(info({ settings: null }))).toBe(null)
     expect(settingsModel(null)).toBe(null)
-    expect(settingsModel({ settings: {} })[0].fields[0].restart).toBe(false)
+    expect(settingsModel({ settings: { cacheLimit: null } })[0].fields[0].restart).toBe(false)
+    expect(settingsModel({ settings: {} })).toEqual([])
   })
 })
 
@@ -165,5 +179,76 @@ describe('pillTitle', () => {
   it('a short line', () => {
     expect(pillTitle(info())).toBe('Bridge 0.5.0 · running 2 h 14 min · 12 peers')
     expect(pillTitle(null)).toBe('Bridge: TCP, uTP and DHT peers')
+  })
+})
+
+describe('installLine', () => {
+  it('says where the program runs from', () => {
+    expect(installLine(info({ install: { state: 'installed', path: 'C:\\Users\\u\\AppData\\Local\\Programs\\mote\\mote-bridge.exe' } }))).toBe('installed · C:\\Users\\u\\AppData\\Local\\Programs\\mote\\mote-bridge.exe')
+    expect(installLine(info({ install: { state: 'portable', path: '/tmp/mote-bridge' } }))).toBe('not installed · runs from /tmp/mote-bridge')
+    expect(installLine(info({ install: { state: 'dev', path: 'x' } }))).toBe('development build')
+    expect(installLine(info({ install: { state: 'unsupported', path: '/data/mote-bridge' } }))).toBe('runs from /data/mote-bridge · this system has no install')
+    expect(installLine(info())).toBe(null)
+    expect(installLine(null)).toBe(null)
+  })
+})
+
+describe('updateModel', () => {
+  const u = (o = {}) => ({ can: true, why: null, phase: 'idle', found: null, result: null, error: null, received: 0, total: 0, ...o })
+  const m = (o, opts) => updateModel(info({ version: '0.6.0', update: u(o) }), opts)
+  it('a bridge that cannot update says why, and offers no button', () => {
+    expect(m({ can: false, why: 'not installed' })).toMatchObject({ action: null, text: 'This bridge is not installed, so it cannot update itself. Start it once without flags.' })
+    expect(m({ can: false, why: 'development build' }).text).toMatch(/development build/)
+    expect(m({ can: false, why: 'no release key' }).text).toMatch(/no release key/)
+    expect(m({ can: false, why: 'unsupported system' }).text).toMatch(/release page/)
+    expect(m({ can: false, why: 'no data directory' }).text).toMatch(/Another bridge/)
+    expect(m({ can: false, why: 'something new' }).text).toBe('something new')
+    expect(m({ can: false, why: null }).text).toBe('')
+    expect(updateModel(info())).toBe(null)
+  })
+  it('idle: check, or update to the release the page found', () => {
+    expect(m()).toMatchObject({ action: 'update', label: 'check for updates', text: '' })
+    expect(m({}, { latest: { tag: 'bridge-v0.6.1', newer: true } })).toMatchObject({ action: 'update', label: 'update to 0.6.1', text: 'bridge 0.6.1 is out' })
+    expect(m({}, { latest: { tag: 'bridge-v0.6.0', newer: false } }).label).toBe('check for updates')
+    expect(m({ result: 'latest' }).text).toBe('0.6.0 is the latest')
+    expect(m({}, { mem: { to: '0.6.0' } }).text).toBe('updated to 0.6.0')
+    expect(m({}, { mem: { to: '0.6.1' } }).text).toBe('')
+  })
+  it('every phase in words', () => {
+    expect(m({ phase: 'checking' })).toMatchObject({ text: 'checking…', busy: true, action: null })
+    expect(m({ phase: 'downloading', found: '0.6.1', received: 4.2e6, total: 9.8e6 }).text).toBe('downloading 0.6.1 · 4.2 of 9.8 MB')
+    expect(m({ phase: 'downloading', found: '0.6.1' }).text).toBe('downloading 0.6.1')
+    expect(m({ phase: 'verifying' }).text).toBe('checking the signature…')
+    expect(m({ phase: 'ready', found: '0.6.1' })).toMatchObject({ text: 'ready · restarts when playback stops', action: 'now', label: 'update now', busy: false })
+    expect(m({ phase: 'restarting' })).toMatchObject({ text: 'restarting…', busy: true })
+  })
+  it('failures say nothing was changed', () => {
+    expect(m({ phase: 'failed', error: 'network' }).text).toBe('Could not reach GitHub.')
+    expect(m({ phase: 'failed', error: 'signature' }).text).toBe('Not signed by Mote. Nothing was changed.')
+    expect(m({ phase: 'failed', error: 'replace' }).text).toBe('Could not replace the program. Nothing was changed.')
+    expect(m({ phase: 'failed', error: 'system' }).text).toMatch(/no build for this system/)
+    expect(m({ phase: 'failed', error: 'odd' })).toMatchObject({ text: 'The update failed. Nothing was changed.', action: 'update', label: 'try again' })
+  })
+  it('the dialog', () => {
+    expect(updateConfirm()).toEqual({ title: 'update the bridge?', body: 'Playback pauses for a few seconds. This page stays paired.' })
+  })
+})
+
+describe('quitPlan', () => {
+  it('says whether it comes back at login', () => {
+    expect(quitPlan(info({ install: { state: 'installed', autostart: { supported: true, on: true } } })).body).toBe('It starts again at login.')
+    expect(quitPlan(info({ install: { state: 'installed', autostart: { supported: true, on: false } } })).body).toBe('Start it again yourself.')
+    expect(quitPlan(info({ install: { state: 'portable', autostart: { on: true } } })).body).toBe('Start it again yourself.')
+    expect(quitPlan(null)).toEqual({ title: 'quit the bridge?', body: 'Start it again yourself.', gone: 'The bridge has quit. Start it again yourself.' })
+  })
+})
+
+describe('stillQuit', () => {
+  it('a last answer from the bridge that quit does not bring it back; another process does', () => {
+    expect(stillQuit(4120, { pid: 4120 })).toBe(true)
+    expect(stillQuit(4120, { pid: 4121 })).toBe(false)
+    expect(stillQuit(true, { pid: 4120 })).toBe(false)
+    expect(stillQuit(null, { pid: 4120 })).toBe(false)
+    expect(stillQuit(null, {})).toBe(false)
   })
 })

@@ -319,6 +319,13 @@ describe('fileReader', () => {
     expect([...(await read(48, 10))]).toEqual([48, 49])
     expect((await read(60, 10)).length).toBe(0)
   })
+  it('asks for peek reads, so the bridge does not count them as playback', async () => {
+    const asked = []
+    const f = { length: 10, stream: o => { asked.push(o); return new Blob([new Uint8Array(o.end - o.start + 1)]).stream() } }
+    await fileReader(f)(2, 3)
+    await readRange(f, 0, 1)
+    expect(asked).toEqual([{ start: 2, end: 4, peek: true }, { start: 0, end: 1 }])
+  })
   it('throws ShortRead when the peers deliver less than exists', async () => {
     const slow = { length: 100, stream: () => new Blob([new Uint8Array(3)]).stream() }
     await expect(fileReader(slow)(0, 10)).rejects.toBeInstanceOf(ShortRead)
