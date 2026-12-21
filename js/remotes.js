@@ -13,10 +13,15 @@ export const MAX_NAME = 32
 export const NAME_SHOWN = 16 // characters of a bridge's name in its pivot (full in the title and on its page)
 
 const octet = '(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)'
-// <a>.<b>.<c>.<d>.<port>.<key>: dots only, like #b=<port>.<token>; never mistaken for a share link (it has '=' and '.')
-const CODE = new RegExp(`(?:^|[^0-9A-Za-z.])(${octet}\\.${octet}\\.${octet}\\.${octet})\\.(\\d{4,5})\\.([0-9a-f]{32})(?![0-9A-Za-z])`)
+const IP = `${octet}\\.${octet}\\.${octet}\\.${octet}`
+// <a>.<b>.<c>.<d>.<port>.<key>[-<a>.<b>.<c>.<d>]: dots only, like #b=<port>.<token>; never mistaken for a share link (it has '=' and '.')
+// The second address (the other computer's Tailscale address) came with 0.7: a page before it reads the first and stops.
+const CODE = new RegExp(`(?:^|[^0-9A-Za-z.])(${IP})\\.(\\d{4,5})\\.([0-9a-f]{32})(?![0-9A-Za-z])(?:-(${IP})(?![0-9A-Za-z]|\\.\\d))?`)
 
-/** A join link (full link, bare #j=… or the bare code), also inside surrounding text -> { ip, port, key } or null. */
+/**
+ * A join link (full link, bare #j=… or the bare code), also inside surrounding text -> { ip, port, key } with
+ * `alt` when it names a second address, or null.
+ */
 export function parseJoin (text) {
   text = String(text ?? '').slice(0, SHARED_MAX)
   const at = text.indexOf('#j=')
@@ -24,11 +29,38 @@ export function parseJoin (text) {
   if (!m) return null
   const port = +m[2]
   if (port < 1024 || port > 65535 || m[2].startsWith('0')) return null
-  return { ip: m[1], port, key: m[3] }
+  const alt = m[4]
+  if (!alt || alt === m[1]) return { ip: m[1], port, key: m[3] }
+  if (!isPrivate(m[1]) || !isPrivate(alt)) return null
+  return { ip: m[1], port, key: m[3], alt }
 }
 
 /** The link another bridge hands out. base: the page's own address without its fragment. */
-export const joinLink = (base, { ip, port, key }) => `${String(base).replace(/#.*$/, '')}#j=${ip}.${port}.${key}`
+export const joinLink = (base, { ip, port, key, alt }) => `${String(base).replace(/#.*$/, '')}#j=${ip}.${port}.${key}${alt ? '-' + alt : ''}`
+
+/**
+ * What a link to this bridge opens. loc: { origin, pathname, protocol, hostname }, site: the page's public
+ * address as the bridge knows it. A page served from this computer or by address is of no use elsewhere:
+ * its links open the public one.
+ */
+export function linkBase (loc, site) {
+  const local = loc.hostname === 'localhost' || loc.hostname === '[::1]' || new RegExp(`^${IP}$`).test(loc.hostname)
+  if (local && typeof site === 'string' && /^https:\/\/[^\s#?]+$/.test(site)) return site.replace(/\/*$/, '/')
+  return loc.origin + loc.pathname
+}
+
+/** share: GET /share -> the link for a key, with every address this bridge has; null when it has none. */
+export function shareLink (base, share, key) {
+  const [ip, alt] = [share?.addr, share?.tailscale].filter(Boolean)
+  return ip ? joinLink(base, { ip, port: share.port, key, alt }) : null
+}
+
+/** A link as the requests to send, in order. A bridge before 0.7 takes one address: the next is for when nothing answers. */
+export function joinTries (j, twoAddresses) {
+  const { alt, ...first } = j
+  if (twoAddresses || !alt) return [j]
+  return [first, { ...first, ip: alt }]
+}
 
 /** RFC 1918 or CGNAT/Tailscale (100.64.0.0/10). Only for the words: the bridge enforces what it may call. */
 export function isPrivate (ip) {
@@ -37,10 +69,13 @@ export function isPrivate (ip) {
   return o[0] === 10 || (o[0] === 172 && o[1] >= 16 && o[1] <= 31) || (o[0] === 192 && o[1] === 168) || (o[0] === 100 && o[1] >= 64 && o[1] <= 127)
 }
 
-/** Trimmed, no control characters, at most 32 characters. */
+// control characters, and those that draw nothing or turn the text around: with them one name can look like
+// another (the same set as clean_name in bridge/src/share.rs)
+const HIDDEN = /[\p{Cc}\u00ad\u061c\u115f\u1160\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164\ufeff\uffa0\u{e0000}-\u{e007f}]/gu
+
+/** Trimmed, no control or hidden characters, at most 32 characters. */
 export function cleanName (s) {
-  // eslint-disable-next-line no-control-regex
-  return [...String(s ?? '').replace(/[\u0000-\u001f\u007f-\u009f]/g, '')].slice(0, MAX_NAME).join('').trim()
+  return [...String(s ?? '').replace(HIDDEN, '')].slice(0, MAX_NAME).join('').trim()
 }
 
 /** A name for a pivot: cut at NAME_SHOWN characters. */
@@ -172,6 +207,12 @@ export const TEXT = {
     'They cannot add, change or delete anything, cannot see your library or what you watched, and cannot make this bridge download.',
     'The bridge starts listening on your home network. Your system may ask to allow it: allow it on private networks.'
   ],
+  // with a bridge that knows nearby (0.7): links are one way in, the other is asking
+  shareBodyNearby: [
+    'Other bridges can see the torrents this bridge knows: names, file lists and magnet links, trackers included. Never the files: a bridge that opens one fetches it from peers itself.',
+    'Bridges on this network can find this computer by name and ask. Nothing is shown to one until you allow it here.',
+    'Your system may ask to let the bridge use the network: allow it on private networks.'
+  ],
   linkNote: 'A link works on your home network (or Tailscale) only. Anyone who has it can see this bridge’s list until you revoke it.',
   revokeAsk: 'revoke this link?',
   revokeBody: 'The bridge that uses it loses access at once. Other links keep working.',
@@ -187,6 +228,7 @@ export const TEXT = {
   footer: name => `Opening one adds it to your library, and this computer fetches it from peers. Nothing is copied from ${name}.`,
   removeAsk: name => `remove ${name}?`,
   removeBody: 'This computer forgets the link. Things you opened from it stay in your library.',
+  removeBodyNearby: 'This computer forgets it. Things you opened from it stay in your library.',
   sharingOn: 'Sharing on',
   sharingStopped: 'Sharing stopped',
   linkCopied: 'Link copied',
@@ -195,8 +237,10 @@ export const TEXT = {
   shown: n => `Showing ${plural(n, 'torrent')} of a longer list.`
 }
 
-/** A row's words, the pivot's and the view's, for one state. facts: { name, addr, count } */
-export function stateWords (state, { name = '', addr = '', count = 0 } = {}) {
+/** A row's words, the pivot's and the view's, for one state. facts: { name, addr, count, via } */
+export function stateWords (state, { name = '', addr = '', count = 0, via = 'link' } = {}) {
+  if (via === 'nearby' && state === 'offline') return { row: 'not answering', view: `${name} is not answering. It may be off or on another network.`, hint: 'If it has a new address on this network, open bridges: it is found again by itself.' }
+  if (via === 'nearby' && state === 'revoked') return { row: 'no longer allowed', view: `${name} no longer allows this computer.` }
   switch (state) {
     case 'asking': return { row: 'asking…', view: `Asking ${name}…` }
     case 'online': return { row: count ? plural(count, 'torrent') : 'no torrents yet', view: count ? '' : `${name} has no torrents yet.` }
@@ -225,12 +269,22 @@ export function joinError (status, error = '', addr = '') {
 /** The connect toast: ok or "address updated". */
 export const joinDone = (r) => r.updated ? `Address updated for ${r.name}` : `Connected to ${r.name}`
 
-/** The sharing block's first line. share: GET /share (or null before it arrives). */
-export function shareLine (share) {
+/** The sharing block's first line. share: GET /share (or null before it arrives). nearby: this bridge can be asked. */
+export function shareLine (share, nearby = false) {
   if (!share) return 'reading…'
   if (!share.available) return TEXT.noData
   if (!share.on) return TEXT.shareOff
-  return `On. Bridges with a link can see the ${plural(share.torrents || 0, 'torrent')} this bridge knows: names, file lists, magnet links. Never the files.`
+  return `On. Bridges ${nearby ? 'you allow' : 'with a link'} can see the ${plural(share.torrents || 0, 'torrent')} this bridge knows: names, file lists, magnet links. Never the files.`
+}
+
+/** Who can use a link, said where the links are. */
+export function linkNote (share) {
+  if (!share || !('tailscale' in share)) return TEXT.linkNote // a bridge before 0.7
+  const until = 'Anyone who has it can see the list until you revoke it.'
+  const who = 'for people on your tailnet or who you shared this computer with'
+  if (!share.tailscale) return `A link works without asking, on this network only. ${until}`
+  if (!share.addr) return `A link works without asking, over Tailscale only, ${who}. ${until}`
+  return `A link works without asking, on this network and over Tailscale (${share.tailscale}) ${who}. ${until}`
 }
 
 /** The one line in the "on disk" view head. -> { text, link } */
@@ -241,8 +295,8 @@ export function diskShareLine (state) {
   return { text: `sharing: on · ${plural(s.links || 0, 'link')} · `, link: 'manage' }
 }
 
-const day = t => new Date(t * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
-function ago (secs) {
+export const day = t => new Date(t * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
+export function ago (secs) {
   if (secs < 60) return 'just now'
   if (secs < 3600) return `${Math.floor(secs / 60)} min ago`
   if (secs < 86400) return plural(Math.floor(secs / 3600), 'hour') + ' ago'
@@ -256,9 +310,9 @@ export function linkLine (link, now) {
 }
 
 /** A connected bridge's heading line. */
-export function remoteLine ({ state, count = 0, bytes = 0, addr = '' }) {
+export function remoteLine ({ state, count = 0, bytes = 0, addr = '', via = 'link' }) {
   const ip = String(addr).split(':')[0]
-  if (state !== 'online') return [stateWords(state).row, ip].filter(Boolean).join(' · ')
+  if (state !== 'online') return [stateWords(state, { via }).row, ip].filter(Boolean).join(' · ')
   return [count ? plural(count, 'torrent') : 'no torrents yet', bytes ? fmtBytes(bytes) : '', ip].filter(Boolean).join(' · ')
 }
 

@@ -17,6 +17,7 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
+<div id="askbar" class="askbar"><span id="asksay" class="sr" role="status"></span></div>
 <a class="skip" href="#view" id="skip">Skip to content</a>
 <header class="top">
   <div class="bar1">
@@ -36,7 +37,7 @@
 </header>
 <main id="view" tabindex="-1"></main>
 <div id="dock" class="dock" role="region" aria-label="Now playing" hidden></div>
-<div id="theater" class="theater" role="dialog" aria-modal="true" aria-labelledby="theater-title" tabindex="-1" hidden></div>
+<div id="theater" class="theater" role="dialog" aria-modal="true" aria-owns="askbar" aria-labelledby="theater-title" tabindex="-1" hidden></div>
 <div id="modal" class="modal" hidden></div>
 <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
 <div id="drop" class="dropveil" hidden><div>Drop to open</div></div>

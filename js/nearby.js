@@ -1,0 +1,208 @@
+// Bridges on the same network: what the owner is asked and what the one asking sees, with every sentence
+// of both. Pure: app.js fetches (GET /nearby, POST /nearby/search; bridge/API.md) and draws these.
+//
+// Names come from other computers on the network: they are read strictly, cleaned, and always drawn as
+// text. The page never gives the bridge an address: it asks by the id a search returned.
+import { cleanName, isPrivate, day, ago } from './remotes.js'
+
+const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k) ? o[k] : undefined
+const plain = v => v !== null && typeof v === 'object' && !Array.isArray(v)
+const num = v => Number.isSafeInteger(v) && v >= 0 ? v : 0
+const like = re => v => typeof v === 'string' && re.test(v) ? v : null
+const ID = like(/^[0-9a-f]{8}$/)
+const PID = like(/^p[0-9a-f]{7}$/)
+const BID = like(/^[0-9a-f]{16}$/)
+const CODE = like(/^\d{4}$/)
+const ip = v => typeof v === 'string' && v.length <= 15 && isPrivate(v) ? v : null
+const addr = v => {
+  const m = typeof v === 'string' && /^([\d.]{7,15}):\d{4,5}$/.exec(v)
+  return m && ip(m[1]) ? v : null
+}
+const STATES = ['wait', 'yes', 'no', 'off', 'timeout', 'silent', 'gone', 'busy', 'bad', 'full', 'error']
+
+/** The first `max` entries of a list that `read` accepts. */
+function each (json, key, max, read) {
+  const a = own(json, key)
+  return Array.isArray(a) ? a.slice(0, max).map(x => plain(x) ? read(k => own(x, k)) : null).filter(Boolean) : []
+}
+// a name that has nothing to show is replaced by the address
+const named = (get, at) => cleanName(typeof get('name') === 'string' ? get('name').slice(0, 256) : '') || at
+
+/** GET /nearby -> the model, or null when this bridge does not do this (before 0.7, or no data directory). */
+export function checkNearby (json) {
+  if (!plain(json) || own(json, 'available') !== true) return null
+  const net = plain(own(json, 'net')) ? own(json, 'net') : {}
+  return {
+    name: cleanName(typeof own(json, 'name') === 'string' ? own(json, 'name').slice(0, 256) : ''),
+    visible: own(json, 'visible') === true,
+    asks: own(json, 'asks') === true,
+    here: typeof own(net, 'here') === 'string',
+    allowed: own(net, 'allowed') === true,
+    port: own(json, 'port') === true,
+    held: num(own(json, 'held')),
+    pairs: each(json, 'pairs', 16, get => {
+      const pid = PID(get('pid')); const at = ip(get('ip'))
+      return pid && at && { pid, name: named(get, at), ip: at, made: num(get('made')), used: num(get('used')), from: ip(get('from')) }
+    }),
+    blocked: each(json, 'blocked', 32, get => {
+      const bid = BID(get('bid'))
+      return bid && { bid, name: named(get, 'unknown'), at: num(get('at')) }
+    }),
+    asking: each(json, 'asking', 4, get => {
+      const rid = ID(get('rid')); const at = ip(get('ip')); const code = CODE(get('code'))
+      return rid && at && code && { rid, name: named(get, at), ip: at, code, clash: get('clash') === true }
+    }),
+    out: each(json, 'out', 8, readOut)
+  }
+}
+
+function readOut (get) {
+  const id = ID(get('id')); const bid = BID(get('bid')); const at = addr(get('addr'))
+  if (!id || !bid || !at) return null
+  return { id, bid, name: named(get, at.split(':')[0]), addr: at, code: CODE(get('code')), state: STATES.includes(get('state')) ? get('state') : 'bad', remote: ID(get('remote')) }
+}
+/** The answer to POST /nearby/ask. */
+export const checkOut = json => plain(json) ? readOut(k => own(json, k)) : null
+
+/** POST /nearby/search -> [{ bid, name, addr, known }], at most 16. */
+export function checkFound (json) {
+  if (!plain(json)) return []
+  return each(json, 'found', 16, get => {
+    const bid = BID(get('bid')); const at = addr(get('addr'))
+    return bid && at && { bid, name: named(get, at.split(':')[0]), addr: at, known: ID(get('known')) }
+  })
+}
+
+export const TEXT = {
+  here: 'on this network',
+  allowed: 'allowed',
+  blocked: 'blocked',
+  links: 'links',
+  nearby: 'nearby',
+  withLink: 'with a link',
+  noOne: 'No one yet.',
+  looking: 'Looking on this network…',
+  nothing: 'No bridges found on this network. On the other computer, open bridges and choose “share this bridge’s list”.',
+  off: 'Looking for bridges is turned off in this bridge’s settings.',
+  tooOld: 'Finding bridges nearby needs bridge 0.7.0.',
+  held: 'More requests are waiting.',
+  stopAsks: 'stop taking requests',
+  stopped: 'Not taking requests',
+  region: 'Request from another bridge',
+  clash: 'Another device already uses this name.',
+  denied: 'Denied',
+  gone: 'That request is over.',
+  allowFull: '16 bridges are allowed already. Remove one first.',
+  removeAsk: name => `remove ${name}?`,
+  removeBody: 'It loses access at once. It can ask again.',
+  allowedToast: name => `${name} can see this bridge’s list`,
+  blockedToast: name => `${name} is blocked`,
+  connected: name => `Connected to ${name}`,
+  qr: 'Scan to open the link on another device. Connecting needs a bridge on that device: a computer, or Android with Termux. iPhone and iPad cannot run one.',
+  ios: 'iPhone and iPad cannot run a bridge, so this device cannot connect. Open the link on a computer with a bridge.'
+}
+
+/** Can other bridges here find this one? -> { text, act: { label, change } | null }; change: a PUT /nearby body. */
+export function nearbyLine (n) {
+  if (!n.port) return { text: 'Another program uses the discovery port, so this bridge cannot be found. Links still work.', act: null }
+  if (!n.asks) return { text: 'Not taking requests.', act: { label: 'take requests', change: { asks: true } } }
+  if (!n.here) return { text: 'This computer is not on a home network right now.', act: null }
+  if (!n.visible) return { text: 'Hidden. Bridges here cannot find this computer.', act: { label: 'let them find it', change: { here: true } } }
+  if (!n.allowed) return { text: 'Not visible on this network.', act: { label: 'make visible here', change: { here: true } } }
+  return { text: `${n.name ? `Visible as ${n.name}` : 'Visible by its address'}. Bridges here can ask; you allow or deny.`, act: { label: 'hide', change: { visible: false } } }
+}
+
+/** An allowed bridge's line. now: Unix seconds. */
+export function pairLine (p, now) {
+  const used = p.used ? `last asked ${ago(Math.max(0, now - p.used))}${p.from && p.from !== p.ip ? ' from ' + p.from : ''}` : ''
+  return [p.ip, `allowed ${day(p.made)}`, used].filter(Boolean).join(' · ')
+}
+export const blockedLine = b => `blocked ${day(b.at)}`
+
+/**
+ * What the owner is asked now, or null. One request at a time, the oldest first. fullscreen: the video
+ * itself fills the screen and nothing can be drawn over it: the request waits until that ends.
+ */
+export function promptOf (n, { fullscreen = false } = {}) {
+  const a = n?.asking[0]
+  if (!a || fullscreen) return null
+  return {
+    rid: a.rid,
+    name: a.name,
+    title: `${a.name} wants to see this bridge’s list`,
+    ip: a.ip,
+    code: a.code,
+    check: 'check that it shows the same code',
+    clash: a.clash ? TEXT.clash : '',
+    count: n.asking.length > 1 ? `1 of ${n.asking.length}` : '',
+    held: n.held > 0
+  }
+}
+
+/** A request that has just taken another's place must not be answered by a press meant for that one. */
+export const PRESS_AFTER = 600
+export const pressOk = (shownAt, now) => now - shownAt >= PRESS_AFTER
+
+/** Why the bridge did not take the owner's answer. */
+export const answerError = (status, error = '') => status === 404 ? TEXT.gone : status === 409 && /16/.test(error) ? TEXT.allowFull : error || 'The bridge did not answer.'
+
+const FULL = 'This bridge already remembers 8 others. Remove one first.'
+/** One ask's words. -> { text, note, act } where act: 'cancel' | 'ask' | null */
+export function outWords ({ state, name, code }) {
+  const again = text => ({ text, note: '', act: 'ask' })
+  switch (state) {
+    case 'wait': return code
+      ? { text: `Waiting for ${name} to allow it · code ${code}`, note: `Check that ${name} shows the same code.`, act: 'cancel' }
+      : { text: `Asking ${name}…`, note: '', act: 'cancel' }
+    case 'no': return { text: `${name} said no.`, note: '', act: null }
+    case 'off': return again(`${name} isn’t taking requests right now.`)
+    case 'timeout': return again(`No answer from ${name}. Mote has to be open there.`)
+    case 'silent': return again(`${name} stopped answering.`)
+    case 'gone': return again(`${name} restarted.`)
+    case 'busy': return again(`${name} has too many requests right now. Try again in a few minutes.`)
+    case 'full': return again(FULL)
+    case 'error': return again('This bridge could not save the connection.')
+    default: return again(`${name} sent an answer this page cannot read.`)
+  }
+}
+
+/**
+ * The rows of "nearby": what searches found, and what is being asked even when the last search missed it.
+ * found: checkFound(); out: the model's asks; remotes: [{ id, addr }] this bridge remembers; revoked: the ids
+ * that no longer let it in; starting: the bid being asked right now, before there is an answer.
+ * -> [{ bid, name, addr, state, text, note, act, id }]; act: 'ask' | 'cancel' | 'open' | null, id: what it acts on
+ */
+export function nearbyRows ({ found = [], out = [], remotes = [], revoked = new Set(), starting = null }) {
+  const row = f => {
+    const base = { bid: f.bid, name: f.name, addr: f.addr.split(':')[0], note: '', act: null, id: null }
+    if (starting === f.bid) return { ...base, state: 'wait', text: `Asking ${f.name}…` }
+    const o = out.find(x => x.bid === f.bid && x.state !== 'yes')
+    const id = remotes.find(r => r.id === f.known || r.addr === f.addr)?.id
+    // connected since, by a link or from another page: how an earlier ask ended does not matter then
+    if (id && !revoked.has(id) && o?.state !== 'wait') return { ...base, state: 'known', text: 'connected', act: 'open', id }
+    if (o) { const w = outWords(o); return { ...base, ...w, state: o.state, id: w.act === 'cancel' ? o.id : null } }
+    return { ...base, state: 'found', text: '', act: 'ask' }
+  }
+  const missed = out.filter(o => o.state === 'wait' && !found.some(f => f.bid === o.bid))
+  return [...found, ...missed].map(row)
+}
+
+/** The line where rows would be, or '' when there are some. searches: how many came back. */
+export const emptyLine = (rows, searches) => rows ? '' : searches < 2 ? TEXT.looking : TEXT.nothing
+
+export const SEARCH = { soon: 5000, later: 15000, eager: 60000 }
+/** Is a search due? Only while the bridges view is on screen: every 5 s for a minute, then every 15 s. */
+export function searchDue ({ now, opened, last = 0, visible = true, busy = false, off = false }) {
+  if (!visible || busy || off) return false
+  return !last || now - last >= (now - opened < SEARCH.eager ? SEARCH.soon : SEARCH.later)
+}
+
+/** Why asking did not start: { text, again } (again: the search is out of date, look anew). */
+export function askError (status, error = '', name = '') {
+  const e = String(error)
+  if (status === 409 && /remembers/.test(e)) return { text: FULL }
+  if (status === 409 && /turned off/.test(e)) return { text: TEXT.off }
+  if (status === 429) return { text: 'Two bridges are being asked already. Wait for one or cancel it.' }
+  if (status === 404) return { text: `${name} is not on this network any more.`, again: true }
+  return { text: e || 'The bridge did not answer.' }
+}

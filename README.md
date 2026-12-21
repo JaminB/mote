@@ -117,6 +117,11 @@ Vendored: `vendor/webtorrent.min.js` and `sw.min.js` (WebTorrent 3.0.21, MIT).
   (media search targets only), and short-lived stream tickets so a TV on the LAN can play one file without the
   token (only with `--lan`). It also stores validated plugin packages (zips, at most 2 MiB each, 64 in all) in
   `<data>/plugins/`; it never unpacks or runs them. Details and limits: [`bridge/API.md`](bridge/API.md).
+- **Other bridges.** Off until you turn it on under *bridges*: this bridge can then share its list (names, file lists,
+  magnet links; never the files) with other Mote bridges. Those on your home network find it by name and ask; you see the same
+  4-digit code on both screens and press *allow* or *deny*. Or hand out a link or its QR code, which works without asking,
+  also over Tailscale when this computer has it. Both sides need a bridge, so an iPhone or iPad can only pass a link on.
+  The firewall may ask to let the bridge listen on private networks (TCP and UDP 6683).
 - With no page connected for 90 s, playback fetching stops; warm/keep downloads finish, then pause. Nothing seeds
   once there is nothing left to fetch.
 - Routes and JSON: [`bridge/API.md`](bridge/API.md). Flags: `--site <url>`, `--no-open`, `--lan`, `--cache-dir`,

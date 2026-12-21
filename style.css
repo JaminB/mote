@@ -346,6 +346,28 @@ ul.kept li { padding: 2px 0; overflow-wrap: anywhere; }
 .dlg .foot .acts { display: flex; align-items: center; gap: var(--s3); flex: none; }
 .dlg .foot { display: flex; justify-content: space-between; align-items: center; gap: var(--s3); margin-top: var(--s5); color: var(--faint); font-size: 13px; }
 
+/* another bridge asks for access: over any view, also over a dialog and the theater */
+.askbar { position: fixed; z-index: 70; top: 128px; right: var(--gutter); width: 360px; }
+.askbar.over { top: 72px; right: var(--s5); }
+.askcard { background: var(--raised); border: 1px solid var(--ctl); border-top: 2px solid var(--accent); border-radius: var(--r); padding: var(--s4); text-align: left; }
+.askcard p { margin: 0; }
+.askt { font-size: 17px; line-height: 1.35; overflow-wrap: anywhere; }
+.askn { margin-left: var(--s2); font-size: 13px; color: var(--dim); white-space: nowrap; }
+.askcard .askc { display: flex; align-items: center; gap: var(--s4); margin: var(--s3) 0 var(--s4); color: var(--dim); font-size: 13px; line-height: 1.4; }
+.askcode { font-size: 36px; line-height: 1; font-weight: 300; color: var(--text); letter-spacing: .06em; font-variant-numeric: tabular-nums; }
+.askcard .notice { margin: 0 0 var(--s4); }
+.askacts { display: flex; align-items: center; gap: var(--s2); }
+.askacts .link { margin-left: auto; font-size: 13px; }
+.askacts + .small { margin-top: var(--s3); }
+
+.ficon .dot { margin: 0; }
+.row[data-near="wait"] .rs { color: var(--text); }
+.dsec h3 { margin: var(--s5) 0 var(--s2); font-size: 15px; line-height: 1.3; font-weight: 600; color: var(--dim); text-transform: lowercase; }
+.dsec > .small { margin: var(--s3) 0 0; }
+
+.qr { display: block; max-width: calc(100vw - 64px); height: auto; margin: 0 0 var(--s4); background: #fff; fill: #000; }
+.dlg .qrlink { font-size: 13px; overflow-wrap: anywhere; }
+
 /* toasts: bottom-left, above the dock */
 .toasts { position: fixed; z-index: 80; left: var(--s4); bottom: var(--s4); display: grid; gap: var(--s2); max-width: min(380px, calc(100% - 32px)); }
 body.has-dock .toasts { bottom: calc(var(--dockh) + var(--s4)); }
@@ -364,6 +386,10 @@ body.has-dock .toasts { bottom: calc(var(--dockh) + var(--s4)); }
   .row { grid-template-columns: 40px 1fr; } .ract { grid-column: 2; }
   .row.eprow { grid-template-columns: 72px 1fr; } .row.eprow .ficon { width: 72px; height: 40px; }
   .group > header .ficon { width: 72px; height: 40px; }
+  .askbar, .askbar.over { top: 0; left: 0; right: 0; width: auto; }
+  .askcard { border-width: 0 0 1px; }
+  .askacts .btn { flex: 1; height: 44px; justify-content: center; }
+  .askacts .link { min-height: 44px; margin: 0 0 0 var(--s2); }
 }
 
 @media (prefers-reduced-motion: reduce) {

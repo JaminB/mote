@@ -81,24 +81,34 @@ describe('focus decisions', () => {
     expect(afterTheaterFocus(false, false)).toBe('view')
   })
   it('Tab wraps at the ends of a dialog and never leaves it', () => {
-    expect(trapMove({ inside: true, onLast: true })).toBe('first')
-    expect(trapMove({ shift: true, inside: true, onFirst: true })).toBe('last')
-    expect(trapMove({ inside: true })).toBe(null) // in the middle: the browser's own Tab
-    expect(trapMove({ shift: true, inside: true })).toBe(null)
-    expect(trapMove({ inside: true, onFirst: true })).toBe(null)
-    expect(trapMove({ shift: true, inside: true, onLast: true })).toBe(null)
+    const t = (at, shift, own = 3) => trapMove({ inside: true, at, shift, own })
+    expect(t(2)).toBe(0)
+    expect(t(0, true)).toBe(2)
+    for (const [at, shift] of [[0], [1], [1, true], [2, true]]) expect(t(at, shift)).toBe(null) // the browser's own Tab
     // a dialog with one control: both directions stay on it
-    expect(trapMove({ inside: true, onFirst: true, onLast: true })).toBe('first')
-    expect(trapMove({ shift: true, inside: true, onFirst: true, onLast: true })).toBe('last')
+    expect(t(0, false, 1)).toBe(0)
+    expect(t(0, true, 1)).toBe(0)
+    expect(t(-1)).toBe(null) // on something in it that Tab does not stop at
+    expect(trapMove({ inside: true, onRoot: true })).toBe(null) // nothing to go to
+  })
+  it('Tab goes round through the dialog and the question from another bridge', () => {
+    const t = (at, shift) => trapMove({ inside: true, at, shift, bar: 3, own: 2 })
+    expect(t(4)).toBe(0) // the dialog's last -> allow
+    expect(t(2)).toBe(3) // always deny -> the dialog's first
+    expect(t(3, true)).toBe(2)
+    expect(t(0, true)).toBe(4)
+    for (const [at, shift] of [[0], [1], [3], [1, true], [2, true], [4, true]]) expect(t(at, shift)).toBe(null)
   })
   it('Tab from the dialog itself stays inside in both directions', () => {
-    expect(trapMove({ shift: true, inside: true, onRoot: true })).toBe('last') // would walk out backwards
-    expect(trapMove({ inside: true, onRoot: true })).toBe(null) // forwards lands on the first control anyway
+    expect(trapMove({ shift: true, inside: true, onRoot: true, own: 2 })).toBe(1) // would walk out backwards
+    expect(trapMove({ inside: true, onRoot: true, own: 2 })).toBe(null) // forwards lands on the first control anyway
+    expect(trapMove({ inside: true, onRoot: true, bar: 3, own: 2 })).toBe(0)
   })
   it('Tab with focus outside the dialog is pulled in', () => {
-    expect(trapMove({ inside: false })).toBe('first')
-    expect(trapMove({ shift: true, inside: false })).toBe('first')
-    expect(trapMove()).toBe('first')
+    expect(trapMove({ inside: false, own: 2 })).toBe(0)
+    expect(trapMove({ shift: true, inside: false, bar: 3, own: 2 })).toBe(3) // the dialog, not the question
+    expect(trapMove({ inside: false, bar: 3 })).toBe(0)
+    expect(trapMove()).toBe(null)
   })
   it('a remembered row is only restored into its own torrent', () => {
     expect(rowToRefocus({ hash: 'a', idx: 5 }, 'a')).toBe(5)

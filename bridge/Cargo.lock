@@ -1783,14 +1783,16 @@ dependencies = [
 
 [[package]]
 name = "mote-bridge"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "aws-lc-rs",
  "axum",
  "crc32fast",
  "flate2",
+ "libc",
  "librqbit",
  "miniz_oxide",
+ "network-interface",
  "open",
  "rand 0.9.5",
  "reqwest",

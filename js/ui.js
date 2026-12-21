@@ -66,29 +66,30 @@ export function toast (msg, kind = '') {
 const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]):not([type=hidden]), select:not([disabled]), textarea:not([disabled]), video[controls], [tabindex]:not([tabindex="-1"])'
 export const focusables = root => [...root.querySelectorAll(FOCUSABLE)].filter(el => !el.closest('[hidden]') && el.getClientRects().length)
 
-// Keep Tab and Shift+Tab inside an open dialog. Returns the uninstaller.
+// Keep Tab and Shift+Tab inside an open dialog and the question from another bridge (#askbar), which lies
+// over every dialog. A dialog in #modal goes before the theater under it. Returns the uninstaller.
 export function trapFocus (root) {
+  const m = document.getElementById('modal'); const bar = document.getElementById('askbar')
   const onKey = e => {
-    if (e.key !== 'Tab') return
-    const list = focusables(root)
+    if (e.key !== 'Tab' || (!m.hidden && !m.contains(root))) return
+    const asks = focusables(bar); const list = [...asks, ...focusables(root)]
     if (!list.length) { e.preventDefault(); return }
-    const first = list[0]; const last = list[list.length - 1]
     const at = document.activeElement
-    const to = trapMove({ shift: e.shiftKey, inside: root.contains(at), onRoot: at === root, onFirst: at === first, onLast: at === last })
-    if (!to) return
+    const to = trapMove({ shift: e.shiftKey, inside: root.contains(at) || bar.contains(at), onRoot: at === root, at: list.indexOf(at), bar: asks.length, own: list.length - asks.length })
+    if (to === null) return
     e.preventDefault()
-    const target = to === 'first' ? first : last
-    target.focus()
+    list[to].focus()
   }
-  root.addEventListener('keydown', onKey)
-  return () => root.removeEventListener('keydown', onKey)
+  // on the document: the question is not inside the dialog
+  document.addEventListener('keydown', onKey)
+  return () => document.removeEventListener('keydown', onKey)
 }
 
 let dlgSeq = 0
 export function modal (...content) {
   const m = document.getElementById('modal')
   const opener = document.activeElement
-  const dlg = h('div', { class: 'dlg', role: 'dialog', 'aria-modal': 'true', tabindex: '-1', onclick: e => e.stopPropagation() }, ...content)
+  const dlg = h('div', { class: 'dlg', role: 'dialog', 'aria-modal': 'true', 'aria-owns': 'askbar', tabindex: '-1', onclick: e => e.stopPropagation() }, ...content)
   const title = dlg.querySelector('h1, h2, h3')
   if (title) { if (!title.id) title.id = 'dlg-title-' + (++dlgSeq); dlg.setAttribute('aria-labelledby', title.id) }
   m.untrap?.()
