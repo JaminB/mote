@@ -8,14 +8,15 @@ import { checkSnapshot, blocked as dlBlocked, heldFor, panelModel, actionOf } fr
 import { $, h, icon, fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtRemaining, plural, tileTone, toast, modal, trapFocus, scrollEdges, sidewaysWheel } from './ui.js'
 import { build as buildCatalog, find, defaultRef, fileOrder } from './catalog.js'
 import { onDeck, listening, recentlyAdded, recentlyPlayed, sortItems, filterItems, neighbors, versionFor } from './shelves.js'
-import { bookShelves, bookProgress, timeline, placeAt, bookTime, chapterTail, UNKNOWN_AUTHOR } from './books.js'
+import { bookShelves, timeline, placeAt, bookTime, chapterTail, markAt, markLeft, nextInSeries, UNKNOWN_AUTHOR } from './books.js'
+import { rewindFor, backFrom, resumePlace, newerPlace, createSleep, createWayBack, sleepText, leftText, SLEEP_CHOICES } from './listening.js'
 import { createBookInfo, httpGet, INFO_TEXT, STORE as BOOK_STORE } from './bookinfo.js'
 import { subtitlesFor, hintsUndecodableAudio } from './naming.js'
 import { BUILDS, currentPlatform, detectPlatform, downloadUrl, SOURCE } from './platform.js'
 import { bridgeNotice, NOTICE_TEXT, recheckMessage, PREF } from './onboard.js'
 import { summary as bridgeSummary, noSettings, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, pillTitle, overLan, installLine, updateModel, updateConfirm, quitPlan, stillQuit } from './bridgeinfo.js'
 import { newClientId, leaseFor, pausedFor, playerState, createLeaseSender, streamingIncomplete } from './viewing.js'
-import { pipeline, torrentLine, LABEL, AUDIO_AHEAD, startAt, rateChoices } from './stages.js'
+import { pipeline, torrentLine, LABEL, AUDIO_AHEAD, startAt, rateChoices, BOOK_RATES } from './stages.js'
 import { createStreamGuard, createSoundWatch } from './audioguard.js'
 import { KEY as PAIRING_KEY, library as bridgeLibrary, onLibrary } from './bridge.js'
 import { openIdb } from './idb.js'
@@ -84,6 +85,9 @@ const S = {
   exact: new Map(), // "hash:idx" -> seconds a plugin or a book's timeline asked to start at (applied as given, stages.js startAt)
   hold: new Set(), // "hash:idx" opened by moving through a paused book: loaded there, not started
   rate: new Map(), // "hash:idx" -> a playback speed a plugin asked for with that file
+  going: null, // "hash:idx" of the file a book is on its way to
+  over: null, // { b, next }: the book just finished and the one its series goes on with, shown in the dock
+  wayBack: null, // { id, time }: a way back to offer once that book plays
   autoplay: null, // { hash, idx|null } pending from a share link
   from: null, // the catalog screen a video was started from; closing the theater returns there
   fromKey: null // and the control that started it, to focus again
@@ -482,7 +486,7 @@ async function peekFile (t, i, read) {
   const f = lib.get(hash)?.files?.[i]
   if (!f) return
   peekStats.files++
-  lib.learn(hash, i, learnedFrom(r, f.m))
+  lib.learn(hash, i, learnedFrom(r, f.m, f.p))
   if (!r?.picture || f.th) return
   const bytes = new Uint8Array(await r.picture.arrayBuffer())
   const type = imageType(bytes)
@@ -905,6 +909,7 @@ let wantFocusKey = null // set when the theater returns to a catalog screen
 function markNowPlaying () {
   const k = S.play ? key(S.play.hash, S.play.idx) : null
   for (const el of view.querySelectorAll('[data-ref]')) el.classList.toggle('now', el.dataset.ref === k)
+  for (const el of view.querySelectorAll('[data-mark]')) el.classList.toggle('now', !!k && el.dataset.book === dk?.book?.b.id && +el.dataset.mark === dk.mark)
 }
 
 // Videos open in the theater through the torrent route; S.from brings the user back here.
@@ -975,7 +980,7 @@ function homeView (c, items) {
   const added = recentlyAdded(c, 12)
   const played = recentlyPlayed(c, 8)
   const out = [
-    deck.length > 0 && shelf('continue', deck.map(deckTile)),
+    deck.length > 0 && shelf('continue', deck.map(x => deckTile(x))),
     added.length > 0 && shelf('recently added', added.map(x => x.kind === 'movie' ? movieTile(x) : x.kind === 'show' ? showTile(x) : x.kind === 'book' ? bookTile(x, false) : albumTile(x, false))),
     played.length > 0 && shelf('recently played', played.map(al => albumTile(al)), { sq: true })
   ].filter(Boolean)
@@ -987,7 +992,7 @@ function homeView (c, items) {
   return quiet ? [quiet, ...out] : out
 }
 
-function deckTile (x) {
+function deckTile (x, { sq = false } = {}) {
   const book = x.kind === 'book'
   const title = x.show ? x.show.title : x.item.title
   const f = lib.get(x.ref.h)?.files?.[x.ref.i]
@@ -1000,7 +1005,8 @@ function deckTile (x) {
     sub: deckLine(x),
     th: f?.th || x.item.th || x.show?.th,
     seed: title,
-    progress: book ? x.done : x.d > 0 && !x.next ? x.t / x.d : null,
+    sq,
+    progress: book ? x.next ? null : x.done : x.d > 0 && !x.next ? x.t / x.d : null,
     disk: refMark(x.ref.h, x.ref.i)
   })
 }
@@ -1083,7 +1089,7 @@ function searchView (text) {
   }
   if (g.shows.length) out.push(sec('shows', g.shows, rows => tilesThenRows(rows, showTile, it => it.counts.episodes, episodeRow)))
   if (g.music.length) out.push(sec('music', g.music, rows => tilesThenRows(rows, it => albumTile(it), it => it.tracks.length, trackRow, true)))
-  if (g.books.length) out.push(sec('audiobooks', g.books, rows => tilesThenRows(rows, it => bookTile(it), it => it.listed ? it.chapters.length : 0, chapterRow, true)))
+  if (g.books.length) out.push(sec('audiobooks', g.books, rows => tilesThenRows(rows, it => bookTile(it), it => it.listed ? it.chapters.length : 0, foundChapter, true)))
   if (g.files.length) out.push(sec('files', g.files, rows => h('div', { class: 'list' }, rows.map(searchFileRow))))
   out.push(...providers, hint)
   return out
@@ -1461,7 +1467,7 @@ function booksView (c, query) {
   const list = sortItems(st.tab === 'unfinished' ? filterItems(c.books, { unwatched: true }) : c.books, st.sort)
   const going = st.tab === 'all' ? listening(c).slice(0, 6) : []
   return [
-    going.length > 0 && shelf('continue listening', going.map(deckTile), { sq: true }),
+    going.length > 0 && shelf('continue listening', going.map(x => deckTile(x, { sq: true })), { sq: true }),
     heading('audiobooks', list.length), list.length ? grid(list) : empty('Every book is finished.'),
     h('footer', { class: 'fine' }, (infoOn() ? INFO_TEXT.on : INFO_TEXT.off) + ' ',
       h('button', { class: 'link', type: 'button', data: { k: 'bookinfo' }, onclick: () => { lib.setPref('bookinfo', infoOn() ? 0 : null); wantInfo(); refreshSection(true) } }, infoOn() ? 'turn off' : 'turn on'))
@@ -1477,6 +1483,11 @@ function bookView (c, id) {
   const summary = b.about?.summary || b.info?.summary
   const from = !b.about?.summary && b.info
   const going = p.started && !p.finished
+  const here = inDock(b)
+  const place = resumePlace(b.chapters)
+  const cur = p.finished ? Infinity : p.started ? markAt(b.marks, p.at, p.t) : -1
+  const next = p.finished && nextInSeries(c.books, b)
+  const awake = going && !here && awakeAt(b)
   return [
     h('a', { class: 'back', href: href.list('audiobooks') }, icon('back'), ' audiobooks'),
     h('section', { class: 'detail album' },
@@ -1488,19 +1499,23 @@ function bookView (c, id) {
         heard && h('p', { class: 'small' }, heard),
         going && h('div', { class: 'meter', 'aria-hidden': 'true' }, h('i', { style: { width: (p.done * 100).toFixed(1) + '%' } })),
         h('div', { class: 'actions' },
-          h('button', { class: 'btn', type: 'button', data: { k: 'play' }, onclick: () => playBook(b) },
-            [icon('play'), going ? ['resume', fmtTime(bookTime(b.chapters, p.at, p.t) ?? NaN)].filter(x => x !== '0:00').join(' ') : p.finished ? 'listen again' : 'play']),
+          here && !audio.paused
+            ? h('button', { class: 'btn', type: 'button', data: { k: 'play' }, onclick: () => audio.pause() }, [icon('pause'), 'pause'])
+            : h('button', { class: 'btn', type: 'button', data: { k: 'play' }, onclick: () => playBook(b) },
+              [icon('play'), here ? 'resume' : going ? ['resume', fmtTime(bookTime(b.chapters, place.at, place.t) ?? NaN)].filter(x => x !== '0:00').join(' ') : p.finished ? 'listen again' : 'play']),
+          awake != null && awake !== false && h('button', { class: 'btn sec', type: 'button', data: { k: 'awake' }, title: 'Where you were when the sleep timer stopped it: the last time you used a control', onclick: () => { forgetAwake(); const w = placeAt(b.chapters, awake); playBookAt(b.chapters, w.at, w.t) } }, 'back to ' + fmtTime(awake)),
           going && h('button', { class: 'btn sec', type: 'button', data: { k: 'restart' }, onclick: () => playBook(b, { fromStart: true }) }, 'start over'),
           h('button', { class: 'btn sec', type: 'button', data: { k: 'share' }, onclick: () => openShare(b.chapters[0].ref.h, null) }, [icon('share'), 'share']),
           h('button', { class: 'btn sec', type: 'button', data: { k: 'watched' }, onclick: () => setWatchedAll(b.chapters.map(x => x.ref), !p.finished) }, p.finished ? 'mark unfinished' : 'mark finished'),
           h('button', { class: 'btn sec', type: 'button', data: { k: 'identify' }, onclick: () => identifyAudio(b.refs, { ...b, type: 'chapter', author: b.author === UNKNOWN_AUTHOR ? '' : b.author }) }, 'edit'),
           h('label', { class: 'speed' }, 'speed ', h('select', { class: 'rate', 'aria-label': 'Audiobook speed', data: { k: 'speed' }, onchange: ev => setBookRate(+ev.target.value) },
-            rateChoices(bookRate()).map(r => h('option', { value: String(r), selected: r === bookRate() || null }, r + '×'))))))),
+            rateChoices(bookRate(), BOOK_RATES).map(r => h('option', { value: String(r), selected: r === bookRate() || null }, r + '×'))))))),
+    next && h('p', { class: 'nextin' }, 'next in ' + b.series + ': ', h('a', { class: 'link', href: href.book(next.id) }, next.title), ' · book ' + next.seriesIndex),
     summary && h('section', { class: 'dsec about' }, h('h2', {}, 'summary'), h('p', { class: 'summary' }, summary),
       from && h('p', { class: 'small' }, 'from ', from.from === 'apple' ? 'Apple Books' : h('a', { class: 'link', href: from.page, target: '_blank', rel: 'noopener noreferrer' }, 'Open Library'))),
     // the pieces a book came in are files, and stay in the files view; only chapters with names are listed
-    b.listed && h('section', { class: 'dsec' }, h('details', { class: 'chaps', open: openChapters.has(b.id), ontoggle: ev => { ev.target.open ? openChapters.add(b.id) : openChapters.delete(b.id) } },
-      h('summary', { data: { k: 'chapters' } }, plural(b.chapters.length, 'chapter')), h('div', { class: 'list' }, b.chapters.map(ch => chapterRow(b, ch))))),
+    b.marks.length > 1 && h('section', { class: 'dsec' }, h('details', { class: 'chaps', open: openChapters.has(b.id), ontoggle: ev => { ev.target.open ? openChapters.add(b.id) : openChapters.delete(b.id) } },
+      h('summary', { data: { k: 'chapters' } }, plural(b.marks.length, 'chapter')), h('div', { class: 'list' }, b.marks.map((m, n) => markRow(b, b, n, cur))))),
     b.versions.length > 1 && section('other recordings', b.versions.slice(1).map(v => recordingRow(v))),
     sourceSection(b.refs)
   ]
@@ -1508,26 +1523,20 @@ function bookView (c, id) {
 
 const openChapters = new Set() // books whose chapter list is open: a redraw keeps it so
 
-function chapterRow (b, ch) {
-  const p = b.progress
-  const state = p.finished || (p.started && ch.n - 1 < p.at) ? 'heard' : p.started && ch.n - 1 === p.at ? 'here' : ''
-  const line = timeline(b.chapters)
-  return h('div', { class: 'row trk', data: { ref: key(ch.ref.h, ch.ref.i) } },
-    h('span', { class: 'num' }, ch.n),
-    h('div', { class: 'rmain' },
-      h('button', { class: 'rt', type: 'button', data: { k: 'c:' + key(ch.ref.h, ch.ref.i) }, onclick: () => playBookAt(b.chapters, ch.n - 1, 0) }, ch.title),
-      state && h('div', { class: 'rs' }, h('span', {}, state))),
-    h('time', { class: 'dur' }, line ? fmtTime(line.starts[ch.n - 1]) : ''))
+// A chapter found by a search: a file, in whichever recording holds it.
+function foundChapter (b, ch) {
+  const v = versionFor(b, ch.ref)
+  const n = v.marks.findIndex(m => m.at === ch.n - 1)
+  return n >= 0 && markRow(b, v, n, -1)
 }
 
 // Another recording or format of the same book: playing it makes it the one the page resumes.
 function recordingRow (v) {
   const r = v.parts[0]
-  const p = bookProgress(v.chapters)
   return h('div', { class: 'row' },
     h('div', { class: 'ficon audio' }, icon('audio')),
     h('div', { class: 'rmain' },
-      h('button', { class: 'rt', type: 'button', data: { k: 'r:' + key(r.h, r.i) }, onclick: () => playBookAt(v.chapters, p.at, p.t) }, recordingLine(v)),
+      h('button', { class: 'rt', type: 'button', data: { k: 'r:' + key(r.h, r.i) }, onclick: () => { const { at, t } = resumePlace(v.chapters); playBookAt(v.chapters, at, t) } }, recordingLine(v)),
       h('div', { class: 'rs' }, h('span', {}, fmtBytes(v.size)), h('span', {}, lib.get(r.h)?.n || ''))))
 }
 
@@ -1860,7 +1869,7 @@ async function openFile (hash, idx) {
   const known = e?.files?.[idx]
   if (known?.m.kind === 'video' || known?.m.kind === 'image' || known?.m.kind === 'text') openTheater(hash, idx)
   // a start time asked for this play (a plugin's, a link's) belongs to this attempt only
-  const forgetStart = () => { S.rate.delete(key(hash, idx)); S.exact.delete(key(hash, idx)); S.start.delete(key(hash, idx)) }
+  const forgetStart = () => { S.going = null; S.rate.delete(key(hash, idx)); S.exact.delete(key(hash, idx)); S.start.delete(key(hash, idx)) }
   let t
   try { t = await connect(hash); await whenReady(t) } catch (err) { forgetStart(); toast('Could not connect: ' + (err.message || err), 'bad'); closeTheater(true); return }
   const f = t.files[idx]
@@ -2468,7 +2477,12 @@ const KEY_ACTIONS = {
   'seek-forward': () => { const v = tv?.video; if (v && isFinite(v.duration)) v.currentTime = Math.min(v.duration, v.currentTime + SEEK_STEP) },
   fullscreen: () => { const v = tv?.video; if (!v) return; if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); else v.requestFullscreen?.().catch(() => {}) },
   next: () => step(1),
-  prev: () => step(-1)
+  prev: () => step(-1),
+  'book-toggle': () => toggleDock(),
+  'book-back': () => skipBook(-30),
+  'book-ahead': () => skipBook(30),
+  'book-prev': () => stepChapter(-1),
+  'book-next': () => stepChapter(1)
 }
 addEventListener('keydown', e => {
   const t = e.target
@@ -2476,6 +2490,7 @@ addEventListener('keydown', e => {
     theater: !theater.hidden,
     modal: !$('#modal').hidden,
     typing: isTypingTarget(t),
+    book: !!S.play && !!dk?.book,
     onControl: !!t?.closest?.('button, a[href], video, summary, details')
   })
   if (!action) return
@@ -2489,20 +2504,30 @@ addEventListener('keydown', e => {
 function bookAt (hash, idx) {
   const hit = cat().byRef.get(key(hash, idx))
   if (hit?.kind !== 'book') return null
-  const { chapters } = versionFor(hit.item, { h: hash, i: idx })
+  const { chapters, marks } = versionFor(hit.item, { h: hash, i: idx })
   const at = chapters.findIndex(c => c.ref.h === hash && c.ref.i === idx)
-  return at < 0 ? null : { b: hit.item, chapters, at }
+  return at < 0 ? null : { b: hit.item, chapters, marks, at }
 }
 const isPlaying = ref => !!S.play && S.play.hash === ref.h && S.play.idx === ref.i
+const inDock = b => !!S.play && dk?.book?.b.id === b.id
+const nowSec = () => Math.floor(Date.now() / 1000)
 
-// Play a book from where the listener was (or its start). The one in the player just goes on.
+const sleeper = createSleep()
+const wayBack = createWayBack()
+let pausedAt = 0 // when the dock's book was paused (ms); 0 once the listener chose a place themselves
+let heardAt = 0 // the last tick of listening (ms)
+
+// Play a book from where the listener was, a little before it after a while away (or from its start).
 function playBook (b, { fromStart = false } = {}) {
-  const p = b.progress
-  if (!fromStart && b.chapters.some(c => isPlaying(c.ref)) && !audio.ended) return void audio.play().catch(() => {})
-  if (fromStart || !p.started || p.finished) return playBookAt(b.chapters, 0, 0)
-  playBookAt(b.chapters, p.at, p.t)
+  if (!fromStart && inDock(b)) return resumeDock()
+  if (fromStart && inDock(b)) return moveBook(0, 0, { hold: false })
+  const { at, t } = fromStart ? { at: 0, t: 0 } : resumePlace(b.chapters)
+  const awake = !fromStart && awakeAt(b)
+  playBookAt(b.chapters, at, t)
+  // the timer stopped it on another visit: the way back is still offered
+  if (awake) S.wayBack = { id: b.id, time: awake }
 }
-// t seconds into chapter `at`. hold: moving through a paused book leaves it paused.
+// t seconds into file `at`. hold: moving through a paused book leaves it paused.
 function playBookAt (chapters, at, t, { hold = false } = {}) {
   const { ref } = chapters[at]
   const k = key(ref.h, ref.i)
@@ -2514,27 +2539,152 @@ function playBookAt (chapters, at, t, { hold = false } = {}) {
   S.exact.set(k, t)
   // the place is kept now, not when the file has loaded: the page may be closed before that
   lib.setProgress(ref.h, ref.i, Math.max(1, t), 0)
+  lib.flush()
+  S.going = k // until it is there, the file being left keeps no place of its own
   if (hold) S.hold.add(k); else S.hold.delete(k)
   openFile(ref.h, ref.i)
 }
 // Seconds into the file: while it loads, the place it will start at.
 const playhead = () => audio.readyState ? audio.currentTime : S.play?.from || 0
 const bookNow = () => dk?.book ? bookTime(dk.book.chapters, dk.book.at, playhead()) : null
-function seekBook (time) {
-  const { at, t } = placeAt(dk.book.chapters, time)
-  playBookAt(dk.book.chapters, at, t, { hold: audio.paused })
+// The listener goes somewhere in the book in the dock: a big jump can be taken back.
+function moveBook (at, t, { hold = audio.paused, quiet = false } = {}) {
+  const { chapters, marks } = dk.book
+  const to = bookTime(chapters, at, t)
+  if (!quiet) wayBack.jump(bookNow(), to)
+  pausedAt = 0
+  sleeper.touch({ time: to, chapter: markAt(marks, at, t) })
+  playBookAt(chapters, at, t, { hold })
+  drawTime()
 }
+function seekBook (time) { const { at, t } = placeAt(dk.book.chapters, time); moveBook(at, t) }
 function skipBook (d) {
   const now = bookNow()
   if (now != null) seekBook(now + d)
   else if (audio.readyState) audio.currentTime = Math.max(0, audio.currentTime + d)
 }
+// To the next chapter; back to the start of this one, or the one before within its first seconds.
+function stepChapter (d) {
+  const { marks, at } = dk.book
+  if (marks.length < 2) return
+  const t = playhead(); const n = markAt(marks, at, t); const m = marks[n]
+  const to = marks[d > 0 ? n + 1 : n > 0 && m.at === at && t - m.t < 5 ? n - 1 : n]
+  if (to) moveBook(to.at, to.t)
+}
+// Play after a pause. Another device may have gone on meanwhile: then its place counts, not this page's.
+function resumeDock () {
+  if (!dk?.book || !audio.paused) return void audio.play().catch(() => {})
+  const book = bookAt(S.play.hash, S.play.idx) || dk.book
+  const here = { at: dk.book.at, t: playhead() }
+  const moved = newerPlace(book.chapters, here, S.play.kept || 0)
+  const back = moved || backFrom(book.chapters, here, pausedAt ? rewindFor((Date.now() - pausedAt) / 1000) : 0)
+  pausedAt = 0
+  sleeper.touch({ time: bookNow(), chapter: dk.mark })
+  if (moved) {
+    const from = bookNow(); const to = bookTime(book.chapters, moved.at, moved.t)
+    wayBack.jump(from, to)
+    toast(`Moved to ${to == null ? 'the newer place' : fmtTime(to)}, heard on another device.`)
+  }
+  if (back.at === here.at && back.t === here.t) audio.play().catch(() => {}); else playBookAt(book.chapters, back.at, back.t)
+}
+const toggleDock = () => { if (audio.paused) resumeDock(); else audio.pause() }
 // Where the listener is, kept at once when it matters (a pause, a jump, the page going away) and every
-// few seconds in between.
+// few seconds in between. A place that did not change is not kept again: its new stamp would pass a
+// page left paused for a day off as newer than what was heard since on another device.
 function savePlace () {
-  if (!S.play || !dk?.book || !audio.readyState || audio.ended || S.play.from != null) return
+  if (!S.play || !dk?.book || !audio.readyState || audio.ended || S.play.from != null || S.going) return
   audioSaved = Date.now()
+  if (Math.abs(audio.currentTime - (S.play.place ?? -9)) < 0.5) return
+  S.play.place = audio.currentTime; S.play.kept = nowSec()
   lib.setProgress(S.play.hash, S.play.idx, Math.max(1, audio.currentTime), audio.duration, { tail: chapterTail(dk.book.at, dk.book.chapters.length) })
+}
+
+/* the sleep timer (listening.js) */
+
+// Where the listener was surely awake, when the timer stopped a book: kept until they went back or on.
+const awakeAt = b => { const [, id, t] = /^(.*)\|(\d+)$/.exec(lib.pref('awake') || '') || []; return id === b.id ? +t : null }
+function forgetAwake () { wayBack.clear(); if (lib.pref('awake')) lib.setPref('awake', null) }
+function goBack () {
+  const time = wayBack.time
+  forgetAwake()
+  const { at, t } = placeAt(dk.book.chapters, time)
+  moveBook(at, t, { quiet: true })
+}
+function setSleep (choice) {
+  audio.volume = 1
+  if (choice) lib.setPref('sleep', String(choice))
+  sleeper.set(choice, { time: bookNow() || 0, chapter: dk.mark })
+  drawTime()
+}
+function sleepMenu () {
+  const last = String(sleeper.choice || lib.pref('sleep') || 30)
+  const pick = (choice, words) => h('button', { class: 'btn sec', type: 'button', 'aria-pressed': String(sleeper.choice === choice), data: String(choice) === last ? { last: '' } : null, onclick: () => { close(); if (S.play && dk?.book) setSleep(choice) } }, words)
+  const close = modal(h('h2', {}, 'sleep timer'), h('div', { class: 'picks' },
+    SLEEP_CHOICES.map(n => pick(n, n + ' min')), dk.book.marks.length > 1 && pick('chapter', 'end of chapter'), sleeper.choice ? pick(0, 'off') : null))
+  $('#modal [data-last]')?.focus()
+}
+// Once per timeupdate, while a book is heard.
+function tickBook () {
+  const t = Date.now()
+  const heard = heardAt ? Math.min(5, (t - heardAt) / 1000) : 0
+  heardAt = t
+  if (wayBack.tick(heard)) forgetAwake()
+  const { chapters, marks } = dk.book
+  const left = markLeft(marks, dk.mark, chapters, bookNow())
+  const r = sleeper.tick({ chapter: dk.mark, chapterLeft: left == null ? Infinity : left / (audio.playbackRate || 1) })
+  if (!r) return
+  audio.volume = r.gain
+  if (!r.stop) return
+  const now = bookNow()
+  audio.pause()
+  audio.volume = 1
+  if (now != null && r.time != null && now - r.time > 60) { wayBack.keep(r.time); lib.setPref('awake', dk.book.b.id + '|' + Math.floor(r.time)) }
+  drawTime()
+}
+
+/* the chapters of a recording: v is a version or the dock's book, with its chapters and marks */
+
+function markRow (b, v, n, cur, onclick) {
+  const m = v.marks[n]
+  const state = n < cur ? 'heard' : n === cur ? 'here' : ''
+  return h('div', { class: 'row trk', data: { book: b.id, mark: n } },
+    h('span', { class: 'num' }, n + 1),
+    h('div', { class: 'rmain' },
+      h('button', { class: 'rt', type: 'button', data: { k: 'c:' + n }, onclick: onclick || (() => playMark(b, v, m)) }, m.title),
+      state && h('div', { class: 'rs' }, h('span', {}, state))),
+    h('time', { class: 'dur' }, m.time == null ? '' : fmtTime(m.time)))
+}
+const playMark = (b, v, m) => dk?.book && v.chapters.some(c => isPlaying(c.ref)) ? moveBook(m.at, m.t, { hold: false }) : playBookAt(v.chapters, m.at, m.t)
+function chapterMenu () {
+  const { b, marks } = dk.book
+  const close = modal(h('h2', {}, 'chapters'), h('div', { class: 'list' }, marks.map((m, n) => markRow(b, dk.book, n, dk.mark, () => { close(); if (S.play && dk?.book) moveBook(m.at, m.t, { hold: false }) }))))
+  const here = $('#modal').querySelectorAll('.rt')[dk.mark]
+  here?.focus(); here?.scrollIntoView({ block: 'center' })
+}
+
+/* a finished book: the dock says so and leads on, when its series does */
+function bookOver () {
+  const { b } = dk.book
+  forgetAwake()
+  const done = find(cat(), 'book', b.id) || b
+  const next = nextInSeries(cat().books, done)
+  stopAudio()
+  if (!next) return
+  S.over = { b: done, next }
+  renderDock()
+}
+function drawOver () {
+  const { b, next } = S.over
+  const close = () => { S.over = null; renderDock() }
+  dock.replaceChildren(
+    h('div', { class: 'ficon audio', ...artProps(b.th, b.id) }, !b.th && icon('audio')),
+    h('div', { class: 'info' }, h('div', { class: 'tt' }, h('a', { href: href.book(b.id) }, b.title)), h('div', { class: 'ar' }, 'finished')),
+    h('div', { class: 'ctl' },
+      h('button', { class: 'btn sec nextbook', type: 'button', onclick: () => { S.over = null; playBook(find(cat(), 'book', next.id) || next) } }, icon('play'), h('span', {}, `next: ${next.title} · book ${next.seriesIndex}`)),
+      ib('close', 'Close', close)))
+  dock.classList.remove('book')
+  dock.hidden = false
+  document.body.classList.add('has-dock')
 }
 
 /* ---- audio dock ---- */
@@ -2554,8 +2704,13 @@ async function playAudio (t, idx) {
   const f = t.files[idx]
   const book = bookAt(hash, idx)
   // leaving for something else keeps the place; within a book the place is where it goes next
-  if (dk?.book && dk.book.b.id !== book?.b.id) savePlace()
-  S.play = { hash, idx }
+  if (dk?.book && dk.book.b.id !== book?.b.id) { savePlace(); sleeper.set(0); wayBack.clear(); audio.volume = 1 }
+  S.over = null
+  S.going = null
+  pausedAt = 0
+  S.play = { hash, idx, kept: nowSec() }
+  if (book && S.wayBack?.id === book.b.id) wayBack.keep(S.wayBack.time)
+  S.wayBack = null
   updateViewing()
   // a speed a plugin asked for with this file comes first
   const asked = S.rate.get(key(hash, idx))
@@ -2579,7 +2734,7 @@ async function playAudio (t, idx) {
     if (at != null) audio.currentTime = at
     audio.onloadedmetadata = null
     if (S.play) delete S.play.from
-    if (dk?.book) { dk.book = bookAt(hash, idx) || dk.book; drawTime() }
+    if (dk?.book) { dk.book = bookAt(hash, idx) || dk.book; dk.mark = -1; drawTime() }
   }
   if (!hold) audio.play().catch(() => {})
   renderDock()
@@ -2589,7 +2744,7 @@ async function playAudio (t, idx) {
 }
 
 function renderDock () {
-  if (!S.play) { dock.hidden = true; document.body.classList.remove('has-dock'); markNowPlaying(); return }
+  if (!S.play) { markNowPlaying(); if (S.over) return drawOver(); dock.hidden = true; document.body.classList.remove('has-dock'); return }
   const { hash, idx } = S.play
   const e = lib.get(hash); const f = e.files[idx]; const m = f.m
   const book = bookAt(hash, idx)
@@ -2597,32 +2752,42 @@ function renderDock () {
   const cover = book ? book.b.th || f.th : f.th || e.th
   const title = book ? book.b.title : m.title || f.p.split('/').pop()
   const author = book && book.b.author !== UNKNOWN_AUTHOR ? book.b.author : ''
-  const under = book ? [author, book.chapters.length > 1 && versionFor(book.b, { h: hash, i: idx }).listed && book.chapters[book.at].title].filter(Boolean).join(' · ') : playingLine(m) || e.n
+  const chapters = book?.marks.length > 1
   // a pointer dragging the bar moves the time shown; the jump is made once, when it is let go
   const slide = ev => { dk.drag = +ev.target.value; drawTime() }
   const land = ev => { dk.drag = null; if (bookNow() != null) seekBook(+ev.target.value); else if (audio.duration) audio.currentTime = +ev.target.value; drawTime() }
   dk = {
     book,
     drag: null,
-    play: ib('play', 'Play', () => (audio.paused ? audio.play() : audio.pause()), { cls: 'go' }),
+    mark: -1,
+    chap: h('button', { class: 'chap', type: 'button', title: 'Chapters', onclick: chapterMenu }),
+    chapLeft: h('span', { class: 'chleft' }),
+    note: h('span', { class: 'note' }),
+    moon: book && ib('moon', 'Sleep timer', sleepMenu),
+    play: ib('play', 'Play', toggleDock, { cls: 'go' }),
     seek: book
       ? h('input', { type: 'range', min: 0, max: 1, step: 5, value: 0, 'aria-label': 'Place in the book', oninput: slide, onchange: land })
       : h('input', { type: 'range', min: 0, max: 1000, value: 0, 'aria-label': 'Seek', oninput: ev => { if (audio.duration) audio.currentTime = ev.target.value / 1000 * audio.duration } }),
     cur: h('time', {}, '0:00'), dur: h('time', {}, m.dur ? fmtTime(m.dur) : '–:––'),
     rate: h('select', { class: 'rate', 'aria-label': 'Playback speed', title: 'Playback speed', onchange: ev => (m.type === 'chapter' ? setBookRate : setRate)(+ev.target.value) },
-      rateChoices(audio.playbackRate).map(r => h('option', { value: String(r), selected: r === audio.playbackRate || null }, r + '×')))
+      rateChoices(audio.playbackRate, book ? BOOK_RATES : undefined).map(r => h('option', { value: String(r), selected: r === audio.playbackRate || null }, r + '×')))
   }
   dock.replaceChildren(
     h('div', { class: 'ficon audio', ...artProps(cover, hash) }, !cover && icon('audio')),
     h('div', { class: 'info' }, h('div', { class: 'tt' }, book ? h('a', { href: href.book(book.b.id) }, title) : title),
-      h('div', { class: 'ar' }, under),
+      book
+        ? h('div', { class: 'ar' }, author && h('span', { class: 'who' }, author), chapters && dk.chap, chapters && dk.chapLeft, dk.note)
+        : h('div', { class: 'ar' }, playingLine(m) || e.n),
       h('div', { class: 'seek' }, dk.cur, dk.seek, dk.dur)),
     h('div', { class: 'ctl' },
-      book ? ib('back30', 'Back 30 seconds', () => skipBook(-30)) : ib('prev', 'Previous track', () => stepAudio(-1), { disabled: !prev }), dk.play,
-      book ? ib('ahead30', 'Ahead 30 seconds', () => skipBook(30)) : ib('next', 'Next track', () => stepAudio(1), { disabled: !next }), dk.rate,
-      ib('link', 'Share', () => openShare(hash, idx, audio.currentTime > 5 ? audio.currentTime : 0)),
-      !(book?.chapters.length > 1) && ib('download', 'Download', () => saveFile(hash, idx)),
+      chapters && ib('prev', 'Previous chapter', () => stepChapter(-1), { cls: 'wide' }),
+      book ? by30('back30', 'Back 30 seconds', -30) : ib('prev', 'Previous track', () => stepAudio(-1), { disabled: !prev }), dk.play,
+      book ? by30('ahead30', 'Ahead 30 seconds', 30) : ib('next', 'Next track', () => stepAudio(1), { disabled: !next }),
+      chapters && ib('next', 'Next chapter', () => stepChapter(1), { cls: 'wide' }), dk.rate, dk.moon,
+      ib('link', 'Share', () => openShare(hash, idx, audio.currentTime > 5 ? audio.currentTime : 0), { cls: book ? 'wide' : '' }),
+      !(book?.chapters.length > 1) && ib('download', 'Download', () => saveFile(hash, idx), { cls: book ? 'wide' : '' }),
       ib('close', 'Stop', stopAudio)))
+  dock.classList.toggle('book', !!book)
   dock.hidden = false
   document.body.classList.add('has-dock')
   syncPlayIcon()
@@ -2636,26 +2801,47 @@ function renderDock () {
     // a headset's next and previous would jump to another file: in a book they move 30 seconds
     on('previoustrack', () => book ? skipBook(-30) : stepAudio(-1))
     on('nexttrack', () => book ? skipBook(30) : stepAudio(1))
+    on('play', book ? resumeDock : null)
     on('seekbackward', book ? d => skipBook(-(d.seekOffset || 30)) : null)
     on('seekforward', book ? d => skipBook(d.seekOffset || 30) : null)
     on('seekto', book ? d => { if (bookNow() != null) seekBook(d.seekTime); else audio.currentTime = d.seekTime } : null)
   }
 }
+const by30 = (name, label, d) => { const b = ib(name, label, () => skipBook(d)); b.append(h('span', { class: 'n', 'aria-hidden': 'true' }, '30')); return b }
 // The dock's clock and bar: of the whole book when its length is known, else of the file.
 function drawTime () {
   if (!dk || !S.play) return
   const line = dk.book && timeline(dk.book.chapters)
   const total = line ? line.total : audio.duration
   const now = dk.drag ?? (line ? bookNow() : playhead())
-  dk.cur.textContent = fmtTime(now)
+  setText(dk.cur, fmtTime(now))
+  if (dk.book) drawBook(line ? now : null)
   if (!(total > 0) || !isFinite(total)) return
-  dk.dur.textContent = fmtTime(total)
+  // what a listener asks of a long book is how much is left, at the speed they hear it
+  setText(dk.dur, line ? leftText(dk.book.chapters, now, audio.playbackRate) : fmtTime(total))
   if (dk.book) {
     dk.seek.max = Math.ceil(total)
     dk.seek.setAttribute('aria-valuetext', `${fmtTime(now)} of ${fmtTime(total)}`)
     if (dk.drag == null) dk.seek.value = now
   } else dk.seek.value = now / total * 1000
   dk.seek.style.setProperty('--p', (now / total * 100) + '%')
+}
+// The line under the title: the chapter, what is left of it, and a way back or the sleep timer.
+function drawBook (now) {
+  const { chapters, marks, at } = dk.book
+  const place = dk.drag != null ? placeAt(chapters, dk.drag) : { at, t: playhead() }
+  const n = markAt(marks, place.at, place.t)
+  if (marks.length > 1) {
+    setText(dk.chap, marks[n].title)
+    const left = markLeft(marks, n, chapters, now)
+    setText(dk.chapLeft, left == null ? '' : fmtDuration(Math.max(1, left / (audio.playbackRate || 1))) + ' left in chapter')
+  }
+  if (dk.drag == null && n !== dk.mark) { dk.mark = n; markNowPlaying() }
+  const back = wayBack.time
+  const words = back != null ? 'back to ' + fmtTime(back) : sleepText(sleeper)
+  if (dk.note.textContent !== words) dk.note.replaceChildren(back != null ? h('button', { class: 'link', type: 'button', onclick: goBack }, words) : words)
+  dk.moon.classList.toggle('on', !!sleeper.choice)
+  dk.moon.title = sleepText(sleeper) || 'Sleep timer'
 }
 function mediaPosition () {
   const line = dk?.book && timeline(dk.book.chapters)
@@ -2683,10 +2869,21 @@ function stepAudio (d) {
   const n = aroundPlaying(S.play.hash, S.play.idx)[d < 0 ? 'prev' : 'next']
   if (n) openFile(n.h, n.i)
 }
-function stopAudio () { savePlace(); audioAsk++; audio.pause(); audio.removeAttribute('src'); audio.load(); S.play = null; renderDock(); updateLive(); updateViewing() }
+function stopAudio () { savePlace(); sleeper.set(0); wayBack.clear(); audio.volume = 1; audioAsk++; audio.pause(); audio.removeAttribute('src'); audio.load(); S.play = null; renderDock(); updateLive(); updateViewing(); if (parseRoute(location.hash).view === 'book') refreshSection() }
 audio.addEventListener('play', syncPlayIcon)
 audio.addEventListener('pause', syncPlayIcon)
-for (const ev of ['pause', 'seeked']) audio.addEventListener(ev, () => { savePlace(); drawTime(); mediaPosition() })
+audio.addEventListener('seeked', () => { savePlace(); if (dk?.book) lib.flush(); drawTime(); mediaPosition() })
+audio.addEventListener('pause', () => { savePlace(); drawTime(); mediaPosition() })
+audio.addEventListener('pause', () => {
+  heardAt = 0; sleeper.pause()
+  if (!dk?.book || !S.play || S.play.from != null) return
+  pausedAt = Date.now()
+  audio.volume = 1
+  // the next device should find this place now, not in a minute
+  lib.flush().then(() => sync.flush()).catch(() => {})
+})
+// the page of the book in the dock shows whether it plays
+for (const ev of ['play', 'pause']) audio.addEventListener(ev, () => { const r = parseRoute(location.hash); if (r.view === 'book' && r.id === dk?.book?.b.id) refreshSection() })
 for (const ev of ['play', 'ratechange', 'loadedmetadata']) audio.addEventListener(ev, mediaPosition)
 addEventListener('visibilitychange', () => { if (document.hidden && dk?.book) { savePlace(); lib.flush() } })
 addEventListener('pagehide', () => { if (dk?.book) { savePlace(); lib.flush() } })
@@ -2725,7 +2922,7 @@ audio.addEventListener('ended', () => { if (S.play) { lib.setProgress(S.play.has
 function nextInBook () {
   if (!dk?.book) return false
   const { chapters, at } = dk.book
-  if (at + 1 < chapters.length) playBookAt(chapters, at + 1, 0)
+  if (at + 1 < chapters.length) playBookAt(chapters, at + 1, 0); else bookOver()
   return true
 }
 let audioGuard = createStreamGuard()
@@ -2760,6 +2957,7 @@ let audioSaved = 0
 audio.addEventListener('timeupdate', () => {
   if (!dk || !S.play) return
   drawTime()
+  if (dk.book && !audio.paused && S.play.from == null) tickBook()
   if (dk.book) { if (Date.now() - audioSaved > 5000) savePlace() } else if (Date.now() - audioSaved > 5000) { audioSaved = Date.now(); lib.setProgress(S.play.hash, S.play.idx, audio.currentTime, audio.duration) }
 })
 
@@ -2930,7 +3128,7 @@ function pluginDeps () {
         return true
       },
       pause: () => { audio.pause(); return true },
-      resume: () => { if (S.play) audio.play().catch(() => {}); return !!S.play },
+      resume: () => { if (S.play) resumeDock(); return !!S.play },
       seek: t => { if (!S.play) return false; audio.currentTime = t; return true },
       rate: r => { setRate(r); return true },
       next: () => { stepAudio(1); return !!S.play },
@@ -3108,7 +3306,7 @@ function setRate (r) {
   audio.defaultPlaybackRate = r
   audio.playbackRate = r
   // a speed that is not a preset (a plugin may set 1.1) gets its own option, so the dock shows it
-  if (dk?.rate) { dk.rate.replaceChildren(...rateChoices(r).map(x => h('option', { value: String(x) }, x + '×'))); dk.rate.value = String(r) }
+  if (dk?.rate) { dk.rate.replaceChildren(...rateChoices(r, dk.book ? BOOK_RATES : undefined).map(x => h('option', { value: String(x) }, x + '×'))); dk.rate.value = String(r) }
 }
 
 async function startPlugins (backend) {

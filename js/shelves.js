@@ -1,6 +1,7 @@
 // Shelves, sorting, filtering and play order over a built catalog. Pure.
 import { refOf, fileOrder, natural } from './catalog.js'
 import { slug } from './naming.js'
+import { nextInSeries } from './books.js'
 
 export const ON_DECK_MAX_AGE_DAYS = 112 // Plex's default is 16 weeks, as far as we know
 export const ON_DECK_MIN_SECONDS = 60 // a minute in; less than that was probably a misclick
@@ -47,6 +48,13 @@ export function listening (cat) {
     if (!p.started || p.finished || (p.at === 0 && p.t < ON_DECK_MIN_SECONDS)) continue
     const c = b.chapters[p.at]
     out.push({ kind: 'book', item: b, ref: c.ref, t: p.t, d: c.dur, done: p.done, left: p.left, at: b.lastPlayed })
+  }
+  // a finished book leads to the next of its series, unless one of the series is being heard already
+  const last = new Map()
+  for (const b of cat.books || []) { const k = slug(b.series || ''); if (k && b.lastPlayed > (last.get(k)?.lastPlayed || 0)) last.set(k, b) }
+  for (const b of last.values()) {
+    const next = b.progress.finished && nextInSeries(cat.books, b)
+    if (next && !next.progress.started) out.push({ kind: 'book', item: next, ref: next.chapters[0].ref, t: 0, d: next.chapters[0].dur, done: 0, left: null, next: true, at: b.lastPlayed })
   }
   return out.sort((a, b) => b.at - a.at)
 }

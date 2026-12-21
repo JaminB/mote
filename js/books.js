@@ -2,6 +2,7 @@
 // listener is. Pure. library.js runs markBooks() after naming.js has read every file, so a chapter is
 // told apart from a music track the same way an episode is from a film: from file names, what a source
 // supplied, embedded tags and the user's own choice. Nothing here is stored.
+import { cleanMarks } from './mp4.js'
 import { slug } from './naming.js'
 import { title as titleCase } from './infer.js'
 
@@ -351,6 +352,44 @@ export function placeAt (chapters, time) {
 export function bookTime (chapters, at, t) {
   const line = timeline(chapters)
   return line && line.starts[at] != null ? line.starts[at] + Math.min(Math.max(0, t || 0), chapters[at].dur) : null
+}
+
+/**
+ * What a listener calls chapters, whatever the files are: [{ at, t, title, time }] (file, seconds into
+ * it, seconds into the book or null while lengths are missing). From the marks inside the files
+ * (inside[n]: [[seconds, title]] of file n), else from the files when they are chapters (`listed`). []
+ * when there is nothing worth listing.
+ */
+export function bookMarks (chapters, { listed = false, inside = [] } = {}) {
+  const own = chapters.map((c, n) => cleanMarks(inside[n]).filter(([t]) => !(c.dur > 0) || t < c.dur))
+  const marked = own.reduce((n, x) => n + x.length, 0) > 1
+  if (!marked && !listed) return []
+  const line = timeline(chapters)
+  const out = chapters.flatMap((c, at) => (marked && own[at].length ? own[at] : [[0, c.title]]).map(([t, title]) => ({ at, t, title, time: line ? line.starts[at] + t : null })))
+  if (out.length < 2) return []
+  out.forEach((m, n) => { if (!m.title) m.title = 'Chapter ' + (n + 1); else if (/^\d{1,4}$/.test(m.title)) m.title = 'Chapter ' + +m.title })
+  return out
+}
+
+/** The mark a place lies in: its index, or -1 without marks. */
+export function markAt (marks, at, t) {
+  let n = marks.length - 1
+  while (n > 0 && (marks[n].at > at || (marks[n].at === at && marks[n].t > t))) n--
+  return n
+}
+
+/** Seconds of the book from a place to the end of its chapter, or null when lengths are missing. */
+export function markLeft (marks, n, chapters, time) {
+  const line = timeline(chapters)
+  return line && marks[n] && time != null ? Math.max(0, (marks[n + 1]?.time ?? line.total) - time) : null
+}
+
+/** The book to go on with after this one: the next in its series not finished yet, or null. */
+export function nextInSeries (books, b) {
+  if (!b.series || b.seriesIndex == null) return null
+  const k = slug(b.series)
+  return books.filter(x => x.id !== b.id && x.seriesIndex > b.seriesIndex && !x.progress.finished && slug(x.series || '') === k)
+    .sort((x, y) => x.seriesIndex - y.seriesIndex)[0] || null
 }
 
 /** This close to a chapter's end it is heard: the last one ends in credits, the others run on. */

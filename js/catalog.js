@@ -5,7 +5,7 @@
 // A Ref is { h, i }: torrent hash + file index. Items keep `refs` (every file that makes them up).
 import { slug, sortTitle, subtitlesFor, applyOverride } from './naming.js'
 import { clean, RX, extOf } from './infer.js'
-import { chapterOrder, chapterTitle, realChapters, fillLengths, bookProgress, UNKNOWN_AUTHOR } from './books.js'
+import { chapterOrder, chapterTitle, realChapters, bookMarks, fillLengths, bookProgress, UNKNOWN_AUTHOR } from './books.js'
 
 export { applyOverride }
 export const UNKNOWN_SHOW = 'Unknown show'
@@ -350,6 +350,7 @@ function books (cat, chapters, lookup) {
       versions,
       chapters: v.chapters,
       listed: v.listed, // its files are chapters worth listing, not just the pieces it came in
+      marks: v.marks, // its chapters as the listener knows them (books.js bookMarks)
       dur: v.dur,
       refs: list.map(x => ({ h: x.e.h, i: x.i })),
       th: list.map(x => x.f.th).find(Boolean),
@@ -372,10 +373,12 @@ function recording (xs) {
     const ref = { h: e.h, i }
     return { ref, n: n + 1, title: chapterTitle(c, n + 1, list.length), dur: m.dur || pos?.[1] || undefined, pos, w, size: f.l || 0 }
   }), { stated: first.stated, kbps: first.kbps })
+  const listed = realChapters(chapters.map((c, n) => ({ title: c.title, file: list[n].p, tag: list[n].x?.title })))
   return {
     parts: chapters.map(c => c.ref),
     chapters,
-    listed: realChapters(chapters.map((c, n) => ({ title: c.title, file: list[n].p, tag: list[n].x?.title }))),
+    listed,
+    marks: bookMarks(chapters, { listed, inside: list.map(c => c.x?.ch) }),
     narrator: first.narrator,
     ext: extOf(list[0].p).toUpperCase(),
     size: chapters.reduce((s, c) => s + c.size, 0),

@@ -1200,6 +1200,15 @@ describe('library: audiobooks', () => {
     expect(lib.get(H(1)).files[0].m).toMatchObject({ book: 'Emma', author: 'Jane Austen' })
     expect(lib.get(H(1)).files[0].m.series).toBe(undefined)
   })
+  it('chapter marks are kept with what tags taught, over a reload and in an export', async () => {
+    const ch = [[0, 'One'], [60, 'Two']]
+    lib.upsert(H(1), { n: 'b', files: [{ p: 'Emma.m4b', l: 5 }] })
+    lib.learn(H(1), 0, { tg: 3, ch })
+    await lib.flush()
+    expect((await lib.snapshot()).items[0].files[0].x).toEqual({ tg: 3, ch })
+    lib = await fresh()
+    expect(lib.get(H(1)).files[0].x.ch).toEqual(ch)
+  })
   it('a file in the middle of a book is heard only at its very end', () => {
     lib.upsert(H(1), { n: 'b', files })
     lib.setProgress(H(1), 0, 3570, 3600, { tail: 2 })

@@ -369,3 +369,18 @@ describe('holdReason', () => {
     [{ bridge: 'stream' }, 'stream']
   ])('%o -> %s', (o, r) => expect(holdReason(o)).toBe(r))
 })
+
+describe('chapter marks', () => {
+  const f = (p, tg, type = 'chapter') => ({ p, x: { tg, title: 'T' }, m: { kind: 'audio', type } })
+  it('a book in an m4b read before marks were is read once more', () => {
+    expect(needsPeek(f('a.m4b', 2))).toBe(true)
+    expect(needsPeek(f('a.m4b', 3))).toBe(false)
+    expect(needsPeek(f('a.m4a', 2, 'track'))).toBe(false)
+    expect(needsPeek(f('a.mp3', 2))).toBe(false)
+  })
+  it('are learned, checked', () => {
+    expect(learnedFrom({ chapters: [[0, 'One'], [60, 'Two'], [5, 'x']] }, { kind: 'audio' }, 'a.m4b')).toEqual({ tg: 3, ch: [[0, 'One'], [60, 'Two']] })
+    expect(learnedFrom({ chapters: 'x' }, { kind: 'audio' }, 'a.m4b')).toEqual({ tg: 3 })
+    expect(learnedFrom(null, {}, 'a.mp3')).toEqual({ tg: 2 })
+  })
+})

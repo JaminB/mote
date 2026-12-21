@@ -243,6 +243,25 @@ input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 12px;
 input[type=range]::-moz-range-thumb { width: 12px; height: 12px; border-radius: 0; background: var(--text); border: 0; }
 .dock .ctl { display: flex; gap: var(--s1); align-items: center; }
 
+/* a book: its chapter, a way back, bigger buttons */
+.dock.book .ar { display: flex; gap: var(--s2); }
+.dock.book .ar > * { flex: none; }
+.dock.book .ar > :empty { display: none; }
+.dock.book .ar > * + *::before { content: '·'; color: var(--faint); margin-right: var(--s2); }
+.dock.book .who, .dock.book .chap { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dock .chap { background: none; border: 0; padding: 0; color: var(--text); font: inherit; cursor: pointer; }
+.dock .chap:hover { color: var(--accent); }
+.dock .note { color: var(--accent); }
+.dock .note .link { color: inherit; font: inherit; }
+.dock.book .ctl .ib { position: relative; width: 44px; height: 44px; }
+.dock.book .ctl .ib .i { width: 26px; height: 26px; }
+.dock .ib .n { position: absolute; inset: 0; display: grid; place-items: center; padding-top: 3px; font-size: 8px; font-weight: 700; line-height: 1; pointer-events: none; }
+.dock .ib.on { color: var(--accent); }
+.dock .nextbook { text-transform: none; min-width: 0; max-width: 40vw; } .dock .nextbook span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.picks { display: flex; flex-wrap: wrap; gap: var(--s2); margin-top: var(--s4); }
+.picks .btn { min-height: 44px; } .picks [aria-pressed=true] { border-color: var(--accent); color: var(--accent); }
+.nextin { color: var(--dim); margin: 0 0 var(--s6); }
+
 /* theater (video, images, text) */
 .theater { position: fixed; inset: 0; z-index: 40; background: #000; display: grid; grid-template-rows: auto 1fr auto; }
 .theater:has(> .cstrip) { grid-template-rows: auto 1fr auto auto; }
@@ -382,7 +401,9 @@ body.has-dock .toasts { bottom: calc(var(--dockh) + var(--s4)); }
 @media (max-width: 640px) {
   :root { --gutter: 16px; --dockh: 112px; }
   .pivots { gap: var(--s5); }
-  .dock { grid-template-columns: auto 1fr; padding-top: var(--s2); padding-bottom: var(--s2); } .dock .ctl { grid-column: 1 / -1; justify-content: center; }
+  .dock { grid-template-columns: auto 1fr; padding-top: var(--s2); padding-bottom: var(--s2); }  .dock .ctl { grid-column: 1 / -1; justify-content: center; }
+  body:has(.dock.book:not([hidden])) { --dockh: 124px; }
+  .dock.book .ctl .wide, .dock.book .who, .dock.book .chleft { display: none; } .dock.book .who + .chap::before { content: none; } .dock .nextbook { max-width: 78vw; }
   .row { grid-template-columns: 40px 1fr; } .ract { grid-column: 2; }
   .row.eprow { grid-template-columns: 72px 1fr; } .row.eprow .ficon { width: 72px; height: 40px; }
   .group > header .ficon { width: 72px; height: 40px; }

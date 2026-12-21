@@ -52,8 +52,14 @@ names, a folder of numbered chapters or a set of very long untagged files is a b
 switched with **edit** on the album or the book. A book split over many files is shown and played as one: one
 length, one seek bar, one place; its files are listed in **files**, and chapters with names on the book's page. Names such as `Author/Series/02 - Title/`, `Author - Title
 (Series #2)` and `Author - Title (read by Reader)` fill in the rest. A book resumes where you stopped, from
-**continue listening** or its own page, and keeps a playback speed of its own. Chapters marked inside a single
-file are not read.
+**continue listening** or its own page, a little earlier the longer you were away, and
+keeps a playback speed of its own. Chapters are listed from file names or from the marks inside an `.m4b`. The
+moon in the player is a sleep timer; when it stops the book, the player offers the way back to where you last
+touched a control. After a big jump it offers the way back too. The end of a book leads to the next of its
+series.
+
+Keys while a book is in the player: space or `k` play and pause, left and right 30 seconds, with shift the
+chapter before or after.
 
 Summaries, authors, publication dates and missing covers are looked up at Open Library, with Apple Books for
 summaries it lacks. They are sent each audiobook's title and author; the audiobooks page has a switch to turn

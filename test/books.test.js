@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { parseBookName, markBooks, chapterOrder, chapterTitle, realChapters, fillLengths, timeline, placeAt, bookTime, chapterTail, bookProgress, bookShelves, UNKNOWN_AUTHOR } from '../js/books.js'
+import { parseBookName, markBooks, chapterOrder, chapterTitle, realChapters, fillLengths, timeline, placeAt, bookTime, chapterTail, bookMarks, markAt, markLeft, nextInSeries, bookProgress, bookShelves, UNKNOWN_AUTHOR } from '../js/books.js'
 import { identifyAll, resolve } from '../js/naming.js'
 
 // files: paths, or [path, { l, x, ov }]
@@ -265,6 +265,47 @@ describe('books: one timeline', () => {
   it('only the last file has credits to skip', () => expect([chapterTail(0, 2), chapterTail(1, 2), chapterTail(0, 1)]).toEqual([2, 60, 60]))
 })
 
+describe('books: chapters as the listener knows them', () => {
+  const inside = [[0, 'Opening'], [60, '002'], [200, ''], [900, 'past the end']]
+  it('from the marks in one file', () => {
+    const m = bookMarks([{ dur: 300, title: 'Emma' }], { inside: [inside] })
+    expect(m).toEqual([{ at: 0, t: 0, title: 'Opening', time: 0 }, { at: 0, t: 60, title: 'Chapter 2', time: 60 }, { at: 0, t: 200, title: 'Chapter 3', time: 200 }])
+    expect([0, 59, 60, 250].map(t => markAt(m, 0, t))).toEqual([0, 0, 1, 2])
+    expect([markLeft(m, 0, [{ dur: 300 }], 20), markLeft(m, 2, [{ dur: 300 }], 250), markLeft(m, 0, [{}], 20), markLeft([], -1, [{ dur: 300 }], 20)]).toEqual([40, 50, null, null])
+  })
+  it('across files: marks where there are some, else the file', () => {
+    const cs = [{ dur: 100, title: 'Part 1' }, { dur: 100, title: 'Epilogue' }]
+    const m = bookMarks(cs, { inside: [[[0, 'A'], [50, 'B']]] })
+    expect(m.map(x => [x.at, x.title, x.time])).toEqual([[0, 'A', 0], [0, 'B', 50], [1, 'Epilogue', 100]])
+    expect([markAt(m, 1, 0), markAt(m, 0, 99)]).toEqual([2, 1])
+  })
+  it('from the files when they are chapters, also without lengths', () => {
+    const cs = [{ title: 'The Mole' }, { title: 'The Road' }]
+    expect(bookMarks(cs, { listed: true })).toEqual([{ at: 0, t: 0, title: 'The Mole', time: null }, { at: 1, t: 0, title: 'The Road', time: null }])
+  })
+  it('none for pieces, one mark, or nonsense', () => {
+    const cs = [{ dur: 9, title: 'Chapter 1' }, { dur: 9, title: 'Chapter 2' }]
+    expect(bookMarks(cs)).toEqual([])
+    expect(bookMarks([{ dur: 9, title: 'E' }], { inside: [[[0, 'E']]] })).toEqual([])
+    expect(bookMarks([{ dur: 9, title: 'E' }], { inside: ['x'], listed: true })).toEqual([])
+    expect(markAt([], 0, 5)).toBe(-1)
+  })
+})
+
+describe('books: the next in a series', () => {
+  const b = (id, seriesIndex, finished = false, series = 'The Set') => ({ id, series, seriesIndex, progress: { finished } })
+  const one = b('1', 1, true)
+  it('is the next number not finished, gaps and halves included', () => {
+    expect(nextInSeries([b('4', 4), one, b('2.5', 2.5), b('2', 2, true), b('x', 2, false, 'Other')], one).id).toBe('2.5')
+    expect(nextInSeries([one, b('2', 2, false, 'the set')], one).id).toBe('2')
+  })
+  it('is nothing at the end, outside a series, or without a number', () => {
+    expect(nextInSeries([one, b('0', 0)], one)).toBeNull()
+    expect(nextInSeries([one], b('9', 1, true, ''))).toBeNull()
+    expect(nextInSeries([one, b('n', undefined)], b('9', undefined))).toBeNull()
+  })
+})
+
 describe('books: progress', () => {
   const c = (dur, pos = null, w = 0) => ({ dur, pos, w })
   it('not started, part way, and on to the next chapter', () => {
@@ -391,6 +432,20 @@ describe('books in the catalog', async () => {
     expect(listening(cat).map(d => [d.item.title, d.ref.i, d.t])).toEqual([['Dune', 0, 500], ['Emma', 1, 5]])
     expect(onDeck(cat, 1e12)).toEqual([])
     expect(listening({})).toEqual([])
+  })
+  it('a finished book leads to the next of its series, one being heard does not', async () => {
+    const { listening } = await import('../js/shelves.js')
+    const vol = (n, o) => entry([[`A B/Set/0${n} - Vol ${n}/Vol ${n}.m4b`, 5]], o)
+    const got = (...es) => listening(build(es)).map(x => [x.item.title, !!x.next, labels.deckLine(x)])
+    const done = { x: { 0: { dur: 9000 } }, w: { 0: 50 } }
+    expect(got(vol(1, done), vol(2), vol(3))).toEqual([['Vol 2', true, 'next up · book 2']])
+    expect(got(vol(1, done), vol(2, { x: { 0: { dur: 9000 } }, pos: { 0: [500, 9000, 90] } }), vol(3)).map(x => x.slice(0, 2))).toEqual([['Vol 2', false]])
+    expect(got(vol(1, done))).toEqual([])
+  })
+  it('marks inside an m4b are its chapters', () => {
+    const [b] = build([entry(['A B - Emma.m4b'], { x: { 0: { dur: 300, ch: [[0, 'One'], [60, 'Two']] } } })]).books
+    expect(b.marks.map(m => m.title)).toEqual(['One', 'Two'])
+    expect(b.listed).toBe(false)
   })
   it('what was looked up fills gaps and dates the book, the user wins', () => {
     const info = { author: 'Jane Austen', year: 1815, published: 'December 1815', summary: 'S', th: 'data:image/jpeg;base64,AA' }

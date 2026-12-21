@@ -73,6 +73,7 @@ export function defaultSeason (show) {
 // Continue subtitle: "S02 E07 · 23 min left", "next up · S02 E08" or "4h 2m left"
 export function deckLine (x) {
   if (x.kind === 'movie') return fmtRemaining(x.t, x.d) || 'in progress'
+  if (x.kind === 'book' && x.next) return 'next up · book ' + x.item.seriesIndex
   if (x.kind === 'book') return x.left ? fmtDuration(x.left) + ' left' : heardPct(x.item) || 'in progress'
   if (x.next) return 'next up · ' + episodeCode(x.item)
   return join([episodeCode(x.item), fmtRemaining(x.t, x.d)])

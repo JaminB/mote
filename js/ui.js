@@ -26,6 +26,7 @@ const PATHS = {
   pause: 'M6 5h4v14H6zM14 5h4v14h-4z',
   prev: 'M6 6h2v12H6zM9.5 12 18 18V6z',
   next: 'M16 6h2v12h-2zM6 18l8.5-6L6 6z',
+  moon: 'M20.4 14.6A8.6 8.6 0 0 1 9.4 3.6a8.6 8.6 0 1 0 11 11z',
   back30: 'M12 5V1L6 6l6 5V7a6 6 0 1 1-6 6H4a8 8 0 1 0 8-8z',
   ahead30: 'M12 5V1l6 5-6 5V7a6 6 0 1 0 6 6h2a8 8 0 1 1-8-8z',
   download: 'M12 3v10.2l3.6-3.6L17 11l-5 5-5-5 1.4-1.4 3.6 3.6V3zM5 19h14v2H5z',

@@ -1,13 +1,17 @@
 // Keyboard shortcuts as a pure decision: (key event, UI state) -> action name. app.js only
 // performs the action, so which key does what in which state is unit-tested here.
 //
-// ctx: { theater, modal, typing, onControl }
+// ctx: { theater, modal, typing, onControl, book }
 //   typing     focus is in a text field: only Escape is ours
 //   onControl  focus is on a button or the native <video> controls, which already use Space and
 //              the arrow keys; taking those keys there would fire twice or fight the browser
 
 const TYPING_TAGS = new Set(['INPUT', 'TEXTAREA', 'SELECT'])
 export const isTypingTarget = el => !!el && (TYPING_TAGS.has(el.tagName) || el.isContentEditable === true)
+
+//   book       an audiobook is in the dock: its keys work on every screen
+const BOOK_KEYS = { ' ': 'book-toggle', k: 'book-toggle', ArrowLeft: 'book-back', ArrowRight: 'book-ahead' }
+const BOOK_SHIFT = { ArrowLeft: 'book-prev', ArrowRight: 'book-next' }
 
 const THEATER_LETTERS = { k: 'toggle', f: 'fullscreen', n: 'next', p: 'prev' }
 const THEATER_NATIVE = { ' ': 'toggle', ArrowLeft: 'seek-back', ArrowRight: 'seek-forward' }
@@ -22,7 +26,8 @@ export function keyAction (ev, ctx = {}) {
     if (key in THEATER_NATIVE) return ctx.onControl ? null : THEATER_NATIVE[key]
     return THEATER_LETTERS[key.toLowerCase()] || null
   }
-  return key === '/' ? 'focus-search' : null
+  if (key === '/') return 'focus-search'
+  return ctx.book && !ctx.onControl ? (ev.shiftKey ? BOOK_SHIFT : BOOK_KEYS)[key] || null : null
 }
 
 // Focus decisions, kept pure so they are tested.

@@ -217,8 +217,10 @@ export function startAt ({ exact = null, start = null, saved = null, duration = 
 
 /** The dock's playback speeds. */
 export const RATES = [0.75, 1, 1.25, 1.5, 1.75, 2]
-/** RATES, plus the current speed when it is not one of them (a plugin may set e.g. 1.1). */
-export function rateChoices (current) {
-  if (!Number.isFinite(current) || RATES.includes(current)) return RATES
-  return [...RATES, current].sort((a, b) => a - b)
+/** An audiobook's: finer steps around the speed of speech, and faster ones. */
+export const BOOK_RATES = [0.75, 0.9, 1, 1.1, 1.2, 1.25, 1.3, 1.4, 1.5, 1.75, 2, 2.5, 3]
+/** The speeds offered, plus the current speed when it is not one of them (a plugin may set e.g. 1.1). */
+export function rateChoices (current, rates = RATES) {
+  if (!Number.isFinite(current) || rates.includes(current)) return rates
+  return [...rates, current].sort((a, b) => a - b)
 }
