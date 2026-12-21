@@ -3,7 +3,7 @@
 // returns plain-language errors and never throws.
 
 /** The host API level this page implements. A manifest's `api` is the lowest level it needs. */
-export const API_LEVEL = 1
+export const API_LEVEL = 2
 export const MANIFEST_MAX = 64 * 1024 // bytes of plugin.json
 
 // What a plugin may ask for, and the words the user reads before agreeing.
@@ -14,6 +14,7 @@ export const PERMISSIONS = {
   open: 'Open torrents and links for you to view.',
   'player.read': 'See what is playing and how far along it is.',
   'player.control': 'Play, pause, seek, skip and change playback speed.',
+  'player.subtitles': 'Show subtitles it supplies on the video you are playing.',
   'cache.read': 'See which files the bridge has on disk.',
   'cache.write': 'Ask the bridge to fetch (warm) or keep files on disk. It cannot delete anything.',
   storage: 'Keep up to 5 MiB of its own data in this browser.',
@@ -29,6 +30,7 @@ export const RESERVED = {
 }
 export const EXTENSIONS = ['js', 'mjs', 'json', 'md', 'txt', 'svg', 'png', 'jpg', 'webp']
 export const KINDS = ['music', 'movies', 'shows', 'audiobooks'] // built-in sections a media type can take items from
+export const ACTION_SLOTS = ['torrent', 'player'] // a torrent's page; under the video that is playing
 export const SETTING_TYPES = ['text', 'number', 'toggle', 'select']
 
 const KEYS = ['mote', 'id', 'name', 'version', 'description', 'author', 'license', 'homepage', 'main', 'files', 'permissions', 'hosts', 'contributes', 'api']
@@ -321,8 +323,10 @@ function contrib (c, P, errors, files) {
   if (out.settings.length) need('settings', 'ui')
   for (const e of list(errors, c.actions, 'actions', 4)) {
     if (!entry('actions', e, ['on'])) continue
-    if (e.on !== 'torrent') errors.push('"contributes.actions.on" must be "torrent" (the only slot this version offers)')
-    out.actions.push({ id: e.id, label: e.label, on: 'torrent' })
+    if (!ACTION_SLOTS.includes(e.on)) errors.push('"contributes.actions.on" must be "torrent" or "player"')
+    // the panel it opens is told which video is playing
+    if (e.on === 'player' && !P.has('player.read')) errors.push('an action on "player" needs the "player.read" permission')
+    out.actions.push({ id: e.id, label: e.label, on: e.on })
   }
   if (out.actions.length) need('actions', 'ui')
   return out

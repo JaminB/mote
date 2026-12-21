@@ -123,7 +123,9 @@ export function fakeDeps (over = {}) {
       seek: rec('seek'),
       rate: rec('rate'),
       next: rec('next'),
-      prev: rec('prev')
+      prev: rec('prev'),
+      // the video in the theater: set deps.video = { h, i }
+      subtitles: { current: () => deps.video ?? null, set: rec('subtitles.set'), offset: rec('subtitles.offset'), clear: rec('subtitles.clear') }
     },
     cache: { state: () => ({ files: [] }), mode: rec('mode') },
     ui: { toast: rec('toast'), refresh: rec('refresh'), navigate: rec('navigate'), route: () => deps.here ?? null },

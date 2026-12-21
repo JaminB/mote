@@ -112,7 +112,7 @@ describe('plugin-manifest: validation', () => {
     expect(errs(base({ permissions: ['lan'] })).join()).toMatch('reserved')
     expect(errs(base({ permissions: ['ui', 'ui'] })).join()).toMatch('listed twice')
     expect(errs(base({ permissions: 'ui' })).join()).toMatch('must be a list')
-    expect(Object.keys(PERMISSIONS)).toHaveLength(13)
+    expect(Object.keys(PERMISSIONS)).toHaveLength(14)
   })
   it('ties hosts to the net permission', () => {
     expect(errs(base({ hosts: ['archive.org'] })).join()).toMatch('needs the "net" permission')
@@ -171,7 +171,15 @@ describe('plugin-manifest: validation', () => {
     expect(errs(base({ ...ui, contributes: { settings: [{ key: 'a', label: 'b', type: 'text', options: [] }] } })).join()).toMatch('only a "select"')
     expect(errs(base({ ...ui, contributes: { settings: [{ key: 'a', label: 'b', type: 'number', default: 'x' }] } })).join()).toMatch('does not fit')
     expect(errs(base({ ...ui, contributes: { settings: [{ key: 'a', label: 'b', type: 'text', color: 1 }] } })).join()).toMatch('unknown field "color"')
-    expect(errs(base({ ...ui, contributes: { actions: [{ id: 'a', label: 'b', on: 'player' }] } })).join()).toMatch('must be "torrent"')
+    expect(errs(base({ ...ui, contributes: { actions: [{ id: 'a', label: 'b', on: 'dock' }] } })).join()).toMatch('must be "torrent" or "player"')
+  })
+
+  it('takes an action on the player only with ui and player.read', () => {
+    const on = permissions => validateManifest(base({ permissions, contributes: { actions: [{ id: 'a', label: 'b', on: 'player' }] } }))
+    expect(on(['ui', 'player.read', 'player.subtitles']).errors).toEqual([])
+    expect(on(['ui', 'player.read']).manifest.contributes.actions).toEqual([{ id: 'a', label: 'b', on: 'player' }])
+    expect(on(['ui']).errors.join()).toMatch('needs the "player.read" permission')
+    expect(on(['player.read']).errors.join()).toMatch('needs the "ui" permission')
   })
 })
 

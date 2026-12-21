@@ -43,12 +43,13 @@ import { createSandbox } from './plugin-sandbox.js'
 import { buildApi, createActivation } from './plugin-api.js'
 import { fromZip, workerSource, assetUrl } from './plugin-package.js'
 import { grantDiff, compareVersions, hostAllowed } from './plugin-manifest.js'
-import { contributions, claimOf, leaves, toClassify, memoMoved } from './plugin-registry.js'
+import { contributions, claimOf, leaves, toClassify, memoMoved, subtitlePlugins } from './plugin-registry.js'
 import { check as checkView, render as renderView } from './plugin-view.js'
 import { readCapped, bridgeMessage, RETRY_429 } from './plugin-net.js'
 import { parseRepo, pinnedRepo, readPinned, assemble, repoStatus, refreshRepo, SUGGESTED as SUGGESTED_REPO } from './plugin-repo.js'
 import { runSync, mirrorInstall, uploadPackage, afterKeep, mirrorRemoval, serial, OFFER_TEXT, diskSyncDue } from './plugin-disksync.js'
-import { readImage, settingInput, blobBucket, thumbPicture, consentModel, rowModel, removeModel, searchResults, classifyPass, nextInTorrent, sizeWords, reduceLink, sourceLink, linkRules, IMAGE_LIMITS, IMAGE_FETCH, providerState, providerPageDone, providerPageFailed, PROVIDER_ROWS } from './plugin-page.js'
+import { parseSubtitles, toVtt, createTracks, FILE_SUB_LIMITS } from './subtitles.js'
+import { playerActions, playerMedia, readImage, settingInput, blobBucket, thumbPicture, consentModel, rowModel, removeModel, searchResults, classifyPass, nextInTorrent, sizeWords, reduceLink, sourceLink, linkRules, IMAGE_LIMITS, IMAGE_FETCH, providerState, providerPageDone, providerPageFailed, PROVIDER_ROWS } from './plugin-page.js'
 import { createDeclarative, supplied, suppliedLines } from './plugin-sources.js'
 import { LIMITS as FILE_LIMITS, fileName as libFileName, fileKind, select as selectParts, pluginSection, pack, packBackup, measure, unpack, countParts, errorText as fileErrorText } from './libfile.js'
 import { plan as importPlan, batchOf, touchedHashes, undoOf, undoBatch, kindCounts, kindsLine, fits, previewModel, resultModel, undoneText, pluginRows, zipCheck, exportRows, saveLabel, IO_TEXT } from './libplan.js'
@@ -1781,6 +1782,9 @@ function openTheater (hash, idx) {
     opened: Date.now(), recv: -1, recvAt: Date.now(), activeId: null, activeAt: Date.now(), noticeShown: false, noticeUntil: 0,
     codec: f.m.acodec || null
   }
+  tv.tracks = pluginTracks(tv)
+  tv.pluginBtns = h('span', { class: 'pbtns' })
+  drawPlayerActions(tv)
   tv.fixBtn = h('button', { class: 'btn sec sm', type: 'button', title: 'Convert the audio track on this device. Needed for AC3/DTS, which browsers cannot decode.', onclick: () => fixAudio(tv) }, 'fix audio')
   // Bridge only: where the bytes come from, the ranges already on disk, warm and keep.
   const viaBridge = engine.mode === 'bridge' && f.m.kind === 'video'
@@ -1804,6 +1808,7 @@ function openTheater (hash, idx) {
         ib('download', 'Download', () => saveFile(hash, idx)))),
     tv.stage, tv.strip || null, h('footer', {},
       f.m.kind === 'video' && tv.fixBtn,
+      tv.pluginBtns,
       tv.srcLine || null,
       loader.live,
       h('span', { style: { marginLeft: 'auto' } }, tv.diskCtl || null, f.m.show ? `${f.m.show} · S${f.m.season}E${f.m.episode} · ` : '', fmtBytes(f.l))))
@@ -2253,16 +2258,43 @@ async function loadSubtitles (t, idx, v) {
   for (const s of pick) {
     const sf = t.files[s.i]
     try {
-      let txt = new TextDecoder().decode(await readRange(sf, 0, sf.length - 1, 15000))
-      if (!/^WEBVTT/.test(txt)) txt = 'WEBVTT\n\n' + txt.replace(/\r/g, '').replace(/(\d\d:\d\d:\d\d),(\d{3})/g, '$1.$2')
-      const url = URL.createObjectURL(new Blob([txt], { type: 'text/vtt' }))
-      v.append(h('track', { kind: 'subtitles', src: url, label: s.lang ? subLabel(s) : sf.name.replace(/\.[^.]+$/, '').slice(-24), srclang: s.lang || 'und', default: s === first }))
+      const txt = new TextDecoder().decode(await readRange(sf, 0, sf.length - 1, 15000))
+      const { cues } = parseSubtitles(txt, FILE_SUB_LIMITS)
+      if (tv?.video !== v) return // another file by now
+      if (!cues.length) continue
+      const url = URL.createObjectURL(new Blob([toVtt(cues)], { type: 'text/vtt' }))
+      // not the default once the user has picked a plugin's: a default track takes over when it arrives
+      v.append(h('track', { kind: 'subtitles', src: url, label: s.lang ? subLabel(s) : sf.name.replace(/\.[^.]+$/, '').slice(-24), srclang: s.lang || 'und', default: s === first && !tv.tracks.size }))
     } catch { /* best effort */ }
   }
 }
 
+// Subtitles from plugins on this video (subtitles.js decides, this makes the elements). They stay on
+// the <video> when its source is loaded again, and go with it when the file changes.
+function pluginTracks (mine) {
+  return createTracks({
+    make: (vtt, { pid, label, lang }, ready) => {
+      const url = URL.createObjectURL(new Blob([vtt], { type: 'text/vtt' }))
+      const el = h('track', { kind: 'subtitles', src: url, label: `${label} · ${pluginName(pid)}`, srclang: lang })
+      const shown = () => {
+        if (!el.parentNode) return // taken off before it had loaded
+        for (const t of mine.video.textTracks) if (t !== el.track) t.mode = 'disabled'
+        el.track.mode = 'showing'
+        ready()
+      }
+      el.addEventListener('load', shown, { once: true })
+      mine.video.append(el)
+      el.track.mode = 'hidden' // loads the cues without drawing them over the track this one replaces
+      return { el, url }
+    },
+    drop: ({ el, url }) => { el.remove(); URL.revokeObjectURL(url) }
+  })
+}
+
 function disposeTheater () {
   if (!tv) return
+  closePanel()
+  tv.tracks.dispose()
   clearInterval(tv.watch); clearInterval(tv.tick); clearInterval(tv.alive)
   tv.abort?.abort()
   tv.player?.destroy()
@@ -2590,7 +2622,8 @@ const PL = {
   results: new Map(), // `${pid}|${provider}|${text}` -> { pages, more, page, err, loading }
   activation: createActivation(), // a press in a plugin's own UI: one visible call (plugin-api.js)
   blobs: blobBucket(u => URL.revokeObjectURL(u)), // picture blob: URLs of the current plugin screen (plugin-page.js)
-  usage: new Map()
+  usage: new Map(),
+  panel: null // the open player panel (openPanel)
 }
 const pluginName = pid => PL.host?.get(pid)?.rec.name || pid
 
@@ -2633,7 +2666,13 @@ function pluginDeps () {
       seek: t => { if (!S.play) return false; audio.currentTime = t; return true },
       rate: r => { setRate(r); return true },
       next: () => { stepAudio(1); return !!S.play },
-      prev: () => { stepAudio(-1); return !!S.play }
+      prev: () => { stepAudio(-1); return !!S.play },
+      subtitles: {
+        current: () => tv?.video ? { h: tv.hash, i: tv.idx } : null,
+        set: (pid, track) => tv.tracks.set(pid, track), // checked against current() in the same turn (plugin-api.js)
+        offset: (pid, s) => !!tv?.tracks.offset(pid, s),
+        clear: pid => { tv?.tracks.clear(pid) }
+      }
     },
     cache: {
       state: hh => {
@@ -2655,7 +2694,7 @@ function pluginDeps () {
     ui: {
       route: () => parseRoute(location.hash),
       toast: (pid, text) => toast(pluginName(pid) + ': ' + text),
-      refresh: pid => { const r = parseRoute(location.hash); if (r.view === 'plugin' && r.pid === pid) route() },
+      refresh: pid => { const r = parseRoute(location.hash); if (r.view === 'plugin' && r.pid === pid) route(); if (PL.panel?.pid === pid) drawPanel(PL.panel) },
       navigate: (pid, path) => {
         const r = parseRoute(location.hash)
         const tab = r.view === 'plugin' && r.pid === pid ? r.tab : PL.contrib.tabs.find(t => t.pid === pid)?.id
@@ -2789,7 +2828,9 @@ let pluginsTimer = null
 function pluginsChanged () {
   if (!PL.host) return
   const next = contributions(PL.host.list())
-  if (JSON.stringify(next) !== JSON.stringify(PL.contrib)) { PL.contrib = next; PL.rev++ }
+  if (JSON.stringify(next) !== JSON.stringify(PL.contrib)) { PL.contrib = next; PL.rev++; if (tv) drawPlayerActions(tv) }
+  tv?.tracks.prune(subtitlePlugins(PL.host.list()))
+  if (PL.panel && !next.actions.some(a => a.pid === PL.panel.pid && a.id === PL.panel.id)) closePanel()
   clearTimeout(pluginsTimer)
   pluginsTimer = setTimeout(() => {
     const r = parseRoute(location.hash)
@@ -3030,6 +3071,91 @@ function pluginActions (hash) {
         } catch (err) { toast(`${a.name}: ${err.message}`, 'bad') }
       }
     }, [icon('plug'), a.label]))
+}
+
+/* ---- a plugin's panel over the video (actions with on: "player") ---- */
+// Drawn again when plugins change: a link straight to a video opens the theater before they are read.
+function drawPlayerActions (mine) {
+  mine.pluginBtns.replaceChildren(...playerActions(PL.contrib, mine.kind).map(a => h('button', {
+    class: 'btn sec sm',
+    type: 'button',
+    title: `${a.label} (${a.name}, a plugin)`,
+    onclick: () => openPanel(a, mine.hash, mine.idx)
+  }, icon('plug'), a.label)))
+  mine.pluginBtns.hidden = !mine.pluginBtns.childElementCount
+}
+
+// Its view tree in a dialog: the theater stays open under it (a plugin's tab would close it), and keys
+// typed in it never reach the player (keys.js, modal). One at a time; it goes when the file changes.
+function openPanel (a, hash, idx) {
+  closePanel()
+  const root = h('div', {}, h('p', { class: 'quietline', role: 'status' }, 'loading…'))
+  const bucket = blobBucket(u => URL.revokeObjectURL(u))
+  const p = { pid: a.pid, id: a.id, name: a.name, h: hash, i: idx, root, bucket, gen: 0 }
+  p.close = modal(h('h3', {}, a.label), h('p', { class: 'pfrom' }, icon('plug'), ` from ${a.name}, a plugin`), root,
+    h('div', { class: 'foot' }, h('span'), h('button', { class: 'btn sec sm', type: 'button', onclick: () => closePanel() }, 'close')))
+  PL.panel = p
+  drawPanel(p)
+}
+// Escape, a press beside it or another dialog in its place also take it off the page.
+const panelShown = p => PL.panel === p && p.root.isConnected
+function closePanel () {
+  const p = PL.panel
+  PL.panel = null
+  if (!p) return
+  p.bucket.clear()
+  if (p.root.isConnected) p.close() // else the dialog on show is another one
+}
+// What every panel call says: the file, and this plugin's own subtitles on it (its state may outlive them).
+const panelArgs = p => ({ panel: p.id, h: p.h, i: p.i, media: playerMedia(lib.get(p.h), p.i), showing: tv?.tracks.get(p.pid) ?? null })
+async function drawPanel (p) {
+  if (!panelShown(p)) { if (PL.panel === p) closePanel(); return }
+  const gen = ++p.gen
+  const stale = () => !panelShown(p) || gen !== p.gen
+  let node
+  try {
+    const raw = await PL.host.call(p.pid, 'view', [{ ...panelArgs(p), path: '', query: {} }])
+    if (stale()) return
+    const rec = PL.host.get(p.pid).rec
+    // opening or playing something else would close the video under the panel: those actions are refused here
+    const perms = new Set(rec.granted.permissions.filter(x => x !== 'open' && x !== 'player.control'))
+    const tree = checkView(raw, { hosts: rec.granted.hosts, assets: new Set(rec.manifest.files), thumbs: perms.has('library.read'), perms })
+    node = renderView(tree, {
+      h,
+      icon,
+      label: p.name,
+      idPrefix: 'pp-' + p.pid.replace(/\W/g, '-'),
+      href: () => null, // a panel has no address of its own
+      image: src => src.startsWith('asset:') ? assetUrl(PL.host.get(p.pid)?.pkg, src.slice(6)) : src.startsWith('thumb:') ? thumbUrl(src.slice(6)) : src,
+      emit: (a, values) => panelAction(p, a, values)
+    })
+  } catch (err) {
+    if (stale()) return
+    node = h('p', { class: 'notice' }, `${p.name} could not show this: ${err.message}`)
+  }
+  // results may land while the user is typing: keep what they typed, and their place in it
+  const fields = [...p.root.querySelectorAll('input[name]:not([type=checkbox])')].filter(f => f.value !== f.defaultValue && !p.sent)
+  const at = p.root.contains(document.activeElement) ? document.activeElement : null
+  const caret = at?.name ? at.selectionStart ?? null : null
+  p.sent = false
+  p.root.replaceChildren(node)
+  const field = name => name ? [...p.root.querySelectorAll('input, select')].find(f => f.name === name) : null
+  for (const f of fields) { const now = field(f.name); if (now) now.value = f.value }
+  if (at) {
+    const to = field(at.name) || p.root.closest('.dlg')
+    to.focus({ preventScroll: true })
+    if (caret != null && to.type !== 'number') to.setSelectionRange?.(caret, caret)
+  }
+  fillPluginImages(node, p.pid, p.bucket)
+}
+async function panelAction (p, a, values) {
+  if (a.event == null || !panelShown(p)) return
+  try {
+    PL.activation.grant(p.pid) // the press goes to the plugin: it may do one visible thing
+    p.sent = true // the plugin has the form's values now: its next view says what the fields hold
+    await PL.host.call(p.pid, 'event', [{ ...panelArgs(p), event: a.event, value: a.value ?? null, values: values ?? null }])
+  } catch (err) { p.sent = false; toast(`${p.name}: ${err.message}`, 'bad') }
+  if (PL.panel === p) drawPanel(p)
 }
 
 /* ---- the plugins section ---- */

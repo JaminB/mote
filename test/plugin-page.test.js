@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { readImage, providerPageDone, providerPageFailed, PROVIDER_ROWS, settingInput, blobBucket, thumbPicture, providerState, IMAGE_FETCH, imageAnswerOk, IMAGE_LIMITS, imageType, safeImage as safeImg, hostWords, reduceMagnet, reduceLink, sourceLink, linkRules, LINK_NAME_MAX, sourceText, consentModel, rowModel, searchResults, safeImage, classifyPass, nextInTorrent, sizeWords, removeModel, STATE_TEXT } from '../js/plugin-page.js'
+import { playerMedia, playerActions, readImage, providerPageDone, providerPageFailed, PROVIDER_ROWS, settingInput, blobBucket, thumbPicture, providerState, IMAGE_FETCH, imageAnswerOk, IMAGE_LIMITS, imageType, safeImage as safeImg, hostWords, reduceMagnet, reduceLink, sourceLink, linkRules, LINK_NAME_MAX, sourceText, consentModel, rowModel, searchResults, safeImage, classifyPass, nextInTorrent, sizeWords, removeModel, STATE_TEXT } from '../js/plugin-page.js'
 import { validateManifest } from '../js/plugin-manifest.js'
 import { encodeLink, encodeShare, KNOWN_TRACKERS, parseMagnet } from '../js/codec.js'
 import { toClassify } from '../js/plugin-registry.js'
@@ -428,5 +428,28 @@ describe('plugin-page: a link from a name with a broken character', () => {
     const l = sourceLink({ infoHash: 'c'.repeat(40), title: 'a'.repeat(199) + '\uD83D', trackers: [] }, { hosts: [], trackers: false })
     expect(l.hash).toBe('c'.repeat(40))
     expect(l.magnet).toMatch('dn=')
+  })
+})
+
+describe('plugin-page: the player panel', () => {
+  it('offers buttons only on a video', () => {
+    const a = { id: 'a', on: 'player' }
+    const contrib = { actions: [{ id: 't', on: 'torrent' }, a] }
+    expect(playerActions(contrib, 'video')).toEqual([a])
+    expect(playerActions(contrib, 'image')).toEqual([])
+  })
+  it('says what is playing, as plain values', () => {
+    const f = { p: 'Show/S01/Show.S01E02.mkv', l: 9, m: { type: 'episode', title: 'Show', show: 'Show', season: 1, episode: 2, epTitle: 'Two', year: 2010, dur: 60.4, ids: { imdb: 'tt1234567' } } }
+    expect(playerMedia({ n: 'Show', files: [f] }, 0)).toEqual({ name: 'Show', file: 'Show.S01E02.mkv', size: 9, type: 'episode', title: 'Show', year: 2010, show: 'Show', season: 1, episode: 2, epTitle: 'Two', dur: 60, imdb: 'tt1234567' })
+  })
+  it('cleans hostile names and leaves out what it does not know', () => {
+    const f = { p: 'a/x\u202e\n' + 'y'.repeat(400), l: -1, m: { type: 'other', title: { a: 1 }, season: '1', year: 1.5, dur: Infinity, ids: { imdb: 'tt1/../x' } } }
+    const m = playerMedia({ files: [f] }, 0)
+    expect(m.file).toMatch(/^x y+$/)
+    expect(m.file.length).toBe(LINK_NAME_MAX)
+    expect({ ...m, file: null }).toEqual({ name: null, file: null, size: null, type: null, title: null, year: null, show: null, season: null, episode: null, epTitle: null, dur: null, imdb: null })
+    expect(playerMedia({ files: [{ p: 'x', l: 1 }] }, 0)).toMatchObject({ file: 'x', imdb: null })
+    expect(playerMedia({ files: [] }, 0)).toBeNull()
+    expect(playerMedia(undefined, 0)).toBeNull()
   })
 })
