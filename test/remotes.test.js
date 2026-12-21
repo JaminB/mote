@@ -83,7 +83,7 @@ describe('checkListing: another bridge\'s list is hostile', () => {
   it('keeps well-formed torrents, lowercases hashes and keeps trackers from a matching magnet', () => {
     const l = checkListing({ v: 1, name: 'DESK\n', etag: '0123456789abcdef', truncated: true, torrents: [torrent()] })
     expect(l).toMatchObject({ same: false, name: 'DESK', etag: '0123456789abcdef', truncated: true, dropped: 0 })
-    expect(l.torrents[0]).toEqual({ infoHash: HASH, name: 'Sintel', added: 5, trackers: ['udp://tracker.example:1337'], files: torrent().files })
+    expect(l.torrents[0]).toEqual({ infoHash: HASH, name: 'Sintel', added: 5, trackers: ['udp://tracker.example:1337'], files: torrent().files, size: 104, cut: false })
   })
 
   it('reads the short "same" answer', () => {
@@ -120,22 +120,47 @@ describe('checkListing: another bridge\'s list is hostile', () => {
     expect(checkListing(proto)).toBe(null)
   })
 
-  it('caps torrents and files in all', () => {
-    const many = Array.from({ length: LIST_LIMITS.torrents + 3 }, (_, i) => torrent({ infoHash: i.toString(16).padStart(40, '0') }))
+  it('caps torrents and files in all, and says truncated', () => {
+    const one = [{ path: 'a.mkv', length: 1 }]
+    const many = Array.from({ length: LIST_LIMITS.torrents + 3 }, (_, i) => torrent({ infoHash: i.toString(16).padStart(40, '0'), files: one }))
     const l = checkListing({ v: 1, torrents: many })
     expect(l.torrents).toHaveLength(LIST_LIMITS.torrents)
-    expect(l.dropped).toBe(3)
-    const files = Array.from({ length: LIST_LIMITS.files }, (_, i) => ({ path: 'f' + i, length: 1 }))
-    const big = checkListing({ v: 1, torrents: [torrent({ files }), torrent({ infoHash: 'c'.repeat(40) })] })
-    expect(big.torrents.map(t => t.infoHash)).toEqual([HASH])
-    expect(big.dropped).toBe(1)
+    expect(l).toMatchObject({ truncated: true, dropped: 0 })
+    expect(checkListing({ v: 1, torrents: many.slice(0, 5) }).truncated).toBe(false)
+  })
+
+  it('keeps at most perTorrent files of a torrent, its size from them all', () => {
+    const files = Array.from({ length: LIST_LIMITS.perTorrent + 50 }, (_, i) => ({ path: 'Film/extras/' + i + '.mkv', length: 2 }))
+    const l = checkListing({ v: 1, torrents: [torrent({ files })] })
+    const t = l.torrents[0]
+    expect(t.files).toHaveLength(LIST_LIMITS.perTorrent)
+    expect(t).toMatchObject({ cut: true, size: 2 * (LIST_LIMITS.perTorrent + 50) })
+    expect(l.truncated).toBe(true)
+    expect(entryOf(t)).toMatchObject({ cut: true, size: 2 * (LIST_LIMITS.perTorrent + 50) })
+    expect(entryOf(t).files).toHaveLength(LIST_LIMITS.perTorrent)
+    // a bad file anywhere still drops the torrent, even past the files kept
+    const bad = [...files, { path: '', length: 1 }]
+    expect(checkListing({ v: 1, torrents: [torrent({ files: bad })] }).torrents).toEqual([])
+  })
+
+  it('stops at `kept` files in all, and at `files` read in all', () => {
+    const full = n => Array.from({ length: n }, (_, i) => ({ path: 'f' + i, length: 1 }))
+    const per = LIST_LIMITS.perTorrent
+    const ts = Array.from({ length: LIST_LIMITS.kept / per + 2 }, (_, i) => torrent({ infoHash: i.toString(16).padStart(40, '0'), files: full(per) }))
+    const l = checkListing({ v: 1, torrents: ts })
+    expect(l.torrents).toHaveLength(LIST_LIMITS.kept / per)
+    expect(l.torrents.reduce((n, t) => n + t.files.length, 0)).toBe(LIST_LIMITS.kept)
+    expect(l.truncated).toBe(true)
+    const huge = checkListing({ v: 1, torrents: [torrent({ files: full(LIST_LIMITS.files) }), torrent({ infoHash: 'c'.repeat(40), files: full(1) })] })
+    expect(huge.torrents.map(t => t.infoHash)).toEqual([HASH])
+    expect(huge.truncated).toBe(true)
   })
 })
 
 describe('entries and shelves', () => {
   it('shapes an entry like the library\'s', () => {
     const t = checkListing({ v: 1, torrents: [torrent()] }).torrents[0]
-    expect(entryOf(t)).toEqual({ h: HASH, n: 'Sintel', size: 104, files: [{ p: 'Sintel/Sintel.mp4', l: 100 }, { p: 'Sintel/poster.jpg', l: 4 }], tr: ['udp://tracker.example:1337'], added: 5 })
+    expect(entryOf(t)).toEqual({ h: HASH, n: 'Sintel', size: 104, files: [{ p: 'Sintel/Sintel.mp4', l: 100 }, { p: 'Sintel/poster.jpg', l: 4 }], tr: ['udp://tracker.example:1337'], added: 5, cut: false })
     expect(entryOf(t, []).tr).toEqual([])
   })
 
@@ -200,7 +225,7 @@ describe('states and words', () => {
     expect(shareLine(null)).toBe('reading…')
     expect(shareLine({ available: false })).toBe(TEXT.noData)
     expect(shareLine({ available: true, on: false })).toBe(TEXT.shareOff)
-    expect(shareLine({ available: true, on: true, torrents: 42 })).toContain('file lists of the 42 torrents this bridge knows. Never the files.')
+    expect(shareLine({ available: true, on: true, torrents: 42 })).toContain('the 42 torrents this bridge knows: names, file lists, magnet links. Never the files.')
     expect(shareLine({ available: true, on: true })).toContain('0 torrents')
     expect(diskShareLine(null)).toBe(null)
     expect(diskShareLine({ share: { available: false } })).toBe(null)
@@ -218,7 +243,7 @@ describe('states and words', () => {
     expect(linkLine({ made, used: made }, made + 86400 * 3)).toContain('3 days ago')
     expect(TEXT.footer('desk-pc')).toBe('Opening one adds it to your library, and this computer fetches it from peers. Nothing is copied from desk-pc.')
     expect(TEXT.removeAsk('attic')).toBe('remove attic?')
-    expect(TEXT.shown(5)).toBe('Showing the newest 5.')
+    expect(TEXT.shown(5)).toBe('Showing 5 torrents of a longer list.')
   })
 
   it('words a bridge\'s heading', () => {
@@ -239,3 +264,4 @@ describe('pollDue', () => {
     expect(pollDue({ now: 1000 + POLL.background, last: 1000 })).toBe(true)
   })
 })
+

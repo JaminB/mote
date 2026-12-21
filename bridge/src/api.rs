@@ -1238,12 +1238,19 @@ async fn share_put(State(app): S, body: Bytes) -> Response {
             }
         }
     } else {
-        stop_sharing(&app);
-        let mut s = cell.lock().unwrap();
-        s.on = false;
-        if let Err(r) = save_shares(&app, &s) {
+        // saved off first: if that fails, sharing stays on, as the file says
+        let saved = crate::share::commit(
+            &mut *cell.lock().unwrap(),
+            |x| {
+                x.on = false;
+                Ok(())
+            },
+            |x| save_shares(&app, x),
+        );
+        if let Err(r) = saved {
             return r;
         }
+        stop_sharing(&app);
     }
     Json(share_json(&app)).into_response()
 }
@@ -1273,16 +1280,24 @@ pub async fn start_sharing(app: &Arc<App>) -> Result<u16, (StatusCode, String)> 
     let port = std_listener.local_addr().map_err(fail)?.port();
     let listener = tokio::net::TcpListener::from_std(std_listener).map_err(fail)?;
     {
-        let mut s = cell.lock().unwrap();
-        s.on = true;
-        s.port = Some(port);
-        if s.links.is_empty() {
-            let (id, key) =
-                crate::share::new_link().map_err(|m| (StatusCode::INTERNAL_SERVER_ERROR, m))?;
-            let _ = s.add_link(id, key, now());
-        }
-        crate::share::save_file(&app.store.dirs.data, crate::share::FILE, &s.file_bytes())
-            .map_err(fail)?;
+        // saved first: if that fails, the listener just bound closes and nothing in memory changed
+        crate::share::commit(
+            &mut *cell.lock().unwrap(),
+            |s| {
+                s.on = true;
+                s.port = Some(port);
+                if s.links.is_empty() {
+                    let (id, key) = crate::share::new_link()
+                        .map_err(|m| (StatusCode::INTERNAL_SERVER_ERROR, m))?;
+                    let _ = s.add_link(id, key, now());
+                }
+                Ok(())
+            },
+            |s| {
+                crate::share::save_file(&app.store.dirs.data, crate::share::FILE, &s.file_bytes())
+                    .map_err(fail)
+            },
+        )?;
     }
     let router = share_router(app.clone());
     let task = tokio::spawn(async move {
@@ -1311,20 +1326,23 @@ async fn share_link_new(State(app): S) -> Response {
         Ok(x) => x,
         Err(m) => return jerr(StatusCode::INTERNAL_SERVER_ERROR, m),
     };
-    {
-        let mut s = cell.lock().unwrap();
-        if s.add_link(id, key, now()).is_err() {
-            return jerr(
-                StatusCode::CONFLICT,
-                format!(
-                    "at most {} links; revoke one first",
-                    crate::share::MAX_LINKS
-                ),
-            );
-        }
-        if let Err(r) = save_shares(&app, &s) {
-            return r;
-        }
+    let added = crate::share::commit(
+        &mut *cell.lock().unwrap(),
+        |s| {
+            s.add_link(id, key, now()).map_err(|_| {
+                jerr(
+                    StatusCode::CONFLICT,
+                    format!(
+                        "at most {} links; revoke one first",
+                        crate::share::MAX_LINKS
+                    ),
+                )
+            })
+        },
+        |s| save_shares(&app, s),
+    );
+    if let Err(r) = added {
+        return r;
     }
     Json(share_json(&app)).into_response()
 }
@@ -1335,8 +1353,15 @@ async fn share_link_revoke(State(app): S, Path((_t, id)): Path<(String, String)>
     };
     let mut s = cell.lock().unwrap();
     if s.links.iter().any(|l| l.id == id) {
-        s.revoke(&id);
-        if let Err(r) = save_shares(&app, &s) {
+        // saved first: a failed save leaves the key live in memory as it is on disk
+        if let Err(r) = crate::share::commit(
+            &mut *s,
+            |x| {
+                x.revoke(&id);
+                Ok(())
+            },
+            |x| save_shares(&app, x),
+        ) {
             return r;
         }
     }
@@ -1390,8 +1415,18 @@ async fn guest_guard(
     res
 }
 
+/// A body that holds `permit` until it has been sent (or dropped), so the guest limit counts
+/// answers in flight, not answers being built.
+fn held_body(b: Vec<u8>, permit: tokio::sync::OwnedSemaphorePermit) -> Body {
+    let chunks = tokio_stream::iter([Ok::<Bytes, std::convert::Infallible>(Bytes::from(b))]);
+    Body::from_stream(chunks.map(move |c| {
+        let _held = &permit;
+        c
+    }))
+}
+
 async fn guest_list(State(app): S, Query(q): Query<HashMap<String, String>>) -> Response {
-    let Ok(_slot) = app.guest_slots.clone().try_acquire_owned() else {
+    let Ok(slot) = app.guest_slots.clone().try_acquire_owned() else {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     };
     let full = crate::share::listing(
@@ -1400,7 +1435,14 @@ async fn guest_list(State(app): S, Query(q): Query<HashMap<String, String>>) -> 
         crate::share::LIST_MAX_BYTES,
     );
     let v = crate::share::list_answer(full, q.get("etag").map(String::as_str));
-    json_bytes(v.to_string().into_bytes())
+    (
+        [(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        )],
+        held_body(v.to_string().into_bytes(), slot),
+    )
+        .into_response()
 }
 
 fn remotes(app: &App) -> Result<&std::sync::Mutex<crate::remotes::Remotes>, Response> {
@@ -1467,6 +1509,10 @@ async fn remotes_add(State(app): S, body: Bytes) -> Response {
         Ok(b) => b,
         Err(e) => return relay_err(e),
     };
+    // stored only once that address answered as a bridge: a version-1 list, not just any object
+    if !rm::list_envelope_ok(&list) {
+        return relay_err(RelayErr::BadAnswer);
+    }
     let reported = serde_json::from_slice::<Value>(&list)
         .ok()
         .and_then(|v| v.get("name").and_then(Value::as_str).map(str::to_string));
@@ -1475,14 +1521,18 @@ async fn remotes_add(State(app): S, body: Bytes) -> Response {
         Ok(i) => i,
         Err(m) => return jerr(StatusCode::INTERNAL_SERVER_ERROR, m),
     };
-    let mut c = cell.lock().unwrap();
-    let (r, updated) = match c.put(&n, &name, id, now()) {
+    let put = crate::share::commit(
+        &mut *cell.lock().unwrap(),
+        |c| {
+            c.put(&n, &name, id, now())
+                .map_err(|_| jerr(StatusCode::CONFLICT, "at most 8 other bridges"))
+        },
+        |c| save_remotes(&app, c),
+    );
+    let (r, updated) = match put {
         Ok(x) => x,
-        Err(_) => return jerr(StatusCode::CONFLICT, "at most 8 other bridges"),
+        Err(res) => return res,
     };
-    if let Err(res) = save_remotes(&app, &c) {
-        return res;
-    }
     let mut v = r.to_json();
     v["updated"] = updated.into();
     Json(v).into_response()
@@ -1502,10 +1552,16 @@ async fn remotes_rename(
         Err(m) => return jerr(StatusCode::BAD_REQUEST, m),
     };
     let mut c = cell.lock().unwrap();
-    if !c.rename(&id, &name) {
-        return jerr(StatusCode::NOT_FOUND, "no such bridge");
-    }
-    if let Err(r) = save_remotes(&app, &c) {
+    let renamed = crate::share::commit(
+        &mut *c,
+        |x| {
+            x.rename(&id, &name)
+                .then_some(())
+                .ok_or_else(|| jerr(StatusCode::NOT_FOUND, "no such bridge"))
+        },
+        |x| save_remotes(&app, x),
+    );
+    if let Err(r) = renamed {
         return r;
     }
     Json(c.get(&id).map(|r| r.to_json()).unwrap_or(Value::Null)).into_response()
@@ -1518,8 +1574,14 @@ async fn remotes_remove(State(app): S, Path((_t, id)): Path<(String, String)>) -
     };
     let mut c = cell.lock().unwrap();
     if c.get(&id).is_some() {
-        c.remove(&id);
-        if let Err(r) = save_remotes(&app, &c) {
+        if let Err(r) = crate::share::commit(
+            &mut *c,
+            |x| {
+                x.remove(&id);
+                Ok(())
+            },
+            |x| save_remotes(&app, x),
+        ) {
             return r;
         }
     }
@@ -1648,6 +1710,28 @@ mod tests {
         assert_eq!(
             status(owner, list, Method::GET).await,
             StatusCode::NOT_FOUND
+        );
+    }
+
+    #[tokio::test]
+    async fn a_guest_answer_holds_its_permit_until_the_body_is_sent() {
+        let slots = Arc::new(tokio::sync::Semaphore::new(1));
+        let body = held_body(b"{}".to_vec(), slots.clone().try_acquire_owned().unwrap());
+        assert_eq!(
+            slots.available_permits(),
+            0,
+            "held while the body waits to be sent"
+        );
+        let sent = axum::body::to_bytes(body, 1024).await.unwrap();
+        assert_eq!(&sent[..], b"{}");
+        assert_eq!(slots.available_permits(), 1, "released once it is sent");
+        let dropped = held_body(b"x".to_vec(), slots.clone().try_acquire_owned().unwrap());
+        assert_eq!(slots.available_permits(), 0);
+        drop(dropped);
+        assert_eq!(
+            slots.available_permits(),
+            1,
+            "released when the client goes away"
         );
     }
 

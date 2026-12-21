@@ -881,9 +881,10 @@ The share listener serves exactly one route and nothing else: no token routes, n
 tickets, no torrent data. Every request must be `GET` or `HEAD` (else `405`), with an IPv4-literal
 `Host` and the share port (else `403`), from a private (RFC 1918), CGNAT/Tailscale
 (`100.64.0.0/10`) or loopback peer (else `403`), with no
-`Origin` header (else `403`: a browser page cannot use it), and with a live link key in the path
+`Origin` header (else `403`: no page can read an answer; a tag's no-cors `GET` carries no
+`Origin` but gets an opaque answer, so the key is what keeps pages out), and with a live link key in the path
 (else `404`, empty body). Refusals have empty bodies. Every answer has `Cache-Control: no-store`
-and `X-Content-Type-Options: nosniff`. At most 16 lists are answered at once (`429`).
+and `X-Content-Type-Options: nosniff`. At most 16 lists are in flight at once, counted until each answer has been sent (`429`).
 
 #### `GET /guest/{key}/list?etag=<etag>`
 
@@ -897,7 +898,9 @@ The torrents this bridge knows: every torrent in its index, newest first. Metada
 ```
 
 - `name`: the computer's name (`COMPUTERNAME` / `HOSTNAME`), cleaned and at most 32 characters.
-- `etag`: 16 hex characters of the SHA-256 of the list. With `?etag=` equal to it the answer is
+- `magnet`: the magnet link as this bridge stores it, trackers included (a passkey in a private
+  tracker's URL goes with it).
+- `etag`: 16 hex characters of the SHA-256 of the list and its `truncated` flag. With `?etag=` equal to it the answer is
   `{"v": 1, "same": true, "etag": "…"}`.
 - The list is capped at 16 MiB; past that the oldest torrents are left out and `truncated` is `true`.
 - Taken from the bridge's own index, never from the library mirror: no library documents,
@@ -922,7 +925,7 @@ literal (no leading zeros) and `port` 1024-65535.
 The address must be private IPv4 (RFC 1918) or CGNAT/Tailscale (`100.64.0.0/10`), and not this
 machine: else `403` `blocked (address): other bridges are reached on a private network or
 Tailscale only`. IPv6, loopback, link-local, public addresses and names are refused. Then the
-other bridge is asked for its list once (10 s); only when it answers is anything stored. The
+other bridge is asked for its list once (10 s); only when it answers with a list (`"v": 1` and a `torrents` array, else `502` `bad answer`) is anything stored. The
 same key again updates that entry (`"updated": true`). `409` at 8 bridges. The name is the
 one given, else the name the other bridge reports, else its address.
 

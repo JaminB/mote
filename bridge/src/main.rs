@@ -324,7 +324,7 @@ async fn run() -> Result<Option<Restart>, String> {
                     .as_ref()
                     .map_or(0, |s| s.lock().unwrap().links.len());
                 let ip = share::link_addr(lan_ip()).unwrap_or_default();
-                println!("\nSharing this bridge's list (names and file lists, never the files) at {ip}:{p} ({links} links). Turn it off under \"bridges\" in the page.");
+                println!("\nSharing this bridge's list (names, file lists and magnet links, never the files) at {ip}:{p} ({links} links). Turn it off under \"bridges\" in the page.");
             }
             Err((_, m)) => println!("\nCould not start sharing: {m}"),
         }

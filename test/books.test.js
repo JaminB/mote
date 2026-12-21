@@ -142,6 +142,18 @@ describe('books: which files belong together', () => {
     expect(names(m4b)).toHaveLength(1)
     expect(units(mark(['Emma (Unabridged)/1.mp3', 'Emma (Unabridged)/2.ogg']))).toBe(1) // not a second copy of anything
   })
+
+  it('splits m4b files from the rest in a long folder of alternating formats, each file once', () => {
+    const paths = Array.from({ length: 4000 }, (_, i) => `Big Book/Part ${i + 1}.${i % 2 ? 'm4b' : 'mp3'}`)
+    const fs = mark(paths)
+    expect(units(fs)).toBe(2)
+    const byUnit = new Map()
+    for (const f of fs) byUnit.set(f.m.unit, [...(byUnit.get(f.m.unit) || []), f.p])
+    const lists = [...byUnit.values()]
+    expect(lists.map(l => l.length).sort()).toEqual([2000, 2000])
+    expect(lists.find(l => l[0].endsWith('.m4b')).every(p => p.endsWith('.m4b'))).toBe(true)
+    expect(lists.find(l => l[0].endsWith('.mp3')).every(p => p.endsWith('.mp3'))).toBe(true)
+  })
 })
 
 describe('books: chapters', () => {

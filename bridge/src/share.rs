@@ -240,7 +240,9 @@ pub fn start_on(flag: bool, saved_on: bool) -> bool {
 }
 
 /// The share listener's checks, in order, before the key: method, `Host`, peer, `Origin`.
-/// A browser always sends `Origin` on a cross-origin request, so no web page can use these routes.
+/// A browser sends `Origin` on every `fetch`/XHR it lets a page read, so no web page can read these
+/// answers. A no-cors `GET` (an `<img>` or `<script>` tag) arrives without one; it gets an opaque
+/// answer, and only with a live key, so the key is what keeps a page that has none out.
 pub fn guest_request_ok(
     method: &Method,
     host: &str,
@@ -323,8 +325,25 @@ pub fn listing(name: &str, mut ts: Vec<ListTorrent>, max: usize) -> Value {
         truncated = true;
     }
     let torrents = Value::Array(items);
-    let etag = sha16(torrents.to_string().as_bytes());
+    // `truncated` is part of the fingerprint: leaving out one more old torrent can keep the array
+    // the same while the answer changes
+    let etag = sha16(format!("{truncated}\n{torrents}").as_bytes());
     json!({ "v": 1, "name": name, "etag": etag, "truncated": truncated, "torrents": torrents })
+}
+
+/// Change a stored value only once the new value is saved: `change` works on a copy (and may
+/// refuse), `save` writes it, and only then does it replace `cur`. A refused change or a failed
+/// save leaves memory and the file as they were, so a retry does the same work again.
+pub fn commit<T: Clone, R, E>(
+    cur: &mut T,
+    change: impl FnOnce(&mut T) -> Result<R, E>,
+    save: impl FnOnce(&T) -> Result<(), E>,
+) -> Result<R, E> {
+    let mut next = cur.clone();
+    let out = change(&mut next)?;
+    save(&next)?;
+    *cur = next;
+    Ok(out)
 }
 
 /// With `?etag=` equal to the list's own, the short answer.
@@ -729,6 +748,76 @@ pub(crate) mod tests {
         );
         assert_eq!(list_answer(v.clone(), Some("0000000000000000")), v);
         assert_eq!(list_answer(v.clone(), None), v);
+    }
+
+    #[test]
+    fn truncation_alone_changes_the_etag() {
+        // the same retained torrents, once complete and once with an older one left out
+        let all = || vec![t('b', 2, &[true]), t('a', 1, &[true])];
+        let cut = (100..5000)
+            .map(|max| listing("x", all(), max))
+            .find(|v| v["torrents"].as_array().unwrap().len() == 1)
+            .unwrap();
+        assert_eq!(cut["truncated"], true);
+        let one = listing("x", vec![t('b', 2, &[true])], LIST_MAX_BYTES);
+        assert_eq!(cut["torrents"], one["torrents"], "same retained array");
+        assert_eq!(one["truncated"], false);
+        assert_ne!(cut["etag"], one["etag"], "only truncated differs");
+        assert_eq!(
+            list_answer(cut.clone(), one["etag"].as_str()),
+            cut,
+            "no `same` answer"
+        );
+    }
+
+    #[test]
+    fn a_failed_save_changes_nothing() {
+        let mut s = Shares::default();
+        s.add_link(
+            "k0000001".into(),
+            "3f9c0a6e1b2d4c5e8f7a9b0c1d2e3f40".into(),
+            1,
+        )
+        .unwrap();
+        let before = s.clone();
+        let revoke = |x: &mut Shares| {
+            x.revoke("k0000001");
+            Ok(())
+        };
+        let r: Result<(), &str> = commit(&mut s, revoke, |_| Err("disk full"));
+        assert_eq!(r, Err("disk full"));
+        assert_eq!(s, before, "the key is still live in memory, as on disk");
+        // a refused change saves nothing and changes nothing
+        let mut saves = 0;
+        let full: Result<(), &str> = commit(
+            &mut s,
+            |x| {
+                x.on = true;
+                Err("at most 8 links")
+            },
+            |_| {
+                saves += 1;
+                Ok(())
+            },
+        );
+        assert_eq!((full, saves), (Err("at most 8 links"), 0));
+        assert_eq!(s, before);
+        let mut saved = None;
+        let n = commit(
+            &mut s,
+            |x| {
+                x.revoke("k0000001");
+                Ok::<_, ()>(7)
+            },
+            |x: &Shares| {
+                saved = Some(x.clone());
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(n, 7, "the change's own answer comes back");
+        assert!(s.links.is_empty());
+        assert_eq!(saved, Some(s.clone()), "what was saved is what is live");
     }
 
     #[test]

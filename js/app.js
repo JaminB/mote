@@ -709,10 +709,13 @@ function drawTabs (r) {
   })
   const ptabs = PL.contrib.tabs.map(t => h('a', { class: 'ptabx', href: href.plugin(t.pid, t.id), title: `${t.label}, from ${t.name} (a plugin)`, 'aria-current': on === 'x:' + t.pid + ':' + t.id ? 'page' : null }, t.label))
   const div = () => h('span', { class: 'pdiv', 'aria-hidden': 'true' })
+  // redrawn in the background (a bridge's list arrived): a pivot that had the keyboard keeps it
+  const had = document.activeElement?.closest?.('#tabs a')?.getAttribute('href')
   $('#tabs').replaceChildren(...PIVOTS.map(([id, label, link]) => h('a', { href: link, 'aria-current': on === id ? 'page' : null }, label)),
     ...(btabs.length ? [div(), ...btabs] : []), ...(ptabs.length ? [div(), ...ptabs] : []))
   // on a narrow screen the pivots scroll sideways: keep the current one in sight
   const nav = $('#tabs'); const cur = nav.querySelector('[aria-current]')
+  if (had) [...nav.querySelectorAll('a')].find(a => a.getAttribute('href') === had)?.focus({ preventScroll: true })
   // the current pivot comes into sight clear of the edge fade (TAB_FADE, style.css .pivots.more-*)
   if (cur) { const a = cur.getBoundingClientRect(); const b = nav.getBoundingClientRect(); if (a.right > b.right - TAB_FADE) nav.scrollLeft += a.right - b.right + TAB_FADE; else if (a.left < b.left + TAB_FADE) nav.scrollLeft -= b.left + TAB_FADE - a.left }
   markTabEdges()
@@ -3494,7 +3497,7 @@ async function checkBridgeUpdate () {
 // Every decision and word is in js/remotes.js. Everything here comes from this bridge at run time and
 // lives in memory only (rule 5: the page stores nothing about other bridges). A name, address or file
 // name from another bridge is always text (h() children), never markup.
-const R = { list: [], loaded: false, listings: new Map(), status: new Map(), last: new Map(), asking: new Set(), share: null }
+const R = { list: [], loaded: false, listings: new Map(), status: new Map(), last: new Map(), asking: new Set(), share: null, shareAsking: false }
 const remotesKnown = () => engine.mode === 'bridge' && !!C.state && 'remotes' in C.state
 const remotesOn = () => remotesKnown() && !!C.state.remotes.available
 
@@ -3536,13 +3539,24 @@ setInterval(() => {
 }, 3000)
 
 async function loadShare () {
+  if (R.shareAsking) return
+  R.shareAsking = true
   try { R.share = await engine.share.get() } catch (e) { R.share = { available: false, error: e.message } }
+  R.shareAsking = false
   if (parseRoute(location.hash).view === 'bridges' && $('#modal').hidden) showBridges({ quiet: true })
 }
 
 function noBridgeHere (head) {
   view.replaceChildren(head, h('p', { class: 'quietline' }, BTEXT.needsBridge, ' ',
     h('button', { class: 'link', type: 'button', onclick: () => bridgeHelp() }, 'get the bridge')))
+}
+
+// /state gave nothing (the bridge stopped, or one too old to answer it): say so once, with a
+// retry, rather than asking again from the view that asked, which would loop as fast as it fails.
+function bridgeSilent (viewName, top) {
+  if (parseRoute(location.hash).view !== viewName) return
+  view.replaceChildren(top, h('p', { class: 'quietline' }, 'The bridge did not answer. ',
+    h('button', { class: 'link', type: 'button', onclick: () => route() }, 'try again')))
 }
 
 function leaveForPage (r) {
@@ -3558,14 +3572,22 @@ function showBridges ({ quiet = false } = {}) {
   document.title = 'bridges · Mote'
   const head = h('h1', { class: 'display' }, BTEXT.title)
   if (engine.mode !== 'bridge') return noBridgeHere(head)
-  if (!C.state) { view.replaceChildren(head, h('p', { class: 'quietline' }, 'reading the bridge…')); refreshCache().then(st => st && loadRemotes()).then(() => showBridges({ quiet: true })); return }
+  if (!C.state) {
+    view.replaceChildren(head, h('p', { class: 'quietline' }, 'reading the bridge…'))
+    refreshCache().then(st => st ? loadRemotes().then(() => showBridges({ quiet: true })) : bridgeSilent('bridges', head))
+    return
+  }
   if (!remotesKnown()) {
     view.replaceChildren(head, h('p', { class: 'notice' }, BTEXT.tooOld, ' ', h('button', { class: 'link', type: 'button', onclick: () => bridgeHelp() }, 'get the bridge')))
     return
   }
-  if (!quiet) { loadShare(); loadRemotes().then(() => { for (const x of R.list) if (!R.last.has(x.id)) askListing(x.id) }) }
+  // the sharing state is read whenever it is missing, also after a quiet first draw
+  if (!quiet || !R.share) loadShare()
+  if (!quiet) loadRemotes().then(() => { for (const x of R.list) if (!R.last.has(x.id)) askListing(x.id) })
   const fk = focusKeyOf(document.activeElement); const y = scrollY
+  const typed = $('#join-q')?.value // a link being typed or pasted survives a redraw
   view.replaceChildren(...bridgesPage().filter(Boolean))
+  if (typed) $('#join-q').value = typed
   if (fk) byFocusKey(fk)?.focus({ preventScroll: true })
   if (quiet) scrollTo(0, y)
 }
@@ -3720,7 +3742,11 @@ function showRemote ({ quiet = false } = {}) {
   if (engine.mode !== 'bridge') return noBridgeHere(h('h1', { class: 'display' }, BTEXT.title))
   const x = R.list.find(e => e.id === r.id)
   if (!x) {
-    if (!R.loaded) { view.replaceChildren(back, h('p', { class: 'quietline' }, 'reading the bridge…')); refreshCache().then(loadRemotes).then(() => showRemote({ quiet: true })); return }
+    if (!R.loaded) {
+      view.replaceChildren(back, h('p', { class: 'quietline' }, 'reading the bridge…'))
+      refreshCache().then(st => st ? loadRemotes().then(() => showRemote({ quiet: true })) : bridgeSilent('on', back))
+      return
+    }
     view.replaceChildren(back, h('h1', { class: 'display' }, BTEXT.title), h('p', { class: 'quietline' }, BTEXT.unknown, ' ', h('a', { class: 'link', href: href.bridges() }, 'bridges')))
     document.title = 'bridges · Mote'
     return
@@ -3768,7 +3794,8 @@ function remoteTile (x, e) {
 // (until the torrent's own metadata replaces it) the file list. Nothing else crosses over.
 function openFromRemote (e) {
   const cur = lib.get(e.h)
-  lib.upsert(e.h, { n: cur?.n || e.n, tr: extraTrackers([...(cur?.tr || []), ...e.tr]), ...(cur?.files ? {} : { size: e.size, files: e.files.map(f => ({ p: f.p, l: f.l })) }) })
+  // a list cut short (cut) is never stored as the file list: the torrent's own metadata brings it
+  lib.upsert(e.h, { n: cur?.n || e.n, tr: extraTrackers([...(cur?.tr || []), ...e.tr]), ...(cur?.files || e.cut ? {} : { size: e.size, files: e.files.map(f => ({ p: f.p, l: f.l })) }) })
 }
 
 function showPlugins ({ quiet = false } = {}) {

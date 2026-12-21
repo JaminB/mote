@@ -49,7 +49,9 @@ export function shortName (s) {
   return c.length > NAME_SHOWN ? c.slice(0, NAME_SHOWN - 1).join('') + '…' : c.join('')
 }
 
-export const LIST_LIMITS = { torrents: 20000, files: 200000, path: 1024, name: 255 }
+// files: read and checked in all; kept/perTorrent: what is kept for the tiles, since every kept file
+// goes through the library's classifier on each list (a stranger's list must not stall the page)
+export const LIST_LIMITS = { torrents: 20000, files: 200000, kept: 20000, perTorrent: 1000, path: 1024, name: 255 }
 
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k)
 const plain = v => v !== null && typeof v === 'object' && !Array.isArray(v)
@@ -60,7 +62,9 @@ const count = v => Number.isSafeInteger(v) && v >= 0
 /**
  * Another bridge's list, treated as hostile. -> { name, etag, truncated, same, torrents, dropped } or null
  * when it is not a list at all. Bad torrents are left out and counted in `dropped`; only own
- * properties are read; caps on torrents, files in all, path and name lengths.
+ * properties are read; caps on torrents, files read in all, path and name lengths. A torrent keeps at
+ * most `perTorrent` files (`cut: true` past that, its size still counts them all) and the list at most
+ * `kept` files: past either cap the list says `truncated`.
  */
 export function checkListing (json) {
   if (!plain(json) || !own(json, 'v') || json.v !== 1) return null
@@ -69,34 +73,41 @@ export function checkListing (json) {
   if (!own(json, 'torrents') || !Array.isArray(json.torrents)) return null
   const name = cleanName(own(json, 'name') && typeof json.name === 'string' ? json.name.slice(0, 256) : '')
   const out = []; const seen = new Set()
-  let dropped = 0; let files = 0
+  let dropped = 0; let read = 0; let kept = 0; let truncated = own(json, 'truncated') && json.truncated === true
   for (const t of json.torrents.slice(0, LIST_LIMITS.torrents)) {
-    const c = checkTorrent(t, LIST_LIMITS.files - files)
+    const n = plain(t) && own(t, 'files') && Array.isArray(t.files) ? t.files.length : 0
+    if (read + n > LIST_LIMITS.files || kept + Math.min(n, LIST_LIMITS.perTorrent) > LIST_LIMITS.kept) { truncated = true; break }
+    read += n
+    const c = checkTorrent(t)
     if (!c || seen.has(c.infoHash)) { dropped++; continue }
-    seen.add(c.infoHash); files += c.files.length; out.push(c)
+    if (c.cut) truncated = true
+    seen.add(c.infoHash); kept += c.files.length; out.push(c)
   }
-  dropped += Math.max(0, json.torrents.length - LIST_LIMITS.torrents)
-  return { same: false, name, etag, truncated: own(json, 'truncated') && json.truncated === true, torrents: out, dropped }
+  if (json.torrents.length > LIST_LIMITS.torrents) truncated = true
+  return { same: false, name, etag, truncated, torrents: out, dropped }
 }
 
-function checkTorrent (t, room) {
+function checkTorrent (t) {
   if (!plain(t)) return null
   const hash = own(t, 'infoHash') && typeof t.infoHash === 'string' && HEX40.test(t.infoHash) ? t.infoHash.toLowerCase() : null
   const name = own(t, 'name') ? str(t.name, LIST_LIMITS.name) : null
-  if (!hash || name == null || !own(t, 'files') || !Array.isArray(t.files) || !t.files.length || t.files.length > room) return null
+  if (!hash || name == null || !own(t, 'files') || !Array.isArray(t.files) || !t.files.length) return null
   const files = []
+  let size = 0
   for (const f of t.files) {
     if (!plain(f)) return null
     const path = own(f, 'path') ? str(f.path, LIST_LIMITS.path) : null
     const length = own(f, 'length') ? f.length : null
     if (!path || !count(length)) return null
-    files.push({ path, length })
+    size += length
+    if (files.length < LIST_LIMITS.perTorrent) files.push({ path, length })
   }
+  const cut = files.length < t.files.length
   // a magnet that names another torrent is dropped, never followed
   const m = own(t, 'magnet') && typeof t.magnet === 'string' && t.magnet.length <= 8192 ? parseMagnet(t.magnet) : null
   const trackers = m && m.hash === hash ? m.trackers.filter(x => typeof x === 'string' && x.length <= 512).slice(0, 32) : []
   const added = own(t, 'added') && count(t.added) ? t.added : 0
-  return { infoHash: hash, name, added, trackers, files }
+  return { infoHash: hash, name, added, trackers, files, size, cut }
 }
 
 /**
@@ -108,10 +119,12 @@ export function entryOf (t, trackers = t.trackers || []) {
   return {
     h: t.infoHash,
     n: t.name,
-    size: files.reduce((s, f) => s + f.l, 0),
+    size: t.size ?? files.reduce((s, f) => s + f.l, 0),
     files,
     tr: trackers,
-    added: t.added
+    added: t.added,
+    // only some of its files were kept: never stored as its file list (the torrent's own metadata is)
+    cut: !!t.cut
   }
 }
 
@@ -155,7 +168,7 @@ export const TEXT = {
   shareButton: 'share this bridge’s list',
   shareAsk: 'share this bridge’s list?',
   shareBody: [
-    'Bridges you give a link to can see the torrents this bridge knows: their names and file lists. Never the files themselves: a bridge that opens one fetches it from peers on its own.',
+    'Bridges you give a link to can see the torrents this bridge knows: their names, file lists and magnet links, trackers included. Never the files themselves: a bridge that opens one fetches it from peers on its own.',
     'They cannot add, change or delete anything, cannot see your library or what you watched, and cannot make this bridge download.',
     'The bridge starts listening on your home network. Your system may ask to allow it: allow it on private networks.'
   ],
@@ -179,7 +192,7 @@ export const TEXT = {
   linkCopied: 'Link copied',
   linkRevoked: 'Link revoked',
   linksFull: '8 links at most. Revoke one first.',
-  shown: n => `Showing the newest ${n}.`
+  shown: n => `Showing ${plural(n, 'torrent')} of a longer list.`
 }
 
 /** A row's words, the pivot's and the view's, for one state. facts: { name, addr, count } */
@@ -217,7 +230,7 @@ export function shareLine (share) {
   if (!share) return 'reading…'
   if (!share.available) return TEXT.noData
   if (!share.on) return TEXT.shareOff
-  return `On. Bridges with a link can see the names and file lists of the ${plural(share.torrents || 0, 'torrent')} this bridge knows. Never the files.`
+  return `On. Bridges with a link can see the ${plural(share.torrents || 0, 'torrent')} this bridge knows: names, file lists, magnet links. Never the files.`
 }
 
 /** The one line in the "on disk" view head. -> { text, link } */

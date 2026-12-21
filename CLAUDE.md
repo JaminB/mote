@@ -358,7 +358,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   bridge in Node. Never run: two real bridges, on two machines or one; `--share`; the share listener on a real
   LAN or over Tailscale; the Windows firewall prompt it will likely raise the first time it is turned on
   (unverified). Guests are told apart only by link key, not by machine: anyone on the network who has a link
-  can read the list (names and file lists) until it is revoked. The join link carries the machine's LAN
+  can read the list (names, file lists, magnet links with trackers) until it is revoked. The join link carries the machine's LAN
   address; over Tailscale it has to be edited by hand to the Tailscale address. No IPv6. A bridge whose
   address changes (DHCP) needs a new link or a re-add. The list is read every 30 s while its view is open
   and every 2 min otherwise; nothing is pushed.

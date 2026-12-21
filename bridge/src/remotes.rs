@@ -350,6 +350,17 @@ pub fn check_list(status: u16, body: &[u8], truncated: bool) -> Result<(), Relay
     }
 }
 
+/// A full list from a bridge: a JSON object with `"v": 1` and a `torrents` array (the page checks
+/// each torrent). Needed before a bridge is stored; any other object is not a bridge's answer.
+pub fn list_envelope_ok(body: &[u8]) -> bool {
+    match serde_json::from_slice::<Value>(body) {
+        Ok(Value::Object(o)) => {
+            o.get("v") == Some(&json!(1)) && o.get("torrents").is_some_and(Value::is_array)
+        }
+        _ => false,
+    }
+}
+
 /// 16 lowercase hex, else no etag is passed on.
 pub fn etag_ok(s: &str) -> bool {
     s.len() == 16 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
@@ -774,6 +785,27 @@ mod tests {
             fetch_list(Scope::TestLoopback, &at(free, KEY), None, LIST_TIMEOUT).await,
             Err(RelayErr::Unreachable)
         );
+    }
+
+    #[test]
+    fn only_a_version_1_list_counts_as_a_bridge() {
+        assert!(list_envelope_ok(br#"{"v":1,"name":"DESK","torrents":[]}"#));
+        assert!(
+            list_envelope_ok(br#"{"v":1,"torrents":[{"x":1}]}"#),
+            "torrents are the page's to check"
+        );
+        for bad in [
+            &br#"{}"#[..],
+            br#"{"v":2,"torrents":[]}"#,
+            br#"{"v":"1","torrents":[]}"#,
+            br#"{"v":1}"#,
+            br#"{"v":1,"torrents":{}}"#,
+            br#"{"v":1,"same":true,"etag":"0123456789abcdef"}"#,
+            br#"[1]"#,
+            b"not json",
+        ] {
+            assert!(!list_envelope_ok(bad), "{}", String::from_utf8_lossy(bad));
+        }
     }
 
     #[test]
