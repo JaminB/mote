@@ -429,7 +429,9 @@ pub fn autostart_on(env: &Env, target: &Path) -> bool {
     }
 }
 
+#[cfg(windows)]
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+#[cfg(windows)]
 const RUN_NAME: &str = "MoteBridge";
 
 #[cfg(windows)]
