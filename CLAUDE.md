@@ -150,7 +150,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `background_blocked`, the share listener's
    `guest_request_ok` / `guest_host_ok` / `guest_peer_ok` / `v4_cgnat` / `Shares::check` / `listing` /
    `start_on` / `knock_request_ok` / `pair_request_ok` in `share.rs`, `home_nets` / `on_link` / `tailscale_ip` / `parse_query` / `accept_reply` /
-   `parse_knock` / `Nearby::knock` / `check_pair` / `parse_change` in `nearby.rs`, and `parse_remote` / `remote_dest_ok` / `dest_allowed` / `check_list` in
+   `parse_knock` / `Nearby::knock` / `check_pair` / `parse_change` in `nearby.rs`, and `parse_remote` / `addresses_ok` / `remote_dest_ok` / `dest_allowed` / `check_list` in
    `remotes.rs`) needs a test for the accepting case and the rejecting case.**
 10. **Plugins are untrusted code, and the page is the boundary** (PLUGINS.md). Plugin code runs only in
    a Worker inside an `allow-scripts`-only sandboxed iframe under the CSP in `plugin-sandbox.js`

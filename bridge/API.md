@@ -1121,13 +1121,13 @@ be a dotted IPv4 literal (no leading zeros) and `port` 1024-65535. `alt` is the 
 same rules as `ip`.
 
 With two addresses the Tailscale one is tried first when this machine has Tailscale too, and the other
-only when nothing answers there. When this machine has no Tailscale, a `100.64.0.0/10` address beside
+only when nothing answers there, or beside it when the first has not finished after half the time. When this machine has no Tailscale, a `100.64.0.0/10` address beside
 another one is not tried at all: there it could be a stranger behind the same carrier.
 
-The address must be private IPv4 (RFC 1918) or CGNAT/Tailscale (`100.64.0.0/10`), and not this
-machine: else `403` `blocked (address): other bridges are reached on a private network or
+Every address must be private IPv4 (RFC 1918) or CGNAT/Tailscale (`100.64.0.0/10`), and one of them not this
+machine's (another home network may use the same numbers; an address of this machine is never called): else `403` `blocked (address): other bridges are reached on a private network or
 Tailscale only`. IPv6, loopback, link-local, public addresses and names are refused. Then the
-other bridge is asked for its list once (10 s); only when it answers with a list (`"v": 1` and a `torrents` array, else `502` `bad answer`) is anything stored. The
+other bridge is asked for its list once (10 s in all, over both addresses); only when it answers with a list (`"v": 1` and a `torrents` array, else `502` `bad answer`) is anything stored. The
 same key again updates that entry (`"updated": true`). `409` at 8 bridges, those that allowed this one included. The name is the
 one given, else the name the other bridge reports, else its address.
 
@@ -1139,7 +1139,7 @@ Answers `{"id", "name", "addr", "added", "updated"}`, or the errors below.
 
 #### `GET /{token}/remotes/{id}/list?etag=<etag>`
 
-The other bridge's list, checked (an object, at most 16 MiB, within 15 s) and passed on as is.
+The other bridge's list, checked (an object, at most 16 MiB, within 15 s in all, over both addresses) and passed on as is.
 There is no route for another bridge's files: open the torrent (`POST /t` with its magnet) and this
 bridge fetches it from peers.
 
@@ -1215,7 +1215,7 @@ this machine), no `Origin` (`403`); `Content-Type: application/json` (`415`); at
 | `{"v":1,"state":"no"}` | denied, or this address or `bid` was denied in the last 10 minutes, or is blocked |
 | `409 {"state":"gone"}` | the host restarted: search again |
 | `429` | too many requests |
-| `404` | not visible or no requests taken here, the ask is over, or it did not match its commitment |
+| `404` | not visible or no requests taken here, the ask is over (also when its 10 minutes are up or the access was taken away), or it did not match its commitment |
 
 Limits: one open request per address (a new one replaces it) and 4 in all; 3 new knocks per address and 12 in all
 in 10 minutes, those never revealed included; 15 s to reveal; 10 minutes for the owner; a
@@ -1249,7 +1249,8 @@ Tailscale. `m = HMAC(HMAC(S, "req"), "list\n{pid}\n{n}\n{etag or empty}")`, chec
 - `asking`: requests for the owner, oldest first. `clash`: an allowed bridge or another request has the same name.
   `held`: addresses turned away by the limits in the last 2 minutes.
 - `out`: asks of this bridge. `state` is `wait`, `yes` (then `remote` is the new bridge's id), `no`, `timeout`, `silent` (three polls without
-  an answer), `gone` (restarted), `busy`, `bad`, `full` (8 bridges remembered) or `error` (could not be saved).
+  an answer), `gone` (restarted), `busy`, `bad`, `full` (8 bridges remembered) or `error` (could not be saved, or this bridge failed). After 10 minutes no answer is `timeout`, also when the
+  other bridge no longer knows the request.
 - `{"available": false}` without a data directory; the other routes then answer `409`.
 
 #### `PUT /{token}/nearby`
@@ -1269,7 +1270,8 @@ sealed list there; only when that opens is the new address stored. A link is nev
 
 Body `{"bid": "<16 hex>"}` of a bridge a search in this run found (else `404`): the page never names an address. Answers the
 entry of `out` once the other bridge shows the request or did not take it. `429` at 2 asks at once; `409` at 8 remembered
-bridges. The bridge keeps asking without the page. `DELETE` stops (`204`).
+bridges. The bridge keeps asking without the page, also when the page goes away before this is answered. `DELETE` stops
+(`204`) and wins over a yes that arrives with it: a bridge that ask had just connected is forgotten again.
 
 #### `POST /{token}/nearby/answer`
 
@@ -1279,7 +1281,7 @@ minutes; `block` keeps the `bid` away until unblocked (at most 32, the oldest fo
 
 #### `DELETE /{token}/nearby/pairs/{pid}` and `DELETE /{token}/nearby/blocked/{bid}`
 
-Takes access away at the next request, or unblocks. `204`, also for an unknown id.
+Takes access away at the next request (a bridge allowed a moment ago and not told yet is not told any more), or unblocks. `204`, also for an unknown id.
 
 ## Flags
 

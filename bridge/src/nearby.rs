@@ -26,10 +26,12 @@ use aws_lc_rs::{aead, agreement, constant_time, digest, hkdf, hmac};
 use serde_json::{json, Map, Value};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
+    future::Future,
     net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4},
+    sync::{Mutex, PoisonError},
     time::Duration,
 };
-use tokio::net::UdpSocket;
+use tokio::{net::UdpSocket, sync::oneshot};
 
 pub const FILE: &str = "nearby.json";
 const VERSION: u64 = 1;
@@ -1197,7 +1199,8 @@ pub async fn begin(scope: Scope, a: &mut Asker, ip: Ipv4Addr, port: u16) -> Step
     }
 }
 
-/// Where an ask stands after one more poll. `missed`: polls in a row without an answer.
+/// Where an ask stands after one more poll. `missed`: polls in a row without an answer. When the time
+/// is up the host has forgotten the request and answers as if it never saw it: a timeout too.
 pub fn next_state(step: &Step, missed: &mut u32, waited_ms: u64) -> &'static str {
     if !matches!(step, Step::Silent) {
         *missed = 0;
@@ -1208,6 +1211,7 @@ pub fn next_state(step: &Step, missed: &mut u32, waited_ms: u64) -> &'static str
         Step::Gone => "gone",
         Step::Busy => "busy",
         Step::Bad | Step::Reveal => "bad",
+        Step::Silent | Step::Wait if waited_ms >= ASK_TTL_MS => "timeout",
         Step::Silent => {
             *missed += 1;
             if *missed >= 3 {
@@ -1216,9 +1220,101 @@ pub fn next_state(step: &Step, missed: &mut u32, waited_ms: u64) -> &'static str
                 "wait"
             }
         }
-        Step::Wait if waited_ms >= ASK_TTL_MS => "timeout",
         Step::Wait => "wait",
     }
+}
+
+/// How an ask reaches the other bridge, and how it tells the time.
+pub struct Line<C> {
+    pub scope: Scope,
+    /// The other bridge is still on a network this machine is on.
+    pub near: bool,
+    pub every: Duration,
+    /// The clock of `Out::at`.
+    pub clock: C,
+}
+
+/// However a run ends (an early return, a panic, its task dropped), its ask does not stay "wait" with
+/// nobody asking.
+struct Ends<'a> {
+    cell: &'a Mutex<Nearby>,
+    id: &'a str,
+}
+
+impl Drop for Ends<'_> {
+    fn drop(&mut self) {
+        // never a second panic here
+        let mut n = self.cell.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(o) = n.waiting(self.id) {
+            (o.state, o.code) = ("error", None);
+        }
+    }
+}
+
+/// One ask whose entry is in `out`, from the first knock to its end. `shown` gets the entry once the
+/// other owner sees the request or it was not taken; nothing when it was cancelled before that. Then
+/// the answer is asked for until there is one, the time is up, or the entry is gone (cancelled). A yes
+/// goes to `keep`, which stores the bridge with `Nearby::keep`.
+pub async fn run_ask<F: Future<Output = ()>>(
+    cell: &Mutex<Nearby>,
+    id: &str,
+    f: &Found,
+    mut asker: Asker,
+    line: Line<impl Fn() -> u64>,
+    shown: oneshot::Sender<Value>,
+    keep: impl FnOnce(String, [u8; 32]) -> F,
+) {
+    let _ends = Ends { cell, id };
+    let step = if line.near {
+        begin(line.scope, &mut asker, f.ip, f.port).await
+    } else {
+        Step::Silent
+    };
+    let mut missed = 2; // an ask that cannot even begin is not tried again
+    let state = next_state(&step, &mut missed, 0);
+    {
+        let mut n = cell.lock().unwrap();
+        let Some(o) = n.waiting(id) else { return };
+        o.state = state;
+        o.code = asker.code().filter(|_| state == "wait");
+        // the page may be gone; the ask goes on without it
+        let _ = shown.send(o.to_json((line.clock)()));
+    }
+    if state != "wait" {
+        return;
+    }
+    let mut missed = 0;
+    loop {
+        tokio::time::sleep(line.every).await;
+        if cell.lock().unwrap().waiting(id).is_none() {
+            return;
+        }
+        let step = exchange(line.scope, &mut asker, f.ip, f.port).await;
+        let state = {
+            let mut n = cell.lock().unwrap();
+            let Some(o) = n.waiting(id) else { return };
+            let state = next_state(&step, &mut missed, (line.clock)().saturating_sub(o.at));
+            if !matches!(state, "wait" | "yes") {
+                (o.state, o.code) = (state, None);
+            }
+            state
+        };
+        match step {
+            Step::Yes(pid) => return keep(pid, asker.secret()).await,
+            _ if state != "wait" => return,
+            _ => {}
+        }
+    }
+}
+
+/// Run an ask on a task of its own and wait for what the page is shown. A page that closes drops only
+/// the waiting. `None`: the ask ended before there was anything to show.
+pub async fn on_its_own(
+    run: impl Future<Output = ()> + Send + 'static,
+    shown: oneshot::Receiver<Value>,
+) -> Option<Value> {
+    tokio::spawn(run);
+    shown.await.ok()
 }
 
 /// An ask as the page sees it.
@@ -1296,7 +1392,10 @@ impl Nearby {
         self.asks.retain(|a| match a.state {
             AskState::Closed => now < a.at + REVEAL_MS,
             AskState::Waiting { .. } => now < a.at + ASK_TTL_MS && now < a.polled + ABANDONED_MS,
-            AskState::Allowed { until, .. } => now < until,
+            // never a yes for access that was taken away meanwhile
+            AskState::Allowed { until, ref pid, .. } => {
+                now < until && self.data.pairs.iter().any(|p| p.pid == *pid)
+            }
         });
         self.cool.retain(|c| now < c.until);
         self.held.retain(|(at, _)| now < at + HELD_MS);
@@ -1523,6 +1622,22 @@ impl Nearby {
         Ok(name)
     }
 
+    /// Take a bridge's access away, and any yes still on its way to it. Not saved: nothing changes.
+    pub fn unpair<E>(
+        &mut self,
+        pid: &str,
+        save: impl FnOnce(&Data) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let without = |d: &mut Data| {
+            d.pairs.retain(|p| p.pid != pid);
+            Ok(())
+        };
+        crate::share::commit(&mut self.data, without, save)?;
+        self.asks
+            .retain(|a| !matches!(&a.state, AskState::Allowed { pid: p, .. } if p == pid));
+        Ok(())
+    }
+
     /// Unblocked: it can ask again at once.
     pub fn forget_denial(&mut self, bid: &str) {
         self.cool.retain(|c| c.bid != bid);
@@ -1580,6 +1695,66 @@ impl Nearby {
         self.seen.iter().find(|f| f.bid == bid).cloned()
     }
 
+    /// Our own ask `id` while it has not ended and was not cancelled.
+    fn waiting(&mut self, id: &str) -> Option<&mut Out> {
+        self.out
+            .iter_mut()
+            .find(|o| o.id == id && o.state == "wait")
+    }
+
+    /// Store the bridge that allowed our ask `id`, and end the ask. `links`: the bridges connected by
+    /// a link, which share the 8 places. A cancelled ask stores nothing: looked up and stored under one
+    /// lock.
+    pub fn keep<E>(
+        &mut self,
+        id: &str,
+        h: Host,
+        links: usize,
+        save: impl FnOnce(&Data) -> Result<(), E>,
+    ) {
+        if self.waiting(id).is_none() {
+            return;
+        }
+        let (state, remote) = if !self.room_for(&h.bid, links) {
+            ("full", None)
+        } else {
+            match crate::share::commit(&mut self.data, |d| Ok(d.put_host(h).id), save) {
+                Ok(i) => ("yes", Some(i)),
+                Err(_) => ("error", None),
+            }
+        };
+        if let Some(o) = self.waiting(id) {
+            (o.state, o.code, o.remote) = (state, None, remote);
+        }
+    }
+
+    /// Stop our own ask. Cancel wins over a yes that was stored a moment earlier: whoever pressed it
+    /// saw an ask that still waited, so that bridge is forgotten again. Not saved: nothing changes.
+    pub fn cancel<E>(
+        &mut self,
+        id: &str,
+        save: impl FnOnce(&Data) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let ask = self.out.iter().find(|o| o.id == id);
+        if let Some(r) = ask.and_then(|o| o.remote.clone()) {
+            if self.data.hosts.iter().any(|h| h.id == r) {
+                let without = |d: &mut Data| {
+                    d.hosts.retain(|h| h.id != r);
+                    Ok(())
+                };
+                crate::share::commit(&mut self.data, without, save)?;
+            }
+        }
+        self.out.retain(|o| o.id != id);
+        Ok(())
+    }
+
+    /// Is there room for the bridge `bid` among the 8 this one remembers, `links` included?
+    pub fn room_for(&self, bid: &str, links: usize) -> bool {
+        let hosts = &self.data.hosts;
+        hosts.iter().any(|h| h.bid == bid) || hosts.len() + links < crate::remotes::MAX_REMOTES
+    }
+
     /// Asks of our own that have not ended.
     pub fn asks_out(&self) -> usize {
         self.out.iter().filter(|o| o.state == "wait").count()
@@ -1628,7 +1803,7 @@ impl Nearby {
 mod tests {
     //! Pure, or in process on 127.0.0.1 with `Scope::TestLoopback`; nothing here ever broadcasts.
     use super::*;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
 
     const NONCE: &str = "00112233445566ff";
     const BID: &str = "aaaaaaaaaaaaaaaa";
@@ -2508,6 +2683,101 @@ mod tests {
     }
 
     #[test]
+    fn an_owner_who_never_answers_is_a_timeout_for_the_one_asking() {
+        let src = "192.168.1.33";
+        let mut n = host();
+        let mut a = asker(&n);
+        assert_eq!(turn(&mut n, &mut a, 5, src), Step::Reveal);
+        assert_eq!(turn(&mut n, &mut a, 10, src), Step::Wait);
+        // the guest counts from its press (0), a little before the host first heard of it
+        let (mut missed, mut now) = (0, 1);
+        let end = loop {
+            now += 2000;
+            let step = turn(&mut n, &mut a, now, src);
+            let state = next_state(&step, &mut missed, now);
+            if state != "wait" {
+                break state;
+            }
+        };
+        assert_eq!(end, "timeout");
+        assert!((ASK_TTL_MS..ASK_TTL_MS + 2000).contains(&now), "{now}");
+        // a poll the host answers with 404, since it forgot the request
+        let step = turn(&mut n, &mut a, now + 2000, src);
+        assert_eq!(step, Step::Silent);
+        assert_eq!(next_state(&step, &mut 0, now + 2000), "timeout");
+    }
+
+    #[test]
+    fn access_taken_away_is_not_announced_any_more() {
+        let src = "192.168.1.33";
+        let mut n = host();
+        let mut a = asker(&n);
+        for t in [0, 1] {
+            turn(&mut n, &mut a, t, src);
+        }
+        let r = rid(&mut n, 2);
+        n.answer(2, 1, &verdict(&r, true, false), saved).unwrap();
+        let pid = n.data.pairs[0].pid.clone();
+        assert_eq!(n.unpair(&pid, |_| Err("disk full")), Err("disk full"));
+        assert_eq!(n.data.pairs.len(), 1);
+        assert_eq!(turn(&mut n, &mut a, 2000, src), Step::Yes(pid.clone()));
+        assert_eq!(n.unpair("p0000000", saved), Ok(()));
+        assert_eq!(turn(&mut n, &mut a, 4000, src), Step::Yes(pid.clone()));
+        assert_eq!(n.unpair(&pid, saved), Ok(()));
+        assert!(n.data.pairs.is_empty() && n.asks.is_empty());
+        assert_eq!(turn(&mut n, &mut a, 6000, src), Step::Silent);
+    }
+
+    /// An ask of ours as `POST /nearby/ask` lists it.
+    fn out(id: &str) -> Out {
+        Out {
+            id: id.into(),
+            bid: BID.into(),
+            name: "DESK-PC".into(),
+            addr: "192.168.1.20:6683".into(),
+            code: Some("4827".into()),
+            state: "wait",
+            at: 0,
+            remote: None,
+        }
+    }
+
+    #[test]
+    fn cancel_wins_over_a_yes() {
+        let id = "0a1b2c3d";
+        let h = || stored("192.168.1.20");
+        // before it is stored
+        let mut n = host();
+        n.out.push(out(id));
+        n.cancel(id, saved).unwrap();
+        n.keep(id, h(), 0, saved);
+        assert!(n.data.hosts.is_empty() && n.out.is_empty());
+        // just after
+        n.out.push(out(id));
+        n.keep(id, h(), 0, saved);
+        assert_eq!((n.out[0].state, n.out[0].code.clone()), ("yes", None));
+        assert_eq!(n.out[0].remote.as_ref(), Some(&n.data.hosts[0].id));
+        assert_eq!(n.cancel(id, |_| Err("disk full")), Err("disk full"));
+        assert_eq!((n.data.hosts.len(), n.out.len()), (1, 1), "nothing changed");
+        n.cancel("ffffffff", saved).unwrap();
+        assert_eq!(n.data.hosts.len(), 1, "another ask");
+        n.cancel(id, saved).unwrap();
+        assert!(n.data.hosts.is_empty() && n.out.is_empty());
+    }
+
+    #[test]
+    fn a_yes_that_cannot_be_stored_says_why() {
+        let h = || stored("192.168.1.20");
+        let mut n = host();
+        n.out.push(out("0a1b2c3d"));
+        n.keep("0a1b2c3d", h(), 8, saved);
+        assert_eq!((n.out[0].state, n.data.hosts.len()), ("full", 0));
+        n.out = vec![out("0a1b2c3d")];
+        n.keep("0a1b2c3d", h(), 7, |_| Err(()));
+        assert_eq!((n.out[0].state, n.data.hosts.len()), ("error", 0));
+    }
+
+    #[test]
     fn denied_means_no_more_prompts_for_ten_minutes() {
         let mut n = host();
         let mut a = asker(&n);
@@ -2677,6 +2947,10 @@ mod tests {
         assert_eq!(s(Step::Silent, 1000), "wait");
         assert_eq!(s(Step::Silent, 1000), "silent");
         assert_eq!(s(Step::Wait, ASK_TTL_MS), "timeout");
+        assert_eq!(s(Step::Silent, ASK_TTL_MS - 1), "wait");
+        assert_eq!(s(Step::Silent, ASK_TTL_MS), "timeout");
+        assert_eq!(s(Step::No, ASK_TTL_MS), "no");
+        assert_eq!(s(Step::Gone, ASK_TTL_MS), "gone");
         assert_eq!(s(Step::Yes("p".into()), ASK_TTL_MS), "yes");
         assert_eq!(s(Step::No, 0), "no");
         assert_eq!(s(Step::Gone, 0), "gone");
@@ -2867,6 +3141,153 @@ mod tests {
             Err(RelayErr::Refused),
             "access taken away"
         );
+    }
+
+    const ASK: &str = "0a1b2c3d";
+
+    /// Our own side with one ask in its list, and what a run against the host on `port` needs.
+    fn guest(n: &Shared, port: u16) -> (Shared, Found, Asker) {
+        let f = Found {
+            port,
+            ..found(&n.lock().unwrap(), "127.0.0.1")
+        };
+        let a = Asker::new(&f, GUEST, "anna-laptop").unwrap();
+        let mut g = host();
+        g.out.push(out(ASK));
+        (Arc::new(Mutex::new(g)), f, a)
+    }
+
+    fn line() -> Line<impl Fn() -> u64> {
+        Line {
+            scope: Scope::TestLoopback,
+            near: true,
+            every: Duration::from_millis(20),
+            clock: || 0,
+        }
+    }
+
+    fn keep_it(g: &Shared, pid: String, secret: [u8; 32]) {
+        let h = Host {
+            pid,
+            secret,
+            ..stored("127.0.0.1")
+        };
+        g.lock().unwrap().keep(ASK, h, 0, saved);
+    }
+
+    async fn ended(g: &Shared) -> Out {
+        for _ in 0..500 {
+            let o = g.lock().unwrap().out[0].clone();
+            if o.state != "wait" {
+                return o;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("still waiting");
+    }
+
+    /// The owner allows the one request once it is there.
+    async fn allow(n: &Shared) {
+        for _ in 0..500 {
+            {
+                let mut n = n.lock().unwrap();
+                if n.asking(0) == 1 {
+                    let r = rid(&mut n, 0);
+                    n.answer(0, 1, &verdict(&r, true, false), saved).unwrap();
+                    return;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("no request came");
+    }
+
+    #[tokio::test]
+    async fn an_ask_goes_on_when_the_page_closes_while_it_starts() {
+        let n: Shared = Arc::new(Mutex::new(host()));
+        let port = serve(n.clone()).await;
+        let (g, f, a) = guest(&n, port);
+        let (tx, rx) = oneshot::channel();
+        let g2 = g.clone();
+        let run = async move {
+            run_ask(&g2, ASK, &f, a, line(), tx, |pid, secret| {
+                keep_it(&g2, pid, secret);
+                std::future::ready(())
+            })
+            .await
+        };
+        // polled once, then dropped: the page is gone before the other bridge answered
+        let page = tokio::time::timeout(Duration::ZERO, on_its_own(run, rx)).await;
+        assert!(page.is_err());
+        assert_eq!(g.lock().unwrap().out[0].state, "wait");
+        allow(&n).await;
+        let o = ended(&g).await;
+        assert_eq!(o.state, "yes");
+        assert_eq!(o.remote.as_ref(), Some(&g.lock().unwrap().data.hosts[0].id));
+    }
+
+    #[tokio::test]
+    async fn no_end_of_a_run_leaves_an_ask_waiting() {
+        let n: Shared = Arc::new(Mutex::new(host()));
+        let port = serve(n.clone()).await;
+        // not on that network any more
+        let (g, f, a) = guest(&n, port);
+        let (tx, rx) = oneshot::channel();
+        let far = Line {
+            near: false,
+            ..line()
+        };
+        run_ask(&g, ASK, &f, a, far, tx, |_, _| async {}).await;
+        assert_eq!(rx.await.unwrap()["state"], "silent");
+        assert_eq!(g.lock().unwrap().out[0].state, "silent");
+        // cancelled while it starts
+        let (g, f, a) = guest(&n, port);
+        g.lock().unwrap().out.clear();
+        let (tx, rx) = oneshot::channel();
+        run_ask(&g, ASK, &f, a, line(), tx, |_, _| async {}).await;
+        assert!(rx.await.is_err());
+        n.lock().unwrap().drop_requests();
+        // a panic while the yes is stored
+        let (g, f, a) = guest(&n, port);
+        let (tx, rx) = oneshot::channel();
+        let g2 = g.clone();
+        let run = async move {
+            let keep = |_, _| async { panic!("on purpose") };
+            run_ask(&g2, ASK, &f, a, line(), tx, keep).await
+        };
+        let shown = on_its_own(run, rx).await.unwrap();
+        assert_eq!(shown["state"], "wait");
+        assert_eq!(shown["code"].as_str().unwrap().len(), 4);
+        allow(&n).await;
+        let o = ended(&g).await;
+        assert_eq!((o.state, o.code), ("error", None));
+        // the run itself dropped, here while the other bridge takes its time
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (g, f, a) = guest(&n, l.local_addr().unwrap().port());
+        let (tx, _rx) = oneshot::channel();
+        let run = run_ask(&g, ASK, &f, a, line(), tx, |_, _| async {});
+        let cut = tokio::time::timeout(Duration::from_millis(50), run).await;
+        assert!(cut.is_err());
+        assert_eq!(g.lock().unwrap().out[0].state, "error");
+    }
+
+    #[tokio::test]
+    async fn a_cancel_while_the_yes_waits_to_be_stored_leaves_no_bridge() {
+        let n: Shared = Arc::new(Mutex::new(host()));
+        let port = serve(n.clone()).await;
+        let (g, f, a) = guest(&n, port);
+        let (tx, _rx) = oneshot::channel();
+        let store = |pid: String, secret: [u8; 32]| {
+            let g = g.clone();
+            async move {
+                // api.rs may wait here, for another bridge being added
+                g.lock().unwrap().cancel(ASK, saved).unwrap();
+                keep_it(&g, pid, secret);
+            }
+        };
+        tokio::join!(run_ask(&g, ASK, &f, a, line(), tx, store), allow(&n));
+        let g = g.lock().unwrap();
+        assert!(g.data.hosts.is_empty() && g.out.is_empty());
     }
 
     #[tokio::test]

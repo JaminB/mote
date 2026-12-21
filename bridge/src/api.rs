@@ -2165,16 +2165,11 @@ fn too_many_bridges() -> Response {
     )
 }
 
-/// Is there room for the bridge `bid` among the 8 this one remembers, links and pairs together?
-fn room_for_host(app: &App, bid: &str) -> bool {
-    let links = app
-        .remotes
+/// How many bridges are connected by a link.
+fn links_kept(app: &App) -> usize {
+    app.remotes
         .as_ref()
-        .map_or(0, |r| r.lock().unwrap().list.len());
-    app.nearby.as_ref().is_some_and(|n| {
-        let d = &n.lock().unwrap().data;
-        d.hosts.iter().any(|h| h.bid == bid) || d.hosts.len() + links < crate::remotes::MAX_REMOTES
-    })
+        .map_or(0, |r| r.lock().unwrap().list.len())
 }
 
 /// Ask a bridge a search of this run found. Answers once the other bridge shows the request (or did
@@ -2198,8 +2193,9 @@ async fn nearby_ask(State(app): S, body: Bytes) -> Response {
         Ok(i) => i,
         Err(m) => return jerr(StatusCode::INTERNAL_SERVER_ERROR, m),
     };
-    let room = room_for_host(&app, &bid);
-    let (f, asker) = {
+    let links = links_kept(&app);
+    let nets = home_nets();
+    let (f, asker, near) = {
         let mut n = cell.lock().unwrap();
         let Some(f) = n.found(&bid) else {
             return jerr(StatusCode::NOT_FOUND, "no search found that bridge");
@@ -2207,7 +2203,7 @@ async fn nearby_ask(State(app): S, body: Bytes) -> Response {
         if let Some(o) = n.out.iter().find(|o| o.bid == bid && o.state == "wait") {
             return Json(o.to_json(mono(&app))).into_response();
         }
-        if !room {
+        if !n.room_for(&bid, links) {
             return too_many_bridges();
         }
         if n.asks_out() >= nb::MAX_OUT {
@@ -2231,103 +2227,53 @@ async fn nearby_ask(State(app): S, body: Bytes) -> Response {
             at: mono(&app),
             remote: None,
         });
-        (f, asker)
+        let near = nb::on_link(&nets, f.ip).is_some(); // still on the network it was found on
+        (f, asker, near)
     };
     // on its own task: a page that closes now drops this request, and the ask must still go on or end
-    match tokio::spawn(begin_ask(app.clone(), id, f, asker)).await {
-        Ok(r) => r,
-        Err(_) => jerr(StatusCode::INTERNAL_SERVER_ERROR, "the ask failed"),
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let run = run_ask(app.clone(), id.clone(), f, asker, near, tx);
+    if let Some(shown) = nb::on_its_own(run, rx).await {
+        return Json(shown).into_response();
     }
-}
-
-/// The opening of an ask whose entry is in the list, up to the point where the other owner sees it.
-async fn begin_ask(
-    app: Arc<App>,
-    id: String,
-    f: crate::nearby::Found,
-    mut asker: crate::nearby::Asker,
-) -> Response {
-    use crate::nearby as nb;
-    let cell = match nearby(&app) {
-        Ok(c) => c,
-        Err(r) => return r,
-    };
-    let step = if nb::on_link(&home_nets(), f.ip).is_some() {
-        nb::begin(crate::remotes::Scope::Lan, &mut asker, f.ip, f.port).await
+    let listed = cell.lock().unwrap().out.iter().any(|o| o.id == id);
+    if listed {
+        jerr(StatusCode::INTERNAL_SERVER_ERROR, "the ask failed")
     } else {
-        nb::Step::Silent // no longer on the network it was found on
-    };
-    let mut missed = 2; // an ask that cannot even begin is not tried again
-    let state = nb::next_state(&step, &mut missed, 0);
-    let shown = {
-        let mut n = cell.lock().unwrap();
-        let Some(o) = n.out.iter_mut().find(|o| o.id == id) else {
-            return jerr(StatusCode::NOT_FOUND, "cancelled");
-        };
-        o.state = state;
-        o.code = asker.code().filter(|_| state == "wait");
-        o.to_json(mono(&app))
-    };
-    if state == "wait" {
-        tokio::spawn(follow_ask(app.clone(), id, f, asker));
+        jerr(StatusCode::NOT_FOUND, "cancelled")
     }
-    Json(shown).into_response()
 }
 
-/// Ask for the owner's answer every 2 s until there is one, the time is up, or the user cancelled.
-async fn follow_ask(
+/// `nearby::run_ask` with this bridge's clock, network and files.
+async fn run_ask(
     app: Arc<App>,
     id: String,
     f: crate::nearby::Found,
-    mut asker: crate::nearby::Asker,
+    asker: crate::nearby::Asker,
+    near: bool,
+    shown: tokio::sync::oneshot::Sender<Value>,
 ) {
     use crate::nearby as nb;
     let Some(cell) = &app.nearby else { return };
-    let started = |app: &App| {
-        let n = cell.lock().unwrap();
-        let at = n.out.iter().find(|o| o.id == id).map(|o| o.at)?;
-        Some(mono(app).saturating_sub(at))
+    let line = nb::Line {
+        scope: crate::remotes::Scope::Lan,
+        near,
+        every: nb::POLL_EVERY,
+        clock: || mono(&app),
     };
-    let mut missed = 0;
-    loop {
-        tokio::time::sleep(nb::POLL_EVERY).await;
-        if started(&app).is_none() {
-            return;
-        }
-        let step = nb::exchange(crate::remotes::Scope::Lan, &mut asker, f.ip, f.port).await;
-        let Some(waited) = started(&app) else { return };
-        let mut state = nb::next_state(&step, &mut missed, waited);
-        if state == "wait" {
-            continue;
-        }
-        let mut remote = None;
-        if let nb::Step::Yes(pid) = step {
-            match keep_host(&app, &f, pid, asker.secret()).await {
-                Ok(i) => remote = Some(i),
-                Err(s) => state = s,
-            }
-        }
-        let mut n = cell.lock().unwrap();
-        if let Some(o) = n.out.iter_mut().find(|o| o.id == id) {
-            (o.state, o.code, o.remote) = (state, None, remote);
-        }
-        return;
-    }
+    nb::run_ask(cell, &id, &f, asker, line, shown, |pid, secret| {
+        keep_host(&app, &id, &f, pid, secret)
+    })
+    .await
 }
 
-/// Store a bridge that allowed this one. -> its id among the other bridges
-async fn keep_host(
-    app: &App,
-    f: &crate::nearby::Found,
-    pid: String,
-    secret: [u8; 32],
-) -> Result<String, &'static str> {
-    let _g = app.remote_op.lock().await;
-    if !room_for_host(app, &f.bid) {
-        return Err("full");
-    }
+/// Store a bridge that allowed our ask `id`, unless that was cancelled.
+async fn keep_host(app: &App, id: &str, f: &crate::nearby::Found, pid: String, secret: [u8; 32]) {
+    let (Some(cell), Ok(remote)) = (&app.nearby, crate::remotes::new_id()) else {
+        return; // `nearby::run_ask` ends the ask
+    };
     let h = crate::nearby::Host {
-        id: crate::remotes::new_id().map_err(|_| "error")?,
+        id: remote,
         pid,
         secret,
         bid: f.bid.clone(),
@@ -2337,15 +2283,19 @@ async fn keep_host(
         name: f.name.clone(),
         added: now(),
     };
-    change_nearby(app, |d| Ok(d.put_host(h).id)).map_err(|_| "error")
+    let _g = app.remote_op.lock().await;
+    let links = links_kept(app);
+    let mut n = cell.lock().unwrap();
+    n.keep(id, h, links, |d| save_nearby(app, d));
 }
 
 async fn nearby_ask_stop(State(app): S, Path((_t, id)): Path<(String, String)>) -> Response {
-    match nearby(&app) {
-        Ok(c) => c.lock().unwrap().out.retain(|o| o.id != id),
+    let cell = match nearby(&app) {
+        Ok(c) => c,
         Err(r) => return r,
-    }
-    StatusCode::NO_CONTENT.into_response()
+    };
+    let done = cell.lock().unwrap().cancel(&id, |d| save_nearby(&app, d));
+    done.map_or_else(|r| r, |()| StatusCode::NO_CONTENT.into_response())
 }
 
 async fn nearby_answer(State(app): S, body: Bytes) -> Response {
@@ -2376,13 +2326,12 @@ async fn nearby_answer(State(app): S, body: Bytes) -> Response {
 }
 
 async fn nearby_unpair(State(app): S, Path((_t, pid)): Path<(String, String)>) -> Response {
-    match change_nearby(&app, |d| {
-        d.pairs.retain(|p| p.pid != pid);
-        Ok(())
-    }) {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(r) => r,
-    }
+    let cell = match nearby(&app) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    let done = cell.lock().unwrap().unpair(&pid, |d| save_nearby(&app, d));
+    done.map_or_else(|r| r, |()| StatusCode::NO_CONTENT.into_response())
 }
 
 async fn nearby_unblock(State(app): S, Path((_t, bid)): Path<(String, String)>) -> Response {
@@ -2454,11 +2403,8 @@ async fn remotes_add(State(app): S, body: Bytes) -> Response {
         Err(m) => return jerr(StatusCode::BAD_REQUEST, m),
     };
     let _g = app.remote_op.lock().await;
-    if ![Some(n.ip), n.alt]
-        .into_iter()
-        .flatten()
-        .any(|ip| rm::dest_allowed(Scope::Lan, ip, n.port))
-    {
+    let local = |ip| crate::tickets::local_ip_toward(std::net::SocketAddr::from((ip, n.port)));
+    if !rm::addresses_ok(&n, local) {
         return relay_err(RelayErr::Blocked);
     }
     let nearby = app
