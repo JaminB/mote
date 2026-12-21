@@ -332,6 +332,10 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
 * Third-party code is vendored, version-pinned in `package.json`'s history, and never edited.
 * Media is user-supplied via magnet links. Never bundle, link or hard-code copyrighted content;
   the demo torrent is Sintel (Blender Foundation, CC-BY).
+  One approved exception (2026-12-20): `plugins/subtitles` searches and downloads subtitles, whose users write
+  them often for copyrighted titles, from exactly four hosts: `opensubtitles-v3.strem.io`,
+  `v3-cinemeta.strem.io`, `subs5.strem.io` and `api.gestdown.info`. Subtitle text only, never torrents or
+  video. Another host needs its own approval, and nothing else may cite this. Its tests use openly licensed titles.
 
 ## Git workflow
 

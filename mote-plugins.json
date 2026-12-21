@@ -2,6 +2,7 @@
   "mote": 1,
   "name": "mote",
   "plugins": [
-    { "id": "io.github.jaminb.archive-search", "path": "plugins/archive-search" }
+    { "id": "io.github.jaminb.archive-search", "path": "plugins/archive-search" },
+    { "id": "io.github.jaminb.subtitles", "path": "plugins/subtitles" }
   ]
 }

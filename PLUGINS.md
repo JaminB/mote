@@ -338,5 +338,11 @@ Reference plugins:
 Audiobooks were a plugin (`io.github.jaminb.audiobooks`) and are now a section of Mote itself. That id is
 retired: it cannot be installed, and a copy already installed is listed as not needed and never runs.
 
+* `plugins/subtitles`: a **code** plugin with a button on the player that searches for subtitles for the playing
+  video and shows the one picked at once (`on: "player"`, `player.subtitles`). OpenSubtitles through Stremio's
+  public add-on, and Gestdown for shows; no account or key. Searches run detached, and a download is waited for
+  only as long as the press lasts: the pattern for anything slower than a call may be.
+
 Plugins must follow Mote's content rule: never bundle, link or hard-code copyrighted content or sites
-that exist to distribute it.
+that exist to distribute it. `plugins/subtitles` is the one approved exception (CLAUDE.md,
+conventions).
