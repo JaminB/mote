@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { noSettings, fmtDec, overLan, fmtUptime, summary, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, pillTitle, installLine, updateModel, updateConfirm, quitPlan, LIMITS, GB } from '../js/bridgeinfo.js'
+import { noSettings, fmtDec, overLan, fmtUptime, summary, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, pillTitle, installLine, updateModel, updateConfirm, quitPlan, LIMITS, GB, stillQuit } from '../js/bridgeinfo.js'
 
 const info = (o = {}) => ({
   version: '0.5.0', os: 'windows', arch: 'x86_64', uptime: 8040, port: 50123,
@@ -240,5 +240,15 @@ describe('quitPlan', () => {
     expect(quitPlan(info({ install: { state: 'installed', autostart: { supported: true, on: false } } })).body).toBe('Start it again yourself.')
     expect(quitPlan(info({ install: { state: 'portable', autostart: { on: true } } })).body).toBe('Start it again yourself.')
     expect(quitPlan(null)).toEqual({ title: 'quit the bridge?', body: 'Start it again yourself.', gone: 'The bridge has quit. Start it again yourself.' })
+  })
+})
+
+describe('stillQuit', () => {
+  it('a last answer from the bridge that quit does not bring it back; another process does', () => {
+    expect(stillQuit(4120, { pid: 4120 })).toBe(true)
+    expect(stillQuit(4120, { pid: 4121 })).toBe(false)
+    expect(stillQuit(true, { pid: 4120 })).toBe(false)
+    expect(stillQuit(null, { pid: 4120 })).toBe(false)
+    expect(stillQuit(null, {})).toBe(false)
   })
 })

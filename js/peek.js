@@ -188,6 +188,25 @@ export function holdReason ({ video = false, local = false, bridge = null } = {}
 export const deferred = () => Object.assign(new Error('deferred'), { deferred: true })
 
 /**
+ * One add to the bridge that background reading and the user may share. post(bg) asks the bridge; a
+ * background one it defers (503) closes quietly with defer(), unless promote() was called meanwhile
+ * (the user opened the torrent): then it is asked again as the user's own, which the bridge never defers.
+ * gone(): the page let go of the torrent; nothing is reported then.
+ */
+export function sharedResolve ({ bg = false, post, fill, defer, fail, gone = () => false }) {
+  const go = () => {
+    const asked = bg
+    post(asked).then(fill, err => {
+      if (gone()) return
+      if (!asked || err?.status !== 503) return fail(err)
+      if (bg) defer(); else go()
+    })
+  }
+  go()
+  return { promote () { bg = false } }
+}
+
+/**
  * The background queue: torrents to read, best first (on screen, then newest), `concurrency` at a
  * time, each at most once per visit and at most `max` in all. run(h) -> Promise does the work;
  * blocked() true holds every start back (a film is playing in the theater) and retries after
@@ -204,8 +223,9 @@ export function createPeekQueue ({ run, concurrency = 1, max = LIMITS.torrentsPe
     return pick?.h ?? null
   }
   function pump () {
+    if (held) return // waiting for its timer, whoever asks
     while (running < concurrency && pending.size && started < max && enabled()) {
-      if (blocked()) { if (!held) held = timer(() => { held = null; pump() }, wait); return }
+      if (blocked()) { held = timer(() => { held = null; pump() }, wait); return }
       const h = best(); const x = pending.get(h)
       pending.delete(h); tried.add(h); running++; started++
       // deferred (the bridge said a stream plays): not a try; back in the queue with its priority
@@ -214,7 +234,7 @@ export function createPeekQueue ({ run, concurrency = 1, max = LIMITS.torrentsPe
         tried.delete(h); started--
         if (!pending.has(h)) pending.set(h, x)
         if (!held) held = timer(() => { held = null; pump() }, wait)
-      }).finally(() => { running--; if (!held) pump() })
+      }).finally(() => { running--; pump() })
     }
   }
   return {

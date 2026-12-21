@@ -12,8 +12,8 @@ import { bookShelves, UNKNOWN_AUTHOR } from './books.js'
 import { subtitlesFor, hintsUndecodableAudio } from './naming.js'
 import { BUILDS, currentPlatform, downloadUrl, SOURCE } from './platform.js'
 import { bridgeNotice, NOTICE_TEXT, recheckMessage, PREF } from './onboard.js'
-import { summary as bridgeSummary, noSettings, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, pillTitle, overLan, installLine, updateModel, updateConfirm, quitPlan } from './bridgeinfo.js'
-import { newClientId, leaseFor, shouldSend, pausedFor, emptyLease, isEmpty as emptyLease_, streamingIncomplete } from './viewing.js'
+import { summary as bridgeSummary, noSettings, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, pillTitle, overLan, installLine, updateModel, updateConfirm, quitPlan, stillQuit } from './bridgeinfo.js'
+import { newClientId, leaseFor, pausedFor, playerState, createLeaseSender, streamingIncomplete } from './viewing.js'
 import { pipeline, torrentLine, LABEL, AUDIO_AHEAD, startAt, rateChoices } from './stages.js'
 import { createStreamGuard, createSoundWatch } from './audioguard.js'
 import { KEY as PAIRING_KEY, library as bridgeLibrary, onLibrary } from './bridge.js'
@@ -23,7 +23,7 @@ import { createSync, syncLine, arrivedText } from './sync.js'
 import { group as groupHits, whyText, HINT, cap, rowsFor } from './search.js'
 import { isEmpty as emptyQuery } from './query.js'
 import {
-  fileState, fileWords, fileActions, controlsFor, CONTROLS_TEXT, torrentSummary, torrentActions, MARK_LABEL, haveSpans,
+  fileState, fileWords, fileActions, rowKey, controlsFor, CONTROLS_TEXT, torrentSummary, torrentActions, MARK_LABEL, haveSpans,
   servingLine, forgetPlan, overview, adoptEntry, bridgeError, storageNote, pct, cacheUsage
 } from './cache.js'
 import {
@@ -116,8 +116,15 @@ function attach (t) {
 
 // bg: the background peek queue (the bridge then makes it wait while a stream plays)
 async function connect (hash, { bg = false } = {}) {
-  if (S.live.has(hash)) return S.live.get(hash)
-  if (S.connecting.has(hash)) return S.connecting.get(hash)
+  // a background add the user now wants becomes theirs: a stream elsewhere no longer defers it, and the
+  // background queue no longer lets it go (gc does)
+  const mine = t => { if (!bg) { t.__wanted = true; t.promote?.() } return t }
+  const live = S.live.get(hash)
+  if (live && !live.deferred) return mine(live)
+  if (S.connecting.has(hash)) {
+    const t = await S.connecting.get(hash)
+    return bg || !t.deferred ? mine(t) : connect(hash)
+  }
   const p = (async () => {
     let t = await engine.find(hash)
     if (!t) {
@@ -129,7 +136,7 @@ async function connect (hash, { bg = false } = {}) {
   })()
   S.connecting.set(hash, p)
   p.then(() => S.connecting.delete(hash), () => S.connecting.delete(hash))
-  return p
+  return mine(await p)
 }
 
 function onReady (t) {
@@ -497,7 +504,7 @@ const peekQueue = createPeekQueue({
     } finally {
       if (ours) peekWaiting.delete(hash)
       // read or not (no metadata in time), what the queue connected goes again unless someone uses it now
-      if (t && (ours || peekRelease.delete(hash)) && !peekBusy(hash) && !peeking.has(hash) && S.live.get(hash) === t) { S.live.delete(hash); engine.destroy(t) }
+      if (t && (ours || peekRelease.delete(hash)) && !t.__wanted && !peekBusy(hash) && !peeking.has(hash) && S.live.get(hash) === t) { S.live.delete(hash); engine.destroy(t) }
     }
   }
 })
@@ -1803,7 +1810,7 @@ function updateRowDisk (hash, idx, r, fs) {
   r.row.dataset.disk = show ? fs.state : ''
   if (!show) return
   const w = fileWords(fs, liveOf(hash))
-  const k = fs.state + '|' + (fs.localPath || '')
+  const k = rowKey(fs)
   if (r.rcKey !== k) {
     r.rcKey = k
     r.rcDetail = h('span', { class: 'cd' })
@@ -2515,15 +2522,14 @@ audio.addEventListener('pause', syncPlayIcon)
 
 /* ---- the viewing lease: through the bridge, a streamed file is fetched only while a page watches it ---- */
 // js/viewing.js decides; this gathers the theater and the dock. One random client id per page load.
-const VW = { client: newClientId(), last: null, sentAt: 0, paused: new Map() }
+const VW = { client: newClientId(), paused: new Map() }
+VW.sender = createLeaseSender({ send: lease => engine.viewing(VW.client, lease) })
 function viewingPlayers () {
   const now = Date.now(); const hidden = document.hidden; const out = []
   if (tv && (tv.kind === 'video' || tv.kind === 'audio')) {
     const v = tv.video
-    // still loading, or converting the sound (Fix audio holds the file for its whole run): watching
-    const fixing = !!tv.player || (!!tv.fx && !['off', 'failed'].includes(tv.fx.phase))
-    const playing = !v || tv.phase === 'start' || fixing || !v.paused
-    out.push({ hash: tv.hash, idx: tv.idx, playing, ended: !!v?.ended && !fixing, hidden, pausedFor: pausedFor(VW.paused, `t:${tv.hash}:${tv.idx}`, playing, now) })
+    const { playing, ended } = playerState({ hasVideo: !!v, paused: v?.paused, ended: v?.ended, phase: tv.phase, fixing: tv.fixing, holding: tv.player?.holding && !tv.player.closed })
+    out.push({ hash: tv.hash, idx: tv.idx, playing, ended, hidden, pausedFor: pausedFor(VW.paused, `t:${tv.hash}:${tv.idx}`, playing, now) })
   }
   if (S.play) {
     const playing = !audio.paused || !audio.currentSrc // a track still being fetched counts as playing
@@ -2533,19 +2539,15 @@ function viewingPlayers () {
 }
 function updateViewing () {
   if (engine.mode !== 'bridge') return
-  const next = leaseFor(viewingPlayers())
-  const now = Date.now()
-  if (!shouldSend(VW.last, next, { now, sentAt: VW.sentAt })) return
-  VW.last = next; VW.sentAt = now
-  engine.viewing(VW.client, next).catch(() => {})
+  VW.sender.update(leaseFor(viewingPlayers()))
 }
-// the heartbeat and the 5-minute pause are checked here; shouldSend sends only a change or a due heartbeat
+// the heartbeat, the 5-minute pause and a send that failed are looked at here; the sender sends only what is due
 setInterval(updateViewing, 5000)
 for (const ev of ['play', 'pause', 'ended']) audio.addEventListener(ev, () => updateViewing())
 addEventListener('visibilitychange', () => updateViewing())
 addEventListener('pagehide', () => {
-  if (engine.mode !== 'bridge' || emptyLease_(VW.last)) return
-  engine.releaseViewing(VW.client); VW.last = emptyLease()
+  if (engine.mode !== 'bridge' || !VW.sender.holds()) return
+  engine.releaseViewing(VW.client); VW.sender.released()
 })
 audio.addEventListener('ended', () => { if (S.play) { lib.setProgress(S.play.hash, S.play.idx, audio.duration, audio.duration); stepAudio(1) } })
 let audioGuard = createStreamGuard()
@@ -3438,12 +3440,16 @@ function repoBlock (r) {
 
 /* ---- the bridge page: what is running, and what it may do ---- */
 // info: the latest GET /bridge (null before the first, or from a bridge before 0.5); errors: field -> words.
-// updated: { to } once this page saw an update restart the bridge; gone: the bridge quit from this page.
-const BR = { info: null, missing: false, errors: {}, busy: null, restarting: false, latest: null, timer: null, updated: null, gone: false }
+// updated: { to } once this page saw an update restart the bridge; gone: the process id of the bridge that quit from this page.
+const BR = { info: null, missing: false, errors: {}, busy: null, restarting: false, latest: null, timer: null, updated: null, gone: null }
 
 async function loadBridgeInfo () {
   if (engine.mode !== 'bridge') { BR.info = null; return null }
-  try { BR.info = await engine.bridgeInfo(); BR.missing = false; BR.gone = false } catch (e) { BR.missing = e.status === 404; if (!BR.missing) throw e }
+  try {
+    const info = await engine.bridgeInfo()
+    if (stillQuit(BR.gone, info)) return BR.info
+    BR.info = info; BR.missing = false; BR.gone = null
+  } catch (e) { BR.missing = e.status === 404; if (!BR.missing) throw e }
   const u = BR.info?.update
   if (u?.found && (u.phase === 'ready' || u.phase === 'restarting')) BR.updated = { to: u.found }
   return BR.info
@@ -3576,7 +3582,7 @@ function askQuit () {
 
 async function quitNow () {
   try { await engine.quitBridge() } catch (e) { toast(bridgeError(e.status, e.message), 'bad'); return }
-  BR.gone = true
+  BR.gone = BR.info?.pid || true // the process that quit: another one answering means a bridge is back
   toast('The bridge quit.')
   showBridge({ quiet: true })
 }

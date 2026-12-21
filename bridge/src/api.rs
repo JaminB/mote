@@ -406,7 +406,10 @@ async fn downloads_resume(State(app): S, body: Bytes) -> Response {
     if !body.is_empty() {
         return err(StatusCode::BAD_REQUEST, "no body");
     }
-    Json(store::resume_all(&app).await).into_response()
+    match store::resume_all(&app).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => e.into_response(),
+    }
 }
 
 async fn state(State(app): S) -> Response {
@@ -633,21 +636,9 @@ async fn serve(
     let fname = f.path.rsplit('/').next().unwrap_or("").to_string();
     if how != Reader::Peek {
         app.store.touch(&hx);
-    } else if let Some(why) = store::blocked(&app) {
-        // While a stream plays (or all is stopped) a peek reads only what is on disk already.
-        let on_disk = app.store.kept_path(f).is_some()
-            || app
-                .session
-                .get(librqbit::api::TorrentIdOrHash::Hash(id))
-                .is_some_and(|h| {
-                    h.stats()
-                        .file_progress
-                        .get(idx)
-                        .is_some_and(|&b| b >= f.length)
-                });
-        if !on_disk {
-            return err(StatusCode::SERVICE_UNAVAILABLE, why);
-        }
+    } else if let Some(f) = store::peek_refused(&app, id, &entry, idx) {
+        // While a stream plays, all is stopped or the file is paused, a peek reads only what is on disk.
+        return f.into_response();
     }
     let act = app.store.activity(id, idx);
 
@@ -987,30 +978,45 @@ async fn settings_put(State(app): S, body: Bytes) -> Response {
             Ok(n) => n,
             Err(m) => return jerr(StatusCode::BAD_REQUEST, m),
         };
-        // start at login changes the system first; if that fails nothing is saved
-        if next.autostart != cur.autostart {
-            let env = crate::paths::Env::current();
-            let res = match &app.install_target {
-                Some(t) => crate::install::set_autostart(&env, t, next.autostart),
-                None => Err(crate::settings::AUTOSTART_LOCKED.to_string()),
-            };
-            if let Err(e) = res {
-                return jerr(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("start at login: {e}"),
-                );
-            }
-        }
-        if let Err(e) = crate::settings::save(&app.store.dirs.data, &next) {
-            return jerr(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("saving settings: {e}"),
-            );
+        let env = crate::paths::Env::current();
+        let mut login = |on: bool| match &app.install_target {
+            Some(t) => crate::install::set_autostart(&env, t, on),
+            None => Err(crate::settings::AUTOSTART_LOCKED.to_string()),
+        };
+        let saved = save_with_login(cur.autostart, next.autostart, &mut login, || {
+            crate::settings::save(&app.store.dirs.data, &next).map_err(|e| e.to_string())
+        });
+        if let Err(e) = saved {
+            return jerr(StatusCode::INTERNAL_SERVER_ERROR, e);
         }
         *cur = next;
         apply_live(&app, &cur);
     }
     Json(info_json(&app)).into_response()
+}
+
+/// Start at login changes the system first; if that fails nothing is saved, and if saving fails the
+/// login entry goes back to what the saved settings say.
+fn save_with_login(
+    was: bool,
+    next: bool,
+    login: &mut dyn FnMut(bool) -> Result<(), String>,
+    save: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    if next != was {
+        login(next).map_err(|e| format!("start at login: {e}"))?;
+    }
+    let Err(e) = save() else { return Ok(()) };
+    let e = format!("saving settings: {e}");
+    if next != was {
+        if let Err(u) = login(was) {
+            let now = if next { "on" } else { "off" };
+            return Err(format!(
+                "{e}; start at login is now {now} and could not be put back: {u}"
+            ));
+        }
+    }
+    Err(e)
 }
 
 fn apply_live(app: &App, s: &crate::settings::Settings) {
@@ -1109,16 +1115,18 @@ async fn pairing_rotate(State(app): S, body: Bytes) -> Response {
     if !body.is_empty() {
         return jerr(StatusCode::BAD_REQUEST, "no body");
     }
-    let token = crate::pairing::new_token();
-    if app.store.persistent {
-        if let Err(e) = crate::pairing::save(&app.store.dirs.data, app.port, &token) {
-            return jerr(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("saving the pairing: {e}"),
-            );
+    let saved = crate::pairing::rotate(&app.next_token, |t| {
+        if !app.store.persistent {
+            return Ok(());
         }
+        crate::pairing::save(&app.store.dirs.data, app.port, t)
+    });
+    if let Err(e) = saved {
+        return jerr(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("saving the pairing: {e}"),
+        );
     }
-    *app.next_token.lock().unwrap() = Some(token);
     let a = app.clone();
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(300)).await;
@@ -1980,6 +1988,44 @@ async fn remotes_relay_list(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_save_puts_start_at_login_back() {
+        let run = |was, next, fail_login_at: usize, save: Result<(), String>| {
+            let mut calls = Vec::new();
+            let res = save_with_login(
+                was,
+                next,
+                &mut |on| {
+                    calls.push(on);
+                    if calls.len() == fail_login_at {
+                        return Err("denied".into());
+                    }
+                    Ok(())
+                },
+                || save,
+            );
+            (calls, res)
+        };
+        let full = || Err("disk full".to_string());
+        assert_eq!(run(true, false, 0, Ok(())), (vec![false], Ok(())));
+        assert_eq!(run(true, true, 0, Ok(())), (vec![], Ok(())), "no change");
+        // the login entry could not change: nothing was saved, nothing to undo
+        let (calls, res) = run(true, false, 1, Ok(()));
+        assert_eq!((calls, res.is_err()), (vec![false], true));
+        // the save failed: the entry goes back
+        let (calls, res) = run(true, false, 0, full());
+        assert_eq!(calls, [false, true]);
+        assert_eq!(res.unwrap_err(), "saving settings: disk full");
+        let (calls, _) = run(false, true, 0, full());
+        assert_eq!(calls, [true, false]);
+        // and when it cannot go back, the answer says how it is now
+        let (_, res) = run(true, false, 2, full());
+        let m = res.unwrap_err();
+        assert!(m.contains("now off") && m.contains("denied"), "{m}");
+        let (calls, res) = run(true, true, 0, full());
+        assert!(calls.is_empty() && res.is_err());
+    }
 
     /// `router()` relies on this axum rule: a layer covers only the routes added before it, and
     /// `merge` keeps it that way. The guard and CORS must not wrap `/s/`, and must wrap the rest.

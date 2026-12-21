@@ -15,10 +15,18 @@ describe('checkSnapshot', () => {
     expect(s.items[1]).toEqual({ infoHash: H2, name: '', state: 'resolving', since: 12, background: true, files: [] })
     expect(checkSnapshot(snap({ items: [item({ eta: null, files: [file({ eta: null, have: 2e9 })] })] })).items[0].files[0]).toMatchObject({ eta: null, have: 129241752 })
   })
+  it('takes any number of torrents, drawing at most its limit', () => {
+    const many = n => snap({ held: n, items: Array.from({ length: n }, (_, i) => item({ infoHash: i.toString(16).padStart(40, '0') })) })
+    expect(checkSnapshot(many(201)).items).toHaveLength(201)
+    const s = checkSnapshot(many(SNAPSHOT_LIMITS.items + 5))
+    expect(s.items).toHaveLength(SNAPSHOT_LIMITS.items)
+    expect(panelModel(s)).toMatchObject({ stopAll: true, resumeAll: true })
+    // one bad entry within the limit still refuses the list
+    expect(checkSnapshot(snap({ items: [...many(201).items, 7] }))).toBe(null)
+  })
   it.each([
     ['not an object', null],
     ['no items', { ...snap(), items: undefined }],
-    ['too many items', snap({ items: Array(SNAPSHOT_LIMITS.items + 1).fill(item()) })],
     ['bad at', snap({ at: -1 })],
     ['bad down', snap({ down: 'x' })],
     ['bad hash', snap({ items: [item({ infoHash: '../x' })] })],

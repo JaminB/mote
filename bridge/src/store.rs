@@ -398,14 +398,6 @@ impl Store {
         })
     }
 
-    pub fn any_peekers(&self, id: Id20) -> bool {
-        self.activity
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|((h, _), a)| *h == id && a.peekers.load(Ordering::Relaxed) > 0)
-    }
-
     /// Any player reading anything (peeks are not players): what an update waits for.
     pub fn any_players(&self) -> bool {
         self.activity
@@ -611,6 +603,10 @@ async fn register(
 /// without creating any file; names are checked before librqbit ever sees an output folder.
 pub async fn add(app: &App, body: &[u8], background: bool) -> Result<Value, Fail> {
     let text = std::str::from_utf8(body).ok().map(str::trim);
+    // Made before anything is checked: a stop all from here on is noticed, however far this got.
+    let stop = app.stop_resolves.notified();
+    tokio::pin!(stop);
+    let mut resolved = false;
     let (info, trackers, peers) = match text {
         Some(t) if t.starts_with("magnet:") => {
             let m = librqbit::Magnet::parse(t).map_err(|e| Fail::BadRequest(format!("{e:#}")))?;
@@ -660,8 +656,9 @@ pub async fn add(app: &App, body: &[u8], background: bool) -> Result<Value, Fail
                 let lr = tokio::select! {
                     r = list_only(app, AddTorrent::Url(safe.into())) => r?,
                     _ = stream_starts => return Err(Fail::Busy("a stream is playing".into())),
-                    _ = app.stop_resolves.notified() => return Err(Fail::Conflict("stopped".into())),
+                    _ = &mut stop => return Err(stopped(background)),
                 };
+                resolved = true;
                 let (info, _) = split_torrent(&lr.torrent_bytes).map_err(Fail::Upstream)?;
                 (info, trackers, lr.seen_peers)
             }
@@ -681,6 +678,15 @@ pub async fn add(app: &App, body: &[u8], background: bool) -> Result<Value, Fail
         }
     };
     let _g = app.store.ops.lock().await;
+    // Stop all sets `quiet`, then sweeps the loaded torrents under this lock: a resolve that ended
+    // just before must not register behind it.
+    if resolved {
+        may_register(
+            background,
+            app.quiet.load(Ordering::SeqCst),
+            stop.as_mut().enable(),
+        )?;
+    }
     let h = register(app, info, trackers, peers).await?;
     let e = app
         .store
@@ -695,6 +701,24 @@ pub async fn add(app: &App, body: &[u8], background: bool) -> Result<Value, Fail
     Ok(
         json!({ "infoHash": h, "name": e.name, "length": length, "announce": e.trackers, "files": files, "magnet": e.magnet }),
     )
+}
+
+/// A background resolve is asked again later (503); one the user asked for ends.
+fn stopped(background: bool) -> Fail {
+    if background {
+        Fail::Busy("stopped".into())
+    } else {
+        Fail::Conflict("stopped".into())
+    }
+}
+
+/// May a finished resolve register its torrent? Not one a stop all came for meanwhile (`notified`),
+/// and no background one while everything is stopped.
+fn may_register(background: bool, quiet: bool, notified: bool) -> Result<(), Fail> {
+    if notified || (background && quiet) {
+        return Err(stopped(background));
+    }
+    Ok(())
 }
 
 /// Trackers that pass `trackers::filter`; the refused ones are dropped silently (a log line).
@@ -768,6 +792,7 @@ fn facts(app: &App, id: Id20, fp: &[u64], e: &TorrentEntry, page_alive: bool) ->
                 complete: kept || fp.get(i).is_some_and(|&b| b >= f.length),
                 kept,
                 active: crate::viewers::file_active(
+                    readers,
                     a.is_some_and(|a| a.reading(t)),
                     page_alive,
                     viewers.view(t, &hx, i),
@@ -799,7 +824,25 @@ fn view_of(f: &Facts) -> FileView {
 
 /// Why background work waits right now, if it does.
 pub fn blocked(app: &App) -> Option<&'static str> {
-    downloads::background_blocked(*app.level.borrow(), app.quiet.load(Ordering::Relaxed))
+    downloads::background_blocked(*app.level.borrow(), app.quiet.load(Ordering::SeqCst))
+}
+
+/// Why a peek of this file is refused, if it is. Data on disk is always readable; missing data waits
+/// while background work does (503), and is not fetched past the user's pause (409: asking again soon
+/// is no better).
+pub fn peek_refused(app: &App, id: Id20, e: &TorrentEntry, idx: usize) -> Option<Fail> {
+    let f = facts(app, id, &loaded_progress(app, id), e, page_alive(app));
+    peek_refusal(f.get(idx)?, blocked(app))
+}
+
+fn peek_refusal(f: &Facts, blocked: Option<&str>) -> Option<Fail> {
+    if f.complete || f.kept {
+        return None;
+    }
+    if !downloads::peek_ok(f.active, f.hold) {
+        return Some(Fail::Conflict("paused".into()));
+    }
+    blocked.map(|why| Fail::Busy(why.into()))
 }
 
 /// Facts of every loaded torrent, for the stream-first level.
@@ -863,7 +906,7 @@ pub async fn apply(app: &App, id: Id20) {
     let any_hold = f.iter().any(|x| x.hold != Hold::None);
     let level = *app.level.borrow();
     // A peek keeps the torrent connected only while background work may run.
-    let probing = app.store.any_peekers(id) && blocked(app).is_none();
+    let probing = downloads::peek_waiting(&f) && blocked(app).is_none();
     let p = plan(&v, alive, touched && !any_hold, probing, level.starved);
     let want: HashSet<usize> = p.fetch.iter().copied().collect();
     let cur: Option<HashSet<usize>> = h.only_files().map(|v| v.into_iter().collect());
@@ -1428,23 +1471,51 @@ pub async fn pause_files(app: &App, hx: &str, idx: Option<usize>) -> Result<Valu
 /// POST …/resume: end the user's hold on a torrent (or one file).
 pub async fn resume_files(app: &App, hx: &str, idx: Option<usize>) -> Result<Value, Fail> {
     let _g = app.store.ops.lock().await;
-    let (_, files) = scope(app, hx, idx)?;
+    let (e, files) = scope(app, hx, idx)?;
     let id = Id20::from_str(hx).map_err(fail_internal)?;
-    app.store.clear_holds(hx, &files);
-    if files.iter().any(|&i| {
-        app.store
-            .entry(hx)
-            .is_some_and(|e| e.files[i].mode != Mode::Stream)
-    }) {
-        let _ = ensure_loaded(app, hx, true, vec![]).await;
-    }
+    let loaded = load_for_resume(app, hx, &e, &files).await;
+    end_holds(&app.store, hx, &files, loaded)?;
     Ok(settle(app, &[id]).await)
+}
+
+/// Does resuming these files need the torrent loaded? A warm or keep file is fetched with no page, so
+/// yes; a streamed one is loaded when it is played.
+fn load_needed(e: &TorrentEntry, files: &[usize]) -> bool {
+    files.iter().any(|&i| {
+        e.files
+            .get(i)
+            .is_some_and(|f| f.mode != Mode::Stream && f.kept.is_none())
+    })
+}
+
+async fn load_for_resume(
+    app: &App,
+    hx: &str,
+    e: &TorrentEntry,
+    files: &[usize],
+) -> Result<(), Fail> {
+    if load_needed(e, files) {
+        ensure_loaded(app, hx, true, vec![]).await?;
+    }
+    Ok(())
+}
+
+/// The hold ends only when the torrent it is on could be loaded; else it stays, to be tried again.
+fn end_holds(
+    store: &Store,
+    hx: &str,
+    files: &[usize],
+    loaded: Result<(), Fail>,
+) -> Result<(), Fail> {
+    loaded?;
+    store.clear_holds(hx, files);
+    Ok(())
 }
 
 /// POST /downloads/stop: hold everything fetching, cancel every resolve, and make background
 /// work wait until `resume all`.
 pub async fn stop_all(app: &App) -> Value {
-    app.quiet.store(true, Ordering::Relaxed);
+    app.quiet.store(true, Ordering::SeqCst);
     app.stop_resolves.notify_waiters();
     let _g = app.store.ops.lock().await;
     let ids: Vec<Id20> = app
@@ -1458,11 +1529,12 @@ pub async fn stop_all(app: &App) -> Value {
     settle(app, &ids).await
 }
 
-/// POST /downloads/resume: every hold ends, and background work may run again.
-pub async fn resume_all(app: &App) -> Value {
-    app.quiet.store(false, Ordering::Relaxed);
+/// POST /downloads/resume: every hold ends, and background work may run again. A torrent that cannot
+/// be loaded keeps its hold; the rest resume, and the answer is the error.
+pub async fn resume_all(app: &App) -> Result<Value, Fail> {
+    app.quiet.store(false, Ordering::SeqCst);
     let _g = app.store.ops.lock().await;
-    let held: Vec<(String, Vec<usize>)> = app
+    let held: Vec<(String, TorrentEntry, Vec<usize>)> = app
         .store
         .index
         .lock()
@@ -1471,19 +1543,26 @@ pub async fn resume_all(app: &App) -> Value {
         .iter()
         .map(|(h, e)| {
             let f: Vec<usize> = (0..e.files.len()).filter(|&i| e.files[i].held).collect();
-            (h.clone(), f)
+            (h.clone(), e.clone(), f)
         })
-        .filter(|(_, f)| !f.is_empty())
+        .filter(|(_, _, f)| !f.is_empty())
         .collect();
-    app.store.stopped.lock().unwrap().clear();
-    for (hx, files) in &held {
-        app.store.clear_holds(hx, files);
-        let _ = ensure_loaded(app, hx, true, vec![]).await;
+    let mut failed = None;
+    for (hx, e, files) in &held {
+        let loaded = load_for_resume(app, hx, e, files).await;
+        if let Err(f) = end_holds(&app.store, hx, files, loaded) {
+            eprintln!("cache: resuming {hx}: {f:?}");
+            failed = Some(f);
+        }
     }
     let ids: Vec<Id20> = app
         .session
         .with_torrents(|it| it.map(|(_, h)| h.info_hash()).collect());
-    settle(app, &ids).await
+    let v = settle(app, &ids).await;
+    match failed {
+        None => Ok(v),
+        Some(f) => Err(f),
+    }
 }
 
 /// Rebuild the "fetching now" list (every tick and after every pause): `GET /downloads` and
@@ -1570,7 +1649,7 @@ pub fn refresh_downloads(app: &App) -> Value {
     let v = downloads::snapshot(&downloads::Input {
         at: t,
         level: *app.level.borrow(),
-        quiet: app.quiet.load(Ordering::Relaxed),
+        quiet: app.quiet.load(Ordering::SeqCst),
         torrents,
         resolving,
     });
@@ -1714,4 +1793,139 @@ pub async fn pause_all(app: &App) {
     }
     app.store.mark_dirty();
     app.store.save();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const H: &str = "08ada5a7a6183aae1e09d831df6748d566095a10";
+
+    fn file(mode: Mode, held: bool, kept: bool) -> FileEntry {
+        FileEntry {
+            path: "a.mkv".into(),
+            length: 10,
+            mode,
+            kept: kept.then(|| "a.mkv".into()),
+            held,
+        }
+    }
+
+    fn entry(files: Vec<FileEntry>) -> TorrentEntry {
+        TorrentEntry {
+            name: "t".into(),
+            magnet: String::new(),
+            trackers: vec![],
+            files,
+            last_used: 0,
+            added: 0,
+            cached: false,
+        }
+    }
+
+    #[test]
+    fn resuming_loads_only_what_is_fetched_without_a_page() {
+        let e = entry(vec![
+            file(Mode::Stream, true, false),
+            file(Mode::Warm, true, false),
+            file(Mode::Keep, false, true),
+        ]);
+        assert!(load_needed(&e, &[0, 1]) && load_needed(&e, &[1]));
+        assert!(!load_needed(&e, &[0]));
+        assert!(!load_needed(&e, &[2]), "already kept");
+        assert!(!load_needed(&e, &[9]));
+    }
+
+    #[test]
+    fn a_hold_outlives_a_failed_load() {
+        let d = std::env::temp_dir().join(format!("mote-store-holds-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let dirs = Dirs {
+            data: d.clone(),
+            cache: d.join("cache"),
+            keep: d.join("keep"),
+        };
+        let store = Store::new(dirs, true, 1000);
+        let e = entry(vec![
+            file(Mode::Warm, false, false),
+            file(Mode::Stream, false, false),
+        ]);
+        store.index.lock().unwrap().torrents.insert(H.into(), e);
+        store.set_hold(H, 0, Hold::Parked);
+        store.set_hold(H, 1, Hold::Stopped);
+        let hold = |i: usize| store.hold(H, i, store.entry(H).unwrap().files[i].held);
+        let gone = Err(Fail::NotFound("torrent metadata missing".into()));
+        assert!(end_holds(&store, H, &[0, 1], gone).is_err());
+        assert_eq!((hold(0), hold(1)), (Hold::Parked, Hold::Stopped));
+        end_holds(&store, H, &[0], Ok(())).unwrap();
+        assert_eq!((hold(0), hold(1)), (Hold::None, Hold::Stopped));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_resolve_does_not_register_behind_a_stop_all() {
+        assert!(may_register(true, false, false).is_ok());
+        assert!(may_register(false, false, false).is_ok());
+        // asked for by the user after the stop: allowed
+        assert!(may_register(false, true, false).is_ok());
+        // background work waits: the page asks again later
+        assert!(matches!(
+            may_register(true, true, false),
+            Err(Fail::Busy(_))
+        ));
+        assert!(matches!(may_register(true, true, true), Err(Fail::Busy(_))));
+        // stopped while in flight, whoever asked; also when resumed again since
+        assert!(matches!(
+            may_register(false, true, true),
+            Err(Fail::Conflict(_))
+        ));
+        assert!(may_register(true, false, true).is_err());
+    }
+
+    /// `add` relies on this tokio rule: a waiter made before a stop all hears it, polled or not.
+    #[tokio::test]
+    async fn a_stop_is_heard_from_the_moment_the_waiter_is_made() {
+        let n = tokio::sync::Notify::new();
+        n.notify_waiters();
+        let w = n.notified();
+        tokio::pin!(w);
+        assert!(!w.as_mut().enable(), "an earlier stop does not count");
+        let early = n.notified();
+        tokio::pin!(early);
+        n.notify_waiters();
+        assert!(early.as_mut().enable());
+        assert!(w.as_mut().enable());
+    }
+
+    #[test]
+    fn peeks_of_missing_data_wait_or_are_refused() {
+        let f = Facts {
+            mode: Mode::Warm,
+            complete: false,
+            kept: false,
+            active: false,
+            hold: Hold::None,
+            peeking: false,
+            reader_waiting: false,
+        };
+        assert!(peek_refusal(&f, None).is_none());
+        assert!(matches!(
+            peek_refusal(&f, Some("a stream is playing")),
+            Some(Fail::Busy(_))
+        ));
+        let held = Facts {
+            hold: Hold::Parked,
+            ..f
+        };
+        for b in [None, Some("a stream is playing")] {
+            assert!(matches!(peek_refusal(&held, b), Some(Fail::Conflict(_))));
+        }
+        // on disk: always readable
+        let done = Facts {
+            complete: true,
+            ..held
+        };
+        assert!(peek_refusal(&done, Some("stopped")).is_none());
+    }
 }

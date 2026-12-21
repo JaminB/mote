@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   pct, fileState, fileWords, fileActions, controlsFor, CONTROLS_TEXT, torrentSummary, torrentActions, MARK_LABEL, STATE_LABEL,
-  cacheUsage, haveSpans, servingLine, forgetPlan, overview, adoptEntry, bridgeError, storageNote
+  cacheUsage, haveSpans, servingLine, forgetPlan, overview, adoptEntry, bridgeError, storageNote, rowKey
 } from '../js/cache.js'
 
 const MB = 1024 * 1024
@@ -292,5 +292,15 @@ describe('held files (paused under bridge)', () => {
     expect(fileState({ length: 100, have: 100, held: true }).held).toBe(false)
     expect(fileState({ length: 100, held: 'yes' }).held).toBe(false)
     expect(fileActions(fileState({ length: 100, have: 40 })).map(a => a.id)).toEqual(['warm', 'keep'])
+  })
+})
+
+describe('rowKey', () => {
+  it('changes when a pause changes the buttons, not when only numbers move', () => {
+    const f = (o = {}) => fileState({ path: 'a', length: 100, mode: 'warm', have: 10, ...o })
+    expect(rowKey(f({ held: true }))).not.toBe(rowKey(f()))
+    expect(rowKey(f({ held: true, have: 50 }))).toBe(rowKey(f({ held: true })))
+    expect(rowKey(f({ have: 50 }))).toBe(rowKey(f()))
+    expect(rowKey(f({ mode: 'keep' }))).not.toBe(rowKey(f()))
   })
 })

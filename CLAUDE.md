@@ -91,13 +91,17 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    (HKCU `Run` value `MoteBridge`, a LaunchAgent plist, an XDG autostart file) naming its own install path.
    **Self-install and self-update** (`install.rs`, `update.rs`): a release build started without flags copies
    itself only to its per-user install path (`%LOCALAPPDATA%\Programs\mote`, `~/Applications/Mote`,
-   `~/.local/bin`); never with admin rights, never a downgrade. `POST /update` names nothing: it fetches only
+   `~/.local/bin`); never with admin rights, never a downgrade: an installed program is replaced only when it
+   said itself (`--version`, asked under the install lock) that it is older; there is no separate version
+   record to go stale. An install and an update stage under their own names and swap one at a time
+   (`mote-bridge.lock`). `POST /update` names nothing: it fetches only
    the fixed release URLs on GitHub's hosts (https, every redirect checked against that list, pinned like
    `/fetch`, size and time capped), verifies the manifest's Ed25519 signature against the keys built in from
    `bridge/release-keys.txt` before reading it (an empty key list means updates are unavailable), requires a
    strictly newer version, checks the download's SHA-256, unpacks exactly one regular file under a cap, and
-   writes only `mote-bridge[.new|.old][.exe]` and `mote-bridge.version` in its own install directory, with
-   rollback. Every function that changes the system (copy, swap, autostart, hand-off, uninstall) starts
+   writes only `mote-bridge[.new|.old][.exe]` and the empty `mote-bridge.lock` in its own install directory,
+   with rollback (an install stages as `mote-bridge.setup[.exe]`); a start repairs a swap that was cut off.
+   A start with `--autostart` or `--background` never prints a pairing link. Every function that changes the system (copy, swap, autostart, hand-off, uninstall) starts
    with `if cfg!(debug_assertions)` returning without doing anything, so tests and `cargo run` never
    install, write the registry or replace a program. Never sign in CI outside the `release` environment. In both the page still cannot name a path, and
    nothing stored is executed, opened or used to read anything else. Never add another endpoint that writes
@@ -449,7 +453,17 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   install by hand.
 * Viewing leases: only through the bridge. In-page WebTorrent (no bridge) keeps seeding a finished file while
   the page is open; stopping it after the file is done was not verified between two browsers and is not done.
-  `warm`/`keep` downloads upload while they download (librqbit switches uploading per session only).* Stream first and "fetching now": unit-tested, and the panel run in headless Chrome against a fake bridge
+  `warm`/`keep` downloads upload while they download (librqbit switches uploading per session only).
+* Going back to an older bridge: a 0.5 bridge refuses a `settings.json` that holds `autostart`: it sets the
+  whole file aside and starts with the defaults (so `fetch`, `discover` or `upload` turned off are on again,
+  and LAN mode is off). It also does not know `held`: it fetches paused `warm`/`keep` files, and drops the
+  pauses when it writes the index. The set-aside file stays on disk; nothing restores it.
+* Start at login is one entry per user, but the setting is saved per data directory: two installed bridges
+  with different `--data-dir`s can each turn it on or off, and the last one started wins. An entry the
+  desktop switched off (Linux `Hidden=true`) is written again at the next start while the setting is on.
+* A pause of a `warm`/`keep` file is answered once it holds in memory; if the index cannot be written it is
+  tried again every 2 s and logged, so a bridge that stops while the disk is full can forget it.
+* Stream first and "fetching now": unit-tested, and the panel run in headless Chrome against a fake bridge
   only (1280 and 390 px: rows, pause, stop all, resume all). Never run against a real bridge: holds through
   a restart, a second device's stream holding this page's queue, the peek queue waiting during a film,
   pausing a watched film and resuming it from the theater, and starved warm/keep yielding. A page cached

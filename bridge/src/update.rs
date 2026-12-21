@@ -372,42 +372,6 @@ async fn get(url: &str, max: u64, total: u64, app: Option<&App>) -> Result<Vec<u
     .await
 }
 
-/// Run the new program with `--version` (10 s at most); it must name the signed version.
-fn smoke_test(path: &std::path::Path, v: Version) -> bool {
-    use std::process::{Command, Stdio};
-    let mut cmd = Command::new(path);
-    cmd.arg("--version")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
-    let Ok(mut child) = cmd.spawn() else {
-        return false;
-    };
-    let until = std::time::Instant::now() + Duration::from_secs(10);
-    loop {
-        match child.try_wait() {
-            Ok(Some(st)) if st.success() => break,
-            Ok(Some(_)) | Err(_) => return false,
-            Ok(None) if std::time::Instant::now() > until => {
-                let _ = child.kill();
-                return false;
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
-        }
-    }
-    let mut out = String::new();
-    if let Some(mut o) = child.stdout.take() {
-        use std::io::Read;
-        let _ = o.read_to_string(&mut out);
-    }
-    out.starts_with(&format!("mote-bridge {v} "))
-}
-
 /// The whole update, from the check to the restart. Every failure leaves the old program in place.
 pub async fn run(app: Arc<App>) {
     let Some(target) = app.install_target.clone() else {
@@ -470,8 +434,8 @@ pub async fn run(app: Arc<App>) {
                 return Err(E_SIGNATURE);
             }
             let sum = sha256(&prog);
-            let new = crate::install::stage(&target, &prog).map_err(|_| E_REPLACE)?;
-            if !smoke_test(&new, v) {
+            let new = crate::install::stage_update(&target, &prog).map_err(|_| E_REPLACE)?;
+            if crate::install::ask_version(&new) != Some(v) {
                 let _ = std::fs::remove_file(&new);
                 return Err(E_REPLACE);
             }
@@ -494,19 +458,24 @@ pub async fn run(app: Arc<App>) {
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
-    // 5. swap: the staged file must still be what was checked
-    let new = crate::install::sibling(&target, "new");
+    // 5. swap, one at a time over all processes: the staged file must still be what was checked, and
+    // the installed program (someone may have installed one meanwhile) must still be older
+    let new = crate::install::Staged::Update.path(&target);
     let swapped = tokio::task::spawn_blocking({
         let target = target.clone();
         move || -> Result<(), ()> {
+            use crate::install::{ask_version, placement, Placement, Staged};
+            let _lock = crate::install::lock(&target).map_err(|_| ())?;
             let b = std::fs::read(&new).map_err(|_| ())?;
             if sha256(&b) != sum {
                 let _ = std::fs::remove_file(&new);
                 return Err(());
             }
-            crate::install::swap(&target).map_err(|_| ())?;
-            let _ = crate::install::write_version(&target, v);
-            Ok(())
+            if placement(target.exists(), ask_version(&target), v) != Placement::CopyIn {
+                let _ = std::fs::remove_file(&new);
+                return Err(());
+            }
+            crate::install::swap(&target, Staged::Update).map_err(|_| ())
         }
     })
     .await;

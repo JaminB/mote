@@ -264,3 +264,7 @@ export function pillTitle (info) {
   const s = summary(info)
   return `Bridge ${s.version} · running ${s.uptime} · ${plural(info.traffic?.peers || 0, 'peer')}`
 }
+
+// A bridge told to quit may answer once more on its way out: that answer does not mean it is back.
+// Another process id does. gone: the pid that quit (true when it was not known), or null.
+export const stillQuit = (gone, info) => !!gone && info?.pid === gone

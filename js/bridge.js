@@ -1,6 +1,7 @@
 // Adapter: makes the local Rust bridge look like the small slice of the WebTorrent API
 // the app uses (torrent: infoHash/ready/files/numPeers/…; file: path/length/stream()/streamURL).
 import { parseMagnet } from './codec.js'
+import { sharedResolve } from './peek.js'
 import { bridgeMessage, readCapped } from './plugin-net.js'
 import { ZIP_LIMITS } from './plugin-zip.js'
 
@@ -83,6 +84,9 @@ class BTorrent {
     this.emit('metadata'); this.emit('ready')
   }
 
+  // The user opened what background reading had started to add: it is theirs now.
+  promote () { this._job?.promote() }
+
   // Only lets go of this page's handle. The bridge keeps the cached data: it stops fetching once
   // nothing reads the torrent and pauses it. Deleting data is always its own request (below).
   destroy (_opts, cb) {
@@ -133,15 +137,20 @@ async function post (body, bg = false) {
 // magnet string -> torrent object immediately (metadata arrives later, like WebTorrent)
 // .torrent bytes -> resolves once the bridge has parsed them (info-hash is unknown until then)
 // bg: a background read (the peek queue). While a stream plays the bridge answers 503; the torrent then
-// closes quietly with `deferred` set, instead of an error the user would see.
+// closes quietly with `deferred` set, instead of an error the user would see (unless promoted: peek.js).
 export async function add (source, { bg = false } = {}) {
   if (typeof source === 'string') {
     const m = parseMagnet(source)
     if (!m) throw new Error('Not a magnet link')
     if (torrents.has(m.hash)) throw new Error('Cannot add duplicate torrent')
     const t = new BTorrent(m.hash); torrents.set(m.hash, t)
-    post(source, bg).then(info => t.fill(info), e => {
-      if (bg && e.status === 503) { t.deferred = true; t.destroy() } else t.emit('error', e)
+    t._job = sharedResolve({
+      bg,
+      post: bg => post(source, bg),
+      fill: info => t.fill(info),
+      defer: () => { t.deferred = true; t.destroy() },
+      fail: e => t.emit('error', e),
+      gone: () => t.destroyed
     })
     return t
   }
@@ -184,16 +193,19 @@ export const update = () => pcall('/update', { method: 'POST' })
 export const rotatePairing = () => pcall('/pairing/rotate', { method: 'POST' })
 
 // The viewing lease (js/viewing.js decides it): what this page's players show. A bridge before 0.6
-// answers 404; the page then simply does not send it again.
-let leaseGone = false
+// answers 404; nothing is sent again on that connection (cfg is made anew whenever one opens, so another
+// bridge, or this one updated, is asked again). -> 'ok' | 'unsupported' | 'failed' (js/viewing.js retries)
 export async function viewing (client, lease) {
-  if (!cfg || leaseGone) return
-  const r = await fetch(cfg.base + '/viewing', json({ client, watch: lease.watch, idle: lease.idle })).catch(() => null)
-  if (r?.status === 404) leaseGone = true
+  const c = cfg
+  if (!c) return 'failed'
+  if (c.leaseGone) return 'unsupported'
+  const r = await fetch(c.base + '/viewing', { ...json({ client, watch: lease.watch, idle: lease.idle }), signal: AbortSignal.timeout(10000) }).catch(() => null)
+  if (r?.status === 404) { c.leaseGone = true; return 'unsupported' }
+  return r?.ok ? 'ok' : 'failed'
 }
 // On pagehide: the request must outlive the page.
 export function release (client) {
-  if (!cfg || leaseGone) return
+  if (!cfg || cfg.leaseGone) return
   fetch(cfg.base + '/viewing', { ...json({ client, watch: [], idle: [] }), keepalive: true }).catch(() => {})
 }
 export const have = (hash, idx) => call(`/t/${hash}/${idx}/have`)

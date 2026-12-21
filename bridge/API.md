@@ -13,7 +13,8 @@ The bridge prints and opens `<site>/#b=<port>.<token>`. Every route is
 The pairing is remembered (0.6): `<data>/pairing.json` holds the port and the token, owner-only. The
 token is per install, not per run: every start reuses it, and the saved port when that port is free
 (otherwise a new port with the same token; the page then pairs again from the printed or opened link).
-A bridge started at login (`--autostart`) opens nothing. A second copy started by hand while one runs
+A bridge started at login (`--autostart`) opens nothing and prints no link, since the link outlives the
+run and its output may be kept in a log. A second copy started by hand while one runs
 opens the running bridge's link and exits. `POST /pairing/rotate` makes a new token.
 
 - Wrong or missing token: `404` with an empty body.
@@ -80,7 +81,8 @@ Body: a magnet link, an `http(s)://` URL of a `.torrent`, or raw `.torrent` byte
 
 `?bg=1` (0.6): a background resolve (the page's peek queue). For a magnet whose metadata the bridge does
 not have yet it answers `503` `a stream is playing` while a stream is incomplete, or `503` `stopped` after
-stop all; one already in flight ends with the same `503` when a stream starts. Without `bg` a resolve is
+stop all; one already in flight ends with the same `503` when a stream starts or everything is stopped, also when
+its metadata had just arrived. Without `bg` a resolve is
 never deferred; only stop all cancels it (`409` `stopped`). Stored metadata and `.torrent` bytes or URLs
 are never refused.
 
@@ -217,7 +219,8 @@ with `Content-Range`; `?dl=1` adds `Content-Disposition: attachment`. `Cache-Con
   `lastUsed`, does not count as a reader or start the 30 s grace, and never selects the file. While
   it is open the torrent stays connected so the read can finish (librqbit fetches the pieces an open
   stream asks for), and it pauses again when the read ends. While a stream plays or after stop all, a
-  peek of a file that is not complete on disk (or kept) answers `503` at once.
+  peek of a file that is not complete on disk (or kept) answers `503` at once; a peek of an incomplete
+  file the user paused answers `409` `paused`.
 
 ### `PUT /{token}/viewing`
 
@@ -237,7 +240,8 @@ someone is looking at it. Body (at most 4 KiB), exactly:
 - At most 16 clients; a 17th is refused with `409` until one ends or expires.
 - Leases are unioned: a file one client watches is watched, whatever another holds idle.
 - Answers `204`. Every torrent named in the new or the replaced lease is brought in line at once, so
-  a release pauses it straight away. Kept in memory only; nothing is written.
+  a release pauses it straight away: for 45 s after a client lets go of a file (an empty lease, or a new
+  one without it) only open readers count for it, not the 30 s grace, unless some lease names it. Kept in memory only; nothing is written.
 
 ### `GET /{token}/t/{hash}/{i}/have`
 
@@ -304,7 +308,10 @@ to pause is not an error.
 | `POST /{token}/t/{hash}/pause`, `/resume` | every file of the torrent that is being fetched now / every held file |
 | `POST /{token}/t/{hash}/{i}/pause`, `/resume` | one file |
 | `POST /{token}/downloads/stop` | stop all: holds every fetching file, cancels every resolve in flight, and makes background resolves and peeks wait (`503` `stopped`) until resume all or a restart |
-| `POST /{token}/downloads/resume` | resume all: every hold ends |
+| `POST /{token}/downloads/resume` | resume all: every hold ends. A torrent that cannot be loaded again keeps its hold, the rest resume, and the answer is the error |
+
+Resuming a `warm`/`keep` file of an unloaded torrent loads it first; if that fails (its metadata is
+gone: `404`) the answer is the error and the file stays paused.
 
 The same list rides every `/events` message as `_dl`, rebuilt every 2 s and after every pause.
 
@@ -322,7 +329,8 @@ The same list rides every `/events` message as `_dl`, rebuilt every 2 s and afte
 
 - A torrent is listed when one of its files is being fetched, paused, waiting for a starved stream, or
   peeked; a magnet while its metadata is fetched (`resolving`, `since` in seconds). At most 50 files per
-  torrent (fetching first, the watched file first of those; `more` counts the rest) and 32 resolves.
+  torrent (fetching first, the watched file first of those; `more` counts the rest) and 32 resolves; any number of torrents. A name is cut to 300
+  characters, a path to its last 1000.
 - `why`: `watching` > `keep` > `warm` > `peek`. `status`: `fetching`, `paused` (held by the user) or
   `waiting` (a `warm`/`keep` file yielding to a starved stream). `path` is the display path, never a
   filesystem path. A torrent's `have`/`length`/`eta` are over its listed files.
@@ -916,7 +924,7 @@ Answers with `GET /bridge`'s body. `409` without a persistent data directory.
 | `lan` | bool | at start | as `--lan`; refused while `--lan` is given |
 | `dht`, `localDiscovery`, `upload` | bool | at start | librqbit's DHT, local service discovery, uploading |
 | `peerLimit` | 5 to 500, or `null` | at start | peers per torrent |
-| `autostart` | bool (default `true`) | now | start at login; refused (`autostart needs the installed bridge`) unless this is the installed copy. The bridge changes the start-at-login entry first; if that fails, `500` and nothing is saved |
+| `autostart` | bool (default `true`) | now | start at login; refused (`autostart needs the installed bridge`) unless this is the installed copy. The bridge changes the start-at-login entry first; if that fails, `500` and nothing is saved; if saving fails, the entry is put back |
 
 The bridge writes its own serialisation of the checked values to `<data>/settings.json`
 (`{"v":1, …the fields…}`, via a `.tmp` file and a rename). An unreadable file, or one from another
@@ -943,7 +951,8 @@ does. The installed bridge starts again at the next login if start at login is o
 Added in 0.6. No body. Makes a new token, saves it in `pairing.json`, answers
 `202 {"rotating": true}` and restarts (as `POST /restart`, same port). Every page holding the old
 link, this one included, loses the bridge; the new process opens its new pairing link on its own
-computer (environment `MOTE_OPEN_PAIRING=1`, set only by this restart).
+computer (environment `MOTE_OPEN_PAIRING=1`, set only by this restart). A second request before the
+restart joins the first: there is one new token, the one saved. If it cannot be saved: `500`, nothing changes.
 
 ### `POST /{token}/update`
 
@@ -966,15 +975,17 @@ command.
    `mote-bridge.new[.exe]` beside the installed program, and runs it with `--version` (10 s); it must
    name the signed version.
 4. `ready`: waits until no lease watches anything and no player reads (checked every 2 s).
-5. Swap: re-hashes the staged file, sets the old program aside (`mote-bridge.old[.exe]`, Windows) or
-   renames over it (macOS, Linux), and writes `mote-bridge.version`. A failure puts the old one back
+5. Swap: takes the install lock, re-hashes the staged file, asks the installed program its version (it
+   must still be older), sets the old program aside (`mote-bridge.old[.exe]`, Windows) or
+   renames over it (macOS, Linux). A failure puts the old one back
    and ends in `failed` (`replace`).
 6. `restarting`: restarts as `POST /restart` does, at the same path, still paired.
 
 Every download goes only to `github.com`, `objects.githubusercontent.com` and
 `release-assets.githubusercontent.com` over https, every redirect checked against that list before it
 is followed, resolved and pinned like `/fetch` (public addresses only), with no proxy, cookies or
-credentials. A staged file left by a quit is deleted at the next start, never applied.
+credentials. A staged file left by a quit is never applied; the next update, or a start a day later,
+deletes it.
 
 The manifest (UTF-8, LF):
 
@@ -1152,12 +1163,15 @@ bridge's pairing link and exits; one started with flags runs as `--no-cache` and
 ### Install and start at login (0.6)
 
 A release build started without flags (other than `--no-open`) installs itself for the user, before
-it opens any socket or lock: it copies itself to the install path, writes `mote-bridge.version`,
+it opens any socket or the data directory: it copies itself to the install path,
 registers start at login (as saved, on by default) and starts the installed copy, which is the only
-one that ever listens. An installed copy of the same or a newer version is started instead (never
-downgraded); an older one is replaced. A copy started with other flags, `--no-install`,
+one that ever listens. If a program is installed already it is asked its version (`--version`): the
+same or a newer one is started instead (never downgraded), an older one is replaced, and one that does
+not answer is left alone (this copy then runs where it is; `--uninstall` clears the way). Installs and
+updates take turns (`mote-bridge.lock`), and a swap that was cut off is undone at the next start. A copy started with other flags, `--no-install`,
 `MOTE_NO_INSTALL`, a restart, a debug build, or Android runs where it is. If a bridge is already
-running, the new version is installed and the console says to restart the running one from the page.
+running, the new version is installed and the console says to quit that one and then start the installed
+one (a restart from the page starts the program it ran from, which may be another path).
 
 | OS | Program | Start at login |
 | --- | --- | --- |
@@ -1180,8 +1194,9 @@ running, the new version is installed and the console says to restart the runnin
 <data>/remotes.json            other bridges: address, port, key, name (written to remotes.json.tmp then renamed)
 <data>/pairing.json            the pairing: {"v":1,"port":N,"token":"…"}, owner-only (written to pairing.json.tmp then renamed)
 <install dir>/mote-bridge[.exe]          the installed program (release builds; see Install above)
-<install dir>/mote-bridge.version        its version
-<install dir>/mote-bridge.new[.exe]      transient: a staged update or install; deleted at the next start
+<install dir>/mote-bridge.lock           empty; held during an install or a swap
+<install dir>/mote-bridge.new[.exe]      transient: a staged update
+<install dir>/mote-bridge.setup[.exe]    transient: a staged install; deleted at the next start
 <install dir>/mote-bridge.old[.exe]      transient (Windows): the program set aside by a swap; deleted at the next start
 <cache>/<hash>/<file path>     torrent files, sparse, as in the torrent (no name folder)
 <cache>/.session/              librqbit's session: torrent list + piece bitfields (fastresume)

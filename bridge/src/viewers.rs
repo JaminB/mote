@@ -10,6 +10,11 @@ use serde_json::Value;
 use std::collections::HashMap;
 
 pub const LEASE_SECS: u64 = 90;
+/// After a page lets go of a file, reads that just ended do not count as watching for this long: longer
+/// than the read grace (`store::READ_GRACE_SECS`), since the player's last read may end a moment later.
+pub const RELEASED_SECS: u64 = 45;
+/// Releases remembered at once (the oldest goes first).
+const MAX_RELEASED: usize = 256;
 pub const MAX_CLIENTS: usize = 16;
 pub const MAX_ENTRIES: usize = 8;
 pub const BODY_LIMIT: usize = 4096;
@@ -41,11 +46,15 @@ pub struct LeaseView {
     pub watch: bool,
     /// Some live lease holds it idle.
     pub idle: bool,
+    /// A page let go of it a moment ago, and no lease names it since.
+    pub released: bool,
 }
 
 #[derive(Default, Debug)]
 pub struct Viewers {
     clients: HashMap<String, Lease>,
+    /// Files a page let go of -> until when that is remembered.
+    released: HashMap<(String, usize), u64>,
 }
 
 fn entries(v: Option<&Value>, what: &str) -> Result<Vec<(String, usize)>, String> {
@@ -116,10 +125,11 @@ pub fn parse(body: &[u8]) -> Result<(String, Lease), String> {
     ))
 }
 
-/// A file counts as being looked at: a lease watches it, or (for pages that send no lease) it has
-/// open readers while a page is in touch and no lease holds it idle.
-pub fn file_active(readers: bool, page_alive: bool, v: LeaseView) -> bool {
-    v.watch || (page_alive && readers && !v.idle)
+/// A file counts as being looked at: a lease watches it, or (for pages that send no lease) a page is in
+/// touch, no lease holds it idle, and it has open readers or (unless a page just let go of it) had one
+/// a moment ago.
+pub fn file_active(open: bool, recent: bool, page_alive: bool, v: LeaseView) -> bool {
+    v.watch || (page_alive && !v.idle && (open || (recent && !v.released)))
 }
 
 impl Viewers {
@@ -132,17 +142,46 @@ impl Viewers {
     ) -> Result<Option<Lease>, &'static str> {
         self.sweep(now);
         if lease.is_empty() {
-            return Ok(self.clients.remove(&client));
+            let old = self.clients.remove(&client);
+            self.note_released(now, old.as_ref(), &lease);
+            return Ok(old);
         }
         if !self.clients.contains_key(&client) && self.clients.len() >= MAX_CLIENTS {
             return Err("too many pages are watching at once");
         }
         lease.until = now + LEASE_SECS;
-        Ok(self.clients.insert(client, lease))
+        let old = self.clients.get(&client).cloned();
+        self.note_released(now, old.as_ref(), &lease);
+        self.clients.insert(client, lease);
+        Ok(old)
+    }
+
+    /// Files the old lease named and the new one does not are released; a named one no longer is.
+    fn note_released(&mut self, now: u64, old: Option<&Lease>, new: &Lease) {
+        let files = |l: &Lease| -> Vec<(String, usize)> {
+            l.watch.iter().chain(&l.idle).cloned().collect()
+        };
+        let named = files(new);
+        for f in &named {
+            self.released.remove(f);
+        }
+        for f in old.map(files).unwrap_or_default() {
+            if named.contains(&f) {
+                continue;
+            }
+            if self.released.len() >= MAX_RELEASED {
+                let first = self.released.iter().min_by_key(|(_, t)| **t);
+                if let Some(k) = first.map(|(k, _)| k.clone()) {
+                    self.released.remove(&k);
+                }
+            }
+            self.released.insert(f, now + RELEASED_SECS);
+        }
     }
 
     pub fn sweep(&mut self, now: u64) {
         self.clients.retain(|_, l| l.until > now);
+        self.released.retain(|_, t| *t > now);
     }
 
     fn live(&self, now: u64) -> impl Iterator<Item = &Lease> {
@@ -156,6 +195,12 @@ impl Viewers {
             out.watch |= has(&l.watch);
             out.idle |= has(&l.idle);
         }
+        out.released = !out.watch
+            && !out.idle
+            && self
+                .released
+                .get(&(hash.to_string(), idx))
+                .is_some_and(|t| *t > now);
         out
     }
 
@@ -253,7 +298,8 @@ mod tests {
             v.view(150, H, 0),
             LeaseView {
                 watch: true,
-                idle: true
+                idle: true,
+                released: false
             }
         );
         assert!(v.watching_any(150));
@@ -287,16 +333,55 @@ mod tests {
     }
 
     #[test]
+    fn a_release_is_remembered_and_never_ends_another_watch() {
+        let mut v = Viewers::default();
+        let active = |v: &Viewers, now, i| file_active(false, true, true, v.view(now, H, i));
+        v.set(100, "a".into(), lease(&[(H, 0), (H, 1)], &[]))
+            .unwrap();
+        // one file dropped from a replacement lease: its last read no longer keeps it going
+        v.set(110, "a".into(), lease(&[(H, 1)], &[])).unwrap();
+        assert!(!active(&v, 110, 0));
+        assert!(active(&v, 110, 1));
+        // a whole lease released, while another page still watches one of its files
+        v.set(111, "b".into(), lease(&[(H, 1)], &[])).unwrap();
+        v.set(112, "a".into(), Lease::default()).unwrap();
+        assert!(active(&v, 112, 1));
+        assert!(!v.view(112, H, 1).released);
+        v.set(113, "b".into(), Lease::default()).unwrap();
+        assert!(!active(&v, 113, 1));
+        // a file nobody ever leased keeps the read grace, and so does a released one later
+        assert!(active(&v, 113, 7));
+        assert!(active(&v, 113 + RELEASED_SECS, 1));
+        // watching it again forgets the release
+        v.set(120, "a".into(), lease(&[(H, 0)], &[])).unwrap();
+        assert!(v.view(120, H, 0).watch && !v.released.contains_key(&(H.to_string(), 0)));
+        // bounded, whatever a page does
+        for i in 0..2 * MAX_RELEASED {
+            v.set(121, "a".into(), lease(&[(H, i)], &[])).unwrap();
+        }
+        assert!(v.released.len() <= MAX_RELEASED);
+    }
+
+    #[test]
     fn file_active_truth_table() {
-        let lv = |watch, idle| LeaseView { watch, idle };
+        let lv = |watch, idle, released| LeaseView {
+            watch,
+            idle,
+            released,
+        };
+        let none = lv(false, false, false);
         // a watched file is active even with no reader and no page (the lease is the page)
-        assert!(file_active(false, false, lv(true, false)));
-        assert!(file_active(false, true, lv(true, true)));
-        // no lease: open readers while a page is in touch, as before leases
-        assert!(file_active(true, true, lv(false, false)));
-        assert!(!file_active(true, false, lv(false, false)));
-        assert!(!file_active(false, true, lv(false, false)));
+        assert!(file_active(false, false, false, lv(true, false, false)));
+        assert!(file_active(false, false, true, lv(true, true, false)));
+        // no lease: open or just-ended readers while a page is in touch, as before leases
+        assert!(file_active(true, true, true, none));
+        assert!(file_active(false, true, true, none));
+        assert!(!file_active(true, true, false, none));
+        assert!(!file_active(false, false, true, none));
         // idle: open readers do not count
-        assert!(!file_active(true, true, lv(false, true)));
+        assert!(!file_active(true, true, true, lv(false, true, false)));
+        // just released: a reader that is still open counts (another page), one that ended does not
+        assert!(file_active(true, true, true, lv(false, false, true)));
+        assert!(!file_active(false, true, true, lv(false, false, true)));
     }
 }

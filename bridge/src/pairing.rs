@@ -65,6 +65,22 @@ pub fn save(dir: &Path, port: u16, token: &str) -> std::io::Result<()> {
     std::fs::rename(&tmp, dir.join(FILE))
 }
 
+/// Make and save the token the restarted bridge uses. The lock is held over the file and the memory
+/// slot, so what is saved is what is served; while one rotation waits for the restart, another
+/// request joins it instead of making a second token.
+pub fn rotate(
+    next: &std::sync::Mutex<Option<String>>,
+    save: impl FnOnce(&str) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let mut n = next.lock().unwrap();
+    if n.is_none() {
+        let t = new_token();
+        save(&t)?;
+        *n = Some(t);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -90,6 +106,31 @@ mod tests {
         }
         let t = new_token();
         assert!(token_ok(&t) && t != new_token());
+    }
+
+    #[test]
+    fn rotations_agree_on_one_token() {
+        use std::sync::Mutex;
+        let next = Mutex::new(None);
+        // a failed save changes nothing
+        assert!(rotate(&next, |_| Err(std::io::Error::other("disk full"))).is_err());
+        assert_eq!(*next.lock().unwrap(), None);
+        // many at once: exactly one token is saved, and it is the one the restart uses
+        let saved = Mutex::new(Vec::new());
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    rotate(&next, |t| {
+                        saved.lock().unwrap().push(t.to_string());
+                        Ok(())
+                    })
+                    .unwrap();
+                });
+            }
+        });
+        let saved = saved.into_inner().unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(next.into_inner().unwrap().as_ref(), saved.first());
     }
 
     #[test]

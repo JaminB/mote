@@ -97,6 +97,9 @@ export function fileActions (fs) {
   return fs.held ? [{ id: 'resume', mode: null, ...ACTION.resume }, ...rest] : rest
 }
 
+/** What a file's row is built from: it is rebuilt when this changes (a pause changes its buttons, not its state). */
+export const rowKey = fs => [fs.state, fs.localPath || '', ...fileActions(fs).map(a => a.id)].join('|')
+
 function actionsByState (fs, a) {
   switch (fs.state) {
     case 'none':

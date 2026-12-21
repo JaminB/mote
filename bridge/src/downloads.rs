@@ -18,6 +18,10 @@ pub const STARVE_SAMPLES: u8 = 2;
 pub const YIELD_HOLD_SECS: u64 = 60;
 pub const MAX_FILES_LISTED: usize = 50;
 pub const MAX_RESOLVING: usize = 32;
+/// Longest name and path sent, in characters: a stranger's magnet can carry any name, and the page
+/// refuses a list with one over its own limits (js/downloads.js).
+pub const MAX_NAME: usize = 300;
+pub const MAX_PATH: usize = 1000;
 /// Below this a time left is not worth showing.
 const ETA_MIN_BPS: u64 = 1024;
 const ETA_MAX_SECS: u64 = 99 * 3600;
@@ -63,6 +67,23 @@ pub fn wanted(mode: Mode, active: bool, hold: Hold, starved: bool) -> bool {
         Hold::Parked => active,
         Hold::None => active || (matches!(mode, Mode::Warm | Mode::Keep) && !starved),
     }
+}
+
+/// May a peek fetch missing data of this file? Not past the user's pause; a parked file someone
+/// plays is being fetched anyway.
+pub fn peek_ok(active: bool, hold: Hold) -> bool {
+    match hold {
+        Hold::None => true,
+        Hold::Parked => active,
+        Hold::Stopped => false,
+    }
+}
+
+/// An open peek the torrent must be connected for.
+pub fn peek_waiting(files: &[Facts]) -> bool {
+    files
+        .iter()
+        .any(|f| f.peeking && !f.complete && !f.kept && peek_ok(f.active, f.hold))
 }
 
 /// The hold a pause puts on a file, or `None` when there is nothing of it to pause.
@@ -325,6 +346,16 @@ pub struct Input {
     pub resolving: Vec<ResolvingIn>,
 }
 
+fn cut_name(s: &str) -> String {
+    s.chars().take(MAX_NAME).collect()
+}
+
+/// The end of a path is what names the file.
+fn cut_path(s: &str) -> String {
+    let n = s.chars().count();
+    s.chars().skip(n.saturating_sub(MAX_PATH)).collect()
+}
+
 /// The "fetching now" list: `GET /downloads` and `_dl` on the events stream.
 pub fn snapshot(input: &Input) -> Value {
     let mut items = Vec::new();
@@ -363,21 +394,21 @@ pub fn snapshot(input: &Input) -> Value {
                     0
                 };
                 json!({
-                    "index": f.index, "path": f.path, "length": f.length, "have": f.have.min(f.length),
+                    "index": f.index, "path": cut_path(&f.path), "length": f.length, "have": f.have.min(f.length),
                     "why": why.name(), "mode": f.facts.mode, "status": status.name(), "down": d,
                     "eta": if *status == Status::Fetching { eta(f.length.saturating_sub(f.have), d) } else { None },
                 })
             })
             .collect();
         items.push(json!({
-            "infoHash": t.hash, "name": t.name, "state": t.state, "peers": t.peers,
+            "infoHash": t.hash, "name": cut_name(&t.name), "state": t.state, "peers": t.peers,
             "down": t.down, "up": t.up, "have": have, "length": length,
             "eta": eta(length.saturating_sub(have), t.down), "more": more, "files": files,
         }));
     }
     for r in input.resolving.iter().take(MAX_RESOLVING) {
         items.push(json!({
-            "infoHash": r.hash, "name": r.name, "state": "resolving", "why": "metadata",
+            "infoHash": r.hash, "name": cut_name(&r.name), "state": "resolving", "why": "metadata",
             "since": input.at.saturating_sub(r.since), "background": r.background, "files": [],
         }));
     }
@@ -421,6 +452,69 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_peek_never_fetches_past_a_pause() {
+        assert!(peek_ok(false, Hold::None) && peek_ok(true, Hold::None));
+        assert!(peek_ok(true, Hold::Parked) && !peek_ok(false, Hold::Parked));
+        assert!(!peek_ok(true, Hold::Stopped) && !peek_ok(false, Hold::Stopped));
+        let p = Facts {
+            peeking: true,
+            ..f(Mode::Warm)
+        };
+        assert!(peek_waiting(&[f(Mode::Warm), p]));
+        for hold in [Hold::Parked, Hold::Stopped] {
+            assert!(!peek_waiting(&[Facts { hold, ..p }]));
+        }
+        assert!(!peek_waiting(&[Facts {
+            complete: true,
+            ..p
+        }]));
+        assert!(!peek_waiting(&[f(Mode::Warm)]));
+    }
+
+    #[test]
+    fn long_names_are_cut_not_refused() {
+        let long = "\u{1f600}".repeat(5000);
+        let resolving = |hash: &str, name: &str| ResolvingIn {
+            hash: hash.repeat(20),
+            name: name.into(),
+            since: 0,
+            background: true,
+        };
+        let v = snapshot(&Input {
+            at: 1,
+            level: Level::default(),
+            quiet: false,
+            torrents: vec![TorrentIn {
+                hash: "ab".repeat(20),
+                name: long.clone(),
+                state: "live",
+                peers: 0,
+                down: 0,
+                up: 0,
+                files: vec![FileIn {
+                    path: format!("{long}/film.mkv"),
+                    ..file(
+                        0,
+                        Facts {
+                            active: true,
+                            ..f(Mode::Stream)
+                        },
+                    )
+                }],
+            }],
+            resolving: vec![resolving("cd", &long), resolving("ef", "Sintel")],
+        });
+        // the page counts UTF-16 units: at most 1000 for a name, 4096 for a path
+        let units = |v: &Value| v.as_str().unwrap().encode_utf16().count();
+        assert!(units(&v["items"][0]["name"]) <= 1000);
+        assert!(units(&v["items"][1]["name"]) <= 1000);
+        assert_eq!(v["items"][2]["name"], "Sintel");
+        let path = &v["items"][0]["files"][0]["path"];
+        assert!(units(path) <= 4096);
+        assert!(path.as_str().unwrap().ends_with("/film.mkv"));
     }
 
     #[test]

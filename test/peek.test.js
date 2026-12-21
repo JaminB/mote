@@ -1,8 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import {
   LIMITS, PeekLimit, meter, pieceCost, metered, imageType, needsPeek, wantsPeek, planTorrent, learnedFrom,
-  createPeekQueue, PRIORITY, holdReason, deferred
-} from '../js/peek.js'
+  createPeekQueue, PRIORITY, holdReason, deferred, sharedResolve } from '../js/peek.js'
 
 const MiB = 1 << 20
 const audio = (p, x, extra = {}) => ({ p, l: 9e6, m: { kind: 'audio' }, ...(x ? { x } : {}), ...extra })
@@ -292,6 +291,71 @@ describe('createPeekQueue', () => {
     await new Promise(resolve => setTimeout(resolve, 0))
     expect(q.size).toBe(1)
     expect(run).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('the wait after a deferred run', () => {
+  it('nothing starts before the timer, whoever asks', async () => {
+    const timers = []
+    let defer = true
+    const run = vi.fn(async () => { if (defer) throw deferred() })
+    const q = createPeekQueue({ run, timer: fn => { timers.push(fn); return timers.length } })
+    q.add('a', 1)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(run).toHaveBeenCalledTimes(1)
+    q.add('b', 2); q.setConcurrency(3); q.pump()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(run).toHaveBeenCalledTimes(1)
+    expect(timers).toHaveLength(1)
+    defer = false
+    timers[0]()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(run.mock.calls.map(c => c[0]).sort()).toEqual(['a', 'a', 'b'])
+  })
+})
+
+describe('sharedResolve', () => {
+  const busy = Object.assign(new Error('a stream is playing'), { status: 503 })
+  const flush = () => new Promise(resolve => setTimeout(resolve, 0))
+  function setup (bg, ...answers) {
+    const post = vi.fn(async () => { const a = answers.shift(); if (a instanceof Error) throw a; return a })
+    const o = { post, fill: vi.fn(), defer: vi.fn(), fail: vi.fn() }
+    return { ...o, job: sharedResolve({ bg, ...o }), asked: () => post.mock.calls.map(c => c[0]) }
+  }
+  it('fills from the answer', async () => {
+    const x = setup(true, { name: 'n' })
+    await flush()
+    expect(x.fill).toHaveBeenCalledWith({ name: 'n' })
+    expect(x.asked()).toEqual([true])
+  })
+  it('a background one the bridge defers closes quietly', async () => {
+    const x = setup(true, busy)
+    await flush()
+    expect([x.defer.mock.calls.length, x.fail.mock.calls.length, x.asked()]).toEqual([1, 0, [true]])
+  })
+  it('one the user opened meanwhile is asked again as theirs', async () => {
+    const x = setup(true, busy, { name: 'n' })
+    x.job.promote()
+    await flush()
+    expect(x.asked()).toEqual([true, false])
+    expect(x.fill).toHaveBeenCalledWith({ name: 'n' })
+    expect(x.defer).not.toHaveBeenCalled()
+  })
+  it('any other failure, and a refusal of the user’s own, is reported', async () => {
+    const x = setup(true, new Error('no peers'))
+    const y = setup(false, busy)
+    const z = setup(true, busy, busy)
+    z.job.promote()
+    await flush()
+    for (const s of [x, y, z]) { expect(s.fail).toHaveBeenCalledTimes(1); expect(s.defer).not.toHaveBeenCalled() }
+    expect(z.asked()).toEqual([true, false])
+  })
+  it('says nothing about a torrent the page let go of', async () => {
+    const fail = vi.fn(); const defer = vi.fn()
+    sharedResolve({ bg: true, post: async () => { throw busy }, fill () {}, fail, defer, gone: () => true })
+    await flush()
+    expect(fail).not.toHaveBeenCalled()
+    expect(defer).not.toHaveBeenCalled()
   })
 })
 

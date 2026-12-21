@@ -57,6 +57,45 @@ export function shouldSend (last, next, { now, sentAt }) {
 }
 
 /**
+ * What a theater player is doing. phase: 'start' until the loader let playback begin; fixing: Fix audio is
+ * working towards its first sound; holding: its player stopped the video itself to convert more sound.
+ * A converted player that is merely there says nothing: then the video's own state counts.
+ */
+export function playerState ({ hasVideo = true, paused = false, ended = false, phase = 'playing', fixing = false, holding = false } = {}) {
+  const working = !!(fixing || holding)
+  return { playing: !hasVideo || phase === 'start' || working || !paused, ended: !!ended && !working }
+}
+
+/**
+ * Sends leases one at a time and remembers only what the bridge accepted. send(lease) resolves to 'ok',
+ * 'unsupported' (an older bridge: nothing to retry) or 'failed'. After a failure the bridge may hold
+ * either lease, so the next update() sends whatever is wanted then, an empty one included.
+ */
+export function createLeaseSender ({ send, clock = Date.now }) {
+  let last = null; let sentAt = 0; let doubt = false; let busy = false; let next = emptyLease(); let gen = 0
+  async function pump () {
+    if (busy) return
+    busy = true
+    const mine = gen
+    while (mine === gen && (doubt || shouldSend(last, next, { now: clock(), sentAt }))) {
+      const lease = next
+      const res = await Promise.resolve(send(lease)).catch(() => 'failed')
+      if (mine !== gen) return
+      if (res === 'failed') { doubt = true; break }
+      doubt = false; last = lease; sentAt = clock()
+    }
+    if (mine === gen) busy = false
+  }
+  return {
+    update (lease) { next = lease; return pump() },
+    /** The bridge may hold a lease of this page. */
+    holds: () => busy || doubt || !isEmpty(last),
+    /** The page let go by other means (pagehide): whatever is in flight no longer counts. */
+    released () { gen++; busy = false; doubt = false; last = emptyLease(); next = emptyLease() }
+  }
+}
+
+/**
  * How long each player has been paused: remembers when it stopped playing. since: Map key -> ms.
  * Returns the pausedFor for this player and updates the map.
  */

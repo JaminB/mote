@@ -223,6 +223,9 @@ fn main() -> anyhow_free::Result {
     )
     .ok()
     .map(|d| d.data);
+    if let Some(t) = &target {
+        install::repair(t);
+    }
     let facts = install::Facts {
         debug: cfg!(debug_assertions),
         os: env.os,
@@ -233,41 +236,38 @@ fn main() -> anyhow_free::Result {
             .is_some(),
         no_install_env: std::env::var_os("MOTE_NO_INSTALL").is_some(),
         exe: exe.clone(),
-        target_exists: target.as_ref().is_some_and(|t| t.is_file()),
-        installed_version: target.as_deref().and_then(install::read_version),
         target: target.clone(),
-        own_version: install::Version::own(),
         running_pid: data.as_deref().and_then(running_bridge),
     };
     let state = match install::decide(&facts) {
         install::Step::RunHere(s) => s,
         install::Step::Uninstall => return install::uninstall(&env, &exe, facts.running_pid),
-        install::Step::HandOff => {
+        install::Step::Install => {
             let t = facts.target.clone().unwrap_or_default();
-            println!(
-                "a newer bridge ({}) is installed; starting that one.",
-                facts
-                    .installed_version
-                    .map(|v| v.to_string())
-                    .unwrap_or_default()
-            );
-            return install::hand_off(&t, &args);
-        }
-        install::Step::Install | install::Step::Replace => {
-            let t = facts.target.clone().unwrap_or_default();
+            let own = install::Version::own();
             match install_copy(&env, &exe, &t, data.as_deref()) {
-                Ok(()) => {
+                Ok(install::Placement::Keep(v)) => {
+                    println!("mote-bridge {v} is installed; starting that one.");
+                    return install::hand_off(&t, &args);
+                }
+                Ok(install::Placement::CopyIn) => {
                     if let Some(pid) = facts.running_pid {
-                        println!("mote-bridge {} is installed. another bridge is running (process {pid}): restart it from the page to switch.", facts.own_version);
+                        println!("{}", switch_message(own, pid, &t));
                         std::thread::sleep(Duration::from_secs(10));
                         return Ok(());
                     }
                     println!(
-                        "mote-bridge {} is installed for this user at {}; starting it there.",
-                        facts.own_version,
+                        "mote-bridge {own} is installed for this user at {}; starting it there.",
                         t.display()
                     );
                     return install::hand_off(&t, &args);
+                }
+                Ok(install::Placement::Unknown) => {
+                    println!(
+                        "The installed bridge at {} did not say its version, so it was left alone; running this one from here. To install again, run this one with --uninstall first.",
+                        t.display()
+                    );
+                    install::State::Portable
                 }
                 Err(e) => {
                     println!("Could not install the bridge ({e}); running it from here.");
@@ -295,7 +295,8 @@ fn main() -> anyhow_free::Result {
     if state == install::State::Installed {
         if let Some(t) = &target {
             install::tidy(t);
-            // a program set aside by a swap may still be running for a moment
+            // the program set aside by a swap may still be running for a moment (an update this run
+            // has staged by then is left alone)
             let t = t.clone();
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_secs(30));
@@ -330,16 +331,31 @@ fn main() -> anyhow_free::Result {
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// First run (or an older copy installed): copy in, note the version, start at login as saved
-/// (on unless the page turned it off).
+/// What to do when another bridge still runs after an install. It may run from another path, and a
+/// restart from the page would start that path again, so: quit it, then start the installed one.
+fn switch_message(v: install::Version, pid: u32, target: &Path) -> String {
+    format!(
+        "mote-bridge {v} is installed. Another bridge (process {pid}) is still running. To switch, quit that one (Ctrl+C in its window, or quit on the page's bridge view), then start {}",
+        target.display()
+    )
+}
+
+/// First run (or an older copy installed): copy in and start at login as saved (on unless the page
+/// turned it off). One lock is held from asking the installed program its version to the swap.
 fn install_copy(
     env: &paths::Env,
     exe: &Path,
     target: &Path,
     data: Option<&Path>,
-) -> Result<(), String> {
+) -> Result<install::Placement, String> {
+    let _lock = install::lock(target)?;
+    let there = target.exists();
+    let installed = there.then(|| install::ask_version(target)).flatten();
+    let place = install::placement(there, installed, install::Version::own());
+    if place != install::Placement::CopyIn {
+        return Ok(place);
+    }
     install::copy_in(exe, target)?;
-    install::write_version(target, install::Version::own())?;
     let on = data
         .and_then(|d| std::fs::read(d.join(settings::FILE)).ok())
         .and_then(|b| settings::Settings::parse_file(&b).ok())
@@ -349,7 +365,7 @@ fn install_copy(
             println!("Could not set start at login: {e}");
         }
     }
-    Ok(())
+    Ok(place)
 }
 
 async fn run(
@@ -524,10 +540,11 @@ async fn run(
     }
     let open =
         std::env::var_os(OPEN_PAIRING).is_some() || !(flag("--no-open") || flag("--autostart"));
+    let quiet = flag("--autostart") || flag("--background");
     println!(
-        "Mote bridge running on {}:{port}\n{} {link}",
+        "Mote bridge running on {}:{port}\n{}",
         if lan { "0.0.0.0" } else { "127.0.0.1" },
-        if open { "Opening" } else { "Pairing link:" }
+        pairing_line(quiet, open, &link)
     );
     if persistent {
         println!(
@@ -542,7 +559,10 @@ async fn run(
     if lan {
         if let Some(ip) = lan_ip() {
             let sp = app.site_port.map(|p| format!(":{p}")).unwrap_or_default();
-            println!("\nLAN mode: anyone on this network who gets the link below can drive the bridge. Open it on your phone:\n  http://{ip}{sp}/#b={port}.{token}");
+            println!(
+                "{}",
+                lan_line(quiet, &format!("http://{ip}{sp}/#b={port}.{token}"))
+            );
         }
     }
     let saved_on = app.shares.as_ref().is_some_and(|s| s.lock().unwrap().on);
@@ -600,6 +620,26 @@ async fn run(
         token: next.unwrap_or(token),
         lock,
     }))
+}
+
+/// The pairing outlives this run, and what a login start prints may end up in a log someone else can
+/// read: `quiet` (--autostart, --background) never prints a link.
+fn pairing_line(quiet: bool, open: bool, link: &str) -> String {
+    match (quiet, open) {
+        (true, true) => "Opening its pairing link.".into(),
+        (true, false) => {
+            "Start mote-bridge again by hand to open its pairing link (not printed here).".into()
+        }
+        (false, true) => format!("Opening {link}"),
+        (false, false) => format!("Pairing link: {link}"),
+    }
+}
+
+fn lan_line(quiet: bool, link: &str) -> String {
+    if quiet {
+        return "LAN mode: devices on this network can use the bridge with its link.".into();
+    }
+    format!("\nLAN mode: anyone on this network who gets the link below can drive the bridge. Open it on your phone:\n  {link}")
 }
 
 /// Start this same program again, from the same path, with the arguments it was started with
@@ -788,4 +828,28 @@ async fn shutdown() {
 /// Tiny error shim so `main` can use `?` on String errors without pulling in anyhow.
 mod anyhow_free {
     pub type Result = std::result::Result<(), String>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_login_start_never_prints_the_token() {
+        let t = "0123456789abcdef0123456789abcdef";
+        let link = format!("https://site.example/#b=50123.{t}");
+        for open in [true, false] {
+            assert!(!pairing_line(true, open, &link).contains(t));
+            assert!(pairing_line(false, open, &link).contains(&link));
+        }
+        assert!(!lan_line(true, &link).contains(t));
+        assert!(lan_line(false, &link).contains(&link));
+    }
+
+    #[test]
+    fn switching_means_quitting_the_other_one() {
+        let m = switch_message(install::Version(0, 6, 1), 42, Path::new("/x/mote-bridge"));
+        assert!(m.contains("process 42") && m.contains("quit that one"));
+        assert!(m.ends_with("start /x/mote-bridge") && !m.contains("restart"));
+    }
 }

@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest'
-import { HEARTBEAT_MS, PAUSE_GRACE_MS, MAX_ENTRIES, newClientId, leaseFor, sameLease, emptyLease, isEmpty, shouldSend, pausedFor, streamingIncomplete } from '../js/viewing.js'
+import { describe, it, expect, vi } from 'vitest'
+import { HEARTBEAT_MS, PAUSE_GRACE_MS, MAX_ENTRIES, newClientId, leaseFor, sameLease, emptyLease, isEmpty, shouldSend, pausedFor, playerState, createLeaseSender, streamingIncomplete } from '../js/viewing.js'
 
 const H = '08ada5a7a6183aae1e09d831df6748d566095a10'
 const H2 = 'c9e15763f722f23e98a29decdfae341b98d53056'
@@ -87,5 +87,89 @@ describe('streamingIncomplete', () => {
     expect(streamingIncomplete([p()], () => 1)).toBe(false)
     expect(streamingIncomplete([p({ playing: false, ended: true })], () => 0.4)).toBe(false)
     expect(streamingIncomplete([], () => 0)).toBe(false)
+  })
+})
+
+describe('playerState', () => {
+  const P = { hasVideo: true, phase: 'playing' }
+  const lease = (state, o = {}) => leaseFor([{ hash: H, idx: 0, ...state, ...o }])
+  it('loading, converting and holding for sound count as playing', () => {
+    expect(playerState({ hasVideo: false, paused: true })).toEqual({ playing: true, ended: false })
+    expect(playerState({ ...P, phase: 'start', paused: true }).playing).toBe(true)
+    expect(playerState({ ...P, paused: true, fixing: true })).toEqual({ playing: true, ended: false })
+    expect(playerState({ ...P, paused: true, ended: true, holding: true })).toEqual({ playing: true, ended: false })
+    expect(playerState()).toEqual({ playing: true, ended: false })
+  })
+  it('a converted player that is done keeps no watch once the video is paused or over', () => {
+    const paused = playerState({ ...P, paused: true, fixing: false, holding: false })
+    expect(paused).toEqual({ playing: false, ended: false })
+    expect(lease(paused, { hidden: true })).toEqual({ watch: [], idle: [[H, 0]] })
+    expect(lease(paused, { pausedFor: PAUSE_GRACE_MS })).toEqual({ watch: [], idle: [[H, 0]] })
+    expect(lease(playerState({ ...P, paused: true, ended: true })).idle).toEqual([[H, 0]])
+    expect(lease(playerState(P)).watch).toEqual([[H, 0]])
+  })
+})
+
+describe('createLeaseSender', () => {
+  const w = { watch: [[H, 0]], idle: [] }
+  const setup = (...answers) => {
+    let now = 0
+    const send = vi.fn(async () => { const a = answers.length ? answers.shift() : 'ok'; if (a === 'throw') throw new Error('x'); return a })
+    return { send, s: createLeaseSender({ send, clock: () => now }), at: t => { now = t } }
+  }
+  it('sends a change once, then the heartbeat, then one release', async () => {
+    const { s, send, at } = setup()
+    await s.update(emptyLease())
+    expect([send.mock.calls.length, s.holds()]).toEqual([0, false])
+    await s.update(w); await s.update(w)
+    expect([send.mock.calls.length, s.holds()]).toEqual([1, true])
+    at(HEARTBEAT_MS); await s.update(w)
+    expect(send).toHaveBeenCalledTimes(2)
+    await s.update(emptyLease()); await s.update(emptyLease())
+    expect([send.mock.calls.length, s.holds()]).toEqual([3, false])
+  })
+  it.each(['failed', 'throw'])('a release that %s is sent again until it is accepted', async bad => {
+    const { s, send } = setup('ok', bad, bad, 'ok')
+    await s.update(w)
+    await s.update(emptyLease())
+    expect(s.holds()).toBe(true)
+    await s.update(emptyLease()); await s.update(emptyLease()); await s.update(emptyLease())
+    expect(send).toHaveBeenCalledTimes(4)
+    expect(s.holds()).toBe(false)
+  })
+  it('after a failure the bridge may hold either lease, so going back is sent too', async () => {
+    const { s, send } = setup('ok', 'failed')
+    await s.update(w); await s.update(emptyLease()); await s.update(w)
+    expect(send.mock.calls.map(c => c[0])).toEqual([w, emptyLease(), w])
+  })
+  it('an older bridge is not asked over and over', async () => {
+    const { s, send } = setup('unsupported')
+    await s.update(w); await s.update(w)
+    expect(send).toHaveBeenCalledTimes(1)
+  })
+  it('one request at a time; what changed meanwhile goes next', async () => {
+    const wait = []
+    const send = vi.fn(() => new Promise(resolve => wait.push(resolve)))
+    const s = createLeaseSender({ send, clock: () => 0 })
+    const done = s.update(w)
+    s.update({ watch: [], idle: [[H, 0]] }); s.update(emptyLease())
+    expect(send).toHaveBeenCalledTimes(1)
+    wait.shift()('ok'); await new Promise(resolve => setTimeout(resolve, 0))
+    expect(send.mock.calls[1][0]).toEqual(emptyLease())
+    wait.shift()('ok'); await done
+    expect(s.holds()).toBe(false)
+  })
+  it('leaving the page ends it; an answer still on its way changes nothing', async () => {
+    const wait = []
+    const send = vi.fn(() => new Promise(resolve => wait.push(resolve)))
+    const s = createLeaseSender({ send })
+    const first = s.update(w)
+    s.released()
+    expect(s.holds()).toBe(false)
+    const again = s.update(w) // back from the back/forward cache
+    wait[0]('failed'); await first
+    expect(send).toHaveBeenCalledTimes(2)
+    wait[1]('ok'); await again
+    expect(s.holds()).toBe(true)
   })
 })

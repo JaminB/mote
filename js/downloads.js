@@ -3,7 +3,7 @@
 // stream as `_dl`; this checks it and turns it into rows. Pure: no DOM, so it is unit-tested.
 import { fmtSpeed } from './format.js'
 
-export const SNAPSHOT_LIMITS = { items: 200, files: 50, name: 1000, path: 4096 }
+export const SNAPSHOT_LIMITS = { items: 1000, files: 50, name: 1000, path: 4096 }
 const STATES = new Set(['live', 'paused', 'checking', 'resolving', 'error'])
 const WHYS = new Set(['watching', 'keep', 'warm', 'peek'])
 const STATUSES = new Set(['fetching', 'paused', 'waiting'])
@@ -33,11 +33,14 @@ function checkItem (it) {
   return { infoHash: it.infoHash, name: it.name, state: it.state, peers: it.peers, down: it.down, up: it.up, have: it.have, length: it.length, eta: it.eta ?? null, more: it.more, files }
 }
 
-/** The bridge's list, checked: right types, within the caps. null when anything is off. */
+/**
+ * The bridge's list, checked: right types, within the caps. null when anything is off. The bridge sends
+ * every torrent it fetches, however many: a longer list than the page draws is cut, not refused.
+ */
 export function checkSnapshot (raw) {
-  if (!raw || typeof raw !== 'object' || !Array.isArray(raw.items) || raw.items.length > SNAPSHOT_LIMITS.items) return null
+  if (!raw || typeof raw !== 'object' || !Array.isArray(raw.items)) return null
   if (!num(raw.at) || !num(raw.down) || !num(raw.up) || !num(raw.held)) return null
-  const items = raw.items.map(checkItem)
+  const items = raw.items.slice(0, SNAPSHOT_LIMITS.items).map(checkItem)
   if (items.some(i => !i)) return null
   return { at: raw.at, streamFirst: raw.streamFirst === true, starved: raw.starved === true, quiet: raw.quiet === true, down: raw.down, up: raw.up, held: raw.held, items }
 }
