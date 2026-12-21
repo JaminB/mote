@@ -2,7 +2,8 @@
 
 For whoever writes the page against the bridge. Everything here is what the code in
 `bridge/src/api.rs`, `bridge/src/store.rs`, `bridge/src/library.rs` and the plugin modules
-(`netguard.rs`, `fetch.rs`, `ssdp.rs`, `tickets.rs`, `plugins.rs`) does today.
+(`netguard.rs`, `fetch.rs`, `ssdp.rs`, `tickets.rs`, `plugins.rs`) and other bridges
+(`share.rs`, `remotes.rs`) does today.
 
 ## Pairing and access
 
@@ -17,6 +18,8 @@ The bridge prints and opens `<site>/#b=<port>.<token>`. Every route is
 - Any request that passes the guard counts as "the page is in touch" (see the dead-man switch below).
 - One route has no token and no `Origin` check: `GET`/`HEAD /s/{ticket}/{name}`, for a media
   renderer on the LAN. See [Stream tickets](#stream-tickets).
+- A second listener, off by default, serves other bridges; it has its own two routes and its own
+  rules. See [Other bridges](#other-bridges).
 
 Errors other than the guard are `text/plain` messages with these codes (the plugin routes,
 [below](#plugin-support), answer JSON `{"error": "..."}` instead):
@@ -145,7 +148,9 @@ a restart (of the page or of the bridge).
                "tombstones": 6, "bytes": 1840221 },
   "plugins": { "available": true, "count": 2 },
   "fetch": true,
-  "lan": { "discover": true, "tickets": false }
+  "lan": { "discover": true, "tickets": false },
+  "share": { "available": true, "on": false, "port": null, "links": 0 },
+  "remotes": { "available": true, "count": 1 }
 }
 ```
 
@@ -153,6 +158,8 @@ a restart (of the page or of the bridge).
   missing key as "not supported"): `"plugins": { "available": true, "count": 3 }` (see
   [Plugin packages](#plugin-packages)), `"fetch": true`, `"lan": { "discover": true, "tickets":
   false }` (`tickets` is `true` only when the bridge runs with `--lan`).
+- `share`, `remotes` (added in 0.6.0; missing on older bridges): see [Other bridges](#other-bridges).
+  `share.port` is the port the share listener is on, `null` when it is off.
 - `library`: see [Library sync](#library-sync). `items`: live main documents (info-hash and
   singleton ids); `attachments`: live attachment documents; `tombstones`: deleted documents of
   either kind still remembered; `bytes`: size of `library.json` on disk (0 before the first
@@ -813,12 +820,144 @@ settings, the new process listens on every interface and its console says the se
 page. On Linux and macOS the new process is no longer the terminal's foreground job: stop it with
 `kill <pid>` (its console says so).
 
+## Other bridges
+
+A bridge can share its list (metadata only) with other Mote bridges on the same home network or
+Tailscale network, and can connect to up to 8 bridges that share theirs. The page only ever talks
+to its own bridge on `127.0.0.1`; the bridge asks the other bridge for its list (`share.rs`,
+`remotes.rs`). **No torrent data is ever served to another bridge or fetched from one.** Nothing
+is synced: the other bridge's list is read when asked for, and a torrent opened from it is added
+to this page's library and this bridge fetches it from the swarm like any other magnet. Every
+device keeps its own cache.
+
+Both features need a data directory (not with `--no-cache` or a second bridge on the same data
+directory): otherwise `/state` says `available: false` and every route below answers `409`
+`{"error": "..."}`. All answers are JSON; errors are `{"error": "..."}`.
+
+### Sharing (the host)
+
+Sharing is off until turned on, from the page (`PUT /share`) or with `--share` at start-up. Then
+the bridge opens a second listener, on every IPv4 interface, at the port saved in `share.json`, else `6683`, else a port
+the OS picks (a saved port that is taken is an error, never silently changed: links already
+handed out name it). It is turned on again at the next start-up while `share.json` says `on`, and
+always with `--share` (the flag wins over the file; the page can still turn it off for that run).
+Turning it on needs a private IPv4 address on this machine (`409` otherwise).
+
+Access is by **link**: a random 128-bit key (OS RNG, 32 lowercase hex) with an id (`k` + 7 hex).
+At most 8 links; turning sharing on makes the first one. A link stays valid until revoked; there
+is no expiry. Revoking it, or stopping sharing, takes effect at the next request.
+
+#### `GET /{token}/share`
+
+```json
+{ "available": true, "on": true, "port": 6683, "addr": "192.168.1.20", "torrents": 12,
+  "links": [ { "id": "k3f9c0a6", "key": "3f9c0a6e1b2d4c5e8f7a9b0c1d2e3f40", "made": 1797616100,
+               "used": 1797616425, "from": "192.168.1.33" } ] }
+```
+
+- `addr`: this machine's private IPv4 address toward the network (`null` when it has none).
+  The page builds the join link from `addr`, `port` and a link's `key`. Over Tailscale the other
+  machine needs this one's Tailscale address in the link instead (the bridge does not look it up).
+- `torrents`: torrents in this bridge's index, which is what guests see.
+- `used`, `from`: the last guest request with this link and the address it came from, since the
+  bridge started (`null` before). Kept in memory only.
+
+#### `PUT /{token}/share`
+
+Body `{"on": true}` or `{"on": false}` (else `400`). Answers like `GET /share`. `on: true` while
+already on changes nothing.
+
+#### `POST /{token}/share/links`
+
+Makes a link. Answers like `GET /share`; `409` at 8 links.
+
+#### `DELETE /{token}/share/links/{id}`
+
+Revokes a link at once. `204`, also for an unknown id.
+
+### The share listener (guests)
+
+The share listener serves exactly one route and nothing else: no token routes, no CORS, no
+tickets, no torrent data. Every request must be `GET` or `HEAD` (else `405`), with an IPv4-literal
+`Host` and the share port (else `403`), from a private (RFC 1918), CGNAT/Tailscale
+(`100.64.0.0/10`) or loopback peer (else `403`), with no
+`Origin` header (else `403`: no page can read an answer; a tag's no-cors `GET` carries no
+`Origin` but gets an opaque answer, so the key is what keeps pages out), and with a live link key in the path
+(else `404`, empty body). Refusals have empty bodies. Every answer has `Cache-Control: no-store`
+and `X-Content-Type-Options: nosniff`. At most 16 lists are in flight at once, counted until each answer has been sent (`429`).
+
+#### `GET /guest/{key}/list?etag=<etag>`
+
+The torrents this bridge knows: every torrent in its index, newest first. Metadata only.
+
+```json
+{ "v": 1, "name": "DESK-PC", "etag": "0123456789abcdef", "truncated": false,
+  "torrents": [ { "infoHash": "08ada5a7…", "name": "Sintel", "magnet": "magnet:?xt=…",
+                  "added": 1797616100,
+                  "files": [ { "path": "Sintel/Sintel.mp4", "length": 129241752 } ] } ] }
+```
+
+- `name`: the computer's name (`COMPUTERNAME` / `HOSTNAME`), cleaned and at most 32 characters.
+- `magnet`: the magnet link as this bridge stores it, trackers included (a passkey in a private
+  tracker's URL goes with it).
+- `etag`: 16 hex characters of the SHA-256 of the list and its `truncated` flag. With `?etag=` equal to it the answer is
+  `{"v": 1, "same": true, "etag": "…"}`.
+- The list is capped at 16 MiB; past that the oldest torrents are left out and `truncated` is `true`.
+- Taken from the bridge's own index, never from the library mirror: no library documents,
+  thumbnails, plugin data, local paths, modes or progress leave the machine.
+
+### Connecting (the guest side)
+
+#### `GET /{token}/remotes`
+
+```json
+{ "remotes": [ { "id": "a1b2c3d4", "name": "desk-pc", "addr": "192.168.1.20:6683", "added": 1797616100 } ] }
+```
+
+The key is never sent back to the page.
+
+#### `POST /{token}/remotes`
+
+Body `{"ip": "192.168.1.20", "port": 6683, "key": "<32 hex>", "name": "desk-pc"}` (`name`
+optional, at most 32 characters; no other fields; at most 4 KiB). `ip` must be a dotted IPv4
+literal (no leading zeros) and `port` 1024-65535.
+
+The address must be private IPv4 (RFC 1918) or CGNAT/Tailscale (`100.64.0.0/10`), and not this
+machine: else `403` `blocked (address): other bridges are reached on a private network or
+Tailscale only`. IPv6, loopback, link-local, public addresses and names are refused. Then the
+other bridge is asked for its list once (10 s); only when it answers with a list (`"v": 1` and a `torrents` array, else `502` `bad answer`) is anything stored. The
+same key again updates that entry (`"updated": true`). `409` at 8 bridges. The name is the
+one given, else the name the other bridge reports, else its address.
+
+Answers `{"id", "name", "addr", "added", "updated"}`, or the errors below.
+
+#### `PUT /{token}/remotes/{id}` and `DELETE /{token}/remotes/{id}`
+
+`PUT` body `{"name": "…"}` renames (`404` unknown id). `DELETE` forgets it (`204`).
+
+#### `GET /{token}/remotes/{id}/list?etag=<etag>`
+
+The other bridge's list, checked (an object, at most 16 MiB, within 15 s) and passed on as is.
+There is no route for another bridge's files: open the torrent (`POST /t` with its magnet) and this
+bridge fetches it from peers.
+
+| Code | `error` | Meaning |
+| --- | --- | --- |
+| `403` | `refused` | The other bridge does not accept this link (revoked, or sharing restarted with new links). |
+| `403` | `blocked (address): …` | The address is not one this bridge reaches. |
+| `502` | `unreachable` | No answer (off, asleep, sharing off, firewall). |
+| `502` | `bad answer` | It answered with something that is not a bridge's answer. |
+
+Requests to other bridges: plain HTTP/1.1, no proxy, no redirects followed, no cookies, no
+`Referer`, no compression, no DNS (an IP literal only), 3 s to connect.
+
 ## Flags
 
 | Flag | Default | |
 | --- | --- | --- |
 | `--site <url>` | built-in `MOTE_SITE` | Page origin to pair with |
 | `--no-open` | | Do not open the browser |
+| `--share` | | Share this bridge's list with other bridges at start-up (see [Other bridges](#other-bridges)); the page can turn it off for that run |
 | `--lan` | | Listen on all interfaces (IPv4 literal Host/Origin); enables stream tickets |
 | `--cache-dir <abs path>` | per OS, below | Cached torrent data |
 | `--keep-dir <abs path>` | per OS, below | Kept files |
@@ -849,6 +988,8 @@ already uses the data directory (lock file), the second one runs as `--no-cache`
 <data>/bridge.pid              the process id of the bridge holding the data directory
 <data>/settings.json           settings changed from the page (written to settings.json.tmp then renamed)
 <data>/plugins/<id>.zip        plugin packages (written to <id>.zip.tmp then renamed; never unpacked)
+<data>/share.json              sharing: on/off, its port, the links (keys) (written to share.json.tmp then renamed)
+<data>/remotes.json            other bridges: address, port, key, name (written to remotes.json.tmp then renamed)
 <cache>/<hash>/<file path>     torrent files, sparse, as in the torrent (no name folder)
 <cache>/.session/              librqbit's session: torrent list + piece bitfields (fastresume)
 <keep>/<torrent name>/<path>   kept files of a multi-file torrent
@@ -883,3 +1024,7 @@ reserved Windows names, trailing dots/spaces, length). An existing file is never
 - With no page in touch for 90 s, reading stops; `warm`/`keep` downloads continue until done,
   then the torrent pauses. A torrent with nothing to fetch is always paused, so the bridge does
   not sit seeding.
+- Sharing: on/off, its port and the links (`share.json`); when it says `on` (or with `--share`),
+  sharing starts again at start-up. Other bridges (`remotes.json`). When a link was last used is not kept. An unreadable
+  `share.json` or `remotes.json` (or `"v"` other than 1) is renamed `<file>.unusable-<time>` and the
+  bridge starts with sharing off / no other bridges.

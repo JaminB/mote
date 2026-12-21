@@ -1007,6 +1007,14 @@ pub fn state_json(app: &App) -> Value {
         },
         "fetch": app.fetch_on.load(Ordering::Relaxed),
         "lan": { "discover": app.discover_on.load(Ordering::Relaxed), "tickets": app.lan },
+        "share": match &app.shares {
+            Some(s) => s.lock().unwrap().state_json(true, crate::api::share_port(app)),
+            None => crate::share::Shares::default().state_json(false, None),
+        },
+        "remotes": {
+            "available": app.remotes.is_some(),
+            "count": app.remotes.as_ref().map_or(0, |r| r.lock().unwrap().list.len()),
+        },
     })
 }
 

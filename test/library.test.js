@@ -1391,3 +1391,16 @@ describe('snapshot and applyImport', () => {
     expect(noU(await lib.snapshot())).toEqual(noU(a))
   })
 })
+
+describe('derive: the same classification for entries that are not in the library', () => {
+  it('fills m and cls from a plain entry and stores nothing', () => {
+    const e = { h: H(77), n: 'Big Film (2020)', files: [{ p: 'Big Film (2020)/Big.Film.2020.1080p.mkv', l: 2e9 }, { p: 'Big Film (2020)/sample.mkv', l: 1e6 }] }
+    lib.derive(e)
+    expect(e.cls.kind).toBe('movie')
+    expect(e.files[0].m.kind).toBe('video')
+    expect(lib.has(H(77))).toBe(false)
+    const none = { h: H(78) }
+    lib.derive(none)
+    expect(none.cls).toBeUndefined()
+  })
+})

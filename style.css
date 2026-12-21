@@ -388,6 +388,15 @@ body.has-dock .toasts { bottom: calc(var(--dockh) + var(--s4)); }
 .pivots .pdiv { flex: none; width: 1px; align-self: stretch; margin: var(--s1) 0 var(--s3); background: var(--line); }
 .pivots a.ptabx { color: var(--faint); }
 .pivots a.ptabx:hover, .pivots a.ptabx[aria-current="page"] { color: var(--text); }
+/* another bridge's pivot (js/remotes.js): faint while it does not answer */
+.pivots a.btab { white-space: nowrap; }
+/* more pivots to that side (markTabEdges in app.js): the row fades out instead of cutting a word hard */
+.pivots.more-r { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 56px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 56px), transparent); }
+.pivots.more-l { -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 56px), transparent); mask-image: linear-gradient(to left, #000 calc(100% - 56px), transparent); }
+.pivots.more-l.more-r { -webkit-mask-image: linear-gradient(to right, transparent, #000 56px, #000 calc(100% - 56px), transparent); mask-image: linear-gradient(to right, transparent, #000 56px, #000 calc(100% - 56px), transparent); }
+.pivots a.btab.off { color: var(--faint); }
+.pivots a.btab.off[aria-current="page"] { color: var(--dim); }
+.addr { overflow-wrap: anywhere; }
 .pfrom { display: flex; align-items: center; gap: var(--s2); margin: 0 0 var(--s4); font-size: 13px; color: var(--faint); text-transform: lowercase; }
 .pfrom svg { width: 14px; height: 14px; }
 .pstack { display: grid; gap: var(--s5); }

@@ -292,3 +292,31 @@ describe('bridge', () => {
     expect(pivotOf(parseRoute('#/bridge'))).toBeNull()
   })
 })
+
+describe('other bridges', () => {
+  const KEY = '3f9c0a6e1b2d4c5e8f7a9b0c1d2e3f40'
+  const CODE = '192.168.1.20.6683.' + KEY
+
+  it('opens the bridges view and one bridge by its id', () => {
+    expect(parseRoute('#/bridges')).toEqual({ view: 'bridges', query: {} })
+    expect(parseRoute(href.bridges())).toEqual({ view: 'bridges', query: {} })
+    expect(parseRoute('#/on/a1b2c3d4')).toEqual({ view: 'on', id: 'a1b2c3d4', query: {} })
+    expect(parseRoute(href.on('a1b2c3d4'))).toEqual({ view: 'on', id: 'a1b2c3d4', query: {} })
+  })
+
+  it.each(['#/on', '#/on/A1B2C3D4', '#/on/a1b2c3d', '#/on/a1b2c3d4e', '#/on/../x', '#/on/a1b2c3d4/x', '#/bridges/x'])('%s is home', h => {
+    expect(parseRoute(h).view).toBe('home')
+  })
+
+  it('underlines the bridge\'s own pivot, and none for the bridges view', () => {
+    expect(pivotOf({ view: 'on', id: 'a1b2c3d4' })).toBe('on:a1b2c3d4')
+    expect(pivotOf({ view: 'bridges' })).toBe(null)
+  })
+
+  it('takes a join link only as a join link, never as a share link', () => {
+    expect(parseRoute('#j=' + CODE)).toEqual({ view: 'join', value: CODE, query: {} })
+    expect(sharedHash('https://example.org/mote/#j=' + CODE)).toBe(null)
+    expect(launchHash('?text=' + encodeURIComponent('https://example.org/#j=' + CODE))).toEqual({ hash: null, search: '' })
+    expect(parseRoute('#' + CODE).view).toBe('home')
+  })
+})

@@ -206,7 +206,7 @@ function fromV2 (s) {
 // (detail not loaded) derives from its media files alone, keeping their real indexes. Metadata a
 // source supplied (a plugin's note { md }, SOURCES.md) sits between the two: file names < supplied <
 // embedded tags (x) < the user's own identify (ov).
-function derive (e) {
+export function derive (e) {
   if (!e.files) { delete e.cls; return }
   const md = e.pa ? suppliedOf(e.pa, { by: e.by })?.md : null
   if (!e.partial) {

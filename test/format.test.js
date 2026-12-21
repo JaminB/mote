@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtRemaining, plural, tileHue, tileTone } from '../js/format.js'
+import { fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtRemaining, plural, tileHue, tileTone, scrollEdges, sidewaysWheel } from '../js/format.js'
 
 describe('fmtBytes / fmtSpeed', () => {
   it.each([
@@ -76,5 +76,34 @@ describe('tileHue / tileTone', () => {
   })
   it('builds a flat hsl colour', () => {
     expect(tileTone('x')).toBe(`hsl(${tileHue('x')} 18% 16%)`)
+  })
+})
+
+describe('scrollEdges: more to either side of a sideways row', () => {
+  it('says which sides have more', () => {
+    expect(scrollEdges({ scrollLeft: 0, clientWidth: 500, scrollWidth: 500 })).toEqual({ left: false, right: false })
+    expect(scrollEdges({ scrollLeft: 0, clientWidth: 500, scrollWidth: 900 })).toEqual({ left: false, right: true })
+    expect(scrollEdges({ scrollLeft: 200, clientWidth: 500, scrollWidth: 900 })).toEqual({ left: true, right: true })
+    expect(scrollEdges({ scrollLeft: 400, clientWidth: 500, scrollWidth: 900 })).toEqual({ left: true, right: false })
+  })
+  it('allows a pixel of slack for fractional sizes', () => {
+    expect(scrollEdges({ scrollLeft: 0.6, clientWidth: 500, scrollWidth: 500.8 })).toEqual({ left: false, right: false })
+    expect(scrollEdges()).toEqual({ left: false, right: false })
+  })
+})
+
+describe('sidewaysWheel: a vertical wheel moves the pivots when they can move', () => {
+  const mid = { scrollLeft: 200, clientWidth: 500, scrollWidth: 900 }
+  it('moves either way while there is more that way', () => {
+    expect(sidewaysWheel({ deltaY: 100 }, mid)).toBe(100)
+    expect(sidewaysWheel({ deltaY: -100 }, mid)).toBe(-100)
+  })
+  it('leaves the event to the page otherwise', () => {
+    expect(sidewaysWheel({ deltaY: 100 }, { scrollLeft: 400, clientWidth: 500, scrollWidth: 900 })).toBe(0)
+    expect(sidewaysWheel({ deltaY: -100 }, { scrollLeft: 0, clientWidth: 500, scrollWidth: 900 })).toBe(0)
+    expect(sidewaysWheel({ deltaY: 100 }, { scrollLeft: 0, clientWidth: 500, scrollWidth: 500 })).toBe(0)
+    expect(sidewaysWheel({ deltaX: 80, deltaY: 40 }, mid)).toBe(0) // a trackpad swipe scrolls by itself
+    expect(sidewaysWheel({ deltaX: 0, deltaY: 0 }, mid)).toBe(0)
+    expect(sidewaysWheel(undefined, mid)).toBe(0)
   })
 })

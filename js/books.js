@@ -127,7 +127,9 @@ function formats (files) {
   const repeated = new Set(names).size <= files.length * 0.75
   if (repeated) return [...by]
   const m4b = by.get('.m4b')
-  return m4b ? [['.m4b', m4b], ['', files.filter(f => !m4b.includes(f))]] : [['', files]]
+  if (!m4b) return [['', files]]
+  const inM4b = new Set(m4b) // a Set: a long folder (another bridge's list) must not cost files × m4bs
+  return [['.m4b', m4b], ['', files.filter(f => !inM4b.has(f))]]
 }
 
 function mostCommon (xs) {
