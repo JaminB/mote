@@ -649,3 +649,17 @@ body.has-dock .toasts { bottom: calc(var(--dockh) + var(--s4)); }
   .iodrop { min-height: 96px; }
 }
 .iosave .btn { text-transform: none; } /* the label is already lowercase; the size unit (MB) must stay as written */
+
+/* ---- library sources: the filter over the merged library (js/sources.js; app.js sourceBar) ---- */
+.subpivots:has(.srcbar) { flex-wrap: wrap; row-gap: var(--s2); }
+.srcbar { margin-left: auto; display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s1) var(--s3); font-size: 13px; }
+.subpivots select + .srcbar { margin-left: var(--s4); }
+.srcbar .src { background: none; border: 0; padding: var(--s1) 0; font: inherit; color: var(--faint); text-transform: lowercase; cursor: pointer; border-bottom: 1px solid transparent; white-space: nowrap; }
+.srcbar .src:hover { color: var(--text); }
+.srcbar .src[aria-pressed="true"] { color: var(--text); border-bottom-color: var(--accent); }
+.srcbar .src.off { color: var(--ctl); }
+.srcbar .src.off[aria-pressed="true"] { color: var(--dim); border-bottom-color: var(--ctl); }
+.srcbar .src:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
+.srcbar .srcnote { color: var(--faint); margin-left: var(--s1); }
+@media (max-width: 640px) { .srcbar { margin-left: 0; flex-basis: 100%; } .subpivots select + .srcbar { margin-left: 0; } .srcbar .src { min-height: 32px; } }
+/* ---- end library sources ---- */

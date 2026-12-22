@@ -244,6 +244,7 @@ js/cache.js     bridge cache: file/torrent states, warm/keep actions, have range
 js/viewing.js   the viewing lease: what this page's players watch (tested)
 js/downloads.js "fetching now" on the bridge page: the bridge's list checked, rows, pause/resume (tested)
 js/remotes.js   other bridges: join links, a remote list's checks, shelves, states, words (tested)
+js/sources.js   the library merged with other bridges' lists: dedupe, origin, filter, badges (tested; memory only)
 js/nearby.js    bridges nearby: what the owner is asked, the asker's rows, when to search, words (tested)
 js/qr.js        QR codes for links: byte mode, level M, versions 1-10 (tested; read back with jsqr, a devDependency)
 js/engine.js    WebTorrent / bridge switch                    (browser-bound)
@@ -310,7 +311,7 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
 
 ## How to test things
 
-* **Pure modules** (`codec`, `infer`, `books`, `listening`, `bookinfo`, `tags`, `mp4`, `mkv`, `peek`, `library`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `subtitles`, `keys`, `platform`, `onboard`, `stages`, `cache`, `remotes`, `nearby`, `qr`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
+* **Pure modules** (`codec`, `infer`, `books`, `listening`, `bookinfo`, `tags`, `mp4`, `mkv`, `peek`, `library`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `subtitles`, `keys`, `platform`, `onboard`, `stages`, `cache`, `remotes`, `sources`, `nearby`, `qr`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
   the in-memory `localStorage` in `test/storage.js` (it can fail a write mid-commit) and an in-memory
   detail backend; `idb` against a fake IndexedDB; `sync` against a fake bridge that merges like the real one; `tags` runs against a fake file with a `stream({start,end})`, `mp4`/`mkv` against a `read(start, length)` over bytes built in the test. Every cap in `LIMITS` (peek.js), `TAG_LIMITS`, `MP4_LIMITS` and `PEEK_LIMITS` (mkv.js) has a test for the refusing case.
   Build binary fixtures in the test (see `test/tags.test.js`), do not commit sample media.
@@ -454,7 +455,12 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   can read the list (names, file lists, magnet links with trackers) until it is revoked. The join link carries the machine's LAN
   address and, when it has one, its Tailscale address. Link traffic is plain HTTP on the LAN. No IPv6. A bridge connected by
   link whose address changes (DHCP) needs a new link or a re-add. The list is read every 30 s while its view is open
-  and every 2 min otherwise; nothing is pushed.
+  (or the library is filtered to it) and every 2 min otherwise; nothing is pushed. Their lists are merged into the library's
+  views in memory only (`js/sources.js`): one entry per torrent (this device's copy first, then the bridge connected first),
+  a quiet badge on items with no copy here, a filter (all, this device, each bridge) that starts at all on every load. Nothing
+  from another bridge is stored, peeked, looked up or given to plugins until the user opens it or presses add to library.
+  A list that stops answering stays merged; a revoked or removed one leaves at once. The merge, the filter, search, opening,
+  adding, 502 and 403 answers, a reload and 390 px were run in headless Chrome against a stand-in bridge in Node only.
 * Bridges nearby (`nearby.rs`, `js/nearby.js`, `js/qr.js`): unit-tested, ask → allow → sealed list in process on 127.0.0.1, and the
   page in headless Chrome against a fake bridge. Never run: any of it between two real bridges or on a real
   network, so also not the broadcast and its 1.5 s window, the firewall prompt on Windows (one is expected for TCP and

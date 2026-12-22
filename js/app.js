@@ -22,7 +22,8 @@ import { KEY as PAIRING_KEY, library as bridgeLibrary, onLibrary } from './bridg
 import { openIdb } from './idb.js'
 import { MANIFEST } from './db.js'
 import { createSync, syncLine, arrivedText } from './sync.js'
-import { group as groupHits, whyText, HINT, cap, rowsFor } from './search.js'
+import { group as groupHits, whyText, HINT, cap, rowsFor, createIndex } from './search.js'
+import { ALL, merge as mergeSources, sourceList, anyListed, findRemote, normalFilter, itemOrigin, badgeOf, canAct, localFirst, addedMs, mergeHits } from './sources.js'
 import { isEmpty as emptyQuery } from './query.js'
 import {
   fileState, fileWords, fileActions, rowKey, controlsFor, CONTROLS_TEXT, torrentSummary, torrentActions, MARK_LABEL, haveSpans,
@@ -787,10 +788,94 @@ const REFRESH_VIEWS = new Set([...SECTION_VIEWS, 'search'])
 let catalog = null
 let catalogRev = -1
 const BI = { info: null, rev: 0, timer: null, drawn: 0 } // what was looked up about audiobooks (bookinfo.js)
-function cat () {
+// The library's own catalog: playback, edits, lookups and the peek queue use only this one.
+function localCat () {
   const rev = lib.revision() + ':' + PL.rev + ':' + BI.rev
   if (catalogRev !== rev) { catalog = buildCatalog(lib.all(), { skip: claimSkip(), info: id => BI.info?.get(id) }); catalogRev = rev }
   return catalog
+}
+// What the views show: the library merged with other bridges' lists, through the filter (sources.js).
+let shownCat = null
+let shownRev = ''
+function cat () {
+  const m = merged()
+  if (!m.origin) return localCat()
+  const rev = SRC.key + ':' + PL.rev + ':' + BI.rev
+  if (shownRev !== rev) { shownCat = localFirst(buildCatalog(m.entries, { skip: claimSkip(), info: id => BI.info?.get(id) }), m.origin); shownRev = rev }
+  return shownCat
+}
+
+/* ---- other bridges' lists in the library's views (sources.js) ---- */
+// Memory only (rule 5): a remote entry is never handed to library.js, the peek queue, lookups or plugins,
+// and the filter starts at ALL on every load. Opening a remote item adds it (adoptRemote, openFromRemote).
+const SRC = { filter: ALL, rev: 0, merged: null, key: null, index: null, indexKey: null }
+const listingIds = new WeakMap()
+let listingSeq = 0
+const listingId = l => { if (!l) return 0; if (!listingIds.has(l)) listingIds.set(l, ++listingSeq); return listingIds.get(l) }
+// every input of the merge, as one string: a list replaced, a state changed or a bridge gone changes it
+const sourcesSig = () => SRC.rev + '|' + SRC.filter + '|' + R.list.map(x => x.id + '=' + (R.status.get(x.id) || '') + '#' + listingId(R.listings.get(x.id))).join(',')
+function merged () {
+  const k = lib.revision() + '|' + sourcesSig()
+  if (SRC.key !== k) {
+    SRC.merged = mergeSources({ local: lib.all(), remotes: R.list, listings: R.listings, status: R.status, filter: SRC.filter })
+    SRC.key = k
+  }
+  return SRC.merged
+}
+const sourcesOf = () => ({ remotes: R.list, listings: R.listings, status: R.status })
+/** For the navigation: the filter's choices. [{ id, name, short, state, count, active }] */
+function librarySources () {
+  return sourceList({ ...sourcesOf(), filter: SRC.filter, localCount: lib.all().length, has: hh => lib.has(hh) })
+}
+/** Show one source (ALL, HERE or a bridge's id); anything else is ALL. */
+function setLibraryFilter (id) {
+  SRC.filter = normalFilter(id, R.list)
+  SRC.rev++
+  route()
+}
+// a torrent only another bridge has: nothing in the library to mark, edit, keep or share until it is added
+const acts = hh => canAct(merged().origin, hh)
+const remoteOnly = refs => !!refs?.length && !refs.some(r => acts(r.h))
+const nameOf = hh => lib.get(hh)?.n || merged().byHash?.get(hh)?.n || ''
+// Opening adds it, as the bridge's own page does: name, trackers and file list (openFromRemote).
+function adoptRemote (hh) {
+  if (lib.has(hh)) return
+  const e = findRemote(hh, sourcesOf())
+  if (e) openFromRemote(e)
+}
+function addRemote (refs) {
+  const hs = [...new Set(refs.map(r => r.h))].filter(hh => !lib.has(hh))
+  for (const hh of hs) adoptRemote(hh)
+  toast(hs.length > 1 ? `Added ${plural(hs.length, 'torrent')} to the library` : 'Added to the library')
+}
+const addButton = (refs, cls = 'btn sec') => h('button', { class: cls, type: 'button', data: { k: 'adopt' }, onclick: () => addRemote(refs) }, 'add to library')
+// the quiet word on a tile whose files are all on another bridge
+function badgeFor (item) {
+  const m = merged()
+  return m.origin ? badgeOf(itemOrigin(item, m.origin), new Map(R.list.map(x => [x.id, x.name]))) : ''
+}
+// search over the remote-only entries: an index of their own, rebuilt when the merge changes
+function remoteHits (q) {
+  const m = merged()
+  if (!m.remote?.size) return []
+  if (SRC.indexKey !== SRC.key) { SRC.index = createIndex(); for (const e of m.remote.values()) SRC.index.put(e); SRC.indexKey = SRC.key }
+  return SRC.index.run(q, { disk: refMark })
+}
+const BAR_VIEWS = new Set(['home', 'movies', 'shows', 'music', 'audiobooks', 'search'])
+const SOURCE_TIP = { [ALL]: 'This device and every other bridge', here: 'Only this device’s library' }
+// The minimal filter control: one row of text choices, only while some bridge's list is merged.
+function sourceBar () {
+  if (!BAR_VIEWS.has(parseRoute(location.hash).view)) return null
+  if (!anyListed(sourcesOf()) && normalFilter(SRC.filter, R.list) === ALL) return null
+  const truncated = merged().truncated
+  return h('div', { class: 'srcbar', role: 'group', 'aria-label': 'Whose library' },
+    librarySources().map(s => {
+      const off = PIVOT_OFF.has(s.state)
+      const words = SOURCE_TIP[s.id] || `${s.name}: ${stateWords(s.state, { count: s.count }).row}`
+      return h('button', { type: 'button', class: 'src' + (off ? ' off' : ''), 'aria-pressed': s.active ? 'true' : 'false', title: words, data: { k: 'src:' + s.id }, onclick: () => { setLibraryFilter(s.id); $(`#subnav [data-k="${CSS.escape('src:' + s.id)}"]`)?.focus() } },
+        s.short, off && !s.active && h('span', { class: 'sr' }, ', ' + stateWords(s.state).row), off && s.active && h('span', { class: 'srcnote' }, stateWords(s.state).row))
+    }),
+    truncated && h('span', { class: 'srcnote', title: 'Other bridges list more than this page shows at once' }, 'some left out'))
 }
 
 function renderTabs (r) {
@@ -836,12 +921,14 @@ $('#tabs').addEventListener('wheel', ev => {
 // Sub-pivots under the pivots, plus an optional sort <select> on the right.
 function renderSubnav (links, sort) {
   const nav = $('#subnav')
-  if (!links && !sort) { nav.hidden = true; nav.replaceChildren(); return }
+  const bar = sourceBar()
+  if (!links && !sort && !bar) { nav.hidden = true; nav.replaceChildren(); return }
   nav.hidden = false
   nav.replaceChildren(...[
     ...(links || []).map(l => h('a', { href: l.href, 'aria-current': l.on ? 'page' : null }, l.label)),
     sort && h('select', { 'aria-label': 'Sort by', onchange: ev => { location.hash = sort.href(ev.target.value) } },
-      sort.options.map(o => h('option', { value: o, selected: o === sort.value }, SORT_LABEL[o])))
+      sort.options.map(o => h('option', { value: o, selected: o === sort.value }, SORT_LABEL[o]))),
+    bar
   ].filter(Boolean))
 }
 
@@ -915,6 +1002,7 @@ function markNowPlaying () {
 
 // Videos open in the theater through the torrent route; S.from brings the user back here.
 function playRef (ref, { fromStart = false } = {}) {
+  adoptRemote(ref.h) // from another bridge's list: playing adds it to the library first
   const f = lib.get(ref.h)?.files?.[ref.i]
   if (fromStart) S.start.set(key(ref.h, ref.i), 0)
   if (f?.m.kind === 'audio') return openFile(ref.h, ref.i)
@@ -941,6 +1029,7 @@ const shelf = (label, kids, { more, sq } = {}) => h('section', { class: 'shelf' 
 // readers only, as on the files tiles.
 // disk: 'kept' | 'cached' | null, from the bridge (the file plays with no peers)
 function mediaTile ({ link, title, sub, th, seed, sq, progress, unwatched, k, onclick, disk, ph }) {
+  if (ph && !acts(ph)) ph = null // only the library's torrents are read inside (peek)
   const art = artProps(th, seed)
   if (!th && ph) art.data = { ...art.data, ph } // no picture yet: on screen, it is read first (peek)
   return h('div', { class: 'tile' + (sq ? ' sq' : '') },
@@ -956,11 +1045,11 @@ function mediaTile ({ link, title, sub, th, seed, sq, progress, unwatched, k, on
 const firstPart = item => item.versions?.[0]?.parts?.[0]
 const hashOf = item => item.refs?.[0]?.h || firstPart(item)?.h
 const itemMark = item => { const r = firstPart(item); return r ? refMark(r.h, r.i) : null }
-const movieTile = mv => mediaTile({ link: href.movie(mv.id), title: mv.title, sub: [movieTileLine(mv), mv.edition].filter(Boolean).join(' · '), th: mv.th, seed: mv.id, unwatched: !mv.watched, disk: itemMark(mv), ph: hashOf(mv) })
-const showTile = s => mediaTile({ link: href.show(s.id), title: s.title, sub: showLine(s) + (s.counts.unwatched && !s.watched ? ` · ${s.counts.unwatched} unwatched` : ''), th: s.th, seed: s.id, ph: hashOf(s) })
-const albumTile = (al, sq = true) => mediaTile({ link: href.album(al.artistId, al.id), title: al.title, sub: [al.artist, al.year].filter(Boolean).join(' · '), th: al.th, seed: al.id, sq, ph: hashOf(al) })
+const movieTile = mv => mediaTile({ link: href.movie(mv.id), title: mv.title, sub: [movieTileLine(mv), mv.edition, badgeFor(mv)].filter(Boolean).join(' · '), th: mv.th, seed: mv.id, unwatched: !mv.watched, disk: itemMark(mv), ph: hashOf(mv) })
+const showTile = s => mediaTile({ link: href.show(s.id), title: s.title, sub: [showLine(s) + (s.counts.unwatched && !s.watched ? ` · ${s.counts.unwatched} unwatched` : ''), badgeFor(s)].filter(Boolean).join(' · '), th: s.th, seed: s.id, ph: hashOf(s) })
+const albumTile = (al, sq = true) => mediaTile({ link: href.album(al.artistId, al.id), title: al.title, sub: [al.artist, al.year, badgeFor(al)].filter(Boolean).join(' · '), th: al.th, seed: al.id, sq, ph: hashOf(al) })
 const artistTile = a => mediaTile({ link: href.artist(a.id), title: a.name, sub: plural(a.albums.length, 'album'), th: a.th, seed: a.id, sq: true })
-const bookTile = (b, sq = true) => mediaTile({ link: href.book(b.id), title: b.title, sub: bookTileLine(b), th: b.th, seed: b.id, sq, progress: b.progress.started && !b.progress.finished ? b.progress.done : null, disk: itemMark(b), ph: hashOf(b) })
+const bookTile = (b, sq = true) => mediaTile({ link: href.book(b.id), title: b.title, sub: [bookTileLine(b), badgeFor(b)].filter(Boolean).join(' · '), th: b.th, seed: b.id, sq, progress: b.progress.started && !b.progress.finished ? b.progress.done : null, disk: itemMark(b), ph: hashOf(b) })
 
 /* ---- home ---- */
 
@@ -970,7 +1059,7 @@ function homeView (c, items) {
   if (notice === 'required') return [bridgePanel('required')]
   const iosInstall = installState() === 'ios' && INSTALL_TEXT.ios
   const quiet = (notice === 'ios' || iosInstall) && h('p', { class: 'quietline' }, [notice === 'ios' && NOTICE_TEXT.ios, iosInstall].filter(Boolean).join(' '))
-  if (!items.length) {
+  if (!items.length && !merged().remote.size) {
     return [h('section', { class: 'welcome' }, openForm(), quiet,
       h('p', { class: 'hint' }, 'Drop a .torrent anywhere · ',
         h('button', { class: 'link', type: 'button', onclick: chooseFile }, 'choose file'), ' · ',
@@ -986,7 +1075,7 @@ function homeView (c, items) {
     played.length > 0 && shelf('recently played', played.map(al => albumTile(al)), { sq: true })
   ].filter(Boolean)
   // Nothing from the catalog yet (file lists still arriving, or no media): list the torrents.
-  if (!out.length) {
+  if (!out.length && items.length) {
     const recent = items.slice(0, 12)
     out.push(shelf('recent', recent.map(tile), { more: items.length > recent.length && h('a', { class: 'link more', href: href.list('files') }, 'all files') }))
   }
@@ -1070,7 +1159,11 @@ function searchView (text) {
   const { q, hits } = lib.search(text, { disk: refMark })
   if (emptyQuery(q)) return [h('h1', { class: 'sr' }, 'search'), hint]
   const providers = providerSections(text) // plugins' own sections: filled in as they answer, never waited for
-  const g = groupHits(cat(), hits, hh => lib.get(hh), q.sort)
+  // other bridges' lists answer too; an entry outside the filter is no hit (byHash: what the merge shows)
+  const m = merged()
+  const g = m.origin
+    ? groupHits(cat(), mergeHits(hits, remoteHits(q)), hh => m.byHash.get(hh), q.sort)
+    : groupHits(cat(), hits, hh => lib.get(hh), q.sort)
   const status = h('p', { class: 'sr', role: 'status' }, g.total ? plural(g.total, 'result') : 'No results')
   if (!g.total) return [h('h1', { class: 'sr' }, 'search'), status, empty('Nothing in the library matches.'), ...providers, hint]
   const more = n => n > 0 && h('p', { class: 'quietline' }, `${n} more: narrow the search to see them`)
@@ -1107,7 +1200,7 @@ function searchFileRow (x) {
     h('div', { class: 'ficon ' + (k || ''), ...artProps(f ? f.th : e.th) }, icon(k in { video: 1, audio: 1, image: 1, text: 1 } ? k : f ? 'file' : 'folder')),
     h('div', { class: 'rmain' },
       h('a', { class: 'rt', href: link, onclick: rememberOrigin, data: { k: 's:' + e.h.slice(0, 12) + ':' + x.i } }, name),
-      h('div', { class: 'rs' }, f && e.n && h('span', {}, e.n), h('span', {}, fmtBytes(f ? f.l : e.size || 0)), f && diskChip(e.h, x.i)),
+      h('div', { class: 'rs' }, f && e.n && h('span', {}, e.n), h('span', {}, fmtBytes(f ? f.l : e.size || 0)), !acts(e.h) && h('span', {}, badgeFor({ refs: [{ h: e.h }] })), f && diskChip(e.h, x.i)),
       why(x.why)))
 }
 const why = w => w?.length ? h('div', { class: 'why' }, whyText(w)) : null
@@ -1253,8 +1346,8 @@ function otherRow (o) {
     h('div', { class: 'ficon video', ...artProps(o.th) }, !o.th && icon('video')),
     h('div', { class: 'rmain' },
       h('a', { class: 'rt', href: href.torrent(o.ref.h, o.ref.i), onclick: rememberOrigin, data: { k: 'o:' + o.id } }, o.title),
-      h('div', { class: 'rs' }, h('span', {}, fmtBytes(o.size)), lib.get(o.ref.h)?.n && h('span', {}, lib.get(o.ref.h).n), diskChip(o.ref.h, o.ref.i))),
-    h('div', { class: 'ract' }, ib('edit', 'Identify ' + o.title, () => identify(o.ref), { tip: 'Identify', data: { k: 'id:' + o.id } })))
+      h('div', { class: 'rs' }, h('span', {}, fmtBytes(o.size)), nameOf(o.ref.h) && h('span', {}, nameOf(o.ref.h)), !acts(o.ref.h) && h('span', {}, badgeFor(o)), diskChip(o.ref.h, o.ref.i))),
+    h('div', { class: 'ract' }, acts(o.ref.h) && ib('edit', 'Identify ' + o.title, () => identify(o.ref), { tip: 'Identify', data: { k: 'id:' + o.id } })))
 }
 
 function notFound (what, back) {
@@ -1288,9 +1381,10 @@ function movieView (c, id) {
         h('div', { class: 'actions' },
           h('button', { class: 'btn', type: 'button', data: { k: 'play' }, onclick: () => playRef(first, { fromStart: true }) }, [icon('play'), 'play']),
           resume && h('button', { class: 'btn sec', type: 'button', data: { k: 'resume' }, onclick: () => playRef(p.ref) }, 'resume ' + fmtTime(p.t)),
-          h('button', { class: 'btn sec', type: 'button', data: { k: 'share' }, onclick: () => openShare(first.h, first.i) }, [icon('share'), 'share']),
-          h('button', { class: 'btn sec', type: 'button', data: { k: 'watched' }, onclick: () => setWatchedAll(allParts(mv), !mv.watched) }, mv.watched ? 'mark unwatched' : 'mark watched'),
-          h('button', { class: 'btn sec', type: 'button', data: { k: 'identify' }, onclick: () => identify(first) }, 'edit')))),
+          remoteOnly(mv.refs) ? addButton(mv.refs) : [
+            h('button', { class: 'btn sec', type: 'button', data: { k: 'share' }, onclick: () => openShare(first.h, first.i) }, [icon('share'), 'share']),
+            h('button', { class: 'btn sec', type: 'button', data: { k: 'watched' }, onclick: () => setWatchedAll(allParts(mv), !mv.watched) }, mv.watched ? 'mark unwatched' : 'mark watched'),
+            h('button', { class: 'btn sec', type: 'button', data: { k: 'identify' }, onclick: () => identify(first) }, 'edit')]))),
     mv.versions.length > 1 && section('versions', mv.versions.map((ver, n) => versionRow(ver, n))),
     mv.extras.length > 0 && section('extras', mv.extras.map(extraRow)),
     subs.length > 0 && h('section', { class: 'dsec' }, h('h2', {}, 'subtitles'),
@@ -1306,14 +1400,15 @@ function versionRow (ver, n) {
     h('div', { class: 'ficon video' }, icon('video')),
     h('div', { class: 'rmain' },
       h('a', { class: 'rt', href: href.torrent(r.h, r.i), onclick: rememberOrigin, data: { k: 'v:' + key(r.h, r.i) } }, label),
-      h('div', { class: 'rs' }, h('span', {}, fmtBytes(ver.size)), ver.parts.length > 1 && h('span', {}, plural(ver.parts.length, 'part')), n === 0 && h('span', {}, 'default'), h('span', {}, lib.get(r.h)?.n || ''), diskChip(r.h, r.i))),
-    h('div', { class: 'ract' },
-      ib('link', 'Share ' + label, () => openShare(r.h, r.i), { tip: 'Share link' }),
-      ib('download', 'Download ' + label, () => saveFile(r.h, r.i), { tip: 'Download' })))
+      h('div', { class: 'rs' }, h('span', {}, fmtBytes(ver.size)), ver.parts.length > 1 && h('span', {}, plural(ver.parts.length, 'part')), n === 0 && h('span', {}, 'default'), h('span', {}, nameOf(r.h)), !acts(r.h) && h('span', {}, badgeFor({ refs: ver.parts })), diskChip(r.h, r.i))),
+    h('div', { class: 'ract' }, acts(r.h)
+      ? [ib('link', 'Share ' + label, () => openShare(r.h, r.i), { tip: 'Share link' }),
+          ib('download', 'Download ' + label, () => saveFile(r.h, r.i), { tip: 'Download' })]
+      : addButton(ver.parts, 'btn sec sm')))
 }
 
 function extraRow (x) {
-  const f = lib.get(x.ref.h)?.files?.[x.ref.i]
+  const f = (lib.get(x.ref.h) || merged().byHash?.get(x.ref.h))?.files?.[x.ref.i]
   return h('div', { class: 'row', data: { ref: key(x.ref.h, x.ref.i) } },
     h('div', { class: 'ficon video', ...artProps(f?.th) }, !f?.th && icon('video')),
     h('div', { class: 'rmain' },
@@ -1324,12 +1419,12 @@ function extraRow (x) {
 function sourceSection (refs) {
   const hashes = [...new Set(refs.map(r => r.h))]
   return section('source', hashes.map(hh => {
-    const e = lib.get(hh)
+    const e = lib.get(hh) || merged().byHash?.get(hh)
     return h('div', { class: 'row' },
       h('div', { class: 'ficon' }, icon('folder')),
       h('div', { class: 'rmain' },
         h('a', { class: 'rt', href: href.torrent(hh) }, e?.n || hh.slice(0, 12)),
-        h('div', { class: 'rs' }, e?.size && h('span', {}, fmtBytes(e.size)), h('span', { class: 'mono' }, hh.slice(0, 12)))))
+        h('div', { class: 'rs' }, e?.size && h('span', {}, fmtBytes(e.size)), h('span', { class: 'mono' }, hh.slice(0, 12)), !acts(hh) && h('span', {}, 'on ' + badgeFor({ refs: [{ h: hh }] })))))
   }))
 }
 
@@ -1371,7 +1466,7 @@ function showView (c, id, season) {
         h('p', { class: 'small' }, showLine(s) + (s.counts.unwatched && !s.watched ? ` · ${s.counts.unwatched} unwatched` : '')),
         h('div', { class: 'actions' },
           target && h('button', { class: 'btn', type: 'button', data: { k: 'play' }, onclick: () => playRef(target) }, [icon('play'), playLabel]),
-          h('button', { class: 'btn sec', type: 'button', data: { k: 'watched' }, onclick: () => setWatchedAll(s.episodes.flatMap(allParts), !s.watched) }, s.watched ? 'mark unwatched' : 'mark watched')))),
+          remoteOnly(s.refs) ? addButton(s.refs) : h('button', { class: 'btn sec', type: 'button', data: { k: 'watched' }, onclick: () => setWatchedAll(s.episodes.flatMap(allParts), !s.watched) }, s.watched ? 'mark unwatched' : 'mark watched')))),
     cur && section(seasonLabel(s, cur.n), cur.episodes.map(ep => episodeRow(s, ep))),
     s.extras.length > 0 && section('extras', s.extras.map(extraRow)),
     sourceSection(s.refs)
@@ -1394,7 +1489,7 @@ function episodeRow (s, ep) {
         ep.versions.length > 1 && h('span', {}, plural(ep.versions.length, 'version')),
         ep.watched ? h('span', { class: 'tick' }, icon('check'), ' watched') : p && h('span', {}, fmtRemaining(p.t, p.d)),
         diskChip(r.h, r.i))),
-    h('div', { class: 'ract' },
+    acts(r.h) && h('div', { class: 'ract' },
       ib(ep.watched ? 'check' : 'circle', (ep.watched ? 'Mark unwatched: ' : 'Mark watched: ') + title, () => setWatchedAll(allParts(ep), !ep.watched), { tip: ep.watched ? 'Mark unwatched' : 'Mark watched', cls: ep.watched ? 'on' : '', data: { k: 'w:' + ep.id } }),
       ib('edit', 'Identify ' + title, () => identify(v.parts[0]), { tip: 'Identify', data: { k: 'id:' + ep.id } })),
     bar > 0 && h('div', { class: 'bar' }, h('i', { style: { width: (bar * 100).toFixed(1) + '%' } })))
@@ -1437,8 +1532,9 @@ function albumView (c, id) {
         h('p', { class: 'small' }, albumLine(al)),
         h('div', { class: 'actions' },
           first && h('button', { class: 'btn', type: 'button', data: { k: 'play' }, onclick: () => playRef(first, { fromStart: true }) }, [icon('play'), 'play']),
-          first && h('button', { class: 'btn sec', type: 'button', data: { k: 'share' }, onclick: () => openShare(first.h, null) }, [icon('share'), 'share']),
-          first && h('button', { class: 'btn sec', type: 'button', data: { k: 'identify' }, onclick: () => identifyAudio(al.refs, { type: 'track', title: al.title, author: al.artist }) }, 'edit')))),
+          first && remoteOnly(al.refs) && addButton(al.refs),
+          first && !remoteOnly(al.refs) && h('button', { class: 'btn sec', type: 'button', data: { k: 'share' }, onclick: () => openShare(first.h, null) }, [icon('share'), 'share']),
+          first && !remoteOnly(al.refs) && h('button', { class: 'btn sec', type: 'button', data: { k: 'identify' }, onclick: () => identifyAudio(al.refs, { type: 'track', title: al.title, author: al.artist }) }, 'edit')))),
     ...al.discs.map(d => section(al.discs.length > 1 && 'disc ' + d.n, d.tracks.map(t => trackRow(al, t))))
   ]
 }
@@ -1457,7 +1553,7 @@ function trackRow (al, t) {
 
 function booksView (c, query) {
   const st = listState('audiobooks', query)
-  const look = needLook(c.books)
+  const look = needLook(localCat().books) // the library's own books: one only another bridge has cannot be edited
   const tabs = st.tabs.filter(t => t === st.tab || (t === 'series' ? c.books.some(b => b.series) : t === 'look' ? look.length : true))
   const grouped = st.tab === 'authors' || st.tab === 'series' || st.tab === 'look' // in order already: nothing to sort by
   listNav('audiobooks', { ...st, tabs, sorts: grouped ? [] : st.sorts }, { look: look.length ? 'needs a look · ' + look.length : 'needs a look' })
@@ -1486,7 +1582,7 @@ function booksView (c, query) {
 function bookView (c, id) {
   const b = find(c, 'book', id)
   if (!b) return notFound('audiobook', { href: href.list('audiobooks'), label: 'audiobooks' })
-  BI.info?.first(b.id)
+  if (itemOrigin(b, merged().origin).here) BI.info?.first(b.id) // a book only another bridge has is never looked up
   const p = b.progress
   const heard = heardLine(b)
   const summary = b.about?.summary || b.info?.summary
@@ -1514,9 +1610,10 @@ function bookView (c, id) {
               [icon('play'), here ? 'resume' : going ? ['resume', fmtTime(bookTime(b.chapters, place.at, place.t) ?? NaN)].filter(x => x !== '0:00').join(' ') : p.finished ? 'listen again' : 'play']),
           awake != null && awake !== false && h('button', { class: 'btn sec', type: 'button', data: { k: 'awake' }, title: 'Where you were when the sleep timer stopped it: the last time you used a control', onclick: () => { forgetAwake(b); const w = placeAt(b.chapters, awake); playBookAt(b.chapters, w.at, w.t) } }, 'back to ' + fmtTime(awake)),
           going && h('button', { class: 'btn sec', type: 'button', data: { k: 'restart' }, onclick: () => playBook(b, { fromStart: true }) }, 'start over'),
-          h('button', { class: 'btn sec', type: 'button', data: { k: 'share' }, onclick: () => openShare(b.chapters[0].ref.h, null) }, [icon('share'), 'share']),
-          h('button', { class: 'btn sec', type: 'button', data: { k: 'watched' }, onclick: () => setWatchedAll(b.chapters.map(x => x.ref), !p.finished) }, p.finished ? 'mark unfinished' : 'mark finished'),
-          h('button', { class: 'btn sec', type: 'button', data: { k: 'identify' }, onclick: () => identifyAudio(b.refs, { ...b, type: 'chapter', author: b.author === UNKNOWN_AUTHOR ? '' : b.author }, b) }, 'edit'),
+          remoteOnly(b.refs) ? addButton(b.refs) : [
+            h('button', { class: 'btn sec', type: 'button', data: { k: 'share' }, onclick: () => openShare(b.chapters[0].ref.h, null) }, [icon('share'), 'share']),
+            h('button', { class: 'btn sec', type: 'button', data: { k: 'watched' }, onclick: () => setWatchedAll(b.chapters.map(x => x.ref), !p.finished) }, p.finished ? 'mark unfinished' : 'mark finished'),
+            h('button', { class: 'btn sec', type: 'button', data: { k: 'identify' }, onclick: () => identifyAudio(b.refs, { ...b, type: 'chapter', author: b.author === UNKNOWN_AUTHOR ? '' : b.author }, b) }, 'edit')],
           h('label', { class: 'speed' }, 'speed ', h('select', { class: 'rate', 'aria-label': 'Audiobook speed', data: { k: 'speed' }, onchange: ev => setBookRate(+ev.target.value) },
             rateChoices(bookRate(), BOOK_RATES).map(r => h('option', { value: String(r), selected: r === bookRate() || null }, r + '×'))))))),
     next && h('p', { class: 'nextin' }, 'next in ' + b.series + ': ', h('a', { class: 'link', href: href.book(next.id) }, next.title), ' · book ' + next.seriesIndex),
@@ -1565,7 +1662,7 @@ function recordingRow (v) {
     h('div', { class: 'ficon audio' }, icon('audio')),
     h('div', { class: 'rmain' },
       h('button', { class: 'rt', type: 'button', data: { k: 'r:' + key(r.h, r.i) }, onclick: () => { const { at, t } = resumePlace(v.chapters); playBookAt(v.chapters, at, t) } }, recordingLine(v)),
-      h('div', { class: 'rs' }, h('span', {}, fmtBytes(v.size)), h('span', {}, lib.get(r.h)?.n || ''))))
+      h('div', { class: 'rs' }, h('span', {}, fmtBytes(v.size)), h('span', {}, nameOf(r.h)), !acts(r.h) && h('span', {}, badgeFor({ refs: v.parts })))))
 }
 
 // Music or audiobook, and whose: said once for every file of the album or book. A corrected author goes to
@@ -1580,7 +1677,7 @@ function identifyAudio (refs, cur, book = null, { stay = false, then = null } = 
     field('series', 'series', cur.series), field('number', 'seriesIndex', cur.seriesIndex, { inputmode: 'decimal' }), field('year', 'year', cur.year, { inputmode: 'numeric' }))
   // a corrected author may be wrong on the torrent's other books too: offered, ticked, never forced
   const ownAuthor = r => Object.hasOwn(lib.get(r.h)?.ov?.[r.i] || {}, 'author')
-  const pool = book ? sameAuthorBooks(cat().books, book, { own: ownAuthor }).length : 0
+  const pool = book ? sameAuthorBooks(localCat().books, book, { own: ownAuthor }).length : 0
   const spread = pool > 0 && h('input', { type: 'checkbox', name: 'spread', checked: true })
   const spreadRow = spread && h('label', { class: 'opt' }, spread,
     `if the author changes, also set it on ${pool === 1 ? 'the other book' : 'the ' + pool + ' other books'} from this torrent that had the same one`)
@@ -1590,7 +1687,7 @@ function identifyAudio (refs, cur, book = null, { stay = false, then = null } = 
   const num = v => v.trim() === '' || isNaN(+v) ? '' : +v
   const apply = ov => {
     const others = book && spread?.checked && ov?.type === 'chapter'
-      ? sameAuthorBooks(cat().books, book, { author: ov.author, own: ownAuthor })
+      ? sameAuthorBooks(localCat().books, book, { author: ov.author, own: ownAuthor })
       : []
     lib.setOverrides(refs, ov)
     if (others.length) lib.mergeOverrides(others.flatMap(x => x.refs), { type: 'chapter', author: ov.author })
@@ -1665,6 +1762,7 @@ function showTorrent (hash, idx) {
   const same = V.hash === hash && S.cur === hash
   S.cur = hash
   gc()
+  adoptRemote(hash) // with its name, trackers and file list, not as a bare hash
   if (!lib.has(hash)) lib.upsert(hash, {})
   lib.touch(hash)
   if (!same) renderTorrent()
@@ -1907,6 +2005,7 @@ function updateRowDisk (hash, idx, r, fs) {
 /* ----------------------------------------------------------------- playback */
 
 async function openFile (hash, idx) {
+  adoptRemote(hash)
   const e = lib.get(hash)
   const known = e?.files?.[idx]
   if (known?.m.kind === 'video' || known?.m.kind === 'image' || known?.m.kind === 'text') openTheater(hash, idx)
@@ -2182,7 +2281,7 @@ function drawStrip (mine) {
 
 // Previous/next in catalog order: the next episode may be in another torrent, the next track on
 // another disc. Files outside the catalog step through their own torrent.
-const around = (hash, idx) => neighbors(cat(), { h: hash, i: idx })
+const around = (hash, idx) => neighbors(localCat(), { h: hash, i: idx })
 function syncStep () {
   if (!tv) return
   const { prev, next } = around(tv.hash, tv.idx)
@@ -2560,7 +2659,7 @@ addEventListener('keydown', e => {
 
 // The book a file belongs to, as it plays: the recording holding the file, and where in it that is.
 function bookAt (hash, idx) {
-  const hit = cat().byRef.get(key(hash, idx))
+  const hit = localCat().byRef.get(key(hash, idx))
   if (hit?.kind !== 'book') return null
   const { chapters, marks } = versionFor(hit.item, { h: hash, i: idx })
   const at = chapters.findIndex(c => c.ref.h === hash && c.ref.i === idx)
@@ -2588,6 +2687,7 @@ function playBook (b, { fromStart = false } = {}) {
 // t seconds into file `at`. hold: moving through a paused book leaves it paused.
 function playBookAt (chapters, at, t, { hold = false } = {}) {
   const { ref } = chapters[at]
+  adoptRemote(ref.h) // before its place is kept: the library has nowhere to keep it otherwise
   const k = key(ref.h, ref.i)
   if (isPlaying(ref) && audio.readyState) {
     audio.currentTime = Math.min(t, Math.max(0, audio.duration - 1))
@@ -2647,7 +2747,7 @@ function resumeDock () {
 }
 const toggleDock = () => { if (audio.paused) resumeDock(); else audio.pause() }
 // On the way to another file of the same book. A different book still connecting does not stop this one's saves.
-const goingWithin = () => !!S.going && cat().byRef.get(S.going)?.item?.id === dk.book.b.id
+const goingWithin = () => !!S.going && localCat().byRef.get(S.going)?.item?.id === dk.book.b.id
 // Where the listener is, kept at once when it matters (a pause, a jump, the page going away) and every
 // few seconds in between. A place that did not change is not kept again: its new stamp would pass a
 // page left paused for a day off as newer than what was heard since on another device.
@@ -2726,8 +2826,8 @@ function chapterMenu () {
 function bookOver () {
   const { b } = dk.book
   forgetAwake()
-  const done = find(cat(), 'book', b.id) || b
-  const next = nextInSeries(cat().books, done)
+  const done = find(localCat(), 'book', b.id) || b
+  const next = nextInSeries(localCat().books, done)
   stopAudio()
   if (!next) return
   S.over = { b: done, next }
@@ -2740,7 +2840,7 @@ function drawOver () {
     h('div', { class: 'ficon audio', ...artProps(b.th, b.id) }, !b.th && icon('audio')),
     h('div', { class: 'info' }, h('div', { class: 'tt' }, h('a', { href: href.book(b.id) }, b.title)), h('div', { class: 'ar' }, 'finished')),
     h('div', { class: 'ctl' },
-      h('button', { class: 'btn sec nextbook', type: 'button', onclick: () => { S.over = null; playBook(find(cat(), 'book', next.id) || next) } }, icon('play'), h('span', {}, `next: ${next.title} · book ${next.seriesIndex}`)),
+      h('button', { class: 'btn sec nextbook', type: 'button', onclick: () => { S.over = null; playBook(find(localCat(), 'book', next.id) || next) } }, icon('play'), h('span', {}, `next: ${next.title} · book ${next.seriesIndex}`)),
       ib('close', 'Close', close)))
   dock.classList.remove('book')
   dock.hidden = false
@@ -3060,7 +3160,7 @@ function syncPlayIcon () {
 // A file a plugin's media type claimed is not in the catalog: step through its torrent's audio instead.
 function aroundPlaying (hash, idx) {
   // one file of its own in the catalog (a book in one m4b) has no neighbours: that is the answer
-  if (cat().byRef.has(key(hash, idx))) return around(hash, idx)
+  if (localCat().byRef.has(key(hash, idx))) return around(hash, idx)
   const e = lib.get(hash)
   return { prev: nextInTorrent(e, idx, -1, cmpRef), next: nextInTorrent(e, idx, 1, cmpRef) }
 }
@@ -3488,7 +3588,7 @@ function wantInfo () {
   if (BI.timer || !BI.info || !infoOn()) return
   BI.timer = setTimeout(() => {
     BI.timer = null
-    const { books } = cat()
+    const { books } = localCat()
     BI.info.prune(new Set(books.map(b => b.id)))
     BI.info.want(books, { unknownAuthor: UNKNOWN_AUTHOR })
     const r = parseRoute(location.hash)
@@ -4399,28 +4499,39 @@ async function checkBridgeUpdate () {
 
 /* ---- other bridges: sharing this bridge's list (metadata only), and the bridges this one connects to ---- */
 // Every decision and word is in js/remotes.js. Everything here comes from this bridge at run time and
-// lives in memory only (rule 5: the page stores nothing about other bridges). A name, address or file
+// lives in memory only (rule 5: the page stores nothing about other bridges), also where the lists are
+// merged into the library's views (js/sources.js, SRC): only what the user opens or adds is stored. A name, address or file
 // name from another bridge is always text (h() children), never markup.
 const R = { list: [], loaded: false, listings: new Map(), status: new Map(), last: new Map(), asking: new Set(), share: null, shareAsking: false }
 const remotesKnown = () => engine.mode === 'bridge' && !!C.state && 'remotes' in C.state
 const remotesOn = () => remotesKnown() && !!C.state.remotes.available
 
 async function loadRemotes () {
-  if (!remotesOn()) { R.list = []; R.loaded = engine.mode === 'bridge' && !!C.state; drawTabs(parseRoute(location.hash)); return }
+  const was = sourcesSig()
+  if (!remotesOn()) { R.list = []; R.loaded = engine.mode === 'bridge' && !!C.state; drawTabs(parseRoute(location.hash)); sourcesMoved(was); return }
   try { R.list = await engine.remotes.list() } catch { /* keep what we had */ }
   R.loaded = true
   for (const id of [...R.listings.keys()]) if (!R.list.some(x => x.id === id)) { R.listings.delete(id); R.status.delete(id); R.last.delete(id) }
   drawTabs(parseRoute(location.hash))
+  sourcesMoved(was)
+}
+// A list arrived, changed or left: the library's views show it (merged, sources.js), unless the user is busy there.
+function sourcesMoved (was) {
+  if (sourcesSig() === was) return
+  const r = parseRoute(location.hash)
+  const calm = $('#modal').hidden && !(view.contains(document.activeElement) && document.activeElement.matches('input'))
+  if (calm && REFRESH_VIEWS.has(r.view)) refreshSection()
 }
 
 async function askListing (id) {
   if (R.asking.has(id)) return
   R.asking.add(id); R.last.set(id, Date.now())
+  const was = sourcesSig()
   try {
     const l = checkListing(await engine.remotes.listing(id, R.listings.get(id)?.etag))
     if (!l) R.status.set(id, 'bad')
     else {
-      if (!l.same) { l.entries = l.torrents.map(t => { const e = entryOf(t); lib.derive(e); return e }); R.listings.set(id, l) }
+      if (!l.same) { l.entries = l.torrents.map(t => { const e = entryOf(t); e.added = addedMs(e.added); lib.derive(e); return e }); R.listings.set(id, l) }
       R.status.set(id, 'online')
     }
   } catch (e) { R.status.set(id, statusOf({ status: e.status ?? 0, error: e.message })) }
@@ -4430,6 +4541,7 @@ async function askListing (id) {
   const calm = $('#modal').hidden && !(view.contains(document.activeElement) && document.activeElement.matches('input'))
   if (r.view === 'on' && r.id === id && calm) showRemote({ quiet: true })
   if (r.view === 'bridges' && calm) showBridges({ quiet: true })
+  sourcesMoved(was)
 }
 
 // Lists: at start, every 30 s while a bridge's view (or the bridges view) is open, every 2 min otherwise.
@@ -4437,7 +4549,7 @@ setInterval(() => {
   if (!remotesOn()) return
   const r = parseRoute(location.hash)
   for (const x of R.list) {
-    const watching = r.view === 'bridges' || (r.view === 'on' && r.id === x.id)
+    const watching = r.view === 'bridges' || (r.view === 'on' && r.id === x.id) || SRC.filter === x.id
     if (pollDue({ now: Date.now(), last: R.last.get(x.id) || 0, visible: !document.hidden, watching, busy: !!backgroundHold() })) askListing(x.id)
   }
 }, 3000)
@@ -5564,3 +5676,4 @@ if ('launchQueue' in window) {
 // expose for debugging
 window.__mote = { S, lib, engine, sync, tv: () => tv, peek: peekStats }
 if (navigator.webdriver) window.__mote.PL = PL // the plugin host only for automated browser checks
+if (navigator.webdriver) window.__mote.sources = { list: librarySources, filter: setLibraryFilter, ask: askListing } // likewise

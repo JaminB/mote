@@ -2,6 +2,12 @@ import { describe, it, expect } from 'vitest'
 import { build, find, refOf, defaultRef, collectionName, episodeOrder, applyOverride, UNKNOWN_SHOW } from '../js/catalog.js'
 import { sortTitle, slug } from '../js/naming.js'
 import { entry, GB } from './fixtures.js'
+import { merge, localFirst, itemOrigin, addedMs } from '../js/sources.js'
+import { entryOf } from '../js/remotes.js'
+import { derive } from '../js/library.js'
+
+const remotes = [{ id: 'r1', name: 'desk' }]
+const online = new Map([['r1', 'online']])
 
 describe('catalog: movies', () => {
   it('merges versions across torrents, best first', () => {
@@ -269,5 +275,39 @@ describe('catalog: plugin media types', () => {
     expect(claimed.albums.length).toBe(all.albums.length - 1)
     expect(claimed.movies.length).toBe(all.movies.length)
     expect(claimed.entries.has(book.h)).toBe(true) // still in files
+  })
+})
+
+describe('catalog: merged with other bridges’ lists (sources.js)', () => {
+  // a remote list as app.js keeps it: checked, made library-shaped, derived with the library's own code
+  const remoteEntry = t => { const x = entryOf(t); x.added = addedMs(x.added); derive(x); return x }
+  it('a film only on another bridge sits next to this device’s, play prefers the copy here', () => {
+    const local = [entry([['Nosferatu (1922) 720p.mkv', 2 * GB]], { added: 5000 })]
+    const theirs = [
+      remoteEntry({ infoHash: 'c'.repeat(40), name: 'Metropolis', added: 7, files: [{ path: 'Metropolis (1927) 1080p.mkv', length: 4 * GB }], trackers: [] }),
+      remoteEntry({ infoHash: 'd'.repeat(40), name: 'Nosferatu', added: 3, files: [{ path: 'Nosferatu (1922) 1080p.mkv', length: 6 * GB }], trackers: [] })
+    ]
+    const m = merge({ local, remotes, listings: new Map([['r1', { entries: theirs }]]), status: online })
+    const cat = localFirst(build(m.entries), m.origin)
+    expect(cat.movies.map(x => x.title).sort()).toEqual(['Metropolis', 'Nosferatu'])
+    const metro = cat.movies.find(x => x.title === 'Metropolis')
+    expect(metro.added).toBe(7000)
+    expect(itemOrigin(metro, m.origin)).toEqual({ here: false, from: ['r1'] })
+    const nos = cat.movies.find(x => x.title === 'Nosferatu')
+    expect(nos.versions).toHaveLength(2)
+    // the 1080p copy elsewhere would come first by quality; the one here plays
+    expect(nos.versions[0].parts[0].h).toBe(local[0].h)
+    expect(itemOrigin(nos, m.origin).here).toBe(true)
+  })
+  it('an episode elsewhere is another version of the same episode', () => {
+    const local = [entry(['Old Serial/Season 1/Old Serial - S01E01 - 480p.mkv'])]
+    const theirs = [remoteEntry({ infoHash: 'e'.repeat(40), name: 'Old Serial', files: [{ path: 'Old.Serial.S01E01.1080p.mkv', length: GB }, { path: 'Old.Serial.S01E02.1080p.mkv', length: GB }] })]
+    const m = merge({ local, remotes, listings: new Map([['r1', { entries: theirs }]]), status: online })
+    const cat = localFirst(build(m.entries), m.origin)
+    expect(cat.shows).toHaveLength(1)
+    const [e1, e2] = cat.shows[0].episodes
+    expect(e1.versions[0].parts[0].h).toBe(local[0].h)
+    expect(itemOrigin(e2, m.origin).here).toBe(false)
+    expect(localFirst(cat, null)).toBe(cat)
   })
 })
