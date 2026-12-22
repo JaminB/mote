@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   ALL, HERE, MERGE_LIMITS, counts, normalFilter, merge, sourceList, anyListed, findRemote, itemOrigin, badgeOf, canAct,
-  preferLocal, addedMs, mergeHits
+  sameKeys, addedMs, mergeHits
 } from '../js/sources.js'
 import { checkListing, entryOf } from '../js/remotes.js'
 
@@ -169,13 +169,15 @@ describe('sources: origin, badge, actions', () => {
     expect(canAct(origin, H(2))).toBe(false)
     expect(canAct(origin, H(9))).toBe(true)
   })
-  it('preferLocal: a version here goes first, the rest keep their order', () => {
-    const vs = [{ parts: [{ h: H(2) }], n: 'a' }, { parts: [{ h: H(3) }], n: 'b' }, { parts: [{ h: H(1) }], n: 'c' }]
-    expect(preferLocal(vs, origin).map(v => v.n)).toEqual(['c', 'a', 'b'])
-    expect(preferLocal(vs, null)).toBe(vs)
-    expect(preferLocal([{ n: 'x' }], origin).map(v => v.n)).toEqual(['x'])
-  })
-})
+  it('sameKeys: the same remote-only torrents, whatever the order or the objects', () => {
+    const a = new Map([[H(1), {}], [H(2), {}]])
+    expect(sameKeys(a, a)).toBe(true)
+    expect(sameKeys(a, new Map([[H(2), 1], [H(1), 2]]))).toBe(true)
+    expect(sameKeys(a, new Map([[H(1), 1]]))).toBe(false)
+    expect(sameKeys(a, new Map([[H(1), 1], [H(3), 1]]))).toBe(false)
+    expect(sameKeys(null, a)).toBe(false)
+    expect(sameKeys(a, undefined)).toBe(false)
+  })})
 
 describe('sources: addedMs and mergeHits', () => {
   it('seconds to ms; nothing is 0', () => {

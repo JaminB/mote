@@ -129,19 +129,15 @@ export function badgeOf (o, names) {
 /** May the library act on torrent h (watched, edit, keep, share)? Only for what is in the library. */
 export const canAct = (origin, h) => !origin || origin.get(h)?.here !== false
 
-/** Versions with a part here first, otherwise in their order (best first): play takes the copy here. */
-export function preferLocal (versions, origin) {
-  if (!origin) return versions
-  const here = v => (v.parts || []).some(p => canAct(origin, p.h))
-  return [...versions.filter(here), ...versions.filter(v => !here(v))]
-}
-
-/** preferLocal over a built catalog's movies and episodes, in place. */
-export function localFirst (cat, origin) {
-  if (!origin) return cat
-  for (const mv of cat.movies) mv.versions = preferLocal(mv.versions, origin)
-  for (const s of cat.shows) for (const ep of s.episodes) ep.versions = preferLocal(ep.versions, origin)
-  return cat
+/**
+ * Do two merges hold the same remote-only torrents? (Maps or Sets of hashes.) What is built from them alone,
+ * the search index over them, is kept while this holds: a progress save or a new picture here changes nothing there.
+ */
+export function sameKeys (a, b) {
+  if (a === b) return true
+  if (!a || !b || a.size !== b.size) return false
+  for (const k of a.keys()) if (!b.has(k)) return false
+  return true
 }
 
 /** Another bridge's `added` is Unix seconds; the library's is ms. */

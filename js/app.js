@@ -23,7 +23,7 @@ import { openIdb } from './idb.js'
 import { MANIFEST } from './db.js'
 import { createSync, syncLine, arrivedText } from './sync.js'
 import { group as groupHits, whyText, HINT, cap, rowsFor, createIndex } from './search.js'
-import { ALL, merge as mergeSources, sourceList, anyListed, findRemote, normalFilter, itemOrigin, badgeOf, canAct, localFirst, addedMs, mergeHits } from './sources.js'
+import { ALL, HERE, merge as mergeSources, sourceList, anyListed, findRemote, normalFilter, itemOrigin, badgeOf, canAct, sameKeys, addedMs, mergeHits } from './sources.js'
 import { isEmpty as emptyQuery } from './query.js'
 import {
   fileState, fileWords, fileActions, rowKey, controlsFor, CONTROLS_TEXT, torrentSummary, torrentActions, MARK_LABEL, haveSpans,
@@ -555,6 +555,7 @@ async function applyTags (t, i) {
 let lastRoute = null
 async function route () {
   const r = parseRoute(location.hash)
+  SRC.seen = lib.revision() // a new screen shows what quiet saves changed (cat)
   // the entry animation plays once per navigation, not on every re-render of the same view
   if (location.hash !== lastRoute) {
     lastRoute = location.hash
@@ -797,31 +798,38 @@ function localCat () {
 // What the views show: the library merged with other bridges' lists, through the filter (sources.js).
 let shownCat = null
 let shownRev = ''
+// Nothing merged: the library's own, the same object. Its key leaves out quiet saves (progress while playing),
+// which redraw nothing; the next navigation (route) takes them in.
 function cat () {
   const m = merged()
   if (!m.origin) return localCat()
   const rev = SRC.key + ':' + PL.rev + ':' + BI.rev
-  if (shownRev !== rev) { shownCat = localFirst(buildCatalog(m.entries, { skip: claimSkip(), info: id => BI.info?.get(id) }), m.origin); shownRev = rev }
+  if (shownRev !== rev) { shownCat = buildCatalog(m.entries, { skip: claimSkip(), info: id => BI.info?.get(id), prefer: r => canAct(m.origin, r.h) }); shownRev = rev }
   return shownCat
 }
 
 /* ---- other bridges' lists in the library's views (sources.js) ---- */
 // Memory only (rule 5): a remote entry is never handed to library.js, the peek queue, lookups or plugins,
 // and the filter starts at ALL on every load. Opening a remote item adds it (adoptRemote, openFromRemote).
-const SRC = { filter: ALL, rev: 0, merged: null, key: null, index: null, indexKey: null }
+const SRC = { filter: ALL, rev: 0, merged: null, key: null, index: null, indexKey: null, remoteRev: 0, seen: 0, loud: 0, names: null, namesKey: null }
+// what the library holds changes only with a change it announces (onChange); a quiet save (progress) changes no membership
+lib.onChange(() => { SRC.loud++ })
 const listingIds = new WeakMap()
 let listingSeq = 0
 const listingId = l => { if (!l) return 0; if (!listingIds.has(l)) listingIds.set(l, ++listingSeq); return listingIds.get(l) }
 // every input of the merge, as one string: a list replaced, a state changed or a bridge gone changes it
 const sourcesSig = () => SRC.rev + '|' + SRC.filter + '|' + R.list.map(x => x.id + '=' + (R.status.get(x.id) || '') + '#' + listingId(R.listings.get(x.id))).join(',')
 function merged () {
-  const k = lib.revision() + '|' + sourcesSig()
+  const k = SRC.loud + ':' + SRC.seen + '|' + sourcesSig()
   if (SRC.key !== k) {
+    const was = SRC.merged
     SRC.merged = mergeSources({ local: lib.all(), remotes: R.list, listings: R.listings, status: R.status, filter: SRC.filter })
     SRC.key = k
+    if (!sameKeys(was?.remote, SRC.merged.remote)) SRC.remoteRev++ // the remote-only torrents changed: their search index too
   }
   return SRC.merged
 }
+const remoteFilter = () => ![ALL, HERE].includes(normalFilter(SRC.filter, R.list))
 const sourcesOf = () => ({ remotes: R.list, listings: R.listings, status: R.status })
 /** For the navigation: the filter's choices. [{ id, name, short, state, count, active }] */
 function librarySources () {
@@ -852,13 +860,15 @@ const addButton = (refs, cls = 'btn sec') => h('button', { class: cls, type: 'bu
 // the quiet word on a tile whose files are all on another bridge
 function badgeFor (item) {
   const m = merged()
-  return m.origin ? badgeOf(itemOrigin(item, m.origin), new Map(R.list.map(x => [x.id, x.name]))) : ''
+  if (!m.origin) return ''
+  if (SRC.namesKey !== SRC.key) { SRC.names = new Map(R.list.map(x => [x.id, x.name])); SRC.namesKey = SRC.key }
+  return badgeOf(itemOrigin(item, m.origin), SRC.names)
 }
 // search over the remote-only entries: an index of their own, rebuilt when the merge changes
 function remoteHits (q) {
   const m = merged()
   if (!m.remote?.size) return []
-  if (SRC.indexKey !== SRC.key) { SRC.index = createIndex(); for (const e of m.remote.values()) SRC.index.put(e); SRC.indexKey = SRC.key }
+  if (SRC.indexKey !== SRC.remoteRev) { SRC.index = createIndex(); for (const e of m.remote.values()) SRC.index.put(e); SRC.indexKey = SRC.remoteRev }
   return SRC.index.run(q, { disk: refMark })
 }
 const BAR_VIEWS = new Set(['home', 'movies', 'shows', 'music', 'audiobooks', 'search'])
@@ -1075,6 +1085,7 @@ function homeView (c, items) {
     played.length > 0 && shelf('recently played', played.map(al => albumTile(al)), { sq: true })
   ].filter(Boolean)
   // Nothing from the catalog yet (file lists still arriving, or no media): list the torrents.
+  if (!out.length && remoteFilter()) out.push(empty('Nothing to show from that bridge.'))
   if (!out.length && items.length) {
     const recent = items.slice(0, 12)
     out.push(shelf('recent', recent.map(tile), { more: items.length > recent.length && h('a', { class: 'link more', href: href.list('files') }, 'all files') }))
@@ -1356,7 +1367,7 @@ function notFound (what, back) {
 
 // Every file behind an item, for "mark watched".
 const allParts = item => item.versions.flatMap(v => v.parts)
-function setWatchedAll (refs, on) { for (const r of refs) lib.setWatched(r.h, r.i, on) }
+function setWatchedAll (refs, on) { for (const r of refs) if (acts(r.h)) lib.setWatched(r.h, r.i, on) }
 const section = (label, kids) => h('section', { class: 'dsec' }, label && h('h2', {}, label), h('div', { class: 'list' }, kids))
 
 function movieView (c, id) {
@@ -1457,6 +1468,9 @@ function showView (c, id, season) {
   const next = onDeck({ movies: [], shows: [s] }, 0)[0]
   const target = next?.ref || s.episodes[0]?.versions[0].parts[0]
   const playLabel = next ? (next.next ? 'play ' : 'resume ') + episodeCode(next.item) : 'play'
+  // marked watched: only what the library holds (an episode only on another bridge cannot be)
+  const mine = s.episodes.filter(ep => allParts(ep).some(r => acts(r.h)))
+  const seen = mine.every(ep => ep.watched)
   return [
     h('a', { class: 'back', href: href.list('shows') }, icon('back'), ' shows'),
     h('section', { class: 'detail' },
@@ -1466,7 +1480,7 @@ function showView (c, id, season) {
         h('p', { class: 'small' }, showLine(s) + (s.counts.unwatched && !s.watched ? ` · ${s.counts.unwatched} unwatched` : '')),
         h('div', { class: 'actions' },
           target && h('button', { class: 'btn', type: 'button', data: { k: 'play' }, onclick: () => playRef(target) }, [icon('play'), playLabel]),
-          remoteOnly(s.refs) ? addButton(s.refs) : h('button', { class: 'btn sec', type: 'button', data: { k: 'watched' }, onclick: () => setWatchedAll(s.episodes.flatMap(allParts), !s.watched) }, s.watched ? 'mark unwatched' : 'mark watched')))),
+          remoteOnly(s.refs) ? addButton(s.refs) : h('button', { class: 'btn sec', type: 'button', data: { k: 'watched' }, onclick: () => setWatchedAll(mine.flatMap(allParts), !seen) }, seen ? 'mark unwatched' : 'mark watched')))),
     cur && section(seasonLabel(s, cur.n), cur.episodes.map(ep => episodeRow(s, ep))),
     s.extras.length > 0 && section('extras', s.extras.map(extraRow)),
     sourceSection(s.refs)
@@ -1553,7 +1567,8 @@ function trackRow (al, t) {
 
 function booksView (c, query) {
   const st = listState('audiobooks', query)
-  const look = needLook(localCat().books) // the library's own books: one only another bridge has cannot be edited
+  // the library's own books (one only another bridge has cannot be edited), and none while another bridge's are shown
+  const look = remoteFilter() ? [] : needLook(localCat().books)
   const tabs = st.tabs.filter(t => t === st.tab || (t === 'series' ? c.books.some(b => b.series) : t === 'look' ? look.length : true))
   const grouped = st.tab === 'authors' || st.tab === 'series' || st.tab === 'look' // in order already: nothing to sort by
   listNav('audiobooks', { ...st, tabs, sorts: grouped ? [] : st.sorts }, { look: look.length ? 'needs a look · ' + look.length : 'needs a look' })

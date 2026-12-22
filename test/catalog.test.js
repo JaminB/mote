@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { build, find, refOf, defaultRef, collectionName, episodeOrder, applyOverride, UNKNOWN_SHOW } from '../js/catalog.js'
 import { sortTitle, slug } from '../js/naming.js'
 import { entry, GB } from './fixtures.js'
-import { merge, localFirst, itemOrigin, addedMs } from '../js/sources.js'
+import { merge, itemOrigin, addedMs, canAct } from '../js/sources.js'
 import { entryOf } from '../js/remotes.js'
 import { derive } from '../js/library.js'
 
@@ -288,7 +288,7 @@ describe('catalog: merged with other bridges’ lists (sources.js)', () => {
       remoteEntry({ infoHash: 'd'.repeat(40), name: 'Nosferatu', added: 3, files: [{ path: 'Nosferatu (1922) 1080p.mkv', length: 6 * GB }], trackers: [] })
     ]
     const m = merge({ local, remotes, listings: new Map([['r1', { entries: theirs }]]), status: online })
-    const cat = localFirst(build(m.entries), m.origin)
+    const cat = build(m.entries, { prefer: r => canAct(m.origin, r.h) })
     expect(cat.movies.map(x => x.title).sort()).toEqual(['Metropolis', 'Nosferatu'])
     const metro = cat.movies.find(x => x.title === 'Metropolis')
     expect(metro.added).toBe(7000)
@@ -303,11 +303,30 @@ describe('catalog: merged with other bridges’ lists (sources.js)', () => {
     const local = [entry(['Old Serial/Season 1/Old Serial - S01E01 - 480p.mkv'])]
     const theirs = [remoteEntry({ infoHash: 'e'.repeat(40), name: 'Old Serial', files: [{ path: 'Old.Serial.S01E01.1080p.mkv', length: GB }, { path: 'Old.Serial.S01E02.1080p.mkv', length: GB }] })]
     const m = merge({ local, remotes, listings: new Map([['r1', { entries: theirs }]]), status: online })
-    const cat = localFirst(build(m.entries), m.origin)
+    const cat = build(m.entries, { prefer: r => canAct(m.origin, r.h) })
     expect(cat.shows).toHaveLength(1)
     const [e1, e2] = cat.shows[0].episodes
     expect(e1.versions[0].parts[0].h).toBe(local[0].h)
     expect(itemOrigin(e2, m.origin).here).toBe(false)
-    expect(localFirst(cat, null)).toBe(cat)
+    // without a preference the best copy leads, wherever it is
+    expect(build(m.entries).shows[0].episodes[0].versions[0].parts[0].h).toBe('e'.repeat(40))
+  })
+  it('a book here and on another bridge: the recording here leads, with its chapters, even against a fuller one', () => {
+    const local = [entry([['Ada Quill - An Invented Tale/Ada Quill - An Invented Tale.m4b', 300e6]])]
+    const theirs = [remoteEntry({
+      infoHash: 'f'.repeat(40),
+      name: 'Ada Quill - An Invented Tale',
+      files: Array.from({ length: 12 }, (_, i) => ({ path: `Ada Quill - An Invented Tale/${String(i + 1).padStart(2, '0')} - An Invented Tale.mp3`, length: 14e6 }))
+    })]
+    const m = merge({ local, remotes, listings: new Map([['r1', { entries: theirs }]]), status: online })
+    // without a preference the recording in many files wins (a book in chapters), the one elsewhere
+    const plain = build(m.entries)
+    expect(plain.books).toHaveLength(1)
+    expect(plain.books[0].versions).toHaveLength(2)
+    expect(plain.books[0].versions[0].parts[0].h).toBe('f'.repeat(40))
+    const b = build(m.entries, { prefer: r => canAct(m.origin, r.h) }).books[0]
+    expect(b.versions[0].parts[0].h).toBe(local[0].h)
+    expect(b.chapters.every(c => c.ref.h === local[0].h)).toBe(true)
+    expect(itemOrigin(b, m.origin).here).toBe(true)
   })
 })
