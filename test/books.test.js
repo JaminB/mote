@@ -292,6 +292,13 @@ describe('books: names and authors', () => {
     expect(parseBookName('The First Saga 01 The Opening')).toEqual({ series: 'The First Saga', seriesIndex: 1, title: 'The Opening' })
     expect(parseBookName('Catch 22')).toEqual({ title: 'Catch 22' })
   })
+  it('"Title: Series, Book N", as stores name a book, is the title in its series', () => {
+    expect(parseBookName('Far Shore: Far Shore, Book 1')).toEqual({ title: 'Far Shore', series: 'Far Shore', seriesIndex: 1 })
+    expect(parseBookName('A Writer - 2008 - The Fall of the Shore꞉ The Shore Cantos, Book 2')).toEqual({ author: 'A Writer', year: 2008, title: 'The Fall of the Shore', series: 'The Shore Cantos', seriesIndex: 2 })
+    expect(parseBookName('Far Shore: Book 3')).toMatchObject({ title: 'Far Shore: Book 3', seriesIndex: 3 }) // no series named after the colon
+    const fs = mark([['A Writer - Far Shore/01.m4b', { x: { album: 'Far Shore: Far Shore, Book 1', artist: 'A Writer', genre: 'Audiobook' } }]], '')
+    expect(fs[0].m).toMatchObject({ book: 'Far Shore', series: 'Far Shore', seriesIndex: 1, author: 'A Writer' })
+  })
   it('a folder named for a collection is nobody; readers in the album artist are not the author', () => {
     expect(mark([1, 2, 3].map(n => `The Saga Standalones/A Tale/0${n}.m4b`))[0].m.author).toBe(undefined)
     const read = mark([1, 2, 3].map(n => [`Audiobooks/A Writer - A Novel/0${n}.mp3`, { x: { album: 'A Novel', albumArtist: 'Reader One, Reader Two', artist: 'A Writer' } }]))

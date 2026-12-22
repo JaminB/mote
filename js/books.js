@@ -91,14 +91,20 @@ export function parseBookName (raw) {
     const glued = /^(?:(?:book|vol\.?|volume|#)\s*(\d{1,3}(?:\.\d)?)[\s.:,)-]+|(\d{1,2})[.)]\s*|(0\d)\s+)(?=\S*\p{L})/iu.exec(bits[0] || '')
     if (glued) { out.lead = +(glued[1] ?? glued[2] ?? glued[3]); bits[0] = bits[0].slice(glued[0].length) }
   }
+  // "Author - 2008 - Title": a year between the names is the year, not a series called "2" numbered 8
+  const mid = bits.findIndex((b, i) => i > 0 && i < bits.length - 1 && /^[[(]?(?:1[89]|20)\d\d[\])]?$/.test(b))
+  if (mid > 0) { out.year ??= +bits[mid].replace(/\D/g, ''); bits.splice(mid, 1) }
   if (bits.length >= 3) {
     const at = bits.findIndex((b, i) => i > 0 && i < bits.length - 1 && NUMBERED.test(b))
     if (at > 0) { const m = NUMBERED.exec(bits[at]); series(m[1], m[2]); bits.splice(at, 1) }
   }
   if (bits.length >= 2) { out.author = bits.shift(); out.title = bits.join(' - ') } else out.title = bits[0] || ''
   if (out.seriesIndex == null) {
+    // "Title: Series, Book 2", as stores name them (a colon may be Windows' stand-in "꞉")
+    const store = /^([^:꞉]*?\p{L}[^:꞉]*?)\s*[:꞉]\s*([^:꞉]*?\p{L}[^:꞉]*?)[\s,]+(?:book|vol\.?|volume|#)\s*(\d{1,3}(?:\.\d)?)$/iu.exec(out.title)
+    if (store) { series(store[2], store[3]); out.title = tidy(store[1]) }
     // "The Expanse Book 2": the series, and the only title there is
-    const m = /^(.+?)[\s,]+(?:book|vol\.?|volume|#)\s*(\d{1,3}(?:\.\d)?)$/i.exec(out.title)
+    const m = !store && /^(.+?)[\s,]+(?:book|vol\.?|volume|#)\s*(\d{1,3}(?:\.\d)?)$/i.exec(out.title)
     if (m) series(m[1], m[2])
     // "The First Law 01 The Blade Itself": a number with a leading zero between two names counts books
     const z = !m && /^(\S.*?\p{L}\S*)\s+(0\d)\s+(\p{L}.*)$/u.exec(out.title)
