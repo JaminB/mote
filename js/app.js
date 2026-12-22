@@ -12,7 +12,7 @@ import { onDeck, listening, recentlyAdded, recentlyPlayed, sortItems, filterItem
 import { bookShelves, timeline, placeAt, bookTime, chapterTail, lengthOff, markAt, markLeft, nextInSeries, sameAuthorBooks, needLook, UNKNOWN_AUTHOR } from './books.js'
 import { rewindFor, backFrom, resumePlace, newerPlace, createSleep, createWayBack, sleepText, leftText, SLEEP_CHOICES } from './listening.js'
 import { createBookInfo, httpGet, INFO_TEXT, STORE as BOOK_STORE } from './bookinfo.js'
-import { createMediaInfo, aboutItem, lookedPictures, lookupLists, posterUrl, MEDIA_TEXT, MEDIA_LIMITS, STORE as MEDIA_STORE } from './mediainfo.js'
+import { createMediaInfo, aboutItem, lookedPictures, lookupLists, posterBackground, shownInfo, MEDIA_TEXT, MEDIA_LIMITS, STORE as MEDIA_STORE } from './mediainfo.js'
 import { subtitlesFor, hintsUndecodableAudio } from './naming.js'
 import { BUILDS, currentPlatform, detectPlatform, downloadUrl, SOURCE } from './platform.js'
 import { bridgeNotice, NOTICE_TEXT, recheckMessage, PREF } from './onboard.js'
@@ -40,7 +40,7 @@ import {
 } from './nearby.js'
 import { encode as encodeQr, svgPath } from './qr.js'
 import {
-  movieLine, movieTileLine, versionLine, episodeCode, episodeTitle, seasonLabel, showLine, defaultSeason, deckLine,
+  movieLine, movieTileLine, versionLine, episodeCode, episodeTitle, seasonLabel, showLine, showTileLine, defaultSeason, deckLine,
   albumLine, trackArtist, subLabel, listState, EXTRA_LABEL, SORT_LABEL,
   bookLine, bookTileLine, seriesLine, heardLine, recordingLine, playingLine, unsureWords,
   watchedLine, watchedShare, resumeLine, discLabel, albumVersionLine
@@ -769,9 +769,12 @@ function ib (name, label, onclick, { cls = '', tip = label, ...rest } = {}) {
 // A picture is a key into the detail store (IndexedDB). One already in memory is drawn at once;
 // otherwise the element carries data-th and fillArt() paints it when the read comes back, so a
 // screen never waits on IndexedDB to appear.
-function artProps (th, seed) {
-  // a Cinemeta poster is drawn from its checked address (mediainfo.js posterUrl); nothing else from outside
-  const url = !th ? null : th.startsWith('data:') ? th : posterUrl(th) === th ? th : lib.cachedThumb(th)
+// own: the item's own picture (catalog.js ownTh), drawn under a poster that is only an address
+function artProps (th, seed, own) {
+  // a Cinemeta poster is drawn from its checked address (mediainfo.js posterBackground); nothing else from outside
+  const poster = posterBackground(th, own && (own.startsWith('data:') ? own : lib.cachedThumb(own)))
+  if (poster) return { style: { backgroundImage: poster, backgroundColor: tileTone(seed ?? th) }, data: { lk: '' } }
+  const url = !th ? null : th.startsWith('data:') ? th : lib.cachedThumb(th)
   if (url) return { style: { backgroundImage: `url(${url})` }, data: MI.pics.has(th) || MI.shownPics.has(th) ? { lk: '' } : null }
   if (th && url === undefined) wantArt(th)
   return { style: seed != null ? { backgroundColor: tileTone(seed) } : null, data: th && url === undefined ? { th } : null }
@@ -808,7 +811,7 @@ const MI = { info: null, rev: 0, timer: null, drawn: 0, pics: new Set(), shownPi
 function localCat () {
   const rev = lib.revision() + ':' + PL.rev + ':' + BI.rev + ':' + MI.rev
   if (catalogRev !== rev) {
-    catalog = buildCatalog(lib.all(), { skip: claimSkip(), info: id => BI.info?.get(id), media: (kind, item) => MI.info?.get(kind, item) })
+    catalog = buildCatalog(lib.all(), { skip: claimSkip(), info: id => BI.info?.get(id), media: (kind, item) => shownInfo(MI.info?.get(kind, item), mediaOn()) })
     catalogRev = rev
     MI.pics = lookedPictures(catalog)
   }
@@ -825,7 +828,7 @@ function cat () {
   const rev = SRC.key + ':' + PL.rev + ':' + BI.rev + ':' + MI.rev
   // looked-up records are drawn on merged items too (display only); only the library's own items are ever asked about
   if (shownRev !== rev) {
-    shownCat = buildCatalog(m.entries, { skip: claimSkip(), info: id => BI.info?.get(id), media: (kind, item) => MI.info?.get(kind, item), prefer: r => canAct(m.origin, r.h) })
+    shownCat = buildCatalog(m.entries, { skip: claimSkip(), info: id => BI.info?.get(id), media: (kind, item) => shownInfo(MI.info?.get(kind, item), mediaOn()), prefer: r => canAct(m.origin, r.h) })
     shownRev = rev
     MI.shownPics = lookedPictures(shownCat)
   }
@@ -1150,9 +1153,9 @@ const shelf = (label, kids, { more, sq, shape = sq ? 'sq' : 'wide' } = {}) => h(
 // readers only, as on the files tiles.
 // disk: 'kept' | 'cached' | null, from the bridge (the file plays with no peers)
 // shape: 'poster' (films and shows, 2:3), 'sq' (music, books) or 'wide' (16:9); sq: true is 'sq' (format.js tileShape)
-function mediaTile ({ link, title, sub, th, seed, sq, shape = sq ? 'sq' : 'wide', progress, unwatched, k, onclick, disk, ph }) {
+function mediaTile ({ link, title, sub, th, own, seed, sq, shape = sq ? 'sq' : 'wide', progress, unwatched, k, onclick, disk, ph }) {
   if (ph && !acts(ph)) ph = null // only the library's torrents are read inside (peek)
-  const art = artProps(th, seed)
+  const art = artProps(th, seed, own)
   if (!th && ph) art.data = { ...art.data, ph } // no picture yet: on screen, it is read first (peek)
   return h('div', { class: 'tile' + shapeClass(shape) },
     h('a', { href: link, data: { k: k || link }, onclick },
@@ -1167,8 +1170,8 @@ function mediaTile ({ link, title, sub, th, seed, sq, shape = sq ? 'sq' : 'wide'
 const firstPart = item => item.versions?.[0]?.parts?.[0]
 const hashOf = item => item.refs?.[0]?.h || firstPart(item)?.h
 const itemMark = item => { const r = firstPart(item); return r ? refMark(r.h, r.i) : null }
-const movieTile = mv => mediaTile({ link: href.movie(mv.id), shape: 'poster', title: mv.title, sub: [movieTileLine({ ...mv, year: mv.year || mv.info?.year }), mv.edition, badgeFor(mv)].filter(Boolean).join(' · '), th: mv.th, seed: mv.id, unwatched: !mv.watched, disk: itemMark(mv), ph: hashOf(mv) })
-const showTile = s => mediaTile({ link: href.show(s.id), shape: 'poster', title: s.title, sub: [showLine({ ...s, year: s.year || s.info?.year }) + (s.counts.unwatched && !s.watched ? ` · ${s.counts.unwatched} unwatched` : ''), badgeFor(s)].filter(Boolean).join(' · '), th: s.th, seed: s.id, ph: hashOf(s) })
+const movieTile = mv => mediaTile({ link: href.movie(mv.id), shape: 'poster', title: mv.title, sub: [movieTileLine(mv), mv.edition, badgeFor(mv)].filter(Boolean).join(' · '), th: mv.th, own: mv.ownTh, seed: mv.id, unwatched: !mv.watched, disk: itemMark(mv), ph: hashOf(mv) })
+const showTile = s => mediaTile({ link: href.show(s.id), shape: 'poster', title: s.title, sub: [showTileLine(s) + (s.counts.unwatched && !s.watched ? ` · ${s.counts.unwatched} unwatched` : ''), badgeFor(s)].filter(Boolean).join(' · '), th: s.th, own: s.ownTh, seed: s.id, ph: hashOf(s) })
 const albumTile = (al, sq = true) => mediaTile({ link: href.album(al.artistId, al.id), title: al.title, sub: [al.artist, al.year, badgeFor(al)].filter(Boolean).join(' · '), th: al.th, seed: al.id, sq, ph: hashOf(al) })
 const artistTile = a => mediaTile({ link: href.artist(a.id), title: a.name, sub: plural(a.albums.length, 'album'), th: a.th, seed: a.id, sq: true })
 const bookTile = (b, sq = true) => mediaTile({ link: href.book(b.id), title: b.title, sub: [bookTileLine(b), badgeFor(b)].filter(Boolean).join(' · '), th: b.th, seed: b.id, sq, progress: b.progress.started && !b.progress.finished ? b.progress.done : null, disk: itemMark(b), ph: hashOf(b) })
@@ -1227,6 +1230,7 @@ function deckTile (x, { sq = false } = {}) {
     title,
     sub: deckLine(x),
     th: deckPicture({ file: f?.th, item: x.item, show: x.show }),
+    own: f?.th || x.item.ownTh || x.show?.ownTh,
     seed: title,
     shape,
     progress: book ? x.next ? null : x.done : x.d > 0 && !x.next ? x.t / x.d : null,
@@ -1465,7 +1469,7 @@ function moviesView (c, query) {
   if (st.tab === 'collections') {
     const list = sortItems(c.collections, st.sort === 'year' ? 'title' : st.sort)
     return [heading('collections', list.length), list.length
-      ? h('div', { class: 'grid pt' }, list.map(col => mediaTile({ link: href.collection(col.id), shape: 'poster', title: col.name, sub: plural(col.movies.length, 'movie'), th: col.th, seed: col.id })))
+      ? h('div', { class: 'grid pt' }, list.map(col => mediaTile({ link: href.collection(col.id), shape: 'poster', title: col.name, sub: plural(col.movies.length, 'movie'), th: col.th, own: col.ownTh, seed: col.id })))
       : empty('No collections.')]
   }
   if (st.tab === 'other') {
@@ -1570,7 +1574,7 @@ function movieView (c, id) {
   return [
     h('a', { class: 'back', href: col ? href.collection(col.id) : href.list('movies') }, icon('back'), ' ', col ? h('span', { class: 'nm' }, col.name) : 'movies'),
     h('section', { class: 'detail' },
-      h('div', { class: 'dart', ...artProps(mv.th, mv.id) }),
+      h('div', { class: 'dart', ...artProps(mv.th, mv.id, mv.ownTh) }),
       h('div', { class: 'dmain' },
         h('h1', { class: 'display' }, mv.title),
         mv.edition && h('p', { class: 'edition' }, mv.edition),
@@ -1686,7 +1690,7 @@ function showView (c, id, season) {
   return [
     h('a', { class: 'back', href: href.list('shows') }, icon('back'), ' shows'),
     h('section', { class: 'detail' },
-      h('div', { class: 'dart', ...artProps(s.th, s.id) }),
+      h('div', { class: 'dart', ...artProps(s.th, s.id, s.ownTh) }),
       h('div', { class: 'dmain' },
         h('h1', { class: 'display' }, s.title),
         h('p', { class: 'small' }, showLine(s) + (own.counts.unwatched && !own.watched ? ` · ${own.counts.unwatched} unwatched` : '')),
@@ -3984,7 +3988,7 @@ function mediaAbout (kind, item) {
 }
 function mediaFooter () {
   return h('footer', { class: 'fine' }, (mediaOn() ? MEDIA_TEXT.on : MEDIA_TEXT.off) + ' ',
-    h('button', { class: 'link', type: 'button', data: { k: 'mediainfo' }, onclick: () => { lib.setPref('mediainfo', mediaOn() ? 0 : null); if (!mediaOn()) MI.info?.stop(); wantMedia(); refreshSection(true) } }, mediaOn() ? 'turn off' : 'turn on'))
+    h('button', { class: 'link', type: 'button', data: { k: 'mediainfo' }, onclick: () => { lib.setPref('mediainfo', mediaOn() ? 0 : null); if (!mediaOn()) MI.info?.stop(); MI.rev++; wantMedia(); refreshSection(true) } }, mediaOn() ? 'turn off' : 'turn on'))
 }
 
 // Books keep a speed of their own, remembered in this browser; music goes back to its own after one.

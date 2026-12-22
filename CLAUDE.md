@@ -403,8 +403,10 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   TVmaze's and Apple's pictures are fetched once (`static.tvmaze.com`, `is1`-`is5-ssl.mzstatic.com`, address checked) and
   kept small; Cinemeta's posters cannot be read by the page (no CORS), so only their checked address is kept and the
   browser loads it from `images.metahub.space` each time it is drawn (from its own cache when it can): that host then sees
-  this device's address, the site's origin (`strict-origin`) and which film's or show's poster is drawn, and without a
-  network those posters do not show. Cinemeta's search gives no summary or genre, so a film gets its poster and year only.
+  this device's address, the site's origin (`strict-origin`) and which film's or show's poster is drawn. Without a
+  network those posters do not load: the item's own picture (a frame or cover, `ownTh`) is drawn under them, else its
+  colour. Turned off, nothing looked up is drawn (`shownInfo`), so not one poster is asked for. A TVmaze picture that is
+  not there (404) is never asked for again: the show takes Cinemeta's poster instead. Cinemeta's search gives no summary or genre, so a film gets its poster and year only.
   A film's or a show's looked-up poster is shown before its own pictures (`pictureOf` in `catalog.js`): the library does not
   tell an attached cover or `poster.jpg` from a frame captured while playing, so a found poster beats both, and a frame or
   cover shows only when nothing was found; an episode's row keeps its own still, an album keeps its own cover first.
@@ -412,14 +414,18 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   `gridShape` in `format.js`); a frame or cover is cropped into that box. A home shelf mixing them with albums or books
   puts the squares in the poster columns. Run at 1280 and 390 px (three columns) in headless Chrome only.
   On by default, at most 200 items a visit; each host on its own clock (Apple 3.5 s, TVmaze and Cinemeta 1 s,
-  TVmaze's pictures 0.5 s apart; TVmaze allows 20 requests in 10 s, Cinemeta publishes no limit); the movies, shows and
+  TVmaze's pictures 0.5 s apart; TVmaze allows 20 requests in 10 s, Cinemeta publishes no limit), with its own failures
+  (three in a row leave that host for the visit, its items pending) and its own wait after a 429/403/503, so one site's
+  bad day holds up only the items that need it; a show TVmaze answered while Cinemeta waits is not asked of TVmaze again,
+  and one Cinemeta fails for gets TVmaze's words at once, the poster another day; the movies, shows and
   music views say so and turn it off. Records from Apple for films and shows answered an older question (`movie`/`show`
   keys, now `movie.2`/`show.2`) and are asked again once; album records stay. Only items with a file in this library are
   asked about (`lookupLists`): a title from another bridge's merged list never is, though a record found for the library's
   own copy is shown on the merged item. Book lookups ask Apple on their own clock, so both together can be told to wait
   (429), which only slows them. A match needs the whole title and the year (a year either way, only when there is one
   work of that name), an album also its artist; two works of one name and year, or an item without a year among several
-  of that name or a near namesake, match nothing, and a compilation needs its year. A wrong poster is still possible when
+  of that name or a near namesake, match nothing, and a compilation needs its year. A film's or a show's leading number
+  is part of its title (`mediaFit`; a book's "03 - " is a shelf place, so books keep `titleFit`). A wrong poster is still possible when
   an unrelated film or show has the same name and year; **edit** changes the title and so the question, and the old record
   is no longer used. TVmaze's summaries are HTML: reduced to plain text and drawn as text. Run in headless Chrome with
   every answer and picture stubbed (1280 and 390 px); never against the real sites from the page, never on a phone.

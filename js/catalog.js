@@ -89,12 +89,19 @@ function lookedUp (cat, media) {
       const info = media(kind, item)
       if (!info) continue
       item.info = info
-      item.th = pictureOf(kind, item.th, info)
+      const own = item.th
+      item.th = pictureOf(kind, own, info)
+      // its own picture stays known: drawn under a poster that is only an address, it shows when that cannot load
+      if (own && own !== item.th) item.ownTh = own
     }
   }
   for (const a of cat.artists) if (!a.th) a.th = a.albums.map(al => al.th).find(Boolean)
   // a collection shows its first film's picture, now that a poster may have taken that film's place
-  for (const c of cat.collections) c.th = c.movies.map(mv => mv.th).find(Boolean) || c.th
+  for (const c of cat.collections) {
+    c.th = c.movies.map(mv => mv.th).find(Boolean) || c.th
+    const own = c.movies.find(mv => mv.th === c.th)?.ownTh
+    if (own) c.ownTh = own
+  }
 }
 
 function add (cat, kind, item) {

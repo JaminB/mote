@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import {
   askKey, artistKey, wantsMedia, searchUrl, cinemetaUrl, tvmazeUrl, artUrl, tvmazeArtUrl, posterUrl, plainSummary, pickCinemeta, pickTvmaze, pickAlbum,
-  aboutItem, lookedPictures, lookupLists, recordOf, createMediaInfo, MEDIA_LIMITS, MEDIA_TEXT, STORE, RETRY_MISS, RETRY_PART
+  aboutItem, lookedPictures, lookupLists, recordOf, createMediaInfo, mediaFit, mediaParts, shownInfo, posterBackground, MEDIA_LIMITS, MEDIA_TEXT, STORE, RETRY_MISS, RETRY_PART
 } from '../js/mediainfo.js'
 import { build, pictureOf, deckPicture, lookedPicture, UNKNOWN_SHOW, UNKNOWN_ARTIST, VARIOUS } from '../js/catalog.js'
 import { entry, GB } from './fixtures.js'
@@ -99,11 +99,30 @@ describe('media info: what is asked', () => {
     expect(hostile).not.toContain('alert(2)') // a script's text is not words of the summary
     expect(plainSummary('<p>Fog rolls into a small port town.<style>p { color: red }</style> <SCRIPT type="x">bad()</SCRIPT>Tea &amp; tides.</p>')).toBe('Fog rolls into a small port town. Tea & tides.')
     expect(plainSummary(5)).toBeUndefined()
+    // a tag of any length goes; an unclosed script or style takes everything after it
+    expect(plainSummary(`<p>Fog over the <a title="${'x'.repeat(900)}">harbor</a> tonight, and rain.</p>`)).toBe('Fog over the harbor tonight, and rain.')
+    expect(plainSummary('<p>Fog over the harbor tonight, and rain.</p><script>var a = "<p>never shown words here</p>"')).toBe('Fog over the harbor tonight, and rain.')
+    expect(plainSummary('<p>Fog over the harbor tonight, and rain.</p><STYLE>p{}</style')).toBe('Fog over the harbor tonight, and rain.')
+    expect(plainSummary('<p>Fog over the harbor tonight, and rain.</p>' + '<script>'.repeat(3000))).toBe('Fog over the harbor tonight, and rain.')
     expect(plainSummary('<p>Short</p>')).toBeUndefined()
   })
 })
 
 describe('media info: films (Cinemeta)', () => {
+  it('a leading number is part of a film\'s title, not a shelf place', () => {
+    expect(mediaParts('300: Rise of Quill')).toEqual({ main: '300', sub: 'rise-of-quill' })
+    expect(mediaFit('300: Rise of Quill', 'Rise of Quill')).not.toBe(3)
+    expect(mediaFit('300', '300')).toBe(3)
+    expect(mediaFit('The Night Harbor', 'Night Harbor')).toBe(3)
+    expect(mediaFit('', 'x')).toBe(0)
+    expect(mediaFit('Salt Roads: Return', 'Salt Roads')).toBe(1)
+    expect(mediaFit('Salt Roads: Return', 'Return')).toBe(2)
+    expect(pickCinemeta(metas(meta('tt0000001', 'Rise of Quill', '2014')), { title: '300: Rise of Quill', year: 2014 }, 'movie')).toBeNull()
+    expect(pickCinemeta(metas(meta('tt0000001', 'Rise of Quill', '2014'), meta('tt0000002', '300: Rise of Quill', '2014')), { title: '300: Rise of Quill', year: 2014 }, 'movie').poster).toBe(POSTER('tt0000002'))
+    expect(askKey('movie', { title: '300: Rise of Quill', year: 2014 })).toBe('movie.2|300:rise-of-quill|2014')
+    expect(askKey('movie', { title: '1917' })).toBe('movie.2|1917|')
+    expect(wantsMedia('movie', { title: '1917' })).toBe(true)
+  })
   it('needs the whole title and the year, and keeps the poster\'s address', () => {
     const json = metas(meta('tt0000001', 'First Light', '1931'), meta('tt0000002', 'First Light', '2015'), meta('tt0000003', 'First Light Returns', '1933'))
     expect(pickCinemeta(json, { title: 'First Light', year: 1931 }, 'movie')).toEqual({ title: 'First Light', year: 1931, poster: POSTER('tt0000001') })
@@ -249,6 +268,20 @@ describe('media info: on the page', () => {
 })
 
 describe('media info: which picture shows', () => {
+  it('a poster drawn by address has the item\'s own picture under it, for when it cannot load', () => {
+    const P = POSTER('tt0000001')
+    expect(posterBackground(P, 'data:image/jpeg;base64,AAAA')).toBe(`url("${P}"), url("data:image/jpeg;base64,AAAA")`)
+    expect(posterBackground(P, 'blob:http://127.0.0.1:8720/0b1c-22')).toBe(`url("${P}"), url("blob:http://127.0.0.1:8720/0b1c-22")`)
+    expect(posterBackground(P)).toBe(`url("${P}")`)
+    for (const under of ['https://evil.example/a.jpg', 'data:image/svg+xml;base64,AAAA', 'data:image/jpeg;base64,AA")', 'blob:x) url(y', P, 5]) expect(posterBackground(P, under)).toBe(`url("${P}")`)
+    for (const th of ['data:image/jpeg;base64,AAAA', 'https://evil.example/poster/medium/tt0000001/img', POSTER('tt0000001').replace('medium', 'small'), null]) expect(posterBackground(th, 'data:image/jpeg;base64,AAAA')).toBeNull()
+  })
+  it('nothing looked up is shown while lookups are turned off', () => {
+    const rec = { poster: POSTER('tt0000001') }
+    expect(shownInfo(rec, true)).toBe(rec)
+    expect(shownInfo(rec, false)).toBeNull()
+    expect(shownInfo(undefined, true)).toBeNull()
+  })
   const P = POSTER('tt0000001')
   it('a film or a show: the looked-up poster before its own picture or a frame; an album its own cover first', () => {
     expect(pictureOf('movie', 'frame', { poster: P })).toBe(P)
@@ -440,11 +473,78 @@ describe('media info: looking up', () => {
     expect(rec.part).toBeUndefined()
     expect(store.m.get('show:night-harbor')).toEqual(rec)
   })
-  it('a picture that could not be drawn (null) counts as missing: only it is asked for again', async () => {
-    const mi = make({ get: sites(), art: vi.fn(async () => null) })
+  it('no picture there (404, or not a picture): a show takes Cinemeta\'s poster, and the picture is never asked again', async () => {
+    let t = 1e12
+    const art = vi.fn(async () => null); const get = sites(); const store = memory()
+    const visit = () => createMediaInfo({ get, art, store, sleep: async () => {}, now: () => t })
+    const mi = visit()
     await mi.want('show', [harbor()])
-    expect(mi.get('show', harbor())).toMatchObject({ part: 1, summary: LONG, art: TVM })
-    expect(mi.get('show', harbor()).th).toBeUndefined()
+    const rec = mi.get('show', harbor())
+    expect(rec).toMatchObject({ summary: LONG, poster: POSTER('tt0000009'), from: 'tvmaze,cinemeta' })
+    expect(rec.art).toBeUndefined()
+    expect(rec.part).toBeUndefined()
+    expect(get.mock.calls.map(c => new URL(c[0]).host)).toEqual(['api.tvmaze.com', 'v3-cinemeta.strem.io'])
+    t += RETRY_PART * 40
+    const later = visit(); await later.load(); await later.want('show', [harbor()])
+    expect([get.mock.calls.length, art.mock.calls.length]).toEqual([2, 1])
+    // Cinemeta has none either: TVmaze's words, no picture, nothing asked again
+    const mi2 = make({ get: sites({ cm: metas() }), art })
+    await mi2.want('show', [harbor()])
+    expect(mi2.get('show', harbor())).toMatchObject({ summary: LONG, from: 'tvmaze' })
+    expect(mi2.get('show', harbor()).part).toBeUndefined()
+    // an album's picture that is not there: no picture, no retry
+    const mi3 = make({ get: sites(), art })
+    await mi3.want('album', [lanterns()])
+    expect(mi3.get('album', lanterns())).toMatchObject({ genre: 'Folk' })
+    expect(mi3.get('album', lanterns()).art).toBeUndefined()
+    expect(mi3.get('album', lanterns()).part).toBeUndefined()
+  })
+  it('Cinemeta busy after TVmaze answered: TVmaze is not asked again, only Cinemeta', async () => {
+    let n = 0
+    const base = sites({ tv: [tvshow(7, 'Night Harbor', '2019-03-01', { image: null })] })
+    const get = vi.fn(async url => url.includes('cinemeta') && ++n === 1 ? { status: 429, json: null } : base(url))
+    const sleep = vi.fn(async () => {})
+    const mi = make({ get, sleep })
+    await mi.want('show', [harbor()])
+    expect(get.mock.calls.map(c => new URL(c[0]).host)).toEqual(['api.tvmaze.com', 'v3-cinemeta.strem.io', 'v3-cinemeta.strem.io'])
+    expect(sleep).toHaveBeenCalledWith(MEDIA_LIMITS.busyMs)
+    expect(mi.get('show', harbor())).toMatchObject({ summary: LONG, poster: POSTER('tt0000009'), from: 'tvmaze,cinemeta' })
+  })
+  it('Cinemeta failing after TVmaze answered: TVmaze\'s words now, the rest another day', async () => {
+    const base = sites({ tv: [tvshow(7, 'Night Harbor', '2019-03-01', { image: null })] })
+    const get = vi.fn(async url => url.includes('cinemeta') ? { status: 500, json: null } : base(url))
+    const mi = make({ get })
+    await mi.want('show', [harbor()])
+    expect(mi.get('show', harbor())).toMatchObject({ summary: LONG, from: 'tvmaze', part: 1 })
+  })
+  it('each host fails on its own: a broken Cinemeta stops films, not albums or shows TVmaze has pictures for', async () => {
+    const base = sites()
+    const get = vi.fn(async url => url.includes('cinemeta') ? { status: 500, json: null } : base(url))
+    const mi = make({ get, art: async () => 'data:image/jpeg;base64,AAAA' })
+    const films = ['a', 'b', 'c', 'd', 'e'].map(id => movie(id, { title: 'Film ' + id }))
+    await Promise.all([mi.want('movie', films), mi.want('album', [lanterns()]), mi.want('show', [harbor()])])
+    expect(get.mock.calls.filter(c => c[0].includes('cinemeta'))).toHaveLength(MEDIA_LIMITS.failures)
+    expect(mi.get('album', lanterns())).not.toBeNull()
+    expect(mi.get('show', harbor())).toMatchObject({ from: 'tvmaze' })
+    expect(mi.size).toBe(2) // the films not asked yet wait for resume()
+    get.mockImplementation(base)
+    await mi.resume()
+    expect(mi.size).toBe(0)
+  })
+  it('a busy host holds up only its own items', async () => {
+    let t = 0
+    const order = []
+    const base = sites({ films: metas() })
+    const get = vi.fn(async url => { order.push([new URL(url).host, t]); return url.includes('itunes') && order.filter(o => o[0] === 'itunes.apple.com').length === 1 ? { status: 429, json: null } : base(url) })
+    const mi = createMediaInfo({ get, sleep: async ms => { t += ms }, now: () => t })
+    const p = mi.want('album', [lanterns({ th: 'own' })]); mi.want('movie', [movie('c', { title: 'Film C' }), movie('d', { title: 'Film D' })])
+    await p
+    const films = order.filter(o => o[0] === 'v3-cinemeta.strem.io').map(o => o[1])
+    const apple = order.filter(o => o[0] === 'itunes.apple.com').map(o => o[1])
+    expect(films).toHaveLength(2)
+    expect(Math.max(...films)).toBeLessThan(MEDIA_LIMITS.busyMs) // the films went while Apple was waited for
+    expect(apple[1]).toBeGreaterThanOrEqual(MEDIA_LIMITS.busyMs)
+    expect(mi.get('album', lanterns())).not.toBeNull()
   })
   it('a picture that fails again keeps the one it had', async () => {
     const t = 1e12
@@ -607,6 +707,11 @@ describe('media info: in the catalog', () => {
     expect(cat.collections[0].th).toBe(P)
     expect(cat.shows[0].th).toBe(pic) // the show's poster, not the torrent's picture
     expect(cat.shows[0].episodes[0].th).toBe('still') // an episode keeps its own still
+    // the own picture stays known, to draw under a poster that cannot load
+    expect(cat.movies.find(m => m.title === 'Salt Roads').ownTh).toBe('frame')
+    expect(cat.collections[0].ownTh).toBe('frame')
+    expect(cat.shows[0].ownTh).toBe('still')
+    expect(cat.movies.find(m => m.title === 'First Light').ownTh).toBeUndefined()
     expect([...lookedPictures(cat)].sort()).toEqual([P, pic].sort())
   })
   it('no poster found: the frame stays', () => {
