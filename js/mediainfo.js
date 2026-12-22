@@ -1,21 +1,31 @@
-// What a film, a show or an album is: its summary, genre, year and a picture, looked up at Apple's search
-// (itunes.apple.com, the host audiobook summaries already use). Only a title, and an album's artist, are
-// ever sent, without cookies or a referrer, one item at a time, and the user can turn it off. Pictures come
-// from Apple's image host (isN-ssl.mzstatic.com), only for an item without a picture of its own, at an
-// address checked here. What comes back is a stranger's text: every field is checked and capped, and the
-// page draws it as text. A wrong poster is worse than none, so a match needs the whole title and, when the
-// item has one, the year (an album also its artist); an item without a year matches only when the answer
-// holds nothing else of that name.
+// What a film, a show or an album is: its poster, summary, genre and year. Films are looked up at Cinemeta
+// (v3-cinemeta.strem.io), shows at TVmaze (api.tvmaze.com) and, when TVmaze has no picture for them, at
+// Cinemeta; albums at Apple's search (itunes.apple.com, the host audiobook summaries already use). Apple's
+// search stopped answering for films (checked 2026-12-22), and TVmaze describes a show rather than its first
+// season. Only a title, and an album's artist, are ever sent, without cookies or a referrer, one item at a
+// time, each host on its own clock, and the user can turn it off. The year stays here: it only picks among
+// the answers. What comes back is a stranger's text: every field is checked and capped, HTML is reduced to
+// plain text, and the page draws it as text. A wrong poster is worse than none, so a match needs the whole
+// title and, when the item has one, the year (an album also its artist); an item without a year matches only
+// when the answer holds nothing else of that name.
+//
+// Pictures: Apple's (isN-ssl.mzstatic.com) and TVmaze's (static.tvmaze.com) are fetched once, at an address
+// checked here, and kept small (th). Cinemeta's posters (images.metahub.space) cannot be read by the page (no
+// CORS), so only their checked address is kept (poster) and the browser loads it as a picture each time it
+// is shown, which tells that host which film's poster is drawn. A film's or a show's poster is shown before
+// its own pictures (catalog.js pictureOf).
 //
 // Records are kept in this browser (IndexedDB store "info", idb.js) under "<kind>:<catalog id>":
-//   { v: 1, at, k, title?, year?, genre?, summary?, art?, th?, from: 'apple' }
-//   k: what was asked (askKey); a record for another question is not this item's
-//   art: the picture's checked address; th: the picture itself, small
+//   { v: 1, at, k, title?, year?, genre?, summary?, art?, th?, poster?, from }
+//   k: what was asked (askKey); a record for another question is not this item's. Films and shows ask a
+//      question of their own generation ("movie.2", "show.2"), so their records from Apple are asked again.
+//   art: the picture's checked address; th: the picture itself, small; poster: Cinemeta's poster address
+//   from: 'apple' | 'tvmaze' | 'cinemeta' | 'tvmaze,cinemeta' (TVmaze's words, Cinemeta's poster)
 //   part: 1: the picture did not arrive, so it alone is asked again after RETRY_PART
 //   { v: 1, at, k, miss: 1 }   nobody knew it: asked again after RETRY_MISS
 import { slug } from './naming.js'
 import { titleKey, titleFit, titleParts, cleanSummary, text, RETRY_MISS, RETRY_PART } from './bookinfo.js'
-import { UNKNOWN_SHOW, UNKNOWN_ARTIST, VARIOUS } from './catalog.js'
+import { UNKNOWN_SHOW, UNKNOWN_ARTIST, VARIOUS, lookedPicture } from './catalog.js'
 
 export { RETRY_MISS, RETRY_PART }
 export const STORE = 'info'
@@ -28,57 +38,132 @@ export const MEDIA_LIMITS = {
   art: 120000, // characters of a picture's small data: URL
   perVisit: 200, // items looked up in one visit
   failures: 3, // in a row: the network or the site is down, leave it for this visit
-  gapMs: 3500, // Apple allows about 20 requests a minute
+  // the least time between two requests to one host: Apple allows about 20 a minute, TVmaze 20 in 10 s;
+  // Cinemeta publishes no limit and is asked as gently as TVmaze
+  gaps: { 'itunes.apple.com': 3500, 'api.tvmaze.com': 1000, 'v3-cinemeta.strem.io': 1000, 'static.tvmaze.com': 500 },
+  gapMs: 0, // any other host: the picture hosts of Apple
   busyMs: 60000, // after a "too many requests"
   timeoutMs: 20000
 }
 const PRUNE_AFTER = 7 * 86400e3
 export const MEDIA_TEXT = {
-  on: 'Summaries, genres and missing pictures of films, shows and albums come from Apple, which is sent each one\'s title (and an album\'s artist).',
+  on: 'Posters, summaries and genres of films and shows come from Cinemeta and TVmaze (Cinemeta\'s posters load from images.metahub.space when shown), and of albums from Apple; each is sent only the title (and an album\'s artist).',
   off: 'Films, shows and albums are not looked up.'
 }
+const CREDIT = { apple: 'from Apple', tvmaze: 'from TVmaze', cinemeta: 'from Cinemeta', 'tvmaze,cinemeta': 'from TVmaze and Cinemeta' }
 
 const yearOf = v => { const m = /^(\d{4})-\d\d-\d\d/.exec(typeof v === 'string' ? v : ''); const y = m && +m[1]; return y >= 1870 && y <= 2999 ? y : undefined }
+// Cinemeta's "1999", and for a show "2005-2013" or "2005-": the year it began
+const releaseYear = v => { const m = /^(\d{4})(?:\s*[-–]\s*(?:\d{4})?)?$/.exec(typeof v === 'string' ? v.trim() : ''); const y = m && +m[1]; return y >= 1870 && y <= 2999 ? y : undefined }
 const okYear = v => Number.isInteger(v) && v >= 1870 && v <= 2999
 const results = json => (Array.isArray(json?.results) ? json.results : []).filter(r => r && typeof r === 'object')
 /** An artist as two spellings share it: "The Beatles" = "Beatles", "Simon & Garfunkel" = "Simon and Garfunkel". */
 export const artistKey = s => slug(s).replace(/^the-(?=.)/, '')
 
+// Film and show titles as two spellings share them. Unlike a book's (bookinfo.js), a leading number is part of the
+// title: "300: Rise of Quill" is not "Rise of Quill", "1917" is not a shelf place.
+const SUBTITLE = /:\s|\s[-–—]\s/
+const mediaKey = s => {
+  const bare = String(s ?? '').slice(0, 300).replace(/\s*[([][^()[\]]*[)\]]/g, ' ')
+  return (slug(bare.split(SUBTITLE)[0]) || slug(bare) || slug(s)).replace(/^(?:the|a|an)-(?=.)/, '')
+}
+/** A film's or a show's title: its main part and its subtitle, a leading number kept. */
+export function mediaParts (s) {
+  const cut = String(s ?? '').slice(0, 300).split(SUBTITLE)
+  return { main: mediaKey(s), sub: cut.length > 1 && slug(cut[0]) ? mediaKey(cut.slice(1).join(' ')) : '' }
+}
+/** As bookinfo.js titleFit (3: the whole title), for films and shows: a leading number is never dropped. */
+export function mediaFit (wanted, found) {
+  const a = mediaParts(wanted); const b = mediaParts(found)
+  if (!a.main || !b.main) return 0
+  if (a.main === b.main && a.sub === b.sub) return 3
+  if (a.sub && a.sub === b.main && !b.sub) return 2
+  return a.main === b.main && !(a.sub && b.sub) ? 1 : 0
+}
+
+const GEN = { movie: 'movie.2', show: 'show.2', album: 'album' }
 /** The question an item asks; a stored record answers only the same question. */
 export function askKey (kind, item) {
   const y = okYear(item?.year) ? item.year : ''
   // the subtitle too: the answer is picked by the whole title (titleFit), so "X: Return" is not "X: First Journey"
-  const tp = titleParts(item?.title)
-  const t = tp.sub ? tp.main + ':' + tp.sub : titleKey(item?.title)
-  const k = kind === 'album' ? [kind, artistKey(item?.artist), t, y] : [kind, t, y]
+  const tp = kind === 'album' ? titleParts(item?.title) : mediaParts(item?.title)
+  const t = tp.sub ? tp.main + ':' + tp.sub : kind === 'album' ? titleKey(item?.title) : tp.main
+  const k = kind === 'album' ? [kind, artistKey(item?.artist), t, y] : [GEN[kind] || kind, t, y]
   return k.join('|').slice(0, MEDIA_LIMITS.key)
 }
 
-/** Does this catalog item need looking up? Not without a name to ask, nor when it has all it could get. */
+/** Does this catalog item need looking up? Not without a name to ask, nor (an album) when it has all it could get. */
 export function wantsMedia (kind, item) {
-  if (!item || !titleKey(item.title)) return false
-  const bare = !item.th || item.th === item.info?.th
-  if (kind === 'movie') return bare || !item.about?.summary
+  if (!item || !(kind === 'album' ? titleKey(item.title) : mediaParts(item.title).main)) return false
+  // a film's or a show's poster goes before its own pictures, so every one is asked about once
+  if (kind === 'movie') return true
   if (kind === 'show') return item.title !== UNKNOWN_SHOW
+  const bare = !item.th || item.th === lookedPicture(item.info)
   if (kind === 'album') return !!artistKey(item.artist) && item.artist !== UNKNOWN_ARTIST && (item.artist !== VARIOUS || okYear(item.year)) && (bare || !item.year || !item.genre)
   return false
 }
 
 const query = o => Object.entries(o).map(([k, v]) => k + '=' + encodeURIComponent(v)).join('&')
 const askTitle = t => String(t ?? '').replace(/\s*[([][^()[\]]*[)\]]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 150)
-/** The one request for an item: its title, and for an album its artist. Never its year, files or anything else. */
+/** Apple's search for an album: its artist and title. Never its year, files or anything else. */
 export function searchUrl (kind, { title, artist }) {
-  const base = 'https://itunes.apple.com/search?'
-  if (kind === 'movie') return base + query({ term: askTitle(title), media: 'movie', entity: 'movie', limit: 25 })
-  if (kind === 'show') return base + query({ term: askTitle(title), media: 'tvShow', entity: 'tvSeason', limit: 50 })
-  return base + query({ term: [String(artist ?? '').slice(0, 100), askTitle(title)].filter(Boolean).join(' '), media: 'music', entity: 'album', limit: 25 })
+  return 'https://itunes.apple.com/search?' + query({ term: [String(artist ?? '').slice(0, 100), askTitle(title)].filter(Boolean).join(' '), media: 'music', entity: 'album', limit: 25 })
 }
+/** Cinemeta's search for a film or a show: its title only. */
+export const cinemetaUrl = (kind, { title }) => 'https://v3-cinemeta.strem.io/catalog/' + (kind === 'show' ? 'series' : 'movie') + '/top/search=' + encodeURIComponent(askTitle(title)) + '.json'
+/** TVmaze's search for a show: its title only. */
+export const tvmazeUrl = ({ title }) => 'https://api.tvmaze.com/search/shows?' + query({ q: askTitle(title) })
 
 // Apple's picture of an item, at its own image host only, asked at a size worth a tile.
 const ART = /^https:\/\/is[1-5]-ssl\.mzstatic\.com\/image\/thumb\/[A-Za-z0-9._\-/]{1,400}\/\d{2,4}x\d{2,4}bb\.(?:jpg|png|webp)$/
 export function artUrl (u) {
   if (typeof u !== 'string' || !ART.test(u) || /\/\.\.?\//.test(u)) return undefined
   return u.replace(/\/\d{2,4}x\d{2,4}bb\.\w+$/, '/600x600bb.jpg')
+}
+// TVmaze's poster of a show: its image host, its upload path, the portrait size a tile needs.
+const TVM_ART = /^https:\/\/static\.tvmaze\.com\/uploads\/images\/(?:medium_portrait|original_untouched)\/(\d{1,6})\/(\d{1,12})\.(jpg|jpeg|png)$/
+export function tvmazeArtUrl (u) {
+  const m = typeof u === 'string' && TVM_ART.exec(u)
+  return m ? `https://static.tvmaze.com/uploads/images/medium_portrait/${m[1]}/${m[2]}.${m[3]}` : undefined
+}
+// Cinemeta's poster of a film or a show: shown by address only (that host sends no CORS headers), so the
+// address is all there is to check: exactly this host, this path, an IMDb id and nothing else.
+const POSTER = /^https:\/\/images\.metahub\.space\/poster\/(?:small|medium|large)\/(tt\d{7,10})\/img$/
+export function posterUrl (u) {
+  const m = typeof u === 'string' && POSTER.exec(u)
+  return m ? `https://images.metahub.space/poster/medium/${m[1]}/img` : undefined
+}
+// <script> and <style> with what they hold, to their end tag or, unclosed, to the end; in one pass, so a stranger's
+// text of many openings costs no more than its length
+function dropBlocks (s) {
+  const lower = s.toLowerCase(); const open = /<(script|style)\b/g
+  let out = ''; let i = 0
+  for (;;) {
+    open.lastIndex = i
+    const m = open.exec(lower)
+    if (!m) return out + s.slice(i)
+    out += s.slice(i, m.index) + ' '
+    const end = lower.indexOf('</' + m[1], m.index + m[0].length)
+    const close = end < 0 ? -1 : lower.indexOf('>', end)
+    if (close < 0) return out
+    i = close + 1
+  }
+}
+/**
+ * The CSS background of a Cinemeta poster drawn by its address, with the item's own picture (a data: or blob:
+ * address of this page) underneath: what shows when the poster cannot load (offline, the host down). null for
+ * anything that is not exactly a checked poster address; an under-picture that is not one of the page's own is left out.
+ */
+export function posterBackground (th, under) {
+  if (typeof th !== 'string' || posterUrl(th) !== th) return null
+  const ok = typeof under === 'string' && under !== th && /^(?:data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+|blob:[A-Za-z0-9.:/-]+)$/.test(under)
+  return `url("${th}")` + (ok ? `, url("${under}")` : '')
+}
+/** A shop's or a site's HTML as plain text: scripts, tags of any length, entities and stray brackets gone, cut like a book's summary. */
+export function plainSummary (v) {
+  if (typeof v !== 'string') return undefined
+  const s = dropBlocks(v.slice(0, 20000)).replace(/<br\s*\/?>|<\/p\s*>/gi, '\n').replace(/<[^<>]*>/g, '')
+  return cleanSummary(s)?.replace(/[<>]/g, '')
 }
 
 const hit = (r, name) => {
@@ -97,40 +182,42 @@ function byYear (list, year, yr) {
   const exact = near.filter(x => yr(x) === year)
   return exact.length ? exact : near
 }
-
-/** The film in Apple's answer, or null. */
-export function pickMovie (json, { title, year }) {
-  const films = results(json).filter(r => r.wrapperType === 'track' && r.kind === 'feature-movie' && typeof r.trackName === 'string')
-  const named = films.filter(r => titleFit(title, r.trackName) === 3)
-  const c = byYear(named, year, r => yearOf(r.releaseDate))
-  if (!c.length) return null
-  if (!okYear(year)) {
-    // no year to tell two films of one name apart: only the one film of that name, with no near namesake
-    if (new Set(c.map(r => r.trackId)).size !== 1 || films.some(r => !named.includes(r) && titleFit(title, r.trackName))) return null
-  } else if (!c.every(r => yearOf(r.releaseDate) === year) && new Set(named.map(r => r.trackId)).size !== 1) return null // a year off only when there is one film of that name
-  return hit(c[0], c[0].trackName)
+/**
+ * One work of a site's list, by its whole title and year, or null. Two works of one name and year, a year off
+ * when there are two of that name, or (without a year) a second work of that name or a near namesake
+ * ("Name: The Return") are all doubtful, and a doubt is no match.
+ */
+function pickNamed (list, { title, year }, { name, yr, id }) {
+  const named = list.filter(r => mediaFit(title, name(r)) === 3)
+  const c = byYear(named, year, yr)
+  if (new Set(c.map(id)).size !== 1) return null
+  if (!okYear(year)) return list.some(r => !named.includes(r) && mediaFit(title, name(r))) ? null : c[0]
+  return yr(c[0]) === year || new Set(named.map(id)).size === 1 ? c[0] : null
 }
 
-const SEASON = /,\s*(?:Season|Series)\s+(\d{1,3})\b.*$/i
-/** The show in Apple's answer (its seasons), or null. Its first listed season speaks for it. */
-export function pickShow (json, { title, year }) {
-  const all = results(json).filter(r => r.wrapperType === 'collection' && r.collectionType === 'TV Season' && Number.isSafeInteger(r.artistId) && typeof r.artistName === 'string')
-  const fit = r => Math.max(titleFit(title, r.artistName), titleFit(title, String(r.collectionName ?? '').replace(SEASON, '')))
-  const seasons = all.filter(r => fit(r) === 3)
-  // no year to tell them apart: a near namesake ("Name: Another Journey") makes a bare name doubtful, as for films
-  if (!okYear(year) && all.some(r => fit(r) && fit(r) !== 3)) return null
-  const shows = new Map()
-  for (const r of seasons) {
-    if (!shows.has(r.artistId)) shows.set(r.artistId, [])
-    shows.get(r.artistId).push({ r, n: +(SEASON.exec(r.collectionName ?? '')?.[1] ?? Infinity), y: yearOf(r.releaseDate) })
-  }
-  const list = [...shows.values()].map(ss => ({ ss: ss.sort((a, b) => a.n - b.n || (a.y || 9999) - (b.y || 9999)), first: Math.min(...ss.map(s => s.y || Infinity)) }))
-  // two shows of one name (an original and its remake) are told apart only by the year it began
-  const c = byYear(list, year, s => Number.isFinite(s.first) ? s.first : undefined)
-  if (c.length !== 1) return null
-  const s = c[0].ss[0]
-  const out = hit(s.r, s.r.artistName)
-  if (Number.isFinite(c[0].first)) out.year = c[0].first
+/** The film or show in Cinemeta's answer, or null. kind: 'movie' | 'show'. */
+export function pickCinemeta (json, q, kind) {
+  const type = kind === 'show' ? 'series' : 'movie'
+  const metas = (Array.isArray(json?.metas) ? json.metas : []).filter(m => m && typeof m === 'object' && m.type === type && typeof m.name === 'string' && typeof m.id === 'string' && /^tt\d{7,10}$/.test(m.id))
+  const m = pickNamed(metas, q, { name: m => m.name, yr: m => releaseYear(m.releaseInfo), id: m => m.id })
+  if (!m) return null
+  const out = { title: text(m.name, MEDIA_LIMITS.text) }
+  const y = releaseYear(m.releaseInfo); if (y) out.year = y
+  const p = posterUrl(m.poster); if (p) out.poster = p
+  return out
+}
+
+/** The show in TVmaze's answer, or null: its name, the year it began, genres, summary and poster. */
+export function pickTvmaze (json, q) {
+  const shows = (Array.isArray(json) ? json : []).map(x => x && typeof x === 'object' ? x.show : null)
+    .filter(s => s && typeof s === 'object' && typeof s.name === 'string' && Number.isSafeInteger(s.id))
+  const s = pickNamed(shows, q, { name: s => s.name, yr: s => yearOf(s.premiered), id: s => s.id })
+  if (!s) return null
+  const out = { title: text(s.name, MEDIA_LIMITS.text) }
+  const y = yearOf(s.premiered); if (y) out.year = y
+  const g = text((Array.isArray(s.genres) ? s.genres : []).filter(x => typeof x === 'string').slice(0, 3).join(', '), MEDIA_LIMITS.genre); if (g) out.genre = g
+  const sum = plainSummary(s.summary); if (sum) out.summary = sum
+  const a = tvmazeArtUrl(s.image?.medium) || tvmazeArtUrl(s.image?.original); if (a) out.art = a
   return out
 }
 
@@ -164,22 +251,22 @@ export function pickAlbum (json, { title, artist, year, tracks }) {
   if (!c.length || (!okYear(year) && new Set(c.map(r => r.collectionId)).size > 1)) return null
   return hit(c[0], name(c[0]))
 }
-const PICK = { movie: pickMovie, show: pickShow, album: pickAlbum }
 
 /**
  * What a detail page adds from a record: a line of what the files did not say (year, genre), the summary
- * when no source gave one, and whether to credit Apple. null when nothing was looked up.
+ * when no source gave one, and the words that credit where it came from ('' when nothing of it is shown).
+ * null when nothing was looked up.
  */
 export function aboutItem (kind, item) {
   const i = item?.info
   if (!i) return null
-  const genre = kind === 'movie' ? !item.about?.genres?.length && i.genre : kind === 'album' ? !item.genre && i.genre : undefined
+  const genre = kind === 'movie' ? !item.about?.genres?.length && i.genre : kind === 'album' ? !item.genre && i.genre : kind === 'show' ? i.genre : undefined
   const line = [!okYear(item.year) && i.year, genre].filter(Boolean).join(' · ')
   const summary = (!item.about?.summary && i.summary) || ''
-  return { line, summary, credit: !!(line || summary || (i.th && item.th === i.th)) }
+  const pic = lookedPicture(i)
+  return { line, summary, credit: line || summary || (pic && item.th === pic) ? CREDIT[i.from] || '' : '' }
 }
 
-/** The pictures in a catalog that came from a lookup (and so are drawn whole, not cropped). */
 /**
  * What to ask about: the catalog's movies, shows and albums by kind, keeping only items with a file the
  * library holds (has(hash)). Another bridge's list merged into the views (sources.js) is a neighbour's,
@@ -190,9 +277,13 @@ export function lookupLists (cat, has) {
   return { movie: (cat?.movies || []).filter(ours), show: (cat?.shows || []).filter(ours), album: (cat?.albums || []).filter(ours) }
 }
 
+/** The pictures in a catalog that came from a lookup (and so are drawn whole, not cropped). */
 export function lookedPictures (cat) {
   const out = new Set()
-  for (const item of [...(cat?.movies || []), ...(cat?.shows || []), ...(cat?.albums || [])]) if (item.info?.th && item.th === item.info.th) out.add(item.th)
+  for (const item of [...(cat?.movies || []), ...(cat?.shows || []), ...(cat?.albums || [])]) {
+    const pic = lookedPicture(item.info)
+    if (pic && item.th === pic) out.add(pic)
+  }
   return out
 }
 
@@ -206,44 +297,107 @@ export function recordOf (r) {
   if (okYear(r.year)) out.year = r.year
   const g = text(r.genre, MEDIA_LIMITS.genre); if (g) out.genre = g
   if (typeof r.summary === 'string' && r.summary) out.summary = r.summary.slice(0, 2000)
-  const a = artUrl(r.art); if (a) out.art = a
+  const a = artUrl(r.art) || tvmazeArtUrl(r.art); if (a) out.art = a
   if (typeof r.th === 'string' && r.th.length <= MEDIA_LIMITS.art && /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(r.th)) out.th = r.th
-  if (r.from !== 'apple') return null
-  out.from = 'apple'
+  const p = posterUrl(r.poster); if (p) out.poster = p
+  if (!Object.hasOwn(CREDIT, r.from)) return null
+  out.from = r.from
   return out
 }
 
 /**
+ * What the page may show of a record: nothing while lookups are turned off, so that no looked-up picture is drawn
+ * then (a Cinemeta poster is loaded from images.metahub.space each time it is drawn).
+ */
+export const shownInfo = (rec, on) => on ? rec || null : null
+
+const SEARCH_HOST = { album: 'itunes.apple.com', movie: 'v3-cinemeta.strem.io', show: 'api.tvmaze.com' }
+const CINEMETA = 'v3-cinemeta.strem.io'
+const hostOf = url => new URL(url).host
+
+/**
  * The lookups. get(url) -> { status, json }: one request (bookinfo.js httpGet). store: { get, put, del, keys }
- * over the "info" store, or null for this visit only. art(url) -> a small JPEG data: URL or null, asked only
- * for an item without a picture of its own. enabled(): the user's setting. onChange(kind, id): a record
- * arrived. sleep(ms) and now() are the clock.
+ * over the "info" store, or null for this visit only. art(url) -> a small JPEG data: URL, null when there is no
+ * picture there (404, or not a picture), or throws when it could not be asked (Apple's or TVmaze's picture; an
+ * album's only when it has none of its own). enabled(): the user's setting. onChange(kind, id): a record arrived.
+ * sleep(ms) and now() are the clock.
+ *
+ * Every host keeps its own failures and its own "too many requests": a site that is down or busy holds up only the
+ * items that need it next, the others go on.
  */
 export function createMediaInfo ({ get, art = async () => null, store = null, enabled = () => true, onChange = () => {}, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), now = Date.now, limits = MEDIA_LIMITS } = {}) {
   const records = new Map() // "<kind>:<id>" -> record
-  const pending = new Map() // "<kind>:<id>" -> { kind, id, k, q, bare }
+  const pending = new Map() // "<kind>:<id>" -> { kind, id, k, q, bare, t? }   t: TVmaze's answer, kept while Cinemeta waits
   const tried = new Set() // "<kind>:<id>|<k>": asked this visit
-  let running = null; let failures = 0; let done = 0
+  const last = new Map() // host -> when it was last asked
+  const fails = new Map() // host -> failures in a row
+  const busyUntil = new Map() // host -> when it may be asked again after a "too many requests"
+  let running = null; let done = 0
 
   const fresh = (key, k) => { const r = records.get(key); return !!r && r.k === k && !(now() - r.at > (r.part ? RETRY_PART : r.miss ? RETRY_MISS : Infinity)) }
+  const down = host => (fails.get(host) || 0) >= limits.failures
+  // the host an item asks next: a show TVmaze answered waits only for Cinemeta
+  const nextHost = p => p.kind === 'show' && p.t !== undefined ? CINEMETA : SEARCH_HOST[p.kind]
   // Asked again before every request: turning it off counts from that moment, not from the next item.
   const allowed = () => { if (!enabled()) throw Object.assign(new Error('turned off'), { off: true }) }
-  async function ask (url) {
+  // each host on its own clock: an album asked between two films does not hurry Apple
+  async function pace (host) {
+    const wait = (last.get(host) ?? -Infinity) + (limits.gaps?.[host] ?? limits.gapMs) - now()
+    if (wait > 0) await sleep(wait)
     allowed()
-    const r = await get(url)
-    if (r.status === 429 || r.status === 403 || r.status === 503) throw Object.assign(new Error('busy'), { busy: true })
-    if (r.status === 404) return null
-    if (r.status !== 200) throw new Error('answered ' + r.status)
-    return r.json
+    last.set(host, now())
+  }
+  async function ask (url) {
+    const host = hostOf(url)
+    allowed()
+    if (down(host)) throw Object.assign(new Error('down'), { down: true, host })
+    if (busyUntil.get(host) > now()) throw Object.assign(new Error('busy'), { busy: true, host })
+    await pace(host)
+    let r
+    try { r = await get(url) } catch (err) { throw Object.assign(err instanceof Error ? err : new Error(String(err)), { host }) }
+    if (r.status === 429 || r.status === 403 || r.status === 503) throw Object.assign(new Error('busy'), { busy: true, host, fresh: true })
+    if (r.status !== 200 && r.status !== 404) throw Object.assign(new Error('answered ' + r.status), { host })
+    fails.set(host, 0)
+    return r.status === 404 ? null : r.json
   }
 
+  // Cinemeta's poster for a show TVmaze has no picture for (t: what TVmaze said, or null), by the show's own year,
+  // else the one TVmaze gave. Busy: thrown, and TVmaze is not asked again (p.t). Down or failing: TVmaze's words
+  // now, the poster asked for again another day.
+  async function showPoster (t, p) {
+    p.t = t
+    let c
+    try {
+      c = pickCinemeta(await ask(cinemetaUrl('show', p.q)), { title: p.q.title, year: okYear(p.q.year) ? p.q.year : t?.year }, 'show')
+    } catch (err) {
+      if (err.off || err.busy || !t) throw err
+      return { ...t, from: 'tvmaze', part: 1 }
+    }
+    if (!t) return c && { ...c, from: 'cinemeta' }
+    return c?.poster ? { ...t, poster: c.poster, from: 'tvmaze,cinemeta' } : { ...t, from: 'tvmaze' }
+  }
   async function picture (rec, p) {
     if (!rec.art || !p.bare) return rec
     allowed()
-    // no picture (the request failed, or what came back could not be drawn): only the picture is asked again
-    const th = await art(rec.art).catch(() => null)
-    if (th) rec.th = th; else rec.part = 1
-    return rec
+    await pace(hostOf(rec.art))
+    let th
+    // could not be asked (offline, the host down): only the picture is asked again, a day later
+    try { th = await art(rec.art) } catch { return { ...rec, part: 1 } }
+    if (th) return { ...rec, th }
+    // nothing there (gone, or not a picture): never asked again; a show takes Cinemeta's poster instead
+    const rest = { ...rec }; delete rest.art
+    if (p.kind !== 'show' || rest.poster) return rest
+    const { v, at, k } = rest
+    const t = { ...rest }; delete t.v; delete t.at; delete t.k; delete t.from
+    return { v, at, k, ...await showPoster(t, p) }
+  }
+  async function find (p) {
+    const { kind, q } = p
+    if (kind === 'album') { const f = pickAlbum(await ask(searchUrl(kind, q)), q); return f && { ...f, from: 'apple' } }
+    if (kind === 'movie') { const f = pickCinemeta(await ask(cinemetaUrl(kind, q)), q, kind); return f && { ...f, from: 'cinemeta' } }
+    const t = p.t !== undefined ? p.t : pickTvmaze(await ask(tvmazeUrl(q)), q)
+    if (t?.art) return { ...t, from: 'tvmaze' }
+    return showPoster(t, p)
   }
   // was: what is known already. Only its picture failed: ask for that alone. Nobody knows it now: what was
   // found before for the same question stays (a site's bad day must not wipe a good record).
@@ -254,15 +408,32 @@ export function createMediaInfo ({ get, art = async () => null, store = null, en
       delete rec.part; delete rec.th
       return picture(rec, p)
     }
-    const found = PICK[p.kind](await ask(searchUrl(p.kind, p.q)), p.q)
+    const found = await find(p)
     const at = now()
     if (!found) return known ? { ...known, at } : { v: 1, at, k: p.k, miss: 1 }
-    return picture({ v: 1, at, k: p.k, ...found, from: 'apple' }, p)
+    return picture({ v: 1, at, k: p.k, ...found }, p)
   }
 
+  // The next item whose host may be asked: none down, none told to wait. Items of a host that is down stay pending
+  // for resume(); while every other one waits for a busy host, the queue sleeps until the first may go.
+  async function next () {
+    for (;;) {
+      const live = [...pending].filter(([, p]) => !down(nextHost(p)))
+      if (!live.length) return null
+      const ready = live.find(([, p]) => !(busyUntil.get(nextHost(p)) > now()))
+      if (ready) return ready
+      const until = Math.min(...live.map(([, p]) => busyUntil.get(nextHost(p))))
+      await sleep(until - now())
+      // the wait is over even if the clock says otherwise (a clock moved back, or none in a test)
+      for (const [host, t] of [...busyUntil]) if (t <= until) busyUntil.delete(host)
+      if (!enabled()) return null
+    }
+  }
   async function run () {
-    while (pending.size && enabled() && failures < limits.failures && done < limits.perVisit) {
-      const [key, p] = pending.entries().next().value
+    while (pending.size && enabled() && done < limits.perVisit) {
+      const entry = await next()
+      if (!entry) break
+      const [key, p] = entry
       pending.delete(key)
       if (fresh(key, p.k)) continue
       done++
@@ -270,17 +441,22 @@ export function createMediaInfo ({ get, art = async () => null, store = null, en
         const was = records.get(key)
         const rec = recordOf(await lookup(p, was))
         if (p.bare && !rec.th && was?.th && was.k === rec.k) rec.th = was.th // the picture's host is down today
-        failures = 0
         tried.add(key + '|' + p.k)
         records.set(key, rec)
         try { await store?.put(key, rec) } catch { /* storage full: known for this visit */ }
         if (!rec.miss) onChange(p.kind, p.id)
       } catch (err) {
-        if (err.off) { done--; pending.set(key, p); break }
-        failures++
-        if (err.busy) { done--; pending.set(key, p); await sleep(limits.busyMs) } else tried.add(key + '|' + p.k) // next visit
+        done--
+        if (err.off) { pending.set(key, p); break }
+        if (err.busy || err.down) {
+          if (err.fresh) busyUntil.set(err.host, now() + limits.busyMs)
+          pending.set(key, p) // after the others: they may need another host
+          continue
+        }
+        done++
+        if (err.host) fails.set(err.host, (fails.get(err.host) || 0) + 1)
+        tried.add(key + '|' + p.k) // next visit
       }
-      if (pending.size) await sleep(limits.gapMs)
     }
   }
   const pump = () => { running ||= run().finally(() => { running = null }); return running }
@@ -302,13 +478,15 @@ export function createMediaInfo ({ get, art = async () => null, store = null, en
     },
     /** Look up these catalog items of one kind, those not known yet. -> resolves when the queue is empty. */
     want (kind, items) {
-      if (!PICK[kind]) return pump()
+      if (!GEN[kind]) return pump()
       for (const it of items || []) {
         const key = kind + ':' + it.id
         const k = askKey(kind, it)
         if (tried.has(key + '|' + k) || pending.has(key) || fresh(key, k) || !wantsMedia(kind, it)) continue
-        // a picture that came from here is not the item's own: a record made again needs it again
-        pending.set(key, { kind, id: it.id, k, q: { title: it.title, artist: it.artist, year: it.year, tracks: it.tracks?.length }, bare: !it.th || it.th === it.info?.th })
+        // a film's or a show's poster goes before its own pictures: always fetched. An album's only when it
+        // has none of its own (a picture that came from here is not its own: a record made again needs it again).
+        const bare = kind !== 'album' || !it.th || it.th === lookedPicture(it.info)
+        pending.set(key, { kind, id: it.id, k, q: { title: it.title, artist: it.artist, year: it.year, tracks: it.tracks?.length }, bare })
       }
       return pump()
     },
@@ -325,7 +503,7 @@ export function createMediaInfo ({ get, art = async () => null, store = null, en
     },
     stop () { pending.clear() },
     /** Back online: carry on with what was left, the failures of the way down forgotten. */
-    resume () { failures = 0; return pump() },
+    resume () { fails.clear(); busyUntil.clear(); return pump() },
     get size () { return pending.size }
   }
 }

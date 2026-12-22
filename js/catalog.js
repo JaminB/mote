@@ -62,19 +62,46 @@ export function build (entries, opts = {}) {
   return cat
 }
 
-// What was looked up about films, shows and albums (mediainfo.js); its picture, like a book's cover, only
-// where neither the files nor the torrent have one.
+/** The picture a lookup found (mediainfo.js): a small copy kept here, else a poster's checked address. */
+export const lookedPicture = info => info?.th || info?.poster || undefined
+/**
+ * The picture a film, show or album shows. own: what the files or the torrent gave (an attached cover,
+ * poster.jpg, or a frame captured while it played; they are not told apart in the library). A film or a
+ * show shows its looked-up poster before any of those; an album keeps its own cover first.
+ */
+export function pictureOf (kind, own, info) {
+  const looked = lookedPicture(info)
+  return (kind === 'album' ? own || looked : looked || own) || undefined
+}
+/**
+ * A "continue" tile's picture. file: the playing file's own picture (often a frame). An episode shows its
+ * show's poster and a film its own, before that frame; anything else keeps the file's, then the item's.
+ */
+export function deckPicture ({ file, item, show }) {
+  const top = show || (item?.kind === 'movie' ? item : null)
+  return lookedPicture(top?.info) || file || item?.th || show?.th || undefined
+}
+
+// What was looked up about films, shows and albums (mediainfo.js), and its picture (pictureOf).
 function lookedUp (cat, media) {
   for (const [kind, list] of [['movie', cat.movies], ['show', cat.shows], ['album', cat.albums]]) {
     for (const item of list) {
       const info = media(kind, item)
       if (!info) continue
       item.info = info
-      if (!item.th && info.th) item.th = info.th
+      const own = item.th
+      item.th = pictureOf(kind, own, info)
+      // its own picture stays known: drawn under a poster that is only an address, it shows when that cannot load
+      if (own && own !== item.th) item.ownTh = own
     }
   }
   for (const a of cat.artists) if (!a.th) a.th = a.albums.map(al => al.th).find(Boolean)
-  for (const c of cat.collections) if (!c.th) c.th = c.movies.map(mv => mv.th).find(Boolean)
+  // a collection shows its first film's picture, now that a poster may have taken that film's place
+  for (const c of cat.collections) {
+    c.th = c.movies.map(mv => mv.th).find(Boolean) || c.th
+    const own = c.movies.find(mv => mv.th === c.th)?.ownTh
+    if (own) c.ownTh = own
+  }
 }
 
 function add (cat, kind, item) {

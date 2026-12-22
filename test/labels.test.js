@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { build } from '../js/catalog.js'
 import {
-  movieLine, movieTileLine, versionLine, episodeCode, episodeTitle, seasonLabel, showLine, defaultSeason,
+  movieLine, movieTileLine, versionLine, episodeCode, episodeTitle, seasonLabel, showLine, showTileLine, tileYear, defaultSeason,
   deckLine, albumLine, trackArtist, subLabel, listState, EXTRA_LABEL, SORT_LABEL
 } from '../js/labels.js'
 import { entry } from './fixtures.js'
@@ -16,6 +16,11 @@ describe('movie lines', () => {
   it('tile line', () => {
     expect(movieTileLine(one)).toBe('2024 · 2160p')
     expect(movieTileLine(two)).toBe('1995 · 2 versions')
+    // the files gave no year: the one a lookup found; the files' own wins
+    expect(movieTileLine({ ...one, year: undefined, info: { year: 1931 } })).toBe('1931 · 2160p')
+    expect(movieTileLine({ ...one, info: { year: 1931 } })).toBe('2024 · 2160p')
+    expect(tileYear(null)).toBeUndefined()
+    expect(tileYear({ info: {} })).toBeUndefined()
   })
   it('version line drops a label that repeats the resolution', () => {
     expect(versionLine(two.versions[0])).toBe('2160p')
@@ -48,6 +53,8 @@ describe('episode labels', () => {
     expect(showLine(s)).toBe('2004 · 2 seasons · 3 episodes')
     const a = build([entry(['Frieren - 01.mkv', 'Frieren - 02.mkv'])]).shows[0]
     expect(showLine(a)).toBe('2 episodes')
+    expect(showTileLine({ ...a, info: { year: 2019 } })).toBe('2019 · 2 episodes')
+    expect(showTileLine(s)).toBe(showLine(s))
   })
   it('a show opens on the season to watch next, else the first', () => {
     const files = ['S/Season 01/S - s01e01.mkv', 'S/Season 02/S - s02e01.mkv', 'S/Season 02/S - s02e02.mkv']
