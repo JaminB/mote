@@ -24,7 +24,7 @@ import { openIdb } from './idb.js'
 import { MANIFEST } from './db.js'
 import { createSync, syncLine, arrivedText } from './sync.js'
 import { group as groupHits, whyText, HINT, cap, rowsFor, createIndex } from './search.js'
-import { ALL, HERE, merge as mergeSources, sourceList, findRemote, normalFilter, itemOrigin, badgeOf, canAct, sameKeys, addedMs, mergeHits, ownShow } from './sources.js'
+import { ALL, HERE, merge as mergeSources, sourceList, findRemote, normalFilter, itemOrigin, badgeOf, canAct, sameRemote, addedMs, mergeHits, ownShow } from './sources.js'
 import { isEmpty as emptyQuery } from './query.js'
 import {
   fileState, fileWords, fileActions, rowKey, controlsFor, CONTROLS_TEXT, torrentSummary, torrentActions, MARK_LABEL, haveSpans,
@@ -847,7 +847,7 @@ function merged () {
     const was = SRC.merged
     SRC.merged = mergeSources({ local: lib.all(), remotes: R.list, listings: R.listings, status: R.status, filter: SRC.filter })
     SRC.key = k
-    if (!sameKeys(was?.remote, SRC.merged.remote)) SRC.remoteRev++ // the remote-only torrents changed: their search index too
+    if (!sameRemote(was?.remote, SRC.merged.remote)) SRC.remoteRev++ // the remote-only torrents changed (which, or what they read): their search index too
   }
   return SRC.merged
 }
@@ -1178,13 +1178,12 @@ function homeView (c, items) {
   if (notice === 'required') return [bridgePanel('required')]
   const iosInstall = installState() === 'ios' && INSTALL_TEXT.ios
   const quiet = (notice === 'ios' || iosInstall) && h('p', { class: 'quietline' }, [notice === 'ios' && NOTICE_TEXT.ios, iosInstall].filter(Boolean).join(' '))
-  if (!items.length && !merged().remote.size) {
-    return [h('section', { class: 'welcome' }, openForm(), quiet,
-      h('p', { class: 'hint' }, 'Drop a .torrent anywhere · ',
-        h('button', { class: 'link', type: 'button', onclick: chooseFile }, 'choose file'), ' · ',
-        h('button', { class: 'link', type: 'button', onclick: () => openMagnet(DEMO) }, 'load sample (Sintel)'), ' · ',
-        h('a', { class: 'link', href: href.backup() }, 'import a library')))]
-  }
+  const welcome = () => [h('section', { class: 'welcome' }, openForm(), quiet,
+    h('p', { class: 'hint' }, 'Drop a .torrent anywhere · ',
+      h('button', { class: 'link', type: 'button', onclick: chooseFile }, 'choose file'), ' · ',
+      h('button', { class: 'link', type: 'button', onclick: () => openMagnet(DEMO) }, 'load sample (Sintel)'), ' · ',
+      h('a', { class: 'link', href: href.backup() }, 'import a library')))]
+  if (!items.length && !merged().remote.size) return welcome()
   // continue and recently played: the library's own (the next episode is never one only another bridge has),
   // none while a bridge's library alone is shown
   const own = remoteFilter() ? null : localCat()
@@ -1202,6 +1201,8 @@ function homeView (c, items) {
     const recent = items.slice(0, 12)
     out.push(shelf('recent', recent.map(tile), { more: items.length > recent.length && h('a', { class: 'link more', href: href.list('files') }, 'all files') }))
   }
+  // nothing here, and the linked libraries list nothing the collection shows (a PDF): the way in, as on a first visit
+  if (!out.length) return welcome()
   return quiet ? [quiet, ...out] : out
 }
 
@@ -2019,7 +2020,8 @@ function identify (ref, parts = null) {
   h('div', { class: 'foot' },
     h('span', {}, ov.type ? 'Set by hand.' : 'Read from the file name.'),
     h('div', { class: 'ract' },
-      ov.type && h('button', { class: 'btn sec sm', type: 'button', onclick: () => { lib.setOverride(ref.h, ref.i, null); close(); toast('Reset') } }, 'reset'),
+      // a film saved over all its parts is reset over all of them, or the parts left renamed split it
+      ov.type && h('button', { class: 'btn sec sm', type: 'button', onclick: () => { if (parts?.length > 1) lib.setOverrides(parts, null); else lib.setOverride(ref.h, ref.i, null); close(); toast('Reset') } }, 'reset'),
       h('button', { class: 'btn sm', type: 'submit' }, 'save'))))
   sync()
   const close = modal(h('h3', {}, 'identify'), h('p', { class: 'mono path' }, f.p), form)
@@ -4945,6 +4947,9 @@ async function askListing (id) {
       R.status.set(id, 'online')
     }
   } catch (e) { R.status.set(id, statusOf({ status: e.status ?? 0, error: e.message })) }
+  // the bridge notes the address this list came from (reached): read it again, so the tile and the
+  // library's page name the address and the way it answered on now, not the one of the last full read
+  if (R.status.get(id) === 'online') { try { const list = await engine.remotes.list(); if (Array.isArray(list)) R.list = list } catch { /* keep what we had */ } }
   R.asking.delete(id)
   // a library's state shows in the scope switch and on its tile, never in the pivot row
   renderScope()

@@ -145,6 +145,28 @@ export function sameKeys (a, b) {
   return true
 }
 
+// What the search index reads of a remote entry (remotes.js entryOf): its name, when it was added, its files.
+function sameEntry (x, y) {
+  if (x === y) return true
+  if (!x || !y || x.n !== y.n || x.added !== y.added || x.size !== y.size) return false
+  const a = x.files || []; const b = y.files || []
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) if (a[i].p !== b[i].p || a[i].l !== b[i].l) return false
+  return true
+}
+
+/**
+ * Do two merges' remote-only torrents (Maps hash -> entry) read the same to a search? The same hashes is not
+ * enough: a list read again may rename a torrent, and another bridge may hold the same torrent added on
+ * another day. An entry kept as the same object is not compared again.
+ */
+export function sameRemote (a, b) {
+  if (!sameKeys(a, b)) return false
+  if (a === b) return true
+  for (const [k, x] of a) if (!sameEntry(x, b.get(k))) return false
+  return true
+}
+
 /** Another bridge's `added` is Unix seconds; the library's is ms. */
 export const addedMs = n => Number.isFinite(n) && n > 0 ? n * 1000 : 0
 

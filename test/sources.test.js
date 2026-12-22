@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   ALL, HERE, MERGE_LIMITS, counts, normalFilter, merge, sourceList, anyListed, findRemote, itemOrigin, badgeOf, canAct,
-  sameKeys, addedMs, mergeHits, ownShow
+  sameKeys, sameRemote, addedMs, mergeHits, ownShow
 } from '../js/sources.js'
 import { checkListing, entryOf } from '../js/remotes.js'
 
@@ -168,6 +168,32 @@ describe('sources: origin, badge, actions', () => {
     expect(canAct(origin, H(1))).toBe(true)
     expect(canAct(origin, H(2))).toBe(false)
     expect(canAct(origin, H(9))).toBe(true)
+  })
+  it('sameRemote: the same torrents reading the same; a rename, a file or another day added is not', () => {
+    const one = e(1, 2, { added: 100, size: 2 })
+    const a = new Map([[one.h, one]])
+    expect(sameRemote(a, a)).toBe(true)
+    expect(sameRemote(a, new Map([[one.h, { ...one, files: one.files.map(f => ({ ...f })) }]]))).toBe(true) // a list read again, unchanged
+    expect(sameRemote(a, new Map([[one.h, { ...one, n: 'renamed' }]]))).toBe(false)
+    expect(sameRemote(a, new Map([[one.h, { ...one, added: 200 }]]))).toBe(false) // the same torrent on another bridge
+    expect(sameRemote(a, new Map([[one.h, { ...one, files: [one.files[0], { p: 'other.bin', l: 1 }] }]]))).toBe(false)
+    expect(sameRemote(a, new Map([[one.h, { ...one, files: [one.files[0], { ...one.files[1], l: 9 }] }]]))).toBe(false)
+    expect(sameRemote(a, new Map([[one.h, { ...one, files: [one.files[0]] }]]))).toBe(false)
+    expect(sameRemote(a, new Map([[one.h, { ...one, size: 9 }]]))).toBe(false)
+    expect(sameRemote(a, new Map([[one.h, { ...one, files: undefined }]]))).toBe(false)
+    expect(sameRemote(new Map([[one.h, { ...one, files: undefined }]]), new Map([[one.h, { ...one, files: undefined }]]))).toBe(true)
+    expect(sameRemote(a, new Map([[one.h, null]]))).toBe(false)
+    expect(sameRemote(a, new Map([[H(2), one]]))).toBe(false)
+    expect(sameRemote(null, a)).toBe(false)
+  })
+  it('merges read again: the remote map changes with a renamed torrent, and between two bridges holding it', () => {
+    const t = e(1, 1, { added: 100 })
+    const m1 = merge({ remotes, listings: lists([t], []), status: online })
+    const m2 = merge({ remotes, listings: lists([{ ...t, n: 'new name' }], []), status: online })
+    expect(sameRemote(m1.remote, m2.remote)).toBe(false)
+    const d = merge({ remotes, listings: lists([t], [{ ...t, added: 200 }]), status: online, filter: 'r1' })
+    const at = merge({ remotes, listings: lists([t], [{ ...t, added: 200 }]), status: online, filter: 'r2' })
+    expect(sameRemote(d.remote, at.remote)).toBe(false)
   })
   it('sameKeys: the same remote-only torrents, whatever the order or the objects', () => {
     const a = new Map([[H(1), {}], [H(2), {}]])
