@@ -218,6 +218,16 @@ describe('books: which files belong together', () => {
     expect(units(mark([...book('1', 30e6), ...book('2', 30e6)]))).toBe(1) // discs of one book
     expect(units(mark([...book('1', 1e6, 'A Book 4h 00m 00s'), ...book('2', 1e6)]))).toBe(2)
   })
+  it('discs spelled differently in one book play in the order of their numbers', () => {
+    const fs = ['CD2', 'Disk One', 'Disc 10', 'D03', 'Emma - Disc Four'].map(d => ({ p: `Emma/${d}/01.mp3` }))
+    expect(chapterOrder(fs).map(f => f.p.split('/')[1])).toEqual(['Disk One', 'CD2', 'D03', 'Emma - Disc Four', 'Disc 10'])
+  })
+  it('books with no letters or digits in their titles are not one book', () => {
+    const fs = mark(['!!!', '---'].flatMap(d => [1, 2, 3].map(n => `Odd Audiobooks/${d}/Part 0${n}.mp3`)))
+    const ids = new Set(fs.map(f => f.m.bookId))
+    expect(ids.size).toBe(2)
+    expect([...ids].every(Boolean)).toBe(true)
+  })
   it('discs play in the order of their numbers, written out or not', () => {
     const fs = ['Disc Three', 'Disc One', 'Disc Two', 'Disc Ten'].map(d => ({ p: `Emma/${d}/01.mp3` }))
     expect(chapterOrder(fs).map(f => f.p.split('/')[1])).toEqual(['Disc One', 'Disc Two', 'Disc Three', 'Disc Ten'])
@@ -300,6 +310,16 @@ describe('books: told from music by names and sizes', () => {
 })
 
 describe('books: names and authors', () => {
+  it('stories gathered into one book keep the lengths their names state', () => {
+    const story = (t, h) => [`A Writer/1999 - ${t} (Reader) 64k 0${h}.00.00.mp3`, { l: 20e6 }]
+    const novel = t => [1, 2, 3].map(n => [`A Writer/${t}/${t} 0${n}.mp3`, { l: 40e6, x: { genre: 'Audiobook' } }])
+    const fs = mark([...novel('One'), ...novel('Two'), story('Fable', 1), story('Parable', 2)])
+    const stories = fs.filter(f => f.m.book === STORIES)
+    expect(stories).toHaveLength(2)
+    expect(stories[0].m).toMatchObject({ stated: 3 * 3600, kbps: 64 })
+    const partly = mark([...novel('One'), ...novel('Two'), story('Fable', 1), ['A Writer/Notes.mp3', { l: 2e6 }]]).filter(f => f.m.book === STORIES)
+    expect(partly[0].m.stated).toBe(undefined) // not every story says: no sum
+  })
   it.each([
     ['Saga 2 disk 07', 'Saga 2', 'saga-2'], ['A B - Title - 3 of 12', 'A B - Title', 'a-b-title'], ['01 - The Beginning', 'The Beginning', 'the-beginning'],
     ['Chapter 4', '', ''], ['art_of_war_01-02_sun_tzu_64kb', 'art of war sun tzu', 'art-of-war-sun-tzu'], ['Title - D04.14-15', 'Title', 'title'], ['No Number', 'No Number', 'no-number']
@@ -315,6 +335,7 @@ describe('books: names and authors', () => {
   })
   it('"Title: Series, Book N", as stores name a book, is the title in its series', () => {
     expect(parseBookName('Far Shore: Far Shore, Book 1')).toEqual({ title: 'Far Shore', series: 'Far Shore', seriesIndex: 1 })
+    expect(parseBookName('Room 01 Escape: Hotel Tales, Book 2')).toEqual({ title: 'Room 01 Escape', series: 'Hotel Tales', seriesIndex: 2 }) // read once
     expect(parseBookName('A Writer - 2008 - The Fall of the Shore꞉ The Shore Cantos, Book 2')).toEqual({ author: 'A Writer', year: 2008, title: 'The Fall of the Shore', series: 'The Shore Cantos', seriesIndex: 2 })
     expect(parseBookName('Far Shore: Book 3')).toMatchObject({ title: 'Far Shore: Book 3', seriesIndex: 3 }) // no series named after the colon
     const fs = mark([['A Writer - Far Shore/01.m4b', { x: { album: 'Far Shore: Far Shore, Book 1', artist: 'A Writer', genre: 'Audiobook' } }]], '')
@@ -563,7 +584,9 @@ describe('books in the catalog', async () => {
   })
   it('a book with no letters in its name falls back to the file, and no author is said to be unknown', () => {
     const e = entry(['!!!.m4b'], { n: '!!!' })
-    expect(build([e]).books[0]).toMatchObject({ id: e.h + ':0', author: UNKNOWN_AUTHOR })
+    const b = build([e]).books[0]
+    expect(b).toMatchObject({ author: UNKNOWN_AUTHOR, title: '!!!' })
+    expect(b.id).toMatch(/^unknown~\w+$/) // its folder's (the library adds its torrent's)
   })
   it('two recordings are versions: the one last listened to leads, chapters are never mixed', () => {
     const a = entry(paths, { x })

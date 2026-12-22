@@ -25,7 +25,6 @@ const DISC_DIR = new RegExp(`^(?:(?:part|side|tape)\\s*[-_.]?\\s*\\d+|(?:cd|dis[
 const DISC_TAIL = new RegExp(`^(.*?\\S)\\s*[-–,]\\s*(?:(?:cd|dis[ck])\\s*[-_.]?\\s*${DISC_NO}|d\\d{1,3})$`, 'i')
 // an album tag of one disc names the book: "Emma - D04" -> "Emma"
 const discless = s => { const t = String(s ?? '').slice(0, NAME_MAX).trim(); return DISC_TAIL.exec(t)?.[1] || t }
-const WORD_NO = new RegExp(`\\b(${NUM_WORDS})\\b`, 'gi')
 // a genre that names a kind of music; any other ("Other", "Fiction", a series' name) says nothing either way
 const MUSIC = /\b(?:rock|pop|jazz|blues|classical|metal|punk|hip[ -]?hop|rap|r&b|rnb|soul|funk|disco|house|techno|trance|electronic|electronica|edm|dance|ambient|dubstep|drum (?:and|&|n) bass|dnb|reggae|ska|country|folk|bluegrass|gospel|soundtrack|score|opera|symphon\w*|orchestral|chamber music|baroque|instrumental|new age|latin|salsa|samba|bossa nova|[kj]-?pop|indie|alternative|grunge|emo|hardcore|industrial|synth\w*|lo-?fi|chill\w*|trap|grime|psychedelic|easy listening|lounge|a cappella|choral|christmas|big band|swing|bebop|fusion|flamenco|tango|polka|celtic|afrobeats?|world music|singer[ -]songwriter|karaoke)\b/i
 /** Does a genre tag name a kind of music? A book's genre, or one that names nothing, does not. */
@@ -107,7 +106,7 @@ export function parseBookName (raw) {
     const m = !store && /^(.+?)[\s,]+(?:book|vol\.?|volume|#)\s*(\d{1,3}(?:\.\d)?)$/i.exec(out.title)
     if (m) series(m[1], m[2])
     // "The First Law 01 The Blade Itself": a number with a leading zero between two names counts books
-    const z = !m && /^(\S.*?\p{L}\S*)\s+(0\d)\s+(\p{L}.*)$/u.exec(out.title)
+    const z = !store && !m && /^(\S.*?\p{L}\S*)\s+(0\d)\s+(\p{L}.*)$/u.exec(out.title)
     if (z) { series(z[1], z[2]); out.title = z[3] }
   }
   if (!out.author) {
@@ -217,12 +216,24 @@ function bareDiscs (audio) {
   }
   return out
 }
-// a path with its discs' number words as numbers, so "Disc Two" comes before "Disc Three"
+// a path with each disc folder as just its number, so "Disk One", "CD2" and "Disc Three" sort as 1, 2, 3
+// whatever each is called
+const FIRST_NO = new RegExp(`(\\d{1,3})|\\b(${NUM_WORDS})\\b`, 'i')
+const discKey = t => {
+  const m = FIRST_NO.exec(t)
+  const n = !m ? 0 : m[1] ? +m[1] : NUM_WORDS.split('|').indexOf(m[2].toLowerCase()) + 1
+  return '\u0001disc ' + String(n).padStart(3, '0')
+}
 function discOrder (p) {
   const parts = p.split('/')
-  return parts.map((s, i) => i < parts.length - 1 && (DISC_DIR.test(s.slice(0, NAME_MAX).trim()) || DISC_TAIL.test(s.slice(0, NAME_MAX).trim()))
-    ? s.replace(WORD_NO, w => String(NUM_WORDS.split('|').indexOf(w.toLowerCase()) + 1).padStart(2, '0'))
-    : s).join('/')
+  return parts.map((s, i) => {
+    if (i === parts.length - 1) return s
+    const t = s.slice(0, NAME_MAX).trim()
+    if (DISC_DIR.test(t)) return discKey(t)
+    // "Emma - Disc 2": the book is the part before; within it only the number counts
+    const tail = DISC_TAIL.exec(t)
+    return tail ? discKey(t.slice(tail[1].length)) : s
+  }).join('/')
 }
 
 /**
@@ -358,8 +369,7 @@ function describe (files, { dirs, own, name, md, ov }) {
     seriesIndex: said('seriesIndex', album.seriesIndex, supplied.seriesIndex, from.seriesIndex),
     narrator: said('narrator', album.narrator, supplied.narrator, from.narrator),
     year: said('year', tag('year'), supplied.year, album.year, from.year),
-    stated: here.dur,
-    kbps: here.kbps
+    ...stated(files, own, here)
   }
 }
 
@@ -437,7 +447,7 @@ export function markBooks (files, { name = '', md = null, hash = '' } = {}) {
   }
   for (const { fs, own, n, many, dir, plain, b } of plan) {
       // a book called "D04" or "Untitled" is not the same as another torrent's of that name
-      const id = bookId(b.author, b.title) + (lowInfo(b.title) && hash ? '~' + hash.slice(0, 8) : '')
+      const id = (bookId(b.author, b.title) || (slug(b.author) || 'unknown') + '~' + where(dir, many ? n : '')) + (lowInfo(b.title) && hash ? '~' + hash.slice(0, 8) : '')
       for (const [k, ffs] of formats(fs)) for (const f of ffs) {
         const m = f.m
         const unit = many ? `${dir}|${n}:${slug(own)}|${k}` : `${dir}|${k}`
@@ -467,7 +477,16 @@ function seriesOfSiblings (books) {
   })
 }
 // "Short stories" names what is left over in a folder, not a work: another torrent's are other stories
+// a book whose title has no letters or digits ("!!!", "---") is told apart by its folder: a short FNV-1a of the path
+const where = (dir, n) => { let x = 0x811c9dc5; for (const ch of dir + '|' + n) x = Math.imul(x ^ ch.codePointAt(0), 0x1000193) >>> 0; return x.toString(36) }
 const lowInfo = t => !slug(t) || t === 'Untitled' || t === STORIES || numberOnly(t) || DISC_DIR.test(t.trim())
+
+// Stories gathered into one book each state their own length: the book's is their sum, when all do.
+function stated (files, own, here) {
+  if (own !== STORIES) return { stated: here.dur, kbps: here.kbps }
+  const each = files.map(f => parseBookName(stem(f.p)))
+  return { stated: each.every(b => b.dur > 0) ? each.reduce((n, b) => n + b.dur, 0) : 0, kbps: each.find(b => b.kbps)?.kbps }
+}
 
 /** Chapters in reading order: by tagged disc and track when those are complete, else by path. */
 export function chapterOrder (list) {
