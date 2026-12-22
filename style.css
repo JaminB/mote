@@ -562,7 +562,7 @@ body.has-dock .toasts { bottom: calc(var(--dockh) + var(--safe-b) + var(--s4)); 
   .row.eprow { grid-template-columns: 72px 1fr; } .row.eprow .ficon { width: 72px; height: 40px; }
   /* an episode's watched mark and edit stay beside its title, not on a line of their own (44 px each on touch) */
   .row.eprow:has(> .ract) { grid-template-columns: 72px minmax(0, 1fr) auto; column-gap: var(--s2); }
-  .row.eprow .ract { grid-column: auto; gap: 0; }
+  .row.eprow:has(> .ract) > .ract { grid-column: auto; gap: 0; }
   .group > header .ficon { width: 72px; height: 40px; }
   .askbar, .askbar.over { top: 0; left: 0; right: 0; width: auto; }
   .askcard { border-width: 0 0 1px; }

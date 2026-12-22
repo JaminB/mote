@@ -168,6 +168,7 @@ describe('scopeModel: the switch beside the wordmark', () => {
     const all = { k: 'scope-all:missing', label: 'show everything', filter: ALL }
     expect(missingModel(sources(), 'a1b2c3d4')).toEqual({ text: 'Not in living room.', action: all })
     expect(missingModel(sources(), HERE)).toEqual({ text: 'Not on this device.', action: all })
+    expect(missingModel([{ id: ALL }, { id: HERE }, { id: 'x1', name: 'den.' }], 'x1').text).toBe('Not in den.')
   })
 })
 

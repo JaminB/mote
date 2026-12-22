@@ -33,23 +33,26 @@ const SERVICES = new Set(['amzn', 'nf', 'dsnp', 'hmax'])
 /** The last episode of a chain "E06E07" / "-07" (RX.se group 3), or undefined. */
 export const lastEpisode = chain => { const ns = String(chain || '').match(/\d{1,3}/g); return ns ? +ns[ns.length - 1] : undefined }
 export const clean = s => s.replace(/[._]+/g, ' ').replace(/\s+/g, ' ').replace(/^[\s\-–]+|[\s\-–]+$/g, '').trim()
-// Words a title keeps in small letters unless they open or close it, or follow a colon or a dash
-export const SMALL_WORDS = new Set(('a an the and but or nor for so yet as at by in of on to up off out per via vs v ' +
+// Words a title keeps in small letters unless they open or close it, or follow a colon or a dash. Not "out", "up"
+// or "off": as often the end of a phrase ("Drift Out", "Grown Up") as a preposition.
+export const SMALL_WORDS = new Set(('a an the and but or nor for so yet as at by in of on to per via vs v ' +
   'from into onto over upon with than till').split(' '))
 /**
- * A name typed in small letters, title-cased: "echoes of tessaly" -> "Echoes of Tessaly". Unicode-aware, so
- * "amélie" is not "AméLie", and "kessler's" stays "Kessler's". A name someone already cased ("Echoes of
- * Tessaly", "iPhone stories") is theirs and stays as it is; so does a word in capitals ("NCOP").
+ * Title case for names typed in small letters: "echoes of tessaly" -> "Echoes of Tessaly". Word by word: a word
+ * someone already gave a capital ("Extended", "iPhone", "NCOP") stays as it is, a word in small letters is
+ * capitalised unless it is a small word inside the name. A number does not count as the first or last word
+ * ("2001 A Quiet Orbit", "Drift Out 2"). Unicode-aware, so "amélie" is not "AméLie"; "kessler's" is "Kessler's".
  */
 export function title (s) {
-  if (/\p{Lu}\p{Ll}/u.test(s)) return s
   const words = [...s.matchAll(/[\p{L}\p{N}'’]+/gu)]
+  const named = words.map((w, i) => /\p{L}/u.test(w[0]) ? i : -1).filter(i => i >= 0)
+  const first = named[0]; const last = named[named.length - 1]
   let out = ''; let at = 0
   words.forEach((w, i) => {
     const gap = s.slice(at, w.index)
     const word = w[0]
     // a fresh start: the first word, the last, and the one after "Name: " or "Name - "
-    const edge = i === 0 || i === words.length - 1 || /:|\s[-–—]\s|[–—]/.test(gap)
+    const edge = i <= first || i >= last || /:|\s[-–—]\s|[–—]/.test(gap)
     const keep = /\p{Lu}/u.test(word) || (!edge && SMALL_WORDS.has(word))
     out += gap + (keep ? word : word.replace(/^\p{L}/u, c => c.toUpperCase()))
     at = w.index + word.length

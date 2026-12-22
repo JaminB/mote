@@ -460,7 +460,7 @@ describe('parts, anime leftovers, junk, box-set numbers', () => {
     expect(ms[4]).toMatchObject({ type: 'episode', season: 0, episode: 12.5, show: 'Hoshi no Uta' })
     expect(ms[5]).toMatchObject({ type: 'episode', season: 2, episode: 3, show: 'Hoshi no Uta' })
     expect(ms[5].abs).toBeUndefined()
-    expect(identify(n('- NCOP')).title).toBe('Hoshi no Uta - NCOP')
+    expect(identify(n('- NCOP')).title).toBe('Hoshi No Uta - NCOP')
     // an opening with no episodes beside it stays what it was
     expect(all([[n('- NCOP'), 80 * MB], ['Other (2001).mkv', GB]])[0].type).toBe('other')
   })

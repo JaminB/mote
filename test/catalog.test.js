@@ -400,6 +400,10 @@ describe('catalog: album versions, doubts, appears on', () => {
     expect(build([long]).albums[0].unsure).toEqual(['long'])
     const hours = entry(['Ada Wren/Hours/01 - a.mp3'], { x: { 0: { dur: 6 * 3600, genre: 'Rock' } } })
     expect(build([hours]).albums[0].unsure).toEqual(['long'])
+    // an estimated total is not "long": twelve 8 MB tracks with only the first read (32 min) would sum to hours
+    const twelve = entry(Array.from({ length: 12 }, (_, n) => [`Ada Wren/Wide Sky/${String(n + 1).padStart(2, '0')} - Track.flac`, 8 * MB]), { x: { 0: { dur: 1920, genre: 'Rock' } } })
+    const sky = build([twelve]).albums[0]
+    expect([sky.dur, sky.durEst, sky.unsure]).toEqual([23040, true, []])
     const said = entry(['Salt Roads/01 - Open.mp3'], { ov: { 0: { type: 'track' } } })
     expect(build([said]).albums[0].unsure).toEqual([])
   })

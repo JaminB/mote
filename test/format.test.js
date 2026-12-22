@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { madeCover, fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtLength, fmtRemaining, plural, tileHue, tileTone, scrollEdges, sidewaysWheel, tileShape, gridShape, shapeClass } from '../js/format.js'
+import { madeCover, wantsMadeCover, fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtLength, fmtRemaining, plural, tileHue, tileTone, scrollEdges, sidewaysWheel, tileShape, gridShape, shapeClass } from '../js/format.js'
 
 describe('tile shapes', () => {
   it('films and shows are posters, music and books squares, the rest wide', () => {
@@ -133,6 +133,12 @@ describe('sidewaysWheel: a vertical wheel moves the pivots when they can move', 
 })
 
 describe('madeCover: a tile without a picture', () => {
+  it('goes on posters and squares without a picture only', () => {
+    expect(wantsMadeCover('poster', undefined)).toBe(true)
+    expect(wantsMadeCover('sq', null)).toBe(true) // a picture key that could not be read
+    expect(wantsMadeCover('sq', 'blob:x')).toBe(false)
+    expect(wantsMadeCover('wide', undefined)).toBe(false)
+  })
   it('is drawn from the title: a size step that fits the longest word, its initial, the tile\'s hue', () => {
     expect(madeCover('Fernhollow')).toMatchObject({ size: 'm', mark: 'F', year: '' }) // a long word
     expect(madeCover('Iron Night')).toMatchObject({ size: 'xl', mark: 'I' })

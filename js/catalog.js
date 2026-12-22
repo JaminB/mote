@@ -455,13 +455,16 @@ export function lengthOf (lengths) {
 }
 
 // no-artist, singles, long (many large files on one disc, or hours of them: maybe a book)
+// "long" goes by what was read only: a length worked out from sizes (lengthOf) could make an album of large
+// lossless files look hours long when one track was played
+const knownLength = tracks => tracks.reduce((n, t) => n + (t.dur > 0 ? t.dur : 0), 0)
 function albumUnsure (al, list) {
   if (list.some(x => x.m.override)) return []
   const out = []
   if (al.artist === UNKNOWN_ARTIST) out.push('no-artist')
   if (al.title === '[Singles]') out.push('singles')
   const median = xs => { const s = xs.map(t => t.size).sort((a, b) => a - b); return s.length ? s[s.length >> 1] : 0 }
-  if (al.discs.some(d => d.tracks.length > LONG_TRACKS && median(d.tracks) > LONG_MEDIAN) || al.dur > LONG_SECONDS) out.push('long')
+  if (al.discs.some(d => d.tracks.length > LONG_TRACKS && median(d.tracks) > LONG_MEDIAN) || knownLength(al.tracks) > LONG_SECONDS) out.push('long')
   return out
 }
 function mostCommon (xs) {

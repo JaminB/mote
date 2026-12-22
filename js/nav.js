@@ -155,7 +155,8 @@ export function missingModel (sources = [], filter) {
   const on = filterOf(sources, filter)
   if (on === ALL) return { text: 'Not in the library.', action: null }
   const where = on === HERE ? 'on ' + NAV_TEXT.here : 'in ' + nameOf(sources.find(s => s.id === on))
-  return { text: `Not ${where}.`, action: { k: 'scope-all:missing', label: NAV_TEXT.showAll, filter: ALL } }
+  // a library may be named "den.": one full stop, not two
+  return { text: `Not ${where}` + (/[.!?…]$/.test(where) ? '' : '.'), action: { k: 'scope-all:missing', label: NAV_TEXT.showAll, filter: ALL } }
 }
 
 /**

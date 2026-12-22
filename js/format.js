@@ -60,6 +60,9 @@ export const tileTone = seed => `hsl(${tileHue(seed)} 18% 16%)`
  * the big initial (mark) behind the title, size a step ('xl', 'l', 'm', 's') that lets the longest word fit the
  * tile's width, year as text or ''.
  */
+/** Whether a tile gets a made cover: a poster or a square with no picture, or whose picture could not be read. */
+export const wantsMadeCover = (shape, picture) => shape !== 'wide' && !picture
+
 export function madeCover (title, { seed = title, year } = {}) {
   const t = String(title ?? '').replace(/\s+/g, ' ').trim()
   const n = [...t].length

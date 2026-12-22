@@ -5,7 +5,7 @@ import { kindOf } from './infer.js'
 import { readTags, thumbnail, readRange, fileReader, ShortRead } from './tags.js'
 import { LIMITS, PeekLimit, meter, metered, imageType, needsPeek, wantsPeek, planTorrent, learnedFrom, createPeekQueue, holdReason, deferred } from './peek.js'
 import { checkSnapshot, blocked as dlBlocked, heldFor, panelModel, actionOf } from './downloads.js'
-import { tileShape, gridShape, shapeClass, fmtLength, madeCover } from './format.js'
+import { tileShape, gridShape, shapeClass, fmtLength, madeCover, wantsMadeCover } from './format.js'
 import { $, h, icon, fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtRemaining, plural, tileTone, toast, modal, trapFocus, scrollEdges, sidewaysWheel } from './ui.js'
 import { build as buildCatalog, find, defaultRef, fileOrder, deckPicture, dockPicture, UNKNOWN_SHOW } from './catalog.js'
 import { onDeck, listening, recentlyAdded, recentlyPlayed, sortItems, filterItems, neighbors, versionFor } from './shelves.js'
@@ -794,7 +794,10 @@ async function fillArt () {
     const url = await lib.thumb(k)
     for (const el of document.querySelectorAll(`[data-th="${CSS.escape(k)}"]`)) {
       delete el.dataset.th
-      if (url) { el.style.backgroundImage = `url(${url})`; el.style.backgroundColor = '' }
+      if (url) { el.style.backgroundImage = `url(${url})`; el.style.backgroundColor = '' } else if (el.dataset.mt != null) {
+        const made = madeArt(el.dataset.mt, el.dataset.ms, +el.dataset.my || undefined)
+        Object.assign(el.style, made.style); el.classList.add('gen'); el.prepend(...made.kids.filter(Boolean))
+      }
     }
   }))
 }
@@ -1160,18 +1163,22 @@ const shelf = (label, kids, { more, sq, shape = sq ? 'sq' : 'wide' } = {}) => h(
 function madeArt (title, seed, year) {
   const c = madeCover(title, { seed, year })
   return {
-    style: { backgroundImage: c.bg },
+    style: { backgroundImage: c.bg, backgroundColor: '' },
     kids: [h('span', { class: 'gm', 'aria-hidden': 'true', style: { color: c.ink } }, c.mark),
       c.year && h('span', { class: 'gy', 'aria-hidden': 'true' }, c.year),
-      h('span', { class: 'gt s-' + c.size, 'aria-hidden': 'true' }, title)]
+      h('span', { class: 'gt s-' + c.size, dir: 'auto', 'aria-hidden': 'true' }, title)]
   }
 }
 function mediaTile ({ link, title, sub, th, own, seed, year, sq, shape = sq ? 'sq' : 'wide', progress, unwatched, k, onclick, disk, ph }) {
   if (ph && !acts(ph)) ph = null // only the library's torrents are read inside (peek)
   const art = artProps(th, seed, own)
+  // a picture key already read that holds nothing is drawn as if there were no picture
+  const gone = !!th && !th.startsWith('data:') && !posterBackground(th) && lib.cachedThumb(th) === null
   if (!th && ph) art.data = { ...art.data, ph } // no picture yet: on screen, it is read first (peek)
-  const made = !th && shape !== 'wide' && madeArt(title, seed, year)
+  const made = wantsMadeCover(shape, gone ? null : th) && madeArt(title, seed, year)
   if (made) { art.style = { ...art.style, ...made.style }; art.class = 'art gen' }
+  // a picture still to be read: if it cannot be (fillArt), the tile gets a made cover after all
+  if (art.data?.th && wantsMadeCover(shape)) art.data = { ...art.data, mt: title, ms: String(seed ?? ''), my: year ? String(year) : '' }
   return h('div', { class: 'tile' + shapeClass(shape) },
     h('a', { href: link, data: { k: k || link }, onclick },
       h('div', { class: 'art', ...art },
@@ -1179,7 +1186,7 @@ function mediaTile ({ link, title, sub, th, own, seed, year, sq, shape = sq ? 's
         disk && h('span', { class: 'badge disk ' + disk, 'aria-hidden': 'true' }, MARK_LABEL[disk]),
         unwatched && h('span', { class: 'unw', title: 'Unwatched' }),
         progress != null && h('span', { class: 'prog', 'aria-hidden': 'true' }, h('i', { style: { width: Math.min(100, Math.max(2, progress * 100)).toFixed(1) + '%' } }))),
-      h('div', { class: th || made ? 't' : 't vh' }, title, unwatched && h('span', { class: 'sr' }, ', unwatched'), disk && h('span', { class: 'sr' }, ', ' + MARK_LABEL[disk])),
+      h('div', { class: th || made ? 't' : 't vh', dir: 'auto' }, title, unwatched && h('span', { class: 'sr' }, ', unwatched'), disk && h('span', { class: 'sr' }, ', ' + MARK_LABEL[disk])),
       sub && h('div', { class: 's' }, sub)))
 }
 const firstPart = item => item.versions?.[0]?.parts?.[0]
