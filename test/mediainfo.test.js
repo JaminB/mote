@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import {
   askKey, artistKey, wantsMedia, searchUrl, cinemetaUrl, tvmazeUrl, artUrl, tvmazeArtUrl, posterUrl, plainSummary, pickCinemeta, pickTvmaze, pickAlbum,
-  aboutItem, lookedPictures, lookupLists, recordOf, createMediaInfo, mediaFit, mediaParts, shownInfo, posterBackground, needsPicture, MEDIA_LIMITS, MEDIA_TEXT, STORE, RETRY_MISS, RETRY_PART
+  aboutItem, lookedPictures, lookupLists, recordOf, createMediaInfo, mediaFit, mediaParts, shownInfo, posterBackground, needsPicture, askable, MEDIA_LIMITS, MEDIA_TEXT, STORE, RETRY_MISS, RETRY_PART
 } from '../js/mediainfo.js'
 import { build, pictureOf, deckPicture, dockPicture, lookedPicture, UNKNOWN_SHOW, UNKNOWN_ARTIST, VARIOUS } from '../js/catalog.js'
 import { entry, GB } from './fixtures.js'
@@ -981,19 +981,46 @@ describe('media info: looking up again', () => {
     expect(mi.state('movie', films[3])).toBe('queued') // waiting for the host, which is down
     await mi.again('movie', [films[0]]).done
     expect(get).toHaveBeenCalledTimes(MEDIA_LIMITS.failures + 2) // the one asked again, and the one left waiting
-    // busy: the press does not cut the wait short
+    // busy: see the next test
+  })
+  it('a press does not cut a "too many requests" wait short', async () => {
     let t = 0
-    const sleep = vi.fn(async ms => { t += ms })
+    const waits = []
+    // the queue's waits are held here until the test lets them go, moving the clock on
+    const sleep = vi.fn(ms => new Promise(resolve => waits.push(() => { t += ms; resolve() })))
+    const at = []
     let m = 0
-    const busy = vi.fn(async () => (++m === 1 ? { status: 429, json: null } : ok(FILMS)))
-    const mi2 = createMediaInfo({ get: busy, sleep, now: () => t })
-    const p = mi2.want('movie', [movie('a')])
+    const busy = vi.fn(async () => { at.push(t); return ++m === 1 ? { status: 429, json: null } : ok(FILMS) })
+    const mi = createMediaInfo({ get: busy, sleep, now: () => t })
+    const p = mi.want('movie', [movie('a')])
+    await vi.waitFor(() => expect(sleep).toHaveBeenCalledWith(MEDIA_LIMITS.busyMs))
+    expect(mi.again('movie', [movie('b')]).queued).toBe(1)
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(busy).toHaveBeenCalledTimes(1) // nothing asked before the wait is over
+    const drain = setInterval(() => waits.shift()?.(), 1)
     await p
-    expect(sleep).toHaveBeenCalledWith(MEDIA_LIMITS.busyMs)
-    m = 0; t = 0; sleep.mockClear()
-    const r = mi2.again('movie', [movie('a')])
+    clearInterval(drain)
+    expect(busy).toHaveBeenCalledTimes(3)
+    expect(at.slice(1).every(x => x >= MEDIA_LIMITS.busyMs)).toBe(true)
+  })
+  it('asked for again of a host that goes down: they could not be asked, and their buttons come back', async () => {
+    const get = vi.fn(async () => ({ status: 500, json: null }))
+    const onSettle = vi.fn()
+    const mi = make({ get, onSettle })
+    const films = ['a', 'b', 'c', 'd', 'e'].map(id => movie(id))
+    await mi.want('movie', []) // the view asked first
+    const r = mi.again('movie', films)
+    expect(mi.forced('movie')).toBe(5)
     await r.done
-    expect(sleep).toHaveBeenCalledWith(MEDIA_LIMITS.busyMs)
+    expect(get).toHaveBeenCalledTimes(MEDIA_LIMITS.failures)
+    expect(mi.forced('movie')).toBe(0)
+    expect(films.map(f => mi.state('movie', f))).toEqual(Array(5).fill('failed'))
+    expect(onSettle).toHaveBeenCalledWith('movie', 'e')
+    expect(mi.size).toBe(0)
+    // a later press asks again
+    get.mockImplementation(async () => ok(FILMS))
+    await mi.again('movie', [films[4]]).done
+    expect(mi.state('movie', films[4])).toBe('found')
   })
 
   it('before the first want, an item not known yet is about to be asked; a record already known shows as it is', async () => {
@@ -1025,12 +1052,34 @@ describe('media info: looking up again', () => {
     expect(needsPicture('album', { ...own, use: 'looked', info: found })).toBe(true)
     expect(needsPicture('album', { ...own, info: found })).toBe(false)
     expect(needsPicture('movie', { use: 'looked', info: {} })).toBe(false)
+    // Apple gave no picture, or it could not be fetched lately: not asked for it on every visit
+    expect(needsPicture('album', { ...own, use: 'looked', info: { ...found, art: undefined } })).toBe(false)
+    expect(needsPicture('album', { ...own, use: 'looked', info: { ...found, part: 1 } })).toBe(false)
     // a later visit: its record is fresh, still it is asked for the picture
-    const mi2 = make({ get: sites(), art, store })
+    const get2 = sites()
+    const mi2 = make({ get: get2, art, store })
     await mi2.load()
     await mi2.want('album', [{ ...own, use: 'looked', info: found }])
     expect(art).toHaveBeenCalledWith(BIG)
+    expect(get2).not.toHaveBeenCalled() // its picture alone: no search
     expect(mi2.get('album', lanterns()).th).toBe(PIC)
+  })
+  it('an album that brings all its own details: not asked, not missing, but a press or the choice asks about it', async () => {
+    const own = lanterns({ th: 'own', genre: 'Folk' })
+    const get = sites()
+    const mi = make({ get })
+    await mi.want('album', [own])
+    expect(get).not.toHaveBeenCalled()
+    expect(askable('album', own)).toBe(true)
+    expect(askable('album', lanterns({ artist: UNKNOWN_ARTIST }))).toBe(false)
+    expect(askable('album', lanterns({ artist: VARIOUS, year: undefined }))).toBe(false)
+    expect(mi.state('album', own)).toBe('own')
+    expect(mi.missing('album', [own])).toEqual([])
+    expect(mi.again('album', [lanterns({ artist: UNKNOWN_ARTIST })]).queued).toBe(0)
+    await mi.again('album', [own]).done
+    expect(get).toHaveBeenCalledTimes(1)
+    expect(mi.state('album', own)).toBe('found')
+    expect(mi.missing('album', [own])).toEqual([])
   })
 
   it('what the page says of it, with what was looked up first or its own', () => {

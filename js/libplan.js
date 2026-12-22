@@ -60,7 +60,13 @@ export function mergeEntry (local, incoming) {
   // finishing a file clears its resume point (library.js setProgress): a mark as new or newer wins
   for (const k of Object.keys(p)) if (w[k] != null && w[k] >= p[k][2]) delete p[k]
   out.pos = p
-  out.ov = { ...other.ov, ...base.ov }
+  // per file: the winner's identify whole; a source choice (use) only it lacks is kept from the other side
+  const ov = { ...other.ov }
+  for (const [i, o] of Object.entries(base.ov || {})) {
+    const theirs = other.ov?.[i]?.use
+    ov[i] = o && typeof o === 'object' && !o.use && theirs ? { ...o, use: theirs } : o
+  }
+  out.ov = ov
   out.pa = { ...other.pa, ...base.pa }
   return emptyOut(out)
 }

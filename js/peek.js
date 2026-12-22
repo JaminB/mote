@@ -130,6 +130,23 @@ const natural = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensiti
  */
 export const takesCover = (hasPicture, isCover) => !hasPicture || !isCover
 
+const stem = p => p.slice(p.lastIndexOf('/') + 1).replace(/\.[^.]*$/, '').toLowerCase()
+/**
+ * Is a picture beside the media (art: { i, dir } of planTorrent's art) this file's own cover? Audio: the folder's
+ * album or book. Video: only when the picture is named after the file, or the folder holds one film or one show's
+ * episodes; a box set's picture beside several films is no film's cover (its origin is then unknown).
+ */
+export function sidecarCover (files, art, i) {
+  const f = files?.[i]; const pic = files?.[art?.i]
+  if (!f || !pic) return false
+  if (f.m?.kind !== 'video') return true
+  if (stem(pic.p) === stem(f.p)) return true
+  const videos = files.filter(x => x?.m?.kind === 'video' && dirOf(x.p) === art.dir)
+  if (videos.length === 1) return true
+  const show = videos[0].m.show
+  return !!show && videos.every(x => x.m.type === 'episode' && x.m.show === show)
+}
+
 /**
  * What to read in one torrent, in order: { art: [{ i, dir, scope }] sidecar pictures, files: [i]
  * media files }. limit: media files this pass. The first file of every folder comes first (it gives
@@ -148,7 +165,7 @@ export function planTorrent (e, { limit = LIMITS.filesInPage, cover = () => true
   const dense = files.every(Boolean)
   const art = !dense
     ? []
-    : artworkFor(files).filter(a => (a.scope === 'entry' && !e.th) || files.some((f, i) => isMedia(f) && takesCover(!!f.th, cover(i)) && dirOf(f.p) === a.dir)).slice(0, LIMITS.sidecars)
+    : artworkFor(files).filter(a => (a.scope === 'entry' && !e.th) || files.some((f, i) => isMedia(f) && dirOf(f.p) === a.dir && (!f.th || (takesCover(true, cover(i)) && sidecarCover(files, a, i))))).slice(0, LIMITS.sidecars)
   return { art, files: list }
 }
 

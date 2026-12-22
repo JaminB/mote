@@ -1608,4 +1608,34 @@ describe('library: the source an item uses, and which pictures are covers', () =
     await lib.applyImport({ put: snap.items })
     expect(lib.isCover(H(1), 0)).toBe(true)
   })
+
+  it('an import undone puts its cover marks back with its pictures', async () => {
+    film()
+    lib.setThumb(H(1), 0, 'data:image/jpeg;base64,AAAA', { cover: true })
+    lib.setThumb(H(1), 1, 'data:image/jpeg;base64,BBBB')
+    await lib.flush()
+    expect((await lib.snapshot({ only: [H(1)] })).items[0].tc).toBeUndefined() // a file's copy: never
+    const before = await lib.snapshot({ only: [H(1)], art: true, local: true })
+    expect(before.items[0].tc).toEqual([0])
+    // the import replaced it with no pictures at all
+    await lib.applyImport({ put: [{ ...before.items[0], th: undefined, files: before.items[0].files.map(f => ({ ...f, th: undefined })), tc: undefined }] }, { exactArt: true })
+    expect(lib.isCover(H(1), 0)).toBe(false)
+    await lib.applyImport({ put: [{ ...before.items[0], tc: [0, 0, 1.5, 7] }] }, { exactArt: true })
+    expect(lib.isCover(H(1), 0)).toBe(true)
+    expect(lib.isCover(H(1), 1)).toBe(false)
+    expect(lib.get(H(1)).tc).toEqual([0])
+  })
+
+  it('a show\'s new name keeps each episode\'s own season and number, and the source chosen', () => {
+    lib.upsert(H(3), { n: 'Harbor S01', files: [{ p: 'Harbor S01/Harbor - S01E01.mkv', l: 9e8 }, { p: 'Harbor S01/Harbor - S01E02.mkv', l: 9e8 }, { p: 'Harbor S01/extra.mkv', l: 9e8 }] })
+    lib.setOverride(H(3), 0, { type: 'episode', show: 'Harbor', season: 2, episode: 5 })
+    lib.setOverride(H(3), 2, { type: 'movie', title: 'Extra', year: 2001 })
+    lib.setSource([{ h: H(3), i: 2 }], 'looked')
+    lib.setShow([0, 1, 2, 9].map(i => ({ h: H(3), i })).concat({ h: H(9), i: 0 }), 'Night Harbor')
+    const ov = lib.get(H(3)).ov
+    expect(ov[0]).toEqual({ type: 'episode', show: 'Night Harbor', season: 2, episode: 5 })
+    expect(ov[1]).toEqual({ type: 'episode', show: 'Night Harbor' })
+    expect(ov[2]).toEqual({ type: 'episode', show: 'Night Harbor', use: 'looked' })
+    expect(lib.get(H(3)).files[0].m).toMatchObject({ show: 'Night Harbor', season: 2, episode: 5 })
+  })
 })

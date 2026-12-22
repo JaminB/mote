@@ -163,12 +163,14 @@ export function recordOf (r) {
 }
 
 /** Does this catalog book need looking up? One a source described in full does not, unless its user chose what is looked up. */
-export const wantsInfo = (b, unknownAuthor = '') => !!slug(b?.title) && (b.use === 'looked' || !(b.about?.summary && b.year && b.author && b.author !== unknownAuthor))
+export const wantsInfo = (b, unknownAuthor = '') => askableBook(b) && (b.use === 'looked' || !(b.about?.summary && b.year && b.author && b.author !== unknownAuthor))
+/** Could this book be asked about at all (it has a title), whether or not it brings everything itself. */
+export const askableBook = b => !!slug(b?.title)
 /**
  * A book whose user chose what was looked up, found with a cover there that was never fetched (it had its own
  * then): it is asked again for that cover, even when its record is fresh.
  */
-export const needsCover = b => b?.use === 'looked' && !!b.info?.cover && !b.info.th
+export const needsCover = b => b?.use === 'looked' && !!b.info?.cover && !b.info.th && !b.info.part
 
 /**
  * The lookups. get(url) -> { status, json }: one request (httpGet below). store: { get, put, del, keys }
@@ -207,7 +209,13 @@ export function createBookInfo ({ get, cover = async () => null, store = null, e
     try { return pickApple(await ask(appleUrl(b)), b) } catch (err) { if (err.off) throw err; return undefined }
   }
 
-  async function lookup (b) {
+  async function lookup (b, was) {
+    // its cover alone, now wanted (needsCover), its record fresh
+    if (b.pic && !b.force && was?.cover && !was.miss) {
+      const rec = { ...was, at: now() }
+      delete rec.part; delete rec.th
+      return withCover(rec)
+    }
     const work = pickWork(await ask(searchUrl(b)), b)
     const rec = { v: 1, at: now() }
     if (work) {
@@ -218,12 +226,16 @@ export function createBookInfo ({ get, cover = async () => null, store = null, e
       const hit = await apple({ title: b.title, author: b.author || rec.author })
       if (hit) { rec.summary = hit.summary; rec.author ||= hit.author; rec.title ||= hit.title; rec.from = 'apple' } else if (hit === undefined) { if (!work) throw new Error('no answer'); rec.part = 1 }
     }
-    if (rec.cover && b.bare) {
-      allowed()
-      const th = await cover(coverUrl(rec.cover)).catch(() => { rec.part = 1; return null })
-      if (th) rec.th = th
-    }
+    if (rec.cover && b.bare) await withCover(rec)
     return rec.from ? rec : { v: 1, at: rec.at, miss: 1 }
+  }
+  // could not be fetched: asked again a while later (part); nothing there: never asked for again
+  async function withCover (rec) {
+    allowed()
+    const th = await cover(coverUrl(rec.cover)).catch(() => { rec.part = 1; return null })
+    if (th) rec.th = th
+    else if (!rec.part) delete rec.cover
+    return rec
   }
 
   async function run () {
@@ -240,7 +252,7 @@ export function createBookInfo ({ get, cover = async () => null, store = null, e
       asking.set(id, b)
       try {
         const was = records.get(id)
-        let rec = recordOf(await lookup(b))
+        let rec = recordOf(await lookup(b, was))
         // nobody knows it now: what was found before stays (a site's bad day must not wipe a good record)
         if (rec.miss && was && !was.miss) rec = { ...was, at: rec.at }
         if (b.bare && !rec.th && was?.th && was.cover === rec.cover) rec.th = was.th // the cover's site is down today
@@ -257,6 +269,10 @@ export function createBookInfo ({ get, cover = async () => null, store = null, e
       } finally { asking.delete(id) }
       if (pending.size) await sleep(limits.gapMs)
     }
+    // the site down: what the user asked for again stays waiting no longer, it could not be asked (a press tries again)
+    if (failures >= limits.failures) {
+      for (const [id, b] of [...pending]) if (b.force) { pending.delete(id); tried.add(id); onSettle(id) }
+    }
   }
   const entryOf = (b, unknownAuthor, force) => {
     // a picture that came from here is not the book's own: a record made again needs it again
@@ -268,9 +284,18 @@ export function createBookInfo ({ get, cover = async () => null, store = null, e
   }
   const stateOf = (b, { unknownAuthor = '' } = {}) => {
     const r = records.get(b.id)
-    return lookupState({ rec: r || null, pending: pending.has(b.id) || asking.has(b.id) || (!r && !asked), tried: tried.has(b.id), wants: wantsInfo(b, unknownAuthor), ownPic: !!(b.pic ? b.pic.own : b.th) })
+    const can = askableBook(b)
+    const complete = can && !wantsInfo(b, unknownAuthor)
+    return lookupState({ rec: r || null, pending: pending.has(b.id) || asking.has(b.id) || (!r && !complete && !asked), tried: tried.has(b.id), wants: can, complete, ownPic: !!(b.pic ? b.pic.own : b.th) })
   }
-  const pump = () => { running ||= run().finally(() => { running = null }); return running }
+  // kick: something was queued while a run was ending (its loop done, its promise not yet settled): it runs again,
+  // so an item asked for then is not left waiting for the next press
+  let kick = false
+  const pump = () => {
+    kick = true
+    running ||= (async () => { while (kick) { kick = false; await run() } })().finally(() => { running = null })
+    return running
+  }
 
   return {
     /** Read what is stored. Records that are not ours are ignored. */
@@ -284,7 +309,7 @@ export function createBookInfo ({ get, cover = async () => null, store = null, e
       asked = true
       for (const b of books) {
         const pic = fresh(b.id) && needsCover(b)
-        if (tried.has(b.id) || pending.has(b.id) || (fresh(b.id) && !pic) || !wantsInfo(b, unknownAuthor)) continue
+        if ((tried.has(b.id) && !pic) || pending.has(b.id) || (fresh(b.id) && !pic) || !wantsInfo(b, unknownAuthor)) continue
         pending.set(b.id, { ...entryOf(b, unknownAuthor, false), ...(pic ? { pic: true } : {}) })
       }
       return pump()
@@ -298,7 +323,7 @@ export function createBookInfo ({ get, cover = async () => null, store = null, e
     again (books, { unknownAuthor = '', limit = limits.again } = {}) {
       const front = []; let left = 0
       for (const b of books || []) {
-        if (!wantsInfo(b, unknownAuthor) || pending.get(b.id)?.force || front.some(([id]) => id === b.id)) continue
+        if (!askableBook(b) || pending.get(b.id)?.force || front.some(([id]) => id === b.id)) continue
         if (front.length >= limit) { left++; continue }
         tried.delete(b.id)
         front.push([b.id, entryOf(b, unknownAuthor, true)])
@@ -314,7 +339,7 @@ export function createBookInfo ({ get, cover = async () => null, store = null, e
     /** Where a catalog book stands (infosource.js lookupState). */
     state: stateOf,
     /** The books that lack what a lookup could give them (infosource.js needsInfo), and those asked for again not settled yet. */
-    missing (books, opts) { return (books || []).filter(b => needsInfo(stateOf(b, opts)) || !!(pending.get(b.id)?.force || asking.get(b.id)?.force)) },
+    missing (books, opts) { return (books || []).filter(b => (wantsInfo(b, opts?.unknownAuthor) && needsInfo(stateOf(b, opts))) || !!(pending.get(b.id)?.force || asking.get(b.id)?.force)) },
     /** How many books asked for again are still waiting or being asked. */
     forced () { return [...pending.values(), ...asking.values()].filter(e => e.force).length },
     /** This one is on screen: it goes first. */

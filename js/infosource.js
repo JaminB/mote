@@ -12,17 +12,20 @@ import { UNKNOWN_SHOW, UNKNOWN_ARTIST, VARIOUS } from './catalog.js'
 /** Who is asked about each kind (the first host asked; a show may also ask Cinemeta). */
 export const HOSTS = { movie: 'Cinemeta', show: 'TVmaze', album: 'Apple', book: 'Open Library' }
 const NEEDS = new Set(['miss', 'part', 'failed', 'idle', 'nopic'])
+const USE = new Set(['own', 'looked'])
 
 /**
  * Where an item stands with its lookup. rec: the record for its current question (a miss included), or null;
  * pending: in the queue; tried: asked this visit without a record (it failed); wants: the lookup would ask about it
- * (it has a name to ask, and something to gain); ownPic: it has a picture of its own.
- * -> 'none' (nothing to ask) | 'queued' | 'miss' (nobody knew it) | 'part' (found, the picture did not arrive) |
+ * (it has a name to ask); complete: it brings all a lookup could give it, so it is not asked unless the user says;
+ * ownPic: it has a picture of its own.
+ * -> 'none' (nothing to ask) | 'own' (complete, not asked) | 'queued' | 'miss' (nobody knew it) | 'part' (found, the picture did not arrive) |
  *    'found' | 'nopic' (found, and neither side has a picture) | 'failed' (could not be asked) | 'idle' (not asked yet)
  */
-export function lookupState ({ rec = null, pending = false, tried = false, wants = true, ownPic = false } = {}) {
+export function lookupState ({ rec = null, pending = false, tried = false, wants = true, complete = false, ownPic = false } = {}) {
   if (!wants) return 'none'
   if (pending) return 'queued'
+  if (complete && !rec && !tried) return 'own'
   if (rec?.miss) return 'miss'
   if (rec?.part) return 'part'
   if (rec) return rec.th || rec.poster || ownPic ? 'found' : 'nopic'
@@ -64,7 +67,8 @@ export function sourceChoice (kind, item) {
   // a picture found but not fetched (an album's or a book's, found while it had its own) counts: choosing it fetches it
   const both = !!(pic.own && (pic.looked || item.info.art || item.info.cover))
   if (!both && !pairs(kind, item).some(([a, b]) => differ(a, b))) return null
-  const now = both ? (item.th === pic.own ? 'own' : 'looked') : item.use === 'looked' ? 'looked' : 'own'
+  // a choice made is what it says, its picture fetched or not yet
+  const now = USE.has(item.use) ? item.use : both && item.th !== pic.own ? 'looked' : 'own'
   return { now, chosen: item.use === 'own' || item.use === 'looked' ? item.use : null }
 }
 
@@ -72,23 +76,25 @@ export function sourceChoice (kind, item) {
  * The line an item's page shows under its credit: where its lookup stands, and the one thing to do about it.
  * on: lookups are turned on (off: nothing is said, nothing offered). credit: the words that credit a record shown
  * (mediainfo.js aboutItem), said for a found item.
- * -> null | { text, action: 'again' | 'edit' | null, toggle: null | { text, label, to } }
+ * -> null | { text, action: 'again' | 'edit' | null, label (the again button's words), toggle: null | { text, label, to } }
  */
 export function lookupModel (kind, item, state, { on = true, credit = '' } = {}) {
   if (!on || !item) return null
   const host = HOSTS[kind] || ''
   let text = ''; let action = null
   if (state === 'miss') { text = `Not found at ${host}.`; action = 'again' } else if (state === 'failed') { text = 'Could not be asked.'; action = 'again' } else if (state === 'idle') { text = 'Not looked up yet.'; action = 'again' } else if (state === 'part') { text = 'No picture came.'; action = 'again' } else if (state === 'nopic') { text = `Found at ${host}, without a picture.`; action = 'again' } else if (state === 'queued') text = 'Looking up…'
-  else if (state === 'found') { text = credit || `Found at ${host}.`; action = 'again' } else if (state === 'none') {
+  else if (state === 'found') { text = credit || `Found at ${host}.`; action = 'again' } else if (state === 'own') { text = 'Has its own details.'; action = 'again' } else if (state === 'none') {
     const why = whyNone(kind, item)
     if (why === 'name') { text = 'Needs a name to be looked up.'; action = 'edit' } else if (why === 'year') { text = 'Needs a year to be looked up.'; action = 'edit' }
   }
-  const c = sourceChoice(kind, item)
+  // complete and never asked, or asked for what it chose before anything was found: the choice is still offered
+  const c = sourceChoice(kind, item) || (state === 'own' || (state !== 'none' && USE.has(item.use)) ? { now: item.use === 'looked' ? 'looked' : 'own' } : null)
   const toggle = c && (c.now === 'own'
     ? { text: 'Shows its own.', label: 'use looked up', to: 'looked' }
     : { text: 'Shows what was looked up.', label: 'use its own', to: 'own' })
   if (!text && !toggle) return null
-  return { text, action, toggle: toggle || null }
+  const label = action !== 'again' ? undefined : state === 'own' || state === 'idle' ? 'look up' : 'look up again'
+  return { text, action, label, toggle: toggle || null }
 }
 
 const NOUN = { movies: ['film', 'films'], shows: ['show', 'shows'], music: ['album', 'albums'], audiobooks: ['book', 'books'] }

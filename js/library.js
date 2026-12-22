@@ -603,12 +603,19 @@ async function exportEntry (e, withArt = true) {
 /**
  * The library as a v2 payload ({ v, items, cols }), file lists and pictures joined back in: what an
  * export writes and what an import is compared with. art: false skips reading pictures (fast);
- * only: a list of hashes to copy (what an import is about to change, so undo can put it back).
+ * only: a list of hashes to copy (what an import is about to change, so undo can put it back). local: an undo's
+ * copy, which also says which pictures are covers (`tc`); never for a file.
  */
-export async function snapshot ({ art = true, only = null, withPrefs = false } = {}) {
+export async function snapshot ({ art = true, only = null, withPrefs = false, local = false } = {}) {
   const want = only ? new Set(only) : null
   const out = { v: EXPORT_VERSION, items: [], cols: structuredClone(cols) }
-  for (const e of items.values()) if (!want || want.has(e.h)) out.items.push(await exportEntry(e, art))
+  for (const e of items.values()) {
+    if (want && !want.has(e.h)) continue
+    const x = await exportEntry(e, art)
+    // an undo's copy, never a file: which pictures are covers stays in this browser
+    if (local && e.tc?.length) x.tc = [...e.tc]
+    out.items.push(x)
+  }
   for (const d of bad.values()) if (!want || want.has(d.h)) out.items.push(d)
   if (withPrefs && Object.keys(prefs).length) out.prefs = prefs
   return out
@@ -883,6 +890,21 @@ export function setSource (refs, use) {
   }
   for (const e of touched) { derive(e); changed(e.h) }
 }
+/**
+ * A show's name for many files: an episode's override keeps its season and number (set by hand), any other file
+ * becomes an episode of that show. The source choice stays.
+ */
+export function setShow (refs, show) {
+  const touched = new Set()
+  for (const { h, i } of refs) {
+    const e = items.get(h); if (!e?.files?.[i]) continue
+    const cur = e.ov?.[i] || {}
+    e.ov = e.ov || {}
+    e.ov[i] = cleanOverride(cur.type === 'episode' ? { ...cur, show } : { type: 'episode', show, use: cur.use })
+    touched.add(e)
+  }
+  for (const e of touched) { derive(e); changed(e.h) }
+}
 /** Some fields for many files, kept beside what each already says (one author for several books). */
 export function mergeOverrides (refs, patch) {
   const touched = new Set()
@@ -995,6 +1017,7 @@ export async function applyImport ({ put = [], remove: gone = [], cols: nextCols
   }
   for (const s of put) {
     let got = null
+    const tc = exactArt && Array.isArray(s?.tc) ? s.tc : null // an undo puts back which pictures were covers
     try { const clean = entryOf(s, false); if (clean) got = fromV2(clean) } catch { got = null }
     if (!got) { skipped++; await step(); continue }
     const { e, files, art } = got
@@ -1007,6 +1030,7 @@ export async function applyImport ({ put = [], remove: gone = [], cols: nextCols
     if (art) arts.push([e.h, art])
     else if (exactArt) await detail.dropArt(e.h)
     else keepArtFlags(cur, e)
+    if (art && tc) { const keep = [...new Set(tc)].filter(i => Number.isInteger(i) && e.files?.[i]?.th).sort((a, b) => a - b); if (keep.length) e.tc = keep }
     items.set(e.h, e); tombs.delete(e.h); bad.delete(e.h); touchIndex(e.h)
     touched.push(e.h); n++
     await step()

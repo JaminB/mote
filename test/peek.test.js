@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import {
   LIMITS, PeekLimit, meter, pieceCost, metered, imageType, needsPeek, wantsPeek, planTorrent, learnedFrom,
-  createPeekQueue, PRIORITY, holdReason, deferred, sharedResolve, takesCover } from '../js/peek.js'
+  createPeekQueue, PRIORITY, holdReason, deferred, sharedResolve, takesCover, sidecarCover } from '../js/peek.js'
 
 const MiB = 1 << 20
 const audio = (p, x, extra = {}) => ({ p, l: 9e6, m: { kind: 'audio' }, ...(x ? { x } : {}), ...extra })
@@ -148,6 +148,27 @@ describe('planTorrent', () => {
     // a file whose picture is only a frame (or of unknown origin) still takes the folder's cover
     expect(planTorrent({ files: done, th: 'h' }, { cover: i => i !== 2 }).art).toEqual([{ i: 0, dir: 'B', scope: 'entry' }])
     expect(planTorrent({ files: done, th: 'h' }, { cover: () => true }).art).toEqual([])
+  })
+  it('a picture beside several films is no film\'s cover; beside one, or one show, or named after it, it is', () => {
+    const video = (p, m = {}) => ({ p, l: 2e9, m: { kind: 'video', ...m } })
+    const pic = p => ({ p, l: 9, m: { kind: 'image' } })
+    const box = [pic('Box/poster.jpg'), video('Box/First Light.mkv', { type: 'movie' }), video('Box/Second Light.mkv', { type: 'movie' }), pic('Box/First Light.jpg')]
+    expect(sidecarCover(box, { i: 0, dir: 'Box' }, 1)).toBe(false)
+    expect(sidecarCover(box, { i: 3, dir: 'Box' }, 1)).toBe(true) // named after it
+    expect(sidecarCover(box, { i: 3, dir: 'Box' }, 2)).toBe(false)
+    const one = [pic('F/poster.jpg'), video('F/First Light.mkv'), video('G/other.mkv')]
+    expect(sidecarCover(one, { i: 0, dir: 'F' }, 1)).toBe(true)
+    const season = [pic('S/poster.jpg'), video('S/e1.mkv', { type: 'episode', show: 'Harbor' }), video('S/e2.mkv', { type: 'episode', show: 'Harbor' })]
+    expect(sidecarCover(season, { i: 0, dir: 'S' }, 1)).toBe(true)
+    const mixed = [pic('S/poster.jpg'), video('S/e1.mkv', { type: 'episode', show: 'Harbor' }), video('S/e2.mkv', { type: 'episode', show: 'Other' })]
+    expect(sidecarCover(mixed, { i: 0, dir: 'S' }, 1)).toBe(false)
+    expect(sidecarCover([pic('A/cover.jpg'), audio('A/01.mp3'), audio('A/02.mp3')], { i: 0, dir: 'A' }, 2)).toBe(true)
+    expect(sidecarCover(box, { i: 9, dir: 'Box' }, 1)).toBe(false)
+    expect(sidecarCover(null, null, 0)).toBe(false)
+    // a box set's picture is not read again for films with a frame: it would be no cover of theirs
+    const framed = box.map((f, i) => i === 1 || i === 2 ? { ...f, th: 'h' } : f).slice(0, 3)
+    expect(planTorrent({ files: framed, th: 'h' }, { cover: () => false }).art).toEqual([])
+    expect(planTorrent({ files: framed.slice(0, 2), th: 'h' }, { cover: () => false }).art.length).toBe(1)
   })
   it('a cover takes the place of no picture or of a frame, never of another cover', () => {
     expect(takesCover(false, false)).toBe(true)

@@ -96,13 +96,23 @@ export function askKey (kind, item) {
 
 /** Does this catalog item need looking up? Not without a name to ask, nor (an album) when it has all it could get. */
 export function wantsMedia (kind, item) {
-  if (!item || !(kind === 'album' ? titleKey(item.title) : mediaParts(item.title).main)) return false
+  if (!askable(kind, item)) return false
   // a film's or a show's poster goes before its own pictures, so every one is asked about once
-  if (kind === 'movie') return true
-  if (kind === 'show') return item.title !== UNKNOWN_SHOW
+  if (kind !== 'album') return true
   const bare = !item.th || item.th === lookedPicture(item.info)
   // an album whose user chose what is looked up wants it, whatever it has of its own
-  if (kind === 'album') return !!artistKey(item.artist) && item.artist !== UNKNOWN_ARTIST && (item.artist !== VARIOUS || okYear(item.year)) && (bare || !item.year || !item.genre || item.use === 'looked')
+  return bare || !item.year || !item.genre || item.use === 'looked'
+}
+/**
+ * Could this item be asked about at all: it has what the question needs (a title; an album its artist, a
+ * compilation its year), whether or not it brings everything itself. "look up again" and the user's choice of
+ * what is looked up ask about these.
+ */
+export function askable (kind, item) {
+  if (!item || !(kind === 'album' ? titleKey(item.title) : mediaParts(item.title).main)) return false
+  if (kind === 'movie') return true
+  if (kind === 'show') return item.title !== UNKNOWN_SHOW
+  if (kind === 'album') return !!artistKey(item.artist) && item.artist !== UNKNOWN_ARTIST && (item.artist !== VARIOUS || okYear(item.year))
   return false
 }
 
@@ -110,7 +120,7 @@ export function wantsMedia (kind, item) {
  * An album whose user chose what was looked up, found without its picture (it had its own then, so none was
  * fetched): it is asked again for that picture, even when its record is fresh.
  */
-export const needsPicture = (kind, item) => kind === 'album' && item?.use === 'looked' && !!item.info && !lookedPicture(item.info)
+export const needsPicture = (kind, item) => kind === 'album' && item?.use === 'looked' && !!item.info?.art && !item.info.part && !lookedPicture(item.info)
 
 const query = o => Object.entries(o).map(([k, v]) => k + '=' + encodeURIComponent(v)).join('&')
 const askTitle = t => String(t ?? '').replace(/\s*[([][^()[\]]*[)\]]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 150)
@@ -426,7 +436,8 @@ export function createMediaInfo ({ get, art = async () => null, store = null, en
   // found before for the same question stays (a site's bad day must not wipe a good record).
   async function lookup (p, was) {
     const known = was && !was.miss && was.k === p.k ? was : null
-    if (known?.part && known.art && !p.force) {
+    // a picture alone: one that did not arrive, or one an album now wants (needsPicture), its record fresh
+    if (known?.art && (known.part || p.pic) && !p.force) {
       const rec = { ...known, at: now() }
       delete rec.part; delete rec.th
       return picture(rec, p)
@@ -488,6 +499,14 @@ export function createMediaInfo ({ get, art = async () => null, store = null, en
         onSettle(p.kind, p.id)
       } finally { asking.delete(key) }
     }
+    // what the user asked for again of a host that is down stays waiting no longer: it could not be asked, and its
+    // button comes back (a press forgets the host's failures)
+    for (const [key, p] of [...pending]) {
+      if (!p.force || !down(nextHost(p))) continue
+      pending.delete(key)
+      tried.add(key + '|' + p.k)
+      onSettle(p.kind, p.id)
+    }
   }
   const entryOf = (kind, it, force) => {
     // a film's or a show's poster goes before its own pictures: always fetched. An album's only when it has none
@@ -505,9 +524,18 @@ export function createMediaInfo ({ get, art = async () => null, store = null, en
     const k = askKey(kind, item)
     const r = records.get(key)
     const rec = r && r.k === k ? r : null
-    return lookupState({ rec, pending: pending.has(key) || asking.has(key) || (!rec && !asked.has(kind)), tried: tried.has(key + '|' + k), wants: wantsMedia(kind, item), ownPic: !!(item.pic ? item.pic.own : item.th) })
+    const can = askable(kind, item)
+    const complete = can && !wantsMedia(kind, item)
+    return lookupState({ rec, pending: pending.has(key) || asking.has(key) || (!rec && !complete && !asked.has(kind)), tried: tried.has(key + '|' + k), wants: can, complete, ownPic: !!(item.pic ? item.pic.own : item.th) })
   }
-  const pump = () => { running ||= run().finally(() => { running = null }); return running }
+  // kick: something was queued while a run was ending (its loop done, its promise not yet settled): it runs again,
+  // so an item asked for then is not left waiting for the next press
+  let kick = false
+  const pump = () => {
+    kick = true
+    running ||= (async () => { while (kick) { kick = false; await run() } })().finally(() => { running = null })
+    return running
+  }
 
   return {
     /** Read what is stored. Records that are not ours are ignored. */
@@ -532,7 +560,8 @@ export function createMediaInfo ({ get, art = async () => null, store = null, en
         const key = kind + ':' + it.id
         const k = askKey(kind, it)
         const pic = fresh(key, k) && needsPicture(kind, it)
-        if (tried.has(key + '|' + k) || pending.has(key) || (fresh(key, k) && !pic) || !wantsMedia(kind, it)) continue
+        // a picture now wanted is asked for though the item was asked about this visit
+        if ((tried.has(key + '|' + k) && !pic) || pending.has(key) || (fresh(key, k) && !pic) || !wantsMedia(kind, it)) continue
         pending.set(key, { ...entryOf(kind, it, false), ...(pic ? { pic: true } : {}) })
       }
       return pump()
@@ -547,7 +576,7 @@ export function createMediaInfo ({ get, art = async () => null, store = null, en
       if (!GEN[kind]) return { queued: 0, left: 0, done: pump() }
       const front = []; let left = 0
       for (const it of items || []) {
-        if (!wantsMedia(kind, it)) continue
+        if (!askable(kind, it)) continue
         const key = kind + ':' + it.id
         if (pending.get(key)?.force || front.some(([k]) => k === key)) continue
         if (front.length >= limit) { left++; continue }
@@ -571,7 +600,7 @@ export function createMediaInfo ({ get, art = async () => null, store = null, en
      * The items of one kind that lack what a lookup could give them (infosource.js needsInfo), and those asked for
      * again that have not settled yet (their rows stay in the list, saying so).
      */
-    missing (kind, items) { return (items || []).filter(it => needsInfo(stateOf(kind, it)) || forcedKey(kind + ':' + it.id)) },
+    missing (kind, items) { return (items || []).filter(it => (wantsMedia(kind, it) && needsInfo(stateOf(kind, it))) || forcedKey(kind + ':' + it.id)) },
     /** How many items asked for again are still waiting or being asked, of one kind or of all. */
     forced (kind) { return [...pending.values(), ...asking.values()].filter(p => p.force && (!kind || p.kind === kind)).length },
     /** This one is on screen: it goes first. */

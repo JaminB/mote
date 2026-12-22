@@ -3,7 +3,7 @@ import * as lib from './library.js'
 import { parseMagnet, buildMagnet, decodeShare, decodeLink, makeShareUrl, DEFAULT_WS_TRACKERS } from './codec.js'
 import { kindOf } from './infer.js'
 import { readTags, thumbnail, readRange, fileReader, ShortRead } from './tags.js'
-import { LIMITS, PeekLimit, meter, metered, imageType, needsPeek, wantsPeek, planTorrent, learnedFrom, createPeekQueue, holdReason, deferred, takesCover } from './peek.js'
+import { LIMITS, PeekLimit, meter, metered, imageType, needsPeek, wantsPeek, planTorrent, learnedFrom, createPeekQueue, holdReason, deferred, takesCover, sidecarCover } from './peek.js'
 import { checkSnapshot, blocked as dlBlocked, heldFor, panelModel, actionOf } from './downloads.js'
 import { tileShape, gridShape, shapeClass, fmtLength, madeCover, wantsMadeCover } from './format.js'
 import { $, h, icon, fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtRemaining, plural, tileTone, toast, say, modal, trapFocus, scrollEdges, sidewaysWheel } from './ui.js'
@@ -11,8 +11,8 @@ import { build as buildCatalog, find, findIn, defaultRef, fileOrder, deckPicture
 import { onDeck, listening, recentlyAdded, recentlyPlayed, sortItems, filterItems, neighbors, versionFor, deviceShelf } from './shelves.js'
 import { bookShelves, timeline, placeAt, bookTime, chapterTail, lengthOff, markAt, markLeft, nextInSeries, sameAuthorBooks, needLook, UNKNOWN_AUTHOR } from './books.js'
 import { rewindFor, backFrom, resumePlace, newerPlace, createSleep, createWayBack, sleepText, leftText, SLEEP_CHOICES } from './listening.js'
-import { createBookInfo, httpGet, needsCover, INFO_TEXT, STORE as BOOK_STORE } from './bookinfo.js'
-import { createMediaInfo, aboutItem, needsPicture, lookedPictures, lookupLists, posterBackground, shownInfo, MEDIA_TEXT, MEDIA_LIMITS, STORE as MEDIA_STORE } from './mediainfo.js'
+import { createBookInfo, httpGet, INFO_TEXT, STORE as BOOK_STORE } from './bookinfo.js'
+import { createMediaInfo, aboutItem, lookedPictures, lookupLists, posterBackground, shownInfo, MEDIA_TEXT, MEDIA_LIMITS, STORE as MEDIA_STORE } from './mediainfo.js'
 import { subtitlesFor, hintsUndecodableAudio } from './naming.js'
 import { BUILDS, currentPlatform, detectPlatform, downloadUrl, SOURCE } from './platform.js'
 import { bridgeNotice, NOTICE_TEXT, recheckMessage, PREF } from './onboard.js'
@@ -469,8 +469,12 @@ async function peekPass (t) {
       peekStats.pictures++
       const cur = lib.get(hash)
       if (a.scope === 'entry' && !cur?.th) lib.setThumb(hash, null, th)
-      // a cover: it takes the place of a frame captured while the file played, never of another cover
-      cur?.files?.forEach((x, i) => { if ((x.m.kind === 'audio' || x.m.kind === 'video') && takesCover(!!x.th, lib.isCover(hash, i)) && dirOf(x.p) === a.dir) lib.setThumb(hash, i, th, { cover: true }) })
+      // a cover: it takes the place of a frame captured while the file played, never of another cover. A picture
+      // that is no one file's cover (a box set's beside several films) only fills a file without a picture.
+      cur?.files?.forEach((x, i) => {
+        if ((x.m.kind !== 'audio' && x.m.kind !== 'video') || dirOf(x.p) !== a.dir) return
+        if (sidecarCover(cur.files, a, i)) { if (takesCover(!!x.th, lib.isCover(hash, i))) lib.setThumb(hash, i, th, { cover: true }) } else if (!x.th) lib.setThumb(hash, i, th)
+      })
     }
     for (const i of plan.files) {
       if (t.destroyed) return
@@ -1593,7 +1597,8 @@ function identifyGroup (item, then) {
     onsubmit: ev => {
       ev.preventDefault()
       const d = Object.fromEntries(new FormData(ev.target))
-      lib.setOverrides(item.refs, movie ? { type: 'movie', title: d.title.trim(), year: num(d.year) } : { type: 'episode', show: d.show.trim() })
+      if (movie) lib.setOverrides(item.refs, { type: 'movie', title: d.title.trim(), year: num(d.year) })
+      else lib.setShow(item.refs, d.show.trim()) // the episodes' own season and number stay
       close()
       toast('Saved')
       then?.()
@@ -1934,8 +1939,7 @@ function bookView (c, id) {
   if (itemOrigin(b, merged().origin).here) BI.info?.first(b.id) // a book only another bridge has is never looked up
   const p = b.progress
   const heard = heardLine(b)
-  const { summary, looked } = bookSummary(b)
-  const from = looked && b.info
+  const { summary } = bookSummary(b)
   const going = p.started && !p.finished
   const here = inDock(b)
   const place = resumePlace(b.chapters)
@@ -1967,8 +1971,8 @@ function bookView (c, id) {
           h('label', { class: 'speed' }, 'speed ', h('select', { class: 'rate', 'aria-label': 'Audiobook speed', data: { k: 'speed' }, onchange: ev => setBookRate(+ev.target.value) },
             rateChoices(bookRate(), BOOK_RATES).map(r => h('option', { value: String(r), selected: r === bookRate() || null }, r + '×'))))))),
     next && h('p', { class: 'nextin' }, 'next in ' + b.series + ': ', h('a', { class: 'link', href: href.book(next.id) }, next.title), ' · book ' + next.seriesIndex),
-    summary && h('section', { class: 'dsec about' }, h('h2', {}, 'summary'), h('p', { class: 'summary' }, summary),
-      from && h('p', { class: 'small' }, 'from ', from.from === 'apple' ? 'Apple Books' : h('a', { class: 'link', href: from.page, target: '_blank', rel: 'noopener noreferrer' }, 'Open Library'))),
+    // where it came from is said once, under the title (lookupLines)
+    summary && h('section', { class: 'dsec about' }, h('h2', {}, 'summary'), h('p', { class: 'summary' }, summary)),
     // the pieces a book came in are files, and stay in the files view; only chapters with names are listed
     b.marks.length > 1 && h('section', { class: 'dsec' }, h('details', { class: 'chaps', open: openChapters.has(b.id), ontoggle: ev => { ev.target.open ? openChapters.add(b.id) : openChapters.delete(b.id) } },
       h('summary', { data: { k: 'chapters' } }, plural(b.marks.length, 'chapter')), h('div', { class: 'list' }, b.marks.map((m, n) => markRow(b, b, n, cur))))),
@@ -4308,10 +4312,10 @@ function editItem (kind, item, then = null) {
 function chooseSource (kind, item, to) {
   lib.setSource(item.refs.filter(r => acts(r.h)), to)
   // an album or a book found while it had a cover of its own has no looked-up picture yet: asked for it now
+  // (asked by want() alone, its picture only). Nothing looked up yet (it brings its own, so it was never asked): asked now.
   const now = find(localCat(), kind, item.id)
-  if (kind === 'book') { if (needsCover(now)) BI.info?.again([now], { unknownAuthor: UNKNOWN_AUTHOR }); wantInfo(); return }
-  if (needsPicture(kind, now)) MI.info?.again(kind, [now])
-  wantMedia()
+  if (to === 'looked' && now && !now.info) lookAgain(kind, [now])
+  if (kind === 'book') wantInfo(); else wantMedia()
 }
 /**
  * An item's page: where its lookup stands and the one thing to do about it, and the choice of source. Only for an
@@ -4328,7 +4332,7 @@ function lookupLines (kind, shown, credit) {
   return [
     m.text && h('p', { class: 'small credit lookup' }, m.text,
       m.action && (m.text.endsWith('.') || m.text.endsWith('…') ? ' ' : ' · '),
-      m.action === 'again' && btn('look-again', 'look up again', () => lookAgain(kind, [item])),
+      m.action === 'again' && btn('look-again', m.label, () => lookAgain(kind, [item])),
       m.action === 'edit' && btn('look-edit', 'edit', () => editItem(kind, item))),
     m.toggle && h('p', { class: 'small lookup' }, m.toggle.text + ' ', btn('use-source', m.toggle.label, () => chooseSource(kind, item, m.toggle.to)))
   ].filter(Boolean)
@@ -6153,7 +6157,7 @@ async function runImport () {
         showBackup({ quiet: true }); return
       }
     }
-    const before = await lib.snapshot({ only: touchedHashes(p), art: true })
+    const before = await lib.snapshot({ only: touchedHashes(p), art: true, local: true })
     let shown = 0
     const res = await lib.applyImport(batchOf(p), {
       onProgress: (done, total) => {

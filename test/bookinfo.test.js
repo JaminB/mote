@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import {
-  titleKey, samePerson, searchUrl, appleUrl, coverUrl, pickWork, readWork, pickApple, cleanSummary, recordOf, wantsInfo, needsCover, createBookInfo, httpGet, INFO_LIMITS, RETRY_MISS, RETRY_PART
+  titleKey, samePerson, searchUrl, appleUrl, coverUrl, pickWork, readWork, pickApple, cleanSummary, recordOf, wantsInfo, needsCover, askableBook, createBookInfo, httpGet, INFO_LIMITS, RETRY_MISS, RETRY_PART
 } from '../js/bookinfo.js'
 
 const doc = (title, author, o = {}) => ({ key: '/works/OL1W', title, author_name: [author], first_publish_year: 1965, edition_count: 50, cover_i: 7, ...o })
@@ -351,7 +351,8 @@ describe('book info: looking up again', () => {
     await r.done
     expect(get).not.toHaveBeenCalled()
     expect(info.size).toBe(1)
-    expect(info.state(book('full', { about: { summary: LONG }, year: 1965 }))).toBe('none')
+    expect(info.state(book('full', { about: { summary: LONG }, year: 1965 }))).toBe('own')
+    expect(info.state(book('n', { title: '!!!' }))).toBe('none')
   })
   it('three failures in a row stop the visit; a press goes on, and a busy site is still waited for', async () => {
     let n = 0
@@ -387,11 +388,58 @@ describe('book info: a book whose user chose what was looked up', () => {
     expect(needsCover({ ...full, use: 'looked', info: rec })).toBe(true)
     expect(needsCover({ ...full, info: rec })).toBe(false)
     expect(needsCover({ ...full, use: 'looked', info: { ...rec, th: 'x' } })).toBe(false)
-    const later = createBookInfo({ get: site(), cover, store, sleep: async () => {}, now: () => 1e12 })
+    const get2 = site()
+    const later = createBookInfo({ get: get2, cover, store, sleep: async () => {}, now: () => 1e12 })
     await later.load()
     await later.want([{ ...full, use: 'looked', info: rec }])
     expect(cover).toHaveBeenCalledWith(coverUrl(7))
+    expect(get2).not.toHaveBeenCalled() // its cover alone: no search
     expect(later.get('a').th).toBe('data:image/jpeg;base64,AAAA')
+  })
+  it('a cover that is not there is never asked for again; one that could not be fetched waits its turn', async () => {
+    const full = { id: 'a', title: 'Dune', author: 'Frank Herbert', year: 1965, about: { summary: LONG }, th: 'own', use: 'looked' }
+    const store = memory([['a', { v: 1, at: 1e12, title: 'Dune', cover: 7, summary: LONG, from: 'openlibrary' }]])
+    const gone = vi.fn(async () => null)
+    const info = createBookInfo({ get: site(), cover: gone, store, sleep: async () => {}, now: () => 1e12 })
+    await info.load()
+    await info.want([{ ...full, info: info.get('a') }])
+    expect(gone).toHaveBeenCalledTimes(1)
+    expect(info.get('a').cover).toBeUndefined()
+    expect(needsCover({ ...full, info: info.get('a') })).toBe(false)
+    const down = vi.fn(async () => { throw new Error('offline') })
+    const store2 = memory([['a', { v: 1, at: 1e12, title: 'Dune', cover: 7, summary: LONG, from: 'openlibrary' }]])
+    const info2 = createBookInfo({ get: site(), cover: down, store: store2, sleep: async () => {}, now: () => 1e12 })
+    await info2.load()
+    await info2.want([{ ...full, info: info2.get('a') }])
+    expect(info2.get('a')).toMatchObject({ cover: 7, part: 1 })
+    expect(needsCover({ ...full, info: info2.get('a') })).toBe(false)
+  })
+  it('a book that brings all its own details: not asked, not missing, but a press asks about it', async () => {
+    const full = { id: 'a', title: 'Dune', author: 'Frank Herbert', year: 1965, about: { summary: LONG }, th: 'own' }
+    const get = site()
+    const info = createBookInfo({ get, store: memory(), sleep: async () => {}, now: () => 1e12 })
+    await info.want([full])
+    expect(get).not.toHaveBeenCalled()
+    expect(askableBook(full)).toBe(true)
+    expect(info.state(full)).toBe('own')
+    expect(info.missing([full])).toEqual([])
+    await info.again([full]).done
+    expect(get).toHaveBeenCalled()
+    expect(info.state(full)).toBe('found')
+  })
+  it('asked for again while the site goes down: could not be asked, and their buttons come back', async () => {
+    const get = vi.fn(async () => ({ status: 500, json: null }))
+    const onSettle = vi.fn()
+    const info = createBookInfo({ get, store: memory(), onSettle, sleep: async () => {}, now: () => 1e12 })
+    await info.want([])
+    const books = ['a', 'b', 'c', 'd', 'e'].map(id => ({ id, title: 'Book ' + id, author: 'X' }))
+    const r = info.again(books)
+    await r.done
+    expect(get).toHaveBeenCalledTimes(INFO_LIMITS.failures)
+    expect(info.forced()).toBe(0)
+    expect(books.map(b => info.state(b))).toEqual(Array(5).fill('failed'))
+    expect(onSettle).toHaveBeenCalledWith('e')
+    expect(info.size).toBe(0)
   })
   it('is asked by its own author, not the looked-up one it shows', async () => {
     const get = site()

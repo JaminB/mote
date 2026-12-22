@@ -415,7 +415,9 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   colour. Turned off, nothing looked up is drawn (`shownInfo`), so not one poster is asked for. A TVmaze picture that is
   not there (404) is never asked for again: the show takes Cinemeta's poster instead. Cinemeta's search gives no summary or genre, so a film gets its poster and year only.
   Which picture an item shows (`pictureOf` in `catalog.js`): a film or a show its own cover when the library knows it is one
-  (read from the file's tags or attachment or a `poster.jpg` beside it since 2026-12-22: `tc`, this browser only), else the
+  (read from the file's tags or attachment since 2026-12-22, or a picture beside it when it is named after the file or the
+  folder holds one film or one show's episodes: `tc`, this browser only; a box set's picture beside several films is of
+  unknown origin and only fills a file without a picture), else the
   looked-up poster before a frame captured while playing; an album and a book their own first. Pictures read before then,
   imported from a file or synced from another browser are of unknown origin and count as frames, so the poster still wins
   for them until the user presses **use its own** (files already read, `tg: 2`, are not read again for it); a cover read
@@ -424,15 +426,23 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   sides have a picture or say a different year, genre, author or summary; it is stored as `use` on every file's override of
   the item here (no type: it is no identify, settles no doubt, and an edit, reset or fine as is keeps it). With `looked` the
   looked-up picture, year, genre, summary (a book's also its author) go first and its own fill the gaps; a year the user typed
-  still wins, and a title is never replaced. An older page ignores `use`, and an edit made there drops it.
+  still wins, and a title is never replaced. An older page ignores `use`, and an edit made there drops it; it also reads a
+  synced `{ type: 'chapter', use }` as no longer "fine as is", so the book may show in its needs a look list there.
+  An item that brings everything a lookup could give (an album with a cover, year and genre; a book with a summary, year and
+  author) is never asked unasked: its page says "Has its own details." with **look up**, and **use looked up**, which asks
+  about it at once. Choosing a side never searches again when a record is there; an album's or a book's looked-up picture
+  not fetched before is fetched alone, and one that is not there (or failed lately) is not asked for every visit.
+  A show's **edit** renames it and keeps each episode's own season and number (`setShow`).
   **No details** (a tab and a line in movies, shows, music and audiobooks, and a line on each item's page): items with a file
   here that nobody knew, whose picture did not arrive, that failed or were not asked yet (the cap, a host down), or that were
   found with no picture on either side; never while lookups are off or a linked library is the scope. **look up again** asks
   one item at once, ahead of the queue and past the 200 a visit, the host's failures of the visit forgotten (a 429 wait still
-  holds; offline it waits for the network); **look up all** asks at most 200 a press (`MEDIA_LIMITS.again`,
+  holds; offline it waits for the network; a host that goes down again ends the wait: they could not be asked, and their
+  buttons come back); **look up all** asks at most 200 a press (`MEDIA_LIMITS.again`,
   `INFO_LIMITS.again`) and says how many are left. The question sent is unchanged: the title (and an album's artist, a book's
   author). A press that finds nothing keeps a record found before. No details, look up again and look up all, the choice on a
-  film, a show, an album and a book (kept over a reload), an own cover beating the poster, lookups off (nothing shown, nothing
+  film, a show, an album and a book (kept over a reload), an album and a book that bring all their own details, an own
+  cover beating the poster, lookups off (nothing shown, nothing
   asked) and 390 px were run in headless Chrome with every answer and picture stubbed and no bridge; never with a linked
   library as the scope, a real site or a phone.
   The audio dock and the full-screen player show a track's own cover, else its album's picture as the album page shows it
