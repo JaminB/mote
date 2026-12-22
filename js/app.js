@@ -29,7 +29,7 @@ import {
   servingLine, forgetPlan, overview, adoptEntry, bridgeError, storageNote, pct, cacheUsage
 } from './cache.js'
 import {
-  parseJoin, joinLink, linkBase, shareLink, joinTries, linkNote, cleanName, shortName, checkListing, entryOf, shelves as remoteShelves, statusOf, STATE_DOT, PIVOT_OFF,
+  parseJoin, joinLink, linkBase, shareLink, joinTries, addrLines, joinAddrs, remoteAddr, linkNote, cleanName, shortName, checkListing, entryOf, shelves as remoteShelves, statusOf, STATE_DOT, PIVOT_OFF,
   TEXT as BTEXT, stateWords, joinError, joinDone, shareLine, diskShareLine, linkLine, remoteLine, pollDue, MAX_NAME
 } from './remotes.js'
 import {
@@ -4510,7 +4510,9 @@ function bridgesPage () {
     h('section', { class: 'dsec' }, h('h2', {}, BTEXT.sharing),
       h('p', {}, shareLine(s, nearbyOn())),
       s?.available && !s.on && h('div', { class: 'actions' }, h('button', { class: 'btn', type: 'button', data: { k: 'sh-on' }, onclick: askShare }, BTEXT.shareButton)),
-      s?.on && h('p', { class: 'mono addr' }, s.addr || s.tailscale ? `${s.addr || s.tailscale}:${s.port}` : 'This computer has no address on a home network right now.'),
+      s?.on && (addrLines(s).length
+        ? h('p', { class: 'addrs' }, addrLines(s).map(a => h('span', { class: 'addrline' }, h('span', { class: 'mono addr' }, a.addr), ' ', h('span', { class: 'addrkind' }, a.label))))
+        : h('p', { class: 'mono addr' }, 'This computer has no address on a home network right now.')),
       s?.on && nearbyOn() && N.data && allowParts(N.data),
       s?.on && [
         h('h3', {}, NTEXT.links),
@@ -4545,13 +4547,15 @@ function linkRow (s, l, i) {
       h('button', { class: 'link danger', type: 'button', data: { k: 'rv:' + l.id }, 'aria-label': `Revoke link ${i + 1}`, onclick: () => askRevoke(l) }, 'revoke')))
 }
 
+const addrSpans = ({ ip, label }) => [h('span', { class: 'mono addr' }, ip), label && h('span', { class: 'addrkind' }, label)]
+
 function remoteRow (x) {
   const st = R.status.get(x.id) || 'asking'
   const l = R.listings.get(x.id)
   return h('div', { class: 'row', data: { remote: st } },
     h('div', { class: 'ficon' }, h('span', { class: 'dot ' + STATE_DOT[st], 'aria-hidden': 'true' })),
     h('div', { class: 'rmain' }, h('a', { class: 'rt', href: href.on(x.id), data: { k: 'on:' + x.id } }, x.name),
-      h('div', { class: 'rs' }, h('span', {}, stateWords(st, { count: l?.torrents.length || 0, via: x.via }).row), h('span', { class: 'mono addr' }, x.addr.split(':')[0]))),
+      h('div', { class: 'rs' }, h('span', {}, stateWords(st, { count: l?.torrents.length || 0, via: x.via }).row), addrSpans(remoteAddr(st === 'online' ? x : { addr: x.addr })))),
     h('div', { class: 'ract' },
       st !== 'revoked' && h('button', { class: 'link', type: 'button', data: { k: 'rn:' + x.id }, 'aria-label': 'Rename ' + x.name, onclick: () => askRename(x) }, 'rename'),
       h('button', { class: 'link danger', type: 'button', data: { k: 'rm:' + x.id }, 'aria-label': 'Remove ' + x.name, onclick: () => askRemove(x) }, 'remove')))
@@ -4613,7 +4617,7 @@ function askJoin (j) {
   }
   const name = h('input', { id: 'join-name', type: 'text', placeholder: BTEXT.namePlaceholder, maxlength: MAX_NAME, autocomplete: 'off', spellcheck: 'false' })
   confirmBox(BTEXT.connectAsk, [
-    h('p', { class: 'mono' }, addr),
+    h('p', { class: 'mono' }, joinAddrs(j).flatMap((t, i) => i ? [h('br'), t] : [t])),
     h('p', {}, BTEXT.connectBody),
     h('label', { class: 'field', for: 'join-name' }, 'name ', name)
   ], [{ label: 'connect', run: () => doJoin(j, cleanName(name.value)) }])
@@ -4889,7 +4893,7 @@ function showRemote ({ quiet = false } = {}) {
   const words = stateWords(st, { name: x.name, addr: x.addr, count: l?.torrents.length || 0, via: x.via })
   const bytes = l ? l.entries.reduce((n, e) => n + e.size, 0) : 0
   const head = h('div', { class: 'thead' }, h('h1', { class: 'display' }, x.name),
-    h('div', { class: 'sub' }, h('span', {}, h('span', { class: 'dot ' + STATE_DOT[st], 'aria-hidden': 'true' }), ' ', remoteLine({ state: st, count: l?.torrents.length || 0, bytes, addr: x.addr, via: x.via }))))
+    h('div', { class: 'sub' }, h('span', {}, h('span', { class: 'dot ' + STATE_DOT[st], 'aria-hidden': 'true' }), ' ', remoteLine({ state: st, count: l?.torrents.length || 0, bytes, addr: x.addr, via: x.via, reached: x.reached }))))
   const body = []
   if (st !== 'online' && st !== 'asking') {
     body.push(h('p', { class: 'notice', role: 'status' }, words.view, ' ',

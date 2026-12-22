@@ -100,6 +100,8 @@ pub struct App {
     pub remotes: Option<Mutex<remotes::Remotes>>,
     /// One add at a time.
     pub remote_op: tokio::sync::Mutex<()>,
+    /// Which address of each other bridge last answered, by its id: this run only, never on disk.
+    pub reached: Mutex<std::collections::HashMap<String, std::net::Ipv4Addr>>,
     /// Bridges nearby (`<data>/nearby.json` and this run's requests); `None` like `remotes`.
     pub nearby: Option<Mutex<nearby::Nearby>>,
     /// Answers searches while sharing is on; `None` also when the discovery port is taken.
@@ -514,6 +516,7 @@ async fn run(
             .flatten()
             .map(Mutex::new),
         remote_op: tokio::sync::Mutex::new(()),
+        reached: Mutex::default(),
         nearby: persistent
             .then(|| load_nearby(&dirs.data))
             .flatten()
@@ -573,7 +576,7 @@ async fn run(
         println!("(Ctrl+C to quit; downloaded data is deleted on exit)");
     }
     if lan {
-        if let Some(ip) = lan_ip() {
+        if let Some(ip) = api::lan_address() {
             let sp = app.site_port.map(|p| format!(":{p}")).unwrap_or_default();
             println!(
                 "{}",
@@ -592,9 +595,8 @@ async fn run(
                     .shares
                     .as_ref()
                     .map_or(0, |s| s.lock().unwrap().links.len());
-                let (lan, tailscale) = api::share_addrs();
-                let ip = lan.or(tailscale).unwrap_or_default();
-                println!("\nSharing this bridge's list (names, file lists and magnet links, never the files) at {ip}:{p} ({links} links). Turn it off under \"bridges\" in the page.");
+                let at = share::addrs_line(&api::share_addrs(), p);
+                println!("\nSharing this bridge's list (names, file lists and magnet links, never the files) at {at} ({links} links). Turn it off under \"bridges\" in the page.");
             }
             Err((_, m)) => println!("\nCould not start sharing: {m}"),
         }

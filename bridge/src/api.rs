@@ -927,11 +927,7 @@ fn info_json(app: &App) -> Value {
         .into_iter()
         .filter(|k| !app.locks.names().contains(k))
         .collect();
-    let lan_address = app
-        .lan
-        .then(crate::lan_ip)
-        .flatten()
-        .map(|ip| ip.to_string());
+    let lan_address = app.lan.then(lan_address).flatten().map(|ip| ip.to_string());
     json!({
         "version": env!("CARGO_PKG_VERSION"),
         "os": std::env::consts::OS,
@@ -1570,26 +1566,28 @@ fn share_torrents(app: &App) -> Vec<crate::share::ListTorrent> {
         .collect()
 }
 
-/// This machine's address on its home network, and its Tailscale address.
-pub fn share_addrs() -> (Option<String>, Option<String>) {
-    let ifs = crate::nearby::ifaces().unwrap_or_default();
-    let lan = crate::share::link_addr(crate::lan_ip()).or_else(|| {
-        // the default route leads elsewhere (a VPN, an exit node), but there is a home network
-        crate::nearby::home_nets(&ifs)
-            .first()
-            .map(|n| n.ip.to_string())
-    });
-    let tailscale = crate::nearby::tailscale_ip(&ifs).map(|ip| ip.to_string());
-    (lan, tailscale)
+/// This machine's address on its home network, and its Tailscale address (`nearby::share_addrs_from`).
+pub fn share_addrs() -> crate::nearby::ShareAddrs {
+    let ifs = crate::nearby::ifaces();
+    crate::nearby::share_addrs_from(ifs.as_deref(), crate::lan_ip())
+}
+
+/// The address a phone on the home network opens the page at (`--lan`): the home network's, never a
+/// VPN's own; else, as before, the default route's.
+pub fn lan_address() -> Option<std::net::IpAddr> {
+    share_addrs()
+        .lan
+        .map(std::net::IpAddr::V4)
+        .or_else(crate::lan_ip)
 }
 
 fn share_json(app: &App) -> Value {
-    let (addr, tailscale) = share_addrs();
+    let a = share_addrs();
     let facts = crate::share::ShareFacts {
         available: app.shares.is_some(),
         listening: share_port(app),
-        addr,
-        tailscale,
+        addr: a.lan.map(|i| i.to_string()),
+        tailscale: a.tailscale.map(|i| i.to_string()),
         site: app.site.clone(),
         name: crate::share::host_name(),
         torrents: app.store.index.lock().unwrap().torrents.len(),
@@ -1661,7 +1659,7 @@ pub async fn start_sharing(app: &Arc<App>) -> Result<u16, (StatusCode, String)> 
     let Some(cell) = &app.shares else {
         return Err((StatusCode::CONFLICT, NO_DATA_DIR.into()));
     };
-    if let (None, None) = share_addrs() {
+    if share_addrs().ordered().is_empty() {
         return Err((
             StatusCode::CONFLICT,
             "this computer has no address on a home network or Tailscale".into(),
@@ -1886,6 +1884,16 @@ fn held_body(b: Vec<u8>, permit: tokio::sync::OwnedSemaphorePermit) -> Body {
     }))
 }
 
+/// This machine's own addresses, Tailscale first, as a list tells them: a guest learns where else
+/// the bridge it already reached can be reached (a link carries the same).
+fn own_addrs() -> Value {
+    share_addrs()
+        .ordered()
+        .iter()
+        .map(|a| Value::from(a.to_string()))
+        .collect()
+}
+
 async fn guest_list(State(app): S, Query(q): Query<HashMap<String, String>>) -> Response {
     let Ok(slot) = app.guest_slots.clone().try_acquire_owned() else {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
@@ -1895,7 +1903,8 @@ async fn guest_list(State(app): S, Query(q): Query<HashMap<String, String>>) -> 
         share_torrents(&app),
         crate::share::LIST_MAX_BYTES,
     );
-    let v = crate::share::list_answer(full, q.get("etag").map(String::as_str));
+    let mut v = crate::share::list_answer(full, q.get("etag").map(String::as_str));
+    v["addrs"] = own_addrs();
     (
         [(
             header::CONTENT_TYPE,
@@ -1983,8 +1992,7 @@ async fn pair_list(
         crate::share::LIST_MAX_BYTES,
     );
     let mut v = crate::share::list_answer(full, Some(etag));
-    let (lan, tailscale) = share_addrs();
-    v["addrs"] = [lan, tailscale].into_iter().flatten().collect();
+    v["addrs"] = own_addrs();
     match crate::nearby::seal(&secret, &pid, n, v.to_string().into_bytes()) {
         Some(b) => (
             [(
@@ -2370,12 +2378,21 @@ fn save_remotes(app: &App, r: &crate::remotes::Remotes) -> Result<(), Response> 
 
 /// Bridges connected by a link and those that allowed this one, in one list.
 async fn remotes_list(State(app): S) -> Response {
+    let reached = app.reached.lock().unwrap().clone();
+    let at = |id: &str| reached.get(id).copied();
     let mut v = match remotes(&app) {
-        Ok(c) => c.lock().unwrap().to_json(),
+        Ok(c) => c.lock().unwrap().to_json(at),
         Err(r) => return r,
     };
     if let (Some(list), Some(n)) = (v["remotes"].as_array_mut(), &app.nearby) {
-        list.extend(n.lock().unwrap().data.hosts.iter().map(|h| h.to_json()));
+        list.extend(
+            n.lock()
+                .unwrap()
+                .data
+                .hosts
+                .iter()
+                .map(|h| h.to_json(at(&h.id))),
+        );
         list.sort_by_key(|r| r["added"].as_u64());
     }
     Json(v).into_response()
@@ -2423,11 +2440,11 @@ async fn remotes_add(State(app): S, body: Bytes) -> Response {
         added: 0,
         alt: n.alt,
     };
-    let list = match rm::fetch_any(Scope::Lan, &probe, on_tailscale(), None, rm::ADD_TIMEOUT).await
-    {
-        Ok(b) => b,
-        Err(e) => return relay_err(e),
-    };
+    let (list, from) =
+        match rm::fetch_any(Scope::Lan, &probe, on_tailscale(), None, rm::ADD_TIMEOUT).await {
+            Ok(x) => x,
+            Err(e) => return relay_err(e),
+        };
     // stored only once that address answered as a bridge: a version-1 list, not just any object
     if !rm::list_envelope_ok(&list) {
         return relay_err(RelayErr::BadAnswer);
@@ -2452,7 +2469,8 @@ async fn remotes_add(State(app): S, body: Bytes) -> Response {
         Ok(x) => x,
         Err(res) => return res,
     };
-    let mut v = r.to_json();
+    app.reached.lock().unwrap().insert(r.id.clone(), from);
+    let mut v = r.to_json(Some(from));
     v["updated"] = updated.into();
     Json(v).into_response()
 }
@@ -2481,7 +2499,8 @@ async fn remotes_rename(
             }
             Ok(())
         });
-        let v = paired_host(&app, &id).map_or(Value::Null, |h| h.to_json());
+        let at = app.reached.lock().unwrap().get(&id).copied();
+        let v = paired_host(&app, &id).map_or(Value::Null, |h| h.to_json(at));
         return done.map_or_else(|r| r, |()| Json(v).into_response());
     }
     let mut c = cell.lock().unwrap();
@@ -2497,7 +2516,8 @@ async fn remotes_rename(
     if let Err(r) = renamed {
         return r;
     }
-    Json(c.get(&id).map(|r| r.to_json()).unwrap_or(Value::Null)).into_response()
+    let at = app.reached.lock().unwrap().get(&id).copied();
+    Json(c.get(&id).map(|r| r.to_json(at)).unwrap_or(Value::Null)).into_response()
 }
 
 async fn remotes_remove(State(app): S, Path((_t, id)): Path<(String, String)>) -> Response {
@@ -2505,6 +2525,7 @@ async fn remotes_remove(State(app): S, Path((_t, id)): Path<(String, String)>) -
         Ok(c) => c,
         Err(r) => return r,
     };
+    app.reached.lock().unwrap().remove(&id);
     if paired_host(&app, &id).is_some() {
         let done = change_nearby(&app, |d| {
             d.hosts.retain(|h| h.id != id);
@@ -2536,6 +2557,41 @@ fn remote_of(app: &App, id: &str) -> Result<crate::remotes::Remote, Response> {
         .ok_or_else(|| jerr(StatusCode::NOT_FOUND, "no such bridge"))
 }
 
+/// Keep the Tailscale address a link's bridge named in its own list as that link's second address,
+/// once it proved itself there (`remotes::confirm_alt`): reached over this machine's Tailscale, and
+/// answering as a bridge with the same key. In the background: the page's list does not wait for it.
+async fn learn_remote_alt(
+    app: Arc<App>,
+    r: crate::remotes::Remote,
+    said: Option<std::net::Ipv4Addr>,
+) {
+    use crate::remotes as rm;
+    let mine = crate::nearby::ifaces().and_then(|i| crate::nearby::tailscale_ip(&i));
+    let route = |a| crate::tickets::local_ip_toward(SocketAddr::from((a, r.port)));
+    let ask = |a| {
+        let there = rm::Remote {
+            ip: a,
+            alt: None,
+            ..r.clone()
+        };
+        async move { rm::fetch_list(rm::Scope::Lan, &there, None, rm::ADD_TIMEOUT).await }
+    };
+    let Some(alt) = rm::confirm_alt(&r, said, route, mine, ask).await else {
+        return;
+    };
+    let Ok(cell) = remotes(&app) else { return };
+    let mut c = cell.lock().unwrap();
+    let _ = crate::share::commit(
+        &mut *c,
+        |x| {
+            x.learn(&r.id, &r.key, (r.ip, r.alt), alt)
+                .then_some(())
+                .ok_or_else(|| StatusCode::NOT_MODIFIED.into_response())
+        },
+        |x| save_remotes(&app, x),
+    );
+}
+
 async fn remotes_relay_list(
     State(app): S,
     Path((_t, id)): Path<(String, String)>,
@@ -2547,7 +2603,7 @@ async fn remotes_relay_list(
     let got = if let Some(h) = paired_host(&app, &id) {
         let r = fetch_sealed(Scope::Lan, &h, ts, etag, LIST_TIMEOUT).await;
         // where it is reached from outside the home, in its own (sealed) words
-        let alt = r.as_ref().ok().and_then(|b| said_alt(b));
+        let alt = r.as_ref().ok().and_then(|(b, _)| said_alt(b));
         if alt.is_some() && alt != h.alt {
             let _ = change_nearby(&app, |d| {
                 for x in d.hosts.iter_mut().filter(|x| x.id == id) {
@@ -2558,13 +2614,27 @@ async fn remotes_relay_list(
         }
         r
     } else {
-        match remote_of(&app, &id) {
-            Ok(r) => fetch_any(Scope::Lan, &r, ts, etag, LIST_TIMEOUT).await,
+        let r = match remote_of(&app, &id) {
+            Ok(r) => r,
             Err(res) => return res,
+        };
+        let got = fetch_any(Scope::Lan, &r, ts, etag, LIST_TIMEOUT).await;
+        // a link's bridge names its Tailscale address in its own list (0.7.2)
+        let said = got.as_ref().ok().and_then(|(b, _)| said_alt(b));
+        if ts == Some(true) && crate::remotes::learn_alt(r.ip, r.alt, said).is_some() {
+            tokio::spawn(learn_remote_alt(app.clone(), r, said));
         }
+        got
     };
+    {
+        let mut at = app.reached.lock().unwrap();
+        match &got {
+            Ok((_, from)) => at.insert(id.clone(), *from),
+            Err(_) => at.remove(&id),
+        };
+    }
     match got {
-        Ok(b) => {
+        Ok((b, _)) => {
             let mut res = json_bytes(b);
             res.headers_mut()
                 .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));

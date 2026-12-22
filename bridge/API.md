@@ -1042,14 +1042,22 @@ is no expiry. Revoking it, or stopping sharing, takes effect at the next request
                "used": 1797616425, "from": "192.168.1.33" } ] }
 ```
 
-- `addr`: this machine's private IPv4 address toward the network (`null` when it has none).
+- `addr`: this machine's private IPv4 address on its home network (`null` when it has none). From 0.7.2 it is
+  never a VPN's own address (while a VPN carries the default route the OS reaches the internet from an address,
+  often a /32, no other computer can reach). In this order: the home network the default route uses (see
+  [Bridges nearby](#bridges-nearby)); a private default-route address on a wider network (a `/8` to `/15`)
+  that is not on a point-to-point, Tailscale or tunnel (`utun`, `tun`, `wg`, `ppp`, `ipsec`) interface; else
+  the first home network, where virtual switches and networks this machine is the router of (such as
+  Windows' connection sharing on `192.168.137.1`) come last. With no list of interfaces, the default route's
+  private address.
 - `tailscale` (0.7): its Tailscale address, or `null`. Read from the interfaces, without the Tailscale
   program: an address in `100.64.0.0/10` on an interface whose name starts with `tailscale`, or with
   a /32 mask on one that is not a modem (carriers use the same block).
 - `site` (0.7): the page's address, for links made by a page served locally. `name` (0.7): the name other bridges see.
 - The page builds the **join link** `<page>/#j=<addr>.<port>.<key>` from these, followed by
   `-<tailscale>` when both addresses exist (Tailscale's alone when there is no other). A page or
-  bridge of 0.6 reads the first address and ignores the rest.
+  bridge of 0.6 reads the first address and ignores the rest; a bridge of 0.7 tries Tailscale first by
+  itself when it runs there (below). The page shows Tailscale first; the link keeps this order.
 - `torrents`: torrents in this bridge's index, which is what guests see.
 - `used`, `from`: the last guest request with this link and the address it came from, since the
   bridge started (`null` before). Kept in memory only.
@@ -1100,6 +1108,9 @@ The torrents this bridge knows: every torrent in its index, newest first. Metada
 - The list is capped at 16 MiB; past that the oldest torrents are left out and `truncated` is `true`.
 - Taken from the bridge's own index, never from the library mirror: no library documents,
   thumbnails, plugin data, local paths, modes or progress leave the machine.
+- `addrs` (0.7.2): this machine's own addresses, Tailscale first, as in `GET /share` (also on a `same`
+  answer). A guest already has them from its link; a guest of 0.7.2 learns from it a Tailscale address
+  that came up after the link was made (see `GET /remotes/{id}/list`).
 
 ### Connecting (the guest side)
 
@@ -1107,10 +1118,13 @@ The torrents this bridge knows: every torrent in its index, newest first. Metada
 
 ```json
 { "remotes": [ { "id": "a1b2c3d4", "name": "desk-pc", "addr": "192.168.1.20:6683", "added": 1797616100,
-                "via": "link" } ] }
+                "via": "link", "addrs": ["100.101.102.103", "192.168.1.20"], "reached": "100.101.102.103" } ] }
 ```
 
 `via` (0.7) is `link`, or `nearby` for a bridge that allowed this one. The routes below work for both.
+`addrs` (0.7.2): every address stored for it, Tailscale first. `reached` (0.7.2): the address its list last
+came from in this run (`null` before the first answer, after one that failed, and after a restart); kept in
+memory only. `addr` stays the first address stored, as before.
 Neither a key nor a pair's secret is ever sent back to the page.
 
 #### `POST /{token}/remotes`
@@ -1131,7 +1145,7 @@ other bridge is asked for its list once (10 s in all, over both addresses); only
 same key again updates that entry (`"updated": true`). `409` at 8 bridges, those that allowed this one included. The name is the
 one given, else the name the other bridge reports, else its address.
 
-Answers `{"id", "name", "addr", "added", "updated"}`, or the errors below.
+Answers `{"id", "name", "addr", "added", "via", "addrs", "reached", "updated"}`, or the errors below.
 
 #### `PUT /{token}/remotes/{id}` and `DELETE /{token}/remotes/{id}`
 
@@ -1140,6 +1154,14 @@ Answers `{"id", "name", "addr", "added", "updated"}`, or the errors below.
 #### `GET /{token}/remotes/{id}/list?etag=<etag>`
 
 The other bridge's list, checked (an object, at most 16 MiB, within 15 s in all, over both addresses) and passed on as is.
+From 0.7.2 a link's bridge that names a Tailscale address in its own list (`addrs`, a `100.64.0.0/10`
+address only) can have it stored as the link's **second** address in `remotes.json`, in the background, only
+when all of these hold: this machine has a Tailscale address and the OS reaches that address from it; the
+second place is empty or holds a `100.64.0.0/10` address (the first stored address is never changed, and a
+second home-network address from the link is never replaced); one list request there with the same key
+answers as a bridge (`"v": 1` and a `torrents` array); and the entry still holds that key and the addresses
+it had when the list was asked for. So a link made before Tailscale ran there keeps working from elsewhere.
+A bridge that allowed this one keeps the address from its sealed list, as in 0.7.
 There is no route for another bridge's files: open the torrent (`POST /t` with its magnet) and this
 bridge fetches it from peers.
 
@@ -1227,7 +1249,7 @@ The guest list for an allowed bridge, sealed. Method, `Host`, peer and `Origin` 
 Tailscale. `m = HMAC(HMAC(S, "req"), "list\n{pid}\n{n}\n{etag or empty}")`, checked in constant time. The body
 (`application/octet-stream`) is a 12-byte nonce and ChaCha20-Poly1305 under `HMAC(S, "res")` with the AAD
 `"list\n{pid}\n{n}"`, so an old answer cannot be replayed. Inside is the same JSON as `/guest/{key}/list`, plus
-`"addrs"`: this machine's address and Tailscale address, which the guest uses to reach it from elsewhere.
+`"addrs"`: this machine's Tailscale address and home address (in that order from 0.7.2), which the guest uses to reach it from elsewhere.
 `404` for an unknown `pid` or a wrong `m`; `429` above one request a second per pair or 16 lists in flight.
 
 ### The page's routes

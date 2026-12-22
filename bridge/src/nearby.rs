@@ -204,8 +204,10 @@ fn named_virtual(name: &str) -> bool {
 
 /// The home networks this machine is on: a private (RFC 1918) address with a /16 to /30 mask, on an
 /// interface that is neither internal nor Tailscale's. Every address inside such a network is
-/// private too, which `on_link` relies on. Virtual switches come last: when the default route leads
-/// elsewhere (a VPN, an exit node) the first network is taken for the home (`here`).
+/// private too, which `on_link` relies on. Virtual switches come last, then networks this machine
+/// is the router of (it holds the subnet's first address: Windows' connection sharing always takes
+/// `192.168.137.1`, a hotspot does the same): when the default route leads elsewhere (a VPN, an exit
+/// node) the first network is taken for the home (`here`).
 pub fn home_nets(ifaces: &[Iface]) -> Vec<Net> {
     let mut real: Vec<&Iface> = ifaces
         .iter()
@@ -216,7 +218,8 @@ pub fn home_nets(ifaces: &[Iface]) -> Vec<Net> {
                 && prefix(i.mask).is_some_and(|p| (16..=30).contains(&p))
         })
         .collect();
-    real.sort_by_key(|i| named_virtual(&i.name));
+    let routes = |i: &Iface| u32::from(i.ip) == (u32::from(i.ip) & u32::from(i.mask)) + 1;
+    real.sort_by_key(|i| (named_virtual(&i.name), routes(i)));
     real.iter()
         .map(|i| Net {
             ip: i.ip,
@@ -279,6 +282,57 @@ pub fn here(nets: &[Net], lan: Option<IpAddr>) -> Option<Net> {
         .find(|n| lan == Some(IpAddr::V4(n.ip)))
         .or(nets.first())
         .copied()
+}
+
+/// The addresses another bridge can reach this one at: on the home network and over Tailscale.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ShareAddrs {
+    pub lan: Option<Ipv4Addr>,
+    pub tailscale: Option<Ipv4Addr>,
+}
+
+impl ShareAddrs {
+    /// Tailscale first: that way is encrypted, and leads to this machine from anywhere.
+    pub fn ordered(&self) -> Vec<Ipv4Addr> {
+        [self.tailscale, self.lan].into_iter().flatten().collect()
+    }
+}
+
+/// Which addresses a link, the console and another bridge are given. `default_route`: the address
+/// the OS uses toward the internet, which is a VPN's own (often a /32 nobody else can reach) while one
+/// runs. So the home address is, in this order: the home network the default route uses; a private
+/// default-route address on a wider network than `home_nets` takes (a `10.0.0.0/8` office), unless it is
+/// a point-to-point (/31, /32), Tailscale's or a tunnel's (`utun`, `tun`, `wg`, `ppp`, `ipsec`: macOS
+/// gives those a /8 mask); else the first home network (`home_nets` puts virtual switches last). With no
+/// list of interfaces, a private default-route address is all there is.
+pub fn share_addrs_from(ifaces: Option<&[Iface]>, default_route: Option<IpAddr>) -> ShareAddrs {
+    let dr = match default_route {
+        Some(IpAddr::V4(v)) if v4_private(v) => Some(v),
+        _ => None,
+    };
+    let Some(ifs) = ifaces else {
+        return ShareAddrs {
+            lan: dr,
+            tailscale: None,
+        };
+    };
+    const TUNNELS: [&str; 5] = ["utun", "tun", "wg", "ppp", "ipsec"];
+    let wide = dr.filter(|d| {
+        ifs.iter().any(|i| {
+            let n = i.name.to_ascii_lowercase();
+            i.ip == *d
+                && !i.internal
+                && !named_tailscale(&i.name)
+                && !TUNNELS.iter().any(|t| n.starts_with(t))
+                && prefix(i.mask).is_some_and(|p| (8..=30).contains(&p))
+        })
+    });
+    let nets = home_nets(ifs);
+    let on_route = nets.iter().find(|n| dr == Some(n.ip)).map(|n| n.ip);
+    ShareAddrs {
+        lan: on_route.or(wide).or(nets.first().map(|n| n.ip)),
+        tailscale: tailscale_ip(ifs),
+    }
 }
 
 // ---- limits ----
@@ -700,10 +754,11 @@ impl Host {
     pub fn addr(&self) -> String {
         format!("{}:{}", self.ip, self.port)
     }
-    /// What the page sees: never the secret.
-    pub fn to_json(&self) -> Value {
+    /// What the page sees: never the secret. `reached`: the address its list last came from in this run.
+    pub fn to_json(&self, reached: Option<Ipv4Addr>) -> Value {
         json!({ "id": self.id, "name": self.name, "addr": self.addr(), "added": self.added,
-                "via": "nearby" })
+                "via": "nearby", "addrs": crate::remotes::shown_addrs(self.ip, self.alt),
+                "reached": reached.map(|r| r.to_string()) })
     }
 }
 
@@ -2055,6 +2110,161 @@ mod tests {
         assert_eq!(here(&[], None), None);
     }
 
+    #[test]
+    fn a_network_this_machine_routes_for_comes_after_the_one_it_is_on() {
+        let shared = iface("Ethernet", "192.168.137.1", "255.255.255.0");
+        let wifi = iface("Wi-Fi", "192.168.50.23", "255.255.255.0");
+        let nets = home_nets(&[shared.clone(), wifi.clone()]);
+        let all: Vec<String> = nets.iter().map(Net::cidr).collect();
+        assert_eq!(all, ["192.168.50.0/24", "192.168.137.0/24"]);
+        // still one of its networks, and first when it is the only one
+        assert_eq!(home_nets(&[shared]).len(), 1);
+        // the order says nothing once the default route names one
+        let dr = Some(IpAddr::V4(ip("192.168.137.1")));
+        assert_eq!(here(&nets, dr).unwrap().ip, ip("192.168.137.1"));
+        // a virtual switch still goes after both
+        let wsl = iface("vEthernet (WSL)", "172.20.0.5", "255.255.240.0");
+        let nets = home_nets(&[wsl, iface("Ethernet", "10.0.0.1", "255.255.255.0"), wifi]);
+        assert_eq!(nets[0].ip, ip("192.168.50.23"));
+        assert_eq!(nets[1].ip, ip("10.0.0.1"));
+        assert_eq!(nets[2].ip, ip("172.20.0.5"));
+    }
+
+    #[test]
+    fn a_link_leads_with_tailscale_and_never_with_a_vpns_own_address() {
+        let addrs = |l: &[Iface], dr: &str| {
+            let s = share_addrs_from(Some(l), Some(dr.parse().unwrap()));
+            (
+                s.lan.map(|i| i.to_string()),
+                s.tailscale.map(|i| i.to_string()),
+            )
+        };
+        let s = |x: &str| Some(x.to_string());
+        let wifi = iface("Wi-Fi", "192.168.50.23", "255.255.255.0");
+        let ts = "100.101.102.103";
+        let none = (None, None);
+
+        // Wi-Fi and Tailscale (Windows names it "Tailscale", a /32)
+        let l = [wifi.clone(), iface("Tailscale", ts, "255.255.255.255")];
+        assert_eq!(addrs(&l, "192.168.50.23"), (s("192.168.50.23"), s(ts)));
+        let both = share_addrs_from(Some(&l), Some("192.168.50.23".parse().unwrap()));
+        assert_eq!(
+            both.ordered(),
+            [ip(ts), ip("192.168.50.23")],
+            "Tailscale first"
+        );
+        // Linux tailscale0 (a /10), macOS utun3 and a renamed adapter (a /32)
+        for t in [
+            iface("tailscale0", ts, "255.192.0.0"),
+            iface("utun3", ts, "255.255.255.255"),
+            iface("Ethernet 4", ts, "255.255.255.255"),
+        ] {
+            assert_eq!(
+                addrs(&[wifi.clone(), t.clone()], "192.168.50.23"),
+                (s("192.168.50.23"), s(ts)),
+                "{}",
+                t.name
+            );
+        }
+        // the default route goes through a VPN with a 10.x /32 of its own: the home address is the Wi-Fi's
+        let vpn = iface("wg0", "10.13.7.9", "255.255.255.255");
+        let l = [
+            iface("Ethernet", "192.168.137.1", "255.255.255.0"),
+            vpn.clone(),
+            wifi.clone(),
+            iface("vEthernet (WSL)", "172.20.0.5", "255.255.240.0"),
+            iface("Tailscale", ts, "255.255.255.255"),
+        ];
+        assert_eq!(addrs(&l, "10.13.7.9"), (s("192.168.50.23"), s(ts)));
+        // and with no home network at all, a VPN's /32 is still no home address
+        assert_eq!(addrs(std::slice::from_ref(&vpn), "10.13.7.9"), none);
+        assert_eq!(
+            addrs(&[iface("tun1", "10.8.0.2", "255.255.255.254")], "10.8.0.2"),
+            none
+        );
+        // an exit node: the default route is Tailscale's own address
+        let l = [wifi.clone(), iface("Tailscale", ts, "255.255.255.255")];
+        assert_eq!(addrs(&l, ts), (s("192.168.50.23"), s(ts)));
+        // Ethernet and Wi-Fi: the one the default route uses
+        let eth = iface("Ethernet", "192.168.1.40", "255.255.255.0");
+        let l = [eth, wifi.clone()];
+        assert_eq!(addrs(&l, "192.168.50.23").0, s("192.168.50.23"));
+        assert_eq!(addrs(&l, "192.168.1.40").0, s("192.168.1.40"));
+        // a virtual switch is the home address only when there is nothing else
+        let wsl = iface("vEthernet (WSL)", "172.20.0.5", "255.255.240.0");
+        assert_eq!(
+            addrs(&[wsl.clone(), wifi.clone()], ts).0,
+            s("192.168.50.23")
+        );
+        assert_eq!(addrs(&[wsl], ts).0, s("172.20.0.5"));
+        // a carrier's shared address on a modem is not Tailscale
+        let modem = iface("rmnet_data0", ts, "255.192.0.0");
+        assert_eq!(
+            addrs(&[wifi.clone(), modem.clone()], "192.168.50.23").1,
+            None
+        );
+        assert_eq!(addrs(&[modem], ts), none);
+        // Tailscale only
+        let l = [iface("Tailscale", ts, "255.255.255.255")];
+        assert_eq!(addrs(&l, ts), (None, s(ts)));
+        assert_eq!(
+            share_addrs_from(Some(&l), None).ordered(),
+            [ip(ts)],
+            "no default route"
+        );
+        // nothing
+        assert_eq!(
+            addrs(&[], "192.168.50.23"),
+            none,
+            "not one of its interfaces"
+        );
+        assert_eq!(share_addrs_from(Some(&[]), None), ShareAddrs::default());
+        assert!(ShareAddrs::default().ordered().is_empty());
+        // an office network wider than a home's still counts when the default route is on it
+        let office = iface("Ethernet", "10.20.30.40", "255.0.0.0");
+        assert_eq!(
+            addrs(std::slice::from_ref(&office), "10.20.30.40").0,
+            s("10.20.30.40")
+        );
+        assert_eq!(addrs(&[office], "10.99.0.1").0, None, "another machine's");
+        let tsnamed = iface("Tailscale", "10.20.30.40", "255.0.0.0");
+        assert_eq!(addrs(&[tsnamed], "10.20.30.40").0, None);
+        // an office /8 beside a virtual switch: the office address, not the switch
+        let office = iface("Ethernet", "10.20.30.40", "255.0.0.0");
+        let wsl = iface("vEthernet (WSL)", "172.20.0.5", "255.255.240.0");
+        assert_eq!(
+            addrs(&[wsl.clone(), office.clone()], "10.20.30.40").0,
+            s("10.20.30.40")
+        );
+        assert_eq!(
+            addrs(&[office, wsl], "10.99.0.1").0,
+            s("172.20.0.5"),
+            "not on the route"
+        );
+        // a tunnel's address with a /8 mask (macOS) is never the home address
+        for name in ["utun4", "tun0", "wg0", "ppp0", "ipsec0"] {
+            let t = iface(name, "10.7.0.2", "255.0.0.0");
+            assert_eq!(
+                addrs(std::slice::from_ref(&t), "10.7.0.2").0,
+                None,
+                "{name}"
+            );
+            assert_eq!(
+                addrs(&[t, wifi.clone()], "10.7.0.2").0,
+                s("192.168.50.23"),
+                "{name}"
+            );
+        }
+        // the interfaces are unknown: a private default-route address, nothing else
+        let at = |dr: &str| share_addrs_from(None, Some(dr.parse().unwrap()));
+        assert_eq!(at("192.168.1.20").lan, Some(ip("192.168.1.20")));
+        assert_eq!(at("192.168.1.20").tailscale, None);
+        assert_eq!(at("100.64.0.1"), ShareAddrs::default());
+        assert_eq!(at("203.0.113.7"), ShareAddrs::default());
+        assert_eq!(at("::1"), ShareAddrs::default());
+        assert_eq!(share_addrs_from(None, None), ShareAddrs::default());
+    }
+
     // ---- discovery ----
 
     #[test]
@@ -3226,7 +3436,8 @@ mod tests {
         let get = |h: Host, etag: Option<&'static str>| async move {
             fetch_sealed(TEST, &h, None, etag, LIST_TIMEOUT).await
         };
-        let list = get(h.clone(), Some("0123456789abcdef")).await.unwrap();
+        let (list, from) = get(h.clone(), Some("0123456789abcdef")).await.unwrap();
+        assert_eq!(from, me, "the address that answered");
         assert!(crate::remotes::list_envelope_ok(&list));
         assert_eq!(said_alt(&list), Some(ip("100.101.102.103")));
         assert!(String::from_utf8(list)
@@ -3490,9 +3701,19 @@ mod tests {
         assert_eq!(v["blocked"][0]["name"], "x");
         assert_eq!(v["out"][0]["code"], "0042");
         assert_eq!(v["out"][0]["left"], 599);
-        let all = v.to_string() + &n.data.hosts[0].to_json().to_string();
+        let all = v.to_string() + &n.data.hosts[0].to_json(None).to_string();
         assert!(!all.contains(&"03".repeat(32)) && !all.contains(&"09".repeat(32)));
-        assert_eq!(n.data.hosts[0].to_json()["via"], "nearby");
+        assert_eq!(n.data.hosts[0].to_json(None)["via"], "nearby");
+        assert_eq!(n.data.hosts[0].to_json(None)["reached"], Value::Null);
+        let mut h = n.data.hosts[0].clone();
+        h.alt = Some(ip("100.101.102.103"));
+        let j = h.to_json(Some(ip("100.101.102.103")));
+        assert_eq!(j["reached"], "100.101.102.103");
+        assert_eq!(
+            j["addrs"],
+            json!(["100.101.102.103", h.ip.to_string()]),
+            "Tailscale first"
+        );
         let v = n.view(2 * ASK_TTL_MS, &facts());
         assert_eq!(v["out"], json!([]), "old asks are forgotten");
     }

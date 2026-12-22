@@ -49,17 +49,56 @@ export function linkBase (loc, site) {
   return loc.origin + loc.pathname
 }
 
-/** share: GET /share -> the link for a key, with every address this bridge has; null when it has none. */
+/**
+ * share: GET /share -> the link for a key, with every address this bridge has; null when it has none. The
+ * home network's address stays first: a page or bridge of 0.6 reads only the first, and a 0.7 bridge tries
+ * Tailscale first by itself when it runs there (bridge/src/remotes.rs `attempts`).
+ */
 export function shareLink (base, share, key) {
   const [ip, alt] = [share?.addr, share?.tailscale].filter(Boolean)
   return ip ? joinLink(base, { ip, port: share.port, key, alt }) : null
 }
 
-/** A link as the requests to send, in order. A bridge before 0.7 takes one address: the next is for when nothing answers. */
+/**
+ * A link as the requests to send, in order. A bridge before 0.7 takes one address: the next is for when nothing
+ * answers. It cannot tell whether Tailscale runs on its computer, so the home network's address goes first:
+ * without Tailscale a 100.64.0.0/10 address may be a stranger's behind the same carrier.
+ */
 export function joinTries (j, twoAddresses) {
-  const { alt, ...first } = j
-  if (twoAddresses || !alt) return [j]
-  return [first, { ...first, ip: alt }]
+  if (twoAddresses || !j.alt) return [j]
+  const { alt, ...rest } = j
+  const [a, b] = isTailscale(j.ip) && !isTailscale(alt) ? [alt, j.ip] : [j.ip, alt]
+  return [{ ...rest, ip: a }, { ...rest, ip: b }]
+}
+
+/** CGNAT/Tailscale (100.64.0.0/10). */
+export function isTailscale (ip) {
+  const o = String(ip).split('.').map(Number)
+  return o.length === 4 && isPrivate(ip) && o[0] === 100
+}
+
+/** What an address is, in a word or two. */
+export const addrLabel = ip => isTailscale(ip) ? 'Tailscale' : 'this network'
+
+/** This bridge's addresses as the sharing block lists them, Tailscale first. share: GET /share -> [{ label, addr }] */
+export function addrLines (share) {
+  if (!share?.port) return []
+  return [share.tailscale, share.addr].filter(Boolean).map(ip => ({ label: addrLabel(ip), addr: `${ip}:${share.port}` }))
+}
+
+/** A join link's addresses as the connect dialog shows them, Tailscale first. */
+export function joinAddrs (j) {
+  return [j.ip, j.alt].filter(Boolean).sort((a, b) => isTailscale(b) - isTailscale(a)).map(ip => `${ip}:${j.port} · ${addrLabel(ip)}`)
+}
+
+/**
+ * Where a connected bridge is, for its row: the address its list last came from in this run (bridge 0.7.2) with
+ * what kind it is, else its stored address without a label. x: an entry of GET /remotes. -> { ip, label }
+ */
+export function remoteAddr (x) {
+  const reached = typeof x?.reached === 'string' && isPrivate(x.reached) ? x.reached : ''
+  if (reached) return { ip: reached, label: addrLabel(reached) }
+  return { ip: String(x?.addr || '').split(':')[0], label: '' }
 }
 
 /** RFC 1918 or CGNAT/Tailscale (100.64.0.0/10). Only for the words: the bridge enforces what it may call. */
@@ -309,9 +348,10 @@ export function linkLine (link, now) {
   return `made ${day(link.made)} · ${used}`
 }
 
-/** A connected bridge's heading line. */
-export function remoteLine ({ state, count = 0, bytes = 0, addr = '', via = 'link' }) {
-  const ip = String(addr).split(':')[0]
+/** A connected bridge's heading line. reached: the address that last answered (bridge 0.7.2). */
+export function remoteLine ({ state, count = 0, bytes = 0, addr = '', via = 'link', reached }) {
+  const a = remoteAddr({ addr, reached: state === 'online' ? reached : undefined })
+  const ip = a.label ? `${a.ip} (${a.label})` : a.ip
   if (state !== 'online') return [stateWords(state, { via }).row, ip].filter(Boolean).join(' · ')
   return [count ? plural(count, 'torrent') : 'no torrents yet', bytes ? fmtBytes(bytes) : '', ip].filter(Boolean).join(' · ')
 }

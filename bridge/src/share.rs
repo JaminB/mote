@@ -485,19 +485,27 @@ pub fn load_file<T: Default>(
     }
 }
 
+/// Where the console says the share listener is: every address, Tailscale first.
+pub fn addrs_line(a: &crate::nearby::ShareAddrs, port: u16) -> String {
+    let mut out = Vec::new();
+    if let Some(t) = a.tailscale {
+        out.push(format!("{t}:{port} (Tailscale)"));
+    }
+    if let Some(l) = a.lan {
+        out.push(format!("{l}:{port} (this network)"));
+    }
+    if out.is_empty() {
+        format!("port {port}")
+    } else {
+        out.join(" and ")
+    }
+}
+
 /// Written to `<file>.tmp`, then renamed.
 pub fn save_file(dir: &Path, file: &str, bytes: &[u8]) -> std::io::Result<()> {
     let tmp = dir.join(format!("{file}.tmp"));
     std::fs::write(&tmp, bytes)?;
     std::fs::rename(&tmp, dir.join(file))
-}
-
-/// The private IPv4 a link should carry (the default route's address), if it is one.
-pub fn link_addr(ip: Option<IpAddr>) -> Option<String> {
-    match ip {
-        Some(IpAddr::V4(v)) if v4_private(v) => Some(v.to_string()),
-        _ => None,
-    }
 }
 
 #[cfg(test)]
@@ -1062,14 +1070,20 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_link_carries_a_private_ipv4_only() {
-        assert_eq!(
-            link_addr(Some("192.168.1.20".parse().unwrap())),
-            Some("192.168.1.20".into())
+    fn the_console_names_tailscale_first() {
+        use crate::nearby::ShareAddrs;
+        let (lan, ts) = (
+            Some("192.168.1.20".parse().unwrap()),
+            Some("100.101.102.103".parse().unwrap()),
         );
-        assert_eq!(link_addr(Some("100.64.0.1".parse().unwrap())), None);
-        assert_eq!(link_addr(Some("::1".parse().unwrap())), None);
-        assert_eq!(link_addr(None), None);
+        let line = |lan, tailscale| addrs_line(&ShareAddrs { lan, tailscale }, 6683);
+        assert_eq!(
+            line(lan, ts),
+            "100.101.102.103:6683 (Tailscale) and 192.168.1.20:6683 (this network)"
+        );
+        assert_eq!(line(lan, None), "192.168.1.20:6683 (this network)");
+        assert_eq!(line(None, ts), "100.101.102.103:6683 (Tailscale)");
+        assert_eq!(line(None, None), "port 6683");
     }
 
     #[test]
