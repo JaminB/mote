@@ -64,7 +64,9 @@ describe('media info: films', () => {
     const json = answer(film(1, 'First Light', '1931-04-02'), film(2, 'First Light', '2015-01-01', { longDescription: 'Another film of that name entirely.' }), film(3, 'First Light Returns', '1933-01-01'))
     expect(pickMovie(json, { title: 'First Light', year: 1931 })).toEqual({ title: 'First Light', year: 1931, genre: 'Drama', summary: LONG, art: BIG })
     expect(pickMovie(json, { title: 'First Light', year: 2015 }).summary).toBe('Another film of that name entirely.')
-    expect(pickMovie(json, { title: 'First Light', year: 1932 }).year).toBe(1931) // a year either way: release dates differ by country
+    // a year either way (release dates differ by country), but only when Apple holds one film of that name
+    expect(pickMovie(answer(film(1, 'First Light', '1931-04-02')), { title: 'First Light', year: 1932 }).year).toBe(1931)
+    expect(pickMovie(json, { title: 'First Light', year: 1932 })).toBeNull()
     expect(pickMovie(json, { title: 'First Light', year: 1960 })).toBeNull()
     expect(pickMovie(json, { title: 'First Light Returns', year: 1931 })).toBeNull()
     expect(pickMovie(json, { title: 'Light', year: 1931 })).toBeNull()
@@ -74,6 +76,12 @@ describe('media info: films', () => {
     expect(pickMovie(answer(film(1, 'Salt Roads', '1950-01-01'), film(2, 'Salt Roads', '1990-01-01')), { title: 'Salt Roads' })).toBeNull()
     // a near namesake ("Salt Roads: The Return") makes a bare title doubtful too
     expect(pickMovie(answer(film(1, 'Salt Roads', '1950-01-01'), film(2, 'Salt Roads: The Return', '1952-01-01')), { title: 'Salt Roads' })).toBeNull()
+  })
+  it('a remake a year apart: only the exact year counts', () => {
+    const json = answer(film(1, 'Salt Roads', '1950-01-01', { longDescription: 'The first one, long enough to tell.' }), film(2, 'Salt Roads', '1951-01-01', { longDescription: 'The remake, long enough to tell.' }))
+    expect(pickMovie(json, { title: 'Salt Roads', year: 1950 }).summary).toBe('The first one, long enough to tell.')
+    expect(pickMovie(json, { title: 'Salt Roads', year: 1951 }).summary).toBe('The remake, long enough to tell.')
+    expect(pickMovie(answer(film(2, 'Salt Roads', '1951-01-01'), film(3, 'Salt Roads', '1980-01-01')), { title: 'Salt Roads', year: 1950 })).toBeNull()
   })
   it('two listings of one film in the same year are one film; near years are two', () => {
     expect(pickMovie(answer(film(1, 'Salt Roads', '1950-01-01'), film(2, 'Salt Roads', '1950-06-01', { artworkUrl100: undefined })), { title: 'Salt Roads', year: 1950 })).toMatchObject({ year: 1950, art: BIG })
@@ -98,6 +106,12 @@ describe('media info: shows', () => {
     expect(pickShow(json, { title: 'Night Harbor' }).year).toBe(2019) // one show of that name: no year needed
     expect(pickShow(json, { title: 'Night Harbor', year: 2005 })).toBeNull()
     expect(pickShow(json, { title: 'Harbor', year: 2019 })).toBeNull()
+  })
+  it('without a year, a near namesake makes the bare name doubtful', () => {
+    const json = answer(season(1, 'Star Atlas', 1, '1980-09-28'), season(2, 'Star Atlas: A New Voyage', 1, '2014-03-09'))
+    expect(pickShow(json, { title: 'Star Atlas' })).toBeNull()
+    expect(pickShow(json, { title: 'Star Atlas', year: 1980 })).toMatchObject({ year: 1980 })
+    expect(pickShow(answer(season(1, 'Star Atlas', 1, '1980-09-28')), { title: 'Star Atlas' })).toMatchObject({ year: 1980 })
   })
   it('an original and its remake: only the year tells them apart', () => {
     const json = answer(season(1, 'Night Harbor (Original)', 1, '1959-10-02'), season(1, 'Night Harbor (Original)', 2, '1960-10-02'), season(2, 'Night Harbor', 1, '2019-04-01'))
@@ -132,7 +146,29 @@ describe('media info: albums', () => {
     expect(pickAlbum(answer(deluxe, remaster), { title: 'Paper Lanterns', artist: 'Ada Wren' })).toBeNull()
     expect(pickAlbum(answer(deluxe, remaster), { title: 'Paper Lanterns', artist: 'Ada Wren', year: 2020 }).title).toBe('Paper Lanterns (Deluxe Edition)')
     expect(pickAlbum(answer(plain, { ...plain, collectionId: 9 }), { title: 'Paper Lanterns', artist: 'Ada Wren' })).toBeNull()
-    expect(pickAlbum(answer(album(4, 'Ada Wren', 'Harbor - Single', '2018-01-01')), { title: 'Harbor', artist: 'Ada Wren' }).title).toBe('Harbor')
+  })
+  it('a single or an EP is never a whole album; for a short item, only when no album matches', () => {
+    const single = album(4, 'Ada Wren', 'Harbor - Single', '2018-01-01')
+    const lp = album(5, 'Ada Wren', 'Harbor', '2018-06-01')
+    expect(pickAlbum(answer(single), { title: 'Harbor', artist: 'Ada Wren', year: 2018 })).toBeNull()
+    expect(pickAlbum(answer(single), { title: 'Harbor', artist: 'Ada Wren', year: 2018, tracks: 12 })).toBeNull()
+    expect(pickAlbum(answer(single), { title: 'Harbor', artist: 'Ada Wren', tracks: 1 }).title).toBe('Harbor')
+    // Apple's order puts the single first: the album still wins
+    expect(pickAlbum(answer(single, lp), { title: 'Harbor', artist: 'Ada Wren', year: 2018, tracks: 10 })).toMatchObject({ title: 'Harbor', year: 2018 })
+    expect(pickAlbum(answer(single, lp), { title: 'Harbor', artist: 'Ada Wren', year: 2018, tracks: 2 })).toMatchObject({ year: 2018 })
+    expect(pickAlbum(answer({ ...single, releaseDate: '2018-01-01T08:00:00Z' }, { ...lp, releaseDate: '2018-02-01T08:00:00Z' }), { title: 'Harbor', artist: 'Ada Wren', year: 2018, tracks: 2 })).toMatchObject({ year: 2018 })
+  })
+  it('editions only: live, remixes, acoustic and instrumental takes are other recordings', () => {
+    const take = (id, name) => album(id, 'Ada Wren', name, '2019-05-01')
+    const q = { title: 'Paper Lanterns', artist: 'Ada Wren', year: 2019 }
+    for (const name of ['Paper Lanterns (Live)', 'Paper Lanterns (Club Remix) - Single', 'Paper Lanterns (Acoustic)', 'Paper Lanterns (Instrumental)', 'Paper Lanterns (Live at the Harbor) [Deluxe]', 'Paper Lanterns (feat. Someone)']) {
+      expect(pickAlbum(answer(take(1, name)), q)).toBeNull()
+    }
+    for (const name of ['Paper Lanterns (Deluxe)', 'Paper Lanterns (2019 Remaster)', 'Paper Lanterns [Expanded Edition]', 'Paper Lanterns (10th Anniversary Edition)', "Paper Lanterns (Collector's Edition)"]) {
+      expect(pickAlbum(answer(take(1, name)), q)?.title).toBe(name)
+    }
+    expect(pickAlbum(answer(take(1, 'Paper Lanterns (Live)'), take(2, 'Paper Lanterns (Deluxe)')), q).title).toBe('Paper Lanterns (Deluxe)')
+    expect(pickAlbum(answer(take(1, 'Paper Lanterns (Live)')), { ...q, title: 'Paper Lanterns (Live)' }).title).toBe('Paper Lanterns (Live)')
   })
   it('a compilation needs its year', () => {
     const json = answer(album(1, VARIOUS, 'Sea Songs', '2004-01-01'))
@@ -174,6 +210,8 @@ describe('media info: stored records', () => {
     expect(recordOf({ v: 1, at: 5, k: 'movie|x|', miss: 1, title: 'x' })).toEqual({ v: 1, at: 5, k: 'movie|x|', miss: 1 })
     expect(recordOf({ ...good, title: ' ', year: 1, genre: 5, summary: 7, th: 'data:image/png;base64,AAAA', extra: 'x' })).toEqual({ v: 1, at: 5, k: 'movie|x|', from: 'apple' })
     expect(recordOf({ ...good, th: 'javascript:alert(1)' }).th).toBeUndefined()
+    expect(recordOf({ ...good, art: BIG }).art).toBe(BIG)
+    expect(recordOf({ ...good, art: 'https://evil.example/image/thumb/a/600x600bb.jpg' }).art).toBeUndefined()
     expect(recordOf({ ...good, th: 'data:image/jpeg;base64,' + 'A'.repeat(MEDIA_LIMITS.art) }).th).toBeUndefined()
     expect(recordOf({ ...good, summary: 'x'.repeat(5000) }).summary).toHaveLength(2000)
     for (const bad of [null, 'x', { ...good, v: 2 }, { ...good, at: 'x' }, { ...good, k: '' }, { ...good, k: 5 }, { ...good, k: 'x'.repeat(401) }, { ...good, from: 'openlibrary' }]) expect(recordOf(bad)).toBeNull()
@@ -221,21 +259,66 @@ describe('media info: looking up', () => {
     expect(art).not.toHaveBeenCalled()
     expect(mi.get('movie', movie('m')).th).toBeUndefined()
   })
-  it('a picture that did not arrive is asked for again a day later; the one it had stays', async () => {
-    let t = 1e12; let fail = false
+  it('a picture that did not arrive: only the picture is asked for again, a day later', async () => {
+    let t = 1e12; let fail = true
     const art = vi.fn(async () => { if (fail) throw new Error('down'); return PIC })
-    const get = apple()
-    const mi = createMediaInfo({ get, art, sleep: async () => {}, now: () => t })
+    const get = apple(); const store = memory()
+    const visit = () => createMediaInfo({ get, art, store, sleep: async () => {}, now: () => t })
+    const mi = visit()
     await mi.want('movie', [movie('m')])
-    expect(mi.get('movie', movie('m')).th).toBe(PIC)
-    fail = true; t += RETRY_PART * 365 // long after, the record is made again
-    const rec = mi.get('movie', movie('m'))
+    expect(mi.get('movie', movie('m'))).toMatchObject({ part: 1, summary: LONG, art: BIG })
+    expect(mi.get('movie', movie('m')).th).toBeUndefined()
+    await mi.want('movie', [movie('m')]) // not again this visit
+    expect([get.mock.calls.length, art.mock.calls.length]).toEqual([1, 1])
+    // the next visit, the same day: nothing
+    const same = visit(); await same.load(); await same.want('movie', [movie('m')])
+    expect([get.mock.calls.length, art.mock.calls.length]).toEqual([1, 1])
+    // a day later the picture alone is asked for; the search is not repeated
+    t += RETRY_PART + 1; fail = false
+    const later = visit(); await later.load(); await later.want('movie', [movie('m')])
+    expect([get.mock.calls.length, art.mock.calls.length]).toEqual([1, 2])
+    expect(art).toHaveBeenLastCalledWith(BIG)
+    const rec = later.get('movie', movie('m'))
+    expect(rec).toMatchObject({ th: PIC, summary: LONG, year: 1931, at: t })
     expect(rec.part).toBeUndefined()
-    // a fresh record whose picture failed: marked part, keeps the old picture
-    const mi2 = createMediaInfo({ get, art, sleep: async () => {}, now: () => t, store: memory([['movie:m', { v: 1, at: t - RETRY_MISS * 2, k: 'movie|first-light|1931', th: PIC, from: 'apple', part: 1 }]]) })
-    await mi2.load()
-    await mi2.want('movie', [movie('m')])
-    expect(mi2.get('movie', movie('m'))).toMatchObject({ part: 1, th: PIC })
+    expect(store.m.get('movie:m')).toEqual(rec)
+  })
+  it('a picture that fails again keeps the one it had', async () => {
+    const t = 1e12
+    const art = vi.fn(async () => { throw new Error('down') })
+    const store = memory([['movie:m', { v: 1, at: t - RETRY_PART * 2, k: 'movie|first-light|1931', summary: LONG, art: BIG, th: PIC, from: 'apple', part: 1 }]])
+    const mi = createMediaInfo({ get: apple(), art, store, sleep: async () => {}, now: () => t })
+    await mi.load(); await mi.want('movie', [movie('m')])
+    expect(art).toHaveBeenCalledTimes(1)
+    expect(mi.get('movie', movie('m'))).toMatchObject({ part: 1, th: PIC, summary: LONG, at: t })
+  })
+  it('a search asked again that finds nothing does not wipe what was found', async () => {
+    const t = 1e12
+    const get = vi.fn(async () => ok(answer()))
+    // a part record without a picture address has to search again
+    const store = memory([['movie:m', { v: 1, at: t - RETRY_PART * 2, k: 'movie|first-light|1931', summary: LONG, genre: 'Drama', year: 1931, from: 'apple', part: 1 }]])
+    const mi = createMediaInfo({ get, store, sleep: async () => {}, now: () => t })
+    await mi.load(); await mi.want('movie', [movie('m')])
+    expect(get).toHaveBeenCalledTimes(1)
+    expect(mi.get('movie', movie('m'))).toMatchObject({ summary: LONG, genre: 'Drama', year: 1931, at: t, part: 1 })
+    expect(store.m.get('movie:m').miss).toBeUndefined()
+    // a record for another question is not kept over a miss
+    const other = memory([['movie:m', { v: 1, at: t - RETRY_PART * 2, k: 'movie|other|1931', summary: LONG, from: 'apple', part: 1 }]])
+    const mi2 = createMediaInfo({ get, store: other, sleep: async () => {}, now: () => t })
+    await mi2.load(); await mi2.want('movie', [movie('m')])
+    expect(other.m.get('movie:m')).toEqual({ v: 1, at: t, k: 'movie|first-light|1931', miss: 1 })
+  })
+  it('back online, the queue carries on from where it stopped', async () => {
+    let online = false
+    const get = apple()
+    const mi = make({ get, enabled: () => online })
+    await mi.want('movie', [movie('a')])
+    expect(get).not.toHaveBeenCalled()
+    expect(mi.size).toBe(1)
+    online = true
+    await mi.resume()
+    expect(get).toHaveBeenCalledTimes(1)
+    expect(mi.size).toBe(0)
   })
   it('nobody knew it: not shown, asked again after a month', async () => {
     let t = 1e12

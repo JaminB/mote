@@ -8,9 +8,10 @@
 // holds nothing else of that name.
 //
 // Records are kept in this browser (IndexedDB store "info", idb.js) under "<kind>:<catalog id>":
-//   { v: 1, at, k, title?, year?, genre?, summary?, th?, from: 'apple' }
+//   { v: 1, at, k, title?, year?, genre?, summary?, art?, th?, from: 'apple' }
 //   k: what was asked (askKey); a record for another question is not this item's
-//   part: 1: the picture did not arrive, so it is asked again after RETRY_PART
+//   art: the picture's checked address; th: the picture itself, small
+//   part: 1: the picture did not arrive, so it alone is asked again after RETRY_PART
 //   { v: 1, at, k, miss: 1 }   nobody knew it: asked again after RETRY_MISS
 import { slug } from './naming.js'
 import { titleKey, titleFit, cleanSummary, text, RETRY_MISS, RETRY_PART } from './bookinfo.js'
@@ -103,15 +104,18 @@ export function pickMovie (json, { title, year }) {
   if (!okYear(year)) {
     // no year to tell two films of one name apart: only the one film of that name, with no near namesake
     if (new Set(c.map(r => r.trackId)).size !== 1 || films.some(r => !named.includes(r) && titleFit(title, r.trackName))) return null
-  } else if (new Set(c.map(r => r.trackId)).size > 1 && !c.every(r => yearOf(r.releaseDate) === year)) return null
+  } else if (!c.every(r => yearOf(r.releaseDate) === year) && new Set(named.map(r => r.trackId)).size !== 1) return null // a year off only when there is one film of that name
   return hit(c[0], c[0].trackName)
 }
 
 const SEASON = /,\s*(?:Season|Series)\s+(\d{1,3})\b.*$/i
 /** The show in Apple's answer (its seasons), or null. Its first listed season speaks for it. */
 export function pickShow (json, { title, year }) {
-  const seasons = results(json).filter(r => r.wrapperType === 'collection' && r.collectionType === 'TV Season' && Number.isSafeInteger(r.artistId) && typeof r.artistName === 'string' &&
-    (titleFit(title, r.artistName) === 3 || titleFit(title, String(r.collectionName ?? '').replace(SEASON, '')) === 3))
+  const all = results(json).filter(r => r.wrapperType === 'collection' && r.collectionType === 'TV Season' && Number.isSafeInteger(r.artistId) && typeof r.artistName === 'string')
+  const fit = r => Math.max(titleFit(title, r.artistName), titleFit(title, String(r.collectionName ?? '').replace(SEASON, '')))
+  const seasons = all.filter(r => fit(r) === 3)
+  // no year to tell them apart: a near namesake ("Name: Another Journey") makes a bare name doubtful, as for films
+  if (!okYear(year) && all.some(r => fit(r) && fit(r) !== 3)) return null
   const shows = new Map()
   for (const r of seasons) {
     if (!shows.has(r.artistId)) shows.set(r.artistId, [])
@@ -128,16 +132,30 @@ export function pickShow (json, { title, year }) {
 }
 
 const SINGLE = /\s+-\s+(?:Single|EP)$/i
-/** The album in Apple's answer, or null: the same title by the same artist. */
-export function pickAlbum (json, { title, artist, year }) {
+// Words Apple adds in brackets for another edition of the same recording. Anything else (Live, Remix, Acoustic,
+// Instrumental, a guest) is another recording, never this album.
+const EDITION_WORDS = new Set(['deluxe', 'remaster', 'remastered', 'expanded', 'anniversary', 'edition', 'version', 'special', 'super', 'bonus', 'track', 'tracks', 'legacy', 'collector', 'collectors', 's'])
+const editionWord = w => EDITION_WORDS.has(w) || /^\d{1,4}(?:st|nd|rd|th)?$/.test(w)
+const bracketed = /\s*[([]([^()[\]]*)[)\]]/g
+/** "Name (Deluxe Edition)", "Name [2011 Remaster]": the title with edition words in brackets and nothing else. */
+export function sameRecording (found, title) {
+  if (slug(found) === slug(title)) return 'plain'
+  const bare = found.replace(bracketed, (m, inner) => slug(inner).split('-').every(editionWord) ? '' : m)
+  return slug(bare) === slug(title) ? 'edition' : null
+}
+/** The album in Apple's answer, or null: the same title by the same artist. tracks: how many the item has. */
+export function pickAlbum (json, { title, artist, year, tracks }) {
   const who = artistKey(artist)
   if (!who || (artist === VARIOUS && !okYear(year))) return null
+  // a single or an EP is never a whole album's match; for a short item, only when no album matches
+  const short = Number.isInteger(tracks) && tracks > 0 && tracks <= 6
   const name = r => String(r.collectionName ?? '').replace(SINGLE, '')
   const named = results(json).filter(r => r.wrapperType === 'collection' && r.collectionType === 'Album' && typeof r.collectionName === 'string' &&
-    artistKey(r.artistName) === who && titleFit(title, name(r)) === 3)
-  let c = byYear(named, year, r => yearOf(r.releaseDate))
-  // "Name (Remastered)" and "Name (Deluxe)" are other editions: the plain name first
-  const plain = c.filter(r => slug(name(r)) === slug(title))
+    artistKey(r.artistName) === who && titleFit(title, name(r)) === 3 && sameRecording(name(r), title))
+  const full = named.filter(r => !SINGLE.test(r.collectionName))
+  let c = byYear(full.length || !short ? full : named, year, r => yearOf(r.releaseDate))
+  // "Name (Remastered)" and "Name (Deluxe)" are other editions: the plain name first, the others only by year
+  const plain = c.filter(r => sameRecording(name(r), title) === 'plain')
   if (plain.length) c = plain
   else if (!okYear(year)) return null
   if (!c.length || (!okYear(year) && new Set(c.map(r => r.collectionId)).size > 1)) return null
@@ -175,6 +193,7 @@ export function recordOf (r) {
   if (okYear(r.year)) out.year = r.year
   const g = text(r.genre, MEDIA_LIMITS.genre); if (g) out.genre = g
   if (typeof r.summary === 'string' && r.summary) out.summary = r.summary.slice(0, 2000)
+  const a = artUrl(r.art); if (a) out.art = a
   if (typeof r.th === 'string' && r.th.length <= MEDIA_LIMITS.art && /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(r.th)) out.th = r.th
   if (r.from !== 'apple') return null
   out.from = 'apple'
@@ -205,18 +224,26 @@ export function createMediaInfo ({ get, art = async () => null, store = null, en
     return r.json
   }
 
-  async function lookup (p) {
+  async function picture (rec, p) {
+    if (!rec.art || !p.bare) return rec
+    allowed()
+    const th = await art(rec.art).catch(() => { rec.part = 1; return null })
+    if (th) rec.th = th
+    return rec
+  }
+  // was: what is known already. Only its picture failed: ask for that alone. Nobody knows it now: what was
+  // found before for the same question stays (a site's bad day must not wipe a good record).
+  async function lookup (p, was) {
+    const known = was && !was.miss && was.k === p.k ? was : null
+    if (known?.part && known.art) {
+      const rec = { ...known, at: now() }
+      delete rec.part; delete rec.th
+      return picture(rec, p)
+    }
     const found = PICK[p.kind](await ask(searchUrl(p.kind, p.q)), p.q)
     const at = now()
-    if (!found) return { v: 1, at, k: p.k, miss: 1 }
-    const { art: url, ...rest } = found
-    const rec = { v: 1, at, k: p.k, ...rest, from: 'apple' }
-    if (url && p.bare) {
-      allowed()
-      const th = await art(url).catch(() => { rec.part = 1; return null })
-      if (th) rec.th = th
-    }
-    return rec
+    if (!found) return known ? { ...known, at } : { v: 1, at, k: p.k, miss: 1 }
+    return picture({ v: 1, at, k: p.k, ...found, from: 'apple' }, p)
   }
 
   async function run () {
@@ -226,8 +253,8 @@ export function createMediaInfo ({ get, art = async () => null, store = null, en
       if (fresh(key, p.k)) continue
       done++
       try {
-        const rec = recordOf(await lookup(p))
         const was = records.get(key)
+        const rec = recordOf(await lookup(p, was))
         if (p.bare && !rec.th && was?.th && was.k === rec.k) rec.th = was.th // the picture's host is down today
         failures = 0
         tried.add(key + '|' + p.k)
@@ -267,7 +294,7 @@ export function createMediaInfo ({ get, art = async () => null, store = null, en
         const k = askKey(kind, it)
         if (tried.has(key + '|' + k) || pending.has(key) || fresh(key, k) || !wantsMedia(kind, it)) continue
         // a picture that came from here is not the item's own: a record made again needs it again
-        pending.set(key, { kind, id: it.id, k, q: { title: it.title, artist: it.artist, year: it.year }, bare: !it.th || it.th === it.info?.th })
+        pending.set(key, { kind, id: it.id, k, q: { title: it.title, artist: it.artist, year: it.year, tracks: it.tracks?.length }, bare: !it.th || it.th === it.info?.th })
       }
       return pump()
     },
@@ -283,6 +310,8 @@ export function createMediaInfo ({ get, art = async () => null, store = null, en
       for (const [key, r] of [...records]) if (!keys.has(key) && now() - r.at > PRUNE_AFTER) { records.delete(key); try { await store?.del(key) } catch { /* next time */ } }
     },
     stop () { pending.clear() },
+    /** Back online: carry on with what was left, the failures of the way down forgotten. */
+    resume () { failures = 0; return pump() },
     get size () { return pending.size }
   }
 }

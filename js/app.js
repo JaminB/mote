@@ -11,7 +11,7 @@ import { onDeck, listening, recentlyAdded, recentlyPlayed, sortItems, filterItem
 import { bookShelves, timeline, placeAt, bookTime, chapterTail, lengthOff, markAt, markLeft, nextInSeries, sameAuthorBooks, needLook, UNKNOWN_AUTHOR } from './books.js'
 import { rewindFor, backFrom, resumePlace, newerPlace, createSleep, createWayBack, sleepText, leftText, SLEEP_CHOICES } from './listening.js'
 import { createBookInfo, httpGet, INFO_TEXT, STORE as BOOK_STORE } from './bookinfo.js'
-import { createMediaInfo, aboutItem, lookedPictures, MEDIA_TEXT, STORE as MEDIA_STORE } from './mediainfo.js'
+import { createMediaInfo, aboutItem, lookedPictures, MEDIA_TEXT, MEDIA_LIMITS, STORE as MEDIA_STORE } from './mediainfo.js'
 import { subtitlesFor, hintsUndecodableAudio } from './naming.js'
 import { BUILDS, currentPlatform, detectPlatform, downloadUrl, SOURCE } from './platform.js'
 import { bridgeNotice, NOTICE_TEXT, recheckMessage, PREF } from './onboard.js'
@@ -3512,9 +3512,9 @@ const mediaOn = () => lib.pref('mediainfo') !== 0
 async function startMediaInfo (backend) {
   const at = fn => (...a) => backend[fn](MEDIA_STORE, ...a)
   MI.info = createMediaInfo({
-    get: url => httpGet(url, (u, i) => fetch(u, i)),
+    get: url => httpGet(url, (u, i) => fetch(u, i), MEDIA_LIMITS),
     art: async url => {
-      const res = await fetch(url, { credentials: 'omit', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(20000) })
+      const res = await fetch(url, { credentials: 'omit', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(MEDIA_LIMITS.timeoutMs) })
       // busy or down is not "there is none": that would be remembered for good
       if (res.status !== 200 && res.status !== 404) throw new Error('answered ' + res.status)
       const pic = await readImage(res)
@@ -5531,6 +5531,8 @@ lib.onChange(wantInfo)
 wantInfo()
 lib.onChange(wantMedia)
 wantMedia()
+// the queue stops while offline (it keeps what it had not asked yet); back online, it carries on
+addEventListener('online', () => { if (mediaOn()) MI.info?.resume(); wantMedia() })
 // What is on disk changes without the page (warming, eviction, another tab): read /state again every
 // few seconds while visible, and redraw catalog screens only when a cached/kept marker changed.
 setInterval(async () => {
