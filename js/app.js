@@ -3,7 +3,7 @@ import * as lib from './library.js'
 import { parseMagnet, buildMagnet, decodeShare, decodeLink, makeShareUrl, DEFAULT_WS_TRACKERS } from './codec.js'
 import { kindOf } from './infer.js'
 import { readTags, thumbnail, readRange, fileReader, ShortRead } from './tags.js'
-import { LIMITS, PeekLimit, meter, metered, imageType, needsPeek, wantsPeek, planTorrent, learnedFrom, createPeekQueue, holdReason, deferred, takesCover, sidecarCover } from './peek.js'
+import { LIMITS, PeekLimit, meter, metered, imageType, needsPeek, wantsPeek, planTorrent, learnedFrom, createPeekQueue, holdReason, deferred, takesCover, sidecarCover, sidecarFills } from './peek.js'
 import { checkSnapshot, blocked as dlBlocked, heldFor, panelModel, actionOf } from './downloads.js'
 import { tileShape, gridShape, shapeClass, fmtLength, madeCover, wantsMadeCover } from './format.js'
 import { $, h, icon, fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtRemaining, plural, tileTone, toast, say, modal, trapFocus, scrollEdges, sidewaysWheel } from './ui.js'
@@ -473,7 +473,7 @@ async function peekPass (t) {
       // that is no one file's cover (a box set's beside several films) only fills a file without a picture.
       cur?.files?.forEach((x, i) => {
         if ((x.m.kind !== 'audio' && x.m.kind !== 'video') || dirOf(x.p) !== a.dir) return
-        if (sidecarCover(cur.files, a, i)) { if (takesCover(!!x.th, lib.isCover(hash, i))) lib.setThumb(hash, i, th, { cover: true }) } else if (!x.th) lib.setThumb(hash, i, th)
+        if (sidecarCover(cur.files, a, i)) { if (takesCover(!!x.th, lib.isCover(hash, i))) lib.setThumb(hash, i, th, { cover: true }) } else if (!x.th && sidecarFills(cur.files, a, i)) lib.setThumb(hash, i, th)
       })
     }
     for (const i of plan.files) {
@@ -2079,7 +2079,7 @@ function identifyAudio (refs, cur, book = null, { stay = false, then = null } = 
 
 const ID_TYPES = ['movie', 'episode', 'extra', 'other']
 // parts: a film's other parts, which a new title or year must follow so the film stays one
-function identify (ref, parts = null) {
+function identify (ref, parts = null, then = null) {
   const e = lib.get(ref.h); const f = e?.files?.[ref.i]
   if (!f) return
   const m = f.m; const ov = e.ov?.[ref.i] || {}
@@ -2102,6 +2102,7 @@ function identify (ref, parts = null) {
       if (d.type === 'movie' && parts?.length > 1) lib.setOverrides(parts, ov); else lib.setOverride(ref.h, ref.i, ov)
       close()
       toast('Saved')
+      then?.()
     }
   },
   h('label', { class: 'field' }, h('span', {}, 'type'), type), movieBox, epBox,
@@ -4303,7 +4304,7 @@ function lookAgain (kind, items, say = false) {
 }
 // The name (and so the question) of an item, as its page's edit does.
 function editItem (kind, item, then = null) {
-  if (kind === 'movie') { const v = item.versions[0]; identify(v.parts[0], v.parts); return }
+  if (kind === 'movie') { const v = item.versions[0]; identify(v.parts[0], v.parts, then); return }
   if (kind === 'show') { identifyGroup(item, then); return }
   if (kind === 'album') { identifyAudio(item.refs, albumFields(item), null, then ? { stay: true, then } : {}); return }
   identifyAudio(item.refs, { ...item, type: 'chapter', author: item.author === UNKNOWN_AUTHOR ? '' : item.author }, item, then ? { stay: true, then } : {})

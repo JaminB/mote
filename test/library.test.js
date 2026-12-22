@@ -1609,6 +1609,22 @@ describe('library: the source an item uses, and which pictures are covers', () =
     expect(lib.isCover(H(1), 0)).toBe(true)
   })
 
+  it('an import never brings cover marks of its own, whatever it holds', async () => {
+    film()
+    await lib.flush()
+    const snap = await lib.snapshot({ art: true })
+    await lib.applyImport({ put: [{ ...snap.items[0], tc: true }] })
+    await lib.flush() // a mark that is no list must not stop the save
+    expect(lib.isCover(H(1), 0)).toBe(false)
+    lib.setThumb(H(1), 0, 'data:image/jpeg;base64,AAAA')
+    const withPic = await lib.snapshot({ art: true })
+    await lib.applyImport({ put: [{ ...withPic.items[0], tc: [0] }] })
+    expect(lib.isCover(H(1), 0)).toBe(false)
+    await lib.importJSON(JSON.stringify({ v: 2, items: [{ ...withPic.items[0], tc: true }] }))
+    await lib.flush()
+    expect(lib.isCover(H(1), 0)).toBe(false)
+  })
+
   it('an import undone puts its cover marks back with its pictures', async () => {
     film()
     lib.setThumb(H(1), 0, 'data:image/jpeg;base64,AAAA', { cover: true })

@@ -457,9 +457,11 @@ export function createMediaInfo ({ get, art = async () => null, store = null, en
       const ready = live.find(([, p]) => !(busyUntil.get(nextHost(p)) > now()))
       if (ready) return ready
       const until = Math.min(...live.map(([, p]) => busyUntil.get(nextHost(p))))
-      await sleep(until - now())
+      // new work for another host (a press, a want) wakes the wait: it need not wait for this one
+      const slept = await Promise.race([sleep(until - now()).then(() => true), new Promise(resolve => { wake = () => resolve(false) })])
+      wake = null
       // the wait is over even if the clock says otherwise (a clock moved back, or none in a test)
-      for (const [host, t] of [...busyUntil]) if (t <= until) busyUntil.delete(host)
+      if (slept) for (const [host, t] of [...busyUntil]) if (t <= until) busyUntil.delete(host)
       if (!enabled()) return null
     }
   }
@@ -526,13 +528,19 @@ export function createMediaInfo ({ get, art = async () => null, store = null, en
     const rec = r && r.k === k ? r : null
     const can = askable(kind, item)
     const complete = can && !wantsMedia(kind, item)
-    return lookupState({ rec, pending: pending.has(key) || asking.has(key) || (!rec && !complete && !asked.has(kind)), tried: tried.has(key + '|' + k), wants: can, complete, ownPic: !!(item.pic ? item.pic.own : item.th) })
+    // waiting in the queue counts only while it can still be asked this visit: one parked past the visit's cap or
+    // behind a host that is down is "not asked" (no details, with its button), not "looking up"
+    const p = pending.get(key)
+    const runnable = !!p && (p.force || (done < limits.perVisit && !down(nextHost(p))))
+    return lookupState({ rec, pending: runnable || asking.has(key) || (!rec && !complete && !asked.has(kind)), tried: tried.has(key + '|' + k), wants: can, complete, ownPic: !!(item.pic ? item.pic.own : item.th) })
   }
   // kick: something was queued while a run was ending (its loop done, its promise not yet settled): it runs again,
   // so an item asked for then is not left waiting for the next press
   let kick = false
+  let wake = null
   const pump = () => {
     kick = true
+    wake?.()
     running ||= (async () => { while (kick) { kick = false; await run() } })().finally(() => { running = null })
     return running
   }
@@ -561,7 +569,10 @@ export function createMediaInfo ({ get, art = async () => null, store = null, en
         const k = askKey(kind, it)
         const pic = fresh(key, k) && needsPicture(kind, it)
         // a picture now wanted is asked for though the item was asked about this visit
-        if ((tried.has(key + '|' + k) && !pic) || pending.has(key) || (fresh(key, k) && !pic) || !wantsMedia(kind, it)) continue
+        const queued = pending.get(key)
+        // waiting already: it keeps its place and question, and fetches the picture its user now wants
+        if (queued) { if (!queued.bare && entryOf(kind, it, false).bare) queued.bare = true; continue }
+        if ((tried.has(key + '|' + k) && !pic) || (fresh(key, k) && !pic) || !wantsMedia(kind, it)) continue
         pending.set(key, { ...entryOf(kind, it, false), ...(pic ? { pic: true } : {}) })
       }
       return pump()
@@ -578,7 +589,7 @@ export function createMediaInfo ({ get, art = async () => null, store = null, en
       for (const it of items || []) {
         if (!askable(kind, it)) continue
         const key = kind + ':' + it.id
-        if (pending.get(key)?.force || front.some(([k]) => k === key)) continue
+        if (forcedKey(key) || front.some(([k]) => k === key)) continue
         if (front.length >= limit) { left++; continue }
         tried.delete(key + '|' + askKey(kind, it))
         front.push([key, entryOf(kind, it, true)])

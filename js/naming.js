@@ -846,6 +846,11 @@ export function artworkFor (files) {
     if (list.length !== 1 || list[0] < 0 || !audioDirs.has(dir) || out.some(a => a.dir === dir)) continue
     out.push({ i: list[0], dir, scope: dir === top ? 'entry' : 'folder', rank: ART_NAMES.length + 1 })
   }
+  // a picture named after a video beside it ("First Light.jpg" by "First Light.mkv") is that film's
+  const videos = new Set(files.filter(f => kindOf(f.p) === 'video').map(f => dirOf(f.p) + '/' + stripExt(baseOf(f.p)).toLowerCase()))
+  for (const [dir, list] of pics) {
+    for (const i of list) if (i >= 0 && !out.some(a => a.i === i) && videos.has(dir + '/' + stripExt(baseOf(files[i].p)).toLowerCase())) out.push({ i, dir, scope: dir === top ? 'entry' : 'folder', rank: ART_NAMES.length + 1 })
+  }
   return out.sort((a, b) => a.rank - b.rank || a.dir.length - b.dir.length).map(x => ({ i: x.i, dir: x.dir, scope: x.scope }))
 }
 function common (a, b) {

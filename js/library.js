@@ -188,7 +188,8 @@ function fromV2 (s) {
   const pics = []
   let art = null
   const e = { ...s }
-  delete e.files; delete e.th
+  // tc is this browser's own: never taken from a file or another copy (an undo puts it back itself, applyImport)
+  delete e.files; delete e.th; delete e.tc
   if (Array.isArray(s.files)) {
     e.files = s.files.map((f, i) => {
       const r = { p: f.p, l: f.l }

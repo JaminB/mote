@@ -136,13 +136,28 @@ const stem = p => p.slice(p.lastIndexOf('/') + 1).replace(/\.[^.]*$/, '').toLowe
  * album or book. Video: only when the picture is named after the file, or the folder holds one film or one show's
  * episodes; a box set's picture beside several films is no film's cover (its origin is then unknown).
  */
+// the video a picture is named after, in its folder ("First Light.jpg" beside "First Light.mkv"), or -1
+const namedVideo = (files, art) => {
+  const pic = files?.[art?.i]
+  if (!pic) return -1
+  return files.findIndex(x => x?.m?.kind === 'video' && dirOf(x.p) === art.dir && stem(x.p) === stem(pic.p))
+}
+/** May a picture beside the media fill this file's place when it has none? Not one named after another video. */
+export function sidecarFills (files, art, i) {
+  const named = namedVideo(files, art)
+  return named < 0 || named === i
+}
 export function sidecarCover (files, art, i) {
   const f = files?.[i]; const pic = files?.[art?.i]
   if (!f || !pic) return false
   if (f.m?.kind !== 'video') return true
   if (stem(pic.p) === stem(f.p)) return true
-  const videos = files.filter(x => x?.m?.kind === 'video' && dirOf(x.p) === art.dir)
-  if (videos.length === 1) return true
+  const named = namedVideo(files, art)
+  if (named >= 0) return named === i
+  // the films themselves: a sample or an extra beside one film does not make it two
+  const videos = files.filter(x => x?.m?.kind === 'video' && !x.m.sample && x.m.type !== 'extra' && dirOf(x.p) === art.dir)
+  if (videos.length === 1) return videos[0] === f
+  if (!videos.length) return false
   const show = videos[0].m.show
   return !!show && videos.every(x => x.m.type === 'episode' && x.m.show === show)
 }
@@ -165,7 +180,7 @@ export function planTorrent (e, { limit = LIMITS.filesInPage, cover = () => true
   const dense = files.every(Boolean)
   const art = !dense
     ? []
-    : artworkFor(files).filter(a => (a.scope === 'entry' && !e.th) || files.some((f, i) => isMedia(f) && dirOf(f.p) === a.dir && (!f.th || (takesCover(true, cover(i)) && sidecarCover(files, a, i))))).slice(0, LIMITS.sidecars)
+    : artworkFor(files).filter(a => (a.scope === 'entry' && !e.th) || files.some((f, i) => isMedia(f) && dirOf(f.p) === a.dir && (f.th ? takesCover(true, cover(i)) && sidecarCover(files, a, i) : sidecarFills(files, a, i)))).slice(0, LIMITS.sidecars)
   return { art, files: list }
 }
 

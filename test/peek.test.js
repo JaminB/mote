@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import {
   LIMITS, PeekLimit, meter, pieceCost, metered, imageType, needsPeek, wantsPeek, planTorrent, learnedFrom,
-  createPeekQueue, PRIORITY, holdReason, deferred, sharedResolve, takesCover, sidecarCover } from '../js/peek.js'
+  createPeekQueue, PRIORITY, holdReason, deferred, sharedResolve, takesCover, sidecarCover, sidecarFills } from '../js/peek.js'
 
 const MiB = 1 << 20
 const audio = (p, x, extra = {}) => ({ p, l: 9e6, m: { kind: 'audio' }, ...(x ? { x } : {}), ...extra })
@@ -148,6 +148,25 @@ describe('planTorrent', () => {
     // a file whose picture is only a frame (or of unknown origin) still takes the folder's cover
     expect(planTorrent({ files: done, th: 'h' }, { cover: i => i !== 2 }).art).toEqual([{ i: 0, dir: 'B', scope: 'entry' }])
     expect(planTorrent({ files: done, th: 'h' }, { cover: () => true }).art).toEqual([])
+  })
+  it('a sample or an extra beside a film does not make it two; a picture named after one film fills no other', () => {
+    const video = (p, m = {}) => ({ p, l: 2e9, m: { kind: 'video', ...m } })
+    const pic = (p, l = 9) => ({ p, l, m: { kind: 'image' } })
+    const one = [pic('F/poster.jpg'), video('F/First Light.mkv', { type: 'movie' }), video('F/sample.mkv', { type: 'movie', sample: true }), video('F/trailer.mkv', { type: 'extra' })]
+    expect(sidecarCover(one, { i: 0, dir: 'F' }, 1)).toBe(true)
+    expect(sidecarCover(one, { i: 0, dir: 'F' }, 2)).toBe(false)
+    expect(sidecarCover([pic('E/poster.jpg'), video('E/sample.mkv', { sample: true })], { i: 0, dir: 'E' }, 1)).toBe(false)
+    // from the file names, through artworkFor: "First Light.jpg" is First Light's cover and nobody else's picture
+    const box = [video('Box/First Light.mkv', { type: 'movie' }), video('Box/Second Light.mkv', { type: 'movie' }), pic('Box/First Light.jpg', 900)]
+    const art = planTorrent({ files: box }).art
+    expect(art).toEqual([{ i: 2, dir: 'Box', scope: 'entry' }])
+    expect(sidecarCover(box, art[0], 0)).toBe(true)
+    expect(sidecarFills(box, art[0], 0)).toBe(true)
+    expect(sidecarFills(box, art[0], 1)).toBe(false)
+    expect(sidecarFills(box, { i: 9, dir: 'Box' }, 1)).toBe(true)
+    // the second film has a picture of its own and is no reason to read it; the first has none
+    expect(planTorrent({ files: [box[0], { ...box[1], th: 'h' }, box[2]], th: 'h' }).art).toHaveLength(1)
+    expect(planTorrent({ files: [{ ...box[0], th: 'h' }, box[1], box[2]], th: 'h' }, { cover: () => true }).art).toEqual([])
   })
   it('a picture beside several films is no film\'s cover; beside one, or one show, or named after it, it is', () => {
     const video = (p, m = {}) => ({ p, l: 2e9, m: { kind: 'video', ...m } })

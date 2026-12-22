@@ -781,6 +781,14 @@ describe('media info: in the catalog', () => {
     expect(build([show], { media }).shows[0]).toMatchObject({ th: P, cover: false })
     const al = entry([['Ada Wren - Paper Lanterns/01 - Harbor.mp3', 8 * MB]], { x: { 0: { th: 'own' } }, ov: { 0: { use: 'looked' } } })
     expect(build([al], { media: () => ({ th: pic }) }).albums[0]).toMatchObject({ th: pic, use: 'looked', pic: { own: 'own', looked: pic } })
+    // a known cover goes before a frame, whichever part or episode it is
+    const parts = entry([['Glass Hours (1926)/Glass Hours (1926) Part 1.mkv', 700 * MB], ['Glass Hours (1926)/Glass Hours (1926) Part 2.mkv', 700 * MB]])
+    parts.files[0].th = 'frame'; parts.files[1].th = 'cover'
+    expect(build([parts], { media, cover: (h, i) => i === 1 }).movies[0]).toMatchObject({ th: 'cover', cover: true })
+    const eps = entry([['Night Harbor/Season 1/Night Harbor - S01E01.mkv', GB], ['Night Harbor/Season 1/Night Harbor - S01E02.mkv', GB]])
+    eps.files[0].th = 'frame'; eps.files[1].th = 'cover'
+    expect(build([eps], { media, cover: (h, i) => i === 1 }).shows[0]).toMatchObject({ th: 'cover', cover: true })
+    expect(build([eps], { media }).shows[0]).toMatchObject({ th: P, cover: false })
     // a "continue" tile shows what the page decided
     const top = build([e], { media, cover }).movies.find(m => m.title === 'First Light')
     expect(deckPicture({ file: 'frame', item: top })).toBe('cover')
@@ -928,7 +936,9 @@ describe('media info: looking up again', () => {
     await mi.want('movie', films(5))
     expect(get).toHaveBeenCalledTimes(3) // the cap
     expect(mi.size).toBe(2)
-    expect(mi.state('movie', films(5)[4])).toBe('queued')
+    // parked past the cap: not "looking up", so it is "no details" with its button
+    expect(mi.state('movie', films(5)[4])).toBe('idle')
+    expect(mi.missing('movie', films(5)).map(f => f.id)).toContain('f4')
     const extra = [movie('x1', { title: 'Extra One' }), movie('x2', { title: 'Extra Two' })]
     const r = mi.again('movie', extra)
     expect(mi.forced('movie')).toBe(2)
@@ -978,10 +988,45 @@ describe('media info: looking up again', () => {
     const films = ['a', 'b', 'c', 'd'].map(id => movie(id))
     await mi.want('movie', films)
     expect(get).toHaveBeenCalledTimes(MEDIA_LIMITS.failures)
-    expect(mi.state('movie', films[3])).toBe('queued') // waiting for the host, which is down
+    expect(mi.state('movie', films[3])).toBe('idle') // parked behind the host, which is down: a press can take it
     await mi.again('movie', [films[0]]).done
     expect(get).toHaveBeenCalledTimes(MEDIA_LIMITS.failures + 2) // the one asked again, and the one left waiting
     // busy: see the next test
+  })
+  it('new work for another host does not wait out a host\'s "too many requests" wait', async () => {
+    let t = 0
+    const waits = []
+    const sleep = vi.fn(ms => new Promise(resolve => waits.push(() => { t += ms; resolve() })))
+    const get = vi.fn(async url => url.includes('cinemeta') ? { status: 429, json: null } : ok(answer(album(1, 'Ada Wren', 'Paper Lanterns', '2019-05-01'))))
+    const mi = createMediaInfo({ get, sleep, now: () => t, art: async () => PIC })
+    const p = mi.want('movie', [movie('a')])
+    await vi.waitFor(() => expect(sleep).toHaveBeenCalledWith(MEDIA_LIMITS.busyMs))
+    mi.again('album', [lanterns()])
+    await vi.waitFor(() => expect(get.mock.calls.some(([u]) => u.startsWith('https://itunes.apple.com/'))).toBe(true))
+    expect(get.mock.calls.filter(([u]) => u.includes('cinemeta'))).toHaveLength(1) // Cinemeta still waits
+    expect(t).toBeLessThan(MEDIA_LIMITS.busyMs)
+    mi.stop()
+    for (const w of waits.splice(0)) w()
+    await p
+  })
+  it('a press on an item being asked for again already asks nothing more; a waiting one takes the picture its user now wants', async () => {
+    let release
+    const get = vi.fn(() => new Promise(resolve => { release = () => resolve(ok(FILMS)) }))
+    const mi = make({ get })
+    const r = mi.again('movie', [movie('a')])
+    await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(1))
+    expect(mi.again('movie', [movie('a')]).queued).toBe(0) // in flight
+    release(); await r.done
+    expect(get).toHaveBeenCalledTimes(1)
+    // an album waiting without its picture (it had its own) gets it once its user chose what is looked up
+    const art = vi.fn(async () => PIC)
+    const mi2 = make({ get: sites(), art, limits: { ...MEDIA_LIMITS, perVisit: 0 } })
+    await mi2.want('album', [lanterns({ th: 'own' })]) // parked: the visit's cap
+    expect(mi2.size).toBe(1)
+    await mi2.want('album', [lanterns({ th: 'own', use: 'looked' })])
+    expect(mi2.size).toBe(1) // the same entry, its place kept
+    await mi2.again('album', [lanterns({ th: 'own', use: 'looked' })]).done
+    expect(art).toHaveBeenCalled()
   })
   it('a press does not cut a "too many requests" wait short', async () => {
     let t = 0

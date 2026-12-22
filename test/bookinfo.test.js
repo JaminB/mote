@@ -333,7 +333,9 @@ describe('book info: looking up again', () => {
     const many = Array.from({ length: 4 }, (_, i) => book('b' + i, { title: 'Book ' + i }))
     await info.want(many)
     expect(info.size).toBe(2)
-    expect(info.state(many[3])).toBe('queued')
+    // parked past the cap: not "looking up", so it is "no details" with its button
+    expect(info.state(many[3])).toBe('idle')
+    expect(info.missing(many).map(b => b.id)).toContain('b3')
     const r = info.again([book('x', { title: 'Extra' }), book('y', { title: 'Other' }), book('z', { title: 'Third' })], { limit: 2 })
     expect([r.queued, r.left]).toEqual([2, 1])
     await r.done
@@ -446,5 +448,28 @@ describe('book info: a book whose user chose what was looked up', () => {
     const info = createBookInfo({ get, cover: async () => null, store: memory(), sleep: async () => {}, now: () => 1e12 })
     await info.want([{ id: 'a', title: 'Dune', author: 'F. Herbert', use: 'looked', ownFields: { author: 'Frank Herbert' } }])
     expect(decodeURIComponent(get.mock.calls[0][0])).toContain('author=Frank Herbert')
+    // none of its own: the title alone, though it now shows a looked-up author
+    const get2 = site()
+    const info2 = createBookInfo({ get: get2, cover: async () => null, store: memory(), sleep: async () => {}, now: () => 1e12 })
+    await info2.again([{ id: 'b', title: 'Dune', author: 'Frank Herbert', ownFields: {} }]).done
+    expect(decodeURIComponent(get2.mock.calls[0][0])).not.toContain('author=')
+  })
+  it('a press on a book being asked for again asks nothing more; a waiting one takes the cover its user now wants', async () => {
+    let release
+    const get = vi.fn(url => url.includes('/search.json') ? new Promise(resolve => { release = () => resolve(ok({ docs: [doc('Dune', 'Frank Herbert')] })) }) : Promise.resolve(ok({ description: LONG })))
+    const info = createBookInfo({ get, store: memory(), sleep: async () => {}, now: () => 1e12 })
+    const b = { id: 'a', title: 'Dune', author: 'Frank Herbert' }
+    const r = info.again([b])
+    await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(1))
+    expect(info.again([b]).queued).toBe(0)
+    release(); await r.done
+    expect(get.mock.calls.filter(([u]) => u.includes('/search.json'))).toHaveLength(1)
+    const cover = vi.fn(async () => 'data:image/jpeg;base64,AAAA')
+    const info2 = createBookInfo({ get: site(), cover, store: memory(), sleep: async () => {}, now: () => 1e12, limits: { ...INFO_LIMITS, perVisit: 0 } })
+    await info2.want([{ ...b, th: 'own' }])
+    expect(info2.size).toBe(1)
+    await info2.want([{ ...b, th: 'own', use: 'looked' }])
+    await info2.again([{ ...b, th: 'own', use: 'looked' }]).done
+    expect(cover).toHaveBeenCalled()
   })
 })

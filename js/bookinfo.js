@@ -277,7 +277,8 @@ export function createBookInfo ({ get, cover = async () => null, store = null, e
   const entryOf = (b, unknownAuthor, force) => {
     // a picture that came from here is not the book's own: a record made again needs it again
     // asked by its own author when it has one: a looked-up author shown by the user's choice never changes the question
-    const author = (b.use === 'looked' && b.ownFields?.author) || b.author
+    // (none of its own: the title alone, as it was first asked)
+    const author = b.ownFields ? b.ownFields.author || '' : b.author
     const e = { title: b.title, author: author === unknownAuthor ? '' : author, bare: !b.th || b.th === b.info?.th || b.use === 'looked' }
     if (force) e.force = true
     return e
@@ -286,7 +287,10 @@ export function createBookInfo ({ get, cover = async () => null, store = null, e
     const r = records.get(b.id)
     const can = askableBook(b)
     const complete = can && !wantsInfo(b, unknownAuthor)
-    return lookupState({ rec: r || null, pending: pending.has(b.id) || asking.has(b.id) || (!r && !complete && !asked), tried: tried.has(b.id), wants: can, complete, ownPic: !!(b.pic ? b.pic.own : b.th) })
+    // waiting counts only while it can still be asked this visit (not parked past the cap or after the failures)
+    const p = pending.get(b.id)
+    const runnable = !!p && (p.force || (done < limits.perVisit && failures < limits.failures))
+    return lookupState({ rec: r || null, pending: runnable || asking.has(b.id) || (!r && !complete && !asked), tried: tried.has(b.id), wants: can, complete, ownPic: !!(b.pic ? b.pic.own : b.th) })
   }
   // kick: something was queued while a run was ending (its loop done, its promise not yet settled): it runs again,
   // so an item asked for then is not left waiting for the next press
@@ -309,7 +313,10 @@ export function createBookInfo ({ get, cover = async () => null, store = null, e
       asked = true
       for (const b of books) {
         const pic = fresh(b.id) && needsCover(b)
-        if ((tried.has(b.id) && !pic) || pending.has(b.id) || (fresh(b.id) && !pic) || !wantsInfo(b, unknownAuthor)) continue
+        const queued = pending.get(b.id)
+        // waiting already: it keeps its place and question, and fetches the cover its user now wants
+        if (queued) { if (!queued.bare && entryOf(b, unknownAuthor, false).bare) queued.bare = true; continue }
+        if ((tried.has(b.id) && !pic) || (fresh(b.id) && !pic) || !wantsInfo(b, unknownAuthor)) continue
         pending.set(b.id, { ...entryOf(b, unknownAuthor, false), ...(pic ? { pic: true } : {}) })
       }
       return pump()
@@ -323,7 +330,7 @@ export function createBookInfo ({ get, cover = async () => null, store = null, e
     again (books, { unknownAuthor = '', limit = limits.again } = {}) {
       const front = []; let left = 0
       for (const b of books || []) {
-        if (!askableBook(b) || pending.get(b.id)?.force || front.some(([id]) => id === b.id)) continue
+        if (!askableBook(b) || pending.get(b.id)?.force || asking.get(b.id)?.force || front.some(([id]) => id === b.id)) continue
         if (front.length >= limit) { left++; continue }
         tried.delete(b.id)
         front.push([b.id, entryOf(b, unknownAuthor, true)])

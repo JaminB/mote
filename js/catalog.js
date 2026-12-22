@@ -70,7 +70,8 @@ export function build (entries, opts = {}) {
 
 // The first of these files ({ e, f, i }) with a picture, and whether that picture is the file's own cover.
 function ownPic (xs, cover) {
-  const x = xs.find(x => x?.f.th)
+  // a known cover before a frame, whichever part or file it belongs to
+  const x = xs.find(x => x?.f.th && cover?.(x.e.h, x.i)) || xs.find(x => x?.f.th)
   return { th: x?.f.th, cover: !!x && !!cover?.(x.e.h, x.i) }
 }
 // The source an item's files chose (library.js setSource), the first that says one.
@@ -310,8 +311,8 @@ function show (id, list, prefer, cover) {
     absolute: episodes.every(ep => ep.abs != null),
     extras: [],
     refs: list.map(x => ({ h: x.e.h, i: x.i })),
-    th: episodes.map(ep => ep.th).find(Boolean),
-    cover: !!episodes.find(ep => ep.th)?.cover,
+    th: (episodes.find(ep => ep.th && ep.cover) || episodes.find(ep => ep.th))?.th,
+    cover: episodes.some(ep => ep.th && ep.cover),
     use: useOf(list),
     added: minOf(list.map(x => x.e.added || 0)),
     addedLatest: maxOf(list.map(x => x.e.added || 0)),

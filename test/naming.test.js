@@ -352,6 +352,10 @@ describe('artworkFor', () => {
       expect(artworkFor([{ p: 'B/' + name, l: 9 }, { p: 'B/1.flac', l: 9 }])).toEqual([])
     expect(artworkFor([{ p: 'B/Discovery.jpg', l: 9 }, { p: 'B/1.flac', l: 9 }])).toEqual([{ i: 0, dir: 'B', scope: 'entry' }])
   })
+  it('takes a picture named after a video beside it ("First Light.jpg" by "First Light.mkv")', () => {
+    expect(artworkFor([{ p: 'F/First Light.mkv', l: 9 }, { p: 'F/Second.mkv', l: 9 }, { p: 'F/first light.JPG', l: 9 }, { p: 'F/still.jpg', l: 9 }])).toEqual([{ i: 2, dir: 'F', scope: 'entry' }])
+    expect(artworkFor([{ p: 'F/First Light.mkv', l: 9 }, { p: 'F/Other.jpg', l: 9 }])).toEqual([])
+  })
   it('handles root files and empty lists', () => {
     expect(artworkFor([{ p: 'folder.jpg', l: 5 }])).toEqual([{ i: 0, dir: '', scope: 'entry' }])
     expect(artworkFor([])).toEqual([])
