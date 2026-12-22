@@ -1,6 +1,6 @@
 import { entry } from './fixtures.js'
 import { describe, it, expect } from 'vitest'
-import { parseFile, classifyTorrent, kindOf, extOf, lastEpisode } from '../js/infer.js'
+import { parseFile, classifyTorrent, kindOf, extOf, lastEpisode, title } from '../js/infer.js'
 import { identifyAll } from '../js/naming.js'
 
 describe('extOf / kindOf', () => {
@@ -58,7 +58,38 @@ describe('parseFile: video', () => {
 describe('title case', () => {
   it('capitalises words without breaking accents or apostrophes', () => {
     expect(parseFile('amélie.2001.mkv').title).toBe('Amélie')
-    expect(parseFile('greys.o\'brien.and.grey\'s.2001.mkv').title).toBe('Greys O\'brien And Grey\'s')
+    expect(parseFile('greys.o\'brien.and.grey\'s.2001.mkv').title).toBe('Greys O\'brien and Grey\'s')
+  })
+  it('keeps small words small, except first, last and after a colon or a dash', () => {
+    expect(title('echoes of tessaly')).toBe('Echoes of Tessaly')
+    expect(title('night shift at kessler\'s')).toBe('Night Shift at Kessler\'s')
+    expect(title('paper moons over calder')).toBe('Paper Moons over Calder')
+    expect(title('the end of the line')).toBe('The End of the Line')
+    expect(title('what we are made of')).toBe('What We Are Made Of')
+    expect(title('harbor lights: the return of a ship')).toBe('Harbor Lights: The Return of a Ship')
+    expect(title('harbor lights - a new tide')).toBe('Harbor Lights - A New Tide')
+    expect(title('state-of-the-art machines')).toBe('State-of-the-Art Machines')
+    expect(title('2nd street in 3 acts')).toBe('2nd Street in 3 Acts')
+    expect(title('a')).toBe('A')
+    // a number is not the first or the last word; out, up and off end phrases as often as not
+    expect(title('2001 a quiet orbit')).toBe('2001 A Quiet Orbit')
+    expect(title('drift out 2')).toBe('Drift Out 2')
+    expect(title('grown up in the city')).toBe('Grown Up in the City')
+    expect(title('12 34')).toBe('12 34')
+    expect(title('')).toBe('')
+  })
+  it('leaves words someone already cased as they are, and cases the rest', () => {
+    expect(title('Echoes of Tessaly')).toBe('Echoes of Tessaly')
+    expect(title('Night Shift at Kessler\'s')).toBe('Night Shift at Kessler\'s')
+    expect(title('iPhone stories')).toBe('iPhone Stories')
+    expect(title('echoes of tessaly Extended')).toBe('Echoes of Tessaly Extended')
+    expect(parseFile('echoes.of.tessaly.Extended.2019.1080p.mkv').title).toBe('Echoes of Tessaly Extended')
+    expect(parseFile('harbor.Lights.S01E01.mkv').show).toBe('Harbor Lights')
+    expect(title('ECHOES OF TESSALY')).toBe('ECHOES OF TESSALY')
+    expect(title('echoes of tessaly II')).toBe('Echoes of Tessaly II')
+    expect(parseFile('Paper Moons over Calder (2016)/Paper Moons over Calder (2016) 1080p.mkv').title).toBe('Paper Moons over Calder')
+    expect(parseFile('Night Shift at Kessler\'s S01/Night Shift at Kessler\'s - S01E01.mkv').show).toBe('Night Shift at Kessler\'s')
+    expect(parseFile('paper.moons.over.calder.2016.1080p.mkv').title).toBe('Paper Moons over Calder')
   })
 })
 

@@ -82,6 +82,16 @@ export function deckPicture ({ file, item, show }) {
   return lookedPicture(top?.info) || file || item?.th || show?.th || undefined
 }
 
+/**
+ * The picture the audio dock and the full-screen player show. A book: its cover (the book's page picks it), else the
+ * file's. A track: its own cover, else its album's as the album page shows it (pictureOf: the album's own, else the
+ * looked-up one, for every track of it), else the torrent's. hit: the catalog's byRef entry for the file.
+ */
+export function dockPicture ({ book, file, hit, entry }) {
+  if (book) return book.th || file?.th || undefined
+  return file?.th || (hit?.kind === 'album' ? hit.item.th : undefined) || entry?.th || undefined
+}
+
 // What was looked up about films, shows and albums (mediainfo.js), and its picture (pictureOf).
 function lookedUp (cat, media) {
   for (const [kind, list] of [['movie', cat.movies], ['show', cat.shows], ['album', cat.albums]]) {
@@ -347,6 +357,7 @@ function music (cat, tracks, prefer) {
       discs: v.discs,
       tracks: v.tracks,
       dur: v.dur,
+      durEst: v.durEst,
       refs: list.map(x => ({ h: x.e.h, i: x.i })),
       th: list.map(x => x.f.th).find(Boolean),
       added: minOf(list.map(x => x.e.added || 0)),
@@ -414,27 +425,46 @@ function albumVersion (xs) {
     seen.add(k)
     push(discs, d, { ref: { h: x.e.h, i: x.i }, track: x.m.track, title: x.m.title, artist: x.m.artist, dur: x.m.dur, disc: d, th: x.f.th, size: x.f.l || 0 })
   }
-  const ds = [...discs].sort((a, b) => a[0] - b[0]).map(([n, tracks]) => ({ n, tracks, dur: tracks.every(t => t.dur) ? tracks.reduce((s, t) => s + t.dur, 0) : undefined }))
-  const tracks = ds.flatMap(d => d.tracks)
+  const sorted = [...discs].sort((a, b) => a[0] - b[0])
+  const tracks = sorted.flatMap(([, ts]) => ts)
+  const lengths = trackLengths(tracks)
+  const ds = sorted.map(([n, ts]) => ({ n, tracks: ts, ...lengthOf(ts.map(t => lengths[tracks.indexOf(t)])) }))
   return {
     parts: tracks.map(t => t.ref),
     discs: ds,
     tracks,
     ext: extOf(xs[0].f.p).toUpperCase(),
     size: xs.reduce((s, x) => s + (x.f.l || 0), 0),
-    dur: tracks.reduce((s, t) => s + (t.dur || 0), 0) || undefined,
+    ...lengthOf(lengths),
     lastPlayed: play(xs).lastPlayed
   }
 }
+/**
+ * Every track's length, the ones not read or played yet worked out from their sizes at the bit rate of the
+ * ones that were (the files of one recording share it, as a book's do: books.js fillLengths): [{ dur, est }].
+ */
+export const trackLengths = tracks => fillLengths(tracks.map(t => ({ dur: t.dur, size: t.size })))
+/**
+ * The running time of tracks (trackLengths): { dur, durEst } with durEst when some of it is worked out, or
+ * nothing while any is unknown, so that a sum of the few known lengths never passes for the whole.
+ */
+export function lengthOf (lengths) {
+  if (!lengths.length || !lengths.every(l => l.dur > 0)) return {}
+  const dur = lengths.reduce((s, l) => s + l.dur, 0)
+  return lengths.some(l => l.est) ? { dur, durEst: true } : { dur }
+}
 
 // no-artist, singles, long (many large files on one disc, or hours of them: maybe a book)
+// "long" goes by what was read only: a length worked out from sizes (lengthOf) could make an album of large
+// lossless files look hours long when one track was played
+const knownLength = tracks => tracks.reduce((n, t) => n + (t.dur > 0 ? t.dur : 0), 0)
 function albumUnsure (al, list) {
   if (list.some(x => x.m.override)) return []
   const out = []
   if (al.artist === UNKNOWN_ARTIST) out.push('no-artist')
   if (al.title === '[Singles]') out.push('singles')
   const median = xs => { const s = xs.map(t => t.size).sort((a, b) => a - b); return s.length ? s[s.length >> 1] : 0 }
-  if (al.discs.some(d => d.tracks.length > LONG_TRACKS && median(d.tracks) > LONG_MEDIAN) || al.dur > LONG_SECONDS) out.push('long')
+  if (al.discs.some(d => d.tracks.length > LONG_TRACKS && median(d.tracks) > LONG_MEDIAN) || knownLength(al.tracks) > LONG_SECONDS) out.push('long')
   return out
 }
 function mostCommon (xs) {

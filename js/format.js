@@ -29,6 +29,9 @@ export function fmtDuration (s) {
   return mm ? `${hh}h ${mm}m` : `${hh}h`
 }
 
+// As fmtDuration, "~5 min" when some of it was worked out from file sizes (catalog.js lengthOf)
+export const fmtLength = (s, est) => { const d = fmtDuration(s); return d && est ? '~' + d : d }
+
 // "23 min left" for a playhead t in a file of length d. Empty when either is unknown.
 export function fmtRemaining (t, d) {
   if (!valid(d) || !isFinite(t)) return ''
@@ -50,6 +53,32 @@ export function tileHue (seed) {
   return 160 + n % 41
 }
 export const tileTone = seed => `hsl(${tileHue(seed)} 18% 16%)`
+
+/**
+ * The cover a film, show, album or book tile without a picture gets: drawn by CSS from its title alone, nothing
+ * fetched or stored. -> { bg, ink, mark, size, year }: bg the tile's gradient (its tileHue), ink the colour of
+ * the big initial (mark) behind the title, size a step ('xl', 'l', 'm', 's') that lets the longest word fit the
+ * tile's width, year as text or ''.
+ */
+/** Whether a tile gets a made cover: a poster or a square with no picture, or whose picture could not be read. */
+export const wantsMadeCover = (shape, picture) => shape !== 'wide' && !picture
+
+export function madeCover (title, { seed = title, year } = {}) {
+  const t = String(title ?? '').replace(/\s+/g, ' ').trim()
+  const n = [...t].length
+  const longest = Math.max(0, ...t.split(' ').map(w => [...w].length))
+  const size = longest > 11 || n > 44 ? 's' : longest > 8 || n > 24 ? 'm' : n > 11 ? 'l' : 'xl'
+  const hue = tileHue(seed)
+  // the initial of the title proper: "The Quiet Engine" is filed, and drawn, under Q
+  const mark = ([...t.replace(/^(?:the|a|an)\s+(?=\S)/i, '')].find(c => /[\p{L}\p{N}]/u.test(c)) || '').toUpperCase()
+  return {
+    bg: `linear-gradient(165deg, hsl(${hue} 24% 22%) 0%, hsl(${hue} 20% 14%) 58%, hsl(${hue} 18% 10%) 100%)`,
+    ink: `hsl(${hue} 32% 64% / .14)`,
+    mark,
+    size,
+    year: Number.isInteger(year) && year >= 1870 && year <= 2999 ? String(year) : ''
+  }
+}
 
 const POSTER_KINDS = new Set(['movie', 'show', 'episode', 'collection'])
 const SQUARE_KINDS = new Set(['album', 'artist', 'book', 'track'])

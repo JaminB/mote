@@ -1,6 +1,6 @@
 // Text for the catalog screens: metadata lines, episode and season labels, list state from the
 // route query. Pure, so the wording is tested and app.js only builds DOM around it.
-import { fmtDuration, fmtRemaining, fmtTime, plural } from './format.js'
+import { fmtDuration, fmtLength, fmtRemaining, fmtTime, plural } from './format.js'
 import { onDeck, SORTS, inProgress } from './shelves.js'
 import { slug } from './naming.js'
 import { UNKNOWN_AUTHOR } from './books.js'
@@ -75,11 +75,11 @@ export function resumeLine (p) {
   return inProgress(p) ? join(['resume ' + fmtTime(p.t), fmtRemaining(p.t, p.d)]) : ''
 }
 
-/** A disc's heading: "disc 2 · 41 min"; only the running time for an album of one disc. */
-export const discLabel = (al, d) => join([al.discs.length > 1 && 'disc ' + d.n, fmtDuration(d.dur)])
+/** A disc's heading: "disc 2 · 41 min"; only the running time for an album of one disc ("~41 min": partly worked out). */
+export const discLabel = (al, d) => join([al.discs.length > 1 && 'disc ' + d.n, fmtLength(d.dur, d.durEst)])
 
 /** Another recording of an album: "FLAC · 12 tracks · 43 min". */
-export const albumVersionLine = v => join([v.ext, plural(v.tracks.length, 'track'), fmtDuration(v.dur)])
+export const albumVersionLine = v => join([v.ext, plural(v.tracks.length, 'track'), fmtLength(v.dur, v.durEst)])
 
 // "3 seasons · 24 episodes"; specials are not a season
 export function showLine (show) {
@@ -105,9 +105,9 @@ export function deckLine (x) {
   return join([episodeCode(x.item), fmtRemaining(x.t, x.d)])
 }
 
-// "Artist · 1997 · 11 tracks · 43 min"
+// "Artist · 1997 · 11 tracks · 43 min"; "~43 min" while some tracks' lengths are worked out from their sizes
 export function albumLine (al) {
-  return join([al.artist, al.year, plural(al.tracks.length, 'track'), fmtDuration(al.dur)])
+  return join([al.artist, al.year, plural(al.tracks.length, 'track'), fmtLength(al.dur, al.durEst)])
 }
 
 const knownAuthor = b => b.author === UNKNOWN_AUTHOR ? '' : b.author

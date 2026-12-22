@@ -5,9 +5,9 @@ import { kindOf } from './infer.js'
 import { readTags, thumbnail, readRange, fileReader, ShortRead } from './tags.js'
 import { LIMITS, PeekLimit, meter, metered, imageType, needsPeek, wantsPeek, planTorrent, learnedFrom, createPeekQueue, holdReason, deferred } from './peek.js'
 import { checkSnapshot, blocked as dlBlocked, heldFor, panelModel, actionOf } from './downloads.js'
-import { tileShape, gridShape, shapeClass } from './format.js'
+import { tileShape, gridShape, shapeClass, fmtLength, madeCover, wantsMadeCover } from './format.js'
 import { $, h, icon, fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtRemaining, plural, tileTone, toast, modal, trapFocus, scrollEdges, sidewaysWheel } from './ui.js'
-import { build as buildCatalog, find, defaultRef, fileOrder, deckPicture, UNKNOWN_SHOW } from './catalog.js'
+import { build as buildCatalog, find, defaultRef, fileOrder, deckPicture, dockPicture, UNKNOWN_SHOW } from './catalog.js'
 import { onDeck, listening, recentlyAdded, recentlyPlayed, sortItems, filterItems, neighbors, versionFor } from './shelves.js'
 import { bookShelves, timeline, placeAt, bookTime, chapterTail, lengthOff, markAt, markLeft, nextInSeries, sameAuthorBooks, needLook, UNKNOWN_AUTHOR } from './books.js'
 import { rewindFor, backFrom, resumePlace, newerPlace, createSleep, createWayBack, sleepText, leftText, SLEEP_CHOICES } from './listening.js'
@@ -45,9 +45,9 @@ import {
   movieLine, movieTileLine, versionLine, episodeCode, episodeTitle, seasonLabel, showLine, showTileLine, defaultSeason, deckLine,
   albumLine, trackArtist, subLabel, listState, EXTRA_LABEL, SORT_LABEL,
   bookLine, bookTileLine, seriesLine, heardLine, recordingLine, playingLine, unsureWords,
-  watchedLine, watchedShare, resumeLine, discLabel, albumVersionLine
+  watchedLine, watchedShare, resumeLine, discLabel, albumVersionLine, tileYear
 } from './labels.js'
-import { pivotRow, subnavFor, appsModel, appsLanding, scopeModel, scopeApplies, scopeSaid, placeRows, rovingIndex, NAV_TEXT } from './nav.js'
+import { pivotRow, subnavFor, appsModel, appsLanding, scopeModel, scopeApplies, scopeSaid, missingModel, placeRows, rovingIndex, NAV_TEXT } from './nav.js'
 import { needLook as needLookMedia, lookLine, asIs, asBook, albumFields, trackOverride } from './review.js'
 import { upNext, upNextLine, startCountdown, cancelCountdown, countdown, resumeAt } from './watching.js'
 import { parseRoute, pivotOf, href, launchHash, canonicalHash } from './routes.js'
@@ -794,7 +794,10 @@ async function fillArt () {
     const url = await lib.thumb(k)
     for (const el of document.querySelectorAll(`[data-th="${CSS.escape(k)}"]`)) {
       delete el.dataset.th
-      if (url) { el.style.backgroundImage = `url(${url})`; el.style.backgroundColor = '' }
+      if (url) { el.style.backgroundImage = `url(${url})`; el.style.backgroundColor = '' } else if (el.dataset.mt != null) {
+        const made = madeArt(el.dataset.mt, el.dataset.ms, +el.dataset.my || undefined)
+        Object.assign(el.style, made.style); el.classList.add('gen'); el.prepend(...made.kids.filter(Boolean))
+      }
     }
   }))
 }
@@ -1155,26 +1158,43 @@ const shelf = (label, kids, { more, sq, shape = sq ? 'sq' : 'wide' } = {}) => h(
 // readers only, as on the files tiles.
 // disk: 'kept' | 'cached' | null, from the bridge (the file plays with no peers)
 // shape: 'poster' (films and shows, 2:3), 'sq' (music, books) or 'wide' (16:9); sq: true is 'sq' (format.js tileShape)
-function mediaTile ({ link, title, sub, th, own, seed, sq, shape = sq ? 'sq' : 'wide', progress, unwatched, k, onclick, disk, ph }) {
+// A film, show, album or book without a picture gets a cover drawn from its title (format.js madeCover), so a grid
+// mixing them with posters looks meant: nothing is fetched or stored for it.
+function madeArt (title, seed, year) {
+  const c = madeCover(title, { seed, year })
+  return {
+    style: { backgroundImage: c.bg, backgroundColor: '' },
+    kids: [h('span', { class: 'gm', 'aria-hidden': 'true', style: { color: c.ink } }, c.mark),
+      c.year && h('span', { class: 'gy', 'aria-hidden': 'true' }, c.year),
+      h('span', { class: 'gt s-' + c.size, dir: 'auto', 'aria-hidden': 'true' }, title)]
+  }
+}
+function mediaTile ({ link, title, sub, th, own, seed, year, sq, shape = sq ? 'sq' : 'wide', progress, unwatched, k, onclick, disk, ph }) {
   if (ph && !acts(ph)) ph = null // only the library's torrents are read inside (peek)
   const art = artProps(th, seed, own)
+  // a picture key already read that holds nothing is drawn as if there were no picture
+  const gone = !!th && !th.startsWith('data:') && !posterBackground(th) && lib.cachedThumb(th) === null
   if (!th && ph) art.data = { ...art.data, ph } // no picture yet: on screen, it is read first (peek)
+  const made = wantsMadeCover(shape, gone ? null : th) && madeArt(title, seed, year)
+  if (made) { art.style = { ...art.style, ...made.style }; art.class = 'art gen' }
+  // a picture still to be read: if it cannot be (fillArt), the tile gets a made cover after all
+  if (art.data?.th && wantsMadeCover(shape)) art.data = { ...art.data, mt: title, ms: String(seed ?? ''), my: year ? String(year) : '' }
   return h('div', { class: 'tile' + shapeClass(shape) },
     h('a', { href: link, data: { k: k || link }, onclick },
       h('div', { class: 'art', ...art },
-        !th && h('span', { class: 'tt', 'aria-hidden': 'true' }, title),
+        made ? made.kids : !th && h('span', { class: 'tt', 'aria-hidden': 'true' }, title),
         disk && h('span', { class: 'badge disk ' + disk, 'aria-hidden': 'true' }, MARK_LABEL[disk]),
         unwatched && h('span', { class: 'unw', title: 'Unwatched' }),
         progress != null && h('span', { class: 'prog', 'aria-hidden': 'true' }, h('i', { style: { width: Math.min(100, Math.max(2, progress * 100)).toFixed(1) + '%' } }))),
-      h('div', { class: th ? 't' : 't vh' }, title, unwatched && h('span', { class: 'sr' }, ', unwatched'), disk && h('span', { class: 'sr' }, ', ' + MARK_LABEL[disk])),
+      h('div', { class: th || made ? 't' : 't vh', dir: 'auto' }, title, unwatched && h('span', { class: 'sr' }, ', unwatched'), disk && h('span', { class: 'sr' }, ', ' + MARK_LABEL[disk])),
       sub && h('div', { class: 's' }, sub)))
 }
 const firstPart = item => item.versions?.[0]?.parts?.[0]
 const hashOf = item => item.refs?.[0]?.h || firstPart(item)?.h
 const itemMark = item => { const r = firstPart(item); return r ? refMark(r.h, r.i) : null }
-const movieTile = mv => mediaTile({ link: href.movie(mv.id), shape: 'poster', title: mv.title, sub: [movieTileLine(mv), mv.edition, badgeFor(mv)].filter(Boolean).join(' · '), th: mv.th, own: mv.ownTh, seed: mv.id, unwatched: !mv.watched, disk: itemMark(mv), ph: hashOf(mv) })
-const showTile = s => mediaTile({ link: href.show(s.id), shape: 'poster', title: s.title, sub: [showTileLine(s) + (s.counts.unwatched && !s.watched ? ` · ${s.counts.unwatched} unwatched` : ''), badgeFor(s)].filter(Boolean).join(' · '), th: s.th, own: s.ownTh, seed: s.id, ph: hashOf(s) })
-const albumTile = (al, sq = true) => mediaTile({ link: href.album(al.artistId, al.id), title: al.title, sub: [al.artist, al.year, badgeFor(al)].filter(Boolean).join(' · '), th: al.th, seed: al.id, sq, ph: hashOf(al) })
+const movieTile = mv => mediaTile({ link: href.movie(mv.id), shape: 'poster', title: mv.title, year: tileYear(mv), sub: [movieTileLine(mv), mv.edition, badgeFor(mv)].filter(Boolean).join(' · '), th: mv.th, own: mv.ownTh, seed: mv.id, unwatched: !mv.watched, disk: itemMark(mv), ph: hashOf(mv) })
+const showTile = s => mediaTile({ link: href.show(s.id), shape: 'poster', title: s.title, year: tileYear(s), sub: [showTileLine(s) + (s.counts.unwatched && !s.watched ? ` · ${s.counts.unwatched} unwatched` : ''), badgeFor(s)].filter(Boolean).join(' · '), th: s.th, own: s.ownTh, seed: s.id, ph: hashOf(s) })
+const albumTile = (al, sq = true) => mediaTile({ link: href.album(al.artistId, al.id), title: al.title, year: al.year, sub: [al.artist, al.year, badgeFor(al)].filter(Boolean).join(' · '), th: al.th, seed: al.id, sq, ph: hashOf(al) })
 const artistTile = a => mediaTile({ link: href.artist(a.id), title: a.name, sub: plural(a.albums.length, 'album'), th: a.th, seed: a.id, sq: true })
 const bookTile = (b, sq = true) => mediaTile({ link: href.book(b.id), title: b.title, sub: [bookTileLine(b), badgeFor(b)].filter(Boolean).join(' · '), th: b.th, seed: b.id, sq, progress: b.progress.started && !b.progress.finished ? b.progress.done : null, disk: itemMark(b), ph: hashOf(b) })
 
@@ -1506,7 +1526,7 @@ function mediaLookRow (item, next) {
   }
   const album = item.kind === 'album'
   const link = item.kind === 'movie' ? href.movie(item.id) : item.kind === 'show' ? href.show(item.id) : href.album(item.artistId, item.id)
-  const sub = item.kind === 'movie' ? [item.year, fmtBytes(item.versions[0].size)] : item.kind === 'show' ? [showLine(item)] : [item.artist, plural(item.tracks.length, 'track'), fmtDuration(item.dur)]
+  const sub = item.kind === 'movie' ? [item.year, fmtBytes(item.versions[0].size)] : item.kind === 'show' ? [showLine(item)] : [item.artist, plural(item.tracks.length, 'track'), fmtLength(item.dur, item.durEst)]
   const book = album && item.unsure.includes('long')
   return h('div', { class: 'row' },
     h('div', { class: 'ficon ' + (album ? 'audio' : 'video') }, icon(album ? 'audio' : 'video')),
@@ -1555,8 +1575,11 @@ function otherRow (o) {
     h('div', { class: 'ract' }, acts(o.ref.h) && ib('edit', 'Identify ' + o.title, () => identify(o.ref), { tip: 'Identify', data: { k: 'id:' + o.id } })))
 }
 
+// A library chosen in the scope switch may only hide the item: say so, and show everything without leaving it.
 function notFound (what, back) {
-  return [h('a', { class: 'back', href: back.href }, icon('back'), ' ' + back.label), h('h1', { class: 'display' }, what), empty('Not in the library.')]
+  const miss = missingModel(librarySources(), SRC.filter)
+  return [h('a', { class: 'back', href: back.href }, icon('back'), ' ' + back.label), h('h1', { class: 'display' }, what), empty(miss.text),
+    miss.action && h('p', {}, h('button', { class: 'btn', type: 'button', data: { k: miss.action.k }, onclick: () => setLibraryFilter(miss.action.filter) }, miss.action.label))]
 }
 
 // Every file behind an item, for "mark watched".
@@ -3262,7 +3285,7 @@ function drawOpening () {
   const { hash, idx } = S.opening
   const e = lib.get(hash); const f = e?.files?.[idx]
   const book = bookAt(hash, idx)
-  const cover = book ? book.b.th || f?.th : f?.th || e?.th
+  const cover = dockPicture({ book: book?.b, file: f, hit: localCat().byRef.get(key(hash, idx)), entry: e })
   const title = book ? book.b.title : f?.m.title || f?.p.split('/').pop() || e?.n || ''
   dock.replaceChildren(
     h('div', { class: 'ficon audio', ...artProps(cover, hash) }, !cover && icon('audio')),
@@ -3521,7 +3544,7 @@ function renderDock () {
   const e = lib.get(hash); const f = e.files[idx]; const m = f.m
   const book = bookAt(hash, idx)
   const { prev, next } = book ? {} : aroundPlaying(hash, idx)
-  const cover = book ? book.b.th || f.th : f.th || e.th
+  const cover = dockPicture({ book: book?.b, file: f, hit: localCat().byRef.get(key(hash, idx)), entry: e })
   const title = book ? book.b.title : m.title || f.p.split('/').pop()
   const author = book && book.b.author !== UNKNOWN_AUTHOR ? book.b.author : ''
   const chapters = book?.marks.length > 1
