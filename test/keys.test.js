@@ -16,6 +16,11 @@ describe('keyAction', () => {
     expect(keyAction(k('Escape'), { modal: true, typing: true })).toBe('close-modal')
     expect(keyAction(k('Escape'), {})).toBe(null)
   })
+  it('Escape closes an open menu first, above a dialog, the theater and the full-screen player', () => {
+    expect(keyAction(k('Escape'), { menu: true })).toBe('close-menu')
+    expect(keyAction(k('Escape'), { menu: true, modal: true, theater: true, full: true })).toBe('close-menu')
+    expect(keyAction(k('Escape'), { menu: false, modal: true })).toBe('close-modal')
+  })
 
   it('/ focuses the open input on the page, never while typing or in an overlay', () => {
     expect(keyAction(k('/'))).toBe('focus-search')

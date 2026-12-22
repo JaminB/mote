@@ -48,7 +48,7 @@ the page: Mote starts and works with every plugin crashed.
   250 ms; one plugin may spend at most 1 s parsing in any 5 s.
 * **A plugin that ended badly is not started again by itself.** A crash, a timeout or being stopped is
   remembered across page loads; the plugin stays stopped until the user presses **restart**.
-* **Safe start.** When the page is opened straight at `#/plugins`, no plugin is started at all (the
+* **Safe start.** When the page is opened straight at the plugins section (`#/settings`, `#/settings/plugins`, or the old `#/plugins`), no plugin is started at all (the
   section says so and offers **start plugins**); plugins start when the user leaves the section or
   starts one there. So the plugins section, and **remove**, are always reachable.
 * **Nothing visible without a press.** `open`, `player.play` / `resume` / `next` / `prev`,
@@ -165,7 +165,7 @@ installed one. Nothing is ever installed or updated automatically.
 | `contributes.` | entries | needs | what it adds |
 |---|---|---|---|
 | `search` | ≤ 4 `{ id, label }` | `search` | a section of results on Mote's search page, after the library's own, named after the plugin |
-| `tabs` | ≤ 2 `{ id, label }` | `ui` | a tab after Mote's own, set apart and attributed, at `#/x/<plugin id>/<tab id>/...` |
+| `tabs` | ≤ 2 `{ id, label }` | `ui` | a tab under the apps pivot (a sub-pivot there, and a line on `#/apps`), attributed, at `#/x/<plugin id>/<tab id>/...` |
 | `media` | ≤ 2 `{ id, label, tab?, from }` | `media` (+ `library.read`) | a media type: items the plugin claims leave `from` (`music`, `movies`, `shows`, `audiobooks`) while it is on |
 | `settings` | ≤ 16 `{ key, label, type, default, options?, hint? }` | `ui` | a settings form in the plugins section; `type` is `text`, `number`, `toggle` or `select` |
 | `actions` | ≤ 4 `{ id, label, on }` | `ui` (+ `player.read` for `player`) | `on: "torrent"`: a button on a torrent's page. `on: "player"`: a button under a playing video, which opens the plugin's panel (below) |

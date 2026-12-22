@@ -47,6 +47,8 @@ describe('parseJoin', () => {
     const link = joinLink('https://example.org/mote/#/bridges', J)
     expect(link).toBe('https://example.org/mote/#j=' + CODE)
     expect(parseJoin(link)).toEqual(J)
+    // made on the devices view (the bridges view's new address): the same link
+    expect(joinLink('https://example.org/mote/#/devices/sharing', J)).toBe(link)
   })
 })
 
@@ -252,7 +254,7 @@ describe('states and words', () => {
     expect(stateWords('offline', { name: 'attic', addr: '10.0.0.4:6683' }).view).toBe('attic is not answering at 10.0.0.4:6683. It may be off, on another network, or have a new address.')
     expect(stateWords('revoked', { name: 'x' }).view).toBe('x no longer accepts this link. Ask for a new one.')
     expect(stateWords('revoked', { name: 'x', via: 'nearby' }).view).toBe('x no longer allows this computer.')
-    expect(stateWords('offline', { name: 'x', via: 'nearby' })).toMatchObject({ view: 'x is not answering. It may be off or on another network.', hint: 'If it has a new address on this network, open bridges: it is found again by itself.' })
+    expect(stateWords('offline', { name: 'x', via: 'nearby' })).toMatchObject({ view: 'x is not answering. It may be off or on another network.', hint: 'If it has a new address on this network, open devices, then nearby: it is found again by itself.' })
     expect(remoteLine({ state: 'revoked', via: 'nearby', addr: '10.0.0.2:1' })).toBe('no longer allowed · 10.0.0.2')
     expect(stateWords().row).toBe('unexpected answer')
     expect(PIVOT_OFF.has('online')).toBe(false)

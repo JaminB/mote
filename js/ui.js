@@ -44,6 +44,8 @@ const PATHS = {
   series: 'M3 6h18v12H3zM8 21h8v-1.5H8z',
   disc: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 7a3 3 0 1 1 0 6 3 3 0 0 1 0-6z',
   plug: 'M7 2h2v5h6V2h2v5h1v6a5 5 0 0 1-4 4.9V22h-2v-4.1A5 5 0 0 1 6 13V7h1z',
+  // a screen on a stand, drawn as an outline (the inner rectangle runs the other way, so it is a hole)
+  device: 'M3 4h18v12H3zM5 6v8h14V6zM8 19h8v2H8zM11 16h2v3h-2z',
   check: 'M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z',
   circle: 'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zm0 2a6 6 0 1 1 0 12 6 6 0 0 1 0-12z',
   edit: 'M4 17.2V20h2.8l8.3-8.3-2.8-2.8zM18.7 8.1a1 1 0 0 0 0-1.4l-1.4-1.4a1 1 0 0 0-1.4 0l-1.2 1.2 2.8 2.8z',

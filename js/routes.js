@@ -35,13 +35,19 @@ const PIVOT_OF = {
   torrent: 'files',
   backup: 'files',
   search: null, // results span every pivot, so none is underlined
+  // apps (plugin tabs) and devices (this one and linked libraries) are one pivot each, however many
+  // there are; settings is a link in the corner, not a pivot
+  apps: 'apps',
+  plugin: 'apps',
+  bridges: 'devices',
+  on: 'devices',
   plugins: null,
-  bridge: null,
-  bridges: null
+  bridge: null
 }
-export const pivotOf = route => route?.view === 'plugin'
-  ? 'x:' + route.pid + ':' + route.tab
-  : route?.view === 'on' ? 'on:' + route.id : route?.view in PIVOT_OF ? PIVOT_OF[route.view] : 'home'
+export const pivotOf = route => route?.view in PIVOT_OF ? PIVOT_OF[route.view] : 'home'
+
+// The devices view's panes, in order (#/devices, #/devices/nearby, #/devices/sharing).
+export const DEVICE_TABS = ['libraries', 'nearby', 'sharing']
 
 const PLUGIN_ID = /^[a-z0-9]+(\.[a-z0-9-]+)+$/
 const PLUGIN_PART = /^[\w.~-]{1,64}$/
@@ -154,10 +160,23 @@ export function parseRoute (hash = '') {
     case undefined: return { view: 'home', query }
     case 'videos': return n === 1 ? { view: 'movies', query } : home()
     case 'search': return n === 1 ? { view: 'search', query } : home()
+    // settings: plugins (#/settings, #/settings/plugins) and the running bridge (#/settings/bridge)
+    case 'settings':
+      if (n === 1 || (n === 2 && a === 'plugins')) return { view: 'plugins', query }
+      if (n === 2 && a === 'bridge') return { view: 'bridge', query }
+      return home()
+    case 'apps': return n === 1 ? { view: 'apps', query: {} } : home() // every plugin tab, by plugin
+    // devices: this one and the libraries linked to it, bridges nearby, sharing this one's list
+    case 'devices':
+      if (n === 1) return { view: 'bridges', tab: 'libraries', query: {} }
+      if (n === 2 && DEVICE_TABS.includes(a) && a !== 'libraries') return { view: 'bridges', tab: a, query: {} }
+      if (n === 2 && /^[0-9a-f]{8}$/.test(a)) return { view: 'on', id: a, query: {} } // another bridge's disk
+      return home()
+    // the old forms: still opened (links and bookmarks made before), rewritten by canonicalHash
     case 'plugins': return n === 1 ? { view: 'plugins', query } : home()
-    case 'bridge': return n === 1 ? { view: 'bridge', query } : home() // the running bridge: what it is, its settings
-    case 'bridges': return n === 1 ? { view: 'bridges', query: {} } : home() // sharing, and other bridges
-    case 'on': return n === 2 && /^[0-9a-f]{8}$/.test(a) ? { view: 'on', id: a, query: {} } : home() // another bridge's disk
+    case 'bridge': return n === 1 ? { view: 'bridge', query } : home()
+    case 'bridges': return n === 1 ? { view: 'bridges', tab: 'libraries', query: {} } : home()
+    case 'on': return n === 2 && /^[0-9a-f]{8}$/.test(a) ? { view: 'on', id: a, query: {} } : home()
     case 'backup': return n === 1 ? { view: 'backup', query: {} } : home() // export and import the library
     // a plugin's tab: #/x/<plugin id>/<tab id>[/<the plugin's own path>]
     case 'x': {
@@ -198,6 +217,25 @@ export function parseRoute (hash = '') {
   return home()
 }
 
+/**
+ * The current form of an old route (#/plugins, #/bridge, #/bridges, #/on/<id>), its query kept, or null
+ * when the hash is not one. The router swaps it in with history.replaceState, so the old form opens
+ * the same view and the address bar then shows the new one.
+ */
+export function canonicalHash (hash) {
+  hash = String(hash ?? '')
+  if (!hash.startsWith('#/')) return null
+  const body = hash.slice(2)
+  const qi = body.indexOf('?')
+  const path = (qi < 0 ? body : body.slice(0, qi)).replace(/\/$/, '')
+  const q = qi < 0 ? '' : body.slice(qi)
+  if (path === 'plugins') return '#/settings/plugins' + q
+  if (path === 'bridge') return '#/settings/bridge' + q
+  if (path === 'bridges') return '#/devices' + q
+  const on = /^on\/([0-9a-f]{8})$/.exec(path)
+  return on ? '#/devices/' + on[1] + q : null
+}
+
 const enc = encodeURIComponent
 
 function qs (query) {
@@ -219,10 +257,13 @@ export const href = {
   disk: () => '#/files/disk',
   search: q => '#/search' + qs({ q }),
   torrent: (hash, idx) => '#/t/' + hash + (idx != null ? '/' + idx : ''),
-  plugins: () => '#/plugins',
-  bridge: () => '#/bridge',
-  bridges: () => '#/bridges',
-  on: id => '#/on/' + id,
+  settings: () => '#/settings',
+  plugins: () => '#/settings/plugins',
+  bridge: () => '#/settings/bridge',
+  apps: () => '#/apps',
+  devices: (tab = 'libraries') => '#/devices' + (tab === 'libraries' ? '' : '/' + tab),
+  bridges: () => '#/devices',
+  on: id => '#/devices/' + id,
   backup: () => '#/backup',
   plugin: (pid, tab, path = '') => '#/x/' + pid + '/' + tab + (path ? '/' + path.split('/').map(enc).join('/') : '')
 }
