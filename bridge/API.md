@@ -1043,8 +1043,10 @@ is no expiry. Revoking it, or stopping sharing, takes effect at the next request
 ```
 
 - `addr`: this machine's private IPv4 address on its home network (`null` when it has none). From 0.7.2 it is
-  never a VPN's own address (while a VPN carries the default route the OS reaches the internet from an address,
-  often a /32, no other computer can reach). In this order: the home network the default route uses (see
+  not a VPN's own address when that address has a /31 or /32 mask or a wide one (`/8` to `/15`) on a tunnel
+  interface (while a VPN carries the default route the OS reaches the internet from an address no other
+  computer can reach). A VPN that gives this machine an ordinary `/16` to `/30` private network is not told
+  apart from a home network: on its default route that address can still be chosen. In this order: the home network the default route uses (see
   [Bridges nearby](#bridges-nearby)); a private default-route address on a wider network (a `/8` to `/15`)
   that is not on a point-to-point, Tailscale or tunnel (`utun`, `tun`, `wg`, `ppp`, `ipsec`) interface; else
   the first home network, where virtual switches and networks this machine is the router of (such as
@@ -1156,7 +1158,9 @@ Answers `{"id", "name", "addr", "added", "via", "addrs", "reached", "updated"}`,
 The other bridge's list, checked (an object, at most 16 MiB, within 15 s in all, over both addresses) and passed on as is.
 From 0.7.2 a link's bridge that names a Tailscale address in its own list (`addrs`, a `100.64.0.0/10`
 address only) can have it stored as the link's **second** address in `remotes.json`, in the background, only
-when all of these hold: this machine has a Tailscale address and the OS reaches that address from it; the
+when all of these hold: this machine has a Tailscale address and the OS reaches that address from it (the
+request is then sent from that Tailscale address, its connection bound to it: if Tailscale stopped routing
+there in between, it fails rather than leave from another of this machine's addresses); the
 second place is empty or holds a `100.64.0.0/10` address (the first stored address is never changed, and a
 second home-network address from the link is never replaced); one list request there with the same key
 answers as a bridge (`"v": 1` and a `torrents` array); and the entry still holds that key and the addresses

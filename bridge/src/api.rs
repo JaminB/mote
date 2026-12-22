@@ -67,9 +67,9 @@ use serde_json::{json, Value};
 use std::{
     collections::HashMap,
     io::SeekFrom,
-    net::SocketAddr,
+    net::{Ipv4Addr, SocketAddr},
     str::FromStr,
-    sync::{atomic::Ordering, Arc},
+    sync::{atomic::Ordering, Arc, Mutex},
     time::Duration,
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeek, AsyncSeekExt};
@@ -2525,28 +2525,42 @@ async fn remotes_remove(State(app): S, Path((_t, id)): Path<(String, String)>) -
         Ok(c) => c,
         Err(r) => return r,
     };
-    app.reached.lock().unwrap().remove(&id);
     if paired_host(&app, &id).is_some() {
         let done = change_nearby(&app, |d| {
             d.hosts.retain(|h| h.id != id);
             Ok(())
         });
-        return done.map_or_else(|r| r, |()| StatusCode::NO_CONTENT.into_response());
+        return forget_reached_if_gone(done, &app.reached, &id)
+            .map_or_else(|r| r, |()| StatusCode::NO_CONTENT.into_response());
     }
     let mut c = cell.lock().unwrap();
-    if c.get(&id).is_some() {
-        if let Err(r) = crate::share::commit(
+    let done = if c.get(&id).is_some() {
+        crate::share::commit(
             &mut *c,
             |x| {
                 x.remove(&id);
                 Ok(())
             },
             |x| save_remotes(&app, x),
-        ) {
-            return r;
-        }
+        )
+    } else {
+        Ok(())
+    };
+    forget_reached_if_gone(done, &app.reached, &id)
+        .map_or_else(|r| r, |()| StatusCode::NO_CONTENT.into_response())
+}
+
+/// The address a bridge answered on is forgotten only once its removal was saved: a removal that failed
+/// keeps the bridge, and with it what `GET /remotes` says about it.
+fn forget_reached_if_gone<T, E>(
+    done: Result<T, E>,
+    reached: &Mutex<HashMap<String, Ipv4Addr>>,
+    id: &str,
+) -> Result<T, E> {
+    if done.is_ok() {
+        reached.lock().unwrap().remove(id);
     }
-    StatusCode::NO_CONTENT.into_response()
+    done
 }
 
 fn remote_of(app: &App, id: &str) -> Result<crate::remotes::Remote, Response> {
@@ -2568,13 +2582,16 @@ async fn learn_remote_alt(
     use crate::remotes as rm;
     let mine = crate::nearby::ifaces().and_then(|i| crate::nearby::tailscale_ip(&i));
     let route = |a| crate::tickets::local_ip_toward(SocketAddr::from((a, r.port)));
-    let ask = |a| {
+    // sent from this machine's Tailscale address: it leaves that way or not at all (fetch_list_from)
+    let ask = |a, from| {
         let there = rm::Remote {
             ip: a,
             alt: None,
             ..r.clone()
         };
-        async move { rm::fetch_list(rm::Scope::Lan, &there, None, rm::ADD_TIMEOUT).await }
+        async move {
+            rm::fetch_list_from(rm::Scope::Lan, &there, None, rm::ADD_TIMEOUT, Some(from)).await
+        }
     };
     let Some(alt) = rm::confirm_alt(&r, said, route, mine, ask).await else {
         return;
@@ -2647,6 +2664,22 @@ async fn remotes_relay_list(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_removal_forgets_where_the_bridge_answered_only_once_saved() {
+        let reached = Mutex::new(HashMap::from([
+            ("a1b2c3d4".to_string(), Ipv4Addr::new(100, 101, 102, 103)),
+            ("e5f6a7b8".to_string(), Ipv4Addr::new(192, 168, 1, 44)),
+        ]));
+        // the save failed: the bridge stays, and so does its address
+        let failed: Result<(), &str> = Err("disk full");
+        assert!(forget_reached_if_gone(failed, &reached, "a1b2c3d4").is_err());
+        assert!(reached.lock().unwrap().contains_key("a1b2c3d4"));
+        // saved: forgotten, and only that one
+        assert!(forget_reached_if_gone(Ok::<(), &str>(()), &reached, "a1b2c3d4").is_ok());
+        let left = reached.lock().unwrap();
+        assert!(!left.contains_key("a1b2c3d4") && left.contains_key("e5f6a7b8"));
+    }
 
     #[test]
     fn a_failed_save_puts_start_at_login_back() {

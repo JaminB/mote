@@ -81,23 +81,25 @@ pub fn via_tailscale(route: Option<IpAddr>, mine: Option<Ipv4Addr>) -> bool {
 }
 
 /// The second address `r` should keep after its list named `said`, once proven: `learn_alt` picks it,
-/// `via_tailscale` must hold for it, and `ask` (one list request there with the same key) must
-/// answer as a bridge (`list_envelope_ok`). `None`: keep what is stored.
+/// `via_tailscale` must hold for it, and `ask(a, from)` (one list request there with the same key, sent
+/// from this machine's Tailscale address `from`: `fetch_list_from`) must answer as a bridge
+/// (`list_envelope_ok`). `None`: keep what is stored.
 pub async fn confirm_alt<F>(
     r: &Remote,
     said: Option<Ipv4Addr>,
     route: impl Fn(Ipv4Addr) -> Option<IpAddr>,
     mine: Option<Ipv4Addr>,
-    ask: impl FnOnce(Ipv4Addr) -> F,
+    ask: impl FnOnce(Ipv4Addr, Ipv4Addr) -> F,
 ) -> Option<Ipv4Addr>
 where
     F: std::future::Future<Output = Result<Vec<u8>, RelayErr>>,
 {
     let a = learn_alt(r.ip, r.alt, said)?;
-    if !via_tailscale(route(a), mine) {
+    let m = mine?;
+    if !via_tailscale(route(a), Some(m)) {
         return None;
     }
-    let list = ask(a).await.ok()?;
+    let list = ask(a, m).await.ok()?;
     list_envelope_ok(&list).then_some(a)
 }
 
@@ -463,7 +465,15 @@ pub fn etag_ok(s: &str) -> bool {
 /// One HTTP client for other bridges: plain HTTP, no proxy, no redirects, no cookies, no
 /// `Origin` or `Referer`, no compression, never a name lookup.
 pub fn client() -> Result<reqwest::Client, RelayErr> {
+    client_from(None)
+}
+
+/// The same client with its connections bound to `from`, one of this machine's own addresses: the OS then
+/// sends from that address or not at all (a bind to an address this machine does not hold fails, and so
+/// does the request).
+fn client_from(from: Option<Ipv4Addr>) -> Result<reqwest::Client, RelayErr> {
     reqwest::Client::builder()
+        .local_address(from.map(IpAddr::V4))
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .referer(false)
@@ -668,8 +678,21 @@ fn base(r: &Remote) -> String {
 
 /// One GET, read up to `cap`. -> (status, body of a 200, was it cut)
 async fn get(url: String, cap: usize, within: Duration) -> Result<(u16, Vec<u8>, bool), RelayErr> {
+    get_from(url, cap, within, None).await
+}
+
+async fn get_from(
+    url: String,
+    cap: usize,
+    within: Duration,
+    from: Option<Ipv4Addr>,
+) -> Result<(u16, Vec<u8>, bool), RelayErr> {
     let go = async {
-        let mut res = client()?.get(url).send().await.map_err(|e| transport(&e))?;
+        let mut res = client_from(from)?
+            .get(url)
+            .send()
+            .await
+            .map_err(|e| transport(&e))?;
         let status = res.status().as_u16();
         let mut out = Vec::new();
         if status == 200 {
@@ -702,6 +725,20 @@ pub async fn fetch_list(
     etag: Option<&str>,
     within: Duration,
 ) -> Result<Vec<u8>, RelayErr> {
+    fetch_list_from(scope, r, etag, within, None).await
+}
+
+/// `fetch_list` sent from `from`, one of this machine's addresses. A learned Tailscale address is asked
+/// only from this machine's own Tailscale address (`confirm_alt`), so the request that carries the link's
+/// key is never sent with the address of another network: if Tailscale stops routing there between the
+/// check and the request, it fails instead of leaving with the carrier's or home network's address.
+pub async fn fetch_list_from(
+    scope: Scope,
+    r: &Remote,
+    etag: Option<&str>,
+    within: Duration,
+    from: Option<Ipv4Addr>,
+) -> Result<Vec<u8>, RelayErr> {
     if !dest_allowed(scope, r.ip, r.port) {
         return Err(RelayErr::Blocked);
     }
@@ -709,7 +746,7 @@ pub async fn fetch_list(
     if let Some(e) = etag.filter(|e| etag_ok(e)) {
         url = format!("{url}?etag={e}");
     }
-    let (status, out, truncated) = get(url, LIST_MAX_BYTES, within).await?;
+    let (status, out, truncated) = get_from(url, LIST_MAX_BYTES, within, from).await?;
     check_list(status, &out, truncated)?;
     Ok(out)
 }
@@ -1407,12 +1444,13 @@ mod tests {
         let tailnet = |_| Some(IpAddr::V4(mine));
         // the learned address stands in for the in-process server (TestLoopback reaches only 127.0.0.1)
         let at_port = |port: u16, key: &'static str| {
-            move |_a: Ipv4Addr| async move {
+            move |_a: Ipv4Addr, from: Ipv4Addr| async move {
+                assert_eq!(from, mine, "asked from this machine's Tailscale address");
                 fetch_list(Scope::TestLoopback, &at(port, key), None, LIST_TIMEOUT).await
             }
         };
         let asked = std::cell::Cell::new(0);
-        let count = |_a: Ipv4Addr| {
+        let count = |_a: Ipv4Addr, _from: Ipv4Addr| {
             asked.set(asked.get() + 1);
             async { Ok(br#"{"v":1,"torrents":[]}"#.to_vec()) }
         };
@@ -1459,6 +1497,21 @@ mod tests {
             None
         );
         assert_eq!(asked.get(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_list_asked_from_an_address_goes_from_it_or_not_at_all() {
+        let p = server(hostile).await;
+        let r = at(p, KEY);
+        let lo: Ipv4Addr = "127.0.0.1".parse().unwrap();
+        let ok = fetch_list_from(Scope::TestLoopback, &r, None, LIST_TIMEOUT, Some(lo)).await;
+        assert!(ok.is_ok(), "from an address this machine holds: {ok:?}");
+        // an address this machine does not hold (as a Tailscale address that went away): no request at all
+        let gone: Ipv4Addr = "100.99.98.97".parse().unwrap();
+        assert_eq!(
+            fetch_list_from(Scope::TestLoopback, &r, None, LIST_TIMEOUT, Some(gone)).await,
+            Err(RelayErr::Unreachable)
+        );
     }
 
     #[test]

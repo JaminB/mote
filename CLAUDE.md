@@ -89,7 +89,8 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `<data>/settings.json`; and other bridges (`POST /remotes`, `PUT /remotes/{id}`, `remotes.rs`): an IPv4
    literal, a port, a 32-hex key, a name of at most 32 characters and optionally a second IPv4 literal (4 KiB body, no other fields;
    the second may also be set or replaced, never the first, by a `100.64.0.0/10` address that bridge names in its own list,
-   only when the OS reaches it through this machine's Tailscale address and it then answered there as a bridge with the same key), at most
+   only when the OS reaches it through this machine's Tailscale address and it then answered there, asked from that address
+   (the connection bound to it), as a bridge with the same key), at most
    8, stored only after that address answered as a bridge, written as the bridge's own serialisation into
    the one fixed file `<data>/remotes.json`. (`share.json` holds only what the bridge made itself: on/off,
    its port, its keys. `nearby.json` holds the pairs' secrets, so it is owner-only like `pairing.json`; through
