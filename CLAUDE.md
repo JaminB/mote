@@ -24,7 +24,9 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `plugin-package.js` before they are stored), each plugin's settings and its own bounded data (5 MiB,
    wiped on removal), added plugin repositories and the disk-copy bookkeeping, and, in the store `books`, what was looked up
    about each audiobook (`bookinfo.js`: summary, author, dates, a small cover; checked again when read, never
-   synced or exported), and one Cache Storage cache (`mote-shell`, written only by `sw.js`) holding copies of
+   synced or exported), and, in the store `info`, what was looked up about each film, show and album (`mediainfo.js`:
+   summary, genre, year, a small picture, and the question it answers; checked again when read, never synced or exported),
+   and one Cache Storage cache (`mote-shell`, written only by `sw.js`) holding copies of
    the page's own files and the vendored libraries exactly as the site served them. Never file
    contents: no torrent data, no WebTorrent stream response and no bridge response is ever cached.
    What may enter the cache is decided only by `decide()` in `js/swpolicy.js` (same origin, inside
@@ -57,7 +59,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    it then starts again at start-up while `<data>/share.json` says on), a separate listener on its own port
    with exactly three routes. The first is `GET`/`HEAD /guest/{key}/list`: metadata only, from the bridge's own index
    (info-hashes, names, magnets, file paths and lengths; never the library mirror, local paths, modes,
-   progress or plugin data). It needs an IPv4-literal `Host` with the share port, a private (RFC 1918),
+   progress or plugin data), and this machine's own addresses. It needs an IPv4-literal `Host` with the share port, a private (RFC 1918),
    CGNAT/Tailscale (`100.64.0.0/10`) or loopback peer, no `Origin`, no CORS, and a live link key: 128 bits
    from the OS RNG, made by a token-guarded request, at most 8, revocable (`DELETE /share/links/{id}`).
    The other two are for bridges on the same home network (`nearby.rs`): `POST /knock` asks for access (IPv4-literal
@@ -85,7 +87,10 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    of typed fields (sizes, rates, counts and booleans; no string, path, host or command), each checked against
    bounds, all or nothing, and written as the bridge's own serialisation into the one fixed file
    `<data>/settings.json`; and other bridges (`POST /remotes`, `PUT /remotes/{id}`, `remotes.rs`): an IPv4
-   literal, a port, a 32-hex key, a name of at most 32 characters and optionally a second IPv4 literal (4 KiB body, no other fields), at most
+   literal, a port, a 32-hex key, a name of at most 32 characters and optionally a second IPv4 literal (4 KiB body, no other fields;
+   the second may also be set or replaced, never the first, by a `100.64.0.0/10` address that bridge names in its own list,
+   only when the OS reaches it through this machine's Tailscale address and it then answered there, asked from that address
+   (the connection bound to it), as a bridge with the same key), at most
    8, stored only after that address answered as a bridge, written as the bridge's own serialisation into
    the one fixed file `<data>/remotes.json`. (`share.json` holds only what the bridge made itself: on/off,
    its port, its keys. `nearby.json` holds the pairs' secrets, so it is owner-only like `pairing.json`; through
@@ -174,7 +179,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    needs a fresh press in that plugin's own UI (`createActivation`). A field's `change` counts as one only while the field
    is still on the page (`plugin-view.js`): a browser also fires it on a field that a redraw removes. Subtitles, from a plugin or a torrent, reach a
    `<track>` only as a file `toVtt` wrote from `parseSubtitles`' cues, never as the text that was supplied. A plugin that ended badly is not
-   auto-started, and a load at `#/plugins` starts none. `cast` and `lan` are reserved and refused. Never add an
+   auto-started, and a load at the plugins section (`#/settings[/plugins]`, or the old `#/plugins`) starts none. `cast` and `lan` are reserved and refused. Never add an
    API call without a permission, a limit and tests for the refusing case; never widen the sandbox or
    the CSP; a change to any of these needs the hostile-plugin browser check (below) run again.
    **Source definitions** (SOURCES.md) are a stranger's data run by trusted code (`source-*.js`): they are
@@ -216,8 +221,11 @@ js/codec.js     magnet parsing + share-link codec            (tested)
 js/infer.js     media metadata from file paths                (tested)
 js/books.js     audiobooks: which audio is a book, author/series from names, one timeline over all
                 its files, chapters, progress, why a book may be filed wrongly (UNSURE) (tested)
+js/review.js    films, shows, albums: what needs a look, its words, fine as is, "it's a book" (tested)
+js/watching.js  films and shows: up next (part, episode, collection), the countdown, resuming a little earlier (tested)
 js/listening.js audiobooks: resuming a little earlier, sleep timer, way back after a jump, another device's newer place (tested)
 js/bookinfo.js  audiobook lookups at Open Library and Apple Books: matching, cleaning, queue, stored records (tested)
+js/mediainfo.js film, show and album lookups at Apple: matching (title + year, artist), pictures, queue, stored records (tested)
 js/tags.js      tag + cover readers, MP3 running time: ID3v2, FLAC, Ogg Vorbis/Opus; MP4 and MKV through mp4.js / mkv.js (tested)
 js/mp4.js       MP4 / M4A / M4B boxes: iTunes tags, covr, running time, picture size, chapter marks (tested)
 js/mkv.js       Matroska: cue index for Fix audio, and the peek (length, size, attached cover) (tested)
@@ -233,7 +241,8 @@ js/query.js     search syntax: text, field:value, ranges, -negation, "phrases", 
 js/search.js    in-memory search index + grouping results like the catalog (tested)
 js/sync.js      library sync with the bridge: when to push, pull, adopt (tested against a fake bridge)
 js/format.js    sizes, times, counts, tile colour, sideways scroll edges (tested)
-js/routes.js    hash routes + link builders, shared text and app launches -> fragment (tested)
+js/routes.js    hash routes + link builders, old routes -> new (canonicalHash), shared text and app launches -> fragment (tested)
+js/nav.js       navigation: the bounded pivot row, apps / devices / settings sub-pivots, device tiles, the scope switch (tested)
 js/subtitles.js subtitles from torrents and plugins: SRT/WebVTT -> cues -> a clean file, plugins' tracks (tested)
 js/keys.js      keyboard shortcut decisions                   (tested)
 js/bridgeinfo.js the bridge page: what the running bridge reports, its settings as fields, their bounds (tested)
@@ -244,6 +253,7 @@ js/cache.js     bridge cache: file/torrent states, warm/keep actions, have range
 js/viewing.js   the viewing lease: what this page's players watch (tested)
 js/downloads.js "fetching now" on the bridge page: the bridge's list checked, rows, pause/resume (tested)
 js/remotes.js   other bridges: join links, a remote list's checks, shelves, states, words (tested)
+js/sources.js   the library merged with other bridges' lists: dedupe, origin, filter, badges (tested; memory only)
 js/nearby.js    bridges nearby: what the owner is asked, the asker's rows, when to search, words (tested)
 js/qr.js        QR codes for links: byte mode, level M, versions 1-10 (tested; read back with jsqr, a devDependency)
 js/engine.js    WebTorrent / bridge switch                    (browser-bound)
@@ -310,7 +320,7 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
 
 ## How to test things
 
-* **Pure modules** (`codec`, `infer`, `books`, `listening`, `bookinfo`, `tags`, `mp4`, `mkv`, `peek`, `library`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `subtitles`, `keys`, `platform`, `onboard`, `stages`, `cache`, `remotes`, `nearby`, `qr`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
+* **Pure modules** (`codec`, `infer`, `books`, `listening`, `review`, `watching`, `bookinfo`, `mediainfo`, `tags`, `mp4`, `mkv`, `peek`, `library`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `nav`, `subtitles`, `keys`, `platform`, `onboard`, `stages`, `cache`, `remotes`, `sources`, `nearby`, `qr`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
   the in-memory `localStorage` in `test/storage.js` (it can fail a write mid-commit) and an in-memory
   detail backend; `idb` against a fake IndexedDB; `sync` against a fake bridge that merges like the real one; `tags` runs against a fake file with a `stream({start,end})`, `mp4`/`mkv` against a `read(start, length)` over bytes built in the test. Every cap in `LIMITS` (peek.js), `TAG_LIMITS`, `MP4_LIMITS` and `PEEK_LIMITS` (mkv.js) has a test for the refusing case.
   Build binary fixtures in the test (see `test/tags.test.js`), do not commit sample media.
@@ -379,6 +389,19 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   file list arrives are unit-tested only, and real OS full screen was refused in headless Chrome, so only the in-page
   view was seen. Opening another file pauses the one in the dock while it connects; Stop there brings it back paused. iOS ignores the volume a page sets, so
   there the timer stops without fading. A wrong match is possible when title and author agree; **edit** wins over author and year.
+* Film, show and album lookups (`mediainfo.js`, store `info`): the matching is unit-tested against answers built in the
+  tests, never against Apple. Each sends a title (an album also its artist; never a year, a file name or anything else)
+  to itunes.apple.com, and a picture is fetched from Apple's image host (`is1`-`is5-ssl.mzstatic.com`, address checked)
+  only for an item without one of its own; on by default, at most 200 items a visit, one every 3.5 s; the movies, shows
+  and music views say so and turn it off. Only items with a file in this library are asked about (`lookupLists`): a title
+  from another bridge's merged list never is, though a record found for the library's own copy is shown on the merged item. Book lookups ask the same host on their own clock, so both together can be
+  told to wait (429), which only slows them. A match needs the whole title and the year (a year either way), an album also
+  its artist; an item without a year matches only when the answer holds nothing else of that name, and a compilation
+  needs its year. A wrong picture is still possible when an unrelated film, show or album has the same name and year;
+  **edit** changes the title and so the question, and the old record is no longer used. Checked by hand on 2026-12-22:
+  Apple's search then answered nothing for films (`media=movie`, any title), so films get nothing until it does;
+  shows (seasons) and albums answered. A show's summary and picture are those of its first season Apple lists. Run in
+  headless Chrome with the answers stubbed (1280 and 390 px); never against Apple from the page, never on a phone.
 * Audiobooks are told from music by names, tags, lengths and sizes only (`books.js`): a book of plainly named,
   untagged, small files (under ~12 MB each, fewer than 30, no "N of M") looks like an album until the user says
   otherwise (**edit**). A genre counts as music only if it names a kind of music (`musicGenre`). In one folder,
@@ -394,6 +417,21 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   the `chpl` box only (Nero style, `x.ch`): a file with only a QuickTime chapter track, or an MP3 with ID3 `CHAP`,
   shows none. `io.github.jaminb.audiobooks`, the plugin this replaced, is
   retired by id in `plugin-manifest.js`.
+* Films, shows and music (`naming.js`, `catalog.js`, `review.js`, `watching.js`): told apart by names and sizes
+  only; season packs, parts ("part 1 of 3"), anime specials and openings, trailers and site junk, box-set numbers
+  and disc folders follow rules tested on invented names. A film in parts, a film known only by size, a title
+  that keeps release words, a show named by the torrent or a pack folder, an album with no artist, loose singles
+  and very long files (maybe a book) go to **needs a look** (a tab in each view); **fine as is** stores a bare
+  `{ type }` override, nothing new, and the reasons are never stored. A show without a name gets no fine as is (it
+  needs one). An album's **edit** stores `artist`, `album` and `year` on a `track` override (optional keys, no
+  migration). "Part N" files are joined into one film only when they are not each film-sized (1 GB) and not in a
+  season folder; three-digit names in a season folder become episodes only when every video there agrees, from 01. One album in two formats is one album with
+  versions (the one last played, else lossless, else the biggest, is shown). Up next (the next part, the next
+  episode in the same torrent or resolution, specials only after specials) plays after a 10 s count that any key or
+  press stops; the next film of a collection is only offered. The views, the look lists, fine as is, the up-next
+  card and its count were run in headless Chrome at 1280 and 390 px with invented data and no bridge or peers:
+  the card was raised by hand (`__mote.offerNext`, automated browsers only), never by a video that really ended,
+  and never with the bridge, a phone or a TV remote.
 * Source definitions: the interpreter, the data-only install, search, shelves, open/add and the stored
   record were run in headless Chrome without the bridge; playback of a torrent found through a source
   was not run (no bridge). Archive results carry the Archive's two trackers (the definition's `trackers`
@@ -446,15 +484,30 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   `lan: true` fetch can then reach that address and port. Fetch cannot recognise a router answering on its WAN
   address from inside (hairpin), nor IPv4 subnet neighbours of a machine with a public IPv4. Quotas (8 fetches,
   8 lookups, one discovery, 16 tickets) are bridge-wide; per-plugin fairness is the page's job.
-* Other bridges (`share.rs`, `remotes.rs`, `js/remotes.js`, the bridges view and `#/on/<id>`): unit-tested,
+* Other bridges (`share.rs`, `remotes.rs`, `js/remotes.js`, the devices view and `#/devices/<id>`): unit-tested,
   the list requests against an in-process `127.0.0.1` server, and the page in headless Chrome against a fake
   bridge in Node. Never run: two real bridges, on two machines or one; `--share`; the share listener on a real
   LAN or over Tailscale; the Windows firewall prompt it will likely raise the first time it is turned on
   (unverified). Guests are told apart only by link key, not by machine: anyone on the network who has a link
-  can read the list (names, file lists, magnet links with trackers) until it is revoked. The join link carries the machine's LAN
-  address and, when it has one, its Tailscale address. Link traffic is plain HTTP on the LAN. No IPv6. A bridge connected by
+  can read the list (names, file lists, magnet links with trackers) until it is revoked. The join link carries the machine's
+  home-network address and, when it has one, its Tailscale address; the page and the console show Tailscale first, and a
+  0.7 bridge tries it first when Tailscale runs there too. The home address is never a VPN's own /32, which the default
+  route may use; a network this machine routes for, like Windows' connection sharing, comes after the one it is on.
+  A VPN with a real subnet (`/16` to `/30`) that carries the default route is still taken for home: nothing
+  tells it apart. Two real bridges, real Tailscale, and Tailscale installed but stopped were never run. Link traffic is plain HTTP on the LAN. No IPv6. A bridge connected by
   link whose address changes (DHCP) needs a new link or a re-add. The list is read every 30 s while its view is open
-  and every 2 min otherwise; nothing is pushed.
+  (or the library is filtered to it) and every 2 min otherwise; nothing is pushed. Their lists are merged into the library's
+  views in memory only (`js/sources.js`): one entry per torrent (this device's copy first, then the bridge connected first),
+  a quiet badge on items with no copy here, a filter (the scope switch: everywhere, this device, each library) that starts at everywhere on every load. Nothing
+  from another bridge is stored, peeked, looked up or given to plugins until the user opens it or presses add to library.
+  A list that stops answering stays merged; a revoked or removed one leaves at once. The merge, the filter, search, opening,
+  adding, 502 and 403 answers, a reload and 390 px were run in headless Chrome against a stand-in bridge in Node only.
+* Navigation (`js/nav.js`): plugin tabs live under one **apps** pivot and linked libraries under one **devices**
+  pivot, so the row never holds more than eight; settings (plugins, bridge) is the link in the corner. Old routes
+  (`#/plugins`, `#/bridge`, `#/bridges`, `#/on/<id>`) still open and are rewritten in place. The scope switch beside
+  the wordmark (and "show only this library" on a device) is the library filter of `js/sources.js` above
+  (`librarySources()` / `setLibraryFilter()`), in memory only. Run in headless Chrome only, against a stand-in bridge in Node with invented
+  libraries and a test plugin, at 1280 and 390 px; never with a real bridge, a real linked library, or a phone.
 * Bridges nearby (`nearby.rs`, `js/nearby.js`, `js/qr.js`): unit-tested, ask → allow → sealed list in process on 127.0.0.1, and the
   page in headless Chrome against a fake bridge. Never run: any of it between two real bridges or on a real
   network, so also not the broadcast and its 1.5 s window, the firewall prompt on Windows (one is expected for TCP and

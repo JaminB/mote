@@ -49,17 +49,56 @@ export function linkBase (loc, site) {
   return loc.origin + loc.pathname
 }
 
-/** share: GET /share -> the link for a key, with every address this bridge has; null when it has none. */
+/**
+ * share: GET /share -> the link for a key, with every address this bridge has; null when it has none. The
+ * home network's address stays first: a page or bridge of 0.6 reads only the first, and a 0.7 bridge tries
+ * Tailscale first by itself when it runs there (bridge/src/remotes.rs `attempts`).
+ */
 export function shareLink (base, share, key) {
   const [ip, alt] = [share?.addr, share?.tailscale].filter(Boolean)
   return ip ? joinLink(base, { ip, port: share.port, key, alt }) : null
 }
 
-/** A link as the requests to send, in order. A bridge before 0.7 takes one address: the next is for when nothing answers. */
+/**
+ * A link as the requests to send, in order. A bridge before 0.7 takes one address: the next is for when nothing
+ * answers. It cannot tell whether Tailscale runs on its computer, so the home network's address goes first:
+ * without Tailscale a 100.64.0.0/10 address may be a stranger's behind the same carrier.
+ */
 export function joinTries (j, twoAddresses) {
-  const { alt, ...first } = j
-  if (twoAddresses || !alt) return [j]
-  return [first, { ...first, ip: alt }]
+  if (twoAddresses || !j.alt) return [j]
+  const { alt, ...rest } = j
+  const [a, b] = isTailscale(j.ip) && !isTailscale(alt) ? [alt, j.ip] : [j.ip, alt]
+  return [{ ...rest, ip: a }, { ...rest, ip: b }]
+}
+
+/** CGNAT/Tailscale (100.64.0.0/10). */
+export function isTailscale (ip) {
+  const o = String(ip).split('.').map(Number)
+  return o.length === 4 && isPrivate(ip) && o[0] === 100
+}
+
+/** What an address is, in a word or two. */
+export const addrLabel = ip => isTailscale(ip) ? 'Tailscale' : 'this network'
+
+/** This bridge's addresses as the sharing block lists them, Tailscale first. share: GET /share -> [{ label, addr }] */
+export function addrLines (share) {
+  if (!share?.port) return []
+  return [share.tailscale, share.addr].filter(Boolean).map(ip => ({ label: addrLabel(ip), addr: `${ip}:${share.port}` }))
+}
+
+/** A join link's addresses as the connect dialog shows them, Tailscale first. */
+export function joinAddrs (j) {
+  return [j.ip, j.alt].filter(Boolean).sort((a, b) => isTailscale(b) - isTailscale(a)).map(ip => `${ip}:${j.port} · ${addrLabel(ip)}`)
+}
+
+/**
+ * Where a connected bridge is, for its row: the address its list last came from in this run (bridge 0.7.2) with
+ * what kind it is, else its stored address without a label. x: an entry of GET /remotes. -> { ip, label }
+ */
+export function remoteAddr (x) {
+  const reached = typeof x?.reached === 'string' && isPrivate(x.reached) ? x.reached : ''
+  if (reached) return { ip: reached, label: addrLabel(reached) }
+  return { ip: String(x?.addr || '').split(':')[0], label: '' }
 }
 
 /** RFC 1918 or CGNAT/Tailscale (100.64.0.0/10). Only for the words: the bridge enforces what it may call. */
@@ -164,7 +203,7 @@ export function entryOf (t, trackers = t.trackers || []) {
 }
 
 // cls.kind -> shelf, in display order (the codebase's audiobooks pivot gets its own shelf)
-const SHELF_OF = { movie: 'movies', video: 'movies', series: 'shows', album: 'music', music: 'music', track: 'music', audiobook: 'audiobooks' }
+const SHELF_OF = { movie: 'movies', video: 'movies', series: 'shows', episode: 'shows', album: 'music', music: 'music', track: 'music', audiobook: 'audiobooks' }
 export const SHELVES = ['movies', 'shows', 'music', 'audiobooks', 'other']
 
 /** Entries (with cls) in shelves, newest first; empty shelves left out. -> [{ id, items }] */
@@ -195,7 +234,7 @@ export const STATE_DOT = { asking: 'wait', online: 'live', offline: '', revoked:
 export const PIVOT_OFF = new Set(['offline', 'revoked', 'bad', 'gone', 'nobridge'])
 
 export const TEXT = {
-  title: 'bridges',
+  title: 'devices',
   thisBridge: 'this bridge',
   others: 'other bridges',
   sharing: 'sharing',
@@ -217,7 +256,7 @@ export const TEXT = {
   revokeAsk: 'revoke this link?',
   revokeBody: 'The bridge that uses it loses access at once. Other links keep working.',
   connectPlaceholder: 'Link from the other bridge',
-  noneYet: 'None yet. On the other computer open bridges, choose “share this bridge’s list” and copy the link.',
+  noneYet: 'None yet. On the other computer open devices, then sharing, choose “share this bridge’s list” and copy the link.',
   connectAsk: 'connect to this bridge?',
   connectBody: 'You will be able to browse the torrents it knows. Opening one adds it to your library and this computer fetches it from peers itself; no files come from the other bridge. It sees this computer’s address and when it asks.',
   namePlaceholder: 'name, e.g. desk-pc',
@@ -239,7 +278,7 @@ export const TEXT = {
 
 /** A row's words, the pivot's and the view's, for one state. facts: { name, addr, count, via } */
 export function stateWords (state, { name = '', addr = '', count = 0, via = 'link' } = {}) {
-  if (via === 'nearby' && state === 'offline') return { row: 'not answering', view: `${name} is not answering. It may be off or on another network.`, hint: 'If it has a new address on this network, open bridges: it is found again by itself.' }
+  if (via === 'nearby' && state === 'offline') return { row: 'not answering', view: `${name} is not answering. It may be off or on another network.`, hint: 'If it has a new address on this network, open devices, then nearby: it is found again by itself.' }
   if (via === 'nearby' && state === 'revoked') return { row: 'no longer allowed', view: `${name} no longer allows this computer.` }
   switch (state) {
     case 'asking': return { row: 'asking…', view: `Asking ${name}…` }
@@ -309,9 +348,10 @@ export function linkLine (link, now) {
   return `made ${day(link.made)} · ${used}`
 }
 
-/** A connected bridge's heading line. */
-export function remoteLine ({ state, count = 0, bytes = 0, addr = '', via = 'link' }) {
-  const ip = String(addr).split(':')[0]
+/** A connected bridge's heading line. reached: the address that last answered (bridge 0.7.2). */
+export function remoteLine ({ state, count = 0, bytes = 0, addr = '', via = 'link', reached }) {
+  const a = remoteAddr({ addr, reached: state === 'online' ? reached : undefined })
+  const ip = a.label ? `${a.ip} (${a.label})` : a.ip
   if (state !== 'online') return [stateWords(state, { via }).row, ip].filter(Boolean).join(' · ')
   return [count ? plural(count, 'torrent') : 'no torrents yet', bytes ? fmtBytes(bytes) : '', ip].filter(Boolean).join(' · ')
 }

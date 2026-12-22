@@ -65,6 +65,10 @@ Summaries, authors, publication dates and missing covers are looked up at Open L
 summaries it lacks. They are sent each audiobook's title and author; the audiobooks page has a switch to turn
 this off.
 
+Films, shows and albums get a summary, a genre and, when they have no picture of their own, a poster or cover
+from Apple's search. It is sent each one's title (and an album's artist); the movies, shows and music pages have
+a switch to turn this off.
+
 ## Plugins
 Plugins add search sources, tabs and media types: zip files, or folders in a git
 repository with a `mote-plugins.json`. Each runs in a sandbox with only the access you agree to when you

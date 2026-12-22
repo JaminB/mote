@@ -107,9 +107,11 @@ describe('detail: store', () => {
 
 function fakeIndexedDB ({ fail = null, blocked = false, throwOpen = false, failTx = false } = {}) {
   const dbs = new Map()
+  const opens = { n: 0 }
   const later = fn => queueMicrotask(fn)
   return {
     dbs,
+    opens,
     open (name, version) {
       if (throwOpen) throw new Error('SecurityError')
       const req = {}
@@ -127,7 +129,7 @@ function fakeIndexedDB ({ fail = null, blocked = false, throwOpen = false, failT
             createObjectStore: n => { stores.set(n, new Map()) },
             close () { this.closed = true },
             transaction (store, mode) {
-              if (failTx) throw new Error('InvalidStateError')
+              if (failTx || this.closed) throw new Error('InvalidStateError')
               const data = stores.get(store)
               const tx = { error: null }
               const request = fn => { const r = {}; later(() => { r.result = fn(); later(() => tx.oncomplete?.()) }); return r }
@@ -146,6 +148,8 @@ function fakeIndexedDB ({ fail = null, blocked = false, throwOpen = false, failT
           }
           dbs.set(name, db)
         }
+        db.closed = false // a new connection to the same data
+        opens.n++
         req.result = db
         if (upgrade) req.onupgradeneeded?.()
         req.onsuccess?.()
@@ -172,6 +176,33 @@ describe('idb: the IndexedDB backend', () => {
     expect(await again.get('files', H)).toEqual([['a', 1]])
     f.dbs.get('mote').onversionchange()
     expect(f.dbs.get('mote').closed).toBe(true)
+  })
+
+  it('opens again after another tab\'s upgrade closed the connection, keeping what was stored', async () => {
+    const f = fakeIndexedDB()
+    const be = await openIdb(f)
+    await be.put('files', H, [['a', 1]])
+    const n = f.opens.n
+    f.dbs.get('mote').onversionchange() // a newer page upgrades: this tab lets go
+    expect(f.dbs.get('mote').closed).toBe(true)
+    // two requests at once share one reopen
+    const [got, keys] = await Promise.all([be.get('files', H), be.keys('files')])
+    expect(got).toEqual([['a', 1]])
+    expect(keys).toEqual([H])
+    expect(f.opens.n).toBe(n + 1)
+    await be.put('files', 'b', 1)
+    expect(f.opens.n).toBe(n + 1) // open again: no further reopen
+  })
+
+  it('a reopen that fails rejects, and the next request tries again', async () => {
+    const f = fakeIndexedDB()
+    const be = await openIdb(f)
+    const open = f.open
+    f.open = () => { throw new Error('SecurityError') }
+    f.dbs.get('mote').onversionchange()
+    await expect(be.get('files', H)).rejects.toThrow('IndexedDB is closed')
+    f.open = open
+    expect(await be.get('files', H)).toBeUndefined()
   })
 
   it('a failing write rejects with the transaction error', async () => {

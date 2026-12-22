@@ -169,6 +169,7 @@ describe('kinds, fits, words', () => {
     const k = kindCounts(['movie', 'video', 'series', 'album', 'music', 'track', 'audiobook', 'images', 'other', undefined])
     expect(k).toEqual({ movies: 2, shows: 1, music: 3, audiobooks: 1, other: 3 })
     expect(kindsLine(k)).toBe('2 movies · 1 show · 3 albums · 1 audiobook · 3 other')
+    expect(kindCounts(['episode']).shows).toBe(1) // a lone episode is a show's
     expect(kindsLine(kindCounts(['movie']))).toBe('1 movie')
     expect(kindsLine(kindCounts([]))).toBe('')
   })

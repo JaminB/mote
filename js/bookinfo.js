@@ -33,7 +33,7 @@ export const INFO_TEXT = {
 }
 
 const OL = 'https://openlibrary.org'
-const text = (v, max) => typeof v === 'string' && v.trim() ? v.replace(/\s+/g, ' ').trim().slice(0, max) : undefined
+export const text = (v, max) => typeof v === 'string' && v.trim() ? v.replace(/\s+/g, ' ').trim().slice(0, max) : undefined
 const year = v => Number.isInteger(v) && v >= 1000 && v <= 2999 ? v : undefined
 
 const LEAD = /^\s*\d{1,3}\s*[-–.:]\s+(?=\S)/ // "03 - Emma": a place on a shelf
@@ -48,14 +48,15 @@ export function titleKey (s) {
  * name ("The Two Towers" for "The Lord of the Rings: The Two Towers"); 1: the same up to a subtitle only one
  * of them has. Two different subtitles are two volumes of one series.
  */
-function titleFit (wanted, found) {
+export function titleFit (wanted, found) {
   const a = titleParts(wanted); const b = titleParts(found)
   if (!a.main || !b.main) return 0
   if (a.main === b.main && a.sub === b.sub) return 3
   if (a.sub && a.sub === b.main && !b.sub) return 2
   return a.main === b.main && !(a.sub && b.sub) ? 1 : 0
 }
-function titleParts (s) {
+/** A title's main part and its subtitle, each as titleKey reduces it. */
+export function titleParts (s) {
   const cut = String(s ?? '').slice(0, 300).replace(LEAD, '').split(/:\s|\s[-–—]\s/)
   return { main: titleKey(s), sub: cut.length > 1 && slug(cut[0]) ? titleKey(cut.slice(1).join(' ')) : '' }
 }

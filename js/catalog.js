@@ -3,7 +3,7 @@
 // whenever the library changes, so a removed torrent disappears from every group at once.
 //
 // A Ref is { h, i }: torrent hash + file index. Items keep `refs` (every file that makes them up).
-import { slug, sortTitle, subtitlesFor, applyOverride } from './naming.js'
+import { slug, sortTitle, subtitlesFor, applyOverride, discNo } from './naming.js'
 import { clean, RX, extOf } from './infer.js'
 import { chapterOrder, chapterTitle, realChapters, bookMarks, fillLengths, bookProgress, UNKNOWN_AUTHOR } from './books.js'
 
@@ -18,10 +18,17 @@ const push = (map, k, v) => { if (!map.has(k)) map.set(k, []); map.get(k).push(v
 const refKey = (h, i) => h + ':' + i
 const minOf = xs => Math.min(...xs)
 const maxOf = xs => xs.length ? Math.max(...xs) : 0
+// why an item may be filed wrongly (naming.js sets m.unsure; review.js lists them): nothing once the user edited
+// any of its files or said it is fine as it is (any override)
+const unsureOf = list => list.some(x => x.m.override) ? [] : [...new Set(list.flatMap(x => x.m.unsure || []))]
 
 // opts.skip(e, f): true for a file a plugin's media type has claimed (plugin-registry.js); it then
 // shows only in that plugin's tab. opts.info(bookId): what was looked up about a book (bookinfo.js), or null.
+// opts.media(kind, item): the same for a movie, show or album (mediainfo.js).
+// opts.prefer(ref): true for a file the library holds (sources.js canAct): with other bridges' lists merged in,
+// the version of a movie, episode or book that is here comes first, so play, share, its picture and length are this one's.
 export function build (entries, opts = {}) {
+  const prefer = opts.prefer || null
   const cat = { movies: [], shows: [], artists: [], albums: [], books: [], collections: [], others: [], byId: new Map(), byRef: new Map(), entries: new Map() }
   const movieGroups = new Map(); const showGroups = new Map(); const extras = []; const tracks = []; const chapters = []
   for (const e of entries || []) {
@@ -41,17 +48,33 @@ export function build (entries, opts = {}) {
     })
   }
   mergeUndated(movieGroups, list => slug(list[0].m.title))
-  for (const [id, list] of movieGroups) add(cat, 'movie', movie(id, list))
+  for (const [id, list] of movieGroups) add(cat, 'movie', movie(id, list, prefer))
   mergeUndated(showGroups, list => slug(list[0].m.show))
-  for (const [id, list] of showGroups) add(cat, 'show', show(id, list))
+  for (const [id, list] of showGroups) add(cat, 'show', show(id, list, prefer))
   for (const x of extras) attachExtra(cat, x)
-  music(cat, tracks)
-  books(cat, chapters, opts.info)
+  music(cat, tracks, prefer)
+  books(cat, chapters, opts.info, prefer)
   collections(cat, movieGroups)
   art(cat)
   // a looked-up cover only where neither the files nor the torrent have a picture
   for (const b of cat.books) if (!b.th && b.info?.th) b.th = b.info.th
+  if (opts.media) lookedUp(cat, opts.media)
   return cat
+}
+
+// What was looked up about films, shows and albums (mediainfo.js); its picture, like a book's cover, only
+// where neither the files nor the torrent have one.
+function lookedUp (cat, media) {
+  for (const [kind, list] of [['movie', cat.movies], ['show', cat.shows], ['album', cat.albums]]) {
+    for (const item of list) {
+      const info = media(kind, item)
+      if (!info) continue
+      item.info = info
+      if (!item.th && info.th) item.th = info.th
+    }
+  }
+  for (const a of cat.artists) if (!a.th) a.th = a.albums.map(al => al.th).find(Boolean)
+  for (const c of cat.collections) if (!c.th) c.th = c.movies.map(mv => mv.th).find(Boolean)
 }
 
 function add (cat, kind, item) {
@@ -86,7 +109,9 @@ function play (xs) {
 }
 
 // Files of one movie or episode -> versions; split parts of one release stack into one version.
-function versions (list) {
+// prefer: see build; a version here goes before any other, then the best first
+const hereFirst = (prefer, a, b) => prefer ? !!prefer(b.parts[0]) - !!prefer(a.parts[0]) : 0
+function versions (list, prefer = null) {
   const byKey = new Map()
   for (const x of list) push(byKey, x.e.h + '|' + (x.m.stack ?? x.i), x)
   return [...byKey.values()].map(xs => {
@@ -103,7 +128,7 @@ function versions (list) {
       dur: xs.reduce((s, x) => s + (x.m.dur || 0), 0) || undefined,
       subs: subtitlesFor(xs[0].e.files, xs[0].i).map(s => ({ ...s, h: xs[0].e.h }))
     }
-  }).sort((a, b) => resN(b.resolution) - resN(a.resolution) || b.size - a.size)
+  }).sort((a, b) => hereFirst(prefer, a, b) || resN(b.resolution) - resN(a.resolution) || b.size - a.size)
 }
 
 /* ------------------------------------------------------------------ movies */
@@ -129,9 +154,9 @@ function mergeUndated (groups, base) {
 }
 const yearOf = list => list.map(x => x.m.type === 'movie' ? x.m.year : x.m.showYear).find(Boolean)
 
-function movie (id, list) {
+function movie (id, list, prefer) {
   const rep = [...list].sort((a, b) => !!b.m.year - !!a.m.year || b.f.l - a.f.l)[0].m
-  const vs = versions(list)
+  const vs = versions(list, prefer)
   return {
     kind: 'movie',
     id,
@@ -149,6 +174,7 @@ function movie (id, list) {
     collection: null,
     // what a source said about the film (summary, genres, ...), when one supplied its metadata
     about: list.map(x => x.m.about).find(Boolean) || null,
+    unsure: unsureOf(list),
     ...play(list)
   }
 }
@@ -162,13 +188,13 @@ function showKey (m, e) {
   return s ? s + (m.showYear ? '~' + m.showYear : '') : e.h
 }
 
-function show (id, list) {
+function show (id, list, prefer) {
   const rep = list.find(x => x.m.show && x.m.showYear) || list.find(x => x.m.show) || list[0]
   const eps = new Map()
   for (const x of list) push(eps, x.m.date ? 'd' + x.m.date : x.m.season + '~' + x.m.episode, x)
   const episodes = [...eps].map(([k, xs]) => {
     const m = xs.find(x => x.m.epTitle)?.m || xs[0].m
-    const vs = versions(xs)
+    const vs = versions(xs, prefer)
     return {
       kind: 'episode',
       id: id + '/' + k,
@@ -207,6 +233,7 @@ function show (id, list) {
     added: minOf(list.map(x => x.e.added || 0)),
     addedLatest: maxOf(list.map(x => x.e.added || 0)),
     lastPlayed: maxOf(episodes.map(ep => ep.lastPlayed)),
+    unsure: unsureOf(list),
     counts: {
       episodes: episodes.reduce((n, ep) => n + ep.span, 0),
       unwatched: episodes.reduce((n, ep) => n + (ep.watched ? 0 : ep.span), 0)
@@ -250,7 +277,14 @@ function attachExtra (cat, x) {
 
 /* ------------------------------------------------------------------- music */
 
-function music (cat, tracks) {
+// Music: an album is one artist's album, whatever torrents it came from. Each recording (a torrent's folder,
+// or one format in it) is a version: the album shows and plays the one last played, else lossless, else the
+// largest. Tracks of two recordings are never mixed.
+export const LOSSLESS = new Set(['FLAC', 'ALAC', 'WAV', 'APE', 'AIFF', 'AIF', 'WV'])
+const LONG_TRACKS = 30 // more files than this on one disc ...
+const LONG_MEDIAN = 10 * 1024 * 1024 // ... each this large, or ...
+const LONG_SECONDS = 5 * 3600 // ... this long in all, by the tags: more like a book than an album
+function music (cat, tracks, prefer) {
   // Pass 1: one torrent's tracks of one album decide together whether it is a compilation
   // and whose album it is, so a guest artist on one track does not split the album.
   const folders = new Map()
@@ -264,17 +298,13 @@ function music (cat, tracks) {
     for (const x of list) push(albums, slug(artist) + '~' + slug(x.m.album), { ...x, artist, comp })
   }
   const artists = new Map()
+  const comps = []
   for (const [id, list] of albums) {
     const rep = list[0]
-    const discs = new Map()
-    const seen = new Set()
-    for (const x of [...list].sort((a, b) => (a.m.track || 999) - (b.m.track || 999) || natural(a.f.p, b.f.p))) {
-      const d = x.m.disc || 1
-      const k = d + '~' + (x.m.track ?? '') + '~' + slug(x.m.title)
-      if (seen.has(k)) continue // the same track from a second torrent
-      seen.add(k)
-      push(discs, d, { ref: { h: x.e.h, i: x.i }, track: x.m.track, title: x.m.title, artist: x.m.artist, dur: x.m.dur, disc: d, th: x.f.th })
-    }
+    // a recording this device holds goes first (other bridges' lists merged in), then as said above
+    const versions = recordings(list).map(albumVersion).sort((a, b) =>
+      hereFirst(prefer, a, b) || b.lastPlayed - a.lastPlayed || LOSSLESS.has(b.ext) - LOSSLESS.has(a.ext) || b.size - a.size)
+    const v = versions[0]
     const artistId = slug(rep.artist) || 'unknown'
     const album = {
       kind: 'album',
@@ -286,28 +316,99 @@ function music (cat, tracks) {
       year: list.map(x => x.m.year).find(Boolean),
       genre: list.map(x => x.m.genre).find(Boolean),
       compilation: rep.comp,
-      discs: [...discs].sort((a, b) => a[0] - b[0]).map(([n, tracks]) => ({ n, tracks })),
+      versions,
+      discs: v.discs,
+      tracks: v.tracks,
+      dur: v.dur,
       refs: list.map(x => ({ h: x.e.h, i: x.i })),
       th: list.map(x => x.f.th).find(Boolean),
       added: minOf(list.map(x => x.e.added || 0)),
       ...play(list)
     }
-    album.tracks = album.discs.flatMap(d => d.tracks)
-    album.dur = album.tracks.reduce((s, t) => s + (t.dur || 0), 0) || undefined
+    album.unsure = albumUnsure(album, list)
     add(cat, 'album', album)
-    if (!artists.has(artistId)) artists.set(artistId, { kind: 'artist', id: artistId, name: rep.artist, sortTitle: sortTitle(rep.artist), albums: [], added: album.added, lastPlayed: 0 })
+    if (album.compilation) comps.push(album)
+    if (!artists.has(artistId)) artists.set(artistId, { kind: 'artist', id: artistId, name: rep.artist, sortTitle: sortTitle(rep.artist), albums: [], appearsOn: [], added: album.added, lastPlayed: 0 })
     const a = artists.get(artistId)
     a.albums.push(album)
     a.added = Math.min(a.added, album.added)
     a.lastPlayed = Math.max(a.lastPlayed, album.lastPlayed)
   }
+  // a compilation is also on the page of each artist who has albums of their own and a track on it
+  for (const al of comps) {
+    for (const k of new Set(al.tracks.map(t => slug(t.artist)).filter(Boolean))) {
+      const a = artists.get(k)
+      if (a && a.id !== al.artistId && !a.appearsOn.includes(al)) a.appearsOn.push(al)
+    }
+  }
   for (const a of artists.values()) {
-    a.albums.sort((x, y) => (x.year || 0) - (y.year || 0) || natural(x.sortTitle, y.sortTitle))
+    const order = (x, y) => (x.year || 0) - (y.year || 0) || natural(x.sortTitle, y.sortTitle)
+    a.albums.sort(order)
+    a.appearsOn.sort(order)
     a.th = a.albums.map(al => al.th).find(Boolean)
     a.albumIds = a.albums.map(al => al.id)
     cat.artists.push(a)
     cat.byId.set('artist:' + a.id, a)
   }
+}
+
+// One album's files -> its recordings: per torrent and folder (disc folders are part of it); a folder that
+// holds the album in two formats, each with several files, is two. Discs that came apart (disc 1 in one
+// torrent, disc 2 in another, in one format) are one recording again.
+function recordings (list) {
+  const units = new Map()
+  for (const x of list) push(units, x.e.h + '|' + albumHome(x.f.p), x)
+  const split = [...units.values()].flatMap(xs => {
+    const byExt = new Map()
+    for (const x of xs) push(byExt, extOf(x.f.p), x)
+    return byExt.size > 1 && [...byExt.values()].every(g => g.length > 1) ? [...byExt.values()] : [xs]
+  })
+  const out = []
+  for (const xs of split) {
+    const discs = new Set(xs.map(x => x.m.disc))
+    const joins = !discs.has(undefined) && out.find(g => g.numbered && g.ext === extOf(xs[0].f.p) && ![...discs].some(d => g.discs.has(d)))
+    if (joins) { joins.xs.push(...xs); for (const d of discs) joins.discs.add(d) } else out.push({ xs, discs, numbered: !discs.has(undefined), ext: extOf(xs[0].f.p) })
+  }
+  return out.map(g => g.xs)
+}
+const albumHome = p => {
+  const dirs = p.split('/'); dirs.pop()
+  while (dirs.length && (discNo(dirs[dirs.length - 1]) != null || /^bonus[\s._-]*(?:cd|dis[ck])?$/i.test(dirs[dirs.length - 1].trim()))) dirs.pop()
+  return dirs.join('/')
+}
+
+function albumVersion (xs) {
+  const discs = new Map()
+  const seen = new Set()
+  for (const x of [...xs].sort((a, b) => (a.m.track || 999) - (b.m.track || 999) || natural(a.f.p, b.f.p))) {
+    const d = x.m.disc || 1
+    const k = d + '~' + (x.m.track ?? '') + '~' + slug(x.m.title)
+    if (seen.has(k)) continue // the same track twice in one folder
+    seen.add(k)
+    push(discs, d, { ref: { h: x.e.h, i: x.i }, track: x.m.track, title: x.m.title, artist: x.m.artist, dur: x.m.dur, disc: d, th: x.f.th, size: x.f.l || 0 })
+  }
+  const ds = [...discs].sort((a, b) => a[0] - b[0]).map(([n, tracks]) => ({ n, tracks, dur: tracks.every(t => t.dur) ? tracks.reduce((s, t) => s + t.dur, 0) : undefined }))
+  const tracks = ds.flatMap(d => d.tracks)
+  return {
+    parts: tracks.map(t => t.ref),
+    discs: ds,
+    tracks,
+    ext: extOf(xs[0].f.p).toUpperCase(),
+    size: xs.reduce((s, x) => s + (x.f.l || 0), 0),
+    dur: tracks.reduce((s, t) => s + (t.dur || 0), 0) || undefined,
+    lastPlayed: play(xs).lastPlayed
+  }
+}
+
+// no-artist, singles, long (many large files on one disc, or hours of them: maybe a book)
+function albumUnsure (al, list) {
+  if (list.some(x => x.m.override)) return []
+  const out = []
+  if (al.artist === UNKNOWN_ARTIST) out.push('no-artist')
+  if (al.title === '[Singles]') out.push('singles')
+  const median = xs => { const s = xs.map(t => t.size).sort((a, b) => a - b); return s.length ? s[s.length >> 1] : 0 }
+  if (al.discs.some(d => d.tracks.length > LONG_TRACKS && median(d.tracks) > LONG_MEDIAN) || al.dur > LONG_SECONDS) out.push('long')
+  return out
 }
 function mostCommon (xs) {
   const n = new Map()
@@ -320,14 +421,14 @@ function mostCommon (xs) {
 // Chapters of one title by one author are one book, whatever torrent they came from. Each recording
 // (a torrent's folder, or one format in it) is a version: the book shows and resumes the one last
 // listened to, else the best. Chapters of two recordings are never mixed.
-function books (cat, chapters, lookup) {
+function books (cat, chapters, lookup, prefer) {
   const groups = new Map()
   for (const x of chapters) push(groups, x.m.bookId || refKey(x.e.h, x.i), x)
   for (const [id, list] of groups) {
     const units = new Map()
     for (const x of list) push(units, x.e.h + '|' + x.m.unit, x)
     const versions = [...units.values()].map(recording).sort((a, b) =>
-      b.lastPlayed - a.lastPlayed || (a.ext === 'OGG') - (b.ext === 'OGG') || (b.chapters.length > 1) - (a.chapters.length > 1) || b.size - a.size)
+      hereFirst(prefer, a, b) || b.lastPlayed - a.lastPlayed || (a.ext === 'OGG') - (b.ext === 'OGG') || (b.chapters.length > 1) - (a.chapters.length > 1) || b.size - a.size)
     const v = versions[0]
     const shown = list.find(x => x.e.h === v.parts[0].h && x.i === v.parts[0].i).m
     const first = k => shown[k] ?? list.find(x => x.m[k] != null)?.m[k]
