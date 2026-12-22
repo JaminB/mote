@@ -311,6 +311,18 @@ describe('catalog: merged with other bridges’ lists (sources.js)', () => {
     // without a preference the best copy leads, wherever it is
     expect(build(m.entries).shows[0].episodes[0].versions[0].parts[0].h).toBe('e'.repeat(40))
   })
+  it('an album here in MP3 and elsewhere in FLAC: the recording here leads, its tracks play', () => {
+    const local = [entry(['Ada Wren - Salt Roads (2015)/01 - Open.mp3', 'Ada Wren - Salt Roads (2015)/02 - Close.mp3'])]
+    const theirs = [remoteEntry({ infoHash: 'f'.repeat(40), name: 'Ada Wren - Salt Roads [FLAC]', files: ['01 - Open.flac', '02 - Close.flac'].map(f => ({ path: 'Ada Wren - Salt Roads [FLAC]/' + f, length: 30e6 })) })]
+    const m = merge({ local, remotes, listings: new Map([['r1', { entries: theirs }]]), status: online })
+    // without a preference the lossless copy elsewhere is the one shown
+    expect(build(m.entries).albums[0].tracks.every(t => t.ref.h === 'f'.repeat(40))).toBe(true)
+    const al = build(m.entries, { prefer: r => canAct(m.origin, r.h) }).albums
+    expect(al).toHaveLength(1)
+    expect(al[0].versions.map(v => v.ext)).toEqual(['MP3', 'FLAC'])
+    expect(al[0].tracks.every(t => t.ref.h === local[0].h)).toBe(true)
+    expect(itemOrigin(al[0], m.origin).here).toBe(true)
+  })
   it('a book here and on another bridge: the recording here leads, with its chapters, even against a fuller one', () => {
     const local = [entry([['Ada Quill - An Invented Tale/Ada Quill - An Invented Tale.m4b', 300e6]])]
     const theirs = [remoteEntry({

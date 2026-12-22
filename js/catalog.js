@@ -52,7 +52,7 @@ export function build (entries, opts = {}) {
   mergeUndated(showGroups, list => slug(list[0].m.show))
   for (const [id, list] of showGroups) add(cat, 'show', show(id, list, prefer))
   for (const x of extras) attachExtra(cat, x)
-  music(cat, tracks)
+  music(cat, tracks, prefer)
   books(cat, chapters, opts.info, prefer)
   collections(cat, movieGroups)
   art(cat)
@@ -284,7 +284,7 @@ export const LOSSLESS = new Set(['FLAC', 'ALAC', 'WAV', 'APE', 'AIFF', 'AIF', 'W
 const LONG_TRACKS = 30 // more files than this on one disc ...
 const LONG_MEDIAN = 10 * 1024 * 1024 // ... each this large, or ...
 const LONG_SECONDS = 5 * 3600 // ... this long in all, by the tags: more like a book than an album
-function music (cat, tracks) {
+function music (cat, tracks, prefer) {
   // Pass 1: one torrent's tracks of one album decide together whether it is a compilation
   // and whose album it is, so a guest artist on one track does not split the album.
   const folders = new Map()
@@ -301,8 +301,9 @@ function music (cat, tracks) {
   const comps = []
   for (const [id, list] of albums) {
     const rep = list[0]
+    // a recording this device holds goes first (other bridges' lists merged in), then as said above
     const versions = recordings(list).map(albumVersion).sort((a, b) =>
-      b.lastPlayed - a.lastPlayed || LOSSLESS.has(b.ext) - LOSSLESS.has(a.ext) || b.size - a.size)
+      hereFirst(prefer, a, b) || b.lastPlayed - a.lastPlayed || LOSSLESS.has(b.ext) - LOSSLESS.has(a.ext) || b.size - a.size)
     const v = versions[0]
     const artistId = slug(rep.artist) || 'unknown'
     const album = {
