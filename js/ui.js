@@ -69,6 +69,12 @@ export function toast (msg, kind = '') {
   document.getElementById('toasts').append(t)
   setTimeout(() => t.remove(), kind === 'bad' ? 7000 : 3800)
 }
+// Read by the same live region, never drawn: for a change the screen already shows.
+export function say (msg) {
+  const t = h('div', { class: 'sr' }, msg)
+  document.getElementById('toasts').append(t)
+  setTimeout(() => t.remove(), 3800)
+}
 
 const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]):not([type=hidden]), select:not([disabled]), textarea:not([disabled]), video[controls], [tabindex]:not([tabindex="-1"])'
 export const focusables = root => [...root.querySelectorAll(FOCUSABLE)].filter(el => !el.closest('[hidden]') && el.getClientRects().length)

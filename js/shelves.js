@@ -1,5 +1,6 @@
 // Shelves, sorting, filtering and play order over a built catalog. Pure.
-import { refOf, fileOrder, natural } from './catalog.js'
+import { refOf, fileOrder, natural, torrentItem } from './catalog.js'
+import { tileShape, gridShape } from './format.js'
 import { slug } from './naming.js'
 import { nextInSeries } from './books.js'
 
@@ -124,4 +125,20 @@ export function neighbors (cat, ref) {
   const list = playlist(cat, ref)
   const at = list.findIndex(r => r.h === ref.h && r.i === ref.i)
   return { prev: at > 0 ? list[at - 1] : null, next: at >= 0 && at < list.length - 1 ? list[at + 1] : null }
+}
+
+/**
+ * A shelf of a linked library's page: the torrents the catalog files as a film, show, album or book, each in its own
+ * shape (a poster, a square) in one grid of poster or square columns, as a home shelf mixes them; the rest apart, as
+ * wide tiles, so one torrent the catalog does not file never turns the others wide.
+ * -> { filed: [{ e, held, shape }], grid: 'poster' | 'sq' | 'wide' (none filed), loose: [e] }
+ */
+export function deviceShelf (cat, entries = []) {
+  const filed = []
+  const loose = []
+  for (const e of entries) {
+    const held = torrentItem(cat, e)
+    if (held) filed.push({ e, held, shape: tileShape(held.kind) }); else loose.push(e)
+  }
+  return { filed, grid: gridShape(filed.map(x => x.shape)), loose }
 }

@@ -417,7 +417,11 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   The audio dock and the full-screen player show a track's own cover, else its album's picture as the album page shows it
   (`dockPicture`), for every track. A film, show, album or book tile with no picture at all (another bridge's items, which are
   never looked up, or nothing found) shows a cover set from its title by CSS (`madeCover` in `format.js`, its tile colour):
-  nothing is fetched or stored for it.
+  nothing is fetched or stored for it. So does the picture on its own page (16:9 for a film or a show, square for an album
+  or a book), and a linked library's page (`#/devices/<id>`) draws its torrents as the films, shows, albums and books they
+  are (`torrentItem` in `catalog.js`, from the catalog of everything whatever the scope switch shows): posters and squares
+  with their pictures or that cover, the torrent's name below (`deviceShelf` in `shelves.js`); torrents it does not file go
+  below them as wide tiles.
   Film and show tiles (movies, shows, collections, search, home shelves and continue) are 2:3 poster tiles (`tileShape` /
   `gridShape` in `format.js`); a frame or cover is cropped into that box. A home shelf mixing them with albums or books
   puts the squares in the poster columns. Run at 1280 and 390 px (three columns) in headless Chrome only.
@@ -575,7 +579,11 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   (`#/plugins`, `#/bridge`, `#/bridges`, `#/on/<id>`) still open and are rewritten in place. The scope switch beside
   the wordmark (and "show only this library" on a device) is the library filter of `js/sources.js` above
   (`librarySources()` / `setLibraryFilter()`), in memory only. An item's page the chosen library does not hold says "Not in
-  <library>." with **show everything**, which clears the filter and stays on the item (`missingModel`). Run in headless Chrome only, against a stand-in bridge in Node with invented
+  <library>." with **show everything**, which clears the filter and stays on the item (`missingModel`), under the item's
+  own title and line when this device or any linked library holds it (`missingHeading` in `labels.js`), the kind's word only
+  when nothing does. A change of scope is told to screen readers only where the switch is drawn (`scopeNotice`): its label
+  and the device tiles already show it, and a toast there covered the next tile's link on a phone. Toasts other than errors take no
+  presses (what is under one gets them). Run in headless Chrome only, against a stand-in bridge in Node with invented
   libraries and a test plugin, at 1280 and 390 px; never with a real bridge, a real linked library, or a phone.
 * Bridges nearby (`nearby.rs`, `js/nearby.js`, `js/qr.js`): unit-tested, ask → allow → sealed list in process on 127.0.0.1, and the
   page in headless Chrome against a fake bridge. Never run: any of it between two real bridges or on a real

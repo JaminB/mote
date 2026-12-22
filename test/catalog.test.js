@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { build, find, refOf, defaultRef, collectionName, episodeOrder, applyOverride, UNKNOWN_SHOW, trackLengths, lengthOf } from '../js/catalog.js'
+import { build, find, findIn, torrentItem, refOf, defaultRef, collectionName, episodeOrder, applyOverride, UNKNOWN_SHOW, trackLengths, lengthOf } from '../js/catalog.js'
 import { albumLine, albumVersionLine, discLabel } from '../js/labels.js'
 import { sortTitle, slug } from '../js/naming.js'
 import { entry, GB } from './fixtures.js'
@@ -341,6 +341,54 @@ describe('catalog: merged with other bridges’ lists (sources.js)', () => {
     expect(b.versions[0].parts[0].h).toBe(local[0].h)
     expect(b.chapters.every(c => c.ref.h === local[0].h)).toBe(true)
     expect(itemOrigin(b, m.origin).here).toBe(true)
+  })
+
+  // a library chosen in the scope switch: what it hides is still known to the whole catalog
+  const mixed = () => {
+    const local = [entry([['Quill Harbour (2011) 1080p.mkv', 2 * GB]], { added: 5000 })]
+    const theirs = [
+      remoteEntry({ infoHash: 'a'.repeat(40), name: 'Tamsin Vale - Glass Orchard (2020)', files: ['01 - Seed.flac', '02 - Root.flac'].map(f => ({ path: 'Tamsin Vale - Glass Orchard (2020)/' + f, length: 30e6 })) }),
+      remoteEntry({ infoHash: 'b'.repeat(40), name: 'Pell Garrow - The Tin Lantern (Unabridged)', files: Array.from({ length: 4 }, (_, i) => ({ path: `Pell Garrow - The Tin Lantern/The Tin Lantern - Part 0${i + 1} of 04.mp3`, length: 31e6 })) }),
+      remoteEntry({ infoHash: 'c'.repeat(40), name: 'Brindle Court S01', files: [1, 2].map(i => ({ path: `Brindle Court S01/Brindle Court - S01E0${i}.mkv`, length: GB })) }),
+      remoteEntry({ infoHash: 'd'.repeat(40), name: 'notes', files: [{ path: 'notes/readme.pdf', length: 4000 }] })
+    ]
+    const listings = new Map([['r1', { entries: theirs }]])
+    const whole = merge({ local, remotes, listings, status: online })
+    const only = merge({ local, remotes, listings, status: online, filter: 'r1' })
+    return { local, theirs, whole: build(whole.entries), only: build(only.entries), here: build(local) }
+  }
+  it('findIn: the first catalog that knows the item', () => {
+    const { here, only, whole } = mixed()
+    // the film only this device has is hidden by the choice of r1, known to the library and to the whole
+    expect(find(only, 'movie', 'quill-harbour~2011')).toBeNull()
+    expect(findIn([here, whole], 'movie', 'quill-harbour~2011')).toBe(find(here, 'movie', 'quill-harbour~2011'))
+    // an album and a book only the other library has: known to the whole catalog only
+    const al = whole.albums.find(x => x.title === 'Glass Orchard')
+    expect(findIn([here, whole], 'album', al.id)).toBe(al)
+    const book = whole.books.find(x => x.title === 'The Tin Lantern')
+    expect(findIn([null, here, whole], 'book', book.id)).toBe(book)
+    expect(findIn([here, whole], 'artist', whole.artists.find(a => a.name === 'Tamsin Vale').id).name).toBe('Tamsin Vale')
+    expect(findIn([here, whole], 'show', 'no-such-show')).toBeNull()
+    expect(findIn([], 'movie', 'x')).toBeNull()
+  })
+  it('torrentItem: the film, show, album or book a torrent holds', () => {
+    const { local, theirs, whole } = mixed()
+    expect(torrentItem(whole, local[0])).toMatchObject({ kind: 'movie', item: { title: 'Quill Harbour', year: 2011 } })
+    expect(torrentItem(whole, theirs[0])).toMatchObject({ kind: 'album', item: { title: 'Glass Orchard', artist: 'Tamsin Vale' } })
+    expect(torrentItem(whole, theirs[1])).toMatchObject({ kind: 'book', item: { title: 'The Tin Lantern' } })
+    // an episode gives its show
+    expect(torrentItem(whole, theirs[2])).toMatchObject({ kind: 'show', item: { title: 'Brindle Court' } })
+    // nothing the catalog files as one of those, or no catalog, or no files
+    expect(torrentItem(whole, theirs[3])).toBeNull()
+    expect(torrentItem(null, theirs[0])).toBeNull()
+    expect(torrentItem(whole, { h: 'e'.repeat(40) })).toBeNull()
+    expect(torrentItem(whole, null)).toBeNull()
+  })
+  it('torrentItem skips an extra or a loose file before the film', () => {
+    const e = entry([['Wren Hollow (2004)/Extras/Trailer.mkv', GB / 4], ['Wren Hollow (2004)/Wren Hollow (2004).mkv', 3 * GB]])
+    const cat = build([e])
+    expect(refOf(cat, e.h, 0).kind).toBe('extra')
+    expect(torrentItem(cat, e)).toMatchObject({ kind: 'movie', item: { title: 'Wren Hollow' } })
   })
 })
 

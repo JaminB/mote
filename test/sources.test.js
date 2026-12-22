@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   ALL, HERE, MERGE_LIMITS, counts, normalFilter, merge, sourceList, anyListed, findRemote, itemOrigin, badgeOf, canAct,
-  sameKeys, sameRemote, addedMs, mergeHits, ownShow
+  sameKeys, sameRemote, addedMs, mergeHits, ownShow, listsSig
 } from '../js/sources.js'
 import { checkListing, entryOf } from '../js/remotes.js'
 
@@ -233,5 +233,26 @@ describe('sources: ownShow', () => {
     expect(ownShow(merged, undefined)).toBe(merged)
     expect(ownShow(merged, null)).toBe(merged)
     expect(ownShow(merged, { ...local, episodes: [] })).toBe(merged)
+  })
+})
+
+describe('listsSig: when a merge is stale', () => {
+  const remotes = [{ id: 'a1' }, { id: 'b2' }]
+  const l1 = { entries: [] }
+  const l2 = { entries: [] }
+  const ids = new Map([[l1, 1], [l2, 2]])
+  const idOf = l => ids.get(l) || 0
+  const sig = (status, listings) => listsSig(remotes, new Map(status), new Map(listings), idOf)
+  it('each bridge: its state and which list it has', () => {
+    expect(sig([['a1', 'online']], [['a1', l1]])).toBe('a1=online#1,b2=#0')
+    // a list replaced, a state changed, a bridge gone: another string
+    expect(sig([['a1', 'online']], [['a1', l2]])).not.toBe(sig([['a1', 'online']], [['a1', l1]]))
+    expect(sig([['a1', 'offline']], [['a1', l1]])).not.toBe(sig([['a1', 'online']], [['a1', l1]]))
+    expect(listsSig([remotes[0]], new Map([['a1', 'online']]), new Map([['a1', l1]]), idOf)).toBe('a1=online#1')
+  })
+  it('nothing linked, or nothing passed', () => {
+    expect(listsSig([])).toBe('')
+    expect(listsSig()).toBe('')
+    expect(listsSig(remotes)).toBe('a1=#0,b2=#0')
   })
 })

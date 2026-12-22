@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { pivotRow, appsModel, appsLanding, subnavFor, scopeModel, scopeApplies, scopeSaid, missingModel, placeRows, rovingIndex, ALL, HERE, PIVOT_MAX, NAV_TEXT } from '../js/nav.js'
+import { pivotRow, appsModel, appsLanding, subnavFor, scopeModel, scopeApplies, scopeSaid, scopeNotice, missingModel, placeRows, rovingIndex, ALL, HERE, PIVOT_MAX, NAV_TEXT } from '../js/nav.js'
 import { parseRoute, pivotOf } from '../js/routes.js'
 import { validateManifest } from '../js/plugin-manifest.js'
 import { sourceList } from '../js/sources.js'
@@ -160,6 +160,17 @@ describe('scopeModel: the switch beside the wordmark', () => {
     expect(scopeSaid(sources(), HERE)).toBe('Showing only this device')
     expect(scopeSaid(sources(), 'deadbeef')).toBe('Showing everything')
     expect(scopeSaid()).toBe('Showing everything')
+  })
+  it('where the switch is drawn its label says it: no toast to cover the next tile', () => {
+    // a device tile's "show only this library" goes home; the scope menu stays where it is
+    for (const v of ['home', 'movies', 'movie', 'collection', 'shows', 'show', 'music', 'artist', 'album', 'audiobooks', 'book', 'search', 'bridges', 'on']) {
+      expect(scopeNotice(sources(), 'a1b2c3d4', v)).toEqual({ text: 'Showing only living room', toast: false })
+    }
+    expect(scopeNotice(sources(), ALL, 'bridges')).toEqual({ text: 'Showing everything', toast: false })
+    // a view without the switch has nothing else that shows the change
+    expect(scopeNotice(sources(), HERE, 'files')).toEqual({ text: 'Showing only this device', toast: true })
+    expect(scopeNotice(sources(), ALL, 'settings').toast).toBe(true)
+    expect(scopeNotice(undefined, undefined, undefined)).toEqual({ text: 'Showing everything', toast: true })
   })
   it('an item\'s page with a library chosen: hidden by the choice, one press shows everything', () => {
     expect(missingModel(sources(), ALL)).toEqual({ text: 'Not in the library.', action: null })

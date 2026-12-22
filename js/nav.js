@@ -147,6 +147,16 @@ export function scopeSaid (sources = [], filter) {
 }
 
 /**
+ * How a change of scope is told, on the view shown after it. Where the switch is drawn its label already says
+ * it (and the device tiles say "showing only"), so the words go to screen readers alone: a toast there only
+ * covers what is under it (the next tile's "show only this library" on a phone). Elsewhere it is a toast.
+ * -> { text, toast }
+ */
+export function scopeNotice (sources = [], filter, view) {
+  return { text: scopeSaid(sources, filter), toast: !scopeApplies(view) }
+}
+
+/**
  * What an item's page (a film, show, collection, artist, album or book) says when the item is not among what is
  * shown. With a library chosen in the scope switch it may only be hidden by that choice, so the page names the
  * library and offers to show everything (and stays on the item). -> { text, action: { k, label, filter } | null }
