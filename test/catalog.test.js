@@ -471,3 +471,24 @@ describe('catalog: album versions, doubts, appears on', () => {
     expect(find(cat, 'artist', 'various-artists').appearsOn).toEqual([])
   })
 })
+
+describe('a book\'s details: its own, or what was looked up, as the user chose', () => {
+  const book = ov => entry([['Jane Austen - Emma/01 - Chapter 1.mp3', 9e6], ['Jane Austen - Emma/02 - Chapter 2.mp3', 9e6]], {
+    x: { 0: { th: 'own', year: 1990, album: 'Emma', artist: 'Jane Austen' }, 1: { album: 'Emma', artist: 'Jane Austen' } },
+    ov: { 0: { type: 'chapter', ...ov }, 1: { type: 'chapter', ...ov } }
+  })
+  const info = { year: 1815, author: 'J. Austen', th: 'looked', summary: 'S' }
+  const of = ov => build([book(ov)], { info: () => info }).books[0]
+  it('without a choice: its own author and cover, the year it was first published', () => {
+    expect(of({})).toMatchObject({ author: 'Jane Austen', year: 1815, th: 'own', pic: { own: 'own', looked: 'looked' }, ownFields: { author: 'Jane Austen', year: 1990 } })
+    expect(of({}).use).toBeUndefined()
+  })
+  it('use looked: the looked-up author and cover first; use own: its own year too', () => {
+    expect(of({ use: 'looked' })).toMatchObject({ author: 'J. Austen', year: 1815, th: 'looked', use: 'looked' })
+    expect(of({ use: 'own' })).toMatchObject({ author: 'Jane Austen', year: 1990, th: 'own', use: 'own' })
+    expect(build([book({ use: 'own' })], { info: () => ({ year: 1815 }) }).books[0]).toMatchObject({ year: 1990 })
+  })
+  it('an edit wins whatever was chosen', () => {
+    expect(of({ use: 'looked', author: 'Someone Else', year: 2001 })).toMatchObject({ author: 'Someone Else', year: 2001 })
+  })
+})

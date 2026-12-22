@@ -6,15 +6,19 @@
 //   detail  IndexedDB (detail.js): full file lists and thumbnails, read when something is opened.
 //
 // Index document (format 3), one per torrent:
-//   { h, u, n, size, tr, added, opened, pos?, w?, ov?, fc?, mf?, nm?, t?, fb? }
+//   { h, u, n, size, tr, added, opened, pos?, w?, ov?, fc?, mf?, nm?, t?, tc?, fb? }
 //   u    last-updated stamp (docs.js says when it moves); tombstones are { h, u, x: 1 }
 //   fc   number of files in the torrent (absent: no file list yet)
 //   mf   the media files the catalog places: [[idx, path, length, x?], ...]; samples and every
 //        other file (subtitles, artwork, nfo...) live only in the detail tier
 //   nm   counts of the files left out of mf, by kind, so the torrent is still described right
 //   t    [torrent has a picture (0/1), ...file indexes with a picture]: local to this browser
+//   tc   [...file indexes whose picture is the file's own cover (embedded, attached, a poster.jpg beside it)],
+//        sorted: local to this browser. Absent: not known, taken for a frame captured while it played
 //   fb   the full file list is backed up to the bridge (sync.js): local to this browser
 //   pos[idx] = [t, d, at]  resume point   w[idx] = at  watched   ov[idx] = manual identify
+//   ov[idx].use  'own' | 'looked': which side's picture and words go first (a choice, not an identify:
+//        { use } alone sets no type and settles no doubt)
 //   x    what tags and playback taught: title, artist, album, ..., dur, w, h, tg (1: read by the old tag
 //        reader; 2: read by peek.js, complete, whatever it found)
 // `added`/`opened`/`u` are milliseconds, `at` unix seconds. Collections are the document `_cols`.
@@ -52,6 +56,7 @@ const V1_TAGGED = ['title', 'artist', 'album', 'albumArtist', 'track', 'year', '
 const OV_KEYS = ['type', 'title', 'year', 'show', 'season', 'episode', 'edition', 'author', 'series', 'seriesIndex', 'narrator', 'artist', 'album']
 const BOOK_OPTIONAL = ['author', 'series', 'seriesIndex', 'narrator', 'year']
 const OV_TYPES = new Set(['movie', 'episode', 'extra', 'track', 'chapter', 'other'])
+const USES = new Set(['own', 'looked'])
 const HEX40 = /^[0-9a-f]{40}$/
 const MAX_PREFS = 32
 const PREF_TYPES = new Set(['string', 'number', 'boolean'])
@@ -234,7 +239,7 @@ function books (e, list, indexOf, md) {
 
 function hydrate (doc, full = null) {
   // a copy: memory is edited in place (pos, w, ov), the stored document must not change with it
-  const { mf, fc, t, ...rest } = structuredClone(doc)
+  const { mf, fc, t, tc, ...rest } = structuredClone(doc)
   const e = rest
   if ('pa' in e) { const pa = annotationsOf(e.pa); if (pa) e.pa = pa; else delete e.pa } // from another browser: same rules
   if (fc != null || mf) {
@@ -255,6 +260,9 @@ function hydrate (doc, full = null) {
     const tx = []
     for (const i of t.slice(1)) { if (e.files?.[i]) e.files[i].th = thumbKey(e.h, i); else if (Number.isInteger(i) && i >= 0 && i < (e.files?.length ?? 0)) tx.push(i) }
     if (tx.length) e.tx = tx
+    // covers: only files that still have a picture
+    const own = Array.isArray(tc) ? [...new Set(tc)].filter(i => Number.isInteger(i) && t.slice(1).includes(i)).sort((a, b) => a - b) : []
+    if (own.length) e.tc = own
   }
   derive(e)
   return e
@@ -266,11 +274,11 @@ function nonMedia (files) {
   return c
 }
 
-const DERIVED = ['files', 'partial', 'cls', 'th', 'nm', 'tx']
+const DERIVED = ['files', 'partial', 'cls', 'th', 'nm', 'tx', 'tc']
 const omit = (o, keys) => { const r = { ...o }; for (const k of keys) delete r[k]; return r }
 
 function dehydrate (e) {
-  const { files, partial, th, nm, tx } = e
+  const { files, partial, th, nm, tx, tc } = e
   const d = structuredClone(omit(e, DERIVED)) // see hydrate: never share maps with memory
   if (files) {
     d.fc = files.length
@@ -285,6 +293,8 @@ function dehydrate (e) {
   if (partial && tx) pics.push(...tx.filter(i => !pics.includes(i)))
   pics.sort((a, b) => a - b)
   if (th || pics.length) d.t = [th ? 1 : 0, ...pics]
+  const covers = (tc || []).filter(i => pics.includes(i))
+  if (covers.length) d.tc = covers
   for (const k of ['pos', 'w', 'ov', 'pa']) if (d[k] && !Object.keys(d[k]).length) delete d[k]
   for (const k of Object.keys(d)) if (d[k] === undefined || d[k] === null) delete d[k]
   return d
@@ -624,7 +634,7 @@ async function writeLegacy () {
 async function shedArt () {
   const oldest = [...items.values()].filter(e => e.th || e.tx || e.files?.some(f => f?.th)).sort((a, b) => (a.opened || 0) - (b.opened || 0))[0]
   if (!oldest) return false
-  delete oldest.th; delete oldest.tx
+  delete oldest.th; delete oldest.tx; delete oldest.tc
   oldest.files?.forEach(f => { if (f) delete f.th })
   await detail.dropArt(oldest.h)
   dirty.add(oldest.h)
@@ -638,6 +648,8 @@ export const get = h => items.get(h)
 export const has = h => items.has(h)
 /** Does this browser hold any picture for the torrent? */
 export const hasArt = h => { const e = items.get(h); return !!(e && (e.th || e.tx?.length || e.files?.some(f => f?.th))) }
+/** Is this file's picture its own cover (embedded, attached, a poster.jpg beside it), not a frame? false when not known. */
+export const isCover = (h, i) => !!items.get(h)?.tc?.includes(i)
 /** The stamp of an entry or its tombstone (undo compares it with the one an import left). */
 export const stampOf = h => items.get(h)?.u ?? tombs.get(h)?.u
 /** What a v2 entry (one from a file) is: the catalog's kind, or 'other'. */
@@ -792,7 +804,9 @@ export function learn (h, idx, patch) {
 }
 
 // idx null: the torrent's own picture. A file's picture also becomes the torrent's if it has none.
-export function setThumb (h, idx, dataUrl) {
+// cover: the picture is the file's own cover (its tags, an attachment, a poster.jpg beside it), not a frame
+// captured while it played; only this browser knows it (tc), and a frame taken later replaces it as a frame.
+export function setThumb (h, idx, dataUrl, { cover = false } = {}) {
   const e = items.get(h)
   if (!e || !dataUrl) return
   if (idx == null) { detail.putThumb(h, null, dataUrl); e.th = h } else {
@@ -800,6 +814,9 @@ export function setThumb (h, idx, dataUrl) {
     if (!f) return
     detail.putThumb(h, idx, dataUrl)
     f.th = thumbKey(h, idx)
+    const tc = (e.tc || []).filter(i => i !== idx)
+    if (cover) tc.push(idx)
+    if (tc.length) e.tc = tc.sort((a, b) => a - b); else delete e.tc
     if (!e.th) { detail.putThumb(h, null, dataUrl); e.th = h }
   }
   changed(h)
@@ -834,15 +851,34 @@ export function setWatched (h, idx, on) {
 }
 
 export const setOverride = (h, idx, ov) => setOverrides([{ h, i: idx }], ov)
-// The same choice for many files (every chapter of a book), each torrent derived and saved once.
+// The same choice for many files (every chapter of a book), each torrent derived and saved once. An edit, a
+// reset or "fine as is" that says nothing of `use` keeps the source chosen before.
 export function setOverrides (refs, ov) {
   const touched = new Set()
   const clean = cleanOverride(ov)
   for (const { h, i } of refs) {
     const e = items.get(h); if (!e?.files?.[i]) continue
     e.ov = e.ov || {}
-    if (clean) e.ov[i] = { ...clean }
+    const use = e.ov[i]?.use
+    const next = clean ? { ...clean } : {}
+    if (!next.use && use) next.use = use
+    if (Object.keys(next).length) e.ov[i] = next
     else delete e.ov[i]
+    touched.add(e)
+  }
+  for (const e of touched) { derive(e); changed(e.h) }
+}
+/**
+ * Which side an item's picture and words come from first: 'own' (its files, tags, a source's metadata) or
+ * 'looked' (what a lookup found); null forgets the choice. Only `use` changes: the identify stays as it is.
+ */
+export function setSource (refs, use) {
+  const touched = new Set()
+  for (const { h, i } of refs) {
+    const e = items.get(h); if (!e?.files?.[i]) continue
+    const cur = { ...e.ov?.[i] }
+    if (USES.has(use)) cur.use = use; else delete cur.use
+    if (Object.keys(cur).length) { e.ov = e.ov || {}; e.ov[i] = cur } else if (e.ov) delete e.ov[i]
     touched.add(e)
   }
   for (const e of touched) { derive(e); changed(e.h) }
@@ -861,10 +897,16 @@ export function mergeOverrides (refs, patch) {
   for (const e of touched) { derive(e); changed(e.h) }
   return touched.size
 }
-/** One file's manual identify, reduced to the keys and types the page knows; null when it is none. */
+/**
+ * One file's manual identify, reduced to the keys and types the page knows; null when it is none. A source
+ * choice (`use`) is kept, and alone, without a type, it is { use } and nothing else.
+ */
 export function cleanOverride (ov) {
-  if (!isObj(ov) || !OV_TYPES.has(ov.type)) return null
+  if (!isObj(ov)) return null
+  const use = USES.has(ov.use) ? ov.use : undefined
+  if (!OV_TYPES.has(ov.type)) return use ? { use } : null
   const clean = {}
+  if (use) clean.use = use
   for (const k of OV_KEYS) if (ov[k] != null && ov[k] !== '' && (typeof ov[k] === 'string' || finite(ov[k]))) clean[k] = ov[k]
   // of a book, an emptied field is an answer too ("in no series"): kept as ''
   if (ov.type === 'chapter') for (const k of BOOK_OPTIONAL) if (ov[k] === '') clean[k] = ''
@@ -924,6 +966,9 @@ function keepArtFlags (cur, e) {
   const n = e.files?.length ?? 0
   const idx = new Set([...(cur.files || []).map((f, i) => f?.th ? i : -1), ...(cur.tx || [])].filter(i => i >= 0 && i < n))
   for (const i of idx) e.files[i].th = thumbKey(e.h, i)
+  // the same pictures, so the same covers
+  const tc = (cur.tc || []).filter(i => idx.has(i))
+  if (tc.length) e.tc = tc
 }
 
 /**

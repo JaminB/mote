@@ -471,7 +471,7 @@ export function markBooks (files, { name = '', md = null, hash = '' } = {}) {
         if (b.kbps) m.kbps = b.kbps
         if (b.year) m.year = +b.year; else if (f.ov?.year === '') delete m.year
         if (f.ov?.type === 'chapter') m.override = true
-        if (f.ov?.type === 'chapter' && Object.keys(f.ov).length === 1) m.asIs = true; else delete m.asIs
+        if (f.ov?.type === 'chapter' && Object.keys(f.ov).filter(k => k !== 'use').length === 1) m.asIs = true; else delete m.asIs
         if (unsure.length) m.unsure = unsure; else delete m.unsure
       }
   }

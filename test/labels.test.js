@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { build } from '../js/catalog.js'
 import {
   movieLine, movieTileLine, versionLine, episodeCode, episodeTitle, seasonLabel, showLine, showTileLine, tileYear, defaultSeason,
-  deckLine, albumLine, trackArtist, subLabel, listState, EXTRA_LABEL, SORT_LABEL, bookLine, missingHeading
+  deckLine, albumLine, trackArtist, subLabel, listState, EXTRA_LABEL, SORT_LABEL, bookLine, missingHeading, lineItem
 } from '../js/labels.js'
 import { entry } from './fixtures.js'
 
@@ -21,6 +21,17 @@ describe('movie lines', () => {
     expect(movieTileLine({ ...one, info: { year: 1931 } })).toBe('2024 · 2160p')
     expect(tileYear(null)).toBeUndefined()
     expect(tileYear({ info: {} })).toBeUndefined()
+  })
+  it('the looked-up year first when the user chose what was looked up, unless they typed the year', () => {
+    expect(tileYear({ year: 2024, info: { year: 2023 }, use: 'looked' })).toBe(2023)
+    expect(tileYear({ year: 2024, info: {}, use: 'looked' })).toBe(2024)
+    expect(tileYear({ year: 2024, info: { year: 2023 }, use: 'looked', yearSaid: true })).toBe(2024)
+    expect(tileYear({ year: 2024, info: { year: 2023 }, use: 'own' })).toBe(2024)
+    expect(movieTileLine({ ...one, use: 'looked', info: { year: 2023 } })).toBe('2023 · 2160p')
+    // the page's line too, and only then
+    expect(movieLine(lineItem({ ...one, use: 'looked', info: { year: 2023 } }))).toBe('2023 · 2h 46m · 2160p WEB-DL HDR10')
+    expect(lineItem(one)).toBe(one)
+    expect(lineItem({ ...one, use: 'own', info: { year: 2023 } }).year).toBe(2024)
   })
   it('version line drops a label that repeats the resolution', () => {
     expect(versionLine(two.versions[0])).toBe('2160p')
@@ -96,9 +107,10 @@ describe('listState', () => {
     expect(listState('movies', { f: 'unwatched', sort: 'year' })).toMatchObject({ tab: 'unwatched', sort: 'year' })
     expect(listState('movies', { f: 'bogus', sort: 'bogus' })).toMatchObject({ tab: 'all', sort: 'title' })
     expect(listState('shows', { sort: 'year' }).sort).toBe('title') // shows have no year sort
-    expect(listState('music', { f: 'albums' })).toMatchObject({ tab: 'albums', tabs: ['artists', 'albums', 'look'] })
+    expect(listState('music', { f: 'albums' })).toMatchObject({ tab: 'albums', tabs: ['artists', 'albums', 'look', 'nf'] })
     expect(listState('movies', { f: 'look' }).tab).toBe('look')
     expect(listState('shows', { f: 'look' }).tab).toBe('look')
+    for (const v of ['movies', 'shows', 'music', 'audiobooks']) expect(listState(v, { f: 'nf' }).tab).toBe('nf') // no details
     expect(listState('home')).toMatchObject({ tab: 'all', sort: 'title' })
   })
 })

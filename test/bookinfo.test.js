@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import {
-  titleKey, samePerson, searchUrl, appleUrl, coverUrl, pickWork, readWork, pickApple, cleanSummary, recordOf, wantsInfo, createBookInfo, httpGet, INFO_LIMITS, RETRY_MISS, RETRY_PART
+  titleKey, samePerson, searchUrl, appleUrl, coverUrl, pickWork, readWork, pickApple, cleanSummary, recordOf, wantsInfo, needsCover, createBookInfo, httpGet, INFO_LIMITS, RETRY_MISS, RETRY_PART
 } from '../js/bookinfo.js'
 
 const doc = (title, author, o = {}) => ({ key: '/works/OL1W', title, author_name: [author], first_publish_year: 1965, edition_count: 50, cover_i: 7, ...o })
@@ -279,5 +279,124 @@ describe('book info: looking up', () => {
     await expect(httpGet('https://x.y/', answer(200, '{}', { 'content-length': '50' }), small)).rejects.toThrow('too long')
     await expect(httpGet('https://x.y/', answer(200, '{"a":12345}'), small)).rejects.toThrow('too long')
     await expect(httpGet('https://x.y/', answer(200, '<html>'))).rejects.toThrow()
+  })
+})
+
+describe('book info: looking up again', () => {
+  const memory = (init = []) => { const m = new Map(init); return { m, get: async k => m.get(k), put: async (k, v) => { m.set(k, v) }, del: async k => { m.delete(k) }, keys: async () => [...m.keys()] } }
+  const book = (id, o = {}) => ({ id, title: 'Dune', author: 'Frank Herbert', th: 'pic', ...o })
+  const ok = json => ({ status: 200, json })
+  const site = ({ work = { description: LONG }, docs = [doc('Dune', 'Frank Herbert')], apple = { results: [] } } = {}) => vi.fn(async url => ok(url.includes('/search.json') ? { docs } : url.includes('itunes') ? apple : work))
+  const T = 1e12
+  const make = o => createBookInfo({ sleep: async () => {}, now: () => T, ...o })
+
+  it('asks again now a miss, a record left incomplete, and a failure of this visit; a press says how it went', async () => {
+    const store = memory([['a', { v: 1, at: T - 2 * 86400e3, miss: 1 }], ['b', { v: 1, at: T - 1000, title: 'Dune', author: 'Frank Herbert', year: 1965, part: 1, from: 'openlibrary' }]])
+    const get = site(); const onSettle = vi.fn()
+    const info = make({ get, store, onSettle })
+    await info.load()
+    expect(info.state(book('a'))).toBe('miss')
+    expect(info.state(book('b'))).toBe('part')
+    expect(info.state(book('c'))).toBe('queued') // before the first want: about to be asked
+    await info.want([book('a'), book('b')])
+    expect(get).not.toHaveBeenCalled()
+    expect(info.missing([book('a'), book('b')]).map(b => b.id)).toEqual(['a', 'b'])
+    const r = info.again([book('a'), book('b')])
+    expect(r).toMatchObject({ queued: 2, left: 0 })
+    expect(info.forced()).toBe(2) // one waiting, one being asked
+    expect(info.state(book('a'))).toBe('queued')
+    expect(info.missing([book('a'), book('b')]).map(b => b.id)).toEqual(['a', 'b']) // listed, saying so, until they settle
+    await r.done
+    expect(info.get('a')).toMatchObject({ summary: LONG })
+    expect(info.get('b').part).toBeUndefined()
+    expect(onSettle.mock.calls).toEqual([['a'], ['b']])
+    expect(info.state(book('a'))).toBe('found')
+    expect(info.missing([book('a'), book('b')])).toEqual([])
+    expect(info.state(book('a', { th: null }))).toBe('nopic') // Open Library's cover was not fetched for it
+    const broken = vi.fn(async () => ({ status: 500, json: null }))
+    const bad = make({ get: broken, onSettle })
+    await bad.want([book('x')])
+    expect(bad.state(book('x'))).toBe('failed')
+    await bad.again([book('x')]).done
+    expect(broken).toHaveBeenCalledTimes(2)
+  })
+  it('nobody knows it now: a good record found before stays', async () => {
+    const store = memory([['a', { v: 1, at: T - 1000, title: 'Dune', author: 'Frank Herbert', year: 1965, summary: LONG, from: 'openlibrary' }]])
+    const info = make({ get: site({ docs: [] }), store })
+    await info.load()
+    await info.again([book('a')]).done
+    expect(info.get('a')).toMatchObject({ summary: LONG, at: T })
+  })
+  it('past the cap only books asked for again go on, uncounted; at most limits.again a press', async () => {
+    const get = vi.fn(async () => ok({ docs: [] }))
+    const info = make({ get, limits: { ...INFO_LIMITS, perVisit: 2 } })
+    const many = Array.from({ length: 4 }, (_, i) => book('b' + i, { title: 'Book ' + i }))
+    await info.want(many)
+    expect(info.size).toBe(2)
+    expect(info.state(many[3])).toBe('queued')
+    const r = info.again([book('x', { title: 'Extra' }), book('y', { title: 'Other' }), book('z', { title: 'Third' })], { limit: 2 })
+    expect([r.queued, r.left]).toEqual([2, 1])
+    await r.done
+    expect(info.size).toBe(2) // the regular ones still wait for the next visit
+    expect(info.forced()).toBe(0)
+    expect(INFO_LIMITS.again).toBe(200)
+  })
+  it('refuses a book without a title, one already asked for again, and sends nothing while off', async () => {
+    const get = site()
+    const info = make({ get, enabled: () => false })
+    expect(info.again([book('n', { title: '!!!' })]).queued).toBe(0)
+    const r = info.again([book('a'), book('a')])
+    expect(r.queued).toBe(1)
+    expect(info.again([book('a')]).queued).toBe(0)
+    await r.done
+    expect(get).not.toHaveBeenCalled()
+    expect(info.size).toBe(1)
+    expect(info.state(book('full', { about: { summary: LONG }, year: 1965 }))).toBe('none')
+  })
+  it('three failures in a row stop the visit; a press goes on, and a busy site is still waited for', async () => {
+    let n = 0
+    const get = vi.fn(async () => (++n <= INFO_LIMITS.failures ? { status: 500, json: null } : ok({ docs: [] })))
+    const info = make({ get })
+    const many = Array.from({ length: 4 }, (_, i) => book('b' + i, { title: 'Book ' + i }))
+    await info.want(many)
+    expect(get).toHaveBeenCalledTimes(INFO_LIMITS.failures)
+    await info.again([many[0]]).done
+    expect(get.mock.calls.length).toBeGreaterThan(INFO_LIMITS.failures)
+    let m = 0
+    const sleep = vi.fn(async () => {})
+    const busy = make({ get: vi.fn(async () => (++m === 1 ? { status: 429, json: null } : ok({ docs: [] }))), sleep })
+    await busy.again([book('a')]).done
+    expect(sleep).toHaveBeenCalledWith(INFO_LIMITS.busyMs)
+  })
+})
+
+describe('book info: a book whose user chose what was looked up', () => {
+  const memory = (init = []) => { const m = new Map(init); return { m, get: async k => m.get(k), put: async (k, v) => { m.set(k, v) }, del: async k => { m.delete(k) }, keys: async () => [...m.keys()] } }
+  const ok = json => ({ status: 200, json })
+  const site = () => vi.fn(async url => ok(url.includes('/search.json') ? { docs: [doc('Dune', 'Frank Herbert')] } : { description: LONG }))
+  it('is wanted though described in full, and its cover is fetched though it has its own', async () => {
+    const full = { id: 'a', title: 'Dune', author: 'Frank Herbert', year: 1965, about: { summary: LONG }, th: 'own' }
+    expect(wantsInfo(full)).toBe(false)
+    expect(wantsInfo({ ...full, use: 'looked' })).toBe(true)
+    const cover = vi.fn(async () => 'data:image/jpeg;base64,AAAA')
+    const store = memory()
+    const info = createBookInfo({ get: site(), cover, store, sleep: async () => {}, now: () => 1e12 })
+    await info.want([{ ...full, about: null }])
+    expect(cover).not.toHaveBeenCalled() // it had its own then
+    const rec = info.get('a')
+    expect(needsCover({ ...full, use: 'looked', info: rec })).toBe(true)
+    expect(needsCover({ ...full, info: rec })).toBe(false)
+    expect(needsCover({ ...full, use: 'looked', info: { ...rec, th: 'x' } })).toBe(false)
+    const later = createBookInfo({ get: site(), cover, store, sleep: async () => {}, now: () => 1e12 })
+    await later.load()
+    await later.want([{ ...full, use: 'looked', info: rec }])
+    expect(cover).toHaveBeenCalledWith(coverUrl(7))
+    expect(later.get('a').th).toBe('data:image/jpeg;base64,AAAA')
+  })
+  it('is asked by its own author, not the looked-up one it shows', async () => {
+    const get = site()
+    const info = createBookInfo({ get, cover: async () => null, store: memory(), sleep: async () => {}, now: () => 1e12 })
+    await info.want([{ id: 'a', title: 'Dune', author: 'F. Herbert', use: 'looked', ownFields: { author: 'Frank Herbert' } }])
+    expect(decodeURIComponent(get.mock.calls[0][0])).toContain('author=Frank Herbert')
   })
 })

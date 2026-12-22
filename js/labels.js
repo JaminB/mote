@@ -25,8 +25,14 @@ export function movieLine (mv) {
   return join([mv.year, fmtDuration(mv.dur), [v.resolution, v.source, v.hdr].filter(Boolean).join(' ')])
 }
 
-/** A film's or a show's year for its tile: the files' own, else the one a lookup found (mediainfo.js). */
-export const tileYear = item => item?.year || item?.info?.year || undefined
+/**
+ * A film's, show's or album's year for its tile and its page: the files' own, else the one a lookup found
+ * (mediainfo.js); the looked-up one first when the user chose what was looked up, unless they typed the year.
+ */
+export const tileYear = item => (item?.use === 'looked' && !item.yearSaid ? item?.info?.year || item?.year : item?.year || item?.info?.year) || undefined
+
+/** The item as its page's line names it: with the looked-up year first when the user chose what was looked up. */
+export const lineItem = item => item?.use === 'looked' ? { ...item, year: tileYear(item) } : item
 
 // Tile subtitle: "2024 · 2160p", or "2 versions"
 export function movieTileLine (mv) {
@@ -170,11 +176,12 @@ export const trackArtist = (t, al) => t.artist && slug(t.artist) !== slug(al.art
 // "en", "en forced", "es sdh", "unknown"
 export const subLabel = s => [s.lang || 'unknown', s.forced && 'forced', s.sdh && 'sdh'].filter(Boolean).join(' ')
 
+// look: needs a look (review.js, books.js UNSURE); nf: no details (infosource.js needsInfo)
 export const TABS = {
-  movies: ['all', 'unwatched', 'collections', 'other', 'look'],
-  shows: ['all', 'unwatched', 'look'],
-  music: ['artists', 'albums', 'look'],
-  audiobooks: ['all', 'authors', 'series', 'unfinished', 'look']
+  movies: ['all', 'unwatched', 'collections', 'other', 'look', 'nf'],
+  shows: ['all', 'unwatched', 'look', 'nf'],
+  music: ['artists', 'albums', 'look', 'nf'],
+  audiobooks: ['all', 'authors', 'series', 'unfinished', 'look', 'nf']
 }
 const VIEW_SORTS = {
   movies: SORTS,

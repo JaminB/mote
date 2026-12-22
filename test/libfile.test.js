@@ -216,6 +216,13 @@ describe('clean', () => {
     expect(r.payload.items[0].files[0].x).toEqual({ title: 'a' })
     expect(r.payload.items[1].ov).toBeUndefined()
   })
+  it('keeps a source chosen alone (use), and drops one that is not a choice', () => {
+    const r = run([{ h: H(1), ov: { 0: { use: 'looked' }, 1: { use: 'x' }, 2: { type: 'movie', use: 'own' } }, files: [{ p: 'a', l: 1 }, { p: 'b', l: 1 }, { p: 'c', l: 1 }] }])
+    expect(r.payload.items[0].ov).toEqual({ 0: { use: 'looked' }, 2: { type: 'movie', use: 'own' } })
+    // a file without edits leaves it out with the rest of them
+    const p = { v: 2, items: [{ h: H(1), ov: { 0: { use: 'looked' } }, files: [{ p: 'a', l: 1 }] }], cols: [] }
+    expect(select(p, { edits: false }).items[0].ov).toBeUndefined()
+  })
 
   it('keeps plugin entries that are well formed, without extra keys', () => {
     const good = { id: 'io.example.a', name: 'A', version: '1.0.0', sha256: 'b'.repeat(64), bytes: 22, zip: b64uEncode(ZIP), source: { kind: 'zip', name: 'a.zip', evil: 1 }, enabled: true, settings: { k: 'v', n: 2, t: true, o: { x: 1 } }, granted: { permissions: ['net'] } }

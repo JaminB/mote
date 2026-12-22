@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import {
   LIMITS, PeekLimit, meter, pieceCost, metered, imageType, needsPeek, wantsPeek, planTorrent, learnedFrom,
-  createPeekQueue, PRIORITY, holdReason, deferred, sharedResolve } from '../js/peek.js'
+  createPeekQueue, PRIORITY, holdReason, deferred, sharedResolve, takesCover } from '../js/peek.js'
 
 const MiB = 1 << 20
 const audio = (p, x, extra = {}) => ({ p, l: 9e6, m: { kind: 'audio' }, ...(x ? { x } : {}), ...extra })
@@ -145,6 +145,14 @@ describe('planTorrent', () => {
     const done = files.map((f, i) => i ? { ...f, th: 'h:' + i } : f)
     expect(planTorrent({ files: done, th: 'h' }).art).toEqual([])
     expect(planTorrent({ files: done }).art.length).toBe(1) // the torrent itself has none yet
+    // a file whose picture is only a frame (or of unknown origin) still takes the folder's cover
+    expect(planTorrent({ files: done, th: 'h' }, { cover: i => i !== 2 }).art).toEqual([{ i: 0, dir: 'B', scope: 'entry' }])
+    expect(planTorrent({ files: done, th: 'h' }, { cover: () => true }).art).toEqual([])
+  })
+  it('a cover takes the place of no picture or of a frame, never of another cover', () => {
+    expect(takesCover(false, false)).toBe(true)
+    expect(takesCover(true, false)).toBe(true)
+    expect(takesCover(true, true)).toBe(false)
   })
   it('reads no sidecars from a partial entry (its pictures are not listed) and at most four', () => {
     const files = [undefined, audio('B/01.mp3')]

@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { deflate, b64uEncode } from '../js/codec.js'
 import { memoryBackend } from '../js/detail.js'
-import { decode, MANIFEST } from '../js/db.js'
+import { decode, encode, MANIFEST } from '../js/db.js'
 import { build } from '../js/catalog.js'
 import { MemStorage } from './storage.js'
 import * as D from '../js/docs.js'
@@ -1481,5 +1481,131 @@ describe('library: media uplift re-derives on load', () => {
     const c = build([e])
     expect(c.movies[0]).toMatchObject({ title: 'Glass Hours', year: 1926, unsure: ['parts'], watched: true })
     expect(c.movies[0].versions[0].parts).toHaveLength(3)
+  })
+})
+
+describe('library: the source an item uses, and which pictures are covers', () => {
+  const film = () => lib.upsert(H(1), { n: 'Pack', files: [{ p: 'First Light (1931).mkv', l: 2e9 }, { p: 'Second Light (1932).mkv', l: 2e9 }] })
+
+  it('cleanOverride keeps a valid use, drops another, and alone it is { use } and nothing else', () => {
+    expect(lib.cleanOverride({ type: 'movie', title: 'T', use: 'looked' })).toEqual({ type: 'movie', title: 'T', use: 'looked' })
+    expect(lib.cleanOverride({ type: 'movie', use: 'x' })).toEqual({ type: 'movie' })
+    expect(lib.cleanOverride({ use: 'own', title: 'ignored' })).toEqual({ use: 'own' })
+    expect(lib.cleanOverride({ use: 'x' })).toBeNull()
+    expect(lib.cleanOverride({ title: 'no type' })).toBeNull()
+  })
+
+  it('setSource sets and clears only use; a choice alone sets no type and settles no doubt', () => {
+    film()
+    lib.setSource([{ h: H(1), i: 0 }], 'looked')
+    expect(lib.get(H(1)).ov).toEqual({ 0: { use: 'looked' } })
+    const m = lib.get(H(1)).files[0].m
+    expect(m).toMatchObject({ type: 'movie', title: 'First Light', use: 'looked' })
+    expect(m.override).toBeUndefined()
+    lib.setOverride(H(1), 1, { type: 'movie', title: 'Other', year: 1940 })
+    lib.setSource([{ h: H(1), i: 1 }], 'own')
+    expect(lib.get(H(1)).ov[1]).toEqual({ type: 'movie', title: 'Other', year: 1940, use: 'own' })
+    lib.setSource([{ h: H(1), i: 1 }], null)
+    expect(lib.get(H(1)).ov[1]).toEqual({ type: 'movie', title: 'Other', year: 1940 })
+    lib.setSource([{ h: H(1), i: 0 }], 'bogus') // anything else forgets it: the emptied entry goes
+    expect(lib.get(H(1)).ov[0]).toBeUndefined()
+    lib.setSource([{ h: H(1), i: 9 }, { h: H(9), i: 0 }], 'own') // no such file, no such entry
+    expect(Object.keys(lib.get(H(1)).ov)).toEqual(['1'])
+  })
+
+  it('an edit, a reset or fine as is keeps the source chosen before', () => {
+    film()
+    lib.setSource([{ h: H(1), i: 0 }], 'looked')
+    lib.setOverride(H(1), 0, { type: 'movie', title: 'Renamed' })
+    expect(lib.get(H(1)).ov[0]).toEqual({ type: 'movie', title: 'Renamed', use: 'looked' })
+    lib.setOverride(H(1), 0, { type: 'movie' }) // fine as is
+    expect(lib.get(H(1)).ov[0]).toEqual({ type: 'movie', use: 'looked' })
+    lib.setOverride(H(1), 0, { type: 'movie', use: 'own' }) // a new choice with it wins
+    expect(lib.get(H(1)).ov[0].use).toBe('own')
+    lib.setOverride(H(1), 0, null) // reset
+    expect(lib.get(H(1)).ov[0]).toEqual({ use: 'own' })
+    expect(lib.get(H(1)).files[0].m.override).toBeUndefined()
+  })
+
+  it('a choice and fine as is on a book: still "as is"', () => {
+    lib.upsert(H(2), { n: 'Emma', files: [{ p: 'Emma/01 - Chapter 1.mp3', l: 9e6 }, { p: 'Emma/02 - Chapter 2.mp3', l: 9e6 }] })
+    const refs = [{ h: H(2), i: 0 }, { h: H(2), i: 1 }]
+    lib.setOverrides(refs, { type: 'chapter' })
+    lib.setSource(refs, 'looked')
+    expect(lib.get(H(2)).files[0].m).toMatchObject({ type: 'chapter', asIs: true, use: 'looked' })
+  })
+
+  it('setThumb records which pictures are covers; a frame taken later is a frame', () => {
+    film()
+    lib.setThumb(H(1), 1, 'data:cover', { cover: true })
+    lib.setThumb(H(1), 0, 'data:frame')
+    expect(lib.isCover(H(1), 1)).toBe(true)
+    expect(lib.isCover(H(1), 0)).toBe(false)
+    expect(lib.isCover(H(9), 0)).toBe(false)
+    lib.setThumb(H(1), 0, 'data:cover0', { cover: true })
+    expect(lib.get(H(1)).tc).toEqual([0, 1])
+    lib.setThumb(H(1), 1, 'data:frame1')
+    expect(lib.get(H(1)).tc).toEqual([0])
+    lib.setThumb(H(1), 0, 'data:frame0')
+    expect(lib.get(H(1)).tc).toBeUndefined()
+  })
+
+  it('covers are kept across a reload, only for files with a picture, never stamped, synced or exported', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(10_000)
+    film()
+    lib.setThumb(H(1), 0, 'data:image/jpeg;base64,AAAA')
+    await lib.flush()
+    const stamps = []; lib.onStamp((id, kind) => stamps.push([id, kind]))
+    lib.setThumb(H(1), 1, 'data:image/jpeg;base64,BBBB', { cover: true })
+    await lib.flush()
+    expect(stamps).toEqual([]) // local to this browser
+    const doc = (await indexDocs())[H(1)]
+    expect(doc.tc).toEqual([1])
+    expect(D.wire(doc).tc).toBeUndefined()
+    expect((await lib.snapshot()).items[0].tc).toBeUndefined()
+    await reload()
+    expect(lib.isCover(H(1), 1)).toBe(true)
+    expect(lib.isCover(H(1), 0)).toBe(false)
+  })
+
+  it('a stored cover mark for a file without a picture is dropped on load', async () => {
+    lib.upsert(H(1), { n: 'x', files: [{ p: 'a.mkv', l: 1 }, { p: 'b.mkv', l: 1 }] })
+    await lib.flush()
+    // the stored document, changed in place: file 1 has a picture, file 0 has none
+    const m = JSON.parse(localStorage.getItem(MANIFEST))
+    for (const [bk, g] of Object.entries(m.s)) {
+      const k = 'mote:db:s' + (+bk).toString(16) + '.' + g
+      const seg = await decode(localStorage.getItem(k))
+      if (!seg[H(1)]) continue
+      seg[H(1)] = { ...seg[H(1)], t: [0, 1], tc: [0, 1, 1, 'x'] }
+      localStorage.setItem(k, await encode(seg))
+    }
+    await reload()
+    expect(lib.isCover(H(1), 1)).toBe(true)
+    expect(lib.isCover(H(1), 0)).toBe(false)
+    expect(lib.get(H(1)).tc).toEqual([1])
+  })
+
+  it('an index written before covers were recorded loads unchanged, and nothing is written again', async () => {
+    lib.upsert(H(1), { n: 'x', files: [{ p: 'a.mkv', l: 1 }] })
+    lib.setThumb(H(1), 0, 'data:image/jpeg;base64,AAAA')
+    lib.setOverride(H(1), 0, { type: 'movie', title: 'A' })
+    await lib.flush()
+    const segments = () => new Map([...localStorage.m].filter(([k]) => k !== MANIFEST))
+    const before = segments()
+    await reload()
+    expect(lib.isCover(H(1), 0)).toBe(false) // not known: taken for a frame
+    expect(lib.get(H(1)).ov[0]).toEqual({ type: 'movie', title: 'A' })
+    await lib.flush()
+    expect(segments()).toEqual(before) // no segment written again
+  })
+
+  it('pictures carried onto an imported replacement keep their cover marks', async () => {
+    film()
+    lib.setThumb(H(1), 0, 'data:image/jpeg;base64,AAAA', { cover: true })
+    await lib.flush()
+    const snap = await lib.snapshot({ art: false })
+    await lib.applyImport({ put: snap.items })
+    expect(lib.isCover(H(1), 0)).toBe(true)
   })
 })

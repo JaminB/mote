@@ -124,11 +124,19 @@ const dirOf = p => p.slice(0, Math.max(0, p.lastIndexOf('/')))
 const natural = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })
 
 /**
+ * May a cover read from a file (its tags, an attachment, a poster.jpg beside it) take this file's place for a
+ * picture? Yes when it has none, or only a frame captured while it played (or one of unknown origin); never over
+ * a cover it already has.
+ */
+export const takesCover = (hasPicture, isCover) => !hasPicture || !isCover
+
+/**
  * What to read in one torrent, in order: { art: [{ i, dir, scope }] sidecar pictures, files: [i]
  * media files }. limit: media files this pass. The first file of every folder comes first (it gives
- * the folder its picture), the biggest video before anything else.
+ * the folder its picture), the biggest video before anything else. cover(i): the file's picture is
+ * already its own cover (library.js isCover); a sidecar is read for a file whose picture is not.
  */
-export function planTorrent (e, { limit = LIMITS.filesInPage } = {}) {
+export function planTorrent (e, { limit = LIMITS.filesInPage, cover = () => true } = {}) {
   const files = Array.isArray(e?.files) ? e.files : []
   const want = []
   files.forEach((f, i) => { if (f && needsPeek(f)) want.push({ i, f }) })
@@ -136,11 +144,11 @@ export function planTorrent (e, { limit = LIMITS.filesInPage } = {}) {
   const first = []; const rest = []; const dirs = new Set()
   for (const x of want) { const d = dirOf(x.f.p); if (dirs.has(d)) rest.push(x.i); else { dirs.add(d); first.push(x.i) } }
   const list = [...first, ...rest].slice(0, Math.max(0, limit))
-  // a sidecar is worth reading only for media that has no picture yet (or a torrent without one)
+  // a sidecar is worth reading only for media that has no cover yet (or a torrent without a picture)
   const dense = files.every(Boolean)
   const art = !dense
     ? []
-    : artworkFor(files).filter(a => (a.scope === 'entry' && !e.th) || files.some(f => isMedia(f) && !f.th && dirOf(f.p) === a.dir)).slice(0, LIMITS.sidecars)
+    : artworkFor(files).filter(a => (a.scope === 'entry' && !e.th) || files.some((f, i) => isMedia(f) && takesCover(!!f.th, cover(i)) && dirOf(f.p) === a.dir)).slice(0, LIMITS.sidecars)
   return { art, files: list }
 }
 
