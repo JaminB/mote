@@ -21,6 +21,7 @@ const maxOf = xs => xs.length ? Math.max(...xs) : 0
 
 // opts.skip(e, f): true for a file a plugin's media type has claimed (plugin-registry.js); it then
 // shows only in that plugin's tab. opts.info(bookId): what was looked up about a book (bookinfo.js), or null.
+// opts.media(kind, item): the same for a movie, show or album (mediainfo.js).
 export function build (entries, opts = {}) {
   const cat = { movies: [], shows: [], artists: [], albums: [], books: [], collections: [], others: [], byId: new Map(), byRef: new Map(), entries: new Map() }
   const movieGroups = new Map(); const showGroups = new Map(); const extras = []; const tracks = []; const chapters = []
@@ -51,7 +52,23 @@ export function build (entries, opts = {}) {
   art(cat)
   // a looked-up cover only where neither the files nor the torrent have a picture
   for (const b of cat.books) if (!b.th && b.info?.th) b.th = b.info.th
+  if (opts.media) lookedUp(cat, opts.media)
   return cat
+}
+
+// What was looked up about films, shows and albums (mediainfo.js); its picture, like a book's cover, only
+// where neither the files nor the torrent have one.
+function lookedUp (cat, media) {
+  for (const [kind, list] of [['movie', cat.movies], ['show', cat.shows], ['album', cat.albums]]) {
+    for (const item of list) {
+      const info = media(kind, item)
+      if (!info) continue
+      item.info = info
+      if (!item.th && info.th) item.th = info.th
+    }
+  }
+  for (const a of cat.artists) if (!a.th) a.th = a.albums.map(al => al.th).find(Boolean)
+  for (const c of cat.collections) if (!c.th) c.th = c.movies.map(mv => mv.th).find(Boolean)
 }
 
 function add (cat, kind, item) {

@@ -750,6 +750,17 @@ body.has-dock .toasts { bottom: calc(var(--dockh) + var(--safe-b) + var(--s4)); 
 }
 .iosave .btn { text-transform: none; } /* the label is already lowercase; the size unit (MB) must stay as written */
 
+/* ---- looked-up pictures and summaries of films, shows and albums (mediainfo.js) ---- */
+/* Apple's pictures are posters (2:3) or squares: drawn whole over a blurred, darkened copy of themselves
+   instead of cropped to a 16:9 band. Both layers take the picture from the element's own inline style. */
+.art[data-lk], .dart[data-lk] { position: relative; overflow: hidden; background-size: 0 0; isolation: isolate; }
+.art[data-lk]::before, .dart[data-lk]::before, .art[data-lk]::after, .dart[data-lk]::after {
+  content: ''; position: absolute; inset: 0; background-image: inherit; background-repeat: no-repeat; background-position: center; z-index: -1; }
+.art[data-lk]::before, .dart[data-lk]::before { inset: -24px; background-size: cover; filter: blur(20px) brightness(.45) saturate(1.2); }
+.art[data-lk]::after, .dart[data-lk]::after { background-size: contain; }
+.summary.looked { white-space: pre-line; }
+.small.credit { color: var(--faint); font-size: var(--t-small); margin-top: 0; }
+
 /* touch screens (last in the file, so it wins over the rules it overrides): every control is at least 44 px; the seek bar gets a bigger thumb and a taller hit area */
 @media (pointer: coarse) {
   :root { --tap: 44px; }

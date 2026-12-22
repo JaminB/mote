@@ -11,6 +11,7 @@ import { onDeck, listening, recentlyAdded, recentlyPlayed, sortItems, filterItem
 import { bookShelves, timeline, placeAt, bookTime, chapterTail, lengthOff, markAt, markLeft, nextInSeries, sameAuthorBooks, needLook, UNKNOWN_AUTHOR } from './books.js'
 import { rewindFor, backFrom, resumePlace, newerPlace, createSleep, createWayBack, sleepText, leftText, SLEEP_CHOICES } from './listening.js'
 import { createBookInfo, httpGet, INFO_TEXT, STORE as BOOK_STORE } from './bookinfo.js'
+import { createMediaInfo, aboutItem, lookedPictures, MEDIA_TEXT, MEDIA_LIMITS, STORE as MEDIA_STORE } from './mediainfo.js'
 import { subtitlesFor, hintsUndecodableAudio } from './naming.js'
 import { BUILDS, currentPlatform, detectPlatform, downloadUrl, SOURCE } from './platform.js'
 import { bridgeNotice, NOTICE_TEXT, recheckMessage, PREF } from './onboard.js'
@@ -758,7 +759,7 @@ function ib (name, label, onclick, { cls = '', tip = label, ...rest } = {}) {
 // screen never waits on IndexedDB to appear.
 function artProps (th, seed) {
   const url = !th ? null : th.startsWith('data:') ? th : lib.cachedThumb(th)
-  if (url) return { style: { backgroundImage: `url(${url})` } }
+  if (url) return { style: { backgroundImage: `url(${url})` }, data: MI.pics.has(th) ? { lk: '' } : null }
   if (th && url === undefined) wantArt(th)
   return { style: seed != null ? { backgroundColor: tileTone(seed) } : null, data: th && url === undefined ? { th } : null }
 }
@@ -787,9 +788,15 @@ const REFRESH_VIEWS = new Set([...SECTION_VIEWS, 'search'])
 let catalog = null
 let catalogRev = -1
 const BI = { info: null, rev: 0, timer: null, drawn: 0 } // what was looked up about audiobooks (bookinfo.js)
+// ... and about films, shows and albums (mediainfo.js); pics: the pictures that came from there, drawn whole
+const MI = { info: null, rev: 0, timer: null, drawn: 0, pics: new Set() }
 function cat () {
-  const rev = lib.revision() + ':' + PL.rev + ':' + BI.rev
-  if (catalogRev !== rev) { catalog = buildCatalog(lib.all(), { skip: claimSkip(), info: id => BI.info?.get(id) }); catalogRev = rev }
+  const rev = lib.revision() + ':' + PL.rev + ':' + BI.rev + ':' + MI.rev
+  if (catalogRev !== rev) {
+    catalog = buildCatalog(lib.all(), { skip: claimSkip(), info: id => BI.info?.get(id), media: (kind, item) => MI.info?.get(kind, item) })
+    catalogRev = rev
+    MI.pics = lookedPictures(catalog)
+  }
   return catalog
 }
 
@@ -1245,7 +1252,7 @@ function moviesView (c, query) {
     return [heading('other videos', list.length), list.length ? h('div', { class: 'list' }, list.map(otherRow)) : empty('No other videos.')]
   }
   const list = sortItems(filterItems(c.movies, { unwatched: st.tab === 'unwatched' }), st.sort)
-  return [heading(st.tab === 'unwatched' ? 'unwatched' : 'movies', list.length), list.length ? h('div', { class: 'grid' }, list.map(movieTile)) : empty('No movies.')]
+  return [heading(st.tab === 'unwatched' ? 'unwatched' : 'movies', list.length), list.length ? h('div', { class: 'grid' }, list.map(movieTile)) : empty('No movies.'), mediaFooter()]
 }
 
 function otherRow (o) {
@@ -1283,6 +1290,7 @@ function movieView (c, id) {
         h('h1', { class: 'display' }, mv.title),
         mv.edition && h('p', { class: 'edition' }, mv.edition),
         h('p', { class: 'small' }, movieLine(mv)),
+        mediaAbout('movie', mv),
         mv.about?.genres && h('p', { class: 'small' }, mv.about.genres.slice(0, 5).join(', ')),
         mv.about?.summary && h('p', { class: 'summary' }, mv.about.summary),
         h('div', { class: 'actions' },
@@ -1350,7 +1358,7 @@ function showsView (c, query) {
   const st = listState('shows', query)
   listNav('shows', st, {})
   const list = sortItems(filterItems(c.shows, { unwatched: st.tab === 'unwatched' }), st.sort)
-  return [heading(st.tab === 'unwatched' ? 'unwatched' : 'shows', list.length), list.length ? h('div', { class: 'grid' }, list.map(showTile)) : empty('No shows.')]
+  return [heading(st.tab === 'unwatched' ? 'unwatched' : 'shows', list.length), list.length ? h('div', { class: 'grid' }, list.map(showTile)) : empty('No shows.'), mediaFooter()]
 }
 
 function showView (c, id, season) {
@@ -1369,6 +1377,7 @@ function showView (c, id, season) {
       h('div', { class: 'dmain' },
         h('h1', { class: 'display' }, s.title),
         h('p', { class: 'small' }, showLine(s) + (s.counts.unwatched && !s.watched ? ` · ${s.counts.unwatched} unwatched` : '')),
+        mediaAbout('show', s),
         h('div', { class: 'actions' },
           target && h('button', { class: 'btn', type: 'button', data: { k: 'play' }, onclick: () => playRef(target) }, [icon('play'), playLabel]),
           h('button', { class: 'btn sec', type: 'button', data: { k: 'watched' }, onclick: () => setWatchedAll(s.episodes.flatMap(allParts), !s.watched) }, s.watched ? 'mark unwatched' : 'mark watched')))),
@@ -1407,10 +1416,10 @@ function musicView (c, query) {
   listNav('music', st, {})
   if (st.tab === 'albums') {
     const list = sortItems(c.albums, st.sort)
-    return [heading('albums', list.length), list.length ? h('div', { class: 'grid sq' }, list.map(al => albumTile(al))) : empty('No music.')]
+    return [heading('albums', list.length), list.length ? h('div', { class: 'grid sq' }, list.map(al => albumTile(al))) : empty('No music.'), mediaFooter()]
   }
   const list = sortItems(c.artists, st.sort === 'year' ? 'title' : st.sort)
-  return [heading('artists', list.length), list.length ? h('div', { class: 'grid sq' }, list.map(artistTile)) : empty('No music.')]
+  return [heading('artists', list.length), list.length ? h('div', { class: 'grid sq' }, list.map(artistTile)) : empty('No music.'), mediaFooter()]
 }
 
 function artistView (c, id) {
@@ -1435,6 +1444,7 @@ function albumView (c, id) {
       h('div', { class: 'dmain' },
         h('h1', { class: 'display' }, al.title),
         h('p', { class: 'small' }, albumLine(al)),
+        mediaAbout('album', al),
         h('div', { class: 'actions' },
           first && h('button', { class: 'btn', type: 'button', data: { k: 'play' }, onclick: () => playRef(first, { fromStart: true }) }, [icon('play'), 'play']),
           first && h('button', { class: 'btn sec', type: 'button', data: { k: 'share' }, onclick: () => openShare(first.h, null) }, [icon('share'), 'share']),
@@ -3496,6 +3506,59 @@ function wantInfo () {
   }, 3000)
 }
 
+/* ---- what a film, show or album is: summary, genre, a picture (mediainfo.js) ---- */
+
+const mediaOn = () => lib.pref('mediainfo') !== 0
+async function startMediaInfo (backend) {
+  const at = fn => (...a) => backend[fn](MEDIA_STORE, ...a)
+  MI.info = createMediaInfo({
+    get: url => httpGet(url, (u, i) => fetch(u, i), MEDIA_LIMITS),
+    art: async url => {
+      const res = await fetch(url, { credentials: 'omit', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(MEDIA_LIMITS.timeoutMs) })
+      // busy or down is not "there is none": that would be remembered for good
+      if (res.status !== 200 && res.status !== 404) throw new Error('answered ' + res.status)
+      const pic = await readImage(res)
+      return pic && thumbnail(new Blob([pic.bytes], { type: pic.type }), 320, 0.75)
+    },
+    store: backend && { get: at('get'), put: at('put'), del: at('del'), keys: at('keys') },
+    enabled: () => mediaOn() && navigator.onLine,
+    onChange: mediaArrived
+  })
+  await MI.info.load()
+  MI.rev++
+}
+// Something was found: the item's own page shows it at once, a grid of tiles every few seconds.
+function mediaArrived (kind, id) {
+  MI.rev++
+  const r = parseRoute(location.hash)
+  if (r.view === kind ? r.id !== id : !['home', 'movies', 'collection', 'shows', 'music', 'artist'].includes(r.view)) return
+  clearTimeout(refreshTimer)
+  refreshTimer = setTimeout(() => { MI.drawn = Date.now(); refreshSection() }, r.view === kind ? 100 : Math.max(300, MI.drawn + 5000 - Date.now()))
+}
+function wantMedia () {
+  if (MI.timer || !MI.info || !mediaOn()) return
+  MI.timer = setTimeout(() => {
+    MI.timer = null
+    const c = cat()
+    const lists = { movie: c.movies, show: c.shows, album: c.albums }
+    MI.info.prune(new Set(Object.entries(lists).flatMap(([k, xs]) => xs.map(x => k + ':' + x.id))))
+    for (const [k, xs] of Object.entries(lists)) MI.info.want(k, xs)
+    const r = parseRoute(location.hash)
+    if (lists[r.view]) MI.info.first(r.view, r.id)
+  }, 3000)
+}
+// The detail page's part: what the files did not say, the summary, and where it came from.
+function mediaAbout (kind, item) {
+  MI.info?.first(kind, item.id)
+  const a = aboutItem(kind, item)
+  if (!a) return null
+  return [a.line && h('p', { class: 'small' }, a.line), a.summary && h('p', { class: 'summary looked' }, a.summary), a.credit && h('p', { class: 'small credit' }, 'from Apple')].map(x => x || null)
+}
+function mediaFooter () {
+  return h('footer', { class: 'fine' }, (mediaOn() ? MEDIA_TEXT.on : MEDIA_TEXT.off) + ' ',
+    h('button', { class: 'link', type: 'button', data: { k: 'mediainfo' }, onclick: () => { lib.setPref('mediainfo', mediaOn() ? 0 : null); if (!mediaOn()) MI.info?.stop(); wantMedia(); refreshSection(true) } }, mediaOn() ? 'turn off' : 'turn on'))
+}
+
 // Books keep a speed of their own, remembered in this browser; music goes back to its own after one.
 let musicRate = 1
 const playingBook = () => S.play && lib.get(S.play.hash)?.files?.[S.play.idx]?.m?.type === 'chapter'
@@ -5408,6 +5471,7 @@ if (!lib.pref('m4b')) (window.requestIdleCallback || setTimeout)(() => lib.reind
 // broken plugin only shows up as broken in the plugins section
 try { await startPlugins(idb) } catch (err) { console.warn('plugins unavailable', err) }
 await startBookInfo(idb)
+await startMediaInfo(idb)
 if (lib.status().readOnly) toast('Library was written by a newer version of Mote. Changes here are not saved.', 'bad')
 addEventListener('storage', e => { if (e.key === MANIFEST) lib.refresh() })
 
@@ -5469,6 +5533,10 @@ lib.onChange(schedulePeekScan)
 schedulePeekScan()
 lib.onChange(wantInfo)
 wantInfo()
+lib.onChange(wantMedia)
+wantMedia()
+// the queue stops while offline (it keeps what it had not asked yet); back online, it carries on
+addEventListener('online', () => { if (mediaOn()) MI.info?.resume(); wantMedia() })
 // What is on disk changes without the page (warming, eviction, another tab): read /state again every
 // few seconds while visible, and redraw catalog screens only when a cached/kept marker changed.
 setInterval(async () => {

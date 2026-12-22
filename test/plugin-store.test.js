@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { createPluginStore, pluginMemory, STORAGE_LIMITS } from '../js/plugin-store.js'
 import { openIdb, STORES, PLUGIN_STORES } from '../js/idb.js'
 import { STORES as DETAIL_STORES } from '../js/detail.js'
+import { STORE as MEDIA_STORE } from '../js/mediainfo.js'
 
 // An IndexedDB fake with versions: open() without a version opens the current one; a higher version
 // runs onupgradeneeded; a lower one fails with VersionError, as browsers do.
@@ -68,6 +69,32 @@ describe('idb: upgrading the existing database', () => {
     expect(f.dbs.get('mote').version).toBe(2)
     const old = await openIdb(f, { stores: DETAIL_STORES })
     expect(await old.get('files', H)).toEqual([['a.mkv', 10]])
+  })
+
+  it('adds the store for looked-up film, show and album info to a database that has the books store, keeping everything', async () => {
+    const f = versionedIdb()
+    // what the site left behind before this store existed: every other store, with data in them
+    const before = STORES.filter(s => s !== MEDIA_STORE)
+    const old = await openIdb(f, { stores: before })
+    await old.put('files', H, [['a.mkv', 10]])
+    await old.put('books', 'book:x', { v: 1, at: 1, miss: 1 })
+    await old.put('plugins', 'org.x.y', { id: 'org.x.y' })
+    const v = f.dbs.get('mote').version
+    expect(f.dbs.get('mote').stores.has(MEDIA_STORE)).toBe(false)
+
+    const be = await openIdb(f)
+    expect(f.dbs.get('mote').version).toBe(v + 1)
+    expect(STORES).toContain(MEDIA_STORE)
+    expect(f.dbs.get('mote').stores.has(MEDIA_STORE)).toBe(true)
+    expect(await be.get('files', H)).toEqual([['a.mkv', 10]])
+    expect(await be.get('books', 'book:x')).toEqual({ v: 1, at: 1, miss: 1 })
+    expect(await be.get('plugins', 'org.x.y')).toEqual({ id: 'org.x.y' })
+    await be.put(MEDIA_STORE, 'movie:a', { v: 1 })
+    expect(await be.get(MEDIA_STORE, 'movie:a')).toEqual({ v: 1 })
+    // the page before this one still opens it as it is
+    const back = await openIdb(f, { stores: before })
+    expect(await back.get('books', 'book:x')).toEqual({ v: 1, at: 1, miss: 1 })
+    expect(f.dbs.get('mote').version).toBe(v + 1)
   })
 
   it('creates every store in a new database at once', async () => {
