@@ -1265,7 +1265,8 @@ const lookTab = look => look.length ? 'needs a look · ' + look.length : 'needs 
 const lookNote = (viewName, look) => look.length > 0 && h('p', { class: 'quietline' }, lookLine(viewName, look.length) + ' ',
   h('a', { class: 'link', href: href.list(viewName, { f: 'look' }) }, 'have a look'))
 const lookList = look => [
-  h('div', { class: 'sec-h' }, h('h2', { tabindex: '-1', id: 'look-h' }, 'needs a look'), look.length > 0 && h('span', { class: 'n' }, look.length)),
+  // data-k: focus put on the heading stays there when the list is drawn again
+  h('div', { class: 'sec-h' }, h('h2', { tabindex: '-1', id: 'look-h', data: { k: 'look-h' } }, 'needs a look'), look.length > 0 && h('span', { class: 'n' }, look.length)),
   look.length ? h('div', { class: 'rows' }, look.map((x, n) => mediaLookRow(x, look[n + 1] || look[n - 1]))) : empty('Nothing needs a look.')]
 
 // One film, show or album: why, and the ways to settle it. As for books (lookRow), focus moves on to the
@@ -1592,7 +1593,7 @@ function booksView (c, query) {
   const grouped = st.tab === 'authors' || st.tab === 'series' || st.tab === 'look' // in order already: nothing to sort by
   listNav('audiobooks', { ...st, tabs, sorts: grouped ? [] : st.sorts }, { look: look.length ? 'needs a look · ' + look.length : 'needs a look' })
   if (st.tab === 'look') {
-    return [h('div', { class: 'sec-h' }, h('h2', { tabindex: '-1', id: 'look-h' }, 'needs a look'), look.length > 0 && h('span', { class: 'n' }, look.length)),
+    return [h('div', { class: 'sec-h' }, h('h2', { tabindex: '-1', id: 'look-h', data: { k: 'look-h' } }, 'needs a look'), look.length > 0 && h('span', { class: 'n' }, look.length)),
       look.length ? h('div', { class: 'rows' }, look.map((b, n) => lookRow(b, look[n + 1] || look[n - 1]))) : empty('Nothing needs a look.')]
   }
   if (!c.books.length) return [heading('audiobooks', 0), empty('No audiobooks.')]
@@ -2112,7 +2113,8 @@ function openTheater (hash, idx) {
       h('div', { class: 'ract' }, tv.prev, tv.next,
         ib('link', 'Share', () => openShare(hash, idx, tv.video && tv.video.currentTime > 5 ? tv.video.currentTime : 0)),
         ib('download', 'Download', () => saveFile(hash, idx)))),
-    tv.stage, tv.strip || null, h('footer', {},
+    // replaceChildren writes a null out as the text "null"
+    ...[tv.stage, tv.strip].filter(Boolean), h('footer', {},
       f.m.kind === 'video' && tv.fixBtn,
       tv.pluginBtns,
       tv.srcLine || null,
@@ -5747,3 +5749,4 @@ if ('launchQueue' in window) {
 // expose for debugging
 window.__mote = { S, lib, engine, sync, tv: () => tv, peek: peekStats }
 if (navigator.webdriver) window.__mote.PL = PL // the plugin host only for automated browser checks
+if (navigator.webdriver) window.__mote.offerNext = () => tv && offerNext(tv) // the up-next card without a video that ends
