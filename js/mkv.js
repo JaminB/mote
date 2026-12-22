@@ -142,6 +142,24 @@ export function clusterRange (index, t0, t1, lead = 0.5, tail = 1) {
   return { start, end }
 }
 
+/**
+ * Cuts the file for the converter (fixaudio.js), like asfSlicer: `header()` and `body(t0, t1)` -> the
+ * clusters around t0..t1. read(start, length) must return exactly that many bytes (audioguard.js exactReader).
+ */
+export function mkvSlicer (index, read) {
+  return {
+    head: index.head,
+    start: index.start || 0,
+    duration: index.duration,
+    header: () => read(0, index.head),
+    body (t0, t1) {
+      const { start, end } = clusterRange(index, t0, t1)
+      if (end - start > MAX_SLICE) return Promise.reject(new Error('this file\'s index is too coarse to convert in place'))
+      return read(start, end - start)
+    }
+  }
+}
+
 /** Size in bytes of the largest clusterRange any `chunk`-second slice of the file needs. */
 export function largestRange (index, chunk) {
   const { cues } = index

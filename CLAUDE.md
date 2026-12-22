@@ -228,7 +228,9 @@ js/bookinfo.js  audiobook lookups at Open Library and Apple Books: matching, cle
 js/mediainfo.js film, show and album lookups at Apple: matching (title + year, artist), pictures, queue, stored records (tested)
 js/tags.js      tag + cover readers, MP3 running time: ID3v2, FLAC, Ogg Vorbis/Opus; MP4 and MKV through mp4.js / mkv.js (tested)
 js/mp4.js       MP4 / M4A / M4B boxes: iTunes tags, covr, running time, picture size, chapter marks (tested)
-js/mkv.js       Matroska: cue index for Fix audio, and the peek (length, size, attached cover) (tested)
+js/mkv.js       Matroska: cue index for Fix audio, its slices for the converter, and the peek (length, size, attached cover) (tested)
+js/asf.js       Windows Media (ASF/WMA): header, packet send times, the packets that cover a stretch of time (tested)
+js/dockaudio.js the dock's undecodable audio: which files convert at once, where they are read, the silent stand-in (tested)
 js/peek.js      reading inside files when a torrent arrives: caps, byte meters, plan, queue (tested)
 js/library.js   the library: index (localStorage) + detail (IndexedDB), migration, stamps, snapshot/applyImport (tested)
 js/libfile.js   library files (.mote): gzip'd v2 JSON, limits, cleaning a stranger's file, plugin entries (tested)
@@ -258,8 +260,8 @@ js/nearby.js    bridges nearby: what the owner is asked, the asker's rows, when 
 js/qr.js        QR codes for links: byte mode, level M, versions 1-10 (tested; read back with jsqr, a devDependency)
 js/engine.js    WebTorrent / bridge switch                    (browser-bound)
 js/bridge.js    makes the bridge look like WebTorrent         (browser-bound)
-js/audioguard.js  keeping sound going: chunk retries and converter restarts, stream reloads, vanished sound (tested)
-js/fixaudio.js  ffmpeg.wasm chunked PCM audio for AC3/DTS     (browser-bound)
+js/audioguard.js  keeping sound going: chunk retries and converter restarts, exact reads, stream reloads, vanished sound (tested)
+js/fixaudio.js  ffmpeg.wasm chunked PCM audio for AC3/DTS in the theater and WMA/APE in the dock (browser-bound)
 js/app.js, ui.js  routing, views, theater, dock, plugin glue   (browser-bound)
 js/plugin-zip.js       zip reader/writer with the package limits      (tested)
 js/plugin-manifest.js  plugin.json: validation, permissions, hosts, consent words, versions (tested)
@@ -320,9 +322,9 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
 
 ## How to test things
 
-* **Pure modules** (`codec`, `infer`, `books`, `listening`, `review`, `watching`, `bookinfo`, `mediainfo`, `tags`, `mp4`, `mkv`, `peek`, `library`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `nav`, `subtitles`, `keys`, `platform`, `onboard`, `stages`, `cache`, `remotes`, `sources`, `nearby`, `qr`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
+* **Pure modules** (`codec`, `infer`, `books`, `listening`, `review`, `watching`, `bookinfo`, `mediainfo`, `tags`, `mp4`, `mkv`, `asf`, `dockaudio`, `peek`, `library`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `nav`, `subtitles`, `keys`, `platform`, `onboard`, `stages`, `cache`, `remotes`, `sources`, `nearby`, `qr`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
   the in-memory `localStorage` in `test/storage.js` (it can fail a write mid-commit) and an in-memory
-  detail backend; `idb` against a fake IndexedDB; `sync` against a fake bridge that merges like the real one; `tags` runs against a fake file with a `stream({start,end})`, `mp4`/`mkv` against a `read(start, length)` over bytes built in the test. Every cap in `LIMITS` (peek.js), `TAG_LIMITS`, `MP4_LIMITS` and `PEEK_LIMITS` (mkv.js) has a test for the refusing case.
+  detail backend; `idb` against a fake IndexedDB; `sync` against a fake bridge that merges like the real one; `tags` runs against a fake file with a `stream({start,end})`, `mp4`/`mkv`/`asf` against a `read(start, length)` over bytes built in the test. Every cap in `LIMITS` (peek.js), `TAG_LIMITS`, `MP4_LIMITS` and `PEEK_LIMITS` (mkv.js) has a test for the refusing case.
   Build binary fixtures in the test (see `test/tags.test.js`), do not commit sample media.
 * **The service worker and the installed app** are browser-bound: drive headless Chrome over the DevTools
   protocol on a port of your own (127.0.0.1 is a secure context), with a fresh profile. `Page.getAppManifest`
@@ -456,6 +458,24 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   headless Chrome with generated files. Never run: a real audio device being unplugged or interrupted, other
   browsers, a phone, and recovery with the bridge. A bridge that was restarted has a new address, so a page
   paired with the old one cannot recover its stream.
+* Audio the browser cannot decode, in the dock (`dockaudio.js`, `asf.js`, PcmPlayer in `fixaudio.js`): WMA/ASF, APE,
+  WavPack, TTA, Musepack and TAK (and AIFF/CAF where `canPlayType` says no) are converted at once; anything else is
+  tried first and converted when the element fails before it ever played. The `<audio>` element then plays a silent WAV
+  of the file's length (3 KB a second, one 64 KiB block repeated) and is the clock the converted sound follows,
+  so books, places, the bar, speed, next track and media keys are unchanged. WMA is read in slices of packets around the
+  playhead (fixed packet size; send times teach where a stretch lies), Matroska by its index, anything else is copied
+  whole to OPFS first (`fx-a-…`, removed when the dock moves on or stops, and at start-up) and its length asked of
+  ffmpeg. One converter at a time: the theater's Fix audio stops the dock's (play there takes it back and the film plays
+  on without converted sound). Run in headless Chrome against a stand-in bridge in Node with files made by ffmpeg
+  (WMA v1/v2, TTA, MKA and MKV with AC3, MP4 with AC3), the sound checked with an analyser on its tones: play, the
+  waiting line, seek (also far into a 15-minute file), pause/resume, the place kept, next track and a track ending,
+  a two-file WMA book across its file boundary both ways, speed, a converter restart past 50 runs, the theater taking
+  the converter and giving it back. Never run: the real bridge, in-page WebTorrent, WMA Pro/Lossless/Voice and APE
+  (ffmpeg cannot write them; only their decoders are in the converter), a phone, other browsers. Speed changes the
+  pitch of converted sound (it is resampled, not stretched). WMA's encoder delay (about 46 ms) is kept, as ffmpeg
+  decodes it. ASF without a fixed packet size, or a live broadcast, is copied whole. A part of a book starts only once
+  20 s are converted (a second or two), so the gap between files is longer than for MP3.
+  `.ac3`/`.dts` files are not counted as audio (beside a film they are its other soundtracks), so they never reach the dock.
 * Fix audio, the bridge pairing flow and playback have only been verified by hand in Chrome.
   There is no automated browser (e2e) test yet; adding Playwright is the next quality step.
 * Bridge builds: file names in `.github/workflows/bridge-release.yml` and `js/platform.js` must match
@@ -564,7 +584,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   (the storage-full rollback is unit-tested only). `.mote` file handling launched from an OS was never run.
   Undo lives in memory and does not survive a reload. Up to 128 MiB of JSON is parsed in one piece: a very large
   file can exhaust a small phone's memory. Plugin `repos` are not written to the file (optional in the design).
-* Cache Storage: the shell is about 0.6 MB; after the first Fix audio the converter adds about 32 MB
+* Cache Storage: the shell is about 0.6 MB; after the first Fix audio (or converted dock file) the converter adds about 32 MB
   (`ffmpeg-core.wasm`), kept until the browser evicts it or site data is cleared. A file a deploy removes is
   deleted from the cache at the next re-check (the server answers 404).
 * Bridge 0.6 install, start at login, self-update and uninstall: the decisions, entries, swap and rollback,

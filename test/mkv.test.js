@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { readHeader, readUint, readFloat, children, parseCues, indexMkv, clusterRange, largestRange, MAX_SLICE, mkvPeek, pickCover, PEEK_LIMITS } from '../js/mkv.js'
+import { readHeader, readUint, readFloat, children, parseCues, indexMkv, clusterRange, largestRange, MAX_SLICE, mkvPeek, pickCover, PEEK_LIMITS, mkvSlicer } from '../js/mkv.js'
 
 // --- a tiny EBML writer, so fixtures are built here instead of committing sample media ---
 const cat = parts => Uint8Array.from(parts.flatMap(p => [...p]))
@@ -148,6 +148,24 @@ describe('indexMkv', () => {
     const f = build()
     const bytes = f.bytes.slice(); bytes[f.cuesOff] = 0x12; bytes[f.cuesOff + 1] = 0x54; bytes[f.cuesOff + 2] = 0xc3; bytes[f.cuesOff + 3] = 0x67
     expect(await indexMkv(reader(bytes), bytes.length)).toBeNull()
+  })
+})
+
+describe('mkvSlicer', () => {
+  const ix = { head: 1000, dataEnd: 9000, start: 7, duration: 30, cues: [0, 5, 10, 15, 20, 25].map((t, i) => ({ t, pos: 1000 + i * 1000 })) }
+  it('serves the header and the clusters around a stretch, like clusterRange', async () => {
+    const calls = []
+    const s = mkvSlicer(ix, async (a, n) => { calls.push([a, n]); return new Uint8Array(n) })
+    expect(s).toMatchObject({ head: 1000, start: 7, duration: 30 })
+    expect((await s.header()).length).toBe(1000)
+    expect((await s.body(10, 20)).length).toBe(4000)
+    expect(calls).toEqual([[0, 1000], [2000, 4000]])
+    expect(mkvSlicer({ ...ix, start: undefined }, () => {}).start).toBe(0)
+  })
+  it('refuses a stretch whose clusters are too far apart to fetch', async () => {
+    const coarse = { head: 10, dataEnd: MAX_SLICE + 100, cues: [{ t: 0, pos: 10 }] }
+    const read = async () => { throw new Error('must not read') }
+    await expect(mkvSlicer(coarse, read).body(0, 10)).rejects.toThrow(/too coarse/)
   })
 })
 

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { createChunkPlan, createStreamGuard, createSoundWatch, CORE_CHUNKS, RETRIES, MAX_LOST } from '../js/audioguard.js'
+import { createChunkPlan, createStreamGuard, createSoundWatch, CORE_CHUNKS, RETRIES, MAX_LOST, exactReader } from '../js/audioguard.js'
 
 describe('createChunkPlan', () => {
   it('restarts the converter well before the run that kills it', () => {
@@ -60,6 +60,32 @@ describe('createChunkPlan', () => {
     p.converted(0, 10)
     for (let i = 0; i < RETRIES; i++) expect(p.failed(3, 'convert').act).toBe('retry')
     expect(p.failed(3, 'convert').act).toBe('silence')
+  })
+})
+
+describe('exactReader', () => {
+  it('passes a whole read through', async () => {
+    const read = exactReader(async (s, n) => new Uint8Array(n).fill(s))
+    expect(await read(7, 3)).toEqual(Uint8Array.from([7, 7, 7]))
+  })
+
+  it('tries a short read again, and fails as a read the plan waits out', async () => {
+    let calls = 0
+    const once = exactReader(async (s, n) => new Uint8Array(++calls === 1 ? n - 1 : n))
+    expect((await once(0, 10)).length).toBe(10)
+    expect(calls).toBe(2)
+    calls = 0
+    const never = exactReader(async (s, n) => { calls++; return new Uint8Array(n - 1) })
+    await expect(never(0, 10)).rejects.toMatchObject({ kind: 'read', message: expect.stringContaining('stalled') })
+    expect(calls).toBe(3)
+    expect(createChunkPlan({ chunk: 10, duration: 100 }).failed(0, 'read').act).toBe('retry')
+  })
+
+  it('turns a failed read into a read fault, and lets a cancelled one through as it is', async () => {
+    await expect(exactReader(async () => { throw new Error('peers gone') })(0, 1)).rejects.toMatchObject({ kind: 'read', message: 'peers gone' })
+    await expect(exactReader(async () => { throw 'odd' })(0, 1)).rejects.toMatchObject({ kind: 'read', message: 'odd' })
+    const abort = Object.assign(new Error('aborted'), { name: 'AbortError' })
+    await expect(exactReader(async () => { throw abort })(0, 1)).rejects.toBe(abort)
   })
 })
 

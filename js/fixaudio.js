@@ -4,6 +4,8 @@
 // scheduled through WebAudio in lock-step with the <video>. Video and audio are both held until the converted
 // audio is comfortably AHEAD of the playhead, and held again if it ever falls behind (or after a far seek).
 // The wasm core (~32 MB) is fetched lazily, the first time this is needed. Video is never re-encoded.
+// The audio dock uses the same player for files its <audio> cannot load at all (WMA, APE): there the element
+// plays a silent stand-in of the same length and is the clock (dockaudio.js).
 
 export const CH = 10 // seconds of audio per conversion chunk
 const SR = 48000
@@ -13,9 +15,9 @@ const START = AUDIO_AHEAD // buffered seconds needed before (re)starting playbac
 const CONVERT_TIMEOUT = 120000 // a converter silent for this long on one chunk is hung
 const MIN = 3 // below this while playing -> pause both and rebuffer
 
-import { clusterRange, MAX_SLICE } from './mkv.js'
 import { AUDIO_AHEAD } from './stages.js'
 import { createChunkPlan } from './audioguard.js'
+import { logDuration } from './dockaudio.js'
 
 const sleep = ms => new Promise(r => setTimeout(r, ms))
 
@@ -62,15 +64,17 @@ const fault = (kind, message) => Object.assign(new Error(message), { kind })
  * their original timestamps, so keep them (-copyts) and cut at the absolute time on the output side.
  * Otherwise the input is the whole file and ffmpeg seeks in it.
  */
-export async function convertChunk (idx, { path = '/in/input', abs = false, start = 0 } = {}) {
+export async function convertChunk (idx, { path = '/in/input', abs = false, start = 0, gapless = false } = {}) {
   const f = await core()
   lastLog = []
   const out = `/c${idx % 4}.pcm`
   const from = idx * CH + (abs ? start : 0) // start: the file's first timestamp
   const cut = ['-ss', String(from), '-t', String(CH)]
   // aresample: time without audio packets (a gap, or a track that starts late) becomes silence, so what
-  // follows stays in sync instead of sliding forward
-  const fill = ['-af', `aresample=${SR}:async=1:first_pts=${Math.round((abs ? from : 0) * SR)}`]
+  // follows stays in sync instead of sliding forward. gapless: a slice of a file that is only sound (ASF):
+  // there first_pts made ffmpeg drop far more than the lead before the stretch (seen with ffmpeg 9 too), and
+  // nothing has gaps to fill.
+  const fill = ['-af', gapless ? `aresample=${SR}:async=1` : `aresample=${SR}:async=1:first_pts=${Math.round((abs ? from : 0) * SR)}`]
   let timer
   const hung = new Promise((resolve, reject) => { timer = setTimeout(() => reject(fault('convert', 'the converter stopped responding')), CONVERT_TIMEOUT) })
   const work = (async () => {
@@ -96,26 +100,35 @@ function toBuffer (data, seconds = 0) {
   return buf
 }
 
-// A short read (a stalled download cut off by a timeout) must never reach ffmpeg: it would look like the
-// end of the audio. Try again, then give up loudly.
-async function fetchExactly (read, start, length) {
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const b = await read(start, length).catch(e => { throw e.name === 'AbortError' ? e : fault('read', e.message) })
-    if (b.length === length) return b
-  }
-  throw fault('read', 'could not read the file (download stalled)')
+/**
+ * The length of a whole file (a copy in temporary storage), as ffmpeg reads it: null when it cannot tell.
+ * The dock needs it before anything plays, for the silent stand-in (dockaudio.js).
+ */
+export async function fileDuration (blob) {
+  const f = await core()
+  await f.createDir('/probe').catch(() => {})
+  await f.mount('WORKERFS', { files: [new File([blob], 'input')] }, '/probe')
+  try {
+    lastLog = []
+    await f.exec(['-hide_banner', '-i', '/probe/input']) // no output named: fails after printing what it read
+    return logDuration(lastLog)
+  } finally { await f.unmount('/probe').catch(() => {}) }
 }
 
 export class PcmPlayer {
   /**
-   * source: either a disk-backed File of the whole media file, or { index, read } for a Matroska file,
-   * where index comes from mkv.js and read(start, length) fetches bytes on demand (nothing is copied).
-   * video: the <video> to accompany. report(progress): structured progress for the loader (stages.js),
+   * source: either a disk-backed File of the whole media file, or { slicer } for a file read in pieces
+   * around the playhead (mkv.js mkvSlicer, asf.js asfSlicer: header(), body(t0, t1), start, duration).
+   * media: the <video> to accompany, or the dock's <audio> playing a silent stand-in of the same length.
+   * report(progress): structured progress for the loader (stages.js),
    * { phase: 'convert', ready, need } while holding, { phase: 'done' } once released, { phase: 'failed', error }.
+   * options: duration (s) when the element cannot know it yet; fallback: on failure let the element play on
+   * without converted sound (a film's picture is still worth having; the dock's silence is not).
    */
-  constructor (source, video, report = () => {}) {
+  constructor (source, video, report = () => {}, { duration = null, fallback = true } = {}) {
     if (source instanceof Blob) this.file = new File([source], 'input') // mounted read-only; ffmpeg probes content, so no extension needed
-    else this.src = source
+    else this.src = source.slicer
+    this.duration = duration; this.fallback = fallback
     this.v = video; this.report = report
     this.chunks = new Map(); this.lastIdx = Infinity
     this.closed = false; this.holding = false; this.expectPause = false; this.want = false
@@ -176,7 +189,13 @@ export class PcmPlayer {
     this.report({ phase: 'failed', error: e.message || String(e) })
     this.destroy()
     this.onFail(e)
-    if (this.want) this.v.play().catch(() => {}) // fall back to silent playback rather than a frozen video
+    if (this.want && this.fallback) this.v.play().catch(() => {}) // fall back to silent playback rather than a frozen video
+  }
+
+  /** The listener paused: also while holding, when the element is paused already and says nothing. */
+  pause () {
+    this.want = false
+    if (!this.v.paused) this.v.pause()
   }
 
   /** Seconds of contiguous converted audio ahead of the playhead (Infinity once the end is buffered). */
@@ -243,7 +262,7 @@ export class PcmPlayer {
   restart () { cancel(); this.f = null; this.plan.restarted() }
 
   async run () {
-    this.plan = createChunkPlan({ chunk: CH, duration: this.src?.index.duration ?? this.v.duration })
+    this.plan = createChunkPlan({ chunk: CH, duration: this.src?.duration ?? this.duration ?? this.v.duration })
     this.lastIdx = this.plan.last
     while (!this.closed) {
       const pi = Math.floor(this.v.currentTime / CH)
@@ -275,19 +294,17 @@ export class PcmPlayer {
     }
   }
 
-  /** Matroska: fetch the header once and just the clusters covering this chunk, and convert that. */
+  /** Matroska or ASF: fetch the header once and just the part covering this chunk, and convert that. */
   async sliceChunk (f, idx) {
-    const { index, read } = this.src
-    if (!this.head) this.head = new Blob([await fetchExactly(read, 0, index.head)])
-    const t0 = idx * CH + (index.start || 0)
-    const { start, end } = clusterRange(index, t0, t0 + CH)
-    if (end - start > MAX_SLICE) throw new Error('this file\'s index is too coarse to convert in place')
-    const body = await fetchExactly(read, start, end - start)
+    const s = this.src
+    if (!this.head) this.head = new Blob([await s.header()])
+    const t0 = idx * CH + s.start
+    const body = await s.body(t0, t0 + CH)
     if (this.closed) return new Uint8Array(0)
     if (this.mounted) await f.unmount('/in').catch(() => {})
     await f.mount('WORKERFS', { files: [new File([this.head, body], 'input')] }, '/in')
     this.mounted = true
-    return convertChunk(idx, { abs: true, start: index.start || 0 })
+    return convertChunk(idx, { abs: true, start: s.start, gapless: !!s.gapless })
   }
 
   stopAll () {

@@ -8,6 +8,10 @@ describe('extOf / kindOf', () => {
     ['a/b.MKV', 'mkv', 'video'], ['x.flac', 'flac', 'audio'], ['c.PNG', 'png', 'image'],
     ['s.srt', 'srt', 'subtitle'], ['r.nfo', 'nfo', 'text'], ['noext', '', 'other'], ['a.zzz', 'zzz', 'other']
   ])('%s', (p, ext, kind) => { expect(extOf(p)).toBe(ext); expect(kindOf(p)).toBe(kind) })
+  it('takes music-only formats no browser decodes as audio (the dock converts them), not a film\'s other soundtracks', () => {
+    for (const p of ['a.ape', 'b.wv', 'c.tta', 'd.mpc', 'e.tak', 'f.wma']) expect(kindOf(p)).toBe('audio')
+    for (const p of ['Film.ac3', 'Film.dts', 'Film.eac3']) expect(kindOf(p)).toBe('other')
+  })
 })
 
 describe('parseFile: video', () => {

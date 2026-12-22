@@ -51,6 +51,22 @@ export function createChunkPlan ({ chunk, duration = null }) {
 }
 
 /**
+ * read(start, length) that never hands back fewer bytes than asked for. A short read (a stalled download cut
+ * off by a timeout) must never reach the converter: it would look like the end of the audio. Tries again, then
+ * fails with kind 'read' (createChunkPlan waits those out). A cancelled read (AbortError) passes as it is.
+ */
+export function exactReader (read, tries = 3) {
+  const fault = message => Object.assign(new Error(message), { kind: 'read' })
+  return async (start, length) => {
+    for (let i = 0; i < tries; i++) {
+      const b = await read(start, length).catch(e => { throw e?.name === 'AbortError' ? e : fault(e?.message || String(e)) })
+      if (b.length === length) return b
+    }
+    throw fault('could not read the file (download stalled)')
+  }
+}
+
+/**
  * Watches a playing media element and says when to load its stream again: no progress for a while (a stream
  * can die without any error), or an error after it had been playing. Waits longer after each try, so slow
  * peers are not disturbed; progress starts it over.

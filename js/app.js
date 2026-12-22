@@ -18,7 +18,9 @@ import { bridgeNotice, NOTICE_TEXT, recheckMessage, PREF } from './onboard.js'
 import { summary as bridgeSummary, noSettings, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, pillTitle, overLan, installLine, updateModel, updateConfirm, quitPlan, stillQuit } from './bridgeinfo.js'
 import { newClientId, leaseFor, pausedFor, playerState, createLeaseSender, streamingIncomplete } from './viewing.js'
 import { pipeline, torrentLine, dockState, LABEL, AUDIO_AHEAD, startAt, rateChoices, BOOK_RATES } from './stages.js'
-import { createStreamGuard, createSoundWatch } from './audioguard.js'
+import { createStreamGuard, createSoundWatch, exactReader } from './audioguard.js'
+import { readAsf, asfSlicer } from './asf.js'
+import { convertFirst, sourceKind, standIn, STAND_IN, dockPlaying } from './dockaudio.js'
 import { KEY as PAIRING_KEY, library as bridgeLibrary, onLibrary } from './bridge.js'
 import { openIdb } from './idb.js'
 import { MANIFEST } from './db.js'
@@ -1870,8 +1872,8 @@ function bookView (c, id) {
         heard && h('p', { class: 'small' }, heard),
         going && h('div', { class: 'meter', 'aria-hidden': 'true' }, h('i', { style: { width: (p.done * 100).toFixed(1) + '%' } })),
         h('div', { class: 'actions' },
-          here && !audio.paused
-            ? h('button', { class: 'btn', type: 'button', data: { k: 'play' }, onclick: () => audio.pause() }, [icon('pause'), 'pause'])
+          here && dockOn()
+            ? h('button', { class: 'btn', type: 'button', data: { k: 'play' }, onclick: pauseAudio }, [icon('pause'), 'pause'])
             : h('button', { class: 'btn', type: 'button', data: { k: 'play' }, onclick: () => playBook(b) },
               [icon('play'), here ? 'resume' : going ? ['resume', fmtTime(bookTime(b.chapters, place.at, place.t) ?? NaN)].filter(x => x !== '0:00').join(' ') : p.finished ? 'listen again' : 'play']),
           awake != null && awake !== false && h('button', { class: 'btn sec', type: 'button', data: { k: 'awake' }, title: 'Where you were when the sleep timer stopped it: the last time you used a control', onclick: () => { forgetAwake(b); const w = placeAt(b.chapters, awake); playBookAt(b.chapters, w.at, w.t) } }, 'back to ' + fmtTime(awake)),
@@ -2775,6 +2777,39 @@ function watchAudio (t, idx, v, mine) {
 // The loader holds video + audio until ~20 s of converted audio is ahead of the playhead; the player holds
 // again if it runs low. Progress is reported as structured facts (stages.js words them).
 const MAX_MKV_HEAD = 64 * 1024 * 1024 // header (incl. attachments) kept in memory for in-place conversion
+
+// Where the converter reads a file. Matroska carries an index and ASF has packets of one size, so only the
+// seconds around the playhead need fetching (asf.js, mkv.js). Anything else (or a file whose index is no
+// use) is copied whole into temporary storage first, which is slow: `name` is that copy's OPFS name, which
+// the caller removes. still(): the caller still wants it. -> a PcmPlayer source: { slicer } or a File
+async function convertSource (f, { kind, signal, set, name, still = () => true }) {
+  const raw = (start, length) => readRange(f, start, start + length - 1, 120000, signal) // rejects once cancelled
+  const read = exactReader(raw)
+  const quiet = e => { if (e.name === 'AbortError') throw e; return null }
+  if (kind === 'mkv') {
+    set({ phase: 'index' })
+    const [mkv, fx] = await Promise.all([import('./mkv.js'), import('./fixaudio.js')])
+    const index = await mkv.indexMkv(raw, f.length).catch(quiet)
+    // An index whose cue points are too far apart would need huge reads: copy the file instead.
+    if (index && index.head <= MAX_MKV_HEAD && mkv.largestRange(index, fx.CH) <= mkv.MAX_SLICE) return { slicer: mkv.mkvSlicer(index, read) }
+  }
+  if (kind === 'asf') {
+    set({ phase: 'index' })
+    const info = await readAsf(read).catch(quiet)
+    if (info) return { slicer: asfSlicer(info, read) }
+  }
+  if (!still() || signal.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' })
+  const root = await navigator.storage.getDirectory()
+  const fh = await root.getFileHandle(name, { create: true })
+  const w = await fh.createWritable()
+  let n = 0
+  set({ phase: 'copy', done: 0, total: f.length })
+  const counter = new TransformStream({ transform (c, ctl) { n += c.length; set({ phase: 'copy', done: n, total: f.length }); ctl.enqueue(c) } })
+  await f.stream().pipeThrough(counter).pipeTo(w, { signal })
+  return fh.getFile()
+}
+const removeOpfs = name => navigator.storage.getDirectory().then(r => r.removeEntry(name)).catch(() => {})
+
 async function fixAudio (mine, auto = false) {
   if (!mine?.video) return
   if (mine.fixing) return skipAudio(mine)
@@ -2793,30 +2828,10 @@ async function fixAudio (mine, auto = false) {
     if (v.readyState < 1) await new Promise(r => v.addEventListener('loadedmetadata', r, { once: true }))
     const fx = await import('./fixaudio.js')
     mine.abort = new AbortController()
-    // Matroska carries an index, so only the seconds around the playhead need fetching. Anything else
-    // (or an MKV without a usable index) is copied whole into temporary storage first, which is slow.
-    let source = null
-    if (/\.(mkv|mka|webm)$/i.test(f.path)) {
-      set({ phase: 'index' })
-      const signal = mine.abort.signal
-      const read = (start, length) => readRange(f, start, start + length - 1, 120000, signal) // rejects once cancelled
-      const mkv = await import('./mkv.js')
-      const index = await mkv.indexMkv(read, f.length).catch(() => null)
-      // An index whose cue points are too far apart would need huge reads: copy the file instead.
-      if (index && index.head <= MAX_MKV_HEAD && mkv.largestRange(index, fx.CH) <= mkv.MAX_SLICE) source = { index, read }
-    }
-    if (tv !== mine || mine.abort.signal.aborted) return
-    if (!source) {
-      const root = await navigator.storage.getDirectory()
-      mine.opfsName = `fx-${hash.slice(0, 8)}-${idx}`
-      const fh = await root.getFileHandle(mine.opfsName, { create: true })
-      const w = await fh.createWritable()
-      let n = 0
-      set({ phase: 'copy', done: 0, total: f.length })
-      const counter = new TransformStream({ transform (c, ctl) { n += c.length; set({ phase: 'copy', done: n, total: f.length }); ctl.enqueue(c) } })
-      await f.stream().pipeThrough(counter).pipeTo(w, { signal: mine.abort.signal })
-      source = await fh.getFile()
-    }
+    yieldDockConverter() // one converter at a time: ffmpeg.wasm is shared
+    const kind = /\.(mkv|mka|webm)$/i.test(f.path) ? 'mkv' : 'copy'
+    mine.opfsName = `fx-${hash.slice(0, 8)}-${idx}` // known before the copy starts, so a cancelled one is removed
+    const source = await convertSource(f, { kind, signal: mine.abort.signal, set, name: mine.opfsName, still: () => tv === mine })
     if (tv !== mine || mine.abort.signal.aborted) return
     set({ phase: 'loader' })
     const player = new fx.PcmPlayer(source, v, set)
@@ -2915,7 +2930,7 @@ function disposeTheater () {
   tv.abort?.abort()
   tv.player?.destroy()
   if (tv.fixing) import('./fixaudio.js').then(fx => fx.cancel())
-  if (tv.opfsName) { const n = tv.opfsName; navigator.storage.getDirectory().then(r => r.removeEntry(n)).catch(() => {}) }
+  if (tv.opfsName) removeOpfs(tv.opfsName)
   if (tv.video) { tv.video.pause(); tv.video.removeAttribute('src'); tv.video.load() }
   tv = null
 }
@@ -3026,7 +3041,7 @@ function playBookAt (chapters, at, t, { hold = false } = {}) {
   const k = key(ref.h, ref.i)
   if (isPlaying(ref) && audio.readyState) {
     audio.currentTime = Math.min(t, Math.max(0, audio.duration - 1))
-    if (!hold) audio.play().catch(() => {})
+    if (!hold) playElement()
     return
   }
   S.exact.set(k, t)
@@ -3066,7 +3081,7 @@ function stepChapter (d) {
 }
 // Play after a pause. Another device may have gone on meanwhile: then its place counts, not this page's.
 function resumeDock () {
-  if (!dk?.book || !audio.paused) return void audio.play().catch(() => {})
+  if (!dk?.book || dockOn()) return void playElement()
   const book = bookAt(S.play.hash, S.play.idx) || dk.book
   const here = { at: dk.book.at, t: playhead() }
   const moved = newerPlace(book.chapters, here, S.play.kept || 0)
@@ -3078,9 +3093,9 @@ function resumeDock () {
     wayBack.jump(from, to)
     toast(`Moved to ${to == null ? 'the newer place' : fmtTime(to)}, heard on another device.`)
   }
-  if (back.at === here.at && back.t === here.t) audio.play().catch(() => {}); else playBookAt(book.chapters, back.at, back.t)
+  if (back.at === here.at && back.t === here.t) playElement(); else playBookAt(book.chapters, back.at, back.t)
 }
-const toggleDock = () => { if (audio.paused) resumeDock(); else audio.pause() }
+const toggleDock = () => { if (dockOn()) pauseAudio(); else resumeDock() }
 // On the way to another file of the same book. A different book still connecting does not stop this one's saves.
 const goingWithin = () => !!S.going && localCat().byRef.get(S.going)?.item?.id === dk.book.b.id
 // Where the listener is, kept at once when it matters (a pause, a jump, the page going away) and every
@@ -3209,7 +3224,7 @@ function sameRecording (o) {
 function startOpening (hash, idx) {
   const o = { hash, idx, at: Date.now() }
   if (S.play && !sameRecording(o)) {
-    savePlace(); lib.flush(); audio.pause(); sleeper.set(0); wayBack.clear(); audio.volume = 1
+    savePlace(); lib.flush(); pauseAudio(); sleeper.set(0); wayBack.clear(); audio.volume = 1
     dk = null // the paused dock's handlers must not act on the book coming in
   }
   S.over = null
@@ -3264,7 +3279,8 @@ function dockFacts () {
     idle: DS.busy ? (now - DS.recvAt) / 1000 : 0,
     local: fs?.ready ? (fs.state === 'kept' ? 'kept' : 'cache') : null,
     source: sv ? (sv.waiting ? 'waiting' : sv.source) : null,
-    ahead: m ? m.ahead : null
+    ahead: m ? m.ahead : null,
+    convert: dc && !o ? { ...dc.fx, want: convWant() } : null
   }
 }
 function drawState () {
@@ -3341,12 +3357,16 @@ async function playAudio (t, idx, opening = null) {
   setRate(asked ?? (playingBook() ? bookRate() : musicRate))
   if (!tv && !theater.hidden) closeTheater(false)
   audioGuard = createStreamGuard()
-  audio.src = f.streamURL
+  dropConversion()
   const sk = key(hash, idx)
+  const hold = S.hold.delete(sk)
+  S.play.hold = hold
+  // a format no browser decodes is converted at once, rather than after a failed first attempt
+  const convert = convertFirst(f.path, type => audio.canPlayType(type))
+  if (convert) dockConvert(t, idx, !hold); else audio.src = f.streamURL
   const want = { exact: S.exact.get(sk), start: S.start.get(sk), saved: e?.pos?.[idx]?.[0] }
   S.start.delete(sk); S.exact.delete(sk)
   S.play.from = want.exact ?? want.start ?? want.saved ?? 0
-  const hold = S.hold.delete(sk)
   audioSaved = 0
   audio.onloadedmetadata = () => {
     const rec = lib.get(hash)?.files?.[idx]
@@ -3359,11 +3379,109 @@ async function playAudio (t, idx, opening = null) {
     if (S.play) delete S.play.from
     if (dk?.book) { dk.book = bookAt(hash, idx) || dk.book; dk.mark = -1; drawTime() }
   }
-  if (!hold) audio.play().catch(() => {})
+  if (!hold && !convert) audio.play().catch(() => {})
   renderDock()
   // tags are at the front of the file we are already streaming: read them now
   const rec = e?.files?.[idx]
   if (rec && needsPeek(rec)) { await applyTags(t, idx); if (S.play?.idx === idx) renderDock(); updateRow(hash, idx) }
+}
+
+/* ---- audio the browser cannot decode (dockaudio.js): converted, with a silent stand-in as the clock ---- */
+// dc: { t, idx, want, fx (stages.js `fix` progress), abort, source, duration, url, opfs, player }
+let dc = null
+const convWant = () => !!dc && (dc.player ? dc.player.want : dc.want)
+// not playing yet although asked to: being prepared, or held by the converter
+const convHeld = () => !!dc && (!dc.player || dc.player.holding)
+const dockOn = () => dockPlaying({ paused: audio.paused, holding: convHeld(), want: convWant() })
+// a pause the converter made to wait for sound, not the listener's own
+const heldPause = () => !!dc?.player?.expectPause
+// The listener's pause and play. While converting, the element may already be paused (held) or have no
+// source yet: the converter has to hear it.
+function pauseAudio () {
+  if (dc) { dc.want = false; dc.player?.pause() }
+  audio.pause()
+  syncPlayIcon(); drawState()
+}
+function playElement () {
+  if (dc && !dc.player) {
+    dc.want = true
+    // after a failure, or after the theater took the converter: start it again where the stand-in is
+    if (dc.source) startConverter(dc)
+    else if (dc.fx.phase === 'failed') dockConvert(dc.t, dc.idx, true)
+    syncPlayIcon(); drawState()
+    return
+  }
+  audio.play().catch(() => {})
+}
+function dropConversion () {
+  const c = dc
+  if (!c) return
+  dc = null
+  c.abort.abort()
+  if (c.player) c.player.destroy()
+  else if (!tv?.fixing && !tv?.player) import('./fixaudio.js').then(fx => fx.cancel()) // may be loading
+  if (c.url) URL.revokeObjectURL(c.url)
+  if (c.opfs) removeOpfs(c.opfs)
+}
+// One converter at a time (ffmpeg.wasm is shared): the theater's Fix audio takes it from the dock, which
+// stops; play starts it again.
+function yieldDockConverter () {
+  if (!dc?.player) return
+  const p = dc.player
+  dc.player = null; dc.want = false; dc.fx = { phase: 'off' }
+  p.destroy()
+  audio.pause()
+  syncPlayIcon(); drawState()
+}
+// Built from one block repeated, so the page never holds the whole length of silence in an array.
+function standInBlob (w) {
+  const block = new Blob([new Uint8Array(STAND_IN.block).fill(STAND_IN.silence)])
+  const parts = [w.header]
+  for (let i = 0; i < w.blocks; i++) parts.push(block)
+  parts.push(new Uint8Array(w.rest).fill(STAND_IN.silence))
+  return new Blob(parts, { type: 'audio/wav' })
+}
+async function dockConvert (t, idx, want) {
+  dropConversion()
+  const f = t.files[idx]
+  const kind = sourceKind(f.path)
+  // the copy's name is known first: a WMA that cannot be cut is copied too, and a cancelled copy is removed
+  const c = dc = { t, idx, want, fx: { phase: 'index' }, abort: new AbortController(), opfs: `fx-a-${t.infoHash.slice(0, 8)}-${idx}` }
+  const set = fx => { if (dc === c) { c.fx = fx; drawState() } }
+  audio.pause(); audio.removeAttribute('src'); audio.load() // the file before it stops now, not once this one is ready
+  syncPlayIcon(); drawState()
+  try {
+    const fx = await import('./fixaudio.js')
+    const source = await convertSource(f, { kind, signal: c.abort.signal, set, name: c.opfs, still: () => dc === c })
+    if (dc !== c) return
+    let duration = source.slicer?.duration
+    if (!duration) { set({ phase: 'loader' }); duration = await fx.fileDuration(source) }
+    if (dc !== c) return
+    const w = standIn(duration)
+    if (!w) throw new Error('could not tell how long the file is')
+    c.source = source; c.duration = duration
+    c.url = URL.createObjectURL(standInBlob(w))
+    // the place it starts at is set by playAudio's own loadedmetadata handler, before the converter looks
+    audio.addEventListener('loadedmetadata', () => setTimeout(() => { if (dc === c && !c.player) startConverter(c) }), { once: true })
+    audio.src = c.url
+  } catch (err) {
+    if (dc !== c || err.name === 'AbortError') return
+    console.warn('dock audio', err)
+    set({ phase: 'failed' })
+  }
+}
+async function startConverter (c) {
+  if (tv?.fixing || tv?.player) skipAudio(tv) // one converter at a time; the film plays on without it
+  const fx = await import('./fixaudio.js')
+  if (dc !== c || c.player) return
+  const player = c.player = new fx.PcmPlayer(c.source, audio, p => { if (dc === c && c.player === player) { c.fx = p; drawState() } }, { duration: c.duration, fallback: false })
+  player.onFail = err => {
+    console.warn('dock audio', err)
+    if (dc !== c || c.player !== player) return
+    c.player = null; c.want = false; c.fx = { phase: 'failed' }
+    audio.pause(); syncPlayIcon(); drawState()
+  }
+  player.start(c.want)
 }
 
 function renderDock () {
@@ -3488,8 +3606,9 @@ function mediaPosition () {
 }
 function syncPlayIcon () {
   if (!dk) return
-  const label = audio.paused ? 'Play' : 'Pause'
-  dk.play.replaceChildren(icon(audio.paused ? 'play' : 'pause'))
+  const on = dockOn()
+  const label = on ? 'Pause' : 'Play'
+  dk.play.replaceChildren(icon(on ? 'pause' : 'play'))
   dk.play.setAttribute('aria-label', label); dk.play.title = label
 }
 // A file a plugin's media type claimed is not in the catalog: step through its torrent's audio instead.
@@ -3505,13 +3624,14 @@ function stepAudio (d) {
   const n = aroundPlaying(S.play.hash, S.play.idx)[d < 0 ? 'prev' : 'next']
   if (n) openFile(n.h, n.i)
 }
-function stopAudio () { S.opening = null; savePlace(); sleeper.set(0); wayBack.clear(); audio.volume = 1; audioAsk++; audio.pause(); audio.removeAttribute('src'); audio.load(); S.play = null; renderDock(); updateLive(); updateViewing(); if (parseRoute(location.hash).view === 'book') refreshSection() }
+function stopAudio () { S.opening = null; savePlace(); sleeper.set(0); wayBack.clear(); audio.volume = 1; audioAsk++; dropConversion(); audio.pause(); audio.removeAttribute('src'); audio.load(); S.play = null; renderDock(); updateLive(); updateViewing(); if (parseRoute(location.hash).view === 'book') refreshSection() }
 audio.addEventListener('play', syncPlayIcon)
 audio.addEventListener('pause', syncPlayIcon)
 audio.addEventListener('seeked', () => { savePlace(); if (dk?.book) lib.flush(); drawTime(); mediaPosition() })
 audio.addEventListener('pause', () => { savePlace(); drawTime(); mediaPosition() })
 audio.addEventListener('pause', () => {
   heardAt = 0; sleeper.pause()
+  if (heldPause()) return // the converter waits for sound: not the listener's pause (a fading timer keeps its volume)
   if (!dk?.book || !S.play || S.play.from != null) return
   pausedAt = Date.now()
   audio.volume = 1
@@ -3536,7 +3656,7 @@ function viewingPlayers () {
     out.push({ hash: tv.hash, idx: tv.idx, playing, ended, hidden, pausedFor: pausedFor(VW.paused, `t:${tv.hash}:${tv.idx}`, playing, now) })
   }
   if (S.play) {
-    const playing = !audio.paused || !audio.currentSrc // a track still being fetched counts as playing
+    const playing = dockOn() || !audio.currentSrc // a track still being fetched (or converted) counts as playing
     out.push({ hash: S.play.hash, idx: S.play.idx, playing, ended: audio.ended, hidden, pausedFor: pausedFor(VW.paused, `a:${S.play.hash}:${S.play.idx}`, playing, now) })
   }
   return out
@@ -3564,6 +3684,7 @@ function nextInBook () {
 let audioGuard = createStreamGuard()
 // The stream stopped delivering: load it again where it was, at the same speed.
 async function reloadAudio (delay = 0) {
+  if (dc) return // the silent stand-in is in memory: a converted file's reads are retried by the converter
   const was = audio.currentTime; const ask = audioAsk; const playing = !audio.paused
   let at = audio.readyState ? was : audioGuard.place // nothing loaded: the element has lost its place
   const { hash, idx } = S.play
@@ -3585,9 +3706,20 @@ async function reloadAudio (delay = 0) {
 }
 setInterval(() => { if (S.play && !heldFor(dlSnap(), S.play.hash, S.play.idx) && audioGuard.sample({ t: audio.currentTime, playing: !audio.paused && !audio.ended && !audio.seeking && !audio.error, now: Date.now() })) reloadAudio() }, 1000)
 audio.addEventListener('error', () => {
-  if (!S.play) return
+  if (!S.play || dc) return // a converted file's stand-in is in memory; the converter reports its own failures
   const wait = audioGuard.error()
   if (wait != null) return void reloadAudio(wait)
+  const t = S.live.get(S.play.hash)
+  // never played here: most likely a format this browser cannot decode (an unusual codec in a common
+  // container), so convert it, once
+  if (!audioGuard.played && !S.play.converted && t?.files?.[S.play.idx]) {
+    S.play.converted = true
+    const at = audio.readyState ? audio.currentTime : null
+    // playAudio's handler has run already: keep the place it chose
+    if (at != null && S.play.from == null) audio.onloadedmetadata = () => { audio.onloadedmetadata = null; audio.currentTime = at }
+    console.warn('this browser cannot play it: converting', audio.error?.message || '')
+    return void dockConvert(t, S.play.idx, !S.play.hold)
+  }
   toast(audioGuard.played ? 'Playback stopped: the file can no longer be read.' : 'This browser cannot play that audio format. Download it instead.', 'bad')
 })
 let audioSaved = 0
@@ -3764,7 +3896,7 @@ function pluginDeps () {
         openFile(hh, i)
         return true
       },
-      pause: () => { audio.pause(); return true },
+      pause: () => { pauseAudio(); return true },
       resume: () => { if (S.play) resumeDock(); return !!S.play },
       seek: t => { if (!S.play) return false; audio.currentTime = t; return true },
       rate: r => { setRate(r); return true },
@@ -6137,3 +6269,4 @@ window.__mote = { S, lib, engine, sync, tv: () => tv, peek: peekStats }
 if (navigator.webdriver) window.__mote.PL = PL // the plugin host only for automated browser checks
 if (navigator.webdriver) window.__mote.sources = { list: librarySources, filter: setLibraryFilter, ask: askListing } // likewise
 if (navigator.webdriver) window.__mote.offerNext = () => tv && offerNext(tv) // the up-next card without a video that ends
+if (navigator.webdriver) window.__mote.dock = () => ({ audio, conv: dc }) // the dock's element and its converter

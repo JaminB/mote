@@ -205,7 +205,9 @@ export const DOCK = {
   peers: 'finding peers',
   meta: 'getting file details',
   buffer: 'buffering',
-  seek: 'buffering at the new place'
+  seek: 'buffering at the new place',
+  // the dock has no silent fallback: sound is all it plays
+  convertFailed: 'Could not convert the audio. Download it to play elsewhere.'
 }
 
 /**
@@ -221,6 +223,8 @@ export const DOCK = {
  *   speed, idle (s since the last new byte), local ('cache' | 'kept' | null), source   as for pipeline()
  *   ahead     s buffered past the playhead, or null
  *   error     null, or a sentence
+ *   convert   null, or the converter's progress for a file the browser cannot decode (pipeline's `fix`:
+ *             { phase, done, total, ready, need }) plus want: the listener asked for sound
  * }
  * -> { phase: 'connect' | 'buffer' | 'play' | 'pause' | 'error', busy, label, detail, warn, announce }
  * busy: something is being waited for; the dock spins and says what. announce changes only with the
@@ -230,6 +234,15 @@ export function dockState (s = {}) {
   const f = { opening: false, peers: 0, metadata: false, waited: 0, mode: 'webrtc', offline: false, loaded: false, paused: true, ready: false, waiting: false, seeking: false, speed: 0, idle: 0, local: null, source: null, ahead: null, error: null, ...s }
   const out = (phase, label, detail = '', warn = false) => ({ phase, busy: phase === 'connect' || phase === 'buffer', label, detail, warn, announce: label + (warn ? '. ' + detail : '') })
   if (f.error) return out('error', 'cannot play', f.error, true)
+  if (f.convert && !f.opening) {
+    const c = f.convert
+    if (c.phase === 'failed') return out('error', 'cannot play', DOCK.convertFailed, true)
+    // reading and preparing happen whether or not it plays; the converter holds playback only when asked
+    if (c.want || ['index', 'copy', 'loader'].includes(c.phase)) {
+      const st = fixStep(c, c.phase === 'convert' ? LABEL.fixSeek : LABEL.fix)
+      if (!st.done) return out('buffer', st.label, st.detail)
+    }
+  }
   if (f.opening && !f.metadata) {
     if (f.local) return out('connect', DOCK.connect, f.local === 'kept' ? LABEL.kept : LABEL.cache)
     if (f.offline && f.mode !== 'bridge' && f.peers === 0) return out('connect', DOCK.peers, WARN.offline, true)
