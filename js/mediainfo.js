@@ -177,6 +177,16 @@ export function aboutItem (kind, item) {
 }
 
 /** The pictures in a catalog that came from a lookup (and so are drawn whole, not cropped). */
+/**
+ * What to ask about: the catalog's movies, shows and albums by kind, keeping only items with a file the
+ * library holds (has(hash)). Another bridge's list merged into the views (sources.js) is a neighbour's,
+ * and its titles must never reach a third party, even if a merged catalog is passed here by mistake.
+ */
+export function lookupLists (cat, has) {
+  const ours = item => (item?.refs || []).some(r => has(r.h))
+  return { movie: (cat?.movies || []).filter(ours), show: (cat?.shows || []).filter(ours), album: (cat?.albums || []).filter(ours) }
+}
+
 export function lookedPictures (cat) {
   const out = new Set()
   for (const item of [...(cat?.movies || []), ...(cat?.shows || []), ...(cat?.albums || [])]) if (item.info?.th && item.th === item.info.th) out.add(item.th)

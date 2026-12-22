@@ -1,10 +1,13 @@
 import { describe, it, expect, vi } from 'vitest'
 import {
-  askKey, artistKey, wantsMedia, searchUrl, artUrl, pickMovie, pickShow, pickAlbum, aboutItem, lookedPictures, recordOf, createMediaInfo,
+  askKey, artistKey, wantsMedia, searchUrl, artUrl, pickMovie, pickShow, pickAlbum, aboutItem, lookedPictures, lookupLists, recordOf, createMediaInfo,
   MEDIA_LIMITS, MEDIA_TEXT, STORE, KINDS, RETRY_MISS, RETRY_PART
 } from '../js/mediainfo.js'
 import { build, UNKNOWN_SHOW, UNKNOWN_ARTIST, VARIOUS } from '../js/catalog.js'
 import { entry, GB } from './fixtures.js'
+import { merge, canAct } from '../js/sources.js'
+import { entryOf } from '../js/remotes.js'
+import { derive } from '../js/library.js'
 const MB = 1e6
 
 // Answers shaped like Apple's search (itunes.apple.com/search), with invented titles. No network in tests.
@@ -439,5 +442,52 @@ describe('media info: in the catalog', () => {
     const e = entry([['First Light (1931).mkv', 2 * GB]])
     expect(build([e]).movies[0].info).toBeUndefined()
     expect(build([e], { media: () => null }).movies[0].info).toBeUndefined()
+  })
+})
+
+describe('media info: only the library\'s own items are asked about (other bridges merged in)', () => {
+  // a remote list as app.js keeps it: checked, made library-shaped, derived with the library's own code
+  const remoteEntry = t => { const x = entryOf(t); derive(x); return x }
+  const local = [
+    entry([['First Light (1931) 720p.mkv', 2 * GB]]),
+    entry([['Night Harbor/Season 1/Night Harbor - S01E01.mkv', GB]]),
+    entry(['Ada Wren - Paper Lanterns (2019)/01 - Open.mp3'], { n: 'Ada Wren - Paper Lanterns (2019)' })
+  ]
+  const theirs = [
+    remoteEntry({ infoHash: 'c'.repeat(40), name: 'Salt Roads', files: [{ path: 'Salt Roads (1952) 1080p.mkv', length: 4 * GB }] }),
+    remoteEntry({ infoHash: 'd'.repeat(40), name: 'First Light', files: [{ path: 'First Light (1931) 1080p.mkv', length: 6 * GB }] }),
+    remoteEntry({ infoHash: 'e'.repeat(40), name: 'Fog Bell', files: [{ path: 'Fog Bell/Season 1/Fog Bell - S01E01.mkv', length: GB }] }),
+    remoteEntry({ infoHash: 'f'.repeat(40), name: 'Glass Hours - Morning (2015)', files: [{ path: 'Glass Hours - Morning (2015)/01 - Dawn.mp3', length: 8 * MB }] })
+  ]
+  const m = merge({ local, remotes: [{ id: 'r1', name: 'desk' }], listings: new Map([['r1', { entries: theirs }]]), status: new Map([['r1', 'online']]) })
+  const shown = build(m.entries, { prefer: r => canAct(m.origin, r.h) })
+  const held = new Set(local.map(e => e.h))
+  const has = hh => held.has(hh)
+  const titles = l => Object.fromEntries(Object.entries(l).map(([k, xs]) => [k, xs.map(x => x.title).sort()]))
+
+  it('a merged catalog shows the remote-only items, the lookup lists leave them out', () => {
+    expect(shown.movies.map(x => x.title).sort()).toEqual(['First Light', 'Salt Roads'])
+    expect(shown.shows).toHaveLength(2)
+    expect(shown.albums).toHaveLength(2)
+    expect(titles(lookupLists(shown, has))).toEqual({ movie: ['First Light'], show: ['Night Harbor'], album: ['Paper Lanterns'] })
+  })
+  it('an item held here and elsewhere is asked about once, as the library\'s', () => {
+    const film = lookupLists(shown, has).movie[0]
+    expect(film.versions).toHaveLength(2)
+    expect(film.versions[0].parts[0].h).toBe(local[0].h)
+  })
+  it('the library\'s own catalog passes whole; nothing held, nothing asked', () => {
+    const own = build(local)
+    expect(titles(lookupLists(own, has))).toEqual(titles({ movie: own.movies, show: own.shows, album: own.albums }))
+    expect(lookupLists(shown, () => false)).toEqual({ movie: [], show: [], album: [] })
+    expect(lookupLists(null, has)).toEqual({ movie: [], show: [], album: [] })
+  })
+  it('the queue built from those lists never asks a remote-only title', async () => {
+    const asked = []
+    const mi = createMediaInfo({ get: async url => { asked.push(decodeURIComponent(new URL(url).searchParams.get('term'))); return { status: 200, json: { resultCount: 0, results: [] } } }, sleep: async () => {} })
+    const lists = lookupLists(shown, has)
+    await Promise.all(Object.entries(lists).map(([k, xs]) => mi.want(k, xs)))
+    expect(asked.length).toBeGreaterThan(0)
+    for (const t of ['Salt Roads', 'Fog Bell', 'Morning', 'Glass Hours']) expect(asked.some(q => q.includes(t))).toBe(false)
   })
 })
