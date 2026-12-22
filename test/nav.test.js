@@ -1,7 +1,8 @@
 import { describe, it, expect } from 'vitest'
-import { pivotRow, appsModel, appsLanding, subnavFor, sourcesFromRemotes, scopeModel, scopeSaid, placeRows, rovingIndex, ALL, HERE, PIVOT_MAX, NAV_TEXT } from '../js/nav.js'
+import { pivotRow, appsModel, appsLanding, subnavFor, scopeModel, scopeSaid, placeRows, rovingIndex, ALL, HERE, PIVOT_MAX, NAV_TEXT } from '../js/nav.js'
 import { parseRoute, pivotOf } from '../js/routes.js'
 import { validateManifest } from '../js/plugin-manifest.js'
+import { sourceList } from '../js/sources.js'
 
 const tab = (pid, id, label = id, name = pid.split('.').pop()) => ({ pid, id, label, name })
 const TABS = [tab('org.example.radio', 'stations', 'stations', 'Radio'), tab('org.example.archive', 'films', 'films', 'Archive'), tab('org.example.radio', 'podcasts', 'podcasts', 'Radio')]
@@ -10,7 +11,9 @@ const REMOTES = [
   { id: 'b2c3d4e5', name: 'a very long name for the office pc', addr: '100.101.102.103:6683', via: 'link' },
   { id: 'c3d4e5f6', name: 'nas', addr: '192.168.1.30:6683', via: 'nearby' }
 ]
-const listing = (n, size = 1000) => ({ torrents: Array.from({ length: n }, (_, i) => ({ h: String(i) })), entries: Array.from({ length: n }, () => ({ size })) })
+const listing = (n, size = 1000, at = 0) => ({ torrents: Array.from({ length: n }, (_, i) => ({ h: String(at + i) })), entries: Array.from({ length: n }, (_, i) => ({ h: String(at + i), size })) })
+// the library filter's choices as the page has them: sources.js sourceList (has(h): this device holds it)
+const sourcesOf = (remotes = [], status = new Map(), { listings = new Map(), localCount = 0, filter, has } = {}) => sourceList({ remotes, listings, status, filter, localCount, has })
 
 describe('pivotRow: a bounded row', () => {
   it('is the six media pivots and devices without plugin tabs', () => {
@@ -94,33 +97,32 @@ describe('subnavFor', () => {
   })
 })
 
-describe('sourcesFromRemotes: the library filter\'s shape', () => {
-  const status = new Map([['a1b2c3d4', 'online'], ['b2c3d4e5', 'offline']])
-  const listings = new Map([['a1b2c3d4', listing(3)]])
-  it('everywhere and this device first, then each bridge', () => {
-    const s = sourcesFromRemotes(REMOTES, status, { listings, localCount: 10 })
-    expect(s.map(x => x.id)).toEqual([ALL, HERE, 'a1b2c3d4', 'b2c3d4e5', 'c3d4e5f6'])
-    expect(s[0]).toEqual({ id: ALL, name: 'everywhere', short: 'everywhere', state: 'online', count: null, active: true })
-    expect(s[1]).toEqual({ id: HERE, name: 'this device', short: 'this device', state: 'online', count: 10, active: false })
-    expect(s[2]).toEqual({ id: 'a1b2c3d4', name: 'living room', short: 'living room', state: 'online', count: 3, active: false })
-    expect(s[3].short).toBe('a very long nam…')
-    expect(s[3].state).toBe('offline')
-    expect(s[4].state).toBe('asking')
+describe('scopeModel over the library filter (sources.js sourceList)', () => {
+  const status = new Map([['a1b2c3d4', 'online'], ['b2c3d4e5', 'online']])
+  // two libraries listing 3 torrents each, 2 of them the same; this device holds 10, one of which desk lists too
+  const listings = new Map([['a1b2c3d4', listing(3, 1000, 0)], ['b2c3d4e5', listing(3, 1000, 1)]])
+  const s = sourcesOf(REMOTES.slice(0, 2), status, { listings, localCount: 10, has: h => h === '0' })
+  it('everywhere counts each torrent once: this device\'s, then those only a library has', () => {
+    expect(s.map(x => x.id)).toEqual([ALL, HERE, 'a1b2c3d4', 'b2c3d4e5'])
+    // 10 here + hashes 1, 2, 3 only elsewhere (0 is here too, 1 and 2 are on both libraries)
+    expect(s[0].count).toBe(13)
+    const m = scopeModel(s)
+    expect(m.options.map(o => [o.name, o.stateText])).toEqual([['everywhere', '13 torrents'], ['this device', '10 torrents'], ['living room', '3 torrents'], ['a very long name for the office pc', '3 torrents']])
+    expect(m.label).toBe('everywhere')
   })
-  it('marks the filter in force, and falls back to everywhere for one that is gone', () => {
-    expect(sourcesFromRemotes(REMOTES, status, { filter: 'a1b2c3d4' }).find(x => x.active).id).toBe('a1b2c3d4')
-    expect(sourcesFromRemotes(REMOTES, status, { filter: HERE }).find(x => x.active).id).toBe(HERE)
-    expect(sourcesFromRemotes(REMOTES, status, { filter: 'deadbeef' }).find(x => x.active).id).toBe(ALL)
-    expect(sourcesFromRemotes().map(x => x.id)).toEqual([ALL, HERE])
+  it('a library whose list has not come yet counts nothing, and is not choosable while it cannot answer', () => {
+    const t = sourcesOf(REMOTES, new Map([['a1b2c3d4', 'online'], ['b2c3d4e5', 'offline']]), { listings: new Map([['a1b2c3d4', listing(2)]]), localCount: 1 })
+    expect(t.map(x => [x.id, x.state, x.count])).toEqual([[ALL, 'online', 3], [HERE, 'online', 1], ['a1b2c3d4', 'online', 2], ['b2c3d4e5', 'offline', 0], ['c3d4e5f6', 'asking', 0]])
+    expect(scopeModel(t).options[3]).toMatchObject({ disabled: true, stateText: 'not answering' })
   })
 })
 
 describe('scopeModel: the switch beside the wordmark', () => {
   const status = new Map([['a1b2c3d4', 'online'], ['b2c3d4e5', 'revoked']])
   const listings = new Map([['a1b2c3d4', listing(2)]])
-  const sources = (filter) => sourcesFromRemotes(REMOTES.slice(0, 2), status, { listings, localCount: 4, filter })
+  const sources = (filter) => sourcesOf(REMOTES.slice(0, 2), status, { listings, localCount: 4, filter })
   it('is hidden with nothing to choose between', () => {
-    expect(scopeModel(sourcesFromRemotes([], new Map(), { localCount: 5 })).hidden).toBe(true)
+    expect(scopeModel(sourcesOf([], new Map(), { localCount: 5 })).hidden).toBe(true)
     expect(scopeModel([]).hidden).toBe(true)
     expect(scopeModel([]).label).toBe('everywhere')
     expect(scopeModel(sources()).hidden).toBe(false)
@@ -138,7 +140,7 @@ describe('scopeModel: the switch beside the wordmark', () => {
   it('lists every source with its state in words, never colour only', () => {
     const m = scopeModel(sources('a1b2c3d4'))
     expect(m.options).toEqual([
-      { id: ALL, name: 'everywhere', dot: 'live', stateText: '', checked: false, disabled: false, builtin: true },
+      { id: ALL, name: 'everywhere', dot: 'live', stateText: '6 torrents', checked: false, disabled: false, builtin: true },
       { id: HERE, name: 'this device', dot: 'live', stateText: '4 torrents', checked: false, disabled: false, builtin: true },
       { id: 'a1b2c3d4', name: 'living room', dot: 'live', stateText: '2 torrents', checked: true, disabled: false, builtin: false },
       { id: 'b2c3d4e5', name: 'a very long name for the office pc', dot: '', stateText: 'link revoked', checked: false, disabled: true, builtin: false }
@@ -164,7 +166,7 @@ describe('scopeModel: the switch beside the wordmark', () => {
 describe('placeRows: the device tiles', () => {
   const status = new Map([['a1b2c3d4', 'online'], ['b2c3d4e5', 'offline']])
   const listings = new Map([['a1b2c3d4', listing(3, 2 * 1024 ** 3)]])
-  const src = filter => sourcesFromRemotes(REMOTES, status, { listings, localCount: 412, filter })
+  const src = filter => sourcesOf(REMOTES, status, { listings, localCount: 412, filter })
   it('this device first, then each library, never everywhere', () => {
     const rows = placeRows({ sources: src(), remotes: REMOTES, listings, here: { bytes: 18 * 1024 ** 3, bridge: true } })
     expect(rows.map(r => r.id)).toEqual([HERE, 'a1b2c3d4', 'b2c3d4e5', 'c3d4e5f6'])
@@ -174,12 +176,23 @@ describe('placeRows: the device tiles', () => {
   it('a library online, one not answering, one still asking', () => {
     const rows = placeRows({ sources: src(), remotes: REMOTES, listings })
     expect(rows[1]).toMatchObject({ name: 'living room', dot: 'live', stateText: 'online', href: '#/devices/a1b2c3d4', off: false, filtered: false })
-    expect(rows[1].line).toMatch(/^3 torrents · 6(\.0)? GB$/)
+    expect(rows[1].line).toMatch(/^3 torrents · 6(\.0)? GB · 192\.168\.1\.20$/)
     expect(rows[2]).toMatchObject({ dot: '', stateText: 'not answering', line: '100.101.102.103', off: true })
     expect(rows[3]).toMatchObject({ dot: 'wait', stateText: 'asking…', line: '192.168.1.30', off: false })
   })
+  it('a library that answers names the address it answered on, with its kind (Tailscale first, bridge 0.7.2)', () => {
+    const remotes = [{ ...REMOTES[0], reached: '100.101.102.7' }, { ...REMOTES[1], reached: '100.101.102.103' }, REMOTES[2]]
+    const rows = placeRows({ sources: src(), remotes, listings })
+    expect(rows[1].line).toMatch(/ · 100\.101\.102\.7 \(Tailscale\)$/)
+    // not answering: where it is stored, never an address from an earlier answer
+    expect(rows[2].line).toBe('100.101.102.103')
+    const lan = placeRows({ sources: src(), remotes: [{ ...REMOTES[0], reached: '192.168.1.20' }], listings })
+    expect(lan[1].line).toMatch(/ · 192\.168\.1\.20 \(this network\)$/)
+    // a reached address that is not private is never shown
+    expect(placeRows({ sources: src(), remotes: [{ ...REMOTES[0], reached: '8.8.8.8' }], listings })[1].line).toMatch(/ · 192\.168\.1\.20$/)
+  })
   it('without a bridge this device is this browser, and opens files', () => {
-    const rows = placeRows({ sources: sourcesFromRemotes([], new Map(), { localCount: 0 }) })
+    const rows = placeRows({ sources: sourcesOf([], new Map(), { localCount: 0 }) })
     expect(rows).toHaveLength(1)
     expect(rows[0]).toMatchObject({ stateText: 'this browser', dot: '', href: '#/files', line: '0 torrents', actions: [] })
   })

@@ -6,7 +6,7 @@
 // live inside those two, never beside them.
 
 import { PIVOTS, href, DEVICE_TABS } from './routes.js'
-import { STATE_DOT, PIVOT_OFF, stateWords, shortName } from './remotes.js'
+import { STATE_DOT, PIVOT_OFF, stateWords, shortName, remoteAddr } from './remotes.js'
 import { plural, fmtBytes } from './format.js'
 
 export const ALL = 'all'
@@ -91,29 +91,6 @@ export function subnavFor (route, { tabs = [], bridge = false, nearbyKnown = fal
   return null
 }
 
-/**
- * Library sources from what the page knows about other bridges, in the shape the library filter uses:
- * everywhere and this device first, then each linked bridge. remotes: GET /remotes. status: Map id -> state.
- * -> [{ id, name, short, state, count, active }]
- */
-export function sourcesFromRemotes (remotes = [], status = new Map(), { listings = new Map(), localCount = 0, filter = ALL } = {}) {
-  const rows = remotes.map(x => ({
-    id: x.id,
-    name: x.name,
-    short: shortName(x.name),
-    state: status.get(x.id) || 'asking',
-    count: listings.get(x.id)?.torrents?.length || 0
-  }))
-  const ids = new Set([ALL, HERE, ...rows.map(r => r.id)])
-  const on = ids.has(filter) ? filter : ALL
-  // no count for everywhere: what the merged collection holds (duplicates counted once) is the library filter's to say
-  return [
-    { id: ALL, name: NAV_TEXT.everywhere, short: NAV_TEXT.everywhere, state: 'online', count: null },
-    { id: HERE, name: NAV_TEXT.here, short: NAV_TEXT.here, state: 'online', count: localCount },
-    ...rows
-  ].map(s => ({ ...s, active: s.id === on }))
-}
-
 // the filter in force: the one asked for while that source still exists, else everywhere
 const filterOf = (sources, filter) => {
   const want = filter ?? sources.find(s => s.active)?.id
@@ -177,9 +154,12 @@ export function placeRows ({ sources = [], filter, remotes = [], listings = new 
     const filtered = on === s.id
     const online = self || s.state === 'online'
     const bytes = self ? here.bytes || 0 : (listings.get(s.id)?.entries || []).reduce((n, e) => n + (e.size || 0), 0)
-    const ip = String(x?.addr || '').split(':')[0]
+    // where it is: the address its list last came from, with its kind ("Tailscale", "this network"), while it
+    // answers; else the stored address (remotes.js remoteAddr, bridge 0.7.2)
+    const at = self ? null : remoteAddr(s.state === 'online' ? x : { addr: x?.addr })
+    const ip = at?.ip ? (at.label ? `${at.ip} (${at.label})` : at.ip) : ''
     let line
-    if (online) line = [plural(s.count || 0, 'torrent'), bytes ? fmtBytes(bytes) : ''].filter(Boolean).join(' · ')
+    if (online) line = [plural(s.count || 0, 'torrent'), bytes ? fmtBytes(bytes) : '', ip].filter(Boolean).join(' · ')
     else line = ip
     const actions = []
     if (filtered) actions.push({ k: 'scope-all:' + s.id, label: NAV_TEXT.showAll, filter: ALL })
