@@ -3236,7 +3236,7 @@ async function openShare (hash, idx, time = 0) {
 /* ---------------------------------------------------------------- open input */
 
 $('#btn-open').addEventListener('click', () => {
-  const input = h('input', { class: 'url', placeholder: 'magnet:?xt=urn:btih:…', 'aria-label': 'Magnet link or info-hash', style: { fontFamily: 'inherit', fontSize: '15px' } })
+  const input = h('input', { class: 'url plain', placeholder: 'magnet:?xt=urn:btih:…', 'aria-label': 'Magnet link or info-hash' })
   const go = () => { const v = input.value; close(); if (v.trim()) openInput(v) }
   const close = modal(h('h3', {}, 'Open'), h('p', {}, 'Magnet link, info-hash or .torrent file.'), input,
     h('div', { class: 'foot' }, h('button', { class: 'btn sec sm', type: 'button', onclick: () => { close(); chooseFile() } }, 'choose file'), h('button', { class: 'btn sm', type: 'button', onclick: go }, 'open')))
