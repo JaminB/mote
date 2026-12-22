@@ -8,7 +8,7 @@ import { checkSnapshot, blocked as dlBlocked, heldFor, panelModel, actionOf } fr
 import { $, h, icon, fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtRemaining, plural, tileTone, toast, modal, trapFocus, scrollEdges, sidewaysWheel } from './ui.js'
 import { build as buildCatalog, find, defaultRef, fileOrder } from './catalog.js'
 import { onDeck, listening, recentlyAdded, recentlyPlayed, sortItems, filterItems, neighbors, versionFor } from './shelves.js'
-import { bookShelves, timeline, placeAt, bookTime, chapterTail, lengthOff, markAt, markLeft, nextInSeries, sameAuthorBooks, UNKNOWN_AUTHOR } from './books.js'
+import { bookShelves, timeline, placeAt, bookTime, chapterTail, lengthOff, markAt, markLeft, nextInSeries, sameAuthorBooks, needLook, UNKNOWN_AUTHOR } from './books.js'
 import { rewindFor, backFrom, resumePlace, newerPlace, createSleep, createWayBack, sleepText, leftText, SLEEP_CHOICES } from './listening.js'
 import { createBookInfo, httpGet, INFO_TEXT, STORE as BOOK_STORE } from './bookinfo.js'
 import { subtitlesFor, hintsUndecodableAudio } from './naming.js'
@@ -39,7 +39,7 @@ import { encode as encodeQr, svgPath } from './qr.js'
 import {
   movieLine, movieTileLine, versionLine, episodeCode, episodeTitle, seasonLabel, showLine, defaultSeason, deckLine,
   albumLine, trackArtist, subLabel, listState, EXTRA_LABEL, SORT_LABEL,
-  bookLine, bookTileLine, seriesLine, heardLine, recordingLine, playingLine
+  bookLine, bookTileLine, seriesLine, heardLine, recordingLine, playingLine, unsureWords
 } from './labels.js'
 import { parseRoute, pivotOf, href, PIVOTS, launchHash } from './routes.js'
 import { installOffer, updateNotice, controllerChanged, launchEntry, warmUrls, workerSupported, INSTALL_TEXT, UPDATE_TEXT } from './pwa.js'
@@ -1457,9 +1457,14 @@ function trackRow (al, t) {
 
 function booksView (c, query) {
   const st = listState('audiobooks', query)
-  const tabs = st.tabs.filter(t => t === st.tab || t !== 'series' || c.books.some(b => b.series))
-  const grouped = st.tab === 'authors' || st.tab === 'series' // in order already: nothing to sort by
-  listNav('audiobooks', { ...st, tabs, sorts: grouped ? [] : st.sorts }, {})
+  const look = needLook(c.books)
+  const tabs = st.tabs.filter(t => t === st.tab || (t === 'series' ? c.books.some(b => b.series) : t === 'look' ? look.length : true))
+  const grouped = st.tab === 'authors' || st.tab === 'series' || st.tab === 'look' // in order already: nothing to sort by
+  listNav('audiobooks', { ...st, tabs, sorts: grouped ? [] : st.sorts }, { look: look.length ? 'needs a look · ' + look.length : 'needs a look' })
+  if (st.tab === 'look') {
+    return [h('div', { class: 'sec-h' }, h('h2', { tabindex: '-1', id: 'look-h' }, 'needs a look'), look.length > 0 && h('span', { class: 'n' }, look.length)),
+      look.length ? h('div', { class: 'rows' }, look.map((b, n) => lookRow(b, look[n + 1] || look[n - 1]))) : empty('Nothing needs a look.')]
+  }
   if (!c.books.length) return [heading('audiobooks', 0), empty('No audiobooks.')]
   const grid = list => h('div', { class: 'grid sq' }, list.map(b => bookTile(b)))
   if (grouped) {
@@ -1469,7 +1474,10 @@ function booksView (c, query) {
   const going = st.tab === 'all' ? listening(c).slice(0, 6) : []
   return [
     going.length > 0 && shelf('continue listening', going.map(x => deckTile(x, { sq: true })), { sq: true }),
-    heading('audiobooks', list.length), list.length ? grid(list) : empty('Every book is finished.'),
+    heading('audiobooks', list.length),
+    st.tab === 'all' && look.length > 0 && h('p', { class: 'quietline' }, (look.length === 1 ? '1 book may be filed wrongly. ' : look.length + ' books may be filed wrongly. '),
+      h('a', { class: 'link', href: href.list('audiobooks', { f: 'look' }) }, 'have a look')),
+    list.length ? grid(list) : empty('Every book is finished.'),
     h('footer', { class: 'fine' }, (infoOn() ? INFO_TEXT.on : INFO_TEXT.off) + ' ',
       h('button', { class: 'link', type: 'button', data: { k: 'bookinfo' }, onclick: () => { lib.setPref('bookinfo', infoOn() ? 0 : null); wantInfo(); refreshSection(true) } }, infoOn() ? 'turn off' : 'turn on'))
   ]
@@ -1533,6 +1541,24 @@ function foundChapter (b, ch) {
 }
 
 // Another recording or format of the same book: playing it makes it the one the page resumes.
+// A book the indexer was unsure of: why, and the two ways to settle it. next: the row focus moves to
+// once this one is gone (its own controls go with it).
+function lookRow (b, next) {
+  const done = () => {
+    refreshSection(true)
+    const to = next && view.querySelector(`[data-k="${CSS.escape('look-edit:' + next.id)}"]`)
+    ;(to || $('#look-h'))?.focus({ preventScroll: true })
+  }
+  return h('div', { class: 'row' },
+    h('div', { class: 'ficon audio' }, icon('audio')),
+    h('div', { class: 'rmain' },
+      h('a', { class: 'rt', href: href.book(b.id) }, b.title),
+      h('div', { class: 'rs' }, h('span', {}, b.author), ...unsureWords(b).map(w => h('span', {}, w)))),
+    h('div', { class: 'ract' },
+      h('button', { class: 'btn sec sm', type: 'button', data: { k: 'look-edit:' + b.id }, 'aria-label': 'edit ' + b.title, onclick: () => identifyAudio(b.refs, { ...b, type: 'chapter', author: b.author === UNKNOWN_AUTHOR ? '' : b.author }, b, { stay: true, then: done }) }, 'edit'),
+      h('button', { class: 'btn sec sm', type: 'button', data: { k: 'look-ok:' + b.id }, 'aria-label': b.title + ' is fine as is', onclick: () => { lib.setOverrides(b.refs, { type: 'chapter' }); toast('Kept as it is'); done() } }, 'fine as is')))
+}
+
 function recordingRow (v) {
   const r = v.parts[0]
   return h('div', { class: 'row' },
@@ -1544,7 +1570,8 @@ function recordingRow (v) {
 
 // Music or audiobook, and whose: said once for every file of the album or book. A corrected author goes to
 // the other books of the same torrent that had the same wrong one (books.js sameAuthorBooks).
-function identifyAudio (refs, cur, book = null) {
+// stay: keep this screen (the needs-a-look list) and call then() once saved, instead of going to the book's page.
+function identifyAudio (refs, cur, book = null, { stay = false, then = null } = {}) {
   const own = refs.some(r => lib.get(r.h)?.ov?.[r.i])
   const field = (label, name, value, attrs = {}) => h('label', { class: 'field' }, h('span', {}, label), h('input', { name, value: value ?? '', autocomplete: 'off', ...attrs }))
   const type = h('select', { name: 'type' }, [['track', 'music'], ['chapter', 'audiobook']].map(([v, t]) => h('option', { value: v, selected: v === cur.type }, t)))
@@ -1569,6 +1596,7 @@ function identifyAudio (refs, cur, book = null) {
     if (others.length) lib.mergeOverrides(others.flatMap(x => x.refs), { type: 'chapter', author: ov.author })
     close()
     toast(!ov ? 'Reset' : others.length ? `Saved. The author is also set on ${others.length === 1 ? 'one other book' : others.length + ' other books'} from the same torrent.` : 'Saved')
+    if (stay) { then?.(); return }
     // its page may be gone: the album is a book now, or the title in the address changed
     const now = cat().byRef.get(key(refs[0].h, refs[0].i))
     const to = now?.kind === 'book' ? href.book(now.item.id) : now?.kind === 'album' ? href.album(now.item.artistId, now.item.id) : null

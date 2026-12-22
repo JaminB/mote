@@ -215,7 +215,7 @@ js/pwa.js       installed app: install offer, update notice, launch entries (tes
 js/codec.js     magnet parsing + share-link codec            (tested)
 js/infer.js     media metadata from file paths                (tested)
 js/books.js     audiobooks: which audio is a book, author/series from names, one timeline over all
-                its files, chapters, progress (tested)
+                its files, chapters, progress, why a book may be filed wrongly (UNSURE) (tested)
 js/listening.js audiobooks: resuming a little earlier, sleep timer, way back after a jump, another device's newer place (tested)
 js/bookinfo.js  audiobook lookups at Open Library and Apple Books: matching, cleaning, queue, stored records (tested)
 js/tags.js      tag + cover readers, MP3 running time: ID3v2, FLAC, Ogg Vorbis/Opus; MP4 and MKV through mp4.js / mkv.js (tested)
@@ -386,7 +386,10 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   name) is a book on its own, and small loose works are one "Short stories" book. Titled chapters with no
   numbered pieces are one book. **edit** offers a corrected author, ticked, for the torrent's other books that had the
   same author (`sameAuthorBooks`), never for other torrents'. Bare numbered folders are discs unless one holds a whole
-  book (`DISC_MAX`, or hours long by its name). Only the tags the bridge has read count: most audio is read
+  book (`DISC_MAX`, or hours long by its name). **needs a look** (`UNSURE`, a tab and a line in the audiobooks view)
+  lists books the indexer was unsure of, for seven reasons only: reading by names alone is no reason, since most audio
+  is. **fine as is** stores a bare `{ type: 'chapter' }` override, nothing new; the reasons themselves are never stored.
+  The list, its edit and fine as is, focus, a reload and 390 px were run in headless Chrome without a bridge only. Only the tags the bridge has read count: most audio is read
   by name alone. Chapter marks are read from
   the `chpl` box only (Nero style, `x.ch`): a file with only a QuickTime chapter track, or an MP3 with ID3 `CHAP`,
   shows none. `io.github.jaminb.audiobooks`, the plugin this replaced, is

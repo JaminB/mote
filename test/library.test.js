@@ -1191,6 +1191,17 @@ describe('library: audiobooks', () => {
     lib.setOverrides(refs, null)
     expect(lib.get(H(1)).files.map(f => f.m.type)).toEqual(['track', 'track'])
   })
+  it('a book said to be fine as is stays so after a reload; why it was doubted is never stored', async () => {
+    lib.upsert(H(1), { n: 'x', files: [{ p: 'Audiobooks/A Tale/01.m4b', l: 1 }, { p: 'Audiobooks/A Tale/02.m4b', l: 1 }] })
+    expect(lib.get(H(1)).files[0].m.unsure).toEqual(['no-author'])
+    await lib.flush()
+    expect(JSON.stringify((await indexDocs())[H(1)])).not.toMatch('unsure')
+    lib.setOverrides([{ h: H(1), i: 0 }, { h: H(1), i: 1 }], { type: 'chapter' })
+    await lib.flush(); await lib.load()
+    expect(lib.get(H(1)).ov).toEqual({ 0: { type: 'chapter' }, 1: { type: 'chapter' } })
+    expect(lib.get(H(1)).files.map(f => [f.m.unsure, f.m.asIs, f.m.book])).toEqual([[undefined, true, 'A Tale'], [undefined, true, 'A Tale']])
+    expect(JSON.stringify((await indexDocs())[H(1)])).not.toMatch('unsure')
+  })
   it('an author set on several books keeps what each file already said', async () => {
     lib.upsert(H(1), { n: 'x', files: [{ p: 'Some Saga Standalones/One/01.m4b', l: 1 }, { p: 'Some Saga Standalones/Two/01.m4b', l: 1 }] })
     lib.setOverrides([{ h: H(1), i: 1 }], { type: 'chapter', title: 'Second', narrator: 'N' })
