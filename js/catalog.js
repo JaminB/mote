@@ -334,7 +334,10 @@ function books (cat, chapters, lookup) {
     const progress = bookProgress(v.chapters)
     const info = lookup?.(id) || null
     // names and tags give a recording's year; a book's is when it was first published. The user's word wins
-    const said = shown.override
+    // (a bare override only says the book is fine as it is: what was looked up still counts)
+    const said = shown.override && !shown.asIs
+    // why it may be filed wrongly (books.js UNSURE); a lookup that found its author settles that one
+    const unsure = list.some(x => x.m.override) ? [] : (shown.unsure || []).filter(k => k !== 'no-author' || !info?.author)
     add(cat, 'book', {
       kind: 'book',
       id,
@@ -357,7 +360,8 @@ function books (cat, chapters, lookup) {
       added: minOf(list.map(x => x.e.added || 0)),
       progress,
       watched: progress.finished,
-      lastPlayed: v.lastPlayed
+      lastPlayed: v.lastPlayed,
+      unsure
     })
   }
 }

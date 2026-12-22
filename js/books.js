@@ -282,7 +282,7 @@ function clusters (list) {
   if (!own.length && big.length <= 1) return [[list, null]]
   const nameOf = g => byAlbum ? discless(list[g[0]].x.album) : list[g[0]].ov?.title || named[g[0]].text || stem(list[g[0]].p)
   const out = [...big.map(g => [g.map(i => list[i]), nameOf(g)]), ...own.map(i => [[list[i]], stem(list[i].p)])]
-  if (rest.length === 1) out.push([[list[rest[0]]], stem(list[rest[0]].p)])
+  if (rest.length === 1) out.push([[list[rest[0]]], stem(list[rest[0]].p), 'leftover'])
   else if (rest.length) out.push([rest.map(i => list[i]), STORIES])
   return out
 }
@@ -320,19 +320,21 @@ function describe (files, { dirs, own, name, md, ov }) {
   const up = above.length ? parseBookName(above[above.length - 1]) : null
   // "Saga/2" holding a whole book: the second book of the series the folder above names
   if (up?.title && !single && /^\d{1,3}$/.test(String(here.title)) && here.lead == null) { from.lead = +here.title; from.title = `${up.title} ${+here.title}` }
+  // guessed: the author is a folder's whole name, not one a name says ("Author - Title")
+  let guessed = false
   if (up && !from.author) {
     // "Jim Butcher/01 - Storm Front.m4b": the one folder over files that are whole books is their author
-    if (own && from.lead != null && !up.author && above.length === 1) from.author = up.title
+    if (own && from.lead != null && !up.author && above.length === 1) { from.author = up.title; guessed = true }
     else if (from.lead != null || up.author) {
       // "Author - Saga/02 - Title": the folder above is the series
       if (from.lead != null && !from.series) { from.series = up.title; from.seriesIndex = from.lead }
       from.author = up.author
-      if (!from.author && above.length > 1) from.author = parseBookName(above[above.length - 2]).title
-    } else if (above.length > 1) { from.author = parseBookName(above[above.length - 2]).title; from.series ||= up.title } else from.author = up.title
+      if (!from.author && above.length > 1) { from.author = parseBookName(above[above.length - 2]).title; guessed = true }
+    } else if (above.length > 1) { from.author = parseBookName(above[above.length - 2]).title; from.series ||= up.title; guessed = true } else { from.author = up.title; guessed = true }
   } else if (from.lead != null && from.seriesIndex == null && from.author) from.seriesIndex = from.lead
   // nothing but a shelf's name above ("Audiobooks/Emma"): that is not a person
   if (from.author && !tidy(spaced(from.author).replace(MB, ' '))) delete from.author
-  if (single && !from.author && name) { const t = parseBookName(name); from.author = t.author; from.year ??= t.year; from.narrator ??= t.narrator }
+  if (single && !from.author && name) { const t = parseBookName(name); from.author = t.author; guessed = false; from.year ??= t.year; from.narrator ??= t.narrator }
   const tag = k => mostCommon(files.map(f => k === 'album' && f.x?.album ? discless(f.x.album) : f.x?.[k]))
   // a story that states its own name and length: its album is the anthology it was taken from
   // and stories cut from different anthologies are not called after one of them
@@ -351,7 +353,11 @@ function describe (files, { dirs, own, name, md, ov }) {
   const byTag = named && ar && slug(ar) === slug(named) && slug(aa || '') !== slug(named) ? ar : aa && !/[,;]/.test(aa) ? aa : undefined
   let title = pick(ov?.title, album.title, supplied.title, supplied.album, from.title, name) || 'Untitled'
   // one artist on every chapter is the author; several are the readers of a group recording
-  const author = said('author', byTag, album.author, supplied.author, ar, person(supplied.artist), named, aa)
+  // and where it came from, for the books that need a look (unsure)
+  const [author, authorFrom] = ov && Object.hasOwn(ov, 'author')
+    ? [ov.author === '' ? undefined : ov.author, 'user']
+    : [[byTag, 'tag'], [album.author, 'tag'], [supplied.author, 'source'], [ar, 'tag'], [person(supplied.artist), 'source'], [named, guessed ? 'folder' : 'name'], [aa, 'tag']]
+      .find(([x]) => x != null && x !== '') || []
   // loose stories in their author's folder: the folder is the author, not the book
   let series = said('series', album.series, supplied.series, from.series)
   // "Joe Abercrombie The First Law": the author's name is not part of the series'
@@ -365,6 +371,7 @@ function describe (files, { dirs, own, name, md, ov }) {
   return {
     title,
     author,
+    authorFrom,
     series,
     seriesIndex: said('seriesIndex', album.seriesIndex, supplied.seriesIndex, from.seriesIndex),
     narrator: said('narrator', album.narrator, supplied.narrator, from.narrator),
@@ -419,6 +426,8 @@ export function markBooks (files, { name = '', md = null, hash = '' } = {}) {
     const dirs = dir ? dir.split('/') : []
     // a LibriVox file's name is the item's and a number ("art_of_war_01-02_sun_tzu"): no chapter title in it
     const plain = /librivox/i.test(name + '/' + dir) || list.filter(f => LIBRIVOX.test(f.p)).length >= 3
+    // a book only because the folders beside it are: nothing of its own says so
+    const byKin = !why.get(dir) && !forced.length && md?.kind !== 'audiobook'
     let parts = clusters(list)
     // loose audio beside book folders is their author's stories, not a book called after the author
     const works = list.length >= 2 && (list.every(f => parseBookName(stem(f.p)).dur > 0) || new Set(list.map(f => pieceName(f.p).key)).size === list.length)
@@ -429,7 +438,7 @@ export function markBooks (files, { name = '', md = null, hash = '' } = {}) {
       return { ...describe(fs, { dirs, own, name, md: many ? null : md, ov }), mine: !!ov && Object.hasOwn(ov, 'author'), ownSeries: !!ov && Object.hasOwn(ov, 'series') }
     })
     seriesOfSiblings(books)
-    parts.forEach(([fs, own], n) => plan.push({ fs, own, n, many, dir, plain, b: books[n], up: own ? dir : above(dir) }))
+    parts.forEach(([fs, own, kind], n) => plan.push({ fs, own, n, many, dir, plain, byKin, kind, b: books[n], up: own ? dir : above(dir) }))
   }
   // a book that names nobody, beside books that all name the same author, is theirs ("Sharp Ends" with no tags);
   // one book that names someone is no such agreement ("Asimov - Foundation" beside "Dune" in a collection)
@@ -443,9 +452,11 @@ export function markBooks (files, { name = '', md = null, hash = '' } = {}) {
   for (const { b, up } of plan) {
     const all = authors.get(up)
     const [only] = all?.size === 1 ? [...all.values()] : []
-    if (!b.author && !b.mine && only?.[1] >= 2) b.author = only[0]
+    if (!b.author && !b.mine && only?.[1] >= 2) { b.author = only[0]; b.filled = true }
   }
-  for (const { fs, own, n, many, dir, plain, b } of plan) {
+  for (const { fs, own, n, many, dir, plain, byKin, kind, b } of plan) {
+      // what the user should check; nothing once they edited it, or said it is fine (a bare override)
+      const unsure = fs.some(f => f.ov?.type === 'chapter') ? [] : unsureOf(b, { own, byKin, kind })
       // a book called "D04" or "Untitled" is not the same as another torrent's of that name
       const id = (bookId(b.author, b.title) || (slug(b.author) || 'unknown') + '~' + where(dir, many ? n : '')) + (lowInfo(b.title) && hash ? '~' + hash.slice(0, 8) : '')
       for (const [k, ffs] of formats(fs)) for (const f of ffs) {
@@ -460,8 +471,40 @@ export function markBooks (files, { name = '', md = null, hash = '' } = {}) {
         if (b.kbps) m.kbps = b.kbps
         if (b.year) m.year = +b.year; else if (f.ov?.year === '') delete m.year
         if (f.ov?.type === 'chapter') m.override = true
+        if (f.ov?.type === 'chapter' && Object.keys(f.ov).length === 1) m.asIs = true; else delete m.asIs
+        if (unsure.length) m.unsure = unsure; else delete m.unsure
       }
   }
+}
+
+/**
+ * Why a book may be filed wrongly, as codes in the order they are shown (labels.js has the words):
+ * no-author, author-neighbours (taken from the books beside it), author-folder (a folder's whole name that
+ * does not look like a person's), title (one that says nothing), stories (loose files grouped as short
+ * stories), leftover (one small file beside other books), kin (a book only because its neighbours are).
+ * Few on purpose: most of a library is read from names alone, and that is no reason to doubt it.
+ */
+export const UNSURE = ['no-author', 'author-neighbours', 'author-folder', 'title', 'stories', 'leftover', 'kin']
+function unsureOf (b, { own, byKin, kind }) {
+  const out = new Set()
+  if (!b.author) out.add('no-author')
+  else if (b.filled) out.add('author-neighbours')
+  else if (b.authorFrom === 'folder' && oddName(b.author)) out.add('author-folder')
+  if (b.title === STORIES || own === STORIES) out.add('stories')
+  else if (lowInfo(b.title)) out.add('title')
+  if (kind === 'leftover') out.add('leftover')
+  if (byKin) out.add('kin')
+  return UNSURE.filter(k => out.has(k))
+}
+/** A name that does not look like a person's: a digit or bracket in it, no capital, not 2 to 5 words. */
+export function oddName (s) {
+  const t = String(s ?? '').slice(0, NAME_MAX).trim()
+  const words = t.split(/\s+/).filter(Boolean)
+  return /[\d_[\](){}]/.test(t) || !/\p{Lu}/u.test(t) || words.length < 2 || words.length > 5
+}
+/** The books that need a look (catalog items with unsure codes): most reasons first, then by title. */
+export function needLook (books) {
+  return books.filter(b => b.unsure?.length).sort((a, b) => b.unsure.length - a.unsure.length || natural(a.sortTitle || a.title, b.sortTitle || b.title))
 }
 
 // "Dark Tower 2", "Dark Tower 3" in one folder: books of one series, numbered

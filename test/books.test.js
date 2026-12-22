@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { parseBookName, markBooks, chapterOrder, chapterTitle, realChapters, fillLengths, timeline, placeAt, bookTime, chapterTail, lengthOff, bookMarks, markAt, markLeft, nextInSeries, bookProgress, bookShelves, UNKNOWN_AUTHOR, STORIES, pieceName, musicGenre, sameAuthorBooks } from '../js/books.js'
+import { parseBookName, markBooks, chapterOrder, chapterTitle, realChapters, fillLengths, timeline, placeAt, bookTime, chapterTail, lengthOff, bookMarks, markAt, markLeft, nextInSeries, bookProgress, bookShelves, UNKNOWN_AUTHOR, STORIES, pieceName, musicGenre, sameAuthorBooks, oddName, needLook, UNSURE } from '../js/books.js'
 import { identifyAll, resolve } from '../js/naming.js'
 
 // files: paths, or [path, { l, x, ov }]
@@ -306,6 +306,63 @@ describe('books: told from music by names and sizes', () => {
     const fs = mark([...book('One'), ...book('Two'), 'A B/Three/Three.mp3', 'A B/A Note.mp3', 'A B/Another Note.mp3'])
     expect(types(fs)).toEqual(Array(fs.length).fill('chapter'))
     expect([...new Set(fs.map(f => f.m.book))]).toEqual(['One', 'Two', 'Three', STORIES])
+  })
+})
+
+describe('books: unsure', () => {
+  const said = { genre: 'Audiobook' }
+  const unsure = (fs, book) => fs.find(f => f.m.book === book)?.m.unsure
+  const pieces = (d, l = 1e6, x = said) => [1, 2, 3].map(n => [`${d}/0${n}.m4b`, { l, x }])
+  it('a book with no author', () => {
+    expect(unsure(mark(pieces('Audiobooks/A Tale')), 'A Tale')).toEqual(['no-author'])
+  })
+  it('an author taken from the books beside it', () => {
+    const tagged = d => pieces(`Collection/${d}`, 1e6, { ...said, albumArtist: 'A Writer' })
+    const fs = mark([...tagged('One'), ...tagged('Two'), ...pieces('Collection/Three')])
+    expect(unsure(fs, 'Three')).toEqual(['author-neighbours'])
+    expect(unsure(fs, 'One')).toBe(undefined)
+  })
+  it('an author that is a folder\'s name and no person\'s', () => {
+    expect(unsure(mark(pieces('Misc/A Tale')), 'A Tale')).toEqual(['author-folder']) // "Downloads", "Misc": a folder, no one's name
+    expect(unsure(mark(pieces('Firstname Lastname/A Tale')), 'A Tale')).toBe(undefined)
+    expect(unsure(mark(pieces('Firstname Lastname - A Tale')), 'A Tale')).toBe(undefined)
+    expect(unsure(mark(pieces('Misc/A Tale', 1e6, { ...said, artist: 'A Writer' })), 'A Tale')).toBe(undefined) // a tag says
+  })
+  it('a title that says nothing, and loose files grouped as stories', () => {
+    expect(unsure(mark(pieces('A Writer/!!!')), '!!!')).toEqual(['title'])
+    const fs = mark([['A B/One.mp3', { l: 200e6 }], ['A B/Two.mp3', { l: 200e6 }], ['A B/Notes.mp3', { l: 2e6 }], ['A B/Map.mp3', { l: 2e6 }]])
+    expect(unsure(fs, STORIES)).toEqual(['stories'])
+    expect(unsure(fs, 'One')).toBe(undefined)
+  })
+  it('one small file left over beside other books', () => {
+    const fs = mark([['Firstname Lastname/One.m4b', { l: 200e6, x: said }], ['Firstname Lastname/Two.m4b', { l: 200e6, x: said }], ['Firstname Lastname/Intro.mp3', { l: 2e6, x: said }]])
+    expect(unsure(fs, 'Intro')).toEqual(['leftover'])
+    expect(unsure(fs, 'One')).toBe(undefined)
+  })
+  it('a book only because the folders beside it are', () => {
+    const fs = mark([...pieces('Firstname Lastname/One'), ...pieces('Firstname Lastname/Two'), ...[1, 2, 3].map(n => `Firstname Lastname/Three/0${n}.mp3`)])
+    expect(unsure(fs, 'Three')).toEqual(['kin'])
+    expect(unsure(fs, 'Two')).toBe(undefined)
+  })
+  it('nothing once the user edited the book, or said it is fine as is', () => {
+    const plain = mark(pieces('Audiobooks/A Tale'))
+    const ok = mark(pieces('Audiobooks/A Tale').map(([p, o]) => [p, { ...o, ov: { type: 'chapter' } }]))
+    expect(ok[0].m.unsure).toBe(undefined)
+    expect(ok[0].m.asIs).toBe(true)
+    expect(['book', 'author', 'bookId'].map(k => ok[0].m[k])).toEqual(['book', 'author', 'bookId'].map(k => plain[0].m[k]))
+    const edited = mark(pieces('Audiobooks/A Tale').map(([p, o], i) => [p, { ...o, ov: i ? undefined : { type: 'chapter', author: 'A Writer' } }]))
+    expect(edited.map(f => f.m.unsure)).toEqual([undefined, undefined, undefined])
+    expect(edited[0].m.asIs).toBe(undefined)
+  })
+  it('well-named books need no look', () => {
+    const fs = mark(Array.from({ length: 20 }, (_, i) => pieces(`Firstname Lastname/Firstname Lastname - Book ${i + 1}`)).flat())
+    expect(fs.filter(f => f.m.unsure)).toEqual([])
+  })
+  it.each([['A Writer', false], ['Ann B. Writer-Smith', false], ['my books', true], ['Audio 2019', true], ['Writer', true], ['[Collection] Books', true], ['One Two Three Four Five Six', true], [undefined, true]])('%s looks like no person: %s', (s, odd) => expect(oddName(s)).toBe(odd))
+  it('the books that need a look: most reasons first, then by title', () => {
+    const b = (title, unsure) => ({ title, sortTitle: title, unsure })
+    expect(needLook([b('C', ['kin']), b('A', []), b('B', ['kin']), b('D', ['no-author', 'kin']), b('E')]).map(x => x.title)).toEqual(['D', 'B', 'C'])
+    expect(UNSURE).toHaveLength(7)
   })
 })
 
@@ -640,6 +697,7 @@ describe('books in the catalog', async () => {
     expect(labels.playingLine({ type: 'chapter', author: 'A', book: 'B', artist: 'x' })).toBe('A · B')
     expect(labels.playingLine({ type: 'track', artist: 'A', album: 'B' })).toBe('A · B')
     expect(labels.listState('audiobooks', { f: 'series', sort: 'played' })).toMatchObject({ tab: 'series', sort: 'played' })
+    expect(labels.listState('audiobooks', { f: 'look' })).toMatchObject({ tab: 'look' })
   })
   it('continue listening keeps a book however long ago it was put down', async () => {
     const { listening } = await import('../js/shelves.js')
@@ -671,6 +729,29 @@ describe('books in the catalog', async () => {
     expect(one({ type: 'chapter', title: 'Emma', author: '', year: 1999 })).toMatchObject({ author: UNKNOWN_AUTHOR, year: 1999 })
     expect(one(null, { th: 'pic' }).th).toBe('pic')
     expect(build([entry(['Emma.m4b'])]).books[0].info).toBe(null)
+  })
+  it('says why a book may be filed wrongly, a phrase per reason', () => {
+    const b = { title: '01', author: 'Misc', unsure: [...UNSURE, 'bogus'] }
+    expect(labels.unsureWords(b)).toEqual(['no author found', 'author taken from the books beside it', 'author is a folder\'s name: "Misc"',
+      'title says nothing: "01"', 'loose files grouped as short stories', 'one small file left over beside other books',
+      'counted as a book only because the folders beside it are'])
+    expect(labels.unsureWords({})).toEqual([])
+  })
+  it('why a book may be filed wrongly reaches the catalog; a lookup or an edit settles it', () => {
+    const info = { author: 'Jane Austen', year: 1815 }
+    const lookup = { info: id => id.endsWith('~emma') ? info : null }
+    const files = ['Audiobooks/Emma/01.m4b', 'Audiobooks/Emma/02.m4b']
+    expect(build([entry(files)]).books[0].unsure).toEqual(['no-author'])
+    expect(build([entry(files)], lookup).books[0]).toMatchObject({ unsure: [], author: 'Jane Austen' })
+    expect(build([entry(['Audiobooks/!!!/01.m4b', 'Audiobooks/!!!/02.m4b'])], lookup).books[0].unsure).toEqual(['no-author', 'title'])
+    // fine as is: off the list, and what was looked up still counts
+    const ok = build([entry(files, { ov: { 0: { type: 'chapter' }, 1: { type: 'chapter' } } })], lookup).books[0]
+    expect(ok).toMatchObject({ unsure: [], author: 'Jane Austen', year: 1815 })
+    // a copy in another torrent that the user edited settles it for this one too
+    const edited = entry(files, { ov: { 0: { type: 'chapter', title: 'Emma' }, 1: { type: 'chapter', title: 'Emma' } } })
+    const both = build([entry(files), edited]).books
+    expect(both).toHaveLength(1)
+    expect(both[0].unsure).toEqual([])
   })
   it('a book cut into pieces has a length, and no list of them', () => {
     const d = '1888 - Gates (Dee) 64k 09.00.00 {260mb}'

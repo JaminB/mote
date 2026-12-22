@@ -127,7 +127,7 @@ const TABS = {
   movies: ['all', 'unwatched', 'collections', 'other'],
   shows: ['all', 'unwatched'],
   music: ['artists', 'albums'],
-  audiobooks: ['all', 'authors', 'series', 'unfinished']
+  audiobooks: ['all', 'authors', 'series', 'unfinished', 'look']
 }
 const VIEW_SORTS = {
   movies: SORTS,
@@ -138,6 +138,20 @@ const VIEW_SORTS = {
 export const SORT_LABEL = { title: 'title', year: 'year', added: 'date added', played: 'last played' }
 
 // A list view's state from the route query: unknown values fall back to the first option.
+/** Why a book may be filed wrongly, one phrase per reason (books.js UNSURE), in that order. */
+export function unsureWords (b) {
+  const words = {
+    'no-author': () => 'no author found',
+    'author-neighbours': () => 'author taken from the books beside it',
+    'author-folder': () => `author is a folder's name: "${b.author}"`,
+    title: () => `title says nothing: "${b.title}"`,
+    stories: () => 'loose files grouped as short stories',
+    leftover: () => 'one small file left over beside other books',
+    kin: () => 'counted as a book only because the folders beside it are'
+  }
+  return (b.unsure || []).filter(k => words[k]).map(k => words[k]())
+}
+
 export function listState (view, query = {}) {
   const tabs = TABS[view] || ['all']
   const sorts = VIEW_SORTS[view] || ['title']
