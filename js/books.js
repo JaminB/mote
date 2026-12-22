@@ -194,18 +194,27 @@ function bookDir (p, discs) {
   return dirs
 }
 // "01", "02" side by side in a folder holding no audio of its own: the discs of the book it is
+// Numbered folders that each hold a whole book ("Saga/1", "Saga/2": a book each) are books, not discs:
+// one is whole when it is as big as a book (DISC_MAX) or a file in it says it is hours long.
+const DISC_MAX = 250e6
 function bareDiscs (audio) {
-  const loose = new Set(); const numbered = new Map()
+  const loose = new Set(); const numbered = new Map(); const size = new Map(); const whole = new Set()
   for (const f of audio) {
     const dirs = f.p.split('/').slice(0, -1)
-    loose.add(dirs.join('/'))
+    const at = dirs.join('/')
+    loose.add(at)
+    size.set(at, (size.get(at) || 0) + (+f.l || 0))
+    if (parseBookName(stem(f.p)).dur >= STATED || (extOf(f.p) === 'm4b' && f.l >= WHOLE.m4b)) whole.add(at)
     if (dirs.length < 1 || !/^\d{1,3}$/.test(dirs[dirs.length - 1].trim())) continue
     const up = dirs.slice(0, -1).join('/')
     if (!numbered.has(up)) numbered.set(up, new Set())
     numbered.get(up).add(dirs.join('/'))
   }
   const out = new Set()
-  for (const [up, kids] of numbered) if (kids.size >= 2 && !loose.has(up)) for (const k of kids) out.add(k)
+  for (const [up, kids] of numbered) {
+    if (kids.size < 2 || loose.has(up) || [...kids].some(k => whole.has(k) || size.get(k) >= DISC_MAX)) continue
+    for (const k of kids) out.add(k)
+  }
   return out
 }
 // a path with its discs' number words as numbers, so "Disc Two" comes before "Disc Three"
@@ -298,6 +307,8 @@ function describe (files, { dirs, own, name, md, ov }) {
   const above = single ? dirs : dirs.slice(0, -1)
   const from = { ...here }
   const up = above.length ? parseBookName(above[above.length - 1]) : null
+  // "Saga/2" holding a whole book: the second book of the series the folder above names
+  if (up?.title && !single && /^\d{1,3}$/.test(String(here.title)) && here.lead == null) { from.lead = +here.title; from.title = `${up.title} ${+here.title}` }
   if (up && !from.author) {
     // "Jim Butcher/01 - Storm Front.m4b": the one folder over files that are whole books is their author
     if (own && from.lead != null && !up.author && above.length === 1) from.author = up.title
@@ -325,14 +336,20 @@ function describe (files, { dirs, own, name, md, ov }) {
   const named = person(from.author) && !COLLECTION.test(from.author) ? person(from.author) : undefined
   // the album artist is the author, unless it lists the readers ("A, B, C") or the artist is the one names agree on
   const aa = person(tag('albumArtist')); const ar = artists.size === 1 ? person(tag('artist')) : undefined
-  const byTag = named && ar && slug(ar) === slug(named) && slug(aa || '') !== slug(named) ? ar : aa && !/[,;&]|\band\b/.test(aa) ? aa : undefined
+  // ("Preston & Child", "Pratchett and Gaiman" are co-authors, not a list of readers)
+  const byTag = named && ar && slug(ar) === slug(named) && slug(aa || '') !== slug(named) ? ar : aa && !/[,;]/.test(aa) ? aa : undefined
   let title = pick(ov?.title, album.title, supplied.title, supplied.album, from.title, name) || 'Untitled'
   // one artist on every chapter is the author; several are the readers of a group recording
   const author = said('author', byTag, album.author, supplied.author, ar, person(supplied.artist), named, aa)
   // loose stories in their author's folder: the folder is the author, not the book
   let series = said('series', album.series, supplied.series, from.series)
   // "Joe Abercrombie The First Law": the author's name is not part of the series'
-  if (author && series && !ov?.series && slug(series).startsWith(slug(author) + '-')) series = tidy(String(series).slice(String(author).length).replace(/^[\s:,-]+/, '')) || series
+  // word by word, since the two may be spelled apart: "Preston & Child" and "Preston and Child Pendergast"
+  if (author && series && !ov?.series && slug(series).startsWith(slug(author) + '-')) {
+    const words = String(series).split(/\s+/)
+    const n = words.findIndex((_, i) => i > 0 && slug(words.slice(0, i).join(' ')) === slug(author))
+    if (n > 0) series = tidy(words.slice(n).join(' ').replace(/^[\s:,-]+/, '')) || series
+  }
   if (!ov?.title && author && slug(title) === slug(author)) title = STORIES
   return {
     title,
@@ -399,17 +416,24 @@ export function markBooks (files, { name = '', md = null, hash = '' } = {}) {
     const many = parts.length > 1
     const books = parts.map(([fs, own]) => {
       const ov = fs.find(f => f.ov?.type === 'chapter')?.ov || null
-      return { ...describe(fs, { dirs, own, name, md: many ? null : md, ov }), mine: !!ov && Object.hasOwn(ov, 'author') }
+      return { ...describe(fs, { dirs, own, name, md: many ? null : md, ov }), mine: !!ov && Object.hasOwn(ov, 'author'), ownSeries: !!ov && Object.hasOwn(ov, 'series') }
     })
     seriesOfSiblings(books)
     parts.forEach(([fs, own], n) => plan.push({ fs, own, n, many, dir, plain, b: books[n], up: own ? dir : above(dir) }))
   }
-  // a book that names nobody, beside books that all name the same author, is theirs ("Sharp Ends" with no tags)
+  // a book that names nobody, beside books that all name the same author, is theirs ("Sharp Ends" with no tags);
+  // one book that names someone is no such agreement ("Asimov - Foundation" beside "Dune" in a collection)
   const authors = new Map()
-  for (const { b, up } of plan) if (b.author) { if (!authors.has(up)) authors.set(up, new Map()); authors.get(up).set(slug(b.author), b.author) }
+  for (const { b, up } of plan) {
+    if (!b.author) continue
+    if (!authors.has(up)) authors.set(up, new Map())
+    const all = authors.get(up); const k = slug(b.author)
+    all.set(k, [b.author, (all.get(k)?.[1] || 0) + 1])
+  }
   for (const { b, up } of plan) {
     const all = authors.get(up)
-    if (!b.author && !b.mine && all?.size === 1) b.author = [...all.values()][0]
+    const [only] = all?.size === 1 ? [...all.values()] : []
+    if (!b.author && !b.mine && only?.[1] >= 2) b.author = only[0]
   }
   for (const { fs, own, n, many, dir, plain, b } of plan) {
       // a book called "D04" or "Untitled" is not the same as another torrent's of that name
@@ -433,7 +457,8 @@ export function markBooks (files, { name = '', md = null, hash = '' } = {}) {
 // "Dark Tower 2", "Dark Tower 3" in one folder: books of one series, numbered
 function seriesOfSiblings (books) {
   if (books.length < 2) return
-  const at = books.map(b => b.series ? null : /^(.*\p{L}.*?)\s+(\d{1,3})$/u.exec(b.title))
+  // a series the user emptied stays empty
+  const at = books.map(b => b.series || b.ownSeries ? null : /^(.*\p{L}.*?)\s+(\d{1,3})$/u.exec(b.title))
   const by = new Map()
   at.forEach(m => { if (m) by.set(slug(m[1]), (by.get(slug(m[1])) || 0) + 1) })
   books.forEach((b, n) => {
@@ -441,7 +466,8 @@ function seriesOfSiblings (books) {
     if (m && by.get(slug(m[1])) >= 2) { b.series = m[1]; b.seriesIndex ??= +m[2] }
   })
 }
-const lowInfo = t => !slug(t) || t === 'Untitled' || numberOnly(t) || DISC_DIR.test(t.trim())
+// "Short stories" names what is left over in a folder, not a work: another torrent's are other stories
+const lowInfo = t => !slug(t) || t === 'Untitled' || t === STORIES || numberOnly(t) || DISC_DIR.test(t.trim())
 
 /** Chapters in reading order: by tagged disc and track when those are complete, else by path. */
 export function chapterOrder (list) {
@@ -627,16 +653,19 @@ export function bookProgress (chapters) {
 }
 
 /**
- * The other books an author corrected on book b goes to as well: those that came in the same torrent
- * and were credited to the same author (or to nobody) as b, since one wrong name is wrong for them all.
- * Books the user already gave an author of their own are left alone. books: the catalog's; author: the
- * new one ([] when it is empty or the same); own(ref): that file's author was set by the user.
+ * The other books an author corrected on book b may go to as well (the edit dialog offers it, ticked):
+ * those that came in the same torrent and were credited to the same author (or to nobody) as b, since
+ * one wrong name is usually wrong for them all. Books the user already gave an author of their own are
+ * left alone. books: the catalog's; author: the new one ([] when it is empty or the same; left out, the
+ * books it would go to); own(ref): that file's author was set by the user. Each book
+ * comes back with only its refs in b's torrents: a copy of it in another torrent keeps its author.
  */
-export function sameAuthorBooks (books, b, { author = '', own = () => false } = {}) {
+export function sameAuthorBooks (books, b, { author, own = () => false } = {}) {
   const k = slug(b.author || UNKNOWN_AUTHOR)
-  if (!slug(author) || slug(author) === k) return []
+  if (author !== undefined && (!slug(author) || slug(author) === k)) return []
   const torrents = new Set(b.refs.map(r => r.h))
   return books.filter(x => x.id !== b.id && slug(x.author || UNKNOWN_AUTHOR) === k && x.refs.some(r => torrents.has(r.h)) && !x.refs.some(own))
+    .map(x => ({ ...x, refs: x.refs.filter(r => torrents.has(r.h)) }))
 }
 
 /** Books grouped for a shelf, by 'author' or by 'series' (books outside any series last). */

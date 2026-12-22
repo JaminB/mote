@@ -1550,12 +1550,19 @@ function identifyAudio (refs, cur, book = null) {
   const box = h('div', { class: 'fields' },
     field('title', 'title', cur.title), field('author', 'author', cur.author), field('read by', 'narrator', cur.narrator),
     field('series', 'series', cur.series), field('number', 'seriesIndex', cur.seriesIndex, { inputmode: 'decimal' }), field('year', 'year', cur.year, { inputmode: 'numeric' }))
+  // a corrected author may be wrong on the torrent's other books too: offered, ticked, never forced
+  const ownAuthor = r => Object.hasOwn(lib.get(r.h)?.ov?.[r.i] || {}, 'author')
+  const pool = book ? sameAuthorBooks(cat().books, book, { own: ownAuthor }).length : 0
+  const spread = pool > 0 && h('input', { type: 'checkbox', name: 'spread', checked: true })
+  const spreadRow = spread && h('label', { class: 'opt' }, spread,
+    `if the author changes, also set it on ${pool === 1 ? 'the other book' : 'the ' + pool + ' other books'} from this torrent that had the same one`)
+  if (spreadRow) box.append(spreadRow)
   const sync = () => { box.hidden = type.value !== 'chapter' }
   type.addEventListener('change', sync)
   const num = v => v.trim() === '' || isNaN(+v) ? '' : +v
   const apply = ov => {
-    const others = book && ov?.type === 'chapter'
-      ? sameAuthorBooks(cat().books, book, { author: ov.author, own: r => Object.hasOwn(lib.get(r.h)?.ov?.[r.i] || {}, 'author') })
+    const others = book && spread?.checked && ov?.type === 'chapter'
+      ? sameAuthorBooks(cat().books, book, { author: ov.author, own: ownAuthor })
       : []
     lib.setOverrides(refs, ov)
     if (others.length) lib.mergeOverrides(others.flatMap(x => x.refs), { type: 'chapter', author: ov.author })

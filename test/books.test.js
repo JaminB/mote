@@ -210,6 +210,14 @@ describe('books: which files belong together', () => {
     expect(names(mark(['Saga Audiobooks/Book 1/a.mp3', 'Saga Audiobooks/Book 2/a.mp3']))).toHaveLength(2)
     expect(units(mark(['Talks Audiobook/intro.mp3', 'Talks Audiobook/01/a.mp3', 'Talks Audiobook/02/a.mp3']))).toBe(3)
   })
+  it('numbered folders that each hold a whole book are books, not discs', () => {
+    const book = (d, l, name = 'Part') => [1, 2, 3].map(n => [`Some Saga Audiobooks/${d}/${name} 0${n}.mp3`, { l }])
+    const fs = mark([...book('1', 100e6), ...book('2', 100e6)])
+    expect(units(fs)).toBe(2)
+    expect(fs.map(f => [f.m.book, f.m.series, f.m.seriesIndex])[3]).toEqual(['Some Saga 2', 'Some Saga', 2])
+    expect(units(mark([...book('1', 30e6), ...book('2', 30e6)]))).toBe(1) // discs of one book
+    expect(units(mark([...book('1', 1e6, 'A Book 4h 00m 00s'), ...book('2', 1e6)]))).toBe(2)
+  })
   it('discs play in the order of their numbers, written out or not', () => {
     const fs = ['Disc Three', 'Disc One', 'Disc Two', 'Disc Ten'].map(d => ({ p: `Emma/${d}/01.mp3` }))
     expect(chapterOrder(fs).map(f => f.p.split('/')[1])).toEqual(['Disc One', 'Disc Two', 'Disc Three', 'Disc Ten'])
@@ -219,6 +227,19 @@ describe('books: which files belong together', () => {
     const [a, b] = [one('a'.repeat(40)), one('b'.repeat(40))]
     expect(a.book).toBe('01')
     expect(a.bookId).not.toBe(b.bookId)
+    // what is left over beside the books is no work that another torrent could hold too
+    const left = (hash) => { const fs = [['One.m4b', 200e6], ['Two.m4b', 200e6], ['Note.mp3', 2e6], ['Map.mp3', 2e6]].map(([p, l]) => ({ p, l })); fs.forEach(f => { f.m = resolve(identifyAll([f], '')[0]) }); markBooks(fs, { hash }); return fs.at(-1).m }
+    const [c, d] = [left('c'.repeat(40)), left('d'.repeat(40))]
+    expect(c.book).toBe(STORIES)
+    expect(c.bookId).not.toBe(d.bookId)
+  })
+  it('a series the user emptied does not come back from the books beside it', () => {
+    const disks = (b, ov) => [1, 2, 3, 4, 5, 6].map(n => [`SK/Dark Tower ${b} disk 0${n}.mp3`, { l: 30e6, ov }])
+    const fs = mark([...disks(2, { type: 'chapter', title: 'Dark Tower 2', series: '' }), ...disks(4), ...disks(3)])
+    expect([of(fs[0]), of(fs.at(-1))]).toEqual([
+      { book: 'Dark Tower 2', author: 'SK', series: undefined, seriesIndex: undefined },
+      { book: 'Dark Tower 3', author: 'SK', series: 'Dark Tower', seriesIndex: 3 }
+    ])
   })
 
   it('a folder of several books, each in numbered pieces, is one book each', () => {
@@ -303,6 +324,11 @@ describe('books: names and authors', () => {
     expect(mark([1, 2, 3].map(n => `The Saga Standalones/A Tale/0${n}.m4b`))[0].m.author).toBe(undefined)
     const read = mark([1, 2, 3].map(n => [`Audiobooks/A Writer - A Novel/0${n}.mp3`, { x: { album: 'A Novel', albumArtist: 'Reader One, Reader Two', artist: 'A Writer' } }]))
     expect(read[0].m.author).toBe('A Writer')
+    // two authors joined by "&" or "and" are the authors, and the one artist is their reader
+    for (const aa of ['Ann Writer & Bo Writer', 'Ann Writer and Bo Writer']) {
+      const co = mark([1, 2, 3].map(n => [`Books/Relic/0${n}.mp3`, { x: { album: 'Relic', albumArtist: aa, artist: 'A Reader', genre: 'Audiobook' } }]))
+      expect(co[0].m.author).toBe(aa)
+    }
   })
   it('an untagged book takes the author every book beside it agrees on', () => {
     const tagged = (d, author) => [1, 2, 3].map(n => [`Collection/${d}/0${n}.m4b`, { x: { albumArtist: author } }])
@@ -312,19 +338,27 @@ describe('books: names and authors', () => {
     expect(mixed.at(-1).m.author).toBe(undefined)
     const emptied = mark([...tagged('One', 'A Writer'), ...tagged('Two', 'A Writer'), ...[1, 2, 3].map(n => [`Collection/Three/0${n}.m4b`, { ov: { type: 'chapter', author: '' } }])])
     expect(emptied.at(-1).m.author).toBe(undefined) // the user said nobody
+    const lone = mark([...tagged('One', 'A Writer'), ...[1, 2, 3].map(n => `Collection/Three/0${n}.m4b`), ...[1, 2, 3].map(n => `Collection/Four/0${n}.m4b`)])
+    expect(lone.at(-1).m.author).toBe(undefined) // one book naming someone is no agreement
   })
   it('the author\'s name is not part of the series', () => {
     expect(mark(['A Writer The Saga 03 The End/01.m4b'], '')[0].m).toMatchObject({ series: 'A Writer The Saga', book: 'The End' })
     expect(mark([['A Writer The Saga 03 The End/01.m4b', { x: { albumArtist: 'A Writer' } }]], '')[0].m).toMatchObject({ series: 'The Saga', seriesIndex: 3, author: 'A Writer' })
+    // spelled apart: "&" in the tag, "and" in the folder, dots in one and not the other
+    expect(mark([['Ann and Bo The Saga 03 The End/01.m4b', { x: { albumArtist: 'Ann & Bo' } }]], '')[0].m).toMatchObject({ series: 'The Saga', author: 'Ann & Bo' })
+    expect(mark([['J.R. Writer The Saga 03 The End/01.m4b', { x: { albumArtist: 'J. R. Writer' } }]], '')[0].m).toMatchObject({ series: 'The Saga', author: 'J. R. Writer' })
   })
   it('a corrected author goes to the other books of that torrent with the same wrong one, never to others', () => {
     const b = (id, author, ...hs) => ({ id, author, refs: hs.map((h, i) => ({ h, i })) })
     const books = [b('a', 'Wrong', 'T1'), b('b', 'Wrong', 'T1', 'T2'), b('c', 'Right', 'T1'), b('d', 'Wrong', 'T3'), b('e', 'Unknown author', 'T1'), b('f', 'Wrong', 'T1')]
     const own = r => r.h === 'T1' && r.i === 0 && false
     expect(sameAuthorBooks(books, books[0], { author: 'Right', own }).map(x => x.id)).toEqual(['b', 'f'])
+    // b's copy in T2 is another torrent's: it keeps its author
+    expect(sameAuthorBooks(books, books[0], { author: 'Right', own }).flatMap(x => x.refs.map(r => r.h))).toEqual(['T1', 'T1'])
     expect(sameAuthorBooks(books, books[4], { author: 'Right' }).map(x => x.id)).toEqual([])
     expect(sameAuthorBooks(books, books[0], { author: 'wrong' })).toEqual([]) // not changed
     expect(sameAuthorBooks(books, books[0], { author: '' })).toEqual([])
+    expect(sameAuthorBooks(books, books[0]).map(x => x.id)).toEqual(['b', 'f']) // no author yet: the books it would go to
     expect(sameAuthorBooks(books, books[0], { author: 'Right', own: r => r.h === 'T2' }).map(x => x.id)).toEqual(['f'])
   })
 })

@@ -380,8 +380,9 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   otherwise (**edit**). A genre counts as music only if it names a kind of music (`musicGenre`). In one folder,
   files go together by the name that numbers their pieces or by album; a whole file (big, or "hours long" in its
   name) is a book on its own, and small loose works are one "Short stories" book. Titled chapters with no
-  numbered pieces are one book. A corrected author goes to the torrent's other books that had the same author
-  (`sameAuthorBooks`), never to other torrents'. Only the tags the bridge has read count: most audio is read
+  numbered pieces are one book. **edit** offers a corrected author, ticked, for the torrent's other books that had the
+  same author (`sameAuthorBooks`), never for other torrents'. Bare numbered folders are discs unless one holds a whole
+  book (`DISC_MAX`, or hours long by its name). Only the tags the bridge has read count: most audio is read
   by name alone. Chapter marks are read from
   the `chpl` box only (Nero style, `x.ch`): a file with only a QuickTime chapter track, or an MP3 with ID3 `CHAP`,
   shows none. `io.github.jaminb.audiobooks`, the plugin this replaced, is
