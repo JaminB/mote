@@ -389,6 +389,29 @@ describe('dockState: what the audio dock waits for', () => {
     expect(dockState({ ...playing, waiting: true, idle: STALL_AFTER, source: 'disk' }).warn).toBe(false)
   })
 
+  it('says what a file the browser cannot decode waits for: reading, copying, the converter, converted seconds', () => {
+    expect(dockState({ ...playing, paused: true, convert: { phase: 'index', want: true } })).toMatchObject({ phase: 'buffer', busy: true, label: LABEL.fix, detail: 'reading the file index' })
+    expect(dockState({ loaded: false, convert: { phase: 'copy', done: 50, total: 200, want: true } })).toMatchObject({ busy: true, label: LABEL.fix, detail: expect.stringContaining('25%') })
+    expect(dockState({ loaded: false, convert: { phase: 'loader', want: false } })).toMatchObject({ busy: true, label: LABEL.fix, detail: expect.stringContaining('converter') })
+    const held = dockState({ ...playing, paused: true, convert: { phase: 'convert', ready: 5, need: AUDIO_AHEAD, want: true } })
+    expect(held).toMatchObject({ phase: 'buffer', busy: true, label: LABEL.fixSeek, detail: `5 s of ${AUDIO_AHEAD} s converted`, announce: LABEL.fixSeek })
+  })
+
+  it('a paused converted file is just paused, and a converted one plays like any other', () => {
+    expect(dockState({ ...playing, paused: true, convert: { phase: 'convert', ready: 5, need: AUDIO_AHEAD, want: false } })).toMatchObject({ phase: 'pause', busy: false })
+    expect(dockState({ ...playing, convert: { phase: 'done', want: true } })).toMatchObject({ phase: 'play', busy: false })
+    expect(dockState({ ...playing, paused: true, convert: { phase: 'off', want: false } })).toMatchObject({ phase: 'pause' })
+    expect(dockState({ ...playing, convert: { phase: 'convert', ready: AUDIO_AHEAD, need: AUDIO_AHEAD, want: true } })).toMatchObject({ phase: 'play' })
+  })
+
+  it('says so when it could not convert: the dock has no silent fallback', () => {
+    expect(dockState({ ...playing, paused: true, convert: { phase: 'failed', want: false } })).toMatchObject({ phase: 'error', warn: true, label: 'cannot play', detail: DOCK.convertFailed })
+  })
+
+  it('a file being opened is about connecting, not the converter of the one before', () => {
+    expect(dockState({ ...opening, convert: { phase: 'convert', ready: 0, want: true } })).toMatchObject({ phase: 'connect', label: DOCK.connect })
+  })
+
   it('an error wins over everything', () => {
     expect(dockState({ ...opening, error: 'gone' })).toMatchObject({ phase: 'error', busy: false, warn: true, label: 'cannot play', detail: 'gone' })
   })

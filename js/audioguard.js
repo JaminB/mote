@@ -13,14 +13,15 @@ const known = d => Number.isFinite(d) && d > 0
  * One file's conversion, chunk by chunk. Only the file's duration says where the audio ends: a short or
  * failed chunk in the middle is a gap, and the sound has to come back after it.
  */
-export function createChunkPlan ({ chunk, duration = null }) {
+export function createChunkPlan ({ chunk, duration = null, used: before = 0 }) {
   const last = known(duration) ? Math.max(0, Math.ceil(duration / chunk - 0.02) - 1) : Infinity
   const tries = new Map() // chunk -> conversions that failed
   const waits = new Map() // chunk -> reads that failed: these do not use up its conversions
-  let used = 0; let good = 0; let lost = 0
+  let used = before; let good = 0; let lost = 0 // before: runs a converter kept from an earlier player made
   return {
     last,
     needsRestart: () => used >= CORE_CHUNKS,
+    runs: () => used,
     restarted () { used = 0 },
     /** A run finished with this many seconds of sound. -> { pad: fill up to a whole chunk, last: index of the final chunk } */
     converted (idx, seconds) {
@@ -47,6 +48,22 @@ export function createChunkPlan ({ chunk, duration = null }) {
       if (!good || ++lost >= MAX_LOST) return { act: 'fail' }
       return { act: 'silence', restart: true }
     }
+  }
+}
+
+/**
+ * read(start, length) that never hands back fewer bytes than asked for. A short read (a stalled download cut
+ * off by a timeout) must never reach the converter: it would look like the end of the audio. Tries again, then
+ * fails with kind 'read' (createChunkPlan waits those out). A cancelled read (AbortError) passes as it is.
+ */
+export function exactReader (read, tries = 3) {
+  const fault = message => Object.assign(new Error(message), { kind: 'read' })
+  return async (start, length) => {
+    for (let i = 0; i < tries; i++) {
+      const b = await read(start, length).catch(e => { throw e?.name === 'AbortError' ? e : fault(e?.message || String(e)) })
+      if (b.length === length) return b
+    }
+    throw fault('could not read the file (download stalled)')
   }
 }
 

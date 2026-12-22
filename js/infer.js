@@ -4,7 +4,9 @@
 
 const EXT = {
   video: 'mp4 m4v webm mkv mov avi ogv ts m2ts wmv flv mpg mpeg 3gp',
-  audio: 'mp3 flac wav ogg oga opus m4a m4b aac wma aiff aif alac mka weba',
+  // ape wv tta mpc tak: lossless and music-only formats no browser decodes; the dock converts them (dockaudio.js).
+  // Not ac3/dts: beside a film those are its other soundtracks, not music.
+  audio: 'mp3 flac wav ogg oga opus m4a m4b aac wma aiff aif alac mka weba ape wv tta mpc tak',
   image: 'jpg jpeg png gif webp avif bmp svg',
   subtitle: 'srt vtt ass ssa sub',
   text: 'txt nfo md log cue'
