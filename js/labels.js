@@ -137,6 +137,27 @@ export function heardLine (b) {
   return join([heardPct(b), p.left ? fmtDuration(p.left) + ' left' : '']) || 'started'
 }
 
+const KIND_WORD = { movie: 'movie', show: 'show', collection: 'collection', artist: 'artist', album: 'album', book: 'audiobook' }
+const ITEM_LINE = {
+  movie: movieLine,
+  show: showLine,
+  collection: c => plural(c.movies?.length || 0, 'movie'),
+  artist: a => plural(a.albums?.length || 0, 'album'),
+  album: albumLine,
+  book: bookLine
+}
+/**
+ * The heading of an item's page when the scope switch hides the item (nav.js missingModel says where): its own
+ * title and line, as its page would show them, when it is known anywhere (the library or any linked library's
+ * list); the kind's word only when it is not. kind: movie, show, collection, artist, album or book.
+ * -> { title, line }
+ */
+export function missingHeading (kind, item) {
+  const word = KIND_WORD[kind] || kind
+  if (!item) return { title: word, line: '' }
+  return { title: item.title || item.name || word, line: ITEM_LINE[kind]?.(item) || '' }
+}
+
 // A recording among a book's several: "read by Karen Savage · 15h 42m · MP3"
 export const recordingLine = v => join([v.narrator && 'read by ' + v.narrator, fmtDuration(v.dur), v.ext])
 

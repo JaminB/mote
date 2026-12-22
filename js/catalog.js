@@ -127,6 +127,23 @@ function other (cat, x) {
 
 export const find = (cat, kind, id) => cat?.byId.get(kind + ':' + id) || null
 export const refOf = (cat, h, i) => cat?.byRef.get(refKey(h, i)) || null
+/** The first catalog (cats, in order; any may be null) that knows the item. */
+export const findIn = (cats, kind, id) => cats.reduce((hit, c) => hit || find(c, kind, id), null)
+
+const HELD_KINDS = new Set(['movie', 'show', 'album', 'book'])
+/**
+ * The film, show, album or book a torrent holds, for its tile on a linked library's page: the item of its first
+ * file the catalog files as one (an episode gives its show). -> { kind, item } | null (nothing the catalog files)
+ */
+export function torrentItem (cat, e) {
+  const n = e?.files?.length || 0
+  for (let i = 0; i < n; i++) {
+    const hit = cat?.byRef.get(refKey(e.h, i))
+    if (hit?.kind === 'episode') return { kind: 'show', item: hit.show }
+    if (hit && HELD_KINDS.has(hit.kind)) return { kind: hit.kind, item: hit.item }
+  }
+  return null
+}
 
 /* -------------------------------------------------------------- play state */
 

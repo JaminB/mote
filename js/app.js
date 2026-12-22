@@ -6,8 +6,8 @@ import { readTags, thumbnail, readRange, fileReader, ShortRead } from './tags.js
 import { LIMITS, PeekLimit, meter, metered, imageType, needsPeek, wantsPeek, planTorrent, learnedFrom, createPeekQueue, holdReason, deferred } from './peek.js'
 import { checkSnapshot, blocked as dlBlocked, heldFor, panelModel, actionOf } from './downloads.js'
 import { tileShape, gridShape, shapeClass, fmtLength, madeCover, wantsMadeCover } from './format.js'
-import { $, h, icon, fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtRemaining, plural, tileTone, toast, modal, trapFocus, scrollEdges, sidewaysWheel } from './ui.js'
-import { build as buildCatalog, find, defaultRef, fileOrder, deckPicture, dockPicture, UNKNOWN_SHOW } from './catalog.js'
+import { $, h, icon, fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtRemaining, plural, tileTone, toast, say, modal, trapFocus, scrollEdges, sidewaysWheel } from './ui.js'
+import { build as buildCatalog, find, findIn, torrentItem, defaultRef, fileOrder, deckPicture, dockPicture, UNKNOWN_SHOW } from './catalog.js'
 import { onDeck, listening, recentlyAdded, recentlyPlayed, sortItems, filterItems, neighbors, versionFor } from './shelves.js'
 import { bookShelves, timeline, placeAt, bookTime, chapterTail, lengthOff, markAt, markLeft, nextInSeries, sameAuthorBooks, needLook, UNKNOWN_AUTHOR } from './books.js'
 import { rewindFor, backFrom, resumePlace, newerPlace, createSleep, createWayBack, sleepText, leftText, SLEEP_CHOICES } from './listening.js'
@@ -45,9 +45,9 @@ import {
   movieLine, movieTileLine, versionLine, episodeCode, episodeTitle, seasonLabel, showLine, showTileLine, defaultSeason, deckLine,
   albumLine, trackArtist, subLabel, listState, EXTRA_LABEL, SORT_LABEL,
   bookLine, bookTileLine, seriesLine, heardLine, recordingLine, playingLine, unsureWords,
-  watchedLine, watchedShare, resumeLine, discLabel, albumVersionLine, tileYear
+  watchedLine, watchedShare, resumeLine, discLabel, albumVersionLine, tileYear, missingHeading
 } from './labels.js'
-import { pivotRow, subnavFor, appsModel, appsLanding, scopeModel, scopeApplies, scopeSaid, missingModel, placeRows, rovingIndex, NAV_TEXT } from './nav.js'
+import { pivotRow, subnavFor, appsModel, appsLanding, scopeModel, scopeApplies, scopeNotice, missingModel, placeRows, rovingIndex, NAV_TEXT } from './nav.js'
 import { needLook as needLookMedia, lookLine, asIs, asBook, albumFields, trackOverride } from './review.js'
 import { upNext, upNextLine, startCountdown, cancelCountdown, countdown, resumeAt } from './watching.js'
 import { parseRoute, pivotOf, href, launchHash, canonicalHash } from './routes.js'
@@ -777,7 +777,7 @@ function artProps (th, seed, own) {
   const poster = posterBackground(th, own && (own.startsWith('data:') ? own : lib.cachedThumb(own)))
   if (poster) return { style: { backgroundImage: poster, backgroundColor: tileTone(seed ?? th) }, data: { lk: '' } }
   const url = !th ? null : th.startsWith('data:') ? th : lib.cachedThumb(th)
-  if (url) return { style: { backgroundImage: `url(${url})` }, data: MI.pics.has(th) || MI.shownPics.has(th) ? { lk: '' } : null }
+  if (url) return { style: { backgroundImage: `url(${url})` }, data: MI.pics.has(th) || MI.shownPics.has(th) || MI.wholePics.has(th) ? { lk: '' } : null }
   if (th && url === undefined) wantArt(th)
   return { style: seed != null ? { backgroundColor: tileTone(seed) } : null, data: th && url === undefined ? { th } : null }
 }
@@ -811,7 +811,7 @@ let catalogRev = -1
 const BI = { info: null, rev: 0, timer: null, drawn: 0 } // what was looked up about audiobooks (bookinfo.js)
 // ... and about films, shows and albums (mediainfo.js); pics: the pictures that came from there, drawn whole
 // (shownPics: the same for the merged catalog the views draw)
-const MI = { info: null, rev: 0, timer: null, drawn: 0, pics: new Set(), shownPics: new Set() }
+const MI = { info: null, rev: 0, timer: null, drawn: 0, pics: new Set(), shownPics: new Set(), wholePics: new Set() }
 // The library's own catalog: playback, edits, lookups and the peek queue use only this one.
 function localCat () {
   const rev = lib.revision() + ':' + PL.rev + ':' + BI.rev + ':' + MI.rev
@@ -838,6 +838,21 @@ function cat () {
     MI.shownPics = lookedPictures(shownCat)
   }
   return shownCat
+}
+// Everything, whatever the scope switch shows: an item's page a chosen library hides still names the item, and a
+// linked library's page draws its torrents as the films, shows, albums and books they are. Display only.
+let wholeC = null
+let wholeRev = ''
+function wholeCat () {
+  if (normalFilter(SRC.filter, R.list) === ALL) return cat()
+  const rev = sourcesSig().replace(/^[^|]*\|[^|]*/, '') + ':' + SRC.loud + ':' + SRC.seen + ':' + PL.rev + ':' + BI.rev + ':' + MI.rev
+  if (wholeRev !== rev) {
+    const m = mergeSources({ local: lib.all(), ...sourcesOf(), filter: ALL })
+    wholeC = m.origin ? buildCatalog(m.entries, { skip: claimSkip(), info: id => BI.info?.get(id), media: (kind, item) => shownInfo(MI.info?.get(kind, item), mediaOn()), prefer: r => canAct(m.origin, r.h) }) : localCat()
+    wholeRev = rev
+    MI.wholePics = m.origin ? lookedPictures(wholeC) : MI.pics
+  }
+  return wholeC
 }
 
 /* ---- other bridges' lists in the library's views (sources.js) ---- */
@@ -1033,7 +1048,7 @@ function closeScope (refocus = true) {
 // home: from a device's tile or page, the collection is where the choice shows. Going home with pushState
 // (no hashchange) leaves setLibraryFilter's draw as the only one.
 function chooseScope (id, { home = false } = {}) {
-  const said = scopeSaid(librarySources(), id)
+  const said = scopeNotice(librarySources(), id, home ? 'home' : parseRoute(location.hash).view)
   closeScope(!home)
   if (home && parseRoute(location.hash).view !== 'home') {
     history.pushState(null, '', location.pathname + location.search + href.home())
@@ -1046,7 +1061,7 @@ function chooseScope (id, { home = false } = {}) {
   // arrived home from a device: start at the top, with the keyboard on the collection (refreshSection kept the
   // device page's scroll and its focus, which the redraw removed)
   if (home) { scrollTo(0, 0); view.focus({ preventScroll: true }) }
-  toast(said)
+  if (said.toast) toast(said.text); else say(said.text)
 }
 scopeBtn.addEventListener('click', () => scopeOpen() ? closeScope() : openScope())
 scopeBtn.addEventListener('keydown', ev => { if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') { ev.preventDefault(); openScope() } })
@@ -1169,24 +1184,38 @@ function madeArt (title, seed, year) {
       h('span', { class: 'gt s-' + c.size, dir: 'auto', 'aria-hidden': 'true' }, title)]
   }
 }
-function mediaTile ({ link, title, sub, th, own, seed, year, sq, shape = sq ? 'sq' : 'wide', progress, unwatched, k, onclick, disk, ph }) {
-  if (ph && !acts(ph)) ph = null // only the library's torrents are read inside (peek)
+// The picture of a tile (cls 'art') or of an item's page (cls 'dart'): its own, else a made cover where the shape
+// takes one. -> { art: props for the element, made: madeArt() | false }
+function coverArt ({ th, own, seed, title, year, shape, cls = 'art' }) {
   const art = artProps(th, seed, own)
   // a picture key already read that holds nothing is drawn as if there were no picture
   const gone = !!th && !th.startsWith('data:') && !posterBackground(th) && lib.cachedThumb(th) === null
-  if (!th && ph) art.data = { ...art.data, ph } // no picture yet: on screen, it is read first (peek)
   const made = wantsMadeCover(shape, gone ? null : th) && madeArt(title, seed, year)
-  if (made) { art.style = { ...art.style, ...made.style }; art.class = 'art gen' }
-  // a picture still to be read: if it cannot be (fillArt), the tile gets a made cover after all
+  if (made) { art.style = { ...art.style, ...made.style }; art.class = cls + ' gen' }
+  // a picture still to be read: if it cannot be (fillArt), it gets a made cover after all
   if (art.data?.th && wantsMadeCover(shape)) art.data = { ...art.data, mt: title, ms: String(seed ?? ''), my: year ? String(year) : '' }
+  return { art, made }
+}
+// An item's page: its picture as its tile has it (a film's or a show's 16:9, an album's or a book's square)
+function dartOf ({ th, own, seed, title, year, kind }) {
+  const sq = kind === 'album' || kind === 'book'
+  const { art, made } = coverArt({ th, own, seed, title, year, shape: tileShape(kind), cls: sq ? 'dart sq' : 'dart' })
+  return h('div', { class: sq ? 'dart sq' : 'dart', ...art }, made && made.kids)
+}
+// caption: the line under the tile, when it is not the title (a linked library's torrent name)
+function mediaTile ({ link, title, caption = title, sub, th, own, seed, year, sq, shape = sq ? 'sq' : 'wide', progress, unwatched, k, onclick, disk, ph, badge }) {
+  if (ph && !acts(ph)) ph = null // only the library's torrents are read inside (peek)
+  const { art, made } = coverArt({ th, own, seed, title, year, shape })
+  if (!th && ph) art.data = { ...art.data, ph } // no picture yet: on screen, it is read first (peek)
   return h('div', { class: 'tile' + shapeClass(shape) },
     h('a', { href: link, data: { k: k || link }, onclick },
       h('div', { class: 'art', ...art },
-        made ? made.kids : !th && h('span', { class: 'tt', 'aria-hidden': 'true' }, title),
+        made ? made.kids : !th && h('span', { class: 'tt', 'aria-hidden': 'true' }, caption),
+        badge && h('span', { class: 'badge' }, badge),
         disk && h('span', { class: 'badge disk ' + disk, 'aria-hidden': 'true' }, MARK_LABEL[disk]),
         unwatched && h('span', { class: 'unw', title: 'Unwatched' }),
         progress != null && h('span', { class: 'prog', 'aria-hidden': 'true' }, h('i', { style: { width: Math.min(100, Math.max(2, progress * 100)).toFixed(1) + '%' } }))),
-      h('div', { class: th || made ? 't' : 't vh', dir: 'auto' }, title, unwatched && h('span', { class: 'sr' }, ', unwatched'), disk && h('span', { class: 'sr' }, ', ' + MARK_LABEL[disk])),
+      h('div', { class: th || made ? 't' : 't vh', dir: 'auto' }, caption, unwatched && h('span', { class: 'sr' }, ', unwatched'), disk && h('span', { class: 'sr' }, ', ' + MARK_LABEL[disk])),
       sub && h('div', { class: 's' }, sub)))
 }
 const firstPart = item => item.versions?.[0]?.parts?.[0]
@@ -1576,9 +1605,12 @@ function otherRow (o) {
 }
 
 // A library chosen in the scope switch may only hide the item: say so, and show everything without leaving it.
-function notFound (what, back) {
+// The item is named as its page would name it when anything holds it (labels.js missingHeading).
+function notFound (kind, id, back) {
   const miss = missingModel(librarySources(), SRC.filter)
-  return [h('a', { class: 'back', href: back.href }, icon('back'), ' ' + back.label), h('h1', { class: 'display' }, what), empty(miss.text),
+  const head = missingHeading(kind, findIn([localCat(), wholeCat()], kind, id))
+  return [h('a', { class: 'back', href: back.href }, icon('back'), ' ' + back.label), h('h1', { class: 'display' }, head.title),
+    head.line && h('p', { class: 'small' }, head.line), empty(miss.text),
     miss.action && h('p', {}, h('button', { class: 'btn', type: 'button', data: { k: miss.action.k }, onclick: () => setLibraryFilter(miss.action.filter) }, miss.action.label))]
 }
 
@@ -1589,7 +1621,7 @@ const section = (label, kids) => h('section', { class: 'dsec' }, label && h('h2'
 
 function movieView (c, id) {
   const mv = find(c, 'movie', id)
-  if (!mv) return notFound('movie', { href: href.list('movies'), label: 'movies' })
+  if (!mv) return notFound('movie', id, { href: href.list('movies'), label: 'movies' })
   const v = mv.versions[0]
   const first = v.parts[0]
   const p = mv.progress
@@ -1599,7 +1631,7 @@ function movieView (c, id) {
   return [
     h('a', { class: 'back', href: col ? href.collection(col.id) : href.list('movies') }, icon('back'), ' ', col ? h('span', { class: 'nm' }, col.name) : 'movies'),
     h('section', { class: 'detail' },
-      h('div', { class: 'dart', ...artProps(mv.th, mv.id, mv.ownTh) }),
+      dartOf({ th: mv.th, own: mv.ownTh, seed: mv.id, title: mv.title, year: tileYear(mv), kind: 'movie' }),
       h('div', { class: 'dmain' },
         h('h1', { class: 'display' }, mv.title),
         mv.edition && h('p', { class: 'edition' }, mv.edition),
@@ -1677,7 +1709,7 @@ function sourceSection (refs) {
 
 function collectionView (c, id) {
   const col = find(c, 'collection', id)
-  if (!col) return notFound('collection', { href: href.list('movies', { f: 'collections' }), label: 'collections' })
+  if (!col) return notFound('collection', id, { href: href.list('movies', { f: 'collections' }), label: 'collections' })
   return [
     h('a', { class: 'back', href: href.list('movies', { f: 'collections' }) }, icon('back'), ' collections'),
     h('h1', { class: 'display' }, col.name),
@@ -1700,7 +1732,7 @@ function showsView (c, query) {
 
 function showView (c, id, season) {
   const s = find(c, 'show', id)
-  if (!s) return notFound('show', { href: href.list('shows'), label: 'shows' })
+  if (!s) return notFound('show', id, { href: href.list('shows'), label: 'shows' })
   const n = s.seasons.some(x => x.n === season) ? season : defaultSeason(s)
   const cur = s.seasons.find(x => x.n === n)
   if (s.seasons.length > 1) renderSubnav(s.seasons.map(x => ({ label: seasonLabel(s, x.n), href: href.show(s.id, x.n), on: x.n === n })))
@@ -1715,7 +1747,7 @@ function showView (c, id, season) {
   return [
     h('a', { class: 'back', href: href.list('shows') }, icon('back'), ' shows'),
     h('section', { class: 'detail' },
-      h('div', { class: 'dart', ...artProps(s.th, s.id, s.ownTh) }),
+      dartOf({ th: s.th, own: s.ownTh, seed: s.id, title: s.title, year: tileYear(s), kind: 'show' }),
       h('div', { class: 'dmain' },
         h('h1', { class: 'display' }, s.title),
         h('p', { class: 'small' }, showLine(s) + (own.counts.unwatched && !own.watched ? ` · ${own.counts.unwatched} unwatched` : '')),
@@ -1791,7 +1823,7 @@ function musicView (c, query) {
 
 function artistView (c, id) {
   const a = find(c, 'artist', id)
-  if (!a) return notFound('artist', { href: href.list('music'), label: 'music' })
+  if (!a) return notFound('artist', id, { href: href.list('music'), label: 'music' })
   return [
     h('a', { class: 'back', href: href.list('music') }, icon('back'), ' music'),
     h('h1', { class: 'display' }, a.name),
@@ -1806,12 +1838,12 @@ const appearsOn = a => a.appearsOn?.length ? [h('section', { class: 'shelf' }, h
 
 function albumView (c, id) {
   const al = find(c, 'album', id)
-  if (!al) return notFound('album', { href: href.list('music', { f: 'albums' }), label: 'albums' })
+  if (!al) return notFound('album', id, { href: href.list('music', { f: 'albums' }), label: 'albums' })
   const first = al.tracks[0]?.ref
   return [
     h('a', { class: 'back', href: href.artist(al.artistId) }, icon('back'), ' ', h('span', { class: 'nm' }, al.artist)),
     h('section', { class: 'detail album' },
-      h('div', { class: 'dart sq', ...artProps(al.th, al.id) }),
+      dartOf({ th: al.th, seed: al.id, title: al.title, year: al.year, kind: 'album' }),
       h('div', { class: 'dmain' },
         h('h1', { class: 'display' }, al.title),
         h('p', { class: 'small' }, albumLine(al)),
@@ -1879,7 +1911,7 @@ function booksView (c, query) {
 
 function bookView (c, id) {
   const b = find(c, 'book', id)
-  if (!b) return notFound('audiobook', { href: href.list('audiobooks'), label: 'audiobooks' })
+  if (!b) return notFound('book', id, { href: href.list('audiobooks'), label: 'audiobooks' })
   if (itemOrigin(b, merged().origin).here) BI.info?.first(b.id) // a book only another bridge has is never looked up
   const p = b.progress
   const heard = heardLine(b)
@@ -1894,7 +1926,7 @@ function bookView (c, id) {
   return [
     h('a', { class: 'back', href: href.list('audiobooks') }, icon('back'), ' audiobooks'),
     h('section', { class: 'detail album' },
-      h('div', { class: 'dart sq', ...artProps(b.th, b.id) }),
+      dartOf({ th: b.th, seed: b.id, title: b.title, kind: 'book' }),
       h('div', { class: 'dmain' },
         h('h1', { class: 'display' }, b.title),
         b.series && h('p', { class: 'edition' }, seriesLine(b)),
@@ -5658,7 +5690,13 @@ function showRemote ({ quiet = false } = {}) {
   if (l) {
     const groups = remoteShelves(l.entries)
     if (!groups.length && st === 'online') body.push(empty(words.view))
-    for (const g of groups) body.push(h('section', { class: 'shelf' }, heading(SHELF_LABEL[g.id], g.items.length), h('div', { class: 'grid' }, g.items.map(e => remoteTile(x, e)))))
+    const whole = wholeCat()
+    for (const g of groups) {
+      // films and shows as posters, music and books as squares, as the collection draws them (anything else among them: wide)
+      const held = g.items.map(e => torrentItem(whole, e))
+      const shape = gridShape(held.map(x => tileShape(x?.kind)))
+      body.push(h('section', { class: 'shelf' }, heading(SHELF_LABEL[g.id], g.items.length), h('div', { class: 'grid' + shapeClass(shape) }, g.items.map((e, n) => remoteTile(e, held[n], shape)))))
+    }
     if (l.truncated) body.push(h('p', { class: 'small' }, BTEXT.shown(l.torrents.length)))
   }
   const fk = focusKeyOf(document.activeElement); const y = scrollY
@@ -5667,16 +5705,26 @@ function showRemote ({ quiet = false } = {}) {
   if (quiet) scrollTo(0, y)
 }
 
-function remoteTile (x, e) {
+// A torrent on a linked library's page. held: the film, show, album or book it is (catalog.js torrentItem): its
+// picture, else a cover made from its title, as everywhere else; the torrent's own name stays the caption.
+function remoteTile (e, held, shape) {
   const k = e.cls?.kind || 'other'
   const line = [e.cls?.detail, fmtBytes(e.size), lib.has(e.h) && 'in your library'].filter(Boolean).join(' · ')
-  return h('div', { class: 'tile' },
-    h('a', { href: href.torrent(e.h), data: { k: 'rt:' + e.h.slice(0, 12) }, onclick: () => openFromRemote(e) },
-      h('div', { class: 'art', ...artProps(lib.get(e.h)?.th, e.h) },
-        !lib.get(e.h)?.th && h('span', { class: 'tt', 'aria-hidden': 'true' }, e.n),
-        h('span', { class: 'badge' }, KIND_LABEL[k])),
-      h('div', { class: lib.get(e.h)?.th ? 't' : 't vh' }, e.n),
-      h('div', { class: 's' }, line)))
+  const it = held?.item
+  return mediaTile({
+    link: href.torrent(e.h),
+    k: 'rt:' + e.h.slice(0, 12),
+    onclick: () => openFromRemote(e),
+    title: it ? it.title || it.name : e.n,
+    caption: e.n,
+    year: it && (held.kind === 'movie' || held.kind === 'show' ? tileYear(it) : it.year),
+    sub: line,
+    th: it?.th || lib.get(e.h)?.th,
+    own: it?.ownTh,
+    seed: it ? it.id : e.h,
+    shape,
+    badge: shape === 'wide' ? KIND_LABEL[k] : null
+  })
 }
 
 // Opening one adds it to the user's own library, as a share link does: its name, its trackers and

@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { build } from '../js/catalog.js'
 import {
   movieLine, movieTileLine, versionLine, episodeCode, episodeTitle, seasonLabel, showLine, showTileLine, tileYear, defaultSeason,
-  deckLine, albumLine, trackArtist, subLabel, listState, EXTRA_LABEL, SORT_LABEL
+  deckLine, albumLine, trackArtist, subLabel, listState, EXTRA_LABEL, SORT_LABEL, bookLine, missingHeading
 } from '../js/labels.js'
 import { entry } from './fixtures.js'
 
@@ -120,5 +120,43 @@ describe('media uplift lines', () => {
     expect(discLabel({ discs: [1, 2] }, { n: 2, dur: 2460 })).toBe('disc 2 · 41 min')
     expect(discLabel({ discs: [1] }, { n: 1 })).toBe('')
     expect(albumVersionLine({ ext: 'FLAC', tracks: [1, 2], dur: 2580 })).toBe('FLAC · 2 tracks · 43 min')
+  })
+})
+
+describe('missingHeading: an item the scope switch hides', () => {
+  const cat = build([
+    entry(['Brindle Court (2019) 1080p.mkv'], { x: { 0: { dur: 6000 } } }),
+    entry(['Brindle Court (2021) 1080p.mkv']),
+    entry(['Lark Street/Season 1/Lark Street - s01e01.mkv', 'Lark Street/Season 1/Lark Street - s01e02.mkv']),
+    entry(['Tamsin Vale - Glass Orchard (2020)/01 - Seed.mp3', 'Tamsin Vale - Glass Orchard (2020)/02 - Root.mp3']),
+    entry(Array.from({ length: 4 }, (_, i) => [`Pell Garrow - The Tin Lantern/The Tin Lantern - Part 0${i + 1} of 04.mp3`, 31e6]), { n: 'Pell Garrow - The Tin Lantern (Unabridged)' })
+  ])
+  it('names the item, with the line its page shows', () => {
+    const mv = cat.movies.find(m => m.year === 2019)
+    expect(missingHeading('movie', mv)).toEqual({ title: 'Brindle Court', line: movieLine(mv) })
+    expect(missingHeading('movie', mv).line).toMatch(/^2019 · 1h 40m/)
+    const s = cat.shows[0]
+    expect(missingHeading('show', s)).toEqual({ title: 'Lark Street', line: '1 season · 2 episodes' })
+    const al = cat.albums[0]
+    expect(missingHeading('album', al)).toEqual({ title: 'Glass Orchard', line: albumLine(al) })
+    expect(missingHeading('artist', cat.artists[0])).toEqual({ title: 'Tamsin Vale', line: '1 album' })
+    const b = cat.books[0]
+    expect(missingHeading('book', b)).toEqual({ title: 'The Tin Lantern', line: bookLine(b) })
+    expect(missingHeading('book', b).line).toMatch(/^Pell Garrow/)
+    expect(missingHeading('collection', { name: 'Brindle Court', movies: [1, 2] })).toEqual({ title: 'Brindle Court', line: '2 movies' })
+  })
+  it('the kind\'s word only when nothing holds the item', () => {
+    expect(missingHeading('movie', null)).toEqual({ title: 'movie', line: '' })
+    expect(missingHeading('show')).toEqual({ title: 'show', line: '' })
+    expect(missingHeading('collection', null).title).toBe('collection')
+    expect(missingHeading('artist', null).title).toBe('artist')
+    expect(missingHeading('album', null).title).toBe('album')
+    expect(missingHeading('book', null).title).toBe('audiobook')
+    expect(missingHeading('other', null).title).toBe('other')
+    // an item without a name of its own, or of an unknown kind: the word, and no line
+    expect(missingHeading('album', { tracks: [] }).title).toBe('album')
+    expect(missingHeading('other', { title: 'x' })).toEqual({ title: 'x', line: '' })
+    expect(missingHeading('collection', { name: 'y' }).line).toBe('0 movies')
+    expect(missingHeading('artist', { name: 'z' }).line).toBe('0 albums')
   })
 })

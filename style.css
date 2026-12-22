@@ -200,15 +200,23 @@ main:focus, .theater:focus, .dlg:focus { outline: 0; }
   display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 /* a tile without a picture: a cover set from its title (app.js madeArt, format.js madeCover). Sizes follow the
    tile's width (cqw), so three columns on a phone and six on a desktop set alike. */
-.tile .art.gen { container-type: inline-size; box-shadow: inset 0 0 0 1px rgb(255 255 255 / .05); }
-.art.gen .gm { position: absolute; right: 4cqw; top: -.16em; font: var(--w-light) 100cqw/1 var(--font-display); letter-spacing: -.04em; pointer-events: none; }
-.art.gen .gy { position: absolute; left: 9cqw; top: 8cqw; font-size: max(10px, 7.5cqw); color: var(--dim); font-variant-numeric: tabular-nums; letter-spacing: .04em; }
-.art.gen .gt { position: absolute; left: 9cqw; right: 8cqw; bottom: 9cqw; font: var(--w-light) 16cqw/1.12 var(--font-display); letter-spacing: -.01em; color: var(--text);
+.tile .art.gen, .dart.gen { container-type: inline-size; box-shadow: inset 0 0 0 1px rgb(255 255 255 / .05); }
+.dart.gen { position: relative; overflow: hidden; }
+.gen .gm { position: absolute; right: 4cqw; top: -.16em; font: var(--w-light) 100cqw/1 var(--font-display); letter-spacing: -.04em; pointer-events: none; }
+.gen .gy { position: absolute; left: 9cqw; top: 8cqw; font-size: max(10px, 7.5cqw); color: var(--dim); font-variant-numeric: tabular-nums; letter-spacing: .04em; }
+.gen .gt { position: absolute; left: 9cqw; right: 8cqw; bottom: 9cqw; font: var(--w-light) 16cqw/1.12 var(--font-display); letter-spacing: -.01em; color: var(--text);
   display: -webkit-box; -webkit-line-clamp: 4; line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; hyphens: auto; }
-.art.gen .gt::before { content: ""; display: block; width: 12cqw; height: 2px; margin-bottom: 6cqw; background: var(--accent); }
-.art.gen .gt.s-l { font-size: 14cqw; } .art.gen .gt.s-m { font-size: 12cqw; } .art.gen .gt.s-s { font-size: 10.5cqw; }
-.tile.sq .art.gen .gt { -webkit-line-clamp: 3; line-clamp: 3; font-size: 12cqw; } .tile.sq .art.gen .gt.s-m { font-size: 10cqw; } .tile.sq .art.gen .gt.s-s { font-size: 9cqw; }
-.tile.sq .art.gen .gm { font-size: 72cqw; top: -.14em; }
+.gen .gt::before { content: ""; display: block; width: 12cqw; height: 2px; margin-bottom: 6cqw; background: var(--accent); }
+.gen .gt.s-l { font-size: 14cqw; } .gen .gt.s-m { font-size: 12cqw; } .gen .gt.s-s { font-size: 10.5cqw; }
+.tile.sq .art.gen .gt, .dart.sq.gen .gt { -webkit-line-clamp: 3; line-clamp: 3; font-size: 12cqw; }
+.tile.sq .art.gen .gt.s-m, .dart.sq.gen .gt.s-m { font-size: 10cqw; } .tile.sq .art.gen .gt.s-s, .dart.sq.gen .gt.s-s { font-size: 9cqw; }
+.tile.sq .art.gen .gm, .dart.sq.gen .gm { font-size: 72cqw; top: -.14em; }
+/* a film's or a show's page (16:9): the same cover laid along the width */
+.dart.gen:not(.sq) .gm { font-size: 54cqw; top: -.12em; right: 3cqw; }
+.dart.gen:not(.sq) .gy { left: 5cqw; top: 4.5cqw; font-size: max(11px, 3.4cqw); }
+.dart.gen:not(.sq) .gt { left: 5cqw; right: 24cqw; bottom: 5cqw; font-size: 8cqw; -webkit-line-clamp: 2; line-clamp: 2; }
+.dart.gen:not(.sq) .gt.s-l { font-size: 7.5cqw; } .dart.gen:not(.sq) .gt.s-m { font-size: 7cqw; } .dart.gen:not(.sq) .gt.s-s { font-size: 6cqw; }
+.dart.gen:not(.sq) .gt::before { width: 6cqw; margin-bottom: 3cqw; }
 .tile .t { margin-top: var(--s2); font-weight: var(--w-bold); color: var(--dim); line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tile .t.vh { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .tile .t.vh + .s { margin-top: var(--s2); }
@@ -525,7 +533,8 @@ ul.kept li { padding: 2px 0; overflow-wrap: anywhere; }
 .dlg .qrlink { font-size: var(--t-small); overflow-wrap: anywhere; }
 
 /* toasts: bottom-left, above the dock */
-.toasts { position: fixed; z-index: var(--z-toast); left: var(--s4); bottom: calc(var(--s4) + var(--safe-b)); display: grid; gap: var(--s2); max-width: min(380px, calc(100% - 32px)); }
+/* words only (ui.js toast): a press on what lies under one reaches it */
+.toasts { position: fixed; z-index: var(--z-toast); left: var(--s4); bottom: calc(var(--s4) + var(--safe-b)); display: grid; gap: var(--s2); max-width: min(380px, calc(100% - 32px)); pointer-events: none; }
 body.has-dock .toasts { bottom: calc(var(--dockh) + var(--safe-b) + var(--s4)); }
 /* toast-out ends just before ui.js removes the toast (3800 ms, 7000 ms for .bad): keep them in step */
 .toast { background: var(--raised); border: 1px solid var(--line); border-left: 2px solid var(--accent); border-radius: var(--r); padding: var(--s3) var(--s4);
