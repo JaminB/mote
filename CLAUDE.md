@@ -379,8 +379,15 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   file list arrives are unit-tested only, and real OS full screen was refused in headless Chrome, so only the in-page
   view was seen. Opening another file pauses the one in the dock while it connects; Stop there brings it back paused. iOS ignores the volume a page sets, so
   there the timer stops without fading. A wrong match is possible when title and author agree; **edit** wins over author and year.
-* Audiobooks are told from music by names, tags and lengths only (`books.js`): a book of plainly named, untagged,
-  unmeasured files looks like an album until the user says otherwise (**edit**). Chapter marks are read from
+* Audiobooks are told from music by names, tags, lengths and sizes only (`books.js`): a book of plainly named,
+  untagged, small files (under ~12 MB each, fewer than 30, no "N of M") looks like an album until the user says
+  otherwise (**edit**). A genre counts as music only if it names a kind of music (`musicGenre`). In one folder,
+  files go together by the name that numbers their pieces or by album; a whole file (big, or "hours long" in its
+  name) is a book on its own, and small loose works are one "Short stories" book. Titled chapters with no
+  numbered pieces are one book. **edit** offers a corrected author, ticked, for the torrent's other books that had the
+  same author (`sameAuthorBooks`), never for other torrents'. Bare numbered folders are discs unless one holds a whole
+  book (`DISC_MAX`, or hours long by its name). Only the tags the bridge has read count: most audio is read
+  by name alone. Chapter marks are read from
   the `chpl` box only (Nero style, `x.ch`): a file with only a QuickTime chapter track, or an MP3 with ID3 `CHAP`,
   shows none. `io.github.jaminb.audiobooks`, the plugin this replaced, is
   retired by id in `plugin-manifest.js`.
