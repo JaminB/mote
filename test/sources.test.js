@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   ALL, HERE, MERGE_LIMITS, counts, normalFilter, merge, sourceList, anyListed, findRemote, itemOrigin, badgeOf, canAct,
-  sameKeys, addedMs, mergeHits
+  sameKeys, addedMs, mergeHits, ownShow
 } from '../js/sources.js'
 import { checkListing, entryOf } from '../js/remotes.js'
 
@@ -194,3 +194,18 @@ describe('sources: addedMs and mergeHits', () => {
   })
 })
 
+
+describe('sources: ownShow', () => {
+  const ep = (id, watched, here = true) => ({ id, watched, here })
+  const merged = { id: 'fog-bell', episodes: [ep('s01e01', true), ep('s01e02', false), ep('s01e03', false, false)], counts: { unwatched: 2 } }
+  const local = { id: 'fog-bell', episodes: [ep('s01e01', true), ep('s01e02', false)], counts: { unwatched: 1 } }
+  it('a show held partly here resumes and counts from the library\'s own copy', () => {
+    expect(ownShow(merged, local)).toBe(local)
+    expect(ownShow(merged, local).counts.unwatched).toBe(1)
+  })
+  it('falls back to the merged show when the library holds none of it', () => {
+    expect(ownShow(merged, undefined)).toBe(merged)
+    expect(ownShow(merged, null)).toBe(merged)
+    expect(ownShow(merged, { ...local, episodes: [] })).toBe(merged)
+  })
+})

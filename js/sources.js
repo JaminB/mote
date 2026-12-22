@@ -7,6 +7,11 @@
 // adds it (app.js openFromRemote). The filter itself is not remembered either: a reload starts at ALL.
 import { shortName } from './remotes.js'
 
+// A show held partly here and partly on another bridge: what to resume and how many are unwatched come
+// from the library's own copy (merged: the merged show, local: the same show in the library alone), since an
+// episode only on another bridge cannot be marked or resumed here. The merged one when nothing is held.
+export const ownShow = (merged, local) => local?.episodes?.length ? local : merged
+
 export const ALL = 'all'
 export const HERE = 'here'
 // across every remote list together; a list is already capped by remotes.js LIST_LIMITS on its own
