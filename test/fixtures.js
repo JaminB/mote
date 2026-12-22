@@ -5,9 +5,9 @@ import { markBooks } from '../js/books.js'
 export const GB = 1024 ** 3
 let seq = 0
 // An entry as library.js holds it in memory: files carry the derived m.
-//   files: paths (1 GB each) or [path, bytes]; x / ov: per-index learned values and overrides
+//   files: paths (1 GB each; audio 8 MB, a song's size) or [path, bytes]; x / ov: per-index learned values and overrides
 export function entry (files, { n = '', h, added = 1000, x = {}, ov = {}, th, w, pos } = {}) {
-  const fs = files.map(f => Array.isArray(f) ? { p: f[0], l: f[1] } : { p: f, l: GB })
+  const fs = files.map(f => Array.isArray(f) ? { p: f[0], l: f[1] } : { p: f, l: /\.(?:mp3|m4a|aac|ogg|oga|opus|wma|flac|wav)$/i.test(f) ? 8e6 : GB })
   const ms = identifyAll(fs, n)
   fs.forEach((f, i) => { f.m = resolve(ms[i], x[i], ov[i]); if (x[i]?.th) f.th = x[i].th })
   markBooks(fs.map((f, i) => ({ p: f.p, l: f.l, x: x[i], m: f.m, ov: ov[i] })), { name: n })

@@ -229,7 +229,7 @@ export function derive (e) {
 }
 // Audio that is a book, not music (books.js): decided over a torrent's files together, once each is read.
 function books (e, list, indexOf, md) {
-  markBooks(list.map((f, k) => ({ p: f.p, l: f.l, x: f.x, m: f.m, ov: e.ov?.[indexOf(k)] })), { name: e.n || '', md })
+  markBooks(list.map((f, k) => ({ p: f.p, l: f.l, x: f.x, m: f.m, ov: e.ov?.[indexOf(k)] })), { name: e.n || '', md, hash: e.h })
 }
 
 function hydrate (doc, full = null) {
@@ -846,6 +846,20 @@ export function setOverrides (refs, ov) {
     touched.add(e)
   }
   for (const e of touched) { derive(e); changed(e.h) }
+}
+/** Some fields for many files, kept beside what each already says (one author for several books). */
+export function mergeOverrides (refs, patch) {
+  const touched = new Set()
+  for (const { h, i } of refs) {
+    const e = items.get(h); if (!e?.files?.[i]) continue
+    const clean = cleanOverride({ ...(e.ov?.[i] || {}), ...patch })
+    if (!clean) continue
+    e.ov = e.ov || {}
+    e.ov[i] = { ...clean }
+    touched.add(e)
+  }
+  for (const e of touched) { derive(e); changed(e.h) }
+  return touched.size
 }
 /** One file's manual identify, reduced to the keys and types the page knows; null when it is none. */
 export function cleanOverride (ov) {

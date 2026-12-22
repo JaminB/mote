@@ -17,7 +17,24 @@ const CHAPTER = /(?:^|[^\p{L}])(?:chapter|chap|ch|kapitel|chapitre|cap[ií]tulo)
 const PART = /(?:^|[^\p{L}])(?:part|section|book|side|track)[\s._-]*\d+/iu
 const BITRATE = /_(\d{2,3}kb)\.mp3$/i // the Internet Archive's smaller copies of any upload: name_64kb.mp3
 const LIBRIVOX = /_\d{1,3}(?:-\d{1,3})?_[a-z]\w*_\d{2,3}kb\.mp3$/i // LibriVox's own: title_01_author_64kb.mp3
-const DISC_DIR = /^(?:cd|disc|disk|part|side|tape)\s*[-_.]?\s*\d+$/i
+const NUM_WORDS = 'one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty'
+const DISC_NO = `(?:\\d{1,3}|${NUM_WORDS})(?:\\s*of\\s*(?:\\d{1,3}|${NUM_WORDS}))?`
+// a disc of the book in the folder above: "CD 2", "Disc 1 of 12", "Disk One", "D01", "CD1 - Dawn", "Part 3"
+const DISC_DIR = new RegExp(`^(?:(?:part|side|tape)\\s*[-_.]?\\s*\\d+|(?:cd|dis[ck])\\s*[-_.]?\\s*${DISC_NO}(?:\\s*[-–:]\\s.*)?|d\\d{1,3})$`, 'i')
+// a disc of the book its name begins with: "Emma - Disc 1"
+const DISC_TAIL = new RegExp(`^(.*?\\S)\\s*[-–,]\\s*(?:(?:cd|dis[ck])\\s*[-_.]?\\s*${DISC_NO}|d\\d{1,3})$`, 'i')
+// an album tag of one disc names the book: "Emma - D04" -> "Emma"
+const discless = s => { const t = String(s ?? '').slice(0, NAME_MAX).trim(); return DISC_TAIL.exec(t)?.[1] || t }
+const WORD_NO = new RegExp(`\\b(${NUM_WORDS})\\b`, 'gi')
+// a genre that names a kind of music; any other ("Other", "Fiction", a series' name) says nothing either way
+const MUSIC = /\b(?:rock|pop|jazz|blues|classical|metal|punk|hip[ -]?hop|rap|r&b|rnb|soul|funk|disco|house|techno|trance|electronic|electronica|edm|dance|ambient|dubstep|drum (?:and|&|n) bass|dnb|reggae|ska|country|folk|bluegrass|gospel|soundtrack|score|opera|symphon\w*|orchestral|chamber music|baroque|instrumental|new age|latin|salsa|samba|bossa nova|[kj]-?pop|indie|alternative|grunge|emo|hardcore|industrial|synth\w*|lo-?fi|chill\w*|trap|grime|psychedelic|easy listening|lounge|a cappella|choral|christmas|big band|swing|bebop|fusion|flamenco|tango|polka|celtic|afrobeats?|world music|singer[ -]songwriter|karaoke)\b/i
+/** Does a genre tag name a kind of music? A book's genre, or one that names nothing, does not. */
+export const musicGenre = g => !!g && !GENRE.test(String(g)) && MUSIC.test(String(g).slice(0, 300))
+// a folder named for what it holds is no person: "The First Law Standalones", "Complete Collection"
+const COLLECTION = /\b(?:trilogy|tetralogy|duology|series|saga|collection|collected|standalones?|omnibus|box ?set|anthology|complete|novels|books|stories|works|cycle|chronicles)\b/i
+/** What loose stories are called when nothing names them. */
+export const STORIES = 'Short stories'
+const LOSSY = new Set(['mp3', 'm4a', 'aac', 'ogg', 'oga', 'opus', 'wma', 'mp2'])
 const SONG_MAX = 8 * 60
 const LONG = 20 * 60
 const STATED = 3 * 3600
@@ -83,6 +100,9 @@ export function parseBookName (raw) {
     // "The Expanse Book 2": the series, and the only title there is
     const m = /^(.+?)[\s,]+(?:book|vol\.?|volume|#)\s*(\d{1,3}(?:\.\d)?)$/i.exec(out.title)
     if (m) series(m[1], m[2])
+    // "The First Law 01 The Blade Itself": a number with a leading zero between two names counts books
+    const z = !m && /^(\S.*?\p{L}\S*)\s+(0\d)\s+(\p{L}.*)$/u.exec(out.title)
+    if (z) { series(z[1], z[2]); out.title = z[3] }
   }
   if (!out.author) {
     const m = /^(.+?)\s+by\s+(\p{Lu}[\p{L}.'’-]*(?:\s+\p{L}[\p{L}.'’-]*){1,3})$/u.exec(out.title)
@@ -95,14 +115,43 @@ export function parseBookName (raw) {
 
 const average = xs => xs.length ? xs.reduce((n, x) => n + x, 0) / xs.length : 0
 
+/**
+ * A file's name without the number that counts its pieces, and that name as a key: "Saga 2 disk 07"
+ * -> "Saga 2", "Title - 3 of 12" -> "Title", "01 - The Beginning" -> "The Beginning", "Chapter 4" -> "".
+ * The files of one recording share the key; whole books beside each other do not. Linear in the name.
+ */
+export function pieceName (p) {
+  const s = spaced(stem(p).replace(/_\d{2,3}kb$/i, '')).replace(SPEC, ' ')
+  const t = s.match(/\d+|\D+/g) || []
+  let k = -1
+  for (let i = t.length - 1; i >= 0; i--) if (/^\d/.test(t[i])) { k = i; break }
+  if (k < 0) return { text: tidy(s), key: slug(s) }
+  let from = k
+  // "3 of 12", "3-12": the count goes with it
+  if (k >= 2 && /^\d/.test(t[k - 2]) && /^\s*(?:of|-)\s*$/i.test(t[k - 1])) from = k - 2
+  // and the disc before it: "Title - D04.14-15", "Title CD2-07"
+  const before = (t.slice(0, from).join('')).replace(/(?:\b(?:part|pt|cd|dis[ck]|chapter|chap|ch|track|file|section|no)\.?)?[\s._#-]*$/i, '').replace(/[\s._-]*\b(?:d|cd|dis[ck])\s*[-_.]?\s*\d{1,3}[\s._#-]*$/i, '')
+  const text = tidy(before + ' ' + t.slice(k + 1).join(''))
+  return { text, key: slug(text) }
+}
+
+const lossyFiles = files => files.every(f => LOSSY.has(extOf(f.p)) && f.l > 0)
+
 // Is this folder of audio a book? files: [{ p, l, m, x }]. -> why, or null
-function bookish (files, name) {
+function bookish (files, name, dir = bookDir(files[0].p)) {
   if (files.some(f => f.m.ext === 'm4b' || extOf(f.p) === 'm4b')) return 'm4b'
   // hours stated in the folder's name: no album says that of itself
-  if (parseBookName(bookDir(files[0].p).at(-1) || name).dur >= STATED) return 'stated'
+  if (parseBookName(dir.at(-1) || name).dur >= STATED) return 'stated'
   // a folder says it in its own name or any above it, so "Audiobooks/Emma/01.mp3" counts
   const says = s => HINT.test(spaced(s))
   if (says(name) || files.some(f => f.p.split('/').some(says) || says(f.x?.album) || GENRE.test(f.x?.genre || ''))) return 'named'
+  // what names and sizes say counts only where no tag names a kind of music
+  if (!files.some(f => musicGenre(f.x?.genre))) {
+    // a file that states its own running time and bit rate ("1970 - Title (Reader) 64k 00.40.46")
+    if (files.some(f => parseBookName(stem(f.p)).dur >= LONG)) return 'stated'
+    // an hour and more in one lossy file, or long pieces: at 320 kb/s a 40 MB song would be 17 minutes
+    if (lossyFiles(files) && (files.length < 3 ? files.every(f => f.l >= 80e6) : average(files.map(f => f.l)) >= 40e6)) return 'size'
+  }
   if (files.length < 3) return null
   // beside every 64 kb chapter there may be a 128 kb and an Ogg copy under a plainer name
   if (files.filter(f => LIBRIVOX.test(f.p)).length >= Math.max(3, files.length / 4)) return 'librivox'
@@ -111,30 +160,105 @@ function bookish (files, name) {
   const many = rx => files.filter(f => rx.test(stem(f.p)) || rx.test(f.m.title || '')).length >= Math.max(3, files.length / 2)
   if (many(CHAPTER)) return 'chapters'
   if (avg > SONG_MAX && many(PART)) return 'chapters'
+  const music = files.some(f => musicGenre(f.x?.genre))
   // long files alone are a book only when their tags do not name a kind of music (a set of mixes)
-  if (times.length >= 3 && avg >= LONG && !files.some(f => f.x?.genre)) return 'long'
+  if (times.length >= 3 && avg >= LONG && !music) return 'long'
+  if (music) return null
+  // "Title 001 of 408": nobody cuts an album into thirty and more numbered pieces of one name
+  if (files.filter(f => (/\d\s*of\s*(\d{1,4})(?!\d)/i.exec(stem(f.p))?.[1] || 0) >= 30).length >= 3) return 'pieces'
+  // many numbered pieces of one name that are not songs: "Saga 2 disk 01"..., big or very many
+  const keys = new Map()
+  for (const f of files) { const k = pieceName(f.p).key; if (k) keys.set(k, (keys.get(k) || 0) + 1) }
+  const most = Math.max(0, ...keys.values())
+  if (most >= 5 && (most >= 30 || (lossyFiles(files) && average(files.map(f => f.l)) >= 12e6))) return 'pieces'
   return null
 }
 
-// The folder a file's book is in: its own, or the one above a "CD 2".
-function bookDir (p) {
+// The folder a file's book is in: its own, the one above a "CD 2", or "Emma" for "Emma - Disc 1".
+// discs: folders that are discs by where they are (numbered siblings, see bareDiscs).
+function bookDir (p, discs) {
   const dirs = p.split('/').slice(0, -1)
-  while (dirs.length && DISC_DIR.test(dirs[dirs.length - 1])) dirs.pop()
+  while (dirs.length) {
+    const last = dirs[dirs.length - 1].slice(0, NAME_MAX).trim()
+    if (DISC_DIR.test(last) || discs?.has(dirs.join('/'))) { dirs.pop(); continue }
+    const tail = DISC_TAIL.exec(last)
+    if (tail) dirs[dirs.length - 1] = tail[1]
+    break
+  }
   return dirs
 }
-// A name without its part number: equal for "Emma part 1" and "Emma part 2"
-const unnumbered = p => slug(spaced(stem(p).replace(SPEC, ' ')).replace(/\b(?:part|pt|cd|disc|disk|chapter|chap|ch)?[\s.-]*\d+(?:\s*(?:of|-)\s*\d+)?\b/gi, ' '))
+// "01", "02" side by side in a folder holding no audio of its own: the discs of the book it is
+function bareDiscs (audio) {
+  const loose = new Set(); const numbered = new Map()
+  for (const f of audio) {
+    const dirs = f.p.split('/').slice(0, -1)
+    loose.add(dirs.join('/'))
+    if (dirs.length < 1 || !/^\d{1,3}$/.test(dirs[dirs.length - 1].trim())) continue
+    const up = dirs.slice(0, -1).join('/')
+    if (!numbered.has(up)) numbered.set(up, new Set())
+    numbered.get(up).add(dirs.join('/'))
+  }
+  const out = new Set()
+  for (const [up, kids] of numbered) if (kids.size >= 2 && !loose.has(up)) for (const k of kids) out.add(k)
+  return out
+}
+// a path with its discs' number words as numbers, so "Disc Two" comes before "Disc Three"
+function discOrder (p) {
+  const parts = p.split('/')
+  return parts.map((s, i) => i < parts.length - 1 && (DISC_DIR.test(s.slice(0, NAME_MAX).trim()) || DISC_TAIL.test(s.slice(0, NAME_MAX).trim()))
+    ? s.replace(WORD_NO, w => String(NUM_WORDS.split('|').indexOf(w.toLowerCase()) + 1).padStart(2, '0'))
+    : s).join('/')
+}
 
-// Does each file of a folder hold a whole book of its own?
-function wholeBooks (files) {
-  if (files.length < 2) return false
-  // each names its own running time (a folder of short stories); parts of one book share their name
-  const said = files.map(f => parseBookName(stem(f.p)))
-  if (said.every(b => b.dur > 0) && new Set(files.map(f => unnumbered(f.p))).size > files.length / 2) return true
-  const albums = files.map(f => slug(f.x?.album))
-  if (albums.every(Boolean)) return new Set(albums).size === files.length
-  if (new Set(files.map(f => unnumbered(f.p))).size < files.length) return false
-  return files.every(f => f.l >= (extOf(f.p) === 'm4b' ? WHOLE.m4b : WHOLE.other))
+/**
+ * Which files of a folder are one book: [[files, name]], name null when the folder's name names it.
+ * Files go together when their names differ only in the number that counts the pieces, or share an
+ * album tag. A file on its own is a whole book when it is that big or says it is hours long; the
+ * small rest (stories, notes) go together. One group, or a book with its extras, is the folder's book.
+ */
+function clusters (list) {
+  const parsed = list.map(f => parseBookName(stem(f.p)))
+  const works = parsed.map(b => b.dur > 0)
+  // a story's album is the anthology it was taken from; whole albums of books are each a book
+  const alb = f => slug(discless(f.x?.album))
+  const byAlbum = !works.some(Boolean) && list.every(alb)
+  const up = list.map((_, i) => i)
+  const find = i => { while (up[i] !== i) i = up[i] = up[up[i]]; return i }
+  const seen = new Map()
+  const join = (k, i) => { if (!seen.has(k)) seen.set(k, i); else up[find(i)] = find(seen.get(k)) }
+  const named = list.map(f => pieceName(f.p))
+  const said = f => f.ov?.type === 'chapter' && f.ov.title ? 'o:' + slug(f.ov.title) + '~' + slug(f.ov.author) : null
+  // two books the user named in one folder stay as they said, whatever their file names; one name the
+  // user gave names the folder's book (set on some of its files before the rest arrived)
+  const split = new Set(list.map(said).filter(Boolean)).size > 1
+  list.forEach((f, i) => {
+    if (said(f)) { join(said(f), i); if (split) return }
+    if (byAlbum) return join('a:' + alb(f), i)
+    // a story read twice is two readings, each its own: the reader is part of its name
+    join('n:' + named[i].key + (works[i] ? '|' + slug(parsed[i].narrator) : ''), i)
+    if (!works[i] && alb(f)) join('a:' + alb(f), i)
+  })
+  const groups = new Map()
+  list.forEach((f, i) => { const r = find(i); if (!groups.has(r)) groups.set(r, []); groups.get(r).push(i) })
+  const all = [...groups.values()]
+  if (all.length === 1) return [[list, null]]
+  const whole = i => byAlbum || list[i].l >= (extOf(list[i].p) === 'm4b' ? WHOLE.m4b : WHOLE.other) || parsed[i].dur >= STATED
+  // titled chapters ("01 Questions", "15 Questions"): most names are their own, and one that comes back is no book
+  if (!split && !byAlbum && all.length > list.length / 3 && !list.some((_, i) => whole(i))) return [[list, null]]
+  const big = all.filter(g => g.length > 1 || said(list[g[0]]))
+  const single = all.filter(g => !big.includes(g)).map(g => g[0])
+  // one book in pieces and one whole file in another format beside it: the same book twice (an m4b of the mp3s)
+  if (big.length === 1) {
+    const exts = new Set(big[0].map(i => extOf(list[i].p)))
+    for (const i of single.filter(i => whole(i) && !exts.has(extOf(list[i].p)))) big[0].push(single.splice(single.indexOf(i), 1)[0])
+  }
+  const own = single.filter(whole); const rest = single.filter(i => !whole(i))
+  if (!own.length && big.length <= 1) return [[list, null]]
+  const nameOf = g => byAlbum ? discless(list[g[0]].x.album) : list[g[0]].ov?.title || named[g[0]].text || stem(list[g[0]].p)
+  const out = [...big.map(g => [g.map(i => list[i]), nameOf(g)]), ...own.map(i => [[list[i]], stem(list[i].p)])]
+  if (rest.length === 1) out.push([[list[rest[0]]], stem(list[rest[0]].p)])
+  else if (rest.length) out.push([rest.map(i => list[i]), STORIES])
+  return out
 }
 
 // The same recording in several formats, side by side (the Internet Archive's items are: 64 kb MP3,
@@ -161,9 +285,10 @@ function mostCommon (xs) {
 const person = s => s && !/^(?:various(?: artists)?|va|unknown(?: artist)?|librivox(?:\.org)?)$/i.test(s.trim()) ? s.trim() : undefined
 
 // Whose book it is. Precedence as everywhere: names < supplied < embedded tags < the user.
+// own: the name of a book that is not its folder's (one of several in it, see clusters)
 function describe (files, { dirs, own, name, md, ov }) {
-  const single = own || !dirs.length
-  const here = parseBookName(single ? (own || files.length === 1 ? stem(files[0].p) : name || stem(files[0].p)) : dirs[dirs.length - 1])
+  const single = !!own || !dirs.length
+  const here = parseBookName(own || (single ? (files.length === 1 ? stem(files[0].p) : name || stem(files[0].p)) : dirs[dirs.length - 1]))
   const above = single ? dirs : dirs.slice(0, -1)
   const from = { ...here }
   const up = above.length ? parseBookName(above[above.length - 1]) : null
@@ -180,19 +305,33 @@ function describe (files, { dirs, own, name, md, ov }) {
   // nothing but a shelf's name above ("Audiobooks/Emma"): that is not a person
   if (from.author && !tidy(spaced(from.author).replace(MB, ' '))) delete from.author
   if (single && !from.author && name) { const t = parseBookName(name); from.author = t.author; from.year ??= t.year; from.narrator ??= t.narrator }
-  const tag = k => mostCommon(files.map(f => f.x?.[k]))
+  const tag = k => mostCommon(files.map(f => k === 'album' && f.x?.album ? discless(f.x.album) : f.x?.[k]))
   // a story that states its own name and length: its album is the anthology it was taken from
-  const album = tag('album') && !(own && here.dur) ? parseBookName(tag('album')) : {}
+  // and stories cut from different anthologies are not called after one of them
+  const albums = new Set(files.map(f => slug(discless(f.x?.album))).filter(Boolean))
+  const album = tag('album') && !(own && here.dur) && !(albums.size > 1 && files.some(f => parseBookName(stem(f.p)).dur > 0)) ? parseBookName(tag('album')) : {}
   const artists = new Set(files.map(f => slug(f.x?.artist)).filter(Boolean))
   const supplied = md?.kind === 'audiobook' ? md : {}
   const pick = (...xs) => xs.find(x => x != null && x !== '')
   // a field the user emptied stays empty: what names and tags say must not come back
   const said = (k, ...xs) => ov && Object.hasOwn(ov, k) ? (ov[k] === '' ? undefined : ov[k]) : pick(...xs)
+  // a folder named for what it holds is nobody: "The First Law Standalones"
+  const named = person(from.author) && !COLLECTION.test(from.author) ? person(from.author) : undefined
+  // the album artist is the author, unless it lists the readers ("A, B, C") or the artist is the one names agree on
+  const aa = person(tag('albumArtist')); const ar = artists.size === 1 ? person(tag('artist')) : undefined
+  const byTag = named && ar && slug(ar) === slug(named) && slug(aa || '') !== slug(named) ? ar : aa && !/[,;&]|\band\b/.test(aa) ? aa : undefined
+  let title = pick(ov?.title, album.title, supplied.title, supplied.album, from.title, name) || 'Untitled'
+  // one artist on every chapter is the author; several are the readers of a group recording
+  const author = said('author', byTag, album.author, supplied.author, ar, person(supplied.artist), named, aa)
+  // loose stories in their author's folder: the folder is the author, not the book
+  let series = said('series', album.series, supplied.series, from.series)
+  // "Joe Abercrombie The First Law": the author's name is not part of the series'
+  if (author && series && !ov?.series && slug(series).startsWith(slug(author) + '-')) series = tidy(String(series).slice(String(author).length).replace(/^[\s:,-]+/, '')) || series
+  if (!ov?.title && author && slug(title) === slug(author)) title = STORIES
   return {
-    title: pick(ov?.title, album.title, supplied.title, supplied.album, from.title, name) || 'Untitled',
-    // one artist on every chapter is the author; several are the readers of a group recording
-    author: said('author', person(tag('albumArtist')), album.author, supplied.author, artists.size === 1 ? person(tag('artist')) : null, person(supplied.artist), person(from.author)),
-    series: said('series', album.series, supplied.series, from.series),
+    title,
+    author,
+    series,
     seriesIndex: said('seriesIndex', album.seriesIndex, supplied.seriesIndex, from.seriesIndex),
     narrator: said('narrator', album.narrator, supplied.narrator, from.narrator),
     year: said('year', tag('year'), supplied.year, album.year, from.year),
@@ -208,13 +347,14 @@ function describe (files, { dirs, own, name, md, ov }) {
  * which recording in this torrent they belong to; stated / kbps: its running time and bit rate, when
  * its name gives them. Everything else is left as it was.
  */
-export function markBooks (files, { name = '', md = null } = {}) {
+export function markBooks (files, { name = '', md = null, hash = '' } = {}) {
   const audio = files.filter(f => f?.m?.kind === 'audio' && !f.m.sample && f.ov?.type !== 'track')
   if (!audio.length) return
   const music = md?.kind === 'album' || md?.kind === 'track'
+  const discs = bareDiscs(audio)
   const groups = new Map()
   for (const f of audio) {
-    const k = bookDir(f.p).join('/')
+    const k = bookDir(f.p, discs).join('/')
     if (!groups.has(k)) groups.set(k, [])
     groups.get(k).push(f)
   }
@@ -225,32 +365,55 @@ export function markBooks (files, { name = '', md = null } = {}) {
   const kin = new Map()
   const kinOf = k => { if (!kin.has(k)) kin.set(k, { books: 0, music: 0 }); return kin.get(k) }
   // what the user called music counts too, though it is no longer looked at here
-  for (const f of files) if (f?.ov?.type === 'track') kinOf(above(bookDir(f.p).join('/'))).music++
+  for (const f of files) if (f?.ov?.type === 'track') kinOf(above(bookDir(f.p, discs).join('/'))).music++
+  const why = new Map()
   for (const [dir, list] of groups) {
+    why.set(dir, bookish(list, name, dir ? dir.split('/') : []))
     if (!dir) continue
-    if (bookish(list, name)) kinOf(above(dir)).books++
-    else if (list.some(f => f.x?.genre)) kinOf(above(dir)).music++
+    if (why.get(dir)) kinOf(above(dir)).books++
+    else if (list.some(f => musicGenre(f.x?.genre))) kinOf(above(dir)).music++
   }
+  // like the folders beside it, or loose files in a folder of books (an author's stories beside the novels)
   const likeKin = (dir, list) => {
-    const k = dir && list.length >= 3 && !list.some(f => f.x?.genre) && kin.get(above(dir))
-    return !!k && k.books >= 2 && !k.music
+    if (list.some(f => musicGenre(f.x?.genre))) return false
+    const ok = k => !!k && k.books >= 2 && !k.music
+    return (!!dir && ok(kin.get(above(dir)))) || ok(kin.get(dir))
   }
+  const plan = []
   for (const [dir, list] of groups) {
     const forced = list.filter(f => f.ov?.type === 'chapter')
-    if (!forced.length && md?.kind !== 'audiobook' && (music || !(bookish(list, name) || likeKin(dir, list)))) continue
+    if (!forced.length && md?.kind !== 'audiobook' && (music || !(why.get(dir) || likeKin(dir, list)))) continue
     const dirs = dir ? dir.split('/') : []
     // a LibriVox file's name is the item's and a number ("art_of_war_01-02_sun_tzu"): no chapter title in it
     const plain = /librivox/i.test(name + '/' + dir) || list.filter(f => LIBRIVOX.test(f.p)).length >= 3
-    const units = wholeBooks(list) ? list.map(f => [f.p, [f], true]) : formats(list).map(([k, fs]) => [dir + '|' + k, fs, false])
-    // one description for every format of a folder, so they meet as versions of one book
-    const shared = units[0][2] ? null : describe(list, { dirs, name, md, ov: forced[0]?.ov })
-    for (const [unit, fs, own] of units) {
-      const b = shared || describe(fs, { dirs, own, name, md: units.length > 1 ? null : md, ov: fs[0].ov?.type === 'chapter' ? fs[0].ov : null })
-      for (const f of fs) {
+    let parts = clusters(list)
+    // loose audio beside book folders is their author's stories, not a book called after the author
+    const works = list.length >= 2 && (list.every(f => parseBookName(stem(f.p)).dur > 0) || new Set(list.map(f => pieceName(f.p).key)).size === list.length)
+    if (parts.length === 1 && dirs.length && works && kin.get(dir)?.books >= 2 && !forced.some(f => f.ov.title)) parts = [[list, STORIES]]
+    const many = parts.length > 1
+    const books = parts.map(([fs, own]) => {
+      const ov = fs.find(f => f.ov?.type === 'chapter')?.ov || null
+      return { ...describe(fs, { dirs, own, name, md: many ? null : md, ov }), mine: !!ov && Object.hasOwn(ov, 'author') }
+    })
+    seriesOfSiblings(books)
+    parts.forEach(([fs, own], n) => plan.push({ fs, own, n, many, dir, plain, b: books[n], up: own ? dir : above(dir) }))
+  }
+  // a book that names nobody, beside books that all name the same author, is theirs ("Sharp Ends" with no tags)
+  const authors = new Map()
+  for (const { b, up } of plan) if (b.author) { if (!authors.has(up)) authors.set(up, new Map()); authors.get(up).set(slug(b.author), b.author) }
+  for (const { b, up } of plan) {
+    const all = authors.get(up)
+    if (!b.author && !b.mine && all?.size === 1) b.author = [...all.values()][0]
+  }
+  for (const { fs, own, n, many, dir, plain, b } of plan) {
+      // a book called "D04" or "Untitled" is not the same as another torrent's of that name
+      const id = bookId(b.author, b.title) + (lowInfo(b.title) && hash ? '~' + hash.slice(0, 8) : '')
+      for (const [k, ffs] of formats(fs)) for (const f of ffs) {
         const m = f.m
+        const unit = many ? `${dir}|${n}:${slug(own)}|${k}` : `${dir}|${k}`
         if (plain) m.plain = true
         if (own) delete m.about // a source described the whole collection, not this book
-        Object.assign(m, { type: 'chapter', book: b.title, bookId: bookId(b.author, b.title), unit })
+        Object.assign(m, { type: 'chapter', book: b.title, bookId: id, unit })
         for (const k of ['author', 'series', 'narrator']) if (b[k]) m[k] = String(b[k]); else delete m[k]
         if (b.seriesIndex != null) m.seriesIndex = +b.seriesIndex; else delete m.seriesIndex
         if (b.stated) m.stated = b.stated
@@ -258,15 +421,29 @@ export function markBooks (files, { name = '', md = null } = {}) {
         if (b.year) m.year = +b.year; else if (f.ov?.year === '') delete m.year
         if (f.ov?.type === 'chapter') m.override = true
       }
-    }
   }
 }
+
+// "Dark Tower 2", "Dark Tower 3" in one folder: books of one series, numbered
+function seriesOfSiblings (books) {
+  if (books.length < 2) return
+  const at = books.map(b => b.series ? null : /^(.*\p{L}.*?)\s+(\d{1,3})$/u.exec(b.title))
+  const by = new Map()
+  at.forEach(m => { if (m) by.set(slug(m[1]), (by.get(slug(m[1])) || 0) + 1) })
+  books.forEach((b, n) => {
+    const m = at[n]
+    if (m && by.get(slug(m[1])) >= 2) { b.series = m[1]; b.seriesIndex ??= +m[2] }
+  })
+}
+const lowInfo = t => !slug(t) || t === 'Untitled' || numberOnly(t) || DISC_DIR.test(t.trim())
 
 /** Chapters in reading order: by tagged disc and track when those are complete, else by path. */
 export function chapterOrder (list) {
   const num = f => f.x?.track > 0 ? (f.x.disc || 1) * 1e4 + f.x.track : null
   const tagged = list.every(f => num(f) != null) && new Set(list.map(num)).size === list.length
-  return [...list].sort(tagged ? (a, b) => num(a) - num(b) : (a, b) => natural(a.p, b.p))
+  if (tagged) return [...list].sort((a, b) => num(a) - num(b))
+  const at = new Map(list.map(f => [f, discOrder(f.p)]))
+  return [...list].sort((a, b) => natural(at.get(a), at.get(b)))
 }
 
 const quotes = s => String(s).replace(/[‘’ʼ`´]/g, "'").replace(/[“”]/g, '"')
@@ -291,6 +468,8 @@ export function chapterTitle (f, n, count) {
   if (tagged && slug(tagged) !== slug(book) && !numberOnly(bare(tagged) || '0')) return tagged
   if (count === 1) return book
   if (f.m.plain) return 'Chapter ' + n
+  // a story in a book of stories: its own title, without its year, reader and length
+  if (book === STORIES) return parseBookName(stem(f.p)).title || stem(f.p)
   let s = spaced(stem(f.p).replace(/_\d{2,3}kb$/i, ''))
   s = bare(s).replace(/^\d{1,3}(?:\s*[-.):]\s*|\s+)(?=\S)/, '')
   // LibriVox's "emma_01_austen": a number between run-together names says no more than the number
@@ -439,6 +618,19 @@ export function bookProgress (chapters) {
     finished: false,
     left: line ? Math.max(0, Math.round(line.total - here)) : null
   }
+}
+
+/**
+ * The other books an author corrected on book b goes to as well: those that came in the same torrent
+ * and were credited to the same author (or to nobody) as b, since one wrong name is wrong for them all.
+ * Books the user already gave an author of their own are left alone. books: the catalog's; author: the
+ * new one ([] when it is empty or the same); own(ref): that file's author was set by the user.
+ */
+export function sameAuthorBooks (books, b, { author = '', own = () => false } = {}) {
+  const k = slug(b.author || UNKNOWN_AUTHOR)
+  if (!slug(author) || slug(author) === k) return []
+  const torrents = new Set(b.refs.map(r => r.h))
+  return books.filter(x => x.id !== b.id && slug(x.author || UNKNOWN_AUTHOR) === k && x.refs.some(r => torrents.has(r.h)) && !x.refs.some(own))
 }
 
 /** Books grouped for a shelf, by 'author' or by 'series' (books outside any series last). */

@@ -8,7 +8,7 @@ import { checkSnapshot, blocked as dlBlocked, heldFor, panelModel, actionOf } fr
 import { $, h, icon, fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtRemaining, plural, tileTone, toast, modal, trapFocus, scrollEdges, sidewaysWheel } from './ui.js'
 import { build as buildCatalog, find, defaultRef, fileOrder } from './catalog.js'
 import { onDeck, listening, recentlyAdded, recentlyPlayed, sortItems, filterItems, neighbors, versionFor } from './shelves.js'
-import { bookShelves, timeline, placeAt, bookTime, chapterTail, lengthOff, markAt, markLeft, nextInSeries, UNKNOWN_AUTHOR } from './books.js'
+import { bookShelves, timeline, placeAt, bookTime, chapterTail, lengthOff, markAt, markLeft, nextInSeries, sameAuthorBooks, UNKNOWN_AUTHOR } from './books.js'
 import { rewindFor, backFrom, resumePlace, newerPlace, createSleep, createWayBack, sleepText, leftText, SLEEP_CHOICES } from './listening.js'
 import { createBookInfo, httpGet, INFO_TEXT, STORE as BOOK_STORE } from './bookinfo.js'
 import { subtitlesFor, hintsUndecodableAudio } from './naming.js'
@@ -1507,7 +1507,7 @@ function bookView (c, id) {
           going && h('button', { class: 'btn sec', type: 'button', data: { k: 'restart' }, onclick: () => playBook(b, { fromStart: true }) }, 'start over'),
           h('button', { class: 'btn sec', type: 'button', data: { k: 'share' }, onclick: () => openShare(b.chapters[0].ref.h, null) }, [icon('share'), 'share']),
           h('button', { class: 'btn sec', type: 'button', data: { k: 'watched' }, onclick: () => setWatchedAll(b.chapters.map(x => x.ref), !p.finished) }, p.finished ? 'mark unfinished' : 'mark finished'),
-          h('button', { class: 'btn sec', type: 'button', data: { k: 'identify' }, onclick: () => identifyAudio(b.refs, { ...b, type: 'chapter', author: b.author === UNKNOWN_AUTHOR ? '' : b.author }) }, 'edit'),
+          h('button', { class: 'btn sec', type: 'button', data: { k: 'identify' }, onclick: () => identifyAudio(b.refs, { ...b, type: 'chapter', author: b.author === UNKNOWN_AUTHOR ? '' : b.author }, b) }, 'edit'),
           h('label', { class: 'speed' }, 'speed ', h('select', { class: 'rate', 'aria-label': 'Audiobook speed', data: { k: 'speed' }, onchange: ev => setBookRate(+ev.target.value) },
             rateChoices(bookRate(), BOOK_RATES).map(r => h('option', { value: String(r), selected: r === bookRate() || null }, r + '×'))))))),
     next && h('p', { class: 'nextin' }, 'next in ' + b.series + ': ', h('a', { class: 'link', href: href.book(next.id) }, next.title), ' · book ' + next.seriesIndex),
@@ -1541,8 +1541,9 @@ function recordingRow (v) {
       h('div', { class: 'rs' }, h('span', {}, fmtBytes(v.size)), h('span', {}, lib.get(r.h)?.n || ''))))
 }
 
-// Music or audiobook, and whose: said once for every file of the album or book.
-function identifyAudio (refs, cur) {
+// Music or audiobook, and whose: said once for every file of the album or book. A corrected author goes to
+// the other books of the same torrent that had the same wrong one (books.js sameAuthorBooks).
+function identifyAudio (refs, cur, book = null) {
   const own = refs.some(r => lib.get(r.h)?.ov?.[r.i])
   const field = (label, name, value, attrs = {}) => h('label', { class: 'field' }, h('span', {}, label), h('input', { name, value: value ?? '', autocomplete: 'off', ...attrs }))
   const type = h('select', { name: 'type' }, [['track', 'music'], ['chapter', 'audiobook']].map(([v, t]) => h('option', { value: v, selected: v === cur.type }, t)))
@@ -1553,9 +1554,13 @@ function identifyAudio (refs, cur) {
   type.addEventListener('change', sync)
   const num = v => v.trim() === '' || isNaN(+v) ? '' : +v
   const apply = ov => {
+    const others = book && ov?.type === 'chapter'
+      ? sameAuthorBooks(cat().books, book, { author: ov.author, own: r => Object.hasOwn(lib.get(r.h)?.ov?.[r.i] || {}, 'author') })
+      : []
     lib.setOverrides(refs, ov)
+    if (others.length) lib.mergeOverrides(others.flatMap(x => x.refs), { type: 'chapter', author: ov.author })
     close()
-    toast(ov ? 'Saved' : 'Reset')
+    toast(!ov ? 'Reset' : others.length ? `Saved. The author is also set on ${others.length === 1 ? 'one other book' : others.length + ' other books'} from the same torrent.` : 'Saved')
     // its page may be gone: the album is a book now, or the title in the address changed
     const now = cat().byRef.get(key(refs[0].h, refs[0].i))
     const to = now?.kind === 'book' ? href.book(now.item.id) : now?.kind === 'album' ? href.album(now.item.artistId, now.item.id) : null

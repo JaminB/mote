@@ -1191,6 +1191,15 @@ describe('library: audiobooks', () => {
     lib.setOverrides(refs, null)
     expect(lib.get(H(1)).files.map(f => f.m.type)).toEqual(['track', 'track'])
   })
+  it('an author set on several books keeps what each file already said', async () => {
+    lib.upsert(H(1), { n: 'x', files: [{ p: 'Some Saga Standalones/One/01.m4b', l: 1 }, { p: 'Some Saga Standalones/Two/01.m4b', l: 1 }] })
+    lib.setOverrides([{ h: H(1), i: 1 }], { type: 'chapter', title: 'Second', narrator: 'N' })
+    expect(lib.mergeOverrides([{ h: H(1), i: 0 }, { h: H(1), i: 1 }, { h: H(1), i: 7 }, { h: H(404), i: 0 }], { type: 'chapter', author: 'A Writer' })).toBe(1)
+    expect(lib.get(H(1)).ov).toEqual({ 0: { type: 'chapter', author: 'A Writer' }, 1: { type: 'chapter', title: 'Second', narrator: 'N', author: 'A Writer' } })
+    await lib.flush(); await lib.load()
+    expect(lib.get(H(1)).files.map(f => [f.m.book, f.m.author])).toEqual([['One', 'A Writer'], ['Second', 'A Writer']])
+    expect(lib.mergeOverrides([{ h: H(1), i: 0 }], { type: 'nonsense' })).toBe(0)
+  })
   it('a field emptied in the editor stays empty after a reload', async () => {
     lib.upsert(H(1), { n: 'x', files: [{ p: 'Jane Austen - Saga 02 - Emma/01.m4b', l: 1 }] })
     expect(lib.get(H(1)).files[0].m.series).toBe('Saga')

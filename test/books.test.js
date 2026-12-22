@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { parseBookName, markBooks, chapterOrder, chapterTitle, realChapters, fillLengths, timeline, placeAt, bookTime, chapterTail, lengthOff, bookMarks, markAt, markLeft, nextInSeries, bookProgress, bookShelves, UNKNOWN_AUTHOR } from '../js/books.js'
+import { parseBookName, markBooks, chapterOrder, chapterTitle, realChapters, fillLengths, timeline, placeAt, bookTime, chapterTail, lengthOff, bookMarks, markAt, markLeft, nextInSeries, bookProgress, bookShelves, UNKNOWN_AUTHOR, STORIES, pieceName, musicGenre, sameAuthorBooks } from '../js/books.js'
 import { identifyAll, resolve } from '../js/naming.js'
 
 // files: paths, or [path, { l, x, ov }]
@@ -152,16 +152,21 @@ describe('books: which files belong together', () => {
     expect(names(mark([['Emma/Emma part 1.m4b', big], ['Emma/Emma part 2.m4b', big]]))).toEqual(['Emma'])
     expect(names(mark([['Emma/Opening.m4b', { l: 5e6 }], ['Emma/Closing.m4b', { l: 5e6 }]]))).toEqual(['Emma'])
   })
-  it('a folder of short stories is a book each, not one book, whatever anthology they were cut from', () => {
+  it('loose short stories are one book of stories by their author, whatever anthology they were cut from', () => {
     const x = album => ({ x: { album, albumArtist: 'A Writer', genre: 'Audio Book' } })
     const fs = mark([
       ['A Writer/1870 - The Bell (Ann) 40k 00.40.00 {12mb}.mp3', x('Big Anthology')],
       ['A Writer/1910 - Red Fox (Bob) 64k 00.30.00 {14mb}.mp3', x('Magazine 5')],
       'A Writer/1910 - Red Fox (Cid) 64k 00.40.00 {19mb}.mp3'
     ])
-    expect(fs.map(f => [f.m.book, f.m.author, f.m.narrator, f.m.year, f.m.stated])).toEqual([
-      ['The Bell', 'A Writer', 'Ann', 1870, 2400], ['Red Fox', 'A Writer', 'Bob', 1910, 1800], ['Red Fox', 'A Writer', 'Cid', 1910, 2400]])
-    expect(units(fs)).toBe(3)
+    expect(fs.map(f => [f.m.book, f.m.author])).toEqual([[STORIES, 'A Writer'], [STORIES, 'A Writer'], [STORIES, 'A Writer']])
+    expect(units(fs)).toBe(1)
+    // untagged, beside the author's novels: the folder is their author
+    const novel = t => [1, 2, 3].map(n => `Ann Other/${t}/${t} 0${n}.m4b`)
+    const all = mark([...novel('Long One'), ...novel('Long Two'), 'Ann Other/2001 - Tale (Reader) 64k 00.20.00.mp3', 'Ann Other/2002 - Fable (Reader) 64k 00.30.00.mp3'])
+    expect(names(all)).toEqual(['Long One', 'Long Two', STORIES])
+    expect(all.at(-1).m.author).toBe('Ann Other')
+    expect(chapterTitle(all.at(-1), 2, 2)).toBe('Fable')
     const sized = mark([1, 2].map(n => [`Dune (Unabridged)/Dune part ${n} 64k 01.00.00 {2${n}mb}.mp3`, { x: { album: 'Dune' } }]))
     expect(units(sized)).toBe(1) // their sizes differ, their name does not
     const parts = mark([1, 2, 3].map(n => `Dune (Unabridged)/Dune ${n} 64k 01.00.0${n}.mp3`)) // parts of one book
@@ -191,6 +196,129 @@ describe('books: which files belong together', () => {
     expect(lists.map(l => l.length).sort()).toEqual([2000, 2000])
     expect(lists.find(l => l[0].endsWith('.m4b')).every(p => p.endsWith('.m4b'))).toBe(true)
     expect(lists.find(l => l[0].endsWith('.mp3')).every(p => p.endsWith('.mp3'))).toBe(true)
+  })
+
+  it.each([
+    ['D01', 'D02'], ['Disc 1 of 2', 'Disc 2 of 2'], ['Disk One', 'Disk Two'], ['CD1 - Dawn', 'CD2 - Dusk'],
+    ['Emma - Disc 1', 'Emma - Disc 2'], ['Emma - D01', 'Emma - D02'], ['CD 1', 'CD 2'], ['01', '02'], ['disc1', 'disc2']
+  ])('discs called %s, %s are one book', (a, b) => {
+    const fs = mark([a, b].flatMap(d => [1, 2].map(n => [`Jane Austen - Emma (Unabridged)/${d}/0${n}.mp3`, { x: d === a ? { album: 'Emma' } : undefined }])))
+    expect(units(fs)).toBe(1)
+    expect(names(fs)).toEqual(['Emma'])
+  })
+  it('numbered books stay books; bare numbers beside loose audio are not discs', () => {
+    expect(names(mark(['Saga Audiobooks/Book 1/a.mp3', 'Saga Audiobooks/Book 2/a.mp3']))).toHaveLength(2)
+    expect(units(mark(['Talks Audiobook/intro.mp3', 'Talks Audiobook/01/a.mp3', 'Talks Audiobook/02/a.mp3']))).toBe(3)
+  })
+  it('discs play in the order of their numbers, written out or not', () => {
+    const fs = ['Disc Three', 'Disc One', 'Disc Two', 'Disc Ten'].map(d => ({ p: `Emma/${d}/01.mp3` }))
+    expect(chapterOrder(fs).map(f => f.p.split('/')[1])).toEqual(['Disc One', 'Disc Two', 'Disc Three', 'Disc Ten'])
+  })
+  it('two torrents\' books with a title that says nothing are not one book', () => {
+    const one = (hash) => { const fs = [1, 2, 3].map(n => ({ p: `01/Chapter ${n}.mp3`, l: 1e6 })); fs.forEach(f => { f.m = resolve(identifyAll([f], '')[0]) }); markBooks(fs, { hash }); return fs[0].m }
+    const [a, b] = [one('a'.repeat(40)), one('b'.repeat(40))]
+    expect(a.book).toBe('01')
+    expect(a.bookId).not.toBe(b.bookId)
+  })
+
+  it('a folder of several books, each in numbered pieces, is one book each', () => {
+    const pieces = (t, n) => Array.from({ length: n }, (_, i) => [`Ann Writer - The Saga/Ann Writer - ${t} disk ${String(i + 1).padStart(2, '0')}.mp3`, { l: 30e6 }])
+    const fs = mark([...pieces('Saga 1', 6), ...pieces('Saga 2', 6), ...[1, 2, 3].map(n => [`Ann Writer - The Saga/Ann Writer - Coda - ${n} of 3.mp3`, { l: 30e6 }])])
+    expect(names(fs)).toEqual(['Saga 1', 'Saga 2', 'Coda'])
+    expect(fs.map(f => [f.m.author, f.m.series, f.m.seriesIndex])[6]).toEqual(['Ann Writer', 'Saga', 2])
+    expect(units(fs)).toBe(3)
+  })
+  it('whole books in one folder are a book each, the small one too', () => {
+    const fs = mark([['A B/One.m4b', { l: 200e6 }], ['A B/Two.m4b', { l: 200e6 }], ['A B/Three.m4b', { l: 200e6 }], ['A B/Novella.m4b', { l: 40e6 }]])
+    expect(names(fs)).toEqual(['One', 'Two', 'Three', 'Novella'])
+    expect(names(mark([['A B/One.mp3', { l: 200e6 }], ['A B/Two.mp3', { l: 200e6 }], ['A B/Notes.mp3', { l: 2e6 }], ['A B/Map.mp3', { l: 2e6 }]]))).toEqual(['One', 'Two', STORIES])
+  })
+  it('titled chapters stay one book, even where a title comes back', () => {
+    const fs = mark(['Questions', 'Old Hands', 'Questions', 'New Hands', 'The Plan', 'Questions'].map((t, i) => [`Audiobooks/A Writer/A Novel/${String(i + 1).padStart(2, '0')} ${t}.mp3`, { l: 20e6 }]))
+    expect(names(fs)).toEqual(['A Novel'])
+  })
+  it('two books the user named in one folder stay two; tags never split what they named', () => {
+    const fs = mark([1, 2, 3, 4].map(n => [`Mixed Audiobooks/0${n}.mp3`, { ov: { type: 'chapter', title: n < 3 ? 'First' : 'Second', author: 'A B' } }]))
+    expect(names(fs)).toEqual(['First', 'Second'])
+  })
+})
+
+describe('books: told from music by names and sizes', () => {
+  const yes = (files, name) => expect(new Set(types(mark(files, name)))).toEqual(new Set(['chapter']))
+  const no = (files, name) => expect(new Set(types(mark(files, name)))).toEqual(new Set(['track']))
+  it('many numbered pieces of one name, "N of M", sizes no song has, and a length in the name', () => {
+    yes(Array.from({ length: 40 }, (_, i) => `A B - A Title ${String(i + 1).padStart(3, '0')} of 408.mp3`).map(p => [`x/${p}`, { l: 4e6 }]))
+    yes([1, 2, 3, 4, 5].map(n => [`x/Some Saga 0${n}.mp3`, { l: 20e6 }]))
+    yes([['A B - 2008 - A Title, Book 1/A Title.mp3', { l: 598e6 }]])
+    yes([1, 2].map(n => [`x/A Title ${n}.mp3`, { l: 100e6 }]))
+    yes([1, 2, 3].map(n => [`x/Pieces ${n}.mp3`, { l: 45e6 }]))
+    yes(['x/1999 - A Story (Reader) 64k 00.40.00.mp3'])
+  })
+  it('a genre that names no kind of music does not make a book music', () => {
+    yes(Array.from({ length: 40 }, (_, i) => [`x/A B - A Title ${String(i + 1).padStart(3, '0')} of 408.mp3`, { l: 4e6, x: { genre: 'The Saga Book Three' } }]))
+  })
+  it('leaves music alone', () => {
+    no(Array.from({ length: 40 }, (_, i) => [`Hits/${String(i + 1).padStart(2, '0')} Artist ${i} - Song ${i}.mp3`, { l: 8e6 }]))
+    no(Array.from({ length: 12 }, (_, i) => [`LP/Track ${i + 1}.mp3`, { l: 9e6 }]))
+    no(Array.from({ length: 10 }, (_, i) => [`Box/CD${i + 1}/01 Movement.flac`, { l: 300e6 }]))
+    no([1, 2, 3].map(n => [`Live/Set ${n}.mp3`, { l: 100e6, x: { genre: 'Progressive Rock' } }]))
+    no(Array.from({ length: 10 }, (_, i) => [`x/Album Name 0${i}.mp3`, { l: 5e6 }]))
+    no([['Single/Song.mp3', { l: 9e6 }]])
+  })
+  it('genres: kinds of music, and what is no kind of music', () => {
+    expect(['Rock', 'Hip-Hop', 'Drum & Bass', 'Soundtrack', 'Progressive Rock'].map(musicGenre)).toEqual([true, true, true, true, true])
+    expect(['Audio Book', 'Speech', 'Other', 'Fiction', 'The First Saga Book Three', '', undefined].map(musicGenre)).toEqual([false, false, false, false, false, false, false])
+  })
+  it('a lone file or loose files beside books are books too', () => {
+    const said = { genre: 'Audiobook' }
+    const book = d => [1, 2, 3].map(n => [`A B/${d}/${d} 0${n}.mp3`, { x: said }])
+    const fs = mark([...book('One'), ...book('Two'), 'A B/Three/Three.mp3', 'A B/A Note.mp3', 'A B/Another Note.mp3'])
+    expect(types(fs)).toEqual(Array(fs.length).fill('chapter'))
+    expect([...new Set(fs.map(f => f.m.book))]).toEqual(['One', 'Two', 'Three', STORIES])
+  })
+})
+
+describe('books: names and authors', () => {
+  it.each([
+    ['Saga 2 disk 07', 'Saga 2', 'saga-2'], ['A B - Title - 3 of 12', 'A B - Title', 'a-b-title'], ['01 - The Beginning', 'The Beginning', 'the-beginning'],
+    ['Chapter 4', '', ''], ['art_of_war_01-02_sun_tzu_64kb', 'art of war sun tzu', 'art-of-war-sun-tzu'], ['Title - D04.14-15', 'Title', 'title'], ['No Number', 'No Number', 'no-number']
+  ])('the pieces of %s are %s', (name, text, key) => expect(pieceName(`x/${name}.mp3`)).toEqual({ text, key }))
+  it('names are quick to read, whatever they hold', () => {
+    const t = performance.now()
+    for (const s of ['1 of ', '- D1', 'a1', 'disc 1 of ', ' - Disc One']) { pieceName(s.repeat(3000) + '.mp3'); markBooks([{ p: s.repeat(3000) + '/a.mp3', l: 1, m: { kind: 'audio' } }]) }
+    expect(performance.now() - t).toBeLessThan(1000)
+  })
+  it('a number with a leading zero between names is the book\'s place in its series', () => {
+    expect(parseBookName('The First Saga 01 The Opening')).toEqual({ series: 'The First Saga', seriesIndex: 1, title: 'The Opening' })
+    expect(parseBookName('Catch 22')).toEqual({ title: 'Catch 22' })
+  })
+  it('a folder named for a collection is nobody; readers in the album artist are not the author', () => {
+    expect(mark([1, 2, 3].map(n => `The Saga Standalones/A Tale/0${n}.m4b`))[0].m.author).toBe(undefined)
+    const read = mark([1, 2, 3].map(n => [`Audiobooks/A Writer - A Novel/0${n}.mp3`, { x: { album: 'A Novel', albumArtist: 'Reader One, Reader Two', artist: 'A Writer' } }]))
+    expect(read[0].m.author).toBe('A Writer')
+  })
+  it('an untagged book takes the author every book beside it agrees on', () => {
+    const tagged = (d, author) => [1, 2, 3].map(n => [`Collection/${d}/0${n}.m4b`, { x: { albumArtist: author } }])
+    const fs = mark([...tagged('One', 'A Writer'), ...tagged('Two', 'A Writer'), ...[1, 2, 3].map(n => `Collection/Three/0${n}.m4b`)])
+    expect(fs.at(-1).m.author).toBe('A Writer')
+    const mixed = mark([...tagged('One', 'A Writer'), ...tagged('Two', 'Somebody Else'), ...[1, 2, 3].map(n => `Collection/Three/0${n}.m4b`)])
+    expect(mixed.at(-1).m.author).toBe(undefined)
+    const emptied = mark([...tagged('One', 'A Writer'), ...tagged('Two', 'A Writer'), ...[1, 2, 3].map(n => [`Collection/Three/0${n}.m4b`, { ov: { type: 'chapter', author: '' } }])])
+    expect(emptied.at(-1).m.author).toBe(undefined) // the user said nobody
+  })
+  it('the author\'s name is not part of the series', () => {
+    expect(mark(['A Writer The Saga 03 The End/01.m4b'], '')[0].m).toMatchObject({ series: 'A Writer The Saga', book: 'The End' })
+    expect(mark([['A Writer The Saga 03 The End/01.m4b', { x: { albumArtist: 'A Writer' } }]], '')[0].m).toMatchObject({ series: 'The Saga', seriesIndex: 3, author: 'A Writer' })
+  })
+  it('a corrected author goes to the other books of that torrent with the same wrong one, never to others', () => {
+    const b = (id, author, ...hs) => ({ id, author, refs: hs.map((h, i) => ({ h, i })) })
+    const books = [b('a', 'Wrong', 'T1'), b('b', 'Wrong', 'T1', 'T2'), b('c', 'Right', 'T1'), b('d', 'Wrong', 'T3'), b('e', 'Unknown author', 'T1'), b('f', 'Wrong', 'T1')]
+    const own = r => r.h === 'T1' && r.i === 0 && false
+    expect(sameAuthorBooks(books, books[0], { author: 'Right', own }).map(x => x.id)).toEqual(['b', 'f'])
+    expect(sameAuthorBooks(books, books[4], { author: 'Right' }).map(x => x.id)).toEqual([])
+    expect(sameAuthorBooks(books, books[0], { author: 'wrong' })).toEqual([]) // not changed
+    expect(sameAuthorBooks(books, books[0], { author: '' })).toEqual([])
+    expect(sameAuthorBooks(books, books[0], { author: 'Right', own: r => r.h === 'T2' }).map(x => x.id)).toEqual(['f'])
   })
 })
 
