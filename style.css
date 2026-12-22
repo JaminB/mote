@@ -258,6 +258,44 @@ input[type=range]::-moz-range-thumb { width: 12px; height: 12px; border-radius: 
 .dock .ib .n { position: absolute; inset: 0; display: grid; place-items: center; padding-top: 3px; font-size: 8px; font-weight: 700; line-height: 1; pointer-events: none; }
 .dock .ib.on { color: var(--accent); }
 .dock .nextbook { text-transform: none; min-width: 0; max-width: 40vw; } .dock .nextbook span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* waiting for sound: the line under the title says what for, the play button spins */
+.dock .dstate { display: none; align-items: center; gap: var(--s2); min-width: 0; font-size: 13px; line-height: 1.3; white-space: nowrap; }
+.dock.busy .dstate, .dock .dstate.warn { display: flex; }
+.dock.busy .ar, .dock:has(.dstate.warn) .ar { display: none; }
+.dstate .dl { color: var(--accent); flex: none; }
+.dstate .dd { color: var(--dim); overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.dstate .dd:not(:empty)::before { content: '·'; color: var(--faint); margin-right: var(--s2); }
+.dstate.warn .dd { color: var(--text); white-space: normal; }
+.dstate .dspin { flex: none; width: 10px; height: 10px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; }
+.dstate.warn .dspin { border-top-color: var(--warn); }
+.dock .lline { margin: var(--s2) 0 0; }
+.dock .ib.go { position: relative; }
+.dock.busy .ib.go::after { content: ''; position: absolute; inset: 2px; border: 2px solid transparent; border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; pointer-events: none; }
+.dock.busy .ib.go .i { opacity: .45; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .dstate .dspin, .dock.busy .ib.go::after { animation-duration: 2.4s; } }
+
+/* the dock as a full-screen player */
+body.dock-full { overflow: hidden; }
+.dock.full { top: 0; height: auto; z-index: 35; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto auto; justify-items: center;
+  align-content: center; gap: var(--s5); padding: var(--s7) var(--gutter) var(--s6); background: var(--bg); border-top: 0; outline: none; }
+.dock.full .ficon { width: min(84vw, 52vh, 440px); height: auto; aspect-ratio: 1; max-height: 100%; align-self: end; box-shadow: 0 12px 48px rgba(0,0,0,.5); }
+.dock.full .ficon .i { width: 30%; height: 30%; }
+.dock.full .info { width: min(720px, 100%); max-width: none; text-align: center; }
+.dock.full .tt { font-size: clamp(20px, 3.4vw, 32px); font-weight: 300; line-height: 1.25; white-space: normal; margin-bottom: var(--s2); }
+.dock.full .ar, .dock.full .dstate { justify-content: center; font-size: 15px; }
+.dock.full.book .ar .who, .dock.full.book .ar .chleft { display: inline; }
+.dock.full .dstate { font-size: 16px; }
+.dock.full .dstate .dspin { width: 14px; height: 14px; }
+.dock.full .seek { margin-top: var(--s4); font-size: 13px; }
+.dock.full .ctl { flex-wrap: wrap; justify-content: center; gap: var(--s2); }
+.dock.full.book .ctl .wide { display: inline-flex; }
+.dock.full .ctl .ib { width: 48px; height: 48px; }
+.dock.full .ctl .ib .i { width: 28px; height: 28px; }
+.dock.full .ctl .ib.go { width: 72px; height: 72px; }
+.dock.full .ctl .ib.go .i { width: 48px; height: 48px; }
+.dock.full .ctl .ib.fullb, .dock.full.book .ctl .ib.fullb { position: absolute; top: var(--s4); right: var(--gutter); width: 44px; height: 44px; }
+
 .picks { display: flex; flex-wrap: wrap; gap: var(--s2); margin-top: var(--s4); }
 .picks .btn { min-height: 44px; } .picks [aria-pressed=true] { border-color: var(--accent); color: var(--accent); }
 .nextin { color: var(--dim); margin: 0 0 var(--s6); }

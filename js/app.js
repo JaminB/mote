@@ -16,7 +16,7 @@ import { BUILDS, currentPlatform, detectPlatform, downloadUrl, SOURCE } from './
 import { bridgeNotice, NOTICE_TEXT, recheckMessage, PREF } from './onboard.js'
 import { summary as bridgeSummary, noSettings, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, pillTitle, overLan, installLine, updateModel, updateConfirm, quitPlan, stillQuit } from './bridgeinfo.js'
 import { newClientId, leaseFor, pausedFor, playerState, createLeaseSender, streamingIncomplete } from './viewing.js'
-import { pipeline, torrentLine, LABEL, AUDIO_AHEAD, startAt, rateChoices, BOOK_RATES } from './stages.js'
+import { pipeline, torrentLine, dockState, LABEL, AUDIO_AHEAD, startAt, rateChoices, BOOK_RATES } from './stages.js'
 import { createStreamGuard, createSoundWatch } from './audioguard.js'
 import { KEY as PAIRING_KEY, library as bridgeLibrary, onLibrary } from './bridge.js'
 import { openIdb } from './idb.js'
@@ -79,6 +79,7 @@ const S = {
   connecting: new Map(),
   cur: null, // infohash currently shown
   play: null, // { hash, idx } audio in the dock
+  opening: null, // { hash, idx, at }: audio asked for and not yet in the element; the dock says what it waits for
   video: null, // { hash, idx } video in the theater
   dl: new Map(), // "hash:idx" -> { written, total, abort }
   start: new Map(), // "hash:idx" -> seconds (from share links)
@@ -1883,12 +1884,25 @@ async function openFile (hash, idx) {
   if (known?.m.kind === 'video' || known?.m.kind === 'image' || known?.m.kind === 'text') openTheater(hash, idx)
   // a start time asked for this play (a plugin's, a link's) belongs to this attempt only
   const forgetStart = () => { S.going = null; S.hold.delete(key(hash, idx)); S.rate.delete(key(hash, idx)); S.exact.delete(key(hash, idx)); S.start.delete(key(hash, idx)) }
+  const opening = known?.m.kind === 'audio' ? startOpening(hash, idx) : null
+  // a later play, or stop, while this one connects: this one gives way
+  const gone = () => !!opening && S.opening !== opening
+  const endOpening = () => { if (opening && S.opening === opening) { S.opening = null; renderDock() } }
+  // what this attempt asked for goes with it, unless the attempt that replaced it is for the same file
+  const abandon = () => {
+    const k = key(hash, idx)
+    if (S.opening && key(S.opening.hash, S.opening.idx) === k) return
+    if (S.going === k) S.going = null
+    S.hold.delete(k); S.rate.delete(k); S.exact.delete(k); S.start.delete(k)
+  }
   let t
-  try { t = await connect(hash); await whenReady(t) } catch (err) { forgetStart(); toast('Could not connect: ' + (err.message || err), 'bad'); closeTheater(true); return }
+  try { t = await connect(hash); await whenReady(t) } catch (err) { if (gone()) return abandon(); endOpening(); forgetStart(); toast('Could not connect: ' + (err.message || err), 'bad'); closeTheater(true); return }
+  if (gone()) return abandon()
   const f = t.files[idx]
-  if (!f) { forgetStart(); toast('That file isn’t in this torrent.', 'bad'); closeTheater(true); return }
+  if (!f) { endOpening(); forgetStart(); toast('That file isn’t in this torrent.', 'bad'); closeTheater(true); return }
   const kind = kindOf(f.path)
-  if (kind === 'audio') return playAudio(t, idx)
+  if (kind === 'audio') return playAudio(t, idx, opening)
+  endOpening()
   if (kind === 'video' || kind === 'image' || kind === 'text') return fillTheater(t, idx, kind)
   forgetStart()
   closeTheater(true)
@@ -1902,6 +1916,7 @@ let theaterOpener = null // focus returns here when the theater closes
 let untrapTheater = null
 
 function openTheater (hash, idx) {
+  setFull(false)
   disposeTheater()
   const e = lib.get(hash); const f = e.files[idx]
   S.video = { hash, idx }
@@ -2495,7 +2510,8 @@ const KEY_ACTIONS = {
   'book-back': () => skipBook(-30),
   'book-ahead': () => skipBook(30),
   'book-prev': () => stepChapter(-1),
-  'book-next': () => stepChapter(1)
+  'book-next': () => stepChapter(1),
+  'dock-full': () => setFull(!dock.classList.contains('full'))
 }
 addEventListener('keydown', e => {
   const t = e.target
@@ -2504,6 +2520,7 @@ addEventListener('keydown', e => {
     modal: !$('#modal').hidden,
     typing: isTypingTarget(t),
     book: !!S.play && !!dk?.book,
+    full: dock.classList.contains('full'),
     onControl: !!t?.closest?.('button, a[href], video, summary, details')
   })
   if (!action) return
@@ -2709,11 +2726,139 @@ audio.crossOrigin = 'anonymous'
 const dock = $('#dock')
 let dk = null
 
+/* what the dock waits for (stages.js dockState), and the dock as a full-screen player */
+// Built once and moved into every dock drawn, so a redraw never restarts the spinner or the live region.
+const DS = { waiting: false, recv: -1, recvAt: 0, busy: false, said: '', ownFs: false, opener: null }
+DS.lab = h('span', { class: 'dl' }); DS.det = h('span', { class: 'dd' })
+DS.box = h('div', { class: 'dstate' }, h('span', { class: 'dspin', 'aria-hidden': 'true' }), DS.lab, DS.det)
+DS.live = h('span', { class: 'sr', role: 'status', 'aria-live': 'polite' })
+DS.full = ib('expand', 'Full screen', () => setFull(!dock.classList.contains('full')), { cls: 'fullb', tip: 'Full screen (f)' })
+
+// The file asked for is the one in the dock, or another file of the book in it.
+function sameRecording (o) {
+  if (!S.play) return false
+  if (S.play.hash === o.hash && S.play.idx === o.idx) return true
+  const a = bookAt(S.play.hash, S.play.idx)
+  return !!a && a.b.id === bookAt(o.hash, o.idx)?.b.id
+}
+// Audio asked for: the dock shows it at once and says what it waits for, instead of nothing until the
+// torrent has connected. Something else in the dock stops where it is (its place is kept).
+function startOpening (hash, idx) {
+  const o = { hash, idx, at: Date.now() }
+  if (S.play && !sameRecording(o)) {
+    savePlace(); lib.flush(); audio.pause(); sleeper.set(0); wayBack.clear(); audio.volume = 1
+    dk = null // the paused dock's handlers must not act on the book coming in
+  }
+  S.over = null
+  S.opening = o
+  DS.recv = -1
+  renderDock()
+  return o
+}
+function cancelOpening () { S.opening = null; renderDock() }
+function drawOpening () {
+  const { hash, idx } = S.opening
+  const e = lib.get(hash); const f = e?.files?.[idx]
+  const book = bookAt(hash, idx)
+  const cover = book ? book.b.th || f?.th : f?.th || e?.th
+  const title = book ? book.b.title : f?.m.title || f?.p.split('/').pop() || e?.n || ''
+  dock.replaceChildren(
+    h('div', { class: 'ficon audio', ...artProps(cover, hash) }, !cover && icon('audio')),
+    h('div', { class: 'info' }, h('div', { class: 'tt' }, book ? h('a', { href: href.book(book.b.id) }, title) : title),
+      DS.box, h('div', { class: 'lline ind', 'aria-hidden': 'true' }, h('i'))),
+    h('div', { class: 'ctl' }, ib('play', 'Loading', null, { cls: 'go', disabled: true }), DS.full, ib('close', 'Stop', cancelOpening)), DS.live)
+  dock.classList.toggle('book', !!book)
+  dock.hidden = false
+  document.body.classList.add('has-dock')
+  drawState()
+}
+// The facts dockState() needs, for the file asked for or the one in the element.
+function dockFacts () {
+  const o = S.opening
+  const ref = o ? { h: o.hash, i: o.idx } : S.play ? { h: S.play.hash, i: S.play.idx } : null
+  if (!ref) return {}
+  const now = Date.now()
+  const t = S.live.get(ref.h)
+  const f = t?.ready ? t.files[ref.i] : null
+  const fs = engine.mode === 'bridge' ? fileCache(ref.h, ref.i) : null
+  const sv = liveOf(ref.h)?.serving?.[ref.i]
+  const received = f?.downloaded || 0
+  if (received !== DS.recv) { DS.recv = received; DS.recvAt = now }
+  const m = !o ? mediaFacts(audio) : null
+  return {
+    opening: !!o,
+    peers: t?.numPeers || 0,
+    metadata: !!t?.ready,
+    waited: (now - (o?.at || t?.__t0 || now)) / 1000,
+    mode: engine.mode === 'bridge' ? 'bridge' : 'webrtc',
+    offline: !navigator.onLine,
+    loaded: audio.hasAttribute('src'),
+    paused: audio.paused,
+    ready: audio.readyState >= 3,
+    waiting: DS.waiting,
+    seeking: audio.seeking,
+    speed: t?.downloadSpeed || 0,
+    idle: DS.busy ? (now - DS.recvAt) / 1000 : 0,
+    local: fs?.ready ? (fs.state === 'kept' ? 'kept' : 'cache') : null,
+    source: sv ? (sv.waiting ? 'waiting' : sv.source) : null,
+    ahead: m ? m.ahead : null
+  }
+}
+function drawState () {
+  if (dock.hidden || (!S.play && !S.opening)) return
+  const r = dockState(dockFacts())
+  if (r.busy && !DS.busy) DS.recvAt = Date.now() // a stall is counted from when the wait began
+  DS.busy = r.busy
+  dock.classList.toggle('busy', r.busy)
+  DS.box.classList.toggle('warn', r.warn)
+  setText(DS.lab, r.label); setText(DS.det, r.detail)
+  const say = r.busy || r.warn ? r.announce : ''
+  if (say !== DS.said) { DS.said = say; DS.live.textContent = say }
+}
+setInterval(drawState, 500)
+audio.addEventListener('waiting', () => { DS.waiting = true; drawState() })
+for (const ev of ['playing', 'pause', 'emptied']) audio.addEventListener(ev, () => { DS.waiting = false; drawState() })
+for (const ev of ['loadstart', 'canplay', 'seeking', 'seeked', 'stalled']) audio.addEventListener(ev, drawState)
+
+// The dock over the whole window: a big cover and big controls, across the room or on a phone at night.
+// The whole document goes full screen, not the dock, so dialogs (chapters, sleep timer) still show above it.
+function setFull (on) {
+  on = !!on && !dock.hidden
+  if (on === dock.classList.contains('full')) return
+  dock.classList.toggle('full', on)
+  document.body.classList.toggle('dock-full', on)
+  const label = on ? 'Leave full screen' : 'Full screen'
+  DS.full.replaceChildren(icon(on ? 'collapse' : 'expand'))
+  DS.full.setAttribute('aria-label', label); DS.full.title = label + ' (f)'
+  if (on) {
+    DS.opener = document.activeElement
+    if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+      DS.ownFs = true
+      document.documentElement.requestFullscreen().catch(() => { DS.ownFs = false }) // the view works without it (iOS)
+    }
+    // the player itself takes focus, not a button in it: a focused button would take Space for itself
+    dock.tabIndex = -1
+    dock.focus()
+    DS.untrap = trapFocus(dock)
+  } else {
+    if (DS.ownFs && document.fullscreenElement) document.exitFullscreen().catch(() => {})
+    DS.ownFs = false
+    DS.untrap?.(); DS.untrap = null
+    dock.removeAttribute('tabindex')
+    if (DS.opener && DS.opener !== document.body && document.contains(DS.opener) && !dock.contains(DS.opener)) DS.opener.focus()
+    DS.opener = null
+  }
+}
+// Escape or the browser's own way out of full screen also leaves the full-screen player
+document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement && DS.ownFs) { DS.ownFs = false; setFull(false) } })
+// a link in the dock (the book's page) leads to a screen the full-screen player would cover
+dock.addEventListener('click', e => { if (e.target.closest?.('a[href]')) setFull(false) })
 let audioAsk = 0 // the latest request to play (or stop): an older one still waiting gives way
-async function playAudio (t, idx) {
+async function playAudio (t, idx, opening = null) {
   const ask = ++audioAsk
   await engine.readyToStream().catch(() => {})
-  if (ask !== audioAsk) return
+  if (ask !== audioAsk || (opening && S.opening !== opening)) return
+  S.opening = null
   const hash = t.infoHash
   const e = lib.get(hash)
   const f = t.files[idx]
@@ -2759,7 +2904,8 @@ async function playAudio (t, idx) {
 }
 
 function renderDock () {
-  if (!S.play) { markNowPlaying(); clearMediaKeys(); if (S.over) return drawOver(); dock.hidden = true; document.body.classList.remove('has-dock'); return }
+  if (S.opening && !sameRecording(S.opening)) return drawOpening()
+  if (!S.play) { markNowPlaying(); clearMediaKeys(); if (S.over) return drawOver(); setFull(false); dock.hidden = true; document.body.classList.remove('has-dock'); return }
   const { hash, idx } = S.play
   const e = lib.get(hash); const f = e.files[idx]; const m = f.m
   const book = bookAt(hash, idx)
@@ -2792,6 +2938,7 @@ function renderDock () {
   dock.replaceChildren(
     h('div', { class: 'ficon audio', ...artProps(cover, hash) }, !cover && icon('audio')),
     h('div', { class: 'info' }, h('div', { class: 'tt' }, book ? h('a', { href: href.book(book.b.id) }, title) : title),
+      DS.box,
       book
         ? h('div', { class: 'ar' }, author && h('span', { class: 'who' }, author), chapters && dk.chap, chapters && dk.chapLeft, dk.note)
         : h('div', { class: 'ar' }, playingLine(m) || e.n),
@@ -2803,12 +2950,14 @@ function renderDock () {
       chapters && ib('next', 'Next chapter', () => stepChapter(1), { cls: 'wide' }), dk.rate, dk.moon,
       ib('link', 'Share', () => openShare(hash, idx, audio.currentTime > 5 ? audio.currentTime : 0), { cls: book ? 'wide' : '' }),
       !(book?.chapters.length > 1) && ib('download', 'Download', () => saveFile(hash, idx), { cls: book ? 'wide' : '' }),
-      ib('close', 'Stop', stopAudio)))
+      DS.full,
+      ib('close', 'Stop', stopAudio)), DS.live)
   dock.classList.toggle('book', !!book)
   dock.hidden = false
   document.body.classList.add('has-dock')
   syncPlayIcon()
   drawTime()
+  drawState()
   markNowPlaying()
   if ('mediaSession' in navigator) {
     // a picture's key is not an address: only one already read can be shown
@@ -2893,7 +3042,7 @@ function stepAudio (d) {
   const n = aroundPlaying(S.play.hash, S.play.idx)[d < 0 ? 'prev' : 'next']
   if (n) openFile(n.h, n.i)
 }
-function stopAudio () { savePlace(); sleeper.set(0); wayBack.clear(); audio.volume = 1; audioAsk++; audio.pause(); audio.removeAttribute('src'); audio.load(); S.play = null; renderDock(); updateLive(); updateViewing(); if (parseRoute(location.hash).view === 'book') refreshSection() }
+function stopAudio () { S.opening = null; savePlace(); sleeper.set(0); wayBack.clear(); audio.volume = 1; audioAsk++; audio.pause(); audio.removeAttribute('src'); audio.load(); S.play = null; renderDock(); updateLive(); updateViewing(); if (parseRoute(location.hash).view === 'book') refreshSection() }
 audio.addEventListener('play', syncPlayIcon)
 audio.addEventListener('pause', syncPlayIcon)
 audio.addEventListener('seeked', () => { savePlace(); if (dk?.book) lib.flush(); drawTime(); mediaPosition() })
