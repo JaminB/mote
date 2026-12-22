@@ -46,7 +46,9 @@ const PATHS = {
   plug: 'M7 2h2v5h6V2h2v5h1v6a5 5 0 0 1-4 4.9V22h-2v-4.1A5 5 0 0 1 6 13V7h1z',
   check: 'M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z',
   circle: 'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zm0 2a6 6 0 1 1 0 12 6 6 0 0 1 0-12z',
-  edit: 'M4 17.2V20h2.8l8.3-8.3-2.8-2.8zM18.7 8.1a1 1 0 0 0 0-1.4l-1.4-1.4a1 1 0 0 0-1.4 0l-1.2 1.2 2.8 2.8z'
+  edit: 'M4 17.2V20h2.8l8.3-8.3-2.8-2.8zM18.7 8.1a1 1 0 0 0 0-1.4l-1.4-1.4a1 1 0 0 0-1.4 0l-1.2 1.2 2.8 2.8z',
+  expand: 'M4 4h6v2H6v4H4zM14 4h6v6h-2V6h-4zM4 14h2v4h4v2H4zM18 14h2v6h-6v-2h4z',
+  collapse: 'M8 4h2v6H4V8h4zM14 4h2v4h4v2h-6zM4 14h6v6H8v-4H4zM14 14h6v2h-4v4h-2z'
 }
 export function icon (name) {
   const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg')

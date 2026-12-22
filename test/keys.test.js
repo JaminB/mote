@@ -137,4 +137,13 @@ describe('an audiobook in the dock', () => {
     expect(at('ArrowLeft', {}, { theater: true })).toBe('seek-back')
     expect(at('x')).toBeNull()
   })
+  it('f opens and closes the full-screen player; Escape closes it, after a dialog above it', () => {
+    expect(at('f')).toBe('dock-full')
+    expect(at('F')).toBeNull() // Shift+F is not ours
+    expect(at('f', {}, { theater: true })).toBe('fullscreen') // the theater's own
+    expect(at('f', {}, { typing: true })).toBeNull()
+    expect(keyAction({ key: 'Escape' }, { full: true })).toBe('dock-full')
+    expect(keyAction({ key: 'Escape' }, { full: true, modal: true })).toBe('close-modal')
+    expect(keyAction({ key: 'Escape' }, { full: true, theater: true })).toBe('close-theater')
+  })
 })
