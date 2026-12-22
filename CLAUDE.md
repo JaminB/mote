@@ -480,7 +480,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   link whose address changes (DHCP) needs a new link or a re-add. The list is read every 30 s while its view is open
   (or the library is filtered to it) and every 2 min otherwise; nothing is pushed. Their lists are merged into the library's
   views in memory only (`js/sources.js`): one entry per torrent (this device's copy first, then the bridge connected first),
-  a quiet badge on items with no copy here, a filter (all, this device, each bridge) that starts at all on every load. Nothing
+  a quiet badge on items with no copy here, a filter (the scope switch: everywhere, this device, each library) that starts at everywhere on every load. Nothing
   from another bridge is stored, peeked, looked up or given to plugins until the user opens it or presses add to library.
   A list that stops answering stays merged; a revoked or removed one leaves at once. The merge, the filter, search, opening,
   adding, 502 and 403 answers, a reload and 390 px were run in headless Chrome against a stand-in bridge in Node only.

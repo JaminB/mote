@@ -787,6 +787,7 @@ body.has-dock .toasts { bottom: calc(var(--dockh) + var(--safe-b) + var(--s4)); 
 .scope-iname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-transform: lowercase; }
 .scope-state { color: var(--faint); font-size: var(--t-small); white-space: nowrap; }
 /* the built-in choices above a rule, the libraries below it under a small caption */
+.scope-note { margin: var(--s1) 0 0; padding: var(--s2) var(--s4) var(--s1); color: var(--faint); font-size: var(--t-small); max-width: 36ch; }
 .scope-rule { height: 1px; margin: var(--s1) 0; background: var(--line); }
 .scope-group { padding: var(--s1) var(--s4) 0 calc(var(--s4) + 16px + var(--s2)); color: var(--faint); font-size: var(--t-micro); letter-spacing: .06em; text-transform: lowercase; }
 
