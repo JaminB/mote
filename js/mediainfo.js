@@ -14,7 +14,7 @@
 //   part: 1: the picture did not arrive, so it alone is asked again after RETRY_PART
 //   { v: 1, at, k, miss: 1 }   nobody knew it: asked again after RETRY_MISS
 import { slug } from './naming.js'
-import { titleKey, titleFit, cleanSummary, text, RETRY_MISS, RETRY_PART } from './bookinfo.js'
+import { titleKey, titleFit, titleParts, cleanSummary, text, RETRY_MISS, RETRY_PART } from './bookinfo.js'
 import { UNKNOWN_SHOW, UNKNOWN_ARTIST, VARIOUS } from './catalog.js'
 
 export { RETRY_MISS, RETRY_PART }
@@ -47,7 +47,10 @@ export const artistKey = s => slug(s).replace(/^the-(?=.)/, '')
 /** The question an item asks; a stored record answers only the same question. */
 export function askKey (kind, item) {
   const y = okYear(item?.year) ? item.year : ''
-  const k = kind === 'album' ? [kind, artistKey(item?.artist), titleKey(item?.title), y] : [kind, titleKey(item?.title), y]
+  // the subtitle too: the answer is picked by the whole title (titleFit), so "X: Return" is not "X: First Journey"
+  const tp = titleParts(item?.title)
+  const t = tp.sub ? tp.main + ':' + tp.sub : titleKey(item?.title)
+  const k = kind === 'album' ? [kind, artistKey(item?.artist), t, y] : [kind, t, y]
   return k.join('|').slice(0, MEDIA_LIMITS.key)
 }
 
@@ -237,8 +240,9 @@ export function createMediaInfo ({ get, art = async () => null, store = null, en
   async function picture (rec, p) {
     if (!rec.art || !p.bare) return rec
     allowed()
-    const th = await art(rec.art).catch(() => { rec.part = 1; return null })
-    if (th) rec.th = th
+    // no picture (the request failed, or what came back could not be drawn): only the picture is asked again
+    const th = await art(rec.art).catch(() => null)
+    if (th) rec.th = th; else rec.part = 1
     return rec
   }
   // was: what is known already. Only its picture failed: ask for that alone. Nobody knows it now: what was

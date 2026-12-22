@@ -85,6 +85,10 @@ describe('classifyTorrent', () => {
     const c = classifyTorrent([f('S.S01E01.mkv'), f('S.S01E02.mkv'), f('S.S02E01.mkv')])
     expect(c).toMatchObject({ kind: 'series', detail: '2 seasons · 3 episodes' })
   })
+  it('the same episode number of two shows is two episodes, two qualities of one are one', () => {
+    expect(classifyTorrent([f('Night.Harbor.S01E01.mkv'), f('Old.Serial.S01E01.mkv')])).toMatchObject({ kind: 'series', detail: '1 season · 2 episodes' })
+    expect(classifyTorrent([f('Night.Harbor.S01E01.720p.mkv'), f('Night Harbor S01E01 1080p.mkv')])).toMatchObject({ kind: 'episode', detail: '2 versions' })
+  })
   it('counts files known only by number (an index entry without its full list)', () => {
     const c = classifyTorrent([f('A.2020.mkv')], { subtitle: 2, other: 1, image: 0, bogus: -1, x: 1.5 })
     expect(c.counts).toMatchObject({ video: 1, subtitle: 2, other: 1, image: 0 })

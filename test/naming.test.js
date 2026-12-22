@@ -421,6 +421,15 @@ describe('packs and season folders', () => {
     expect(all(['Night Harbor/Season 2/Night Harbor 201.mkv'])[0].type).not.toBe('episode')
     expect(all(['Night Harbor/Season 2/Room 301.mkv', 'Night Harbor/Season 2/Room 302.mkv']).map(m => m.type)).not.toContain('episode')
   })
+  it('two quality folders of one season become the same episodes, in either order', () => {
+    const a = ['Night Harbor/Season 2/720p/201.mkv', 'Night Harbor/Season 2/720p/202.mkv']
+    const b = ['Night Harbor/Season 2/1080p/201.mkv', 'Night Harbor/Season 2/1080p/202.mkv']
+    for (const list of [[...a, ...b], [...b, ...a]]) {
+      expect(all(list).map(m => [m.type, m.season, m.episode])).toEqual([1, 2, 1, 2].map(n => ['episode', 2, n]))
+    }
+    // an episode already named S02E01 beside them still stops it
+    expect(all([...a, 'Night Harbor/Night.Harbor.S02E01.mkv']).slice(0, 2).map(m => m.episode)).toEqual([201, 202])
+  })
   it('films are no packs', () => {
     expect(identify('Blade.Runner.2049.2017.1080p.mkv')).toMatchObject({ type: 'movie', title: 'Blade Runner 2049', year: 2017 })
     expect(identify('S.W.A.T. 2017/S.W.A.T. 2017.mkv', GB)).toMatchObject({ type: 'movie', year: 2017 })
@@ -645,6 +654,12 @@ describe('review of #37: regressions', () => {
     expect(v.every(m => m.type !== 'episode')).toBe(true)
     const sp = all(['Hoshi no Uta - 12.mkv', 'Hoshi no Uta - 13.mkv', 'Hoshi no Uta - 12.5.mkv'].map(p => [p, 300 * MB]))
     expect(sp[2]).toMatchObject({ season: 0, episode: 12.5 })
+  })
+  it('a bonus disc follows the last disc when each disc holds a format folder', () => {
+    const ms = all(['Ada Wren/Salt Roads/CD1/FLAC/01 - Open.flac', 'Ada Wren/Salt Roads/CD2/FLAC/01 - Close.flac', 'Ada Wren/Salt Roads/Bonus Disc/FLAC/01 - Demo.flac'])
+    expect(ms.map(m => [m.album, m.disc])).toEqual([['Salt Roads', 1], ['Salt Roads', 2], ['Salt Roads', 3]])
+    const loose = all(['Ada Wren/Salt Roads/FLAC/01 - Open.flac', 'Ada Wren/Salt Roads/FLAC/02 - Close.flac', 'Ada Wren/Salt Roads/Bonus Disc/FLAC/01 - Demo.flac'])
+    expect(loose[2].disc).toBe(2)
   })
   it('a bonus disc beside a disc-less album is the second disc', () => {
     const ms = all(['Ada Wren/Salt Roads/01 - Open.mp3', 'Ada Wren/Salt Roads/02 - Close.mp3', 'Ada Wren/Salt Roads/Bonus Disc/01 - Demo.mp3'])

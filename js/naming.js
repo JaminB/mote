@@ -530,6 +530,9 @@ const push = (map, k, v) => { if (!map.has(k)) map.set(k, []); map.get(k).push(v
 // there reads so, the numbers start at 01, and none lands on an episode the torrent already has; never for
 // zero-padded runs ("001" … "120": absolute numbers).
 function seasonDigits (vids) {
+  // what each file was read as before any folder is converted: "720p/201" and "1080p/201" beside each other
+  // become the same episode 1 whichever folder comes first, while an SxxEyy file already there still conflicts
+  const was = new Map(vids.map(y => [y, { type: y.m.type, season: y.m.season, episode: y.m.episode }]))
   const byDir = new Map()
   for (const x of vids) if (!x.m.sample && x.m.type !== 'extra') push(byDir, dirOf(x.f.p), x)
   for (const list of byDir.values()) {
@@ -546,7 +549,7 @@ function seasonDigits (vids) {
     const ns = fit.map(y => +y.r[3])
     if (new Set(ns).size !== ns.length || Math.min(...ns) !== 1) continue
     const mine = new Set(list)
-    const taken = new Set(vids.filter(y => !mine.has(y) && y.m.type === 'episode' && y.m.season === sd.season).map(y => y.m.episode))
+    const taken = new Set(vids.filter(y => !mine.has(y) && was.get(y).type === 'episode' && was.get(y).season === sd.season).map(y => was.get(y).episode))
     if (ns.some(n => taken.has(n))) continue
     for (const { x: { m }, r } of fit) {
       Object.assign(m, { type: 'episode', season: sd.season, episode: +r[3] })
@@ -687,16 +690,29 @@ function discTracks (ms, files) {
       m.label = pad(m.track) + ' · ' + m.title
     }
   }
+  // every pass keys by the album's own folder, past disc and format folders ("Album/CD2/FLAC" -> "Album") as audio() reads them
   const last = new Map()
-  ms.forEach((m, i) => { if (m.kind === 'audio' && m.disc) { const up = dirOf(dirOf(files[i].p)); last.set(up, Math.max(last.get(up) || 0, m.disc)) } })
+  ms.forEach((m, i) => { if (m.kind === 'audio' && m.disc) { const up = albumParent(files[i].p); last.set(up, Math.max(last.get(up) || 0, m.disc)) } })
   const loose = new Set() // folders with disc-less songs of their own: the album the bonus disc follows
-  ms.forEach((m, i) => { if (m.kind === 'audio' && !m.disc && !m.bonusDisc) loose.add(dirOf(files[i].p)) })
+  ms.forEach((m, i) => { if (m.kind === 'audio' && !m.disc && !m.bonusDisc) loose.add(albumParent(files[i].p)) })
   ms.forEach((m, i) => {
     if (!m.bonusDisc) return
     delete m.bonusDisc
-    const up = dirOf(dirOf(files[i].p))
+    const up = albumParent(files[i].p)
     m.disc = (last.get(up) || (loose.has(up) ? 1 : 0)) + 1
   })
+}
+
+// The album's folder of an audio file: its folders less the disc, bonus-disc and format folders at the end
+// (never the first one), as audio() reads them.
+function albumParent (p) {
+  const ds = dirsOf(p)
+  while (ds.length > 1) {
+    const d = ds[ds.length - 1]
+    if (discNo(d) == null && !BONUS_DISC.test(d.trim()) && !FORMAT_DIR.test(d)) break
+    ds.pop()
+  }
+  return ds.join('/')
 }
 
 function torrentShow (name) {

@@ -145,8 +145,9 @@ export function classifyTorrent (files, extra = null) {
   let detail = ''
   if (c.video && c.video >= c.audio) {
     const eps = files.filter(f => f.m.kind === 'video' && !f.m.sample && f.m.season != null && f.m.type !== 'extra')
-    // one episode in two qualities is still one episode, not a series and not a film
-    const distinct = new Set(eps.map(f => f.m.date || f.m.season + '~' + f.m.episode)).size
+    // one episode in two qualities is still one episode, not a series and not a film; S01E01 of two shows is two
+    const showOf = m => String(m.show || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '')
+    const distinct = new Set(eps.map(f => showOf(f.m) + '|' + (f.m.date || f.m.season + '~' + f.m.episode))).size
     if (distinct > 1) { kind = 'series'; const s = new Set(eps.map(f => f.m.season)); detail = `${s.size} season${s.size > 1 ? 's' : ''} · ${distinct} episodes` } else if (distinct === 1) { kind = 'episode'; detail = eps.length > 1 ? `${eps.length} versions` : '' } else if (c.video === 1 || features(files) === 1) { kind = 'movie' } else { kind = 'video'; detail = `${c.video} videos` }
   } else if (c.audio) {
     const audio = files.filter(f => f.m.kind === 'audio' && !f.m.sample)

@@ -32,6 +32,10 @@ describe('media info: what is asked', () => {
     expect(askKey('show', { title: 'Night Harbor' })).toBe('show|night-harbor|')
     expect(askKey('album', { title: 'Paper Lanterns', artist: 'The Ada Wren Band', year: 99 })).toBe('album|ada-wren-band|paper-lanterns|')
     expect(askKey('movie', null)).toBe('movie||')
+    // a subtitle is part of the question: changing only it asks again; no subtitle keeps the key it had
+    expect(askKey('movie', { title: 'Salt Roads: First Journey', year: 2001 })).toBe('movie|salt-roads:first-journey|2001')
+    expect(askKey('movie', { title: 'Salt Roads: Return', year: 2001 })).not.toBe(askKey('movie', { title: 'Salt Roads: First Journey', year: 2001 }))
+    expect(askKey('movie', { title: 'Salt Roads - Return', year: 2001 })).toBe(askKey('movie', { title: 'Salt Roads: Return', year: 2001 }))
     expect(artistKey('Simon & Garfunkel')).toBe(artistKey('Simon and Garfunkel'))
     expect(artistKey('The Lanterns')).toBe(artistKey('Lanterns'))
     expect(artistKey('The')).toBe('the')
@@ -285,6 +289,13 @@ describe('media info: looking up', () => {
     expect(rec).toMatchObject({ th: PIC, summary: LONG, year: 1931, at: t })
     expect(rec.part).toBeUndefined()
     expect(store.m.get('movie:m')).toEqual(rec)
+  })
+  it('a picture that could not be drawn (null) counts as missing: only it is asked for again', async () => {
+    const art = vi.fn(async () => null)
+    const mi = make({ get: apple(), art })
+    await mi.want('movie', [movie('m')])
+    expect(mi.get('movie', movie('m'))).toMatchObject({ part: 1, summary: LONG, art: BIG })
+    expect(mi.get('movie', movie('m')).th).toBeUndefined()
   })
   it('a picture that fails again keeps the one it had', async () => {
     const t = 1e12
