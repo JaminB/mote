@@ -22,7 +22,10 @@ const maxOf = xs => xs.length ? Math.max(...xs) : 0
 // opts.skip(e, f): true for a file a plugin's media type has claimed (plugin-registry.js); it then
 // shows only in that plugin's tab. opts.info(bookId): what was looked up about a book (bookinfo.js), or null.
 // opts.media(kind, item): the same for a movie, show or album (mediainfo.js).
+// opts.prefer(ref): true for a file the library holds (sources.js canAct): with other bridges' lists merged in,
+// the version of a movie, episode or book that is here comes first, so play, share, its picture and length are this one's.
 export function build (entries, opts = {}) {
+  const prefer = opts.prefer || null
   const cat = { movies: [], shows: [], artists: [], albums: [], books: [], collections: [], others: [], byId: new Map(), byRef: new Map(), entries: new Map() }
   const movieGroups = new Map(); const showGroups = new Map(); const extras = []; const tracks = []; const chapters = []
   for (const e of entries || []) {
@@ -42,12 +45,12 @@ export function build (entries, opts = {}) {
     })
   }
   mergeUndated(movieGroups, list => slug(list[0].m.title))
-  for (const [id, list] of movieGroups) add(cat, 'movie', movie(id, list))
+  for (const [id, list] of movieGroups) add(cat, 'movie', movie(id, list, prefer))
   mergeUndated(showGroups, list => slug(list[0].m.show))
-  for (const [id, list] of showGroups) add(cat, 'show', show(id, list))
+  for (const [id, list] of showGroups) add(cat, 'show', show(id, list, prefer))
   for (const x of extras) attachExtra(cat, x)
   music(cat, tracks)
-  books(cat, chapters, opts.info)
+  books(cat, chapters, opts.info, prefer)
   collections(cat, movieGroups)
   art(cat)
   // a looked-up cover only where neither the files nor the torrent have a picture
@@ -103,7 +106,9 @@ function play (xs) {
 }
 
 // Files of one movie or episode -> versions; split parts of one release stack into one version.
-function versions (list) {
+// prefer: see build; a version here goes before any other, then the best first
+const hereFirst = (prefer, a, b) => prefer ? !!prefer(b.parts[0]) - !!prefer(a.parts[0]) : 0
+function versions (list, prefer = null) {
   const byKey = new Map()
   for (const x of list) push(byKey, x.e.h + '|' + (x.m.stack ?? x.i), x)
   return [...byKey.values()].map(xs => {
@@ -120,7 +125,7 @@ function versions (list) {
       dur: xs.reduce((s, x) => s + (x.m.dur || 0), 0) || undefined,
       subs: subtitlesFor(xs[0].e.files, xs[0].i).map(s => ({ ...s, h: xs[0].e.h }))
     }
-  }).sort((a, b) => resN(b.resolution) - resN(a.resolution) || b.size - a.size)
+  }).sort((a, b) => hereFirst(prefer, a, b) || resN(b.resolution) - resN(a.resolution) || b.size - a.size)
 }
 
 /* ------------------------------------------------------------------ movies */
@@ -146,9 +151,9 @@ function mergeUndated (groups, base) {
 }
 const yearOf = list => list.map(x => x.m.type === 'movie' ? x.m.year : x.m.showYear).find(Boolean)
 
-function movie (id, list) {
+function movie (id, list, prefer) {
   const rep = [...list].sort((a, b) => !!b.m.year - !!a.m.year || b.f.l - a.f.l)[0].m
-  const vs = versions(list)
+  const vs = versions(list, prefer)
   return {
     kind: 'movie',
     id,
@@ -179,13 +184,13 @@ function showKey (m, e) {
   return s ? s + (m.showYear ? '~' + m.showYear : '') : e.h
 }
 
-function show (id, list) {
+function show (id, list, prefer) {
   const rep = list.find(x => x.m.show && x.m.showYear) || list.find(x => x.m.show) || list[0]
   const eps = new Map()
   for (const x of list) push(eps, x.m.date ? 'd' + x.m.date : x.m.season + '~' + x.m.episode, x)
   const episodes = [...eps].map(([k, xs]) => {
     const m = xs.find(x => x.m.epTitle)?.m || xs[0].m
-    const vs = versions(xs)
+    const vs = versions(xs, prefer)
     return {
       kind: 'episode',
       id: id + '/' + k,
@@ -337,14 +342,14 @@ function mostCommon (xs) {
 // Chapters of one title by one author are one book, whatever torrent they came from. Each recording
 // (a torrent's folder, or one format in it) is a version: the book shows and resumes the one last
 // listened to, else the best. Chapters of two recordings are never mixed.
-function books (cat, chapters, lookup) {
+function books (cat, chapters, lookup, prefer) {
   const groups = new Map()
   for (const x of chapters) push(groups, x.m.bookId || refKey(x.e.h, x.i), x)
   for (const [id, list] of groups) {
     const units = new Map()
     for (const x of list) push(units, x.e.h + '|' + x.m.unit, x)
     const versions = [...units.values()].map(recording).sort((a, b) =>
-      b.lastPlayed - a.lastPlayed || (a.ext === 'OGG') - (b.ext === 'OGG') || (b.chapters.length > 1) - (a.chapters.length > 1) || b.size - a.size)
+      hereFirst(prefer, a, b) || b.lastPlayed - a.lastPlayed || (a.ext === 'OGG') - (b.ext === 'OGG') || (b.chapters.length > 1) - (a.chapters.length > 1) || b.size - a.size)
     const v = versions[0]
     const shown = list.find(x => x.e.h === v.parts[0].h && x.i === v.parts[0].i).m
     const first = k => shown[k] ?? list.find(x => x.m[k] != null)?.m[k]
