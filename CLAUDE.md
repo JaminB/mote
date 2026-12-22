@@ -25,7 +25,9 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    wiped on removal), added plugin repositories and the disk-copy bookkeeping, and, in the store `books`, what was looked up
    about each audiobook (`bookinfo.js`: summary, author, dates, a small cover; checked again when read, never
    synced or exported), and, in the store `info`, what was looked up about each film, show and album (`mediainfo.js`:
-   summary, genre, year, a small picture, and the question it answers; checked again when read, never synced or exported),
+   summary, genre, year, a small picture or the checked address of a Cinemeta poster (exactly
+   `https://images.metahub.space/poster/medium/tt<digits>/img`, which the page shows by address and never reads), and the
+   question it answers; checked again when read, never synced or exported),
    and one Cache Storage cache (`mote-shell`, written only by `sw.js`) holding copies of
    the page's own files and the vendored libraries exactly as the site served them. Never file
    contents: no torrent data, no WebTorrent stream response and no bridge response is ever cached.
@@ -225,7 +227,7 @@ js/review.js    films, shows, albums: what needs a look, its words, fine as is, 
 js/watching.js  films and shows: up next (part, episode, collection), the countdown, resuming a little earlier (tested)
 js/listening.js audiobooks: resuming a little earlier, sleep timer, way back after a jump, another device's newer place (tested)
 js/bookinfo.js  audiobook lookups at Open Library and Apple Books: matching, cleaning, queue, stored records (tested)
-js/mediainfo.js film, show and album lookups at Apple: matching (title + year, artist), pictures, queue, stored records (tested)
+js/mediainfo.js film, show and album lookups (Cinemeta, TVmaze, Apple): matching (title + year, artist), pictures, per-host queue, stored records (tested)
 js/tags.js      tag + cover readers, MP3 running time: ID3v2, FLAC, Ogg Vorbis/Opus; MP4 and MKV through mp4.js / mkv.js (tested)
 js/mp4.js       MP4 / M4A / M4B boxes: iTunes tags, covr, running time, picture size, chapter marks (tested)
 js/mkv.js       Matroska: cue index for Fix audio, and the peek (length, size, attached cover) (tested)
@@ -367,6 +369,10 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
   them often for copyrighted titles, from exactly four hosts: `opensubtitles-v3.strem.io`,
   `v3-cinemeta.strem.io`, `subs5.strem.io` and `api.gestdown.info`. Subtitle text only, never torrents or
   video. Another host needs its own approval, and nothing else may cite this. Its tests use openly licensed titles.
+  A second approved exception (2026-12-22): `mediainfo.js` looks up film and show metadata and posters at Cinemeta
+  (`v3-cinemeta.strem.io`, posters shown from `images.metahub.space`) and TVmaze (`api.tvmaze.com`, pictures from
+  `static.tvmaze.com`), sending titles only. Metadata and pictures only, never torrents or video; another host needs
+  its own approval.
 
 ## Git workflow
 
@@ -390,18 +396,39 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   view was seen. Opening another file pauses the one in the dock while it connects; Stop there brings it back paused. iOS ignores the volume a page sets, so
   there the timer stops without fading. A wrong match is possible when title and author agree; **edit** wins over author and year.
 * Film, show and album lookups (`mediainfo.js`, store `info`): the matching is unit-tested against answers built in the
-  tests, never against Apple. Each sends a title (an album also its artist; never a year, a file name or anything else)
-  to itunes.apple.com, and a picture is fetched from Apple's image host (`is1`-`is5-ssl.mzstatic.com`, address checked)
-  only for an item without one of its own; on by default, at most 200 items a visit, one every 3.5 s; the movies, shows
-  and music views say so and turn it off. Only items with a file in this library are asked about (`lookupLists`): a title
-  from another bridge's merged list never is, though a record found for the library's own copy is shown on the merged item. Book lookups ask the same host on their own clock, so both together can be
-  told to wait (429), which only slows them. A match needs the whole title and the year (a year either way), an album also
-  its artist; an item without a year matches only when the answer holds nothing else of that name, and a compilation
-  needs its year. A wrong picture is still possible when an unrelated film, show or album has the same name and year;
-  **edit** changes the title and so the question, and the old record is no longer used. Checked by hand on 2026-12-22:
-  Apple's search then answered nothing for films (`media=movie`, any title), so films get nothing until it does;
-  shows (seasons) and albums answered. A show's summary and picture are those of its first season Apple lists. Run in
-  headless Chrome with the answers stubbed (1280 and 390 px); never against Apple from the page, never on a phone.
+  tests, never against the sites. Films are asked at Cinemeta (`v3-cinemeta.strem.io`), shows at TVmaze (`api.tvmaze.com`)
+  and, when TVmaze has no picture for one or does not know it, at Cinemeta; albums at Apple (itunes.apple.com). Each request
+  sends a title (an album also its artist; never a year, a file name or anything else); the year only picks among the
+  answers here. Apple's search answered nothing for films when checked by hand on 2026-12-22, so films no longer ask it.
+  TVmaze's and Apple's pictures are fetched once (`static.tvmaze.com`, `is1`-`is5-ssl.mzstatic.com`, address checked) and
+  kept small; Cinemeta's posters cannot be read by the page (no CORS), so only their checked address is kept and the
+  browser loads it from `images.metahub.space` each time it is drawn (from its own cache when it can): that host then sees
+  this device's address, the site's origin (`strict-origin`) and which film's or show's poster is drawn. Without a
+  network those posters do not load: the item's own picture (a frame or cover, `ownTh`) is drawn under them, else its
+  colour. Turned off, nothing looked up is drawn (`shownInfo`), so not one poster is asked for. A TVmaze picture that is
+  not there (404) is never asked for again: the show takes Cinemeta's poster instead. Cinemeta's search gives no summary or genre, so a film gets its poster and year only.
+  A film's or a show's looked-up poster is shown before its own pictures (`pictureOf` in `catalog.js`): the library does not
+  tell an attached cover or `poster.jpg` from a frame captured while playing, so a found poster beats both, and a frame or
+  cover shows only when nothing was found; an episode's row keeps its own still, an album keeps its own cover first.
+  Film and show tiles (movies, shows, collections, search, home shelves and continue) are 2:3 poster tiles (`tileShape` /
+  `gridShape` in `format.js`); a frame or cover is cropped into that box. A home shelf mixing them with albums or books
+  puts the squares in the poster columns. Run at 1280 and 390 px (three columns) in headless Chrome only.
+  On by default, at most 200 items a visit; each host on its own clock (Apple 3.5 s, TVmaze and Cinemeta 1 s,
+  TVmaze's pictures 0.5 s apart; TVmaze allows 20 requests in 10 s, Cinemeta publishes no limit), with its own failures
+  (three in a row leave that host for the visit, its items pending) and its own wait after a 429/403/503, so one site's
+  bad day holds up only the items that need it; a show TVmaze answered while Cinemeta waits is not asked of TVmaze again,
+  and one Cinemeta fails for gets TVmaze's words at once, the poster another day; the movies, shows and
+  music views say so and turn it off. Records from Apple for films and shows answered an older question (`movie`/`show`
+  keys, now `movie.2`/`show.2`) and are asked again once; album records stay. Only items with a file in this library are
+  asked about (`lookupLists`): a title from another bridge's merged list never is, though a record found for the library's
+  own copy is shown on the merged item. Book lookups ask Apple on their own clock, so both together can be told to wait
+  (429), which only slows them. A match needs the whole title and the year (a year either way, only when there is one
+  work of that name), an album also its artist; two works of one name and year, or an item without a year among several
+  of that name or a near namesake, match nothing, and a compilation needs its year. A film's or a show's leading number
+  is part of its title (`mediaFit`; a book's "03 - " is a shelf place, so books keep `titleFit`). A wrong poster is still possible when
+  an unrelated film or show has the same name and year; **edit** changes the title and so the question, and the old record
+  is no longer used. TVmaze's summaries are HTML: reduced to plain text and drawn as text. Run in headless Chrome with
+  every answer and picture stubbed (1280 and 390 px); never against the real sites from the page, never on a phone.
 * Audiobooks are told from music by names, tags, lengths and sizes only (`books.js`): a book of plainly named,
   untagged, small files (under ~12 MB each, fewer than 30, no "N of M") looks like an album until the user says
   otherwise (**edit**). A genre counts as music only if it names a kind of music (`musicGenre`). In one folder,

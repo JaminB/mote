@@ -1,5 +1,21 @@
 import { describe, it, expect } from 'vitest'
-import { fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtRemaining, plural, tileHue, tileTone, scrollEdges, sidewaysWheel } from '../js/format.js'
+import { fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtRemaining, plural, tileHue, tileTone, scrollEdges, sidewaysWheel, tileShape, gridShape, shapeClass } from '../js/format.js'
+
+describe('tile shapes', () => {
+  it('films and shows are posters, music and books squares, the rest wide', () => {
+    for (const k of ['movie', 'show', 'episode', 'collection']) expect(tileShape(k)).toBe('poster')
+    for (const k of ['album', 'artist', 'book', 'track']) expect(tileShape(k)).toBe('sq')
+    for (const k of ['other', 'torrent', undefined, 'toString']) expect(tileShape(k)).toBe('wide')
+  })
+  it('a grid takes one set of columns for all its tiles', () => {
+    expect(gridShape(['poster', 'poster'])).toBe('poster')
+    expect(gridShape(['sq', 'sq'])).toBe('sq')
+    expect(gridShape(['poster', 'sq'])).toBe('poster')
+    expect(gridShape(['poster', 'wide'])).toBe('wide')
+    expect(gridShape([])).toBe('wide')
+    expect([shapeClass('poster'), shapeClass('sq'), shapeClass('wide')]).toEqual([' pt', ' sq', ''])
+  })
+})
 
 describe('fmtBytes / fmtSpeed', () => {
   it.each([

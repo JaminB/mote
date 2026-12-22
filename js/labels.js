@@ -25,10 +25,13 @@ export function movieLine (mv) {
   return join([mv.year, fmtDuration(mv.dur), [v.resolution, v.source, v.hdr].filter(Boolean).join(' ')])
 }
 
+/** A film's or a show's year for its tile: the files' own, else the one a lookup found (mediainfo.js). */
+export const tileYear = item => item?.year || item?.info?.year || undefined
+
 // Tile subtitle: "2024 · 2160p", or "2 versions"
 export function movieTileLine (mv) {
-  if (mv.versions.length > 1) return join([mv.year, plural(mv.versions.length, 'version')])
-  return join([mv.year, mv.versions[0]?.resolution])
+  if (mv.versions.length > 1) return join([tileYear(mv), plural(mv.versions.length, 'version')])
+  return join([tileYear(mv), mv.versions[0]?.resolution])
 }
 
 // "Director's Cut · 2160p · WEB-DL · x265" without repeating a label that is the resolution
@@ -83,6 +86,9 @@ export function showLine (show) {
   const seasons = show.seasons.filter(s => s.n !== 0).length
   return join([show.year, !show.absolute && !show.dated && seasons && plural(seasons, 'season'), plural(show.counts.episodes, 'episode')])
 }
+
+/** A show tile's line: as showLine, with the looked-up year when the files gave none. */
+export const showTileLine = show => showLine({ ...show, year: tileYear(show) })
 
 // The season a show opens on: the one holding the episode to watch next, else the first.
 export function defaultSeason (show) {
