@@ -1458,3 +1458,27 @@ describe('derive: the same classification for entries that are not in the librar
     expect(none.cls).toBeUndefined()
   })
 })
+
+describe('library: media uplift re-derives on load', () => {
+  it('a stored entry takes the new rules with its places, watched marks and overrides intact; no reason is stored', async () => {
+    const MB = 1024 ** 2
+    const files = [1, 2, 3].map(n => ({ p: `Glass Hours 1926/Glass Hours part ${n}.avi`, l: 300 * MB }))
+    lib.upsert(H(7), { n: 'Glass Hours 1926', files: [...files, { p: 'Night Harbor/Season 2/Night Harbor 201.mkv', l: 300 * MB }, { p: 'Night Harbor/Season 2/Night Harbor 202.mkv', l: 300 * MB }] })
+    lib.setProgress(H(7), 1, 120, 1600)
+    lib.setWatched(H(7), 0, true)
+    lib.setOverride(H(7), 4, { type: 'episode', show: 'Night Harbor', season: 2, episode: 9 })
+    await lib.flush()
+    expect(JSON.stringify((await indexDocs())[H(7)])).not.toMatch(/unsure|"part"|stack/)
+    await reload()
+    const e = lib.get(H(7))
+    expect(e.files.slice(0, 3).map(f => [f.m.type, f.m.title, f.m.year, f.m.part])).toEqual([1, 2, 3].map(n => ['movie', 'Glass Hours', 1926, n]))
+    expect(e.files[3].m).toMatchObject({ type: 'episode', show: 'Night Harbor', season: 2, episode: 1 })
+    expect(e.files[4].m).toMatchObject({ type: 'episode', episode: 9, override: true })
+    expect(e.pos[1]).toEqual([120, 1600, expect.any(Number)])
+    expect(e.w[0]).toEqual(expect.any(Number))
+    expect(e.ov[4]).toEqual({ type: 'episode', show: 'Night Harbor', season: 2, episode: 9 })
+    const c = build([e])
+    expect(c.movies[0]).toMatchObject({ title: 'Glass Hours', year: 1926, unsure: ['parts'], watched: true })
+    expect(c.movies[0].versions[0].parts).toHaveLength(3)
+  })
+})

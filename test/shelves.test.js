@@ -181,3 +181,20 @@ describe('neighbors / playlist', () => {
     expect(find(build([a]), 'show', 's')).toBeTruthy()
   })
 })
+
+describe('media uplift: recently played and album versions', () => {
+  it('recently played holds shows and films too', () => {
+    const cat = build([
+      entry(['A/One/01 - a.mp3'], { pos: { 0: [10, 100, 5] } }), entry(['Night.Harbor.S01E01.mkv'], { w: { 0: 9 } }), entry(['Heat (1995).mkv'], { pos: { 0: [100, 6000, 7] } })
+    ])
+    expect(recentlyPlayed(cat).map(a => a.kind)).toEqual(['show', 'movie', 'album'])
+  })
+  it('the next track stays in the recording being played', () => {
+    const mp3 = entry(['Ada Wren/Salt Roads (2015)/01 - Open.mp3', 'Ada Wren/Salt Roads (2015)/02 - Close.mp3'])
+    const flac = entry(['Ada Wren - Salt Roads [FLAC]/01 - Open.flac', 'Ada Wren - Salt Roads [FLAC]/02 - Close.flac'])
+    const cat = build([mp3, flac])
+    expect(cat.albums).toHaveLength(1)
+    expect(neighbors(cat, { h: mp3.h, i: 0 }).next).toEqual({ h: mp3.h, i: 1 })
+    expect(neighbors(cat, { h: flac.h, i: 0 }).next).toEqual({ h: flac.h, i: 1 })
+  })
+})

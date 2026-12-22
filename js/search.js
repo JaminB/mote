@@ -14,7 +14,7 @@ const TEXT = Object.keys(WEIGHT)
 const EQ = ['kind', 'res', 'source', 'codec', 'is']
 const NUM = ['year', 'added', 'played', 'size']
 const KIND_OF_TYPE = { movie: 'movie', episode: 'show', track: 'music', chapter: 'audiobook' }
-const KIND_OF_CLS = { movie: 'movie', series: 'show', album: 'music', music: 'music', track: 'music', audiobook: 'audiobook' }
+const KIND_OF_CLS = { movie: 'movie', series: 'show', episode: 'show', album: 'music', music: 'music', track: 'music', audiobook: 'audiobook' }
 
 const FILE_KEY = { added: e => e.added || 0, played: e => e.opened || 0 }
 const isMedia = m => (m?.kind === 'video' || m?.kind === 'audio') && !m.sample

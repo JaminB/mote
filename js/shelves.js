@@ -9,6 +9,8 @@ export const ON_DECK_MAX = 12
 const FINISHED = 0.9
 
 const live = p => !!p && p.t >= ON_DECK_MIN_SECONDS && !(p.d > 0 && p.t >= FINISHED * p.d)
+/** A resume point worth offering: a minute in, not at the end. */
+export const inProgress = live
 // Numeric order (specials first) for "what comes next": after a regular episode, specials are skipped.
 const numeric = (a, b) => a.season - b.season || natural(a.date, b.date) || (a.episode ?? 0) - (b.episode ?? 0)
 
@@ -68,8 +70,9 @@ export function recentlyAdded (cat, n = 12) {
     .slice(0, n).map(x => x.item)
 }
 
+/** Albums, shows and films last played, newest first. */
 export function recentlyPlayed (cat, n = 8) {
-  return cat.albums.filter(a => a.lastPlayed > 0).sort((a, b) => b.lastPlayed - a.lastPlayed).slice(0, n)
+  return [...cat.albums, ...(cat.shows || []), ...(cat.movies || [])].filter(a => a.lastPlayed > 0).sort((a, b) => b.lastPlayed - a.lastPlayed).slice(0, n)
 }
 
 export const SORTS = ['title', 'year', 'added', 'played']
@@ -102,12 +105,12 @@ export function filterItems (list, f = {}) {
   })
 }
 
-// The files to step through from ref: a show's episodes (across torrents), an album's tracks
-// (across discs), a book's chapters, a film's parts; anything else steps through same-kind files of its torrent.
+// The files to step through from ref: a show's episodes (across torrents), an album's tracks of the
+// recording being played (across discs), a book's chapters, a film's parts; anything else steps through same-kind files of its torrent.
 export function playlist (cat, ref) {
   const hit = refOf(cat, ref.h, ref.i)
   if (hit?.kind === 'episode') return hit.show.episodes.flatMap(ep => versionFor(ep, ref).parts)
-  if (hit?.kind === 'album') return hit.item.tracks.map(t => t.ref)
+  if (hit?.kind === 'album') return (hit.item.versions ? versionFor(hit.item, ref) : hit.item).tracks.map(t => t.ref)
   if (hit?.kind === 'movie' || hit?.kind === 'book') return versionFor(hit.item, ref).parts
   const e = cat.entries.get(ref.h)
   const kind = e?.files?.[ref.i]?.m?.kind

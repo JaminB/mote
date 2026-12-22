@@ -649,3 +649,20 @@ body.has-dock .toasts { bottom: calc(var(--dockh) + var(--s4)); }
   .iodrop { min-height: 96px; }
 }
 .iosave .btn { text-transform: none; } /* the label is already lowercase; the size unit (MB) must stay as written */
+
+/* ==== media uplift (films, shows, albums): up-next card, season heading, playing track ==== */
+.dsec-h { display: flex; align-items: baseline; gap: var(--s4); margin: 0 0 var(--s3); }
+.dsec-h h2 { margin: 0; font-size: 20px; line-height: 1.3; font-weight: 300; text-transform: lowercase; }
+.dsec-h .link { margin-left: auto; font-size: 13px; }
+.nextup .list { border-top-color: var(--accent-lo); }
+.theater .upnext { position: absolute; right: var(--s5); bottom: var(--s7); z-index: 3; width: min(360px, calc(100% - 2 * var(--s4)));
+  padding: var(--s4) var(--s5); background: var(--raised); border-left: 2px solid var(--accent); display: grid; gap: var(--s2); }
+.upnext .un-line { margin: 0; font-size: 15px; line-height: 1.35; overflow-wrap: anywhere; }
+.upnext .un-count { margin: 0; color: var(--dim); font-size: 13px; font-variant-numeric: tabular-nums; }
+.upnext .actions { display: flex; flex-wrap: wrap; gap: var(--s2); margin: var(--s1) 0 0; }
+.upnext .un-auto { justify-self: start; font-size: 13px; }
+.row.trk.now .num { position: relative; color: transparent; }
+.row.trk.now .num::after { content: ''; position: absolute; right: 0; top: 50%; width: 10px; height: 10px; margin-top: -5px;
+  background: linear-gradient(var(--accent), var(--accent)) 0 100% / 2px 60% no-repeat, linear-gradient(var(--accent), var(--accent)) 4px 100% / 2px 100% no-repeat,
+  linear-gradient(var(--accent), var(--accent)) 8px 100% / 2px 40% no-repeat; }
+@media (max-width: 560px) { .theater .upnext { right: var(--s4); left: var(--s4); bottom: var(--s6); width: auto; } }

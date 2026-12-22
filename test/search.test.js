@@ -36,6 +36,12 @@ describe('search: documents', () => {
     expect(docsOf(movie)[0]).toMatchObject({ kind: 'movie', text: { name: 'Alien 1979' } })
   })
 
+  it('a torrent of one episode is a show', () => {
+    const e = entry(['Night.Harbor.S01E03.mkv'])
+    e.cls = classifyTorrent(e.files)
+    expect(e.cls.kind).toBe('episode')
+    expect(docsOf(e)[0].kind).toBe('show')
+  })
   it('episodes are shows, tracks music; watched and in progress come from the entry', () => {
     const { show, album } = lib()
     const [, e1, e2] = docsOf(show)

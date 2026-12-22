@@ -16,7 +16,8 @@ export const extOf = p => (p.match(/\.([a-z0-9]{1,5})$/i) || ['', ''])[1].toLowe
 export const kindOf = p => KIND_BY_EXT[extOf(p)] || 'other'
 
 export const RX = {
-  se: /\bS(\d{1,2})[ ._-]?E(\d{1,3})(?:[-E]+E?(\d{1,3}))?\b/i,
+  // S02E05, S02E05-06, S02E05E06E07: group 3 is the whole chain after the first episode (lastEpisode)
+  se: /\bS(\d{1,2})[ ._-]?E(\d{1,3})((?:-?E\d{1,3}|-\d{1,3})*)\b/i,
   nx: /\b(\d{1,2})x(\d{2,3})\b/i,
   year: /(?:^|[\s([._-])((?:19|20)\d{2})(?=$|[\s)\]._-])/,
   res: /\b(2160p|1440p|1080p|720p|576p|480p|4k|uhd)\b/i,
@@ -27,6 +28,8 @@ export const RX = {
 }
 const SRC = { webdl: 'WEB-DL', webrip: 'WEBRip', bluray: 'BluRay', bdrip: 'BDRip', brrip: 'BRRip', hdtv: 'HDTV', dvdrip: 'DVDRip', hdrip: 'HDRip', remux: 'Remux', hdcam: 'CAM', camrip: 'CAM', telesync: 'TS', amzn: 'Amazon', nf: 'Netflix', dsnp: 'Disney+', hmax: 'Max' }
 const SERVICES = new Set(['amzn', 'nf', 'dsnp', 'hmax'])
+/** The last episode of a chain "E06E07" / "-07" (RX.se group 3), or undefined. */
+export const lastEpisode = chain => { const ns = String(chain || '').match(/\d{1,3}/g); return ns ? +ns[ns.length - 1] : undefined }
 export const clean = s => s.replace(/[._]+/g, ' ').replace(/\s+/g, ' ').replace(/^[\s\-–]+|[\s\-–]+$/g, '').trim()
 // Capitalise the first letter of each word; Unicode-aware, so "amélie" is not "AméLie"
 export const title = s => s.replace(/(^|[^\p{L}\p{N}'’])(\p{L})/gu, (m, pre, c) => pre + c.toUpperCase())
@@ -57,7 +60,7 @@ function parseVideo (m, base, folders) {
     if (r) { fn(r); const at = rx === RX.year ? r.index : r.index; if (at < cut && at > 0) cut = at }
     return r
   }
-  let ep = mark(RX.se, r => { m.season = +r[1]; m.episode = +r[2]; if (r[3]) m.episodeEnd = +r[3] })
+  let ep = mark(RX.se, r => { m.season = +r[1]; m.episode = +r[2]; const end = lastEpisode(r[3]); if (end > m.episode) m.episodeEnd = end })
   if (!ep) mark(RX.nx, r => { m.season = +r[1]; m.episode = +r[2] })
   // last plausible year wins ("2001 A Space Odyssey 1968")
   const ys = [...norm.matchAll(new RegExp(RX.year.source, 'g'))].filter(y => y.index > 0 || norm.slice(y[1].length).trim())
@@ -72,7 +75,8 @@ function parseVideo (m, base, folders) {
   mark(RX.vc, r => { m.vcodec = r[1].toLowerCase().replace('h.', 'h').replace('h264', 'x264').replace('h265', 'x265') })
   mark(RX.ac, r => { m.acodec = r[1].toUpperCase() })
   mark(RX.hdr, r => { m.hdr = r[1].toUpperCase() })
-  let t = clean(stripBrackets(norm.slice(0, cut)))
+  // a cut inside brackets ("Show - NCOP [1080p]") leaves an opening one behind
+  let t = clean(stripBrackets(norm.slice(0, cut).replace(/\s*[[({][^\])}]*$/, '')))
   if (RX.res.test(t) && t.length <= 5) t = '' // a bare "1080p.mkv" has no title of its own
   if (!t || t.length < 2) {
     // fall back to nearest folder that is not just "Season 1"
@@ -124,6 +128,9 @@ function labelOf (m) {
   return m.title
 }
 
+// Videos that are not samples or extras, a film's parts counted once
+const features = files => new Set(files.filter(f => f.m.kind === 'video' && !f.m.sample && f.m.type !== 'extra').map((f, i) => f.m.stack || i)).size
+
 // Describe the whole torrent from its files. extra: counts by kind of files not in `files` (the
 // library index keeps only media files; it counts the rest).
 export function classifyTorrent (files, extra = null) {
@@ -137,8 +144,10 @@ export function classifyTorrent (files, extra = null) {
   let kind = 'other'
   let detail = ''
   if (c.video && c.video >= c.audio) {
-    const eps = files.filter(f => f.m.kind === 'video' && !f.m.sample && f.m.season != null)
-    if (eps.length > 1) { kind = 'series'; const s = new Set(eps.map(f => f.m.season)); detail = `${s.size} season${s.size > 1 ? 's' : ''} · ${eps.length} episodes` } else if (c.video === 1) { kind = 'movie' } else { kind = 'video'; detail = `${c.video} videos` }
+    const eps = files.filter(f => f.m.kind === 'video' && !f.m.sample && f.m.season != null && f.m.type !== 'extra')
+    // one episode in two qualities is still one episode, not a series and not a film
+    const distinct = new Set(eps.map(f => f.m.date || f.m.season + '~' + f.m.episode)).size
+    if (distinct > 1) { kind = 'series'; const s = new Set(eps.map(f => f.m.season)); detail = `${s.size} season${s.size > 1 ? 's' : ''} · ${distinct} episodes` } else if (distinct === 1) { kind = 'episode'; detail = eps.length > 1 ? `${eps.length} versions` : '' } else if (c.video === 1 || features(files) === 1) { kind = 'movie' } else { kind = 'video'; detail = `${c.video} videos` }
   } else if (c.audio) {
     const audio = files.filter(f => f.m.kind === 'audio' && !f.m.sample)
     const chapters = audio.filter(f => f.m.type === 'chapter')

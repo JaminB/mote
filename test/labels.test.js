@@ -89,7 +89,29 @@ describe('listState', () => {
     expect(listState('movies', { f: 'unwatched', sort: 'year' })).toMatchObject({ tab: 'unwatched', sort: 'year' })
     expect(listState('movies', { f: 'bogus', sort: 'bogus' })).toMatchObject({ tab: 'all', sort: 'title' })
     expect(listState('shows', { sort: 'year' }).sort).toBe('title') // shows have no year sort
-    expect(listState('music', { f: 'albums' })).toMatchObject({ tab: 'albums', tabs: ['artists', 'albums'] })
+    expect(listState('music', { f: 'albums' })).toMatchObject({ tab: 'albums', tabs: ['artists', 'albums', 'look'] })
+    expect(listState('movies', { f: 'look' }).tab).toBe('look')
+    expect(listState('shows', { f: 'look' }).tab).toBe('look')
     expect(listState('home')).toMatchObject({ tab: 'all', sort: 'title' })
+  })
+})
+
+describe('media uplift lines', () => {
+  it('specials count, watched share, a film\'s place, discs and recordings', async () => {
+    const { watchedLine, watchedShare, resumeLine, discLabel, albumVersionLine } = await import('../js/labels.js')
+    const s = build([entry(['Lost (2004)/Season 01/Lost - s01e01.mkv', 'Lost (2004)/Season 01/Lost - s01e02.mkv', 'Lost (2004)/Specials/Lost - s00e01.mkv'], { w: { 0: 5 } })]).shows[0]
+    expect(seasonLabel(s, 0)).toBe('specials · 1')
+    expect(watchedLine(s)).toBe('1 of 3 watched')
+    expect(watchedShare(s)).toBeCloseTo(1 / 3)
+    expect(watchedLine({ counts: { episodes: 3, unwatched: 3 } })).toBe('')
+    expect(watchedShare({ counts: { episodes: 0, unwatched: 0 } })).toBe(0)
+    const a = build([entry(['Frieren - 01.mkv', 'Frieren - 02.mkv', 'Frieren - 02.5.mkv'])]).shows[0]
+    expect(a.seasons.map(x => seasonLabel(a, x.n))).toEqual(['episodes', 'specials · 1'])
+    expect(resumeLine({ t: 3730, d: 6610 })).toBe('resume 1:02:10 · 48 min left')
+    expect(resumeLine({ t: 30, d: 6610 })).toBe('')
+    expect(resumeLine(null)).toBe('')
+    expect(discLabel({ discs: [1, 2] }, { n: 2, dur: 2460 })).toBe('disc 2 · 41 min')
+    expect(discLabel({ discs: [1] }, { n: 1 })).toBe('')
+    expect(albumVersionLine({ ext: 'FLAC', tracks: [1, 2], dur: 2580 })).toBe('FLAC · 2 tracks · 43 min')
   })
 })
