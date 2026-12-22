@@ -888,6 +888,8 @@ body.has-dock .toasts { bottom: calc(var(--dockh) + var(--safe-b) + var(--s4)); 
   .scope, .scope-item, .pacts .link { min-height: 44px; }
   /* media uplift: the season heading's mark-watched link and the up-next card's autoplay link */
   .dsec-h .link, .upnext .un-auto { min-height: 44px; }
+  /* the edit dialogs' fields (album artist, album, year; a film's title and year) */
+  .field input, .field select { min-height: 44px; }
   input[type=range] { height: 28px; margin-block: -8px; } /* the hit area grows, the layout keeps 12 px */
   input[type=range]::-webkit-slider-thumb { width: 16px; height: 16px; margin-top: -7px; }
   input[type=range]::-moz-range-thumb { width: 16px; height: 16px; }

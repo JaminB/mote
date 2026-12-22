@@ -17,11 +17,16 @@ const NOUN = { movie: ['film', 'films'], show: ['show', 'shows'], album: ['album
 /** An item's reasons of its own kind, in order. */
 export const reasonsOf = item => (REASONS[item?.kind] || []).filter(k => item.unsure?.includes(k))
 
-/** A view's items that need a look: most reasons first, then by title. view: movies, shows or music. */
-export function needLook (cat, view) {
+/**
+ * A view's items that need a look: most reasons first, then by title. view: movies, shows or music.
+ * has(h): this device holds that torrent; an item with no file here (only on another bridge, sources.js) is
+ * never listed, since nothing of it can be edited or marked here.
+ */
+export function needLook (cat, view, { has = () => true } = {}) {
   const kind = KIND_OF_VIEW[view]
   if (!kind || !cat) return []
-  return (cat[kind + 's'] || []).map(item => ({ item, n: reasonsOf(item).length })).filter(x => x.n > 0)
+  return (cat[kind + 's'] || []).filter(item => (item.refs || []).some(r => has(r.h)))
+    .map(item => ({ item, n: reasonsOf(item).length })).filter(x => x.n > 0)
     .sort((a, b) => b.n - a.n || natural(a.item.sortTitle || a.item.title, b.item.sortTitle || b.item.title))
     .map(x => x.item)
 }

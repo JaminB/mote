@@ -26,6 +26,17 @@ describe('review: needs a look for films, shows and albums', () => {
     const two = build([entry(['A.mp3']), entry(['Salt Roads/01 - Open.mp3'])])
     expect(needLook(two, 'music').map(a => reasonsOf(a).length)).toEqual([2, 1])
   })
+  it('leaves out items with no file here (another bridge\'s, merged into the views)', () => {
+    const c = cat()
+    const elsewhere = new Set(c.movies.find(m => m.title === 'Long One').refs.map(r => r.h))
+    const salt = c.albums.find(a => a.title === 'Salt Roads').refs[0].h
+    elsewhere.add(salt)
+    const has = h => !elsewhere.has(h)
+    // Long One and Long Two share a torrent: both go
+    expect(needLook(c, 'movies', { has }).map(m => m.title)).toEqual(['Glass Hours'])
+    expect(needLook(c, 'music', { has })).toEqual([])
+    expect(needLook(c, 'shows', { has: () => false })).toEqual([])
+  })
   it('says how many, by kind', () => {
     expect(lookLine('movies', 1)).toBe('1 film may be filed wrongly.')
     expect(lookLine('shows', 2)).toBe('2 shows may be filed wrongly.')

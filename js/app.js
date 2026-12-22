@@ -1178,9 +1178,12 @@ function homeView (c, items) {
         h('button', { class: 'link', type: 'button', onclick: () => openMagnet(DEMO) }, 'load sample (Sintel)'), ' · ',
         h('a', { class: 'link', href: href.backup() }, 'import a library')))]
   }
-  const deck = onDeck(c)
+  // continue and recently played: the library's own (the next episode is never one only another bridge has),
+  // none while a bridge's library alone is shown
+  const own = remoteFilter() ? null : localCat()
+  const deck = own ? onDeck(own) : []
   const added = recentlyAdded(c, 12)
-  const played = recentlyPlayed(c, 8, deck)
+  const played = own ? recentlyPlayed(own, 8, deck) : []
   const out = [
     deck.length > 0 && shelf('continue', deck.map(x => deckTile(x))),
     added.length > 0 && shelf('recently added', added.map(x => x.kind === 'movie' ? movieTile(x) : x.kind === 'show' ? showTile(x) : x.kind === 'book' ? bookTile(x, false) : albumTile(x, false))),
@@ -1443,7 +1446,7 @@ function listNav (viewName, st, labels) {
 
 function moviesView (c, query) {
   const st = listState('movies', query)
-  const look = needLookMedia(c, 'movies')
+  const look = mediaLook('movies')
   // collections, other videos and needs a look only appear as tabs when there is something in them
   const tabs = st.tabs.filter(t => t === st.tab || (t === 'collections' ? c.collections.length : t === 'other' ? c.others.length : t === 'look' ? look.length : true))
   listNav('movies', { ...st, tabs, sorts: st.tab === 'look' ? [] : st.sorts }, { other: 'other videos', look: lookTab(look) })
@@ -1463,6 +1466,9 @@ function moviesView (c, query) {
 }
 
 /* ---- needs a look: films, shows and albums the indexer was unsure of (review.js) ---- */
+
+// the library's own items only (nothing of another bridge's can be edited here), and none while a bridge's are shown
+const mediaLook = viewName => remoteFilter() ? [] : needLookMedia(localCat(), viewName, { has: hh => lib.has(hh) })
 
 const lookTab = look => look.length ? 'needs a look · ' + look.length : 'needs a look'
 const lookNote = (viewName, look) => look.length > 0 && h('p', { class: 'quietline' }, lookLine(viewName, look.length) + ' ',
@@ -1644,7 +1650,7 @@ function collectionView (c, id) {
 
 function showsView (c, query) {
   const st = listState('shows', query)
-  const look = needLookMedia(c, 'shows')
+  const look = mediaLook('shows')
   const tabs = st.tabs.filter(t => t === st.tab || t !== 'look' || look.length)
   listNav('shows', { ...st, tabs, sorts: st.tab === 'look' ? [] : st.sorts }, { look: lookTab(look) })
   if (st.tab === 'look') return lookList(look)
@@ -1676,7 +1682,7 @@ function showView (c, id, season) {
         h('div', { class: 'actions' },
           target && h('button', { class: 'btn', type: 'button', data: { k: 'play' }, onclick: () => playRef(target) }, [icon('play'), playLabel]),
           remoteOnly(s.refs) ? addButton(s.refs) : h('button', { class: 'btn sec', type: 'button', data: { k: 'watched' }, onclick: () => setWatchedAll(mine.flatMap(allParts), !seen) }, seen ? 'mark unwatched' : 'mark watched')))),
-    next && nextUp(s, next),
+    next && !remoteOnly(s.refs) && nextUp(s, next),
     cur && seasonSection(s, cur),
     s.extras.length > 0 && section('extras', s.extras.map(extraRow)),
     sourceSection(s.refs)
@@ -1693,11 +1699,13 @@ function nextUp (s, next) {
   return h('section', { class: 'dsec nextup' }, h('h2', {}, next.next ? 'next up' : 'continue'), h('div', { class: 'list' }, episodeRow(s, next.item)))
 }
 function seasonSection (s, cur) {
-  const all = cur.episodes.every(ep => ep.watched)
+  // marked only what the library holds; a season wholly on another bridge offers no mark
+  const mine = cur.episodes.filter(ep => allParts(ep).some(r => acts(r.h)))
+  const all = mine.every(ep => ep.watched)
   const label = seasonLabel(s, cur.n)
   return h('section', { class: 'dsec' },
     h('div', { class: 'dsec-h' }, h('h2', {}, label),
-      h('button', { class: 'link', type: 'button', data: { k: 'season-w:' + cur.n }, onclick: () => setWatchedAll(cur.episodes.flatMap(allParts), !all) }, all ? 'mark ' + label.replace(/ · \d+$/, '') + ' unwatched' : 'mark ' + label.replace(/ · \d+$/, '') + ' watched')),
+      mine.length > 0 && h('button', { class: 'link', type: 'button', data: { k: 'season-w:' + cur.n }, onclick: () => setWatchedAll(mine.flatMap(allParts), !all) }, all ? 'mark ' + label.replace(/ · \d+$/, '') + ' unwatched' : 'mark ' + label.replace(/ · \d+$/, '') + ' watched')),
     h('div', { class: 'list' }, cur.episodes.map(ep => episodeRow(s, ep))))
 }
 
@@ -1727,7 +1735,7 @@ function episodeRow (s, ep) {
 
 function musicView (c, query) {
   const st = listState('music', query)
-  const look = needLookMedia(c, 'music')
+  const look = mediaLook('music')
   const tabs = st.tabs.filter(t => t === st.tab || t !== 'look' || look.length)
   listNav('music', { ...st, tabs, sorts: st.tab === 'look' ? [] : st.sorts }, { look: lookTab(look) })
   if (st.tab === 'look') return lookList(look)
@@ -1793,7 +1801,7 @@ function albumVersionRow (v) {
     h('div', { class: 'ficon audio' }, icon('audio')),
     h('div', { class: 'rmain' },
       h('button', { class: 'rt', type: 'button', data: { k: 'av:' + key(r.h, r.i) }, onclick: () => openFile(r.h, r.i) }, albumVersionLine(v)),
-      h('div', { class: 'rs' }, h('span', {}, fmtBytes(v.size)), h('span', {}, lib.get(r.h)?.n || ''))))
+      h('div', { class: 'rs' }, h('span', {}, fmtBytes(v.size)), h('span', {}, nameOf(r.h)), !acts(r.h) && h('span', {}, badgeFor({ refs: v.parts })))))
 }
 
 /* ---- audiobooks ---- */
@@ -2550,7 +2558,8 @@ function step (d) {
 // The card when a video ends: the next episode or part plays after a short count (watching.js), unless
 // any key or press stops it or the autonext preference is off; the next film of a collection is only offered.
 function offerNext (mine) {
-  const next = upNext(cat(), { h: mine.hash, i: mine.idx })
+  // the library's own catalog: never an episode or part only another bridge has
+  const next = upNext(localCat(), { h: mine.hash, i: mine.idx })
   if (tv !== mine) return
   if (!next) {
     // other videos (lectures, clips) go on to the torrent's next file, as they always did
