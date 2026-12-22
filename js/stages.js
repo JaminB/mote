@@ -200,6 +200,57 @@ export function torrentLine ({ torrent = false, connecting = false, metadata = f
   return live ? { tone: 'live', text: LABEL.connected, notice } : { tone: 'wait', text: LABEL.peers, notice }
 }
 
+export const DOCK = {
+  connect: 'connecting',
+  peers: 'finding peers',
+  meta: 'getting file details',
+  buffer: 'buffering',
+  seek: 'buffering at the new place'
+}
+
+/**
+ * The audio dock's state, so a listener always sees whether sound is coming or being waited for.
+ * facts: {
+ *   opening   a file was asked for and has not reached the element yet (connecting, or its file list on the way)
+ *   peers, metadata, waited (s since opening), mode, offline   as for pipeline()
+ *   loaded    the element has a source (S.play is set)
+ *   paused    the element is paused and nobody asked it to play
+ *   ready     readyState >= HAVE_FUTURE_DATA: it can play at the playhead
+ *   waiting   the element fired 'waiting' and has not played since
+ *   seeking   a seek is being buffered
+ *   speed, idle (s since the last new byte), local ('cache' | 'kept' | null), source   as for pipeline()
+ *   ahead     s buffered past the playhead, or null
+ *   error     null, or a sentence
+ * }
+ * -> { phase: 'connect' | 'buffer' | 'play' | 'pause' | 'error', busy, label, detail, warn, announce }
+ * busy: something is being waited for; the dock spins and says what. announce changes only with the
+ * label or a warning, so the live region does not read ticking numbers.
+ */
+export function dockState (s = {}) {
+  const f = { opening: false, peers: 0, metadata: false, waited: 0, mode: 'webrtc', offline: false, loaded: false, paused: true, ready: false, waiting: false, seeking: false, speed: 0, idle: 0, local: null, source: null, ahead: null, error: null, ...s }
+  const out = (phase, label, detail = '', warn = false) => ({ phase, busy: phase === 'connect' || phase === 'buffer', label, detail, warn, announce: label + (warn ? '. ' + detail : '') })
+  if (f.error) return out('error', 'cannot play', f.error, true)
+  if (f.opening && !f.metadata) {
+    if (f.local) return out('connect', DOCK.connect, f.local === 'kept' ? LABEL.kept : LABEL.cache)
+    if (f.offline && f.mode !== 'bridge' && f.peers === 0) return out('connect', DOCK.peers, WARN.offline, true)
+    if (f.peers === 0 && f.waited >= NO_PEERS_AFTER) return out('connect', DOCK.peers, f.mode === 'bridge' ? WARN.peersBridge : WARN.peersWebrtc, true)
+    if (f.peers > 0 && f.waited >= SLOW_META_AFTER) return out('connect', DOCK.meta, WARN.meta, true)
+    return out('connect', f.peers > 0 ? DOCK.meta : f.waited < 1 ? DOCK.connect : DOCK.peers, f.peers > 0 ? plural(f.peers, 'peer') : '')
+  }
+  if (f.opening) return out('buffer', DOCK.buffer, via(f))
+  if (!f.loaded || f.paused) return out('pause', '')
+  if (f.ready && !f.waiting && !f.seeking) return out('play', '')
+  const disk = !!f.local || f.source === 'disk'
+  if (f.idle >= STALL_AFTER && !disk) return out('buffer', f.seeking ? DOCK.seek : DOCK.buffer, WARN.stall, true)
+  return out('buffer', f.seeking ? DOCK.seek : DOCK.buffer, via(f))
+}
+function via (f) {
+  if (f.local || f.source === 'disk') return f.local === 'kept' ? LABEL.kept : LABEL.cache
+  const ahead = f.ahead > 0 ? `${Math.floor(f.ahead)} s ready · ` : ''
+  if (f.peers === 0) return ahead + (f.source === 'waiting' ? 'waiting for peers' : 'no peers yet')
+  return ahead + `${fmtSpeed(f.speed)} · ${plural(f.peers, 'peer')}`
+}
+
 /**
  * Where playback of a file starts, in seconds, or null to leave it at the start. start: a time from a
  * share link or "from the start" (0); saved: the resume point. Both keep the resume margins (not in the

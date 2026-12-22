@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { pipeline, torrentLine, LABEL, WARN, START_AHEAD, SEEK_AHEAD, AUDIO_AHEAD, NO_PEERS_AFTER, SLOW_META_AFTER, STALL_AFTER, startAt, rateChoices, RATES, BOOK_RATES } from '../js/stages.js'
+import { pipeline, torrentLine, dockState, DOCK, LABEL, WARN, START_AHEAD, SEEK_AHEAD, AUDIO_AHEAD, NO_PEERS_AFTER, SLOW_META_AFTER, STALL_AFTER, startAt, rateChoices, RATES, BOOK_RATES } from '../js/stages.js'
 
 const ids = r => r.steps.map(s => s.id)
 const states = r => Object.fromEntries(r.steps.map(s => [s.id, s.state]))
@@ -326,5 +326,70 @@ describe('torrentLine when paused under bridge', () => {
     expect(torrentLine({ torrent: true, metadata: true, held: true, waited: 999, mode: 'bridge' })).toEqual({ tone: 'off', text: LABEL.held, notice: null })
     expect(LABEL.held).toBe('paused in the bridge')
     expect(torrentLine({ torrent: false, held: true }).text).toBe(LABEL.offline)
+  })
+})
+
+describe('dockState: what the audio dock waits for', () => {
+  const opening = { opening: true, mode: 'webrtc' }
+  const playing = { loaded: true, paused: false, ready: true, peers: 4, metadata: true, speed: 2e5 }
+
+  it('nothing to show before anything is asked for, or while paused', () => {
+    expect(dockState()).toMatchObject({ phase: 'pause', busy: false, label: '', announce: '' })
+    expect(dockState({ ...playing, paused: true, ready: false })).toMatchObject({ phase: 'pause', busy: false })
+  })
+
+  it('says it is connecting from the moment play is pressed, then finding peers, then getting the file list', () => {
+    expect(dockState(opening)).toMatchObject({ phase: 'connect', busy: true, label: DOCK.connect, detail: '' })
+    expect(dockState({ ...opening, waited: 3 })).toMatchObject({ label: DOCK.peers, warn: false })
+    expect(dockState({ ...opening, waited: 3, peers: 2 })).toMatchObject({ label: DOCK.meta, detail: '2 peers' })
+  })
+
+  it('warns, once, when no peer turns up or none sends the file list', () => {
+    const none = dockState({ ...opening, waited: NO_PEERS_AFTER })
+    expect(none).toMatchObject({ busy: true, warn: true, detail: WARN.peersWebrtc })
+    expect(none.announce).toBe(DOCK.peers + '. ' + WARN.peersWebrtc)
+    expect(dockState({ ...opening, mode: 'bridge', waited: NO_PEERS_AFTER }).detail).toBe(WARN.peersBridge)
+    expect(dockState({ ...opening, peers: 1, waited: SLOW_META_AFTER })).toMatchObject({ label: DOCK.meta, warn: true, detail: WARN.meta })
+  })
+
+  it('in-page and offline says so at once; through the bridge it does not', () => {
+    expect(dockState({ ...opening, offline: true })).toMatchObject({ warn: true, detail: WARN.offline })
+    expect(dockState({ ...opening, offline: true, mode: 'bridge' }).warn).toBe(false)
+  })
+
+  it('a file already on the bridge\'s disk needs no peers', () => {
+    expect(dockState({ ...opening, local: 'kept', waited: 60 })).toMatchObject({ phase: 'connect', warn: false, detail: LABEL.kept })
+    expect(dockState({ ...opening, local: 'cache' }).detail).toBe(LABEL.cache)
+  })
+
+  it('buffers once the file list is there and until the element can play', () => {
+    expect(dockState({ ...opening, metadata: true, peers: 3, speed: 1.5e6 })).toMatchObject({ phase: 'buffer', busy: true, label: DOCK.buffer })
+    const r = dockState({ ...playing, ready: false, ahead: 4.7 })
+    expect(r).toMatchObject({ phase: 'buffer', busy: true, label: DOCK.buffer })
+    expect(r.detail).toMatch(/^4 s ready · .+ · 4 peers$/)
+    expect(r.announce).toBe(DOCK.buffer) // no running numbers in the live region
+  })
+
+  it('plays once the element can, and buffers again when it waits or seeks', () => {
+    expect(dockState(playing)).toMatchObject({ phase: 'play', busy: false })
+    expect(dockState({ ...playing, waiting: true }).label).toBe(DOCK.buffer)
+    expect(dockState({ ...playing, seeking: true }).label).toBe(DOCK.seek)
+  })
+
+  it('says where the bytes come from', () => {
+    expect(dockState({ ...playing, ready: false, peers: 0 }).detail).toBe('no peers yet')
+    expect(dockState({ ...playing, ready: false, peers: 0, source: 'waiting' }).detail).toBe('waiting for peers')
+    expect(dockState({ ...playing, ready: false, source: 'disk' }).detail).toBe(LABEL.cache)
+    expect(dockState({ ...playing, ready: false, local: 'kept' }).detail).toBe(LABEL.kept)
+  })
+
+  it('warns of a stall from peers, never of reads from disk', () => {
+    expect(dockState({ ...playing, waiting: true, idle: STALL_AFTER })).toMatchObject({ busy: true, warn: true, detail: WARN.stall })
+    expect(dockState({ ...playing, seeking: true, idle: STALL_AFTER }).label).toBe(DOCK.seek)
+    expect(dockState({ ...playing, waiting: true, idle: STALL_AFTER, source: 'disk' }).warn).toBe(false)
+  })
+
+  it('an error wins over everything', () => {
+    expect(dockState({ ...opening, error: 'gone' })).toMatchObject({ phase: 'error', busy: false, warn: true, label: 'cannot play', detail: 'gone' })
   })
 })

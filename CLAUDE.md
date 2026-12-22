@@ -239,7 +239,7 @@ js/keys.js      keyboard shortcut decisions                   (tested)
 js/bridgeinfo.js the bridge page: what the running bridge reports, its settings as fields, their bounds (tested)
 js/platform.js  which bridge build fits this device, install steps (tested)
 js/onboard.js   bridge first: which notice a view gets (panel/banner/none) (tested)
-js/stages.js    the loader steps (start, seek) + torrent status words (tested)
+js/stages.js    the loader steps (start, seek), torrent status words, what the audio dock waits for (tested)
 js/cache.js     bridge cache: file/torrent states, warm/keep actions, have ranges, words (tested)
 js/viewing.js   the viewing lease: what this page's players watch (tested)
 js/downloads.js "fetching now" on the bridge page: the bridge's list checked, rows, pause/resume (tested)
@@ -373,7 +373,11 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   come from Open Library's host, archive.org), on by default, at most 200 books a visit; the audiobooks view
   says so and turns it off. The sleep timer, resuming earlier, the way back, chapters and the next book of a
   series ran in the same setup with a moved clock; a second device only as a change written to the library, never
-  as two real devices. Two devices playing one book at once still overwrite each other's place. iOS ignores the volume a page sets, so
+  as two real devices. Two devices playing one book at once still overwrite each other's place. The dock's waiting
+  line (connecting, buffering, stalls) and the full-screen player were run in headless Chrome against a debug bridge
+  and a LibriVox torrent (1280 and 390 px; keys, a dialog above it, leaving full screen); the connecting words before a
+  file list arrives are unit-tested only, and real OS full screen was refused in headless Chrome, so only the in-page
+  view was seen. Opening another file pauses the one in the dock while it connects; Stop there brings it back paused. iOS ignores the volume a page sets, so
   there the timer stops without fading. A wrong match is possible when title and author agree; **edit** wins over author and year.
 * Audiobooks are told from music by names, tags and lengths only (`books.js`): a book of plainly named, untagged,
   unmeasured files looks like an album until the user says otherwise (**edit**). Chapter marks are read from
