@@ -94,14 +94,14 @@ main:focus, .theater:focus, .dlg:focus { outline: 0; }
    two slides would add up) */
 #view.enter > :is(.grid, .shelf:first-of-type) { animation: none; }
 #view.enter > .shelf:first-of-type > :not(.grid) { animation: enter var(--dur-2) var(--ease-out) backwards; }
-#view.enter > :is(.grid, .shelf:first-of-type > .grid) > .tile:nth-child(-n+24) { animation: enter var(--dur-2) var(--ease-out) backwards; animation-delay: 140ms; }
-#view.enter > :is(.grid, .shelf:first-of-type > .grid) > .tile:nth-child(1) { animation-delay: 0ms; }
-#view.enter > :is(.grid, .shelf:first-of-type > .grid) > .tile:nth-child(2) { animation-delay: 20ms; }
-#view.enter > :is(.grid, .shelf:first-of-type > .grid) > .tile:nth-child(3) { animation-delay: 40ms; }
-#view.enter > :is(.grid, .shelf:first-of-type > .grid) > .tile:nth-child(4) { animation-delay: 60ms; }
-#view.enter > :is(.grid, .shelf:first-of-type > .grid) > .tile:nth-child(5) { animation-delay: 80ms; }
-#view.enter > :is(.grid, .shelf:first-of-type > .grid) > .tile:nth-child(6) { animation-delay: 100ms; }
-#view.enter > :is(.grid, .shelf:first-of-type > .grid) > .tile:nth-child(7) { animation-delay: 120ms; }
+:is(#view.enter > .grid, #view.enter > .shelf:first-of-type > .grid) > .tile:nth-child(-n+24) { animation: enter var(--dur-2) var(--ease-out) backwards; animation-delay: 140ms; }
+:is(#view.enter > .grid, #view.enter > .shelf:first-of-type > .grid) > .tile:nth-child(1) { animation-delay: 0ms; }
+:is(#view.enter > .grid, #view.enter > .shelf:first-of-type > .grid) > .tile:nth-child(2) { animation-delay: 20ms; }
+:is(#view.enter > .grid, #view.enter > .shelf:first-of-type > .grid) > .tile:nth-child(3) { animation-delay: 40ms; }
+:is(#view.enter > .grid, #view.enter > .shelf:first-of-type > .grid) > .tile:nth-child(4) { animation-delay: 60ms; }
+:is(#view.enter > .grid, #view.enter > .shelf:first-of-type > .grid) > .tile:nth-child(5) { animation-delay: 80ms; }
+:is(#view.enter > .grid, #view.enter > .shelf:first-of-type > .grid) > .tile:nth-child(6) { animation-delay: 100ms; }
+:is(#view.enter > .grid, #view.enter > .shelf:first-of-type > .grid) > .tile:nth-child(7) { animation-delay: 120ms; }
 @keyframes enter { from { opacity: 0; transform: translateX(16px); } }
 
 /* type */
@@ -140,9 +140,11 @@ main:focus, .theater:focus, .dlg:focus { outline: 0; }
 
 /* one field look: filled, a hairline edge, a teal underline while typing */
 .omni input, .dlg .url, .qbox input, .field input, .field select, .subpivots select, .rate, .bin input {
-  height: var(--ctl-h); padding: 0 var(--s3); background: var(--raised); color: var(--text); border: 1px solid var(--line); border-radius: var(--r);
+  height: var(--ctl-h); padding: 0 var(--s3); background: var(--raised); color: var(--text); border: 1px solid var(--ctl); border-radius: var(--r);
   font: inherit; text-transform: none; transition: border-color var(--ease), box-shadow var(--ease); }
-:is(.omni input, .dlg .url, .qbox input, .field input, .field select, .subpivots select, .rate, .bin input):hover { border-color: var(--ctl); }
+:is(.omni input, .dlg .url, .qbox input, .field input, .field select, .subpivots select, .rate, .bin input):hover { border-color: var(--dim); }
+/* in a dialog (itself --raised) a field is sunk to --bg so it reads as a well, not a stripe */
+.dlg :is(.url, .field input, .field select, .bin input), .dlg .guide .code { background-color: var(--bg); }
 :is(.omni input, .dlg .url, .qbox input, .field input, .field select, .subpivots select, .rate, .bin input):focus-visible {
   outline: 2px solid var(--accent-hi); outline-offset: 0; border-color: transparent; box-shadow: inset 0 -2px 0 var(--accent); }
 :is(.omni input, .dlg .url, .qbox input, .field input, .bin input)::placeholder { color: var(--faint); }
@@ -197,7 +199,9 @@ main:focus, .theater:focus, .dlg:focus { outline: 0; }
 .badge, .chip { font-size: var(--t-micro); line-height: 1.3; font-weight: var(--w-bold); letter-spacing: .06em; text-transform: uppercase; }
 .chip { padding: 0 var(--s1); border-radius: var(--r); background: var(--raised); color: var(--dim); }
 .badge { position: absolute; left: var(--s2); top: var(--s2); padding: 2px 6px; border-radius: var(--r); background: var(--bg); color: var(--dim); }
-.empty { color: var(--dim); margin: 0; font-size: var(--t-lead); line-height: 1.45; max-width: 56ch; padding: var(--s6) 0; }
+.empty { color: var(--dim); margin: 0; }
+/* a whole view with nothing in it says so in a larger line; empties inside a section stay body size */
+#view > .empty { font-size: var(--t-lead); line-height: 1.45; max-width: 56ch; padding: var(--s6) 0; }
 
 /* catalog tiles: unwatched marker, resume bar */
 .tile .unw { position: absolute; top: var(--s2); right: var(--s2); width: 6px; height: 6px; background: var(--accent); }
@@ -513,6 +517,9 @@ body.has-dock .toasts { bottom: calc(var(--dockh) + var(--safe-b) + var(--s4)); 
 @media (max-width: 900px) {
   :root { --gutter: 24px; }
 }
+/* the narrowest phones (360 px): the dock's buttons sit edge to edge so the row fits */
+@media (max-width: 400px) { .dock .ctl { gap: 0; } }
+@media (max-width: 400px) and (pointer: fine) { .dock.book .ctl .ib { width: 40px; } }
 @media (max-width: 640px) {
   /* two rows: picture and title, then the buttons (44 px in a book, and on touch screens) */
   :root { --gutter: 16px; }
@@ -520,12 +527,10 @@ body.has-dock .toasts { bottom: calc(var(--dockh) + var(--safe-b) + var(--s4)); 
   .pivots { gap: var(--s5); }
   .dock { grid-template-columns: auto 1fr; }  .dock .ctl { grid-column: 1 / -1; justify-content: center; }
   body:has(.dock.book:not([hidden])) { --tap: 44px; }
+  .dock .rate { padding: 0 15px 0 var(--s1); background-position: right 7px center, right 2px center; }
   /* the header row: the search field takes the room left, the mode is its dot (its title says which) */
   .bar1 { gap: var(--s3); }
   .bar1 .spacer { display: none; }
-  .qbox { flex: 1 1 0; min-width: 0; margin-left: auto; }
-  .mode { font-size: 0; }
-  .mode .dot { margin-right: 0; }
   /* dialogs rise from the bottom edge as a sheet */
   .modal { place-items: end stretch; padding: var(--safe-t) 0 0; }
   .dlg { width: 100%; max-height: 88dvh; border-width: 1px 0 0; padding-bottom: calc(var(--s5) + var(--safe-b)); animation-name: sheet; }
@@ -538,17 +543,6 @@ body.has-dock .toasts { bottom: calc(var(--dockh) + var(--safe-b) + var(--s4)); 
   .askcard { border-width: 0 0 1px; }
   .askacts .btn { flex: 1; justify-content: center; }
   .askacts .link { margin: 0 0 0 var(--s2); }
-}
-
-/* touch screens: every control is at least 44 px; the seek bar gets a bigger thumb and a taller hit area */
-@media (pointer: coarse) {
-  :root { --tap: 44px; }
-  .btn, .ib, .textbtn, .ioparts .opt, .iomode label, .askacts .link { min-height: 44px; }
-  .ib { min-width: 44px; }
-  a.textbtn { display: inline-flex; align-items: center; }
-  input[type=range] { height: 28px; }
-  input[type=range]::-webkit-slider-thumb { width: 16px; height: 16px; margin-top: -7px; }
-  input[type=range]::-moz-range-thumb { width: 16px; height: 16px; }
 }
 
 /* Windows high contrast: marks drawn only as backgrounds would vanish */
@@ -566,6 +560,13 @@ body.has-dock .toasts { bottom: calc(var(--dockh) + var(--safe-b) + var(--s4)); 
 /* search: one field in the header, results grouped as the catalog groups them */
 .qbox { margin: 0; flex: 0 1 260px; min-width: 120px; }
 .qbox input { width: 100%; }
+/* phones (after the rule above, which it overrides): the field takes the room left; the mode is a dot in
+   a ring, a full-size target whose title and label still say which mode */
+@media (max-width: 640px) {
+  .qbox { flex: 1 1 0; min-width: 0; margin-left: auto; }
+  .mode { font-size: 0; min-width: var(--tap); min-height: var(--tap); justify-content: center; }
+  .mode .dot { margin-right: 0; box-shadow: 0 0 0 4px var(--bg), 0 0 0 5px var(--ctl); }
+}
 .qhint { margin: var(--s5) 0; color: var(--faint); font: var(--t-small)/1.6 var(--mono); white-space: pre-wrap; word-spacing: .2em; }
 .why { margin-top: 2px; color: var(--faint); font-size: var(--t-small); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tile .why { padding: 0 2px; }
@@ -625,7 +626,7 @@ body.has-dock .toasts { bottom: calc(var(--dockh) + var(--safe-b) + var(--s4)); 
 .pfacts dd { margin: 0; overflow-wrap: anywhere; }
 .pfail ul, .perrs { margin: var(--s2) 0; padding-left: var(--s5); }
 .speed { display: inline-flex; align-items: center; gap: var(--s2); color: var(--dim); font-size: var(--t-small); }
-.dock .rate, .speed .rate { color: var(--dim); }
+.dock .rate, .speed .rate { color: var(--dim); padding: 0 18px 0 var(--s2); background-position: right 9px center, right 4px center; }
 .pstack > .field { max-width: 360px; }
 .about .summary { white-space: pre-line; margin: 0 0 var(--s2); }
 .dock .tt a { color: inherit; text-decoration: none; }
@@ -676,7 +677,7 @@ body.has-dock .toasts { bottom: calc(var(--dockh) + var(--safe-b) + var(--s4)); 
 .bin input { width: 18ch; }
 .bin .unit { color: var(--faint); font-size: var(--t-small); text-transform: none; }
 .bin input::placeholder { color: var(--faint); }
-.bfield input[aria-invalid="true"] { border-color: var(--bad); }
+.bfield input[aria-invalid="true"], .bfield input[aria-invalid="true"]:hover { border-color: var(--bad); }
 @media (max-width: 640px) { .bfield .field { grid-template-columns: 1fr; gap: var(--s1); } .bsep { display: none; } }
 /* ---- backup: export and import the library (js/libfile.js, js/libplan.js) */
 .io { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--s7); align-items: start; margin-top: var(--s6); }
@@ -746,3 +747,20 @@ body.has-dock .toasts { bottom: calc(var(--dockh) + var(--safe-b) + var(--s4)); 
   .iodrop { min-height: 96px; }
 }
 .iosave .btn { text-transform: none; } /* the label is already lowercase; the size unit (MB) must stay as written */
+
+/* touch screens (last in the file, so it wins over the rules it overrides): every control is at least 44 px; the seek bar gets a bigger thumb and a taller hit area */
+@media (pointer: coarse) {
+  :root { --tap: 44px; }
+  .btn, .ib, .textbtn, .ioparts .opt, .iomode label, .askacts .link { min-height: 44px; }
+  .ib { min-width: 44px; }
+  /* the dock's row must fit 390 px: its buttons are 44 tall but keep their width */
+  .dock .ctl .ib { min-width: 0; }
+  .dock .ctl { min-width: 0; }
+  /* a tile's remove button stays small; its hit area is 44 px */
+  .tile .x { min-width: 0; min-height: 0; }
+  .tile .x::before { content: ""; position: absolute; inset: -4px; }
+  a.textbtn { display: inline-flex; align-items: center; }
+  input[type=range] { height: 28px; margin-block: -8px; } /* the hit area grows, the layout keeps 12 px */
+  input[type=range]::-webkit-slider-thumb { width: 16px; height: 16px; margin-top: -7px; }
+  input[type=range]::-moz-range-thumb { width: 16px; height: 16px; }
+}
