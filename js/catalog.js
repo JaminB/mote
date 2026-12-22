@@ -27,8 +27,10 @@ const unsureOf = list => list.some(x => x.m.override) ? [] : [...new Set(list.fl
 // opts.media(kind, item): the same for a movie, show or album (mediainfo.js).
 // opts.prefer(ref): true for a file the library holds (sources.js canAct): with other bridges' lists merged in,
 // the version of a movie, episode or book that is here comes first, so play, share, its picture and length are this one's.
+// opts.cover(h, i): true when that file's picture is its own cover, not a frame (library.js isCover).
 export function build (entries, opts = {}) {
   const prefer = opts.prefer || null
+  const cover = opts.cover || null
   const cat = { movies: [], shows: [], artists: [], albums: [], books: [], collections: [], others: [], byId: new Map(), byRef: new Map(), entries: new Map() }
   const movieGroups = new Map(); const showGroups = new Map(); const extras = []; const tracks = []; const chapters = []
   for (const e of entries || []) {
@@ -48,30 +50,46 @@ export function build (entries, opts = {}) {
     })
   }
   mergeUndated(movieGroups, list => slug(list[0].m.title))
-  for (const [id, list] of movieGroups) add(cat, 'movie', movie(id, list, prefer))
+  for (const [id, list] of movieGroups) add(cat, 'movie', movie(id, list, prefer, cover))
   mergeUndated(showGroups, list => slug(list[0].m.show))
-  for (const [id, list] of showGroups) add(cat, 'show', show(id, list, prefer))
+  for (const [id, list] of showGroups) add(cat, 'show', show(id, list, prefer, cover))
   for (const x of extras) attachExtra(cat, x)
-  music(cat, tracks, prefer)
+  music(cat, tracks, prefer, cover)
   books(cat, chapters, opts.info, prefer)
   collections(cat, movieGroups)
   art(cat)
-  // a looked-up cover only where neither the files nor the torrent have a picture
-  for (const b of cat.books) if (!b.th && b.info?.th) b.th = b.info.th
+  // a looked-up cover only where neither the files nor the torrent have a picture, unless the user chose it
+  for (const b of cat.books) {
+    const own = b.th
+    b.th = pictureOf('book', own, b.info, b)
+    if (b.info) b.pic = { own, looked: lookedPicture(b.info) }
+  }
   if (opts.media) lookedUp(cat, opts.media)
   return cat
 }
 
+// The first of these files ({ e, f, i }) with a picture, and whether that picture is the file's own cover.
+function ownPic (xs, cover) {
+  // a known cover before a frame, whichever part or file it belongs to
+  const x = xs.find(x => x?.f.th && cover?.(x.e.h, x.i)) || xs.find(x => x?.f.th)
+  return { th: x?.f.th, cover: !!x && !!cover?.(x.e.h, x.i) }
+}
+// The source an item's files chose (library.js setSource), the first that says one.
+const useOf = list => list.map(x => x.m.use).find(Boolean)
+
 /** The picture a lookup found (mediainfo.js): a small copy kept here, else a poster's checked address. */
 export const lookedPicture = info => info?.th || info?.poster || undefined
 /**
- * The picture a film, show or album shows. own: what the files or the torrent gave (an attached cover,
- * poster.jpg, or a frame captured while it played; they are not told apart in the library). A film or a
- * show shows its looked-up poster before any of those; an album keeps its own cover first.
+ * The picture a film, show, album or book shows. own: what the files or the torrent gave (an attached cover,
+ * poster.jpg, or a frame captured while it played). use: the user's choice ('own' | 'looked'), which wins.
+ * Without one, an album or a book keeps its own picture first; a film or a show its own only when it is known
+ * to be a cover (cover: library.js tc), else the looked-up poster goes before a frame.
  */
-export function pictureOf (kind, own, info) {
+export function pictureOf (kind, own, info, { use, cover } = {}) {
   const looked = lookedPicture(info)
-  return (kind === 'album' ? own || looked : looked || own) || undefined
+  if (use === 'looked') return looked || own || undefined
+  if (use === 'own' || cover || kind === 'album' || kind === 'book') return own || looked || undefined
+  return looked || own || undefined
 }
 /**
  * A "continue" tile's picture. file: the playing file's own picture (often a frame). An episode shows its
@@ -79,7 +97,9 @@ export function pictureOf (kind, own, info) {
  */
 export function deckPicture ({ file, item, show }) {
   const top = show || (item?.kind === 'movie' ? item : null)
-  return lookedPicture(top?.info) || file || item?.th || show?.th || undefined
+  // what the item's page shows (pictureOf decided it: its own cover may go before the poster)
+  const looked = lookedPicture(top?.info)
+  return (looked && (top.th || looked)) || file || item?.th || show?.th || undefined
 }
 
 /**
@@ -100,7 +120,9 @@ function lookedUp (cat, media) {
       if (!info) continue
       item.info = info
       const own = item.th
-      item.th = pictureOf(kind, own, info)
+      item.th = pictureOf(kind, own, info, item)
+      // both sides, for the choice between them (infosource.js sourceChoice)
+      item.pic = { own, looked: lookedPicture(info) }
       // its own picture stays known: drawn under a poster that is only an address, it shows when that cannot load
       if (own && own !== item.th) item.ownTh = own
     }
@@ -208,9 +230,10 @@ function mergeUndated (groups, base) {
 }
 const yearOf = list => list.map(x => x.m.type === 'movie' ? x.m.year : x.m.showYear).find(Boolean)
 
-function movie (id, list, prefer) {
+function movie (id, list, prefer, cover) {
   const rep = [...list].sort((a, b) => !!b.m.year - !!a.m.year || b.f.l - a.f.l)[0].m
   const vs = versions(list, prefer)
+  const pic = ownPic(vs.flatMap(v => v.parts).map(r => list.find(x => x.e.h === r.h && x.i === r.i)), cover)
   return {
     kind: 'movie',
     id,
@@ -222,7 +245,10 @@ function movie (id, list, prefer) {
     versions: vs,
     extras: [],
     refs: list.map(x => ({ h: x.e.h, i: x.i })),
-    th: vs.flatMap(v => v.parts).map(r => list.find(x => x.e.h === r.h && x.i === r.i).f.th).find(Boolean),
+    th: pic.th,
+    cover: pic.cover,
+    use: useOf(list),
+    yearSaid: list.some(x => x.m.yearSaid),
     added: minOf(list.map(x => x.e.added || 0)),
     dur: vs.map(v => v.dur).find(Boolean),
     collection: null,
@@ -242,13 +268,14 @@ function showKey (m, e) {
   return s ? s + (m.showYear ? '~' + m.showYear : '') : e.h
 }
 
-function show (id, list, prefer) {
+function show (id, list, prefer, cover) {
   const rep = list.find(x => x.m.show && x.m.showYear) || list.find(x => x.m.show) || list[0]
   const eps = new Map()
   for (const x of list) push(eps, x.m.date ? 'd' + x.m.date : x.m.season + '~' + x.m.episode, x)
   const episodes = [...eps].map(([k, xs]) => {
     const m = xs.find(x => x.m.epTitle)?.m || xs[0].m
     const vs = versions(xs, prefer)
+    const pic = ownPic(xs, cover)
     return {
       kind: 'episode',
       id: id + '/' + k,
@@ -261,7 +288,8 @@ function show (id, list, prefer) {
       title: m.epTitle,
       versions: vs,
       refs: xs.map(x => ({ h: x.e.h, i: x.i })),
-      th: xs.map(x => x.f.th).find(Boolean),
+      th: pic.th,
+      cover: pic.cover,
       added: minOf(xs.map(x => x.e.added || 0)),
       dur: vs.map(v => v.dur).find(Boolean),
       span: m.episodeEnd > m.episode ? m.episodeEnd - m.episode + 1 : 1,
@@ -283,7 +311,9 @@ function show (id, list, prefer) {
     absolute: episodes.every(ep => ep.abs != null),
     extras: [],
     refs: list.map(x => ({ h: x.e.h, i: x.i })),
-    th: episodes.map(ep => ep.th).find(Boolean),
+    th: (episodes.find(ep => ep.th && ep.cover) || episodes.find(ep => ep.th))?.th,
+    cover: episodes.some(ep => ep.th && ep.cover),
+    use: useOf(list),
     added: minOf(list.map(x => x.e.added || 0)),
     addedLatest: maxOf(list.map(x => x.e.added || 0)),
     lastPlayed: maxOf(episodes.map(ep => ep.lastPlayed)),
@@ -338,7 +368,7 @@ export const LOSSLESS = new Set(['FLAC', 'ALAC', 'WAV', 'APE', 'AIFF', 'AIF', 'W
 const LONG_TRACKS = 30 // more files than this on one disc ...
 const LONG_MEDIAN = 10 * 1024 * 1024 // ... each this large, or ...
 const LONG_SECONDS = 5 * 3600 // ... this long in all, by the tags: more like a book than an album
-function music (cat, tracks, prefer) {
+function music (cat, tracks, prefer, cover) {
   // Pass 1: one torrent's tracks of one album decide together whether it is a compilation
   // and whose album it is, so a guest artist on one track does not split the album.
   const folders = new Map()
@@ -377,6 +407,9 @@ function music (cat, tracks, prefer) {
       durEst: v.durEst,
       refs: list.map(x => ({ h: x.e.h, i: x.i })),
       th: list.map(x => x.f.th).find(Boolean),
+      cover: ownPic(list, cover).cover,
+      use: useOf(list),
+      yearSaid: list.some(x => x.m.yearSaid),
       added: minOf(list.map(x => x.e.added || 0)),
       ...play(list)
     }
@@ -511,6 +544,8 @@ function books (cat, chapters, lookup, prefer) {
     // names and tags give a recording's year; a book's is when it was first published. The user's word wins
     // (a bare override only says the book is fine as it is: what was looked up still counts)
     const said = shown.override && !shown.asIs
+    // the user's choice of source: what was looked up first ('looked'), or the files' own year too ('own')
+    const use = useOf(list)
     // why it may be filed wrongly (books.js UNSURE); a lookup that found its author settles that one
     const unsure = list.some(x => x.m.override) ? [] : (shown.unsure || []).filter(k => k !== 'no-author' || !info?.author)
     add(cat, 'book', {
@@ -518,11 +553,14 @@ function books (cat, chapters, lookup, prefer) {
       id,
       title: first('book'),
       sortTitle: sortTitle(first('book')),
-      author: first('author') || (!said && info?.author) || UNKNOWN_AUTHOR,
+      author: (use === 'looked' && !said && info?.author) || first('author') || (!said && info?.author) || UNKNOWN_AUTHOR,
       series: first('series'),
       seriesIndex: first('seriesIndex'),
       narrator: shown.narrator, // this recording's reader, never another's
-      year: said ? first('year') : info?.year ?? first('year'),
+      year: said ? first('year') : use === 'own' ? first('year') ?? info?.year : info?.year ?? first('year'),
+      // what the files themselves say, for the choice between them and a lookup (infosource.js sourceChoice)
+      ownFields: { author: first('author'), year: first('year') },
+      use,
       about: list.map(x => x.m.about).find(Boolean) || null,
       info,
       versions,

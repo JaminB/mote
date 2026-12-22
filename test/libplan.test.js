@@ -52,6 +52,11 @@ describe('mergeEntry', () => {
     const m = mergeEntry(ent(1, { u: 1, ov: { 0: { type: 'movie', title: 'L' }, 1: { type: 'extra' } }, pa: { 'a.b': { x: 1 }, 'c.d': { y: 1 } } }), ent(1, { u: 2, ov: { 0: { type: 'movie', title: 'F' } }, pa: { 'a.b': { x: 2 } } }))
     expect(m.ov).toEqual({ 0: { type: 'movie', title: 'F' }, 1: { type: 'extra' } })
     expect(m.pa).toEqual({ 'a.b': { x: 2 }, 'c.d': { y: 1 } })
+    // a source chosen on one side only is kept like any other edit
+    expect(mergeEntry(ent(1, { u: 1, ov: { 0: { use: 'looked' } } }), ent(1, { u: 2, ov: { 1: { type: 'extra' } } })).ov).toEqual({ 0: { use: 'looked' }, 1: { type: 'extra' } })
+    // the same file: the newer identify whole, the choice kept from the other side when it has none
+    expect(mergeEntry(ent(1, { u: 1, ov: { 0: { use: 'looked' } } }), ent(1, { u: 2, ov: { 0: { type: 'movie', title: 'T' } } })).ov).toEqual({ 0: { type: 'movie', title: 'T', use: 'looked' } })
+    expect(mergeEntry(ent(1, { u: 2, ov: { 0: { type: 'movie', use: 'own' } } }), ent(1, { u: 1, ov: { 0: { type: 'extra', title: 'X', use: 'looked' } } })).ov).toEqual({ 0: { type: 'movie', use: 'own' } })
   })
 
   it('keeps what two devices did: watched 0-2 on one, 3-4 and a resume point on 5 on the other', () => {

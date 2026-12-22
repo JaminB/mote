@@ -739,8 +739,10 @@ export function resolve (m, x, ov) {
 }
 
 export function applyOverride (m, ov) {
-  if (!ov || !OV_TYPES.includes(ov.type)) return m
-  const r = { ...m, type: ov.type, override: true }
+  // which side's picture and words go first (library.js setSource): a choice, not an identify
+  const base = ov?.use === 'own' || ov?.use === 'looked' ? { ...m, use: ov.use } : m
+  if (!ov || !OV_TYPES.includes(ov.type)) return base
+  const r = { ...base, type: ov.type, override: true }
   delete r.sample
   delete r.unsure // the user looked: whatever the indexer doubted is settled
   if (ov.type === 'movie') {
@@ -748,7 +750,7 @@ export function applyOverride (m, ov) {
     // a part given another title leaves the film it was joined to; parts renamed together stay one film
     if (ov.title && r.stack && slug(ov.title) !== slug(m.title)) r.stack = dirOf(r.stack) + '/' + slug(ov.title)
     if (ov.title) r.title = ov.title
-    if (ov.year) r.year = +ov.year
+    if (ov.year) { r.year = +ov.year; r.yearSaid = true } // typed by the user: a lookup's year never goes first
     if (ov.edition != null) r.edition = ov.edition || undefined
     r.label = r.year ? `${r.title} (${r.year})` : r.title
   } else if (ov.type === 'episode') {
@@ -765,7 +767,7 @@ export function applyOverride (m, ov) {
   } else if (ov.type === 'track') {
     if (ov.artist) { r.artist = ov.artist; r.albumArtist = ov.artist; delete r.comp }
     if (ov.album) r.album = ov.album
-    if (ov.year) r.year = +ov.year
+    if (ov.year) { r.year = +ov.year; r.yearSaid = true }
   } else if (ov.type === 'extra') r.extra = r.extra || 'other'
   return r
 }
@@ -843,6 +845,11 @@ export function artworkFor (files) {
   for (const [dir, list] of pics) {
     if (list.length !== 1 || list[0] < 0 || !audioDirs.has(dir) || out.some(a => a.dir === dir)) continue
     out.push({ i: list[0], dir, scope: dir === top ? 'entry' : 'folder', rank: ART_NAMES.length + 1 })
+  }
+  // a picture named after a video beside it ("First Light.jpg" by "First Light.mkv") is that film's
+  const videos = new Set(files.filter(f => kindOf(f.p) === 'video').map(f => dirOf(f.p) + '/' + stripExt(baseOf(f.p)).toLowerCase()))
+  for (const [dir, list] of pics) {
+    for (const i of list) if (i >= 0 && !out.some(a => a.i === i) && videos.has(dir + '/' + stripExt(baseOf(files[i].p)).toLowerCase())) out.push({ i, dir, scope: dir === top ? 'entry' : 'folder', rank: ART_NAMES.length + 1 })
   }
   return out.sort((a, b) => a.rank - b.rank || a.dir.length - b.dir.length).map(x => ({ i: x.i, dir: x.dir, scope: x.scope }))
 }

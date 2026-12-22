@@ -124,11 +124,51 @@ const dirOf = p => p.slice(0, Math.max(0, p.lastIndexOf('/')))
 const natural = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })
 
 /**
+ * May a cover read from a file (its tags, an attachment, a poster.jpg beside it) take this file's place for a
+ * picture? Yes when it has none, or only a frame captured while it played (or one of unknown origin); never over
+ * a cover it already has.
+ */
+export const takesCover = (hasPicture, isCover) => !hasPicture || !isCover
+
+const stem = p => p.slice(p.lastIndexOf('/') + 1).replace(/\.[^.]*$/, '').toLowerCase()
+/**
+ * Is a picture beside the media (art: { i, dir } of planTorrent's art) this file's own cover? Audio: the folder's
+ * album or book. Video: only when the picture is named after the file, or the folder holds one film or one show's
+ * episodes; a box set's picture beside several films is no film's cover (its origin is then unknown).
+ */
+// the video a picture is named after, in its folder ("First Light.jpg" beside "First Light.mkv"), or -1
+const namedVideo = (files, art) => {
+  const pic = files?.[art?.i]
+  if (!pic) return -1
+  return files.findIndex(x => x?.m?.kind === 'video' && dirOf(x.p) === art.dir && stem(x.p) === stem(pic.p))
+}
+/** May a picture beside the media fill this file's place when it has none? Not one named after another video. */
+export function sidecarFills (files, art, i) {
+  const named = namedVideo(files, art)
+  return named < 0 || named === i
+}
+export function sidecarCover (files, art, i) {
+  const f = files?.[i]; const pic = files?.[art?.i]
+  if (!f || !pic) return false
+  if (f.m?.kind !== 'video') return true
+  if (stem(pic.p) === stem(f.p)) return true
+  const named = namedVideo(files, art)
+  if (named >= 0) return named === i
+  // the films themselves: a sample or an extra beside one film does not make it two
+  const videos = files.filter(x => x?.m?.kind === 'video' && !x.m.sample && x.m.type !== 'extra' && dirOf(x.p) === art.dir)
+  if (videos.length === 1) return videos[0] === f
+  if (!videos.length) return false
+  const show = videos[0].m.show
+  return !!show && videos.every(x => x.m.type === 'episode' && x.m.show === show)
+}
+
+/**
  * What to read in one torrent, in order: { art: [{ i, dir, scope }] sidecar pictures, files: [i]
  * media files }. limit: media files this pass. The first file of every folder comes first (it gives
- * the folder its picture), the biggest video before anything else.
+ * the folder its picture), the biggest video before anything else. cover(i): the file's picture is
+ * already its own cover (library.js isCover); a sidecar is read for a file whose picture is not.
  */
-export function planTorrent (e, { limit = LIMITS.filesInPage } = {}) {
+export function planTorrent (e, { limit = LIMITS.filesInPage, cover = () => true } = {}) {
   const files = Array.isArray(e?.files) ? e.files : []
   const want = []
   files.forEach((f, i) => { if (f && needsPeek(f)) want.push({ i, f }) })
@@ -136,11 +176,11 @@ export function planTorrent (e, { limit = LIMITS.filesInPage } = {}) {
   const first = []; const rest = []; const dirs = new Set()
   for (const x of want) { const d = dirOf(x.f.p); if (dirs.has(d)) rest.push(x.i); else { dirs.add(d); first.push(x.i) } }
   const list = [...first, ...rest].slice(0, Math.max(0, limit))
-  // a sidecar is worth reading only for media that has no picture yet (or a torrent without one)
+  // a sidecar is worth reading only for media that has no cover yet (or a torrent without a picture)
   const dense = files.every(Boolean)
   const art = !dense
     ? []
-    : artworkFor(files).filter(a => (a.scope === 'entry' && !e.th) || files.some(f => isMedia(f) && !f.th && dirOf(f.p) === a.dir)).slice(0, LIMITS.sidecars)
+    : artworkFor(files).filter(a => (a.scope === 'entry' && !e.th) || files.some((f, i) => isMedia(f) && dirOf(f.p) === a.dir && (f.th ? takesCover(true, cover(i)) && sidecarCover(files, a, i) : sidecarFills(files, a, i)))).slice(0, LIMITS.sidecars)
   return { art, files: list }
 }
 

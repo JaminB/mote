@@ -278,6 +278,16 @@ describe('resolve / applyOverride', () => {
     expect(applyOverride(m, { type: 'nope' })).toBe(m)
     expect(applyOverride(m, null)).toBe(m)
   })
+  it('carries the source chosen (use) onto the file; alone it is no identify', () => {
+    const m = identify('First Light (1931).mkv', 2e9)
+    const chosen = applyOverride(m, { use: 'looked' })
+    expect(chosen).toMatchObject({ type: 'movie', title: 'First Light', use: 'looked' })
+    expect(chosen.override).toBeUndefined()
+    expect(applyOverride(m, { use: 'bogus' })).toBe(m)
+    expect(applyOverride(m, { type: 'movie', year: 1932, use: 'own' })).toMatchObject({ year: 1932, yearSaid: true, use: 'own', override: true })
+    expect(applyOverride(identify('Ada Wren/Salt Roads/01 - Tide.mp3', 5e6), { type: 'track', year: 2015 })).toMatchObject({ year: 2015, yearSaid: true })
+    expect(applyOverride(m, { type: 'movie' }).yearSaid).toBeUndefined()
+  })
 })
 
 describe('subtitles', () => {
@@ -341,6 +351,10 @@ describe('artworkFor', () => {
     for (const name of ['Spectrogram.png', 'spek.png', 'Screenshot 1.jpg', 'back.jpg', 'CD1.jpg', 'disc.png', 'tracklist.png', 'log.jpg'])
       expect(artworkFor([{ p: 'B/' + name, l: 9 }, { p: 'B/1.flac', l: 9 }])).toEqual([])
     expect(artworkFor([{ p: 'B/Discovery.jpg', l: 9 }, { p: 'B/1.flac', l: 9 }])).toEqual([{ i: 0, dir: 'B', scope: 'entry' }])
+  })
+  it('takes a picture named after a video beside it ("First Light.jpg" by "First Light.mkv")', () => {
+    expect(artworkFor([{ p: 'F/First Light.mkv', l: 9 }, { p: 'F/Second.mkv', l: 9 }, { p: 'F/first light.JPG', l: 9 }, { p: 'F/still.jpg', l: 9 }])).toEqual([{ i: 2, dir: 'F', scope: 'entry' }])
+    expect(artworkFor([{ p: 'F/First Light.mkv', l: 9 }, { p: 'F/Other.jpg', l: 9 }])).toEqual([])
   })
   it('handles root files and empty lists', () => {
     expect(artworkFor([{ p: 'folder.jpg', l: 5 }])).toEqual([{ i: 0, dir: '', scope: 'entry' }])

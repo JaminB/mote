@@ -3,7 +3,7 @@ import * as lib from './library.js'
 import { parseMagnet, buildMagnet, decodeShare, decodeLink, makeShareUrl, DEFAULT_WS_TRACKERS } from './codec.js'
 import { kindOf } from './infer.js'
 import { readTags, thumbnail, readRange, fileReader, ShortRead } from './tags.js'
-import { LIMITS, PeekLimit, meter, metered, imageType, needsPeek, wantsPeek, planTorrent, learnedFrom, createPeekQueue, holdReason, deferred } from './peek.js'
+import { LIMITS, PeekLimit, meter, metered, imageType, needsPeek, wantsPeek, planTorrent, learnedFrom, createPeekQueue, holdReason, deferred, takesCover, sidecarCover, sidecarFills } from './peek.js'
 import { checkSnapshot, blocked as dlBlocked, heldFor, panelModel, actionOf } from './downloads.js'
 import { tileShape, gridShape, shapeClass, fmtLength, madeCover, wantsMadeCover } from './format.js'
 import { $, h, icon, fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtRemaining, plural, tileTone, toast, say, modal, trapFocus, scrollEdges, sidewaysWheel } from './ui.js'
@@ -45,8 +45,9 @@ import {
   movieLine, movieTileLine, versionLine, episodeCode, episodeTitle, seasonLabel, showLine, showTileLine, defaultSeason, deckLine,
   albumLine, trackArtist, subLabel, listState, EXTRA_LABEL, SORT_LABEL,
   bookLine, bookTileLine, seriesLine, heardLine, recordingLine, playingLine, unsureWords,
-  watchedLine, watchedShare, resumeLine, discLabel, albumVersionLine, tileYear, missingHeading
+  watchedLine, watchedShare, resumeLine, discLabel, albumVersionLine, tileYear, missingHeading, lineItem
 } from './labels.js'
+import { lookupModel, missingLine, missingTab, lookAllLabel, stateWords as infoWords, againToast, bookSummary } from './infosource.js'
 import { pivotRow, subnavFor, appsModel, appsLanding, scopeModel, scopeApplies, scopeNotice, missingModel, placeRows, rovingIndex, NAV_TEXT } from './nav.js'
 import { needLook as needLookMedia, lookLine, asIs, asBook, albumFields, trackOverride } from './review.js'
 import { upNext, upNextLine, startCountdown, cancelCountdown, countdown, resumeAt } from './watching.js'
@@ -448,7 +449,7 @@ async function peekPass (t) {
   if (t.destroyed || (t.numPeers === 0 && !bridge)) throw new ShortRead(1, 0)
   const e = await lib.loadDetail(hash)
   if (!e?.files) return
-  const plan = planTorrent(e, { limit: open() ? LIMITS.filesOpen : bridge ? LIMITS.filesBridge : LIMITS.filesInPage })
+  const plan = planTorrent(e, { limit: open() ? LIMITS.filesOpen : bridge ? LIMITS.filesBridge : LIMITS.filesInPage, cover: i => lib.isCover(hash, i) })
   const tm = peekVisit.child(LIMITS.torrentBytes, 'torrent')
   const torrent = { meter: tm, pieceLength: bridge ? 0 : t.pieceLength, seen: new Set() }
   const readerOf = i => metered(fileReader(t.files[i], LIMITS.readMs), { length: t.files[i].length, offset: bridge ? 0 : t.files[i].offset }, torrent)
@@ -468,7 +469,12 @@ async function peekPass (t) {
       peekStats.pictures++
       const cur = lib.get(hash)
       if (a.scope === 'entry' && !cur?.th) lib.setThumb(hash, null, th)
-      cur?.files?.forEach((x, i) => { if ((x.m.kind === 'audio' || x.m.kind === 'video') && !x.th && dirOf(x.p) === a.dir) lib.setThumb(hash, i, th) })
+      // a cover: it takes the place of a frame captured while the file played, never of another cover. A picture
+      // that is no one file's cover (a box set's beside several films) only fills a file without a picture.
+      cur?.files?.forEach((x, i) => {
+        if ((x.m.kind !== 'audio' && x.m.kind !== 'video') || dirOf(x.p) !== a.dir) return
+        if (sidecarCover(cur.files, a, i)) { if (takesCover(!!x.th, lib.isCover(hash, i))) lib.setThumb(hash, i, th, { cover: true }) } else if (!x.th && sidecarFills(cur.files, a, i)) lib.setThumb(hash, i, th)
+      })
     }
     for (const i of plan.files) {
       if (t.destroyed) return
@@ -497,11 +503,11 @@ async function peekFile (t, i, read) {
   if (!f) return
   peekStats.files++
   lib.learn(hash, i, learnedFrom(r, f.m, f.p))
-  if (!r?.picture || f.th) return
+  if (!r?.picture || !takesCover(!!f.th, lib.isCover(hash, i))) return
   const bytes = new Uint8Array(await r.picture.arrayBuffer())
   const type = imageType(bytes)
   const th = type ? await thumbnail(new Blob([bytes], { type }), 240, 0.75) : null
-  if (th) { peekStats.pictures++; lib.setThumb(hash, i, th) }
+  if (th) { peekStats.pictures++; lib.setThumb(hash, i, th, { cover: true }) }
 }
 
 // The background: every torrent in the library that still has something to read, best first. It
@@ -812,11 +818,13 @@ const BI = { info: null, rev: 0, timer: null, drawn: 0 } // what was looked up a
 // ... and about films, shows and albums (mediainfo.js); pics: the pictures that came from there, drawn whole
 // (shownPics: the same for the merged catalog the views draw)
 const MI = { info: null, rev: 0, timer: null, drawn: 0, pics: new Set(), shownPics: new Set(), wholePics: new Set() }
+// a file's picture that is its own cover (not a frame): a film or a show shows it before a poster (catalog.js pictureOf)
+const isCoverHere = (hh, i) => lib.isCover(hh, i)
 // The library's own catalog: playback, edits, lookups and the peek queue use only this one.
 function localCat () {
   const rev = lib.revision() + ':' + PL.rev + ':' + BI.rev + ':' + MI.rev
   if (catalogRev !== rev) {
-    catalog = buildCatalog(lib.all(), { skip: claimSkip(), info: id => BI.info?.get(id), media: (kind, item) => shownInfo(MI.info?.get(kind, item), mediaOn()) })
+    catalog = buildCatalog(lib.all(), { skip: claimSkip(), info: id => BI.info?.get(id), media: (kind, item) => shownInfo(MI.info?.get(kind, item), mediaOn()), cover: isCoverHere })
     catalogRev = rev
     MI.pics = lookedPictures(catalog)
   }
@@ -833,7 +841,7 @@ function cat () {
   const rev = SRC.key + ':' + PL.rev + ':' + BI.rev + ':' + MI.rev
   // looked-up records are drawn on merged items too (display only); only the library's own items are ever asked about
   if (shownRev !== rev) {
-    shownCat = buildCatalog(m.entries, { skip: claimSkip(), info: id => BI.info?.get(id), media: (kind, item) => shownInfo(MI.info?.get(kind, item), mediaOn()), prefer: r => canAct(m.origin, r.h) })
+    shownCat = buildCatalog(m.entries, { skip: claimSkip(), info: id => BI.info?.get(id), media: (kind, item) => shownInfo(MI.info?.get(kind, item), mediaOn()), cover: isCoverHere, prefer: r => canAct(m.origin, r.h) })
     shownRev = rev
     MI.shownPics = lookedPictures(shownCat)
   }
@@ -852,7 +860,7 @@ function wholeCat () {
   const rev = listsKey() + ':' + SRC.loud + ':' + SRC.seen + ':' + PL.rev + ':' + BI.rev + ':' + MI.rev
   if (wholeRev !== rev) {
     const m = mergeSources({ local: lib.all(), ...sourcesOf(), filter: ALL })
-    wholeC = m.origin ? buildCatalog(m.entries, { skip: claimSkip(), info: id => BI.info?.get(id), media: (kind, item) => shownInfo(MI.info?.get(kind, item), mediaOn()), prefer: r => canAct(m.origin, r.h) }) : localCat()
+    wholeC = m.origin ? buildCatalog(m.entries, { skip: claimSkip(), info: id => BI.info?.get(id), media: (kind, item) => shownInfo(MI.info?.get(kind, item), mediaOn()), cover: isCoverHere, prefer: r => canAct(m.origin, r.h) }) : localCat()
     wholeRev = rev
     MI.wholePics = m.origin ? lookedPictures(wholeC) : MI.pics
   }
@@ -1518,10 +1526,12 @@ function listNav (viewName, st, labels) {
 function moviesView (c, query) {
   const st = listState('movies', query)
   const look = mediaLook('movies')
-  // collections, other videos and needs a look only appear as tabs when there is something in them
-  const tabs = st.tabs.filter(t => t === st.tab || (t === 'collections' ? c.collections.length : t === 'other' ? c.others.length : t === 'look' ? look.length : true))
-  listNav('movies', { ...st, tabs, sorts: st.tab === 'look' ? [] : st.sorts }, { other: 'other videos', look: lookTab(look) })
+  const nf = noDetails('movies')
+  // collections, other videos, needs a look and no details only appear as tabs when there is something in them
+  const tabs = st.tabs.filter(t => t === st.tab || (t === 'collections' ? c.collections.length : t === 'other' ? c.others.length : t === 'look' ? look.length : t === 'nf' ? nf.length : true))
+  listNav('movies', { ...st, tabs, sorts: st.tab === 'look' || st.tab === 'nf' ? [] : st.sorts }, { other: 'other videos', look: lookTab(look), nf: missingTab(nf.length) })
   if (st.tab === 'look') return lookList(look)
+  if (st.tab === 'nf') return noDetailsList('movies', nf)
   if (st.tab === 'collections') {
     const list = sortItems(c.collections, st.sort === 'year' ? 'title' : st.sort)
     return [heading('collections', list.length), list.length
@@ -1533,7 +1543,7 @@ function moviesView (c, query) {
     return [heading('other videos', list.length), list.length ? h('div', { class: 'list' }, list.map(otherRow)) : empty('No other videos.')]
   }
   const list = sortItems(filterItems(c.movies, { unwatched: st.tab === 'unwatched' }), st.sort)
-  return [heading(st.tab === 'unwatched' ? 'unwatched' : 'movies', list.length), st.tab === 'all' && lookNote('movies', look), list.length ? h('div', { class: 'grid pt' }, list.map(movieTile)) : empty('No movies.'), mediaFooter()]
+  return [heading(st.tab === 'unwatched' ? 'unwatched' : 'movies', list.length), st.tab === 'all' && lookNote('movies', look), st.tab === 'all' && missingNote('movies', nf), list.length ? h('div', { class: 'grid pt' }, list.map(movieTile)) : empty('No movies.'), mediaFooter()]
 }
 
 /* ---- needs a look: films, shows and albums the indexer was unsure of (review.js) ---- */
@@ -1587,7 +1597,8 @@ function identifyGroup (item, then) {
     onsubmit: ev => {
       ev.preventDefault()
       const d = Object.fromEntries(new FormData(ev.target))
-      lib.setOverrides(item.refs, movie ? { type: 'movie', title: d.title.trim(), year: num(d.year) } : { type: 'episode', show: d.show.trim() })
+      if (movie) lib.setOverrides(item.refs, { type: 'movie', title: d.title.trim(), year: num(d.year) })
+      else lib.setShow(item.refs, d.show.trim()) // the episodes' own season and number stay
       close()
       toast('Saved')
       then?.()
@@ -1640,11 +1651,12 @@ function movieView (c, id) {
       h('div', { class: 'dmain' },
         h('h1', { class: 'display' }, mv.title),
         mv.edition && h('p', { class: 'edition' }, mv.edition),
-        h('p', { class: 'small' }, movieLine(mv)),
+        h('p', { class: 'small' }, movieLine(lineItem(mv))),
         mediaAbout('movie', mv),
         ...movieState(mv),
-        mv.about?.genres && h('p', { class: 'small' }, mv.about.genres.slice(0, 5).join(', ')),
-        mv.about?.summary && h('p', { class: 'summary' }, mv.about.summary),
+        // a source's words, unless what was looked up goes first (mediaAbout shows them then, after its own)
+        ownWords(mv) && mv.about?.genres && h('p', { class: 'small' }, mv.about.genres.slice(0, 5).join(', ')),
+        ownWords(mv) && mv.about?.summary && h('p', { class: 'summary' }, mv.about.summary),
         h('div', { class: 'actions' },
           h('button', { class: 'btn', type: 'button', data: { k: 'play' }, onclick: () => playRef(first, { fromStart: true }) }, [icon('play'), 'play']),
           resume && h('button', { class: 'btn sec', type: 'button', data: { k: 'resume' }, onclick: () => playRef(p.ref) }, 'resume ' + fmtTime(p.t)),
@@ -1728,11 +1740,13 @@ function collectionView (c, id) {
 function showsView (c, query) {
   const st = listState('shows', query)
   const look = mediaLook('shows')
-  const tabs = st.tabs.filter(t => t === st.tab || t !== 'look' || look.length)
-  listNav('shows', { ...st, tabs, sorts: st.tab === 'look' ? [] : st.sorts }, { look: lookTab(look) })
+  const nf = noDetails('shows')
+  const tabs = st.tabs.filter(t => t === st.tab || (t === 'look' ? look.length : t === 'nf' ? nf.length : true))
+  listNav('shows', { ...st, tabs, sorts: st.tab === 'look' || st.tab === 'nf' ? [] : st.sorts }, { look: lookTab(look), nf: missingTab(nf.length) })
   if (st.tab === 'look') return lookList(look)
+  if (st.tab === 'nf') return noDetailsList('shows', nf)
   const list = sortItems(filterItems(c.shows, { unwatched: st.tab === 'unwatched' }), st.sort)
-  return [heading(st.tab === 'unwatched' ? 'unwatched' : 'shows', list.length), st.tab === 'all' && lookNote('shows', look), list.length ? h('div', { class: 'grid pt' }, list.map(showTile)) : empty('No shows.'), mediaFooter()]
+  return [heading(st.tab === 'unwatched' ? 'unwatched' : 'shows', list.length), st.tab === 'all' && lookNote('shows', look), st.tab === 'all' && missingNote('shows', nf), list.length ? h('div', { class: 'grid pt' }, list.map(showTile)) : empty('No shows.'), mediaFooter()]
 }
 
 function showView (c, id, season) {
@@ -1755,7 +1769,7 @@ function showView (c, id, season) {
       dartOf({ th: s.th, own: s.ownTh, seed: s.id, title: s.title, year: tileYear(s), kind: 'show' }),
       h('div', { class: 'dmain' },
         h('h1', { class: 'display' }, s.title),
-        h('p', { class: 'small' }, showLine(s) + (own.counts.unwatched && !own.watched ? ` · ${own.counts.unwatched} unwatched` : '')),
+        h('p', { class: 'small' }, showLine(lineItem(s)) + (own.counts.unwatched && !own.watched ? ` · ${own.counts.unwatched} unwatched` : '')),
         mediaAbout('show', s),
         ...showState(own),
         h('div', { class: 'actions' },
@@ -1815,15 +1829,17 @@ function episodeRow (s, ep) {
 function musicView (c, query) {
   const st = listState('music', query)
   const look = mediaLook('music')
-  const tabs = st.tabs.filter(t => t === st.tab || t !== 'look' || look.length)
-  listNav('music', { ...st, tabs, sorts: st.tab === 'look' ? [] : st.sorts }, { look: lookTab(look) })
+  const nf = noDetails('music')
+  const tabs = st.tabs.filter(t => t === st.tab || (t === 'look' ? look.length : t === 'nf' ? nf.length : true))
+  listNav('music', { ...st, tabs, sorts: st.tab === 'look' || st.tab === 'nf' ? [] : st.sorts }, { look: lookTab(look), nf: missingTab(nf.length) })
   if (st.tab === 'look') return lookList(look)
+  if (st.tab === 'nf') return noDetailsList('music', nf)
   if (st.tab === 'albums') {
     const list = sortItems(c.albums, st.sort)
-    return [heading('albums', list.length), lookNote('music', look), list.length ? h('div', { class: 'grid sq' }, list.map(al => albumTile(al))) : empty('No music.'), mediaFooter()]
+    return [heading('albums', list.length), lookNote('music', look), missingNote('music', nf), list.length ? h('div', { class: 'grid sq' }, list.map(al => albumTile(al))) : empty('No music.'), mediaFooter()]
   }
   const list = sortItems(c.artists, st.sort === 'year' ? 'title' : st.sort)
-  return [heading('artists', list.length), lookNote('music', look), list.length ? h('div', { class: 'grid sq' }, list.map(artistTile)) : empty('No music.'), mediaFooter()]
+  return [heading('artists', list.length), lookNote('music', look), missingNote('music', nf), list.length ? h('div', { class: 'grid sq' }, list.map(artistTile)) : empty('No music.'), mediaFooter()]
 }
 
 function artistView (c, id) {
@@ -1851,7 +1867,7 @@ function albumView (c, id) {
       dartOf({ th: al.th, seed: al.id, title: al.title, year: al.year, kind: 'album' }),
       h('div', { class: 'dmain' },
         h('h1', { class: 'display' }, al.title),
-        h('p', { class: 'small' }, albumLine(al)),
+        h('p', { class: 'small' }, albumLine(lineItem(al))),
         mediaAbout('album', al),
         h('div', { class: 'actions' },
           first && h('button', { class: 'btn', type: 'button', data: { k: 'play' }, onclick: () => playRef(first, { fromStart: true }) }, [icon('play'), 'play']),
@@ -1889,9 +1905,11 @@ function booksView (c, query) {
   const st = listState('audiobooks', query)
   // the library's own books (one only another bridge has cannot be edited), and none while another bridge's are shown
   const look = remoteFilter() ? [] : needLook(localCat().books)
-  const tabs = st.tabs.filter(t => t === st.tab || (t === 'series' ? c.books.some(b => b.series) : t === 'look' ? look.length : true))
-  const grouped = st.tab === 'authors' || st.tab === 'series' || st.tab === 'look' // in order already: nothing to sort by
-  listNav('audiobooks', { ...st, tabs, sorts: grouped ? [] : st.sorts }, { look: look.length ? 'needs a look · ' + look.length : 'needs a look' })
+  const nf = noDetails('audiobooks')
+  const tabs = st.tabs.filter(t => t === st.tab || (t === 'series' ? c.books.some(b => b.series) : t === 'look' ? look.length : t === 'nf' ? nf.length : true))
+  const grouped = st.tab === 'authors' || st.tab === 'series' || st.tab === 'look' || st.tab === 'nf' // in order already: nothing to sort by
+  listNav('audiobooks', { ...st, tabs, sorts: grouped ? [] : st.sorts }, { look: look.length ? 'needs a look · ' + look.length : 'needs a look', nf: missingTab(nf.length) })
+  if (st.tab === 'nf') return noDetailsList('audiobooks', nf)
   if (st.tab === 'look') {
     return [h('div', { class: 'sec-h' }, h('h2', { tabindex: '-1', id: 'look-h', data: { k: 'look-h' } }, 'needs a look'), look.length > 0 && h('span', { class: 'n' }, look.length)),
       look.length ? h('div', { class: 'rows' }, look.map((b, n) => lookRow(b, look[n + 1] || look[n - 1]))) : empty('Nothing needs a look.')]
@@ -1908,6 +1926,7 @@ function booksView (c, query) {
     heading('audiobooks', list.length),
     st.tab === 'all' && look.length > 0 && h('p', { class: 'quietline' }, (look.length === 1 ? '1 book may be filed wrongly. ' : look.length + ' books may be filed wrongly. '),
       h('a', { class: 'link', href: href.list('audiobooks', { f: 'look' }) }, 'have a look')),
+    st.tab === 'all' && missingNote('audiobooks', nf),
     list.length ? grid(list) : empty('Every book is finished.'),
     h('footer', { class: 'fine' }, (infoOn() ? INFO_TEXT.on : INFO_TEXT.off) + ' ',
       h('button', { class: 'link', type: 'button', data: { k: 'bookinfo' }, onclick: () => { lib.setPref('bookinfo', infoOn() ? 0 : null); wantInfo(); refreshSection(true) } }, infoOn() ? 'turn off' : 'turn on'))
@@ -1920,8 +1939,7 @@ function bookView (c, id) {
   if (itemOrigin(b, merged().origin).here) BI.info?.first(b.id) // a book only another bridge has is never looked up
   const p = b.progress
   const heard = heardLine(b)
-  const summary = b.about?.summary || b.info?.summary
-  const from = !b.about?.summary && b.info
+  const { summary } = bookSummary(b)
   const going = p.started && !p.finished
   const here = inDock(b)
   const place = resumePlace(b.chapters)
@@ -1937,6 +1955,7 @@ function bookView (c, id) {
         b.series && h('p', { class: 'edition' }, seriesLine(b)),
         h('p', { class: 'small' }, bookLine(b)),
         heard && h('p', { class: 'small' }, heard),
+        ...lookupLines('book', b, b.info ? (b.info.from === 'apple' ? 'from Apple Books' : 'from Open Library') : ''),
         going && h('div', { class: 'meter', 'aria-hidden': 'true' }, h('i', { style: { width: (p.done * 100).toFixed(1) + '%' } })),
         h('div', { class: 'actions' },
           here && dockOn()
@@ -1952,8 +1971,8 @@ function bookView (c, id) {
           h('label', { class: 'speed' }, 'speed ', h('select', { class: 'rate', 'aria-label': 'Audiobook speed', data: { k: 'speed' }, onchange: ev => setBookRate(+ev.target.value) },
             rateChoices(bookRate(), BOOK_RATES).map(r => h('option', { value: String(r), selected: r === bookRate() || null }, r + '×'))))))),
     next && h('p', { class: 'nextin' }, 'next in ' + b.series + ': ', h('a', { class: 'link', href: href.book(next.id) }, next.title), ' · book ' + next.seriesIndex),
-    summary && h('section', { class: 'dsec about' }, h('h2', {}, 'summary'), h('p', { class: 'summary' }, summary),
-      from && h('p', { class: 'small' }, 'from ', from.from === 'apple' ? 'Apple Books' : h('a', { class: 'link', href: from.page, target: '_blank', rel: 'noopener noreferrer' }, 'Open Library'))),
+    // where it came from is said once, under the title (lookupLines)
+    summary && h('section', { class: 'dsec about' }, h('h2', {}, 'summary'), h('p', { class: 'summary' }, summary)),
     // the pieces a book came in are files, and stay in the files view; only chapters with names are listed
     b.marks.length > 1 && h('section', { class: 'dsec' }, h('details', { class: 'chaps', open: openChapters.has(b.id), ontoggle: ev => { ev.target.open ? openChapters.add(b.id) : openChapters.delete(b.id) } },
       h('summary', { data: { k: 'chapters' } }, plural(b.marks.length, 'chapter')), h('div', { class: 'list' }, b.marks.map((m, n) => markRow(b, b, n, cur))))),
@@ -2004,7 +2023,7 @@ function recordingRow (v) {
 // the other books of the same torrent that had the same wrong one (books.js sameAuthorBooks).
 // stay: keep this screen (the needs-a-look list) and call then() once saved, instead of going to the book's page.
 function identifyAudio (refs, cur, book = null, { stay = false, then = null } = {}) {
-  const own = refs.some(r => lib.get(r.h)?.ov?.[r.i])
+  const own = refs.some(r => lib.get(r.h)?.ov?.[r.i]?.type) // a source choice alone is no edit
   const field = (label, name, value, attrs = {}) => h('label', { class: 'field' }, h('span', {}, label), h('input', { name, value: value ?? '', autocomplete: 'off', ...attrs }))
   const type = h('select', { name: 'type' }, [['track', 'music'], ['chapter', 'audiobook']].map(([v, t]) => h('option', { value: v, selected: v === cur.type }, t)))
   const box = h('div', { class: 'fields' },
@@ -2060,7 +2079,7 @@ function identifyAudio (refs, cur, book = null, { stay = false, then = null } = 
 
 const ID_TYPES = ['movie', 'episode', 'extra', 'other']
 // parts: a film's other parts, which a new title or year must follow so the film stays one
-function identify (ref, parts = null) {
+function identify (ref, parts = null, then = null) {
   const e = lib.get(ref.h); const f = e?.files?.[ref.i]
   if (!f) return
   const m = f.m; const ov = e.ov?.[ref.i] || {}
@@ -2083,6 +2102,7 @@ function identify (ref, parts = null) {
       if (d.type === 'movie' && parts?.length > 1) lib.setOverrides(parts, ov); else lib.setOverride(ref.h, ref.i, ov)
       close()
       toast('Saved')
+      then?.()
     }
   },
   h('label', { class: 'field' }, h('span', {}, 'type'), type), movieBox, epBox,
@@ -4134,7 +4154,8 @@ async function startBookInfo (backend) {
     },
     store: backend && { get: at('get'), put: at('put'), del: at('del'), keys: at('keys') },
     enabled: () => infoOn() && navigator.onLine,
-    onChange: infoArrived
+    onChange: infoArrived,
+    onSettle: id => lookupSettled('book', id)
   })
   await BI.info.load()
   BI.rev++
@@ -4175,7 +4196,8 @@ async function startMediaInfo (backend) {
     },
     store: backend && { get: at('get'), put: at('put'), del: at('del'), keys: at('keys') },
     enabled: () => mediaOn() && navigator.onLine,
-    onChange: mediaArrived
+    onChange: mediaArrived,
+    onSettle: lookupSettled
   })
   await MI.info.load()
   MI.rev++
@@ -4187,6 +4209,18 @@ function mediaArrived (kind, id) {
   if (r.view === kind ? r.id !== id : !['home', 'movies', 'collection', 'shows', 'music', 'artist'].includes(r.view)) return
   clearTimeout(refreshTimer)
   refreshTimer = setTimeout(() => { MI.drawn = Date.now(); refreshSection() }, r.view === kind ? 100 : Math.max(300, MI.drawn + 5000 - Date.now()))
+}
+// An item asked about settled (found, nobody knew it, or it failed): its page and the no details list say so now.
+// A list view of that kind counts its items without details: redrawn too, every few seconds at most, as for a record found.
+function lookupSettled (kind, id) {
+  const r = parseRoute(location.hash)
+  const page = r.view === kind && r.id === id
+  const list = VIEW_KIND[r.view] === kind
+  if (!page && !list) return
+  if (kind === 'book') BI.rev++; else MI.rev++
+  const at = kind === 'book' ? BI : MI
+  clearTimeout(refreshTimer)
+  refreshTimer = setTimeout(() => { at.drawn = Date.now(); refreshSection() }, page || r.query?.f === 'nf' ? 100 : Math.max(300, at.drawn + 5000 - Date.now()))
 }
 function wantMedia () {
   if (MI.timer || !MI.info || !mediaOn()) return
@@ -4201,11 +4235,108 @@ function wantMedia () {
   }, 3000)
 }
 // The detail page's part: what the files did not say, the summary, and where it came from.
+// The credit goes into the line of where its lookup stands, when the page has one (lookupLines).
 function mediaAbout (kind, item) {
   MI.info?.first(kind, item.id)
   const a = aboutItem(kind, item)
-  if (!a) return null
-  return [a.line && h('p', { class: 'small' }, a.line), a.summary && h('p', { class: 'summary looked' }, a.summary), a.credit && h('p', { class: 'small credit' }, a.credit)].map(x => x || null)
+  const lines = lookupLines(kind, item, a?.credit || '')
+  if (!a) return lines
+  return [a.line && h('p', { class: 'small' }, a.line), a.summary && h('p', { class: 'summary looked' }, a.summary),
+    ...(lines.length ? lines : [a.credit && h('p', { class: 'small credit' }, a.credit)])].map(x => x || null)
+}
+// Does the page show the item's own words (a source's genres and summary) itself? Not when what was looked up goes first.
+const ownWords = item => aboutItem('movie', item)?.own !== false
+
+/* ---- no details: asking again, and which side an item's details come from (infosource.js) ---- */
+
+const VIEW_KIND = { movies: 'movie', shows: 'show', music: 'album', audiobooks: 'book' }
+const lookupOf = kind => kind === 'book' ? (infoOn() ? BI.info : null) : (mediaOn() ? MI.info : null)
+const stateOf = (kind, item) => kind === 'book' ? BI.info.state(item, { unknownAuthor: UNKNOWN_AUTHOR }) : MI.info.state(kind, item)
+// The library's own items (another bridge's are never asked about) of a list view that lack what a lookup could
+// give them; none while lookups are off or a linked library is the scope.
+function noDetails (viewName) {
+  const kind = VIEW_KIND[viewName]
+  const svc = lookupOf(kind)
+  if (!svc || remoteFilter()) return []
+  if (kind === 'book') return svc.missing(localCat().books.filter(b => b.refs.some(r => lib.has(r.h))), { unknownAuthor: UNKNOWN_AUTHOR })
+  return svc.missing(kind, lookupLists(localCat(), hh => lib.has(hh))[kind])
+}
+const missingNote = (viewName, nf) => nf.length > 0 && h('p', { class: 'quietline' }, missingLine(viewName, nf.length) + ' ',
+  h('a', { class: 'link', href: href.list(viewName, { f: 'nf' }) }, 'have a look'))
+function noDetailsList (viewName, list) {
+  const kind = VIEW_KIND[viewName]
+  const svc = lookupOf(kind)
+  const waiting = kind === 'book' ? svc?.forced() || 0 : svc?.forced(kind) || 0
+  return [
+    h('div', { class: 'sec-h' }, h('h2', { tabindex: '-1', id: 'nf-h', data: { k: 'nf-h' } }, 'no details'), list.length > 0 && h('span', { class: 'n' }, list.length),
+      list.length > 0 && h('button', { class: 'btn sec sm', type: 'button', data: { k: 'look-all' }, disabled: waiting > 0 || null, onclick: () => lookAgain(kind, list, true) }, lookAllLabel(waiting))),
+    list.length ? h('div', { class: 'rows' }, list.map((x, n) => noDetailsRow(kind, x, list[n + 1] || list[n - 1]))) : empty('Nothing lacks its details.')]
+}
+// One item without its details: what happened, ask again, or edit its name (the question). As in needs a look,
+// focus moves on to the next row's button once this one has none.
+function noDetailsRow (kind, item, next) {
+  const k = x => kind + ':' + x.id
+  const state = stateOf(kind, item)
+  const after = () => {
+    refreshSection(true)
+    const to = next && view.querySelector(`[data-k="${CSS.escape('nf-again:' + k(next))}"]`)
+    ;(to || $('#nf-h'))?.focus({ preventScroll: true })
+  }
+  const audio = kind === 'album' || kind === 'book'
+  const link = kind === 'movie' ? href.movie(item.id) : kind === 'show' ? href.show(item.id) : kind === 'album' ? href.album(item.artistId, item.id) : href.book(item.id)
+  const sub = kind === 'movie' ? [item.year] : kind === 'show' ? [showLine(item)] : kind === 'album' ? [item.artist, item.year] : [item.author === UNKNOWN_AUTHOR ? '' : item.author]
+  return h('div', { class: 'row' },
+    h('div', { class: 'ficon ' + (audio ? 'audio' : 'video') }, icon(audio ? 'audio' : 'video')),
+    h('div', { class: 'rmain' },
+      h('a', { class: 'rt', href: link }, item.title),
+      h('div', { class: 'rs' }, ...sub.filter(Boolean).map(w => h('span', {}, String(w))), h('span', {}, infoWords(kind, state)))),
+    h('div', { class: 'ract' },
+      state !== 'queued' && h('button', { class: 'btn sec sm', type: 'button', data: { k: 'nf-again:' + k(item) }, 'aria-label': 'look up ' + item.title + ' again', onclick: () => { lookAgain(kind, [item], true); after() } }, 'look up again'),
+      h('button', { class: 'btn sec sm', type: 'button', data: { k: 'nf-edit:' + k(item) }, 'aria-label': 'edit ' + item.title, onclick: () => editItem(kind, item, after) }, 'edit')))
+}
+// Ask again now (the queue's own rules: lookups off or offline leave it waiting; the online handler goes on).
+function lookAgain (kind, items, say = false) {
+  const svc = lookupOf(kind)
+  if (!svc) return
+  const r = kind === 'book' ? svc.again(items, { unknownAuthor: UNKNOWN_AUTHOR }) : svc.again(kind, items)
+  if (say) toast(againToast(r))
+  refreshSection(true)
+}
+// The name (and so the question) of an item, as its page's edit does.
+function editItem (kind, item, then = null) {
+  if (kind === 'movie') { const v = item.versions[0]; identify(v.parts[0], v.parts, then); return }
+  if (kind === 'show') { identifyGroup(item, then); return }
+  if (kind === 'album') { identifyAudio(item.refs, albumFields(item), null, then ? { stay: true, then } : {}); return }
+  identifyAudio(item.refs, { ...item, type: 'chapter', author: item.author === UNKNOWN_AUTHOR ? '' : item.author }, item, then ? { stay: true, then } : {})
+}
+// Which side goes first, for every file of the item that is here (library.js setSource); a choice, never an identify.
+function chooseSource (kind, item, to) {
+  lib.setSource(item.refs.filter(r => acts(r.h)), to)
+  // an album or a book found while it had a cover of its own has no looked-up picture yet: asked for it now
+  // (asked by want() alone, its picture only). Nothing looked up yet (it brings its own, so it was never asked): asked now.
+  const now = find(localCat(), kind, item.id)
+  if (to === 'looked' && now && !now.info) lookAgain(kind, [now])
+  if (kind === 'book') wantInfo(); else wantMedia()
+}
+/**
+ * An item's page: where its lookup stands and the one thing to do about it, and the choice of source. Only for an
+ * item with a file here, never while a linked library is the scope, nothing while lookups are off.
+ */
+function lookupLines (kind, shown, credit) {
+  const svc = lookupOf(kind)
+  if (!svc || remoteFilter()) return []
+  const item = find(localCat(), kind, shown.id)
+  if (!item?.refs.some(r => lib.has(r.h))) return []
+  const m = lookupModel(kind, item, stateOf(kind, item), { on: true, credit })
+  if (!m) return []
+  const btn = (k, label, onclick) => h('button', { class: 'link', type: 'button', data: { k }, onclick }, label)
+  return [
+    m.text && h('p', { class: 'small credit lookup' }, m.text,
+      m.action && (m.text.endsWith('.') || m.text.endsWith('…') ? ' ' : ' · '),
+      m.action === 'again' && btn('look-again', m.label, () => lookAgain(kind, [item])),
+      m.action === 'edit' && btn('look-edit', 'edit', () => editItem(kind, item))),
+    m.toggle && h('p', { class: 'small lookup' }, m.toggle.text + ' ', btn('use-source', m.toggle.label, () => chooseSource(kind, item, m.toggle.to)))
+  ].filter(Boolean)
 }
 function mediaFooter () {
   return h('footer', { class: 'fine' }, (mediaOn() ? MEDIA_TEXT.on : MEDIA_TEXT.off) + ' ',
@@ -6027,7 +6158,7 @@ async function runImport () {
         showBackup({ quiet: true }); return
       }
     }
-    const before = await lib.snapshot({ only: touchedHashes(p), art: true })
+    const before = await lib.snapshot({ only: touchedHashes(p), art: true, local: true })
     let shown = 0
     const res = await lib.applyImport(batchOf(p), {
       onProgress: (done, total) => {
@@ -6287,7 +6418,7 @@ wantInfo()
 lib.onChange(wantMedia)
 wantMedia()
 // the queue stops while offline (it keeps what it had not asked yet); back online, it carries on
-addEventListener('online', () => { if (mediaOn()) MI.info?.resume(); wantMedia() })
+addEventListener('online', () => { if (mediaOn()) MI.info?.resume(); wantMedia(); wantInfo() })
 // What is on disk changes without the page (warming, eviction, another tab): read /state again every
 // few seconds while visible, and redraw catalog screens only when a cached/kept marker changed.
 setInterval(async () => {

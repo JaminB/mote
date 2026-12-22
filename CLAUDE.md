@@ -18,7 +18,9 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    written. No bundler, no TypeScript, no npm runtime dependencies: WebTorrent and ffmpeg.wasm
    are vendored in `vendor/`. `scripts/build.mjs` only copies files into `dist/`.
 5. **The page persists four things and nothing else:** the library index (localStorage keys under
-   `mote:db:`: a manifest plus deflate-compressed segments, metadata only), the bridge pairing
+   `mote:db:`: a manifest plus deflate-compressed segments, metadata only; its `t` and `tc` say which pictures this
+   browser holds and which of them are a file's own cover, never synced or exported; a file's override may hold `use`,
+   the source the user chose for the item's details, which syncs and exports as an edit), the bridge pairing
    (`mote:bridge`), one IndexedDB database (`mote`) holding each torrent's full file list and
    thumbnails and, in the stores `plugins`, `pdata` and `pmeta`, installed plugin packages (checked by
    `plugin-package.js` before they are stored), each plugin's settings and its own bounded data (5 MiB,
@@ -228,6 +230,7 @@ js/watching.js  films and shows: up next (part, episode, collection), the countd
 js/listening.js audiobooks: resuming a little earlier, sleep timer, way back after a jump, another device's newer place (tested)
 js/bookinfo.js  audiobook lookups at Open Library and Apple Books: matching, cleaning, queue, stored records (tested)
 js/mediainfo.js film, show and album lookups (Cinemeta, TVmaze, Apple): matching (title + year, artist), pictures, per-host queue, stored records (tested)
+js/infosource.js where an item's lookup stands, "no details", look up again, its own details or the looked-up ones (tested)
 js/tags.js      tag + cover readers, MP3 running time: ID3v2, FLAC, Ogg Vorbis/Opus; MP4 and MKV through mp4.js / mkv.js (tested)
 js/mp4.js       MP4 / M4A / M4B boxes: iTunes tags, covr, running time, picture size, chapter marks (tested)
 js/mkv.js       Matroska: cue index for Fix audio, its slices for the converter, and the peek (length, size, attached cover) (tested)
@@ -326,7 +329,7 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
 
 ## How to test things
 
-* **Pure modules** (`codec`, `infer`, `books`, `listening`, `review`, `watching`, `bookinfo`, `mediainfo`, `tags`, `mp4`, `mkv`, `asf`, `dockaudio`, `pcm`, `peek`, `library`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `nav`, `subtitles`, `keys`, `platform`, `onboard`, `stages`, `cache`, `remotes`, `sources`, `nearby`, `qr`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
+* **Pure modules** (`codec`, `infer`, `books`, `listening`, `review`, `watching`, `bookinfo`, `mediainfo`, `infosource`, `tags`, `mp4`, `mkv`, `asf`, `dockaudio`, `pcm`, `peek`, `library`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `nav`, `subtitles`, `keys`, `platform`, `onboard`, `stages`, `cache`, `remotes`, `sources`, `nearby`, `qr`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
   the in-memory `localStorage` in `test/storage.js` (it can fail a write mid-commit) and an in-memory
   detail backend; `idb` against a fake IndexedDB; `sync` against a fake bridge that merges like the real one; `tags` runs against a fake file with a `stream({start,end})`, `mp4`/`mkv`/`asf` against a `read(start, length)` over bytes built in the test. Every cap in `LIMITS` (peek.js), `TAG_LIMITS`, `MP4_LIMITS`, `PEEK_LIMITS` (mkv.js), `ASF_LIMITS` and `STAND_IN.maxSeconds` (dockaudio.js) has a test for the refusing case.
   Build binary fixtures in the test (see `test/tags.test.js`), do not commit sample media.
@@ -411,9 +414,37 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   network those posters do not load: the item's own picture (a frame or cover, `ownTh`) is drawn under them, else its
   colour. Turned off, nothing looked up is drawn (`shownInfo`), so not one poster is asked for. A TVmaze picture that is
   not there (404) is never asked for again: the show takes Cinemeta's poster instead. Cinemeta's search gives no summary or genre, so a film gets its poster and year only.
-  A film's or a show's looked-up poster is shown before its own pictures (`pictureOf` in `catalog.js`): the library does not
-  tell an attached cover or `poster.jpg` from a frame captured while playing, so a found poster beats both, and a frame or
-  cover shows only when nothing was found; an episode's row keeps its own still, an album keeps its own cover first.
+  Which picture an item shows (`pictureOf` in `catalog.js`): a film or a show its own cover when the library knows it is one
+  (read from the file's tags or attachment since 2026-12-22, or a picture beside it when it is named after the file or the
+  folder holds one film or one show's episodes: `tc`, this browser only; a box set's picture beside several films is of
+  unknown origin and only fills a file without a picture), else the
+  looked-up poster before a frame captured while playing; an album and a book their own first. Pictures read before then,
+  imported from a file or synced from another browser are of unknown origin and count as frames, so the poster still wins
+  for them until the user presses **use its own** (files already read, `tg: 2`, are not read again for it); a cover read
+  later replaces a frame, never another cover. An episode's row keeps its own still.
+  **The source choice** (`infosource.js`, `setSource`): an item's page offers **use looked up** / **use its own** when both
+  sides have a picture or say a different year, genre, author or summary; it is stored as `use` on every file's override of
+  the item here (no type: it is no identify, settles no doubt, and an edit, reset or fine as is keeps it). With `looked` the
+  looked-up picture, year, genre, summary (a book's also its author) go first and its own fill the gaps; a year the user typed
+  still wins, and a title is never replaced. An older page ignores `use`, and an edit made there drops it; it also reads a
+  synced `{ type: 'chapter', use }` as no longer "fine as is", so the book may show in its needs a look list there.
+  An item that brings everything a lookup could give (an album with a cover, year and genre; a book with a summary, year and
+  author) is never asked unasked: its page says "Has its own details." with **look up**, and **use looked up**, which asks
+  about it at once. Choosing a side never searches again when a record is there; an album's or a book's looked-up picture
+  not fetched before is fetched alone, and one that is not there (or failed lately) is not asked for every visit.
+  A show's **edit** renames it and keeps each episode's own season and number (`setShow`).
+  **No details** (a tab and a line in movies, shows, music and audiobooks, and a line on each item's page): items with a file
+  here that nobody knew, whose picture did not arrive, that failed or were not asked yet (the cap, a host down), or that were
+  found with no picture on either side; never while lookups are off or a linked library is the scope. **look up again** asks
+  one item at once, ahead of the queue and past the 200 a visit, the host's failures of the visit forgotten (a 429 wait still
+  holds; offline it waits for the network; a host that goes down again ends the wait: they could not be asked, and their
+  buttons come back); **look up all** asks at most 200 a press (`MEDIA_LIMITS.again`,
+  `INFO_LIMITS.again`) and says how many are left. The question sent is unchanged: the title (and an album's artist, a book's
+  author). A press that finds nothing keeps a record found before. No details, look up again and look up all, the choice on a
+  film, a show, an album and a book (kept over a reload), an album and a book that bring all their own details, an own
+  cover beating the poster, lookups off (nothing shown, nothing
+  asked) and 390 px were run in headless Chrome with every answer and picture stubbed and no bridge; never with a linked
+  library as the scope, a real site or a phone.
   The audio dock and the full-screen player show a track's own cover, else its album's picture as the album page shows it
   (`dockPicture`), for every track. A film, show, album or book tile with no picture at all (another bridge's items, which are
   never looked up, or nothing found) shows a cover set from its title by CSS (`madeCover` in `format.js`, its tile colour):

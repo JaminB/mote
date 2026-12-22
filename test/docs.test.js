@@ -24,11 +24,14 @@ describe('docs', () => {
 
   it('the wire form drops what only this browser cares about', () => {
     expect(wire({ h: H, u: 1, t: [1], fb: 1, n: 'x' })).toEqual({ h: H, u: 1, n: 'x' })
+    expect(wire({ h: H, u: 1, t: [0, 2], tc: [2], n: 'x' })).toEqual({ h: H, u: 1, n: 'x' }) // which pictures are covers
   })
 
   it('classifies changes: none, quiet (resume point, last opened) or normal', () => {
     const a = { h: H, u: 1, n: 'x', opened: 1, pos: { 0: [1, 2, 3] }, t: [1] }
     expect(changeKind(a, { ...a, u: 9, t: [0, 1], fb: 1 })).toBeNull()
+    expect(changeKind(a, { ...a, tc: [0] })).toBeNull() // a picture found to be a cover changes nothing that syncs
+    expect(changeKind(a, { ...a, ov: { 0: { use: 'looked' } } })).toBe('normal') // the source chosen does
     expect(changeKind(a, { ...a, opened: 2 })).toBe('quiet')
     expect(changeKind(a, { ...a, pos: { 0: [5, 2, 3] } })).toBe('quiet')
     expect(changeKind(a, { ...a, n: 'y' })).toBe('normal')

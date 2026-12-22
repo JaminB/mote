@@ -12,7 +12,7 @@
 // but sync.js pushes them in a slow batch instead of at once.
 export const TOMB_DAYS = 180
 export const TOMB_MS = TOMB_DAYS * 86400000
-export const LOCAL = ['t', 'fb'] // t: which thumbnails this browser has; fb: file list backed up to the bridge
+export const LOCAL = ['t', 'tc', 'fb'] // t: which thumbnails this browser has; tc: which of them are covers; fb: file list backed up to the bridge
 export const QUIET = ['pos', 'opened']
 export const COLS = '_cols'
 
