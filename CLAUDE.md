@@ -389,7 +389,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   tests, never against Apple. Each sends a title (an album also its artist; never a year, a file name or anything else)
   to itunes.apple.com, and a picture is fetched from Apple's image host (`is1`-`is5-ssl.mzstatic.com`, address checked)
   only for an item without one of its own; on by default, at most 200 items a visit, one every 3.5 s; the movies, shows
-  and music views say so and turn it off. Book lookups ask the same host on their own clock, so both together can be
+  and music views say so and turn it off. Only items with a file in this library are asked about (`lookupLists`): a title
+  from another bridge's merged list never is, though a record found for the library's own copy is shown on the merged item. Book lookups ask the same host on their own clock, so both together can be
   told to wait (429), which only slows them. A match needs the whole title and the year (a year either way), an album also
   its artist; an item without a year matches only when the answer holds nothing else of that name, and a compilation
   needs its year. A wrong picture is still possible when an unrelated film, show or album has the same name and year;
