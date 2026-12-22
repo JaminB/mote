@@ -24,7 +24,9 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `plugin-package.js` before they are stored), each plugin's settings and its own bounded data (5 MiB,
    wiped on removal), added plugin repositories and the disk-copy bookkeeping, and, in the store `books`, what was looked up
    about each audiobook (`bookinfo.js`: summary, author, dates, a small cover; checked again when read, never
-   synced or exported), and one Cache Storage cache (`mote-shell`, written only by `sw.js`) holding copies of
+   synced or exported), and, in the store `info`, what was looked up about each film, show and album (`mediainfo.js`:
+   summary, genre, year, a small picture, and the question it answers; checked again when read, never synced or exported),
+   and one Cache Storage cache (`mote-shell`, written only by `sw.js`) holding copies of
    the page's own files and the vendored libraries exactly as the site served them. Never file
    contents: no torrent data, no WebTorrent stream response and no bridge response is ever cached.
    What may enter the cache is decided only by `decide()` in `js/swpolicy.js` (same origin, inside
@@ -218,6 +220,7 @@ js/books.js     audiobooks: which audio is a book, author/series from names, one
                 its files, chapters, progress, why a book may be filed wrongly (UNSURE) (tested)
 js/listening.js audiobooks: resuming a little earlier, sleep timer, way back after a jump, another device's newer place (tested)
 js/bookinfo.js  audiobook lookups at Open Library and Apple Books: matching, cleaning, queue, stored records (tested)
+js/mediainfo.js film, show and album lookups at Apple: matching (title + year, artist), pictures, queue, stored records (tested)
 js/tags.js      tag + cover readers, MP3 running time: ID3v2, FLAC, Ogg Vorbis/Opus; MP4 and MKV through mp4.js / mkv.js (tested)
 js/mp4.js       MP4 / M4A / M4B boxes: iTunes tags, covr, running time, picture size, chapter marks (tested)
 js/mkv.js       Matroska: cue index for Fix audio, and the peek (length, size, attached cover) (tested)
@@ -310,7 +313,7 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
 
 ## How to test things
 
-* **Pure modules** (`codec`, `infer`, `books`, `listening`, `bookinfo`, `tags`, `mp4`, `mkv`, `peek`, `library`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `subtitles`, `keys`, `platform`, `onboard`, `stages`, `cache`, `remotes`, `nearby`, `qr`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
+* **Pure modules** (`codec`, `infer`, `books`, `listening`, `bookinfo`, `mediainfo`, `tags`, `mp4`, `mkv`, `peek`, `library`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `subtitles`, `keys`, `platform`, `onboard`, `stages`, `cache`, `remotes`, `nearby`, `qr`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
   the in-memory `localStorage` in `test/storage.js` (it can fail a write mid-commit) and an in-memory
   detail backend; `idb` against a fake IndexedDB; `sync` against a fake bridge that merges like the real one; `tags` runs against a fake file with a `stream({start,end})`, `mp4`/`mkv` against a `read(start, length)` over bytes built in the test. Every cap in `LIMITS` (peek.js), `TAG_LIMITS`, `MP4_LIMITS` and `PEEK_LIMITS` (mkv.js) has a test for the refusing case.
   Build binary fixtures in the test (see `test/tags.test.js`), do not commit sample media.
@@ -379,6 +382,18 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   file list arrives are unit-tested only, and real OS full screen was refused in headless Chrome, so only the in-page
   view was seen. Opening another file pauses the one in the dock while it connects; Stop there brings it back paused. iOS ignores the volume a page sets, so
   there the timer stops without fading. A wrong match is possible when title and author agree; **edit** wins over author and year.
+* Film, show and album lookups (`mediainfo.js`, store `info`): the matching is unit-tested against answers built in the
+  tests, never against Apple. Each sends a title (an album also its artist; never a year, a file name or anything else)
+  to itunes.apple.com, and a picture is fetched from Apple's image host (`is1`-`is5-ssl.mzstatic.com`, address checked)
+  only for an item without one of its own; on by default, at most 200 items a visit, one every 3.5 s; the movies, shows
+  and music views say so and turn it off. Book lookups ask the same host on their own clock, so both together can be
+  told to wait (429), which only slows them. A match needs the whole title and the year (a year either way), an album also
+  its artist; an item without a year matches only when the answer holds nothing else of that name, and a compilation
+  needs its year. A wrong picture is still possible when an unrelated film, show or album has the same name and year;
+  **edit** changes the title and so the question, and the old record is no longer used. Checked by hand on 2026-12-22:
+  Apple's search then answered nothing for films (`media=movie`, any title), so films get nothing until it does;
+  shows (seasons) and albums answered. A show's summary and picture are those of its first season Apple lists. Run in
+  headless Chrome with the answers stubbed (1280 and 390 px); never against Apple from the page, never on a phone.
 * Audiobooks are told from music by names, tags, lengths and sizes only (`books.js`): a book of plainly named,
   untagged, small files (under ~12 MB each, fewer than 30, no "N of M") looks like an album until the user says
   otherwise (**edit**). A genre counts as music only if it names a kind of music (`musicGenre`). In one folder,
