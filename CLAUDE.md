@@ -57,7 +57,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    it then starts again at start-up while `<data>/share.json` says on), a separate listener on its own port
    with exactly three routes. The first is `GET`/`HEAD /guest/{key}/list`: metadata only, from the bridge's own index
    (info-hashes, names, magnets, file paths and lengths; never the library mirror, local paths, modes,
-   progress or plugin data). It needs an IPv4-literal `Host` with the share port, a private (RFC 1918),
+   progress or plugin data), and this machine's own addresses. It needs an IPv4-literal `Host` with the share port, a private (RFC 1918),
    CGNAT/Tailscale (`100.64.0.0/10`) or loopback peer, no `Origin`, no CORS, and a live link key: 128 bits
    from the OS RNG, made by a token-guarded request, at most 8, revocable (`DELETE /share/links/{id}`).
    The other two are for bridges on the same home network (`nearby.rs`): `POST /knock` asks for access (IPv4-literal
@@ -85,7 +85,8 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    of typed fields (sizes, rates, counts and booleans; no string, path, host or command), each checked against
    bounds, all or nothing, and written as the bridge's own serialisation into the one fixed file
    `<data>/settings.json`; and other bridges (`POST /remotes`, `PUT /remotes/{id}`, `remotes.rs`): an IPv4
-   literal, a port, a 32-hex key, a name of at most 32 characters and optionally a second IPv4 literal (4 KiB body, no other fields), at most
+   literal, a port, a 32-hex key, a name of at most 32 characters and optionally a second IPv4 literal (4 KiB body, no other fields;
+   the second may also come from that bridge's own list, a `100.64.0.0/10` address only, while Tailscale runs here), at most
    8, stored only after that address answered as a bridge, written as the bridge's own serialisation into
    the one fixed file `<data>/remotes.json`. (`share.json` holds only what the bridge made itself: on/off,
    its port, its keys. `nearby.json` holds the pairs' secrets, so it is owner-only like `pairing.json`; through
@@ -451,8 +452,13 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   bridge in Node. Never run: two real bridges, on two machines or one; `--share`; the share listener on a real
   LAN or over Tailscale; the Windows firewall prompt it will likely raise the first time it is turned on
   (unverified). Guests are told apart only by link key, not by machine: anyone on the network who has a link
-  can read the list (names, file lists, magnet links with trackers) until it is revoked. The join link carries the machine's LAN
-  address and, when it has one, its Tailscale address. Link traffic is plain HTTP on the LAN. No IPv6. A bridge connected by
+  can read the list (names, file lists, magnet links with trackers) until it is revoked. The join link carries its Tailscale
+  address first when it has one, then its home-network address (never a VPN's own /32, which the default route
+  may use; a network this machine routes for, like Windows' connection sharing, comes after the one it is on).
+  A VPN with a real subnet (`/16` to `/30`) that carries the default route is still taken for home: nothing
+  tells it apart. Two real bridges, real Tailscale, and Tailscale installed but stopped were never run.
+  A page cached from before 0.7.2 that connects through a 0.6 bridge sends a Tailscale-first link's key to the
+  Tailscale address first. Link traffic is plain HTTP on the LAN. No IPv6. A bridge connected by
   link whose address changes (DHCP) needs a new link or a re-add. The list is read every 30 s while its view is open
   and every 2 min otherwise; nothing is pushed.
 * Bridges nearby (`nearby.rs`, `js/nearby.js`, `js/qr.js`): unit-tested, ask → allow → sealed list in process on 127.0.0.1, and the

@@ -108,6 +108,8 @@ main:focus, .theater:focus, .dlg:focus { outline: 0; }
 .decline { max-width: 640px; margin: var(--s6) auto 0; font-size: 13px; color: var(--faint); }
 .decline .link { color: var(--dim); }
 .quietline { margin: var(--s3) 0 var(--s5); color: var(--faint); font-size: 13px; }
+.addrs .addrline { display: block; }
+.addrkind { color: var(--faint); font-size: 13px; }
 
 /* shelves + tiles */
 .shelf { margin-bottom: var(--s7); }

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
-  parseJoin, joinLink, linkBase, shareLink, joinTries, linkNote, isPrivate, cleanName, shortName, checkListing, LIST_LIMITS, entryOf, shelves, statusOf,
+  parseJoin, joinLink, linkBase, shareLink, joinTries, addrLines, joinAddrs, remoteAddr, addrLabel, isTailscale, linkNote, isPrivate, cleanName, shortName, checkListing, LIST_LIMITS, entryOf, shelves, statusOf,
   stateWords, joinError, joinDone, shareLine, diskShareLine, linkLine, remoteLine, pollDue, POLL, TEXT, STATE_DOT, PIVOT_OFF
 } from '../js/remotes.js'
 import { SHARED_MAX } from '../js/routes.js'
@@ -71,19 +71,62 @@ describe('links with two addresses', () => {
     const old = new RegExp(`(?:^|[^0-9A-Za-z.])(${octet}\\.${octet}\\.${octet}\\.${octet})\\.(\\d{4,5})\\.([0-9a-f]{32})(?![0-9A-Za-z])`)
     expect(old.exec(' ' + CODE + '-' + TS).slice(1)).toEqual([J.ip, '6683', KEY])
   })
-  it('gives a bridge both, one before 0.7 each in turn', () => {
+  it('gives a bridge both, one before 0.7 each in turn, the home network first', () => {
+    const tsFirst = { ...J, ip: TS, alt: J.ip }
     expect(joinTries(dual, true)).toEqual([dual])
+    expect(joinTries(tsFirst, true)).toEqual([tsFirst], 'a 0.7 bridge orders them itself')
     expect(joinTries(J, false)).toEqual([J])
     expect(joinTries(dual, false)).toEqual([J, { ...J, ip: TS }])
+    // an old bridge cannot tell whether Tailscale runs there: a 100.64.0.0/10 address is never asked first
+    expect(joinTries(tsFirst, false)).toEqual([J, { ...J, ip: TS }])
     expect(joinTries(dual, false).some(x => 'alt' in x)).toBe(false)
+    const lan2 = { ...J, alt: '10.0.0.2' }
+    expect(joinTries(lan2, false)).toEqual([J, { ...J, ip: '10.0.0.2' }], 'two home addresses keep their order')
   })
-  it('names every address this bridge has', () => {
+  it('names every address this bridge has, Tailscale first', () => {
     const at = 'https://example.org/'
     expect(shareLink(at, { addr: J.ip, port: 6683 }, KEY)).toBe(at + '#j=' + CODE)
-    expect(shareLink(at, { addr: J.ip, tailscale: TS, port: 6683 }, KEY)).toBe(at + '#j=' + CODE + '-' + TS)
+    expect(shareLink(at, { addr: J.ip, tailscale: TS, port: 6683 }, KEY)).toBe(at + `#j=${TS}.6683.${KEY}-${J.ip}`)
     expect(shareLink(at, { addr: null, tailscale: TS, port: 6683 }, KEY)).toBe(at + `#j=${TS}.6683.${KEY}`)
     expect(shareLink(at, { addr: null, tailscale: null, port: 6683 }, KEY)).toBe(null)
     expect(shareLink(at, null, KEY)).toBe(null)
+  })
+  it('a bridge before 0.7 answers /share without tailscale: the link is as before', () => {
+    const at = 'https://example.org/'
+    expect(shareLink(at, { addr: J.ip, port: 6683, on: true }, KEY)).toBe(at + '#j=' + CODE)
+    expect(addrLines({ addr: J.ip, port: 6683 })).toEqual([{ label: 'this network', addr: J.ip + ':6683' }])
+  })
+  it('a Tailscale-first link round-trips', () => {
+    const link = shareLink('https://example.org/mote/', { addr: J.ip, tailscale: TS, port: 6683 }, KEY)
+    expect(parseJoin(link)).toEqual({ ip: TS, port: 6683, key: KEY, alt: J.ip })
+    expect(parseJoin(`see ${link}.`)).toEqual({ ip: TS, port: 6683, key: KEY, alt: J.ip })
+  })
+  it('labels each address', () => {
+    expect(isTailscale(TS)).toBe(true)
+    expect(isTailscale('100.64.0.1')).toBe(true)
+    for (const ip of [J.ip, '10.0.0.2', '100.63.255.255', '100.128.0.0', '203.0.113.7', 'x', '']) expect(isTailscale(ip)).toBe(false)
+    expect(addrLabel(TS)).toBe('Tailscale')
+    expect(addrLabel(J.ip)).toBe('this network')
+    expect(addrLines({ addr: J.ip, tailscale: TS, port: 6683 })).toEqual([
+      { label: 'Tailscale', addr: TS + ':6683' },
+      { label: 'this network', addr: J.ip + ':6683' }
+    ])
+    expect(addrLines({ tailscale: TS, addr: null, port: 6683 })).toEqual([{ label: 'Tailscale', addr: TS + ':6683' }])
+    expect(addrLines({ addr: null, tailscale: null, port: 6683 })).toEqual([])
+    expect(addrLines({ addr: J.ip })).toEqual([], 'not listening')
+    expect(addrLines(null)).toEqual([])
+    expect(joinAddrs({ ...J, ip: TS, alt: J.ip })).toEqual([`${TS}:6683 · Tailscale`, `${J.ip}:6683 · this network`])
+    expect(joinAddrs(J)).toEqual([`${J.ip}:6683 · this network`])
+  })
+  it('says which address a bridge answered at', () => {
+    const bare = { ip: J.ip, label: '' }
+    expect(remoteAddr({ addr: J.ip + ':6683', reached: TS })).toEqual({ ip: TS, label: 'Tailscale' })
+    expect(remoteAddr({ addr: TS + ':6683', reached: J.ip })).toEqual({ ip: J.ip, label: 'this network' })
+    expect(remoteAddr({ addr: J.ip + ':6683', reached: null })).toEqual(bare, 'not asked yet in this run, or an older bridge')
+    expect(remoteAddr({ addr: J.ip + ':6683' })).toEqual(bare)
+    expect(remoteAddr({ addr: J.ip + ':6683', reached: '203.0.113.7' })).toEqual(bare, 'never shown as reached')
+    expect(remoteAddr({ addr: J.ip + ':6683', reached: 7 })).toEqual(bare)
+    expect(remoteAddr(null)).toEqual({ ip: '', label: '' })
   })
   it('opens the public page when this one is served from here', () => {
     const loc = u => new URL(u)
@@ -309,6 +352,9 @@ describe('states and words', () => {
     expect(remoteLine({ state: 'online', addr: '10.0.0.2:1' })).toBe('no torrents yet · 10.0.0.2')
     expect(remoteLine({ state: 'offline', addr: '10.0.0.2:1' })).toBe('not answering · 10.0.0.2')
     expect(remoteLine({ state: 'revoked' })).toBe('link revoked')
+    expect(remoteLine({ state: 'online', count: 1, addr: '192.168.1.20:6683', reached: '100.101.102.103' })).toBe('1 torrent · 100.101.102.103 (Tailscale)')
+    expect(remoteLine({ state: 'online', addr: '100.101.102.103:6683', reached: '192.168.1.20' })).toBe('no torrents yet · 192.168.1.20 (this network)')
+    expect(remoteLine({ state: 'offline', addr: '10.0.0.2:1', reached: '100.101.102.103' })).toBe('not answering · 10.0.0.2', 'no route claimed while it does not answer')
   })
 })
 

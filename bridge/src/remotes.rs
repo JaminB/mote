@@ -42,11 +42,40 @@ impl Remote {
     pub fn addr(&self) -> String {
         format!("{}:{}", self.ip, self.port)
     }
-    /// What the page sees: never the key.
-    pub fn to_json(&self) -> Value {
+    /// What the page sees: never the key. `reached`: the address its list last came from in this run.
+    pub fn to_json(&self, reached: Option<Ipv4Addr>) -> Value {
         json!({ "id": self.id, "name": self.name, "addr": self.addr(), "added": self.added,
-                "via": "link" })
+                "via": "link", "addrs": shown_addrs(self.ip, self.alt),
+                "reached": reached.map(|r| r.to_string()) })
     }
+}
+
+/// A bridge's addresses for the page, its Tailscale address first.
+pub fn shown_addrs(ip: Ipv4Addr, alt: Option<Ipv4Addr>) -> Vec<String> {
+    let mut all: Vec<Ipv4Addr> = [Some(ip), alt].into_iter().flatten().collect();
+    all.sort_by_key(|a| !crate::share::v4_cgnat(*a));
+    all.iter().map(Ipv4Addr::to_string).collect()
+}
+
+/// The stored addresses after the bridge itself named its Tailscale address (`said`, from
+/// `said_alt`) in a list it answered: the one in `100.64.0.0/10` is replaced, or an empty second
+/// one filled. `None` when nothing changes. Never two addresses of the home network's kind replaced:
+/// those came from the owner's link.
+pub fn learn_alt(
+    ip: Ipv4Addr,
+    alt: Option<Ipv4Addr>,
+    said: Option<Ipv4Addr>,
+) -> Option<(Ipv4Addr, Option<Ipv4Addr>)> {
+    let s = said.filter(|s| crate::share::v4_cgnat(*s))?;
+    let cg = crate::share::v4_cgnat;
+    let next = match alt {
+        _ if s == ip || alt == Some(s) => return None,
+        None => (ip, Some(s)),
+        Some(a) if cg(a) => (ip, Some(s)),
+        Some(a) if cg(ip) => (s, Some(a)),
+        Some(_) => return None,
+    };
+    Some(next)
 }
 
 /// A `POST /remotes` body, checked.
@@ -253,8 +282,22 @@ impl Remotes {
         self.list.retain(|r| r.id != id);
     }
 
-    pub fn to_json(&self) -> Value {
-        json!({ "remotes": self.list.iter().map(Remote::to_json).collect::<Vec<_>>() })
+    pub fn to_json(&self, reached: impl Fn(&str) -> Option<Ipv4Addr>) -> Value {
+        json!({ "remotes": self.list.iter().map(|r| r.to_json(reached(&r.id))).collect::<Vec<_>>() })
+    }
+
+    /// `learn_alt` for the entry `id` holding `key`; true when it changed.
+    pub fn learn(&mut self, id: &str, key: &str, said: Option<Ipv4Addr>) -> bool {
+        let Some(r) = self.list.iter_mut().find(|r| r.id == id && r.key == key) else {
+            return false;
+        };
+        match learn_alt(r.ip, r.alt, said) {
+            Some((ip, alt)) => {
+                (r.ip, r.alt) = (ip, alt);
+                true
+            }
+            None => false,
+        }
     }
 
     pub fn file_bytes(&self) -> Vec<u8> {
@@ -438,22 +481,29 @@ fn no_answer(e: &RelayErr) -> bool {
 
 /// Ask over the first address, and over the second when nothing answers at the first. All of it ends
 /// `within` that time. A first address still busy after half of it gets company, not a cut: a slow
-/// answer may come yet, and one that hangs leaves the second its half.
+/// answer may come yet, and one that hangs leaves the second its half. -> the answer and the address
+/// that gave it.
 async fn first_of<T, F>(
     addrs: &[Ipv4Addr],
     within: Duration,
     mut ask: impl FnMut(Ipv4Addr) -> F,
-) -> Result<T, RelayErr>
+) -> Result<(T, Ipv4Addr), RelayErr>
 where
     F: std::future::Future<Output = Result<T, RelayErr>>,
 {
     use tokio::time::{timeout_at, Instant};
+    async fn from<T>(
+        ip: Ipv4Addr,
+        f: impl std::future::Future<Output = Result<T, RelayErr>>,
+    ) -> Result<(T, Ipv4Addr), RelayErr> {
+        f.await.map(|v| (v, ip))
+    }
     let end = Instant::now() + within;
     let late = |_| Err(RelayErr::Unreachable);
     let Some(a) = addrs.first() else {
         return Err(RelayErr::Blocked);
     };
-    let mut first = std::pin::pin!(ask(*a));
+    let mut first = std::pin::pin!(from(*a, ask(*a)));
     let Some(b) = addrs.get(1) else {
         return timeout_at(end, first).await.unwrap_or_else(late);
     };
@@ -463,7 +513,7 @@ where
         Ok(r) => return r,
         Err(_) => None,
     };
-    let mut second = std::pin::pin!(ask(*b));
+    let mut second = std::pin::pin!(from(*b, ask(*b)));
     let r = if gave_up.is_some() {
         timeout_at(end, second).await.unwrap_or_else(late)
     } else {
@@ -497,13 +547,14 @@ where
 }
 
 /// The other bridge's list over whichever of its addresses answers, `within` that time in all.
+/// -> the list and the address it came from.
 pub async fn fetch_any(
     scope: Scope,
     r: &Remote,
     tailscale: Option<bool>,
     etag: Option<&str>,
     within: Duration,
-) -> Result<Vec<u8>, RelayErr> {
+) -> Result<(Vec<u8>, Ipv4Addr), RelayErr> {
     first_of(&attempts(r.ip, r.alt, tailscale), within, |ip| {
         let r = Remote { ip, ..r.clone() };
         async move { fetch_list(scope, &r, etag, within).await }
@@ -513,14 +564,14 @@ pub async fn fetch_any(
 
 /// The list of a bridge that allowed this one, sealed on the way: asked for with a MAC under the
 /// pair's key, opened and checked here. Anything not made with that key is a bad answer. `within`
-/// covers both addresses and the second try.
+/// covers both addresses and the second try. -> the list and the address it came from.
 pub async fn fetch_sealed(
     scope: Scope,
     h: &crate::nearby::Host,
     tailscale: Option<bool>,
     etag: Option<&str>,
     within: Duration,
-) -> Result<Vec<u8>, RelayErr> {
+) -> Result<(Vec<u8>, Ipv4Addr), RelayErr> {
     let addrs = attempts(h.ip, h.alt, tailscale);
     first_of(&addrs, within, |ip| async move {
         match sealed_once(scope, h, ip, etag, within).await {
@@ -825,7 +876,9 @@ mod tests {
         r.remove("00000000");
         assert_eq!(r.list.len(), 7);
         assert!(
-            !r.to_json().to_string().contains(&format!("{:032x}", 1)),
+            !r.to_json(|_| None)
+                .to_string()
+                .contains(&format!("{:032x}", 1)),
             "keys are never returned"
         );
     }
@@ -1055,7 +1108,11 @@ mod tests {
         let n = with("\"100.101.102.103\"").unwrap();
         r.put(&n, "desk-pc", "a1b2c3d4".into(), 9).unwrap();
         assert_eq!(Remotes::parse_file(&r.file_bytes()).unwrap(), r);
-        assert_eq!(r.to_json()["remotes"][0]["via"], "link");
+        let j = &r.to_json(|id| (id == "a1b2c3d4").then_some(ts))["remotes"][0];
+        assert_eq!(j["via"], "link");
+        assert_eq!(j["reached"], "100.101.102.103");
+        assert_eq!(j["addrs"], json!(["100.101.102.103", "192.168.1.20"]));
+        assert_eq!(r.to_json(|_| None)["remotes"][0]["reached"], Value::Null);
         // a file 0.6 wrote has no such field
         let old = format!(
             r#"{{"v":1,"remotes":[{{"id":"a1b2c3d4","ip":"192.168.1.20","port":6683,"key":"{KEY}","name":"","added":1}}]}}"#
@@ -1118,9 +1175,13 @@ mod tests {
             (r, asked.len())
         };
         use RelayErr::*;
-        assert_eq!(run(Ok(1), Ok(2)).await, (Ok(1), 1));
-        assert_eq!(run(Err(Unreachable), Ok(2)).await, (Ok(2), 2));
-        assert_eq!(run(Err(Blocked), Ok(2)).await, (Ok(2), 2));
+        assert_eq!(run(Ok(1), Ok(2)).await, (Ok((1, a)), 1));
+        assert_eq!(
+            run(Err(Unreachable), Ok(2)).await,
+            (Ok((2, b)), 2),
+            "the fallback answered"
+        );
+        assert_eq!(run(Err(Blocked), Ok(2)).await, (Ok((2, b)), 2));
         assert_eq!(run(Err(Refused), Ok(2)).await, (Err(Refused), 1));
         assert_eq!(run(Err(BadAnswer), Ok(2)).await, (Err(BadAnswer), 1));
         assert_eq!(
@@ -1149,7 +1210,10 @@ mod tests {
             })
             .await;
             assert!(t.elapsed() < ms(2000), "{:?}", t.elapsed());
-            r
+            r.map(|(v, from)| {
+                assert_eq!(from, if v == 1 { a } else { b }, "who answered");
+                v
+            })
         };
         use RelayErr::*;
         assert_eq!(run((NEVER, Ok(1)), (20, Ok(2))).await, Ok(2), "hangs");
@@ -1229,8 +1293,10 @@ mod tests {
             ip: Ipv4Addr::new(192, 168, 1, 20), // refused by the test scope
             ..at(p, KEY)
         };
-        let l = fetch_any(Scope::TestLoopback, &r, None, None, LIST_TIMEOUT).await;
-        assert!(l.is_ok());
+        let (_, from) = fetch_any(Scope::TestLoopback, &r, None, None, LIST_TIMEOUT)
+            .await
+            .unwrap();
+        assert_eq!(from, Ipv4Addr::LOCALHOST, "the address that answered");
         assert_eq!(
             fetch_any(Scope::Lan, &at(p, KEY), None, None, LIST_TIMEOUT).await,
             Err(RelayErr::Blocked)
@@ -1254,5 +1320,35 @@ mod tests {
             assert_eq!(of(none), None, "{none}");
         }
         assert_eq!(said_alt(b"{}"), None);
+    }
+
+    #[test]
+    fn a_linked_bridge_learns_its_tailscale_address_from_its_own_list() {
+        let ip = |s: &str| s.parse::<Ipv4Addr>().unwrap();
+        let (lan, ts, ts2) = (ip("192.168.1.20"), ip("100.101.102.103"), ip("100.64.9.9"));
+        // accepted: an empty second place filled, a Tailscale address replaced wherever it is
+        assert_eq!(learn_alt(lan, None, Some(ts)), Some((lan, Some(ts))));
+        assert_eq!(learn_alt(lan, Some(ts2), Some(ts)), Some((lan, Some(ts))));
+        assert_eq!(learn_alt(ts2, Some(lan), Some(ts)), Some((ts, Some(lan))));
+        assert_eq!(learn_alt(ts2, None, Some(ts)), Some((ts2, Some(ts))));
+        // refused: nothing said, nothing new, not a Tailscale address, or the link's two home addresses
+        assert_eq!(learn_alt(lan, None, None), None);
+        assert_eq!(learn_alt(lan, Some(ts), Some(ts)), None);
+        assert_eq!(learn_alt(ts, Some(lan), Some(ts)), None);
+        for not in ["192.168.1.99", "10.0.0.2", "203.0.113.7", "127.0.0.1"] {
+            assert_eq!(learn_alt(lan, None, Some(ip(not))), None, "{not}");
+        }
+        assert_eq!(learn_alt(lan, Some(ip("10.0.0.2")), Some(ts)), None);
+
+        let mut r = Remotes::default();
+        r.put(&n("192.168.1.20", KEY), "desk-pc", "a1b2c3d4".into(), 9)
+            .unwrap();
+        assert!(!r.learn("a1b2c3d4", MOVED, Some(ts)), "another key");
+        assert!(!r.learn("ffffffff", KEY, Some(ts)), "another bridge");
+        assert!(r.learn("a1b2c3d4", KEY, Some(ts)));
+        assert_eq!(r.list[0].alt, Some(ts));
+        assert!(!r.learn("a1b2c3d4", KEY, Some(ts)), "already known");
+        // what it learned is stored as if the page had sent it
+        assert_eq!(Remotes::parse_file(&r.file_bytes()).unwrap(), r);
     }
 }
