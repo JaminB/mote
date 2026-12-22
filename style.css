@@ -745,7 +745,7 @@ body.has-dock .toasts { bottom: calc(var(--dockh) + var(--safe-b) + var(--s4)); 
 .iosave .btn { text-transform: none; } /* the label is already lowercase; the size unit (MB) must stay as written */
 
 /* ---- looked-up pictures and summaries of films, shows and albums (mediainfo.js) ---- */
-/* Apple's pictures are posters (2:3) or squares: drawn whole over a blurred, darkened copy of themselves
+/* Looked-up pictures are posters (2:3) or squares: drawn whole over a blurred, darkened copy of themselves
    instead of cropped to a 16:9 band. Both layers take the picture from the element's own inline style. */
 .art[data-lk], .dart[data-lk] { position: relative; overflow: hidden; background-size: 0 0; isolation: isolate; }
 .art[data-lk]::before, .dart[data-lk]::before, .art[data-lk]::after, .dart[data-lk]::after {

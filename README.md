@@ -36,7 +36,7 @@ lands where Plex would put it. What this is not:
 
 | Plex | Mote |
 | --- | --- |
-| Online agents fetch posters, plots, cast, ratings | Local only: posters come from sidecar images, embedded covers and captured frames |
+| Online agents fetch posters, plots, cast, ratings | Posters and summaries from Cinemeta, TVmaze and Apple (titles only, can be turned off); else sidecar images, embedded covers and captured frames |
 | Scans a folder on disk | Reads torrent file lists; nothing is downloaded until you play |
 | User-made collections and playlists | Collections come from torrents; no editing yet |
 | Server, accounts, transcoding | A static page; plays what the browser can decode |
@@ -65,9 +65,10 @@ Summaries, authors, publication dates and missing covers are looked up at Open L
 summaries it lacks. They are sent each audiobook's title and author; the audiobooks page has a switch to turn
 this off.
 
-Films, shows and albums get a summary, a genre and, when they have no picture of their own, a poster or cover
-from Apple's search. It is sent each one's title (and an album's artist); the movies, shows and music pages have
-a switch to turn this off.
+Films and shows get a poster, shown instead of a frame captured while playing: films from Cinemeta, shows from
+TVmaze (with a summary and genres) or Cinemeta. Cinemeta's posters are loaded from images.metahub.space whenever
+they are shown. Albums get a genre and, when they have no picture of their own, a cover from Apple's search. Each
+site is sent only the title (and an album's artist); the movies, shows and music pages have a switch to turn this off.
 
 ## Plugins
 Plugins add search sources, tabs and media types: zip files, or folders in a git

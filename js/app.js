@@ -6,12 +6,12 @@ import { readTags, thumbnail, readRange, fileReader, ShortRead } from './tags.js
 import { LIMITS, PeekLimit, meter, metered, imageType, needsPeek, wantsPeek, planTorrent, learnedFrom, createPeekQueue, holdReason, deferred } from './peek.js'
 import { checkSnapshot, blocked as dlBlocked, heldFor, panelModel, actionOf } from './downloads.js'
 import { $, h, icon, fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtRemaining, plural, tileTone, toast, modal, trapFocus, scrollEdges, sidewaysWheel } from './ui.js'
-import { build as buildCatalog, find, defaultRef, fileOrder, UNKNOWN_SHOW } from './catalog.js'
+import { build as buildCatalog, find, defaultRef, fileOrder, deckPicture, UNKNOWN_SHOW } from './catalog.js'
 import { onDeck, listening, recentlyAdded, recentlyPlayed, sortItems, filterItems, neighbors, versionFor } from './shelves.js'
 import { bookShelves, timeline, placeAt, bookTime, chapterTail, lengthOff, markAt, markLeft, nextInSeries, sameAuthorBooks, needLook, UNKNOWN_AUTHOR } from './books.js'
 import { rewindFor, backFrom, resumePlace, newerPlace, createSleep, createWayBack, sleepText, leftText, SLEEP_CHOICES } from './listening.js'
 import { createBookInfo, httpGet, INFO_TEXT, STORE as BOOK_STORE } from './bookinfo.js'
-import { createMediaInfo, aboutItem, lookedPictures, lookupLists, MEDIA_TEXT, MEDIA_LIMITS, STORE as MEDIA_STORE } from './mediainfo.js'
+import { createMediaInfo, aboutItem, lookedPictures, lookupLists, posterUrl, MEDIA_TEXT, MEDIA_LIMITS, STORE as MEDIA_STORE } from './mediainfo.js'
 import { subtitlesFor, hintsUndecodableAudio } from './naming.js'
 import { BUILDS, currentPlatform, detectPlatform, downloadUrl, SOURCE } from './platform.js'
 import { bridgeNotice, NOTICE_TEXT, recheckMessage, PREF } from './onboard.js'
@@ -769,7 +769,8 @@ function ib (name, label, onclick, { cls = '', tip = label, ...rest } = {}) {
 // otherwise the element carries data-th and fillArt() paints it when the read comes back, so a
 // screen never waits on IndexedDB to appear.
 function artProps (th, seed) {
-  const url = !th ? null : th.startsWith('data:') ? th : lib.cachedThumb(th)
+  // a Cinemeta poster is drawn from its checked address (mediainfo.js posterUrl); nothing else from outside
+  const url = !th ? null : th.startsWith('data:') ? th : posterUrl(th) === th ? th : lib.cachedThumb(th)
   if (url) return { style: { backgroundImage: `url(${url})` }, data: MI.pics.has(th) || MI.shownPics.has(th) ? { lk: '' } : null }
   if (th && url === undefined) wantArt(th)
   return { style: seed != null ? { backgroundColor: tileTone(seed) } : null, data: th && url === undefined ? { th } : null }
@@ -1223,7 +1224,7 @@ function deckTile (x, { sq = false } = {}) {
     onclick: book ? ev => { if (ev.ctrlKey || ev.metaKey || ev.shiftKey) return; ev.preventDefault(); playBook(x.item) } : rememberOrigin,
     title,
     sub: deckLine(x),
-    th: f?.th || x.item.th || x.show?.th,
+    th: deckPicture({ file: f?.th, item: x.item, show: x.show }),
     seed: title,
     sq,
     progress: book ? x.next ? null : x.done : x.d > 0 && !x.next ? x.t / x.d : null,
@@ -3977,7 +3978,7 @@ function mediaAbout (kind, item) {
   MI.info?.first(kind, item.id)
   const a = aboutItem(kind, item)
   if (!a) return null
-  return [a.line && h('p', { class: 'small' }, a.line), a.summary && h('p', { class: 'summary looked' }, a.summary), a.credit && h('p', { class: 'small credit' }, 'from Apple')].map(x => x || null)
+  return [a.line && h('p', { class: 'small' }, a.line), a.summary && h('p', { class: 'summary looked' }, a.summary), a.credit && h('p', { class: 'small credit' }, a.credit)].map(x => x || null)
 }
 function mediaFooter () {
   return h('footer', { class: 'fine' }, (mediaOn() ? MEDIA_TEXT.on : MEDIA_TEXT.off) + ' ',

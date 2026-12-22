@@ -1,39 +1,49 @@
 import { describe, it, expect, vi } from 'vitest'
 import {
-  askKey, artistKey, wantsMedia, searchUrl, artUrl, pickMovie, pickShow, pickAlbum, aboutItem, lookedPictures, lookupLists, recordOf, createMediaInfo,
-  MEDIA_LIMITS, MEDIA_TEXT, STORE, KINDS, RETRY_MISS, RETRY_PART
+  askKey, artistKey, wantsMedia, searchUrl, cinemetaUrl, tvmazeUrl, artUrl, tvmazeArtUrl, posterUrl, plainSummary, pickCinemeta, pickTvmaze, pickAlbum,
+  aboutItem, lookedPictures, lookupLists, recordOf, createMediaInfo, MEDIA_LIMITS, MEDIA_TEXT, STORE, RETRY_MISS, RETRY_PART
 } from '../js/mediainfo.js'
-import { build, UNKNOWN_SHOW, UNKNOWN_ARTIST, VARIOUS } from '../js/catalog.js'
+import { build, pictureOf, deckPicture, lookedPicture, UNKNOWN_SHOW, UNKNOWN_ARTIST, VARIOUS } from '../js/catalog.js'
 import { entry, GB } from './fixtures.js'
 import { merge, canAct } from '../js/sources.js'
 import { entryOf } from '../js/remotes.js'
 import { derive } from '../js/library.js'
 const MB = 1e6
 
-// Answers shaped like Apple's search (itunes.apple.com/search), with invented titles. No network in tests.
-const ART = 'https://is1-ssl.mzstatic.com/image/thumb/Video1/v4/aa/bb/cc/x/poster.jpg/100x100bb.jpg'
+// Answers shaped like Cinemeta's, TVmaze's and Apple's searches, with invented titles. No network in tests.
+const ART = 'https://is1-ssl.mzstatic.com/image/thumb/Music1/v4/aa/bb/cc/x/cover.jpg/100x100bb.jpg'
 const LONG = 'A lighthouse keeper finds a letter in the fog and follows it out to sea.'
-const film = (trackId, trackName, date, o = {}) => ({ wrapperType: 'track', kind: 'feature-movie', trackId, trackName, releaseDate: date + 'T08:00:00Z', primaryGenreName: 'Drama', longDescription: LONG, artworkUrl100: ART, ...o })
-const season = (artistId, show, n, date, o = {}) => ({ wrapperType: 'collection', collectionType: 'TV Season', artistId, artistName: show, collectionId: artistId * 100 + n, collectionName: `${show}, Season ${n}`, releaseDate: date + 'T08:00:00Z', primaryGenreName: 'Mystery', longDescription: `Season ${n}. ` + LONG, artworkUrl100: ART, ...o })
-const album = (collectionId, artistName, collectionName, date, o = {}) => ({ wrapperType: 'collection', collectionType: 'Album', collectionId, artistName, collectionName, releaseDate: date + 'T08:00:00Z', primaryGenreName: 'Folk', artworkUrl100: ART.replace('Video1', 'Music1'), ...o })
+const album = (collectionId, artistName, collectionName, date, o = {}) => ({ wrapperType: 'collection', collectionType: 'Album', collectionId, artistName, collectionName, releaseDate: date + 'T08:00:00Z', primaryGenreName: 'Folk', artworkUrl100: ART, ...o })
 const answer = (...results) => ({ resultCount: results.length, results })
 const BIG = ART.replace('100x100bb.jpg', '600x600bb.jpg')
+// Cinemeta: { metas: [{ id: 'tt…', type, name, releaseInfo, poster }] }
+const POSTER = id => `https://images.metahub.space/poster/medium/${id}/img`
+const meta = (id, name, releaseInfo, o = {}) => ({ id, imdb_id: id, type: 'movie', name, releaseInfo, poster: `https://images.metahub.space/poster/small/${id}/img`, background: `https://images.metahub.space/background/medium/${id}/img`, ...o })
+const series = (id, name, releaseInfo, o = {}) => meta(id, name, releaseInfo, { type: 'series', ...o })
+const metas = (...m) => ({ metas: m })
+// TVmaze: [{ score, show: { id, name, premiered, genres, summary, image } }]
+const TVM = 'https://static.tvmaze.com/uploads/images/medium_portrait/12/3456.jpg'
+const tvshow = (id, name, premiered, o = {}) => ({ score: 0.9, show: { id, name, premiered, genres: ['Drama', 'Mystery'], summary: `<p>${LONG}</p>`, image: { medium: TVM, original: TVM.replace('medium_portrait', 'original_untouched') }, ...o } })
 
 describe('media info: what is asked', () => {
-  it('sends a title, and an album\'s artist, to Apple and nothing else', () => {
-    expect(searchUrl('movie', { title: 'First Light (Director\'s Cut)', year: 1931 })).toBe('https://itunes.apple.com/search?term=First%20Light&media=movie&entity=movie&limit=25')
-    expect(searchUrl('show', { title: 'Night Harbor', year: 2019 })).toBe('https://itunes.apple.com/search?term=Night%20Harbor&media=tvShow&entity=tvSeason&limit=50')
+  it('sends a title, and an album\'s artist, and nothing else', () => {
+    expect(cinemetaUrl('movie', { title: 'First Light (Director\'s Cut)', year: 1931 })).toBe('https://v3-cinemeta.strem.io/catalog/movie/top/search=First%20Light.json')
+    expect(cinemetaUrl('show', { title: 'Night Harbor', year: 2019 })).toBe('https://v3-cinemeta.strem.io/catalog/series/top/search=Night%20Harbor.json')
+    expect(tvmazeUrl({ title: 'Night Harbor', year: 2019 })).toBe('https://api.tvmaze.com/search/shows?q=Night%20Harbor')
     expect(searchUrl('album', { title: 'Paper Lanterns', artist: 'Ada Wren', year: 2019 })).toBe('https://itunes.apple.com/search?term=Ada%20Wren%20Paper%20Lanterns&media=music&entity=album&limit=25')
     expect(searchUrl('album', { title: 'Paper Lanterns' })).toContain('term=Paper%20Lanterns&')
-    for (const k of KINDS) expect(searchUrl(k, { title: 'x', artist: 'y', year: 2001 })).not.toContain('2001')
+    // a title cannot leave its place in the address
+    expect(cinemetaUrl('movie', { title: 'A/B?c=#d' })).toBe('https://v3-cinemeta.strem.io/catalog/movie/top/search=A%2FB%3Fc%3D%23d.json')
+    expect(tvmazeUrl({ title: 'A&q=b' })).toBe('https://api.tvmaze.com/search/shows?q=A%26q%3Db')
+    for (const u of [searchUrl('album', { title: 'x', artist: 'y', year: 2001 }), cinemetaUrl('movie', { title: 'x', year: 2001 }), cinemetaUrl('show', { title: 'x', year: 2001 }), tvmazeUrl({ title: 'x', year: 2001 })]) expect(u).not.toContain('2001')
   })
   it('a record answers only the question it was asked', () => {
-    expect(askKey('movie', { title: 'The First Light', year: 1931 })).toBe('movie|first-light|1931')
-    expect(askKey('show', { title: 'Night Harbor' })).toBe('show|night-harbor|')
+    expect(askKey('movie', { title: 'The First Light', year: 1931 })).toBe('movie.2|first-light|1931')
+    expect(askKey('show', { title: 'Night Harbor' })).toBe('show.2|night-harbor|')
     expect(askKey('album', { title: 'Paper Lanterns', artist: 'The Ada Wren Band', year: 99 })).toBe('album|ada-wren-band|paper-lanterns|')
-    expect(askKey('movie', null)).toBe('movie||')
+    expect(askKey('movie', null)).toBe('movie.2||')
     // a subtitle is part of the question: changing only it asks again; no subtitle keeps the key it had
-    expect(askKey('movie', { title: 'Salt Roads: First Journey', year: 2001 })).toBe('movie|salt-roads:first-journey|2001')
+    expect(askKey('movie', { title: 'Salt Roads: First Journey', year: 2001 })).toBe('movie.2|salt-roads:first-journey|2001')
     expect(askKey('movie', { title: 'Salt Roads: Return', year: 2001 })).not.toBe(askKey('movie', { title: 'Salt Roads: First Journey', year: 2001 }))
     expect(askKey('movie', { title: 'Salt Roads - Return', year: 2001 })).toBe(askKey('movie', { title: 'Salt Roads: Return', year: 2001 }))
     expect(artistKey('Simon & Garfunkel')).toBe(artistKey('Simon and Garfunkel'))
@@ -42,15 +52,15 @@ describe('media info: what is asked', () => {
   })
   it('wants only what it can name and could learn something about', () => {
     expect(wantsMedia('movie', { title: 'First Light', year: 1931 })).toBe(true)
-    expect(wantsMedia('movie', { title: 'First Light', th: 'own', about: { summary: 'S' } })).toBe(false)
-    expect(wantsMedia('movie', { title: 'First Light', th: 'own' })).toBe(true) // the summary
-    expect(wantsMedia('movie', { title: 'First Light', th: 'p', info: { th: 'p' }, about: { summary: 'S' } })).toBe(true) // its picture came from here
+    // a film's own picture (often a frame) gives way to a poster: every film is asked about once
+    expect(wantsMedia('movie', { title: 'First Light', th: 'own', about: { summary: 'S' } })).toBe(true)
     expect(wantsMedia('movie', { title: '!!!' })).toBe(false)
     expect(wantsMedia('movie', null)).toBe(false)
     expect(wantsMedia('show', { title: 'Night Harbor', th: 'own' })).toBe(true)
     expect(wantsMedia('show', { title: UNKNOWN_SHOW })).toBe(false)
     expect(wantsMedia('album', { title: 'Paper Lanterns', artist: 'Ada Wren' })).toBe(true)
     expect(wantsMedia('album', { title: 'Paper Lanterns', artist: 'Ada Wren', th: 'own', year: 2019, genre: 'Folk' })).toBe(false)
+    expect(wantsMedia('album', { title: 'Paper Lanterns', artist: 'Ada Wren', th: 'p', info: { th: 'p' }, year: 2019, genre: 'Folk' })).toBe(true) // its picture came from here
     expect(wantsMedia('album', { title: 'Paper Lanterns', artist: 'Ada Wren', th: 'own', year: 2019 })).toBe(true)
     expect(wantsMedia('album', { title: 'Paper Lanterns', artist: UNKNOWN_ARTIST })).toBe(false)
     expect(wantsMedia('album', { title: 'Paper Lanterns', artist: '' })).toBe(false)
@@ -64,74 +74,99 @@ describe('media info: what is asked', () => {
       'https://evil.example/image/thumb/a/100x100bb.jpg', 'https://is9-ssl.mzstatic.com/image/thumb/a/100x100bb.jpg', 'https://is1-ssl.mzstatic.com/image/thumb/a/../b/100x100bb.jpg',
       'https://is1-ssl.mzstatic.com/image/thumb/a/100x100bb.jpg?x=1', 'https://is1-ssl.mzstatic.com/other/a/100x100bb.jpg']) expect(artUrl(bad)).toBeUndefined()
   })
+  it('takes TVmaze\'s pictures only from its image host, portrait, at a tile\'s size', () => {
+    expect(tvmazeArtUrl(TVM)).toBe(TVM)
+    expect(tvmazeArtUrl(TVM.replace('medium_portrait', 'original_untouched'))).toBe(TVM)
+    expect(tvmazeArtUrl('https://static.tvmaze.com/uploads/images/original_untouched/1/2.png')).toBe('https://static.tvmaze.com/uploads/images/medium_portrait/1/2.png')
+    for (const bad of [null, 7, TVM.replace('https:', 'http:'), TVM.replace('static.tvmaze.com', 'static.tvmaze.com.evil.example'), TVM.replace('static.', 'evil.'),
+      TVM + '?x=1', TVM + '#x', TVM.replace('/12/', '/../'), TVM.replace('/12/', '/1/2/'), TVM.replace('medium_portrait', 'medium_landscape'), TVM.replace('.jpg', '.svg'),
+      TVM.replace('/uploads/images/', '/other/'), 'https://user@static.tvmaze.com/uploads/images/medium_portrait/12/3456.jpg', 'https://static.tvmaze.com:8443/uploads/images/medium_portrait/12/3456.jpg']) expect(tvmazeArtUrl(bad)).toBeUndefined()
+  })
+  it('keeps a Cinemeta poster\'s address only on exactly its host, path and an IMDb id', () => {
+    for (const size of ['small', 'medium', 'large']) expect(posterUrl(`https://images.metahub.space/poster/${size}/tt0012345/img`)).toBe(POSTER('tt0012345'))
+    for (const bad of [null, {}, 'http://images.metahub.space/poster/small/tt0012345/img', 'https://images.metahub.space.evil.example/poster/small/tt0012345/img',
+      'https://evil.example/poster/small/tt0012345/img', 'https://images.metahub.space/poster/small/tt0012345/img?x=1', 'https://images.metahub.space/poster/small/tt0012345/img#x',
+      'https://images.metahub.space/poster/huge/tt0012345/img', 'https://images.metahub.space/background/medium/tt0012345/img', 'https://images.metahub.space/poster/small/../tt0012345/img',
+      'https://images.metahub.space/poster/small/tt12/img', 'https://images.metahub.space/poster/small/nm0012345/img', 'https://images.metahub.space/poster/small/tt0012345/img.jpg',
+      'https://images.metahub.space/poster/small/tt0012345/img)', "https://images.metahub.space/poster/small/tt0012345/img');x", 'https://a@images.metahub.space/poster/small/tt0012345/img',
+      'https://images.metahub.space:444/poster/small/tt0012345/img', 'data:image/jpeg;base64,AAAA', 'javascript:alert(1)']) expect(posterUrl(bad)).toBeUndefined()
+  })
+  it('reduces a site\'s HTML to plain text', () => {
+    expect(plainSummary(`<p>An <b>old</b> road &amp; a <a href="x">long</a> walk home.</p><p>Second part of it.</p>`)).toBe('An old road & a long walk home.\nSecond part of it.')
+    const hostile = plainSummary('<p>Plain words around <img src=x onerror="alert(1)"> and <script>alert(2)</script> and <scr<script>ipt>x</script> and &lt;b&gt;bold&lt;/b&gt; too.</p>')
+    expect(hostile).not.toMatch(/[<>]/)
+    expect(hostile).toContain('Plain words around')
+    expect(hostile).not.toContain('alert(2)') // a script's text is not words of the summary
+    expect(plainSummary('<p>Fog rolls into a small port town.<style>p { color: red }</style> <SCRIPT type="x">bad()</SCRIPT>Tea &amp; tides.</p>')).toBe('Fog rolls into a small port town. Tea & tides.')
+    expect(plainSummary(5)).toBeUndefined()
+    expect(plainSummary('<p>Short</p>')).toBeUndefined()
+  })
 })
 
-describe('media info: films', () => {
-  it('needs the whole title and the year', () => {
-    const json = answer(film(1, 'First Light', '1931-04-02'), film(2, 'First Light', '2015-01-01', { longDescription: 'Another film of that name entirely.' }), film(3, 'First Light Returns', '1933-01-01'))
-    expect(pickMovie(json, { title: 'First Light', year: 1931 })).toEqual({ title: 'First Light', year: 1931, genre: 'Drama', summary: LONG, art: BIG })
-    expect(pickMovie(json, { title: 'First Light', year: 2015 }).summary).toBe('Another film of that name entirely.')
-    // a year either way (release dates differ by country), but only when Apple holds one film of that name
-    expect(pickMovie(answer(film(1, 'First Light', '1931-04-02')), { title: 'First Light', year: 1932 }).year).toBe(1931)
-    expect(pickMovie(json, { title: 'First Light', year: 1932 })).toBeNull()
-    expect(pickMovie(json, { title: 'First Light', year: 1960 })).toBeNull()
-    expect(pickMovie(json, { title: 'First Light Returns', year: 1931 })).toBeNull()
-    expect(pickMovie(json, { title: 'Light', year: 1931 })).toBeNull()
+describe('media info: films (Cinemeta)', () => {
+  it('needs the whole title and the year, and keeps the poster\'s address', () => {
+    const json = metas(meta('tt0000001', 'First Light', '1931'), meta('tt0000002', 'First Light', '2015'), meta('tt0000003', 'First Light Returns', '1933'))
+    expect(pickCinemeta(json, { title: 'First Light', year: 1931 }, 'movie')).toEqual({ title: 'First Light', year: 1931, poster: POSTER('tt0000001') })
+    expect(pickCinemeta(json, { title: 'First Light', year: 2015 }, 'movie').poster).toBe(POSTER('tt0000002'))
+    // a year either way, but only when there is one film of that name
+    expect(pickCinemeta(metas(meta('tt0000001', 'First Light', '1931')), { title: 'First Light', year: 1932 }, 'movie').year).toBe(1931)
+    expect(pickCinemeta(json, { title: 'First Light', year: 1932 }, 'movie')).toBeNull()
+    expect(pickCinemeta(json, { title: 'First Light', year: 1960 }, 'movie')).toBeNull()
+    expect(pickCinemeta(json, { title: 'First Light Returns', year: 1931 }, 'movie')).toBeNull()
+    expect(pickCinemeta(json, { title: 'Light', year: 1931 }, 'movie')).toBeNull()
+    expect(pickCinemeta(json, { title: 'An Unrelated Film', year: 1931 }, 'movie')).toBeNull()
   })
-  it('without a year, only the one film of that name', () => {
-    expect(pickMovie(answer(film(1, 'Salt Roads', '1950-01-01')), { title: 'Salt Roads' }).year).toBe(1950)
-    expect(pickMovie(answer(film(1, 'Salt Roads', '1950-01-01'), film(2, 'Salt Roads', '1990-01-01')), { title: 'Salt Roads' })).toBeNull()
-    // a near namesake ("Salt Roads: The Return") makes a bare title doubtful too
-    expect(pickMovie(answer(film(1, 'Salt Roads', '1950-01-01'), film(2, 'Salt Roads: The Return', '1952-01-01')), { title: 'Salt Roads' })).toBeNull()
-  })
-  it('a remake a year apart: only the exact year counts', () => {
-    const json = answer(film(1, 'Salt Roads', '1950-01-01', { longDescription: 'The first one, long enough to tell.' }), film(2, 'Salt Roads', '1951-01-01', { longDescription: 'The remake, long enough to tell.' }))
-    expect(pickMovie(json, { title: 'Salt Roads', year: 1950 }).summary).toBe('The first one, long enough to tell.')
-    expect(pickMovie(json, { title: 'Salt Roads', year: 1951 }).summary).toBe('The remake, long enough to tell.')
-    expect(pickMovie(answer(film(2, 'Salt Roads', '1951-01-01'), film(3, 'Salt Roads', '1980-01-01')), { title: 'Salt Roads', year: 1950 })).toBeNull()
-  })
-  it('two listings of one film in the same year are one film; near years are two', () => {
-    expect(pickMovie(answer(film(1, 'Salt Roads', '1950-01-01'), film(2, 'Salt Roads', '1950-06-01', { artworkUrl100: undefined })), { title: 'Salt Roads', year: 1950 })).toMatchObject({ year: 1950, art: BIG })
-    expect(pickMovie(answer(film(1, 'Salt Roads', '1949-01-01'), film(2, 'Salt Roads', '1951-01-01')), { title: 'Salt Roads', year: 1950 })).toBeNull()
+  it('without a year, only the one film of that name; two of one name and year are none', () => {
+    expect(pickCinemeta(metas(meta('tt0000001', 'Salt Roads', '1950')), { title: 'Salt Roads' }, 'movie').year).toBe(1950)
+    expect(pickCinemeta(metas(meta('tt0000001', 'Salt Roads', '1950'), meta('tt0000002', 'Salt Roads', '1990')), { title: 'Salt Roads' }, 'movie')).toBeNull()
+    expect(pickCinemeta(metas(meta('tt0000001', 'Salt Roads', '1950'), meta('tt0000002', 'Salt Roads: The Return', '1952')), { title: 'Salt Roads' }, 'movie')).toBeNull()
+    expect(pickCinemeta(metas(meta('tt0000001', 'Salt Roads', '1950'), meta('tt0000002', 'Salt Roads', '1950')), { title: 'Salt Roads', year: 1950 }, 'movie')).toBeNull()
+    // a remake a year apart: only the exact year counts
+    const json = metas(meta('tt0000001', 'Salt Roads', '1950'), meta('tt0000002', 'Salt Roads', '1951'))
+    expect(pickCinemeta(json, { title: 'Salt Roads', year: 1950 }, 'movie').poster).toBe(POSTER('tt0000001'))
+    expect(pickCinemeta(json, { title: 'Salt Roads', year: 1951 }, 'movie').poster).toBe(POSTER('tt0000002'))
   })
   it('ignores what is not a film, and fields that are not what they say', () => {
-    for (const j of [null, {}, { results: 'x' }, answer(null, 7, { ...film(1, 'Salt Roads', '1950-01-01'), kind: 'tv-episode' }, { ...film(2, 'Salt Roads', '1950-01-01'), wrapperType: 'collection' }, film(3, 5, '1950-01-01'))]) {
-      expect(pickMovie(j, { title: 'Salt Roads', year: 1950 })).toBeNull()
+    for (const j of [null, {}, { metas: 'x' }, [], metas(null, 7, series('tt0000001', 'Salt Roads', '1950'), meta('nm0000001', 'Salt Roads', '1950'), meta(5, 'Salt Roads', '1950'), meta('tt0000003', 5, '1950'))]) {
+      expect(pickCinemeta(j, { title: 'Salt Roads', year: 1950 }, 'movie')).toBeNull()
     }
-    const odd = pickMovie(answer(film(1, 'Salt Roads', 'soon', { primaryGenreName: 7, longDescription: 'short', artworkUrl100: 'https://evil.example/a.jpg' })), { title: 'Salt Roads' })
+    const odd = pickCinemeta(metas(meta('tt0000001', 'Salt Roads', 'soon', { poster: 'https://evil.example/poster/small/tt0000001/img' })), { title: 'Salt Roads' }, 'movie')
     expect(odd).toEqual({ title: 'Salt Roads' })
-    expect(pickMovie(answer(film(1, 'Salt Roads', '0001-01-01')), { title: 'Salt Roads', year: 1950 })).toBeNull()
-    const html = pickMovie(answer(film(1, 'Salt Roads', '1950-01-01', { longDescription: undefined, description: '<p>An <i>old</i> road by the sea &amp; a long walk home.</p>' })), { title: 'Salt Roads' })
-    expect(html.summary).toBe('An old road by the sea & a long walk home.')
+    expect(pickCinemeta(metas(meta('tt0000001', 'Salt Roads', '0001')), { title: 'Salt Roads', year: 1950 }, 'movie')).toBeNull()
+  })
+  it('a show\'s years: the one it began', () => {
+    const json = metas(series('tt0000005', 'Night Harbor', '2005-2013'), series('tt0000006', 'Night Harbor', '2019–'), meta('tt0000007', 'Night Harbor', '2010'))
+    expect(pickCinemeta(json, { title: 'Night Harbor', year: 2005 }, 'show')).toEqual({ title: 'Night Harbor', year: 2005, poster: POSTER('tt0000005') })
+    expect(pickCinemeta(json, { title: 'Night Harbor', year: 2019 }, 'show').year).toBe(2019)
+    expect(pickCinemeta(json, { title: 'Night Harbor', year: 2010 }, 'show')).toBeNull() // the film of that name is not the show
+    expect(pickCinemeta(json, { title: 'Night Harbor' }, 'show')).toBeNull()
   })
 })
 
-describe('media info: shows', () => {
-  it('takes the show by its whole name and the year it began', () => {
-    const json = answer(season(7, 'Night Harbor', 2, '2020-03-01'), season(7, 'Night Harbor', 1, '2019-03-01'), season(8, 'Night Harbor Nights', 1, '2019-01-01'))
-    expect(pickShow(json, { title: 'Night Harbor', year: 2019 })).toEqual({ title: 'Night Harbor', year: 2019, genre: 'Mystery', summary: 'Season 1. ' + LONG, art: BIG })
-    expect(pickShow(json, { title: 'Night Harbor' }).year).toBe(2019) // one show of that name: no year needed
-    expect(pickShow(json, { title: 'Night Harbor', year: 2005 })).toBeNull()
-    expect(pickShow(json, { title: 'Harbor', year: 2019 })).toBeNull()
-  })
-  it('without a year, a near namesake makes the bare name doubtful', () => {
-    const json = answer(season(1, 'Star Atlas', 1, '1980-09-28'), season(2, 'Star Atlas: A New Voyage', 1, '2014-03-09'))
-    expect(pickShow(json, { title: 'Star Atlas' })).toBeNull()
-    expect(pickShow(json, { title: 'Star Atlas', year: 1980 })).toMatchObject({ year: 1980 })
-    expect(pickShow(answer(season(1, 'Star Atlas', 1, '1980-09-28')), { title: 'Star Atlas' })).toMatchObject({ year: 1980 })
+describe('media info: shows (TVmaze)', () => {
+  it('takes the show by its whole name and the year it began, as plain text', () => {
+    const json = [tvshow(7, 'Night Harbor', '2019-03-01'), tvshow(8, 'Night Harbor Nights', '2019-01-01')]
+    expect(pickTvmaze(json, { title: 'Night Harbor', year: 2019 })).toEqual({ title: 'Night Harbor', year: 2019, genre: 'Drama, Mystery', summary: LONG, art: TVM })
+    expect(pickTvmaze(json, { title: 'Night Harbor' }).year).toBe(2019) // one show of that name: no year needed
+    expect(pickTvmaze(json, { title: 'Night Harbor', year: 2005 })).toBeNull()
+    expect(pickTvmaze(json, { title: 'Harbor', year: 2019 })).toBeNull()
+    expect(pickTvmaze(json, { title: 'Fog Bell', year: 2019 })).toBeNull()
   })
   it('an original and its remake: only the year tells them apart', () => {
-    const json = answer(season(1, 'Night Harbor (Original)', 1, '1959-10-02'), season(1, 'Night Harbor (Original)', 2, '1960-10-02'), season(2, 'Night Harbor', 1, '2019-04-01'))
-    expect(pickShow(json, { title: 'Night Harbor' })).toBeNull()
-    expect(pickShow(json, { title: 'Night Harbor', year: 1959 })).toMatchObject({ title: 'Night Harbor (Original)', year: 1959 })
-    expect(pickShow(json, { title: 'Night Harbor', year: 2019 })).toMatchObject({ title: 'Night Harbor', year: 2019 })
+    const json = [tvshow(1, 'Night Harbor', '1959-10-02'), tvshow(2, 'Night Harbor', '2019-04-01')]
+    expect(pickTvmaze(json, { title: 'Night Harbor' })).toBeNull()
+    expect(pickTvmaze(json, { title: 'Night Harbor', year: 1959 })).toMatchObject({ year: 1959 })
+    expect(pickTvmaze(json, { title: 'Night Harbor', year: 1960 })).toBeNull() // a year off, with two of that name
+    expect(pickTvmaze([tvshow(1, 'Star Atlas', '1980-09-28'), tvshow(2, 'Star Atlas: A New Voyage', '2014-03-09')], { title: 'Star Atlas' })).toBeNull()
   })
-  it('reads the show from a season\'s name when the artist is someone else', () => {
-    const json = answer(season(3, 'A Studio', 1, '2001-01-01', { collectionName: 'Glass Hours, Season 1' }))
-    expect(pickShow(json, { title: 'Glass Hours' })).toMatchObject({ title: 'A Studio', year: 2001 })
-    expect(pickShow(answer(season(3, 'Glass Hours', 1, 'later', { collectionName: 'Glass Hours: Specials' })), { title: 'Glass Hours' })).toMatchObject({ title: 'Glass Hours' })
-    expect(pickShow(answer(season(3, 'Glass Hours', 1, 'later', { collectionName: 'Glass Hours: Specials' })), { title: 'Glass Hours', year: 2001 })).toBeNull()
-    expect(pickShow(answer({ ...season(3, 'Glass Hours', 1, '2001-01-01'), artistId: 'x' }, { ...season(4, 'Glass Hours', 1, '2001-01-01'), collectionType: 'Album' }), { title: 'Glass Hours' })).toBeNull()
+  it('a stranger\'s fields are checked: hostile HTML, odd pictures, odd shapes', () => {
+    const hostile = tvshow(3, 'Glass Hours', '2001-01-01', { summary: '<img src=x onerror=alert(1)><p>Glass Hours <script>alert(1)</script>is a <b>quiet</b> show about clocks.</p>', genres: ['Drama', 5, '<b>x</b>'], image: { medium: 'https://evil.example/a.jpg', original: 'javascript:alert(1)' } })
+    const r = pickTvmaze([hostile], { title: 'Glass Hours' })
+    expect(r.summary).not.toMatch(/[<>]/)
+    expect(r.summary).toContain('is a quiet show about clocks.')
+    expect(r.art).toBeUndefined()
+    expect(pickTvmaze([tvshow(3, 'Glass Hours', 'later', { genres: 'x', summary: null, image: null })], { title: 'Glass Hours' })).toEqual({ title: 'Glass Hours' })
+    for (const j of [null, {}, { show: 1 }, [null, 5, { show: null }, { show: { id: 'x', name: 'Glass Hours' } }, { show: { id: 3, name: 7 } }]]) expect(pickTvmaze(j, { title: 'Glass Hours' })).toBeNull()
   })
 })
 
@@ -186,42 +221,79 @@ describe('media info: albums', () => {
 })
 
 describe('media info: on the page', () => {
-  it('adds what the files did not say', () => {
-    const info = { year: 1931, genre: 'Drama', summary: LONG, th: 'p' }
+  it('adds what the files did not say, and credits where it came from', () => {
+    const info = { year: 1931, genre: 'Drama', summary: LONG, th: 'p', from: 'tvmaze' }
     expect(aboutItem('movie', { title: 'x' })).toBeNull()
-    expect(aboutItem('movie', { year: 1931, info })).toEqual({ line: 'Drama', summary: LONG, credit: true })
-    expect(aboutItem('movie', { info, about: { genres: ['Drama'], summary: 'own' } })).toEqual({ line: '1931', summary: '', credit: true })
-    expect(aboutItem('movie', { year: 1931, info: { th: 'p' }, th: 'p' })).toEqual({ line: '', summary: '', credit: true })
-    expect(aboutItem('movie', { year: 1931, info: { th: 'p' }, th: 'own' })).toEqual({ line: '', summary: '', credit: false })
-    expect(aboutItem('show', { info })).toEqual({ line: '1931', summary: LONG, credit: true })
+    expect(aboutItem('movie', { year: 1931, info })).toEqual({ line: 'Drama', summary: LONG, credit: 'from TVmaze' })
+    expect(aboutItem('movie', { info, about: { genres: ['Drama'], summary: 'own' } })).toEqual({ line: '1931', summary: '', credit: 'from TVmaze' })
+    expect(aboutItem('movie', { year: 1931, info: { th: 'p', from: 'apple' }, th: 'p' })).toEqual({ line: '', summary: '', credit: 'from Apple' })
+    expect(aboutItem('movie', { year: 1931, info: { poster: POSTER('tt0000001'), from: 'cinemeta' }, th: POSTER('tt0000001') })).toEqual({ line: '', summary: '', credit: 'from Cinemeta' })
+    expect(aboutItem('movie', { year: 1931, info: { th: 'p', from: 'apple' }, th: 'own' })).toEqual({ line: '', summary: '', credit: '' })
+    expect(aboutItem('show', { year: 2019, info: { ...info, from: 'tvmaze,cinemeta' } })).toEqual({ line: 'Drama', summary: LONG, credit: 'from TVmaze and Cinemeta' })
+    expect(aboutItem('show', { info: { ...info, from: 'nobody' } })).toEqual({ line: '1931 · Drama', summary: LONG, credit: '' })
     expect(aboutItem('album', { year: 2019, genre: 'Rock', info })).toMatchObject({ line: '' })
     expect(aboutItem('album', { year: 2019, info })).toMatchObject({ line: 'Drama' })
+    expect(aboutItem('other', { year: 2019, info })).toMatchObject({ line: '' })
   })
   it('knows which pictures came from a lookup', () => {
-    const cat = { movies: [{ th: 'a', info: { th: 'a' } }, { th: 'own', info: { th: 'b' } }], shows: [{ th: 'c' }], albums: [{ th: 'd', info: { th: 'd' } }] }
-    expect([...lookedPictures(cat)]).toEqual(['a', 'd'])
+    const P = POSTER('tt0000001')
+    const cat = { movies: [{ th: 'a', info: { th: 'a' } }, { th: 'own', info: { th: 'b' } }, { th: P, info: { poster: P } }], shows: [{ th: 'c' }], albums: [{ th: 'd', info: { th: 'd' } }] }
+    expect([...lookedPictures(cat)]).toEqual(['a', P, 'd'])
     expect(lookedPictures(null).size).toBe(0)
   })
   it('the visible line says what is sent and where', () => {
-    expect(MEDIA_TEXT.on).toMatch(/Apple/)
-    expect(MEDIA_TEXT.on).toMatch(/title/)
+    for (const w of [/Cinemeta/, /TVmaze/, /Apple/, /images\.metahub\.space/, /title/]) expect(MEDIA_TEXT.on).toMatch(w)
+    expect(MEDIA_TEXT.on).not.toMatch(/year/)
     expect(STORE).toBe('info')
   })
 })
 
+describe('media info: which picture shows', () => {
+  const P = POSTER('tt0000001')
+  it('a film or a show: the looked-up poster before its own picture or a frame; an album its own cover first', () => {
+    expect(pictureOf('movie', 'frame', { poster: P })).toBe(P)
+    expect(pictureOf('show', 'frame', { th: 'kept', poster: P })).toBe('kept') // a copy kept here before an address
+    expect(pictureOf('movie', 'frame', { summary: 'S' })).toBe('frame') // no poster found: the frame stays
+    expect(pictureOf('movie', undefined, null)).toBeUndefined()
+    expect(pictureOf('album', 'cover', { th: 'kept' })).toBe('cover')
+    expect(pictureOf('album', '', { th: 'kept' })).toBe('kept')
+    expect(lookedPicture(null)).toBeUndefined()
+  })
+  it('a "continue" tile: an episode shows its show\'s poster, a film its own, before the frame', () => {
+    const show = { kind: 'show', th: P, info: { poster: P } }
+    expect(deckPicture({ file: 'frame', item: { kind: 'episode', th: 'ep' }, show })).toBe(P)
+    expect(deckPicture({ file: 'frame', item: { kind: 'episode', th: 'ep' }, show: { th: 'own' } })).toBe('frame')
+    expect(deckPicture({ file: undefined, item: { kind: 'episode' }, show: { th: 'own' } })).toBe('own')
+    expect(deckPicture({ file: 'frame', item: { kind: 'movie', th: 'kept', info: { th: 'kept' } } })).toBe('kept')
+    expect(deckPicture({ file: 'frame', item: { kind: 'movie', th: 'frame' } })).toBe('frame')
+    expect(deckPicture({ file: undefined, item: { kind: 'book', th: 'cover', info: { th: 'other' } } })).toBe('cover')
+    expect(deckPicture({})).toBeUndefined()
+  })
+})
+
 describe('media info: stored records', () => {
-  const good = { v: 1, at: 5, k: 'movie|x|', title: 'T', year: 1931, genre: 'Drama', summary: 'S', th: 'data:image/jpeg;base64,AAAA', from: 'apple' }
+  const good = { v: 1, at: 5, k: 'movie.2|x|', title: 'T', year: 1931, genre: 'Drama', summary: 'S', th: 'data:image/jpeg;base64,AAAA', from: 'apple' }
   it('are checked again on the way out', () => {
     expect(recordOf(good)).toEqual(good)
     expect(recordOf({ ...good, part: 1 })).toEqual({ ...good, part: 1 })
     expect(recordOf({ v: 1, at: 5, k: 'movie|x|', miss: 1, title: 'x' })).toEqual({ v: 1, at: 5, k: 'movie|x|', miss: 1 })
-    expect(recordOf({ ...good, title: ' ', year: 1, genre: 5, summary: 7, th: 'data:image/png;base64,AAAA', extra: 'x' })).toEqual({ v: 1, at: 5, k: 'movie|x|', from: 'apple' })
+    expect(recordOf({ ...good, title: ' ', year: 1, genre: 5, summary: 7, th: 'data:image/png;base64,AAAA', extra: 'x' })).toEqual({ v: 1, at: 5, k: 'movie.2|x|', from: 'apple' })
     expect(recordOf({ ...good, th: 'javascript:alert(1)' }).th).toBeUndefined()
     expect(recordOf({ ...good, art: BIG }).art).toBe(BIG)
+    expect(recordOf({ ...good, art: TVM }).art).toBe(TVM)
     expect(recordOf({ ...good, art: 'https://evil.example/image/thumb/a/600x600bb.jpg' }).art).toBeUndefined()
     expect(recordOf({ ...good, th: 'data:image/jpeg;base64,' + 'A'.repeat(MEDIA_LIMITS.art) }).th).toBeUndefined()
     expect(recordOf({ ...good, summary: 'x'.repeat(5000) }).summary).toHaveLength(2000)
-    for (const bad of [null, 'x', { ...good, v: 2 }, { ...good, at: 'x' }, { ...good, k: '' }, { ...good, k: 5 }, { ...good, k: 'x'.repeat(401) }, { ...good, from: 'openlibrary' }]) expect(recordOf(bad)).toBeNull()
+    for (const from of ['tvmaze', 'cinemeta', 'tvmaze,cinemeta']) expect(recordOf({ ...good, from }).from).toBe(from)
+  })
+  it('keep a poster\'s address only when it is still exactly Cinemeta\'s', () => {
+    expect(recordOf({ ...good, poster: POSTER('tt0000001') }).poster).toBe(POSTER('tt0000001'))
+    for (const bad of ['https://evil.example/poster/medium/tt0000001/img', 'http://images.metahub.space/poster/medium/tt0000001/img', 'https://images.metahub.space/poster/medium/tt0000001/img?a', 'javascript:alert(1)', 5]) {
+      expect(recordOf({ ...good, poster: bad }).poster).toBeUndefined()
+    }
+  })
+  it('anything else is not a record', () => {
+    for (const bad of [null, 'x', { ...good, v: 2 }, { ...good, at: 'x' }, { ...good, k: '' }, { ...good, k: 5 }, { ...good, k: 'x'.repeat(401) }, { ...good, from: 'openlibrary' }, { ...good, from: 'toString' }, { ...good, from: undefined }]) expect(recordOf(bad)).toBeNull()
   })
 })
 
@@ -229,102 +301,179 @@ describe('media info: looking up', () => {
   const memory = (init = []) => { const m = new Map(init); return { m, get: async k => m.get(k), put: async (k, v) => { m.set(k, v) }, del: async k => { m.delete(k) }, keys: async () => [...m.keys()] } }
   const ok = json => ({ status: 200, json })
   const movie = (id, o = {}) => ({ id, title: 'First Light', year: 1931, ...o })
-  const apple = (json = answer(film(1, 'First Light', '1931-04-02'))) => vi.fn(async () => ok(json))
+  const FILMS = metas(meta('tt0000001', 'First Light', '1931'))
+  const cinemeta = (json = FILMS) => vi.fn(async () => ok(json))
+  // one answer per host, as the sites would give it
+  const sites = ({ tv = [tvshow(7, 'Night Harbor', '2019-03-01')], cm = metas(series('tt0000009', 'Night Harbor', '2019-')), apple = answer(album(1, 'Ada Wren', 'Paper Lanterns', '2019-05-01')), films = FILMS } = {}) =>
+    vi.fn(async url => ok(url.startsWith('https://api.tvmaze.com/') ? tv : url.includes('/catalog/series/') ? cm : url.startsWith('https://itunes.apple.com/') ? apple : films))
   const make = o => createMediaInfo({ sleep: async () => {}, now: () => 1e12, ...o })
   const PIC = 'data:image/jpeg;base64,AAAA'
+  const harbor = (o = {}) => ({ id: 'night-harbor', title: 'Night Harbor', year: 2019, ...o })
+  const lanterns = (o = {}) => ({ id: 'ada-wren~paper-lanterns', title: 'Paper Lanterns', artist: 'Ada Wren', year: 2019, ...o })
 
-  it('finds a film once, keeps it, and says so', async () => {
-    const get = apple(); const store = memory(); const onChange = vi.fn(); const art = vi.fn(async () => PIC)
+  it('finds a film\'s poster once, keeps its address, and says so', async () => {
+    const get = cinemeta(); const store = memory(); const onChange = vi.fn(); const art = vi.fn(async () => PIC)
     const mi = make({ get, store, onChange, art })
-    await mi.want('movie', [movie('first-light~1931')])
+    // its own picture (a frame) does not stop the poster
+    await mi.want('movie', [movie('first-light~1931', { th: 'frame' })])
     expect(get).toHaveBeenCalledTimes(1)
-    expect(get.mock.calls[0][0]).toBe(searchUrl('movie', { title: 'First Light' }))
-    expect(art).toHaveBeenCalledWith(BIG)
+    expect(get.mock.calls[0][0]).toBe(cinemetaUrl('movie', { title: 'First Light' }))
+    expect(art).not.toHaveBeenCalled() // Cinemeta's poster is never fetched by the page, only shown
     expect(onChange).toHaveBeenCalledWith('movie', 'first-light~1931')
     const rec = mi.get('movie', movie('first-light~1931'))
-    expect(rec).toMatchObject({ k: 'movie|first-light|1931', title: 'First Light', year: 1931, summary: LONG, th: PIC, from: 'apple' })
+    expect(rec).toEqual({ v: 1, at: 1e12, k: 'movie.2|first-light|1931', title: 'First Light', year: 1931, poster: POSTER('tt0000001'), from: 'cinemeta' })
     expect(store.m.get('movie:first-light~1931')).toEqual(rec)
     await mi.want('movie', [movie('first-light~1931')])
     expect(get).toHaveBeenCalledTimes(1)
     // a later visit reads it back and asks nothing
-    const again = make({ get: apple(), store })
+    const again = make({ get: cinemeta(), store })
     await again.load()
     expect(again.get('movie', movie('first-light~1931'))).toEqual(rec)
     expect(again.get('movie', null)).toBeNull()
   })
+  it('a film or show looked up at Apple before (no picture, or nothing found) is asked again; an album\'s record stays', async () => {
+    const t = 1e12
+    const store = memory([
+      ['movie:a', { v: 1, at: t - 1000, k: 'movie|first-light|1931', miss: 1 }],
+      ['movie:b', { v: 1, at: t - 1000, k: 'movie|second-light|1931', title: 'Second Light', summary: LONG, from: 'apple' }],
+      ['show:s', { v: 1, at: t - 1000, k: 'show|night-harbor|2019', summary: LONG, th: PIC, from: 'apple' }],
+      ['album:ada-wren~paper-lanterns', { v: 1, at: t - 1000, k: 'album|ada-wren|paper-lanterns|2019', year: 2019, genre: 'Folk', th: PIC, from: 'apple' }]
+    ])
+    const get = sites({ films: metas(meta('tt0000001', 'First Light', '1931'), meta('tt0000002', 'Second Light', '1931')) })
+    const mi = createMediaInfo({ get, store, art: async () => PIC, sleep: async () => {}, now: () => t })
+    await mi.load()
+    // the old film and show records answer another question: not shown, asked again
+    expect(mi.get('movie', movie('b', { title: 'Second Light' }))).toBeNull()
+    expect(mi.get('show', harbor({ id: 's' }))).toBeNull()
+    // an album's record from Apple is still its own
+    expect(mi.get('album', lanterns())).toMatchObject({ genre: 'Folk', from: 'apple' })
+    await Promise.all([mi.want('movie', [movie('a'), movie('b', { title: 'Second Light' })]), mi.want('show', [harbor({ id: 's' })]), mi.want('album', [lanterns({ th: PIC, info: { th: PIC }, genre: 'Folk' })])])
+    expect(get.mock.calls.map(c => new URL(c[0]).host).sort()).toEqual(['api.tvmaze.com', 'v3-cinemeta.strem.io', 'v3-cinemeta.strem.io'])
+    expect(store.m.get('movie:a')).toMatchObject({ k: 'movie.2|first-light|1931', poster: POSTER('tt0000001'), from: 'cinemeta' })
+    expect(store.m.get('movie:b')).toMatchObject({ k: 'movie.2|second-light|1931', poster: POSTER('tt0000002') })
+    expect(store.m.get('movie:b').summary).toBeUndefined() // the old question's words are not this one's
+    expect(store.m.get('show:s')).toMatchObject({ k: 'show.2|night-harbor|2019', th: PIC, from: 'tvmaze' })
+  })
+  it('a show: TVmaze\'s words and picture, kept small; Cinemeta not asked', async () => {
+    const get = sites(); const art = vi.fn(async () => PIC)
+    const mi = make({ get, art })
+    await mi.want('show', [harbor({ th: 'frame' })])
+    expect(get.mock.calls.map(c => c[0])).toEqual([tvmazeUrl({ title: 'Night Harbor' })])
+    expect(art).toHaveBeenCalledWith(TVM)
+    expect(mi.get('show', harbor())).toMatchObject({ title: 'Night Harbor', year: 2019, genre: 'Drama, Mystery', summary: LONG, art: TVM, th: PIC, from: 'tvmaze' })
+  })
+  it('a show TVmaze has no picture for: Cinemeta\'s poster beside TVmaze\'s words, matched by the year TVmaze gave', async () => {
+    const get = sites({ tv: [tvshow(7, 'Night Harbor', '2019-03-01', { image: null })], cm: metas(series('tt0000009', 'Night Harbor', '2019-'), series('tt0000008', 'Night Harbor', '1990-1994')) })
+    const mi = make({ get, art: vi.fn(async () => PIC) })
+    await mi.want('show', [harbor({ year: undefined })])
+    expect(get.mock.calls.map(c => c[0])).toEqual([tvmazeUrl({ title: 'Night Harbor' }), cinemetaUrl('show', { title: 'Night Harbor' })])
+    expect(mi.get('show', harbor({ year: undefined }))).toMatchObject({ summary: LONG, year: 2019, poster: POSTER('tt0000009'), from: 'tvmaze,cinemeta' })
+  })
+  it('a show TVmaze does not know: Cinemeta alone; neither: a miss', async () => {
+    const mi = make({ get: sites({ tv: [] }) })
+    await mi.want('show', [harbor()])
+    expect(mi.get('show', harbor())).toMatchObject({ poster: POSTER('tt0000009'), from: 'cinemeta' })
+    const mi2 = make({ get: sites({ tv: [tvshow(7, 'Night Harbor', '2019-03-01', { image: null })], cm: metas() }) })
+    await mi2.want('show', [harbor()])
+    expect(mi2.get('show', harbor())).toMatchObject({ summary: LONG, from: 'tvmaze' })
+    expect(mi2.get('show', harbor()).poster).toBeUndefined()
+    const mi3 = make({ get: sites({ tv: [], cm: metas() }) })
+    await mi3.want('show', [harbor()])
+    expect(mi3.get('show', harbor())).toBeNull()
+  })
+  it('an album: Apple, and its picture only when it has none of its own', async () => {
+    const art = vi.fn(async () => PIC)
+    const mi = make({ get: sites(), art })
+    await mi.want('album', [lanterns({ th: 'own' })])
+    expect(art).not.toHaveBeenCalled()
+    expect(mi.get('album', lanterns())).toMatchObject({ genre: 'Folk', art: BIG, from: 'apple' })
+    expect(mi.get('album', lanterns()).th).toBeUndefined()
+    const mi2 = make({ get: sites(), art })
+    await mi2.want('album', [lanterns()])
+    expect(art).toHaveBeenCalledWith(BIG)
+    expect(mi2.get('album', lanterns()).th).toBe(PIC)
+  })
   it('a record of another question is not this item\'s', async () => {
-    const mi = make({ get: apple(), art: async () => PIC })
+    const mi = make({ get: cinemeta() })
     await mi.want('movie', [movie('m')])
     expect(mi.get('movie', movie('m'))).not.toBeNull()
     expect(mi.get('movie', movie('m', { title: 'Other Light' }))).toBeNull()
     expect(mi.get('show', movie('m'))).toBeNull()
   })
-  it('asks for a picture only for an item without its own', async () => {
-    const art = vi.fn(async () => PIC)
-    const mi = make({ get: apple(), art })
-    await mi.want('movie', [movie('m', { th: 'own' })])
-    expect(art).not.toHaveBeenCalled()
-    expect(mi.get('movie', movie('m')).th).toBeUndefined()
+  it('each host on its own clock: Apple\'s gap holds with films between, and films do not wait for it', async () => {
+    let t = 0
+    const calls = []
+    const base = sites({ films: metas() })
+    const get = vi.fn(async url => { calls.push([new URL(url).host, t]); return base(url) })
+    const mi = createMediaInfo({ get, sleep: async ms => { t += ms }, now: () => t })
+    const al = n => ({ id: n, title: 'Album ' + n, artist: 'Ada Wren', th: 'own', year: 2019 })
+    const p = mi.want('album', [al('A')]); mi.want('movie', [movie('C', { title: 'Film C' })]); mi.want('album', [al('B')]); mi.want('movie', [movie('D', { title: 'Film D' })])
+    await p
+    const at = host => calls.filter(c => c[0] === host).map(c => c[1])
+    const apple = at('itunes.apple.com'); const films = at('v3-cinemeta.strem.io')
+    expect([apple.length, films.length]).toEqual([2, 2])
+    expect(apple[1] - apple[0]).toBeGreaterThanOrEqual(MEDIA_LIMITS.gaps['itunes.apple.com'])
+    expect(films[1] - films[0]).toBeGreaterThanOrEqual(MEDIA_LIMITS.gaps['v3-cinemeta.strem.io'])
+    expect(films[0]).toBeLessThan(apple[1]) // a film went between the albums without waiting for Apple
   })
   it('a picture that did not arrive: only the picture is asked for again, a day later', async () => {
     let t = 1e12; let fail = true
     const art = vi.fn(async () => { if (fail) throw new Error('down'); return PIC })
-    const get = apple(); const store = memory()
+    const get = sites(); const store = memory()
     const visit = () => createMediaInfo({ get, art, store, sleep: async () => {}, now: () => t })
     const mi = visit()
-    await mi.want('movie', [movie('m')])
-    expect(mi.get('movie', movie('m'))).toMatchObject({ part: 1, summary: LONG, art: BIG })
-    expect(mi.get('movie', movie('m')).th).toBeUndefined()
-    await mi.want('movie', [movie('m')]) // not again this visit
+    await mi.want('show', [harbor()])
+    expect(mi.get('show', harbor())).toMatchObject({ part: 1, summary: LONG, art: TVM })
+    expect(mi.get('show', harbor()).th).toBeUndefined()
+    await mi.want('show', [harbor()]) // not again this visit
     expect([get.mock.calls.length, art.mock.calls.length]).toEqual([1, 1])
     // the next visit, the same day: nothing
-    const same = visit(); await same.load(); await same.want('movie', [movie('m')])
+    const same = visit(); await same.load(); await same.want('show', [harbor()])
     expect([get.mock.calls.length, art.mock.calls.length]).toEqual([1, 1])
     // a day later the picture alone is asked for; the search is not repeated
     t += RETRY_PART + 1; fail = false
-    const later = visit(); await later.load(); await later.want('movie', [movie('m')])
+    const later = visit(); await later.load(); await later.want('show', [harbor()])
     expect([get.mock.calls.length, art.mock.calls.length]).toEqual([1, 2])
-    expect(art).toHaveBeenLastCalledWith(BIG)
-    const rec = later.get('movie', movie('m'))
-    expect(rec).toMatchObject({ th: PIC, summary: LONG, year: 1931, at: t })
+    expect(art).toHaveBeenLastCalledWith(TVM)
+    const rec = later.get('show', harbor())
+    expect(rec).toMatchObject({ th: PIC, summary: LONG, year: 2019, at: t })
     expect(rec.part).toBeUndefined()
-    expect(store.m.get('movie:m')).toEqual(rec)
+    expect(store.m.get('show:night-harbor')).toEqual(rec)
   })
   it('a picture that could not be drawn (null) counts as missing: only it is asked for again', async () => {
-    const art = vi.fn(async () => null)
-    const mi = make({ get: apple(), art })
-    await mi.want('movie', [movie('m')])
-    expect(mi.get('movie', movie('m'))).toMatchObject({ part: 1, summary: LONG, art: BIG })
-    expect(mi.get('movie', movie('m')).th).toBeUndefined()
+    const mi = make({ get: sites(), art: vi.fn(async () => null) })
+    await mi.want('show', [harbor()])
+    expect(mi.get('show', harbor())).toMatchObject({ part: 1, summary: LONG, art: TVM })
+    expect(mi.get('show', harbor()).th).toBeUndefined()
   })
   it('a picture that fails again keeps the one it had', async () => {
     const t = 1e12
     const art = vi.fn(async () => { throw new Error('down') })
-    const store = memory([['movie:m', { v: 1, at: t - RETRY_PART * 2, k: 'movie|first-light|1931', summary: LONG, art: BIG, th: PIC, from: 'apple', part: 1 }]])
-    const mi = createMediaInfo({ get: apple(), art, store, sleep: async () => {}, now: () => t })
-    await mi.load(); await mi.want('movie', [movie('m')])
+    const store = memory([['show:night-harbor', { v: 1, at: t - RETRY_PART * 2, k: 'show.2|night-harbor|2019', summary: LONG, art: TVM, th: PIC, from: 'tvmaze', part: 1 }]])
+    const mi = createMediaInfo({ get: sites(), art, store, sleep: async () => {}, now: () => t })
+    await mi.load(); await mi.want('show', [harbor()])
     expect(art).toHaveBeenCalledTimes(1)
-    expect(mi.get('movie', movie('m'))).toMatchObject({ part: 1, th: PIC, summary: LONG, at: t })
+    expect(mi.get('show', harbor())).toMatchObject({ part: 1, th: PIC, summary: LONG, at: t })
   })
   it('a search asked again that finds nothing does not wipe what was found', async () => {
     const t = 1e12
-    const get = vi.fn(async () => ok(answer()))
+    const get = vi.fn(async () => ok(metas()))
     // a part record without a picture address has to search again
-    const store = memory([['movie:m', { v: 1, at: t - RETRY_PART * 2, k: 'movie|first-light|1931', summary: LONG, genre: 'Drama', year: 1931, from: 'apple', part: 1 }]])
+    const store = memory([['movie:m', { v: 1, at: t - RETRY_PART * 2, k: 'movie.2|first-light|1931', year: 1931, poster: POSTER('tt0000001'), from: 'cinemeta', part: 1 }]])
     const mi = createMediaInfo({ get, store, sleep: async () => {}, now: () => t })
     await mi.load(); await mi.want('movie', [movie('m')])
     expect(get).toHaveBeenCalledTimes(1)
-    expect(mi.get('movie', movie('m'))).toMatchObject({ summary: LONG, genre: 'Drama', year: 1931, at: t, part: 1 })
+    expect(mi.get('movie', movie('m'))).toMatchObject({ poster: POSTER('tt0000001'), year: 1931, at: t, part: 1 })
     expect(store.m.get('movie:m').miss).toBeUndefined()
     // a record for another question is not kept over a miss
-    const other = memory([['movie:m', { v: 1, at: t - RETRY_PART * 2, k: 'movie|other|1931', summary: LONG, from: 'apple', part: 1 }]])
+    const other = memory([['movie:m', { v: 1, at: t - RETRY_PART * 2, k: 'movie.2|other|1931', year: 1931, from: 'cinemeta', part: 1 }]])
     const mi2 = createMediaInfo({ get, store: other, sleep: async () => {}, now: () => t })
     await mi2.load(); await mi2.want('movie', [movie('m')])
-    expect(other.m.get('movie:m')).toEqual({ v: 1, at: t, k: 'movie|first-light|1931', miss: 1 })
+    expect(other.m.get('movie:m')).toEqual({ v: 1, at: t, k: 'movie.2|first-light|1931', miss: 1 })
   })
   it('back online, the queue carries on from where it stopped', async () => {
     let online = false
-    const get = apple()
+    const get = cinemeta()
     const mi = make({ get, enabled: () => online })
     await mi.want('movie', [movie('a')])
     expect(get).not.toHaveBeenCalled()
@@ -336,26 +485,26 @@ describe('media info: looking up', () => {
   })
   it('nobody knew it: not shown, asked again after a month', async () => {
     let t = 1e12
-    const get = vi.fn(async () => ok(answer()))
+    const get = vi.fn(async () => ok(metas()))
     const onChange = vi.fn()
     const mi = createMediaInfo({ get, onChange, sleep: async () => {}, now: () => t })
-    await mi.want('show', [{ id: 's', title: 'Night Harbor' }])
-    expect(mi.get('show', { id: 's', title: 'Night Harbor' })).toBeNull()
+    await mi.want('movie', [movie('s')])
+    expect(mi.get('movie', movie('s'))).toBeNull()
     expect(onChange).not.toHaveBeenCalled()
-    const mi2 = createMediaInfo({ get, sleep: async () => {}, now: () => t, store: memory([['show:s', { v: 1, at: t, k: 'show|night-harbor|', miss: 1 }]]) })
+    const mi2 = createMediaInfo({ get, sleep: async () => {}, now: () => t, store: memory([['movie:s', { v: 1, at: t, k: 'movie.2|first-light|1931', miss: 1 }]]) })
     await mi2.load()
-    await mi2.want('show', [{ id: 's', title: 'Night Harbor' }])
+    await mi2.want('movie', [movie('s')])
     expect(get).toHaveBeenCalledTimes(1)
     t += RETRY_MISS + 1
-    await mi2.want('show', [{ id: 's', title: 'Night Harbor' }])
+    await mi2.want('movie', [movie('s')])
     expect(get).toHaveBeenCalledTimes(2)
   })
   it('turned off: asks nothing more, from that moment', async () => {
     let on = true
-    const get = vi.fn(async () => { on = false; return ok(answer(film(1, 'First Light', '1931-04-02'))) })
+    const get = vi.fn(async () => { on = false; return ok([tvshow(7, 'Night Harbor', '2019-03-01')]) })
     const art = vi.fn(async () => PIC)
     const mi = make({ get, art, enabled: () => on })
-    await mi.want('movie', [movie('a'), movie('b', { title: 'Second Light' })])
+    await mi.want('show', [harbor(), harbor({ id: 'b', title: 'Fog Bell' })])
     expect(get).toHaveBeenCalledTimes(1)
     expect(art).not.toHaveBeenCalled() // the picture was the next request
     expect(mi.size).toBe(2)
@@ -365,10 +514,18 @@ describe('media info: looking up', () => {
     await mi.want('movie', [movie('c')])
     expect(get).toHaveBeenCalledTimes(1)
   })
+  it('turned off while waiting for a host\'s turn: that request is not made', async () => {
+    let on = true; let t = 0
+    const get = vi.fn(async () => ok(metas()))
+    const mi = createMediaInfo({ get, enabled: () => on, now: () => t, sleep: async ms => { t += ms; on = false } })
+    await mi.want('movie', [movie('a', { title: 'Film A' }), movie('b', { title: 'Film B' })])
+    expect(get).toHaveBeenCalledTimes(1)
+    expect(mi.size).toBe(1)
+  })
   it('a busy site is waited for, a broken one left for the visit after a few failures', async () => {
     const sleep = vi.fn(async () => {})
     let n = 0
-    const busy = vi.fn(async () => (++n === 1 ? { status: 429, json: null } : ok(answer(film(1, 'First Light', '1931-04-02')))))
+    const busy = vi.fn(async () => (++n === 1 ? { status: 429, json: null } : ok(FILMS)))
     const mi = make({ get: busy, sleep })
     await mi.want('movie', [movie('a')])
     expect(sleep).toHaveBeenCalledWith(MEDIA_LIMITS.busyMs)
@@ -388,7 +545,7 @@ describe('media info: looking up', () => {
     expect(mi3.get('movie', movie('a'))).toBeNull()
   })
   it('at most so many a visit; the one on screen first', async () => {
-    const get = vi.fn(async () => ok(answer()))
+    const get = vi.fn(async () => ok(metas()))
     const mi = make({ get, limits: { ...MEDIA_LIMITS, perVisit: 2 } })
     const items = ['a', 'b', 'c'].map(id => movie(id, { title: 'Film ' + id }))
     expect(mi.first('movie', 'c')).toBe(false)
@@ -402,11 +559,11 @@ describe('media info: looking up', () => {
   it('stores nothing it cannot, and forgets what left the library a while ago', async () => {
     let t = 1e12
     const full = { ...memory(), put: async () => { throw new Error('full') } }
-    const mi = createMediaInfo({ get: apple(), store: full, sleep: async () => {}, now: () => t })
+    const mi = createMediaInfo({ get: cinemeta(), store: full, sleep: async () => {}, now: () => t })
     await mi.want('movie', [movie('a')])
     expect(mi.get('movie', movie('a'))).not.toBeNull() // known for this visit
-    const store = memory([['movie:a', { v: 1, at: t, k: 'movie|first-light|1931', from: 'apple' }], ['show:b', { v: 1, at: t, k: 'show|b|', from: 'apple' }], ['books-x', { v: 1 }], ['movie:junk', 'x'], [5, {}]])
-    const mi2 = createMediaInfo({ get: apple(), store, sleep: async () => {}, now: () => t })
+    const store = memory([['movie:a', { v: 1, at: t, k: 'movie.2|first-light|1931', from: 'cinemeta' }], ['show:b', { v: 1, at: t, k: 'show.2|b|', from: 'tvmaze' }], ['books-x', { v: 1 }], ['movie:junk', 'x'], [5, {}]])
+    const mi2 = createMediaInfo({ get: cinemeta(), store, sleep: async () => {}, now: () => t })
     await mi2.load()
     expect(mi2.get('movie', movie('a'))).not.toBeNull()
     await mi2.prune(new Set(['movie:a']))
@@ -417,13 +574,13 @@ describe('media info: looking up', () => {
     expect(store.m.has('movie:a')).toBe(true)
     const bad = createMediaInfo({ store: { keys: async () => { throw new Error('x') } } })
     await bad.load()
-    const del = createMediaInfo({ get: apple(), now: () => t, sleep: async () => {}, store: { ...memory(), del: async () => { throw new Error('x') } } })
+    const del = createMediaInfo({ get: cinemeta(), now: () => t, sleep: async () => {}, store: { ...memory(), del: async () => { throw new Error('x') } } })
     await del.want('movie', [movie('z')])
     t += 30 * 86400e3
     await del.prune(new Set())
   })
   it('uses a real clock by default', async () => {
-    const mi = createMediaInfo({ get: vi.fn(async () => ok(answer())), limits: { ...MEDIA_LIMITS, gapMs: 1 } })
+    const mi = createMediaInfo({ get: vi.fn(async () => ok(metas())), limits: { ...MEDIA_LIMITS, gaps: { 'v3-cinemeta.strem.io': 1 } } })
     await mi.want('movie', [movie('a', { title: 'One' }), movie('b', { title: 'Two' })])
     expect(createMediaInfo().size).toBe(0)
   })
@@ -431,23 +588,31 @@ describe('media info: looking up', () => {
 
 describe('media info: in the catalog', () => {
   const pic = 'data:image/jpeg;base64,AAAA'
-  it('a looked-up picture only where neither the files nor the torrent have one', () => {
+  const P = POSTER('tt0000001')
+  it('a film\'s or a show\'s poster wins over its frame and the torrent\'s picture; an album keeps its own cover', () => {
     const lanterns = entry([['Ada Wren - Paper Lanterns/01 - Harbor.mp3', 8 * MB], ['Ada Wren - Paper Lanterns/02 - Fog.mp3', 8 * MB]])
+    const own = entry([['Glass Hours - Morning/01 - Dawn.mp3', 8 * MB]], { x: { 0: { th: 'cover' } } })
     const films = entry([['First Light (1931)/First Light (1931).mkv', 2 * GB], ['Salt Roads (1950)/Salt Roads (1950).mkv', 2 * GB]])
-    films.files[1].th = 'own'
+    films.files[1].th = 'frame'
     const show = entry([['Night Harbor/Season 1/Night Harbor - S01E01.mkv', GB]], { th: 'torrent' })
+    show.files[0].th = 'still'
+    const found = { 'movie:salt-roads~1950': { poster: P }, 'show:night-harbor': { th: pic, summary: LONG } }
     const seen = []
-    const cat = build([lanterns, films, show], { media: (kind, item) => { seen.push(kind + ':' + item.id); return { th: pic, summary: LONG } } })
-    expect(seen.sort()).toEqual(['album:ada-wren~paper-lanterns', 'movie:first-light~1931', 'movie:salt-roads~1950', 'show:night-harbor'])
-    const al = cat.albums[0]
-    expect(al.info).toMatchObject({ summary: LONG })
-    expect(al.th).toBe(pic)
-    expect(cat.artists[0].th).toBe(pic)
-    expect(cat.movies.find(m => m.title === 'First Light').th).toBe(pic)
-    expect(cat.movies.find(m => m.title === 'Salt Roads').th).toBe('own')
-    expect(cat.collections[0].th).toBe('own')
-    expect(cat.shows[0].th).toBe('torrent')
-    expect([...lookedPictures(cat)]).toEqual([pic])
+    const cat = build([lanterns, own, films, show], { media: (kind, item) => { seen.push(kind + ':' + item.id); return found[kind + ':' + item.id] || (kind === 'album' ? { th: pic } : { summary: LONG }) } })
+    expect(seen).toHaveLength(5)
+    expect(cat.albums.find(a => a.title === 'Paper Lanterns').th).toBe(pic)
+    expect(cat.albums.find(a => a.title !== 'Paper Lanterns').th).toBe('cover')
+    expect(cat.movies.find(m => m.title === 'First Light').th).toBeUndefined() // nothing found, nothing of its own
+    expect(cat.movies.find(m => m.title === 'Salt Roads').th).toBe(P) // the poster, not the frame
+    expect(cat.collections[0].th).toBe(P)
+    expect(cat.shows[0].th).toBe(pic) // the show's poster, not the torrent's picture
+    expect(cat.shows[0].episodes[0].th).toBe('still') // an episode keeps its own still
+    expect([...lookedPictures(cat)].sort()).toEqual([P, pic].sort())
+  })
+  it('no poster found: the frame stays', () => {
+    const e = entry([['First Light (1931).mkv', 2 * GB]])
+    e.files[0].th = 'frame'
+    expect(build([e], { media: () => ({ summary: LONG }) }).movies[0].th).toBe('frame')
   })
   it('without lookups, nothing changes', () => {
     const e = entry([['First Light (1931).mkv', 2 * GB]])
@@ -495,7 +660,7 @@ describe('media info: only the library\'s own items are asked about (other bridg
   })
   it('the queue built from those lists never asks a remote-only title', async () => {
     const asked = []
-    const mi = createMediaInfo({ get: async url => { asked.push(decodeURIComponent(new URL(url).searchParams.get('term'))); return { status: 200, json: { resultCount: 0, results: [] } } }, sleep: async () => {} })
+    const mi = createMediaInfo({ get: async url => { asked.push(decodeURIComponent(url)); return { status: 200, json: url.includes('tvmaze') ? [] : url.includes('cinemeta') ? { metas: [] } : { resultCount: 0, results: [] } } }, sleep: async () => {} })
     const lists = lookupLists(shown, has)
     await Promise.all(Object.entries(lists).map(([k, xs]) => mi.want(k, xs)))
     expect(asked.length).toBeGreaterThan(0)
