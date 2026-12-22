@@ -2,6 +2,18 @@ import { describe, it, expect } from 'vitest'
 import { createChunkPlan, createStreamGuard, createSoundWatch, CORE_CHUNKS, RETRIES, MAX_LOST, exactReader } from '../js/audioguard.js'
 
 describe('createChunkPlan', () => {
+  it('counts the runs of a converter an earlier player left loaded, and restarts in time', () => {
+    const p = createChunkPlan({ chunk: 10, duration: 300, used: CORE_CHUNKS - 2 })
+    expect(p.runs()).toBe(CORE_CHUNKS - 2)
+    expect(p.needsRestart()).toBe(false)
+    p.converted(0, 10); p.failed(1, 'convert')
+    expect(p.runs()).toBe(CORE_CHUNKS)
+    expect(p.needsRestart()).toBe(true)
+    p.restarted()
+    expect(p.runs()).toBe(0)
+    expect(createChunkPlan({ chunk: 10 }).runs()).toBe(0)
+  })
+
   it('restarts the converter well before the run that kills it', () => {
     expect(CORE_CHUNKS).toBeLessThan(121 / 2)
     const p = createChunkPlan({ chunk: 10, duration: 7200 })

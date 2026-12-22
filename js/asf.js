@@ -7,8 +7,11 @@
 export const ASF_LIMITS = {
   header: 8 << 20, // largest header object read (an embedded cover picture makes it big)
   window: 32 << 20, // most bytes read for one stretch of time
-  tries: 5 // reads for one stretch before taking what the last one got
+  tries: 5, // reads for one stretch before taking what the last one got
+  packet: 64 << 10 // largest packet size taken (real files use a few KiB); a bigger one is refused
 }
+import { STAND_IN } from './dockaudio.js'
+
 const LEAD = 1.5 // seconds of packets before the stretch: a payload is sent before it is presented
 const TAIL = 1 // and after it
 
@@ -49,14 +52,26 @@ export function parseAsf (b) {
   const broadcast = u32(b, props + 88) & 1
   const min = u32(b, props + 92); const max = u32(b, props + 96)
   if (broadcast || !packets || min !== max || !min || !(play > preroll)) return null
-  return { head: H + 50, packetSize: min, packets, duration: play - preroll }
+  if (min > Math.min(ASF_LIMITS.packet, ASF_LIMITS.window)) return null
+  const duration = play - preroll
+  if (!(duration <= STAND_IN.maxSeconds)) return null // a length no real file has; the dock could not stand in
+  return { head: H + 50, packetSize: min, packets, duration }
 }
 
-/** Reads the header through read(start, length) -> bytes. null when the file is no ASF that can be cut. */
-export async function readAsf (read) {
+/**
+ * Reads the header through read(start, length) -> bytes. null when the file is no ASF that can be cut.
+ * size: the file's length; a file cut short holds fewer packets than its header says, so the count (and the
+ * length, in proportion) is clamped to the packets that are there and no read goes past its end.
+ */
+export async function readAsf (read, size = Infinity) {
   const H = headerSize(await read(0, 30))
   if (H == null || H > ASF_LIMITS.header) return null
-  return parseAsf(await read(0, H + 50))
+  const info = parseAsf(await read(0, H + 50))
+  if (!info) return null
+  const there = Math.floor((size - info.head) / info.packetSize)
+  if (!(there < info.packets)) return info
+  if (!(there > 0)) return null
+  return { ...info, packets: there, duration: info.duration * there / info.packets }
 }
 
 const FIELD = [0, 1, 2, 4] // a "length type" of 0-3 -> bytes

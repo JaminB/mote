@@ -13,14 +13,15 @@ const known = d => Number.isFinite(d) && d > 0
  * One file's conversion, chunk by chunk. Only the file's duration says where the audio ends: a short or
  * failed chunk in the middle is a gap, and the sound has to come back after it.
  */
-export function createChunkPlan ({ chunk, duration = null }) {
+export function createChunkPlan ({ chunk, duration = null, used: before = 0 }) {
   const last = known(duration) ? Math.max(0, Math.ceil(duration / chunk - 0.02) - 1) : Infinity
   const tries = new Map() // chunk -> conversions that failed
   const waits = new Map() // chunk -> reads that failed: these do not use up its conversions
-  let used = 0; let good = 0; let lost = 0
+  let used = before; let good = 0; let lost = 0 // before: runs a converter kept from an earlier player made
   return {
     last,
     needsRestart: () => used >= CORE_CHUNKS,
+    runs: () => used,
     restarted () { used = 0 },
     /** A run finished with this many seconds of sound. -> { pad: fill up to a whole chunk, last: index of the final chunk } */
     converted (idx, seconds) {

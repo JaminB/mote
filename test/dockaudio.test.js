@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { convertFirst, sourceKind, standIn, STAND_IN, logDuration, dockPlaying } from '../js/dockaudio.js'
+import { convertFirst, sourceKind, standIn, STAND_IN, logDuration, dockPlaying, usableLength, convertOnError, startNow, sliceUsable, tempName, tempLock, isTemp, TEMP_PREFIX } from '../js/dockaudio.js'
 
 // canPlayType of a browser that knows only these types
 const browser = (...types) => t => types.includes(t) ? 'maybe' : ''
@@ -70,6 +70,15 @@ describe('standIn: the silent WAV that keeps the dock\'s clock', () => {
     for (const d of [0, -1, NaN, Infinity, null, undefined]) expect(standIn(d)).toBeNull()
   })
 
+  it('refuses a length past the cap: no 20-million-part blob, no wrapped 32-bit size', () => {
+    const most = standIn(STAND_IN.maxSeconds)
+    expect(most.size).toBe(STAND_IN.maxSeconds * STAND_IN.rate)
+    expect(36 + most.size).toBeLessThan(2 ** 32) // the RIFF size field holds it
+    expect(new DataView(most.header.buffer).getUint32(4, true)).toBe(36 + most.size)
+    expect(standIn(STAND_IN.maxSeconds + 0.01)).toBeNull()
+    expect(standIn(2 ** 52 / 1e7)).toBeNull()
+  })
+
   it('is silence in unsigned 8-bit, the middle of the range', () => {
     expect(STAND_IN.silence).toBe(0x80)
   })
@@ -87,6 +96,81 @@ describe('logDuration: the length ffmpeg reports', () => {
     expect(logDuration(['  Duration: 00:00:00.00'])).toBeNull()
     expect(logDuration([])).toBeNull()
     expect(logDuration(null)).toBeNull()
+  })
+
+  it('gives null for a length past the cap, so it is neither stood in for nor kept', () => {
+    expect(logDuration(['  Duration: 100:00:00.00'])).toBe(STAND_IN.maxSeconds)
+    expect(logDuration(['  Duration: 100:00:00.01'])).toBeNull()
+    expect(logDuration(['  Duration: 2562047:47:16.85'])).toBeNull()
+  })
+})
+
+describe('usableLength', () => {
+  it('takes a length from above zero up to the cap', () => {
+    expect(usableLength(1)).toBe(1)
+    expect(usableLength(STAND_IN.maxSeconds)).toBe(STAND_IN.maxSeconds)
+    for (const d of [0, -1, NaN, Infinity, null, undefined, STAND_IN.maxSeconds + 1, '60']) expect(usableLength(d)).toBeNull()
+  })
+})
+
+describe('convertOnError: an element error before the file played', () => {
+  it('converts only when the browser says it cannot decode the file', () => {
+    expect(convertOnError({ code: 4 })).toBe(true) // MEDIA_ERR_SRC_NOT_SUPPORTED
+    expect(convertOnError({ code: 3 })).toBe(true) // MEDIA_ERR_DECODE
+  })
+
+  it('never copies a file because the network or the bridge failed', () => {
+    expect(convertOnError({ code: 2 })).toBe(false) // MEDIA_ERR_NETWORK: a 5xx, a restarted bridge
+    expect(convertOnError({ code: 1 })).toBe(false) // aborted
+    expect(convertOnError({})).toBe(false)
+    expect(convertOnError()).toBe(false)
+  })
+
+  it('converts once, and never a file that had played', () => {
+    expect(convertOnError({ code: 4, played: true })).toBe(false)
+    expect(convertOnError({ code: 4, converted: true })).toBe(false)
+  })
+})
+
+describe('startNow: the dock\'s converter once its stand-in is loaded', () => {
+  it('starts unless the theater converts and nobody asked this file to play', () => {
+    expect(startNow({ want: false, theater: false })).toBe(true)
+    expect(startNow({ want: true, theater: false })).toBe(true)
+    expect(startNow({ want: true, theater: true })).toBe(true) // play pressed: the dock takes it
+    expect(startNow({ want: false, theater: true })).toBe(false) // preparing must not stop the film's
+    expect(startNow()).toBe(true)
+  })
+})
+
+describe('sliceUsable: a slice the dock can stand in for', () => {
+  it('needs the file\'s length', () => {
+    expect(sliceUsable({ duration: 60 })).toBe(true)
+    expect(sliceUsable({ duration: undefined })).toBe(false) // Matroska with cues and no Duration
+    expect(sliceUsable({ duration: { toString: () => '60' } })).toBe(false)
+    expect(sliceUsable({ duration: STAND_IN.maxSeconds + 1 })).toBe(false)
+    expect(sliceUsable(null)).toBe(false)
+  })
+})
+
+describe('temporary copies: names and locks', () => {
+  it('names a copy by tab, torrent and file, the dock\'s apart', () => {
+    expect(tempName({ tab: 'ab12cd341', hash: '0123456789abcdef', idx: 3 })).toBe('fx-ab12cd341-01234567-3')
+    expect(tempName({ tab: 'ab12cd341', hash: '0123456789abcdef', idx: 3, dock: true })).toBe('fx-a-ab12cd341-01234567-3')
+    expect(tempName({ tab: 'x1', hash: 'h', idx: 0 })).not.toBe(tempName({ tab: 'x2', hash: 'h', idx: 0 })) // two tabs, one file
+  })
+
+  it('locks each copy under its own name', () => {
+    expect(tempLock('fx-a-1-2-3')).toBe('mote:fx-a-1-2-3')
+    expect(tempLock('fx-1')).not.toBe(tempLock('fx-2'))
+  })
+
+  it('tells the copies from anything else in OPFS', () => {
+    expect(isTemp(tempName({ tab: 't', hash: 'h', idx: 0, dock: true }))).toBe(true)
+    expect(isTemp(tempName({ tab: 't', hash: 'h', idx: 0 }))).toBe(true)
+    expect(isTemp('fx-a-01234567-0')).toBe(true) // an older page's
+    expect(isTemp('library')).toBe(false)
+    expect(isTemp(null)).toBe(false)
+    expect(TEMP_PREFIX).toBe('fx-')
   })
 })
 

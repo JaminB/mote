@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { headerSize, parseAsf, readAsf, sendTime, asfSlicer, ASF_LIMITS } from '../js/asf.js'
+import { STAND_IN } from '../js/dockaudio.js'
 
 // --- a tiny ASF writer, so fixtures are built here instead of committing sample media ---
 const le = (n, len) => { const o = []; for (let i = 0; i < len; i++) { o.push(n % 256); n = Math.floor(n / 256) } return o }
@@ -65,6 +66,20 @@ describe('parseAsf', () => {
     expect(parseAsf(build({ dataGuid: OTHER }).bytes)).toBeNull()
   })
 
+  it('refuses a packet size above the limit (0xFFFFFFFF would make one read the whole file)', () => {
+    expect(parseAsf(build({ props: { min: ASF_LIMITS.packet, max: ASF_LIMITS.packet } }).bytes)).toMatchObject({ packetSize: ASF_LIMITS.packet })
+    expect(parseAsf(build({ props: { min: ASF_LIMITS.packet + 1, max: ASF_LIMITS.packet + 1 } }).bytes)).toBeNull()
+    expect(parseAsf(build({ props: { min: 0xffffffff, max: 0xffffffff } }).bytes)).toBeNull()
+    expect(ASF_LIMITS.packet).toBeLessThanOrEqual(ASF_LIMITS.window)
+  })
+
+  it('refuses a length no real file has (the stand-in could not be built)', () => {
+    const at = s => build({ seconds: s, preroll: 0 }).bytes
+    expect(parseAsf(at(STAND_IN.maxSeconds))).toMatchObject({ duration: STAND_IN.maxSeconds })
+    expect(parseAsf(at(STAND_IN.maxSeconds + 1))).toBeNull()
+    expect(parseAsf(build({ props: { play: 2 ** 52 } }).bytes)).toBeNull() // 450 million seconds
+  })
+
   it('refuses a header whose objects do not add up', () => {
     const { bytes } = build()
     const noProps = build({ props: {} })
@@ -94,6 +109,25 @@ describe('readAsf', () => {
     expect(await readAsf(read)).toBeNull()
     expect(read.calls).toHaveLength(1)
     expect(await readAsf(reader(new Uint8Array(30)))).toBeNull()
+  })
+
+  it('counts only the packets a file cut short holds, and shortens its length in proportion', async () => {
+    const { bytes, head } = build({ packets: 100, ps: 64, seconds: 100 })
+    expect(await readAsf(reader(bytes), bytes.length)).toMatchObject({ packets: 100, duration: 100 }) // whole
+    const cut = await readAsf(reader(bytes), head + 40 * 64 + 10) // 40 whole packets and a piece
+    expect(cut).toMatchObject({ head, packets: 40, duration: 40 })
+    expect(await readAsf(reader(bytes), head + 63)).toBeNull() // not one whole packet
+    expect(await readAsf(reader(bytes), head)).toBeNull()
+  })
+
+  it('never reads past the end of a file cut short', async () => {
+    const { bytes, head } = build({ packets: 100, ps: 64, seconds: 100 })
+    const size = head + 30 * 64
+    const read = reader(bytes)
+    const s = asfSlicer(await readAsf(read, size), read)
+    await s.body(25, 35) // past the end of what is there
+    await s.body(90, 100)
+    for (const [start, n] of read.calls) expect(start + n).toBeLessThanOrEqual(size)
   })
 })
 
