@@ -2557,6 +2557,41 @@ fn remote_of(app: &App, id: &str) -> Result<crate::remotes::Remote, Response> {
         .ok_or_else(|| jerr(StatusCode::NOT_FOUND, "no such bridge"))
 }
 
+/// Keep the Tailscale address a link's bridge named in its own list as that link's second address,
+/// once it proved itself there (`remotes::confirm_alt`): reached over this machine's Tailscale, and
+/// answering as a bridge with the same key. In the background: the page's list does not wait for it.
+async fn learn_remote_alt(
+    app: Arc<App>,
+    r: crate::remotes::Remote,
+    said: Option<std::net::Ipv4Addr>,
+) {
+    use crate::remotes as rm;
+    let mine = crate::nearby::ifaces().and_then(|i| crate::nearby::tailscale_ip(&i));
+    let route = |a| crate::tickets::local_ip_toward(SocketAddr::from((a, r.port)));
+    let ask = |a| {
+        let there = rm::Remote {
+            ip: a,
+            alt: None,
+            ..r.clone()
+        };
+        async move { rm::fetch_list(rm::Scope::Lan, &there, None, rm::ADD_TIMEOUT).await }
+    };
+    let Some(alt) = rm::confirm_alt(&r, said, route, mine, ask).await else {
+        return;
+    };
+    let Ok(cell) = remotes(&app) else { return };
+    let mut c = cell.lock().unwrap();
+    let _ = crate::share::commit(
+        &mut *c,
+        |x| {
+            x.learn(&r.id, &r.key, (r.ip, r.alt), alt)
+                .then_some(())
+                .ok_or_else(|| StatusCode::NOT_MODIFIED.into_response())
+        },
+        |x| save_remotes(&app, x),
+    );
+}
+
 async fn remotes_relay_list(
     State(app): S,
     Path((_t, id)): Path<(String, String)>,
@@ -2584,22 +2619,10 @@ async fn remotes_relay_list(
             Err(res) => return res,
         };
         let got = fetch_any(Scope::Lan, &r, ts, etag, LIST_TIMEOUT).await;
-        // a link's bridge names its Tailscale address in its own list (0.7.2): learned only while
-        // Tailscale runs here, the only time that address is ever asked
+        // a link's bridge names its Tailscale address in its own list (0.7.2)
         let said = got.as_ref().ok().and_then(|(b, _)| said_alt(b));
-        if ts == Some(true) && said.is_some() {
-            if let Ok(cell) = remotes(&app) {
-                let mut c = cell.lock().unwrap();
-                let _ = crate::share::commit(
-                    &mut *c,
-                    |x| {
-                        x.learn(&r.id, &r.key, said)
-                            .then_some(())
-                            .ok_or_else(|| StatusCode::NOT_MODIFIED.into_response())
-                    },
-                    |x| save_remotes(&app, x),
-                );
-            }
+        if ts == Some(true) && crate::remotes::learn_alt(r.ip, r.alt, said).is_some() {
+            tokio::spawn(learn_remote_alt(app.clone(), r, said));
         }
         got
     };

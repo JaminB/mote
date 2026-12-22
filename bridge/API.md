@@ -1043,21 +1043,21 @@ is no expiry. Revoking it, or stopping sharing, takes effect at the next request
 ```
 
 - `addr`: this machine's private IPv4 address on its home network (`null` when it has none). From 0.7.2 it is
-  the address on the home network the default route uses, else the first home network (see [Bridges
-  nearby](#bridges-nearby); virtual switches and networks this machine is the router of, such as Windows'
-  connection sharing on `192.168.137.1`, come last), never a VPN's own address: while a VPN carries the
-  default route the OS reaches the internet from an address (often a /32) no other computer can reach.
-  A private default-route address on a wider network (a `/8` to `/15`) still counts when it is not on a
-  point-to-point or Tailscale interface; with no list of interfaces, the default route's private address.
+  never a VPN's own address (while a VPN carries the default route the OS reaches the internet from an address,
+  often a /32, no other computer can reach). In this order: the home network the default route uses (see
+  [Bridges nearby](#bridges-nearby)); a private default-route address on a wider network (a `/8` to `/15`)
+  that is not on a point-to-point, Tailscale or tunnel (`utun`, `tun`, `wg`, `ppp`, `ipsec`) interface; else
+  the first home network, where virtual switches and networks this machine is the router of (such as
+  Windows' connection sharing on `192.168.137.1`) come last. With no list of interfaces, the default route's
+  private address.
 - `tailscale` (0.7): its Tailscale address, or `null`. Read from the interfaces, without the Tailscale
   program: an address in `100.64.0.0/10` on an interface whose name starts with `tailscale`, or with
   a /32 mask on one that is not a modem (carriers use the same block).
 - `site` (0.7): the page's address, for links made by a page served locally. `name` (0.7): the name other bridges see.
-- The page builds the **join link** `<page>/#j=<tailscale>.<port>.<key>-<addr>` from these: from page 0.7.2 the
-  Tailscale address first (encrypted, and it leads to this machine from anywhere), then the home network's;
-  either alone when there is no other. The format is unchanged and the order says nothing to a 0.7 bridge,
-  which tries a link's addresses in its own order (below). A page of 0.7.2 connecting through a bridge of 0.6
-  sends the home address first. A page or bridge of 0.6 reads the first address and ignores the rest.
+- The page builds the **join link** `<page>/#j=<addr>.<port>.<key>` from these, followed by
+  `-<tailscale>` when both addresses exist (Tailscale's alone when there is no other). A page or
+  bridge of 0.6 reads the first address and ignores the rest; a bridge of 0.7 tries Tailscale first by
+  itself when it runs there (below). The page shows Tailscale first; the link keeps this order.
 - `torrents`: torrents in this bridge's index, which is what guests see.
 - `used`, `from`: the last guest request with this link and the address it came from, since the
   bridge started (`null` before). Kept in memory only.
@@ -1154,11 +1154,14 @@ Answers `{"id", "name", "addr", "added", "via", "addrs", "reached", "updated"}`,
 #### `GET /{token}/remotes/{id}/list?etag=<etag>`
 
 The other bridge's list, checked (an object, at most 16 MiB, within 15 s in all, over both addresses) and passed on as is.
-From 0.7.2, while this machine has Tailscale, a link's bridge that names a Tailscale address in its own list
-(`addrs`, a `100.64.0.0/10` address only) has it stored in `remotes.json`: it replaces the stored
-`100.64.0.0/10` address, or fills an empty second place; a link's two home-network addresses are never
-replaced. So a link made before Tailscale ran there keeps working from elsewhere. A bridge that allowed this
-one does the same from its sealed list.
+From 0.7.2 a link's bridge that names a Tailscale address in its own list (`addrs`, a `100.64.0.0/10`
+address only) can have it stored as the link's **second** address in `remotes.json`, in the background, only
+when all of these hold: this machine has a Tailscale address and the OS reaches that address from it; the
+second place is empty or holds a `100.64.0.0/10` address (the first stored address is never changed, and a
+second home-network address from the link is never replaced); one list request there with the same key
+answers as a bridge (`"v": 1` and a `torrents` array); and the entry still holds that key and the addresses
+it had when the list was asked for. So a link made before Tailscale ran there keeps working from elsewhere.
+A bridge that allowed this one keeps the address from its sealed list, as in 0.7.
 There is no route for another bridge's files: open the torrent (`POST /t` with its magnet) and this
 bridge fetches it from peers.
 

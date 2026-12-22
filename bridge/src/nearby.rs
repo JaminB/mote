@@ -300,10 +300,11 @@ impl ShareAddrs {
 
 /// Which addresses a link, the console and another bridge are given. `default_route`: the address
 /// the OS uses toward the internet, which is a VPN's own (often a /32 nobody else can reach) while one
-/// runs; so the home address is the home network the default route uses, else the first one (`here`).
-/// A private default-route address on a wider network than `home_nets` takes (a `10.0.0.0/8` office)
-/// still counts, unless it is a point-to-point (/31, /32) or Tailscale's. With no list of interfaces,
-/// a private default-route address is all there is.
+/// runs. So the home address is, in this order: the home network the default route uses; a private
+/// default-route address on a wider network than `home_nets` takes (a `10.0.0.0/8` office), unless it is
+/// a point-to-point (/31, /32), Tailscale's or a tunnel's (`utun`, `tun`, `wg`, `ppp`, `ipsec`: macOS
+/// gives those a /8 mask); else the first home network (`home_nets` puts virtual switches last). With no
+/// list of interfaces, a private default-route address is all there is.
 pub fn share_addrs_from(ifaces: Option<&[Iface]>, default_route: Option<IpAddr>) -> ShareAddrs {
     let dr = match default_route {
         Some(IpAddr::V4(v)) if v4_private(v) => Some(v),
@@ -315,16 +316,21 @@ pub fn share_addrs_from(ifaces: Option<&[Iface]>, default_route: Option<IpAddr>)
             tailscale: None,
         };
     };
+    const TUNNELS: [&str; 5] = ["utun", "tun", "wg", "ppp", "ipsec"];
     let wide = dr.filter(|d| {
         ifs.iter().any(|i| {
+            let n = i.name.to_ascii_lowercase();
             i.ip == *d
                 && !i.internal
                 && !named_tailscale(&i.name)
+                && !TUNNELS.iter().any(|t| n.starts_with(t))
                 && prefix(i.mask).is_some_and(|p| (8..=30).contains(&p))
         })
     });
+    let nets = home_nets(ifs);
+    let on_route = nets.iter().find(|n| dr == Some(n.ip)).map(|n| n.ip);
     ShareAddrs {
-        lan: here(&home_nets(ifs), default_route).map(|n| n.ip).or(wide),
+        lan: on_route.or(wide).or(nets.first().map(|n| n.ip)),
         tailscale: tailscale_ip(ifs),
     }
 }
@@ -2223,6 +2229,32 @@ mod tests {
         assert_eq!(addrs(&[office], "10.99.0.1").0, None, "another machine's");
         let tsnamed = iface("Tailscale", "10.20.30.40", "255.0.0.0");
         assert_eq!(addrs(&[tsnamed], "10.20.30.40").0, None);
+        // an office /8 beside a virtual switch: the office address, not the switch
+        let office = iface("Ethernet", "10.20.30.40", "255.0.0.0");
+        let wsl = iface("vEthernet (WSL)", "172.20.0.5", "255.255.240.0");
+        assert_eq!(
+            addrs(&[wsl.clone(), office.clone()], "10.20.30.40").0,
+            s("10.20.30.40")
+        );
+        assert_eq!(
+            addrs(&[office, wsl], "10.99.0.1").0,
+            s("172.20.0.5"),
+            "not on the route"
+        );
+        // a tunnel's address with a /8 mask (macOS) is never the home address
+        for name in ["utun4", "tun0", "wg0", "ppp0", "ipsec0"] {
+            let t = iface(name, "10.7.0.2", "255.0.0.0");
+            assert_eq!(
+                addrs(std::slice::from_ref(&t), "10.7.0.2").0,
+                None,
+                "{name}"
+            );
+            assert_eq!(
+                addrs(&[t, wifi.clone()], "10.7.0.2").0,
+                s("192.168.50.23"),
+                "{name}"
+            );
+        }
         // the interfaces are unknown: a private default-route address, nothing else
         let at = |dr: &str| share_addrs_from(None, Some(dr.parse().unwrap()));
         assert_eq!(at("192.168.1.20").lan, Some(ip("192.168.1.20")));

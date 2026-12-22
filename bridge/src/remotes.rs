@@ -57,25 +57,48 @@ pub fn shown_addrs(ip: Ipv4Addr, alt: Option<Ipv4Addr>) -> Vec<String> {
     all.iter().map(Ipv4Addr::to_string).collect()
 }
 
-/// The stored addresses after the bridge itself named its Tailscale address (`said`, from
-/// `said_alt`) in a list it answered: the one in `100.64.0.0/10` is replaced, or an empty second
-/// one filled. `None` when nothing changes. Never two addresses of the home network's kind replaced:
-/// those came from the owner's link.
-pub fn learn_alt(
-    ip: Ipv4Addr,
-    alt: Option<Ipv4Addr>,
-    said: Option<Ipv4Addr>,
-) -> Option<(Ipv4Addr, Option<Ipv4Addr>)> {
+/// The second address to try after the bridge itself named its Tailscale address (`said`, from
+/// `said_alt`) in a list it answered: it fills an empty second place or replaces a second address in
+/// `100.64.0.0/10`. The first stored address is never changed, and a second home-network address
+/// from the owner's link is never replaced. `None` when nothing would change.
+pub fn learn_alt(ip: Ipv4Addr, alt: Option<Ipv4Addr>, said: Option<Ipv4Addr>) -> Option<Ipv4Addr> {
     let s = said.filter(|s| crate::share::v4_cgnat(*s))?;
-    let cg = crate::share::v4_cgnat;
-    let next = match alt {
-        _ if s == ip || alt == Some(s) => return None,
-        None => (ip, Some(s)),
-        Some(a) if cg(a) => (ip, Some(s)),
-        Some(a) if cg(ip) => (s, Some(a)),
-        Some(_) => return None,
-    };
-    Some(next)
+    if s == ip || alt == Some(s) {
+        return None;
+    }
+    match alt {
+        None => Some(s),
+        Some(a) if crate::share::v4_cgnat(a) => Some(s),
+        Some(_) => None,
+    }
+}
+
+/// May a learned address be asked at all? Only when this machine has a Tailscale address and the OS
+/// would reach `to` from it (`route`: `local_ip_toward(to)`), so the request goes over the tailnet and
+/// never to a stranger behind the same carrier.
+pub fn via_tailscale(route: Option<IpAddr>, mine: Option<Ipv4Addr>) -> bool {
+    mine.is_some_and(|m| route == Some(IpAddr::V4(m)))
+}
+
+/// The second address `r` should keep after its list named `said`, once proven: `learn_alt` picks it,
+/// `via_tailscale` must hold for it, and `ask` (one list request there with the same key) must
+/// answer as a bridge (`list_envelope_ok`). `None`: keep what is stored.
+pub async fn confirm_alt<F>(
+    r: &Remote,
+    said: Option<Ipv4Addr>,
+    route: impl Fn(Ipv4Addr) -> Option<IpAddr>,
+    mine: Option<Ipv4Addr>,
+    ask: impl FnOnce(Ipv4Addr) -> F,
+) -> Option<Ipv4Addr>
+where
+    F: std::future::Future<Output = Result<Vec<u8>, RelayErr>>,
+{
+    let a = learn_alt(r.ip, r.alt, said)?;
+    if !via_tailscale(route(a), mine) {
+        return None;
+    }
+    let list = ask(a).await.ok()?;
+    list_envelope_ok(&list).then_some(a)
 }
 
 /// A `POST /remotes` body, checked.
@@ -286,18 +309,28 @@ impl Remotes {
         json!({ "remotes": self.list.iter().map(|r| r.to_json(reached(&r.id))).collect::<Vec<_>>() })
     }
 
-    /// `learn_alt` for the entry `id` holding `key`; true when it changed.
-    pub fn learn(&mut self, id: &str, key: &str, said: Option<Ipv4Addr>) -> bool {
-        let Some(r) = self.list.iter_mut().find(|r| r.id == id && r.key == key) else {
+    /// Store `alt` (from `confirm_alt`) as the second address of the entry `id`, only while it still
+    /// holds `key` and the addresses `was` it had when the list was asked for: a link re-added in the
+    /// meantime keeps what it was given. True when it changed.
+    pub fn learn(
+        &mut self,
+        id: &str,
+        key: &str,
+        was: (Ipv4Addr, Option<Ipv4Addr>),
+        alt: Ipv4Addr,
+    ) -> bool {
+        let Some(r) = self
+            .list
+            .iter_mut()
+            .find(|r| r.id == id && r.key == key && (r.ip, r.alt) == was)
+        else {
             return false;
         };
-        match learn_alt(r.ip, r.alt, said) {
-            Some((ip, alt)) => {
-                (r.ip, r.alt) = (ip, alt);
-                true
-            }
-            None => false,
+        if learn_alt(r.ip, r.alt, Some(alt)) != Some(alt) {
+            return false;
         }
+        r.alt = Some(alt);
+        true
     }
 
     pub fn file_bytes(&self) -> Vec<u8> {
@@ -1323,32 +1356,152 @@ mod tests {
     }
 
     #[test]
-    fn a_linked_bridge_learns_its_tailscale_address_from_its_own_list() {
+    fn a_linked_bridge_learns_only_a_second_tailscale_address() {
         let ip = |s: &str| s.parse::<Ipv4Addr>().unwrap();
         let (lan, ts, ts2) = (ip("192.168.1.20"), ip("100.101.102.103"), ip("100.64.9.9"));
-        // accepted: an empty second place filled, a Tailscale address replaced wherever it is
-        assert_eq!(learn_alt(lan, None, Some(ts)), Some((lan, Some(ts))));
-        assert_eq!(learn_alt(lan, Some(ts2), Some(ts)), Some((lan, Some(ts))));
-        assert_eq!(learn_alt(ts2, Some(lan), Some(ts)), Some((ts, Some(lan))));
-        assert_eq!(learn_alt(ts2, None, Some(ts)), Some((ts2, Some(ts))));
-        // refused: nothing said, nothing new, not a Tailscale address, or the link's two home addresses
+        // accepted: an empty second place filled, a second Tailscale address replaced
+        assert_eq!(learn_alt(lan, None, Some(ts)), Some(ts));
+        assert_eq!(learn_alt(lan, Some(ts2), Some(ts)), Some(ts));
+        assert_eq!(learn_alt(ts2, None, Some(ts)), Some(ts), "the first stays");
+        // refused: nothing said, nothing new, not a Tailscale address, a link's home address second
         assert_eq!(learn_alt(lan, None, None), None);
         assert_eq!(learn_alt(lan, Some(ts), Some(ts)), None);
         assert_eq!(learn_alt(ts, Some(lan), Some(ts)), None);
+        assert_eq!(
+            learn_alt(ts2, Some(lan), Some(ts)),
+            None,
+            "the first is never replaced"
+        );
         for not in ["192.168.1.99", "10.0.0.2", "203.0.113.7", "127.0.0.1"] {
             assert_eq!(learn_alt(lan, None, Some(ip(not))), None, "{not}");
         }
         assert_eq!(learn_alt(lan, Some(ip("10.0.0.2")), Some(ts)), None);
+    }
 
+    #[test]
+    fn a_learned_address_is_asked_only_over_tailscale() {
+        let mine = Some("100.70.0.1".parse::<Ipv4Addr>().unwrap());
+        let from = |s: &str| Some(s.parse::<IpAddr>().unwrap());
+        assert!(via_tailscale(from("100.70.0.1"), mine));
+        assert!(
+            !via_tailscale(from("192.168.1.5"), mine),
+            "the carrier's way"
+        );
+        assert!(!via_tailscale(from("10.13.7.9"), mine), "a VPN's way");
+        assert!(!via_tailscale(None, mine));
+        assert!(
+            !via_tailscale(from("100.70.0.1"), None),
+            "no Tailscale here"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_learned_address_is_kept_only_after_it_answered_as_that_bridge() {
+        let p = server(hostile).await;
+        let ts: Ipv4Addr = "100.101.102.103".parse().unwrap();
+        let mine: Ipv4Addr = "100.70.0.1".parse().unwrap();
+        let r = Remote {
+            ip: "192.168.1.20".parse().unwrap(),
+            ..at(p, KEY)
+        };
+        let tailnet = |_| Some(IpAddr::V4(mine));
+        // the learned address stands in for the in-process server (TestLoopback reaches only 127.0.0.1)
+        let at_port = |port: u16, key: &'static str| {
+            move |_a: Ipv4Addr| async move {
+                fetch_list(Scope::TestLoopback, &at(port, key), None, LIST_TIMEOUT).await
+            }
+        };
+        let asked = std::cell::Cell::new(0);
+        let count = |_a: Ipv4Addr| {
+            asked.set(asked.get() + 1);
+            async { Ok(br#"{"v":1,"torrents":[]}"#.to_vec()) }
+        };
+        assert_eq!(
+            confirm_alt(&r, Some(ts), tailnet, Some(mine), at_port(p, KEY)).await,
+            Some(ts),
+            "it answered there with the same key"
+        );
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        assert_eq!(
+            confirm_alt(&r, Some(ts), tailnet, Some(mine), at_port(closed, KEY)).await,
+            None,
+            "another tailnet address that does not answer"
+        );
+        assert_eq!(
+            confirm_alt(&r, Some(ts), tailnet, Some(mine), at_port(p, MOVED)).await,
+            None,
+            "an answer that is not a list"
+        );
+        let other = "00000000000000000000000000000000";
+        assert_eq!(
+            confirm_alt(&r, Some(ts), tailnet, Some(mine), at_port(p, other)).await,
+            None,
+            "a bridge that refuses the key"
+        );
+        // not over Tailscale, or no Tailscale here: nothing is even asked
+        let carrier = |_| Some(IpAddr::V4("192.168.1.5".parse().unwrap()));
+        assert_eq!(
+            confirm_alt(&r, Some(ts), carrier, Some(mine), count).await,
+            None
+        );
+        assert_eq!(confirm_alt(&r, Some(ts), tailnet, None, count).await, None);
+        // nothing new to learn: nothing asked
+        let known = Remote {
+            alt: Some(ts),
+            ..r.clone()
+        };
+        assert_eq!(
+            confirm_alt(&known, Some(ts), tailnet, Some(mine), count).await,
+            None
+        );
+        assert_eq!(asked.get(), 0);
+    }
+
+    #[test]
+    fn a_learned_address_goes_second_and_never_over_a_newer_link() {
+        let ts: Ipv4Addr = "100.101.102.103".parse().unwrap();
+        let ts_new: Ipv4Addr = "100.64.9.9".parse().unwrap();
+        let lan: Ipv4Addr = "192.168.1.20".parse().unwrap();
         let mut r = Remotes::default();
         r.put(&n("192.168.1.20", KEY), "desk-pc", "a1b2c3d4".into(), 9)
             .unwrap();
-        assert!(!r.learn("a1b2c3d4", MOVED, Some(ts)), "another key");
-        assert!(!r.learn("ffffffff", KEY, Some(ts)), "another bridge");
-        assert!(r.learn("a1b2c3d4", KEY, Some(ts)));
-        assert_eq!(r.list[0].alt, Some(ts));
-        assert!(!r.learn("a1b2c3d4", KEY, Some(ts)), "already known");
-        // what it learned is stored as if the page had sent it
+        let was = (lan, None);
+        assert!(!r.learn("a1b2c3d4", MOVED, was, ts), "another key");
+        assert!(!r.learn("ffffffff", KEY, was, ts), "another bridge");
+        assert!(
+            !r.learn("a1b2c3d4", KEY, was, lan),
+            "not a Tailscale address"
+        );
+        assert!(r.learn("a1b2c3d4", KEY, was, ts));
+        assert_eq!(
+            (r.list[0].ip, r.list[0].alt),
+            (lan, Some(ts)),
+            "first untouched"
+        );
+        assert!(
+            !r.learn("a1b2c3d4", KEY, (lan, Some(ts)), ts),
+            "already known"
+        );
         assert_eq!(Remotes::parse_file(&r.file_bytes()).unwrap(), r);
+        // the link was re-added with a newer address while an old list was being read
+        let mut newer = n("192.168.1.20", KEY);
+        newer.alt = Some(ts_new);
+        r.put(&newer, "desk-pc", "x".into(), 10).unwrap();
+        assert!(
+            !r.learn("a1b2c3d4", KEY, (lan, Some(ts)), ts),
+            "stale snapshot"
+        );
+        assert!(!r.learn("a1b2c3d4", KEY, was, ts), "stale snapshot");
+        assert_eq!(r.list[0].alt, Some(ts_new));
+        // a Tailscale-only link: its first address stays, the second is filled
+        let mut t = Remotes::default();
+        t.put(&n("100.64.9.9", KEY), "cabin", "b2c3d4e5".into(), 9)
+            .unwrap();
+        assert!(t.learn("b2c3d4e5", KEY, (ts_new, None), ts));
+        assert_eq!((t.list[0].ip, t.list[0].alt), (ts_new, Some(ts)));
     }
 }

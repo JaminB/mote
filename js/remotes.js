@@ -50,12 +50,12 @@ export function linkBase (loc, site) {
 }
 
 /**
- * share: GET /share -> the link for a key, with every address this bridge has, its Tailscale address first
- * (encrypted, and it leads here from anywhere); null when it has none. The format is the same either way:
- * the bridge that connects tries each address in its own order.
+ * share: GET /share -> the link for a key, with every address this bridge has; null when it has none. The
+ * home network's address stays first: a page or bridge of 0.6 reads only the first, and a 0.7 bridge tries
+ * Tailscale first by itself when it runs there (bridge/src/remotes.rs `attempts`).
  */
 export function shareLink (base, share, key) {
-  const [ip, alt] = [share?.tailscale, share?.addr].filter(Boolean)
+  const [ip, alt] = [share?.addr, share?.tailscale].filter(Boolean)
   return ip ? joinLink(base, { ip, port: share.port, key, alt }) : null
 }
 
@@ -86,9 +86,9 @@ export function addrLines (share) {
   return [share.tailscale, share.addr].filter(Boolean).map(ip => ({ label: addrLabel(ip), addr: `${ip}:${share.port}` }))
 }
 
-/** A join link's addresses as the connect dialog shows them, in the link's order. */
+/** A join link's addresses as the connect dialog shows them, Tailscale first. */
 export function joinAddrs (j) {
-  return [j.ip, j.alt].filter(Boolean).map(ip => `${ip}:${j.port} · ${addrLabel(ip)}`)
+  return [j.ip, j.alt].filter(Boolean).sort((a, b) => isTailscale(b) - isTailscale(a)).map(ip => `${ip}:${j.port} · ${addrLabel(ip)}`)
 }
 
 /**

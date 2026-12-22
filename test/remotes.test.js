@@ -83,10 +83,10 @@ describe('links with two addresses', () => {
     const lan2 = { ...J, alt: '10.0.0.2' }
     expect(joinTries(lan2, false)).toEqual([J, { ...J, ip: '10.0.0.2' }], 'two home addresses keep their order')
   })
-  it('names every address this bridge has, Tailscale first', () => {
+  it('names every address this bridge has, the home network first for older pages and bridges', () => {
     const at = 'https://example.org/'
     expect(shareLink(at, { addr: J.ip, port: 6683 }, KEY)).toBe(at + '#j=' + CODE)
-    expect(shareLink(at, { addr: J.ip, tailscale: TS, port: 6683 }, KEY)).toBe(at + `#j=${TS}.6683.${KEY}-${J.ip}`)
+    expect(shareLink(at, { addr: J.ip, tailscale: TS, port: 6683 }, KEY)).toBe(at + '#j=' + CODE + '-' + TS)
     expect(shareLink(at, { addr: null, tailscale: TS, port: 6683 }, KEY)).toBe(at + `#j=${TS}.6683.${KEY}`)
     expect(shareLink(at, { addr: null, tailscale: null, port: 6683 }, KEY)).toBe(null)
     expect(shareLink(at, null, KEY)).toBe(null)
@@ -96,10 +96,11 @@ describe('links with two addresses', () => {
     expect(shareLink(at, { addr: J.ip, port: 6683, on: true }, KEY)).toBe(at + '#j=' + CODE)
     expect(addrLines({ addr: J.ip, port: 6683 })).toEqual([{ label: 'this network', addr: J.ip + ':6683' }])
   })
-  it('a Tailscale-first link round-trips', () => {
+  it('a link with both round-trips, and a Tailscale-first one (made by hand) still reads', () => {
     const link = shareLink('https://example.org/mote/', { addr: J.ip, tailscale: TS, port: 6683 }, KEY)
-    expect(parseJoin(link)).toEqual({ ip: TS, port: 6683, key: KEY, alt: J.ip })
-    expect(parseJoin(`see ${link}.`)).toEqual({ ip: TS, port: 6683, key: KEY, alt: J.ip })
+    expect(parseJoin(link)).toEqual(dual)
+    expect(parseJoin(`see ${link}.`)).toEqual(dual)
+    expect(parseJoin(`#j=${TS}.6683.${KEY}-${J.ip}`)).toEqual({ ip: TS, port: 6683, key: KEY, alt: J.ip })
   })
   it('labels each address', () => {
     expect(isTailscale(TS)).toBe(true)
@@ -116,6 +117,7 @@ describe('links with two addresses', () => {
     expect(addrLines({ addr: J.ip })).toEqual([], 'not listening')
     expect(addrLines(null)).toEqual([])
     expect(joinAddrs({ ...J, ip: TS, alt: J.ip })).toEqual([`${TS}:6683 · Tailscale`, `${J.ip}:6683 · this network`])
+    expect(joinAddrs(dual)).toEqual([`${TS}:6683 · Tailscale`, `${J.ip}:6683 · this network`], 'Tailscale first on screen only')
     expect(joinAddrs(J)).toEqual([`${J.ip}:6683 · this network`])
   })
   it('says which address a bridge answered at', () => {
