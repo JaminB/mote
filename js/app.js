@@ -24,14 +24,14 @@ import { openIdb } from './idb.js'
 import { MANIFEST } from './db.js'
 import { createSync, syncLine, arrivedText } from './sync.js'
 import { group as groupHits, whyText, HINT, cap, rowsFor, createIndex } from './search.js'
-import { ALL, HERE, merge as mergeSources, sourceList, anyListed, findRemote, normalFilter, itemOrigin, badgeOf, canAct, sameKeys, addedMs, mergeHits } from './sources.js'
+import { ALL, HERE, merge as mergeSources, sourceList, findRemote, normalFilter, itemOrigin, badgeOf, canAct, sameKeys, addedMs, mergeHits } from './sources.js'
 import { isEmpty as emptyQuery } from './query.js'
 import {
   fileState, fileWords, fileActions, rowKey, controlsFor, CONTROLS_TEXT, torrentSummary, torrentActions, MARK_LABEL, haveSpans,
   servingLine, forgetPlan, overview, adoptEntry, bridgeError, storageNote, pct, cacheUsage
 } from './cache.js'
 import {
-  parseJoin, joinLink, linkBase, shareLink, joinTries, addrLines, joinAddrs, remoteAddr, linkNote, cleanName, shortName, checkListing, entryOf, shelves as remoteShelves, statusOf, STATE_DOT, PIVOT_OFF,
+  parseJoin, joinLink, linkBase, shareLink, joinTries, addrLines, joinAddrs, linkNote, cleanName, checkListing, entryOf, shelves as remoteShelves, statusOf, STATE_DOT,
   TEXT as BTEXT, stateWords, joinError, joinDone, shareLine, diskShareLine, linkLine, remoteLine, pollDue, MAX_NAME
 } from './remotes.js'
 import {
@@ -43,9 +43,10 @@ import {
   albumLine, trackArtist, subLabel, listState, EXTRA_LABEL, SORT_LABEL,
   bookLine, bookTileLine, seriesLine, heardLine, recordingLine, playingLine, unsureWords
 } from './labels.js'
-import { parseRoute, pivotOf, href, PIVOTS, launchHash } from './routes.js'
+import { parseRoute, pivotOf, href, launchHash, canonicalHash } from './routes.js'
+import { pivotRow, subnavFor, appsModel, appsLanding, scopeModel, scopeSaid, placeRows, rovingIndex, NAV_TEXT } from './nav.js'
 import { installOffer, updateNotice, controllerChanged, launchEntry, warmUrls, workerSupported, INSTALL_TEXT, UPDATE_TEXT } from './pwa.js'
-import { keyAction, isTypingTarget, SEEK_STEP, theaterTakesFocus, afterTheaterFocus, rowToRefocus } from './keys.js'
+import { keyAction, isTypingTarget, SEEK_STEP, theaterTakesFocus, afterTheaterFocus, rowToRefocus, menuOwnsKeys, menuClosesOnFocusOut } from './keys.js'
 import { plugins as bridgePlugins } from './bridge.js'
 import { createPluginStore } from './plugin-store.js'
 import { createPluginHost } from './plugin-host.js'
@@ -555,6 +556,10 @@ async function applyTags (t, i) {
 
 let lastRoute = null
 async function route () {
+  // an old form (#/plugins, #/bridges, #/on/<id>…) opens the same view under its new address; replaceState
+  // fires no second hashchange
+  const canon = canonicalHash(location.hash)
+  if (canon) history.replaceState(history.state, '', location.pathname + location.search + canon)
   const r = parseRoute(location.hash)
   SRC.seen = lib.revision() // a new screen shows what quiet saves changed (cat)
   // the entry animation plays once per navigation, not on every re-render of the same view
@@ -575,6 +580,7 @@ async function route () {
       case 'join': return handleJoin(r.value)
       case 'bridges': return showBridges()
       case 'on': return showRemote()
+      case 'apps': return showApps()
       case 'backup': return showBackup()
       case 'plugin': return await showPluginTab(r)
       default: return showSection(r)
@@ -848,11 +854,13 @@ const sourcesOf = () => ({ remotes: R.list, listings: R.listings, status: R.stat
 function librarySources () {
   return sourceList({ ...sourcesOf(), filter: SRC.filter, localCount: lib.all().length, has: hh => lib.has(hh) })
 }
-/** Show one source (ALL, HERE or a bridge's id); anything else is ALL. */
+/** Show one source (ALL, HERE or a bridge's id); anything else is ALL. The scope switch and the collection
+ * redraw in place (focus and scroll kept); chooseScope redraws the devices views itself. */
 function setLibraryFilter (id) {
   SRC.filter = normalFilter(id, R.list)
   SRC.rev++
-  route()
+  renderScope()
+  refreshSection(true)
 }
 // a torrent only another bridge has: nothing in the library to mark, edit, keep or share until it is added
 const acts = hh => canAct(merged().origin, hh)
@@ -884,42 +892,28 @@ function remoteHits (q) {
   if (SRC.indexKey !== SRC.remoteRev) { SRC.index = createIndex(); for (const e of m.remote.values()) SRC.index.put(e); SRC.indexKey = SRC.remoteRev }
   return SRC.index.run(q, { disk: refMark })
 }
-const BAR_VIEWS = new Set(['home', 'movies', 'shows', 'music', 'audiobooks', 'search'])
-const SOURCE_TIP = { [ALL]: 'This device and every other bridge', here: 'Only this device’s library' }
-// The minimal filter control: one row of text choices, only while some bridge's list is merged.
-function sourceBar () {
-  if (!BAR_VIEWS.has(parseRoute(location.hash).view)) return null
-  if (!anyListed(sourcesOf()) && normalFilter(SRC.filter, R.list) === ALL) return null
-  const truncated = merged().truncated
-  return h('div', { class: 'srcbar', role: 'group', 'aria-label': 'Whose library' },
-    librarySources().map(s => {
-      const off = PIVOT_OFF.has(s.state)
-      const words = SOURCE_TIP[s.id] || `${s.name}: ${stateWords(s.state, { count: s.count }).row}`
-      return h('button', { type: 'button', class: 'src' + (off ? ' off' : ''), 'aria-pressed': s.active ? 'true' : 'false', title: words, data: { k: 'src:' + s.id }, onclick: () => { setLibraryFilter(s.id); $(`#subnav [data-k="${CSS.escape('src:' + s.id)}"]`)?.focus() } },
-        s.short, off && !s.active && h('span', { class: 'sr' }, ', ' + stateWords(s.state).row), off && s.active && h('span', { class: 'srcnote' }, stateWords(s.state).row))
-    }),
-    truncated && h('span', { class: 'srcnote', title: 'Other bridges list more than this page shows at once' }, 'some left out'))
-}
-
 function renderTabs (r) {
   drawTabs(r)
+  renderScope()
+  // apps, devices and settings draw their own sub-pivots (renderSubnav with nothing given)
   if (!r || !SECTION_VIEWS.has(r.view)) renderSubnav(null)
   if (r?.view === 'backup') filesNav('backup')
 }
-// The pivots alone (other bridges' states change them while any view is open).
+// The pivots alone: Mote's six, then apps and devices (nav.js), however many plugin tabs and linked
+// libraries there are. Settings is the link in the corner.
 function drawTabs (r) {
   const on = pivotOf(r)
-  // another bridge's pivot after Mote's own; plugin tabs after those, each group set apart
-  const btabs = R.list.map(x => {
-    const st = R.status.get(x.id) || 'asking'
-    return h('a', { class: 'btab' + (PIVOT_OFF.has(st) ? ' off' : ''), href: href.on(x.id), title: `${x.name}: another bridge, ${stateWords(st).row}`, 'aria-current': on === 'on:' + x.id ? 'page' : null }, shortName(x.name))
-  })
-  const ptabs = PL.contrib.tabs.map(t => h('a', { class: 'ptabx', href: href.plugin(t.pid, t.id), title: `${t.label}, from ${t.name} (a plugin)`, 'aria-current': on === 'x:' + t.pid + ':' + t.id ? 'page' : null }, t.label))
-  const div = () => h('span', { class: 'pdiv', 'aria-hidden': 'true' })
-  // redrawn in the background (a bridge's list arrived): a pivot that had the keyboard keeps it
+  const row = pivotRow({ tabs: PL.contrib.tabs })
+  // redrawn in the background (plugins changed): a pivot that had the keyboard keeps it
   const had = document.activeElement?.closest?.('#tabs a')?.getAttribute('href')
-  $('#tabs').replaceChildren(...PIVOTS.map(([id, label, link]) => h('a', { href: link, 'aria-current': on === id ? 'page' : null }, label)),
-    ...(btabs.length ? [div(), ...btabs] : []), ...(ptabs.length ? [div(), ...ptabs] : []))
+  const kids = []
+  for (const [i, p] of row.entries()) {
+    if (p.group !== 'media' && row[i - 1]?.group === 'media') kids.push(h('span', { class: 'pdiv', 'aria-hidden': 'true' }))
+    kids.push(h('a', { href: p.href, 'aria-current': on === p.id ? 'page' : null }, p.label))
+  }
+  $('#tabs').replaceChildren(...kids)
+  const settings = $('#settings-link')
+  if (r?.view === 'plugins' || r?.view === 'bridge') settings.setAttribute('aria-current', 'page'); else settings.removeAttribute('aria-current')
   // on a narrow screen the pivots scroll sideways: keep the current one in sight
   const nav = $('#tabs'); const cur = nav.querySelector('[aria-current]')
   if (had) [...nav.querySelectorAll('a')].find(a => a.getAttribute('href') === had)?.focus({ preventScroll: true })
@@ -927,33 +921,123 @@ function drawTabs (r) {
   if (cur) { const a = cur.getBoundingClientRect(); const b = nav.getBoundingClientRect(); if (a.right > b.right - TAB_FADE) nav.scrollLeft += a.right - b.right + TAB_FADE; else if (a.left < b.left + TAB_FADE) nav.scrollLeft -= b.left + TAB_FADE - a.left }
   markTabEdges()
 }
-// The pivots run off the edge when there are many (other bridges, plugin tabs): the side with more
-// fades out, and a mouse wheel moves them, since the scrollbar is hidden.
+// On a narrow screen the pivots run off the edge: the side with more fades out, and a mouse wheel
+// moves them, since the scrollbar is hidden.
 const TAB_FADE = 56
+// The sub-pivots of apps (one per plugin tab) can run off the edge the same way.
 function markTabEdges () {
-  const nav = $('#tabs'); const e = scrollEdges(nav)
-  nav.classList.toggle('more-l', e.left); nav.classList.toggle('more-r', e.right)
+  for (const nav of [$('#tabs'), $('#subnav')]) { const e = scrollEdges(nav); nav.classList.toggle('more-l', e.left); nav.classList.toggle('more-r', e.right) }
 }
-$('#tabs').addEventListener('scroll', markTabEdges, { passive: true })
 addEventListener('resize', markTabEdges, { passive: true })
-$('#tabs').addEventListener('wheel', ev => {
-  const nav = ev.currentTarget; const d = sidewaysWheel(ev, nav)
-  if (d) { ev.preventDefault(); nav.scrollLeft += d }
-})
+for (const nav of [$('#tabs'), $('#subnav')]) {
+  nav.addEventListener('scroll', markTabEdges, { passive: true })
+  nav.addEventListener('wheel', ev => {
+    const d = sidewaysWheel(ev, nav)
+    if (d) { ev.preventDefault(); nav.scrollLeft += d }
+  })
+}
 
-// Sub-pivots under the pivots, plus an optional sort <select> on the right.
+// Sub-pivots under the pivots, plus an optional sort <select> on the right. With neither, the view's own
+// (apps, devices, settings: nav.js subnavFor) or none.
 function renderSubnav (links, sort) {
   const nav = $('#subnav')
-  const bar = sourceBar()
-  if (!links && !sort && !bar) { nav.hidden = true; nav.replaceChildren(); return }
+  const own = !links && !sort ? subnavFor(parseRoute(location.hash), { tabs: PL.contrib.tabs, bridge: engine.mode === 'bridge', nearbyKnown: nearbyKnown() }) : null
+  if (own) links = own.links
+  nav.classList.toggle('ctx', !!own)
+  nav.setAttribute('aria-label', own?.label || 'In this section')
+  if (!links && !sort) { nav.hidden = true; nav.replaceChildren(); return }
   nav.hidden = false
   nav.replaceChildren(...[
-    ...(links || []).map(l => h('a', { href: l.href, 'aria-current': l.on ? 'page' : null }, l.label)),
+    ...(links || []).map(l => h('a', { href: l.href, title: l.title || null, 'aria-current': l.on ? 'page' : null }, l.label)),
     sort && h('select', { 'aria-label': 'Sort by', onchange: ev => { location.hash = sort.href(ev.target.value) } },
-      sort.options.map(o => h('option', { value: o, selected: o === sort.value }, SORT_LABEL[o]))),
-    bar
+      sort.options.map(o => h('option', { value: o, selected: o === sort.value }, SORT_LABEL[o])))
   ].filter(Boolean))
+  if (own) { nav.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }); markTabEdges() }
 }
+
+// Arrow keys, Home and End move along the pivots and the sub-pivots (links in a <nav>: Tab still walks them).
+for (const row of [$('#tabs'), $('#subnav')]) {
+  row.addEventListener('keydown', ev => {
+    if (ev.ctrlKey || ev.metaKey || ev.altKey || ev.shiftKey) return
+    const links = [...row.querySelectorAll('a[href]')]
+    const at = links.indexOf(document.activeElement)
+    const to = at < 0 ? null : rovingIndex(ev.key, at, links.length)
+    if (to == null) return
+    ev.preventDefault()
+    links[to].focus()
+  })
+}
+
+/* ---- the library scope switch beside the wordmark: which libraries the collection shows (nav.js) ---- */
+const scopeBtn = $('#scope')
+const scopeMenu = $('#scope-menu')
+const scopeOpen = () => !scopeMenu.hidden
+function renderScope () {
+  const m = scopeModel(librarySources())
+  scopeBtn.hidden = m.hidden
+  if (m.hidden) { closeScope(false); return }
+  scopeBtn.classList.toggle('on', m.filtered)
+  scopeBtn.setAttribute('aria-label', 'Showing: ' + m.label)
+  scopeBtn.replaceChildren(h('span', { class: 'scope-sep', 'aria-hidden': 'true' }, '·'), h('span', { class: 'scope-name' }, m.label), h('span', { class: 'scope-caret', 'aria-hidden': 'true' }, '▾'))
+  // redrawn while open (a library's state changed): the item that had the keyboard keeps it
+  const had = scopeOpen() ? document.activeElement?.dataset?.id : null
+  const item = o => h('button', {
+    type: 'button', role: 'menuitemradio', class: 'scope-item', tabindex: '-1', data: { id: o.id },
+    'aria-checked': o.checked ? 'true' : 'false', 'aria-disabled': o.disabled ? 'true' : null,
+    onclick: () => { if (!o.disabled) chooseScope(o.id) }
+  },
+  h('span', { class: 'scope-check', 'aria-hidden': 'true' }, o.checked && icon('check')),
+  h('span', { class: 'dot ' + o.dot, 'aria-hidden': 'true' }),
+  h('span', { class: 'scope-iname' }, o.name),
+  h('span', { class: 'scope-state' }, o.stateText))
+  // everywhere and this device first, then the libraries under a rule: a library may be named anything
+  scopeMenu.replaceChildren(...m.options.filter(o => o.builtin).map(item),
+    h('div', { class: 'scope-rule', role: 'separator' }), h('div', { class: 'scope-group', 'aria-hidden': 'true' }, 'libraries'),
+    ...m.options.filter(o => !o.builtin).map(item))
+  if (had) scopeItems().find(b => b.dataset.id === had)?.focus()
+}
+const scopeItems = () => [...scopeMenu.querySelectorAll('[role=menuitemradio]')]
+function openScope () {
+  if (scopeBtn.hidden) return
+  renderScope()
+  scopeMenu.hidden = false
+  scopeBtn.setAttribute('aria-expanded', 'true')
+  const items = scopeItems()
+  ;(items.find(b => b.getAttribute('aria-checked') === 'true') || items[0])?.focus()
+}
+function closeScope (refocus = true) {
+  if (!scopeOpen()) return
+  scopeMenu.hidden = true
+  scopeBtn.setAttribute('aria-expanded', 'false')
+  if (refocus && !scopeBtn.hidden) scopeBtn.focus()
+}
+// home: from a device's tile or page, the collection is where the choice shows. Going home with pushState
+// (no hashchange) leaves setLibraryFilter's draw as the only one.
+function chooseScope (id, { home = false } = {}) {
+  const said = scopeSaid(librarySources(), id)
+  closeScope(!home)
+  if (home && parseRoute(location.hash).view !== 'home') {
+    history.pushState(null, '', location.pathname + location.search + href.home())
+    PL.host?.emit('route', { view: 'home' })
+  }
+  setLibraryFilter(id)
+  // the devices views mark the library shown: redrawn in place
+  const v = parseRoute(location.hash).view
+  if (v === 'bridges') showBridges({ quiet: true }); else if (v === 'on') showRemote({ quiet: true })
+  toast(said)
+}
+scopeBtn.addEventListener('click', () => scopeOpen() ? closeScope() : openScope())
+scopeBtn.addEventListener('keydown', ev => { if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') { ev.preventDefault(); openScope() } })
+scopeMenu.addEventListener('keydown', ev => {
+  if (ev.key === 'Tab') { closeScope(false); return }
+  const items = scopeItems()
+  const to = rovingIndex(ev.key, items.indexOf(document.activeElement), items.length, { vertical: true })
+  if (to == null) return
+  ev.preventDefault()
+  items[to].focus()
+})
+document.addEventListener('pointerdown', ev => { if (scopeOpen() && !ev.target.closest?.('.scope-wrap')) closeScope(false) })
+$('.scope-wrap').addEventListener('focusout', ev => { if (menuClosesOnFocusOut(scopeOpen(), $('.scope-wrap').contains(ev.relatedTarget))) closeScope(false) })
 
 function showSection (r, { quiet = false } = {}) {
   if (!quiet) {
@@ -1286,7 +1370,7 @@ function diskView () {
     C.state.cache?.dir && h('p', { class: 'small' }, 'cache: ', pathText(C.state.cache.dir, 'Copy the cache folder')),
     o.keepDir && h('p', { class: 'small' }, 'kept files: ', pathText(o.keepDir, 'Copy the keep folder')),
     !u.on && h('p', { class: 'quietline' }, CONTROLS_TEXT.off),
-    diskShareLine(C.state) && h('p', { class: 'small' }, diskShareLine(C.state).text, h('a', { class: 'link', href: href.bridges() }, diskShareLine(C.state).link)))
+    diskShareLine(C.state) && h('p', { class: 'small' }, diskShareLine(C.state).text, h('a', { class: 'link', href: href.devices('sharing') }, diskShareLine(C.state).link)))
   const out = [heading('on disk', o.rows.length), head]
   out.push(o.rows.length ? h('div', { class: 'list' }, o.rows.map(diskRow)) : empty('Nothing cached or kept yet. Files you play, warm or keep appear here.'))
   if (o.known.length) {
@@ -2669,11 +2753,13 @@ const KEY_ACTIONS = {
   'book-ahead': () => skipBook(30),
   'book-prev': () => stepChapter(-1),
   'book-next': () => stepChapter(1),
-  'dock-full': () => setFull(!dock.classList.contains('full'))
+  'dock-full': () => setFull(!dock.classList.contains('full')),
+  'close-menu': () => closeScope()
 }
 addEventListener('keydown', e => {
   const t = e.target
   const action = keyAction(e, {
+    menu: menuOwnsKeys(scopeOpen(), $('.scope-wrap').contains(document.activeElement)),
     theater: !theater.hidden,
     modal: !$('#modal').hidden,
     typing: isTypingTarget(t),
@@ -3728,6 +3814,7 @@ function pluginsChanged () {
   pluginsTimer = setTimeout(() => {
     const r = parseRoute(location.hash)
     if (r.view === 'plugins') { if ($('#modal').hidden) showPlugins({ quiet: true }) } else if (SECTION_VIEWS.has(r.view) || r.view === 'search') refreshSection(true)
+    else if (r.view === 'apps' && $('#modal').hidden) showApps()
     else renderTabs(r)
     classifySoon()
   }, 50)
@@ -3786,6 +3873,29 @@ const playerEvent = () => PL.host?.emit('player', pluginDeps().player.state())
 audio.addEventListener('play', playerEvent)
 audio.addEventListener('pause', playerEvent)
 audio.addEventListener('ended', playerEvent)
+
+/* ---- apps: every plugin tab, by plugin (nav.js appsModel); with exactly one, that tab itself ---- */
+function showApps () {
+  const r = parseRoute(location.hash)
+  if (r.view !== 'apps') return
+  const one = appsLanding(PL.contrib.tabs)
+  if (one) {
+    // replaceState fires no hashchange: plugins hear of the tab here, as they would from a link
+    history.replaceState(history.state, '', location.pathname + location.search + one)
+    const t = parseRoute(one)
+    PL.host?.emit('route', { view: 'plugin', pid: t.pid, tab: t.tab })
+    return route()
+  }
+  leaveForPage(r)
+  document.title = 'apps · Mote'
+  const groups = appsModel(PL.contrib.tabs)
+  view.replaceChildren(h('h1', { class: 'display' }, NAV_TEXT.apps),
+    groups.length
+      ? h('ul', { class: 'apps' }, groups.map(g => h('li', { class: 'app' },
+        h('h2', { class: 'appname' }, icon('plug'), ' ', g.name),
+        h('ul', { class: 'apptabs' }, g.tabs.map(t => h('li', {}, h('a', { href: t.href, data: { k: 'app:' + g.pid + ':' + t.id } }, t.label)))))))
+      : h('p', { class: 'quietline' }, NAV_TEXT.noApps, ' ', h('a', { class: 'link', href: href.plugins() }, 'plugins')))
+}
 
 /* ---- a plugin's tab ---- */
 async function showPluginTab (r, { warmed = false } = {}) {
@@ -4398,7 +4508,7 @@ function bridgePage () {
       h('span', { class: 'bsep' }), h('span', {}, s.system),
       h('span', { class: 'bsep' }), h('span', {}, s.address)),
     !!s.lanLink && h('p', { class: 'small' }, 'Phones on this network open ', h('span', { class: 'mono' }, s.lanLink), ' and then pair with the bridge’s link.'),
-    h('p', { class: 'small' }, 'Sharing this bridge’s list, and other bridges: ', h('a', { class: 'link', href: href.bridges(), data: { k: 'br-bridges' } }, 'bridges')),
+    h('p', { class: 'small' }, 'Sharing this bridge’s list, and other bridges: ', h('a', { class: 'link', href: href.devices(), data: { k: 'br-bridges' } }, 'devices')),
     h('dl', { class: 'bfig' }, s.figures.map(f => h('div', {}, h('dt', {}, f.label), h('dd', {}, f.value)))),
     h('section', { class: 'shelf bnow', id: 'bnow', 'aria-label': 'fetching now' }, ...nowPanel()),
     h('section', { class: 'shelf' }, h('h2', { class: 'bh' }, 'on disk'),
@@ -4592,11 +4702,11 @@ const remotesOn = () => remotesKnown() && !!C.state.remotes.available
 
 async function loadRemotes () {
   const was = sourcesSig()
-  if (!remotesOn()) { R.list = []; R.loaded = engine.mode === 'bridge' && !!C.state; drawTabs(parseRoute(location.hash)); sourcesMoved(was); return }
+  if (!remotesOn()) { R.list = []; R.loaded = engine.mode === 'bridge' && !!C.state; renderScope(); sourcesMoved(was); return }
   try { R.list = await engine.remotes.list() } catch { /* keep what we had */ }
   R.loaded = true
   for (const id of [...R.listings.keys()]) if (!R.list.some(x => x.id === id)) { R.listings.delete(id); R.status.delete(id); R.last.delete(id) }
-  drawTabs(parseRoute(location.hash))
+  renderScope()
   sourcesMoved(was)
 }
 // A list arrived, changed or left: the library's views show it (merged, sources.js), unless the user is busy there.
@@ -4620,7 +4730,8 @@ async function askListing (id) {
     }
   } catch (e) { R.status.set(id, statusOf({ status: e.status ?? 0, error: e.message })) }
   R.asking.delete(id)
-  drawTabs(parseRoute(location.hash))
+  // a library's state shows in the scope switch and on its tile, never in the pivot row
+  renderScope()
   const r = parseRoute(location.hash)
   const calm = $('#modal').hidden && !(view.contains(document.activeElement) && document.activeElement.matches('input'))
   if (r.view === 'on' && r.id === id && calm) showRemote({ quiet: true })
@@ -4665,13 +4776,16 @@ function leaveForPage (r) {
   if (document.activeElement !== qInput) qInput.value = ''
 }
 
+// #/devices[/nearby|/sharing]: this device and the libraries linked to it, bridges nearby, sharing this one.
 function showBridges ({ quiet = false } = {}) {
   const r = parseRoute(location.hash)
   if (r.view !== 'bridges') return
-  if (!quiet) leaveForPage(r); else drawTabs(r)
-  document.title = 'bridges · Mote'
+  if (!quiet) leaveForPage(r)
+  // the sub-pivots learn late what the bridge can do (nearby); never pulled from under the keyboard
+  else if (!$('#subnav').contains(document.activeElement)) renderSubnav(null)
+  document.title = 'devices · Mote'
   const head = h('h1', { class: 'display' }, BTEXT.title)
-  if (engine.mode !== 'bridge') return noBridgeHere(head)
+  if (engine.mode !== 'bridge') return devicesWithoutBridge(head)
   if (!C.state) {
     view.replaceChildren(head, h('p', { class: 'quietline' }, 'reading the bridge…'))
     refreshCache().then(st => st ? loadRemotes().then(() => showBridges({ quiet: true })) : bridgeSilent('bridges', head))
@@ -4688,48 +4802,81 @@ function showBridges ({ quiet = false } = {}) {
   const fk = focusKeyOf(document.activeElement); const y = scrollY
   const typed = $('#join-q')?.value // a link being typed or pasted survives a redraw
   N.sig = nearbySig()
-  view.replaceChildren(...bridgesPage().filter(Boolean))
-  if (typed) $('#join-q').value = typed
+  const pane = r.tab === 'nearby' ? nearbyPane() : r.tab === 'sharing' ? sharingPane() : librariesPane()
+  view.replaceChildren(head, ...pane.flat().filter(Boolean))
+  if (typed && $('#join-q')) $('#join-q').value = typed
   if (fk) byFocusKey(fk)?.focus({ preventScroll: true })
   if (quiet) scrollTo(0, y)
 }
 
-function bridgesPage () {
+const localBytes = () => lib.all().reduce((n, e) => n + (e.size || 0), 0)
+
+// The device tiles (nav.js placeRows): one link each, the library filter as a button beside it.
+function placesList (rows, extra) {
+  return h('ul', { class: 'places' }, rows.map(p => h('li', { class: 'place' + (p.off ? ' off' : '') + (p.filtered ? ' filtered' : '') + (p.self ? ' self' : ''), data: { place: p.id } },
+    h('a', { class: 'pmain', href: p.href, data: { k: 'pl:' + p.id } },
+      h('span', { class: 'pglyph', 'aria-hidden': 'true' }, icon(p.glyph)),
+      h('span', { class: 'pname' }, p.name),
+      h('span', { class: 'pstate' }, h('span', { class: 'dot ' + p.dot, 'aria-hidden': 'true' }), p.stateText),
+      p.line && h('span', { class: 'pline' }, p.line),
+      p.filtered && h('span', { class: 'pshown' }, NAV_TEXT.showingOnly)),
+    p.actions.length > 0 && h('div', { class: 'pacts' }, p.actions.map(a => h('button', { class: 'link', type: 'button', data: { k: a.k }, 'aria-label': `${a.label}: ${p.name}`, onclick: () => chooseScope(a.filter, { home: a.filter !== 'all' }) }, a.label))))),
+  extra && h('li', { class: 'place add' }, extra))
+}
+
+// Without the bridge this browser is the only device; linking another library needs one.
+function devicesWithoutBridge (head) {
+  const rows = placeRows({ sources: librarySources(), here: { bytes: localBytes(), bridge: false } })
+  view.replaceChildren(head,
+    placesList(rows, h('button', { class: 'pmain', type: 'button', data: { k: 'pl-add' }, onclick: () => bridgeHelp() }, h('span', { class: 'pglyph', 'aria-hidden': 'true' }, '+'), h('span', { class: 'pname' }, NAV_TEXT.link), h('span', { class: 'pline' }, 'needs the bridge'))),
+    h('p', { class: 'quietline' }, BTEXT.needsBridge, ' ', h('button', { class: 'link', type: 'button', onclick: () => bridgeHelp() }, 'get the bridge')))
+}
+
+function librariesPane () {
   const u = cacheUsage(C.state?.cache)
   const sep = () => h('span', { class: 'bsep' })
-  const s = R.share
-  const out = [
-    h('h1', { class: 'display' }, BTEXT.title),
-    h('section', { class: 'dsec' }, h('h2', {}, BTEXT.thisBridge),
-      h('p', { class: 'bline' }, h('span', {}, h('span', { class: 'dot live' }), ' connected'), u.text && [sep(), h('span', {}, u.text)],
-        sep(), h('a', { class: 'link', href: href.disk() }, 'on disk'), sep(), h('a', { class: 'link', href: href.bridge() }, 'settings'))),
-    h('section', { class: 'dsec' }, h('h2', {}, BTEXT.sharing),
-      h('p', {}, shareLine(s, nearbyOn())),
-      s?.available && !s.on && h('div', { class: 'actions' }, h('button', { class: 'btn', type: 'button', data: { k: 'sh-on' }, onclick: askShare }, BTEXT.shareButton)),
-      s?.on && (addrLines(s).length
-        ? h('p', { class: 'addrs' }, addrLines(s).map(a => h('span', { class: 'addrline' }, h('span', { class: 'mono addr' }, a.addr), ' ', h('span', { class: 'addrkind' }, a.label))))
-        : h('p', { class: 'mono addr' }, 'This computer has no address on a home network right now.')),
-      s?.on && nearbyOn() && N.data && allowParts(N.data),
-      s?.on && [
-        h('h3', {}, NTEXT.links),
-        s.links?.length > 0 && h('div', { class: 'list' }, s.links.map((l, i) => linkRow(s, l, i))),
-        h('p', { class: 'small' }, linkNote(s)),
-        h('div', { class: 'actions' },
-          h('button', { class: 'btn sec sm', type: 'button', data: { k: 'sh-new' }, onclick: newShareLink }, 'new link'),
-          h('button', { class: 'btn sec sm', type: 'button', data: { k: 'sh-off' }, onclick: stopSharing }, 'stop sharing'))
-      ]),
-    h('section', { class: 'dsec' }, h('h2', {}, BTEXT.others),
-      !C.state.remotes.available && h('p', { class: 'quietline' }, BTEXT.noData),
-      R.list.length > 0 && h('div', { class: 'list' }, R.list.map(remoteRow)),
-      nearbyOn() && [h('h3', {}, NTEXT.nearby), ...nearbyList()],
-      !nearbyKnown() && h('p', { class: 'quietline' }, NTEXT.tooOld, ' ', h('a', { class: 'link', href: href.bridge() }, 'update')),
-      h('h3', {}, NTEXT.withLink),
+  const rows = placeRows({ sources: librarySources(), remotes: R.list, listings: R.listings, here: { bytes: localBytes(), bridge: true } })
+  const add = C.state.remotes.available && h('button', { class: 'pmain', type: 'button', data: { k: 'pl-add' }, onclick: () => { const q = $('#join-q'); q?.scrollIntoView({ block: 'center' }); q?.focus() } },
+    h('span', { class: 'pglyph', 'aria-hidden': 'true' }, '+'), h('span', { class: 'pname' }, NAV_TEXT.link), h('span', { class: 'pline' }, 'with a link, or ', nearbyKnown() ? 'from nearby' : 'from another bridge'))
+  return [
+    placesList(rows, add),
+    !C.state.remotes.available && h('p', { class: 'quietline' }, BTEXT.noData),
+    // a bridge before 0.7 cannot look nearby: the way to the update is said here, where the libraries are
+    !nearbyKnown() && h('p', { class: 'quietline' }, NTEXT.tooOld, ' ', h('a', { class: 'link', href: href.bridge() }, 'update')),
+    C.state.remotes.available && h('section', { class: 'dsec' }, h('h2', {}, NTEXT.withLink),
       h('form', { class: 'omni', onsubmit: ev => { ev.preventDefault(); const i = ev.target.j; const j = parseJoin(i.value); if (!j) { toast(joinError(400).text, 'bad'); return } i.value = ''; askJoin(j) } },
         h('input', { name: 'j', id: 'join-q', placeholder: BTEXT.connectPlaceholder, 'aria-label': BTEXT.connectPlaceholder, autocomplete: 'off', spellcheck: 'false', data: { k: 'join-q' } }),
         h('button', { class: 'btn', type: 'submit' }, 'connect')),
-      !R.list.length && !nearbyOn() && h('p', { class: 'quietline' }, BTEXT.noneYet))
+      !R.list.length && h('p', { class: 'quietline' }, BTEXT.noneYet, ' ', nearbyOn() && h('a', { class: 'link', href: href.devices('nearby') }, 'look nearby'))),
+    h('section', { class: 'dsec' }, h('h2', {}, BTEXT.thisBridge),
+      h('p', { class: 'bline' }, h('span', {}, h('span', { class: 'dot live' }), ' connected'), u.text && [sep(), h('span', {}, u.text)],
+        sep(), h('a', { class: 'link', href: href.disk() }, 'on disk'), sep(), h('a', { class: 'link', href: href.bridge() }, 'settings')))
   ]
-  return out
+}
+
+function nearbyPane () {
+  if (!nearbyKnown()) return [h('p', { class: 'quietline' }, NTEXT.tooOld, ' ', h('a', { class: 'link', href: href.bridge() }, 'update'))]
+  if (!nearbyOn()) return [h('p', { class: 'quietline' }, BTEXT.noData)]
+  return [h('section', { class: 'dsec' }, h('h2', {}, NTEXT.nearby), ...nearbyList())]
+}
+
+function sharingPane () {
+  const s = R.share
+  return [h('section', { class: 'dsec' }, h('h2', {}, BTEXT.sharing),
+    h('p', {}, shareLine(s, nearbyOn())),
+    s?.available && !s.on && h('div', { class: 'actions' }, h('button', { class: 'btn', type: 'button', data: { k: 'sh-on' }, onclick: askShare }, BTEXT.shareButton)),
+    s?.on && (addrLines(s).length
+      ? h('p', { class: 'addrs' }, addrLines(s).map(a => h('span', { class: 'addrline' }, h('span', { class: 'mono addr' }, a.addr), ' ', h('span', { class: 'addrkind' }, a.label))))
+      : h('p', { class: 'mono addr' }, 'This computer has no address on a home network right now.')),
+    s?.on && nearbyOn() && N.data && allowParts(N.data),
+    s?.on && [
+      h('h3', {}, NTEXT.links),
+      s.links?.length > 0 && h('div', { class: 'list' }, s.links.map((l, i) => linkRow(s, l, i))),
+      h('p', { class: 'small' }, linkNote(s)),
+      h('div', { class: 'actions' },
+        h('button', { class: 'btn sec sm', type: 'button', data: { k: 'sh-new' }, onclick: newShareLink }, 'new link'),
+        h('button', { class: 'btn sec sm', type: 'button', data: { k: 'sh-off' }, onclick: stopSharing }, 'stop sharing'))
+    ])]
 }
 
 function linkRow (s, l, i) {
@@ -4741,20 +4888,6 @@ function linkRow (s, l, i) {
       link && h('button', { class: 'btn sec sm', type: 'button', data: { k: 'cp:' + l.id }, onclick: () => copyText(link, BTEXT.linkCopied) }, 'copy link'),
       link && h('button', { class: 'btn sec sm', type: 'button', data: { k: 'qr:' + l.id }, 'aria-label': `QR code of link ${i + 1}`, onclick: () => showQr(link, 'link ' + (i + 1)) }, 'qr'),
       h('button', { class: 'link danger', type: 'button', data: { k: 'rv:' + l.id }, 'aria-label': `Revoke link ${i + 1}`, onclick: () => askRevoke(l) }, 'revoke')))
-}
-
-const addrSpans = ({ ip, label }) => [h('span', { class: 'mono addr' }, ip), label && h('span', { class: 'addrkind' }, label)]
-
-function remoteRow (x) {
-  const st = R.status.get(x.id) || 'asking'
-  const l = R.listings.get(x.id)
-  return h('div', { class: 'row', data: { remote: st } },
-    h('div', { class: 'ficon' }, h('span', { class: 'dot ' + STATE_DOT[st], 'aria-hidden': 'true' })),
-    h('div', { class: 'rmain' }, h('a', { class: 'rt', href: href.on(x.id), data: { k: 'on:' + x.id } }, x.name),
-      h('div', { class: 'rs' }, h('span', {}, stateWords(st, { count: l?.torrents.length || 0, via: x.via }).row), addrSpans(remoteAddr(st === 'online' ? x : { addr: x.addr })))),
-    h('div', { class: 'ract' },
-      st !== 'revoked' && h('button', { class: 'link', type: 'button', data: { k: 'rn:' + x.id }, 'aria-label': 'Rename ' + x.name, onclick: () => askRename(x) }, 'rename'),
-      h('button', { class: 'link danger', type: 'button', data: { k: 'rm:' + x.id }, 'aria-label': 'Remove ' + x.name, onclick: () => askRemove(x) }, 'remove')))
 }
 
 function askShare () {
@@ -4906,9 +5039,12 @@ document.addEventListener('fullscreenchange', () => drawAsk())
 
 setInterval(() => {
   if (engine.mode !== 'bridge') return
-  const here = parseRoute(location.hash).view === 'bridges'
+  const r = parseRoute(location.hash)
+  // searching only while the nearby pane is open; the sharing pane still reads who was let in (allowParts)
+  const here = r.view === 'bridges' && r.tab === 'nearby'
+  const reading = here || (r.view === 'bridges' && r.tab === 'sharing')
   if (here && nearbyOn() && searchDue({ now: Date.now(), opened: N.opened, last: N.last, visible: !document.hidden, busy: N.busy, off: N.off })) searchNearby()
-  const wait = N.asking > 0 || N.mine.size > 0 ? 2000 : here && nearbyOn() ? 5000 : 0
+  const wait = N.asking > 0 || N.mine.size > 0 ? 2000 : reading && nearbyOn() ? 5000 : 0
   if (wait && (!document.hidden || N.mine.size) && Date.now() - N.at >= wait) loadNearby()
 }, 500)
 
@@ -4955,7 +5091,7 @@ async function askAllowed (o) {
 }
 // from a bridge's own page, after it took the access away
 async function askAgain (x) {
-  location.hash = href.bridges()
+  location.hash = href.devices('nearby')
   if (!N.found.some(f => f.known === x.id)) await searchNearby()
   const f = N.found.find(e => e.known === x.id)
   if (f) askNearby(f.bid, f.name); else toast(`${x.name} is not on this network right now.`, 'bad')
@@ -5068,8 +5204,8 @@ const SHELF_LABEL = { movies: 'movies', shows: 'shows', music: 'music', audioboo
 function showRemote ({ quiet = false } = {}) {
   const r = parseRoute(location.hash)
   if (r.view !== 'on') return
-  if (!quiet) leaveForPage(r); else drawTabs(r)
-  const back = h('a', { class: 'back', href: href.bridges() }, icon('back'), ' bridges')
+  if (!quiet) leaveForPage(r)
+  const back = h('a', { class: 'back', href: href.devices() }, icon('back'), ' devices')
   if (engine.mode !== 'bridge') return noBridgeHere(h('h1', { class: 'display' }, BTEXT.title))
   const x = R.list.find(e => e.id === r.id)
   if (!x) {
@@ -5078,8 +5214,8 @@ function showRemote ({ quiet = false } = {}) {
       refreshCache().then(st => st ? loadRemotes().then(() => showRemote({ quiet: true })) : bridgeSilent('on', back))
       return
     }
-    view.replaceChildren(back, h('h1', { class: 'display' }, BTEXT.title), h('p', { class: 'quietline' }, BTEXT.unknown, ' ', h('a', { class: 'link', href: href.bridges() }, 'bridges')))
-    document.title = 'bridges · Mote'
+    view.replaceChildren(back, h('h1', { class: 'display' }, BTEXT.title), h('p', { class: 'quietline' }, BTEXT.unknown, ' ', h('a', { class: 'link', href: href.devices() }, 'devices')))
+    document.title = 'devices · Mote'
     return
   }
   if (!R.last.has(x.id)) askListing(x.id)
@@ -5088,8 +5224,17 @@ function showRemote ({ quiet = false } = {}) {
   const l = R.listings.get(x.id)
   const words = stateWords(st, { name: x.name, addr: x.addr, count: l?.torrents.length || 0, via: x.via })
   const bytes = l ? l.entries.reduce((n, e) => n + e.size, 0) : 0
+  const place = placeRows({ sources: librarySources(), remotes: R.list, listings: R.listings }).find(p => p.id === x.id)
   const head = h('div', { class: 'thead' }, h('h1', { class: 'display' }, x.name),
-    h('div', { class: 'sub' }, h('span', {}, h('span', { class: 'dot ' + STATE_DOT[st], 'aria-hidden': 'true' }), ' ', remoteLine({ state: st, count: l?.torrents.length || 0, bytes, addr: x.addr, via: x.via, reached: x.reached }))))
+    h('div', { class: 'sub' }, h('span', {}, h('span', { class: 'dot ' + STATE_DOT[st], 'aria-hidden': 'true' }), ' ', remoteLine({ state: st, count: l?.torrents.length || 0, bytes, addr: x.addr, via: x.via, reached: x.reached })),
+      place?.filtered && h('span', { class: 'pshown' }, NAV_TEXT.showingOnly)),
+    h('p', { class: 'placeacts' },
+      ...(place?.actions || []).map(a => h('button', { class: 'btn sm' + (a.filter === 'all' ? ' sec' : ''), type: 'button', data: { k: a.k }, onclick: () => chooseScope(a.filter, { home: a.filter !== 'all' }) }, a.label)),
+      // a revoked library offers its own remove in the notice below
+      st !== 'revoked' && [
+        h('button', { class: 'link', type: 'button', data: { k: 'rn:' + x.id }, 'aria-label': 'Rename ' + x.name, onclick: () => askRename(x) }, 'rename'),
+        h('button', { class: 'link danger', type: 'button', data: { k: 'rm:' + x.id }, 'aria-label': 'Remove ' + x.name, onclick: () => askRemove(x) }, 'remove')
+      ]))
   const body = []
   if (st !== 'online' && st !== 'asking') {
     body.push(h('p', { class: 'notice', role: 'status' }, words.view, ' ',

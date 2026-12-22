@@ -48,7 +48,7 @@ the page: Mote starts and works with every plugin crashed.
   250 ms; one plugin may spend at most 1 s parsing in any 5 s.
 * **A plugin that ended badly is not started again by itself.** A crash, a timeout or being stopped is
   remembered across page loads; the plugin stays stopped until the user presses **restart**.
-* **Safe start.** When the page is opened straight at `#/plugins`, no plugin is started at all (the
+* **Safe start.** When the page is opened straight at the plugins section (`#/settings`, `#/settings/plugins`, or the old `#/plugins`), no plugin is started at all (the
   section says so and offers **start plugins**); plugins start when the user leaves the section or
   starts one there. So the plugins section, and **remove**, are always reachable.
 * **Nothing visible without a press.** `open`, `player.play` / `resume` / `next` / `prev`,
@@ -118,7 +118,7 @@ Unknown fields are refused, so a typo never passes silently.
 |---|---|
 | `mote` | `1` |
 | `id` | lowercase reverse-DNS name, at most 64 characters, `[a-z0-9]` labels (later labels may contain `-`); the first label must not be a Windows device name (`con`, `prn`, `aux`, `nul`, `com0`–`com9`, `lpt0`–`lpt9`) |
-| `name`, `description`, `author`, `license` | text with visible characters and no control, direction (bidi), zero-width or other invisible characters, nor line or paragraph separators (name ≤ 40, description ≤ 300, author ≤ 80). A name or label that reads as Mote's own (`mote`, `home`, `movies`, `shows`, `music`, `audiobooks`, `files`, `plugins`, `search`, `library`, `settings`, `bridge`, `open`, ignoring case, spaces and punctuation) is refused |
+| `name`, `description`, `author`, `license` | text with visible characters and no control, direction (bidi), zero-width or other invisible characters, nor line or paragraph separators (name ≤ 40, description ≤ 300, author ≤ 80). A name or label that reads as Mote's own (`mote`, `home`, `movies`, `shows`, `music`, `audiobooks`, `files`, `plugins`, `search`, `library`, `settings`, `bridge`, `open`, `apps`, `devices`, `libraries`, `nearby`, `sharing`, `everywhere`, `this device`, ignoring case, spaces and punctuation) is refused |
 | `homepage` | optional, an https address |
 | `version` | semver `MAJOR.MINOR.PATCH` (an optional `-pre` part) |
 | `main` | the file whose `module.exports` is the plugin; must be in `files`. Left out only by a plugin made of source definitions (SOURCES.md), which may then ask only for `net`, `search`, `ui` and `trackers` |
@@ -165,7 +165,7 @@ installed one. Nothing is ever installed or updated automatically.
 | `contributes.` | entries | needs | what it adds |
 |---|---|---|---|
 | `search` | ≤ 4 `{ id, label }` | `search` | a section of results on Mote's search page, after the library's own, named after the plugin |
-| `tabs` | ≤ 2 `{ id, label }` | `ui` | a tab after Mote's own, set apart and attributed, at `#/x/<plugin id>/<tab id>/...` |
+| `tabs` | ≤ 2 `{ id, label }` | `ui` | a tab under the apps pivot (a sub-pivot there, and a line on `#/apps`), attributed, at `#/x/<plugin id>/<tab id>/...` |
 | `media` | ≤ 2 `{ id, label, tab?, from }` | `media` (+ `library.read`) | a media type: items the plugin claims leave `from` (`music`, `movies`, `shows`, `audiobooks`) while it is on |
 | `settings` | ≤ 16 `{ key, label, type, default, options?, hint? }` | `ui` | a settings form in the plugins section; `type` is `text`, `number`, `toggle` or `select` |
 | `actions` | ≤ 4 `{ id, label, on }` | `ui` (+ `player.read` for `player`) | `on: "torrent"`: a button on a torrent's page. `on: "player"`: a button under a playing video, which opens the plugin's panel (below) |

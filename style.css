@@ -578,16 +578,10 @@ body.has-dock .toasts { bottom: calc(var(--dockh) + var(--safe-b) + var(--s4)); 
 
 /* ---- plugins (PLUGINS.md): same tokens, same components; only what plugin views need */
 .pivots .pdiv { flex: none; width: 1px; align-self: stretch; margin: var(--s1) 0 var(--s3); background: var(--line); }
-.pivots a.ptabx { color: var(--faint); }
-.pivots a.ptabx:hover, .pivots a.ptabx[aria-current="page"] { color: var(--text); }
-/* another bridge's pivot (js/remotes.js): faint while it does not answer */
-.pivots a.btab { white-space: nowrap; }
 /* more pivots to that side (markTabEdges in app.js): the row fades out instead of cutting a word hard */
 .pivots.more-r { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 56px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 56px), transparent); }
 .pivots.more-l { -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 56px), transparent); mask-image: linear-gradient(to left, #000 calc(100% - 56px), transparent); }
 .pivots.more-l.more-r { -webkit-mask-image: linear-gradient(to right, transparent, #000 56px, #000 calc(100% - 56px), transparent); mask-image: linear-gradient(to right, transparent, #000 56px, #000 calc(100% - 56px), transparent); }
-.pivots a.btab.off { opacity: .6; } /* inactive pivots are already --faint: a bridge that does not answer is fainter still */
-.pivots a.btab.off[aria-current="page"] { color: var(--dim); opacity: 1; }
 .addr { overflow-wrap: anywhere; }
 .pfrom { display: flex; align-items: center; gap: var(--s2); margin: 0 0 var(--s4); font-size: var(--t-small); color: var(--faint); text-transform: lowercase; }
 .pfrom svg { width: 14px; height: 14px; }
@@ -761,19 +755,101 @@ body.has-dock .toasts { bottom: calc(var(--dockh) + var(--safe-b) + var(--s4)); 
 .summary.looked { white-space: pre-line; }
 .small.credit { color: var(--faint); font-size: var(--t-small); margin-top: 0; }
 
-/* ---- library sources: the filter over the merged library (js/sources.js; app.js sourceBar) ---- */
-.subpivots:has(.srcbar) { flex-wrap: wrap; row-gap: var(--s2); }
-.srcbar { margin-left: auto; display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s1) var(--s3); font-size: var(--t-small); }
-.subpivots select + .srcbar { margin-left: var(--s4); }
-.srcbar .src { background: none; border: 0; padding: var(--s1) 0; font: inherit; color: var(--faint); text-transform: lowercase; cursor: pointer; border-bottom: 1px solid transparent; white-space: nowrap; }
-.srcbar .src:hover { color: var(--text); }
-.srcbar .src[aria-pressed="true"] { color: var(--text); border-bottom-color: var(--accent); }
-.srcbar .src.off { color: var(--ctl); }
-.srcbar .src.off[aria-pressed="true"] { color: var(--dim); border-bottom-color: var(--ctl); }
-.srcbar .src:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
-.srcbar .srcnote { color: var(--faint); margin-left: var(--s1); }
-@media (max-width: 640px) { .srcbar { margin-left: 0; flex-basis: 100%; } .subpivots select + .srcbar { margin-left: 0; } .srcbar .src { min-height: 32px; } }
-/* ---- end library sources ---- */
+/* ==== navigation: apps and devices pivots, the library scope switch, settings in the corner (js/nav.js) ==== */
+.bar1 #settings-link[aria-current="page"] { color: var(--text); }
+.subpivots.ctx { overflow-x: auto; scrollbar-width: none; }
+.subpivots.ctx::-webkit-scrollbar { display: none; }
+.subpivots.ctx a { flex: none; white-space: nowrap; }
+/* apps' sub-pivots run off the edge like the pivots (markTabEdges): the side with more fades out */
+.subpivots.ctx.more-r { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 56px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 56px), transparent); }
+.subpivots.ctx.more-l { -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 56px), transparent); mask-image: linear-gradient(to left, #000 calc(100% - 56px), transparent); }
+.subpivots.ctx.more-l.more-r { -webkit-mask-image: linear-gradient(to right, transparent, #000 56px, #000 calc(100% - 56px), transparent); mask-image: linear-gradient(to right, transparent, #000 56px, #000 calc(100% - 56px), transparent); }
+
+/* the scope switch: "mote · everywhere ▾"; a library's name in teal while the collection shows only it */
+.scope-wrap { position: relative; display: flex; align-items: center; margin-left: calc(-1 * var(--s2)); }
+.scope { display: inline-flex; align-items: center; gap: var(--s2); background: none; border: 0; padding: var(--s1) var(--s1);
+  color: var(--dim); font-size: var(--t-small); text-transform: lowercase; transition: color var(--ease); }
+.scope:hover, .scope[aria-expanded="true"] { color: var(--text); }
+.scope .scope-name { max-width: 22ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scope.on .scope-name { color: var(--accent); }
+.scope .scope-caret { font-size: 10px; opacity: .8; }
+.scope-menu { position: absolute; top: calc(100% + var(--s2)); left: 0; z-index: 30; min-width: 280px; max-width: min(380px, 90vw);
+  display: grid; padding: var(--s1) 0; background: var(--raised); border: 1px solid var(--line); border-radius: var(--r);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, .45); }
+.scope-item { display: grid; grid-template-columns: 16px auto minmax(0, 1fr) auto; align-items: center; gap: var(--s2);
+  min-height: 40px; padding: var(--s2) var(--s4); background: none; border: 0; text-align: left; font-size: 14px; color: var(--text); }
+.scope-item .dot { margin: 0; }
+.scope-item:hover, .scope-item:focus-visible { background: var(--surface); outline: 0; box-shadow: inset 2px 0 0 var(--accent); }
+.scope-item[aria-checked="true"] .scope-iname { color: var(--accent); }
+.scope-item[aria-disabled="true"] { color: var(--faint); cursor: default; }
+.scope-check { display: inline-flex; color: var(--accent); }
+.scope-check svg { width: 14px; height: 14px; }
+.scope-iname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-transform: lowercase; }
+.scope-state { color: var(--faint); font-size: var(--t-small); white-space: nowrap; }
+/* the built-in choices above a rule, the libraries below it under a small caption */
+.scope-rule { height: 1px; margin: var(--s1) 0; background: var(--line); }
+.scope-group { padding: var(--s1) var(--s4) 0 calc(var(--s4) + 16px + var(--s2)); color: var(--faint); font-size: var(--t-micro); letter-spacing: .06em; text-transform: lowercase; }
+
+/* devices: one tile per place, this device first; lines, no fills, a teal underline where the eye is */
+.places { list-style: none; margin: 0 0 var(--s7); padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: var(--s4); }
+.place { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: var(--r); transition: border-color var(--ease); }
+.place:hover, .place:focus-within { border-color: var(--ctl); }
+.place .pmain { display: grid; gap: 2px; padding: var(--s4) var(--s4) var(--s3); background: none; border: 0; border-bottom: 2px solid transparent;
+  text-align: left; color: inherit; font: inherit; transition: border-color var(--ease); }
+.place .pmain:hover, .place .pmain:focus-visible { border-bottom-color: var(--accent); }
+.place .pmain:focus-visible { outline-offset: -2px; }
+.pglyph { display: inline-flex; align-items: center; height: 32px; margin-bottom: var(--s2); color: var(--dim); font-size: 28px; font-weight: var(--w-light); line-height: 1; }
+.pglyph svg { width: 32px; height: 32px; }
+.pname { font-size: 20px; font-weight: var(--w-light); line-height: 1.25; text-transform: lowercase; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pstate { display: flex; align-items: center; color: var(--dim); font-size: var(--t-small); }
+.pline { color: var(--faint); font-size: var(--t-small); overflow-wrap: anywhere; }
+.pshown { display: inline-block; margin-top: var(--s1); color: var(--accent); font-size: var(--t-small); text-transform: lowercase; letter-spacing: .02em; }
+.thead .sub .pshown { margin: 0 0 0 var(--s3); }
+.pacts { padding: 0 var(--s4) var(--s3); font-size: var(--t-small); }
+.place.off .pglyph, .place.off .pname { color: var(--faint); }
+.place.filtered { border-color: var(--accent-lo); }
+.place.filtered .pglyph { color: var(--accent); }
+.place.add { border-style: dashed; }
+.place.add .pname { color: var(--dim); }
+.place.add .pmain { cursor: pointer; flex: 1; }
+.placeacts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s4); margin: var(--s3) 0 var(--s5); font-size: var(--t-small); }
+
+/* apps: every plugin tab, by plugin */
+.apps { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s6); }
+.appname { display: flex; align-items: center; gap: var(--s2); margin: 0 0 var(--s2); font-size: var(--t-small); font-weight: var(--w-bold); color: var(--faint); text-transform: lowercase; }
+.appname svg { width: 14px; height: 14px; }
+.apptabs { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--s1) var(--s6); }
+.apptabs a { display: inline-block; font-size: clamp(22px, 3vw, 28px); font-weight: var(--w-light); line-height: 1.3; text-transform: lowercase; color: var(--dim);
+  border-bottom: 2px solid transparent; transition: color var(--ease), border-color var(--ease); }
+.apptabs a:hover, .apptabs a:focus-visible { color: var(--text); border-bottom-color: var(--accent); }
+
+@media (max-width: 640px) {
+  /* "mote · everywhere ▾   ● open settings" on one line, the search field on its own below it */
+  .bar1 { position: relative; flex-wrap: wrap; row-gap: var(--s2); }
+  .bar1 .qbox { order: 10; flex: 1 0 100%; }
+  .bar1 .mode { font-size: 0; } .bar1 .mode .dot { margin: 0; }
+  .scope-wrap { position: static; }
+  .scope { min-height: 44px; }
+  .scope .scope-name { max-width: 12ch; }
+  .scope-menu { position: absolute; top: 100%; left: calc(-1 * var(--gutter)); right: calc(-1 * var(--gutter)); max-width: none; min-width: 0; border-width: 1px 0; border-radius: 0; }
+  .scope-item { min-height: 48px; }
+  #settings-link, .bar1 .mode { min-height: 44px; display: inline-flex; align-items: center; }
+  .places { grid-template-columns: 1fr; gap: 0; }
+  .place { flex-direction: row; flex-wrap: wrap; align-items: center; border-width: 0 0 1px; border-radius: 0; }
+  .place:first-child { border-top-width: 1px; }
+  .place .pmain { flex: 1 1 100%; min-width: 0; grid-template-columns: 32px minmax(0, 1fr) auto; grid-template-areas: "g n c" "g s c" "g l c" "g x c"; column-gap: var(--s3);
+    min-height: 64px; padding: var(--s3) 0; border-bottom: 0; }
+  .place .pmain::after { content: "›"; grid-area: c; align-self: center; color: var(--faint); font-size: 22px; }
+  .place .pmain:hover .pname, .place .pmain:focus-visible .pname { color: var(--accent-hi); }
+  .pglyph { grid-area: g; height: auto; margin: 0; align-self: center; font-size: 24px; }
+  .pglyph svg { width: 26px; height: 26px; }
+  .pname { grid-area: n; font-size: var(--t-lead); }
+  .pstate { grid-area: s; } .pline { grid-area: l; } .pshown { grid-area: x; }
+  .pshown { margin: 0; }
+  .pacts { flex-basis: 100%; margin-top: calc(-1 * var(--s2)); padding: 0 0 var(--s2) calc(32px + var(--s3)); }
+  .pacts .link { min-height: 44px; }
+}
+/* ==== end navigation ==== */
 
 /* touch screens (last in the file, so it wins over the rules it overrides): every control is at least 44 px; the seek bar gets a bigger thumb and a taller hit area */
 @media (pointer: coarse) {
@@ -787,8 +863,8 @@ body.has-dock .toasts { bottom: calc(var(--dockh) + var(--safe-b) + var(--s4)); 
   .tile .x { min-width: 0; min-height: 0; }
   .tile .x::before { content: ""; position: absolute; inset: -4px; }
   a.textbtn { display: inline-flex; align-items: center; }
-  /* the library filter's choices (sources.js) are text buttons: 44 px tall like the rest */
-  .srcbar .src { min-height: 44px; }
+  /* the scope switch and its menu (nav.js), and a place tile's actions: 44 px like the rest */
+  .scope, .scope-item, .pacts .link { min-height: 44px; }
   input[type=range] { height: 28px; margin-block: -8px; } /* the hit area grows, the layout keeps 12 px */
   input[type=range]::-webkit-slider-thumb { width: 16px; height: 16px; margin-top: -7px; }
   input[type=range]::-moz-range-thumb { width: 16px; height: 16px; }

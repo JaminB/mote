@@ -82,7 +82,7 @@ export const TEXT = {
   withLink: 'with a link',
   noOne: 'No one yet.',
   looking: 'Looking on this network…',
-  nothing: 'No bridges found on this network. On the other computer, open bridges and choose “share this bridge’s list”.',
+  nothing: 'No bridges found on this network. On the other computer, open devices, then sharing, and choose “share this bridge’s list”.',
   off: 'Looking for bridges is turned off in this bridge’s settings.',
   tooOld: 'Finding bridges nearby needs bridge 0.7.0.',
   held: 'More requests are waiting.',

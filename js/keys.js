@@ -17,11 +17,12 @@ const BOOK_SHIFT = { ArrowLeft: 'book-prev', ArrowRight: 'book-next' }
 const THEATER_LETTERS = { k: 'toggle', f: 'fullscreen', n: 'next', p: 'prev' }
 const THEATER_NATIVE = { ' ': 'toggle', ArrowLeft: 'seek-back', ArrowRight: 'seek-forward' }
 
+//   menu       a menu (the library scope switch) is open: it is the topmost layer
 export function keyAction (ev, ctx = {}) {
   const key = ev?.key
   if (!key) return null
   // a modal (share, open) can sit above the theater: Escape closes the topmost layer
-  if (key === 'Escape') return ctx.modal ? 'close-modal' : ctx.theater ? 'close-theater' : ctx.full ? 'dock-full' : null
+  if (key === 'Escape') return ctx.menu ? 'close-menu' : ctx.modal ? 'close-modal' : ctx.theater ? 'close-theater' : ctx.full ? 'dock-full' : null
   if (ev.ctrlKey || ev.metaKey || ev.altKey || ctx.typing || ctx.modal) return null
   if (ctx.theater) {
     if (key in THEATER_NATIVE) return ctx.onControl ? null : THEATER_NATIVE[key]
@@ -57,6 +58,12 @@ export const trapMove = ({ shift, inside, onRoot, at = -1, bar = 0, own = 0 } = 
   if (shift) return at === first ? (at + n - 1) % n : null
   return at === last ? (at + 1) % n : null
 }
+// An open menu owns Escape only while the focus is in it (its button or its items): after `/` moved to the
+// search field, or a dialog opened above it, Escape belongs to that, and pulling the focus back would be wrong.
+export const menuOwnsKeys = (open, focusInside) => !!open && !!focusInside
+// Focus left the menu and its button (Tab, a click elsewhere, a plugin's frame, a dialog): it closes, and the
+// focus stays where it went. next: the element taking focus, null when it left the page or went into a frame.
+export const menuClosesOnFocusOut = (open, nextInside) => !!open && !nextInside
 // A remembered file row belongs to one torrent: it is never restored into another torrent's list.
 export const rowToRefocus = (want, hash) => want && want.hash === hash ? want.idx : null
 

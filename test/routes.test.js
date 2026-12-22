@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { parseRoute, href, pivotOf, PIVOTS, sharedHash, launchHash, SHARED_MAX, pluginPathOk } from '../js/routes.js'
+import { parseRoute, href, pivotOf, PIVOTS, DEVICE_TABS, sharedHash, launchHash, SHARED_MAX, pluginPathOk, canonicalHash } from '../js/routes.js'
 
 const HASH = '08ada5a7a6183aae1e09d831df6748d566095a10'
 
@@ -250,20 +250,62 @@ describe('backup', () => {
 })
 
 describe('plugins', () => {
-  it('has its own section and plugin tabs under #/x/<id>/<tab>', () => {
-    expect(parseRoute('#/plugins')).toEqual({ view: 'plugins', query: {} })
+  it('lives under settings, and plugin tabs under #/x/<id>/<tab> in the apps pivot', () => {
+    expect(parseRoute('#/settings')).toEqual({ view: 'plugins', query: {} })
+    expect(parseRoute('#/settings/plugins')).toEqual({ view: 'plugins', query: {} })
+    expect(href.plugins()).toBe('#/settings/plugins')
+    expect(href.settings()).toBe('#/settings')
     expect(parseRoute(href.plugins())).toEqual({ view: 'plugins', query: {} })
+    expect(parseRoute(href.settings())).toEqual({ view: 'plugins', query: {} })
     expect(parseRoute('#/x/org.example.books/shelf')).toEqual({ view: 'plugin', pid: 'org.example.books', tab: 'shelf', path: '', query: {} })
     expect(parseRoute('#/x/org.example.books/shelf/book/abc')).toMatchObject({ path: 'book/abc' })
     expect(parseRoute(href.plugin('org.a.b', 'tab', 'a_b/c-1.x'))).toMatchObject({ pid: 'org.a.b', tab: 'tab', path: 'a_b/c-1.x' })
     expect(href.plugin('org.a.b', 'tab')).toBe('#/x/org.a.b/tab')
-    expect(pivotOf(parseRoute('#/x/org.a.b/tab/1'))).toBe('x:org.a.b:tab')
-    expect(pivotOf(parseRoute('#/plugins'))).toBeNull()
+    expect(pivotOf(parseRoute('#/x/org.a.b/tab/1'))).toBe('apps')
+    expect(pivotOf(parseRoute('#/settings/plugins'))).toBeNull()
+  })
+  it('still opens the old #/plugins, so a load there holds every plugin (safe start)', () => {
+    expect(parseRoute('#/plugins')).toEqual({ view: 'plugins', query: {} })
+    // app.js holds plugins when the first route's view is 'plugins': every form of the section must say so
+    for (const h of ['#/plugins', '#/settings', '#/settings/', '#/settings/plugins', '#/settings/plugins?q=x']) expect(parseRoute(h).view, h).toBe('plugins')
   })
   it('refuses malformed plugin routes', () => {
-    for (const h of ['#/plugins/x', '#/x', '#/x/org.a.b', '#/x/Org/tab', '#/x/org.a.b/Tab', '#/x/org.a.b/tab/..', '#/x/org.a.b/tab/a%2Fb', '#/x/org.a.b/tab/1/2/3/4/5/6/7/8/9', '#/x/org.a.b/tab/<x>']) {
+    for (const h of ['#/plugins/x', '#/x', '#/x/org.a.b', '#/x/Org/tab', '#/x/org.a.b/Tab', '#/x/org.a.b/tab/..', '#/x/org.a.b/tab/a%2Fb', '#/x/org.a.b/tab/1/2/3/4/5/6/7/8/9', '#/x/org.a.b/tab/<x>', '#/settings/nope', '#/settings/plugins/x', '#/settings/bridge/x']) {
       expect(parseRoute(h).view, h).toBe('home')
     }
+  })
+})
+
+describe('apps', () => {
+  it('is one pivot for every plugin tab', () => {
+    expect(href.apps()).toBe('#/apps')
+    expect(parseRoute('#/apps')).toEqual({ view: 'apps', query: {} })
+    expect(parseRoute('#/apps/')).toEqual({ view: 'apps', query: {} })
+    expect(pivotOf(parseRoute('#/apps'))).toBe('apps')
+  })
+  it.each(['#/apps/x', '#/apps/x/y'])('%s is home', h => expect(parseRoute(h).view).toBe('home'))
+})
+
+describe('canonicalHash: the old forms move to the new ones', () => {
+  it.each([
+    ['#/plugins', '#/settings/plugins'],
+    ['#/plugins/', '#/settings/plugins'],
+    ['#/plugins?q=x', '#/settings/plugins?q=x'],
+    ['#/bridge', '#/settings/bridge'],
+    ['#/bridge?sort=a', '#/settings/bridge?sort=a'],
+    ['#/bridges', '#/devices'],
+    ['#/on/a1b2c3d4', '#/devices/a1b2c3d4'],
+    ['#/on/a1b2c3d4/', '#/devices/a1b2c3d4']
+  ])('%s -> %s, the same view', (old, now) => {
+    expect(canonicalHash(old)).toBe(now)
+    expect(parseRoute(now)).toEqual(parseRoute(old))
+  })
+  it.each([
+    '', '#', '#/', '#/devices', '#/settings', '#/settings/plugins', '#/apps', '#/movies', '#/plugins/x', '#/on/A1B2C3D4',
+    '#/on/a1b2c3d4/x', '#/bridges/x', '#b=1.2', '#j=1.2.3.4', '#m=abc', '#magnet:?xt=urn:btih:' + HASH, '#' + 'A'.repeat(27), null, undefined
+  ])('%j is left alone', h => expect(canonicalHash(h)).toBeNull())
+  it('every link the page builds is already canonical', () => {
+    for (const h of [href.plugins(), href.bridge(), href.bridges(), href.on('a1b2c3d4'), href.apps(), href.devices(), href.devices('nearby'), href.settings()]) expect(canonicalHash(h), h).toBeNull()
   })
 })
 
@@ -285,11 +327,14 @@ describe('routes: a plugin\'s own path, the same rule wherever it is made or rea
 })
 
 describe('bridge', () => {
-  it('has its own page, under no pivot', () => {
+  it('has its own page under settings, under no pivot', () => {
+    expect(href.bridge()).toBe('#/settings/bridge')
+    expect(parseRoute('#/settings/bridge')).toEqual({ view: 'bridge', query: {} })
     expect(parseRoute('#/bridge')).toEqual({ view: 'bridge', query: {} })
     expect(parseRoute(href.bridge())).toEqual({ view: 'bridge', query: {} })
     expect(parseRoute('#/bridge/x')).toEqual({ view: 'home', query: {} })
     expect(pivotOf(parseRoute('#/bridge'))).toBeNull()
+    expect(pivotOf(parseRoute(href.bridge()))).toBeNull()
   })
 })
 
@@ -297,20 +342,41 @@ describe('other bridges', () => {
   const KEY = '3f9c0a6e1b2d4c5e8f7a9b0c1d2e3f40'
   const CODE = '192.168.1.20.6683.' + KEY
 
-  it('opens the bridges view and one bridge by its id', () => {
-    expect(parseRoute('#/bridges')).toEqual({ view: 'bridges', query: {} })
-    expect(parseRoute(href.bridges())).toEqual({ view: 'bridges', query: {} })
-    expect(parseRoute('#/on/a1b2c3d4')).toEqual({ view: 'on', id: 'a1b2c3d4', query: {} })
+  it('opens the devices view, its panes and one bridge by its id', () => {
+    expect(href.devices()).toBe('#/devices')
+    expect(href.bridges()).toBe('#/devices')
+    expect(href.devices('nearby')).toBe('#/devices/nearby')
+    expect(href.devices('sharing')).toBe('#/devices/sharing')
+    expect(href.on('a1b2c3d4')).toBe('#/devices/a1b2c3d4')
+    expect(parseRoute('#/devices')).toEqual({ view: 'bridges', tab: 'libraries', query: {} })
+    expect(parseRoute('#/devices/nearby')).toEqual({ view: 'bridges', tab: 'nearby', query: {} })
+    expect(parseRoute('#/devices/sharing')).toEqual({ view: 'bridges', tab: 'sharing', query: {} })
+    for (const t of DEVICE_TABS) expect(parseRoute(href.devices(t))).toEqual({ view: 'bridges', tab: t, query: {} })
     expect(parseRoute(href.on('a1b2c3d4'))).toEqual({ view: 'on', id: 'a1b2c3d4', query: {} })
   })
 
-  it.each(['#/on', '#/on/A1B2C3D4', '#/on/a1b2c3d', '#/on/a1b2c3d4e', '#/on/../x', '#/on/a1b2c3d4/x', '#/bridges/x'])('%s is home', h => {
+  it('still opens the old forms', () => {
+    expect(parseRoute('#/bridges')).toEqual({ view: 'bridges', tab: 'libraries', query: {} })
+    expect(parseRoute('#/on/a1b2c3d4')).toEqual({ view: 'on', id: 'a1b2c3d4', query: {} })
+  })
+
+  it.each([
+    '#/on', '#/on/A1B2C3D4', '#/on/a1b2c3d', '#/on/a1b2c3d4e', '#/on/../x', '#/on/a1b2c3d4/x', '#/bridges/x',
+    '#/devices/x/y', '#/devices/A1B2C3D4', '#/devices/a1b2c3d', '#/devices/libraries', '#/devices/nearby/x', '#/devices/a1b2c3d4/x', '#/devices/x'
+  ])('%s is home', h => {
     expect(parseRoute(h).view).toBe('home')
   })
 
-  it('underlines the bridge\'s own pivot, and none for the bridges view', () => {
-    expect(pivotOf({ view: 'on', id: 'a1b2c3d4' })).toBe('on:a1b2c3d4')
-    expect(pivotOf({ view: 'bridges' })).toBe(null)
+  it('underlines the devices pivot for every bridge and the devices view', () => {
+    expect(pivotOf({ view: 'on', id: 'a1b2c3d4' })).toBe('devices')
+    expect(pivotOf({ view: 'bridges', tab: 'nearby' })).toBe('devices')
+    expect(pivotOf(parseRoute('#/devices/sharing'))).toBe('devices')
+  })
+
+  it('an old join link made on the bridges page opens the same join dialog', () => {
+    // a page before this one handed out links on #/bridges: the fragment is replaced, never kept
+    expect(parseRoute('#j=' + CODE)).toEqual({ view: 'join', value: CODE, query: {} })
+    expect(canonicalHash('#j=' + CODE)).toBeNull()
   })
 
   it('takes a join link only as a join link, never as a share link', () => {

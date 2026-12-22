@@ -234,7 +234,7 @@ export const STATE_DOT = { asking: 'wait', online: 'live', offline: '', revoked:
 export const PIVOT_OFF = new Set(['offline', 'revoked', 'bad', 'gone', 'nobridge'])
 
 export const TEXT = {
-  title: 'bridges',
+  title: 'devices',
   thisBridge: 'this bridge',
   others: 'other bridges',
   sharing: 'sharing',
@@ -256,7 +256,7 @@ export const TEXT = {
   revokeAsk: 'revoke this link?',
   revokeBody: 'The bridge that uses it loses access at once. Other links keep working.',
   connectPlaceholder: 'Link from the other bridge',
-  noneYet: 'None yet. On the other computer open bridges, choose “share this bridge’s list” and copy the link.',
+  noneYet: 'None yet. On the other computer open devices, then sharing, choose “share this bridge’s list” and copy the link.',
   connectAsk: 'connect to this bridge?',
   connectBody: 'You will be able to browse the torrents it knows. Opening one adds it to your library and this computer fetches it from peers itself; no files come from the other bridge. It sees this computer’s address and when it asks.',
   namePlaceholder: 'name, e.g. desk-pc',
@@ -278,7 +278,7 @@ export const TEXT = {
 
 /** A row's words, the pivot's and the view's, for one state. facts: { name, addr, count, via } */
 export function stateWords (state, { name = '', addr = '', count = 0, via = 'link' } = {}) {
-  if (via === 'nearby' && state === 'offline') return { row: 'not answering', view: `${name} is not answering. It may be off or on another network.`, hint: 'If it has a new address on this network, open bridges: it is found again by itself.' }
+  if (via === 'nearby' && state === 'offline') return { row: 'not answering', view: `${name} is not answering. It may be off or on another network.`, hint: 'If it has a new address on this network, open devices, then nearby: it is found again by itself.' }
   if (via === 'nearby' && state === 'revoked') return { row: 'no longer allowed', view: `${name} no longer allows this computer.` }
   switch (state) {
     case 'asking': return { row: 'asking…', view: `Asking ${name}…` }

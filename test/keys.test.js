@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { theaterTakesFocus, afterTheaterFocus, afterModalFocus, trapMove, rowToRefocus } from '../js/keys.js'
-import { keyAction, isTypingTarget, SEEK_STEP } from '../js/keys.js'
+import { keyAction, isTypingTarget, SEEK_STEP, menuOwnsKeys, menuClosesOnFocusOut } from '../js/keys.js'
 
 const k = (key, mods = {}) => ({ key, ...mods })
 
@@ -15,6 +15,21 @@ describe('keyAction', () => {
     expect(keyAction(k('Escape'), { theater: true })).toBe('close-theater')
     expect(keyAction(k('Escape'), { modal: true, typing: true })).toBe('close-modal')
     expect(keyAction(k('Escape'), {})).toBe(null)
+  })
+  it('Escape closes an open menu first, above a dialog, the theater and the full-screen player', () => {
+    expect(keyAction(k('Escape'), { menu: true })).toBe('close-menu')
+    expect(keyAction(k('Escape'), { menu: true, modal: true, theater: true, full: true })).toBe('close-menu')
+    expect(keyAction(k('Escape'), { menu: false, modal: true })).toBe('close-modal')
+  })
+  it('the menu owns Escape only while the focus is in it, and closes when the focus leaves it', () => {
+    expect(menuOwnsKeys(true, true)).toBe(true)
+    expect(menuOwnsKeys(true, false)).toBe(false) // `/` moved to the search field: Escape is the field's
+    expect(menuOwnsKeys(false, true)).toBe(false)
+    expect(keyAction(k('Escape'), { menu: menuOwnsKeys(true, false), typing: true })).toBe(null)
+    expect(keyAction(k('Escape'), { menu: menuOwnsKeys(true, false), modal: true })).toBe('close-modal')
+    expect(menuClosesOnFocusOut(true, false)).toBe(true)
+    expect(menuClosesOnFocusOut(true, true)).toBe(false) // from an item to the button or another item
+    expect(menuClosesOnFocusOut(false, false)).toBe(false)
   })
 
   it('/ focuses the open input on the page, never while typing or in an overlay', () => {

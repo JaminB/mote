@@ -178,7 +178,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    needs a fresh press in that plugin's own UI (`createActivation`). A field's `change` counts as one only while the field
    is still on the page (`plugin-view.js`): a browser also fires it on a field that a redraw removes. Subtitles, from a plugin or a torrent, reach a
    `<track>` only as a file `toVtt` wrote from `parseSubtitles`' cues, never as the text that was supplied. A plugin that ended badly is not
-   auto-started, and a load at `#/plugins` starts none. `cast` and `lan` are reserved and refused. Never add an
+   auto-started, and a load at the plugins section (`#/settings[/plugins]`, or the old `#/plugins`) starts none. `cast` and `lan` are reserved and refused. Never add an
    API call without a permission, a limit and tests for the refusing case; never widen the sandbox or
    the CSP; a change to any of these needs the hostile-plugin browser check (below) run again.
    **Source definitions** (SOURCES.md) are a stranger's data run by trusted code (`source-*.js`): they are
@@ -238,7 +238,8 @@ js/query.js     search syntax: text, field:value, ranges, -negation, "phrases", 
 js/search.js    in-memory search index + grouping results like the catalog (tested)
 js/sync.js      library sync with the bridge: when to push, pull, adopt (tested against a fake bridge)
 js/format.js    sizes, times, counts, tile colour, sideways scroll edges (tested)
-js/routes.js    hash routes + link builders, shared text and app launches -> fragment (tested)
+js/routes.js    hash routes + link builders, old routes -> new (canonicalHash), shared text and app launches -> fragment (tested)
+js/nav.js       navigation: the bounded pivot row, apps / devices / settings sub-pivots, device tiles, the scope switch (tested)
 js/subtitles.js subtitles from torrents and plugins: SRT/WebVTT -> cues -> a clean file, plugins' tracks (tested)
 js/keys.js      keyboard shortcut decisions                   (tested)
 js/bridgeinfo.js the bridge page: what the running bridge reports, its settings as fields, their bounds (tested)
@@ -316,7 +317,7 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
 
 ## How to test things
 
-* **Pure modules** (`codec`, `infer`, `books`, `listening`, `bookinfo`, `mediainfo`, `tags`, `mp4`, `mkv`, `peek`, `library`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `subtitles`, `keys`, `platform`, `onboard`, `stages`, `cache`, `remotes`, `sources`, `nearby`, `qr`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
+* **Pure modules** (`codec`, `infer`, `books`, `listening`, `bookinfo`, `mediainfo`, `tags`, `mp4`, `mkv`, `peek`, `library`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `nav`, `subtitles`, `keys`, `platform`, `onboard`, `stages`, `cache`, `remotes`, `sources`, `nearby`, `qr`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
   the in-memory `localStorage` in `test/storage.js` (it can fail a write mid-commit) and an in-memory
   detail backend; `idb` against a fake IndexedDB; `sync` against a fake bridge that merges like the real one; `tags` runs against a fake file with a `stream({start,end})`, `mp4`/`mkv` against a `read(start, length)` over bytes built in the test. Every cap in `LIMITS` (peek.js), `TAG_LIMITS`, `MP4_LIMITS` and `PEEK_LIMITS` (mkv.js) has a test for the refusing case.
   Build binary fixtures in the test (see `test/tags.test.js`), do not commit sample media.
@@ -465,7 +466,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   `lan: true` fetch can then reach that address and port. Fetch cannot recognise a router answering on its WAN
   address from inside (hairpin), nor IPv4 subnet neighbours of a machine with a public IPv4. Quotas (8 fetches,
   8 lookups, one discovery, 16 tickets) are bridge-wide; per-plugin fairness is the page's job.
-* Other bridges (`share.rs`, `remotes.rs`, `js/remotes.js`, the bridges view and `#/on/<id>`): unit-tested,
+* Other bridges (`share.rs`, `remotes.rs`, `js/remotes.js`, the devices view and `#/devices/<id>`): unit-tested,
   the list requests against an in-process `127.0.0.1` server, and the page in headless Chrome against a fake
   bridge in Node. Never run: two real bridges, on two machines or one; `--share`; the share listener on a real
   LAN or over Tailscale; the Windows firewall prompt it will likely raise the first time it is turned on
@@ -483,6 +484,12 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   from another bridge is stored, peeked, looked up or given to plugins until the user opens it or presses add to library.
   A list that stops answering stays merged; a revoked or removed one leaves at once. The merge, the filter, search, opening,
   adding, 502 and 403 answers, a reload and 390 px were run in headless Chrome against a stand-in bridge in Node only.
+* Navigation (`js/nav.js`): plugin tabs live under one **apps** pivot and linked libraries under one **devices**
+  pivot, so the row never holds more than eight; settings (plugins, bridge) is the link in the corner. Old routes
+  (`#/plugins`, `#/bridge`, `#/bridges`, `#/on/<id>`) still open and are rewritten in place. The scope switch beside
+  the wordmark (and "show only this library" on a device) is the library filter of `js/sources.js` above
+  (`librarySources()` / `setLibraryFilter()`), in memory only. Run in headless Chrome only, against a stand-in bridge in Node with invented
+  libraries and a test plugin, at 1280 and 390 px; never with a real bridge, a real linked library, or a phone.
 * Bridges nearby (`nearby.rs`, `js/nearby.js`, `js/qr.js`): unit-tested, ask → allow → sealed list in process on 127.0.0.1, and the
   page in headless Chrome against a fake bridge. Never run: any of it between two real bridges or on a real
   network, so also not the broadcast and its 1.5 s window, the firewall prompt on Windows (one is expected for TCP and
