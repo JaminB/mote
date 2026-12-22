@@ -71,8 +71,10 @@ export function recentlyAdded (cat, n = 12) {
 }
 
 /** Albums, shows and films last played, newest first. */
-export function recentlyPlayed (cat, n = 8) {
-  return [...cat.albums, ...(cat.shows || []), ...(cat.movies || [])].filter(a => a.lastPlayed > 0).sort((a, b) => b.lastPlayed - a.lastPlayed).slice(0, n)
+export function recentlyPlayed (cat, n = 8, deck = []) {
+  // what "continue" already shows is not shown twice
+  const shown = new Set(deck.map(x => x.show || x.item))
+  return [...cat.albums, ...(cat.shows || []), ...(cat.movies || [])].filter(a => a.lastPlayed > 0 && !shown.has(a)).sort((a, b) => b.lastPlayed - a.lastPlayed).slice(0, n)
 }
 
 export const SORTS = ['title', 'year', 'added', 'played']

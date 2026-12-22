@@ -298,14 +298,21 @@ const DT_RX = /^(\d)[-.](\d{2})(?:\s*[-.)]\s*|\s+)(?=\S)(.+)$/
 const cleanName = s => { const t = String(s ?? '').slice(0, 300).replace(/_+/g, ' '); return /\s/.test(t.trim()) ? t.replace(/\s+/g, ' ').trim() : clean(t) }
 const unbracket = s => s.replace(/[[(][^\])]*[\])]/g, ' ').replace(/\s+/g, ' ').trim()
 const capital = s => s === s.toLowerCase() ? titleCase(s) : s
-function isWrapper (d) {
+const FORMAT_TAG = /\b(?:mp3|flac|aac|m4a|ogg|opus|alac|lossless|\d{3}\s?kbps|v0|\d{2}[\s-]?bit|web)\b/i
+const YEAR_RANGE = /(?:19|20)\d{2}\s*[-–]\s*(?:(?:19|20)?\d{2})\b/
+// a word like "Collection" marks a wrapper only beside brackets, a year range or a format: "The Singles" is a band.
+// A bare "Albums" is one only under another folder, which is then the artist's.
+function isWrapper (d, inner = false) {
   const t = unbracket(cleanName(d))
-  return WRAP_RX.test(d) || FORMAT_DIR.test(d) || !t || (WRAP_WORD.test(t) && t.split(/\s+/).length > 1) || /^(?:albums|singles|eps?)$/i.test(t)
+  return WRAP_RX.test(d) || FORMAT_DIR.test(d) || !t ||
+    (WRAP_WORD.test(d) && (/[[(]/.test(d) || YEAR_RANGE.test(d) || FORMAT_TAG.test(d))) ||
+    (inner && /^(?:albums|singles|eps?)$/i.test(t))
 }
 /** A disc folder's number: "CD 2", "Disc 1 - Morning", "Disk One", "D03" -> 2, 1, 1, 3; null when it is none. */
 export function discNo (dir) {
   const d = String(dir ?? '').trim()
-  if (!DISC_DIR.test(d)) return null
+  // "Part 2" and "Side A" are names as often as discs: only cd, disc, disk and D01 count
+  if (!DISC_DIR.test(d) || /^(?:part|side|tape)/i.test(d)) return null
   const r = /(?:cd|dis[ck]|part|side|tape|^d)\s*[-_.]?\s*(\d{1,3}|[a-z]+)/i.exec(d)
   if (!r) return null
   return /^\d+$/.test(r[1]) ? +r[1] : NUM_WORDS.split('|').indexOf(r[1].toLowerCase()) + 1 || null
@@ -315,15 +322,26 @@ export function discNo (dir) {
  * "(2015) Salt Roads", "2015 - Salt Roads", "Ada_Wren-Paper_Lanterns-WEB-2019-GRP". whole: the album
  * with any "Artist - " kept, for a folder that sits under its artist's own.
  */
-export function albumFolder (raw) {
+export function albumFolder (raw, file = '') {
   const s = String(raw ?? '').slice(0, 300).trim()
   if (!/\s/.test(s) && s.includes('-')) {
     const t = s.split('-').map(x => x.replace(/[_.]+/g, ' ').trim())
     const k = t.findIndex((x, j) => j > 0 && (SCENE_TAG.test(x.replace(/\s+/g, '')) || YEAR_ONLY.test(x)))
     if (k >= 2) {
-      const album = t.slice(1, k).filter(Boolean).join(' - ')
-      const year = t.slice(k).find(x => YEAR_ONLY.test(x))
-      return { artist: t[0], album, whole: album, year: year ? +year : undefined }
+      // where the artist ends: as a track's own name says ("01-abc-123-song"), else numbers and single
+      // letters stay with it ("Abc-123", "Xy-Z"); still more than one piece left is a guess not made
+      const f = String(file).toLowerCase().replace(/^\d{1,3}-/, '').split('-').map(x => x.replace(/[_.]+/g, ' ').trim())
+      let j = 0
+      // (the track goes on with its own title, not the album's next word)
+      for (let q = k - 1; q >= 1 && !j; q--) if (f.length > q && f[q] !== t[q].toLowerCase() && t.slice(0, q).every((x, n) => x.toLowerCase() === f[n])) j = q
+      const seen = j > 0
+      if (!j) { j = 1; while (j < k - 1 && /^(?:\d+|\p{L})$/u.test(t[j])) j++ }
+      if (seen || k - j === 1) {
+        const album = t.slice(j, k).filter(Boolean).join(' - ')
+        const year = t.slice(k).find(x => YEAR_ONLY.test(x))
+        const artist = t.slice(0, j).join('-')
+        return { artist, album, whole: album, year: year ? +year : undefined }
+      }
     }
   }
   let c = cleanName(s)
@@ -348,43 +366,52 @@ function audio (p, dirs, fname, length, torrentName = '') {
   // loose files at the top take the torrent's name for their folder: "Ada Wren - Salt Roads (2015)"
   const tn = String(torrentName ?? '').trim()
   const top = !dirs.length && tn && kindOf(tn) === 'other' ? [tn] : dirs
-  const ds = []
-  for (const d of top) {
+  // disc and format folders count only at the end of the path: "D12/Some Album" is no disc 12
+  const ds = [...top]
+  while (ds.length) {
+    const d = ds[ds.length - 1]
     const n = discNo(d)
-    if (n != null) m.disc = n
-    else if (BONUS_DISC.test(d.trim())) m.bonusDisc = true // its number is the last disc's + 1 (identifyAll)
-    else ds.push(d)
+    if (n != null) { if (m.disc == null) m.disc = n } else if (BONUS_DISC.test(d.trim())) m.bonusDisc = true // its number is the last disc's + 1 (identifyAll)
+    else if (!(ds.length > 1 && FORMAT_DIR.test(d))) break
+    ds.pop()
   }
   if (m.disc != null) delete m.bonusDisc
   const albumDir = ds[ds.length - 1]
+  const raw = stripExt(fname)
   let wrapArtist = null
   const keep = []
-  for (const d of ds.slice(0, -1)) {
-    if (!isWrapper(d)) { keep.push(d); continue }
+  for (const [q, d] of ds.slice(0, -1).entries()) {
+    if (!isWrapper(d, q > 0)) { keep.push(d); continue }
     const a = /^(.+?)\s+-\s+/.exec(unbracket(cleanName(d)))
     if (a && !isWrapper(a[1])) wrapArtist = a[1].trim()
   }
-  const al = albumDir ? albumFolder(albumDir) : null
+  const al = albumDir ? albumFolder(albumDir, !/\s/.test(raw) ? raw : '') : null
   const folderArtist = keep.length ? clean(keep[keep.length - 1]) : wrapArtist || al?.artist || null
   if (al) {
     m.album = folderArtist && folderArtist !== al.artist ? (al.artist && slug(al.artist) === slug(folderArtist) ? al.album : al.whole) : al.album
     if (al.year) m.year = al.year
   }
-  const raw = stripExt(fname)
   let name
   let fileArtist = null
-  // a scene file: "01-ada_wren-first_light"
-  const sc = !/\s/.test(raw) && /^(\d{1,3})-([^-]*\p{L}[^-]*)(?:-(.+))?$/u.exec(raw)
+  // a scene file: "01-ada_wren-first_light". The piece after the number is an artist only when it is the
+  // folder's ("abc-123" for "Abc-123"), on a compilation, or when the folder's other files repeat it (identifyAll)
+  const sc = !/\s/.test(raw) && /^(\d{1,3})-(.*\p{L}.*)$/u.exec(raw)
   if (sc) {
     m.track = +sc[1]
     const part = x => capital(cleanName(x.replace(/-/g, ' - ')))
-    if (sc[3]) { fileArtist = part(sc[2]); name = part(sc[3]) } else name = part(sc[2])
+    const rest = sc[2]
+    const fa = folderArtist && !VA_RX.test(folderArtist) ? folderArtist.toLowerCase().replace(/\s+/g, '_') + '-' : null
+    const d = /^([^-]*\p{L}[^-]*)-(.+)$/u.exec(rest)
+    if (fa && rest.toLowerCase().replace(/\s+/g, '_').startsWith(fa) && rest.length > fa.length) { fileArtist = folderArtist; name = part(rest.slice(fa.length)) } else if (d && folderArtist && VA_RX.test(folderArtist)) { fileArtist = part(d[1]); name = part(d[2]) } else {
+      name = part(rest)
+      if (d) m.sceneSplit = [part(d[1]), part(d[2])]
+    }
   } else {
     name = cleanName(raw)
     const tr = name.match(/^(\d{1,3})(?:\/\d+)?\s*[-.)\]]?\s+(.+)$/)
     if (tr) { m.track = +tr[1]; name = tr[2] }
   }
-  const dash = fileArtist ? [null, fileArtist, name] : name.match(/^(.+?)\s+-\s+(.+)$/)
+  const dash = fileArtist ? [null, fileArtist, name] : m.sceneSplit ? null : name.match(/^(.+?)\s+-\s+(.+)$/)
   if (folderArtist && VA_RX.test(folderArtist)) {
     m.comp = true
     m.albumArtist = 'Various Artists'
@@ -405,7 +432,8 @@ function audio (p, dirs, fname, length, torrentName = '') {
 
 /* --------------------------------------------------------------- identifyAll */
 
-const ABS_RX = /^(.+?)(?:\s+-\s+|\s+(?:ep?|#)\s?)(\d{1,4}(?:\.\d)?)(?:v\d)?$/i
+// a special's ".5", never "1.0" (a film's version number)
+const ABS_RX = /^(.+?)(?:\s+-\s+|\s+(?:ep?|#)\s?)(\d{1,4}(?:\.[1-9])?)(?:v\d)?$/i
 // "Show S2 - 03", "Show Season 2 - 03", "Show 2nd Season - 03": numbered within one season
 const ABS_SEASON = /^(.+?)\s+(?:S(\d{1,2})|Season\s*(\d{1,2})|(\d{1,2})(?:st|nd|rd|th)\s+Season)$/i
 // creditless openings and endings, promotional videos: extras of the show they sit beside
@@ -449,8 +477,11 @@ export function identifyAll (files, torrentName = '') {
 
   junk(vids)
   // a short undated video in a folder of songs is a music video, never the torrent's film
-  const audioDirs = new Set(files.filter(f => kindOf(f.p) === 'audio').map(f => dirOf(f.p)))
-  const clips = new Set(vids.filter(x => x.m.type !== 'episode' && x.m.type !== 'extra' && !x.m.sample && !x.m.year && x.f.l < MOVIE_MIN_BYTES && audioDirs.has(dirOf(x.f.p))))
+  // (several of them beside several songs: a film beside its own theme stays the film)
+  const songs = new Map()
+  for (const f of files) if (kindOf(f.p) === 'audio') songs.set(dirOf(f.p), (songs.get(dirOf(f.p)) || 0) + 1)
+  const maybe = vids.filter(x => x.m.type !== 'episode' && x.m.type !== 'extra' && !x.m.sample && !x.m.year && x.f.l < MOVIE_MIN_BYTES && songs.get(dirOf(x.f.p)) >= 2)
+  const clips = new Set(maybe.length >= 2 ? maybe : [])
   for (const x of clips) x.m.type = 'other'
 
   // A torrent's only feature video is a film, however short and whether or not its name has a year
@@ -481,6 +512,7 @@ export function identifyAll (files, torrentName = '') {
     for (const m of list) { m.disc = Math.floor(m.track / 100); m.track = m.track % 100; m.label = pad(m.track) + ' · ' + m.title }
   }
   discTracks(ms, files)
+  sceneArtists(ms, files)
 
   // Extras belong to the movie or show in the folder that holds the extras folder.
   for (const x of vids) {
@@ -494,22 +526,29 @@ export function identifyAll (files, torrentName = '') {
 }
 const push = (map, k, v) => { if (!map.has(k)) map.set(k, []); map.get(k).push(v) }
 
-// "Season 2/Night Harbor 201.mkv": three digits that begin with the folder's season, when siblings agree.
+// "Season 2/Night Harbor 201.mkv": three digits that begin with the folder's season. Only when every video
+// there reads so, the numbers start at 01, and none lands on an episode the torrent already has; never for
+// zero-padded runs ("001" … "120": absolute numbers).
 function seasonDigits (vids) {
   const byDir = new Map()
-  for (const x of vids) {
-    if (x.m.sample || x.m.type === 'extra') continue
-    const dirs = dirsOf(x.f.p)
-    const sd = seasonDir(dirs)
-    // a bare "201" in "Season 2" was read as episode 201 of it
-    if (x.m.season != null && !(x.m.season === sd?.season && x.m.episode >= 100 && x.m.episodeEnd == null)) continue
-    const r = sd?.season ? SEE_RX.exec(absName(x.f.p)) : null
-    if (!r || +r[2] !== sd.season || +r[3] === 0) continue
-    push(byDir, dirOf(x.f.p), { x, r, sd, dirs })
-  }
+  for (const x of vids) if (!x.m.sample && x.m.type !== 'extra') push(byDir, dirOf(x.f.p), x)
   for (const list of byDir.values()) {
-    if (new Set(list.map(y => y.r[3])).size < 2) continue
-    for (const { x: { m }, r, sd, dirs } of list) {
+    const dirs = dirsOf(list[0].f.p)
+    const sd = seasonDir(dirs)
+    if (!sd?.season || list.length < 2) continue
+    const fit = list.map(x => {
+      // a bare "201" in "Season 2" was read as episode 201 of it; an SxxEyy name is no such number
+      if (x.m.season != null && !(x.m.season === sd.season && x.m.episode >= 100 && x.m.episodeEnd == null)) return null
+      const r = SEE_RX.exec(absName(x.f.p))
+      return r && +r[2] === sd.season && +r[3] > 0 ? { x, r } : null
+    })
+    if (fit.some(y => !y)) continue
+    const ns = fit.map(y => +y.r[3])
+    if (new Set(ns).size !== ns.length || Math.min(...ns) !== 1) continue
+    const mine = new Set(list)
+    const taken = new Set(vids.filter(y => !mine.has(y) && y.m.type === 'episode' && y.m.season === sd.season).map(y => y.m.episode))
+    if (ns.some(n => taken.has(n))) continue
+    for (const { x: { m }, r } of fit) {
       Object.assign(m, { type: 'episode', season: sd.season, episode: +r[3] })
       delete m.year
       const named = tidy(r[1] || '')
@@ -565,12 +604,14 @@ function parts (vids) {
   const stacks = new Map()
   for (const x of vids) {
     const m = x.m
-    if (m.type === 'episode' || m.type === 'extra' || m.sample || m.part || m.year) continue
+    if (m.type === 'episode' || m.type === 'extra' || m.sample || m.part || m.year || seasonDir(dirsOf(x.f.p))) continue
     const r = PART_WORD.exec(absName(x.f.p))
-    if (r) push(stacks, dirOf(x.f.p) + '|' + slug(r[1]), { m, n: +r[2], of: r[3] ? +r[3] : null, stem: tidy(r[1]) })
+    if (r) push(stacks, dirOf(x.f.p) + '|' + slug(r[1]), { m, l: x.f.l, n: +r[2], of: r[3] ? +r[3] : null, stem: tidy(r[1]) })
   }
   for (const [k, list] of stacks) {
     const ns = list.map(y => y.n).sort((a, b) => a - b)
+    // each a whole film by its size ("… Part 1", "… Part 2" of 3 GB each), or a mini-series: never joined
+    if (list.every(y => y.l >= 2 * MOVIE_MIN_BYTES)) continue
     if (ns.length < 2 || ns.some((n, j) => n !== j + 1) || list.some(y => y.of != null && y.of !== ns.length)) continue
     const dir = k.slice(0, k.lastIndexOf('|'))
     const folder = dir ? parseFile(baseOf(dir) + '.mkv') : null
@@ -613,6 +654,22 @@ function ordinals (vids) {
   }
 }
 
+// "01-hello-goodbye.mp3": "hello" is an artist only when the folder's other files start with it too
+function sceneArtists (ms, files) {
+  const byDir = new Map()
+  ms.forEach((m, i) => { if (m.sceneSplit) push(byDir, dirOf(files[i].p), m) })
+  for (const list of byDir.values()) {
+    const same = list.length >= 2 && new Set(list.map(m => slug(m.sceneSplit[0]))).size === 1
+    for (const m of list) {
+      if (same) {
+        if (!m.albumArtist) m.artist = m.sceneSplit[0]
+        if (!m.albumArtist || slug(m.albumArtist) === slug(m.sceneSplit[0])) { m.title = m.sceneSplit[1]; m.label = (m.track ? pad(m.track) + ' · ' : '') + m.title }
+      }
+      delete m.sceneSplit
+    }
+  }
+}
+
 // "1-01 Open.mp3" beside "1-02 …": disc 1, track 1. A "Bonus Disc" folder follows the last disc.
 function discTracks (ms, files) {
   const byDir = new Map()
@@ -632,10 +689,13 @@ function discTracks (ms, files) {
   }
   const last = new Map()
   ms.forEach((m, i) => { if (m.kind === 'audio' && m.disc) { const up = dirOf(dirOf(files[i].p)); last.set(up, Math.max(last.get(up) || 0, m.disc)) } })
+  const loose = new Set() // folders with disc-less songs of their own: the album the bonus disc follows
+  ms.forEach((m, i) => { if (m.kind === 'audio' && !m.disc && !m.bonusDisc) loose.add(dirOf(files[i].p)) })
   ms.forEach((m, i) => {
     if (!m.bonusDisc) return
     delete m.bonusDisc
-    m.disc = (last.get(dirOf(dirOf(files[i].p))) || 0) + 1
+    const up = dirOf(dirOf(files[i].p))
+    m.disc = (last.get(up) || (loose.has(up) ? 1 : 0)) + 1
   })
 }
 
@@ -669,19 +729,27 @@ export function applyOverride (m, ov) {
   delete r.unsure // the user looked: whatever the indexer doubted is settled
   if (ov.type === 'movie') {
     for (const k of ['season', 'episode', 'episodeEnd', 'date', 'abs', 'show', 'showYear', 'extra', 'owner', 'ownerIdx']) delete r[k]
+    // a part given another title leaves the film it was joined to; parts renamed together stay one film
+    if (ov.title && r.stack && slug(ov.title) !== slug(m.title)) r.stack = dirOf(r.stack) + '/' + slug(ov.title)
     if (ov.title) r.title = ov.title
     if (ov.year) r.year = +ov.year
     if (ov.edition != null) r.edition = ov.edition || undefined
     r.label = r.year ? `${r.title} (${r.year})` : r.title
   } else if (ov.type === 'episode') {
     for (const k of ['extra', 'owner', 'ownerIdx', 'edition']) delete r[k]
-    r.show = ov.show || r.show || r.title
-    r.title = r.show
+    // a file made an episode by hand takes its title as the show; one that was an episode without a show
+    // stays without one (each file's own title would make one show per file)
+    r.show = ov.show || r.show || (m.type !== 'episode' ? r.title : undefined)
+    if (r.show) r.title = r.show; else delete r.show
     if (ov.season != null && ov.season !== '') { r.season = +ov.season; delete r.date }
     if (ov.episode != null && ov.episode !== '') { r.episode = +ov.episode; delete r.abs }
     if (r.season == null) r.season = 1
     if (r.episode == null && !r.date) r.episode = 1
     r.label = episodeLabel(r)
+  } else if (ov.type === 'track') {
+    if (ov.artist) { r.artist = ov.artist; r.albumArtist = ov.artist; delete r.comp }
+    if (ov.album) r.album = ov.album
+    if (ov.year) r.year = +ov.year
   } else if (ov.type === 'extra') r.extra = r.extra || 'other'
   return r
 }

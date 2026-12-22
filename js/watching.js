@@ -21,7 +21,7 @@ function stickTo (ep, from, res) {
 
 /**
  * What follows the file at ref when it ends: the next part of the same film, else the next episode of the
- * same show (never an extra or an unrelated file; a special only after a special), else the next film of
+ * same show (never an extra or an unrelated file; after a special only another special), else the next film of
  * its collection, offered but never played by itself (auto: false). -> { kind, item, ref, auto, … } or null.
  */
 export function upNext (cat, ref) {
@@ -34,7 +34,8 @@ export function upNext (cat, ref) {
     // an episode in parts plays its own next part first
     if (at >= 0 && at < v.parts.length - 1) return { kind: 'part', item: cur, show: hit.show, ref: v.parts[at + 1], n: at + 2, of: v.parts.length, auto: true }
     const order = [...hit.show.episodes].sort(numeric)
-    const next = order.slice(order.indexOf(cur) + 1).find(ep => cur.season === 0 || ep.season !== 0)
+    // after a special only another special; after an episode never a special
+    const next = order.slice(order.indexOf(cur) + 1).find(ep => (cur.season === 0) === (ep.season === 0))
     return next ? { kind: 'episode', item: next, show: hit.show, ref: stickTo(next, ref, v.resolution), auto: true } : null
   }
   if (hit.kind === 'movie') {

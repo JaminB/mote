@@ -657,6 +657,8 @@ body.has-dock .toasts { bottom: calc(var(--dockh) + var(--s4)); }
 .nextup .list { border-top-color: var(--accent-lo); }
 .theater .upnext { position: absolute; right: var(--s5); bottom: var(--s7); z-index: 3; width: min(360px, calc(100% - 2 * var(--s4)));
   padding: var(--s4) var(--s5); background: var(--raised); border-left: 2px solid var(--accent); display: grid; gap: var(--s2); }
+/* the header's buttons widened the one column past a phone's screen, and the card with it */
+.theater { grid-template-columns: minmax(0, 1fr); }
 .theater .stage.held > .upnext { visibility: visible; } /* it follows a video that ended; nothing else holds it back */
 .upnext .un-line { margin: 0; font-size: 15px; line-height: 1.35; overflow-wrap: anywhere; }
 .upnext .un-count { margin: 0; color: var(--dim); font-size: 13px; font-variant-numeric: tabular-nums; }

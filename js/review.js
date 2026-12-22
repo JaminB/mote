@@ -35,6 +35,8 @@ export function lookLine (view, n) {
 
 /** What "fine as is" stores on every file of the item: the type it already has, nothing else. */
 export function asIs (item) {
+  // an episode without a show has nothing to keep: it needs a name, not a yes
+  if (item?.unsure?.includes('unknown-show')) return null
   const type = { movie: 'movie', show: 'episode', album: 'track' }[item?.kind]
   return type ? { type } : null
 }
@@ -42,4 +44,21 @@ export function asIs (item) {
 /** An album flagged as long may be a book: the fields the audiobook dialog opens with. */
 export function asBook (al) {
   return { type: 'chapter', title: al.title === '[Singles]' ? '' : al.title, author: al.artist === UNKNOWN_ARTIST ? '' : al.artist, year: al.year }
+}
+
+/** The music dialog's fields for an album: artist, album and year, empty where the indexer had none. */
+export function albumFields (al) {
+  return { type: 'track', artist: al.artist === UNKNOWN_ARTIST ? '' : al.artist, album: al.title === '[Singles]' ? '' : al.title, year: al.year }
+}
+
+/** The music dialog's answer -> the override every track of the album gets: what was filled in, nothing else. */
+export function trackOverride (d) {
+  const ov = { type: 'track' }
+  const artist = String(d?.artist ?? '').trim().slice(0, 200)
+  const album = String(d?.album ?? '').trim().slice(0, 200)
+  const year = +String(d?.year ?? '').trim()
+  if (artist) ov.artist = artist
+  if (album) ov.album = album
+  if (Number.isInteger(year) && year >= 1000 && year <= 2999) ov.year = year
+  return ov
 }

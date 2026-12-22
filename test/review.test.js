@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { build } from '../js/catalog.js'
-import { needLook, lookLine, asIs, asBook, reasonsOf, REASONS, LOOK_VIEW } from '../js/review.js'
+import { needLook, lookLine, asIs, asBook, reasonsOf, REASONS, LOOK_VIEW, albumFields, trackOverride } from '../js/review.js'
 import { unsureWords } from '../js/labels.js'
 import { entry, GB } from './fixtures.js'
 
@@ -53,5 +53,31 @@ describe('review: needs a look for films, shows and albums', () => {
     expect(unsureWords({ kind: 'show', unsure: ['pack-folder'] })[0]).toMatch('folder')
     expect(unsureWords({ kind: 'album', unsure: ['long', 'singles', 'no-artist'] })).toHaveLength(3)
     expect(Object.keys(LOOK_VIEW)).toEqual(Object.keys(REASONS))
+  })
+})
+
+describe('review of #37: what each answer stores', () => {
+  it('no "fine as is" for an episode without a show: kept, every file would be its own show', () => {
+    const c = build([entry(['Season 3/E01.mkv', 'Season 3/E02.mkv'])])
+    const s = needLook(c, 'shows')[0]
+    expect(s.unsure).toEqual(['unknown-show'])
+    expect(asIs(s)).toBeNull()
+    const kept = build([entry(['Season 3/E01.mkv', 'Season 3/E02.mkv'], { ov: { 0: { type: 'episode' }, 1: { type: 'episode' } } })])
+    expect(kept.shows).toHaveLength(1)
+  })
+  it('the music dialog opens with the album\'s artist, name and year and stores only what was filled in', () => {
+    expect(albumFields({ title: 'Salt Roads', artist: 'Ada Wren', year: 2015 })).toEqual({ type: 'track', artist: 'Ada Wren', album: 'Salt Roads', year: 2015 })
+    expect(albumFields({ title: '[Singles]', artist: 'Unknown artist' })).toMatchObject({ artist: '', album: '' })
+    expect(trackOverride({ artist: ' Ada Wren ', album: 'Salt Roads', year: '2015' })).toEqual({ type: 'track', artist: 'Ada Wren', album: 'Salt Roads', year: 2015 })
+    expect(trackOverride({ artist: '', album: '  ', year: 'soon' })).toEqual({ type: 'track' })
+    expect(trackOverride({ year: '15' })).toEqual({ type: 'track' })
+    expect(trackOverride(null)).toEqual({ type: 'track' })
+  })
+  it('an album with no artist, given one, is filed under it and no longer doubted', () => {
+    const ov = trackOverride({ artist: 'Ada Wren', album: 'Salt Roads', year: '2015' })
+    const c = build([entry(['Open.mp3', 'Close.mp3'], { ov: { 0: ov, 1: ov } })])
+    expect(c.albums).toHaveLength(1)
+    expect(c.albums[0]).toMatchObject({ artist: 'Ada Wren', title: 'Salt Roads', year: 2015, unsure: [] })
+    expect(needLook(c, 'music')).toEqual([])
   })
 })

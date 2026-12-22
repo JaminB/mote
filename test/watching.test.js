@@ -30,7 +30,7 @@ describe('upNext', () => {
     expect(upNext(c, { h: e.h, i: 0 }).item.episode).toBe(2)
     expect(upNext(c, { h: e.h, i: 1 })).toBeNull()
     expect(upNext(c, { h: e.h, i: 2 })).toMatchObject({ item: { season: 0, episode: 2 } })
-    expect(upNext(c, { h: e.h, i: 3 })).toMatchObject({ item: { season: 1, episode: 1 } })
+    expect(upNext(c, { h: e.h, i: 3 })).toBeNull() // the last special: no going back to S01E01
     expect(upNext(c, { h: e.h, i: 4 })).toBeNull()
     expect(upNext(c, { h: e.h, i: 5 })).toBeNull()
     expect(upNext(c, null)).toBeNull()

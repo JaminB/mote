@@ -401,7 +401,10 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   and disc folders follow rules tested on invented names. A film in parts, a film known only by size, a title
   that keeps release words, a show named by the torrent or a pack folder, an album with no artist, loose singles
   and very long files (maybe a book) go to **needs a look** (a tab in each view); **fine as is** stores a bare
-  `{ type }` override, nothing new, and the reasons are never stored. One album in two formats is one album with
+  `{ type }` override, nothing new, and the reasons are never stored. A show without a name gets no fine as is (it
+  needs one). An album's **edit** stores `artist`, `album` and `year` on a `track` override (optional keys, no
+  migration). "Part N" files are joined into one film only when they are not each film-sized (1 GB) and not in a
+  season folder; three-digit names in a season folder become episodes only when every video there agrees, from 01. One album in two formats is one album with
   versions (the one last played, else lossless, else the biggest, is shown). Up next (the next part, the next
   episode in the same torrent or resolution, specials only after specials) plays after a 10 s count that any key or
   press stops; the next film of a collection is only offered. The views, the look lists, fine as is, the up-next

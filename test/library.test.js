@@ -1307,6 +1307,7 @@ describe('snapshot and applyImport', () => {
     expect(lib.cleanOverride({ type: 'movie', title: 'T', bad: 1, year: {} })).toEqual({ type: 'movie', title: 'T' })
     expect(lib.cleanOverride({ type: 'chapter', series: '', title: '' })).toEqual({ type: 'chapter', series: '' })
     expect(lib.cleanOverride({ type: 'nope' })).toBe(null)
+    expect(lib.cleanOverride({ type: 'track', artist: 'Ada Wren', album: 'Salt Roads', year: 2015, x: 1 })).toEqual({ type: 'track', artist: 'Ada Wren', album: 'Salt Roads', year: 2015 }) // an album's artist and name, set by hand
     expect(lib.cleanOverride(null)).toBe(null)
     expect(lib.stampOf(H(1))).toBe(lib.get(H(1)).u)
     lib.remove(H(2)); await lib.flush()

@@ -42,7 +42,7 @@ import {
   bookLine, bookTileLine, seriesLine, heardLine, recordingLine, playingLine, unsureWords,
   watchedLine, watchedShare, resumeLine, discLabel, albumVersionLine
 } from './labels.js'
-import { needLook as needLookMedia, lookLine, asIs, asBook } from './review.js'
+import { needLook as needLookMedia, lookLine, asIs, asBook, albumFields, trackOverride } from './review.js'
 import { upNext, upNextLine, startCountdown, cancelCountdown, countdown, resumeAt } from './watching.js'
 import { parseRoute, pivotOf, href, PIVOTS, launchHash } from './routes.js'
 import { installOffer, updateNotice, controllerChanged, launchEntry, warmUrls, workerSupported, INSTALL_TEXT, UPDATE_TEXT } from './pwa.js'
@@ -982,7 +982,7 @@ function homeView (c, items) {
   }
   const deck = onDeck(c)
   const added = recentlyAdded(c, 12)
-  const played = recentlyPlayed(c, 8)
+  const played = recentlyPlayed(c, 8, deck)
   const out = [
     deck.length > 0 && shelf('continue', deck.map(x => deckTile(x))),
     added.length > 0 && shelf('recently added', added.map(x => x.kind === 'movie' ? movieTile(x) : x.kind === 'show' ? showTile(x) : x.kind === 'book' ? bookTile(x, false) : albumTile(x, false))),
@@ -1293,9 +1293,9 @@ function mediaLookRow (item, next) {
         type: 'button',
         data: { k: 'look-edit:' + k(item) },
         'aria-label': (book ? 'file as an audiobook: ' : 'edit ') + item.title,
-        onclick: () => album ? identifyAudio(item.refs, book ? asBook(item) : { type: 'track', title: item.title, author: item.artist }, null, { stay: true, then: done }) : identifyGroup(item, done)
+        onclick: () => album ? identifyAudio(item.refs, book ? asBook(item) : albumFields(item), null, { stay: true, then: done }) : identifyGroup(item, done)
       }, book ? 'it\u2019s a book' : 'edit'),
-      h('button', { class: 'btn sec sm', type: 'button', data: { k: 'look-ok:' + k(item) }, 'aria-label': item.title + ' is fine as is', onclick: () => { lib.setOverrides(item.refs, asIs(item)); toast('Kept as it is'); done() } }, 'fine as is')))
+      asIs(item) && h('button', { class: 'btn sec sm', type: 'button', data: { k: 'look-ok:' + k(item) }, 'aria-label': item.title + ' is fine as is', onclick: () => { lib.setOverrides(item.refs, asIs(item)); toast('Kept as it is'); done() } }, 'fine as is')))
 }
 
 // A film's title and year, or a show's name, for every file of it at once (a film in parts, a season pack).
@@ -1363,7 +1363,7 @@ function movieView (c, id) {
           resume && h('button', { class: 'btn sec', type: 'button', data: { k: 'resume' }, onclick: () => playRef(p.ref) }, 'resume ' + fmtTime(p.t)),
           h('button', { class: 'btn sec', type: 'button', data: { k: 'share' }, onclick: () => openShare(first.h, first.i) }, [icon('share'), 'share']),
           h('button', { class: 'btn sec', type: 'button', data: { k: 'watched' }, onclick: () => setWatchedAll(allParts(mv), !mv.watched) }, mv.watched ? 'mark unwatched' : 'mark watched'),
-          h('button', { class: 'btn sec', type: 'button', data: { k: 'identify' }, onclick: () => identify(first) }, 'edit')))),
+          h('button', { class: 'btn sec', type: 'button', data: { k: 'identify' }, onclick: () => identify(first, v.parts) }, 'edit')))),
     collectionNext(col, mv),
     mv.versions.length > 1 && section('versions', mv.versions.map((ver, n) => versionRow(ver, n))),
     mv.extras.length > 0 && section('extras', mv.extras.map(extraRow)),
@@ -1558,7 +1558,7 @@ function albumView (c, id) {
         h('div', { class: 'actions' },
           first && h('button', { class: 'btn', type: 'button', data: { k: 'play' }, onclick: () => playRef(first, { fromStart: true }) }, [icon('play'), 'play']),
           first && h('button', { class: 'btn sec', type: 'button', data: { k: 'share' }, onclick: () => openShare(first.h, null) }, [icon('share'), 'share']),
-          first && h('button', { class: 'btn sec', type: 'button', data: { k: 'identify' }, onclick: () => identifyAudio(al.refs, { type: 'track', title: al.title, author: al.artist }) }, 'edit')))),
+          first && h('button', { class: 'btn sec', type: 'button', data: { k: 'identify' }, onclick: () => identifyAudio(al.refs, albumFields(al)) }, 'edit')))),
     ...al.discs.map(d => section(al.discs.length > 1 && discLabel(al, d), d.tracks.map(t => trackRow(al, t)))),
     al.versions?.length > 1 && section('other versions', al.versions.slice(1).map(albumVersionRow))
   ]
@@ -1716,7 +1716,10 @@ function identifyAudio (refs, cur, book = null, { stay = false, then = null } = 
   const spreadRow = spread && h('label', { class: 'opt' }, spread,
     `if the author changes, also set it on ${pool === 1 ? 'the other book' : 'the ' + pool + ' other books'} from this torrent that had the same one`)
   if (spreadRow) box.append(spreadRow)
-  const sync = () => { box.hidden = type.value !== 'chapter' }
+  // music: the album's artist, name and year for every track (no artist or loose singles are fixed here)
+  const trackBox = h('div', { class: 'fields' },
+    field('artist', 'tArtist', cur.artist), field('album', 'tAlbum', cur.album), field('year', 'tYear', cur.type === 'track' ? cur.year : '', { inputmode: 'numeric' }))
+  const sync = () => { box.hidden = type.value !== 'chapter'; trackBox.hidden = type.value !== 'track' }
   type.addEventListener('change', sync)
   const num = v => v.trim() === '' || isNaN(+v) ? '' : +v
   const apply = ov => {
@@ -1739,10 +1742,10 @@ function identifyAudio (refs, cur, book = null, { stay = false, then = null } = 
       const d = Object.fromEntries(new FormData(ev.target))
       apply(d.type === 'chapter'
         ? { type: 'chapter', title: d.title.trim(), author: d.author.trim(), narrator: d.narrator.trim(), series: d.series.trim(), seriesIndex: num(d.seriesIndex), year: num(d.year) }
-        : { type: 'track' })
+        : trackOverride({ artist: d.tArtist, album: d.tAlbum, year: d.tYear }))
     }
   },
-  h('label', { class: 'field' }, h('span', {}, 'type'), type), box,
+  h('label', { class: 'field' }, h('span', {}, 'type'), type), trackBox, box,
   h('div', { class: 'foot' },
     h('span', {}, own ? 'Set by hand.' : 'Read from names and tags.'),
     h('div', { class: 'ract' },
@@ -1755,7 +1758,8 @@ function identifyAudio (refs, cur, book = null, { stay = false, then = null } = 
 /* ---- identify (manual match) ---- */
 
 const ID_TYPES = ['movie', 'episode', 'extra', 'other']
-function identify (ref) {
+// parts: a film's other parts, which a new title or year must follow so the film stays one
+function identify (ref, parts = null) {
   const e = lib.get(ref.h); const f = e?.files?.[ref.i]
   if (!f) return
   const m = f.m; const ov = e.ov?.[ref.i] || {}
@@ -1772,9 +1776,10 @@ function identify (ref) {
     onsubmit: ev => {
       ev.preventDefault()
       const d = Object.fromEntries(new FormData(ev.target))
-      lib.setOverride(ref.h, ref.i, d.type === 'movie'
+      const ov = d.type === 'movie'
         ? { type: d.type, title: d.title.trim(), year: num(d.year), edition: d.edition.trim() }
-        : d.type === 'episode' ? { type: d.type, show: d.show.trim(), season: num(d.season), episode: num(d.episode) } : { type: d.type })
+        : d.type === 'episode' ? { type: d.type, show: d.show.trim(), season: num(d.season), episode: num(d.episode) } : { type: d.type }
+      if (d.type === 'movie' && parts?.length > 1) lib.setOverrides(parts, ov); else lib.setOverride(ref.h, ref.i, ov)
       close()
       toast('Saved')
     }
@@ -2330,7 +2335,13 @@ function step (d) {
 // any key or press stops it or the autonext preference is off; the next film of a collection is only offered.
 function offerNext (mine) {
   const next = upNext(cat(), { h: mine.hash, i: mine.idx })
-  if (!next || tv !== mine) return
+  if (tv !== mine) return
+  if (!next) {
+    // other videos (lectures, clips) go on to the torrent's next file, as they always did
+    const type = lib.get(mine.hash)?.files?.[mine.idx]?.m?.type
+    if (type !== 'movie' && type !== 'episode' && around(mine.hash, mine.idx).next) step(1)
+    return
+  }
   mine.upnext = startCountdown(next, Date.now(), { auto: lib.pref('autonext') !== 0 })
   clearInterval(mine.upTick)
   mine.upTick = setInterval(() => drawUpNext(mine), 250)
@@ -2343,26 +2354,24 @@ function drawUpNext (mine) {
   if (r.fire) return playNext(mine)
   const x = mine.upnext
   const counting = r.left != null
-  const sig = upNextLine(x.next) + '|' + r.left + '|' + x.auto + '|' + x.cancelled
-  if (sig === mine.upSig && mine.upCard) return
-  mine.upSig = sig
   const autoOn = lib.pref('autonext') !== 0
-  const kids = [
-    h('p', { class: 'un-line', id: 'upnext-line' }, upNextLine(x.next)),
-    counting && h('p', { class: 'un-count', 'aria-hidden': 'true' }, 'plays in ' + r.left + ' s'),
-    h('div', { class: 'actions' },
-      h('button', { class: 'btn sm', type: 'button', data: { k: 'upnext-play' }, onclick: () => playNext(mine) }, [icon('play'), 'play now']),
-      h('button', { class: 'btn sec sm', type: 'button', onclick: () => { mine.upnext = null; drawUpNext(mine); tv?.video?.focus?.() } }, counting ? 'cancel' : 'close')),
-    x.next.auto !== false && h('button', { class: 'link un-auto', type: 'button', onclick: () => { lib.setPref('autonext', autoOn ? 0 : null); mine.upnext = { ...x, auto: !autoOn && !x.cancelled }; drawUpNext(mine) } },
-      autoOn ? 'don\u2019t play the next one by itself' : 'play the next one by itself')
-  ].filter(Boolean)
+  // built once and changed in place: a button rebuilt under the pointer loses the press that was on it
   if (!mine.upCard) {
-    mine.upCard = h('div', { class: 'upnext', role: 'group', 'aria-labelledby': 'upnext-line' })
-    mine.stage.append(mine.upCard)
+    const card = mine.upCard = h('div', { class: 'upnext', role: 'group', 'aria-labelledby': 'upnext-line' },
+      h('p', { class: 'un-line', id: 'upnext-line' }),
+      h('p', { class: 'un-count', 'aria-hidden': 'true' }),
+      h('div', { class: 'actions' },
+        h('button', { class: 'btn sm', type: 'button', data: { k: 'upnext-play' }, onclick: () => playNext(mine) }, [icon('play'), 'play now']),
+        h('button', { class: 'btn sec sm un-stop', type: 'button', onclick: () => { mine.upnext = null; drawUpNext(mine); tv?.video?.focus?.() } })),
+      h('button', { class: 'link un-auto', type: 'button', onclick: () => { const on = lib.pref('autonext') !== 0; lib.setPref('autonext', on ? 0 : null); mine.upnext = { ...mine.upnext, auto: !on && !mine.upnext.cancelled }; drawUpNext(mine) } }))
+    mine.stage.append(card)
   }
-  const had = mine.upCard.contains(document.activeElement) ? document.activeElement.dataset?.k : null
-  mine.upCard.replaceChildren(...kids)
-  if (had) mine.upCard.querySelector(`[data-k="${CSS.escape(had)}"]`)?.focus({ preventScroll: true })
+  const card = mine.upCard
+  const set = (sel, text) => { const el = card.querySelector(sel); if (el.textContent !== text) el.textContent = text; return el }
+  set('.un-line', upNextLine(x.next))
+  set('.un-count', counting ? 'plays in ' + r.left + ' s' : '').hidden = !counting
+  set('.un-stop', counting ? 'cancel' : 'close')
+  set('.un-auto', autoOn ? 'don\u2019t play the next one by itself' : 'play the next one by itself').hidden = x.next.auto === false
 }
 function playNext (mine) {
   const x = mine.upnext
@@ -2372,7 +2381,9 @@ function playNext (mine) {
 }
 // any key or press while the count runs stops it: whoever is there decides
 for (const type of ['keydown', 'pointerdown']) {
-  theater.addEventListener(type, () => { if (tv?.upnext && !tv.upnext.cancelled && tv.upnext.auto) { tv.upnext = cancelCountdown(tv.upnext); drawUpNext(tv) } }, true)
+  // a press on one of the card's buttons is its own decision (play now, cancel), not a stop; other keys there
+  // (focus starts on play now) still stop the count
+  theater.addEventListener(type, e => { if (tv?.upCard?.contains(e.target) && (type === 'pointerdown' || e.key === 'Enter' || e.key === ' ')) return; if (tv?.upnext && !tv.upnext.cancelled && tv.upnext.auto) { tv.upnext = cancelCountdown(tv.upnext); drawUpNext(tv) } }, true)
 }
 
 async function fillTheater (t, idx, kind) {
