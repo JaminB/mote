@@ -21,7 +21,7 @@
   --dur-1: 120ms; --dur-2: 240ms; --ease-out: cubic-bezier(.1, .9, .2, 1);
   --ease: var(--dur-1) ease-out;
   /* layers, bottom to top */
-  --z-top: 20; --z-dock: 30; --z-full: 35; --z-theater: 40; --z-modal: 60; --z-ask: 70; --z-toast: 80; --z-drop: 90;
+  --z-top: 20; --z-dock: 30; --z-full: 35; --z-theater: 40; --z-menu: 50; --z-modal: 60; --z-ask: 70; --z-toast: 80; --z-drop: 90;
   --scrim: rgb(0 0 0 / .7); --veil: rgb(13 15 16 / .92);
   /* notches and home indicators (viewport-fit=cover) */
   --safe-t: env(safe-area-inset-top, 0px); --safe-b: env(safe-area-inset-bottom, 0px);
@@ -772,12 +772,14 @@ body.has-dock .toasts { bottom: calc(var(--dockh) + var(--safe-b) + var(--s4)); 
 .scope:hover, .scope[aria-expanded="true"] { color: var(--text); }
 .scope .scope-name { max-width: 22ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .scope.on .scope-name { color: var(--accent); }
-.scope .scope-caret { font-size: 10px; opacity: .8; }
-.scope-menu { position: absolute; top: calc(100% + var(--s2)); left: 0; z-index: 30; min-width: 280px; max-width: min(380px, 90vw);
-  display: grid; padding: var(--s1) 0; background: var(--raised); border: 1px solid var(--line); border-radius: var(--r);
+.scope .scope-caret { font-size: var(--t-micro); opacity: .8; }
+.scope-menu { position: absolute; top: calc(100% + var(--s2)); left: 0; z-index: var(--z-menu); min-width: 280px; max-width: min(380px, 90vw);
+  /* many libraries: the menu scrolls inside the screen below the top bar (--menu-top: where it starts, set when it opens) */
+  max-height: calc(100dvh - var(--menu-top, 120px) - var(--s2)); overflow-y: auto; overscroll-behavior: contain;
+  display: grid; align-content: start; padding: var(--s1) 0; background: var(--raised); border: 1px solid var(--line); border-radius: var(--r);
   box-shadow: 0 12px 32px rgba(0, 0, 0, .45); }
 .scope-item { display: grid; grid-template-columns: 16px auto minmax(0, 1fr) auto; align-items: center; gap: var(--s2);
-  min-height: 40px; padding: var(--s2) var(--s4); background: none; border: 0; text-align: left; font-size: 14px; color: var(--text); }
+  min-height: 40px; padding: var(--s2) var(--s4); background: none; border: 0; text-align: left; font-size: var(--t-body); color: var(--text); }
 .scope-item .dot { margin: 0; }
 .scope-item:hover, .scope-item:focus-visible { background: var(--surface); outline: 0; box-shadow: inset 2px 0 0 var(--accent); }
 .scope-item[aria-checked="true"] .scope-iname { color: var(--accent); }
@@ -801,7 +803,7 @@ body.has-dock .toasts { bottom: calc(var(--dockh) + var(--safe-b) + var(--s4)); 
 .place .pmain:focus-visible { outline-offset: -2px; }
 .pglyph { display: inline-flex; align-items: center; height: 32px; margin-bottom: var(--s2); color: var(--dim); font-size: 28px; font-weight: var(--w-light); line-height: 1; }
 .pglyph svg { width: 32px; height: 32px; }
-.pname { font-size: 20px; font-weight: var(--w-light); line-height: 1.25; text-transform: lowercase; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pname { font-size: var(--t-title); font-weight: var(--w-light); line-height: 1.25; text-transform: lowercase; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pstate { display: flex; align-items: center; color: var(--dim); font-size: var(--t-small); }
 .pline { color: var(--faint); font-size: var(--t-small); overflow-wrap: anywhere; }
 .pshown { display: inline-block; margin-top: var(--s1); color: var(--accent); font-size: var(--t-small); text-transform: lowercase; letter-spacing: .02em; }
@@ -840,7 +842,7 @@ body.has-dock .toasts { bottom: calc(var(--dockh) + var(--safe-b) + var(--s4)); 
   .place:first-child { border-top-width: 1px; }
   .place .pmain { flex: 1 1 100%; min-width: 0; grid-template-columns: 32px minmax(0, 1fr) auto; grid-template-areas: "g n c" "g s c" "g l c" "g x c"; column-gap: var(--s3);
     min-height: 64px; padding: var(--s3) 0; border-bottom: 0; }
-  .place .pmain::after { content: "›"; grid-area: c; align-self: center; color: var(--faint); font-size: 22px; }
+  .place .pmain::after { content: "›"; grid-area: c; align-self: center; color: var(--faint); font-size: var(--t-title); }
   .place .pmain:hover .pname, .place .pmain:focus-visible .pname { color: var(--accent-hi); }
   .pglyph { grid-area: g; height: auto; margin: 0; align-self: center; font-size: 24px; }
   .pglyph svg { width: 26px; height: 26px; }

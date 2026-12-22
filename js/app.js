@@ -24,7 +24,7 @@ import { openIdb } from './idb.js'
 import { MANIFEST } from './db.js'
 import { createSync, syncLine, arrivedText } from './sync.js'
 import { group as groupHits, whyText, HINT, cap, rowsFor, createIndex } from './search.js'
-import { ALL, HERE, merge as mergeSources, sourceList, findRemote, normalFilter, itemOrigin, badgeOf, canAct, sameKeys, addedMs, mergeHits } from './sources.js'
+import { ALL, HERE, merge as mergeSources, sourceList, findRemote, normalFilter, itemOrigin, badgeOf, canAct, sameKeys, addedMs, mergeHits, ownShow } from './sources.js'
 import { isEmpty as emptyQuery } from './query.js'
 import {
   fileState, fileWords, fileActions, rowKey, controlsFor, CONTROLS_TEXT, torrentSummary, torrentActions, MARK_LABEL, haveSpans,
@@ -44,7 +44,7 @@ import {
   bookLine, bookTileLine, seriesLine, heardLine, recordingLine, playingLine, unsureWords,
   watchedLine, watchedShare, resumeLine, discLabel, albumVersionLine
 } from './labels.js'
-import { pivotRow, subnavFor, appsModel, appsLanding, scopeModel, scopeSaid, placeRows, rovingIndex, NAV_TEXT } from './nav.js'
+import { pivotRow, subnavFor, appsModel, appsLanding, scopeModel, scopeApplies, scopeSaid, placeRows, rovingIndex, NAV_TEXT } from './nav.js'
 import { needLook as needLookMedia, lookLine, asIs, asBook, albumFields, trackOverride } from './review.js'
 import { upNext, upNextLine, startCountdown, cancelCountdown, countdown, resumeAt } from './watching.js'
 import { parseRoute, pivotOf, href, launchHash, canonicalHash } from './routes.js'
@@ -977,8 +977,9 @@ const scopeMenu = $('#scope-menu')
 const scopeOpen = () => !scopeMenu.hidden
 function renderScope () {
   const m = scopeModel(librarySources())
-  scopeBtn.hidden = m.hidden
-  if (m.hidden) { closeScope(false); return }
+  // files, the disk, apps and settings show no collection: the switch is not drawn there (nav.js scopeApplies)
+  scopeBtn.hidden = m.hidden || !scopeApplies(parseRoute(location.hash).view)
+  if (scopeBtn.hidden) { closeScope(false); return }
   scopeBtn.classList.toggle('on', m.filtered)
   scopeBtn.setAttribute('aria-label', 'Showing: ' + m.label)
   scopeBtn.replaceChildren(h('span', { class: 'scope-sep', 'aria-hidden': 'true' }, '·'), h('span', { class: 'scope-name' }, m.label), h('span', { class: 'scope-caret', 'aria-hidden': 'true' }, '▾'))
@@ -1007,6 +1008,8 @@ function openScope () {
   if (scopeBtn.hidden) return
   renderScope()
   scopeMenu.hidden = false
+  // the menu scrolls inside what is left of the screen below where it starts (style.css .scope-menu)
+  scopeMenu.style.setProperty('--menu-top', Math.round(scopeMenu.getBoundingClientRect().top) + 'px')
   scopeBtn.setAttribute('aria-expanded', 'true')
   const items = scopeItems()
   ;(items.find(b => b.getAttribute('aria-checked') === 'true') || items[0])?.focus()
@@ -1030,6 +1033,9 @@ function chooseScope (id, { home = false } = {}) {
   // the devices views mark the library shown: redrawn in place
   const v = parseRoute(location.hash).view
   if (v === 'bridges') showBridges({ quiet: true }); else if (v === 'on') showRemote({ quiet: true })
+  // arrived home from a device: start at the top, with the keyboard on the collection (refreshSection kept the
+  // device page's scroll and its focus, which the redraw removed)
+  if (home) { scrollTo(0, 0); view.focus({ preventScroll: true }) }
   toast(said)
 }
 scopeBtn.addEventListener('click', () => scopeOpen() ? closeScope() : openScope())
@@ -1665,8 +1671,10 @@ function showView (c, id, season) {
   const n = s.seasons.some(x => x.n === season) ? season : defaultSeason(s)
   const cur = s.seasons.find(x => x.n === n)
   if (s.seasons.length > 1) renderSubnav(s.seasons.map(x => ({ label: seasonLabel(s, x.n), href: href.show(s.id, x.n), on: x.n === n })))
-  const next = onDeck({ movies: [], shows: [s] }, 0)[0]
-  const target = next?.ref || s.episodes[0]?.versions[0].parts[0]
+  // resume and "N unwatched" from the library's own episodes when it holds some (sources.js ownShow)
+  const own = remoteOnly(s.refs) ? s : ownShow(s, find(localCat(), 'show', s.id))
+  const next = onDeck({ movies: [], shows: [own] }, 0)[0]
+  const target = next?.ref || own.episodes[0]?.versions[0].parts[0]
   const playLabel = next ? (next.next ? 'play ' : 'resume ') + episodeCode(next.item) : 'play'
   // marked watched: only what the library holds (an episode only on another bridge cannot be)
   const mine = s.episodes.filter(ep => allParts(ep).some(r => acts(r.h)))
@@ -1677,9 +1685,9 @@ function showView (c, id, season) {
       h('div', { class: 'dart', ...artProps(s.th, s.id) }),
       h('div', { class: 'dmain' },
         h('h1', { class: 'display' }, s.title),
-        h('p', { class: 'small' }, showLine(s) + (s.counts.unwatched && !s.watched ? ` · ${s.counts.unwatched} unwatched` : '')),
+        h('p', { class: 'small' }, showLine(s) + (own.counts.unwatched && !own.watched ? ` · ${own.counts.unwatched} unwatched` : '')),
         mediaAbout('show', s),
-        ...showState(s),
+        ...showState(own),
         h('div', { class: 'actions' },
           target && h('button', { class: 'btn', type: 'button', data: { k: 'play' }, onclick: () => playRef(target) }, [icon('play'), playLabel]),
           remoteOnly(s.refs) ? addButton(s.refs) : h('button', { class: 'btn sec', type: 'button', data: { k: 'watched' }, onclick: () => setWatchedAll(mine.flatMap(allParts), !seen) }, seen ? 'mark unwatched' : 'mark watched')))),

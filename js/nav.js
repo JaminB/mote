@@ -131,6 +131,14 @@ export function scopeModel (sources = [], filter) {
   }
 }
 
+// Where the scope switch means something: the collection (home, the media views, search) and the devices
+// views that set it. Files, the disk, a torrent's page, apps and settings show the library alone or no
+// collection at all, so the switch is not drawn there (a chosen library stays chosen).
+const SCOPE_VIEWS = new Set(['home', 'movies', 'movie', 'collection', 'shows', 'show', 'music', 'artist', 'album',
+  'audiobooks', 'book', 'search', 'bridges', 'on'])
+/** Whether the scope switch is drawn on a route's view. */
+export const scopeApplies = view => SCOPE_VIEWS.has(view)
+
 /** What is said (politely) after the scope changes. */
 export function scopeSaid (sources = [], filter) {
   const on = filterOf(sources, filter)

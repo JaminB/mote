@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { pivotRow, appsModel, appsLanding, subnavFor, scopeModel, scopeSaid, placeRows, rovingIndex, ALL, HERE, PIVOT_MAX, NAV_TEXT } from '../js/nav.js'
+import { pivotRow, appsModel, appsLanding, subnavFor, scopeModel, scopeApplies, scopeSaid, placeRows, rovingIndex, ALL, HERE, PIVOT_MAX, NAV_TEXT } from '../js/nav.js'
 import { parseRoute, pivotOf } from '../js/routes.js'
 import { validateManifest } from '../js/plugin-manifest.js'
 import { sourceList } from '../js/sources.js'
@@ -243,4 +243,17 @@ describe('rovingIndex', () => {
     expect(rovingIndex('ArrowRight', 0, 3, { vertical: true })).toBeNull()
   })
   it('nothing to move to', () => expect(rovingIndex('ArrowRight', 0, 0)).toBeNull())
+})
+
+describe('scopeApplies: where the scope switch is drawn', () => {
+  it('on the collection, search and the devices views', () => {
+    for (const h of ['#/', '#/movies', '#/movies/m1', '#/shows/s1/2', '#/music/a/b', '#/audiobooks/b1', '#/search?q=x', '#/devices', '#/devices/a1b2c3d4']) {
+      expect(scopeApplies(parseRoute(h).view)).toBe(true)
+    }
+  })
+  it('not on files, the disk, a torrent, apps or settings, which show no collection', () => {
+    for (const h of ['#/files', '#/files/disk', '#/t/' + 'a'.repeat(40), '#/apps', '#/settings', '#/settings/bridge', '#/backup']) {
+      expect(scopeApplies(parseRoute(h).view)).toBe(false)
+    }
+  })
 })
