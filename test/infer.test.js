@@ -1,6 +1,6 @@
 import { entry } from './fixtures.js'
 import { describe, it, expect } from 'vitest'
-import { parseFile, classifyTorrent, kindOf, extOf } from '../js/infer.js'
+import { parseFile, classifyTorrent, kindOf, extOf, lastEpisode } from '../js/infer.js'
 import { identifyAll } from '../js/naming.js'
 
 describe('extOf / kindOf', () => {
@@ -130,5 +130,25 @@ describe('classifyTorrent: audiobooks', () => {
     expect(c(['a.m4b', 'b.m4b'], 'chapter', p => p, p => p).detail).toBe('2 books')
     expect(entry(['Jane Austen/Emma (Unabridged)/Chapter 1.mp3', 'Jane Austen/EMMA (Unabridged)/Chapter 1.mp3']).files.map(f => f.m.bookId)).toEqual(['jane-austen~emma', 'jane-austen~emma']) // the catalog's one book
     expect(c(['1.mp3', '2.mp3'], 'track').kind).toBe('album')
+  })
+})
+
+describe('media uplift: episodes and films at torrent level', () => {
+  const named = (paths, n = '') => { const fs = paths.map(p => Array.isArray(p) ? { p: p[0], l: p[1] } : { p, l: 2 ** 30 }); const ms = identifyAll(fs, n); return fs.map((f, i) => ({ ...f, m: ms[i] })) }
+  it('a lone episode, in one quality or two, is an episode', () => {
+    expect(classifyTorrent(named(['Night.Harbor.S01E03.mkv']))).toMatchObject({ kind: 'episode', detail: '' })
+    expect(classifyTorrent(named(['X/Night.Harbor.S01E03.720p.mkv', 'X/Night.Harbor.S01E03.1080p.mkv']))).toMatchObject({ kind: 'episode', detail: '2 versions' })
+    expect(classifyTorrent(named(['X/Night.Harbor.S01E03.mkv', 'X/Night.Harbor.S01E04.mkv', 'X/Night.Harbor.S01E04.720p.mkv']))).toMatchObject({ kind: 'series', detail: '1 season · 2 episodes' })
+  })
+  it('a film with its trailer, or in parts, is a film', () => {
+    expect(classifyTorrent(named([['F (1925)/F (1925).mkv', 2 ** 30], ['F (1925)/Trailer.mp4', 2 ** 20]])).kind).toBe('movie')
+    expect(classifyTorrent(named([1, 2, 3].map(n => [`Glass Hours 1926/Glass Hours part ${n}.avi`, 2 ** 28]))).kind).toBe('movie')
+  })
+  it('reads every episode of a chain and leaves no stray bracket in a title', () => {
+    expect(parseFile('Night.Harbor.S01E01E02E03.mkv')).toMatchObject({ season: 1, episode: 1, episodeEnd: 3 })
+    expect(parseFile('Night.Harbor.S01E04-05.mkv')).toMatchObject({ episode: 4, episodeEnd: 5 })
+    expect(parseFile('Night.Harbor.S01E04-E04.mkv').episodeEnd).toBeUndefined()
+    expect(parseFile('[Grp] Hoshi no Uta - NCOP [1080p].mkv').title).toBe('Hoshi No Uta - NCOP')
+    expect(lastEpisode('')).toBeUndefined()
   })
 })

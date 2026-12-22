@@ -6,7 +6,7 @@ import { readTags, thumbnail, readRange, fileReader, ShortRead } from './tags.js
 import { LIMITS, PeekLimit, meter, metered, imageType, needsPeek, wantsPeek, planTorrent, learnedFrom, createPeekQueue, holdReason, deferred } from './peek.js'
 import { checkSnapshot, blocked as dlBlocked, heldFor, panelModel, actionOf } from './downloads.js'
 import { $, h, icon, fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtRemaining, plural, tileTone, toast, modal, trapFocus, scrollEdges, sidewaysWheel } from './ui.js'
-import { build as buildCatalog, find, defaultRef, fileOrder } from './catalog.js'
+import { build as buildCatalog, find, defaultRef, fileOrder, UNKNOWN_SHOW } from './catalog.js'
 import { onDeck, listening, recentlyAdded, recentlyPlayed, sortItems, filterItems, neighbors, versionFor } from './shelves.js'
 import { bookShelves, timeline, placeAt, bookTime, chapterTail, lengthOff, markAt, markLeft, nextInSeries, sameAuthorBooks, needLook, UNKNOWN_AUTHOR } from './books.js'
 import { rewindFor, backFrom, resumePlace, newerPlace, createSleep, createWayBack, sleepText, leftText, SLEEP_CHOICES } from './listening.js'
@@ -41,10 +41,13 @@ import { encode as encodeQr, svgPath } from './qr.js'
 import {
   movieLine, movieTileLine, versionLine, episodeCode, episodeTitle, seasonLabel, showLine, defaultSeason, deckLine,
   albumLine, trackArtist, subLabel, listState, EXTRA_LABEL, SORT_LABEL,
-  bookLine, bookTileLine, seriesLine, heardLine, recordingLine, playingLine, unsureWords
+  bookLine, bookTileLine, seriesLine, heardLine, recordingLine, playingLine, unsureWords,
+  watchedLine, watchedShare, resumeLine, discLabel, albumVersionLine
 } from './labels.js'
-import { parseRoute, pivotOf, href, launchHash, canonicalHash } from './routes.js'
 import { pivotRow, subnavFor, appsModel, appsLanding, scopeModel, scopeSaid, placeRows, rovingIndex, NAV_TEXT } from './nav.js'
+import { needLook as needLookMedia, lookLine, asIs, asBook, albumFields, trackOverride } from './review.js'
+import { upNext, upNextLine, startCountdown, cancelCountdown, countdown, resumeAt } from './watching.js'
+import { parseRoute, pivotOf, href, launchHash, canonicalHash } from './routes.js'
 import { installOffer, updateNotice, controllerChanged, launchEntry, warmUrls, workerSupported, INSTALL_TEXT, UPDATE_TEXT } from './pwa.js'
 import { keyAction, isTypingTarget, SEEK_STEP, theaterTakesFocus, afterTheaterFocus, rowToRefocus, menuOwnsKeys, menuClosesOnFocusOut } from './keys.js'
 import { plugins as bridgePlugins } from './bridge.js'
@@ -788,7 +791,7 @@ async function fillArt () {
     }
   }))
 }
-const KIND_LABEL = { movie: 'movie', series: 'series', video: 'video', album: 'album', music: 'music', track: 'track', audiobook: 'audiobook', images: 'photos', other: 'files' }
+const KIND_LABEL = { movie: 'movie', series: 'series', episode: 'episode', video: 'video', album: 'album', music: 'music', track: 'track', audiobook: 'audiobook', images: 'photos', other: 'files' }
 const SECTION_VIEWS = new Set(['home', 'movies', 'movie', 'collection', 'shows', 'show', 'music', 'artist', 'album', 'audiobooks', 'book', 'files', 'disk'])
 const REFRESH_VIEWS = new Set([...SECTION_VIEWS, 'search'])
 
@@ -1177,11 +1180,11 @@ function homeView (c, items) {
   }
   const deck = onDeck(c)
   const added = recentlyAdded(c, 12)
-  const played = recentlyPlayed(c, 8)
+  const played = recentlyPlayed(c, 8, deck)
   const out = [
     deck.length > 0 && shelf('continue', deck.map(x => deckTile(x))),
     added.length > 0 && shelf('recently added', added.map(x => x.kind === 'movie' ? movieTile(x) : x.kind === 'show' ? showTile(x) : x.kind === 'book' ? bookTile(x, false) : albumTile(x, false))),
-    played.length > 0 && shelf('recently played', played.map(al => albumTile(al)), { sq: true })
+    played.length > 0 && playedShelf(played)
   ].filter(Boolean)
   // Nothing from the catalog yet (file lists still arriving, or no media): list the torrents.
   if (!out.length && remoteFilter()) out.push(empty('Nothing to show from that bridge.'))
@@ -1190,6 +1193,12 @@ function homeView (c, items) {
     out.push(shelf('recent', recent.map(tile), { more: items.length > recent.length && h('a', { class: 'link more', href: href.list('files') }, 'all files') }))
   }
   return quiet ? [quiet, ...out] : out
+}
+
+// albums last played, and now shows and films too: square tiles only while all of them are albums
+function playedShelf (played) {
+  const sq = played.every(x => x.kind === 'album')
+  return shelf('recently played', played.map(x => x.kind === 'show' ? showTile(x) : x.kind === 'movie' ? movieTile(x) : albumTile(x, sq)), { sq })
 }
 
 function deckTile (x, { sq = false } = {}) {
@@ -1434,9 +1443,11 @@ function listNav (viewName, st, labels) {
 
 function moviesView (c, query) {
   const st = listState('movies', query)
-  // collections and other videos only appear as tabs when there is something in them
-  const tabs = st.tabs.filter(t => t === st.tab || (t === 'collections' ? c.collections.length : t === 'other' ? c.others.length : true))
-  listNav('movies', { ...st, tabs }, { other: 'other videos' })
+  const look = needLookMedia(c, 'movies')
+  // collections, other videos and needs a look only appear as tabs when there is something in them
+  const tabs = st.tabs.filter(t => t === st.tab || (t === 'collections' ? c.collections.length : t === 'other' ? c.others.length : t === 'look' ? look.length : true))
+  listNav('movies', { ...st, tabs, sorts: st.tab === 'look' ? [] : st.sorts }, { other: 'other videos', look: lookTab(look) })
+  if (st.tab === 'look') return lookList(look)
   if (st.tab === 'collections') {
     const list = sortItems(c.collections, st.sort === 'year' ? 'title' : st.sort)
     return [heading('collections', list.length), list.length
@@ -1448,7 +1459,68 @@ function moviesView (c, query) {
     return [heading('other videos', list.length), list.length ? h('div', { class: 'list' }, list.map(otherRow)) : empty('No other videos.')]
   }
   const list = sortItems(filterItems(c.movies, { unwatched: st.tab === 'unwatched' }), st.sort)
-  return [heading(st.tab === 'unwatched' ? 'unwatched' : 'movies', list.length), list.length ? h('div', { class: 'grid' }, list.map(movieTile)) : empty('No movies.'), mediaFooter()]
+  return [heading(st.tab === 'unwatched' ? 'unwatched' : 'movies', list.length), st.tab === 'all' && lookNote('movies', look), list.length ? h('div', { class: 'grid' }, list.map(movieTile)) : empty('No movies.'), mediaFooter()]
+}
+
+/* ---- needs a look: films, shows and albums the indexer was unsure of (review.js) ---- */
+
+const lookTab = look => look.length ? 'needs a look · ' + look.length : 'needs a look'
+const lookNote = (viewName, look) => look.length > 0 && h('p', { class: 'quietline' }, lookLine(viewName, look.length) + ' ',
+  h('a', { class: 'link', href: href.list(viewName, { f: 'look' }) }, 'have a look'))
+const lookList = look => [
+  // data-k: focus put on the heading stays there when the list is drawn again
+  h('div', { class: 'sec-h' }, h('h2', { tabindex: '-1', id: 'look-h', data: { k: 'look-h' } }, 'needs a look'), look.length > 0 && h('span', { class: 'n' }, look.length)),
+  look.length ? h('div', { class: 'rows' }, look.map((x, n) => mediaLookRow(x, look[n + 1] || look[n - 1]))) : empty('Nothing needs a look.')]
+
+// One film, show or album: why, and the ways to settle it. As for books (lookRow), focus moves on to the
+// next row once this one is gone.
+function mediaLookRow (item, next) {
+  const k = x => x.kind + ':' + x.id
+  const done = () => {
+    refreshSection(true)
+    const to = next && view.querySelector(`[data-k="${CSS.escape('look-edit:' + k(next))}"]`)
+    ;(to || $('#look-h'))?.focus({ preventScroll: true })
+  }
+  const album = item.kind === 'album'
+  const link = item.kind === 'movie' ? href.movie(item.id) : item.kind === 'show' ? href.show(item.id) : href.album(item.artistId, item.id)
+  const sub = item.kind === 'movie' ? [item.year, fmtBytes(item.versions[0].size)] : item.kind === 'show' ? [showLine(item)] : [item.artist, plural(item.tracks.length, 'track'), fmtDuration(item.dur)]
+  const book = album && item.unsure.includes('long')
+  return h('div', { class: 'row' },
+    h('div', { class: 'ficon ' + (album ? 'audio' : 'video') }, icon(album ? 'audio' : 'video')),
+    h('div', { class: 'rmain' },
+      h('a', { class: 'rt', href: link }, item.title),
+      h('div', { class: 'rs' }, ...sub.filter(Boolean).map(w => h('span', {}, w)), ...unsureWords(item).map(w => h('span', {}, w)))),
+    h('div', { class: 'ract' },
+      h('button', {
+        class: 'btn sec sm',
+        type: 'button',
+        data: { k: 'look-edit:' + k(item) },
+        'aria-label': (book ? 'file as an audiobook: ' : 'edit ') + item.title,
+        onclick: () => album ? identifyAudio(item.refs, book ? asBook(item) : albumFields(item), null, { stay: true, then: done }) : identifyGroup(item, done)
+      }, book ? 'it\u2019s a book' : 'edit'),
+      asIs(item) && h('button', { class: 'btn sec sm', type: 'button', data: { k: 'look-ok:' + k(item) }, 'aria-label': item.title + ' is fine as is', onclick: () => { lib.setOverrides(item.refs, asIs(item)); toast('Kept as it is'); done() } }, 'fine as is')))
+}
+
+// A film's title and year, or a show's name, for every file of it at once (a film in parts, a season pack).
+function identifyGroup (item, then) {
+  const movie = item.kind === 'movie'
+  const field = (label, name, value, attrs = {}) => h('label', { class: 'field' }, h('span', {}, label), h('input', { name, value: value ?? '', autocomplete: 'off', ...attrs }))
+  const num = v => v === '' || v == null || isNaN(+v) ? undefined : +v
+  const form = h('form', {
+    onsubmit: ev => {
+      ev.preventDefault()
+      const d = Object.fromEntries(new FormData(ev.target))
+      lib.setOverrides(item.refs, movie ? { type: 'movie', title: d.title.trim(), year: num(d.year) } : { type: 'episode', show: d.show.trim() })
+      close()
+      toast('Saved')
+      then?.()
+    }
+  },
+  h('div', { class: 'fields' }, movie
+    ? [field('title', 'title', item.title), field('year', 'year', item.year, { inputmode: 'numeric' })]
+    : field('show', 'show', item.title === UNKNOWN_SHOW ? '' : item.title)),
+  h('div', { class: 'foot' }, h('span', {}, 'For ' + plural(item.refs.length, 'file') + '.'), h('div', { class: 'ract' }, h('button', { class: 'btn sm', type: 'submit' }, 'save'))))
+  const close = modal(h('h3', {}, 'identify'), form)
 }
 
 function otherRow (o) {
@@ -1487,6 +1559,7 @@ function movieView (c, id) {
         mv.edition && h('p', { class: 'edition' }, mv.edition),
         h('p', { class: 'small' }, movieLine(mv)),
         mediaAbout('movie', mv),
+        ...movieState(mv),
         mv.about?.genres && h('p', { class: 'small' }, mv.about.genres.slice(0, 5).join(', ')),
         mv.about?.summary && h('p', { class: 'summary' }, mv.about.summary),
         h('div', { class: 'actions' },
@@ -1495,13 +1568,30 @@ function movieView (c, id) {
           remoteOnly(mv.refs) ? addButton(mv.refs) : [
             h('button', { class: 'btn sec', type: 'button', data: { k: 'share' }, onclick: () => openShare(first.h, first.i) }, [icon('share'), 'share']),
             h('button', { class: 'btn sec', type: 'button', data: { k: 'watched' }, onclick: () => setWatchedAll(allParts(mv), !mv.watched) }, mv.watched ? 'mark unwatched' : 'mark watched'),
-            h('button', { class: 'btn sec', type: 'button', data: { k: 'identify' }, onclick: () => identify(first) }, 'edit')]))),
+            h('button', { class: 'btn sec', type: 'button', data: { k: 'identify' }, onclick: () => identify(first, v.parts) }, 'edit')]))),
+    collectionNext(col, mv),
     mv.versions.length > 1 && section('versions', mv.versions.map((ver, n) => versionRow(ver, n))),
     mv.extras.length > 0 && section('extras', mv.extras.map(extraRow)),
     subs.length > 0 && h('section', { class: 'dsec' }, h('h2', {}, 'subtitles'),
       h('div', { class: 'chips' }, subs.map(s => h('span', { class: 'chip' + (s.loadable ? '' : ' off'), title: s.loadable ? null : 'This format cannot be shown in the browser' }, subLabel(s))))),
     sourceSection(mv.refs)
   ]
+}
+
+// Where the film was left, and in how many parts it comes: "resume 1:02:10 · 48 min left · 8 parts"
+function movieState (mv) {
+  const p = mv.progress
+  const line = resumeLine(p)
+  const n = mv.versions[0]?.parts.length || 0
+  const words = [line, n > 1 && plural(n, 'part')].filter(Boolean).join(' · ')
+  return [
+    words && h('p', { class: 'small' }, words),
+    line && p.d > 0 && h('div', { class: 'meter', 'aria-hidden': 'true' }, h('i', { style: { width: (Math.min(1, p.t / p.d) * 100).toFixed(1) + '%' } }))
+  ].filter(Boolean)
+}
+function collectionNext (col, mv) {
+  const next = col && col.movies[col.movies.indexOf(mv) + 1]
+  return next && col.movies.includes(mv) && h('p', { class: 'nextin' }, 'next in ' + col.name + ': ', h('a', { class: 'link', href: href.movie(next.id), data: { k: 'next-movie' } }, next.title), next.year ? ' · ' + next.year : '')
 }
 
 function versionRow (ver, n) {
@@ -1554,9 +1644,12 @@ function collectionView (c, id) {
 
 function showsView (c, query) {
   const st = listState('shows', query)
-  listNav('shows', st, {})
+  const look = needLookMedia(c, 'shows')
+  const tabs = st.tabs.filter(t => t === st.tab || t !== 'look' || look.length)
+  listNav('shows', { ...st, tabs, sorts: st.tab === 'look' ? [] : st.sorts }, { look: lookTab(look) })
+  if (st.tab === 'look') return lookList(look)
   const list = sortItems(filterItems(c.shows, { unwatched: st.tab === 'unwatched' }), st.sort)
-  return [heading(st.tab === 'unwatched' ? 'unwatched' : 'shows', list.length), list.length ? h('div', { class: 'grid' }, list.map(showTile)) : empty('No shows.'), mediaFooter()]
+  return [heading(st.tab === 'unwatched' ? 'unwatched' : 'shows', list.length), st.tab === 'all' && lookNote('shows', look), list.length ? h('div', { class: 'grid' }, list.map(showTile)) : empty('No shows.'), mediaFooter()]
 }
 
 function showView (c, id, season) {
@@ -1579,13 +1672,33 @@ function showView (c, id, season) {
         h('h1', { class: 'display' }, s.title),
         h('p', { class: 'small' }, showLine(s) + (s.counts.unwatched && !s.watched ? ` · ${s.counts.unwatched} unwatched` : '')),
         mediaAbout('show', s),
+        ...showState(s),
         h('div', { class: 'actions' },
           target && h('button', { class: 'btn', type: 'button', data: { k: 'play' }, onclick: () => playRef(target) }, [icon('play'), playLabel]),
           remoteOnly(s.refs) ? addButton(s.refs) : h('button', { class: 'btn sec', type: 'button', data: { k: 'watched' }, onclick: () => setWatchedAll(mine.flatMap(allParts), !seen) }, seen ? 'mark unwatched' : 'mark watched')))),
-    cur && section(seasonLabel(s, cur.n), cur.episodes.map(ep => episodeRow(s, ep))),
+    next && nextUp(s, next),
+    cur && seasonSection(s, cur),
     s.extras.length > 0 && section('extras', s.extras.map(extraRow)),
     sourceSection(s.refs)
   ]
+}
+
+// "4 of 10 watched" and its meter
+function showState (s) {
+  const line = watchedLine(s)
+  return line ? [h('p', { class: 'small' }, line), h('div', { class: 'meter', 'aria-hidden': 'true' }, h('i', { style: { width: (watchedShare(s) * 100).toFixed(1) + '%' } }))] : []
+}
+// The episode to watch next, above the seasons: it may be in a season not shown
+function nextUp (s, next) {
+  return h('section', { class: 'dsec nextup' }, h('h2', {}, next.next ? 'next up' : 'continue'), h('div', { class: 'list' }, episodeRow(s, next.item)))
+}
+function seasonSection (s, cur) {
+  const all = cur.episodes.every(ep => ep.watched)
+  const label = seasonLabel(s, cur.n)
+  return h('section', { class: 'dsec' },
+    h('div', { class: 'dsec-h' }, h('h2', {}, label),
+      h('button', { class: 'link', type: 'button', data: { k: 'season-w:' + cur.n }, onclick: () => setWatchedAll(cur.episodes.flatMap(allParts), !all) }, all ? 'mark ' + label.replace(/ · \d+$/, '') + ' unwatched' : 'mark ' + label.replace(/ · \d+$/, '') + ' watched')),
+    h('div', { class: 'list' }, cur.episodes.map(ep => episodeRow(s, ep))))
 }
 
 function episodeRow (s, ep) {
@@ -1614,13 +1727,16 @@ function episodeRow (s, ep) {
 
 function musicView (c, query) {
   const st = listState('music', query)
-  listNav('music', st, {})
+  const look = needLookMedia(c, 'music')
+  const tabs = st.tabs.filter(t => t === st.tab || t !== 'look' || look.length)
+  listNav('music', { ...st, tabs, sorts: st.tab === 'look' ? [] : st.sorts }, { look: lookTab(look) })
+  if (st.tab === 'look') return lookList(look)
   if (st.tab === 'albums') {
     const list = sortItems(c.albums, st.sort)
-    return [heading('albums', list.length), list.length ? h('div', { class: 'grid sq' }, list.map(al => albumTile(al))) : empty('No music.'), mediaFooter()]
+    return [heading('albums', list.length), lookNote('music', look), list.length ? h('div', { class: 'grid sq' }, list.map(al => albumTile(al))) : empty('No music.'), mediaFooter()]
   }
   const list = sortItems(c.artists, st.sort === 'year' ? 'title' : st.sort)
-  return [heading('artists', list.length), list.length ? h('div', { class: 'grid sq' }, list.map(artistTile)) : empty('No music.'), mediaFooter()]
+  return [heading('artists', list.length), lookNote('music', look), list.length ? h('div', { class: 'grid sq' }, list.map(artistTile)) : empty('No music.'), mediaFooter()]
 }
 
 function artistView (c, id) {
@@ -1630,9 +1746,13 @@ function artistView (c, id) {
     h('a', { class: 'back', href: href.list('music') }, icon('back'), ' music'),
     h('h1', { class: 'display' }, a.name),
     h('p', { class: 'small' }, plural(a.albums.length, 'album')),
-    h('div', { class: 'grid sq gap-top' }, a.albums.map(al => albumTile(al)))
+    h('div', { class: 'grid sq gap-top' }, a.albums.map(al => albumTile(al))),
+    ...appearsOn(a)
   ]
 }
+
+// compilations with a track of theirs
+const appearsOn = a => a.appearsOn?.length ? [h('section', { class: 'shelf' }, heading('appears on', a.appearsOn.length), h('div', { class: 'grid sq' }, a.appearsOn.map(al => albumTile(al))))] : []
 
 function albumView (c, id) {
   const al = find(c, 'album', id)
@@ -1650,8 +1770,9 @@ function albumView (c, id) {
           first && h('button', { class: 'btn', type: 'button', data: { k: 'play' }, onclick: () => playRef(first, { fromStart: true }) }, [icon('play'), 'play']),
           first && remoteOnly(al.refs) && addButton(al.refs),
           first && !remoteOnly(al.refs) && h('button', { class: 'btn sec', type: 'button', data: { k: 'share' }, onclick: () => openShare(first.h, null) }, [icon('share'), 'share']),
-          first && !remoteOnly(al.refs) && h('button', { class: 'btn sec', type: 'button', data: { k: 'identify' }, onclick: () => identifyAudio(al.refs, { type: 'track', title: al.title, author: al.artist }) }, 'edit')))),
-    ...al.discs.map(d => section(al.discs.length > 1 && 'disc ' + d.n, d.tracks.map(t => trackRow(al, t))))
+          first && !remoteOnly(al.refs) && h('button', { class: 'btn sec', type: 'button', data: { k: 'identify' }, onclick: () => identifyAudio(al.refs, albumFields(al)) }, 'edit')))),
+    ...al.discs.map(d => section(al.discs.length > 1 && discLabel(al, d), d.tracks.map(t => trackRow(al, t)))),
+    al.versions?.length > 1 && section('other versions', al.versions.slice(1).map(albumVersionRow))
   ]
 }
 
@@ -1660,9 +1781,19 @@ function trackRow (al, t) {
   return h('div', { class: 'row trk', data: { ref: key(t.ref.h, t.ref.i) } },
     h('span', { class: 'num' }, t.track ?? ''),
     h('div', { class: 'rmain' },
-      h('button', { class: 'rt', type: 'button', data: { k: 't:' + key(t.ref.h, t.ref.i) }, onclick: () => openFile(t.ref.h, t.ref.i) }, t.title),
+      h('button', { class: 'rt', type: 'button', title: 'Play from here', data: { k: 't:' + key(t.ref.h, t.ref.i) }, onclick: () => openFile(t.ref.h, t.ref.i) }, t.title),
       other && h('div', { class: 'rs' }, h('span', {}, other))),
     h('time', { class: 'dur' }, t.dur ? fmtTime(t.dur) : ''))
+}
+
+// Another recording of the album (a format, a torrent): playing it makes it the one the album shows.
+function albumVersionRow (v) {
+  const r = v.parts[0]
+  return h('div', { class: 'row' },
+    h('div', { class: 'ficon audio' }, icon('audio')),
+    h('div', { class: 'rmain' },
+      h('button', { class: 'rt', type: 'button', data: { k: 'av:' + key(r.h, r.i) }, onclick: () => openFile(r.h, r.i) }, albumVersionLine(v)),
+      h('div', { class: 'rs' }, h('span', {}, fmtBytes(v.size)), h('span', {}, lib.get(r.h)?.n || ''))))
 }
 
 /* ---- audiobooks ---- */
@@ -1675,7 +1806,7 @@ function booksView (c, query) {
   const grouped = st.tab === 'authors' || st.tab === 'series' || st.tab === 'look' // in order already: nothing to sort by
   listNav('audiobooks', { ...st, tabs, sorts: grouped ? [] : st.sorts }, { look: look.length ? 'needs a look · ' + look.length : 'needs a look' })
   if (st.tab === 'look') {
-    return [h('div', { class: 'sec-h' }, h('h2', { tabindex: '-1', id: 'look-h' }, 'needs a look'), look.length > 0 && h('span', { class: 'n' }, look.length)),
+    return [h('div', { class: 'sec-h' }, h('h2', { tabindex: '-1', id: 'look-h', data: { k: 'look-h' } }, 'needs a look'), look.length > 0 && h('span', { class: 'n' }, look.length)),
       look.length ? h('div', { class: 'rows' }, look.map((b, n) => lookRow(b, look[n + 1] || look[n - 1]))) : empty('Nothing needs a look.')]
   }
   if (!c.books.length) return [heading('audiobooks', 0), empty('No audiobooks.')]
@@ -1799,7 +1930,10 @@ function identifyAudio (refs, cur, book = null, { stay = false, then = null } = 
   const spreadRow = spread && h('label', { class: 'opt' }, spread,
     `if the author changes, also set it on ${pool === 1 ? 'the other book' : 'the ' + pool + ' other books'} from this torrent that had the same one`)
   if (spreadRow) box.append(spreadRow)
-  const sync = () => { box.hidden = type.value !== 'chapter' }
+  // music: the album's artist, name and year for every track (no artist or loose singles are fixed here)
+  const trackBox = h('div', { class: 'fields' },
+    field('artist', 'tArtist', cur.artist), field('album', 'tAlbum', cur.album), field('year', 'tYear', cur.type === 'track' ? cur.year : '', { inputmode: 'numeric' }))
+  const sync = () => { box.hidden = type.value !== 'chapter'; trackBox.hidden = type.value !== 'track' }
   type.addEventListener('change', sync)
   const num = v => v.trim() === '' || isNaN(+v) ? '' : +v
   const apply = ov => {
@@ -1822,10 +1956,10 @@ function identifyAudio (refs, cur, book = null, { stay = false, then = null } = 
       const d = Object.fromEntries(new FormData(ev.target))
       apply(d.type === 'chapter'
         ? { type: 'chapter', title: d.title.trim(), author: d.author.trim(), narrator: d.narrator.trim(), series: d.series.trim(), seriesIndex: num(d.seriesIndex), year: num(d.year) }
-        : { type: 'track' })
+        : trackOverride({ artist: d.tArtist, album: d.tAlbum, year: d.tYear }))
     }
   },
-  h('label', { class: 'field' }, h('span', {}, 'type'), type), box,
+  h('label', { class: 'field' }, h('span', {}, 'type'), type), trackBox, box,
   h('div', { class: 'foot' },
     h('span', {}, own ? 'Set by hand.' : 'Read from names and tags.'),
     h('div', { class: 'ract' },
@@ -1838,7 +1972,8 @@ function identifyAudio (refs, cur, book = null, { stay = false, then = null } = 
 /* ---- identify (manual match) ---- */
 
 const ID_TYPES = ['movie', 'episode', 'extra', 'other']
-function identify (ref) {
+// parts: a film's other parts, which a new title or year must follow so the film stays one
+function identify (ref, parts = null) {
   const e = lib.get(ref.h); const f = e?.files?.[ref.i]
   if (!f) return
   const m = f.m; const ov = e.ov?.[ref.i] || {}
@@ -1855,9 +1990,10 @@ function identify (ref) {
     onsubmit: ev => {
       ev.preventDefault()
       const d = Object.fromEntries(new FormData(ev.target))
-      lib.setOverride(ref.h, ref.i, d.type === 'movie'
+      const ov = d.type === 'movie'
         ? { type: d.type, title: d.title.trim(), year: num(d.year), edition: d.edition.trim() }
-        : d.type === 'episode' ? { type: d.type, show: d.show.trim(), season: num(d.season), episode: num(d.episode) } : { type: d.type })
+        : d.type === 'episode' ? { type: d.type, show: d.show.trim(), season: num(d.season), episode: num(d.episode) } : { type: d.type }
+      if (d.type === 'movie' && parts?.length > 1) lib.setOverrides(parts, ov); else lib.setOverride(ref.h, ref.i, ov)
       close()
       toast('Saved')
     }
@@ -2198,7 +2334,8 @@ function openTheater (hash, idx) {
       h('div', { class: 'ract' }, tv.prev, tv.next,
         ib('link', 'Share', () => openShare(hash, idx, tv.video && tv.video.currentTime > 5 ? tv.video.currentTime : 0)),
         ib('download', 'Download', () => saveFile(hash, idx)))),
-    tv.stage, tv.strip || null, h('footer', {},
+    // replaceChildren writes a null out as the text "null"
+    ...[tv.stage, tv.strip].filter(Boolean), h('footer', {},
       f.m.kind === 'video' && tv.fixBtn,
       tv.pluginBtns,
       tv.srcLine || null,
@@ -2410,6 +2547,61 @@ function step (d) {
   if (n) location.hash = href.torrent(n.h, n.i)
 }
 
+// The card when a video ends: the next episode or part plays after a short count (watching.js), unless
+// any key or press stops it or the autonext preference is off; the next film of a collection is only offered.
+function offerNext (mine) {
+  const next = upNext(cat(), { h: mine.hash, i: mine.idx })
+  if (tv !== mine) return
+  if (!next) {
+    // other videos (lectures, clips) go on to the torrent's next file, as they always did
+    const type = lib.get(mine.hash)?.files?.[mine.idx]?.m?.type
+    if (type !== 'movie' && type !== 'episode' && around(mine.hash, mine.idx).next) step(1)
+    return
+  }
+  mine.upnext = startCountdown(next, Date.now(), { auto: lib.pref('autonext') !== 0 })
+  clearInterval(mine.upTick)
+  mine.upTick = setInterval(() => drawUpNext(mine), 250)
+  drawUpNext(mine)
+  mine.upCard?.querySelector('.btn')?.focus({ preventScroll: true })
+}
+function drawUpNext (mine) {
+  const r = countdown(tv === mine ? mine.upnext : null, Date.now())
+  if (!r.show) { clearInterval(mine.upTick); mine.upCard?.remove(); mine.upCard = null; return }
+  if (r.fire) return playNext(mine)
+  const x = mine.upnext
+  const counting = r.left != null
+  const autoOn = lib.pref('autonext') !== 0
+  // built once and changed in place: a button rebuilt under the pointer loses the press that was on it
+  if (!mine.upCard) {
+    const card = mine.upCard = h('div', { class: 'upnext', role: 'group', 'aria-labelledby': 'upnext-line' },
+      h('p', { class: 'un-line', id: 'upnext-line' }),
+      h('p', { class: 'un-count', 'aria-hidden': 'true' }),
+      h('div', { class: 'actions' },
+        h('button', { class: 'btn sm', type: 'button', data: { k: 'upnext-play' }, onclick: () => playNext(mine) }, [icon('play'), 'play now']),
+        h('button', { class: 'btn sec sm un-stop', type: 'button', onclick: () => { mine.upnext = null; drawUpNext(mine); tv?.video?.focus?.() } })),
+      h('button', { class: 'link un-auto', type: 'button', onclick: () => { const on = lib.pref('autonext') !== 0; lib.setPref('autonext', on ? 0 : null); mine.upnext = { ...mine.upnext, auto: !on && !mine.upnext.cancelled }; drawUpNext(mine) } }))
+    mine.stage.append(card)
+  }
+  const card = mine.upCard
+  const set = (sel, text) => { const el = card.querySelector(sel); if (el.textContent !== text) el.textContent = text; return el }
+  set('.un-line', upNextLine(x.next))
+  set('.un-count', counting ? 'plays in ' + r.left + ' s' : '').hidden = !counting
+  set('.un-stop', counting ? 'cancel' : 'close')
+  set('.un-auto', autoOn ? 'don\u2019t play the next one by itself' : 'play the next one by itself').hidden = x.next.auto === false
+}
+function playNext (mine) {
+  const x = mine.upnext
+  mine.upnext = null
+  drawUpNext(mine)
+  if (x && tv === mine) location.hash = href.torrent(x.next.ref.h, x.next.ref.i)
+}
+// any key or press while the count runs stops it: whoever is there decides
+for (const type of ['keydown', 'pointerdown']) {
+  // a press on one of the card's buttons is its own decision (play now, cancel), not a stop; other keys there
+  // (focus starts on play now) still stop the count
+  theater.addEventListener(type, e => { if (tv?.upCard?.contains(e.target) && (type === 'pointerdown' || e.key === 'Enter' || e.key === ' ')) return; if (tv?.upnext && !tv.upnext.cancelled && tv.upnext.auto) { tv.upnext = cancelCountdown(tv.upnext); drawUpNext(tv) } }, true)
+}
+
 async function fillTheater (t, idx, kind) {
   if (!tv || tv.hash !== t.infoHash || tv.idx !== idx) openTheater(t.infoHash, idx)
   const f = t.files[idx]
@@ -2485,7 +2677,10 @@ async function fillTheater (t, idx, kind) {
     const e = lib.get(t.infoHash); const rec = e?.files?.[idx]
     if (rec) lib.learn(t.infoHash, idx, { dur: Math.round(v.duration), w: v.videoWidth, h: v.videoHeight, resolution: !rec.m.resolution && v.videoHeight ? v.videoHeight + 'p' : null })
     const k = key(t.infoHash, idx)
-    const at = startAt({ exact: S.exact.get(k), start: S.start.get(k), saved: e?.pos?.[idx]?.[0], duration: v.duration })
+    const p = e?.pos?.[idx]
+    // after a long time away, a few seconds before the place it was left (watching.js resumeAt)
+    const saved = p ? resumeAt(p[0], v.duration, Date.now() - (p[2] || 0) * 1000) : undefined
+    const at = startAt({ exact: S.exact.get(k), start: S.start.get(k), saved, duration: v.duration })
     if (at != null) v.currentTime = at
     S.start.delete(k); S.exact.delete(k)
   })
@@ -2494,7 +2689,8 @@ async function fillTheater (t, idx, kind) {
     if (!mine.saveAt || now - mine.saveAt > 5000) { mine.saveAt = now; lib.setProgress(t.infoHash, idx, v.currentTime, v.duration) }
     if (!mine.thumbed && v.currentTime > 3 && v.videoWidth) { mine.thumbed = true; captureThumb(t.infoHash, idx, v) }
   })
-  v.addEventListener('ended', () => { lib.setProgress(t.infoHash, idx, v.duration, v.duration); if (around(t.infoHash, idx).next) step(1) })
+  v.addEventListener('ended', () => { lib.setProgress(t.infoHash, idx, v.duration, v.duration); offerNext(mine) })
+  v.addEventListener('play', () => { if (mine.upnext) { mine.upnext = null; drawUpNext(mine) } })
   await engine.readyToStream().catch(() => {})
   if (tv !== mine) return
   v.src = url
@@ -5917,3 +6113,4 @@ if ('launchQueue' in window) {
 window.__mote = { S, lib, engine, sync, tv: () => tv, peek: peekStats }
 if (navigator.webdriver) window.__mote.PL = PL // the plugin host only for automated browser checks
 if (navigator.webdriver) window.__mote.sources = { list: librarySources, filter: setLibraryFilter, ask: askListing } // likewise
+if (navigator.webdriver) window.__mote.offerNext = () => tv && offerNext(tv) // the up-next card without a video that ends

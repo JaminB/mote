@@ -220,6 +220,8 @@ js/codec.js     magnet parsing + share-link codec            (tested)
 js/infer.js     media metadata from file paths                (tested)
 js/books.js     audiobooks: which audio is a book, author/series from names, one timeline over all
                 its files, chapters, progress, why a book may be filed wrongly (UNSURE) (tested)
+js/review.js    films, shows, albums: what needs a look, its words, fine as is, "it's a book" (tested)
+js/watching.js  films and shows: up next (part, episode, collection), the countdown, resuming a little earlier (tested)
 js/listening.js audiobooks: resuming a little earlier, sleep timer, way back after a jump, another device's newer place (tested)
 js/bookinfo.js  audiobook lookups at Open Library and Apple Books: matching, cleaning, queue, stored records (tested)
 js/mediainfo.js film, show and album lookups at Apple: matching (title + year, artist), pictures, queue, stored records (tested)
@@ -317,7 +319,7 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
 
 ## How to test things
 
-* **Pure modules** (`codec`, `infer`, `books`, `listening`, `bookinfo`, `mediainfo`, `tags`, `mp4`, `mkv`, `peek`, `library`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `nav`, `subtitles`, `keys`, `platform`, `onboard`, `stages`, `cache`, `remotes`, `sources`, `nearby`, `qr`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
+* **Pure modules** (`codec`, `infer`, `books`, `listening`, `review`, `watching`, `bookinfo`, `mediainfo`, `tags`, `mp4`, `mkv`, `peek`, `library`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `nav`, `subtitles`, `keys`, `platform`, `onboard`, `stages`, `cache`, `remotes`, `sources`, `nearby`, `qr`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
   the in-memory `localStorage` in `test/storage.js` (it can fail a write mid-commit) and an in-memory
   detail backend; `idb` against a fake IndexedDB; `sync` against a fake bridge that merges like the real one; `tags` runs against a fake file with a `stream({start,end})`, `mp4`/`mkv` against a `read(start, length)` over bytes built in the test. Every cap in `LIMITS` (peek.js), `TAG_LIMITS`, `MP4_LIMITS` and `PEEK_LIMITS` (mkv.js) has a test for the refusing case.
   Build binary fixtures in the test (see `test/tags.test.js`), do not commit sample media.
@@ -414,6 +416,21 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   the `chpl` box only (Nero style, `x.ch`): a file with only a QuickTime chapter track, or an MP3 with ID3 `CHAP`,
   shows none. `io.github.jaminb.audiobooks`, the plugin this replaced, is
   retired by id in `plugin-manifest.js`.
+* Films, shows and music (`naming.js`, `catalog.js`, `review.js`, `watching.js`): told apart by names and sizes
+  only; season packs, parts ("part 1 of 3"), anime specials and openings, trailers and site junk, box-set numbers
+  and disc folders follow rules tested on invented names. A film in parts, a film known only by size, a title
+  that keeps release words, a show named by the torrent or a pack folder, an album with no artist, loose singles
+  and very long files (maybe a book) go to **needs a look** (a tab in each view); **fine as is** stores a bare
+  `{ type }` override, nothing new, and the reasons are never stored. A show without a name gets no fine as is (it
+  needs one). An album's **edit** stores `artist`, `album` and `year` on a `track` override (optional keys, no
+  migration). "Part N" files are joined into one film only when they are not each film-sized (1 GB) and not in a
+  season folder; three-digit names in a season folder become episodes only when every video there agrees, from 01. One album in two formats is one album with
+  versions (the one last played, else lossless, else the biggest, is shown). Up next (the next part, the next
+  episode in the same torrent or resolution, specials only after specials) plays after a 10 s count that any key or
+  press stops; the next film of a collection is only offered. The views, the look lists, fine as is, the up-next
+  card and its count were run in headless Chrome at 1280 and 390 px with invented data and no bridge or peers:
+  the card was raised by hand (`__mote.offerNext`, automated browsers only), never by a video that really ended,
+  and never with the bridge, a phone or a TV remote.
 * Source definitions: the interpreter, the data-only install, search, shelves, open/add and the stored
   record were run in headless Chrome without the bridge; playback of a torrent found through a source
   was not run (no bridge). Archive results carry the Archive's two trackers (the definition's `trackers`

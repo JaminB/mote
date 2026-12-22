@@ -271,6 +271,7 @@ describe('entries and shelves', () => {
     expect(s[0].items.map(x => x.h)).toEqual(['b', 'a', 'i'])
     expect(s[4].items.map(x => x.h)).toEqual(['f', 'g'])
     expect(shelves([e('a', 'series', 1)]).map(x => x.id)).toEqual(['shows'])
+    expect(shelves([e('a', 'episode', 1)]).map(x => x.id)).toEqual(['shows'])
     expect(shelves([])).toEqual([])
   })
 })

@@ -97,7 +97,7 @@ function takePictures (merged, incoming) {
 
 /* ------------------------------------------------------------------ the plan */
 
-const BUCKET = { movie: 'movies', video: 'movies', series: 'shows', album: 'music', music: 'music', track: 'music', audiobook: 'audiobooks' }
+const BUCKET = { movie: 'movies', video: 'movies', series: 'shows', episode: 'shows', album: 'music', music: 'music', track: 'music', audiobook: 'audiobooks' }
 /** The catalog's kinds -> the five words of the summary. */
 export function kindCounts (kinds) {
   const out = { movies: 0, shows: 0, music: 0, audiobooks: 0, other: 0 }

@@ -203,7 +203,7 @@ export function entryOf (t, trackers = t.trackers || []) {
 }
 
 // cls.kind -> shelf, in display order (the codebase's audiobooks pivot gets its own shelf)
-const SHELF_OF = { movie: 'movies', video: 'movies', series: 'shows', album: 'music', music: 'music', track: 'music', audiobook: 'audiobooks' }
+const SHELF_OF = { movie: 'movies', video: 'movies', series: 'shows', episode: 'shows', album: 'music', music: 'music', track: 'music', audiobook: 'audiobooks' }
 export const SHELVES = ['movies', 'shows', 'music', 'audiobooks', 'other']
 
 /** Entries (with cls) in shelves, newest first; empty shelves left out. -> [{ id, items }] */

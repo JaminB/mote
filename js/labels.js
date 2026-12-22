@@ -1,7 +1,7 @@
 // Text for the catalog screens: metadata lines, episode and season labels, list state from the
 // route query. Pure, so the wording is tested and app.js only builds DOM around it.
-import { fmtDuration, fmtRemaining, plural } from './format.js'
-import { onDeck, SORTS } from './shelves.js'
+import { fmtDuration, fmtRemaining, fmtTime, plural } from './format.js'
+import { onDeck, SORTS, inProgress } from './shelves.js'
 import { slug } from './naming.js'
 import { UNKNOWN_AUTHOR } from './books.js'
 
@@ -52,11 +52,31 @@ export function episodeTitle (ep) {
   return ep.date || (ep.episodeEnd > ep.episode ? num : 'Episode ' + num)
 }
 
+// "season 2", "specials · 3" (how many, as specials are often few and easy to miss), "episodes", "2011"
 export function seasonLabel (show, n) {
-  if (show.absolute) return 'episodes'
+  const specials = () => join(['specials', show.seasons?.find(s => s.n === 0)?.episodes.length])
+  if (show.absolute) return n === 0 && show.seasons?.length > 1 ? specials() : 'episodes'
   if (show.dated) return String(n)
-  return n === 0 ? 'specials' : 'season ' + n
+  return n === 0 ? specials() : 'season ' + n
 }
+
+/** "3 of 10 watched"; '' before any is. Episodes that span two count twice, as in the show's line. */
+export function watchedLine (show) {
+  const n = show.counts.episodes - show.counts.unwatched
+  return n > 0 ? `${n} of ${show.counts.episodes} watched` : ''
+}
+export const watchedShare = show => show.counts.episodes ? (show.counts.episodes - show.counts.unwatched) / show.counts.episodes : 0
+
+/** A film's place: "resume 1:02:10 · 48 min left"; '' when there is none worth offering. */
+export function resumeLine (p) {
+  return inProgress(p) ? join(['resume ' + fmtTime(p.t), fmtRemaining(p.t, p.d)]) : ''
+}
+
+/** A disc's heading: "disc 2 · 41 min"; only the running time for an album of one disc. */
+export const discLabel = (al, d) => join([al.discs.length > 1 && 'disc ' + d.n, fmtDuration(d.dur)])
+
+/** Another recording of an album: "FLAC · 12 tracks · 43 min". */
+export const albumVersionLine = v => join([v.ext, plural(v.tracks.length, 'track'), fmtDuration(v.dur)])
 
 // "3 seasons · 24 episodes"; specials are not a season
 export function showLine (show) {
@@ -123,10 +143,10 @@ export const trackArtist = (t, al) => t.artist && slug(t.artist) !== slug(al.art
 // "en", "en forced", "es sdh", "unknown"
 export const subLabel = s => [s.lang || 'unknown', s.forced && 'forced', s.sdh && 'sdh'].filter(Boolean).join(' ')
 
-const TABS = {
-  movies: ['all', 'unwatched', 'collections', 'other'],
-  shows: ['all', 'unwatched'],
-  music: ['artists', 'albums'],
+export const TABS = {
+  movies: ['all', 'unwatched', 'collections', 'other', 'look'],
+  shows: ['all', 'unwatched', 'look'],
+  music: ['artists', 'albums', 'look'],
   audiobooks: ['all', 'authors', 'series', 'unfinished', 'look']
 }
 const VIEW_SORTS = {
@@ -137,10 +157,22 @@ const VIEW_SORTS = {
 }
 export const SORT_LABEL = { title: 'title', year: 'year', added: 'date added', played: 'last played' }
 
-// A list view's state from the route query: unknown values fall back to the first option.
-/** Why a book may be filed wrongly, one phrase per reason (books.js UNSURE), in that order. */
+/**
+ * Why an item may be filed wrongly, one phrase per reason, in that order: a book's (books.js UNSURE), a
+ * film's, show's or album's (review.js REASONS).
+ */
 export function unsureWords (b) {
+  const parts = b.versions?.[0]?.parts?.length
   const words = {
+    parts: () => parts > 1 ? `joined from ${parts} files named "part 1" to "part ${parts}"` : 'joined from files named as parts',
+    'size-only': () => 'called a film only because it is large: no year in its name',
+    noise: () => `title still holds release words: "${b.title}"`,
+    'unknown-show': () => 'no show name found',
+    'torrent-name': () => 'show name taken from the torrent\'s name',
+    'pack-folder': () => 'show and season taken from the folder\'s name',
+    'no-artist': () => 'no artist found',
+    singles: () => 'loose tracks with no album',
+    long: () => 'long files, many of them: may be an audiobook',
     'no-author': () => 'no author found',
     'author-neighbours': () => 'author taken from the books beside it',
     'author-folder': () => `author is a folder's name: "${b.author}"`,
@@ -152,6 +184,7 @@ export function unsureWords (b) {
   return (b.unsure || []).filter(k => words[k]).map(k => words[k]())
 }
 
+// A list view's state from the route query: unknown values fall back to the first option.
 export function listState (view, query = {}) {
   const tabs = TABS[view] || ['all']
   const sorts = VIEW_SORTS[view] || ['title']

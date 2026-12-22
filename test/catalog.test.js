@@ -330,3 +330,58 @@ describe('catalog: merged with other bridges’ lists (sources.js)', () => {
     expect(itemOrigin(b, m.origin).here).toBe(true)
   })
 })
+
+describe('catalog: album versions, doubts, appears on', () => {
+  const MB = 1024 ** 2
+  it('one album in MP3 and FLAC is one album of two versions, lossless shown until one is played', () => {
+    const mp3 = entry(['Ada Wren/Salt Roads (2015)/01 - Open.mp3', 'Ada Wren/Salt Roads (2015)/02 - Close.mp3', 'Ada Wren/Salt Roads (2015)/03 - Tide.mp3'])
+    const flac = entry(['Ada Wren - Salt Roads [FLAC]/01 - Open.flac', 'Ada Wren - Salt Roads [FLAC]/02 - Close.flac', 'Ada Wren - Salt Roads [FLAC]/03 - Tide.flac'])
+    let al = build([mp3, flac]).albums
+    expect(al).toHaveLength(1)
+    expect(al[0].versions.map(v => [v.ext, v.tracks.length])).toEqual([['FLAC', 3], ['MP3', 3]])
+    expect(al[0].tracks).toHaveLength(3)
+    expect(al[0].tracks.every(t => t.ref.h === flac.h)).toBe(true)
+    mp3.pos = { 1: [10, 200, 50] }
+    al = build([mp3, flac]).albums
+    expect(al[0].tracks.every(t => t.ref.h === mp3.h)).toBe(true)
+    expect(al[0].refs).toHaveLength(6)
+  })
+  it('two formats in one folder are two recordings only when each has several files', () => {
+    const both = build([entry(['A/B/01 - x.mp3', 'A/B/02 - y.mp3', 'A/B/01 - x.flac', 'A/B/02 - y.flac'])]).albums[0]
+    expect(both.versions).toHaveLength(2)
+    const bonus = build([entry(['A/B/01 - x.mp3', 'A/B/02 - y.mp3', 'A/B/03 - z.m4a'])]).albums[0]
+    expect(bonus.versions).toHaveLength(1)
+    expect(bonus.tracks).toHaveLength(3)
+  })
+  it('sums each disc\'s running time when every track\'s is known', () => {
+    const e = entry(['A/B/CD1/01 - x.mp3', 'A/B/CD1/02 - y.mp3', 'A/B/CD2/01 - z.mp3'], { x: { 0: { dur: 100 }, 1: { dur: 50 } } })
+    const al = build([e]).albums[0]
+    expect(al.discs.map(d => d.dur)).toEqual([150, undefined])
+  })
+  it('flags an album with no artist, loose singles, and many long files', () => {
+    expect(build([entry(['Salt Roads/01 - Open.mp3'])]).albums[0].unsure).toEqual(['no-artist'])
+    expect(build([entry(['Open.mp3'])]).albums[0].unsure).toEqual(['no-artist', 'singles'])
+    const rock = Object.fromEntries(Array.from({ length: 31 }, (_, n) => [n, { genre: 'Rock' }])) // a music genre keeps it from books.js
+    const long = entry(Array.from({ length: 31 }, (_, n) => [`Ada Wren/The Long Road/${String(n + 1).padStart(2, '0')} - Track.mp3`, 20 * MB]), { x: rock })
+    expect(build([long]).albums[0].unsure).toEqual(['long'])
+    const hours = entry(['Ada Wren/Hours/01 - a.mp3'], { x: { 0: { dur: 6 * 3600, genre: 'Rock' } } })
+    expect(build([hours]).albums[0].unsure).toEqual(['long'])
+    const said = entry(['Salt Roads/01 - Open.mp3'], { ov: { 0: { type: 'track' } } })
+    expect(build([said]).albums[0].unsure).toEqual([])
+  })
+  it('films and shows carry what the indexer doubted, until any file of them is edited', () => {
+    const cat = build([entry([1, 2].map(n => [`Glass Hours 1926/Glass Hours part ${n}.avi`, 300 * MB])), entry(['Season 2/02.mkv'], { n: 'Night Harbor' })])
+    expect(cat.movies[0].unsure).toEqual(['parts'])
+    expect(cat.shows[0].unsure).toEqual(['torrent-name'])
+    const ok = build([entry(['Season 2/02.mkv'], { n: 'Night Harbor', ov: { 0: { type: 'episode' } } })])
+    expect(ok.shows[0]).toMatchObject({ title: 'Night Harbor', unsure: [] })
+  })
+  it('a compilation appears on the page of each artist with albums of their own', () => {
+    const own = entry(['Ada Wren/Salt Roads/01 - Open.mp3'])
+    const va = entry(['VA - Harbor Lights/01 - Ada Wren - Tide.mp3', 'VA - Harbor Lights/02 - Glass Hours - Dawn.mp3'])
+    const cat = build([own, va])
+    const ada = find(cat, 'artist', 'ada-wren')
+    expect(ada.appearsOn.map(a => a.title)).toEqual(['Harbor Lights'])
+    expect(find(cat, 'artist', 'various-artists').appearsOn).toEqual([])
+  })
+})

@@ -1,8 +1,9 @@
 import { describe, it, expect } from 'vitest'
 import {
   identify, identifyAll, resolve, applyOverride, subtitleInfo, subtitlesFor, artworkFor, slug, sortTitle,
-  EXTRA_SUFFIXES, EXTRA_FOLDERS, MOVIE_MIN_BYTES, MOVIE_MIN_SECONDS, hintsUndecodableAudio
+  EXTRA_SUFFIXES, EXTRA_FOLDERS, MOVIE_MIN_BYTES, MOVIE_MIN_SECONDS, hintsUndecodableAudio, packOf, discNo, albumFolder
 } from '../js/naming.js'
+import { markBooks } from '../js/books.js'
 
 const GB = 1024 ** 3
 const MB = 1024 ** 2
@@ -384,5 +385,274 @@ describe('hintsUndecodableAudio', () => {
     expect(hintsUndecodableAudio('Show.DTS.Pack/Episode.AAC.mkv')).toBe(false)
     expect(hintsUndecodableAudio('Show.AAC.Pack/Episode.DTS.mkv')).toBe(true)
     expect(hintsUndecodableAudio(undefined)).toBe(false)
+  })
+})
+
+describe('packs and season folders', () => {
+  it('reads a chain of episodes of any length', () => {
+    expect(identify('Night.Harbor.S02E05E06E07.mkv')).toMatchObject({ type: 'episode', show: 'Night Harbor', season: 2, episode: 5, episodeEnd: 7, label: 'Night Harbor · S02E05-E07' })
+    expect(identify('Night.Harbor.S02E05-E06-E07.mkv')).toMatchObject({ episode: 5, episodeEnd: 7 })
+    expect(identify('Night.Harbor.S02E05.720p.mkv').episodeEnd).toBeUndefined()
+  })
+  it('takes the show and season from a pack\'s own folder', () => {
+    const d = 'Night.Harbor.S03.1080p.WEB-DL-GRP/'
+    const ms = all([d + 'E01.mkv', d + 'Episode 3 - Fog.mkv', d + '04.mkv'])
+    expect(ms.map(m => [m.type, m.show, m.season, m.episode])).toEqual([['episode', 'Night Harbor', 3, 1], ['episode', 'Night Harbor', 3, 3], ['episode', 'Night Harbor', 3, 4]])
+    expect(ms[1].epTitle).toBe('Fog')
+    expect(ms[0].unsure).toEqual(['pack-folder'])
+    expect(all(['Night Harbor Season 2 Complete/E02.mkv'])[0]).toMatchObject({ show: 'Night Harbor', season: 2, episode: 2 })
+  })
+  it('a bare year right before the season token is the show\'s year; a name that is only a year is a title', () => {
+    expect(all(['Night Harbor 2019 Season 1/E01.mkv'])[0]).toMatchObject({ show: 'Night Harbor', showYear: 2019, season: 1 })
+    expect(identify('Night Harbor 2019 Season 1 1080p/Night.Harbor.S01E02.mkv')).toMatchObject({ show: 'Night Harbor', showYear: 2019 })
+    expect(identify('Night.Harbor.(2019).S01.720p/S01E02.mkv')).toMatchObject({ show: 'Night Harbor', showYear: 2019 })
+    expect(all(['1923 Season 1/E01.mkv'])[0]).toMatchObject({ show: '1923' })
+    expect(all(['1923 Season 1/E01.mkv'])[0].showYear).toBeUndefined()
+    expect(all(['1923/Season 1/E01.mkv'])[0]).toMatchObject({ show: '1923', season: 1 })
+    expect(packOf('Season 2')).toBeNull()
+    expect(packOf('Night.Harbor.S01E02.720p')).toBeNull()
+    expect(packOf('S1MPLE Mix')).toBeNull()
+  })
+  it('three digits that begin with the season folder\'s number, when siblings agree', () => {
+    const ms = all(['Night Harbor/Season 2/Night Harbor 201.mkv', 'Night Harbor/Season 2/Night Harbor 202.mkv'])
+    expect(ms.map(m => [m.type, m.show, m.season, m.episode])).toEqual([['episode', 'Night Harbor', 2, 1], ['episode', 'Night Harbor', 2, 2]])
+    expect(all(['Night Harbor/Season 2/201.mkv', 'Night Harbor/Season 2/202.mkv'])[0]).toMatchObject({ show: 'Night Harbor', episode: 1 })
+    // one file proves nothing; another season's digits are no such numbers
+    expect(all(['Night Harbor/Season 2/Night Harbor 201.mkv'])[0].type).not.toBe('episode')
+    expect(all(['Night Harbor/Season 2/Room 301.mkv', 'Night Harbor/Season 2/Room 302.mkv']).map(m => m.type)).not.toContain('episode')
+  })
+  it('films are no packs', () => {
+    expect(identify('Blade.Runner.2049.2017.1080p.mkv')).toMatchObject({ type: 'movie', title: 'Blade Runner 2049', year: 2017 })
+    expect(identify('S.W.A.T. 2017/S.W.A.T. 2017.mkv', GB)).toMatchObject({ type: 'movie', year: 2017 })
+    expect(all(['Films/Apollo 13 (1995).mkv'])[0]).toMatchObject({ type: 'movie', title: 'Apollo 13', year: 1995 })
+  })
+})
+
+describe('parts, anime leftovers, junk, box-set numbers', () => {
+  const MB275 = 275 * MB
+  it('stacks "part N" files of one undated name into one film, its year from the folder', () => {
+    const ms = all([1, 2, 3].map(n => [`Glass Hours 1926/Glass Hours part ${n}.avi`, MB275]))
+    expect(ms.map(m => [m.type, m.title, m.year, m.part])).toEqual([1, 2, 3].map(n => ['movie', 'Glass Hours', 1926, n]))
+    expect(new Set(ms.map(m => m.stack)).size).toBe(1)
+    expect(ms[0].unsure).toEqual(['parts'])
+    expect(all([1, 2].map(n => [`Night Ferry (1921) - film/Night Ferry - part ${n} of 2.mp4`, MB275]))[0]).toMatchObject({ type: 'movie', title: 'Night Ferry', year: 1921, part: 1 })
+  })
+  it('not a lone part, a gap, a wrong count, or dated names', () => {
+    expect(all(['Night Ferry Part 2 (2011).mkv'])[0].part).toBeUndefined()
+    expect(all([['X/Glass Hours part 1.avi', MB275], ['X/Glass Hours part 3.avi', MB275]]).map(m => m.part)).toEqual([undefined, undefined])
+    expect(all([['X/A part 1 of 3.avi', MB275], ['X/A part 2 of 3.avi', MB275]]).map(m => m.part)).toEqual([undefined, undefined])
+    expect(all([['X/A part 1 (1921).avi', GB], ['X/A part 2 (1921).avi', GB]]).every(m => m.unsure === undefined)).toBe(true)
+  })
+  it('anime: no stray bracket, openings beside episodes are extras, .5 is a special, "S2 - 03" is season 2', () => {
+    const n = s => `[Grp] Hoshi no Uta ${s} [1080p].mkv`
+    const ms = all([[n('- 01'), GB], [n('- 02'), GB], [n('- NCOP'), 80 * MB], [n('- NCED 2'), 80 * MB], [n('- 12.5'), GB], [n('S2 - 03'), GB], [n('S2 - 04'), GB]])
+    expect(ms[2]).toMatchObject({ type: 'extra', extra: 'other', extraTitle: 'NCOP', ownerIdx: 0, label: 'NCOP' })
+    expect(ms[3].extraTitle).toBe('NCED 2')
+    expect(ms[4]).toMatchObject({ type: 'episode', season: 0, episode: 12.5, show: 'Hoshi no Uta' })
+    expect(ms[5]).toMatchObject({ type: 'episode', season: 2, episode: 3, show: 'Hoshi no Uta' })
+    expect(ms[5].abs).toBeUndefined()
+    expect(identify(n('- NCOP')).title).toBe('Hoshi No Uta - NCOP')
+    // an opening with no episodes beside it stays what it was
+    expect(all([[n('- NCOP'), 80 * MB], ['Other (2001).mkv', GB]])[0].type).toBe('other')
+  })
+  it('a loose trailer and a release site\'s advert beside a film', () => {
+    const ms = all([['First Light (1925)/First Light (1925).mkv', GB], ['First Light (1925)/Trailer.mp4', 30 * MB], ['First Light (1925)/RARBG.com.mp4', MB]])
+    expect(ms[1]).toMatchObject({ type: 'extra', extra: 'trailer', ownerIdx: 0 })
+    expect(ms[2]).toMatchObject({ type: 'other', sample: true })
+    expect(all([['The Trailer Park (2001).mkv', GB]])[0]).toMatchObject({ type: 'movie', title: 'The Trailer Park' })
+    expect(all([['Trailer.mp4', 30 * MB]])[0].type).toBe('movie') // alone, it is the torrent's video
+  })
+  it('drops box-set numbers only when every dated film there has one', () => {
+    expect(all(['Trilogy/1 - First Light (1931).mkv', 'Trilogy/2 - Second Light (1932).mkv']).map(m => [m.title, m.label])).toEqual([['First Light', 'First Light (1931)'], ['Second Light', 'Second Light (1932)']])
+    expect(all(['Trilogy/1 - First Light (1931).mkv', 'Trilogy/Second Light (1932).mkv'])[0].title).toBe('1 - First Light')
+    expect(all(['12 Angry Men (1957).mkv', '13 Hours (2016).mkv']).map(m => m.title)).toEqual(['12 Angry Men', '13 Hours'])
+  })
+  it('short undated videos among songs are music videos; a film beside its own theme stays the film', () => {
+    const d = 'Ada Wren - Salt Roads/'
+    const ms = all([[d + '01 - Harbor.mp3', 9 * MB], [d + '02 - Tide.mp3', 9 * MB], [d + 'Harbor (Official Video).mp4', 90 * MB], [d + 'Tide (Live).mp4', 90 * MB]])
+    expect(ms.slice(2).map(m => m.type)).toEqual(['other', 'other'])
+    expect(all([['Glass Hours/Glass Hours.mp4', 200 * MB], ['Glass Hours/Glass Hours - Theme.mp3', 8 * MB]])[0].type).toBe('movie')
+    expect(all([['Glass Hours/Glass Hours.mp4', 200 * MB], ['Glass Hours/01 - Theme.mp3', 8 * MB], ['Glass Hours/02 - End.mp3', 8 * MB]])[0].type).toBe('movie')
+  })
+  it('doubts a film that is one only by size among other videos, or whose title keeps release words', () => {
+    const ms = all([['X/Long One.mkv', 2 * GB], ['X/Long Two.mkv', 2 * GB]])
+    expect(ms.map(m => m.unsure)).toEqual([['size-only'], ['size-only']])
+    expect(all([['Long One.mkv', 2 * GB]])[0].unsure).toBeUndefined()
+    expect(all([['1080p First Light (1925).mkv', GB]])[0].unsure).toEqual(['noise'])
+  })
+  it('doubts a show named after the torrent, or with no name at all', () => {
+    expect(all(['Season 2/02.mkv'], 'Night Harbor')[0].unsure).toEqual(['torrent-name'])
+    expect(all(['Season 2/02.mkv'])[0].unsure).toEqual(['unknown-show'])
+  })
+})
+
+describe('music names', () => {
+  const MB9 = 9 * MB
+  it('scene folders and files', () => {
+    const d = 'Ada_Wren-Paper_Lanterns-WEB-2019-GRP/'
+    const ms = all([[d + '01-ada_wren-first_light.mp3', MB9], [d + '02-ada_wren-second_tide.mp3', MB9]])
+    expect(ms[0]).toMatchObject({ artist: 'Ada Wren', albumArtist: 'Ada Wren', album: 'Paper Lanterns', year: 2019, track: 1, title: 'First Light' })
+    expect(identify('Ada_Wren-Paper_Lanterns-2019-GRP/03-tide.mp3')).toMatchObject({ album: 'Paper Lanterns', track: 3, title: 'Tide' })
+  })
+  it('the year in an album folder is read and dropped', () => {
+    expect(identify('Ada Wren - 2019 - Paper Lanterns [FLAC]/01 - First Light.flac')).toMatchObject({ artist: 'Ada Wren', album: 'Paper Lanterns', year: 2019, track: 1 })
+    for (const f of ['2015 - Salt Roads', '(2015) Salt Roads', '[2015] Salt Roads']) {
+      expect(identify(`Ada Wren/${f}/01 - Open.mp3`)).toMatchObject({ artist: 'Ada Wren', album: 'Salt Roads', year: 2015 })
+    }
+    expect(identify('Ada Wren/1989/01 - Open.mp3')).toMatchObject({ album: '1989', year: 1989 })
+  })
+  it('a discography folder is not the artist; its "X - Discography" names one', () => {
+    const d = 'Ada Wren - Discography (2015-2021) [MP3 320]/2015 - Salt Roads/'
+    const ms = all([[d + '1-01 Open.mp3', MB9], [d + '1-02 Close.mp3', MB9], [d + '2-01 Again.mp3', MB9]])
+    expect(ms.map(m => [m.artist, m.album, m.year, m.disc, m.track, m.title])).toEqual([
+      ['Ada Wren', 'Salt Roads', 2015, 1, 1, 'Open'], ['Ada Wren', 'Salt Roads', 2015, 1, 2, 'Close'], ['Ada Wren', 'Salt Roads', 2015, 2, 1, 'Again']])
+    expect(identify('Ada Wren/Discography/Salt Roads/01 - Open.mp3')).toMatchObject({ artist: 'Ada Wren', album: 'Salt Roads' })
+    expect(identify('Music/[FLAC]/Salt Roads/01 - Open.mp3')).toMatchObject({ artist: 'Music', album: 'Salt Roads' })
+    expect(identify('Complete/Salt Roads/01 - Open.mp3')).toMatchObject({ artist: 'Complete' }) // a band may be called that
+    // one "1-01" file proves nothing
+    expect(all([['Ada Wren/Salt Roads/1-01 Open.mp3', MB9]])[0].track).toBeUndefined()
+  })
+  it('disc folders with names, and a bonus disc after the last', () => {
+    const ms = all([['Glass Hours/Disc 1 - Morning/01 - Dawn.mp3', MB9], ['Glass Hours/Disc Two/01 - Dusk.mp3', MB9], ['Glass Hours/Bonus Disc/01 - Extra.mp3', MB9]])
+    expect(ms.map(m => [m.album, m.disc])).toEqual([['Glass Hours', 1], ['Glass Hours', 2], ['Glass Hours', 3]])
+    expect(ms[2].bonusDisc).toBeUndefined()
+    expect(discNo('CD 2')).toBe(2)
+    expect(discNo('D03')).toBe(3)
+    expect(discNo('Disk One')).toBe(1)
+    expect(discNo('Morning')).toBeNull()
+  })
+  it('loose files take their album from the torrent\'s name', () => {
+    const ms = all([['01 - Harbor.mp3', MB9], ['02 - Harbor - Reprise.mp3', MB9]], 'Ada Wren - Salt Roads (2015)')
+    expect(ms.map(m => [m.artist, m.album, m.year, m.title])).toEqual([['Ada Wren', 'Salt Roads', 2015, 'Harbor'], ['Ada Wren', 'Salt Roads', 2015, 'Harbor - Reprise']])
+    expect(all([['01 - Harbor.mp3', MB9]], '01 - Harbor.mp3')[0].album).toBe('[Singles]') // a one-file torrent is named after the file
+  })
+  it('keeps "feat." and other dots in spaced names', () => {
+    expect(identify('Ada Wren - Salt Roads/03 - Tide feat. Glass Hours.mp3').title).toBe('Tide feat. Glass Hours')
+    expect(identify('Ada.Wren.-.Salt.Roads/03.Tide.mp3').title).toBe('Tide')
+  })
+  it('albumFolder', () => {
+    expect(albumFolder('Ada Wren - Paper Lanterns (2019)')).toMatchObject({ artist: 'Ada Wren', album: 'Paper Lanterns', whole: 'Ada Wren - Paper Lanterns', year: 2019 })
+    expect(albumFolder('(2015)')).toMatchObject({ album: '(2015)', year: 2015 })
+  })
+  it('a book folder with CD folders is still a book', () => {
+    const files = [1, 2].map(n => ({ p: `Ada Wren - The Long Road (Unabridged)/CD ${n}/01 - Track.mp3`, l: 40 * MB }))
+    const ms = identifyAll(files, 'x')
+    files.forEach((f, i) => { f.m = ms[i] })
+    markBooks(files, { name: 'x' })
+    expect(files.map(f => f.m.type)).toEqual(['chapter', 'chapter'])
+  })
+})
+
+describe('overrides settle doubts', () => {
+  it('a bare type changes nothing else, and clears the reasons', () => {
+    const [mv] = all([['X/Long One.mkv', 2 * GB], ['X/Long Two.mkv', 2 * GB]])
+    expect(applyOverride(mv, { type: 'movie' })).toMatchObject({ type: 'movie', title: mv.title, label: mv.label, override: true })
+    expect(applyOverride(mv, { type: 'movie' }).unsure).toBeUndefined()
+    const [ep] = all(['Season 2/02.mkv'], 'Night Harbor')
+    expect(applyOverride(ep, { type: 'episode' })).toMatchObject({ show: 'Night Harbor', season: 2, episode: 2, label: ep.label })
+    expect(applyOverride(ep, { type: 'episode' }).unsure).toBeUndefined()
+    const tr = identify('Ada Wren/Salt Roads/01 - Open.mp3')
+    expect(applyOverride(tr, { type: 'track' })).toMatchObject({ title: 'Open', track: 1, album: 'Salt Roads', artist: 'Ada Wren' })
+  })
+})
+
+describe('review of #37: regressions', () => {
+  const pad3 = n => String(n).padStart(3, '0')
+  it('a zero-padded run in a season folder stays absolute; 101-120 beside 001-099 never become S1E1-E20', () => {
+    const ms = all(Array.from({ length: 120 }, (_, i) => [`Hoshi no Uta/Season 1/${pad3(i + 1)}.mkv`, 300 * MB]))
+    expect(new Set(ms.map(m => m.season + '~' + m.episode)).size).toBe(120)
+    expect(ms[100]).toMatchObject({ season: 1, episode: 101 })
+    const named = all(Array.from({ length: 120 }, (_, i) => [`Hoshi no Uta/Season 1/Hoshi no Uta ${pad3(i + 1)}.mkv`, 300 * MB]))
+    expect(named.filter(m => m.episode >= 1 && m.episode <= 20 && m.season === 1).length).toBeLessThanOrEqual(20)
+    expect(named.some((m, i) => i >= 100 && m.episode === i - 99)).toBe(false)
+  })
+  it('three digits become season and episode only when every video agrees, from 01, onto no episode already there', () => {
+    expect(all(Array.from({ length: 22 }, (_, i) => [`Night Harbor/Season 2/${201 + i}.mkv`, 300 * MB])).map(m => m.episode)).toEqual(Array.from({ length: 22 }, (_, i) => i + 1))
+    expect(all([['Room Show/Season 1/Room 101.mkv', 400 * MB], ['Room Show/Season 1/Room 237.mkv', 400 * MB]]).map(m => m.episode)).not.toEqual([1, 37])
+    const mixed = all([['X/Season 1/101.mkv', 300 * MB], ['X/Season 1/102.mkv', 300 * MB], ['X/Season 1/Night Harbor S01E03.mkv', 300 * MB]])
+    expect(mixed.map(m => m.episode)).toEqual([101, 102, 3])
+    const late = all([['X/Season 1/105.mkv', 300 * MB], ['X/Season 1/106.mkv', 300 * MB]])
+    expect(late.map(m => m.episode)).toEqual([105, 106])
+    const clash = all([['X/Season 1/101.mkv', 300 * MB], ['X/Season 1/102.mkv', 300 * MB], ['X/Extras 1/Night Harbor S01E01.mkv', 300 * MB]])
+    expect(clash.slice(0, 2).map(m => m.episode)).toEqual([101, 102])
+  })
+  it('fine as is on an episode without a show keeps it without one', () => {
+    const [a, b] = all(['Season 2/01.mkv', 'Season 2/02.mkv'])
+    expect(a.show).toBeUndefined()
+    for (const m of [a, b]) {
+      const r = applyOverride(m, { type: 'episode' })
+      expect(r.show).toBeUndefined()
+      expect(r.label).toMatch(/^Unknown show/)
+    }
+    expect(applyOverride(all([['Glass Hours.mkv', GB]])[0], { type: 'episode' }).show).toBe('Glass Hours') // a film made an episode
+  })
+  it('films that only share "Part N" are not joined; a film in eight parts still is', () => {
+    const big = all([['Saga/Glass Hours Part 1.mkv', 3 * GB], ['Saga/Glass Hours Part 2.mkv', 3 * GB]])
+    expect(big.map(m => m.part)).toEqual([undefined, undefined])
+    const mini = all([1, 2, 3].map(n => [`Night Ferry/Night Ferry Part ${n}.mkv`, GB]))
+    expect(mini.every(m => m.part == null)).toBe(true)
+    const season = all([1, 2].map(n => [`Mini/Season 1/Mini Part ${n}.mkv`, GB]))
+    expect(season.every(m => m.part == null)).toBe(true)
+    const eight = all(Array.from({ length: 8 }, (_, i) => [`Paper Lanterns 1924/Paper Lanterns part ${i + 1}.avi`, 275 * MB]))
+    expect(eight.map(m => [m.type, m.title, m.year, m.part])).toEqual(Array.from({ length: 8 }, (_, i) => ['movie', 'Paper Lanterns', 1924, i + 1]))
+    expect(new Set(eight.map(m => m.stack)).size).toBe(1)
+  })
+  it('a part given another title leaves the film; parts renamed together stay one film', () => {
+    const [a, b] = all([1, 2].map(n => [`GH/Glass Hours part ${n}.avi`, 300 * MB]))
+    const lone = applyOverride(a, { type: 'movie', title: 'Glass Hours Again' })
+    expect(lone.stack).not.toBe(b.stack)
+    const both = [a, b].map(m => applyOverride(m, { type: 'movie', title: 'Glass Hours Again', year: 1926 }))
+    expect(both[0].stack).toBe(both[1].stack)
+    expect(both.map(m => m.part)).toEqual([1, 2])
+    expect(applyOverride(a, { type: 'movie', year: 1926 }).stack).toBe(a.stack)
+  })
+  it('disc folders count only at the end of the path, and "Part 2" is no disc', () => {
+    expect(all(['D12/Paper Lanterns/01 - Intro.mp3'])[0]).toMatchObject({ artist: 'D12', album: 'Paper Lanterns' })
+    expect(all(['D12/Paper Lanterns/01 - Intro.mp3'])[0].disc).toBeUndefined()
+    expect(all(['Ada Wren/Part 2/01 - Intro.mp3'])[0]).toMatchObject({ artist: 'Ada Wren', album: 'Part 2' })
+    expect(all(['Ada Wren/Salt Roads/CD 2/01 - Intro.mp3'])[0]).toMatchObject({ artist: 'Ada Wren', album: 'Salt Roads', disc: 2 })
+    expect(all(['Ada Wren/Salt Roads/FLAC/01 - Intro.flac'])[0]).toMatchObject({ artist: 'Ada Wren', album: 'Salt Roads' })
+    expect(discNo('Part 2')).toBeNull()
+    expect(discNo('Side 1')).toBeNull()
+  })
+  it('a hyphenated scene artist splits where the tracks say, else keeps numbers and letters, else is not guessed', () => {
+    const t = all(['Abc-123-Paper_Lanterns-CD-1999-GRP/01-abc-123-open_sea.mp3', 'Abc-123-Paper_Lanterns-CD-1999-GRP/02-abc-123-low_tide.mp3'])
+    expect(t[0]).toMatchObject({ artist: 'Abc-123', album: 'Paper Lanterns', year: 1999, title: 'Open Sea', track: 1 })
+    expect(albumFolder('Xy-Z-Salt_Roads-2001-GRP')).toMatchObject({ artist: 'Xy-Z', album: 'Salt Roads', year: 2001 })
+    expect(albumFolder('Ada_Wren-Paper_Lanterns-WEB-2019-GRP')).toMatchObject({ artist: 'Ada Wren', album: 'Paper Lanterns' })
+    expect(albumFolder('Glass_Hours-Night-Ferry-WEB-2019-GRP').artist).toBeUndefined() // two ways to read it
+    expect(albumFolder('Glass_Hours-Night-Ferry-WEB-2019-GRP', '01-glass_hours-dawn')).toMatchObject({ artist: 'Glass Hours', album: 'Night - Ferry' })
+    expect(albumFolder('Glass_Hours-Night-Ferry-WEB-2019-GRP', '01-glass_hours-night-ferry-dawn').artist).toBeUndefined() // the track says no more
+  })
+  it('a dash in a scene track name is a title unless the folder\'s files repeat it or it is the folder\'s artist', () => {
+    expect(all(['Ada Wren - Salt Roads/01-Hello-Goodbye.mp3'])[0]).toMatchObject({ artist: 'Ada Wren', title: 'Hello - Goodbye' })
+    const rep = all(['Salt Roads/01-ada_wren-open.mp3', 'Salt Roads/02-ada_wren-close.mp3'])
+    expect(rep.map(m => [m.artist, m.title])).toEqual([['Ada Wren', 'Open'], ['Ada Wren', 'Close']])
+    const mixed = all(['Salt Roads/01-hello-goodbye.mp3', 'Salt Roads/02-open-sea.mp3'])
+    expect(mixed.map(m => m.title)).toEqual(['Hello - Goodbye', 'Open - Sea'])
+    expect(mixed[0].sceneSplit).toBeUndefined()
+    const va = all(['VA - Harbor Lights/01-ada_wren-open.mp3', 'VA - Harbor Lights/02-glass_hours-dawn.mp3'])
+    expect(va.map(m => m.artist)).toEqual(['Ada Wren', 'Glass Hours'])
+  })
+  it('a band named like a wrapper keeps its name', () => {
+    for (const band of ['The Singles', 'Collection', 'Complete', 'Albums']) expect(all([`${band}/Salt Roads/01 - Open.mp3`])[0].artist).toBe(band)
+    expect(all(['Ada Wren/Albums/Salt Roads/01 - Open.mp3'])[0].artist).toBe('Ada Wren')
+    expect(all(['Ada Wren - Complete Collection (2015-2021)/Salt Roads/01 - Open.mp3'])[0].artist).toBe('Ada Wren')
+    expect(all(['Ada Wren/Complete Albums [FLAC]/Salt Roads/01 - Open.flac'])[0].artist).toBe('Ada Wren')
+  })
+  it('"- 1.0", "- 2.0" are films\' versions, not episodes; "- 12.5" beside episodes is still a special', () => {
+    const v = all([1, 2, 3].map(n => [`Rebuild/Hoshi no Uta - ${n}.0.mkv`, 3 * GB]))
+    expect(v.every(m => m.type !== 'episode')).toBe(true)
+    const sp = all(['Hoshi no Uta - 12.mkv', 'Hoshi no Uta - 13.mkv', 'Hoshi no Uta - 12.5.mkv'].map(p => [p, 300 * MB]))
+    expect(sp[2]).toMatchObject({ season: 0, episode: 12.5 })
+  })
+  it('a bonus disc beside a disc-less album is the second disc', () => {
+    const ms = all(['Ada Wren/Salt Roads/01 - Open.mp3', 'Ada Wren/Salt Roads/02 - Close.mp3', 'Ada Wren/Salt Roads/Bonus Disc/01 - Demo.mp3'])
+    expect(ms[2].disc).toBe(2)
+  })
+  it('a track override names the artist, album and year', () => {
+    const [m] = all(['Open.mp3'])
+    expect(applyOverride(m, { type: 'track', artist: 'Ada Wren', album: 'Salt Roads', year: 2015 })).toMatchObject({ artist: 'Ada Wren', albumArtist: 'Ada Wren', album: 'Salt Roads', year: 2015 })
+    expect(applyOverride(m, { type: 'track' })).toMatchObject({ album: m.album })
   })
 })

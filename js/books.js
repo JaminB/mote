@@ -17,12 +17,12 @@ const CHAPTER = /(?:^|[^\p{L}])(?:chapter|chap|ch|kapitel|chapitre|cap[ií]tulo)
 const PART = /(?:^|[^\p{L}])(?:part|section|book|side|track)[\s._-]*\d+/iu
 const BITRATE = /_(\d{2,3}kb)\.mp3$/i // the Internet Archive's smaller copies of any upload: name_64kb.mp3
 const LIBRIVOX = /_\d{1,3}(?:-\d{1,3})?_[a-z]\w*_\d{2,3}kb\.mp3$/i // LibriVox's own: title_01_author_64kb.mp3
-const NUM_WORDS = 'one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty'
+export const NUM_WORDS = 'one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty'
 const DISC_NO = `(?:\\d{1,3}|${NUM_WORDS})(?:\\s*of\\s*(?:\\d{1,3}|${NUM_WORDS}))?`
 // a disc of the book in the folder above: "CD 2", "Disc 1 of 12", "Disk One", "D01", "CD1 - Dawn", "Part 3"
-const DISC_DIR = new RegExp(`^(?:(?:part|side|tape)\\s*[-_.]?\\s*\\d+|(?:cd|dis[ck])\\s*[-_.]?\\s*${DISC_NO}(?:\\s*[-–:]\\s.*)?|d\\d{1,3})$`, 'i')
+export const DISC_DIR = new RegExp(`^(?:(?:part|side|tape)\\s*[-_.]?\\s*\\d+|(?:cd|dis[ck])\\s*[-_.]?\\s*${DISC_NO}(?:\\s*[-–:]\\s.*)?|d\\d{1,3})$`, 'i')
 // a disc of the book its name begins with: "Emma - Disc 1"
-const DISC_TAIL = new RegExp(`^(.*?\\S)\\s*[-–,]\\s*(?:(?:cd|dis[ck])\\s*[-_.]?\\s*${DISC_NO}|d\\d{1,3})$`, 'i')
+export const DISC_TAIL = new RegExp(`^(.*?\\S)\\s*[-–,]\\s*(?:(?:cd|dis[ck])\\s*[-_.]?\\s*${DISC_NO}|d\\d{1,3})$`, 'i')
 // an album tag of one disc names the book: "Emma - D04" -> "Emma"
 const discless = s => { const t = String(s ?? '').slice(0, NAME_MAX).trim(); return DISC_TAIL.exec(t)?.[1] || t }
 // a genre that names a kind of music; any other ("Other", "Fiction", a series' name) says nothing either way
