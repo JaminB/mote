@@ -185,7 +185,7 @@ describe('neighbors / playlist', () => {
 describe('media uplift: recently played and album versions', () => {
   it('recently played holds shows and films too', () => {
     const cat = build([
-      entry(['A/One/01 - a.mp3'], { pos: { 0: [10, 100, 5] } }), entry(['Night.Harbor.S01E01.mkv'], { w: { 0: 9 } }), entry(['Heat (1995).mkv'], { pos: { 0: [100, 6000, 7] } })
+      entry(['A/One/01 - a.mp3'], { pos: { 0: [10, 100, 5] } }), entry(['Night.Harbor.S01E01.mkv'], { w: { 0: 9 } }), entry(['First Light (1925).mkv'], { pos: { 0: [100, 6000, 7] } })
     ])
     expect(recentlyPlayed(cat).map(a => a.kind)).toEqual(['show', 'movie', 'album'])
   })

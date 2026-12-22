@@ -99,13 +99,13 @@ describe('listState', () => {
 describe('media uplift lines', () => {
   it('specials count, watched share, a film\'s place, discs and recordings', async () => {
     const { watchedLine, watchedShare, resumeLine, discLabel, albumVersionLine } = await import('../js/labels.js')
-    const s = build([entry(['Lost (2004)/Season 01/Lost - s01e01.mkv', 'Lost (2004)/Season 01/Lost - s01e02.mkv', 'Lost (2004)/Specials/Lost - s00e01.mkv'], { w: { 0: 5 } })]).shows[0]
+    const s = build([entry(['Night Harbor (2019)/Season 01/Night Harbor - s01e01.mkv', 'Night Harbor (2019)/Season 01/Night Harbor - s01e02.mkv', 'Night Harbor (2019)/Specials/Night Harbor - s00e01.mkv'], { w: { 0: 5 } })]).shows[0]
     expect(seasonLabel(s, 0)).toBe('specials · 1')
     expect(watchedLine(s)).toBe('1 of 3 watched')
     expect(watchedShare(s)).toBeCloseTo(1 / 3)
     expect(watchedLine({ counts: { episodes: 3, unwatched: 3 } })).toBe('')
     expect(watchedShare({ counts: { episodes: 0, unwatched: 0 } })).toBe(0)
-    const a = build([entry(['Frieren - 01.mkv', 'Frieren - 02.mkv', 'Frieren - 02.5.mkv'])]).shows[0]
+    const a = build([entry(['Hoshi no Uta - 01.mkv', 'Hoshi no Uta - 02.mkv', 'Hoshi no Uta - 02.5.mkv'])]).shows[0]
     expect(a.seasons.map(x => seasonLabel(a, x.n))).toEqual(['episodes', 'specials · 1'])
     expect(resumeLine({ t: 3730, d: 6610 })).toBe('resume 1:02:10 · 48 min left')
     expect(resumeLine({ t: 30, d: 6610 })).toBe('')
