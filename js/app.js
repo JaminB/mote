@@ -998,7 +998,8 @@ function renderScope () {
     h('div', { class: 'scope-rule', role: 'separator' }), h('div', { class: 'scope-group', 'aria-hidden': 'true' }, 'libraries'),
     ...m.options.filter(o => !o.builtin).map(item),
     // past MERGE_LIMITS (sources.js) the merged collection leaves some of the libraries' torrents out
-    merged().truncated && h('p', { class: 'scope-note' }, 'Some left out: the libraries list more than this page shows at once.'))
+    // (replaceChildren draws false as text: only a node goes in)
+    ...(merged().truncated ? [h('p', { class: 'scope-note' }, 'Some left out: the libraries list more than this page shows at once.')] : []))
   if (had) scopeItems().find(b => b.dataset.id === had)?.focus()
 }
 const scopeItems = () => [...scopeMenu.querySelectorAll('[role=menuitemradio]')]
