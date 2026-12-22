@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { build, find } from '../js/catalog.js'
 import {
   onDeck, recentlyAdded, recentlyPlayed, sortItems, filterItems, neighbors, playlist, versionFor,
-  ON_DECK_MAX_AGE_DAYS, ON_DECK_MAX, DEFAULT_DIR, SORTS
+  ON_DECK_MAX_AGE_DAYS, ON_DECK_MAX, DEFAULT_DIR, SORTS, deviceShelf
 } from '../js/shelves.js'
 import { entry } from './fixtures.js'
 
@@ -209,5 +209,28 @@ describe('recently played after continue', () => {
     expect(deck.map(x => x.kind)).toEqual(['episode', 'movie'])
     expect(recentlyPlayed(cat, 8, deck).map(x => x.kind)).toEqual(['album'])
     expect(recentlyPlayed(cat).map(x => x.kind)).toEqual(['show', 'movie', 'album'])
+  })
+})
+
+describe('deviceShelf: a shelf on a linked library\'s page', () => {
+  const film = entry(['Quill Harbour (2011) 1080p.mkv'])
+  const album = entry(['Tamsin Vale - Glass Orchard (2020)/01 - Seed.mp3', 'Tamsin Vale - Glass Orchard (2020)/02 - Root.mp3'])
+  const clip = entry([['photos/beach.jpg', 2e6], ['photos/pier.jpg', 2e6]], { n: 'photos' })
+  const notes = entry(['notes/readme.pdf'])
+  const cat = build([film, album, clip, notes])
+  it('each filed torrent in its own shape; posters and squares share the poster columns', () => {
+    const s = deviceShelf(cat, [album, film])
+    expect(s.filed.map(x => [x.e, x.held.kind, x.shape])).toEqual([[album, 'album', 'sq'], [film, 'movie', 'poster']])
+    expect(s.grid).toBe('poster')
+    expect(s.loose).toEqual([])
+    expect(deviceShelf(cat, [album]).grid).toBe('sq')
+  })
+  it('a torrent the catalog does not file goes apart, wide, and never turns the others wide', () => {
+    const s = deviceShelf(cat, [film, clip, notes])
+    expect(s.filed.map(x => x.e)).toEqual([film])
+    expect(s.grid).toBe('poster')
+    expect(s.loose).toEqual([clip, notes])
+    expect(deviceShelf(cat, [notes])).toEqual({ filed: [], grid: 'wide', loose: [notes] })
+    expect(deviceShelf(cat)).toEqual({ filed: [], grid: 'wide', loose: [] })
   })
 })

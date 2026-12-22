@@ -30,6 +30,14 @@ export function counts (status) {
   return out
 }
 
+/**
+ * The other bridges' lists as one string, for knowing when a merge is stale: a list replaced (idOf: one number per
+ * list object), a state changed or a bridge gone changes it. Neither the filter nor anything else is in it.
+ */
+export function listsSig (remotes = [], status = new Map(), listings = new Map(), idOf = () => 0) {
+  return remotes.map(x => x.id + '=' + (status.get(x.id) || '') + '#' + idOf(listings.get(x.id))).join(',')
+}
+
 /** A filter that still names something: ALL, HERE or a connected bridge's id; anything else is ALL. */
 export function normalFilter (filter, remotes = []) {
   if (filter === ALL || filter === HERE) return filter

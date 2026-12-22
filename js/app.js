@@ -7,8 +7,8 @@ import { LIMITS, PeekLimit, meter, metered, imageType, needsPeek, wantsPeek, pla
 import { checkSnapshot, blocked as dlBlocked, heldFor, panelModel, actionOf } from './downloads.js'
 import { tileShape, gridShape, shapeClass, fmtLength, madeCover, wantsMadeCover } from './format.js'
 import { $, h, icon, fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtRemaining, plural, tileTone, toast, say, modal, trapFocus, scrollEdges, sidewaysWheel } from './ui.js'
-import { build as buildCatalog, find, findIn, torrentItem, defaultRef, fileOrder, deckPicture, dockPicture, UNKNOWN_SHOW } from './catalog.js'
-import { onDeck, listening, recentlyAdded, recentlyPlayed, sortItems, filterItems, neighbors, versionFor } from './shelves.js'
+import { build as buildCatalog, find, findIn, defaultRef, fileOrder, deckPicture, dockPicture, UNKNOWN_SHOW } from './catalog.js'
+import { onDeck, listening, recentlyAdded, recentlyPlayed, sortItems, filterItems, neighbors, versionFor, deviceShelf } from './shelves.js'
 import { bookShelves, timeline, placeAt, bookTime, chapterTail, lengthOff, markAt, markLeft, nextInSeries, sameAuthorBooks, needLook, UNKNOWN_AUTHOR } from './books.js'
 import { rewindFor, backFrom, resumePlace, newerPlace, createSleep, createWayBack, sleepText, leftText, SLEEP_CHOICES } from './listening.js'
 import { createBookInfo, httpGet, INFO_TEXT, STORE as BOOK_STORE } from './bookinfo.js'
@@ -27,7 +27,7 @@ import { openIdb } from './idb.js'
 import { MANIFEST } from './db.js'
 import { createSync, syncLine, arrivedText } from './sync.js'
 import { group as groupHits, whyText, HINT, cap, rowsFor, createIndex } from './search.js'
-import { ALL, HERE, merge as mergeSources, sourceList, findRemote, normalFilter, itemOrigin, badgeOf, canAct, sameRemote, addedMs, mergeHits, ownShow } from './sources.js'
+import { ALL, HERE, merge as mergeSources, listsSig, sourceList, findRemote, normalFilter, itemOrigin, badgeOf, canAct, sameRemote, addedMs, mergeHits, ownShow } from './sources.js'
 import { isEmpty as emptyQuery } from './query.js'
 import {
   fileState, fileWords, fileActions, rowKey, controlsFor, CONTROLS_TEXT, torrentSummary, torrentActions, MARK_LABEL, haveSpans,
@@ -844,8 +844,12 @@ function cat () {
 let wholeC = null
 let wholeRev = ''
 function wholeCat () {
-  if (normalFilter(SRC.filter, R.list) === ALL) return cat()
-  const rev = sourcesSig().replace(/^[^|]*\|[^|]*/, '') + ':' + SRC.loud + ':' + SRC.seen + ':' + PL.rev + ':' + BI.rev + ':' + MI.rev
+  if (normalFilter(SRC.filter, R.list) === ALL) {
+    // the views' own catalog is the whole one: nothing kept from a filtered visit may mark a picture (data-lk)
+    if (wholeRev) { wholeRev = ''; wholeC = null; MI.wholePics = new Set() }
+    return cat()
+  }
+  const rev = listsKey() + ':' + SRC.loud + ':' + SRC.seen + ':' + PL.rev + ':' + BI.rev + ':' + MI.rev
   if (wholeRev !== rev) {
     const m = mergeSources({ local: lib.all(), ...sourcesOf(), filter: ALL })
     wholeC = m.origin ? buildCatalog(m.entries, { skip: claimSkip(), info: id => BI.info?.get(id), media: (kind, item) => shownInfo(MI.info?.get(kind, item), mediaOn()), prefer: r => canAct(m.origin, r.h) }) : localCat()
@@ -865,7 +869,8 @@ const listingIds = new WeakMap()
 let listingSeq = 0
 const listingId = l => { if (!l) return 0; if (!listingIds.has(l)) listingIds.set(l, ++listingSeq); return listingIds.get(l) }
 // every input of the merge, as one string: a list replaced, a state changed or a bridge gone changes it
-const sourcesSig = () => SRC.rev + '|' + SRC.filter + '|' + R.list.map(x => x.id + '=' + (R.status.get(x.id) || '') + '#' + listingId(R.listings.get(x.id))).join(',')
+const listsKey = () => listsSig(R.list, R.status, R.listings, listingId)
+const sourcesSig = () => SRC.rev + '|' + SRC.filter + '|' + listsKey()
 function merged () {
   const k = SRC.loud + ':' + SRC.seen + '|' + sourcesSig()
   if (SRC.key !== k) {
@@ -1203,7 +1208,7 @@ function dartOf ({ th, own, seed, title, year, kind }) {
   return h('div', { class: sq ? 'dart sq' : 'dart', ...art }, made && made.kids)
 }
 // caption: the line under the tile, when it is not the title (a linked library's torrent name)
-function mediaTile ({ link, title, caption = title, sub, th, own, seed, year, sq, shape = sq ? 'sq' : 'wide', progress, unwatched, k, onclick, disk, ph, badge }) {
+function mediaTile ({ link, title, caption = title, sub, th, own, seed, year, sq, shape = sq ? 'sq' : 'wide', progress, unwatched, k, onclick, disk, ph, badge, said }) {
   if (ph && !acts(ph)) ph = null // only the library's torrents are read inside (peek)
   const { art, made } = coverArt({ th, own, seed, title, year, shape })
   if (!th && ph) art.data = { ...art.data, ph } // no picture yet: on screen, it is read first (peek)
@@ -1215,7 +1220,7 @@ function mediaTile ({ link, title, caption = title, sub, th, own, seed, year, sq
         disk && h('span', { class: 'badge disk ' + disk, 'aria-hidden': 'true' }, MARK_LABEL[disk]),
         unwatched && h('span', { class: 'unw', title: 'Unwatched' }),
         progress != null && h('span', { class: 'prog', 'aria-hidden': 'true' }, h('i', { style: { width: Math.min(100, Math.max(2, progress * 100)).toFixed(1) + '%' } }))),
-      h('div', { class: th || made ? 't' : 't vh', dir: 'auto' }, caption, unwatched && h('span', { class: 'sr' }, ', unwatched'), disk && h('span', { class: 'sr' }, ', ' + MARK_LABEL[disk])),
+      h('div', { class: th || made ? 't' : 't vh', dir: 'auto' }, caption, said && h('span', { class: 'sr' }, ', ' + said), unwatched && h('span', { class: 'sr' }, ', unwatched'), disk && h('span', { class: 'sr' }, ', ' + MARK_LABEL[disk])),
       sub && h('div', { class: 's' }, sub)))
 }
 const firstPart = item => item.versions?.[0]?.parts?.[0]
@@ -4204,7 +4209,7 @@ function mediaAbout (kind, item) {
 }
 function mediaFooter () {
   return h('footer', { class: 'fine' }, (mediaOn() ? MEDIA_TEXT.on : MEDIA_TEXT.off) + ' ',
-    h('button', { class: 'link', type: 'button', data: { k: 'mediainfo' }, onclick: () => { lib.setPref('mediainfo', mediaOn() ? 0 : null); if (!mediaOn()) MI.info?.stop(); MI.rev++; wantMedia(); refreshSection(true) } }, mediaOn() ? 'turn off' : 'turn on'))
+    h('button', { class: 'link', type: 'button', data: { k: 'mediainfo' }, onclick: () => { lib.setPref('mediainfo', mediaOn() ? 0 : null); if (!mediaOn()) MI.info?.stop(); MI.rev++; MI.wholePics = new Set(); wantMedia(); refreshSection(true) } }, mediaOn() ? 'turn off' : 'turn on'))
 }
 
 // Books keep a speed of their own, remembered in this browser; music goes back to its own after one.
@@ -5692,10 +5697,10 @@ function showRemote ({ quiet = false } = {}) {
     if (!groups.length && st === 'online') body.push(empty(words.view))
     const whole = wholeCat()
     for (const g of groups) {
-      // films and shows as posters, music and books as squares, as the collection draws them (anything else among them: wide)
-      const held = g.items.map(e => torrentItem(whole, e))
-      const shape = gridShape(held.map(x => tileShape(x?.kind)))
-      body.push(h('section', { class: 'shelf' }, heading(SHELF_LABEL[g.id], g.items.length), h('div', { class: 'grid' + shapeClass(shape) }, g.items.map((e, n) => remoteTile(e, held[n], shape)))))
+      const s = deviceShelf(whole, g.items)
+      body.push(h('section', { class: 'shelf' }, heading(SHELF_LABEL[g.id], g.items.length),
+        s.filed.length > 0 && h('div', { class: 'grid' + shapeClass(s.grid) }, s.filed.map(x => remoteTile(x.e, x.held, x.shape))),
+        s.loose.length > 0 && h('div', { class: 'grid' + (s.filed.length ? ' gap-top' : '') }, s.loose.map(e => remoteTile(e, null, 'wide')))))
     }
     if (l.truncated) body.push(h('p', { class: 'small' }, BTEXT.shown(l.torrents.length)))
   }
@@ -5723,7 +5728,9 @@ function remoteTile (e, held, shape) {
     own: it?.ownTh,
     seed: it ? it.id : e.h,
     shape,
-    badge: shape === 'wide' ? KIND_LABEL[k] : null
+    // drawn on a wide tile; a poster or a square says it to screen readers only
+    badge: shape === 'wide' ? KIND_LABEL[k] : null,
+    said: shape === 'wide' ? null : KIND_LABEL[k]
   })
 }
 
