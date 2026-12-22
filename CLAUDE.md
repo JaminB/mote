@@ -454,11 +454,12 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   retired by id in `plugin-manifest.js`.
 * Films, shows and music (`naming.js`, `catalog.js`, `review.js`, `watching.js`): told apart by names and sizes
   only; season packs, parts ("part 1 of 3"), anime specials and openings, trailers and site junk, box-set numbers
-  and disc folders follow rules tested on invented names. A name typed all in small letters is title-cased with small words
-  (of, at, over, ...) kept small except first, last and after a colon or a dash; a name someone already cased is kept as it
-  is (`title` in `infer.js`). Lookup questions and item ids go through `slug`, so a change of case asks nothing again. An
+  and disc folders follow rules tested on invented names. Names are title-cased word by word: a word in small letters is
+  capitalised, except small words (of, at, over, ...) inside the name (not first or last, a number aside, nor after a colon or
+  a dash); a word that already has a capital is kept as it is (`title` in `infer.js`). Lookup questions and item ids go through `slug`, so a change of case asks nothing again. An
   album's running time is shown only when every track's length is known, or worked out from the file sizes at the bit
-  rate of the tracks read so far, then marked "~" (`lengthOf`); never as the sum of the few lengths known. A film in parts, a film known only by size, a title
+  rate of the tracks read so far, then marked "~" (`lengthOf`); never as the sum of the few lengths known. Its
+  "long" doubt goes by the lengths read only. A film in parts, a film known only by size, a title
   that keeps release words, a show named by the torrent or a pack folder, an album with no artist, loose singles
   and very long files (maybe a book) go to **needs a look** (a tab in each view); **fine as is** stores a bare
   `{ type }` override, nothing new, and the reasons are never stored. A show without a name gets no fine as is (it
