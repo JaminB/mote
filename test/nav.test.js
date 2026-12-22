@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { pivotRow, appsModel, appsLanding, subnavFor, sourcesFromRemotes, scopeModel, scopeSaid, placeRows, rovingIndex, ALL, HERE, PIVOT_MAX, NAV_TEXT } from '../js/nav.js'
 import { parseRoute, pivotOf } from '../js/routes.js'
+import { validateManifest } from '../js/plugin-manifest.js'
 
 const tab = (pid, id, label = id, name = pid.split('.').pop()) => ({ pid, id, label, name })
 const TABS = [tab('org.example.radio', 'stations', 'stations', 'Radio'), tab('org.example.archive', 'films', 'films', 'Archive'), tab('org.example.radio', 'podcasts', 'podcasts', 'Radio')]
@@ -24,10 +25,22 @@ describe('pivotRow: a bounded row', () => {
       const row = pivotRow({ tabs })
       expect(row.length).toBeLessThanOrEqual(PIVOT_MAX)
       expect(row.map(p => p.id).slice(-2)).toEqual(['apps', 'devices'])
-      expect(row.find(p => p.id === 'apps').href).toBe('#/apps')
+      expect(row.find(p => p.id === 'apps').href).toBe(n === 1 ? '#/x/org.example.p0/t0' : '#/apps')
     }
   })
+  it('apps leads straight to the only tab, and to the list of two or more', () => {
+    expect(pivotRow({ tabs: [TABS[1]] }).find(p => p.id === 'apps').href).toBe('#/x/org.example.archive/films')
+    expect(pivotRow({ tabs: TABS }).find(p => p.id === 'apps').href).toBe('#/apps')
+  })
+  it('a library named like a built-in choice is still told apart from it', () => {
+    const s = [{ id: ALL }, { id: HERE, count: 1 }, { id: 'a1b2c3d4', name: 'everywhere', state: 'online', count: 1 }, { id: 'b2c3d4e5', name: 'this device', state: 'online', count: 2 }]
+    const o = scopeModel(s).options
+    expect(o.map(x => [x.name, x.builtin])).toEqual([['everywhere', true], ['this device', true], ['everywhere', false], ['this device', false]])
+    expect(scopeModel(s, 'a1b2c3d4')).toMatchObject({ filtered: true, label: 'everywhere' })
+    expect(o[0].stateText).toBe('')
+  })
   it('every pivot is the one its own link underlines', () => {
+    for (const p of pivotRow({ tabs: [TABS[0]] })) expect(pivotOf(parseRoute(p.href))).toBe(p.id)
     for (const p of pivotRow({ tabs: TABS })) expect(pivotOf(parseRoute(p.href))).toBe(p.id)
   })
 })
@@ -87,7 +100,7 @@ describe('sourcesFromRemotes: the library filter\'s shape', () => {
   it('everywhere and this device first, then each bridge', () => {
     const s = sourcesFromRemotes(REMOTES, status, { listings, localCount: 10 })
     expect(s.map(x => x.id)).toEqual([ALL, HERE, 'a1b2c3d4', 'b2c3d4e5', 'c3d4e5f6'])
-    expect(s[0]).toEqual({ id: ALL, name: 'everywhere', short: 'everywhere', state: 'online', count: 13, active: true })
+    expect(s[0]).toEqual({ id: ALL, name: 'everywhere', short: 'everywhere', state: 'online', count: null, active: true })
     expect(s[1]).toEqual({ id: HERE, name: 'this device', short: 'this device', state: 'online', count: 10, active: false })
     expect(s[2]).toEqual({ id: 'a1b2c3d4', name: 'living room', short: 'living room', state: 'online', count: 3, active: false })
     expect(s[3].short).toBe('a very long nam…')
@@ -125,10 +138,10 @@ describe('scopeModel: the switch beside the wordmark', () => {
   it('lists every source with its state in words, never colour only', () => {
     const m = scopeModel(sources('a1b2c3d4'))
     expect(m.options).toEqual([
-      { id: ALL, name: 'everywhere', dot: 'live', stateText: '6 torrents', checked: false, disabled: false },
-      { id: HERE, name: 'this device', dot: 'live', stateText: '4 torrents', checked: false, disabled: false },
-      { id: 'a1b2c3d4', name: 'living room', dot: 'live', stateText: '2 torrents', checked: true, disabled: false },
-      { id: 'b2c3d4e5', name: 'a very long name for the office pc', dot: '', stateText: 'link revoked', checked: false, disabled: true }
+      { id: ALL, name: 'everywhere', dot: 'live', stateText: '', checked: false, disabled: false, builtin: true },
+      { id: HERE, name: 'this device', dot: 'live', stateText: '4 torrents', checked: false, disabled: false, builtin: true },
+      { id: 'a1b2c3d4', name: 'living room', dot: 'live', stateText: '2 torrents', checked: true, disabled: false, builtin: false },
+      { id: 'b2c3d4e5', name: 'a very long name for the office pc', dot: '', stateText: 'link revoked', checked: false, disabled: true, builtin: false }
     ])
   })
   it('a library that stopped answering but still has a list stays choosable', () => {
@@ -187,6 +200,21 @@ describe('placeRows: the device tiles', () => {
     const rows = placeRows({ sources: [{ id: ALL, count: 1 }, { id: HERE, count: 1 }, { id: 'a1b2c3d4', name: 'den', state: 'online', count: 1, active: true }] })
     expect(rows[1]).toMatchObject({ short: 'den', line: '1 torrent', filtered: true })
     expect(placeRows()).toEqual([])
+  })
+})
+
+describe('a plugin cannot pass for the navigation', () => {
+  const words = [
+    ...pivotRow({ tabs: TABS }).map(p => p.label),
+    ...subnavFor(parseRoute('#/devices'), { bridge: true, nearbyKnown: true }).links.map(l => l.label),
+    ...subnavFor(parseRoute('#/settings')).links.map(l => l.label),
+    NAV_TEXT.apps, NAV_TEXT.devices, NAV_TEXT.settings, NAV_TEXT.everywhere, NAV_TEXT.here
+  ]
+  it.each([...new Set(words)])('%s is refused as a plugin name and as a tab label', w => {
+    const m = over => ({ mote: 1, id: 'org.example.test', name: 'Test', version: '1.0.0', description: 'x', author: 'x', license: 'MIT', main: 'main.js', files: ['main.js'], permissions: ['ui'], ...over })
+    expect(validateManifest(m({ name: w })).errors.join(), w).toMatch('own names')
+    expect(validateManifest(m({ name: w.toUpperCase().replace(' ', '-') })).errors.join(), w).toMatch('own names')
+    expect(validateManifest(m({ contributes: { tabs: [{ id: 'x', label: w }] } })).errors.join(), w).toMatch('own names')
   })
 })
 

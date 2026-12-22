@@ -28,10 +28,13 @@ export const NAV_TEXT = {
   subnav: { apps: 'Apps', devices: 'Devices', settings: 'Settings' }
 }
 
-/** The pivots, in order. tabs: plugin tabs (any number). -> [{ id, label, href, group }], never more than PIVOT_MAX. */
+/**
+ * The pivots, in order. tabs: plugin tabs (any number). -> [{ id, label, href, group }], never more than PIVOT_MAX.
+ * With exactly one tab, apps leads straight to it: no landing page in between and no extra history entry.
+ */
 export function pivotRow ({ tabs = [] } = {}) {
   const row = PIVOTS.map(([id, label, link]) => ({ id, label, href: link, group: 'media' }))
-  if (tabs.length) row.push({ id: 'apps', label: NAV_TEXT.apps, href: href.apps(), group: 'more' })
+  if (tabs.length) row.push({ id: 'apps', label: NAV_TEXT.apps, href: appsLanding(tabs) || href.apps(), group: 'more' })
   row.push({ id: 'devices', label: NAV_TEXT.devices, href: href.devices(), group: 'more' })
   return row
 }
@@ -47,7 +50,7 @@ export function appsModel (tabs = []) {
 }
 
 /** #/apps with exactly one tab opens that tab instead: its address, or null. */
-export const appsLanding = (tabs = []) => tabs.length === 1 ? href.plugin(tabs[0].pid, tabs[0].id) : null
+export function appsLanding (tabs = []) { return tabs.length === 1 ? href.plugin(tabs[0].pid, tabs[0].id) : null }
 
 const DEVICE_LABEL = { libraries: 'libraries', nearby: 'nearby', sharing: 'sharing' }
 
@@ -103,9 +106,9 @@ export function sourcesFromRemotes (remotes = [], status = new Map(), { listings
   }))
   const ids = new Set([ALL, HERE, ...rows.map(r => r.id)])
   const on = ids.has(filter) ? filter : ALL
-  const total = rows.reduce((n, r) => n + r.count, localCount)
+  // no count for everywhere: what the merged collection holds (duplicates counted once) is the library filter's to say
   return [
-    { id: ALL, name: NAV_TEXT.everywhere, short: NAV_TEXT.everywhere, state: 'online', count: total },
+    { id: ALL, name: NAV_TEXT.everywhere, short: NAV_TEXT.everywhere, state: 'online', count: null },
     { id: HERE, name: NAV_TEXT.here, short: NAV_TEXT.here, state: 'online', count: localCount },
     ...rows
   ].map(s => ({ ...s, active: s.id === on }))
@@ -120,6 +123,7 @@ const nameOf = s => s.id === ALL ? NAV_TEXT.everywhere : s.id === HERE ? NAV_TEX
 const isOff = s => s.id !== ALL && s.id !== HERE && PIVOT_OFF.has(s.state)
 const dotOf = s => s.id === ALL || s.id === HERE ? 'live' : STATE_DOT[s.state] ?? ''
 function stateTextOf (s) {
+  if (s.count == null && (s.id === ALL || s.id === HERE)) return ''
   if (s.id === ALL || s.id === HERE || s.state === 'online') return plural(s.count || 0, 'torrent')
   return stateWords(s.state).row
 }
@@ -127,7 +131,7 @@ function stateTextOf (s) {
 /**
  * The scope switch beside the wordmark. sources: librarySources(). filter: the chosen id (defaults to the
  * active source). Hidden until there is something to choose between (this device and one more).
- * -> { hidden, filter, label, filtered, options: [{ id, name, dot, stateText, checked, disabled }] }
+ * builtin: everywhere and this device, drawn apart from the libraries, which may be named anything (even \
  */
 export function scopeModel (sources = [], filter) {
   const on = filterOf(sources, filter)
@@ -143,6 +147,7 @@ export function scopeModel (sources = [], filter) {
       dot: dotOf(s),
       stateText: stateTextOf(s),
       checked: s.id === on,
+      builtin: s.id === ALL || s.id === HERE,
       // a library that cannot answer and has nothing listed has nothing to show; still leavable once chosen
       disabled: isOff(s) && !s.count && s.id !== on
     }))

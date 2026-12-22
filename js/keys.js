@@ -58,6 +58,12 @@ export const trapMove = ({ shift, inside, onRoot, at = -1, bar = 0, own = 0 } = 
   if (shift) return at === first ? (at + n - 1) % n : null
   return at === last ? (at + 1) % n : null
 }
+// An open menu owns Escape only while the focus is in it (its button or its items): after `/` moved to the
+// search field, or a dialog opened above it, Escape belongs to that, and pulling the focus back would be wrong.
+export const menuOwnsKeys = (open, focusInside) => !!open && !!focusInside
+// Focus left the menu and its button (Tab, a click elsewhere, a plugin's frame, a dialog): it closes, and the
+// focus stays where it went. next: the element taking focus, null when it left the page or went into a frame.
+export const menuClosesOnFocusOut = (open, nextInside) => !!open && !nextInside
 // A remembered file row belongs to one torrent: it is never restored into another torrent's list.
 export const rowToRefocus = (want, hash) => want && want.hash === hash ? want.idx : null
 

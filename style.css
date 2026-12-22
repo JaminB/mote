@@ -649,6 +649,10 @@ body.has-dock .toasts { bottom: calc(var(--dockh) + var(--s4)); }
 .subpivots.ctx { overflow-x: auto; scrollbar-width: none; }
 .subpivots.ctx::-webkit-scrollbar { display: none; }
 .subpivots.ctx a { flex: none; white-space: nowrap; }
+/* apps' sub-pivots run off the edge like the pivots (markTabEdges): the side with more fades out */
+.subpivots.ctx.more-r { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 56px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 56px), transparent); }
+.subpivots.ctx.more-l { -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 56px), transparent); mask-image: linear-gradient(to left, #000 calc(100% - 56px), transparent); }
+.subpivots.ctx.more-l.more-r { -webkit-mask-image: linear-gradient(to right, transparent, #000 56px, #000 calc(100% - 56px), transparent); mask-image: linear-gradient(to right, transparent, #000 56px, #000 calc(100% - 56px), transparent); }
 
 /* the scope switch: "mote · everywhere ▾"; a library's name in teal while the collection shows only it */
 .scope-wrap { position: relative; display: flex; align-items: center; margin-left: calc(-1 * var(--s2)); }
@@ -671,6 +675,9 @@ body.has-dock .toasts { bottom: calc(var(--dockh) + var(--s4)); }
 .scope-check svg { width: 14px; height: 14px; }
 .scope-iname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-transform: lowercase; }
 .scope-state { color: var(--faint); font-size: 12px; white-space: nowrap; }
+/* the built-in choices above a rule, the libraries below it under a small caption */
+.scope-rule { height: 1px; margin: var(--s1) 0; background: var(--line); }
+.scope-group { padding: var(--s1) var(--s4) 0 calc(var(--s4) + 16px + var(--s2)); color: var(--faint); font-size: 11px; letter-spacing: .06em; text-transform: lowercase; }
 
 /* devices: one tile per place, this device first; lines, no fills, a teal underline where the eye is */
 .places { list-style: none; margin: 0 0 var(--s7); padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: var(--s4); }
