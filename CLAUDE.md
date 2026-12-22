@@ -246,7 +246,7 @@ js/docs.js      sync documents: ids, stamps, tombstones, last-writer-wins (teste
 js/query.js     search syntax: text, field:value, ranges, -negation, "phrases", sort (tested)
 js/search.js    in-memory search index + grouping results like the catalog (tested)
 js/sync.js      library sync with the bridge: when to push, pull, adopt (tested against a fake bridge)
-js/format.js    sizes, times, counts, tile colour, sideways scroll edges (tested)
+js/format.js    sizes, times, counts, tile colour, the cover of a tile without a picture, sideways scroll edges (tested)
 js/routes.js    hash routes + link builders, old routes -> new (canonicalHash), shared text and app launches -> fragment (tested)
 js/nav.js       navigation: the bounded pivot row, apps / devices / settings sub-pivots, device tiles, the scope switch (tested)
 js/subtitles.js subtitles from torrents and plugins: SRT/WebVTT -> cues -> a clean file, plugins' tracks (tested)
@@ -414,6 +414,10 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   A film's or a show's looked-up poster is shown before its own pictures (`pictureOf` in `catalog.js`): the library does not
   tell an attached cover or `poster.jpg` from a frame captured while playing, so a found poster beats both, and a frame or
   cover shows only when nothing was found; an episode's row keeps its own still, an album keeps its own cover first.
+  The audio dock and the full-screen player show a track's own cover, else its album's picture as the album page shows it
+  (`dockPicture`), for every track. A film, show, album or book tile with no picture at all (another bridge's items, which are
+  never looked up, or nothing found) shows a cover set from its title by CSS (`madeCover` in `format.js`, its tile colour):
+  nothing is fetched or stored for it.
   Film and show tiles (movies, shows, collections, search, home shelves and continue) are 2:3 poster tiles (`tileShape` /
   `gridShape` in `format.js`); a frame or cover is cropped into that box. A home shelf mixing them with albums or books
   puts the squares in the poster columns. Run at 1280 and 390 px (three columns) in headless Chrome only.
@@ -450,7 +454,11 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   retired by id in `plugin-manifest.js`.
 * Films, shows and music (`naming.js`, `catalog.js`, `review.js`, `watching.js`): told apart by names and sizes
   only; season packs, parts ("part 1 of 3"), anime specials and openings, trailers and site junk, box-set numbers
-  and disc folders follow rules tested on invented names. A film in parts, a film known only by size, a title
+  and disc folders follow rules tested on invented names. A name typed all in small letters is title-cased with small words
+  (of, at, over, ...) kept small except first, last and after a colon or a dash; a name someone already cased is kept as it
+  is (`title` in `infer.js`). Lookup questions and item ids go through `slug`, so a change of case asks nothing again. An
+  album's running time is shown only when every track's length is known, or worked out from the file sizes at the bit
+  rate of the tracks read so far, then marked "~" (`lengthOf`); never as the sum of the few lengths known. A film in parts, a film known only by size, a title
   that keeps release words, a show named by the torrent or a pack folder, an album with no artist, loose singles
   and very long files (maybe a book) go to **needs a look** (a tab in each view); **fine as is** stores a bare
   `{ type }` override, nothing new, and the reasons are never stored. A show without a name gets no fine as is (it
@@ -565,7 +573,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   pivot, so the row never holds more than eight; settings (plugins, bridge) is the link in the corner. Old routes
   (`#/plugins`, `#/bridge`, `#/bridges`, `#/on/<id>`) still open and are rewritten in place. The scope switch beside
   the wordmark (and "show only this library" on a device) is the library filter of `js/sources.js` above
-  (`librarySources()` / `setLibraryFilter()`), in memory only. Run in headless Chrome only, against a stand-in bridge in Node with invented
+  (`librarySources()` / `setLibraryFilter()`), in memory only. An item's page the chosen library does not hold says "Not in
+  <library>." with **show everything**, which clears the filter and stays on the item (`missingModel`). Run in headless Chrome only, against a stand-in bridge in Node with invented
   libraries and a test plugin, at 1280 and 390 px; never with a real bridge, a real linked library, or a phone.
 * Bridges nearby (`nearby.rs`, `js/nearby.js`, `js/qr.js`): unit-tested, ask → allow → sealed list in process on 127.0.0.1, and the
   page in headless Chrome against a fake bridge. Never run: any of it between two real bridges or on a real

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { parseBookName, markBooks, chapterOrder, chapterTitle, realChapters, fillLengths, timeline, placeAt, bookTime, chapterTail, lengthOff, bookMarks, markAt, markLeft, nextInSeries, bookProgress, bookShelves, UNKNOWN_AUTHOR, STORIES, pieceName, musicGenre, sameAuthorBooks, oddName, needLook, UNSURE } from '../js/books.js'
+import { parseBookName, markBooks, chapterOrder, chapterTitle, realChapters, fillLengths, timeline, placeAt, bookTime, chapterTail, lengthOff, bookMarks, markAt, markLeft, nextInSeries, bookProgress, bookShelves, UNKNOWN_AUTHOR, STORIES, pieceName, musicGenre, sameAuthorBooks, oddName, needLook, UNSURE, bookId } from '../js/books.js'
 import { identifyAll, resolve } from '../js/naming.js'
 
 // files: paths, or [path, { l, x, ov }]
@@ -14,13 +14,16 @@ const types = fs => fs.map(f => f.m.type)
 const of = f => ({ book: f.m.book, author: f.m.author, series: f.m.series, seriesIndex: f.m.seriesIndex })
 
 describe('books: what a name says', () => {
+  it('a book\'s id (and so its stored lookup) does not change with the case of its title', () => {
+    expect(bookId('Mara Vell', 'The Road Of Lamps')).toBe(bookId('mara vell', 'The Road of Lamps'))
+  })
   it.each([
     ['Frank Herbert - Dune (Dune Chronicles #1) [Unabridged]', { author: 'Frank Herbert', title: 'Dune', series: 'Dune Chronicles', seriesIndex: 1 }],
     ['Jane Austen - Emma (1815) [MP3 64kbps]', { author: 'Jane Austen', title: 'Emma', year: 1815 }],
     ['Ann Leckie - Imperial Radch 02 - Ancillary Sword', { author: 'Ann Leckie', title: 'Ancillary Sword', series: 'Imperial Radch', seriesIndex: 2 }],
     ['The_Expanse_Book_2', { title: 'The Expanse Book 2', series: 'The Expanse', seriesIndex: 2 }],
-    ['alice_in_wonderland_librivox', { title: 'Alice In Wonderland' }],
-    ['game_of_life_0911_librivox', { title: 'Game Of Life' }],
+    ['alice_in_wonderland_librivox', { title: 'Alice in Wonderland' }],
+    ['game_of_life_0911_librivox', { title: 'Game of Life' }],
     ['1601_0903_librivox', { title: '1601' }],
     ['The.Time.Machine', { title: 'The Time Machine' }],
     ['Emma by Jane Austen (read by Moira Fogarty)', { author: 'Jane Austen', title: 'Emma', narrator: 'Moira Fogarty' }],
@@ -467,7 +470,7 @@ describe('books: chapters', () => {
     const n = 'art_of_war_librivox'
     const files = ['01-02', '03-04', '05-06'].flatMap(c => ['.mp3', '.ogg', '_64kb.mp3'].map(x => `${n}/art_of_war_${c}_sun_tzu${x}`))
     const show = x => build([entry([...files, n + '/ArtOfWar-64kb_librivox.m4b'], { n, x })]).books.map(b => [b.title, b.versions.length, b.chapters.map(c => c.title)])
-    expect(show()).toEqual([['Art Of War', 4, ['Chapter 1', 'Chapter 2', 'Chapter 3']]])
+    expect(show()).toEqual([['Art of War', 4, ['Chapter 1', 'Chapter 2', 'Chapter 3']]])
     const tags = Object.fromEntries(files.map((_, i) => [i, { album: 'The Art of War', artist: 'Sun Tzu', title: i % 2 ? 'art_of_war_01' : '1 Laying Plans' }]))
     expect(show(tags)[0][2]).toEqual(['1 Laying Plans', 'Chapter 2', '1 Laying Plans'])
   })

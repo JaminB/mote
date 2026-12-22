@@ -33,8 +33,29 @@ const SERVICES = new Set(['amzn', 'nf', 'dsnp', 'hmax'])
 /** The last episode of a chain "E06E07" / "-07" (RX.se group 3), or undefined. */
 export const lastEpisode = chain => { const ns = String(chain || '').match(/\d{1,3}/g); return ns ? +ns[ns.length - 1] : undefined }
 export const clean = s => s.replace(/[._]+/g, ' ').replace(/\s+/g, ' ').replace(/^[\s\-–]+|[\s\-–]+$/g, '').trim()
-// Capitalise the first letter of each word; Unicode-aware, so "amélie" is not "AméLie"
-export const title = s => s.replace(/(^|[^\p{L}\p{N}'’])(\p{L})/gu, (m, pre, c) => pre + c.toUpperCase())
+// Words a title keeps in small letters unless they open or close it, or follow a colon or a dash
+export const SMALL_WORDS = new Set(('a an the and but or nor for so yet as at by in of on to up off out per via vs v ' +
+  'from into onto over upon with than till').split(' '))
+/**
+ * A name typed in small letters, title-cased: "echoes of tessaly" -> "Echoes of Tessaly". Unicode-aware, so
+ * "amélie" is not "AméLie", and "kessler's" stays "Kessler's". A name someone already cased ("Echoes of
+ * Tessaly", "iPhone stories") is theirs and stays as it is; so does a word in capitals ("NCOP").
+ */
+export function title (s) {
+  if (/\p{Lu}\p{Ll}/u.test(s)) return s
+  const words = [...s.matchAll(/[\p{L}\p{N}'’]+/gu)]
+  let out = ''; let at = 0
+  words.forEach((w, i) => {
+    const gap = s.slice(at, w.index)
+    const word = w[0]
+    // a fresh start: the first word, the last, and the one after "Name: " or "Name - "
+    const edge = i === 0 || i === words.length - 1 || /:|\s[-–—]\s|[–—]/.test(gap)
+    const keep = /\p{Lu}/u.test(word) || (!edge && SMALL_WORDS.has(word))
+    out += gap + (keep ? word : word.replace(/^\p{L}/u, c => c.toUpperCase()))
+    at = w.index + word.length
+  })
+  return out + s.slice(at)
+}
 const stripBrackets = s => s.replace(/^\s*[[(][^\])]*[\])]\s*/, '').replace(/\s*[[(][^\])]*[\])]\s*$/g, '')
 
 export function parseFile (path, length = 0) {

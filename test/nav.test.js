@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { pivotRow, appsModel, appsLanding, subnavFor, scopeModel, scopeApplies, scopeSaid, placeRows, rovingIndex, ALL, HERE, PIVOT_MAX, NAV_TEXT } from '../js/nav.js'
+import { pivotRow, appsModel, appsLanding, subnavFor, scopeModel, scopeApplies, scopeSaid, missingModel, placeRows, rovingIndex, ALL, HERE, PIVOT_MAX, NAV_TEXT } from '../js/nav.js'
 import { parseRoute, pivotOf } from '../js/routes.js'
 import { validateManifest } from '../js/plugin-manifest.js'
 import { sourceList } from '../js/sources.js'
@@ -160,6 +160,14 @@ describe('scopeModel: the switch beside the wordmark', () => {
     expect(scopeSaid(sources(), HERE)).toBe('Showing only this device')
     expect(scopeSaid(sources(), 'deadbeef')).toBe('Showing everything')
     expect(scopeSaid()).toBe('Showing everything')
+  })
+  it('an item\'s page with a library chosen: hidden by the choice, one press shows everything', () => {
+    expect(missingModel(sources(), ALL)).toEqual({ text: 'Not in the library.', action: null })
+    expect(missingModel(sources(), 'deadbeef')).toEqual({ text: 'Not in the library.', action: null })
+    expect(missingModel()).toEqual({ text: 'Not in the library.', action: null })
+    const all = { k: 'scope-all:missing', label: 'show everything', filter: ALL }
+    expect(missingModel(sources(), 'a1b2c3d4')).toEqual({ text: 'Not in living room.', action: all })
+    expect(missingModel(sources(), HERE)).toEqual({ text: 'Not on this device.', action: all })
   })
 })
 

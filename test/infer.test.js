@@ -1,6 +1,6 @@
 import { entry } from './fixtures.js'
 import { describe, it, expect } from 'vitest'
-import { parseFile, classifyTorrent, kindOf, extOf, lastEpisode } from '../js/infer.js'
+import { parseFile, classifyTorrent, kindOf, extOf, lastEpisode, title } from '../js/infer.js'
 import { identifyAll } from '../js/naming.js'
 
 describe('extOf / kindOf', () => {
@@ -58,7 +58,30 @@ describe('parseFile: video', () => {
 describe('title case', () => {
   it('capitalises words without breaking accents or apostrophes', () => {
     expect(parseFile('amélie.2001.mkv').title).toBe('Amélie')
-    expect(parseFile('greys.o\'brien.and.grey\'s.2001.mkv').title).toBe('Greys O\'brien And Grey\'s')
+    expect(parseFile('greys.o\'brien.and.grey\'s.2001.mkv').title).toBe('Greys O\'brien and Grey\'s')
+  })
+  it('keeps small words small, except first, last and after a colon or a dash', () => {
+    expect(title('echoes of tessaly')).toBe('Echoes of Tessaly')
+    expect(title('night shift at kessler\'s')).toBe('Night Shift at Kessler\'s')
+    expect(title('paper moons over calder')).toBe('Paper Moons over Calder')
+    expect(title('the end of the line')).toBe('The End of the Line')
+    expect(title('what we are made of')).toBe('What We Are Made Of')
+    expect(title('harbor lights: the return of a ship')).toBe('Harbor Lights: The Return of a Ship')
+    expect(title('harbor lights - a new tide')).toBe('Harbor Lights - A New Tide')
+    expect(title('state-of-the-art machines')).toBe('State-of-the-Art Machines')
+    expect(title('2nd street in 3 acts')).toBe('2nd Street in 3 Acts')
+    expect(title('a')).toBe('A')
+    expect(title('')).toBe('')
+  })
+  it('leaves a name someone already cased as it is', () => {
+    expect(title('Echoes of Tessaly')).toBe('Echoes of Tessaly')
+    expect(title('Night Shift at Kessler\'s')).toBe('Night Shift at Kessler\'s')
+    expect(title('iPhone stories')).toBe('iPhone stories')
+    expect(title('ECHOES OF TESSALY')).toBe('ECHOES OF TESSALY')
+    expect(title('echoes of tessaly II')).toBe('Echoes of Tessaly II')
+    expect(parseFile('Paper Moons over Calder (2016)/Paper Moons over Calder (2016) 1080p.mkv').title).toBe('Paper Moons over Calder')
+    expect(parseFile('Night Shift at Kessler\'s S01/Night Shift at Kessler\'s - S01E01.mkv').show).toBe('Night Shift at Kessler\'s')
+    expect(parseFile('paper.moons.over.calder.2016.1080p.mkv').title).toBe('Paper Moons over Calder')
   })
 })
 
@@ -156,7 +179,7 @@ describe('media uplift: episodes and films at torrent level', () => {
     expect(parseFile('Night.Harbor.S01E01E02E03.mkv')).toMatchObject({ season: 1, episode: 1, episodeEnd: 3 })
     expect(parseFile('Night.Harbor.S01E04-05.mkv')).toMatchObject({ episode: 4, episodeEnd: 5 })
     expect(parseFile('Night.Harbor.S01E04-E04.mkv').episodeEnd).toBeUndefined()
-    expect(parseFile('[Grp] Hoshi no Uta - NCOP [1080p].mkv').title).toBe('Hoshi No Uta - NCOP')
+    expect(parseFile('[Grp] Hoshi no Uta - NCOP [1080p].mkv').title).toBe('Hoshi no Uta - NCOP')
     expect(lastEpisode('')).toBeUndefined()
   })
 })

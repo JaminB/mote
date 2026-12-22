@@ -147,6 +147,18 @@ export function scopeSaid (sources = [], filter) {
 }
 
 /**
+ * What an item's page (a film, show, collection, artist, album or book) says when the item is not among what is
+ * shown. With a library chosen in the scope switch it may only be hidden by that choice, so the page names the
+ * library and offers to show everything (and stays on the item). -> { text, action: { k, label, filter } | null }
+ */
+export function missingModel (sources = [], filter) {
+  const on = filterOf(sources, filter)
+  if (on === ALL) return { text: 'Not in the library.', action: null }
+  const where = on === HERE ? 'on ' + NAV_TEXT.here : 'in ' + nameOf(sources.find(s => s.id === on))
+  return { text: `Not ${where}.`, action: { k: 'scope-all:missing', label: NAV_TEXT.showAll, filter: ALL } }
+}
+
+/**
  * The device tiles: this device first, then each linked library. sources: librarySources(). remotes: GET
  * /remotes (address, via). listings: Map id -> checked list (sizes). here: { bytes, bridge }.
  * -> [{ id, name, short, glyph, dot, stateText, line, href, self, off, filtered, actions: [{ k, label, filter }] }]

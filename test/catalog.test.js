@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
-import { build, find, refOf, defaultRef, collectionName, episodeOrder, applyOverride, UNKNOWN_SHOW } from '../js/catalog.js'
+import { build, find, refOf, defaultRef, collectionName, episodeOrder, applyOverride, UNKNOWN_SHOW, trackLengths, lengthOf } from '../js/catalog.js'
+import { albumLine, albumVersionLine, discLabel } from '../js/labels.js'
 import { sortTitle, slug } from '../js/naming.js'
 import { entry, GB } from './fixtures.js'
 import { merge, itemOrigin, addedMs, canAct } from '../js/sources.js'
@@ -365,10 +366,31 @@ describe('catalog: album versions, doubts, appears on', () => {
     expect(bonus.versions).toHaveLength(1)
     expect(bonus.tracks).toHaveLength(3)
   })
-  it('sums each disc\'s running time when every track\'s is known', () => {
+  it('sums each disc\'s running time, a track not read yet worked out from its size at the others\' bit rate', () => {
     const e = entry(['A/B/CD1/01 - x.mp3', 'A/B/CD1/02 - y.mp3', 'A/B/CD2/01 - z.mp3'], { x: { 0: { dur: 100 }, 1: { dur: 50 } } })
     const al = build([e]).albums[0]
-    expect(al.discs.map(d => d.dur)).toEqual([150, undefined])
+    expect(al.discs.map(d => [d.dur, !!d.durEst])).toEqual([[150, false], [75, true]])
+    expect([al.dur, al.durEst]).toEqual([225, true])
+  })
+  it('never passes off the few known lengths as the album\'s: nothing, then an estimate, then the exact sum', () => {
+    const files = ['Ada Wren/Lanterns/01 - a.mp3', 'Ada Wren/Lanterns/02 - b.mp3', 'Ada Wren/Lanterns/03 - c.mp3', 'Ada Wren/Lanterns/04 - d.mp3'].map(p => [p, 1.2 * MB])
+    const at = x => build([entry(files, { x })]).albums[0]
+    // none read: no length at all (not "1 min")
+    expect(at({})).toMatchObject({ dur: undefined, durEst: undefined })
+    expect(albumLine(at({}))).toBe('Ada Wren · 4 tracks')
+    // one played: the other three are worked out from their sizes
+    expect(albumLine(at({ 0: { dur: 75 } }))).toBe('Ada Wren · 4 tracks · ~5 min')
+    expect(at({ 0: { dur: 75 } })).toMatchObject({ dur: 300, durEst: true })
+    // every one known: the exact sum, no "~"
+    const all = at({ 0: { dur: 75 }, 1: { dur: 75 }, 2: { dur: 75 }, 3: { dur: 76 } })
+    expect([all.dur, all.durEst, albumLine(all)]).toEqual([301, undefined, 'Ada Wren · 4 tracks · 5 min'])
+    expect(albumVersionLine(at({ 0: { dur: 75 } }).versions[0])).toBe('MP3 · 4 tracks · ~5 min')
+    expect(discLabel(at({ 0: { dur: 75 } }), at({ 0: { dur: 75 } }).discs[0])).toBe('~5 min')
+  })
+  it('a track of unknown size leaves the length unknown rather than guessed', () => {
+    expect(lengthOf(trackLengths([{ dur: 75, size: 1 }, { size: 0 }]))).toEqual({})
+    expect(lengthOf([])).toEqual({})
+    expect(lengthOf(trackLengths([{ dur: 75 }, { dur: 80 }]))).toEqual({ dur: 155 })
   })
   it('flags an album with no artist, loose singles, and many long files', () => {
     expect(build([entry(['Salt Roads/01 - Open.mp3'])]).albums[0].unsure).toEqual(['no-artist'])

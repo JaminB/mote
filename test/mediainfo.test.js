@@ -3,7 +3,7 @@ import {
   askKey, artistKey, wantsMedia, searchUrl, cinemetaUrl, tvmazeUrl, artUrl, tvmazeArtUrl, posterUrl, plainSummary, pickCinemeta, pickTvmaze, pickAlbum,
   aboutItem, lookedPictures, lookupLists, recordOf, createMediaInfo, mediaFit, mediaParts, shownInfo, posterBackground, MEDIA_LIMITS, MEDIA_TEXT, STORE, RETRY_MISS, RETRY_PART
 } from '../js/mediainfo.js'
-import { build, pictureOf, deckPicture, lookedPicture, UNKNOWN_SHOW, UNKNOWN_ARTIST, VARIOUS } from '../js/catalog.js'
+import { build, pictureOf, deckPicture, dockPicture, lookedPicture, UNKNOWN_SHOW, UNKNOWN_ARTIST, VARIOUS } from '../js/catalog.js'
 import { entry, GB } from './fixtures.js'
 import { merge, canAct } from '../js/sources.js'
 import { entryOf } from '../js/remotes.js'
@@ -302,6 +302,23 @@ describe('media info: which picture shows', () => {
     expect(deckPicture({ file: undefined, item: { kind: 'book', th: 'cover', info: { th: 'other' } } })).toBe('cover')
     expect(deckPicture({})).toBeUndefined()
   })
+  it('the dock and the full-screen player: an album\'s looked-up cover for every track, as its page shows it', () => {
+    const pic = 'data:image/jpeg;base64,AAAA'
+    const e = entry([['Ada Wren - Paper Lanterns/01 - Harbor.wma', 8 * MB], ['Ada Wren - Paper Lanterns/02 - Fog Line.wma', 8 * MB], ['Ada Wren - Paper Lanterns/03 - Tide Clock.wma', 8 * MB]])
+    const cat = build([e], { media: kind => kind === 'album' ? { th: pic, from: 'apple' } : null })
+    const al = cat.albums[0]
+    expect(al.th).toBe(pic)
+    for (let i = 0; i < 3; i++) expect(dockPicture({ file: e.files[i], hit: cat.byRef.get(e.h + ':' + i), entry: e })).toBe(al.th)
+    // a track's own cover first, then the album's own, then the torrent's picture
+    expect(dockPicture({ file: { th: 'own' }, hit: { kind: 'album', item: al }, entry: e })).toBe('own')
+    const plain = build([e])
+    expect(dockPicture({ file: e.files[0], hit: plain.byRef.get(e.h + ':0'), entry: { th: 'torrent' } })).toBe('torrent')
+    expect(dockPicture({ file: e.files[0], hit: { kind: 'other', item: { th: 'x' } } })).toBeUndefined()
+    // a book keeps its cover; its file's picture only without one
+    expect(dockPicture({ book: { th: 'cover' }, file: { th: 'file' } })).toBe('cover')
+    expect(dockPicture({ book: {}, file: { th: 'file' } })).toBe('file')
+    expect(dockPicture({ book: {} })).toBeUndefined()
+  })
 })
 
 describe('media info: stored records', () => {
@@ -324,6 +341,23 @@ describe('media info: stored records', () => {
     for (const bad of ['https://evil.example/poster/medium/tt0000001/img', 'http://images.metahub.space/poster/medium/tt0000001/img', 'https://images.metahub.space/poster/medium/tt0000001/img?a', 'javascript:alert(1)', 5]) {
       expect(recordOf({ ...good, poster: bad }).poster).toBeUndefined()
     }
+  })
+  it('a title cased anew (infer.js title) asks the same question and keeps its item id: nothing is asked again or lost', async () => {
+    // before: every word capitalised ("Echoes Of Tessaly"); now small words stay small
+    const before = { title: 'Echoes Of Tessaly', year: 2024 }
+    const cat = build([entry([['echoes.of.tessaly.2024.1080p.mkv', 2 * GB]])])
+    const mv = cat.movies[0]
+    expect(mv.title).toBe('Echoes of Tessaly')
+    for (const kind of ['movie', 'show']) expect(askKey(kind, mv)).toBe(askKey(kind, before))
+    expect(askKey('album', { title: 'Paper Moons Over Calder', artist: 'Ada Wren' })).toBe(askKey('album', { title: 'Paper Moons over Calder', artist: 'Ada Wren' }))
+    expect(mediaFit('Night Shift At Kessler\'s', 'Night Shift at Kessler\'s')).toBe(3)
+    // a record stored under the old spelling's question still answers the item
+    const old = { v: 1, at: 5, k: askKey('movie', before), poster: POSTER('tt0000001'), from: 'cinemeta' }
+    const m = new Map([['movie:' + mv.id, old]])
+    const mi = createMediaInfo({ store: { get: async k => m.get(k), keys: async () => [...m.keys()] }, get: vi.fn() })
+    await mi.load()
+    expect(mv.id).toBe('echoes-of-tessaly~2024')
+    expect(mi.get('movie', mv)?.poster).toBe(POSTER('tt0000001'))
   })
   it('anything else is not a record', () => {
     for (const bad of [null, 'x', { ...good, v: 2 }, { ...good, at: 'x' }, { ...good, k: '' }, { ...good, k: 5 }, { ...good, k: 'x'.repeat(401) }, { ...good, from: 'openlibrary' }, { ...good, from: 'toString' }, { ...good, from: undefined }]) expect(recordOf(bad)).toBeNull()

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtRemaining, plural, tileHue, tileTone, scrollEdges, sidewaysWheel, tileShape, gridShape, shapeClass } from '../js/format.js'
+import { madeCover, fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtLength, fmtRemaining, plural, tileHue, tileTone, scrollEdges, sidewaysWheel, tileShape, gridShape, shapeClass } from '../js/format.js'
 
 describe('tile shapes', () => {
   it('films and shows are posters, music and books squares, the rest wide', () => {
@@ -42,6 +42,14 @@ describe('fmtDuration', () => {
     [10, '1 min'], [89, '1 min'], [90, '2 min'], [42 * 60, '42 min'], [59 * 60 + 29, '59 min'],
     [59 * 60 + 30, '1h'], [3600, '1h'], [3660, '1h 1m'], [2 * 3600 + 46 * 60, '2h 46m'], [10 * 3600, '10h']
   ])('fmtDuration(%s) = %s', (s, out) => expect(fmtDuration(s)).toBe(out))
+})
+
+describe('fmtLength', () => {
+  it('marks a running time partly worked out with ~, and stays empty when unknown', () => {
+    expect(fmtLength(300)).toBe('5 min')
+    expect(fmtLength(300, true)).toBe('~5 min')
+    expect(fmtLength(undefined, true)).toBe('')
+  })
 })
 
 describe('fmtRemaining', () => {
@@ -121,5 +129,30 @@ describe('sidewaysWheel: a vertical wheel moves the pivots when they can move', 
     expect(sidewaysWheel({ deltaX: 80, deltaY: 40 }, mid)).toBe(0) // a trackpad swipe scrolls by itself
     expect(sidewaysWheel({ deltaX: 0, deltaY: 0 }, mid)).toBe(0)
     expect(sidewaysWheel(undefined, mid)).toBe(0)
+  })
+})
+
+describe('madeCover: a tile without a picture', () => {
+  it('is drawn from the title: a size step that fits the longest word, its initial, the tile\'s hue', () => {
+    expect(madeCover('Fernhollow')).toMatchObject({ size: 'm', mark: 'F', year: '' }) // a long word
+    expect(madeCover('Iron Night')).toMatchObject({ size: 'xl', mark: 'I' })
+    expect(madeCover('Echoes of Tessaly', { year: 2024 })).toMatchObject({ size: 'l', mark: 'E', year: '2024' })
+    expect(madeCover('Paper Moons over Calder Bay Road').size).toBe('m')
+    expect(madeCover('The Cartographer\'s Fog').size).toBe('s') // an 14-letter word
+    expect(madeCover('A ' + 'word '.repeat(10)).size).toBe('s')
+    expect(madeCover('The Quiet Engine').mark).toBe('Q')
+    expect(madeCover('"élan"').mark).toBe('É')
+    expect(madeCover('The').mark).toBe('T')
+    expect(madeCover('  ')).toMatchObject({ mark: '', size: 'xl' })
+    expect(madeCover(undefined).mark).toBe('')
+    for (const year of [1800, 3000, 2024.5, '2024']) expect(madeCover('X', { year }).year).toBe('')
+  })
+  it('takes its colours from the tile\'s hue, the same for the same seed', () => {
+    const a = madeCover('Copperwick', { seed: 'copperwick~2023' })
+    const b = madeCover('Other', { seed: 'copperwick~2023' })
+    expect([b.bg, b.ink]).toEqual([a.bg, a.ink])
+    expect(a.bg).toContain(`hsl(${tileHue('copperwick~2023')} `)
+    expect(a.ink).toContain(`hsl(${tileHue('copperwick~2023')} `)
+    expect(madeCover('Copperwick').bg).toContain(`hsl(${tileHue('Copperwick')} `)
   })
 })
