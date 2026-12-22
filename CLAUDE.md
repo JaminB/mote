@@ -232,7 +232,9 @@ js/tags.js      tag + cover readers, MP3 running time: ID3v2, FLAC, Ogg Vorbis/O
 js/mp4.js       MP4 / M4A / M4B boxes: iTunes tags, covr, running time, picture size, chapter marks (tested)
 js/mkv.js       Matroska: cue index for Fix audio, its slices for the converter, and the peek (length, size, attached cover) (tested)
 js/asf.js       Windows Media (ASF/WMA): header, packet send times, the packets that cover a stretch of time (tested)
-js/dockaudio.js the dock's undecodable audio: which files convert at once, where they are read, the silent stand-in (tested)
+js/dockaudio.js the dock's undecodable audio: which files convert at once, where they are read, the silent stand-in,
+                temporary copies' names and locks (tested)
+js/pcm.js       the converter's decisions: ffmpeg arguments (speed with the pitch kept), where chunks play (tested)
 js/peek.js      reading inside files when a torrent arrives: caps, byte meters, plan, queue (tested)
 js/library.js   the library: index (localStorage) + detail (IndexedDB), migration, stamps, snapshot/applyImport (tested)
 js/libfile.js   library files (.mote): gzip'd v2 JSON, limits, cleaning a stranger's file, plugin entries (tested)
@@ -324,9 +326,9 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
 
 ## How to test things
 
-* **Pure modules** (`codec`, `infer`, `books`, `listening`, `review`, `watching`, `bookinfo`, `mediainfo`, `tags`, `mp4`, `mkv`, `asf`, `dockaudio`, `peek`, `library`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `nav`, `subtitles`, `keys`, `platform`, `onboard`, `stages`, `cache`, `remotes`, `sources`, `nearby`, `qr`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
+* **Pure modules** (`codec`, `infer`, `books`, `listening`, `review`, `watching`, `bookinfo`, `mediainfo`, `tags`, `mp4`, `mkv`, `asf`, `dockaudio`, `pcm`, `peek`, `library`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `nav`, `subtitles`, `keys`, `platform`, `onboard`, `stages`, `cache`, `remotes`, `sources`, `nearby`, `qr`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
   the in-memory `localStorage` in `test/storage.js` (it can fail a write mid-commit) and an in-memory
-  detail backend; `idb` against a fake IndexedDB; `sync` against a fake bridge that merges like the real one; `tags` runs against a fake file with a `stream({start,end})`, `mp4`/`mkv`/`asf` against a `read(start, length)` over bytes built in the test. Every cap in `LIMITS` (peek.js), `TAG_LIMITS`, `MP4_LIMITS` and `PEEK_LIMITS` (mkv.js) has a test for the refusing case.
+  detail backend; `idb` against a fake IndexedDB; `sync` against a fake bridge that merges like the real one; `tags` runs against a fake file with a `stream({start,end})`, `mp4`/`mkv`/`asf` against a `read(start, length)` over bytes built in the test. Every cap in `LIMITS` (peek.js), `TAG_LIMITS`, `MP4_LIMITS`, `PEEK_LIMITS` (mkv.js), `ASF_LIMITS` and `STAND_IN.maxSeconds` (dockaudio.js) has a test for the refusing case.
   Build binary fixtures in the test (see `test/tags.test.js`), do not commit sample media.
 * **The service worker and the installed app** are browser-bound: drive headless Chrome over the DevTools
   protocol on a port of your own (127.0.0.1 is a secure context), with a fresh profile. `Page.getAppManifest`
@@ -490,16 +492,26 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   tried first and converted when the element fails before it ever played. The `<audio>` element then plays a silent WAV
   of the file's length (3 KB a second, one 64 KiB block repeated) and is the clock the converted sound follows,
   so books, places, the bar, speed, next track and media keys are unchanged. WMA is read in slices of packets around the
-  playhead (fixed packet size; send times teach where a stretch lies), Matroska by its index, anything else is copied
-  whole to OPFS first (`fx-a-…`, removed when the dock moves on or stops, and at start-up) and its length asked of
-  ffmpeg. One converter at a time: the theater's Fix audio stops the dock's (play there takes it back and the film plays
-  on without converted sound). Run in headless Chrome against a stand-in bridge in Node with files made by ffmpeg
+  playhead (fixed packet size up to 64 KiB; send times teach where a stretch lies; a file cut short counts only the
+  packets it holds), Matroska by its index (one that does not say its length is copied), anything else is copied
+  whole to OPFS first and its length asked of ffmpeg. A length over 100 hours is refused (`STAND_IN.maxSeconds`).
+  Each copy (the dock's `fx-a-…`, Fix audio's `fx-…`) has a name of its tab's and a Web Lock while in use; it is
+  removed when the dock or theater moves on, and at start-up only if no tab holds its lock (without Web Locks, e.g.
+  plain http, start-up removes none). Only a decode error converts a file that was tried first (never a network
+  error). One converter at a time: the theater's Fix audio stops the dock's (play there, or the element played by the
+  OS, takes it back and the film plays on without converted sound); a dock file prepared meanwhile waits for play.
+  Between the dock's files an idle converter is kept loaded, not started afresh. Run in headless Chrome against a stand-in bridge in Node with files made by ffmpeg
   (WMA v1/v2, TTA, MKA and MKV with AC3, MP4 with AC3), the sound checked with an analyser on its tones: play, the
   waiting line, seek (also far into a 15-minute file), pause/resume, the place kept, next track and a track ending,
-  a two-file WMA book across its file boundary both ways, speed, a converter restart past 50 runs, the theater taking
-  the converter and giving it back. Never run: the real bridge, in-page WebTorrent, WMA Pro/Lossless/Voice and APE
-  (ffmpeg cannot write them; only their decoders are in the converter), a phone, other browsers. Speed changes the
-  pitch of converted sound (it is resampled, not stretched). WMA's encoder delay (about 46 ms) is kept, as ffmpeg
+  a two-file WMA book across its file boundary both ways, speed 1.5 (the place advances at 1.5 and the tone keeps its
+  pitch), a WMA cut short (plays to its end, no read past it), a converter restart past 50 runs, the theater taking
+  the converter and `play()` on the element giving it back, a copy surviving another tab's start-up while an unlocked
+  one is removed. Not run (their decisions are unit-tested, the code around them is not): media-session play/pause
+  (headless Chrome has no media keys), a pause during a hold, a dock file prepared while a film converts, the file's
+  length asked while a film converts, the converter kept between files; the fades at chunk joins were not listened to. Never run: the real bridge, in-page WebTorrent, WMA Pro/Lossless/Voice and APE
+  (ffmpeg cannot write them; only their decoders are in the converter), a phone, other browsers. Converted sound is
+  made at the playing speed (atempo, pitch kept); a speed change holds the sound for the second or two it takes to
+  make it again. WMA's encoder delay (about 46 ms) is kept, as ffmpeg
   decodes it. ASF without a fixed packet size, or a live broadcast, is copied whole. A part of a book starts only once
   20 s are converted (a second or two), so the gap between files is longer than for MP3.
   `.ac3`/`.dts` files are not counted as audio (beside a film they are its other soundtracks), so they never reach the dock.
