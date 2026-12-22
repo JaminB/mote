@@ -51,6 +51,22 @@ export function tileHue (seed) {
 }
 export const tileTone = seed => `hsl(${tileHue(seed)} 18% 16%)`
 
+const POSTER_KINDS = new Set(['movie', 'show', 'episode', 'collection'])
+const SQUARE_KINDS = new Set(['album', 'artist', 'book', 'track'])
+/** A catalog tile's shape: films and shows (an episode shows its show) are posters (2:3), music and books squares, anything else wide (16:9). */
+export const tileShape = kind => POSTER_KINDS.has(kind) ? 'poster' : SQUARE_KINDS.has(kind) ? 'sq' : 'wide'
+/**
+ * The columns of a grid of tiles of these shapes: their one shape; posters and squares together take the poster
+ * columns (narrow, the squares are only shorter); anything wide among them makes it wide. None: wide.
+ */
+export function gridShape (shapes) {
+  const set = new Set(shapes)
+  if (!set.size || set.has('wide')) return 'wide'
+  return set.has('poster') ? 'poster' : 'sq'
+}
+/** The class a grid or a tile of that shape carries in style.css. */
+export const shapeClass = shape => shape === 'poster' ? ' pt' : shape === 'sq' ? ' sq' : ''
+
 /**
  * A row that scrolls sideways (the pivots): is there more to the left / right? m: the element's
  * scrollLeft, clientWidth, scrollWidth. A pixel of slack, since zoom makes them fractional.

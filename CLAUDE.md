@@ -408,6 +408,9 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   A film's or a show's looked-up poster is shown before its own pictures (`pictureOf` in `catalog.js`): the library does not
   tell an attached cover or `poster.jpg` from a frame captured while playing, so a found poster beats both, and a frame or
   cover shows only when nothing was found; an episode's row keeps its own still, an album keeps its own cover first.
+  Film and show tiles (movies, shows, collections, search, home shelves and continue) are 2:3 poster tiles (`tileShape` /
+  `gridShape` in `format.js`); a frame or cover is cropped into that box. A home shelf mixing them with albums or books
+  puts the squares in the poster columns. Run at 1280 and 390 px (three columns) in headless Chrome only.
   On by default, at most 200 items a visit; each host on its own clock (Apple 3.5 s, TVmaze and Cinemeta 1 s,
   TVmaze's pictures 0.5 s apart; TVmaze allows 20 requests in 10 s, Cinemeta publishes no limit); the movies, shows and
   music views say so and turn it off. Records from Apple for films and shows answered an older question (`movie`/`show`

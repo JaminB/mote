@@ -181,6 +181,15 @@ main:focus, .theater:focus, .dlg:focus { outline: 0; }
 .tile .art { position: relative; aspect-ratio: 16/9; border-radius: var(--r); background: var(--surface) center / cover no-repeat; overflow: hidden;
   outline: 1px solid transparent; outline-offset: -1px; transition: outline-color var(--ease), background-color var(--dur-2); }
 .tile.sq .art { aspect-ratio: 1; }
+/* films and shows: poster tiles (2:3) in narrower columns; a frame or cover is cropped into the same box, so the
+   grid stays even. Squares sharing those columns (home shelves) are only shorter. */
+.grid.pt { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); align-items: start; }
+.tile.pt .art { aspect-ratio: 2/3; }
+.tile.pt .art .tt { font-size: 17px; }
+@media (max-width: 640px) {
+  .grid.pt { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s4) var(--s3); }
+  .tile.pt .art .tt { font-size: 14px; left: var(--s2); right: var(--s2); }
+}
 .tile:hover .art, .tile > :focus-visible .art { outline-color: var(--ctl); }
 .tile .t { transition: color var(--ease); }
 @media (hover: hover) {
@@ -752,6 +761,9 @@ body.has-dock .toasts { bottom: calc(var(--dockh) + var(--safe-b) + var(--s4)); 
   content: ''; position: absolute; inset: 0; background-image: inherit; background-repeat: no-repeat; background-position: center; z-index: -1; }
 .art[data-lk]::before, .dart[data-lk]::before { inset: -24px; background-size: cover; filter: blur(20px) brightness(.45) saturate(1.2); }
 .art[data-lk]::after, .dart[data-lk]::after { background-size: contain; }
+/* a poster tile is already the poster's shape: drawn whole, no blurred sides */
+.tile.pt .art[data-lk] { background-size: cover; }
+.tile.pt .art[data-lk]::before, .tile.pt .art[data-lk]::after { content: none; }
 .summary.looked { white-space: pre-line; }
 .small.credit { color: var(--faint); font-size: var(--t-small); margin-top: 0; }
 
