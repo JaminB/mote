@@ -497,7 +497,16 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   own copy is shown on the merged item. Book lookups ask Apple on their own clock, so both together can be told to wait
   (429), which only slows them. A match needs the whole title and the year (a year either way, only when there is one
   work of that name), an album also its artist; two works of one name and year, or an item without a year among several
-  of that name or a near namesake, match nothing, and a compilation needs its year. A film's or a show's leading number
+  of that name or a near namesake, match nothing, and a compilation needs its year. A title read from a file name that
+  lost its colon or dash (a file name cannot hold a colon) is still the whole title: "Night Harbor Return" is "Night
+  Harbor: Return" (`wholeKey`, for books too); so are an "'s" written without its apostrophe ("Sailors" for "Sailor's",
+  "Its" for "It's"; other contractions are not closed up: "Shell" is not "She'll"), a part, chapter,
+  book or volume numbered in words or roman numerals ("Part One", "Part II"), "Volume" for "Vol." and an article put last
+  ("Long Night, The") (`spelled`, in the comparison only: the question sent and its key are unchanged). "X" is still not
+  "X and Other Stories". Where an answer holds two titles that differ only by the separator, the one spelled as the item
+  is goes first (`splitAlike`), unless its year rules it out. An item with a subtitle is not in doubt beside a work named
+  only by its main part ("Night Harbor: Return" beside "Night Harbor"), with or without its separator. Misses stored before this matching (`miss: 1`) are asked again once (`MISS_GEN` in
+  `bookinfo.js`, films, shows, albums and books); found records stay. A film's or a show's leading number
   is part of its title (`mediaFit`; a book's "03 - " is a shelf place, so books keep `titleFit`). A wrong poster is still possible when
   an unrelated film or show has the same name and year; **edit** changes the title and so the question, and the old record
   is no longer used. TVmaze's summaries are HTML: reduced to plain text and drawn as text. Run in headless Chrome with
