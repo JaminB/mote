@@ -385,7 +385,7 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
   Library for albums and books) are also sent a work the user picked as that site's own id (Cinemeta's
   `/meta/<movie|series>/tt<digits>.json`, TVmaze's `/shows/<digits>`, Apple's `lookup?id=<digits>&entity=album`, Open
   Library's `search.json?q=key:/works/OL<digits>W`), and the name the user typed in the picker's search (an album's artist,
-  a book's author too; never the year). Metadata and pictures only, never torrents or video; another host needs
+  a book's author too, a book's both in one `q=`; never the year). Metadata and pictures only, never torrents or video; another host needs
   its own approval.
 
 ## Git workflow
@@ -444,8 +444,9 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   **Pick a match** (`matchpick.js`, the sheet `openPicker` in `app.js`): offered on an item's lookup line in every state but
   while it is being looked up, and as **pick** on each no details row; never while lookups are off, a linked library is the
   scope or the item has no file here. The sheet searches the item's own name at once (one request, the name only; a show at
-  TVmaze, at Cinemeta when TVmaze knows none or on **ask Cinemeta**; a book at Open Library only), lists at most 12 (a book
-  10) with a picture, a year and one line, the one shown now marked current; a typed year sorts them here without a
+  TVmaze, at Cinemeta when TVmaze knows none or on **ask Cinemeta**; a book at Open Library only, by a search of everything,
+  `q=<title> <author>`: a fielded title search misses a work whose main title is in another language, which is then listed
+  as "Title: Subtitle"), lists at most 12 (a book 10) with a picture, a year and one line, the one shown now marked current; a typed year sorts them here without a
   request. One press stores the site's id as `pick` on every file of the item here (`setPick`; no type: no identify,
   settles no doubt; an edit, reset or fine as is keeps it) and from then on that work is asked for by its id
   (`askKey` `<gen>|=<pick>`; a book's record carries `pk`), so **look up again** never searches by name for it;

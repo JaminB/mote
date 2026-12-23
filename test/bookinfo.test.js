@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import {
   titleKey, samePerson, searchUrl, appleUrl, coverUrl, pickWork, readWork, pickApple, cleanSummary, recordOf, wantsInfo, needsCover, askableBook, createBookInfo, httpGet, INFO_LIMITS, RETRY_MISS, RETRY_PART,
-  listWorks, pickedUrl, pickedWork, recordPick, MISS_GEN
+  listWorks, pickedUrl, pickedWork, recordPick, pickerUrl, MISS_GEN
 } from '../js/bookinfo.js'
 
 const doc = (title, author, o = {}) => ({ key: '/works/OL1W', title, author_name: [author], first_publish_year: 1965, edition_count: 50, cover_i: 7, ...o })
@@ -562,6 +562,10 @@ describe('book info: picked by hand (matchpick.js)', () => {
     expect(list[0]).toEqual({ pick: 'book:OL9W', title: 'A Field Guide', year: 1971, line: 'Bea Moor · 50 editions', art: coverUrl(12), from: 'openlibrary' })
     expect(list[1]).toEqual({ pick: 'book:OL6W', title: 'One', line: 'Ann Field · 1 edition', from: 'openlibrary' })
     expect(listWorks({ docs: 'x' })).toEqual([])
+    // a work known by a main title in another language says its subtitle too, so it can be told
+    expect(listWorks({ docs: [doc('La Torre Lejana', 'Bea Moor', { key: '/works/OL7W', subtitle: 'Las Tierras Grises' })] })[0].title).toBe('La Torre Lejana: Las Tierras Grises')
+    expect(listWorks({ docs: [doc('T', 'Bea Moor', { key: '/works/OL7W', subtitle: 'x'.repeat(500) })] })[0].title).toHaveLength(INFO_LIMITS.text)
+    expect(listWorks({ docs: [doc('T', 'Bea Moor', { key: '/works/OL7W', subtitle: 5 })] })[0].title).toBe('T')
     expect(recordPick({ page: 'https://openlibrary.org/works/OL9W' })).toBe('book:OL9W')
     expect(recordPick({})).toBeUndefined()
     expect(recordPick(null)).toBeUndefined()
@@ -660,11 +664,26 @@ describe('book info: picked by hand (matchpick.js)', () => {
   })
 
   describe('the picker\'s search', () => {
+    it('the picker searches everything (q), the title and author typed and nothing else', () => {
+      expect(pickerUrl({ title: 'Grey Lands', author: 'Bea Moor' })).toBe('https://openlibrary.org/search.json?q=Grey%20Lands%20Bea%20Moor&limit=10&fields=key%2Ctitle%2Csubtitle%2Cauthor_name%2Cfirst_publish_year%2Ccover_i%2Cedition_count')
+      expect(new URL(pickerUrl({ title: 'Grey Lands' })).searchParams.get('q')).toBe('Grey Lands')
+      // the search's own syntax is not the user's: a colon is a space, the typed length capped
+      expect(new URL(pickerUrl({ title: 'Night Harbor: Return', author: 'key:x' })).searchParams.get('q')).toBe('Night Harbor Return key x')
+      expect(new URL(pickerUrl({ title: 'x'.repeat(300), author: 'y'.repeat(300) })).searchParams.get('q')).toBe('x'.repeat(150) + ' ' + 'y'.repeat(100))
+    })
+    it('a work whose main title is not the one typed still comes as a candidate', async () => {
+      const far = doc('La Torre Lejana', 'Bea Moor', { key: '/works/OL7W', subtitle: 'Las Tierras Grises', edition_count: 71 })
+      // a fielded title search does not find it; a search of everything does
+      const get = vi.fn(async url => ok({ docs: new URL(url).searchParams.get('q') ? [far] : [] }))
+      const r = await make({ get }).candidates({ title: 'The Grey Lands', author: 'Bea Moor' })
+      expect(get.mock.calls.map(c => c[0])).toEqual([pickerUrl({ title: 'The Grey Lands', author: 'Bea Moor' })])
+      expect(r.list).toEqual([{ pick: 'book:OL7W', title: 'La Torre Lejana: Las Tierras Grises', year: 1965, line: 'Bea Moor · 71 editions', art: coverUrl(7), from: 'openlibrary' }])
+    })
     it('sends the title and author typed; lists the works', async () => {
       const get = site({ docs: [picked] })
       const info = make({ get })
       const r = await info.candidates({ title: 'Field Guide', author: 'Bea Moor' })
-      expect(get.mock.calls.map(c => c[0])).toEqual([searchUrl({ title: 'Field Guide', author: 'Bea Moor' })])
+      expect(get.mock.calls.map(c => c[0])).toEqual([pickerUrl({ title: 'Field Guide', author: 'Bea Moor' })])
       expect(r).toEqual({ list: listWorks({ docs: [picked] }) })
       expect(info.size).toBe(0)
     })

@@ -119,6 +119,16 @@ const FIELDS = 'key,title,author_name,first_publish_year,cover_i,edition_count'
 export const searchUrl = ({ title, author }) => OL + '/search.json?' + query({
   title: askTitle(title), ...(author ? { author: String(author).slice(0, 100) } : {}), limit: 10, fields: FIELDS
 })
+/**
+ * The picker's search: everything Open Library knows (q), the title and author typed and nothing else. A fielded title
+ * search misses a work whose main title is in another language (its English title only a subtitle or an edition's).
+ * A colon is the search's own syntax (field:value), so it is a space here.
+ */
+export const pickerUrl = ({ title, author }) => OL + '/search.json?' + query({
+  q: [String(title ?? '').slice(0, 150), String(author ?? '').slice(0, 100)].map(v => v.replace(/:/g, ' ').replace(/\s+/g, ' ').trim()).filter(Boolean).join(' '),
+  limit: INFO_LIMITS.candidates,
+  fields: 'key,title,subtitle,author_name,first_publish_year,cover_i,edition_count'
+})
 /** The search for one work the user picked, by its key alone. */
 export const pickedUrl = pick => validPick('book', pick) ? OL + '/search.json?' + query({ q: 'key:/works/' + pickId(pick), limit: 1, fields: FIELDS }) : null
 export const appleUrl = ({ title, author }) => 'https://itunes.apple.com/search?' + query({ term: [askTitle(title), author].filter(Boolean).join(' ').slice(0, 200), media: 'audiobook', entity: 'audiobook', limit: 10 })
@@ -165,7 +175,9 @@ export function listWorks (json, max = INFO_LIMITS.candidates) {
   for (const d of (Array.isArray(json?.docs) ? json.docs : []).filter(d => isDoc(d) && Array.isArray(d.author_name))) {
     if (out.length >= max) break
     const pick = 'book:' + d.key.slice(7)
-    const title = text(d.title, INFO_LIMITS.text)
+    // a subtitle says which work one in another language is ("La Torre Lejana: Las Tierras Grises")
+    const sub = typeof d.subtitle === 'string' ? d.subtitle.trim() : ''
+    const title = text(sub && d.title.trim() ? d.title.trim() + ': ' + sub : d.title, INFO_LIMITS.text)
     if (!title || seen.has(pick)) continue
     seen.add(pick)
     const n = Number.isSafeInteger(d.edition_count) && d.edition_count > 0 ? d.edition_count : 0
@@ -427,7 +439,7 @@ export function createBookInfo ({ get, cover = async () => null, store = null, e
       if (busy()) return busy()
       olAt = now() // its place is taken now: a queue waking meanwhile waits a gap after it
       try {
-        const json = await ask(searchUrl({ title: q?.title, author: q?.author }))
+        const json = await ask(pickerUrl({ title: q?.title, author: q?.author }))
         failures = 0
         return { list: listWorks(json, limits.candidates || INFO_LIMITS.candidates) }
       } catch (err) {
