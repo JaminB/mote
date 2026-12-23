@@ -52,7 +52,9 @@ export function createPadHost (deps) {
   }
 
   function start (who, ch, pc, dc) {
-    live.get(who.id)?.close() // the same remote again: its older connection is the stale one
+    // the same remote again, or the same phone under a new pairing (seenPad drops its older row): the
+    // older connection is the stale one
+    for (const o of [...live.values()]) if (o.id === who.id || (who.inst && o.inst === who.inst)) o.close()
     const msgs = bucket(MESSAGES)
     let ended = false
     const s = {

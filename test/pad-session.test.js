@@ -88,7 +88,7 @@ async function setup (net = fakeNet(), { claimed = false } = {}) {
   await settle()
   const tv = { room: rec.room, ...pad }
   const connect = (extra = {}) => connectPad({ tv, inst, name: 'Pixel', trackers: T, RTC: net.RTC, WebSocket: net.WS, ...extra })
-  return { host, ev, connect, tv, inst, rec: () => rec, setRec: r => { rec = r } }
+  return { host, ev, connect, tv, inst, net, rec: () => rec, setRec: r => { rec = r } }
 }
 
 describe('a remote and the page', () => {
@@ -159,6 +159,27 @@ describe('a remote and the page', () => {
     expect(ev.live).toHaveLength(1)
     expect(offered.filter(m => m.offer)).toHaveLength(1) // it was handed a copy, and dropped it
     lurker.close(); host.stop()
+  })
+
+  it('close the older connection of a phone paired again under a new remote', async () => {
+    const { host, ev, connect, tv, inst, net, rec, setRec } = await setup()
+    const first = vi.fn()
+    await connect({ onClose: first })
+    await settle()
+    const again = newPad()
+    setRec(addPad(rec(), again, Date.now()))
+    const other = vi.fn()
+    const otherInst = newInst()
+    const third = newPad(); setRec(addPad(rec(), third, Date.now()))
+    await connectPad({ tv: { room: tv.room, ...third }, inst: otherInst, name: 'Tablet', trackers: T, RTC: net.RTC, WebSocket: net.WS, onClose: other })
+    await settle()
+    await connectPad({ tv: { room: tv.room, ...again }, inst, name: 'Pixel', trackers: T, RTC: net.RTC, WebSocket: net.WS })
+    await settle()
+    expect(first).toHaveBeenCalledTimes(1) // the same phone's older connection
+    expect(other).not.toHaveBeenCalled() // another phone stays
+    expect(host.sessions().map(s => s.id).sort()).toEqual([again.id, third.id].sort())
+    expect(ev.live).toHaveLength(3)
+    host.stop()
   })
 
   it('refuse a removed remote with its reason', async () => {
