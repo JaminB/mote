@@ -256,7 +256,7 @@ js/format.js    sizes, times, counts, tile colour, the cover of a tile without a
 js/routes.js    hash routes + link builders, old routes -> new (canonicalHash), shared text and app launches -> fragment (tested)
 js/nav.js       navigation: the bounded pivot row, apps / devices / settings sub-pivots, device tiles, the scope switch (tested)
 js/subtitles.js subtitles from torrents and plugins: SRT/WebVTT -> cues -> a clean file, plugins' tracks (tested)
-js/keys.js      keyboard shortcut decisions                   (tested)
+js/keys.js      keyboard shortcut and focus decisions, which press on a dialog's backdrop closes it (tested)
 js/bridgeinfo.js the bridge page: what the running bridge reports, its settings as fields, their bounds (tested)
 js/platform.js  which bridge build fits this device, install steps (tested)
 js/onboard.js   bridge first: which notice a view gets (panel/banner/none) (tested)
