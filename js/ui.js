@@ -1,4 +1,4 @@
-import { afterModalFocus, backdropCloses, trapMove } from './keys.js'
+import { afterModalFocus, backdropCloses, onBackdrop, pressHeld, pressStarts, trapMove } from './keys.js'
 // Small DOM helpers. Everything user/torrent-supplied goes through textContent (never innerHTML).
 
 export const $ = (s, r = document) => r.querySelector(s)
@@ -123,17 +123,22 @@ export function modal (...content) {
     if (to === 'theater') th.focus()
     else if (to === 'opener') opener.focus()
   }
-  // pointerdown/pointerup bubble here from the dialog too (only its clicks are stopped), so each says where it was.
-  // A touch is captured by the element it began on, so a finger lifted over the dialog still targets the backdrop:
-  // where it lifted is asked of the page.
+  // pointerdown/pointerup bubble here from the dialog too (only its clicks are stopped); keys.js decides
   let down = null; let up = null
-  const at = e => ({ id: e.pointerId, onBackdrop: e.target === m && !dlg.contains(document.elementFromPoint(e.clientX, e.clientY)), t: e.timeStamp, x: e.clientX, y: e.clientY })
-  m.onpointerdown = e => { if (!e.isPrimary) return; down = at(e); up = null }
+  const at = e => ({
+    id: e.pointerId,
+    type: e.pointerType,
+    onBackdrop: onBackdrop({ isBackdropTarget: e.target === m, hitInDialog: dlg.contains(document.elementFromPoint(e.clientX, e.clientY)) }),
+    t: e.timeStamp,
+    x: e.clientX,
+    y: e.clientY
+  })
+  m.onpointerdown = e => { if (!e.isPrimary || !pressStarts(down, up, e.pointerId)) return; down = at(e); up = null }
   m.onpointerup = e => { if (e.isPrimary && e.pointerId === down?.id) up = at(e) }
   m.onpointercancel = e => { if (e.pointerId === down?.id) down = up = null }
   m.onclick = e => {
     const shut = backdropCloses({ down, up, pointer: e.detail > 0 })
-    down = up = null
+    if (!pressHeld(down, up)) down = up = null
     if (shut) close()
   }
   m.hidden = false

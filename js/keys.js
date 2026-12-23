@@ -68,16 +68,27 @@ export const menuClosesOnFocusOut = (open, nextInside) => !!open && !nextInside
 // backdrop itself, quickly and in place. A press that starts in the dialog (selecting the text of a field,
 // a drag) and ends outside fires `click` on the backdrop, their common ancestor; so does one that starts
 // outside and ends in it, and a press held down or dragged across the backdrop. None of those close it.
-// down/up: { id (pointerId), onBackdrop, t (ms), x, y } of a primary pointer's pointerdown/pointerup, null when none
-// was seen; a mouse and a finger can each be primary at once, so a release counts only for the press of its own pointer.
-// pointer: the click came from a pointer (detail > 0); a click from the keyboard or from code (Escape) always closes.
+// down/up: { id (pointerId), type (pointerType), onBackdrop, t (ms), x, y } of a primary pointer's pointerdown/pointerup,
+// null when none was seen; a mouse and a finger can each be primary at once, so a release counts only for the press of
+// its own pointer. pointer: the click came from a pointer (detail > 0); a click from the keyboard or from code (Escape)
+// always closes. The hold limit is for a mouse or pen only: a browser sends a touch's click only for a tap anyway, and a
+// slow tap (a motor delay, a longer touch-and-hold setting) must still close.
 export const BACKDROP = { holdMs: 500, slopPx: 10 }
 export const backdropCloses = ({ down, up, pointer } = {}) => {
   if (!pointer) return true
   if (!down?.onBackdrop || !up?.onBackdrop || down.id !== up.id) return false
-  if (up.t - down.t > BACKDROP.holdMs) return false
+  if (down.type !== 'touch' && up.t - down.t > BACKDROP.holdMs) return false
   return Math.hypot(up.x - down.x, up.y - down.y) <= BACKDROP.slopPx
 }
+// Where a pointer event was, for the backdrop: its target is the backdrop and the point is not over the dialog. A touch
+// is captured by the element it went down on, so a finger lifted over the dialog still targets the backdrop; the hit
+// test at the point (hitInDialog) is what tells.
+export const onBackdrop = ({ isBackdropTarget, hitInDialog } = {}) => !!isBackdropTarget && !hitInDialog
+// A press is held from its pointerdown until its pointerup. While one is held, another pointer's pointerdown starts
+// no new press, and a click (the other pointer's) does not forget it: a finger tapping while the mouse button is held
+// must not replace or wipe the mouse's press.
+export const pressHeld = (down, up) => !!down && !up
+export const pressStarts = (down, up, id) => !pressHeld(down, up) || down.id === id
 // A remembered file row belongs to one torrent: it is never restored into another torrent's list.
 export const rowToRefocus = (want, hash) => want && want.hash === hash ? want.idx : null
 

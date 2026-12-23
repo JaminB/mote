@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { theaterTakesFocus, afterTheaterFocus, afterModalFocus, trapMove, rowToRefocus } from '../js/keys.js'
 import { keyAction, isTypingTarget, SEEK_STEP, menuOwnsKeys, menuClosesOnFocusOut } from '../js/keys.js'
-import { backdropCloses, BACKDROP } from '../js/keys.js'
+import { backdropCloses, BACKDROP, onBackdrop, pressHeld, pressStarts } from '../js/keys.js'
 
 const k = (key, mods = {}) => ({ key, ...mods })
 
@@ -165,8 +165,9 @@ describe('an audiobook in the dock', () => {
 })
 
 describe('a press on the backdrop around a dialog', () => {
-  const out = (t, x = 10, y = 10) => ({ onBackdrop: true, t, x, y })
-  const inn = (t, x = 300, y = 300) => ({ onBackdrop: false, t, x, y })
+  const out = (t, x = 10, y = 10, more) => ({ id: 1, type: 'mouse', onBackdrop: true, t, x, y, ...more })
+  const inn = (t, x = 300, y = 300, more) => ({ id: 1, type: 'mouse', onBackdrop: false, t, x, y, ...more })
+  const finger = { id: 7, type: 'touch' }
 
   it('closes on a plain press and release on the backdrop (a mouse click or a tap)', () => {
     expect(backdropCloses({ down: out(1000), up: out(1120), pointer: true })).toBe(true)
@@ -194,12 +195,56 @@ describe('a press on the backdrop around a dialog', () => {
     expect(backdropCloses({ pointer: true })).toBe(false)
   })
   it('stays open when the release belongs to another pointer (a mouse and a finger are each primary)', () => {
-    expect(backdropCloses({ down: { ...out(1000), id: 1 }, up: { ...out(1100), id: 1 }, pointer: true })).toBe(true)
-    expect(backdropCloses({ down: { ...out(1000), id: 1 }, up: { ...out(1100), id: 7 }, pointer: true })).toBe(false)
+    expect(backdropCloses({ down: out(1000), up: out(1100), pointer: true })).toBe(true)
+    expect(backdropCloses({ down: out(1000), up: out(1100, 10, 10, finger), pointer: true })).toBe(false)
+  })
+  it('lets a slow tap of a finger close (no hold limit for touch); the mouse and a pen keep it', () => {
+    expect(backdropCloses({ down: out(1000, 10, 10, finger), up: out(2500, 10, 10, finger), pointer: true })).toBe(true)
+    expect(backdropCloses({ down: out(1000, 10, 10, finger), up: out(1100, 40, 10, finger), pointer: true })).toBe(false)
+    expect(backdropCloses({ down: out(1000, 10, 10, finger), up: inn(1100, 10, 10, finger), pointer: true })).toBe(false)
+    expect(backdropCloses({ down: out(1000), up: out(2500), pointer: true })).toBe(false)
+    const pen = { id: 3, type: 'pen' }
+    expect(backdropCloses({ down: out(1000, 10, 10, pen), up: out(2500, 10, 10, pen), pointer: true })).toBe(false)
   })
   it('closes on a click from the keyboard or from code (Escape), whatever press came before', () => {
     expect(backdropCloses({ down: inn(1000), up: inn(1100), pointer: false })).toBe(true)
     expect(backdropCloses({ down: null, up: null, pointer: false })).toBe(true)
     expect(backdropCloses()).toBe(true)
+  })
+})
+
+describe('where a pointer event was, for the backdrop', () => {
+  it('is on the backdrop when it targets the backdrop and the point is not over the dialog', () => {
+    expect(onBackdrop({ isBackdropTarget: true, hitInDialog: false })).toBe(true)
+  })
+  it('is not when the target is the backdrop but the hit is in the dialog (a finger captured by the backdrop)', () => {
+    expect(onBackdrop({ isBackdropTarget: true, hitInDialog: true })).toBe(false)
+  })
+  it('is not when the target is inside the dialog', () => {
+    expect(onBackdrop({ isBackdropTarget: false, hitInDialog: true })).toBe(false)
+    expect(onBackdrop({ isBackdropTarget: false, hitInDialog: false })).toBe(false)
+    expect(onBackdrop()).toBe(false)
+  })
+})
+
+describe('a pointerdown on a dialog\'s backdrop starting a press', () => {
+  const mouseDown = { id: 1, onBackdrop: true, t: 1000, x: 10, y: 10 }
+  it('starts one when no press is held', () => {
+    expect(pressStarts(null, null, 1)).toBe(true)
+    expect(pressStarts(null, null, 7)).toBe(true)
+  })
+  it('starts one when the last press was released', () => {
+    expect(pressStarts(mouseDown, { ...mouseDown, t: 1100 }, 7)).toBe(true)
+  })
+  it('starts one again for the same pointer', () => {
+    expect(pressStarts(mouseDown, null, 1)).toBe(true)
+  })
+  it('does not replace a held press of another pointer (a finger while the mouse button is down)', () => {
+    expect(pressStarts(mouseDown, null, 7)).toBe(false)
+  })
+  it('counts a press as held from its pointerdown until its pointerup (a click then keeps it)', () => {
+    expect(pressHeld(mouseDown, null)).toBe(true)
+    expect(pressHeld(mouseDown, { ...mouseDown, t: 1100 })).toBe(false)
+    expect(pressHeld(null, null)).toBe(false)
   })
 })
