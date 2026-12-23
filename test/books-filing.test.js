@@ -103,7 +103,7 @@ describe('filing: what a book is called', () => {
     // a dash inside brackets does not split the name
     expect(parseBookName('Ilsa Morrow - The Quiet Year (Lantern - Two)')).toEqual({ author: 'Ilsa Morrow', title: 'The Quiet Year (Lantern - Two)' })
     // a title that is only a year stays a title
-    expect(parseBookName('Lena Ash - 1984')).toEqual({ author: 'Lena Ash', title: '1984' })
+    expect(parseBookName('Lena Ash - 2731')).toEqual({ author: 'Lena Ash', title: '2731' })
     // a year or a release word beside the bit rate is no reader
     expect(parseBookName('Ilsa Morrow - Copper Dawn (2012) (64kbps)')).toMatchObject({ author: 'Ilsa Morrow', title: 'Copper Dawn', year: 2012 })
     expect(parseBookName('Ilsa Morrow - Copper Dawn (2012) (64kbps)').narrator).toBeUndefined()
@@ -617,14 +617,66 @@ describe('filing: a reader only where a name marks one', () => {
   it.each(['(Box Set)', '(Large Print)', '(Includes Bonus Material)', '(With Afterword)', '(De Luxe)'])('"%s (64kbps)" is no reader', b => {
     expect(p(`${b} (64kbps)`).narrator).toBeUndefined()
   })
-  it('a person last, in a bracket right after a subtitle, reads it; the subtitle stays', () => {
-    expect(p('(Dark Tower and Crimson King) (Odo Brant)')).toEqual({ author: 'Mara Vell', title: 'Night Harbor (Dark Tower and Crimson King)', narrator: 'Odo Brant' })
-    expect(p('(Glass Saga #1) (Odo Brant)')).toMatchObject({ title: 'Night Harbor', series: 'Glass Saga', seriesIndex: 1, narrator: 'Odo Brant' })
+  it('a bracket after another bracket is no reader: it may be a subtitle, a publisher or an edition', () => {
+    expect(p('(Ember Gates and Salt Kings) (Odo Brant)')).toEqual({ author: 'Mara Vell', title: 'Night Harbor (Ember Gates and Salt Kings) (Odo Brant)' })
+    expect(p('(Glass Saga #1) (Odo Brant)')).toEqual({ author: 'Mara Vell', title: 'Night Harbor (Odo Brant)', series: 'Glass Saga', seriesIndex: 1 })
     expect(p('(Second Book) (Iron Gates and Salt Roads)').narrator).toBeUndefined()
+  })
+  it.each(['Movie Tie-In', 'Penguin Classics', 'Vintage Classics', 'Random House', 'Recorded Books', 'Listening Library', 'Simon Schuster',
+    'Harper Collins', 'Big Finish', "Director's Cut", 'Revised Text', 'Special Release', 'Young Readers', 'Read Along', 'Kindle Whispersync',
+    'Gelesen Von Odo Brant', 'Lu Par Odo Brant', 'Odo Brant Narrator', 'Odo Brant Narrates', 'Inspector Morrow'])('"(%s)" after a series in brackets is no reader', b => {
+    for (const lead of ['(Glass Saga #1)', '(Saga 1)', '(Book 1)']) expect(p(`${lead} (${b})`).narrator, lead).toBeUndefined()
+  })
+  it.each([['(Live)', '(Harbor Hall)'], ['(Remix)', '(Odo Brant)'], ['(Original Motion Picture Soundtrack)', '(Odo Brant)'], ['(2019)', '(Hi Res)']])('"%s %s" is no reader', (a, b) => {
+    expect(p(`${a} ${b}`).narrator).toBeUndefined()
+  })
+  it('the publisher\'s and release words are no reader beside a bit rate either; "Reader Narrates" is not kept as a name', () => {
+    for (const b of ['Penguin Classics', 'Odo Brant Narrator', 'Odo Brant Reads', 'Gelesen Von Odo Brant', 'Inspector Morrow']) expect(p(`(${b}) (64kbps)`).narrator, b).toBeUndefined()
+    expect(p('(Narrated by Odo Brant) (64kbps)').narrator).toBe('Odo Brant')
+  })
+  it('a reader after a series among bracketed parts after the title, and only then', () => {
+    expect(parseBookName('Mara Vell - Night Harbor - (Glass Saga) (Odo Brant)')).toMatchObject({ title: 'Night Harbor', series: 'Glass Saga', narrator: 'Odo Brant' })
+    expect(parseBookName('Mara Vell - Night Harbor - (Iron Gates) (Salt Roads)').narrator).toBeUndefined()
+  })
+  it('";" and "/" part names as a comma does', () => {
+    expect(p('(Odo Brant; Ann Lee) (64kbps)').narrator).toBeUndefined()
+    expect(p('(Odo Brant/Ann Lee) (64kbps)').narrator).toBeUndefined()
+    expect(p('(Odo Brant; Ann Lee) 64k 10.20.30').narrator).toBe('Odo Brant; Ann Lee')
+    expect(p('(Odo Brant/Ann Lee & Cy Moor) (64kbps)').narrator).toBe('Odo Brant/Ann Lee & Cy Moor')
   })
   it('"Book 2 of 3" counts like "Book Two of Three"', () => {
     expect(parseBookName('Night Harbor Book Two of Three')).toMatchObject({ series: 'Night Harbor', seriesIndex: 2 })
     expect(parseBookName('Night Harbor Book 2 of 3')).toMatchObject({ series: 'Night Harbor', seriesIndex: 2 })
     expect(parseBookName('Night Harbor Part 2 of 3').series).toBeUndefined()
+  })
+})
+
+describe('filing: a book beside them promotes bare-numbered folders only among books', () => {
+  const types = fs => new Set(fs.filter(f => /(?:^|\/)(?:Live|Show|19\d\d-|Piano|Season)/.test(f.p)).map(f => f.m.type))
+  const tag = { album: 'Live 1977', artist: 'Mara Vell', dur: 400 }
+  const bare = (dir, x) => range(22).map((n, i) => [`${dir}/${n}.mp3`, { l: 15e6, x: i ? undefined : x }])
+  const songs = (dir, x) => range(12).map((n, i) => [`${dir}/${n} - Song Title ${n}.mp3`, { l: 8e6, x: i ? undefined : x && { ...x, album: 'Harbor', dur: 240 } }])
+  const cases = {
+    'albums, a memoir and live shows in an artist\'s folder': x => [...songs('Mara Vell/1999 - Harbor', x), ...songs('Mara Vell/2001 - Tides', x),
+      ['Mara Vell/Mara Vell - My Life (memoir)/Some Book.m4b', { l: 200e6 }], ...bare('Mara Vell/1977-05-08 Cornfield', x), ...bare('Mara Vell/1977-05-09 Harborside', x)],
+    'an album, a folder named an audiobook and live shows': x => [...songs('Music/Harbor', x), ...range(5).map(n => [`Music/Some Title (Audiobook)/${n}.mp3`, { l: 30e6 }]),
+      ...bare('Music/Live 1977', x), ...bare('Music/Live 1978', x)],
+    'a big mix and live sets': x => [['DJ Mara/Essential Mix 2019/mix.mp3', { l: 150e6 }], ...bare('DJ Mara/Live Sets 2020', x), ...bare('DJ Mara/Live Sets 2021', x)],
+    'a symphony of big movements and sonata discs': x => [...range(4).map(n => [`Harbor Box/Symphony 9/${n}.mp3`, { l: 45e6 }]), ...bare('Harbor Box/Piano Sonatas 1', x), ...bare('Harbor Box/Piano Sonatas 2', x)],
+    'an audiobook and shows at the torrent\'s root': x => [['Bonus Audiobook/Some Book.m4b', { l: 200e6 }], ...bare('Show 1', x), ...bare('Show 2', x), ...bare('Show 3', x)],
+    'a long episode and seasons': x => [['Harbor Talk/Special/ep.mp3', { l: 120e6 }], ...bare('Harbor Talk/Season 1', x), ...bare('Harbor Talk/Season 2', x)]
+  }
+  for (const [state, x] of [['untagged', undefined], ['first file read', tag]]) {
+    it.each(Object.keys(cases))(`%s stay music (${state})`, k => {
+      expect(types(mark(cases[k](x)))).toEqual(new Set(['track']))
+    })
+  }
+  it('the audiobook at the root keeps the author it had', () => {
+    const fs = mark(cases['an audiobook and shows at the torrent\'s root']())
+    expect(fs.find(f => f.p.endsWith('.m4b')).m.author).toBeUndefined()
+  })
+  it('among books only, they are books', () => {
+    const fs = mark([['Mara Vell/Glass Road/Glass Road.m4b', { l: 300e6 }], ...range(10).map(n => [`Mara Vell/Salt Road/Chapter ${n}.mp3`, { l: 20e6 }]), ...bare('Mara Vell/Live 1977')])
+    expect(types(fs)).toEqual(new Set(['chapter']))
   })
 })

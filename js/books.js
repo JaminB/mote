@@ -95,8 +95,8 @@ const READER_RATE = /\s*\(([^()]{1,60})\)\s*(?:[-–]\s*)?[([]\s*(\d{2,3}) ?k(?:
 // part word first ("(The Second Journey)", "(Part One)"; "(Odo Day)" is a name). loose, for a ripper's reader beside a
 // running time ("(odo brant) 64k 10.20.30", "(OB) …"): small letters and one word too.
 // A subtitle that looks like a name still passes: brackets alone cannot tell.
-const NOT_NAME = /\b(?:edition|version|remaster(?:ed)?|excerpts?|samples?|dramati[sz](?:ed|ation)|abridged|unabridged|unb|digital|retail|audio|media|publishing|publishers?|productions?|studios?|records|recordings?|press|ripped|rip(?:s|per)?|chaptered|audible|downpour|mono|stereo|audio ?books?|saga|series|trilogy|duology|chronicles?|cycle|tales|collection|anthology|omnibus|prologue|epilogue|intro|others|by|box|set|large|print|includes?|bonus|material|afterword|foreword|with|de ?luxe)\b/i
-const NOT_FIRST = new RegExp(`^(?:the|an?|of|and|book|vol\\.?|volume|part|pt|dis[ck]|cd|chapters?|tracks?|day|season|episode|act|scene|full|complete|original|radio|bbc|adaptation|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|last|final|${NUM_WORDS})$`, 'i')
+const NOT_NAME = /\b(?:edition|version|remaster(?:ed)?|excerpts?|samples?|dramati[sz](?:ed|ation)|abridged|unabridged|unb|digital|retail|audio|media|publishing|publishers?|productions?|studios?|records|recordings?|press|ripped|rip(?:s|per)?|chaptered|audible|downpour|mono|stereo|audio ?books?|saga|series|trilogy|duology|chronicles?|cycle|tales|collection|anthology|omnibus|prologue|epilogue|intro|others|by|box|set|large|print|includes?|bonus|material|afterword|foreword|with|de ?luxe|classics|tie\W?in|house|books|library|cut|text|release|readers|narrat\w*|reads|reading|presents|gelesen|par|whispersync|along)\b/i
+const NOT_FIRST = new RegExp(`^(?:the|an?|of|and|book|vol\\.?|volume|part|pt|dis[ck]|cd|chapters?|tracks?|day|season|episode|act|scene|full|complete|original|radio|bbc|adaptation|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|last|final|inspector|detective|captain|doctor|lord|lady|king|queen|prince|princess|${NUM_WORDS})$`, 'i')
 const COUNTRY = /^(?:US|USA|UK|GB|AU|CA|NZ|EU|IE|DE|FR)$/
 // Several readers, only in the slot beside a bit rate or a running time: "(Full Cast)", "(Odo Brant and Cast)", "(Odo
 // Brant and others)", and "(Odo Brant & Ann Lee)", "(Odo Brant, Ann Lee & Cy Moor)": an ampersand, each side a person.
@@ -107,16 +107,17 @@ function castish (s, spec = false) {
   if (/^(?:a\s+|the\s+)?full\s+cast$/i.test(t)) return true
   const more = /^(.+?)\s+(?:and|&)\s+(?:others|(?:a\s+|the\s+)?(?:full\s+)?cast)$/i.exec(t)
   if (more) return personish(more[1])
-  const bits = t.split(/\s*(?:,|&)\s*/)
-  return (spec ? /[&,]/ : /&/).test(t) && bits.length >= 2 && bits.every(b => personish(b, spec ? 1 : 2))
+  // ";" and "/" part names as a comma does
+  const bits = t.split(/\s*[,;/&]\s*/)
+  return (spec ? /[&,;/]/ : /&/).test(t) && bits.length >= 2 && bits.every(b => personish(b, spec ? 1 : 2))
 }
 const PARTICLE = /^(?:van|von|de|der|den|du|di|da|del|della|la|le|bin|al|ten|ter)$/
 function personish (s, min = 2, loose = false) {
   const t = String(s ?? '').trim().slice(0, 60)
-  if (!t || /[\d_{}[\](),&]/.test(t) || NOT_NAME.test(t)) return false
+  if (!t || /[\d_{}[\](),;/&]/.test(t) || NOT_NAME.test(t)) return false
   const words = t.split(/\s+/)
   if (words.length < (loose ? 1 : min) || words.length > 4 || PARTICLE.test(words[0]) || NOT_FIRST.test(words[0]) || words.some(w => COUNTRY.test(w))) return false
-  // small words inside are no name's ("Lord of the Rings", "Pride and Prejudice"), save a particle
+  // small words inside are no name's ("Song of the Tide", "Salt and Iron"), save a particle
   if (words.some(w => /^(?:the|an?|of|and|in|on|to|for)$/i.test(w))) return false
   return loose || words.every(w => PARTICLE.test(w) || /^\p{Lu}/u.test(w))
 }
@@ -150,10 +151,6 @@ export function parseBookName (raw) {
   const rate = !spec && READER_RATE.exec(s)
   if (rate && !personish(rate[1]) && !castish(rate[1])) rate.index = -1
   if (rate && rate.index >= 0) { out.kbps = +rate[2]; reader(rate[1]); s = s.slice(0, rate.index) + ' ' + s.slice(rate.index + rate[0].length) }
-  // "Title (Subtitle) (Reader)", "Title (Saga #1) (Reader)": a person's name last, in a bracket right after another, reads
-  // it; the subtitle stays. ("Title - (Saga) (Reader)", brackets as a part of their own, are read below.)
-  const last = !out.narrator && !/\s[-–]\s*(?:[([][^()[\]]*[)\]]\s*)+$/.test(s) && /\)\s*\(([^()]{3,60})\)\s*$/.exec(s)
-  if (last && personish(last[1])) { reader(last[1]); s = s.slice(0, last.index + 1) }
   const y = YEAR.exec(s)
   if (y) { out.year = +y[1]; s = s.replace(y[0], ' ') }
   s = tidy(s.replace(MB, ' ').replace(NOVEL, ''))
@@ -177,8 +174,10 @@ export function parseBookName (raw) {
     if (at >= 0 && out.seriesIndex == null && named.some(g => !personish(g))) series(named.find(g => !personish(g)), countOf(count[at][1]))
     // "(Salt Saga) (Reader)": a series without its number
     else if (at < 0 && !out.series) { const g = named.find(g => !personish(g) && COLLECTION.test(g)); if (g) out.series = tidy(g) }
-    // the last of them only, after the others: "(Lantern Tales - Day 2) (Odo Brant)"
-    if (personish(groups.at(-1)) && named.includes(groups.at(-1))) reader(groups.at(-1))
+    // the last of them only, after a series ("(Lantern Tales - Day 2) (Odo Brant)", "(Salt Saga) (Odo Brant)"); after
+    // anything else it may as well be a subtitle, a publisher or an edition
+    const last = groups.at(-1)
+    if (personish(last) && named.includes(last) && groups.some(g => g !== last && (COUNTED.test(g.trim()) || COLLECTION.test(g) || /\d/.test(g)))) reader(last)
   }
   // "Title Book II of the Saga Trilogy": which book of which series, and so the part that is the title
   let titled = -1
@@ -688,12 +687,19 @@ export function markBooks (files, { name = '', md = null, hash = '' } = {}) {
     if (PLAIN.has(w)) kinOf(above(dir)).books++
     else if (list.some(f => musicGenre(f.x?.genre))) kinOf(above(dir)).music++
   }
-  // a book by the shape of its names alone, with no sign of its own, is one only beside a book in the folder above
-  // (an author's): else it stays as names, tags and sizes filed it, music
-  for (const [dir, w] of why) {
+  // A book by the shape of its names alone, with no sign of its own, is one only among books in the folder above (an
+  // author's, never the torrent's root): every other folder there that is not as weak is a book by a sign that is no
+  // size (a whole file, a tag or word, hours stated, chapters, long lengths read), one of them by more than a word in
+  // its own name. An album there (no reason at all), a big mix or long piece (size only), or music says it is a
+  // musician's folder: then it stays as names, tags and sizes filed it, music.
+  const before = new Map(why)
+  const plain = new Set(['m4b', 'stated', 'librivox', 'chapters', 'long'])
+  for (const [dir, w] of before) {
     if (!weakWhy(w)) continue
-    const k = dir && kin.get(above(dir))
-    why.set(dir, k && k.books >= 1 && !k.music ? w.slice(0, -1) : null)
+    const up = above(dir)
+    const sibs = up ? [...before].filter(([d]) => d !== dir && (d === up || above(d) === up) && !weakWhy(before.get(d))).map(([, x]) => x) : []
+    const ok = sibs.some(x => plain.has(x)) && sibs.every(x => plain.has(x) || x === 'named') && !kin.get(up)?.music
+    why.set(dir, ok ? w.slice(0, -1) : null)
   }
   // like the folders beside it, or loose files in a folder of books (an author's stories beside the novels)
   const likeKin = (dir, list) => {

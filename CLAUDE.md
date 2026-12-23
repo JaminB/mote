@@ -524,10 +524,14 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   the rules below are tested in that state. A name's shape alone never moves a folder from music to books: a folder of
   20 and more bare-numbered big pieces ("07.mp3", `BARE_MIN`), numbered pieces of one name only once the list number
   is off ("01 - Suite Part 1"), and part folders joined that are no book one by one are a book only with a sign of one:
-  three lengths and more read that average 15 minutes (`BARE_LONG`), or a book by the plain rules (a tag, a word, sizes,
-  chapters) beside it in the same folder above and no music there; else they stay music, whatever the folder is called
-  ("Saga 02 - Title" as much as "Summer Tour 02"). A live show, a suite or a soundtrack's cues have pieces like these.
-  Such a book makes no neighbour a book.
+  three lengths and more read that average 15 minutes (`BARE_LONG`), or only books beside it in the same folder above
+  (never the torrent's root): every other folder there that is not as weak a book by a sign that is no size (a whole
+  file, a tag or word, hours stated, chapters, long lengths read), one of them by more than a word in its own name. An
+  album there (no reason at all), a big mix or a long piece (a book by size only) or music beside it, and it stays
+  music, whatever the folder is called ("Saga 02 - Title" as much as "Summer Tour 02"): a live show, a suite or a
+  soundtrack's cues have pieces like these, and a musician's folder holds a memoir or a mix as often. So a numbered
+  book of bare files beside a book that is one by its size and a folder of two small stories stays music until the
+  user says otherwise (**edit**). Such a book makes no neighbour a book.
   A folder whose read album tags all name one book (the unread files go with them unless one is a whole book or is
   named for something else: "Glass Road 01" tagged beside "Salt Road 01" or "Glass Road Return 01" unread are two
   books, "tide01_0a_intro" tagged beside "tide01_05" one: only an intro, prologue, epilogue and the like may differ); a disc folder named after its book plus "Part/CD N"; and at least four numbered part
@@ -550,12 +554,15 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   chaptered", ": A Novel", an "Author: Title" album tag, a reader beside a bit rate, bracketed parts after the title
   (two or more: one alone stays, it may be a subtitle) and a ripper's "no title" album and "Author - Title Disc N"
   artist are not the title or author. A reader is read from brackets only where a name marks one: beside a running
-  time (the ripper's slot), beside a bit rate, last right after another bracket ("Title (Subtitle) (Reader)") and last
-  among bracketed parts after the title; never from a plain bracket after a title, which stays in it. There it must
+  time (the ripper's slot), beside a bit rate, and last among bracketed parts after the title when another of them is a
+  series ("- (Saga - Day 2) (Reader)"); never from a plain bracket after a title, nor one after another bracket ("Title
+  (Saga #1) (X)": X may be a publisher or an edition), which stay as they were. There it must
   look like a person's name (`personish`: capitalised words, no digit, comma or country code, no small word inside, no
   publisher, ripper, release, edition, series or packaging word anywhere, no article, count or part word first; beside a
-  running time small letters, one word and initials too), or several people (`castish`): "(Full Cast)", "(Reader and
-  others)", "(Reader and Cast)", "(A & B)", "(A, B & C)", and beside a running time a list by commas too ("(Brant,Lee)").
+  running time small letters, one word and initials too; no title of rank first, "Inspector …"), or several people
+  (`castish`): "(Full Cast)", "(Reader and others)", "(Reader and Cast)", "(A & B)", "(A, B & C)", and beside a running
+  time a list by commas too ("(Brant,Lee)"; ";" and "/" count as commas). "(Reader Narrates)", "(Gelesen von …)" and
+  the like are no name.
   "(A and B)" is as often a subtitle ("(Iron Gates and Salt Roads)"), so it is none, even beside a running time, where
   it was read before. A subtitle that looks like a name is still taken for a reader in those places;
   a name spelt surname first beside the same person tagged in the torrent is spelt as tagged; a book genre named with a word of music is
