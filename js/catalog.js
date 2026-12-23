@@ -601,22 +601,30 @@ function sameBooks (groups) {
   const ids = [...groups.keys()]
   const up = new Map(ids.map(id => [id, id]))
   const find = id => { while (up.get(id) !== id) id = up.get(id); return id }
-  const join = (keep, other) => { const a = find(keep); const b = find(other); if (a !== b) up.set(b, a) }
   const authorOf = list => slug(list.map(x => x.m.author).find(Boolean) || '')
-  const readers = list => new Set(list.map(x => slug(x.m.narrator || '')).filter(Boolean))
-  const apart = (a, b) => a.size > 0 && b.size > 0 && ![...a].some(r => b.has(r))
-  const byPick = new Map()
-  const picked = new Map() // root -> the work its books were matched with
+  // what each joined set of books holds: the readers named in it, the work it was matched with
+  const readers = new Map(ids.map(id => [id, new Set(groups.get(id).map(x => slug(x.m.narrator || '')).filter(Boolean))]))
+  const picked = new Map()
+  // one work, but read by others (an abridged reading beside a dramatisation): books of their own; a reader known on
+  // one side only is no difference
+  const apart = (a, b) => { const x = readers.get(find(a)); const y = readers.get(find(b)); return x.size > 0 && y.size > 0 && ![...x].some(r => y.has(r)) }
+  const join = (keep, other) => {
+    const a = find(keep); const b = find(other)
+    if (a === b) return
+    up.set(b, a)
+    for (const r of readers.get(b)) readers.get(a).add(r)
+    if (!picked.has(a) && picked.has(b)) picked.set(a, picked.get(b))
+  }
+  const byPick = new Map() // author|pick -> the roots of its sets, each read by others
   for (const id of [...ids].sort((a, b) => groups.get(b).length - groups.get(a).length || natural(a, b))) {
     const list = groups.get(id)
     const pick = pickOf('book', list)
     if (!pick) continue
     picked.set(id, pick)
     const k = authorOf(list) + '|' + pick
-    // one work, but read by others: an abridged reading beside a dramatisation stays a book of its own
-    const other = byPick.get(k)
-    if (other && apart(readers(groups.get(other)), readers(list))) continue
-    if (other) join(other, id); else byPick.set(k, id)
+    if (!byPick.has(k)) byPick.set(k, [])
+    const to = byPick.get(k).find(r => !apart(r, id))
+    if (to) join(to, id); else byPick.get(k).push(id)
   }
   for (const id of ids) {
     const m = groups.get(id)[0].m
@@ -625,11 +633,10 @@ function sameBooks (groups) {
     for (const n of new Set([String(m.seriesIndex), ROMANS[m.seriesIndex]].filter(Boolean))) {
       const alias = author + '~' + slug(`${m.series} ${n} ${m.book}`)
       if (alias === id || !groups.has(alias)) continue
-      // never two books the user matched with two different works
+      // never two books the user matched with two different works, nor two readings by others
       const a = picked.get(find(id)); const b = picked.get(find(alias))
-      if (a && b && a !== b) continue
-      const keep = find(id); join(id, alias)
-      if (a || b) picked.set(keep, a || b)
+      if ((a && b && a !== b) || apart(id, alias)) continue
+      join(id, alias)
     }
   }
   const out = new Map(); const was = new Map()

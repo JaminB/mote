@@ -305,3 +305,35 @@ describe('filing: what the rules above must not catch', () => {
     expect(build([rec('A', 'Glass Tide', 'Odo Brant'), rec('B', 'The Glass Tide')]).books).toHaveLength(1)
   })
 })
+
+describe('filing: second review', () => {
+  it('a reader with initials is a reader', () => {
+    expect(parseBookName('Ilsa Morrow - Copper Dawn (A. J. Brant) (64kbps)')).toMatchObject({ title: 'Copper Dawn', narrator: 'A. J. Brant' })
+  })
+  it('titles that start with a number keep it when their parts are numbered', () => {
+    expect(pieceName('7 Days Part 1.mp3').key).not.toBe(pieceName('30 Days Part 1.mp3').key)
+    const fs = mark(['7 Days', '30 Days'].flatMap(t => [1, 2, 3].map(n => `Lena Ash/${t} Part ${n}.mp3`)), 'Lena Ash audiobooks')
+    expect(new Set(fs.map(f => f.m.unit)).size).toBe(2)
+  })
+  it('a tagged appendix folder beside numbered part folders stays in the book', () => {
+    const tag = { album: 'Verge', artist: 'Ilsa Morrow', genre: 'Science Fiction', dur: 1500 }
+    const fs = mark([
+      ...['01 Arrival', '02 Descent', '03 Harbor'].flatMap(d => range(4).map((n, k) => [`Verge/${d}/${n} Chapter Name ${n}.mp3`, { l: 9e6, x: k ? undefined : tag }])),
+      ...range(2).map(n => `Verge/12 Coda/${n} Last Words.mp3`),
+      ...range(3).map((n, k) => [`Verge/Appendix/${n} A Proof.mp3`, { x: k ? undefined : tag }])
+    ], 'Verge')
+    expect(booksIn(fs)).toHaveLength(1)
+    expect(new Set(fs.map(f => f.m.unit)).size).toBe(1)
+  })
+  it('an artist tag "Author CD 2" names the author', () => {
+    const fs = mark(range(4).map(n => [`Box/Glass Tide/${n}.mp3`, { x: { artist: 'Mara Vell CD 2', album: 'Glass Tide', genre: 'Audiobook' } }]))
+    expect(fs[0].m.author).toBe('Mara Vell')
+  })
+  it('readers keep recordings of one work apart however many there are, by pick or by series name', () => {
+    const rec = (dir, title, narrator, ov = {}) => entry([1, 2, 3].map(n => [`${dir}/0${n}.mp3`, 30e6]), { n: dir + ' audiobook', ov: Object.fromEntries([0, 1, 2].map(i => [i, { type: 'chapter', title, author: 'Mara Vell', pick: 'book:OL5W', ...(narrator ? { narrator } : {}), ...ov }])) })
+    expect(build([rec('A', 'A Tide', 'Odo Brant'), rec('B', 'B Tide', 'Full Cast and others'), rec('C', 'C Tide', 'Full Cast and others')]).books).toHaveLength(2)
+    expect(build([rec('A', 'A Tide'), rec('B', 'B Tide', 'Odo Brant'), rec('C', 'C Tide', 'Full Cast and others')]).books).toHaveLength(2)
+    expect(build([rec('A', 'The Ember Gate IV - Glass Tide', 'Odo Brant'), rec('B', 'Glass Tide', 'Full Cast and others', { series: 'The Ember Gate', seriesIndex: 4 })]).books).toHaveLength(2)
+    expect(build([rec('A', 'The Ember Gate IV - Glass Tide', 'Odo Brant'), rec('B', 'Glass Tide', undefined, { series: 'The Ember Gate', seriesIndex: 4 })]).books).toHaveLength(1)
+  })
+})

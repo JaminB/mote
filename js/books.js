@@ -95,7 +95,8 @@ const NOT_READER = new RegExp(`\\b(?:the|an?|of|and|edition|version|remaster(?:e
 const PARTICLE = /^(?:van|von|de|der|den|du|di|da|del|della|la|le|bin|al|ten|ter)$/
 function personish (s, min = 2) {
   const t = String(s ?? '').trim().slice(0, 60)
-  if (!t || /[\d_{}[\]()]/.test(t) || NOT_READER.test(t)) return false
+  // initials ("A. J.") are no article
+  if (!t || /[\d_{}[\]()]/.test(t) || NOT_READER.test(t.replace(/(?<!\S)\p{Lu}\.(?=\s|\p{Lu}|$)/gu, ' '))) return false
   const words = t.split(/\s+/)
   if (words.length < min || words.length > 4 || PARTICLE.test(words[0])) return false
   // a ripper's initial ("(V) 64k 20.44.42") is a reader; "US", "UK" are not
@@ -237,7 +238,8 @@ export function pieceName (p) {
   // ("Disc 01 - AudioTrack 07", a ripper's)
   let before = (t.slice(0, from).join('')).replace(/(?:\b(?:part|pt|cd|dis[ck]|chapter|chap|ch|(?:audio ?)?track|file|section|no)\.?)?[\s._#-]*$/i, '').replace(/[\s._-]*\b(?:d|cd|dis[ck])\s*[-_.]?\s*\d{1,3}[\s._#-]*$/i, '')
   // a file numbered twice, "01 - Title Part 1": the place in the list goes too
-  if (from > 1) before = before.replace(/^\d{1,3}(?:\s*[-.)]\s*|\s+)(?=\S)/, '')
+  // (a number before a space alone only when zero-padded: "7 Days Part 1" is a title)
+  if (from > 1) before = before.replace(/^(?:0\d{1,2}(?:\s*[-.)]\s*|\s+)|\d{1,3}\s*[-.)]\s*)(?=\S)/, '')
   const text = tidy(before + ' ' + t.slice(k + 1).join(''))
   return { text, key: slug(text) }
 }
@@ -334,8 +336,8 @@ function bareDiscs (audio) {
 }
 // "Verge/01 Arrival" … "Verge/12 Coda": numbered folders whose tags, as far as read, all name the folder they are in
 // are parts of that one book (with its loose notes). Not when they may be books of a series named so: fewer than
-// PARTS_MIN, one as big as a short book (PART_MAX), "Book 2 - …", or tagged folders not numbered ("Glass Tide/Alice
-// Able", "Glass Tide/Bob Baker" may each be a whole reading). -> those folders
+// PARTS_MIN numbered ("Glass Tide/Alice Able", "Glass Tide/Bob Baker" may each be a whole reading; a tagged
+// "Appendix" beside numbered parts is one of them), one as big as a short book (PART_MAX), "Book 2 - …". -> those folders
 const PARTS_MIN = 4
 const PART_MAX = 120e6
 function partFolders (audio, discs) {
@@ -355,7 +357,7 @@ function partFolders (audio, discs) {
   for (const [up, d] of at) {
     const named = new Set([slug(d.name), slug(parseBookName(d.name).title)])
     const kids = [...d.size.keys()].map(k => k.slice(up.length + 1))
-    if (kids.filter(k => /^\d{1,3}\b/.test(k)).length >= PARTS_MIN && !kids.some(k => /\b(?:book|vol\.?|volume)\s*(?:\d|[IVX]+\b)/i.test(k)) && [...d.tagged].every(k => /^\d{1,3}\b/.test(k.slice(up.length + 1))) && d.tagged.size >= 2 && d.albums.size === 1 && named.has([...d.albums][0]) && !d.whole && [...d.size.values()].every(n => n < PART_MAX)) out.add(up)
+    if (kids.filter(k => /^\d{1,3}\b/.test(k)).length >= PARTS_MIN && !kids.some(k => /\b(?:book|vol\.?|volume)\s*(?:\d|[IVX]+\b)/i.test(k)) && d.tagged.size >= 2 && d.albums.size === 1 && named.has([...d.albums][0]) && !d.whole && [...d.size.values()].every(n => n < PART_MAX)) out.add(up)
   }
   return out
 }
@@ -465,7 +467,10 @@ function mostCommon (xs) {
   return [...n].sort((a, b) => b[1] - a[1])[0]?.[0]
 }
 // a ripper's artist tag "Author - Title Disc 12" names the author in front, the disc after
-const artistOf = s => typeof s === 'string' && /\b(?:cd|dis[ck])\s*\d/i.test(s) ? parseBookName(s).author : s
+// ("Author CD 2" with no title: the part before the disc)
+const artistOf = s => typeof s === 'string' && /\b(?:cd|dis[ck])\s*\d/i.test(s)
+  ? parseBookName(s).author || s.replace(/[\s,-]*\b(?:cd|dis[ck])\s*\d.*$/i, '').trim() || undefined
+  : s
 const person = s => s && !/^(?:various(?: artists)?|va|unknown(?: artist)?|librivox(?:\.org)?)$/i.test(s.trim()) ? s.trim() : undefined
 
 // The nearest folder above that names a person, past the series folders on the way ("Series - Saga",
