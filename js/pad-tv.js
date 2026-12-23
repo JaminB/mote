@@ -19,12 +19,13 @@ const DIRS = new Set(['up', 'down', 'left', 'right'])
 
 /**
  * A press -> the action to perform, or null (nothing to do here: the remote is told "no").
- * ctx: { theater, modal, menu, typing, book, dock, full, focused }
+ * ctx: { theater, modal, menu, typing, book, dock, full, focused, offer }
  *   theater  the video player is open           dock   something plays in the audio dock
  *   book     the dock holds an audiobook         full   the dock is open full screen
- *   typing   focus is in a text field            focused  focus is on a control (not the page itself)
- * Actions: move:<dir>, click, back, blur, submit, home, caret:<dir>, vol-up, vol-down, mute, and the
- * keyboard's own (toggle, seek-back, seek-forward, next, prev, book-*, dock-*, close-*, fill).
+ *   typing   focus is in a text field            focused  focus is on a remote's target (pad-focus.js)
+ *   offer    the player's up-next card is up: ok plays the next one, back puts the card away
+ * Actions: move:<dir>, click, back, blur, submit, home, caret:<dir>, vol-up, vol-down, mute, offer-play,
+ * offer-close, theater-seek, and the keyboard's own (toggle, seek-back, seek-forward, next, prev, book-*, dock-*, close-*, fill).
  */
 export function padAction (k, ctx = {}) {
   if (DIRS.has(k)) {
@@ -35,12 +36,16 @@ export function padAction (k, ctx = {}) {
   switch (k) {
     case 'ok':
       if (ctx.typing) return 'submit'
+      if (ctx.offer && !ctx.modal && !ctx.focused) return 'offer-play'
       if (ctx.theater && !ctx.modal && !ctx.focused) return 'toggle'
       return 'click'
     case 'back':
       if (ctx.menu) return 'close-menu'
       if (ctx.modal) return 'close-modal'
       if (ctx.typing) return 'blur'
+      if (ctx.offer) return 'offer-close'
+      // on the player's own buttons (fix audio, the loader's): back gives the arrows back to seeking first
+      if (ctx.theater && ctx.focused) return 'theater-seek'
       if (ctx.theater) return 'close-theater'
       if (ctx.full) return 'dock-full'
       return 'back'
@@ -57,14 +62,30 @@ export function padAction (k, ctx = {}) {
 }
 
 /**
- * May a remote press this control? el: { view, danger, padNo, link }
+ * May a remote press this control? el: { view, danger, padNo, link, frame }
  *   view   the route's view          danger  the control or its dialog action is marked dangerous
  *   padNo  inside [data-pad="no"]    link    it is a link (a[href]): it only goes somewhere
+ *   frame  it is in the pivot rows above the view (#tabs, #subnav), not the view itself
  * The devices view is where trust is given (pairing, sharing, joining another bridge): there a remote
- * follows links and nothing else.
+ * follows links and nothing else. In a refused view only the pivots' links work: they lead out of it.
  */
-export const padMayPress = ({ view = '', danger = false, padNo = false, link = false } = {}) =>
-  !REFUSED_VIEWS.has(view) && !danger && !padNo && (link || view !== 'bridges')
+export const padMayPress = ({ view = '', danger = false, padNo = false, link = false, frame = false } = {}) =>
+  !danger && !padNo && (REFUSED_VIEWS.has(view) ? link && frame : link || view !== 'bridges')
+
+export const NOPE_EDGE = 'edge'
+
+/**
+ * A message the page could not act on -> what the remote is told, or null. m: the checked message (pad-wire
+ * fromPad); result: what doing it gave: true (done), 'edge' (an arrow with nothing that way), else refused.
+ * An arrow at the edge is said quietly (nope with why 'edge': the phone ticks, no toast); a refused ok, text
+ * or submit is also shown on this screen (toast). Seeks and volume are never answered.
+ */
+export function padNope (m, result) {
+  if (result === true || !m || (m.t !== 'key' && m.t !== 'text' && m.t !== 'submit')) return null
+  const k = m.t === 'key' ? m.k : 'text'
+  if (result === NOPE_EDGE) return { msg: { t: 'nope', k, why: NOPE_EDGE }, toast: false }
+  return { msg: { t: 'nope', k }, toast: m.t === 'submit' || k === 'ok' }
+}
 
 /** May a remote type into this field? Never in a refused view or a field marked data-pad="no". */
 export const padMayType = ({ view = '', padNo = false, kind = null } = {}) => !!kind && kind !== 'secret' && !REFUSED_VIEWS.has(view) && !padNo

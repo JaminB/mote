@@ -279,7 +279,8 @@ js/pad-host.js  remotes: the page hosting them: limits on offers, handshakes, me
 js/pad-client.js remotes: the phone connecting (tested end to end with pad-host)
 js/pad-tv.js    remotes: what a press does in each state of the page, what a remote may not do, what it is told (tested)
 js/pad-remote.js remotes: the remote app's decisions: connection states and words, the bar between messages (tested)
-js/spatial.js   remotes: which control lies up/down/left/right of the focused one (tested)
+js/spatial.js   remotes: which target lies up/down/left/right, groups entered by memory, the start, the edge, the ring's box (tested)
+js/pad-focus.js remotes: what a TV remote's arrows may land on (default deny, the target table, data-pad*), memory per route (tested)
 remote/         the remote app (index.html, remote.js, remote.css, its own manifest): a thin browser-bound shell over js/pad-*.js
 js/engine.js    WebTorrent / bridge switch                    (browser-bound)
 js/bridge.js    makes the bridge look like WebTorrent         (browser-bound)
@@ -345,7 +346,7 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
 
 ## How to test things
 
-* **Pure modules** (`codec`, `infer`, `books`, `listening`, `review`, `watching`, `bookinfo`, `mediainfo`, `infosource`, `matchpick`, `tags`, `mp4`, `mkv`, `asf`, `dockaudio`, `pcm`, `peek`, `library`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `nav`, `subtitles`, `keys`, `platform`, `onboard`, `stages`, `cache`, `remotes`, `sources`, `nearby`, `qr`, `pad-pair`, `pad-wire`, `pad-signal`, `pad-link`, `pad-host`, `pad-client`, `pad-tv`, `pad-remote`, `spatial`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
+* **Pure modules** (`codec`, `infer`, `books`, `listening`, `review`, `watching`, `bookinfo`, `mediainfo`, `infosource`, `matchpick`, `tags`, `mp4`, `mkv`, `asf`, `dockaudio`, `pcm`, `peek`, `library`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `nav`, `subtitles`, `keys`, `platform`, `onboard`, `stages`, `cache`, `remotes`, `sources`, `nearby`, `qr`, `pad-pair`, `pad-wire`, `pad-signal`, `pad-link`, `pad-host`, `pad-client`, `pad-tv`, `pad-remote`, `spatial`, `pad-focus`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
   the in-memory `localStorage` in `test/storage.js` (it can fail a write mid-commit) and an in-memory
   detail backend; `idb` against a fake IndexedDB; `sync` against a fake bridge that merges like the real one; `tags` runs against a fake file with a `stream({start,end})`, `mp4`/`mkv`/`asf` against a `read(start, length)` over bytes built in the test. Every cap in `LIMITS` (peek.js), `TAG_LIMITS`, `MP4_LIMITS`, `PEEK_LIMITS` (mkv.js), `ASF_LIMITS` and `STAND_IN.maxSeconds` (dockaudio.js) has a test for the refusing case.
   Build binary fixtures in the test (see `test/tags.test.js`), do not commit sample media.
@@ -763,10 +764,33 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   so a tracker that put itself in the middle is caught ("could not prove it"). A link works once, within 10 minutes: the first
   phone claims it with its install id, and later the key works only with that id. At most 4 remotes per page; a page hosts
   only while one is paired, in one tab (Web Lock `mote-pads`), and only in a secure context. A remote is a keyboard in the
-  next room: it moves focus (`spatial.js`), presses what is focused (`el.click()`, so it also counts as a press in a plugin's
+  next room: it moves focus, presses what is focused (`el.click()`, so it also counts as a press in a plugin's
   own view), plays, pauses, seeks, sets the player's volume (never the system's) and types into an ordinary field; it is
-  refused in settings and the backup page, on anything marked `danger` or inside `[data-pad="no"]` (the open button, field and
-  dialog among them), on every button of the devices view (only its links), and never reads a password field. It cannot open a
+  refused in settings and the backup page (except the pivots' links, which lead out), on anything marked `danger` or inside
+  `[data-pad="no"]` (the open button, field and dialog, and "add to library" for an item only a linked library holds, among
+  them), on every button of the devices view (only its links), and never reads a password field.
+  **The 10-foot model** (`pad-focus.js`, `spatial.js`): its arrows reach only what a TV's own menus offer, nothing a pointer is
+  for. Nothing is a target unless the table in `pad-focus.js` lists it (the pivots and tabs, a back link, tiles, a row's title,
+  an item's play / resume / mark watched, a library, a dialog's buttons, a match, the loader's and fix audio's buttons in the
+  player, the full-screen dock's play, skips and chapters, a plugin view's buttons, tabs and tiles) or the markup says
+  `data-pad="target"`, and a remote may press it (`padMayPress`); `data-pad="skip"` (share, edit, save all, remove) and
+  `data-pad="no"` never are; fields (whatever they say), selects, icon buttons in rows, the header's own buttons and the mini
+  dock never are. Ok presses targets only (on anything else it lands on the view's start: `data-pad-start`, play or resume,
+  else the first of the content, else a pivot); a start the page makes itself (a redraw, home) lands only on the view's own
+  targets, so an empty view (a search with no results: focus stays in the box) moves nothing. Inside a box (`data-pad-group` or the groups table: a tab row, a grid, a list, an item's actions) geometry
+  decides; out of it, up and down go to the next row, sideways only to what is level with it, and the box is entered at its
+  current tab, the target last focused there (memory per route and box, 40 routes, in memory only, never stored) or where the
+  move lands. Nothing wraps: at an edge a page that goes on scrolls by 60 % of the screen, never so far that the focused target
+  goes under the sticky header or the dock, else the phone is told `nope` with
+  `why: 'edge'`, which only ticks (no toast; a refused press still shows its toast on both). Back to a grid, and every redraw
+  that took the focused tile (about once a second while lookups run), puts focus back on it; after a remote's search it
+  lands on the first result; with the player's up-next card up, ok plays the next one and back puts the card away; on the player's own buttons (fix
+  audio, the loader's) back gives the arrows back to seeking, and a second back closes the player. One
+  floating ring (`#padring`) shows it, a teal box or a bar under a tab, never clipped by a strip that scrolls, kept inside
+  the screen and, for the page's own targets, between the sticky header and the dock and under a card asking something; tiles
+  lift. Finding the targets measures each once per press (about 4 ms in a grid of 800 films in headless Chrome); a redraw
+  that leaves focus where it was measures nothing. All of it only in remote mode (`body.pad`): a mouse move or a key here ends it, so pointer and
+  keyboard users see nothing of it, and the keyboard's own arrows are unchanged. It cannot open a
   magnet or a link: its Enter in the search box only searches, and an Enter on text that would open something is refused
   (`padMaySubmit`). Its back never leaves Mote: each history entry carries its depth among Mote's own (`navDepth`), and from
   the first one back goes home (`padBack`). The owner's rename of a remote stays when the phone connects under its own name. Real full screen needs a
@@ -781,7 +805,12 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   (`padUpdate`), and a write that fails changes nothing (a claim it could not store is refused). The phone uses a link only
   once its pairing is saved, and a new link that fails for good gives back the pairing it replaced. A pairing link that
   focuses the installed remote is read from `launchQueue` (never run). A failed save, a dead link giving back the old pairing,
-  and the open dialog refusing a remote were run in the same headless setup.
+  and the open dialog refusing a remote were run in the same headless setup. The 10-foot model was run headless in Chrome on one
+  TV tab with invented items, driven through the page's own message handler, at 1280 and 640 px: every view walked in every
+  direction from its start (every stop a target), memory on back and over a redraw, the ring inside the screen on a pivot, a
+  tab and a row's last tile, a mouse move ending it, the edge, a search, settings, the up-next card (raised by hand) and the
+  full-screen dock (drawn as if a file played: none loads headless); and with a phone tab through the public tracker, an edge
+  ticking without a toast and a refusal still showing one. Never run with a real phone, a real TV browser or a playing file.
 * Bridges nearby (`nearby.rs`, `js/nearby.js`, `js/qr.js`): unit-tested, ask → allow → sealed list in process on 127.0.0.1, and the
   page in headless Chrome against a fake bridge. Never run: any of it between two real bridges or on a real
   network, so also not the broadcast and its 1.5 s window, the firewall prompt on Windows (one is expected for TCP and

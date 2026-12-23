@@ -21,7 +21,7 @@
   --dur-1: 120ms; --dur-2: 240ms; --ease-out: cubic-bezier(.1, .9, .2, 1);
   --ease: var(--dur-1) ease-out;
   /* layers, bottom to top */
-  --z-top: 20; --z-dock: 30; --z-full: 35; --z-theater: 40; --z-menu: 50; --z-modal: 60; --z-ask: 70; --z-toast: 80; --z-drop: 90;
+  --z-top: 20; --z-dock: 30; --z-full: 35; --z-theater: 40; --z-menu: 50; --z-modal: 60; --z-ask: 70; --z-ring: 75; --z-toast: 80; --z-drop: 90;
   --scrim: rgb(0 0 0 / .7); --veil: rgb(13 15 16 / .92);
   /* notches and home indicators (viewport-fit=cover) */
   --safe-t: env(safe-area-inset-top, 0px); --safe-b: env(safe-area-inset-bottom, 0px);
@@ -970,14 +970,22 @@ body.has-dock .scope-menu { max-height: calc(100dvh - var(--menu-top, 120px) - v
   input[type=range]::-moz-range-thumb { width: 16px; height: 16px; }
 }
 
-/* Remotes (pad-*.js). A remote's arrows move focus: then the ring is drawn for 10-foot viewing and the
-   focused tile lifts a little. A mouse move or a key here ends it (app.js). */
-body.pad :focus-visible, body.pad :focus { outline: 3px solid var(--accent-hi); outline-offset: 4px; }
-body.pad .tile > :focus .art { outline-color: var(--accent-hi); }
-@media (prefers-reduced-motion: no-preference) {
-  body.pad .tile > a, body.pad .tile > button { transition: transform var(--dur-1) var(--ease-out); }
-  body.pad .tile > :focus { transform: scale(1.04); }
-}
+/* A TV remote (body.pad, pad-focus.js): one floating ring instead of outlines, above the page, the dock, the
+   player and dialogs, below toasts; it glides between targets and is never clipped by a strip that scrolls.
+   A mouse or a key ends remote mode, and with it the ring: pointer and keyboard users never see any of this. */
+#padring { position: fixed; left: 0; top: 0; z-index: var(--z-ring); pointer-events: none; border: 3px solid var(--accent); border-radius: 4px;
+  box-shadow: 0 0 0 1px rgb(0 0 0 / .55), 0 0 20px rgb(45 212 191 / .35);
+  transition: transform var(--dur-1) var(--ease-out), width var(--dur-1) var(--ease-out), height var(--dur-1) var(--ease-out); }
+#padring.page { z-index: calc(var(--z-ask) - 1); }
+#padring.under { border: 0; border-radius: 0; background: var(--accent); box-shadow: 0 0 12px rgb(45 212 191 / .5); }
+body:not(.pad) #padring { display: none; }
+body.pad :focus, body.pad :focus-visible, body.pad a.rt:focus-visible::after, body.pad button.rt:focus-visible::after { outline: 0; }
+body.pad :is(#tabs, .stabs, .apptabs, .ptabs) :focus { color: var(--text); }
+body.pad .tile:has(> :focus) { z-index: 2; }
+body.pad .tile > :focus .art { transform: scale(1.06); transition: transform var(--dur-1) var(--ease-out); }
+body.pad .tile > :focus .t { color: var(--text); }
+body.pad .row:has(> .rmain > .rt:focus) { background: var(--wash); }
+@media (prefers-reduced-motion: reduce) { #padring { transition: none; } body.pad .tile > :focus .art { transform: none; } }
 /* "fill": a remote cannot ask for real full screen (that needs a press on this device), so the player
    fills the window and its bars step aside */
 .theater.fill { grid-template-rows: 0 1fr 0; }
