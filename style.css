@@ -969,3 +969,19 @@ body.has-dock .scope-menu { max-height: calc(100dvh - var(--menu-top, 120px) - v
   input[type=range]::-webkit-slider-thumb { width: 16px; height: 16px; margin-top: -7px; }
   input[type=range]::-moz-range-thumb { width: 16px; height: 16px; }
 }
+
+/* Remotes (pad-*.js). A remote's arrows move focus: then the ring is drawn for 10-foot viewing and the
+   focused tile lifts a little. A mouse move or a key here ends it (app.js). */
+body.pad :focus-visible, body.pad :focus { outline: 3px solid var(--accent-hi); outline-offset: 4px; }
+body.pad .tile > :focus .art { outline-color: var(--accent-hi); }
+@media (prefers-reduced-motion: no-preference) {
+  body.pad .tile > a, body.pad .tile > button { transition: transform var(--dur-1) var(--ease-out); }
+  body.pad .tile > :focus { transform: scale(1.04); }
+}
+/* "fill": a remote cannot ask for real full screen (that needs a press on this device), so the player
+   fills the window and its bars step aside */
+.theater.fill { grid-template-rows: 0 1fr 0; }
+.theater.fill:has(> .cstrip) { grid-template-rows: 0 1fr 0 0; }
+.theater.fill > header, .theater.fill > footer, .theater.fill > .cstrip { visibility: hidden; overflow: hidden; padding: 0; }
+.padlive .dot { display: inline-block; vertical-align: middle; }
+.qr.padqr { width: min(40vh, 360px) !important; height: auto; }

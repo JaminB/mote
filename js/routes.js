@@ -47,7 +47,7 @@ const PIVOT_OF = {
 export const pivotOf = route => route?.view in PIVOT_OF ? PIVOT_OF[route.view] : 'home'
 
 // The devices view's panes, in order (#/devices, #/devices/nearby, #/devices/sharing).
-export const DEVICE_TABS = ['libraries', 'nearby', 'sharing']
+export const DEVICE_TABS = ['libraries', 'nearby', 'sharing', 'remotes']
 
 const PLUGIN_ID = /^[a-z0-9]+(\.[a-z0-9-]+)+$/
 const PLUGIN_PART = /^[\w.~-]{1,64}$/

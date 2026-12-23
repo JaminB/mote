@@ -39,6 +39,23 @@ describe.each([['GitHub Pages', PAGES], ['local root', LOCAL]])('decide under %s
     expect(decide(nav(at('index.html?open=magnet%3A#/t/abc')), scope)).toMatchObject({ fetch: at('index.html'), key: scope })
   })
 
+  it('the remote app is a second page, saved under its own folder', () => {
+    for (const u of [at('remote/'), at('remote/index.html')]) {
+      expect(decide(nav(u), scope)).toEqual({ handle: true, key: at('remote/'), fetch: u, page: true, kind: 'page' })
+    }
+    // its pairing link's fragment never reaches the network, and neither does a query
+    expect(decide(nav(at('remote/?x=1#p=abc')), scope)).toMatchObject({ fetch: at('remote/'), key: at('remote/') })
+    expect(decide(nav(at('remote/other.html')), scope)).toEqual({ handle: false, why: 'not-the-page' })
+    expect(decide(nav(at('remote')), scope)).toEqual({ handle: false, why: 'not-the-page' })
+  })
+
+  it('handles the remote app\'s own files and no others under remote/', () => {
+    for (const p of ['remote/remote.js', 'remote/remote.css', 'remote/manifest.webmanifest']) {
+      expect(decide(get(at(p)), scope)).toEqual({ handle: true, key: at(p), fetch: at(p), page: false, kind: 'shell' })
+    }
+    for (const p of ['remote/other.js', 'remote/sub/remote.js', 'remote/remote.json']) expect(decide(get(at(p)), scope)).toEqual({ handle: false, why: 'not-shell' })
+  })
+
   it('other navigations in scope are left to the browser', () => {
     expect(decide(nav(at('vendor/README.md')), scope)).toEqual({ handle: false, why: 'not-the-page' })
     expect(decide(nav(at('nothing/here')), scope).handle).toBe(false)
@@ -326,13 +343,14 @@ describe('respond: the order of steps for one handled request', () => {
 })
 
 describe('refreshPlan / refreshAction: after a page loaded from the network, every saved file is brought to that deploy', () => {
-  const keys = [PAGES, PAGES + 'js/app.js', PAGES + 'js/fixaudio.js', PAGES + 'vendor/ffmpeg/ffmpeg-core.wasm', PAGES + 'js/gone.js', PAGES + 'README.md', 'https://other.example/x.js']
+  const keys = [PAGES, PAGES + 'js/app.js', PAGES + 'js/fixaudio.js', PAGES + 'vendor/ffmpeg/ffmpeg-core.wasm', PAGES + 'js/gone.js', PAGES + 'README.md', 'https://other.example/x.js', PAGES + 'remote/', PAGES + 'remote/index.html']
   it('refreshes what was not just checked, drops what the policy no longer admits', () => {
     const now = 1e6
     const checked = new Map([[PAGES + 'js/app.js', now - 5e3], [PAGES + 'js/fixaudio.js', now - 3600e3]])
     expect(refreshPlan(keys, PAGES, checked, now)).toEqual({
-      refresh: [PAGES, PAGES + 'js/fixaudio.js', PAGES + 'vendor/ffmpeg/ffmpeg-core.wasm', PAGES + 'js/gone.js'],
-      drop: [PAGES + 'README.md', 'https://other.example/x.js']
+      refresh: [PAGES, PAGES + 'js/fixaudio.js', PAGES + 'vendor/ffmpeg/ffmpeg-core.wasm', PAGES + 'js/gone.js', PAGES + 'remote/'],
+      // the remote app's page is saved under its folder only, like Mote's
+      drop: [PAGES + 'README.md', 'https://other.example/x.js', PAGES + 'remote/index.html']
     })
     expect(refreshPlan(undefined, PAGES, undefined, now)).toEqual({ refresh: [], drop: [] })
   })

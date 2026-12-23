@@ -19,6 +19,7 @@
     /^style\.css$/,
     /^manifest\.webmanifest$/,
     /^icons\/[\w.-]+\.(png|svg)$/,
+    /^remote\/(?:remote\.(?:js|css)|manifest\.webmanifest)$/, // the remote app (remote/index.html is a page)
     /^js\/[\w.-]+\.js$/,
     /^vendor\/(?:[\w-]+\/)*[\w.-]+\.(m?js|wasm)$/
   ]
@@ -46,8 +47,10 @@
     if (req.range) return pass('range')
     const base = u.origin + u.pathname
     if (req.mode === 'navigate') {
-      if (rel !== '' && rel !== 'index.html') return pass('not-the-page')
-      return { handle: true, key: s.origin + s.pathname, fetch: base, page: true, kind: 'page' }
+      // two pages: Mote, and the remote app beside it (each saved under its own folder's address)
+      const page = rel === '' || rel === 'index.html' ? '' : rel === 'remote/' || rel === 'remote/index.html' ? 'remote/' : null
+      if (page === null) return pass('not-the-page')
+      return { handle: true, key: s.origin + s.pathname + page, fetch: base, page: true, kind: 'page' }
     }
     if (u.search) return pass('query')
     if (!SHELL.some(re => re.test(rel))) return pass('not-shell')
@@ -132,7 +135,8 @@
     const refresh = []; const drop = []
     for (const key of keys || []) {
       let page
-      try { page = new URL(key).href === new URL(scope).href } catch { drop.push(key); continue }
+      // a saved page is the scope itself or the remote app's folder (decide's two pages)
+      try { const k = new URL(key).href; const s = new URL(scope).href; page = k === s || k === s + 'remote/' } catch { drop.push(key); continue }
       const d = decide({ url: key, method: 'GET', mode: page ? 'navigate' : 'no-cors', range: null }, scope)
       if (!d.handle || d.key !== key) drop.push(key)
       else if (!(now - (checked?.get(key) ?? -Infinity) < RECHECKED)) refresh.push(key)

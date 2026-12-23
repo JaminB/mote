@@ -1,0 +1,216 @@
+import { describe, it, expect } from 'vitest'
+import { padAction, padMayPress, padMayType, padMaySubmit, opensLink, padBack, navDepth, stampNav, fieldKind, nextVolume, seekTarget, playState, stateChanged, padLine, ago, PAD_TEXT } from '../js/pad-tv.js'
+import { checkPlay } from '../js/pad-wire.js'
+import { newRoom, newPad, pairLink } from '../js/pad-pair.js'
+
+describe('padAction', () => {
+  it('moves focus while browsing, and presses what is focused', () => {
+    for (const d of ['up', 'down', 'left', 'right']) expect(padAction(d, {})).toBe('move:' + d)
+    expect(padAction('ok', {})).toBe('click')
+    expect(padAction('back', {})).toBe('back')
+    expect(padAction('home', {})).toBe('home')
+  })
+  it('in a text field: moves the caret sideways, leaves it up or down, Enter on ok, blur on back', () => {
+    const c = { typing: true }
+    expect(padAction('left', c)).toBe('caret:left')
+    expect(padAction('right', c)).toBe('caret:right')
+    expect(padAction('down', c)).toBe('blur-move:down')
+    expect(padAction('ok', c)).toBe('submit')
+    expect(padAction('back', c)).toBe('blur')
+  })
+  it('in the theater with nothing focused: seeks sideways and plays on ok', () => {
+    const c = { theater: true }
+    expect(padAction('left', c)).toBe('seek-back')
+    expect(padAction('right', c)).toBe('seek-forward')
+    expect(padAction('up', c)).toBe('move:up')
+    expect(padAction('ok', c)).toBe('toggle')
+    expect(padAction('back', c)).toBe('close-theater')
+    expect(padAction('left', { ...c, focused: true })).toBe('move:left')
+    expect(padAction('ok', { ...c, focused: true })).toBe('click')
+    expect(padAction('left', { ...c, modal: true })).toBe('move:left')
+  })
+  it('back closes the topmost layer first', () => {
+    expect(padAction('back', { menu: true, modal: true, theater: true })).toBe('close-menu')
+    expect(padAction('back', { modal: true, theater: true })).toBe('close-modal')
+    expect(padAction('back', { full: true })).toBe('dock-full')
+  })
+  it('sends the transport to whatever plays', () => {
+    expect(['toggle', 'rew', 'ffw', 'prev', 'next', 'fill'].map(k => padAction(k, { theater: true }))).toEqual(['toggle', 'seek-back', 'seek-forward', 'prev', 'next', 'fill'])
+    expect(['toggle', 'rew', 'ffw', 'prev', 'next', 'fill'].map(k => padAction(k, { dock: true, book: true }))).toEqual(['dock-toggle', 'book-back', 'book-ahead', 'book-prev', 'book-next', 'dock-full'])
+    expect(['toggle', 'rew', 'ffw', 'prev', 'next', 'fill'].map(k => padAction(k, { dock: true }))).toEqual(['dock-toggle', 'dock-back', 'dock-ahead', 'dock-prev', 'dock-next', 'dock-full'])
+    expect(['vol-up', 'vol-down', 'mute'].map(k => padAction(k, { dock: true }))).toEqual(['vol-up', 'vol-down', 'mute'])
+  })
+  it('has nothing to do for the transport when nothing plays, or for unknown keys', () => {
+    for (const k of ['toggle', 'rew', 'ffw', 'prev', 'next', 'fill', 'vol-up', 'vol-down', 'mute', 'eject']) expect(padAction(k, {})).toBeNull()
+    expect(padAction('ok')).toBe('click')
+  })
+})
+
+describe('what a remote may not do', () => {
+  it('refuses settings, the backup page, dangerous and marked controls', () => {
+    // written out, not read from REFUSED_VIEWS: dropping one there must fail here
+    for (const view of ['plugins', 'bridge', 'backup']) {
+      expect(padMayPress({ view })).toBe(false)
+      expect(padMayPress({ view, link: true })).toBe(false)
+      expect(padMayType({ view, kind: 'text' })).toBe(false)
+    }
+    expect(padMayPress({ view: 'movies', danger: true })).toBe(false)
+    expect(padMayPress({ view: 'bridges', padNo: true })).toBe(false)
+    expect(padMayPress({ view: 'movies' })).toBe(true)
+    expect(padMayPress({ view: 'bridges' })).toBe(false) // a button where trust is given
+    expect(padMayPress({ view: 'bridges', link: true })).toBe(true)
+    expect(padMayPress({ view: 'bridges', link: true, padNo: true })).toBe(false)
+    expect(padMayPress()).toBe(true)
+  })
+  it('types only into ordinary fields outside those places', () => {
+    expect(padMayType({ view: 'search', kind: 'search' })).toBe(true)
+    expect(padMayType({ view: 'search', kind: 'secret' })).toBe(false)
+    expect(padMayType({ view: 'plugins', kind: 'text' })).toBe(false)
+    expect(padMayType({ view: 'bridges', kind: 'text', padNo: true })).toBe(false)
+    expect(padMayType({ view: 'home', kind: null })).toBe(false)
+    expect(padMayType()).toBe(false)
+  })
+  it('tells the kinds of field apart', () => {
+    expect(fieldKind({ tag: 'input', type: 'search' })).toBe('search')
+    expect(fieldKind({ tag: 'INPUT', type: '' })).toBe('text')
+    expect(fieldKind({ tag: 'INPUT', type: 'Password' })).toBe('secret')
+    expect(fieldKind({ tag: 'INPUT', type: 'text', padNo: true })).toBe('secret')
+    expect(fieldKind({ tag: 'INPUT', type: 'checkbox' })).toBeNull()
+    expect(fieldKind({ tag: 'INPUT', type: 'range', padNo: true })).toBeNull()
+    expect(fieldKind({ tag: 'TEXTAREA' })).toBe('text')
+    expect(fieldKind({ tag: 'DIV', editable: true, padNo: true })).toBe('secret')
+    expect(fieldKind({ tag: 'BUTTON' })).toBeNull()
+    expect(fieldKind()).toBeNull()
+  })
+})
+
+describe('volume and seeking', () => {
+  it('steps the volume by 5% within 0..1', () => {
+    expect(nextVolume(0.5, 'vol-up')).toBe(0.55)
+    expect(nextVolume(0.98, 'vol-up')).toBe(1)
+    expect(nextVolume(0.02, 'vol-down')).toBe(0)
+    expect(nextVolume(NaN, 'vol-down')).toBe(0.95)
+    expect(nextVolume(0.3, 'mute')).toBe(0.3)
+  })
+  it('keeps a seek inside the file, short of its end', () => {
+    expect(seekTarget(50, 100)).toBe(50)
+    expect(seekTarget(500, 100)).toBe(99)
+    expect(seekTarget(-5, 100)).toBe(0)
+    expect(seekTarget(50, NaN)).toBe(50)
+    expect(seekTarget(5, 0.5)).toBe(0)
+  })
+})
+
+describe('playState / stateChanged', () => {
+  const p = { kind: 'video', title: 'Sintel', sub: 'film', pos: 10, dur: 888, paused: false, rate: 1, vol: 0.8, muted: false }
+  it('builds what checkPlay accepts', () => {
+    const s = playState(p, 1000)
+    expect(checkPlay(s)).toEqual(s)
+    expect(playState({ ...p, kind: 'music', dur: NaN, rate: 9, vol: 3, pos: -1 }, 1)).toMatchObject({ kind: 'audio', dur: 0, rate: 1, vol: 1, pos: 0, sub: 'film' })
+    expect(playState({ ...p, kind: 'book', sub: undefined, vol: undefined }, 1)).toMatchObject({ kind: 'book', sub: '', vol: 1 })
+    expect(playState(null, 1)).toBeNull()
+    expect(playState({ ...p, title: '' }, 1)).toBeNull()
+    expect(playState({ ...p, pos: NaN }, 1)).toBeNull()
+  })
+  it('counts a change, not a position moving along the line', () => {
+    const a = { view: 'theater', play: playState(p, 0) }
+    expect(stateChanged(a, { view: 'theater', play: playState({ ...p, pos: 15 }, 5000) })).toBe(false)
+    expect(stateChanged(a, { view: 'theater', play: playState({ ...p, pos: 60 }, 5000) })).toBe(true) // a seek
+    expect(stateChanged(a, { view: 'theater', play: playState({ ...p, paused: true }, 0) })).toBe(true)
+    expect(stateChanged(a, { view: 'home', play: playState(p, 0) })).toBe(true)
+    expect(stateChanged(a, { view: 'theater', play: null })).toBe(true)
+    const paused = { play: playState({ ...p, paused: true }, 0) }
+    expect(stateChanged(paused, { play: playState({ ...p, paused: true }, 9000) })).toBe(false)
+    expect(stateChanged(null, a)).toBe(true)
+    expect(stateChanged(null, null)).toBe(false)
+    expect(stateChanged({ play: null }, { play: null })).toBe(false)
+  })
+})
+
+describe('padLine / ago', () => {
+  const now = 1e12
+  it('says how each remote is', () => {
+    expect(padLine({ inst: 'x', seen: now }, true, now)).toEqual({ dot: 'live', text: 'connected' })
+    expect(padLine({ inst: '', seen: 0 }, false, now)).toEqual({ dot: 'wait', text: PAD_TEXT.waiting })
+    expect(padLine({ inst: 'x', seen: 0 }, false, now)).toEqual({ dot: '', text: 'paired' })
+    expect(padLine({ inst: 'x', seen: now - 3 * 864e5 }, false, now).text).toBe('last here 3 days ago')
+  })
+  it('counts time in words', () => {
+    expect(ago(30e3)).toBe('just now')
+    expect(ago(-5)).toBe('just now')
+    expect(ago(5 * 60e3)).toBe('5 min ago')
+    expect(ago(3 * 3600e3)).toBe('3 h ago')
+    expect(ago(30 * 3600e3)).toBe('yesterday')
+  })
+  it('has its words', () => {
+    expect(PAD_TEXT.full(4)).toBe('4 remotes at most. Remove one first.')
+    expect(PAD_TEXT.removeAsk('Pixel')).toBe('Remove Pixel?')
+    expect(PAD_TEXT.connected('Pixel')).toBe('Pixel connected')
+    expect(PAD_TEXT.pairedToast('Pixel')).toBe('Pixel paired')
+  })
+})
+
+describe('a remote\'s Enter', () => {
+  const pad = newPad(); const room = newRoom()
+  it.each([
+    ['a magnet', 'magnet:?xt=urn:btih:' + 'a'.repeat(40)],
+    ['a magnet in capitals, padded', '  MAGNET:?xt=urn:btih:abc'],
+    ['a hex info-hash', 'c'.repeat(40)],
+    ['a base32 info-hash', 'abcdefghijklmnopqrstuvwxyz234567'],
+    ['a web link', 'https://example.org/x'],
+    ['a link of another scheme', 'Watch ftp://example.org/film'],
+    ['an old share link', 'https://site/#m=abc'],
+    ['a join link', '#j=10.0.0.2.8080.key'],
+    ['a bridge pairing', '#b=1234.token'],
+    ['a share code', '#' + 'A'.repeat(27)],
+    ['a remote\'s pairing code', `${room}.${pad.id}.${pad.key}`],
+    ['a remote\'s pairing link', pairLink('https://site/remote/', { room, ...pad })]
+  ])('opens %s: refused', (_, v) => {
+    expect(opensLink(v)).toBe(true)
+    expect(padMaySubmit({ view: 'search', kind: 'search', value: v, search: true })).toBe(false)
+  })
+  it.each(['night harbor', 'the 400 blows', 'c#', 'a'.repeat(39), '', null])('searches %j', v => {
+    expect(opensLink(v)).toBe(false)
+    expect(padMaySubmit({ view: 'home', kind: 'search', value: v, search: true })).toBe(true)
+  })
+  it('goes only where typing may: never in settings, the backup page, a data-pad="no" or a secret field', () => {
+    for (const view of ['plugins', 'bridge', 'backup']) expect(padMaySubmit({ view, kind: 'text', value: '64' })).toBe(false)
+    expect(padMaySubmit({ view: 'movies', kind: 'text', padNo: true, value: 'x' })).toBe(false)
+    expect(padMaySubmit({ view: 'movies', kind: 'secret', value: 'x' })).toBe(false)
+    expect(padMaySubmit({ view: 'movies', kind: null, value: 'x' })).toBe(false)
+    expect(padMaySubmit({ view: 'movies', kind: 'text', value: 'x' })).toBe(true)
+    expect(padMaySubmit()).toBe(false)
+  })
+  it('in the devices view, only in the search box', () => {
+    expect(padMaySubmit({ view: 'bridges', kind: 'text', value: 'Kitchen' })).toBe(false)
+    expect(padMaySubmit({ view: 'bridges', kind: 'search', value: 'harbor', search: true })).toBe(true)
+  })
+})
+
+describe('a remote\'s back', () => {
+  it('goes back only within Mote, else home, and at home nowhere', () => {
+    expect(padBack({ depth: 2, view: 'movies' })).toBe('back')
+    expect(padBack({ depth: 1, view: 'home' })).toBe('back')
+    expect(padBack({ depth: 0, view: 'movies' })).toBe('home')
+    expect(padBack({ depth: 0, view: 'home' })).toBeNull()
+    expect(padBack()).toBe('home')
+  })
+  it('reads and stamps an entry\'s depth, keeping what the entry held', () => {
+    expect(navDepth(null)).toBeNull()
+    expect(navDepth({})).toBeNull()
+    expect(navDepth({ moteN: -1 })).toBeNull()
+    expect(navDepth({ moteN: 1.5 })).toBeNull()
+    expect(navDepth('x')).toBeNull()
+    expect(navDepth({ moteN: 0 })).toBe(0)
+    expect(stampNav(null, 3)).toEqual({ moteN: 3 })
+    expect(stampNav('x', 0)).toEqual({ moteN: 0 })
+    expect(stampNav({ a: 1, moteN: 1 }, 2)).toEqual({ a: 1, moteN: 2 })
+    expect(navDepth(stampNav(null, 4))).toBe(4)
+  })
+})
+
+describe('the remotes pane words', () => {
+  it('says when the record could not be saved', () => {
+    expect(PAD_TEXT.unsaved).toMatch(/Nothing changed/)
+  })
+})

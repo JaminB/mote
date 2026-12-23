@@ -45,7 +45,7 @@ const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?(
 const CONTROL = /[\p{Cc}\p{Cf}\p{Co}\p{Cn}\u2028\u2029]/u // controls, bidi and zero-width marks, private use, unassigned
 const VISIBLE = /[\p{L}\p{N}\p{P}\p{S}]/u
 // Names a plugin (or its tab and search labels) may not take: they would pass for Mote's own screens.
-export const RESERVED_NAMES = ['mote', 'home', 'movies', 'shows', 'music', 'audiobooks', 'files', 'plugins', 'search', 'library', 'settings', 'bridge', 'open',
+export const RESERVED_NAMES = ['mote', 'remotes', 'remote', 'home', 'movies', 'shows', 'music', 'audiobooks', 'files', 'plugins', 'search', 'library', 'settings', 'bridge', 'open',
   // the navigation's own words (nav.js): its pivots, sub-pivots and the scope switch's built-in choices
   'apps', 'devices', 'libraries', 'nearby', 'sharing', 'everywhere', 'thisdevice']
 /** Plugins whose work Mote now does itself: never installed or started, whatever copy turns up. */
