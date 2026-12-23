@@ -252,7 +252,7 @@ js/docs.js      sync documents: ids, stamps, tombstones, last-writer-wins (teste
 js/query.js     search syntax: text, field:value, ranges, -negation, "phrases", sort (tested)
 js/search.js    in-memory search index + grouping results like the catalog (tested)
 js/sync.js      library sync with the bridge: when to push, pull, adopt (tested against a fake bridge)
-js/format.js    sizes, times, counts, tile colour, the cover of a tile without a picture, sideways scroll edges, where a tab scrolls into sight (tested)
+js/format.js    sizes, times, counts, tile colour, the cover of a tile without a picture, sideways scroll edges, where a tab scrolls into sight, where a redrawn tab strip stands (tested)
 js/routes.js    hash routes + link builders, old routes -> new (canonicalHash), shared text and app launches -> fragment (tested)
 js/nav.js       navigation: the bounded pivot row, apps / devices / settings sub-pivots, device tiles, the scope switch (tested)
 js/subtitles.js subtitles from torrents and plugins: SRT/WebVTT -> cues -> a clean file, plugins' tracks (tested)
@@ -732,7 +732,12 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   A section's tabs (movies, shows, music, audiobooks, and the apps, devices and settings sub-pivots) are one strip
   (`.stabs`) that scrolls sideways on a narrow screen with the sort select fixed beside it: no scrollbar, snapped to a
   tab's start, the side with more fading out, the current tab (or a tab reached by the keyboard) brought clear of the
-  fade (`revealBy` in `format.js`). Run in headless Chrome at 320, 390 and 1280 px with invented items only; never on a phone.
+  fade (`revealBy` in `format.js`; a tab wider than the room between the fades is aligned to the strip's edge instead).
+  The strip is drawn anew on every redraw (about once a second while lookups run): it starts where the last one stood,
+  is moved only when another tab is selected or, untouched by the user since, its tab is wholly out of sight
+  (`stripStart` / `stripMove`), and the tab that had the keyboard keeps it without the page moving. Run in headless
+  Chrome at 320, 390 and 1280 px with invented items only (the user's scrolling as a set position and a mouse wheel,
+  never a real swipe); never on a phone.
 * Bridges nearby (`nearby.rs`, `js/nearby.js`, `js/qr.js`): unit-tested, ask → allow → sealed list in process on 127.0.0.1, and the
   page in headless Chrome against a fake bridge. Never run: any of it between two real bridges or on a real
   network, so also not the broadcast and its 1.5 s window, the firewall prompt on Windows (one is expected for TCP and
