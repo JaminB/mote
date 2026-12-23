@@ -16,7 +16,11 @@ const JOBS = [
   ['mote.svg', 192, 'icon-192.png'],
   ['mote.svg', 512, 'icon-512.png'],
   ['mote-maskable.svg', 512, 'maskable-512.png'],
-  ['mote-maskable.svg', 180, 'apple-touch-icon.png']
+  ['mote-maskable.svg', 180, 'apple-touch-icon.png'],
+  ['remote.svg', 192, 'remote-192.png'],
+  ['remote.svg', 512, 'remote-512.png'],
+  ['remote-maskable.svg', 512, 'remote-maskable-512.png'],
+  ['remote-maskable.svg', 180, 'remote-180.png']
 ]
 
 const CANDIDATES = [

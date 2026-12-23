@@ -1,0 +1,85 @@
+// The page hosting its remotes: listens in its room on the trackers, answers offers, runs the handshake,
+// and hands every checked message of a connected remote to app.js. Bounded on every side: offers per
+// minute, handshakes at once, messages per second per remote, one connection per remote. The browser's
+// RTCPeerConnection, WebSocket and timers are passed in (tested against fakes).
+import { hostSignal, bin } from './pad-signal.js'
+import { makeAnswer, fingerprints, tvHandshake, keepAlive } from './pad-link.js'
+import { decode, fromPad, bucket } from './pad-wire.js'
+
+export const MAX_PENDING = 3 // handshakes under way at once
+export const OFFERS = { rate: 12 / 60, burst: 6 } // offers answered: a reconnecting phone sends one every few seconds at most
+export const MESSAGES = { rate: 30, burst: 40 } // per remote: a held key repeats about 9 times a second
+export const CHANNEL_MS = 15000 // an answered offer whose channel never opens is given up
+
+/**
+ * deps: { trackers, hash (Uint8Array, roomHash), host() -> the page's record, tvName() -> string, RTC,
+ * WebSocket, timers, now, fill, onLive(session), onEnd(session), onMessage(session, msg) }
+ * session: { id, inst, name, claim, send(msg), close() }
+ * -> { stop(), sessions() -> session[], kick(id) (a removed remote: closed at once), live() trackers up }
+ */
+export function createPadHost (deps) {
+  const { trackers, hash, host, tvName, RTC, WebSocket, timers = globalThis, now = Date.now, fill, onLive = () => {}, onEnd = () => {}, onMessage = () => {} } = deps
+  const live = new Map() // pad id -> session
+  const offers = bucket(OFFERS)
+  let pending = 0; let stopped = false
+  const peer = bin((fill || (a => crypto.getRandomValues(a)))(new Uint8Array(20)))
+
+  async function accept ({ offer, reply }) {
+    if (stopped || pending >= MAX_PENDING || !offers.take(now())) return
+    pending++
+    let pc = null; let giveUp = null
+    try {
+      const a = await makeAnswer({ RTC, offer, timers })
+      pc = a.pc
+      reply(a.answer)
+      const { dc, ch } = await Promise.race([a.channel, new Promise((resolve, reject) => { giveUp = timers.setTimeout(() => reject(new Error('no channel')), CHANNEL_MS) })])
+      timers.clearTimeout(giveUp)
+      const fps = fingerprints(pc)
+      if (!fps) throw new Error('no fingerprints')
+      const who = await tvHandshake({ ch, fps, host, tvName: tvName(), now, fill })
+      if (stopped) throw new Error('stopped')
+      pending--
+      start(who, ch, pc, dc)
+    } catch {
+      timers.clearTimeout(giveUp)
+      pending--
+      try { pc?.close() } catch { /* already gone */ }
+    }
+  }
+
+  function start (who, ch, pc, dc) {
+    live.get(who.id)?.close() // the same remote again: its older connection is the stale one
+    const msgs = bucket(MESSAGES)
+    let ended = false
+    const s = {
+      ...who,
+      send: m => ch.send(m),
+      close () {
+        if (ended) return
+        ended = true
+        alive.stop()
+        if (live.get(s.id) === s) live.delete(s.id)
+        try { ch.close(); pc.close() } catch { /* already gone */ }
+        onEnd(s)
+      }
+    }
+    const alive = keepAlive({ ch, lost: () => s.close(), timers, now })
+    dc.addEventListener('close', () => s.close())
+    live.set(s.id, s)
+    ch.onMessage(text => {
+      alive.heard()
+      const m = fromPad(decode(text))
+      if (!m || m.t === 'ping' || m.t === 'hello' || m.t === 'auth' || !msgs.take(now())) return
+      onMessage(s, m)
+    })
+    onLive(s)
+  }
+
+  const sig = hostSignal({ trackers, hash: bin(hash), peer, WebSocket, onOffer: o => { accept(o) }, timers, now })
+  return {
+    stop () { stopped = true; sig.stop(); for (const s of [...live.values()]) s.close() },
+    sessions: () => [...live.values()],
+    kick (id) { live.get(id)?.close() },
+    live: () => sig.live()
+  }
+}

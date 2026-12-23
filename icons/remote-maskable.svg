@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- Mote remote, maskable: the same marks inside the 80% safe zone, the background to the edges. Source of remote-maskable-512.png and remote-180.png -->
+  <rect width="512" height="512" fill="#0d0f10"/>
+  <circle cx="256" cy="256" r="120" fill="none" stroke="#2dd4bf" stroke-width="29"/>
+  <circle cx="256" cy="256" r="45" fill="#2dd4bf"/>
+</svg>

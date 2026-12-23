@@ -76,15 +76,15 @@ describe('subnavFor', () => {
     expect(subnavFor(parseRoute('#/apps'), { tabs: [] })).toBeNull()
     expect(subnavFor(parseRoute('#/x/org.a.b/t'))).toBeNull()
   })
-  it('devices: libraries, nearby (when the bridge knows it), sharing', () => {
+  it('devices: libraries, nearby (when the bridge knows it), sharing, remotes', () => {
     const s = subnavFor(parseRoute('#/devices/sharing'), { bridge: true, nearbyKnown: true })
-    expect(s.links.map(l => [l.label, l.href, l.on])).toEqual([['libraries', '#/devices', false], ['nearby', '#/devices/nearby', false], ['sharing', '#/devices/sharing', true]])
-    expect(subnavFor(parseRoute('#/devices'), { bridge: true }).links.map(l => [l.label, l.on])).toEqual([['libraries', true], ['sharing', false]])
+    expect(s.links.map(l => [l.label, l.href, l.on])).toEqual([['libraries', '#/devices', false], ['nearby', '#/devices/nearby', false], ['sharing', '#/devices/sharing', true], ['remotes', '#/devices/remotes', false]])
+    expect(subnavFor(parseRoute('#/devices'), { bridge: true }).links.map(l => [l.label, l.on])).toEqual([['libraries', true], ['sharing', false], ['remotes', false]])
     // one library's page belongs to libraries
     expect(subnavFor(parseRoute('#/devices/a1b2c3d4'), { bridge: true }).links[0].on).toBe(true)
   })
-  it('devices without a bridge: none (the page asks for one)', () => {
-    expect(subnavFor(parseRoute('#/devices'), { bridge: false })).toBeNull()
+  it('devices without a bridge: this library and remotes (a remote needs no bridge)', () => {
+    expect(subnavFor(parseRoute('#/devices/remotes'), { bridge: false, nearbyKnown: true }).links.map(l => [l.label, l.on])).toEqual([['libraries', false], ['remotes', true]])
   })
   it('settings: plugins and bridge', () => {
     expect(subnavFor(parseRoute('#/settings')).links.map(l => [l.label, l.href, l.on])).toEqual([['plugins', '#/settings/plugins', true], ['bridge', '#/settings/bridge', false]])

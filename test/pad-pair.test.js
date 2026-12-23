@@ -1,0 +1,168 @@
+import { describe, it, expect } from 'vitest'
+import {
+  newRoom, newPad, newInst, newHost, pairLink, parsePair, remoteBase, roomHash, cleanName, isRoom, isId, isKey, isInst,
+  checkHost, addPad, dropPad, sweepPads, admit, seenPad, renamePad, checkPhone, addTv, usedTv, forgetTv,
+  MAX_PADS, MAX_TVS, MAX_NAME, CLAIM_MS
+} from '../js/pad-pair.js'
+import { SHARED_MAX } from '../js/routes.js'
+
+// a fill that counts up, so every value differs and tests are repeatable
+const counter = (start = 1) => { let n = start; return a => { for (let i = 0; i < a.length; i++) a[i] = n++ & 255; return a } }
+const ROOM = newRoom(counter(1)); const PAD = newPad(counter(40)); const INST = newInst(counter(90)); const INST2 = newInst(counter(120))
+const LINK = pairLink('https://example.org/mote/remote/', { room: ROOM, ...PAD })
+
+describe('values', () => {
+  it('are base64url of the right length, one spelling each', () => {
+    expect(isRoom(ROOM)).toBe(true); expect(isId(PAD.id)).toBe(true); expect(isKey(PAD.key)).toBe(true); expect(isInst(INST)).toBe(true)
+    expect(ROOM).toHaveLength(22); expect(PAD.id).toHaveLength(8)
+    expect(isRoom(ROOM.slice(0, 21) + 'B')).toBe(false) // unused low bits set: a second spelling of the same bytes
+    expect(isRoom(PAD.key + '!')).toBe(false)
+    expect(isId(null)).toBe(false)
+  })
+  it('come from crypto by default', () => {
+    expect(newRoom()).not.toBe(newRoom())
+    expect(isKey(newPad().key)).toBe(true)
+  })
+})
+
+describe('pairLink / parsePair', () => {
+  it('round-trips, in the fragment', () => {
+    expect(LINK).toBe(`https://example.org/mote/remote/#p=${ROOM}.${PAD.id}.${PAD.key}`)
+    expect(parsePair(LINK)).toEqual({ room: ROOM, ...PAD })
+    expect(pairLink(LINK, { room: ROOM, ...PAD })).toBe(LINK)
+  })
+  it('finds the code inside text, bare or as #p=', () => {
+    expect(parsePair(`open ${LINK} on the phone`)).toEqual({ room: ROOM, ...PAD })
+    expect(parsePair(`#p=${ROOM}.${PAD.id}.${PAD.key}`)).toEqual({ room: ROOM, ...PAD })
+    expect(parsePair(`${ROOM}.${PAD.id}.${PAD.key}`)).toEqual({ room: ROOM, ...PAD })
+  })
+  it('refuses damaged, longer or non-canonical codes', () => {
+    expect(parsePair(LINK.slice(0, -1))).toBeNull()
+    expect(parsePair(LINK + 'x')).toBeNull()
+    expect(parsePair(LINK.replace('#p=', '#p=x'))).toBeNull()
+    expect(parsePair(`${ROOM}.${PAD.id}.${PAD.key.slice(0, 21)}B`)).toBeNull()
+    expect(parsePair('')).toBeNull()
+    expect(parsePair(null)).toBeNull()
+  })
+  it('reads only the first SHARED_MAX characters', () => {
+    expect(parsePair(' '.repeat(SHARED_MAX) + LINK)).toBeNull()
+  })
+})
+
+describe('remoteBase', () => {
+  it('is remote/ beside the page', () => {
+    expect(remoteBase('https://example.org/mote/')).toBe('https://example.org/mote/remote/')
+    expect(remoteBase('https://example.org/mote/index.html?x=1#/movies')).toBe('https://example.org/mote/remote/')
+    expect(remoteBase('http://127.0.0.1:8137/')).toBe('http://127.0.0.1:8137/remote/')
+  })
+})
+
+describe('roomHash', () => {
+  it('is 20 bytes, fixed per room, and not the room', async () => {
+    const a = await roomHash(ROOM)
+    expect(a).toHaveLength(20)
+    expect(await roomHash(ROOM)).toEqual(a)
+    expect(await roomHash(newRoom(counter(2)))).not.toEqual(a)
+  })
+})
+
+describe('cleanName', () => {
+  it('keeps one trimmed line of at most MAX_NAME characters', () => {
+    expect(cleanName('  Living\nroom \t TV ')).toBe('Living room TV')
+    expect(cleanName('a\u202ebc')).toBe('a bc')
+    expect([...cleanName('é'.repeat(40))]).toHaveLength(MAX_NAME)
+    expect(cleanName(null)).toBe('')
+    expect(cleanName('x'.repeat(MAX_NAME - 1) + ' y')).toBe('x'.repeat(MAX_NAME - 1))
+  })
+})
+
+describe('the page record', () => {
+  const now = 1e12
+  const host = addPad(newHost(counter(1)), PAD, now)
+  it('starts with a new room and takes pads up to MAX_PADS', () => {
+    expect(host.pads).toEqual([{ id: PAD.id, key: PAD.key, name: '', added: now, seen: 0, inst: '' }])
+    let r = newHost(counter(3))
+    for (let i = 0; i < MAX_PADS; i++) r = addPad(r, newPad(counter(10 + i * 30)), now)
+    expect(r.pads).toHaveLength(MAX_PADS)
+    expect(addPad(r, newPad(counter(200)), now)).toBeNull()
+    expect(addPad({ v: 2 }, PAD, now)).toBeNull()
+  })
+  it('drops malformed and duplicate entries, and caps the list', () => {
+    const pads = [PAD, { ...PAD }, { id: 'bad', key: PAD.key }, null, ...Array.from({ length: 8 }, (_, i) => newPad(counter(50 + i * 30)))]
+    const r = checkHost({ v: 1, room: ROOM, pads: pads.map(p => p && { ...p, name: ' a\nb ', added: -1, seen: 'x', inst: 'nope' }) })
+    expect(r.pads).toHaveLength(MAX_PADS)
+    expect(r.pads[0]).toEqual({ id: PAD.id, key: PAD.key, name: 'a b', added: 0, seen: 0, inst: '' })
+    expect(checkHost({ v: 1, room: ROOM })).toEqual({ v: 1, room: ROOM, pads: [] })
+    expect(checkHost({ v: 1, room: 'x' })).toBeNull()
+    expect(checkHost(null)).toBeNull()
+  })
+  it('admits the first phone once within the claim window, then only that phone', () => {
+    expect(admit(host, PAD.id, INST, now + 1)).toBe('claim')
+    expect(admit(host, PAD.id, INST, now + CLAIM_MS)).toBe('used') // ran out
+    expect(admit(host, PAD.id, 'bad', now + 1)).toBe('used')
+    expect(admit(host, 'AAAAAAAA', INST, now)).toBe('gone')
+    const claimed = seenPad(host, PAD.id, INST, 'Pixel', now + 5)
+    expect(claimed.pads[0]).toMatchObject({ inst: INST, name: 'Pixel', seen: now + 5 })
+    expect(admit(claimed, PAD.id, INST, now + 10 * CLAIM_MS)).toBe('ok')
+    expect(admit(claimed, PAD.id, INST2, now)).toBe('used')
+  })
+  it('keeps the old name when the phone gives none, and ignores a bad install id', () => {
+    const named = seenPad(host, PAD.id, INST, 'Pixel', now)
+    expect(seenPad(named, PAD.id, INST, '', now).pads[0].name).toBe('Pixel')
+    expect(seenPad(host, PAD.id, 'bad', 'x', now)).toEqual(host)
+    expect(seenPad(null, PAD.id, INST, 'x', now)).toBeNull()
+  })
+  it('replaces an older pairing of the same phone', () => {
+    const second = newPad(counter(150))
+    let r = seenPad(host, PAD.id, INST, 'Pixel', now)
+    r = addPad(r, second, now)
+    r = seenPad(r, second.id, INST, 'Pixel', now + 1)
+    expect(r.pads.map(p => p.id)).toEqual([second.id])
+  })
+  it('renames, removes and sweeps out unused links that ran out', () => {
+    expect(renamePad(host, PAD.id, ' Kitchen ').pads[0].name).toBe('Kitchen')
+    expect(renamePad(null, PAD.id, 'x')).toBeNull()
+    expect(dropPad(host, PAD.id).pads).toEqual([])
+    expect(sweepPads(host, now + CLAIM_MS - 1).pads).toHaveLength(1)
+    expect(sweepPads(host, now + CLAIM_MS).pads).toHaveLength(0)
+    expect(sweepPads(seenPad(host, PAD.id, INST, '', now), now + 99 * CLAIM_MS).pads).toHaveLength(1)
+  })
+})
+
+describe('the phone record', () => {
+  it('always has an install id', () => {
+    const r = checkPhone(null, counter(7))
+    expect(isInst(r.inst)).toBe(true)
+    expect(r).toMatchObject({ v: 1, name: '', buzz: true, tvs: [] })
+    expect(checkPhone({ v: 1, buzz: false }).buzz).toBe(false)
+    expect(checkPhone({ v: 1, buzz: 'no' }).buzz).toBe(true)
+    expect(checkPhone({ v: 1, inst: INST, name: ' me ', tvs: [] }).inst).toBe(INST)
+    expect(checkPhone({ v: 1, inst: INST, name: ' me ' }).name).toBe('me')
+  })
+  it('adds a page first, replaces one of the same room, and caps the list', () => {
+    let r = checkPhone({ v: 1, inst: INST })
+    r = addTv(r, { room: ROOM, ...PAD }, 1)
+    r = usedTv(r, ROOM, 'Living room', 2)
+    const fresh = newPad(counter(170))
+    r = addTv(r, { room: ROOM, ...fresh }, 3)
+    expect(r.tvs).toEqual([{ room: ROOM, ...fresh, name: 'Living room', used: 3 }])
+    for (let i = 0; i < MAX_TVS + 2; i++) r = addTv(r, { room: newRoom(counter(i * 20 + 5)), ...PAD }, 10 + i)
+    expect(r.tvs).toHaveLength(MAX_TVS)
+    expect(r.tvs.some(t => t.room === ROOM)).toBe(false) // the least recently used made room
+  })
+  it('moves a used page first, and forgets one', () => {
+    const other = newRoom(counter(33))
+    let r = addTv(addTv({ v: 1, inst: INST }, { room: ROOM, ...PAD }, 1), { room: other, ...PAD }, 2)
+    expect(r.tvs.map(t => t.room)).toEqual([other, ROOM])
+    r = usedTv(r, ROOM, '', 5)
+    expect(r.tvs.map(t => t.room)).toEqual([ROOM, other])
+    expect(usedTv(r, newRoom(counter(99)), 'x', 6)).toEqual(r)
+    expect(forgetTv(r, ROOM).tvs.map(t => t.room)).toEqual([other])
+  })
+  it('drops malformed and duplicate pages', () => {
+    const r = checkPhone({ v: 1, inst: INST, tvs: [{ room: ROOM, ...PAD }, { room: ROOM, ...PAD }, { room: 'x' }, null] })
+    expect(r.tvs).toHaveLength(1)
+    const many = Array.from({ length: 12 }, (_, i) => ({ room: newRoom(counter(i * 20 + 1)), ...PAD }))
+    expect(checkPhone({ v: 1, inst: INST, tvs: many }).tvs).toHaveLength(MAX_TVS)
+  })
+})

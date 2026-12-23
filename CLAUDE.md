@@ -32,6 +32,9 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    summary, genre, year, a small picture or the checked address of a Cinemeta poster (exactly
    `https://images.metahub.space/poster/medium/tt<digits>/img`, which the page shows by address and never reads), and the
    question it answers and the id of the work found; checked again when read, never synced or exported),
+   the remotes' pairings (`pad-pair.js`, checked again when read, never synced or exported): `mote:pads` on the page (its room
+   and each paired remote's id, key, name, times and the install id that claimed it) and `mote:pad` in the remote app at
+   `remote/` (its own install id, its name, vibrate on or off, and each paired page's room, id, key and name),
    and one Cache Storage cache (`mote-shell`, written only by `sw.js`) holding copies of
    the page's own files and the vendored libraries exactly as the site served them. Never file
    contents: no torrent data, no WebTorrent stream response and no bridge response is ever cached.
@@ -268,6 +271,16 @@ js/remotes.js   other bridges: join links, a remote list's checks, shelves, stat
 js/sources.js   the library merged with other bridges' lists: dedupe, origin, filter, badges (tested; memory only)
 js/nearby.js    bridges nearby: what the owner is asked, the asker's rows, when to search, words (tested)
 js/qr.js        QR codes for links: byte mode, level M, versions 1-10 (tested; read back with jsqr, a devDependency)
+js/pad-pair.js  remotes ("pads": "remotes" means other bridges): pairing links #p=, the page's and the phone's records, claiming (tested)
+js/pad-wire.js  remotes: every message checked, the handshake MACs over both DTLS fingerprints, rate buckets (tested)
+js/pad-signal.js remotes: one offer and one answer through the WebSocket trackers, the room's hash as info-hash (tested, fake tracker)
+js/pad-link.js  remotes: peer connection, channel, handshake, keep-alive (tested against fake RTC)
+js/pad-host.js  remotes: the page hosting them: limits on offers, handshakes, messages (tested end to end with pad-client)
+js/pad-client.js remotes: the phone connecting (tested end to end with pad-host)
+js/pad-tv.js    remotes: what a press does in each state of the page, what a remote may not do, what it is told (tested)
+js/pad-remote.js remotes: the remote app's decisions: connection states and words, the bar between messages (tested)
+js/spatial.js   remotes: which control lies up/down/left/right of the focused one (tested)
+remote/         the remote app (index.html, remote.js, remote.css, its own manifest): a thin browser-bound shell over js/pad-*.js
 js/engine.js    WebTorrent / bridge switch                    (browser-bound)
 js/bridge.js    makes the bridge look like WebTorrent         (browser-bound)
 js/audioguard.js  keeping sound going: chunk retries and converter restarts, exact reads, stream reloads, vanished sound (tested)
@@ -332,7 +345,7 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
 
 ## How to test things
 
-* **Pure modules** (`codec`, `infer`, `books`, `listening`, `review`, `watching`, `bookinfo`, `mediainfo`, `infosource`, `matchpick`, `tags`, `mp4`, `mkv`, `asf`, `dockaudio`, `pcm`, `peek`, `library`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `nav`, `subtitles`, `keys`, `platform`, `onboard`, `stages`, `cache`, `remotes`, `sources`, `nearby`, `qr`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
+* **Pure modules** (`codec`, `infer`, `books`, `listening`, `review`, `watching`, `bookinfo`, `mediainfo`, `infosource`, `matchpick`, `tags`, `mp4`, `mkv`, `asf`, `dockaudio`, `pcm`, `peek`, `library`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `nav`, `subtitles`, `keys`, `platform`, `onboard`, `stages`, `cache`, `remotes`, `sources`, `nearby`, `qr`, `pad-pair`, `pad-wire`, `pad-signal`, `pad-link`, `pad-host`, `pad-client`, `pad-tv`, `pad-remote`, `spatial`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
   the in-memory `localStorage` in `test/storage.js` (it can fail a write mid-commit) and an in-memory
   detail backend; `idb` against a fake IndexedDB; `sync` against a fake bridge that merges like the real one; `tags` runs against a fake file with a `stream({start,end})`, `mp4`/`mkv`/`asf` against a `read(start, length)` over bytes built in the test. Every cap in `LIMITS` (peek.js), `TAG_LIMITS`, `MP4_LIMITS`, `PEEK_LIMITS` (mkv.js), `ASF_LIMITS` and `STAND_IN.maxSeconds` (dockaudio.js) has a test for the refusing case.
   Build binary fixtures in the test (see `test/tags.test.js`), do not commit sample media.
@@ -740,6 +753,26 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   that had the keyboard keeps it (matched without the sort) without the page moving. Run in headless
   Chrome at 320, 390 and 1280 px with invented items only (the user's scrolling as a set position and a mouse wheel,
   never a real swipe); never on a phone.
+* Remotes (`js/pad-*.js`, `js/spatial.js`, `remote/`, devices → remotes): a phone pairs from a link or QR code
+  (`remote/#p=<room>.<id>.<key>`, in the fragment) and drives the page over a WebRTC data channel. The two meet through the
+  WebSocket trackers in `KNOWN_TRACKERS`, which relay one offer and one answer for the SHA-1 of the room (never the room, an id
+  or a key); on 2026-12-23 only `tracker.webtorrent.dev` relayed, so all are tried at once. ICE uses the STUN servers
+  WebTorrent itself uses; nothing is relayed through a TURN server, so two devices that cannot reach each other directly do not
+  connect ("not answering"). Both ends prove the pairing key with HMACs over both DTLS fingerprints before any message is read,
+  so a tracker that put itself in the middle is caught ("could not prove it"). A link works once, within 10 minutes: the first
+  phone claims it with its install id, and later the key works only with that id. At most 4 remotes per page; a page hosts
+  only while one is paired, in one tab (Web Lock `mote-pads`), and only in a secure context. A remote is a keyboard in the
+  next room: it moves focus (`spatial.js`), presses what is focused (`el.click()`, so it also counts as a press in a plugin's
+  own view), plays, pauses, seeks, sets the player's volume (never the system's) and types into an ordinary field; it is
+  refused in settings and the backup page, on anything marked `danger` or inside `[data-pad="no"]`, on every button of the
+  devices view (only its links), and never reads a password field. It cannot open a magnet or a link. Real full screen needs a
+  press on the TV, so "fill" only fills the window. Run in headless Chrome only (two tabs of one browser on 127.0.0.1, phone
+  emulated at 390 px, through the real public tracker): pairing (1.3 to 4.7 s), the QR dialog closing itself, arrows,
+  swipes, typing into search, a refused press, the phone reloading and reconnecting (about 1 to 2.5 s), and removal reaching the
+  phone. Never run: a real phone or its camera, iOS, two devices on a real network or across networks, an installed remote,
+  haptics, the wake lock, and any of the transport, seek, volume or now-playing mirror against a playing file (the sample did
+  not load in headless Chrome); those are unit-tested only. iOS keeps a Safari tab's storage apart from a Home Screen app's,
+  so a phone paired in Safari pairs again from the installed app.
 * Bridges nearby (`nearby.rs`, `js/nearby.js`, `js/qr.js`): unit-tested, ask → allow → sealed list in process on 127.0.0.1, and the
   page in headless Chrome against a fake bridge. Never run: any of it between two real bridges or on a real
   network, so also not the broadcast and its 1.5 s window, the firewall prompt on Windows (one is expected for TCP and

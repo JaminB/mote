@@ -1,12 +1,12 @@
 import * as engine from './engine.js'
 import * as lib from './library.js'
-import { parseMagnet, buildMagnet, decodeShare, decodeLink, makeShareUrl, DEFAULT_WS_TRACKERS } from './codec.js'
+import { parseMagnet, buildMagnet, decodeShare, decodeLink, makeShareUrl, DEFAULT_WS_TRACKERS, KNOWN_TRACKERS } from './codec.js'
 import { kindOf } from './infer.js'
 import { readTags, thumbnail, readRange, fileReader, ShortRead } from './tags.js'
 import { LIMITS, PeekLimit, meter, metered, imageType, needsPeek, wantsPeek, planTorrent, learnedFrom, createPeekQueue, holdReason, deferred, takesCover, sidecarCover, sidecarFills } from './peek.js'
 import { checkSnapshot, blocked as dlBlocked, heldFor, panelModel, actionOf } from './downloads.js'
 import { tileShape, gridShape, shapeClass, fmtLength, madeCover, wantsMadeCover, stripStart, stripKey, stripSel, stripMove, stripTarget, userMoved } from './format.js'
-import { $, h, icon, fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtRemaining, plural, tileTone, toast, say, modal, trapFocus, scrollEdges, revealBy, sidewaysWheel } from './ui.js'
+import { $, h, icon, focusables, fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtRemaining, plural, tileTone, toast, say, modal, trapFocus, scrollEdges, revealBy, sidewaysWheel } from './ui.js'
 import { build as buildCatalog, find, findIn, defaultRef, fileOrder, deckPicture, dockPicture, UNKNOWN_SHOW } from './catalog.js'
 import { onDeck, listening, recentlyAdded, recentlyPlayed, sortItems, filterItems, neighbors, versionFor, deviceShelf } from './shelves.js'
 import { bookShelves, timeline, placeAt, bookTime, chapterTail, lengthOff, markAt, markLeft, nextInSeries, sameAuthorBooks, needLook, UNKNOWN_AUTHOR } from './books.js'
@@ -42,6 +42,11 @@ import {
   checkNearby, checkFound, checkOut, nearbyLine, nearbyRows, emptyLine, pairLine, blockedLine, promptOf, pressOk, answerError, askError, searchDue, newest, TEXT as NTEXT
 } from './nearby.js'
 import { encode as encodeQr, svgPath } from './qr.js'
+import { checkHost, newHost, newPad, addPad, dropPad, sweepPads, seenPad, renamePad, pairLink, parsePair, remoteBase, roomHash, MAX_PADS, MAX_NAME as PAD_MAX_NAME } from './pad-pair.js'
+import { createPadHost } from './pad-host.js'
+import { padAction, padMayPress, padMayType, fieldKind, nextVolume, seekTarget, playState, stateChanged, padLine, PAD_TEXT, REFUSED_VIEWS, FOCUS_IDLE_MS } from './pad-tv.js'
+import { stateMessage } from './pad-wire.js'
+import { pick } from './spatial.js'
 import {
   movieLine, movieTileLine, versionLine, episodeCode, episodeTitle, seasonLabel, showLine, showTileLine, defaultSeason, deckLine,
   albumLine, trackArtist, subLabel, listState, EXTRA_LABEL, SORT_LABEL,
@@ -73,6 +78,11 @@ import { createDeclarative, supplied, suppliedLines } from './plugin-sources.js'
 import { LIMITS as FILE_LIMITS, fileName as libFileName, fileKind, select as selectParts, pluginSection, pack, packBackup, measure, unpack, countParts, errorText as fileErrorText } from './libfile.js'
 import { plan as importPlan, batchOf, touchedHashes, undoOf, undoBatch, kindCounts, kindsLine, fits, previewModel, resultModel, undoneText, pluginRows, zipCheck, exportRows, saveLabel, IO_TEXT } from './libplan.js'
 import { suppliedOf } from './source-fields.js'
+
+// remotes (pad-*.js): declared here, before the first view is drawn; the rest is near the end of the file
+const PAD_STORE = 'mote:pads'
+const PAD_TRACKERS = KNOWN_TRACKERS.filter(t => t.startsWith('wss://'))
+const PAD = { rec: null, host: null, release: null, acks: new Map(), last: new Map(), beat: 0, sendT: 0, waitClose: null, focusAt: 0 }
 
 // An app launch (share target, or a protocol handler forced into the query) carries its data in
 // the query string. Move it into the fragment before anything else runs, so it never lingers in the
@@ -764,6 +774,8 @@ async function openInput (text) {
   if (/#m=/.test(text)) { const u = text.slice(text.indexOf('#m=')); location.hash = u; return }
   const link = /^https?:\/\/\S+#([A-Za-z0-9_-]{27,})$/.exec(text) // a pasted share link in the current format
   if (link) { location.hash = '#' + link[1]; return }
+  const pair = parsePair(text) // a remote's pairing link: it belongs in the remote app
+  if (pair) { location.href = pairLink(remoteBase(location.href), pair); return }
   const join = parseJoin(text) // a link from another bridge: only ever opens the connect dialog
   if (join) return askJoin(join)
   toast('Expected a magnet link, info-hash or .torrent file.', 'bad')
@@ -5537,6 +5549,7 @@ function showBridges ({ quiet = false } = {}) {
   else if (!$('#subnav').contains(document.activeElement)) renderSubnav(null)
   document.title = 'devices · Mote'
   const head = h('h1', { class: 'display' }, BTEXT.title)
+  if (r.tab === 'remotes') { view.replaceChildren(head, ...remotesPane().flat().filter(Boolean)); return }
   if (engine.mode !== 'bridge') return devicesWithoutBridge(head)
   if (!C.state) {
     view.replaceChildren(head, h('p', { class: 'quietline' }, 'reading the bridge…'))
@@ -6686,6 +6699,328 @@ if ('launchQueue' in window) {
     if (target && target !== location.hash) location.hash = target
   })
 }
+
+/* ------------------------------------------------------------------ remotes (pad-*.js) */
+// A phone as this page's remote. Every rule is in js/pad-*.js (tested); this is the glue: where focus goes,
+// what a press does here, what the remotes are told. The page hosts only while a remote is paired (or a
+// pairing link waits), in one tab at a time (a Web Lock), and only in a secure context.
+
+function padOk () { return window.isSecureContext && typeof RTCPeerConnection === 'function' && !!crypto?.subtle && !!navigator.locks }
+
+function padLoad () {
+  let r = null
+  try { r = checkHost(JSON.parse(localStorage.getItem(PAD_STORE))) } catch { /* already gone */ }
+  PAD.rec = r && sweepPads(r, Date.now())
+}
+function padSave () { try { if (PAD.rec) localStorage.setItem(PAD_STORE, JSON.stringify(PAD.rec)); else localStorage.removeItem(PAD_STORE) } catch { /* already gone */ } }
+
+// Host while anything is paired, in the one tab that holds the lock; let go when nothing is.
+function padHostSync () {
+  const want = padOk() && PAD.rec?.pads.length > 0
+  if (want && !PAD.release && !PAD.asking) {
+    PAD.asking = true
+    navigator.locks.request('mote-pads', async () => {
+      PAD.asking = false
+      if (!PAD.rec?.pads.length) return
+      PAD.host = createPadHost({
+        trackers: PAD_TRACKERS, hash: await roomHash(PAD.rec.room), host: () => PAD.rec, tvName: padTvName,
+        RTC: RTCPeerConnection, WebSocket, onLive: padLive, onEnd: padEnd, onMessage: padDo
+      })
+      await new Promise(resolve => { PAD.release = resolve })
+      PAD.host.stop(); PAD.host = null; PAD.release = null
+      padDrawLive()
+    }).catch(() => { PAD.asking = false })
+  } else if (!want && PAD.release) PAD.release()
+}
+// The name a remote shows for this page: the bridge's computer name when there is one.
+const padTvName = () => N.data?.name || 'Mote'
+
+function padLive (s) {
+  padLoad()
+  PAD.rec = seenPad(PAD.rec, s.id, s.inst, s.name, Date.now()); padSave()
+  const name = s.name || PAD_TEXT.unnamed
+  toast(s.claim ? PAD_TEXT.pairedToast(name) : PAD_TEXT.connected(name))
+  if (s.claim) PAD.waitClose?.()
+  PAD.acks.set(s.id, 0); PAD.last.delete(s.id)
+  padSend(true)
+  padDrawLive()
+  if (!PAD.beat) PAD.beat = setInterval(() => padSend(true), 5000)
+}
+function padEnd (s) {
+  PAD.acks.delete(s.id); PAD.last.delete(s.id)
+  if (!PAD.host?.sessions().length) { clearInterval(PAD.beat); PAD.beat = 0; document.body.classList.remove('pad') }
+  padDrawLive()
+}
+
+// The glyph in the header while a remote is connected: its title names them, it opens the remotes pane.
+const padBadge = h('a', { class: 'textbtn padlive', href: href.devices('remotes'), hidden: true }, h('span', { class: 'dot live', 'aria-hidden': 'true' }), ' remote')
+$('#settings-link').before(padBadge)
+function padDrawLive () {
+  const names = (PAD.host?.sessions() || []).map(s => s.name || PAD_TEXT.unnamed)
+  padBadge.hidden = !names.length
+  padBadge.title = names.join(', ') + (names.length === 1 ? ' is connected' : ' are connected')
+  padBadge.lastChild.textContent = names.length > 1 ? ` ${names.length} remotes` : ' remote'
+  if (parseRoute(location.hash).view === 'bridges' && parseRoute(location.hash).tab === 'remotes') showBridges({ quiet: true })
+}
+
+/* what a press does here */
+
+// The layer a remote's arrows move in: a menu, a dialog, the player, the full-screen dock, else the page.
+function padLayer () {
+  if (scopeOpen()) return $('#scope-menu')
+  if (!$('#modal').hidden) return $('#modal')
+  if (!theater.hidden) return theater
+  if (dock.classList.contains('full')) return dock
+  return document.body
+}
+function padCtx () {
+  const a = document.activeElement
+  const layer = padLayer()
+  return {
+    theater: !theater.hidden,
+    modal: !$('#modal').hidden,
+    menu: scopeOpen(),
+    typing: !!fieldKind(padField(a)),
+    book: !!S.play && !!dk?.book,
+    dock: !!S.play,
+    full: dock.classList.contains('full'),
+    focused: !!a && a !== document.body && a !== layer && layer.contains(a) && a !== theater && a !== view
+  }
+}
+const padField = el => el ? { tag: el.tagName, type: el.getAttribute?.('type') || '', padNo: !!el.closest?.('[data-pad="no"]'), editable: el.isContentEditable === true } : {}
+
+function padMove (dir) {
+  const layer = padLayer()
+  // the skip link is for keyboards at the top of the page; a remote has home
+  const list = focusables(layer).filter(el => el !== theater && !el.matches('.skip'))
+  const rect = el => { const r = el.getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height } }
+  const a = document.activeElement
+  const from = a && a !== document.body && list.includes(a) ? rect(a) : null
+  // nothing focused on the page: the first press lands in the content, not on the header above it
+  const inView = !from && layer === document.body ? list.filter(el => view.contains(el)) : []
+  const i = inView.length ? list.indexOf(inView[pick(null, inView.map(rect), dir)]) : pick(from, list.map(rect), dir)
+  if (i < 0) return false
+  document.body.classList.add('pad')
+  const el = list[i]
+  el.focus({ preventScroll: true })
+  el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
+  return true
+}
+
+function padPress () {
+  const el = document.activeElement
+  if (!el || el === document.body || el === view) return padMove('down')
+  if (!padMayPress({ view: parseRoute(location.hash).view, danger: el.matches('.danger') || !!el.closest('.danger'), padNo: !!el.closest('[data-pad="no"]'), link: el.matches('a[href]') })) return false
+  el.click()
+  return true
+}
+
+function padMedia () { return !theater.hidden ? tv?.video : S.play ? audio : null }
+
+// The press as the page performs it; false when there was nothing to do or it is refused here.
+const PAD_ACTIONS = {
+  click: () => padPress(),
+  back: () => { history.back(); return true },
+  blur: () => { document.activeElement?.blur(); return true },
+  home: () => {
+    if (!$('#modal').hidden) $('#modal').click()
+    if (!theater.hidden) closeTheater(false)
+    location.hash = '#/'
+    setTimeout(() => { view.focus(); padMove('down') }, 200) // after the home view is drawn
+    return true
+  },
+  submit: () => {
+    const el = document.activeElement
+    if (el?.form) el.form.requestSubmit?.()
+    el?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    return true
+  },
+  'dock-toggle': () => { toggleDock(); return true },
+  'dock-back': () => { skipBook(-SEEK_STEP); return true },
+  'dock-ahead': () => { skipBook(SEEK_STEP); return true },
+  'dock-prev': () => { stepAudio(-1); return true },
+  'dock-next': () => { stepAudio(1); return true },
+  fill: () => { theater.classList.toggle('fill'); return true },
+  'vol-up': () => padVolume('vol-up'),
+  'vol-down': () => padVolume('vol-down'),
+  mute: () => { const m = padMedia(); if (!m) return false; m.muted = !m.muted; return true }
+}
+function padVolume (k) { const m = padMedia(); if (!m) return false; m.muted = false; m.volume = nextVolume(m.volume, k); return true }
+
+function padKey (k) {
+  const act = padAction(k, padCtx())
+  if (!act) return false
+  const [verb, arg] = act.split(':')
+  if (verb === 'move') return padMove(arg)
+  if (verb === 'blur-move') { document.activeElement?.blur(); return padMove(arg) }
+  if (verb === 'caret') {
+    const el = document.activeElement
+    try { const at = Math.max(0, (el.selectionStart ?? 0) + (arg === 'left' ? -1 : 1)); el.setSelectionRange(at, at) } catch { /* already gone */ }
+    return true
+  }
+  if (PAD_ACTIONS[act]) return PAD_ACTIONS[act]()
+  if (KEY_ACTIONS[act]) { KEY_ACTIONS[act](); return true }
+  return false
+}
+
+// The whole value of the field, as the phone has it now: into the focused field, or the search box.
+function padText (v) {
+  const view = parseRoute(location.hash).view
+  let el = document.activeElement
+  if (!fieldKind(padField(el))) { if (REFUSED_VIEWS.has(view)) return false; el = $('#q'); el.focus() }
+  const f = padField(el)
+  if (!padMayType({ view, padNo: f.padNo, kind: fieldKind(f) })) return false
+  if (el.value === v) return true
+  el.value = v
+  el.dispatchEvent(new Event('input', { bubbles: true }))
+  return true
+}
+
+function padDo (s, m) {
+  PAD.acks.set(s.id, Math.max(PAD.acks.get(s.id) || 0, m.s ?? 0))
+  let ok = true
+  if (m.t === 'key') ok = padKey(m.k)
+  else if (m.t === 'text') ok = padText(m.v)
+  else if (m.t === 'search') { if (!fieldKind(padField(document.activeElement)) && !REFUSED_VIEWS.has(parseRoute(location.hash).view)) KEY_ACTIONS['focus-search']() }
+  else if (m.t === 'submit') ok = PAD_ACTIONS.submit()
+  else if (m.t === 'seek') {
+    const v = padMedia()
+    if (!theater.hidden && v) v.currentTime = seekTarget(m.to, v.duration)
+    else if (S.play && bookNow() != null) seekBook(seekTarget(m.to, +dk.seek.max))
+    else if (S.play) audio.currentTime = seekTarget(m.to, audio.duration)
+    else ok = false
+  } else if (m.t === 'vol') { const v = padMedia(); if (v) { v.muted = false; v.volume = m.v } else ok = false }
+  if (m.t === 'key' && /^(up|down|left|right)$/.test(m.k)) PAD.focusAt = Date.now()
+  if (!ok && (m.t === 'key' || m.t === 'text')) { s.send({ t: 'nope', k: m.t === 'key' ? m.k : 'text' }); if (m.t === 'key' && (m.k === 'ok' || m.k === 'text')) toast(PAD_TEXT.refused) }
+  padSend(true)
+  clearTimeout(PAD.sendT); PAD.sendT = setTimeout(() => padSend(), 200) // the view redrawn after the press
+}
+
+/* what the remotes are told */
+
+function padPlay () {
+  const now = Date.now()
+  if (!theater.hidden && tv?.video) {
+    const v = tv.video; const f = lib.get(tv.hash)?.files?.[tv.idx]
+    return playState({ kind: 'video', title: $('#theater-title')?.textContent || '', sub: f?.m.show ? `S${f.m.season} E${f.m.episode}` : '', pos: v.currentTime, dur: v.duration, paused: v.paused, rate: v.playbackRate, vol: v.volume, muted: v.muted }, now)
+  }
+  if (!S.play) return null
+  const e = lib.get(S.play.hash); const f = e?.files?.[S.play.idx]
+  const book = dk?.book; const bt = bookNow()
+  const title = book ? book.b.title : f?.m.title || f?.p.split('/').pop() || ''
+  const sub = book ? (book.b.author !== UNKNOWN_AUTHOR ? book.b.author : '') : f?.m.artist || e?.n || ''
+  return playState({ kind: book ? 'book' : 'audio', title, sub, pos: bt ?? audio.currentTime, dur: bt != null ? +dk.seek.max : audio.duration, paused: audio.paused, rate: audio.playbackRate, vol: audio.volume, muted: audio.muted }, now)
+}
+function padFocusName (el) {
+  if (!el || el === document.body || el === view) return ''
+  return (el.getAttribute('aria-label') || el.title || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 200)
+}
+function padState (s) {
+  const a = document.activeElement
+  const f = padField(a); const kind = fieldKind(f)
+  return {
+    ack: PAD.acks.get(s.id) || 0,
+    view: parseRoute(location.hash).view,
+    focus: PAD.focusAt && Date.now() - PAD.focusAt < FOCUS_IDLE_MS ? padFocusName(a) : '',
+    typing: kind && { kind, label: a.getAttribute('aria-label') || a.placeholder || '', value: kind === 'secret' ? '' : a.value ?? a.textContent ?? '' },
+    play: padPlay(),
+    gesture: navigator.userActivation ? !navigator.userActivation.hasBeenActive && !!(padMedia()?.paused) : false,
+    others: (PAD.host?.sessions() || []).filter(x => x.id !== s.id).map(x => x.name || PAD_TEXT.unnamed)
+  }
+}
+// force: a heartbeat or an answer to a press (the ack moves); otherwise only a change is worth a message.
+function padSend (force = false) {
+  for (const s of PAD.host?.sessions() || []) {
+    const st = padState(s)
+    if (!force && !stateChanged(PAD.last.get(s.id), st)) continue
+    PAD.last.set(s.id, st)
+    s.send(stateMessage(st))
+  }
+}
+const padSoon = () => { if (PAD.host?.sessions().length) { clearTimeout(PAD.sendT); PAD.sendT = setTimeout(() => padSend(), 80) } }
+for (const ev of ['play', 'pause', 'seeked', 'volumechange', 'ratechange', 'loadedmetadata', 'emptied']) {
+  document.addEventListener(ev, padSoon, true) // the theater's video (media events do not bubble; capture reaches them)
+  audio.addEventListener(ev, padSoon) // the dock's element is not in the document
+}
+for (const ev of ['focusin', 'focusout', 'hashchange']) addEventListener(ev, padSoon)
+// a mouse or a key here ends remote focus mode: the focus ring goes back to the page's own
+for (const ev of ['pointermove', 'keydown']) addEventListener(ev, e => { if (e.isTrusted && document.body.classList.contains('pad')) document.body.classList.remove('pad') }, true)
+
+/* the remotes pane (#/devices/remotes) */
+
+function remotesPane () {
+  if (!padOk()) return [h('p', { class: 'quietline' }, PAD_TEXT.insecure)]
+  padLoad()
+  const pads = PAD.rec?.pads || []
+  const live = new Set((PAD.host?.sessions() || []).map(s => s.id))
+  const now = Date.now()
+  return [h('section', { class: 'dsec', data: { pad: 'no' } }, h('h2', {}, PAD_TEXT.title),
+    h('p', {}, pads.length ? PAD_TEXT.intro : [PAD_TEXT.off, ' ', PAD_TEXT.intro]),
+    pads.length > 0 && [h('h3', {}, PAD_TEXT.paired), h('div', { class: 'list' }, pads.map(p => {
+      const line = padLine(p, live.has(p.id), now); const name = p.name || PAD_TEXT.unnamed
+      return h('div', { class: 'row' },
+        h('div', { class: 'ficon' }, icon('device')),
+        h('div', { class: 'rmain' }, h('span', { class: 'rt' }, name), h('div', { class: 'rs' }, h('span', {}, h('span', { class: 'dot ' + line.dot, 'aria-hidden': 'true' }), ' ', line.text))),
+        h('div', { class: 'ract' },
+          p.inst && h('button', { class: 'btn sec sm', type: 'button', data: { k: 'pr:' + p.id }, 'aria-label': `Rename ${name}`, onclick: () => askRenamePad(p) }, 'rename'),
+          h('button', { class: 'link danger', type: 'button', data: { k: 'pd:' + p.id }, 'aria-label': `Remove ${name}`, onclick: () => askRemovePad(p) }, 'remove')))
+    }))],
+    h('div', { class: 'actions' }, h('button', { class: 'btn', type: 'button', data: { k: 'pad-new' }, onclick: pairPad }, PAD_TEXT.pair)))]
+}
+
+function pairPad () {
+  padLoad()
+  const next = addPad(PAD.rec || newHost(), newPad(), Date.now())
+  if (!next) { toast(PAD_TEXT.full(MAX_PADS), 'bad'); return }
+  PAD.rec = next; padSave()
+  const p = PAD.rec.pads.at(-1)
+  const link = pairLink(remoteBase(linkBase(location, C.state?.site)), { room: PAD.rec.room, id: p.id, key: p.key })
+  padHostSync()
+  const qr = encodeQr(link)
+  const w = qr.size + 8
+  const ns = 'http://www.w3.org/2000/svg'
+  const svg = document.createElementNS(ns, 'svg')
+  for (const [k, v] of Object.entries({ viewBox: `0 0 ${w} ${w}`, class: 'qr padqr', role: 'img', 'aria-label': 'QR code of the pairing link', 'shape-rendering': 'crispEdges' })) svg.setAttribute(k, v)
+  const path = document.createElementNS(ns, 'path')
+  path.setAttribute('d', svgPath(qr)); svg.append(path)
+  const send = navigator.share && h('button', { class: 'btn sm sec', type: 'button', onclick: () => navigator.share({ url: link }).catch(() => {}) }, 'send link')
+  const close = modal(h('h3', {}, PAD_TEXT.pair), svg, h('p', { class: 'mono qrlink' }, link), h('p', {}, PAD_TEXT.qr),
+    h('div', { class: 'foot', data: { pad: 'no' } }, h('span', {}), h('span', { class: 'acts' },
+      h('button', { class: 'btn sm sec', type: 'button', onclick: () => close() }, 'close'),
+      send,
+      h('button', { class: 'btn sm', type: 'button', onclick: () => copyText(link, BTEXT.linkCopied) }, 'copy link'))))
+  PAD.waitClose = () => { PAD.waitClose = null; close() }
+  $('#modal').firstElementChild?.addEventListener('closed', () => { PAD.waitClose = null; showBridges({ quiet: true }) })
+  showBridges({ quiet: true })
+}
+
+function askRemovePad (p) {
+  confirmBox(PAD_TEXT.removeAsk(p.name || PAD_TEXT.unnamed), [h('p', {}, PAD_TEXT.removeBody)], [{
+    label: 'remove',
+    danger: true,
+    run: () => {
+      padLoad(); PAD.rec = dropPad(PAD.rec, p.id); padSave()
+      // told while it is still connected: with no remote left this page stops listening, and could not tell it later
+      PAD.host?.sessions().find(s => s.id === p.id)?.send({ t: 'no', why: 'gone' })
+      PAD.host?.kick(p.id)
+      padHostSync(); showBridges({ quiet: true })
+    }
+  }])
+}
+
+function askRenamePad (p) {
+  const input = h('input', { type: 'text', value: p.name, maxlength: PAD_MAX_NAME, placeholder: PAD_TEXT.unnamed, autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Name' })
+  confirmBox(PAD_TEXT.renameAsk, [input], [{
+    label: 'rename',
+    run: () => { padLoad(); PAD.rec = renamePad(PAD.rec, p.id, input.value); padSave(); showBridges({ quiet: true }) }
+  }])
+}
+
+padLoad()
+padHostSync()
+// another tab paired or removed a remote: this one follows (and may be the one holding the lock)
+if (parseRoute(location.hash).tab === 'remotes') showBridges({ quiet: true }) // drawn at boot before the badge existed
+addEventListener('storage', e => { if (e.key === PAD_STORE) { padLoad(); for (const s of PAD.host?.sessions() || []) if (!PAD.rec?.pads.some(p => p.id === s.id)) PAD.host.kick(s.id); padHostSync() } })
 
 // expose for debugging
 window.__mote = { S, lib, engine, sync, tv: () => tv, peek: peekStats }

@@ -95,6 +95,14 @@ Text shared into the installed app from another app arrives in the address's que
 requires it); the page moves it into the fragment at once, and the service worker keeps it from reaching
 the server, but if the service worker is not in place that one request does carry it to the server.
 
+## Remote
+
+A phone can be a remote for Mote: arrows and ok (or flick across the ring), back, home, play and pause, skip, seek, the
+player's volume, and typing into search from the phone's own keyboard. On the TV's Mote open **devices → remotes → pair a
+remote** and scan the code (or send the link). The phone opens the remote app at `remote/`, which installs like Mote itself.
+The two talk directly over WebRTC; the public WebSocket trackers only introduce them, and see neither the pairing nor anything
+sent after. Mote must be open on the TV, over https. A remote cannot change settings, pair or share, or open new links.
+
 ## Run
 Needs a secure context (https or localhost) for service workers:
 
