@@ -7,7 +7,7 @@
 // Records are kept in this browser (IndexedDB store "books", idb.js), by the catalog's book id:
 //   { v: 1, at, title, author, year?, published?, summary?, cover?, th?, page?, from?: 'openlibrary' | 'apple' }
 //   part: 1 in either: a site did not answer, so it is asked again after RETRY_PART
-//   { v: 1, at, miss: 1 }   nobody knew it: asked again after RETRY_MISS
+//   { v: 1, at, miss: 2 }   nobody knew it: asked again after RETRY_MISS; miss: 1, an older matcher's, at once (MISS_GEN)
 import { slug } from './naming.js'
 import { readCapped } from './plugin-net.js'
 import { lookupState, needsInfo } from './infosource.js'
@@ -28,6 +28,13 @@ export const INFO_LIMITS = {
 }
 export const RETRY_MISS = 30 * 86400e3
 export const RETRY_PART = 86400e3
+// A miss says which matcher said it: one said before titles that lost their colon in a file name matched (miss: 1)
+// is asked again once, not left for its month. Raise it when the matching finds more than it did.
+export const MISS_GEN = 2
+/** A stored miss's generation: MISS_GEN, else 1 (an older matcher's, or anything else). */
+export const missGen = m => m === MISS_GEN ? MISS_GEN : 1
+/** How long a record holds before it is asked again; a miss of an older matcher not at all. */
+export const keepFor = r => r.part ? RETRY_PART : r.miss ? (r.miss === MISS_GEN ? RETRY_MISS : -Infinity) : Infinity
 const PRUNE_AFTER = 7 * 86400e3
 export const INFO_TEXT = {
   on: 'Summaries, authors, dates and missing covers come from Open Library and Apple Books, which are sent each audiobook\'s title and author.',
@@ -45,15 +52,30 @@ export function titleKey (s) {
   const main = slug(bare.split(/:\s|\s[-–—]\s/)[0]) || slug(bare) || slug(s)
   return main.replace(/^(?:the|a|an)-(?=.)/, '')
 }
+// What a title read from a file name spells another way than the site, made alike on both sides before two titles
+// are compared (never in an item's id or the question sent): an apostrophe a release name dropped ("Sailors" for
+// "Sailor's"), a part's number in words or roman numerals ("Part One", "Part II"), "Volume" for "Vol.", an article
+// put last ("Long Night, The").
+const NUMBER = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, i: 1, ii: 2, iii: 3, iv: 4, v: 5, vi: 6, vii: 7, viii: 8, ix: 9, x: 10 }
+export const spelled = s => String(s ?? '').slice(0, 300)
+  .replace(/(\p{L})['’‘ʼ`](?=\p{L})/gu, '$1')
+  .replace(/\bvol(?:ume)?\b\.?/gi, 'vol')
+  .replace(/\b(part|chapter|book|vol)\s+(one|two|three|four|five|six|seven|eight|nine|ten|i{1,3}|iv|vi{0,3}|ix|x)\b/gi, (m, w, n) => w + ' ' + NUMBER[n.toLowerCase()])
+  .replace(/,\s*(?:the|a|an)(?=(?:\s*[([][^()[\]]*[)\]])*\s*$)/i, '')
 /**
- * How well a found title fits the one wanted, 0: not at all. 3: the whole title; 2: the volume under its own
- * name ("The Two Towers" for "The Lord of the Rings: The Two Towers"); 1: the same up to a subtitle only one
- * of them has. Two different subtitles are two volumes of one series.
+ * A whole title as one slug, its subtitle and separator or none: a file name cannot hold a colon (Windows), so
+ * "Salt Roads Return" read from one is "Salt Roads: Return". lead: a book's shelf place ("03 - ") goes too.
+ */
+export const wholeKey = (s, lead) => slug((lead ? spelled(s).replace(LEAD, '') : spelled(s)).replace(/\s*[([][^()[\]]*[)\]]/g, ' ')).replace(/^(?:the|a|an)-(?=.)/, '')
+/**
+ * How well a found title fits the one wanted, 0: not at all. 3: the whole title, with or without the separator
+ * between it and its subtitle; 2: the volume under its own name ("The Two Towers" for "The Lord of the Rings: The
+ * Two Towers"); 1: the same up to a subtitle only one of them has. Two different subtitles are two volumes of one series.
  */
 export function titleFit (wanted, found) {
-  const a = titleParts(wanted); const b = titleParts(found)
+  const a = titleParts(spelled(wanted)); const b = titleParts(spelled(found))
   if (!a.main || !b.main) return 0
-  if (a.main === b.main && a.sub === b.sub) return 3
+  if ((a.main === b.main && a.sub === b.sub) || wholeKey(wanted, true) === wholeKey(found, true)) return 3
   if (a.sub && a.sub === b.main && !b.sub) return 2
   return a.main === b.main && !(a.sub && b.sub) ? 1 : 0
 }
@@ -152,7 +174,7 @@ const RECORD = { title: 'text', author: 'text', published: 'text', year: 'year',
 /** A stored record, checked again on the way out; null for anything else. */
 export function recordOf (r) {
   if (!r || typeof r !== 'object' || r.v !== 1 || !Number.isFinite(r.at)) return null
-  if (r.miss) return { v: 1, at: r.at, miss: 1 }
+  if (r.miss) return { v: 1, at: r.at, miss: missGen(r.miss) }
   const out = { v: 1, at: r.at }
   if (r.part) out.part = 1
   for (const [k, kind] of Object.entries(RECORD)) {
@@ -188,7 +210,7 @@ export function createBookInfo ({ get, cover = async () => null, store = null, e
   const asking = new Map() // id -> its entry, while it is being asked
   let running = null; let failures = 0; let done = 0; let appleAt = -Infinity
 
-  const fresh = id => { const r = records.get(id); return !!r && !(now() - r.at > (r.part ? RETRY_PART : r.miss ? RETRY_MISS : Infinity)) }
+  const fresh = id => { const r = records.get(id); return !!r && !(now() - r.at > keepFor(r)) }
 
   // Asked again before every request: turning it off counts from that moment, not from the next book.
   const allowed = () => { if (!enabled()) throw Object.assign(new Error('turned off'), { off: true }) }
@@ -227,7 +249,7 @@ export function createBookInfo ({ get, cover = async () => null, store = null, e
       if (hit) { rec.summary = hit.summary; rec.author ||= hit.author; rec.title ||= hit.title; rec.from = 'apple' } else if (hit === undefined) { if (!work) throw new Error('no answer'); rec.part = 1 }
     }
     if (rec.cover && b.bare) await withCover(rec)
-    return rec.from ? rec : { v: 1, at: rec.at, miss: 1 }
+    return rec.from ? rec : { v: 1, at: rec.at, miss: MISS_GEN }
   }
   // could not be fetched: asked again a while later (part); nothing there: never asked for again
   async function withCover (rec) {

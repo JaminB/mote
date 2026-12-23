@@ -162,6 +162,67 @@ describe('media info: films (Cinemeta)', () => {
   })
 })
 
+// A file or folder name cannot hold a colon (Windows), and release names drop apostrophes: the title read from
+// it is "Night Harbor Return" where the site says "Night Harbor: Return".
+describe('media info: titles read from file names', () => {
+  it('a title that lost its separator is the whole title, whatever separator the site uses', () => {
+    for (const site of ['Night Harbor: Return', 'Night Harbor - Return', 'Night Harbor — Return', 'Night Harbor – Return', 'The Night Harbor: Return']) {
+      expect(mediaFit('Night Harbor Return', site)).toBe(3)
+      expect(mediaFit(site, 'Night Harbor Return')).toBe(3)
+    }
+    expect(mediaFit('Night Harbor: The Return', 'Night Harbor The Return')).toBe(3)
+    // a leading number still counts, and a namesake is still another work
+    expect(mediaFit('300 Rise of Quill', '300: Rise of Quill')).toBe(3)
+    expect(mediaFit('300 Rise of Quill', 'Rise of Quill')).toBe(0)
+    expect(mediaFit('Night Harbor Return', 'Night Harbor')).toBe(0)
+    expect(mediaFit('Night Harbor Return', 'Night Harbor: Returns')).toBe(0)
+  })
+  it('films: Cinemeta\'s film with a colon is the file\'s film without one', () => {
+    const json = metas(meta('tt0000001', 'Night Harbor: Return', '2019'), meta('tt0000002', 'Riffs: Night Harbor: Return', '2020'), meta('tt0000003', 'Night Harbor: Return LIVE Premiere', '2019'))
+    expect(pickCinemeta(json, { title: 'Night Harbor Return', year: 2019 }, 'movie')).toEqual({ title: 'Night Harbor: Return', year: 2019, poster: POSTER('tt0000001') })
+    expect(pickCinemeta(json, { title: 'Night Harbor - Return', year: 2019 }, 'movie').poster).toBe(POSTER('tt0000001'))
+    expect(pickCinemeta(json, { title: 'Night Harbor Return' }, 'movie').poster).toBe(POSTER('tt0000001'))
+    expect(pickCinemeta(json, { title: 'Night Harbor Return', year: 2005 }, 'movie')).toBeNull()
+    // the doubts stay doubts: two of the name, or a namesake and no year
+    expect(pickCinemeta(metas(meta('tt0000001', 'Salt Roads: Return', '1950'), meta('tt0000002', 'Salt Roads Return', '1990')), { title: 'Salt Roads Return' }, 'movie')).toBeNull()
+    expect(pickCinemeta(metas(meta('tt0000001', 'Salt Roads', '1950'), meta('tt0000002', 'Salt Roads: The Return', '1952')), { title: 'Salt Roads' }, 'movie')).toBeNull()
+    expect(pickCinemeta(metas(meta('tt0000001', 'Salt Roads', '1950'), meta('tt0000002', 'Salt Roads: The Return', '1952')), { title: 'Salt Roads The Return' }, 'movie').poster).toBe(POSTER('tt0000002'))
+  })
+  it('shows: TVmaze\'s and Cinemeta\'s show with a colon is the folder\'s show without one', () => {
+    const json = [tvshow(7, 'Night Harbor: Return', '2019-03-01'), tvshow(8, 'Night Harbor', '2015-01-01')]
+    expect(pickTvmaze(json, { title: 'Night Harbor Return', year: 2019 })).toMatchObject({ title: 'Night Harbor: Return', year: 2019 })
+    expect(pickTvmaze(json, { title: 'Night Harbor Return' })).toMatchObject({ year: 2019 })
+    expect(pickTvmaze(json, { title: 'Night Harbor' })).toBeNull() // a near namesake and no year: a doubt
+    expect(pickCinemeta(metas(series('tt0000005', 'Night Harbor: Return', '2019-')), { title: 'Night Harbor Return', year: 2019 }, 'show').poster).toBe(POSTER('tt0000005'))
+  })
+  it('albums: Apple\'s album with a colon is the folder\'s album without one, an edition still only by its words', () => {
+    const q = { title: 'Paper Lanterns Live at Sea', artist: 'Ada Wren', year: 2019 }
+    expect(pickAlbum(answer(album(1, 'Ada Wren', 'Paper Lanterns: Live at Sea', '2019-05-01')), q)).toMatchObject({ title: 'Paper Lanterns: Live at Sea', year: 2019 })
+    expect(pickAlbum(answer(album(1, 'Ada Wren', 'Paper Lanterns - Live at Sea (Deluxe Edition)', '2019-05-01')), q)).toMatchObject({ year: 2019 })
+    expect(pickAlbum(answer(album(1, 'Ada Wren', 'Paper Lanterns: Live at Sea (Acoustic)', '2019-05-01')), q)).toBeNull()
+    expect(pickAlbum(answer(album(1, 'Ada Wren', "Sailor's Lanterns", '2019-05-01')), { ...q, title: 'Sailors Lanterns' })).toMatchObject({ title: "Sailor's Lanterns" })
+  })
+  it('an apostrophe a release name dropped, a part in words or numerals, an article put last', () => {
+    for (const [file, site] of [
+      ['Sailors Eleven', "Sailor's Eleven"], ['Sailors Eleven', 'Sailor’s Eleven'], ["Sailor's Eleven", 'Sailor’s Eleven'],
+      ['Night Harbor Part 1', 'Night Harbor: Part One'], ['Night Harbor Part 2', 'Night Harbor, Part II'], ['Night Harbor Vol 3', 'Night Harbor: Volume Three'],
+      ['Night Harbor Vol. 3', 'Night Harbor Volume 3'], ['Long Night, The', 'The Long Night'], ['Long Night, The (Restored)', 'The Long Night']
+    ]) expect([file, site, mediaFit(file, site)]).toEqual([file, site, 3])
+    // what is not the same title stays apart
+    for (const [file, site] of [
+      ['Sailors Eleven', 'Sailor Eleven'], ['Night Harbor Part 1', 'Night Harbor Part 2'], ['Night Harbor Part 1', 'Night Harbor: Part Two'],
+      ['Long Night, The', 'Long Night Then'], ['Night Harbor Part One', 'Night Harbor']
+    ]) expect([file, site, mediaFit(file, site)]).toEqual([file, site, 0])
+    expect(pickCinemeta(metas(meta('tt0000001', "Sailor's Eleven", '1960')), { title: 'Sailors Eleven', year: 1960 }, 'movie').poster).toBe(POSTER('tt0000001'))
+    expect(pickTvmaze([tvshow(9, "Sailor's Watch", '2001-01-01')], { title: 'Sailors Watch', year: 2001 })).toMatchObject({ title: "Sailor's Watch" })
+  })
+  it('the question sent and its key are as before: only the matching changed', () => {
+    expect(askKey('movie', { title: 'Night Harbor Return', year: 2019 })).toBe('movie.2|night-harbor-return|2019')
+    expect(askKey('movie', { title: "Sailor's Eleven", year: 1960 })).toBe('movie.2|sailor-s-eleven|1960')
+    expect(cinemetaUrl('movie', { title: 'Sailors Eleven' })).toBe('https://v3-cinemeta.strem.io/catalog/movie/top/search=Sailors%20Eleven.json')
+  })
+})
+
 describe('media info: shows (TVmaze)', () => {
   it('takes the show by its whole name and the year it began, as plain text', () => {
     const json = [tvshow(7, 'Night Harbor', '2019-03-01'), tvshow(8, 'Night Harbor Nights', '2019-01-01')]
@@ -377,6 +438,38 @@ describe('media info: looking up', () => {
   const PIC = 'data:image/jpeg;base64,AAAA'
   const harbor = (o = {}) => ({ id: 'night-harbor', title: 'Night Harbor', year: 2019, ...o })
   const lanterns = (o = {}) => ({ id: 'ada-wren~paper-lanterns', title: 'Paper Lanterns', artist: 'Ada Wren', year: 2019, ...o })
+
+  it('a miss said by the matcher before titles that lost their colon matched is asked again once; what was found stays', async () => {
+    const t = 1e12
+    const film = movie('r', { title: 'Night Harbor Return', year: 2019 })
+    const store = memory([
+      ['movie:r', { v: 1, at: t - 1000, k: askKey('movie', film), miss: 1 }],
+      ['movie:a', { v: 1, at: t - 1000, k: askKey('movie', movie('a')), poster: POSTER('tt0000001'), year: 1931, from: 'cinemeta' }],
+      ['show:night-harbor', { v: 1, at: t - 1000, k: askKey('show', harbor()), miss: 1 }],
+      ['album:ada-wren~paper-lanterns', { v: 1, at: t - 1000, k: askKey('album', lanterns()), miss: 1 }]
+    ])
+    const get = sites({ films: metas(meta('tt0000004', 'Night Harbor: Return', '2019'), meta('tt0000001', 'First Light', '1931')) })
+    const mi = createMediaInfo({ get, store, art: async () => PIC, sleep: async () => {}, now: () => t })
+    await mi.load()
+    expect(mi.get('movie', movie('a'))).toMatchObject({ poster: POSTER('tt0000001') })
+    await Promise.all([mi.want('movie', [film, movie('a')]), mi.want('show', [harbor()]), mi.want('album', [lanterns()])])
+    // the three old misses are asked again, the record found is not
+    expect(get.mock.calls.map(c => new URL(c[0]).host).sort()).toEqual(['api.tvmaze.com', 'itunes.apple.com', 'v3-cinemeta.strem.io'])
+    expect(mi.get('movie', film)).toMatchObject({ title: 'Night Harbor: Return', poster: POSTER('tt0000004') })
+    expect(mi.get('show', harbor())).toMatchObject({ from: 'tvmaze' })
+    // a miss said now is kept for its month, and says which matcher said it
+    const none = memory([['movie:r', { v: 1, at: t - 1000, k: askKey('movie', film), miss: 1 }]])
+    const nobody = vi.fn(async () => ok(metas()))
+    const mi2 = createMediaInfo({ get: nobody, store: none, sleep: async () => {}, now: () => t })
+    await mi2.load(); await mi2.want('movie', [film])
+    expect(none.m.get('movie:r')).toEqual({ v: 1, at: t, k: askKey('movie', film), miss: 2 })
+    const mi3 = createMediaInfo({ get: nobody, store: none, sleep: async () => {}, now: () => t + 1000 })
+    await mi3.load(); await mi3.want('movie', [film])
+    expect(nobody).toHaveBeenCalledTimes(1)
+    expect(mi3.state('movie', film)).toBe('miss')
+    expect(recordOf({ v: 1, at: 5, k: 'movie|x|', miss: 2 })).toEqual({ v: 1, at: 5, k: 'movie|x|', miss: 2 })
+    expect(recordOf({ v: 1, at: 5, k: 'movie|x|', miss: 7 })).toEqual({ v: 1, at: 5, k: 'movie|x|', miss: 1 })
+  })
 
   it('finds a film\'s poster once, keeps its address, and says so', async () => {
     const get = cinemeta(); const store = memory(); const onChange = vi.fn(); const art = vi.fn(async () => PIC)
@@ -603,7 +696,7 @@ describe('media info: looking up', () => {
     const other = memory([['movie:m', { v: 1, at: t - RETRY_PART * 2, k: 'movie.2|other|1931', year: 1931, from: 'cinemeta', part: 1 }]])
     const mi2 = createMediaInfo({ get, store: other, sleep: async () => {}, now: () => t })
     await mi2.load(); await mi2.want('movie', [movie('m')])
-    expect(other.m.get('movie:m')).toEqual({ v: 1, at: t, k: 'movie.2|first-light|1931', miss: 1 })
+    expect(other.m.get('movie:m')).toEqual({ v: 1, at: t, k: 'movie.2|first-light|1931', miss: 2 })
   })
   it('back online, the queue carries on from where it stopped', async () => {
     let online = false
@@ -625,7 +718,7 @@ describe('media info: looking up', () => {
     await mi.want('movie', [movie('s')])
     expect(mi.get('movie', movie('s'))).toBeNull()
     expect(onChange).not.toHaveBeenCalled()
-    const mi2 = createMediaInfo({ get, sleep: async () => {}, now: () => t, store: memory([['movie:s', { v: 1, at: t, k: 'movie.2|first-light|1931', miss: 1 }]]) })
+    const mi2 = createMediaInfo({ get, sleep: async () => {}, now: () => t, store: memory([['movie:s', { v: 1, at: t, k: 'movie.2|first-light|1931', miss: 2 }]]) })
     await mi2.load()
     await mi2.want('movie', [movie('s')])
     expect(get).toHaveBeenCalledTimes(1)
@@ -881,7 +974,7 @@ describe('media info: looking up again', () => {
 
   it('asks again now a miss of two days ago, a record whose picture did not arrive, and a failure of this visit', async () => {
     const store = memory([
-      ['movie:a', { v: 1, at: T - 2 * DAY, k: 'movie.2|first-light|1931', miss: 1 }],
+      ['movie:a', { v: 1, at: T - 2 * DAY, k: 'movie.2|first-light|1931', miss: 2 }],
       ['show:night-harbor', { v: 1, at: T - 1000, k: 'show.2|night-harbor|2019', title: 'Night Harbor', art: TVM, part: 1, from: 'tvmaze' }]
     ])
     const get = sites(); const art = vi.fn(async () => PIC); const onSettle = vi.fn()
