@@ -44,7 +44,7 @@ const STATED = 3 * 3600
 const WHOLE = { m4b: 60e6, other: 150e6 }
 const BARE_MIN = 20 // bare-numbered files ("07.mp3") that are a book's pieces, not an album's songs
 const BARE_LONG = 15 * 60
-// "The Magicians 02 - Title", "Author - Saga 02 - Title": a part that numbers a book of a series, zero-padded, before
+// "The Lamplighters 02 - Title", "Author - Saga 02 - Title": a part that numbers a book of a series, zero-padded, before
 // a title; never a volume, an anthology, hits or a mix series
 function seriesBook (name) {
   const bits = parts(spaced(name)).map(tidy)
