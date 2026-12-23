@@ -107,14 +107,14 @@ export function move ({ items, at, dir, memory = {} } = {}) {
   const here = items[at]
   if (!here || !usable(here.rect)) return { to: start({ items }), how: 'start' }
   const all = items.map((_, i) => i).filter(i => i !== at)
-  const same = here.group == null ? [] : all.filter(i => items[i].group === here.group)
+  // sideways only within its band, in a group or out of it (the end of a short row of a grid, or of a row of
+  // tabs, is an edge, not the row above); up and down may land off the line (a shorter shelf below)
+  const sideways = dir === 'left' || dir === 'right'
+  const level = i => !sideways || !usable(items[i].rect) || measure(here.rect, items[i].rect, dir).side === 0
+  const same = here.group == null ? [] : all.filter(i => items[i].group === here.group && level(i))
   const inside = nearestOf(here.rect, items, same, dir)
   if (inside >= 0) return { to: inside, how: 'in' }
-  // sideways out of a group only within its band (the end of a row of tabs is an edge, not the row above);
-  // up and down may land off the line (a shorter shelf below)
-  const sideways = dir === 'left' || dir === 'right'
-  const others = all.filter(i => (here.group == null || items[i].group !== here.group) &&
-    (!sideways || !usable(items[i].rect) || measure(here.rect, items[i].rect, dir).side === 0))
+  const others = all.filter(i => (here.group == null || items[i].group !== here.group) && level(i))
   // up and down out of a group go to the nearest row that way first (a short strip of tabs above a wide grid
   // is still the next row up), then to the nearest item in that row
   const ahead = others.filter(i => usable(items[i].rect) && measure(here.rect, items[i].rect, dir).along >= -SLACK)

@@ -107,6 +107,16 @@ describe('move', () => {
     expect(move({ items, at: 5, dir: 'up' })).toEqual({ to: 2, how: 'group' }) // the tabs' current, not the pivot above it
     expect(move({ items: items.map(x => ({ ...x, enter: 'nearest' })), at: 5, dir: 'up' })).toEqual({ to: 3, how: 'group' }) // nearest in that row
   })
+  it('goes sideways inside a group only along its row: the end of a short row is an edge', () => {
+    const items = [I(R(0, 0, 100, 100), { group: 'g' }), I(R(120, 0, 100, 100), { group: 'g' }), I(R(240, 0, 100, 100), { group: 'g' }),
+      I(R(0, 120, 100, 100), { group: 'g' }), I(R(120, 120, 100, 100), { group: 'g' })]
+    // a ragged grid the other way up: the short row first
+    const ragged = [I(R(0, 120, 100, 100), { group: 'g' }), I(R(120, 120, 100, 100), { group: 'g' }), I(R(240, 0, 100, 100), { group: 'g' })]
+    expect(move({ items: ragged, at: 1, dir: 'right' })).toEqual({ to: -1, how: 'edge' })
+    expect(move({ items, at: 4, dir: 'right' })).toEqual({ to: -1, how: 'edge' })
+    expect(move({ items, at: 0, dir: 'right' })).toEqual({ to: 1, how: 'in' })
+    expect(move({ items, at: 4, dir: 'up' })).toEqual({ to: 1, how: 'in' })
+  })
   it('goes sideways out of a group only to what lies level with it', () => {
     expect(move({ items: view(), at: 5, dir: 'right' })).toEqual({ to: -1, how: 'edge' }) // the end of the actions: not the shows tab above
     expect(move({ items: view(), at: 2, dir: 'right' })).toEqual({ to: -1, how: 'edge' })

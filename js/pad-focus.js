@@ -31,7 +31,8 @@ export const PAD_TARGETS = [
   '#dock.full .ctl > .go', // the full-screen dock: play, the skips, chapters
   '#dock.full .ctl > .tp',
   '#dock.full .chap',
-  '[data-pv] .btn', '[data-pv] .ptab', '[data-pv] .back' // a plugin's own view: its buttons, tabs, back
+  '[data-pv] .btn', '[data-pv] .ptab', '[data-pv] .back', // a plugin's own view: its buttons, tabs, back
+  '.chaps > summary', '.files details > summary' // a book's chapters and a torrent's folders, closed: a press opens them
 ]
 
 /** Not targets though the table matches them: share and edit are for the person at the screen. */
@@ -102,8 +103,9 @@ export const enterOf = (own, table) => ENTERS.has(own) ? own : ENTERS.has(table)
  * elements; these survive them.
  */
 export function itemKey ({ k = '', href = '', group = null, index = 0 } = {}) {
-  if (k) return 'k:' + k
-  if (href) return 'h:' + href
+  // with its group: one album on two home shelves is two tiles, and back lands on the one it left
+  if (k) return 'k:' + k + '@' + (group ?? '')
+  if (href) return 'h:' + href + '@' + (group ?? '')
   return 'i:' + (group ?? '') + ':' + index
 }
 
@@ -148,4 +150,13 @@ export function afterDraw ({ focusLost = false, padMode = false, had = false, la
   if (land) return 'start'
   if (!focusLost) return 'leave'
   return had ? 'restore' : 'start'
+}
+
+/**
+ * Whether a redraw is the one a remote's home or search asked to land on: `pending` the view asked for
+ * ('home', 'search' or ''), `view` the view drawn, `content` whether it has targets of its own yet (search
+ * results may come a moment later; the request waits for them).
+ */
+export function landing ({ pending = '', view = '', content = false } = {}) {
+  return !!pending && pending === view && !!content
 }

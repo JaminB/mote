@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { PAD_TARGETS, PAD_SKIPS, PAD_GROUPS, PAD_UNDER, PAD_RINGS, PAD_SELECT, classify, enterOf, itemKey, routeMemory, afterDraw } from '../js/pad-focus.js'
+import { PAD_TARGETS, PAD_SKIPS, PAD_GROUPS, PAD_UNDER, PAD_RINGS, PAD_SELECT, classify, enterOf, itemKey, routeMemory, afterDraw, landing } from '../js/pad-focus.js'
 import { parseDocument, selectAll } from '../js/source-dom.js'
 
 // Mote's markup in miniature, each control marked with what a TV remote should make of it (data-want).
@@ -38,6 +38,11 @@ const PAGE = `
     <div class="prow"><button class="btn" data-want="target">go</button><button class="link" data-want="skip">more</button></div>
     <div class="tile"><button class="ptile" data-want="target"><div class="art"></div></button></div>
     <label class="field"><input data-want="skip"></label></div>
+  <section class="dsec"><details class="chaps"><summary data-want="target">chapters</summary></details></section>
+  <div class="files"><details><summary data-want="target">CD1</summary><div class="tree"></div></details></div>
+  <details><summary data-want="skip">access</summary></details>
+  <div class="list"><div class="row"><div class="rmain"><span class="rt" data-want="skip">needs its hash</span></div>
+    <div class="ract"><button class="btn sm sec" data-want="skip">add</button><button class="btn sm" data-pad="target" data-want="target">open</button></div></div></div>
   <span data-pad="target" data-want="target">own target</span>
   <div data-pad="skip"><a class="rt" href="#/x" data-pad="target" data-want="target">its own word wins</a></div>
 </main>
@@ -125,10 +130,24 @@ describe('enterOf', () => {
   })
 })
 
+describe('landing', () => {
+  it('lands only on the view a remote asked for, once it has content', () => {
+    expect(landing({ pending: 'home', view: 'home', content: true })).toBe(true)
+    expect(landing({ pending: 'search', view: 'search', content: true })).toBe(true)
+    expect(landing({ pending: 'search', view: 'search', content: false })).toBe(false) // results still coming
+    expect(landing({ pending: 'home', view: 'movies', content: true })).toBe(false)
+    expect(landing({ pending: '', view: 'search', content: true })).toBe(false) // a new query cancelled it
+    expect(landing()).toBe(false)
+  })
+})
+
 describe('itemKey', () => {
   it('is the data-k, else the link, else the place in the group', () => {
-    expect(itemKey({ k: 'play', href: '#/x' })).toBe('k:play')
-    expect(itemKey({ href: '#/movies/a' })).toBe('h:#/movies/a')
+    expect(itemKey({ k: 'play', href: '#/x' })).toBe('k:play@')
+    expect(itemKey({ href: '#/movies/a' })).toBe('h:#/movies/a@')
+    // one album on two shelves is two tiles: back lands on the shelf it left
+    expect(itemKey({ k: 'album:a', group: '.grid#0' })).not.toBe(itemKey({ k: 'album:a', group: '.grid#1' }))
+    expect(itemKey({ href: '#/a', group: '.grid#1' })).toBe('h:#/a@.grid#1')
     expect(itemKey({ group: '.actions#2', index: 3 })).toBe('i:.actions#2:3')
     expect(itemKey()).toBe('i::0')
   })

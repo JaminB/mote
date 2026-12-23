@@ -45,7 +45,7 @@ import { encode as encodeQr, svgPath } from './qr.js'
 import { checkHost, newHost, newPad, addPad, dropPad, sweepPads, seenPad, renamePad, pairLink, parsePair, remoteBase, roomHash, MAX_PADS, MAX_NAME as PAD_MAX_NAME } from './pad-pair.js'
 import { createPadHost } from './pad-host.js'
 import { padAction, padMayPress, padMayType, padMaySubmit, padBack, padNope, navDepth, stampNav, fieldKind, nextVolume, seekTarget, playState, stateChanged, padLine, PAD_TEXT, REFUSED_VIEWS, FOCUS_IDLE_MS, NOPE_EDGE } from './pad-tv.js'
-import { PAD_SELECT, PAD_GROUPS, PAD_RINGS, LIFT, classify as padClassify, enterOf, itemKey, routeMemory, afterDraw as padAfterDrawRule } from './pad-focus.js'
+import { PAD_SELECT, PAD_GROUPS, PAD_RINGS, LIFT, classify as padClassify, enterOf, itemKey, routeMemory, afterDraw as padAfterDrawRule, landing as padLanding } from './pad-focus.js'
 import { stateMessage } from './pad-wire.js'
 import { move as padSpatialMove, start as padSpatialStart, edge as padEdge, ringBox } from './spatial.js'
 import {
@@ -83,7 +83,7 @@ import { suppliedOf } from './source-fields.js'
 // remotes (pad-*.js): declared here, before the first view is drawn; the rest is near the end of the file
 const PAD_STORE = 'mote:pads'
 const PAD_TRACKERS = KNOWN_TRACKERS.filter(t => t.startsWith('wss://'))
-const PAD = { rec: null, host: null, release: null, acks: new Map(), last: new Map(), beat: 0, sendT: 0, waitClose: null, focusAt: 0, mem: routeMemory(40), land: false, drawT: 0 }
+const PAD = { rec: null, host: null, release: null, acks: new Map(), last: new Map(), beat: 0, sendT: 0, waitClose: null, focusAt: 0, mem: routeMemory(40), land: '', drawT: 0 }
 const NAV = { depth: 0, seen: false } // this history entry's depth among Mote's own (navStamp, at boot)
 
 // An app launch (share target, or a protocol handler forced into the query) carries its data in
@@ -4821,7 +4821,8 @@ function providerRow (s, x, n) {
       x.hash && h('button', { class: 'btn sm', type: 'button', onclick: () => openFromPlugin(x.magnet, s.pid, x.fields) }, 'open'),
       // a result whose info-hash is on its detail page or in its .torrent file: fetched on the press
       x.resolvable && h('button', { class: 'btn sm sec', type: 'button', onclick: ev => resolvedAction(ev, s, x, 'add') }, 'add'),
-      x.resolvable && h('button', { class: 'btn sm', type: 'button', onclick: ev => resolvedAction(ev, s, x, 'open') }, 'open')))
+      // a remote reaches only this open (a title without an info-hash is no link)
+      x.resolvable && h('button', { class: 'btn sm', type: 'button', data: { pad: 'target' }, onclick: ev => resolvedAction(ev, s, x, 'open') }, 'open')))
 }
 
 async function resolvedAction (ev, s, x, what) {
@@ -6854,8 +6855,9 @@ const padRoute = (layer = padLayer()) => location.hash + (layer === document.bod
 function padGroup (el, layer) {
   const box = el.closest('[data-pad-group], ' + PAD_SELECT.groups)
   if (!box || !layer.contains(box)) return null
-  if (box.dataset.padGroup) return { id: 'g:' + box.dataset.padGroup, enter: enterOf(box.dataset.padEnter) }
-  const [sel, enter] = PAD_GROUPS.find(([sel]) => box.matches(sel))
+  const named = PAD_GROUPS.find(([sel]) => box.matches(sel))
+  if (box.dataset.padGroup || !named) return { id: 'g:' + (box.dataset.padGroup || ''), enter: enterOf(box.dataset.padEnter) }
+  const [sel, enter] = named
   return { id: sel + '#' + [...layer.querySelectorAll(sel)].indexOf(box), enter: enterOf(box.dataset.padEnter, enter) }
 }
 // Every target of the layer, measured, as spatial.js takes them.
@@ -6943,10 +6945,10 @@ function padAfterDraw () {
   const items = padItems(layer)
   const last = PAD.mem.last(padRoute(layer))
   const was = last != null ? items.findIndex(x => x.key === last) : -1
-  const land = PAD.land && parseRoute(location.hash).view === 'search' && items.some(x => x.content)
+  const land = padLanding({ pending: PAD.land, view: parseRoute(location.hash).view, content: items.some(x => x.content) })
   const lost = !a || a === document.body || a === view || !a.isConnected || !layer.contains(a)
   const what = padAfterDrawRule({ focusLost: lost, padMode: document.body.classList.contains('pad'), had: was >= 0, land })
-  if (land) PAD.land = false
+  if (land) PAD.land = ''
   if (what === 'restore') padFocus(items[was].el, 'nearest', items)
   else if (what === 'start') padStart(items)
   else padRing()
@@ -7007,7 +7009,8 @@ const PAD_ACTIONS = {
     if (!theater.hidden) closeTheater(false)
     document.body.classList.add('pad')
     if (location.hash === '#/' || location.hash === '') padStart()
-    else location.hash = '#/' // home's start target once it is drawn (padAfterDraw)
+    // home's start target once it is drawn (padAfterDraw), even when a pivot or the search box kept focus
+    else { PAD.land = 'home'; location.hash = '#/' }
     return true
   },
   submit: () => {
@@ -7016,7 +7019,7 @@ const PAD_ACTIONS = {
     if (!padMaySubmit({ view: parseRoute(location.hash).view, padNo: f.padNo, kind: fieldKind(f), value: el?.value ?? el?.textContent ?? '', search })) return false
     // the search box only searches: its own Enter opens a magnet or an info-hash, which a remote may not;
     // focus goes to the first result once they are drawn (padAfterDraw)
-    if (search) { PAD.land = true; document.body.classList.add('pad'); searchNow(el.value.trim()); padDrawn(); return true }
+    if (search) { PAD.land = 'search'; document.body.classList.add('pad'); searchNow(el.value.trim()); padDrawn(); return true }
     if (el.form) el.form.requestSubmit?.()
     el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
     return true
@@ -7037,7 +7040,7 @@ const PAD_ACTIONS = {
 function padVolume (k) { const m = padMedia(); if (!m) return false; m.muted = false; m.volume = nextVolume(m.volume, k); return true }
 
 function padKey (k) {
-  PAD.land = false // a press after a search: focus on its first result is no longer wanted (submit asks again)
+  PAD.land = '' // a press after a search or home: focus on its start is no longer wanted (they ask again)
   const act = padAction(k, padCtx())
   if (!act) return false
   const [verb, arg] = act.split(':')
@@ -7061,6 +7064,7 @@ function padText (v) {
   const f = padField(el)
   if (!padMayType({ view, padNo: f.padNo, kind: fieldKind(f) })) return false
   if (el.value === v) return true
+  PAD.land = '' // a new query: the landing asked for the last one must not take focus out of the box
   el.value = v
   el.dispatchEvent(new Event('input', { bubbles: true }))
   return true
