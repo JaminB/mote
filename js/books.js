@@ -45,8 +45,9 @@ const WHOLE = { m4b: 60e6, other: 150e6 }
 const BARE_MIN = 20 // bare-numbered files ("07.mp3") that are a book's pieces, not an album's songs
 const NAME_MAX = 300 // names are a stranger's text: nothing below reads more of one than this
 
-// "Unb" is a ripper's unabridged; "(digital)" only in brackets ("Digital Ghosts" is a title); "by chapter" how it was cut
-const MB = /\s*(?:[[({]\s*(?:digital|chaptered)\s*[\])}]|[[({]?\b(?:unabridged|abridged|unb|audio ?books?|h(?:ö|oe)rbuch|librivox(?: recording)?|retail|mp3|m4b|m4a|flac|aac|vbr|\d{2,3} ?k(?:bps|b)?|by chapters?|chaptered)\b[\])}]?)/gi
+// "Unb" is a ripper's unabridged, "(digital)", "64K by chapter" and "(Reader) chaptered" how it was cut: only in
+// brackets or where a ripper puts them ("Digital Ghosts", "Chaptered Lives", "The Unb Ranch" are titles)
+const MB = /\s*(?:[[({]\s*(?:digital|chaptered|unb)\s*[\])}]|[[({]?\b(?:unabridged|abridged|audio ?books?|h(?:ö|oe)rbuch|librivox(?: recording)?|retail|mp3|m4b|m4a|flac|aac|vbr|\d{2,3} ?k(?:bps|b)?(?:\s+by\s+chapters?)?)\b[\])}]?|(?<=[)\]]\s*)chaptered\b|(?<=\s[-–]\s*)unb\b(?=\s*(?:$|[-–[({])))/gi
 // ": A Novel", "(A Novel)" at the end of a title: what a store adds, not the book's name
 const NOVEL = /\s*(?:[:꞉–-]\s*an?\s+novel|[([]\s*an?\s+novel\s*[)\]])\s*$/i
 // I to XXXIX in capitals, as series count their books ("The Ember Gate II")
@@ -58,10 +59,12 @@ const SERIES_LEAD = new RegExp(`^[([]\\s*([^()[\\]]*?\\p{L}[^()[\\]]*?)\\s+(\\d{
 // "Copper Dawn Book II of the Lantern Trilogy": the title, then which book of which series
 const BOOK_OF = new RegExp(`^(.*?\\p{L}.*?)[\\s,:꞉-]+(?:book|volume|vol\\.?|part)\\s+(\\d{1,2}|${ROMAN}|${NUM_WORDS})\\s+of\\s+(?:the\\s+)?(.*?\\p{L}.*?)(?:\\s+(?:trilogy|series|duology|tetralogy|quartet|saga))?$`, 'iu')
 // "The Hollow Crown 09": a series and the number of the book in it (a leading zero counts books)
-const SERIES_NO = /^(.*\p{L}.*?)[\s,]+(?:#\s*)?(\d{1,3})$/u
+const SERIES_NO = /^(.*\p{L}.*?)[\s,]+(?:#\s*)?(\d{1,2})$/u
 // a title that is only a series and its number: "Lantern Tales Book 2"
 const SERIES_ONLY = /^.+?[\s,]+(?:book|vol\.?|volume|#)\s*\d{1,3}(?:\.\d)?$/i
 const COUNT_WORD = /^(?:book|vol\.?|volume|part|pt|dis[ck]|cd|chapter|ch|track|no\.?|episode|season|day)$/i
+// "Book One", "Vol. 2": which book of a series, said in a bracket of its own
+const COUNTED = new RegExp(`^(?:book|vol\\.?|volume)\\s+(\\d{1,2}|${ROMAN}|${NUM_WORDS})$`, 'i')
 // a part of a name made of bracketed bits only: "(Lantern Tales - Day 2) (Odo Brant)"
 const BRACKETED = /^(?:[([][^()[\]]*[)\]]\s*)+$/
 // " - " splits a name, but not inside brackets: "Title - (Saga - Day 2)" is two parts
@@ -84,7 +87,20 @@ const YEAR_LEAD = /^((?:1[5-9]|20)\d{2})[a-z]?$/
 // (beside a reader the "k" may be left out: "(Reader) 64 10.20.30")
 const SPEC = /\s*(?:\(([^()]{1,60})\)\s*\b(\d{2,3}) ?(?:k(?:bps|bit)?)?|\b(\d{2,3}) ?k(?:bps|bit)?)\s+(\d{1,3})[.:]([0-5]\d)[.:]([0-5]\d)(?!\d)\s*(?:\{[^{}]{0,20}\})?/i
 // "(Reader) (64kbps)": a reader beside a bit rate, with no running time
-const READER_RATE = /\s*\((?!\s*(?:\d{4}|(?:un)?abridged|unb|digital|retail|mp3|m4b|audiobook)\s*\))([^()]{1,60})\)\s*[([]\s*(\d{2,3}) ?k(?:bps|bit|b)?\s*[)\]]/i
+const READER_RATE = /\s*\(([^()]{1,60})\)\s*[([]\s*(\d{2,3}) ?k(?:bps|bit|b)?\s*[)\]]/i
+// Is this, in brackets beside a bit rate or after a title, a reader? Only what looks like a person's name: capitalised
+// words (min to 4; "van", "de" and initials allowed), no digit, no article, no count, edition, release or series word,
+// no country code ("(US)"). A subtitle that looks like a name still passes: brackets alone cannot tell.
+const NOT_READER = new RegExp(`\\b(?:the|an?|of|and|edition|version|remaster(?:ed)?|excerpts?|samples?|dramati[sz](?:ed|ation)|abridged|unabridged|unb|digital|retail|complete|full|original|radio|bbc|adaptation|audio ?books?|book|vol|volume|part|pt|dis[ck]|cd|chapters?|tracks?|day|season|episode|act|scene|saga|series|trilogy|chronicles?|cycle|tales|collection|others|cast|prologue|epilogue|intro|${NUM_WORDS}|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|last|final)\\b`, 'i')
+const PARTICLE = /^(?:van|von|de|der|den|du|di|da|del|della|la|le|bin|al|ten|ter)$/
+function personish (s, min = 2) {
+  const t = String(s ?? '').trim().slice(0, 60)
+  if (!t || /[\d_{}[\]()]/.test(t) || NOT_READER.test(t)) return false
+  const words = t.split(/\s+/)
+  if (words.length < min || words.length > 4 || PARTICLE.test(words[0])) return false
+  // a ripper's initial ("(V) 64k 20.44.42") is a reader; "US", "UK" are not
+  return words.every(w => PARTICLE.test(w) || (/^\p{Lu}/u.test(w) && !/^\p{Lu}{2,3}$/u.test(w)) || /^(?:\p{Lu}\.)+$/u.test(w))
+}
 const base = p => p.slice(p.lastIndexOf('/') + 1)
 const stem = p => base(p).replace(/\.[a-z0-9]{1,5}$/i, '')
 const extOf = p => (/\.([a-z0-9]{1,5})$/i.exec(p)?.[1] || '').toLowerCase()
@@ -109,14 +125,15 @@ export function parseBookName (raw) {
   if (spec) {
     out.kbps = +(spec[2] ?? spec[3])
     out.dur = +spec[4] * 3600 + +spec[5] * 60 + +spec[6]
-    reader(spec[1])
+    if (personish(spec[1], 1)) reader(spec[1])
     s = s.slice(0, spec.index) + ' ' + s.slice(spec.index + spec[0].length)
   }
   // "Title(Reader and others)": a cast, glued on or not
   const cast = /\s*\(([^()]{1,60}?\p{L}[^()]*?)\s+(?:and|&)\s+others\)/iu.exec(s)
-  if (cast) { reader(cast[1] + ' and others'); s = s.slice(0, cast.index) + ' ' + s.slice(cast.index + cast[0].length) }
+  if (cast && personish(cast[1])) { reader(cast[1] + ' and others'); s = s.slice(0, cast.index) + ' ' + s.slice(cast.index + cast[0].length) }
   const rate = !spec && READER_RATE.exec(s)
-  if (rate) { out.kbps = +rate[2]; reader(rate[1]); s = s.slice(0, rate.index) + ' ' + s.slice(rate.index + rate[0].length) }
+  if (rate && !personish(rate[1])) rate.index = -1
+  if (rate && rate.index >= 0) { out.kbps = +rate[2]; reader(rate[1]); s = s.slice(0, rate.index) + ' ' + s.slice(rate.index + rate[0].length) }
   const y = YEAR.exec(s)
   if (y) { out.year = +y[1]; s = s.replace(y[0], ' ') }
   s = tidy(s.replace(MB, ' ').replace(NOVEL, ''))
@@ -133,18 +150,24 @@ export function parseBookName (raw) {
   const groups = bits.length >= 3 && BRACKETED.test(bits.at(-1)) ? [...bits.at(-1).matchAll(/[([]([^()[\]]*)[)\]]/g)].map(g => g[1]) : []
   if (groups.length >= 2) {
     bits.pop()
-    for (const g of groups) if (!oddName(g) && !COLLECTION.test(g) && !/\s-\s/.test(g)) reader(g)
+    const count = groups.map(g => COUNTED.exec(g.trim()))
+    const named = groups.filter((g, n) => !count[n] && !/\s-\s/.test(g))
+    const at = count.findIndex(Boolean)
+    // "(Ember Saga) (Book One)": the series and its number
+    if (at >= 0 && out.seriesIndex == null && named.some(g => !personish(g))) series(named.find(g => !personish(g)), countOf(count[at][1]))
+    for (const g of named) if (personish(g)) reader(g)
   }
   // "Title Book II of the Saga Trilogy": which book of which series, and so the part that is the title
   let titled = -1
   for (let i = 0; i < bits.length && out.seriesIndex == null; i++) {
     const m = BOOK_OF.exec(bits[i])
-    if (m) { series(m[3], countOf(m[2])); bits[i] = tidy(m[1]); titled = i }
+    if (m && !/^(?:book|vol\.?|volume|part)\s/i.test(m[3])) { series(m[3], countOf(m[2])); bits[i] = tidy(m[1]); titled = i }
   }
   // "(The Ember Gate II) The Salt Road"
   for (let i = 0; i < bits.length && out.seriesIndex == null; i++) {
     const m = SERIES_LEAD.exec(bits[i])
-    if (m) { series(m[1], countOf(m[2])); bits[i] = bits[i].slice(m[0].length); titled = i }
+    // "(Disc II)", "(Act II)" count something else; "(Henry V)" is a king
+    if (m && !COUNT_WORD.test(m[1]) && !/^(?:act|scene)$/i.test(m[1]) && (/^\d/.test(m[2]) || /\s/.test(m[1].trim()))) { series(m[1], countOf(m[2])); bits[i] = bits[i].slice(m[0].length); titled = i }
   }
   // a middle part with a number is the series: "Author - Saga 02 - Title", "Author - [Saga 02] - Title"
   const NUMBERED = /^[[(]?(.*?)[\s,]*(?:\bbook|#|\bvol\.?|\bvolume)?\s*(\d{1,3}(?:\.\d)?)[\])]?$/i
@@ -158,7 +181,8 @@ export function parseBookName (raw) {
   if (mid > 0) { out.year ??= +bits[mid].replace(/\D/g, ''); bits.splice(mid, 1) }
   // "The Hollow Crown 09 - Title", "The Hollow Crown 9 - Title - Author": a numbered series first is no author
   const no = out.lead == null && bits.length >= 2 && out.seriesIndex == null && SERIES_NO.exec(bits[0])
-  if (no && (bits.length >= 3 || /^0\d$/.test(no[2])) && !COUNT_WORD.test(no[1])) {
+  // ("Furnace 451", "Hatch 22 - Author - Reader" are titles; "Lena Ash 01" a person)
+  if (no && (bits.length >= 3 ? /^0?\d$/ : /^0\d$/).test(no[2]) && !COUNT_WORD.test(no[1]) && !personish(no[1])) {
     series(no[1], no[2]); bits.shift()
     if (bits.length === 2) { out.title = bits[0]; out.author = bits[1] } else out.title = bits.join(' - ')
     return done(out, raw)
@@ -254,8 +278,12 @@ function bookish (files, name, dir = bookDir(files[0].p)) {
   for (const f of files) { const k = pieceName(f.p).key; if (k) keys.set(k, (keys.get(k) || 0) + 1) }
   const most = Math.max(0, ...keys.values())
   if (most >= 5 && (most >= 30 || (lossyFiles(files) && average(files.map(f => f.l)) >= 12e6))) return 'pieces'
-  // "01.mp3" to "26.mp3", big: the folder names the recording; more of them than an album has songs
-  if (files.filter(f => /^\d{1,3}$/.test(stem(f.p).trim())).length >= BARE_MIN && lossyFiles(files) && average(files.map(f => f.l)) >= 12e6) return 'pieces'
+  // "01.mp3" to "26.mp3", big, more of them than an album has songs: a book when the lengths read are longer than
+  // songs, or, none read, when the folder names a numbered book of a series ("Saga 02 - Title"): a live album has
+  // as many pieces of that size
+  if (files.filter(f => /^\d{1,3}$/.test(stem(f.p).trim())).length >= BARE_MIN && lossyFiles(files) && average(files.map(f => f.l)) >= 12e6) {
+    if (times.length ? avg > SONG_MAX : parseBookName(dir.at(-1) || '').seriesIndex != null) return 'bare'
+  }
   return null
 }
 
@@ -304,9 +332,12 @@ function bareDiscs (audio) {
   }
   return out
 }
-// "Verge/01 Arrival", "Verge/02 Descent": numbered folders whose tags, as far as read, all name the folder they are in
-// are parts of that one book (with its loose notes), unless one holds a whole book. Tagged folders not numbered
-// ("Glass Tide/Alice Able", "Glass Tide/Bob Baker") may each be a whole reading. -> those folders
+// "Verge/01 Arrival" … "Verge/12 Coda": numbered folders whose tags, as far as read, all name the folder they are in
+// are parts of that one book (with its loose notes). Not when they may be books of a series named so: fewer than
+// PARTS_MIN, one as big as a short book (PART_MAX), "Book 2 - …", or tagged folders not numbered ("Glass Tide/Alice
+// Able", "Glass Tide/Bob Baker" may each be a whole reading). -> those folders
+const PARTS_MIN = 4
+const PART_MAX = 120e6
 function partFolders (audio, discs) {
   const at = new Map()
   for (const f of audio) {
@@ -323,7 +354,8 @@ function partFolders (audio, discs) {
   const out = new Set()
   for (const [up, d] of at) {
     const named = new Set([slug(d.name), slug(parseBookName(d.name).title)])
-    if (d.size.size >= 2 && [...d.tagged].every(k => /\d/.test(k.slice(up.length + 1))) && d.tagged.size >= 2 && d.albums.size === 1 && named.has([...d.albums][0]) && !d.whole && [...d.size.values()].every(n => n < DISC_MAX)) out.add(up)
+    const kids = [...d.size.keys()].map(k => k.slice(up.length + 1))
+    if (kids.filter(k => /^\d{1,3}\b/.test(k)).length >= PARTS_MIN && !kids.some(k => /\b(?:book|vol\.?|volume)\s*(?:\d|[IVX]+\b)/i.test(k)) && [...d.tagged].every(k => /^\d{1,3}\b/.test(k.slice(up.length + 1))) && d.tagged.size >= 2 && d.albums.size === 1 && named.has([...d.albums][0]) && !d.whole && [...d.size.values()].every(n => n < PART_MAX)) out.add(up)
   }
   return out
 }
@@ -385,7 +417,14 @@ function clusters (list) {
   // tags are read a few files at a time: while those read all name one album and no file is a whole book,
   // the rest are taken for the same book, not cut off from it by their names
   const albums = new Set(list.map(alb).filter(Boolean))
-  if (!split && albums.size === 1 && !works.some(Boolean) && !list.some((_, i) => whole(i))) return [[list, null]]
+  // unless, in one folder, the tagged files are numbered pieces of one name and others are pieces of another
+  // ("Glass Road 01" tagged, "Salt Road 01" not): two books, one read so far. (Part folders were joined by their tags.)
+  if (!split && albums.size === 1 && !works.some(Boolean) && !list.some((_, i) => whole(i))) {
+    const keys = new Map()
+    list.forEach((f, i) => { if (alb(f) && named[i].key) keys.set(named[i].key, (keys.get(named[i].key) || 0) + 1) })
+    const numbered = [...keys.values()].some(n => n >= 2) && new Set(list.map(f => f.p.slice(0, f.p.lastIndexOf('/')))).size === 1
+    if (!numbered || list.every((f, i) => alb(f) || !named[i].key || keys.has(named[i].key))) return [[list, null]]
+  }
   // titled chapters ("01 Questions", "15 Questions"): most names are their own, and one that comes back is no book
   if (!split && !byAlbum && all.length > list.length / 3 && !list.some((_, i) => whole(i))) return [[list, null]]
   const big = all.filter(g => g.length > 1 || said(list[g[0]]))
@@ -554,7 +593,8 @@ export function markBooks (files, { name = '', md = null, hash = '' } = {}) {
   for (const [dir, list] of groups) {
     why.set(dir, bookish(list, name, dir ? dir.split('/') : []))
     if (!dir) continue
-    if (why.get(dir)) kinOf(above(dir)).books++
+    // a book only by its bare numbers says nothing of the folders beside it
+    if (why.get(dir) && why.get(dir) !== 'bare') kinOf(above(dir)).books++
     else if (list.some(f => musicGenre(f.x?.genre))) kinOf(above(dir)).music++
   }
   // like the folders beside it, or loose files in a folder of books (an author's stories beside the novels)
@@ -684,7 +724,10 @@ function seriesOfSiblings (books) {
 function shelfNumbers (books) {
   if (books.length < 2) return
   const at = books.map(b => /^(\d{1,2})\s+(?=\p{L})/u.exec(b.title))
-  if (at.some(m => !m) || books.some(b => b.ownTitle) || new Set(at.map(m => +m[1])).size < books.length) return
+  if (at.some(m => !m) || books.some(b => b.ownTitle)) return
+  // a run from 0 or 1, one each: "7 Habits", "4 Hour Day" side by side are titles
+  const nos = at.map(m => +m[1]).sort((a, b) => a - b)
+  if (nos[0] > 1 || nos.some((n, i) => n !== nos[0] + i)) return
   books.forEach((b, n) => { b.title = b.title.slice(at[n][0].length); if (b.series) b.seriesIndex ??= +at[n][1] })
 }
 // "Short stories" names what is left over in a folder, not a work: another torrent's are other stories

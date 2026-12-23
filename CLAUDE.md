@@ -520,21 +520,35 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   otherwise (**edit**). A genre counts as music only if it names a kind of music (`musicGenre`). In one folder,
   files go together by the name that numbers their pieces or by album; a whole file (big, or "hours long" in its
   name) is a book on its own, and small loose works are one "Short stories" book. Titled chapters with no
-  numbered pieces are one book. Also one book: a folder of 20 and more bare-numbered big pieces ("07.mp3", `BARE_MIN`),
-  a folder whose read album tags all name one book (the unread files go with them unless one is a whole book), a disc
-  folder named after its book plus "Part/CD N", and numbered part folders whose read album tags all name the folder
-  they are in (`partFolders`, none as big as a book). Names: a numbered series first ("Saga 09 - Title", "Saga 9 -
-  Title - Author"), "(Saga II) Title", "Title Book II of the Saga Trilogy", and "Saga II: Title" beside a sibling
-  that agrees are series and number, not authors or titles; series folders ("Series - Saga", "01 - Series - Sub")
-  are skipped for the author folder above them (`ownerAbove`); "0 Title", "1 Title" side by side lose the number;
-  "Unb", "(digital)", "by chapter", ": A Novel", an "Author: Title" album tag, a reader beside a bit rate, a
-  bracketed part after the title and a ripper's "no title" album and "Author - Title Disc N" artist are not the
-  title or author; a name spelt surname first beside the same person tagged in the torrent is spelt as tagged;
-  "Space Opera" is no music. The catalog joins two books (same author) the user matched with the same work, and
-  "Saga IV - Title" with book 4 of Saga called "Title" (`sameBooks`); a book whose title or id changed this way is
-  looked up again under its new id. Only the patterns met in one real library are covered (tested on invented
-  names); "Title - Author" with no other sign keeps the first part as the author, and "Saga I: Title" alone, a
-  single-digit "1 Title" alone and a series counted in days are left as they are. **edit** offers a corrected author, ticked, for the torrent's other books that had the
+  numbered pieces are one book. Also one book: a folder of 20 and more bare-numbered big pieces ("07.mp3", `BARE_MIN`)
+  whose lengths read are longer than songs or, none read, whose folder names a numbered book of a series ("Saga 02 -
+  Title"; a live album has as many pieces that big), and such a book makes no neighbour a book; a folder whose read
+  album tags all name one book (the unread files go with them unless one is a whole book, or the tagged files are
+  numbered pieces of one name and the others of another: two books); a disc folder named after its book plus
+  "Part/CD N"; and at least four numbered part folders whose read album tags all name the folder they are in
+  (`partFolders`; none over 120 MB, none named "Book/Vol N", every tagged one numbered). Names: a numbered series
+  first ("Saga 09 - Title", "Saga 9 - Title - Author"; at most two digits, one with a third part, never a name that
+  looks like a person's), "(Saga II) Title" (not "(Disc II)", "(Act II)" or a one-word "(Henry V)"), "Title Book II of
+  the Saga Trilogy" (not "Part I of Book II"), "- (Saga) (Book One)" and "Saga II: Title" beside a sibling that agrees
+  are series and number, not authors or titles; series folders ("Series - Saga", "01 - Series - Sub") are skipped for
+  the author folder above them (`ownerAbove`); "0 Title", "1 Title" side by side lose the number only when they count
+  from 0 or 1 with no gap; "Unb" (in brackets or a part of its own), "(digital)", "64K by chapter", "(Reader)
+  chaptered", ": A Novel", an "Author: Title" album tag, a reader beside a bit rate, bracketed parts after the title
+  (two or more: one alone stays, it may be a subtitle) and a ripper's "no title" album and "Author - Title Disc N"
+  artist are not the title or author; a reader taken from brackets must look like a person's name (`personish`:
+  capitalised words, no digit, article, count, edition, release or series word, no "US"/"UK"; a ripper's single name
+  or initial beside a running time is allowed), so a subtitle that looks like a name is still taken for a reader;
+  a name spelt surname first beside the same person tagged in the torrent is spelt as tagged; "Space Opera" is no
+  music. The catalog joins two books (same author) the user matched with the same work unless both name readers
+  and none is the same (an abridged reading beside a dramatisation; lengths are not compared), and "Saga IV - Title"
+  with book 4 of Saga called "Title" unless they were matched with two different works (`sameBooks`); a joined
+  book's old id still finds it, and one whose title or id changed this way is looked up again under its new id.
+  Ids that changed because these rules read a name differently are not carried over: a `#/book/<id>` link, a
+  per-book setting and a looked-up record made under the old id are lost once (the record is asked again). Only
+  the patterns met in one real library are covered (tested on invented names); "Title - Author" with no other sign
+  keeps the first part as the author, "District 09 - Mara Vell" (a title with a number, then a person) is read as
+  series and title like "Saga 09 - Title", and "Saga I: Title" alone, a single-digit "1 Title" alone and a series
+  counted in days are left as they are. **edit** offers a corrected author, ticked, for the torrent's other books that had the
   same author (`sameAuthorBooks`), never for other torrents'. Bare numbered folders are discs unless one holds a whole
   book (`DISC_MAX`, or hours long by its name). **needs a look** (`UNSURE`, a tab and a line in the audiobooks view)
   lists books the indexer was unsure of, for seven reasons only: reading by names alone is no reason, since most audio

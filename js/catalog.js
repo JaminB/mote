@@ -603,6 +603,8 @@ function sameBooks (groups) {
   const find = id => { while (up.get(id) !== id) id = up.get(id); return id }
   const join = (keep, other) => { const a = find(keep); const b = find(other); if (a !== b) up.set(b, a) }
   const authorOf = list => slug(list.map(x => x.m.author).find(Boolean) || '')
+  const readers = list => new Set(list.map(x => slug(x.m.narrator || '')).filter(Boolean))
+  const apart = (a, b) => a.size > 0 && b.size > 0 && ![...a].some(r => b.has(r))
   const byPick = new Map()
   const picked = new Map() // root -> the work its books were matched with
   for (const id of [...ids].sort((a, b) => groups.get(b).length - groups.get(a).length || natural(a, b))) {
@@ -611,7 +613,10 @@ function sameBooks (groups) {
     if (!pick) continue
     picked.set(id, pick)
     const k = authorOf(list) + '|' + pick
-    if (byPick.has(k)) join(byPick.get(k), id); else byPick.set(k, id)
+    // one work, but read by others: an abridged reading beside a dramatisation stays a book of its own
+    const other = byPick.get(k)
+    if (other && apart(readers(groups.get(other)), readers(list))) continue
+    if (other) join(other, id); else byPick.set(k, id)
   }
   for (const id of ids) {
     const m = groups.get(id)[0].m
