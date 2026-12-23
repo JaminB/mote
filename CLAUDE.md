@@ -449,12 +449,15 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   request. One press stores the site's id as `pick` on every file of the item here (`setPick`; no type: no identify,
   settles no doubt; an edit, reset or fine as is keeps it) and from then on that work is asked for by its id
   (`askKey` `<gen>|=<pick>`; a book's record carries `pk`), so **look up again** never searches by name for it;
-  **back to automatic** removes it (also offline). A pick means "use looked up" unless the user chose **use its own**. The
+  **back to automatic** removes it (also offline). A pick means "use looked up" unless the user chose **use its own**
+  (offered once something of the picked work was found). The
   title is never replaced: a pick changes the picture, year, genre, summary (a picked film's from Cinemeta's own page) and
   a book's author. The candidates' pictures are hot-linked from the approved picture hosts (`candPicture`: only an address
   a check gives back unchanged) while the sheet is open, and never stored; only the picked one is fetched and kept as any
-  lookup's picture is. The picker's searches share each host's clock, failures and 429 wait with the queue (they take
-  turns, never two requests within one gap) and do not count toward the 200 a visit. A pick lives on the files that held
+  lookup's picture is. The picker's searches share each host's clock, failures and 429 wait with the queue (Open Library's
+  too: they take turns, never two requests within one gap, and neither asks inside a wait the other was told), and do not
+  count toward the 200 a visit. An item waiting for a busy or down host is never taken again until that host may be asked
+  (the one that told it to wait), so the queue sleeps instead of spinning. A pick lives on the files that held
   it: a show's pick covers episodes from a torrent added later, but goes when the torrents that held it are removed. An
   older page ignores `pick`, and an edit made there drops it (as for `use`). Not offered: Apple Books for a book, typing a
   site's id, picking for a collection or an artist. Run in headless Chrome with every answer and picture stubbed (1280 and

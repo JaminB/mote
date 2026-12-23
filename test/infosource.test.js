@@ -105,10 +105,13 @@ describe('infosource: the line on an item\'s page', () => {
     expect(lookupModel('show', film({ pick: 'show:tt0000001' }), 'miss')).toMatchObject({ text: 'Not found at Cinemeta.', pick: { label: 'change', picked: true } })
     expect(lookupModel('book', film({ pick: 'book:OL1W' }), 'found')).toMatchObject({ text: 'Picked by hand, from Open Library.' })
     expect(lookupModel('show', picked, 'queued').pick).toBeNull()
+    // a pick means "use looked up", but nothing looked up yet is no choice to offer
+    for (const state of ['miss', 'failed', 'idle', 'queued']) expect(lookupModel('show', picked, state).toggle).toBeNull()
+    expect(lookupModel('show', film({ pick: 'show:tm7', use: 'own' }), 'miss').toggle).toBeNull()
+    for (const state of ['found', 'part', 'nopic']) expect(lookupModel('show', picked, state).toggle).toMatchObject({ to: 'own' })
     // a pick of another kind is none
     expect(lookupModel('movie', film({ pick: 'show:tm7' }), 'found', { credit: 'from Cinemeta' })).toMatchObject({ text: 'from Cinemeta', pick: { label: 'pick a match', picked: false } })
     for (const state of ['found', 'miss', 'failed', 'idle', 'part', 'nopic', 'own']) expect(lookupModel('movie', film(), state).pick).toEqual({ label: 'pick a match', picked: false })
-    expect(lookupModel('movie', film(), 'miss', { canPick: false }).pick).toBeNull()
     expect(lookupModel('movie', picked, 'found', { on: false })).toBeNull()
   })
 })

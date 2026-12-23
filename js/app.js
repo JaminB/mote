@@ -13,7 +13,7 @@ import { bookShelves, timeline, placeAt, bookTime, chapterTail, lengthOff, markA
 import { rewindFor, backFrom, resumePlace, newerPlace, createSleep, createWayBack, sleepText, leftText, SLEEP_CHOICES } from './listening.js'
 import { createBookInfo, httpGet, recordPick, INFO_TEXT, STORE as BOOK_STORE } from './bookinfo.js'
 import { createMediaInfo, aboutItem, lookedPictures, lookupLists, posterBackground, shownInfo, candPicture, MEDIA_TEXT, MEDIA_LIMITS, STORE as MEDIA_STORE } from './mediainfo.js'
-import { pickerQuery, cleanQuery, pickerModel, pickToast, PICK_TEXT } from './matchpick.js'
+import { pickerQuery, cleanQuery, pickerModel, pickerGate, pickToast, PICK_TEXT } from './matchpick.js'
 import { subtitlesFor, hintsUndecodableAudio } from './naming.js'
 import { BUILDS, currentPlatform, detectPlatform, downloadUrl, SOURCE } from './platform.js'
 import { bridgeNotice, NOTICE_TEXT, recheckMessage, PREF } from './onboard.js'
@@ -4333,9 +4333,10 @@ function chooseSource (kind, item, to) {
  */
 function lookupLines (kind, shown, credit) {
   const svc = lookupOf(kind)
-  if (!svc || remoteFilter()) return []
-  const item = find(localCat(), kind, shown.id)
-  if (!item?.refs.some(r => lib.has(r.h))) return []
+  const item = svc && find(localCat(), kind, shown.id)
+  // the line and its picker: lookups on, a file here, this device's library in scope (offline the sheet still opens)
+  const gate = pickerGate({ on: !!svc, online: navigator.onLine, here: !!item?.refs.some(r => lib.has(r.h)), scope: !!remoteFilter() })
+  if (gate === 'off' || gate === 'linked') return []
   const m = lookupModel(kind, item, stateOf(kind, item), { on: true, credit })
   if (!m) return []
   const btn = (k, label, onclick) => h('button', { class: 'link', type: 'button', data: { k }, onclick }, label)
@@ -4393,13 +4394,19 @@ function openPicker (kind, item, then = null) {
     h('div', { class: 'foot' }, reset, h('button', { class: 'btn sec sm', type: 'button', data: { k: 'pick-close' }, onclick: () => close() }, PICK_TEXT.close)))
   const dlg = form.closest('.dlg')
   dlg.classList.add('picker')
-  // the network coming back (or going) changes what the sheet can do; gone with the sheet
-  const net = () => { if (!dlg.isConnected) { removeEventListener('online', net); removeEventListener('offline', net); clearTimeout(timer); return } draw() }
+  // the network coming back (or going) changes what the sheet can do: back, the search it could not make is made.
+  // Gone with the sheet, however it closes
+  const net = () => {
+    draw()
+    if (navigator.onLine && st.phase === 'idle') search()
+  }
   addEventListener('online', net); addEventListener('offline', net)
+  dlg.addEventListener('closed', () => { removeEventListener('online', net); removeEventListener('offline', net); clearTimeout(timer) }, { once: true })
 
   function draw () {
     if (!dlg.isConnected) return
-    const m = pickerModel({ kind, item, form: st.form, phase: st.phase, list: st.list, error: st.error, site: st.site, until: st.until, now: Date.now(), offline: !navigator.onLine, rec, pick: item.pick })
+    const gate = pickerGate({ on: !!lookupOf(kind), online: navigator.onLine, here: true, scope: false })
+    const m = pickerModel({ kind, item, form: st.form, phase: st.phase, list: st.list, error: st.error, site: st.site, until: st.until, now: Date.now(), offline: gate === 'offline', on: gate !== 'off', rec, pick: item.pick })
     go.disabled = m.search.disabled || !cleanQuery(kind, st.form)
     const act = m.status.action && h('button', { class: 'link', type: 'button', data: { k: 'pick-' + m.status.action }, onclick: () => search(m.status.action === 'retry' ? { retry: true, site: st.site } : { site: 'cinemeta' }) },
       m.status.action === 'retry' ? PICK_TEXT.retry : PICK_TEXT.cinemeta)
@@ -4424,11 +4431,11 @@ function openPicker (kind, item, then = null) {
     st.site = opts.site || (kind === 'album' ? 'apple' : kind === 'book' ? 'openlibrary' : kind === 'show' ? 'tvmaze' : 'cinemeta')
     draw()
     const r = kind === 'book' ? await svc.candidates(q, { retry: !!opts.retry }) : await svc.candidates(kind, q, opts)
+    clearTimeout(timer)
     if (seq !== st.seq || !dlg.isConnected) return // a later search, or the sheet is gone
     Object.assign(st, { list: r.list || [], site: r.site || st.site, error: r.error || null, until: r.until || 0, phase: r.error ? 'error' : 'done' })
     draw()
-    // a busy site: the search comes back when it may be asked again
-    clearTimeout(timer)
+    // a busy site: the search and "try again" come back when it may be asked again
     if (r.until) timer = setTimeout(draw, Math.max(0, r.until - Date.now()) + 50)
   }
   function done (pick) {

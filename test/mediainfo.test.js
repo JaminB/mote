@@ -1346,6 +1346,8 @@ describe('media info: picked by hand (matchpick.js)', () => {
       { pick: 'show:tm79', title: 'Night Harbor', line: 'Channel Nine · Drama, Crime', art: TVM, from: 'tvmaze' }])
     expect(listTvmaze([{ show: { id: 1, name: 'Bare', premiered: '2001-01-01', ended: '2001-05-01' } }])).toEqual([{ pick: 'show:tm1', title: 'Bare', year: 2001, when: '2001', from: 'tvmaze' }])
     expect(listTvmaze('x')).toEqual([])
+    expect(listTvmaze([{ show: { ...TVSHOW, id: 1234567890 } }])).toEqual([]) // longer than a pick may be
+    expect(listAlbums(answer(album(1234567890123, 'Ada Wren', 'Long', '2015-02-01')))).toEqual([])
     const al = listAlbums(answer(album(5, 'Ada Wren', 'Salt Roads', '2015-02-01', { trackCount: 12 }), album(5, 'Ada Wren', 'Salt Roads', '2015-02-01'), album(6, 'Ada Wren', 'One', '2016-02-01', { trackCount: 1, artworkUrl100: 'https://evil.example/a/100x100bb.jpg' }),
       { ...album(7, 'Ada Wren', 'Song', '2016-02-01'), wrapperType: 'track' }, album(8, 7, 'No artist', 'x')))
     expect(al).toEqual([
@@ -1452,6 +1454,93 @@ describe('media info: picked by hand (matchpick.js)', () => {
     const only = createMediaInfo({ get: sites({ tv: [] }), art, sleep: async () => {}, now: () => T })
     await only.want('show', [show])
     expect(only.get('show', show)).toMatchObject({ id: 'show:tt0000009', from: 'cinemeta' })
+  })
+
+  describe('a picked item\'s host waiting or down (the queue never spins)', () => {
+    // enabled() is asked before every request and on every turn of the queue: a bound on it stops a queue that spins
+    const bounded = () => { let n = 0; const f = vi.fn(() => ++n < 2000); return f }
+    it('a show picked at Cinemeta waits for Cinemeta when it is busy, then is asked once', async () => {
+      let t = T
+      let busy = true
+      const get = vi.fn(async url => { if (busy) { busy = false; return { status: 429, json: null } } return sites()(url) })
+      const enabled = bounded()
+      const mi = createMediaInfo({ get, enabled, sleep: async ms => { t += ms }, now: () => t })
+      const s = { id: 'nh', title: 'Night Harbor', pick: 'show:tt0000005' }
+      await mi.want('show', [s])
+      expect(enabled.mock.calls.length).toBeLessThan(50)
+      expect(get.mock.calls.map(c => c[0])).toEqual(Array(2).fill('https://v3-cinemeta.strem.io/meta/series/tt0000005.json'))
+      expect(t - T).toBeGreaterThanOrEqual(MEDIA_LIMITS.busyMs)
+      expect(mi.get('show', s)).toMatchObject({ id: 'show:tt0000005' })
+    })
+    it('a show picked at Cinemeta while Cinemeta is down stays waiting for resume; nothing spins', async () => {
+      const get = vi.fn(async () => { throw new Error('offline') })
+      const enabled = bounded()
+      const mi = createMediaInfo({ get, enabled, sleep: async () => {}, now: () => T })
+      for (let n = 0; n < 3; n++) await mi.candidates('movie', { title: 'Echo' })
+      const s = { id: 'nh', title: 'Night Harbor', pick: 'show:tt0000005' }
+      await mi.want('show', [s])
+      expect(enabled.mock.calls.length).toBeLessThan(50)
+      expect(get).toHaveBeenCalledTimes(3)
+      expect(mi.state('show', s)).toBe('idle') // not asked: its host is down
+      expect(mi.size).toBe(1)
+    })
+    it('a show picked at TVmaze without a picture: TVmaze is asked once while Cinemeta waits', async () => {
+      let t = T
+      let cmBusy = true
+      const real = sites({ show: p => ok({ ...TVSHOW, id: +p.slice(7), image: null }), cm: metas(series('tt0000009', 'Night Harbor', '2011-')) })
+      const get = vi.fn(async url => { if (cmBusy && url.includes('cinemeta')) { cmBusy = false; return { status: 429, json: null } } return real(url) })
+      const enabled = bounded()
+      const mi = createMediaInfo({ get, enabled, sleep: async ms => { t += ms }, now: () => t })
+      const s = { id: 'nh', title: UNKNOWN_SHOW, pick: 'show:tm77' }
+      await mi.want('show', [s])
+      expect(enabled.mock.calls.length).toBeLessThan(50)
+      expect(get.mock.calls.map(c => c[0])).toEqual(['https://api.tvmaze.com/shows/77', cinemetaUrl('show', { title: 'Night Harbor' }), cinemetaUrl('show', { title: 'Night Harbor' })])
+      expect(mi.get('show', s)).toMatchObject({ id: 'show:tm77', poster: POSTER('tt0000009'), from: 'tvmaze,cinemeta' })
+    })
+    it('whatever an item waits for, a queue whose every item waits sleeps instead of spinning', async () => {
+      // a film's host busy from the picker: the queue sleeps until then, never asks inside the wait
+      let t = T
+      const get = vi.fn(async () => ({ status: 429, json: null }))
+      const enabled = bounded()
+      const mi = createMediaInfo({ get, enabled, sleep: async ms => { t += ms }, now: () => t })
+      await mi.candidates('movie', { title: 'Echo' })
+      get.mockImplementation(sites())
+      await mi.want('movie', [movie('m')])
+      expect(enabled.mock.calls.length).toBeLessThan(50)
+      expect(get).toHaveBeenCalledTimes(2)
+      expect(t - T).toBeGreaterThanOrEqual(MEDIA_LIMITS.busyMs)
+    })
+    it('a picker search waiting its turn does not follow a 429 the queue was just given', async () => {
+      let t = T
+      const tick = () => new Promise(resolve => setTimeout(resolve, 0))
+      // the queue's answer arrives while the picker waits its turn
+      const get = vi.fn(async () => { await tick(); return { status: 429, json: null } })
+      // a sleep lets everything else that is ready run first, as a real one would
+      const mi = createMediaInfo({ get, sleep: ms => new Promise(resolve => setTimeout(() => { t += ms; resolve() }, 0)), now: () => t })
+      const q = mi.want('movie', [movie('m')])
+      await tick()
+      expect(get).toHaveBeenCalledTimes(1) // the queue's request is out
+      const c = await mi.candidates('movie', { title: 'Echo' })
+      expect(c).toMatchObject({ error: 'busy', list: [] })
+      expect(get.mock.calls.filter(([u]) => u.includes('Echo'))).toEqual([]) // the picker asked nothing
+      get.mockImplementation(sites())
+      await q
+      expect(mi.get('movie', movie('m'))).toMatchObject({ title: 'First Light' })
+    })
+    it('a pick that arrives (by sync) for an item waiting in the queue is what it asks', async () => {
+      let release
+      const gate = new Promise(resolve => { release = resolve })
+      const real = sites()
+      const get = vi.fn(async url => { await gate; return real(url) })
+      const mi = createMediaInfo({ get, sleep: async () => {}, now: () => T })
+      const first = mi.want('movie', [movie('a', { title: 'A' }), movie('m')])
+      const picked = movie('m', { pick: 'movie:tt0000002' })
+      mi.want('movie', [picked])
+      release()
+      await first
+      expect(get.mock.calls.map(c => c[0])).toContain('https://v3-cinemeta.strem.io/meta/movie/tt0000002.json')
+      expect(mi.get('movie', picked)).toMatchObject({ id: 'movie:tt0000002' })
+    })
   })
 
   describe('the picker\'s search', () => {

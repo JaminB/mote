@@ -148,8 +148,12 @@ describe('matchpick: the sheet', () => {
     const busy = pickerModel({ kind: 'album', item: { title: 'Harbour', artist: 'Quiet' }, phase: 'error', error: 'busy', site: 'apple', until: 60, now: 10 })
     expect(busy.status).toEqual({ text: 'Apple is busy. Try again in a minute.', action: null })
     expect(busy.search.disabled).toBe(true)
-    expect(pickerModel({ kind: 'album', item: {}, phase: 'error', error: 'busy', site: 'apple', until: 60, now: 61 }).search.disabled).toBe(false)
-    expect(pickerModel({ kind: 'movie', item: film, phase: 'error', error: 'off' })).toMatchObject({ status: { text: PICK_TEXT.off, action: null }, search: { disabled: true } })
+    // the wait over: search again, and "try again"
+    expect(pickerModel({ kind: 'album', item: {}, phase: 'error', error: 'busy', site: 'apple', until: 60, now: 61 })).toMatchObject({ search: { disabled: false }, status: { text: 'Apple may be asked again.', action: 'retry' } })
+    expect(pickerModel({ kind: 'movie', item: film, phase: 'error', error: 'off', on: false })).toMatchObject({ status: { text: PICK_TEXT.off, action: null }, search: { disabled: true } })
+    // lookups turned off while the sheet is open, whatever it was doing; turned on again, the search is offered again
+    expect(pickerModel({ kind: 'movie', item: film, phase: 'done', list: [], on: false })).toMatchObject({ status: { text: PICK_TEXT.off }, search: { disabled: true } })
+    expect(pickerModel({ kind: 'movie', item: film, phase: 'error', error: 'off' })).toMatchObject({ status: { text: 'Lookups are on again.', action: 'retry' }, search: { disabled: false } })
   })
   it('offline: says so, cannot search, can still go back to automatic', () => {
     const m = pickerModel({ kind: 'movie', item: film, offline: true, pick: 'movie:tt0000002' })

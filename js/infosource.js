@@ -76,11 +76,11 @@ export function sourceChoice (kind, item) {
 /**
  * The line an item's page shows under its credit: where its lookup stands, and the one thing to do about it.
  * on: lookups are turned on (off: nothing is said, nothing offered). credit: the words that credit a record shown
- * (mediainfo.js aboutItem), said for a found item. canPick: the picker may be offered (matchpick.js pickerGate).
+ * (mediainfo.js aboutItem), said for a found item. Its caller offers the line only where the picker may be (matchpick.js pickerGate).
  * -> null | { text, action: 'again' | 'edit' | null, label (the again button's words), toggle: null | { text, label, to },
  *    pick: null | { label, picked } }   pick: "pick a match", or for a work picked by hand "change" (and back to automatic)
  */
-export function lookupModel (kind, item, state, { on = true, credit = '', canPick = true } = {}) {
+export function lookupModel (kind, item, state, { on = true, credit = '' } = {}) {
   if (!on || !item) return null
   const picked = validPick(kind, item.pick)
   // a picked work was asked of its own site
@@ -92,13 +92,15 @@ export function lookupModel (kind, item, state, { on = true, credit = '', canPic
     const why = whyNone(kind, item)
     if (why === 'name') { text = 'Needs a name to be looked up.'; action = 'edit' } else if (why === 'year') { text = 'Needs a year to be looked up.'; action = 'edit' }
   }
-  // complete and never asked, or asked for what it chose before anything was found: the choice is still offered
-  const c = sourceChoice(kind, item) || (state === 'own' || (state !== 'none' && USE.has(item.use)) ? { now: item.use === 'looked' ? 'looked' : 'own' } : null)
+  // complete and never asked, or asked for what it chose before anything was found: the choice is still offered. A
+  // picked work is the choice of what is looked up: until something of it was found there is nothing to choose
+  const found = state === 'found' || state === 'part' || state === 'nopic'
+  const c = sourceChoice(kind, item) || (state === 'own' || (state !== 'none' && USE.has(item.use) && (!picked || found)) ? { now: item.use === 'looked' ? 'looked' : 'own' } : null)
   const toggle = c && (c.now === 'own'
     ? { text: 'Shows its own.', label: 'use looked up', to: 'looked' }
     : { text: 'Shows what was looked up.', label: 'use its own', to: 'own' })
   // offered whatever the state, but while it is being looked up
-  const pick = canPick && state !== 'queued' && (text || toggle) ? { label: picked ? 'change' : 'pick a match', picked } : null
+  const pick = state !== 'queued' && (text || toggle) ? { label: picked ? 'change' : 'pick a match', picked } : null
   if (!text && !toggle) return null
   const label = action !== 'again' ? undefined : state === 'own' || state === 'idle' ? 'look up' : 'look up again'
   return { text, action, label, toggle: toggle || null, pick }

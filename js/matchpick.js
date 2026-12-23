@@ -98,8 +98,10 @@ export const PICK_TEXT = {
   none: site => `Nothing found at ${site}. Try another name.`,
   failed: site => `${site} did not answer.`,
   busy: site => `${site} is busy. Try again in a minute.`,
+  ready: site => `${site} may be asked again.`,
   offline: 'Offline. A match can be picked when the network is back.',
   off: 'Lookups are turned off.',
+  on: 'Lookups are on again.',
   retry: 'try again',
   cinemeta: 'ask Cinemeta',
   matched: 'Matched.',
@@ -117,10 +119,11 @@ const FIELDS = {
 /**
  * The sheet. form: the fields as they stand (pickerQuery at first); phase: 'idle' | 'asking' | 'done' | 'error';
  * list: the answers (candidates); error: 'failed' | 'down' | 'busy' | 'off'; site: who answered (or is asked);
- * until: a busy site may be asked again then; offline: no network; rec: the item's record; pick: its stored pick.
+ * until: a busy site may be asked again then; offline: no network; on: lookups are turned on; rec: the item's record;
+ * pick: its stored pick.
  * -> { heading, said, fields, search: { disabled }, status: { text, action: null | 'retry' | 'cinemeta' }, rows, note, reset }
  */
-export function pickerModel ({ kind, item, form, phase = 'idle', list = [], error = null, site, until = 0, now = 0, offline = false, rec = null, pick = null }) {
+export function pickerModel ({ kind, item, form, phase = 'idle', list = [], error = null, site, until = 0, now = 0, offline = false, on = true, rec = null, pick = null }) {
   const name = SITE_NAMES[site] || SITE_NAMES[FIRST_SITE[kind]] || ''
   const said = kind === 'album' ? [item?.title, known(item?.artist), item?.year]
     : kind === 'book' ? [item?.title, known(item?.ownFields ? item.ownFields.author : item?.author)]
@@ -129,12 +132,12 @@ export function pickerModel ({ kind, item, form, phase = 'idle', list = [], erro
   const fields = (FIELDS[kind] || []).map(([key, label]) => ({ key, label, value: String(f[key] ?? ''), numeric: key === 'year' }))
   const busy = error === 'busy' && until > now
   let text = ''; let action = null
-  if (offline) text = PICK_TEXT.offline
+  if (!on) text = PICK_TEXT.off
+  else if (offline) text = PICK_TEXT.offline
   else if (phase === 'asking') text = PICK_TEXT.asking(name)
   else if (phase === 'error') {
-    if (error === 'busy') text = PICK_TEXT.busy(name)
-    else if (error === 'off') text = PICK_TEXT.off
-    else { text = PICK_TEXT.failed(name); action = 'retry' }
+    if (busy) text = PICK_TEXT.busy(name)
+    else if (error === 'busy') { text = PICK_TEXT.ready(name); action = 'retry' } else if (error === 'off') { text = PICK_TEXT.on; action = 'retry' } else { text = PICK_TEXT.failed(name); action = 'retry' }
   } else if (phase === 'done') {
     text = list.length ? PICK_TEXT.found(list.length, name) : PICK_TEXT.none(name)
     // a show TVmaze answered: Cinemeta may know another one of that name
@@ -153,7 +156,7 @@ export function pickerModel ({ kind, item, form, phase = 'idle', list = [], erro
     heading: PICK_TEXT.heading,
     said: said.filter(Boolean).join(' · '),
     fields,
-    search: { disabled: offline || phase === 'asking' || busy || error === 'off' },
+    search: { disabled: !on || offline || phase === 'asking' || busy },
     status: { text, action },
     rows,
     note: (PICK_TEXT.sent[kind] || PICK_TEXT.sent.movie)(name),

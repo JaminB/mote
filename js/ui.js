@@ -106,6 +106,8 @@ export function modal (...content) {
   const title = dlg.querySelector('h1, h2, h3')
   if (title) { if (!title.id) title.id = 'dlg-title-' + (++dlgSeq); dlg.setAttribute('aria-labelledby', title.id) }
   m.untrap?.()
+  // a dialog's own clean-up ('closed'), whether it is closed or another takes its place
+  m.firstElementChild?.dispatchEvent(new Event('closed'))
   m.replaceChildren(dlg)
   m.untrap = trapFocus(dlg)
   let open = true
@@ -113,6 +115,7 @@ export function modal (...content) {
     if (!open) return
     open = false
     m.untrap?.(); m.untrap = null
+    dlg.dispatchEvent(new Event('closed'))
     m.hidden = true; m.replaceChildren()
     const th = document.getElementById('theater')
     const alive = !!opener && opener !== document.body && document.contains(opener)

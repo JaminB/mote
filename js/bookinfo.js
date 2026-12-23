@@ -263,7 +263,11 @@ export function createBookInfo ({ get, cover = async () => null, store = null, e
   const triedKey = (id, pick) => pick ? id + '|' + pick : id
   let asked = false // want() was called: before that, a book not known yet is about to be asked
   const asking = new Map() // id -> its entry, while it is being asked
-  let running = null; let failures = 0; let done = 0; let appleAt = -Infinity; let pickAt = -Infinity
+  let running = null; let failures = 0; let done = 0; let appleAt = -Infinity
+  // Open Library's clock, shared by the queue and the picker: its last request, and the end of its wait after a "too many
+  // requests" told to either
+  let olAt = -Infinity; let olBusyUntil = -Infinity
+  const isOL = url => url.startsWith(OL)
 
   // the record of a book, only when it answers the same pick (none: the automatic lookup)
   const mine = (id, pick) => { const r = records.get(id); return r && (r.pk || null) === (pick || null) ? r : null }
@@ -273,8 +277,12 @@ export function createBookInfo ({ get, cover = async () => null, store = null, e
   const allowed = () => { if (!enabled()) throw Object.assign(new Error('turned off'), { off: true }) }
   async function ask (url) {
     allowed()
+    if (isOL(url)) olAt = now()
     const r = await get(url)
-    if (r.status === 429 || r.status === 403 || r.status === 503) throw Object.assign(new Error('busy'), { busy: true })
+    if (r.status === 429 || r.status === 403 || r.status === 503) {
+      if (isOL(url)) olBusyUntil = now() + limits.busyMs
+      throw Object.assign(new Error('busy'), { busy: true })
+    }
     if (r.status === 404) return null
     if (r.status !== 200) throw new Error('answered ' + r.status)
     return r.json
@@ -327,8 +335,16 @@ export function createBookInfo ({ get, cover = async () => null, store = null, e
       const entry = capped ? [...pending].find(([, b]) => b.force) : pending.entries().next().value
       if (!entry) break
       const [id, b] = entry
+      if (!b.force && !b.pic && fresh(id, b.pick)) { pending.delete(id); continue }
+      // a gap after Open Library's last request, the picker's too, and the end of a wait it was told
+      const wait = Math.max(olAt + limits.gapMs, olBusyUntil) - now()
+      if (wait > 0) {
+        await sleep(wait)
+        // the wait is over even if the clock says otherwise (none in a test)
+        if (olBusyUntil <= now() + wait) olBusyUntil = -Infinity
+        if (!enabled()) break
+      }
       pending.delete(id)
-      if (!b.force && !b.pic && fresh(id, b.pick)) continue
       const count = b.force ? 0 : 1
       done += count
       asking.set(id, b)
@@ -348,9 +364,8 @@ export function createBookInfo ({ get, cover = async () => null, store = null, e
       } catch (err) {
         if (err.off) { done -= count; pending.set(id, b); break }
         failures++
-        if (err.busy) { done -= count; pending.set(id, b); asking.delete(id); await sleep(limits.busyMs) } else { tried.add(triedKey(id, b.pick)); onSettle(id) } // next visit
+        if (err.busy) { done -= count; pending.set(id, b); asking.delete(id); olBusyUntil = Math.max(olBusyUntil, now() + limits.busyMs) } else { tried.add(triedKey(id, b.pick)); onSettle(id) } // next visit
       } finally { asking.delete(id) }
-      if (pending.size) await sleep(limits.gapMs)
     }
     // the site down: what the user asked for again stays waiting no longer, it could not be asked (a press tries again)
     if (failures >= limits.failures) {
@@ -395,24 +410,29 @@ export function createBookInfo ({ get, cover = async () => null, store = null, e
     get: (id, pick) => { const r = mine(id, validPick('book', pick) ? pick : null); return r && !r.miss ? r : null },
     /**
      * The picker's works for what the user typed (q.title, q.author; matchpick.js cleanQuery): one search at Open
-     * Library, at least gapMs after the picker's last one. A failure counts toward the site's (three leave it for the
-     * visit); retry forgets them first. A "too many requests" is said, not slept through.
+     * Library, at least gapMs after its last request (the queue's or the picker's). A failure counts toward the site's
+     * (three leave it for the visit); retry forgets them first. A "too many requests", told to the queue or the picker,
+     * is said, not slept through.
      * -> { list, error?: 'off' | 'down' | 'busy' | 'failed', until? }
      */
     async candidates (q, { retry = false } = {}) {
       if (!enabled()) return { list: [], error: 'off' }
       if (retry) failures = 0
       if (failures >= limits.failures) return { list: [], error: 'down' }
-      const wait = pickAt + limits.gapMs - now()
+      const busy = () => olBusyUntil > now() ? { list: [], error: 'busy', until: olBusyUntil } : null
+      if (busy()) return busy()
+      const wait = olAt + limits.gapMs - now()
       if (wait > 0) await sleep(wait)
-      pickAt = now()
+      // told to wait meanwhile
+      if (busy()) return busy()
+      olAt = now() // its place is taken now: a queue waking meanwhile waits a gap after it
       try {
         const json = await ask(searchUrl({ title: q?.title, author: q?.author }))
         failures = 0
         return { list: listWorks(json, limits.candidates || INFO_LIMITS.candidates) }
       } catch (err) {
         if (err.off) return { list: [], error: 'off' }
-        if (err.busy) return { list: [], error: 'busy', until: now() + limits.busyMs }
+        if (err.busy) return { list: [], error: 'busy', until: olBusyUntil }
         failures++
         return { list: [], error: 'failed' }
       }

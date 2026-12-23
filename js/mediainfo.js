@@ -366,7 +366,8 @@ function listOf (items, one, max = MEDIA_LIMITS.candidates) {
   for (const x of items) {
     if (out.length >= max) break
     const c = one(x)
-    if (!c?.title || seen.has(c.pick)) continue
+    // an id longer than a pick may be could be listed and pressed, then stored as nothing
+    if (!c?.title || !anyPick(c.pick) || seen.has(c.pick)) continue
     seen.add(c.pick)
     for (const k of Object.keys(c)) if (c[k] === undefined || c[k] === '') delete c[k]
     out.push(c)
@@ -514,8 +515,9 @@ export function createMediaInfo ({ get, art = async () => null, store = null, en
 
   const fresh = (key, k) => { const r = records.get(key); return !!r && r.k === k && !(now() - r.at > keepFor(r)) }
   const down = host => (fails.get(host) || 0) >= limits.failures
-  // the host an item asks next: a show TVmaze answered waits only for Cinemeta
-  const nextHost = p => p.kind === 'show' && p.t !== undefined ? CINEMETA : SEARCH_HOST[p.kind]
+  // the host an item asks next: the one that last told it to wait (p.wait), else a show TVmaze answered (p.t) or one
+  // picked at Cinemeta waits only for Cinemeta, else its kind's
+  const nextHost = p => p.wait || (p.kind === 'show' && (p.t !== undefined || p.pick?.startsWith('show:tt')) ? CINEMETA : SEARCH_HOST[p.kind])
   // Asked again before every request: turning it off counts from that moment, not from the next item.
   const allowed = () => { if (!enabled()) throw Object.assign(new Error('turned off'), { off: true }) }
   // each host on its own clock: an album asked between two films does not hurry Apple. Two callers of one host (the
@@ -542,9 +544,15 @@ export function createMediaInfo ({ get, art = async () => null, store = null, en
     if (down(host)) throw Object.assign(new Error('down'), { down: true, host })
     if (busyUntil.get(host) > now()) throw Object.assign(new Error('busy'), { busy: true, host })
     await pace(host)
+    // told to wait while this one waited its turn: not asked inside that wait
+    if (busyUntil.get(host) > now()) throw Object.assign(new Error('busy'), { busy: true, host })
     let r
     try { r = await get(url) } catch (err) { throw Object.assign(err instanceof Error ? err : new Error(String(err)), { host }) }
-    if (r.status === 429 || r.status === 403 || r.status === 503) throw Object.assign(new Error('busy'), { busy: true, host, fresh: true })
+    if (r.status === 429 || r.status === 403 || r.status === 503) {
+      // at once, so a caller waiting its turn at this host sees it
+      busyUntil.set(host, now() + limits.busyMs)
+      throw Object.assign(new Error('busy'), { busy: true, host, fresh: true })
+    }
     if (r.status !== 200 && r.status !== 404) throw Object.assign(new Error('answered ' + r.status), { host })
     fails.set(host, 0)
     return r.status === 404 ? null : r.json
@@ -599,9 +607,11 @@ export function createMediaInfo ({ get, art = async () => null, store = null, en
     const stamp = (f, from) => f && { ...f, from, id: p.pick }
     if (p.kind === 'album') return stamp(readAlbum(await ask(appleLookupUrl(id)), id), 'apple')
     if (p.pick.startsWith('show:tm')) {
-      const t = readTvmazeShow(await ask(tvmazeShowUrl(id)), id)
+      // TVmaze's answer kept while Cinemeta waits (p.t): not asked of TVmaze again
+      const t = p.t !== undefined ? p.t : readTvmazeShow(await ask(tvmazeShowUrl(id)), id)
       if (!t || t.art) return stamp(t, 'tvmaze')
       // TVmaze has no picture of it: Cinemeta's poster, asked for by the picked show's own name
+      p.t = t
       return { ...await showPoster(t, { ...p, q: { title: t.title, year: t.year } }), id: p.pick }
     }
     return stamp(readCinemetaMeta(await ask(cinemetaMetaUrl(p.kind, id)), p.kind, id), 'cinemeta')
@@ -648,6 +658,7 @@ export function createMediaInfo ({ get, art = async () => null, store = null, en
       if (!entry) break
       const [key, p] = entry
       pending.delete(key)
+      delete p.wait
       if (!p.force && !p.pic && fresh(key, p.k)) continue
       const count = p.force ? 0 : 1
       done += count
@@ -665,8 +676,10 @@ export function createMediaInfo ({ get, art = async () => null, store = null, en
         done -= count
         if (err.off) { pending.set(key, p); break }
         if (err.busy || err.down) {
-          if (err.fresh) busyUntil.set(err.host, now() + limits.busyMs)
-          pending.set(key, p) // after the others: they may need another host
+          // after the others: they may need another host. It waits for the host that said so, whatever it asks next
+          // (never taken again at once while that host waits: the queue would spin)
+          if (err.host) p.wait = err.host
+          pending.set(key, p)
           continue
         }
         done += count
@@ -730,10 +743,7 @@ export function createMediaInfo ({ get, art = async () => null, store = null, en
     } catch (err) {
       if (err.off) return { list: [], site, error: 'off' }
       if (err.down) return { list: [], site, error: 'down' }
-      if (err.busy) {
-        if (err.fresh) busyUntil.set(host, now() + limits.busyMs)
-        return { list: [], site, error: 'busy', until: busyUntil.get(host) }
-      }
+      if (err.busy) return { list: [], site, error: 'busy', until: busyUntil.get(host) }
       fails.set(host, (fails.get(host) || 0) + 1)
       return { list: [], site, error: 'failed' }
     }
@@ -782,8 +792,13 @@ export function createMediaInfo ({ get, art = async () => null, store = null, en
         const pic = fresh(key, k) && needsPicture(kind, it)
         // a picture now wanted is asked for though the item was asked about this visit
         const queued = pending.get(key)
-        // waiting already: it keeps its place and question, and fetches the picture its user now wants
-        if (queued) { if (!queued.bare && entryOf(kind, it, false).bare) queued.bare = true; continue }
+        // waiting already: it keeps its place and fetches the picture its user now wants; a question changed meanwhile
+        // (a pick made, by sync or here) is what it asks
+        if (queued) {
+          if (!queued.force && queued.k !== k) { pending.set(key, { ...entryOf(kind, it, false), ...(queued.pic ? { pic: true } : {}) }); continue }
+          if (!queued.bare && entryOf(kind, it, false).bare) queued.bare = true
+          continue
+        }
         if ((tried.has(key + '|' + k) && !pic) || (fresh(key, k) && !pic) || !wantsMedia(kind, it)) continue
         pending.set(key, { ...entryOf(kind, it, false), ...(pic ? { pic: true } : {}) })
       }

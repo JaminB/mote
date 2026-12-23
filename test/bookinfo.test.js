@@ -691,5 +691,40 @@ describe('book info: picked by hand (matchpick.js)', () => {
       expect(await make({ get: off, enabled: () => ++calls === 1 }).candidates({ title: 'x' })).toEqual({ list: [], error: 'off' })
       expect(off).not.toHaveBeenCalled()
     })
+    it('shares Open Library\'s clock and its wait with the queue', async () => {
+      let t = 1e12
+      const at = []
+      const real = site()
+      const get = vi.fn(async url => { if (url.includes('openlibrary.org')) at.push(t); return real(url) })
+      const info = make({ get, now: () => t, sleep: async ms => { t += ms } })
+      // the queue asks a book; a search right after it waits a gap from the queue's last request
+      await info.want([book('a')])
+      await info.candidates({ title: 'x' })
+      for (let n = 1; n < at.length - 1; n++) expect(at[n + 1] - at[n]).toBeGreaterThanOrEqual(0)
+      expect(at.at(-1) - at.at(-2)).toBeGreaterThanOrEqual(INFO_LIMITS.gapMs)
+      // a "too many requests" the queue was told: the picker says so, asks nothing
+      let release
+      const gate = new Promise(resolve => { release = resolve })
+      let once = true
+      const told = vi.fn(async url => { if (once && url.includes('openlibrary.org')) { once = false; return { status: 429, json: null } } return real(url) })
+      // the queue sleeps through its wait until let go
+      const q = make({ get: told, now: () => t, sleep: ms => ms >= INFO_LIMITS.busyMs ? gate : Promise.resolve() })
+      const waiting = q.want([book('b')])
+      await new Promise(resolve => setTimeout(resolve, 0))
+      expect(told).toHaveBeenCalledTimes(1)
+      expect(await q.candidates({ title: 'x' })).toEqual({ list: [], error: 'busy', until: t + INFO_LIMITS.busyMs })
+      expect(told).toHaveBeenCalledTimes(1)
+      release()
+      await waiting
+      expect(q.get('b')).toMatchObject({ from: 'openlibrary' })
+      // one the picker was told: the queue waits it out before asking
+      let u = 5e12
+      const first = []
+      const one = vi.fn(async url => { first.push(u); return first.length === 1 ? { status: 429, json: null } : real(url) })
+      const p = make({ get: one, now: () => u, sleep: async ms => { u += ms } })
+      expect(await p.candidates({ title: 'x' })).toMatchObject({ error: 'busy' })
+      await p.want([book('c')])
+      expect(first[1] - first[0]).toBeGreaterThanOrEqual(INFO_LIMITS.busyMs)
+    })
   })
 })
