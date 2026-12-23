@@ -278,7 +278,8 @@ export function createBookInfo ({ get, cover = async () => null, store = null, e
   let running = null; let failures = 0; let done = 0; let appleAt = -Infinity
   // Open Library's clock, shared by the queue and the picker: its last request, and the end of its wait after a "too many
   // requests" told to either
-  let olAt = -Infinity; let olBusyUntil = -Infinity
+  // olSeq counts its requests: one that waited sees whether another asked meanwhile (and waits a gap after that one)
+  let olAt = -Infinity; let olBusyUntil = -Infinity; let olSeq = 0
   const isOL = url => url.startsWith(OL)
 
   // the record of a book, only when it answers the same pick (none: the automatic lookup)
@@ -289,7 +290,7 @@ export function createBookInfo ({ get, cover = async () => null, store = null, e
   const allowed = () => { if (!enabled()) throw Object.assign(new Error('turned off'), { off: true }) }
   async function ask (url) {
     allowed()
-    if (isOL(url)) olAt = now()
+    if (isOL(url)) { olAt = now(); olSeq++ }
     const r = await get(url)
     if (r.status === 429 || r.status === 403 || r.status === 503) {
       if (isOL(url)) olBusyUntil = now() + limits.busyMs
@@ -310,7 +311,7 @@ export function createBookInfo ({ get, cover = async () => null, store = null, e
 
   async function lookup (b, was) {
     // its cover alone, now wanted (needsCover), its record fresh
-    if (b.pic && !b.force && was?.cover && !was.miss) {
+    if (b.pic && !b.force && was?.cover && !was.miss && (was.pk || null) === (b.pick || null)) {
       const rec = { ...was, at: now() }
       delete rec.part; delete rec.th
       return withCover(rec)
@@ -349,12 +350,14 @@ export function createBookInfo ({ get, cover = async () => null, store = null, e
       const [id, b] = entry
       if (!b.force && !b.pic && fresh(id, b.pick)) { pending.delete(id); continue }
       // a gap after Open Library's last request, the picker's too, and the end of a wait it was told
+      const seen = olSeq
       const wait = Math.max(olAt + limits.gapMs, olBusyUntil) - now()
       if (wait > 0) {
         await sleep(wait)
         // the wait is over even if the clock says otherwise (none in a test)
         if (olBusyUntil <= now() + wait) olBusyUntil = -Infinity
         if (!enabled()) break
+        if (olSeq !== seen) continue // the picker asked meanwhile: a gap after that one
       }
       pending.delete(id)
       const count = b.force ? 0 : 1
@@ -369,6 +372,8 @@ export function createBookInfo ({ get, cover = async () => null, store = null, e
         if (b.bare && !rec.th && same && was.th && was.cover === rec.cover) rec.th = was.th // the cover's site is down today
         failures = 0
         tried.add(triedKey(id, b.pick))
+        // one record a book: the question it replaces was not answered for good (back to it, it is asked again)
+        if (was && (was.pk || null) !== (rec.pk || null)) tried.delete(triedKey(id, was.pk))
         records.set(id, rec)
         try { await store?.put(id, rec) } catch { /* storage full: known for this visit */ }
         if (!rec.miss) onChange(id)
@@ -432,12 +437,15 @@ export function createBookInfo ({ get, cover = async () => null, store = null, e
       if (retry) failures = 0
       if (failures >= limits.failures) return { list: [], error: 'down' }
       const busy = () => olBusyUntil > now() ? { list: [], error: 'busy', until: olBusyUntil } : null
-      if (busy()) return busy()
-      const wait = olAt + limits.gapMs - now()
-      if (wait > 0) await sleep(wait)
-      // told to wait meanwhile
-      if (busy()) return busy()
-      olAt = now() // its place is taken now: a queue waking meanwhile waits a gap after it
+      // a gap after Open Library's last request; again after one the queue made meanwhile; told to wait, said
+      for (;;) {
+        if (busy()) return busy()
+        const seen = olSeq
+        const wait = olAt + limits.gapMs - now()
+        if (wait <= 0) break
+        await sleep(wait)
+        if (olSeq === seen) { if (busy()) return busy(); break }
+      }
       try {
         const json = await ask(pickerUrl({ title: q?.title, author: q?.author }))
         failures = 0
@@ -457,8 +465,12 @@ export function createBookInfo ({ get, cover = async () => null, store = null, e
         const pic = fresh(b.id, pick) && needsCover(b)
         const queued = pending.get(b.id)
         // waiting already: it keeps its place and question, and fetches the cover its user now wants; a pick made
-        // meanwhile is what it asks
-        if (queued) { if (!queued.bare && entryOf(b, unknownAuthor, false).bare) queued.bare = true; if (pick) queued.pick = pick; else delete queued.pick; continue }
+        // meanwhile (here or by sync) is what it asks, afresh (a cover alone was for the other question)
+        if (queued) {
+          if ((queued.pick || null) !== pick) pending.set(b.id, { ...entryOf(b, unknownAuthor, !!queued.force), ...(pic ? { pic: true } : {}) })
+          else if (!queued.bare && entryOf(b, unknownAuthor, false).bare) queued.bare = true
+          continue
+        }
         if ((tried.has(triedKey(b.id, pick)) && !pic) || (fresh(b.id, pick) && !pic) || !wantsInfo(b, unknownAuthor)) continue
         pending.set(b.id, { ...entryOf(b, unknownAuthor, false), ...(pic ? { pic: true } : {}) })
       }

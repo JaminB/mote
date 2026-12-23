@@ -668,6 +668,8 @@ export function createMediaInfo ({ get, art = async () => null, store = null, en
         const rec = recordOf(await lookup(p, was))
         if (p.bare && !rec.th && was?.th && was.k === rec.k) rec.th = was.th // the picture's host is down today
         tried.add(key + '|' + p.k)
+        // one record an item: the question it replaces was not answered for good (back to it, it is asked again)
+        if (was && was.k !== rec.k) tried.delete(key + '|' + was.k)
         records.set(key, rec)
         try { await store?.put(key, rec) } catch { /* storage full: known for this visit */ }
         if (!rec.miss) onChange(p.kind, p.id)

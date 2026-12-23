@@ -1527,6 +1527,17 @@ describe('media info: picked by hand (matchpick.js)', () => {
       await q
       expect(mi.get('movie', movie('m'))).toMatchObject({ title: 'First Light' })
     })
+    it('back to automatic from another tab (a want, no press) asks the automatic question again', async () => {
+      const get = sites()
+      const mi = createMediaInfo({ get, sleep: async () => {}, now: () => T })
+      await mi.want('movie', [movie('m')])
+      await mi.want('movie', [movie('m', { pick: 'movie:tt0000002' })])
+      expect(mi.get('movie', movie('m', { pick: 'movie:tt0000002' }))).toMatchObject({ id: 'movie:tt0000002' })
+      const n = get.mock.calls.length
+      await mi.want('movie', [movie('m')]) // the pick cleared by sync
+      expect(get.mock.calls.length).toBe(n + 1)
+      expect(mi.get('movie', movie('m'))).toMatchObject({ id: 'movie:tt0000001' })
+    })
     it('a pick that arrives (by sync) for an item waiting in the queue is what it asks', async () => {
       let release
       const gate = new Promise(resolve => { release = resolve })

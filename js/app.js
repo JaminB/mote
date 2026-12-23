@@ -4405,6 +4405,8 @@ function openPicker (kind, item, then = null) {
 
   function draw () {
     if (!dlg.isConnected) return
+    // a row or a status button drawn again keeps the focus it had (the network's events redraw the sheet)
+    const had = dlg.contains(document.activeElement) ? document.activeElement : null
     const gate = pickerGate({ on: !!lookupOf(kind), online: navigator.onLine, here: true, scope: false })
     const m = pickerModel({ kind, item, form: st.form, phase: st.phase, list: st.list, error: st.error, site: st.site, until: st.until, now: Date.now(), offline: gate === 'offline', on: gate !== 'off', rec, pick: item.pick })
     go.disabled = m.search.disabled || !cleanQuery(kind, st.form)
@@ -4422,6 +4424,7 @@ function openPicker (kind, item, then = null) {
     rows.hidden = !m.rows.length
     note.textContent = m.note
     reset.hidden = !m.reset
+    if (had && !had.isConnected) ((had.dataset.k && dlg.querySelector(`[data-k="${CSS.escape(had.dataset.k)}"]`)) || inputs[0]?.querySelector('input'))?.focus({ preventScroll: true })
   }
   async function search (opts = {}) {
     const q = cleanQuery(kind, st.form)

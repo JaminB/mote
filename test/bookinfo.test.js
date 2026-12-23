@@ -663,6 +663,34 @@ describe('book info: picked by hand (matchpick.js)', () => {
     expect(info.get('a', 'book:OL9W')).toMatchObject({ title: 'A Field Guide' })
   })
 
+  it('a pick that arrives for a book queued for its cover alone asks for the picked work', async () => {
+    let release
+    const gate = new Promise(resolve => { release = resolve })
+    const real = site()
+    const get = vi.fn(async url => { await gate; return real(url) })
+    const store = memory([['b', { v: 1, at: 1e12, title: 'The Long Field', cover: 7, from: 'openlibrary' }]])
+    const info = make({ get, store })
+    await info.load()
+    const looked = book('b', { use: 'looked', info: { cover: 7 } })
+    const first = info.want([book('x', { title: 'Other' }), looked])
+    info.want([{ ...looked, pick: 'book:OL9W' }])
+    release()
+    await first
+    expect(get.mock.calls.map(c => c[0])).toContain(pickedUrl('book:OL9W'))
+    expect(info.get('b', 'book:OL9W')).toMatchObject({ title: 'A Field Guide', pk: 'book:OL9W' })
+  })
+  it('back to automatic from another tab (a want, no press) asks the automatic question again', async () => {
+    const get = site()
+    const info = make({ get })
+    await info.want([book('a')])
+    await info.want([book('a', { pick: 'book:OL9W' })])
+    expect(info.get('a', 'book:OL9W')).toMatchObject({ pk: 'book:OL9W' })
+    const n = get.mock.calls.length
+    await info.want([book('a')]) // the pick cleared by sync
+    expect(get.mock.calls.length).toBeGreaterThan(n)
+    expect(info.get('a')).toMatchObject({ title: 'The Long Field' })
+  })
+
   describe('the picker\'s search', () => {
     it('the picker searches everything (q), the title and author typed and nothing else', () => {
       expect(pickerUrl({ title: 'Grey Lands', author: 'Bea Moor' })).toBe('https://openlibrary.org/search.json?q=Grey%20Lands%20Bea%20Moor&limit=10&fields=key%2Ctitle%2Csubtitle%2Cauthor_name%2Cfirst_publish_year%2Ccover_i%2Cedition_count')
@@ -744,6 +772,22 @@ describe('book info: picked by hand (matchpick.js)', () => {
       expect(await p.candidates({ title: 'x' })).toMatchObject({ error: 'busy' })
       await p.want([book('c')])
       expect(first[1] - first[0]).toBeGreaterThanOrEqual(INFO_LIMITS.busyMs)
+    })
+    it('the queue and the picker waking at the same moment do not both ask: one waits a gap more', async () => {
+      // a clock that moves to the end of each sleep, sleeps running side by side as real ones do
+      let t = 1e12
+      const sleep = ms => { const end = t + ms; return new Promise(resolve => setTimeout(() => { t = Math.max(t, end); resolve() }, 0)) }
+      const at = []
+      const real = site()
+      const get = vi.fn(async url => { if (url.startsWith('https://openlibrary.org/')) at.push({ t, picker: url.includes('q=') }); return real(url) })
+      const info = make({ get, now: () => t, sleep })
+      const q = info.want([book('a'), book('b', { title: 'Second' })])
+      await new Promise(resolve => setTimeout(resolve, 0)) // the first book asked; the queue waits its gap
+      const c = info.candidates({ title: 'x' })
+      await Promise.all([q, c])
+      const mine = at.filter(x => x.picker)
+      expect(mine).toHaveLength(1)
+      for (const x of at.filter(x => !x.picker)) expect(Math.abs(x.t - mine[0].t)).toBeGreaterThanOrEqual(INFO_LIMITS.gapMs)
     })
   })
 })
