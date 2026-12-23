@@ -82,7 +82,9 @@ export function mediaParts (s) {
 export function mediaFit (wanted, found) {
   const a = mediaParts(spelled(wanted)); const b = mediaParts(spelled(found))
   if (!a.main || !b.main) return 0
-  if ((a.main === b.main && a.sub === b.sub) || wholeKey(wanted) === wholeKey(found)) return 3
+  // a title all in brackets has no whole key: "(North)" is not "(South)"
+  const w = wholeKey(wanted)
+  if ((a.main === b.main && a.sub === b.sub) || (w && w === wholeKey(found))) return 3
   if (a.sub && a.sub === b.main && !b.sub) return 2
   return a.main === b.main && !(a.sub && b.sub) ? 1 : 0
 }

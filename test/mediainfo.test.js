@@ -176,6 +176,9 @@ describe('media info: titles read from file names', () => {
     expect(mediaFit('300 Rise of Quill', 'Rise of Quill')).toBe(0)
     expect(mediaFit('Night Harbor Return', 'Night Harbor')).toBe(0)
     expect(mediaFit('Night Harbor Return', 'Night Harbor: Returns')).toBe(0)
+    // a title all in brackets has no whole key: two of them are not each other, the same one still is
+    expect(mediaFit('(North)', '(South)')).toBe(0)
+    expect(mediaFit('[Night Harbor]', '[Night Harbor]')).toBe(3)
   })
   it('films: Cinemeta\'s film with a colon is the file\'s film without one', () => {
     const json = metas(meta('tt0000001', 'Night Harbor: Return', '2019'), meta('tt0000002', 'Riffs: Night Harbor: Return', '2020'), meta('tt0000003', 'Night Harbor: Return LIVE Premiere', '2019'))

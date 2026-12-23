@@ -76,7 +76,9 @@ export const wholeKey = (s, lead) => slug((lead ? spelled(s).replace(LEAD, '') :
 export function titleFit (wanted, found) {
   const a = titleParts(spelled(wanted)); const b = titleParts(spelled(found))
   if (!a.main || !b.main) return 0
-  if ((a.main === b.main && a.sub === b.sub) || wholeKey(wanted, true) === wholeKey(found, true)) return 3
+  // a title all in brackets has no whole key: "(North)" is not "(South)"
+  const w = wholeKey(wanted, true)
+  if ((a.main === b.main && a.sub === b.sub) || (w && w === wholeKey(found, true))) return 3
   if (a.sub && a.sub === b.main && !b.sub) return 2
   return a.main === b.main && !(a.sub && b.sub) ? 1 : 0
 }

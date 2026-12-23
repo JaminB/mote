@@ -58,6 +58,9 @@ describe('book info: Open Library', () => {
     expect(key('The Sailors Daughter', vol(4, "The Sailor's Daughter", 5))).toBe('/works/OL4W')
     expect(key('Salt Roads, Book Two', vol(5, 'Salt Roads: Book Two', 5))).toBe('/works/OL5W')
     expect(key('Salt Roads Part 2', vol(6, 'Salt Roads, Part Two', 5))).toBe('/works/OL6W')
+    // a title all in brackets has no whole key: two of them are not each other, the same one still is
+    expect(key('(North)', vol(7, '(South)', 5))).toBeUndefined()
+    expect(key('(North)', vol(8, '(North)', 5))).toBe('/works/OL8W')
     // without an author a namesake of another writer is still a doubt
     expect(pickWork({ docs: [doc('Salt Roads: Return', 'Ada Wren'), doc('Salt Roads Return', 'Someone Else', { key: '/works/OL9W', edition_count: 40 })] }, { title: 'Salt Roads Return', author: '' })).toBeNull()
   })
