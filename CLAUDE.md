@@ -510,7 +510,13 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   "X and Other Stories". Where an answer holds two titles that differ only by the separator, the one spelled as the item
   is goes first (`splitAlike`), unless its year rules it out. An item with a subtitle is not in doubt beside a work named
   only by its main part ("Night Harbor: Return" beside "Night Harbor"), with or without its separator. Misses stored before this matching (`miss: 1`) are asked again once (`MISS_GEN` in
-  `bookinfo.js`, films, shows, albums and books); found records stay. A film's or a show's leading number
+  `bookinfo.js`, films, shows, albums and books); found records stay. A book's title (books only, at Open Library and Apple)
+  also matches one that lacks or adds small words (the, a, an, of, and, &, in, on, at, to, for) when its author agrees by
+  `samePerson` ("The Lantern of Salt" is "The Lantern of the Salt" by the same writer; `bookFit`, `looseKey`): it ranks
+  below the whole title, every other word must be there in order ("Drawing of Three" is not "Drawing of the Three Kings"),
+  a title of small words only never matches loosely, and without the author it matches as before. Books' misses carry
+  their own generation (`BOOK_MISS_GEN`, 3): a book's miss stored before this (`miss: 2`) is asked again once, a picked
+  work's is not (it is asked by its key, never by title), and films', shows' and albums' stay. A film's or a show's leading number
   is part of its title (`mediaFit`; a book's "03 - " is a shelf place, so books keep `titleFit`). A wrong poster is still possible when
   an unrelated film or show has the same name and year; **edit** changes the title and so the question, and the old record
   is no longer used. TVmaze's summaries are HTML: reduced to plain text and drawn as text. Run in headless Chrome with
