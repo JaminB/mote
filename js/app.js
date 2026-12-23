@@ -351,7 +351,8 @@ function confirmBox (title, body, buttons) {
     h('div', { class: 'foot' }, h('span', {}),
       h('span', { class: 'acts' },
         h('button', { class: 'btn sm sec', type: 'button', onclick: () => close() }, 'cancel'),
-        ...buttons.map(b => h('button', { class: 'btn sm' + (b.danger ? ' danger' : b.quiet ? ' sec' : ''), type: 'button', onclick: () => { close(); b.run() } }, b.label)))))
+        // padNo: a choice only someone at this device makes (a remote is refused it, pad-tv.js)
+        ...buttons.map(b => h('button', { class: 'btn sm' + (b.danger ? ' danger' : b.quiet ? ' sec' : ''), type: 'button', data: b.padNo ? { pad: 'no' } : null, onclick: () => { close(); b.run() } }, b.label)))))
 }
 
 // "drop cached data": the cache only. The library entry, the magnet and kept files stay.
@@ -1332,7 +1333,7 @@ function homeView (c, items) {
   const welcome = () => [h('section', { class: 'welcome' }, openForm(), quiet,
     h('p', { class: 'hint' }, 'Drop a .torrent anywhere · ',
       h('button', { class: 'link', type: 'button', onclick: chooseFile }, 'choose file'), ' · ',
-      h('button', { class: 'link', type: 'button', onclick: () => openMagnet(DEMO) }, 'load sample (Sintel)'), ' · ',
+      h('button', { class: 'link', type: 'button', data: { pad: 'no' }, onclick: () => openMagnet(DEMO) }, 'load sample (Sintel)'), ' · ',
       h('a', { class: 'link', href: href.backup() }, 'import a library')))]
   if (!items.length && !merged().remote.size) return welcome()
   // continue and recently played: the library's own (the next episode is never one only another bridge has),
@@ -5715,12 +5716,12 @@ function askJoin (j) {
     confirmBox(BTEXT.connectAsk, [h('p', { class: 'mono' }, addr), h('p', {}, BTEXT.needsBridge)], [{ ...copy, quiet: true }, { label: 'get the bridge', run: () => bridgeHelp() }])
     return
   }
-  const name = h('input', { id: 'join-name', type: 'text', placeholder: BTEXT.namePlaceholder, maxlength: MAX_NAME, autocomplete: 'off', spellcheck: 'false' })
+  const name = h('input', { id: 'join-name', type: 'text', placeholder: BTEXT.namePlaceholder, maxlength: MAX_NAME, autocomplete: 'off', spellcheck: 'false', data: { pad: 'no' } })
   confirmBox(BTEXT.connectAsk, [
     h('p', { class: 'mono' }, joinAddrs(j).flatMap((t, i) => i ? [h('br'), t] : [t])),
     h('p', {}, BTEXT.connectBody),
     h('label', { class: 'field', for: 'join-name' }, 'name ', name)
-  ], [{ label: 'connect', run: () => doJoin(j, cleanName(name.value)) }])
+  ], [{ label: 'connect', padNo: true, run: () => doJoin(j, cleanName(name.value)) }])
   name.focus()
 }
 
@@ -5930,7 +5931,8 @@ function drawAsk () {
   had?.remove()
   if (!p) { if (fk) ($('#modal .dlg') || (theater.hidden ? view : theater)).focus({ preventScroll: true }); return }
   const say = (allow, block) => () => answerAsk(p, allow, block)
-  askbar.append(h('div', { class: 'askcard', role: 'group', 'aria-label': NTEXT.region },
+  // data-pad="no": letting another bridge in is the owner's own press, never a remote's
+  askbar.append(h('div', { class: 'askcard', role: 'group', 'aria-label': NTEXT.region, data: { pad: 'no' } },
     h('p', { class: 'askt' }, p.title, p.count && h('span', { class: 'askn' }, p.count)),
     h('p', { class: 'askc' }, h('span', { class: 'askcode' }, p.code), h('span', {}, h('span', { class: 'mono addr' }, p.ip), h('br'), p.check)),
     p.clash && h('p', { class: 'notice' }, p.clash),
