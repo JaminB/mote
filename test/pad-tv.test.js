@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
-import { padAction, padMayPress, padMayType, fieldKind, nextVolume, seekTarget, playState, stateChanged, padLine, ago, PAD_TEXT, REFUSED_VIEWS } from '../js/pad-tv.js'
+import { padAction, padMayPress, padMayType, padMaySubmit, opensLink, padBack, navDepth, stampNav, fieldKind, nextVolume, seekTarget, playState, stateChanged, padLine, ago, PAD_TEXT, REFUSED_VIEWS } from '../js/pad-tv.js'
 import { checkPlay } from '../js/pad-wire.js'
+import { newRoom, newPad, pairLink } from '../js/pad-pair.js'
 
 describe('padAction', () => {
   it('moves focus while browsing, and presses what is focused', () => {
@@ -141,5 +142,64 @@ describe('padLine / ago', () => {
     expect(PAD_TEXT.removeAsk('Pixel')).toBe('Remove Pixel?')
     expect(PAD_TEXT.connected('Pixel')).toBe('Pixel connected')
     expect(PAD_TEXT.pairedToast('Pixel')).toBe('Pixel paired')
+  })
+})
+
+describe('a remote\'s Enter', () => {
+  const pad = newPad(); const room = newRoom()
+  it.each([
+    ['a magnet', 'magnet:?xt=urn:btih:' + 'a'.repeat(40)],
+    ['a magnet in capitals, padded', '  MAGNET:?xt=urn:btih:abc'],
+    ['a hex info-hash', 'c'.repeat(40)],
+    ['a base32 info-hash', 'abcdefghijklmnopqrstuvwxyz234567'],
+    ['a web link', 'https://example.org/x'],
+    ['a link of another scheme', 'Watch ftp://example.org/film'],
+    ['an old share link', 'https://site/#m=abc'],
+    ['a join link', '#j=10.0.0.2.8080.key'],
+    ['a bridge pairing', '#b=1234.token'],
+    ['a share code', '#' + 'A'.repeat(27)],
+    ['a remote\'s pairing code', `${room}.${pad.id}.${pad.key}`],
+    ['a remote\'s pairing link', pairLink('https://site/remote/', { room, ...pad })]
+  ])('opens %s: refused', (_, v) => {
+    expect(opensLink(v)).toBe(true)
+    expect(padMaySubmit({ view: 'search', kind: 'search', value: v, search: true })).toBe(false)
+  })
+  it.each(['night harbor', 'the 400 blows', 'c#', 'a'.repeat(39), '', null])('searches %j', v => {
+    expect(opensLink(v)).toBe(false)
+    expect(padMaySubmit({ view: 'home', kind: 'search', value: v, search: true })).toBe(true)
+  })
+  it('goes only where typing may: never in settings, the backup page, a data-pad="no" or a secret field', () => {
+    for (const view of REFUSED_VIEWS) expect(padMaySubmit({ view, kind: 'text', value: '64' })).toBe(false)
+    expect(padMaySubmit({ view: 'movies', kind: 'text', padNo: true, value: 'x' })).toBe(false)
+    expect(padMaySubmit({ view: 'movies', kind: 'secret', value: 'x' })).toBe(false)
+    expect(padMaySubmit({ view: 'movies', kind: null, value: 'x' })).toBe(false)
+    expect(padMaySubmit({ view: 'movies', kind: 'text', value: 'x' })).toBe(true)
+    expect(padMaySubmit()).toBe(false)
+  })
+  it('in the devices view, only in the search box', () => {
+    expect(padMaySubmit({ view: 'bridges', kind: 'text', value: 'Kitchen' })).toBe(false)
+    expect(padMaySubmit({ view: 'bridges', kind: 'search', value: 'harbor', search: true })).toBe(true)
+  })
+})
+
+describe('a remote\'s back', () => {
+  it('goes back only within Mote, else home, and at home nowhere', () => {
+    expect(padBack({ depth: 2, view: 'movies' })).toBe('back')
+    expect(padBack({ depth: 1, view: 'home' })).toBe('back')
+    expect(padBack({ depth: 0, view: 'movies' })).toBe('home')
+    expect(padBack({ depth: 0, view: 'home' })).toBeNull()
+    expect(padBack()).toBe('home')
+  })
+  it('reads and stamps an entry\'s depth, keeping what the entry held', () => {
+    expect(navDepth(null)).toBeNull()
+    expect(navDepth({})).toBeNull()
+    expect(navDepth({ moteN: -1 })).toBeNull()
+    expect(navDepth({ moteN: 1.5 })).toBeNull()
+    expect(navDepth('x')).toBeNull()
+    expect(navDepth({ moteN: 0 })).toBe(0)
+    expect(stampNav(null, 3)).toEqual({ moteN: 3 })
+    expect(stampNav('x', 0)).toEqual({ moteN: 0 })
+    expect(stampNav({ a: 1, moteN: 1 }, 2)).toEqual({ a: 1, moteN: 2 })
+    expect(navDepth(stampNav(null, 4))).toBe(4)
   })
 })

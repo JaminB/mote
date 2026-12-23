@@ -44,7 +44,7 @@ import {
 import { encode as encodeQr, svgPath } from './qr.js'
 import { checkHost, newHost, newPad, addPad, dropPad, sweepPads, seenPad, renamePad, pairLink, parsePair, remoteBase, roomHash, MAX_PADS, MAX_NAME as PAD_MAX_NAME } from './pad-pair.js'
 import { createPadHost } from './pad-host.js'
-import { padAction, padMayPress, padMayType, fieldKind, nextVolume, seekTarget, playState, stateChanged, padLine, PAD_TEXT, REFUSED_VIEWS, FOCUS_IDLE_MS } from './pad-tv.js'
+import { padAction, padMayPress, padMayType, padMaySubmit, padBack, navDepth, stampNav, fieldKind, nextVolume, seekTarget, playState, stateChanged, padLine, PAD_TEXT, REFUSED_VIEWS, FOCUS_IDLE_MS } from './pad-tv.js'
 import { stateMessage } from './pad-wire.js'
 import { pick } from './spatial.js'
 import {
@@ -1253,7 +1253,7 @@ function rememberOrigin () {
 }
 
 function openForm () {
-  return h('form', { class: 'omni', onsubmit: e => { e.preventDefault(); const i = e.target.q; const v = i.value; i.value = ''; openInput(v) } },
+  return h('form', { class: 'omni', data: { pad: 'no' }, onsubmit: e => { e.preventDefault(); const i = e.target.q; const v = i.value; i.value = ''; openInput(v) } },
     h('input', { name: 'q', id: 'open-q', placeholder: 'Magnet link or info-hash', 'aria-label': 'Magnet link or info-hash', autocomplete: 'off', spellcheck: 'false' }),
     h('button', { class: 'btn', type: 'submit' }, 'open'))
 }
@@ -1405,9 +1405,7 @@ qInput.addEventListener('keydown', ev => {
       openInput(/^[a-z2-7]{32}$/i.test(v) ? 'magnet:?xt=urn:btih:' + v : v)
       return
     }
-    clearTimeout(searchTimer); qInput.dispatchEvent(new Event('input')); clearTimeout(searchTimer)
-    const target = href.search(v)
-    if (location.hash !== target) location.hash = target; else showSearch(parseRoute(target))
+    searchNow(v)
   } else if (ev.key === 'Escape') {
     ev.preventDefault()
     clearTimeout(searchTimer) // a pending keystroke must not reopen the search after leaving it
@@ -1419,6 +1417,12 @@ qInput.addEventListener('keydown', ev => {
     if (first) { ev.preventDefault(); first.focus() }
   }
 })
+// Enter's search, without the magnet and info-hash shortcut (a remote's Enter in the box comes here only)
+function searchNow (v) {
+  clearTimeout(searchTimer); qInput.dispatchEvent(new Event('input')); clearTimeout(searchTimer)
+  const target = href.search(v)
+  if (location.hash !== target) location.hash = target; else showSearch(parseRoute(target))
+}
 
 function showSearch (r, { typing = false } = {}) {
   if (!typing) {
@@ -3999,10 +4003,10 @@ async function openShare (hash, idx, time = 0) {
 /* ---------------------------------------------------------------- open input */
 
 $('#btn-open').addEventListener('click', () => {
-  const input = h('input', { class: 'url plain', placeholder: 'magnet:?xt=urn:btih:…', 'aria-label': 'Magnet link or info-hash' })
+  const input = h('input', { class: 'url plain', placeholder: 'magnet:?xt=urn:btih:…', 'aria-label': 'Magnet link or info-hash', data: { pad: 'no' } })
   const go = () => { const v = input.value; close(); if (v.trim()) openInput(v) }
   const close = modal(h('h3', {}, 'Open'), h('p', {}, 'Magnet link, info-hash or .torrent file.'), input,
-    h('div', { class: 'foot' }, h('button', { class: 'btn sec sm', type: 'button', onclick: () => { close(); chooseFile() } }, 'choose file'), h('button', { class: 'btn sm', type: 'button', onclick: go }, 'open')))
+    h('div', { class: 'foot', data: { pad: 'no' } }, h('button', { class: 'btn sec sm', type: 'button', onclick: () => { close(); chooseFile() } }, 'choose file'), h('button', { class: 'btn sm', type: 'button', onclick: go }, 'open')))
   // preventDefault: closing the dialog hands focus back to the button that opened it, and the
   // browser would deliver this Enter's keypress there and open the dialog again
   input.addEventListener('keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); go() } })
@@ -6831,8 +6835,12 @@ const PAD_ACTIONS = {
   },
   submit: () => {
     const el = document.activeElement
-    if (el?.form) el.form.requestSubmit?.()
-    el?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    const f = padField(el); const search = el === qInput
+    if (!padMaySubmit({ view: parseRoute(location.hash).view, padNo: f.padNo, kind: fieldKind(f), value: el?.value ?? el?.textContent ?? '', search })) return false
+    // the search box only searches: its own Enter opens a magnet or an info-hash, which a remote may not
+    if (search) { searchNow(el.value.trim()); return true }
+    if (el.form) el.form.requestSubmit?.()
+    el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
     return true
   },
   'dock-toggle': () => { toggleDock(); return true },
@@ -6891,7 +6899,7 @@ function padDo (s, m) {
     else ok = false
   } else if (m.t === 'vol') { const v = padMedia(); if (v) { v.muted = false; v.volume = m.v } else ok = false }
   if (m.t === 'key' && /^(up|down|left|right)$/.test(m.k)) PAD.focusAt = Date.now()
-  if (!ok && (m.t === 'key' || m.t === 'text')) { s.send({ t: 'nope', k: m.t === 'key' ? m.k : 'text' }); if (m.t === 'key' && (m.k === 'ok' || m.k === 'text')) toast(PAD_TEXT.refused) }
+  if (!ok && (m.t === 'key' || m.t === 'text' || m.t === 'submit')) { s.send({ t: 'nope', k: m.t === 'key' ? m.k : 'text' }); if (m.t === 'submit' || (m.t === 'key' && (m.k === 'ok' || m.k === 'text'))) toast(PAD_TEXT.refused) }
   padSend(true)
   clearTimeout(PAD.sendT); PAD.sendT = setTimeout(() => padSend(), 200) // the view redrawn after the press
 }

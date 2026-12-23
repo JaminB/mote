@@ -7,6 +7,7 @@
 // refused in settings (plugins, the bridge), the library file page, on anything marked dangerous, on
 // controls marked data-pad="no" (pairing, sharing, joining another bridge, the open field), and it never
 // reads a secret field.
+import { parsePair } from './pad-pair.js'
 
 export const VOL_STEP = 0.05
 export const REFUSED_VIEWS = new Set(['plugins', 'bridge', 'backup'])
@@ -67,6 +68,38 @@ export const padMayPress = ({ view = '', danger = false, padNo = false, link = f
 
 /** May a remote type into this field? Never in a refused view or a field marked data-pad="no". */
 export const padMayType = ({ view = '', padNo = false, kind = null } = {}) => !!kind && kind !== 'secret' && !REFUSED_VIEWS.has(view) && !padNo
+
+/**
+ * Would Enter on this text open something rather than search for it: a magnet, an info-hash (hex or
+ * base32), a link of any scheme, one of Mote's own fragments (#m=, #p=, #j=, #b=, a share code) or a
+ * remote's pairing code? A remote may never open any of these (it cannot bring new content here).
+ */
+export function opensLink (v) {
+  const s = String(v ?? '').trim()
+  return /^magnet:/i.test(s) || /^[0-9a-f]{40}$/i.test(s) || /^[a-z2-7]{32}$/i.test(s) ||
+    /[a-z][a-z0-9+.-]*:\/\//i.test(s) || /#[a-z]=/i.test(s) || /#[A-Za-z0-9_-]{27,}/.test(s) || !!parsePair(s)
+}
+
+/**
+ * May a remote's Enter go to this field? As for typing into it (padMayType), never with a value that
+ * opens something (opensLink), and in the devices view only in the search box (search: it is #q),
+ * since everything else there gives trust.
+ */
+export const padMaySubmit = ({ view = '', padNo = false, kind = null, value = '', search = false } = {}) =>
+  padMayType({ view, padNo, kind }) && !opensLink(value) && (search || view !== 'bridges')
+
+/**
+ * Where a remote's back goes when nothing is open to close. depth: how many of Mote's own history
+ * entries lie behind this one (navDepth). Back only within Mote: from Mote's first entry it goes home
+ * instead, and at home there is nowhere to go (null), so the TV never leaves Mote and its remotes.
+ */
+export const padBack = ({ depth = 0, view = '' } = {}) => depth > 0 ? 'back' : view === 'home' ? null : 'home'
+
+/** A history entry's depth as stamped by stampNav, or null for an entry Mote has not stamped yet. */
+export const navDepth = state => state && typeof state === 'object' && Number.isInteger(state.moteN) && state.moteN >= 0 ? state.moteN : null
+
+/** The entry's state with its depth stamped in, anything else it held kept. */
+export const stampNav = (state, n) => ({ ...(state && typeof state === 'object' ? state : {}), moteN: n })
 
 /**
  * What kind of field the focused element is for a remote: 'secret' (its value is never sent), 'search',
