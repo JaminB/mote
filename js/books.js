@@ -84,7 +84,7 @@ const YEAR_LEAD = /^((?:1[5-9]|20)\d{2})[a-z]?$/
 // (beside a reader the "k" may be left out: "(Reader) 64 10.20.30")
 const SPEC = /\s*(?:\(([^()]{1,60})\)\s*\b(\d{2,3}) ?(?:k(?:bps|bit)?)?|\b(\d{2,3}) ?k(?:bps|bit)?)\s+(\d{1,3})[.:]([0-5]\d)[.:]([0-5]\d)(?!\d)\s*(?:\{[^{}]{0,20}\})?/i
 // "(Reader) (64kbps)": a reader beside a bit rate, with no running time
-const READER_RATE = /\s*\(([^()]{1,60})\)\s*[([]\s*(\d{2,3}) ?k(?:bps|bit|b)?\s*[)\]]/i
+const READER_RATE = /\s*\((?!\s*(?:\d{4}|(?:un)?abridged|unb|digital|retail|mp3|m4b|audiobook)\s*\))([^()]{1,60})\)\s*[([]\s*(\d{2,3}) ?k(?:bps|bit|b)?\s*[)\]]/i
 const base = p => p.slice(p.lastIndexOf('/') + 1)
 const stem = p => base(p).replace(/\.[a-z0-9]{1,5}$/i, '')
 const extOf = p => (/\.([a-z0-9]{1,5})$/i.exec(p)?.[1] || '').toLowerCase()
@@ -127,10 +127,13 @@ export function parseBookName (raw) {
   const first = bits.length > 1 && YEAR_LEAD.exec(bits[0])
   if (first) { out.year ??= +first[1]; bits.shift() }
   // "Author - Title - 2011": a year last, after two names, is the year
-  if (bits.length >= 3 && YEAR_LEAD.test(bits.at(-1))) out.year ??= +bits.pop().slice(0, 4)
-  // "Author - Title - (Saga - Day 2) (Reader)": bracketed bits after the title are no part of it; a person there reads it
-  if (bits.length >= 3 && BRACKETED.test(bits.at(-1))) {
-    for (const [, g] of bits.pop().matchAll(/[([]([^()[\]]*)[)\]]/g)) if (!oddName(g) && !COLLECTION.test(g) && !/\s-\s/.test(g)) reader(g)
+  if (bits.length >= 3 && YEAR_LEAD.test(bits.at(-1))) { const last = bits.pop(); out.year ??= +last.slice(0, 4) }
+  // "Author - Title - (Saga - Day 2) (Reader)": bracketed bits after the title are no part of it; a person there reads it.
+  // One bracket alone may be the title's subtitle ("- (The Second Book)"), so it stays.
+  const groups = bits.length >= 3 && BRACKETED.test(bits.at(-1)) ? [...bits.at(-1).matchAll(/[([]([^()[\]]*)[)\]]/g)].map(g => g[1]) : []
+  if (groups.length >= 2) {
+    bits.pop()
+    for (const g of groups) if (!oddName(g) && !COLLECTION.test(g) && !/\s-\s/.test(g)) reader(g)
   }
   // "Title Book II of the Saga Trilogy": which book of which series, and so the part that is the title
   let titled = -1
@@ -301,8 +304,9 @@ function bareDiscs (audio) {
   }
   return out
 }
-// "Verge/01 Arrival", "Verge/02 Descent": folders whose tags, as far as read, all name the folder they are in
-// are parts of that one book (with its loose notes), unless one holds a whole book. -> those folders
+// "Verge/01 Arrival", "Verge/02 Descent": numbered folders whose tags, as far as read, all name the folder they are in
+// are parts of that one book (with its loose notes), unless one holds a whole book. Tagged folders not numbered
+// ("Glass Tide/Alice Able", "Glass Tide/Bob Baker") may each be a whole reading. -> those folders
 function partFolders (audio, discs) {
   const at = new Map()
   for (const f of audio) {
@@ -319,7 +323,7 @@ function partFolders (audio, discs) {
   const out = new Set()
   for (const [up, d] of at) {
     const named = new Set([slug(d.name), slug(parseBookName(d.name).title)])
-    if (d.size.size >= 2 && d.tagged.size >= 2 && d.albums.size === 1 && named.has([...d.albums][0]) && !d.whole && [...d.size.values()].every(n => n < DISC_MAX)) out.add(up)
+    if (d.size.size >= 2 && [...d.tagged].every(k => /\d/.test(k.slice(up.length + 1))) && d.tagged.size >= 2 && d.albums.size === 1 && named.has([...d.albums][0]) && !d.whole && [...d.size.values()].every(n => n < DISC_MAX)) out.add(up)
   }
   return out
 }
@@ -337,6 +341,8 @@ function discOrder (p) {
     if (i === parts.length - 1) return s
     const t = s.slice(0, NAME_MAX).trim()
     if (DISC_DIR.test(t)) return discKey(t)
+    // "Emma/Emma Part 1", "Emma/Emma CD 2": only the part number counts
+    if (i > 0 && discOfParent(t, parts[i - 1])) return discKey(PIECE_TAIL.exec(t)[0])
     // "Emma - Disc 2": the book is the part before; within it only the number counts
     const tail = DISC_TAIL.exec(t)
     return tail ? discKey(t.slice(tail[1].length)) : s

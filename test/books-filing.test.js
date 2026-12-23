@@ -1,9 +1,9 @@
 // Audiobooks filed wrongly in a real library, each pattern on invented names: who wrote a book, what it is
 // called, and which files are one book.
 import { describe, it, expect } from 'vitest'
-import { parseBookName, markBooks, pieceName } from '../js/books.js'
+import { parseBookName, markBooks, pieceName, chapterOrder } from '../js/books.js'
 import { identifyAll, resolve } from '../js/naming.js'
-import { build } from '../js/catalog.js'
+import { build, find } from '../js/catalog.js'
 import { entry } from './fixtures.js'
 
 // files: paths, or [path, { l, x, ov }]; l defaults to 30 MB, a chapter's size
@@ -104,6 +104,14 @@ describe('filing: what a book is called', () => {
     expect(parseBookName('Ilsa Morrow - The Quiet Year (Lantern - Two)')).toEqual({ author: 'Ilsa Morrow', title: 'The Quiet Year (Lantern - Two)' })
     // a title that is only a year stays a title
     expect(parseBookName('Lena Ash - 1984')).toEqual({ author: 'Lena Ash', title: '1984' })
+    // a year or a release word beside the bit rate is no reader
+    expect(parseBookName('Ilsa Morrow - Copper Dawn (2012) (64kbps)')).toMatchObject({ author: 'Ilsa Morrow', title: 'Copper Dawn', year: 2012 })
+    expect(parseBookName('Ilsa Morrow - Copper Dawn (2012) (64kbps)').narrator).toBeUndefined()
+    expect(parseBookName('Ilsa Morrow - Copper Dawn (Unabridged) (64kbps)').narrator).toBeUndefined()
+    // a year last after a year first is not the title either
+    expect(parseBookName('2011 - Ilsa Morrow - Copper Dawn - 2012')).toEqual({ year: 2011, author: 'Ilsa Morrow', title: 'Copper Dawn' })
+    // one bracketed part alone after the title may be its subtitle: kept, and no reader
+    expect(parseBookName('Ilsa Morrow - Copper Dawn - (The Second Lantern)')).toEqual({ author: 'Ilsa Morrow', title: 'Copper Dawn - (The Second Lantern)' })
   })
   it('books numbered "0 Title", "1 Title" side by side keep only their titles', () => {
     const fs = mark([
@@ -145,6 +153,9 @@ describe('filing: which files are one book', () => {
     expect(booksIn(fs)).toHaveLength(1)
     expect(new Set(fs.map(f => f.m.unit)).size).toBe(1)
     expect(fs[0].m).toMatchObject({ book: 'Copper Dawn', author: 'Ilsa Morrow' })
+    // played in the order of their part numbers, whatever the word before them
+    const order = chapterOrder([`${top}/${top} CD 2/a.mp3`, `${top}/${top} Part 1/b.mp3`, `${top}/${top} Part 3/a.mp3`].map(p => ({ p })))
+    expect(order.map(f => f.p.split('/')[1])).toEqual([`${top} Part 1`, `${top} CD 2`, `${top} Part 3`])
   })
   it('numbered part folders that name the book in their tags are one book, with its loose notes', () => {
     const tag = { album: 'Verge', artist: 'Ilsa Morrow', genre: 'Science Fiction', dur: 1500 }
@@ -165,6 +176,9 @@ describe('filing: which files are one book', () => {
     expect(new Set(a.map(f => f.m.unit)).size).toBe(2) // 300 MB each: whole books, not parts of one
     const b = mark(['01 One', '02 Two'].flatMap(d => range(3).map((n, k) => [`Saga/${d}/${n}.mp3`, { l: 40e6, x: k ? undefined : { album: d.slice(3), artist: 'Lena Ash' } }])))
     expect(booksIn(b)).toHaveLength(2)
+    // two whole readings tagged as the book, in folders named after their readers, are two recordings
+    const c = mark(['Alice Able', 'Bob Baker'].map(r => [`Mara Vell/Glass Tide/${r}/Glass Tide.mp3`, { l: 180e6, x: { album: 'Glass Tide', artist: 'Mara Vell' } }]), 'Mara Vell')
+    expect(new Set(c.map(f => f.m.unit)).size).toBe(2)
   })
   it('a folder of 20 and more bare-numbered big pieces is a book, and so the folders beside it', () => {
     const fs = mark([
@@ -192,6 +206,10 @@ describe('filing: one book across torrents', () => {
     const cat = build([a, b, c])
     expect(cat.books).toHaveLength(2)
     expect(cat.books.find(x => x.versions.length === 2).refs).toHaveLength(6)
+    // the page open on a book that was joined to another still finds it
+    const ids = build([a, book('B', 'The Salt Marsh')]).books.map(x => x.id)
+    const joined = cat.books.find(x => x.versions.length === 2)
+    for (const id of ids) expect(find(cat, 'book', id)).toBe(joined)
   })
   it('a book titled with its series and number is that numbered book of the series', () => {
     const a = book('A', 'The Ember Gate IV - Glass Tide')
@@ -200,5 +218,11 @@ describe('filing: one book across torrents', () => {
     const cat = build([a, b, c])
     expect(cat.books).toHaveLength(2)
     expect(cat.books.find(x => x.versions.length === 2)).toBeTruthy()
+    // not when the user matched them with two different works
+    const d = book('D', 'The Ember Gate IV - Glass Tide', { ov: { pick: 'book:OL999W' } })
+    const e = book('E', 'Glass Tide', { ov: { series: 'The Ember Gate', seriesIndex: 4, pick: 'book:OL123W' } })
+    expect(build([d, e]).books).toHaveLength(2)
+    const f = book('F', 'Glass Tide', { ov: { series: 'The Ember Gate', seriesIndex: 4, pick: 'book:OL999W' } })
+    expect(build([d, f]).books).toHaveLength(1)
   })
 })
