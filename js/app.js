@@ -985,10 +985,22 @@ function noteStrip (row) {
   STRIP.left = row.scrollLeft
   if (userMoved(row.scrollLeft, STRIP.mine, row.scrollWidth - row.clientWidth)) STRIP.touched = true
 }
+// no strip drawn: the next one arrives afresh (stripStart)
+function forgetStrip () {
+  Object.assign(STRIP, { key: null, sel: null, left: 0, touched: false, mine: 0 })
+}
 function markTabEdges () {
   for (const nav of tabRows()) { const e = scrollEdges(nav); nav.classList.toggle('more-l', e.left); nav.classList.toggle('more-r', e.right) }
 }
-addEventListener('resize', markTabEdges, { passive: true })
+addEventListener('resize', () => {
+  markTabEdges()
+  // a narrower then wider window (a phone turned) clamps the strip: the user's move or not is told now, while the
+  // clamp is still in sight (userMoved); from then on where it stands is the page's own place
+  const row = $('#subnav .stabs')
+  if (!row) return
+  noteStrip(row)
+  STRIP.mine = row.scrollLeft
+}, { passive: true })
 for (const nav of [$('#tabs'), $('#subnav')]) {
   // scroll does not bubble: caught on the way down, since #subnav's tab strip is drawn anew each time
   nav.addEventListener('scroll', markTabEdges, { passive: true, capture: true })
@@ -1015,17 +1027,18 @@ function renderSubnav (links, sort) {
   nav.setAttribute('aria-label', own?.label || 'In this section')
   STRIP.draws++
   noteStrip(nav.querySelector('.stabs'))
-  if (!links && !sort) { nav.hidden = true; nav.replaceChildren(); return }
+  if (!links && !sort) { forgetStrip(); nav.hidden = true; nav.replaceChildren(); return }
   nav.hidden = false
   // drawn again while a tab had the keyboard (a list refreshed): it keeps it
-  const had = document.activeElement?.closest?.('#subnav a')?.getAttribute('href')
+  // (by stripSel: the tab pressed in a sorted list comes back without the sort)
+  const had = stripSel(document.activeElement?.closest?.('#subnav a')?.getAttribute('href'))
   nav.replaceChildren(...[
     links?.length && h('div', { class: 'stabs' }, links.map(l => h('a', { href: l.href, title: l.title || null, 'aria-current': l.on ? 'page' : null }, l.label))),
     sort && h('select', { 'aria-label': 'Sort by', onchange: ev => { location.hash = sort.href(ev.target.value) } },
       sort.options.map(o => h('option', { value: o, selected: o === sort.value }, SORT_LABEL[o])))
   ].filter(Boolean))
   const row = nav.querySelector('.stabs')
-  const kept = had && [...nav.querySelectorAll('a')].find(a => a.getAttribute('href') === had)
+  const kept = had && [...nav.querySelectorAll('a')].find(a => stripSel(a.getAttribute('href')) === had)
   if (row) {
     // where the old strip stood, unless this is another strip or another tab was selected (stripStart)
     const now = { key: stripKey(links.map(l => l.href)), sel: stripSel(links.find(l => l.on)?.href) }
@@ -1039,7 +1052,7 @@ function renderSubnav (links, sort) {
     const d = item ? stripMove(plan, item.getBoundingClientRect(), row.getBoundingClientRect(), TAB_FADE) : 0
     if (d) row.scrollLeft += d
     STRIP.mine = STRIP.left = row.scrollLeft
-  } else kept?.focus({ preventScroll: true })
+  } else { forgetStrip(); kept?.focus({ preventScroll: true }) }
   markTabEdges()
 }
 

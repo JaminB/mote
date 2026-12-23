@@ -179,6 +179,14 @@ describe('outOfSight: a tab wholly outside the row', () => {
     expect(outOfSight(undefined, box)).toBe(false)
     expect(outOfSight({ left: 400, right: 500 }, {})).toBe(false)
   })
+  it('with fades, a tab whose only part in the row is under a fade is out of sight too', () => {
+    expect(outOfSight({ left: 284, right: 330 }, box, 56)).toBe(true) // its 20 px in sight are faded out
+    expect(outOfSight({ left: 248, right: 300 }, box, 56)).toBe(true)
+    expect(outOfSight({ left: 247, right: 300 }, box, 56)).toBe(false) // a pixel clear of the fade
+    expect(outOfSight({ left: -20, right: 72 }, box, 56)).toBe(true)
+    expect(outOfSight({ left: -20, right: 73 }, box, 56)).toBe(false)
+    expect(outOfSight({ left: 280, right: 340 }, box)).toBe(false)
+  })
 })
 
 describe('stripKey: which strip a row of tabs is', () => {
@@ -260,17 +268,21 @@ describe('stripStart: a redrawn tab strip keeps where the user left it', () => {
 describe('stripMove: how far a redrawn strip moves', () => {
   const box = { left: 16, right: 304 }
   const hidden = { left: 320, right: 380 } // wholly past the right edge
-  const underFade = { left: 260, right: 300 } // in sight, under the right fade
+  const underFade = { left: 260, right: 300 } // in the row, but only under the right fade
+  const partly = { left: 230, right: 290 } // partly clear of the right fade
   it('a newly selected tab is brought clear of the fades', () => {
     expect(stripMove({ changed: true, touched: false }, underFade, box, 56)).toBe(188)
     expect(stripMove({ changed: true, touched: false }, { left: 80, right: 150 }, box, 56)).toBe(0)
   })
-  it('a strip the user moved is never moved, even with its tab out of sight', () => {
+  it('a strip the user moved stays, even with its tab wholly outside it', () => {
     expect(stripMove({ changed: false, touched: true }, hidden, box, 56)).toBe(0)
+    expect(stripMove({ changed: false, touched: true }, { left: -80, right: -10 }, box, 56)).toBe(0)
     expect(stripMove({ changed: false, touched: true }, underFade, box, 56)).toBe(0)
+    expect(stripMove({ changed: false, touched: true }, partly, box, 56)).toBe(0)
   })
-  it('an untouched strip moves only when its tab is wholly out of sight', () => {
-    expect(stripMove({ changed: false, touched: false }, underFade, box, 56)).toBe(0)
+  it('an untouched strip moves only when no part of its tab is clear of the fades', () => {
+    expect(stripMove({ changed: false, touched: false }, partly, box, 56)).toBe(0)
+    expect(stripMove({ changed: false, touched: false }, underFade, box, 56)).toBe(188)
     expect(stripMove({ changed: false, touched: false }, hidden, box, 56)).toBe(248)
     expect(stripMove({ changed: false, touched: false }, { left: -80, right: -10 }, box, 56)).toBe(-152)
   })

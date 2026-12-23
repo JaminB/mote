@@ -123,10 +123,13 @@ export function revealBy (item, box, fade = 0) {
 }
 const rectOk = r => !!r && Number.isFinite(r.left) && Number.isFinite(r.right) && r.right >= r.left
 
-/** Is an item ({ left, right } on screen) wholly outside a row's box? Broken rectangles say no. */
-export function outOfSight (item, box) {
+/**
+ * Is an item ({ left, right } on screen) out of sight in a row's box: no part of it clear of the edge fades
+ * (fade px at each side; under a fade it is faded out)? Broken rectangles say no.
+ */
+export function outOfSight (item, box, fade = 0) {
   if (!rectOk(item) || !rectOk(box)) return false
-  return item.right <= box.left || item.left >= box.right
+  return item.right <= box.left + fade || item.left >= box.right - fade
 }
 
 /**
@@ -166,12 +169,13 @@ export function userMoved (left, mine, max) {
 
 /**
  * Then how far to move it (revealBy's sign). item: the newly selected tab when the selection changed (it is
- * always brought clear of the fades), else the one with the keyboard or the selected one: nothing moves a
- * strip the user moved, and an untouched one moves only when that tab is wholly out of sight.
+ * always brought clear of the fades), else the one with the keyboard or the selected one. Nothing moves a strip
+ * the user moved, wherever that tab is: they may be reading the other tabs, and a redraw comes every second.
+ * An untouched one moves when no part of that tab is clear of the fades (outOfSight).
  */
 export function stripMove (plan, item, box, fade = 0) {
   if (plan.changed) return revealBy(item, box, fade)
-  if (plan.touched || !outOfSight(item, box)) return 0
+  if (plan.touched || !outOfSight(item, box, fade)) return 0
   return revealBy(item, box, fade)
 }
 
