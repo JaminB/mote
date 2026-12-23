@@ -145,11 +145,29 @@ export function stripStart (was, now) {
 }
 /** The key stripStart compares: the first tab's address without its query (one strip's tabs share it). */
 export const stripKey = hrefs => hrefs?.length ? String(hrefs[0]).split('?')[0] : null
+/** The selected tab as stripStart compares it: its address without the sort, which every tab carries, so a
+ * new sort is no new tab. */
+export function stripSel (href) {
+  if (href == null) return null
+  const [path, q] = String(href).split('?')
+  const rest = (q || '').split('&').filter(p => p && !p.startsWith('sort='))
+  return rest.length ? path + '?' + rest.join('&') : path
+}
 
 /**
- * Then how far to move it (revealBy's sign): the tab to show is the one with the keyboard, else the selected
- * one. A changed selection is always brought clear of the fades; otherwise nothing moves a strip the user
- * moved, and an untouched one moves only when that tab is wholly out of sight.
+ * Did the user move the strip? left: where it stands now; mine: where the page last put it; max: the furthest
+ * it can go (scrollWidth - clientWidth). Not when the browser only pulled it back to a nearer end (a wider
+ * window): that is the page's own position, clamped. A pixel of slack, since zoom makes them fractional.
+ */
+export function userMoved (left, mine, max) {
+  if (!Number.isFinite(left) || !Number.isFinite(mine) || Math.abs(left - mine) <= 1) return false
+  return !(Number.isFinite(max) && mine > max && Math.abs(left - Math.max(0, max)) <= 1)
+}
+
+/**
+ * Then how far to move it (revealBy's sign). item: the newly selected tab when the selection changed (it is
+ * always brought clear of the fades), else the one with the keyboard or the selected one: nothing moves a
+ * strip the user moved, and an untouched one moves only when that tab is wholly out of sight.
  */
 export function stripMove (plan, item, box, fade = 0) {
   if (plan.changed) return revealBy(item, box, fade)

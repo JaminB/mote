@@ -5,7 +5,7 @@ import { kindOf } from './infer.js'
 import { readTags, thumbnail, readRange, fileReader, ShortRead } from './tags.js'
 import { LIMITS, PeekLimit, meter, metered, imageType, needsPeek, wantsPeek, planTorrent, learnedFrom, createPeekQueue, holdReason, deferred, takesCover, sidecarCover, sidecarFills } from './peek.js'
 import { checkSnapshot, blocked as dlBlocked, heldFor, panelModel, actionOf } from './downloads.js'
-import { tileShape, gridShape, shapeClass, fmtLength, madeCover, wantsMadeCover, stripStart, stripKey, stripMove } from './format.js'
+import { tileShape, gridShape, shapeClass, fmtLength, madeCover, wantsMadeCover, stripStart, stripKey, stripSel, stripMove, userMoved } from './format.js'
 import { $, h, icon, fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtRemaining, plural, tileTone, toast, say, modal, trapFocus, scrollEdges, revealBy, sidewaysWheel } from './ui.js'
 import { build as buildCatalog, find, findIn, defaultRef, fileOrder, deckPicture, dockPicture, UNKNOWN_SHOW } from './catalog.js'
 import { onDeck, listening, recentlyAdded, recentlyPlayed, sortItems, filterItems, neighbors, versionFor, deviceShelf } from './shelves.js'
@@ -970,9 +970,11 @@ const TAB_FADE = 56
 const tabRows = () => [$('#tabs'), $('#subnav .stabs')].filter(Boolean)
 function reveal (row, item) {
   if (!row || !item) return
+  const strip = row.matches('.stabs')
+  if (strip) noteStrip(row) // a wheel or swipe before this is still the user's
   const d = revealBy(item.getBoundingClientRect(), row.getBoundingClientRect(), TAB_FADE)
   if (d) row.scrollLeft += d
-  if (row.matches('.stabs')) STRIP.mine = row.scrollLeft
+  if (strip) STRIP.mine = row.scrollLeft
 }
 // The section's tab strip as last drawn (stripStart in format.js): which strip, its selected tab, where it
 // stood, whether the user moved it since that tab was selected. mine: where the page itself last put it, so
@@ -981,7 +983,7 @@ const STRIP = { key: null, sel: null, left: 0, touched: false, mine: 0, restorin
 function noteStrip (row) {
   if (!row) return
   STRIP.left = row.scrollLeft
-  if (Math.abs(row.scrollLeft - STRIP.mine) > 1) STRIP.touched = true
+  if (userMoved(row.scrollLeft, STRIP.mine, row.scrollWidth - row.clientWidth)) STRIP.touched = true
 }
 function markTabEdges () {
   for (const nav of tabRows()) { const e = scrollEdges(nav); nav.classList.toggle('more-l', e.left); nav.classList.toggle('more-r', e.right) }
@@ -1026,13 +1028,14 @@ function renderSubnav (links, sort) {
   const kept = had && [...nav.querySelectorAll('a')].find(a => a.getAttribute('href') === had)
   if (row) {
     // where the old strip stood, unless this is another strip or another tab was selected (stripStart)
-    const now = { key: stripKey(links.map(l => l.href)), sel: links.find(l => l.on)?.href ?? null }
+    const now = { key: stripKey(links.map(l => l.href)), sel: stripSel(links.find(l => l.on)?.href) }
     const plan = stripStart(STRIP, now)
     row.scrollLeft = plan.left
     Object.assign(STRIP, now, { touched: plan.touched })
     // the focus comes back without the page or the strip jumping (focusin would bring it clear of the fade)
     if (kept) { STRIP.restoring = true; kept.focus({ preventScroll: true }); STRIP.restoring = false }
-    const item = kept || row.querySelector('[aria-current]')
+    // a new selection is what comes into sight; otherwise the tab with the keyboard, if it is out of sight
+    const item = (!plan.changed && kept) || row.querySelector('[aria-current]') || kept
     const d = item ? stripMove(plan, item.getBoundingClientRect(), row.getBoundingClientRect(), TAB_FADE) : 0
     if (d) row.scrollLeft += d
     STRIP.mine = STRIP.left = row.scrollLeft

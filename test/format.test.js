@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { madeCover, wantsMadeCover, fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtLength, fmtRemaining, plural, tileHue, tileTone, scrollEdges, revealBy, outOfSight, stripStart, stripKey, stripMove, sidewaysWheel, tileShape, gridShape, shapeClass } from '../js/format.js'
+import { madeCover, wantsMadeCover, fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtLength, fmtRemaining, plural, tileHue, tileTone, scrollEdges, revealBy, outOfSight, stripStart, stripKey, stripSel, userMoved, stripMove, sidewaysWheel, tileShape, gridShape, shapeClass } from '../js/format.js'
 
 describe('tile shapes', () => {
   it('films and shows are posters, music and books squares, the rest wide', () => {
@@ -191,6 +191,45 @@ describe('stripKey: which strip a row of tabs is', () => {
   it('none without tabs', () => {
     expect(stripKey([])).toBe(null)
     expect(stripKey(undefined)).toBe(null)
+  })
+})
+
+describe('stripSel: the selected tab, whatever the sort', () => {
+  it('drops only the sort', () => {
+    expect(stripSel('#/movies?f=nf&sort=year')).toBe('#/movies?f=nf')
+    expect(stripSel('#/movies?sort=year&f=nf')).toBe('#/movies?f=nf')
+    expect(stripSel('#/movies?sort=year')).toBe('#/movies')
+    expect(stripSel('#/movies')).toBe('#/movies')
+    expect(stripSel('#/movies?f=look')).toBe('#/movies?f=look')
+    expect(stripSel('#/movies?f=nf&sort=year')).toBe(stripSel('#/movies?f=nf'))
+    expect(stripSel('#/movies?f=nf')).not.toBe(stripSel('#/movies?f=look'))
+  })
+  it('none without a selected tab', () => {
+    expect(stripSel(undefined)).toBe(null)
+    expect(stripSel(null)).toBe(null)
+  })
+})
+
+describe('userMoved: the strip moved by the user, not the page or the browser', () => {
+  it('a position the page did not set is the user\'s', () => {
+    expect(userMoved(0, 196, 206)).toBe(true)
+    expect(userMoved(95, 200, 206)).toBe(true)
+    expect(userMoved(206, 0, 206)).toBe(true) // scrolled all the way to the end by hand
+  })
+  it('the page\'s own position, with a pixel of slack, is not', () => {
+    expect(userMoved(196, 196, 206)).toBe(false)
+    expect(userMoved(196.6, 196, 206)).toBe(false)
+  })
+  it('the browser pulling it back to a nearer end (a wider window) is not', () => {
+    expect(userMoved(120, 196, 120)).toBe(false)
+    expect(userMoved(0, 196, 0)).toBe(false)
+    expect(userMoved(0, 196, -3)).toBe(false)
+    expect(userMoved(60, 196, 120)).toBe(true) // moved further than the clamp
+  })
+  it('broken numbers are no movement; an unknown end counts as no clamp', () => {
+    expect(userMoved(NaN, 0, 100)).toBe(false)
+    expect(userMoved(10, undefined, 100)).toBe(false)
+    expect(userMoved(10, 50, undefined)).toBe(true)
   })
 })
 

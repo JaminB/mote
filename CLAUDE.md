@@ -734,8 +734,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   tab's start, the side with more fading out, the current tab (or a tab reached by the keyboard) brought clear of the
   fade (`revealBy` in `format.js`; a tab wider than the room between the fades is aligned to the strip's edge instead).
   The strip is drawn anew on every redraw (about once a second while lookups run): it starts where the last one stood,
-  is moved only when another tab is selected or, untouched by the user since, its tab is wholly out of sight
-  (`stripStart` / `stripMove`), and the tab that had the keyboard keeps it without the page moving. Run in headless
+  is moved only when another tab is selected (a new sort is none) or, untouched by the user since (the browser
+  clamping it in a wider window does not count), its tab is wholly out of sight (`stripStart` / `stripMove` / `userMoved`), and the tab that had the keyboard keeps it without the page moving. Run in headless
   Chrome at 320, 390 and 1280 px with invented items only (the user's scrolling as a set position and a mouse wheel,
   never a real swipe); never on a phone.
 * Bridges nearby (`nearby.rs`, `js/nearby.js`, `js/qr.js`): unit-tested, ask → allow → sealed list in process on 127.0.0.1, and the
