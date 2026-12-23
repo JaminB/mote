@@ -193,6 +193,10 @@ describe('a press on the backdrop around a dialog', () => {
     expect(backdropCloses({ down: out(1000), up: null, pointer: true })).toBe(false)
     expect(backdropCloses({ pointer: true })).toBe(false)
   })
+  it('stays open when the release belongs to another pointer (a mouse and a finger are each primary)', () => {
+    expect(backdropCloses({ down: { ...out(1000), id: 1 }, up: { ...out(1100), id: 1 }, pointer: true })).toBe(true)
+    expect(backdropCloses({ down: { ...out(1000), id: 1 }, up: { ...out(1100), id: 7 }, pointer: true })).toBe(false)
+  })
   it('closes on a click from the keyboard or from code (Escape), whatever press came before', () => {
     expect(backdropCloses({ down: inn(1000), up: inn(1100), pointer: false })).toBe(true)
     expect(backdropCloses({ down: null, up: null, pointer: false })).toBe(true)

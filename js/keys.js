@@ -68,12 +68,13 @@ export const menuClosesOnFocusOut = (open, nextInside) => !!open && !nextInside
 // backdrop itself, quickly and in place. A press that starts in the dialog (selecting the text of a field,
 // a drag) and ends outside fires `click` on the backdrop, their common ancestor; so does one that starts
 // outside and ends in it, and a press held down or dragged across the backdrop. None of those close it.
-// down/up: { onBackdrop, t (ms), x, y } of the primary pointer's pointerdown/pointerup, null when none was seen.
+// down/up: { id (pointerId), onBackdrop, t (ms), x, y } of a primary pointer's pointerdown/pointerup, null when none
+// was seen; a mouse and a finger can each be primary at once, so a release counts only for the press of its own pointer.
 // pointer: the click came from a pointer (detail > 0); a click from the keyboard or from code (Escape) always closes.
 export const BACKDROP = { holdMs: 500, slopPx: 10 }
 export const backdropCloses = ({ down, up, pointer } = {}) => {
   if (!pointer) return true
-  if (!down?.onBackdrop || !up?.onBackdrop) return false
+  if (!down?.onBackdrop || !up?.onBackdrop || down.id !== up.id) return false
   if (up.t - down.t > BACKDROP.holdMs) return false
   return Math.hypot(up.x - down.x, up.y - down.y) <= BACKDROP.slopPx
 }
