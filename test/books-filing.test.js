@@ -1,0 +1,203 @@
+// Audiobooks filed wrongly in a real library, each pattern on invented names: who wrote a book, what it is
+// called, and which files are one book.
+import { describe, it, expect } from 'vitest'
+import { parseBookName, markBooks, pieceName } from '../js/books.js'
+import { identifyAll, resolve } from '../js/naming.js'
+import { build } from '../js/catalog.js'
+import { entry } from './fixtures.js'
+
+// files: paths, or [path, { l, x, ov }]; l defaults to 30 MB, a chapter's size
+function mark (files, name = '', md = null) {
+  const fs = files.map(f => Array.isArray(f) ? { p: f[0], l: 30e6, ...f[1] } : { p: f, l: 30e6 })
+  const ms = identifyAll(fs, name)
+  fs.forEach((f, i) => { f.m = resolve(ms[i], f.x, f.ov) })
+  markBooks(fs, { name, md })
+  return fs
+}
+const range = (n, from = 1) => Array.from({ length: n }, (_, i) => String(i + from).padStart(2, '0'))
+const bookOf = (fs, part) => fs.find(f => f.p.includes(part)).m
+const booksIn = fs => [...new Set(fs.filter(f => f.m.type === 'chapter').map(f => f.m.bookId))]
+
+describe('filing: whose book it is', () => {
+  it('an author folder above series folders ("Series - Saga") is the author of the books inside them', () => {
+    const fs = mark([
+      ...range(5).map(n => `Mara Vell/Series - Lantern Cycle/02 - The Glass Road/${n} - Chapter ${+n}.mp3`),
+      ...range(5).map(n => `Mara Vell/Series - Tide Universe/01 - Series - Salt Saga/02 - Salt Unbound/${n} - Prologue.mp3`),
+      ...range(5).map(n => `Mara Vell/Series - Tide Universe/Harbor Songs/${n} - Story.mp3`),
+      ...range(5).map(n => `Mara Vell/Series - Ember Realm/Series - Ash Dawn/03 The Last Ember/${n}.The Last Ember.mp3`)
+    ], 'Mara Vell')
+    expect(bookOf(fs, 'Glass Road')).toMatchObject({ type: 'chapter', author: 'Mara Vell', book: 'The Glass Road', series: 'Lantern Cycle', seriesIndex: 2 })
+    expect(bookOf(fs, 'Salt Unbound')).toMatchObject({ author: 'Mara Vell', book: 'Salt Unbound', series: 'Salt Saga', seriesIndex: 2 })
+    expect(bookOf(fs, 'Harbor Songs')).toMatchObject({ author: 'Mara Vell', book: 'Harbor Songs' })
+    expect(bookOf(fs, 'Last Ember')).toMatchObject({ author: 'Mara Vell', book: 'The Last Ember', series: 'Ash Dawn', seriesIndex: 3 })
+    for (const f of fs) expect(f.m.unsure).toBeUndefined()
+  })
+  it('a numbered series in front of a title is no author: "Saga 09 - Title", "Saga 9 - Title - Author"', () => {
+    expect(parseBookName('The Hollow Crown 09 - Ember Falls')).toEqual({ series: 'The Hollow Crown', seriesIndex: 9, title: 'Ember Falls' })
+    expect(parseBookName('The Hollow Crown 9 - Ember Falls - Tomas R. Quill')).toEqual({ series: 'The Hollow Crown', seriesIndex: 9, title: 'Ember Falls', author: 'Tomas R. Quill' })
+    // the author in the middle, as before
+    expect(parseBookName('Ann Leckie - Imperial Radch 02 - Ancillary Sword')).toMatchObject({ author: 'Ann Leckie', series: 'Imperial Radch', seriesIndex: 2 })
+    // a number in a name that is not counted from zero stays the author's or the title's
+    expect(parseBookName('Route 66 - Lena Ash')).toEqual({ author: 'Route 66', title: 'Lena Ash' })
+    const one = mark([['The Hollow Crown 09 - Ember Falls.m4b', { l: 300e6 }]], 'The Hollow Crown 9 - Ember Falls - Tomas R. Quill')
+    expect(one[0].m).toMatchObject({ author: 'Tomas R. Quill', book: 'Ember Falls', series: 'The Hollow Crown', seriesIndex: 9 })
+    const fs = mark(range(5).map(n => [`Lena Ash/The Wells 02 - The Well King/${n}.mp3`, { l: 50e6 }]), 'Lena Ash')
+    expect(fs[0].m).toMatchObject({ author: 'Lena Ash', book: 'The Well King', series: 'The Wells', seriesIndex: 2 })
+  })
+  it('"Title Book II of the Saga Trilogy - Author": the title, the series and its number, then the author', () => {
+    expect(parseBookName('Copper Dawn Book II of the Lantern Trilogy - Ilsa Morrow')).toEqual({ title: 'Copper Dawn', series: 'Lantern', seriesIndex: 2, author: 'Ilsa Morrow' })
+    expect(parseBookName('Ilsa Morrow - Copper Dawn Book Three of the Lantern Saga (Unabridged)')).toEqual({ author: 'Ilsa Morrow', title: 'Copper Dawn', series: 'Lantern', seriesIndex: 3 })
+    expect(parseBookName('Copper Dawn: Book 2 of the Lantern Cycle')).toEqual({ title: 'Copper Dawn', series: 'Lantern Cycle', seriesIndex: 2 })
+    expect(parseBookName('Ilsa Morrow - Book 2 of 3')).toEqual({ author: 'Ilsa Morrow', title: 'Book 2 of 3' })
+  })
+  it('a ripper\'s tags ("no title", artist "Author - Title Disc 12") name the author, not the book', () => {
+    const fs = mark([1, 2].flatMap(d => range(16).map((n, k) => [`Lena Ash/2011 - Glass Tide/Lena Ash - Glass Tide Disc 0${d} - AudioTrack ${n}.mp3`, { l: 5e6, x: k ? undefined : { album: 'no title', artist: `Lena Ash - Glass Tide Disc 0${d}`, title: `AudioTrack ${n}` } }])), 'Lena Ash')
+    expect(booksIn(fs)).toHaveLength(1)
+    expect(fs[0].m).toMatchObject({ book: 'Glass Tide', author: 'Lena Ash' })
+  })
+  it('a name spelt surname first beside the same person tagged in the torrent is spelt as tagged', () => {
+    const fs = mark([
+      ...range(4).map(n => [`Morrow Ilsa - Tales/Morrow Ilsa - The Quiet Year/${n}.mp3`, { x: { artist: 'Ilsa Morrow', album: 'The Quiet Year', dur: 3000 } }]),
+      ...range(4).map(n => `Morrow Ilsa - Tales/Morrow Ilsa - The Loud Year/Chapter ${n}.mp3`)
+    ], 'Morrow Ilsa - Tales')
+    expect(bookOf(fs, 'Loud')).toMatchObject({ book: 'The Loud Year', author: 'Ilsa Morrow' })
+  })
+  it('a book genre named with a word of music ("Space Opera") is no music', () => {
+    const fs = mark([['Ilsa Morrow/Lantern/03 - Glass Tide (Radio Play)/03 - Glass Tide (Radio Play).mp3', { l: 40e6, x: { genre: 'Space Opera', artist: 'Ilsa Morrow' } }],
+      ...['01 - Ash', '02 - Salt'].map(t => [`Ilsa Morrow/Lantern/${t}/${t}.m4b`, { l: 300e6 }])])
+    expect(new Set(fs.map(f => f.m.type))).toEqual(new Set(['chapter']))
+  })
+  it('an album tag that is "Author: Title" names the title only', () => {
+    const fs = mark(range(4).map(n => [`Lark Penn - Iron Sea/${n}.mp3`, { x: { album: 'Lark Penn: The Iron Sea', artist: 'Lark Penn', dur: 3000 } }]))
+    expect(fs[0].m).toMatchObject({ author: 'Lark Penn', book: 'The Iron Sea' })
+  })
+})
+
+describe('filing: what a book is called', () => {
+  it('"(Saga II) Title" and "Saga II: Title" beside its siblings name the series and its number', () => {
+    expect(parseBookName('Mara Vell - (The Ember Gate II) The Salt Road')).toEqual({ author: 'Mara Vell', series: 'The Ember Gate', seriesIndex: 2, title: 'The Salt Road' })
+    expect(parseBookName('(Ember Gate 4) Glass Tide')).toEqual({ series: 'Ember Gate', seriesIndex: 4, title: 'Glass Tide' })
+    // a title of its own in brackets is left alone
+    expect(parseBookName('Mara Vell - (Untold) The Salt Road')).toMatchObject({ title: '(Untold) The Salt Road' })
+    const disc = (book, n, album) => [`Mara Vell Ember Gate Box/Mara Vell - Ember Gate ${book} disk ${n}.mp3`, { x: { album, artist: 'Mara Vell' } }]
+    const fs = mark([1, 2, 3].flatMap(n => [disc(1, n, 'The Ember Gate I: The Ash Road'), disc(2, n, 'The Ember Gate II: The Salt Road')]), 'Mara Vell Ember Gate Box Unabridged')
+    expect(bookOf(fs, 'Gate 1 disk')).toMatchObject({ book: 'The Ash Road', series: 'The Ember Gate', seriesIndex: 1 })
+    expect(bookOf(fs, 'Gate 2 disk')).toMatchObject({ book: 'The Salt Road', series: 'The Ember Gate', seriesIndex: 2 })
+    // one book alone keeps its whole title: nothing beside it says the first part is a series
+    const lone = mark(range(3).map(n => [`Box/${n}.mp3`, { x: { album: 'Orbit IV: Return', artist: 'Mara Vell', dur: 3000 } }]))
+    expect(lone[0].m.book).toBe('Orbit IV: Return')
+  })
+  it('release words are not the title: "Unb", "(digital)", "64K by chapter", ": A Novel"', () => {
+    expect(parseBookName('Ilsa Morrow - The Quiet Year - Unb (digital)')).toEqual({ author: 'Ilsa Morrow', title: 'The Quiet Year' })
+    expect(parseBookName('Ilsa Morrow - The Quiet Year (2012) 64K by chapter')).toEqual({ author: 'Ilsa Morrow', title: 'The Quiet Year', year: 2012 })
+    expect(parseBookName('The Quiet Year: A Novel')).toEqual({ title: 'The Quiet Year' })
+    expect(parseBookName('Ilsa Morrow - Digital Ghosts')).toEqual({ author: 'Ilsa Morrow', title: 'Digital Ghosts' })
+    expect(parseBookName('A Novel Idea')).toEqual({ title: 'A Novel Idea' })
+  })
+  it('a reader in brackets beside a bit rate, and a part in brackets after the title, are not the title', () => {
+    expect(parseBookName('2015 - The Fifth Lamp (Odo Brant) (64kbps)')).toEqual({ year: 2015, title: 'The Fifth Lamp', narrator: 'Odo Brant', kbps: 64 })
+    expect(parseBookName('1999 - The Tin Factory (Lark) 64 20.45.08 {577mb}')).toEqual({ year: 1999, title: 'The Tin Factory', narrator: 'Lark', kbps: 64, dur: 74708 })
+    expect(parseBookName('Morrow Ilsa - The Quiet Year - (Lantern Tales -  Day 2) (Odo Brant) - 2011 (128kb)')).toEqual({ author: 'Morrow Ilsa', title: 'The Quiet Year', narrator: 'Odo Brant', year: 2011 })
+    expect(parseBookName('2011 - Glass Tide(Odo Brant and others) – (128 kbps)')).toEqual({ year: 2011, title: 'Glass Tide', narrator: 'Odo Brant and others' })
+    // a dash inside brackets does not split the name
+    expect(parseBookName('Ilsa Morrow - The Quiet Year (Lantern - Two)')).toEqual({ author: 'Ilsa Morrow', title: 'The Quiet Year (Lantern - Two)' })
+    // a title that is only a year stays a title
+    expect(parseBookName('Lena Ash - 1984')).toEqual({ author: 'Lena Ash', title: '1984' })
+  })
+  it('books numbered "0 Title", "1 Title" side by side keep only their titles', () => {
+    const fs = mark([
+      ...range(3).map(n => `Lantern Saga Box audiobook 12 CD/0 The Small Road/S01-${n} Part.mp3`),
+      ...range(3).map(n => `Lantern Saga Box audiobook 12 CD/1 The Long Road/L01-${n} Part.mp3`),
+      ...range(3).map(n => `Lantern Saga Box audiobook 12 CD/2 The Last Road/L02-${n} Part.mp3`)
+    ])
+    expect(['Small', 'Long', 'Last'].map(w => bookOf(fs, w).book)).toEqual(['The Small Road', 'The Long Road', 'The Last Road'])
+    // one numbered title alone is a title ("2 Rivers")
+    const one = mark(range(3).map(n => `Lena Ash audiobook/2 Rivers/${n}.mp3`))
+    expect(one[0].m.book).toBe('2 Rivers')
+  })
+  it('an album tag that names only the series ("Saga Book 1") is no title: the folder names the book', () => {
+    const files = range(20).map(n => `Morrow Ilsa - Tales (Odo Brant)/Morrow Ilsa - The Quiet Year (128kb)/tide01_${n}.mp3`)
+    const tagged = ['tide01_0a_intro', 'tide01_0b_prologue'].map((s, k) => [`Morrow Ilsa - Tales (Odo Brant)/Morrow Ilsa - The Quiet Year (128kb)/${s}.mp3`, { l: 2e6, x: { album: 'Lantern Tales Book 1', artist: 'Ilsa Morrow', track: k + 1 } }])
+    const fs = mark([...tagged, ...files, `Morrow Ilsa - Tales (Odo Brant)/Morrow Ilsa - The Quiet Year (128kb)/tide01_93_epilogue.mp3`], 'Morrow Ilsa - Tales (Odo Brant) audiobook')
+    expect(booksIn(fs)).toHaveLength(1)
+    expect(fs[0].m).toMatchObject({ book: 'The Quiet Year', series: 'Lantern Tales', seriesIndex: 1, author: 'Ilsa Morrow' })
+    expect(fs.at(-1).m.unsure).toBeUndefined()
+  })
+})
+
+describe('filing: which files are one book', () => {
+  it('a file numbered twice ("01 - Title Part 1") is a piece of the same book as "02 - Title Part 2"', () => {
+    expect(pieceName('01 - The Long Night Part 1.mp3').key).toBe(pieceName('02 - The Long Night Part 2.mp3').key)
+    expect(pieceName('Lena Ash - Glass Tide Disc 01 - AudioTrack 01.mp3').key).toBe(pieceName('Lena Ash - Glass Tide Disc 12 - AudioTrack 07.mp3').key)
+    const fs = mark([1, 2, 3].map(n => [`Lena Ash/Series - Night/03 - The Long Night/0${n} - The Long Night Part ${n}.mp3`, { l: 200e6 }]), 'Lena Ash')
+    expect(booksIn(fs)).toHaveLength(1)
+    expect(fs[0].m).toMatchObject({ book: 'The Long Night', author: 'Lena Ash', seriesIndex: 3 })
+  })
+  it('a ripper\'s discs of "AudioTrack" files are one book', () => {
+    const fs = mark([1, 2, 3].flatMap(d => range(12).map(n => [`Lena Ash/2011 - Glass Tide/Lena Ash - Glass Tide Disc 0${d} - AudioTrack ${n}.mp3`, { l: 5e6 }])), 'Lena Ash')
+    expect(booksIn(fs)).toHaveLength(1)
+    expect(fs[0].m).toMatchObject({ type: 'chapter', book: 'Glass Tide', author: 'Lena Ash', year: 2011 })
+  })
+  it('a disc folder named after its book ("<book> Part 3") is part of it', () => {
+    const top = 'Ilsa Morrow - Copper Dawn (Unabridged)'
+    const fs = mark([...range(4).map(n => `${top}/${top} Part 1-2/Copper Dawn (Unabridged) - 0${n}.mp3`), ...range(4, 5).map(n => `${top}/${top} Part 3/Copper Dawn (Unabridged) - 0${n}.mp3`)])
+    expect(booksIn(fs)).toHaveLength(1)
+    expect(new Set(fs.map(f => f.m.unit)).size).toBe(1)
+    expect(fs[0].m).toMatchObject({ book: 'Copper Dawn', author: 'Ilsa Morrow' })
+  })
+  it('numbered part folders that name the book in their tags are one book, with its loose notes', () => {
+    const tag = { album: 'Verge', artist: 'Ilsa Morrow', genre: 'Science Fiction', dur: 1500 }
+    const fs = mark([
+      ...['01 Arrival', '02 Descent', '03 Harbor'].flatMap(d => range(4).map((n, k) => [`Verge/${d}/${n} Chapter Name ${n}.mp3`, { l: 9e6, x: k ? undefined : tag }])),
+      ...range(2).map(n => `Verge/12 Coda/${n} Last Words.mp3`),
+      ...range(3).map(n => `Verge/Appendix/${n} A Proof.mp3`),
+      'Verge/Note to the Listener.mp3'
+    ], 'Verge')
+    expect(booksIn(fs)).toHaveLength(1)
+    expect(new Set(fs.map(f => f.m.unit)).size).toBe(1)
+    expect(fs[0].m).toMatchObject({ type: 'chapter', book: 'Verge', author: 'Ilsa Morrow' })
+    expect(fs[0].m.series).toBeUndefined()
+    for (const f of fs) expect(f.m.unsure).toBeUndefined()
+  })
+  it('folders whose tags name other books, or that each hold a whole book, stay books of their own', () => {
+    const a = mark(['01 One', '02 Two'].flatMap(d => range(3).map((n, k) => [`Saga/${d}/${n}.mp3`, { l: 100e6, x: k ? undefined : { album: 'Saga', artist: 'Lena Ash' } }])))
+    expect(new Set(a.map(f => f.m.unit)).size).toBe(2) // 300 MB each: whole books, not parts of one
+    const b = mark(['01 One', '02 Two'].flatMap(d => range(3).map((n, k) => [`Saga/${d}/${n}.mp3`, { l: 40e6, x: k ? undefined : { album: d.slice(3), artist: 'Lena Ash' } }])))
+    expect(booksIn(b)).toHaveLength(2)
+  })
+  it('a folder of 20 and more bare-numbered big pieces is a book, and so the folders beside it', () => {
+    const fs = mark([
+      ...range(24).map(n => [`Lena Ash/The Wells 02 - The Well King/${n}.mp3`, { l: 18e6 }]),
+      ...range(22).map(n => [`Lena Ash/The Wells 03 - The Well Queen/${n}.mp3`, { l: 16e6 }]),
+      ...['The Girl in the Well', 'The Dry Well'].map(t => [`Lena Ash/The Wells Stories/The Wells - ${t}.mp3`, { l: 9e6 }])
+    ], 'Lena Ash')
+    expect(bookOf(fs, 'Well King')).toMatchObject({ type: 'chapter', book: 'The Well King', author: 'Lena Ash' })
+    expect(bookOf(fs, 'Well Queen')).toMatchObject({ type: 'chapter', book: 'The Well Queen' })
+    expect(bookOf(fs, 'Stories')).toMatchObject({ type: 'chapter', unsure: ['kin'] })
+    // an album of bare-numbered songs stays music
+    const album = mark(range(14).map(n => [`Band/Album/${n}.mp3`, { l: 11e6 }]))
+    expect(new Set(album.map(f => f.m.type))).toEqual(new Set(['track']))
+    const big = mark(range(16).map(n => [`Band/Live/${n}.mp3`, { l: 14e6 }]))
+    expect(new Set(big.map(f => f.m.type))).toEqual(new Set(['track']))
+  })
+})
+
+describe('filing: one book across torrents', () => {
+  const book = (dir, title, extra = {}) => entry([1, 2, 3].map(n => [`${dir}/0${n}.mp3`, 30e6]), { n: dir + ' audiobook', ...extra, ov: Object.fromEntries([0, 1, 2].map(i => [i, { type: 'chapter', title, author: 'Mara Vell', ...extra.ov }])) })
+  it('two recordings the user matched with the same work are one book', () => {
+    const a = book('A', 'The Saltmarsh', { ov: { pick: 'book:OL123W' } })
+    const b = book('B', 'The Salt Marsh', { ov: { pick: 'book:OL123W' } })
+    const c = book('C', 'The Salt Marshes', { ov: { pick: 'book:OL999W' } })
+    const cat = build([a, b, c])
+    expect(cat.books).toHaveLength(2)
+    expect(cat.books.find(x => x.versions.length === 2).refs).toHaveLength(6)
+  })
+  it('a book titled with its series and number is that numbered book of the series', () => {
+    const a = book('A', 'The Ember Gate IV - Glass Tide')
+    const b = book('B', 'Glass Tide', { ov: { series: 'The Ember Gate', seriesIndex: 4 } })
+    const c = book('C', 'The Ember Gate V - Glass Tide')
+    const cat = build([a, b, c])
+    expect(cat.books).toHaveLength(2)
+    expect(cat.books.find(x => x.versions.length === 2)).toBeTruthy()
+  })
+})

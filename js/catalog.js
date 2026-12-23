@@ -540,7 +540,7 @@ function mostCommon (xs) {
 function books (cat, chapters, lookup, prefer) {
   const groups = new Map()
   for (const x of chapters) push(groups, x.m.bookId || refKey(x.e.h, x.i), x)
-  for (const [id, list] of groups) {
+  for (const [id, list] of sameBooks(groups)) {
     const units = new Map()
     for (const x of list) push(units, x.e.h + '|' + x.m.unit, x)
     const versions = [...units.values()].map(recording).sort((a, b) =>
@@ -588,6 +588,38 @@ function books (cat, chapters, lookup, prefer) {
       unsure
     })
   }
+}
+
+// Books told apart by their names that are one: two recordings the user matched with the same work (by the same
+// author), and "Saga IV - Title" beside the fourth book of the series Saga called "Title". -> the groups, joined
+// under the id of the one that is not named after its series, else of the bigger one.
+const ROMANS = ['', 'i', 'ii', 'iii', 'iv', 'v', 'vi', 'vii', 'viii', 'ix', 'x', 'xi', 'xii', 'xiii', 'xiv', 'xv', 'xvi', 'xvii', 'xviii', 'xix', 'xx']
+function sameBooks (groups) {
+  const ids = [...groups.keys()]
+  const up = new Map(ids.map(id => [id, id]))
+  const find = id => { while (up.get(id) !== id) id = up.get(id); return id }
+  const join = (keep, other) => { const a = find(keep); const b = find(other); if (a !== b) up.set(b, a) }
+  const authorOf = list => slug(list.map(x => x.m.author).find(Boolean) || '')
+  const byPick = new Map()
+  for (const id of [...ids].sort((a, b) => groups.get(b).length - groups.get(a).length || natural(a, b))) {
+    const list = groups.get(id)
+    const pick = pickOf('book', list)
+    if (!pick) continue
+    const k = authorOf(list) + '|' + pick
+    if (byPick.has(k)) join(byPick.get(k), id); else byPick.set(k, id)
+  }
+  for (const id of ids) {
+    const m = groups.get(id)[0].m
+    if (!m.series || !(m.seriesIndex > 0) || !Number.isInteger(m.seriesIndex)) continue
+    const author = authorOf(groups.get(id)) || 'unknown'
+    for (const n of new Set([String(m.seriesIndex), ROMANS[m.seriesIndex]].filter(Boolean))) {
+      const alias = author + '~' + slug(`${m.series} ${n} ${m.book}`)
+      if (alias !== id && groups.has(alias)) join(id, alias)
+    }
+  }
+  const out = new Map()
+  for (const id of ids) { const r = find(id); if (!out.has(r)) out.set(r, []); out.get(r).push(...groups.get(id)) }
+  return out
 }
 
 function recording (xs) {
