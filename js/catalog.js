@@ -607,7 +607,8 @@ function sameBooks (groups) {
   const picked = new Map()
   // one work, but read by others (an abridged reading beside a dramatisation): books of their own; a reader known on
   // one side only is no difference
-  const apart = (a, b) => { const x = readers.get(find(a)); const y = readers.get(find(b)); return x.size > 0 && y.size > 0 && ![...x].some(r => y.has(r)) }
+  // (two sets that name readers are apart unless they name the same: one read by both is no bridge between them)
+  const apart = (a, b) => { const x = readers.get(find(a)); const y = readers.get(find(b)); return x.size > 0 && y.size > 0 && (x.size !== y.size || [...x].some(r => !y.has(r))) }
   const join = (keep, other) => {
     const a = find(keep); const b = find(other)
     if (a === b) return
@@ -616,7 +617,8 @@ function sameBooks (groups) {
     if (!picked.has(a) && picked.has(b)) picked.set(a, picked.get(b))
   }
   const byPick = new Map() // author|pick -> the roots of its sets, each read by others
-  for (const id of [...ids].sort((a, b) => groups.get(b).length - groups.get(a).length || natural(a, b))) {
+  const order = (a, b) => natural(a, b) || (a < b ? -1 : a > b ? 1 : 0)
+  for (const id of [...ids].sort((a, b) => groups.get(b).length - groups.get(a).length || order(a, b))) {
     const list = groups.get(id)
     const pick = pickOf('book', list)
     if (!pick) continue
@@ -627,11 +629,12 @@ function sameBooks (groups) {
     if (to) join(to, id); else byPick.get(k).push(id)
   }
   // in a fixed order: which book a joined one is called after must not hang on the order torrents were opened
-  for (const id of [...ids].sort(natural)) {
-    const m = groups.get(id)[0].m
-    if (!m.series || !(m.seriesIndex > 0) || !Number.isInteger(m.seriesIndex)) continue
+  for (const id of [...ids].sort(order)) {
+    // the series as any recording of the book says it ("4", "04", "IV")
+    const said = new Map()
+    for (const { m } of groups.get(id)) if (m.series && m.seriesIndex > 0 && Number.isInteger(m.seriesIndex)) said.set(slug(m.series) + '|' + m.seriesIndex, m)
     const author = authorOf(groups.get(id)) || 'unknown'
-    for (const n of new Set([String(m.seriesIndex), ROMANS[m.seriesIndex]].filter(Boolean))) {
+    for (const m of said.values()) for (const n of new Set([String(m.seriesIndex), String(m.seriesIndex).padStart(2, '0'), ROMANS[m.seriesIndex]].filter(Boolean))) {
       const alias = author + '~' + slug(`${m.series} ${n} ${m.book}`)
       if (alias === id || !groups.has(alias)) continue
       // never two books the user matched with two different works, nor two readings by others

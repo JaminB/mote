@@ -49,7 +49,7 @@ const BARE_LONG = 15 * 60
 function seriesBook (name) {
   const bits = parts(spaced(name)).map(tidy)
   // the numbered part is the first or follows an author, and names more than a count ("Night 02", "Season 02" do not)
-  return bits.some((b, i) => i < bits.length - 1 && i <= 1 && (i === 0 || personish(bits[0])) && /^.*\p{L}.*?\s0\d$/u.test(b) && /\p{L}/u.test(bits[i + 1]) &&
+  return bits.some((b, i) => i < bits.length - 1 && i <= 1 && (i === 0 || personish(bits[0]) || castish(bits[0])) && /^.*\p{L}.*?\s0\d$/u.test(b) && /\p{L}/u.test(bits[i + 1]) &&
     !/\b(?:vol\.?|volume|anthology|hits|mix(?:es)?|series|collection|best)\b/i.test(b) &&
     !/^(?:season|episode|night|show|concert|session|part|day|dis[ck]|cd|track|set|week|tour|live)\s+0\d$/i.test(b))
 }
@@ -148,7 +148,7 @@ export function parseBookName (raw) {
   if (spec) {
     out.kbps = +(spec[2] ?? spec[3])
     out.dur = +spec[4] * 3600 + +spec[5] * 60 + +spec[6]
-    if (personish(spec[1], 1, true)) reader(spec[1])
+    if (personish(spec[1], 1, true) || castish(spec[1])) reader(spec[1])
     s = s.slice(0, spec.index) + ' ' + s.slice(spec.index + spec[0].length)
   }
   const rate = !spec && READER_RATE.exec(s)
@@ -190,7 +190,7 @@ export function parseBookName (raw) {
     // "Salt Saga Book Two of Three", "… of the Trilogy": the count of books, not a series; the name before is the series
     // (and the whole name the title). "Part One of Two" is a part of one book.
     if (new RegExp(`^(?:\\d{1,2}|${ROMAN}|${NUM_WORDS}|trilogy|series|saga|duology|tetralogy|quartet|cycle)$`, 'i').test(m[3].trim())) {
-      if (!/\bpart\s+\S+\s+of\s/i.test(bits[i])) series(m[1], countOf(m[2]))
+      if (!/\bpart\s+\S+\s+of\s/i.test(bits[i])) { series(m[1], countOf(m[2])); titled = i }
       continue
     }
     series(m[3], countOf(m[2])); bits[i] = tidy(m[1]); titled = i
@@ -418,7 +418,8 @@ function partFolders (audio, discs) {
     if (all.some(k => /\b(?:book|vol\.?|volume)\s*(?:\d|[IVX]+\b)/i.test(k.name))) continue
     // the parts: numbered folders, an appendix or notes, and folders not read yet; a tagged folder named otherwise
     // ("Alice Able") may be a whole reading of its own and stays out
-    const parts = [...d.kids].filter(([, k]) => /^\d{1,3}\b/.test(k.name) || SUPPLEMENT.test(k.name) || !k.albums.size)
+    // (one not read whose file is a whole book, or as big as one, is a reading of its own too)
+    const parts = [...d.kids].filter(([, k]) => /^\d{1,3}\b/.test(k.name) || SUPPLEMENT.test(k.name) || (!k.albums.size && !k.whole && k.size < PART_MAX))
     const ks = parts.map(([, k]) => k)
     const albums = new Set(ks.flatMap(k => [...k.albums]))
     if (ks.filter(k => /^\d{1,3}\b/.test(k.name)).length < PARTS_MIN || ks.filter(k => k.albums.size).length < 2 || albums.size !== 1 || !named.has([...albums][0])) continue

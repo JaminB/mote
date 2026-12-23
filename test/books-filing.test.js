@@ -482,3 +482,42 @@ describe('filing: fourth review', () => {
     expect(parseBookName('Lena Ash - Glass Tide - (Salt Saga) (Odo Brant)')).toEqual({ author: 'Lena Ash', title: 'Glass Tide', series: 'Salt Saga', narrator: 'Odo Brant' })
   })
 })
+
+describe('filing: fifth review', () => {
+  const types = fs => new Set(fs.map(f => f.m.type))
+  const rec = (dir, title, narrator, ov = {}, n = 3) => entry(range(n).map(k => [`${dir}/${k}.mp3`, 30e6]), { n: dir + ' audiobook', ov: Object.fromEntries(range(n).map((_, i) => [i, { type: 'chapter', title, author: 'Mara Vell', ...(narrator ? { narrator } : {}), ...ov }])) })
+  it('co-authors before a numbered book of a series still name it', () => {
+    expect(types(mark(range(24).map(n => [`Mara Vell & Lena Ash - Salt Cycle 02 - Ash Sword/${n}.mp3`, { l: 15e6 }])))).toEqual(new Set(['chapter']))
+  })
+  it('"(Reader and others)" beside a running time is the reader', () => {
+    expect(parseBookName('Lena Ash - Glass Tide (Odo Brant and others) 64k 10.20.30').narrator).toBe('Odo Brant and others')
+  })
+  it('"Saga Book Two of Three - Author": the author last', () => {
+    expect(parseBookName('Salt Saga Book Two of Three - Lena Ash')).toMatchObject({ author: 'Lena Ash', title: 'Salt Saga Book Two of Three', series: 'Salt Saga', seriesIndex: 2 })
+  })
+  it('an untagged whole reading beside numbered parts stays out of them, and they stay one', () => {
+    const tag = { album: 'Glass Tide', artist: 'Mara Vell' }
+    const fs = mark([
+      ...['01 Arrival', '02 Descent', '03 Harbor', '04 Coda'].flatMap(d => range(3).map(n => [`Glass Tide/${d}/${n}.mp3`, { l: 7e6, x: tag }])),
+      ['Glass Tide/Alice Able/Glass Tide.mp3', { l: 100e6, x: { dur: 14400 } }]
+    ], 'Glass Tide audiobook')
+    expect(new Set(fs.map(f => f.m.unit)).size).toBe(2)
+  })
+  it('a set read by two readers joins neither reading of one of them', () => {
+    const a = rec('A', 'A Tide', 'Odo Brant', { pick: 'book:OL5W' })
+    const b = rec('B', 'B Tide', 'Full Cast and others', { pick: 'book:OL5W' })
+    // one book (one title) in two recordings, one by each reader
+    const d1 = rec('D1', 'D Tide', 'Odo Brant', { pick: 'book:OL5W' }, 4)
+    const d2 = rec('D2', 'D Tide', 'Full Cast and others', { pick: 'book:OL5W' }, 4)
+    expect(build([a, b, d1, d2]).books).toHaveLength(3)
+  })
+  it('"Saga 04 - Title" is book 4 of the series too, and any recording of a book may say so', () => {
+    expect(build([rec('A', 'The Ember Gate 04 - Glass Tide'), rec('B', 'Glass Tide', null, { series: 'The Ember Gate', seriesIndex: 4 })]).books).toHaveLength(1)
+    // the series said by the second recording of a book only
+    const c = rec('C', 'Glass Tide')
+    const e = rec('E', 'Glass Tide', null, { series: 'The Ember Gate', seriesIndex: 4 })
+    expect(build([rec('A', 'The Ember Gate IV - Glass Tide'), c, e]).books).toHaveLength(1)
+    expect(build([e, c, rec('A', 'The Ember Gate IV - Glass Tide')]).books).toHaveLength(1)
+  })
+})
+
