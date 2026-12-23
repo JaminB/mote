@@ -57,6 +57,10 @@ describe('mergeEntry', () => {
     // the same file: the newer identify whole, the choice kept from the other side when it has none
     expect(mergeEntry(ent(1, { u: 1, ov: { 0: { use: 'looked' } } }), ent(1, { u: 2, ov: { 0: { type: 'movie', title: 'T' } } })).ov).toEqual({ 0: { type: 'movie', title: 'T', use: 'looked' } })
     expect(mergeEntry(ent(1, { u: 2, ov: { 0: { type: 'movie', use: 'own' } } }), ent(1, { u: 1, ov: { 0: { type: 'extra', title: 'X', use: 'looked' } } })).ov).toEqual({ 0: { type: 'movie', use: 'own' } })
+    // a pick likewise: the other side's when the winner has none, the winner's when both have one
+    expect(mergeEntry(ent(1, { u: 1, ov: { 0: { pick: 'movie:tt0000001' } } }), ent(1, { u: 2, ov: { 0: { type: 'movie', use: 'own' } } })).ov).toEqual({ 0: { type: 'movie', use: 'own', pick: 'movie:tt0000001' } })
+    expect(mergeEntry(ent(1, { u: 1, ov: { 0: { pick: 'movie:tt0000001', use: 'looked' } } }), ent(1, { u: 2, ov: { 0: { pick: 'movie:tt0000002' } } })).ov).toEqual({ 0: { pick: 'movie:tt0000002', use: 'looked' } })
+    expect(mergeEntry(ent(1, { u: 1, ov: { 0: { pick: 'movie:tt0000001' } } }), ent(1, { u: 2, ov: { 0: null } })).ov).toEqual({ 0: null })
   })
 
   it('keeps what two devices did: watched 0-2 on one, 3-4 and a resume point on 5 on the other', () => {

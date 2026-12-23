@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import {
-  titleKey, samePerson, searchUrl, appleUrl, coverUrl, pickWork, readWork, pickApple, cleanSummary, recordOf, wantsInfo, needsCover, askableBook, createBookInfo, httpGet, INFO_LIMITS, RETRY_MISS, RETRY_PART
+  titleKey, samePerson, searchUrl, appleUrl, coverUrl, pickWork, readWork, pickApple, cleanSummary, recordOf, wantsInfo, needsCover, askableBook, createBookInfo, httpGet, INFO_LIMITS, RETRY_MISS, RETRY_PART,
+  listWorks, pickedUrl, pickedWork, recordPick, pickerUrl, MISS_GEN
 } from '../js/bookinfo.js'
 
 const doc = (title, author, o = {}) => ({ key: '/works/OL1W', title, author_name: [author], first_publish_year: 1965, edition_count: 50, cover_i: 7, ...o })
@@ -524,5 +525,269 @@ describe('book info: a book whose user chose what was looked up', () => {
     await info2.want([{ ...b, th: 'own', use: 'looked' }])
     await info2.again([{ ...b, th: 'own', use: 'looked' }]).done
     expect(cover).toHaveBeenCalled()
+  })
+})
+
+describe('book info: picked by hand (matchpick.js)', () => {
+  const memory = (init = []) => { const m = new Map(init); return { m, get: async k => m.get(k), put: async (k, v) => { m.set(k, v) }, del: async k => { m.delete(k) }, keys: async () => [...m.keys()] } }
+  const ok = json => ({ status: 200, json })
+  const book = (id, o = {}) => ({ id, title: 'The Long Field', author: 'Ann Field', th: 'pic', ...o })
+  const make = o => createBookInfo({ sleep: async () => {}, now: () => 1e12, ...o })
+  const picked = doc('A Field Guide', 'Bea Moor', { key: '/works/OL9W', first_publish_year: 1971, cover_i: 12 })
+  // the picked work by its key, an automatic search, its page, Apple
+  const site = ({ byKey = [picked], docs = [doc('The Long Field', 'Ann Field')], apple = { results: [] } } = {}) => vi.fn(async url => {
+    const u = new URL(url)
+    if (u.searchParams.get('q')?.startsWith('key:')) return ok({ docs: byKey })
+    if (u.pathname === '/search.json') return ok({ docs })
+    if (u.host === 'itunes.apple.com') return ok(apple)
+    return ok({ description: LONG })
+  })
+
+  it('the picked work is asked for by its key alone', () => {
+    expect(pickedUrl('book:OL9W')).toBe('https://openlibrary.org/search.json?q=key%3A%2Fworks%2FOL9W&limit=1&fields=key%2Ctitle%2Cauthor_name%2Cfirst_publish_year%2Ccover_i%2Cedition_count')
+    expect(pickedUrl('book:OL9X')).toBeNull()
+    expect(pickedUrl('movie:tt0000001')).toBeNull()
+  })
+  it('the picked work, or null: another key is not it', () => {
+    expect(pickedWork({ docs: [picked] }, 'book:OL9W')).toEqual({ key: '/works/OL9W', title: 'A Field Guide', author: 'Bea Moor', year: 1971, cover: 12 })
+    expect(pickedWork({ docs: [doc('X', 'Y')] }, 'book:OL9W')).toBeNull()
+    expect(pickedWork({ docs: [{ ...picked, author_name: null, cover_i: -1, first_publish_year: 'x' }] }, 'book:OL9W')).toEqual({ key: '/works/OL9W', title: 'A Field Guide' })
+    expect(pickedWork({ docs: [picked] }, 'book:x')).toBeNull()
+    expect(pickedWork(null, 'book:OL9W')).toBeNull()
+  })
+  it('the picker\'s list: valid works, capped, each once', () => {
+    const many = Array.from({ length: 20 }, (_, n) => doc('Work ' + n, 'Ann Field', { key: `/works/OL${100 + n}W` }))
+    const list = listWorks({ docs: [picked, picked, doc('No author', 'x', { key: '/works/OL5W', author_name: null }), doc('Bad key', 'x', { key: '/books/OL5M' }), doc('One', 'Ann Field', { key: '/works/OL6W', edition_count: 1, cover_i: null, first_publish_year: null }), null, ...many] })
+    expect(list).toHaveLength(INFO_LIMITS.candidates)
+    expect(list[0]).toEqual({ pick: 'book:OL9W', title: 'A Field Guide', year: 1971, line: 'Bea Moor · 50 editions', art: coverUrl(12), from: 'openlibrary' })
+    expect(list[1]).toEqual({ pick: 'book:OL6W', title: 'One', line: 'Ann Field · 1 edition', from: 'openlibrary' })
+    expect(listWorks({ docs: 'x' })).toEqual([])
+    // a work known by a main title in another language says its subtitle too, so it can be told
+    expect(listWorks({ docs: [doc('La Torre Lejana', 'Bea Moor', { key: '/works/OL7W', subtitle: 'Las Tierras Grises' })] })[0].title).toBe('La Torre Lejana: Las Tierras Grises')
+    expect(listWorks({ docs: [doc('T', 'Bea Moor', { key: '/works/OL7W', subtitle: 'x'.repeat(500) })] })[0].title).toHaveLength(INFO_LIMITS.text)
+    expect(listWorks({ docs: [doc('T', 'Bea Moor', { key: '/works/OL7W', subtitle: 5 })] })[0].title).toBe('T')
+    expect(recordPick({ page: 'https://openlibrary.org/works/OL9W' })).toBe('book:OL9W')
+    expect(recordPick({})).toBeUndefined()
+    expect(recordPick(null)).toBeUndefined()
+  })
+  it('records keep the pick they answer; an older record loads unchanged', () => {
+    const base = { v: 1, at: 5, title: 'T', from: 'openlibrary' }
+    expect(recordOf({ ...base, pk: 'book:OL9W' })).toEqual({ ...base, pk: 'book:OL9W' })
+    expect(recordOf({ ...base, pk: 'movie:tt0000001' })).toEqual(base)
+    expect(recordOf({ v: 1, at: 5, miss: 1, pk: 'book:OL9W' })).toEqual({ v: 1, at: 5, miss: 1, pk: 'book:OL9W' })
+    expect(recordOf({ v: 1, at: 5, miss: MISS_GEN, pk: 'book:OL9W' })).toEqual({ v: 1, at: 5, miss: MISS_GEN, pk: 'book:OL9W' })
+    expect(recordOf(base)).toEqual(base)
+    expect(askableBook({ title: '', pick: 'book:OL9W' })).toBe(true)
+    expect(askableBook({ title: '', pick: 'book:x' })).toBe(false)
+  })
+  it('a picked book is asked for by its key; its record carries the pick, and the author follows it', async () => {
+    const get = site({ apple: { results: [{ collectionName: 'A Field Guide', artistName: 'Bea Moor', description: LONG + ' Apple.' }] } })
+    const store = memory()
+    const info = make({ get, store })
+    const b = book('a', { pick: 'book:OL9W', use: 'looked' })
+    await info.want([b])
+    expect(get.mock.calls.map(c => c[0])).toEqual([pickedUrl('book:OL9W'), 'https://openlibrary.org/works/OL9W.json'])
+    const rec = info.get('a', 'book:OL9W')
+    expect(rec).toMatchObject({ pk: 'book:OL9W', title: 'A Field Guide', author: 'Bea Moor', year: 1971, page: 'https://openlibrary.org/works/OL9W', summary: LONG })
+    expect(store.m.get('a')).toEqual(rec)
+    // not the automatic one's, nor another pick's
+    expect(info.get('a')).toBeNull()
+    expect(info.get('a', 'book:OL8W')).toBeNull()
+    expect(info.state(b)).toBe('found')
+    expect(info.state(book('a'))).not.toBe('found')
+    // asked again: by its key, never by its name
+    await info.again([b]).done
+    expect(get.mock.calls.filter(c => c[0].includes('title='))).toEqual([])
+    // its summary from Apple, asked by the picked work's title and author
+    const bare = site({ apple: { results: [{ collectionName: 'A Field Guide', artistName: 'Bea Moor', description: LONG + ' Apple.' }] } })
+    bare.mockImplementation(async url => url.endsWith('OL9W.json') ? ok({}) : site({ apple: { results: [{ collectionName: 'A Field Guide', artistName: 'Bea Moor', description: LONG + ' Apple.' }] } })(url))
+    const i2 = make({ get: bare })
+    await i2.want([b])
+    expect(bare.mock.calls.at(-1)[0]).toBe(appleUrl({ title: 'A Field Guide', author: 'Bea Moor' }))
+    expect(i2.get('a', 'book:OL9W')).toMatchObject({ summary: LONG + ' Apple.', from: 'apple' })
+  })
+  it('another pick is asked again; back to automatic asks by name; tried per pick', async () => {
+    const get = site({ byKey: [picked, doc('Other', 'Cy Rowe', { key: '/works/OL8W' })] })
+    const info = make({ get })
+    await info.want([book('a', { pick: 'book:OL9W' })])
+    await info.want([book('a', { pick: 'book:OL8W' })])
+    expect(get.mock.calls.at(-2)[0]).toBe(pickedUrl('book:OL8W'))
+    expect(info.get('a', 'book:OL8W')).toMatchObject({ title: 'Other', pk: 'book:OL8W' })
+    await info.want([book('a')])
+    expect(get.mock.calls.some(c => c[0].includes('title=The%20Long%20Field'))).toBe(true)
+    expect(info.get('a')).toMatchObject({ title: 'The Long Field' })
+    expect(info.get('a').pk).toBeUndefined()
+    // a site down for one pick leaves the other's question its own
+    let n = 0
+    const flaky = vi.fn(async url => { if (++n === 1) throw new Error('down'); return site()(url) })
+    const i3 = make({ get: flaky })
+    await i3.want([book('b', { pick: 'book:OL9W' })])
+    expect(i3.state(book('b', { pick: 'book:OL9W' }))).toBe('failed')
+    expect(i3.state(book('b'))).not.toBe('failed')
+  })
+  it('a picked key nobody knows is a miss under the pick; it does not keep another pick\'s record', async () => {
+    const store = memory()
+    const first = make({ get: site(), store })
+    await first.want([book('a', { pick: 'book:OL9W' })])
+    const gone = site({ byKey: [] })
+    const info = make({ get: gone, store })
+    await info.load()
+    await info.want([book('a', { pick: 'book:OL7W' })])
+    expect(gone.mock.calls.map(c => c[0])).toEqual([pickedUrl('book:OL7W')]) // Apple not asked
+    expect(info.state(book('a', { pick: 'book:OL7W' }))).toBe('miss')
+    expect(info.get('a', 'book:OL9W')).toBeNull()
+    expect(store.m.get('a')).toMatchObject({ miss: MISS_GEN, pk: 'book:OL7W' })
+    // that miss is this matcher's: kept for RETRY_MISS, not asked again on the next visit
+    const later = make({ get: gone, store })
+    await later.load()
+    await later.want([book('a', { pick: 'book:OL7W' })])
+    expect(gone).toHaveBeenCalledTimes(1)
+    expect(later.state(book('a', { pick: 'book:OL7W' }))).toBe('miss')
+    // the same pick missing now keeps what it found before
+    const again = make({ get: gone, store: memory([['a', { v: 1, at: 1, title: 'A Field Guide', page: 'https://openlibrary.org/works/OL9W', from: 'openlibrary', pk: 'book:OL9W' }]]) })
+    await again.load()
+    await again.again([book('a', { pick: 'book:OL9W' })]).done
+    expect(again.get('a', 'book:OL9W')).toMatchObject({ title: 'A Field Guide' })
+  })
+  it('a pick made while asked for again asks anew', async () => {
+    let release
+    const gate = new Promise(resolve => { release = resolve })
+    const real = site()
+    const get = vi.fn(async url => { await gate; return real(url) })
+    const info = make({ get })
+    const first = info.again([book('a')])
+    expect(info.again([book('a')]).queued).toBe(0)
+    expect(info.again([book('a', { pick: 'book:OL9W' })]).queued).toBe(1)
+    release()
+    await first.done
+    expect(info.get('a', 'book:OL9W')).toMatchObject({ title: 'A Field Guide' })
+  })
+
+  it('a pick that arrives for a book queued for its cover alone asks for the picked work', async () => {
+    let release
+    const gate = new Promise(resolve => { release = resolve })
+    const real = site()
+    const get = vi.fn(async url => { await gate; return real(url) })
+    const store = memory([['b', { v: 1, at: 1e12, title: 'The Long Field', cover: 7, from: 'openlibrary' }]])
+    const info = make({ get, store })
+    await info.load()
+    const looked = book('b', { use: 'looked', info: { cover: 7 } })
+    const first = info.want([book('x', { title: 'Other' }), looked])
+    info.want([{ ...looked, pick: 'book:OL9W' }])
+    release()
+    await first
+    expect(get.mock.calls.map(c => c[0])).toContain(pickedUrl('book:OL9W'))
+    expect(info.get('b', 'book:OL9W')).toMatchObject({ title: 'A Field Guide', pk: 'book:OL9W' })
+  })
+  it('back to automatic from another tab (a want, no press) asks the automatic question again', async () => {
+    const get = site()
+    const info = make({ get })
+    await info.want([book('a')])
+    await info.want([book('a', { pick: 'book:OL9W' })])
+    expect(info.get('a', 'book:OL9W')).toMatchObject({ pk: 'book:OL9W' })
+    const n = get.mock.calls.length
+    await info.want([book('a')]) // the pick cleared by sync
+    expect(get.mock.calls.length).toBeGreaterThan(n)
+    expect(info.get('a')).toMatchObject({ title: 'The Long Field' })
+  })
+
+  describe('the picker\'s search', () => {
+    it('the picker searches everything (q), the title and author typed and nothing else', () => {
+      expect(pickerUrl({ title: 'Grey Lands', author: 'Bea Moor' })).toBe('https://openlibrary.org/search.json?q=Grey%20Lands%20Bea%20Moor&limit=10&fields=key%2Ctitle%2Csubtitle%2Cauthor_name%2Cfirst_publish_year%2Ccover_i%2Cedition_count')
+      expect(new URL(pickerUrl({ title: 'Grey Lands' })).searchParams.get('q')).toBe('Grey Lands')
+      // the search's own syntax is not the user's: a colon is a space, the typed length capped
+      expect(new URL(pickerUrl({ title: 'Night Harbor: Return', author: 'key:x' })).searchParams.get('q')).toBe('Night Harbor Return key x')
+      expect(new URL(pickerUrl({ title: 'x'.repeat(300), author: 'y'.repeat(300) })).searchParams.get('q')).toBe('x'.repeat(150) + ' ' + 'y'.repeat(100))
+    })
+    it('a work whose main title is not the one typed still comes as a candidate', async () => {
+      const far = doc('La Torre Lejana', 'Bea Moor', { key: '/works/OL7W', subtitle: 'Las Tierras Grises', edition_count: 71 })
+      // a fielded title search does not find it; a search of everything does
+      const get = vi.fn(async url => ok({ docs: new URL(url).searchParams.get('q') ? [far] : [] }))
+      const r = await make({ get }).candidates({ title: 'The Grey Lands', author: 'Bea Moor' })
+      expect(get.mock.calls.map(c => c[0])).toEqual([pickerUrl({ title: 'The Grey Lands', author: 'Bea Moor' })])
+      expect(r.list).toEqual([{ pick: 'book:OL7W', title: 'La Torre Lejana: Las Tierras Grises', year: 1965, line: 'Bea Moor · 71 editions', art: coverUrl(7), from: 'openlibrary' }])
+    })
+    it('sends the title and author typed; lists the works', async () => {
+      const get = site({ docs: [picked] })
+      const info = make({ get })
+      const r = await info.candidates({ title: 'Field Guide', author: 'Bea Moor' })
+      expect(get.mock.calls.map(c => c[0])).toEqual([pickerUrl({ title: 'Field Guide', author: 'Bea Moor' })])
+      expect(r).toEqual({ list: listWorks({ docs: [picked] }) })
+      expect(info.size).toBe(0)
+    })
+    it('off, failed, down after three, try again, busy without sleeping, a gap between searches', async () => {
+      const get = vi.fn()
+      expect(await make({ get, enabled: () => false }).candidates({ title: 'x' })).toEqual({ list: [], error: 'off' })
+      expect(get).not.toHaveBeenCalled()
+      let fail = true; let t = 1e12; const slept = []
+      const flaky = vi.fn(async () => { if (fail) throw new Error('offline'); return ok({ docs: [picked] }) })
+      const info = make({ get: flaky, now: () => t, sleep: async ms => { slept.push(ms); t += ms } })
+      for (let n = 0; n < 3; n++) expect(await info.candidates({ title: 'x' })).toEqual({ list: [], error: 'failed' })
+      expect(slept).toEqual([INFO_LIMITS.gapMs, INFO_LIMITS.gapMs])
+      expect(await info.candidates({ title: 'x' })).toEqual({ list: [], error: 'down' })
+      expect(flaky).toHaveBeenCalledTimes(3)
+      fail = false
+      expect((await info.candidates({ title: 'x' }, { retry: true })).list).toHaveLength(1)
+      const busy = make({ get: async () => ({ status: 429, json: null }), now: () => 5, sleep: async ms => { slept.push(ms) } })
+      slept.length = 0
+      expect(await busy.candidates({ title: 'x' })).toEqual({ list: [], error: 'busy', until: 5 + INFO_LIMITS.busyMs })
+      expect(slept).toEqual([])
+      // turned off between the press and the request
+      let calls = 0
+      const off = vi.fn()
+      expect(await make({ get: off, enabled: () => ++calls === 1 }).candidates({ title: 'x' })).toEqual({ list: [], error: 'off' })
+      expect(off).not.toHaveBeenCalled()
+    })
+    it('shares Open Library\'s clock and its wait with the queue', async () => {
+      let t = 1e12
+      const at = []
+      const real = site()
+      const get = vi.fn(async url => { if (url.includes('openlibrary.org')) at.push(t); return real(url) })
+      const info = make({ get, now: () => t, sleep: async ms => { t += ms } })
+      // the queue asks a book; a search right after it waits a gap from the queue's last request
+      await info.want([book('a')])
+      await info.candidates({ title: 'x' })
+      for (let n = 1; n < at.length - 1; n++) expect(at[n + 1] - at[n]).toBeGreaterThanOrEqual(0)
+      expect(at.at(-1) - at.at(-2)).toBeGreaterThanOrEqual(INFO_LIMITS.gapMs)
+      // a "too many requests" the queue was told: the picker says so, asks nothing
+      let release
+      const gate = new Promise(resolve => { release = resolve })
+      let once = true
+      const told = vi.fn(async url => { if (once && url.includes('openlibrary.org')) { once = false; return { status: 429, json: null } } return real(url) })
+      // the queue sleeps through its wait until let go
+      const q = make({ get: told, now: () => t, sleep: ms => ms >= INFO_LIMITS.busyMs ? gate : Promise.resolve() })
+      const waiting = q.want([book('b')])
+      await new Promise(resolve => setTimeout(resolve, 0))
+      expect(told).toHaveBeenCalledTimes(1)
+      expect(await q.candidates({ title: 'x' })).toEqual({ list: [], error: 'busy', until: t + INFO_LIMITS.busyMs })
+      expect(told).toHaveBeenCalledTimes(1)
+      release()
+      await waiting
+      expect(q.get('b')).toMatchObject({ from: 'openlibrary' })
+      // one the picker was told: the queue waits it out before asking
+      let u = 5e12
+      const first = []
+      const one = vi.fn(async url => { first.push(u); return first.length === 1 ? { status: 429, json: null } : real(url) })
+      const p = make({ get: one, now: () => u, sleep: async ms => { u += ms } })
+      expect(await p.candidates({ title: 'x' })).toMatchObject({ error: 'busy' })
+      await p.want([book('c')])
+      expect(first[1] - first[0]).toBeGreaterThanOrEqual(INFO_LIMITS.busyMs)
+    })
+    it('the queue and the picker waking at the same moment do not both ask: one waits a gap more', async () => {
+      // a clock that moves to the end of each sleep, sleeps running side by side as real ones do
+      let t = 1e12
+      const sleep = ms => { const end = t + ms; return new Promise(resolve => setTimeout(() => { t = Math.max(t, end); resolve() }, 0)) }
+      const at = []
+      const real = site()
+      const get = vi.fn(async url => { if (url.startsWith('https://openlibrary.org/')) at.push({ t, picker: url.includes('q=') }); return real(url) })
+      const info = make({ get, now: () => t, sleep })
+      const q = info.want([book('a'), book('b', { title: 'Second' })])
+      await new Promise(resolve => setTimeout(resolve, 0)) // the first book asked; the queue waits its gap
+      const c = info.candidates({ title: 'x' })
+      await Promise.all([q, c])
+      const mine = at.filter(x => x.picker)
+      expect(mine).toHaveLength(1)
+      for (const x of at.filter(x => !x.picker)) expect(Math.abs(x.t - mine[0].t)).toBeGreaterThanOrEqual(INFO_LIMITS.gapMs)
+    })
   })
 })

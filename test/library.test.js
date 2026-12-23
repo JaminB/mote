@@ -1535,6 +1535,65 @@ describe('library: the source an item uses, and which pictures are covers', () =
     expect(lib.get(H(2)).files[0].m).toMatchObject({ type: 'chapter', asIs: true, use: 'looked' })
   })
 
+  it('cleanOverride keeps a valid pick beside use, drops a malformed one; without a type { use?, pick? }', () => {
+    expect(lib.cleanOverride({ pick: 'movie:tt0012345' })).toEqual({ pick: 'movie:tt0012345' })
+    expect(lib.cleanOverride({ use: 'own', pick: 'show:tm12', title: 'ignored' })).toEqual({ use: 'own', pick: 'show:tm12' })
+    expect(lib.cleanOverride({ type: 'movie', title: 'T', pick: 'movie:tt0012345' })).toEqual({ type: 'movie', title: 'T', pick: 'movie:tt0012345' })
+    for (const bad of ['movie:tt../x', 'film:tt0012345', 'movie:' + 'a'.repeat(30), 5, { a: 1 }, '']) {
+      expect(lib.cleanOverride({ pick: bad })).toBeNull()
+      expect(lib.cleanOverride({ type: 'movie', pick: bad })).toEqual({ type: 'movie' })
+    }
+  })
+
+  it('setPick sets and clears only pick; a pick alone sets no type and settles no doubt', () => {
+    lib.upsert(H(1), { n: 'Pack', files: [{ p: 'Glass Hours part 1.avi', l: 3e8 }, { p: 'Glass Hours part 2.avi', l: 3e8 }] })
+    const before = lib.get(H(1)).files[0].m.unsure
+    lib.setPick([{ h: H(1), i: 0 }, { h: H(1), i: 1 }], 'movie:tt0012345')
+    expect(lib.get(H(1)).ov).toEqual({ 0: { pick: 'movie:tt0012345' }, 1: { pick: 'movie:tt0012345' } })
+    const m = lib.get(H(1)).files[0].m
+    expect(m.pick).toBe('movie:tt0012345')
+    expect(m.override).toBeUndefined()
+    expect(m.unsure).toEqual(before)
+    lib.setSource([{ h: H(1), i: 0 }], 'own')
+    lib.setPick([{ h: H(1), i: 0 }], 'movie:tt0099999')
+    expect(lib.get(H(1)).ov[0]).toEqual({ pick: 'movie:tt0099999', use: 'own' })
+    lib.setPick([{ h: H(1), i: 0 }], null) // back to automatic: the choice of source stays
+    expect(lib.get(H(1)).ov[0]).toEqual({ use: 'own' })
+    lib.setPick([{ h: H(1), i: 1 }], 'bogus') // anything else forgets it: the emptied entry goes
+    expect(lib.get(H(1)).ov[1]).toBeUndefined()
+    lib.setPick([{ h: H(1), i: 9 }, { h: H(9), i: 0 }], 'movie:tt0012345') // no such file, no such entry
+    expect(Object.keys(lib.get(H(1)).ov)).toEqual(['0'])
+  })
+
+  it('an edit, a reset, fine as is, a show\'s new name and a merged field keep the pick', () => {
+    film()
+    lib.setPick([{ h: H(1), i: 0 }], 'movie:tt0012345')
+    lib.setOverride(H(1), 0, { type: 'movie', title: 'Renamed' })
+    expect(lib.get(H(1)).ov[0]).toEqual({ type: 'movie', title: 'Renamed', pick: 'movie:tt0012345' })
+    lib.setOverride(H(1), 0, { type: 'movie' }) // fine as is
+    expect(lib.get(H(1)).ov[0]).toEqual({ type: 'movie', pick: 'movie:tt0012345' })
+    lib.setOverride(H(1), 0, null) // reset
+    expect(lib.get(H(1)).ov[0]).toEqual({ pick: 'movie:tt0012345' })
+    lib.mergeOverrides([{ h: H(1), i: 0 }], { type: 'movie', year: 1931 })
+    expect(lib.get(H(1)).ov[0]).toEqual({ type: 'movie', year: 1931, pick: 'movie:tt0012345' })
+    lib.setShow([{ h: H(1), i: 1 }], 'Harbor')
+    lib.setPick([{ h: H(1), i: 1 }], 'show:tm7')
+    lib.setShow([{ h: H(1), i: 1 }], 'Night Harbor')
+    expect(lib.get(H(1)).ov[1]).toEqual({ type: 'episode', show: 'Night Harbor', pick: 'show:tm7' })
+    lib.setOverride(H(1), 0, { type: 'episode' })
+    lib.setShow([{ h: H(1), i: 0 }], 'Harbor') // an episode already: its own keys stay, the pick with them
+    expect(lib.get(H(1)).ov[0]).toEqual({ type: 'episode', show: 'Harbor', pick: 'movie:tt0012345' })
+  })
+
+  it('a pick and fine as is on a book: still "as is"', () => {
+    lib.upsert(H(2), { n: 'Emma', files: [{ p: 'Emma/01 - Chapter 1.mp3', l: 9e6 }, { p: 'Emma/02 - Chapter 2.mp3', l: 9e6 }] })
+    const refs = [{ h: H(2), i: 0 }, { h: H(2), i: 1 }]
+    lib.setOverrides(refs, { type: 'chapter' })
+    lib.setPick(refs, 'book:OL1W')
+    lib.setSource(refs, 'looked')
+    expect(lib.get(H(2)).files[0].m).toMatchObject({ type: 'chapter', asIs: true, use: 'looked', pick: 'book:OL1W' })
+  })
+
   it('setThumb records which pictures are covers; a frame taken later is a frame', () => {
     film()
     lib.setThumb(H(1), 1, 'data:cover', { cover: true })
@@ -1598,6 +1657,25 @@ describe('library: the source an item uses, and which pictures are covers', () =
     expect(lib.get(H(1)).ov[0]).toEqual({ type: 'movie', title: 'A' })
     await lib.flush()
     expect(segments()).toEqual(before) // no segment written again
+  })
+
+  it('an index of edits and choices made before picks existed loads unchanged; a pick is kept over a reload and a snapshot', async () => {
+    lib.upsert(H(1), { n: 'x', files: [{ p: 'a.mkv', l: 1 }, { p: 'b.mkv', l: 1 }] })
+    lib.setOverride(H(1), 0, { type: 'movie', title: 'A', use: 'own' })
+    await lib.flush()
+    const segments = () => new Map([...localStorage.m].filter(([k]) => k !== MANIFEST))
+    const before = segments()
+    await reload()
+    expect(lib.get(H(1)).ov).toEqual({ 0: { type: 'movie', title: 'A', use: 'own' } })
+    await lib.flush()
+    expect(segments()).toEqual(before) // no segment written again
+    lib.setPick([{ h: H(1), i: 1 }], 'movie:tt0012345')
+    await lib.flush()
+    await reload()
+    expect(lib.get(H(1)).ov[1]).toEqual({ pick: 'movie:tt0012345' })
+    expect(lib.get(H(1)).files[1].m.pick).toBe('movie:tt0012345')
+    const snap = await lib.snapshot({ art: false })
+    expect(snap.items[0].ov[1]).toEqual({ pick: 'movie:tt0012345' })
   })
 
   it('pictures carried onto an imported replacement keep their cover marks', async () => {

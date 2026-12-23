@@ -57,21 +57,21 @@ describe('infosource: the choice between its own details and the looked-up ones'
 
 describe('infosource: the line on an item\'s page', () => {
   it('says where its lookup stands and offers the one thing to do', () => {
-    expect(lookupModel('movie', film(), 'miss')).toEqual({ text: 'Not found at Cinemeta.', action: 'again', label: 'look up again', toggle: null })
-    expect(lookupModel('show', film(), 'failed')).toEqual({ text: 'Could not be asked.', action: 'again', label: 'look up again', toggle: null })
+    expect(lookupModel('movie', film(), 'miss')).toEqual({ text: 'Not found at Cinemeta.', action: 'again', label: 'look up again', toggle: null, pick: { label: 'pick a match', picked: false } })
+    expect(lookupModel('show', film(), 'failed')).toEqual({ text: 'Could not be asked.', action: 'again', label: 'look up again', toggle: null, pick: { label: 'pick a match', picked: false } })
     expect(lookupModel('album', film(), 'idle')).toMatchObject({ text: 'Not looked up yet.', action: 'again', label: 'look up' })
     expect(lookupModel('movie', film(), 'part')).toMatchObject({ text: 'No picture came.', action: 'again' })
     expect(lookupModel('book', film(), 'nopic')).toMatchObject({ text: 'Found at Open Library, without a picture.', action: 'again' })
-    expect(lookupModel('movie', film(), 'queued')).toEqual({ text: 'Looking up…', action: null, toggle: null })
+    expect(lookupModel('movie', film(), 'queued')).toEqual({ text: 'Looking up…', action: null, toggle: null, pick: null })
     expect(lookupModel('show', film(), 'found', { credit: 'from TVmaze' })).toMatchObject({ text: 'from TVmaze', action: 'again' })
     expect(lookupModel('show', film(), 'found')).toMatchObject({ text: 'Found at TVmaze.', action: 'again' })
   })
   it('an item that cannot be asked: what it needs, and edit', () => {
-    expect(lookupModel('movie', film({ title: '' }), 'none')).toEqual({ text: 'Needs a name to be looked up.', action: 'edit', toggle: null })
+    expect(lookupModel('movie', film({ title: '' }), 'none')).toEqual({ text: 'Needs a name to be looked up.', action: 'edit', toggle: null, pick: { label: 'pick a match', picked: false } })
     expect(lookupModel('show', { title: UNKNOWN_SHOW }, 'none')).toMatchObject({ action: 'edit' })
     expect(lookupModel('album', { title: 'Salt Roads', artist: UNKNOWN_ARTIST }, 'none')).toMatchObject({ text: 'Needs a name to be looked up.' })
     expect(lookupModel('album', { title: 'Salt Roads', artist: '' }, 'none')).toMatchObject({ action: 'edit' })
-    expect(lookupModel('album', { title: 'Hits', artist: VARIOUS }, 'none')).toEqual({ text: 'Needs a year to be looked up.', action: 'edit', toggle: null })
+    expect(lookupModel('album', { title: 'Hits', artist: VARIOUS }, 'none')).toEqual({ text: 'Needs a year to be looked up.', action: 'edit', toggle: null, pick: { label: 'pick a match', picked: false } })
     // it has all a lookup could give it: nothing to say
     expect(lookupModel('album', { title: 'Salt Roads', artist: 'Ada Wren', year: 2015 }, 'none')).toBeNull()
     expect(lookupModel('book', { title: 'Emma' }, 'none')).toBeNull()
@@ -80,14 +80,14 @@ describe('infosource: the line on an item\'s page', () => {
     const both = film({ info: { poster: P }, pic: { own: 'cover', looked: P }, th: P })
     expect(lookupModel('movie', both, 'found', { credit: 'from Cinemeta' }).toggle).toEqual({ text: 'Shows what was looked up.', label: 'use its own', to: 'own' })
     expect(lookupModel('movie', { ...both, th: 'cover' }, 'found').toggle).toEqual({ text: 'Shows its own.', label: 'use looked up', to: 'looked' })
-    expect(lookupModel('album', { title: 'Paper Lanterns', artist: 'Ada Wren', year: 2019, genre: 'Folk', info: { genre: 'Rock' } }, 'none')).toEqual({ text: '', action: null, toggle: { text: 'Shows its own.', label: 'use looked up', to: 'looked' } })
+    expect(lookupModel('album', { title: 'Paper Lanterns', artist: 'Ada Wren', year: 2019, genre: 'Folk', info: { genre: 'Rock' } }, 'none')).toEqual({ text: '', action: null, toggle: { text: 'Shows its own.', label: 'use looked up', to: 'looked' }, pick: { label: 'pick a match', picked: false } })
     expect(lookupModel('movie', both, 'found', { on: false })).toBeNull()
     expect(lookupModel('movie', null, 'found')).toBeNull()
     expect(lookupModel('movie', film(), 'what')).toBeNull()
   })
   it('an item that brings all its own details: never asked, but it may be, and the choice is offered', () => {
     const own = { title: 'Paper Lanterns', artist: 'Ada Wren', year: 2019, genre: 'Folk', th: 'cover' }
-    expect(lookupModel('album', own, 'own')).toEqual({ text: 'Has its own details.', action: 'again', label: 'look up', toggle: { text: 'Shows its own.', label: 'use looked up', to: 'looked' } })
+    expect(lookupModel('album', own, 'own')).toEqual({ text: 'Has its own details.', action: 'again', label: 'look up', toggle: { text: 'Shows its own.', label: 'use looked up', to: 'looked' }, pick: { label: 'pick a match', picked: false } })
     // chose what is looked up, nothing found yet: it can go back
     expect(lookupModel('album', { ...own, use: 'looked' }, 'queued').toggle).toEqual({ text: 'Shows what was looked up.', label: 'use its own', to: 'own' })
     expect(lookupModel('album', { ...own, use: 'looked' }, 'miss').toggle).toMatchObject({ to: 'own' })
@@ -97,6 +97,22 @@ describe('infosource: the line on an item\'s page', () => {
     expect(lookupState({ wants: true, complete: true, tried: true })).toBe('failed')
     expect(lookupState({ wants: true, complete: true, rec: { miss: 1 } })).toBe('miss')
     expect(needsInfo('own')).toBe(false)
+  })
+  it('a match picked by hand: said, with change; pick a match otherwise, never while it is looked up', () => {
+    const picked = film({ pick: 'show:tm7', use: 'looked' })
+    expect(lookupModel('show', picked, 'found', { credit: 'from TVmaze' })).toMatchObject({ text: 'Picked by hand, from TVmaze.', action: 'again', label: 'look up again', pick: { label: 'change', picked: true } })
+    expect(lookupModel('show', film({ pick: 'show:tt0000001' }), 'found')).toMatchObject({ text: 'Picked by hand, from Cinemeta.' })
+    expect(lookupModel('show', film({ pick: 'show:tt0000001' }), 'miss')).toMatchObject({ text: 'Not found at Cinemeta.', pick: { label: 'change', picked: true } })
+    expect(lookupModel('book', film({ pick: 'book:OL1W' }), 'found')).toMatchObject({ text: 'Picked by hand, from Open Library.' })
+    expect(lookupModel('show', picked, 'queued').pick).toBeNull()
+    // a pick means "use looked up", but nothing looked up yet is no choice to offer
+    for (const state of ['miss', 'failed', 'idle', 'queued']) expect(lookupModel('show', picked, state).toggle).toBeNull()
+    expect(lookupModel('show', film({ pick: 'show:tm7', use: 'own' }), 'miss').toggle).toBeNull()
+    for (const state of ['found', 'part', 'nopic']) expect(lookupModel('show', picked, state).toggle).toMatchObject({ to: 'own' })
+    // a pick of another kind is none
+    expect(lookupModel('movie', film({ pick: 'show:tm7' }), 'found', { credit: 'from Cinemeta' })).toMatchObject({ text: 'from Cinemeta', pick: { label: 'pick a match', picked: false } })
+    for (const state of ['found', 'miss', 'failed', 'idle', 'part', 'nopic', 'own']) expect(lookupModel('movie', film(), state).pick).toEqual({ label: 'pick a match', picked: false })
+    expect(lookupModel('movie', picked, 'found', { on: false })).toBeNull()
   })
 })
 

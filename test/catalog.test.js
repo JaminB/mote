@@ -491,4 +491,29 @@ describe('a book\'s details: its own, or what was looked up, as the user chose',
   it('an edit wins whatever was chosen', () => {
     expect(of({ use: 'looked', author: 'Someone Else', year: 2001 })).toMatchObject({ author: 'Someone Else', year: 2001 })
   })
+  it('a pick: asked for by it, still "as is", and it means use looked (a stored own wins)', () => {
+    const asked = []
+    const b = build([book({ pick: 'book:OL7W' })], { info: (id, pick) => { asked.push(pick); return info } }).books[0]
+    expect(asked).toEqual(['book:OL7W'])
+    expect(b).toMatchObject({ pick: 'book:OL7W', use: 'looked', author: 'J. Austen', th: 'looked' })
+    expect(of({ pick: 'book:OL7W', use: 'own' })).toMatchObject({ pick: 'book:OL7W', use: 'own', author: 'Jane Austen' })
+    // a pick of another kind is none
+    expect(of({ pick: 'movie:tt0012345' })).toMatchObject({ pick: undefined, use: undefined })
+  })
+})
+
+describe('a pick on films, shows and albums', () => {
+  it('from any file of the item, its own kind only; it means use looked', () => {
+    const films = build([entry([['First Light (1931).mkv', 2e9]], { ov: { 0: { pick: 'movie:tt0012345' } } })])
+    expect(films.movies[0]).toMatchObject({ pick: 'movie:tt0012345', use: 'looked' })
+    expect(films.movies[0].unsure).toEqual([])
+    // a show's pick on one episode covers the show, also episodes of another torrent added later
+    const s = build([entry([['Night Harbor S01E01.mkv', 9e8]], { ov: { 0: { pick: 'show:tm77' } } }), entry([['Night Harbor S01E02.mkv', 9e8]])])
+    expect(s.shows).toHaveLength(1)
+    expect(s.shows[0]).toMatchObject({ pick: 'show:tm77', use: 'looked' })
+    const wrong = build([entry([['Night Harbor S01E01.mkv', 9e8]], { ov: { 0: { pick: 'movie:tt0012345', use: 'own' } } })])
+    expect(wrong.shows[0]).toMatchObject({ pick: undefined, use: 'own' })
+    const al = build([entry(['Ada Wren/Salt Roads/01 - Open.mp3'], { ov: { 0: { pick: 'album:123' } } })])
+    expect(al.albums[0]).toMatchObject({ pick: 'album:123', use: 'looked' })
+  })
 })

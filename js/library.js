@@ -19,6 +19,8 @@
 //   pos[idx] = [t, d, at]  resume point   w[idx] = at  watched   ov[idx] = manual identify
 //   ov[idx].use  'own' | 'looked': which side's picture and words go first (a choice, not an identify:
 //        { use } alone sets no type and settles no doubt)
+//   ov[idx].pick  the work the user picked by hand at a lookup site, by that site's id ("movie:tt0012345",
+//        matchpick.js); like use, no identify: { pick } and { use, pick } set no type and settle no doubt
 //   x    what tags and playback taught: title, artist, album, ..., dur, w, h, tg (1: read by the old tag
 //        reader; 2: read by peek.js, complete, whatever it found)
 // `added`/`opened`/`u` are milliseconds, `at` unix seconds. Collections are the document `_cols`.
@@ -41,6 +43,7 @@ import { identifyAll, resolve } from './naming.js'
 import { parseFile, classifyTorrent } from './infer.js'
 import { applySupplied, suppliedOf } from './source-fields.js'
 import { markBooks } from './books.js'
+import { PICK_ANY } from './matchpick.js'
 
 export const LEGACY_KEY = 'mote:library:v1' // the single blob of format 2 and before
 const OLD_KEY = 'magnetic:library:v1' // its pre-rename name
@@ -57,6 +60,8 @@ const OV_KEYS = ['type', 'title', 'year', 'show', 'season', 'episode', 'edition'
 const BOOK_OPTIONAL = ['author', 'series', 'seriesIndex', 'narrator', 'year']
 const OV_TYPES = new Set(['movie', 'episode', 'extra', 'track', 'chapter', 'other'])
 const USES = new Set(['own', 'looked'])
+// what an override keeps whatever the identify says: the source chosen and the work picked (no identify of their own)
+const KEPT = ['use', 'pick']
 const HEX40 = /^[0-9a-f]{40}$/
 const MAX_PREFS = 32
 const PREF_TYPES = new Set(['string', 'number', 'boolean'])
@@ -860,16 +865,15 @@ export function setWatched (h, idx, on) {
 
 export const setOverride = (h, idx, ov) => setOverrides([{ h, i: idx }], ov)
 // The same choice for many files (every chapter of a book), each torrent derived and saved once. An edit, a
-// reset or "fine as is" that says nothing of `use` keeps the source chosen before.
+// reset or "fine as is" that says nothing of `use` or `pick` keeps the source chosen and the work picked before.
 export function setOverrides (refs, ov) {
   const touched = new Set()
   const clean = cleanOverride(ov)
   for (const { h, i } of refs) {
     const e = items.get(h); if (!e?.files?.[i]) continue
     e.ov = e.ov || {}
-    const use = e.ov[i]?.use
     const next = clean ? { ...clean } : {}
-    if (!next.use && use) next.use = use
+    for (const k of KEPT) if (!next[k] && e.ov[i]?.[k]) next[k] = e.ov[i][k]
     if (Object.keys(next).length) e.ov[i] = next
     else delete e.ov[i]
     touched.add(e)
@@ -880,12 +884,19 @@ export function setOverrides (refs, ov) {
  * Which side an item's picture and words come from first: 'own' (its files, tags, a source's metadata) or
  * 'looked' (what a lookup found); null forgets the choice. Only `use` changes: the identify stays as it is.
  */
-export function setSource (refs, use) {
+export const setSource = (refs, use) => setKept(refs, 'use', USES.has(use) ? use : null)
+/**
+ * The work an item's files were matched with by hand (matchpick.js: "movie:tt0012345", ...); null goes back to
+ * automatic. Only `pick` changes: the identify and the source chosen stay as they are.
+ */
+export const setPick = (refs, pick) => setKept(refs, 'pick', typeof pick === 'string' && PICK_ANY.test(pick) ? pick : null)
+// one of the kept keys (KEPT) for many files; null removes it, and an override left empty goes
+function setKept (refs, key, value) {
   const touched = new Set()
   for (const { h, i } of refs) {
     const e = items.get(h); if (!e?.files?.[i]) continue
     const cur = { ...e.ov?.[i] }
-    if (USES.has(use)) cur.use = use; else delete cur.use
+    if (value != null) cur[key] = value; else delete cur[key]
     if (Object.keys(cur).length) { e.ov = e.ov || {}; e.ov[i] = cur } else if (e.ov) delete e.ov[i]
     touched.add(e)
   }
@@ -901,7 +912,7 @@ export function setShow (refs, show) {
     const e = items.get(h); if (!e?.files?.[i]) continue
     const cur = e.ov?.[i] || {}
     e.ov = e.ov || {}
-    e.ov[i] = cleanOverride(cur.type === 'episode' ? { ...cur, show } : { type: 'episode', show, use: cur.use })
+    e.ov[i] = cleanOverride(cur.type === 'episode' ? { ...cur, show } : { type: 'episode', show, use: cur.use, pick: cur.pick })
     touched.add(e)
   }
   for (const e of touched) { derive(e); changed(e.h) }
@@ -922,14 +933,15 @@ export function mergeOverrides (refs, patch) {
 }
 /**
  * One file's manual identify, reduced to the keys and types the page knows; null when it is none. A source
- * choice (`use`) is kept, and alone, without a type, it is { use } and nothing else.
+ * choice (`use`) and a work picked by hand (`pick`) are kept, and without a type they are { use?, pick? } and
+ * nothing else.
  */
 export function cleanOverride (ov) {
   if (!isObj(ov)) return null
-  const use = USES.has(ov.use) ? ov.use : undefined
-  if (!OV_TYPES.has(ov.type)) return use ? { use } : null
   const clean = {}
-  if (use) clean.use = use
+  if (USES.has(ov.use)) clean.use = ov.use
+  if (typeof ov.pick === 'string' && PICK_ANY.test(ov.pick)) clean.pick = ov.pick
+  if (!OV_TYPES.has(ov.type)) return Object.keys(clean).length ? clean : null
   for (const k of OV_KEYS) if (ov[k] != null && ov[k] !== '' && (typeof ov[k] === 'string' || finite(ov[k]))) clean[k] = ov[k]
   // of a book, an emptied field is an answer too ("in no series"): kept as ''
   if (ov.type === 'chapter') for (const k of BOOK_OPTIONAL) if (ov[k] === '') clean[k] = ''

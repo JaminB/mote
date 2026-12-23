@@ -1,7 +1,8 @@
 import { describe, it, expect, vi } from 'vitest'
 import {
   askKey, artistKey, wantsMedia, searchUrl, cinemetaUrl, tvmazeUrl, artUrl, tvmazeArtUrl, posterUrl, plainSummary, pickCinemeta, pickTvmaze, pickAlbum,
-  aboutItem, lookedPictures, lookupLists, recordOf, createMediaInfo, mediaFit, mediaParts, shownInfo, posterBackground, needsPicture, askable, sameRecording, MEDIA_LIMITS, MEDIA_TEXT, STORE, RETRY_MISS, RETRY_PART
+  aboutItem, lookedPictures, lookupLists, recordOf, createMediaInfo, mediaFit, mediaParts, shownInfo, posterBackground, needsPicture, askable, sameRecording, MEDIA_LIMITS, MEDIA_TEXT, STORE, RETRY_MISS, RETRY_PART,
+  cinemetaMetaUrl, tvmazeShowUrl, appleLookupUrl, readCinemetaMeta, readTvmazeShow, readAlbum, listCinemeta, listTvmaze, listAlbums, candPicture
 } from '../js/mediainfo.js'
 import { build, pictureOf, deckPicture, dockPicture, lookedPicture, UNKNOWN_SHOW, UNKNOWN_ARTIST, VARIOUS } from '../js/catalog.js'
 import { entry, GB } from './fixtures.js'
@@ -515,7 +516,7 @@ describe('media info: looking up', () => {
     expect(art).not.toHaveBeenCalled() // Cinemeta's poster is never fetched by the page, only shown
     expect(onChange).toHaveBeenCalledWith('movie', 'first-light~1931')
     const rec = mi.get('movie', movie('first-light~1931'))
-    expect(rec).toEqual({ v: 1, at: 1e12, k: 'movie.2|first-light|1931', title: 'First Light', year: 1931, poster: POSTER('tt0000001'), from: 'cinemeta' })
+    expect(rec).toEqual({ v: 1, at: 1e12, k: 'movie.2|first-light|1931', id: 'movie:tt0000001', title: 'First Light', year: 1931, poster: POSTER('tt0000001'), from: 'cinemeta' })
     expect(store.m.get('movie:first-light~1931')).toEqual(rec)
     await mi.want('movie', [movie('first-light~1931')])
     expect(get).toHaveBeenCalledTimes(1)
@@ -1263,5 +1264,372 @@ describe('media info: looking up again', () => {
     expect(aboutItem('movie', { ...item, use: 'looked', info: { poster: info.poster, from: 'cinemeta' } })).toEqual({ line: 'Comedy', summary: 'Own words of a source.', credit: '', own: false })
     expect(aboutItem('album', { genre: 'Folk', use: 'looked', info: { from: 'apple' } })).toMatchObject({ line: 'Folk' })
     expect(aboutItem('show', { use: 'looked', info: { from: 'tvmaze' } })).toMatchObject({ line: '', summary: '' })
+  })
+})
+
+describe('media info: picked by hand (matchpick.js)', () => {
+  const memory = (init = []) => { const m = new Map(init); return { m, get: async k => m.get(k), put: async (k, v) => { m.set(k, v) }, del: async k => { m.delete(k) }, keys: async () => [...m.keys()] } }
+  const ok = json => ({ status: 200, json })
+  const T = 1e12
+  const FILMS = metas(meta('tt0000001', 'First Light', '1931'))
+  const movie = (id, o = {}) => ({ id, title: 'First Light', year: 1931, ...o })
+  const PIC = 'data:image/jpeg;base64,AAAA'
+  const page = (id, name, o = {}) => ({ meta: { ...meta(id, name, '1950'), description: '<b>A ferry</b> &amp; its keeper.  A long winter on the water.', genre: ['Drama', 'Mystery', 'Sea', 'Fourth'], ...o } })
+  const TVSHOW = { id: 77, name: 'Night Harbor', premiered: '2011-04-01', ended: '2019-06-01', status: 'Ended', genres: ['Drama', 'Crime', 'Thriller'], network: { name: 'Channel Nine' }, summary: '<p>Fog.</p> <script>x</script>A coast guard story at night.', image: { medium: TVM } }
+  // every by-id page and search the tests need, and nothing else
+  const sites = (o = {}) => vi.fn(async url => {
+    const u = new URL(url)
+    if (u.pathname.startsWith('/meta/movie/')) return o.meta ? o.meta(u.pathname) : ok(page(u.pathname.slice(12, -5), 'Picked Film'))
+    if (u.pathname.startsWith('/meta/series/')) return ok({ meta: { ...page(u.pathname.slice(13, -5), 'Picked Show').meta, type: 'series' } })
+    if (u.host === 'api.tvmaze.com' && u.pathname.startsWith('/shows/')) return o.show ? o.show(u.pathname) : ok({ ...TVSHOW, id: +u.pathname.slice(7) })
+    if (u.pathname === '/lookup') return ok(answer({ wrapperType: 'artist', artistId: 1 }, album(+u.searchParams.get('id'), 'Ada Wren', 'Salt Roads (Deluxe)', '2015-02-01')))
+    if (u.host === 'api.tvmaze.com') return ok(o.tv ?? [tvshow(7, 'Night Harbor', '2019-03-01')])
+    if (u.pathname.includes('/catalog/series/')) return ok(o.cm ?? metas(series('tt0000009', 'Night Harbor', '2019-')))
+    if (u.host === 'itunes.apple.com') return ok(answer(album(1, 'Ada Wren', 'Paper Lanterns', '2019-05-01')))
+    return ok(o.films ?? FILMS)
+  })
+
+  it('the question is the pick: the title and year no longer count; another kind\'s pick is none', () => {
+    const k = askKey('movie', { title: 'First Light', year: 1931, pick: 'movie:tt0000002' })
+    expect(k).toBe('movie.2|=movie:tt0000002')
+    expect(askKey('movie', { title: 'Other', pick: 'movie:tt0000002' })).toBe(k)
+    expect(askKey('show', { pick: 'show:tm77' })).toBe('show.2|=show:tm77')
+    expect(askKey('album', { title: 'A', artist: 'B', pick: 'album:5' })).toBe('album|=album:5')
+    expect(askKey('movie', { title: 'First Light', year: 1931, pick: 'show:tm77' })).toBe('movie.2|first-light|1931')
+    expect(askKey('movie', { title: 'First Light', year: 1931, pick: 'movie:tt1' })).toBe('movie.2|first-light|1931')
+    // a show without a name can be picked, and then asked about
+    expect(askable('show', { title: UNKNOWN_SHOW, pick: 'show:tm77' })).toBe(true)
+    expect(askable('show', { title: UNKNOWN_SHOW, pick: 'movie:tt0000001' })).toBe(false)
+    expect(wantsMedia('album', { title: 'A', artist: UNKNOWN_ARTIST, pick: 'album:5', use: 'looked', th: 'own', year: 2001, genre: 'x' })).toBe(true)
+  })
+
+  it('by-id addresses carry the id and nothing else, and refuse anything that is not one', () => {
+    expect(cinemetaMetaUrl('movie', 'tt0000002')).toBe('https://v3-cinemeta.strem.io/meta/movie/tt0000002.json')
+    expect(cinemetaMetaUrl('show', 'tt0000002')).toBe('https://v3-cinemeta.strem.io/meta/series/tt0000002.json')
+    expect(tvmazeShowUrl('77')).toBe('https://api.tvmaze.com/shows/77')
+    expect(appleLookupUrl('5')).toBe('https://itunes.apple.com/lookup?id=5&entity=album')
+    for (const f of [() => cinemetaMetaUrl('movie', 'tt1/../x'), () => cinemetaMetaUrl('movie', 'nm0000002'), () => tvmazeShowUrl('7?x=1'), () => tvmazeShowUrl(''), () => appleLookupUrl('5&term=x')]) expect(f).toThrow()
+  })
+
+  it('by-id readers: that work or null; HTML reduced to text, three genres', () => {
+    const f = readCinemetaMeta(page('tt0000002', 'Picked Film'), 'movie', 'tt0000002')
+    expect(f).toEqual({ title: 'Picked Film', year: 1950, genre: 'Drama, Mystery, Sea', summary: 'A ferry & its keeper. A long winter on the water.', poster: POSTER('tt0000002') })
+    expect(readCinemetaMeta(page('tt0000002', 'Picked Film', { releaseInfo: undefined, year: 1951 }), 'movie', 'tt0000002').year).toBe(1951)
+    expect(readCinemetaMeta(page('tt0000002', 'Picked Film'), 'movie', 'tt0000003')).toBeNull()
+    expect(readCinemetaMeta(page('tt0000002', 'Picked Film'), 'show', 'tt0000002')).toBeNull() // a film is not a series
+    expect(readCinemetaMeta(null, 'movie', 'tt0000002')).toBeNull()
+    expect(readCinemetaMeta({ meta: { ...page('tt0000002', 'X').meta, poster: 'https://evil.example/p.jpg', genre: 'Drama' } }, 'movie', 'tt0000002')).toEqual({ title: 'X', year: 1950, summary: 'A ferry & its keeper. A long winter on the water.' })
+    const s = readTvmazeShow(TVSHOW, '77')
+    expect(s).toEqual({ title: 'Night Harbor', year: 2011, genre: 'Drama, Crime, Thriller', summary: 'Fog.\nA coast guard story at night.', art: TVM })
+    expect(readTvmazeShow(TVSHOW, '78')).toBeNull()
+    expect(readTvmazeShow([TVSHOW], '77')).toBeNull()
+    const al = readAlbum(answer({ wrapperType: 'artist' }, album(5, 'Ada Wren', 'Salt Roads - Single', '2015-02-01')), '5')
+    expect(al).toMatchObject({ title: 'Salt Roads', year: 2015, genre: 'Folk', art: BIG })
+    expect(readAlbum(answer(album(5, 'Ada Wren', 'Salt Roads', '2015-02-01')), '6')).toBeNull()
+    expect(readAlbum(answer(album('5', 'Ada Wren', 'Salt Roads', '2015-02-01')), '5')).toBeNull()
+  })
+
+  it('the picker\'s lists drop what is not what it says, cap and dedupe', () => {
+    const many = Array.from({ length: 20 }, (_, n) => meta('tt00000' + String(n).padStart(2, '0'), 'Echo ' + n, String(1950 + n)))
+    const cm = listCinemeta(metas(meta('tt0000001', 'Echo', '1931'), meta('tt0000001', 'Echo again', '1931'), series('tt0000002', 'A show', '2001'), meta('nm0000003', 'Person', '1931'),
+      meta('tt0000004', 'x'.repeat(500), '1931', { poster: 'https://evil.example/p.jpg' }), { ...meta('tt0000005', 5, '1931') }, null, 'x', ...many), 'movie')
+    expect(cm).toHaveLength(MEDIA_LIMITS.candidates)
+    expect(cm[0]).toEqual({ pick: 'movie:tt0000001', title: 'Echo', year: 1931, art: POSTER('tt0000001'), from: 'cinemeta' })
+    expect(cm[1]).toEqual({ pick: 'movie:tt0000004', title: 'x'.repeat(MEDIA_LIMITS.text), year: 1931, from: 'cinemeta' })
+    expect(listCinemeta(metas(series('tt0000002', 'A show', '2001-')), 'show')).toEqual([{ pick: 'show:tt0000002', title: 'A show', year: 2001, art: POSTER('tt0000002'), from: 'cinemeta' }])
+    expect(listCinemeta({ metas: 'x' }, 'movie')).toEqual([])
+    const tv = listTvmaze([{ show: TVSHOW }, { show: { ...TVSHOW } }, { show: { ...TVSHOW, id: 78, name: 'Day Harbor', ended: null, status: 'Running', network: null, webChannel: { name: 'Stream' }, image: { medium: 'https://evil.example/x.jpg' } } },
+      { show: { ...TVSHOW, id: 79, premiered: null } }, { show: { ...TVSHOW, id: -1 } }, { show: { ...TVSHOW, id: 80, name: null } }, null, { show: null }])
+    expect(tv).toEqual([
+      { pick: 'show:tm77', title: 'Night Harbor', year: 2011, when: '2011–2019', line: 'Channel Nine · Drama, Crime', art: TVM, from: 'tvmaze' },
+      { pick: 'show:tm78', title: 'Day Harbor', year: 2011, when: '2011–', line: 'Stream · Drama, Crime', from: 'tvmaze' },
+      { pick: 'show:tm79', title: 'Night Harbor', line: 'Channel Nine · Drama, Crime', art: TVM, from: 'tvmaze' }])
+    expect(listTvmaze([{ show: { id: 1, name: 'Bare', premiered: '2001-01-01', ended: '2001-05-01' } }])).toEqual([{ pick: 'show:tm1', title: 'Bare', year: 2001, when: '2001', from: 'tvmaze' }])
+    expect(listTvmaze('x')).toEqual([])
+    expect(listTvmaze([{ show: { ...TVSHOW, id: 1234567890 } }])).toEqual([]) // longer than a pick may be
+    expect(listAlbums(answer(album(1234567890123, 'Ada Wren', 'Long', '2015-02-01')))).toEqual([])
+    const al = listAlbums(answer(album(5, 'Ada Wren', 'Salt Roads', '2015-02-01', { trackCount: 12 }), album(5, 'Ada Wren', 'Salt Roads', '2015-02-01'), album(6, 'Ada Wren', 'One', '2016-02-01', { trackCount: 1, artworkUrl100: 'https://evil.example/a/100x100bb.jpg' }),
+      { ...album(7, 'Ada Wren', 'Song', '2016-02-01'), wrapperType: 'track' }, album(8, 7, 'No artist', 'x')))
+    expect(al).toEqual([
+      { pick: 'album:5', title: 'Salt Roads', year: 2015, line: 'Ada Wren · 12 tracks', art: ART.replace('100x100bb.jpg', '200x200bb.jpg'), from: 'apple' },
+      { pick: 'album:6', title: 'One', year: 2016, line: 'Ada Wren · 1 track', from: 'apple' },
+      { pick: 'album:8', title: 'No artist', art: ART.replace('100x100bb.jpg', '200x200bb.jpg'), from: 'apple' }])
+  })
+
+  it('a candidate\'s picture: only an address a check gives back as it is', () => {
+    expect(candPicture(POSTER('tt0000001'))).toBe(POSTER('tt0000001'))
+    expect(candPicture(TVM)).toBe(TVM)
+    expect(candPicture(ART)).toBe(ART)
+    expect(candPicture('https://covers.openlibrary.org/b/id/12-M.jpg?default=false')).toBe('https://covers.openlibrary.org/b/id/12-M.jpg?default=false')
+    for (const bad of [null, 5, 'https://images.metahub.space/poster/small/tt0000001/img', TVM.replace('medium_portrait', 'original_untouched'), 'https://covers.openlibrary.org/b/id/12-L.jpg', 'https://covers.openlibrary.org/b/id/12-M.jpg?default=false&x', 'https://evil.example/x.jpg', 'javascript:alert(1)']) expect(candPicture(bad)).toBeUndefined()
+  })
+
+  it('records keep a valid id and drop another; an older record loads unchanged', () => {
+    const base = { v: 1, at: 5, k: 'movie.2|x|', title: 'T', from: 'cinemeta' }
+    expect(recordOf({ ...base, id: 'movie:tt0000001' })).toEqual({ ...base, id: 'movie:tt0000001' })
+    for (const bad of ['movie:tt1', 'x', 5, 'movie:tt0000001/x']) expect(recordOf({ ...base, id: bad })).toEqual(base)
+    expect(recordOf(base)).toEqual(base)
+  })
+
+  it('a picked film is asked for by its id, on want and on look up again, never by its name', async () => {
+    const get = sites(); const store = memory()
+    const mi = createMediaInfo({ get, store, sleep: async () => {}, now: () => T })
+    const it = movie('m', { pick: 'movie:tt0000002' })
+    await mi.want('movie', [it])
+    expect(get.mock.calls.map(c => c[0])).toEqual(['https://v3-cinemeta.strem.io/meta/movie/tt0000002.json'])
+    expect(mi.get('movie', it)).toMatchObject({ k: 'movie.2|=movie:tt0000002', id: 'movie:tt0000002', title: 'Picked Film', year: 1950, genre: 'Drama, Mystery, Sea', poster: POSTER('tt0000002'), from: 'cinemeta' })
+    expect(mi.state('movie', it)).toBe('found')
+    await mi.want('movie', [it]) // known: nothing asked
+    expect(get).toHaveBeenCalledTimes(1)
+    await mi.again('movie', [it]).done
+    expect(get.mock.calls.map(c => c[0])).toEqual(Array(2).fill('https://v3-cinemeta.strem.io/meta/movie/tt0000002.json'))
+    // another pick asks again; back to automatic asks the name again, and the picked record is not the item's
+    await mi.want('movie', [{ ...it, pick: 'movie:tt0000003' }])
+    expect(get.mock.calls.at(-1)[0]).toBe('https://v3-cinemeta.strem.io/meta/movie/tt0000003.json')
+    const auto = movie('m')
+    expect(mi.get('movie', auto)).toBeNull()
+    await mi.want('movie', [auto])
+    expect(get.mock.calls.at(-1)[0]).toBe(cinemetaUrl('movie', auto))
+    expect(mi.get('movie', auto)).toMatchObject({ id: 'movie:tt0000001', title: 'First Light' })
+    // a later visit, from the stored record of the pick: nothing asked
+    const again = createMediaInfo({ get, store, sleep: async () => {}, now: () => T })
+    await again.load()
+    expect(again.get('movie', auto)).toMatchObject({ id: 'movie:tt0000001' })
+    expect(again.get('movie', { ...it, pick: 'movie:tt0000003' })).toBeNull() // one record an item: the question it answers now
+  })
+
+  it('a picked id the site no longer knows is a miss under the pick\'s question', async () => {
+    const get = sites({ meta: () => ({ status: 404, json: null }) })
+    const mi = createMediaInfo({ get, sleep: async () => {}, now: () => T })
+    const it = movie('m', { pick: 'movie:tt0000002' })
+    await mi.want('movie', [it])
+    expect(mi.state('movie', it)).toBe('miss')
+    expect(mi.get('movie', it)).toBeNull()
+    // another work's page answered for it: no match either
+    const wrong = createMediaInfo({ get: sites({ meta: () => ok(page('tt0000009', 'Other')) }), sleep: async () => {}, now: () => T })
+    await wrong.want('movie', [it])
+    expect(wrong.state('movie', it)).toBe('miss')
+  })
+
+  it('a picked show at TVmaze: its page; without a picture, Cinemeta\'s poster by the picked name; a Cinemeta pick', async () => {
+    const art = vi.fn(async () => PIC)
+    const get = sites()
+    const mi = createMediaInfo({ get, art, sleep: async () => {}, now: () => T })
+    const s = { id: 'nh', title: UNKNOWN_SHOW, pick: 'show:tm77' }
+    await mi.want('show', [s])
+    expect(get.mock.calls.map(c => c[0])).toEqual(['https://api.tvmaze.com/shows/77'])
+    expect(mi.get('show', s)).toMatchObject({ id: 'show:tm77', title: 'Night Harbor', art: TVM, th: PIC, from: 'tvmaze' })
+    const bare = sites({ show: p => ok({ ...TVSHOW, id: +p.slice(7), image: null }), cm: metas(series('tt0000009', 'Night Harbor', '2011-')) })
+    const mi2 = createMediaInfo({ get: bare, art, sleep: async () => {}, now: () => T })
+    await mi2.want('show', [s])
+    expect(bare.mock.calls.map(c => c[0])).toEqual(['https://api.tvmaze.com/shows/77', cinemetaUrl('show', { title: 'Night Harbor' })])
+    expect(mi2.get('show', s)).toMatchObject({ id: 'show:tm77', title: 'Night Harbor', poster: POSTER('tt0000009'), from: 'tvmaze,cinemeta' })
+    // its picture gone (404): Cinemeta's poster, asked by the picked show's name
+    const gone = sites({ cm: metas(series('tt0000009', 'Night Harbor', '2011-')) })
+    const mi3 = createMediaInfo({ get: gone, art: async () => null, sleep: async () => {}, now: () => T })
+    await mi3.want('show', [s])
+    expect(gone.mock.calls.map(c => c[0])).toEqual(['https://api.tvmaze.com/shows/77', cinemetaUrl('show', { title: 'Night Harbor' })])
+    expect(mi3.get('show', s)).toMatchObject({ id: 'show:tm77', poster: POSTER('tt0000009') })
+    const cm = { id: 'nh', title: 'Night Harbor', pick: 'show:tt0000005' }
+    await mi.want('show', [cm])
+    expect(get.mock.calls.at(-1)[0]).toBe('https://v3-cinemeta.strem.io/meta/series/tt0000005.json')
+    expect(mi.get('show', cm)).toMatchObject({ id: 'show:tt0000005', title: 'Picked Show', from: 'cinemeta' })
+  })
+
+  it('a picked album: Apple\'s lookup by its id, its cover fetched', async () => {
+    const art = vi.fn(async () => PIC)
+    const get = sites()
+    const mi = createMediaInfo({ get, art, sleep: async () => {}, now: () => T })
+    const al = { id: 'a', title: 'Salt Roads', artist: 'Ada Wren', th: 'own', year: 2015, genre: 'Folk', pick: 'album:5', use: 'looked' }
+    await mi.want('album', [al])
+    expect(get.mock.calls.map(c => c[0])).toEqual(['https://itunes.apple.com/lookup?id=5&entity=album'])
+    expect(mi.get('album', al)).toMatchObject({ id: 'album:5', title: 'Salt Roads (Deluxe)', th: PIC, from: 'apple' })
+    // automatic finds keep the work's id too
+    const auto = { id: 'b', title: 'Paper Lanterns', artist: 'Ada Wren', year: 2019 }
+    await mi.want('album', [auto])
+    expect(mi.get('album', auto)).toMatchObject({ id: 'album:1' })
+    const show = { id: 'nh', title: 'Night Harbor', year: 2019 }
+    await mi.want('show', [show])
+    expect(mi.get('show', show)).toMatchObject({ id: 'show:tm7' })
+    const only = createMediaInfo({ get: sites({ tv: [] }), art, sleep: async () => {}, now: () => T })
+    await only.want('show', [show])
+    expect(only.get('show', show)).toMatchObject({ id: 'show:tt0000009', from: 'cinemeta' })
+  })
+
+  describe('a picked item\'s host waiting or down (the queue never spins)', () => {
+    // enabled() is asked before every request and on every turn of the queue: a bound on it stops a queue that spins
+    const bounded = () => { let n = 0; const f = vi.fn(() => ++n < 2000); return f }
+    it('a show picked at Cinemeta waits for Cinemeta when it is busy, then is asked once', async () => {
+      let t = T
+      let busy = true
+      const get = vi.fn(async url => { if (busy) { busy = false; return { status: 429, json: null } } return sites()(url) })
+      const enabled = bounded()
+      const mi = createMediaInfo({ get, enabled, sleep: async ms => { t += ms }, now: () => t })
+      const s = { id: 'nh', title: 'Night Harbor', pick: 'show:tt0000005' }
+      await mi.want('show', [s])
+      expect(enabled.mock.calls.length).toBeLessThan(50)
+      expect(get.mock.calls.map(c => c[0])).toEqual(Array(2).fill('https://v3-cinemeta.strem.io/meta/series/tt0000005.json'))
+      expect(t - T).toBeGreaterThanOrEqual(MEDIA_LIMITS.busyMs)
+      expect(mi.get('show', s)).toMatchObject({ id: 'show:tt0000005' })
+    })
+    it('a show picked at Cinemeta while Cinemeta is down stays waiting for resume; nothing spins', async () => {
+      const get = vi.fn(async () => { throw new Error('offline') })
+      const enabled = bounded()
+      const mi = createMediaInfo({ get, enabled, sleep: async () => {}, now: () => T })
+      for (let n = 0; n < 3; n++) await mi.candidates('movie', { title: 'Echo' })
+      const s = { id: 'nh', title: 'Night Harbor', pick: 'show:tt0000005' }
+      await mi.want('show', [s])
+      expect(enabled.mock.calls.length).toBeLessThan(50)
+      expect(get).toHaveBeenCalledTimes(3)
+      expect(mi.state('show', s)).toBe('idle') // not asked: its host is down
+      expect(mi.size).toBe(1)
+    })
+    it('a show picked at TVmaze without a picture: TVmaze is asked once while Cinemeta waits', async () => {
+      let t = T
+      let cmBusy = true
+      const real = sites({ show: p => ok({ ...TVSHOW, id: +p.slice(7), image: null }), cm: metas(series('tt0000009', 'Night Harbor', '2011-')) })
+      const get = vi.fn(async url => { if (cmBusy && url.includes('cinemeta')) { cmBusy = false; return { status: 429, json: null } } return real(url) })
+      const enabled = bounded()
+      const mi = createMediaInfo({ get, enabled, sleep: async ms => { t += ms }, now: () => t })
+      const s = { id: 'nh', title: UNKNOWN_SHOW, pick: 'show:tm77' }
+      await mi.want('show', [s])
+      expect(enabled.mock.calls.length).toBeLessThan(50)
+      expect(get.mock.calls.map(c => c[0])).toEqual(['https://api.tvmaze.com/shows/77', cinemetaUrl('show', { title: 'Night Harbor' }), cinemetaUrl('show', { title: 'Night Harbor' })])
+      expect(mi.get('show', s)).toMatchObject({ id: 'show:tm77', poster: POSTER('tt0000009'), from: 'tvmaze,cinemeta' })
+    })
+    it('whatever an item waits for, a queue whose every item waits sleeps instead of spinning', async () => {
+      // a film's host busy from the picker: the queue sleeps until then, never asks inside the wait
+      let t = T
+      const get = vi.fn(async () => ({ status: 429, json: null }))
+      const enabled = bounded()
+      const mi = createMediaInfo({ get, enabled, sleep: async ms => { t += ms }, now: () => t })
+      await mi.candidates('movie', { title: 'Echo' })
+      get.mockImplementation(sites())
+      await mi.want('movie', [movie('m')])
+      expect(enabled.mock.calls.length).toBeLessThan(50)
+      expect(get).toHaveBeenCalledTimes(2)
+      expect(t - T).toBeGreaterThanOrEqual(MEDIA_LIMITS.busyMs)
+    })
+    it('a picker search waiting its turn does not follow a 429 the queue was just given', async () => {
+      let t = T
+      const tick = () => new Promise(resolve => setTimeout(resolve, 0))
+      // the queue's answer arrives while the picker waits its turn
+      const get = vi.fn(async () => { await tick(); return { status: 429, json: null } })
+      // a sleep lets everything else that is ready run first, as a real one would
+      const mi = createMediaInfo({ get, sleep: ms => new Promise(resolve => setTimeout(() => { t += ms; resolve() }, 0)), now: () => t })
+      const q = mi.want('movie', [movie('m')])
+      await tick()
+      expect(get).toHaveBeenCalledTimes(1) // the queue's request is out
+      const c = await mi.candidates('movie', { title: 'Echo' })
+      expect(c).toMatchObject({ error: 'busy', list: [] })
+      expect(get.mock.calls.filter(([u]) => u.includes('Echo'))).toEqual([]) // the picker asked nothing
+      get.mockImplementation(sites())
+      await q
+      expect(mi.get('movie', movie('m'))).toMatchObject({ title: 'First Light' })
+    })
+    it('back to automatic from another tab (a want, no press) asks the automatic question again', async () => {
+      const get = sites()
+      const mi = createMediaInfo({ get, sleep: async () => {}, now: () => T })
+      await mi.want('movie', [movie('m')])
+      await mi.want('movie', [movie('m', { pick: 'movie:tt0000002' })])
+      expect(mi.get('movie', movie('m', { pick: 'movie:tt0000002' }))).toMatchObject({ id: 'movie:tt0000002' })
+      const n = get.mock.calls.length
+      await mi.want('movie', [movie('m')]) // the pick cleared by sync
+      expect(get.mock.calls.length).toBe(n + 1)
+      expect(mi.get('movie', movie('m'))).toMatchObject({ id: 'movie:tt0000001' })
+    })
+    it('a pick that arrives (by sync) for an item waiting in the queue is what it asks', async () => {
+      let release
+      const gate = new Promise(resolve => { release = resolve })
+      const real = sites()
+      const get = vi.fn(async url => { await gate; return real(url) })
+      const mi = createMediaInfo({ get, sleep: async () => {}, now: () => T })
+      const first = mi.want('movie', [movie('a', { title: 'A' }), movie('m')])
+      const picked = movie('m', { pick: 'movie:tt0000002' })
+      mi.want('movie', [picked])
+      release()
+      await first
+      expect(get.mock.calls.map(c => c[0])).toContain('https://v3-cinemeta.strem.io/meta/movie/tt0000002.json')
+      expect(mi.get('movie', picked)).toMatchObject({ id: 'movie:tt0000002' })
+    })
+  })
+
+  describe('the picker\'s search', () => {
+    it('sends the name typed only (an album its artist too), never the year; lists the answers', async () => {
+      const get = sites({ films: metas(meta('tt0000001', 'Echo', '1931'), meta('tt0000002', 'Echo', '1990')) })
+      const mi = createMediaInfo({ get, sleep: async () => {}, now: () => T })
+      const r = await mi.candidates('movie', { title: 'Echo', year: 1990 })
+      expect(get.mock.calls.map(c => c[0])).toEqual([cinemetaUrl('movie', { title: 'Echo' })])
+      expect(get.mock.calls[0][0]).not.toContain('1990')
+      expect(r).toEqual({ site: 'cinemeta', list: listCinemeta(metas(meta('tt0000001', 'Echo', '1931'), meta('tt0000002', 'Echo', '1990')), 'movie') })
+      const al = await mi.candidates('album', { title: 'Paper Lanterns', artist: 'Ada Wren', year: 2019 })
+      expect(get.mock.calls[1][0]).toBe(searchUrl('album', { title: 'Paper Lanterns', artist: 'Ada Wren' }))
+      expect(al.site).toBe('apple')
+      expect(al.list[0].pick).toBe('album:1')
+      // not counted in the visit's lookups, and it leaves the queue alone
+      expect(mi.size).toBe(0)
+    })
+    it('a show: TVmaze, Cinemeta when TVmaze knows none, or when asked for', async () => {
+      const get = sites({ tv: [] })
+      const mi = createMediaInfo({ get, sleep: async () => {}, now: () => T })
+      const r = await mi.candidates('show', { title: 'Night Harbor' })
+      expect(get.mock.calls.map(c => new URL(c[0]).host)).toEqual(['api.tvmaze.com', 'v3-cinemeta.strem.io'])
+      expect(r).toMatchObject({ site: 'cinemeta', list: [{ pick: 'show:tt0000009' }] })
+      const both = createMediaInfo({ get: sites(), sleep: async () => {}, now: () => T })
+      expect(await both.candidates('show', { title: 'Night Harbor' })).toMatchObject({ site: 'tvmaze', list: [{ pick: 'show:tm7' }] })
+      const asked = sites()
+      const cm = createMediaInfo({ get: asked, sleep: async () => {}, now: () => T })
+      expect(await cm.candidates('show', { title: 'Night Harbor' }, { site: 'cinemeta' })).toMatchObject({ site: 'cinemeta' })
+      expect(asked.mock.calls.map(c => new URL(c[0]).host)).toEqual(['v3-cinemeta.strem.io'])
+    })
+    it('turned off: nothing is sent', async () => {
+      const get = vi.fn()
+      const mi = createMediaInfo({ get, enabled: () => false })
+      expect(await mi.candidates('movie', { title: 'Echo' })).toEqual({ list: [], site: 'cinemeta', error: 'off' })
+      expect(await mi.candidates('show', { title: 'Echo' })).toMatchObject({ site: 'tvmaze', error: 'off' })
+      expect(await mi.candidates('album', { title: 'Echo' })).toMatchObject({ site: 'apple', error: 'off' })
+      expect(get).not.toHaveBeenCalled()
+    })
+    it('a failure counts toward the host\'s; three leave it down; try again forgets them', async () => {
+      let fail = true
+      const get = vi.fn(async () => { if (fail) throw new Error('offline'); return ok(FILMS) })
+      const mi = createMediaInfo({ get, sleep: async () => {}, now: () => T })
+      for (let n = 0; n < 3; n++) expect(await mi.candidates('movie', { title: 'Echo' })).toMatchObject({ error: 'failed', site: 'cinemeta' })
+      expect(await mi.candidates('movie', { title: 'Echo' })).toMatchObject({ error: 'down' })
+      expect(get).toHaveBeenCalledTimes(3)
+      // the queue leaves the host too
+      await mi.want('movie', [movie('m')])
+      expect(get).toHaveBeenCalledTimes(3)
+      expect(mi.state('movie', movie('m'))).toBe('idle') // not asked: the host is down
+      fail = false
+      expect(await mi.candidates('movie', { title: 'Echo' }, { retry: true })).toMatchObject({ list: [{ pick: 'movie:tt0000001' }] })
+      const answered = vi.fn(async () => ({ status: 500, json: null }))
+      expect(await createMediaInfo({ get: answered, sleep: async () => {}, now: () => T }).candidates('movie', { title: 'Echo' })).toMatchObject({ error: 'failed' })
+    })
+    it('busy (429): says until when; try again does not end that wait, and the queue waits too', async () => {
+      let t = T
+      const get = vi.fn(async () => ({ status: 429, json: null }))
+      const mi = createMediaInfo({ get, sleep: async ms => { t += ms }, now: () => t })
+      expect(await mi.candidates('movie', { title: 'Echo' })).toEqual({ list: [], site: 'cinemeta', error: 'busy', until: T + MEDIA_LIMITS.busyMs })
+      expect(await mi.candidates('movie', { title: 'Echo' }, { retry: true })).toEqual({ list: [], site: 'cinemeta', error: 'busy', until: T + MEDIA_LIMITS.busyMs })
+      expect(get).toHaveBeenCalledTimes(1)
+      t += MEDIA_LIMITS.busyMs
+      get.mockImplementation(async () => ok(FILMS))
+      expect((await mi.candidates('movie', { title: 'Echo' })).list).toHaveLength(1)
+    })
+    it('the picker and the queue take turns at a host: never two requests within one gap', async () => {
+      let t = 0
+      const at = []
+      const get = vi.fn(async () => { at.push(t); return ok(FILMS) })
+      // the clock moves only while someone sleeps, a little at a time, as a real one would
+      const mi = createMediaInfo({ get, sleep: async ms => { await Promise.resolve(); t += ms }, now: () => t })
+      const q = mi.want('movie', [movie('a', { title: 'A' }), movie('b', { title: 'B' })])
+      const c1 = mi.candidates('movie', { title: 'Echo' })
+      const c2 = mi.candidates('movie', { title: 'Echo two' })
+      await Promise.all([q, c1, c2])
+      expect(at).toHaveLength(4)
+      const sorted = [...at].sort((a, b) => a - b)
+      for (let n = 1; n < sorted.length; n++) expect(sorted[n] - sorted[n - 1]).toBeGreaterThanOrEqual(MEDIA_LIMITS.gaps['v3-cinemeta.strem.io'])
+    })
   })
 })

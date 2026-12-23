@@ -288,6 +288,16 @@ describe('resolve / applyOverride', () => {
     expect(applyOverride(identify('Ada Wren/Salt Roads/01 - Tide.mp3', 5e6), { type: 'track', year: 2015 })).toMatchObject({ year: 2015, yearSaid: true })
     expect(applyOverride(m, { type: 'movie' }).yearSaid).toBeUndefined()
   })
+  it('carries the work picked by hand (pick) onto the file; alone it is no identify', () => {
+    const m = identify('First Light (1931).mkv', 2e9)
+    const picked = applyOverride(m, { pick: 'movie:tt0012345' })
+    expect(picked).toMatchObject({ type: 'movie', title: 'First Light', pick: 'movie:tt0012345' })
+    expect(picked.override).toBeUndefined()
+    expect(applyOverride(m, { pick: 'movie:../x' })).toBe(m)
+    expect(applyOverride(m, { pick: 7 })).toBe(m)
+    expect(applyOverride(m, { use: 'own', pick: 'movie:tt0012345' })).toMatchObject({ use: 'own', pick: 'movie:tt0012345' })
+    expect(applyOverride(m, { type: 'movie', title: 'Other', pick: 'movie:tt0012345' })).toMatchObject({ title: 'Other', pick: 'movie:tt0012345', override: true })
+  })
 })
 
 describe('subtitles', () => {

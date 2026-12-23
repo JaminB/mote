@@ -4,13 +4,18 @@
 // user can turn it off. What comes back is a stranger's text: every field is checked and capped here, and
 // the page draws it as text.
 //
+// A book whose user picked the work by hand (matchpick.js, "book:OL123W") is asked for by that work's key alone
+// (q=key:/works/OL123W), and the picker's search sends the title and author the user typed.
+//
 // Records are kept in this browser (IndexedDB store "books", idb.js), by the catalog's book id:
-//   { v: 1, at, title, author, year?, published?, summary?, cover?, th?, page?, from?: 'openlibrary' | 'apple' }
+//   { v: 1, at, title, author, year?, published?, summary?, cover?, th?, page?, from?: 'openlibrary' | 'apple', pk? }
 //   part: 1 in either: a site did not answer, so it is asked again after RETRY_PART
-//   { v: 1, at, miss: 2 }   nobody knew it: asked again after RETRY_MISS; miss: 1, an older matcher's, at once (MISS_GEN)
+//   { v: 1, at, miss: 2, pk? }   nobody knew it: asked again after RETRY_MISS; miss: 1, an older matcher's, at once (MISS_GEN)
+//   pk: the pick this record answers; none, the automatic lookup. A record of another pick is not the book's.
 import { slug } from './naming.js'
 import { readCapped } from './plugin-net.js'
 import { lookupState, needsInfo } from './infosource.js'
+import { validPick, pickId } from './matchpick.js'
 
 export const STORE = 'books'
 export const INFO_LIMITS = {
@@ -21,7 +26,8 @@ export const INFO_LIMITS = {
   perVisit: 200, // books looked up in one visit
   again: 200, // books one press of "look up all" asks again (each press; not counted in perVisit)
   failures: 3, // in a row: the network or the site is down, leave it for this visit
-  gapMs: 1200, // between two books
+  candidates: 10, // works the picker shows
+  gapMs: 1200, // between two books (and two of the picker's searches)
   appleGapMs: 3500, // Apple allows about 20 requests a minute
   busyMs: 60000, // after a "too many requests"
   timeoutMs: 20000
@@ -109,9 +115,22 @@ export function samePerson (a, b) {
 
 const query = o => Object.entries(o).map(([k, v]) => k + '=' + encodeURIComponent(v)).join('&')
 const askTitle = t => String(t).replace(LEAD, '').replace(/\s*[([][^()[\]]*[)\]]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 150) || String(t).slice(0, 150)
+const FIELDS = 'key,title,author_name,first_publish_year,cover_i,edition_count'
 export const searchUrl = ({ title, author }) => OL + '/search.json?' + query({
-  title: askTitle(title), ...(author ? { author: String(author).slice(0, 100) } : {}), limit: 10, fields: 'key,title,author_name,first_publish_year,cover_i,edition_count'
+  title: askTitle(title), ...(author ? { author: String(author).slice(0, 100) } : {}), limit: 10, fields: FIELDS
 })
+/**
+ * The picker's search: everything Open Library knows (q), the title and author typed and nothing else. A fielded title
+ * search misses a work whose main title is in another language (its English title only a subtitle or an edition's).
+ * A colon is the search's own syntax (field:value), so it is a space here.
+ */
+export const pickerUrl = ({ title, author }) => OL + '/search.json?' + query({
+  q: [String(title ?? '').slice(0, 150), String(author ?? '').slice(0, 100)].map(v => v.replace(/:/g, ' ').replace(/\s+/g, ' ').trim()).filter(Boolean).join(' '),
+  limit: INFO_LIMITS.candidates,
+  fields: 'key,title,subtitle,author_name,first_publish_year,cover_i,edition_count'
+})
+/** The search for one work the user picked, by its key alone. */
+export const pickedUrl = pick => validPick('book', pick) ? OL + '/search.json?' + query({ q: 'key:/works/' + pickId(pick), limit: 1, fields: FIELDS }) : null
 export const appleUrl = ({ title, author }) => 'https://itunes.apple.com/search?' + query({ term: [askTitle(title), author].filter(Boolean).join(' ').slice(0, 200), media: 'audiobook', entity: 'audiobook', limit: 10 })
 export const coverUrl = id => `https://covers.openlibrary.org/b/id/${id}-M.jpg?default=false`
 
@@ -137,6 +156,41 @@ export function pickWork (json, { title, author }) {
   if (Number.isInteger(best.cover_i) && best.cover_i > 0) out.cover = best.cover_i
   return out
 }
+
+const isDoc = d => d && typeof d === 'object' && /^\/works\/OL\d{1,12}W$/.test(d.key) && typeof d.title === 'string'
+const coverOf = d => Number.isInteger(d.cover_i) && d.cover_i > 0 && d.cover_i < 1e12 ? d.cover_i : undefined
+/** The work the user picked, in the shape pickWork gives, or null when the answer is not that work. */
+export function pickedWork (json, pick) {
+  const d = validPick('book', pick) && (Array.isArray(json?.docs) ? json.docs : []).find(d => isDoc(d) && d.key === '/works/' + pickId(pick))
+  if (!d) return null
+  const out = { key: d.key, title: text(d.title, INFO_LIMITS.text), author: text((Array.isArray(d.author_name) ? d.author_name : []).find(a => typeof a === 'string'), INFO_LIMITS.text) }
+  if (!out.author) delete out.author
+  const y = year(d.first_publish_year); if (y) out.year = y
+  const c = coverOf(d); if (c) out.cover = c
+  return out
+}
+/** Open Library's answers as the picker lists them: a title, the year, the first author and editions, a cover. */
+export function listWorks (json, max = INFO_LIMITS.candidates) {
+  const out = []; const seen = new Set()
+  for (const d of (Array.isArray(json?.docs) ? json.docs : []).filter(d => isDoc(d) && Array.isArray(d.author_name))) {
+    if (out.length >= max) break
+    const pick = 'book:' + d.key.slice(7)
+    // a subtitle says which work one in another language is ("La Torre Lejana: Las Tierras Grises")
+    const sub = typeof d.subtitle === 'string' ? d.subtitle.trim() : ''
+    const title = text(sub && d.title.trim() ? d.title.trim() + ': ' + sub : d.title, INFO_LIMITS.text)
+    if (!title || seen.has(pick)) continue
+    seen.add(pick)
+    const n = Number.isSafeInteger(d.edition_count) && d.edition_count > 0 ? d.edition_count : 0
+    const c = { pick, title, from: 'openlibrary' }
+    const y = year(d.first_publish_year); if (y) c.year = y
+    const line = text([d.author_name.find(a => typeof a === 'string') || '', n ? n + (n === 1 ? ' edition' : ' editions') : ''].filter(Boolean).join(' · '), INFO_LIMITS.text); if (line) c.line = line
+    const cov = coverOf(d); if (cov) c.art = coverUrl(cov)
+    out.push(c)
+  }
+  return out
+}
+/** The work a record found, as a pick (its Open Library page), or undefined. */
+export const recordPick = rec => { const m = /\/works\/(OL\d{1,12}W)$/.exec(rec?.page || ''); return m ? 'book:' + m[1] : undefined }
 
 const ENTITY = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', mdash: '—', ndash: '–', hellip: '…', rsquo: '’', lsquo: '‘', rdquo: '”', ldquo: '“', eacute: 'é' }
 /** Site text (HTML or Open Library's markdown) as plain paragraphs, cut at a word. */
@@ -185,8 +239,9 @@ const RECORD = { title: 'text', author: 'text', published: 'text', year: 'year',
 /** A stored record, checked again on the way out; null for anything else. */
 export function recordOf (r) {
   if (!r || typeof r !== 'object' || r.v !== 1 || !Number.isFinite(r.at)) return null
-  if (r.miss) return { v: 1, at: r.at, miss: missGen(r.miss) }
-  const out = { v: 1, at: r.at }
+  const pk = validPick('book', r.pk) ? { pk: r.pk } : {}
+  if (r.miss) return { v: 1, at: r.at, miss: missGen(r.miss), ...pk }
+  const out = { v: 1, at: r.at, ...pk }
   if (r.part) out.part = 1
   for (const [k, kind] of Object.entries(RECORD)) {
     const v = r[k]
@@ -197,8 +252,8 @@ export function recordOf (r) {
 
 /** Does this catalog book need looking up? One a source described in full does not, unless its user chose what is looked up. */
 export const wantsInfo = (b, unknownAuthor = '') => askableBook(b) && (b.use === 'looked' || !(b.about?.summary && b.year && b.author && b.author !== unknownAuthor))
-/** Could this book be asked about at all (it has a title), whether or not it brings everything itself. */
-export const askableBook = b => !!slug(b?.title)
+/** Could this book be asked about at all (it has a title, or a work picked), whether or not it brings everything itself. */
+export const askableBook = b => !!slug(b?.title) || validPick('book', b?.pick)
 /**
  * A book whose user chose what was looked up, found with a cover there that was never fetched (it had its own
  * then): it is asked again for that cover, even when its record is fresh.
@@ -213,22 +268,34 @@ export const needsCover = b => b?.use === 'looked' && !!b.info?.cover && !b.info
  */
 export function createBookInfo ({ get, cover = async () => null, store = null, enabled = () => true, onChange = () => {}, onSettle = () => {}, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), now = Date.now, limits = INFO_LIMITS } = {}) {
   const records = new Map()
-  // id -> { title, author, bare, force?, pic? }   force: asked for again by the user (again()); pic: asked again for
-  // the cover alone wanted now (needsCover), though its record is fresh
+  // id -> { title, author, bare, pick?, force?, pic? }   pick: the work picked by hand, asked for by its key; force: asked
+  // for again by the user (again()); pic: asked again for the cover alone wanted now (needsCover), though its record is fresh
   const pending = new Map()
-  const tried = new Set()
+  const tried = new Set() // "<id>", or "<id>|<pick>": asked this visit
+  const triedKey = (id, pick) => pick ? id + '|' + pick : id
   let asked = false // want() was called: before that, a book not known yet is about to be asked
   const asking = new Map() // id -> its entry, while it is being asked
   let running = null; let failures = 0; let done = 0; let appleAt = -Infinity
+  // Open Library's clock, shared by the queue and the picker: its last request, and the end of its wait after a "too many
+  // requests" told to either
+  // olSeq counts its requests: one that waited sees whether another asked meanwhile (and waits a gap after that one)
+  let olAt = -Infinity; let olBusyUntil = -Infinity; let olSeq = 0
+  const isOL = url => url.startsWith(OL)
 
-  const fresh = id => { const r = records.get(id); return !!r && !(now() - r.at > keepFor(r)) }
+  // the record of a book, only when it answers the same pick (none: the automatic lookup)
+  const mine = (id, pick) => { const r = records.get(id); return r && (r.pk || null) === (pick || null) ? r : null }
+  const fresh = (id, pick) => { const r = mine(id, pick); return !!r && !(now() - r.at > keepFor(r)) }
 
   // Asked again before every request: turning it off counts from that moment, not from the next book.
   const allowed = () => { if (!enabled()) throw Object.assign(new Error('turned off'), { off: true }) }
   async function ask (url) {
     allowed()
+    if (isOL(url)) { olAt = now(); olSeq++ }
     const r = await get(url)
-    if (r.status === 429 || r.status === 403 || r.status === 503) throw Object.assign(new Error('busy'), { busy: true })
+    if (r.status === 429 || r.status === 403 || r.status === 503) {
+      if (isOL(url)) olBusyUntil = now() + limits.busyMs
+      throw Object.assign(new Error('busy'), { busy: true })
+    }
     if (r.status === 404) return null
     if (r.status !== 200) throw new Error('answered ' + r.status)
     return r.json
@@ -244,19 +311,22 @@ export function createBookInfo ({ get, cover = async () => null, store = null, e
 
   async function lookup (b, was) {
     // its cover alone, now wanted (needsCover), its record fresh
-    if (b.pic && !b.force && was?.cover && !was.miss) {
+    if (b.pic && !b.force && was?.cover && !was.miss && (was.pk || null) === (b.pick || null)) {
       const rec = { ...was, at: now() }
       delete rec.part; delete rec.th
       return withCover(rec)
     }
-    const work = pickWork(await ask(searchUrl(b)), b)
+    // a work picked by hand: by its key alone; gone from the site, a miss under the pick (Apple not asked)
+    const work = b.pick ? pickedWork(await ask(pickedUrl(b.pick)), b.pick) : pickWork(await ask(searchUrl(b)), b)
     const rec = { v: 1, at: now() }
+    if (b.pick) rec.pk = b.pick
     if (work) {
       const { key, ...rest } = work
       Object.assign(rec, rest, { page: OL + key, from: 'openlibrary' }, readWork(await ask(OL + key + '.json'), work.year))
-    }
+    } else if (b.pick) return { v: 1, at: rec.at, miss: MISS_GEN, pk: b.pick }
     if (!rec.summary) {
-      const hit = await apple({ title: b.title, author: b.author || rec.author })
+      // a picked work's summary is asked for by its own title and author
+      const hit = await apple(b.pick ? { title: rec.title, author: rec.author } : { title: b.title, author: b.author || rec.author })
       if (hit) { rec.summary = hit.summary; rec.author ||= hit.author; rec.title ||= hit.title; rec.from = 'apple' } else if (hit === undefined) { if (!work) throw new Error('no answer'); rec.part = 1 }
     }
     if (rec.cover && b.bare) await withCover(rec)
@@ -278,19 +348,32 @@ export function createBookInfo ({ get, cover = async () => null, store = null, e
       const entry = capped ? [...pending].find(([, b]) => b.force) : pending.entries().next().value
       if (!entry) break
       const [id, b] = entry
+      if (!b.force && !b.pic && fresh(id, b.pick)) { pending.delete(id); continue }
+      // a gap after Open Library's last request, the picker's too, and the end of a wait it was told
+      const seen = olSeq
+      const wait = Math.max(olAt + limits.gapMs, olBusyUntil) - now()
+      if (wait > 0) {
+        await sleep(wait)
+        // the wait is over even if the clock says otherwise (none in a test)
+        if (olBusyUntil <= now() + wait) olBusyUntil = -Infinity
+        if (!enabled()) break
+        if (olSeq !== seen) continue // the picker asked meanwhile: a gap after that one
+      }
       pending.delete(id)
-      if (!b.force && !b.pic && fresh(id)) continue
       const count = b.force ? 0 : 1
       done += count
       asking.set(id, b)
       try {
         const was = records.get(id)
         let rec = recordOf(await lookup(b, was))
-        // nobody knows it now: what was found before stays (a site's bad day must not wipe a good record)
-        if (rec.miss && was && !was.miss) rec = { ...was, at: rec.at }
-        if (b.bare && !rec.th && was?.th && was.cover === rec.cover) rec.th = was.th // the cover's site is down today
+        const same = !!was && (was.pk || null) === (rec.pk || null)
+        // nobody knows it now: what was found before for the same question stays (a site's bad day must not wipe a good record)
+        if (rec.miss && same && !was.miss) rec = { ...was, at: rec.at }
+        if (b.bare && !rec.th && same && was.th && was.cover === rec.cover) rec.th = was.th // the cover's site is down today
         failures = 0
-        tried.add(id)
+        tried.add(triedKey(id, b.pick))
+        // one record a book: the question it replaces was not answered for good (back to it, it is asked again)
+        if (was && (was.pk || null) !== (rec.pk || null)) tried.delete(triedKey(id, was.pk))
         records.set(id, rec)
         try { await store?.put(id, rec) } catch { /* storage full: known for this visit */ }
         if (!rec.miss) onChange(id)
@@ -298,13 +381,12 @@ export function createBookInfo ({ get, cover = async () => null, store = null, e
       } catch (err) {
         if (err.off) { done -= count; pending.set(id, b); break }
         failures++
-        if (err.busy) { done -= count; pending.set(id, b); asking.delete(id); await sleep(limits.busyMs) } else { tried.add(id); onSettle(id) } // next visit
+        if (err.busy) { done -= count; pending.set(id, b); asking.delete(id); olBusyUntil = Math.max(olBusyUntil, now() + limits.busyMs) } else { tried.add(triedKey(id, b.pick)); onSettle(id) } // next visit
       } finally { asking.delete(id) }
-      if (pending.size) await sleep(limits.gapMs)
     }
     // the site down: what the user asked for again stays waiting no longer, it could not be asked (a press tries again)
     if (failures >= limits.failures) {
-      for (const [id, b] of [...pending]) if (b.force) { pending.delete(id); tried.add(id); onSettle(id) }
+      for (const [id, b] of [...pending]) if (b.force) { pending.delete(id); tried.add(triedKey(id, b.pick)); onSettle(id) }
     }
   }
   const entryOf = (b, unknownAuthor, force) => {
@@ -313,17 +395,19 @@ export function createBookInfo ({ get, cover = async () => null, store = null, e
     // (none of its own: the title alone, as it was first asked)
     const author = b.ownFields ? b.ownFields.author || '' : b.author
     const e = { title: b.title, author: author === unknownAuthor ? '' : author, bare: !b.th || b.th === b.info?.th || b.use === 'looked' }
+    if (validPick('book', b.pick)) e.pick = b.pick
     if (force) e.force = true
     return e
   }
+  const pickOf = b => validPick('book', b?.pick) ? b.pick : null
   const stateOf = (b, { unknownAuthor = '' } = {}) => {
-    const r = records.get(b.id)
+    const r = mine(b.id, pickOf(b))
     const can = askableBook(b)
     const complete = can && !wantsInfo(b, unknownAuthor)
     // waiting counts only while it can still be asked this visit (not parked past the cap or after the failures)
     const p = pending.get(b.id)
     const runnable = !!p && (p.force || (done < limits.perVisit && failures < limits.failures))
-    return lookupState({ rec: r || null, pending: runnable || asking.has(b.id) || (!r && !complete && !asked), tried: tried.has(b.id), wants: can, complete, ownPic: !!(b.pic ? b.pic.own : b.th) })
+    return lookupState({ rec: r || null, pending: runnable || asking.has(b.id) || (!r && !complete && !asked), tried: tried.has(triedKey(b.id, pickOf(b))), wants: can, complete, ownPic: !!(b.pic ? b.pic.own : b.th) })
   }
   // kick: something was queued while a run was ending (its loop done, its promise not yet settled): it runs again,
   // so an item asked for then is not left waiting for the next press
@@ -339,17 +423,55 @@ export function createBookInfo ({ get, cover = async () => null, store = null, e
     async load () {
       try { for (const id of await store?.keys() || []) { const r = recordOf(await store.get(id)); if (r) records.set(id, r) } } catch { /* none, then */ }
     },
-    /** What is known about a book, or null. */
-    get: id => { const r = records.get(id); return r && !r.miss ? r : null },
+    /** What is known about a book for the work picked (pick), or found without one; null for anything else. */
+    get: (id, pick) => { const r = mine(id, validPick('book', pick) ? pick : null); return r && !r.miss ? r : null },
+    /**
+     * The picker's works for what the user typed (q.title, q.author; matchpick.js cleanQuery): one search at Open
+     * Library, at least gapMs after its last request (the queue's or the picker's). A failure counts toward the site's
+     * (three leave it for the visit); retry forgets them first. A "too many requests", told to the queue or the picker,
+     * is said, not slept through.
+     * -> { list, error?: 'off' | 'down' | 'busy' | 'failed', until? }
+     */
+    async candidates (q, { retry = false } = {}) {
+      if (!enabled()) return { list: [], error: 'off' }
+      if (retry) failures = 0
+      if (failures >= limits.failures) return { list: [], error: 'down' }
+      const busy = () => olBusyUntil > now() ? { list: [], error: 'busy', until: olBusyUntil } : null
+      // a gap after Open Library's last request; again after one the queue made meanwhile; told to wait, said
+      for (;;) {
+        if (busy()) return busy()
+        const seen = olSeq
+        const wait = olAt + limits.gapMs - now()
+        if (wait <= 0) break
+        await sleep(wait)
+        if (olSeq === seen) { if (busy()) return busy(); break }
+      }
+      try {
+        const json = await ask(pickerUrl({ title: q?.title, author: q?.author }))
+        failures = 0
+        return { list: listWorks(json, limits.candidates || INFO_LIMITS.candidates) }
+      } catch (err) {
+        if (err.off) return { list: [], error: 'off' }
+        if (err.busy) return { list: [], error: 'busy', until: olBusyUntil }
+        failures++
+        return { list: [], error: 'failed' }
+      }
+    },
     /** Look up these catalog books, those not known yet. -> resolves when the queue is empty. */
     want (books, { unknownAuthor = '' } = {}) {
       asked = true
       for (const b of books) {
-        const pic = fresh(b.id) && needsCover(b)
+        const pick = pickOf(b)
+        const pic = fresh(b.id, pick) && needsCover(b)
         const queued = pending.get(b.id)
-        // waiting already: it keeps its place and question, and fetches the cover its user now wants
-        if (queued) { if (!queued.bare && entryOf(b, unknownAuthor, false).bare) queued.bare = true; continue }
-        if ((tried.has(b.id) && !pic) || (fresh(b.id) && !pic) || !wantsInfo(b, unknownAuthor)) continue
+        // waiting already: it keeps its place and question, and fetches the cover its user now wants; a pick made
+        // meanwhile (here or by sync) is what it asks, afresh (a cover alone was for the other question)
+        if (queued) {
+          if ((queued.pick || null) !== pick) pending.set(b.id, { ...entryOf(b, unknownAuthor, !!queued.force), ...(pic ? { pic: true } : {}) })
+          else if (!queued.bare && entryOf(b, unknownAuthor, false).bare) queued.bare = true
+          continue
+        }
+        if ((tried.has(triedKey(b.id, pick)) && !pic) || (fresh(b.id, pick) && !pic) || !wantsInfo(b, unknownAuthor)) continue
         pending.set(b.id, { ...entryOf(b, unknownAuthor, false), ...(pic ? { pic: true } : {}) })
       }
       return pump()
@@ -363,9 +485,11 @@ export function createBookInfo ({ get, cover = async () => null, store = null, e
     again (books, { unknownAuthor = '', limit = limits.again } = {}) {
       const front = []; let left = 0
       for (const b of books || []) {
-        if (!askableBook(b) || pending.get(b.id)?.force || asking.get(b.id)?.force || front.some(([id]) => id === b.id)) continue
+        // already asked for again, for the same work (a pick made since asks anew)
+        const was = pending.get(b.id) || asking.get(b.id)
+        if (!askableBook(b) || (was?.force && (was.pick || null) === pickOf(b)) || front.some(([id]) => id === b.id)) continue
         if (front.length >= limit) { left++; continue }
-        tried.delete(b.id)
+        tried.delete(triedKey(b.id, pickOf(b)))
         front.push([b.id, entryOf(b, unknownAuthor, true)])
       }
       if (front.length) {
