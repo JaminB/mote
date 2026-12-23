@@ -2,6 +2,7 @@
 // messages, believing its own presses before the page confirms them, holds and swipes, which buttons
 // apply. Pure; remote/remote.js draws the screen and sends what these decide.
 import { fmtTime } from './format.js'
+import { parsePair } from './pad-pair.js'
 
 export const HOLD_MS = 400 // a press held this long starts repeating
 export const REPEAT_MS = 110
@@ -30,6 +31,36 @@ export function tapGuard () {
       return detail === 0 || !was
     }
   }
+}
+
+/**
+ * One finger owns a hold until it lifts: a second finger on the same control (or the ring) is ignored, so
+ * its timers never overwrite the first's and a repeat always stops when the hold ends.
+ * -> { take(id) -> owns it now?, is(id), free(id) -> was it the owner? }
+ */
+export function pointerOwner () {
+  let owner = null
+  return {
+    take (id) { if (owner !== null) return false; owner = id; return true },
+    is: id => owner !== null && owner === id,
+    free (id) { if (owner === null || owner !== id) return false; owner = null; return true }
+  }
+}
+
+/**
+ * A new pairing that failed for good ('gone', 'used', 'fake') gives back the pairings it replaced or
+ * pushed out: a dead link never costs the phone a pairing that works.
+ */
+export const undoPairing = state => state === 'gone' || state === 'used' || state === 'fake'
+
+/**
+ * A launch that focused the installed remote (launch_handler focus-existing) -> the pairing its address
+ * carries, or null. Only an address of this origin counts. url: launchQueue's targetURL.
+ */
+export function launchPair (url, origin) {
+  let u
+  try { u = new URL(String(url)) } catch { return null }
+  return u.origin === origin && u.hash.includes('p=') ? parsePair(u.hash) : null
 }
 
 /** Which way a swipe went, or null for a tap. */
@@ -145,5 +176,6 @@ export const REMOTE_TEXT = {
   typing: name => `Typing on ${name}.`,
   nothing: 'Nothing playing.',
   insecure: 'The remote needs https.',
+  unsaved: 'This phone could not save the pairing, so it did not use the link. Free some storage and try again.',
   refused: 'Do that on the TV itself.'
 }

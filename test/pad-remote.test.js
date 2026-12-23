@@ -1,8 +1,9 @@
 import { describe, it, expect } from 'vitest'
 import {
-  swipeDir, tapGuard, retryDelay, livePos, nextSkew, takeState, takeText, liveKeys, jump, clock, spokenTime, statusLine, failState, phoneName,
+  swipeDir, tapGuard, pointerOwner, undoPairing, launchPair, retryDelay, livePos, nextSkew, takeState, takeText, liveKeys, jump, clock, spokenTime, statusLine, failState, phoneName,
   REMOTE_TEXT, SWIPE_PX, TRUST_MS, TYPED_MS, RETRY_S
 } from '../js/pad-remote.js'
+import { newRoom, newPad, pairLink } from '../js/pad-pair.js'
 
 describe('swipeDir', () => {
   it('reads a swipe by its longer side, and a short move as a tap', () => {
@@ -124,5 +125,44 @@ describe('tapGuard', () => {
     const g = tapGuard()
     g.down(); g.cancel()
     expect(g.click(1)).toBe(true)
+  })
+})
+
+describe('pointerOwner', () => {
+  it('lets the first finger own a hold, ignores a second, and frees only for the owner', () => {
+    const o = pointerOwner()
+    expect(o.take(1)).toBe(true)
+    expect(o.take(2)).toBe(false) // a second finger
+    expect(o.is(1)).toBe(true); expect(o.is(2)).toBe(false)
+    expect(o.free(2)).toBe(false) // its lift ends nothing
+    expect(o.is(1)).toBe(true)
+    expect(o.free(1)).toBe(true)
+    expect(o.free(1)).toBe(false) // a touch's leave after its up
+    expect(o.is(1)).toBe(false)
+    expect(o.take(2)).toBe(true)
+    expect(o.take(0) || o.free(0)).toBe(false)
+  })
+})
+
+describe('undoPairing', () => {
+  it('gives back what a new pairing replaced only when it failed for good', () => {
+    for (const st of ['gone', 'used', 'fake']) expect(undoPairing(st)).toBe(true)
+    for (const st of ['asleep', 'offline', 'lost', 'live', 'connecting']) expect(undoPairing(st)).toBe(false)
+  })
+})
+
+describe('launchPair', () => {
+  const room = newRoom(); const pad = newPad()
+  it('reads the pairing of a link that launched the installed remote, from this origin only', () => {
+    const link = pairLink('https://site.example/mote/remote/', { room, ...pad })
+    expect(launchPair(link, 'https://site.example')).toEqual({ room, ...pad })
+    expect(launchPair(link, 'https://other.example')).toBeNull()
+    expect(launchPair('https://site.example/mote/remote/', 'https://site.example')).toBeNull()
+    expect(launchPair('https://site.example/mote/remote/#p=nonsense', 'https://site.example')).toBeNull()
+    expect(launchPair('not a url', 'https://site.example')).toBeNull()
+    expect(launchPair(null, 'https://site.example')).toBeNull()
+  })
+  it('has words for a pairing this phone could not save', () => {
+    expect(REMOTE_TEXT.unsaved).toMatch(/did not use the link/)
   })
 })

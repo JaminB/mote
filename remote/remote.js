@@ -6,13 +6,14 @@ import { parsePair, checkPhone, addTv, usedTv, forgetTv, cleanName, MAX_NAME } f
 import { connectPad } from '../js/pad-client.js'
 import {
   HOLD_MS, REPEAT_MS, TEXT_EVERY_MS, SLOW_MS, swipeDir, retryDelay, livePos, nextSkew, takeState, takeText, liveKeys, jump, clock,
-  spokenTime, statusLine, failState, phoneName, tapGuard, REMOTE_TEXT
+  spokenTime, statusLine, failState, phoneName, tapGuard, pointerOwner, undoPairing, launchPair, REMOTE_TEXT
 } from '../js/pad-remote.js'
-import { installOffer, workerSupported, warmUrls, INSTALL_TEXT } from '../js/pwa.js'
+import { installOffer, workerSupported, warmUrls, launchEntry, INSTALL_TEXT } from '../js/pwa.js'
 import { detectPlatform } from '../js/platform.js'
 
 const TRACKERS = KNOWN_TRACKERS.filter(t => t.startsWith('wss://'))
 const STORE = 'mote:pad'
+const bootUrl = location.href // before start() takes the pairing out of the address (launchEntry)
 const REPEATS = new Set(['up', 'down', 'left', 'right', 'vol-up', 'vol-down', 'rew', 'ffw'])
 const app = document.getElementById('app')
 const ARROW = { up: 'M12 7l7 9H5z', down: 'M12 17l7-9H5z', left: 'M7 12l9-7v14z', right: 'M17 12l-9-7v14z' }
@@ -20,7 +21,8 @@ const arrow = d => { const s = icon('file'); s.firstChild.setAttribute('d', ARRO
 
 /* ---- the phone's record (pad-pair.js checkPhone): the one thing this page keeps ---- */
 function load () { try { return checkPhone(JSON.parse(localStorage.getItem(STORE))) } catch { return checkPhone(null) } }
-function save () { try { localStorage.setItem(STORE, JSON.stringify(S.rec)) } catch { /* already gone */ } }
+// -> saved? A pairing is used only once saved (pairWith): the TV binds it to this install id at once.
+function save () { try { localStorage.setItem(STORE, JSON.stringify(S.rec)); return true } catch { return false } }
 
 const S = {
   rec: load(),
@@ -37,7 +39,8 @@ const S = {
   gesture: false, others: [], said: '', saidAt: 0,
   drag: false, dragUntil: 0,
   installEv: null, used: false,
-  lock: null,
+  lock: null, locking: false,
+  undo: null, // { room, tvs }: the pairings a new one replaced, until it connects (undoPairing)
   el: {}
 }
 save() // a first visit keeps its new install id
@@ -75,6 +78,7 @@ async function connect () {
     })
     if (g !== S.gen) { sess.close(); return }
     S.sess = sess; S.attempt = 0; S.wasLive = true
+    if (S.undo?.room === S.tv.room) S.undo = null // the new pairing works: what it replaced is gone for good
     S.rec = usedTv(S.rec, S.tv.room, sess.name, Date.now()); save()
     S.tv = S.rec.tvs[0]
     setState('live')
@@ -87,6 +91,7 @@ async function connect () {
     const st = failState(e.code)
     if (st === 'asleep' && S.wasLive) return lost()
     S.wasLive = false
+    if (undoPairing(st) && S.undo?.room === S.tv.room) return undoPair(st)
     setState(st)
   }
 }
@@ -103,9 +108,18 @@ function lost () {
 
 function retryNow () { S.attempt = 0; connect() }
 
+// A new pairing failed for good: the pairings it replaced come back, and the phone says why on the one it had.
+function undoPair (st) {
+  const back = S.undo; S.undo = null
+  S.rec = checkPhone({ ...S.rec, tvs: back.tvs }); save()
+  toast(statusLine(st, tvName()).text, 'bad')
+  if (S.rec.tvs.length) switchTo(S.rec.tvs[0]); else { S.tv = null; setState('idle'); pairScreen() }
+}
+
 function switchTo (t) {
   S.gen++; S.sess?.close(); S.sess = null; clearTimeout(S.retryT)
-  S.tv = t; S.wasLive = false; S.play = null; S.typing = null; S.others = []; S.gesture = false
+  // the skew is this page's clock against the phone's: another page starts from its own first state
+  S.tv = t; S.wasLive = false; S.play = null; S.skew = null; S.typing = null; S.others = []; S.gesture = false
   drawPad()
   connect()
 }
@@ -161,16 +175,16 @@ function press (k, repeat = false) {
 /* ---- keys: a press goes out when the finger lands; a held one repeats ---- */
 function holdable (btn, k) {
   let t = 0; let r = 0
-  const tap = tapGuard()
+  const tap = tapGuard(); const own = pointerOwner()
   const stop = () => { clearTimeout(t); clearInterval(r); btn.classList.remove('held') }
   btn.addEventListener('pointerdown', e => {
-    if (e.button > 0) return
+    if (e.button > 0 || !own.take(e.pointerId)) return
     btn.classList.add('held')
     tap.down() // sent or refused here: the click this touch makes is the same press either way
     if (!press(k)) return stop()
     if (REPEATS.has(k)) t = setTimeout(() => { r = setInterval(() => { if (!press(k, true)) stop() }, REPEAT_MS) }, HOLD_MS)
   })
-  for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) btn.addEventListener(ev, stop)
+  for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) btn.addEventListener(ev, e => { if (own.free(e.pointerId)) stop() })
   btn.addEventListener('pointercancel', () => tap.cancel()) // no click follows a cancelled touch
   // a keyboard or a screen reader activates by click alone; a touch already sent on pointerdown
   btn.addEventListener('click', e => { if (tap.click(e.detail)) press(k) })
@@ -196,9 +210,10 @@ function ring () {
   }
   el.append(b('up', 'up', arrow('up')), b('left', 'left', arrow('left')), b('ok', 'ok', 'ok'), b('right', 'right', arrow('right')), b('down', 'down', arrow('down')))
   let start = null; let t = 0; let r = 0
+  const own = pointerOwner()
   const stop = () => { clearTimeout(t); clearInterval(r); start?.btn?.classList.remove('held') }
   el.addEventListener('pointerdown', e => {
-    if (e.button > 0) return
+    if (e.button > 0 || !own.take(e.pointerId)) return
     el.setPointerCapture(e.pointerId)
     const btn = e.target.closest('.key')
     start = { x: e.clientX, y: e.clientY, btn, k: btn?.dataset.k, moved: false, repeated: false }
@@ -209,18 +224,18 @@ function ring () {
     }
   })
   el.addEventListener('pointermove', e => {
-    if (!start || start.moved) return
+    if (!own.is(e.pointerId) || !start || start.moved) return
     if (swipeDir(e.clientX - start.x, e.clientY - start.y)) { start.moved = true; stop() }
   })
   el.addEventListener('pointerup', e => {
-    if (!start) return
+    if (!own.free(e.pointerId) || !start) return
     const s = start; stop(); start = null
     if (s.repeated) return
     const d = swipeDir(e.clientX - s.x, e.clientY - s.y)
     if (d) press(d)
     else if (s.k) press(s.k)
   })
-  el.addEventListener('pointercancel', () => { stop(); start = null })
+  el.addEventListener('pointercancel', e => { if (own.free(e.pointerId)) { stop(); start = null } })
   el.addEventListener('contextmenu', e => e.preventDefault())
   return el
 }
@@ -410,7 +425,7 @@ function askForget (t) {
 }
 
 function forget (t) {
-  S.rec = forgetTv(S.rec, t.room); save()
+  S.rec = forgetTv(S.rec, t.room); save(); S.undo = null
   if (S.tv?.room !== t.room) return
   S.gen++; S.sess?.close(); S.sess = null; clearTimeout(S.retryT)
   S.tv = null; S.wasLive = false; setState('idle')
@@ -444,9 +459,13 @@ function askPair (p) {
   name.focus()
 }
 
+// The pairing is saved (with this phone's install id) before the link is used, or not used at all: the TV binds
+// the link to that id at once. What it replaces is kept aside until it connects (undoPair).
 function pairWith (p, name) {
-  S.rec.name = cleanName(name)
-  S.rec = addTv(S.rec, p, Date.now()); save()
+  const before = S.rec
+  S.rec = addTv({ ...S.rec, name: cleanName(name) }, p, Date.now())
+  if (!save()) { S.rec = before; toast(REMOTE_TEXT.unsaved, 'bad'); return }
+  S.undo = { room: p.room, tvs: before.tvs }
   switchTo(S.rec.tvs[0])
 }
 
@@ -460,9 +479,17 @@ async function installNow () {
 addEventListener('beforeinstallprompt', e => { e.preventDefault(); S.installEv = e; drawHead() })
 addEventListener('appinstalled', () => { S.installEv = null; drawHead() })
 
+// A lock that arrives after the connection ended (or another began, or the page was hidden) is let go at once:
+// releaseLock ran while it was still on its way.
 async function takeLock () {
-  if (S.lock || !navigator.wakeLock || document.visibilityState !== 'visible') return
-  try { S.lock = await navigator.wakeLock.request('screen'); S.lock.addEventListener('release', () => { S.lock = null }) } catch { /* already gone */ }
+  if (S.lock || S.locking || !navigator.wakeLock || document.visibilityState !== 'visible') return
+  const g = S.gen; S.locking = true
+  try {
+    const lock = await navigator.wakeLock.request('screen')
+    if (g !== S.gen || !live() || document.visibilityState !== 'visible') { lock.release().catch(() => {}); return }
+    S.lock = lock
+    lock.addEventListener('release', () => { if (S.lock === lock) S.lock = null })
+  } catch { /* already gone */ } finally { S.locking = false }
 }
 function releaseLock () { S.lock?.release().catch(() => {}); S.lock = null }
 
@@ -501,3 +528,16 @@ function start () {
   pairScreen()
 }
 start()
+// The installed remote focused by another pairing link (launch_handler focus-existing): it asks about that
+// one here. The visit's first entry repeats the address start() already read (bootUrl).
+let firstLaunch = true
+if ('launchQueue' in window) {
+  window.launchQueue.setConsumer(params => {
+    const what = launchEntry({ targetURL: params.targetURL || null }, bootUrl, firstLaunch)
+    firstLaunch = false
+    const p = what.url && launchPair(what.url, location.origin)
+    if (!p) return
+    S.gen++; S.sess?.close(); S.sess = null; clearTimeout(S.retryT)
+    askPair(p)
+  })
+}
