@@ -46,6 +46,7 @@ const PAGE = `
   <p><button class="btn" data-k="scope-all" data-pad="target" data-pad-start data-want="target">show everything</button></p>
   <p><button class="btn" data-want="skip">an ordinary button in a paragraph</button></p>
   <input data-pad="target" data-want="skip">
+  <button class="btn" data-pv="" data-want="target">a plugin view that is one button</button>
   <span data-pad="target" data-want="target">own target</span>
   <div data-pad="skip"><a class="rt" href="#/x" data-pad="target" data-want="target">its own word wins</a></div>
 </main>

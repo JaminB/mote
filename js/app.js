@@ -1264,7 +1264,8 @@ function openForm () {
 const chooseFile = () => $('#file-input').click()
 const heading = (label, n, more) => h('div', { class: 'sec-h' }, h('h2', {}, label), n > 0 && h('span', { class: 'n' }, n), more)
 const empty = text => h('p', { class: 'empty' }, text)
-const shelf = (label, kids, { more, sq, shape = sq ? 'sq' : 'wide' } = {}) => h('section', { class: 'shelf' }, heading(label, 0, more), h('div', { class: 'grid' + shapeClass(shape) }, kids))
+// data-pad-group: a remote's memory of a shelf is by its name, so a shelf that comes or goes above it changes nothing
+const shelf = (label, kids, { more, sq, shape = sq ? 'sq' : 'wide' } = {}) => h('section', { class: 'shelf' }, heading(label, 0, more), h('div', { class: 'grid' + shapeClass(shape), data: { padGroup: 'shelf:' + label } }, kids))
 
 // A catalog tile. Without art the title is drawn inside the tile and the caption is for screen
 // readers only, as on the files tiles.
@@ -6866,7 +6867,7 @@ function padGroup (el, layer, boxes = padBoxes(layer)) {
 }
 function padGroupOf (box, boxes) {
   const named = PAD_GROUPS.find(([sel]) => box.matches(sel))
-  if (box.dataset.padGroup || !named) return { id: 'g:' + (box.dataset.padGroup || ''), enter: enterOf(box.dataset.padEnter) }
+  if (box.dataset.padGroup || !named) return { id: 'g:' + (box.dataset.padGroup || ''), enter: enterOf(box.dataset.padEnter, named?.[1]) }
   const [sel, enter] = named
   return { id: sel + '#' + boxes.get(sel).get(box), enter: enterOf(box.dataset.padEnter, enter) }
 }
