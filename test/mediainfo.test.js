@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import {
   askKey, artistKey, wantsMedia, searchUrl, cinemetaUrl, tvmazeUrl, artUrl, tvmazeArtUrl, posterUrl, plainSummary, pickCinemeta, pickTvmaze, pickAlbum,
-  aboutItem, lookedPictures, lookupLists, recordOf, createMediaInfo, mediaFit, mediaParts, shownInfo, posterBackground, needsPicture, askable, MEDIA_LIMITS, MEDIA_TEXT, STORE, RETRY_MISS, RETRY_PART
+  aboutItem, lookedPictures, lookupLists, recordOf, createMediaInfo, mediaFit, mediaParts, shownInfo, posterBackground, needsPicture, askable, sameRecording, MEDIA_LIMITS, MEDIA_TEXT, STORE, RETRY_MISS, RETRY_PART
 } from '../js/mediainfo.js'
 import { build, pictureOf, deckPicture, dockPicture, lookedPicture, UNKNOWN_SHOW, UNKNOWN_ARTIST, VARIOUS } from '../js/catalog.js'
 import { entry, GB } from './fixtures.js'
@@ -184,7 +184,12 @@ describe('media info: titles read from file names', () => {
     expect(pickCinemeta(json, { title: 'Night Harbor Return' }, 'movie').poster).toBe(POSTER('tt0000001'))
     expect(pickCinemeta(json, { title: 'Night Harbor Return', year: 2005 }, 'movie')).toBeNull()
     // the doubts stay doubts: two of the name, or a namesake and no year
-    expect(pickCinemeta(metas(meta('tt0000001', 'Salt Roads: Return', '1950'), meta('tt0000002', 'Salt Roads Return', '1990')), { title: 'Salt Roads Return' }, 'movie')).toBeNull()
+    // two of the name that differ only by the separator: the one spelled as the item spells it (as before), else the year
+    const two = metas(meta('tt0000001', 'Salt Roads: Return', '1950'), meta('tt0000002', 'Salt Roads Return', '1990'))
+    expect(pickCinemeta(two, { title: 'Salt Roads Return' }, 'movie').poster).toBe(POSTER('tt0000002'))
+    expect(pickCinemeta(two, { title: 'Salt Roads: Return' }, 'movie').poster).toBe(POSTER('tt0000001'))
+    expect(pickCinemeta(two, { title: 'Salt Roads Return', year: 1950 }, 'movie').poster).toBe(POSTER('tt0000001'))
+    expect(pickCinemeta(two, { title: 'Salt Roads Return', year: 1970 }, 'movie')).toBeNull()
     expect(pickCinemeta(metas(meta('tt0000001', 'Salt Roads', '1950'), meta('tt0000002', 'Salt Roads: The Return', '1952')), { title: 'Salt Roads' }, 'movie')).toBeNull()
     expect(pickCinemeta(metas(meta('tt0000001', 'Salt Roads', '1950'), meta('tt0000002', 'Salt Roads: The Return', '1952')), { title: 'Salt Roads The Return' }, 'movie').poster).toBe(POSTER('tt0000002'))
   })
@@ -215,6 +220,32 @@ describe('media info: titles read from file names', () => {
     ]) expect([file, site, mediaFit(file, site)]).toEqual([file, site, 0])
     expect(pickCinemeta(metas(meta('tt0000001', "Sailor's Eleven", '1960')), { title: 'Sailors Eleven', year: 1960 }, 'movie').poster).toBe(POSTER('tt0000001'))
     expect(pickTvmaze([tvshow(9, "Sailor's Watch", '2001-01-01')], { title: 'Sailors Watch', year: 2001 })).toMatchObject({ title: "Sailor's Watch" })
+  })
+  it('only a possessive or "it\'s" closes up: a contraction is not another word', () => {
+    expect(mediaFit('Its a Quiet Life', "It's a Quiet Life")).toBe(3)
+    for (const [a, b] of [["She'll", 'Shell'], ["He'll", 'Hell'], ["We're", 'Were'], ["I'll Wait", 'Ill Wait'], ["Can't Stop", 'Cant Stop']]) expect([a, b, mediaFit(b, a)]).toEqual([a, b, 0])
+    expect(pickCinemeta(metas(meta('tt0000001', "She'll", '2012')), { title: 'Shell', year: 2012 }, 'movie')).toBeNull()
+    expect(pickCinemeta(metas(meta('tt0000001', 'Hell', '2011'), meta('tt0000002', "He'll", '1999')), { title: 'Hell' }, 'movie').poster).toBe(POSTER('tt0000001'))
+  })
+  it('a whole title with its subtitle wins over the bare name the same way with or without the separator', () => {
+    const json = metas(meta('tt0000001', 'Night Harbor: Return', '2019'), meta('tt0000002', 'Night Harbor', '2015'))
+    for (const title of ['Night Harbor Return', 'Night Harbor - Return', 'Night Harbor: Return']) expect(pickCinemeta(json, { title }, 'movie').poster).toBe(POSTER('tt0000001'))
+    // the bare name is still in doubt beside its namesake with a subtitle, and the subtitle alone is still a doubt
+    expect(pickCinemeta(json, { title: 'Night Harbor' }, 'movie')).toBeNull()
+    expect(pickCinemeta(metas(meta('tt0000001', 'Night Harbor: Return', '2019'), meta('tt0000003', 'Return', '2010')), { title: 'Night Harbor: Return' }, 'movie')).toBeNull()
+  })
+  it('the title spelled as the item spells it goes before one equal only without its separator', () => {
+    const json = metas(meta('tt0000001', 'Paper: Lanterns', '2019'), meta('tt0000002', 'Paper Lanterns', '2012'))
+    expect(pickCinemeta(json, { title: 'Paper Lanterns' }, 'movie').poster).toBe(POSTER('tt0000002'))
+    expect(pickCinemeta(json, { title: 'Paper: Lanterns' }, 'movie').poster).toBe(POSTER('tt0000001'))
+    expect(pickCinemeta(json, { title: 'Paper Lanterns', year: 2019 }, 'movie').poster).toBe(POSTER('tt0000001')) // the year says the other
+    const q = { title: 'Paper Lanterns', artist: 'Ada Wren' }
+    expect(pickAlbum(answer(album(1, 'Ada Wren', 'Paper: Lanterns', '2019-05-01'), album(2, 'Ada Wren', 'Paper Lanterns', '2012-05-01')), q)).toMatchObject({ year: 2012 })
+  })
+  it('an album whose name puts its article last is the album', () => {
+    expect(sameRecording('The Long Night', 'Long Night, The')).toBe('plain')
+    expect(sameRecording('The Long Night (Deluxe)', 'Long Night, The')).toBe('edition')
+    expect(pickAlbum(answer(album(1, 'Ada Wren', 'The Long Night', '2019-05-01')), { title: 'Long Night, The', artist: 'Ada Wren', year: 2019 })).toMatchObject({ title: 'The Long Night' })
   })
   it('the question sent and its key are as before: only the matching changed', () => {
     expect(askKey('movie', { title: 'Night Harbor Return', year: 2019 })).toBe('movie.2|night-harbor-return|2019')

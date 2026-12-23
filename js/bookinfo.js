@@ -58,7 +58,8 @@ export function titleKey (s) {
 // put last ("Long Night, The").
 const NUMBER = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, i: 1, ii: 2, iii: 3, iv: 4, v: 5, vi: 6, vii: 7, viii: 8, ix: 9, x: 10 }
 export const spelled = s => String(s ?? '').slice(0, 300)
-  .replace(/(\p{L})['’‘ʼ`](?=\p{L})/gu, '$1')
+  // only "'s" (a possessive, "it's"): "She'll" is not "Shell", "He'll" not "Hell"
+  .replace(/(\p{L})['’‘ʼ`]s\b/gu, '$1s')
   .replace(/\bvol(?:ume)?\b\.?/gi, 'vol')
   .replace(/\b(part|chapter|book|vol)\s+(one|two|three|four|five|six|seven|eight|nine|ten|i{1,3}|iv|vi{0,3}|ix|x)\b/gi, (m, w, n) => w + ' ' + NUMBER[n.toLowerCase()])
   .replace(/,\s*(?:the|a|an)(?=(?:\s*[([][^()[\]]*[)\]])*\s*$)/i, '')
@@ -78,6 +79,14 @@ export function titleFit (wanted, found) {
   if ((a.main === b.main && a.sub === b.sub) || wholeKey(wanted, true) === wholeKey(found, true)) return 3
   if (a.sub && a.sub === b.main && !b.sub) return 2
   return a.main === b.main && !(a.sub && b.sub) ? 1 : 0
+}
+/**
+ * The same title split the same way (the fit 3 of before the separator was let go): among answers that fit only
+ * because a separator is ignored, the one spelled as the item spells it goes first. media: films and shows (mediaParts).
+ */
+export function splitAlike (wanted, found, parts = titleParts) {
+  const a = parts(spelled(wanted)); const b = parts(spelled(found))
+  return !!a.main && a.main === b.main && a.sub === b.sub
 }
 /** A title's main part and its subtitle, each as titleKey reduces it. */
 export function titleParts (s) {

@@ -25,7 +25,7 @@
 //   { v: 1, at, k, miss: 2 }   nobody knew it: asked again after RETRY_MISS; miss: 1, an older matcher's, at once
 //      (bookinfo.js MISS_GEN). The question (k) is unchanged, so what was found stays.
 import { slug } from './naming.js'
-import { titleKey, titleFit, titleParts, spelled, wholeKey, cleanSummary, text, RETRY_MISS, RETRY_PART, MISS_GEN, missGen, keepFor } from './bookinfo.js'
+import { titleKey, titleFit, titleParts, spelled, wholeKey, splitAlike, cleanSummary, text, RETRY_MISS, RETRY_PART, MISS_GEN, missGen, keepFor } from './bookinfo.js'
 import { UNKNOWN_SHOW, UNKNOWN_ARTIST, VARIOUS, lookedPicture } from './catalog.js'
 import { lookupState, needsInfo } from './infosource.js'
 
@@ -211,10 +211,17 @@ function byYear (list, year, yr) {
  * ("Name: The Return") are all doubtful, and a doubt is no match.
  */
 function pickNamed (list, { title, year }, { name, yr, id }) {
-  const named = list.filter(r => mediaFit(title, name(r)) === 3)
+  const all = list.filter(r => mediaFit(title, name(r)) === 3)
+  // "Paper Lanterns" and "Paper: Lanterns" both listed: the one spelled as the item is first
+  const alike = all.filter(r => splitAlike(title, name(r), mediaParts))
+  const named = byYear(alike, year, yr).length ? alike : all
   const c = byYear(named, year, yr)
   if (new Set(c.map(id)).size !== 1) return null
-  if (!okYear(year)) return list.some(r => !named.includes(r) && mediaFit(title, name(r))) ? null : c[0]
+  // without a year, another of the name or a near namesake is a doubt; the bare name is none for an item that has
+  // the subtitle too ("Night Harbor: Return" is not in doubt beside "Night Harbor", as "Night Harbor Return" is not)
+  const sub = !!mediaParts(spelled(title)).sub
+  const near = r => { const f = mediaFit(title, name(r)); return f > 0 && f < 3 && !(f === 1 && sub) }
+  if (!okYear(year)) return list.some(near) ? null : c[0]
   return yr(c[0]) === year || new Set(named.map(id)).size === 1 ? c[0] : null
 }
 
@@ -252,7 +259,8 @@ const editionWord = w => EDITION_WORDS.has(w) || /^\d{1,4}(?:st|nd|rd|th)?$/.tes
 const bracketed = /\s*[([]([^()[\]]*)[)\]]/g
 /** "Name (Deluxe Edition)", "Name [2011 Remaster]": the title with edition words in brackets and nothing else. */
 export function sameRecording (found, title) {
-  const same = (x, y) => slug(spelled(x)) === slug(spelled(y))
+  const key = s => slug(spelled(s)).replace(/^(?:the|a|an)-(?=.)/, '')
+  const same = (x, y) => key(x) === key(y)
   if (same(found, title)) return 'plain'
   const bare = found.replace(bracketed, (m, inner) => slug(inner).split('-').every(editionWord) ? '' : m)
   return same(bare, title) ? 'edition' : null
@@ -272,6 +280,9 @@ export function pickAlbum (json, { title, artist, year, tracks }) {
   const plain = c.filter(r => sameRecording(name(r), title) === 'plain')
   if (plain.length) c = plain
   else if (!okYear(year)) return null
+  // "Paper Lanterns" and "Paper: Lanterns" both listed: the one spelled as the item is first
+  const alike = c.filter(r => splitAlike(title, name(r)))
+  if (alike.length) c = alike
   if (!c.length || (!okYear(year) && new Set(c.map(r => r.collectionId)).size > 1)) return null
   return hit(c[0], name(c[0]))
 }

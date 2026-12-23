@@ -150,7 +150,12 @@ describe('book info: looking up', () => {
     // a miss said now is kept for its month, and says which matcher said it
     const none = memory([['r', { v: 1, at: t - 1000, miss: 1 }]])
     const nobody = site({ docs: [] })
-    await make({ get: nobody, store: none }).want([book('r')])
+    // loaded first: it is asked because its stored miss is an older matcher's, not because nothing was known
+    const first = make({ get: nobody, store: none })
+    await first.load()
+    expect(first.state(book('r'))).toBe('miss')
+    await first.want([book('r')])
+    expect(nobody).toHaveBeenCalledTimes(2)
     expect(none.m.get('r')).toEqual({ v: 1, at: t, miss: 2 })
     const later = make({ get: nobody, store: none, now: () => t + 1000 })
     await later.load(); await later.want([book('r')])
