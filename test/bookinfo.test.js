@@ -47,6 +47,31 @@ describe('book info: Open Library', () => {
     const apple = { results: [heir, thrawn].map(d => ({ collectionName: d.title + ' (Unabridged)', artistName: 'Timothy Zahn', description: d.title + ', ' + LONG })) }
     expect(pickApple(apple, { title: 'Star Wars: Thrawn', author: 'Timothy Zahn' }).title).toBe('Star Wars: Thrawn (Unabridged)')
   })
+  it('a title from a file name that lost its colon or apostrophe is the whole title', () => {
+    const vol = (n, title, edition_count) => doc(title, 'Ada Wren', { key: `/works/OL${n}W`, edition_count })
+    const key = (title, ...docs) => pickWork({ docs }, { title, author: 'Ada Wren' })?.key
+    // the whole title, not the name the series shares (fit 1) nor another volume
+    expect(key('Salt Roads Return', vol(1, 'Salt Roads', 900), vol(2, 'Salt Roads: Return', 5), vol(3, 'Salt Roads: First Journey', 50))).toBe('/works/OL2W')
+    expect(key('Salt Roads Return', vol(1, 'Salt Roads', 900))).toBeUndefined()
+    expect(key('Salt Roads Return', vol(3, 'Salt Roads: First Journey', 50))).toBeUndefined()
+    expect(key('03 - Salt Roads - Return', vol(2, 'Salt Roads: Return', 5))).toBe('/works/OL2W')
+    expect(key('The Sailors Daughter', vol(4, "The Sailor's Daughter", 5))).toBe('/works/OL4W')
+    expect(key('Salt Roads, Book Two', vol(5, 'Salt Roads: Book Two', 5))).toBe('/works/OL5W')
+    expect(key('Salt Roads Part 2', vol(6, 'Salt Roads, Part Two', 5))).toBe('/works/OL6W')
+    // a title all in brackets has no whole key: two of them are not each other, the same one still is
+    expect(key('(North)', vol(7, '(South)', 5))).toBeUndefined()
+    expect(key('(North)', vol(8, '(North)', 5))).toBe('/works/OL8W')
+    // without an author a namesake of another writer is still a doubt
+    expect(pickWork({ docs: [doc('Salt Roads: Return', 'Ada Wren'), doc('Salt Roads Return', 'Someone Else', { key: '/works/OL9W', edition_count: 40 })] }, { title: 'Salt Roads Return', author: '' })).toBeNull()
+  })
+  it('Apple: a title from a file name that lost its colon; a book of stories is not its title story', () => {
+    const r = (collectionName, description = LONG) => ({ collectionName, artistName: 'Ada Wren', description })
+    const want = { title: 'Salt Roads Return', author: 'Ada Wren' }
+    expect(pickApple({ results: [r('Salt Roads: First Journey (Unabridged)'), r('Salt Roads: Return (Unabridged)', 'The right one: ' + LONG)] }, want)).toEqual({ title: 'Salt Roads: Return (Unabridged)', author: 'Ada Wren', summary: 'The right one: ' + LONG })
+    expect(pickApple({ results: [r('Salt Roads: First Journey (Unabridged)')] }, want)).toBeNull()
+    expect(pickApple({ results: [r('Lanternfall and Other Stories (Unabridged)')] }, { title: 'Lanternfall', author: 'Ada Wren' })).toBeNull()
+    expect(pickApple({ results: [r('Lanternfall and Other Stories (Unabridged)')] }, { title: 'Lanternfall & Other Stories', author: 'Ada Wren' })).toMatchObject({ title: 'Lanternfall and Other Stories (Unabridged)' })
+  })
   it('without an author, only a title that clearly is one writer\'s', () => {
     const pick = (...docs) => pickWork({ docs }, { title: 'Emma', author: '' })?.author
     expect(pick(doc('Emma', 'Jane Austen'), doc('Emma', 'Someone Else', { edition_count: 2 }))).toBe('Jane Austen')
@@ -114,6 +139,34 @@ describe('book info: looking up', () => {
   // a site that knows Dune: search, the work, Apple
   const site = ({ work = { description: LONG }, docs = [doc('Dune', 'Frank Herbert')], apple = { results: [] } } = {}) => vi.fn(async url => ok(url.includes('/search.json') ? { docs } : url.includes('itunes') ? apple : work))
   const make = o => createBookInfo({ sleep: async () => {}, now: () => 1e12, ...o })
+
+  it('a miss said by the matcher before titles that lost their colon matched is asked again once; what was found stays', async () => {
+    const t = 1e12
+    const store = memory([['r', { v: 1, at: t - 1000, miss: 1 }], ['a', { v: 1, at: t - 1000, title: 'Dune', author: 'Frank Herbert', year: 1965, summary: LONG, from: 'openlibrary' }]])
+    const get = site({ docs: [doc('Dune: Return', 'Frank Herbert')] })
+    const info = make({ get, store })
+    await info.load()
+    await info.want([book('r', { title: 'Dune Return' }), book('a')])
+    expect(get.mock.calls.map(c => c[0])).toEqual([searchUrl(book('r', { title: 'Dune Return' })), 'https://openlibrary.org/works/OL1W.json'])
+    expect(info.get('r')).toMatchObject({ title: 'Dune: Return', summary: LONG })
+    expect(info.get('a')).toMatchObject({ summary: LONG })
+    // a miss said now is kept for its month, and says which matcher said it
+    const none = memory([['r', { v: 1, at: t - 1000, miss: 1 }]])
+    const nobody = site({ docs: [] })
+    // loaded first: it is asked because its stored miss is an older matcher's, not because nothing was known
+    const first = make({ get: nobody, store: none })
+    await first.load()
+    expect(first.state(book('r'))).toBe('miss')
+    await first.want([book('r')])
+    expect(nobody).toHaveBeenCalledTimes(2)
+    expect(none.m.get('r')).toEqual({ v: 1, at: t, miss: 2 })
+    const later = make({ get: nobody, store: none, now: () => t + 1000 })
+    await later.load(); await later.want([book('r')])
+    expect(nobody).toHaveBeenCalledTimes(2) // Open Library and Apple, once
+    expect(later.state(book('r'))).toBe('miss')
+    expect(recordOf({ v: 1, at: 5, miss: 2 })).toEqual({ v: 1, at: 5, miss: 2 })
+    expect(recordOf({ v: 1, at: 5, miss: 'x' })).toEqual({ v: 1, at: 5, miss: 1 })
+  })
 
   it('finds a book once, keeps it, and says so', async () => {
     const get = site(); const store = memory(); const onChange = vi.fn()
@@ -212,7 +265,7 @@ describe('book info: looking up', () => {
     let t = 1e12; const get = site({ docs: [] }); const store = memory()
     const first = make({ get, store, now: () => t })
     await first.want([book('a')])
-    expect([first.get('a'), store.m.get('a')]).toEqual([null, { v: 1, at: t, miss: 1 }])
+    expect([first.get('a'), store.m.get('a')]).toEqual([null, { v: 1, at: t, miss: 2 }])
     const visit = async () => { const i = make({ get, store, now: () => t }); await i.load(); get.mockClear(); await i.want([book('a')]); return get.mock.calls.length }
     expect(await visit()).toBe(0)
     t += RETRY_MISS + 1
@@ -291,7 +344,7 @@ describe('book info: looking up again', () => {
   const make = o => createBookInfo({ sleep: async () => {}, now: () => T, ...o })
 
   it('asks again now a miss, a record left incomplete, and a failure of this visit; a press says how it went', async () => {
-    const store = memory([['a', { v: 1, at: T - 2 * 86400e3, miss: 1 }], ['b', { v: 1, at: T - 1000, title: 'Dune', author: 'Frank Herbert', year: 1965, part: 1, from: 'openlibrary' }]])
+    const store = memory([['a', { v: 1, at: T - 2 * 86400e3, miss: 2 }], ['b', { v: 1, at: T - 1000, title: 'Dune', author: 'Frank Herbert', year: 1965, part: 1, from: 'openlibrary' }]])
     const get = site(); const onSettle = vi.fn()
     const info = make({ get, store, onSettle })
     await info.load()

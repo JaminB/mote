@@ -22,9 +22,10 @@
 //   art: the picture's checked address; th: the picture itself, small; poster: Cinemeta's poster address
 //   from: 'apple' | 'tvmaze' | 'cinemeta' | 'tvmaze,cinemeta' (TVmaze's words, Cinemeta's poster)
 //   part: 1: the picture did not arrive, so it alone is asked again after RETRY_PART
-//   { v: 1, at, k, miss: 1 }   nobody knew it: asked again after RETRY_MISS
+//   { v: 1, at, k, miss: 2 }   nobody knew it: asked again after RETRY_MISS; miss: 1, an older matcher's, at once
+//      (bookinfo.js MISS_GEN). The question (k) is unchanged, so what was found stays.
 import { slug } from './naming.js'
-import { titleKey, titleFit, titleParts, cleanSummary, text, RETRY_MISS, RETRY_PART } from './bookinfo.js'
+import { titleKey, titleFit, titleParts, spelled, wholeKey, splitAlike, cleanSummary, text, RETRY_MISS, RETRY_PART, MISS_GEN, missGen, keepFor } from './bookinfo.js'
 import { UNKNOWN_SHOW, UNKNOWN_ARTIST, VARIOUS, lookedPicture } from './catalog.js'
 import { lookupState, needsInfo } from './infosource.js'
 
@@ -74,11 +75,16 @@ export function mediaParts (s) {
   const cut = String(s ?? '').slice(0, 300).split(SUBTITLE)
   return { main: mediaKey(s), sub: cut.length > 1 && slug(cut[0]) ? mediaKey(cut.slice(1).join(' ')) : '' }
 }
-/** As bookinfo.js titleFit (3: the whole title), for films and shows: a leading number is never dropped. */
+/**
+ * As bookinfo.js titleFit (3: the whole title, with or without its separator: "Night Harbor Return" from a file name
+ * is "Night Harbor: Return"), for films and shows: a leading number is never dropped.
+ */
 export function mediaFit (wanted, found) {
-  const a = mediaParts(wanted); const b = mediaParts(found)
+  const a = mediaParts(spelled(wanted)); const b = mediaParts(spelled(found))
   if (!a.main || !b.main) return 0
-  if (a.main === b.main && a.sub === b.sub) return 3
+  // a title all in brackets has no whole key: "(North)" is not "(South)"
+  const w = wholeKey(wanted)
+  if ((a.main === b.main && a.sub === b.sub) || (w && w === wholeKey(found))) return 3
   if (a.sub && a.sub === b.main && !b.sub) return 2
   return a.main === b.main && !(a.sub && b.sub) ? 1 : 0
 }
@@ -207,10 +213,17 @@ function byYear (list, year, yr) {
  * ("Name: The Return") are all doubtful, and a doubt is no match.
  */
 function pickNamed (list, { title, year }, { name, yr, id }) {
-  const named = list.filter(r => mediaFit(title, name(r)) === 3)
+  const all = list.filter(r => mediaFit(title, name(r)) === 3)
+  // "Paper Lanterns" and "Paper: Lanterns" both listed: the one spelled as the item is first
+  const alike = all.filter(r => splitAlike(title, name(r), mediaParts))
+  const named = byYear(alike, year, yr).length ? alike : all
   const c = byYear(named, year, yr)
   if (new Set(c.map(id)).size !== 1) return null
-  if (!okYear(year)) return list.some(r => !named.includes(r) && mediaFit(title, name(r))) ? null : c[0]
+  // without a year, another of the name or a near namesake is a doubt; the bare name is none for an item that has
+  // the subtitle too ("Night Harbor: Return" is not in doubt beside "Night Harbor", as "Night Harbor Return" is not)
+  const sub = !!mediaParts(spelled(title)).sub
+  const near = r => { const f = mediaFit(title, name(r)); return f > 0 && f < 3 && !(f === 1 && sub) }
+  if (!okYear(year)) return list.some(near) ? null : c[0]
   return yr(c[0]) === year || new Set(named.map(id)).size === 1 ? c[0] : null
 }
 
@@ -248,9 +261,11 @@ const editionWord = w => EDITION_WORDS.has(w) || /^\d{1,4}(?:st|nd|rd|th)?$/.tes
 const bracketed = /\s*[([]([^()[\]]*)[)\]]/g
 /** "Name (Deluxe Edition)", "Name [2011 Remaster]": the title with edition words in brackets and nothing else. */
 export function sameRecording (found, title) {
-  if (slug(found) === slug(title)) return 'plain'
+  const key = s => slug(spelled(s)).replace(/^(?:the|a|an)-(?=.)/, '')
+  const same = (x, y) => key(x) === key(y)
+  if (same(found, title)) return 'plain'
   const bare = found.replace(bracketed, (m, inner) => slug(inner).split('-').every(editionWord) ? '' : m)
-  return slug(bare) === slug(title) ? 'edition' : null
+  return same(bare, title) ? 'edition' : null
 }
 /** The album in Apple's answer, or null: the same title by the same artist. tracks: how many the item has. */
 export function pickAlbum (json, { title, artist, year, tracks }) {
@@ -267,6 +282,9 @@ export function pickAlbum (json, { title, artist, year, tracks }) {
   const plain = c.filter(r => sameRecording(name(r), title) === 'plain')
   if (plain.length) c = plain
   else if (!okYear(year)) return null
+  // "Paper Lanterns" and "Paper: Lanterns" both listed: the one spelled as the item is first
+  const alike = c.filter(r => splitAlike(title, name(r)))
+  if (alike.length) c = alike
   if (!c.length || (!okYear(year) && new Set(c.map(r => r.collectionId)).size > 1)) return null
   return hit(c[0], name(c[0]))
 }
@@ -318,7 +336,7 @@ export function lookedPictures (cat) {
 /** A stored record, checked again on the way out; null for anything else. */
 export function recordOf (r) {
   if (!r || typeof r !== 'object' || r.v !== 1 || !Number.isFinite(r.at) || typeof r.k !== 'string' || !r.k || r.k.length > MEDIA_LIMITS.key) return null
-  if (r.miss) return { v: 1, at: r.at, k: r.k, miss: 1 }
+  if (r.miss) return { v: 1, at: r.at, k: r.k, miss: missGen(r.miss) }
   const out = { v: 1, at: r.at, k: r.k }
   if (r.part) out.part = 1
   const t = text(r.title, MEDIA_LIMITS.text); if (t) out.title = t
@@ -367,7 +385,7 @@ export function createMediaInfo ({ get, art = async () => null, store = null, en
   const busyUntil = new Map() // host -> when it may be asked again after a "too many requests"
   let running = null; let done = 0
 
-  const fresh = (key, k) => { const r = records.get(key); return !!r && r.k === k && !(now() - r.at > (r.part ? RETRY_PART : r.miss ? RETRY_MISS : Infinity)) }
+  const fresh = (key, k) => { const r = records.get(key); return !!r && r.k === k && !(now() - r.at > keepFor(r)) }
   const down = host => (fails.get(host) || 0) >= limits.failures
   // the host an item asks next: a show TVmaze answered waits only for Cinemeta
   const nextHost = p => p.kind === 'show' && p.t !== undefined ? CINEMETA : SEARCH_HOST[p.kind]
@@ -444,7 +462,7 @@ export function createMediaInfo ({ get, art = async () => null, store = null, en
     }
     const found = await find(p)
     const at = now()
-    if (!found) return known ? { ...known, at } : { v: 1, at, k: p.k, miss: 1 }
+    if (!found) return known ? { ...known, at } : { v: 1, at, k: p.k, miss: MISS_GEN }
     return picture({ v: 1, at, k: p.k, ...found }, p)
   }
 
