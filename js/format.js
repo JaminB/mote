@@ -105,6 +105,19 @@ export function scrollEdges ({ scrollLeft = 0, clientWidth = 0, scrollWidth = 0 
 }
 
 /**
+ * How far to move that row so one of its items is in sight clear of the edge fades (fade px at each
+ * side): + to the right, - to the left, 0 when it already is. item and box: { left, right } on screen.
+ * An item that is not clear comes in by its start, set just inside the left fade: the row snaps to a
+ * tab's start (scroll-snap-align with scroll-padding of the fade's width, style.css), and any other
+ * place would be snapped away again. The browser clamps the result at either end, where no fade is drawn.
+ */
+export function revealBy (item, box, fade = 0) {
+  const lo = box.left + fade
+  const hi = box.right - fade
+  return item.left >= lo && item.right <= hi ? 0 : item.left - lo
+}
+
+/**
  * A mouse wheel over that row: how far to move it sideways (0: leave the event alone, so the page
  * scrolls). Only a mostly vertical turn, and only when the row can move that way.
  */

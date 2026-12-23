@@ -63,7 +63,7 @@ svg.i { width: 1.1em; height: 1.1em; fill: currentColor; vertical-align: -.15em;
 
 /* pivots: Zune's big lowercase words. Quiet when not chosen; the chosen one is white with a teal bar
    that draws in from the left */
-.pivots { display: flex; gap: var(--s6); overflow-x: auto; scroll-snap-type: x proximity; scrollbar-width: none;
+.pivots { display: flex; gap: var(--s6); overflow-x: auto; scroll-snap-type: x proximity; scroll-padding-inline: 56px; scrollbar-width: none;
   padding: var(--s3) 0 var(--s3); }
 .pivots::-webkit-scrollbar { display: none; }
 .pivots a { position: relative; scroll-snap-align: start; flex: none; font: var(--w-light) var(--t-pivot)/1.2 var(--font-display); letter-spacing: -.01em;
@@ -824,13 +824,17 @@ body.has-dock .toasts { bottom: calc(var(--dockh) + var(--safe-b) + var(--s4)); 
 
 /* ==== navigation: apps and devices pivots, the library scope switch, settings in the corner (js/nav.js) ==== */
 .bar1 #settings-link[aria-current="page"] { color: var(--text); }
-.subpivots.ctx { overflow-x: auto; scrollbar-width: none; }
-.subpivots.ctx::-webkit-scrollbar { display: none; }
-.subpivots.ctx a { flex: none; white-space: nowrap; }
-/* apps' sub-pivots run off the edge like the pivots (markTabEdges): the side with more fades out */
-.subpivots.ctx.more-r { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 56px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 56px), transparent); }
-.subpivots.ctx.more-l { -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 56px), transparent); mask-image: linear-gradient(to left, #000 calc(100% - 56px), transparent); }
-.subpivots.ctx.more-l.more-r { -webkit-mask-image: linear-gradient(to right, transparent, #000 56px, #000 calc(100% - 56px), transparent); mask-image: linear-gradient(to right, transparent, #000 56px, #000 calc(100% - 56px), transparent); }
+/* a section's tabs (and apps', devices' and settings' sub-pivots) scroll sideways on a narrow screen, the sort
+   select staying put beside them; snapped to a tab's start, no scrollbar, the side with more fades out
+   (markTabEdges in app.js). The 4 px of padding, taken back by the margin, keep a focus ring from being clipped. */
+.stabs { display: flex; align-items: center; gap: var(--s5); min-width: 0; overflow-x: auto; scrollbar-width: none;
+  scroll-snap-type: x proximity; scroll-padding-inline: 56px; padding: 4px; margin: -4px; }
+.stabs::-webkit-scrollbar { display: none; }
+.stabs a { flex: none; white-space: nowrap; scroll-snap-align: start; }
+.subpivots select { flex: none; }
+.stabs.more-r { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 56px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 56px), transparent); }
+.stabs.more-l { -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 56px), transparent); mask-image: linear-gradient(to left, #000 calc(100% - 56px), transparent); }
+.stabs.more-l.more-r { -webkit-mask-image: linear-gradient(to right, transparent, #000 56px, #000 calc(100% - 56px), transparent); mask-image: linear-gradient(to right, transparent, #000 56px, #000 calc(100% - 56px), transparent); }
 
 /* the scope switch: "mote · everywhere ▾"; a library's name in teal while the collection shows only it */
 .scope-wrap { position: relative; display: flex; align-items: center; margin-left: calc(-1 * var(--s2)); }
