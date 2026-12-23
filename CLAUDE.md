@@ -33,7 +33,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `https://images.metahub.space/poster/medium/tt<digits>/img`, which the page shows by address and never reads), and the
    question it answers and the id of the work found; checked again when read, never synced or exported),
    the remotes' pairings (`pad-pair.js`, checked again when read, never synced or exported): `mote:pads` on the page (its room
-   and each paired remote's id, key, name, times and the install id that claimed it) and `mote:pad` in the remote app at
+   and each paired remote's id, key, name, whether the owner renamed it, times and the install id that claimed it) and `mote:pad` in the remote app at
    `remote/` (its own install id, its name, vibrate on or off, and each paired page's room, id, key and name),
    and one Cache Storage cache (`mote-shell`, written only by `sw.js`) holding copies of
    the page's own files and the vendored libraries exactly as the site served them. Never file
@@ -273,7 +273,7 @@ js/nearby.js    bridges nearby: what the owner is asked, the asker's rows, when 
 js/qr.js        QR codes for links: byte mode, level M, versions 1-10 (tested; read back with jsqr, a devDependency)
 js/pad-pair.js  remotes ("pads": "remotes" means other bridges): pairing links #p=, the page's and the phone's records, claiming (tested)
 js/pad-wire.js  remotes: every message checked, the handshake MACs over both DTLS fingerprints, rate buckets (tested)
-js/pad-signal.js remotes: one offer and one answer through the WebSocket trackers, the room's hash as info-hash (tested, fake tracker)
+js/pad-signal.js remotes: one offer (in copies, one per peer the room can hold) and one answer through the WebSocket trackers, the room's hash as info-hash (tested, fake tracker)
 js/pad-link.js  remotes: peer connection, channel, handshake, keep-alive (tested against fake RTC)
 js/pad-host.js  remotes: the page hosting them: limits on offers, handshakes, messages (tested end to end with pad-client)
 js/pad-client.js remotes: the phone connecting (tested end to end with pad-host)
@@ -756,7 +756,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
 * Remotes (`js/pad-*.js`, `js/spatial.js`, `remote/`, devices → remotes): a phone pairs from a link or QR code
   (`remote/#p=<room>.<id>.<key>`, in the fragment) and drives the page over a WebRTC data channel. The two meet through the
   WebSocket trackers in `KNOWN_TRACKERS`, which relay one offer and one answer for the SHA-1 of the room (never the room, an id
-  or a key); on 2026-12-23 only `tracker.webtorrent.dev` relayed, so all are tried at once. ICE uses the STUN servers
+  or a key; the offer goes out in `OFFER_COPIES` copies under their own ids, since a tracker hands each to another peer of the
+  room and a remote still connecting is one; the page takes one per sender); on 2026-12-23 only `tracker.webtorrent.dev` relayed, so all are tried at once. ICE uses the STUN servers
   WebTorrent itself uses; nothing is relayed through a TURN server, so two devices that cannot reach each other directly do not
   connect ("not answering"). Both ends prove the pairing key with HMACs over both DTLS fingerprints before any message is read,
   so a tracker that put itself in the middle is caught ("could not prove it"). A link works once, within 10 minutes: the first
@@ -764,8 +765,11 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   only while one is paired, in one tab (Web Lock `mote-pads`), and only in a secure context. A remote is a keyboard in the
   next room: it moves focus (`spatial.js`), presses what is focused (`el.click()`, so it also counts as a press in a plugin's
   own view), plays, pauses, seeks, sets the player's volume (never the system's) and types into an ordinary field; it is
-  refused in settings and the backup page, on anything marked `danger` or inside `[data-pad="no"]`, on every button of the
-  devices view (only its links), and never reads a password field. It cannot open a magnet or a link. Real full screen needs a
+  refused in settings and the backup page, on anything marked `danger` or inside `[data-pad="no"]` (the open button, field and
+  dialog among them), on every button of the devices view (only its links), and never reads a password field. It cannot open a
+  magnet or a link: its Enter in the search box only searches, and an Enter on text that would open something is refused
+  (`padMaySubmit`). Its back never leaves Mote: each history entry carries its depth among Mote's own (`navDepth`), and from
+  the first one back goes home (`padBack`). The owner's rename of a remote stays when the phone connects under its own name. Real full screen needs a
   press on the TV, so "fill" only fills the window. Run in headless Chrome only (two tabs of one browser on 127.0.0.1, phone
   emulated at 390 px, through the real public tracker): pairing (1.3 to 4.7 s), the QR dialog closing itself, arrows,
   swipes, typing into search, a refused press, the phone reloading and reconnecting (about 1 to 2.5 s), and removal reaching the
