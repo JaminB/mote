@@ -83,6 +83,7 @@ import { suppliedOf } from './source-fields.js'
 const PAD_STORE = 'mote:pads'
 const PAD_TRACKERS = KNOWN_TRACKERS.filter(t => t.startsWith('wss://'))
 const PAD = { rec: null, host: null, release: null, acks: new Map(), last: new Map(), beat: 0, sendT: 0, waitClose: null, focusAt: 0 }
+const NAV = { depth: 0, seen: false } // this history entry's depth among Mote's own (navStamp, at boot)
 
 // An app launch (share target, or a protocol handler forced into the query) carries its data in
 // the query string. Move it into the fragment before anything else runs, so it never lingers in the
@@ -90,7 +91,7 @@ const PAD = { rec: null, host: null, release: null, acks: new Map(), last: new M
 const bootUrl = location.href
 {
   const moved = launchHash(location.search)
-  if (moved) history.replaceState(null, '', location.pathname + moved.search + (moved.hash || location.hash))
+  if (moved) history.replaceState(history.state, '', location.pathname + moved.search + (moved.hash || location.hash))
 }
 
 const DEMO = 'magnet:?xt=urn:btih:08ada5a7a6183aae1e09d831df6748d566095a10&dn=Sintel&tr=wss%3A%2F%2Ftracker.btorrent.xyz&tr=wss%3A%2F%2Ftracker.openwebtorrent.com&ws=https%3A%2F%2Fwebtorrent.io%2Ftorrents%2F&xs=https%3A%2F%2Fwebtorrent.io%2Ftorrents%2Fsintel.torrent'
@@ -613,7 +614,7 @@ async function route () {
 
 async function handlePairing (str) {
   const [port, token] = str.split('.')
-  history.replaceState(null, '', location.pathname + location.search) // the token never lingers in the URL
+  history.replaceState(history.state, '', location.pathname + location.search) // the token never lingers in the URL
   try { engine.pair(port, token) } catch (e) { toast(e.message, 'bad'); return showSection(parseRoute('')) }
   await engine.init()
   await refreshCache()
@@ -734,12 +735,12 @@ function codeBlock (code) {
 
 async function handleShare (str, v) {
   let s
-  try { s = v === 2 ? decodeLink(str) : await decodeShare(str) } catch { toast('That share link is damaged.', 'bad'); history.replaceState(null, '', location.pathname); return showSection(parseRoute('')) }
+  try { s = v === 2 ? decodeLink(str) : await decodeShare(str) } catch { toast('That share link is damaged.', 'bad'); history.replaceState(history.state, '', location.pathname); return showSection(parseRoute('')) }
   const cur = lib.get(s.hash)
   lib.upsert(s.hash, { n: cur?.n || s.name, tr: extraTrackers([...(cur?.tr || []), ...s.trackers]) })
   if (s.time && s.file != null) S.start.set(key(s.hash, s.file), s.time)
   if (s.play) S.autoplay = { hash: s.hash, idx: s.file }
-  history.replaceState(null, '', location.pathname + location.search + '#/t/' + s.hash)
+  history.replaceState(history.state, '', location.pathname + location.search + '#/t/' + s.hash)
   return showTorrent(s.hash, null)
 }
 
@@ -1134,7 +1135,7 @@ function chooseScope (id, { home = false } = {}) {
   const said = scopeNotice(librarySources(), id, home ? 'home' : parseRoute(location.hash).view)
   closeScope(!home)
   if (home && parseRoute(location.hash).view !== 'home') {
-    history.pushState(null, '', location.pathname + location.search + href.home())
+    history.pushState(stampNav(null, ++NAV.depth), '', location.pathname + location.search + href.home())
     PL.host?.emit('route', { view: 'home' })
   }
   setLibraryFilter(id)
@@ -1393,7 +1394,7 @@ qInput.addEventListener('input', () => {
   searchTimer = setTimeout(() => {
     const v = qInput.value
     const target = href.search(v.trim() ? v : '')
-    if (parseRoute(location.hash).view === 'search') { history.replaceState(null, '', target); showSearch(parseRoute(target), { typing: true }) } else location.hash = target
+    if (parseRoute(location.hash).view === 'search') { history.replaceState(history.state, '', target); showSearch(parseRoute(target), { typing: true }) } else location.hash = target
   }, 120)
 })
 qInput.addEventListener('keydown', ev => {
@@ -5693,7 +5694,7 @@ function askRevoke (l) {
 
 // #j=…: the fragment leaves the URL at once; nothing is contacted before "connect" is pressed.
 function handleJoin (value) {
-  history.replaceState(null, '', location.pathname + location.search + href.bridges())
+  history.replaceState(history.state, '', location.pathname + location.search + href.bridges())
   const j = parseJoin('#j=' + value)
   showBridges()
   if (!j) { toast(joinError(400).text, 'bad'); return }
@@ -6511,6 +6512,17 @@ lib.onChange(() => {
 
 /* --------------------------------------------------------------------- boot */
 
+// Each history entry carries how many of Mote's own lie behind it, so a remote's back never leaves Mote
+// (pad-tv.js padBack). An entry the page never saw is a new one, one past the entry it came from.
+function navStamp () {
+  const d = navDepth(history.state)
+  if (d != null) { NAV.depth = d; return }
+  NAV.depth = NAV.seen ? NAV.depth + 1 : 0
+  history.replaceState(stampNav(history.state, NAV.depth), '')
+}
+navStamp(); NAV.seen = true
+addEventListener('popstate', () => { const d = navDepth(history.state); if (d != null) NAV.depth = d })
+addEventListener('hashchange', navStamp)
 addEventListener('hashchange', route)
 addEventListener('hashchange', () => maybeSyncPluginsDisk())
 $('#skip').addEventListener('click', ev => { ev.preventDefault(); view.focus() })
@@ -6824,7 +6836,11 @@ function padMedia () { return !theater.hidden ? tv?.video : S.play ? audio : nul
 // The press as the page performs it; false when there was nothing to do or it is refused here.
 const PAD_ACTIONS = {
   click: () => padPress(),
-  back: () => { history.back(); return true },
+  back: () => {
+    const to = padBack({ depth: NAV.depth, view: parseRoute(location.hash).view })
+    if (to === 'back') history.back()
+    return to === 'home' ? PAD_ACTIONS.home() : to === 'back'
+  },
   blur: () => { document.activeElement?.blur(); return true },
   home: () => {
     if (!$('#modal').hidden) $('#modal').click()
