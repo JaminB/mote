@@ -10,7 +10,7 @@
 // Records are kept in this browser (IndexedDB store "books", idb.js), by the catalog's book id:
 //   { v: 1, at, title, author, year?, published?, summary?, cover?, th?, page?, from?: 'openlibrary' | 'apple', pk? }
 //   part: 1 in either: a site did not answer, so it is asked again after RETRY_PART
-//   { v: 1, at, miss: 2, pk? }   nobody knew it: asked again after RETRY_MISS; miss: 1, an older matcher's, at once (MISS_GEN)
+//   { v: 1, at, miss: 3, pk? }   nobody knew it: asked again after RETRY_MISS; an older matcher's (1, 2), at once; a later one's kept (BOOK_MISS_GEN)
 //   pk: the pick this record answers; none, the automatic lookup. A record of another pick is not the book's.
 import { slug } from './naming.js'
 import { readCapped } from './plugin-net.js'
@@ -36,11 +36,17 @@ export const RETRY_MISS = 30 * 86400e3
 export const RETRY_PART = 86400e3
 // A miss says which matcher said it: one said before titles that lost their colon in a file name matched (miss: 1)
 // is asked again once, not left for its month. Raise it when the matching finds more than it did.
+// MISS_GEN is the films', shows' and albums' (mediainfo.js); books have their own, BOOK_MISS_GEN, raised alone when
+// only the books' matching finds more: 3, a title that lacks or adds a small word by the same author (looseFit).
+// A miss of a later matcher (a newer page in another tab) is kept as it is: never lowered, never asked again sooner.
+// A tab still open on a page from before generations were kept so does lower it, so the two each ask again while it is.
 export const MISS_GEN = 2
-/** A stored miss's generation: MISS_GEN, else 1 (an older matcher's, or anything else). */
-export const missGen = m => m === MISS_GEN ? MISS_GEN : 1
-/** How long a record holds before it is asked again; a miss of an older matcher not at all. */
-export const keepFor = r => r.part ? RETRY_PART : r.miss ? (r.miss === MISS_GEN ? RETRY_MISS : -Infinity) : Infinity
+export const BOOK_MISS_GEN = 3
+const MAX_GEN = 1000
+/** A stored miss's generation: gen (MISS_GEN unless given) or a later one, else 1 (an older matcher's, or anything else). */
+export const missGen = (m, gen = MISS_GEN) => Number.isInteger(m) && m >= gen && m <= MAX_GEN ? m : 1
+/** How long a record holds before it is asked again; a miss of an older matcher (below gen) not at all. */
+export const keepFor = (r, gen = MISS_GEN) => r.part ? RETRY_PART : r.miss ? (r.miss >= gen ? RETRY_MISS : -Infinity) : Infinity
 const PRUNE_AFTER = 7 * 86400e3
 export const INFO_TEXT = {
   on: 'Summaries, authors, dates and missing covers come from Open Library and Apple Books, which are sent each audiobook\'s title and author.',
@@ -73,7 +79,8 @@ export const spelled = s => String(s ?? '').slice(0, 300)
  * A whole title as one slug, its subtitle and separator or none: a file name cannot hold a colon (Windows), so
  * "Salt Roads Return" read from one is "Salt Roads: Return". lead: a book's shelf place ("03 - ") goes too.
  */
-export const wholeKey = (s, lead) => slug((lead ? spelled(s).replace(LEAD, '') : spelled(s)).replace(/\s*[([][^()[\]]*[)\]]/g, ' ')).replace(/^(?:the|a|an)-(?=.)/, '')
+export const wholeKey = (s, lead) => bareKey(s, lead).replace(/^(?:the|a|an)-(?=.)/, '')
+const bareKey = (s, lead) => slug((lead ? spelled(s).replace(LEAD, '') : spelled(s)).replace(/\s*[([][^()[\]]*[)\]]/g, ' '))
 /**
  * How well a found title fits the one wanted, 0: not at all. 3: the whole title, with or without the separator
  * between it and its subtitle; 2: the volume under its own name ("The Two Towers" for "The Lord of the Rings: The
@@ -88,6 +95,26 @@ export function titleFit (wanted, found) {
   if (a.sub && a.sub === b.main && !b.sub) return 2
   return a.main === b.main && !(a.sub && b.sub) ? 1 : 0
 }
+// Words one side may have and the other lack ("The Lantern of Salt", "The Lantern of the Salt"); "&" is "and" in a slug
+const SMALL = new Set(['the', 'a', 'an', 'of', 'and', 'in', 'on', 'at', 'to', 'for'])
+/**
+ * A whole title (wholeKey) without its small words; '' when nothing else is left. "a" is a word of its own anywhere but
+ * first ("Plan A", "The A List"), so only a one-letter word that opens the title goes.
+ */
+export const looseKey = s => bareKey(s, true).split('-').filter((w, i) => w && !(SMALL.has(w) && (w.length > 1 || i === 0))).join('-')
+/** A fit below every other (titleFit's 1 included): the two titles differ by small words alone. */
+export const LOOSE_FIT = 0.5
+/**
+ * How a found title fits the one wanted by small words alone: LOOSE_FIT or 0. Every other word must be there on both
+ * sides, in order: "Harbor of Glass" is not "Harbor of the Glass Kings". A title of small words only matches loosely nothing.
+ * Books only, a fallback (pickWork, pickApple): films, shows and albums keep titleFit / mediaFit.
+ */
+export function looseFit (wanted, found) {
+  const k = looseKey(wanted)
+  return k && k === looseKey(found) ? LOOSE_FIT : 0
+}
+/** An author whose name says nobody in particular: an anthology's "Various" agrees with every other "Various". */
+export const namedAuthor = a => { const s = slug(a); return !!s && !/^(?:various|anonymous|anon|unknown)(?:-|$)/.test(s) }
 /**
  * The same title split the same way (the fit 3 of before the separator was let go): among answers that fit only
  * because a separator is ignored, the one spelled as the item spells it goes first. media: films and shows (mediaParts).
@@ -140,8 +167,13 @@ export const coverUrl = id => `https://covers.openlibrary.org/b/id/${id}-M.jpg?d
  * the wrong one is worse than naming none.
  */
 export function pickWork (json, { title, author }) {
-  const fit = d => titleFit(title, d.title)
-  const docs = (Array.isArray(json?.docs) ? json.docs : []).filter(d => d && /^\/works\/OL\d{1,12}W$/.test(d.key) && Array.isArray(d.author_name) && fit(d) && (author || fit(d) !== 2))
+  const all = (Array.isArray(json?.docs) ? json.docs : []).filter(d => d && /^\/works\/OL\d{1,12}W$/.test(d.key) && Array.isArray(d.author_name))
+  const theirs = d => d.author_name.some(a => samePerson(a, author))
+  // a title that lacks or adds a small word: a fallback, only for a work by the (named) author asked for, and only
+  // when no work of theirs fits otherwise
+  const loose = namedAuthor(author) && !all.some(d => theirs(d) && titleFit(title, d.title))
+  const fit = d => titleFit(title, d.title) || (loose && theirs(d) ? looseFit(title, d.title) : 0)
+  const docs = all.filter(d => fit(d) && (author || fit(d) !== 2))
   const n = d => Number.isFinite(d.edition_count) ? d.edition_count : 0
   const by = who => docs.filter(d => d.author_name.some(a => samePerson(a, who))).sort((a, b) => fit(b) - fit(a) || n(b) - n(a))
   let best
@@ -229,9 +261,13 @@ export function readWork (json, y) {
 /** The matching audiobook in Apple's answer -> { summary?, author, title } or null. */
 export function pickApple (json, { title, author }) {
   if (!author) return null // a title alone names too many books there
-  const fit = r => titleFit(title, r.collectionName)
-  const hit = (Array.isArray(json?.results) ? json.results : []).filter(r => r && fit(r)).sort((a, b) => fit(b) - fit(a)).find(r =>
-    String(r.artistName || '').split(/\s*(?:&|,|\band\b)\s*/).some(a => samePerson(a, author)) && cleanSummary(r.description))
+  const by = r => String(r.artistName || '').split(/\s*(?:&|,|\band\b)\s*/).some(a => samePerson(a, author))
+  const all = (Array.isArray(json?.results) ? json.results : []).filter(r => r && typeof r === 'object')
+  // small words: a fallback only when no answer at all fits the title otherwise, whoever wrote it or whatever it says:
+  // the work the title names is there, and another one's summary must not stand in for its missing one
+  const loose = namedAuthor(author) && !all.some(r => titleFit(title, r.collectionName))
+  const fit = r => titleFit(title, r.collectionName) || (loose && by(r) ? looseFit(title, r.collectionName) : 0)
+  const hit = all.filter(r => fit(r)).sort((a, b) => fit(b) - fit(a)).find(r => by(r) && cleanSummary(r.description))
   return hit ? { title: text(hit.collectionName, INFO_LIMITS.text), author: text(author, INFO_LIMITS.text), summary: cleanSummary(hit.description) } : null
 }
 
@@ -240,7 +276,8 @@ const RECORD = { title: 'text', author: 'text', published: 'text', year: 'year',
 export function recordOf (r) {
   if (!r || typeof r !== 'object' || r.v !== 1 || !Number.isFinite(r.at)) return null
   const pk = validPick('book', r.pk) ? { pk: r.pk } : {}
-  if (r.miss) return { v: 1, at: r.at, miss: missGen(r.miss), ...pk }
+  // a pick is asked for by its key, never matched by title: its miss of the matcher before still holds
+  if (r.miss) return { v: 1, at: r.at, miss: pk.pk && r.miss === MISS_GEN ? BOOK_MISS_GEN : missGen(r.miss, BOOK_MISS_GEN), ...pk }
   const out = { v: 1, at: r.at, ...pk }
   if (r.part) out.part = 1
   for (const [k, kind] of Object.entries(RECORD)) {
@@ -284,7 +321,7 @@ export function createBookInfo ({ get, cover = async () => null, store = null, e
 
   // the record of a book, only when it answers the same pick (none: the automatic lookup)
   const mine = (id, pick) => { const r = records.get(id); return r && (r.pk || null) === (pick || null) ? r : null }
-  const fresh = (id, pick) => { const r = mine(id, pick); return !!r && !(now() - r.at > keepFor(r)) }
+  const fresh = (id, pick) => { const r = mine(id, pick); return !!r && !(now() - r.at > keepFor(r, BOOK_MISS_GEN)) }
 
   // Asked again before every request: turning it off counts from that moment, not from the next book.
   const allowed = () => { if (!enabled()) throw Object.assign(new Error('turned off'), { off: true }) }
@@ -323,14 +360,14 @@ export function createBookInfo ({ get, cover = async () => null, store = null, e
     if (work) {
       const { key, ...rest } = work
       Object.assign(rec, rest, { page: OL + key, from: 'openlibrary' }, readWork(await ask(OL + key + '.json'), work.year))
-    } else if (b.pick) return { v: 1, at: rec.at, miss: MISS_GEN, pk: b.pick }
+    } else if (b.pick) return { v: 1, at: rec.at, miss: BOOK_MISS_GEN, pk: b.pick }
     if (!rec.summary) {
       // a picked work's summary is asked for by its own title and author
       const hit = await apple(b.pick ? { title: rec.title, author: rec.author } : { title: b.title, author: b.author || rec.author })
       if (hit) { rec.summary = hit.summary; rec.author ||= hit.author; rec.title ||= hit.title; rec.from = 'apple' } else if (hit === undefined) { if (!work) throw new Error('no answer'); rec.part = 1 }
     }
     if (rec.cover && b.bare) await withCover(rec)
-    return rec.from ? rec : { v: 1, at: rec.at, miss: MISS_GEN }
+    return rec.from ? rec : { v: 1, at: rec.at, miss: BOOK_MISS_GEN }
   }
   // could not be fetched: asked again a while later (part); nothing there: never asked for again
   async function withCover (rec) {
@@ -369,6 +406,7 @@ export function createBookInfo ({ get, cover = async () => null, store = null, e
         const same = !!was && (was.pk || null) === (rec.pk || null)
         // nobody knows it now: what was found before for the same question stays (a site's bad day must not wipe a good record)
         if (rec.miss && same && !was.miss) rec = { ...was, at: rec.at }
+        else if (rec.miss && same && was.miss > rec.miss) rec.miss = was.miss // a later matcher's miss keeps its generation
         if (b.bare && !rec.th && same && was.th && was.cover === rec.cover) rec.th = was.th // the cover's site is down today
         failures = 0
         tried.add(triedKey(id, b.pick))

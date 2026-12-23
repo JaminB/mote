@@ -628,7 +628,8 @@ export function createMediaInfo ({ get, art = async () => null, store = null, en
     }
     const found = await find(p)
     const at = now()
-    if (!found) return known ? { ...known, at } : { v: 1, at, k: p.k, miss: MISS_GEN }
+    // a later matcher's miss (a newer page in another tab) keeps its generation
+    if (!found) return known ? { ...known, at } : { v: 1, at, k: p.k, miss: Math.max(MISS_GEN, was?.miss && was.k === p.k ? was.miss : 0) }
     return picture({ v: 1, at, k: p.k, ...found }, p)
   }
 

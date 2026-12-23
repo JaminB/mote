@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import {
   titleKey, samePerson, searchUrl, appleUrl, coverUrl, pickWork, readWork, pickApple, cleanSummary, recordOf, wantsInfo, needsCover, askableBook, createBookInfo, httpGet, INFO_LIMITS, RETRY_MISS, RETRY_PART,
-  listWorks, pickedUrl, pickedWork, recordPick, pickerUrl, MISS_GEN
+  listWorks, pickedUrl, pickedWork, recordPick, pickerUrl, MISS_GEN, BOOK_MISS_GEN, looseFit, LOOSE_FIT, namedAuthor, looseKey, titleFit, missGen, keepFor
 } from '../js/bookinfo.js'
 
 const doc = (title, author, o = {}) => ({ key: '/works/OL1W', title, author_name: [author], first_publish_year: 1965, edition_count: 50, cover_i: 7, ...o })
@@ -92,6 +92,129 @@ describe('book info: Open Library', () => {
   })
 })
 
+describe('book info: a title that lacks or adds a small word, by the same author', () => {
+  const W = 'The Lantern of Salt'; const L = 'The Lantern of the Salt'
+  const vol = (n, title, o = {}) => doc(title, 'Mara Vell', { key: `/works/OL${n}W`, edition_count: 5, ...o })
+  const key = (title, docs, author = 'Mara Vell') => pickWork({ docs }, { title, author })?.key
+  it('a loose fit is below every other', () => {
+    expect(titleFit(W, L)).toBe(0) // films, shows and albums are not loosened
+    expect(looseFit(W, L)).toBe(LOOSE_FIT)
+    expect(looseFit(L, W)).toBe(LOOSE_FIT)
+    expect(LOOSE_FIT).toBeGreaterThan(0)
+    expect(LOOSE_FIT).toBeLessThan(1)
+    expect(looseFit('Lantern & Salt', 'Lantern of Salt')).toBe(LOOSE_FIT)
+    expect(looseFit('03 - Lantern of Salt (Unabridged)', 'The Lantern at the Salt')).toBe(LOOSE_FIT)
+    expect(looseKey(L)).toBe('lantern-salt')
+  })
+  it('a fallback: a title that fits otherwise, even by a subtitle only, wins over a loose one', () => {
+    const want = 'Salt in the Wound'
+    const novel = vol(1, 'Salt in the Wound: A Novel'); const bare = vol(2, 'Salt Wound', { edition_count: 900 })
+    expect(titleFit(want, novel.title)).toBe(1)
+    expect(key(want, [bare, novel])).toBe('/works/OL1W')
+    expect(key(want, [novel, bare])).toBe('/works/OL1W')
+    expect(key(want, [bare])).toBe('/works/OL2W')
+    // another author's work that fits does not stop the fallback for this author's
+    expect(key(W, [doc(W, 'Odo Brant', { key: '/works/OL3W' }), vol(1, L)])).toBe('/works/OL1W')
+    const r = (collectionName, description = collectionName + ': ' + LONG) => ({ collectionName, artistName: 'Mara Vell', description })
+    expect(pickApple({ results: [r('Salt Wound'), r('Salt in the Wound: A Novel')] }, { title: want, author: 'Mara Vell' }).title).toBe('Salt in the Wound: A Novel')
+  })
+  it('"a" is a word of its own but first', () => {
+    expect(key('Plan A', [vol(1, 'Plan')])).toBeUndefined()
+    expect(key('The A List', [vol(1, 'The List')])).toBeUndefined()
+    expect(key('The List', [vol(1, 'The A List')])).toBeUndefined()
+    expect(key('A Lantern of Salt', [vol(1, L)])).toBe('/works/OL1W')
+    expect(looseKey('Plan A')).toBe('plan-a')
+  })
+  it('an author who is nobody in particular matches no loose title', () => {
+    for (const who of ['Various', 'Various Authors', 'Anonymous', 'Unknown', 'Unknown author']) {
+      expect(key(W, [doc(L, who)], who)).toBeUndefined()
+      expect(key(W, [doc(W, who)], who)).toBe('/works/OL1W') // the whole title still does
+      expect(pickApple({ results: [{ collectionName: L, artistName: who, description: LONG }] }, { title: W, author: who })).toBeNull()
+    }
+    expect(namedAuthor('Mara Vell')).toBe(true)
+    expect(namedAuthor('Variousa Vell')).toBe(true)
+    expect(namedAuthor('')).toBe(false)
+  })
+  it('Open Library: matched when the author agrees', () => {
+    expect(key(W, [vol(1, L)])).toBe('/works/OL1W')
+    expect(key(L, [vol(1, W)])).toBe('/works/OL1W')
+    expect(pickWork({ docs: [vol(1, L)] }, { title: W, author: 'Mara Vell' })).toMatchObject({ title: L, author: 'Mara Vell' })
+  })
+  it('not with another author, nor without one', () => {
+    expect(key(W, [vol(1, L)], 'Odo Brant')).toBeUndefined()
+    expect(key(W, [doc(L, 'Odo Brant', { edition_count: 90 })])).toBeUndefined()
+    expect(key(W, [vol(1, L, { edition_count: 90 })], '')).toBeUndefined()
+  })
+  it('the whole title wins over a loose one, whatever the order and the editions', () => {
+    expect(key(W, [vol(1, L, { edition_count: 900 }), vol(2, W)])).toBe('/works/OL2W')
+    expect(key(W, [vol(2, W), vol(1, L, { edition_count: 900 })])).toBe('/works/OL2W')
+  })
+  it('a title of small words only matches loosely nothing', () => {
+    expect(looseKey('The Of And')).toBe('')
+    expect(looseFit('The An', 'An The')).toBe(0)
+    expect(key('Of the', [vol(1, 'The Of')])).toBeUndefined()
+    expect(key('In', [vol(1, 'On')])).toBeUndefined()
+  })
+  it('a real word more or less is still another book', () => {
+    expect(key('Harbor of Glass', [vol(1, 'Harbor of the Glass Kings')])).toBeUndefined()
+    expect(key('Harbor of the Glass Kings', [vol(1, 'Harbor of Glass')])).toBeUndefined()
+    expect(key(W, [vol(1, 'The Lantern Salt Road')])).toBeUndefined()
+    expect(key(W, [vol(1, 'The Salt of the Lantern')])).toBeUndefined()
+  })
+  it('Apple: the same rule, the whole title first', () => {
+    const r = (collectionName, artistName = 'Mara Vell', description = collectionName + ': ' + LONG) => ({ collectionName, artistName, description })
+    const want = { title: W, author: 'Mara Vell' }
+    expect(pickApple({ results: [r(L + ' (Unabridged)')] }, want)).toMatchObject({ title: L + ' (Unabridged)', author: 'Mara Vell' })
+    expect(pickApple({ results: [r(L, 'Odo Brant')] }, want)).toBeNull()
+    expect(pickApple({ results: [r(L), r(W)] }, want).title).toBe(W)
+    expect(pickApple({ results: [r(W), r(L)] }, want).title).toBe(W)
+    expect(pickApple({ results: [r('Harbor of the Glass Kings')] }, { title: 'Harbor of Glass', author: 'Mara Vell' })).toBeNull()
+    expect(pickApple({ results: [null, 'x', r(L)] }, want)).toMatchObject({ title: L })
+  })
+  it('Apple: the work the title names, without a summary, lets no loose one lend it its own', () => {
+    const r = (collectionName, artistName, description) => ({ collectionName, artistName, description })
+    const want = { title: 'In the Dark', author: 'Mara Vell' }
+    expect(pickApple({ results: [r('In the Dark', 'Mara Vell', ''), r('The Dark', 'Mara Vell', LONG)] }, want)).toBeNull()
+    expect(pickApple({ results: [r('The Dark', 'Mara Vell', LONG), r('In the Dark', 'Mara Vell')] }, want)).toBeNull()
+    expect(pickApple({ results: [r('In the Dark', 'Odo Brant', LONG), r('The Dark', 'Mara Vell', LONG)] }, want)).toBeNull()
+    expect(pickApple({ results: [r('The Dark', 'Mara Vell', LONG)] }, want)).toMatchObject({ title: 'The Dark', summary: LONG })
+  })
+  it('a miss stored before is asked again once; films, shows, albums and picks keep theirs', async () => {
+    const t = 1e12
+    const memory = init => { const m = new Map(init); return { m, get: async k => m.get(k), put: async (k, v) => { m.set(k, v) }, del: async k => { m.delete(k) }, keys: async () => [...m.keys()] } }
+    const store = memory([['a', { v: 1, at: t - 1000, miss: MISS_GEN }], ['p', { v: 1, at: t - 1000, miss: MISS_GEN, pk: 'book:OL9W' }]])
+    const get = vi.fn(async url => ({ status: 200, json: url.includes('/search.json') ? { docs: [vol(1, L)] } : url.includes('itunes') ? { results: [] } : { description: LONG } }))
+    const info = createBookInfo({ get, store, sleep: async () => {}, now: () => t })
+    await info.load()
+    await info.want([{ id: 'a', title: W, author: 'Mara Vell', th: 'pic' }, { id: 'p', title: W, author: 'Mara Vell', th: 'pic', pick: 'book:OL9W' }])
+    expect(get.mock.calls.map(c => c[0])).toEqual([searchUrl({ title: W, author: 'Mara Vell' }), 'https://openlibrary.org/works/OL1W.json'])
+    expect(info.get('a')).toMatchObject({ title: L, summary: LONG })
+    // films, shows and albums (mediainfo.js) keep their generation: their misses are not asked again
+    expect([MISS_GEN, BOOK_MISS_GEN]).toEqual([2, 3])
+    expect(missGen(2)).toBe(2)
+    expect(keepFor({ miss: 2 })).toBe(RETRY_MISS)
+    expect(missGen(2, BOOK_MISS_GEN)).toBe(1)
+    expect(keepFor({ miss: 2 }, BOOK_MISS_GEN)).toBe(-Infinity)
+  })
+  it('a later matcher\'s miss is kept as it is: not asked again sooner, never lowered', async () => {
+    expect([missGen(3), missGen(4, BOOK_MISS_GEN), missGen(1e9, BOOK_MISS_GEN), missGen(3.5, BOOK_MISS_GEN)]).toEqual([3, 4, 1, 1])
+    expect(keepFor({ miss: 4 }, BOOK_MISS_GEN)).toBe(RETRY_MISS)
+    expect(recordOf({ v: 1, at: 5, miss: 4 })).toEqual({ v: 1, at: 5, miss: 4 })
+    const t = 1e12
+    const m = new Map([['a', { v: 1, at: t - 1000, miss: 4 }]])
+    const store = { m, get: async k => m.get(k), put: async (k, v) => { m.set(k, v) }, del: async k => { m.delete(k) }, keys: async () => [...m.keys()] }
+    const get = vi.fn(async url => ({ status: 200, json: url.includes('itunes') ? { results: [] } : { docs: [] } }))
+    const info = createBookInfo({ get, store, sleep: async () => {}, now: () => t })
+    await info.load()
+    const b = { id: 'a', title: W, author: 'Mara Vell', th: 'pic' }
+    await info.want([b])
+    expect(get).not.toHaveBeenCalled()
+    await info.again([b]).done // asked by hand, nobody knows it still: its generation stays
+    expect(get).toHaveBeenCalledTimes(2)
+    expect(m.get('a')).toEqual({ v: 1, at: t, miss: 4 })
+  })
+})
+
 describe('book info: summaries are text', () => {
   it('loses markup, links and lists of editions', () => {
     expect(cleanSummary('<p>One &amp; <i>two</i>&#39;s tale&#x2014;long.</p><br/>Next &bogus; &#0;&#xD800;line')).toBe("One & two's tale—long.\n\nNext &bogus; line")
@@ -160,12 +283,12 @@ describe('book info: looking up', () => {
     expect(first.state(book('r'))).toBe('miss')
     await first.want([book('r')])
     expect(nobody).toHaveBeenCalledTimes(2)
-    expect(none.m.get('r')).toEqual({ v: 1, at: t, miss: 2 })
+    expect(none.m.get('r')).toEqual({ v: 1, at: t, miss: BOOK_MISS_GEN })
     const later = make({ get: nobody, store: none, now: () => t + 1000 })
     await later.load(); await later.want([book('r')])
     expect(nobody).toHaveBeenCalledTimes(2) // Open Library and Apple, once
     expect(later.state(book('r'))).toBe('miss')
-    expect(recordOf({ v: 1, at: 5, miss: 2 })).toEqual({ v: 1, at: 5, miss: 2 })
+    expect(recordOf({ v: 1, at: 5, miss: 3 })).toEqual({ v: 1, at: 5, miss: 3 })
     expect(recordOf({ v: 1, at: 5, miss: 'x' })).toEqual({ v: 1, at: 5, miss: 1 })
   })
 
@@ -266,7 +389,7 @@ describe('book info: looking up', () => {
     let t = 1e12; const get = site({ docs: [] }); const store = memory()
     const first = make({ get, store, now: () => t })
     await first.want([book('a')])
-    expect([first.get('a'), store.m.get('a')]).toEqual([null, { v: 1, at: t, miss: 2 }])
+    expect([first.get('a'), store.m.get('a')]).toEqual([null, { v: 1, at: t, miss: BOOK_MISS_GEN }])
     const visit = async () => { const i = make({ get, store, now: () => t }); await i.load(); get.mockClear(); await i.want([book('a')]); return get.mock.calls.length }
     expect(await visit()).toBe(0)
     t += RETRY_MISS + 1
@@ -345,7 +468,7 @@ describe('book info: looking up again', () => {
   const make = o => createBookInfo({ sleep: async () => {}, now: () => T, ...o })
 
   it('asks again now a miss, a record left incomplete, and a failure of this visit; a press says how it went', async () => {
-    const store = memory([['a', { v: 1, at: T - 2 * 86400e3, miss: 2 }], ['b', { v: 1, at: T - 1000, title: 'Dune', author: 'Frank Herbert', year: 1965, part: 1, from: 'openlibrary' }]])
+    const store = memory([['a', { v: 1, at: T - 2 * 86400e3, miss: BOOK_MISS_GEN }], ['b', { v: 1, at: T - 1000, title: 'Dune', author: 'Frank Herbert', year: 1965, part: 1, from: 'openlibrary' }]])
     const get = site(); const onSettle = vi.fn()
     const info = make({ get, store, onSettle })
     await info.load()
@@ -575,7 +698,9 @@ describe('book info: picked by hand (matchpick.js)', () => {
     expect(recordOf({ ...base, pk: 'book:OL9W' })).toEqual({ ...base, pk: 'book:OL9W' })
     expect(recordOf({ ...base, pk: 'movie:tt0000001' })).toEqual(base)
     expect(recordOf({ v: 1, at: 5, miss: 1, pk: 'book:OL9W' })).toEqual({ v: 1, at: 5, miss: 1, pk: 'book:OL9W' })
-    expect(recordOf({ v: 1, at: 5, miss: MISS_GEN, pk: 'book:OL9W' })).toEqual({ v: 1, at: 5, miss: MISS_GEN, pk: 'book:OL9W' })
+    expect(recordOf({ v: 1, at: 5, miss: BOOK_MISS_GEN, pk: 'book:OL9W' })).toEqual({ v: 1, at: 5, miss: BOOK_MISS_GEN, pk: 'book:OL9W' })
+    // a pick is never matched by title: its miss of the matcher before small words were let go still holds
+    expect(recordOf({ v: 1, at: 5, miss: MISS_GEN, pk: 'book:OL9W' })).toEqual({ v: 1, at: 5, miss: BOOK_MISS_GEN, pk: 'book:OL9W' })
     expect(recordOf(base)).toEqual(base)
     expect(askableBook({ title: '', pick: 'book:OL9W' })).toBe(true)
     expect(askableBook({ title: '', pick: 'book:x' })).toBe(false)
@@ -636,7 +761,7 @@ describe('book info: picked by hand (matchpick.js)', () => {
     expect(gone.mock.calls.map(c => c[0])).toEqual([pickedUrl('book:OL7W')]) // Apple not asked
     expect(info.state(book('a', { pick: 'book:OL7W' }))).toBe('miss')
     expect(info.get('a', 'book:OL9W')).toBeNull()
-    expect(store.m.get('a')).toMatchObject({ miss: MISS_GEN, pk: 'book:OL7W' })
+    expect(store.m.get('a')).toMatchObject({ miss: BOOK_MISS_GEN, pk: 'book:OL7W' })
     // that miss is this matcher's: kept for RETRY_MISS, not asked again on the next visit
     const later = make({ get: gone, store })
     await later.load()
