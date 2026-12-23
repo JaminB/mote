@@ -20,16 +20,18 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
 5. **The page persists four things and nothing else:** the library index (localStorage keys under
    `mote:db:`: a manifest plus deflate-compressed segments, metadata only; its `t` and `tc` say which pictures this
    browser holds and which of them are a file's own cover, never synced or exported; a file's override may hold `use`,
-   the source the user chose for the item's details, which syncs and exports as an edit), the bridge pairing
+   the source the user chose for the item's details, and `pick`, the work the user picked by hand at a lookup site as that
+   site's own short id, checked by `matchpick.js` (`movie:tt…`, `show:tm…`/`show:tt…`, `album:<digits>`, `book:OL…W`); both
+   sync and export as an edit), the bridge pairing
    (`mote:bridge`), one IndexedDB database (`mote`) holding each torrent's full file list and
    thumbnails and, in the stores `plugins`, `pdata` and `pmeta`, installed plugin packages (checked by
    `plugin-package.js` before they are stored), each plugin's settings and its own bounded data (5 MiB,
    wiped on removal), added plugin repositories and the disk-copy bookkeeping, and, in the store `books`, what was looked up
-   about each audiobook (`bookinfo.js`: summary, author, dates, a small cover; checked again when read, never
+   about each audiobook (`bookinfo.js`: summary, author, dates, a small cover, the pick it answers; checked again when read, never
    synced or exported), and, in the store `info`, what was looked up about each film, show and album (`mediainfo.js`:
    summary, genre, year, a small picture or the checked address of a Cinemeta poster (exactly
    `https://images.metahub.space/poster/medium/tt<digits>/img`, which the page shows by address and never reads), and the
-   question it answers; checked again when read, never synced or exported),
+   question it answers and the id of the work found; checked again when read, never synced or exported),
    and one Cache Storage cache (`mote-shell`, written only by `sw.js`) holding copies of
    the page's own files and the vendored libraries exactly as the site served them. Never file
    contents: no torrent data, no WebTorrent stream response and no bridge response is ever cached.
@@ -231,6 +233,7 @@ js/listening.js audiobooks: resuming a little earlier, sleep timer, way back aft
 js/bookinfo.js  audiobook lookups at Open Library and Apple Books: matching, cleaning, queue, stored records (tested)
 js/mediainfo.js film, show and album lookups (Cinemeta, TVmaze, Apple): matching (title + year, artist), pictures, per-host queue, stored records (tested)
 js/infosource.js where an item's lookup stands, "no details", look up again, its own details or the looked-up ones (tested)
+js/matchpick.js "pick a match": the pick's formats, the sheet's fields, order, words and states (tested)
 js/tags.js      tag + cover readers, MP3 running time: ID3v2, FLAC, Ogg Vorbis/Opus; MP4 and MKV through mp4.js / mkv.js (tested)
 js/mp4.js       MP4 / M4A / M4B boxes: iTunes tags, covr, running time, picture size, chapter marks (tested)
 js/mkv.js       Matroska: cue index for Fix audio, its slices for the converter, and the peek (length, size, attached cover) (tested)
@@ -329,7 +332,7 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
 
 ## How to test things
 
-* **Pure modules** (`codec`, `infer`, `books`, `listening`, `review`, `watching`, `bookinfo`, `mediainfo`, `infosource`, `tags`, `mp4`, `mkv`, `asf`, `dockaudio`, `pcm`, `peek`, `library`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `nav`, `subtitles`, `keys`, `platform`, `onboard`, `stages`, `cache`, `remotes`, `sources`, `nearby`, `qr`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
+* **Pure modules** (`codec`, `infer`, `books`, `listening`, `review`, `watching`, `bookinfo`, `mediainfo`, `infosource`, `matchpick`, `tags`, `mp4`, `mkv`, `asf`, `dockaudio`, `pcm`, `peek`, `library`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `nav`, `subtitles`, `keys`, `platform`, `onboard`, `stages`, `cache`, `remotes`, `sources`, `nearby`, `qr`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
   the in-memory `localStorage` in `test/storage.js` (it can fail a write mid-commit) and an in-memory
   detail backend; `idb` against a fake IndexedDB; `sync` against a fake bridge that merges like the real one; `tags` runs against a fake file with a `stream({start,end})`, `mp4`/`mkv`/`asf` against a `read(start, length)` over bytes built in the test. Every cap in `LIMITS` (peek.js), `TAG_LIMITS`, `MP4_LIMITS`, `PEEK_LIMITS` (mkv.js), `ASF_LIMITS` and `STAND_IN.maxSeconds` (dockaudio.js) has a test for the refusing case.
   Build binary fixtures in the test (see `test/tags.test.js`), do not commit sample media.
@@ -378,7 +381,11 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
   video. Another host needs its own approval, and nothing else may cite this. Its tests use openly licensed titles.
   A second approved exception (2026-12-22): `mediainfo.js` looks up film and show metadata and posters at Cinemeta
   (`v3-cinemeta.strem.io`, posters shown from `images.metahub.space`) and TVmaze (`api.tvmaze.com`, pictures from
-  `static.tvmaze.com`), sending titles only. Metadata and pictures only, never torrents or video; another host needs
+  `static.tvmaze.com`), sending titles only. For "pick a match" (2026-12-22) the same approved hosts (and Apple and Open
+  Library for albums and books) are also sent a work the user picked as that site's own id (Cinemeta's
+  `/meta/<movie|series>/tt<digits>.json`, TVmaze's `/shows/<digits>`, Apple's `lookup?id=<digits>&entity=album`, Open
+  Library's `search.json?q=key:/works/OL<digits>W`), and the name the user typed in the picker's search (an album's artist,
+  a book's author too; never the year). Metadata and pictures only, never torrents or video; another host needs
   its own approval.
 
 ## Git workflow
@@ -392,7 +399,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   lookups and covers were run in headless Chrome with generated files and a stand-in bridge in Node. Never
   run: the real bridge, in-page WebTorrent, a phone, headset or lock-screen buttons. A book's clock uses
   estimated lengths (file sizes) until each file was read or played, so it can shift by a little then. There is a short
-  gap between two files. Lookups send a title and an author to openlibrary.org and itunes.apple.com (covers
+  gap between two files. Lookups send a title and an author to openlibrary.org and itunes.apple.com (a book picked by hand: its Open
+  Library key, then Apple the picked work's title and author; covers
   come from Open Library's host, archive.org), on by default, at most 200 books a visit; the audiobooks view
   says so and turns it off. The sleep timer, resuming earlier, the way back, chapters and the next book of a
   series ran in the same setup with a moved clock; a second device only as a change written to the library, never
@@ -405,8 +413,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
 * Film, show and album lookups (`mediainfo.js`, store `info`): the matching is unit-tested against answers built in the
   tests, never against the sites. Films are asked at Cinemeta (`v3-cinemeta.strem.io`), shows at TVmaze (`api.tvmaze.com`)
   and, when TVmaze has no picture for one or does not know it, at Cinemeta; albums at Apple (itunes.apple.com). Each request
-  sends a title (an album also its artist; never a year, a file name or anything else); the year only picks among the
-  answers here. Apple's search answered nothing for films when checked by hand on 2026-12-22, so films no longer ask it.
+  sends a title (an album also its artist; never a year, a file name or anything else), or for a work picked by hand that
+  site's own id of it and nothing else; the year only picks among the answers here. Apple's search answered nothing for films when checked by hand on 2026-12-22, so films no longer ask it.
   TVmaze's and Apple's pictures are fetched once (`static.tvmaze.com`, `is1`-`is5-ssl.mzstatic.com`, address checked) and
   kept small; Cinemeta's posters cannot be read by the page (no CORS), so only their checked address is kept and the
   browser loads it from `images.metahub.space` each time it is drawn (from its own cache when it can): that host then sees
@@ -433,6 +441,28 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   about it at once. Choosing a side never searches again when a record is there; an album's or a book's looked-up picture
   not fetched before is fetched alone, and one that is not there (or failed lately) is not asked for every visit.
   A show's **edit** renames it and keeps each episode's own season and number (`setShow`).
+  **Pick a match** (`matchpick.js`, the sheet `openPicker` in `app.js`): offered on an item's lookup line in every state but
+  while it is being looked up, and as **pick** on each no details row; never while lookups are off, a linked library is the
+  scope or the item has no file here. The sheet searches the item's own name at once (one request, the name only; a show at
+  TVmaze, at Cinemeta when TVmaze knows none or on **ask Cinemeta**; a book at Open Library only), lists at most 12 (a book
+  10) with a picture, a year and one line, the one shown now marked current; a typed year sorts them here without a
+  request. One press stores the site's id as `pick` on every file of the item here (`setPick`; no type: no identify,
+  settles no doubt; an edit, reset or fine as is keeps it) and from then on that work is asked for by its id
+  (`askKey` `<gen>|=<pick>`; a book's record carries `pk`), so **look up again** never searches by name for it;
+  **back to automatic** removes it (also offline). A pick means "use looked up" unless the user chose **use its own**. The
+  title is never replaced: a pick changes the picture, year, genre, summary (a picked film's from Cinemeta's own page) and
+  a book's author. The candidates' pictures are hot-linked from the approved picture hosts (`candPicture`: only an address
+  a check gives back unchanged) while the sheet is open, and never stored; only the picked one is fetched and kept as any
+  lookup's picture is. The picker's searches share each host's clock, failures and 429 wait with the queue (they take
+  turns, never two requests within one gap) and do not count toward the 200 a visit. A pick lives on the files that held
+  it: a show's pick covers episodes from a torrent added later, but goes when the torrents that held it are removed. An
+  older page ignores `pick`, and an edit made there drops it (as for `use`). Not offered: Apple Books for a book, typing a
+  site's id, picking for a collection or an artist. Run in headless Chrome with every answer and picture stubbed (1280 and
+  390 px): a film, a film the lookup missed, a show (ask Cinemeta, TVmaze knowing none, a second torrent added later), an
+  album, a book (its author follows the pick; use its own after it), another name searched, a typed year, look up again
+  on a picked item, a reload, back to automatic, offline, a failing and a busy (429) site, lookups off, the no details
+  row, Escape and Tab in the sheet. Never with a linked library as the scope (no entry is unit-tested only), never against
+  the real sites, never on a phone; export and import of a pick are unit-tested only.
   **No details** (a tab and a line in movies, shows, music and audiobooks, and a line on each item's page): items with a file
   here that nobody knew, whose picture did not arrive, that failed or were not asked yet (the cap, a host down), or that were
   found with no picture on either side; never while lookups are off or a linked library is the scope. **look up again** asks

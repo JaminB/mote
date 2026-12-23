@@ -613,7 +613,7 @@ describe('book info: picked by hand (matchpick.js)', () => {
       expect(await make({ get, enabled: () => false }).candidates({ title: 'x' })).toEqual({ list: [], error: 'off' })
       expect(get).not.toHaveBeenCalled()
       let fail = true; let t = 1e12; const slept = []
-      const flaky = vi.fn(async url => { if (fail) throw new Error('offline'); return ok({ docs: [picked] }) })
+      const flaky = vi.fn(async () => { if (fail) throw new Error('offline'); return ok({ docs: [picked] }) })
       const info = make({ get: flaky, now: () => t, sleep: async ms => { slept.push(ms); t += ms } })
       for (let n = 0; n < 3; n++) expect(await info.candidates({ title: 'x' })).toEqual({ list: [], error: 'failed' })
       expect(slept).toEqual([INFO_LIMITS.gapMs, INFO_LIMITS.gapMs])

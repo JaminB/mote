@@ -1659,6 +1659,25 @@ describe('library: the source an item uses, and which pictures are covers', () =
     expect(segments()).toEqual(before) // no segment written again
   })
 
+  it('an index of edits and choices made before picks existed loads unchanged; a pick is kept over a reload and a snapshot', async () => {
+    lib.upsert(H(1), { n: 'x', files: [{ p: 'a.mkv', l: 1 }, { p: 'b.mkv', l: 1 }] })
+    lib.setOverride(H(1), 0, { type: 'movie', title: 'A', use: 'own' })
+    await lib.flush()
+    const segments = () => new Map([...localStorage.m].filter(([k]) => k !== MANIFEST))
+    const before = segments()
+    await reload()
+    expect(lib.get(H(1)).ov).toEqual({ 0: { type: 'movie', title: 'A', use: 'own' } })
+    await lib.flush()
+    expect(segments()).toEqual(before) // no segment written again
+    lib.setPick([{ h: H(1), i: 1 }], 'movie:tt0012345')
+    await lib.flush()
+    await reload()
+    expect(lib.get(H(1)).ov[1]).toEqual({ pick: 'movie:tt0012345' })
+    expect(lib.get(H(1)).files[1].m.pick).toBe('movie:tt0012345')
+    const snap = await lib.snapshot({ art: false })
+    expect(snap.items[0].ov[1]).toEqual({ pick: 'movie:tt0012345' })
+  })
+
   it('pictures carried onto an imported replacement keep their cover marks', async () => {
     film()
     lib.setThumb(H(1), 0, 'data:image/jpeg;base64,AAAA', { cover: true })

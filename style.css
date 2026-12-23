@@ -139,15 +139,15 @@ main:focus, .theater:focus, .dlg:focus { outline: 0; }
 .omni input, .dlg .url { flex: 1; min-width: 0; }
 
 /* one field look: filled, a hairline edge, a teal underline while typing */
-.omni input, .dlg .url, .qbox input, .field input, .field select, .subpivots select, .rate, .bin input {
+.omni input, .dlg .url, .qbox input, .field input, .field select, .subpivots select, .rate, .bin input, .pf input {
   height: var(--ctl-h); padding: 0 var(--s3); background: var(--raised); color: var(--text); border: 1px solid var(--ctl); border-radius: var(--r);
   font: inherit; text-transform: none; transition: border-color var(--ease), box-shadow var(--ease); }
-:is(.omni input, .dlg .url, .qbox input, .field input, .field select, .subpivots select, .rate, .bin input):hover { border-color: var(--dim); }
+:is(.omni input, .dlg .url, .qbox input, .field input, .field select, .subpivots select, .rate, .bin input, .pf input):hover { border-color: var(--dim); }
 /* in a dialog (itself --raised) a field is sunk to --bg so it reads as a well, not a stripe */
-.dlg :is(.url, .field input, .field select, .bin input), .dlg .guide .code { background-color: var(--bg); }
-:is(.omni input, .dlg .url, .qbox input, .field input, .field select, .subpivots select, .rate, .bin input):focus-visible {
+.dlg :is(.url, .field input, .field select, .bin input, .pf input), .dlg .guide .code { background-color: var(--bg); }
+:is(.omni input, .dlg .url, .qbox input, .field input, .field select, .subpivots select, .rate, .bin input, .pf input):focus-visible {
   outline: 2px solid var(--accent-hi); outline-offset: 0; border-color: transparent; box-shadow: inset 0 -2px 0 var(--accent); }
-:is(.omni input, .dlg .url, .qbox input, .field input, .bin input)::placeholder { color: var(--faint); }
+:is(.omni input, .dlg .url, .qbox input, .field input, .bin input, .pf input)::placeholder { color: var(--faint); }
 :is(.field select, .subpivots select, .rate) { -webkit-appearance: none; appearance: none; padding-right: calc(var(--s3) + 14px); cursor: pointer;
   background-image: linear-gradient(45deg, transparent 50%, var(--dim) 50%), linear-gradient(135deg, var(--dim) 50%, transparent 50%);
   background-size: 5px 5px; background-position: right calc(var(--s3) + 5px) center, right var(--s3) center; background-repeat: no-repeat; }
@@ -510,6 +510,35 @@ ul.kept li { padding: 2px 0; overflow-wrap: anywhere; }
 .dlg .foot .acts { display: flex; align-items: center; gap: var(--s3); flex: none; }
 .dlg .foot { display: flex; justify-content: space-between; align-items: center; gap: var(--s3); margin-top: var(--s5); color: var(--faint); font-size: var(--t-small); }
 
+/* pick a match (app.js openPicker): what was searched for, then the answers as rows, one press picks */
+.dlg.picker { width: min(600px, 100%); }
+.dlg .said { margin: 0 0 var(--s4); font-size: var(--t-small); color: var(--faint); overflow-wrap: anywhere; }
+.pickq { display: grid; grid-template-columns: minmax(0, 1fr) 88px auto; gap: var(--s2); align-items: end; }
+.pickq.two { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; }
+.pf { display: grid; gap: var(--s1); min-width: 0; font-size: var(--t-micro); color: var(--faint); text-transform: lowercase; letter-spacing: .04em; }
+.pf input { width: 100%; min-width: 0; font-size: var(--t-body); letter-spacing: normal; }
+.pickq .btn { height: var(--ctl-h); }
+.dlg .pstat { margin: var(--s4) 0 var(--s2); min-height: 1.4em; font-size: var(--t-small); color: var(--dim); }
+.dlg .pstat .link { font-size: inherit; }
+.cands { display: grid; margin: 0 calc(-1 * var(--s2)); border-top: 1px solid var(--line); }
+.cand { position: relative; display: grid; grid-template-columns: 56px minmax(0, 1fr) auto; gap: var(--s3); align-items: center; width: 100%; padding: var(--s2);
+  background: none; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; color: var(--text); font: inherit; text-align: left; cursor: pointer;
+  transition: background-color var(--ease); }
+.cand:hover { background: var(--surface); }
+.cand:focus-visible { outline: 2px solid var(--accent-hi); outline-offset: -2px; }
+.cand[aria-current] { background: var(--wash); box-shadow: inset 2px 0 0 var(--accent); }
+.cand .cph { display: grid; place-items: center; width: 56px; aspect-ratio: 2 / 3; border-radius: var(--r); overflow: hidden; box-shadow: inset 0 0 0 1px rgb(255 255 255 / .05); }
+.cand .cph.sq { aspect-ratio: 1; }
+.cand .pm { font: var(--w-light) 26px/1 var(--font-display); color: rgb(255 255 255 / .2); }
+.cand .ct { display: grid; gap: 2px; min-width: 0; }
+.cand .cn { font-size: var(--t-lead); line-height: 1.3; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.cand .csub { font-size: var(--t-small); line-height: 1.4; color: var(--dim); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.cand .cur { font-size: var(--t-micro); color: var(--accent); text-transform: lowercase; letter-spacing: .06em; }
+.dlg .pnote { margin: var(--s3) 0 0; font-size: var(--t-small); color: var(--faint); }
+.picker .foot .btn[data-k="pick-close"] { margin-left: auto; }
+@media (pointer: coarse) { .cand { min-height: calc(var(--tap) + var(--s2)); } }
+
 /* another bridge asks for access: over any view, also over a dialog and the theater */
 .askbar { position: fixed; z-index: var(--z-ask); top: 128px; right: var(--gutter); width: 360px; }
 .askbar.over { top: 72px; right: var(--s5); }
@@ -577,6 +606,9 @@ body.has-dock .toasts { bottom: calc(var(--dockh) + var(--safe-b) + var(--s4)); 
   .askcard { border-width: 0 0 1px; }
   .askacts .btn { flex: 1; justify-content: center; }
   .askacts .link { margin: 0 0 0 var(--s2); }
+  /* the picker's fields: the name on a line of its own, the other one beside search */
+  .pickq, .pickq.two { grid-template-columns: minmax(0, 1fr) auto; }
+  .pickq .pf:first-child { grid-column: 1 / -1; }
 }
 
 /* Windows high contrast: marks drawn only as backgrounds would vanish */

@@ -11,8 +11,9 @@ import { build as buildCatalog, find, findIn, defaultRef, fileOrder, deckPicture
 import { onDeck, listening, recentlyAdded, recentlyPlayed, sortItems, filterItems, neighbors, versionFor, deviceShelf } from './shelves.js'
 import { bookShelves, timeline, placeAt, bookTime, chapterTail, lengthOff, markAt, markLeft, nextInSeries, sameAuthorBooks, needLook, UNKNOWN_AUTHOR } from './books.js'
 import { rewindFor, backFrom, resumePlace, newerPlace, createSleep, createWayBack, sleepText, leftText, SLEEP_CHOICES } from './listening.js'
-import { createBookInfo, httpGet, INFO_TEXT, STORE as BOOK_STORE } from './bookinfo.js'
-import { createMediaInfo, aboutItem, lookedPictures, lookupLists, posterBackground, shownInfo, MEDIA_TEXT, MEDIA_LIMITS, STORE as MEDIA_STORE } from './mediainfo.js'
+import { createBookInfo, httpGet, recordPick, INFO_TEXT, STORE as BOOK_STORE } from './bookinfo.js'
+import { createMediaInfo, aboutItem, lookedPictures, lookupLists, posterBackground, shownInfo, candPicture, MEDIA_TEXT, MEDIA_LIMITS, STORE as MEDIA_STORE } from './mediainfo.js'
+import { pickerQuery, cleanQuery, pickerModel, pickToast, PICK_TEXT } from './matchpick.js'
 import { subtitlesFor, hintsUndecodableAudio } from './naming.js'
 import { BUILDS, currentPlatform, detectPlatform, downloadUrl, SOURCE } from './platform.js'
 import { bridgeNotice, NOTICE_TEXT, recheckMessage, PREF } from './onboard.js'
@@ -824,7 +825,7 @@ const isCoverHere = (hh, i) => lib.isCover(hh, i)
 function localCat () {
   const rev = lib.revision() + ':' + PL.rev + ':' + BI.rev + ':' + MI.rev
   if (catalogRev !== rev) {
-    catalog = buildCatalog(lib.all(), { skip: claimSkip(), info: id => BI.info?.get(id), media: (kind, item) => shownInfo(MI.info?.get(kind, item), mediaOn()), cover: isCoverHere })
+    catalog = buildCatalog(lib.all(), { skip: claimSkip(), info: (id, pick) => BI.info?.get(id, pick), media: (kind, item) => shownInfo(MI.info?.get(kind, item), mediaOn()), cover: isCoverHere })
     catalogRev = rev
     MI.pics = lookedPictures(catalog)
   }
@@ -841,7 +842,7 @@ function cat () {
   const rev = SRC.key + ':' + PL.rev + ':' + BI.rev + ':' + MI.rev
   // looked-up records are drawn on merged items too (display only); only the library's own items are ever asked about
   if (shownRev !== rev) {
-    shownCat = buildCatalog(m.entries, { skip: claimSkip(), info: id => BI.info?.get(id), media: (kind, item) => shownInfo(MI.info?.get(kind, item), mediaOn()), cover: isCoverHere, prefer: r => canAct(m.origin, r.h) })
+    shownCat = buildCatalog(m.entries, { skip: claimSkip(), info: (id, pick) => BI.info?.get(id, pick), media: (kind, item) => shownInfo(MI.info?.get(kind, item), mediaOn()), cover: isCoverHere, prefer: r => canAct(m.origin, r.h) })
     shownRev = rev
     MI.shownPics = lookedPictures(shownCat)
   }
@@ -860,7 +861,7 @@ function wholeCat () {
   const rev = listsKey() + ':' + SRC.loud + ':' + SRC.seen + ':' + PL.rev + ':' + BI.rev + ':' + MI.rev
   if (wholeRev !== rev) {
     const m = mergeSources({ local: lib.all(), ...sourcesOf(), filter: ALL })
-    wholeC = m.origin ? buildCatalog(m.entries, { skip: claimSkip(), info: id => BI.info?.get(id), media: (kind, item) => shownInfo(MI.info?.get(kind, item), mediaOn()), cover: isCoverHere, prefer: r => canAct(m.origin, r.h) }) : localCat()
+    wholeC = m.origin ? buildCatalog(m.entries, { skip: claimSkip(), info: (id, pick) => BI.info?.get(id, pick), media: (kind, item) => shownInfo(MI.info?.get(kind, item), mediaOn()), cover: isCoverHere, prefer: r => canAct(m.origin, r.h) }) : localCat()
     wholeRev = rev
     MI.wholePics = m.origin ? lookedPictures(wholeC) : MI.pics
   }
@@ -1141,7 +1142,14 @@ function refreshSection (force = false) {
   if (r.view === 'search') showSearch(r, { typing: true }); else showSection(r, { quiet: true })
   scrollTo(0, y)
   if (fk) byFocusKey(fk)?.focus({ preventScroll: true })
+  // a control that left the page for a while (a lookup's line while it is looked up) takes focus back when it returns,
+  // unless the user went somewhere else meanwhile
+  else if (followFocus && Date.now() < followFocus.until && (document.activeElement === document.body || document.activeElement === view)) {
+    const el = byFocusKey(followFocus.k)
+    if (el) { el.focus({ preventScroll: true }); followFocus = null }
+  }
 }
+let followFocus = null // { k: a focus key, until }
 // Controls in catalog screens carry data-k; links are found again by their href.
 const focusKeyOf = el => el && view.contains(el) && el !== qInput ? (el.dataset?.k ? 'k:' + el.dataset.k : el.getAttribute?.('href') ? 'href:' + el.getAttribute('href') : null) : null
 function byFocusKey (fk) {
@@ -4292,6 +4300,7 @@ function noDetailsRow (kind, item, next) {
       h('div', { class: 'rs' }, ...sub.filter(Boolean).map(w => h('span', {}, String(w))), h('span', {}, infoWords(kind, state)))),
     h('div', { class: 'ract' },
       state !== 'queued' && h('button', { class: 'btn sec sm', type: 'button', data: { k: 'nf-again:' + k(item) }, 'aria-label': 'look up ' + item.title + ' again', onclick: () => { lookAgain(kind, [item], true); after() } }, 'look up again'),
+      state !== 'queued' && h('button', { class: 'btn sec sm', type: 'button', data: { k: 'nf-pick:' + k(item) }, 'aria-label': 'pick a match for ' + item.title, onclick: () => openPicker(kind, item, after) }, 'pick'),
       h('button', { class: 'btn sec sm', type: 'button', data: { k: 'nf-edit:' + k(item) }, 'aria-label': 'edit ' + item.title, onclick: () => editItem(kind, item, after) }, 'edit')))
 }
 // Ask again now (the queue's own rules: lookups off or offline leave it waiting; the online handler goes on).
@@ -4330,13 +4339,106 @@ function lookupLines (kind, shown, credit) {
   const m = lookupModel(kind, item, stateOf(kind, item), { on: true, credit })
   if (!m) return []
   const btn = (k, label, onclick) => h('button', { class: 'link', type: 'button', data: { k }, onclick }, label)
+  // the page is drawn again after a pick: focus goes to the line's own button there
+  const back = k => () => {
+    const el = view.querySelector(`[data-k="${k}"]`)
+    if (el) el.focus({ preventScroll: true }); else followFocus = { k: 'k:' + k, until: Date.now() + 20000 }
+  }
+  const buttons = [
+    m.action === 'again' && btn('look-again', m.label, () => lookAgain(kind, [item])),
+    m.action === 'edit' && btn('look-edit', 'edit', () => editItem(kind, item)),
+    m.pick && btn('pick-match', m.pick.label, () => openPicker(kind, item, back('pick-match'))),
+    m.pick?.picked && btn('pick-reset', PICK_TEXT.reset, () => { choosePick(kind, item, null); back('pick-match')() })
+  ].filter(Boolean)
   return [
     m.text && h('p', { class: 'small credit lookup' }, m.text,
-      m.action && (m.text.endsWith('.') || m.text.endsWith('…') ? ' ' : ' · '),
-      m.action === 'again' && btn('look-again', m.label, () => lookAgain(kind, [item])),
-      m.action === 'edit' && btn('look-edit', 'edit', () => editItem(kind, item))),
+      buttons.length > 0 && (m.text.endsWith('.') || m.text.endsWith('…') ? ' ' : ' · '),
+      buttons.map((b, n) => n ? [' · ', b] : b)),
     m.toggle && h('p', { class: 'small lookup' }, m.toggle.text + ' ', btn('use-source', m.toggle.label, () => chooseSource(kind, item, m.toggle.to)))
   ].filter(Boolean)
+}
+// Which work an item is: the one the user picks from a site's answers (matchpick.js), stored for every file of it here
+// (library.js setPick) and asked for by its id from then on; null goes back to automatic. Asked about again at once.
+function choosePick (kind, item, pick) {
+  lib.setPick(item.refs.filter(r => acts(r.h)), pick)
+  const now = find(localCat(), kind, item.id)
+  if (now) lookAgain(kind, [now])
+  toast(pick ? pickToast({ use: now?.use }) : PICK_TEXT.automatic)
+}
+/**
+ * The sheet: the item's name already searched for at its site, the answers as rows (picture, title, a line), the one
+ * shown now marked; one press picks and closes. then(): after a pick or back to automatic, once the page is drawn again.
+ */
+function openPicker (kind, item, then = null) {
+  const svc = lookupOf(kind)
+  if (!svc) return
+  const rec = kind === 'book' ? item.info && { ...item.info, id: recordPick(item.info) } : item.info
+  const st = { form: pickerQuery(kind, item), phase: 'idle', list: [], error: null, site: undefined, until: 0, seq: 0 }
+  const shape = kind === 'movie' || kind === 'show' ? 'poster' : 'sq'
+  let timer = null
+  const status = h('p', { class: 'pstat', role: 'status', 'aria-live': 'polite', data: { k: 'pick-status' } })
+  const rows = h('div', { class: 'cands', role: 'list' })
+  const note = h('p', { class: 'pnote' })
+  const reset = h('button', { class: 'btn sec sm', type: 'button', data: { k: 'pick-back' }, onclick: () => done(null) }, PICK_TEXT.reset)
+  const go = h('button', { class: 'btn sm', type: 'submit', data: { k: 'pick-search' } }, PICK_TEXT.search)
+  const first = pickerModel({ kind, item, form: st.form })
+  const inputs = first.fields.map(f => h('label', { class: 'pf' }, h('span', {}, f.label),
+    h('input', { name: f.key, value: f.value, autocomplete: 'off', spellcheck: 'false', inputmode: f.numeric ? 'numeric' : null, maxlength: f.numeric ? 4 : 150, data: { k: 'pick-' + f.key } })))
+  const form = h('form', {
+    class: 'pickq' + (first.fields.some(f => f.numeric) ? '' : ' two'),
+    oninput: () => { st.form = Object.fromEntries(new FormData(form)); draw() }, // the year sorts the answers here, nothing is asked
+    onsubmit: ev => { ev.preventDefault(); search() }
+  }, inputs, go)
+  const close = modal(h('h3', {}, first.heading), first.said && h('p', { class: 'said' }, first.said), form, status, rows, note,
+    h('div', { class: 'foot' }, reset, h('button', { class: 'btn sec sm', type: 'button', data: { k: 'pick-close' }, onclick: () => close() }, PICK_TEXT.close)))
+  const dlg = form.closest('.dlg')
+  dlg.classList.add('picker')
+  // the network coming back (or going) changes what the sheet can do; gone with the sheet
+  const net = () => { if (!dlg.isConnected) { removeEventListener('online', net); removeEventListener('offline', net); clearTimeout(timer); return } draw() }
+  addEventListener('online', net); addEventListener('offline', net)
+
+  function draw () {
+    if (!dlg.isConnected) return
+    const m = pickerModel({ kind, item, form: st.form, phase: st.phase, list: st.list, error: st.error, site: st.site, until: st.until, now: Date.now(), offline: !navigator.onLine, rec, pick: item.pick })
+    go.disabled = m.search.disabled || !cleanQuery(kind, st.form)
+    const act = m.status.action && h('button', { class: 'link', type: 'button', data: { k: 'pick-' + m.status.action }, onclick: () => search(m.status.action === 'retry' ? { retry: true, site: st.site } : { site: 'cinemeta' }) },
+      m.status.action === 'retry' ? PICK_TEXT.retry : PICK_TEXT.cinemeta)
+    status.replaceChildren(m.status.text, act ? ' ' : '', act || '')
+    rows.replaceChildren(...m.rows.map(r => {
+      const art = candPicture(r.art) === r.art ? r.art : null
+      const made = madeCover(r.title, { seed: r.pick })
+      return h('div', { role: 'listitem' }, h('button', { class: 'cand', type: 'button', 'aria-current': r.current ? 'true' : null, data: { k: 'cand:' + r.pick }, onclick: () => done(r.pick) },
+        h('span', { class: 'cph ' + shape, style: { background: (art ? `url("${art}") center / cover no-repeat, ` : '') + made.bg }, 'aria-hidden': 'true' }, !art && h('span', { class: 'pm' }, made.mark)),
+        h('span', { class: 'ct' }, h('span', { class: 'cn' }, r.title), r.sub && h('span', { class: 'csub' }, r.sub)),
+        r.current && h('span', { class: 'cur' }, PICK_TEXT.current)))
+    }))
+    rows.hidden = !m.rows.length
+    note.textContent = m.note
+    reset.hidden = !m.reset
+  }
+  async function search (opts = {}) {
+    const q = cleanQuery(kind, st.form)
+    if (!q || !navigator.onLine || st.phase === 'asking') return
+    const seq = ++st.seq
+    st.phase = 'asking'; st.error = null
+    st.site = opts.site || (kind === 'album' ? 'apple' : kind === 'book' ? 'openlibrary' : kind === 'show' ? 'tvmaze' : 'cinemeta')
+    draw()
+    const r = kind === 'book' ? await svc.candidates(q, { retry: !!opts.retry }) : await svc.candidates(kind, q, opts)
+    if (seq !== st.seq || !dlg.isConnected) return // a later search, or the sheet is gone
+    Object.assign(st, { list: r.list || [], site: r.site || st.site, error: r.error || null, until: r.until || 0, phase: r.error ? 'error' : 'done' })
+    draw()
+    // a busy site: the search comes back when it may be asked again
+    clearTimeout(timer)
+    if (r.until) timer = setTimeout(draw, Math.max(0, r.until - Date.now()) + 50)
+  }
+  function done (pick) {
+    close()
+    choosePick(kind, item, pick)
+    then?.()
+  }
+  draw()
+  // the item's own name, asked at once; a nameless one waits for a name
+  if (cleanQuery(kind, st.form) && navigator.onLine) search()
 }
 function mediaFooter () {
   return h('footer', { class: 'fine' }, (mediaOn() ? MEDIA_TEXT.on : MEDIA_TEXT.off) + ' ',

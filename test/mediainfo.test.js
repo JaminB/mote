@@ -1393,7 +1393,7 @@ describe('media info: picked by hand (matchpick.js)', () => {
     it('the picker and the queue take turns at a host: never two requests within one gap', async () => {
       let t = 0
       const at = []
-      const get = vi.fn(async url => { at.push(t); return ok(FILMS) })
+      const get = vi.fn(async () => { at.push(t); return ok(FILMS) })
       // the clock moves only while someone sleeps, a little at a time, as a real one would
       const mi = createMediaInfo({ get, sleep: async ms => { await Promise.resolve(); t += ms }, now: () => t })
       const q = mi.want('movie', [movie('a', { title: 'A' }), movie('b', { title: 'B' })])
