@@ -8,6 +8,7 @@
 // a cover (catalog.js pictureOf), else the poster; text is their own first, gaps filled from the lookup.
 import { slug } from './naming.js'
 import { UNKNOWN_SHOW, UNKNOWN_ARTIST, VARIOUS } from './catalog.js'
+import { validPick, pickSite, SITE_NAMES } from './matchpick.js'
 
 /** Who is asked about each kind (the first host asked; a show may also ask Cinemeta). */
 export const HOSTS = { movie: 'Cinemeta', show: 'TVmaze', album: 'Apple', book: 'Open Library' }
@@ -75,12 +76,16 @@ export function sourceChoice (kind, item) {
 /**
  * The line an item's page shows under its credit: where its lookup stands, and the one thing to do about it.
  * on: lookups are turned on (off: nothing is said, nothing offered). credit: the words that credit a record shown
- * (mediainfo.js aboutItem), said for a found item.
- * -> null | { text, action: 'again' | 'edit' | null, label (the again button's words), toggle: null | { text, label, to } }
+ * (mediainfo.js aboutItem), said for a found item. canPick: the picker may be offered (matchpick.js pickerGate).
+ * -> null | { text, action: 'again' | 'edit' | null, label (the again button's words), toggle: null | { text, label, to },
+ *    pick: null | { label, picked } }   pick: "pick a match", or for a work picked by hand "change" (and back to automatic)
  */
-export function lookupModel (kind, item, state, { on = true, credit = '' } = {}) {
+export function lookupModel (kind, item, state, { on = true, credit = '', canPick = true } = {}) {
   if (!on || !item) return null
-  const host = HOSTS[kind] || ''
+  const picked = validPick(kind, item.pick)
+  // a picked work was asked of its own site
+  const host = picked ? SITE_NAMES[pickSite(item.pick)] : HOSTS[kind] || ''
+  if (picked && state === 'found') credit = `Picked by hand, from ${host}.`
   let text = ''; let action = null
   if (state === 'miss') { text = `Not found at ${host}.`; action = 'again' } else if (state === 'failed') { text = 'Could not be asked.'; action = 'again' } else if (state === 'idle') { text = 'Not looked up yet.'; action = 'again' } else if (state === 'part') { text = 'No picture came.'; action = 'again' } else if (state === 'nopic') { text = `Found at ${host}, without a picture.`; action = 'again' } else if (state === 'queued') text = 'Looking up…'
   else if (state === 'found') { text = credit || `Found at ${host}.`; action = 'again' } else if (state === 'own') { text = 'Has its own details.'; action = 'again' } else if (state === 'none') {
@@ -92,9 +97,11 @@ export function lookupModel (kind, item, state, { on = true, credit = '' } = {})
   const toggle = c && (c.now === 'own'
     ? { text: 'Shows its own.', label: 'use looked up', to: 'looked' }
     : { text: 'Shows what was looked up.', label: 'use its own', to: 'own' })
+  // offered whatever the state, but while it is being looked up
+  const pick = canPick && state !== 'queued' && (text || toggle) ? { label: picked ? 'change' : 'pick a match', picked } : null
   if (!text && !toggle) return null
   const label = action !== 'again' ? undefined : state === 'own' || state === 'idle' ? 'look up' : 'look up again'
-  return { text, action, label, toggle: toggle || null }
+  return { text, action, label, toggle: toggle || null, pick }
 }
 
 const NOUN = { movies: ['film', 'films'], shows: ['show', 'shows'], music: ['album', 'albums'], audiobooks: ['book', 'books'] }

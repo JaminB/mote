@@ -223,6 +223,12 @@ describe('clean', () => {
     const p = { v: 2, items: [{ h: H(1), ov: { 0: { use: 'looked' } }, files: [{ p: 'a', l: 1 }] }], cols: [] }
     expect(select(p, { edits: false }).items[0].ov).toBeUndefined()
   })
+  it('keeps a pick alone or beside an edit, drops a malformed one; without edits it goes too', () => {
+    const r = run([{ h: H(1), ov: { 0: { pick: 'show:tm7' }, 1: { pick: 'show:../x' }, 2: { type: 'movie', pick: 'movie:tt0012345', use: 'own' } }, files: [{ p: 'a', l: 1 }, { p: 'b', l: 1 }, { p: 'c', l: 1 }] }])
+    expect(r.payload.items[0].ov).toEqual({ 0: { pick: 'show:tm7' }, 2: { type: 'movie', pick: 'movie:tt0012345', use: 'own' } })
+    const p = { v: 2, items: [{ h: H(1), ov: { 0: { pick: 'show:tm7' } }, files: [{ p: 'a', l: 1 }] }], cols: [] }
+    expect(select(p, { edits: false }).items[0].ov).toBeUndefined()
+  })
 
   it('keeps plugin entries that are well formed, without extra keys', () => {
     const good = { id: 'io.example.a', name: 'A', version: '1.0.0', sha256: 'b'.repeat(64), bytes: 22, zip: b64uEncode(ZIP), source: { kind: 'zip', name: 'a.zip', evil: 1 }, enabled: true, settings: { k: 'v', n: 2, t: true, o: { x: 1 } }, granted: { permissions: ['net'] } }

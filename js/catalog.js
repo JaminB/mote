@@ -6,6 +6,7 @@
 import { slug, sortTitle, subtitlesFor, applyOverride, discNo } from './naming.js'
 import { clean, RX, extOf } from './infer.js'
 import { chapterOrder, chapterTitle, realChapters, bookMarks, fillLengths, bookProgress, UNKNOWN_AUTHOR } from './books.js'
+import { validPick } from './matchpick.js'
 
 export { applyOverride }
 export const UNKNOWN_SHOW = 'Unknown show'
@@ -23,7 +24,8 @@ const maxOf = xs => xs.length ? Math.max(...xs) : 0
 const unsureOf = list => list.some(x => x.m.override) ? [] : [...new Set(list.flatMap(x => x.m.unsure || []))]
 
 // opts.skip(e, f): true for a file a plugin's media type has claimed (plugin-registry.js); it then
-// shows only in that plugin's tab. opts.info(bookId): what was looked up about a book (bookinfo.js), or null.
+// shows only in that plugin's tab. opts.info(bookId, pick): what was looked up about a book (bookinfo.js) for the
+// work picked by hand (or automatically, without one), or null.
 // opts.media(kind, item): the same for a movie, show or album (mediainfo.js).
 // opts.prefer(ref): true for a file the library holds (sources.js canAct): with other bridges' lists merged in,
 // the version of a movie, episode or book that is here comes first, so play, share, its picture and length are this one's.
@@ -76,6 +78,13 @@ function ownPic (xs, cover) {
 }
 // The source an item's files chose (library.js setSource), the first that says one.
 const useOf = list => list.map(x => x.m.use).find(Boolean)
+/** The work an item's files were matched with by hand (library.js setPick): the first pick of its own kind. */
+export const pickOf = (kind, list) => list.map(x => x.m.pick).find(p => validPick(kind, p))
+// a pick means "show what was looked up", unless the user said otherwise
+const chosen = (kind, list) => {
+  const pick = pickOf(kind, list)
+  return { use: useOf(list) || (pick ? 'looked' : undefined), pick }
+}
 
 /** The picture a lookup found (mediainfo.js): a small copy kept here, else a poster's checked address. */
 export const lookedPicture = info => info?.th || info?.poster || undefined
@@ -247,7 +256,7 @@ function movie (id, list, prefer, cover) {
     refs: list.map(x => ({ h: x.e.h, i: x.i })),
     th: pic.th,
     cover: pic.cover,
-    use: useOf(list),
+    ...chosen('movie', list),
     yearSaid: list.some(x => x.m.yearSaid),
     added: minOf(list.map(x => x.e.added || 0)),
     dur: vs.map(v => v.dur).find(Boolean),
@@ -313,7 +322,7 @@ function show (id, list, prefer, cover) {
     refs: list.map(x => ({ h: x.e.h, i: x.i })),
     th: (episodes.find(ep => ep.th && ep.cover) || episodes.find(ep => ep.th))?.th,
     cover: episodes.some(ep => ep.th && ep.cover),
-    use: useOf(list),
+    ...chosen('show', list),
     added: minOf(list.map(x => x.e.added || 0)),
     addedLatest: maxOf(list.map(x => x.e.added || 0)),
     lastPlayed: maxOf(episodes.map(ep => ep.lastPlayed)),
@@ -408,7 +417,7 @@ function music (cat, tracks, prefer, cover) {
       refs: list.map(x => ({ h: x.e.h, i: x.i })),
       th: list.map(x => x.f.th).find(Boolean),
       cover: ownPic(list, cover).cover,
-      use: useOf(list),
+      ...chosen('album', list),
       yearSaid: list.some(x => x.m.yearSaid),
       added: minOf(list.map(x => x.e.added || 0)),
       ...play(list)
@@ -540,12 +549,13 @@ function books (cat, chapters, lookup, prefer) {
     const shown = list.find(x => x.e.h === v.parts[0].h && x.i === v.parts[0].i).m
     const first = k => shown[k] ?? list.find(x => x.m[k] != null)?.m[k]
     const progress = bookProgress(v.chapters)
-    const info = lookup?.(id) || null
+    // the user's choice of source and the work picked by hand
+    const { use, pick } = chosen('book', list)
+    const info = lookup?.(id, pick) || null
     // names and tags give a recording's year; a book's is when it was first published. The user's word wins
     // (a bare override only says the book is fine as it is: what was looked up still counts)
     const said = shown.override && !shown.asIs
-    // the user's choice of source: what was looked up first ('looked'), or the files' own year too ('own')
-    const use = useOf(list)
+    // use: what was looked up first ('looked'), or the files' own year too ('own')
     // why it may be filed wrongly (books.js UNSURE); a lookup that found its author settles that one
     const unsure = list.some(x => x.m.override) ? [] : (shown.unsure || []).filter(k => k !== 'no-author' || !info?.author)
     add(cat, 'book', {
@@ -561,6 +571,7 @@ function books (cat, chapters, lookup, prefer) {
       // what the files themselves say, for the choice between them and a lookup (infosource.js sourceChoice)
       ownFields: { author: first('author'), year: first('year') },
       use,
+      pick,
       about: list.map(x => x.m.about).find(Boolean) || null,
       info,
       versions,

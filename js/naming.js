@@ -11,6 +11,8 @@ import { parseFile, kindOf, RX, clean, title as titleCase } from './infer.js'
 import { TAG_KEYS } from './tags.js'
 // used inside functions only: books.js imports this module too
 import { DISC_DIR, NUM_WORDS } from './books.js'
+// used inside a function only: matchpick.js imports this module too
+import { PICK_ANY } from './matchpick.js'
 
 export const MOVIE_MIN_BYTES = 500 * 1024 * 1024 // an undated video this large is probably a film
 export const MOVIE_MIN_SECONDS = 40 * 60 // likewise for running time, once playback has told us
@@ -739,8 +741,10 @@ export function resolve (m, x, ov) {
 }
 
 export function applyOverride (m, ov) {
-  // which side's picture and words go first (library.js setSource): a choice, not an identify
-  const base = ov?.use === 'own' || ov?.use === 'looked' ? { ...m, use: ov.use } : m
+  // which side's picture and words go first (library.js setSource) and the work picked by hand (setPick): choices,
+  // not an identify
+  let base = ov?.use === 'own' || ov?.use === 'looked' ? { ...m, use: ov.use } : m
+  if (typeof ov?.pick === 'string' && PICK_ANY.test(ov.pick)) base = { ...base, pick: ov.pick }
   if (!ov || !OV_TYPES.includes(ov.type)) return base
   const r = { ...base, type: ov.type, override: true }
   delete r.sample

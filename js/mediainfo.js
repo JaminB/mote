@@ -15,10 +15,16 @@
 // is shown, which tells that host which film's poster is drawn. A film's or a show's poster is shown before
 // its own pictures (catalog.js pictureOf).
 //
+// Picked by hand (matchpick.js): an item whose user picked the work asks for that work by the site's own id
+// (Cinemeta's /meta/<type>/tt….json, TVmaze's /shows/<id>, Apple's lookup?id=), never by its name, and the picker's
+// search (candidates) sends the name the user typed, to the same hosts.
+//
 // Records are kept in this browser (IndexedDB store "info", idb.js) under "<kind>:<catalog id>":
-//   { v: 1, at, k, title?, year?, genre?, summary?, art?, th?, poster?, from }
+//   { v: 1, at, k, id?, title?, year?, genre?, summary?, art?, th?, poster?, from }
 //   k: what was asked (askKey); a record for another question is not this item's. Films and shows ask a
 //      question of their own generation ("movie.2", "show.2"), so their records from Apple are asked again.
+//      A picked item's question is the pick ("movie.2|=movie:tt0012345").
+//   id: the work found, as a pick (matchpick.js), so the picker can mark it; older records have none
 //   art: the picture's checked address; th: the picture itself, small; poster: Cinemeta's poster address
 //   from: 'apple' | 'tvmaze' | 'cinemeta' | 'tvmaze,cinemeta' (TVmaze's words, Cinemeta's poster)
 //   part: 1: the picture did not arrive, so it alone is asked again after RETRY_PART
@@ -27,6 +33,7 @@ import { slug } from './naming.js'
 import { titleKey, titleFit, titleParts, cleanSummary, text, RETRY_MISS, RETRY_PART } from './bookinfo.js'
 import { UNKNOWN_SHOW, UNKNOWN_ARTIST, VARIOUS, lookedPicture } from './catalog.js'
 import { lookupState, needsInfo } from './infosource.js'
+import { validPick, anyPick, pickId } from './matchpick.js'
 
 export { RETRY_MISS, RETRY_PART }
 export const STORE = 'info'
@@ -40,6 +47,7 @@ export const MEDIA_LIMITS = {
   perVisit: 200, // items looked up in one visit
   again: 200, // items one press of "look up all" asks again (each press; not counted in perVisit)
   failures: 3, // in a row: the network or the site is down, leave it for this visit
+  candidates: 12, // answers the picker shows
   // the least time between two requests to one host: Apple allows about 20 a minute, TVmaze 20 in 10 s;
   // Cinemeta publishes no limit and is asked as gently as TVmaze
   gaps: { 'itunes.apple.com': 3500, 'api.tvmaze.com': 1000, 'v3-cinemeta.strem.io': 1000, 'static.tvmaze.com': 500 },
@@ -84,8 +92,9 @@ export function mediaFit (wanted, found) {
 }
 
 const GEN = { movie: 'movie.2', show: 'show.2', album: 'album' }
-/** The question an item asks; a stored record answers only the same question. */
+/** The question an item asks; a stored record answers only the same question. A picked item asks for its pick. */
 export function askKey (kind, item) {
+  if (validPick(kind, item?.pick)) return [GEN[kind], '=' + item.pick].join('|')
   const y = okYear(item?.year) ? item.year : ''
   // the subtitle too: the answer is picked by the whole title (titleFit), so "X: Return" is not "X: First Journey"
   const tp = kind === 'album' ? titleParts(item?.title) : mediaParts(item?.title)
@@ -109,6 +118,7 @@ export function wantsMedia (kind, item) {
  * what is looked up ask about these.
  */
 export function askable (kind, item) {
+  if (validPick(kind, item?.pick)) return true // the pick is the question: a nameless show can be picked
   if (!item || !(kind === 'album' ? titleKey(item.title) : mediaParts(item.title).main)) return false
   if (kind === 'movie') return true
   if (kind === 'show') return item.title !== UNKNOWN_SHOW
@@ -132,6 +142,14 @@ export function searchUrl (kind, { title, artist }) {
 export const cinemetaUrl = (kind, { title }) => 'https://v3-cinemeta.strem.io/catalog/' + (kind === 'show' ? 'series' : 'movie') + '/top/search=' + encodeURIComponent(askTitle(title)) + '.json'
 /** TVmaze's search for a show: its title only. */
 export const tvmazeUrl = ({ title }) => 'https://api.tvmaze.com/search/shows?' + query({ q: askTitle(title) })
+// a picked work, by the site's own id and nothing else (the id is checked again here)
+const bad = () => { throw new Error('not an id') }
+/** Cinemeta's page of one film or show: its IMDb id. */
+export const cinemetaMetaUrl = (kind, id) => /^tt\d{7,10}$/.test(id) ? 'https://v3-cinemeta.strem.io/meta/' + (kind === 'show' ? 'series' : 'movie') + '/' + id + '.json' : bad()
+/** TVmaze's page of one show: its number. */
+export const tvmazeShowUrl = id => /^\d{1,9}$/.test(String(id)) ? 'https://api.tvmaze.com/shows/' + id : bad()
+/** Apple's page of one album: its collection id. */
+export const appleLookupUrl = id => /^\d{1,12}$/.test(String(id)) ? 'https://itunes.apple.com/lookup?' + query({ id, entity: 'album' }) : bad()
 
 // Apple's picture of an item, at its own image host only, asked at a size worth a tile.
 const ART = /^https:\/\/is[1-5]-ssl\.mzstatic\.com\/image\/thumb\/[A-Za-z0-9._\-/]{1,400}\/\d{2,4}x\d{2,4}bb\.(?:jpg|png|webp)$/
@@ -151,6 +169,18 @@ const POSTER = /^https:\/\/images\.metahub\.space\/poster\/(?:small|medium|large
 export function posterUrl (u) {
   const m = typeof u === 'string' && POSTER.exec(u)
   return m ? `https://images.metahub.space/poster/medium/${m[1]}/img` : undefined
+}
+// Open Library's cover of a work, at its own host (bookinfo.js coverUrl)
+const OL_COVER = /^https:\/\/covers\.openlibrary\.org\/b\/id\/\d{1,12}-[SM]\.jpg\?default=false$/
+/**
+ * A picture the picker may draw while its sheet is open (never stored): an address one of the checks above gives
+ * back as it is, of a host a lookup already uses; undefined for anything else.
+ */
+export function candPicture (u) {
+  if (typeof u !== 'string') return undefined
+  if (posterUrl(u) === u || tvmazeArtUrl(u) === u || OL_COVER.test(u)) return u
+  // Apple's, in any of its sizes (the picker asks for a small one)
+  return artUrl(u) && ART.test(u) ? u : undefined
 }
 // <script> and <style> with what they hold, to their end tag or, unclosed, to the end; in one pass, so a stranger's
 // text of many openings costs no more than its length
@@ -214,30 +244,59 @@ function pickNamed (list, { title, year }, { name, yr, id }) {
   return yr(c[0]) === year || new Set(named.map(id)).size === 1 ? c[0] : null
 }
 
-/** The film or show in Cinemeta's answer, or null. kind: 'movie' | 'show'. */
-export function pickCinemeta (json, q, kind) {
-  const type = kind === 'show' ? 'series' : 'movie'
-  const metas = (Array.isArray(json?.metas) ? json.metas : []).filter(m => m && typeof m === 'object' && m.type === type && typeof m.name === 'string' && typeof m.id === 'string' && /^tt\d{7,10}$/.test(m.id))
-  const m = pickNamed(metas, q, { name: m => m.name, yr: m => releaseYear(m.releaseInfo), id: m => m.id })
-  if (!m) return null
+// Cinemeta's films or shows of an answer that are what they say: the type asked for, a name, an IMDb id
+const isMeta = (m, type) => m && typeof m === 'object' && m.type === type && typeof m.name === 'string' && typeof m.id === 'string' && /^tt\d{7,10}$/.test(m.id)
+const cinemetaType = kind => kind === 'show' ? 'series' : 'movie'
+const metaYear = m => releaseYear(m.releaseInfo) || releaseYear(typeof m.year === 'number' ? String(m.year) : m.year)
+const genresOf = v => text((Array.isArray(v) ? v : []).filter(x => typeof x === 'string').slice(0, 3).join(', '), MEDIA_LIMITS.genre)
+// What a record keeps of one of Cinemeta's: its name, year and poster; full: its page, with a summary and genres too
+function cinemetaRecord (m, full) {
   const out = { title: text(m.name, MEDIA_LIMITS.text) }
-  const y = releaseYear(m.releaseInfo); if (y) out.year = y
+  const y = metaYear(m); if (y) out.year = y
+  if (full) {
+    const g = genresOf(m.genre || m.genres); if (g) out.genre = g
+    const sum = plainSummary(m.description); if (sum) out.summary = sum
+  }
   const p = posterUrl(m.poster); if (p) out.poster = p
   return out
 }
+function matchCinemeta (json, q, kind) {
+  const metas = (Array.isArray(json?.metas) ? json.metas : []).filter(m => isMeta(m, cinemetaType(kind)))
+  return pickNamed(metas, q, { name: m => m.name, yr: m => releaseYear(m.releaseInfo), id: m => m.id })
+}
+/** The film or show in Cinemeta's answer, or null. kind: 'movie' | 'show'. */
+export function pickCinemeta (json, q, kind) {
+  const m = matchCinemeta(json, q, kind)
+  return m && cinemetaRecord(m, false)
+}
+/** Cinemeta's page of one film or show (cinemetaMetaUrl): its record, with summary and genres, or null when it is not that one. */
+export function readCinemetaMeta (json, kind, id) {
+  const m = json?.meta
+  return isMeta(m, cinemetaType(kind)) && m.id === id ? cinemetaRecord(m, true) : null
+}
 
-/** The show in TVmaze's answer, or null: its name, the year it began, genres, summary and poster. */
-export function pickTvmaze (json, q) {
-  const shows = (Array.isArray(json) ? json : []).map(x => x && typeof x === 'object' ? x.show : null)
-    .filter(s => s && typeof s === 'object' && typeof s.name === 'string' && Number.isSafeInteger(s.id))
-  const s = pickNamed(shows, q, { name: s => s.name, yr: s => yearOf(s.premiered), id: s => s.id })
-  if (!s) return null
+const isShow = s => s && typeof s === 'object' && typeof s.name === 'string' && Number.isSafeInteger(s.id) && s.id > 0
+// What a record keeps of a TVmaze show: its name, the year it began, genres, summary and poster
+function tvmazeRecord (s) {
   const out = { title: text(s.name, MEDIA_LIMITS.text) }
   const y = yearOf(s.premiered); if (y) out.year = y
-  const g = text((Array.isArray(s.genres) ? s.genres : []).filter(x => typeof x === 'string').slice(0, 3).join(', '), MEDIA_LIMITS.genre); if (g) out.genre = g
+  const g = genresOf(s.genres); if (g) out.genre = g
   const sum = plainSummary(s.summary); if (sum) out.summary = sum
   const a = tvmazeArtUrl(s.image?.medium) || tvmazeArtUrl(s.image?.original); if (a) out.art = a
   return out
+}
+function matchTvmaze (json, q) {
+  const shows = (Array.isArray(json) ? json : []).map(x => x && typeof x === 'object' ? x.show : null).filter(isShow)
+  return pickNamed(shows, q, { name: s => s.name, yr: s => yearOf(s.premiered), id: s => s.id })
+}
+/** The show in TVmaze's answer, or null: its name, the year it began, genres, summary and poster. */
+export function pickTvmaze (json, q) {
+  const s = matchTvmaze(json, q)
+  return s && tvmazeRecord(s)
+}
+/** TVmaze's page of one show (tvmazeShowUrl): its record, or null when it is not that one. */
+export function readTvmazeShow (json, id) {
+  return isShow(json) && json.id === +id ? tvmazeRecord(json) : null
 }
 
 const SINGLE = /\s+-\s+(?:Single|EP)$/i
@@ -253,13 +312,24 @@ export function sameRecording (found, title) {
   return slug(bare) === slug(title) ? 'edition' : null
 }
 /** The album in Apple's answer, or null: the same title by the same artist. tracks: how many the item has. */
-export function pickAlbum (json, { title, artist, year, tracks }) {
+export function pickAlbum (json, q) {
+  const r = matchAlbum(json, q)
+  return r && hit(r, albumName(r))
+}
+const albumName = r => String(r.collectionName ?? '').replace(SINGLE, '')
+const isAlbum = r => r.wrapperType === 'collection' && r.collectionType === 'Album' && typeof r.collectionName === 'string' && Number.isSafeInteger(r.collectionId) && r.collectionId > 0
+/** Apple's page of one album (appleLookupUrl): its record, or null when the answer holds no album of that id. */
+export function readAlbum (json, id) {
+  const r = results(json).find(r => isAlbum(r) && r.collectionId === +id)
+  return r ? hit(r, albumName(r)) : null
+}
+function matchAlbum (json, { title, artist, year, tracks }) {
   const who = artistKey(artist)
   if (!who || (artist === VARIOUS && !okYear(year))) return null
   // a single or an EP is never a whole album's match; for a short item, only when no album matches
   const short = Number.isInteger(tracks) && tracks > 0 && tracks <= 6
-  const name = r => String(r.collectionName ?? '').replace(SINGLE, '')
-  const named = results(json).filter(r => r.wrapperType === 'collection' && r.collectionType === 'Album' && typeof r.collectionName === 'string' &&
+  const name = albumName
+  const named = results(json).filter(r => isAlbum(r) &&
     artistKey(r.artistName) === who && titleFit(title, name(r)) === 3 && sameRecording(name(r), title))
   const full = named.filter(r => !SINGLE.test(r.collectionName))
   let c = byYear(full.length || !short ? full : named, year, r => yearOf(r.releaseDate))
@@ -268,7 +338,62 @@ export function pickAlbum (json, { title, artist, year, tracks }) {
   if (plain.length) c = plain
   else if (!okYear(year)) return null
   if (!c.length || (!okYear(year) && new Set(c.map(r => r.collectionId)).size > 1)) return null
-  return hit(c[0], name(c[0]))
+  return c[0]
+}
+
+// The picker's lists: every answer that is what it says, checked and capped as a record's fields are, each work
+// once, at most limits.candidates. Words are plain text; a picture only at an address candPicture lets through.
+function listOf (items, one, max = MEDIA_LIMITS.candidates) {
+  const out = []; const seen = new Set()
+  for (const x of items) {
+    if (out.length >= max) break
+    const c = one(x)
+    if (!c?.title || seen.has(c.pick)) continue
+    seen.add(c.pick)
+    for (const k of Object.keys(c)) if (c[k] === undefined || c[k] === '') delete c[k]
+    out.push(c)
+  }
+  return out
+}
+/** Cinemeta's answers to a search, as the picker lists them: a name, a year, a poster. */
+export function listCinemeta (json, kind, max) {
+  const type = cinemetaType(kind)
+  return listOf((Array.isArray(json?.metas) ? json.metas : []).filter(m => isMeta(m, type)), m => ({
+    pick: (kind === 'show' ? 'show:' : 'movie:') + m.id, title: text(m.name, MEDIA_LIMITS.text), year: metaYear(m), art: candPicture(posterUrl(m.poster)), from: 'cinemeta'
+  }), max)
+}
+/** TVmaze's answers: a name, its years ("2011–2019"), its network and two genres, a poster. */
+export function listTvmaze (json, max) {
+  const shows = (Array.isArray(json) ? json : []).map(x => x && typeof x === 'object' ? x.show : null).filter(isShow)
+  return listOf(shows, s => {
+    const y = yearOf(s.premiered); const end = yearOf(s.ended)
+    const when = y ? y + (end && end !== y ? '–' + end : !end && s.status === 'Running' ? '–' : '') : undefined
+    const network = text(s.network?.name || s.webChannel?.name, 40)
+    const genres = (Array.isArray(s.genres) ? s.genres : []).filter(x => typeof x === 'string').slice(0, 2).join(', ')
+    return {
+      pick: 'show:tm' + s.id,
+      title: text(s.name, MEDIA_LIMITS.text),
+      year: y,
+      when,
+      line: text([network, genres].filter(Boolean).join(' · '), MEDIA_LIMITS.genre * 2),
+      art: candPicture(tvmazeArtUrl(s.image?.medium) || tvmazeArtUrl(s.image?.original)),
+      from: 'tvmaze'
+    }
+  }, max)
+}
+/** Apple's albums: a name, its year, its artist and how many tracks, a small cover. */
+export function listAlbums (json, max) {
+  return listOf(results(json).filter(isAlbum), r => {
+    const n = Number.isSafeInteger(r.trackCount) && r.trackCount > 0 ? r.trackCount : 0
+    return {
+      pick: 'album:' + r.collectionId,
+      title: text(r.collectionName, MEDIA_LIMITS.text),
+      year: yearOf(r.releaseDate),
+      line: text([typeof r.artistName === 'string' ? r.artistName : '', n ? n + (n === 1 ? ' track' : ' tracks') : ''].filter(Boolean).join(' · '), MEDIA_LIMITS.text),
+      art: candPicture(artUrl(r.artworkUrl100)?.replace(/\/600x600bb\.jpg$/, '/200x200bb.jpg')),
+      from: 'apple'
+    }
+  }, max)
 }
 
 /**
@@ -320,6 +445,7 @@ export function recordOf (r) {
   if (!r || typeof r !== 'object' || r.v !== 1 || !Number.isFinite(r.at) || typeof r.k !== 'string' || !r.k || r.k.length > MEDIA_LIMITS.key) return null
   if (r.miss) return { v: 1, at: r.at, k: r.k, miss: 1 }
   const out = { v: 1, at: r.at, k: r.k }
+  if (anyPick(r.id)) out.id = r.id
   if (r.part) out.part = 1
   const t = text(r.title, MEDIA_LIMITS.text); if (t) out.title = t
   if (okYear(r.year)) out.year = r.year
@@ -365,6 +491,7 @@ export function createMediaInfo ({ get, art = async () => null, store = null, en
   const last = new Map() // host -> when it was last asked
   const fails = new Map() // host -> failures in a row
   const busyUntil = new Map() // host -> when it may be asked again after a "too many requests"
+  const turns = new Map() // host -> the caller pacing now: the picker's search waits for the queue's turn, and the other way round
   let running = null; let done = 0
 
   const fresh = (key, k) => { const r = records.get(key); return !!r && r.k === k && !(now() - r.at > (r.part ? RETRY_PART : r.miss ? RETRY_MISS : Infinity)) }
@@ -373,12 +500,23 @@ export function createMediaInfo ({ get, art = async () => null, store = null, en
   const nextHost = p => p.kind === 'show' && p.t !== undefined ? CINEMETA : SEARCH_HOST[p.kind]
   // Asked again before every request: turning it off counts from that moment, not from the next item.
   const allowed = () => { if (!enabled()) throw Object.assign(new Error('turned off'), { off: true }) }
-  // each host on its own clock: an album asked between two films does not hurry Apple
+  // each host on its own clock: an album asked between two films does not hurry Apple. Two callers of one host (the
+  // queue and the picker) take turns, so they never ask within one gap; alone, a caller waits for nothing more.
   async function pace (host) {
-    const wait = (last.get(host) ?? -Infinity) + (limits.gaps?.[host] ?? limits.gapMs) - now()
-    if (wait > 0) await sleep(wait)
-    allowed()
-    last.set(host, now())
+    const before = turns.get(host)
+    let release
+    const mine = new Promise(resolve => { release = resolve })
+    turns.set(host, mine)
+    try {
+      if (before) await before
+      const wait = (last.get(host) ?? -Infinity) + (limits.gaps?.[host] ?? limits.gapMs) - now()
+      if (wait > 0) await sleep(wait)
+      allowed()
+      last.set(host, now())
+    } finally {
+      release()
+      if (turns.get(host) === mine) turns.delete(host)
+    }
   }
   async function ask (url) {
     const host = hostOf(url)
@@ -401,14 +539,17 @@ export function createMediaInfo ({ get, art = async () => null, store = null, en
     p.t = t
     let c
     try {
-      c = pickCinemeta(await ask(cinemetaUrl('show', p.q)), { title: p.q.title, year: okYear(p.q.year) ? p.q.year : t?.year }, 'show')
+      const m = matchCinemeta(await ask(cinemetaUrl('show', p.q)), { title: p.q.title, year: okYear(p.q.year) ? p.q.year : t?.year }, 'show')
+      c = m && { ...cinemetaRecord(m, false), id: m.id }
     } catch (err) {
       if (err.off || err.busy || !t) throw err
       return { ...t, from: 'tvmaze', part: 1 }
     }
-    if (!t) return c && { ...c, from: 'cinemeta' }
+    if (!t) return c && { ...c, from: 'cinemeta', id: 'show:' + c.id }
     return c?.poster ? { ...t, poster: c.poster, from: 'tvmaze,cinemeta' } : { ...t, from: 'tvmaze' }
   }
+  // a show's search answer with its id kept (TVmaze's words keep theirs: "show:tm…")
+  const showMatch = (json, q) => { const s = matchTvmaze(json, q); return s && { ...tvmazeRecord(s), id: 'show:tm' + s.id } }
   async function picture (rec, p) {
     if (!rec.art || !p.bare) return rec
     allowed()
@@ -422,15 +563,30 @@ export function createMediaInfo ({ get, art = async () => null, store = null, en
     if (p.kind !== 'show' || rest.poster) return rest
     const { v, at, k } = rest
     const t = { ...rest }; delete t.v; delete t.at; delete t.k; delete t.from
-    return { v, at, k, ...await showPoster(t, p) }
+    // a picked show's poster is asked for by the name it was picked under
+    return { v, at, k, ...await showPoster(t, p.pick ? { ...p, q: { title: t.title, year: t.year } } : p) }
   }
   async function find (p) {
     const { kind, q } = p
-    if (kind === 'album') { const f = pickAlbum(await ask(searchUrl(kind, q)), q); return f && { ...f, from: 'apple' } }
-    if (kind === 'movie') { const f = pickCinemeta(await ask(cinemetaUrl(kind, q)), q, kind); return f && { ...f, from: 'cinemeta' } }
-    const t = p.t !== undefined ? p.t : pickTvmaze(await ask(tvmazeUrl(q)), q)
+    if (p.pick) return picked(p)
+    if (kind === 'album') { const r = matchAlbum(await ask(searchUrl(kind, q)), q); return r && { ...hit(r, albumName(r)), from: 'apple', id: 'album:' + r.collectionId } }
+    if (kind === 'movie') { const m = matchCinemeta(await ask(cinemetaUrl(kind, q)), q, kind); return m && { ...cinemetaRecord(m, false), from: 'cinemeta', id: 'movie:' + m.id } }
+    const t = p.t !== undefined ? p.t : showMatch(await ask(tvmazeUrl(q)), q)
     if (t?.art) return { ...t, from: 'tvmaze' }
     return showPoster(t, p)
+  }
+  // The work the user picked, by its id alone; null when the site no longer knows it (a miss under the pick's question).
+  async function picked (p) {
+    const id = pickId(p.pick)
+    const stamp = (f, from) => f && { ...f, from, id: p.pick }
+    if (p.kind === 'album') return stamp(readAlbum(await ask(appleLookupUrl(id)), id), 'apple')
+    if (p.pick.startsWith('show:tm')) {
+      const t = readTvmazeShow(await ask(tvmazeShowUrl(id)), id)
+      if (!t || t.art) return stamp(t, 'tvmaze')
+      // TVmaze has no picture of it: Cinemeta's poster, asked for by the picked show's own name
+      return { ...await showPoster(t, { ...p, q: { title: t.title, year: t.year } }), id: p.pick }
+    }
+    return stamp(readCinemetaMeta(await ask(cinemetaMetaUrl(p.kind, id)), p.kind, id), 'cinemeta')
   }
   // was: what is known already. Only its picture failed: ask for that alone. Nobody knows it now: what was
   // found before for the same question stays (a site's bad day must not wipe a good record).
@@ -516,6 +672,7 @@ export function createMediaInfo ({ get, art = async () => null, store = null, en
     // its user chose what is looked up.
     const bare = kind !== 'album' || !it.th || it.th === lookedPicture(it.info) || it.use === 'looked'
     const p = { kind, id: it.id, k: askKey(kind, it), q: { title: it.title, artist: it.artist, year: it.year, tracks: it.tracks?.length }, bare }
+    if (validPick(kind, it.pick)) p.pick = it.pick // asked for by its id, never by its name
     if (force) p.force = true
     return p
   }
@@ -545,7 +702,44 @@ export function createMediaInfo ({ get, art = async () => null, store = null, en
     return running
   }
 
+  // One search of the picker at one site: its answers, or why there are none. Through ask(): the host's clock, its
+  // failures and its wait after a "too many requests" hold as for the queue.
+  async function search (url, read, site, retry) {
+    const host = hostOf(url)
+    if (retry) fails.delete(host) // never the wait after a "too many requests"
+    try {
+      return { list: read(await ask(url)), site }
+    } catch (err) {
+      if (err.off) return { list: [], site, error: 'off' }
+      if (err.down) return { list: [], site, error: 'down' }
+      if (err.busy) {
+        if (err.fresh) busyUntil.set(host, now() + limits.busyMs)
+        return { list: [], site, error: 'busy', until: busyUntil.get(host) }
+      }
+      fails.set(host, (fails.get(host) || 0) + 1)
+      return { list: [], site, error: 'failed' }
+    }
+  }
+
   return {
+    /**
+     * The picker's answers for what the user typed (matchpick.js cleanQuery): q.title, and an album's q.artist. Only
+     * that is sent, never the year (it sorts the answers here). A film asks Cinemeta, an album Apple, a show TVmaze
+     * and, when TVmaze knows none or site is 'cinemeta', Cinemeta. Not counted in the visit's lookups.
+     * retry: the host's failures of this visit are forgotten first (a press of "try again").
+     * -> { list, site, error?: 'off' | 'down' | 'busy' | 'failed', until? }
+     */
+    async candidates (kind, q, { site, retry = false } = {}) {
+      const max = limits.candidates || MEDIA_LIMITS.candidates
+      const ask = { title: q?.title, artist: q?.artist }
+      if (!enabled()) return { list: [], site: kind === 'album' ? 'apple' : kind === 'show' && site !== 'cinemeta' ? 'tvmaze' : 'cinemeta', error: 'off' }
+      if (kind === 'album') return search(searchUrl('album', ask), j => listAlbums(j, max), 'apple', retry)
+      if (kind === 'show' && site !== 'cinemeta') {
+        const t = await search(tvmazeUrl(ask), j => listTvmaze(j, max), 'tvmaze', retry)
+        if (t.error || t.list.length) return t
+      }
+      return search(cinemetaUrl(kind, ask), j => listCinemeta(j, kind, max), 'cinemeta', retry)
+    },
     /** Read what is stored. Records that are not ours are ignored. */
     async load () {
       try {
@@ -589,7 +783,9 @@ export function createMediaInfo ({ get, art = async () => null, store = null, en
       for (const it of items || []) {
         if (!askable(kind, it)) continue
         const key = kind + ':' + it.id
-        if (forcedKey(key) || front.some(([k]) => k === key)) continue
+        // already asked for again, the same question (a pick made since asks anew)
+        const was = pending.get(key) || asking.get(key)
+        if ((was?.force && was.k === askKey(kind, it)) || front.some(([k]) => k === key)) continue
         if (front.length >= limit) { left++; continue }
         tried.delete(key + '|' + askKey(kind, it))
         front.push([key, entryOf(kind, it, true)])
