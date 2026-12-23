@@ -42,8 +42,9 @@ function fakeNet ({ dropAnswers = false, noChannel = false, neverOpen = false } 
       readyState: 'connecting',
       addEventListener: (t, f) => (ls[t] ||= []).push(f),
       emit: (t, ev) => { for (const f of ls[t] || []) f(ev) },
-      send: s => { if (d.readyState !== 'open') throw new Error('not open'); queueMicrotask(() => d.peer?.emit('message', { data: s })) },
-      close: () => { if (d.readyState === 'closed') return; d.readyState = 'closed'; d.emit('close'); d.peer?.close() }
+      send: s => { if (d.readyState !== 'open') throw new Error('not open'); if (!net.mute) queueMicrotask(() => d.peer?.emit('message', { data: s })) },
+      // muted: the link went quiet, and a close does not reach the other end either
+      close: () => { if (d.readyState === 'closed') return; d.readyState = 'closed'; d.emit('close'); if (!net.mute) d.peer?.close() }
     }
     return d
   }
@@ -71,7 +72,8 @@ function fakeNet ({ dropAnswers = false, noChannel = false, neverOpen = false } 
 
     close () { this.dc?.close(); this.closed = true }
   }
-  return { WS, RTC }
+  const net = { WS, RTC, mute: false }
+  return net
 }
 
 const T = ['wss://t']
@@ -223,7 +225,7 @@ describe('a remote and the page', () => {
   it('end a silent connection on both sides', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
     try {
-      const { host, ev, connect } = await setup()
+      const { host, ev, connect, net } = await setup()
       const closed = vi.fn()
       const p = connect({ onClose: closed })
       await vi.advanceTimersByTimeAsync(10)
@@ -232,9 +234,13 @@ describe('a remote and the page', () => {
       await vi.advanceTimersByTimeAsync(QUIET_MS * 3)
       expect(closed).not.toHaveBeenCalled()
       expect(ev.end).toHaveLength(0)
-      host.stop()
-      await vi.advanceTimersByTimeAsync(PING_MS)
+      // then nothing gets through, and neither end is told: each finds the silence itself
+      net.mute = true
+      await vi.advanceTimersByTimeAsync(QUIET_MS + PING_MS)
       expect(closed).toHaveBeenCalledTimes(1)
+      expect(ev.end).toHaveLength(1)
+      expect(host.sessions()).toHaveLength(0)
+      host.stop()
     } finally { vi.useRealTimers() }
   })
 

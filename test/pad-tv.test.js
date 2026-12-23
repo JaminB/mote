@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { padAction, padMayPress, padMayType, padMaySubmit, opensLink, padBack, navDepth, stampNav, fieldKind, nextVolume, seekTarget, playState, stateChanged, padLine, ago, PAD_TEXT, REFUSED_VIEWS } from '../js/pad-tv.js'
+import { padAction, padMayPress, padMayType, padMaySubmit, opensLink, padBack, navDepth, stampNav, fieldKind, nextVolume, seekTarget, playState, stateChanged, padLine, ago, PAD_TEXT } from '../js/pad-tv.js'
 import { checkPlay } from '../js/pad-wire.js'
 import { newRoom, newPad, pairLink } from '../js/pad-pair.js'
 
@@ -48,7 +48,12 @@ describe('padAction', () => {
 
 describe('what a remote may not do', () => {
   it('refuses settings, the backup page, dangerous and marked controls', () => {
-    for (const view of REFUSED_VIEWS) expect(padMayPress({ view })).toBe(false)
+    // written out, not read from REFUSED_VIEWS: dropping one there must fail here
+    for (const view of ['plugins', 'bridge', 'backup']) {
+      expect(padMayPress({ view })).toBe(false)
+      expect(padMayPress({ view, link: true })).toBe(false)
+      expect(padMayType({ view, kind: 'text' })).toBe(false)
+    }
     expect(padMayPress({ view: 'movies', danger: true })).toBe(false)
     expect(padMayPress({ view: 'bridges', padNo: true })).toBe(false)
     expect(padMayPress({ view: 'movies' })).toBe(true)
@@ -169,7 +174,7 @@ describe('a remote\'s Enter', () => {
     expect(padMaySubmit({ view: 'home', kind: 'search', value: v, search: true })).toBe(true)
   })
   it('goes only where typing may: never in settings, the backup page, a data-pad="no" or a secret field', () => {
-    for (const view of REFUSED_VIEWS) expect(padMaySubmit({ view, kind: 'text', value: '64' })).toBe(false)
+    for (const view of ['plugins', 'bridge', 'backup']) expect(padMaySubmit({ view, kind: 'text', value: '64' })).toBe(false)
     expect(padMaySubmit({ view: 'movies', kind: 'text', padNo: true, value: 'x' })).toBe(false)
     expect(padMaySubmit({ view: 'movies', kind: 'secret', value: 'x' })).toBe(false)
     expect(padMaySubmit({ view: 'movies', kind: null, value: 'x' })).toBe(false)
