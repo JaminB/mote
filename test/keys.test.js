@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { theaterTakesFocus, afterTheaterFocus, afterModalFocus, trapMove, rowToRefocus } from '../js/keys.js'
 import { keyAction, isTypingTarget, SEEK_STEP, menuOwnsKeys, menuClosesOnFocusOut } from '../js/keys.js'
+import { backdropCloses, BACKDROP } from '../js/keys.js'
 
 const k = (key, mods = {}) => ({ key, ...mods })
 
@@ -160,5 +161,41 @@ describe('an audiobook in the dock', () => {
     expect(keyAction({ key: 'Escape' }, { full: true })).toBe('dock-full')
     expect(keyAction({ key: 'Escape' }, { full: true, modal: true })).toBe('close-modal')
     expect(keyAction({ key: 'Escape' }, { full: true, theater: true })).toBe('close-theater')
+  })
+})
+
+describe('a press on the backdrop around a dialog', () => {
+  const out = (t, x = 10, y = 10) => ({ onBackdrop: true, t, x, y })
+  const inn = (t, x = 300, y = 300) => ({ onBackdrop: false, t, x, y })
+
+  it('closes on a plain press and release on the backdrop (a mouse click or a tap)', () => {
+    expect(backdropCloses({ down: out(1000), up: out(1120), pointer: true })).toBe(true)
+    expect(backdropCloses({ down: out(1000, 10, 10), up: out(1080, 16, 14), pointer: true })).toBe(true)
+  })
+  it('stays open when the press started inside the dialog and was released outside', () => {
+    expect(backdropCloses({ down: inn(1000), up: out(1100), pointer: true })).toBe(false)
+  })
+  it('stays open when the press started outside and was released inside', () => {
+    expect(backdropCloses({ down: out(1000), up: inn(1100), pointer: true })).toBe(false)
+  })
+  it('stays open after a press held down on the backdrop', () => {
+    expect(backdropCloses({ down: out(1000), up: out(1000 + BACKDROP.holdMs), pointer: true })).toBe(true)
+    expect(backdropCloses({ down: out(1000), up: out(1001 + BACKDROP.holdMs), pointer: true })).toBe(false)
+    expect(backdropCloses({ down: out(1000), up: out(4000), pointer: true })).toBe(false)
+  })
+  it('stays open after a drag across the backdrop', () => {
+    expect(backdropCloses({ down: out(1000, 10, 10), up: out(1100, 10 + BACKDROP.slopPx, 10), pointer: true })).toBe(true)
+    expect(backdropCloses({ down: out(1000, 10, 10), up: out(1100, 10 + BACKDROP.slopPx + 1, 10), pointer: true })).toBe(false)
+    expect(backdropCloses({ down: out(1000, 10, 10), up: out(1100, 200, 300), pointer: true })).toBe(false)
+  })
+  it('stays open for a pointer click whose press or release it did not see', () => {
+    expect(backdropCloses({ down: null, up: out(1100), pointer: true })).toBe(false)
+    expect(backdropCloses({ down: out(1000), up: null, pointer: true })).toBe(false)
+    expect(backdropCloses({ pointer: true })).toBe(false)
+  })
+  it('closes on a click from the keyboard or from code (Escape), whatever press came before', () => {
+    expect(backdropCloses({ down: inn(1000), up: inn(1100), pointer: false })).toBe(true)
+    expect(backdropCloses({ down: null, up: null, pointer: false })).toBe(true)
+    expect(backdropCloses()).toBe(true)
   })
 })

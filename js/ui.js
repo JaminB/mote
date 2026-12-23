@@ -1,4 +1,4 @@
-import { afterModalFocus, trapMove } from './keys.js'
+import { afterModalFocus, backdropCloses, trapMove } from './keys.js'
 // Small DOM helpers. Everything user/torrent-supplied goes through textContent (never innerHTML).
 
 export const $ = (s, r = document) => r.querySelector(s)
@@ -123,7 +123,17 @@ export function modal (...content) {
     if (to === 'theater') th.focus()
     else if (to === 'opener') opener.focus()
   }
-  m.onclick = close
+  // pointerdown/pointerup bubble here from the dialog too (only its clicks are stopped), so each says where it was
+  let down = null; let up = null
+  const at = e => e.isPrimary ? { onBackdrop: e.target === m, t: e.timeStamp, x: e.clientX, y: e.clientY } : null
+  m.onpointerdown = e => { down = at(e); up = null }
+  m.onpointerup = e => { up = at(e) }
+  m.onpointercancel = () => { down = up = null }
+  m.onclick = e => {
+    const shut = backdropCloses({ down, up, pointer: e.detail > 0 })
+    down = up = null
+    if (shut) close()
+  }
   m.hidden = false
   const first = focusables(dlg)[0]
   if (first) first.focus()
