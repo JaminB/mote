@@ -5,7 +5,7 @@ import { kindOf } from './infer.js'
 import { readTags, thumbnail, readRange, fileReader, ShortRead } from './tags.js'
 import { LIMITS, PeekLimit, meter, metered, imageType, needsPeek, wantsPeek, planTorrent, learnedFrom, createPeekQueue, holdReason, deferred, takesCover, sidecarCover, sidecarFills } from './peek.js'
 import { checkSnapshot, blocked as dlBlocked, heldFor, panelModel, actionOf } from './downloads.js'
-import { tileShape, gridShape, shapeClass, fmtLength, madeCover, wantsMadeCover } from './format.js'
+import { tileShape, gridShape, shapeClass, fmtLength, madeCover, wantsMadeCover, stripStart, stripKey, stripSel, stripMove, stripTarget, userMoved } from './format.js'
 import { $, h, icon, fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtRemaining, plural, tileTone, toast, say, modal, trapFocus, scrollEdges, revealBy, sidewaysWheel } from './ui.js'
 import { build as buildCatalog, find, findIn, defaultRef, fileOrder, deckPicture, dockPicture, UNKNOWN_SHOW } from './catalog.js'
 import { onDeck, listening, recentlyAdded, recentlyPlayed, sortItems, filterItems, neighbors, versionFor, deviceShelf } from './shelves.js'
@@ -970,13 +970,35 @@ const TAB_FADE = 56
 const tabRows = () => [$('#tabs'), $('#subnav .stabs')].filter(Boolean)
 function reveal (row, item) {
   if (!row || !item) return
+  const strip = row.matches('.stabs')
+  if (strip) noteStrip(row) // a wheel or swipe before this is still the user's
   const d = revealBy(item.getBoundingClientRect(), row.getBoundingClientRect(), TAB_FADE)
   if (d) row.scrollLeft += d
+  if (strip) STRIP.mine = row.scrollLeft
+}
+// The section's tab strip as last drawn (stripStart in format.js): which strip, its selected tab, where it
+// stood, whether the user moved it since that tab was selected. mine: where the page itself last put it, so
+// any other position at the next redraw was the user's (a swipe, the wheel, a keyboard scroll).
+const STRIP = { key: null, sel: null, left: 0, touched: false, mine: 0, restoring: false, draws: 0 }
+function noteStrip (row) {
+  if (!row) return
+  STRIP.left = row.scrollLeft
+  if (userMoved(row.scrollLeft, STRIP.mine, row.scrollWidth - row.clientWidth)) STRIP.touched = true
+}
+// no strip drawn: the next one arrives afresh (stripStart)
+function forgetStrip () {
+  Object.assign(STRIP, { key: null, sel: null, left: 0, touched: false, mine: 0 })
 }
 function markTabEdges () {
   for (const nav of tabRows()) { const e = scrollEdges(nav); nav.classList.toggle('more-l', e.left); nav.classList.toggle('more-r', e.right) }
 }
-addEventListener('resize', markTabEdges, { passive: true })
+addEventListener('resize', () => {
+  markTabEdges()
+  // a resize moves the strip by itself (a wider window clamps it, a narrower one may snap it to a tab again): where
+  // it stands now is the page's place, not the user's (a touch made before it was noted at the last redraw)
+  const row = $('#subnav .stabs')
+  if (row) STRIP.mine = STRIP.left = row.scrollLeft
+}, { passive: true })
 for (const nav of [$('#tabs'), $('#subnav')]) {
   // scroll does not bubble: caught on the way down, since #subnav's tab strip is drawn anew each time
   nav.addEventListener('scroll', markTabEdges, { passive: true, capture: true })
@@ -989,7 +1011,7 @@ for (const nav of [$('#tabs'), $('#subnav')]) {
   // press, where the row moving between mousedown and mouseup would lose the click
   nav.addEventListener('focusin', ev => {
     const row = ev.target.closest?.('#tabs, .stabs')
-    if (row && ev.target.matches('a:focus-visible')) reveal(row, ev.target)
+    if (row && !STRIP.restoring && ev.target.matches('a:focus-visible')) reveal(row, ev.target)
   })
 }
 
@@ -1001,18 +1023,34 @@ function renderSubnav (links, sort) {
   if (own) links = own.links
   nav.classList.toggle('ctx', !!own)
   nav.setAttribute('aria-label', own?.label || 'In this section')
-  if (!links && !sort) { nav.hidden = true; nav.replaceChildren(); return }
+  STRIP.draws++
+  noteStrip(nav.querySelector('.stabs'))
+  if (!links && !sort) { forgetStrip(); nav.hidden = true; nav.replaceChildren(); return }
   nav.hidden = false
   // drawn again while a tab had the keyboard (a list refreshed): it keeps it
-  const had = document.activeElement?.closest?.('#subnav a')?.getAttribute('href')
+  // (by stripSel: the tab pressed in a sorted list comes back without the sort)
+  const had = stripSel(document.activeElement?.closest?.('#subnav a')?.getAttribute('href'))
   nav.replaceChildren(...[
     links?.length && h('div', { class: 'stabs' }, links.map(l => h('a', { href: l.href, title: l.title || null, 'aria-current': l.on ? 'page' : null }, l.label))),
     sort && h('select', { 'aria-label': 'Sort by', onchange: ev => { location.hash = sort.href(ev.target.value) } },
       sort.options.map(o => h('option', { value: o, selected: o === sort.value }, SORT_LABEL[o])))
   ].filter(Boolean))
-  const kept = had && [...nav.querySelectorAll('a')].find(a => a.getAttribute('href') === had)
-  kept?.focus({ preventScroll: true })
-  reveal(nav.querySelector('.stabs'), kept || nav.querySelector('[aria-current]'))
+  const row = nav.querySelector('.stabs')
+  const kept = had && [...nav.querySelectorAll('a')].find(a => stripSel(a.getAttribute('href')) === had)
+  if (row) {
+    // where the old strip stood, unless this is another strip or another tab was selected (stripStart)
+    const now = { key: stripKey(links.map(l => l.href)), sel: stripSel(links.find(l => l.on)?.href) }
+    const plan = stripStart(STRIP, now)
+    row.scrollLeft = plan.left
+    Object.assign(STRIP, now, { touched: plan.touched })
+    // the focus comes back without the page or the strip jumping (focusin would bring it clear of the fade)
+    if (kept) { STRIP.restoring = true; kept.focus({ preventScroll: true }); STRIP.restoring = false }
+    // a new selection is what comes into sight; otherwise the tab with the keyboard, if it is out of sight
+    const item = stripTarget(plan, kept, row.querySelector('[aria-current]'))
+    const d = item ? stripMove(plan, item.getBoundingClientRect(), row.getBoundingClientRect(), TAB_FADE) : 0
+    if (d) row.scrollLeft += d
+    STRIP.mine = STRIP.left = row.scrollLeft
+  } else { forgetStrip(); kept?.focus({ preventScroll: true }) }
   markTabEdges()
 }
 
@@ -1117,7 +1155,9 @@ function showSection (r, { quiet = false } = {}) {
     gc()
   }
   renderTabs(r)
-  renderSubnav(null)
+  // the strip is not cleared first: the view draws it again (listNav, filesNav, seasons) while the tab that had
+  // the keyboard is still there to find; a view without one clears it below
+  const draws = STRIP.draws
   if (document.activeElement !== qInput) qInput.value = '' // left the search: the field no longer describes the screen
   const items = lib.all()
   const c = cat()
@@ -1137,6 +1177,7 @@ function showSection (r, { quiet = false } = {}) {
     case 'disk': kids = diskView(); break
     default: kids = homeView(c, items)
   }
+  if (STRIP.draws === draws) renderSubnav(null)
   view.replaceChildren(...kids.filter(Boolean))
   watchTiles()
   const pivot = pivotOf(r)

@@ -110,11 +110,79 @@ export function scrollEdges ({ scrollLeft = 0, clientWidth = 0, scrollWidth = 0 
  * An item that is not clear comes in by its start, set just inside the left fade: the row snaps to a
  * tab's start (scroll-snap-align with scroll-padding of the fade's width, style.css), and any other
  * place would be snapped away again. The browser clamps the result at either end, where no fade is drawn.
+ * An item wider than the room between the fades comes in by its start at the row's own edge instead, so a
+ * long tab that fits in the row is shown whole. Missing or broken rectangles move nothing.
  */
 export function revealBy (item, box, fade = 0) {
+  if (!rectOk(item) || !rectOk(box)) return 0
   const lo = box.left + fade
   const hi = box.right - fade
-  return item.left >= lo && item.right <= hi ? 0 : item.left - lo
+  if (item.left >= lo && item.right <= hi) return 0
+  if (item.right - item.left <= hi - lo) return item.left - lo
+  return item.left >= box.left && item.right <= box.right ? 0 : item.left - box.left
+}
+const rectOk = r => !!r && Number.isFinite(r.left) && Number.isFinite(r.right) && r.right >= r.left
+
+/**
+ * Is an item ({ left, right } on screen) out of sight in a row's box: no part of it clear of the edge fades
+ * (fade px at each side; under a fade it is faded out)? Broken rectangles say no.
+ */
+export function outOfSight (item, box, fade = 0) {
+  if (!rectOk(item) || !rectOk(box)) return false
+  return item.right <= box.left + fade || item.left >= box.right - fade
+}
+
+/**
+ * A section's tab strip is drawn anew on every redraw (once a second while lookups run), so it would start at
+ * the far left each time. was: how the last one stood, { key, sel, left, touched } (key: which strip, its
+ * first tab's address without the query; sel: its selected tab's address; left: its scrollLeft; touched: the
+ * user moved it since its selected tab last changed), or nothing. now: { key, sel } of the new one.
+ * Returns where the new one starts (left), whether its selected tab changed (then it is brought into sight)
+ * and whether the user's own scrolling still holds (touched). Another strip starts afresh.
+ */
+export function stripStart (was, now) {
+  if (!was || was.key == null || was.key !== now?.key) return { left: 0, changed: true, touched: false }
+  const changed = was.sel !== now.sel
+  const left = Number.isFinite(was.left) && was.left > 0 ? was.left : 0
+  return { left, changed, touched: !changed && !!was.touched }
+}
+/** The key stripStart compares: the first tab's address without its query (one strip's tabs share it). */
+export const stripKey = hrefs => hrefs?.length ? String(hrefs[0]).split('?')[0] : null
+/** The selected tab as stripStart compares it: its address without the sort, which every tab carries, so a
+ * new sort is no new tab. */
+export function stripSel (href) {
+  if (href == null) return null
+  const [path, q] = String(href).split('?')
+  const rest = (q || '').split('&').filter(p => p && !p.startsWith('sort='))
+  return rest.length ? path + '?' + rest.join('&') : path
+}
+
+/**
+ * Did the user move the strip? left: where it stands now; mine: where the page last put it; max: the furthest
+ * it can go (scrollWidth - clientWidth). Not when the browser only pulled it back to a nearer end (a wider
+ * window): that is the page's own position, clamped. A pixel of slack, since zoom makes them fractional.
+ */
+export function userMoved (left, mine, max) {
+  if (!Number.isFinite(left) || !Number.isFinite(mine) || Math.abs(left - mine) <= 1) return false
+  return !(Number.isFinite(max) && mine > max && Math.abs(left - Math.max(0, max)) <= 1)
+}
+
+/**
+ * Then how far to move it (revealBy's sign). item: the newly selected tab when the selection changed (it is
+ * always brought clear of the fades), else the one with the keyboard or the selected one. Nothing moves a strip
+ * the user moved, wherever that tab is: they may be reading the other tabs, and a redraw comes every second.
+ * An untouched one moves when no part of that tab is clear of the fades (outOfSight).
+ */
+export function stripMove (plan, item, box, fade = 0) {
+  if (plan.changed) return revealBy(item, box, fade)
+  if (plan.touched || !outOfSight(item, box, fade)) return 0
+  return revealBy(item, box, fade)
+}
+
+/** Which tab stripMove measures: the selected one after a change of selection (even with the keyboard on
+ * another), else the one with the keyboard, else the selected one. Either may be missing. */
+export function stripTarget (plan, focused, selected) {
+  return (plan?.changed ? selected || focused : focused || selected) || null
 }
 
 /**

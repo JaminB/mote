@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { madeCover, wantsMadeCover, fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtLength, fmtRemaining, plural, tileHue, tileTone, scrollEdges, revealBy, sidewaysWheel, tileShape, gridShape, shapeClass } from '../js/format.js'
+import { madeCover, wantsMadeCover, fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtLength, fmtRemaining, plural, tileHue, tileTone, scrollEdges, revealBy, outOfSight, stripStart, stripKey, stripSel, userMoved, stripMove, stripTarget, sidewaysWheel, tileShape, gridShape, shapeClass } from '../js/format.js'
 
 describe('tile shapes', () => {
   it('films and shows are posters, music and books squares, the rest wide', () => {
@@ -132,14 +132,182 @@ describe('revealBy: bring a tab into sight clear of the edge fades', () => {
     expect(revealBy({ left: 71, right: 120 }, box, 56)).toBe(-1)
     expect(revealBy({ left: -120, right: -40 }, box, 56)).toBe(-192)
   })
-  it('a tab wider than the room between the fades comes in by its start', () => {
-    expect(revealBy({ left: 200, right: 400 }, box, 56)).toBe(128)
-    expect(revealBy({ left: -100, right: 100 }, box, 56)).toBe(-172)
+  it('a tab wider than the room between the fades comes in by its start at the row\'s own edge, shown whole', () => {
+    expect(revealBy({ left: 200, right: 400 }, box, 56)).toBe(184)
+    expect(revealBy({ left: -100, right: 100 }, box, 56)).toBe(-116)
+    expect(revealBy({ left: 300, right: 500 }, box, 56)).toBe(284)
+  })
+  it('a wide tab already whole inside the row stays where it is, under a fade or not', () => {
+    expect(revealBy({ left: 16, right: 216 }, box, 56)).toBe(0)
+    expect(revealBy({ left: 100, right: 304 }, box, 56)).toBe(0)
+  })
+  it('a tab wider than the row itself comes in by its start', () => {
+    expect(revealBy({ left: 100, right: 500 }, box, 56)).toBe(84)
+    expect(revealBy({ left: 0, right: 320 }, box, 56)).toBe(-16)
+  })
+  it('missing or broken rectangles move nothing', () => {
+    expect(revealBy({}, box)).toBe(0)
+    expect(revealBy({}, box, 56)).toBe(0)
+    expect(revealBy(null, box, 56)).toBe(0)
+    expect(revealBy({ left: 10, right: 60 }, {}, 56)).toBe(0)
+    expect(revealBy({ left: 10, right: 60 }, undefined, 56)).toBe(0)
+    expect(revealBy({ left: NaN, right: 60 }, box, 56)).toBe(0)
+    expect(revealBy({ left: 10, right: Infinity }, box, 56)).toBe(0)
+    expect(revealBy({ left: '10', right: '60' }, box, 56)).toBe(0)
+    expect(revealBy({ left: 60, right: 10 }, box, 56)).toBe(0)
   })
   it('without fades only the row\'s own edges count', () => {
     expect(revealBy({ left: 16, right: 304 }, box)).toBe(0)
     expect(revealBy({ left: 250, right: 310 }, box)).toBe(234)
     expect(revealBy({ left: 10, right: 60 }, box)).toBe(-6)
+  })
+})
+
+describe('outOfSight: a tab wholly outside the row', () => {
+  const box = { left: 16, right: 304 }
+  it('says yes only when no part of it is inside', () => {
+    expect(outOfSight({ left: 320, right: 380 }, box)).toBe(true)
+    expect(outOfSight({ left: 304, right: 380 }, box)).toBe(true) // touching the edge shows nothing
+    expect(outOfSight({ left: -60, right: 16 }, box)).toBe(true)
+    expect(outOfSight({ left: 280, right: 340 }, box)).toBe(false) // partly in sight
+    expect(outOfSight({ left: 0, right: 40 }, box)).toBe(false)
+    expect(outOfSight({ left: 80, right: 150 }, box)).toBe(false)
+    expect(outOfSight({ left: 0, right: 400 }, box)).toBe(false)
+  })
+  it('broken rectangles say no', () => {
+    expect(outOfSight({}, box)).toBe(false)
+    expect(outOfSight(undefined, box)).toBe(false)
+    expect(outOfSight({ left: 400, right: 500 }, {})).toBe(false)
+  })
+  it('with fades, a tab whose only part in the row is under a fade is out of sight too', () => {
+    expect(outOfSight({ left: 284, right: 330 }, box, 56)).toBe(true) // its 20 px in sight are faded out
+    expect(outOfSight({ left: 248, right: 300 }, box, 56)).toBe(true)
+    expect(outOfSight({ left: 247, right: 300 }, box, 56)).toBe(false) // a pixel clear of the fade
+    expect(outOfSight({ left: -20, right: 72 }, box, 56)).toBe(true)
+    expect(outOfSight({ left: -20, right: 73 }, box, 56)).toBe(false)
+    expect(outOfSight({ left: 280, right: 340 }, box)).toBe(false)
+  })
+})
+
+describe('stripKey: which strip a row of tabs is', () => {
+  it('is the first tab\'s address without its query', () => {
+    expect(stripKey(['#/movies', '#/movies?f=nf'])).toBe('#/movies')
+    expect(stripKey(['#/movies?sort=year', '#/movies?f=nf&sort=year'])).toBe('#/movies')
+    expect(stripKey(['#/shows/sh-1/1', '#/shows/sh-1/2'])).toBe('#/shows/sh-1/1')
+    expect(stripKey(['#/x/io.test.a/t', '#/x/io.test.b/t'])).toBe('#/x/io.test.a/t')
+  })
+  it('none without tabs', () => {
+    expect(stripKey([])).toBe(null)
+    expect(stripKey(undefined)).toBe(null)
+  })
+})
+
+describe('stripSel: the selected tab, whatever the sort', () => {
+  it('drops only the sort', () => {
+    expect(stripSel('#/movies?f=nf&sort=year')).toBe('#/movies?f=nf')
+    expect(stripSel('#/movies?sort=year&f=nf')).toBe('#/movies?f=nf')
+    expect(stripSel('#/movies?sort=year')).toBe('#/movies')
+    expect(stripSel('#/movies')).toBe('#/movies')
+    expect(stripSel('#/movies?f=look')).toBe('#/movies?f=look')
+    expect(stripSel('#/movies?f=nf&sort=year')).toBe(stripSel('#/movies?f=nf'))
+    expect(stripSel('#/movies?f=nf')).not.toBe(stripSel('#/movies?f=look'))
+  })
+  it('none without a selected tab', () => {
+    expect(stripSel(undefined)).toBe(null)
+    expect(stripSel(null)).toBe(null)
+  })
+})
+
+describe('userMoved: the strip moved by the user, not the page or the browser', () => {
+  it('a position the page did not set is the user\'s', () => {
+    expect(userMoved(0, 196, 206)).toBe(true)
+    expect(userMoved(95, 200, 206)).toBe(true)
+    expect(userMoved(206, 0, 206)).toBe(true) // scrolled all the way to the end by hand
+  })
+  it('the page\'s own position, with a pixel of slack, is not', () => {
+    expect(userMoved(196, 196, 206)).toBe(false)
+    expect(userMoved(196.6, 196, 206)).toBe(false)
+  })
+  it('the browser pulling it back to a nearer end (a wider window) is not', () => {
+    expect(userMoved(120, 196, 120)).toBe(false)
+    expect(userMoved(0, 196, 0)).toBe(false)
+    expect(userMoved(0, 196, -3)).toBe(false)
+    expect(userMoved(60, 196, 120)).toBe(true) // moved further than the clamp
+  })
+  it('broken numbers are no movement; an unknown end counts as no clamp', () => {
+    expect(userMoved(NaN, 0, 100)).toBe(false)
+    expect(userMoved(10, undefined, 100)).toBe(false)
+    expect(userMoved(10, 50, undefined)).toBe(true)
+  })
+})
+
+describe('stripStart: a redrawn tab strip keeps where the user left it', () => {
+  const was = { key: '#/movies', sel: '#/movies?f=nf', left: 196, touched: false }
+  it('the first strip, or another one, starts at the left with its selected tab to bring into sight', () => {
+    expect(stripStart(null, { key: '#/movies', sel: '#/movies' })).toEqual({ left: 0, changed: true, touched: false })
+    expect(stripStart({ key: null, sel: null, left: 50, touched: true }, { key: '#/movies', sel: '#/movies' })).toEqual({ left: 0, changed: true, touched: false })
+    expect(stripStart({ ...was, touched: true }, { key: '#/shows', sel: '#/shows?f=nf' })).toEqual({ left: 0, changed: true, touched: false })
+    expect(stripStart(was, undefined)).toEqual({ left: 0, changed: true, touched: false })
+  })
+  it('the same strip and tab: same place, nothing changed', () => {
+    expect(stripStart(was, { key: '#/movies', sel: '#/movies?f=nf' })).toEqual({ left: 196, changed: false, touched: false })
+  })
+  it('the user moved it: that holds until another tab is selected', () => {
+    expect(stripStart({ ...was, left: 0, touched: true }, { key: '#/movies', sel: '#/movies?f=nf' })).toEqual({ left: 0, changed: false, touched: true })
+    expect(stripStart({ ...was, left: 40, touched: true }, { key: '#/movies', sel: '#/movies?f=look' })).toEqual({ left: 40, changed: true, touched: false })
+  })
+  it('no selected tab is a selection too; a broken position starts at the left', () => {
+    expect(stripStart({ ...was, sel: null }, { key: '#/movies', sel: null })).toEqual({ left: 196, changed: false, touched: false })
+    expect(stripStart(was, { key: '#/movies', sel: null }).changed).toBe(true)
+    expect(stripStart({ ...was, left: NaN }, { key: '#/movies', sel: '#/movies?f=nf' }).left).toBe(0)
+    expect(stripStart({ ...was, left: -5 }, { key: '#/movies', sel: '#/movies?f=nf' }).left).toBe(0)
+    expect(stripStart({ ...was, left: undefined }, { key: '#/movies', sel: '#/movies?f=nf' }).left).toBe(0)
+  })
+})
+
+describe('stripMove: how far a redrawn strip moves', () => {
+  const box = { left: 16, right: 304 }
+  const hidden = { left: 320, right: 380 } // wholly past the right edge
+  const underFade = { left: 260, right: 300 } // in the row, but only under the right fade
+  const partly = { left: 230, right: 290 } // partly clear of the right fade
+  it('a newly selected tab is brought clear of the fades', () => {
+    expect(stripMove({ changed: true, touched: false }, underFade, box, 56)).toBe(188)
+    expect(stripMove({ changed: true, touched: false }, { left: 80, right: 150 }, box, 56)).toBe(0)
+  })
+  it('a strip the user moved stays, even with its tab wholly outside it', () => {
+    expect(stripMove({ changed: false, touched: true }, hidden, box, 56)).toBe(0)
+    expect(stripMove({ changed: false, touched: true }, { left: -80, right: -10 }, box, 56)).toBe(0)
+    expect(stripMove({ changed: false, touched: true }, underFade, box, 56)).toBe(0)
+    expect(stripMove({ changed: false, touched: true }, partly, box, 56)).toBe(0)
+  })
+  it('an untouched strip moves only when no part of its tab is clear of the fades', () => {
+    expect(stripMove({ changed: false, touched: false }, partly, box, 56)).toBe(0)
+    expect(stripMove({ changed: false, touched: false }, underFade, box, 56)).toBe(188)
+    expect(stripMove({ changed: false, touched: false }, hidden, box, 56)).toBe(248)
+    expect(stripMove({ changed: false, touched: false }, { left: -80, right: -10 }, box, 56)).toBe(-152)
+  })
+  it('broken rectangles move nothing', () => {
+    expect(stripMove({ changed: true, touched: false }, {}, box, 56)).toBe(0)
+    expect(stripMove({ changed: false, touched: false }, hidden, {}, 56)).toBe(0)
+    expect(stripMove({ changed: false, touched: false }, hidden, box)).toBe(304)
+  })
+})
+
+describe('stripTarget: which tab a redrawn strip measures', () => {
+  const focused = { id: 'focused' }
+  const selected = { id: 'selected' }
+  it('after a change of selection, the selected tab, even with the keyboard on another', () => {
+    expect(stripTarget({ changed: true }, focused, selected)).toBe(selected)
+    expect(stripTarget({ changed: true }, focused, null)).toBe(focused)
+  })
+  it('otherwise the tab with the keyboard, else the selected one', () => {
+    expect(stripTarget({ changed: false, touched: false }, focused, selected)).toBe(focused)
+    expect(stripTarget({ changed: false, touched: true }, null, selected)).toBe(selected)
+    expect(stripTarget({ changed: false }, undefined, selected)).toBe(selected)
+  })
+  it('none when neither is there', () => {
+    expect(stripTarget({ changed: true }, null, null)).toBe(null)
+    expect(stripTarget(undefined, undefined, undefined)).toBe(null)
   })
 })
 
