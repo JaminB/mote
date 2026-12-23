@@ -337,3 +337,62 @@ describe('filing: second review', () => {
     expect(build([rec('A', 'The Ember Gate IV - Glass Tide', 'Odo Brant'), rec('B', 'Glass Tide', undefined, { series: 'The Ember Gate', seriesIndex: 4 })]).books).toHaveLength(1)
   })
 })
+
+// Peeks read the first file of each folder first: most folders have one tagged file and the rest unread.
+describe('filing: one file read per folder', () => {
+  const types = fs => new Set(fs.map(f => f.m.type))
+  const firstRead = (paths, x, l = 30e6) => {
+    const seen = new Set()
+    return paths.map(p => { const d = p.slice(0, p.lastIndexOf('/')); const read = !seen.has(d); seen.add(d); return [p, { l, x: read ? x : undefined }] })
+  }
+  it('two books in one folder stay two when only the first file is tagged', () => {
+    const fs = mark(firstRead([...range(12).map(n => `Mara Vell/Glass Road ${n}.mp3`), ...range(12).map(n => `Mara Vell/Salt Road ${n}.mp3`)], { album: 'Glass Road', artist: 'Mara Vell' }), 'Mara Vell audiobooks')
+    expect(booksIn(fs)).toHaveLength(2)
+    // a titled intro tagged, numbered pieces of the same name unread: one book
+    const one = mark([['Lark/tide01_0a_intro.mp3', { x: { album: 'Lantern Tales Book 1', artist: 'Lark Penn' } }], ...range(20).map(n => `Lark/tide01_${n}.mp3`), 'Lark/tide01_93_epilogue.mp3'], 'Lark Penn audiobooks')
+    expect(booksIn(one)).toHaveLength(1)
+  })
+  it('a live show or classical movements read one at a time stay music', () => {
+    const show = 'Odo Brant - 1977-05-08 Harbor Hall'
+    expect(types(mark(firstRead(range(22).map(n => `${show}/${n}.mp3`), { album: 'Harbor Hall', artist: 'Odo Brant', dur: 570 }, 12.5e6)))).toEqual(new Set(['track']))
+    expect(types(mark(firstRead(['d1', 'd2', 'd3'].flatMap(d => range(8).map(n => `${show}/${d}/${n}.mp3`)), { album: 'Harbor Hall', artist: 'Odo Brant', dur: 540 }, 12.5e6)))).toEqual(new Set(['track']))
+    expect(types(mark(range(22).map(n => [`${show}/${n}.mp3`, { l: 12.5e6, x: { dur: 530 } }])))).toEqual(new Set(['track']))
+    expect(types(mark(range(25).map(n => [`Lena Ash - Quartets/${n}.mp3`, { l: 14e6, x: { dur: 600 } }])))).toEqual(new Set(['track']))
+    // pieces read as long as a book's
+    expect(types(mark(range(22).map(n => [`Lena Ash - Glass Tide/${n}.mp3`, { l: 14e6, x: { dur: 1800 } }])))).toEqual(new Set(['chapter']))
+  })
+  it('a volume, an anthology or a mix series is no numbered book', () => {
+    for (const dir of ['Odo Brant - Anthology Vol. 2', 'Greatest Hits (Volume 2)', 'DJ Odo - Mix Series 04 - Summer', 'Various/Club Anthems Volume 3']) {
+      expect(types(mark(range(22).map(n => [`${dir}/${n}.mp3`, { l: 14e6 }]))), dir).toEqual(new Set(['track']))
+    }
+    expect(types(mark(range(22).map(n => [`Lena Ash/The Wells 02 - The Well King/${n}.mp3`, { l: 16e6 }])))).toEqual(new Set(['chapter']))
+  })
+  it('a publisher, a ripper or a release word is no reader', () => {
+    for (const s of ['(Graphic Audio) (64kbps)', '(Blackstone Audio) (64kbps)', '(Brilliance Audio) (64kbps)', '(Tantor Media) (64kbps)', '(Ripped By Odo) (64kbps)', '(Ripped) 64k 10.20.30', '(Chaptered) 64k 10.20.30', '(Audible) 64k 10.20.30']) {
+      expect(parseBookName(`Ilsa Morrow - Copper Dawn ${s}`).narrator, s).toBeUndefined()
+    }
+  })
+  it('readers the ripper\'s form always gave are kept', () => {
+    const reads = s => parseBookName(`1999 - Copper Dawn ${s}`).narrator
+    expect(reads('(odo brant) 64k 10.20.30')).toBe('odo brant')
+    expect(reads('(OB) 64k 10.20.30')).toBe('OB')
+    expect(reads('(Odo Day) (64kbps)')).toBe('Odo Day')
+    expect(reads('(Adam Second) (64kbps)')).toBe('Adam Second')
+    expect(reads('(Lars Part) (64kbps)')).toBe('Lars Part')
+    expect(parseBookName('Copper Dawn (Odo Brant and Cast)').narrator).toBe('Odo Brant and Cast')
+    expect(parseBookName('Copper Dawn (Odo Brant & Lark Penn)').narrator).toBe('Odo Brant & Lark Penn')
+    expect(reads('(US) 64k 10.20.30')).toBeUndefined()
+  })
+  it('two books numbered alike keep apart: "1. Kings Part 1" is not "2. Kings Part 1"', () => {
+    const fs = mark([1, 2].flatMap(b => [1, 2, 3].map(n => `Lena Ash audiobooks/${b}. Kings Part ${n}.mp3`)), 'Lena Ash audiobooks')
+    expect(new Set(fs.map(f => f.m.unit)).size).toBe(2)
+    const zero = mark([1, 2].flatMap(b => [1, 2, 3].map(n => `Lena Ash audiobooks/0${b} Glass Road 0${n}.mp3`)), 'Lena Ash audiobooks')
+    expect(new Set(zero.map(f => f.m.unit)).size).toBe(2)
+    // numbered together, one book
+    const long = mark([1, 2, 3].map(n => [`Lena Ash/0${n} - The Long Night Part ${n}.mp3`, { l: 200e6 }]), 'Lena Ash')
+    expect(new Set(long.map(f => f.m.bookId)).size).toBe(1)
+  })
+  it('a single-digit title with two names after it is no series', () => {
+    expect(parseBookName('Voyage 2 - Lena Ash - Odo Brant').series).toBeUndefined()
+  })
+})
