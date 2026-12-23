@@ -91,12 +91,16 @@ const SPEC = /\s*(?:\(([^()]{1,60})\)\s*\b(\d{2,3}) ?(?:k(?:bps|bit)?)?|\b(\d{2,
 const READER_RATE = /\s*\(([^()]{1,60})\)\s*(?:[-–]\s*)?[([]\s*(\d{2,3}) ?k(?:bps|bit|b)?\s*[)\]]/i
 // Is this, in brackets beside a bit rate or a running time, a reader? Only what looks like a person's name: capitalised
 // words (min to 4; "van", "de" and initials allowed), no digit, comma or country code ("(US)"); no publisher, ripper,
-// release, edition or series word anywhere ("(Tantor Media)", "(Box Set)"), no small word inside and no article, count or
+// release, edition or series word anywhere ("(Tantor Media)") nor a publisher's or edition's whole name ("(Box Set)"), no small word inside and no article, count or
 // part word first ("(The Second Journey)", "(Part One)"; "(Odo Day)" is a name). loose, for a ripper's reader beside a
 // running time ("(odo brant) 64k 10.20.30", "(OB) …"): small letters and one word too.
 // A subtitle that looks like a name still passes: brackets alone cannot tell.
-const NOT_NAME = /\b(?:edition|version|remaster(?:ed)?|excerpts?|samples?|dramati[sz](?:ed|ation)|abridged|unabridged|unb|digital|retail|audio|media|publishing|publishers?|productions?|studios?|records|recordings?|press|ripped|rip(?:s|per)?|chaptered|audible|downpour|mono|stereo|audio ?books?|saga|series|trilogy|duology|chronicles?|cycle|tales|collection|anthology|omnibus|prologue|epilogue|intro|others|by|box|set|large|print|includes?|bonus|material|afterword|foreword|with|de ?luxe|classics|tie\W?in|house|books|library|cut|text|release|readers|narrat\w*|reads|reading|presents|gelesen|par|whispersync|along)\b/i
-const NOT_FIRST = new RegExp(`^(?:the|an?|of|and|book|vol\\.?|volume|part|pt|dis[ck]|cd|chapters?|tracks?|day|season|episode|act|scene|full|complete|original|radio|bbc|adaptation|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|last|final|inspector|detective|captain|doctor|lord|lady|king|queen|prince|princess|${NUM_WORDS})$`, 'i')
+const NOT_NAME = /\b(?:edition|version|remaster(?:ed)?|excerpts?|samples?|dramati[sz](?:ed|ation)|abridged|unabridged|unb|digital|retail|audio|media|publishing|publishers?|productions?|studios?|records|recordings?|press|ripped|rip(?:s|per)?|chaptered|audible|downpour|mono|stereo|audio ?books?|saga|series|trilogy|duology|chronicles?|cycle|tales|collection|anthology|omnibus|prologue|epilogue|intro|others|by|includes?|bonus|material|afterword|foreword|de ?luxe|classics|tie\W?in|narrat\w*|gelesen|whispersync)\b/i
+// what a publisher or an edition is called as a whole; each word alone may be a surname ("Ann House", "Ann Reading")
+const NOT_PHRASE = /^(?:box set|large print|random house|listening library|recorded books|director'?s cut|revised text|special release|young readers|read along|lu par\b.*|with\b.*|.+\s(?:reads|presents))$/i
+// a rank and one word is a character ("Inspector Morrow"); with a whole name after it, a person ("Lord Odo Brant")
+const RANK = /^(?:inspector|detective|captain|doctor|lord|lady|king|queen|prince|princess)$/i
+const NOT_FIRST = new RegExp(`^(?:the|an?|of|and|book|vol\\.?|volume|part|pt|dis[ck]|cd|chapters?|tracks?|day|season|episode|act|scene|full|complete|original|radio|bbc|adaptation|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|last|final|${NUM_WORDS})$`, 'i')
 const COUNTRY = /^(?:US|USA|UK|GB|AU|CA|NZ|EU|IE|DE|FR)$/
 // Several readers, only in the slot beside a bit rate or a running time: "(Full Cast)", "(Odo Brant and Cast)", "(Odo
 // Brant and others)", and "(Odo Brant & Ann Lee)", "(Odo Brant, Ann Lee & Cy Moor)": an ampersand, each side a person.
@@ -114,8 +118,9 @@ function castish (s, spec = false) {
 const PARTICLE = /^(?:van|von|de|der|den|du|di|da|del|della|la|le|bin|al|ten|ter)$/
 function personish (s, min = 2, loose = false) {
   const t = String(s ?? '').trim().slice(0, 60)
-  if (!t || /[\d_{}[\](),;/&]/.test(t) || NOT_NAME.test(t)) return false
+  if (!t || /[\d_{}[\](),;/&]/.test(t) || NOT_NAME.test(t) || NOT_PHRASE.test(t)) return false
   const words = t.split(/\s+/)
+  if (words.length === 2 && RANK.test(words[0])) return false
   if (words.length < (loose ? 1 : min) || words.length > 4 || PARTICLE.test(words[0]) || NOT_FIRST.test(words[0]) || words.some(w => COUNTRY.test(w))) return false
   // small words inside are no name's ("Song of the Tide", "Salt and Iron"), save a particle
   if (words.some(w => /^(?:the|an?|of|and|in|on|to|for)$/i.test(w))) return false
@@ -334,18 +339,17 @@ function bookish (files, name, dir = bookDir(files[0].p)) {
   if (enough('full')) return 'pieces'
   // Shapes of names alone that a suite, a soundtrack's cues or a live show have as often as a book: "01 - Suite Part 1"
   // (the same name once the list number is off), "01.mp3" to "26.mp3", big, more of them than an album has songs. A
-  // book only with a sign of one: three lengths and more read that average a book's pieces (BARE_LONG), else (weak,
-  // markBooks) a book beside it in the same folder above
+  // book only with a sign of its own: three lengths and more read that average a book's pieces (BARE_LONG). What the
+  // folders beside it are says nothing (an artist's folder holds a memoir or a mix as often)
   const read = times.length >= 3 && avg >= BARE_LONG
-  if (enough('key')) return read ? 'numbered' : 'numbered?'
-  if (big && files.filter(f => /^\d{1,3}$/.test(stem(f.p).trim())).length >= BARE_MIN) return read ? 'bare' : 'bare?'
+  if (read && enough('key')) return 'numbered'
+  if (read && big && files.filter(f => /^\d{1,3}$/.test(stem(f.p).trim())).length >= BARE_MIN) return 'bare'
   return null
 }
 // what main's rules of names, tags and sizes say on their own; any other reason says nothing of the folders beside it
 const PLAIN = new Set(['m4b', 'stated', 'named', 'size', 'librivox', 'chapters', 'long', 'pieces'])
 // a sign of a book beyond the shape of names: a tag or name that says so, hours stated, LibriVox's names, lengths read
 const SIGNS = new Set(['m4b', 'stated', 'named', 'librivox', 'long', 'numbered', 'bare'])
-const weakWhy = w => typeof w === 'string' && w.endsWith('?')
 
 // The folder a file's book is in: its own, the one above a "CD 2", or "Emma" for "Emma - Disc 1".
 // discs: folders that are discs by where they are (numbered siblings, see bareDiscs).
@@ -675,31 +679,17 @@ export function markBooks (files, { name = '', md = null, hash = '' } = {}) {
   for (const [dir, list] of groups) {
     let w = bookish(list, name, dir ? dir.split('/') : [])
     // part folders joined: a book when one of them is on its own, or the whole says so with a sign (a tag, the
-    // lengths read); else only as weak as a name's shape
+    // lengths read); else the joined names' shape alone, which makes none
     if (w && joined.has(dir) && !SIGNS.has(w)) {
       const kids = new Map()
       for (const f of list) { const k = bookDir(f.p, discs).join('/'); if (!kids.has(k)) kids.set(k, []); kids.get(k).push(f) }
-      if (![...kids].some(([k, fs]) => PLAIN.has(bookish(fs, name, k.split('/'))))) w = weakWhy(w) ? w : w + '?'
+      if (![...kids].some(([k, fs]) => PLAIN.has(bookish(fs, name, k.split('/'))))) w = null
     }
     why.set(dir, w)
     if (!dir) continue
     // only what main's rules call a book says something of the folders beside it
     if (PLAIN.has(w)) kinOf(above(dir)).books++
     else if (list.some(f => musicGenre(f.x?.genre))) kinOf(above(dir)).music++
-  }
-  // A book by the shape of its names alone, with no sign of its own, is one only among books in the folder above (an
-  // author's, never the torrent's root): every other folder there that is not as weak is a book by a sign that is no
-  // size (a whole file, a tag or word, hours stated, chapters, long lengths read), one of them by more than a word in
-  // its own name. An album there (no reason at all), a big mix or long piece (size only), or music says it is a
-  // musician's folder: then it stays as names, tags and sizes filed it, music.
-  const before = new Map(why)
-  const plain = new Set(['m4b', 'stated', 'librivox', 'chapters', 'long'])
-  for (const [dir, w] of before) {
-    if (!weakWhy(w)) continue
-    const up = above(dir)
-    const sibs = up ? [...before].filter(([d]) => d !== dir && (d === up || above(d) === up) && !weakWhy(before.get(d))).map(([, x]) => x) : []
-    const ok = sibs.some(x => plain.has(x)) && sibs.every(x => plain.has(x) || x === 'named') && !kin.get(up)?.music
-    why.set(dir, ok ? w.slice(0, -1) : null)
   }
   // like the folders beside it, or loose files in a folder of books (an author's stories beside the novels)
   const likeKin = (dir, list) => {

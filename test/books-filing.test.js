@@ -180,19 +180,19 @@ describe('filing: which files are one book', () => {
     const c = mark(['Alice Able', 'Bob Baker'].map(r => [`Mara Vell/Glass Tide/${r}/Glass Tide.mp3`, { l: 180e6, x: { album: 'Glass Tide', artist: 'Mara Vell' } }]), 'Mara Vell')
     expect(new Set(c.map(f => f.m.unit)).size).toBe(2)
   })
-  it('a folder of 20 and more bare-numbered big pieces is a book with a sign of one: lengths read, or a book beside it', () => {
+  it('a folder of 20 and more bare-numbered big pieces is a book only with a sign of its own: lengths read', () => {
     // three lengths read that are a book's pieces
     const read = mark(range(24).map((n, k) => [`Lena Ash/The Wells 02 - The Well King/${n}.mp3`, { l: 18e6, x: k < 3 ? { dur: 1100 } : undefined }]), 'Lena Ash')
     expect(bookOf(read, 'Well King')).toMatchObject({ type: 'chapter', book: 'The Well King', author: 'Lena Ash' })
-    // a book beside it, in the same author's folder
+    // a book beside it, in the same author's folder, says nothing of it
     const fs = mark([
       ...range(24).map(n => [`Lena Ash/The Wells 02 - The Well King/${n}.mp3`, { l: 18e6 }]),
       ...range(22).map(n => [`Lena Ash/The Wells 03 - The Well Queen/${n}.mp3`, { l: 16e6 }]),
       ['Lena Ash/The Wells 01 - The Well/The Well.m4b', { l: 300e6 }]
     ], 'Lena Ash')
-    expect(bookOf(fs, 'Well King')).toMatchObject({ type: 'chapter', book: 'The Well King', author: 'Lena Ash' })
-    expect(bookOf(fs, 'Well Queen')).toMatchObject({ type: 'chapter', book: 'The Well Queen' })
-    // with neither, the shape of its names is no sign: music, as before
+    expect(bookOf(fs, 'Well King').type).toBe('track')
+    expect(bookOf(fs, 'Well Queen').type).toBe('track')
+    // the shape of its names is no sign: music, as before
     const alone = mark([
       ...range(24).map(n => [`Lena Ash/The Wells 02 - The Well King/${n}.mp3`, { l: 18e6, x: n === '01' ? { album: 'The Well King', dur: 400 } : undefined }]),
       ...['The Girl in the Well', 'The Dry Well'].map(t => [`Lena Ash/The Wells Stories/The Wells - ${t}.mp3`, { l: 9e6 }])
@@ -503,8 +503,7 @@ describe('filing: fifth review', () => {
   const rec = (dir, title, narrator, ov = {}, n = 3) => entry(range(n).map(k => [`${dir}/${k}.mp3`, 30e6]), { n: dir + ' audiobook', ov: Object.fromEntries(range(n).map((_, i) => [i, { type: 'chapter', title, author: 'Mara Vell', ...(narrator ? { narrator } : {}), ...ov }])) })
   it('co-authors before a numbered book of a series still name it', () => {
     const fs = mark([
-      ...range(24).map(n => [`Mara Vell & Lena Ash/Salt Cycle 02 - Ash Sword/${n}.mp3`, { l: 15e6 }]),
-      ['Mara Vell & Lena Ash/Salt Cycle 01 - Salt Sword/Salt Sword.m4b', { l: 300e6 }]
+      ...range(24).map((n, k) => [`Mara Vell & Lena Ash/Salt Cycle 02 - Ash Sword/${n}.mp3`, { l: 15e6, x: k < 3 ? { dur: 1000 } : undefined }])
     ])
     expect(bookOf(fs, 'Ash Sword')).toMatchObject({ type: 'chapter', author: 'Mara Vell & Lena Ash', series: 'Salt Cycle', seriesIndex: 2 })
   })
@@ -573,15 +572,11 @@ describe('filing: a name\'s shape alone moves nothing from music to books', () =
     const read = mark(parts.map((t, i) => [`Mara Vell - Tide/${t}.mp3`, { l: 20e6, x: i < 3 ? { dur: 1000 } : undefined }]))
     expect(new Set(read.map(f => f.m.bookId)).size).toBe(1)
     expect(types(read)).toEqual(new Set(['chapter']))
-    // a book beside it in the author's folder
+    // a book beside it in the author's folder is none
     const kin = mark([...parts.map(t => [`Mara Vell/Tide/${t}.mp3`, { l: 20e6 }]), ['Mara Vell/Glass Road/Glass Road.m4b', { l: 300e6 }]])
-    expect(bookOf(kin, 'Tide Part 1').type).toBe('chapter')
+    expect(bookOf(kin, 'Tide Part 1').type).toBe('track')
     // a word that says so
     expect(types(mark(parts.map(t => [`Audiobooks/Mara Vell - Tide/${t}.mp3`, { l: 20e6 }])))).toEqual(new Set(['chapter']))
-    // a folder of music beside it is no sign
-    const band = mark([...parts.map(t => [`Mara Vell/Tide/${t}.mp3`, { l: 20e6 }]), ['Mara Vell/Glass Road/Glass Road.m4b', { l: 300e6 }],
-      ...range(10).map(n => [`Mara Vell/Harbor/${n} - Song.mp3`, { l: 9e6, x: { genre: 'Rock' } }])])
-    expect(bookOf(band, 'Tide Part 1').type).toBe('track')
   })
   it('part folders join into one book only when one of them is a book on its own, or the whole has a sign', () => {
     const tag = { album: 'Verge', artist: 'Mara Vell' }
@@ -589,12 +584,11 @@ describe('filing: a name\'s shape alone moves nothing from music to books', () =
     // "01 - Song" pieces, as an album box's discs have: music, as each folder on its own is
     const songs = ['Open', 'Harbor', 'Salt', 'Ember', 'Frost', 'Grove', 'Iris', 'Juniper', 'Kestrel', 'Lumen', 'Moss', 'Nadir']
     expect(types(mark(folders(n => `${n} - ${songs[+n - 1]}`, 13e6)))).toEqual(new Set(['track']))
-    // pieces of one name across the folders, too few in each to say anything: music, unless a book is beside them
+    // pieces of one name across the folders, too few in each to say anything: music, a book beside them or not
     const few = [1, 2, 3, 4, 5].flatMap(d => range(4).map((n, i) => [`Mara Vell/Verge/0${d} Arrival/Verge ${n}.mp3`, { l: 20e6, x: i ? undefined : tag }]))
     expect(types(mark(few))).toEqual(new Set(['track']))
     const beside = mark([...few, ['Mara Vell/Glass Road/Glass Road.m4b', { l: 300e6 }]])
-    expect(new Set(beside.filter(f => f.p.includes('Verge')).map(f => f.m.bookId)).size).toBe(1)
-    expect(bookOf(beside, 'Verge 01').type).toBe('chapter')
+    expect(bookOf(beside, 'Verge 01').type).toBe('track')
     // chapters: each folder a book on its own, so the parts are one book
     const book = mark(folders(n => `Chapter ${n}`, 13e6))
     expect(new Set(book.map(f => f.m.bookId)).size).toBe(1)
@@ -651,7 +645,7 @@ describe('filing: a reader only where a name marks one', () => {
   })
 })
 
-describe('filing: a book beside them promotes bare-numbered folders only among books', () => {
+describe('filing: what is beside a bare-numbered folder makes it no book', () => {
   const types = fs => new Set(fs.filter(f => /(?:^|\/)(?:Live|Show|19\d\d-|Piano|Season)/.test(f.p)).map(f => f.m.type))
   const tag = { album: 'Live 1977', artist: 'Mara Vell', dur: 400 }
   const bare = (dir, x) => range(22).map((n, i) => [`${dir}/${n}.mp3`, { l: 15e6, x: i ? undefined : x }])
@@ -675,8 +669,51 @@ describe('filing: a book beside them promotes bare-numbered folders only among b
     const fs = mark(cases['an audiobook and shows at the torrent\'s root']())
     expect(fs.find(f => f.p.endsWith('.m4b')).m.author).toBeUndefined()
   })
-  it('among books only, they are books', () => {
+  it('beside two books and no music, it goes with them, as on main (folders are like their neighbours)', () => {
     const fs = mark([['Mara Vell/Glass Road/Glass Road.m4b', { l: 300e6 }], ...range(10).map(n => [`Mara Vell/Salt Road/Chapter ${n}.mp3`, { l: 20e6 }]), ...bare('Mara Vell/Live 1977')])
     expect(types(fs)).toEqual(new Set(['chapter']))
+  })
+})
+
+describe('filing: torrent-shaped paths, the torrent\'s name the top folder', () => {
+  const tag = { album: 'Live 1977', artist: 'Mara Vell', dur: 400 }
+  const bare = (dir, x) => range(22).map((n, i) => [`${dir}/${n}.mp3`, { l: 15e6, x: i ? undefined : x }])
+  const tracks = fs => fs.filter(f => f.m.type === 'track').length
+  for (const [state, x] of [['untagged', undefined], ['first file read', tag]]) {
+    it(`an audiobook beside three shows stays beside 66 tracks (${state})`, () => {
+      const N = 'Mara Vell - Live 1977'
+      const fs = mark([[`${N}/Bonus Audiobook/Some Book.m4b`, { l: 200e6 }], ...bare(`${N}/Show 1`, x), ...bare(`${N}/Show 2`, x), ...bare(`${N}/Show 3`, x)], N)
+      expect(tracks(fs)).toBe(66)
+      expect(fs.find(f => f.p.endsWith('.m4b')).m.type).toBe('chapter')
+    })
+    it(`a discography's live show stays music beside a memoir (${state})`, () => {
+      const fs = mark([...range(12).map(n => [`Mara Vell/Albums/1999 - Harbor/${n} - Song Title ${n}.mp3`, { l: 8e6 }]),
+        ['Mara Vell/Memoir/x.m4b', { l: 200e6 }], ...bare('Mara Vell/1977-05-08 Cornfield', x)], 'Mara Vell')
+      expect(new Set(fs.filter(f => f.p.includes('Cornfield')).map(f => f.m.type))).toEqual(new Set(['track']))
+    })
+    it(`a suite in parts stays music beside a memoir (${state})`, () => {
+      const fs = mark([...R8().map((t, i) => [`Mara Vell/Suite/${t}.mp3`, { l: 15e6, x: i ? undefined : x }]), ['Mara Vell/Memoir/x.m4b', { l: 200e6 }]], 'Mara Vell')
+      expect(tracks(fs)).toBe(8)
+    })
+  }
+  function R8 () { return range(8).map(n => `${n} - Harbor Suite Part ${+n}`) }
+})
+
+describe('filing: surnames that are also words', () => {
+  const p = s => parseBookName(`Mara Vell - Night Harbor ${s}`).narrator
+  it('read as on main beside a running time', () => {
+    for (const r of ['Odo Brant, Ann Reading', 'Ann Reading', 'Ann House', 'Odo Library', 'Odo Brant & Ann Reading', 'Odo Brant; Ann Reading', 'Odo Brant/Ann Reading', 'Lord Odo Brant']) {
+      expect(p(`(${r}) 64k 33.10.20`), r).toBe(r)
+    }
+    expect(p('(Ann Reading) (64kbps)')).toBe('Ann Reading')
+    expect(p('(Ann House) (64kbps)')).toBe('Ann House')
+  })
+  it('a publisher\'s or an edition\'s whole name is still none', () => {
+    for (const b of ['Random House', 'Listening Library', 'Recorded Books', 'Penguin Classics', 'Movie Tie-In', "Director's Cut", 'Revised Text',
+      'Special Release', 'Young Readers', 'Read Along', 'Kindle Whispersync', 'Box Set', 'Large Print', 'With Afterword', 'Odo Brant Reads',
+      'Odo Brant Narrates', 'Lu Par Odo Brant', 'Gelesen Von Odo Brant', 'Inspector Morrow']) {
+      expect(p(`(${b}) (64kbps)`), b).toBeUndefined()
+      expect(p(`(${b}) 64k 10.20.30`), b).toBeUndefined()
+    }
   })
 })

@@ -524,14 +524,12 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   the rules below are tested in that state. A name's shape alone never moves a folder from music to books: a folder of
   20 and more bare-numbered big pieces ("07.mp3", `BARE_MIN`), numbered pieces of one name only once the list number
   is off ("01 - Suite Part 1"), and part folders joined that are no book one by one are a book only with a sign of one:
-  three lengths and more read that average 15 minutes (`BARE_LONG`), or only books beside it in the same folder above
-  (never the torrent's root): every other folder there that is not as weak a book by a sign that is no size (a whole
-  file, a tag or word, hours stated, chapters, long lengths read), one of them by more than a word in its own name. An
-  album there (no reason at all), a big mix or a long piece (a book by size only) or music beside it, and it stays
-  music, whatever the folder is called ("Saga 02 - Title" as much as "Summer Tour 02"): a live show, a suite or a
-  soundtrack's cues have pieces like these, and a musician's folder holds a memoir or a mix as often. So a numbered
-  book of bare files beside a book that is one by its size and a folder of two small stories stays music until the
-  user says otherwise (**edit**). Such a book makes no neighbour a book.
+  three lengths and more read that average 15 minutes (`BARE_LONG`), or a reason of its own that made a book before
+  (a whole file, a tag or word, hours stated, chapters, long lengths read). What is beside it adds nothing, whatever the
+  folder is called ("Saga 02 - Title" as much as "Summer Tour 02"): a live show, a suite or a soundtrack's cues have
+  pieces like these, and a musician's folder holds a memoir or a mix as often. So a numbered book of bare files with
+  only its first file read stays music, even among the author's other books, until the user says otherwise (**edit**);
+  the older rule that a folder with two books and no music beside it goes with them still holds.
   A folder whose read album tags all name one book (the unread files go with them unless one is a whole book or is
   named for something else: "Glass Road 01" tagged beside "Salt Road 01" or "Glass Road Return 01" unread are two
   books, "tide01_0a_intro" tagged beside "tide01_05" one: only an intro, prologue, epilogue and the like may differ); a disc folder named after its book plus "Part/CD N"; and at least four numbered part
@@ -559,7 +557,9 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   (Saga #1) (X)": X may be a publisher or an edition), which stay as they were. There it must
   look like a person's name (`personish`: capitalised words, no digit, comma or country code, no small word inside, no
   publisher, ripper, release, edition, series or packaging word anywhere, no article, count or part word first; beside a
-  running time small letters, one word and initials too; no title of rank first, "Inspector …"), or several people
+  running time small letters, one word and initials too; no rank and one word, "Inspector Morrow", though "Lord Odo
+  Brant" is a name; a word that may be a surname, "Reading", "House", "Library", is refused only in a publisher's or
+  edition's whole name, "(Random House)", "(Listening Library)", so "(Ann Reading)" is a reader), or several people
   (`castish`): "(Full Cast)", "(Reader and others)", "(Reader and Cast)", "(A & B)", "(A, B & C)", and beside a running
   time a list by commas too ("(Brant,Lee)"; ";" and "/" count as commas). "(Reader Narrates)", "(Gelesen von …)" and
   the like are no name.
