@@ -4,9 +4,13 @@
 import { padSignal, bin } from './pad-signal.js'
 import { makeOffer, takeAnswer, wrap, fingerprints, padHandshake, keepAlive } from './pad-link.js'
 import { decode, fromTv } from './pad-wire.js'
-import { roomHash } from './pad-pair.js'
+import { roomHash, MAX_PADS } from './pad-pair.js'
 
 export const OPEN_MS = 10000 // the answer came back but the channel never opened: the devices cannot reach each other
+// Copies of the offer, each under its own id: a tracker gives each copy to another peer of the room, which
+// holds the page and at most MAX_PADS - 1 other remotes (connecting at the same moment), plus one to spare
+// for a removed phone still trying. Only the page answers; another remote drops what it is offered.
+export const OFFER_COPIES = MAX_PADS + 1
 
 const err = (code, msg = code) => Object.assign(new Error(msg), { code })
 
@@ -22,7 +26,7 @@ export async function connectPad ({ tv, inst, name, trackers, RTC, WebSocket, ti
   let closing = false
   try {
     const { answer } = await padSignal({
-      trackers, hash: bin(await roomHash(tv.room)), peer: bin(rand(new Uint8Array(20))), offerId: bin(rand(new Uint8Array(20))), offer, WebSocket, timers, timeoutMs
+      trackers, hash: bin(await roomHash(tv.room)), peer: bin(rand(new Uint8Array(20))), offerIds: Array.from({ length: OFFER_COPIES }, () => bin(rand(new Uint8Array(20)))), offer, WebSocket, timers, timeoutMs
     })
     await takeAnswer(pc, answer)
     if (dc.readyState !== 'open') {

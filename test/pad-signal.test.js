@@ -6,6 +6,7 @@ const OTHER = bin(new Uint8Array(20).fill(8))
 const PEER = bin(new Uint8Array(20).fill(1))
 const FROM = bin(new Uint8Array(20).fill(2))
 const OID = bin(new Uint8Array(20).fill(3))
+const OID2 = bin(new Uint8Array(20).fill(4))
 const OFFER = { type: 'offer', sdp: 'v=0 offer' }
 const ANSWER = { type: 'answer', sdp: 'v=0 answer' }
 
@@ -77,6 +78,38 @@ describe('hostSignal', () => {
     expect(all[0].sent.at(-1)).toMatchObject({ event: 'stopped' })
   })
 
+  it('hands on one offer per sender: the copies under other ids are the same offer', () => {
+    const { WS, all } = fakeWs()
+    const offers = []
+    hostSignal({ trackers: ['wss://a', 'wss://b'], hash: HASH, peer: PEER, WebSocket: WS, onOffer: o => offers.push(o) })
+    all.forEach(w => w.open())
+    all[0].feed({ info_hash: HASH, peer_id: FROM, offer_id: OID, offer: OFFER })
+    all[1].feed({ info_hash: HASH, peer_id: FROM, offer_id: OID2, offer: OFFER })
+    expect(offers).toHaveLength(1)
+    all[1].feed({ info_hash: HASH, peer_id: PEER, offer_id: OID2, offer: OFFER }) // another sender
+    expect(offers).toHaveLength(2)
+  })
+
+  it('stop() also ends a tracker still connecting: it never announces, and nothing is read after', () => {
+    const { WS, all } = fakeWs()
+    const offers = []
+    const h = hostSignal({ trackers: ['wss://a', 'wss://b'], hash: HASH, peer: PEER, WebSocket: WS, onOffer: o => offers.push(o) })
+    all[0].open() // b still connecting
+    h.stop()
+    expect(all.every(w => w.closed)).toBe(true)
+    expect(all[0].sent.at(-1)).toMatchObject({ event: 'stopped' })
+    expect(all[1].sent).toEqual([]) // nothing to stop on a socket that never opened
+    all[1].closed = false; all[1].open() // a browser may still report it open
+    expect(all[1].sent).toEqual([])
+    expect(all[1].closed).toBe(true)
+    vi.advanceTimersByTime(600e3)
+    expect(all[1].sent).toEqual([])
+    all[0].closed = false; all[0].feed({ info_hash: HASH, peer_id: FROM, offer_id: OID, offer: OFFER })
+    expect(offers).toEqual([])
+    expect(h.live()).toBe(0)
+    expect(all).toHaveLength(2)
+  })
+
   it('forgets an offer id after two minutes', () => {
     let t = 0
     const { WS, all } = fakeWs()
@@ -118,15 +151,16 @@ describe('hostSignal', () => {
 describe('padSignal', () => {
   beforeEach(() => vi.useFakeTimers())
   afterEach(() => vi.useRealTimers())
-  const go = (WS, extra = {}) => padSignal({ trackers: ['wss://a', 'wss://b'], hash: HASH, peer: PEER, offerId: OID, offer: OFFER, WebSocket: WS, ...extra })
+  const go = (WS, extra = {}) => padSignal({ trackers: ['wss://a', 'wss://b'], hash: HASH, peer: PEER, offerIds: [OID, OID2], offer: OFFER, WebSocket: WS, ...extra })
 
-  it('offers on every tracker and takes the first answer to its offer', async () => {
+  it('offers on every tracker, a copy under each id, and takes the first answer to any of them', async () => {
     const { WS, all } = fakeWs()
     const p = go(WS)
     all.forEach(w => w.open())
-    expect(all[0].sent[0]).toMatchObject({ event: 'started', numwant: 1, offers: [{ offer: OFFER, offer_id: OID }] })
+    expect(all[0].sent[0]).toMatchObject({ event: 'started', numwant: 2, offers: [{ offer: OFFER, offer_id: OID }, { offer: OFFER, offer_id: OID2 }] })
     all[0].feed({ info_hash: HASH, peer_id: FROM, offer_id: bin(new Uint8Array(20).fill(9)), answer: ANSWER }) // another offer's
-    all[1].feed({ info_hash: HASH, peer_id: FROM, offer_id: OID, answer: ANSWER })
+    all[1].feed({ info_hash: HASH, peer_id: FROM, offer_id: OID2, answer: ANSWER })
+    all[0].feed({ info_hash: HASH, peer_id: PEER, offer_id: OID, answer: { type: 'answer', sdp: 'late' } }) // not read
     await expect(p).resolves.toEqual({ answer: ANSWER, from: FROM })
     expect(all.every(w => w.closed)).toBe(true)
   })
@@ -142,7 +176,7 @@ describe('padSignal', () => {
     const p = go(WS)
     all[0].drop()
     await expect(p).rejects.toMatchObject({ code: 'offline' })
-    await expect(padSignal({ trackers: [], hash: HASH, peer: PEER, offerId: OID, offer: OFFER, WebSocket: WS })).rejects.toMatchObject({ code: 'offline' })
+    await expect(padSignal({ trackers: [], hash: HASH, peer: PEER, offerIds: [OID], offer: OFFER, WebSocket: WS })).rejects.toMatchObject({ code: 'offline' })
   })
   it('does not count a tracker that was up and closed as a failure', async () => {
     const { WS, all } = fakeWs()

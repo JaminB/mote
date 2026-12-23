@@ -6,11 +6,14 @@ import { connectPad, OPEN_MS } from '../js/pad-client.js'
 import { newHost, newPad, addPad, newInst, seenPad } from '../js/pad-pair.js'
 import { roomHash } from '../js/pad-pair.js'
 import { QUIET_MS, PING_MS } from '../js/pad-link.js'
+import { bin } from '../js/pad-signal.js'
 
 const tick = () => new Promise(r => setImmediate(r)) // not a faked timer
 const settle = async (n = 20) => { for (let i = 0; i < n; i++) await tick() }
 
-// --- a tracker: sockets announce into rooms; offers go to the room's other peers, answers to their asker
+// --- a tracker: sockets announce into rooms; as a real one, it hands offer i to the i-th of the room's other
+// peers it picks (here the latest to arrive first, the page last), at most numwant of them; answers go to
+// their asker, and a socket that closes leaves the room
 function fakeNet ({ dropAnswers = false, noChannel = false, neverOpen = false } = {}) {
   const rooms = new Map() // info_hash -> Map(peer_id -> ws)
   const byFp = new Map()
@@ -22,11 +25,15 @@ function fakeNet ({ dropAnswers = false, noChannel = false, neverOpen = false } 
       const room = rooms.get(m.info_hash) || new Map(); rooms.set(m.info_hash, room)
       if (m.event === 'stopped') { room.delete(m.peer_id); return }
       room.set(m.peer_id, this)
-      for (const o of m.offers || []) for (const [id, ws] of room) if (id !== m.peer_id) queueMicrotask(() => ws.onmessage?.({ data: JSON.stringify({ info_hash: m.info_hash, peer_id: m.peer_id, offer_id: o.offer_id, offer: o.offer }) }))
+      const others = [...room].filter(([id]) => id !== m.peer_id).reverse().slice(0, m.numwant ?? 0)
+      others.forEach(([, ws], i) => {
+        const o = (m.offers || [])[i]
+        if (o) queueMicrotask(() => ws.onmessage?.({ data: JSON.stringify({ info_hash: m.info_hash, peer_id: m.peer_id, offer_id: o.offer_id, offer: o.offer }) }))
+      })
       if (m.answer && !dropAnswers) { const to = room.get(m.to_peer_id); queueMicrotask(() => to?.onmessage?.({ data: JSON.stringify({ info_hash: m.info_hash, peer_id: m.peer_id, offer_id: m.offer_id, answer: m.answer }) })) }
     }
 
-    close () {}
+    close () { for (const room of rooms.values()) for (const [id, ws] of room) if (ws === this) room.delete(id) }
   }
   function dc (label) {
     const ls = {}
@@ -137,6 +144,21 @@ describe('a remote and the page', () => {
     host.stop()
     await settle()
     expect(host.sessions()).toHaveLength(0)
+  })
+
+  it('reach the page while another remote is in the room, waiting for its own answer', async () => {
+    const net = fakeNet()
+    const { host, ev, connect, tv } = await setup(net)
+    // a second phone, mid-connect: announced in the room after the page, its socket open, answering no one
+    const lurker = new net.WS('wss://t'); const offered = []
+    lurker.onmessage = e => offered.push(JSON.parse(e.data))
+    lurker.send(JSON.stringify({ action: 'announce', info_hash: bin(await roomHash(tv.room)), peer_id: 'L'.repeat(20), event: 'started', numwant: 0, offers: [] }))
+    const s = await connect({ timeoutMs: 500 })
+    expect(s.name).toBe('Living room')
+    await settle()
+    expect(ev.live).toHaveLength(1)
+    expect(offered.filter(m => m.offer)).toHaveLength(1) // it was handed a copy, and dropped it
+    lurker.close(); host.stop()
   })
 
   it('refuse a removed remote with its reason', async () => {
