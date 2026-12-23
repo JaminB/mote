@@ -20,6 +20,10 @@ export const CHANNEL_MS = 15000 // an answered offer whose channel never opens i
 export function createPadHost (deps) {
   const { trackers, hash, host, tvName, RTC, WebSocket, timers = globalThis, now = Date.now, fill, onLive = () => {}, onEnd = () => {}, onMessage = () => {} } = deps
   const live = new Map() // pad id -> session
+  // pad id -> install id: claims admitted (tvHandshake), kept while this host runs. A claim is made by the
+  // handshake's last step, so a failed handshake never made one; the one thing that can still fail after
+  // it is this host stopping, and then nothing reads them again.
+  const claims = new Map()
   const offers = bucket(OFFERS)
   let pending = 0; let stopped = false
   const peer = bin((fill || (a => crypto.getRandomValues(a)))(new Uint8Array(20)))
@@ -36,7 +40,7 @@ export function createPadHost (deps) {
       timers.clearTimeout(giveUp)
       const fps = fingerprints(pc)
       if (!fps) throw new Error('no fingerprints')
-      const who = await tvHandshake({ ch, fps, host, tvName: tvName(), now, fill })
+      const who = await tvHandshake({ ch, fps, host, tvName: tvName(), now, fill, claims })
       if (stopped) throw new Error('stopped')
       pending--
       start(who, ch, pc, dc)

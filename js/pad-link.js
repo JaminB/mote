@@ -92,10 +92,12 @@ export function wrap (dc, timers = globalThis) {
 
 /**
  * The page proves itself and checks the remote. ch: wrap()'s channel; fps: fingerprints(); host(): the
- * page's record now (pad-pair.js checkHost). -> { id, inst, name, claim } on success; on failure the
- * remote is told why (when it may know) and this throws with that code.
+ * page's record now (pad-pair.js checkHost). claims: pad id -> install id, the claims this page admitted
+ * and may not have written to its record yet (shared by every handshake of one host): a second phone that
+ * claims the same link meanwhile is told 'used', not admitted too. -> { id, inst, name, claim } on
+ * success; on failure the remote is told why (when it may know) and this throws with that code.
  */
-export async function tvHandshake ({ ch, fps, host, tvName, now = Date.now, fill }) {
+export async function tvHandshake ({ ch, fps, host, tvName, now = Date.now, fill, claims = new Map() }) {
   const hello = fromPad(decode(await ch.next(HELLO_MS)))
   if (hello?.t !== 'hello') throw err('bad')
   const pad = host()?.pads.find(p => p.id === hello.id)
@@ -107,8 +109,10 @@ export async function tvHandshake ({ ch, fps, host, tvName, now = Date.now, fill
   if (auth?.t !== 'auth' || !sameMac(auth.mac, await hmac(pad.key, macText('pad', { ...base, inst: auth.inst })))) {
     ch.send({ t: 'no', why: 'bad' }); throw err('bad')
   }
-  const said = admit(host(), hello.id, auth.inst, now())
+  let said = admit(host(), hello.id, auth.inst, now())
+  if (said === 'claim' && claims.has(hello.id) && claims.get(hello.id) !== auth.inst) said = 'used'
   if (said !== 'ok' && said !== 'claim') { ch.send({ t: 'no', why: said }); throw err(said) }
+  if (said === 'claim') claims.set(hello.id, auth.inst) // at once, in the same turn as the check above
   ch.send({ t: 'ok', name: tvName })
   return { id: hello.id, inst: auth.inst, name: auth.name, claim: said === 'claim' }
 }

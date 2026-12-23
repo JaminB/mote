@@ -138,6 +138,25 @@ describe('handshake', () => {
     const [p3, t3] = await run(claimed, { phone: newInst() })
     expect(p3.reason.code).toBe('used'); expect(t3.reason.code).toBe('used')
   })
+  it('admits one claim of a link: a second phone claiming it at the same time is told used', async () => {
+    const host = fresh() // nobody wrote a claim to the record yet: both handshakes read it unclaimed
+    const claims = new Map()
+    const one = (phone) => {
+      const [p, t] = pipe()
+      return Promise.allSettled([
+        padHandshake({ ch: p, fps, tv: pad, inst: phone, name: 'Pixel' }).catch(e => { p.close(); throw e }),
+        tvHandshake({ ch: t, fps, host: () => host, tvName: 'Living room', now: () => now + 1, claims })
+      ])
+    }
+    const other = newInst()
+    const [[p1, t1], [p2, t2]] = await Promise.all([one(inst), one(other)])
+    expect(t1.value).toMatchObject({ claim: true, inst })
+    expect(p1.status).toBe('fulfilled')
+    expect(p2.reason.code).toBe('used'); expect(t2.reason.code).toBe('used')
+    expect(claims.get(pad.id)).toBe(inst)
+    const [p3, t3] = await one(inst) // the same phone again before its claim was written: still its own
+    expect(p3.status).toBe('fulfilled'); expect(t3.value.claim).toBe(true)
+  })
   it('refuses a link that ran out', async () => {
     const [p] = await run(fresh(), { at: now + CLAIM_MS })
     expect(p.reason.code).toBe('used')
