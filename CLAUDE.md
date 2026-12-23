@@ -776,7 +776,12 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   phone. Never run: a real phone or its camera, iOS, two devices on a real network or across networks, an installed remote,
   haptics, the wake lock, and any of the transport, seek, volume or now-playing mirror against a playing file (the sample did
   not load in headless Chrome); those are unit-tested only. iOS keeps a Safari tab's storage apart from a Home Screen app's,
-  so a phone paired in Safari pairs again from the installed app.
+  so a phone paired in Safari pairs again from the installed app. Playing, pausing, seeking and the player's volume work in every
+  view, settings included (they bring nothing new). The page changes `mote:pads` only under the Web Lock `mote-pads-rec`
+  (`padUpdate`), and a write that fails changes nothing (a claim it could not store is refused). The phone uses a link only
+  once its pairing is saved, and a new link that fails for good gives back the pairing it replaced. A pairing link that
+  focuses the installed remote is read from `launchQueue` (never run). A failed save, a dead link giving back the old pairing,
+  and the open dialog refusing a remote were run in the same headless setup.
 * Bridges nearby (`nearby.rs`, `js/nearby.js`, `js/qr.js`): unit-tested, ask → allow → sealed list in process on 127.0.0.1, and the
   page in headless Chrome against a fake bridge. Never run: any of it between two real bridges or on a real
   network, so also not the broadcast and its 1.5 s window, the firewall prompt on Windows (one is expected for TCP and
