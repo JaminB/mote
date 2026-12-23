@@ -119,6 +119,19 @@ describe('the page record', () => {
     r = seenPad(r, second.id, INST, 'Pixel', now + 1)
     expect(r.pads.map(p => p.id)).toEqual([second.id])
   })
+  it('keeps the owner\'s rename when the phone connects again under its own name', () => {
+    let r = seenPad(host, PAD.id, INST, 'Pixel', now)
+    expect(seenPad(r, PAD.id, INST, 'Pixel 9', now + 1).pads[0].name).toBe('Pixel 9') // not renamed: the phone's own follows
+    r = renamePad(r, PAD.id, 'Kitchen')
+    expect(r.pads[0]).toMatchObject({ name: 'Kitchen', renamed: true })
+    r = checkHost(JSON.parse(JSON.stringify(seenPad(r, PAD.id, INST, 'Pixel', now + 2)))) // stored and read back
+    expect(r.pads[0]).toMatchObject({ name: 'Kitchen', renamed: true, seen: now + 2 })
+    r = renamePad(r, PAD.id, '  ') // cleared: the phone's own name comes back
+    expect(r.pads[0].renamed).toBeUndefined()
+    expect(seenPad(r, PAD.id, INST, 'Pixel', now + 3).pads[0].name).toBe('Pixel')
+    expect(checkHost({ v: 1, room: ROOM, pads: [{ ...PAD, name: 'x', renamed: 'yes' }] }).pads[0].renamed).toBeUndefined()
+    expect(renamePad(r, 'AAAAAAAA', 'x')).toEqual(r)
+  })
   it('renames, removes and sweeps out unused links that ran out', () => {
     expect(renamePad(host, PAD.id, ' Kitchen ').pads[0].name).toBe('Kitchen')
     expect(renamePad(null, PAD.id, 'x')).toBeNull()

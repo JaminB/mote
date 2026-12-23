@@ -85,7 +85,7 @@ const time = t => Number.isFinite(t) && t >= 0 && t < 1e14 ? Math.floor(t) : 0
 
 /**
  * The TV page's record (localStorage `mote:pads`): { v: 1, room, pads: [{ id, key, name, added, seen,
- * inst }] }; inst is '' until a phone claimed the link. Malformed entries are dropped one by one; a bad
+ * inst, renamed? }] }; inst is '' until a phone claimed the link; renamed: the owner named it here. Malformed entries are dropped one by one; a bad
  * room makes the whole record null (start over with a new room).
  */
 export function checkHost (raw) {
@@ -94,7 +94,7 @@ export function checkHost (raw) {
   for (const p of Array.isArray(raw.pads) ? raw.pads.slice(0, 64) : []) {
     if (!p || !isId(p.id) || !isKey(p.key) || pads.some(q => q.id === p.id)) continue
     const inst = isInst(p.inst) ? p.inst : ''
-    pads.push({ id: p.id, key: p.key, name: cleanName(p.name), added: time(p.added), seen: time(p.seen), inst })
+    pads.push({ id: p.id, key: p.key, name: cleanName(p.name), added: time(p.added), seen: time(p.seen), inst, ...(p.renamed === true && { renamed: true }) })
     if (pads.length === MAX_PADS) break
   }
   return { v: 1, room: raw.room, pads }
@@ -133,6 +133,7 @@ export function admit (rec, id, inst, now) {
 /**
  * The TV record after remote `id` connected from phone `inst` under `name`. A first use binds the install
  * id, and drops an older pairing of the same phone (pairing it again replaces it, never a second row).
+ * The phone's name is taken until the owner renames the remote here; from then on the owner's stays.
  */
 export function seenPad (rec, id, inst, name, now) {
   const r = checkHost(rec)
@@ -140,14 +141,16 @@ export function seenPad (rec, id, inst, name, now) {
   return {
     ...r,
     pads: r.pads.filter(p => p.id === id || p.inst !== inst)
-      .map(p => p.id === id ? { ...p, inst, name: cleanName(name) || p.name, seen: time(now) } : p)
+      .map(p => p.id === id ? { ...p, inst, name: (!p.renamed && cleanName(name)) || p.name, seen: time(now) } : p)
   }
 }
 
-/** The TV record with remote `id` renamed. */
+/** The TV record with remote `id` renamed by the owner; a name cleared gives the phone's own back at its next visit. */
 export function renamePad (rec, id, name) {
   const r = checkHost(rec)
-  return r && { ...r, pads: r.pads.map(p => p.id === id ? { ...p, name: cleanName(name) } : p) }
+  const n = cleanName(name)
+  const named = p => { const q = { ...p, name: n, renamed: true }; if (!n) delete q.renamed; return q }
+  return r && { ...r, pads: r.pads.map(p => p.id === id ? named(p) : p) }
 }
 
 /**

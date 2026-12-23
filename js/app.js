@@ -6755,7 +6755,7 @@ const padTvName = () => N.data?.name || 'Mote'
 function padLive (s) {
   padLoad()
   PAD.rec = seenPad(PAD.rec, s.id, s.inst, s.name, Date.now()); padSave()
-  const name = s.name || PAD_TEXT.unnamed
+  const name = padName(s)
   toast(s.claim ? PAD_TEXT.pairedToast(name) : PAD_TEXT.connected(name))
   if (s.claim) PAD.waitClose?.()
   PAD.acks.set(s.id, 0); PAD.last.delete(s.id)
@@ -6763,6 +6763,8 @@ function padLive (s) {
   padDrawLive()
   if (!PAD.beat) PAD.beat = setInterval(() => padSend(true), 5000)
 }
+// A remote's name as this page shows it: the owner's rename, else the phone's own (seenPad).
+const padName = s => PAD.rec?.pads.find(p => p.id === s.id)?.name || s.name || PAD_TEXT.unnamed
 function padEnd (s) {
   PAD.acks.delete(s.id); PAD.last.delete(s.id)
   if (!PAD.host?.sessions().length) { clearInterval(PAD.beat); PAD.beat = 0; document.body.classList.remove('pad') }
@@ -6773,7 +6775,7 @@ function padEnd (s) {
 const padBadge = h('a', { class: 'textbtn padlive', href: href.devices('remotes'), hidden: true }, h('span', { class: 'dot live', 'aria-hidden': 'true' }), ' remote')
 $('#settings-link').before(padBadge)
 function padDrawLive () {
-  const names = (PAD.host?.sessions() || []).map(s => s.name || PAD_TEXT.unnamed)
+  const names = (PAD.host?.sessions() || []).map(padName)
   padBadge.hidden = !names.length
   padBadge.title = names.join(', ') + (names.length === 1 ? ' is connected' : ' are connected')
   padBadge.lastChild.textContent = names.length > 1 ? ` ${names.length} remotes` : ' remote'
@@ -6950,7 +6952,7 @@ function padState (s) {
     typing: kind && { kind, label: a.getAttribute('aria-label') || a.placeholder || '', value: kind === 'secret' ? '' : a.value ?? a.textContent ?? '' },
     play: padPlay(),
     gesture: navigator.userActivation ? !navigator.userActivation.hasBeenActive && !!(padMedia()?.paused) : false,
-    others: (PAD.host?.sessions() || []).filter(x => x.id !== s.id).map(x => x.name || PAD_TEXT.unnamed)
+    others: (PAD.host?.sessions() || []).filter(x => x.id !== s.id).map(padName)
   }
 }
 // force: a heartbeat or an answer to a press (the ack moves); otherwise only a change is worth a message.
