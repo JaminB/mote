@@ -49,6 +49,7 @@ describe('filing: whose book it is', () => {
     expect(parseBookName('Ilsa Morrow - Copper Dawn Book Three of the Lantern Saga (Unabridged)')).toEqual({ author: 'Ilsa Morrow', title: 'Copper Dawn', series: 'Lantern', seriesIndex: 3 })
     expect(parseBookName('Copper Dawn: Book 2 of the Lantern Cycle')).toEqual({ title: 'Copper Dawn', series: 'Lantern Cycle', seriesIndex: 2 })
     expect(parseBookName('Ilsa Morrow - Book 2 of 3')).toEqual({ author: 'Ilsa Morrow', title: 'Book 2 of 3' })
+    expect(parseBookName('Ilsa Morrow - Copper Dawn, book iv of the lantern series')).toMatchObject({ title: 'Copper Dawn', series: 'lantern', seriesIndex: 4 })
   })
   it('a ripper\'s tags ("no title", artist "Author - Title Disc 12") name the author, not the book', () => {
     const fs = mark([1, 2].flatMap(d => range(16).map((n, k) => [`Lena Ash/2011 - Glass Tide/Lena Ash - Glass Tide Disc 0${d} - AudioTrack ${n}.mp3`, { l: 5e6, x: k ? undefined : { album: 'no title', artist: `Lena Ash - Glass Tide Disc 0${d}`, title: `AudioTrack ${n}` } }])), 'Lena Ash')

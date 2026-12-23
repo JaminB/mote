@@ -52,7 +52,7 @@ const NOVEL = /\s*(?:[:꞉–-]\s*an?\s+novel|[([]\s*an?\s+novel\s*[)\]])\s*$/i
 // I to XXXIX in capitals, as series count their books ("The Ember Gate II")
 const ROMAN = '(?=[IVX])X{0,3}(?:IX|IV|V?I{0,3})'
 const romanValue = s => { let n = 0; let last = 0; for (const c of [...s].reverse()) { const v = { I: 1, V: 5, X: 10 }[c]; n += v < last ? -v : v; last = Math.max(last, v) } return n }
-const countOf = s => /^\d/.test(s) ? +s : /^[IVX]+$/.test(s) ? romanValue(s) : NUM_WORDS.split('|').indexOf(s.toLowerCase()) + 1
+const countOf = s => /^\d/.test(s) ? +s : /^[ivx]+$/i.test(s) ? romanValue(s.toUpperCase()) : NUM_WORDS.split('|').indexOf(s.toLowerCase()) + 1
 // "(The Ember Gate II) The Salt Road": a numbered series in brackets before the title
 const SERIES_LEAD = new RegExp(`^[([]\\s*([^()[\\]]*?\\p{L}[^()[\\]]*?)\\s+(\\d{1,3}|${ROMAN})\\s*[)\\]]\\s*(?=\\S)`, 'u')
 // "Copper Dawn Book II of the Lantern Trilogy": the title, then which book of which series
