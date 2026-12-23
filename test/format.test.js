@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { madeCover, wantsMadeCover, fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtLength, fmtRemaining, plural, tileHue, tileTone, scrollEdges, revealBy, outOfSight, stripStart, stripKey, stripSel, userMoved, stripMove, sidewaysWheel, tileShape, gridShape, shapeClass } from '../js/format.js'
+import { madeCover, wantsMadeCover, fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtLength, fmtRemaining, plural, tileHue, tileTone, scrollEdges, revealBy, outOfSight, stripStart, stripKey, stripSel, userMoved, stripMove, stripTarget, sidewaysWheel, tileShape, gridShape, shapeClass } from '../js/format.js'
 
 describe('tile shapes', () => {
   it('films and shows are posters, music and books squares, the rest wide', () => {
@@ -278,6 +278,24 @@ describe('stripMove: how far a redrawn strip moves', () => {
     expect(stripMove({ changed: true, touched: false }, {}, box, 56)).toBe(0)
     expect(stripMove({ changed: false, touched: false }, hidden, {}, 56)).toBe(0)
     expect(stripMove({ changed: false, touched: false }, hidden, box)).toBe(304)
+  })
+})
+
+describe('stripTarget: which tab a redrawn strip measures', () => {
+  const focused = { id: 'focused' }
+  const selected = { id: 'selected' }
+  it('after a change of selection, the selected tab, even with the keyboard on another', () => {
+    expect(stripTarget({ changed: true }, focused, selected)).toBe(selected)
+    expect(stripTarget({ changed: true }, focused, null)).toBe(focused)
+  })
+  it('otherwise the tab with the keyboard, else the selected one', () => {
+    expect(stripTarget({ changed: false, touched: false }, focused, selected)).toBe(focused)
+    expect(stripTarget({ changed: false, touched: true }, null, selected)).toBe(selected)
+    expect(stripTarget({ changed: false }, undefined, selected)).toBe(selected)
+  })
+  it('none when neither is there', () => {
+    expect(stripTarget({ changed: true }, null, null)).toBe(null)
+    expect(stripTarget(undefined, undefined, undefined)).toBe(null)
   })
 })
 

@@ -175,6 +175,12 @@ export function stripMove (plan, item, box, fade = 0) {
   return revealBy(item, box, fade)
 }
 
+/** Which tab stripMove measures: the selected one after a change of selection (even with the keyboard on
+ * another), else the one with the keyboard, else the selected one. Either may be missing. */
+export function stripTarget (plan, focused, selected) {
+  return (plan?.changed ? selected || focused : focused || selected) || null
+}
+
 /**
  * A mouse wheel over that row: how far to move it sideways (0: leave the event alone, so the page
  * scrolls). Only a mostly vertical turn, and only when the row can move that way.

@@ -5,7 +5,7 @@ import { kindOf } from './infer.js'
 import { readTags, thumbnail, readRange, fileReader, ShortRead } from './tags.js'
 import { LIMITS, PeekLimit, meter, metered, imageType, needsPeek, wantsPeek, planTorrent, learnedFrom, createPeekQueue, holdReason, deferred, takesCover, sidecarCover, sidecarFills } from './peek.js'
 import { checkSnapshot, blocked as dlBlocked, heldFor, panelModel, actionOf } from './downloads.js'
-import { tileShape, gridShape, shapeClass, fmtLength, madeCover, wantsMadeCover, stripStart, stripKey, stripSel, stripMove, userMoved } from './format.js'
+import { tileShape, gridShape, shapeClass, fmtLength, madeCover, wantsMadeCover, stripStart, stripKey, stripSel, stripMove, stripTarget, userMoved } from './format.js'
 import { $, h, icon, fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtRemaining, plural, tileTone, toast, say, modal, trapFocus, scrollEdges, revealBy, sidewaysWheel } from './ui.js'
 import { build as buildCatalog, find, findIn, defaultRef, fileOrder, deckPicture, dockPicture, UNKNOWN_SHOW } from './catalog.js'
 import { onDeck, listening, recentlyAdded, recentlyPlayed, sortItems, filterItems, neighbors, versionFor, deviceShelf } from './shelves.js'
@@ -1035,7 +1035,7 @@ function renderSubnav (links, sort) {
     // the focus comes back without the page or the strip jumping (focusin would bring it clear of the fade)
     if (kept) { STRIP.restoring = true; kept.focus({ preventScroll: true }); STRIP.restoring = false }
     // a new selection is what comes into sight; otherwise the tab with the keyboard, if it is out of sight
-    const item = (!plan.changed && kept) || row.querySelector('[aria-current]') || kept
+    const item = stripTarget(plan, kept, row.querySelector('[aria-current]'))
     const d = item ? stripMove(plan, item.getBoundingClientRect(), row.getBoundingClientRect(), TAB_FADE) : 0
     if (d) row.scrollLeft += d
     STRIP.mine = STRIP.left = row.scrollLeft
