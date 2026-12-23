@@ -48,7 +48,10 @@ const BARE_LONG = 15 * 60
 // a title; never a volume, an anthology, hits or a mix series
 function seriesBook (name) {
   const bits = parts(spaced(name)).map(tidy)
-  return bits.some((b, i) => i < bits.length - 1 && /^.*\p{L}.*?\s0\d$/u.test(b) && /\p{L}/u.test(bits[i + 1]) && !/\b(?:vol\.?|volume|anthology|hits|mix(?:es)?|series|collection|best)\b/i.test(b))
+  // the numbered part is the first or follows an author, and names more than a count ("Night 02", "Season 02" do not)
+  return bits.some((b, i) => i < bits.length - 1 && i <= 1 && (i === 0 || personish(bits[0])) && /^.*\p{L}.*?\s0\d$/u.test(b) && /\p{L}/u.test(bits[i + 1]) &&
+    !/\b(?:vol\.?|volume|anthology|hits|mix(?:es)?|series|collection|best)\b/i.test(b) &&
+    !/^(?:season|episode|night|show|concert|session|part|day|dis[ck]|cd|track|set|week|tour|live)\s+0\d$/i.test(b))
 }
 const NAME_MAX = 300 // names are a stranger's text: nothing below reads more of one than this
 
@@ -104,15 +107,21 @@ const READER_RATE = /\s*\(([^()]{1,60})\)\s*[([]\s*(\d{2,3}) ?k(?:bps|bit|b)?\s*
 const NOT_NAME = /\b(?:edition|version|remaster(?:ed)?|excerpts?|samples?|dramati[sz](?:ed|ation)|abridged|unabridged|unb|digital|retail|audio|media|publishing|publishers?|productions?|studios?|records|recordings?|press|ripped|rip(?:s|per)?|chaptered|audible|downpour|mono|stereo|audio ?books?|saga|series|trilogy|duology|chronicles?|cycle|tales|collection|anthology|omnibus|prologue|epilogue|intro|others|by)\b/i
 const NOT_FIRST = new RegExp(`^(?:the|an?|of|and|book|vol\\.?|volume|part|pt|dis[ck]|cd|chapters?|tracks?|day|season|episode|act|scene|full|complete|original|radio|bbc|adaptation|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|last|final|${NUM_WORDS})$`, 'i')
 const COUNTRY = /^(?:US|USA|UK|GB|AU|CA|NZ|EU|IE|DE|FR)$/
+// "Odo Brant & Ann Lee", "Odo Brant, Ann Lee and Cy Moor", "Odo Brant and others": readers, each a person
+function castish (s) {
+  const bits = String(s ?? '').slice(0, 120).split(/\s*(?:,|&|\band\b)\s*/i).filter(Boolean)
+  return bits.length >= 2 && bits.slice(0, -1).every(b => personish(b)) && (personish(bits.at(-1)) || /^(?:others|(?:a\s+|the\s+)?(?:full\s+)?cast)$/i.test(bits.at(-1)))
+}
 const PARTICLE = /^(?:van|von|de|der|den|du|di|da|del|della|la|le|bin|al|ten|ter)$/
 function personish (s, min = 2, loose = false) {
-  const t = String(s ?? '').trim().slice(0, 60)
+  const t = String(s ?? '').trim().slice(0, loose ? 80 : 60)
   if (!t || /[\d_{}[\]()]/.test(t) || NOT_NAME.test(t)) return false
   const words = t.split(/\s+/)
-  if (words.length < (loose ? 1 : min) || words.length > 4 || PARTICLE.test(words[0]) || NOT_FIRST.test(words[0]) || words.some(w => COUNTRY.test(w))) return false
+  // the ripper's slot reads what is there ("(Full Cast)", "(A, B & C)"), save words that only count or name a country
+  if (loose) return words.length <= 10 && !words.every(w => COUNTRY.test(w) || NOT_FIRST.test(w) || /^(?:&|,)$/.test(w))
+  if (words.length < min || words.length > 4 || PARTICLE.test(words[0]) || NOT_FIRST.test(words[0]) || words.some(w => COUNTRY.test(w))) return false
   // small words inside are no name's ("Lord of the Rings"), save a particle
   if (words.some(w => /^(?:the|an?|of|and|&)$/i.test(w))) return false
-  if (loose) return true
   return words.every(w => PARTICLE.test(w) || /^\p{Lu}/u.test(w))
 }
 const base = p => p.slice(p.lastIndexOf('/') + 1)
@@ -142,15 +151,12 @@ export function parseBookName (raw) {
     if (personish(spec[1], 1, true)) reader(spec[1])
     s = s.slice(0, spec.index) + ' ' + s.slice(spec.index + spec[0].length)
   }
-  // "Title(Reader and others)": a cast, glued on or not
-  // "(Reader and Cast)", "(Reader & Reader)" too, when each is a person
-  const cast = /\s*\(([^()]{1,60}?\p{L}[^()]*?)\s+(and|&)\s+([^()]{1,60}?)\)/iu.exec(s)
-  if (cast && personish(cast[1]) && (/^(?:others|(?:full )?cast)$/i.test(cast[3]) || personish(cast[3]))) {
-    reader(`${cast[1]} ${cast[2]} ${cast[3]}`); s = s.slice(0, cast.index) + ' ' + s.slice(cast.index + cast[0].length)
-  }
   const rate = !spec && READER_RATE.exec(s)
-  if (rate && !personish(rate[1])) rate.index = -1
+  if (rate && !personish(rate[1]) && !castish(rate[1])) rate.index = -1
   if (rate && rate.index >= 0) { out.kbps = +rate[2]; reader(rate[1]); s = s.slice(0, rate.index) + ' ' + s.slice(rate.index + rate[0].length) }
+  // "Title(Reader and others)", "(Reader and Cast)", "(Reader & Reader)": a cast, glued on or not, when each is a person
+  const cast = [...s.matchAll(/\s*\(([^()]{3,120})\)/g)].find(m => castish(m[1]))
+  if (cast) { reader(cast[1]); s = s.slice(0, cast.index) + ' ' + s.slice(cast.index + cast[0].length) }
   const y = YEAR.exec(s)
   if (y) { out.year = +y[1]; s = s.replace(y[0], ' ') }
   s = tidy(s.replace(MB, ' ').replace(NOVEL, ''))
@@ -172,13 +178,22 @@ export function parseBookName (raw) {
     const at = count.findIndex(Boolean)
     // "(Ember Saga) (Book One)": the series and its number
     if (at >= 0 && out.seriesIndex == null && named.some(g => !personish(g))) series(named.find(g => !personish(g)), countOf(count[at][1]))
+    // "(Salt Saga) (Reader)": a series without its number
+    else if (at < 0 && !out.series) { const g = named.find(g => !personish(g) && COLLECTION.test(g)); if (g) out.series = tidy(g) }
     for (const g of named) if (personish(g)) reader(g)
   }
   // "Title Book II of the Saga Trilogy": which book of which series, and so the part that is the title
   let titled = -1
   for (let i = 0; i < bits.length && out.seriesIndex == null; i++) {
     const m = BOOK_OF.exec(bits[i])
-    if (m && !/^(?:book|vol\.?|volume|part)\s/i.test(m[3])) { series(m[3], countOf(m[2])); bits[i] = tidy(m[1]); titled = i }
+    if (!m || /^(?:book|vol\.?|volume|part)\s/i.test(m[3])) continue
+    // "Salt Saga Book Two of Three", "… of the Trilogy": the count of books, not a series; the name before is the series
+    // (and the whole name the title). "Part One of Two" is a part of one book.
+    if (new RegExp(`^(?:\\d{1,2}|${ROMAN}|${NUM_WORDS}|trilogy|series|saga|duology|tetralogy|quartet|cycle)$`, 'i').test(m[3].trim())) {
+      if (!/\bpart\s+\S+\s+of\s/i.test(bits[i])) series(m[1], countOf(m[2]))
+      continue
+    }
+    series(m[3], countOf(m[2])); bits[i] = tidy(m[1]); titled = i
   }
   // "(The Ember Gate II) The Salt Road"
   for (let i = 0; i < bits.length && out.seriesIndex == null; i++) {
@@ -200,7 +215,8 @@ export function parseBookName (raw) {
   const no = out.lead == null && bits.length >= 2 && out.seriesIndex == null && SERIES_NO.exec(bits[0])
   // ("Furnace 451", "Hatch 22 - Author - Reader" are titles; "Lena Ash 01" a person)
   // ("Voyage 2 - Author - Reader": a one-word title and two names)
-  const twoNames = no && bits.length === 3 && !/\s/.test(no[1].trim()) && personish(bits[1]) && personish(bits[2])
+  // ("Station 07 - Author": a one-word title and a person)
+  const twoNames = no && !/\s/.test(no[1].trim()) && bits.slice(1).every(b => personish(b))
   if (no && !twoNames && (bits.length >= 3 ? /^0?\d$/ : /^0\d$/).test(no[2]) && !COUNT_WORD.test(no[1]) && !personish(no[1])) {
     series(no[1], no[2]); bits.shift()
     if (bits.length === 2) { out.title = bits[0]; out.author = bits[1] } else out.title = bits.join(' - ')
@@ -256,13 +272,16 @@ function piece (p) {
   if (k < 0) return { text: tidy(s), key: slug(s) }
   let from = k
   // "3 of 12", "3-12": the count goes with it
-  if (k >= 2 && /^\d/.test(t[k - 2]) && /^\s*(?:of|-)\s*$/i.test(t[k - 1])) from = k - 2
+  // (spaced, "Lantern 1 - 01", the first number is the name's)
+  if (k >= 2 && /^\d/.test(t[k - 2]) && /^(?:\s*of\s*|-)$/i.test(t[k - 1])) from = k - 2
   // and the disc before it: "Title - D04.14-15", "Title CD2-07"
   // ("Disc 01 - AudioTrack 07", a ripper's)
   let before = (t.slice(0, from).join('')).replace(/(?:\b(?:part|pt|cd|dis[ck]|chapter|chap|ch|(?:audio ?)?track|file|section|no)\.?)?[\s._#-]*$/i, '').replace(/[\s._-]*\b(?:d|cd|dis[ck])\s*[-_.]?\s*\d{1,3}[\s._#-]*$/i, '')
   // a file numbered twice, "01 - Title Part 1": the place in the list goes too
   // (a number before a space alone only when zero-padded: "7 Days Part 1" is a title)
-  const lead = from > 1 ? /^(?:0\d{1,2}(?:\s*[-.)]\s*|\s+)|\d{1,3}\s*[-.)]\s*)(?=\S)/.exec(before) : null
+  // only when a word says the last number counts pieces ("Part 1"): "01 - Variation 1" is a song's own name
+  const counted = /\b(?:part|pt|cd|dis[ck]|chapter|chap|ch)\.?[\s._#-]*$/i.test(t.slice(0, from).join(''))
+  const lead = from > 1 && counted ? /^(?:0\d{1,2}(?:\s*[-.)]\s*|\s+)|\d{1,3}\s*[-.)]\s*)(?=\S)/.exec(before) : null
   if (lead) before = before.slice(lead[0].length)
   const text = tidy(before + ' ' + t.slice(k + 1).join(''))
   return { text, key: slug(text), lead: lead ? +lead[0].replace(/\D/g, '') : null, no: +t[k] }

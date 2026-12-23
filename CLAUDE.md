@@ -523,8 +523,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   numbered pieces are one book. Peeks read the first file of each folder first, so most folders have one file read:
   the rules below are tested in that state. Also one book: a folder of 20 and more bare-numbered big pieces ("07.mp3",
   `BARE_MIN`) when three lengths and more were read and average 15 minutes, or, fewer read, when its folder names a
-  zero-padded numbered book of a series ("Saga 02 - Title", `seriesBook`; never a volume, anthology, hits or mix
-  series): a live show or a symphony's movements have as many pieces that big. Such a book makes no neighbour a book.
+  zero-padded numbered book of a series, first or after an author ("Saga 02 - Title", `seriesBook`; never a volume,
+  anthology, hits or mix series, nor a count like "Night 02", "Season 02"): a live show or a symphony's movements have as many pieces that big. Such a book makes no neighbour a book.
   A folder whose read album tags all name one book (the unread files go with them unless one is a whole book or is
   named for something else: "Glass Road 01" tagged beside "Salt Road 01" or "Glass Road Return 01" unread are two
   books, "tide01_0a_intro" tagged beside "tide01_05" one: only an intro, prologue, epilogue and the like may differ); a disc folder named after its book plus "Part/CD N"; and at least four numbered part
@@ -532,10 +532,14 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   named "Book/Vol N"; with an appendix, notes and folders not read yet, but a tagged folder named otherwise, like a
   reader's, stays a recording of its own). That last rule cannot tell a series box from one book in parts: "Saga/01 Title" … "Saga/05 Other", each under
   120 MB and tagged with the series' name, is joined into one book (**edit** splits it). "1. Kings Part 1" beside
-  "2. Kings Part 1" are two books (`pieceKeys`), "01 - Title Part 1" beside "02 - Title Part 2" one. Names: a numbered series
+  "2. Kings Part 1" are two books (`pieceKeys`), "01 - Title Part 1" beside "02 - Title Part 2" one; a list number
+  goes only before a part, disc or chapter number ("01 - Variation 1", "02 - Movement 2" are songs, each its own
+  name), and "Lantern 1 - 01" beside "Lantern 2 - 01" are two books. Names: a numbered series
   first ("Saga 09 - Title", "Saga 9 - Title - Author"; at most two digits, one with a third part, never a name that
-  looks like a person's, nor a one-word title before two names: "Voyage 2 - Author - Reader"), "(Saga II) Title" (not "(Disc II)", "(Act II)" or a one-word "(Henry V)"), "Title Book II of
-  the Saga Trilogy" (not "Part I of Book II"), "- (Saga) (Book One)" and "Saga II: Title" beside a sibling that agrees
+  looks like a person's, nor a one-word title before names: "Voyage 2 - Author - Reader", "Station 07 - Author"), "(Saga II) Title" (not "(Disc II)", "(Act II)" or a one-word "(Henry V)"), "Title Book II of
+  the Saga Trilogy" (not "Part I of Book II"; "Saga Book Two of Three" and "… of the Trilogy" are book 2 of the series
+  named before, the whole name its title; "Title Part One of Two" is a part, no series), "- (Saga) (Book One)",
+  "- (Salt Saga) (Reader)" (a series without a number) and "Saga II: Title" beside a sibling that agrees
   are series and number, not authors or titles; series folders ("Series - Saga", "01 - Series - Sub") are skipped for
   the author folder above them (`ownerAbove`); "0 Title", "1 Title" side by side lose the number only when they count
   from 0 or 1 with no gap and the titles left differ ("1 Kings", "2 Kings" keep it); "Unb" (in brackets or a part of its own), "(digital)", "64K by chapter", "(Reader)
@@ -543,9 +547,10 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   (two or more: one alone stays, it may be a subtitle) and a ripper's "no title" album and "Author - Title Disc N"
   artist are not the title or author; a reader taken from brackets must look like a person's name (`personish`:
   capitalised words, no digit or country code, no publisher, ripper, release, edition or series word anywhere, no
-  article, count or part word first; beside a running time, as always, also small letters and one word or initials),
-  so a subtitle that looks like a name is still taken for a reader; "(Reader and others)", "(Reader and Cast)" and
-  "(Reader & Reader)" are readers;
+  article, count or part word first; beside a running time the ripper's slot is read as always, small letters,
+  one word, initials, "(Full Cast)" and "(A, B & C)" too, save release words, counts and country codes), so a subtitle
+  that looks like a name is still taken for a reader; "(Reader and others)", "(Reader and Cast)", "(Reader & Reader)"
+  and "(A, B and C)" are readers, beside a bit rate too;
   a name spelt surname first beside the same person tagged in the torrent is spelt as tagged; "Space Opera" is no
   music. The catalog joins two books (same author) the user matched with the same work unless both name readers
   and none is the same (an abridged reading beside a dramatisation; lengths are not compared), and "Saga IV - Title"
@@ -554,8 +559,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   Ids that changed because these rules read a name differently are not carried over: a `#/book/<id>` link, a
   per-book setting and a looked-up record made under the old id are lost once (the record is asked again). Only
   the patterns met in one real library are covered (tested on invented names); "Title - Author" with no other sign
-  keeps the first part as the author, "District 09 - Mara Vell" (a title with a number, then a person) is read as
-  series and title like "Saga 09 - Title", and "Saga I: Title" alone, a single-digit "1 Title" alone and a series
+  keeps the first part as the author, "Two Words 09 - Mara Vell" (a title of two words and a number, then a person)
+  is read as series and title like "Saga 09 - Title", and "Saga I: Title" alone, a single-digit "1 Title" alone and a series
   counted in days are left as they are. **edit** offers a corrected author, ticked, for the torrent's other books that had the
   same author (`sameAuthorBooks`), never for other torrents'. Bare numbered folders are discs unless one holds a whole
   book (`DISC_MAX`, or hours long by its name). **needs a look** (`UNSURE`, a tab and a line in the audiobooks view)

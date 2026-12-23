@@ -36,7 +36,7 @@ describe('filing: whose book it is', () => {
     expect(parseBookName('The Hollow Crown 09 - Ember Falls')).toEqual({ series: 'The Hollow Crown', seriesIndex: 9, title: 'Ember Falls' })
     expect(parseBookName('The Hollow Crown 9 - Ember Falls - Tomas R. Quill')).toEqual({ series: 'The Hollow Crown', seriesIndex: 9, title: 'Ember Falls', author: 'Tomas R. Quill' })
     // the author in the middle, as before
-    expect(parseBookName('Ann Leckie - Imperial Radch 02 - Ancillary Sword')).toMatchObject({ author: 'Ann Leckie', series: 'Imperial Radch', seriesIndex: 2 })
+    expect(parseBookName('Mara Vell - Salt Cycle 02 - Ash Sword')).toMatchObject({ author: 'Mara Vell', series: 'Salt Cycle', seriesIndex: 2 })
     // a number in a name that is not counted from zero stays the author's or the title's
     expect(parseBookName('Route 66 - Lena Ash')).toEqual({ author: 'Route 66', title: 'Lena Ash' })
     const one = mark([['The Hollow Crown 09 - Ember Falls.m4b', { l: 300e6 }]], 'The Hollow Crown 9 - Ember Falls - Tomas R. Quill')
@@ -422,5 +422,63 @@ describe('filing: third review', () => {
     const ids = cats => cats.books.map(x => x.id).sort()
     expect(ids(build([a, b, c]))).toEqual(ids(build([c, b, a])))
     expect(ids(build([b, a, c]))).toEqual(ids(build([a, b, c])))
+  })
+})
+
+describe('filing: fourth review', () => {
+  const types = fs => new Set(fs.map(f => f.m.type))
+  const first = (files, x) => files.map(([p, o], i) => [p, { ...o, x: i ? undefined : x }])
+  it('tracks named "NN - Word N" are songs, not a book\'s pieces', () => {
+    const arias = ['01 - Aria.mp3', ...range(30).map((n, i) => `${String(i + 2).padStart(2, '0')} - Variation ${i + 1}.mp3`), '32 - Aria Again.mp3'].map(f => [`Odo Brant - Aria Set/${f}`, { l: 4e6 }])
+    expect(types(mark(arias, 'Odo Brant - Aria Set'))).toEqual(new Set(['track']))
+    expect(types(mark(first(arias, { album: 'Aria Set', artist: 'Odo Brant', dur: 240 }), 'Odo Brant - Aria Set'))).toEqual(new Set(['track']))
+    for (const [dir, word, n, l] of [['Lark Penn - Symphony No 5', 'Movement', 6, 15e6], ['Band - ( )', 'Untitled', 8, 20e6], ['Band - Live 1999', 'Jam', 10, 15e6]]) {
+      expect(types(mark(range(n).map(k => [`${dir}/${k} - ${word} ${+k}.mp3`, { l }]), dir)), dir).toEqual(new Set(['track']))
+    }
+    const casts = range(10).map(k => [`Some Talk/${k} - Episode ${+k}.mp3`, { l: 25e6 }])
+    expect(types(mark(first(casts, { album: 'Some Talk', artist: 'Host', genre: 'Podcast', dur: 1500 }), 'Some Talk'))).toEqual(new Set(['track']))
+    // a part word before the number: still one book
+    expect(pieceName('01 - The Long Night Part 1.mp3').key).toBe(pieceName('02 - The Long Night Part 2.mp3').key)
+  })
+  it('"Book Two of Three" is no series called "Three"', () => {
+    expect(parseBookName('Lena Ash - Glass Tide Book Two of Three').series).not.toBe('Three')
+    expect(parseBookName('Salt Saga Book One of the Trilogy').series).not.toBe('Trilogy')
+    expect(parseBookName('Lena Ash - Glass Tide Part One of Two').series).toBeUndefined()
+    const box = mark(['One', 'Two', 'Three'].flatMap(w => range(6).map(n => [`Lena Ash - Salt Saga/Salt Saga Book ${w} of Three/${n}.mp3`, { l: 40e6 }])), 'Lena Ash - Salt Saga')
+    expect(booksIn(box)).toHaveLength(3)
+    expect(bookOf(box, 'Book Two')).toMatchObject({ series: 'Salt Saga', seriesIndex: 2 })
+    const m4bs = mark(['One', 'Two', 'Three'].map(w => [`Lena Ash/Salt Saga Book ${w} of the Trilogy.m4b`, { l: 300e6 }]), 'Lena Ash')
+    expect(booksIn(m4bs)).toHaveLength(3)
+    const split = mark(['One', 'Two'].flatMap(w => range(8).map(n => [`Lena Ash - Glass Tide Part ${w} of Two/${n} - Glass Tide.mp3`, { l: 30e6 }])), 'Lena Ash - Glass Tide')
+    expect(new Set(split.map(f => f.m.series)).has('Two')).toBe(false)
+  })
+  it('a night of a tour or a season of a show is no numbered book', () => {
+    expect(types(mark(first(range(24).map(n => [`Band - Tour 2019 - Night 02 - Harbor/${n}.mp3`, { l: 15e6 }]), { album: 'Night 02 Harbor', artist: 'Band', dur: 380 }), 'Band - Tour 2019'))).toEqual(new Set(['track']))
+    expect(types(mark(range(22).map(n => [`Some Show - Season 02 - Cold Cases/${n}.mp3`, { l: 25e6 }]), 'Some Show'))).toEqual(new Set(['track']))
+  })
+  it('readers beside a running time are read as before: two or more, or a full cast', () => {
+    const reads = s => parseBookName(`Lena Ash - Glass Tide ${s}`).narrator
+    expect(reads('(Odo Brant & Ann Lee) 64k 10.20.30')).toBe('Odo Brant & Ann Lee')
+    expect(reads('(Odo Brant and Ann Lee) 64k 10.20.30')).toBe('Odo Brant and Ann Lee')
+    expect(reads('(Odo Brant, Ann Lee, Cy Moor) 64k 10.20.30')).toBe('Odo Brant, Ann Lee, Cy Moor')
+    expect(reads('(Full Cast) 64k 10.20.30')).toBe('Full Cast')
+    expect(parseBookName('Lena Ash - Glass Tide (Odo Brant & Ann Lee) (64kbps)')).toMatchObject({ narrator: 'Odo Brant & Ann Lee', kbps: 64 })
+    const one = mark([['Lena Ash - Glass Tide (Odo Brant & Ann Lee) 64k 10.20.30.m4b', { l: 300e6 }]], 'Lena Ash - Glass Tide (Odo Brant & Ann Lee) 64k 10.20.30')
+    expect(one[0].m.narrator).toBe('Odo Brant & Ann Lee')
+  })
+  it('"Lantern 1 - 01" and "Lantern 2 - 01" are two books', () => {
+    expect(pieceName('Lantern 1 - 01.mp3').key).not.toBe(pieceName('Lantern 2 - 01.mp3').key)
+    const fs = mark([1, 2].flatMap(b => range(10).map((n, i) => [`Lena Ash - Lantern/Lantern ${b} - ${n}.mp3`, { x: i ? undefined : { album: `Lantern ${b}`, artist: 'Lena Ash' } }])), 'Lena Ash - Lantern')
+    expect(booksIn(fs)).toHaveLength(2)
+    // "3 of 12", "3-12" still count the pieces
+    expect(pieceName('Glass Tide 3 of 12.mp3').key).toBe(pieceName('Glass Tide 4 of 12.mp3').key)
+    expect(pieceName('Glass Tide 3-12.mp3').key).toBe(pieceName('Glass Tide 4-12.mp3').key)
+  })
+  it('"Station 07 - Lena Ash": one word and a number, then a person, is no series', () => {
+    expect(parseBookName('Station 07 - Lena Ash')).toEqual({ author: 'Station 07', title: 'Lena Ash' })
+    expect(parseBookName('The Hollow Crown 09 - Ember Falls')).toMatchObject({ series: 'The Hollow Crown', seriesIndex: 9 })
+  })
+  it('a series named in brackets after the title, beside the reader, stays the series', () => {
+    expect(parseBookName('Lena Ash - Glass Tide - (Salt Saga) (Odo Brant)')).toEqual({ author: 'Lena Ash', title: 'Glass Tide', series: 'Salt Saga', narrator: 'Odo Brant' })
   })
 })
