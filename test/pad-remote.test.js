@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
-  swipeDir, retryDelay, livePos, nextSkew, takeState, takeText, liveKeys, jump, clock, spokenTime, statusLine, failState, phoneName,
+  swipeDir, tapGuard, retryDelay, livePos, nextSkew, takeState, takeText, liveKeys, jump, clock, spokenTime, statusLine, failState, phoneName,
   REMOTE_TEXT, SWIPE_PX, TRUST_MS, TYPED_MS, RETRY_S
 } from '../js/pad-remote.js'
 
@@ -103,5 +103,26 @@ describe('phoneName', () => {
   it('has its words', () => {
     expect(REMOTE_TEXT.forgetAsk('TV')).toBe('Forget TV?')
     expect(REMOTE_TEXT.typing('TV')).toBe('Typing on TV.')
+  })
+})
+
+describe('tapGuard', () => {
+  it('skips the click of a touch that already sent, however long it was held', () => {
+    const g = tapGuard()
+    g.down()
+    expect(g.click(1)).toBe(false) // the hold's own click, after any time
+    expect(g.click(1)).toBe(true) // a later click alone (a screen reader's) is a press
+  })
+  it('sends a keyboard or screen reader click, with or without a touch before it', () => {
+    const g = tapGuard()
+    expect(g.click(0)).toBe(true)
+    g.down()
+    expect(g.click(0)).toBe(true)
+    expect(g.click(1)).toBe(true) // that click cleared the touch too
+  })
+  it('forgets a touch the browser cancelled', () => {
+    const g = tapGuard()
+    g.down(); g.cancel()
+    expect(g.click(1)).toBe(true)
   })
 })

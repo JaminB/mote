@@ -13,6 +13,25 @@ export const SLOW_MS = 4000 // "still looking"
 export const GIVE_UP_MS = 12000 // "not answering"
 export const RETRY_S = [1, 2, 4, 8]
 
+/**
+ * A button that sends its press when the finger lands also gets the click the browser makes when it
+ * lifts, however long the hold was: that click is the same press and is skipped. A click with no
+ * pointerdown before it (a keyboard, a screen reader: detail 0, or a click alone) is a press of its own.
+ * -> { down() on a pointerdown that sent, cancel() when no click will follow, click(detail) -> send? }
+ */
+export function tapGuard () {
+  let sent = false
+  return {
+    down () { sent = true },
+    cancel () { sent = false },
+    click (detail) {
+      const was = sent
+      sent = false
+      return detail === 0 || !was
+    }
+  }
+}
+
 /** Which way a swipe went, or null for a tap. */
 export function swipeDir (dx, dy, min = SWIPE_PX) {
   if (!Number.isFinite(dx) || !Number.isFinite(dy) || Math.hypot(dx, dy) < min) return null

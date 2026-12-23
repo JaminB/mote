@@ -6,7 +6,7 @@ import { parsePair, checkPhone, addTv, usedTv, forgetTv, cleanName, MAX_NAME } f
 import { connectPad } from '../js/pad-client.js'
 import {
   HOLD_MS, REPEAT_MS, TEXT_EVERY_MS, SLOW_MS, swipeDir, retryDelay, livePos, nextSkew, takeState, takeText, liveKeys, jump, clock,
-  spokenTime, statusLine, failState, phoneName, REMOTE_TEXT
+  spokenTime, statusLine, failState, phoneName, tapGuard, REMOTE_TEXT
 } from '../js/pad-remote.js'
 import { installOffer, workerSupported, warmUrls, INSTALL_TEXT } from '../js/pwa.js'
 import { detectPlatform } from '../js/platform.js'
@@ -160,18 +160,20 @@ function press (k, repeat = false) {
 
 /* ---- keys: a press goes out when the finger lands; a held one repeats ---- */
 function holdable (btn, k) {
-  let t = 0; let r = 0; let lastDown = 0
+  let t = 0; let r = 0
+  const tap = tapGuard()
   const stop = () => { clearTimeout(t); clearInterval(r); btn.classList.remove('held') }
   btn.addEventListener('pointerdown', e => {
     if (e.button > 0) return
-    lastDown = e.timeStamp
     btn.classList.add('held')
+    tap.down() // sent or refused here: the click this touch makes is the same press either way
     if (!press(k)) return stop()
     if (REPEATS.has(k)) t = setTimeout(() => { r = setInterval(() => { if (!press(k, true)) stop() }, REPEAT_MS) }, HOLD_MS)
   })
   for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) btn.addEventListener(ev, stop)
-  // a keyboard or a screen reader activates by click alone (detail 0); a touch already sent on pointerdown
-  btn.addEventListener('click', e => { if (e.detail === 0 || e.timeStamp - lastDown > 1000) press(k) })
+  btn.addEventListener('pointercancel', () => tap.cancel()) // no click follows a cancelled touch
+  // a keyboard or a screen reader activates by click alone; a touch already sent on pointerdown
+  btn.addEventListener('click', e => { if (tap.click(e.detail)) press(k) })
   btn.addEventListener('contextmenu', e => e.preventDefault())
   return btn
 }
