@@ -85,6 +85,21 @@ describe('offer and answer', () => {
   })
 })
 
+describe('a failed setup', () => {
+  it('closes the peer connection it made, and throws as it failed', async () => {
+    let made = []
+    class BadOffer extends FakePC { constructor (c) { super(c); made.push(this) } async createOffer () { throw new Error('no offer') } close () { this.closed = true } }
+    await expect(makeOffer({ RTC: BadOffer })).rejects.toThrow('no offer')
+    expect(made[0].closed).toBe(true)
+    made = []
+    class BadAnswer extends BadOffer { async setRemoteDescription () { throw new Error('bad sdp') } }
+    await expect(makeAnswer({ RTC: BadAnswer, offer: { type: 'offer', sdp: sdp('AA') } })).rejects.toThrow('bad sdp')
+    expect(made[0].closed).toBe(true)
+    class Stuck extends BadOffer { close () { throw new Error('x') } }
+    await expect(makeOffer({ RTC: Stuck })).rejects.toThrow('no offer') // a close that throws does not hide why
+  })
+})
+
 describe('wrap', () => {
   it('queues, waits, times out and hands later messages on', async () => {
     vi.useFakeTimers()

@@ -15,6 +15,7 @@ export const QUIET_MS = 12000 // a channel silent this long is taken as lost
 export const LABEL = 'mote-pad'
 
 const err = (code, msg = code) => Object.assign(new Error(msg), { code })
+const closeQuietly = pc => { try { pc.close() } catch { /* already gone */ } }
 
 /** Wait until ICE gathering completes, or GATHER_MS passed. */
 function gathered (pc, timers) {
@@ -30,10 +31,12 @@ function gathered (pc, timers) {
 /** The remote's side: a peer connection with its channel and a finished offer. -> { pc, dc, offer } */
 export async function makeOffer ({ RTC, timers = globalThis }) {
   const pc = new RTC({ iceServers: ICE_SERVERS })
-  const dc = pc.createDataChannel(LABEL, { ordered: true })
-  await pc.setLocalDescription(await pc.createOffer())
-  await gathered(pc, timers)
-  return { pc, dc, offer: { type: 'offer', sdp: pc.localDescription.sdp } }
+  try {
+    const dc = pc.createDataChannel(LABEL, { ordered: true })
+    await pc.setLocalDescription(await pc.createOffer())
+    await gathered(pc, timers)
+    return { pc, dc, offer: { type: 'offer', sdp: pc.localDescription.sdp } }
+  } catch (e) { closeQuietly(pc); throw e } // the caller never had it, so it cannot close it
 }
 
 /** The remote's side, once the answer came back. */
@@ -45,11 +48,13 @@ export const takeAnswer = (pc, answer) => pc.setRemoteDescription(answer)
  */
 export async function makeAnswer ({ RTC, offer, timers = globalThis }) {
   const pc = new RTC({ iceServers: ICE_SERVERS })
-  const channel = new Promise(resolve => pc.addEventListener('datachannel', ev => { if (ev.channel?.label === LABEL) resolve({ dc: ev.channel, ch: wrap(ev.channel, timers) }) }))
-  await pc.setRemoteDescription(offer)
-  await pc.setLocalDescription(await pc.createAnswer())
-  await gathered(pc, timers)
-  return { pc, answer: { type: 'answer', sdp: pc.localDescription.sdp }, channel }
+  try {
+    const channel = new Promise(resolve => pc.addEventListener('datachannel', ev => { if (ev.channel?.label === LABEL) resolve({ dc: ev.channel, ch: wrap(ev.channel, timers) }) }))
+    await pc.setRemoteDescription(offer)
+    await pc.setLocalDescription(await pc.createAnswer())
+    await gathered(pc, timers)
+    return { pc, answer: { type: 'answer', sdp: pc.localDescription.sdp }, channel }
+  } catch (e) { closeQuietly(pc); throw e }
 }
 
 /** Both ends' fingerprints as this end saw them: offer (the remote's) and answer (the page's), or null. */
