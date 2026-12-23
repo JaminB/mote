@@ -505,6 +505,22 @@ describe('media info: looking up', () => {
     expect(recordOf({ v: 1, at: 5, k: 'movie|x|', miss: 2 })).toEqual({ v: 1, at: 5, k: 'movie|x|', miss: 2 })
     expect(recordOf({ v: 1, at: 5, k: 'movie|x|', miss: 7 })).toEqual({ v: 1, at: 5, k: 'movie|x|', miss: 1 })
   })
+  it('a miss of this matcher (2) holds for films, shows and albums: books\' own generation (3) asks again only books', async () => {
+    const t = 1e12
+    const film = movie('r', { title: 'Night Harbor Return', year: 2019 })
+    const store = memory([
+      ['movie:r', { v: 1, at: t - 1000, k: askKey('movie', film), miss: 2 }],
+      ['show:night-harbor', { v: 1, at: t - 1000, k: askKey('show', harbor()), miss: 2 }],
+      ['album:ada-wren~paper-lanterns', { v: 1, at: t - 1000, k: askKey('album', lanterns()), miss: 2 }]
+    ])
+    const get = vi.fn(async () => ok(metas()))
+    const mi = createMediaInfo({ get, store, sleep: async () => {}, now: () => t })
+    await mi.load()
+    await Promise.all([mi.want('movie', [film]), mi.want('show', [harbor()]), mi.want('album', [lanterns()])])
+    expect(get).not.toHaveBeenCalled()
+    expect([mi.state('movie', film), mi.state('show', harbor()), mi.state('album', lanterns())]).toEqual(['miss', 'miss', 'miss'])
+    expect(recordOf({ v: 1, at: 5, k: 'movie|x|', miss: 3 })).toEqual({ v: 1, at: 5, k: 'movie|x|', miss: 1 })
+  })
 
   it('finds a film\'s poster once, keeps its address, and says so', async () => {
     const get = cinemeta(); const store = memory(); const onChange = vi.fn(); const art = vi.fn(async () => PIC)
