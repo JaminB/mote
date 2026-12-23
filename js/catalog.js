@@ -540,7 +540,8 @@ function mostCommon (xs) {
 function books (cat, chapters, lookup, prefer) {
   const groups = new Map()
   for (const x of chapters) push(groups, x.m.bookId || refKey(x.e.h, x.i), x)
-  for (const [id, list] of groups) {
+  const same = sameBooks(groups)
+  for (const [id, list] of same.out) {
     const units = new Map()
     for (const x of list) push(units, x.e.h + '|' + x.m.unit, x)
     const versions = [...units.values()].map(recording).sort((a, b) =>
@@ -587,7 +588,69 @@ function books (cat, chapters, lookup, prefer) {
       lastPlayed: v.lastPlayed,
       unsure
     })
+    // a page open on a book that was joined to this one still finds it
+    for (const w of same.was.get(id)) if (!cat.byId.has('book:' + w)) cat.byId.set('book:' + w, cat.byId.get('book:' + id))
   }
+}
+
+// Books told apart by their names that are one: two recordings the user matched with the same work (by the same
+// author), and "Saga IV - Title" beside the fourth book of the series Saga called "Title". -> the groups, joined
+// under the id of the one that is not named after its series, else of the bigger one.
+const ROMANS = ['', 'i', 'ii', 'iii', 'iv', 'v', 'vi', 'vii', 'viii', 'ix', 'x', 'xi', 'xii', 'xiii', 'xiv', 'xv', 'xvi', 'xvii', 'xviii', 'xix', 'xx']
+function sameBooks (groups) {
+  const ids = [...groups.keys()]
+  const up = new Map(ids.map(id => [id, id]))
+  const find = id => { while (up.get(id) !== id) id = up.get(id); return id }
+  const authorOf = list => slug(list.map(x => x.m.author).find(Boolean) || '')
+  // what each joined set of books holds: the readers named in it, the work it was matched with
+  const readers = new Map(ids.map(id => [id, new Set(groups.get(id).map(x => slug(x.m.narrator || '')).filter(Boolean))]))
+  const picked = new Map()
+  // one work, but read by others (an abridged reading beside a dramatisation): books of their own; a reader known on
+  // one side only is no difference
+  // (two sets that name readers are apart unless they name the same: one read by both is no bridge between them)
+  const apart = (a, b) => { const x = readers.get(find(a)); const y = readers.get(find(b)); return x.size > 0 && y.size > 0 && (x.size !== y.size || [...x].some(r => !y.has(r))) }
+  const join = (keep, other) => {
+    const a = find(keep); const b = find(other)
+    if (a === b) return
+    up.set(b, a)
+    for (const r of readers.get(b)) readers.get(a).add(r)
+    if (!picked.has(a) && picked.has(b)) picked.set(a, picked.get(b))
+  }
+  const byPick = new Map() // author|pick -> the roots of its sets, each read by others
+  const order = (a, b) => natural(a, b) || (a < b ? -1 : a > b ? 1 : 0)
+  for (const id of [...ids].sort((a, b) => groups.get(b).length - groups.get(a).length || order(a, b))) {
+    const list = groups.get(id)
+    const pick = pickOf('book', list)
+    if (!pick) continue
+    picked.set(id, pick)
+    const k = authorOf(list) + '|' + pick
+    if (!byPick.has(k)) byPick.set(k, [])
+    const to = byPick.get(k).find(r => !apart(r, id))
+    if (to) join(to, id); else byPick.get(k).push(id)
+  }
+  // in a fixed order: which book a joined one is called after must not hang on the order torrents were opened
+  for (const id of [...ids].sort(order)) {
+    // the series as any recording of the book says it ("4", "04", "IV")
+    const said = new Map()
+    for (const { m } of groups.get(id)) if (m.series && m.seriesIndex > 0 && Number.isInteger(m.seriesIndex)) said.set(slug(m.series) + '|' + m.seriesIndex, m)
+    const author = authorOf(groups.get(id)) || 'unknown'
+    for (const m of said.values()) for (const n of new Set([String(m.seriesIndex), String(m.seriesIndex).padStart(2, '0'), ROMANS[m.seriesIndex]].filter(Boolean))) {
+      const alias = author + '~' + slug(`${m.series} ${n} ${m.book}`)
+      if (alias === id || !groups.has(alias)) continue
+      // never two books the user matched with two different works, nor two readings by others
+      const a = picked.get(find(id)); const b = picked.get(find(alias))
+      if ((a && b && a !== b) || apart(id, alias)) continue
+      join(id, alias)
+    }
+  }
+  const out = new Map(); const was = new Map()
+  for (const id of ids) {
+    const r = find(id)
+    if (!out.has(r)) { out.set(r, []); was.set(r, []) }
+    out.get(r).push(...groups.get(id))
+    if (id !== r) was.get(r).push(id)
+  }
+  return { out, was }
 }
 
 function recording (xs) {
