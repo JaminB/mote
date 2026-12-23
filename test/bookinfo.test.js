@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import {
   titleKey, samePerson, searchUrl, appleUrl, coverUrl, pickWork, readWork, pickApple, cleanSummary, recordOf, wantsInfo, needsCover, askableBook, createBookInfo, httpGet, INFO_LIMITS, RETRY_MISS, RETRY_PART,
-  listWorks, pickedUrl, pickedWork, recordPick, pickerUrl, MISS_GEN, BOOK_MISS_GEN, bookFit, looseKey, titleFit, missGen, keepFor
+  listWorks, pickedUrl, pickedWork, recordPick, pickerUrl, MISS_GEN, BOOK_MISS_GEN, looseFit, LOOSE_FIT, namedAuthor, looseKey, titleFit, missGen, keepFor
 } from '../js/bookinfo.js'
 
 const doc = (title, author, o = {}) => ({ key: '/works/OL1W', title, author_name: [author], first_publish_year: 1965, edition_count: 50, cover_i: 7, ...o })
@@ -96,15 +96,44 @@ describe('book info: a title that lacks or adds a small word, by the same author
   const W = 'The Lantern of Salt'; const L = 'The Lantern of the Salt'
   const vol = (n, title, o = {}) => doc(title, 'Mara Vell', { key: `/works/OL${n}W`, edition_count: 5, ...o })
   const key = (title, docs, author = 'Mara Vell') => pickWork({ docs }, { title, author })?.key
-  it('fits below the whole title, and only with the author', () => {
+  it('a loose fit is below every other', () => {
     expect(titleFit(W, L)).toBe(0) // films, shows and albums are not loosened
-    expect(bookFit(W, L, true)).toBe(2)
-    expect(bookFit(L, W, true)).toBe(2)
-    expect(bookFit(W, L, false)).toBe(0)
-    expect(bookFit(W, W, true)).toBe(3)
-    expect(bookFit('Lantern & Salt', 'Lantern of Salt', true)).toBe(2)
-    expect(bookFit('03 - Lantern of Salt (Unabridged)', 'The Lantern at the Salt', true)).toBe(2)
+    expect(looseFit(W, L)).toBe(LOOSE_FIT)
+    expect(looseFit(L, W)).toBe(LOOSE_FIT)
+    expect(LOOSE_FIT).toBeGreaterThan(0)
+    expect(LOOSE_FIT).toBeLessThan(1)
+    expect(looseFit('Lantern & Salt', 'Lantern of Salt')).toBe(LOOSE_FIT)
+    expect(looseFit('03 - Lantern of Salt (Unabridged)', 'The Lantern at the Salt')).toBe(LOOSE_FIT)
     expect(looseKey(L)).toBe('lantern-salt')
+  })
+  it('a fallback: a title that fits otherwise, even by a subtitle only, wins over a loose one', () => {
+    const want = 'Salt in the Wound'
+    const novel = vol(1, 'Salt in the Wound: A Novel'); const bare = vol(2, 'Salt Wound', { edition_count: 900 })
+    expect(titleFit(want, novel.title)).toBe(1)
+    expect(key(want, [bare, novel])).toBe('/works/OL1W')
+    expect(key(want, [novel, bare])).toBe('/works/OL1W')
+    expect(key(want, [bare])).toBe('/works/OL2W')
+    // another author's work that fits does not stop the fallback for this author's
+    expect(key(W, [doc(W, 'Odo Brant', { key: '/works/OL3W' }), vol(1, L)])).toBe('/works/OL1W')
+    const r = (collectionName, description = collectionName + ': ' + LONG) => ({ collectionName, artistName: 'Mara Vell', description })
+    expect(pickApple({ results: [r('Salt Wound'), r('Salt in the Wound: A Novel')] }, { title: want, author: 'Mara Vell' }).title).toBe('Salt in the Wound: A Novel')
+  })
+  it('"a" is a word of its own but first', () => {
+    expect(key('Plan A', [vol(1, 'Plan')])).toBeUndefined()
+    expect(key('The A List', [vol(1, 'The List')])).toBeUndefined()
+    expect(key('The List', [vol(1, 'The A List')])).toBeUndefined()
+    expect(key('A Lantern of Salt', [vol(1, L)])).toBe('/works/OL1W')
+    expect(looseKey('Plan A')).toBe('plan-a')
+  })
+  it('an author who is nobody in particular matches no loose title', () => {
+    for (const who of ['Various', 'Various Authors', 'Anonymous', 'Unknown', 'Unknown author']) {
+      expect(key(W, [doc(L, who)], who)).toBeUndefined()
+      expect(key(W, [doc(W, who)], who)).toBe('/works/OL1W') // the whole title still does
+      expect(pickApple({ results: [{ collectionName: L, artistName: who, description: LONG }] }, { title: W, author: who })).toBeNull()
+    }
+    expect(namedAuthor('Mara Vell')).toBe(true)
+    expect(namedAuthor('Variousa Vell')).toBe(true)
+    expect(namedAuthor('')).toBe(false)
   })
   it('Open Library: matched when the author agrees', () => {
     expect(key(W, [vol(1, L)])).toBe('/works/OL1W')
@@ -122,13 +151,13 @@ describe('book info: a title that lacks or adds a small word, by the same author
   })
   it('a title of small words only matches loosely nothing', () => {
     expect(looseKey('The Of And')).toBe('')
-    expect(bookFit('The A', 'A The', true)).toBe(0)
+    expect(looseFit('The An', 'An The')).toBe(0)
     expect(key('Of the', [vol(1, 'The Of')])).toBeUndefined()
     expect(key('In', [vol(1, 'On')])).toBeUndefined()
   })
   it('a real word more or less is still another book', () => {
-    expect(key('Drawing of Three', [vol(1, 'Drawing of the Three Kings')])).toBeUndefined()
-    expect(key('Drawing of the Three Kings', [vol(1, 'Drawing of Three')])).toBeUndefined()
+    expect(key('Harbor of Glass', [vol(1, 'Harbor of the Glass Kings')])).toBeUndefined()
+    expect(key('Harbor of the Glass Kings', [vol(1, 'Harbor of Glass')])).toBeUndefined()
     expect(key(W, [vol(1, 'The Lantern Salt Road')])).toBeUndefined()
     expect(key(W, [vol(1, 'The Salt of the Lantern')])).toBeUndefined()
   })
@@ -139,7 +168,16 @@ describe('book info: a title that lacks or adds a small word, by the same author
     expect(pickApple({ results: [r(L, 'Odo Brant')] }, want)).toBeNull()
     expect(pickApple({ results: [r(L), r(W)] }, want).title).toBe(W)
     expect(pickApple({ results: [r(W), r(L)] }, want).title).toBe(W)
-    expect(pickApple({ results: [r('Drawing of the Three Kings')] }, { title: 'Drawing of Three', author: 'Mara Vell' })).toBeNull()
+    expect(pickApple({ results: [r('Harbor of the Glass Kings')] }, { title: 'Harbor of Glass', author: 'Mara Vell' })).toBeNull()
+    expect(pickApple({ results: [null, 'x', r(L)] }, want)).toMatchObject({ title: L })
+  })
+  it('Apple: the work the title names, without a summary, lets no loose one lend it its own', () => {
+    const r = (collectionName, artistName, description) => ({ collectionName, artistName, description })
+    const want = { title: 'In the Dark', author: 'Mara Vell' }
+    expect(pickApple({ results: [r('In the Dark', 'Mara Vell', ''), r('The Dark', 'Mara Vell', LONG)] }, want)).toBeNull()
+    expect(pickApple({ results: [r('The Dark', 'Mara Vell', LONG), r('In the Dark', 'Mara Vell')] }, want)).toBeNull()
+    expect(pickApple({ results: [r('In the Dark', 'Odo Brant', LONG), r('The Dark', 'Mara Vell', LONG)] }, want)).toBeNull()
+    expect(pickApple({ results: [r('The Dark', 'Mara Vell', LONG)] }, want)).toMatchObject({ title: 'The Dark', summary: LONG })
   })
   it('a miss stored before is asked again once; films, shows, albums and picks keep theirs', async () => {
     const t = 1e12
@@ -157,6 +195,23 @@ describe('book info: a title that lacks or adds a small word, by the same author
     expect(keepFor({ miss: 2 })).toBe(RETRY_MISS)
     expect(missGen(2, BOOK_MISS_GEN)).toBe(1)
     expect(keepFor({ miss: 2 }, BOOK_MISS_GEN)).toBe(-Infinity)
+  })
+  it('a later matcher\'s miss is kept as it is: not asked again sooner, never lowered', async () => {
+    expect([missGen(3), missGen(4, BOOK_MISS_GEN), missGen(1e9, BOOK_MISS_GEN), missGen(3.5, BOOK_MISS_GEN)]).toEqual([3, 4, 1, 1])
+    expect(keepFor({ miss: 4 }, BOOK_MISS_GEN)).toBe(RETRY_MISS)
+    expect(recordOf({ v: 1, at: 5, miss: 4 })).toEqual({ v: 1, at: 5, miss: 4 })
+    const t = 1e12
+    const m = new Map([['a', { v: 1, at: t - 1000, miss: 4 }]])
+    const store = { m, get: async k => m.get(k), put: async (k, v) => { m.set(k, v) }, del: async k => { m.delete(k) }, keys: async () => [...m.keys()] }
+    const get = vi.fn(async url => ({ status: 200, json: url.includes('itunes') ? { results: [] } : { docs: [] } }))
+    const info = createBookInfo({ get, store, sleep: async () => {}, now: () => t })
+    await info.load()
+    const b = { id: 'a', title: W, author: 'Mara Vell', th: 'pic' }
+    await info.want([b])
+    expect(get).not.toHaveBeenCalled()
+    await info.again([b]).done // asked by hand, nobody knows it still: its generation stays
+    expect(get).toHaveBeenCalledTimes(2)
+    expect(m.get('a')).toEqual({ v: 1, at: t, miss: 4 })
   })
 })
 

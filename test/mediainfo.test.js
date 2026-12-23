@@ -503,7 +503,9 @@ describe('media info: looking up', () => {
     expect(nobody).toHaveBeenCalledTimes(1)
     expect(mi3.state('movie', film)).toBe('miss')
     expect(recordOf({ v: 1, at: 5, k: 'movie|x|', miss: 2 })).toEqual({ v: 1, at: 5, k: 'movie|x|', miss: 2 })
-    expect(recordOf({ v: 1, at: 5, k: 'movie|x|', miss: 7 })).toEqual({ v: 1, at: 5, k: 'movie|x|', miss: 1 })
+    // a later matcher's (a newer page's) is kept; anything else is an older one's
+    expect(recordOf({ v: 1, at: 5, k: 'movie|x|', miss: 7 })).toEqual({ v: 1, at: 5, k: 'movie|x|', miss: 7 })
+    expect(recordOf({ v: 1, at: 5, k: 'movie|x|', miss: 'x' })).toEqual({ v: 1, at: 5, k: 'movie|x|', miss: 1 })
   })
   it('a miss of this matcher (2) holds for films, shows and albums: books\' own generation (3) asks again only books', async () => {
     const t = 1e12
@@ -519,7 +521,16 @@ describe('media info: looking up', () => {
     await Promise.all([mi.want('movie', [film]), mi.want('show', [harbor()]), mi.want('album', [lanterns()])])
     expect(get).not.toHaveBeenCalled()
     expect([mi.state('movie', film), mi.state('show', harbor()), mi.state('album', lanterns())]).toEqual(['miss', 'miss', 'miss'])
-    expect(recordOf({ v: 1, at: 5, k: 'movie|x|', miss: 3 })).toEqual({ v: 1, at: 5, k: 'movie|x|', miss: 1 })
+    expect(recordOf({ v: 1, at: 5, k: 'movie|x|', miss: 3 })).toEqual({ v: 1, at: 5, k: 'movie|x|', miss: 3 })
+    // asked again by hand, nobody knows it still: a later matcher's miss keeps its generation
+    await mi.again('movie', [film]).done
+    expect(get).toHaveBeenCalled()
+    expect(store.m.get('movie:r')).toMatchObject({ miss: 2 })
+    store.m.set('movie:r', { v: 1, at: t - 1000, k: askKey('movie', film), miss: 5 })
+    const later = createMediaInfo({ get, store, sleep: async () => {}, now: () => t })
+    await later.load()
+    await later.again('movie', [film]).done
+    expect(store.m.get('movie:r')).toMatchObject({ miss: 5, at: t })
   })
 
   it('finds a film\'s poster once, keeps its address, and says so', async () => {
