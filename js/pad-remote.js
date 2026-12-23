@@ -94,6 +94,15 @@ export const takeState = ({ ack, sent, sentAt, now }) => ack >= sent || now - se
 /** Should the page's field value replace the phone's? Not while the phone is typing. */
 export const takeText = ({ typedAt, now }) => now - typedAt > TYPED_MS
 
+export const REFUSED_BUZZ = [6, 40, 6]
+export const EDGE_BUZZ = 4 // a tick: as far as it goes that way
+
+/**
+ * What the phone does with a nope (pad-wire fromTv): an arrow at the edge only ticks; a refusal buzzes and
+ * says so. -> { buzz: a vibrate pattern, toast: words or null }
+ */
+export const nopeSays = m => m?.why === 'edge' ? { buzz: EDGE_BUZZ, toast: null } : { buzz: REFUSED_BUZZ, toast: REMOTE_TEXT.refused }
+
 /** Which buttons do something in the page's state. play: checkPlay's or null. */
 export function liveKeys (play) {
   const on = new Set(['up', 'down', 'left', 'right', 'ok', 'back', 'home'])

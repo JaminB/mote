@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { padAction, padMayPress, padMayType, padMaySubmit, opensLink, padBack, navDepth, stampNav, fieldKind, nextVolume, seekTarget, playState, stateChanged, padLine, ago, PAD_TEXT } from '../js/pad-tv.js'
+import { padAction, padNope, NOPE_EDGE, padMayPress, padMayType, padMaySubmit, opensLink, padBack, navDepth, stampNav, fieldKind, nextVolume, seekTarget, playState, stateChanged, padLine, ago, PAD_TEXT } from '../js/pad-tv.js'
 import { checkPlay } from '../js/pad-wire.js'
 import { newRoom, newPad, pairLink } from '../js/pad-pair.js'
 
@@ -40,6 +40,16 @@ describe('padAction', () => {
     expect(['toggle', 'rew', 'ffw', 'prev', 'next', 'fill'].map(k => padAction(k, { dock: true }))).toEqual(['dock-toggle', 'dock-back', 'dock-ahead', 'dock-prev', 'dock-next', 'dock-full'])
     expect(['vol-up', 'vol-down', 'mute'].map(k => padAction(k, { dock: true }))).toEqual(['vol-up', 'vol-down', 'mute'])
   })
+  it('with the up-next card up: ok plays the next one, back puts the card away', () => {
+    const c = { theater: true, offer: true }
+    expect(padAction('ok', c)).toBe('offer-play')
+    expect(padAction('back', c)).toBe('offer-close')
+    expect(padAction('left', c)).toBe('seek-back')
+    expect(padAction('ok', { ...c, focused: true })).toBe('click') // on one of the card's buttons: that one
+    expect(padAction('ok', { ...c, modal: true })).toBe('click')
+    expect(padAction('back', { ...c, modal: true })).toBe('close-modal')
+    expect(padAction('back', { ...c, typing: true })).toBe('blur')
+  })
   it('has nothing to do for the transport when nothing plays, or for unknown keys', () => {
     for (const k of ['toggle', 'rew', 'ffw', 'prev', 'next', 'fill', 'vol-up', 'vol-down', 'mute', 'eject']) expect(padAction(k, {})).toBeNull()
     expect(padAction('ok')).toBe('click')
@@ -52,6 +62,9 @@ describe('what a remote may not do', () => {
     for (const view of ['plugins', 'bridge', 'backup']) {
       expect(padMayPress({ view })).toBe(false)
       expect(padMayPress({ view, link: true })).toBe(false)
+      expect(padMayPress({ view, frame: true })).toBe(false) // a button up there is still refused
+      expect(padMayPress({ view, link: true, frame: true })).toBe(true) // a pivot leads out of it
+      expect(padMayPress({ view, link: true, frame: true, padNo: true })).toBe(false)
       expect(padMayType({ view, kind: 'text' })).toBe(false)
     }
     expect(padMayPress({ view: 'movies', danger: true })).toBe(false)
@@ -81,6 +94,27 @@ describe('what a remote may not do', () => {
     expect(fieldKind({ tag: 'DIV', editable: true, padNo: true })).toBe('secret')
     expect(fieldKind({ tag: 'BUTTON' })).toBeNull()
     expect(fieldKind()).toBeNull()
+  })
+})
+
+describe('padNope', () => {
+  const key = k => ({ t: 'key', k, s: 1 })
+  it('says nothing when it was done, or for seeks and volume', () => {
+    expect(padNope(key('up'), true)).toBe(null)
+    expect(padNope({ t: 'seek', to: 1, s: 1 }, false)).toBe(null)
+    expect(padNope({ t: 'vol', v: 1, s: 1 }, false)).toBe(null)
+    expect(padNope(null, false)).toBe(null)
+  })
+  it('says an edge quietly: why edge, no toast', () => {
+    expect(padNope(key('down'), NOPE_EDGE)).toEqual({ msg: { t: 'nope', k: 'down', why: 'edge' }, toast: false })
+    expect(padNope({ t: 'text', v: 'x', s: 1 }, 'edge')).toEqual({ msg: { t: 'nope', k: 'text', why: 'edge' }, toast: false })
+  })
+  it('a refused ok or submit is also shown on this screen; a refused arrow or text only told', () => {
+    expect(padNope(key('ok'), false)).toEqual({ msg: { t: 'nope', k: 'ok' }, toast: true })
+    expect(padNope({ t: 'submit', s: 1 }, false)).toEqual({ msg: { t: 'nope', k: 'text' }, toast: true })
+    expect(padNope(key('left'), false)).toEqual({ msg: { t: 'nope', k: 'left' }, toast: false })
+    expect(padNope({ t: 'text', v: 'x', s: 1 }, false)).toEqual({ msg: { t: 'nope', k: 'text' }, toast: false })
+    expect(padNope(key('toggle'), undefined)).toEqual({ msg: { t: 'nope', k: 'toggle' }, toast: false })
   })
 })
 

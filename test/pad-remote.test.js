@@ -1,9 +1,19 @@
 import { describe, it, expect } from 'vitest'
 import {
   swipeDir, tapGuard, pointerOwner, undoPairing, launchPair, retryDelay, livePos, nextSkew, takeState, takeText, liveKeys, jump, clock, spokenTime, statusLine, failState, phoneName,
-  REMOTE_TEXT, SWIPE_PX, TRUST_MS, TYPED_MS, RETRY_S
+  nopeSays, REFUSED_BUZZ, EDGE_BUZZ, REMOTE_TEXT, SWIPE_PX, TRUST_MS, TYPED_MS, RETRY_S
 } from '../js/pad-remote.js'
 import { newRoom, newPad, pairLink } from '../js/pad-pair.js'
+
+describe('nopeSays', () => {
+  it('ticks at an edge and says nothing', () => {
+    expect(nopeSays({ t: 'nope', k: 'down', why: 'edge' })).toEqual({ buzz: EDGE_BUZZ, toast: null })
+  })
+  it('buzzes and says a refusal, also from a page that gives no why', () => {
+    expect(nopeSays({ t: 'nope', k: 'ok' })).toEqual({ buzz: REFUSED_BUZZ, toast: REMOTE_TEXT.refused })
+    expect(nopeSays(null)).toEqual({ buzz: REFUSED_BUZZ, toast: REMOTE_TEXT.refused })
+  })
+})
 
 describe('swipeDir', () => {
   it('reads a swipe by its longer side, and a short move as a tap', () => {

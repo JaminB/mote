@@ -6,7 +6,7 @@ import { readTags, thumbnail, readRange, fileReader, ShortRead } from './tags.js
 import { LIMITS, PeekLimit, meter, metered, imageType, needsPeek, wantsPeek, planTorrent, learnedFrom, createPeekQueue, holdReason, deferred, takesCover, sidecarCover, sidecarFills } from './peek.js'
 import { checkSnapshot, blocked as dlBlocked, heldFor, panelModel, actionOf } from './downloads.js'
 import { tileShape, gridShape, shapeClass, fmtLength, madeCover, wantsMadeCover, stripStart, stripKey, stripSel, stripMove, stripTarget, userMoved } from './format.js'
-import { $, h, icon, focusables, fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtRemaining, plural, tileTone, toast, say, modal, trapFocus, scrollEdges, revealBy, sidewaysWheel } from './ui.js'
+import { $, h, icon, fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtRemaining, plural, tileTone, toast, say, modal, trapFocus, scrollEdges, revealBy, sidewaysWheel } from './ui.js'
 import { build as buildCatalog, find, findIn, defaultRef, fileOrder, deckPicture, dockPicture, UNKNOWN_SHOW } from './catalog.js'
 import { onDeck, listening, recentlyAdded, recentlyPlayed, sortItems, filterItems, neighbors, versionFor, deviceShelf } from './shelves.js'
 import { bookShelves, timeline, placeAt, bookTime, chapterTail, lengthOff, markAt, markLeft, nextInSeries, sameAuthorBooks, needLook, UNKNOWN_AUTHOR } from './books.js'
@@ -44,9 +44,10 @@ import {
 import { encode as encodeQr, svgPath } from './qr.js'
 import { checkHost, newHost, newPad, addPad, dropPad, sweepPads, seenPad, renamePad, pairLink, parsePair, remoteBase, roomHash, MAX_PADS, MAX_NAME as PAD_MAX_NAME } from './pad-pair.js'
 import { createPadHost } from './pad-host.js'
-import { padAction, padMayPress, padMayType, padMaySubmit, padBack, navDepth, stampNav, fieldKind, nextVolume, seekTarget, playState, stateChanged, padLine, PAD_TEXT, REFUSED_VIEWS, FOCUS_IDLE_MS } from './pad-tv.js'
+import { padAction, padMayPress, padMayType, padMaySubmit, padBack, padNope, navDepth, stampNav, fieldKind, nextVolume, seekTarget, playState, stateChanged, padLine, PAD_TEXT, REFUSED_VIEWS, FOCUS_IDLE_MS, NOPE_EDGE } from './pad-tv.js'
+import { PAD_SELECT, PAD_GROUPS, PAD_RINGS, LIFT, classify as padClassify, enterOf, itemKey, routeMemory, afterDraw as padAfterDrawRule } from './pad-focus.js'
 import { stateMessage } from './pad-wire.js'
-import { pick } from './spatial.js'
+import { move as padSpatialMove, start as padSpatialStart, edge as padEdge, ringBox } from './spatial.js'
 import {
   movieLine, movieTileLine, versionLine, episodeCode, episodeTitle, seasonLabel, showLine, showTileLine, defaultSeason, deckLine,
   albumLine, trackArtist, subLabel, listState, EXTRA_LABEL, SORT_LABEL,
@@ -82,7 +83,7 @@ import { suppliedOf } from './source-fields.js'
 // remotes (pad-*.js): declared here, before the first view is drawn; the rest is near the end of the file
 const PAD_STORE = 'mote:pads'
 const PAD_TRACKERS = KNOWN_TRACKERS.filter(t => t.startsWith('wss://'))
-const PAD = { rec: null, host: null, release: null, acks: new Map(), last: new Map(), beat: 0, sendT: 0, waitClose: null, focusAt: 0 }
+const PAD = { rec: null, host: null, release: null, acks: new Map(), last: new Map(), beat: 0, sendT: 0, waitClose: null, focusAt: 0, mem: routeMemory(40), land: false, drawT: 0 }
 const NAV = { depth: 0, seen: false } // this history entry's depth among Mote's own (navStamp, at boot)
 
 // An app launch (share target, or a protocol handler forced into the query) carries its data in
@@ -933,7 +934,8 @@ function addRemote (refs) {
   for (const hh of hs) adoptRemote(hh)
   toast(hs.length > 1 ? `Added ${plural(hs.length, 'torrent')} to the library` : 'Added to the library')
 }
-const addButton = (refs, cls = 'btn sec') => h('button', { class: cls, type: 'button', data: { k: 'adopt' }, onclick: () => addRemote(refs) }, 'add to library')
+// data-pad="no": bringing a linked library's item into this one is the owner's own press, never a remote's
+const addButton = (refs, cls = 'btn sec') => h('button', { class: cls, type: 'button', data: { k: 'adopt', pad: 'no' }, onclick: () => addRemote(refs) }, 'add to library')
 // the quiet word on a tile whose files are all on another bridge
 function badgeFor (item) {
   const m = merged()
@@ -1744,8 +1746,9 @@ function movieView (c, id) {
         ownWords(mv) && mv.about?.genres && h('p', { class: 'small' }, mv.about.genres.slice(0, 5).join(', ')),
         ownWords(mv) && mv.about?.summary && h('p', { class: 'summary' }, mv.about.summary),
         h('div', { class: 'actions' },
-          h('button', { class: 'btn', type: 'button', data: { k: 'play' }, onclick: () => playRef(first, { fromStart: true }) }, [icon('play'), 'play']),
-          resume && h('button', { class: 'btn sec', type: 'button', data: { k: 'resume' }, onclick: () => playRef(p.ref) }, 'resume ' + fmtTime(p.t)),
+          // data-pad-start: where a remote starts on this page (resume when there is one)
+          h('button', { class: 'btn', type: 'button', data: { k: 'play', ...(resume ? {} : { padStart: '' }) }, onclick: () => playRef(first, { fromStart: true }) }, [icon('play'), 'play']),
+          resume && h('button', { class: 'btn sec', type: 'button', data: { k: 'resume', padStart: '' }, onclick: () => playRef(p.ref) }, 'resume ' + fmtTime(p.t)),
           remoteOnly(mv.refs) ? addButton(mv.refs) : [
             h('button', { class: 'btn sec', type: 'button', data: { k: 'share' }, onclick: () => openShare(first.h, first.i) }, [icon('share'), 'share']),
             h('button', { class: 'btn sec', type: 'button', data: { k: 'watched' }, onclick: () => setWatchedAll(allParts(mv), !mv.watched) }, mv.watched ? 'mark unwatched' : 'mark watched'),
@@ -1859,7 +1862,7 @@ function showView (c, id, season) {
         mediaAbout('show', s),
         ...showState(own),
         h('div', { class: 'actions' },
-          target && h('button', { class: 'btn', type: 'button', data: { k: 'play' }, onclick: () => playRef(target) }, [icon('play'), playLabel]),
+          target && h('button', { class: 'btn', type: 'button', data: { k: 'play', padStart: '' }, onclick: () => playRef(target) }, [icon('play'), playLabel]),
           remoteOnly(s.refs) ? addButton(s.refs) : h('button', { class: 'btn sec', type: 'button', data: { k: 'watched' }, onclick: () => setWatchedAll(mine.flatMap(allParts), !seen) }, seen ? 'mark unwatched' : 'mark watched')))),
     next && !remoteOnly(s.refs) && nextUp(s, next),
     cur && seasonSection(s, cur),
@@ -1956,7 +1959,7 @@ function albumView (c, id) {
         h('p', { class: 'small' }, albumLine(lineItem(al))),
         mediaAbout('album', al),
         h('div', { class: 'actions' },
-          first && h('button', { class: 'btn', type: 'button', data: { k: 'play' }, onclick: () => playRef(first, { fromStart: true }) }, [icon('play'), 'play']),
+          first && h('button', { class: 'btn', type: 'button', data: { k: 'play', padStart: '' }, onclick: () => playRef(first, { fromStart: true }) }, [icon('play'), 'play']),
           first && remoteOnly(al.refs) && addButton(al.refs),
           first && !remoteOnly(al.refs) && h('button', { class: 'btn sec', type: 'button', data: { k: 'share' }, onclick: () => openShare(first.h, null) }, [icon('share'), 'share']),
           first && !remoteOnly(al.refs) && h('button', { class: 'btn sec', type: 'button', data: { k: 'identify' }, onclick: () => identifyAudio(al.refs, albumFields(al)) }, 'edit')))),
@@ -2045,8 +2048,8 @@ function bookView (c, id) {
         going && h('div', { class: 'meter', 'aria-hidden': 'true' }, h('i', { style: { width: (p.done * 100).toFixed(1) + '%' } })),
         h('div', { class: 'actions' },
           here && dockOn()
-            ? h('button', { class: 'btn', type: 'button', data: { k: 'play' }, onclick: pauseAudio }, [icon('pause'), 'pause'])
-            : h('button', { class: 'btn', type: 'button', data: { k: 'play' }, onclick: () => playBook(b) },
+            ? h('button', { class: 'btn', type: 'button', data: { k: 'play', padStart: '' }, onclick: pauseAudio }, [icon('pause'), 'pause'])
+            : h('button', { class: 'btn', type: 'button', data: { k: 'play', padStart: '' }, onclick: () => playBook(b) },
               [icon('play'), here ? 'resume' : going ? ['resume', fmtTime(bookTime(b.chapters, place.at, place.t) ?? NaN)].filter(x => x !== '0:00').join(' ') : p.finished ? 'listen again' : 'play']),
           awake != null && awake !== false && h('button', { class: 'btn sec', type: 'button', data: { k: 'awake' }, title: 'Where you were when the sleep timer stopped it: the last time you used a control', onclick: () => { forgetAwake(b); const w = placeAt(b.chapters, awake); playBookAt(b.chapters, w.at, w.t) } }, 'back to ' + fmtTime(awake)),
           going && h('button', { class: 'btn sec', type: 'button', data: { k: 'restart' }, onclick: () => playBook(b, { fromStart: true }) }, 'start over'),
@@ -2254,10 +2257,11 @@ function renderTorrent () {
 
   const mediaCount = (e.files || []).filter(f => f.m.kind === 'video' || f.m.kind === 'audio').length
   const actions = h('div', { class: 'actions' },
-    mediaCount > 0 && h('button', { class: 'btn', type: 'button', onclick: () => { const i = defaultRef(lib.get(hash)); if (i != null) playFromList(hash, i, e.files[i].m.kind) } }, [icon('play'), 'play']),
-    h('button', { class: 'btn sec', type: 'button', onclick: () => openShare(hash, null) }, [icon('share'), 'share']),
-    e.files && 'showDirectoryPicker' in window && h('button', { class: 'btn sec', type: 'button', onclick: () => saveAll(hash) }, [icon('download'), 'save all']),
-    h('button', { class: 'btn sec', type: 'button', title: engine.mode === 'bridge' ? 'Remove from the library; the bridge deletes its cached data' : 'Remove from the library', onclick: () => removeTorrent(hash, () => { location.hash = href.list('files'); toast('Removed') }) }, [icon('trash'), 'remove']),
+    // a remote starts on play; share, save all and remove are for the person at this screen (data-pad skip)
+    mediaCount > 0 && h('button', { class: 'btn', type: 'button', data: { padStart: '' }, onclick: () => { const i = defaultRef(lib.get(hash)); if (i != null) playFromList(hash, i, e.files[i].m.kind) } }, [icon('play'), 'play']),
+    h('button', { class: 'btn sec', type: 'button', data: { pad: 'skip' }, onclick: () => openShare(hash, null) }, [icon('share'), 'share']),
+    e.files && 'showDirectoryPicker' in window && h('button', { class: 'btn sec', type: 'button', data: { pad: 'skip' }, onclick: () => saveAll(hash) }, [icon('download'), 'save all']),
+    h('button', { class: 'btn sec', type: 'button', data: { pad: 'skip' }, title: engine.mode === 'bridge' ? 'Remove from the library; the bridge deletes its cached data' : 'Remove from the library', onclick: () => removeTorrent(hash, () => { location.hash = href.list('files'); toast('Removed') }) }, [icon('trash'), 'remove']),
     ...pluginActions(hash))
 
   const head = h('div', { class: 'thead' },
@@ -3705,7 +3709,7 @@ function renderDock () {
     chapLeft: h('span', { class: 'chleft' }),
     note: h('span', { class: 'note' }),
     moon: book && ib('moon', 'Sleep timer', sleepMenu),
-    play: ib('play', 'Play', toggleDock, { cls: 'go' }),
+    play: ib('play', 'Play', toggleDock, { cls: 'go', data: { padStart: '' } }),
     seek: book
       ? h('input', { type: 'range', min: 0, max: 1, step: 5, value: 0, 'aria-label': 'Place in the book', oninput: slide, onchange: land, onpointerup: letGo, onpointercancel: letGo, onblur: letGo })
       : h('input', { type: 'range', min: 0, max: 1000, value: 0, 'aria-label': 'Seek', oninput: ev => { if (audio.duration) audio.currentTime = ev.target.value / 1000 * audio.duration } }),
@@ -3722,10 +3726,11 @@ function renderDock () {
         : h('div', { class: 'ar' }, playingLine(m) || e.n),
       h('div', { class: 'seek' }, dk.cur, dk.seek, dk.dur)),
     h('div', { class: 'ctl' },
-      chapters && ib('prev', 'Previous chapter', () => stepChapter(-1), { cls: 'wide' }),
-      book ? by30('back30', 'Back 30 seconds', -30) : ib('prev', 'Previous track', () => stepAudio(-1), { disabled: !prev }), dk.play,
-      book ? by30('ahead30', 'Ahead 30 seconds', 30) : ib('next', 'Next track', () => stepAudio(1), { disabled: !next }),
-      chapters && ib('next', 'Next chapter', () => stepChapter(1), { cls: 'wide' }), dk.rate, dk.moon,
+      // .tp: the transport a remote reaches in the full-screen dock (pad-focus.js)
+      chapters && ib('prev', 'Previous chapter', () => stepChapter(-1), { cls: 'wide tp' }),
+      book ? by30('back30', 'Back 30 seconds', -30) : ib('prev', 'Previous track', () => stepAudio(-1), { cls: 'tp', disabled: !prev }), dk.play,
+      book ? by30('ahead30', 'Ahead 30 seconds', 30) : ib('next', 'Next track', () => stepAudio(1), { cls: 'tp', disabled: !next }),
+      chapters && ib('next', 'Next chapter', () => stepChapter(1), { cls: 'wide tp' }), dk.rate, dk.moon,
       ib('link', 'Share', () => openShare(hash, idx, audio.currentTime > 5 ? audio.currentTime : 0), { cls: book ? 'wide' : '' }),
       !(book?.chapters.length > 1) && ib('download', 'Download', () => saveFile(hash, idx), { cls: book ? 'wide' : '' }),
       DS.full,
@@ -3761,7 +3766,7 @@ function clearMediaKeys () {
   navigator.mediaSession.metadata = null
   for (const name of ['previoustrack', 'nexttrack', 'play', 'pause', 'seekbackward', 'seekforward', 'seekto']) mediaKey(name, null)
 }
-const by30 = (name, label, d) => { const b = ib(name, label, () => skipBook(d)); b.append(h('span', { class: 'n', 'aria-hidden': 'true' }, '30')); return b }
+const by30 = (name, label, d) => { const b = ib(name, label, () => skipBook(d), { cls: 'tp' }); b.append(h('span', { class: 'n', 'aria-hidden': 'true' }, '30')); return b }
 // The dock's clock and bar: of the whole book when its length is known, else of the file.
 function drawTime () {
   if (!dk || !S.play) return
@@ -4708,6 +4713,7 @@ async function showPluginTab (r, { warmed = false } = {}) {
     emit: (a, values) => pluginAction(r, a, values)
   })
   const fk = focusKeyOf(document.activeElement)
+  node.dataset.pv = ''
   const put = () => view.replaceChildren(attribution(), node)
   // the same screen again keeps what the user is typing; another screen of the tab starts afresh
   const kept = showPluginTab.shown === here ? redraw(view, put) : put()
@@ -6810,7 +6816,6 @@ function padLayer () {
 }
 function padCtx () {
   const a = document.activeElement
-  const layer = padLayer()
   return {
     theater: !theater.hidden,
     modal: !$('#modal').hidden,
@@ -6819,36 +6824,172 @@ function padCtx () {
     book: !!S.play && !!dk?.book,
     dock: !!S.play,
     full: dock.classList.contains('full'),
-    focused: !!a && a !== document.body && a !== layer && layer.contains(a) && a !== theater && a !== view
+    focused: padLayer().contains(a) && padTarget(a),
+    offer: !theater.hidden && !!tv?.upCard
   }
 }
 const padField = el => el ? { tag: el.tagName, type: el.getAttribute?.('type') || '', padNo: !!el.closest?.('[data-pad="no"]'), editable: el.isContentEditable === true } : {}
 
-function padMove (dir) {
-  const layer = padLayer()
-  // the skip link is for keyboards at the top of the page; a remote has home
-  const list = focusables(layer).filter(el => el !== theater && !el.matches('.skip'))
-  const rect = el => { const r = el.getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height } }
-  const a = document.activeElement
-  const from = a && a !== document.body && list.includes(a) ? rect(a) : null
-  // nothing focused on the page: the first press lands in the content, not on the header above it
-  const inView = !from && layer === document.body ? list.filter(el => view.contains(el)) : []
-  const i = inView.length ? list.indexOf(inView[pick(null, inView.map(rect), dir)]) : pick(from, list.map(rect), dir)
-  if (i < 0) return false
+// The 10-foot model (pad-focus.js decides what is a target, spatial.js where an arrow goes): a remote reaches
+// what a TV's own menus offer, never a field or a pointer's small buttons. Mouse and keyboard are untouched.
+function padTarget (el, view = parseRoute(location.hash).view) {
+  if (!el || el.nodeType !== 1 || el === document.body) return false
+  const link = el.matches('a[href]')
+  return padClassify({
+    hidden: !!el.closest('[hidden]') || !el.getClientRects().length,
+    disabled: el.disabled === true || el.getAttribute('aria-disabled') === 'true',
+    pad: el.dataset.pad || '',
+    no: !!el.closest('[data-pad="no"]'),
+    skipped: !!el.closest('[data-pad="skip"]'),
+    bySkip: el.matches(PAD_SELECT.skip),
+    field: el.matches('input, select, textarea, video, audio') || el.isContentEditable === true,
+    byTarget: el.matches(PAD_SELECT.target),
+    mayPress: padMayPress({ view, danger: el.matches('.danger') || !!el.closest('.danger'), link, frame: !!el.closest('#tabs, #subnav') })
+  }) === 'target'
+}
+// Memory is per route and per layer (a dialog's targets are not the page's).
+const padRoute = (layer = padLayer()) => location.hash + (layer === document.body ? '' : '|' + (layer.id || 'layer'))
+// The group an element moves in: { id, enter }, or null for one on its own. An id survives a redraw: the
+// box's own data-pad-group, else its kind and its place among the boxes of that kind.
+function padGroup (el, layer) {
+  const box = el.closest('[data-pad-group], ' + PAD_SELECT.groups)
+  if (!box || !layer.contains(box)) return null
+  if (box.dataset.padGroup) return { id: 'g:' + box.dataset.padGroup, enter: enterOf(box.dataset.padEnter) }
+  const [sel, enter] = PAD_GROUPS.find(([sel]) => box.matches(sel))
+  return { id: sel + '#' + [...layer.querySelectorAll(sel)].indexOf(box), enter: enterOf(box.dataset.padEnter, enter) }
+}
+// Every target of the layer, measured, as spatial.js takes them.
+function padItems (layer = padLayer()) {
+  const v = parseRoute(location.hash).view
+  const els = [...layer.querySelectorAll(PAD_SELECT.target + ', [data-pad="target"]')].filter(el => el !== theater && padTarget(el, v))
+  const seen = new Map()
+  return els.map(el => {
+    const r = el.getBoundingClientRect()
+    const g = padGroup(el, layer)
+    const index = seen.get(g?.id) || 0; seen.set(g?.id, index + 1)
+    return {
+      el,
+      rect: { x: r.left, y: r.top, w: r.width, h: r.height },
+      group: g?.id ?? null,
+      enter: g?.enter ?? 'nearest',
+      key: itemKey({ k: el.dataset.k, href: el.getAttribute('href'), group: g?.id, index }),
+      current: ['page', 'true'].includes(el.getAttribute('aria-current')) || el.getAttribute('aria-checked') === 'true',
+      start: el.hasAttribute('data-pad-start'),
+      content: layer !== document.body || view.contains(el)
+    }
+  })
+}
+const padSmooth = () => matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'
+// Focus a target as a remote does: remote mode on, remembered for its route and group (pad-focus.js
+// routeMemory), the tab strips brought clear of their fades, the rest into sight. Remembered here rather than
+// on focusin: a window without the system's focus (another app in front of the TV's browser) fires none.
+function padFocus (el, how = 'center', items = null) {
   document.body.classList.add('pad')
-  const el = list[i]
   el.focus({ preventScroll: true })
-  el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
+  const layer = padLayer()
+  const item = (items || padItems(layer)).find(x => x.el === el)
+  if (item) PAD.mem.remember(padRoute(layer), item.group, item.key)
+  const row = el.closest('#tabs, .stabs')
+  if (row) reveal(row, el)
+  else if (!el.closest('header, #dock')) {
+    // the sticky header and the dock cover the page's edges: what scrolls into sight lands between them
+    // (one taller than the room between them, a poster on a small screen, shows its top, under the tabs above it)
+    const de = document.documentElement
+    const top = $('header.top').offsetHeight; const bottom = !dock.hidden && !dock.classList.contains('full') ? dock.offsetHeight : 0
+    de.style.scrollPaddingTop = top + 'px'; de.style.scrollPaddingBottom = bottom + 'px'
+    const block = el.getBoundingClientRect().height > innerHeight - top - bottom ? 'start' : how
+    el.scrollIntoView({ block, inline: 'nearest', behavior: how === 'nearest' ? 'auto' : padSmooth() })
+    de.style.scrollPaddingTop = de.style.scrollPaddingBottom = '' // read when the scroll starts; the page's own scrolls keep theirs
+  }
+  padRing()
+}
+// The view's start target (play, resume, else the first of the content) -> true, or false when there is none.
+function padStart (items = padItems()) {
+  const i = padSpatialStart({ items })
+  if (i < 0) return false
+  padFocus(items[i].el, 'center', items)
   return true
 }
 
+// -> true (moved or scrolled), or NOPE_EDGE when nothing lies that way (the remote only ticks).
+function padMove (dir) {
+  const layer = padLayer()
+  const items = padItems(layer)
+  const at = items.findIndex(x => x.el === document.activeElement)
+  const { to } = padSpatialMove({ items, at, dir, memory: PAD.mem.groups(padRoute(layer)) })
+  if (to >= 0) { padFocus(items[to].el, 'center', items); return true }
+  // nothing that way: a page that goes on scrolls (an item's summary, the end of a list), else the edge
+  const se = document.scrollingElement
+  const s = layer === document.body && padEdge({ dir, room: { up: se.scrollTop, down: se.scrollHeight - se.clientHeight - se.scrollTop }, viewport: { h: innerHeight } })
+  if (s) { scrollBy({ top: s.scroll, behavior: padSmooth() }); return true }
+  return NOPE_EDGE
+}
+
+// ok presses targets only; on anything else it lands on the start target.
 function padPress () {
   const el = document.activeElement
-  if (!el || el === document.body || el === view) return padMove('down')
-  if (!padMayPress({ view: parseRoute(location.hash).view, danger: el.matches('.danger') || !!el.closest('.danger'), padNo: !!el.closest('[data-pad="no"]'), link: el.matches('a[href]') })) return false
+  if (!padTarget(el) || !padLayer().contains(el)) return padStart()
   el.click()
   return true
 }
+
+// A redraw (a new route, a list refreshed about once a second while lookups run) took the focused target:
+// put focus back where memory says, else on the start. After a remote's search, on the first result.
+function padAfterDraw () {
+  PAD.drawT = 0
+  const layer = padLayer()
+  if (layer === theater) { padRing(); return } // the player's arrows seek: nothing is focused for them
+  const a = document.activeElement
+  const items = padItems(layer)
+  const last = PAD.mem.last(padRoute(layer))
+  const was = last != null ? items.findIndex(x => x.key === last) : -1
+  const land = PAD.land && parseRoute(location.hash).view === 'search' && items.some(x => x.content)
+  const lost = !a || a === document.body || a === view || !a.isConnected || !layer.contains(a)
+  const what = padAfterDrawRule({ focusLost: lost, padMode: document.body.classList.contains('pad'), had: was >= 0, land })
+  if (land) PAD.land = false
+  if (what === 'restore') padFocus(items[was].el, 'nearest', items)
+  else if (what === 'start') padStart(items)
+  else padRing()
+}
+const padDrawn = () => { if (document.body.classList.contains('pad') && !PAD.drawT) PAD.drawT = requestAnimationFrame(padAfterDraw) }
+new MutationObserver(padDrawn).observe(view, { childList: true, subtree: true })
+for (const el of [theater, dock, $('#modal'), $('#subnav')]) new MutationObserver(padDrawn).observe(el, { childList: true, subtree: true })
+// focus moved by other means (a dialog opening, the page's own restore): the ring follows or goes
+addEventListener('focusin', () => padRing())
+
+// The ring: one floating box (or a bar under a tab) above the page and the dock, never clipped by a strip
+// that scrolls; it glides between targets (style.css #padring). Shown only in remote mode (body.pad).
+const padRingEl = h('div', { id: 'padring', 'aria-hidden': 'true', hidden: true })
+document.body.append(padRingEl)
+const padRingSeen = new ResizeObserver(() => padRing())
+let padRingOn = null
+function padRing () {
+  const el = document.activeElement
+  if (!document.body.classList.contains('pad') || !padTarget(el)) { padRingEl.hidden = true; return }
+  if (padRingOn !== el) { padRingSeen.disconnect(); padRingSeen.observe(el); padRingOn = el }
+  const inner = el.dataset.padRing ? el.querySelector(el.dataset.padRing) : PAD_RINGS.filter(([t]) => el.matches(t)).map(([, part, how]) => how === 'up' ? el.closest(part) : el.querySelector(part)).find(Boolean)
+  const row = !!inner && !el.contains(inner) // a row: rows lie close together, so its ring is drawn tight
+  const under = el.matches(PAD_SELECT.under)
+  const r = (inner || el).getBoundingClientRect()
+  const clip = el.closest('#tabs, .stabs, .apptabs, .ptabs')?.getBoundingClientRect()
+  const lift = inner && el.matches('.tile > *') && !matchMedia('(prefers-reduced-motion: reduce)').matches ? LIFT : 1
+  const b = ringBox({ x: r.left, y: r.top, w: r.width, h: r.height }, {
+    kind: under ? 'under' : 'box',
+    grow: row ? 1 : 6,
+    // the picture lifts as the ring arrives: measured before or after its own scale, the ring is the same
+    scale: lift === 1 || inner.getBoundingClientRect().width > inner.offsetWidth + 0.5 ? 1 : lift,
+    viewport: { w: document.documentElement.clientWidth, h: innerHeight },
+    clip: clip && { x: clip.left, y: clip.top, w: clip.width, h: clip.height }
+  })
+  if (!b) { padRingEl.hidden = true; return }
+  padRingEl.className = under ? 'under' : 'box'
+  Object.assign(padRingEl.style, { transform: `translate(${b.x}px, ${b.y}px)`, width: b.w + 'px', height: b.h + 'px' })
+  padRingEl.hidden = false
+}
+addEventListener('scroll', () => padRing(), { capture: true, passive: true })
+addEventListener('resize', () => padRing(), { passive: true })
+addEventListener('animationend', () => padRing(), true) // a view's entry animation moves its tiles
+addEventListener('transitionend', () => padRing(), true) // a tile's lift
 
 function padMedia () { return !theater.hidden ? tv?.video : S.play ? audio : null }
 
@@ -6864,16 +7005,18 @@ const PAD_ACTIONS = {
   home: () => {
     if (!$('#modal').hidden) $('#modal').click()
     if (!theater.hidden) closeTheater(false)
-    location.hash = '#/'
-    setTimeout(() => { view.focus(); padMove('down') }, 200) // after the home view is drawn
+    document.body.classList.add('pad')
+    if (location.hash === '#/' || location.hash === '') padStart()
+    else location.hash = '#/' // home's start target once it is drawn (padAfterDraw)
     return true
   },
   submit: () => {
     const el = document.activeElement
     const f = padField(el); const search = el === qInput
     if (!padMaySubmit({ view: parseRoute(location.hash).view, padNo: f.padNo, kind: fieldKind(f), value: el?.value ?? el?.textContent ?? '', search })) return false
-    // the search box only searches: its own Enter opens a magnet or an info-hash, which a remote may not
-    if (search) { searchNow(el.value.trim()); return true }
+    // the search box only searches: its own Enter opens a magnet or an info-hash, which a remote may not;
+    // focus goes to the first result once they are drawn (padAfterDraw)
+    if (search) { PAD.land = true; document.body.classList.add('pad'); searchNow(el.value.trim()); padDrawn(); return true }
     if (el.form) el.form.requestSubmit?.()
     el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
     return true
@@ -6884,6 +7027,9 @@ const PAD_ACTIONS = {
   'dock-prev': () => { stepAudio(-1); return true },
   'dock-next': () => { stepAudio(1); return true },
   fill: () => { theater.classList.toggle('fill'); return true },
+  // the up-next card: ok plays the next one, back puts the card away (its own cancel / close)
+  'offer-play': () => { const b = tv?.upCard?.querySelector('[data-k="upnext-play"]'); b?.click(); return !!b },
+  'offer-close': () => { const b = tv?.upCard?.querySelector('.un-stop'); b?.click(); return !!b },
   'vol-up': () => padVolume('vol-up'),
   'vol-down': () => padVolume('vol-down'),
   mute: () => { const m = padMedia(); if (!m) return false; m.muted = !m.muted; return true }
@@ -6891,6 +7037,7 @@ const PAD_ACTIONS = {
 function padVolume (k) { const m = padMedia(); if (!m) return false; m.muted = false; m.volume = nextVolume(m.volume, k); return true }
 
 function padKey (k) {
+  PAD.land = false // a press after a search: focus on its first result is no longer wanted (submit asks again)
   const act = padAction(k, padCtx())
   if (!act) return false
   const [verb, arg] = act.split(':')
@@ -6921,7 +7068,7 @@ function padText (v) {
 
 function padDo (s, m) {
   PAD.acks.set(s.id, Math.max(PAD.acks.get(s.id) || 0, m.s ?? 0))
-  let ok = true
+  let ok = true // true, NOPE_EDGE, or anything else for refused (padNope)
   if (m.t === 'key') ok = padKey(m.k)
   else if (m.t === 'text') ok = padText(m.v)
   else if (m.t === 'search') { if (!fieldKind(padField(document.activeElement)) && !REFUSED_VIEWS.has(parseRoute(location.hash).view)) KEY_ACTIONS['focus-search']() }
@@ -6934,7 +7081,8 @@ function padDo (s, m) {
     else ok = false
   } else if (m.t === 'vol') { const v = padMedia(); if (v) { v.muted = false; v.volume = m.v } else ok = false }
   if (m.t === 'key' && /^(up|down|left|right)$/.test(m.k)) PAD.focusAt = Date.now()
-  if (!ok && (m.t === 'key' || m.t === 'text' || m.t === 'submit')) { s.send({ t: 'nope', k: m.t === 'key' ? m.k : 'text' }); if (m.t === 'submit' || (m.t === 'key' && (m.k === 'ok' || m.k === 'text'))) toast(PAD_TEXT.refused) }
+  const no = padNope(m, ok)
+  if (no) { s.send(no.msg); if (no.toast) toast(PAD_TEXT.refused) }
   padSend(true)
   clearTimeout(PAD.sendT); PAD.sendT = setTimeout(() => padSend(), 200) // the view redrawn after the press
 }

@@ -22,6 +22,7 @@ export const NONCE_BYTES = 16
 
 export const KEYS = new Set(['up', 'down', 'left', 'right', 'ok', 'back', 'home', 'toggle', 'rew', 'ffw', 'prev', 'next', 'fill', 'vol-up', 'vol-down', 'mute'])
 export const NO_WHY = new Set(['gone', 'used', 'bad', 'busy'])
+export const NOPE_WHY = new Set(['edge']) // a nope with no why (or one this remote does not know) is a refusal
 export const KINDS = new Set(['video', 'audio', 'book'])
 export const FIELD_KINDS = new Set(['text', 'search', 'secret'])
 
@@ -95,7 +96,9 @@ export function fromTv (m) {
     case 'hi': return NONCE.test(m.n ?? '') && MAC.test(m.mac ?? '') ? { t: 'hi', n: m.n, mac: m.mac } : null
     case 'ok': return str(m.name ?? '', 256) ? { t: 'ok', name: cleanName(m.name) } : null
     case 'no': return NO_WHY.has(m.why) ? { t: 'no', why: m.why } : null
-    case 'nope': return KEYS.has(m.k) || m.k === 'text' ? { t: 'nope', k: m.k } : null
+    case 'nope':
+      if (!KEYS.has(m.k) && m.k !== 'text') return null
+      return NOPE_WHY.has(m.why) ? { t: 'nope', k: m.k, why: m.why } : { t: 'nope', k: m.k }
     case 'ping': return { t: 'ping' }
     case 'state': {
       if (!seqOk(m.ack)) return null

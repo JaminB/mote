@@ -6,7 +6,7 @@ import { parsePair, checkPhone, addTv, usedTv, forgetTv, cleanName, MAX_NAME } f
 import { connectPad } from '../js/pad-client.js'
 import {
   HOLD_MS, REPEAT_MS, TEXT_EVERY_MS, SLOW_MS, swipeDir, retryDelay, livePos, nextSkew, takeState, takeText, liveKeys, jump, clock,
-  spokenTime, statusLine, failState, phoneName, tapGuard, pointerOwner, undoPairing, launchPair, REMOTE_TEXT
+  spokenTime, statusLine, failState, phoneName, tapGuard, pointerOwner, undoPairing, launchPair, nopeSays, REFUSED_BUZZ, REMOTE_TEXT
 } from '../js/pad-remote.js'
 import { installOffer, workerSupported, warmUrls, launchEntry, INSTALL_TEXT } from '../js/pwa.js'
 import { detectPlatform } from '../js/platform.js'
@@ -51,7 +51,7 @@ const live = () => S.state === 'live' && !!S.sess
 
 /* ---- haptics: Android only; iOS has none, and the press paints at once instead ---- */
 function buzz (p) { if (S.rec.buzz && navigator.vibrate) try { navigator.vibrate(p) } catch { /* already gone */ } }
-const refusedBuzz = () => buzz([6, 40, 6])
+const refusedBuzz = () => buzz(REFUSED_BUZZ)
 
 /* ---- the connection ---- */
 function setState (st) {
@@ -128,7 +128,8 @@ function switchTo (t) {
 function heard (m) {
   // removed on the TV while connected: it says so before it closes the channel
   if (m.t === 'no') { S.gen++; S.sess?.close(); S.sess = null; S.wasLive = false; clearTimeout(S.retryT); setState(failState(m.why)); return }
-  if (m.t === 'nope') { refusedBuzz(); toast(REMOTE_TEXT.refused, 'bad'); return }
+  // an arrow at the edge only ticks; a refusal buzzes and says so
+  if (m.t === 'nope') { const say = nopeSays(m); buzz(say.buzz); if (say.toast) toast(say.toast, 'bad'); return }
   if (m.t !== 'state') return
   const now = Date.now()
   if (m.play) S.skew = nextSkew(S.skew, m.play.at, now)
