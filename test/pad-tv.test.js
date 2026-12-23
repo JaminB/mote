@@ -208,3 +208,9 @@ describe('a remote\'s back', () => {
     expect(navDepth(stampNav(null, 4))).toBe(4)
   })
 })
+
+describe('the remotes pane words', () => {
+  it('says when the record could not be saved', () => {
+    expect(PAD_TEXT.unsaved).toMatch(/Nothing changed/)
+  })
+})

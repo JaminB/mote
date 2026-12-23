@@ -6731,7 +6731,20 @@ function padLoad () {
   try { r = checkHost(JSON.parse(localStorage.getItem(PAD_STORE))) } catch { /* already gone */ }
   PAD.rec = r && sweepPads(r, Date.now())
 }
-function padSave () { try { if (PAD.rec) localStorage.setItem(PAD_STORE, JSON.stringify(PAD.rec)); else localStorage.removeItem(PAD_STORE) } catch { /* already gone */ } }
+// Every change to the stored record: read, changed and written under one lock (Web Lock mote-pads-rec), so a
+// tab never writes back a copy that misses another tab's change (a removed remote must stay removed). A write
+// that fails changes nothing, here either, and says so. -> the record saved, or null (nothing to change, or
+// not saved)
+function padUpdate (change) {
+  return navigator.locks.request('mote-pads-rec', () => {
+    padLoad()
+    const next = change(PAD.rec)
+    if (!next) return null
+    try { localStorage.setItem(PAD_STORE, JSON.stringify(next)) } catch { toast(PAD_TEXT.unsaved, 'bad'); return null }
+    PAD.rec = next
+    return next
+  })
+}
 
 // Host while anything is paired, in the one tab that holds the lock; let go when nothing is.
 function padHostSync () {
@@ -6754,9 +6767,10 @@ function padHostSync () {
 // The name a remote shows for this page: the bridge's computer name when there is one.
 const padTvName = () => N.data?.name || 'Mote'
 
-function padLive (s) {
-  padLoad()
-  PAD.rec = seenPad(PAD.rec, s.id, s.inst, s.name, Date.now()); padSave()
+async function padLive (s) {
+  const saved = await padUpdate(r => seenPad(r, s.id, s.inst, s.name, Date.now()))
+  // a claim this page could not keep is no claim: the phone may try again
+  if (!saved && s.claim) { s.send({ t: 'no', why: 'busy' }); PAD.host?.kick(s.id); return }
   const name = padName(s)
   toast(s.claim ? PAD_TEXT.pairedToast(name) : PAD_TEXT.connected(name))
   if (s.claim) PAD.waitClose?.()
@@ -6997,13 +7011,13 @@ function remotesPane () {
     h('div', { class: 'actions' }, h('button', { class: 'btn', type: 'button', data: { k: 'pad-new' }, onclick: pairPad }, PAD_TEXT.pair)))]
 }
 
-function pairPad () {
-  padLoad()
-  const next = addPad(PAD.rec || newHost(), newPad(), Date.now())
-  if (!next) { toast(PAD_TEXT.full(MAX_PADS), 'bad'); return }
-  PAD.rec = next; padSave()
-  const p = PAD.rec.pads.at(-1)
-  const link = pairLink(remoteBase(linkBase(location, C.state?.site)), { room: PAD.rec.room, id: p.id, key: p.key })
+async function pairPad () {
+  let full = false
+  const next = await padUpdate(r => { const n = addPad(r || newHost(), newPad(), Date.now()); full = !n; return n })
+  if (full) { toast(PAD_TEXT.full(MAX_PADS), 'bad'); return }
+  if (!next) return
+  const p = next.pads.at(-1)
+  const link = pairLink(remoteBase(linkBase(location, C.state?.site)), { room: next.room, id: p.id, key: p.key })
   padHostSync()
   const qr = encodeQr(link)
   const w = qr.size + 8
@@ -7027,8 +7041,8 @@ function askRemovePad (p) {
   confirmBox(PAD_TEXT.removeAsk(p.name || PAD_TEXT.unnamed), [h('p', {}, PAD_TEXT.removeBody)], [{
     label: 'remove',
     danger: true,
-    run: () => {
-      padLoad(); PAD.rec = dropPad(PAD.rec, p.id); padSave()
+    run: async () => {
+      if (!await padUpdate(r => dropPad(r, p.id))) return
       // told while it is still connected: with no remote left this page stops listening, and could not tell it later
       PAD.host?.sessions().find(s => s.id === p.id)?.send({ t: 'no', why: 'gone' })
       PAD.host?.kick(p.id)
@@ -7041,7 +7055,7 @@ function askRenamePad (p) {
   const input = h('input', { type: 'text', value: p.name, maxlength: PAD_MAX_NAME, placeholder: PAD_TEXT.unnamed, autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Name' })
   confirmBox(PAD_TEXT.renameAsk, [input], [{
     label: 'rename',
-    run: () => { padLoad(); PAD.rec = renamePad(PAD.rec, p.id, input.value); padSave(); showBridges({ quiet: true }) }
+    run: async () => { if (await padUpdate(r => renamePad(r, p.id, input.value))) showBridges({ quiet: true }) }
   }])
 }
 

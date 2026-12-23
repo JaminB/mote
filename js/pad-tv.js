@@ -177,6 +177,7 @@ export const PAD_TEXT = {
   waiting: 'waiting for the phone',
   unnamed: 'phone',
   renameAsk: 'Rename remote',
+  unsaved: 'Could not save the remotes on this device. Nothing changed.',
   onDesktop: 'This link pairs a phone as a remote. Open it on the phone.'
 }
 
