@@ -127,29 +127,38 @@ export function move ({ items, at, dir, memory = {} } = {}) {
 
 /**
  * Where a remote starts in a view -> an index, -1 for none: the item marked start, else the first item of the
- * content in reading order, else the selected one (a pivot), else the first of all.
+ * content in reading order, else the selected one (a pivot), else the first of all. With `content` only the
+ * view's own targets count: a start the page makes by itself (after a redraw, home) never moves focus to a
+ * pivot of an empty view (a search with no results keeps the box, and ok then searches, not leaves).
  */
-export function start ({ items } = {}) {
+export function start ({ items, content: only = false } = {}) {
   if (!Array.isArray(items) || !items.length) return -1
-  const marked = items.findIndex(x => x.start && usable(x.rect))
+  const marked = items.findIndex(x => x.start && usable(x.rect) && (!only || x.content))
   if (marked >= 0) return marked
   const among = idx => { const at = first(idx.map(i => items[i].rect)); return at < 0 ? -1 : idx[at] }
   const idx = items.map((_, i) => i)
   const content = among(idx.filter(i => items[i].content))
-  if (content >= 0) return content
+  if (content >= 0 || only) return content
   const cur = among(idx.filter(i => items[i].current))
   return cur >= 0 ? cur : among(idx)
 }
 
 /**
  * Nothing lies that way: scroll the page when it goes on that way (up and down only), else the remote is told
- * it hit the edge. room: { up, down } px the page can still scroll; viewport: { h }. -> { scroll: px } | null
+ * it hit the edge. room: { up, down } px the page can still scroll; viewport: { h }; at: the focused target's
+ * rect and band: { top, bottom } the room between the sticky header and the dock, when the scroll must keep it
+ * there (a page that goes on further than that ends at an edge). -> { scroll: px } | null
  */
-export function edge ({ dir, room = {}, viewport = {} } = {}) {
+export function edge ({ dir, room = {}, viewport = {}, at, band } = {}) {
   if (dir !== 'up' && dir !== 'down') return null
   const left = room[dir]
   if (!Number.isFinite(left) || left < 1 || !Number.isFinite(viewport.h) || viewport.h <= 0) return null
-  const by = Math.min(left, Math.round(viewport.h * EDGE_SCROLL))
+  let by = Math.min(left, Math.round(viewport.h * EDGE_SCROLL))
+  // the focused target stays in sight, between the sticky header and the dock: never scrolled under them
+  if (usable(at) && band && Number.isFinite(band.top) && Number.isFinite(band.bottom)) {
+    by = Math.min(by, Math.floor(dir === 'down' ? at.y - band.top : band.bottom - (at.y + at.h)))
+    if (by < 1) return null
+  }
   return { scroll: dir === 'up' ? -by : by }
 }
 
@@ -157,9 +166,10 @@ export function edge ({ dir, room = {}, viewport = {} } = {}) {
  * The ring around the focused target, in viewport coordinates, or null when none of it is in sight.
  * kind 'box': the rect grown by `grow` on every side (after `scale` about its centre: a tile that lifts);
  * kind 'under': a bar `bar` px high along the rect's bottom (pivots and tabs). It is kept inside the
- * viewport, and inside `clip` (the box that scrolls it, grown by `grow`: the ring floats over its edge).
+ * viewport, and inside `clip` (the box that scrolls it, grown by `grow`: the ring floats over its edge), and
+ * inside `band` ({ top, bottom }: for the page's own targets, between the sticky header and the dock).
  */
-export function ringBox (rect, { kind = 'box', grow = 6, scale = 1, bar = 3, viewport, clip } = {}) {
+export function ringBox (rect, { kind = 'box', grow = 6, scale = 1, bar = 3, viewport, clip, band } = {}) {
   if (!usable(rect)) return null
   const s = Number.isFinite(scale) && scale > 0 ? scale : 1
   const g = kind === 'under' ? 0 : Math.max(0, grow || 0)
@@ -171,6 +181,8 @@ export function ringBox (rect, { kind = 'box', grow = 6, scale = 1, bar = 3, vie
   const cut = (b, c) => ({ x0: Math.max(b.x0, c.x0), y0: Math.max(b.y0, c.y0), x1: Math.min(b.x1, c.x1), y1: Math.min(b.y1, c.y1) })
   if (usable(clip)) box = cut(box, { x0: clip.x - g, y0: clip.y - g, x1: clip.x + clip.w + g, y1: clip.y + clip.h + g })
   if (viewport && Number.isFinite(viewport.w) && Number.isFinite(viewport.h)) box = cut(box, { x0: 0, y0: 0, x1: viewport.w, y1: viewport.h })
+  // a target of the page under the sticky header or the dock: the ring is cut where they begin, never over them
+  if (band && Number.isFinite(band.top) && Number.isFinite(band.bottom)) box = cut(box, { x0: -Infinity, y0: band.top, x1: Infinity, y1: band.bottom })
   if (box.x1 - box.x0 < 1 || box.y1 - box.y0 < 1) return null
   return { x: box.x0, y: box.y0, w: box.x1 - box.x0, h: box.y1 - box.y0 }
 }

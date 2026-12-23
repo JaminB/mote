@@ -29,6 +29,13 @@ describe('padAction', () => {
     expect(padAction('ok', { ...c, focused: true })).toBe('click')
     expect(padAction('left', { ...c, modal: true })).toBe('move:left')
   })
+  it('in the theater on one of its buttons: back gives the arrows back to seeking, a second back closes', () => {
+    const c = { theater: true, focused: true }
+    expect(padAction('back', c)).toBe('theater-seek')
+    expect(padAction('back', { theater: true })).toBe('close-theater')
+    expect(padAction('back', { ...c, offer: true })).toBe('offer-close') // the up-next card first
+    expect(padAction('back', { ...c, modal: true })).toBe('close-modal')
+  })
   it('back closes the topmost layer first', () => {
     expect(padAction('back', { menu: true, modal: true, theater: true })).toBe('close-menu')
     expect(padAction('back', { modal: true, theater: true })).toBe('close-modal')

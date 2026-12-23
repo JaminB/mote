@@ -43,6 +43,9 @@ const PAGE = `
   <details><summary data-want="skip">access</summary></details>
   <div class="list"><div class="row"><div class="rmain"><span class="rt" data-want="skip">needs its hash</span></div>
     <div class="ract"><button class="btn sm sec" data-want="skip">add</button><button class="btn sm" data-pad="target" data-want="target">open</button></div></div></div>
+  <p><button class="btn" data-k="scope-all" data-pad="target" data-pad-start data-want="target">show everything</button></p>
+  <p><button class="btn" data-want="skip">an ordinary button in a paragraph</button></p>
+  <input data-pad="target" data-want="skip">
   <span data-pad="target" data-want="target">own target</span>
   <div data-pad="skip"><a class="rt" href="#/x" data-pad="target" data-want="target">its own word wins</a></div>
 </main>
@@ -108,7 +111,7 @@ describe('classify', () => {
   })
   it('takes its own data-pad="target" over a skip around it, but not over the press rules', () => {
     expect(classify({ pad: 'target', skipped: true, mayPress: true })).toBe('target')
-    expect(classify({ pad: 'target', field: true, mayPress: true })).toBe('target')
+    expect(classify({ pad: 'target', field: true, mayPress: true })).toBe('skip') // a field never, whatever it says
     expect(classify({ pad: 'target', mayPress: false })).toBe('skip')
   })
   it('skips what a box around it skips, the skip table, and every field', () => {

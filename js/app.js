@@ -1715,7 +1715,7 @@ function notFound (kind, id, back) {
   const head = missingHeading(kind, findIn([localCat(), wholeCat()], kind, id))
   return [h('a', { class: 'back', href: back.href }, icon('back'), ' ' + back.label), h('h1', { class: 'display' }, head.title),
     head.line && h('p', { class: 'small' }, head.line), empty(miss.text),
-    miss.action && h('p', {}, h('button', { class: 'btn', type: 'button', data: { k: miss.action.k }, onclick: () => setLibraryFilter(miss.action.filter) }, miss.action.label))]
+    miss.action && h('p', {}, h('button', { class: 'btn', type: 'button', data: { k: miss.action.k, pad: 'target', padStart: '' }, onclick: () => setLibraryFilter(miss.action.filter) }, miss.action.label))]
 }
 
 // Every file behind an item, for "mark watched".
@@ -6833,41 +6833,62 @@ const padField = el => el ? { tag: el.tagName, type: el.getAttribute?.('type') |
 
 // The 10-foot model (pad-focus.js decides what is a target, spatial.js where an arrow goes): a remote reaches
 // what a TV's own menus offer, never a field or a pointer's small buttons. Mouse and keyboard are untouched.
-function padTarget (el, view = parseRoute(location.hash).view) {
+// listed: el came from the query of the target table itself (padItems), so it need not be matched again;
+// shown: padItems measured it and it has a size
+function padTarget (el, view = parseRoute(location.hash).view, listed = false, shown = false) {
   if (!el || el.nodeType !== 1 || el === document.body) return false
   const link = el.matches('a[href]')
   return padClassify({
-    hidden: !!el.closest('[hidden]') || !el.getClientRects().length,
+    hidden: !!el.closest('[hidden]') || (!shown && !el.getClientRects().length),
     disabled: el.disabled === true || el.getAttribute('aria-disabled') === 'true',
     pad: el.dataset.pad || '',
     no: !!el.closest('[data-pad="no"]'),
     skipped: !!el.closest('[data-pad="skip"]'),
     bySkip: el.matches(PAD_SELECT.skip),
     field: el.matches('input, select, textarea, video, audio') || el.isContentEditable === true,
-    byTarget: el.matches(PAD_SELECT.target),
-    mayPress: padMayPress({ view, danger: el.matches('.danger') || !!el.closest('.danger'), link, frame: !!el.closest('#tabs, #subnav') })
+    byTarget: listed || el.matches(PAD_SELECT.target),
+    mayPress: padMayPress({ view, danger: !!el.closest('.danger'), link, frame: !!el.closest('#tabs, #subnav') })
   }) === 'target'
 }
 // Memory is per route and per layer (a dialog's targets are not the page's).
 const padRoute = (layer = padLayer()) => location.hash + (layer === document.body ? '' : '|' + (layer.id || 'layer'))
 // The group an element moves in: { id, enter }, or null for one on its own. An id survives a redraw: the
 // box's own data-pad-group, else its kind and its place among the boxes of that kind.
-function padGroup (el, layer) {
+// `boxes` (padBoxes) numbers each kind of box once per pass: asking the page for every box of its kind per
+// target made an arrow cost 30 ms in a grid of 800 films.
+function padGroup (el, layer, boxes = padBoxes(layer)) {
   const box = el.closest('[data-pad-group], ' + PAD_SELECT.groups)
   if (!box || !layer.contains(box)) return null
+  if (boxes.has(box)) return boxes.get(box) // the tiles of one grid share it
+  const g = padGroupOf(box, boxes)
+  boxes.set(box, g)
+  return g
+}
+function padGroupOf (box, boxes) {
   const named = PAD_GROUPS.find(([sel]) => box.matches(sel))
   if (box.dataset.padGroup || !named) return { id: 'g:' + (box.dataset.padGroup || ''), enter: enterOf(box.dataset.padEnter) }
   const [sel, enter] = named
-  return { id: sel + '#' + [...layer.querySelectorAll(sel)].indexOf(box), enter: enterOf(box.dataset.padEnter, enter) }
+  return { id: sel + '#' + boxes.get(sel).get(box), enter: enterOf(box.dataset.padEnter, enter) }
+}
+function padBoxes (layer) {
+  const boxes = new Map()
+  for (const [sel] of PAD_GROUPS) boxes.set(sel, new Map([...layer.querySelectorAll(sel)].map((b, i) => [b, i])))
+  return boxes
 }
 // Every target of the layer, measured, as spatial.js takes them.
 function padItems (layer = padLayer()) {
   const v = parseRoute(location.hash).view
-  const els = [...layer.querySelectorAll(PAD_SELECT.target + ', [data-pad="target"]')].filter(el => el !== theater && padTarget(el, v))
-  const seen = new Map()
-  return els.map(el => {
+  // measured once: a box of no size is not drawn (hidden), so it needs no other question
+  const els = []
+  for (const el of layer.querySelectorAll(PAD_SELECT.target + ', [data-pad="target"]')) {
+    if (el === theater) continue
     const r = el.getBoundingClientRect()
-    const g = padGroup(el, layer)
+    if ((r.width || r.height) && padTarget(el, v, !el.dataset.pad, true)) els.push([el, r])
+  }
+  const seen = new Map()
+  const boxes = padBoxes(layer)
+  return els.map(([el, r]) => {
+    const g = padGroup(el, layer, boxes)
     const index = seen.get(g?.id) || 0; seen.set(g?.id, index + 1)
     return {
       el,
@@ -6906,8 +6927,9 @@ function padFocus (el, how = 'center', items = null) {
   padRing()
 }
 // The view's start target (play, resume, else the first of the content) -> true, or false when there is none.
-function padStart (items = padItems()) {
-  const i = padSpatialStart({ items })
+// `content`: a start the page makes by itself lands only on the view's own targets, never on a pivot.
+function padStart (items = padItems(), content = false) {
+  const i = padSpatialStart({ items, content })
   if (i < 0) return false
   padFocus(items[i].el, 'center', items)
   return true
@@ -6922,7 +6944,15 @@ function padMove (dir) {
   if (to >= 0) { padFocus(items[to].el, 'center', items); return true }
   // nothing that way: a page that goes on scrolls (an item's summary, the end of a list), else the edge
   const se = document.scrollingElement
-  const s = layer === document.body && padEdge({ dir, room: { up: se.scrollTop, down: se.scrollHeight - se.clientHeight - se.scrollTop }, viewport: { h: innerHeight } })
+  const a = document.activeElement
+  const ar = a && a !== document.body && !a.closest('header, #dock') ? a.getBoundingClientRect() : null
+  const s = layer === document.body && padEdge({
+    dir,
+    room: { up: se.scrollTop, down: se.scrollHeight - se.clientHeight - se.scrollTop },
+    viewport: { h: innerHeight },
+    at: ar && { x: ar.left, y: ar.top, w: ar.width, h: ar.height },
+    band: ar && padBand()
+  })
   if (s) { scrollBy({ top: s.scroll, behavior: padSmooth() }); return true }
   return NOPE_EDGE
 }
@@ -6942,16 +6972,22 @@ function padAfterDraw () {
   const layer = padLayer()
   if (layer === theater) { padRing(); return } // the player's arrows seek: nothing is focused for them
   const a = document.activeElement
+  const v = parseRoute(location.hash).view
+  const lost = !a || a === document.body || a === view || !a.isConnected || !layer.contains(a)
+  // most redraws (the dock's clock, a list refreshed) leave focus alone: decided before measuring anything
+  if (!lost && PAD.land !== v) { padRing(); return }
   const items = padItems(layer)
   const last = PAD.mem.last(padRoute(layer))
   const was = last != null ? items.findIndex(x => x.key === last) : -1
-  const land = padLanding({ pending: PAD.land, view: parseRoute(location.hash).view, content: items.some(x => x.content) })
-  const lost = !a || a === document.body || a === view || !a.isConnected || !layer.contains(a)
+  const land = padLanding({ pending: PAD.land, view: v, content: items.some(x => x.content) })
   const what = padAfterDrawRule({ focusLost: lost, padMode: document.body.classList.contains('pad'), had: was >= 0, land })
   if (land) PAD.land = ''
   if (what === 'restore') padFocus(items[was].el, 'nearest', items)
-  else if (what === 'start') padStart(items)
-  else padRing()
+  else if (what === 'start' && padStart(items, true)) { /* focused, ring drawn */ } else {
+    // an empty view gives no start: a search with no results keeps its box (ok there searches, not leaves)
+    if (what === 'start' && v === 'search' && lost) qInput.focus({ preventScroll: true })
+    padRing()
+  }
 }
 const padDrawn = () => { if (document.body.classList.contains('pad') && !PAD.drawT) PAD.drawT = requestAnimationFrame(padAfterDraw) }
 new MutationObserver(padDrawn).observe(view, { childList: true, subtree: true })
@@ -6964,6 +7000,11 @@ addEventListener('focusin', () => padRing())
 const padRingEl = h('div', { id: 'padring', 'aria-hidden': 'true', hidden: true })
 document.body.append(padRingEl)
 const padRingSeen = new ResizeObserver(() => padRing())
+// The room the page's own targets are seen in: below the sticky header, above the mini dock.
+function padBand () {
+  const bottom = !dock.hidden && !dock.classList.contains('full') ? dock.getBoundingClientRect().top : innerHeight
+  return { top: $('header.top').getBoundingClientRect().bottom, bottom }
+}
 let padRingOn = null
 function padRing () {
   const el = document.activeElement
@@ -6972,6 +7013,7 @@ function padRing () {
   const inner = el.dataset.padRing ? el.querySelector(el.dataset.padRing) : PAD_RINGS.filter(([t]) => el.matches(t)).map(([, part, how]) => how === 'up' ? el.closest(part) : el.querySelector(part)).find(Boolean)
   const row = !!inner && !el.contains(inner) // a row: rows lie close together, so its ring is drawn tight
   const under = el.matches(PAD_SELECT.under)
+  const page = padLayer() === document.body // the page's ring goes under a card asking something (askbar)
   const r = (inner || el).getBoundingClientRect()
   const clip = el.closest('#tabs, .stabs, .apptabs, .ptabs')?.getBoundingClientRect()
   const lift = inner && el.matches('.tile > *') && !matchMedia('(prefers-reduced-motion: reduce)').matches ? LIFT : 1
@@ -6981,10 +7023,11 @@ function padRing () {
     // the picture lifts as the ring arrives: measured before or after its own scale, the ring is the same
     scale: lift === 1 || inner.getBoundingClientRect().width > inner.offsetWidth + 0.5 ? 1 : lift,
     viewport: { w: document.documentElement.clientWidth, h: innerHeight },
-    clip: clip && { x: clip.left, y: clip.top, w: clip.width, h: clip.height }
+    clip: clip && { x: clip.left, y: clip.top, w: clip.width, h: clip.height },
+    band: page && !el.closest('header, #dock') ? padBand() : null
   })
   if (!b) { padRingEl.hidden = true; return }
-  padRingEl.className = under ? 'under' : 'box'
+  padRingEl.className = (under ? 'under' : 'box') + (page ? ' page' : '')
   Object.assign(padRingEl.style, { transform: `translate(${b.x}px, ${b.y}px)`, width: b.w + 'px', height: b.h + 'px' })
   padRingEl.hidden = false
 }
@@ -7004,11 +7047,12 @@ const PAD_ACTIONS = {
     return to === 'home' ? PAD_ACTIONS.home() : to === 'back'
   },
   blur: () => { document.activeElement?.blur(); return true },
+  'theater-seek': () => { theater.focus({ preventScroll: true }); padRing(); return true },
   home: () => {
     if (!$('#modal').hidden) $('#modal').click()
     if (!theater.hidden) closeTheater(false)
     document.body.classList.add('pad')
-    if (location.hash === '#/' || location.hash === '') padStart()
+    if (location.hash === '#/' || location.hash === '') padStart(padItems(), true)
     // home's start target once it is drawn (padAfterDraw), even when a pivot or the search box kept focus
     else { PAD.land = 'home'; location.hash = '#/' }
     return true

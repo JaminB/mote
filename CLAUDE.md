@@ -774,17 +774,22 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   an item's play / resume / mark watched, a library, a dialog's buttons, a match, the loader's and fix audio's buttons in the
   player, the full-screen dock's play, skips and chapters, a plugin view's buttons, tabs and tiles) or the markup says
   `data-pad="target"`, and a remote may press it (`padMayPress`); `data-pad="skip"` (share, edit, save all, remove) and
-  `data-pad="no"` never are; fields, selects, icon buttons in rows, the header's own buttons and the mini dock never are. Ok
-  presses targets only (on anything else it lands on the view's start: `data-pad-start`, play or resume, else the first of the
-  content). Inside a box (`data-pad-group` or the groups table: a tab row, a grid, a list, an item's actions) geometry
+  `data-pad="no"` never are; fields (whatever they say), selects, icon buttons in rows, the header's own buttons and the mini
+  dock never are. Ok presses targets only (on anything else it lands on the view's start: `data-pad-start`, play or resume,
+  else the first of the content, else a pivot); a start the page makes itself (a redraw, home) lands only on the view's own
+  targets, so an empty view (a search with no results: focus stays in the box) moves nothing. Inside a box (`data-pad-group` or the groups table: a tab row, a grid, a list, an item's actions) geometry
   decides; out of it, up and down go to the next row, sideways only to what is level with it, and the box is entered at its
   current tab, the target last focused there (memory per route and box, 40 routes, in memory only, never stored) or where the
-  move lands. Nothing wraps: at an edge a page that goes on scrolls by 60 % of the screen, else the phone is told `nope` with
+  move lands. Nothing wraps: at an edge a page that goes on scrolls by 60 % of the screen, never so far that the focused target
+  goes under the sticky header or the dock, else the phone is told `nope` with
   `why: 'edge'`, which only ticks (no toast; a refused press still shows its toast on both). Back to a grid, and every redraw
   that took the focused tile (about once a second while lookups run), puts focus back on it; after a remote's search it
-  lands on the first result; with the player's up-next card up, ok plays the next one and back puts the card away. One
+  lands on the first result; with the player's up-next card up, ok plays the next one and back puts the card away; on the player's own buttons (fix
+  audio, the loader's) back gives the arrows back to seeking, and a second back closes the player. One
   floating ring (`#padring`) shows it, a teal box or a bar under a tab, never clipped by a strip that scrolls, kept inside
-  the screen; tiles lift. All of it only in remote mode (`body.pad`): a mouse move or a key here ends it, so pointer and
+  the screen and, for the page's own targets, between the sticky header and the dock and under a card asking something; tiles
+  lift. Finding the targets measures each once per press (about 4 ms in a grid of 800 films in headless Chrome); a redraw
+  that leaves focus where it was measures nothing. All of it only in remote mode (`body.pad`): a mouse move or a key here ends it, so pointer and
   keyboard users see nothing of it, and the keyboard's own arrows are unchanged. It cannot open a
   magnet or a link: its Enter in the search box only searches, and an Enter on text that would open something is refused
   (`padMaySubmit`). Its back never leaves Mote: each history entry carries its depth among Mote's own (`navDepth`), and from

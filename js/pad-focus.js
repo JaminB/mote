@@ -84,14 +84,14 @@ export const ENTERS = new Set(['memory', 'current', 'nearest'])
  *   no        it or a box around it is data-pad="no"    skipped   a box around it (or itself) is data-pad="skip"
  *   bySkip    PAD_SKIPS matches it                      field     input, select, textarea, video, editable text
  *   byTarget  PAD_TARGETS matches it                    mayPress  pad-tv.js padMayPress lets a remote press it
- * In this order: hidden or disabled, no, its own target, an inherited skip, a field, the table, else skip.
+ * In this order: hidden or disabled, no, a field, its own target, an inherited skip, the table, else skip.
  */
 export function classify ({ hidden = false, disabled = false, pad = '', no = false, skipped = false, bySkip = false, field = false, byTarget = false, mayPress = false } = {}) {
   if (hidden || disabled) return 'skip'
   if (no || pad === 'no') return 'skip'
+  if (field) return 'skip' // a field is typed into from the phone's own box, never landed on, whatever it says
   if (pad === 'target') return mayPress ? 'target' : 'skip'
   if (pad === 'skip' || skipped || bySkip) return 'skip'
-  if (field) return 'skip'
   return byTarget && mayPress ? 'target' : 'skip'
 }
 

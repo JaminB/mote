@@ -138,6 +138,16 @@ describe('move', () => {
   })
 })
 
+describe('start, made by the page itself', () => {
+  it('lands only on the view\'s own targets: an empty view gives no start', () => {
+    const pivots = [I(R(0, 0, 80, 30), { current: true, content: false }), I(R(100, 0, 80, 30), { content: false })]
+    expect(start({ items: pivots, content: true })).toBe(-1)
+    expect(start({ items: pivots })).toBe(0) // ok or an arrow from nothing still may
+    expect(start({ items: [I(R(0, 0, 80, 30), { start: true, content: false }), I(R(0, 100, 80, 30))], content: true })).toBe(1)
+    expect(start({ items: [I(R(0, 100, 80, 30), { content: true, start: true })], content: true })).toBe(0)
+  })
+})
+
 describe('start', () => {
   it('is the marked start, else the first content in reading order', () => {
     expect(start({ items: view() })).toBe(4)
@@ -155,6 +165,20 @@ describe('start', () => {
   })
 })
 
+describe('edge, keeping the target in the band', () => {
+  const band = { top: 150, bottom: 450 }
+  it('scrolls no further than keeps the focused target below the header or above the dock', () => {
+    expect(edge({ dir: 'down', room: { down: 2000 }, viewport: { h: 500 }, at: R(0, 250, 100, 80), band })).toEqual({ scroll: 100 })
+    expect(edge({ dir: 'up', room: { up: 2000 }, viewport: { h: 500 }, at: R(0, 200, 100, 50), band })).toEqual({ scroll: -200 })
+    expect(edge({ dir: 'down', room: { down: 2000 }, viewport: { h: 500 }, at: R(0, 400, 100, 50), band })).toEqual({ scroll: 250 }) // 60 % wins
+  })
+  it('is an edge once the target is at the band\'s end', () => {
+    expect(edge({ dir: 'down', room: { down: 2000 }, viewport: { h: 500 }, at: R(0, 150, 100, 80), band })).toBe(null)
+    expect(edge({ dir: 'up', room: { up: 50 }, viewport: { h: 500 }, at: R(0, 380, 100, 70), band })).toBe(null)
+    expect(edge({ dir: 'down', room: { down: 2000 }, viewport: { h: 500 }, at: R(0, 400, 100, 50), band: {} })).toEqual({ scroll: 300 }) // no band given
+  })
+})
+
 describe('edge', () => {
   it('scrolls a page that goes on, by at most part of the viewport', () => {
     expect(edge({ dir: 'down', room: { down: 2000 }, viewport: { h: 1000 } })).toEqual({ scroll: 1000 * EDGE_SCROLL })
@@ -166,6 +190,16 @@ describe('edge', () => {
     expect(edge({ dir: 'down', room: { down: 500 } })).toBe(null)
     expect(edge({ dir: 'down', room: { down: NaN }, viewport: { h: 10 } })).toBe(null)
     expect(edge()).toBe(null)
+  })
+})
+
+describe('ringBox in a band', () => {
+  it('is cut where the sticky header and the dock begin, never drawn over them', () => {
+    const band = { top: 150, bottom: 450 }
+    expect(ringBox(R(40, 100, 200, 100), { grow: 6, band })).toEqual({ x: 34, y: 150, w: 212, h: 56 })
+    expect(ringBox(R(40, 400, 200, 100), { grow: 6, band })).toEqual({ x: 34, y: 394, w: 212, h: 56 })
+    expect(ringBox(R(40, 20, 200, 100), { grow: 6, band })).toBe(null) // all of it under the header
+    expect(ringBox(R(40, 200, 200, 100), { grow: 6, band })).toEqual({ x: 34, y: 194, w: 212, h: 112 })
   })
 })
 

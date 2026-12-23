@@ -25,7 +25,7 @@ const DIRS = new Set(['up', 'down', 'left', 'right'])
  *   typing   focus is in a text field            focused  focus is on a remote's target (pad-focus.js)
  *   offer    the player's up-next card is up: ok plays the next one, back puts the card away
  * Actions: move:<dir>, click, back, blur, submit, home, caret:<dir>, vol-up, vol-down, mute, offer-play,
- * offer-close, and the keyboard's own (toggle, seek-back, seek-forward, next, prev, book-*, dock-*, close-*, fill).
+ * offer-close, theater-seek, and the keyboard's own (toggle, seek-back, seek-forward, next, prev, book-*, dock-*, close-*, fill).
  */
 export function padAction (k, ctx = {}) {
   if (DIRS.has(k)) {
@@ -44,6 +44,8 @@ export function padAction (k, ctx = {}) {
       if (ctx.modal) return 'close-modal'
       if (ctx.typing) return 'blur'
       if (ctx.offer) return 'offer-close'
+      // on the player's own buttons (fix audio, the loader's): back gives the arrows back to seeking first
+      if (ctx.theater && ctx.focused) return 'theater-seek'
       if (ctx.theater) return 'close-theater'
       if (ctx.full) return 'dock-full'
       return 'back'

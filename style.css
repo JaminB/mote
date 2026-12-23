@@ -976,6 +976,7 @@ body.has-dock .scope-menu { max-height: calc(100dvh - var(--menu-top, 120px) - v
 #padring { position: fixed; left: 0; top: 0; z-index: var(--z-ring); pointer-events: none; border: 3px solid var(--accent); border-radius: 4px;
   box-shadow: 0 0 0 1px rgb(0 0 0 / .55), 0 0 20px rgb(45 212 191 / .35);
   transition: transform var(--dur-1) var(--ease-out), width var(--dur-1) var(--ease-out), height var(--dur-1) var(--ease-out); }
+#padring.page { z-index: calc(var(--z-ask) - 1); }
 #padring.under { border: 0; border-radius: 0; background: var(--accent); box-shadow: 0 0 12px rgb(45 212 191 / .5); }
 body:not(.pad) #padring { display: none; }
 body.pad :focus, body.pad :focus-visible, body.pad a.rt:focus-visible::after, body.pad button.rt:focus-visible::after { outline: 0; }
