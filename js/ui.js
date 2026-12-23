@@ -61,7 +61,7 @@ export function icon (name) {
   return s
 }
 
-export { fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtRemaining, plural, tileTone, scrollEdges, sidewaysWheel } from './format.js'
+export { fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtRemaining, plural, tileTone, scrollEdges, revealBy, sidewaysWheel } from './format.js'
 
 // Errors interrupt (role=alert); everything else is read politely by the #toasts live region.
 export function toast (msg, kind = '') {

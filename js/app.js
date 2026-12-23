@@ -6,7 +6,7 @@ import { readTags, thumbnail, readRange, fileReader, ShortRead } from './tags.js
 import { LIMITS, PeekLimit, meter, metered, imageType, needsPeek, wantsPeek, planTorrent, learnedFrom, createPeekQueue, holdReason, deferred, takesCover, sidecarCover, sidecarFills } from './peek.js'
 import { checkSnapshot, blocked as dlBlocked, heldFor, panelModel, actionOf } from './downloads.js'
 import { tileShape, gridShape, shapeClass, fmtLength, madeCover, wantsMadeCover } from './format.js'
-import { $, h, icon, fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtRemaining, plural, tileTone, toast, say, modal, trapFocus, scrollEdges, sidewaysWheel } from './ui.js'
+import { $, h, icon, fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtRemaining, plural, tileTone, toast, say, modal, trapFocus, scrollEdges, revealBy, sidewaysWheel } from './ui.js'
 import { build as buildCatalog, find, findIn, defaultRef, fileOrder, deckPicture, dockPicture, UNKNOWN_SHOW } from './catalog.js'
 import { onDeck, listening, recentlyAdded, recentlyPlayed, sortItems, filterItems, neighbors, versionFor, deviceShelf } from './shelves.js'
 import { bookShelves, timeline, placeAt, bookTime, chapterTail, lengthOff, markAt, markLeft, nextInSeries, sameAuthorBooks, needLook, UNKNOWN_AUTHOR } from './books.js'
@@ -957,25 +957,39 @@ function drawTabs (r) {
   const settings = $('#settings-link')
   if (r?.view === 'plugins' || r?.view === 'bridge') settings.setAttribute('aria-current', 'page'); else settings.removeAttribute('aria-current')
   // on a narrow screen the pivots scroll sideways: keep the current one in sight
-  const nav = $('#tabs'); const cur = nav.querySelector('[aria-current]')
+  const nav = $('#tabs')
   if (had) [...nav.querySelectorAll('a')].find(a => a.getAttribute('href') === had)?.focus({ preventScroll: true })
-  // the current pivot comes into sight clear of the edge fade (TAB_FADE, style.css .pivots.more-*)
-  if (cur) { const a = cur.getBoundingClientRect(); const b = nav.getBoundingClientRect(); if (a.right > b.right - TAB_FADE) nav.scrollLeft += a.right - b.right + TAB_FADE; else if (a.left < b.left + TAB_FADE) nav.scrollLeft -= b.left + TAB_FADE - a.left }
+  reveal(nav, nav.querySelector('[aria-current]'))
   markTabEdges()
 }
-// On a narrow screen the pivots run off the edge: the side with more fades out, and a mouse wheel
-// moves them, since the scrollbar is hidden.
+// On a narrow screen the pivots and a section's tabs run off the edge: the side with more fades out
+// (TAB_FADE, style.css .more-*), a mouse wheel moves them, since the scrollbar is hidden, and the
+// current or focused one is brought clear of the fade (revealBy in format.js).
 const TAB_FADE = 56
-// The sub-pivots of apps (one per plugin tab) can run off the edge the same way.
+// what scrolls: the pivots themselves; under them only the tabs (.stabs), so the sort select stays in sight
+const tabRows = () => [$('#tabs'), $('#subnav .stabs')].filter(Boolean)
+function reveal (row, item) {
+  if (!row || !item) return
+  const d = revealBy(item.getBoundingClientRect(), row.getBoundingClientRect(), TAB_FADE)
+  if (d) row.scrollLeft += d
+}
 function markTabEdges () {
-  for (const nav of [$('#tabs'), $('#subnav')]) { const e = scrollEdges(nav); nav.classList.toggle('more-l', e.left); nav.classList.toggle('more-r', e.right) }
+  for (const nav of tabRows()) { const e = scrollEdges(nav); nav.classList.toggle('more-l', e.left); nav.classList.toggle('more-r', e.right) }
 }
 addEventListener('resize', markTabEdges, { passive: true })
 for (const nav of [$('#tabs'), $('#subnav')]) {
-  nav.addEventListener('scroll', markTabEdges, { passive: true })
+  // scroll does not bubble: caught on the way down, since #subnav's tab strip is drawn anew each time
+  nav.addEventListener('scroll', markTabEdges, { passive: true, capture: true })
   nav.addEventListener('wheel', ev => {
-    const d = sidewaysWheel(ev, nav)
-    if (d) { ev.preventDefault(); nav.scrollLeft += d }
+    const row = ev.target.closest?.('#tabs, .stabs')
+    const d = row ? sidewaysWheel(ev, row) : 0
+    if (d) { ev.preventDefault(); row.scrollLeft += d }
+  })
+  // a tab reached by Tab or the arrow keys comes clear of the fade, not just to the very edge; never on a
+  // press, where the row moving between mousedown and mouseup would lose the click
+  nav.addEventListener('focusin', ev => {
+    const row = ev.target.closest?.('#tabs, .stabs')
+    if (row && ev.target.matches('a:focus-visible')) reveal(row, ev.target)
   })
 }
 
@@ -989,12 +1003,17 @@ function renderSubnav (links, sort) {
   nav.setAttribute('aria-label', own?.label || 'In this section')
   if (!links && !sort) { nav.hidden = true; nav.replaceChildren(); return }
   nav.hidden = false
+  // drawn again while a tab had the keyboard (a list refreshed): it keeps it
+  const had = document.activeElement?.closest?.('#subnav a')?.getAttribute('href')
   nav.replaceChildren(...[
-    ...(links || []).map(l => h('a', { href: l.href, title: l.title || null, 'aria-current': l.on ? 'page' : null }, l.label)),
+    links?.length && h('div', { class: 'stabs' }, links.map(l => h('a', { href: l.href, title: l.title || null, 'aria-current': l.on ? 'page' : null }, l.label))),
     sort && h('select', { 'aria-label': 'Sort by', onchange: ev => { location.hash = sort.href(ev.target.value) } },
       sort.options.map(o => h('option', { value: o, selected: o === sort.value }, SORT_LABEL[o])))
   ].filter(Boolean))
-  if (own) { nav.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }); markTabEdges() }
+  const kept = had && [...nav.querySelectorAll('a')].find(a => a.getAttribute('href') === had)
+  kept?.focus({ preventScroll: true })
+  reveal(nav.querySelector('.stabs'), kept || nav.querySelector('[aria-current]'))
+  markTabEdges()
 }
 
 // Arrow keys, Home and End move along the pivots and the sub-pivots (links in a <nav>: Tab still walks them).

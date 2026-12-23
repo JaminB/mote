@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { madeCover, wantsMadeCover, fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtLength, fmtRemaining, plural, tileHue, tileTone, scrollEdges, sidewaysWheel, tileShape, gridShape, shapeClass } from '../js/format.js'
+import { madeCover, wantsMadeCover, fmtBytes, fmtSpeed, fmtTime, fmtDuration, fmtLength, fmtRemaining, plural, tileHue, tileTone, scrollEdges, revealBy, sidewaysWheel, tileShape, gridShape, shapeClass } from '../js/format.js'
 
 describe('tile shapes', () => {
   it('films and shows are posters, music and books squares, the rest wide', () => {
@@ -113,6 +113,33 @@ describe('scrollEdges: more to either side of a sideways row', () => {
   it('allows a pixel of slack for fractional sizes', () => {
     expect(scrollEdges({ scrollLeft: 0.6, clientWidth: 500, scrollWidth: 500.8 })).toEqual({ left: false, right: false })
     expect(scrollEdges()).toEqual({ left: false, right: false })
+  })
+})
+
+describe('revealBy: bring a tab into sight clear of the edge fades', () => {
+  const box = { left: 16, right: 304 } // a 288 px row at 320 px
+  it('leaves a tab already clear of both fades', () => {
+    expect(revealBy({ left: 80, right: 150 }, box, 56)).toBe(0)
+    expect(revealBy({ left: 72, right: 248 }, box, 56)).toBe(0) // exactly at both fades' inner edges
+  })
+  it('a tab under or past the right fade comes in by its start, just inside the left fade (a snap point)', () => {
+    expect(revealBy({ left: 260, right: 330 }, box, 56)).toBe(188)
+    expect(revealBy({ left: 200, right: 249 }, box, 56)).toBe(128)
+    expect(revealBy({ left: 400, right: 480 }, box, 56)).toBe(328)
+  })
+  it('a tab under or past the left fade comes back to the same place', () => {
+    expect(revealBy({ left: 30, right: 90 }, box, 56)).toBe(-42)
+    expect(revealBy({ left: 71, right: 120 }, box, 56)).toBe(-1)
+    expect(revealBy({ left: -120, right: -40 }, box, 56)).toBe(-192)
+  })
+  it('a tab wider than the room between the fades comes in by its start', () => {
+    expect(revealBy({ left: 200, right: 400 }, box, 56)).toBe(128)
+    expect(revealBy({ left: -100, right: 100 }, box, 56)).toBe(-172)
+  })
+  it('without fades only the row\'s own edges count', () => {
+    expect(revealBy({ left: 16, right: 304 }, box)).toBe(0)
+    expect(revealBy({ left: 250, right: 310 }, box)).toBe(234)
+    expect(revealBy({ left: 10, right: 60 }, box)).toBe(-6)
   })
 })
 
