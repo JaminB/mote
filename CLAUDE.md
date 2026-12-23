@@ -553,8 +553,9 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   and "(A, B and C)" are readers, beside a bit rate too;
   a name spelt surname first beside the same person tagged in the torrent is spelt as tagged; "Space Opera" is no
   music. The catalog joins two books (same author) the user matched with the same work unless both name readers
-  and none is the same (an abridged reading beside a dramatisation; lengths are not compared), and "Saga IV - Title"
-  with book 4 of Saga called "Title" unless they were matched with two different works (`sameBooks`); a joined
+  and those differ (an abridged reading beside a dramatisation; a book read by both bridges nothing; lengths are not
+  compared), and "Saga IV - Title" or "Saga 04 - Title" with book 4 of Saga called "Title", as any recording of it
+  says, unless they were matched with two different works or read by others (`sameBooks`); a joined
   book's old id still finds it, and one whose title or id changed this way is looked up again under its new id.
   Ids that changed because these rules read a name differently are not carried over: a `#/book/<id>` link, a
   per-book setting and a looked-up record made under the old id are lost once (the record is asked again). Only
