@@ -994,12 +994,10 @@ function markTabEdges () {
 }
 addEventListener('resize', () => {
   markTabEdges()
-  // a narrower then wider window (a phone turned) clamps the strip: the user's move or not is told now, while the
-  // clamp is still in sight (userMoved); from then on where it stands is the page's own place
+  // a resize moves the strip by itself (a wider window clamps it, a narrower one may snap it to a tab again): where
+  // it stands now is the page's place, not the user's (a touch made before it was noted at the last redraw)
   const row = $('#subnav .stabs')
-  if (!row) return
-  noteStrip(row)
-  STRIP.mine = row.scrollLeft
+  if (row) STRIP.mine = STRIP.left = row.scrollLeft
 }, { passive: true })
 for (const nav of [$('#tabs'), $('#subnav')]) {
   // scroll does not bubble: caught on the way down, since #subnav's tab strip is drawn anew each time
