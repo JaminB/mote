@@ -717,3 +717,31 @@ describe('filing: surnames that are also words', () => {
     }
   })
 })
+
+describe('filing: a publisher\'s or an edition\'s name anywhere is no reader', () => {
+  const names = ['Penguin Random House', 'Penguin Books', 'Tor Books', 'Baen Books', 'Pan Books', 'Random House Inc', 'Recorded Books Inc',
+    'Recorded Books LLC', 'Thorndike Large Print', 'Ulverscroft Large Print', 'Random House Large Print', 'Public Library', 'Modern Library',
+    'Everyman Library', 'Odo Box Set', 'Kindle Box Set', 'Odo Brant Reading', 'Bedtime Reading', 'Young Readers Odo', 'Odo Release',
+    'Extended Cut', 'Uncut Text', "Everyman's Library", 'Producers Cut', 'Reading Group', 'Sing Along', 'Junior Readers', 'Text Only', 'Odo Par Odo']
+  const slots = {
+    'beside a bit rate': b => `Mara Vell - Night Harbor (${b}) (64kbps)/01 - Night Harbor.mp3`,
+    'after a series': b => `Mara Vell - Night Harbor - (Glass Saga) (${b})/Night Harbor.m4b`,
+    'beside a running time': b => `Mara Vell - Night Harbor (${b}) 64k 10.20.30/01.mp3`
+  }
+  for (const [slot, path] of Object.entries(slots)) {
+    it.each(names)(`%s (${slot})`, b => {
+      const fs = mark([[path(b), { l: 200e6 }]])
+      expect(fs[0].m.narrator).toBeUndefined()
+    })
+  }
+  it('surnames alone stay readers', () => {
+    for (const r of ['Ann Reading', 'Ann House', 'Ann Library', 'Lord Odo Brant']) {
+      expect(parseBookName(`Mara Vell - Night Harbor (${r}) (64kbps)`).narrator, r).toBe(r)
+      expect(parseBookName(`Mara Vell - Night Harbor - (Glass Saga) (${r})`).narrator, r).toBe(r)
+    }
+    expect(parseBookName('Mara Vell - Night Harbor (Odo Brant & Ann Reading) (64kbps)').narrator).toBe('Odo Brant & Ann Reading')
+    // the same paths with a name in them do give one
+    expect(mark([[`Mara Vell - Night Harbor (Ann Reading) (64kbps)/01 - Night Harbor.mp3`, { l: 200e6 }]])[0].m.narrator).toBe('Ann Reading')
+    expect(mark([[`Mara Vell - Night Harbor - (Glass Saga) (Ann Reading)/Night Harbor.m4b`, { l: 200e6 }]])[0].m.narrator).toBe('Ann Reading')
+  })
+})

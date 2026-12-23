@@ -559,7 +559,9 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   publisher, ripper, release, edition, series or packaging word anywhere, no article, count or part word first; beside a
   running time small letters, one word and initials too; no rank and one word, "Inspector Morrow", though "Lord Odo
   Brant" is a name; a word that may be a surname, "Reading", "House", "Library", is refused only in a publisher's or
-  edition's whole name, "(Random House)", "(Listening Library)", so "(Ann Reading)" is a reader), or several people
+  edition's name ("(Penguin Random House)", "(Modern Library)", "(Bedtime Reading)", "(Odo Brant Reading)"), so "(Ann
+  Reading)" is a reader; "Books", "Inc", "LLC" anywhere are no name; "(Odo House)" or "(Bloomsbury House)" is still taken
+  for a reader there, as a name like "(Ann House)" is), or several people
   (`castish`): "(Full Cast)", "(Reader and others)", "(Reader and Cast)", "(A & B)", "(A, B & C)", and beside a running
   time a list by commas too ("(Brant,Lee)"; ";" and "/" count as commas). "(Reader Narrates)", "(Gelesen von …)" and
   the like are no name.
