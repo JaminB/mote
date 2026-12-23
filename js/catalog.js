@@ -626,7 +626,8 @@ function sameBooks (groups) {
     const to = byPick.get(k).find(r => !apart(r, id))
     if (to) join(to, id); else byPick.get(k).push(id)
   }
-  for (const id of ids) {
+  // in a fixed order: which book a joined one is called after must not hang on the order torrents were opened
+  for (const id of [...ids].sort(natural)) {
     const m = groups.get(id)[0].m
     if (!m.series || !(m.seriesIndex > 0) || !Number.isInteger(m.seriesIndex)) continue
     const author = authorOf(groups.get(id)) || 'unknown'

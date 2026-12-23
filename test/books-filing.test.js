@@ -396,3 +396,31 @@ describe('filing: one file read per folder', () => {
     expect(parseBookName('Voyage 2 - Lena Ash - Odo Brant').series).toBeUndefined()
   })
 })
+
+describe('filing: third review', () => {
+  it('a title that only begins like a tagged one is another book; an intro or epilogue is not', () => {
+    const fs = mark([...[1, 2, 3].map(n => [`Mara Vell/Glass Road 0${n}.mp3`, { x: { album: 'Glass Road', artist: 'Mara Vell' } }]), ...[1, 2, 3].map(n => `Mara Vell/Glass Road Return 0${n}.mp3`)], 'Mara Vell audiobooks')
+    expect(booksIn(fs)).toHaveLength(2)
+  })
+  it('"1-Kings", "2-Kings" side by side keep their numbers: two books', () => {
+    const fs = mark([1, 2].flatMap(b => [1, 2, 3].map(n => `Lena Ash audiobooks/${b}-Kings Part ${n}.mp3`)), 'Lena Ash audiobooks')
+    expect(booksIn(fs)).toHaveLength(2)
+  })
+  it('a whole reading in a reader-named folder beside numbered parts is no part', () => {
+    const tag = { album: 'Glass Tide', artist: 'Mara Vell' }
+    const fs = mark([
+      ...['01 Arrival', '02 Descent', '03 Harbor', '04 Coda'].flatMap(d => range(3).map(n => [`Glass Tide/${d}/${n}.mp3`, { l: 7e6, x: tag }])),
+      ['Glass Tide/Alice Able/Glass Tide.mp3', { l: 100e6, x: { ...tag, dur: 14400 } }]
+    ], 'Glass Tide audiobook')
+    expect(new Set(fs.map(f => f.m.unit)).size).toBe(2)
+  })
+  it('which book a joined book is called after does not hang on the order the torrents were opened', () => {
+    const rec = (dir, title, narrator, ov = {}) => entry([1, 2, 3].map(n => [`${dir}/0${n}.mp3`, 30e6]), { n: dir + ' audiobook', ov: Object.fromEntries([0, 1, 2].map(i => [i, { type: 'chapter', title, author: 'Mara Vell', ...(narrator ? { narrator } : {}), ...ov }])) })
+    const a = rec('A', 'The Ember Gate IV - Glass Tide', 'Odo Brant')
+    const b = rec('B', 'The Ember Gate 4 - Glass Tide', 'Full Cast and others')
+    const c = rec('C', 'Glass Tide', undefined, { series: 'The Ember Gate', seriesIndex: 4 })
+    const ids = cats => cats.books.map(x => x.id).sort()
+    expect(ids(build([a, b, c]))).toEqual(ids(build([c, b, a])))
+    expect(ids(build([b, a, c]))).toEqual(ids(build([a, b, c])))
+  })
+})

@@ -372,8 +372,9 @@ function bareDiscs (audio) {
 }
 // "Verge/01 Arrival" … "Verge/12 Coda": numbered folders whose tags, as far as read, all name the folder they are in
 // are parts of that one book (with its loose notes). Not when they may be books of a series named so: fewer than
-// PARTS_MIN numbered ("Glass Tide/Alice Able", "Glass Tide/Bob Baker" may each be a whole reading; a tagged
-// "Appendix" beside numbered parts is one of them), one as big as a short book (PART_MAX), "Book 2 - …". -> those folders
+// PARTS_MIN numbered, one as big as a short book (PART_MAX) or a whole book, "Book 2 - …". A tagged folder neither
+// numbered nor an appendix, notes or extras ("Glass Tide/Alice Able") may be a whole reading: it stays out of the
+// parts. -> the part folders
 const PARTS_MIN = 4
 const PART_MAX = 120e6
 function partFolders (audio, discs) {
@@ -382,21 +383,32 @@ function partFolders (audio, discs) {
     const dirs = bookDir(f.p, discs)
     if (dirs.length < 2) continue
     const up = dirs.slice(0, -1).join('/'); const kid = dirs.join('/')
-    if (!at.has(up)) at.set(up, { name: dirs[dirs.length - 2], size: new Map(), whole: false, albums: new Set(), tagged: new Set() })
-    const d = at.get(up)
-    d.size.set(kid, (d.size.get(kid) || 0) + (+f.l || 0))
-    if (parseBookName(stem(f.p)).dur >= STATED || (extOf(f.p) === 'm4b' && f.l >= WHOLE.m4b)) d.whole = true
+    if (!at.has(up)) at.set(up, { name: dirs[dirs.length - 2], kids: new Map() })
+    const kids = at.get(up).kids
+    if (!kids.has(kid)) kids.set(kid, { name: dirs[dirs.length - 1].trim(), size: 0, whole: false, albums: new Set() })
+    const k = kids.get(kid)
+    k.size += +f.l || 0
+    if (parseBookName(stem(f.p)).dur >= STATED || f.x?.dur >= STATED || (extOf(f.p) === 'm4b' && f.l >= WHOLE.m4b)) k.whole = true
     const album = slug(discless(f.x?.album))
-    if (album) { d.albums.add(album); d.tagged.add(kid) }
+    if (album) k.albums.add(album)
   }
   const out = new Set()
-  for (const [up, d] of at) {
+  for (const d of at.values()) {
     const named = new Set([slug(d.name), slug(parseBookName(d.name).title)])
-    const kids = [...d.size.keys()].map(k => k.slice(up.length + 1))
-    if (kids.filter(k => /^\d{1,3}\b/.test(k)).length >= PARTS_MIN && !kids.some(k => /\b(?:book|vol\.?|volume)\s*(?:\d|[IVX]+\b)/i.test(k)) && d.tagged.size >= 2 && d.albums.size === 1 && named.has([...d.albums][0]) && !d.whole && [...d.size.values()].every(n => n < PART_MAX)) out.add(up)
+    const all = [...d.kids.values()]
+    if (all.some(k => /\b(?:book|vol\.?|volume)\s*(?:\d|[IVX]+\b)/i.test(k.name))) continue
+    // the parts: numbered folders, an appendix or notes, and folders not read yet; a tagged folder named otherwise
+    // ("Alice Able") may be a whole reading of its own and stays out
+    const parts = [...d.kids].filter(([, k]) => /^\d{1,3}\b/.test(k.name) || SUPPLEMENT.test(k.name) || !k.albums.size)
+    const ks = parts.map(([, k]) => k)
+    const albums = new Set(ks.flatMap(k => [...k.albums]))
+    if (ks.filter(k => /^\d{1,3}\b/.test(k.name)).length < PARTS_MIN || ks.filter(k => k.albums.size).length < 2 || albums.size !== 1 || !named.has([...albums][0])) continue
+    if (ks.some(k => k.whole || k.size >= PART_MAX)) continue
+    for (const [kid] of parts) out.add(kid)
   }
   return out
 }
+const SUPPLEMENT = /^(?:appendix|appendices|notes|extras?|bonus|introduction|afterword|foreword|credits)$/i
 // a path with each disc folder as just its number, so "Disk One", "CD2" and "Disc Three" sort as 1, 2, 3
 // whatever each is called
 const FIRST_NO = new RegExp(`(\\d{1,3})|\\b(${NUM_WORDS})\\b`, 'i')
@@ -459,7 +471,9 @@ function clusters (list) {
   // "Salt Road 01" not are two books, one read so far. A name that begins as a tagged one does ("tide01_0a_intro"
   // tagged, "tide01_05" not: the same book). (Part folders were joined by their tags.)
   if (!split && albums.size === 1 && !works.some(Boolean) && !list.some((_, i) => whole(i))) {
-    const near = (a, b) => a === b || a.startsWith(b + '-') || b.startsWith(a + '-')
+    // what comes before or after a book's chapters: "tide01" and "tide01_0a_intro", "tide01_93_epilogue"
+    const matter = /^(?:[a-z]-)?(?:intro|introduction|prologue|epilogue|foreword|preface|afterword|credits|appendix|notes|opening|closing)$/
+    const near = (a, b) => a === b || (a.startsWith(b + '-') && matter.test(a.slice(b.length + 1))) || (b.startsWith(a + '-') && matter.test(b.slice(a.length + 1)))
     const ok = new Set(list.map((f, i) => alb(f) && named[i].key).filter(Boolean))
     const rest = new Set(list.map((f, i) => !alb(f) && named[i].key).filter(k => k && !ok.has(k)))
     for (let grew = true; grew;) { grew = false; for (const k of rest) if ([...ok].some(o => near(k, o))) { ok.add(k); rest.delete(k); grew = true } }
@@ -620,7 +634,7 @@ export function markBooks (files, { name = '', md = null, hash = '' } = {}) {
   for (const f of audio) {
     const dirs = bookDir(f.p, discs)
     const up = dirs.slice(0, -1).join('/')
-    const k = dirs.length > 1 && partsOf.has(up) ? up : dirs.join('/')
+    const k = dirs.length > 1 && partsOf.has(dirs.join('/')) ? up : dirs.join('/')
     if (!groups.has(k)) groups.set(k, [])
     groups.get(k).push(f)
   }
@@ -771,6 +785,8 @@ function shelfNumbers (books) {
   // a run from 0 or 1, one each: "7 Habits", "4 Hour Day" side by side are titles
   const nos = at.map(m => +m[1]).sort((a, b) => a - b)
   if (nos[0] > 1 || nos.some((n, i) => n !== nos[0] + i)) return
+  // and never when the titles left are the same ("1 Kings", "2 Kings")
+  if (new Set(books.map((b, n) => slug(b.title.slice(at[n][0].length)))).size < books.length) return
   books.forEach((b, n) => { b.title = b.title.slice(at[n][0].length); if (b.series) b.seriesIndex ??= +at[n][1] })
 }
 // "Short stories" names what is left over in a folder, not a work: another torrent's are other stories
