@@ -9,7 +9,7 @@ use crate::{
         PAGE_TIMEOUT_SECS, READ_GRACE_SECS,
     },
     downloads::{self, Facts, Hold},
-    paths::{join_inside, keep_rel_path, sanitize_component, torrent_names_ok, Dirs},
+    paths::{join_inside, keep_rel_path, torrent_names_ok, Dirs},
     App,
 };
 use librqbit::{
@@ -18,7 +18,7 @@ use librqbit::{
 };
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{HashMap, HashSet},
     net::SocketAddr,
     path::{Path, PathBuf},
     pin::Pin,
@@ -361,6 +361,18 @@ fn copy_file(a: &Path, b: &Path) -> std::io::Result<()> {
     std::fs::copy(a, b).map(|_| ())
 }
 
+/// A copy to a file made by this copy only (`create_new`): a file already at `b` (the user's,
+/// named like a part) is never written over, and the error says `AlreadyExists`.
+fn copy_new(a: &Path, b: &Path) -> std::io::Result<()> {
+    let mut from = std::fs::File::open(a)?;
+    let mut to = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(b)?;
+    std::io::copy(&mut from, &mut to)?;
+    to.sync_all()
+}
+
 /// Moves one file into the keep directory, only if its place is still free: two names that
 /// differ only in case are one file on most keep volumes, and the second must not replace the first
 /// (it is tried again later, under another name).
@@ -373,7 +385,7 @@ fn move_to_free(src: &Path, dst: &Path) -> std::io::Result<()> {
         dst,
         Dest::Keep,
         |a, b| std::fs::rename(a, b),
-        copy_file,
+        copy_new,
         |a, b| std::fs::hard_link(a, b),
     )
 }
@@ -425,53 +437,88 @@ fn final_step(linked: &std::io::Result<()>) -> Final {
     }
 }
 
-/// Puts a whole part file in its place without replacing anything there (`final_step`); the part
-/// is gone afterwards either way.
+/// Puts `from` at `dst` without replacing anything there (`final_step`): a hard link, then `from`
+/// goes (if it cannot, the link goes again and `from` stays); on a volume without hard links a
+/// rename, only into a place still free (a writer racing in between the look and the rename is
+/// not caught there). `Ok(false)`: neither worked (another volume): nothing changed.
+fn put_without_replacing(
+    from: &Path,
+    dst: &Path,
+    link: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+    rename: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+) -> std::io::Result<bool> {
+    match final_step(&link(from, dst)) {
+        Final::Placed => {
+            std::fs::remove_file(from).inspect_err(|_| {
+                let _ = std::fs::remove_file(dst);
+            })?;
+            Ok(true)
+        }
+        Final::Taken => Err(taken()),
+        Final::NoLinks if dst.exists() => Err(taken()),
+        Final::NoLinks => Ok(rename(from, dst).is_ok()),
+    }
+}
+
+/// Puts a whole part file in its place without replacing anything there; the part is gone
+/// afterwards either way.
 fn place_part(
     part: &Path,
     dst: &Path,
     link: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
-    let r = match final_step(&link(part, dst)) {
-        Final::Placed => Ok(()),
-        Final::Taken => Err(taken()),
-        Final::NoLinks if dst.exists() => Err(taken()),
-        Final::NoLinks => std::fs::rename(part, dst),
-    };
+    let r = put_without_replacing(part, dst, link, |a, b| std::fs::rename(a, b)).and_then(|ok| {
+        ok.then_some(())
+            .ok_or_else(|| std::io::Error::other("the copy could not be put in its place"))
+    });
     let _ = std::fs::remove_file(part);
     r
 }
 
-/// `move_file`, the rename, the copy and the hard link given (a test makes them fail). A rename
-/// (one volume) is whole at once. Across volumes into the keep directory the copy goes to a name of
-/// the bridge's own beside its place (`copy_target`) and is linked into place once whole
-/// (`place_part`), so a quit or a crash part way leaves no half file under the real name, only one
-/// a later start removes (`sweep_keep_parts`). A copy that fails (a full disk), or whose source
-/// cannot be deleted after it, takes its copy away again: the file stays whole in the cache, and no
-/// half or second copy is left.
+/// `move_file`, the rename, the copy and the hard link given (a test makes them fail). Into the
+/// cache: a rename, else a copy to its place (librqbit's empty file there replaced). Into the keep
+/// directory nothing is ever replaced: a hard link, else (no links on that volume) a rename into a
+/// place still free (`put_without_replacing`); across volumes a copy to a file of the bridge's own
+/// beside its place (`copy_target`, made by the copy alone: `copy_new`), linked into place once
+/// whole (`place_part`), so a quit or a crash part way leaves no half file under the real name,
+/// only a part a later start removes (`Index::parts`). A copy that fails (a full disk), or whose
+/// source cannot be deleted after it, takes its copy away again: the file stays whole in the cache,
+/// and no half or second copy is left.
 fn move_file_by(
     src: &Path,
     dst: &Path,
     dest: Dest,
     rename: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
     copy: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
-    link: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+    link: impl Fn(&Path, &Path) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
     if let Some(p) = dst.parent() {
         std::fs::create_dir_all(p)?;
     }
-    if dest == Dest::Cache && dst.exists() {
-        std::fs::remove_file(dst)?;
-    }
-    if rename(src, dst).is_ok() {
-        return Ok(());
+    match dest {
+        Dest::Cache => {
+            if dst.exists() {
+                std::fs::remove_file(dst)?;
+            }
+            if rename(src, dst).is_ok() {
+                return Ok(());
+            }
+        }
+        Dest::Keep => {
+            if put_without_replacing(src, dst, &link, rename)? {
+                return Ok(());
+            }
+        }
     }
     let to = copy_target(dst, dest);
-    copy(src, &to).inspect_err(|_| {
-        let _ = std::fs::remove_file(&to);
+    copy(src, &to).inspect_err(|e| {
+        // a part name already there is someone else's file: left alone
+        if e.kind() != std::io::ErrorKind::AlreadyExists {
+            let _ = std::fs::remove_file(&to);
+        }
     })?;
     if dest == Dest::Keep {
-        place_part(&to, dst, link)?;
+        place_part(&to, dst, &link)?;
     }
     std::fs::remove_file(src).inspect_err(|_| {
         let _ = std::fs::remove_file(dst);
@@ -498,62 +545,55 @@ fn is_keep_part(name: &std::ffi::OsStr) -> bool {
     })
 }
 
-/// The folders the bridge copies kept files into, as the index says: those of every kept file and
-/// of every `keep` file not moved yet (its first name's folder; a later name, "(1)", is beside it).
-/// Only these are swept for parts (`sweep_keep_parts`); the rest of the keep directory is the
-/// user's and never looked at.
-fn keep_part_dirs(keep: &Path, index: &Index) -> BTreeSet<PathBuf> {
-    let mut dirs = BTreeSet::new();
-    for e in index.torrents.values() {
-        for f in &e.files {
-            let rel = match &f.kept {
-                Some(rel) => rel.clone(),
-                None if f.mode == Mode::Keep => f
-                    .path
-                    .split('/')
-                    .map(sanitize_component)
-                    .collect::<PathBuf>(),
-                None => continue,
-            };
-            if let Some(dir) =
-                join_inside(keep, &rel).and_then(|p| p.parent().map(Path::to_path_buf))
-            {
-                dirs.insert(dir);
-            }
-        }
-    }
-    dirs
+/// Which part files a start removes: those the index recorded as being copied (`Index::parts`)
+/// when the bridge stopped, inside the keep directory, named as the bridge names them, and not the
+/// place of a kept file (a torrent's own file may bear such a name). A file of that name the bridge
+/// did not record is never touched.
+fn parts_to_sweep(keep: &Path, index: &Index) -> Vec<PathBuf> {
+    let kept: HashSet<PathBuf> = index
+        .torrents
+        .values()
+        .flat_map(|e| e.files.iter())
+        .filter_map(|f| join_inside(keep, f.kept.as_ref()?))
+        .collect();
+    index
+        .parts
+        .iter()
+        .filter(|p| p.starts_with(keep) && p.file_name().is_some_and(is_keep_part))
+        .filter(|p| !kept.contains(*p))
+        .cloned()
+        .collect()
 }
 
-/// Copies into the keep directory that a quit or a crash cut off: one listing of each folder the
-/// bridge copies into (`keep_part_dirs`), no deeper. Only regular files with the bridge's own names
-/// (`is_keep_part`), never a link or a folder.
-fn sweep_keep_parts(dirs: &BTreeSet<PathBuf>) {
-    for dir in dirs {
-        let Ok(rd) = std::fs::read_dir(dir) else {
+/// Removes those of `parts` that are regular files (never a link or a folder).
+fn sweep_keep_parts(parts: &[PathBuf]) {
+    for p in parts {
+        if !std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_file()) {
             continue;
-        };
-        for e in rd.flatten() {
-            if !e.file_type().is_ok_and(|t| t.is_file()) || !is_keep_part(&e.file_name()) {
-                continue;
-            }
-            match std::fs::remove_file(e.path()) {
-                Ok(()) => logln!("cache: removed a copy into the keep directory cut off part way"),
-                Err(err) => elogln!("cache: removing a copy cut off part way: {err}"),
-            }
+        }
+        match std::fs::remove_file(p) {
+            Ok(()) => logln!("cache: removed a copy into the keep directory cut off part way"),
+            Err(err) => elogln!("cache: removing a copy cut off part way: {err}"),
         }
     }
 }
 
-/// Once the bridge listens (spawned at start): `sweep_keep_parts` under `ops`, so no copy of a move
-/// in flight is taken for a leftover (keep moves run under `ops`).
+/// Once the bridge listens (spawned at start): part files a quit or a crash left
+/// (`parts_to_sweep`), removed under `ops` (keep moves run under it, so none is in flight), and
+/// the record cleared. No folder is listed.
 pub async fn sweep_parts_at_start(app: Arc<App>) {
     if !app.store.persistent {
         return;
     }
     let _g = app.store.ops.lock().await;
-    let dirs = keep_part_dirs(&app.store.dirs.keep, &app.store.index.lock().unwrap());
-    let _ = tokio::task::spawn_blocking(move || sweep_keep_parts(&dirs)).await;
+    let parts = parts_to_sweep(&app.store.dirs.keep, &app.store.index.lock().unwrap());
+    if app.store.index.lock().unwrap().parts.is_empty() {
+        return;
+    }
+    let _ = tokio::task::spawn_blocking(move || sweep_keep_parts(&parts)).await;
+    app.store.index.lock().unwrap().parts.clear();
+    app.store.mark_dirty();
+    app.store.save();
 }
 
 /// Reading activity of one file, for "is it being played" and "cache versus peers".
@@ -852,6 +892,19 @@ impl Store {
 
     pub fn torrent_dir(&self, hex: &str) -> PathBuf {
         self.dirs.cache.join(hex)
+    }
+
+    /// A part file about to be copied (`Index::parts`), recorded on disk before the copy starts.
+    fn note_part(&self, p: PathBuf) {
+        self.index.lock().unwrap().parts.push(p);
+        self.mark_dirty();
+        self.save();
+    }
+
+    /// That copy ended (its part is gone, whatever came of it).
+    fn part_done(&self, p: &Path) {
+        self.index.lock().unwrap().parts.retain(|x| x != p);
+        self.mark_dirty();
     }
 
     /// A torrent taken out whose load failed, or whose pieces could not be put back: left for the
@@ -2264,7 +2317,10 @@ async fn move_to_keep(app: &App, hx: &str, files: &[usize]) -> Result<(), Fail> 
     }
     for (KeepMove { i, src, rel }, dst) in moves {
         let (s, d) = (src.clone(), dst.clone());
+        let part = keep_part_path(&dst);
+        app.store.note_part(part.clone());
         let r = tokio::task::spawn_blocking(move || move_to_free(&s, &d)).await;
+        app.store.part_done(&part);
         let moved = moved_file(r.as_ref().ok(), src.exists(), dst.exists());
         if moved {
             if let (Some(have), Some(&(off, len))) = (out.resume.as_mut(), offsets.get(i)) {
@@ -4530,7 +4586,14 @@ mod tests {
         std::fs::create_dir_all(src.parent().unwrap()).unwrap();
         std::fs::write(&src, b"whole file").unwrap();
         let cross = |_: &Path, _: &Path| Err(std::io::Error::other("another volume"));
-        let link = |a: &Path, b: &Path| std::fs::hard_link(a, b);
+        // the cache is on another volume: no link from there, links within the keep volume work
+        let link = |a: &Path, b: &Path| {
+            if a.starts_with(d.join("cache")) {
+                Err(std::io::Error::other("another volume"))
+            } else {
+                std::fs::hard_link(a, b)
+            }
+        };
         let keep = |s: &Path, d: &Path, copy: &dyn Fn(&Path, &Path) -> std::io::Result<()>| {
             move_file_by(s, d, Dest::Keep, cross, copy, link)
         };
@@ -4573,11 +4636,42 @@ mod tests {
         assert_eq!(std::fs::read(&dst).unwrap(), b"the user's", "not replaced");
         assert_eq!(std::fs::read(&src).unwrap(), b"mine", "left in the cache");
         assert!(!part.exists());
-        // a plain rename
+        // a part name already in use (a user's file named like one): never written over or
+        // removed, and the move waits
         std::fs::remove_file(&dst).unwrap();
-        move_file(&src, &dst).unwrap();
+        std::fs::write(&part, b"the user's part").unwrap();
+        let e = keep(&src, &dst, &|a, b| copy_new(a, b)).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&part).unwrap(), b"the user's part");
+        assert!(!dst.exists());
+        assert_eq!(std::fs::read(&src).unwrap(), b"mine");
+        std::fs::remove_file(&part).unwrap();
+        // the real copy, across volumes
+        keep(&src, &dst, &|a, b| copy_new(a, b)).unwrap();
         assert_eq!(std::fs::read(&dst).unwrap(), b"mine");
+        assert!(!part.exists() && !src.exists());
+        // one volume: a link, never replacing a file already there
+        std::fs::write(&src, b"again").unwrap();
+        let e = move_to_free(&src, &dst).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&dst).unwrap(), b"mine");
+        let racing_link = |a: &Path, b: &Path| {
+            std::fs::write(b, b"raced").unwrap();
+            std::fs::hard_link(a, b)
+        };
+        std::fs::remove_file(&dst).unwrap();
+        let e = move_file_by(&src, &dst, Dest::Keep, cross, copy_new, racing_link).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&dst).unwrap(), b"raced", "not replaced");
+        assert_eq!(std::fs::read(&src).unwrap(), b"again");
+        std::fs::remove_file(&dst).unwrap();
+        move_to_free(&src, &dst).unwrap();
+        assert_eq!(std::fs::read(&dst).unwrap(), b"again");
         assert!(!src.exists());
+        // into the cache: a plain rename
+        let back = d.join("cache").join("b.mkv");
+        move_file(&dst, &back).unwrap();
+        assert_eq!(std::fs::read(&back).unwrap(), b"again");
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -4932,64 +5026,59 @@ mod tests {
         let deep = d.join("Show").join("Season 1");
         std::fs::create_dir_all(&deep).unwrap();
         std::fs::create_dir_all(d.join(".b.mkv.mote-part")).unwrap();
-        for f in [".a.mkv.mote-part", "a.mkv", "a.mkv.mote-part"] {
+        for f in [".a.mkv.mote-part", "a.mkv"] {
             std::fs::write(d.join(f), b"x").unwrap();
             std::fs::write(deep.join(f), b"x").unwrap();
         }
-        // only the folders given, one listing each: the root here, not the folders below it
-        sweep_keep_parts(&BTreeSet::from([d.clone()]));
+        // only the paths given, only regular files
+        sweep_keep_parts(&[
+            d.join(".a.mkv.mote-part"),
+            d.join(".b.mkv.mote-part"),
+            d.join(".gone.mote-part"),
+        ]);
         assert!(!d.join(".a.mkv.mote-part").exists(), "removed");
-        assert!(d.join("a.mkv").exists(), "the user's");
-        assert!(d.join("a.mkv.mote-part").exists(), "the user's too");
         assert!(d.join(".b.mkv.mote-part").is_dir(), "a folder stays");
+        assert!(d.join("a.mkv").exists());
         assert!(
             deep.join(".a.mkv.mote-part").exists(),
-            "a folder not given is not looked at"
+            "not given: not touched"
         );
-        sweep_keep_parts(&BTreeSet::from([deep.clone(), d.join("gone")]));
-        assert!(!deep.join(".a.mkv.mote-part").exists());
-        assert!(deep.join("a.mkv").exists());
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    /// Item 2: the folders swept are those the index puts keep files in: kept ones' and those
-    /// of `keep` files not moved yet, never a stream or warm file's, never outside the keep folder.
+    /// The part files a start removes are those the bridge recorded (`Index::parts`), inside the
+    /// keep directory and named as it names them, never a kept file's place: a torrent's own file
+    /// may be called `.film.mkv.mote-part`.
     #[test]
-    fn only_the_folders_keep_files_go_into_are_swept() {
+    fn only_parts_the_bridge_recorded_are_swept() {
         let keep = Path::new("K");
-        let f = |path: &str, mode: Mode, kept: Option<&str>| FileEntry {
-            path: path.into(),
-            length: 1,
-            mode,
-            kept: kept.map(PathBuf::from),
-            held: false,
-        };
         let mut e = crate::cache::leak::entry();
-        e.files = vec![
-            f(
-                "Show/Season 1/e1.mkv",
-                Mode::Keep,
-                Some("Show/Season 1/e1 (1).mkv"),
-            ),
-            f("Show/Season 2/e1.mkv", Mode::Keep, None),
-            f("Show/extras/x.mkv", Mode::Warm, None),
-            f("Show/other/y.mkv", Mode::Stream, None),
-            f("Show/a:b/z.mkv", Mode::Keep, None),
-            f("../up/z.mkv", Mode::Keep, None),
-        ];
-        let mut single = crate::cache::leak::entry();
-        single.files = vec![f("film.mkv", Mode::Keep, None)];
+        e.files[0].kept = Some(Path::new("Show").join(".film.mkv.mote-part"));
         let mut index = Index::default();
         index.torrents.insert("a".into(), e);
-        index.torrents.insert("b".into(), single);
-        let dirs = keep_part_dirs(keep, &index);
-        let s1 = keep.join("Show").join("Season 1");
-        let s2 = keep.join("Show").join("Season 2");
-        let odd = keep.join("Show").join(sanitize_component("a:b"));
-        let up = keep.join(sanitize_component("..")).join("up");
-        let want: BTreeSet<PathBuf> = [s1, s2, odd, up, keep.to_path_buf()].into();
-        assert_eq!(dirs, want);
-        assert!(dirs.iter().all(|d| d.starts_with(keep)), "never outside");
+        let owned = keep.join("Show").join(".ep1.mkv.mote-part");
+        let kept = keep.join("Show").join(".film.mkv.mote-part");
+        index.parts = vec![
+            owned.clone(),
+            kept.clone(),
+            keep.join("Show").join("ep1.mkv"),
+            Path::new("elsewhere").join(".x.mote-part"),
+        ];
+        assert_eq!(parts_to_sweep(keep, &index), [owned]);
+        index.parts.clear();
+        assert!(
+            parts_to_sweep(keep, &index).is_empty(),
+            "none recorded: none touched"
+        );
+        // the record survives a save and a load; an older index has none
+        let i = Index {
+            parts: vec![keep.join(".p.mote-part")],
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&i).unwrap();
+        assert_eq!(serde_json::from_str::<Index>(&json).unwrap(), i);
+        let bare = serde_json::to_string(&Index::default()).unwrap();
+        assert!(!bare.contains("parts"), "{bare}");
     }
 
     /// B4: which files a keep batch moves, under which names, and why the others wait.

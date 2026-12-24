@@ -83,6 +83,12 @@ pub struct Index {
     pub v: u32,
     /// Keyed by lowercase hex info-hash.
     pub torrents: BTreeMap<String, TorrentEntry>,
+    /// Part files the bridge is copying into the keep directory (0.8.0, `keep_part_path`), recorded
+    /// before the copy starts: what a start may remove after a quit or a crash part way. The
+    /// bridge's own record of which such files it made; a file of the same name it did not list is
+    /// never touched.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<PathBuf>,
 }
 
 impl Default for Index {
@@ -90,6 +96,7 @@ impl Default for Index {
         Index {
             v: INDEX_VERSION,
             torrents: BTreeMap::new(),
+            parts: Vec::new(),
         }
     }
 }

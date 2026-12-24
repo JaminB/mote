@@ -407,12 +407,15 @@ second every file of the torrent. Returns the torrent as in `/state` (one elemen
   pieces left written to the torrent's resume file) as it lands, so a quit or an update part way
   loses neither. A file that cannot be moved, or has no free or safe name there, stays in the cache
   and is tried again after 30 s, doubling up to 10 min. A copy across volumes is written as
-  `.<name>.mote-part` beside its place and linked into place when whole, never replacing a file that
-  appeared there meanwhile (that name counts as taken); one that fails is removed. One a quit or crash
-  cut off is removed at the next start, once the bridge listens: only files named exactly so, only in
-  the folders the index puts keep files in (those of kept files and of `keep` files not moved yet),
-  one listing each, nothing deeper. Moving a file back into the cache copies it straight to its place.
-  Two bridges sharing one keep directory are not supported.
+  `.<name>.mote-part` beside its place, a file the copy itself creates (a file already of that name is
+  never written over: the move waits), and linked into place when whole, never replacing a file that
+  appeared there meanwhile (that name counts as taken); one that fails is removed. A move on one
+  volume is a hard link too. On a volume without hard links (FAT, exFAT, some network shares) the
+  bridge renames only into a place it found free; a file created there in the instant between is
+  replaced. The index records each part before its copy starts; one a quit or crash cut off is
+  removed at the next start, once the bridge listens, only if the index recorded it and it is no kept
+  file's place. No folder is listed. Moving a file back into the cache copies it straight to its
+  place. Two bridges sharing one keep directory are not supported.
 - `keep` → `stream`/`warm` on a kept file moves it back from the keep directory into the
   cache, then librqbit re-verifies it in full (pieces shared with neighbouring files whose data is
   gone are fetched again when needed); pieces the torrent kept for its next load are dropped first

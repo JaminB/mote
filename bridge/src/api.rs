@@ -138,7 +138,6 @@ pub fn router(app: Arc<App>) -> Router {
             "/{token}/downloads/resume",
             post(downloads_resume).layer(DefaultBodyLimit::max(NO_BODY_LIMIT)),
         )
-        .route("/{token}/t/{hash}/{idx}", get(file))
         .route("/{token}/t/{hash}/{idx}/have", get(have))
         .route("/{token}/t/{hash}/{idx}/mode", put(mode_one))
         .route(
@@ -227,16 +226,18 @@ pub fn router(app: Arc<App>) -> Router {
         )
         .route("/{token}/nearby/pairs/{pid}", delete(nearby_unpair))
         .route("/{token}/nearby/blocked/{bid}", delete(nearby_unblock))
-        .layer(axum::middleware::from_fn(detach)) // inside the guard: only allowed requests
+        // inside the guard: only allowed requests are detached
+        .layer(axum::middleware::from_fn(detach))
+        // A read is not detached: its stream slot and its wait for librqbit end with its client.
+        // `serve` detaches its own work under `ops` instead.
+        .merge(Router::new().route("/{token}/t/{hash}/{idx}", get(file)))
         .layer(from_fn_with_state(app.clone(), guard))
         .layer(cors); // outermost: answers preflights itself
 
     // Merged after the guard and CORS layers, so neither applies (see the test
     // `routes_merged_after_a_layer_skip_it`): the one tokenless route, for a media renderer on the
     // LAN, with its own checks (`ticket_stream`) and no CORS headers at all.
-    let stream = Router::new()
-        .route("/s/{ticket}/{name}", get(ticket_stream))
-        .layer(axum::middleware::from_fn(detach));
+    let stream = Router::new().route("/s/{ticket}/{name}", get(ticket_stream));
     api.merge(stream).with_state(app)
 }
 
@@ -275,8 +276,9 @@ fn origin_allowed(origin: &str, site: &str, lan: bool, site_port: Option<u16>) -
 /// Runs the handler in a task of its own, to its end. axum drops a handler's future when the client
 /// goes away, and one dropped under `ops` between a `take_out` and its load (a restart, a reload for
 /// trackers, a keep move, a load of one waiting in `Store::unloaded`) would leave the torrent out of
-/// the session and of `unloaded`, its pieces lost. The response, and a stream's body, are the
-/// client's as before.
+/// the session and of `unloaded`, its pieces lost. The response is the client's as before. Reads
+/// (`serve`) are not run so: their stream slot and their wait for librqbit end with their client,
+/// and they detach their own work under `ops` (`run_detached`).
 async fn detach(req: Request, next: Next) -> Response {
     run_detached(next.run(req)).await.unwrap_or_else(|e| {
         elogln!("request: {e}");
@@ -723,20 +725,29 @@ async fn serve(
     if kept_at.is_none() {
         // Trackers this run has not checked are checked first, outside `ops` (3 s at most).
         store::prepare_load(&app, &hx).await;
-        let handle = {
-            let _g = app.store.ops.lock().await;
+        // Under `ops`, in a task of its own (`run_detached`): it may take the torrent out and load
+        // it again, which must end even if this read's client leaves meanwhile.
+        let (a, h2) = (app.clone(), hx.clone());
+        let opened = run_detached(async move {
+            let _g = a.store.ops.lock().await;
             // A keep move may have ended while this request waited for `ops`: the file is in the
             // keep directory now and its pieces are cleared in the torrent, which would fetch it
             // again. It is read from the keep copy instead.
-            kept_at = app.store.kept_path_of(&hx, idx);
-            if kept_at.is_some() {
-                None
-            } else {
-                match stream_handle(&app, &hx, idx, how).await {
-                    Ok(h) => Some(h),
-                    Err(r) => return r,
-                }
+            if let Some(p) = a.store.kept_path_of(&h2, idx) {
+                return Ok((Some(p), None));
             }
+            stream_handle(&a, &h2, idx, how)
+                .await
+                .map(|h| (None, Some(h)))
+        })
+        .await;
+        let handle = match opened {
+            Ok(Ok((k, h))) => {
+                kept_at = k;
+                h
+            }
+            Ok(Err(r)) => return r,
+            Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e),
         };
         if let Some(handle) = handle {
             let s = match handle.stream(idx).await {
@@ -783,11 +794,16 @@ async fn serve(
     };
     drop(opening);
     if !kept {
-        let _g = app.store.ops.lock().await;
-        if how != Reader::Peek {
-            store::observe(&app);
-        }
-        store::apply(&app, id).await;
+        // detached like the load above: `apply` may restart or reload the torrent
+        let a = app.clone();
+        let _ = run_detached(async move {
+            let _g = a.store.ops.lock().await;
+            if how != Reader::Peek {
+                store::observe(&a);
+            }
+            store::apply(&a, id).await;
+        })
+        .await;
     }
     // A read librqbit keeps waiting for 10 minutes is ended unless a viewing lease names the file
     // (watched or held idle): a paused player keeps its read, a read nobody is behind gives its
@@ -3236,6 +3252,47 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
         assert!(flag.load(Ordering::SeqCst));
+    }
+
+    /// A read's client that left must give its stream slot back, so reads are not detached whole;
+    /// their work under `ops` is (it may take a torrent out and load it again). By the sources:
+    /// every `ops` lock in `serve` is the first thing of a `run_detached` task, and the guarded
+    /// routes carry the `detach` layer with only the read merged in after it.
+    #[test]
+    fn a_reads_work_under_ops_is_detached_and_the_read_is_not() {
+        let src = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("src")
+                .join("api.rs"),
+        )
+        .unwrap();
+        let code: String = src
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .flat_map(|l| l.chars())
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        let code = &code[..code.find("#[cfg(test)]modtests{").unwrap()];
+        let from = code.find("asyncfnserve(").unwrap();
+        let to = from + code[from..].find("asyncfnstream_handle(").unwrap();
+        let serve = &code[from..to];
+        let locks = serve.matches("ops.lock()").count();
+        assert_eq!(locks, 2, "the load and the apply");
+        assert_eq!(
+            serve
+                .matches("run_detached(asyncmove{let_g=a.store.ops.lock().await;")
+                .count(),
+            locks,
+            "each in a detached task"
+        );
+        let layered = ".layer(axum::middleware::from_fn(detach))\
+                       .merge(Router::new().route(\"/{token}/t/{hash}/{idx}\",get(file)))\
+                       .layer(from_fn_with_state(app.clone(),guard))";
+        assert!(
+            code.contains(layered),
+            "guarded routes detached, the read merged after"
+        );
+        assert_eq!(code.matches("get(file)").count(), 1);
     }
 
     /// A read of a torrent in error within its backoff says when the bridge starts it by itself:

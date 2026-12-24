@@ -722,14 +722,17 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   `ops`, and as each lands its pieces cleared (`clear_file_pieces`, the ones a neighbour shares too, so that neighbour lacks
   at most 2 pieces until fetched again), it is marked kept, the index saved and the pieces left written to its `.bitv`, so
   a quit or an update part way loses neither; then loaded again from what is left: a sample check, not a check of every
-  piece once per kept file. The pieces left are written to the `.bitv` right after the take-out too. A copy across volumes
-  into the keep directory is written as `.<name>.mote-part` beside its place (`copy_target`) and hard-linked into place
-  when whole, so a file that appeared there meanwhile is never replaced (`final_step`, `place_part`; without hard links,
-  FAT, exFAT, some shares: renamed only if the place is still free); a copy back into the cache goes straight to its place.
-  Once the bridge listens, a task removes leftovers named exactly so (`is_keep_part`) from the folders the index puts keep
-  files in (`keep_part_dirs`: one listing each, under `ops`, nothing deeper; `sweep_parts_at_start`), nothing else. Two
-  bridges sharing one keep directory are not supported. A move task that died counts by which side is on disk
-  (`moved_file`). A file that could not be moved is tried again after
+  piece once per kept file. The pieces left are written to the `.bitv` right after the take-out too. Nothing in the keep
+  directory is ever replaced: a move on one volume is a hard link, and a copy across volumes is written to
+  `.<name>.mote-part` beside its place (`copy_target`), a file the copy creates itself (`copy_new`: one already there is
+  left alone and the move waits), then hard-linked into place when whole (`put_without_replacing`, `final_step`,
+  `place_part`). Without hard links (FAT, exFAT, some shares) it is renamed only into a place found free; a file made in
+  that instant is replaced (not caught: no portable no-replace rename). A copy back into the cache goes straight to its
+  place. Each part is recorded in the index (`Index::parts`) before its copy starts; once the bridge listens, a task under
+  `ops` removes the recorded ones a quit or crash left (`parts_to_sweep`: inside the keep directory, named as the bridge
+  names them, never a kept file's place; `sweep_parts_at_start`). No folder is listed, and a file the bridge did not
+  record is never touched. Two bridges sharing one keep directory are not supported. A move task that died counts by
+  which side is on disk (`moved_file`). A file that could not be moved is tried again after
   a backoff (`ErrorRetry`, keyed `<hash>/<file>`). A play that waited for `ops` while a move ran reads the index again and
   serves the keep copy. Moving a kept file back (`move_from_keep`) still checks the torrent in full (the keep directory is
   the user's), its kept pieces dropped first (`forget_pieces`). Against a real librqbit session (Linux in CI only): a file
@@ -1063,9 +1066,10 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   until one backoff period after the backoff ends, or until the torrent is seen running: a start in that window counts as
   the user's, once, but only the tick's pass for a torrent still wanted (a lease, warm, keep) makes one, so nothing
   promises it. A resume within it ends its holds (`resumed`), which makes a warm/keep file wanted; one whose load failed
-  keeps them (`load_for_resume`). Every guarded route and the renderer's route run their handler in a task of their own
-  (`detach` in `api.rs`): axum drops a handler whose client left, and one dropped between a `take_out` and its load
-  would lose the torrent's pieces. A torrent taken out whose load failed, or whose pieces could not be put back
+  keeps them (`load_for_resume`). Every guarded route but the read runs its handler in a task of its own (`detach` in
+  `api.rs`): axum drops a handler whose client left, and one dropped between a `take_out` and its load would lose the
+  torrent's pieces. A read (`serve`, the page's and the renderer's) is not detached, so its stream slot and its wait for
+  librqbit end with its client; its two sections under `ops` run as tasks of their own (`run_detached`, pinned by a scan). A torrent taken out whose load failed, or whose pieces could not be put back
   (then it is not loaded at all, nor dropped by a park), waits in `Store::unloaded` and is loaded again by the tick after a
   backoff that starts at that failure (`load_unloaded`, `unload_again`), its pieces put back first; a load from elsewhere
   (a play, reconcile) that fails leaves it there again (`load_waiting`). Forget and dropped data clear it. A stream of one is
