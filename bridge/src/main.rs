@@ -288,18 +288,26 @@ fn main() -> anyhow_free::Result {
                 }
                 Ok(install::Placement::CopyIn) => {
                     if let Some(pid) = facts.running_pid {
-                        logln!("{}", switch_message(own, pid, &t));
+                        logln_at!(
+                            &format!("mote-bridge {own} is installed. Another bridge (process {pid}) is still running: quit that one, then start the installed one."),
+                            "{}",
+                            switch_message(own, pid, &t)
+                        );
                         std::thread::sleep(Duration::from_secs(10));
                         return Ok(());
                     }
-                    logln!(
+                    logln_at!(
+                        &format!(
+                            "mote-bridge {own} is installed for this user; starting it there."
+                        ),
                         "mote-bridge {own} is installed for this user at {}; starting it there.",
                         t.display()
                     );
                     return install::hand_off(&t, &args);
                 }
                 Ok(install::Placement::Unknown) => {
-                    logln!(
+                    logln_at!(
+                        "The installed bridge did not say its version, so it was left alone; running this one from here. To install again, run this one with --uninstall first.",
                         "The installed bridge at {} did not say its version, so it was left alone; running this one from here. To install again, run this one with --uninstall first.",
                         t.display()
                     );
@@ -680,7 +688,8 @@ async fn run(
         pairing_line(quiet, open, &link)
     );
     if persistent {
-        logln!(
+        logln_at!(
+            &format!("Cache limit {:.2} GB", limit as f64 / 1e9),
             "Cache: {} (limit {:.2} GB)\nKept files: {}\n(Ctrl+C to quit)",
             dirs.cache.display(),
             limit as f64 / 1e9,
@@ -937,7 +946,8 @@ async fn choose_dirs(
         let who = held_by
             .map(|p| format!(" (process {p})"))
             .unwrap_or_default();
-        elogln!(
+        elogln_at!(
+            &format!("Another bridge{who} is using this data directory; this one runs without a cache (temp dir, wiped on exit)."),
             "Another bridge{who} is using {}; this one runs without a cache (temp dir, wiped on exit). Close the other one, then restart this one.",
             dirs.data.display()
         );
@@ -975,7 +985,7 @@ fn dht_state(data: &Path, persistent: bool, now: u64) -> Option<PathBuf> {
             let to = data.join(format!("{DHT_FILE}.unusable-{now}"));
             match std::fs::rename(&f, &to) {
                 Ok(()) => {
-                    elogln!("DHT: state not JSON; moved to {}", to.display());
+                    elogln!("DHT: state not JSON; moved to {DHT_FILE}.unusable-{now}");
                     Some(f)
                 }
                 Err(e) => {
@@ -1181,8 +1191,14 @@ fn set_aside_session(cache_dir: &Path, now: u64) -> Result<(), String> {
         return Err(format!("nothing to set aside in {}", dir.display()));
     }
     for (from, to) in moves {
-        std::fs::rename(&from, &to).map_err(|e| format!("{}: {e}", from.display()))?;
-        elogln!("cache: moved {} to {}", from.display(), to.display());
+        let name = |p: &Path| {
+            p.file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned()
+        };
+        std::fs::rename(&from, &to).map_err(|e| format!("{}: {e}", name(&from)))?;
+        elogln!("cache: set aside {} as {}", name(&from), name(&to));
     }
     Ok(())
 }

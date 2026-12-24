@@ -644,7 +644,8 @@ pub fn uninstall(env: &Env, exe: &Path, running: Option<u32>) -> Result<(), Stri
     let dir = target.parent().map(Path::to_path_buf).unwrap_or_default();
     if same_path(exe, &target, env.os == Os::Windows) && env.os == Os::Windows {
         // a running program cannot delete itself on Windows
-        logln!(
+        logln_at!(
+            "Removed start at login; the install folder is left to delete by hand.",
             "Removed start at login. Delete this folder to finish: {}",
             dir.display()
         );
@@ -654,10 +655,15 @@ pub fn uninstall(env: &Env, exe: &Path, running: Option<u32>) -> Result<(), Stri
             _ => {}
         }
         let _ = std::fs::remove_dir(&dir);
-        logln!("Removed {} and start at login.", target.display());
+        logln_at!(
+            "Removed the installed bridge and start at login.",
+            "Removed {} and start at login.",
+            target.display()
+        );
     }
     if let Ok(d) = crate::paths::resolve_dirs(env, &crate::paths::DirFlags::default()) {
-        logln!(
+        logln_at!(
+            "Your data, cache and kept files stay where they are.",
             "Your data, cache and kept files stay where they are:\n  {}\n  {}\n  {}",
             d.data.display(),
             d.cache.display(),

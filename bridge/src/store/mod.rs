@@ -1207,12 +1207,18 @@ async fn apply_as(app: &App, id: Id20, asked: Asked) {
     let cur: Option<HashSet<usize>> = h.only_files().map(|v| v.into_iter().collect());
     if cur.as_ref() != Some(&want) {
         if let Err(e) = app.session.update_only_files(&h, &want).await {
-            elogln!("cache: selecting files of {hx}: {e:#}");
+            elogln!(
+                "cache: selecting files of {hx}: {}",
+                crate::log::no_paths(&format!("{e:#}"))
+            );
         }
     }
     if p.run && run == Run::Paused {
         if let Err(e) = app.session.unpause(&h).await {
-            elogln!("cache: resuming {hx}: {e:#}");
+            elogln!(
+                "cache: resuming {hx}: {}",
+                crate::log::no_paths(&format!("{e:#}"))
+            );
         }
     } else if !p.run && run == Run::Live {
         pause(app, &h).await;
@@ -1220,7 +1226,10 @@ async fn apply_as(app: &App, id: Id20, asked: Asked) {
     hold_prerolls(app, &h, if p.run { &p.preroll } else { &[] }).await;
     if app.store.persistent && !p.move_to_keep.is_empty() && !app.store.any_readers(id) {
         if let Err(e) = move_to_keep(app, &hx, &p.move_to_keep).await {
-            elogln!("cache: keeping files of {hx}: {e:?}");
+            elogln!(
+                "cache: keeping files of {hx}: {}",
+                crate::log::no_paths(&format!("{e:?}"))
+            );
         }
     }
 }
@@ -1672,7 +1681,10 @@ pub async fn tick(app: &App) {
         for hx in evict {
             logln!("Cache over its limit: evicting {hx}");
             if let Err(e) = drop_cache_locked(app, &hx).await {
-                elogln!("cache: evicting {hx}: {e:?}");
+                elogln!(
+                    "cache: evicting {hx}: {}",
+                    crate::log::no_paths(&format!("{e:?}"))
+                );
             }
         }
     }
@@ -1797,11 +1809,17 @@ async fn requeue(session: &Arc<librqbit::Session>, h: &Handle, idx: usize) -> bo
         return false;
     };
     if let Err(e) = session.update_only_files(h, &without).await {
-        elogln!("Stuck: could not ask again: {e:#}");
+        elogln!(
+            "Stuck: could not ask again: {}",
+            crate::log::no_paths(&format!("{e:#}"))
+        );
         return false;
     }
     if let Err(e) = session.update_only_files(h, &all).await {
-        elogln!("Stuck: could not select the file again: {e:#}");
+        elogln!(
+            "Stuck: could not select the file again: {}",
+            crate::log::no_paths(&format!("{e:#}"))
+        );
     }
     true
 }
@@ -1865,7 +1883,10 @@ pub async fn reconcile(app: &App) -> Recheck {
         match info {
             Some(info) => {
                 if let Err(e) = register(app, info, trackers, vec![]).await {
-                    elogln!("cache: recovering {hx}: {e:?}");
+                    elogln!(
+                        "cache: recovering {hx}: {}",
+                        crate::log::no_paths(&format!("{e:?}"))
+                    );
                 }
             }
             None => {
@@ -1908,7 +1929,10 @@ pub async fn reconcile(app: &App) -> Recheck {
                 None => ensure_loaded(app, &hx, true, vec![]).await,
             };
             if let Err(err) = r {
-                elogln!("cache: reloading {hx}: {err:?}");
+                elogln!(
+                    "cache: reloading {hx}: {}",
+                    crate::log::no_paths(&format!("{err:?}"))
+                );
             }
         }
     }
@@ -1989,6 +2013,92 @@ mod tests {
             let to = from + code[from..].find("implRemoved{").unwrap();
             assert_eq!(found.len(), 1, "only in take_out");
             assert!((from..to).contains(&found[0]), "only in take_out");
+        }
+    }
+
+    /// The log is a file people send: no line of the bridge's formats a path (`.display()`), a
+    /// line naming a place on this machine goes through `logln_at!` / `elogln_at!` whose log text
+    /// (the first argument) names none, a kept file is named by hash and index, and librqbit's
+    /// error text reaches it only through `log::no_paths`.
+    #[test]
+    fn no_log_line_formats_a_path() {
+        // each call's arguments, up to its closing parenthesis
+        fn calls<'a>(code: &'a str, mac: &str) -> Vec<&'a str> {
+            let mut out = Vec::new();
+            for (i, _) in code.match_indices(mac) {
+                if i > 0 && code.as_bytes()[i - 1].is_ascii_alphanumeric() {
+                    continue; // `elogln!(` holds `logln!(`
+                }
+                let rest = &code[i + mac.len()..];
+                let mut depth = 1;
+                let end = rest
+                    .char_indices()
+                    .find(|&(_, c)| {
+                        depth += i32::from(c == '(') - i32::from(c == ')');
+                        depth == 0
+                    })
+                    .map_or(rest.len(), |(j, _)| j);
+                out.push(&rest[..end]);
+            }
+            out
+        }
+        // the scanner itself
+        assert_eq!(
+            calls("logln!(\"a{}\",p.display());", "logln!("),
+            ["\"a{}\",p.display()"]
+        );
+        assert!(calls("elogln!(\"a\");", "logln!(").is_empty());
+        let mut seen = 0;
+        let mut at = 0;
+        for (file, _, code) in sources() {
+            for mac in ["logln!(", "elogln!("] {
+                for args in calls(&code, mac) {
+                    seen += 1;
+                    assert!(!args.contains(".display()"), "{file}: {args}");
+                }
+            }
+            for mac in ["logln_at!(", "elogln_at!("] {
+                for args in calls(&code, mac) {
+                    at += 1;
+                    // the log's text is a literal or a format! of one, before the console's
+                    let console = args.find(",\"").unwrap_or(args.len());
+                    let log = &args[..console];
+                    assert!(!log.contains(".display()"), "{file}: {args}");
+                    assert!(
+                        !log.contains("dirs.") && !log.contains("Path"),
+                        "{file}: {args}"
+                    );
+                }
+            }
+        }
+        assert!(seen > 80, "{seen}");
+        assert_eq!(at, 8);
+        let all: String = sources().into_iter().map(|(_, _, c)| c).collect();
+        assert!(all.contains("logln!(\"Keptfile{i}of{hx}\")"));
+        for line in [
+            "stoppedwithanerror({});notstartedagainuntil{until}\",crate::log::no_paths(&text)",
+            "stoppedwithanerror({});loadingitagain,{how}\",crate::log::no_paths(&text)",
+        ] {
+            assert_eq!(all.matches(line).count(), 1, "{line}");
+        }
+        // every librqbit error a line of the store's carries goes through no_paths
+        let store = &sources()
+            .into_iter()
+            .find(|(n, ..)| n == "store")
+            .unwrap()
+            .2;
+        for args in calls(store, "logln!(")
+            .into_iter()
+            .chain(calls(store, "elogln!("))
+        {
+            for raw in ["{e:#}", "{e:?}", "{err:?}", "{f:?}", "{text}"] {
+                if args.contains(raw) {
+                    assert!(
+                        args.contains(&format!("no_paths(&format!(\"{raw}\"))")),
+                        "{args}"
+                    );
+                }
+            }
         }
     }
 
@@ -2403,7 +2513,7 @@ mod tests {
             assert!(requeue.contains(
                 "letSome((without,all))=crate::stuck::reselect(h.only_files(),idx)else{returnfalse;};\
                  ifletErr(e)=session.update_only_files(h,&without).await{\
-                 elogln!(\"Stuck:couldnotaskagain:{e:#}\");returnfalse;}\
+                 elogln!(\"Stuck:couldnotaskagain:{}\",crate::log::no_paths(&format!(\"{e:#}\")));returnfalse;}\
                  ifletErr(e)=session.update_only_files(h,&all).await{"
             ));
             assert!(requeue.ends_with("true}"), "true only past the deselect");

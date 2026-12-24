@@ -496,7 +496,7 @@ pub fn load_file<T: Default>(
     let to = dir.join(format!("{file}.unusable-{now}"));
     match std::fs::rename(&p, &to) {
         Ok(()) => {
-            elogln!("{file}: {problem}; moved to {}", to.display());
+            elogln!("{file}: {problem}; moved to {file}.unusable-{now}");
             Some(T::default())
         }
         Err(e) => {

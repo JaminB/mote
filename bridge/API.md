@@ -266,7 +266,12 @@ does not know the six new entries, nor the maintained list's, as public and stor
 It also sets aside a `settings.json` that holds `trackerList`, `incoming` or `peerPort` (fields it
 does not know) and starts with the default settings, so incoming connections are then simply off; the
 bridge writes each only once it differs from its default (`trackerList` off, `incoming` on, `peerPort`
-set), so the file of a bridge where nobody changed them stays readable.
+set), so the file of a bridge where nobody changed them stays readable. The default settings include the
+default cache limit (20 GB), so a limit set higher from the page goes with the file and the older bridge
+evicts cached data above 20 GB (kept files are never evicted): set `incoming`, `peerPort` and
+`trackerList` back to their defaults (or start the older bridge with `--cache-limit`) before going back.
+An installed 0.8.0 is never replaced by an older release started plainly (never a downgrade: the older
+one starts the installed one); run the newer one with `--uninstall` first.
 
 `GET /state` says `"fallback": true` when the loaded torrent holds only public-list trackers that
 are not its own (this run's list or an earlier one's, the skipped names included: librqbit restores
@@ -529,6 +534,8 @@ From 0.8.0 the body may also hold `"next": [["<info-hash>", 2]]` (see below).
   same `next` for 10 minutes stops counting (a tab left on a title's page); a lease that expires (90 s
   without a heartbeat) takes its `next` with it. The torrent then goes back to what the rest says
   (paused if nothing else wants it). With `--no-cache` it works the same; the data goes with the temp dir.
+  Opening an item's page on a 0.8.0 bridge starts its torrent (one already loaded in this run): the
+  bridge announces to its trackers and the DHT at the page view, not first at play.
 
 ### `GET /{token}/t/{hash}/{i}/have`
 
@@ -1741,8 +1748,11 @@ one (a restart from the page starts the program it ran from, which may be anothe
 ## On disk
 
 ```
-<data>/index.json              the index (JSON, written to index.json.tmp then renamed)
-<data>/torrents/<hash>.info    the torrent's info dict (what the info-hash is the SHA-1 of)
+<data>/index.json              the index (JSON, written to index.json.tmp then renamed). From 0.8.0 it may hold
+                               "parts": the keep directory's part files the bridge is copying (below), recorded
+                               before each copy starts, so a start can remove one a quit or crash left
+<data>/torrents/<hash>.info    the torrent's info dict (what the info-hash is the SHA-1 of; written to
+                               <hash>.info.tmp then renamed)
 <data>/lock                    held while a bridge runs
 <data>/library.json            the library mirror (written to library.json.tmp then renamed)
 <data>/bridge.pid              the process id of the bridge holding the data directory
@@ -1771,7 +1781,13 @@ one (a restart from the page starts the program it ran from, which may be anothe
                                At 1 MiB it becomes bridge.log.1 (one older file, replaced each time). Every line is
                                redacted: no token, pairing link, link key, ticket, pair secret or 32+ hex key (info-
                                hashes stay), and URLs only in their shareable form (a tracker's passkey path, query
-                               or credentials become /[redacted]). The bridge's own lines: the same line at most
+                               or credentials become /[redacted]). Never a peer's address (0.8.0): librqbit's lines
+                               have every IPv4 and IPv6 address replaced by [address] and lose their address and
+                               path fields (the bridge's own lines keep its own listen and LAN addresses). A kept
+                               file is named by its torrent's info-hash and file index, and an error of librqbit's
+                               the bridge logs loses quoted strings and absolute paths ([path]). librqbit's own
+                               warnings may still hold text the bridge cannot see into (a file name in its message):
+                               read the log before sending it to anyone. The bridge's own lines: the same line at most
                                5 times a minute, 2000 a minute in all; librqbit's: 10 a minute from one place in
                                its code, 120 in all, and its data-check lines by text, 1000 a minute ("… repeated
                                K more times"). A file that cannot be rotated is emptied in place, which its first
@@ -1789,7 +1805,8 @@ one (a restart from the page starts the program it ran from, which may be anothe
                                were tried since the last one; a start soon after a line waits until a minute after
                                it, so at most one a minute) counts the running torrents' peers (connected,
                                connecting, waiting, failed, known) and the connects tried and made (IPv4 and IPv6):
-                               numbers only, never a torrent, a name or an address
+                               numbers only: that line names no torrent, name or address (other lines name a
+                               torrent by its info-hash)
 <data>/bridge.log.1            the previous bridge.log
 <install dir>/mote-bridge[.exe]          the installed program (release builds; see Install above)
 <install dir>/mote-bridge.lock           empty; held during an install or a swap
@@ -1804,8 +1821,13 @@ one (a restart from the page starts the program it ran from, which may be anothe
                                <hash>.bitv stays and is used when the index adds that torrent again, so only a sample
                                of pieces is checked (0.8.0; before, the whole directory was set aside and every
                                torrent was hashed in full)
+<cache>/.session/<hash>.bitv.new  transient (0.8.0): the bridge's own copy of a torrent's piece bitfield, written there
+                               then renamed over <hash>.bitv (pieces kept across a take-out, a reload or a keep move)
 <keep>/<torrent name>/<path>   kept files of a multi-file torrent
 <keep>/<file name>             kept file of a single-file torrent
+<keep>/.<name>.mote-part       transient (0.8.0): a kept file being copied across volumes, beside its place; made by
+                               the copy itself, hard-linked (or renamed) into place when whole, recorded in index.json's
+                               "parts" until it is gone
 ```
 
 Names in the keep directory are sanitised for every OS (`<>:"/\|?*`, control characters,

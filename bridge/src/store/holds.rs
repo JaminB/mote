@@ -310,7 +310,10 @@ pub async fn resume_all(app: &Arc<App>) -> Result<Value, Fail> {
         for (hx, e, files) in &held {
             let loaded = load_for_resume(app, hx, e, files).await;
             if let Err(f) = end_holds(&app.store, hx, files, loaded) {
-                elogln!("cache: resuming {hx}: {f:?}");
+                elogln!(
+                    "cache: resuming {hx}: {}",
+                    crate::log::no_paths(&format!("{f:?}"))
+                );
                 failed = Some(f);
             }
         }

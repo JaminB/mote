@@ -97,7 +97,11 @@ pub(super) async fn drop_from_session(app: &App, id: Id20) {
         let f = app.store.fetched(&h);
         app.store.set_fetched_base(id, f);
         if let Err(e) = app.session.delete(TorrentIdOrHash::Hash(id), true).await {
-            elogln!("cache: removing {}: {e:#}", hex(id));
+            elogln!(
+                "cache: removing {}: {}",
+                hex(id),
+                crate::log::no_paths(&format!("{e:#}"))
+            );
         }
     }
 }
@@ -159,7 +163,11 @@ pub(super) async fn take_out(
         let f = store.fetched(&h);
         store.set_fetched_base(id, f);
         if let Err(e) = session.delete(TorrentIdOrHash::Hash(id), false).await {
-            elogln!("cache: removing {}: {e:#}", hex(id));
+            elogln!(
+                "cache: removing {}: {}",
+                hex(id),
+                crate::log::no_paths(&format!("{e:#}"))
+            );
         }
     }
     Removed {
@@ -612,7 +620,8 @@ pub async fn restart_errored(app: &App, h: &Handle, asked: Asked) -> Restart {
                     Why::Other => "it is played or resumed (its data is checked in full then)",
                 };
                 logln!(
-                    "cache: {hx} stopped with an error ({text}); not started again until {until}"
+                    "cache: {hx} stopped with an error ({}); not started again until {until}",
+                    crate::log::no_paths(&text)
                 );
             }
             Restart::GaveUp
@@ -623,7 +632,10 @@ pub async fn restart_errored(app: &App, h: &Handle, asked: Asked) -> Restart {
             } else {
                 "checking all its data"
             };
-            logln!("cache: {hx} stopped with an error ({text}); loading it again, {how}");
+            logln!(
+                "cache: {hx} stopped with an error ({}); loading it again, {how}",
+                crate::log::no_paths(&text)
+            );
             let mut out = take_out(&app.session, &app.store, id, Resume::Keep).await;
             if out.resume.is_none() {
                 out.resume = disk;
@@ -632,7 +644,10 @@ pub async fn restart_errored(app: &App, h: &Handle, asked: Asked) -> Restart {
                 Ok(_) => Restart::Started,
                 Err(err) => {
                     // left in `Store::unloaded`: the tick loads it again after a backoff
-                    elogln!("cache: reloading {hx}: {err:?}");
+                    elogln!(
+                        "cache: reloading {hx}: {}",
+                        crate::log::no_paths(&format!("{err:?}"))
+                    );
                     Restart::Failed(err)
                 }
             }
@@ -696,7 +711,10 @@ pub(super) async fn load_unloaded(app: &App) {
                 logln!("cache: {hx} loaded again");
                 app.store.retry.lock().unwrap().forget_one(&key(&hx));
             }
-            Err(e) => elogln!("cache: loading {hx} again: {e:?}"),
+            Err(e) => elogln!(
+                "cache: loading {hx} again: {}",
+                crate::log::no_paths(&format!("{e:?}"))
+            ),
         }
     }
 }

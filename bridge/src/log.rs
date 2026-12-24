@@ -93,6 +93,24 @@ macro_rules! elogln {
     }};
 }
 
+/// `logln!` for a line that names a place on this machine (a directory, the install path): the
+/// console prints it as formatted, the file gets `$log` (a `&str`), which names none, since a
+/// log is a file people send. No `logln!` / `elogln!` formats a `.display()` (a scan in `store`).
+macro_rules! logln_at {
+    ($log:expr, $($t:tt)*) => {{
+        println!($($t)*);
+        $crate::log::line($crate::log::Level::Info, $log);
+    }};
+}
+
+/// `elogln!` as `logln_at!` is to `logln!`.
+macro_rules! elogln_at {
+    ($log:expr, $($t:tt)*) => {{
+        eprintln!($($t)*);
+        $crate::log::line($crate::log::Level::Warn, $log);
+    }};
+}
+
 enum State {
     /// Before `start` / `none`: lines are kept (at most `EARLY`).
     Early(Vec<String>),
@@ -523,6 +541,143 @@ pub fn redact(text: &str) -> String {
     hex_runs(&t)
 }
 
+/// What stands for a peer's address in librqbit's lines (`addresses`).
+const ADDRESS: &str = "[address]";
+
+/// librqbit's lines without a socket address: an IPv4 `a.b.c.d[:port]` (exactly four dotted
+/// numbers that make an address, so a version such as `0.8.0` or `1.2.3.4.5` stays), a bracketed
+/// IPv6 `[…][:port]` and a plain IPv6 address all become `[address]`. Only librqbit's lines go
+/// through it (`Tap`): the bridge's own lines name its own listen and LAN addresses on purpose.
+pub fn addresses(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        if c == '[' {
+            if let Some(n) = bracketed_v6(rest) {
+                out.push_str(ADDRESS);
+                rest = &rest[n..];
+                continue;
+            }
+            out.push(c);
+            rest = &rest[1..];
+            continue;
+        }
+        if !addr_char(c) {
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
+            continue;
+        }
+        // one run of letters, digits, dots and colons: an address, or left as it is
+        let n = rest.find(|c: char| !addr_char(c)).unwrap_or(rest.len());
+        let run = &rest[..n];
+        let core = run.trim_end_matches([':', '.']);
+        if is_address(core) {
+            out.push_str(ADDRESS);
+            out.push_str(&run[core.len()..]);
+        } else {
+            out.push_str(run);
+        }
+        rest = &rest[n..];
+    }
+    out
+}
+
+fn addr_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '.' || c == ':'
+}
+
+/// A whole run that is an IPv4 address with or without a port, or a plain IPv6 address (at least
+/// one digit, so `::` alone, a Rust path, stays).
+fn is_address(run: &str) -> bool {
+    use std::net::{Ipv4Addr, Ipv6Addr, SocketAddrV4};
+    run.parse::<Ipv4Addr>().is_ok()
+        || run.parse::<SocketAddrV4>().is_ok()
+        || (run.matches(':').count() >= 2
+            && run.bytes().any(|b| b.is_ascii_hexdigit())
+            && run.parse::<Ipv6Addr>().is_ok())
+}
+
+/// `[<IPv6>[%scope]][:port]` at the start of `text`: its length.
+fn bracketed_v6(text: &str) -> Option<usize> {
+    let close = text.find(']').filter(|&i| i <= 64)?;
+    let inner = &text[1..close];
+    let ip = inner.split('%').next().unwrap_or("");
+    ip.parse::<std::net::Ipv6Addr>().ok()?;
+    let mut end = close + 1;
+    if let Some(port) = text[end..].strip_prefix(':') {
+        let digits = port.bytes().take_while(u8::is_ascii_digit).count();
+        if digits > 0 {
+            end += 1 + digits;
+        }
+    }
+    Some(end)
+}
+
+/// An error text of librqbit's for the log, without the paths it can carry: a quoted string (how
+/// librqbit writes a file name or a path, `("a.mkv")`, `{path:?}`) and an unquoted absolute path
+/// (`/…`, `~/…`, `C:\…`, `C:/…`, `\\…`, up to `": "` or the end of its line) become `[path]`.
+/// The rest stays, the OS's reason and its `(os error N)` among it. Only the log line uses it:
+/// `/state`'s `err` is librqbit's text as it is.
+pub fn no_paths(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    let mut prev: Option<char> = None;
+    while let Some(c) = rest.chars().next() {
+        if c == '"' {
+            out.push_str(PATH);
+            rest = &rest[quoted_len(rest)..];
+            prev = Some('"');
+            continue;
+        }
+        let at_start = prev.is_none_or(|p| p.is_whitespace() || matches!(p, '(' | '=' | ','));
+        if at_start && absolute_path(rest) {
+            out.push_str(PATH);
+            let end = [rest.find(": "), rest.find('\n')]
+                .into_iter()
+                .flatten()
+                .min()
+                .unwrap_or(rest.len());
+            rest = &rest[end..];
+            prev = Some('/');
+            continue;
+        }
+        out.push(c);
+        rest = &rest[c.len_utf8()..];
+        prev = Some(c);
+    }
+    out
+}
+
+const PATH: &str = "[path]";
+
+/// A string in double quotes at the start of `text`, `\"` inside it skipped: its length (all of
+/// `text` when it is never closed).
+fn quoted_len(text: &str) -> usize {
+    let b = text.as_bytes();
+    let mut i = 1;
+    while i < b.len() {
+        match b[i] {
+            b'\\' => i += 2,
+            b'"' => return i + 1,
+            _ => i += 1,
+        }
+    }
+    text.len()
+}
+
+/// `/x`, `~/`, `\\x`, `C:\` or `C:/` at the start of `text`.
+fn absolute_path(text: &str) -> bool {
+    let b = text.as_bytes();
+    let after = |i: usize| b.get(i).is_some_and(|c| !c.is_ascii_whitespace());
+    match b {
+        [b'/', c, ..] => *c != b'/' && after(1),
+        [b'~', b'/', ..] => true,
+        [b'\\', b'\\', ..] => after(2),
+        [d, b':', b'\\' | b'/', ..] => d.is_ascii_alphabetic(),
+        _ => false,
+    }
+}
+
 fn scheme_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')
 }
@@ -930,7 +1085,7 @@ impl<F: Fn(Level, &str, &str) + Send + Sync + 'static> tracing::Subscriber for T
         };
         (self.0)(
             level,
-            &event_text(m.target(), &v.message, &v.rest),
+            &addresses(&event_text(m.target(), &v.message, &v.rest)),
             &site(m),
         );
     }
@@ -959,18 +1114,44 @@ struct Fields {
     rest: String,
 }
 
+/// librqbit's event fields never written, by their last part (`?fi.relative_filename` is named
+/// `fi.relative_filename`). Peers: `addr` (`session.rs`, handing over an incoming connection, and
+/// `peer_connection.rs`; the DHT's bootstrap `addr` and uTP's too), `peer` (`torrent_state/live`),
+/// `peer_addr` (none in 9.1, kept for a later version). Paths and file names: `relative_filename`
+/// (`session.rs`, a file it could not delete), `path` (`session.rs`, `storage/filesystem`),
+/// `filename` and `file` (`session.rs`, a `.torrent` read or written), `storage` (`session.rs`: a
+/// `Debug` of the session store, which holds its directory). `hostname` is a DHT span field (spans are
+/// never recorded) and a router's name, dropped all the same. Read from librqbit 9.1's `warn!` and
+/// `error!` sites (and those of librqbit-dht, -utp, -upnp, -core); the message itself still goes
+/// through `addresses`.
+const DROPPED: &[&str] = &[
+    "addr",
+    "peer",
+    "peer_addr",
+    "hostname",
+    "relative_filename",
+    "path",
+    "filename",
+    "file",
+    "storage",
+];
+
+fn dropped(name: &str) -> bool {
+    DROPPED.contains(&name.rsplit('.').next().unwrap_or(name))
+}
+
 impl tracing::field::Visit for Fields {
     fn record_str(&mut self, f: &tracing::field::Field, v: &str) {
         if f.name() == "message" {
             self.message = v.to_string();
-        } else {
+        } else if !dropped(f.name()) {
             let _ = write!(self.rest, " {}={v}", f.name());
         }
     }
     fn record_debug(&mut self, f: &tracing::field::Field, v: &dyn std::fmt::Debug) {
         if f.name() == "message" {
             self.message = format!("{v:?}");
-        } else {
+        } else if !dropped(f.name()) {
             let _ = write!(self.rest, " {}={v:?}", f.name());
         }
     }
@@ -1473,7 +1654,7 @@ mod tests {
     }
 
     #[test]
-    fn redact_never_panics() {
+    fn redact_addresses_and_no_paths_never_panic() {
         let parts = [
             "://",
             "http",
@@ -1504,6 +1685,13 @@ mod tests {
             "%E9",
             "\u{200b}",
             "0123456789abcdef0123456789abcdef",
+            "\"",
+            "\\",
+            "~",
+            "C:",
+            "1.2.3.4",
+            "::1",
+            "%",
         ];
         let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
         let mut next = || {
@@ -1518,6 +1706,8 @@ mod tests {
                 s.push_str(parts[(next() % parts.len() as u64) as usize]);
             }
             let _ = redact(&s);
+            let _ = addresses(&s);
+            let _ = no_paths(&s);
         }
     }
 
@@ -1558,5 +1748,134 @@ mod tests {
         assert_eq!(redact(&format!("0x{HASH}")), format!("0x{HASH}"));
         assert_eq!(redact(&format!("0x{TOKEN}")), "0x[redacted]");
         assert_eq!(redact(&format!("ax{HASH}")), "ax[redacted]");
+    }
+
+    #[test]
+    fn a_peers_address_never_stays_in_librqbits_lines() {
+        let a = ADDRESS;
+        let rows = [
+            // (librqbit's text, what the log gets)
+            ("1.2.3.4".to_string(), a.to_string()),
+            ("from 203.0.113.7:51413".into(), format!("from {a}")),
+            (
+                "error handing over incoming connection: x addr=198.51.100.2:6881 kind=Tcp".into(),
+                format!("error handing over incoming connection: x addr={a} kind=Tcp"),
+            ),
+            ("(10.0.0.1),".into(), format!("({a}),")),
+            (
+                "peers 192.0.2.1:1,192.0.2.2:2.".into(),
+                format!("peers {a},{a}."),
+            ),
+            (
+                "udp://192.0.2.1:6969/announce".into(),
+                format!("udp://{a}/announce"),
+            ),
+            ("[::1]:80".into(), a.to_string()),
+            ("[2001:db8::7]:6881 refused".into(), format!("{a} refused")),
+            ("addr=[fe80::1%3]:80".into(), format!("addr={a}")),
+            ("[::ffff:192.0.2.9]".into(), a.to_string()),
+            ("2001:db8::7 refused".into(), format!("{a} refused")),
+            ("at ::1: refused".into(), format!("at {a}: refused")),
+            ("::ffff:192.0.2.9".into(), a.to_string()),
+        ];
+        for (text, want) in rows {
+            assert_eq!(addresses(&text), want, "{text}");
+        }
+        for same in [
+            "mote-bridge 0.8.0",
+            "1.2.3",
+            "1.2.3.4.5",
+            "v1.2.3.4",
+            "256.1.1.1",
+            "2026-12-24T09:05:01.042Z WARN x",
+            "12:30:45",
+            "took 1.50 GiB in 3.2 s",
+            "librqbit::torrent_state::live: piece=12 chunk 3:4",
+            "Self::new",
+            "[redacted] and [address] and [1]",
+            "x[",
+            "",
+        ] {
+            assert_eq!(addresses(same), same);
+        }
+    }
+
+    #[test]
+    fn a_librqbit_error_loses_its_paths_and_keeps_its_reason() {
+        let p = "[path]";
+        let rows = [
+            (
+                "error writing to file 0 (\"a.mkv\")\n\nCaused by:\n    There is not enough space on the disk. (os error 112)".to_string(),
+                format!("error writing to file 0 ({p})\n\nCaused by:\n    There is not enough space on the disk. (os error 112)"),
+            ),
+            (
+                r#"error opening "C:\\Users\\someone\\Cache\\Some Film\\a.mkv" in read/write mode"#.into(),
+                format!("error opening {p} in read/write mode"),
+            ),
+            (
+                "error opening /home/someone/.cache/mote/Some Film/a.mkv in read/write mode: Permission denied (os error 13)".into(),
+                format!("error opening {p}: Permission denied (os error 13)"),
+            ),
+            (
+                r"C:\Users\someone\Some Film\a.mkv: Access is denied. (os error 5)".into(),
+                format!("{p}: Access is denied. (os error 5)"),
+            ),
+            ("x D:/Films/a.mkv\nnext".into(), format!("x {p}\nnext")),
+            (r"\\server\share\a.mkv: gone".into(), format!("{p}: gone")),
+            ("in ~/Some Film/a.mkv".into(), format!("in {p}")),
+            ("removing (/srv/x/a b.mkv".into(), format!("removing ({p}")),
+            ("bad \"half quoted".into(), format!("bad {p}")),
+            (r#"error removing "a \"b\" c": x"#.into(), format!("error removing {p}: x")),
+        ];
+        for (text, want) in rows {
+            assert_eq!(no_paths(&text), want, "{text}");
+        }
+        for same in [
+            "error writing to file 3: No space left on device (os error 28)",
+            "unknown error",
+            "error opening file in read/write mode",
+            "udp://tracker.example.org:1337/announce",
+            "1/2 pieces, error checking piece=3",
+            "",
+        ] {
+            assert_eq!(no_paths(same), same);
+        }
+    }
+
+    #[test]
+    fn librqbits_address_and_path_fields_are_never_written() {
+        let got = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let into = got.clone();
+        let tap = Tap(move |_: Level, s: &str, _: &str| into.lock().unwrap().push(s.to_string()));
+        let addr: std::net::SocketAddr = "203.0.113.7:51413".parse().unwrap();
+        let v6: std::net::SocketAddr = "[2001:db8::7]:6881".parse().unwrap();
+        let path = std::path::PathBuf::from("/srv/Some Film/a.mkv");
+        struct Fi {
+            relative_filename: std::path::PathBuf,
+        }
+        let fi = Fi {
+            relative_filename: path.clone(),
+        };
+        tracing::subscriber::with_default(tap, || {
+            // as session.rs hands over an incoming connection
+            tracing::warn!(target: "librqbit::session", ?addr, kind = "tcp", "error handing over incoming connection: {}", "x");
+            tracing::warn!(target: "librqbit::torrent_state::live", peer = ?v6, "error from {addr}");
+            tracing::warn!(target: "librqbit::torrent_state::live", peer_addr = %addr, id = 3, "y");
+            tracing::warn!(?fi.relative_filename, error = "gone", "could not delete file");
+            tracing::warn!(target: "librqbit::session", filename = ?path, file = ?path, ?path, storage = "s", "z");
+            tracing::warn!(target: "librqbit_dht", hostname = "router.example.org", "w");
+        });
+        let got = got.lock().unwrap().clone();
+        assert_eq!(
+            got,
+            vec![
+                "librqbit::session: error handing over incoming connection: x kind=tcp".to_string(),
+                format!("librqbit::torrent_state::live: error from {ADDRESS}"),
+                "librqbit::torrent_state::live: y id=3".to_string(),
+                "mote_bridge::log::tests: could not delete file error=gone".to_string(),
+                "librqbit::session: z".to_string(),
+                "librqbit_dht: w".to_string(),
+            ]
+        );
     }
 }

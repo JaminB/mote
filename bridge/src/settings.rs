@@ -279,13 +279,12 @@ pub fn load(dir: &Path, now: u64) -> Option<Settings> {
     let to = dir.join(format!("{FILE}.unusable-{now}"));
     match std::fs::rename(&p, &to) {
         Ok(()) => {
-            elogln!("settings: {problem}; moved to {}", to.display());
+            elogln!("settings: {problem}; moved to {FILE}.unusable-{now}");
             Some(Settings::default())
         }
         Err(e) => {
             elogln!(
-                "settings: {problem}, and it could not be moved aside ({e}); settings from the page are off until {} is fixed",
-                p.display()
+                "settings: {problem}, and it could not be moved aside ({e}); settings from the page are off until {FILE} is fixed"
             );
             None
         }

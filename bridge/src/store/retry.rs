@@ -479,5 +479,21 @@ mod tests {
             Why::Other
         );
         assert_eq!(classify_error("", false), Why::Other);
+        // the log's copy, without its file names, says the same (`/state`'s err is not changed)
+        for (t, w) in [
+            (win, true),
+            (de, true),
+            (nix, false),
+            (std, false),
+            (denied, true),
+        ] {
+            let logged = crate::log::no_paths(t);
+            assert!(
+                !logged.contains(".mkv") && !logged.contains("(\"a\")"),
+                "{logged}"
+            );
+            assert_eq!(classify_error(&logged, w), classify_error(t, w), "{t}");
+            assert!(logged.ends_with(t.lines().last().unwrap()), "{logged}");
+        }
     }
 }

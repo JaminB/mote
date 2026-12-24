@@ -556,7 +556,7 @@ impl Library {
         let bytes = match std::fs::read(&path) {
             Ok(b) => Some(b),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(format!("{}: {e}", path.display())),
+            Err(e) => return Err(format!("library.json: {e}")),
         };
         let mut lib = match parse_file(bytes.as_deref()) {
             Loaded::Fresh(l) | Loaded::Ok(l) => l,
@@ -566,8 +566,7 @@ impl Library {
                     format!("library {why}; could not move it aside ({e}), library sync is off")
                 })?;
                 elogln!(
-                    "library: {why}; moved to {}; starting with an empty library",
-                    aside.display()
+                    "library: {why}; moved to library.json.unusable-{now_secs}; starting with an empty library"
                 );
                 Lib::default()
             }
@@ -623,7 +622,7 @@ impl Library {
             to_file(&lib)
         };
         if let Err(e) = write_atomic(&self.path, &bytes) {
-            elogln!("library: could not write {}: {e}", self.path.display());
+            elogln!("library: could not write library.json: {e}");
             self.dirty.store(true, Ordering::Relaxed);
         }
     }
