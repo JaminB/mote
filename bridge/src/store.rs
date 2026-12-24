@@ -3486,6 +3486,14 @@ mod tests {
             .await
             .discard();
         assert_eq!(base(&store), Some(7), "not counted twice");
+        // the count is written at the take-out (with no base, what the handle reports: here 0;
+        // a test has no peer to fetch live bytes from)
+        load().await;
+        store.fetched_base.lock().unwrap().remove(&id);
+        take_out(&session, &store, id, Resume::Discard)
+            .await
+            .discard();
+        assert_eq!(base(&store), Some(0), "recorded at the take-out");
         let _ = std::fs::remove_dir_all(&d);
     }
 }
