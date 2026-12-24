@@ -161,6 +161,22 @@ where
     seen.lock().unwrap().record(&ask, &d, t);
 }
 
+/// What a load would leave for later (`Seen::plan`), checked now in one `check` (one deadline for
+/// all, not per name). For a request that waits on the load, before it takes the lock.
+pub async fn learn_for_load<F, Fut>(
+    seen: &std::sync::Mutex<Seen>,
+    stored: &[String],
+    private: bool,
+    now: Instant,
+    check: F,
+) where
+    F: FnOnce(Vec<String>) -> Fut,
+    Fut: std::future::Future<Output = TrackerDecision>,
+{
+    let ask = seen.lock().unwrap().plan(stored, private, now).ask;
+    learn(seen, ask, check).await;
+}
+
 /// A tracker found not usable (refused or not resolved) is asked again at a load no sooner than
 /// this.
 pub const RETRY: Duration = Duration::from_secs(300);
@@ -506,6 +522,30 @@ mod tests {
         let again = seen.lock().unwrap().plan(&own, false, Instant::now());
         assert_eq!((again.given, again.fallback), (own.clone(), false));
         assert!(again.ask.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_play_after_a_start_with_no_network_gets_its_tracker() {
+        // The start-up pass found nothing (silent); the network is back after RETRY.
+        let own = vec!["udp://tracker.example.org:1337/announce".to_string()];
+        let seen = std::sync::Mutex::new(Seen::default());
+        let t0 = Instant::now();
+        let d = decide_trackers(&own, &HashMap::new(), &|_| false);
+        seen.lock().unwrap().record(&own, &d, t0);
+        let later = t0 + RETRY + Duration::from_secs(1);
+        let plan = seen.lock().unwrap().plan(&own, false, later);
+        assert!(plan.given.is_empty() && plan.ask.contains(&own[0]));
+        // The play route checks what the load lacks first (one check, before the lock) ...
+        let mut calls = 0;
+        learn_for_load(&seen, &own, false, later, |l| {
+            calls += 1;
+            async move { decide_trackers(&l, &resolved(), &|_| false) }
+        })
+        .await;
+        assert_eq!(calls, 1);
+        // ... and the load then gives librqbit the tracker.
+        let plan = seen.lock().unwrap().plan(&own, false, later);
+        assert_eq!(plan.given, own);
     }
 
     #[test]

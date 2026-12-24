@@ -387,18 +387,24 @@ fn local_name(host: &str) -> bool {
         ".internal",
         ".home",
         ".localdomain",
+        ".corp",
+        ".intranet",
     ]
     .iter()
     .any(|s| h.ends_with(s))
 }
 
-/// A first label that looks like a key rather than a name (a passkey as a subdomain): 16 or more
-/// letters and digits, all hex or with a digit among them.
+/// A label anywhere in the host that looks like a key rather than a name (a passkey as a
+/// subdomain): 12 or more letters and digits, all hex or letters and digits mixed. Words
+/// ("opentracker", "openbittorrent") and names with hyphens pass.
 fn token_label(host: &str) -> bool {
-    let l = host.split('.').next().unwrap_or("");
-    l.len() >= 16
-        && l.chars().all(|c| c.is_ascii_alphanumeric())
-        && (l.chars().all(|c| c.is_ascii_hexdigit()) || l.chars().any(|c| c.is_ascii_digit()))
+    host.split('.').any(|l| {
+        l.len() >= 12
+            && l.chars().all(|c| c.is_ascii_alphanumeric())
+            && (l.chars().all(|c| c.is_ascii_hexdigit())
+                || (l.chars().any(|c| c.is_ascii_digit())
+                    && l.chars().any(|c| c.is_ascii_alphabetic())))
+    })
 }
 
 /// The shareable trackers of a list, in order (`tracker_shareable`).
@@ -1288,6 +1294,12 @@ mod tests {
             "http://tracker.home.arpa/announce",
             "http://router.lan/announce",
             "http://t.corp.internal/announce",
+            "http://router.lan./announce",
+            "http://nas.corp/announce",
+            "http://printer.intranet/announce",
+            "udp://tracker.a1b2c3d4e5f6a7b8c9.example.org:6969/announce",
+            "udp://a1b2c3d4e5f6.tracker.example.org:6969/announce",
+            "udp://tracker.example.org:1337/ann\tounce",
             // Control characters a URL parser would silently drop.
             "udp://tracker.example.org:1337/ann\nounce",
         ] {
@@ -1299,6 +1311,20 @@ mod tests {
         assert!(tracker_shareable(
             "udp://publictrackerlist.example.org:6969/announce"
         ));
+        for t in [
+            "udp://tracker.opentrackr.org:1337/announce",
+            "udp://retracker01-msk-virt.corbina.net:80/announce",
+            "udp://tracker1.bt.moack.co.kr:80/announce",
+            "udp://opentracker.i2p.rocks:6969/announce",
+            "http://tracker.files.fm:6969/announce",
+            "udp://tracker.0x7c0.com:6969/announce",
+            "udp://tracker.openbittorrent.com:6969/announce",
+        ] {
+            assert!(tracker_shareable(t), "{t}");
+        }
+        for t in crate::trackers::FALLBACK {
+            assert!(tracker_shareable(t), "{t}");
+        }
         let list: Vec<String> = ["udp://nas:6969", "udp://tracker.example.org:1337"]
             .iter()
             .map(|s| s.to_string())

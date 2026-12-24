@@ -96,9 +96,15 @@ describe('shareTrackers', () => {
       'http://x.localhost/announce', 'wss://tracker.webtorrent.dev', 'not a url', 7,
       'udp://a1b2c3d4e5f6passkey.tracker.example.org:6969/announce', 'udp://0123456789abcdef.tracker.example.org:6969',
       'udp://nas.local:6969/announce', 'http://tracker.home.arpa/announce', 'http://router.lan/announce',
-      'http://t.corp.internal/announce', 'udp://tracker.example.org:1337/ann\nounce'
+      'http://t.corp.internal/announce', 'udp://tracker.example.org:1337/ann\nounce',
+      'http://router.lan./announce', 'http://nas.corp/announce', 'http://printer.intranet/announce',
+      'udp://tracker.a1b2c3d4e5f6a7b8c9.example.org:6969/announce', 'udp://a1b2c3d4e5f6.tracker.example.org:6969/announce'
     ])).toEqual([])
-    const fine = ['udp://opentracker.example.org:6969/announce', 'udp://publictrackerlist.example.org:6969/announce']
+    const fine = ['udp://opentracker.example.org:6969/announce', 'udp://publictrackerlist.example.org:6969/announce',
+      'udp://tracker.opentrackr.org:1337/announce', 'udp://retracker01-msk-virt.corbina.net:80/announce',
+      'udp://tracker1.bt.moack.co.kr:80/announce', 'udp://opentracker.i2p.rocks:6969/announce',
+      'http://tracker.files.fm:6969/announce', 'udp://tracker.0x7c0.com:6969/announce',
+      ...KNOWN_TRACKERS.filter(t => !t.startsWith('wss:'))]
     expect(shareTrackers(fine)).toEqual(fine)
     expect(shareTrackers(undefined)).toEqual([])
   })

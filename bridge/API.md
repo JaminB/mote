@@ -127,10 +127,11 @@ answer in time (at a start at login the network or a VPN may not be up yet). Bef
 refused tracker, and one whose name did not resolve within the deadline, was dropped from the
 index for good. The bridge prints one line with the counts; the page gets no error.
 
-A load (playing, warm, keep, a start-up resume) never waits for a name: it runs under the lock
-every route shares, so it gives librqbit only what this run already knows, and leaves what it has
-not checked yet (or not in the last 5 minutes) to a background check, which loads the torrent again
-once it is paused. A tracker not usable now is checked again later: at the next add of the
+A load (playing, warm, keep, a start-up resume) never waits for a name under the lock every route
+shares: it gives librqbit only what this run already knows. A request that waits for the load (a
+stream, a mode change, a resume) first checks, before that lock and within one 3 s deadline, what
+the load would not know yet (after a start with no network, its trackers until the next pass);
+anything still left goes to a background check, which loads the torrent again once it is paused. A tracker not usable now is checked again later: at the next add of the
 torrent, at that background check after a load, and at the passes below. One found usable stays
 usable for the rest of the run unless a later check finds a private address.
 
@@ -157,9 +158,10 @@ a running one at its next load. `GET /state` says `"fallback": true` for a torre
 **Shareable** (0.7.3). What leaves the owner (a guest's or a nearby bridge's list, and the
 `magnet` field of every answer) carries only trackers that pass the rules of form above and say
 nothing private: no control character, no query, no fragment, a path of nothing, `/`, `/announce`
-or `/announce.php`, no name under `.local`, `.lan`, `.home`, `.home.arpa`, `.internal` or
-`.localdomain`, and no first label that looks like a key (16 or more letters and digits, all hex
-or with a digit) (`netguard::tracker_shareable`). A private tracker's passkey (in the path, the
+or `/announce.php`, no name under `.local`, `.lan`, `.home`, `.home.arpa`, `.internal`,
+`.localdomain`, `.corp` or `.intranet`, and no label anywhere in the host that looks like a key
+(12 or more letters and digits, all hex or letters and digits mixed) (`netguard::tracker_shareable`;
+the page's `shareTrackers` decides the same). A private tracker's passkey (in the path, the
 query or a subdomain), credentials, private or local addresses and local names stay in `original`, which only the owner's page gets
 (`POST /t`, `GET /state` and the routes that answer a torrent as `/state` does). A name that
 resolves to a private address is not known without a lookup, so it can be shared; it is never used.
@@ -1439,8 +1441,13 @@ one (a restart from the page starts the program it ran from, which may be anothe
                                allowed this one, with the pairs' secrets (owner-only like pairing.json)
 <data>/pairing.json            the pairing: {"v":1,"port":N,"token":"…"}, owner-only (written to pairing.json.tmp then renamed)
 <data>/dht.json                librqbit's DHT routing table, peer store and DHT port (0.7.3; every 60 s, written to
-                               dht.json.tmp.<pid> then renamed); none in a temporary run. One that cannot be read
-                               as JSON is set aside as dht.json.unusable-<time> and the table starts empty
+                               dht.json.tmp.<pid> then renamed); none in a temporary run. One that is not JSON is
+                               set aside as dht.json.unusable-<time> and the table starts empty; one that cannot be
+                               read (held by another program) is left alone and not kept in that run. A start that
+                               fails with it (its remembered UDP port taken) starts again without it, on a random
+                               port, and never touches <cache>/.session for that. It keeps the DHT node id and port
+                               across restarts, so DHT nodes can tell it is the same install on another network
+                               (as libtorrent's saved state does)
 <install dir>/mote-bridge[.exe]          the installed program (release builds; see Install above)
 <install dir>/mote-bridge.lock           empty; held during an install or a swap
 <install dir>/mote-bridge.new[.exe]      transient: a staged update

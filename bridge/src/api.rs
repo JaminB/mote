@@ -685,6 +685,8 @@ async fn serve(
             Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e),
         }
     } else {
+        // Trackers this run has not checked are checked first, outside `ops` (3 s at most).
+        store::prepare_load(&app, &hx).await;
         let handle = {
             let _g = app.store.ops.lock().await;
             match store::ensure_loaded(&app, &hx, true, vec![]).await {

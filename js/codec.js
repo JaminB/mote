@@ -128,14 +128,13 @@ export function libraryTrackers (prev, announce) {
 // The trackers that may go into a link for someone else (the share dialog): http, https or udp, a
 // dotted name (no IP literal, no localhost), no credentials, query or fragment, and a path of
 // nothing, /announce or /announce.php. A private tracker's passkey sits in its path, its query or
-// a first label of its host, and an address or a name on the owner's network (.local, .lan,
-// .home.arpa, .internal) says where they are; all stay in the owner's library only. The bridge's
+// a label of its host, and an address or a name on the owner's network (.local, .lan,
+// .home.arpa, .internal, .corp) says where they are; all stay in the owner's library only. The bridge's
 // `netguard::tracker_shareable` decides the same.
-const LOCAL_SUFFIXES = ['.local', '.lan', '.home.arpa', '.internal', '.home', '.localdomain']
-const tokenLabel = host => {
-  const l = host.split('.')[0]
-  return l.length >= 16 && /^[a-z0-9]+$/.test(l) && (/^[0-9a-f]+$/.test(l) || /\d/.test(l))
-}
+const LOCAL_SUFFIXES = ['.local', '.lan', '.home.arpa', '.internal', '.home', '.localdomain', '.corp', '.intranet']
+// a label anywhere in the host that looks like a key: 12+ letters and digits, all hex or mixed
+const tokenLabel = host => host.split('.').some(l =>
+  l.length >= 12 && /^[a-z0-9]+$/.test(l) && (/^[0-9a-f]+$/.test(l) || (/\d/.test(l) && /[a-z]/.test(l))))
 const hasControl = s => [...s].some(c => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)
 export function shareTrackers (list) {
   const out = []

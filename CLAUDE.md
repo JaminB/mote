@@ -829,7 +829,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   resolves is tried again (15 s doubling to 5 min), and while names stay silent or refused for a private answer every
   stored tracker is checked every 30 min (`Seen::recheck_due`); a paused torrent loaded with other trackers is then
   reloaded, a running one when it is next paused. A load resolves nothing (it runs under `ops`): it uses what the run
-  knows (`Seen::plan`) and leaves the rest to `tracker_upkeep`. Over the cap of 32, trackers of a usable form go first. A re-add never shortens the stored list (`trackers::merge`), nor does the page's library
+  knows (`Seen::plan`) and leaves the rest to `tracker_upkeep`; a stream, a mode change and a resume check what it lacks
+  first, outside `ops`, within 3 s (`prepare_load`). An index rebuilt from a restored handle stores no fallback tracker. Over the cap of 32, trackers of a usable form go first. A re-add never shortens the stored list (`trackers::merge`), nor does the page's library
   (`libraryTrackers`, 32). The page gives back, once a torrent per visit, trackers its library holds that a 0.7.3
   bridge's stored magnet lacks (`trackersToRestore`, `POST /t?trackers=1`, which loads nothing); a bridge before 0.7.3
   dropped them for good. Unit-tested only: the login start with no network, the later passes, the reload and the page

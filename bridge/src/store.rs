@@ -921,6 +921,30 @@ async fn ask_trackers(app: &App, list: &[String]) {
     .await;
 }
 
+/// Before a load that a request waits for (play, mode, resume), and before `ops` is taken: check
+/// now, within the one 3 s deadline, what the load would otherwise leave for later (after a start
+/// with no network, its trackers until the next pass). A torrent already loaded needs nothing.
+pub async fn prepare_load(app: &App, hx: &str) {
+    let Ok(id) = Id20::from_str(hx) else {
+        return;
+    };
+    if app.session.get(TorrentIdOrHash::Hash(id)).is_some() {
+        return;
+    }
+    let Some(e) = app.store.entry(hx) else {
+        return;
+    };
+    let private = stored_private(app, hx);
+    crate::trackers::learn_for_load(
+        &app.store.seen,
+        &e.trackers,
+        private,
+        std::time::Instant::now(),
+        |l| async move { crate::trackers::filter(&l).await },
+    )
+    .await;
+}
+
 /// Is this stored torrent private (`private=1`)? Unreadable counts as private: no fallback.
 fn stored_private(app: &App, hx: &str) -> bool {
     std::fs::read(app.store.info_path(hx))
@@ -1203,6 +1227,7 @@ pub async fn set_mode(
     if !app.store.persistent && mode != Mode::Stream {
         return Err(Fail::Conflict("the cache is off (--no-cache)".into()));
     }
+    prepare_load(app, hx).await;
     let _g = app.store.ops.lock().await;
     let e = app
         .store
@@ -1679,6 +1704,7 @@ pub async fn pause_files(app: &App, hx: &str, idx: Option<usize>) -> Result<Valu
 
 /// POST …/resume: end the user's hold on a torrent (or one file).
 pub async fn resume_files(app: &App, hx: &str, idx: Option<usize>) -> Result<Value, Fail> {
+    prepare_load(app, hx).await;
     let _g = app.store.ops.lock().await;
     let (e, files) = scope(app, hx, idx)?;
     let id = Id20::from_str(hx).map_err(fail_internal)?;
@@ -1954,13 +1980,16 @@ async fn recheck_trackers(app: &App) -> Recheck {
 }
 
 /// Of the trackers a handle was loaded with, the torrent's own (an index rebuilt from the handle
-/// alone): all but the fallback trackers this run gave it. A handle librqbit restored from an
-/// earlier run is taken as it is: what it holds are public trackers either way.
-fn own_trackers(given: Vec<String>, fallback_given: &[String]) -> Vec<String> {
+/// alone): all but fallback trackers. librqbit's `.session` keeps what a handle was given, so one
+/// restored from an earlier run may hold that run's fallback, which this run never gave; every
+/// fallback URL is left out then (a torrent whose own were spelt like them gets them as its
+/// fallback anyway). `gave`: what this run gave it, for a fallback list that may change.
+fn own_trackers(given: Vec<String>, gave: &[String]) -> Vec<String> {
+    let fb = crate::trackers::fallback_list();
     given
         .into_iter()
         .filter(|t| {
-            !fallback_given.iter().any(|f| {
+            !fb.iter().chain(gave).any(|f| {
                 crate::trackers::same_set(std::slice::from_ref(f), std::slice::from_ref(t))
             })
         })
@@ -2179,18 +2208,21 @@ mod tests {
 
     #[test]
     fn the_fallback_is_never_taken_for_a_torrents_own_trackers() {
-        // An index rebuilt from a handle: the fallback this run gave it is left out ...
+        // An index rebuilt from a handle: no fallback tracker is stored, given this run or not
+        // (librqbit's `.session` keeps a handle's trackers from an earlier run).
         let fb = crate::trackers::fallback_list();
         assert!(own_trackers(fb.clone(), &fb).is_empty());
-        assert!(own_trackers(vec![], &fb).is_empty());
-        // ... but a torrent's own trackers stay, even when they are spelt like fallback ones.
-        let mine = vec![fb[0].clone(), fb[8].clone()];
-        assert_eq!(own_trackers(mine.clone(), &[]), mine);
-        let mixed = vec![
-            "udp://tracker.example.org:1337/announce".to_string(),
-            fb[0].clone(),
-        ];
-        assert_eq!(own_trackers(mixed.clone(), &[]), mixed);
+        assert!(own_trackers(fb.clone(), &[]).is_empty());
+        assert!(own_trackers(vec![], &[]).is_empty());
+        let mine = "udp://tracker.example.org:1337/announce".to_string();
+        assert_eq!(
+            own_trackers(vec![mine.clone(), fb[0].clone()], &[]),
+            std::slice::from_ref(&mine)
+        );
+        let mut e = crate::cache::leak::entry();
+        e.trackers = own_trackers(fb.clone(), &[]);
+        let m = e.public_magnet("08ada5a7a6183aae1e09d831df6748d566095a10");
+        assert!(!m.contains("opentrackr"), "{m}");
         // What a torrent with no trackers stores and shares holds no fallback tracker.
         let mut e = crate::cache::leak::entry();
         e.trackers = vec![];
