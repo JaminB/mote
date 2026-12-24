@@ -1421,9 +1421,11 @@ pub async fn housekeeping(app: Arc<App>) {
     loop {
         t.tick().await;
         tick(&app).await;
-        // Outside `ops`: counters only.
+        // Outside `ops`: counters only. Timed by the monotonic clock: a wall clock set back would
+        // hold a line owed in 15 s for as long.
         let p = crate::peers::sample(&app.session);
-        if let Some(l) = crate::peers::peers_line(&mut peers, &p, now()) {
+        let secs = app.clock.elapsed().as_secs();
+        if let Some(l) = crate::peers::peers_line(&mut peers, &p, secs) {
             crate::log::line(crate::log::Level::Info, &l);
         }
         if let Some(l) = &app.library {

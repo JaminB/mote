@@ -118,6 +118,7 @@ export function settingsModel (info) {
       return {
         key,
         ...f,
+        ...(key === 'peerLimit' && !peersDefault250(info.version) ? { empty: 'default' } : {}),
         value,
         input: toInput(f.kind, value),
         running: info.running?.[key],
@@ -186,6 +187,11 @@ export function restartPlan (info, { remote = false } = {}) {
     effect: cutOff ? 'The bridge keeps running on its own computer.' : 'Playback pauses for a few seconds. This page stays paired.',
     cutOff
   }
+}
+
+// 0.8.0 made an empty peer limit 250; an older bridge leaves it to librqbit (128).
+function peersDefault250 (version) {
+  return !newerRelease(version, 'bridge-v0.8.0')
 }
 
 /** A release tag of the bridge ('bridge-v0.5.0') newer than this version ('0.4.0')? */

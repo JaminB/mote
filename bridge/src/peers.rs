@@ -2,6 +2,7 @@
 //! read from `bridge.log`. One aggregate line, never a torrent's hash, name or path, nor a peer's
 //! address. `peers_line` decides when (pure); `sample` reads librqbit's counters (atomic loads).
 
+use crate::store::{run_of, Run};
 use librqbit::Session;
 
 /// The first line this long after a torrent starts running (time to first peer).
@@ -93,32 +94,72 @@ pub fn peers_line(log: &mut PeersLog, s: &PeersSample, now: u64) -> Option<Strin
     ))
 }
 
-/// Read the counters: per running torrent (paused ones hold no peers), and the session's connects.
-/// Atomic loads and librqbit's short locks; nothing waits.
+/// One torrent's peer gauges, as librqbit counts them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PeerCounts {
+    pub live: u32,
+    pub connecting: u32,
+    pub queued: u32,
+    pub dead: u32,
+    pub seen: u32,
+}
+
+/// TCP connects (tried, made) by address family, since librqbit's session started.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Connects {
+    pub v4: (u64, u64),
+    pub v6: (u64, u64),
+}
+
+/// The reading from each loaded torrent's state and gauges (`None`: not live in librqbit) and the
+/// session's connects. Only running torrents count: a paused one holds no peers.
+pub fn tally(
+    torrents: impl IntoIterator<Item = (Run, Option<PeerCounts>)>,
+    c: Connects,
+) -> PeersSample {
+    let mut p = PeersSample::default();
+    for (run, counts) in torrents {
+        let (Run::Live, Some(s)) = (run, counts) else {
+            continue;
+        };
+        p.running += 1;
+        p.live += u64::from(s.live);
+        p.connecting += u64::from(s.connecting);
+        p.queued += u64::from(s.queued);
+        p.dead += u64::from(s.dead);
+        p.seen += u64::from(s.seen);
+    }
+    (p.v4_tried, p.v4_made) = c.v4;
+    (p.v6_tried, p.v6_made) = c.v6;
+    p
+}
+
+/// Read the counters (`tally`). Atomic loads and librqbit's short locks; nothing waits.
 pub fn sample(session: &Session) -> PeersSample {
-    let mut p = session.with_torrents(|it| {
-        let mut p = PeersSample::default();
-        for (_, h) in it {
-            if crate::store::run_of(h) != crate::store::Run::Live {
-                continue;
-            }
-            let Some(l) = h.live() else { continue };
-            let s = l.stats_snapshot().peer_stats;
-            p.running += 1;
-            p.live += u64::from(s.live);
-            p.connecting += u64::from(s.connecting);
-            p.queued += u64::from(s.queued);
-            p.dead += u64::from(s.dead);
-            p.seen += u64::from(s.seen);
-        }
-        p
+    let torrents: Vec<(Run, Option<PeerCounts>)> = session.with_torrents(|it| {
+        it.map(|(_, h)| {
+            let counts = h.live().map(|l| {
+                let s = l.stats_snapshot().peer_stats;
+                PeerCounts {
+                    live: s.live,
+                    connecting: s.connecting,
+                    queued: s.queued,
+                    dead: s.dead,
+                    seen: s.seen,
+                }
+            });
+            (run_of(h), counts)
+        })
+        .collect()
     });
     let tcp = session.stats_snapshot().connections.tcp;
-    p.v4_tried = tcp.v4.attempts;
-    p.v4_made = tcp.v4.successes;
-    p.v6_tried = tcp.v6.attempts;
-    p.v6_made = tcp.v6.successes;
-    p
+    tally(
+        torrents,
+        Connects {
+            v4: (tcp.v4.attempts, tcp.v4.successes),
+            v6: (tcp.v6.attempts, tcp.v6.successes),
+        },
+    )
 }
 
 #[cfg(test)]
@@ -138,6 +179,48 @@ mod tests {
             v6_tried: 0,
             v6_made: 0,
         }
+    }
+
+    #[test]
+    fn only_running_torrents_count_and_each_family_keeps_its_own_connects() {
+        let c = |n: u32| PeerCounts {
+            live: n,
+            connecting: 10 * n,
+            queued: 100 * n,
+            dead: 1000 * n,
+            seen: 10_000 * n,
+        };
+        let p = tally(
+            [
+                (Run::Live, Some(c(1))),
+                (Run::Paused, Some(c(2))),
+                (Run::Checking { will_run: true }, None),
+                (Run::Errored, Some(c(3))),
+                (Run::Live, None),
+                (Run::Live, Some(c(4))),
+            ],
+            Connects {
+                v4: (1900, 190),
+                v6: (310, 11),
+            },
+        );
+        assert_eq!(
+            p,
+            PeersSample {
+                running: 2,
+                live: 5,
+                connecting: 50,
+                queued: 500,
+                dead: 5000,
+                seen: 50_000,
+                v4_tried: 1900,
+                v4_made: 190,
+                v6_tried: 310,
+                v6_made: 11,
+            }
+        );
+        assert_eq!((p.tried(), p.made()), (2210, 201));
+        assert_eq!(tally([], Connects::default()), PeersSample::default());
     }
 
     #[test]
