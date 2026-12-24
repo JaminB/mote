@@ -1,5 +1,5 @@
 //! Stream first, and "fetching now": what a watched stream holds back, the user's pauses, and the
-//! list the bridge page shows. Pure decisions; `store.rs` carries them out.
+//! list the bridge page shows. Pure decisions; `store/holds.rs` carries them out.
 //!
 //! While a watched file is incomplete (`stream_first`) the bridge resolves no background magnets
 //! and serves no peek of missing data. While that stream also waits on peers (`starved`), warm and

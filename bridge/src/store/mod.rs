@@ -1,0 +1,1899 @@
+//! The cache at run time: glues the librqbit session, the index and the two directories
+//! together. Decisions live in `cache.rs` and `paths.rs`; this module only carries them out.
+
+use crate::{
+    api::now,
+    cache::{
+        build_magnet, clear_file_pieces, file_ranges, load_index, pick_evictions, pinned, plan,
+        save_index, torrent_bytes, CacheItem, FileEntry, FileView, Index, Mode, TorrentEntry,
+        PAGE_TIMEOUT_SECS, READ_GRACE_SECS,
+    },
+    downloads::{self, Facts, Hold},
+    paths::{join_inside, keep_rel_path, torrent_names_ok, Dirs},
+    App,
+};
+use librqbit::{
+    api::TorrentIdOrHash, dht::Id20, torrent_from_bytes, AddTorrent, AddTorrentOptions,
+    AddTorrentResponse, ManagedTorrent, ManagedTorrentState,
+};
+use serde_json::{json, Value};
+use std::{
+    collections::{HashMap, HashSet},
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    pin::Pin,
+    str::FromStr,
+    sync::{
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
+    task::{Context, Poll},
+};
+use tokio::io::{AsyncRead, ReadBuf};
+
+mod holds;
+mod keep;
+mod retry;
+mod session;
+#[cfg(test)]
+mod test_support;
+mod tracking;
+
+pub use self::{holds::*, keep::*, retry::*, session::*, tracking::*};
+
+pub type Handle = Arc<ManagedTorrent>;
+
+/// An error the HTTP layer turns into a status code.
+#[derive(Debug)]
+pub enum Fail {
+    BadRequest(String),
+    NotFound(String),
+    Conflict(String),
+    Upstream(String),
+    Internal(String),
+    /// Background work that waits (a stream plays, or everything is stopped): 503.
+    Busy(String),
+}
+
+/// A magnet whose metadata is being fetched from peers, for "fetching now".
+pub struct Resolving {
+    id: u64,
+    pub hash: String,
+    pub name: String,
+    pub since: u64,
+    pub background: bool,
+}
+
+/// Takes a resolve off the list however its future ends (done, failed, timed out, dropped).
+struct ResolvingGuard<'a> {
+    store: &'a Store,
+    id: u64,
+}
+
+impl Drop for ResolvingGuard<'_> {
+    fn drop(&mut self) {
+        self.store
+            .resolving
+            .lock()
+            .unwrap()
+            .retain(|r| r.id != self.id);
+    }
+}
+
+pub struct Store {
+    pub dirs: Dirs,
+    /// False with `--no-cache` (or when another bridge holds the directories): a temp dir
+    /// wiped on exit, only `stream` mode, everything dropped when no page is connected.
+    pub persistent: bool,
+    /// The cache limit in bytes (the page may change it: settings `cacheLimit`).
+    limit: AtomicU64,
+    index_path: PathBuf,
+    pub index: Mutex<Index>,
+    dirty: AtomicBool,
+    /// Serialises structural changes (add, mode, move, evict, delete). A request takes it only
+    /// through `ops_owned` + `to_end` (`with_ops`); the tick, start-up and tracker upkeep, which are
+    /// tasks of their own, lock it directly.
+    pub ops: Arc<tokio::sync::Mutex<()>>,
+    activity: Mutex<HashMap<(Id20, usize), Arc<Activity>>>,
+    /// Bytes fetched from peers in earlier live periods of this run (librqbit resets on pause).
+    fetched_base: Mutex<HashMap<Id20, u64>>,
+    /// Held files that were watched when paused (`Hold::Stopped`); the index's `held` alone means
+    /// `Parked`. Memory only: after a restart every surviving hold is parked.
+    stopped: Mutex<HashSet<(String, usize)>>,
+    pub resolving: Mutex<Vec<Resolving>>,
+    next_resolve: AtomicU64,
+    rates: Mutex<downloads::Rates>,
+    /// What this run learned about tracker URLs: which librqbit may use, which to ask again.
+    seen: Mutex<crate::trackers::Seen>,
+    /// Torrents loaded in this run with the public fallback trackers (none of their own usable),
+    /// and which they were given.
+    fallback: Mutex<HashMap<String, Vec<String>>>,
+    /// Trackers a load could not decide on (not checked yet in this run): checked by
+    /// `tracker_upkeep`, never under `ops`, which wakes on `upkeep`.
+    to_ask: Mutex<Vec<String>>,
+    pub upkeep: tokio::sync::Notify,
+    /// When each torrent librqbit stopped with an error may be started again.
+    retry: Mutex<ErrorRetry>,
+    /// Torrents taken out of the session and not loaded again: their load failed (their pieces wait
+    /// on disk), or their pieces could not be put back (kept here). `tick` tries again
+    /// (`load_unloaded`), and any load of one puts its pieces back first (`ensure_loaded`).
+    unloaded: Mutex<HashMap<String, Removed>>,
+}
+
+/// Parsed torrent metadata from a stored info dict.
+pub struct Meta {
+    pub hash: Id20,
+    pub name: String,
+    /// (path components, length)
+    pub files: Vec<(Vec<String>, u64)>,
+    /// `private=1`: the torrent may be announced only to its own trackers (BEP 27).
+    pub private: bool,
+}
+
+pub fn parse_info(info: &[u8]) -> Result<Meta, String> {
+    let tb = torrent_bytes(info, &[]);
+    let t = torrent_from_bytes(&tb).map_err(|e| format!("bad torrent: {e}"))?;
+    let hash = t.info_hash;
+    let private = t.info.data.private;
+    let v = t
+        .info
+        .data
+        .validate()
+        .map_err(|e| format!("bad torrent: {e}"))?;
+    let name = v.name().map(|n| n.into_owned()).unwrap_or_default();
+    let files = v
+        .iter_file_details()
+        .map(|d| (d.filename.to_vec(), d.len))
+        .collect();
+    Ok(Meta {
+        hash,
+        name,
+        files,
+        private,
+    })
+}
+
+/// Raw info dict and announce URLs of a .torrent file.
+fn split_torrent(bytes: &[u8]) -> Result<(Vec<u8>, Vec<String>), String> {
+    let t = torrent_from_bytes(bytes).map_err(|e| format!("bad torrent: {e}"))?;
+    let trackers = t
+        .iter_announce()
+        .filter_map(|b| std::str::from_utf8(b.as_ref()).ok().map(str::to_string))
+        .collect();
+    Ok((t.info.raw_bytes.as_ref().to_vec(), trackers))
+}
+
+fn display_paths(meta: &Meta) -> Vec<String> {
+    let multi = meta.files.len() > 1;
+    meta.files
+        .iter()
+        .map(|(parts, _)| {
+            let mut p = parts.clone();
+            if multi {
+                p.insert(0, meta.name.clone()); // match WebTorrent: multi-file paths start with the torrent name
+            }
+            p.join("/")
+        })
+        .collect()
+}
+
+fn rel_of(parts: &[String]) -> PathBuf {
+    parts.iter().collect()
+}
+
+/// Reading activity of one file, for "is it being played" and "cache versus peers".
+#[derive(Default)]
+pub struct Activity {
+    pub readers: AtomicUsize,
+    /// Requests that have the torrent's handle but have not registered their reader yet
+    /// (`Opening`): a handle they hold must not be taken away meanwhile.
+    pub opening: AtomicUsize,
+    /// Open peek reads (`?peek=1`): reading inside a file for tags and covers. They keep the
+    /// torrent connected while open but never make the file count as looked at.
+    pub peekers: AtomicUsize,
+    pub last: AtomicU64,
+    /// Bytes served that were already verified on disk when asked for.
+    pub from_disk: AtomicU64,
+    /// Bytes served only after waiting for peers to deliver them.
+    pub from_peers: AtomicU64,
+    pub waiting: AtomicBool,
+    pub last_from_peers: AtomicBool,
+}
+
+/// Counts a request in `Activity::opening` from before it asks for the handle until it is
+/// dropped (its reader registered, or the request failed or was cancelled).
+pub struct Opening(Arc<Activity>);
+
+impl Opening {
+    pub fn new(act: &Arc<Activity>) -> Self {
+        act.opening.fetch_add(1, Ordering::SeqCst);
+        Opening(act.clone())
+    }
+}
+
+impl Drop for Opening {
+    fn drop(&mut self) {
+        self.0.opening.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl Activity {
+    /// An open read, an open peek, or a request between taking the handle and registering its
+    /// reader. `opening` is read first: a request registers its reader before it drops
+    /// `Opening` (SeqCst), so a check that finds `opening` at zero sees the reader that request
+    /// registered.
+    pub fn in_use(&self) -> bool {
+        self.in_use_then(|| {})
+    }
+
+    /// `in_use`, with `between` run after `opening` is read and before the counts are: where a
+    /// request may hand over from `Opening` to its reader (the test runs it there).
+    fn in_use_then(&self, between: impl FnOnce()) -> bool {
+        let opening = self.opening.load(Ordering::SeqCst) > 0;
+        between();
+        opening
+            || self.readers.load(Ordering::SeqCst) > 0
+            || self.peekers.load(Ordering::SeqCst) > 0
+    }
+
+    pub fn reading(&self, t: u64) -> bool {
+        self.readers.load(Ordering::Relaxed) > 0
+            || t.saturating_sub(self.last.load(Ordering::Relaxed)) < READ_GRACE_SECS
+    }
+}
+
+/// Counts bytes as "from disk" unless the read had to wait (librqbit's stream only waits
+/// when the piece is not on disk yet).
+pub struct Tracked<R> {
+    inner: R,
+    act: Arc<Activity>,
+    waited: bool,
+    always_disk: bool,
+    peek: bool,
+}
+
+impl<R> Tracked<R> {
+    pub fn new(inner: R, act: Arc<Activity>, always_disk: bool) -> Self {
+        act.readers.fetch_add(1, Ordering::SeqCst);
+        act.last.store(now(), Ordering::Relaxed);
+        Tracked {
+            inner,
+            act,
+            waited: false,
+            always_disk,
+            peek: false,
+        }
+    }
+
+    /// A peek read: counted apart, and it never moves `last` (the read grace is for players).
+    pub fn new_peek(inner: R, act: Arc<Activity>, always_disk: bool) -> Self {
+        act.peekers.fetch_add(1, Ordering::SeqCst);
+        Tracked {
+            inner,
+            act,
+            waited: false,
+            always_disk,
+            peek: true,
+        }
+    }
+}
+
+impl<R: AsyncRead + Unpin> AsyncRead for Tracked<R> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let before = buf.filled().len();
+        let this = &mut *self;
+        match Pin::new(&mut this.inner).poll_read(cx, buf) {
+            Poll::Pending => {
+                if !this.always_disk {
+                    this.waited = true;
+                    this.act.waiting.store(true, Ordering::Relaxed);
+                }
+                Poll::Pending
+            }
+            Poll::Ready(r) => {
+                let n = (buf.filled().len() - before) as u64;
+                if n > 0 {
+                    let peers = this.waited && !this.always_disk;
+                    let c = if peers {
+                        &this.act.from_peers
+                    } else {
+                        &this.act.from_disk
+                    };
+                    c.fetch_add(n, Ordering::Relaxed);
+                    this.act.last_from_peers.store(peers, Ordering::Relaxed);
+                }
+                this.waited = false;
+                this.act.waiting.store(false, Ordering::Relaxed);
+                if !this.peek {
+                    this.act.last.store(now(), Ordering::Relaxed);
+                }
+                Poll::Ready(r)
+            }
+        }
+    }
+}
+
+impl<R> Drop for Tracked<R> {
+    fn drop(&mut self) {
+        if self.peek {
+            self.act.peekers.fetch_sub(1, Ordering::Relaxed);
+        } else {
+            self.act.readers.fetch_sub(1, Ordering::Relaxed);
+            self.act.last.store(now(), Ordering::Relaxed);
+        }
+        self.act.waiting.store(false, Ordering::Relaxed);
+    }
+}
+
+fn hex(id: Id20) -> String {
+    id.as_string()
+}
+
+impl Store {
+    pub fn limit(&self) -> u64 {
+        self.limit.load(Ordering::Relaxed)
+    }
+
+    pub fn set_limit(&self, n: u64) {
+        self.limit.store(n, Ordering::Relaxed)
+    }
+
+    pub fn new(dirs: Dirs, persistent: bool, limit: u64) -> Store {
+        let index_path = dirs.data.join("index.json");
+        let (index, note) = load_index(&index_path, now());
+        if let Some(n) = note {
+            elogln!("cache: {n}; starting with an empty index");
+        }
+        Store {
+            dirs,
+            persistent,
+            limit: AtomicU64::new(limit),
+            index_path,
+            index: Mutex::new(index),
+            dirty: AtomicBool::new(false),
+            ops: Default::default(),
+            activity: Default::default(),
+            fetched_base: Default::default(),
+            stopped: Default::default(),
+            resolving: Default::default(),
+            next_resolve: AtomicU64::new(0),
+            rates: Default::default(),
+            seen: Default::default(),
+            fallback: Default::default(),
+            to_ask: Default::default(),
+            upkeep: tokio::sync::Notify::new(),
+            retry: Default::default(),
+            unloaded: Default::default(),
+        }
+    }
+
+    fn hold(&self, hx: &str, i: usize, held: bool) -> Hold {
+        if !held {
+            Hold::None
+        } else if self.stopped.lock().unwrap().contains(&(hx.to_string(), i)) {
+            Hold::Stopped
+        } else {
+            Hold::Parked
+        }
+    }
+
+    /// Record a hold in the index (`held`) and, for `Stopped`, in memory.
+    fn set_hold(&self, hx: &str, i: usize, h: Hold) {
+        let key = (hx.to_string(), i);
+        if h == Hold::Stopped {
+            self.stopped.lock().unwrap().insert(key);
+        } else {
+            self.stopped.lock().unwrap().remove(&key);
+        }
+        if let Some(e) = self.index.lock().unwrap().torrents.get_mut(hx) {
+            if let Some(f) = e.files.get_mut(i) {
+                if f.held != (h != Hold::None) {
+                    f.held = h != Hold::None;
+                    self.mark_dirty();
+                }
+            }
+        }
+    }
+
+    /// Mode changes, dropped data and deleted kept files end the user's hold on those files.
+    fn clear_holds(&self, hx: &str, files: &[usize]) {
+        for &i in files {
+            self.set_hold(hx, i, Hold::None);
+        }
+    }
+
+    fn info_path(&self, hex: &str) -> PathBuf {
+        self.dirs.data.join("torrents").join(format!("{hex}.info"))
+    }
+
+    pub fn torrent_dir(&self, hex: &str) -> PathBuf {
+        self.dirs.cache.join(hex)
+    }
+
+    /// A part file about to be copied (`Index::parts`), recorded on disk before the copy starts.
+    /// Whether it was recorded already (`record_part`): a file there is the bridge's own leftover.
+    /// An error when the index could not be written (also for a part recorded in memory by an
+    /// earlier try whose save failed): then no copy may start, or a crash part way would leave a
+    /// part no record names, whose name `copy_new` refuses for ever.
+    fn note_part(&self, p: &Path) -> std::io::Result<bool> {
+        let had = record_part(&mut self.index.lock().unwrap().parts, p);
+        if !had || self.dirty.load(Ordering::Relaxed) {
+            self.mark_dirty();
+            self.save_now()?;
+        }
+        Ok(had)
+    }
+
+    /// That copy ended: its entry goes once its part is gone, or when the copy step found a file
+    /// there it did not make (`refused`, `settle_part`). That one is saved at once, as `note_part`
+    /// is: a crash must not leave someone else's file recorded.
+    fn part_done(&self, p: &Path, refused: bool) {
+        let gone =
+            std::fs::symlink_metadata(p).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+        settle_part(&mut self.index.lock().unwrap().parts, p, gone || refused);
+        self.mark_dirty();
+        if refused {
+            self.save();
+        }
+    }
+
+    /// A torrent taken out whose load failed, or whose pieces could not be put back: left for the
+    /// tick (`load_unloaded`), not before its backoff, which starts at this first failure.
+    fn unload_again(&self, out: Removed) {
+        let now = std::time::Instant::now();
+        self.retry
+            .lock()
+            .unwrap()
+            .record_once(&load_key(&out.hx), now);
+        self.unloaded.lock().unwrap().insert(out.hx.clone(), out);
+    }
+
+    pub fn mark_dirty(&self) {
+        self.dirty.store(true, Ordering::Relaxed);
+    }
+
+    pub fn save(&self) {
+        if let Err(e) = self.save_now() {
+            elogln!("cache: could not write the index: {e}");
+        }
+    }
+
+    /// `save`, its error given back (still dirty then, to be tried again).
+    fn save_now(&self) -> std::io::Result<()> {
+        if !self.dirty.swap(false, Ordering::Relaxed) {
+            return Ok(());
+        }
+        let snapshot = self.index.lock().unwrap().clone();
+        save_index(&self.index_path, &snapshot).inspect_err(|_| self.mark_dirty())
+    }
+
+    pub fn touch(&self, hex: &str) {
+        if let Some(e) = self.index.lock().unwrap().torrents.get_mut(hex) {
+            e.last_used = now();
+            self.mark_dirty();
+        }
+    }
+
+    pub fn activity(&self, id: Id20, idx: usize) -> Arc<Activity> {
+        self.activity
+            .lock()
+            .unwrap()
+            .entry((id, idx))
+            .or_default()
+            .clone()
+    }
+
+    /// Any open read of the torrent, peeks included: its files are in use.
+    pub fn any_readers(&self, id: Id20) -> bool {
+        self.activity
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|((h, _), a)| *h == id && a.in_use())
+    }
+
+    /// `any_readers`, but not counting one request of file `own` that holds an `Opening` (the
+    /// caller itself, under `ops`): may the handle be replaced for that request?
+    pub fn readers_besides(&self, id: Id20, own: Option<usize>) -> bool {
+        self.activity.lock().unwrap().iter().any(|((h, i), a)| {
+            if *h != id {
+                return false;
+            }
+            if Some(*i) != own {
+                return a.in_use();
+            }
+            a.opening.load(Ordering::SeqCst) > 1
+                || a.readers.load(Ordering::SeqCst) > 0
+                || a.peekers.load(Ordering::SeqCst) > 0
+        })
+    }
+
+    /// Any player reading anything (peeks are not players): what an update waits for.
+    pub fn any_players(&self) -> bool {
+        self.activity
+            .lock()
+            .unwrap()
+            .values()
+            .any(|a| a.readers.load(Ordering::Relaxed) > 0)
+    }
+
+    /// Per-file serving stats for the SSE stream.
+    pub fn serving(&self, id: Id20) -> serde_json::Map<String, Value> {
+        let t = now();
+        let mut m = serde_json::Map::new();
+        for ((h, i), a) in self.activity.lock().unwrap().iter() {
+            if *h != id || !a.reading(t) {
+                continue;
+            }
+            m.insert(
+                i.to_string(),
+                json!({
+                    "readers": a.readers.load(Ordering::Relaxed),
+                    "fromDisk": a.from_disk.load(Ordering::Relaxed),
+                    "fromPeers": a.from_peers.load(Ordering::Relaxed),
+                    "waiting": a.waiting.load(Ordering::Relaxed),
+                    "source": if a.last_from_peers.load(Ordering::Relaxed) { "peers" } else { "disk" },
+                }),
+            );
+        }
+        m
+    }
+
+    pub fn fetched(&self, h: &ManagedTorrent) -> u64 {
+        let base = self
+            .fetched_base
+            .lock()
+            .unwrap()
+            .get(&h.info_hash())
+            .copied()
+            .unwrap_or(0);
+        base + h.live().map_or(0, |l| l.stats_snapshot().fetched_bytes)
+    }
+
+    /// Kept file on disk, if it is still there.
+    pub fn kept_path(&self, f: &FileEntry) -> Option<PathBuf> {
+        let p = join_inside(&self.dirs.keep, f.kept.as_ref()?)?;
+        p.is_file().then_some(p)
+    }
+
+    /// File `idx` of `hx`, kept and on disk, as the index says now (a play that waited for `ops`
+    /// asks again: a keep move may have ended meanwhile).
+    pub fn kept_path_of(&self, hx: &str, idx: usize) -> Option<PathBuf> {
+        let f = self.entry(hx)?.files.get(idx)?.clone();
+        self.kept_path(&f)
+    }
+
+    pub fn entry(&self, hex: &str) -> Option<TorrentEntry> {
+        self.index.lock().unwrap().torrents.get(hex).cloned()
+    }
+}
+
+fn fail_internal(e: impl ToString) -> Fail {
+    Fail::Internal(e.to_string())
+}
+
+/// Record a torrent (verified info dict + trackers) in the index and load it.
+async fn register(
+    app: &App,
+    info: Vec<u8>,
+    trackers: Vec<String>,
+    peers: Vec<SocketAddr>,
+) -> Result<String, Fail> {
+    let meta = parse_info(&info).map_err(Fail::BadRequest)?;
+    let parts: Vec<Vec<String>> = meta.files.iter().map(|(p, _)| p.clone()).collect();
+    if !torrent_names_ok(&parts, cfg!(windows)) {
+        return Err(Fail::BadRequest(
+            "the torrent has a file name this system cannot store safely".into(),
+        ));
+    }
+    let h = hex(meta.hash);
+    let ip = app.store.info_path(&h);
+    // Written when missing, or when the stored one is torn (a write cut off) or not this torrent's.
+    if std::fs::read(&ip).map_or(true, |old| info_usable(&old, meta.hash).is_none()) {
+        std::fs::create_dir_all(ip.parent().unwrap()).map_err(fail_internal)?;
+        let tmp = ip.with_extension("info.tmp");
+        std::fs::write(&tmp, &info).map_err(fail_internal)?;
+        std::fs::rename(&tmp, &ip).map_err(fail_internal)?;
+    }
+    {
+        let mut idx = app.store.index.lock().unwrap();
+        let t = now();
+        let paths = display_paths(&meta);
+        let e = idx
+            .torrents
+            .entry(h.clone())
+            .or_insert_with(|| TorrentEntry {
+                name: meta.name.clone(),
+                magnet: String::new(),
+                trackers: vec![],
+                files: paths
+                    .iter()
+                    .zip(&meta.files)
+                    .map(|(p, (_, len))| FileEntry {
+                        path: p.clone(),
+                        length: *len,
+                        mode: Mode::Stream,
+                        kept: None,
+                        held: false,
+                    })
+                    .collect(),
+                last_used: t,
+                added: t,
+                cached: false,
+            });
+        e.trackers = crate::trackers::merge(&e.trackers, &trackers);
+        e.magnet = e.public_magnet(&h);
+        e.last_used = t;
+    }
+    app.store.mark_dirty();
+    ensure_loaded(app, &h, false, peers).await?;
+    Ok(h)
+}
+
+/// POST /t: magnet, http(s) .torrent URL, or .torrent bytes. Metadata from peers is fetched
+/// without creating any file; names are checked before librqbit ever sees an output folder.
+pub async fn add(app: &Arc<App>, body: &[u8], background: bool) -> Result<Value, Fail> {
+    let text = std::str::from_utf8(body).ok().map(str::trim);
+    // Made before anything is checked: a stop all from here on is noticed, however far this got.
+    let stop = app.stop_resolves.notified();
+    tokio::pin!(stop);
+    let mut resolved = false;
+    let (info, trackers, peers) = match text {
+        Some(t) if t.starts_with("magnet:") => {
+            let m = librqbit::Magnet::parse(t).map_err(|e| Fail::BadRequest(format!("{e:#}")))?;
+            let id = m
+                .as_id20()
+                .ok_or_else(|| Fail::BadRequest("magnet has no v1 info-hash".into()))?;
+            let h = hex(id);
+            // Checked before librqbit sees any of them: it announces to a magnet's trackers
+            // while it fetches metadata.
+            let checked = checked_trackers(app, &h, &m.trackers).await;
+            let trackers = checked.keep;
+            // A stored info dict that is torn is fetched from peers again (`register` rewrites it).
+            let stored = app
+                .store
+                .entry(&h)
+                .and_then(|_| std::fs::read(app.store.info_path(&h)).ok())
+                .filter(|info| info_usable(info, id).is_some());
+            if let Some(info) = stored {
+                (info, trackers, vec![])
+            } else {
+                // A background resolve (the page's peek queue) waits while a stream plays or
+                // everything is stopped; one the user asked for never does.
+                if background {
+                    if let Some(why) = blocked(app) {
+                        return Err(Fail::Busy(why.into()));
+                    }
+                }
+                let name = m.name.clone().unwrap_or_default();
+                // A magnet with no trackers at all (a plugin's): the metadata is asked of the public
+                // fallback too. One whose own are all refused or silent may be a private torrent
+                // (its info dict is not here yet), so it gets none.
+                let mut given = checked.usable.clone();
+                if trackers.is_empty() {
+                    ask_trackers(app, &crate::trackers::fallback_list()).await;
+                    given = app.store.seen.lock().unwrap().session(&[], false).0;
+                }
+                let safe = build_magnet(&h, &name, &given);
+                let id = app.store.next_resolve.fetch_add(1, Ordering::Relaxed);
+                {
+                    let mut r = app.store.resolving.lock().unwrap();
+                    r.push(Resolving {
+                        id,
+                        hash: h.clone(),
+                        name,
+                        since: now(),
+                        background,
+                    });
+                }
+                let _guard = ResolvingGuard {
+                    store: &app.store,
+                    id,
+                };
+                let mut level = app.level.subscribe();
+                let stream_starts = async {
+                    if background {
+                        let _ = level.wait_for(|l| l.stream_first).await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                };
+                let lr = tokio::select! {
+                    r = list_only(app, AddTorrent::Url(safe.into())) => r?,
+                    _ = stream_starts => return Err(Fail::Busy("a stream is playing".into())),
+                    _ = &mut stop => return Err(stopped(background)),
+                };
+                resolved = true;
+                let (info, _) = split_torrent(&lr.torrent_bytes).map_err(Fail::Upstream)?;
+                (info, trackers, lr.seen_peers)
+            }
+        }
+        Some(t) if t.starts_with("http://") || t.starts_with("https://") => {
+            // Downloaded under the same rules as POST /fetch (public addresses only), not by
+            // librqbit's own client, then handled like uploaded bytes.
+            let bytes = download_torrent(t).await?;
+            let (info, tr) = split_torrent(&bytes).map_err(Fail::BadRequest)?;
+            let h = parse_info(&info).map(|m| hex(m.hash)).unwrap_or_default();
+            (info, checked_trackers(app, &h, &tr).await.keep, vec![])
+        }
+        _ => {
+            let (info, tr) = split_torrent(body).map_err(Fail::BadRequest)?;
+            let h = parse_info(&info).map(|m| hex(m.hash)).unwrap_or_default();
+            (info, checked_trackers(app, &h, &tr).await.keep, vec![])
+        }
+    };
+    // None of its own usable: the fallback is checked now, before `ops`, so the load below can
+    // give it at once (it resolves nothing itself).
+    if app.store.seen.lock().unwrap().usable(&trackers).is_empty() {
+        ask_trackers(app, &crate::trackers::fallback_list()).await;
+    }
+    // Up to here (the resolve, the tracker checks, the wait for `ops`) a client that leaves ends
+    // this request, and nothing is registered.
+    let g = ops_owned(app).await;
+    // Stop all sets `quiet`, then sweeps the loaded torrents under this lock: a resolve that ended
+    // just before must not register behind it.
+    if resolved {
+        may_register(
+            background,
+            app.quiet.load(Ordering::SeqCst),
+            stop.as_mut().enable(),
+        )?;
+    }
+    let a = app.clone();
+    to_end(g, async move {
+        let h = register(&a, info, trackers, peers).await?;
+        let e = a
+            .store
+            .entry(&h)
+            .ok_or_else(|| fail_internal("lost entry"))?;
+        Ok(added_json(&h, &e))
+    })
+    .await
+}
+
+/// What `POST /t` answers about a torrent in the index (to the owner's page): `magnet` with the
+/// shareable trackers only, `original` and `announce` with every tracker as given.
+fn added_json(h: &str, e: &TorrentEntry) -> Value {
+    let length: u64 = e.files.iter().map(|f| f.length).sum();
+    let files: Vec<Value> = e
+        .files
+        .iter()
+        .map(|f| json!({ "path": f.path, "length": f.length }))
+        .collect();
+    json!({ "infoHash": h, "name": e.name, "length": length, "announce": e.trackers, "files": files,
+            "magnet": e.public_magnet(h), "original": e.original_magnet(h) })
+}
+
+/// POST /t?trackers=1: a magnet's trackers added to a torrent the index already holds, after the
+/// stored ones (`trackers::merge`). Nothing is loaded, started or fetched from peers, so the page
+/// can bring back trackers the bridge lost without starting every torrent. 404 when unknown.
+pub async fn add_trackers(app: &Arc<App>, body: &[u8]) -> Result<Value, Fail> {
+    let text = std::str::from_utf8(body)
+        .ok()
+        .map(str::trim)
+        .filter(|t| t.starts_with("magnet:"))
+        .ok_or_else(|| Fail::BadRequest("a magnet link only".into()))?;
+    let m = librqbit::Magnet::parse(text).map_err(|e| Fail::BadRequest(format!("{e:#}")))?;
+    let id = m
+        .as_id20()
+        .ok_or_else(|| Fail::BadRequest("magnet has no v1 info-hash".into()))?;
+    let h = hex(id);
+    if app.store.entry(&h).is_none() {
+        return Err(Fail::NotFound("unknown torrent".into()));
+    }
+    let checked = checked_trackers(app, &h, &m.trackers).await;
+    with_ops(app, move |a| async move {
+        let app = &*a;
+        let e = {
+            let mut idx = app.store.index.lock().unwrap();
+            let e = idx
+                .torrents
+                .get_mut(&h)
+                .ok_or_else(|| Fail::NotFound("unknown torrent".into()))?;
+            e.trackers = crate::trackers::merge(&e.trackers, &checked.keep);
+            e.magnet = e.public_magnet(&h);
+            e.clone()
+        };
+        app.store.mark_dirty();
+        Ok(added_json(&h, &e))
+    })
+    .await
+}
+
+/// A background resolve is asked again later (503); one the user asked for ends.
+fn stopped(background: bool) -> Fail {
+    if background {
+        Fail::Busy("stopped".into())
+    } else {
+        Fail::Conflict("stopped".into())
+    }
+}
+
+/// May a finished resolve register its torrent? Not one a stop all came for meanwhile (`notified`),
+/// and no background one while everything is stopped.
+fn may_register(background: bool, quiet: bool, notified: bool) -> Result<(), Fail> {
+    if notified || (background && quiet) {
+        return Err(stopped(background));
+    }
+    Ok(())
+}
+
+/// A .torrent from an http(s) URL, through the `/fetch` guard: at most 8 MiB, 30 s.
+async fn download_torrent(url: &str) -> Result<Vec<u8>, Fail> {
+    use crate::{fetch::FetchErr, netguard};
+    let body = serde_json::json!({ "url": url, "maxBytes": netguard::HARD_MAX_BYTES,
+                                   "timeoutMs": netguard::HARD_TIMEOUT_MS });
+    let req = netguard::parse_request(body.to_string().as_bytes())
+        .map_err(|(_, m)| Fail::BadRequest(m))?;
+    match crate::fetch::run(req, netguard::Scope::Public).await {
+        Ok(o) if o.status == 200 && !o.truncated => Ok(o.body),
+        Ok(o) if o.truncated => Err(Fail::BadRequest(".torrent larger than 8 MiB".into())),
+        Ok(o) => Err(Fail::BadRequest(format!(
+            ".torrent URL answered {}",
+            o.status
+        ))),
+        Err(FetchErr::Blocked(b)) => Err(Fail::BadRequest(b.message().into())),
+        Err(FetchErr::Timeout(_)) => {
+            Err(Fail::Upstream("the .torrent did not arrive in time".into()))
+        }
+        Err(FetchErr::Upstream(m)) => Err(Fail::Upstream(m)),
+        Err(FetchErr::Busy) => Err(Fail::Conflict("too many downloads at once; retry".into())),
+    }
+}
+
+async fn list_only(app: &App, add: AddTorrent<'_>) -> Result<librqbit::ListOnlyResponse, Fail> {
+    let opts = AddTorrentOptions {
+        list_only: true,
+        ..Default::default()
+    };
+    let res = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        app.session.add_torrent(add, Some(opts)),
+    )
+    .await;
+    match res {
+        Err(_) => Err(Fail::Upstream("no metadata from peers within 60s".into())),
+        Ok(Err(e)) => Err(Fail::BadRequest(format!("{e:#}"))),
+        Ok(Ok(AddTorrentResponse::ListOnly(lr))) => Ok(lr),
+        Ok(Ok(_)) => Err(fail_internal("unexpected response")),
+    }
+}
+
+/// Bring one torrent in line with the plan: which files librqbit fetches, whether it runs,
+/// and which finished keep files move out of the cache. Caller holds `ops`.
+pub async fn apply(app: &App, id: Id20) {
+    apply_as(app, id, Asked::Auto).await
+}
+
+/// `apply`, for a press of the user's (`Asked::User`: a resume) or the bridge's own pass: who
+/// wants an errored torrent started again (`restart_errored`).
+async fn apply_as(app: &App, id: Id20, asked: Asked) {
+    let Some(h) = app.session.get(TorrentIdOrHash::Hash(id)) else {
+        return;
+    };
+    // One look at its state, used throughout: under `ops` it changes meanwhile only through
+    // librqbit itself or `pause_all` at exit, which does not take `ops`.
+    let run = run_of(&h);
+    let errored = run == Run::Errored;
+    if !errored && !run.settled() {
+        return;
+    }
+    let hx = hex(id);
+    if !errored {
+        // an error that cleared some other way: a later one is said again
+        app.store.retry.lock().unwrap().running(&hx);
+    }
+    let Some(e) = app.store.entry(&hx) else {
+        return;
+    };
+    let alive = page_alive(app);
+    let mut f = facts(app, id, &h.stats().file_progress, &e, alive);
+    for (i, x) in f.iter_mut().enumerate() {
+        let n = downloads::next_hold(x);
+        if n != x.hold {
+            app.store.set_hold(&hx, i, n);
+            x.hold = n;
+        }
+    }
+    let v: Vec<FileView> = f.iter().map(view_of).collect();
+    let touched = now().saturating_sub(e.last_used) < READ_GRACE_SECS;
+    let any_hold = f.iter().any(|x| x.hold != Hold::None);
+    let level = *app.level.borrow();
+    // A peek keeps the torrent connected only while background work may run.
+    let probing = downloads::peek_waiting(&f) && blocked(app).is_none();
+    let p = plan(&v, alive, touched && !any_hold, probing, level.starved);
+    if errored {
+        // librqbit stopped it (a write that failed, a disk that was full): started again only while
+        // something wants it to run, and no sooner than its backoff allows (`ErrorRetry`).
+        if p.run {
+            restart_errored(app, &h, asked).await;
+        }
+        return;
+    }
+    if p.run && run == Run::Paused {
+        let r = reload_refused(app, h.clone(), None).await;
+        if !start_after_reload(&h, &r, Arc::ptr_eq) {
+            // checking its data again (or not loaded: said already); the next tick goes on
+            return;
+        }
+    }
+    let want: HashSet<usize> = p.fetch.iter().copied().collect();
+    let cur: Option<HashSet<usize>> = h.only_files().map(|v| v.into_iter().collect());
+    if cur.as_ref() != Some(&want) {
+        if let Err(e) = app.session.update_only_files(&h, &want).await {
+            elogln!("cache: selecting files of {hx}: {e:#}");
+        }
+    }
+    if p.run && run == Run::Paused {
+        if let Err(e) = app.session.unpause(&h).await {
+            elogln!("cache: resuming {hx}: {e:#}");
+        }
+    } else if !p.run && run == Run::Live {
+        pause(app, &h).await;
+    }
+    if app.store.persistent && !p.move_to_keep.is_empty() && !app.store.any_readers(id) {
+        if let Err(e) = move_to_keep(app, &hx, &p.move_to_keep).await {
+            elogln!("cache: keeping files of {hx}: {e:?}");
+        }
+    }
+}
+
+/// PUT …/mode for some files of a torrent.
+pub async fn set_mode(
+    app: &Arc<App>,
+    hx: &str,
+    files: Option<usize>,
+    mode: Mode,
+) -> Result<Value, Fail> {
+    if !app.store.persistent && mode != Mode::Stream {
+        return Err(Fail::Conflict("the cache is off (--no-cache)".into()));
+    }
+    prepare_load(app, hx).await;
+    let hx = hx.to_string();
+    with_ops(app, move |a| async move {
+        let (app, hx) = (&*a, hx.as_str());
+        let e = app
+            .store
+            .entry(hx)
+            .ok_or_else(|| Fail::NotFound("unknown torrent".into()))?;
+        let idxs: Vec<usize> = match files {
+            Some(i) if i < e.files.len() => vec![i],
+            Some(_) => return Err(Fail::NotFound("no such file".into())),
+            None => (0..e.files.len()).collect(),
+        };
+        if mode == Mode::Warm {
+            let total: u64 = idxs.iter().map(|&i| e.files[i].length).sum();
+            if total > app.store.limit() {
+                return Err(Fail::Conflict("larger than the cache limit".into()));
+            }
+        }
+        for &i in &idxs {
+            if mode != Mode::Keep && e.files[i].kept.is_some() {
+                move_from_keep(app, hx, i).await?;
+                if let Some(t) = app.store.index.lock().unwrap().torrents.get_mut(hx) {
+                    t.files[i].kept = None;
+                }
+            }
+            if let Some(t) = app.store.index.lock().unwrap().torrents.get_mut(hx) {
+                t.files[i].mode = mode;
+                t.last_used = now();
+            }
+        }
+        app.store.clear_holds(hx, &idxs);
+        app.store.mark_dirty();
+        let id = Id20::from_str(hx).map_err(fail_internal)?;
+        if mode != Mode::Stream {
+            ensure_loaded(app, hx, true, vec![]).await?;
+        }
+        apply(app, id).await;
+        app.store.save();
+        Ok(torrent_json(app, hx).unwrap_or(Value::Null))
+    })
+    .await
+}
+
+/// Delete the cached data of a torrent; the index entry, magnet and kept files stay.
+async fn drop_cache_locked(app: &App, hx: &str) -> Result<(), Fail> {
+    let id = Id20::from_str(hx).map_err(fail_internal)?;
+    if app.store.any_readers(id) {
+        return Err(Fail::Conflict("the torrent is being read".into()));
+    }
+    drop_from_session(app, id).await;
+    // librqbit removes these only for a torrent it has loaded; after a session list was set aside
+    // one the index has not added again still has them.
+    remove_resume_files(&app.store.dirs.cache, &hex(id));
+    app.store.retry.lock().unwrap().forget(hx);
+    app.store.unloaded.lock().unwrap().remove(hx);
+    if let Some(d) = join_inside(&app.store.dirs.cache, Path::new(hx)) {
+        let _ = std::fs::remove_dir_all(d);
+    }
+    let n = {
+        let mut idx = app.store.index.lock().unwrap();
+        let Some(e) = idx.torrents.get_mut(hx) else {
+            return Ok(());
+        };
+        e.cached = false;
+        for f in e.files.iter_mut() {
+            // The data is gone; warm or unfinished keep would fetch it straight back.
+            if f.kept.is_none() {
+                f.mode = Mode::Stream;
+            }
+        }
+        e.files.len()
+    };
+    app.store.clear_holds(hx, &(0..n).collect::<Vec<_>>());
+    app.store.mark_dirty();
+    Ok(())
+}
+
+pub async fn drop_cache(app: &Arc<App>, hx: &str) -> Result<(), Fail> {
+    let hx = hx.to_string();
+    with_ops(app, move |a| async move {
+        let (app, hx) = (&*a, hx.as_str());
+        if app.store.entry(hx).is_none() {
+            return Err(Fail::NotFound("unknown torrent".into()));
+        }
+        drop_cache_locked(app, hx).await?;
+        app.store.save();
+        Ok(())
+    })
+    .await
+}
+
+/// Forget a torrent entirely: cached data, metadata and index entry. Kept files need an
+/// explicit choice.
+pub async fn forget(app: &Arc<App>, hx: &str, kept: Option<KeptAction>) -> Result<(), Fail> {
+    let hx = hx.to_string();
+    with_ops(app, move |a| async move {
+        let (app, hx) = (&*a, hx.as_str());
+        let Some(e) = app.store.entry(hx) else {
+            // Not in the index (e.g. never registered): still drop it from the session.
+            let id = Id20::from_str(hx).map_err(fail_internal)?;
+            return match app.session.get(TorrentIdOrHash::Hash(id)) {
+                Some(_) => {
+                    drop_from_session(app, id).await;
+                    app.store.retry.lock().unwrap().forget(hx);
+                    app.store.unloaded.lock().unwrap().remove(hx);
+                    Ok(())
+                }
+                None => Err(Fail::NotFound("unknown torrent".into())),
+            };
+        };
+        let has_kept = e.files.iter().any(|f| app.store.kept_path(f).is_some());
+        if has_kept && kept.is_none() {
+            return Err(Fail::Conflict(
+                "the torrent has kept files: add kept=delete or kept=leave".into(),
+            ));
+        }
+        drop_cache_locked(app, hx).await?;
+        if kept == Some(KeptAction::Delete) {
+            for f in &e.files {
+                delete_kept_file(app, f);
+            }
+        }
+        app.store.index.lock().unwrap().torrents.remove(hx);
+        let _ = std::fs::remove_file(app.store.info_path(hx));
+        let id = Id20::from_str(hx).map_err(fail_internal)?;
+        app.store
+            .activity
+            .lock()
+            .unwrap()
+            .retain(|(h, _), _| *h != id);
+        app.store.mark_dirty();
+        app.store.save();
+        Ok(())
+    })
+    .await
+}
+
+/// Bytes of verified data per file of a loaded torrent (empty when not loaded/checking).
+fn progress(app: &App, id: Id20) -> (Vec<u64>, &'static str) {
+    match app.session.get(TorrentIdOrHash::Hash(id)) {
+        Some(h) => (h.stats().file_progress, run_of(&h).name()),
+        None => (vec![], "unloaded"),
+    }
+}
+
+fn torrent_json(app: &App, hx: &str) -> Option<Value> {
+    let e = app.store.entry(hx)?;
+    let id = Id20::from_str(hx).ok()?;
+    let (fp, state) = progress(app, id);
+    let files: Vec<Value> = e
+        .files
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            let kp = app.store.kept_path(f);
+            let have = if kp.is_some() {
+                f.length
+            } else {
+                fp.get(i).copied().unwrap_or(0)
+            };
+            json!({
+                "path": f.path,
+                "length": f.length,
+                "mode": f.mode,
+                "have": have,
+                "complete": have >= f.length,
+                "held": f.held,
+                "localPath": kp.map(|p| p.display().to_string()),
+            })
+        })
+        .collect();
+    Some(json!({
+        "infoHash": hx,
+        "name": e.name,
+        "magnet": e.public_magnet(hx),
+        "original": e.original_magnet(hx),
+        "fallback": app.store.fallback.lock().unwrap().contains_key(hx),
+        "lastUsed": e.last_used,
+        "added": e.added,
+        "cached": e.cached,
+        "state": state,
+        "files": files,
+    }))
+}
+
+/// Bytes of verified data in the cache directory per loaded torrent (kept files excluded:
+/// they are no longer part of the loaded torrent's data).
+fn cached_bytes(app: &App, id: Id20, e: &TorrentEntry) -> u64 {
+    let (fp, _) = progress(app, id);
+    fp.iter()
+        .enumerate()
+        .filter(|(i, _)| e.files.get(*i).is_none_or(|f| f.kept.is_none()))
+        .map(|(_, b)| b)
+        .sum()
+}
+
+pub fn state_json(app: &App) -> Value {
+    let hashes: Vec<String> = app
+        .store
+        .index
+        .lock()
+        .unwrap()
+        .torrents
+        .keys()
+        .cloned()
+        .collect();
+    let mut used = 0;
+    let mut torrents = Vec::new();
+    for hx in hashes {
+        if let (Ok(id), Some(e)) = (Id20::from_str(&hx), app.store.entry(&hx)) {
+            used += cached_bytes(app, id, &e);
+        }
+        if let Some(t) = torrent_json(app, &hx) {
+            torrents.push(t);
+        }
+    }
+    json!({
+        "cache": {
+            "dir": app.store.dirs.cache.display().to_string(),
+            "used": used,
+            "limit": if app.store.persistent { Some(app.store.limit()) } else { None },
+            "persistent": app.store.persistent,
+        },
+        "keepDir": if app.store.persistent { Some(app.store.dirs.keep.display().to_string()) } else { None },
+        "torrents": torrents,
+        "library": library_json(app),
+        "plugins": {
+            "available": app.plugins.is_some(),
+            "count": app.plugins.as_ref().map_or(0, |p| p.count()),
+        },
+        "fetch": app.fetch_on.load(Ordering::Relaxed),
+        "lan": { "discover": app.discover_on.load(Ordering::Relaxed), "tickets": app.lan },
+        "share": match &app.shares {
+            Some(s) => s.lock().unwrap().state_json(true, crate::api::share_port(app)),
+            None => crate::share::Shares::default().state_json(false, None),
+        },
+        "remotes": {
+            "available": app.remotes.is_some(),
+            "count": app.remotes.as_ref().map_or(0, |r| r.lock().unwrap().list.len())
+                + app.nearby.as_ref().map_or(0, |n| n.lock().unwrap().data.hosts.len()),
+        },
+        "nearby": {
+            "available": app.nearby.is_some(),
+            "asking": crate::api::asking(app).unwrap_or(0),
+        },
+    })
+}
+
+fn library_json(app: &App) -> Value {
+    match &app.library {
+        Some(l) => {
+            let c = l.counts();
+            json!({ "available": true, "rev": c.rev, "items": c.items, "attachments": c.attachments,
+                    "tombstones": c.tombstones, "bytes": l.file_bytes() })
+        }
+        None => {
+            json!({ "available": false, "rev": 0, "items": 0, "attachments": 0, "tombstones": 0, "bytes": 0 })
+        }
+    }
+}
+
+/// GET …/have: merged byte ranges of the file that are verified on disk.
+pub fn have_ranges(app: &App, hx: &str, i: usize) -> Result<Value, Fail> {
+    let e = app
+        .store
+        .entry(hx)
+        .ok_or_else(|| Fail::NotFound("unknown torrent".into()))?;
+    let f = e
+        .files
+        .get(i)
+        .ok_or_else(|| Fail::NotFound("no such file".into()))?;
+    let range = |r: Vec<(u64, u64)>, checking: bool| {
+        let have: u64 = r.iter().map(|(s, e)| e - s).sum();
+        json!({ "length": f.length, "have": have, "complete": have >= f.length, "checking": checking,
+                "ranges": r.iter().map(|(s, e)| json!([s, e])).collect::<Vec<_>>() })
+    };
+    if app.store.kept_path(f).is_some() {
+        return Ok(range(
+            if f.length > 0 {
+                vec![(0, f.length)]
+            } else {
+                vec![]
+            },
+            false,
+        ));
+    }
+    let id = Id20::from_str(hx).map_err(fail_internal)?;
+    let Some(h) = app.session.get(TorrentIdOrHash::Hash(id)) else {
+        return Ok(range(vec![], false));
+    };
+    let geo = h.with_metadata(|m| {
+        (
+            m.lengths().default_piece_length() as u64,
+            m.lengths().total_length(),
+            m.file_infos.get(i).map(|fi| fi.offset_in_torrent),
+        )
+    });
+    let (piece, total, Some(off)) = geo.map_err(fail_internal)? else {
+        return Err(Fail::NotFound("no such file".into()));
+    };
+    let api = librqbit::Api::new(app.session.clone(), None);
+    match api.api_dump_haves(TorrentIdOrHash::Hash(id)) {
+        Ok((bf, _)) => Ok(range(
+            file_ranges(bf.as_raw_slice(), piece, total, off, f.length),
+            false,
+        )),
+        Err(_) => Ok(range(vec![], true)),
+    }
+}
+
+/// Once a second's worth of housekeeping, every 2 s: apply plans, evict, save.
+pub async fn housekeeping(app: Arc<App>) {
+    let mut t = tokio::time::interval(std::time::Duration::from_secs(2));
+    // A pass that took long (waiting on `ops`) is followed by one 2 s later, not by a burst.
+    t.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        t.tick().await;
+        tick(&app).await;
+        if let Some(l) = &app.library {
+            l.save();
+        }
+    }
+}
+
+pub async fn tick(app: &App) {
+    let _g = app.store.ops.lock().await;
+    app.viewers.lock().unwrap().sweep(now());
+    {
+        let f = all_facts(app);
+        let l = app.pressure.lock().unwrap().tick(
+            now(),
+            downloads::stream_incomplete(&f),
+            downloads::reader_waiting(&f),
+        );
+        app.level
+            .send_if_modified(|cur| std::mem::replace(cur, l) != l);
+    }
+    let ids: Vec<Id20> = app
+        .session
+        .with_torrents(|it| it.map(|(_, h)| h.info_hash()).collect());
+    if !app.store.persistent && !page_alive(app) {
+        // --no-cache keeps the old dead-man switch: no page for 90 s, drop everything.
+        for id in ids {
+            drop_from_session(app, id).await;
+            app.store.index.lock().unwrap().torrents.remove(&hex(id));
+        }
+        app.store.activity.lock().unwrap().clear();
+        return;
+    }
+    for &id in &ids {
+        apply(app, id).await;
+    }
+    load_unloaded(app).await;
+    if app.store.persistent {
+        let alive = page_alive(app);
+        let mut rows: Vec<(String, u64, u64, bool)> = Vec::new();
+        for &id in &ids {
+            let hx = hex(id);
+            let (Some(h), Some(e)) = (
+                app.session.get(TorrentIdOrHash::Hash(id)),
+                app.store.entry(&hx),
+            ) else {
+                continue;
+            };
+            let checking = !run_of(&h).settled();
+            let pin = checking || pinned(&views(app, &h, &e, alive)) || app.store.any_readers(id);
+            rows.push((hx, cached_bytes(app, id, &e), e.last_used, pin));
+        }
+        let items: Vec<CacheItem> = rows
+            .iter()
+            .map(|(h, b, l, p)| CacheItem {
+                hash: h,
+                bytes: *b,
+                last_used: *l,
+                pinned: *p,
+            })
+            .collect();
+        let evict: Vec<String> = pick_evictions(&items, app.store.limit())
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        for hx in evict {
+            logln!("Cache over its limit: evicting {hx}");
+            if let Err(e) = drop_cache_locked(app, &hx).await {
+                elogln!("cache: evicting {hx}: {e:?}");
+            }
+        }
+    }
+    app.store.save();
+    refresh_downloads(app);
+}
+
+/// Does this torrent fetch or keep data without a page asking (loaded at start-up)?
+fn wants_data(e: &TorrentEntry) -> bool {
+    e.cached
+        || e.files
+            .iter()
+            .any(|f| f.mode != Mode::Stream && f.kept.is_none())
+}
+
+/// On start: make librqbit's restored session and the index agree.
+/// Returns how the check of the stored trackers went, for `tracker_upkeep`.
+pub async fn reconcile(app: &App) -> Recheck {
+    let _g = app.store.ops.lock().await;
+    let checked = recheck_trackers(app).await;
+    let handles: Vec<Handle> = app
+        .session
+        .with_torrents(|it| it.map(|(_, h)| h.clone()).collect());
+    // Taken out below, finished in the second pass: loaded again if they want data, else discarded.
+    let mut taken: HashMap<String, Removed> = HashMap::new();
+    for h in handles {
+        let id = h.info_hash();
+        let hx = hex(id);
+        if h.output_folder() != app.store.torrent_dir(&hx) {
+            // The cache directory changed since last run: reload from the new place, checked in
+            // full. Its bitfield describes the old place; a copy cut off part way can still pass
+            // librqbit's sample check (one piece per file, a few more by chance), and a piece
+            // marked had is then served unchecked. A moved cache is rare; a wrong byte is not worth it.
+            let out = take_out(&app.session, &app.store, id, Resume::Discard).await;
+            taken.insert(hx, out);
+            continue;
+        }
+        if let Some(e) = app.store.entry(&hx) {
+            // librqbit restored this torrent with the trackers it was given last time. Loading
+            // it again deletes its piece bitfield, which `Removed::load` puts back: done here
+            // only for one that runs with a tracker this run refused. A paused one with a
+            // refused tracker is loaded again before it next starts (`reload_refused`); one that
+            // lacks a usable tracker, by `tracker_upkeep` (a few at a time) or when next paused.
+            // A tracker that was only silent in the start-up pass is no reason at all.
+            let r = reload_of(app, &hx, &h, &e.trackers);
+            if reload_at_start(r, !run_of(&h).runs()) {
+                logln!("Trackers: {hx} runs with a tracker refused in this run; loading it again");
+                let out = take_out(&app.session, &app.store, id, Resume::Keep).await;
+                taken.insert(hx, out);
+                continue;
+            }
+            // `/state`'s `fallback` for a handle restored with the fallback (a load in this run
+            // records it in `session_trackers`).
+            let given = handle_trackers(&h);
+            let mut map = app.store.fallback.lock().unwrap();
+            if crate::trackers::restored_fallback(&given, &e.trackers) {
+                map.insert(hx.clone(), given);
+            } else {
+                map.remove(&hx);
+            }
+            continue;
+        }
+        // In librqbit's session but not in the index (index lost or set aside): rebuild
+        // the entry from the verified metadata instead of losing track of the data.
+        let info = h.metadata.load().as_ref().map(|m| m.info_bytes.to_vec());
+        let gave = app
+            .store
+            .fallback
+            .lock()
+            .unwrap()
+            .get(&hx)
+            .cloned()
+            .unwrap_or_default();
+        let trackers = checked_trackers(app, &hx, &own_trackers(handle_trackers(&h), &gave))
+            .await
+            .keep;
+        match info {
+            Some(info) => {
+                if let Err(e) = register(app, info, trackers, vec![]).await {
+                    elogln!("cache: recovering {hx}: {e:?}");
+                }
+            }
+            None => {
+                take_out(&app.session, &app.store, id, Resume::Discard)
+                    .await
+                    .discard();
+            }
+        }
+    }
+    let entries: Vec<(String, TorrentEntry)> = app
+        .store
+        .index
+        .lock()
+        .unwrap()
+        .torrents
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    for (hx, e) in entries {
+        // A kept file the user deleted or moved: stop tracking it as kept, never re-fetch it behind their back.
+        let gone: Vec<usize> = e
+            .files
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| f.kept.is_some() && app.store.kept_path(f).is_none())
+            .map(|(i, _)| i)
+            .collect();
+        if !gone.is_empty() {
+            if let Some(t) = app.store.index.lock().unwrap().torrents.get_mut(&hx) {
+                for i in gone {
+                    t.files[i].kept = None;
+                    t.files[i].mode = Mode::Stream;
+                }
+            }
+            app.store.mark_dirty();
+        }
+        if wants_data(&e) {
+            let r = match taken.remove(&hx) {
+                Some(out) => out.load(app).await,
+                None => ensure_loaded(app, &hx, true, vec![]).await,
+            };
+            if let Err(err) = r {
+                elogln!("cache: reloading {hx}: {err:?}");
+            }
+        }
+    }
+    finish_unloaded(taken, &app.store.dirs.cache, &app.store.unloaded).await;
+    app.store.save();
+    checked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::test_support::*;
+
+    /// Source without comment lines or whitespace, as `kept_data_deletes` reads it.
+    fn squeeze(src: &str) -> String {
+        src.lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .flat_map(|l| l.chars())
+            .filter(|c| !c.is_whitespace())
+            .collect()
+    }
+
+    /// Where squeezed source calls `delete` with a literal `false` last (a method call or the
+    /// `Type::delete(..)` form, one line or wrapped by rustfmt with a trailing comma).
+    fn kept_data_deletes(code: &str) -> Vec<usize> {
+        let mut found = vec![];
+        for call in [concat!(".del", "ete("), concat!("::del", "ete(")] {
+            let mut at = 0;
+            while let Some(i) = code[at..].find(call) {
+                let start = at + i + call.len();
+                let mut depth = 1;
+                let mut end = code.len();
+                for (j, c) in code[start..].char_indices() {
+                    match c {
+                        '(' => depth += 1,
+                        ')' => depth -= 1,
+                        _ => {}
+                    }
+                    if depth == 0 {
+                        end = start + j;
+                        break;
+                    }
+                }
+                let args = &code[start..end];
+                if args.strip_suffix(',').unwrap_or(args).ends_with(",false") {
+                    found.push(at + i);
+                }
+                at = end;
+            }
+        }
+        found
+    }
+
+    /// `take_out` is the one place a torrent leaves the session with its data kept: anywhere
+    /// else, its verified pieces would be lost and its next load would hash every byte again.
+    /// Reads the sources, so that a new such call cannot be added unnoticed. Only a literal
+    /// `false` is seen: one passed as a variable, or through a helper, gets past it.
+    #[test]
+    fn only_take_out_takes_a_torrent_out_with_its_data() {
+        // the scanner itself: one line, wrapped by rustfmt, `Type::delete`; not `true`
+        let one = "s.del\x65te(TorrentIdOrHash::Hash(id), false).await";
+        let wrapped = "s\n    .del\x65te(\n        TorrentIdOrHash::Hash(id),\n        false,\n    )\n    .await";
+        let ufcs = "Session::del\x65te(&s, TorrentIdOrHash::Hash(id), false).await";
+        for f in [one, wrapped, ufcs] {
+            assert_eq!(kept_data_deletes(&squeeze(f)).len(), 1, "{f}");
+        }
+        let gone = "s.del\x65te(TorrentIdOrHash::Hash(id), true).await";
+        assert!(kept_data_deletes(&squeeze(gone)).is_empty());
+
+        for (file, code, _) in sources() {
+            let found = kept_data_deletes(&code);
+            if file != "store" {
+                assert!(found.is_empty(), "{file}");
+                continue;
+            }
+            // inside `take_out`: after its start, before the next item (`impl Removed`)
+            let from = code.find("asyncfntake_out(").unwrap();
+            let to = from + code[from..].find("implRemoved{").unwrap();
+            assert_eq!(found.len(), 1, "only in take_out");
+            assert!((from..to).contains(&found[0]), "only in take_out");
+        }
+    }
+
+    /// Every `.rs` file of `bridge/src`, squeezed: (file name, whole, without its tests). The files
+    /// of `src/store/` come as one, named `store`: a scan of it covers every file of the module.
+    fn sources() -> Vec<(String, String, String)> {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut out = Vec::new();
+        for f in std::fs::read_dir(&src).unwrap() {
+            let p = f.unwrap().path();
+            if p.extension() != Some(std::ffi::OsStr::new("rs")) {
+                continue;
+            }
+            let whole = squeeze(&std::fs::read_to_string(&p).unwrap());
+            let mut code = whole.clone();
+            if let Some(t) = code.find("#[cfg(test)]modtests{") {
+                code.truncate(t);
+            }
+            let name = p.file_name().unwrap().to_string_lossy().into_owned();
+            out.push((name, whole, code));
+        }
+        let mut files: Vec<PathBuf> = std::fs::read_dir(src.join("store"))
+            .unwrap()
+            .map(|f| f.unwrap().path())
+            .collect();
+        files.sort();
+        let (mut code, mut tests) = (String::new(), String::new());
+        for p in files {
+            let mut part = squeeze(&std::fs::read_to_string(&p).unwrap());
+            if let Some(t) = part.find("#[cfg(test)]modtests{") {
+                tests += &part.split_off(t);
+            }
+            code += &part;
+        }
+        // as one file was: all the code, then all the tests
+        out.push((String::from("store"), code.clone() + &tests, code));
+        assert!(out.iter().any(|(n, ..)| n == "store"));
+        out
+    }
+
+    /// The squeezed item that starts at `sig`, to its matching closing brace.
+    fn body_of<'a>(code: &'a str, sig: &str) -> &'a str {
+        let from = code.find(sig).unwrap_or_else(|| panic!("{sig} not found"));
+        let open = from + code[from..].find('{').unwrap();
+        let mut depth = 0;
+        for (i, c) in code[open..].char_indices() {
+            match c {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return &code[from..open + i + 1];
+                    }
+                }
+                _ => {}
+            }
+        }
+        panic!("{sig} has no end")
+    }
+
+    fn store_code() -> String {
+        sources()
+            .into_iter()
+            .find(|(n, ..)| n == "store")
+            .unwrap()
+            .2
+    }
+
+    #[test]
+    fn a_body_is_found_to_its_end() {
+        let code = squeeze("fn a(x: u8) -> u8 {\n if x { b(\"{x}\") } else { 0 }\n}\nfn c() {}");
+        assert_eq!(
+            body_of(&code, "fna("),
+            "fna(x:u8)->u8{ifx{b(\"{x}\")}else{0}}"
+        );
+        assert_eq!(body_of(&code, "fnc("), "fnc(){}");
+    }
+
+    /// librqbit's own restart (`unpause`) of a torrent in error deletes its resume file and checks
+    /// every piece: the bridge calls it in one place only, `apply_as`'s start of a paused handle
+    /// (`Run::Paused`, never an errored one), and never names it otherwise (a function pointer) nor
+    /// calls the API's own start, which unpauses too. Reads the sources, like the test above.
+    #[test]
+    fn only_a_paused_handle_is_unpaused() {
+        let name = "unp\x61use";
+        let api_start = "api_torrent_action_st\x61rt";
+        for (file, whole, code) in sources() {
+            assert!(!whole.contains(api_start), "{file}");
+            let found: Vec<usize> = code.match_indices(name).map(|(i, _)| i).collect();
+            if file != "store" {
+                assert!(found.is_empty(), "{file}");
+                continue;
+            }
+            assert_eq!(found.len(), 1, "named once, in apply_as");
+            let at = found[0];
+            assert!(
+                code[at..].starts_with("unp\x61use(&h)"),
+                "called, on the handle"
+            );
+            let body = body_of(&code, "asyncfnapply_as(");
+            let from = code.find("asyncfnapply_as(").unwrap();
+            assert!((from..from + body.len()).contains(&at), "in apply_as");
+            let arm = "ifp.run&&run==Run::Paused{ifletErr(e)=app.session.";
+            assert!(code[..at].ends_with(arm), "only in its Run::Paused arm");
+            assert!(!body_of(&code, "pubasyncfnrestart_errored(").contains(name));
+        }
+    }
+
+    /// S1, by the sources: `ops` is locked plainly only by the tasks of their own (the tick,
+    /// start-up, the start sweep, tracker upkeep); everything a request reaches takes it through
+    /// `ops_owned` and runs it `to_end`.
+    #[test]
+    fn requests_take_ops_only_through_the_helper() {
+        let allowed = [
+            "pubasyncfntick(",
+            "asyncfnrefresh_trackers(",
+            "pubasyncfnreconcile(",
+            "pubasyncfnsweep_parts_at_start(",
+        ];
+        for (file, _, code) in sources() {
+            if file == "main.rs" {
+                // the start sweep ends before the first tick can begin a keep move
+                let sweep = code.find("store::sweep_parts_at_start(app.clone()).await;");
+                let tick = code.find("tokio::spawn(store::housekeeping(");
+                assert!(sweep.unwrap() < tick.unwrap());
+            }
+            let plain: Vec<usize> = code.match_indices("ops.lock()").map(|(i, _)| i).collect();
+            let owned: Vec<usize> = code.match_indices("lock_owned()").map(|(i, _)| i).collect();
+            if file != "store" {
+                assert!(plain.is_empty() && owned.is_empty(), "{file}");
+                continue;
+            }
+            let within = |sig: &str, at: usize| {
+                let from = code.find(sig).unwrap();
+                (from..from + body_of(&code, sig).len()).contains(&at)
+            };
+            for at in plain {
+                assert!(
+                    allowed.iter().any(|s| within(s, at)),
+                    "a plain ops lock at {at}"
+                );
+            }
+            assert_eq!(owned.len(), 2);
+            assert!(within("asyncfnops_owned(", owned[0]));
+            assert!(within("asyncfnunder<", owned[1]));
+            assert!(body_of(&code, "pubasyncfnto_end").contains("tokio::spawn("));
+        }
+    }
+
+    /// A3, by the sources: the use sites of the bug 4 and 5 fixes go through the decisions the
+    /// tests above pin by behaviour (`info_usable`, `reload_when`, `start_after_reload`).
+    #[test]
+    fn the_fixed_decisions_are_the_ones_used() {
+        let code = store_code();
+        let ensure = body_of(&code, "pubasyncfnensure_loaded(");
+        assert!(
+            ensure.contains("info_usable(&info,id)"),
+            "ensure_loaded asks info_usable"
+        );
+        assert!(!ensure.contains("parse_info("), "and parses nothing itself");
+        let reload = body_of(&code, "pubasyncfnreload_refused(");
+        assert!(
+            reload.contains("reload_when(h,need,async{"),
+            "reload_refused: reload_when"
+        );
+        for no in [".or(", "unwrap_or", "Ok(h)", "Err(_)"] {
+            assert!(
+                !reload.contains(no),
+                "reload_refused falls back to nothing: {no}"
+            );
+        }
+        assert!(
+            reload.ends_with(".await}"),
+            "reload_when's answer is its answer"
+        );
+        let apply = body_of(&code, "asyncfnapply_as(");
+        let start = "letr=reload_refused(app,h.clone(),None).await;\
+                     if!start_after_reload(&h,&r,Arc::ptr_eq){return;}";
+        assert!(
+            apply.contains(start),
+            "apply goes on only by start_after_reload"
+        );
+        assert_eq!(apply.matches("reload_refused(").count(), 1);
+    }
+
+    #[test]
+    fn a_private_torrent_is_known_from_its_info_dict() {
+        let public = b"d6:lengthi1e4:name1:x12:piece lengthi16384e6:pieces20:aaaaaaaaaaaaaaaaaaaae";
+        let private =
+            b"d6:lengthi1e4:name1:x12:piece lengthi16384e6:pieces20:aaaaaaaaaaaaaaaaaaaa7:privatei1ee";
+        assert!(!parse_info(public).unwrap().private);
+        assert!(parse_info(private).unwrap().private);
+    }
+
+    #[test]
+    fn the_owners_answers_keep_the_original_apart_from_the_magnet() {
+        // POST /t and POST /t?trackers=1 answer `added_json`; GET /state (and the mode routes,
+        // which answer a torrent as in /state) build `magnet` and `original` the same way.
+        use crate::cache::leak;
+        let e = leak::entry();
+        let v = added_json(leak::HASH, &e);
+        leak::assert_public(v["magnet"].as_str().unwrap());
+        assert_eq!(v["magnet"], e.public_magnet(leak::HASH));
+        assert_eq!(v["original"], e.original_magnet(leak::HASH));
+        assert_eq!(v["announce"].as_array().unwrap().len(), e.trackers.len());
+    }
+
+    #[test]
+    fn a_request_counts_as_in_use_from_taking_the_handle_to_its_reader() {
+        let act = Arc::new(Activity::default());
+        assert!(!act.in_use());
+        let opening = Opening::new(&act);
+        assert!(act.in_use(), "has the handle, no reader yet");
+        // The order the stream route follows: the reader is registered, then Opening dropped.
+        act.readers.fetch_add(1, Ordering::SeqCst);
+        assert!(act.in_use());
+        drop(opening);
+        assert_eq!(act.opening.load(Ordering::SeqCst), 0);
+        assert!(act.in_use(), "the reader holds it now");
+        act.readers.fetch_sub(1, Ordering::SeqCst);
+        assert!(!act.in_use());
+        // The check runs while a request hands over: it read `opening` before the request
+        // registered its reader and dropped `Opening`. Read the other way round (the counts first,
+        // then `opening`) it would see neither and call the handle unused.
+        let opening = Opening::new(&act);
+        let handed = std::cell::Cell::new(Some(opening));
+        assert!(act.in_use_then(|| {
+            act.readers.fetch_add(1, Ordering::SeqCst);
+            drop(handed.take());
+        }));
+        assert_eq!(act.opening.load(Ordering::SeqCst), 0);
+        // ... and one started after it read `opening`: its reader is seen by the counts.
+        act.readers.fetch_sub(1, Ordering::SeqCst);
+        assert!(act.in_use_then(|| {
+            act.readers.fetch_add(1, Ordering::SeqCst);
+        }));
+        act.readers.fetch_sub(1, Ordering::SeqCst);
+        // A request that fails or is cancelled releases it too.
+        {
+            let _o = Opening::new(&act);
+        }
+        assert!(!act.in_use());
+    }
+
+    #[test]
+    fn a_requests_own_opening_does_not_keep_its_handle_from_a_reload() {
+        let d = std::env::temp_dir().join(format!("mote-store-besides-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let dirs = Dirs {
+            data: d.clone(),
+            cache: d.join("cache"),
+            keep: d.join("keep"),
+        };
+        let store = Store::new(dirs, false, 1000);
+        let id = Id20::from_str(H).unwrap();
+        assert!(!store.readers_besides(id, Some(0)));
+        let a0 = store.activity(id, 0);
+        let me = Opening::new(&a0);
+        assert!(
+            !store.readers_besides(id, Some(0)),
+            "only the asking request"
+        );
+        assert!(store.readers_besides(id, None), "someone else asks");
+        assert!(store.readers_besides(id, Some(1)));
+        let other = Opening::new(&a0);
+        assert!(
+            store.readers_besides(id, Some(0)),
+            "a second request of the same file"
+        );
+        drop(other);
+        a0.readers.fetch_add(1, Ordering::SeqCst);
+        assert!(store.readers_besides(id, Some(0)), "an open read of it");
+        a0.readers.fetch_sub(1, Ordering::SeqCst);
+        let a1 = store.activity(id, 1);
+        a1.peekers.fetch_add(1, Ordering::SeqCst);
+        assert!(store.readers_besides(id, Some(0)), "a peek of another file");
+        a1.peekers.fetch_sub(1, Ordering::SeqCst);
+        drop(me);
+        assert!(!store.readers_besides(id, None));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_resolve_does_not_register_behind_a_stop_all() {
+        assert!(may_register(true, false, false).is_ok());
+        assert!(may_register(false, false, false).is_ok());
+        // asked for by the user after the stop: allowed
+        assert!(may_register(false, true, false).is_ok());
+        // background work waits: the page asks again later
+        assert!(matches!(
+            may_register(true, true, false),
+            Err(Fail::Busy(_))
+        ));
+        assert!(matches!(may_register(true, true, true), Err(Fail::Busy(_))));
+        // stopped while in flight, whoever asked; also when resumed again since
+        assert!(matches!(
+            may_register(false, true, true),
+            Err(Fail::Conflict(_))
+        ));
+        assert!(may_register(true, false, true).is_err());
+    }
+
+    /// `add` relies on this tokio rule: a waiter made before a stop all hears it, polled or not.
+    #[tokio::test]
+    async fn a_stop_is_heard_from_the_moment_the_waiter_is_made() {
+        let n = tokio::sync::Notify::new();
+        n.notify_waiters();
+        let w = n.notified();
+        tokio::pin!(w);
+        assert!(!w.as_mut().enable(), "an earlier stop does not count");
+        let early = n.notified();
+        tokio::pin!(early);
+        n.notify_waiters();
+        assert!(early.as_mut().enable());
+        assert!(w.as_mut().enable());
+    }
+
+    /// B3: a play that waited for `ops` while a keep move ran reads the index again and finds the
+    /// file in the keep directory.
+    #[test]
+    fn a_file_kept_meanwhile_is_found_where_it_went() {
+        let d = std::env::temp_dir().join(format!("mote-keptnow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let store = test_store(&d);
+        let hx = crate::cache::leak::HASH;
+        store
+            .index
+            .lock()
+            .unwrap()
+            .torrents
+            .insert(hx.into(), crate::cache::leak::entry());
+        assert_eq!(store.kept_path_of(hx, 0), None, "in the cache");
+        std::fs::create_dir_all(d.join("keep")).unwrap();
+        std::fs::write(d.join("keep").join("f.mkv"), b"x").unwrap();
+        store
+            .index
+            .lock()
+            .unwrap()
+            .torrents
+            .get_mut(hx)
+            .unwrap()
+            .files[0]
+            .kept = Some("f.mkv".into());
+        assert_eq!(
+            store.kept_path_of(hx, 0),
+            Some(d.join("keep").join("f.mkv"))
+        );
+        assert_eq!(store.kept_path_of(hx, 1), None, "no such file");
+        assert_eq!(
+            store.kept_path_of("0000000000000000000000000000000000000001", 0),
+            None,
+            "no such torrent"
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}

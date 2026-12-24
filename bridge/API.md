@@ -1,7 +1,7 @@
 # Mote bridge HTTP API
 
 For whoever writes the page against the bridge. Everything here is what the code in
-`bridge/src/api.rs`, `bridge/src/store.rs`, `bridge/src/library.rs` and the plugin modules
+`bridge/src/api.rs`, `bridge/src/store/`, `bridge/src/library.rs` and the plugin modules
 (`netguard.rs`, `fetch.rs`, `ssdp.rs`, `tickets.rs`, `plugins.rs`) and other bridges
 (`share.rs`, `remotes.rs`) does today.
 
