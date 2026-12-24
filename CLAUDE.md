@@ -713,12 +713,12 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   at once (`concurrent_init_limit`, default 3); the bridge opens at most 24 reads through librqbit (players, renderers)
   plus 8 peeks, the next answered `503` `x-mote-status: busy` (the page says so for a player, and reads a peek later);
   a read waiting 10 minutes with no bytes for a file no lease names is ended. A session list librqbit cannot start from
-  is set aside alone (`session.json.unusable-<time>`), the `<hash>.bitv` bitfields stay; a moved cache directory keeps
-  each torrent's bitfield. Unit-tested: the options and the permit budget (a compile-time check), the slots and the 503,
+  is set aside alone (`session.json.unusable-<time>`), the `<hash>.bitv` bitfields stay; a moved cache directory is still
+  checked in full (its bitfields describe the old place, and a part-copied cache can pass a sample check). Unit-tested: the options and the permit budget (a compile-time check), the slots and the 503,
   the stall rules with paused time, the set-aside plan, and `start_with` in a temp dir with a fake start. Against a real
   librqbit session (Linux and macOS in CI only, never on Windows: the firewall): a torn `session.json` set aside and a
-  torrent added again resuming from its bitfield. Never run: a real bridge with a torn session list, a power cut, a
-  moved cache directory, 24 players at once, a real stuck read, starved piece writes before or after the change (the
+  torrent added again resuming from its bitfield. Never run: a real bridge with a torn session list, a power cut,
+  24 players at once, a real stuck read, starved piece writes before or after the change (the
   starvation itself was read from librqbit's code, never reproduced). A read with no lease (an older page, a renderer)
   ends after 10 minutes without data, even when its player is still waiting for peers; an abandoned read of a file a
   live lease names keeps its slot until that lease ends.

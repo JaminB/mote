@@ -1540,8 +1540,8 @@ reserved Windows names, trailing dots/spaces, length). An existing file is never
   `.session/session.json.unusable-<time>` and its piece bitfields are kept (see On disk; a `.session` that is not
   a directory is renamed `.session.unusable-<time>`). Nothing is deleted in either case.
 - A cache directory that moved since the last run (librqbit's restored torrents name the old place): each torrent
-  is loaded again from the new place with its piece bitfield kept (0.8.0). If the data moved with it, only a
-  sample is checked; if not, the sample fails at the first missing file and librqbit checks it in full.
+  is loaded again from the new place and checked in full. Its bitfield is not carried over: it describes the old
+  place, and a copy cut off part way could pass librqbit's sample check.
 - The library mirror: every document, its `rev`, and the library `rev`. It is written at most
   every 2 s while it changes and once more on a clean exit (Ctrl+C, closing the console,
   SIGTERM); a hard kill can lose the last 2 s of changes, which the page still holds and pushes

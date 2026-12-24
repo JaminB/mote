@@ -667,37 +667,40 @@ async fn serve(
         return err(StatusCode::NOT_FOUND, "no such file");
     };
     let fname = f.path.rsplit('/').next().unwrap_or("").to_string();
+    if how == Reader::Peek {
+        if let Some(f) = store::peek_refused(&app, id, &entry, idx) {
+            // While a stream plays, all is stopped or the file is paused, a peek reads only what is on disk.
+            return f.into_response();
+        }
+    }
+    // Each librqbit stream holds one of its blocking permits for its whole life: the bridge
+    // refuses one over its own cap rather than let reads take every permit (`streams.rs`). A
+    // kept file is read from the keep directory and takes none. Refused before `touch`, so a
+    // refused read leaves no trace that could start the torrent.
+    let slot = match crate::streams::admit(
+        app.store.kept_path(f).is_some(),
+        how == Reader::Peek,
+        &app.stream_slots,
+        &app.peek_slots,
+    ) {
+        Ok(s) => s,
+        Err(why) => return busy(&why),
+    };
     if how != Reader::Peek {
         app.store.touch(&hx);
-    } else if let Some(f) = store::peek_refused(&app, id, &entry, idx) {
-        // While a stream plays, all is stopped or the file is paused, a peek reads only what is on disk.
-        return f.into_response();
     }
     let act = app.store.activity(id, idx);
     // Held until the reader is registered (or this request ends): a tracker refresh must not
     // take away the handle this request is about to read from.
     let opening = store::Opening::new(&act);
 
-    // A kept file is served straight from the keep directory: no torrent, no peers, no slot.
-    let mut slot = None;
+    // A kept file is served straight from the keep directory: no torrent, no peers.
     let (reader, len): (Box<dyn ReadSeek>, u64) = if let Some(p) = app.store.kept_path(f) {
         match tokio::fs::File::open(&p).await {
             Ok(fh) => (Box::new(fh), f.length),
             Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e),
         }
     } else {
-        // Each librqbit stream holds one of its blocking permits for its whole life: the bridge
-        // refuses one over its own cap rather than let reads take every permit (`streams.rs`).
-        let peek = how == Reader::Peek;
-        let slots = if peek {
-            &app.peek_slots
-        } else {
-            &app.stream_slots
-        };
-        slot = match crate::streams::take(slots, peek) {
-            Ok(p) => Some(p),
-            Err(why) => return busy(&why),
-        };
         // Trackers this run has not checked are checked first, outside `ops` (3 s at most).
         store::prepare_load(&app, &hx).await;
         let handle = {

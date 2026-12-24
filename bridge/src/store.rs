@@ -618,12 +618,6 @@ fn resume_path(cache: &Path, hx: &str) -> PathBuf {
     cache.join(crate::SESSION_DIR).join(format!("{hx}.bitv"))
 }
 
-/// A loaded torrent's resume data: what librqbit holds (`resume_data`), else, while it is still
-/// checking a restored bitfield, the file it loaded it from.
-fn saved_resume(dump: Option<Vec<u8>>, cache: &Path, hx: &str) -> Option<Vec<u8>> {
-    dump.or_else(|| std::fs::read(resume_path(cache, hx)).ok())
-}
-
 /// Give a torrent that is not loaded its resume file back, whole or not at all.
 fn put_resume(cache: &Path, hx: &str, data: &[u8]) -> std::io::Result<()> {
     let to = resume_path(cache, hx);
@@ -2416,17 +2410,11 @@ pub async fn reconcile(app: &App) -> Recheck {
         let id = h.info_hash();
         let hx = hex(id);
         if h.output_folder() != app.store.torrent_dir(&hx) {
-            // The cache directory changed since last run: reload from the new place. Its piece
-            // bitfield is kept (taking the handle out deletes it): when the data moved with the
-            // cache, librqbit's sample check passes and nothing is hashed again; when it did not,
-            // the sample fails at the first missing file and librqbit checks it in full, as before.
-            let kept = saved_resume(resume_data(&app.session, id), &app.store.dirs.cache, &hx);
+            // The cache directory changed since last run: reload from the new place, checked in
+            // full. Its bitfield describes the old place; a copy cut off part way can still pass
+            // librqbit's sample check (one piece per file, a few more by chance), and a piece
+            // marked had is then served unchecked. A moved cache is rare; a wrong byte is not worth it.
             let _ = app.session.delete(TorrentIdOrHash::Hash(id), false).await;
-            if let Some(d) = kept {
-                if let Err(e) = put_resume(&app.store.dirs.cache, &hx, &d) {
-                    elogln!("cache: resume data of {hx}: {e}");
-                }
-            }
             continue;
         }
         if let Some(e) = app.store.entry(&hx) {
@@ -2909,22 +2897,6 @@ mod tests {
         assert_eq!(std::fs::read(resume_path(&d, H)).unwrap(), [0xf0, 0x00]);
         let n = std::fs::read_dir(d.join(crate::SESSION_DIR)).unwrap();
         assert_eq!(n.count(), 1, "no temporary file left");
-        let _ = std::fs::remove_dir_all(&d);
-    }
-
-    #[test]
-    fn a_handle_still_checking_gives_the_bitfield_it_was_restored_from() {
-        let d = std::env::temp_dir().join(format!("mote-saved-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        assert_eq!(saved_resume(None, &d, H), None, "none anywhere");
-        std::fs::create_dir_all(d.join(crate::SESSION_DIR)).unwrap();
-        put_resume(&d, H, &[0xc0]).unwrap();
-        assert_eq!(saved_resume(None, &d, H), Some(vec![0xc0]), "from its file");
-        assert_eq!(
-            saved_resume(Some(vec![0xe0]), &d, H),
-            Some(vec![0xe0]),
-            "what librqbit holds wins"
-        );
         let _ = std::fs::remove_dir_all(&d);
     }
 

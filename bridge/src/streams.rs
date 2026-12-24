@@ -42,6 +42,20 @@ pub fn take(slots: &Arc<Semaphore>, peek: bool) -> Result<OwnedSemaphorePermit, 
     })
 }
 
+/// The slot a read takes before anything else is done for it: none for a kept file (read from the
+/// keep directory, not through librqbit), a peek's from `peeks`, any other's from `players`.
+pub fn admit(
+    kept: bool,
+    peek: bool,
+    players: &Arc<Semaphore>,
+    peeks: &Arc<Semaphore>,
+) -> Result<Option<OwnedSemaphorePermit>, String> {
+    if kept {
+        return Ok(None);
+    }
+    take(if peek { peeks } else { players }, peek).map(Some)
+}
+
 /// A read that gives its slot back when it ends, and ends itself when it waited `limit` with no
 /// bytes while `watched` says no lease names its file.
 ///
@@ -127,6 +141,22 @@ mod tests {
         // A read that ends gives its slot back.
         drop(held);
         assert!(take(&players, false).is_ok());
+    }
+
+    #[test]
+    fn a_kept_file_takes_no_slot_and_a_peek_takes_its_own() {
+        let players = Arc::new(Semaphore::new(0));
+        let peeks = Arc::new(Semaphore::new(1));
+        assert!(admit(true, false, &players, &peeks).unwrap().is_none());
+        assert!(admit(true, true, &players, &peeks).unwrap().is_none());
+        assert!(admit(false, false, &players, &peeks)
+            .unwrap_err()
+            .contains("streams"));
+        let p = admit(false, true, &players, &peeks).unwrap();
+        assert!(p.is_some() && peeks.available_permits() == 0);
+        assert!(admit(false, true, &players, &peeks)
+            .unwrap_err()
+            .contains("peek reads"));
     }
 
     #[tokio::test]
