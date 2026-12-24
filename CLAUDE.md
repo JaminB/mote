@@ -910,10 +910,11 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   repeat is reported only when a later line arrives. A full queue (1024 lines) drops lines and says how many.
   The bridge's own lines: the same text at most 5 times a minute, 2000 lines a minute in all (a start-up line per
   torrent fits); librqbit's: at most 10 a minute from one place in its code and 120 in all, counted apart, so a swarm
-  cannot crowd out the bridge's lines. A rotation that fails (another program holds a file) empties `bridge.log` in
-  place instead; if even that fails nothing is written for a minute, then it is tried again (the cap always holds).
+  cannot crowd out the bridge's lines; its data-check lines (a line or two per torrent) by text instead, 1000 a minute,
+  apart again. A rotation that fails (another program holds a file) empties `bridge.log` in place instead and says so
+  as its first line; if even that fails nothing is written for a minute, then it is tried again (the cap always holds).
   Every secret the bridge makes is hex, which is what `redact` relies on (32 hex digits or more, glued to letters
-  too; 40 only standing alone, an info-hash): a secret in another format must extend `redact`. Not caught: a passkey
+  too; 40 only standing alone or written `0x…`, an info-hash): a secret in another format must extend `redact`. Not caught: a passkey
   in a tracker written without its scheme, or in a `Debug`-printed `Url`.
 * In-page WebTorrent needs a secure context; on plain http (e.g. a phone on the LAN) only the
   bridge works, and Fix audio is unavailable. The service worker needs one too, so there the page is not

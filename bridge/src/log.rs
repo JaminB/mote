@@ -47,6 +47,9 @@ pub const PER_SITE: u32 = 10;
 /// hostile swarm cannot hide them.
 pub const LIB_BUDGET: u32 = 120;
 pub const WINDOW: u64 = 60;
+/// librqbit's data-check lines (one or two per torrent, which a start-up with a big library has
+/// hundreds of) at most this often per window, counted by text, apart from its other lines.
+pub const CHECK_BUDGET: u32 = 1000;
 /// Longest key a limiter counts by (a longer one is cut).
 const KEY_MAX: usize = 256;
 /// librqbit's module that checks a torrent's data ("Doing initial checksum validation", "Initial
@@ -290,18 +293,33 @@ fn writer(
             if file.is_none() {
                 reopen(&mut file, &mut len);
             }
-            if rotate_needed(len + l.len() as u64, CAP) && len > 0 {
+            // what goes before the line counts toward the cap too
+            let mut pre = String::new();
+            if skipped > 0 {
+                pre = format_line(
+                    now_ms(),
+                    Level::Warn,
+                    &format!("log: {skipped} lines not written (the file could not be rotated or opened)"),
+                );
+            }
+            if rotate_needed(len + (pre.len() + l.len()) as u64, CAP) && len > 0 {
                 file = None; // closed before the rename (Windows)
                 if let Err(e) = rotate(&path) {
-                    failed(e);
-                    // could not be moved aside (another program holds it, or bridge.log.1): start
-                    // it afresh in place, never past the cap and never by deleting it
+                    // could not be moved aside (another program holds bridge.log or bridge.log.1):
+                    // start it afresh in place, never past the cap and never by deleting it, and
+                    // say so as its first line
                     if let Err(e) = truncate(&path) {
                         failed(e);
                         blocked = Some(std::time::Instant::now() + Duration::from_secs(WINDOW));
                         skipped += 1;
                         continue;
                     }
+                    let note = format_line(
+                        now_ms(),
+                        Level::Warn,
+                        &format!("log: could not rotate ({e}); emptied in place"),
+                    );
+                    pre = note + &pre;
                 }
                 reopen(&mut file, &mut len);
             }
@@ -309,19 +327,12 @@ fn writer(
                 skipped += 1;
                 continue;
             };
-            if skipped > 0 {
-                let n = format_line(
-                    now_ms(),
-                    Level::Warn,
-                    &format!("log: {skipped} lines not written (the file could not be rotated or opened)"),
-                );
-                if f.write_all(n.as_bytes()).is_ok() {
-                    len += n.len() as u64;
+            let whole = pre + l;
+            match f.write_all(whole.as_bytes()) {
+                Ok(()) => {
+                    len += whole.len() as u64;
                     skipped = 0;
                 }
-            }
-            match f.write_all(l.as_bytes()) {
-                Ok(()) => len += l.len() as u64,
                 Err(e) => {
                     failed(e);
                     file = None;
@@ -578,7 +589,9 @@ fn hex_runs(text: &str) -> String {
                 .find(|&k| !b[k].is_ascii_hexdigit())
                 .unwrap_or(b.len());
             let n = j - i;
-            if n >= 32 && !(n == 40 && i == 0 && j == b.len()) {
+            // an info-hash stands alone (or is written as a number, 0x…)
+            let alone = j == b.len() && (i == 0 || (i == 2 && word.starts_with("0x")));
+            if n >= 32 && !(n == 40 && alone) {
                 out.push_str(HIDDEN);
             } else {
                 out.push_str(&word[i..j]);
@@ -602,7 +615,7 @@ fn hex_runs(text: &str) -> String {
 /// Keeps a line that repeats from filling the file. Windows are fixed, from the first line in
 /// one. The bridge's own lines: the same text at most `REPEATS` times, all at most `BUDGET`.
 /// librqbit's: at most `PER_SITE` from one place in its code, all at most `LIB_BUDGET`, apart from
-/// the bridge's. What was held back is said at the first line of a later window.
+/// the bridge's; its data-check module's (`CHECK_TARGET`) by text, under `CHECK_BUDGET`. What was held back is said at the first line of a later window.
 pub struct Limiter {
     start: u64,
     window: Option<Window>,
@@ -616,6 +629,9 @@ struct Window {
     own_over: u64,
     lib: u32,
     lib_over: u64,
+    checks: HashMap<String, (u32, u64)>,
+    check: u32,
+    check_over: u64,
 }
 
 /// Distinct keys counted per window and kind; more are counted only against the budget.
@@ -662,6 +678,9 @@ impl Window {
         for (k, h) in held(self.texts) {
             notes.push(format!("… repeated {h} more times: {}", cut(&k, 200)));
         }
+        for (k, h) in held(self.checks) {
+            notes.push(format!("… repeated {h} more times: {}", cut(&k, 200)));
+        }
         for (k, h) in held(self.sites) {
             notes.push(format!("… {h} more lines from {}", cut(&k, 200)));
         }
@@ -669,6 +688,12 @@ impl Window {
             notes.push(format!(
                 "… {} lines not written (more than {BUDGET} a minute)",
                 self.own_over
+            ));
+        }
+        if self.check_over > 0 {
+            notes.push(format!(
+                "… {} librqbit data-check lines not written (more than {CHECK_BUDGET} a minute)",
+                self.check_over
             ));
         }
         if self.lib_over > 0 {
@@ -708,6 +733,18 @@ impl Limiter {
                 count(&mut w.texts, text, REPEATS) && {
                     w.own += 1;
                     true
+                }
+            }
+            // a line per torrent: counted by what it says, or a start-up would keep only a few
+            Origin::Lib(site) if site.starts_with(CHECK_TARGET) => {
+                if w.check >= CHECK_BUDGET {
+                    w.check_over += 1;
+                    false
+                } else {
+                    count(&mut w.checks, text, REPEATS) && {
+                        w.check += 1;
+                        true
+                    }
                 }
             }
             Origin::Lib(_) if w.lib >= LIB_BUDGET => {
@@ -1295,7 +1332,13 @@ mod tests {
         let now = std::fs::read_to_string(&p).unwrap();
         let older = std::fs::read(d.join(OLD)).unwrap();
         let _ = std::fs::remove_dir_all(&d);
-        assert_eq!(now, "newest line\n");
+        let lines: Vec<&str> = now.lines().collect();
+        assert_eq!(lines.len(), 2, "{now}");
+        assert!(
+            lines[0].contains("WARN log: could not rotate (")
+                && lines[0].ends_with("); emptied in place")
+        );
+        assert_eq!(lines[1], "newest line");
         assert_eq!(older, b"older");
     }
 
@@ -1368,5 +1411,44 @@ mod tests {
             }
             let _ = redact(&s);
         }
+    }
+
+    #[test]
+    fn every_torrents_data_check_line_is_kept() {
+        let mut l = Limiter::new();
+        let site = "librqbit::torrent_state::initializing src/torrent_state/initializing.rs:252";
+        for i in 0..400 {
+            let t = format!("{CHECK_TARGET}: Initial check results: have 1 MiB torrent={i}");
+            assert!(l.admit(&t, Origin::Lib(site), 100).0, "torrent {i}");
+        }
+        // still counted by text: one torrent's line repeating is held back
+        let same = format!(
+            "{CHECK_TARGET}: Doing initial checksum validation, this might take a while..."
+        );
+        let kept = (0..20)
+            .filter(|_| l.admit(&same, Origin::Lib(site), 100).0)
+            .count();
+        assert_eq!(kept, REPEATS as usize);
+        // and they never use up the budget of librqbit's other lines or the bridge's
+        assert!(
+            l.admit("w", Origin::Lib("librqbit::session src/session.rs:1"), 100)
+                .0
+        );
+        assert!(l.admit("cache: x", Origin::Bridge, 101).0);
+        // a flood of them has a budget of its own
+        let n = (0..CHECK_BUDGET * 2)
+            .filter(|i| {
+                l.admit(&format!("{CHECK_TARGET}: x {i}"), Origin::Lib(site), 102)
+                    .0
+            })
+            .count();
+        assert_eq!(n as u32, CHECK_BUDGET - 400 - REPEATS);
+    }
+
+    #[test]
+    fn a_40_hex_number_written_0x_is_kept() {
+        assert_eq!(redact(&format!("0x{HASH}")), format!("0x{HASH}"));
+        assert_eq!(redact(&format!("0x{TOKEN}")), "0x[redacted]");
+        assert_eq!(redact(&format!("ax{HASH}")), "ax[redacted]");
     }
 }

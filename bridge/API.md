@@ -1488,9 +1488,10 @@ one (a restart from the page starts the program it ran from, which may be anothe
                                hashes stay), and URLs only in their shareable form (a tracker's passkey path, query
                                or credentials become /[redacted]). The bridge's own lines: the same line at most
                                5 times a minute, 2000 a minute in all; librqbit's: 10 a minute from one place in
-                               its code, 120 in all ("… repeated K more times"). A file that cannot be rotated is
-                               emptied in place. None in a temporary run (--no-cache, or another bridge holds the
-                               data directory)
+                               its code, 120 in all, and its data-check lines by text, 1000 a minute ("… repeated
+                               K more times"). A file that cannot be rotated is emptied in place, which its first
+                               line says. None in a temporary run (--no-cache, or another bridge holds the data
+                               directory)
 <data>/bridge.log.1            the previous bridge.log
 <install dir>/mote-bridge[.exe]          the installed program (release builds; see Install above)
 <install dir>/mote-bridge.lock           empty; held during an install or a swap
