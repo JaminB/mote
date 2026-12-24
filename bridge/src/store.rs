@@ -3426,8 +3426,16 @@ mod tests {
         let bitv = resume_path(&d, &hex(id));
         let loaded = || async { Ok::<_, ()>(load().await) };
 
+        // What `remove_from_session` did, every take-out does: the fallback entry goes, and the
+        // bytes fetched so far are carried over (a paused handle adds none; never counted twice).
+        store.fetched_base.lock().unwrap().insert(id, 7);
+        store.fallback.lock().unwrap().insert(hex(id), vec![]);
+        let base = |store: &Store| store.fetched_base.lock().unwrap().get(&id).copied();
+
         // Discard, discarded: out of the session, and nothing left to resume from
         let out = take_out(&session, &store, id, Resume::Discard).await;
+        assert_eq!(base(&store), Some(7), "fetched bytes kept");
+        assert!(!store.fallback.lock().unwrap().contains_key(&hex(id)));
         assert!(!bitv.exists(), "librqbit deletes it with the handle");
         assert_eq!(resume_data(&session, id), None, "not loaded");
         out.discard();
@@ -3469,6 +3477,15 @@ mod tests {
         let out = take_out(&session, &store, id, Resume::Discard).await;
         out.load_by(&d, loaded()).await.unwrap();
         assert_eq!(resume_data(&session, id), Some(vec![0xf0]), "hashed again");
+        assert_eq!(
+            store.fetched(&session.get(hash).unwrap()),
+            7,
+            "loaded again"
+        );
+        take_out(&session, &store, id, Resume::Discard)
+            .await
+            .discard();
+        assert_eq!(base(&store), Some(7), "not counted twice");
         let _ = std::fs::remove_dir_all(&d);
     }
 }
