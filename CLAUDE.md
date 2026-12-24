@@ -321,6 +321,10 @@ plugins/        reference plugins (listed in mote-plugins.json), each with test/
 mote-plugins.json  makes this repository a plugin repository
 bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is the HTTP contract
                 api.rs routes + guard, store.rs cache runtime, cache.rs / paths.rs pure decisions (tested),
+                store.rs `Run` (a loaded torrent's state, `run_of`; every state decision asks it, tested as a table)
+                and `take_out` -> `Removed` (the only way a torrent leaves librqbit's session with its data kept:
+                `load`, `park` or `discard` say what becomes of its verified pieces; a test reads the sources for
+                any other `delete(_, false)`)
                 library.rs the page's library mirror: merge, limits, library.json (tested)
                 netguard.rs fetch rules: addresses, ports, headers, redirects (tested); fetch.rs runs them
                 (tested in process against 127.0.0.1 through a cfg(test)-only scope)
@@ -384,7 +388,8 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
   `Viewers` / `parse` / `file_active` in `viewers.rs`, `Gate::check` in `api.rs`, `wanted` / `next_hold` / `Pressure` / `row` / `snapshot` in `downloads.rs`, `decide` / `target` / `run_value` / `plist` /
   `desktop_entry` / `swap_with` in `install.rs`, `verify` / `parse_manifest` / `unpack` in `update.rs`, `parse` in `pairing.rs`, `format_line` / `rotate_needed` /
   `redact` / `Limiter` / `panic_text` / `Tap` in `log.rs`, `take` / `Guarded` in `streams.rs`, `session_options` / `set_aside_plan` /
-  `start_with` in `main.rs`) and unit-test those. Print with `logln!` / `elogln!`, never
+  `start_with` in `main.rs`, `Run` in `store.rs`) and unit-test those. Take a torrent out of the session with its data
+  kept only through `take_out` (never `session.delete(_, false)`). Print with `logln!` / `elogln!`, never
   `println!` / `eprintln!`, so a bridge started at login (no console) still leaves its lines in `bridge.log`.
   Signature tests use keys made in the test or the openssl fixture in `bridge/testdata/`; never a real key. Build zip fixtures in the test
   (`plugins::testzip`). Fetch tests run against an in-process `127.0.0.1` server; tests never bind `0.0.0.0` and
@@ -717,7 +722,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   checked in full (its bitfields describe the old place, and a part-copied cache can pass a sample check). Unit-tested: the options and the permit budget (a compile-time check), the slots and the 503,
   the stall rules with paused time, the set-aside plan, and `start_with` in a temp dir with a fake start. Against a real
   librqbit session (Linux and macOS in CI only, never on Windows: the firewall): a torn `session.json` set aside and a
-  torrent added again resuming from its bitfield. Never run: a real bridge with a torn session list, a power cut,
+  torrent added again resuming from its bitfield; `take_out` with each `Resume` and each finisher (a load resuming from
+  the kept pieces, a park then a later load resuming, a failed load and a discard leaving no `.bitv`). Never run: a real bridge with a torn session list, a power cut,
   24 players at once, a real stuck read, starved piece writes before or after the change (the
   starvation itself was read from librqbit's code, never reproduced). A read with no lease (an older page, a renderer)
   ends after 10 minutes without data, even when its player is still waiting for peers; an abandoned read of a file a
@@ -888,10 +894,10 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   resolves is tried again (15 s doubling to 5 min), and while names stay silent or refused for a private answer every
   stored tracker is checked every 30 min (`Seen::recheck_due`). A loaded handle is loaded again only for a real reason
   (`trackers::reload_need`, 0.7.4): a tracker this run refused, or a usable one it lacks; never because a name was silent
-  or unchecked in this run, since loading again deletes librqbit's piece bitfield (`load_again` puts it back; without it every piece is hashed) (a
+  or unchecked in this run, since loading again deletes librqbit's piece bitfield (`Removed::load` puts it back; without it every piece is hashed) (a
   0.7.3 start that was slow on one name did that to every torrent for about 2 minutes, and plays waited behind it). At
   start-up only a running handle with a refused tracker is (`reload_at_start`; one still checking its data after a hard
-  kill counts as running, `restored_runs`); a paused one is just before it next starts
+  kill counts as running, `Run::runs`); a paused one is just before it next starts
   (`reload_refused`, a stream's too; only with no open reader but the asking request, `readers_besides`; an errored one
   is loaded again instead of started), and `tracker_upkeep` reloads paused, unread ones at most 4 a pass
   (`pick_reloads`), a running one when it is next paused. The decisions are unit-tested only; a real start-up with a slow
