@@ -157,6 +157,8 @@ struct Runtime {
     /// set at start-up, so a start reloads nothing for them. Set after the first pause's wake
     /// decision, so that pause wakes nothing for them alone; a later pause in this run may.
     ran: bool,
+    /// When `recount` last loaded it again (ms on `app.clock`), for `cache::counter_reload_due`.
+    recounted: Option<u64>,
 }
 
 /// How much of a torrent is gone, for `Store::forget_runtime`.
@@ -1657,6 +1659,7 @@ pub async fn tick(app: &App) {
     *app.store.tick_pick.lock().unwrap() = None;
     app.store.sweep_prerolls(&app.session);
     unstick(app, &ids).await;
+    recount(app, &ids).await;
     load_unloaded(app).await;
     if app.store.persistent {
         let alive = page_alive(app);
@@ -1717,6 +1720,85 @@ async fn unstick(app: &App, ids: &[Id20]) {
             if requeue(&app.session, &h, k.file).await {
                 logln!("{}", crate::stuck::line(&k));
             }
+        }
+    }
+}
+
+/// librqbit's own per-file counter (`TorrentStats::file_progress`): the one place the bridge reads
+/// it, and only to see whether it ran ahead of the bitfield (`recount`). It can count a piece
+/// twice, so nothing else may take it for a file's bytes (`file_bytes` does that).
+fn file_counter(h: &ManagedTorrent) -> Vec<u64> {
+    h.stats().file_progress
+}
+
+/// A live torrent nobody reads whose librqbit counter ran ahead of its bitfield for a file it
+/// fetches (`cache::counter_reload_due`): librqbit hands out none of that file's missing pieces
+/// again, and only a load counts its files afresh, so it is loaded again with its pieces kept, at
+/// most once in `COUNTER_RELOAD_MS`. Run by `tick` under `ops`, after the kick.
+async fn recount(app: &App, ids: &[Id20]) {
+    use crate::cache::{counter_reload_due, Counted};
+    let t = u64::try_from(app.clock.elapsed().as_millis()).unwrap_or(u64::MAX);
+    for &id in ids {
+        let Some(h) = app.session.get(TorrentIdOrHash::Hash(id)) else {
+            continue;
+        };
+        if run_of(&h) != Run::Live {
+            continue;
+        }
+        let (counter, have) = (file_counter(&h), file_bytes(&app.session, &h));
+        let Ok(lens) =
+            h.with_metadata(|m| m.file_infos.iter().map(|fi| fi.len).collect::<Vec<_>>())
+        else {
+            continue;
+        };
+        let only = h.only_files();
+        let e = app.store.entry(&hex(id));
+        let held = |f: usize| e.as_ref().and_then(|e| e.files.get(f)).map(|x| x.held);
+        let files: Vec<Counted> = lens
+            .iter()
+            .enumerate()
+            .filter_map(|(f, &len)| {
+                Some(Counted {
+                    counter: *counter.get(f)?,
+                    have: *have.get(f)?,
+                    len,
+                    selected: crate::stuck::selected(only.as_deref(), held(f), f),
+                })
+            })
+            .collect();
+        let last = app
+            .store
+            .runtime
+            .lock()
+            .unwrap()
+            .get(&id)
+            .and_then(|r| r.recounted);
+        if !counter_reload_due(&files, app.store.any_readers(id), last, t) || !app.store.info_ok(id)
+        {
+            continue;
+        }
+        app.store
+            .runtime
+            .lock()
+            .unwrap()
+            .entry(id)
+            .or_default()
+            .recounted = Some(t);
+        let ahead: Vec<&Counted> = files
+            .iter()
+            .filter(|f| f.selected && crate::cache::counter_ran_ahead(f.counter, f.have, f.len))
+            .collect();
+        let (c, v, l) = ahead.iter().fold((0, 0, 0), |(c, v, l), f| {
+            (c + f.counter, v + f.have, l + f.len)
+        });
+        logln!(
+            "Counter: {} file(s) counted {c} bytes of {l} with {v} verified; loading the torrent again",
+            ahead.len()
+        );
+        drop(h);
+        let out = take_out(&app.session, &app.store, id, Resume::Keep).await;
+        if let Err(err) = out.load(app).await {
+            elogln!("cache: loading again after the counter: {}", err.logged());
         }
     }
 }
@@ -2548,17 +2630,44 @@ mod tests {
     /// A file's progress comes from librqbit's piece bitfield only (`file_bytes`): its own
     /// `file_progress` counted a piece twice in a real swarm, the file passed for complete with the
     /// piece a player waited on missing, and `apply_as` deselected it and paused the torrent, so the
-    /// read waited for ever. No code of the bridge reads it, the page's `/events` included.
+    /// read waited for ever. No code of the bridge takes it for a file's bytes, the page's `/events`
+    /// included: the name appears once, in `file_counter`, whose only caller is `recount`, which
+    /// compares it with the bitfield and loads the torrent again when it ran ahead.
     #[test]
     fn progress_is_read_from_the_bitfield_only() {
         let all = sources();
         for (name, _, code) in &all {
-            assert!(
-                !code.contains(".file_progress"),
-                "{name} reads file_progress"
+            let n = code.matches("file_progress").count();
+            assert_eq!(
+                n,
+                usize::from(name == "store"),
+                "{name} names file_progress"
             );
         }
         let store = &all.iter().find(|(n, ..)| n == "store").unwrap().2;
+        let fc = body_of(store, "fnfile_counter(");
+        assert!(fc.contains("h.stats().file_progress"), "{fc}");
+        assert_eq!(
+            store.matches("file_counter(").count(),
+            2,
+            "defined, called once"
+        );
+        let rc = body_of(store, "asyncfnrecount(");
+        for want in [
+            "file_counter(&h)",
+            "file_bytes(&app.session,&h)",
+            "run_of(&h)!=Run::Live",
+            "crate::stuck::selected(only.as_deref(),held(f),f)",
+            "counter_reload_due(&files,app.store.any_readers(id),last,t)",
+            "app.store.info_ok(id)",
+            ".recounted=Some(t);",
+            "take_out(&app.session,&app.store,id,Resume::Keep).await;",
+            "out.load(app).await",
+        ] {
+            assert!(rc.contains(want), "{want}");
+        }
+        let tick = body_of(store, "pubasyncfntick(");
+        assert!(tick.contains("unstick(app,&ids).await;recount(app,&ids).await;"));
         let fb = body_of(store, "pubfnfile_bytes(");
         assert!(fb.contains("resume_data(session,h.info_hash())"), "{fb}");
         assert!(fb.contains("crate::cache::file_have("), "{fb}");
@@ -2669,7 +2778,8 @@ mod tests {
 
     /// Against a real librqbit session (Linux in CI only, as the others): asking again for a file's
     /// pieces leaves the torrent running with the same files selected and the same progress, and a
-    /// file not selected is left alone.
+    /// file not selected is left alone. And `file_bytes` (the bitfield) agrees with librqbit's own
+    /// counter where it counts right, with files that share their boundary pieces.
     #[cfg(not(windows))]
     #[tokio::test(flavor = "multi_thread")]
     async fn asking_again_leaves_a_live_torrent_as_it_was() {
@@ -2677,9 +2787,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         const PIECE: usize = 16384;
-        let a: Vec<u8> = (0..3 * PIECE).map(|i| (i % 251) as u8).collect();
+        // 9 pieces: a ends 100 bytes into piece 2 short of its end, c starts 100 bytes before
+        // piece 7, so each shares a boundary piece with b
+        let a: Vec<u8> = (0..3 * PIECE - 100).map(|i| (i % 251) as u8).collect();
         let b: Vec<u8> = (0..4 * PIECE).map(|i| (i % 241) as u8).collect();
-        let c: Vec<u8> = (0..2 * PIECE).map(|i| (i % 239) as u8).collect();
+        let c: Vec<u8> = (0..2 * PIECE + 100).map(|i| (i % 239) as u8).collect();
         let info = test_torrent(&d, &[("a.mkv", a), ("b.mkv", b), ("c.mkv", c)]);
         // the second file was never fetched: its pieces are missing
         std::fs::remove_file(d.join("b.mkv")).unwrap();
@@ -2695,6 +2807,7 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
         let before = h.stats().file_progress;
+        assert_eq!(file_bytes(&session, &h), before);
         let sorted = |h: &Handle| {
             let mut v = h.only_files().unwrap();
             v.sort();
@@ -2706,8 +2819,9 @@ mod tests {
             assert_eq!(h.stats().file_progress, before, "{idx}");
             assert_eq!(run_of(&h), Run::Live, "{idx}");
         }
-        assert_eq!(before[0], 3 * PIECE as u64);
-        assert_eq!(before[1], 0);
+        // the shared pieces 2 and 6 hold bytes of b, which is missing: neither is verified
+        assert_eq!(before, vec![2 * PIECE as u64, 0, 2 * PIECE as u64]);
+        assert_eq!(file_bytes(&session, &h), before);
         session.stop().await;
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -2989,6 +3103,13 @@ mod tests {
             store.set_fetched_base(other, 3);
             store.note_ran(id);
             store.note_ran(other);
+            store
+                .runtime
+                .lock()
+                .unwrap()
+                .get_mut(&id)
+                .unwrap()
+                .recounted = Some(5);
             let mut r = store.retry.lock().unwrap();
             for k in [H.to_string(), format!("{H}/0"), load_key(H)] {
                 r.record(&k, t0);
@@ -3024,6 +3145,7 @@ mod tests {
                 fetched_base: 7,
                 said_no_info: false,
                 ran: false,
+                recounted: Some(5),
             }),
             "the info dict and the entry stay: so does the record (not that its handle ran)"
         );

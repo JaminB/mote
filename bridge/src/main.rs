@@ -1220,13 +1220,13 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(4);
 /// Chunk requests (16 KiB each) kept outstanding per peer: 512 KiB, librqbit's default 128 (2 MiB).
 /// librqbit gives a player's next piece to the next peer that asks, and that peer sends it after the
 /// chunks already asked of it, so the piece a read waits on queues behind up to 2 MiB of other
-/// pieces at one peer's rate. Measured on a real swarm (a 129 MB file of 128 KiB pieces, 40-60
-/// peers at 1-3 MB/s, a player reading at 1 MB/s from a fresh cache, 3 runs each): the longest
-/// wait of the read on one piece was 25-99 s with 128 (one run's read waited for ever, see
-/// `cache::file_have`) and 7-12 s with 32; the file arrived as fast (52-81 s against 57-145 s).
-/// librqbit's own steal of a piece held up by one peer (ten times that peer's mean piece time) comes
-/// sooner too, its mean piece time falling from 10-11.5 s to about 7 s. A peer still carries 512 KiB
-/// a round trip: 2.5 MB/s at 200 ms, more than a typical peer gives.
+/// pieces at one peer's rate. Measured on one real swarm within an hour (a 129 MB file of 128 KiB
+/// pieces, 40-60 peers at 1-3 MB/s, a player reading at 1 MB/s from a fresh cache): the longest
+/// wait of the read on one piece was 18, 25, 43 and 72 s with 128, and once for ever (see
+/// `cache::counter_ran_ahead`); 7-37 s with 32 over 9 runs; 16 looked as good (3 runs).
+/// Suggestive, not settled: one swarm, one piece size, few runs. It caps one peer at 32 x 16 KiB a
+/// round trip, about 2.6 MB/s at 200 ms, for every torrent, so a torrent with few fast distant
+/// seeds may fetch slower than with 128; fast seeds and 2-16 MiB pieces were never measured.
 pub const REQUEST_WINDOW: usize = 32;
 /// Peers per torrent without a `peerLimit` setting.
 pub const PEERS_DEFAULT: u64 = 250;
