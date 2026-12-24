@@ -103,6 +103,7 @@ const S = {
   connecting: new Map(),
   cur: null, // infohash currently shown
   play: null, // { hash, idx } audio in the dock
+  next: [], // [{ h, i }] what pressing play on the open title's page would read (the viewing lease's next)
   opening: null, // { hash, idx, at }: audio asked for and not yet in the element; the dock says what it waits for
   video: null, // { hash, idx } video in the theater
   dl: new Map(), // "hash:idx" -> { written, total, abort }
@@ -1175,6 +1176,7 @@ function showSection (r, { quiet = false } = {}) {
   const items = lib.all()
   const c = cat()
   let kids
+  S.next = [] // a title's page names its own (movieView, showView)
   switch (r.view) {
     case 'movies': kids = moviesView(c, r.query); break
     case 'movie': kids = movieView(c, r.id); break
@@ -1198,6 +1200,7 @@ function showSection (r, { quiet = false } = {}) {
   document.title = name ? name + ' · Mote' : 'Mote'
   markNowPlaying()
   if (wantFocusKey) { const el = byFocusKey(wantFocusKey); wantFocusKey = null; if (el) el.focus() }
+  setTimeout(updateViewing) // a title's page opened or left: its next rides the lease at once
 }
 const rerender = () => route()
 
@@ -1731,6 +1734,7 @@ function movieView (c, id) {
   const resume = p && p.t >= 60 && !(p.d > 0 && p.t >= p.d * 0.9)
   const col = mv.collection && find(c, 'collection', mv.collection)
   const subs = [...new Map(mv.versions.flatMap(ver => ver.subs).map(s => [subLabel(s) + s.loadable, s])).values()]
+  S.next = [resume && p.ref, first].filter(r => r && acts(r.h)) // the bridge pre-rolls what play or resume reads
   return [
     h('a', { class: 'back', href: col ? href.collection(col.id) : href.list('movies') }, icon('back'), ' ', col ? h('span', { class: 'nm' }, col.name) : 'movies'),
     h('section', { class: 'detail' },
@@ -1848,6 +1852,7 @@ function showView (c, id, season) {
   const next = onDeck({ movies: [], shows: [own] }, 0)[0]
   const target = next?.ref || own.episodes[0]?.versions[0].parts[0]
   const playLabel = next ? (next.next ? 'play ' : 'resume ') + episodeCode(next.item) : 'play'
+  S.next = target && acts(target.h) ? [target] : []
   // marked watched: only what the library holds (an episode only on another bridge cannot be)
   const mine = s.episodes.filter(ep => allParts(ep).some(r => acts(r.h)))
   const seen = mine.every(ep => ep.watched)
@@ -3921,9 +3926,14 @@ function viewingPlayers () {
   }
   return out
 }
+// The open title's page, while this page is in sight: never a torrent this library does not hold (acts)
+function viewingNext () {
+  const v = parseRoute(location.hash).view
+  return !document.hidden && (v === 'movie' || v === 'show') ? S.next : []
+}
 function updateViewing () {
   if (engine.mode !== 'bridge') return
-  VW.sender.update(leaseFor(viewingPlayers()))
+  VW.sender.update(leaseFor(viewingPlayers(), viewingNext()))
 }
 // the heartbeat, the 5-minute pause and a send that failed are looked at here; the sender sends only what is due
 setInterval(updateViewing, 5000)

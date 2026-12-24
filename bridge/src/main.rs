@@ -1030,7 +1030,7 @@ fn set_aside_session(cache_dir: &Path, now: u64) -> Result<(), String> {
 /// every open file stream (`streaming.rs`), and the same pool runs the initial checks, every piece
 /// write, bitfield flushes and each add. With 8, a few open streams and a check starved the writes,
 /// and a play then waited in `add_torrent` while holding `ops`. The bridge caps its own streams
-/// (`streams::STREAM_SLOTS`, `streams::PEEK_SLOTS`) well below this.
+/// (`streams::STREAM_SLOTS`, `streams::PEEK_SLOTS`, `viewers::MAX_PREROLL_FILES`) well below this.
 const BLOCKING_PERMITS: usize = 64;
 /// Torrents librqbit checks at once (`concurrent_init_limit`, default 3); each holds a blocking
 /// permit for the whole check.
@@ -1489,13 +1489,17 @@ mod tests {
 
     #[test]
     fn the_session_gets_enough_blocking_permits_for_the_streams_the_bridge_allows() {
-        // Streams and peeks each hold a permit for life, each check one: what is left runs the
+        // Streams, peeks and pre-rolls each hold a permit for life, each check one: what is left runs the
         // piece writes, bitfield flushes and adds those reads wait for.
         const MARGIN: usize = 16;
         const {
             assert!(
                 BLOCKING_PERMITS
-                    >= streams::STREAM_SLOTS + streams::PEEK_SLOTS + INIT_LIMIT + MARGIN
+                    >= streams::STREAM_SLOTS
+                        + streams::PEEK_SLOTS
+                        + viewers::MAX_PREROLL_FILES
+                        + INIT_LIMIT
+                        + MARGIN
             )
         };
         let s = settings::Settings::default();

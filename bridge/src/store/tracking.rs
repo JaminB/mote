@@ -366,6 +366,22 @@ async fn refresh_trackers(app: &App) -> bool {
     wanted > picked.len()
 }
 
+/// Is a reload due before this handle starts (`reload_refused`'s question, asked alone): it holds a
+/// tracker this run refused and nobody reads it. A pre-roll asks it to start nothing that needs one.
+pub(super) fn refused_reload_due(app: &App, h: &Handle, own: Option<usize>) -> bool {
+    let id = h.info_hash();
+    let run = run_of(h);
+    let readers = app.store.readers_besides(id, own);
+    let reloads =
+        |need| crate::trackers::action(need, run, readers, At::BeforeStart) == Act::Reload;
+    // Asked first, with the worst need: a live or read handle costs no walk of `Seen`.
+    reloads(crate::trackers::Reload::Refused)
+        && app
+            .store
+            .entry(&hex(id))
+            .is_some_and(|e| reloads(reload_of(app, h, &e.trackers)))
+}
+
 /// Before a paused handle starts (a play, a lease, warm or keep): one holding a tracker this run
 /// refused is loaded again first, so it never announces there. Only when nobody reads it (an open
 /// stream holds the old handle); `own`: the file of a stream request asking, whose own `Opening`
@@ -375,16 +391,7 @@ async fn refresh_trackers(app: &App) -> bool {
 pub async fn reload_refused(app: &App, h: Handle, own: Option<usize>) -> Result<Handle, Fail> {
     let id = h.info_hash();
     let hx = hex(id);
-    let run = run_of(&h);
-    let readers = app.store.readers_besides(id, own);
-    let reloads =
-        |need| crate::trackers::action(need, run, readers, At::BeforeStart) == Act::Reload;
-    // Asked first, with the worst need: a live or read handle costs no walk of `Seen`.
-    let due = reloads(crate::trackers::Reload::Refused)
-        && app
-            .store
-            .entry(&hx)
-            .is_some_and(|e| reloads(reload_of(app, &h, &e.trackers)));
+    let due = refused_reload_due(app, &h, own);
     let need = match reload_made(due, || app.store.has_info(&hx)) {
         Made::Reload => true,
         Made::Leave => false,

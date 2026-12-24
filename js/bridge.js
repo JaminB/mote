@@ -5,6 +5,7 @@ import { sharedResolve } from './peek.js'
 import { registry, eventsRetry } from './handles.js'
 import { bridgeMessage, readCapped } from './plugin-net.js'
 import { ZIP_LIMITS } from './plugin-zip.js'
+import { takesNext, leaseBody, bodyEmpty } from './viewing.js'
 
 export const KEY = 'mote:bridge' // the pairing; app.js listens for it changing in another tab
 if (!localStorage.getItem(KEY) && localStorage.getItem('magnetic:bridge')) { // pre-rename pairing
@@ -234,13 +235,27 @@ export const rotatePairing = () => pcall('/pairing/rotate', { method: 'POST' })
 
 // The viewing lease (js/viewing.js decides it): what this page's players show. A bridge before 0.6
 // answers 404; nothing is sent again on that connection (cfg is made anew whenever one opens, so another
-// bridge, or this one updated, is asked again). -> 'ok' | 'unsupported' | 'failed' (js/viewing.js retries)
+// bridge, or this one updated, is asked again). `next` goes only to a bridge from 0.8.0 (an older one
+// refuses the whole lease with it): its version is asked once per connection, when there is a next to
+// send. A lease of only a next is nothing to an older bridge, and a release it holds is not repeated.
+// -> 'ok' | 'unsupported' | 'failed' (js/viewing.js retries)
 export async function viewing (client, lease) {
   const c = cfg
   if (!c) return 'failed'
   if (c.leaseGone) return 'unsupported'
-  const r = await fetch(c.base + '/viewing', { ...json({ client, watch: lease.watch, idle: lease.idle }), signal: AbortSignal.timeout(10000) }).catch(() => null)
+  if (lease.next?.length && c.takesNext == null) {
+    // bounded like the lease itself: the sender sends one at a time and must not wait on this for ever
+    const r = await fetch(c.base + '/bridge', { signal: AbortSignal.timeout(10000) }).catch(() => null)
+    const v = r?.ok ? await r.json().then(i => i?.version, () => undefined) : undefined
+    if (v !== undefined) c.takesNext = takesNext(v)
+  }
+  const body = leaseBody(client, lease, c.takesNext)
+  if (bodyEmpty(body) && c.heldEmpty) return 'ok'
+  const seq = c.seq = (c.seq || 0) + 1 // only the latest send's answer says what the bridge holds
+  c.heldEmpty = false // until this one is known to have arrived
+  const r = await fetch(c.base + '/viewing', { ...json(body), signal: AbortSignal.timeout(10000) }).catch(() => null)
   if (r?.status === 404) { c.leaseGone = true; return 'unsupported' }
+  if (r?.ok && seq === c.seq) c.heldEmpty = bodyEmpty(body)
   return r?.ok ? 'ok' : 'failed'
 }
 // On pagehide: the request must outlive the page.

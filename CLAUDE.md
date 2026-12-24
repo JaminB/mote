@@ -114,7 +114,8 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `POST /quit`, `POST /update` and `POST /pairing/rotate` take no body. The pairing is per install, not per
    run: `<data>/pairing.json` (owner-only, the bridge's own `{"v":1,"port","token"}`) keeps the port and token
    across starts, and only `POST /pairing/rotate` changes the token. `PUT /viewing` (`viewers.rs`) holds
-   leases in memory only (4 KiB, exactly `client`/`watch`/`idle`, 8 entries each, 16 clients, 90 s).
+   leases in memory only (4 KiB, exactly `client`/`watch`/`idle` and an optional `next`, 8 entries each, `next` 2,
+   16 clients, 90 s).
    `autostart` in `PUT /settings` is a boolean; the bridge writes only its own fixed start-at-login entry
    (HKCU `Run` value `MoteBridge`, a LaunchAgent plist, an XDG autostart file) naming its own install path.
    **Self-install and self-update** (`install.rs`, `update.rs`): a release build started without flags copies
@@ -154,7 +155,13 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    deleting one is always a separate, explicit request. librqbit stays outbound-only (`listen: None`)
    and a torrent runs only while it has something to fetch: a file being watched (a viewing lease, or for
    pages without one, open readers and a 30 s grace), a `warm`/`keep` file, an open peek read of a missing
-   part, or 30 s after the page opened it. Everything else is paused, so the bridge never seeds a finished
+   part, 30 s after the page opened it, or, last in line, a pre-roll (0.8.0, `store/preroll.rs`: a lease's
+   `next`, the file a page showing a title would play, of a torrent already loaded: never while stream first
+   or stop all holds or a disk is full, never a torrent with a held file, in error or needing a reload; at
+   most 2 torrents and 4 files; a stream of the bridge's own, never read, so only the pieces covering the
+   head (32 MiB) and then the tail (2 MiB) arrive, up to 64 MiB more with 16 MiB pieces, and then the stream
+   is let go; nothing selected, no mode, hold, `lastUsed` or watch changes; a torrent holding one is not
+   evicted, and one starts only while it fits under the cache limit). Everything else is paused, so the bridge never seeds a finished
    file or a torrent nobody watches. Stream first (`downloads.rs`): while a watched file is incomplete the
    bridge resolves no background magnet (`POST /t?bg=1`) and serves no peek of missing data; warm/keep
    yield while a stream waits on peers; a user hold stops a file until it is resumed or played. The
@@ -167,7 +174,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    check, the ticket route's `stream_host_ok` / `peer_ok` / ticket lookup, the fetch rules in `netguard.rs`,
    the SSDP `accept` / `description_ok`, `local_or_on_link`, the plugin zip `validate`, the settings `patch` / `parse_file` and `parse_resume` in `settings.rs`, the guard's `Gate::check` in `api.rs`, `viewers::parse`,
    `pairing::parse`, `update::verify` / `parse_manifest` / `unpack` / `can`, `install::decide`, `downloads::wanted` / `next_hold` /
-   `background_blocked`, the share listener's
+   `background_blocked` / `preroll_allowed`, `viewers::pick_prerolls`, the share listener's
    `guest_request_ok` / `guest_host_ok` / `guest_peer_ok` / `v4_cgnat` / `Shares::check` / `listing` /
    `start_on` / `knock_request_ok` / `pair_request_ok` in `share.rs`, `home_nets` / `on_link` / `tailscale_ip` / `parse_query` / `accept_reply` /
    `parse_knock` / `Nearby::knock` / `check_pair` / `parse_change` in `nearby.rs`, and `parse_remote` / `addresses_ok` / `remote_dest_ok` / `dest_allowed` / `check_list` in
@@ -270,7 +277,7 @@ js/onboard.js   bridge first: which notice a view gets (panel/banner/none) (test
 js/stages.js    the loader steps (start, seek), torrent status words, what the audio dock waits for, why a file did not play (tested)
 js/handles.js   the page's torrent objects: one per hash, ready or closed, who may have one, when the player opens its torrent again (tested)
 js/cache.js     bridge cache: file/torrent states, warm/keep actions, have ranges, words, trackers to give back to the bridge (tested)
-js/viewing.js   the viewing lease: what this page's players watch (tested)
+js/viewing.js   the viewing lease: what this page's players watch, the open title's next, the 0.8.0 gate (tested)
 js/downloads.js "fetching now" on the bridge page: the bridge's list checked, rows, pause/resume (tested)
 js/remotes.js   other bridges: join links, a remote list's checks, shelves, states, words (tested)
 js/sources.js   the library merged with other bridges' lists: dedupe, origin, filter, badges (tested; memory only)
@@ -329,7 +336,7 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 leaves librqbit's session with its data kept: `load`, `park` or `discard` say what becomes of its
                 verified pieces; a test reads every file of the module for any other `delete(_, false)`), loads,
                 resume files, restarts, `ops` through `with_ops` / `to_end`), retry.rs (`ErrorRetry`), keep.rs (keep
-                moves, the part record), holds.rs (stream first, the user's pauses, "fetching now"), tracking.rs
+                moves, the part record), preroll.rs (hot start: the stream held on a file a page shows next), holds.rs (stream first, the user's pauses, "fetching now"), tracking.rs
                 (trackers checked, reloads, `tracker_upkeep`), test_support.rs (helpers its tests share)
                 library.rs the page's library mirror: merge, limits, library.json (tested)
                 netguard.rs fetch rules: addresses, ports, headers, redirects (tested); fetch.rs runs them
@@ -338,7 +345,8 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 tickets.rs stream tickets + the tokenless route's checks (tested)
                 plugins.rs plugin packages: zip validation, <data>/plugins store (tested)
                 settings.rs what the page may change: checked fields, <data>/settings.json, restart hand-over (tested)
-                viewers.rs viewing leases: parse, expiry, union, file_active (tested)
+                viewers.rs viewing leases: parse, expiry, union, file_active, `next` (its grace, its 10 minutes,
+                `pick_prerolls`: 2 torrents, 4 files) (tested)
                 downloads.rs stream first and "fetching now": holds, levels, rows, rates, the list (tested)
                 pairing.rs <data>/pairing.json: the per-install token and port (tested in a temp dir)
                 install.rs self-install, start at login, swap with rollback: decide, targets, entries (tested;
@@ -395,7 +403,7 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
   `filter_headers`, `redirect` in `netguard.rs`, `accept` in `ssdp.rs`, `Tickets`, `stream_host_ok`, `peer_ok` in
   `tickets.rs`, `validate` in `plugins.rs`, `tracker_target` / `decide_trackers` in `netguard.rs`,
   `Shares`, `pick_port`, `start_on`, `guest_request_ok`, `listing` in `share.rs`, `parse_remote`, `remote_dest_ok`, `check_list`, `attempts` in `remotes.rs`, everything but the loops in `nearby.rs` (time, addresses and networks are passed in),
-  `Viewers` / `parse` / `file_active` in `viewers.rs`, `Gate::check` in `api.rs`, `wanted` / `next_hold` / `Pressure` / `row` / `snapshot` in `downloads.rs`, `decide` / `target` / `run_value` / `plist` /
+  `Viewers` / `parse` / `file_active` / `pick_prerolls` in `viewers.rs`, `may_preroll` / `preroll_at` / `preroll_window` / `preroll_fits` / `evict_pinned` in `cache.rs`, `Gate::check` in `api.rs`, `wanted` / `next_hold` / `Pressure` / `row` / `snapshot` / `preroll_allowed` in `downloads.rs`, `decide` / `target` / `run_value` / `plist` /
   `desktop_entry` / `swap_with` in `install.rs`, `verify` / `parse_manifest` / `unpack` in `update.rs`, `parse` in `pairing.rs`, `format_line` / `rotate_needed` /
   `redact` / `Limiter` / `panic_text` / `Tap` in `log.rs`, `take` / `Guarded` in `streams.rs`, `session_options` / `set_aside_plan` /
   `start_with` / `peer_limit` / `peer_opts` / `files_line` in `main.rs`, `peers_line` / `tally` in `peers.rs`, `Run` in `store/session.rs`, `view` / `Held::need` / `action` / `batches` in `trackers.rs`) and unit-test those. Take a torrent out of the session with its data
@@ -1091,6 +1099,29 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   Headless Linux (no desktop session) has no start at login. Builds are not notarised (macOS) or
   Authenticode-signed (Windows); a release key that is lost means shipping a new key list in a build users
   install by hand.
+* Hot start (0.8.0, `viewers` `next`, `store/preroll.rs`): a title's page (a film, a show) names in the lease the
+  file play or resume would read (`S.next`, set by `movieView` / `showView`; only items this library holds, only
+  while the page is in sight); the bridge keeps that torrent running and holds a stream of its own on the file,
+  never read, so librqbit fetches the pieces covering its head (32 MiB, librqbit's fixed stream window) and then
+  its tail (2 MiB): whole pieces, so up to 64 MiB more with 16 MiB pieces (`preroll_window`). A resume point is
+  pre-rolled from the file's start, not from the resume position. Once both are on disk the stream is let go and
+  the torrent pauses (`preroll_at` answers `None`). A torrent holding a pre-roll is not evicted (`evict_pinned`),
+  and a pre-roll starts only while the cache, the others starting with it and its window fit under the limit
+  (`preroll_fits`), so it never evicts anything; the pick is worked out once per tick (`Store::tick_pick`).
+  The page sends `next` only to a bridge reporting 0.8.0 or later (`takesNext`: a 0.7.5 bridge refuses the whole
+  lease with an unknown field), asking `GET /bridge` once per connection when it has one to send. Unit-tested:
+  the parser, the order, grace and time limit, the caps, the plan (`may_preroll`, `Plan::preroll`, `run` without
+  it), the gate (`preroll_allowed`), where the stream is held and when it is let go (`preroll_at`), the window,
+  the fit and the eviction pin, the page's lease and body; source scans pin that `preroll.rs` touches no index
+  field, read bookkeeping, restart or reload, that an errored torrent is restarted only for the plan without the
+  pre-roll, and that every way out lets go of the streams (`take_out`, `drop_from_session`, `forget_runtime`, the
+  errored arm, the tick's sweep) and a lease change brings every holder in line. Against two real librqbit sessions on 127.0.0.1
+  (Linux in CI only): a held stream on an unselected file brings exactly the head, then the tail, and the file
+  stays unselected. Never run: a real swarm, a real bridge with the page (the page's side ran in no browser),
+  a torrent not yet loaded in this run (after a restart a stream-mode torrent loads at its first play, so its
+  first play is still cold), a file whose pieces never arrive (the stream then stays at the start until the
+  lease ends), and how much sooner a play really starts. Not covered by tests: `hold_prerolls` and
+  `picked_prerolls` themselves (they need an `App`).
 * Viewing leases: only through the bridge. In-page WebTorrent (no bridge) keeps seeding a finished file while
   the page is open; stopping it after the file is done was not verified between two browsers and is not done.
   `warm`/`keep` downloads upload while they download (librqbit switches uploading per session only).

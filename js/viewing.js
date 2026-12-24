@@ -1,11 +1,17 @@
 // What this page is looking at, for the bridge's viewing lease (PUT /viewing, bridge/API.md). The bridge
 // fetches a streamed file only while some page watches it, so it never sits seeding: a player that is
 // showing a file "watches" it; one that has been paused a while, ended, or is paused in a hidden tab holds
-// it "idle". Pure; app.js gathers the players and sends what this decides.
+// it "idle". A page showing a title's page also names, in "next", the file pressing play would read (at
+// most MAX_NEXT), so a bridge from 0.8.0 keeps that torrent running and fetches the file's head before the
+// press (hot start); it never adds, keeps or counts anything for it. Pure; app.js gathers the players and
+// the open page, and bridge.js sends what this decides.
+import { newerRelease } from './bridgeinfo.js'
 
 export const HEARTBEAT_MS = 20000
 export const PAUSE_GRACE_MS = 5 * 60000
 export const MAX_ENTRIES = 8 // the bridge refuses more (viewers.rs)
+export const MAX_NEXT = 2 // viewers.rs MAX_NEXT: the bridge refuses more
+export const MAX_INDEX = 100000 // viewers.rs MAX_INDEX: a file index past it makes the bridge refuse the whole lease
 
 /** One random id per page load: 16 hex digits. rand(n) fills n bytes (crypto.getRandomValues). */
 export function newClientId (rand = n => crypto.getRandomValues(new Uint8Array(n))) {
@@ -17,8 +23,10 @@ const HASH = /^[0-9a-f]{40}$/
 /**
  * players: [{ hash, idx, playing, pausedFor, ended, hidden }] -> { watch, idle }: lists of [hash, idx],
  * deduplicated, a file watched by one player never idle because of another, at most MAX_ENTRIES each.
+ * shown: [{ h, i }] the files the open title's page would play, first first -> `next` (only when there is
+ * one): never a file a player holds, at most MAX_NEXT.
  */
-export function leaseFor (players = []) {
+export function leaseFor (players = [], shown = []) {
   const watch = []; const idle = []
   const has = (list, h, i) => list.some(([a, b]) => a === h && b === i)
   for (const p of players) {
@@ -27,11 +35,31 @@ export function leaseFor (players = []) {
     const list = resting ? idle : watch
     if (!has(list, p.hash, p.idx)) list.push([p.hash, p.idx])
   }
-  return {
+  const out = {
     watch: watch.slice(0, MAX_ENTRIES),
     idle: idle.filter(([h, i]) => !has(watch, h, i)).slice(0, MAX_ENTRIES)
   }
+  const next = []
+  for (const r of shown) {
+    if (!r || !HASH.test(r.h || '') || !Number.isInteger(r.i) || r.i < 0 || r.i > MAX_INDEX) continue
+    if (has(watch, r.h, r.i) || has(idle, r.h, r.i) || has(next, r.h, r.i)) continue
+    next.push([r.h, r.i])
+  }
+  if (next.length) out.next = next.slice(0, MAX_NEXT)
+  return out
 }
+
+/** Does this bridge version take `next` (0.8.0)? An older one refuses the whole lease with it. */
+export const takesNext = version => /^\d+\.\d+\.\d+/.test(version || '') && !newerRelease(version, 'bridge-v0.8.0')
+
+/** The body of PUT /viewing: `next` only for a bridge that takes it, and only when there is one. */
+export function leaseBody (client, lease, next) {
+  const body = { client, watch: lease.watch, idle: lease.idle }
+  if (next && lease.next?.length) body.next = lease.next
+  return body
+}
+/** A body that holds nothing (a release). */
+export const bodyEmpty = b => !b.watch.length && !b.idle.length && !b.next?.length
 
 /**
  * A file a player watches is still missing data: background work (covers, file details) waits.
@@ -41,10 +69,10 @@ export function streamingIncomplete (players, fractionOf) {
   return leaseFor(players).watch.some(([h, i]) => !((fractionOf(h, i) ?? 0) >= 1))
 }
 
-const key = list => list.map(([h, i]) => h + ':' + i).sort().join(',')
-export const sameLease = (a, b) => !!a && !!b && key(a.watch) === key(b.watch) && key(a.idle) === key(b.idle)
+const key = (list = []) => list.map(([h, i]) => h + ':' + i).sort().join(',')
+export const sameLease = (a, b) => !!a && !!b && key(a.watch) === key(b.watch) && key(a.idle) === key(b.idle) && key(a.next) === key(b.next)
 export const emptyLease = () => ({ watch: [], idle: [] })
-export const isEmpty = l => !l || (!l.watch.length && !l.idle.length)
+export const isEmpty = l => !l || (!l.watch.length && !l.idle.length && !l.next?.length)
 
 /**
  * Whether to tell the bridge now: on a change, or when the heartbeat is due (a lease the bridge holds

@@ -87,6 +87,7 @@ pub(super) async fn pause(app: &App, h: &Handle) {
 /// Takes a torrent out of the session and deletes its data (evicted, deleted, or dropped with
 /// `--no-cache`). One whose data stays is taken out by `take_out`.
 pub(super) async fn drop_from_session(app: &App, id: Id20) {
+    app.store.drop_prerolls(id);
     if let Some(h) = app.session.get(TorrentIdOrHash::Hash(id)) {
         let f = app.store.fetched(&h);
         app.store.set_fetched_base(id, f);
@@ -126,6 +127,8 @@ pub(super) async fn take_out(
     id: Id20,
     resume: Resume,
 ) -> Removed {
+    // a pre-roll's stream holds the old handle: let go before it leaves the session
+    store.drop_prerolls(id);
     let resume = match resume {
         Resume::Keep => {
             let dump = resume_data(session, id);

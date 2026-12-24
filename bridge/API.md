@@ -61,8 +61,9 @@ Every file has one mode. The default is `stream`.
 | `keep` | The whole file, even with no page connected. When complete, the file is moved to the keep dir under its real name (from 0.8.0 all of a torrent's finished keep files at once, its other data checked only by a sample: see `PUT …/mode`). | keep dir | never |
 
 A torrent runs (is connected to peers) only while it has something to fetch, while a peek read of it
-is open and part of it is missing, or for 30 s after the page opened it (so playback starts fast);
-otherwise it is paused, with `--no-cache` too. Uploading (setting `upload`) happens only while a
+is open and part of it is missing, for 30 s after the page opened it (so playback starts fast), or,
+last of all, while a page shows a title whose play would read one of its files (a lease's `next`, 0.8.0:
+see [`PUT /viewing`](#put-tokenviewing)); otherwise it is paused, with `--no-cache` too. Uploading (setting `upload`) happens only while a
 torrent runs: never after the watched file is complete, never for a finished `warm`/`keep` file. librqbit
 cannot switch uploading per torrent, so a `warm`/`keep` download uploads while it downloads.
 
@@ -377,6 +378,8 @@ someone is looking at it. Body (at most 4 KiB), exactly:
 { "client": "<16 lowercase hex>", "watch": [["<info-hash>", 0]], "idle": [["<info-hash>", 3]] }
 ```
 
+From 0.8.0 the body may also hold `"next": [["<info-hash>", 2]]` (see below).
+
 - `client`: one random id per page load. Each client has one lease; a new `PUT` replaces it.
 - `watch`: files a player shows (playing, loading, briefly paused, or converting its sound). `idle`:
   files a player holds but nobody watches (paused over 5 minutes, ended, or paused in a hidden tab).
@@ -388,6 +391,35 @@ someone is looking at it. Body (at most 4 KiB), exactly:
 - Answers `204`. Every torrent named in the new or the replaced lease is brought in line at once, so
   a release pauses it straight away: for 45 s after a client lets go of a file (an empty lease, or a new
   one without it) only open readers count for it, not the 30 s grace, unless some lease names it. Kept in memory only; nothing is written.
+- **`next`** (0.8.0, optional; hot start): files the page shows the title of (its page is open, in
+  sight) that pressing play would read: a film's resume point and its start, a show's next episode. At
+  most 2, the same pairs; more than 2, a bad hash or index, or `null` is `400` like the rest (a bridge
+  before 0.8.0 answers `400` `unknown field "next"`, so the page sends it only to a bridge whose
+  `GET /bridge` `version` is 0.8.0 or later). Duplicates are dropped, and a file the lease watches or
+  holds idle is never `next`. A lease of only `next` is held (it is not a release). A hash the bridge
+  does not hold, or holds but has not loaded in this run, is accepted and ignored: nothing is ever added,
+  loaded or reloaded for it.
+  What the bridge does with it: while no watched file is incomplete (stream first), nothing is stopped
+  (stop all) and no torrent stopped on a full disk, it keeps such a torrent running and opens a stream of
+  the file itself that it never reads. librqbit fetches the pieces covering an open stream's position up
+  to 32 MiB further, selected or not, so with nothing selected only the pieces covering the file's first
+  32 MiB arrive, then (the stream moved there once the head is on disk) the pieces covering its last 2 MiB,
+  where an MP4 may keep its index. Whole pieces move, so with 16 MiB pieces that is up to 64 MiB more at
+  worst (`cache::preroll_window`). Once head and tail are both on disk the stream is let go and the torrent
+  pauses at the next pass (no peers held with nothing to fetch); it is not opened again while that stays
+  so. The file is pre-rolled from its start, also for a resume point: the resume position itself is not
+  fetched ahead. It never selects the file, changes its mode, marks anything kept or held, counts it as
+  watched or read (no stream first, no `lastUsed`) or starts a torrent in librqbit's error state. While a
+  torrent holds a pre-roll it is not evicted (its head would go with it), and a pre-roll not yet held
+  starts only while the cache's bytes, the windows of the others starting with it and its own window stay
+  within the cache limit, so a pre-roll never makes the bridge evict anything. It yields: a file being fetched for
+  its mode or a watch, a complete or kept file, a torrent with any file the user paused, and one that would
+  have to be loaded again first (it holds a tracker refused in this run) get none. At most 2 torrents and
+  4 files are pre-rolled at once, the newest `next` first. A file a lease stops naming is pre-rolled
+  30 s longer (a page closed and opened again does not stop and start the torrent); a lease that names the
+  same `next` for 10 minutes stops counting (a tab left on a title's page); a lease that expires (90 s
+  without a heartbeat) takes its `next` with it. The torrent then goes back to what the rest says
+  (paused if nothing else wants it). With `--no-cache` it works the same; the data goes with the temp dir.
 
 ### `GET /{token}/t/{hash}/{i}/have`
 

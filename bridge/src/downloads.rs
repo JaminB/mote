@@ -186,6 +186,13 @@ pub fn background_blocked(l: Level, quiet: bool) -> Option<&'static str> {
     }
 }
 
+/// May the bridge pre-roll anything (`viewers` `next`, `cache::Plan::preroll`)? Never beside a stream
+/// that plays (stream first wins outright: a pre-roll takes no bandwidth from it, and a player is
+/// never one), nor while everything is stopped, nor while a torrent stopped on a full disk.
+pub fn preroll_allowed(l: Level, quiet: bool, disk_full: bool) -> bool {
+    background_blocked(l, quiet).is_none() && !disk_full
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Why {
     Watching,
@@ -680,6 +687,28 @@ mod tests {
             resolving: vec![],
         });
         assert_eq!(e, s);
+    }
+
+    #[test]
+    fn a_pre_roll_yields_to_everything() {
+        let first = Level {
+            stream_first: true,
+            starved: false,
+        };
+        let starved = Level {
+            stream_first: true,
+            starved: true,
+        };
+        assert!(preroll_allowed(Level::default(), false, false));
+        for (l, quiet, full) in [
+            (first, false, false),
+            (starved, false, false),
+            (Level::default(), true, false),
+            (Level::default(), false, true),
+            (first, true, true),
+        ] {
+            assert!(!preroll_allowed(l, quiet, full), "{l:?} {quiet} {full}");
+        }
     }
 
     #[test]
