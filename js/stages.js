@@ -325,12 +325,16 @@ export function playError ({ played = false, ext = '', mode = 'webrtc', err = nu
 
 // By the words only: an OS error number means another thing on another system (Linux's 5 is EIO,
 // Windows' access denied; Windows' 112 is a full disk, Linux's host down).
-const DISK_FULL = /not enough space|no space left|disk (is )?full|enospc/i
-/** A librqbit error, in plain words; its own text, cut short, when it is none of the known ones. */
+const DISK_FULL = /not enough space|no space left|disk (is )?full|enospc|edquot|quota exceeded/i
+/**
+ * A librqbit error, in plain words; its own text, cut short, when it is none of the known ones. From
+ * 0.8.0 the bridge starts such a torrent again by itself only when that is cheap and its disk was not
+ * full; a play or a resume always does. So the words say what the user does next.
+ */
 export function bridgeReason (text) {
   const t = String(text || '').replace(/^torrent error:\s*/i, '').trim()
-  if (DISK_FULL.test(t)) return 'The bridge could not write to its disk (disk full?). Free some space; it tries again by itself.'
-  if (/permission denied|access is denied|eacces/i.test(t)) return 'The bridge may not write to its cache folder (permission denied).'
+  if (DISK_FULL.test(t)) return 'The bridge could not write to its disk (disk full?). Free some space, then play it again (or resume it).'
+  if (/permission denied|access is denied|eacces/i.test(t)) return 'The bridge may not write to its cache folder (permission denied). Fix that, then play it again.'
   const short = t.length > 160 ? t.slice(0, 157) + '…' : t
-  return 'The bridge stopped this torrent with an error' + (short ? ` (${short})` : '') + '. It tries again by itself.'
+  return 'The bridge stopped this torrent with an error' + (short ? ` (${short})` : '') + '. Play it again to try once more.'
 }

@@ -470,11 +470,16 @@ describe('bridgeReason', () => {
   it('words known errors plainly and keeps others short', () => {
     expect(bridgeReason('torrent error: Access is denied. (os error 5)')).toMatch(/permission denied/)
     expect(bridgeReason('ENOSPC')).toMatch(/disk full/)
+    // a full disk stays full: the bridge waits for the user (0.8.0), so the words say what to do
+    expect(bridgeReason('ENOSPC: No space left on device')).toBe('The bridge could not write to its disk (disk full?). Free some space, then play it again (or resume it).')
+    expect(bridgeReason('EDQUOT: Disk quota exceeded')).toMatch(/disk full/)
+    expect(bridgeReason('ENOSPC')).not.toMatch(/by itself/)
+    expect(bridgeReason('Access is denied. (os error 5)')).toBe('The bridge may not write to its cache folder (permission denied). Fix that, then play it again.')
     // an OS error number alone says nothing: Linux's 5 is an input/output error, its 112 a host down
-    expect(bridgeReason('Input/output error (os error 5)')).toBe('The bridge stopped this torrent with an error (Input/output error (os error 5)). It tries again by itself.')
+    expect(bridgeReason('Input/output error (os error 5)')).toBe('The bridge stopped this torrent with an error (Input/output error (os error 5)). Play it again to try once more.')
     expect(bridgeReason('Host is down (os error 112)')).not.toMatch(/disk full/)
-    expect(bridgeReason('torrent error: something odd')).toBe('The bridge stopped this torrent with an error (something odd). It tries again by itself.')
-    expect(bridgeReason('')).toBe('The bridge stopped this torrent with an error. It tries again by itself.')
+    expect(bridgeReason('torrent error: something odd')).toBe('The bridge stopped this torrent with an error (something odd). Play it again to try once more.')
+    expect(bridgeReason('')).toBe('The bridge stopped this torrent with an error. Play it again to try once more.')
     const long = bridgeReason('x'.repeat(400))
     expect(long.length).toBeLessThan(260)
     expect(long).toMatch(/…/)
