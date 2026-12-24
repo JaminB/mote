@@ -170,12 +170,18 @@ describe('handshake', () => {
       ])
     }
     const other = newInst()
-    const [[p1, t1], [p2, t2]] = await Promise.all([one(inst), one(other)])
-    expect(t1.value).toMatchObject({ claim: true, inst })
+    const both = await Promise.all([one(inst), one(other)])
+    // which one gets there first is up to crypto.subtle, whose MACs finish on Node's thread pool in no set
+    // order; exactly one is admitted and the other is told used, on both ends
+    const won = both.findIndex(([, t]) => t.status === 'fulfilled')
+    expect(won).not.toBe(-1)
+    const [[p1, t1], [p2, t2]] = [both[won], both[1 - won]]
+    const winner = [inst, other][won]
+    expect(t1.value).toMatchObject({ claim: true, inst: winner })
     expect(p1.status).toBe('fulfilled')
     expect(p2.reason.code).toBe('used'); expect(t2.reason.code).toBe('used')
-    expect(claims.get(pad.id)).toBe(inst)
-    const [p3, t3] = await one(inst) // the same phone again before its claim was written: still its own
+    expect(claims.get(pad.id)).toBe(winner)
+    const [p3, t3] = await one(winner) // the same phone again before its claim was written: still its own
     expect(p3.status).toBe('fulfilled'); expect(t3.value.claim).toBe(true)
   })
   it('refuses a link that ran out', async () => {
