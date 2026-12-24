@@ -721,7 +721,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   a neighbour shares too, so that neighbour lacks at most 2 pieces until fetched again), the index saved, then loaded again
   from what is left: a sample check, not a check of every piece once per kept file. A file that could not be moved is tried
   again after a backoff (`ErrorRetry`, keyed `<hash>/<file>`). Moving a kept file back (`move_from_keep`) still checks the
-  torrent in full (the keep directory is the user's). Against a real librqbit session (Linux and macOS in CI only): a file
+  torrent in full (the keep directory is the user's). Against a real librqbit session (Linux in CI only): a file
   moved away with its pieces cleared resumes from them, and with them left set is checked in full. Never run: a real keep
   of a finished file in a running bridge, a season pack.
 * Start-up safety (0.8.0): librqbit gets 64 blocking permits (`runtime_worker_threads`, default 8) and checks 2 torrents
@@ -731,7 +731,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   is set aside alone (`session.json.unusable-<time>`), the `<hash>.bitv` bitfields stay; a moved cache directory is still
   checked in full (its bitfields describe the old place, and a part-copied cache can pass a sample check). Unit-tested: the options and the permit budget (a compile-time check), the slots and the 503,
   the stall rules with paused time, the set-aside plan, and `start_with` in a temp dir with a fake start. Against a real
-  librqbit session (Linux and macOS in CI only, never on Windows: the firewall): a torn `session.json` set aside and a
+  librqbit session (Linux in CI only: never on Windows, the firewall; CI runs no test on macOS): a torn `session.json` set aside and a
   torrent added again resuming from its bitfield; `take_out` with each `Resume` and each finisher (a load resuming from
   the kept pieces, a park then a later load resuming, a failed load leaving its `.bitv` for the next load and a discard
   leaving none). Never run: a real bridge with a torn session list, a power cut,
@@ -1047,7 +1047,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   even when that checks every piece. Forget and dropped data clear it. A stream of one is answered `503`
   `x-mote-status: error` at once, and the player says what to do (`bridgeReason`: free space, then play it again).
   Unit-tested: the rule over every (why, cheap, asked, time), the classifier with the real Windows, nix and std strings, the
-  source choice. Against a real session (Linux and macOS in CI only): a torrent whose check failed taken out keeping the
+  source choice. Against a real session (Linux in CI only): a torrent whose check failed taken out keeping the
   `.bitv` on disk and resuming from it, librqbit's `unpause` of one deleting it, one still checking taken out keeping its
   file. Never run: a real full disk, a real write error in a running bridge, the log line said once. librqbit 9.1's sample
   check counts only a piece it cannot read as broken (a hash that does not match passes with a warning), so a `.bitv` is
