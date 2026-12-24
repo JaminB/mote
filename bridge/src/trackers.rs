@@ -106,6 +106,38 @@ fn decide_pass(
     (d, answered)
 }
 
+/// Public trackers a torrent is announced to when none of its own is usable (a plugin's magnet
+/// carries none; a private one may be refused). The UDP entries of the page's `KNOWN_TRACKERS`
+/// (`js/codec.js`), in its order: a test reads that file. Never stored with a torrent, never in a
+/// magnet, `/state` or a shared list, and checked like any other tracker before librqbit gets one.
+pub const FALLBACK: [&str; 11] = [
+    "udp://tracker.opentrackr.org:1337/announce",
+    "udp://open.tracker.cl:1337/announce",
+    "udp://open.demonii.com:1337/announce",
+    "udp://tracker.openbittorrent.com:6969/announce",
+    "udp://exodus.desync.com:6969/announce",
+    "udp://tracker.torrent.eu.org:451/announce",
+    "udp://tracker.tiny-vps.com:6969/announce",
+    "udp://explodie.org:6969/announce",
+    "udp://open.stealth.si:80/announce",
+    "udp://tracker.moeking.me:6969/announce",
+    "udp://opentracker.i2p.rocks:6969/announce",
+];
+
+pub fn fallback_list() -> Vec<String> {
+    FALLBACK.iter().map(|s| s.to_string()).collect()
+}
+
+/// What librqbit is given in this run: the torrent's own usable trackers, or, only when it has
+/// none, the usable fallback ones; and whether the fallback is in use.
+pub fn with_fallback(own_usable: Vec<String>, fallback_usable: Vec<String>) -> (Vec<String>, bool) {
+    if !own_usable.is_empty() || fallback_usable.is_empty() {
+        (own_usable, false)
+    } else {
+        (fallback_usable, true)
+    }
+}
+
 /// A tracker found not usable (refused or not resolved) is asked again at a load no sooner than
 /// this.
 pub const RETRY: Duration = Duration::from_secs(300);
@@ -164,6 +196,16 @@ impl Seen {
     /// Is any tracker waiting for its name to answer?
     pub fn any_skipped(&self) -> bool {
         self.waiting.values().any(|(_, silent)| *silent)
+    }
+
+    /// What a torrent with these stored trackers is given in this run, from what is known now
+    /// (no lookup): `with_fallback` over the usable own and fallback trackers.
+    pub fn session(&self, stored: &[String]) -> (Vec<String>, bool) {
+        let own = self.usable(stored);
+        if !own.is_empty() {
+            return (own, false);
+        }
+        with_fallback(own, self.usable(&fallback_list()))
     }
 
     /// Of `list`, the ones usable now (anything not known to be usable is not).
@@ -284,6 +326,65 @@ mod tests {
         let mut want: Vec<String> = KEPT.iter().map(|s| s.to_string()).collect();
         want.sort();
         assert_eq!(seen, want);
+    }
+
+    #[test]
+    fn the_fallback_is_the_pages_udp_trackers() {
+        let codec = include_str!("../../js/codec.js");
+        let start = codec.find("export const KNOWN_TRACKERS = [").unwrap();
+        let end = start + codec[start..].find(']').unwrap();
+        let udp: Vec<&str> = codec[start..end]
+            .lines()
+            .map(|l| l.trim().trim_end_matches(',').trim_matches('\''))
+            .filter(|l| l.starts_with("udp://"))
+            .collect();
+        assert_eq!(udp, FALLBACK);
+    }
+
+    fn fallback_checked(private: &str) -> Seen {
+        // Every fallback name answers public except `private`, which answers a LAN address.
+        let a = |s: &str| s.parse::<SocketAddr>().unwrap();
+        let resolved: HashMap<TrackerTarget, Vec<SocketAddr>> = FALLBACK
+            .iter()
+            .map(|t| {
+                let n = tracker_target(t).unwrap();
+                let ip = if *t == private {
+                    "192.168.1.9:1"
+                } else {
+                    "93.184.216.34:1"
+                };
+                (n, vec![a(ip)])
+            })
+            .collect();
+        let list = fallback_list();
+        let mut seen = Seen::default();
+        let d = decide_trackers(&list, &resolved, &|_| false);
+        seen.record(&list, &d, Instant::now());
+        seen
+    }
+
+    #[test]
+    fn a_torrent_with_no_usable_tracker_of_its_own_gets_the_checked_fallback() {
+        let private = FALLBACK[3];
+        let mut seen = fallback_checked(private);
+        // None stored: the fallback, without the one whose name answered a private address.
+        let (given, fb) = seen.session(&[]);
+        assert!(fb);
+        assert_eq!(given.len(), FALLBACK.len() - 1);
+        assert!(
+            !given.iter().any(|t| t == private),
+            "a refused name is never in it"
+        );
+        // Stored ones not usable (refused, or not checked yet): still the fallback.
+        let own = vec!["udp://tracker.example.org:1337/announce".to_string()];
+        assert!(seen.session(&own).1);
+        // Once one of its own is usable, that alone: the fallback drops away.
+        let d = decide_trackers(&own, &resolved(), &|_| false);
+        seen.record(&own, &d, Instant::now());
+        assert_eq!(seen.session(&own), (own.clone(), false));
+        // Nothing usable anywhere (offline): nothing, and no fallback claimed.
+        assert_eq!(with_fallback(vec![], vec![]), (vec![], false));
+        assert_eq!(Seen::default().session(&[]), (vec![], false));
     }
 
     #[test]

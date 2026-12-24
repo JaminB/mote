@@ -135,6 +135,15 @@ Stored trackers are never replaced by a shorter list: an add of a torrent the br
 knows (a magnet with fewer trackers, an info-hash only, a `.torrent`) adds its new trackers after
 the stored ones, without duplicates, up to the 32.
 
+**Fallback** (0.7.3). A torrent with no usable tracker of its own (none stored, as for a
+plugin's hash-and-name magnet, or none usable in this run) is announced to a fixed public list
+instead: the UDP entries of the page's `KNOWN_TRACKERS` (`trackers::FALLBACK`, a test keeps the
+two equal), checked like any other tracker, so one whose name answers a private address is left
+out. It is decided per load: it is never stored, never in `magnet`, `original` or `announce`,
+and never in a shared list. A torrent with at least one usable tracker of its own gets none of
+it; once one of its own becomes usable, a paused torrent is loaded again without it (as above),
+a running one at its next load. `GET /state` says `"fallback": true` for a torrent loaded with it.
+
 **Shareable** (0.7.3). What leaves the owner (a guest's or a nearby bridge's list, and the
 `magnet` field of every answer) carries only trackers that pass the rules of form above and say
 nothing private: no query, no fragment, and a path of nothing, `/`, `/announce` or `/announce.php`
@@ -194,6 +203,7 @@ a restart (of the page or of the bridge).
       "name": "Sintel",
       "magnet": "magnet:?xt=urn:btih:08ada5a7…&dn=Sintel&tr=…",
       "original": "magnet:?xt=urn:btih:08ada5a7…&dn=Sintel&tr=…",
+      "fallback": false,
       "lastUsed": 1797616425,
       "added": 1797616100,
       "cached": true,
@@ -237,6 +247,8 @@ a restart (of the page or of the bridge).
 - `have`: verified bytes of the file on disk. `complete`: `have >= length`.
 - `localPath`: only for kept files that exist; for display only. The page can never send a path.
 - `cached`: the cache directory may hold data for this torrent.
+- `fallback` (0.7.3): loaded in this run with the public fallback trackers (see **Fallback** under
+  `POST /t`), since none of its own was usable.
 
 ### `GET /{token}/t/{hash}/{i}`
 

@@ -836,8 +836,10 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   the guest and pair lists, the page's share link and its share dialog's copy carry only shareable trackers
   (`tracker_shareable`, `ListTorrent::from_entry`, `shareTrackers`: no credentials, query, fragment or passkey path, no
   private or local address or name); `original` goes only to the owner's page. Torrents from a plugin carry no trackers of their own
-  (`reduceMagnet` keeps only `KNOWN_TRACKERS` entries, spelt exactly), so through the bridge they find peers by the
-  DHT alone. Not binding: librqbit 9.1 resolves tracker names
+  (`reduceMagnet` keeps only `KNOWN_TRACKERS` entries, spelt exactly). The bridge announces a torrent with no usable
+  tracker of its own to a fixed public list (`trackers::FALLBACK`, the UDP entries of `KNOWN_TRACKERS`, checked like
+  any other), decided per load and never stored, put in a magnet or shared; `/state` says `fallback` and the player's
+  peers step says "public trackers". Never run against a real swarm. Not binding: librqbit 9.1 resolves tracker names
   itself on every announce with no hook to pin them, so DNS rebinding after the check still reaches a local
   address until the next start-up. Peer addresses from trackers, DHT and PEX are not filtered. A tracker on the
   user's own LAN is never used (no opt-out).

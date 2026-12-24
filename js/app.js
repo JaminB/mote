@@ -2670,6 +2670,7 @@ function factsOf (mine) {
     fix,
     error: mine.error,
     local: fs?.ready ? (fs.state === 'kept' ? 'kept' : 'cache') : null,
+    fallback: engine.mode === 'bridge' && cacheTorrent(mine.hash)?.fallback === true,
     source: sv ? (sv.waiting ? 'waiting' : sv.source) : null
   }
 }

@@ -23,6 +23,8 @@ describe('pipeline: start of a video', () => {
 
   it('names the bridge transports in bridge mode', () => {
     expect(pipeline({ mode: 'bridge' }).detail).toBe('tcp, utp and dht')
+    expect(pipeline({ mode: 'bridge', fallback: true }).detail).toBe('tcp, utp, dht and public trackers')
+    expect(pipeline({ mode: 'webrtc', fallback: true }).detail).toBe('webrtc peers only')
   })
 
   it('counts peers once found, then waits for file details', () => {
