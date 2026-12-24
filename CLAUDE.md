@@ -712,8 +712,18 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   never run on a device, and cannot verify https certificates there (no Java runtime in Termux).
   No build is code-signed or notarised.
 * Bridge cache: only run by hand on Windows. The per-OS directory defaults are unit-tested for macOS,
-  Linux and Android but never run there; moving kept files across volumes (copy + delete) is untested.
-  A hard kill can lose up to 16 MiB of piece bookkeeping per torrent (refetched, never corrupt).
+  Linux and Android but never run there; moving kept files across volumes (copy + delete) was never run across real
+  volumes (a copy that fails part way, or whose source cannot be deleted, removes its copy: unit-tested with a failing copy).
+  A hard kill can lose up to 16 MiB of piece bookkeeping per torrent (refetched, never corrupt). A stored info dict that
+  is torn or another torrent's is refused before librqbit sees it (`info_usable`) and written again by the next add (0.8.0).
+* Keep moves (0.8.0): a torrent's finished keep files leave the cache together (`move_to_keep`): taken out keeping its
+  pieces, the files moved in one blocking task under `ops`, the moved files' pieces cleared (`clear_file_pieces`, the ones
+  a neighbour shares too, so that neighbour lacks at most 2 pieces until fetched again), the index saved, then loaded again
+  from what is left: a sample check, not a check of every piece once per kept file. A file that could not be moved is tried
+  again after a backoff (`ErrorRetry`, keyed `<hash>/<file>`). Moving a kept file back (`move_from_keep`) still checks the
+  torrent in full (the keep directory is the user's). Against a real librqbit session (Linux and macOS in CI only): a file
+  moved away with its pieces cleared resumes from them, and with them left set is checked in full. Never run: a real keep
+  of a finished file in a running bridge, a season pack.
 * Start-up safety (0.8.0): librqbit gets 64 blocking permits (`runtime_worker_threads`, default 8) and checks 2 torrents
   at once (`concurrent_init_limit`, default 3); the bridge opens at most 24 reads through librqbit (players, renderers)
   plus 8 peeks, the next answered `503` `x-mote-status: busy` (the page says so for a player, and reads a peek later);
@@ -723,7 +733,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   the stall rules with paused time, the set-aside plan, and `start_with` in a temp dir with a fake start. Against a real
   librqbit session (Linux and macOS in CI only, never on Windows: the firewall): a torn `session.json` set aside and a
   torrent added again resuming from its bitfield; `take_out` with each `Resume` and each finisher (a load resuming from
-  the kept pieces, a park then a later load resuming, a failed load and a discard leaving no `.bitv`). Never run: a real bridge with a torn session list, a power cut,
+  the kept pieces, a park then a later load resuming, a failed load leaving its `.bitv` for the next load and a discard
+  leaving none). Never run: a real bridge with a torn session list, a power cut,
   24 players at once, a real stuck read, starved piece writes before or after the change (the
   starvation itself was read from librqbit's code, never reproduced). A read with no lease (an older page, a renderer)
   ends after 10 minutes without data, even when its player is still waiting for peers; an abandoned read of a file a
@@ -899,7 +910,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   start-up only a running handle with a refused tracker is (`reload_at_start`; one still checking its data after a hard
   kill counts as running, `Run::runs`); a paused one is just before it next starts
   (`reload_refused`, a stream's too; only with no open reader but the asking request, `readers_besides`; an errored one
-  is loaded again instead of started), and `tracker_upkeep` reloads paused, unread ones at most 4 a pass
+  is loaded again instead of started, as every errored one is from 0.8.0; a reload whose load fails gives the caller no
+  handle, never the deleted one), and `tracker_upkeep` reloads paused, unread ones at most 4 a pass
   (`pick_reloads`), a running one when it is next paused. The decisions are unit-tested only; a real start-up with a slow
   name and a refused tracker on a restored handle were never run. A load resolves nothing (it runs under `ops`): it uses what the run
   knows (`Seen::plan`) and leaves the rest to `tracker_upkeep`; a stream, a mode change and a resume check what it lacks
@@ -925,7 +937,9 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   user's own LAN is never used (no opt-out).
 * The bridge's log (`log.rs`, 0.8.0): `format_line`, rotation in a temp dir, `redact`, the repeat limiter, the panic
   line and the tracing subscriber (under `with_default`) are unit-tested. Never run: a real bridge writing it, a login
-  start, a real panic in a release build (abort) and librqbit's own warnings reaching it. Lines printed before the data
+  start, a real panic in a release build (abort) and librqbit's own warnings reaching it. The panic line goes through the
+  writer's own file and length (`write_panic`), so it moves a full file aside rather than pass the 1 MiB cap; a panic in
+  the writer thread itself writes nothing. Lines printed before the data
   directory is known are kept (256 at most) and written once it is; a run that hands off to the installed copy, or that
   only opens the running bridge's link, writes none. librqbit's "Doing initial checksum validation" line names no
   torrent (its spans are DEBUG and not recorded); "Initial check results" carries librqbit's torrent id. A held-back
@@ -1023,7 +1037,19 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   in-page WebRTC still at 25 s), and names tcp and dht only (librqbit has no listener, so no uTP). A video that fails
   before it played says the bridge's reason (`playError`: the torrent's `err` from events, or a 1-byte read's answer;
   a full disk in plain words) and blames the format only when the bridge served bytes. Unit-tested only; never seen
-  in a browser against a real bridge. A torrent in librqbit's error state is started again while something wants it
-  (`ErrorRetry`: at once, then 30 s doubling to 10 min; each start checks its data again), and a stream of one is
-  answered `503` `x-mote-status: error` at once; never run against a real failing disk. A read already open when the
+  in a browser against a real bridge. A torrent in librqbit's error state is never started by librqbit's own restart
+  (`unpause` deletes its resume file and checks every piece): `restart_errored` takes it out keeping its pieces (from its
+  `<hash>.bitv` on disk, read before the delete, if its length is right: librqbit holds none in memory after an error,
+  `resume_source`) and loads it again, paused, the next tick starting it (0.8.0). `ErrorRetry` decides when: never within
+  its backoff (at once, then 30 s doubling to 10 min); the bridge by itself (a lease, warm, keep, a peek) only when that is
+  cheap (a right-length `.bitv`) and the disk was not full (`classify_error`: by its words, and by this OS's own error
+  number only), else it says so once in the log and waits; the user's play, resume or resume all always may (`Asked::User`),
+  even when that checks every piece. Forget and dropped data clear it. A stream of one is answered `503`
+  `x-mote-status: error` at once, and the player says what to do (`bridgeReason`: free space, then play it again).
+  Unit-tested: the rule over every (why, cheap, asked, time), the classifier with the real Windows, nix and std strings, the
+  source choice. Against a real session (Linux and macOS in CI only): a torrent whose check failed taken out keeping the
+  `.bitv` on disk and resuming from it, librqbit's `unpause` of one deleting it, one still checking taken out keeping its
+  file. Never run: a real full disk, a real write error in a running bridge, the log line said once. librqbit 9.1's sample
+  check counts only a piece it cannot read as broken (a hash that does not match passes with a warning), so a `.bitv` is
+  never put back for data that moved or changed in place (`Resume::Discard`). A read already open when the
   torrent fails may still wait.
