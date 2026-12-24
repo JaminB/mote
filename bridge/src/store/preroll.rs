@@ -28,12 +28,15 @@ fn disk_full(app: &App) -> bool {
 }
 
 /// The files of a loaded torrent as the plan sees them, if it may be pre-rolled at all: settled (not
-/// checking) and not in librqbit's error state, so a pre-roll never asks for a restart.
+/// checking) and not in librqbit's error state, so a pre-roll never asks for a restart; and, paused,
+/// startable as it is (no tracker reload due), so one that cannot be pre-rolled takes no place.
 fn preroll_views(app: &App, hx: &str, alive: bool) -> Option<Vec<FileView>> {
     let id = Id20::from_str(hx).ok()?;
     let h = app.session.get(TorrentIdOrHash::Hash(id))?;
-    if !matches!(run_of(&h), Run::Paused | Run::Live) {
-        return None;
+    match run_of(&h) {
+        Run::Live => {}
+        Run::Paused if !refused_reload_due(app, &h, None) => {}
+        _ => return None,
     }
     let e = app.store.entry(hx)?;
     Some(views(app, &h, &e, alive))
@@ -44,10 +47,19 @@ fn preroll_views(app: &App, hx: &str, alive: bool) -> Option<Vec<FileView>> {
 /// for it), while `downloads::preroll_allowed`.
 pub(super) fn picked_prerolls(app: &App, id: Id20) -> Vec<usize> {
     let hx = hex(id);
-    let t = now();
-    if !app.viewers.lock().unwrap().names_next(t, &hx) {
+    if !app.viewers.lock().unwrap().names_next(now(), &hx) {
         return Vec::new();
     }
+    picked_all(app)
+        .into_iter()
+        .filter(|(h, _)| *h == hx)
+        .map(|(_, i)| i)
+        .collect()
+}
+
+/// Every file the bridge pre-rolls now, of any torrent.
+fn picked_all(app: &App) -> Vec<(String, usize)> {
+    let t = now();
     let level = *app.level.borrow();
     if !downloads::preroll_allowed(level, app.quiet.load(Ordering::SeqCst), disk_full(app)) {
         return Vec::new();
@@ -55,17 +67,28 @@ pub(super) fn picked_prerolls(app: &App, id: Id20) -> Vec<usize> {
     let files = app.viewers.lock().unwrap().next_files(t);
     let alive = page_alive(app);
     let mut seen: HashMap<String, Option<Vec<FileView>>> = HashMap::new();
-    let picked = crate::viewers::pick_prerolls(&files, |h, i| {
+    crate::viewers::pick_prerolls(&files, |h, i| {
         seen.entry(h.to_string())
             .or_insert_with(|| preroll_views(app, h, alive))
             .as_ref()
             .is_some_and(|v| crate::cache::may_preroll(v, i, level.starved))
-    });
-    picked
-        .into_iter()
-        .filter(|(h, _)| *h == hx)
-        .map(|(_, i)| i)
-        .collect()
+    })
+}
+
+/// The torrents holding a pre-roll now: brought in line with the rest when a lease changes, so one a
+/// newer title displaced pauses at once, not at the next tick.
+pub fn preroll_holders(app: &App) -> Vec<String> {
+    let mut out: Vec<String> = app
+        .store
+        .prerolls
+        .lock()
+        .unwrap()
+        .keys()
+        .map(|(id, _)| hex(*id))
+        .collect();
+    out.sort();
+    out.dedup();
+    out
 }
 
 /// The plan as carried out: a pre-roll makes the torrent run (`Plan::run`) only when it can start
@@ -83,11 +106,35 @@ pub(super) fn with_preroll(app: &App, h: &Handle, run: Run, mut p: Plan) -> Plan
 /// torrent holds (or one opened on a handle that has since been replaced). Caller holds `ops`.
 pub(super) async fn hold_prerolls(app: &App, h: &Handle, files: &[usize]) {
     let id = h.info_hash();
+    // Other torrents' pre-rolls the pick no longer takes (a newer title displaced them, a stream
+    // started playing) let go now, whichever torrent is brought in line: the caps and stream first
+    // hold at once, not only at those torrents' own next pass (which pauses them).
+    let others = app
+        .store
+        .prerolls
+        .lock()
+        .unwrap()
+        .keys()
+        .any(|(x, _)| *x != id);
+    let all: Vec<(Id20, usize)> = if others {
+        picked_all(app)
+            .into_iter()
+            .filter_map(|(hx, i)| Some((Id20::from_str(&hx).ok()?, i)))
+            .collect()
+    } else {
+        Vec::new()
+    };
     let stale: Vec<Held> = {
         let mut held = app.store.prerolls.lock().unwrap();
         let gone: Vec<(Id20, usize)> = held
             .iter()
-            .filter(|((x, i), k)| *x == id && (!files.contains(i) || !Arc::ptr_eq(&k.handle, h)))
+            .filter(|((x, i), k)| {
+                if *x == id {
+                    !files.contains(i) || !Arc::ptr_eq(&k.handle, h)
+                } else {
+                    !all.contains(&(*x, *i))
+                }
+            })
             .map(|(k, _)| *k)
             .collect();
         gone.iter().filter_map(|k| held.remove(k)).collect()

@@ -56,7 +56,9 @@ describe('next: the open title\'s page', () => {
     const players = [{ hash: H, idx: 0, playing: true }, { hash: H2, idx: 1, ended: true }]
     expect(leaseFor(players, [{ h: H, i: 0 }, { h: H2, i: 1 }])).toEqual({ watch: [[H, 0]], idle: [[H2, 1]] })
     // anything that is not a file of a torrent, and more than the bridge takes
-    expect(leaseFor([], [null, { h: 'nope', i: 0 }, { h: H, i: -1 }, { h: H, i: 1.5 }, { h: H.toUpperCase(), i: 0 }, { i: 0 }])).toEqual(emptyLease())
+    expect(leaseFor([], [null, { h: 'nope', i: 0 }, { h: H, i: -1 }, { h: H, i: 1.5 }, { h: H.toUpperCase(), i: 0 }, { i: 0 }, { h: H, i: 100001 }])).toEqual(emptyLease())
+    // the highest index the bridge takes
+    expect(leaseFor([], [{ h: H, i: 100000 }]).next).toEqual([[H, 100000]])
     const three = [{ h: H, i: 0 }, { h: H, i: 1 }, { h: H2, i: 0 }]
     expect(leaseFor([], three).next).toHaveLength(MAX_NEXT)
   })

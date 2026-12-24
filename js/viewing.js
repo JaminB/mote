@@ -11,6 +11,7 @@ export const HEARTBEAT_MS = 20000
 export const PAUSE_GRACE_MS = 5 * 60000
 export const MAX_ENTRIES = 8 // the bridge refuses more (viewers.rs)
 export const MAX_NEXT = 2 // viewers.rs MAX_NEXT: the bridge refuses more
+export const MAX_INDEX = 100000 // viewers.rs MAX_INDEX: a file index past it makes the bridge refuse the whole lease
 
 /** One random id per page load: 16 hex digits. rand(n) fills n bytes (crypto.getRandomValues). */
 export function newClientId (rand = n => crypto.getRandomValues(new Uint8Array(n))) {
@@ -40,7 +41,7 @@ export function leaseFor (players = [], shown = []) {
   }
   const next = []
   for (const r of shown) {
-    if (!r || !HASH.test(r.h || '') || !Number.isInteger(r.i) || r.i < 0) continue
+    if (!r || !HASH.test(r.h || '') || !Number.isInteger(r.i) || r.i < 0 || r.i > MAX_INDEX) continue
     if (has(watch, r.h, r.i) || has(idle, r.h, r.i) || has(next, r.h, r.i)) continue
     next.push([r.h, r.i])
   }

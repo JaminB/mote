@@ -1339,10 +1339,13 @@ async fn viewing(State(app): S, body: Bytes) -> Response {
         Ok(None) => {}
         Err(m) => return err(StatusCode::CONFLICT, m),
     }
-    hashes.sort();
-    hashes.dedup();
     store::with_ops(&app, move |app| async move {
         store::observe(&app);
+        let mut hashes = hashes;
+        // a pre-roll this lease displaced (or one stream first now stops) pauses at once too
+        hashes.extend(store::preroll_holders(&app));
+        hashes.sort();
+        hashes.dedup();
         for h in hashes {
             if let Ok(id) = Id20::from_str(&h) {
                 store::apply(&app, id).await;

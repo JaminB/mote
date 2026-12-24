@@ -244,15 +244,18 @@ export async function viewing (client, lease) {
   if (!c) return 'failed'
   if (c.leaseGone) return 'unsupported'
   if (lease.next?.length && c.takesNext == null) {
-    const v = await info().then(i => i?.version, () => undefined)
+    // bounded like the lease itself: the sender sends one at a time and must not wait on this for ever
+    const r = await fetch(c.base + '/bridge', { signal: AbortSignal.timeout(10000) }).catch(() => null)
+    const v = r?.ok ? await r.json().then(i => i?.version, () => undefined) : undefined
     if (v !== undefined) c.takesNext = takesNext(v)
   }
   const body = leaseBody(client, lease, c.takesNext)
   if (bodyEmpty(body) && c.heldEmpty) return 'ok'
+  const seq = c.seq = (c.seq || 0) + 1 // only the latest send's answer says what the bridge holds
   c.heldEmpty = false // until this one is known to have arrived
   const r = await fetch(c.base + '/viewing', { ...json(body), signal: AbortSignal.timeout(10000) }).catch(() => null)
   if (r?.status === 404) { c.leaseGone = true; return 'unsupported' }
-  if (r?.ok) c.heldEmpty = bodyEmpty(body)
+  if (r?.ok && seq === c.seq) c.heldEmpty = bodyEmpty(body)
   return r?.ok ? 'ok' : 'failed'
 }
 // On pagehide: the request must outlive the page.

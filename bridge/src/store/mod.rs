@@ -40,6 +40,7 @@ mod session;
 mod test_support;
 mod tracking;
 
+pub use self::preroll::preroll_holders;
 use self::preroll::{hold_prerolls, picked_prerolls, with_preroll};
 pub use self::{holds::*, keep::*, retry::*, session::*, tracking::*};
 
