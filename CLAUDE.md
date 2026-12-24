@@ -1044,7 +1044,10 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   its backoff (at once, then 30 s doubling to 10 min); the bridge by itself (a lease, warm, keep, a peek) only when that is
   cheap (a right-length `.bitv`) and the disk was not full (`classify_error`: by its words, and by this OS's own error
   number only), else it says so once in the log and waits; the user's play, resume or resume all always may (`Asked::User`),
-  even when that checks every piece. Forget and dropped data clear it. A stream of one is answered `503`
+  even when that checks every piece; a resume ends its holds only once that worked (`load_for_resume`; within the backoff it
+  answers `503`). A torrent taken out whose load failed, or whose pieces could not be put back (then it is not loaded at all),
+  waits in `Store::unloaded` and is loaded again by the tick after a backoff (`load_unloaded`), its pieces put back first.
+  Forget and dropped data clear it. A stream of one is answered `503`
   `x-mote-status: error` at once, and the player says what to do (`bridgeReason`: free space, then play it again).
   Unit-tested: the rule over every (why, cheap, asked, time), the classifier with the real Windows, nix and std strings, the
   source choice. Against a real session (Linux in CI only): a torrent whose check failed taken out keeping the

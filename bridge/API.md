@@ -294,7 +294,9 @@ a restart (of the page or of the bridge).
   starts it. The bridge does that by itself (a lease, warm or keep) only when such a resume file is
   there and the error was not a full disk (or quota); otherwise it stays in `error` until the user plays
   a file of it (`GET /t/{hash}/{i}`), resumes it (`POST …/resume`) or resumes all, which start it again
-  even when every piece is then checked. The backoff applies to those too. A peek read counts as the
+  even when every piece is then checked. The backoff applies to those too: a resume of a `warm`/`keep`
+  file of one within it answers `503` and keeps the hold, as does a resume whose restart failed. A torrent
+  whose reload failed is loaded again by the bridge after 30 s, doubling to 10 min. A peek read counts as the
   bridge's own. What survives a bridge restart: the verified pieces on disk; the backoff is memory only.
 - `have`: verified bytes of the file on disk. `complete`: `have >= length`.
 - `localPath`: only for kept files that exist; for display only. The page can never send a path.
