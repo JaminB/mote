@@ -320,11 +320,15 @@ plugins/        reference plugins (listed in mote-plugins.json), each with test/
                 source definitions; not shipped. SOURCES.md documents the definition format
 mote-plugins.json  makes this repository a plugin repository
 bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is the HTTP contract
-                api.rs routes + guard, store.rs cache runtime, cache.rs / paths.rs pure decisions (tested),
-                store.rs `Run` (a loaded torrent's state, `run_of`; every state decision asks it, tested as a table)
-                and `take_out` -> `Removed` (the only way a torrent leaves librqbit's session with its data kept:
-                `load`, `park` or `discard` say what becomes of its verified pieces; a test reads the sources for
-                any other `delete(_, false)`)
+                api.rs routes + guard, store/ cache runtime, cache.rs / paths.rs pure decisions (tested),
+                store/ is one module in files: mod.rs (`Store`, the index, add, forget, apply, tick, reconcile,
+                the source scans), session.rs (the librqbit session side: `Run` (a loaded torrent's state, `run_of`;
+                every state decision asks it, tested as a table), `take_out` -> `Removed` (the only way a torrent
+                leaves librqbit's session with its data kept: `load`, `park` or `discard` say what becomes of its
+                verified pieces; a test reads every file of the module for any other `delete(_, false)`), loads,
+                resume files, restarts, `ops` through `with_ops` / `to_end`), retry.rs (`ErrorRetry`), keep.rs (keep
+                moves, the part record), holds.rs (stream first, the user's pauses, "fetching now"), tracking.rs
+                (trackers checked, reloads, `tracker_upkeep`), test_support.rs (helpers its tests share)
                 library.rs the page's library mirror: merge, limits, library.json (tested)
                 netguard.rs fetch rules: addresses, ports, headers, redirects (tested); fetch.rs runs them
                 (tested in process against 127.0.0.1 through a cfg(test)-only scope)
@@ -388,7 +392,7 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
   `Viewers` / `parse` / `file_active` in `viewers.rs`, `Gate::check` in `api.rs`, `wanted` / `next_hold` / `Pressure` / `row` / `snapshot` in `downloads.rs`, `decide` / `target` / `run_value` / `plist` /
   `desktop_entry` / `swap_with` in `install.rs`, `verify` / `parse_manifest` / `unpack` in `update.rs`, `parse` in `pairing.rs`, `format_line` / `rotate_needed` /
   `redact` / `Limiter` / `panic_text` / `Tap` in `log.rs`, `take` / `Guarded` in `streams.rs`, `session_options` / `set_aside_plan` /
-  `start_with` in `main.rs`, `Run` in `store.rs`) and unit-test those. Take a torrent out of the session with its data
+  `start_with` in `main.rs`, `Run` in `store/session.rs`) and unit-test those. Take a torrent out of the session with its data
   kept only through `take_out` (never `session.delete(_, false)`). Print with `logln!` / `elogln!`, never
   `println!` / `eprintln!`, so a bridge started at login (no console) still leaves its lines in `bridge.log`.
   Signature tests use keys made in the test or the openssl fixture in `bridge/testdata/`; never a real key. Build zip fixtures in the test
@@ -1074,7 +1078,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   promises it. A resume within it ends its holds (`resumed`), which makes a warm/keep file wanted; one whose load failed
   keeps them (`load_for_resume`). A client that leaves ends its request as before (axum drops the handler), so an
   aborted `POST /t` resolve registers nothing and an aborted wait for `ops` piles nothing up; only a section that has
-  taken `ops` runs to its end in a task of its own (`with_ops` / `to_end` in `store.rs`: the lock is taken in the
+  taken `ops` runs to its end in a task of its own (`with_ops` / `to_end` in `store/session.rs`: the lock is taken in the
   request's own future), since one dropped between a `take_out` and its load would lose the torrent's pieces. A request
   takes `ops` no other way, the read's two sections included (pinned by scans; the tick, start-up and tracker upkeep lock
   it directly). A torrent taken out whose load failed, or whose pieces could not be put back
