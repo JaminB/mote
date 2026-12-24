@@ -226,11 +226,7 @@ pub fn router(app: Arc<App>) -> Router {
         )
         .route("/{token}/nearby/pairs/{pid}", delete(nearby_unpair))
         .route("/{token}/nearby/blocked/{bid}", delete(nearby_unblock))
-        // inside the guard: only allowed requests are detached
-        .layer(axum::middleware::from_fn(detach))
-        // A read is not detached: its stream slot and its wait for librqbit end with its client.
-        // `serve` detaches its own work under `ops` instead.
-        .merge(Router::new().route("/{token}/t/{hash}/{idx}", get(file)))
+        .route("/{token}/t/{hash}/{idx}", get(file))
         .layer(from_fn_with_state(app.clone(), guard))
         .layer(cors); // outermost: answers preflights itself
 
@@ -273,26 +269,6 @@ fn origin_allowed(origin: &str, site: &str, lan: bool, site_port: Option<u16>) -
 }
 
 /// Host must be our loopback address (DNS-rebinding), Origin (if any) must be the page, token in path.
-/// Runs the handler in a task of its own, to its end. axum drops a handler's future when the client
-/// goes away, and one dropped under `ops` between a `take_out` and its load (a restart, a reload for
-/// trackers, a keep move, a load of one waiting in `Store::unloaded`) would leave the torrent out of
-/// the session and of `unloaded`, its pieces lost. The response is the client's as before. Reads
-/// (`serve`) are not run so: their stream slot and their wait for librqbit end with their client,
-/// and they detach their own work under `ops` (`run_detached`).
-async fn detach(req: Request, next: Next) -> Response {
-    run_detached(next.run(req)).await.unwrap_or_else(|e| {
-        elogln!("request: {e}");
-        StatusCode::INTERNAL_SERVER_ERROR.into_response()
-    })
-}
-
-/// `detach`'s task: `f` runs to its end even when the caller's future is dropped.
-async fn run_detached<T: Send + 'static>(
-    f: impl std::future::Future<Output = T> + Send + 'static,
-) -> Result<T, tokio::task::JoinError> {
-    tokio::spawn(f).await
-}
-
 async fn guard(State(app): S, req: Request, next: Next) -> Response {
     let gate = Gate {
         port: app.port,
@@ -502,7 +478,7 @@ async fn mode_one(
     set_mode(&app, &hash, Some(idx), &body).await
 }
 
-async fn set_mode(app: &App, hash: &str, idx: Option<usize>, body: &[u8]) -> Response {
+async fn set_mode(app: &Arc<App>, hash: &str, idx: Option<usize>, body: &[u8]) -> Response {
     let (_, hx) = match parse_hash(hash) {
         Ok(h) => h,
         Err(r) => return r,
@@ -725,11 +701,10 @@ async fn serve(
     if kept_at.is_none() {
         // Trackers this run has not checked are checked first, outside `ops` (3 s at most).
         store::prepare_load(&app, &hx).await;
-        // Under `ops`, in a task of its own (`run_detached`): it may take the torrent out and load
-        // it again, which must end even if this read's client leaves meanwhile.
-        let (a, h2) = (app.clone(), hx.clone());
-        let opened = run_detached(async move {
-            let _g = a.store.ops.lock().await;
+        // Under `ops` to its end (`with_ops`): it may take the torrent out and load it again, which
+        // must end even if this read's client leaves meanwhile; the wait for `ops` does not.
+        let h2 = hx.clone();
+        let opened = store::with_ops(&app, move |a| async move {
             // A keep move may have ended while this request waited for `ops`: the file is in the
             // keep directory now and its pieces are cleared in the torrent, which would fetch it
             // again. It is read from the keep copy instead.
@@ -742,12 +717,11 @@ async fn serve(
         })
         .await;
         let handle = match opened {
-            Ok(Ok((k, h))) => {
+            Ok((k, h)) => {
                 kept_at = k;
                 h
             }
-            Ok(Err(r)) => return r,
-            Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e),
+            Err(r) => return r,
         };
         if let Some(handle) = handle {
             let s = match handle.stream(idx).await {
@@ -794,10 +768,8 @@ async fn serve(
     };
     drop(opening);
     if !kept {
-        // detached like the load above: `apply` may restart or reload the torrent
-        let a = app.clone();
-        let _ = run_detached(async move {
-            let _g = a.store.ops.lock().await;
+        // to its end like the load above: `apply` may restart or reload the torrent
+        store::with_ops(&app, move |a| async move {
             if how != Reader::Peek {
                 store::observe(&a);
             }
@@ -1347,13 +1319,15 @@ async fn viewing(State(app): S, body: Bytes) -> Response {
     }
     hashes.sort();
     hashes.dedup();
-    let _g = app.store.ops.lock().await;
-    store::observe(&app);
-    for h in hashes {
-        if let Ok(id) = Id20::from_str(&h) {
-            store::apply(&app, id).await;
+    store::with_ops(&app, move |app| async move {
+        store::observe(&app);
+        for h in hashes {
+            if let Ok(id) = Id20::from_str(&h) {
+                store::apply(&app, id).await;
+            }
         }
-    }
+    })
+    .await;
     StatusCode::NO_CONTENT.into_response()
 }
 
@@ -3192,74 +3166,62 @@ mod tests {
         );
     }
 
-    /// A request dropped by its client (axum drops the handler's future) still runs its handler to
-    /// the end: one between a take-out and its load must reach the load. Through a router with the
-    /// `detach` layer, as `router` installs it.
+    /// Through a router, as a route uses it: a request whose client leaves while it waits for the
+    /// lock never runs its section; one whose client leaves once the section began runs it to its
+    /// end (`store::to_end`).
     #[tokio::test]
-    async fn a_request_whose_client_left_runs_to_its_end() {
-        use std::sync::atomic::AtomicBool;
+    async fn a_request_whose_client_left_ends_unless_its_section_began() {
+        use std::sync::atomic::AtomicUsize;
         use tower::ServiceExt;
-        let (go, wait) = tokio::sync::oneshot::channel::<()>();
-        let wait = Arc::new(tokio::sync::Mutex::new(Some(wait)));
-        let done = Arc::new(AtomicBool::new(false));
-        let (w, d) = (wait.clone(), done.clone());
-        let r: Router = Router::new()
-            .route(
-                "/x",
-                get(move || {
-                    let (w, d) = (w.clone(), d.clone());
-                    async move {
-                        let rx = w.lock().await.take().unwrap();
-                        let _ = rx.await;
-                        d.store(true, Ordering::SeqCst);
-                        "ok"
-                    }
-                }),
-            )
-            .layer(axum::middleware::from_fn(detach));
-        let req = Request::builder().uri("/x").body(Body::empty()).unwrap();
-        let call = r.oneshot(req);
-        // the client goes away while the handler waits
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(50), call)
-                .await
-                .is_err()
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        let ran = Arc::new(AtomicUsize::new(0));
+        let (go, wait) = tokio::sync::mpsc::unbounded_channel::<()>();
+        let wait = Arc::new(tokio::sync::Mutex::new(wait));
+        let (l, r, w) = (lock.clone(), ran.clone(), wait.clone());
+        let router: Router = Router::new().route(
+            "/x",
+            get(move || {
+                let (l, r, w) = (l.clone(), r.clone(), w.clone());
+                async move {
+                    let g = l.lock_owned().await;
+                    store::to_end(g, async move {
+                        let _ = w.lock().await.recv().await;
+                        r.fetch_add(1, Ordering::SeqCst);
+                    })
+                    .await;
+                    "ok"
+                }
+            }),
         );
-        assert!(!done.load(Ordering::SeqCst));
+        let ms = std::time::Duration::from_millis;
+        let call = |router: Router| {
+            router.oneshot(Request::builder().uri("/x").body(Body::empty()).unwrap())
+        };
+        // the client leaves while the lock is taken elsewhere: nothing runs, then or later
+        let held = lock.clone().lock_owned().await;
+        assert!(tokio::time::timeout(ms(30), call(router.clone()))
+            .await
+            .is_err());
+        drop(held);
+        tokio::time::sleep(ms(50)).await;
+        assert_eq!(ran.load(Ordering::SeqCst), 0, "never ran its section");
+        assert!(lock.try_lock().is_ok(), "nothing waits behind the lock");
+        // the client leaves inside the section: it runs to its end
+        assert!(tokio::time::timeout(ms(30), call(router)).await.is_err());
         go.send(()).unwrap();
         for _ in 0..100 {
-            if done.load(Ordering::SeqCst) {
+            if ran.load(Ordering::SeqCst) == 1 {
                 break;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            tokio::time::sleep(ms(5)).await;
         }
-        assert!(done.load(Ordering::SeqCst), "ran to its end");
-
-        // and the bare helper
-        let (go, rx) = tokio::sync::oneshot::channel::<()>();
-        let flag = Arc::new(AtomicBool::new(false));
-        let f = flag.clone();
-        let outer = run_detached(async move {
-            let _ = rx.await;
-            f.store(true, Ordering::SeqCst);
-        });
-        drop(tokio::time::timeout(std::time::Duration::from_millis(10), outer).await);
-        go.send(()).unwrap();
-        for _ in 0..100 {
-            if flag.load(Ordering::SeqCst) {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
-        assert!(flag.load(Ordering::SeqCst));
+        assert_eq!(ran.load(Ordering::SeqCst), 1, "ran to its end");
     }
 
-    /// A read's client that left must give its stream slot back, so reads are not detached whole;
-    /// their work under `ops` is (it may take a torrent out and load it again). By the sources:
-    /// every `ops` lock in `serve` is the first thing of a `run_detached` task, and the guarded
-    /// routes carry the `detach` layer with only the read merged in after it.
+    /// A read touches `ops` only through `store::with_ops` (its load and its apply), so its stream
+    /// slot and its wait for the lock end with its client. By the sources.
     #[test]
-    fn a_reads_work_under_ops_is_detached_and_the_read_is_not() {
+    fn a_read_takes_ops_only_through_the_helper() {
         let src = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("src")
@@ -3276,23 +3238,19 @@ mod tests {
         let from = code.find("asyncfnserve(").unwrap();
         let to = from + code[from..].find("asyncfnstream_handle(").unwrap();
         let serve = &code[from..to];
-        let locks = serve.matches("ops.lock()").count();
-        assert_eq!(locks, 2, "the load and the apply");
-        assert_eq!(
-            serve
-                .matches("run_detached(asyncmove{let_g=a.store.ops.lock().await;")
-                .count(),
-            locks,
-            "each in a detached task"
-        );
-        let layered = ".layer(axum::middleware::from_fn(detach))\
-                       .merge(Router::new().route(\"/{token}/t/{hash}/{idx}\",get(file)))\
-                       .layer(from_fn_with_state(app.clone(),guard))";
         assert!(
-            code.contains(layered),
-            "guarded routes detached, the read merged after"
+            !serve.replace("store::with_ops(", "").contains("ops"),
+            "only the helper"
         );
-        assert_eq!(code.matches("get(file)").count(), 1);
+        assert_eq!(
+            serve.matches("store::with_ops(&app,").count(),
+            2,
+            "the load and the apply"
+        );
+        assert!(
+            !code.contains("from_fn(detach)"),
+            "no request is detached whole"
+        );
     }
 
     /// A read of a torrent in error within its backoff says when the bridge starts it by itself:

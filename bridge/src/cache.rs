@@ -87,6 +87,7 @@ pub struct Index {
     /// before the copy starts: what a start may remove after a quit or a crash part way. The
     /// bridge's own record of which such files it made; a file of the same name it did not list is
     /// never touched.
+    /// A 0.7.5 bridge does not know it and drops it on its next save.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parts: Vec<PathBuf>,
 }

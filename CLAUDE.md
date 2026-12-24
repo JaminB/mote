@@ -728,10 +728,15 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   left alone and the move waits), then hard-linked into place when whole (`put_without_replacing`, `final_step`,
   `place_part`). Without hard links (FAT, exFAT, some shares) it is renamed only into a place found free; a file made in
   that instant is replaced (not caught: no portable no-replace rename). A copy back into the cache goes straight to its
-  place. Each part is recorded in the index (`Index::parts`) before its copy starts; once the bridge listens, a task under
-  `ops` removes the recorded ones a quit or crash left (`parts_to_sweep`: inside the keep directory, named as the bridge
-  names them, never a kept file's place; `sweep_parts_at_start`). No folder is listed, and a file the bridge did not
-  record is never touched. Two bridges sharing one keep directory are not supported. A move task that died counts by
+  place. A part (made only by a copy across volumes) is recorded once in the index (`Index::parts`) before its copy starts,
+  and leaves the record only once it is known gone (or the copy found a file there it did not make); a recorded part
+  still there is the bridge's own leftover and is removed before the next copy to it (`keep_copy_over`). Once the
+  bridge listens and before the first tick, the start removes the recorded ones a quit or crash left (`sweep_record`:
+  inside the keep directory, named as the bridge names them, never a kept file's place; a failed removal stays recorded,
+  and a recorded part outside the current keep directory stays recorded and untouched). No folder is listed, and a file
+  the bridge did not record is never touched. A crash between the hard link and removing the cache copy of a move on one
+  volume leaves a second name for the same data in the cache; the next move uses `name (1)`. A 0.7.5 bridge reading this
+  index drops `parts` on its next save. Two bridges sharing one keep directory are not supported. A move task that died counts by
   which side is on disk (`moved_file`). A file that could not be moved is tried again after
   a backoff (`ErrorRetry`, keyed `<hash>/<file>`). A play that waited for `ops` while a move ran reads the index again and
   serves the keep copy. Moving a kept file back (`move_from_keep`) still checks the torrent in full (the keep directory is
@@ -1066,10 +1071,12 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   until one backoff period after the backoff ends, or until the torrent is seen running: a start in that window counts as
   the user's, once, but only the tick's pass for a torrent still wanted (a lease, warm, keep) makes one, so nothing
   promises it. A resume within it ends its holds (`resumed`), which makes a warm/keep file wanted; one whose load failed
-  keeps them (`load_for_resume`). Every guarded route but the read runs its handler in a task of its own (`detach` in
-  `api.rs`): axum drops a handler whose client left, and one dropped between a `take_out` and its load would lose the
-  torrent's pieces. A read (`serve`, the page's and the renderer's) is not detached, so its stream slot and its wait for
-  librqbit end with its client; its two sections under `ops` run as tasks of their own (`run_detached`, pinned by a scan). A torrent taken out whose load failed, or whose pieces could not be put back
+  keeps them (`load_for_resume`). A client that leaves ends its request as before (axum drops the handler), so an
+  aborted `POST /t` resolve registers nothing and an aborted wait for `ops` piles nothing up; only a section that has
+  taken `ops` runs to its end in a task of its own (`with_ops` / `to_end` in `store.rs`: the lock is taken in the
+  request's own future), since one dropped between a `take_out` and its load would lose the torrent's pieces. A request
+  takes `ops` no other way, the read's two sections included (pinned by scans; the tick, start-up and tracker upkeep lock
+  it directly). A torrent taken out whose load failed, or whose pieces could not be put back
   (then it is not loaded at all, nor dropped by a park), waits in `Store::unloaded` and is loaded again by the tick after a
   backoff that starts at that failure (`load_unloaded`, `unload_again`), its pieces put back first; a load from elsewhere
   (a play, reconcile) that fails leaves it there again (`load_waiting`). Forget and dropped data clear it. A stream of one is

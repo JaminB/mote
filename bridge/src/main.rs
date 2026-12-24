@@ -653,9 +653,9 @@ async fn run(
         open_page(&link);
     }
 
+    // the listener is bound; before the first tick, which may move a keep file to the same part
+    store::sweep_parts_at_start(app.clone()).await;
     tokio::spawn(store::housekeeping(app.clone()));
-    // the listener is bound: requests queue meanwhile rather than wait for a slow keep folder
-    tokio::spawn(store::sweep_parts_at_start(app.clone()));
     let server = axum::serve(
         listener,
         api::router(app.clone()).into_make_service_with_connect_info::<SocketAddr>(),

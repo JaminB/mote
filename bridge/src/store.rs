@@ -80,8 +80,10 @@ pub struct Store {
     index_path: PathBuf,
     pub index: Mutex<Index>,
     dirty: AtomicBool,
-    /// Serialises structural changes (add, mode, move, evict, delete).
-    pub ops: tokio::sync::Mutex<()>,
+    /// Serialises structural changes (add, mode, move, evict, delete). A request takes it only
+    /// through `ops_owned` + `to_end` (`with_ops`); the tick, start-up and tracker upkeep, which are
+    /// tasks of their own, lock it directly.
+    pub ops: Arc<tokio::sync::Mutex<()>>,
     activity: Mutex<HashMap<(Id20, usize), Arc<Activity>>>,
     /// Bytes fetched from peers in earlier live periods of this run (librqbit resets on pause).
     fetched_base: Mutex<HashMap<Id20, u64>>,
@@ -375,7 +377,9 @@ fn copy_new(a: &Path, b: &Path) -> std::io::Result<()> {
 
 /// Moves one file into the keep directory, only if its place is still free: two names that
 /// differ only in case are one file on most keep volumes, and the second must not replace the first
-/// (it is tried again later, under another name).
+/// (it is tried again later, under another name). The bridge runs its two steps apart
+/// (`keep_first`, `keep_copy`), to record a part file only when one is made.
+#[cfg(test)]
 fn move_to_free(src: &Path, dst: &Path) -> std::io::Result<()> {
     if dst.exists() {
         return Err(taken());
@@ -505,24 +509,76 @@ fn move_file_by(
             }
         }
         Dest::Keep => {
-            if put_without_replacing(src, dst, &link, rename)? {
+            if keep_first(src, dst, rename, &link)? {
                 return Ok(());
             }
+            return keep_copy(src, dst, copy, &link);
         }
     }
-    let to = copy_target(dst, dest);
+    copy(src, dst).inspect_err(|_| {
+        let _ = std::fs::remove_file(dst);
+    })?;
+    std::fs::remove_file(src).inspect_err(|_| {
+        let _ = std::fs::remove_file(dst);
+    })
+}
+
+/// A keep move's first step: into a free place, on one volume (`put_without_replacing`).
+/// `Ok(false)`: another volume, a copy is needed (`keep_copy`); no part file is made before then.
+fn keep_first(
+    src: &Path,
+    dst: &Path,
+    rename: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+    link: impl Fn(&Path, &Path) -> std::io::Result<()>,
+) -> std::io::Result<bool> {
+    if let Some(p) = dst.parent() {
+        std::fs::create_dir_all(p)?;
+    }
+    if dst.exists() {
+        return Err(taken());
+    }
+    put_without_replacing(src, dst, &link, rename)
+}
+
+/// A keep move across volumes: a copy to the part file (`copy_target`), linked into place when
+/// whole (`place_part`), then the cache's copy goes.
+fn keep_copy(
+    src: &Path,
+    dst: &Path,
+    copy: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+    link: impl Fn(&Path, &Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let to = copy_target(dst, Dest::Keep);
     copy(src, &to).inspect_err(|e| {
         // a part name already there is someone else's file: left alone
         if e.kind() != std::io::ErrorKind::AlreadyExists {
             let _ = std::fs::remove_file(&to);
         }
     })?;
-    if dest == Dest::Keep {
-        place_part(&to, dst, &link)?;
-    }
+    place_part(&to, dst, &link)?;
     std::fs::remove_file(src).inspect_err(|_| {
         let _ = std::fs::remove_file(dst);
     })
+}
+
+/// `keep_copy`, a part file at `part` removed first when the record holds it (`leftover`): the
+/// bridge's own, from a crash or a removal that failed. One the record does not hold is not
+/// touched (`copy_new` refuses it).
+fn keep_copy_over(
+    src: &Path,
+    dst: &Path,
+    part: &Path,
+    leftover: bool,
+    copy: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+    link: impl Fn(&Path, &Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    if leftover {
+        match remove_part_file(part) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+    }
+    keep_copy(src, dst, copy, link)
 }
 
 /// The end of the names the bridge copies to (`keep_part_path`).
@@ -545,55 +601,108 @@ fn is_keep_part(name: &std::ffi::OsStr) -> bool {
     })
 }
 
-/// Which part files a start removes: those the index recorded as being copied (`Index::parts`)
-/// when the bridge stopped, inside the keep directory, named as the bridge names them, and not the
-/// place of a kept file (a torrent's own file may bear such a name). A file of that name the bridge
-/// did not record is never touched.
-fn parts_to_sweep(keep: &Path, index: &Index) -> Vec<PathBuf> {
-    let kept: HashSet<PathBuf> = index
+/// A part file is about to be created at `p` (a copy across volumes): it is recorded, once.
+/// Whether it was recorded already: a file there is then the bridge's own leftover (a crash, or a
+/// removal that failed), to be removed before the copy.
+fn record_part(record: &mut Vec<PathBuf>, p: &Path) -> bool {
+    let had = record.iter().any(|x| x == p);
+    if !had {
+        record.push(p.to_path_buf());
+    }
+    had
+}
+
+/// Did `keep_copy_over` find a file at the part's name that it did not make? Only its copy says
+/// `AlreadyExists` (`copy_new`); that file is someone else's, and must not stay recorded, or the
+/// next move or start would remove it.
+fn not_ours(copied: &std::io::Result<()>) -> bool {
+    copied
+        .as_ref()
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::AlreadyExists)
+}
+
+/// After a copy: its entry leaves the record only once its file is known gone (or not ours).
+fn settle_part(record: &mut Vec<PathBuf>, p: &Path, gone: bool) {
+    if gone {
+        record.retain(|x| x != p);
+    }
+}
+
+/// The places of kept files: never a part to remove, whatever their name.
+fn kept_places(keep: &Path, index: &Index) -> HashSet<PathBuf> {
+    index
         .torrents
         .values()
         .flat_map(|e| e.files.iter())
         .filter_map(|f| join_inside(keep, f.kept.as_ref()?))
-        .collect();
-    index
-        .parts
-        .iter()
-        .filter(|p| p.starts_with(keep) && p.file_name().is_some_and(is_keep_part))
-        .filter(|p| !kept.contains(*p))
-        .cloned()
         .collect()
 }
 
-/// Removes those of `parts` that are regular files (never a link or a folder).
-fn sweep_keep_parts(parts: &[PathBuf]) {
-    for p in parts {
-        if !std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_file()) {
+/// The start sweep over the record (`Index::parts`): what is left of it. A recorded part inside
+/// the keep directory, named as the bridge names them and no kept file's place, is removed
+/// (`remove`); its entry goes once it is gone (removed, or not there), and stays when the removal
+/// failed. One outside the keep directory (`--keep-dir` changed) is not touched and stays. One that
+/// is not a part (a kept file's place, another name) is not touched and leaves the record.
+fn sweep_record(
+    keep: &Path,
+    record: &[PathBuf],
+    kept: &HashSet<PathBuf>,
+    mut remove: impl FnMut(&Path) -> std::io::Result<()>,
+) -> Vec<PathBuf> {
+    let mut left = Vec::new();
+    for p in record {
+        if !p.starts_with(keep) {
+            left.push(p.clone());
             continue;
         }
-        match std::fs::remove_file(p) {
+        if kept.contains(p) || !p.file_name().is_some_and(is_keep_part) {
+            continue;
+        }
+        match remove(p) {
             Ok(()) => logln!("cache: removed a copy into the keep directory cut off part way"),
-            Err(err) => elogln!("cache: removing a copy cut off part way: {err}"),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                elogln!("cache: removing a copy cut off part way: {e}");
+                left.push(p.clone());
+            }
         }
     }
+    left
 }
 
-/// Once the bridge listens (spawned at start): part files a quit or a crash left
-/// (`parts_to_sweep`), removed under `ops` (keep moves run under it, so none is in flight), and
-/// the record cleared. No folder is listed.
+/// `sweep_record`'s removal on disk: a regular file only, never a link or a folder.
+fn remove_part_file(p: &Path) -> std::io::Result<()> {
+    let m = std::fs::symlink_metadata(p)?;
+    if !m.file_type().is_file() {
+        return Err(std::io::Error::other("not a regular file"));
+    }
+    std::fs::remove_file(p)
+}
+
+/// At start, after the listener is bound and before `housekeeping` (whose first tick may move a
+/// keep file): part files a quit or a crash left, by the record (`sweep_record`). No folder is
+/// listed.
 pub async fn sweep_parts_at_start(app: Arc<App>) {
     if !app.store.persistent {
         return;
     }
     let _g = app.store.ops.lock().await;
-    let parts = parts_to_sweep(&app.store.dirs.keep, &app.store.index.lock().unwrap());
-    if app.store.index.lock().unwrap().parts.is_empty() {
+    let (record, kept) = {
+        let idx = app.store.index.lock().unwrap();
+        (idx.parts.clone(), kept_places(&app.store.dirs.keep, &idx))
+    };
+    if record.is_empty() {
         return;
     }
-    let _ = tokio::task::spawn_blocking(move || sweep_keep_parts(&parts)).await;
-    app.store.index.lock().unwrap().parts.clear();
-    app.store.mark_dirty();
-    app.store.save();
+    let keep = app.store.dirs.keep.clone();
+    let left =
+        tokio::task::spawn_blocking(move || sweep_record(&keep, &record, &kept, remove_part_file))
+            .await;
+    if let Ok(left) = left {
+        app.store.index.lock().unwrap().parts = left;
+        app.store.mark_dirty();
+        app.store.save();
+    }
 }
 
 /// Reading activity of one file, for "is it being played" and "cache versus peers".
@@ -895,15 +1004,26 @@ impl Store {
     }
 
     /// A part file about to be copied (`Index::parts`), recorded on disk before the copy starts.
-    fn note_part(&self, p: PathBuf) {
-        self.index.lock().unwrap().parts.push(p);
-        self.mark_dirty();
-        self.save();
+    /// Whether it was recorded already (`record_part`): a file there is the bridge's own leftover.
+    fn note_part(&self, p: &Path) -> bool {
+        let had = record_part(&mut self.index.lock().unwrap().parts, p);
+        if !had {
+            self.mark_dirty();
+            self.save();
+        }
+        had
     }
 
-    /// That copy ended (its part is gone, whatever came of it).
-    fn part_done(&self, p: &Path) {
-        self.index.lock().unwrap().parts.retain(|x| x != p);
+    /// That copy ended (`copied`, from `keep_copy_over`): its entry goes once its part is gone,
+    /// or when the copy found a file there it did not make (`settle_part`).
+    fn part_done(&self, p: &Path, copied: &std::io::Result<()>) {
+        let gone =
+            std::fs::symlink_metadata(p).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+        settle_part(
+            &mut self.index.lock().unwrap().parts,
+            p,
+            gone || not_ours(copied),
+        );
         self.mark_dirty();
     }
 
@@ -1287,6 +1407,52 @@ fn put_resume_by(
     last
 }
 
+/// `ops` for a request: waiting for it ends with the request (a client that left piles nothing up
+/// behind the lock), and the guard is owned, for `to_end`.
+async fn ops_owned(app: &App) -> tokio::sync::OwnedMutexGuard<()> {
+    app.store.ops.clone().lock_owned().await
+}
+
+/// Runs `section` under `guard` to its end, in a task of its own: axum drops a request's future
+/// when its client leaves, and a section dropped between a `take_out` and its load would leave
+/// the torrent out of the session and of `Store::unloaded`, its pieces lost. Only what runs under
+/// `ops` is kept from the client's abort; everything before it (a resolve, a tracker check, the
+/// wait for the lock) still ends with the request.
+pub async fn to_end<T: Send + 'static>(
+    guard: tokio::sync::OwnedMutexGuard<()>,
+    section: impl std::future::Future<Output = T> + Send + 'static,
+) -> T {
+    let task = tokio::spawn(async move {
+        let _g = guard;
+        section.await
+    });
+    match task.await {
+        Ok(t) => t,
+        Err(e) => std::panic::resume_unwind(e.into_panic()),
+    }
+}
+
+/// `ops_owned`, then `section` (given the app) `to_end` (`under`).
+pub async fn with_ops<T: Send + 'static, F>(
+    app: &Arc<App>,
+    section: impl FnOnce(Arc<App>) -> F,
+) -> T
+where
+    F: std::future::Future<Output = T> + Send + 'static,
+{
+    under(&app.store.ops, section(app.clone())).await
+}
+
+/// `lock` taken in the caller's own future (dropped while it waits: nothing runs), then `section`
+/// `to_end`.
+async fn under<T: Send + 'static>(
+    lock: &Arc<tokio::sync::Mutex<()>>,
+    section: impl std::future::Future<Output = T> + Send + 'static,
+) -> T {
+    let g = lock.clone().lock_owned().await;
+    to_end(g, section).await
+}
+
 /// The torrent's handle, adding it back from the stored info dict if it is not loaded.
 /// librqbit re-checks whatever is on disk before it serves or fetches anything.
 pub async fn ensure_loaded(
@@ -1482,7 +1648,7 @@ async fn register(
 
 /// POST /t: magnet, http(s) .torrent URL, or .torrent bytes. Metadata from peers is fetched
 /// without creating any file; names are checked before librqbit ever sees an output folder.
-pub async fn add(app: &App, body: &[u8], background: bool) -> Result<Value, Fail> {
+pub async fn add(app: &Arc<App>, body: &[u8], background: bool) -> Result<Value, Fail> {
     let text = std::str::from_utf8(body).ok().map(str::trim);
     // Made before anything is checked: a stop all from here on is noticed, however far this got.
     let stop = app.stop_resolves.notified();
@@ -1577,7 +1743,9 @@ pub async fn add(app: &App, body: &[u8], background: bool) -> Result<Value, Fail
     if app.store.seen.lock().unwrap().usable(&trackers).is_empty() {
         ask_trackers(app, &crate::trackers::fallback_list()).await;
     }
-    let _g = app.store.ops.lock().await;
+    // Up to here (the resolve, the tracker checks, the wait for `ops`) a client that leaves ends
+    // this request, and nothing is registered.
+    let g = ops_owned(app).await;
     // Stop all sets `quiet`, then sweeps the loaded torrents under this lock: a resolve that ended
     // just before must not register behind it.
     if resolved {
@@ -1587,12 +1755,16 @@ pub async fn add(app: &App, body: &[u8], background: bool) -> Result<Value, Fail
             stop.as_mut().enable(),
         )?;
     }
-    let h = register(app, info, trackers, peers).await?;
-    let e = app
-        .store
-        .entry(&h)
-        .ok_or_else(|| fail_internal("lost entry"))?;
-    Ok(added_json(&h, &e))
+    let a = app.clone();
+    to_end(g, async move {
+        let h = register(&a, info, trackers, peers).await?;
+        let e = a
+            .store
+            .entry(&h)
+            .ok_or_else(|| fail_internal("lost entry"))?;
+        Ok(added_json(&h, &e))
+    })
+    .await
 }
 
 /// What `POST /t` answers about a torrent in the index (to the owner's page): `magnet` with the
@@ -1611,7 +1783,7 @@ fn added_json(h: &str, e: &TorrentEntry) -> Value {
 /// POST /t?trackers=1: a magnet's trackers added to a torrent the index already holds, after the
 /// stored ones (`trackers::merge`). Nothing is loaded, started or fetched from peers, so the page
 /// can bring back trackers the bridge lost without starting every torrent. 404 when unknown.
-pub async fn add_trackers(app: &App, body: &[u8]) -> Result<Value, Fail> {
+pub async fn add_trackers(app: &Arc<App>, body: &[u8]) -> Result<Value, Fail> {
     let text = std::str::from_utf8(body)
         .ok()
         .map(str::trim)
@@ -1626,19 +1798,22 @@ pub async fn add_trackers(app: &App, body: &[u8]) -> Result<Value, Fail> {
         return Err(Fail::NotFound("unknown torrent".into()));
     }
     let checked = checked_trackers(app, &h, &m.trackers).await;
-    let _g = app.store.ops.lock().await;
-    let e = {
-        let mut idx = app.store.index.lock().unwrap();
-        let e = idx
-            .torrents
-            .get_mut(&h)
-            .ok_or_else(|| Fail::NotFound("unknown torrent".into()))?;
-        e.trackers = crate::trackers::merge(&e.trackers, &checked.keep);
-        e.magnet = e.public_magnet(&h);
-        e.clone()
-    };
-    app.store.mark_dirty();
-    Ok(added_json(&h, &e))
+    with_ops(app, move |a| async move {
+        let app = &*a;
+        let e = {
+            let mut idx = app.store.index.lock().unwrap();
+            let e = idx
+                .torrents
+                .get_mut(&h)
+                .ok_or_else(|| Fail::NotFound("unknown torrent".into()))?;
+            e.trackers = crate::trackers::merge(&e.trackers, &checked.keep);
+            e.magnet = e.public_magnet(&h);
+            e.clone()
+        };
+        app.store.mark_dirty();
+        Ok(added_json(&h, &e))
+    })
+    .await
 }
 
 /// A background resolve is asked again later (503); one the user asked for ends.
@@ -2317,10 +2492,36 @@ async fn move_to_keep(app: &App, hx: &str, files: &[usize]) -> Result<(), Fail> 
     }
     for (KeepMove { i, src, rel }, dst) in moves {
         let (s, d) = (src.clone(), dst.clone());
-        let part = keep_part_path(&dst);
-        app.store.note_part(part.clone());
-        let r = tokio::task::spawn_blocking(move || move_to_free(&s, &d)).await;
-        app.store.part_done(&part);
+        let first = tokio::task::spawn_blocking(move || {
+            keep_first(
+                &s,
+                &d,
+                |a, b| std::fs::rename(a, b),
+                |a, b| std::fs::hard_link(a, b),
+            )
+        })
+        .await;
+        let r = match first {
+            Ok(Ok(false)) => {
+                // another volume: a part file is made, recorded first (`Index::parts`)
+                let part = keep_part_path(&dst);
+                let leftover = app.store.note_part(&part);
+                let (s, d, p) = (src.clone(), dst.clone(), part.clone());
+                let r = tokio::task::spawn_blocking(move || {
+                    keep_copy_over(&s, &d, &p, leftover, copy_new, |a, b| {
+                        std::fs::hard_link(a, b)
+                    })
+                })
+                .await;
+                // a copy task that died leaves its part recorded
+                if let Ok(copied) = &r {
+                    app.store.part_done(&part, copied);
+                }
+                r
+            }
+            Ok(Ok(true)) => Ok(Ok(())),
+            other => other.map(|r| r.map(|_| ())),
+        };
         let moved = moved_file(r.as_ref().ok(), src.exists(), dst.exists());
         if moved {
             if let (Some(have), Some(&(off, len))) = (out.resume.as_mut(), offsets.get(i)) {
@@ -2399,7 +2600,7 @@ fn forget_pieces(unloaded: &Mutex<HashMap<String, Removed>>, cache: &Path, hx: &
 
 /// PUT …/mode for some files of a torrent.
 pub async fn set_mode(
-    app: &App,
+    app: &Arc<App>,
     hx: &str,
     files: Option<usize>,
     mode: Mode,
@@ -2408,43 +2609,47 @@ pub async fn set_mode(
         return Err(Fail::Conflict("the cache is off (--no-cache)".into()));
     }
     prepare_load(app, hx).await;
-    let _g = app.store.ops.lock().await;
-    let e = app
-        .store
-        .entry(hx)
-        .ok_or_else(|| Fail::NotFound("unknown torrent".into()))?;
-    let idxs: Vec<usize> = match files {
-        Some(i) if i < e.files.len() => vec![i],
-        Some(_) => return Err(Fail::NotFound("no such file".into())),
-        None => (0..e.files.len()).collect(),
-    };
-    if mode == Mode::Warm {
-        let total: u64 = idxs.iter().map(|&i| e.files[i].length).sum();
-        if total > app.store.limit() {
-            return Err(Fail::Conflict("larger than the cache limit".into()));
-        }
-    }
-    for &i in &idxs {
-        if mode != Mode::Keep && e.files[i].kept.is_some() {
-            move_from_keep(app, hx, i).await?;
-            if let Some(t) = app.store.index.lock().unwrap().torrents.get_mut(hx) {
-                t.files[i].kept = None;
+    let hx = hx.to_string();
+    with_ops(app, move |a| async move {
+        let (app, hx) = (&*a, hx.as_str());
+        let e = app
+            .store
+            .entry(hx)
+            .ok_or_else(|| Fail::NotFound("unknown torrent".into()))?;
+        let idxs: Vec<usize> = match files {
+            Some(i) if i < e.files.len() => vec![i],
+            Some(_) => return Err(Fail::NotFound("no such file".into())),
+            None => (0..e.files.len()).collect(),
+        };
+        if mode == Mode::Warm {
+            let total: u64 = idxs.iter().map(|&i| e.files[i].length).sum();
+            if total > app.store.limit() {
+                return Err(Fail::Conflict("larger than the cache limit".into()));
             }
         }
-        if let Some(t) = app.store.index.lock().unwrap().torrents.get_mut(hx) {
-            t.files[i].mode = mode;
-            t.last_used = now();
+        for &i in &idxs {
+            if mode != Mode::Keep && e.files[i].kept.is_some() {
+                move_from_keep(app, hx, i).await?;
+                if let Some(t) = app.store.index.lock().unwrap().torrents.get_mut(hx) {
+                    t.files[i].kept = None;
+                }
+            }
+            if let Some(t) = app.store.index.lock().unwrap().torrents.get_mut(hx) {
+                t.files[i].mode = mode;
+                t.last_used = now();
+            }
         }
-    }
-    app.store.clear_holds(hx, &idxs);
-    app.store.mark_dirty();
-    let id = Id20::from_str(hx).map_err(fail_internal)?;
-    if mode != Mode::Stream {
-        ensure_loaded(app, hx, true, vec![]).await?;
-    }
-    apply(app, id).await;
-    app.store.save();
-    Ok(torrent_json(app, hx).unwrap_or(Value::Null))
+        app.store.clear_holds(hx, &idxs);
+        app.store.mark_dirty();
+        let id = Id20::from_str(hx).map_err(fail_internal)?;
+        if mode != Mode::Stream {
+            ensure_loaded(app, hx, true, vec![]).await?;
+        }
+        apply(app, id).await;
+        app.store.save();
+        Ok(torrent_json(app, hx).unwrap_or(Value::Null))
+    })
+    .await
 }
 
 /// Delete the cached data of a torrent; the index entry, magnet and kept files stay.
@@ -2481,14 +2686,18 @@ async fn drop_cache_locked(app: &App, hx: &str) -> Result<(), Fail> {
     Ok(())
 }
 
-pub async fn drop_cache(app: &App, hx: &str) -> Result<(), Fail> {
-    let _g = app.store.ops.lock().await;
-    if app.store.entry(hx).is_none() {
-        return Err(Fail::NotFound("unknown torrent".into()));
-    }
-    drop_cache_locked(app, hx).await?;
-    app.store.save();
-    Ok(())
+pub async fn drop_cache(app: &Arc<App>, hx: &str) -> Result<(), Fail> {
+    let hx = hx.to_string();
+    with_ops(app, move |a| async move {
+        let (app, hx) = (&*a, hx.as_str());
+        if app.store.entry(hx).is_none() {
+            return Err(Fail::NotFound("unknown torrent".into()));
+        }
+        drop_cache_locked(app, hx).await?;
+        app.store.save();
+        Ok(())
+    })
+    .await
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2521,69 +2730,77 @@ fn prune_keep_dirs(app: &App, p: &Path) {
 
 /// Forget a torrent entirely: cached data, metadata and index entry. Kept files need an
 /// explicit choice.
-pub async fn forget(app: &App, hx: &str, kept: Option<KeptAction>) -> Result<(), Fail> {
-    let _g = app.store.ops.lock().await;
-    let Some(e) = app.store.entry(hx) else {
-        // Not in the index (e.g. never registered): still drop it from the session.
-        let id = Id20::from_str(hx).map_err(fail_internal)?;
-        return match app.session.get(TorrentIdOrHash::Hash(id)) {
-            Some(_) => {
-                drop_from_session(app, id).await;
-                app.store.retry.lock().unwrap().forget(hx);
-                app.store.unloaded.lock().unwrap().remove(hx);
-                Ok(())
-            }
-            None => Err(Fail::NotFound("unknown torrent".into())),
+pub async fn forget(app: &Arc<App>, hx: &str, kept: Option<KeptAction>) -> Result<(), Fail> {
+    let hx = hx.to_string();
+    with_ops(app, move |a| async move {
+        let (app, hx) = (&*a, hx.as_str());
+        let Some(e) = app.store.entry(hx) else {
+            // Not in the index (e.g. never registered): still drop it from the session.
+            let id = Id20::from_str(hx).map_err(fail_internal)?;
+            return match app.session.get(TorrentIdOrHash::Hash(id)) {
+                Some(_) => {
+                    drop_from_session(app, id).await;
+                    app.store.retry.lock().unwrap().forget(hx);
+                    app.store.unloaded.lock().unwrap().remove(hx);
+                    Ok(())
+                }
+                None => Err(Fail::NotFound("unknown torrent".into())),
+            };
         };
-    };
-    let has_kept = e.files.iter().any(|f| app.store.kept_path(f).is_some());
-    if has_kept && kept.is_none() {
-        return Err(Fail::Conflict(
-            "the torrent has kept files: add kept=delete or kept=leave".into(),
-        ));
-    }
-    drop_cache_locked(app, hx).await?;
-    if kept == Some(KeptAction::Delete) {
-        for f in &e.files {
-            delete_kept_file(app, f);
+        let has_kept = e.files.iter().any(|f| app.store.kept_path(f).is_some());
+        if has_kept && kept.is_none() {
+            return Err(Fail::Conflict(
+                "the torrent has kept files: add kept=delete or kept=leave".into(),
+            ));
         }
-    }
-    app.store.index.lock().unwrap().torrents.remove(hx);
-    let _ = std::fs::remove_file(app.store.info_path(hx));
-    let id = Id20::from_str(hx).map_err(fail_internal)?;
-    app.store
-        .activity
-        .lock()
-        .unwrap()
-        .retain(|(h, _), _| *h != id);
-    app.store.mark_dirty();
-    app.store.save();
-    Ok(())
+        drop_cache_locked(app, hx).await?;
+        if kept == Some(KeptAction::Delete) {
+            for f in &e.files {
+                delete_kept_file(app, f);
+            }
+        }
+        app.store.index.lock().unwrap().torrents.remove(hx);
+        let _ = std::fs::remove_file(app.store.info_path(hx));
+        let id = Id20::from_str(hx).map_err(fail_internal)?;
+        app.store
+            .activity
+            .lock()
+            .unwrap()
+            .retain(|(h, _), _| *h != id);
+        app.store.mark_dirty();
+        app.store.save();
+        Ok(())
+    })
+    .await
 }
 
 /// DELETE …/{idx}/kept: delete one kept file from the keep directory.
-pub async fn delete_kept(app: &App, hx: &str, i: usize) -> Result<(), Fail> {
-    let _g = app.store.ops.lock().await;
-    let e = app
-        .store
-        .entry(hx)
-        .ok_or_else(|| Fail::NotFound("unknown torrent".into()))?;
-    let f = e
-        .files
-        .get(i)
-        .ok_or_else(|| Fail::NotFound("no such file".into()))?;
-    if f.kept.is_none() {
-        return Err(Fail::NotFound("file is not kept".into()));
-    }
-    delete_kept_file(app, f);
-    if let Some(t) = app.store.index.lock().unwrap().torrents.get_mut(hx) {
-        t.files[i].kept = None;
-        t.files[i].mode = Mode::Stream;
-    }
-    app.store.clear_holds(hx, &[i]);
-    app.store.mark_dirty();
-    app.store.save();
-    Ok(())
+pub async fn delete_kept(app: &Arc<App>, hx: &str, i: usize) -> Result<(), Fail> {
+    let hx = hx.to_string();
+    with_ops(app, move |a| async move {
+        let (app, hx) = (&*a, hx.as_str());
+        let e = app
+            .store
+            .entry(hx)
+            .ok_or_else(|| Fail::NotFound("unknown torrent".into()))?;
+        let f = e
+            .files
+            .get(i)
+            .ok_or_else(|| Fail::NotFound("no such file".into()))?;
+        if f.kept.is_none() {
+            return Err(Fail::NotFound("file is not kept".into()));
+        }
+        delete_kept_file(app, f);
+        if let Some(t) = app.store.index.lock().unwrap().torrents.get_mut(hx) {
+            t.files[i].kept = None;
+            t.files[i].mode = Mode::Stream;
+        }
+        app.store.clear_holds(hx, &[i]);
+        app.store.mark_dirty();
+        app.store.save();
+        Ok(())
+    })
+    .await
 }
 
 /// Bytes of verified data per file of a loaded torrent (empty when not loaded/checking).
@@ -2951,23 +3168,31 @@ async fn settle_as(app: &App, ids: &[Id20], asked: Asked) -> Value {
 }
 
 /// POST …/pause: hold a torrent's (or one file's) fetching files.
-pub async fn pause_files(app: &App, hx: &str, idx: Option<usize>) -> Result<Value, Fail> {
-    let _g = app.store.ops.lock().await;
-    let (e, files) = scope(app, hx, idx)?;
-    let id = Id20::from_str(hx).map_err(fail_internal)?;
-    hold_files(app, id, &e, &files);
-    Ok(settle(app, &[id]).await)
+pub async fn pause_files(app: &Arc<App>, hx: &str, idx: Option<usize>) -> Result<Value, Fail> {
+    let hx = hx.to_string();
+    with_ops(app, move |a| async move {
+        let (app, hx) = (&*a, hx.as_str());
+        let (e, files) = scope(app, hx, idx)?;
+        let id = Id20::from_str(hx).map_err(fail_internal)?;
+        hold_files(app, id, &e, &files);
+        Ok(settle(app, &[id]).await)
+    })
+    .await
 }
 
 /// POST …/resume: end the user's hold on a torrent (or one file).
-pub async fn resume_files(app: &App, hx: &str, idx: Option<usize>) -> Result<Value, Fail> {
+pub async fn resume_files(app: &Arc<App>, hx: &str, idx: Option<usize>) -> Result<Value, Fail> {
     prepare_load(app, hx).await;
-    let _g = app.store.ops.lock().await;
-    let (e, files) = scope(app, hx, idx)?;
-    let id = Id20::from_str(hx).map_err(fail_internal)?;
-    let loaded = load_for_resume(app, hx, &e, &files).await;
-    end_holds(&app.store, hx, &files, loaded)?;
-    Ok(settle_as(app, &[id], Asked::User).await)
+    let hx = hx.to_string();
+    with_ops(app, move |a| async move {
+        let (app, hx) = (&*a, hx.as_str());
+        let (e, files) = scope(app, hx, idx)?;
+        let id = Id20::from_str(hx).map_err(fail_internal)?;
+        let loaded = load_for_resume(app, hx, &e, &files).await;
+        end_holds(&app.store, hx, &files, loaded)?;
+        Ok(settle_as(app, &[id], Asked::User).await)
+    })
+    .await
 }
 
 /// Does resuming these files need the torrent loaded? A warm or keep file is fetched with no page, so
@@ -3019,20 +3244,23 @@ fn end_holds(
 
 /// POST /downloads/stop: hold everything fetching, cancel every resolve, and make background
 /// work wait until `resume all`.
-pub async fn stop_all(app: &App) -> Value {
+pub async fn stop_all(app: &Arc<App>) -> Value {
     app.stops.fetch_add(1, Ordering::SeqCst);
     app.quiet.store(true, Ordering::SeqCst);
     app.stop_resolves.notify_waiters();
-    let _g = app.store.ops.lock().await;
-    let ids: Vec<Id20> = app
-        .session
-        .with_torrents(|it| it.map(|(_, h)| h.info_hash()).collect());
-    for &id in &ids {
-        if let Some(e) = app.store.entry(&hex(id)) {
-            hold_files(app, id, &e, &(0..e.files.len()).collect::<Vec<_>>());
+    with_ops(app, move |a| async move {
+        let app = &*a;
+        let ids: Vec<Id20> = app
+            .session
+            .with_torrents(|it| it.map(|(_, h)| h.info_hash()).collect());
+        for &id in &ids {
+            if let Some(e) = app.store.entry(&hex(id)) {
+                hold_files(app, id, &e, &(0..e.files.len()).collect::<Vec<_>>());
+            }
         }
-    }
-    settle(app, &ids).await
+        settle(app, &ids).await
+    })
+    .await
 }
 
 /// May a resume all go on once it holds `ops`? Not when a stop all started after it did (it
@@ -3059,7 +3287,7 @@ fn held_files(app: &App) -> Vec<(String, TorrentEntry, Vec<usize>)> {
 
 /// POST /downloads/resume: every hold ends, and background work may run again. A torrent that cannot
 /// be loaded keeps its hold; the rest resume, and the answer is the error.
-pub async fn resume_all(app: &App) -> Result<Value, Fail> {
+pub async fn resume_all(app: &Arc<App>) -> Result<Value, Fail> {
     let stops = app.stops.load(Ordering::SeqCst);
     // The torrents this will load (warm and keep files) get their trackers checked first, all
     // together and outside `ops`, as `resume_files` does for one.
@@ -3069,32 +3297,35 @@ pub async fn resume_all(app: &App) -> Result<Value, Fail> {
         .map(|(h, _, _)| h)
         .collect();
     prepare_loads(app, &to_load).await;
-    let _g = app.store.ops.lock().await;
-    if !resume_still_wanted(stops, app.stops.load(Ordering::SeqCst)) {
-        // A stop all came while this waited for the check: the newer press wins.
+    with_ops(app, move |a| async move {
+        let app = &*a;
+        if !resume_still_wanted(stops, app.stops.load(Ordering::SeqCst)) {
+            // A stop all came while this waited for the check: the newer press wins.
+            let ids: Vec<Id20> = app
+                .session
+                .with_torrents(|it| it.map(|(_, h)| h.info_hash()).collect());
+            return Ok(settle(app, &ids).await);
+        }
+        app.quiet.store(false, Ordering::SeqCst);
+        let held = held_files(app);
+        let mut failed = None;
+        for (hx, e, files) in &held {
+            let loaded = load_for_resume(app, hx, e, files).await;
+            if let Err(f) = end_holds(&app.store, hx, files, loaded) {
+                elogln!("cache: resuming {hx}: {f:?}");
+                failed = Some(f);
+            }
+        }
         let ids: Vec<Id20> = app
             .session
             .with_torrents(|it| it.map(|(_, h)| h.info_hash()).collect());
-        return Ok(settle(app, &ids).await);
-    }
-    app.quiet.store(false, Ordering::SeqCst);
-    let held = held_files(app);
-    let mut failed = None;
-    for (hx, e, files) in &held {
-        let loaded = load_for_resume(app, hx, e, files).await;
-        if let Err(f) = end_holds(&app.store, hx, files, loaded) {
-            elogln!("cache: resuming {hx}: {f:?}");
-            failed = Some(f);
+        let v = settle_as(app, &ids, Asked::User).await;
+        match failed {
+            None => Ok(v),
+            Some(f) => Err(f),
         }
-    }
-    let ids: Vec<Id20> = app
-        .session
-        .with_torrents(|it| it.map(|(_, h)| h.info_hash()).collect());
-    let v = settle_as(app, &ids, Asked::User).await;
-    match failed {
-        None => Ok(v),
-        Some(f) => Err(f),
-    }
+    })
+    .await
 }
 
 /// Rebuild the "fetching now" list (every tick and after every pause): `GET /downloads` and
@@ -4233,6 +4464,83 @@ mod tests {
         }
     }
 
+    /// S1 (a): a request dropped while it waits for `ops` never runs its section: the wait is the
+    /// request's own (no task piles up behind the lock).
+    #[tokio::test]
+    async fn a_request_dropped_before_the_lock_runs_nothing() {
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        let ran = Arc::new(AtomicBool::new(false));
+        let held = lock.clone().lock_owned().await;
+        let r = ran.clone();
+        let req = under(&lock, async move { r.store(true, Ordering::SeqCst) });
+        let ms = std::time::Duration::from_millis;
+        assert!(tokio::time::timeout(ms(20), req).await.is_err());
+        drop(held);
+        tokio::time::sleep(ms(30)).await;
+        assert!(!ran.load(Ordering::SeqCst));
+        assert!(lock.try_lock().is_ok(), "and holds nothing");
+    }
+
+    /// S1 (b): one dropped once its section began runs it to its end, still holding `ops`.
+    #[tokio::test]
+    async fn a_request_dropped_in_its_section_runs_it_to_its_end() {
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        let ran = Arc::new(AtomicBool::new(false));
+        let (go, rx) = tokio::sync::oneshot::channel::<()>();
+        let r = ran.clone();
+        let req = under(&lock, async move {
+            let _ = rx.await;
+            r.store(true, Ordering::SeqCst)
+        });
+        let ms = std::time::Duration::from_millis;
+        assert!(tokio::time::timeout(ms(20), req).await.is_err());
+        assert!(lock.try_lock().is_err(), "the section still holds ops");
+        go.send(()).unwrap();
+        let _ = tokio::time::timeout(ms(500), lock.lock()).await.unwrap();
+        assert!(ran.load(Ordering::SeqCst), "ran to its end");
+    }
+
+    /// S1, by the sources: `ops` is locked plainly only by the tasks of their own (the tick,
+    /// start-up, the start sweep, tracker upkeep); everything a request reaches takes it through
+    /// `ops_owned` and runs it `to_end`.
+    #[test]
+    fn requests_take_ops_only_through_the_helper() {
+        let allowed = [
+            "pubasyncfntick(",
+            "asyncfnrefresh_trackers(",
+            "pubasyncfnreconcile(",
+            "pubasyncfnsweep_parts_at_start(",
+        ];
+        for (file, _, code) in sources() {
+            if file == "main.rs" {
+                // the start sweep ends before the first tick can begin a keep move
+                let sweep = code.find("store::sweep_parts_at_start(app.clone()).await;");
+                let tick = code.find("tokio::spawn(store::housekeeping(");
+                assert!(sweep.unwrap() < tick.unwrap());
+            }
+            let plain: Vec<usize> = code.match_indices("ops.lock()").map(|(i, _)| i).collect();
+            let owned: Vec<usize> = code.match_indices("lock_owned()").map(|(i, _)| i).collect();
+            if file != "store.rs" {
+                assert!(plain.is_empty() && owned.is_empty(), "{file}");
+                continue;
+            }
+            let within = |sig: &str, at: usize| {
+                let from = code.find(sig).unwrap();
+                (from..from + body_of(&code, sig).len()).contains(&at)
+            };
+            for at in plain {
+                assert!(
+                    allowed.iter().any(|s| within(s, at)),
+                    "a plain ops lock at {at}"
+                );
+            }
+            assert_eq!(owned.len(), 2);
+            assert!(within("asyncfnops_owned(", owned[0]));
+            assert!(within("asyncfnunder<", owned[1]));
+            assert!(body_of(&code, "pubasyncfnto_end").contains("tokio::spawn("));
+        }
+    }
+
     /// A3, by the sources: the use sites of the bug 4 and 5 fixes go through the decisions the
     /// tests above pin by behaviour (`info_usable`, `reload_when`, `start_after_reload`).
     #[test]
@@ -5031,11 +5339,10 @@ mod tests {
             std::fs::write(deep.join(f), b"x").unwrap();
         }
         // only the paths given, only regular files
-        sweep_keep_parts(&[
-            d.join(".a.mkv.mote-part"),
-            d.join(".b.mkv.mote-part"),
-            d.join(".gone.mote-part"),
-        ]);
+        remove_part_file(&d.join(".a.mkv.mote-part")).unwrap();
+        assert!(remove_part_file(&d.join(".b.mkv.mote-part")).is_err());
+        let gone = remove_part_file(&d.join(".gone.mote-part")).unwrap_err();
+        assert_eq!(gone.kind(), std::io::ErrorKind::NotFound);
         assert!(!d.join(".a.mkv.mote-part").exists(), "removed");
         assert!(d.join(".b.mkv.mote-part").is_dir(), "a folder stays");
         assert!(d.join("a.mkv").exists());
@@ -5046,31 +5353,113 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    /// The part files a start removes are those the bridge recorded (`Index::parts`), inside the
-    /// keep directory and named as it names them, never a kept file's place: a torrent's own file
-    /// may be called `.film.mkv.mote-part`.
+    /// The start sweep over the record (`Index::parts`), as a table: what is removed, and what
+    /// the record keeps. Removed only: recorded, inside the keep directory, named as a part, not a
+    /// kept file's place (a torrent's own file may be called `.film.mkv.mote-part`). An entry
+    /// leaves only once its file is gone; one outside the keep directory stays, untouched.
     #[test]
     fn only_parts_the_bridge_recorded_are_swept() {
+        use std::io::{Error, ErrorKind};
         let keep = Path::new("K");
         let mut e = crate::cache::leak::entry();
         e.files[0].kept = Some(Path::new("Show").join(".film.mkv.mote-part"));
         let mut index = Index::default();
         index.torrents.insert("a".into(), e);
-        let owned = keep.join("Show").join(".ep1.mkv.mote-part");
-        let kept = keep.join("Show").join(".film.mkv.mote-part");
-        index.parts = vec![
-            owned.clone(),
-            kept.clone(),
-            keep.join("Show").join("ep1.mkv"),
-            Path::new("elsewhere").join(".x.mote-part"),
+        let kept = kept_places(keep, &index);
+        let removed = keep.join("Show").join(".ep1.mkv.mote-part");
+        let not_there = keep.join(".ep2.mkv.mote-part");
+        let refused = keep.join(".ep3.mkv.mote-part");
+        let a_kept = keep.join("Show").join(".film.mkv.mote-part");
+        let not_a_part = keep.join("Show").join("ep1.mkv");
+        let outside = Path::new("elsewhere").join(".x.mote-part");
+        let record = vec![
+            removed.clone(),
+            not_there.clone(),
+            refused.clone(),
+            a_kept.clone(),
+            not_a_part.clone(),
+            outside.clone(),
         ];
-        assert_eq!(parts_to_sweep(keep, &index), [owned]);
-        index.parts.clear();
-        assert!(
-            parts_to_sweep(keep, &index).is_empty(),
-            "none recorded: none touched"
+        let mut asked = Vec::new();
+        let left = sweep_record(keep, &record, &kept, |p| {
+            asked.push(p.to_path_buf());
+            match p {
+                p if p == not_there => Err(Error::from(ErrorKind::NotFound)),
+                p if p == refused => Err(Error::from(ErrorKind::PermissionDenied)),
+                _ => Ok(()),
+            }
+        });
+        assert_eq!(
+            asked,
+            [removed, not_there, refused.clone()],
+            "removed only these"
         );
-        // the record survives a save and a load; an older index has none
+        assert_eq!(
+            left,
+            [refused, outside],
+            "a failed removal and one outside stay"
+        );
+        let none = sweep_record(keep, &[], &kept, |_| panic!("none recorded: none touched"));
+        assert!(none.is_empty());
+    }
+
+    /// The record's other transitions: a part is recorded once, and leaves it only once its file
+    /// is known gone.
+    #[test]
+    fn a_part_is_recorded_once_and_leaves_only_when_gone() {
+        let (a, b) = (
+            PathBuf::from("K/.a.mote-part"),
+            PathBuf::from("K/.b.mote-part"),
+        );
+        let mut r = Vec::new();
+        assert!(!record_part(&mut r, &a), "new");
+        assert!(!record_part(&mut r, &b));
+        assert!(
+            record_part(&mut r, &a),
+            "already recorded: the bridge's own leftover"
+        );
+        assert_eq!(r, [a.clone(), b.clone()], "no duplicate");
+        settle_part(&mut r, &a, false);
+        assert_eq!(r, [a.clone(), b.clone()], "still there: kept");
+        settle_part(&mut r, &a, true);
+        assert_eq!(r, [b], "gone: leaves");
+        let refused = std::io::Error::from(std::io::ErrorKind::AlreadyExists);
+        assert!(not_ours(&Err(refused)), "a file the copy did not make");
+        assert!(!not_ours(&Err(std::io::Error::other("full disk"))));
+        assert!(!not_ours(&Ok(())));
+    }
+
+    /// A part file the record holds is the bridge's own leftover: removed before the copy. One it
+    /// does not hold is the user's: the copy refuses it, and it is not touched.
+    #[test]
+    fn a_recorded_leftover_part_is_replaced_and_no_other() {
+        let d = std::env::temp_dir().join(format!("mote-leftover-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let (src, dst) = (d.join("cache.mkv"), d.join("a.mkv"));
+        let part = keep_part_path(&dst);
+        let link = |a: &Path, b: &Path| std::fs::hard_link(a, b);
+        std::fs::write(&src, b"whole").unwrap();
+        std::fs::write(&part, b"user").unwrap();
+        let e = keep_copy_over(&src, &dst, &part, false, copy_new, link).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(
+            std::fs::read(&part).unwrap(),
+            b"user",
+            "not recorded: not touched"
+        );
+        assert!(src.exists() && !dst.exists());
+        std::fs::write(&part, b"hal").unwrap();
+        keep_copy_over(&src, &dst, &part, true, copy_new, link).unwrap();
+        assert_eq!(std::fs::read(&dst).unwrap(), b"whole");
+        assert!(!part.exists() && !src.exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The record survives a save and a load; an older index has none.
+    #[test]
+    fn the_part_record_round_trips() {
+        let keep = Path::new("K");
         let i = Index {
             parts: vec![keep.join(".p.mote-part")],
             ..Default::default()

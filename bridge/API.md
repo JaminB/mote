@@ -29,6 +29,10 @@ opens the running bridge's link and exits. `POST /pairing/rotate` makes a new to
   rules, and a UDP responder that lets bridges on the same home network find this one. See
   [Other bridges](#other-bridges) and [Bridges nearby](#bridges-nearby).
 
+A request whose client leaves (an abort) is ended, and does nothing more, unless it already
+began changing the bridge's torrents (the part under the bridge's one lock): that part runs to its
+end. So an aborted `POST /t` that was still resolving adds nothing.
+
 Errors other than the guard are `text/plain` messages with these codes (the plugin routes,
 [below](#plugin-support), answer JSON `{"error": "..."}` instead):
 
@@ -412,9 +416,12 @@ second every file of the torrent. Returns the torrent as in `/state` (one elemen
   appeared there meanwhile (that name counts as taken); one that fails is removed. A move on one
   volume is a hard link too. On a volume without hard links (FAT, exFAT, some network shares) the
   bridge renames only into a place it found free; a file created there in the instant between is
-  replaced. The index records each part before its copy starts; one a quit or crash cut off is
-  removed at the next start, once the bridge listens, only if the index recorded it and it is no kept
-  file's place. No folder is listed. Moving a file back into the cache copies it straight to its
+  replaced. The index records each part before its copy starts, and keeps it until the file is gone;
+  one a quit or crash cut off is removed by the next copy to it, or at the next start (before any
+  move begins), only if the index recorded it, it is in the keep directory and it is no kept
+  file's place. A crash between linking a file on one volume and removing the cache's copy leaves
+  the data under a second name; the next move uses `name (1)`. A 0.7.5 bridge drops the record when
+  it next saves the index. No folder is listed. Moving a file back into the cache copies it straight to its
   place. Two bridges sharing one keep directory are not supported.
 - `keep` → `stream`/`warm` on a kept file moves it back from the keep directory into the
   cache, then librqbit re-verifies it in full (pieces shared with neighbouring files whose data is
