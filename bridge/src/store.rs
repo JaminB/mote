@@ -200,6 +200,16 @@ impl Drop for Opening {
 }
 
 impl Activity {
+    /// An open read, an open peek, or a request between taking the handle and registering its
+    /// reader. `opening` is read first: a request registers its reader before it drops
+    /// `Opening` (SeqCst), so a check that finds `opening` at zero sees the reader that request
+    /// registered.
+    pub fn in_use(&self) -> bool {
+        self.opening.load(Ordering::SeqCst) > 0
+            || self.readers.load(Ordering::SeqCst) > 0
+            || self.peekers.load(Ordering::SeqCst) > 0
+    }
+
     pub fn reading(&self, t: u64) -> bool {
         self.readers.load(Ordering::Relaxed) > 0
             || t.saturating_sub(self.last.load(Ordering::Relaxed)) < READ_GRACE_SECS
@@ -218,7 +228,7 @@ pub struct Tracked<R> {
 
 impl<R> Tracked<R> {
     pub fn new(inner: R, act: Arc<Activity>, always_disk: bool) -> Self {
-        act.readers.fetch_add(1, Ordering::Relaxed);
+        act.readers.fetch_add(1, Ordering::SeqCst);
         act.last.store(now(), Ordering::Relaxed);
         Tracked {
             inner,
@@ -231,7 +241,7 @@ impl<R> Tracked<R> {
 
     /// A peek read: counted apart, and it never moves `last` (the read grace is for players).
     pub fn new_peek(inner: R, act: Arc<Activity>, always_disk: bool) -> Self {
-        act.peekers.fetch_add(1, Ordering::Relaxed);
+        act.peekers.fetch_add(1, Ordering::SeqCst);
         Tracked {
             inner,
             act,
@@ -415,12 +425,11 @@ impl Store {
 
     /// Any open read of the torrent, peeks included: its files are in use.
     pub fn any_readers(&self, id: Id20) -> bool {
-        self.activity.lock().unwrap().iter().any(|((h, _), a)| {
-            *h == id
-                && (a.readers.load(Ordering::Relaxed) > 0
-                    || a.peekers.load(Ordering::Relaxed) > 0
-                    || a.opening.load(Ordering::SeqCst) > 0)
-        })
+        self.activity
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|((h, _), a)| *h == id && a.in_use())
     }
 
     /// Any player reading anything (peeks are not players): what an update waits for.
@@ -2077,6 +2086,27 @@ mod tests {
         );
         assert!(!torrents[H].magnet.contains("rebind"));
         assert!(torrents[H].magnet.contains("silent.example.net"));
+    }
+
+    #[test]
+    fn a_request_counts_as_in_use_from_taking_the_handle_to_its_reader() {
+        let act = Arc::new(Activity::default());
+        assert!(!act.in_use());
+        let opening = Opening::new(&act);
+        assert!(act.in_use(), "has the handle, no reader yet");
+        // The order the stream route follows: the reader is registered, then Opening dropped.
+        act.readers.fetch_add(1, Ordering::SeqCst);
+        assert!(act.in_use());
+        drop(opening);
+        assert_eq!(act.opening.load(Ordering::SeqCst), 0);
+        assert!(act.in_use(), "the reader holds it now");
+        act.readers.fetch_sub(1, Ordering::SeqCst);
+        assert!(!act.in_use());
+        // A request that fails or is cancelled releases it too.
+        {
+            let _o = Opening::new(&act);
+        }
+        assert!(!act.in_use());
     }
 
     #[test]
