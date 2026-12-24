@@ -33,11 +33,22 @@ const QUEUE: usize = 1024;
 const EARLY: usize = 256;
 /// Longest line written (longer ones are cut, at a character boundary).
 const MAX_LINE: usize = 4096;
-/// The same line at most this often per window.
+/// Most bytes one message (all its lines) may take in the file.
+const MAX_MESSAGE: usize = 16 * 1024;
+/// The same line of the bridge's own at most this often per window.
 pub const REPEATS: u32 = 5;
-/// All lines at most this often per window.
-pub const BUDGET: u32 = 300;
+/// The bridge's own lines at most this often per window: high, since a start-up says a line per
+/// torrent and a big library has hundreds.
+pub const BUDGET: u32 = 2000;
+/// librqbit's lines from one place in its code at most this often per window. Its texts carry peer
+/// addresses and chunk numbers, so they are limited by where they come from, not by what they say.
+pub const PER_SITE: u32 = 10;
+/// All of librqbit's lines at most this often per window, apart from the bridge's own, so a
+/// hostile swarm cannot hide them.
+pub const LIB_BUDGET: u32 = 120;
 pub const WINDOW: u64 = 60;
+/// Longest key a limiter counts by (a longer one is cut).
+const KEY_MAX: usize = 256;
 /// librqbit's module that checks a torrent's data ("Doing initial checksum validation", "Initial
 /// check results"); its INFO lines are kept, the rest of librqbit's INFO is not.
 const CHECK_TARGET: &str = "librqbit::torrent_state::initializing";
@@ -87,6 +98,15 @@ enum State {
     Off,
 }
 
+/// Where a line comes from, for `Limiter`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin<'a> {
+    Bridge,
+    /// librqbit, through `Tap`: its target and place in the code.
+    Lib(&'a str),
+}
+
+/// What happens to a line before the writer thread: the limiter, the early buffer, the queue.
 struct Sink {
     state: State,
     limiter: Limiter,
@@ -94,11 +114,75 @@ struct Sink {
     dropped: u64,
 }
 
-static SINK: Mutex<Sink> = Mutex::new(Sink {
-    state: State::Early(Vec::new()),
-    limiter: Limiter::new(),
-    dropped: 0,
-});
+impl Sink {
+    const fn new() -> Self {
+        Sink {
+            state: State::Early(Vec::new()),
+            limiter: Limiter::new(),
+            dropped: 0,
+        }
+    }
+
+    /// One line, already redacted.
+    fn accept(&mut self, level: Level, text: &str, origin: Origin<'_>, ms: u64) {
+        if matches!(self.state, State::Off) {
+            return;
+        }
+        let (write, notes) = self.limiter.admit(text, origin, ms / 1000);
+        for n in notes {
+            self.push(format_line(ms, Level::Info, &n), ms);
+        }
+        if write {
+            self.push(format_line(ms, level, text), ms);
+        }
+    }
+
+    fn push(&mut self, l: String, ms: u64) {
+        match &mut self.state {
+            State::Off => {}
+            State::Early(v) => {
+                if v.len() < EARLY {
+                    v.push(l);
+                }
+            }
+            State::Open(tx) => {
+                if self.dropped > 0 {
+                    let n = format_line(
+                        ms,
+                        Level::Warn,
+                        &format!("log: {} lines not written (queue full)", self.dropped),
+                    );
+                    PENDING.fetch_add(1, Ordering::SeqCst);
+                    if tx.try_send(n).is_err() {
+                        PENDING.fetch_sub(1, Ordering::SeqCst);
+                        self.dropped += 1;
+                        return;
+                    }
+                    self.dropped = 0;
+                }
+                PENDING.fetch_add(1, Ordering::SeqCst);
+                if tx.try_send(l).is_err() {
+                    PENDING.fetch_sub(1, Ordering::SeqCst);
+                    self.dropped += 1;
+                }
+            }
+        }
+    }
+
+    /// The writer is ready: what was kept goes to it first, in order.
+    fn open(&mut self, tx: mpsc::SyncSender<String>, ms: u64) {
+        if matches!(self.state, State::Off) {
+            return;
+        }
+        if let State::Early(early) = std::mem::replace(&mut self.state, State::Open(tx)) {
+            for l in early {
+                self.push(l, ms);
+            }
+        }
+    }
+}
+
+static SINK: Mutex<Sink> = Mutex::new(Sink::new());
 /// Where the file is, once `start` opened it (the panic hook writes there itself).
 static PATH: OnceLock<PathBuf> = OnceLock::new();
 /// Lines queued and not yet written.
@@ -116,57 +200,15 @@ fn now_ms() -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
-/// One line for the file (the console has already printed it).
+/// One of the bridge's own lines for the file (the console has already printed it).
 pub fn line(level: Level, text: &str) {
-    let ms = now_ms();
-    let text = redact(text);
-    let mut s = sink();
-    if matches!(s.state, State::Off) {
-        return;
-    }
-    let (write, notes) = s.limiter.admit(&text, ms / 1000);
-    let mut out: Vec<String> = notes
-        .iter()
-        .map(|n| format_line(ms, Level::Info, n))
-        .collect();
-    if write {
-        out.push(format_line(ms, level, &text));
-    }
-    for l in out {
-        push(&mut s, l, ms);
-    }
+    entry(level, text, Origin::Bridge);
 }
 
-fn push(s: &mut Sink, l: String, ms: u64) {
-    match &mut s.state {
-        State::Off => {}
-        State::Early(v) => {
-            if v.len() < EARLY {
-                v.push(l);
-            }
-        }
-        State::Open(tx) => {
-            if s.dropped > 0 {
-                let n = format_line(
-                    ms,
-                    Level::Warn,
-                    &format!("log: {} lines not written (queue full)", s.dropped),
-                );
-                PENDING.fetch_add(1, Ordering::SeqCst);
-                if tx.try_send(n).is_err() {
-                    PENDING.fetch_sub(1, Ordering::SeqCst);
-                    s.dropped += 1;
-                    return;
-                }
-                s.dropped = 0;
-            }
-            PENDING.fetch_add(1, Ordering::SeqCst);
-            if tx.try_send(l).is_err() {
-                PENDING.fetch_sub(1, Ordering::SeqCst);
-                s.dropped += 1;
-            }
-        }
-    }
+fn entry(level: Level, text: &str, origin: Origin<'_>) {
+    let ms = now_ms();
+    let text = redact(text);
+    sink().accept(level, &text, origin, ms);
 }
 
 /// A temporary run (no data directory kept): no file, and what was kept so far is dropped.
@@ -201,14 +243,7 @@ pub fn start(data: &Path) {
         s.state = State::Off;
         return;
     }
-    let early = match std::mem::replace(&mut s.state, State::Open(tx)) {
-        State::Early(v) => v,
-        _ => Vec::new(),
-    };
-    let ms = now_ms();
-    for l in early {
-        push(&mut s, l, ms);
-    }
+    s.open(tx, now_ms());
 }
 
 /// Append, created owner-only where the platform has modes (as `pairing.json`). On Windows the
@@ -230,31 +265,67 @@ fn writer(
     mut file: Option<std::fs::File>,
     mut len: u64,
 ) {
+    // a rotation that failed and a file that could not be started afresh either: nothing is
+    // written until then (the cap holds), and the rotation is tried again once
+    let mut blocked: Option<std::time::Instant> = None;
+    let mut skipped: u64 = 0;
+    let reopen = |file: &mut Option<std::fs::File>, len: &mut u64| {
+        *file = open(&path).map_err(failed).ok();
+        *len = file
+            .as_ref()
+            .and_then(|f| f.metadata().ok())
+            .map_or(0, |m| m.len());
+    };
     while let Ok(first) = rx.recv() {
         let mut batch = vec![first];
         while let Ok(l) = rx.try_recv() {
             batch.push(l);
         }
         for l in &batch {
+            if blocked.is_some_and(|t| std::time::Instant::now() < t) {
+                skipped += 1;
+                continue;
+            }
+            blocked = None;
+            if file.is_none() {
+                reopen(&mut file, &mut len);
+            }
             if rotate_needed(len + l.len() as u64, CAP) && len > 0 {
                 file = None; // closed before the rename (Windows)
-                rotate(&path);
-                len = 0;
-            }
-            if file.is_none() {
-                file = open(&path).map_err(failed).ok();
-                len = file
-                    .as_ref()
-                    .and_then(|f| f.metadata().ok())
-                    .map_or(0, |m| m.len());
-            }
-            if let Some(f) = &mut file {
-                match f.write_all(l.as_bytes()) {
-                    Ok(()) => len += l.len() as u64,
-                    Err(e) => {
+                if let Err(e) = rotate(&path) {
+                    failed(e);
+                    // could not be moved aside (another program holds it, or bridge.log.1): start
+                    // it afresh in place, never past the cap and never by deleting it
+                    if let Err(e) = truncate(&path) {
                         failed(e);
-                        file = None;
+                        blocked = Some(std::time::Instant::now() + Duration::from_secs(WINDOW));
+                        skipped += 1;
+                        continue;
                     }
+                }
+                reopen(&mut file, &mut len);
+            }
+            let Some(f) = &mut file else {
+                skipped += 1;
+                continue;
+            };
+            if skipped > 0 {
+                let n = format_line(
+                    now_ms(),
+                    Level::Warn,
+                    &format!("log: {skipped} lines not written (the file could not be rotated or opened)"),
+                );
+                if f.write_all(n.as_bytes()).is_ok() {
+                    len += n.len() as u64;
+                    skipped = 0;
+                }
+            }
+            match f.write_all(l.as_bytes()) {
+                Ok(()) => len += l.len() as u64,
+                Err(e) => {
+                    failed(e);
+                    file = None;
+                    skipped += 1;
                 }
             }
         }
@@ -276,19 +347,26 @@ pub fn rotate_needed(len: u64, cap: u64) -> bool {
     len > cap
 }
 
-/// `bridge.log` becomes `bridge.log.1` (an older one is replaced).
-pub fn rotate(path: &Path) {
+/// `bridge.log` becomes `bridge.log.1` (an older one is replaced). The newer file is never removed.
+pub fn rotate(path: &Path) -> std::io::Result<()> {
     let old = path.with_file_name(OLD);
-    let _ = std::fs::remove_file(&old);
-    if let Err(e) = std::fs::rename(path, &old) {
-        failed(e);
-        // could not be moved: start it afresh rather than grow past the cap
-        let _ = std::fs::remove_file(path);
+    match std::fs::remove_file(&old) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        _ => {}
     }
+    std::fs::rename(path, &old)
+}
+
+/// Empty the file in place (a handle with write access: an append-only one may not shorten it).
+fn truncate(path: &Path) -> std::io::Result<()> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(path)?
+        .set_len(0)
 }
 
 /// `2026-12-24T09:05:01.042Z WARN text`, one per line of `text` (control characters dropped),
-/// cut at `MAX_LINE`, ending in a newline.
+/// each cut at `MAX_LINE`, all at `MAX_MESSAGE`, ending in a newline.
 pub fn format_line(unix_ms: u64, level: Level, text: &str) -> String {
     let (y, mo, d, h, mi, s) = utc(unix_ms / 1000);
     let stamp = format!(
@@ -297,8 +375,7 @@ pub fn format_line(unix_ms: u64, level: Level, text: &str) -> String {
         level.word()
     );
     let mut out = String::new();
-    let lines: Vec<&str> = text.split('\n').collect();
-    for l in lines {
+    for l in text.split('\n') {
         let clean: String = l
             .chars()
             .map(|c| if c == '\t' { ' ' } else { c })
@@ -316,6 +393,11 @@ pub fn format_line(unix_ms: u64, level: Level, text: &str) -> String {
             }
             one.truncate(cut);
             one.push('…');
+        }
+        if out.len() + one.len() > MAX_MESSAGE {
+            out.push_str(&stamp);
+            out.push_str(" …\n");
+            break;
         }
         out.push_str(&one);
         out.push('\n');
@@ -353,7 +435,8 @@ const HIDDEN: &str = "[redacted]";
 /// than `/announce` becomes `/[redacted]` (a passkey, a token, a link key); a host label that looks
 /// like a key goes too. A magnet's `tr=` is kept only when it is shareable. The pairing link's
 /// `#b=<port>.<token>` loses both. Any other run of 32 or more hex digits (the token, a link key, a
-/// ticket, a pair's secret) goes, except 40 (an info-hash).
+/// ticket, a pair's secret) goes, also glued to letters, except 40 standing alone (an info-hash).
+/// Every secret the bridge makes is hex: a secret in another format must extend this.
 pub fn redact(text: &str) -> String {
     let t = urls(text);
     let t = magnet_trackers(&t);
@@ -478,107 +561,167 @@ fn pairing(text: &str) -> String {
     out
 }
 
-/// Runs of letters and digits that are all hex, 32 long or more, and not 40 (an info-hash).
+/// Hex runs of 32 or more inside each run of letters and digits; 40 only when it is the whole run.
 fn hex_runs(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    let mut run = String::new();
-    let flush = |run: &mut String, out: &mut String| {
-        if run.len() >= 32 && run.len() != 40 && run.bytes().all(|b| b.is_ascii_hexdigit()) {
-            out.push_str(HIDDEN);
-        } else {
-            out.push_str(run);
+    let mut word = String::new();
+    let flush = |word: &mut String, out: &mut String| {
+        let b = word.as_bytes();
+        let mut i = 0;
+        while i < b.len() {
+            if !b[i].is_ascii_hexdigit() {
+                out.push(b[i] as char);
+                i += 1;
+                continue;
+            }
+            let j = (i..b.len())
+                .find(|&k| !b[k].is_ascii_hexdigit())
+                .unwrap_or(b.len());
+            let n = j - i;
+            if n >= 32 && !(n == 40 && i == 0 && j == b.len()) {
+                out.push_str(HIDDEN);
+            } else {
+                out.push_str(&word[i..j]);
+            }
+            i = j;
         }
-        run.clear();
+        word.clear();
     };
     for c in text.chars() {
         if c.is_ascii_alphanumeric() {
-            run.push(c);
+            word.push(c);
         } else {
-            flush(&mut run, &mut out);
+            flush(&mut word, &mut out);
             out.push(c);
         }
     }
-    flush(&mut run, &mut out);
+    flush(&mut word, &mut out);
     out
 }
 
-/// Keeps a line that repeats from filling the file: in each `WINDOW` (fixed, from the first line
-/// in it) the same text is written at most `REPEATS` times and all lines at most `BUDGET` times.
-/// What was held back is said at the first line of a later window ("… repeated K times").
+/// Keeps a line that repeats from filling the file. Windows are fixed, from the first line in
+/// one. The bridge's own lines: the same text at most `REPEATS` times, all at most `BUDGET`.
+/// librqbit's: at most `PER_SITE` from one place in its code, all at most `LIB_BUDGET`, apart from
+/// the bridge's. What was held back is said at the first line of a later window.
 pub struct Limiter {
-    window: u64,
-    seen: Option<HashMap<String, (u32, u64)>>,
-    total: u32,
-    over: u64,
+    start: u64,
+    window: Option<Window>,
 }
 
-/// Distinct lines counted per window; more are counted only against `BUDGET`.
+#[derive(Default)]
+struct Window {
+    texts: HashMap<String, (u32, u64)>,
+    sites: HashMap<String, (u32, u64)>,
+    own: u32,
+    own_over: u64,
+    lib: u32,
+    lib_over: u64,
+}
+
+/// Distinct keys counted per window and kind; more are counted only against the budget.
 const KEYS: usize = 1024;
+
+fn cut(s: &str, max: usize) -> &str {
+    if s.len() <= max {
+        return s;
+    }
+    let mut i = max;
+    while !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    &s[..i]
+}
+
+/// One more of `key`: whether it is under `max` in this window.
+fn count(map: &mut HashMap<String, (u32, u64)>, key: &str, max: u32) -> bool {
+    let key = cut(key, KEY_MAX);
+    if map.len() >= KEYS && !map.contains_key(key) {
+        return true;
+    }
+    let e = map.entry(key.to_string()).or_insert((0, 0));
+    if e.0 >= max {
+        e.1 += 1;
+        return false;
+    }
+    e.0 += 1;
+    true
+}
+
+impl Window {
+    fn notes(self) -> Vec<String> {
+        let held = |m: HashMap<String, (u32, u64)>| {
+            let mut v: Vec<(String, u64)> = m
+                .into_iter()
+                .filter(|(_, (_, h))| *h > 0)
+                .map(|(k, (_, h))| (k, h))
+                .collect();
+            v.sort();
+            v
+        };
+        let mut notes = Vec::new();
+        for (k, h) in held(self.texts) {
+            notes.push(format!("… repeated {h} more times: {}", cut(&k, 200)));
+        }
+        for (k, h) in held(self.sites) {
+            notes.push(format!("… {h} more lines from {}", cut(&k, 200)));
+        }
+        if self.own_over > 0 {
+            notes.push(format!(
+                "… {} lines not written (more than {BUDGET} a minute)",
+                self.own_over
+            ));
+        }
+        if self.lib_over > 0 {
+            notes.push(format!(
+                "… {} librqbit lines not written (more than {LIB_BUDGET} a minute)",
+                self.lib_over
+            ));
+        }
+        notes
+    }
+}
 
 impl Limiter {
     pub const fn new() -> Self {
         Limiter {
-            window: 0,
-            seen: None,
-            total: 0,
-            over: 0,
+            start: 0,
+            window: None,
         }
     }
 
     /// Whether to write `text` at `now` (Unix seconds), and notes to write before it.
-    pub fn admit(&mut self, text: &str, now: u64) -> (bool, Vec<String>) {
+    pub fn admit(&mut self, text: &str, origin: Origin<'_>, now: u64) -> (bool, Vec<String>) {
         let mut notes = Vec::new();
-        if self.seen.is_none() || now >= self.window + WINDOW || now < self.window {
-            if let Some(seen) = self.seen.take() {
-                let mut held: Vec<(&String, &u64)> = seen
-                    .iter()
-                    .filter(|(_, (_, h))| *h > 0)
-                    .map(|(k, (_, h))| (k, h))
-                    .collect();
-                held.sort();
-                for (k, h) in held {
-                    let mut k = k.clone();
-                    if k.len() > 200 {
-                        let mut cut = 200;
-                        while !k.is_char_boundary(cut) {
-                            cut -= 1;
-                        }
-                        k.truncate(cut);
-                        k.push('…');
-                    }
-                    notes.push(format!("… repeated {h} more times: {k}"));
+        if self.window.is_none() || now >= self.start + WINDOW || now < self.start {
+            if let Some(w) = self.window.take() {
+                notes = w.notes();
+            }
+            self.start = now;
+        }
+        let w = self.window.get_or_insert_with(Window::default);
+        let write = match origin {
+            Origin::Bridge if w.own >= BUDGET => {
+                w.own_over += 1;
+                false
+            }
+            Origin::Bridge => {
+                count(&mut w.texts, text, REPEATS) && {
+                    w.own += 1;
+                    true
                 }
             }
-            if self.over > 0 {
-                notes.push(format!(
-                    "… {} lines not written (more than {BUDGET} a minute)",
-                    self.over
-                ));
+            Origin::Lib(_) if w.lib >= LIB_BUDGET => {
+                w.lib_over += 1;
+                false
             }
-            self.window = now;
-            self.seen = Some(HashMap::new());
-            self.total = 0;
-            self.over = 0;
-        }
-        let seen = self.seen.get_or_insert_with(HashMap::new);
-        if self.total >= BUDGET {
-            self.over += 1;
-            return (false, notes);
-        }
-        let entry = if seen.len() < KEYS || seen.contains_key(text) {
-            Some(seen.entry(text.to_string()).or_insert((0, 0)))
-        } else {
-            None
+            Origin::Lib(site) => {
+                count(&mut w.sites, site, PER_SITE) && {
+                    w.lib += 1;
+                    true
+                }
+            }
         };
-        if let Some(e) = entry {
-            if e.0 >= REPEATS {
-                e.1 += 1;
-                return (false, notes);
-            }
-            e.0 += 1;
-        }
-        self.total += 1;
-        (true, notes)
+        (write, notes)
     }
 }
 
@@ -640,7 +783,9 @@ pub struct Tap<F>(pub F);
 
 /// Installs `Tap` for the whole process, writing to the log (once; a second call changes nothing).
 pub fn tap() {
-    let _ = tracing::subscriber::set_global_default(Tap(line));
+    let _ = tracing::subscriber::set_global_default(Tap(|l: Level, text: &str, site: &str| {
+        entry(l, text, Origin::Lib(site))
+    }));
 }
 
 fn wanted(m: &tracing::Metadata<'_>) -> bool {
@@ -649,7 +794,7 @@ fn wanted(m: &tracing::Metadata<'_>) -> bool {
             || (*m.level() == tracing::Level::INFO && m.target().starts_with(CHECK_TARGET)))
 }
 
-impl<F: Fn(Level, &str) + Send + Sync + 'static> tracing::Subscriber for Tap<F> {
+impl<F: Fn(Level, &str, &str) + Send + Sync + 'static> tracing::Subscriber for Tap<F> {
     fn register_callsite(
         &self,
         m: &'static tracing::Metadata<'static>,
@@ -680,10 +825,24 @@ impl<F: Fn(Level, &str) + Send + Sync + 'static> tracing::Subscriber for Tap<F> 
             tracing::Level::WARN => Level::Warn,
             _ => Level::Info,
         };
-        (self.0)(level, &event_text(m.target(), &v.message, &v.rest));
+        (self.0)(
+            level,
+            &event_text(m.target(), &v.message, &v.rest),
+            &site(m),
+        );
     }
     fn enter(&self, _: &tracing::span::Id) {}
     fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// Where an event comes from in librqbit's code, the key `Limiter` counts its lines by.
+fn site(m: &tracing::Metadata<'_>) -> String {
+    format!(
+        "{} {}:{}",
+        m.target(),
+        m.file().unwrap_or("?"),
+        m.line().unwrap_or(0)
+    )
 }
 
 /// `target: message k=v k=v`.
@@ -770,11 +929,11 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         let p = d.join(FILE);
         std::fs::write(&p, b"first").unwrap();
-        rotate(&p);
+        rotate(&p).unwrap();
         assert!(!p.exists());
         assert_eq!(std::fs::read(d.join(OLD)).unwrap(), b"first");
         std::fs::write(&p, b"second").unwrap();
-        rotate(&p);
+        rotate(&p).unwrap();
         assert_eq!(std::fs::read(d.join(OLD)).unwrap(), b"second");
         // the writer: past the cap the file moves aside before the line that would pass it
         let (tx, rx) = mpsc::sync_channel(8);
@@ -891,31 +1050,40 @@ mod tests {
         );
     }
 
+    const B: Origin<'static> = Origin::Bridge;
+
     #[test]
     fn a_repeated_line_is_written_a_few_times_a_minute() {
         let mut l = Limiter::new();
         for _ in 0..REPEATS {
-            assert_eq!(l.admit("same", 100), (true, vec![]));
+            assert_eq!(l.admit("same", B, 100), (true, vec![]));
         }
-        assert_eq!(l.admit("same", 120), (false, vec![]));
-        assert_eq!(l.admit("same", 159), (false, vec![]));
-        assert_eq!(l.admit("other", 159), (true, vec![]));
+        assert_eq!(l.admit("same", B, 120), (false, vec![]));
+        assert_eq!(l.admit("same", B, 159), (false, vec![]));
+        assert_eq!(l.admit("other", B, 159), (true, vec![]));
         // the next window says what was held back first
-        let (w, notes) = l.admit("other", 160);
+        let (w, notes) = l.admit("other", B, 160);
         assert!(w);
         assert_eq!(notes, vec!["… repeated 2 more times: same".to_string()]);
-        assert_eq!(l.admit("same", 161), (true, vec![]));
+        assert_eq!(l.admit("same", B, 161), (true, vec![]));
     }
 
     #[test]
-    fn all_lines_together_have_a_budget() {
+    fn the_bridges_lines_have_a_budget_a_start_up_burst_fits_in() {
         let mut l = Limiter::new();
-        for i in 0..BUDGET {
-            assert!(l.admit(&format!("line {i}"), 5).0);
+        // a "Trackers: …" line per torrent of a big library at start-up
+        for i in 0..1500 {
+            assert!(
+                l.admit(&format!("Trackers: loading {i:040x} again"), B, 5)
+                    .0
+            );
         }
-        assert!(!l.admit("one more", 5).0);
-        assert!(!l.admit("and another", 64).0);
-        let (w, notes) = l.admit("later", 65);
+        for i in 1500..BUDGET {
+            assert!(l.admit(&format!("line {i}"), B, 5).0);
+        }
+        assert!(!l.admit("one more", B, 5).0);
+        assert!(!l.admit("and another", B, 64).0);
+        let (w, notes) = l.admit("later", B, 65);
         assert!(w);
         assert_eq!(
             notes,
@@ -924,7 +1092,108 @@ mod tests {
             )]
         );
         // a clock set back starts a window too
-        assert!(l.admit("later", 10).0);
+        assert!(l.admit("later", B, 10).0);
+    }
+
+    #[test]
+    fn a_librqbit_flood_never_hides_the_bridges_own_lines() {
+        let mut l = Limiter::new();
+        let site = Origin::Lib("librqbit::torrent_state::live src/live/mod.rs:900");
+        let mut written = 0;
+        for i in 0..5000 {
+            // per peer: no two texts alike
+            let t = format!(
+                "librqbit::torrent_state::live: we already requested chunk {i} addr=1.2.3.{}:6881",
+                i % 250
+            );
+            written += u32::from(l.admit(&t, site, 100).0);
+        }
+        assert_eq!(written, PER_SITE);
+        assert!(
+            l.admit("cache: could not write the index: disk full", B, 101)
+                .0
+        );
+        // other places in librqbit's code, together under their own budget
+        let mut others = 0;
+        for i in 0..500 {
+            let s = format!("librqbit::x src/x.rs:{i}");
+            others += u32::from(l.admit("w", Origin::Lib(&s), 102).0);
+        }
+        assert_eq!(others, LIB_BUDGET - PER_SITE);
+        assert!(l.admit("Kept a file", B, 103).0);
+        let (_, notes) = l.admit("x", B, 200);
+        assert!(notes.contains(&format!(
+            "… {} more lines from librqbit::torrent_state::live src/live/mod.rs:900",
+            5000 - PER_SITE
+        )));
+        assert!(notes
+            .iter()
+            .any(|n| n.contains("librqbit lines not written")));
+    }
+
+    #[test]
+    fn a_limiters_keys_are_cut() {
+        let mut l = Limiter::new();
+        let long = "k".repeat(10_000);
+        for _ in 0..REPEATS {
+            assert!(l.admit(&long, B, 1).0);
+        }
+        // the same first KEY_MAX bytes count as the same line
+        assert!(!l.admit(&(long.clone() + "x"), B, 1).0);
+        let (_, notes) = l.admit("y", B, 100);
+        assert!(notes[0].len() < 300, "a note quotes a cut key");
+    }
+
+    #[test]
+    fn lines_before_the_file_wait_and_go_first_in_order() {
+        let mut s = Sink::new();
+        s.accept(Level::Info, "one", B, 0);
+        s.accept(Level::Warn, "two", B, 0);
+        for i in 0..EARLY + 10 {
+            s.accept(Level::Info, &format!("n {i}"), B, 0);
+        }
+        let (tx, rx) = mpsc::sync_channel(EARLY * 2);
+        s.open(tx, 0);
+        s.accept(Level::Info, "after", B, 0);
+        let got: Vec<String> = rx.try_iter().collect();
+        assert_eq!(got.len(), EARLY + 1);
+        assert_eq!(got[0], format_line(0, Level::Info, "one"));
+        assert_eq!(got[1], format_line(0, Level::Warn, "two"));
+        assert_eq!(got[EARLY], format_line(0, Level::Info, "after"));
+        // a temporary run keeps nothing, and opening afterwards changes nothing
+        let mut s = Sink::new();
+        s.accept(Level::Info, "kept?", B, 0);
+        s.state = State::Off;
+        let (tx, rx) = mpsc::sync_channel(4);
+        s.open(tx, 0);
+        s.accept(Level::Info, "no", B, 0);
+        assert_eq!(rx.try_iter().count(), 0);
+    }
+
+    #[test]
+    fn a_full_queue_says_how_many_lines_it_dropped() {
+        let mut s = Sink::new();
+        let (tx, rx) = mpsc::sync_channel(1);
+        s.open(tx, 0);
+        for t in ["a", "b", "c"] {
+            s.accept(Level::Info, t, B, 0);
+        }
+        assert_eq!(
+            rx.try_iter().collect::<Vec<_>>(),
+            [format_line(0, Level::Info, "a")]
+        );
+        s.accept(Level::Info, "d", B, 0);
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            format_line(0, Level::Warn, "log: 2 lines not written (queue full)")
+        );
+        // the note took the one place; "d" is counted for the next note
+        assert!(rx.try_recv().is_err());
+        s.accept(Level::Info, "e", B, 0);
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            format_line(0, Level::Warn, "log: 1 lines not written (queue full)")
+        );
     }
 
     #[test]
@@ -940,7 +1209,10 @@ mod tests {
     fn the_subscriber_keeps_warnings_and_the_data_check() {
         let got = std::sync::Arc::new(Mutex::new(Vec::new()));
         let into = got.clone();
-        let tap = Tap(move |l: Level, s: &str| into.lock().unwrap().push((l, s.to_string())));
+        let tap = Tap(move |l: Level, s: &str, site: &str| {
+            assert!(site.starts_with("librqbit::") && site.contains("log.rs:"));
+            into.lock().unwrap().push((l, s.to_string()))
+        });
         tracing::subscriber::with_default(tap, || {
             tracing::warn!(target: "librqbit::torrent_state::initializing", id = 3, "data corrupted, ignoring fastresume data");
             tracing::error!(target: "librqbit::session", "error persisting");
@@ -962,5 +1234,139 @@ mod tests {
                 (Level::Info, "librqbit::torrent_state::initializing: Initial check results: have 1 MiB, needed 2 MiB torrent=3".to_string()),
             ]
         );
+    }
+
+    /// Another program holding bridge.log without FILE_SHARE_DELETE (a tail) blocks the rename: the
+    /// file must still never pass the cap.
+    #[cfg(windows)]
+    #[test]
+    fn a_rotation_another_handle_blocks_still_keeps_the_cap() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = std::env::temp_dir().join(format!("mote-log-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join(FILE);
+        std::fs::write(&p, "y".repeat((CAP - 100) as usize)).unwrap();
+        // FILE_SHARE_READ | FILE_SHARE_WRITE, no FILE_SHARE_DELETE
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0x1 | 0x2)
+            .open(&p)
+            .unwrap();
+        let (tx, rx) = mpsc::sync_channel(4096);
+        let line = "x".repeat(1000) + "\n";
+        let n = 2000;
+        PENDING.fetch_add(n, Ordering::SeqCst);
+        for _ in 0..n {
+            tx.send(line.clone()).unwrap();
+        }
+        drop(tx);
+        let f = open(&p).unwrap();
+        writer(rx, p.clone(), Some(f), CAP - 100);
+        let len = std::fs::metadata(&p).unwrap().len();
+        drop(held);
+        let _ = std::fs::remove_dir_all(&d);
+        assert!(len <= CAP, "bridge.log grew to {len} past the cap {CAP}");
+    }
+
+    /// bridge.log.1 held by another program: the newer file is emptied in place, never deleted to
+    /// keep the older one, and the older one is left as it was.
+    #[cfg(windows)]
+    #[test]
+    fn a_held_older_file_is_left_and_the_newer_starts_afresh() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = std::env::temp_dir().join(format!("mote-log-held1-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join(FILE);
+        std::fs::write(d.join(OLD), b"older").unwrap();
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0x1 | 0x2)
+            .open(d.join(OLD))
+            .unwrap();
+        std::fs::write(&p, "y".repeat((CAP - 10) as usize)).unwrap();
+        let (tx, rx) = mpsc::sync_channel(4);
+        PENDING.fetch_add(1, Ordering::SeqCst);
+        tx.send("newest line\n".to_string()).unwrap();
+        drop(tx);
+        writer(rx, p.clone(), Some(open(&p).unwrap()), CAP - 10);
+        drop(held);
+        let now = std::fs::read_to_string(&p).unwrap();
+        let older = std::fs::read(d.join(OLD)).unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+        assert_eq!(now, "newest line\n");
+        assert_eq!(older, b"older");
+    }
+
+    #[test]
+    fn a_hex_secret_glued_to_letters_goes_too() {
+        assert_eq!(redact(&format!("token{TOKEN}")), "token[redacted]");
+        assert_eq!(redact(&format!("x{TOKEN}g")), "x[redacted]g");
+        assert_eq!(redact(&format!("pk{}", TOKEN.repeat(2))), "pk[redacted]");
+        // a glued 40-hex run is no info-hash as librqbit or the bridge writes one
+        assert_eq!(redact(&format!("pk{HASH}")), "pk[redacted]");
+        assert_eq!(redact(&format!("{HASH}0")), "[redacted]");
+        // a 40-hex run in a URL path stays: it is an info-hash there (/t/{hash}), the token is 32
+        assert_eq!(
+            redact(&format!("GET /t/{HASH}/0")),
+            format!("GET /t/{HASH}/0")
+        );
+        assert_eq!(redact(&format!("btih:{HASH}")), format!("btih:{HASH}"));
+    }
+
+    #[test]
+    fn one_message_has_a_size_cap() {
+        let huge = "line\n".repeat(100_000);
+        assert!(format_line(0, Level::Info, &huge).len() <= MAX_MESSAGE + MAX_LINE);
+    }
+
+    #[test]
+    fn redact_never_panics() {
+        let parts = [
+            "://",
+            "http",
+            "é",
+            "ü",
+            "日",
+            "?",
+            "&",
+            "tr=",
+            "#b=",
+            ".",
+            ":",
+            "/",
+            "%",
+            "@",
+            "[",
+            "]",
+            "a",
+            "0",
+            "f",
+            " ",
+            ")",
+            "\n",
+            "udp",
+            "magnet:?",
+            "x=",
+            "%3A%2F%2F",
+            "%E9",
+            "\u{200b}",
+            "0123456789abcdef0123456789abcdef",
+        ];
+        let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for _ in 0..50_000 {
+            let mut s = String::new();
+            for _ in 0..next() % 12 {
+                s.push_str(parts[(next() % parts.len() as u64) as usize]);
+            }
+            let _ = redact(&s);
+        }
     }
 }

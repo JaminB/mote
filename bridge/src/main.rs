@@ -349,7 +349,12 @@ fn main() -> anyhow_free::Result {
     log::flush(Duration::from_secs(1));
     if let Some(r) = restart? {
         drop(r.lock);
-        relaunch(&r.exe, r.port, &r.token, r.open)?;
+        if let Err(e) = relaunch(&r.exe, r.port, &r.token, r.open) {
+            // nothing else will say why the bridge did not come back
+            log::line(log::Level::Error, &e);
+            log::flush(Duration::from_secs(1));
+            return Err(e);
+        }
     }
     Ok(())
 }
