@@ -313,14 +313,14 @@ with `Content-Range`; `?dl=1` adds `Content-Disposition: attachment`. `Cache-Con
 - At most 24 reads through librqbit are open at once (players and LAN renderers), and apart from them
   8 peeks (`?peek=1`), since librqbit holds one of its blocking permits for each open read and needs the
   rest to write pieces (0.8.0). One more is answered at once `503` with `x-mote-status: busy` and a
-  `text/plain` body `too many streams open (at most 24); close a player and try again` (`peek reads` and
-  8 for a peek); nothing is loaded or started for it. A kept file takes no slot.
+  `text/plain` body `too many streams open (at most 24); close a player and try again` (for a peek
+  `too many peek reads open (at most 8); try again later`); nothing is loaded or started for it. A kept file takes no slot.
 - A read that has waited 10 minutes for data without a single byte, for a file no live
   [viewing lease](#put-tokenviewing) names (watched or idle), is ended (the response stops short of its
   `Content-Length`), so a read nobody is behind gives its slot back (0.8.0). Only time spent waiting for
   data counts: a player that stopped reading (paused, its buffer full) is never ended for it, and a read of
-  a file a lease names waits as long as the lease lives. Pages that send no lease, peeks and renderers have
-  no lease, so their reads end after 10 minutes without data.
+  a file a lease names (a player's or a peek's) waits as long as the lease lives. A read of a file no lease
+  names (from a page that sends none, a renderer, a peek of such a file) ends after 10 minutes without data.
 - Reading marks the file as being played for a page that sends no [viewing lease](#put-tokenviewing):
   it keeps fetching while there are readers and for 30 s after the last one ends, unless a lease holds
   the file idle. The torrent's `lastUsed` is updated (eviction order).

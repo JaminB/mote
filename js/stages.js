@@ -306,7 +306,10 @@ export function rateChoices (current, rates = RATES) {
  * (or there is no bridge) and the element still refused them.
  * -> a sentence
  */
+const BUSY = 'The bridge has too many files open at once. Close another player or tab and try again.'
 export function playError ({ played = false, ext = '', mode = 'webrtc', err = null, probe = null } = {}) {
+  // too many reads open (x-mote-status: busy): the same before or after it played
+  if (mode === 'bridge' && probe && !probe.ok && probe.status === 503 && probe.busy) return BUSY
   if (played) return 'Playback stopped: the file can no longer be read.'
   const format = 'This browser cannot play .' + (ext || '?') + ' files. Download to play elsewhere.'
   if (mode !== 'bridge') return format
@@ -317,7 +320,6 @@ export function playError ({ played = false, ext = '', mode = 'webrtc', err = nu
   if (probe.status === 0) return 'The bridge did not answer. Check that it is running.'
   if (probe.status === 404) return 'The bridge no longer has this file. Open the torrent again.'
   if (probe.status === 409) return 'The bridge is not fetching this file (paused). Resume it to play.'
-  if (probe.status === 503 && probe.busy) return 'The bridge has too many files open at once. Close another player or tab and try again.'
   return `The bridge could not serve this file (${probe.status}).`
 }
 

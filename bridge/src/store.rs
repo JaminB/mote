@@ -618,6 +618,14 @@ fn resume_path(cache: &Path, hx: &str) -> PathBuf {
     cache.join(crate::SESSION_DIR).join(format!("{hx}.bitv"))
 }
 
+/// librqbit's files for one torrent in `<cache>/.session` (`<hash>.bitv`, `<hash>.torrent`), for a
+/// torrent whose data is deleted. Missing ones are fine.
+fn remove_resume_files(cache: &Path, hx: &str) {
+    for ext in ["bitv", "torrent"] {
+        let _ = std::fs::remove_file(cache.join(crate::SESSION_DIR).join(format!("{hx}.{ext}")));
+    }
+}
+
 /// Give a torrent that is not loaded its resume file back, whole or not at all.
 fn put_resume(cache: &Path, hx: &str, data: &[u8]) -> std::io::Result<()> {
     let to = resume_path(cache, hx);
@@ -1513,6 +1521,9 @@ async fn drop_cache_locked(app: &App, hx: &str) -> Result<(), Fail> {
         return Err(Fail::Conflict("the torrent is being read".into()));
     }
     remove_from_session(app, id, true).await;
+    // librqbit removes these only for a torrent it has loaded; after a session list was set aside
+    // one the index has not added again still has them.
+    remove_resume_files(&app.store.dirs.cache, &hex(id));
     if let Some(d) = join_inside(&app.store.dirs.cache, Path::new(hx)) {
         let _ = std::fs::remove_dir_all(d);
     }
@@ -2897,6 +2908,40 @@ mod tests {
         assert_eq!(std::fs::read(resume_path(&d, H)).unwrap(), [0xf0, 0x00]);
         let n = std::fs::read_dir(d.join(crate::SESSION_DIR)).unwrap();
         assert_eq!(n.count(), 1, "no temporary file left");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_dropped_torrent_leaves_no_resume_files_and_touches_nothing_else() {
+        let d = std::env::temp_dir().join(format!("mote-rmres-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let s = d.join(crate::SESSION_DIR);
+        std::fs::create_dir_all(&s).unwrap();
+        let other = "0000000000000000000000000000000000000001";
+        let keep = [
+            "session.json".to_string(),
+            format!("{other}.bitv"),
+            format!("{other}.torrent"),
+            format!("{H}.bitv.new"),
+        ];
+        for n in keep
+            .iter()
+            .chain([&format!("{H}.bitv"), &format!("{H}.torrent")])
+        {
+            std::fs::write(s.join(n), b"x").unwrap();
+        }
+        remove_resume_files(&d, H);
+        let mut left: Vec<String> = std::fs::read_dir(&s)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        let mut want = keep.to_vec();
+        want.sort();
+        assert_eq!(left, want);
+        // Already gone, or no session directory at all: nothing to do, no panic.
+        remove_resume_files(&d, H);
+        remove_resume_files(&d.join("none"), H);
         let _ = std::fs::remove_dir_all(&d);
     }
 

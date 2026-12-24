@@ -677,8 +677,10 @@ async fn serve(
     // refuses one over its own cap rather than let reads take every permit (`streams.rs`). A
     // kept file is read from the keep directory and takes none. Refused before `touch`, so a
     // refused read leaves no trace that could start the torrent.
+    // Asked once: a kept file deleted meanwhile must not open a librqbit stream without a slot.
+    let kept_at = app.store.kept_path(f);
     let slot = match crate::streams::admit(
-        app.store.kept_path(f).is_some(),
+        kept_at.is_some(),
         how == Reader::Peek,
         &app.stream_slots,
         &app.peek_slots,
@@ -695,7 +697,7 @@ async fn serve(
     let opening = store::Opening::new(&act);
 
     // A kept file is served straight from the keep directory: no torrent, no peers.
-    let (reader, len): (Box<dyn ReadSeek>, u64) = if let Some(p) = app.store.kept_path(f) {
+    let (reader, len): (Box<dyn ReadSeek>, u64) = if let Some(p) = &kept_at {
         match tokio::fs::File::open(&p).await {
             Ok(fh) => (Box::new(fh), f.length),
             Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e),
@@ -731,7 +733,7 @@ async fn serve(
         let len = s.len();
         (Box::new(s), len)
     };
-    let kept = app.store.kept_path(f).is_some();
+    let kept = kept_at.is_some();
     let (status, start, end) = match headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
         None => (StatusCode::OK, 0, len.saturating_sub(1)),
         Some(r) => match parse_range(r, len) {

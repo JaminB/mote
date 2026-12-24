@@ -460,6 +460,9 @@ describe('playError', () => {
     // too many reads open on the bridge (0.8.0, x-mote-status: busy)
     expect(playError({ mode: 'bridge', probe: { ok: false, status: 503, busy: true, text: 'too many streams open (at most 24)' } })).toMatch(/too many files open/)
     expect(playError({ mode: 'bridge', probe: { ok: false, status: 500, busy: true } })).toMatch(/\(500\)/)
+    // also once it played: the read was refused, the file is fine
+    expect(playError({ played: true, mode: 'bridge', probe: { ok: false, status: 503, busy: true } })).toMatch(/too many files open/)
+    expect(playError({ played: true, mode: 'bridge', probe: { ok: false, status: 503, error: true } })).toMatch(/no longer be read/)
   })
 })
 

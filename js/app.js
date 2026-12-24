@@ -2926,7 +2926,8 @@ async function fillTheater (t, idx, kind) {
       mine.error = playError({ played: mine.guard.played, ext: f.name.split('.').pop(), mode: bridged ? 'bridge' : 'webrtc', err: bridged ? engine.liveStats(t.infoHash)?.err || null : null, probe })
       tickTheater(mine)
     }
-    if (!bridged || mine.guard.played) return say(null)
+    // after it played too: a refused read (too many open, 503 busy) is not the file's fault
+    if (!bridged) return say(null)
     probeStream(url).then(say)
   })
   v.addEventListener('loadedmetadata', () => {

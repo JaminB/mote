@@ -33,12 +33,11 @@ pub const STALL: Duration = Duration::from_secs(10 * 60);
 /// A slot for one more read, or the plain-text reason it is refused.
 pub fn take(slots: &Arc<Semaphore>, peek: bool) -> Result<OwnedSemaphorePermit, String> {
     slots.clone().try_acquire_owned().map_err(|_| {
-        let (what, n) = if peek {
-            ("peek reads", PEEK_SLOTS)
+        if peek {
+            format!("too many peek reads open (at most {PEEK_SLOTS}); try again later")
         } else {
-            ("streams", STREAM_SLOTS)
-        };
-        format!("too many {what} open (at most {n}); close a player and try again")
+            format!("too many streams open (at most {STREAM_SLOTS}); close a player and try again")
+        }
     })
 }
 
@@ -135,9 +134,11 @@ mod tests {
         let _all: Vec<_> = (0..PEEK_SLOTS)
             .map(|_| take(&peeks, true).unwrap())
             .collect();
-        assert!(take(&peeks, true)
-            .unwrap_err()
-            .contains("too many peek reads"));
+        let e = take(&peeks, true).unwrap_err();
+        assert!(
+            e.contains("too many peek reads") && !e.contains("player"),
+            "{e}"
+        );
         // A read that ends gives its slot back.
         drop(held);
         assert!(take(&players, false).is_ok());
