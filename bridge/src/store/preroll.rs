@@ -237,14 +237,20 @@ pub(super) async fn hold_prerolls(app: &App, h: &Handle, files: &[usize]) {
                     at: 0,
                 },
                 Err(e) => {
-                    elogln!("cache: pre-roll of {hx} file {i}: {e:#}");
+                    elogln!(
+                        "cache: pre-roll of {hx} file {i}: {}",
+                        crate::log::no_paths(&format!("{e:#}"))
+                    );
                     continue;
                 }
             },
         };
         if k.at != at {
             if let Err(e) = k.stream.seek(std::io::SeekFrom::Start(at)).await {
-                elogln!("cache: pre-roll of {hx} file {i}: {e:#}");
+                elogln!(
+                    "cache: pre-roll of {hx} file {i}: {}",
+                    crate::log::no_paths(&format!("{e:#}"))
+                );
                 continue;
             }
             k.at = at;

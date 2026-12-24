@@ -357,7 +357,7 @@ impl Plugins {
     /// alone (never deleted) and not listed.
     pub fn open(data: &Path) -> Result<Plugins, String> {
         let dir = data.join("plugins");
-        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        std::fs::create_dir_all(&dir).map_err(|e| format!("its directory: {e}"))?;
         let mut index = HashMap::new();
         if let Ok(rd) = std::fs::read_dir(&dir) {
             for e in rd.flatten() {

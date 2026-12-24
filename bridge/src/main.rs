@@ -288,18 +288,26 @@ fn main() -> anyhow_free::Result {
                 }
                 Ok(install::Placement::CopyIn) => {
                     if let Some(pid) = facts.running_pid {
-                        logln!("{}", switch_message(own, pid, &t));
+                        logln_at!(
+                            &format!("mote-bridge {own} is installed. Another bridge (process {pid}) is still running: quit that one, then start the installed one."),
+                            "{}",
+                            switch_message(own, pid, &t)
+                        );
                         std::thread::sleep(Duration::from_secs(10));
                         return Ok(());
                     }
-                    logln!(
+                    logln_at!(
+                        &format!(
+                            "mote-bridge {own} is installed for this user; starting it there."
+                        ),
                         "mote-bridge {own} is installed for this user at {}; starting it there.",
                         t.display()
                     );
                     return install::hand_off(&t, &args);
                 }
                 Ok(install::Placement::Unknown) => {
-                    logln!(
+                    logln_at!(
+                        "The installed bridge did not say its version, so it was left alone; running this one from here. To install again, run this one with --uninstall first.",
                         "The installed bridge at {} did not say its version, so it was left alone; running this one from here. To install again, run this one with --uninstall first.",
                         t.display()
                     );
@@ -529,7 +537,6 @@ async fn run(
     log::line(
         log::Level::Info,
         &start_line(
-            &dirs,
             persistent,
             limit,
             &running,
@@ -680,7 +687,8 @@ async fn run(
         pairing_line(quiet, open, &link)
     );
     if persistent {
-        logln!(
+        logln_at!(
+            &format!("Cache limit {:.2} GB", limit as f64 / 1e9),
             "Cache: {} (limit {:.2} GB)\nKept files: {}\n(Ctrl+C to quit)",
             dirs.cache.display(),
             limit as f64 / 1e9,
@@ -771,11 +779,11 @@ fn load_nearby(data: &Path) -> Option<nearby::Nearby> {
     Some(n)
 }
 
-/// What a log needs to read on its own: version, directories and the settings in effect (no secrets).
+/// What a log needs to read on its own: version and the settings in effect (no secrets). No
+/// directory: the log is a file people send, and the console's start lines name them.
 /// `peers`: the peer limit in effect (`peer_limit`), not the setting.
 #[allow(clippy::too_many_arguments)] // one line of many facts, each passed as it is
 fn start_line(
-    dirs: &paths::Dirs,
     persistent: bool,
     limit: u64,
     s: &settings::Settings,
@@ -786,15 +794,12 @@ fn start_line(
 ) -> String {
     let opt = |v: Option<u64>| v.map_or("none".to_string(), |n| n.to_string());
     format!(
-        "mote-bridge {} starting ({}, {:?}{}{}): data {}, cache {}, keep {}, cache limit {}; lan {}, dht {}, local discovery {}, upload {}, incoming {}, peer limit {}, down limit {}, up limit {}, fetch {}, discover {}, start at login {}",
+        "mote-bridge {} starting ({}, {:?}{}{}): cache limit {}; lan {}, dht {}, local discovery {}, upload {}, incoming {}, peer limit {}, down limit {}, up limit {}, fetch {}, discover {}, start at login {}",
         env!("CARGO_PKG_VERSION"),
         std::env::consts::OS,
         state,
         if persistent { "" } else { ", temporary" },
         if resumed { ", restarted" } else { "" },
-        dirs.data.display(),
-        dirs.cache.display(),
-        dirs.keep.display(),
         if locks.cache_limit { format!("{limit} (--cache-limit)") } else { limit.to_string() },
         s.lan,
         s.dht,
@@ -937,7 +942,8 @@ async fn choose_dirs(
         let who = held_by
             .map(|p| format!(" (process {p})"))
             .unwrap_or_default();
-        elogln!(
+        elogln_at!(
+            &format!("Another bridge{who} is using this data directory; this one runs without a cache (temp dir, wiped on exit)."),
             "Another bridge{who} is using {}; this one runs without a cache (temp dir, wiped on exit). Close the other one, then restart this one.",
             dirs.data.display()
         );
@@ -975,7 +981,7 @@ fn dht_state(data: &Path, persistent: bool, now: u64) -> Option<PathBuf> {
             let to = data.join(format!("{DHT_FILE}.unusable-{now}"));
             match std::fs::rename(&f, &to) {
                 Ok(()) => {
-                    elogln!("DHT: state not JSON; moved to {}", to.display());
+                    elogln!("DHT: state not JSON; moved to {DHT_FILE}.unusable-{now}");
                     Some(f)
                 }
                 Err(e) => {
@@ -1022,7 +1028,10 @@ where
     if dht_kept {
         match start_once(&mut start, false, listen, &mut said).await {
             Ok(s) => {
-                elogln!("DHT: could not start with its kept state ({e}); started without it");
+                elogln!(
+                    "DHT: could not start with its kept state ({}); started without it",
+                    log::no_paths(&e)
+                );
                 return Ok((s, said));
             }
             Err(e2) => e = e2,
@@ -1032,7 +1041,8 @@ where
         return Err(e);
     }
     elogln!(
-        "cache: librqbit's session list unreadable ({e}); setting it aside, piece bitfields kept"
+        "cache: librqbit's session list unreadable ({}); setting it aside, piece bitfields kept",
+        log::no_paths(&e)
     );
     set_aside()?;
     start_once(&mut start, false, listen, &mut said)
@@ -1181,8 +1191,14 @@ fn set_aside_session(cache_dir: &Path, now: u64) -> Result<(), String> {
         return Err(format!("nothing to set aside in {}", dir.display()));
     }
     for (from, to) in moves {
-        std::fs::rename(&from, &to).map_err(|e| format!("{}: {e}", from.display()))?;
-        elogln!("cache: moved {} to {}", from.display(), to.display());
+        let name = |p: &Path| {
+            p.file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned()
+        };
+        std::fs::rename(&from, &to).map_err(|e| format!("{}: {e}", name(&from)))?;
+        elogln!("cache: set aside {} as {}", name(&from), name(&to));
     }
     Ok(())
 }
@@ -2160,12 +2176,7 @@ mod tests {
     }
 
     #[test]
-    fn the_start_line_says_where_and_how_and_holds_no_secret() {
-        let dirs = paths::Dirs {
-            data: PathBuf::from("/d"),
-            cache: PathBuf::from("/c"),
-            keep: PathBuf::from("/k"),
-        };
+    fn the_start_line_says_how_and_holds_no_secret_or_path() {
         let s = settings::Settings {
             peer_limit: Some(50),
             ..Default::default()
@@ -2176,22 +2187,20 @@ mod tests {
             autostart: false,
         };
         // The limit in effect (40), not the setting (50).
-        let l = start_line(&dirs, true, 7, &s, &locks, install::State::Dev, true, 40);
+        let l = start_line(true, 7, &s, &locks, install::State::Dev, true, 40);
         assert!(l.starts_with(&format!(
             "mote-bridge {} starting (",
             env!("CARGO_PKG_VERSION")
         )));
         for part in [
-            "Dev, restarted)",
-            "data /d, cache /c, keep /k",
-            "cache limit 7 (--cache-limit)",
+            "Dev, restarted): cache limit 7 (--cache-limit)",
             "incoming false, peer limit 40, down limit none",
             "dht true",
         ] {
             assert!(l.contains(part), "{part} in {l}");
         }
         assert!(
-            start_line(&dirs, false, 7, &s, &locks, install::State::Dev, false, 40)
+            start_line(false, 7, &s, &locks, install::State::Dev, false, 40)
                 .contains("Dev, temporary)")
         );
         let on = settings::Settings {
@@ -2199,12 +2208,16 @@ mod tests {
             peer_port: Some(50000),
             ..s.clone()
         };
-        let l = start_line(&dirs, true, 7, &on, &locks, install::State::Dev, false, 40);
+        let l = start_line(true, 7, &on, &locks, install::State::Dev, false, 40);
         assert!(
             l.contains("incoming true (port 50000), peer limit 40"),
             "{l}"
         );
         assert_eq!(log::redact(&l), l);
+        // the log is a file people send: no directory of this machine (the console names them)
+        for p in ["/d", "/c", "/k"] {
+            assert!(!l.contains(p), "{p} in {l}");
+        }
     }
 
     #[test]

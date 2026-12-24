@@ -149,7 +149,7 @@ pub fn load_index(path: &Path, now: u64) -> (Index, Option<String>) {
             let _ = std::fs::rename(path, &aside);
             (
                 Index::default(),
-                Some(format!("index {why}; moved to {}", aside.display())),
+                Some(format!("index {why}; moved to index.json.unusable-{now}")),
             )
         }
     }
@@ -535,7 +535,13 @@ mod tests {
         std::fs::write(&path, b"{ not json").unwrap();
         let (i, note) = load_index(&path, 42);
         assert_eq!(i, Index::default());
-        assert!(note.unwrap().contains("unreadable"));
+        let note = note.unwrap();
+        assert!(note.contains("unreadable"));
+        // the note goes to the log: the file's name, never the data directory
+        assert!(
+            note.ends_with("; moved to index.json.unusable-42"),
+            "{note}"
+        );
         assert!(!path.exists());
         assert_eq!(
             std::fs::read(dir.join("index.json.unusable-42")).unwrap(),

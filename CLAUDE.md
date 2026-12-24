@@ -84,10 +84,22 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    opened from another bridge's list is added to the library and fetched from the swarm; every device keeps
    its own cache. Never add a fourth route to the share listener or another UDP message. Never add another tokenless route. The bridge caches torrent data in directories it
    chooses itself (flags or per-OS defaults, never the page): it writes only its own lock and `bridge.pid`, librqbit-verified torrent
-   content, the torrent's info dict, its own index, the library mirror, plugin packages, `share.json`,
-   `remotes.json`, `nearby.json`, `trackers.json` (the maintained tracker list, below), librqbit's DHT table (`dht.json`, never librqbit's own OS default place) and its own log
+   content, the torrent's info dict (through `<hash>.info.tmp`), its own index (with `parts`, the part files below), the library mirror, plugin packages,
+   `settings.json`, `pairing.json`, `share.json`,
+   `remotes.json`, `nearby.json`, `trackers.json` (the maintained tracker list, below), librqbit's DHT table (`dht.json`, never librqbit's own OS default place),
+   its own copy of a torrent's piece bitfield in librqbit's session directory (`<cache>/.session/<hash>.bitv`, through
+   `<hash>.bitv.new`), a part file beside a kept file while it is copied across volumes (`.<name>.mote-part`), each JSON
+   file of its own through a `.tmp` of that file's name and a plugin package through `<id>.zip.tmp` (librqbit itself writes
+   `dht.json` through `dht.json.tmp.<pid>` and `session.json` through `session.json.tmp`), a file it cannot read set aside
+   under its own name with `.unusable-<time>` (`index.json`, `library.json`, `settings.json`, `share.json`, `remotes.json`,
+   `nearby.json`, `trackers.json`, `dht.json`, and librqbit's `session.json` and `session.json.tmp` when librqbit cannot
+   start from them; a `<cache>/.session` that is not a directory is renamed `.session.unusable-<time>`), and its own log
    (`bridge.log` and one older `bridge.log.1`, owner-only, 1 MiB each, every line through `log::redact`: never the token, the
-   pairing link, a link key, a ticket, a pair's secret or a tracker's passkey; none in a temporary run), and reads only
+   pairing link, a link key, a ticket, a pair's secret or a tracker's passkey; librqbit's lines also through `log::addresses`
+   and `log::no_paths` and without its address and path fields, so a peer's address written as librqbit writes one, a quoted
+   path and an absolute path never reach it; a kept file is named by hash and index, and a librqbit error the bridge logs
+   goes through `log::no_paths`; an unquoted relative file name in librqbit's text is not caught, so read the log before
+   sending it to anyone; none in a temporary run), and reads only
    inside its cache, keep and data directories. Exactly four kinds of route store page-supplied data:
    the library mirror (`POST /library`, `library.rs`): bounded (16 MiB body, 256 KiB item, 50,000 items,
    256 MiB total), each item parsed as a JSON object with a validated id, written as JSON only into the one
@@ -176,7 +188,10 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    most 2 torrents and 4 files; a stream of the bridge's own, never read, so only the pieces covering the
    head (32 MiB) and then the tail (2 MiB) arrive, up to 64 MiB more with 16 MiB pieces, and then the stream
    is let go; nothing selected, no mode, hold, `lastUsed` or watch changes; a torrent holding one is not
-   evicted, and one starts only while it fits under the cache limit). Everything else is paused, so the bridge never seeds a finished
+   evicted, and one starts only while it fits under the cache limit). Opening an item's page on a 0.8.0 bridge starts its
+   torrent when it may pre-roll it (as above: nothing being streamed, not stopped, the disk not full, the file incomplete,
+   the torrent loaded in this run, its window fitting under the cache limit, at most 2 torrents): the bridge then announces to
+   its trackers and the DHT at the page view, not first at play. Everything else is paused, so the bridge never seeds a finished
    file or a torrent nobody watches. Stream first (`downloads.rs`): while a watched file is incomplete the
    bridge resolves no background magnet (`POST /t?bg=1`) and serves no peek of missing data; warm/keep
    yield while a stream waits on peers; a user hold stops a file until it is resumed or played. The
@@ -1186,7 +1201,21 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   as its first line; if even that fails nothing is written for a minute, then it is tried again (the cap always holds).
   Every secret the bridge makes is hex, which is what `redact` relies on (32 hex digits or more, glued to letters
   too; 40 only standing alone or written `0x…`, an info-hash): a secret in another format must extend `redact`. Not caught: a passkey
-  in a tracker written without its scheme, or in a `Debug`-printed `Url`.
+  in a tracker written without its scheme, or in a `Debug`-printed `Url`. A peer's address (from 0.8.0, before the
+  tag): librqbit's lines go through `log::addresses` (an IPv4 `a.b.c.d[:port]`, exactly four dotted numbers that make an
+  address, and a bracketed or plain IPv6 one become `[address]`; a version such as `0.8.0` stays), and its fields
+  `addr`, `peer`, `peer_addr`, `hostname`, `relative_filename`, `path`, `filename`, `file` and `storage` are never written
+  (`DROPPED`, read from librqbit 9.1's `warn!`/`error!` sites), and its whole text goes through `log::no_paths` too
+  (librqbit puts paths in messages with `{:?}`: "did not remove {path:?}", "error removing {dir:?}", "Error setting length
+  for file {:?}"), so a quoted string becomes `[path]` even when it was no path. The bridge's own lines are not passed through either: its
+  start line names its own listen address and LAN address on purpose. A kept file is logged by hash and index, a place on
+  this machine only on the console (`logln_at!`; the file's start line names no directory), and a librqbit error the bridge logs (a `Fail` through `Fail::logged`) (a torrent stopped with an error,
+  a failed reload, remove or select) through `log::no_paths` (a quoted string and an absolute path become `[path]`, the
+  OS's reason stays); `/state`'s `err` is unchanged. A source scan pins that no `logln!`/`elogln!` formats a `.display()`.
+  Not caught: an unquoted relative file name in librqbit's text, an IPv4 address written with leading zeros or other than
+  as four dotted numbers, an unbracketed IPv4-mapped IPv6 address with a port (`::ffff:a.b.c.d:port`), an address in a
+  field librqbit adds in a later version.
+  Unit-tested only; never run with a real swarm or a real incoming connection.
 * In-page WebTorrent needs a secure context; on plain http (e.g. a phone on the LAN) only the
   bridge works, and Fix audio is unavailable. The service worker needs one too, so there the page is not
   installable and does not work offline.
@@ -1275,7 +1304,17 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   them as public. `settings.json` holds `trackerList` only once it was turned off (on, the default, is not written),
   `incoming` only once it was turned on and `peerPort` only once it was set, and a 0.7.x bridge, which knows none of
   them, then sets the whole file aside and starts with the defaults (as a 0.5 bridge does with `autostart`); incoming
-  connections are then simply off.
+  connections are then simply off. The defaults include the default cache limit (20 GB, `cache::DEFAULT_CACHE_LIMIT`),
+  so a limit set higher from the page is gone with the file and the older bridge evicts cached data above 20 GB (kept
+  files are never evicted): set `incoming`, `peerPort` and `trackerList` back to their defaults (or start the older
+  bridge with `--cache-limit`) before going back. An older release started plainly
+  never replaces an installed 0.8.0: it finds it newer and starts it instead (`install::decide`, `placement`: never a
+  downgrade; the same in 0.7.5). Quit the bridge, then either run a 0.8.0 copy from another folder (the downloaded file)
+  with `--uninstall`, which removes the installed program and its start-at-login entry, or run the installed one with
+  `--uninstall`: on Windows a running program cannot delete itself, so it removes the start-at-login entry and names the
+  folder to delete by hand once it has quit (`%LOCALAPPDATA%\Programs\mote`). The older release started plainly then
+  installs itself. Started with `--no-install` it runs from where it is and leaves the installed 0.8.0 in place (and, with
+  start at login on, 0.8.0 still starts at the next login). Only release builds install or uninstall; never run by hand.
 * Start at login is one entry per user, but the setting is saved per data directory: two installed bridges
   with different `--data-dir`s can each turn it on or off, and the last one started wins. An entry the
   desktop switched off (Linux `Hidden=true`) is written again at the next start while the setting is on.
@@ -1299,8 +1338,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   20 s; otherwise it opens it again (`reopenWhy`, 3 times a file). An events stream that the browser closed for good is
   opened again (1 s doubling to 30 s). The theater's reopen and the events reopen are browser-bound and were never run.
   The words: through the bridge the peers step says "still looking" after 25 s and warns at 60 s (`noPeersAfter`;
-  in-page WebRTC still at 25 s), and names tcp and dht only (librqbit opens no uTP socket; with incoming
-  connections on it listens on TCP only). A video that fails
+  in-page WebRTC still at 25 s), and names tcp and dht, and public trackers when the torrent holds any
+  (`fallback` or `publicTrackers`); librqbit opens no uTP socket (with incoming connections on it listens on TCP only). A video that fails
   before it played says the bridge's reason (`playError`: the torrent's `err` from events, or a 1-byte read's answer;
   a full disk in plain words) and blames the format only when the bridge served bytes. Unit-tested only; never seen
   in a browser against a real bridge. A torrent in librqbit's error state is never started by librqbit's own restart
@@ -1334,3 +1373,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   never put back for data the bridge itself moved (`Resume::Discard`: a moved cache, a kept file moved back). Data changed
   in place by something else cannot be told: its pieces stay marked and are served unchecked until a full check. A read already open when the
   torrent fails may still wait.
+* Deferred to 0.8.1 (found by the review before 0.8.0): the reload path (`put_resume`'s rename of `<hash>.bitv.new`
+  over `<hash>.bitv`) was never run on Windows, and on a volume without POSIX rename semantics (exFAT, some shares) it may
+  leave a torrent out of the session for 30 s. A page reload during a stuck-piece wait starts the 12 s hold again. The
+  open-file budget assumes 4 running torrents, though hot start can add 2. A keep move across volumes and a tracker
+  upkeep pass hold `ops` for their whole length.

@@ -549,7 +549,7 @@ pub(super) async fn move_to_keep(app: &App, hx: &str, files: &[usize]) -> Result
                     elogln!("cache: resume data of {hx}: {e}");
                 }
             }
-            logln!("Kept {}", dst.display());
+            logln!("Kept file {i} of {hx}");
         } else {
             app.store.retry.lock().unwrap().record(&key(i), now);
             match r {
