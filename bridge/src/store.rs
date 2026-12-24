@@ -370,12 +370,26 @@ fn hex(id: Id20) -> String {
 }
 
 pub fn state_name(h: &ManagedTorrent) -> &'static str {
-    h.with_state(|s| match s {
+    h.with_state(state_name_of)
+}
+
+fn state_name_of(s: &ManagedTorrentState) -> &'static str {
+    match s {
         ManagedTorrentState::Initializing(_) => "checking",
         ManagedTorrentState::Paused(_) => "paused",
         ManagedTorrentState::Live(_) => "live",
         _ => "error",
-    })
+    }
+}
+
+/// The name `/events` gives a torrent's state, from its stats.
+pub fn stats_state_name(s: &librqbit::TorrentStatsState) -> &'static str {
+    match s {
+        librqbit::TorrentStatsState::Initializing { .. } => "checking",
+        librqbit::TorrentStatsState::Paused => "paused",
+        librqbit::TorrentStatsState::Live => "live",
+        librqbit::TorrentStatsState::Error => "error",
+    }
 }
 
 impl Store {
@@ -2588,6 +2602,127 @@ mod tests {
         assert!(r.take(H, later));
         assert!(!r.take(H, later + s(29)));
         assert!(r.take(H, later + s(30)));
+    }
+
+    /// Every decision the bridge takes from a loaded torrent's state, as it stood before the
+    /// typed run state: (state name, `ManagedTorrent::is_paused`, then what each site decides).
+    /// Only the pairs librqbit 9.1 can show: paused is always flagged paused, live never.
+    struct Decides {
+        name: &'static str,
+        paused: bool,
+        /// `restored_runs`: a start-up counts it as running
+        runs: bool,
+        /// `apply` goes on (else it returns, or restarts an errored one); `tick` does not pin it
+        settled: bool,
+        /// `torrent_error`, `apply`'s restart branch
+        errored: bool,
+        /// `apply` and `pause_all` pause it; `/bridge` counts it live
+        live: bool,
+        /// `refresh_trackers` may load it again (when unread)
+        idle: bool,
+        /// a play asks `reload_refused` first; `apply` unpauses it
+        paused_flag: bool,
+    }
+
+    const DECIDES: &[Decides] = &[
+        Decides {
+            name: "checking",
+            paused: false,
+            runs: true,
+            settled: false,
+            errored: false,
+            live: false,
+            idle: false,
+            paused_flag: false,
+        },
+        Decides {
+            name: "checking",
+            paused: true,
+            runs: false,
+            settled: false,
+            errored: false,
+            live: false,
+            idle: false,
+            paused_flag: true,
+        },
+        Decides {
+            name: "paused",
+            paused: true,
+            runs: false,
+            settled: true,
+            errored: false,
+            live: false,
+            idle: true,
+            paused_flag: true,
+        },
+        Decides {
+            name: "live",
+            paused: false,
+            runs: true,
+            settled: true,
+            errored: false,
+            live: true,
+            idle: false,
+            paused_flag: false,
+        },
+        Decides {
+            name: "error",
+            paused: false,
+            runs: false,
+            settled: false,
+            errored: true,
+            live: false,
+            idle: false,
+            paused_flag: false,
+        },
+        Decides {
+            name: "error",
+            paused: true,
+            runs: false,
+            settled: false,
+            errored: true,
+            live: false,
+            idle: false,
+            paused_flag: false,
+        },
+    ];
+
+    #[test]
+    fn each_state_decides_as_before() {
+        for d in DECIDES {
+            let (s, paused) = (d.name, d.paused);
+            let at = format!("{s} paused={paused}");
+            assert_eq!(restored_runs(s, paused), d.runs, "runs: {at}");
+            // apply's gate and tick's pin
+            assert_eq!(matches!(s, "paused" | "live"), d.settled, "settled: {at}");
+            assert_eq!(s == "error", d.errored, "errored: {at}");
+            assert_eq!(s == "live", d.live, "live: {at}");
+            assert_eq!(s == "paused", d.idle, "idle: {at}");
+            // the play path and apply read `is_paused` itself; an errored one never gets there
+            if s != "error" {
+                assert_eq!(paused, d.paused_flag, "paused flag: {at}");
+            }
+        }
+    }
+
+    #[test]
+    fn state_names_as_before() {
+        use librqbit::TorrentStatsState as S;
+        assert_eq!(
+            stats_state_name(&S::Initializing { paused: false }),
+            "checking"
+        );
+        assert_eq!(
+            stats_state_name(&S::Initializing { paused: true }),
+            "checking"
+        );
+        assert_eq!(stats_state_name(&S::Paused), "paused");
+        assert_eq!(stats_state_name(&S::Live), "live");
+        assert_eq!(stats_state_name(&S::Error), "error");
+        // an `anyhow::Error` without the crate: what a bad info-hash gives
+        let e = ManagedTorrentState::Error(Id20::from_str("no hash").unwrap_err());
+        assert_eq!(state_name_of(&e), "error");
+        assert_eq!(state_name_of(&ManagedTorrentState::None), "error");
     }
 
     #[test]

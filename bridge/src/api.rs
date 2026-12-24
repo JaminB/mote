@@ -947,12 +947,7 @@ async fn events(
                 (l.snapshot.peer_stats.live, l.download_speed.as_bytes(), l.upload_speed.as_bytes())
             });
             let on_disk: u64 = s.file_progress.iter().sum();
-            let state = match s.state {
-                librqbit::TorrentStatsState::Initializing { .. } => "checking",
-                librqbit::TorrentStatsState::Paused => "paused",
-                librqbit::TorrentStatsState::Live => "live",
-                librqbit::TorrentStatsState::Error => "error",
-            };
+            let state = store::stats_state_name(&s.state);
             let id = h.info_hash();
             out.insert(id.as_string(), json!({
                 "peers": peers, "down": down, "up": up, "have": s.progress_bytes, "files": s.file_progress, "err": s.error,
