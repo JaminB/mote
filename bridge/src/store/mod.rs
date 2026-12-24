@@ -1584,7 +1584,7 @@ pub async fn housekeeping(app: Arc<App>) {
         // Outside `ops`: counters only. Timed by the monotonic clock: a wall clock set back would
         // hold a line owed in 15 s for as long.
         let p = crate::peers::sample(&app.session);
-        if p.incoming > 0 {
+        if p.incoming_seen > 0 {
             app.incoming_reached
                 .store(true, std::sync::atomic::Ordering::Relaxed);
         }

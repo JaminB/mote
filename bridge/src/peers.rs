@@ -29,6 +29,10 @@ pub struct PeersSample {
     pub v6_made: u64,
     /// Live peers that connected in (`incoming_connections`), while the session listens; 0 otherwise.
     pub incoming: u64,
+    /// Peers of the running torrents that connected in at some time, gone ones too (librqbit keeps an
+    /// incoming peer that died as dead, never retried): `/bridge`'s `reached` latches on it, so a
+    /// connection that ended between two readings still counts.
+    pub incoming_seen: u64,
 }
 
 impl PeersSample {
@@ -107,6 +111,8 @@ pub struct PeerCounts {
     pub seen: u32,
     /// Live peers that connected in.
     pub incoming: u32,
+    /// Peers that connected in, live or not.
+    pub incoming_seen: u32,
 }
 
 /// TCP connects (tried, made) by address family, since librqbit's session started.
@@ -134,10 +140,34 @@ pub fn tally(
         p.dead += u64::from(s.dead);
         p.seen += u64::from(s.seen);
         p.incoming += u64::from(s.incoming);
+        p.incoming_seen += u64::from(s.incoming_seen);
     }
     (p.v4_tried, p.v4_made) = c.v4;
     (p.v6_tried, p.v6_made) = c.v6;
     p
+}
+
+/// (live, any state) among one torrent's peers whose own `incoming_connections` counter is not 0,
+/// from (state name, counter) pairs. The counter is librqbit's, per address: it also counts an
+/// incoming attempt refused while every peer place was taken, on an entry already known by that
+/// address, so a peer we dialed at the very address a refused one came from counts as well (rare:
+/// an incoming peer's address is its outgoing port).
+pub fn count_incoming<'a>(peers: impl IntoIterator<Item = (&'a str, u32)>) -> (u32, u32) {
+    let (mut live, mut seen) = (0u32, 0u32);
+    for (state, n) in peers {
+        if n > 0 {
+            seen = seen.saturating_add(1);
+            if state == "live" {
+                live = live.saturating_add(1);
+            }
+        }
+    }
+    (live, seen)
+}
+
+/// librqbit's per-peer filter for every state (`{"state":"all"}`, its serde form), else its default.
+fn all_states<F: serde::de::DeserializeOwned + Default>() -> F {
+    serde_json::from_value(serde_json::json!({ "state": "all" })).unwrap_or_default()
 }
 
 /// Read the counters (`tally`). Atomic loads and librqbit's short locks; nothing waits. Peers that
@@ -149,14 +179,17 @@ pub fn sample(session: &Session) -> PeersSample {
         it.map(|(_, h)| {
             let counts = h.live().map(|l| {
                 let s = l.stats_snapshot().peer_stats;
-                let incoming = if listening {
-                    let live = l.per_peer_stats_snapshot(Default::default());
-                    live.peers
-                        .values()
-                        .filter(|p| p.counters.incoming_connections > 0)
-                        .count() as u32
+                let (incoming, incoming_seen) = if listening {
+                    // every state, dead peers too; librqbit's filter type cannot be named from
+                    // outside the crate, so it is made from its serde form (live only if that fails)
+                    let all = l.per_peer_stats_snapshot(all_states());
+                    count_incoming(
+                        all.peers
+                            .values()
+                            .map(|p| (p.state, p.counters.incoming_connections)),
+                    )
                 } else {
-                    0
+                    (0, 0)
                 };
                 PeerCounts {
                     live: s.live,
@@ -165,6 +198,7 @@ pub fn sample(session: &Session) -> PeersSample {
                     dead: s.dead,
                     seen: s.seen,
                     incoming,
+                    incoming_seen,
                 }
             });
             (run_of(h), counts)
@@ -198,6 +232,7 @@ mod tests {
             v6_tried: 0,
             v6_made: 0,
             incoming: 0,
+            incoming_seen: 0,
         }
     }
 
@@ -210,6 +245,7 @@ mod tests {
             dead: 1000 * n,
             seen: 10_000 * n,
             incoming: n / 2,
+            incoming_seen: n,
         };
         let p = tally(
             [
@@ -239,10 +275,30 @@ mod tests {
                 v6_tried: 310,
                 v6_made: 11,
                 incoming: 2,
+                incoming_seen: 5,
             }
         );
         assert_eq!((p.tried(), p.made()), (2210, 201));
         assert_eq!(tally([], Connects::default()), PeersSample::default());
+    }
+
+    #[test]
+    fn peers_that_connected_in_are_counted_live_and_at_all() {
+        assert_eq!(count_incoming([]), (0, 0));
+        assert_eq!(
+            count_incoming([
+                ("live", 1),
+                ("live", 0),
+                ("dead", 2),
+                ("queued", 0),
+                ("connecting", 1),
+                ("not_needed", 3),
+                ("live", 7),
+            ]),
+            (2, 5)
+        );
+        // one that connected in and left between two readings still counts at all
+        assert_eq!(count_incoming([("dead", 1)]), (0, 1));
     }
 
     #[test]
@@ -354,6 +410,7 @@ mod tests {
             v6_tried: 310,
             v6_made: 11,
             incoming: 3,
+            incoming_seen: 4,
         };
         let t = peers_line(&mut l, &s, 15).unwrap();
         assert_eq!(

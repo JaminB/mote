@@ -1224,7 +1224,11 @@ Added in 0.5. Older bridges answer `404` here; the page then says so and offers 
   truth), and `port` is its port (`null` when not listening): `on` without `listening` means the port could
   not be had and the run is outbound only. `listening` means the port is bound, not that it can be reached
   from outside. `peers`: live peers, over the running torrents, that connected in (0 when not listening).
-  `reached`: a peer has connected in during this run. Never an address.
+  `reached`: a peer has connected in during this run (seen by a reading every 2 s over the running
+  torrents' peers, gone ones too, so a short connection still counts while its torrent runs). Both read
+  librqbit's own counter per peer address, which also counts an incoming attempt refused while every
+  peer place was taken when that address was already known, so a peer dialed at that same address
+  counts too (rare: an incoming peer's address is its outgoing port). Never an address.
 - `install` (0.6): `state` is `installed` (running from the install path), `portable` (another copy:
   started with flags, `--no-install`, or the install failed), `dev` (a debug build) or `unsupported`
   (Android). `path`: the program's path, for display only. `autostart.supported`: this copy can start
