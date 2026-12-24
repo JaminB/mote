@@ -351,7 +351,9 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 nearby.rs bridges on the home network: finding, asking (codes, limits), sealed lists, nearby.json
                 (tested in process on 127.0.0.1; tests never broadcast)
                 trackers.rs tracker check before librqbit: resolve with a deadline, use public only, store
-                every tracker as given for later checks, merge lists (tested)
+                every tracker as given for later checks, merge lists; the tracker policy: what a load gives
+                and how a loaded handle compares (`view`, `Held`), and when it is loaded again (`action`,
+                one table for start-up, before a start and upkeep) (tested)
                 streams.rs reads through librqbit: the cap on open reads (players, peeks), the stalled-read end (tested
                 with paused tokio time)
                 log.rs <data>/bridge.log: logln!/elogln! (console as before, plus the file), redact, the repeat
@@ -394,7 +396,7 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
   `Viewers` / `parse` / `file_active` in `viewers.rs`, `Gate::check` in `api.rs`, `wanted` / `next_hold` / `Pressure` / `row` / `snapshot` in `downloads.rs`, `decide` / `target` / `run_value` / `plist` /
   `desktop_entry` / `swap_with` in `install.rs`, `verify` / `parse_manifest` / `unpack` in `update.rs`, `parse` in `pairing.rs`, `format_line` / `rotate_needed` /
   `redact` / `Limiter` / `panic_text` / `Tap` in `log.rs`, `take` / `Guarded` in `streams.rs`, `session_options` / `set_aside_plan` /
-  `start_with` in `main.rs`, `Run` in `store/session.rs`) and unit-test those. Take a torrent out of the session with its data
+  `start_with` in `main.rs`, `Run` in `store/session.rs`, `view` / `Held::need` / `action` in `trackers.rs`) and unit-test those. Take a torrent out of the session with its data
   kept only through `take_out` (never `session.delete(_, false)`). Print with `logln!` / `elogln!`, never
   `println!` / `eprintln!`, so a bridge started at login (no console) still leaves its lines in `bridge.log`.
   Signature tests use keys made in the test or the openssl fixture in `bridge/testdata/`; never a real key. Build zip fixtures in the test
@@ -935,10 +937,13 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   stored tracker is checked every 30 min (`Seen::recheck_due`). A loaded handle is loaded again only for a real reason
   (`trackers::reload_need`, 0.7.4): a tracker this run refused, or a usable one it lacks; never because a name was silent
   or unchecked in this run, since loading again deletes librqbit's piece bitfield (`Removed::load` puts it back; without it every piece is hashed) (a
-  0.7.3 start that was slow on one name did that to every torrent for about 2 minutes, and plays waited behind it). At
-  start-up only a running handle with a refused tracker is (`reload_at_start`; one still checking its data after a hard
+  0.7.3 start that was slow on one name did that to every torrent for about 2 minutes, and plays waited behind it). Where
+  and when is one table, `trackers::action` (tested row by row: where, run state, need, other readers; every site asks
+  it, pinned by a scan). At
+  start-up only a running handle with a refused tracker is (`At::Start`; one still checking its data after a hard
   kill counts as running, `Run::runs`); a paused one is just before it next starts
-  (`reload_refused`, a stream's too; only with no open reader but the asking request, `readers_besides`; an errored one
+  (`At::BeforeStart`, `reload_refused`, a stream's too, also one still checking with the paused flag set; only with no
+  open reader but the asking request, `readers_besides`; an errored one
   is loaded again instead of started, as every errored one is from 0.8.0; a reload whose load fails gives the caller no
   handle, never the deleted one), and `tracker_upkeep` reloads paused, unread ones at most 4 a pass
   (`pick_reloads`), a running one when it is next paused. No tracker reload is made while the torrent's `<hash>.info`

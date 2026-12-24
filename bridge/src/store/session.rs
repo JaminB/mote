@@ -72,7 +72,12 @@ pub(super) async fn pause(app: &App, h: &Handle) {
         // librqbit cannot change a loaded torrent's trackers: one whose trackers changed while it
         // ran gets them now that it stopped (`tracker_upkeep` loads it again).
         if let Some(e) = app.store.entry(&hex(h.info_hash())) {
-            if reload_of(app, h, &e.trackers) != crate::trackers::Reload::Keep {
+            let need = reload_of(app, h, &e.trackers);
+            let readers = app.store.any_readers(h.info_hash());
+            let at = crate::trackers::At::Upkeep;
+            if crate::trackers::action(need, Run::Paused, readers, at)
+                != crate::trackers::Act::Leave
+            {
                 app.store.upkeep.notify_one();
             }
         }
@@ -756,8 +761,9 @@ mod tests {
         live: bool,
         /// `refresh_trackers` may load it again (when unread)
         idle: bool,
-        /// `ManagedTorrent::is_paused`, which the play path reads itself (a play asks
-        /// `reload_refused` first); `apply` unpauses it
+        /// `ManagedTorrent::is_paused`: `apply` unpauses it. The play path read it itself
+        /// before 0.8.0 to ask `reload_refused`; `trackers::action`'s `At::BeforeStart` now
+        /// covers the same states (paused, or checking with the flag set)
         flagged_paused: bool,
     }
 
@@ -848,8 +854,12 @@ mod tests {
             assert_eq!(run == Run::Errored, d.errored, "errored: {at}");
             assert_eq!(run == Run::Live, d.live, "live: {at}");
             assert_eq!(run == Run::Paused, d.idle, "idle: {at}");
-            // the play path reads the flag itself, as before (`Run` drops it for an errored one)
+            // `Run` drops the flag for an errored one (the play path answers it before)
             assert_eq!(paused, d.flagged_paused, "flagged paused: {at}");
+            if !d.errored {
+                let before_start = matches!(run, Run::Paused | Run::Checking { will_run: false });
+                assert_eq!(before_start, d.flagged_paused, "before a start: {at}");
+            }
             // apply read `is_paused` past its gate, where only paused and live remain
             if d.settled {
                 assert_eq!(run == Run::Paused, paused, "apply: {at}");

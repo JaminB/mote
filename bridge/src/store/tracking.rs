@@ -1,4 +1,5 @@
 use super::*;
+use crate::trackers::{Act, At};
 
 /// A tracker list checked now (`trackers::filter`), and what it taught this run remembered.
 /// Every one is kept (`keep`); only the usable ones go to librqbit (a log line for the rest).
@@ -48,12 +49,15 @@ fn log_check(h: &str, of: usize, d: &crate::trackers::TrackerDecision) {
 /// handed to `tracker_upkeep`, which checks it and loads a paused torrent again if that changes
 /// what it gets.
 pub(super) fn session_trackers(app: &App, stored: &[String], private: bool) -> Vec<String> {
-    let load = app
-        .store
-        .seen
-        .lock()
-        .unwrap()
-        .plan(stored, private, std::time::Instant::now());
+    let load = crate::trackers::view(
+        &app.store.seen.lock().unwrap(),
+        stored,
+        private,
+        &crate::trackers::public_list(),
+        None,
+        std::time::Instant::now(),
+    )
+    .load;
     if !load.ask.is_empty() {
         app.store.to_ask.lock().unwrap().extend(load.ask);
         app.store.upkeep.notify_one();
@@ -130,13 +134,34 @@ pub(super) async fn prepare_loads(app: &App, hxs: &[String]) {
     }
 }
 
-/// Should this loaded handle be loaded again for its trackers (`trackers::reload_need`), from what
-/// this run knows (no lookup)? Whether it is private comes from the handle: no disk read here.
+/// Should this loaded handle be loaded again for its trackers (`trackers::view`), from what this
+/// run knows (no lookup)? Whether it is private comes from the handle: no disk read here.
 pub(super) fn reload_of(app: &App, h: &Handle, stored: &[String]) -> crate::trackers::Reload {
     let private = handle_private(h);
     let seen = app.store.seen.lock().unwrap();
-    let (want, fallback) = seen.session(stored, private);
-    crate::trackers::reload_need(&seen, &handle_trackers(h), &want, fallback)
+    need_of(&seen, None, h, private, stored)
+}
+
+/// `reload_of` with the parsed sets of `Seen` made once for a whole pass (`known`).
+fn need_of(
+    seen: &crate::trackers::Seen,
+    known: Option<&crate::trackers::Known>,
+    h: &Handle,
+    private: bool,
+    stored: &[String],
+) -> crate::trackers::Reload {
+    let handle = handle_trackers(h);
+    crate::trackers::view_with(
+        seen,
+        known,
+        stored,
+        private,
+        &crate::trackers::public_list(),
+        Some(&handle),
+        std::time::Instant::now(),
+    )
+    .held
+    .map_or(crate::trackers::Reload::Keep, crate::trackers::Held::need)
 }
 
 /// At most this many handles are loaded again for their trackers in one upkeep pass: each one
@@ -144,15 +169,6 @@ pub(super) fn reload_of(app: &App, h: &Handle, stored: &[String]) -> crate::trac
 const RELOADS_PER_PASS: usize = 4;
 /// A pass that left handles to load again comes back for them after this long.
 const RELOAD_AGAIN: std::time::Duration = std::time::Duration::from_secs(120);
-
-/// At start-up, is a restored handle loaded again for its trackers? Only one that runs (librqbit
-/// restored it live, after a hard kill) with a tracker this run refused: a paused one announces
-/// nothing, and gets its trackers at its next load (`reload_refused`) or from `tracker_upkeep`.
-/// Before 0.7.4 every handle whose list differed was, so a start-up lookup that was slow for one
-/// name checked every piece of every torrent again.
-pub(super) fn reload_at_start(r: crate::trackers::Reload, paused: bool) -> bool {
-    r == crate::trackers::Reload::Refused && !paused
-}
 
 /// Which handles one `tracker_upkeep` pass loads again: those paused and unread (`cands`: index,
 /// what `reload_need` said, paused and nobody reads it) with a refused tracker first, then those
@@ -228,7 +244,7 @@ pub(super) async fn recheck_trackers(app: &App) -> Recheck {
     let own = lists.len();
     // The fallback is checked in the same pass, for the torrents with no usable tracker of their own.
     let mut lists = lists;
-    lists.push(crate::trackers::fallback_list());
+    lists.push(crate::trackers::public_list());
     let t = std::time::Instant::now();
     let (verdicts, answered) = crate::trackers::filter_many(&lists).await;
     let mut seen = app.store.seen.lock().unwrap();
@@ -289,14 +305,25 @@ async fn refresh_trackers(app: &App) -> bool {
             Some((h, e))
         })
         .collect();
+    // What each needs, under one lock of `Seen` and its URLs parsed once for the pass.
+    let privates: Vec<bool> = handles.iter().map(|(h, _)| handle_private(h)).collect();
+    let needs: Vec<crate::trackers::Reload> = {
+        let seen = app.store.seen.lock().unwrap();
+        let known = seen.known();
+        handles
+            .iter()
+            .zip(privates)
+            .map(|((h, e), private)| need_of(&seen, Some(&known), h, private, &e.trackers))
+            .collect()
+    };
     let cands: Vec<(usize, crate::trackers::Reload, bool)> = handles
         .iter()
+        .zip(needs)
         .enumerate()
-        .map(|(i, (h, e))| {
-            let r = reload_of(app, h, &e.trackers);
-            let due = r != crate::trackers::Reload::Keep
-                && run_of(h) == Run::Paused
-                && !app.store.any_readers(h.info_hash());
+        .map(|(i, ((h, _), r))| {
+            let readers = app.store.any_readers(h.info_hash());
+            let act = crate::trackers::action(r, run_of(h), readers, At::Upkeep);
+            let due = act == Act::Reload;
             let idle = reload_made(due, || app.store.has_info(&hex(h.info_hash()))) == Made::Reload;
             (i, r, idle)
         })
@@ -328,11 +355,16 @@ async fn refresh_trackers(app: &App) -> bool {
 pub async fn reload_refused(app: &App, h: Handle, own: Option<usize>) -> Result<Handle, Fail> {
     let id = h.info_hash();
     let hx = hex(id);
-    let due = app
-        .store
-        .entry(&hx)
-        .is_some_and(|e| reload_of(app, &h, &e.trackers) == crate::trackers::Reload::Refused)
-        && !app.store.readers_besides(id, own);
+    let run = run_of(&h);
+    let readers = app.store.readers_besides(id, own);
+    let reloads =
+        |need| crate::trackers::action(need, run, readers, At::BeforeStart) == Act::Reload;
+    // Asked first, with the worst need: a live or read handle costs no walk of `Seen`.
+    let due = reloads(crate::trackers::Reload::Refused)
+        && app
+            .store
+            .entry(&hx)
+            .is_some_and(|e| reloads(reload_of(app, &h, &e.trackers)));
     let need = match reload_made(due, || app.store.has_info(&hx)) {
         Made::Reload => true,
         Made::Leave => false,
@@ -459,133 +491,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_start_up_loads_again_only_a_running_handle_with_a_refused_tracker() {
-        use crate::trackers::Reload;
-        // a handle still checking its data after a hard kill runs once that ends: it counts
-        assert!(Run::Live.runs());
-        assert!(Run::Checking { will_run: true }.runs());
-        assert!(!Run::Checking { will_run: false }.runs());
-        assert!(!Run::Paused.runs());
-        assert!(!Run::Errored.runs());
-        assert!(reload_at_start(
-            Reload::Refused,
-            !Run::Checking { will_run: true }.runs()
-        ));
-        assert!(!reload_at_start(
-            Reload::Refused,
-            !Run::Checking { will_run: false }.runs()
-        ));
-        assert!(reload_at_start(Reload::Refused, false));
-        assert!(!reload_at_start(Reload::Refused, true));
-        assert!(!reload_at_start(Reload::Gain, false));
-        assert!(!reload_at_start(Reload::Gain, true));
-        assert!(!reload_at_start(Reload::Keep, false));
-    }
-
-    /// Where a tracker reload is decided (B1-B5), whose rule it asks, and the answer.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    enum At {
-        /// `reconcile`
-        Start,
-        /// `apply_as` and the stream path, just before a paused handle starts
-        BeforeStart,
-        /// `refresh_trackers` (and `pause`'s wake)
-        Upkeep,
-    }
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    enum Act {
-        Leave,
-        Reload,
-        /// not now: a later upkeep pass (woken by `pause`)
-        Later,
-    }
-
-    /// The whole tracker reload policy, one row per (where, run state, need, other readers): 90
-    /// rows. Each `(at, run)` line gives the answer for `Keep`, `Refused`, `Gain`, each without and
-    /// with another reader.
-    fn policy_rows() -> Vec<(At, Run, crate::trackers::Reload, bool, Act)> {
-        use crate::trackers::Reload::*;
-        use Act::*;
-        use At::*;
-        let ct = Run::Checking { will_run: true };
-        let cf = Run::Checking { will_run: false };
-        let p = Run::Paused;
-        let l = Run::Live;
-        let e = Run::Errored;
-        let lines: [(At, Run, [Act; 6]); 15] = [
-            //                Keep           Refused          Gain
-            (Start, ct, [Leave, Leave, Reload, Reload, Leave, Leave]),
-            (Start, cf, [Leave, Leave, Leave, Leave, Leave, Leave]),
-            (Start, p, [Leave, Leave, Leave, Leave, Leave, Leave]),
-            (Start, l, [Leave, Leave, Reload, Reload, Leave, Leave]),
-            (Start, e, [Leave, Leave, Leave, Leave, Leave, Leave]),
-            (BeforeStart, ct, [Leave, Leave, Leave, Leave, Leave, Leave]),
-            (BeforeStart, cf, [Leave, Leave, Reload, Leave, Leave, Leave]),
-            (BeforeStart, p, [Leave, Leave, Reload, Leave, Leave, Leave]),
-            (BeforeStart, l, [Leave, Leave, Leave, Leave, Leave, Leave]),
-            (BeforeStart, e, [Leave, Leave, Leave, Leave, Leave, Leave]),
-            (Upkeep, ct, [Leave, Leave, Later, Later, Later, Later]),
-            (Upkeep, cf, [Leave, Leave, Later, Later, Later, Later]),
-            (Upkeep, p, [Leave, Leave, Reload, Later, Reload, Later]),
-            (Upkeep, l, [Leave, Leave, Later, Later, Later, Later]),
-            (Upkeep, e, [Leave, Leave, Later, Later, Later, Later]),
-        ];
-        let mut rows = Vec::new();
-        for (at, run, acts) in lines {
-            for (k, need) in [Keep, Refused, Gain].into_iter().enumerate() {
-                for (j, readers) in [false, true].into_iter().enumerate() {
-                    rows.push((at, run, need, readers, acts[k * 2 + j]));
-                }
-            }
-        }
-        rows
-    }
-
-    /// The policy table against the code as it stood before `action` (commit 1 of PR 6b): `Start`
-    /// is `reload_at_start`, `Upkeep` is `pick_reloads` (and `pause` wakes upkeep for anything but
-    /// `Keep`), `BeforeStart` is the rule the stream path and `reload_refused` write out (tied to
-    /// the code by `tracker_policy_as_before_is_the_code`): a refused tracker, the paused flag set
-    /// (`Paused`, or `Checking` that will not run; an errored handle never gets that far) and no
-    /// other reader.
-    #[test]
-    fn tracker_policy_as_before() {
-        use crate::trackers::Reload;
-        let rows = policy_rows();
-        assert_eq!(rows.len(), 90);
-        for (at, run, need, readers, want) in rows {
-            let row = format!("{at:?} {run:?} {need:?} readers={readers}");
-            let got = match at {
-                At::Start => {
-                    if reload_at_start(need, !run.runs()) {
-                        Act::Reload
-                    } else {
-                        Act::Leave
-                    }
-                }
-                At::BeforeStart => {
-                    let flagged = matches!(run, Run::Paused | Run::Checking { will_run: false });
-                    if need == Reload::Refused && flagged && !readers {
-                        Act::Reload
-                    } else {
-                        Act::Leave
-                    }
-                }
-                At::Upkeep => {
-                    let idle = run == Run::Paused && !readers;
-                    if !pick_reloads(&[(0, need, idle)], usize::MAX).is_empty() {
-                        Act::Reload
-                    } else if need != Reload::Keep {
-                        Act::Later
-                    } else {
-                        Act::Leave
-                    }
-                }
-            };
-            assert_eq!(got, want, "{row}");
-        }
-    }
-
-    #[test]
     fn an_upkeep_pass_loads_again_a_few_idle_handles_refusals_first() {
         use crate::trackers::Reload::*;
         let c = vec![
@@ -607,7 +512,7 @@ mod tests {
     fn the_fallback_is_never_taken_for_a_torrents_own_trackers() {
         // An index rebuilt from a handle: no fallback tracker is stored, given this run or not
         // (librqbit's `.session` keeps a handle's trackers from an earlier run).
-        let fb = crate::trackers::fallback_list();
+        let fb = crate::trackers::public_list();
         assert!(own_trackers(fb.clone()).is_empty());
         assert!(own_trackers(vec![]).is_empty());
         let mine = "udp://tracker.example.org:1337/announce".to_string();

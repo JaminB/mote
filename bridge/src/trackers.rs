@@ -132,7 +132,10 @@ pub const FALLBACK_SKIPPED: [&str; 4] = [
     "udp://opentracker.i2p.rocks:6969/announce",
 ];
 
-pub fn fallback_list() -> Vec<String> {
+/// The public trackers a load may give a torrent with none of its own usable: the one place that
+/// says which (`FALLBACK`). Every plan, view and check of the public list asks this, and is handed
+/// what it answers.
+pub fn public_list() -> Vec<String> {
     FALLBACK.iter().map(|s| s.to_string()).collect()
 }
 
@@ -186,36 +189,157 @@ pub enum Reload {
 }
 
 /// `handle`: the trackers the handle was loaded with; `expected`: what a load would give now
-/// (`Seen::session`); `fallback`: `expected` is the fallback list.
+/// (`Seen::session`); `fallback`: `expected` is the fallback list. `held(..).need()`; the bridge
+/// asks `view`, which compares the same way.
+#[cfg(test)]
 pub fn reload_need(seen: &Seen, handle: &[String], expected: &[String], fallback: bool) -> Reload {
-    let has: HashSet<String> = handle.iter().map(|t| norm(t)).collect();
-    // `Seen` keeps each spelling as given; a spelling of the same tracker that this run found
-    // usable is what `session` hands out, so it is no refusal here (else a load giving that
-    // spelling would be loaded again, and again).
-    let usable = seen.usable_norm();
-    let refused: HashSet<String> = seen
-        .refused_norm()
-        .into_iter()
-        .filter(|t| !usable.contains(t))
-        .collect();
-    if has.iter().any(|t| refused.contains(t)) {
-        return Reload::Refused;
-    }
-    let lacks = expected.iter().any(|t| !has.contains(&norm(t)));
-    if !lacks {
-        return Reload::Keep;
-    }
-    if fallback {
-        // The fallback instead of trackers of its own that may still work (silent, unchecked):
-        // not worth checking every piece again.
-        let maybe = handle
-            .iter()
-            .any(|t| (!is_fallback(t) && !refused.contains(&norm(t))) || usable.contains(&norm(t)));
-        if maybe {
-            return Reload::Keep;
+    held(&seen.known(), handle, expected, fallback).need()
+}
+
+/// How a loaded handle's trackers compare with what this run knows (no lookup).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Held {
+    /// It holds a tracker this run refused (and did not find usable under another spelling).
+    pub refused: bool,
+    /// It lacks a usable tracker of its own that a load would give.
+    pub lacks_own: bool,
+    /// It lacks a usable public-list tracker that a load would give (the torrent has no usable
+    /// tracker of its own).
+    pub lacks_public: bool,
+    /// It holds something that may still work: one of its own not refused (silent, unchecked),
+    /// or anything usable.
+    pub may_work: bool,
+}
+
+impl Held {
+    /// Is it loaded again, and why?
+    pub fn need(self) -> Reload {
+        if self.refused {
+            Reload::Refused
+        } else if self.lacks_own {
+            Reload::Gain
+        } else if self.lacks_public && !self.may_work {
+            // The public list instead of trackers of its own that may still work: not worth
+            // checking every piece again.
+            Reload::Gain
+        } else {
+            Reload::Keep
         }
     }
-    Reload::Gain
+}
+
+/// What this run knows of tracker URLs, as parsed URLs (librqbit's spelling): usable, and refused
+/// but not usable under another spelling. Made once per comparison, or once per upkeep pass.
+pub struct Known {
+    usable: HashSet<String>,
+    refused: HashSet<String>,
+}
+
+/// `handle` against what a load gives now (`given`, the public list when `fallback`).
+fn held(k: &Known, handle: &[String], given: &[String], fallback: bool) -> Held {
+    let has: HashSet<String> = handle.iter().map(|t| norm(t)).collect();
+    let lacks = given.iter().any(|t| !has.contains(&norm(t)));
+    Held {
+        refused: has.iter().any(|t| k.refused.contains(t)),
+        lacks_own: lacks && !fallback,
+        lacks_public: lacks && fallback,
+        may_work: handle.iter().any(|t| {
+            let n = norm(t);
+            (!is_fallback(t) && !k.refused.contains(&n)) || k.usable.contains(&n)
+        }),
+    }
+}
+
+/// A torrent's tracker situation: what a load gives and leaves to ask (`Seen::plan`), and, when it
+/// is loaded, how its handle compares.
+#[derive(Debug, PartialEq, Eq)]
+pub struct View {
+    pub load: Load,
+    pub held: Option<Held>,
+}
+
+/// `view_with`, the parsed sets made for this one torrent.
+pub fn view(
+    seen: &Seen,
+    stored: &[String],
+    private: bool,
+    public: &[String],
+    handle: Option<&[String]>,
+    now: Instant,
+) -> View {
+    let known = handle.map(|_| seen.known());
+    view_with(seen, known.as_ref(), stored, private, public, handle, now)
+}
+
+/// A torrent with these stored trackers, private or not, the public list `public` (from
+/// `public_list`), loaded with `handle` or not. `known`: `seen.known()`, made once for many
+/// (needed only with a handle).
+pub fn view_with(
+    seen: &Seen,
+    known: Option<&Known>,
+    stored: &[String],
+    private: bool,
+    public: &[String],
+    handle: Option<&[String]>,
+    now: Instant,
+) -> View {
+    let load = seen.plan(stored, private, public, now);
+    let held = handle.map(|h| {
+        let own;
+        let k = match known {
+            Some(k) => k,
+            None => {
+                own = seen.known();
+                &own
+            }
+        };
+        held(k, h, &load.given, load.fallback)
+    });
+    View { load, held }
+}
+
+/// Where a tracker reload is decided.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum At {
+    /// At start-up (`reconcile`): handles librqbit restored.
+    Start,
+    /// Just before a paused handle starts (`apply`, a stream: `reload_refused`).
+    BeforeStart,
+    /// An upkeep pass (`refresh_trackers`), and a pause waking one.
+    Upkeep,
+}
+
+/// What `action` says to do with a loaded handle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Act {
+    Leave,
+    /// Take it out and load it again (`take_out`, `Resume::Keep`).
+    Reload,
+    /// Not now: a later upkeep pass, once it is paused and unread.
+    Later,
+}
+
+/// The tracker reload policy: what is done with a handle that `need`s it, in state `run`, with or
+/// without a reader other than the asking one, at `at`.
+/// - At start-up only a running one with a refused tracker (one still checking its data after a
+///   hard kill counts as running): a paused one announces nothing, and readers are none yet.
+/// - Before a start, one with the paused flag set (paused, or checking and not to run after) that
+///   holds a refused tracker and that nobody else reads (an open stream holds the old handle).
+/// - In upkeep, a paused unread one for any reason but `Keep`; a running or read one later.
+pub fn action(need: Reload, run: crate::store::Run, other_readers: bool, at: At) -> Act {
+    use crate::store::Run;
+    let reload = |yes: bool| if yes { Act::Reload } else { Act::Leave };
+    match at {
+        At::Start => reload(need == Reload::Refused && run.runs()),
+        At::BeforeStart => reload(
+            need == Reload::Refused
+                && matches!(run, Run::Paused | Run::Checking { will_run: false })
+                && !other_readers,
+        ),
+        At::Upkeep if need == Reload::Keep => Act::Leave,
+        At::Upkeep if run == Run::Paused && !other_readers => Act::Reload,
+        At::Upkeep => Act::Later,
+    }
 }
 
 /// What librqbit is given in this run: the torrent's own usable trackers, or, only when it has
@@ -263,7 +387,11 @@ pub async fn learn_for_load<F, Fut>(
     F: FnOnce(Vec<String>) -> Fut,
     Fut: std::future::Future<Output = TrackerDecision>,
 {
-    let ask = seen.lock().unwrap().plan(stored, private, now).ask;
+    let ask = seen
+        .lock()
+        .unwrap()
+        .plan(stored, private, &public_list(), now)
+        .ask;
     learn(seen, ask, check).await;
 }
 
@@ -288,7 +416,7 @@ where
 {
     let lists: Vec<Vec<String>> = {
         let s = seen.lock().unwrap();
-        let fallback = fallback_list();
+        let fallback = public_list();
         let room = MAX_NAMES - FALLBACK.len();
         let mut taken: HashSet<String> = HashSet::new();
         let mut lists: Vec<Vec<String>> = Vec::new();
@@ -296,7 +424,7 @@ where
         for (stored, private) in loads {
             let mut own = Vec::new();
             let mut own_fb = Vec::new();
-            for t in s.plan(stored, *private, now).ask {
+            for t in s.plan(stored, *private, &fallback, now).ask {
                 if fallback.contains(&t) && !stored.contains(&t) {
                     own_fb.push(t);
                 } else if !taken.contains(&t) && !own.contains(&t) {
@@ -389,6 +517,15 @@ impl Seen {
         }
     }
 
+    /// A run that found these usable (and checked nothing else), for tests outside this file.
+    #[cfg(test)]
+    pub fn knowing(usable: &[&str]) -> Seen {
+        Seen {
+            usable: usable.iter().map(|t| t.to_string()).collect(),
+            ..Default::default()
+        }
+    }
+
     /// Is any tracker waiting for its name to answer?
     #[cfg(test)]
     pub fn any_skipped(&self) -> bool {
@@ -396,31 +533,56 @@ impl Seen {
     }
 
     /// What a torrent with these stored trackers is given in this run, from what is known now
-    /// (no lookup): `with_fallback` over the usable own and fallback trackers. A private torrent
-    /// (info `private=1`: librqbit then keeps it off the DHT) never gets the fallback: its
-    /// info-hash and this machine's address would go to public trackers.
-    pub fn session(&self, stored: &[String], private: bool) -> (Vec<String>, bool) {
+    /// (no lookup): `with_fallback` over the usable own and public (`public`, from `public_list`)
+    /// trackers. A private torrent (info `private=1`: librqbit then keeps it off the DHT) never
+    /// gets the public ones: its info-hash and this machine's address would go to public trackers.
+    pub fn session(
+        &self,
+        stored: &[String],
+        private: bool,
+        public: &[String],
+    ) -> (Vec<String>, bool) {
         let own = self.usable(stored);
-        if !own.is_empty() || private {
+        if !self.needs_public(stored, private) {
             return (own, false);
         }
-        with_fallback(own, self.usable(&fallback_list()))
+        with_fallback(own, self.usable(public))
     }
 
     /// A load: what librqbit is given now (`session`, no lookup) and what to check later, away
     /// from the caller (its stored trackers this run has not checked, or not lately, and the
-    /// fallback's while it may need it). A load never waits for a name to resolve.
-    pub fn plan(&self, stored: &[String], private: bool, now: Instant) -> Load {
-        let (given, fallback) = self.session(stored, private);
+    /// public ones while it may need them). A load never waits for a name to resolve.
+    pub fn plan(&self, stored: &[String], private: bool, public: &[String], now: Instant) -> Load {
+        let (given, fallback) = self.session(stored, private, public);
         let mut ask = self.split(stored, now).1;
-        if !private && self.usable(stored).is_empty() {
-            ask.extend(self.split(&fallback_list(), now).1);
+        if self.needs_public(stored, private) {
+            ask.extend(self.split(public, now).1);
         }
         Load {
             given,
             fallback,
             ask,
         }
+    }
+
+    /// May a torrent with these stored trackers need the public list? Only one that is not private
+    /// and has no usable tracker of its own.
+    pub fn needs_public(&self, stored: &[String], private: bool) -> bool {
+        !private && self.usable(stored).is_empty()
+    }
+
+    /// What this run knows, as parsed URLs, for comparing handles (`view_with`). `Seen` keeps each
+    /// spelling as given; a spelling of the same tracker that this run found usable is what
+    /// `session` hands out, so it is no refusal (else a load giving that spelling would be loaded
+    /// again, and again).
+    pub fn known(&self) -> Known {
+        let usable = self.usable_norm();
+        let refused = self
+            .refused_norm()
+            .into_iter()
+            .filter(|t| !usable.contains(t))
+            .collect();
+        Known { usable, refused }
     }
 
     /// Is any tracker waiting for an answer that may change: a name that did not answer, or one
@@ -618,7 +780,7 @@ mod tests {
 
     #[test]
     fn a_restored_handle_with_only_fallback_trackers_was_given_the_fallback() {
-        let fb = fallback_list();
+        let fb = public_list();
         assert!(fallback_in_use(&fb, &[]));
         // an earlier run's longer list, the skipped ones included
         let old: Vec<String> = fb
@@ -652,7 +814,7 @@ mod tests {
     fn the_fallback_flag_as_before() {
         let fbs: Vec<&str> = FALLBACK.to_vec();
         let own = "udp://tracker.example.org:1337/announce";
-        let old: Vec<String> = fallback_list()
+        let old: Vec<String> = public_list()
             .into_iter()
             .chain(FALLBACK_SKIPPED.iter().map(|s| s.to_string()))
             .collect();
@@ -695,7 +857,7 @@ mod tests {
             ),
         ];
         for (name, seen, stored, private, held) in rows {
-            let (given, planned) = seen.session(&stored, private);
+            let (given, planned) = seen.session(&stored, private, &public_list());
             let held = held.unwrap_or(given);
             assert_eq!(fallback_in_use(&held, &stored), planned, "{name}");
         }
@@ -705,7 +867,7 @@ mod tests {
         let spelt = "UDP://tracker.opentrackr.org:1337/announce";
         assert_eq!(norm(spelt), FALLBACK[0]);
         let seen = seen_with(&fbs, &[], &[]);
-        let (given, planned) = seen.session(&st(&[spelt]), false);
+        let (given, planned) = seen.session(&st(&[spelt]), false, &public_list());
         assert!(planned);
         assert!(!fallback_in_use(&given, &st(&[spelt])));
     }
@@ -732,7 +894,7 @@ mod tests {
         let lan = "http://nas.example.org:80/announce";
         // The start-up lookup of `a` was slow (silent): the handle keeps it, nothing to gain.
         let s = seen_with(&[b], &[a], &[]);
-        let want = s.session(&st(&[a, b]), false).0;
+        let want = s.session(&st(&[a, b]), false, &public_list()).0;
         assert_eq!(want, st(&[b]));
         assert_eq!(reload_need(&s, &st(&[a, b]), &want, false), Reload::Keep);
         // Not checked at all in this run: the same.
@@ -779,7 +941,7 @@ mod tests {
         };
         s.record(&st(&[low]), &ok, t);
         let stored = st(&[up, low]);
-        let given = s.session(&stored, false).0;
+        let given = s.session(&stored, false, &public_list()).0;
         assert_eq!(given, st(&[low]));
         // a handle loaded with what this run gives is never loaded again for it
         assert_eq!(reload_need(&s, &given, &given, false), Reload::Keep);
@@ -794,11 +956,14 @@ mod tests {
     #[test]
     fn the_fallback_replaces_its_own_trackers_only_when_none_may_work() {
         let a = "udp://tracker.example.org:1337/announce";
-        let fb = fallback_list();
+        let fb = public_list();
         let fbs: Vec<&str> = FALLBACK.to_vec();
         // Its own `a` was silent at start-up, so a load would give the fallback: not worth it.
         let s = seen_with(&fbs, &[a], &[]);
-        assert_eq!(s.session(&st(&[a]), false), (fb.clone(), true));
+        assert_eq!(
+            s.session(&st(&[a]), false, &public_list()),
+            (fb.clone(), true)
+        );
         assert_eq!(reload_need(&s, &st(&[a]), &fb, true), Reload::Keep);
         // Its own was refused since: it goes (refused wins), and gets the fallback.
         let s = seen_with(&fbs, &[], &[a]);
@@ -821,6 +986,222 @@ mod tests {
         assert_eq!(reload_need(&s, &fb, &st(&[a]), false), Reload::Gain);
     }
 
+    fn hd(refused: bool, lacks_own: bool, lacks_public: bool, may_work: bool) -> Held {
+        Held {
+            refused,
+            lacks_own,
+            lacks_public,
+            may_work,
+        }
+    }
+
+    /// Every (refused, lacks own, lacks public, may work).
+    #[test]
+    fn held_need_table() {
+        use Reload::*;
+        let (f, t) = (false, true);
+        #[rustfmt::skip]
+        let rows = [
+            // refused, lacks_own, lacks_public, may_work
+            (hd(f, f, f, f), Keep),
+            (hd(f, f, f, t), Keep),
+            (hd(f, f, t, f), Gain),
+            // Every usable tracker of its own (or none), lacking only public ones, and something
+            // that may work: kept. PR 7 (the public list as well as its own) edits this row.
+            (hd(f, f, t, t), Keep),
+            (hd(f, t, f, f), Gain),
+            (hd(f, t, f, t), Gain),
+            (hd(f, t, t, f), Gain),
+            (hd(f, t, t, t), Gain),
+            (hd(t, f, f, f), Refused),
+            (hd(t, f, f, t), Refused),
+            (hd(t, f, t, f), Refused),
+            (hd(t, f, t, t), Refused),
+            (hd(t, t, f, f), Refused),
+            (hd(t, t, f, t), Refused),
+            (hd(t, t, t, f), Refused),
+            (hd(t, t, t, t), Refused),
+        ];
+        assert_eq!(rows.len(), 16);
+        for (h, want) in rows {
+            assert_eq!(h.need(), want, "{h:?}");
+        }
+    }
+
+    /// The cases of the three `reload_need` tests above, as `held` sees them.
+    #[test]
+    fn held_matches_reload_need() {
+        let a = "udp://tracker.example.org:1337/announce";
+        let b = "http://other.example.org:80/announce";
+        let lan = "http://nas.example.org:80/announce";
+        let up = "UDP://tracker.example.org:1337/announce";
+        let fb = public_list();
+        let fbs: Vec<&str> = FALLBACK.to_vec();
+        let old: Vec<String> = fb
+            .iter()
+            .cloned()
+            .chain(FALLBACK_SKIPPED.iter().map(|s| s.to_string()))
+            .collect();
+        let (f, t) = (false, true);
+        // (what this run knows, handle, expected, fallback, held)
+        type Row = (Seen, Vec<String>, Vec<String>, bool, Held);
+        let rows: Vec<Row> = vec![
+            (
+                seen_with(&[b], &[a], &[]),
+                st(&[a, b]),
+                st(&[b]),
+                f,
+                hd(f, f, f, t),
+            ),
+            (
+                seen_with(&[b], &[], &[]),
+                st(&[a, b]),
+                st(&[b]),
+                f,
+                hd(f, f, f, t),
+            ),
+            (
+                seen_with(&[a, b], &[], &[]),
+                st(&[b]),
+                st(&[a, b]),
+                f,
+                hd(f, t, f, t),
+            ),
+            (
+                seen_with(&[b], &[], &[lan]),
+                st(&[b, lan]),
+                st(&[b]),
+                f,
+                hd(t, f, f, t),
+            ),
+            (
+                seen_with(&[a, b], &[], &[]),
+                st(&[a, b]),
+                st(&[b, a]),
+                f,
+                hd(f, f, f, t),
+            ),
+            // two spellings: refused as `up`, usable as `a`
+            (
+                seen_with(&[a], &[], &[up]),
+                st(&[a]),
+                st(&[a]),
+                f,
+                hd(f, f, f, t),
+            ),
+            (
+                seen_with(&[a], &[], &[up]),
+                st(&[up]),
+                st(&[a]),
+                f,
+                hd(f, f, f, t),
+            ),
+            (
+                seen_with(&[], &[], &[up]),
+                st(&[a]),
+                vec![],
+                f,
+                hd(t, f, f, f),
+            ),
+            // the fallback
+            (
+                seen_with(&fbs, &[a], &[]),
+                st(&[a]),
+                fb.clone(),
+                t,
+                hd(f, f, t, t),
+            ),
+            (
+                seen_with(&fbs, &[], &[a]),
+                st(&[a]),
+                fb.clone(),
+                t,
+                hd(t, f, t, f),
+            ),
+            (
+                seen_with(&fbs, &[], &[]),
+                old,
+                fb.clone(),
+                t,
+                hd(f, f, f, t),
+            ),
+            (
+                seen_with(&fbs, &[], &[]),
+                fb[..2].to_vec(),
+                fb.clone(),
+                t,
+                hd(f, f, t, t),
+            ),
+            (
+                seen_with(&fbs, &[], &[]),
+                vec![],
+                fb.clone(),
+                t,
+                hd(f, f, t, f),
+            ),
+            (
+                seen_with(&[a], &[], &[]),
+                fb.clone(),
+                st(&[a]),
+                f,
+                hd(f, t, f, f),
+            ),
+        ];
+        for (seen, handle, expected, fallback, want) in rows {
+            let got = held(&seen.known(), &handle, &expected, fallback);
+            assert_eq!(got, want, "{handle:?} {expected:?}");
+            assert_eq!(got.need(), reload_need(&seen, &handle, &expected, fallback));
+        }
+    }
+
+    /// `view`: what a load gives and leaves to ask, and how a loaded handle compares.
+    #[test]
+    fn view_table() {
+        let a = "udp://tracker.example.org:1337/announce";
+        let b = "http://other.example.org:80/announce";
+        let lan = "http://nas.example.org:80/announce";
+        let fb = public_list();
+        let fbs: Vec<&str> = FALLBACK.to_vec();
+        let now = Instant::now();
+        let seen = seen_with(&[&[a, b][..], &fbs].concat(), &[], &[lan]);
+        let v = |stored: &[&str], private: bool, handle: Option<Vec<String>>| {
+            view(&seen, &st(stored), private, &fb, handle.as_deref(), now)
+        };
+        let need = |v: View| v.held.map(Held::need);
+        // not loaded: the plan, nothing held
+        let x = v(&[a, b], false, None);
+        assert_eq!(x.load, seen.plan(&st(&[a, b]), false, &fb, now));
+        assert_eq!(x.held, None);
+        // loaded with exactly what a load gives
+        assert_eq!(
+            need(v(&[a, b], false, Some(st(&[a, b])))),
+            Some(Reload::Keep)
+        );
+        // holding a refused tracker
+        let x = v(&[a, lan], false, Some(st(&[a, lan])));
+        assert!(x.held.unwrap().refused);
+        assert_eq!(need(x), Some(Reload::Refused));
+        // lacking a usable tracker of its own
+        let x = v(&[a, b], false, Some(st(&[a])));
+        assert_eq!(x.held, Some(hd(false, true, false, true)));
+        // the fallback while its own is silent
+        let s2 = seen_with(&fbs, &[a], &[]);
+        let x = view(&s2, &st(&[a]), false, &fb, Some(&fb), now);
+        assert!(x.load.fallback && x.load.given == fb);
+        assert_eq!(x.held, Some(hd(false, false, false, true)));
+        // holding nothing: what a load gives is a gain, own or public
+        assert_eq!(need(v(&[a], false, Some(vec![]))), Some(Reload::Gain));
+        let x = v(&[], false, Some(vec![]));
+        assert_eq!(x.held, Some(hd(false, false, true, false)));
+        assert_eq!(need(x), Some(Reload::Gain));
+        // private with no usable tracker of its own: nothing given, no public tracker asked
+        let s3 = seen_with(&[], &[a], &[]);
+        let x = view(&s3, &st(&[a]), true, &fb, Some(&st(&[a])), now);
+        assert!(x.load.given.is_empty() && !x.load.fallback);
+        assert!(!x.load.ask.iter().any(|t| is_fallback(t)));
+        assert_eq!(x.held, Some(hd(false, false, false, true)));
+    }
+
     fn fallback_checked(private: &str) -> Seen {
         // Every fallback name answers public except `private`, which answers a LAN address.
         let a = |s: &str| s.parse::<SocketAddr>().unwrap();
@@ -836,7 +1217,7 @@ mod tests {
                 (n, vec![a(ip)])
             })
             .collect();
-        let list = fallback_list();
+        let list = public_list();
         let mut seen = Seen::default();
         let d = decide_trackers(&list, &resolved, &|_| false);
         seen.record(&list, &d, Instant::now());
@@ -848,7 +1229,7 @@ mod tests {
         let private = FALLBACK[3];
         let mut seen = fallback_checked(private);
         // None stored: the fallback, without the one whose name answered a private address.
-        let (given, fb) = seen.session(&[], false);
+        let (given, fb) = seen.session(&[], false, &public_list());
         assert!(fb);
         assert_eq!(given.len(), FALLBACK.len() - 1);
         assert!(
@@ -857,14 +1238,20 @@ mod tests {
         );
         // Stored ones not usable (refused, or not checked yet): still the fallback.
         let own = vec!["udp://tracker.example.org:1337/announce".to_string()];
-        assert!(seen.session(&own, false).1);
+        assert!(seen.session(&own, false, &public_list()).1);
         // Once one of its own is usable, that alone: the fallback drops away.
         let d = decide_trackers(&own, &resolved(), &|_| false);
         seen.record(&own, &d, Instant::now());
-        assert_eq!(seen.session(&own, false), (own.clone(), false));
+        assert_eq!(
+            seen.session(&own, false, &public_list()),
+            (own.clone(), false)
+        );
         // Nothing usable anywhere (offline): nothing, and no fallback claimed.
         assert_eq!(with_fallback(vec![], vec![]), (vec![], false));
-        assert_eq!(Seen::default().session(&[], false), (vec![], false));
+        assert_eq!(
+            Seen::default().session(&[], false, &public_list()),
+            (vec![], false)
+        );
     }
 
     #[test]
@@ -874,9 +1261,12 @@ mod tests {
         let own = vec!["http://192.168.1.20:2710/announce".to_string()];
         let d = decide_trackers(&own, &HashMap::new(), &|_| false);
         seen.record(&own, &d, Instant::now());
-        assert!(seen.session(&own, false).1, "a public torrent does get it");
-        assert_eq!(seen.session(&own, true), (vec![], false));
-        let l = seen.plan(&own, true, Instant::now());
+        assert!(
+            seen.session(&own, false, &public_list()).1,
+            "a public torrent does get it"
+        );
+        assert_eq!(seen.session(&own, true, &public_list()), (vec![], false));
+        let l = seen.plan(&own, true, &public_list(), Instant::now());
         assert!(l.given.is_empty() && !l.fallback);
         assert!(!l.ask.iter().any(|t| FALLBACK.contains(&t.as_str())));
     }
@@ -888,7 +1278,7 @@ mod tests {
         let a = |s: &str| s.parse::<SocketAddr>().unwrap();
         let own = vec!["udp://tracker.example.org:1337/announce".to_string()];
         let mut seen = Seen::default();
-        for l in [own.clone(), fallback_list()] {
+        for l in [own.clone(), public_list()] {
             let r: HashMap<_, _> = l
                 .iter()
                 .map(|t| (tracker_target(t).unwrap(), vec![a("10.9.9.9:1")]))
@@ -896,7 +1286,7 @@ mod tests {
             let d = decide_trackers(&l, &r, &|_| false);
             seen.record(&l, &d, Instant::now());
         }
-        assert_eq!(seen.session(&own, false), (vec![], false));
+        assert_eq!(seen.session(&own, false, &public_list()), (vec![], false));
         assert!(!seen.any_skipped());
         assert!(seen.recheck_due());
         // A tracker refused for its form only never needs it.
@@ -918,7 +1308,9 @@ mod tests {
         // either, and both are left to ask.
         let plan = {
             let _g = ops.lock().await;
-            seen.lock().unwrap().plan(&own, false, Instant::now())
+            seen.lock()
+                .unwrap()
+                .plan(&own, false, &public_list(), Instant::now())
         };
         assert_eq!(
             calls.load(Ordering::SeqCst),
@@ -934,7 +1326,10 @@ mod tests {
         })
         .await;
         assert_eq!(calls.load(Ordering::SeqCst), 1);
-        let again = seen.lock().unwrap().plan(&own, false, Instant::now());
+        let again = seen
+            .lock()
+            .unwrap()
+            .plan(&own, false, &public_list(), Instant::now());
         assert_eq!((again.given, again.fallback), (own.clone(), false));
         assert!(again.ask.is_empty());
     }
@@ -948,7 +1343,10 @@ mod tests {
         let d = decide_trackers(&own, &HashMap::new(), &|_| false);
         seen.lock().unwrap().record(&own, &d, t0);
         let later = t0 + RETRY + Duration::from_secs(1);
-        let plan = seen.lock().unwrap().plan(&own, false, later);
+        let plan = seen
+            .lock()
+            .unwrap()
+            .plan(&own, false, &public_list(), later);
         assert!(plan.given.is_empty() && plan.ask.contains(&own[0]));
         // The play route checks what the load lacks first (one check, before the lock) ...
         let mut calls = 0;
@@ -959,7 +1357,10 @@ mod tests {
         .await;
         assert_eq!(calls, 1);
         // ... and the load then gives librqbit the tracker.
-        let plan = seen.lock().unwrap().plan(&own, false, later);
+        let plan = seen
+            .lock()
+            .unwrap()
+            .plan(&own, false, &public_list(), later);
         assert_eq!(plan.given, own);
     }
 
@@ -979,13 +1380,18 @@ mod tests {
         let t0 = Instant::now();
         let silent: Vec<String> = [a.clone(), b.clone()]
             .into_iter()
-            .chain(fallback_list())
+            .chain(public_list())
             .collect();
         let d = decide_trackers(&silent, &HashMap::new(), &|_| false);
         seen.lock().unwrap().record(&silent, &d, t0);
         let later = t0 + RETRY + Duration::from_secs(1);
         for (s, p) in &loads {
-            assert!(seen.lock().unwrap().plan(s, *p, later).given.is_empty());
+            assert!(seen
+                .lock()
+                .unwrap()
+                .plan(s, *p, &public_list(), later)
+                .given
+                .is_empty());
         }
         let mut all = resolved();
         let pub_addr = |p: u16| vec![SocketAddr::from(([93, 184, 216, 34], p))];
@@ -1026,9 +1432,15 @@ mod tests {
         // Every load now gives librqbit its trackers, the fallback to those with none.
         {
             let s = seen.lock().unwrap();
-            assert_eq!(s.plan(&loads[0].0, false, later).given, vec![a.clone()]);
-            assert_eq!(s.plan(&loads[1].0, false, later).given, vec![b, a]);
-            let fb = s.plan(&[], false, later);
+            assert_eq!(
+                s.plan(&loads[0].0, false, &public_list(), later).given,
+                vec![a.clone()]
+            );
+            assert_eq!(
+                s.plan(&loads[1].0, false, &public_list(), later).given,
+                vec![b, a]
+            );
+            let fb = s.plan(&[], false, &public_list(), later);
             assert!(fb.fallback && fb.given.len() == FALLBACK.len());
         }
         // Nothing left to ask: a second resume checks nothing.
@@ -1071,9 +1483,67 @@ mod tests {
         let last = &loads[19].0;
         assert!(!asked.contains(&last[0]));
         // (The fallback was asked for the others, so it waits RETRY like their own.)
-        assert_eq!(s.plan(last, false, now).ask, *last);
+        assert_eq!(s.plan(last, false, &public_list(), now).ask, *last);
         // One that was asked waits RETRY like any silent tracker.
-        assert!(s.plan(&loads[0].0, false, now).ask.is_empty());
+        assert!(s
+            .plan(&loads[0].0, false, &public_list(), now)
+            .ask
+            .is_empty());
+    }
+
+    /// The whole tracker reload policy, one row per (where, run state, need, other readers): 90
+    /// rows. Each `(at, run)` line gives the answer for `Keep`, `Refused`, `Gain`, each without and
+    /// with another reader. Pinned on the code before `action` (PR 6b's first commit: start-up
+    /// was `reload_at_start`, upkeep `pick_reloads` and `pause`'s wake for anything but `Keep`,
+    /// before a start the paused flag the stream path read and `reload_refused`'s own rule).
+    #[test]
+    fn action_table() {
+        use crate::store::Run;
+        // `Reload` here is the answer; the need is `super::Reload`
+        use Act::{Later, Leave, Reload};
+        use At::*;
+        let ct = Run::Checking { will_run: true };
+        let cf = Run::Checking { will_run: false };
+        let p = Run::Paused;
+        let l = Run::Live;
+        let e = Run::Errored;
+        #[rustfmt::skip]
+        let lines: [(At, Run, [Act; 6]); 15] = [
+            //                  Keep            Refused          Gain
+            (Start, ct,       [Leave, Leave, Reload, Reload, Leave, Leave]),
+            (Start, cf,       [Leave, Leave, Leave, Leave, Leave, Leave]),
+            (Start, p,        [Leave, Leave, Leave, Leave, Leave, Leave]),
+            (Start, l,        [Leave, Leave, Reload, Reload, Leave, Leave]),
+            (Start, e,        [Leave, Leave, Leave, Leave, Leave, Leave]),
+            (BeforeStart, ct, [Leave, Leave, Leave, Leave, Leave, Leave]),
+            (BeforeStart, cf, [Leave, Leave, Reload, Leave, Leave, Leave]),
+            (BeforeStart, p,  [Leave, Leave, Reload, Leave, Leave, Leave]),
+            (BeforeStart, l,  [Leave, Leave, Leave, Leave, Leave, Leave]),
+            (BeforeStart, e,  [Leave, Leave, Leave, Leave, Leave, Leave]),
+            (Upkeep, ct,      [Leave, Leave, Later, Later, Later, Later]),
+            (Upkeep, cf,      [Leave, Leave, Later, Later, Later, Later]),
+            (Upkeep, p,       [Leave, Leave, Reload, Later, Reload, Later]),
+            (Upkeep, l,       [Leave, Leave, Later, Later, Later, Later]),
+            (Upkeep, e,       [Leave, Leave, Later, Later, Later, Later]),
+        ];
+        let mut n = 0;
+        for (at, run, acts) in lines {
+            for (k, need) in [
+                super::Reload::Keep,
+                super::Reload::Refused,
+                super::Reload::Gain,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                for (j, readers) in [false, true].into_iter().enumerate() {
+                    let row = format!("{at:?} {run:?} {need:?} readers={readers}");
+                    assert_eq!(action(need, run, readers, at), acts[k * 2 + j], "{row}");
+                    n += 1;
+                }
+            }
+        }
+        assert_eq!(n, 90);
     }
 
     #[test]
