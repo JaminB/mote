@@ -37,12 +37,12 @@ fn log_check(h: &str, of: usize, d: &crate::trackers::TrackerDecision) {
     }
 }
 
-/// The stored trackers of a torrent that librqbit may use in this run. Those this run has not
-/// checked yet (or found not usable a while ago) are checked first, within the deadline. The
-/// stored list never changes here.
-/// With none of them usable, the public fallback (`trackers::FALLBACK`), checked the same way, is
-/// given instead (never to a private torrent); it is never stored. Whether a handle has it is read
-/// off the handle (`trackers::fallback_in_use`), not remembered here. Nothing is resolved here (a
+/// The stored trackers of a torrent that librqbit may use in this run. The stored list never
+/// changes here. A torrent that is not private also gets up to 12 usable public-list trackers
+/// (`trackers::public_list`, checked the same way) beside its own, and only those when none of its
+/// own is usable (0.8.0; before, only then); they are never stored. Whether a handle has them is
+/// read off the handle (`trackers::fallback_in_use`, `public_in_use`), not remembered here.
+/// Nothing is resolved here (a
 /// load runs under `ops`, which every route waits on): what this run has not checked yet is
 /// handed to `tracker_upkeep`, which checks it and loads a paused torrent again if that changes
 /// what it gets.
@@ -53,6 +53,7 @@ pub(super) fn session_trackers(app: &App, stored: &[String], private: bool) -> V
         private,
         &crate::trackers::public_list(),
         None,
+        false,
         std::time::Instant::now(),
     )
     .load;
@@ -157,11 +158,13 @@ pub(super) async fn prepare_loads(app: &App, hxs: &[String]) {
 }
 
 /// Should this loaded handle be loaded again for its trackers (`trackers::view`), from what this
-/// run knows (no lookup)? Whether it is private comes from the handle: no disk read here.
+/// run knows (no lookup)? Whether it is private comes from the handle: no disk read here. Whether
+/// it ran in this run (`Runtime::ran`), from memory.
 pub(super) fn reload_of(app: &App, h: &Handle, stored: &[String]) -> crate::trackers::Reload {
     let private = handle_private(h);
+    let ran = app.store.ran(h.info_hash());
     let seen = app.store.seen.lock().unwrap();
-    need_of(&seen, None, h, private, stored)
+    need_of(&seen, None, h, private, ran, stored)
 }
 
 /// `reload_of` with the parsed sets of `Seen` made once for a whole pass (`known`).
@@ -170,6 +173,7 @@ fn need_of(
     known: Option<&crate::trackers::Known>,
     h: &Handle,
     private: bool,
+    ran: bool,
     stored: &[String],
 ) -> crate::trackers::Reload {
     let handle = handle_trackers(h);
@@ -180,6 +184,7 @@ fn need_of(
         private,
         &crate::trackers::public_list(),
         Some(&handle),
+        ran,
         std::time::Instant::now(),
     )
     .held
@@ -261,12 +266,21 @@ pub(super) async fn recheck_trackers(app: &App) -> Recheck {
         .collect();
     let any = !app.store.index.lock().unwrap().torrents.is_empty();
     if !any {
+        // A fresh install: the public list is checked in the background (`tracker_upkeep`), not
+        // here, which the listener waits for; the first add then knows it.
+        app.store
+            .to_ask
+            .lock()
+            .unwrap()
+            .extend(crate::trackers::public_list());
+        app.store.upkeep.notify_one();
         return Recheck::Done { skipped: 0 };
     }
-    let own = lists.len();
-    // The fallback is checked in the same pass, for the torrents with no usable tracker of their own.
-    let mut lists = lists;
-    lists.push(crate::trackers::public_list());
+    // The public list is checked in the same pass, first: names are looked up in list order, at
+    // most `MAX_NAMES`, and in a large library the last list is the one left out.
+    let lists: Vec<Vec<String>> = std::iter::once(crate::trackers::public_list())
+        .chain(lists)
+        .collect();
     // Offline, every name is only silent: remembered as such, so the loads that follow do not
     // each wait for the deadline.
     let (verdicts, answered) =
@@ -275,7 +289,7 @@ pub(super) async fn recheck_trackers(app: &App) -> Recheck {
         })
         .await;
     let (mut refused, mut skipped) = (0, 0);
-    for d in verdicts.iter().take(own) {
+    for d in verdicts.iter().skip(1) {
         refused += d.refused;
         skipped += d.skipped;
     }
@@ -293,7 +307,8 @@ pub(super) async fn recheck_trackers(app: &App) -> Recheck {
 }
 
 /// Of the trackers a handle was loaded with, the torrent's own (an index rebuilt from the handle
-/// alone): all but fallback trackers. librqbit's `.session` keeps what a handle was given, so one
+/// alone): all but public-list trackers (every URL ever on the list, `is_fallback`), so none is
+/// ever stored, put in a magnet or shared. librqbit's `.session` keeps what a handle was given, so one
 /// restored from an earlier run may hold that run's fallback, which this run never gave; every
 /// fallback URL, of this run's list or an earlier one's (`is_fallback`), is left out then (a
 /// torrent whose own were spelt like them gets them as its fallback anyway).
@@ -310,7 +325,7 @@ pub(super) fn handle_trackers(h: &Handle) -> Vec<String> {
 }
 
 /// After a later check: a torrent loaded with trackers this run refused, or lacking a usable one
-/// (loaded while the network was down), is loaded again with the right ones, if it is paused and
+/// (loaded while the network was down; public ones only as `Held::need` says), is loaded again with the right ones, if it is paused and
 /// nobody reads it (`trackers::view`, `Held::need`, `action`); at most `RELOADS_PER_PASS` at a time, since each one
 /// checks some of its data. A running one keeps its list until it is next paused. Whether some were
 /// left for a later pass.
@@ -326,14 +341,19 @@ async fn refresh_trackers(app: &App) -> bool {
         })
         .collect();
     // What each needs, under one lock of `Seen` and its URLs parsed once for the pass.
-    let privates: Vec<bool> = handles.iter().map(|(h, _)| handle_private(h)).collect();
+    let privates: Vec<(bool, bool)> = handles
+        .iter()
+        .map(|(h, _)| (handle_private(h), app.store.ran(h.info_hash())))
+        .collect();
     let needs: Vec<crate::trackers::Reload> = {
         let seen = app.store.seen.lock().unwrap();
         let known = seen.known();
         handles
             .iter()
             .zip(privates)
-            .map(|((h, e), private)| need_of(&seen, Some(&known), h, private, &e.trackers))
+            .map(|((h, e), (private, ran))| {
+                need_of(&seen, Some(&known), h, private, ran, &e.trackers)
+            })
             .collect()
     };
     let cands: Vec<(usize, crate::trackers::Reload, bool)> = handles
@@ -603,6 +623,22 @@ mod tests {
             .map(|s| s.to_string())
             .collect();
         assert!(own_trackers(old).is_empty());
+        // 0.8.0: the rest of the public list, which a handle now holds beside its own
+        let more: Vec<String> = crate::trackers::PUBLIC_MORE
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert!(own_trackers(more.clone()).is_empty());
+        let union: Vec<String> = std::iter::once(mine.clone()).chain(more).collect();
+        assert_eq!(own_trackers(union.clone()), std::slice::from_ref(&mine));
+        let mut e = crate::cache::leak::entry();
+        e.trackers = own_trackers(union);
+        for m in [
+            e.public_magnet("08ada5a7a6183aae1e09d831df6748d566095a10"),
+            e.original_magnet("08ada5a7a6183aae1e09d831df6748d566095a10"),
+        ] {
+            assert!(!m.contains("aburaya") && !m.contains("qu.ax"), "{m}");
+        }
         let mut e = crate::cache::leak::entry();
         e.trackers = own_trackers(fb.clone());
         let m = e.public_magnet("08ada5a7a6183aae1e09d831df6748d566095a10");
