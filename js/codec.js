@@ -132,9 +132,18 @@ export function libraryTrackers (prev, announce) {
 // .home.arpa, .internal, .corp) says where they are; all stay in the owner's library only. The bridge's
 // `netguard::tracker_shareable` decides the same.
 const LOCAL_SUFFIXES = ['.local', '.lan', '.home.arpa', '.internal', '.home', '.localdomain', '.corp', '.intranet']
-// a label anywhere in the host that looks like a key: 12+ letters and digits, all hex or mixed
-const tokenLabel = host => host.split('.').some(l =>
-  l.length >= 12 && /^[a-z0-9]+$/.test(l) && (/^[0-9a-f]+$/.test(l) || (/\d/.test(l) && /[a-z]/.test(l))))
+// A label anywhere in the host that looks like a key: 12+ letters and digits, all hex, or mixed and
+// 16+ long, or with 3+ runs of digits, or a digit in every 3 characters. A public tracker's name is
+// a word or two with at most a number ("ipv4announce"); a random key of 12 to 15 breaks into many
+// digit runs. Both sides are tested against bridge/testdata/shareable-trackers.json.
+const tokenLabel = host => host.split('.').some(l => {
+  if (l.length < 12 || !/^[a-z0-9]+$/.test(l)) return false
+  if (/^[0-9a-f]+$/.test(l)) return true
+  const digits = l.replace(/[a-z]/g, '').length
+  if (!digits) return false
+  const runs = l.match(/\d+/g).length
+  return l.length >= 16 || runs >= 3 || digits * 3 >= l.length
+})
 const hasControl = s => [...s].some(c => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)
 export function shareTrackers (list) {
   const out = []

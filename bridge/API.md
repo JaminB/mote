@@ -129,8 +129,8 @@ index for good. The bridge prints one line with the counts; the page gets no err
 
 A load (playing, warm, keep, a start-up resume) never waits for a name under the lock every route
 shares: it gives librqbit only what this run already knows. A request that waits for the load (a
-stream, a mode change, a resume) first checks, before that lock and within one 3 s deadline, what
-the load would not know yet (after a start with no network, its trackers until the next pass);
+stream, a mode change, a resume, and resume all for every torrent it loads, together in one pass)
+first checks, before that lock and within one 3 s deadline in all, what the load would not know yet (after a start with no network, its trackers until the next pass);
 anything still left goes to a background check, which loads the torrent again once it is paused. A tracker not usable now is checked again later: at the next add of the
 torrent, at that background check after a load, and at the passes below. One found usable stays
 usable for the rest of the run unless a later check finds a private address.
@@ -160,8 +160,10 @@ a running one at its next load. `GET /state` says `"fallback": true` for a torre
 nothing private: no control character, no query, no fragment, a path of nothing, `/`, `/announce`
 or `/announce.php`, no name under `.local`, `.lan`, `.home`, `.home.arpa`, `.internal`,
 `.localdomain`, `.corp` or `.intranet`, and no label anywhere in the host that looks like a key
-(12 or more letters and digits, all hex or letters and digits mixed) (`netguard::tracker_shareable`;
-the page's `shareTrackers` decides the same). A private tracker's passkey (in the path, the
+(12 or more letters and digits, all hex, or letters and digits mixed and either 16 or more long,
+with 3 or more runs of digits, or a digit in every 3 characters or more; a word with a number in
+it, such as `ipv4announce`, passes) (`netguard::tracker_shareable`; the page's `shareTrackers`
+decides the same, and both are tested against one table, `bridge/testdata/shareable-trackers.json`). A private tracker's passkey (in the path, the
 query or a subdomain), credentials, private or local addresses and local names stay in `original`, which only the owner's page gets
 (`POST /t`, `GET /state` and the routes that answer a torrent as `/state` does). A name that
 resolves to a private address is not known without a lookup, so it can be shared; it is never used.
