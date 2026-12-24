@@ -995,13 +995,14 @@ struct Try {
 }
 
 /// How a start that failed is tried again. A listener (`listen`: its port) that cannot be bound
-/// fails librqbit's whole start ("error starting listeners"): never a reason to fail the bridge or
-/// touch its session list, so the first retry drops it, and the run is outbound only (the second
-/// value: the line that says so). A kept DHT table can make it fail for reasons of its own (librqbit
-/// binds the UDP port it remembers, and another program may hold it): then without it (a random
-/// port; `dht.json` left as it is). Only a start that fails without both is taken for an unreadable
-/// session list (`<cache>/.session/session.json`), which is then set aside; the piece bitfields
-/// beside it stay (`set_aside_plan`).
+/// fails librqbit's whole start ("error starting listeners", `is_listen_error`): never a reason to
+/// fail the bridge or touch its session list, so that start is made again once without it, and the
+/// run is outbound only (the second value: the line that says so). Any other failure keeps the
+/// listener. A kept DHT table can make it fail for reasons of its own (librqbit binds the UDP port
+/// it remembers, and another program may hold it): then without it (a random port; `dht.json` left
+/// as it is). Only a start that fails without it is taken for an unreadable session list
+/// (`<cache>/.session/session.json`), which is then set aside; the piece bitfields beside it stay
+/// (`set_aside_plan`).
 async fn start_with<T, F, Fut>(
     persistent: bool,
     dht_kept: bool,
@@ -1013,35 +1014,16 @@ where
     F: FnMut(Try) -> Fut,
     Fut: std::future::Future<Output = Result<T, String>>,
 {
-    let first = Try {
-        dht: dht_kept,
-        listen: listen.is_some(),
-    };
-    let mut e = match start(first).await {
-        Ok(s) => return Ok((s, None)),
+    let mut said = None;
+    let mut e = match start_once(&mut start, dht_kept, listen, &mut said).await {
+        Ok(s) => return Ok((s, said)),
         Err(e) => e,
     };
-    let fallback = listen.map(|p| incoming_warn(p, &e));
-    if listen.is_some() {
-        match start(Try {
-            dht: dht_kept,
-            listen: false,
-        })
-        .await
-        {
-            Ok(s) => return Ok((s, fallback)),
-            Err(e2) => e = e2,
-        }
-    }
-    let bare = Try {
-        dht: false,
-        listen: false,
-    };
     if dht_kept {
-        match start(bare).await {
+        match start_once(&mut start, false, listen, &mut said).await {
             Ok(s) => {
                 elogln!("DHT: could not start with its kept state ({e}); started without it");
-                return Ok((s, fallback));
+                return Ok((s, said));
             }
             Err(e2) => e = e2,
         }
@@ -1053,7 +1035,32 @@ where
         "cache: librqbit's session list unreadable ({e}); setting it aside, piece bitfields kept"
     );
     set_aside()?;
-    start(bare).await.map(|s| (s, fallback))
+    start_once(&mut start, false, listen, &mut said)
+        .await
+        .map(|s| (s, said))
+}
+
+/// One step of `start_with`: with the listener while `said` is empty, and again once without it
+/// when the listener's own bind is what failed (`said` then holds the line, and later steps
+/// start without it).
+async fn start_once<T, F, Fut>(
+    start: &mut F,
+    dht: bool,
+    listen: Option<u16>,
+    said: &mut Option<String>,
+) -> Result<T, String>
+where
+    F: FnMut(Try) -> Fut,
+    Fut: std::future::Future<Output = Result<T, String>>,
+{
+    let on = listen.is_some() && said.is_none();
+    match start(Try { dht, listen: on }).await {
+        Err(e) if on && is_listen_error(&e) => {
+            *said = listen.map(|p| incoming_warn(p, &e));
+            start(Try { dht, listen: false }).await
+        }
+        r => r,
+    }
 }
 
 /// Handshake checks librqbit runs at once for incoming connections before it stops accepting
@@ -1082,9 +1089,9 @@ fn listen_opts(s: &settings::Settings, ip: IpAddr) -> Option<ListenerOptions> {
     })
 }
 
-/// Whether nothing holds these addresses: each bound and let go at once. librqbit binds its listener
-/// with `SO_REUSEADDR`, which on Windows can share a port another program listens on; std's bind
-/// there sets no such option, so this probe is refused instead.
+/// Whether nothing holds these addresses: each bound and let go at once. A check before the
+/// session starts, so a busy port is reported plainly (its address and the OS's words); librqbit's
+/// own bind failing anyway still leaves the run outbound only (`start_with`).
 fn port_free(addrs: &[SocketAddr]) -> Result<(), String> {
     for a in addrs {
         std::net::TcpListener::bind(a).map_err(|e| format!("{a}: {e}"))?;
@@ -1109,6 +1116,12 @@ async fn probe_port(port: u16, tries: u32) -> Result<(), String> {
             }
         }
     }
+}
+
+/// Whether a failed start is the listener's: librqbit binds it first in
+/// `Session::new_with_opts`, and its failure carries this context (librqbit 9.1 `session.rs`).
+fn is_listen_error(e: &str) -> bool {
+    e.starts_with("error starting listeners")
 }
 
 /// The one line a run without its listener writes (at WARN).
@@ -1571,6 +1584,118 @@ mod tests {
         assert!(r.is_err() && !aside.get());
     }
 
+    /// Only librqbit's own listener error blames the listener: its bind comes first in
+    /// `Session::new_with_opts`, under this context.
+    #[test]
+    fn only_the_listeners_own_error_blames_it() {
+        for (e, yes) in [
+            (
+                "error starting listeners: error binding to [::]:6684: in use",
+                true,
+            ),
+            ("error starting listeners", true),
+            ("error initializing persistent DHT: in use", false),
+            ("error initializing DHT: in use", false),
+            (
+                "error initializing session persistence store: bad json",
+                false,
+            ),
+            (
+                "error initializing JsonSessionPersistenceStore: denied",
+                false,
+            ),
+            ("cache: error starting listeners", false),
+            ("", false),
+        ] {
+            assert_eq!(is_listen_error(e), yes, "{e}");
+        }
+    }
+
+    /// A start that fails for another reason keeps the listener through main's chain: the same
+    /// tries as without it, no line blaming the port, and incoming still on where the run starts.
+    #[tokio::test]
+    async fn a_failure_that_is_not_the_listeners_keeps_it() {
+        use std::cell::{Cell, RefCell};
+        let t = |dht, listen| Try { dht, listen };
+        // The kept DHT port is held: without the table it starts, listening.
+        let tries = RefCell::new(Vec::new());
+        let r = start_with(
+            true,
+            true,
+            Some(6684),
+            |x: Try| {
+                tries.borrow_mut().push(x);
+                async move {
+                    if x.dht {
+                        Err("error initializing persistent DHT: in use".to_string())
+                    } else {
+                        Ok(1)
+                    }
+                }
+            },
+            || unreachable!(),
+        )
+        .await;
+        assert_eq!(r, Ok((1, None)), "no line blames the port");
+        assert_eq!(*tries.borrow(), [t(true, true), t(false, true)]);
+        // An unreadable session list: set aside, as on main, listening all the way.
+        let aside = Cell::new(false);
+        let tries = RefCell::new(Vec::new());
+        let r = start_with(
+            true,
+            true,
+            Some(6684),
+            |x: Try| {
+                tries.borrow_mut().push(x);
+                let ok = aside.get();
+                async move {
+                    if ok {
+                        Ok(2)
+                    } else {
+                        Err("error initializing session persistence store: bad".to_string())
+                    }
+                }
+            },
+            || {
+                aside.set(true);
+                Ok(())
+            },
+        )
+        .await;
+        assert_eq!(r, Ok((2, None)));
+        assert_eq!(
+            *tries.borrow(),
+            [t(true, true), t(false, true), t(false, true)],
+            "main's three tries, the listener kept"
+        );
+        // Without a kept table: one try, the set-aside, one more.
+        let aside = Cell::new(false);
+        let tries = RefCell::new(Vec::new());
+        let r = start_with(
+            true,
+            false,
+            Some(6684),
+            |x: Try| {
+                tries.borrow_mut().push(x);
+                let ok = aside.get();
+                async move {
+                    if ok {
+                        Ok(3)
+                    } else {
+                        Err("error initializing session persistence store: bad".to_string())
+                    }
+                }
+            },
+            || {
+                aside.set(true);
+                Ok(())
+            },
+        )
+        .await;
+        assert_eq!(r, Ok((3, None)));
+        assert_eq!(*tries.borrow(), [t(false, true), t(false, true)]);
+    }
+
     /// A listener that cannot be bound never fails the start and never costs the session list: the
     /// next start drops it, and the run is outbound only, saying so once.
     #[tokio::test]
@@ -1639,10 +1764,10 @@ mod tests {
                 let n = tries.borrow().len();
                 tries.borrow_mut().push(x);
                 async move {
-                    if n < 3 {
-                        Err(format!("no {n}"))
-                    } else {
-                        Ok(3)
+                    match n {
+                        0 => Err("error starting listeners: no 0".to_string()),
+                        1 | 2 => Err(format!("no {n}")),
+                        _ => Ok(3),
                     }
                 }
             },
@@ -1651,9 +1776,9 @@ mod tests {
         .await;
         let (v, said) = r.unwrap();
         assert_eq!(v, 3);
-        assert!(said
-            .unwrap()
-            .starts_with("Incoming: could not listen on port 50000 (no 0)"));
+        assert!(said.unwrap().starts_with(
+            "Incoming: could not listen on port 50000 (error starting listeners: no 0)"
+        ));
         assert_eq!(
             *tries.borrow(),
             [
@@ -1675,10 +1800,10 @@ mod tests {
                 let n = tries.borrow().len();
                 tries.borrow_mut().push(x);
                 async move {
-                    if n < 2 {
-                        Err("no".to_string())
-                    } else {
-                        Ok(4)
+                    match n {
+                        0 => Err("error starting listeners: in use".to_string()),
+                        1 => Err("no".to_string()),
+                        _ => Ok(4),
                     }
                 }
             },
@@ -1691,6 +1816,34 @@ mod tests {
             [t(false, true), t(false, false), t(false, false)]
         );
         assert!(aside.get());
+        // The kept DHT table fails first, then the listener: dropped there, once, and said.
+        let tries = RefCell::new(Vec::new());
+        let r = start_with(
+            true,
+            true,
+            Some(6684),
+            |x: Try| {
+                tries.borrow_mut().push(x);
+                async move {
+                    if x.dht {
+                        Err("error initializing persistent DHT: in use".to_string())
+                    } else if x.listen {
+                        Err("error starting listeners: in use".to_string())
+                    } else {
+                        Ok(5)
+                    }
+                }
+            },
+            || unreachable!(),
+        )
+        .await;
+        let (v, said) = r.unwrap();
+        assert_eq!(v, 5);
+        assert!(said.unwrap().contains("(error starting listeners: in use)"));
+        assert_eq!(
+            *tries.borrow(),
+            [t(true, true), t(false, true), t(false, false)]
+        );
         // A temporary run: never set aside, and an error in the end.
         aside.set(false);
         let r: Result<(i32, _), String> = start_with(

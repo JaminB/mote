@@ -1583,7 +1583,11 @@ pub async fn housekeeping(app: Arc<App>) {
         tick(&app).await;
         // Outside `ops`: counters only. Timed by the monotonic clock: a wall clock set back would
         // hold a line owed in 15 s for as long.
-        let p = crate::peers::sample(&app.session);
+        let p = crate::peers::sample(
+            &app.session,
+            app.incoming_reached
+                .load(std::sync::atomic::Ordering::Relaxed),
+        );
         if p.incoming_seen > 0 {
             app.incoming_reached
                 .store(true, std::sync::atomic::Ordering::Relaxed);
@@ -2038,6 +2042,32 @@ mod tests {
         // the bridge's session is started in one place (test_support.rs starts its own)
         assert_eq!(main.matches("Session::new_with_opts(").count(), 1);
         assert!(body_of(main, "asyncfnstart_session(").contains("Session::new_with_opts("));
+    }
+
+    /// The incoming listener's wiring that no unit test reaches: the start-time clash check and
+    /// probe (5 tries after a restart, while the old process lets go of the port), `/bridge`'s
+    /// `incoming.on` from the running value, and the scan of every peer state only until reached.
+    #[test]
+    fn the_listener_is_wired_as_tested() {
+        let all = sources();
+        let code = |n: &str| &all.iter().find(|(f, ..)| f == n).unwrap().2;
+        let run = body_of(code("main.rs"), "asyncfnrun(");
+        for want in [
+            "letwhy=matchsettings::port_clash(port,api_port,share_port){",
+            "None=>probe_port(port,ifresume.is_some(){5}else{1}).await,",
+        ] {
+            assert!(run.contains(want), "{want} in run()");
+        }
+        let info = body_of(code("api.rs"), "fninfo_json(");
+        assert!(info.contains("incoming_json(running.incoming,app.session.listen_addr(),"));
+        let reached = "peers::sample(&app.session,app.incoming_reached";
+        assert!(info.contains(reached));
+        assert!(code("store").contains(reached));
+        let n: usize = all
+            .iter()
+            .map(|(_, _, c)| c.matches("peers::sample(").count())
+            .sum();
+        assert_eq!(n, 2, "info_json and housekeeping only");
     }
 
     /// `sources`, of the source directory `src`.

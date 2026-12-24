@@ -170,27 +170,53 @@ fn all_states<F: serde::de::DeserializeOwned + Default>() -> F {
     serde_json::from_value(serde_json::json!({ "state": "all" })).unwrap_or_default()
 }
 
+/// Which of a torrent's peers `sample` reads for the incoming counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scan {
+    /// Not listening: none.
+    No,
+    /// Live peers only.
+    Live,
+    /// Every state, gone peers too.
+    All,
+}
+
+/// Every state only until a peer has reached this bridge (`reached`, latched by the callers):
+/// librqbit never forgets an incoming peer's address while its torrent runs, so a host that
+/// connects again and again from new ports grows that table, and scanning all of it every 2 s
+/// would cost more each time. Once reached, live peers answer `incoming.peers` alone.
+pub fn scan(listening: bool, reached: bool) -> Scan {
+    match (listening, reached) {
+        (false, _) => Scan::No,
+        (true, false) => Scan::All,
+        (true, true) => Scan::Live,
+    }
+}
+
 /// Read the counters (`tally`). Atomic loads and librqbit's short locks; nothing waits. Peers that
 /// connected in are counted only while the session listens (librqbit keeps no total of them: each
-/// live peer's own counter is read, its address dropped at once).
-pub fn sample(session: &Session) -> PeersSample {
-    let listening = session.listen_addr().is_some();
+/// peer's own counter is read, its address dropped at once), in every state until `reached`
+/// (`scan`).
+pub fn sample(session: &Session, reached: bool) -> PeersSample {
+    let which = scan(session.listen_addr().is_some(), reached);
     let torrents: Vec<(Run, Option<PeerCounts>)> = session.with_torrents(|it| {
         it.map(|(_, h)| {
             let counts = h.live().map(|l| {
                 let s = l.stats_snapshot().peer_stats;
-                let (incoming, incoming_seen) = if listening {
-                    // every state, dead peers too; librqbit's filter type cannot be named from
-                    // outside the crate, so it is made from its serde form (live only if that fails)
-                    let all = l.per_peer_stats_snapshot(all_states());
+                // librqbit's filter type cannot be named from outside the crate: its default is
+                // live only, and every state is made from its serde form (`all_states`)
+                let peers = match which {
+                    Scan::No => None,
+                    Scan::Live => Some(l.per_peer_stats_snapshot(Default::default())),
+                    Scan::All => Some(l.per_peer_stats_snapshot(all_states())),
+                };
+                let (incoming, incoming_seen) = peers.map_or((0, 0), |all| {
                     count_incoming(
                         all.peers
                             .values()
                             .map(|p| (p.state, p.counters.incoming_connections)),
                     )
-                } else {
-                    (0, 0)
-                };
+                });
                 PeerCounts {
                     live: s.live,
                     connecting: s.connecting,
@@ -299,6 +325,44 @@ mod tests {
         );
         // one that connected in and left between two readings still counts at all
         assert_eq!(count_incoming([("dead", 1)]), (0, 1));
+    }
+
+    #[test]
+    fn every_state_is_read_only_until_a_peer_reached_it() {
+        assert_eq!(scan(false, false), Scan::No);
+        assert_eq!(scan(false, true), Scan::No);
+        assert_eq!(scan(true, false), Scan::All);
+        assert_eq!(scan(true, true), Scan::Live);
+    }
+
+    /// `all_states` is librqbit's every-state filter: its JSON says "all" in librqbit's serde shape
+    /// (a lookalike, since its type cannot be named or compared), and librqbit's own type takes it
+    /// (inferred from `per_peer_stats_snapshot`), so the live-only fallback is never what runs.
+    #[test]
+    fn the_every_state_filter_is_librqbits_all() {
+        #[derive(serde::Deserialize, Default, Debug, PartialEq)]
+        enum State {
+            #[serde(rename = "all")]
+            All,
+            #[default]
+            #[serde(rename = "live")]
+            Live,
+        }
+        #[derive(serde::Deserialize, Default, Debug, PartialEq)]
+        struct Filter {
+            #[serde(default)]
+            state: State,
+        }
+        assert_eq!(all_states::<Filter>(), Filter { state: State::All });
+        assert_eq!(Filter::default().state, State::Live);
+        fn takes<A: serde::de::DeserializeOwned, R>(
+            _: impl Fn(&librqbit::ManagedTorrent, A) -> R,
+        ) -> bool {
+            serde_json::from_value::<A>(serde_json::json!({ "state": "all" })).is_ok()
+        }
+        assert!(takes(|h, f| h
+            .live()
+            .map(|l| l.per_peer_stats_snapshot(f).peers.len())));
     }
 
     #[test]

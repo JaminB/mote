@@ -1111,7 +1111,7 @@ fn info_json(app: &App) -> Value {
         .filter(|k| !app.locks.names().contains(k))
         .collect();
     let lan_address = app.lan.then(lan_address).flatten().map(|ip| ip.to_string());
-    let peers = crate::peers::sample(&app.session);
+    let peers = crate::peers::sample(&app.session, app.incoming_reached.load(Ordering::Relaxed));
     if peers.incoming_seen > 0 {
         app.incoming_reached.store(true, Ordering::Relaxed);
     }

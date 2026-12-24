@@ -430,7 +430,7 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
   `Viewers` / `parse` / `file_active` / `pick_prerolls` in `viewers.rs`, `may_preroll` / `preroll_at` / `preroll_window` / `preroll_fits` / `evict_pinned` in `cache.rs`, `Gate::check` in `api.rs`, `wanted` / `next_hold` / `Pressure` / `row` / `snapshot` / `preroll_allowed` in `downloads.rs`, `decide` / `target` / `run_value` / `plist` /
   `desktop_entry` / `swap_with` in `install.rs`, `verify` / `parse_manifest` / `unpack` in `update.rs`, `parse` in `pairing.rs`, `format_line` / `rotate_needed` /
   `redact` / `Limiter` / `panic_text` / `Tap` in `log.rs`, `take` / `Guarded` in `streams.rs`, `session_options` / `set_aside_plan` /
-  `start_with` / `peer_limit` / `peer_opts` / `files_line` / `listen_opts` / `port_free` / `listener_files` / `incoming_warn` in `main.rs`, `count_incoming` in `peers.rs`, `port_clash` / `save_clash` in `settings.rs`, `incoming_json` in `api.rs`, `peers_line` / `tally` in `peers.rs`, `decide` / `step` / `hole_at` / `first_queued` / `spans` / `file_order` / `oldest` / `watched` / `kickable` / `selected` / `reselect` / `line` in `stuck.rs`, `Run` in `store/session.rs`,
+  `start_with` / `peer_limit` / `peer_opts` / `files_line` / `listen_opts` / `port_free` / `listener_files` / `incoming_warn` / `is_listen_error` in `main.rs`, `count_incoming` / `scan` in `peers.rs`, `port_clash` / `save_clash` in `settings.rs`, `incoming_json` in `api.rs`, `peers_line` / `tally` in `peers.rs`, `decide` / `step` / `hole_at` / `first_queued` / `spans` / `file_order` / `oldest` / `watched` / `kickable` / `selected` / `reselect` / `line` in `stuck.rs`, `Run` in `store/session.rs`,
   `view` / `Held::need` / `action` / `batches` / `with_fallback` / `Seen::ask_first` / `public_in_use` / `Public::with_fetched` in `trackers.rs`,
   `parse_list` / `entry_ok` / `etag_ok` / `File` (`parse_file`, `after`, `active`, `public`) / `next_fetch` / `info` in `tracklist.rs`) and unit-test those. Take a torrent out of the session with its data
   kept only through `take_out` (never `session.delete(_, false)`). Print with `logln!` / `elogln!`, never
@@ -1147,20 +1147,27 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   loaded). A URL dropped from the 500 and still held by a restored handle would be
   stored as a torrent's own on an index rebuilt from that handle (a public tracker URL, so nothing private leaks).
 * Incoming connections (0.8.0, setting `incoming`, off by default, `peerPort` 6684, both at start; `listen_opts`,
-  `port_free`, `port_clash` / `save_clash`, the fallback in `start_with`): unit-tested (the settings, the listener
-  options, the clash, the probe against a port held on 127.0.0.1, the fallback order, the open-file reserve, `/bridge`'s
-  `incoming` and the page's words; a source scan pins that only `listen_opts` makes the listener, TCP only, no UPnP)
+  `port_free`, `port_clash` / `save_clash`, the fallback in `start_with`, only for librqbit's own listener error,
+  `is_listen_error`; any other failure keeps the listener through the DHT and session-list retries): unit-tested (the
+  settings, the listener options, the clash, the probe against a port held on 127.0.0.1, the fallback order, the
+  open-file reserve, `/bridge`'s `incoming` and the page's words; source scans pin that only `listen_opts` makes the
+  listener, TCP only, no UPnP, and the start-time clash check, the probe's 5 tries after a restart, `incoming.on` from
+  the running value and the scan's `reached`)
   and, on Linux in CI, a real session bound to 127.0.0.1 (an unknown info-hash gets no answer; a held port starts
   outbound only with the session list kept). Never run on a real network: no peer has ever connected in, a router or
   VPN forwarded port was never tried, and the Windows firewall prompt was not seen (a refused prompt leaves `listening`
-  true and the port dead; the bridge cannot tell). Windows' `SO_REUSEADDR` bind semantics (why the probe exists) are
-  from memory, not run. TCP only: librqbit's uTP socket stops for good on Windows after one ICMP port unreachable
+  true and the port dead; the bridge cannot tell). The probe is a pre-check so a busy port is reported plainly;
+  librqbit's own bind failing after it still falls back. TCP only: librqbit's uTP socket stops for good on Windows after one ICMP port unreachable
   (librqbit-utp 0.7.0 `socket.rs:369`), so it is not opened. A host that knows a running torrent's hash can hold its
   free peer slots (librqbit has no per-address limit). A VPN that forwards to a different local port is not supported.
   A machine with IPv6 turned off may fail the `[::]` bind; that run is then outbound only. Our extended handshake
   carries no listen port, so peers cannot pass this address on through PEX; it is found through trackers, the DHT and
-  local discovery only. `peers` counts live peers whose own counter says they connected in, and `reached` latches on
-  any peer of a running torrent with that counter, gone ones too (`count_incoming`), read only while listening; librqbit's
+  local discovery only. An incoming peer's extended handshake can name an address librqbit may later dial (like
+  PEX and tracker peer addresses, unfiltered). `peers` counts live peers whose own counter says they connected in, and `reached` latches on
+  any peer of a running torrent with that counter, gone ones too (`count_incoming`), read only while listening, every
+  peer state only until `reached` and live peers after (`peers::scan`): librqbit never forgets an incoming peer's
+  address while its torrent runs (no cap), so a host connecting again and again from new ports grows memory until that
+  torrent pauses; librqbit's
   counter is per address and also counts an attempt refused while every peer place was taken, so a peer later dialed
   at that very address counts too (rare), and a connection whose torrent stopped before the next 2 s reading is missed.
 * The bridge's log (`log.rs`, 0.8.0): `format_line`, rotation in a temp dir, `redact`, the repeat limiter, the panic

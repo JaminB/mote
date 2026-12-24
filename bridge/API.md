@@ -1280,11 +1280,13 @@ raises for an ICMP port unreachable), no UPnP or NAT-PMP, no second port. It is 
 start flag or a link.
 
 - A port that cannot be bound (another program holds it, it is the API's or the share port, or
-  librqbit's start fails with it) leaves that run outbound only, with one WARN line in `bridge.log`:
-  `Incoming: could not listen on port N (…); outbound only until the next start`. Never a failed
-  start, never a set-aside session list. Before the start the port is bound once and let go on
-  `0.0.0.0` and `[::]` (5 times 200 ms apart after a restart), since librqbit binds with
-  `SO_REUSEADDR`, which on Windows may share a port another program listens on.
+  librqbit's own bind fails: "error starting listeners") leaves that run outbound only, with one WARN
+  line in `bridge.log`: `Incoming: could not listen on port N (…); outbound only until the next start`.
+  Never a failed start, never a set-aside session list. A start that fails for any other reason (the
+  kept DHT table's port, an unreadable session list) keeps the listener and is retried as without it.
+  Before the start the port is bound once and let go on `0.0.0.0` and `[::]` (5 times 200 ms apart
+  after a restart), so a busy port is reported plainly; librqbit's own bind failing after that still
+  leaves the run outbound only.
 - At most 32 incoming handshakes are checked at once (librqbit's default is 256); each holds a
   socket and a 32 KiB buffer for at most 10 s. An incoming peer only takes a free place under
   `peerLimit` (outbound peers waiting for a place go first). On macOS, Linux and Android 33 open files
@@ -1301,6 +1303,12 @@ start flag or a link.
 - It helps only when the port is reachable: forwarded to this computer by the router or a VPN.
   `/bridge` `incoming.listening` means the port is bound, not that it can be reached; `reached` turns
   true once a peer has connected in.
+- Memory: librqbit never forgets an incoming peer's address while its torrent runs (it has no cap), so
+  a host that connects again and again, each time from a new port, grows that table until the torrent
+  pauses. The bridge reads every peer of every running torrent for `reached` only until it is true;
+  after that it reads live peers only.
+- A peer's extended handshake can name an address (its own IP) that librqbit may later dial, as with
+  peer addresses from PEX and trackers, which are not filtered either.
 
 ### `POST /{token}/restart`
 
