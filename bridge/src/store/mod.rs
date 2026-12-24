@@ -2095,7 +2095,11 @@ mod tests {
                 }
             }
             for mac in ["logln_at!(", "elogln_at!("] {
-                for args in calls(&code, mac) {
+                // the macros' own forwarding to their `@to` arm is not a line
+                for args in calls(&code, mac)
+                    .into_iter()
+                    .filter(|a| !a.starts_with("@to"))
+                {
                     at += 1;
                     // the log's text is a literal or a format! of one, before the console's
                     let console = args.find(",\"").unwrap_or(args.len());
@@ -2118,15 +2122,13 @@ mod tests {
         ] {
             assert_eq!(all.matches(line).count(), 1, "{line}");
         }
-        // every librqbit error a line of the store's carries goes through no_paths
-        let store = &sources()
+        // every librqbit error a line of the store's or main.rs carries goes through no_paths
+        let all_src = sources();
+        let code_of = |n: &str| &all_src.iter().find(|(f, ..)| f == n).unwrap().2;
+        let (store, main, api) = (code_of("store"), code_of("main.rs"), code_of("api.rs"));
+        for args in [store, main]
             .into_iter()
-            .find(|(n, ..)| n == "store")
-            .unwrap()
-            .2;
-        for args in calls(store, "logln!(")
-            .into_iter()
-            .chain(calls(store, "elogln!("))
+            .flat_map(|c| calls(c, "logln!(").into_iter().chain(calls(c, "elogln!(")))
         {
             for raw in ["{e:#}", "{e:?}", "{err:?}", "{f:?}", "{text}"] {
                 if args.contains(raw) {
@@ -2137,6 +2139,23 @@ mod tests {
                 }
             }
         }
+        // librqbit's start errors, whose text names the session file's absolute path
+        for want in [
+            "elogln!(\"DHT:couldnotstartwithitskeptstate({});startedwithoutit\",log::no_paths(&e));",
+            "elogln!(\"cache:librqbit'ssessionlistunreadable({});settingitaside,piecebitfieldskept\",log::no_paths(&e));",
+        ] {
+            assert_eq!(main.matches(want).count(), 1, "{want}");
+        }
+        // the page's words (`playError`, `bridgeReason`) read librqbit's own text: `/events`'
+        // `err` and the 503 of an errored read carry it unchanged; only the log's copy is cleaned
+        assert_eq!(
+            body_of(store, "pubfntorrent_error(h:&ManagedTorrent)->Option<String>"),
+            "pubfntorrent_error(h:&ManagedTorrent)->Option<String>{(run_of(h)==Run::Errored).then(||h.stats().error.unwrap_or_else(||\"unknownerror\".into()))}"
+        );
+        assert!(api.contains("\"err\":s.error,"));
+        assert!(api.contains("returnErr(errored(&why,retry_after(asked,&r)));"));
+        assert!(body_of(api, "fnerrored(why:&str,").contains("format!(\"torrenterror:{why}\")"));
+        assert!(!api.contains("no_paths") && !api.contains("logged()"));
     }
 
     /// Every `.rs` file of `bridge/src`, squeezed: (file name, whole, without its tests). The files

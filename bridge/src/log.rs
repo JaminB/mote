@@ -96,19 +96,23 @@ macro_rules! elogln {
 /// `logln!` for a line that names a place on this machine (a directory, the install path): the
 /// console prints it as formatted, the file gets `$log` (a `&str`), which names none, since a
 /// log is a file people send. No `logln!` / `elogln!` formats a `.display()` (a scan in `store`).
+/// `@to print, file,` names where each goes (the tests' recorders); without it, stdout and the log.
 macro_rules! logln_at {
-    ($log:expr, $($t:tt)*) => {{
-        println!($($t)*);
-        $crate::log::line($crate::log::Level::Info, $log);
+    (@to $print:expr, $file:expr, $level:expr, $log:expr, $($t:tt)*) => {{
+        let s = format!($($t)*);
+        ($print)(&s);
+        ($file)($level, $log);
     }};
+    ($log:expr, $($t:tt)*) => {
+        logln_at!(@to |s: &str| println!("{s}"), $crate::log::line, $crate::log::Level::Info, $log, $($t)*)
+    };
 }
 
 /// `elogln!` as `logln_at!` is to `logln!`.
 macro_rules! elogln_at {
-    ($log:expr, $($t:tt)*) => {{
-        eprintln!($($t)*);
-        $crate::log::line($crate::log::Level::Warn, $log);
-    }};
+    ($log:expr, $($t:tt)*) => {
+        logln_at!(@to |s: &str| eprintln!("{s}"), $crate::log::line, $crate::log::Level::Warn, $log, $($t)*)
+    };
 }
 
 enum State {
@@ -570,7 +574,10 @@ pub fn addresses(text: &str) -> String {
         // one run of letters, digits, dots and colons: an address, or left as it is
         let n = rest.find(|c: char| !addr_char(c)).unwrap_or(rest.len());
         let run = &rest[..n];
-        let core = run.trim_end_matches([':', '.']);
+        // `2001:db8::` ends in colons; `::1:` is `::1` before a colon
+        let core = Some(run.trim_end_matches('.'))
+            .filter(|c| is_address(c))
+            .unwrap_or_else(|| run.trim_end_matches([':', '.']));
         if is_address(core) {
             out.push_str(ADDRESS);
             out.push_str(&run[core.len()..]);
@@ -599,7 +606,7 @@ fn is_address(run: &str) -> bool {
 
 /// `[<IPv6>[%scope]][:port]` at the start of `text`: its length.
 fn bracketed_v6(text: &str) -> Option<usize> {
-    let close = text.find(']').filter(|&i| i <= 64)?;
+    let close = text.bytes().take(66).position(|b| b == b']')?;
     let inner = &text[1..close];
     let ip = inner.split('%').next().unwrap_or("");
     ip.parse::<std::net::Ipv6Addr>().ok()?;
@@ -1085,7 +1092,7 @@ impl<F: Fn(Level, &str, &str) + Send + Sync + 'static> tracing::Subscriber for T
         };
         (self.0)(
             level,
-            &addresses(&event_text(m.target(), &v.message, &v.rest)),
+            &no_paths(&addresses(&event_text(m.target(), &v.message, &v.rest))),
             &site(m),
         );
     }
@@ -1766,6 +1773,7 @@ mod tests {
                 "peers 192.0.2.1:1,192.0.2.2:2.".into(),
                 format!("peers {a},{a}."),
             ),
+            // `addresses` alone: in the file `redact` then makes the whole URL `udp://[redacted]`
             (
                 "udp://192.0.2.1:6969/announce".into(),
                 format!("udp://{a}/announce"),
@@ -1777,10 +1785,17 @@ mod tests {
             ("2001:db8::7 refused".into(), format!("{a} refused")),
             ("at ::1: refused".into(), format!("at {a}: refused")),
             ("::ffff:192.0.2.9".into(), a.to_string()),
+            ("2001:db8:: and".into(), format!("{a} and")),
         ];
         for (text, want) in rows {
             assert_eq!(addresses(&text), want, "{text}");
         }
+        // the whole way into the file (`Tap`, then `entry`'s `redact`)
+        let line = "error from 198.51.100.2:6881 and http://192.0.2.1:6969/announce?passkey=abc123";
+        assert_eq!(
+            redact(&no_paths(&addresses(line))),
+            format!("error from {a} and http://[redacted]")
+        );
         for same in [
             "mote-bridge 0.8.0",
             "1.2.3",
@@ -1793,6 +1808,7 @@ mod tests {
             "librqbit::torrent_state::live: piece=12 chunk 3:4",
             "Self::new",
             "[redacted] and [address] and [1]",
+            "[aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa::1]",
             "x[",
             "",
         ] {
@@ -1840,6 +1856,46 @@ mod tests {
         ] {
             assert_eq!(no_paths(same), same);
         }
+    }
+
+    /// librqbit 9.1 also puts paths in its message text with `{:?}` (`fs.rs:120`, `session.rs:1772`
+    /// and `:1508`, `initializing.rs:278`): an eviction that leaves a folder would log a title.
+    /// A place on this machine goes to the console only: the file gets the other text.
+    #[test]
+    fn logln_at_sends_the_path_to_the_console_only() {
+        let console = std::cell::RefCell::new(Vec::new());
+        let file = std::cell::RefCell::new(Vec::new());
+        let print = |s: &str| console.borrow_mut().push(s.to_string());
+        let to_file = |l: Level, s: &str| file.borrow_mut().push((l, s.to_string()));
+        let dir = std::path::Path::new("/home/someone/cache");
+        logln_at!(@to print, to_file, Level::Warn, "cache moved", "cache moved to {}", dir.display());
+        assert_eq!(*console.borrow(), ["cache moved to /home/someone/cache"]);
+        assert_eq!(*file.borrow(), [(Level::Warn, "cache moved".to_string())]);
+    }
+
+    #[test]
+    fn librqbits_message_loses_its_paths() {
+        let got = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let into = got.clone();
+        let tap = Tap(move |_: Level, s: &str, _: &str| into.lock().unwrap().push(s.to_string()));
+        let dir = std::path::PathBuf::from("/home/someone/.cache/mote/abc/Some Film");
+        let rel = std::path::PathBuf::from("Some Film/a.mkv");
+        tracing::subscriber::with_default(tap, || {
+            tracing::warn!(target: "librqbit::storage", "did not remove {dir:?} as it was not empty");
+            tracing::warn!(target: "librqbit::session", "error removing {dir:?}: {}", "x (os error 145)");
+            tracing::warn!(target: "librqbit::session", "error removing {:?}", dir);
+            tracing::warn!(target: "librqbit::torrent_state::initializing", "Error setting length for file {:?} to {}: {:#?}", rel, 7, "denied");
+        });
+        let got = got.lock().unwrap().clone();
+        assert_eq!(
+            got,
+            vec![
+                "librqbit::storage: did not remove [path] as it was not empty".to_string(),
+                "librqbit::session: error removing [path]: x (os error 145)".to_string(),
+                "librqbit::session: error removing [path]".to_string(),
+                "librqbit::torrent_state::initializing: Error setting length for file [path] to 7: [path]".to_string(),
+            ]
+        );
     }
 
     #[test]

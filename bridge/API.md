@@ -270,8 +270,13 @@ set), so the file of a bridge where nobody changed them stays readable. The defa
 default cache limit (20 GB), so a limit set higher from the page goes with the file and the older bridge
 evicts cached data above 20 GB (kept files are never evicted): set `incoming`, `peerPort` and
 `trackerList` back to their defaults (or start the older bridge with `--cache-limit`) before going back.
-An installed 0.8.0 is never replaced by an older release started plainly (never a downgrade: the older
-one starts the installed one); run the newer one with `--uninstall` first.
+An older release started plainly never replaces an installed 0.8.0 (never a downgrade: it starts the
+installed one instead). Quit the bridge, then run a 0.8.0 copy from another folder (the downloaded file)
+with `--uninstall`, which removes the installed program and its start-at-login entry; or run the
+installed one with `--uninstall`, which on Windows cannot delete itself: it removes the start-at-login
+entry and names the folder (`%LOCALAPPDATA%\Programs\mote`) to delete by hand once it has quit. The older
+release started plainly then installs itself. Started with `--no-install` it runs from where it is and
+leaves 0.8.0 installed (still started at login if that is on).
 
 `GET /state` says `"fallback": true` when the loaded torrent holds only public-list trackers that
 are not its own (this run's list or an earlier one's, the skipped names included: librqbit restores
@@ -534,8 +539,10 @@ From 0.8.0 the body may also hold `"next": [["<info-hash>", 2]]` (see below).
   same `next` for 10 minutes stops counting (a tab left on a title's page); a lease that expires (90 s
   without a heartbeat) takes its `next` with it. The torrent then goes back to what the rest says
   (paused if nothing else wants it). With `--no-cache` it works the same; the data goes with the temp dir.
-  Opening an item's page on a 0.8.0 bridge starts its torrent (one already loaded in this run): the
-  bridge announces to its trackers and the DHT at the page view, not first at play.
+  Opening an item's page on a 0.8.0 bridge starts its torrent when it may pre-roll it (the rules above:
+  no watched file incomplete, nothing stopped, no full disk, the file incomplete, the torrent loaded in
+  this run, its window fitting under the cache limit, at most 2 torrents): the bridge then announces to
+  its trackers and the DHT at the page view, not first at play.
 
 ### `GET /{token}/t/{hash}/{i}/have`
 
@@ -1781,14 +1788,16 @@ one (a restart from the page starts the program it ran from, which may be anothe
                                At 1 MiB it becomes bridge.log.1 (one older file, replaced each time). Every line is
                                redacted: no token, pairing link, link key, ticket, pair secret or 32+ hex key (info-
                                hashes stay), and URLs only in their shareable form (a tracker's passkey path, query
-                               or credentials become /[redacted]). Never a peer's address (0.8.0): librqbit's lines
-                               have every IPv4 and IPv6 address replaced by [address] and lose their address and
-                               path fields (the bridge's own lines keep its own listen and LAN addresses). A kept
-                               file is named by its torrent's info-hash and file index, and an error of librqbit's
-                               the bridge logs loses quoted strings and absolute paths ([path]). The start-up line names
-                               no directory (the console does). librqbit's own
-                               warnings may still hold text the bridge cannot see into (a file name in its message):
-                               read the log before sending it to anyone. The bridge's own lines: the same line at most
+                               or credentials become /[redacted]). From 0.8.0 librqbit's lines have an IPv4 address
+                               written as four dotted numbers (with or without a port) and a bracketed or plain IPv6
+                               address replaced by [address], a quoted string and an absolute path replaced by
+                               [path], and lose their address and path fields (the bridge's own lines keep its own
+                               listen and LAN addresses). Not caught: an IPv4 address with leading zeros, an
+                               unbracketed IPv4-mapped IPv6 address with a port, an unquoted relative file name in
+                               librqbit's text. A kept file is named by its torrent's info-hash and file index, an
+                               error of librqbit's the bridge logs loses quoted strings and absolute paths ([path]),
+                               and the start-up line names no directory (the console does). Read the log before
+                               sending it to anyone. The bridge's own lines: the same line at most
                                5 times a minute, 2000 a minute in all; librqbit's: 10 a minute from one place in
                                its code, 120 in all, and its data-check lines by text, 1000 a minute ("… repeated
                                K more times"). A file that cannot be rotated is emptied in place, which its first

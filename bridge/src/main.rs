@@ -1028,7 +1028,10 @@ where
     if dht_kept {
         match start_once(&mut start, false, listen, &mut said).await {
             Ok(s) => {
-                elogln!("DHT: could not start with its kept state ({e}); started without it");
+                elogln!(
+                    "DHT: could not start with its kept state ({}); started without it",
+                    log::no_paths(&e)
+                );
                 return Ok((s, said));
             }
             Err(e2) => e = e2,
@@ -1038,7 +1041,8 @@ where
         return Err(e);
     }
     elogln!(
-        "cache: librqbit's session list unreadable ({e}); setting it aside, piece bitfields kept"
+        "cache: librqbit's session list unreadable ({}); setting it aside, piece bitfields kept",
+        log::no_paths(&e)
     );
     set_aside()?;
     start_once(&mut start, false, listen, &mut said)
