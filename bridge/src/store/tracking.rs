@@ -42,30 +42,18 @@ fn log_check(h: &str, of: usize, d: &crate::trackers::TrackerDecision) {
 /// checked yet (or found not usable a while ago) are checked first, within the deadline. The
 /// stored list never changes here.
 /// With none of them usable, the public fallback (`trackers::FALLBACK`), checked the same way, is
-/// given instead (never to a private torrent); it is never stored. Nothing is resolved here (a
+/// given instead (never to a private torrent); it is never stored. Whether a handle has it is read
+/// off the handle (`trackers::fallback_in_use`), not remembered here. Nothing is resolved here (a
 /// load runs under `ops`, which every route waits on): what this run has not checked yet is
 /// handed to `tracker_upkeep`, which checks it and loads a paused torrent again if that changes
 /// what it gets.
-pub(super) fn session_trackers(
-    app: &App,
-    h: &str,
-    stored: &[String],
-    private: bool,
-) -> Vec<String> {
+pub(super) fn session_trackers(app: &App, stored: &[String], private: bool) -> Vec<String> {
     let load = app
         .store
         .seen
         .lock()
         .unwrap()
         .plan(stored, private, std::time::Instant::now());
-    {
-        let mut map = app.store.fallback.lock().unwrap();
-        if load.fallback {
-            map.insert(h.to_string(), load.given.clone());
-        } else {
-            map.remove(h);
-        }
-    }
     if !load.ask.is_empty() {
         app.store.to_ask.lock().unwrap().extend(load.ask);
         app.store.upkeep.notify_one();
@@ -102,7 +90,7 @@ pub async fn prepare_load(app: &App, hx: &str) {
     let Some(e) = app.store.entry(hx) else {
         return;
     };
-    let private = stored_private(app, hx);
+    let private = app.store.private_of(&app.session, id);
     crate::trackers::learn_for_load(
         &app.store.seen,
         &e.trackers,
@@ -118,10 +106,12 @@ pub async fn prepare_load(app: &App, hx: &str) {
 pub(super) async fn prepare_loads(app: &App, hxs: &[String]) {
     let loads: Vec<(Vec<String>, bool)> = hxs
         .iter()
-        .filter(|hx| {
-            Id20::from_str(hx).is_ok_and(|id| app.session.get(TorrentIdOrHash::Hash(id)).is_none())
+        .filter_map(|hx| Some((hx, Id20::from_str(hx).ok()?)))
+        .filter(|(_, id)| app.session.get(TorrentIdOrHash::Hash(*id)).is_none())
+        .filter_map(|(hx, id)| {
+            let trackers = app.store.entry(hx)?.trackers;
+            Some((trackers, app.store.private_of(&app.session, id)))
         })
-        .filter_map(|hx| Some((app.store.entry(hx)?.trackers, stored_private(app, hx))))
         .collect();
     if loads.is_empty() {
         return;
@@ -140,23 +130,10 @@ pub(super) async fn prepare_loads(app: &App, hxs: &[String]) {
     }
 }
 
-/// Is this stored torrent private (`private=1`)? Unreadable counts as private: no fallback.
-fn stored_private(app: &App, hx: &str) -> bool {
-    std::fs::read(app.store.info_path(hx))
-        .ok()
-        .and_then(|i| parse_info(&i).ok())
-        .is_none_or(|m| m.private)
-}
-
 /// Should this loaded handle be loaded again for its trackers (`trackers::reload_need`), from what
-/// this run knows (no lookup)?
-pub(super) fn reload_of(
-    app: &App,
-    hx: &str,
-    h: &Handle,
-    stored: &[String],
-) -> crate::trackers::Reload {
-    let private = stored_private(app, hx);
+/// this run knows (no lookup)? Whether it is private comes from the handle: no disk read here.
+pub(super) fn reload_of(app: &App, h: &Handle, stored: &[String]) -> crate::trackers::Reload {
+    let private = handle_private(h);
     let seen = app.store.seen.lock().unwrap();
     let (want, fallback) = seen.session(stored, private);
     crate::trackers::reload_need(&seen, &handle_trackers(h), &want, fallback)
@@ -282,17 +259,12 @@ pub(super) async fn recheck_trackers(app: &App) -> Recheck {
 /// Of the trackers a handle was loaded with, the torrent's own (an index rebuilt from the handle
 /// alone): all but fallback trackers. librqbit's `.session` keeps what a handle was given, so one
 /// restored from an earlier run may hold that run's fallback, which this run never gave; every
-/// fallback URL is left out then (a torrent whose own were spelt like them gets them as its
-/// fallback anyway). `gave`: what this run gave it, for a fallback list that may change.
-pub(super) fn own_trackers(given: Vec<String>, gave: &[String]) -> Vec<String> {
+/// fallback URL, of this run's list or an earlier one's (`is_fallback`), is left out then (a
+/// torrent whose own were spelt like them gets them as its fallback anyway).
+pub(super) fn own_trackers(given: Vec<String>) -> Vec<String> {
     given
         .into_iter()
-        .filter(|t| {
-            !crate::trackers::is_fallback(t)
-                && !gave.iter().any(|f| {
-                    crate::trackers::same_set(std::slice::from_ref(f), std::slice::from_ref(t))
-                })
-        })
+        .filter(|t| !crate::trackers::is_fallback(t))
         .collect()
 }
 
@@ -321,8 +293,12 @@ async fn refresh_trackers(app: &App) -> bool {
         .iter()
         .enumerate()
         .map(|(i, (h, e))| {
-            let idle = run_of(h) == Run::Paused && !app.store.any_readers(h.info_hash());
-            (i, reload_of(app, &hex(h.info_hash()), h, &e.trackers), idle)
+            let r = reload_of(app, h, &e.trackers);
+            let due = r != crate::trackers::Reload::Keep
+                && run_of(h) == Run::Paused
+                && !app.store.any_readers(h.info_hash());
+            let idle = reload_made(due, || app.store.has_info(&hex(h.info_hash())));
+            (i, r, idle)
         })
         .collect();
     let picked = pick_reloads(&cands, RELOADS_PER_PASS);
@@ -346,14 +322,24 @@ async fn refresh_trackers(app: &App) -> bool {
 /// Before a paused handle starts (a play, a lease, warm or keep): one holding a tracker this run
 /// refused is loaded again first, so it never announces there. Only when nobody reads it (an open
 /// stream holds the old handle); `own`: the file of a stream request asking, whose own `Opening`
-/// does not count. The caller holds `ops`.
+/// does not count. With its info dict gone it is not taken out (its load would fail) and not
+/// started either: the caller gets an error and the handle stays paused until the magnet is
+/// added again (`reload_made`). The caller holds `ops`.
 pub async fn reload_refused(app: &App, h: Handle, own: Option<usize>) -> Result<Handle, Fail> {
     let id = h.info_hash();
     let hx = hex(id);
-    let need =
-        app.store.entry(&hx).is_some_and(|e| {
-            reload_of(app, &hx, &h, &e.trackers) == crate::trackers::Reload::Refused
-        }) && !app.store.readers_besides(id, own);
+    let due = app
+        .store
+        .entry(&hx)
+        .is_some_and(|e| reload_of(app, &h, &e.trackers) == crate::trackers::Reload::Refused)
+        && !app.store.readers_besides(id, own);
+    let need = reload_made(due, || app.store.has_info(&hx));
+    if due && !need {
+        elogln!("cache: {hx} holds a tracker refused in this run and its metadata is missing; not started");
+        return Err(Fail::NotFound(
+            "torrent metadata missing; add the magnet again".into(),
+        ));
+    }
     reload_when(h, need, async {
         logln!("Trackers: {hx} holds a tracker refused in this run; loading it again first");
         // librqbit 9.1 deletes the piece bitfield with the handle; it is taken before and put
@@ -364,6 +350,15 @@ pub async fn reload_refused(app: &App, h: Handle, own: Option<usize>) -> Result<
             .inspect_err(|err| elogln!("cache: reloading {hx}: {err:?}"))
     })
     .await
+}
+
+/// Is a tracker reload that is `due` made? Only while the torrent's info dict is on disk
+/// (`on_disk`, asked only when one is due: one metadata call, nothing parsed): the reload takes
+/// the handle out and loads it again from that file, and without it the load fails and the torrent
+/// leaves the session, to wait in `Store::unloaded` until its magnet is added again. A torn file
+/// still gets through (the load then fails as before).
+fn reload_made(due: bool, on_disk: impl FnOnce() -> bool) -> bool {
+    due && on_disk()
 }
 
 /// What a caller of `reload_refused` goes on with: the handle it had when nothing is reloaded
@@ -483,12 +478,11 @@ mod tests {
         // An index rebuilt from a handle: no fallback tracker is stored, given this run or not
         // (librqbit's `.session` keeps a handle's trackers from an earlier run).
         let fb = crate::trackers::fallback_list();
-        assert!(own_trackers(fb.clone(), &fb).is_empty());
-        assert!(own_trackers(fb.clone(), &[]).is_empty());
-        assert!(own_trackers(vec![], &[]).is_empty());
+        assert!(own_trackers(fb.clone()).is_empty());
+        assert!(own_trackers(vec![]).is_empty());
         let mine = "udp://tracker.example.org:1337/announce".to_string();
         assert_eq!(
-            own_trackers(vec![mine.clone(), fb[0].clone()], &[]),
+            own_trackers(vec![mine.clone(), fb[0].clone()]),
             std::slice::from_ref(&mine)
         );
         // an earlier run's fallback, names since left out of it included
@@ -496,9 +490,9 @@ mod tests {
             .iter()
             .map(|s| s.to_string())
             .collect();
-        assert!(own_trackers(old, &[]).is_empty());
+        assert!(own_trackers(old).is_empty());
         let mut e = crate::cache::leak::entry();
-        e.trackers = own_trackers(fb.clone(), &[]);
+        e.trackers = own_trackers(fb.clone());
         let m = e.public_magnet("08ada5a7a6183aae1e09d831df6748d566095a10");
         assert!(!m.contains("opentrackr"), "{m}");
         // What a torrent with no trackers stores and shares holds no fallback tracker.
@@ -513,6 +507,40 @@ mod tests {
         let v = added_json("08ada5a7a6183aae1e09d831df6748d566095a10", &e);
         assert_eq!(v["announce"].as_array().unwrap().len(), 0);
         assert!(!v.to_string().contains("opentrackr"));
+    }
+
+    /// Hazard 6.1: a tracker reload takes the handle out and loads it from `<hash>.info`; with
+    /// that file gone the load fails and the torrent leaves the session for `Store::unloaded` until
+    /// its magnet is added again. The disk is asked only when a reload is due.
+    #[test]
+    fn a_reload_is_made_only_with_the_info_dict_on_disk() {
+        let asked = std::cell::Cell::new(0);
+        let asked = &asked;
+        let on = |there: bool| {
+            move || {
+                asked.set(asked.get() + 1);
+                there
+            }
+        };
+        assert!(!reload_made(false, on(true)));
+        assert!(!reload_made(false, on(false)));
+        assert_eq!(asked.get(), 0, "nothing due: the disk is not asked");
+        assert!(reload_made(true, on(true)));
+        assert!(!reload_made(true, on(false)), "no info dict: no reload");
+        assert_eq!(asked.get(), 2);
+
+        let d = std::env::temp_dir().join(format!("mote-has-info-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let store = crate::store::test_support::test_store(&d);
+        let hx = crate::store::test_support::H;
+        assert!(!reload_made(true, || store.has_info(hx)));
+        std::fs::create_dir_all(store.info_path(hx).parent().unwrap()).unwrap();
+        std::fs::write(store.info_path(hx), b"d4:na").unwrap();
+        assert!(
+            reload_made(true, || store.has_info(hx)),
+            "a torn one still gets through"
+        );
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

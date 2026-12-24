@@ -95,8 +95,9 @@ pub struct Store {
     /// tasks of their own, lock it directly.
     pub ops: Arc<tokio::sync::Mutex<()>>,
     activity: Mutex<HashMap<(Id20, usize), Arc<Activity>>>,
-    /// Bytes fetched from peers in earlier live periods of this run (librqbit resets on pause).
-    fetched_base: Mutex<HashMap<Id20, u64>>,
+    /// What this run knows of each torrent beside the index (`Runtime`). A leaf lock: nothing else
+    /// is locked while it is held, and it is never held across an await.
+    runtime: Mutex<HashMap<Id20, Runtime>>,
     /// Held files that were watched when paused (`Hold::Stopped`); the index's `held` alone means
     /// `Parked`. Memory only: after a restart every surviving hold is parked.
     stopped: Mutex<HashSet<(String, usize)>>,
@@ -105,9 +106,6 @@ pub struct Store {
     rates: Mutex<downloads::Rates>,
     /// What this run learned about tracker URLs: which librqbit may use, which to ask again.
     seen: Mutex<crate::trackers::Seen>,
-    /// Torrents loaded in this run with the public fallback trackers (none of their own usable),
-    /// and which they were given.
-    fallback: Mutex<HashMap<String, Vec<String>>>,
     /// Trackers a load could not decide on (not checked yet in this run): checked by
     /// `tracker_upkeep`, never under `ops`, which wakes on `upkeep`.
     to_ask: Mutex<Vec<String>>,
@@ -118,6 +116,24 @@ pub struct Store {
     /// on disk), or their pieces could not be put back (kept here). `tick` tries again
     /// (`load_unloaded`), and any load of one puts its pieces back first (`ensure_loaded`).
     unloaded: Mutex<HashMap<String, Removed>>,
+}
+
+/// What this run knows of one torrent beside the index. Memory only.
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+struct Runtime {
+    /// From its info dict, once read in this run. Part of the info-hash, so it never goes stale.
+    private: Option<bool>,
+    /// Bytes fetched from peers in earlier live periods of this run (librqbit resets on pause).
+    fetched_base: u64,
+}
+
+/// How much of a torrent is gone, for `Store::forget_runtime`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Gone {
+    /// Its data (dropped, evicted): the index entry and the info dict stay.
+    Data,
+    /// The torrent itself (forgotten, or dropped with `--no-cache`).
+    Torrent,
 }
 
 /// Parsed torrent metadata from a stored info dict.
@@ -357,13 +373,12 @@ impl Store {
             dirty: AtomicBool::new(false),
             ops: Default::default(),
             activity: Default::default(),
-            fetched_base: Default::default(),
+            runtime: Default::default(),
             stopped: Default::default(),
             resolving: Default::default(),
             next_resolve: AtomicU64::new(0),
             rates: Default::default(),
             seen: Default::default(),
-            fallback: Default::default(),
             to_ask: Default::default(),
             upkeep: tokio::sync::Notify::new(),
             retry: Default::default(),
@@ -408,6 +423,11 @@ impl Store {
 
     fn info_path(&self, hex: &str) -> PathBuf {
         self.dirs.data.join("torrents").join(format!("{hex}.info"))
+    }
+
+    /// Is the torrent's info dict on disk (one metadata call, nothing read)? A torn one is.
+    fn has_info(&self, hex: &str) -> bool {
+        std::fs::metadata(self.info_path(hex)).is_ok()
     }
 
     pub fn torrent_dir(&self, hex: &str) -> PathBuf {
@@ -545,13 +565,82 @@ impl Store {
 
     pub fn fetched(&self, h: &ManagedTorrent) -> u64 {
         let base = self
-            .fetched_base
+            .runtime
             .lock()
             .unwrap()
             .get(&h.info_hash())
-            .copied()
-            .unwrap_or(0);
+            .map_or(0, |r| r.fetched_base);
         base + h.live().map_or(0, |l| l.stats_snapshot().fetched_bytes)
+    }
+
+    /// The bytes fetched so far, carried over a pause or a take-out (librqbit starts again at 0).
+    fn set_fetched_base(&self, id: Id20, bytes: u64) {
+        self.runtime
+            .lock()
+            .unwrap()
+            .entry(id)
+            .or_default()
+            .fetched_base = bytes;
+    }
+
+    /// The torrent's `private` flag, from its info dict read in this run.
+    fn note_private(&self, id: Id20, private: bool) {
+        self.runtime.lock().unwrap().entry(id).or_default().private = Some(private);
+    }
+
+    /// Is the torrent private (`private=1`)? Loaded: what its handle says, never the disk.
+    fn private_of(&self, session: &librqbit::Session, id: Id20) -> bool {
+        let loaded = session
+            .get(TorrentIdOrHash::Hash(id))
+            .map(|h| handle_private(&h));
+        self.private_from(loaded, id)
+    }
+
+    /// `private_of`, with what a loaded handle says given (`None`: not loaded). Else what this run
+    /// noted, else its info dict, read once and remembered; unreadable counts as private (no
+    /// fallback) and is not remembered, so a later add that writes it is read.
+    fn private_from(&self, loaded: Option<bool>, id: Id20) -> bool {
+        if let Some(p) = loaded {
+            return p;
+        }
+        if let Some(p) = self
+            .runtime
+            .lock()
+            .unwrap()
+            .get(&id)
+            .and_then(|r| r.private)
+        {
+            return p;
+        }
+        let read = std::fs::read(self.info_path(&hex(id)))
+            .ok()
+            .and_then(|info| info_usable(&info, id));
+        match read {
+            Some(p) => {
+                self.note_private(id, p);
+                p
+            }
+            None => true,
+        }
+    }
+
+    /// Everything this run holds about a torrent beside the index and the session, by how much of
+    /// it is gone. Its data: its restarts' backoff (and its kept files') and its pieces waiting to
+    /// be loaded again. The torrent: also its record (`Runtime`), its stopped holds and its idle
+    /// files' read counts (one being read keeps its count until the read ends).
+    fn forget_runtime(&self, id: Id20, gone: Gone) {
+        let hx = hex(id);
+        self.retry.lock().unwrap().forget(&hx);
+        self.unloaded.lock().unwrap().remove(&hx);
+        if gone == Gone::Data {
+            return;
+        }
+        self.runtime.lock().unwrap().remove(&id);
+        self.stopped.lock().unwrap().retain(|(h, _)| *h != hx);
+        self.activity
+            .lock()
+            .unwrap()
+            .retain(|(h, _), a| *h != id || a.in_use());
     }
 
     /// Kept file on disk, if it is still there.
@@ -591,6 +680,7 @@ async fn register(
         ));
     }
     let h = hex(meta.hash);
+    app.store.note_private(meta.hash, meta.private);
     let ip = app.store.info_path(&h);
     // Written when missing, or when the stored one is torn (a write cut off) or not this torrent's.
     if std::fs::read(&ip).map_or(true, |old| info_usable(&old, meta.hash).is_none()) {
@@ -1006,8 +1096,7 @@ async fn drop_cache_locked(app: &App, hx: &str) -> Result<(), Fail> {
     // librqbit removes these only for a torrent it has loaded; after a session list was set aside
     // one the index has not added again still has them.
     remove_resume_files(&app.store.dirs.cache, &hex(id));
-    app.store.retry.lock().unwrap().forget(hx);
-    app.store.unloaded.lock().unwrap().remove(hx);
+    app.store.forget_runtime(id, Gone::Data);
     if let Some(d) = join_inside(&app.store.dirs.cache, Path::new(hx)) {
         let _ = std::fs::remove_dir_all(d);
     }
@@ -1056,8 +1145,7 @@ pub async fn forget(app: &Arc<App>, hx: &str, kept: Option<KeptAction>) -> Resul
             return match app.session.get(TorrentIdOrHash::Hash(id)) {
                 Some(_) => {
                     drop_from_session(app, id).await;
-                    app.store.retry.lock().unwrap().forget(hx);
-                    app.store.unloaded.lock().unwrap().remove(hx);
+                    app.store.forget_runtime(id, Gone::Torrent);
                     Ok(())
                 }
                 None => Err(Fail::NotFound("unknown torrent".into())),
@@ -1078,11 +1166,7 @@ pub async fn forget(app: &Arc<App>, hx: &str, kept: Option<KeptAction>) -> Resul
         app.store.index.lock().unwrap().torrents.remove(hx);
         let _ = std::fs::remove_file(app.store.info_path(hx));
         let id = Id20::from_str(hx).map_err(fail_internal)?;
-        app.store
-            .activity
-            .lock()
-            .unwrap()
-            .retain(|(h, _), _| *h != id);
+        app.store.forget_runtime(id, Gone::Torrent);
         app.store.mark_dirty();
         app.store.save();
         Ok(())
@@ -1092,8 +1176,12 @@ pub async fn forget(app: &Arc<App>, hx: &str, kept: Option<KeptAction>) -> Resul
 
 /// Bytes of verified data per file of a loaded torrent (empty when not loaded/checking).
 fn progress(app: &App, id: Id20) -> (Vec<u64>, &'static str) {
-    match app.session.get(TorrentIdOrHash::Hash(id)) {
-        Some(h) => (h.stats().file_progress, run_of(&h).name()),
+    progress_of(app.session.get(TorrentIdOrHash::Hash(id)).as_ref())
+}
+
+fn progress_of(h: Option<&Handle>) -> (Vec<u64>, &'static str) {
+    match h {
+        Some(h) => (h.stats().file_progress, run_of(h).name()),
         None => (vec![], "unloaded"),
     }
 }
@@ -1101,7 +1189,11 @@ fn progress(app: &App, id: Id20) -> (Vec<u64>, &'static str) {
 fn torrent_json(app: &App, hx: &str) -> Option<Value> {
     let e = app.store.entry(hx)?;
     let id = Id20::from_str(hx).ok()?;
-    let (fp, state) = progress(app, id);
+    let h = app.session.get(TorrentIdOrHash::Hash(id));
+    let (fp, state) = progress_of(h.as_ref());
+    // What the loaded handle announces to; nothing when it is not loaded.
+    let fallback =
+        h.is_some_and(|h| crate::trackers::fallback_in_use(&handle_trackers(&h), &e.trackers));
     let files: Vec<Value> = e
         .files
         .iter()
@@ -1129,7 +1221,7 @@ fn torrent_json(app: &App, hx: &str) -> Option<Value> {
         "name": e.name,
         "magnet": e.public_magnet(hx),
         "original": e.original_magnet(hx),
-        "fallback": app.store.fallback.lock().unwrap().contains_key(hx),
+        "fallback": fallback,
         "lastUsed": e.last_used,
         "added": e.added,
         "cached": e.cached,
@@ -1298,6 +1390,7 @@ pub async fn tick(app: &App) {
         for id in ids {
             drop_from_session(app, id).await;
             app.store.index.lock().unwrap().torrents.remove(&hex(id));
+            app.store.forget_runtime(id, Gone::Torrent);
         }
         app.store.activity.lock().unwrap().clear();
         return;
@@ -1382,36 +1475,18 @@ pub async fn reconcile(app: &App) -> Recheck {
             // refused tracker is loaded again before it next starts (`reload_refused`); one that
             // lacks a usable tracker, by `tracker_upkeep` (a few at a time) or when next paused.
             // A tracker that was only silent in the start-up pass is no reason at all.
-            let r = reload_of(app, &hx, &h, &e.trackers);
+            let r = reload_of(app, &h, &e.trackers);
             if reload_at_start(r, !run_of(&h).runs()) {
                 logln!("Trackers: {hx} runs with a tracker refused in this run; loading it again");
                 let out = take_out(&app.session, &app.store, id, Resume::Keep).await;
                 taken.insert(hx, out);
-                continue;
-            }
-            // `/state`'s `fallback` for a handle restored with the fallback (a load in this run
-            // records it in `session_trackers`).
-            let given = handle_trackers(&h);
-            let mut map = app.store.fallback.lock().unwrap();
-            if crate::trackers::restored_fallback(&given, &e.trackers) {
-                map.insert(hx.clone(), given);
-            } else {
-                map.remove(&hx);
             }
             continue;
         }
         // In librqbit's session but not in the index (index lost or set aside): rebuild
         // the entry from the verified metadata instead of losing track of the data.
         let info = h.metadata.load().as_ref().map(|m| m.info_bytes.to_vec());
-        let gave = app
-            .store
-            .fallback
-            .lock()
-            .unwrap()
-            .get(&hx)
-            .cloned()
-            .unwrap_or_default();
-        let trackers = checked_trackers(app, &hx, &own_trackers(handle_trackers(&h), &gave))
+        let trackers = checked_trackers(app, &hx, &own_trackers(handle_trackers(&h)))
             .await
             .keep;
         match info {
@@ -1724,6 +1799,171 @@ mod tests {
             "apply goes on only by start_after_reload"
         );
         assert_eq!(apply.matches("reload_refused(").count(), 1);
+    }
+
+    /// S4: what this run holds about a torrent goes with it. Before 0.8.0 the bytes fetched
+    /// earlier stayed (a torrent forgotten and added again showed its old `fromPeers`), and the
+    /// branches for a torrent not in the index and `--no-cache` left some of the rest.
+    #[test]
+    fn forgetting_a_torrent_forgets_everything_this_run_knew() {
+        let d = std::env::temp_dir().join(format!("mote-forget-rt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let store = test_store(&d);
+        let id = Id20::from_str(H).unwrap();
+        let other = Id20::from_str("0000000000000000000000000000000000000001").unwrap();
+        let t0 = std::time::Instant::now();
+        let fill = |store: &Store| {
+            store.note_private(id, true);
+            store.set_fetched_base(id, 7);
+            store.set_fetched_base(other, 3);
+            let mut r = store.retry.lock().unwrap();
+            for k in [H.to_string(), format!("{H}/0"), load_key(H)] {
+                r.record(&k, t0);
+            }
+            drop(r);
+            store.unloaded.lock().unwrap().insert(
+                H.into(),
+                Removed {
+                    hx: H.into(),
+                    resume: None,
+                },
+            );
+            store.stopped.lock().unwrap().insert((H.into(), 0));
+            store.stopped.lock().unwrap().insert((hex(other), 0));
+            store.activity(id, 0);
+        };
+        let retried = |store: &Store| {
+            let r = store.retry.lock().unwrap();
+            [H.to_string(), format!("{H}/0"), load_key(H)]
+                .iter()
+                .any(|k| !r.ready(k, t0))
+        };
+        let record = |store: &Store| store.runtime.lock().unwrap().get(&id).copied();
+
+        fill(&store);
+        store.forget_runtime(id, Gone::Data);
+        assert!(!retried(&store), "its data: the backoffs go");
+        assert!(store.unloaded.lock().unwrap().is_empty());
+        assert_eq!(
+            record(&store),
+            Some(Runtime {
+                private: Some(true),
+                fetched_base: 7
+            }),
+            "the info dict and the entry stay: so does the record"
+        );
+        assert!(store.stopped.lock().unwrap().contains(&(H.into(), 0)));
+
+        fill(&store);
+        store.forget_runtime(id, Gone::Torrent);
+        assert!(!retried(&store));
+        assert!(store.unloaded.lock().unwrap().is_empty());
+        assert_eq!(record(&store), None, "fromPeers starts again at 0");
+        assert!(!store.stopped.lock().unwrap().contains(&(H.into(), 0)));
+        assert!(!store.activity.lock().unwrap().contains_key(&(id, 0)));
+        // another torrent keeps everything
+        assert!(store.runtime.lock().unwrap().contains_key(&other));
+        assert!(store.stopped.lock().unwrap().contains(&(hex(other), 0)));
+
+        // a file still being read keeps its count until the read ends
+        fill(&store);
+        let reading = store.activity(id, 1);
+        reading.readers.fetch_add(1, Ordering::SeqCst);
+        store.forget_runtime(id, Gone::Torrent);
+        assert!(store.activity.lock().unwrap().contains_key(&(id, 1)));
+        assert!(!store.activity.lock().unwrap().contains_key(&(id, 0)));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Whoever adds a field to `Store` decides here whether `forget_runtime` clears it: the
+    /// pattern names every field, so a new one does not compile until it is listed.
+    #[test]
+    fn every_store_field_is_looked_at_on_forget() {
+        let d = std::env::temp_dir().join(format!("mote-fields-{}", std::process::id()));
+        let store = test_store(&d);
+        let Store {
+            // per torrent, cleared by `forget_runtime`
+            runtime: _,
+            retry: _,
+            unloaded: _,
+            stopped: _,
+            activity: _,
+            // the index and its entry: `forget` removes the entry itself
+            index: _,
+            index_path: _,
+            dirty: _,
+            // per tracker URL, not per torrent: stays for the run
+            seen: _,
+            to_ask: _,
+            upkeep: _,
+            // per resolve, ended by its guard
+            resolving: _,
+            next_resolve: _,
+            // per file, swept every tick (`refresh_downloads`)
+            rates: _,
+            // not per torrent
+            dirs: _,
+            persistent: _,
+            limit: _,
+            ops: _,
+        } = &store;
+    }
+
+    /// A loaded torrent's `private` comes from its handle; one not loaded, from what this run
+    /// noted, else from its info dict, read once.
+    #[test]
+    fn a_loaded_torrents_privacy_is_not_read_from_disk() {
+        let d = std::env::temp_dir().join(format!("mote-private-of-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let store = test_store(&d);
+        let id = Id20::from_str(H).unwrap();
+        // no info dict, nothing noted: private (no fallback), and nothing remembered
+        assert!(store.private_from(None, id));
+        assert_eq!(store.runtime.lock().unwrap().get(&id), None);
+        // loaded: the handle says, whatever is on disk or noted
+        assert!(!store.private_from(Some(false), id));
+        store.note_private(id, true);
+        assert!(!store.private_from(Some(false), id));
+        // noted, no info dict: what was noted
+        assert!(store.private_from(None, id));
+        store.note_private(id, false);
+        assert!(!store.private_from(None, id));
+
+        // read once from the info dict, then remembered
+        let public = b"d6:lengthi1e4:name1:x12:piece lengthi16384e6:pieces20:aaaaaaaaaaaaaaaaaaaae";
+        let pid = parse_info(public).unwrap().hash;
+        assert!(store.private_from(None, pid), "nothing on disk yet");
+        std::fs::create_dir_all(store.info_path(&hex(pid)).parent().unwrap()).unwrap();
+        std::fs::write(store.info_path(&hex(pid)), public).unwrap();
+        assert!(!store.private_from(None, pid));
+        std::fs::remove_file(store.info_path(&hex(pid))).unwrap();
+        assert!(!store.private_from(None, pid), "remembered");
+        // another torrent's info dict under this name counts as unreadable
+        let other = Id20::from_str("0000000000000000000000000000000000000001").unwrap();
+        std::fs::write(store.info_path(&hex(other)), public).unwrap();
+        assert!(store.private_from(None, other));
+        assert_eq!(store.runtime.lock().unwrap().get(&other), None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The source scans for the per-torrent record: the disk read for `private` and the fallback
+    /// map are gone.
+    #[test]
+    fn privacy_and_the_fallback_flag_are_read_off_the_handle() {
+        let gone = [
+            concat!("stored_", "private"),
+            concat!(".fallback", ".lock()"),
+        ];
+        for (file, _, code) in sources() {
+            for g in gone {
+                assert!(!code.contains(g), "{g} in {file}");
+            }
+        }
+        let code = store_code();
+        let json = body_of(&code, "fntorrent_json(");
+        assert!(json.contains("fallback_in_use(&handle_trackers(&h),&e.trackers)"));
+        let reload_of = body_of(&code, "pub(super)fnreload_of(");
+        assert!(reload_of.contains("letprivate=handle_private(h);"));
     }
 
     #[test]

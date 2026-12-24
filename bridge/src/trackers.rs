@@ -136,13 +136,18 @@ pub fn fallback_list() -> Vec<String> {
     FALLBACK.iter().map(|s| s.to_string()).collect()
 }
 
-/// Is this one of the fallback trackers, of this run or an earlier one (compared as parsed URLs)?
-pub fn is_fallback(t: &str) -> bool {
-    let n = norm(t);
+/// `FALLBACK` and `FALLBACK_SKIPPED` as parsed URLs, made once: `/state` asks per torrent.
+static PUBLIC_EVER: std::sync::LazyLock<HashSet<String>> = std::sync::LazyLock::new(|| {
     FALLBACK
         .iter()
         .chain(&FALLBACK_SKIPPED)
-        .any(|f| norm(f) == n)
+        .map(|f| norm(f))
+        .collect()
+});
+
+/// Is this one of the fallback trackers, of this run or an earlier one (compared as parsed URLs)?
+pub fn is_fallback(t: &str) -> bool {
+    PUBLIC_EVER.contains(&norm(t))
 }
 
 /// A tracker URL in the form librqbit reports it (a parsed URL), or as given if it does not parse.
@@ -152,10 +157,10 @@ fn norm(s: &str) -> String {
         .unwrap_or_else(|_| s.to_string())
 }
 
-/// Was a handle restored from librqbit's `.session` loaded with the fallback? Yes when it has
-/// trackers and every one is a fallback tracker the torrent does not store as its own. Then it
-/// gets what it was given as its fallback (`/state`'s `fallback`), as a load in this run would.
-pub fn restored_fallback(handle: &[String], stored: &[String]) -> bool {
+/// Does a loaded handle announce to the fallback (`/state`'s `fallback`)? Yes when it has
+/// trackers and every one is a fallback tracker, of this run or an earlier one (librqbit's
+/// `.session` keeps what a handle was given), that the torrent does not store as its own.
+pub fn fallback_in_use(handle: &[String], stored: &[String]) -> bool {
     let own: HashSet<String> = stored.iter().map(|t| norm(t)).collect();
     !handle.is_empty()
         && handle
@@ -577,6 +582,35 @@ mod tests {
         assert!(!is_fallback("udp://tracker.example.org:1337/announce"));
     }
 
+    /// `is_fallback` asks a set made once; before, it parsed the 11 URLs on every call.
+    #[test]
+    fn the_public_set_answers_as_the_per_call_parse_did() {
+        let per_call = |t: &str| {
+            let n = norm(t);
+            FALLBACK
+                .iter()
+                .chain(&FALLBACK_SKIPPED)
+                .any(|f| norm(f) == n)
+        };
+        let others = [
+            "UDP://tracker.opentrackr.org:1337/announce",
+            "udp://TRACKER.OPENTRACKR.ORG:1337/announce",
+            "udp://tracker.opentrackr.org:1337/announce/",
+            "udp://tracker.opentrackr.org:1338/announce",
+            "http://tracker.opentrackr.org:1337/announce",
+            "udp://tracker.opentrackr.org:1337",
+            "udp://tracker.example.org:1337/announce",
+            "tracker.opentrackr.org:1337",
+            "not a url",
+            "",
+        ];
+        assert_eq!(PUBLIC_EVER.len(), FALLBACK.len() + FALLBACK_SKIPPED.len());
+        for t in FALLBACK.iter().chain(&FALLBACK_SKIPPED).chain(&others) {
+            assert_eq!(is_fallback(t), per_call(t), "{t}");
+        }
+        assert!(is_fallback(others[0]), "a scheme spelt otherwise");
+    }
+
     fn st(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
     }
@@ -584,35 +618,35 @@ mod tests {
     #[test]
     fn a_restored_handle_with_only_fallback_trackers_was_given_the_fallback() {
         let fb = fallback_list();
-        assert!(restored_fallback(&fb, &[]));
+        assert!(fallback_in_use(&fb, &[]));
         // an earlier run's longer list, the skipped ones included
         let old: Vec<String> = fb
             .iter()
             .cloned()
             .chain(FALLBACK_SKIPPED.iter().map(|s| s.to_string()))
             .collect();
-        assert!(restored_fallback(
+        assert!(fallback_in_use(
             &old,
             &st(&["http://192.168.1.2:80/announce"])
         ));
         // one of them alone
-        assert!(restored_fallback(
+        assert!(fallback_in_use(
             &st(&["udp://explodie.org:6969/announce"]),
             &[]
         ));
         // its own trackers, or one of them spelt like a fallback one: not the fallback
         let own = st(&["udp://tracker.example.org:1337/announce"]);
-        assert!(!restored_fallback(&own, &own));
-        assert!(!restored_fallback(&[fb[0].clone()], &[fb[0].clone()]));
+        assert!(!fallback_in_use(&own, &own));
+        assert!(!fallback_in_use(&[fb[0].clone()], &[fb[0].clone()]));
         let mixed: Vec<String> = own.iter().chain(&fb).cloned().collect();
-        assert!(!restored_fallback(&mixed, &own));
-        assert!(!restored_fallback(&[], &[]));
+        assert!(!fallback_in_use(&mixed, &own));
+        assert!(!fallback_in_use(&[], &[]));
     }
 
     /// `/state`'s `fallback` was "a load in this run was planned with the fallback"
-    /// (`Seen::session(..).1`, kept in a map); it becomes "the handle holds only public-list
-    /// trackers that are not its own", asked of the handle a load got (`given`). The two agree on
-    /// every row but the last.
+    /// (`Seen::session(..).1`, kept in a map until 0.8.0); it is "the handle holds only public-list
+    /// trackers that are not its own" (`fallback_in_use`), asked of the handle a load got
+    /// (`given`). The two agree on every row but the last.
     #[test]
     fn the_fallback_flag_as_before() {
         let fbs: Vec<&str> = FALLBACK.to_vec();
@@ -622,7 +656,7 @@ mod tests {
             .chain(FALLBACK_SKIPPED.iter().map(|s| s.to_string()))
             .collect();
         // (what this run knows, stored, private, what the handle holds: None = what a load gives)
-        let rows: Vec<(&str, Seen, Vec<String>, bool, Option<Vec<String>>)> = vec![
+        let rows = vec![
             (
                 "none stored",
                 seen_with(&fbs, &[], &[]),
@@ -662,7 +696,7 @@ mod tests {
         for (name, seen, stored, private, held) in rows {
             let (given, planned) = seen.session(&stored, private);
             let held = held.unwrap_or(given);
-            assert_eq!(restored_fallback(&held, &stored), planned, "{name}");
+            assert_eq!(fallback_in_use(&held, &stored), planned, "{name}");
         }
         // On purpose: a stored tracker that is another spelling of a public one is the torrent's
         // own. The load was planned with the fallback (its own spelling was never checked), but
@@ -672,7 +706,7 @@ mod tests {
         let seen = seen_with(&fbs, &[], &[]);
         let (given, planned) = seen.session(&st(&[spelt]), false);
         assert!(planned);
-        assert!(!restored_fallback(&given, &st(&[spelt])));
+        assert!(!fallback_in_use(&given, &st(&[spelt])));
     }
 
     fn seen_with(usable: &[&str], silent: &[&str], refused: &[&str]) -> Seen {
