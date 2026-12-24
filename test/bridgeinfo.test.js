@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { noSettings, fmtDec, overLan, fmtUptime, summary, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, pillTitle, installLine, updateModel, updateConfirm, quitPlan, LIMITS, GB, stillQuit, trackerListNote } from '../js/bridgeinfo.js'
+import { noSettings, fmtDec, overLan, fmtUptime, summary, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, pillTitle, installLine, updateModel, updateConfirm, quitPlan, LIMITS, GB, stillQuit, trackerListNote, incomingNote, DEFAULT_PEER_PORT } from '../js/bridgeinfo.js'
 
 const info = (o = {}) => ({
   version: '0.5.0', os: 'windows', arch: 'x86_64', uptime: 8040, port: 50123,
@@ -154,6 +154,47 @@ describe('settingsModel', () => {
     for (const i of [{}, null, { trackerList: null }, { trackerList: 'on' }]) expect(trackerListNote(i)).toBe('')
     expect(n({ age: 600, onList: 3 })).not.toMatch(/in use/)
   })
+  it('incoming connections (0.8.0): a switch and its port after the peer limit, both at restart, saying what they open', () => {
+    const s = { ...info().settings, incoming: false, peerPort: null }
+    const atStart = [...info().atStart, 'incoming', 'peerPort']
+    const fields = o => Object.fromEntries(settingsModel(info({ settings: s, running: s, atStart, ...o })).flatMap(g => g.fields).map(x => [x.key, x]))
+    const net = settingsModel(info({ settings: s, atStart })).find(g => g.id === 'network').fields.map(f => f.key)
+    expect(net).toEqual(['dht', 'localDiscovery', 'upload', 'peerLimit', 'incoming', 'peerPort', 'lan'])
+    const f = fields()
+    expect([f.incoming.label, f.incoming.kind, f.incoming.input, f.incoming.restart, f.incoming.note]).toEqual(['incoming connections', 'toggle', false, true, 'applies at restart'])
+    expect(f.incoming.help).toBe('On: this computer accepts BitTorrent connections from the internet on the port below, so peers that cannot be reached can reach it. It helps only if that port is forwarded to this computer by the router or a VPN. Anyone who connects and names a torrent that is running learns this computer has it. Windows may ask once to allow it.')
+    expect([f.peerPort.label, f.peerPort.kind, f.peerPort.empty, f.peerPort.input, f.peerPort.restart, f.peerPort.note]).toEqual(['incoming port', 'count', 'default (6684)', '', true, 'applies at restart'])
+    expect(f.peerPort.help).toBe('The TCP port your router or VPN forwards to this computer.')
+    expect(fields({ settings: { ...s, peerPort: 50000 } }).peerPort.input).toBe('50000')
+    // the local discovery words no longer claim an announce it does not make while nothing listens
+    expect(f.localDiscovery.help).toBe('Finds peers on this network. With incoming connections on, it also announces your running torrents to it.')
+    expect(f.localDiscovery.help).not.toMatch(/^Announces/)
+    // how it stands this run, on the switch: while it is not pending
+    const on = { ...s, incoming: true }
+    const g = fields({ settings: on, running: on, incoming: { on: true, port: 6684, listening: true, peers: 2, reached: true } })
+    expect([g.incoming.note, g.peerPort.note]).toEqual(['listening on port 6684 · 2 peers connected in', 'applies at restart'])
+    const p = fields({ settings: { ...on, incoming: false }, running: on, pending: ['incoming'], incoming: { on: true, port: 6684, listening: true, peers: 2, reached: true } })
+    expect(p.incoming.note).toBe('applies when the bridge restarts')
+    // a bridge before 0.8.0: neither drawn
+    const old = settingsModel(info()).flatMap(x => x.fields).map(x => x.key)
+    expect(old.includes('incoming') || old.includes('peerPort')).toBe(false)
+  })
+  it('incomingNote: each state in words, from numbers and booleans only', () => {
+    const n = (o, running) => incomingNote({ running, incoming: { on: true, port: 6684, listening: true, peers: 0, reached: false, ...o } })
+    expect(n({ peers: 3 })).toBe('listening on port 6684 · 3 peers connected in')
+    expect(n({ peers: 1, port: 50000 })).toBe('listening on port 50000 · 1 peer connected in')
+    expect(n()).toBe('listening on port 6684 · no peer has connected in yet; the port may not be reachable')
+    expect(n({ reached: true })).toBe('listening on port 6684 · none connected in now')
+    for (const peers of [-1, 1.5, '3', null, undefined]) expect(n({ peers })).toBe('listening on port 6684 · no peer has connected in yet; the port may not be reachable')
+    expect(n({ reached: 'yes' })).toBe('listening on port 6684 · no peer has connected in yet; the port may not be reachable')
+    // could not listen: the port it asked for (no port from the listener)
+    expect(n({ listening: false, port: null })).toBe('could not listen on port 6684; outbound only until the bridge restarts')
+    expect(n({ listening: false, port: null }, { peerPort: 50000 })).toBe('could not listen on port 50000; outbound only until the bridge restarts')
+    expect(n({ listening: false, port: null }, { peerPort: '50000' })).toBe('could not listen on port 6684; outbound only until the bridge restarts')
+    // off, and an older bridge without the object: nothing
+    expect(n({ on: false })).toBe('')
+    for (const i of [{}, null, undefined, { incoming: null }, { incoming: true }, { incoming: 'on' }]) expect(incomingNote(i)).toBe('')
+  })
   it('none without settings (--no-cache, or an older bridge)', () => {
     expect(settingsModel(info({ settings: null }))).toBe(null)
     expect(settingsModel(null)).toBe(null)
@@ -168,6 +209,11 @@ describe('parseField', () => {
     expect(parseField('cacheLimit', ' 0,5 ')).toEqual({ value: 0.5 * GB })
     expect(parseField('downLimit', '1.5')).toEqual({ value: 1_500_000 })
     expect(parseField('peerLimit', '80')).toEqual({ value: 80 })
+    expect(parseField('peerPort', '50000')).toEqual({ value: 50000 })
+    expect(parseField('peerPort', '1024')).toEqual({ value: 1024 })
+    expect(parseField('peerPort', '65535')).toEqual({ value: 65535 })
+    expect(parseField('peerPort', '')).toEqual({ value: null })
+    expect(parseField('incoming', true)).toEqual({ value: true })
     expect(parseField('dht', false)).toEqual({ value: false })
     expect(parseField('upLimit', '')).toEqual({ value: null })
     expect(parseField('cacheLimit', null)).toEqual({ value: null })
@@ -179,6 +225,11 @@ describe('parseField', () => {
     expect(parseField('peerLimit', '4')).toEqual({ error: 'at least 5' })
     expect(parseField('peerLimit', '501')).toEqual({ error: 'at most 500' })
     expect(parseField('peerLimit', '5.5')).toEqual({ error: 'a whole number' })
+    expect(parseField('peerPort', '0')).toEqual({ error: 'at least 1024' })
+    expect(parseField('peerPort', '1023')).toEqual({ error: 'at least 1024' })
+    expect(parseField('peerPort', '65536')).toEqual({ error: 'at most 65535' })
+    expect(parseField('peerPort', '6684.5')).toEqual({ error: 'a whole number' })
+    expect(parseField('incoming', 'on')).toEqual({ error: 'on or off' })
     expect(parseField('cacheLimit', '1e3')).toEqual({ error: 'a number, or leave it empty' })
     expect(parseField('cacheLimit', '-1')).toEqual({ error: 'a number, or leave it empty' })
     expect(parseField('cacheLimit', '2000000')).toEqual({ error: 'at most 1125899.91 GB' })
@@ -186,7 +237,8 @@ describe('parseField', () => {
     expect(parseField('cacheDir', 'C:\\')).toEqual({ error: 'unknown setting' })
   })
   it('bounds match the bridge (bridge/src/settings.rs)', () => {
-    expect(LIMITS).toEqual({ cacheLimit: { min: 500000000, max: 2 ** 50 }, downLimit: { min: 16384, max: 1e9 }, upLimit: { min: 16384, max: 1e9 }, peerLimit: { min: 5, max: 500 } })
+    expect(LIMITS).toEqual({ cacheLimit: { min: 500000000, max: 2 ** 50 }, downLimit: { min: 16384, max: 1e9 }, upLimit: { min: 16384, max: 1e9 }, peerLimit: { min: 5, max: 500 }, peerPort: { min: 1024, max: 65535 } })
+    expect(DEFAULT_PEER_PORT).toBe(6684)
   })
 })
 
@@ -203,6 +255,20 @@ describe('restartPlan', () => {
     expect([r.cutOff, /loses the bridge/.test(r.warning), /own computer/.test(r.effect)]).toEqual([true, true, true])
     expect(restartPlan(off).cutOff).toBe(false)
     expect(restartPlan(info({ pending: ['dht'] }), { remote: true }).cutOff).toBe(false)
+  })
+  it('warns when incoming connections turn on, or move to another port, naming the port', () => {
+    const s = { ...info().settings, incoming: true, peerPort: null }
+    const want = 'Incoming connections will be on: this computer will accept connections from the internet on port 6684.'
+    expect(restartPlan(info({ pending: ['incoming'], settings: s })).warning).toBe(want)
+    expect(restartPlan(info({ pending: ['peerPort'], settings: { ...s, peerPort: 50000 } })).warning).toBe('Incoming connections will be on: this computer will accept connections from the internet on port 50000.')
+    expect(restartPlan(info({ pending: ['incoming'], settings: s })).changes).toBe('It starts again with: incoming connections.')
+    // turned off, or a port set while off, or not pending: no warning
+    expect(restartPlan(info({ pending: ['incoming'], settings: { ...s, incoming: false } })).warning).toBe(null)
+    expect(restartPlan(info({ pending: ['peerPort'], settings: { ...s, incoming: false, peerPort: 50000 } })).warning).toBe(null)
+    expect(restartPlan(info({ pending: ['dht'], settings: s })).warning).toBe(null)
+    // with LAN mode turning on too: both said
+    const both = restartPlan(info({ pending: ['lan', 'incoming'], settings: { ...s, lan: true } }))
+    expect(both.warning).toBe('LAN mode will be on: any device on this network that has the bridge’s link can use it. ' + want)
   })
   it('no warning when LAN mode turns off, or nothing waits', () => {
     expect(restartPlan(info({ pending: ['lan'], settings: { ...info().settings, lan: false } })).warning).toBe(null)

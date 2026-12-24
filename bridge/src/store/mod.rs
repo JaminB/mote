@@ -1584,6 +1584,10 @@ pub async fn housekeeping(app: Arc<App>) {
         // Outside `ops`: counters only. Timed by the monotonic clock: a wall clock set back would
         // hold a line owed in 15 s for as long.
         let p = crate::peers::sample(&app.session);
+        if p.incoming > 0 {
+            app.incoming_reached
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         let secs = app.clock.elapsed().as_secs();
         if let Some(l) = crate::peers::peers_line(&mut peers, &p, secs) {
             crate::log::line(crate::log::Level::Info, &l);
@@ -1988,6 +1992,52 @@ mod tests {
     /// of `src/store/` come as one, named `store`: a scan of it covers every file of the module.
     fn sources() -> Vec<(String, String, String)> {
         sources_in(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"))
+    }
+
+    /// Incoming connections (0.8.0): librqbit's listener is made in one place, `listen_opts`, TCP
+    /// only, without UPnP or uTP, and reaches the session only through `session_options`.
+    #[test]
+    fn the_listener_is_made_only_by_listen_opts() {
+        let all = sources();
+        let mut made = 0;
+        for (name, _, code) in &all {
+            made += code.matches("ListenerOptions{").count();
+            for bad in [
+                "UtpOnly",
+                "TcpAndUtp",
+                "enable_upnp_port_forwarding:true",
+                "utp_opts:Some",
+                ".listen=",
+                "listen:Some(",
+                "ListenerOptions::default",
+                "..Default::default()}),listen",
+            ] {
+                assert!(!code.contains(bad), "{bad} in {name}");
+            }
+        }
+        assert_eq!(made, 1, "one ListenerOptions, in listen_opts");
+        let main = &all.iter().find(|(n, ..)| n == "main.rs").unwrap().2;
+        let opts = body_of(main, "fnlisten_opts(");
+        for want in [
+            "if!s.incoming{returnNone;}",
+            "ListenerOptions{mode:ListenerMode::TcpOnly,",
+            "enable_upnp_port_forwarding:false,",
+            "utp_opts:None,",
+            "max_pending_incoming_handshake_checks:INCOMING_PENDING,",
+        ] {
+            assert!(opts.contains(want), "{want} in {opts}");
+        }
+        // the session's listener is the one given, and only run() makes one, on every interface
+        assert!(body_of(main, "fnsession_options(").contains("listen,"));
+        assert_eq!(
+            main.matches("listen_opts(").count(),
+            2,
+            "defined, called once"
+        );
+        assert!(main.contains("listen_opts(&s,IpAddr::V6(Ipv6Addr::UNSPECIFIED))"));
+        // the bridge's session is started in one place (test_support.rs starts its own)
+        assert_eq!(main.matches("Session::new_with_opts(").count(), 1);
+        assert!(body_of(main, "asyncfnstart_session(").contains("Session::new_with_opts("));
     }
 
     /// `sources`, of the source directory `src`.

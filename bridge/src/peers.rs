@@ -13,7 +13,8 @@ pub const EVERY: u64 = 300;
 pub const MIN_GAP: u64 = 60;
 
 /// One reading: gauges summed over the running torrents, connects counted by the session since it
-/// started (TCP: the bridge has no proxy and no listener, so no uTP).
+/// started (TCP: the bridge has no proxy and opens no uTP socket; with incoming connections on it
+/// listens on TCP only).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PeersSample {
     pub running: u64,
@@ -26,6 +27,8 @@ pub struct PeersSample {
     pub v4_made: u64,
     pub v6_tried: u64,
     pub v6_made: u64,
+    /// Live peers that connected in (`incoming_connections`), while the session listens; 0 otherwise.
+    pub incoming: u64,
 }
 
 impl PeersSample {
@@ -102,6 +105,8 @@ pub struct PeerCounts {
     pub queued: u32,
     pub dead: u32,
     pub seen: u32,
+    /// Live peers that connected in.
+    pub incoming: u32,
 }
 
 /// TCP connects (tried, made) by address family, since librqbit's session started.
@@ -128,24 +133,38 @@ pub fn tally(
         p.queued += u64::from(s.queued);
         p.dead += u64::from(s.dead);
         p.seen += u64::from(s.seen);
+        p.incoming += u64::from(s.incoming);
     }
     (p.v4_tried, p.v4_made) = c.v4;
     (p.v6_tried, p.v6_made) = c.v6;
     p
 }
 
-/// Read the counters (`tally`). Atomic loads and librqbit's short locks; nothing waits.
+/// Read the counters (`tally`). Atomic loads and librqbit's short locks; nothing waits. Peers that
+/// connected in are counted only while the session listens (librqbit keeps no total of them: each
+/// live peer's own counter is read, its address dropped at once).
 pub fn sample(session: &Session) -> PeersSample {
+    let listening = session.listen_addr().is_some();
     let torrents: Vec<(Run, Option<PeerCounts>)> = session.with_torrents(|it| {
         it.map(|(_, h)| {
             let counts = h.live().map(|l| {
                 let s = l.stats_snapshot().peer_stats;
+                let incoming = if listening {
+                    let live = l.per_peer_stats_snapshot(Default::default());
+                    live.peers
+                        .values()
+                        .filter(|p| p.counters.incoming_connections > 0)
+                        .count() as u32
+                } else {
+                    0
+                };
                 PeerCounts {
                     live: s.live,
                     connecting: s.connecting,
                     queued: s.queued,
                     dead: s.dead,
                     seen: s.seen,
+                    incoming,
                 }
             });
             (run_of(h), counts)
@@ -178,6 +197,7 @@ mod tests {
             v4_made: tried / 10,
             v6_tried: 0,
             v6_made: 0,
+            incoming: 0,
         }
     }
 
@@ -189,6 +209,7 @@ mod tests {
             queued: 100 * n,
             dead: 1000 * n,
             seen: 10_000 * n,
+            incoming: n / 2,
         };
         let p = tally(
             [
@@ -217,6 +238,7 @@ mod tests {
                 v4_made: 190,
                 v6_tried: 310,
                 v6_made: 11,
+                incoming: 2,
             }
         );
         assert_eq!((p.tried(), p.made()), (2210, 201));
@@ -331,6 +353,7 @@ mod tests {
             v4_made: 190,
             v6_tried: 310,
             v6_made: 11,
+            incoming: 3,
         };
         let t = peers_line(&mut l, &s, 15).unwrap();
         assert_eq!(

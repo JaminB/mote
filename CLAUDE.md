@@ -162,8 +162,13 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    The same `cfg(test)` scope is the only way they reach loopback. Torrent file names are hostile:
    they go through `paths::torrent_names_ok` before librqbit creates anything, and kept-file names through
    `paths::sanitize_component` + `join_inside` (tests in `paths.rs`). Kept files are never evicted, and
-   deleting one is always a separate, explicit request. librqbit stays outbound-only (`listen: None`)
-   and a torrent runs only while it has something to fetch: a file being watched (a viewing lease, or for
+   deleting one is always a separate, explicit request. librqbit is outbound-only (`listen: None`) unless the
+   owner turns incoming connections on (setting `incoming`, off by default, applied at start, `listen_opts` in
+   `main.rs`): then librqbit listens for BitTorrent peers on every interface on one TCP port (`peerPort`, 1024 to
+   65535, default 6684, never the API's or the share listener's port), announces that port to trackers, the DHT
+   and local discovery, and answers only a handshake that names a torrent that is running. No uTP, no UPnP or
+   NAT-PMP, no second port. A port that cannot be bound leaves that run outbound-only: never a failed start,
+   never a set-aside session list. Never on by default, never from a start flag or a link. A torrent runs only while it has something to fetch: a file being watched (a viewing lease, or for
    pages without one, open readers and a 30 s grace), a `warm`/`keep` file, an open peek read of a missing
    part, 30 s after the page opened it, or, last in line, a pre-roll (0.8.0, `store/preroll.rs`: a lease's
    `next`, the file a page showing a title would play, of a torrent already loaded: never while stream first
@@ -182,7 +187,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    contract is `bridge/API.md`; change it with the code.
 9. **Every change to the bridge's access rules (`host_allowed`, `origin_allowed`, the token
    check, the ticket route's `stream_host_ok` / `peer_ok` / ticket lookup, the fetch rules in `netguard.rs`,
-   the SSDP `accept` / `description_ok`, `local_or_on_link`, the plugin zip `validate`, the settings `patch` / `parse_file` and `parse_resume` in `settings.rs`, the guard's `Gate::check` in `api.rs`, `viewers::parse`,
+   the SSDP `accept` / `description_ok`, `local_or_on_link`, the plugin zip `validate`, the settings `patch` / `parse_file` / `port_clash` / `save_clash` and `parse_resume` in `settings.rs`, the incoming listener's `listen_opts` / `port_free` in `main.rs`, the guard's `Gate::check` in `api.rs`, `viewers::parse`,
    `pairing::parse`, `update::verify` / `parse_manifest` / `unpack` / `can`, `install::decide`, `downloads::wanted` / `next_hold` /
    `background_blocked` / `preroll_allowed`, `viewers::pick_prerolls`, the share listener's
    `guest_request_ok` / `guest_host_ok` / `guest_peer_ok` / `v4_cgnat` / `Shares::check` / `listing` /
@@ -425,7 +430,7 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
   `Viewers` / `parse` / `file_active` / `pick_prerolls` in `viewers.rs`, `may_preroll` / `preroll_at` / `preroll_window` / `preroll_fits` / `evict_pinned` in `cache.rs`, `Gate::check` in `api.rs`, `wanted` / `next_hold` / `Pressure` / `row` / `snapshot` / `preroll_allowed` in `downloads.rs`, `decide` / `target` / `run_value` / `plist` /
   `desktop_entry` / `swap_with` in `install.rs`, `verify` / `parse_manifest` / `unpack` in `update.rs`, `parse` in `pairing.rs`, `format_line` / `rotate_needed` /
   `redact` / `Limiter` / `panic_text` / `Tap` in `log.rs`, `take` / `Guarded` in `streams.rs`, `session_options` / `set_aside_plan` /
-  `start_with` / `peer_limit` / `peer_opts` / `files_line` in `main.rs`, `peers_line` / `tally` in `peers.rs`, `decide` / `step` / `hole_at` / `first_queued` / `spans` / `file_order` / `oldest` / `watched` / `kickable` / `selected` / `reselect` / `line` in `stuck.rs`, `Run` in `store/session.rs`,
+  `start_with` / `peer_limit` / `peer_opts` / `files_line` / `listen_opts` / `port_free` / `listener_files` / `incoming_warn` in `main.rs`, `port_clash` / `save_clash` in `settings.rs`, `incoming_json` in `api.rs`, `peers_line` / `tally` in `peers.rs`, `decide` / `step` / `hole_at` / `first_queued` / `spans` / `file_order` / `oldest` / `watched` / `kickable` / `selected` / `reselect` / `line` in `stuck.rs`, `Run` in `store/session.rs`,
   `view` / `Held::need` / `action` / `batches` / `with_fallback` / `Seen::ask_first` / `public_in_use` / `Public::with_fetched` in `trackers.rs`,
   `parse_list` / `entry_ok` / `etag_ok` / `File` (`parse_file`, `after`, `active`, `public`) / `next_fetch` / `info` in `tracklist.rs`) and unit-test those. Take a torrent out of the session with its data
   kept only through `take_out` (never `session.delete(_, false)`). Print with `logln!` / `elogln!`, never
@@ -1141,6 +1146,20 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   torrent, and the switch, which drops the list's entries at once (a torrent already loaded keeps them until it is next
   loaded). A URL dropped from the 500 and still held by a restored handle would be
   stored as a torrent's own on an index rebuilt from that handle (a public tracker URL, so nothing private leaks).
+* Incoming connections (0.8.0, setting `incoming`, off by default, `peerPort` 6684, both at start; `listen_opts`,
+  `port_free`, `port_clash` / `save_clash`, the fallback in `start_with`): unit-tested (the settings, the listener
+  options, the clash, the probe against a port held on 127.0.0.1, the fallback order, the open-file reserve, `/bridge`'s
+  `incoming` and the page's words; a source scan pins that only `listen_opts` makes the listener, TCP only, no UPnP)
+  and, on Linux in CI, a real session bound to 127.0.0.1 (an unknown info-hash gets no answer; a held port starts
+  outbound only with the session list kept). Never run on a real network: no peer has ever connected in, a router or
+  VPN forwarded port was never tried, and the Windows firewall prompt was not seen (a refused prompt leaves `listening`
+  true and the port dead; the bridge cannot tell). Windows' `SO_REUSEADDR` bind semantics (why the probe exists) are
+  from memory, not run. TCP only: librqbit's uTP socket stops for good on Windows after one ICMP port unreachable
+  (librqbit-utp 0.7.0 `socket.rs:369`), so it is not opened. A host that knows a running torrent's hash can hold its
+  free peer slots (librqbit has no per-address limit). A VPN that forwards to a different local port is not supported.
+  A machine with IPv6 turned off may fail the `[::]` bind; that run is then outbound only. Our extended handshake
+  carries no listen port, so peers cannot pass this address on through PEX; it is found through trackers, the DHT and
+  local discovery only. `peers` counts live peers whose own counter says they connected in, read only while listening.
 * The bridge's log (`log.rs`, 0.8.0): `format_line`, rotation in a temp dir, `redact`, the repeat limiter, the panic
   line and the tracing subscriber (under `with_default`) are unit-tested. Never run: a real bridge writing it, a login
   start, a real panic in a release build (abort) and librqbit's own warnings reaching it. The panic line goes through the
@@ -1243,9 +1262,10 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   after 0.8.0 keeps a restored torrent's public trackers (librqbit's session holds them, and it sees no reason to
   reload) until that torrent is next loaded again, and an index it rebuilds from such a handle would store the 0.8.0
   list's new entries (`PUBLIC_MORE`) and the fetched list's (`trackers.json`) as the torrent's own, since it does not know
-  them as public. `settings.json` holds `trackerList` only once it was turned off (on, the default, is not written), and a
-  0.7.x bridge, which does not know it, then sets the whole file aside and starts with the defaults (as a 0.5 bridge does
-  with `autostart`).
+  them as public. `settings.json` holds `trackerList` only once it was turned off (on, the default, is not written),
+  `incoming` only once it was turned on and `peerPort` only once it was set, and a 0.7.x bridge, which knows none of
+  them, then sets the whole file aside and starts with the defaults (as a 0.5 bridge does with `autostart`); incoming
+  connections are then simply off.
 * Start at login is one entry per user, but the setting is saved per data directory: two installed bridges
   with different `--data-dir`s can each turn it on or off, and the last one started wins. An entry the
   desktop switched off (Linux `Hidden=true`) is written again at the next start while the setting is on.
@@ -1269,7 +1289,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   20 s; otherwise it opens it again (`reopenWhy`, 3 times a file). An events stream that the browser closed for good is
   opened again (1 s doubling to 30 s). The theater's reopen and the events reopen are browser-bound and were never run.
   The words: through the bridge the peers step says "still looking" after 25 s and warns at 60 s (`noPeersAfter`;
-  in-page WebRTC still at 25 s), and names tcp and dht only (librqbit has no listener, so no uTP). A video that fails
+  in-page WebRTC still at 25 s), and names tcp and dht only (librqbit opens no uTP socket; with incoming
+  connections on it listens on TCP only). A video that fails
   before it played says the bridge's reason (`playError`: the torrent's `err` from events, or a 1-byte read's answer;
   a full disk in plain words) and blames the format only when the bridge served bytes. Unit-tested only; never seen
   in a browser against a real bridge. A torrent in librqbit's error state is never started by librqbit's own restart

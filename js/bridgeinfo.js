@@ -9,9 +9,11 @@ export const LIMITS = {
   cacheLimit: { min: 500_000_000, max: 2 ** 50 },
   downLimit: { min: 16 * 1024, max: 1e9 },
   upLimit: { min: 16 * 1024, max: 1e9 },
-  peerLimit: { min: 5, max: 500 }
+  peerLimit: { min: 5, max: 500 },
+  peerPort: { min: 1024, max: 65535 }
 }
 export const DEFAULT_CACHE = 20 * GB
+export const DEFAULT_PEER_PORT = 6684
 
 /**
  * Sizes in decimal units (1 GB = 10^9 bytes) on this page only: the settings are typed in GB and
@@ -80,7 +82,7 @@ const rateWords = n => `${+(n / MB).toFixed(2)} MB/s`
 const GROUPS = [
   { id: 'storage', label: 'storage', fields: ['cacheLimit'] },
   { id: 'speed', label: 'speed', fields: ['downLimit', 'upLimit'] },
-  { id: 'network', label: 'network', fields: ['dht', 'trackerList', 'localDiscovery', 'upload', 'peerLimit', 'lan'] },
+  { id: 'network', label: 'network', fields: ['dht', 'trackerList', 'localDiscovery', 'upload', 'peerLimit', 'incoming', 'peerPort', 'lan'] },
   { id: 'plugins', label: 'plugins', fields: ['fetch', 'discover'] },
   { id: 'startup', label: 'startup', fields: ['autostart'] }
 ]
@@ -90,9 +92,11 @@ const FIELDS = {
   upLimit: { label: 'upload', kind: 'rate', unit: 'MB/s', empty: 'no limit', help: 'Peers send faster to those who send back.' },
   dht: { label: 'dht', kind: 'toggle', help: 'Finds peers without trackers. Most torrents need it.' },
   trackerList: { label: 'public tracker list', kind: 'toggle', help: 'Once a day the bridge fetches a list of public trackers from raw.githubusercontent.com (GitHub), which sees this computer’s address, so torrents find more peers. The trackers on it, chosen by the list’s maintainers, then get this computer’s address and the info-hashes of torrents that are not private, as any tracker does. Never for private torrents. Off: only the trackers built into the bridge.' },
-  localDiscovery: { label: 'local peer discovery', kind: 'toggle', help: 'Announces your torrents on this network, so nearby peers can find them.' },
+  localDiscovery: { label: 'local peer discovery', kind: 'toggle', help: 'Finds peers on this network. With incoming connections on, it also announces your running torrents to it.' },
   upload: { label: 'send to peers', kind: 'toggle', help: 'While a torrent is fetching, never after it is done. Off: fetch only; some peers then send slower.' },
   peerLimit: { label: 'peers per torrent', kind: 'count', unit: '', empty: 'default (250)', help: 'More finds sources faster; each peer is one connection.' },
+  incoming: { label: 'incoming connections', kind: 'toggle', help: 'On: this computer accepts BitTorrent connections from the internet on the port below, so peers that cannot be reached can reach it. It helps only if that port is forwarded to this computer by the router or a VPN. Anyone who connects and names a torrent that is running learns this computer has it. Windows may ask once to allow it.' },
+  peerPort: { label: 'incoming port', kind: 'count', unit: '', empty: `default (${DEFAULT_PEER_PORT})`, help: 'The TCP port your router or VPN forwards to this computer.' },
   lan: { label: 'lan mode', kind: 'toggle', help: 'Lets phones and other devices on this network use the bridge with its link. Anyone on the network who has the link can drive it.' },
   fetch: { label: 'plugin requests', kind: 'toggle', help: 'Plugins may reach the sites they declared through the bridge (needed for most search plugins).' },
   discover: { label: 'find devices', kind: 'toggle', help: 'Finds other bridges on this network. Plugins may look for TVs and speakers on it.' },
@@ -126,7 +130,7 @@ export function settingsModel (info) {
         restart: atStart.has(key),
         pending: pending.has(key),
         locked: locked.has(key),
-        note: locked.has(key) ? LOCKED[key] : pending.has(key) ? 'applies when the bridge restarts' : atStart.has(key) ? 'applies at restart' : key === 'trackerList' ? trackerListNote(info) : ''
+        note: locked.has(key) ? LOCKED[key] : pending.has(key) ? 'applies when the bridge restarts' : (key === 'incoming' && incomingNote(info)) || (atStart.has(key) ? 'applies at restart' : key === 'trackerList' ? trackerListNote(info) : '')
       }
     })
   })).filter(g => g.fields.length)
@@ -146,6 +150,23 @@ export function trackerListNote (info) {
   const n = Number.isInteger(t.onList) && t.onList > 0 ? t.onList : 0
   const per = Number.isInteger(t.perTorrent) && t.perTorrent > 0 ? t.perTorrent : 8
   return `checked ${when} · ${n ? `${n} on the list, up to ${per} a torrent` : 'none on the list yet (each waits 20 h)'}`
+}
+
+/**
+ * How incoming connections stand in this run (GET /bridge `incoming`, 0.8.0: numbers and booleans only), in
+ * words; '' when they are off or the bridge does not say (an older bridge). `listening` means the port is
+ * bound, not that it can be reached from outside: only a peer that connected in shows that.
+ */
+export function incomingNote (info) {
+  const t = info?.incoming
+  if (!t || typeof t !== 'object' || !t.on) return ''
+  const saved = info.running?.peerPort
+  const port = Number.isInteger(t.port) ? t.port : Number.isInteger(saved) ? saved : DEFAULT_PEER_PORT
+  if (!t.listening) return `could not listen on port ${port}; outbound only until the bridge restarts`
+  const n = Number.isInteger(t.peers) && t.peers > 0 ? t.peers : 0
+  if (n) return `listening on port ${port} · ${plural(n, 'peer')} connected in`
+  if (t.reached === true) return `listening on port ${port} · none connected in now`
+  return `listening on port ${port} · no peer has connected in yet; the port may not be reachable`
 }
 
 // A saved value as the text box shows it ('' = the default / no limit).
@@ -196,11 +217,18 @@ export function restartPlan (info, { remote = false } = {}) {
   const lanChange = (info.pending || []).includes('lan')
   const lanOn = lanChange && !!info.settings?.lan
   const cutOff = remote && lanChange && !lanOn
+  const lanWarning = lanOn
+    ? 'LAN mode will be on: any device on this network that has the bridge’s link can use it.'
+    : cutOff ? 'LAN mode will be off, so this device loses the bridge. Use Mote on the bridge’s own computer to turn it on again.' : null
+  // incoming turned on, or its port moved while on: the computer opens a port to the internet
+  const incomingChange = (info.pending || []).some(k => k === 'incoming' || k === 'peerPort')
+  const port = Number.isInteger(info.settings?.peerPort) ? info.settings.peerPort : DEFAULT_PEER_PORT
+  const incomingWarning = incomingChange && info.settings?.incoming === true
+    ? `Incoming connections will be on: this computer will accept connections from the internet on port ${port}.`
+    : null
   return {
     changes: pending.length ? `It starts again with: ${pending.join(', ')}.` : 'Nothing waits for a restart; it starts again as it is.',
-    warning: lanOn
-      ? 'LAN mode will be on: any device on this network that has the bridge’s link can use it.'
-      : cutOff ? 'LAN mode will be off, so this device loses the bridge. Use Mote on the bridge’s own computer to turn it on again.' : null,
+    warning: [lanWarning, incomingWarning].filter(Boolean).join(' ') || null,
     effect: cutOff ? 'The bridge keeps running on its own computer.' : 'Playback pauses for a few seconds. This page stays paired.',
     cutOff
   }

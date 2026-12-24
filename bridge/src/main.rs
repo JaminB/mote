@@ -1,4 +1,4 @@
-//! Mote bridge: opens real BitTorrent connections (TCP/uTP/DHT/UDP trackers) on behalf of
+//! Mote bridge: opens real BitTorrent connections (TCP, DHT, UDP trackers; uTP never) on behalf of
 //! the Mote web page, which talks to it over a token-guarded loopback HTTP API.
 //! Torrent data is cached on disk (verified by piece hash) under a directory the bridge
 //! chooses; `--no-cache` keeps the old behaviour (temp dir, wiped on exit).
@@ -32,10 +32,11 @@ mod viewers;
 
 use librqbit::{
     dht::DhtPersistenceConfig, limits::LimitsConfig, ConnectionOptions, DhtSessionConfig,
-    PeerConnectionOptions, Session, SessionOptions, SessionPersistenceConfig,
+    ListenerMode, ListenerOptions, PeerConnectionOptions, Session, SessionOptions,
+    SessionPersistenceConfig,
 };
 use std::{
-    net::SocketAddr,
+    net::{IpAddr, Ipv6Addr, SocketAddr},
     num::NonZeroU32,
     path::{Path, PathBuf},
     sync::{
@@ -154,6 +155,8 @@ pub struct App {
     /// The maintained public tracker list (`<data>/trackers.json`, 0.8.0); `None` without a
     /// persistent data directory, or when an unusable file could not be moved aside.
     pub tracklist: Option<tracklist::List>,
+    /// A peer has connected in while this run listened (`/bridge` `incoming.reached`).
+    pub incoming_reached: AtomicBool,
 }
 
 fn arg(name: &str) -> Option<String> {
@@ -475,12 +478,54 @@ async fn run(
         }
     }
 
+    // The pairing is remembered (pairing.json): the same token every start, and the same port when
+    // it is free, so a page stays paired across logins. Read before the session starts: the
+    // incoming port must not be the API's (`port_clash`), nor the share listener's.
+    let saved_pair = persistent.then(|| pairing::load(&dirs.data)).flatten();
+    let shares = persistent
+        .then(|| {
+            share::load_file(
+                &dirs.data,
+                share::FILE,
+                api::now(),
+                share::Shares::parse_file,
+            )
+        })
+        .flatten();
+    let listen = match listen_opts(&s, IpAddr::V6(Ipv6Addr::UNSPECIFIED)) {
+        Some(o) => {
+            let port = o.listen_addr.port();
+            let api_port = resume
+                .as_ref()
+                .or(saved_pair.as_ref())
+                .map_or(0, |(p, _)| *p);
+            let share_port = shares
+                .as_ref()
+                .and_then(|s| s.port)
+                .unwrap_or(share::DEFAULT_PORT);
+            let why = match settings::port_clash(port, api_port, share_port) {
+                Some(m) => Err(m.to_string()),
+                // after a restart the previous process may still be releasing it
+                None => probe_port(port, if resume.is_some() { 5 } else { 1 }).await,
+            };
+            match why {
+                Ok(()) => Some(o),
+                Err(e) => {
+                    log::line(log::Level::Warn, &incoming_warn(port, &e));
+                    None
+                }
+            }
+        }
+        None => None,
+    };
+
     // Once, before librqbit opens anything: the peer limit is sized from what this leaves after
-    // the files the library's torrents will hold.
+    // the files the library's torrents will hold (and the listener's sockets).
     let store = store::Store::new(dirs.clone(), persistent, limit);
     let files = library_files(&store.index.lock().unwrap());
     let open = raise_nofile();
-    let peers = peer_limit(running.peer_limit, open.limit(), files);
+    let reserve = listener_files(listen.is_some());
+    let peers = peer_limit(running.peer_limit, open.limit(), files + reserve);
     log::line(
         log::Level::Info,
         &start_line(
@@ -494,7 +539,7 @@ async fn run(
             peers,
         ),
     );
-    if let Some(l) = files_line(&open, running.peer_limit, files) {
+    if let Some(l) = files_line(&open, running.peer_limit, files, reserve) {
         let level = if open.failed() {
             log::Level::Warn
         } else {
@@ -503,11 +548,11 @@ async fn run(
         log::line(level, &l);
     }
     let dht_file = dht_state(&dirs.data, persistent, api::now());
-    let session = start_session(&dirs.cache, persistent, dht_file, &s, peers).await?;
-
-    // The pairing is remembered (pairing.json): the same token every start, and the same port when
-    // it is free, so a page stays paired across logins.
-    let saved_pair = persistent.then(|| pairing::load(&dirs.data)).flatten();
+    let (session, fallback) =
+        start_session(&dirs.cache, persistent, dht_file, &s, peers, listen).await?;
+    if let Some(l) = fallback {
+        log::line(log::Level::Warn, &l);
+    }
     let token: String = match (&resume, &saved_pair) {
         (Some((_, t)), _) | (None, Some((_, t))) => t.clone(),
         _ => pairing::new_token(),
@@ -557,17 +602,7 @@ async fn run(
         running: Mutex::new(running),
         locks,
         restart: tokio::sync::Notify::new(),
-        shares: persistent
-            .then(|| {
-                share::load_file(
-                    &dirs.data,
-                    share::FILE,
-                    api::now(),
-                    share::Shares::parse_file,
-                )
-            })
-            .flatten()
-            .map(Mutex::new),
+        shares: shares.map(Mutex::new),
         share_usage: Mutex::default(),
         share_listener: Mutex::new(None),
         share_op: tokio::sync::Mutex::new(()),
@@ -610,6 +645,7 @@ async fn run(
         tracklist: persistent
             .then(|| tracklist::open(&dirs.data, s.tracker_list, api::now()))
             .flatten(),
+        incoming_reached: AtomicBool::new(false),
     });
     if persistent {
         // the list the file holds, before the start-up check of every tracker (which asks it first)
@@ -750,7 +786,7 @@ fn start_line(
 ) -> String {
     let opt = |v: Option<u64>| v.map_or("none".to_string(), |n| n.to_string());
     format!(
-        "mote-bridge {} starting ({}, {:?}{}{}): data {}, cache {}, keep {}, cache limit {}; lan {}, dht {}, local discovery {}, upload {}, peer limit {}, down limit {}, up limit {}, fetch {}, discover {}, start at login {}",
+        "mote-bridge {} starting ({}, {:?}{}{}): data {}, cache {}, keep {}, cache limit {}; lan {}, dht {}, local discovery {}, upload {}, incoming {}, peer limit {}, down limit {}, up limit {}, fetch {}, discover {}, start at login {}",
         env!("CARGO_PKG_VERSION"),
         std::env::consts::OS,
         state,
@@ -764,6 +800,7 @@ fn start_line(
         s.dht,
         s.local_discovery,
         s.upload,
+        if s.incoming { format!("true (port {})", s.peer_port()) } else { "false".into() },
         peers,
         opt(s.down_limit),
         opt(s.up_limit),
@@ -950,30 +987,61 @@ fn dht_state(data: &Path, persistent: bool, now: u64) -> Option<PathBuf> {
     }
 }
 
-/// How a start that failed is tried again. A kept DHT table can make it fail for reasons of its
-/// own (librqbit binds the UDP port it remembers, and another program may hold it): first without
-/// it (a random port; `dht.json` left as it is). Only a start that fails without it too is taken
-/// for an unreadable session list (`<cache>/.session/session.json`), which is then set aside; the
-/// piece bitfields beside it stay (`set_aside_plan`).
+/// What one start of librqbit's session is given: the kept DHT table, the incoming listener.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Try {
+    dht: bool,
+    listen: bool,
+}
+
+/// How a start that failed is tried again. A listener (`listen`: its port) that cannot be bound
+/// fails librqbit's whole start ("error starting listeners"): never a reason to fail the bridge or
+/// touch its session list, so the first retry drops it, and the run is outbound only (the second
+/// value: the line that says so). A kept DHT table can make it fail for reasons of its own (librqbit
+/// binds the UDP port it remembers, and another program may hold it): then without it (a random
+/// port; `dht.json` left as it is). Only a start that fails without both is taken for an unreadable
+/// session list (`<cache>/.session/session.json`), which is then set aside; the piece bitfields
+/// beside it stay (`set_aside_plan`).
 async fn start_with<T, F, Fut>(
     persistent: bool,
     dht_kept: bool,
+    listen: Option<u16>,
     mut start: F,
     set_aside: impl FnOnce() -> Result<(), String>,
-) -> Result<T, String>
+) -> Result<(T, Option<String>), String>
 where
-    F: FnMut(bool) -> Fut,
+    F: FnMut(Try) -> Fut,
     Fut: std::future::Future<Output = Result<T, String>>,
 {
-    let mut e = match start(dht_kept).await {
-        Ok(s) => return Ok(s),
+    let first = Try {
+        dht: dht_kept,
+        listen: listen.is_some(),
+    };
+    let mut e = match start(first).await {
+        Ok(s) => return Ok((s, None)),
         Err(e) => e,
     };
+    let fallback = listen.map(|p| incoming_warn(p, &e));
+    if listen.is_some() {
+        match start(Try {
+            dht: dht_kept,
+            listen: false,
+        })
+        .await
+        {
+            Ok(s) => return Ok((s, fallback)),
+            Err(e2) => e = e2,
+        }
+    }
+    let bare = Try {
+        dht: false,
+        listen: false,
+    };
     if dht_kept {
-        match start(false).await {
+        match start(bare).await {
             Ok(s) => {
                 elogln!("DHT: could not start with its kept state ({e}); started without it");
-                return Ok(s);
+                return Ok((s, fallback));
             }
             Err(e2) => e = e2,
         }
@@ -985,7 +1053,76 @@ where
         "cache: librqbit's session list unreadable ({e}); setting it aside, piece bitfields kept"
     );
     set_aside()?;
-    start(false).await
+    start(bare).await.map(|s| (s, fallback))
+}
+
+/// Handshake checks librqbit runs at once for incoming connections before it stops accepting
+/// (`max_pending_incoming_handshake_checks`; its default is 256). Each holds a socket and a 32 KiB
+/// buffer for at most 10 s (15 s for a torrent that is still starting).
+const INCOMING_PENDING: usize = 32;
+
+/// The incoming listener (setting `incoming`, off by default): TCP only on `peerPort`, on `ip`
+/// (every interface, `[::]`, in the bridge; 127.0.0.1 in tests). No uTP: librqbit-utp 0.7.0's
+/// socket stops for good after one receive error (`socket.rs` `run_forever`), and Windows reports
+/// an ICMP port unreachable as one. No UPnP or NAT-PMP: the owner forwards the port. The only way
+/// `SessionOptions.listen` is set (a source scan in `store/` pins it).
+fn listen_opts(s: &settings::Settings, ip: IpAddr) -> Option<ListenerOptions> {
+    if !s.incoming {
+        return None;
+    }
+    let port = s.peer_port();
+    Some(ListenerOptions {
+        mode: ListenerMode::TcpOnly,
+        listen_addr: SocketAddr::new(ip, port),
+        enable_upnp_port_forwarding: false,
+        utp_opts: None,
+        announce_port: Some(port),
+        ipv4_only: false,
+        max_pending_incoming_handshake_checks: INCOMING_PENDING,
+    })
+}
+
+/// Whether nothing holds these addresses: each bound and let go at once. librqbit binds its listener
+/// with `SO_REUSEADDR`, which on Windows can share a port another program listens on; std's bind
+/// there sets no such option, so this probe is refused instead.
+fn port_free(addrs: &[SocketAddr]) -> Result<(), String> {
+    for a in addrs {
+        std::net::TcpListener::bind(a).map_err(|e| format!("{a}: {e}"))?;
+    }
+    Ok(())
+}
+
+/// `port_free` on every interface, IPv4 and IPv6, `tries` times 200 ms apart.
+async fn probe_port(port: u16, tries: u32) -> Result<(), String> {
+    let addrs = [
+        SocketAddr::from(([0, 0, 0, 0], port)),
+        SocketAddr::from((Ipv6Addr::UNSPECIFIED, port)),
+    ];
+    let mut tries = tries.max(1);
+    loop {
+        match port_free(&addrs) {
+            Ok(()) => return Ok(()),
+            Err(e) if tries <= 1 => return Err(e),
+            Err(_) => {
+                tries -= 1;
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        }
+    }
+}
+
+/// The one line a run without its listener writes (at WARN).
+fn incoming_warn(port: u16, why: &str) -> String {
+    format!("Incoming: could not listen on port {port} ({why}); outbound only until the next start")
+}
+
+/// Open files the listener needs beside the peers: itself and every pending handshake check.
+fn listener_files(listening: bool) -> u64 {
+    if listening {
+        INCOMING_PENDING as u64 + 1
+    } else {
+        0
+    }
 }
 
 const DHT_FILE: &str = "dht.json";
@@ -1185,7 +1322,8 @@ fn raise_nofile() -> OpenFiles {
 
 /// The start's line about open files (none on Windows): the limit, and the peer limit when it cut
 /// it, saying so when the library's own files are why it is at the floor. Numbers only.
-fn files_line(open: &OpenFiles, setting: Option<u64>, files: u64) -> Option<String> {
+/// `reserve`: other files held beside the library's (`listener_files`).
+fn files_line(open: &OpenFiles, setting: Option<u64>, files: u64, reserve: u64) -> Option<String> {
     let head = match open {
         OpenFiles::NotHere => return None,
         OpenFiles::Raised(n) if *n >= FD_NO_LIMIT => "Files: no limit on open files".to_string(),
@@ -1201,12 +1339,12 @@ fn files_line(open: &OpenFiles, setting: Option<u64>, files: u64) -> Option<Stri
         ),
     };
     let nofile = open.limit();
-    let peers = peer_limit(setting, nofile, files) as u64;
+    let peers = peer_limit(setting, nofile, files + reserve) as u64;
     if peers >= setting.unwrap_or(PEERS_DEFAULT) {
         return Some(head);
     }
-    let by_library = peer_cap(nofile, files) == Some(FD_FLOOR)
-        && peer_cap(nofile, 0).is_some_and(|c| c > FD_FLOOR);
+    let by_library = peer_cap(nofile, files + reserve) == Some(FD_FLOOR)
+        && peer_cap(nofile, reserve).is_some_and(|c| c > FD_FLOOR);
     Some(if by_library {
         format!(
             "{head}; peers per torrent limited to {peers}, since the library's torrents keep {files} files open"
@@ -1218,13 +1356,14 @@ fn files_line(open: &OpenFiles, setting: Option<u64>, files: u64) -> Option<Stri
 
 /// The session's options, from the settings in effect at start. `dht_file`: the DHT table to keep,
 /// if any (`dht_state`, and `None` for a start without it). `peers`: peers per torrent
-/// (`peer_limit`).
+/// (`peer_limit`). `listen`: `listen_opts`, or `None` (outbound only).
 fn session_options(
     s: &settings::Settings,
     cache_dir: &Path,
     persist: bool,
     dht_file: Option<PathBuf>,
     peers: usize,
+    listen: Option<ListenerOptions>,
 ) -> SessionOptions {
     let bps = |v: Option<u64>| v.and_then(|n| NonZeroU32::new(n.min(u32::MAX as u64) as u32));
     SessionOptions {
@@ -1249,7 +1388,8 @@ fn session_options(
             download_bps: bps(s.down_limit),
             upload_bps: bps(s.up_limit),
         },
-        listen: None, // outbound only: no open port, no UPnP, no firewall prompt
+        // outbound only unless the owner turned incoming on: then `listen_opts`, TCP on one port
+        listen,
         persistence: persist.then(|| SessionPersistenceConfig::Json {
             folder: Some(cache_dir.join(SESSION_DIR)),
         }),
@@ -1262,25 +1402,30 @@ fn session_options(
 
 /// librqbit's own session file (torrent list + per-torrent piece bitfields, "fastresume")
 /// lives in `<cache>/.session`, so a restart does not re-hash the whole cache. A session list it
-/// cannot read is set aside rather than deleted; the index then re-adds what it knows.
+/// cannot read is set aside rather than deleted; the index then re-adds what it knows. A listener
+/// that cannot be bound leaves the run outbound only (`start_with`; the line to log at WARN).
 async fn start_session(
     cache_dir: &Path,
     persistent: bool,
     dht_file: Option<PathBuf>,
     s: &settings::Settings,
     peers: usize,
-) -> Result<Arc<Session>, String> {
+    listen: Option<ListenerOptions>,
+) -> Result<(Arc<Session>, Option<String>), String> {
     let kept = dht_file.is_some() && s.dht;
+    let port = listen.as_ref().map(|o| o.listen_addr.port());
     start_with(
         persistent,
         kept,
-        |dht: bool| {
+        port,
+        |t: Try| {
             let o = session_options(
                 s,
                 cache_dir,
                 persistent,
-                dht_file.clone().filter(|_| dht),
+                dht_file.clone().filter(|_| t.dht),
                 peers,
+                listen.clone().filter(|_| t.listen),
             );
             async move {
                 Session::new_with_opts(cache_dir.to_path_buf(), o)
@@ -1363,10 +1508,12 @@ mod tests {
         let r = start_with(
             true,
             true,
-            |dht| {
-                tries.borrow_mut().push(dht);
+            None,
+            |t: Try| {
+                tries.borrow_mut().push(t.dht);
+                assert!(!t.listen, "no listener asked for");
                 async move {
-                    if dht {
+                    if t.dht {
                         Err("port in use".to_string())
                     } else {
                         Ok(1)
@@ -1379,7 +1526,7 @@ mod tests {
             },
         )
         .await;
-        assert_eq!(r, Ok(1));
+        assert_eq!(r, Ok((1, None)));
         assert_eq!(*tries.borrow(), [true, false]);
         assert!(!aside.get(), ".session is never touched for a DHT error");
         // A session that cannot be read: set aside only after a start without the table failed.
@@ -1387,9 +1534,10 @@ mod tests {
         let r = start_with(
             true,
             true,
-            |dht| {
+            None,
+            |t: Try| {
                 let n = tries.borrow().len();
-                tries.borrow_mut().push(dht);
+                tries.borrow_mut().push(t.dht);
                 async move {
                     if n < 2 {
                         Err("bad session".to_string())
@@ -1404,14 +1552,15 @@ mod tests {
             },
         )
         .await;
-        assert_eq!(r, Ok(2));
+        assert_eq!(r, Ok((2, None)));
         assert_eq!(*tries.borrow(), [true, false, false]);
         assert!(aside.get());
         // A temporary run (nothing kept) never sets anything aside.
         aside.set(false);
-        let r: Result<i32, String> = start_with(
+        let r: Result<(i32, _), String> = start_with(
             false,
             false,
+            None,
             |_| async { Err("no".to_string()) },
             || {
                 aside.set(true);
@@ -1420,6 +1569,322 @@ mod tests {
         )
         .await;
         assert!(r.is_err() && !aside.get());
+    }
+
+    /// A listener that cannot be bound never fails the start and never costs the session list: the
+    /// next start drops it, and the run is outbound only, saying so once.
+    #[tokio::test]
+    async fn a_listener_that_cannot_start_leaves_the_run_outbound_only() {
+        use std::cell::{Cell, RefCell};
+        let t = |dht, listen| Try { dht, listen };
+        let aside = Cell::new(false);
+        let set_aside = || {
+            aside.set(true);
+            Ok(())
+        };
+        // The port is taken: only a start with the listener fails.
+        let tries = RefCell::new(Vec::new());
+        let r = start_with(
+            true,
+            true,
+            Some(6684),
+            |x: Try| {
+                tries.borrow_mut().push(x);
+                async move {
+                    if x.listen {
+                        Err("error starting listeners: in use".to_string())
+                    } else {
+                        Ok(1)
+                    }
+                }
+            },
+            set_aside,
+        )
+        .await;
+        assert_eq!(
+            r,
+            Ok((
+                1,
+                Some("Incoming: could not listen on port 6684 (error starting listeners: in use); outbound only until the next start".into())
+            ))
+        );
+        assert_eq!(
+            *tries.borrow(),
+            [t(true, true), t(true, false)],
+            "the kept DHT table stays"
+        );
+        assert!(!aside.get(), "nothing set aside for a listener");
+        // It listens: one start, nothing said.
+        let tries = RefCell::new(Vec::new());
+        let r = start_with(
+            true,
+            true,
+            Some(6684),
+            |x: Try| {
+                tries.borrow_mut().push(x);
+                async { Ok(2) }
+            },
+            || unreachable!(),
+        )
+        .await;
+        assert_eq!(r, Ok((2, None)));
+        assert_eq!(*tries.borrow(), [t(true, true)]);
+        // Fails both ways: the chain goes on as before, with the listener off, the line still said.
+        let tries = RefCell::new(Vec::new());
+        let r = start_with(
+            true,
+            true,
+            Some(50000),
+            |x: Try| {
+                let n = tries.borrow().len();
+                tries.borrow_mut().push(x);
+                async move {
+                    if n < 3 {
+                        Err(format!("no {n}"))
+                    } else {
+                        Ok(3)
+                    }
+                }
+            },
+            set_aside,
+        )
+        .await;
+        let (v, said) = r.unwrap();
+        assert_eq!(v, 3);
+        assert!(said
+            .unwrap()
+            .starts_with("Incoming: could not listen on port 50000 (no 0)"));
+        assert_eq!(
+            *tries.borrow(),
+            [
+                t(true, true),
+                t(true, false),
+                t(false, false),
+                t(false, false)
+            ]
+        );
+        assert!(aside.get());
+        // Without a kept table: the listener, then without it, then the session list.
+        aside.set(false);
+        let tries = RefCell::new(Vec::new());
+        let r = start_with(
+            true,
+            false,
+            Some(6684),
+            |x: Try| {
+                let n = tries.borrow().len();
+                tries.borrow_mut().push(x);
+                async move {
+                    if n < 2 {
+                        Err("no".to_string())
+                    } else {
+                        Ok(4)
+                    }
+                }
+            },
+            set_aside,
+        )
+        .await;
+        assert_eq!(r.unwrap().0, 4);
+        assert_eq!(
+            *tries.borrow(),
+            [t(false, true), t(false, false), t(false, false)]
+        );
+        assert!(aside.get());
+        // A temporary run: never set aside, and an error in the end.
+        aside.set(false);
+        let r: Result<(i32, _), String> = start_with(
+            false,
+            false,
+            Some(6684),
+            |_| async { Err("no".to_string()) },
+            set_aside,
+        )
+        .await;
+        assert!(r.is_err() && !aside.get());
+    }
+
+    #[test]
+    fn the_listener_is_tcp_only_on_one_port_and_off_by_default() {
+        let ip = IpAddr::V6(Ipv6Addr::UNSPECIFIED);
+        let d = settings::Settings::default();
+        assert!(listen_opts(&d, ip).is_none(), "off by default");
+        let port_only = settings::Settings {
+            peer_port: Some(50000),
+            ..d.clone()
+        };
+        assert!(
+            listen_opts(&port_only, ip).is_none(),
+            "a port alone opens nothing"
+        );
+        for (port, want) in [(None, 6684), (Some(50000), 50000), (Some(1024), 1024)] {
+            let s = settings::Settings {
+                incoming: true,
+                peer_port: port,
+                ..d.clone()
+            };
+            let o = listen_opts(&s, ip).expect("on");
+            assert!(matches!(o.mode, ListenerMode::TcpOnly), "{:?}", o.mode);
+            assert_eq!(o.listen_addr, SocketAddr::new(ip, want));
+            assert!(!o.enable_upnp_port_forwarding, "no UPnP");
+            assert!(o.utp_opts.is_none());
+            assert_eq!(o.announce_port, Some(want));
+            assert!(!o.ipv4_only);
+            assert_eq!(o.max_pending_incoming_handshake_checks, 32);
+            // the address is the caller's: tests bind loopback only
+            let lo = listen_opts(&s, IpAddr::from([127, 0, 0, 1])).unwrap();
+            assert_eq!(lo.listen_addr, SocketAddr::from(([127, 0, 0, 1], want)));
+            // and the session gets exactly that
+            let so = session_options(&s, Path::new("c"), true, None, 250, Some(o.clone()));
+            let l = so.listen.expect("listening");
+            assert_eq!(l.listen_addr, o.listen_addr);
+            assert!(matches!(l.mode, ListenerMode::TcpOnly));
+        }
+        assert_eq!(
+            incoming_warn(6684, "in use"),
+            "Incoming: could not listen on port 6684 (in use); outbound only until the next start"
+        );
+        assert_eq!(
+            log::redact(&incoming_warn(6684, "x")),
+            incoming_warn(6684, "x")
+        );
+    }
+
+    #[test]
+    fn a_held_port_is_not_free() {
+        let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let a = held.local_addr().unwrap();
+        assert!(port_free(&[a]).is_err());
+        // every address must be free: one held is enough to refuse
+        let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let b = other.local_addr().unwrap();
+        drop(other);
+        assert!(port_free(&[b, a]).is_err());
+        drop(held);
+        assert_eq!(port_free(&[a]), Ok(()));
+        assert_eq!(port_free(&[a, b]), Ok(()));
+        assert_eq!(port_free(&[]), Ok(()));
+    }
+
+    #[test]
+    fn the_listener_has_its_files_kept_back() {
+        assert_eq!((listener_files(false), listener_files(true)), (0, 33));
+        // (32 + 1) / 4 fewer peers where the open files bind: 561 - 128 = 433 = 4 * 100 + 33
+        assert_eq!(peer_limit(Some(500), Some(561), listener_files(false)), 108);
+        assert_eq!(peer_limit(Some(500), Some(561), listener_files(true)), 100);
+        assert_eq!(
+            peer_limit(Some(500), Some(561), 600 + listener_files(true)),
+            32
+        );
+        // no limit (Windows): nothing changes
+        assert_eq!(peer_limit(None, None, listener_files(true)), 250);
+        // the line says the library's files, the reserve kept apart
+        assert_eq!(
+            files_line(&OpenFiles::Raised(561), Some(500), 0, 33).unwrap(),
+            "Files: this program may hold 561 open at once; peers per torrent limited to 100"
+        );
+        assert_eq!(
+            files_line(&OpenFiles::Raised(1024), None, 800, 33).unwrap(),
+            "Files: this program may hold 1024 open at once; peers per torrent limited to 32, since the library's torrents keep 800 files open"
+        );
+    }
+
+    /// A real session listening on 127.0.0.1: an unknown torrent gets no answer at all.
+    #[cfg(not(windows))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_listening_session_answers_nothing_to_a_torrent_it_does_not_run() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let d = std::env::temp_dir().join(format!("mote-listen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = free.local_addr().unwrap().port();
+        drop(free);
+        let s = settings::Settings {
+            dht: false,
+            local_discovery: false,
+            incoming: true,
+            peer_port: Some(port as u64),
+            ..Default::default()
+        };
+        let listen = listen_opts(&s, IpAddr::from([127, 0, 0, 1]));
+        let (session, said) = start_session(&d, false, None, &s, 50, listen)
+            .await
+            .unwrap();
+        assert_eq!(said, None);
+        assert_eq!(
+            session.listen_addr(),
+            Some(SocketAddr::from(([127, 0, 0, 1], port)))
+        );
+        assert_eq!(session.announce_port(), Some(port));
+        let mut c = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        let mut hs = vec![19u8];
+        hs.extend(b"BitTorrent protocol");
+        hs.extend([0u8; 8]);
+        hs.extend([0x5au8; 20]); // an info-hash no torrent here has
+        hs.extend(b"-XX0000-000000000000");
+        assert_eq!(hs.len(), 68);
+        c.write_all(&hs).await.unwrap();
+        let mut buf = [0u8; 68];
+        let n = tokio::time::timeout(Duration::from_secs(20), c.read(&mut buf))
+            .await
+            .expect("closed, not left open")
+            .unwrap_or(0);
+        assert_eq!(n, 0, "no handshake back");
+        session.stop().await;
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A port another program holds: the real start goes on outbound only, and librqbit's session
+    /// list is left as it was.
+    #[cfg(not(windows))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_held_port_starts_outbound_only_and_keeps_the_session_list() {
+        let d = std::env::temp_dir().join(format!("mote-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = held.local_addr().unwrap().port();
+        let s = settings::Settings {
+            dht: false,
+            local_discovery: false,
+            incoming: true,
+            peer_port: Some(port as u64),
+            ..Default::default()
+        };
+        // a session list from an earlier run (no torrents)
+        let dir = d.join(SESSION_DIR);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("session.json"), br#"{"torrents":{}}"#).unwrap();
+        let listen = listen_opts(&s, IpAddr::from([127, 0, 0, 1]));
+        let (session, said) = start_session(&d, true, None, &s, 50, listen).await.unwrap();
+        assert_eq!(session.listen_addr(), None, "outbound only");
+        assert!(said
+            .unwrap()
+            .starts_with(&format!("Incoming: could not listen on port {port} (")));
+        session.stop().await;
+        drop(session);
+        let names: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(names.iter().all(|n| !n.contains("unusable")), "{names:?}");
+        assert!(std::fs::read_dir(&d).unwrap().all(|e| !e
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .contains("unusable")));
+        let kept: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.join("session.json")).unwrap()).unwrap();
+        assert_eq!(
+            kept,
+            serde_json::json!({ "torrents": {} }),
+            "session.json kept"
+        );
+        drop(held);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -1464,6 +1929,7 @@ mod tests {
         let r = start_with(
             true,
             false,
+            None,
             |_| {
                 starts.set(starts.get() + 1);
                 let torn = s.join("session.json").exists();
@@ -1478,7 +1944,7 @@ mod tests {
             || set_aside_session(&c, 9),
         )
         .await;
-        assert_eq!(r, Ok(()));
+        assert_eq!(r, Ok(((), None)));
         assert_eq!(starts.get(), 2);
         assert_eq!(std::fs::read(&bitv).unwrap(), [0xf0], "bitfield kept");
         assert!(torrent.exists());
@@ -1514,10 +1980,10 @@ mod tests {
             )
         };
         let s = settings::Settings::default();
-        let o = session_options(&s, Path::new("c"), true, None, 250);
+        let o = session_options(&s, Path::new("c"), true, None, 250, None);
         assert_eq!(o.runtime_worker_threads, Some(BLOCKING_PERMITS));
         assert_eq!(o.concurrent_init_limit, Some(INIT_LIMIT));
-        assert!(o.listen.is_none(), "outbound only");
+        assert!(o.listen.is_none(), "none by default");
         assert!(o.fastresume);
         assert!(matches!(
             o.persistence,
@@ -1530,6 +1996,7 @@ mod tests {
             false,
             Some(PathBuf::from("d/dht.json")),
             250,
+            None,
         );
         assert!(t.persistence.is_none() && !t.fastresume);
         let dht = t.dht.expect("dht on by default");
@@ -1565,7 +2032,7 @@ mod tests {
             "Dev, restarted)",
             "data /d, cache /c, keep /k",
             "cache limit 7 (--cache-limit)",
-            "peer limit 40, down limit none",
+            "incoming false, peer limit 40, down limit none",
             "dht true",
         ] {
             assert!(l.contains(part), "{part} in {l}");
@@ -1573,6 +2040,16 @@ mod tests {
         assert!(
             start_line(&dirs, false, 7, &s, &locks, install::State::Dev, false, 40)
                 .contains("Dev, temporary)")
+        );
+        let on = settings::Settings {
+            incoming: true,
+            peer_port: Some(50000),
+            ..s.clone()
+        };
+        let l = start_line(&dirs, true, 7, &on, &locks, install::State::Dev, false, 40);
+        assert!(
+            l.contains("incoming true (port 50000), peer limit 40"),
+            "{l}"
         );
         assert_eq!(log::redact(&l), l);
     }
@@ -1696,18 +2173,18 @@ mod tests {
             }
         );
         for peers in [5, 128, 250, 500] {
-            let o = session_options(&s, Path::new("c"), true, None, peers);
+            let o = session_options(&s, Path::new("c"), true, None, peers, None);
             assert_eq!(o.peer_limit, Some(peers));
             let c = o.connect.expect("connect options");
             assert!(c.enable_tcp && c.proxy_url.is_none());
             assert_eq!(c.peer_opts, Some(peer_opts(&s)));
-            assert!(o.listen.is_none(), "outbound only");
+            assert!(o.listen.is_none(), "none by default");
         }
     }
 
     #[test]
     fn the_files_line_says_the_limit_and_when_it_cut_the_peers() {
-        let line = |o: OpenFiles, setting, files| files_line(&o, setting, files);
+        let line = |o: OpenFiles, setting, files| files_line(&o, setting, files, 0);
         // Windows: no limit, no line.
         assert_eq!(line(OpenFiles::NotHere, None, 0), None);
         assert_eq!(

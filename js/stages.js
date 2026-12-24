@@ -11,8 +11,9 @@ export const START_AHEAD = 4 // seconds of video buffered past the playhead befo
 export const SEEK_AHEAD = 2 // the same after a seek or a stall
 export const AUDIO_AHEAD = 20 // seconds of converted audio ahead before playback (re)starts (fixaudio.js uses this)
 export const NO_PEERS_AFTER = 25 // seconds without a peer before saying so (in-page WebRTC)
-// Through the bridge peers come from TCP and the DHT (librqbit makes outbound connections only, so
-// no uTP): a swarm found only through the DHT often takes longer than 25 s, which is no reason to warn.
+// Through the bridge peers come from TCP and the DHT (librqbit opens no uTP socket; with incoming
+// connections on it listens on TCP only): a swarm found only through the DHT often takes longer than
+// 25 s, which is no reason to warn.
 export const NO_PEERS_BRIDGE_AFTER = 60
 export const STILL_LOOKING_AFTER = 25 // through the bridge: "still looking" from here until the warning
 export const noPeersAfter = mode => mode === 'bridge' ? NO_PEERS_BRIDGE_AFTER : NO_PEERS_AFTER
