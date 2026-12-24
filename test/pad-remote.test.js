@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest'
+import { readFileSync } from 'node:fs'
 import {
   swipeDir, tapGuard, pointerOwner, undoPairing, launchPair, retryDelay, livePos, nextSkew, takeState, takeText, liveKeys, jump, clock, spokenTime, statusLine, failState, phoneName,
   nopeSays, REFUSED_BUZZ, EDGE_BUZZ, REMOTE_TEXT, SWIPE_PX, TRUST_MS, TYPED_MS, RETRY_S,
@@ -365,4 +366,18 @@ describe('level 2: the playing card\'s words', () => {
     expect(rateLabel(1.25)).toBe('1.25×')
     expect(rateLabel(1)).toBe('1×')
   })
+})
+describe('the ring keys in remote.css', () => {
+  // The ring's buttons carry the class of their key (up, down, left, right, ok). A rule for one of those
+  // classes on its own reaches the ring's button too: `.down`, once the "not connected" screen's class,
+  // pushed the down arrow off its place.
+  const css = readFileSync(new URL('../remote/remote.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
+  const selectors = [...css.matchAll(/([^{}]+)\{/g)].flatMap(m => m[1].split(','))
+    .map(s => s.trim()).filter(s => s && !s.startsWith('@'))
+  for (const key of ['up', 'down', 'left', 'right', 'ok']) {
+    it(`styles .${key} only inside the ring or another named part`, () => {
+      const loose = selectors.filter(s => new RegExp(`^\\.${key}(?![\\w-])`).test(s.split(/[\s>+~]+/)[0]))
+      expect(loose).toEqual([])
+    })
+  }
 })
