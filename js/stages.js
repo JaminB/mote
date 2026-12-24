@@ -18,7 +18,7 @@ export const STILL_LOOKING_AFTER = 25 // through the bridge: "still looking" fro
 export const noPeersAfter = mode => mode === 'bridge' ? NO_PEERS_BRIDGE_AFTER : NO_PEERS_AFTER
 export const SLOW_META_AFTER = 45 // seconds with peers but no file details before saying so
 export const STALL_AFTER = 20 // seconds without a new byte while buffering before saying so
-export const PIECE_WAIT = 5 // seconds the bridge's read waits on one piece, data still arriving, before the loader says so
+export const PIECE_WAIT = 12 // seconds the bridge's read waits on one piece, data still arriving, before the loader says so: the bridge's own HOLD_MS (stuck.rs), so an ordinary cold seek never shows it
 
 export const LABEL = {
   peers: 'finding peers',

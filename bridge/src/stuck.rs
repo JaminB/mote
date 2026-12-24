@@ -1,10 +1,23 @@
 //! A player's read waiting on one piece that a slow or choking peer holds, while the rest of the
 //! swarm delivers. librqbit 9.1 gives a stream's piece to the first peer that asks and never gives
-//! it again by priority: only a peer ten times slower than the asker loses it (`try_steal`), and a
-//! choke mid-piece leaves it where it is. So one piece at the play head can stay the only hole for
-//! a minute while dozens after it arrive. `decide` says when that is what happens; the store then
-//! deselects and reselects the file (`requeue`), which queues every missing piece of it again, the
-//! held one included, for the next peer that asks. Pure: time and the torrent's counters are passed in.
+//! it again by priority while it is in flight; another peer takes it over only once it has been in
+//! flight ten times that peer's own mean piece time (`try_steal`), and a choke mid-piece leaves it
+//! where it is. So one piece at the play head can stay the only hole for a minute while dozens after
+//! it arrive. `decide` says when that is what happens; the store then deselects and reselects the
+//! file (`requeue`), which marks every missing piece of it queued again. librqbit's `inflight` is
+//! left as it is, so the priority loop of `acquire_piece` (which skips in-flight pieces) never hands
+//! the stuck piece out; only its file-order loop does, and only when it is the first queued piece
+//! there (`first_queued`). Pure: time, the bitfield and the torrent's counters are passed in.
+
+use std::{
+    collections::{HashMap, HashSet},
+    hash::Hash,
+    ops::Range,
+    path::Path,
+};
+
+/// `Activity::wait_at` when no player's read waits.
+pub const NO_WAIT: u64 = u64::MAX;
 
 /// How long the same piece must be the hole before it is asked for again.
 pub const HOLD_MS: u64 = 12_000;
@@ -30,6 +43,10 @@ pub struct Reading {
     pub selected: bool,
     /// (file, piece) a player's read waits on, the piece confirmed missing.
     pub hole: Option<(usize, u32)>,
+    /// The hole would be the first piece librqbit hands out once the file is reselected
+    /// (`first_queued`): otherwise a kick only throws away the work of the file's other in-flight
+    /// pieces and the stuck one stays where it is.
+    pub first: bool,
     /// librqbit's `downloaded_and_checked_pieces` and `total_piece_download_ms` (reset on a pause).
     pub pieces: u64,
     pub piece_ms: u64,
@@ -96,8 +113,13 @@ impl Watch {
     }
 }
 
-/// The piece a read at `at` bytes into a file waits on, if that piece is missing from `have`
-/// (librqbit's bitfield, the first piece in the high bit of the first byte).
+/// Is piece `p` in `have` (librqbit's bitfield, the first piece in the high bit of the first byte)?
+fn has(have: &[u8], p: u64) -> bool {
+    have.get((p / 8) as usize)
+        .is_some_and(|b| b & (0x80 >> (p % 8)) != 0)
+}
+
+/// The piece a read at `at` bytes into a file waits on, if that piece is missing from `have`.
 pub fn hole_at(
     have: &[u8],
     piece_len: u64,
@@ -109,10 +131,139 @@ pub fn hole_at(
         return None;
     }
     let p = (file_offset + at) / piece_len;
-    let had = have
-        .get((p / 8) as usize)
-        .is_some_and(|b| b & (0x80 >> (p % 8)) != 0);
-    (!had).then(|| u32::try_from(p).ok()).flatten()
+    (!has(have, p)).then(|| u32::try_from(p).ok()).flatten()
+}
+
+/// The order librqbit's live torrent walks its files in when it hands out queued pieces: by
+/// relative path, compared as a `Path` (by components). librqbit 9.1, `torrent_state/live/mod.rs`:
+///
+/// ```text
+/// let mut pri = (0..paused.metadata.file_infos.len()).collect::<Vec<usize>>();
+/// // sort by filename, cause many torrents have random sort order.
+/// pri.sort_unstable_by_key(|id| { ... .map(|fi| fi.relative_filename.as_path()) });
+/// ```
+pub fn file_order(paths: &[&Path]) -> Vec<usize> {
+    let mut pri: Vec<usize> = (0..paths.len()).collect();
+    pri.sort_unstable_by_key(|&i| paths[i]);
+    pri
+}
+
+/// The pieces of one file in the order librqbit hands out its queued ones. librqbit 9.1,
+/// `file_info.rs` `iter_piece_priorities`:
+///
+/// ```text
+/// let first = once(r.start);
+/// let last = once(r.start + r.len().overflowing_sub(1).0);
+/// let mid = r.clone().skip(1).take(r.len().overflowing_sub(2).0);
+/// first.chain(last).chain(mid).take(r.len())
+/// ```
+fn piece_order(r: Range<u32>) -> impl Iterator<Item = u32> {
+    let len = r.len();
+    let first = std::iter::once(r.start);
+    let last = std::iter::once(r.start.wrapping_add(len.wrapping_sub(1) as u32));
+    let mid = r.clone().skip(1).take(len.wrapping_sub(2));
+    first.chain(last).chain(mid).take(len)
+}
+
+/// One file of the torrent, as `first_queued` reads it: its pieces and whether it is selected.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Span {
+    pub file: usize,
+    pub pieces: Range<u32>,
+    pub selected: bool,
+}
+
+/// Would `hole` of `file` be the first piece librqbit's file-order loop hands out once `file` is
+/// deselected and selected again? `spans` in `file_order`. librqbit 9.1, `piece_tracker.rs`
+/// `acquire_piece`: the priority loop skips in-flight pieces (`!self.inflight.contains_key(&piece)`)
+/// and `update_only_files` leaves `inflight` as it is, so the stuck piece comes only from
+/// `iter_queued_pieces` (`chunk_tracker.rs`): files in that order, an unfinished file's queued
+/// pieces in `piece_order`. A queued piece is a selected one not had (and not in flight, but after
+/// the reselect every missing piece of `file` is queued, its in-flight ones too). So: no piece
+/// before it in this file's order missing, none missing and selected in a file earlier in the order,
+/// and the hole not inside another selected file's pieces (deselecting `file` would keep it
+/// selected, so it would not be queued again).
+pub fn first_queued(have: &[u8], spans: &[Span], file: usize, hole: u32) -> bool {
+    let selected = |p: u32| spans.iter().any(|s| s.selected && s.pieces.contains(&p));
+    let shared = spans
+        .iter()
+        .any(|s| s.file != file && s.selected && s.pieces.contains(&hole));
+    if shared {
+        return false;
+    }
+    for s in spans {
+        if s.file != file {
+            if s.pieces
+                .clone()
+                .any(|p| !has(have, u64::from(p)) && selected(p))
+            {
+                return false;
+            }
+            continue;
+        }
+        for p in piece_order(s.pieces.clone()) {
+            if p == hole {
+                return true;
+            }
+            if !has(have, u64::from(p)) {
+                return false;
+            }
+        }
+        return false;
+    }
+    false
+}
+
+/// Is `file` one the bridge fetches now: in librqbit's `only_files` and not held by the user (an
+/// unknown entry counts as held)?
+pub fn selected(only: Option<&[usize]>, held: Option<bool>, file: usize) -> bool {
+    held == Some(false) && only.is_some_and(|v| v.contains(&file))
+}
+
+/// The two selections `requeue` sets, without `idx` and then as it was; none when `idx` is not
+/// selected (there is nothing to ask again for).
+pub fn reselect(cur: Option<Vec<usize>>, idx: usize) -> Option<(HashSet<usize>, HashSet<usize>)> {
+    let all: HashSet<usize> = cur?.into_iter().collect();
+    if !all.contains(&idx) {
+        return None;
+    }
+    let mut without = all.clone();
+    without.remove(&idx);
+    Some((without, all))
+}
+
+/// One file's open reads, as the tick sees them: how many players read it, where one waits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Read {
+    pub file: usize,
+    pub readers: usize,
+    pub at: u64,
+}
+
+/// The read the tick watches: of the files a player waits in, the lowest one `kickable` says may be
+/// kicked (so one stuck file is not hidden by another that cannot be), else the lowest.
+pub fn watched(reads: &[Read], kickable: impl Fn(usize, u64) -> bool) -> Option<(usize, u64)> {
+    let mut waiting: Vec<(usize, u64)> = reads
+        .iter()
+        .filter(|r| r.readers > 0 && r.at != NO_WAIT)
+        .map(|r| (r.file, r.at))
+        .collect();
+    waiting.sort_unstable();
+    waiting
+        .iter()
+        .copied()
+        .find(|&(f, at)| kickable(f, at))
+        .or(waiting.first().copied())
+}
+
+/// `decide` for the torrent `key` of `all`, forgetting its watch once there is nothing to keep.
+pub fn step<K: Hash + Eq>(all: &mut HashMap<K, Watch>, key: K, r: &Reading, now: u64) -> Verdict {
+    let w = all.entry(key).or_default();
+    let v = decide(w, r, now);
+    if w.idle() {
+        all.retain(|_, w| !w.idle());
+    }
+    v
 }
 
 /// What to do about the torrent `w` watches, seen as `r` at `now` (ms, monotonic).
@@ -154,6 +305,7 @@ pub fn decide(w: &mut Watch, r: &Reading, now: u64) -> Verdict {
         && others >= MIN_OTHERS
         && waited.saturating_mul(others) >= SLOWER.saturating_mul(spent)
         && r.peers >= MIN_PEERS
+        && r.first
         && h.kicks < PER_HOLE
         && (h.kicks == 0 || now.saturating_sub(h.last_kick) >= AGAIN_MS)
         && w.kicks.len() < PER_TORRENT;
@@ -188,6 +340,7 @@ mod tests {
             live: true,
             selected: true,
             hole: Some((0, 7)),
+            first: true,
             pieces,
             piece_ms,
             peers: 2,
@@ -236,6 +389,15 @@ mod tests {
             (
                 "one peer is never kicked",
                 Reading { peers: 1, ..stuck },
+                18 * S,
+                false,
+            ),
+            (
+                "a hole librqbit would not hand out first waits",
+                Reading {
+                    first: false,
+                    ..stuck
+                },
                 18 * S,
                 false,
             ),
@@ -323,9 +485,47 @@ mod tests {
         assert_eq!(decide(&mut w, &seen(10, 40 * S), 18 * S), Verdict::Wait);
         assert!(!kicked(decide(&mut w, &seen(30, 120 * S), 29 * S)));
         assert!(kicked(decide(&mut w, &seen(30, 120 * S), 30 * S)));
-        // the time alone going backwards too
+        // the piece time alone going backwards
         let mut w = started();
         assert_eq!(decide(&mut w, &seen(122, 50 * S), 18 * S), Verdict::Wait);
+        // the pieces alone going backwards (the time spent forwards)
+        let mut w = started();
+        assert_eq!(decide(&mut w, &seen(10, 200 * S), 18 * S), Verdict::Wait);
+        assert!(!kicked(decide(&mut w, &seen(30, 220 * S), 29 * S)));
+        assert!(kicked(decide(&mut w, &seen(30, 220 * S), 30 * S)));
+        // the clock alone going backwards (the counters forwards): measured again from then
+        let mut w = Watch::default();
+        assert_eq!(decide(&mut w, &seen(100, 100 * S), 100 * S), Verdict::Wait);
+        assert_eq!(decide(&mut w, &seen(122, 188 * S), 50 * S), Verdict::Wait);
+        assert!(!kicked(decide(&mut w, &seen(144, 210 * S), 61 * S)));
+        assert!(kicked(decide(&mut w, &seen(144, 210 * S), 62 * S)));
+    }
+
+    #[test]
+    fn a_reset_does_not_give_a_hole_its_kicks_back() {
+        let mut w = started();
+        assert!(kicked(decide(&mut w, &seen(122, 188 * S), 18 * S)));
+        assert!(kicked(decide(&mut w, &seen(200, 260 * S), 78 * S)));
+        // paused and started again: librqbit's counters begin at 0, the hole is the same
+        assert_eq!(decide(&mut w, &seen(0, 0), 80 * S), Verdict::Wait);
+        for t in [100, 200, 400] {
+            assert!(!kicked(decide(&mut w, &seen(t, t * S / 4), t * S)), "{t}");
+        }
+    }
+
+    #[test]
+    fn a_hole_not_first_spends_nothing() {
+        let mut w = started();
+        let not_first = Reading {
+            first: false,
+            ..seen(122, 188 * S)
+        };
+        assert_eq!(decide(&mut w, &not_first, 18 * S), Verdict::Wait);
+        // it is first now (the pieces before it came): kicked as the first of its two
+        match decide(&mut w, &seen(130, 200 * S), 20 * S) {
+            Verdict::Kick(k) => assert_eq!((k.nth, k.waited_ms), (1, 20 * S)),
+            v => panic!("{v:?}"),
+        }
     }
 
     #[test]
@@ -395,6 +595,190 @@ mod tests {
         n += 10;
         assert!(!kicked(decide(&mut w, &r(n), first + 600 * S - 1)));
         assert!(kicked(decide(&mut w, &r(n), first + 600 * S)));
+    }
+
+    /// A bitfield of 32 pieces with `had` set.
+    fn bits(had: &[u32]) -> Vec<u8> {
+        let mut b = vec![0u8; 4];
+        for &p in had {
+            b[(p / 8) as usize] |= 0x80 >> (p % 8);
+        }
+        b
+    }
+
+    fn span(file: usize, pieces: Range<u32>, selected: bool) -> Span {
+        Span {
+            file,
+            pieces,
+            selected,
+        }
+    }
+
+    #[test]
+    fn librqbit_walks_a_file_first_last_then_the_rest() {
+        // its own test's rows (`file_info.rs`)
+        let it = |r: Range<u32>| piece_order(r).collect::<Vec<_>>();
+        assert_eq!(it(0..0), Vec::<u32>::new());
+        assert_eq!(it(0..1), vec![0]);
+        assert_eq!(it(0..2), vec![0, 1]);
+        assert_eq!(it(0..3), vec![0, 2, 1]);
+        assert_eq!(it(4..8), vec![4, 7, 5, 6]);
+    }
+
+    #[test]
+    fn librqbit_walks_the_files_by_path() {
+        let p = |s: &'static str| Path::new(s);
+        // by components: "a" before "a.mkv", though '.' sorts before '/' as text
+        assert_eq!(
+            file_order(&[p("b.mkv"), p("a/z.mkv"), p("a.mkv")]),
+            vec![1, 2, 0]
+        );
+        assert_eq!(file_order(&[p("x"), p("y")]), vec![0, 1]);
+    }
+
+    #[test]
+    fn only_a_hole_handed_out_first_is_kicked() {
+        // one file of pieces 0..10: librqbit hands out 0, 9, then 1..=8
+        let one = [span(0, 0..10, true)];
+        let before5 = [0, 9, 1, 2, 3, 4];
+        // (name, have, file, hole, first)
+        let rows: Vec<(&str, Vec<u8>, usize, u32, bool)> = vec![
+            ("the file's first piece", bits(&[]), 0, 0, true),
+            ("the last, after the first", bits(&[0]), 0, 9, true),
+            ("the last, the first missing", bits(&[]), 0, 9, false),
+            (
+                "the play head, all before it here",
+                bits(&before5),
+                0,
+                5,
+                true,
+            ),
+            (
+                "after a seek, a piece before it missing",
+                bits(&[0, 9, 1, 2, 4]),
+                0,
+                5,
+                false,
+            ),
+            (
+                "the file's last piece missing",
+                bits(&[0, 1, 2, 3, 4]),
+                0,
+                5,
+                false,
+            ),
+            ("not in the file", bits(&before5), 0, 12, false),
+            ("no such file", bits(&before5), 1, 5, false),
+        ];
+        for (name, have, file, hole, first) in rows {
+            assert_eq!(first_queued(&have, &one, file, hole), first, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_file_earlier_in_librqbits_order_comes_first() {
+        // file 1 is walked before file 0 (its name sorts first); they share no piece
+        let had0 = [10, 19, 11, 12];
+        let both = [span(1, 0..10, true), span(0, 10..20, true)];
+        let mut all1: Vec<u32> = (0..10).collect();
+        all1.extend(had0);
+        assert!(first_queued(&bits(&all1), &both, 0, 13), "file 1 done");
+        let mut gap = all1.clone();
+        gap.retain(|&p| p != 4);
+        assert!(
+            !first_queued(&bits(&gap), &both, 0, 13),
+            "file 1 lacks a piece"
+        );
+        // not selected: its missing pieces are not queued
+        let off = [span(1, 0..10, false), span(0, 10..20, true)];
+        assert!(first_queued(&bits(&had0), &off, 0, 13));
+        // ... unless one of them is a selected file's too
+        let shared = [span(1, 0..11, false), span(0, 10..20, true)];
+        assert!(
+            first_queued(&bits(&had0), &shared, 0, 13),
+            "piece 10 is had"
+        );
+        assert!(!first_queued(&bits(&[19, 11, 12]), &shared, 0, 13));
+    }
+
+    #[test]
+    fn a_hole_another_selected_file_shares_is_never_kicked() {
+        // piece 4 ends file 0 and starts file 1 (walked after it)
+        let both = [span(0, 0..5, true), span(1, 4..10, true)];
+        assert!(
+            !first_queued(&bits(&[0]), &both, 0, 4),
+            "file 1 keeps it selected"
+        );
+        let alone = [span(0, 0..5, true), span(1, 4..10, false)];
+        assert!(first_queued(&bits(&[0]), &alone, 0, 4));
+    }
+
+    #[test]
+    fn a_file_is_fetched_when_selected_and_not_held() {
+        let only = [0, 2];
+        assert!(selected(Some(&only), Some(false), 2));
+        assert!(!selected(Some(&only), Some(true), 2), "held");
+        assert!(!selected(Some(&only), None, 2), "no entry: held");
+        assert!(!selected(Some(&only), Some(false), 1), "not selected");
+        assert!(!selected(None, Some(false), 0), "no selection");
+    }
+
+    #[test]
+    fn reselecting_is_without_the_file_then_as_it_was() {
+        let set = |v: &[usize]| v.iter().copied().collect::<HashSet<usize>>();
+        assert_eq!(
+            reselect(Some(vec![3, 0, 5]), 0),
+            Some((set(&[3, 5]), set(&[0, 3, 5])))
+        );
+        assert_eq!(reselect(Some(vec![3, 5]), 0), None, "not selected");
+        assert_eq!(reselect(None, 0), None);
+    }
+
+    #[test]
+    fn the_watched_read_is_the_lowest_that_may_be_kicked() {
+        let r = |file, readers, at| Read { file, readers, at };
+        let reads = [
+            r(4, 1, 50),
+            r(1, 1, 10),
+            r(2, 1, 20),
+            r(0, 0, 5),
+            r(3, 1, NO_WAIT),
+        ];
+        assert_eq!(
+            watched(&reads, |_, _| true),
+            Some((1, 10)),
+            "the lowest waiting"
+        );
+        assert_eq!(
+            watched(&reads, |f, _| f != 1),
+            Some((2, 20)),
+            "1 cannot be kicked"
+        );
+        assert_eq!(
+            watched(&reads, |_, _| false),
+            Some((1, 10)),
+            "none can: the lowest"
+        );
+        // no reader (a read that ended) and no wait are not looked at
+        assert_eq!(watched(&[r(0, 0, 5), r(1, 2, NO_WAIT)], |_, _| true), None);
+    }
+
+    #[test]
+    fn an_idle_watch_is_forgotten() {
+        let mut all: HashMap<u8, Watch> = HashMap::new();
+        assert_eq!(step(&mut all, 1, &seen(100, 100 * S), 0), Verdict::Wait);
+        assert_eq!(all.len(), 1);
+        let gone = Reading {
+            hole: None,
+            ..seen(100, 100 * S)
+        };
+        assert_eq!(step(&mut all, 1, &gone, S), Verdict::Drop);
+        assert!(all.is_empty(), "nothing to keep");
+        // a watch with a recent kick stays, without its hole
+        step(&mut all, 2, &seen(100, 100 * S), 0);
+        assert!(kicked(step(&mut all, 2, &seen(122, 188 * S), 18 * S)));
+        assert_eq!(step(&mut all, 2, &gone, 19 * S), Verdict::Drop);
+        assert_eq!(all.len(), 1);
     }
 
     #[test]

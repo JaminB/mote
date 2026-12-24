@@ -293,15 +293,15 @@ describe('pipeline: a file on disk (bridge cache)', () => {
 
 describe('pipeline: one piece holds the read (bridge)', () => {
   const stuck = { ...base, mode: 'bridge', source: 'waiting' }
-  it('waits 5 s', () => expect(PIECE_WAIT).toBe(5))
-  it('says so once a read has waited 5 s on a piece while data still arrives', () => {
-    expect(pipeline({ ...stuck, pieceWait: 5, media: { loaded: false } }).detail).toBe('4.8 MB received · waiting for one piece · 1.9 MB/s · 3 peers')
-    expect(pipeline({ ...stuck, pieceWait: 12, media: media(1) }).detail).toBe(`1.0 s of ${START_AHEAD} s · waiting for one piece · 1.9 MB/s · 3 peers`)
+  it('waits 12 s, as long as the bridge before it asks again (stuck.rs HOLD_MS)', () => expect(PIECE_WAIT).toBe(12))
+  it('says so once a read has waited 12 s on a piece while data still arrives', () => {
+    expect(pipeline({ ...stuck, pieceWait: 12, media: { loaded: false } }).detail).toBe('4.8 MB received · waiting for one piece · 1.9 MB/s · 3 peers')
+    expect(pipeline({ ...stuck, pieceWait: 13, media: media(1) }).detail).toBe(`1.0 s of ${START_AHEAD} s · waiting for one piece · 1.9 MB/s · 3 peers`)
     expect(pipeline({ ...stuck, seek: { at: 60 }, pieceWait: 30, media: media(0.5) }).detail).toBe(`0.5 s of ${SEEK_AHEAD} s · waiting for one piece · 1.9 MB/s · 3 peers`)
   })
-  it('keeps the plain line under 5 s, with nothing arriving, or from the cache', () => {
-    expect(pipeline({ ...stuck, pieceWait: 4, media: { loaded: false } }).detail).toBe('4.8 MB received · 1.9 MB/s · 3 peers')
-    expect(pipeline({ ...stuck, pieceWait: 4, media: media(1) }).detail).toBe(`1.0 s of ${START_AHEAD} s · 1.9 MB/s`)
+  it('keeps the plain line under 12 s (an ordinary cold seek), with nothing arriving, or from the cache', () => {
+    expect(pipeline({ ...stuck, pieceWait: 11, media: { loaded: false } }).detail).toBe('4.8 MB received · 1.9 MB/s · 3 peers')
+    expect(pipeline({ ...stuck, pieceWait: 11, media: media(1) }).detail).toBe(`1.0 s of ${START_AHEAD} s · 1.9 MB/s`)
     expect(pipeline({ ...stuck, pieceWait: 30, speed: 0, peers: 0, media: { loaded: false } }).detail).toBe('4.8 MB received · waiting for peers')
     expect(pipeline({ ...stuck, pieceWait: 30, speed: 0, media: media(1) }).detail).toBe(`1.0 s of ${START_AHEAD} s · 0 B/s`)
     expect(pipeline({ ...stuck, pieceWait: 30, local: 'cache', media: media(1) }).detail).toBe(`1.0 s of ${START_AHEAD} s · from the cache`)
