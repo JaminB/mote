@@ -28,6 +28,8 @@ opens the running bridge's link and exits. `POST /pairing/rotate` makes a new to
 - A second listener, off by default, serves other bridges; it has its own three routes and its own
   rules, and a UDP responder that lets bridges on the same home network find this one. See
   [Other bridges](#other-bridges) and [Bridges nearby](#bridges-nearby).
+- librqbit itself listens for BitTorrent peers only when the owner turns incoming connections on
+  (0.8.0, off by default): no HTTP there. See [Incoming connections](#incoming-connections).
 
 A request whose client leaves (an abort) is ended, and does nothing more, unless it already
 began changing the bridge's torrents (the part under the bridge's one lock): that part runs to its
@@ -261,9 +263,10 @@ Going back to a 0.7.x bridge after 0.8.0: librqbit restores each torrent with th
 held, public ones included, and the older bridge has no reason to reload it, so it keeps announcing
 to them until it is next loaded again. If that bridge also rebuilds its index from such a torrent, it
 does not know the six new entries, nor the maintained list's, as public and stores them as the torrent's own.
-It also sets aside a `settings.json` that holds `trackerList` (a field it does not know) and
-starts with the default settings; the bridge writes that field only once it was turned off (on,
-the default, is left out of the file).
+It also sets aside a `settings.json` that holds `trackerList`, `incoming` or `peerPort` (fields it
+does not know) and starts with the default settings, so incoming connections are then simply off; the
+bridge writes each only once it differs from its default (`trackerList` off, `incoming` on, `peerPort`
+set), so the file of a bridge where nobody changed them stays readable.
 
 `GET /state` says `"fallback": true` when the loaded torrent holds only public-list trackers that
 are not its own (this run's list or an earlier one's, the skipped names included: librqbit restores
@@ -1181,16 +1184,17 @@ Added in 0.5. Older bridges answer `404` here; the page then says so and offers 
   "renderers": 0, "tickets": 0,
   "settings": { "cacheLimit": null, "downLimit": null, "upLimit": null, "fetch": true, "discover": true,
                 "lan": false, "dht": true, "localDiscovery": true, "upload": true, "peerLimit": null,
-                "autostart": true, "trackerList": true },
+                "autostart": true, "trackerList": true, "incoming": false, "peerPort": null },
   "running": { "…": "the same fields, as in effect now", "peerLimitInEffect": 250 },
   "locked": [], "pending": [],
   "live": ["cacheLimit", "downLimit", "upLimit", "fetch", "discover", "autostart", "trackerList"],
-  "atStart": ["lan", "dht", "localDiscovery", "upload", "peerLimit"],
+  "atStart": ["lan", "dht", "localDiscovery", "upload", "peerLimit", "incoming", "peerPort"],
   "install": { "state": "installed", "path": "C:\\Users\\a\\AppData\\Local\\Programs\\mote\\mote-bridge.exe",
                "autostart": { "supported": true, "on": true } },
   "update": { "can": true, "why": null, "phase": "idle", "found": null, "result": null, "error": null,
               "received": 0, "total": 0 },
-  "trackerList": { "on": true, "entries": 20, "onList": 19, "perTorrent": 8, "age": 3600 }
+  "trackerList": { "on": true, "entries": 20, "onList": 19, "perTorrent": 8, "age": 3600 },
+  "incoming": { "on": false, "port": null, "listening": false, "peers": 0, "reached": false }
 }
 ```
 
@@ -1215,6 +1219,16 @@ Added in 0.5. Older bridges answer `404` here; the page then says so and offers 
   last good answer, a `200` or a `304`; `null`: never). `null`
   without a persistent data directory, or when an unusable `trackers.json` could not be moved aside
   (then nothing is fetched in that run).
+- `incoming` (0.8.0): incoming connections in numbers and booleans only. `on`: the setting this run
+  started with. `listening`: librqbit's listener is bound (from librqbit's own session, the one source of
+  truth), and `port` is its port (`null` when not listening): `on` without `listening` means the port could
+  not be had and the run is outbound only. `listening` means the port is bound, not that it can be reached
+  from outside. `peers`: live peers, over the running torrents, that connected in (0 when not listening).
+  `reached`: a peer has connected in during this run (seen by a reading every 2 s over the running
+  torrents' peers, gone ones too, so a short connection still counts while its torrent runs). Both read
+  librqbit's own counter per peer address, which also counts an incoming attempt refused while every
+  peer place was taken when that address was already known, so a peer dialed at that same address
+  counts too (rare: an incoming peer's address is its outgoing port). Never an address.
 - `install` (0.6): `state` is `installed` (running from the install path), `portable` (another copy:
   started with flags, `--no-install`, or the install failed), `dev` (a debug build) or `unsupported`
   (Android). `path`: the program's path, for display only. `autostart.supported`: this copy can start
@@ -1243,13 +1257,58 @@ Answers with `GET /bridge`'s body. `409` without a persistent data directory.
 | `lan` | bool | at start | as `--lan`; refused while `--lan` is given |
 | `dht`, `localDiscovery`, `upload` | bool | at start | librqbit's DHT, local service discovery, uploading |
 | `peerLimit` | 5 to 500, or `null` (250; before 0.8.0 librqbit's 128) | at start | peers per torrent, connecting or connected. On macOS, Linux and Android it is also held to what the open-file limit allows: that limit less 128 and less one per file of every torrent in the library (librqbit holds each open, paused torrents too), shared by 4 torrents, at least 32; the setting too, and `null` then gives at most 128. A limit of 2^31 or more counts as none. `running.peerLimitInEffect` and the start's `Files:` log line say what it came to |
+| `incoming` | bool (default `false`, 0.8.0) | at start | accept BitTorrent connections from peers on `peerPort`, TCP only, on every interface (see [Incoming connections](#incoming-connections)) |
+| `peerPort` | 1024 to 65535, or `null` (6684), 0.8.0 | at start | the TCP port for incoming connections; a save that turns `incoming` on, or moves its port while on, is refused with `400` `peerPort is the bridge's own port` or `peerPort is the share port` (the share listener's port, or 6683) |
 | `trackerList` | bool (default `true`, 0.8.0) | now | the maintained public tracker list (see "The maintained list"): off drops its entries from the public list at once and fetches nothing; on uses the stored list again and fetches when due. It names nothing: the address is fixed |
 | `autostart` | bool (default `true`) | now | start at login; refused (`autostart needs the installed bridge`) unless this is the installed copy. The bridge changes the start-at-login entry first; if that fails, `500` and nothing is saved; if saving fails, the entry is put back |
 
 The bridge writes its own serialisation of the checked values to `<data>/settings.json`
-(`{"v":1, …the fields…}`, via a `.tmp` file and a rename; `trackerList` only when it is `false`, so a
-file a 0.7.x bridge can read stays readable until the user turns it off). An unreadable file, or one from another
+(`{"v":1, …the fields…}`, via a `.tmp` file and a rename; `trackerList` only when it is `false`,
+`incoming` only when `true` and `peerPort` only when set, so a file a 0.7.x bridge can read stays
+readable until the user changes one of them). An unreadable file, or one from another
 version, is renamed `settings.json.unusable-<time>` and the defaults apply.
+
+### Incoming connections
+
+Added in 0.8.0 (`listen_opts` in `main.rs`). librqbit is outbound only (`listen: None`) unless the owner
+turns incoming connections on (setting `incoming`, off by default, applied at start): then librqbit
+listens for BitTorrent peers on every interface (`[::]`, IPv4 too) on one TCP port (`peerPort`, 1024
+to 65535, default 6684, never the API's or the share listener's port), announces that port to
+trackers, the DHT and local discovery, and answers only a handshake that names a torrent that is
+running. No uTP (librqbit-utp 0.7.0's socket stops for good after one receive error, which Windows
+raises for an ICMP port unreachable), no UPnP or NAT-PMP, no second port. It is never turned on by a
+start flag or a link.
+
+- A port that cannot be bound (another program holds it, it is the API's or the share port, or
+  librqbit's own bind fails: "error starting listeners") leaves that run outbound only, with one WARN
+  line in `bridge.log`: `Incoming: could not listen on port N (…); outbound only until the next start`.
+  Never a failed start, never a set-aside session list. A start that fails for any other reason (the
+  kept DHT table's port, an unreadable session list) keeps the listener and is retried as without it.
+  Before the start the port is bound once and let go on `0.0.0.0` and `[::]` (5 times 200 ms apart
+  after a restart), so a busy port is reported plainly; librqbit's own bind failing after that still
+  leaves the run outbound only.
+- At most 32 incoming handshakes are checked at once (librqbit's default is 256); each holds a
+  socket and a 32 KiB buffer for at most 10 s. An incoming peer only takes a free place under
+  `peerLimit` (outbound peers waiting for a place go first). On macOS, Linux and Android 33 open files
+  are kept back for the listener from the open-file budget.
+- What is sent: to a peer that names a running torrent, a handshake back, then as on an outbound
+  connection: pieces only with `upload` on and only while that torrent runs (a finished or paused one
+  is never served), the torrent's info dictionary when asked (not for a private torrent), and peer
+  addresses through PEX. With `upload` off no bitfield is sent and a peer that asks for a piece is
+  dropped.
+- Privacy: anyone who connects and names the info-hash of a torrent that is running gets a handshake
+  back, so learns this computer has it. With incoming on, the DHT and local discovery also announce the
+  info-hashes of running torrents that are not private, and trackers get the real port. An unknown hash
+  and a paused torrent get no answer at all.
+- It helps only when the port is reachable: forwarded to this computer by the router or a VPN.
+  `/bridge` `incoming.listening` means the port is bound, not that it can be reached; `reached` turns
+  true once a peer has connected in.
+- Memory: librqbit never forgets an incoming peer's address while its torrent runs (it has no cap), so
+  a host that connects again and again, each time from a new port, grows that table until the torrent
+  pauses. The bridge reads every peer of every running torrent for `reached` only until it is true;
+  after that it reads live peers only.
+- A peer's extended handshake can name an address (its own IP) that librqbit may later dial, as with
+  peer addresses from PEX and trackers, which are not filtered either.
 
 ### `POST /{token}/restart`
 

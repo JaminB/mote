@@ -1583,7 +1583,15 @@ pub async fn housekeeping(app: Arc<App>) {
         tick(&app).await;
         // Outside `ops`: counters only. Timed by the monotonic clock: a wall clock set back would
         // hold a line owed in 15 s for as long.
-        let p = crate::peers::sample(&app.session);
+        let p = crate::peers::sample(
+            &app.session,
+            app.incoming_reached
+                .load(std::sync::atomic::Ordering::Relaxed),
+        );
+        if p.incoming_seen > 0 {
+            app.incoming_reached
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         let secs = app.clock.elapsed().as_secs();
         if let Some(l) = crate::peers::peers_line(&mut peers, &p, secs) {
             crate::log::line(crate::log::Level::Info, &l);
@@ -1988,6 +1996,78 @@ mod tests {
     /// of `src/store/` come as one, named `store`: a scan of it covers every file of the module.
     fn sources() -> Vec<(String, String, String)> {
         sources_in(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"))
+    }
+
+    /// Incoming connections (0.8.0): librqbit's listener is made in one place, `listen_opts`, TCP
+    /// only, without UPnP or uTP, and reaches the session only through `session_options`.
+    #[test]
+    fn the_listener_is_made_only_by_listen_opts() {
+        let all = sources();
+        let mut made = 0;
+        for (name, _, code) in &all {
+            made += code.matches("ListenerOptions{").count();
+            for bad in [
+                "UtpOnly",
+                "TcpAndUtp",
+                "enable_upnp_port_forwarding:true",
+                "utp_opts:Some",
+                ".listen=",
+                "listen:Some(",
+                "ListenerOptions::default",
+                "..Default::default()}),listen",
+            ] {
+                assert!(!code.contains(bad), "{bad} in {name}");
+            }
+        }
+        assert_eq!(made, 1, "one ListenerOptions, in listen_opts");
+        let main = &all.iter().find(|(n, ..)| n == "main.rs").unwrap().2;
+        let opts = body_of(main, "fnlisten_opts(");
+        for want in [
+            "if!s.incoming{returnNone;}",
+            "ListenerOptions{mode:ListenerMode::TcpOnly,",
+            "enable_upnp_port_forwarding:false,",
+            "utp_opts:None,",
+            "max_pending_incoming_handshake_checks:INCOMING_PENDING,",
+        ] {
+            assert!(opts.contains(want), "{want} in {opts}");
+        }
+        // the session's listener is the one given, and only run() makes one, on every interface
+        assert!(body_of(main, "fnsession_options(").contains("listen,"));
+        assert_eq!(
+            main.matches("listen_opts(").count(),
+            2,
+            "defined, called once"
+        );
+        assert!(main.contains("listen_opts(&s,IpAddr::V6(Ipv6Addr::UNSPECIFIED))"));
+        // the bridge's session is started in one place (test_support.rs starts its own)
+        assert_eq!(main.matches("Session::new_with_opts(").count(), 1);
+        assert!(body_of(main, "asyncfnstart_session(").contains("Session::new_with_opts("));
+    }
+
+    /// The incoming listener's wiring that no unit test reaches: the start-time clash check and
+    /// probe (5 tries after a restart, while the old process lets go of the port), `/bridge`'s
+    /// `incoming.on` from the running value, and the scan of every peer state only until reached.
+    #[test]
+    fn the_listener_is_wired_as_tested() {
+        let all = sources();
+        let code = |n: &str| &all.iter().find(|(f, ..)| f == n).unwrap().2;
+        let run = body_of(code("main.rs"), "asyncfnrun(");
+        for want in [
+            "letwhy=matchsettings::port_clash(port,api_port,share_port){",
+            "None=>probe_port(port,ifresume.is_some(){5}else{1}).await,",
+        ] {
+            assert!(run.contains(want), "{want} in run()");
+        }
+        let info = body_of(code("api.rs"), "fninfo_json(");
+        assert!(info.contains("incoming_json(running.incoming,app.session.listen_addr(),"));
+        let reached = "peers::sample(&app.session,app.incoming_reached";
+        assert!(info.contains(reached));
+        assert!(code("store").contains(reached));
+        let n: usize = all
+            .iter()
+            .map(|(_, _, c)| c.matches("peers::sample(").count())
+            .sum();
+        assert_eq!(n, 2, "info_json and housekeeping only");
     }
 
     /// `sources`, of the source directory `src`.

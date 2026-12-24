@@ -1063,6 +1063,20 @@ fn running_json(running: &crate::settings::Settings, peers: usize) -> Value {
     r
 }
 
+/// `/bridge`'s `incoming` (0.8.0): numbers and booleans only. `on`: the setting this run started
+/// with; `listening` and `port`: librqbit's listener (`listen`), the one source of truth, so a port
+/// that could not be bound reads `on` and not `listening`; `peers`: live peers that connected in
+/// (`peers::sample`); `reached`: one has in this run.
+fn incoming_json(on: bool, listen: Option<SocketAddr>, peers: u64, reached: bool) -> Value {
+    json!({
+        "on": on,
+        "port": listen.map(|a| a.port()),
+        "listening": listen.is_some(),
+        "peers": peers,
+        "reached": reached || peers > 0,
+    })
+}
+
 /// `/bridge`'s `traffic`: from librqbit's session snapshot (as JSON) and the peer counters.
 fn traffic_json(snap: &Value, peers: &crate::peers::PeersSample) -> Value {
     let mbps = |k: &str| (snap[k]["mbps"].as_f64().unwrap_or(0.0) * 1024.0 * 1024.0) as u64;
@@ -1097,6 +1111,16 @@ fn info_json(app: &App) -> Value {
         .filter(|k| !app.locks.names().contains(k))
         .collect();
     let lan_address = app.lan.then(lan_address).flatten().map(|ip| ip.to_string());
+    let peers = crate::peers::sample(&app.session, app.incoming_reached.load(Ordering::Relaxed));
+    if peers.incoming_seen > 0 {
+        app.incoming_reached.store(true, Ordering::Relaxed);
+    }
+    let incoming = incoming_json(
+        running.incoming,
+        app.session.listen_addr(),
+        peers.incoming,
+        app.incoming_reached.load(Ordering::Relaxed),
+    );
     json!({
         "version": env!("CARGO_PKG_VERSION"),
         "os": std::env::consts::OS,
@@ -1115,7 +1139,7 @@ fn info_json(app: &App) -> Value {
             "keep": app.store.persistent.then(|| app.store.dirs.keep.display().to_string()),
         },
         "cacheLimit": app.store.persistent.then(|| app.store.limit()),
-        "traffic": traffic_json(&snap, &crate::peers::sample(&app.session)),
+        "traffic": traffic_json(&snap, &peers),
         "torrents": { "known": known, "loaded": loaded, "live": live },
         "renderers": app.renderers.lock().unwrap().len(),
         "tickets": app.tickets.lock().unwrap().len(),
@@ -1128,6 +1152,7 @@ fn info_json(app: &App) -> Value {
         "install": install_json(app),
         "update": update_json(app),
         "trackerList": crate::tracklist::info_json(app),
+        "incoming": incoming,
     })
 }
 
@@ -1169,6 +1194,10 @@ async fn settings_put(State(app): S, body: Bytes) -> Response {
             Ok(n) => n,
             Err(m) => return jerr(StatusCode::BAD_REQUEST, m),
         };
+        if let Some(m) = crate::settings::save_clash(&cur, &next, app.port, share_port_wanted(&app))
+        {
+            return jerr(StatusCode::BAD_REQUEST, m);
+        }
         let env = crate::paths::Env::current();
         let mut login = |on: bool| match &app.install_target {
             Some(t) => crate::install::set_autostart(&env, t, on),
@@ -1705,6 +1734,13 @@ const NO_DATA_DIR: &str =
 /// The share listener's port while it is open.
 pub fn share_port(app: &App) -> Option<u16> {
     app.share_listener.lock().unwrap().as_ref().map(|(p, _)| *p)
+}
+
+/// The port the share listener has, or would take next: open, saved, else the default.
+fn share_port_wanted(app: &App) -> u16 {
+    share_port(app)
+        .or_else(|| app.shares.as_ref().and_then(|s| s.lock().unwrap().port))
+        .unwrap_or(crate::share::DEFAULT_PORT)
 }
 
 /// Every torrent of the index as the guest list sees it (from the index, never the library mirror).
@@ -2875,6 +2911,37 @@ mod tests {
             json!({ "down": 0, "up": 0, "fetched": 0, "uploaded": 0, "peers": 0,
                     "connecting": 0, "connects": { "tried": 0, "made": 0 } })
         );
+    }
+
+    #[test]
+    fn incoming_says_numbers_and_booleans_only() {
+        let at = |p| Some(SocketAddr::from(([0u16, 0, 0, 0, 0, 0, 0, 0], p)));
+        assert_eq!(
+            incoming_json(false, None, 0, false),
+            json!({ "on": false, "port": null, "listening": false, "peers": 0, "reached": false })
+        );
+        assert_eq!(
+            incoming_json(true, at(6684), 3, false),
+            json!({ "on": true, "port": 6684, "listening": true, "peers": 3, "reached": true })
+        );
+        assert_eq!(
+            incoming_json(true, at(50000), 0, true),
+            json!({ "on": true, "port": 50000, "listening": true, "peers": 0, "reached": true })
+        );
+        assert_eq!(
+            incoming_json(true, at(6684), 0, false)["reached"],
+            json!(false)
+        );
+        // could not listen: on, not listening, no port
+        assert_eq!(
+            incoming_json(true, None, 0, false),
+            json!({ "on": true, "port": null, "listening": false, "peers": 0, "reached": false })
+        );
+        // never an address: every value a number, a boolean or null
+        let v = incoming_json(true, at(6684), 2, true);
+        for (k, x) in v.as_object().unwrap() {
+            assert!(x.is_number() || x.is_boolean() || x.is_null(), "{k}: {x}");
+        }
     }
 
     #[test]

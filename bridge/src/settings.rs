@@ -22,6 +22,12 @@ pub const MIN_RATE: u64 = 16 * 1024; // bytes/s; below this a torrent barely mov
 pub const MAX_RATE: u64 = 1_000_000_000;
 pub const MIN_PEERS: u64 = 5;
 pub const MAX_PEERS: u64 = 500;
+/// The port incoming peers reach (`peerPort`, 0.8.0): a fixed one, since a router or VPN forwards a
+/// fixed port; never 0 (a port the OS picks cannot be forwarded) and never a privileged one.
+pub const MIN_PEER_PORT: u64 = 1024;
+pub const MAX_PEER_PORT: u64 = 65535;
+/// `peerPort` null: the port one above the share listener's default (6683).
+pub const PEER_PORT_DEFAULT: u16 = 6684;
 
 /// Applied the moment they are saved.
 pub const LIVE: &[&str] = &[
@@ -34,7 +40,15 @@ pub const LIVE: &[&str] = &[
     "trackerList",
 ];
 /// Applied when the bridge starts.
-pub const AT_START: &[&str] = &["lan", "dht", "localDiscovery", "upload", "peerLimit"];
+pub const AT_START: &[&str] = &[
+    "lan",
+    "dht",
+    "localDiscovery",
+    "upload",
+    "peerLimit",
+    "incoming",
+    "peerPort",
+];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
@@ -60,6 +74,11 @@ pub struct Settings {
     pub autostart: bool,
     /// The maintained public tracker list, fetched once a day (`tracklist.rs`, 0.8.0).
     pub tracker_list: bool,
+    /// Accept BitTorrent connections from peers on `peer_port` (0.8.0, `main.rs` `listen_opts`).
+    /// Off by default; never from a start flag or a link.
+    pub incoming: bool,
+    /// `None`: `PEER_PORT_DEFAULT`.
+    pub peer_port: Option<u64>,
 }
 
 impl Default for Settings {
@@ -77,6 +96,8 @@ impl Default for Settings {
             peer_limit: None,
             autostart: true,
             tracker_list: true,
+            incoming: false,
+            peer_port: None,
         }
     }
 }
@@ -127,7 +148,16 @@ impl Settings {
             "peerLimit": opt(self.peer_limit),
             "autostart": self.autostart,
             "trackerList": self.tracker_list,
+            "incoming": self.incoming,
+            "peerPort": opt(self.peer_port),
         })
+    }
+
+    /// The port incoming peers are taken on, whether or not `incoming` is on.
+    pub fn peer_port(&self) -> u16 {
+        self.peer_port
+            .and_then(|p| u16::try_from(p).ok())
+            .unwrap_or(PEER_PORT_DEFAULT)
     }
 
     /// The start-time fields that differ: what a restart would change.
@@ -170,6 +200,8 @@ impl Settings {
                 "upload" => s.upload = boolean(k, v)?,
                 "autostart" => s.autostart = boolean(k, v)?,
                 "trackerList" => s.tracker_list = boolean(k, v)?,
+                "incoming" => s.incoming = boolean(k, v)?,
+                "peerPort" => s.peer_port = size(k, v, MIN_PEER_PORT, MAX_PEER_PORT)?,
                 _ => return Err(format!("unknown setting {k:?}")),
             }
         }
@@ -201,6 +233,13 @@ impl Settings {
         // off still reads in a 0.7.x bridge (which sets aside a file with a field it does not know)
         if self.tracker_list {
             m.remove("trackerList");
+        }
+        // the same for incoming connections (off) and their port (the default)
+        if !self.incoming {
+            m.remove("incoming");
+        }
+        if self.peer_port.is_none() {
+            m.remove("peerPort");
         }
         serde_json::to_vec_pretty(&Value::Object(m)).unwrap_or_default()
     }
@@ -257,6 +296,29 @@ pub fn save(dir: &Path, s: &Settings) -> std::io::Result<()> {
     let tmp: PathBuf = dir.join(format!("{FILE}.tmp"));
     std::fs::write(&tmp, s.file_bytes())?;
     std::fs::rename(&tmp, dir.join(FILE))
+}
+
+/// Why `peer` cannot be the incoming port: it is the API's (`api`) or the share listener's
+/// (`share`, the saved one or 6683). `None`: it may be. Checked when the page saves and at start.
+pub fn port_clash(peer: u16, api: u16, share: u16) -> Option<&'static str> {
+    if peer == api {
+        Some("peerPort is the bridge's own port")
+    } else if peer == share {
+        Some("peerPort is the share port")
+    } else {
+        None
+    }
+}
+
+/// Why a save from the page (`cur` to `next`) is refused for its incoming port: only a save that
+/// leaves incoming on and turns it on or moves its port, so turning it off, or another field, is
+/// never refused for a port that came to clash meanwhile (the start then runs outbound only).
+pub fn save_clash(cur: &Settings, next: &Settings, api: u16, share: u16) -> Option<&'static str> {
+    let changed = next.incoming != cur.incoming || next.peer_port != cur.peer_port;
+    if !next.incoming || !changed {
+        return None;
+    }
+    port_clash(next.peer_port(), api, share)
 }
 
 /// `MOTE_RESUME=<port>.<token>`: set only by the bridge when it restarts itself, so the page
@@ -423,6 +485,153 @@ mod tests {
         assert!(written.contains("\"trackerList\": false"), "{written}");
         assert_eq!(d.to_json()["trackerList"], true, "/bridge still says it");
         assert!(off.pending(&d).is_empty(), "nothing waits for a restart");
+    }
+
+    /// 0.8.0: incoming connections, off by default, on one port of the owner's choosing, both
+    /// applied at start.
+    #[test]
+    fn incoming_is_off_by_default_and_its_port_a_whole_number_in_bounds() {
+        let d = Settings::default();
+        assert!(!d.incoming, "off by default");
+        assert_eq!((d.peer_port, d.peer_port()), (None, 6684));
+        for (ok, incoming, port) in [
+            (r#"{"incoming":true}"#, true, None),
+            (r#"{"peerPort":1024}"#, false, Some(1024)),
+            (r#"{"peerPort":65535}"#, false, Some(65535)),
+            (r#"{"peerPort":null}"#, false, None),
+            (r#"{"incoming":true,"peerPort":50000}"#, true, Some(50000)),
+        ] {
+            let s = patch(ok).unwrap_or_else(|e| panic!("refused {ok}: {e}"));
+            assert_eq!((s.incoming, s.peer_port), (incoming, port), "{ok}");
+            let rest = Settings {
+                incoming: false,
+                peer_port: None,
+                ..s.clone()
+            };
+            assert_eq!(rest, d, "nothing else changes: {ok}");
+        }
+        assert_eq!(patch(r#"{"peerPort":50000}"#).unwrap().peer_port(), 50000);
+        assert_eq!(patch(r#"{"peerPort":1024}"#).unwrap().peer_port(), 1024);
+        assert_eq!(patch(r#"{"peerPort":65535}"#).unwrap().peer_port(), 65535);
+        // null goes back to the default
+        let on = patch(r#"{"incoming":true,"peerPort":50000}"#).unwrap();
+        let back = on
+            .patch(br#"{"incoming":false,"peerPort":null}"#, Locks::default())
+            .unwrap();
+        assert_eq!(back, d);
+        for bad in [
+            r#"{"incoming":1}"#,
+            r#"{"incoming":null}"#,
+            r#"{"incoming":"on"}"#,
+            r#"{"peerPort":0}"#,
+            r#"{"peerPort":1023}"#,
+            r#"{"peerPort":65536}"#,
+            r#"{"peerPort":"6684"}"#,
+            r#"{"peerPort":6684.5}"#,
+            r#"{"peerPort":-1}"#,
+            r#"{"peerHost":"x"}"#,
+            r#"{"listenAddr":"0.0.0.0"}"#,
+            r#"{"incoming":true,"utp":true}"#,
+            r#"{"incoming":true,"upnp":true}"#,
+        ] {
+            assert!(patch(bad).is_err(), "accepted {bad}");
+        }
+        // both wait for a restart, never applied at once, never locked by a start flag
+        for k in ["incoming", "peerPort"] {
+            assert!(AT_START.contains(&k) && !LIVE.contains(&k), "{k}");
+        }
+        let all = Locks {
+            lan: true,
+            cache_limit: true,
+            autostart: true,
+        };
+        assert!(!all.names().contains(&"incoming"));
+        assert!(d.patch(br#"{"incoming":true}"#, all).is_ok());
+        assert_eq!(on.pending(&d), ["incoming", "peerPort"]);
+        assert_eq!(
+            patch(r#"{"peerPort":7000}"#).unwrap().pending(&d),
+            ["peerPort"]
+        );
+    }
+
+    #[test]
+    fn the_file_holds_incoming_only_when_it_is_not_the_default() {
+        let d = Settings::default();
+        // the defaults are not written: a 0.7.x bridge still reads the file
+        let plain = String::from_utf8(d.file_bytes()).unwrap();
+        assert!(
+            !plain.contains("incoming") && !plain.contains("peerPort"),
+            "{plain}"
+        );
+        assert_eq!(Settings::parse_file(plain.as_bytes()).unwrap(), d);
+        // a file without the keys (before 0.8.0) reads as off and the default port
+        let old = Settings::parse_file(br#"{"v":1,"dht":false}"#).unwrap();
+        assert_eq!((old.incoming, old.peer_port), (false, None));
+        // otherwise each is written, and reads back
+        for s in [
+            patch(r#"{"incoming":true}"#).unwrap(),
+            patch(r#"{"peerPort":50000}"#).unwrap(),
+            patch(r#"{"incoming":true,"peerPort":1024}"#).unwrap(),
+        ] {
+            let w = String::from_utf8(s.file_bytes()).unwrap();
+            assert_eq!(w.contains("\"incoming\": true"), s.incoming, "{w}");
+            assert_eq!(w.contains("\"peerPort\":"), s.peer_port.is_some(), "{w}");
+            assert_eq!(Settings::parse_file(w.as_bytes()).unwrap(), s);
+        }
+        for bad in [
+            &br#"{"v":1,"incoming":"yes"}"#[..],
+            br#"{"v":1,"incoming":null}"#,
+            br#"{"v":1,"peerPort":80}"#,
+            br#"{"v":1,"peerPort":"6684"}"#,
+        ] {
+            assert!(Settings::parse_file(bad).is_err());
+        }
+        // /bridge always says both
+        let j = d.to_json();
+        assert_eq!(
+            (j["incoming"].clone(), j["peerPort"].clone()),
+            (json!(false), Value::Null)
+        );
+    }
+
+    #[test]
+    fn the_incoming_port_is_never_the_api_or_the_share_port() {
+        assert_eq!(
+            port_clash(50123, 50123, 6683),
+            Some("peerPort is the bridge's own port")
+        );
+        assert_eq!(
+            port_clash(6683, 50123, 6683),
+            Some("peerPort is the share port")
+        );
+        assert_eq!(port_clash(6684, 50123, 6683), None);
+        assert_eq!(port_clash(6684, 6685, 6683), None);
+        // an API port not known yet (a first start: the OS picks one) clashes with nothing
+        assert_eq!(port_clash(6684, 0, 6683), None);
+        // a save: refused only when it turns incoming on, or moves its port, onto a taken one
+        let off = Settings::default();
+        let on = patch(r#"{"incoming":true}"#).unwrap();
+        let on_api = patch(r#"{"incoming":true,"peerPort":50123}"#).unwrap();
+        let off_api = patch(r#"{"peerPort":50123}"#).unwrap();
+        let on_share = patch(r#"{"incoming":true,"peerPort":6683}"#).unwrap();
+        for (cur, next, want) in [
+            (&off, &on_api, Some("peerPort is the bridge's own port")),
+            (&on, &on_api, Some("peerPort is the bridge's own port")),
+            (&off_api, &on_api, Some("peerPort is the bridge's own port")),
+            (&on, &on_share, Some("peerPort is the share port")),
+            (&off, &on, None),
+            // turning it off, or leaving it off, is never refused
+            (&on_api, &off_api, None),
+            (&off, &off_api, None),
+            // nothing about incoming changes: another field saves
+            (&on_api, &on_api, None),
+        ] {
+            assert_eq!(
+                save_clash(cur, next, 50123, 6683),
+                want,
+                "{cur:?} -> {next:?}"
+            );
+        }
     }
 
     #[test]
