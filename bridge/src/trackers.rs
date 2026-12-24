@@ -177,6 +177,73 @@ pub async fn learn_for_load<F, Fut>(
     learn(seen, ask, check).await;
 }
 
+/// `learn_for_load` for several torrents at once (resume all): what each load would leave for
+/// later, every tracker once, checked in one `check` (`filter_many` at run time: one resolution
+/// pass, one deadline for all of them, not one per torrent). Each torrent's own list stays a list
+/// of its own (at most `MAX_TRACKERS`, so the cap of one decision never drops one), and the
+/// fallback's, asked for any of them, is one more. At most `MAX_NAMES` trackers in all, so every
+/// name asked is really looked up (`resolve_all` stops there, and a name it skipped would count as
+/// silent until `RETRY`): a torrent past that is left out whole, and its load leaves what it lacks
+/// to `tracker_upkeep` as any load does. Whether anything was checked: the caller then wakes
+/// `tracker_upkeep`, which reloads a paused torrent that this check gave other trackers.
+pub async fn learn_for_loads<F, Fut>(
+    seen: &std::sync::Mutex<Seen>,
+    loads: &[(Vec<String>, bool)],
+    now: Instant,
+    check: F,
+) -> bool
+where
+    F: FnOnce(Vec<Vec<String>>) -> Fut,
+    Fut: std::future::Future<Output = Vec<TrackerDecision>>,
+{
+    let lists: Vec<Vec<String>> = {
+        let s = seen.lock().unwrap();
+        let fallback = fallback_list();
+        let room = MAX_NAMES - FALLBACK.len();
+        let mut taken: HashSet<String> = HashSet::new();
+        let mut lists: Vec<Vec<String>> = Vec::new();
+        let mut fb: Vec<String> = Vec::new();
+        for (stored, private) in loads {
+            let mut own = Vec::new();
+            let mut own_fb = Vec::new();
+            for t in s.plan(stored, *private, now).ask {
+                if fallback.contains(&t) && !stored.contains(&t) {
+                    own_fb.push(t);
+                } else if !taken.contains(&t) && !own.contains(&t) {
+                    own.push(t);
+                }
+            }
+            if taken.len() + own.len() > room {
+                continue;
+            }
+            taken.extend(own.iter().cloned());
+            for t in own_fb {
+                if !fb.contains(&t) {
+                    fb.push(t);
+                }
+            }
+            if !own.is_empty() {
+                lists.push(own);
+            }
+        }
+        fb.retain(|t| !taken.contains(t));
+        if !fb.is_empty() {
+            lists.push(fb);
+        }
+        lists
+    };
+    if lists.is_empty() {
+        return false;
+    }
+    let t = Instant::now();
+    let decisions = check(lists.clone()).await;
+    let mut s = seen.lock().unwrap();
+    for (l, d) in lists.iter().zip(&decisions) {
+        s.record(l, d, t);
+    }
+    true
+}
+
 /// A tracker found not usable (refused or not resolved) is asked again at a load no sooner than
 /// this.
 pub const RETRY: Duration = Duration::from_secs(300);
@@ -546,6 +613,119 @@ mod tests {
         // ... and the load then gives librqbit the tracker.
         let plan = seen.lock().unwrap().plan(&own, false, later);
         assert_eq!(plan.given, own);
+    }
+
+    #[tokio::test]
+    async fn resume_all_after_a_start_with_no_network_checks_every_torrent_in_one_pass() {
+        let a = "udp://tracker.example.org:1337/announce".to_string();
+        let b = "http://other.example.org:80/announce".to_string();
+        let loads = vec![
+            (vec![a.clone()], false),
+            // shares `a` with the first: asked once
+            (vec![b.clone(), a.clone()], false),
+            // none of its own: the fallback is asked, once
+            (vec![], false),
+            (vec![], false),
+        ];
+        let seen = std::sync::Mutex::new(Seen::default());
+        let t0 = Instant::now();
+        let silent: Vec<String> = [a.clone(), b.clone()]
+            .into_iter()
+            .chain(fallback_list())
+            .collect();
+        let d = decide_trackers(&silent, &HashMap::new(), &|_| false);
+        seen.lock().unwrap().record(&silent, &d, t0);
+        let later = t0 + RETRY + Duration::from_secs(1);
+        for (s, p) in &loads {
+            assert!(seen.lock().unwrap().plan(s, *p, later).given.is_empty());
+        }
+        let mut all = resolved();
+        let pub_addr = |p: u16| vec![SocketAddr::from(([93, 184, 216, 34], p))];
+        all.insert(
+            TrackerTarget::Name("other.example.org".into(), 80),
+            pub_addr(80),
+        );
+        for t in FALLBACK {
+            if let Ok(TrackerTarget::Name(h, p)) = tracker_target(t) {
+                all.insert(TrackerTarget::Name(h, p), pub_addr(p));
+            }
+        }
+        let mut calls = 0;
+        let mut asked: Vec<String> = Vec::new();
+        let checked = learn_for_loads(&seen, &loads, later, |lists| {
+            calls += 1;
+            asked = lists.iter().flatten().cloned().collect();
+            let all = all.clone();
+            async move {
+                lists
+                    .iter()
+                    .map(|l| decide_trackers(l, &all, &|_| false))
+                    .collect()
+            }
+        })
+        .await;
+        assert!(
+            checked,
+            "the caller wakes upkeep for already loaded torrents"
+        );
+        // One check in all (one deadline), every tracker in it once.
+        assert_eq!(calls, 1);
+        let mut distinct = asked.clone();
+        distinct.sort();
+        distinct.dedup();
+        assert_eq!(distinct.len(), asked.len());
+        assert_eq!(asked.len(), 2 + FALLBACK.len());
+        // Every load now gives librqbit its trackers, the fallback to those with none.
+        {
+            let s = seen.lock().unwrap();
+            assert_eq!(s.plan(&loads[0].0, false, later).given, vec![a.clone()]);
+            assert_eq!(s.plan(&loads[1].0, false, later).given, vec![b, a]);
+            let fb = s.plan(&[], false, later);
+            assert!(fb.fallback && fb.given.len() == FALLBACK.len());
+        }
+        // Nothing left to ask: a second resume checks nothing.
+        let mut again = 0;
+        let checked = learn_for_loads(&seen, &loads, later, |_| {
+            again += 1;
+            async { Vec::new() }
+        })
+        .await;
+        assert_eq!((again, checked), (0, false));
+    }
+
+    #[tokio::test]
+    async fn resume_all_never_asks_more_names_than_one_pass_looks_up() {
+        // 20 torrents of 32 trackers each: 640 in all, past MAX_NAMES.
+        let loads: Vec<(Vec<String>, bool)> = (0..20)
+            .map(|i| {
+                let l = (0..32)
+                    .map(|j| format!("udp://t{i}-{j}.example.org:6969/announce"))
+                    .collect();
+                (l, false)
+            })
+            .collect();
+        let seen = std::sync::Mutex::new(Seen::default());
+        let now = Instant::now();
+        let mut asked: Vec<String> = Vec::new();
+        learn_for_loads(&seen, &loads, now, |lists| {
+            asked = lists.iter().flatten().cloned().collect();
+            async move {
+                lists
+                    .iter()
+                    .map(|l| decide_trackers(l, &HashMap::new(), &|_| false))
+                    .collect()
+            }
+        })
+        .await;
+        assert!(asked.len() <= MAX_NAMES && asked.len() > MAX_NAMES - 2 * 32);
+        // A torrent left out is not marked silent: its own load still asks all of it.
+        let s = seen.lock().unwrap();
+        let last = &loads[19].0;
+        assert!(!asked.contains(&last[0]));
+        // (The fallback was asked for the others, so it waits RETRY like their own.)
+        assert_eq!(s.plan(last, false, now).ask, *last);
+        // One that was asked waits RETRY like any silent tracker.
+        assert!(s.plan(&loads[0].0, false, now).ask.is_empty());
     }
 
     #[test]

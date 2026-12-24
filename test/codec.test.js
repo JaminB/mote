@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
 import {
   b64uEncode, b64uDecode, deflate, inflate, toHex, fromHex, parseMagnet, buildMagnet,
   encodeShare, decodeShare, encodeLink, decodeLink, isLink, makeShareUrl, KNOWN_TRACKERS, DEFAULT_WS_TRACKERS,
@@ -107,6 +108,15 @@ describe('shareTrackers', () => {
       ...KNOWN_TRACKERS.filter(t => !t.startsWith('wss:'))]
     expect(shareTrackers(fine)).toEqual(fine)
     expect(shareTrackers(undefined)).toEqual([])
+  })
+  // the same table `netguard::tracker_shareable` is tested against: both must agree on every case
+  const table = JSON.parse(readFileSync(new URL('../bridge/testdata/shareable-trackers.json', import.meta.url), 'utf8'))
+  it.each(table.pass)('shares %s, as the bridge does', t => expect(shareTrackers([t])).toEqual([t]))
+  it.each(table.refuse)('refuses %s, as the bridge does', t => expect(shareTrackers([t])).toEqual([]))
+  it('the shared table holds every non-WebSocket entry of KNOWN_TRACKERS', () => {
+    for (const t of KNOWN_TRACKERS.filter(t => !t.startsWith('wss:'))) expect(table.pass).toContain(t)
+    expect(table.pass.length).toBeGreaterThanOrEqual(40)
+    expect(table.refuse.length).toBeGreaterThanOrEqual(25)
   })
 })
 

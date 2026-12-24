@@ -395,15 +395,34 @@ fn local_name(host: &str) -> bool {
 }
 
 /// A label anywhere in the host that looks like a key rather than a name (a passkey as a
-/// subdomain): 12 or more letters and digits, all hex or letters and digits mixed. Words
-/// ("opentracker", "openbittorrent") and names with hyphens pass.
+/// subdomain), of 12 or more letters and digits only: all hex, or letters and digits mixed and
+/// either 16 or more long, or with 2 or more runs of digits, or a digit in every 3 characters or
+/// more. A public tracker's name is a word or two with one number in it ("ipv4announce",
+/// "tracker2024"): a single digit run and few digits. A random key of 12 to 15 characters
+/// (base36, base32 or base62) usually has two runs or more; one with a single short run still
+/// passes (about 8-16% of random keys, against 28-42% with 3 runs), which is the price of not
+/// refusing real trackers. A longer mix is refused whatever its shape. Words ("opentracker", "openbittorrent") and names with hyphens
+/// pass. The page's `shareTrackers` (`js/codec.js`) decides the same, and both are tested
+/// against `bridge/testdata/shareable-trackers.json`.
 fn token_label(host: &str) -> bool {
     host.split('.').any(|l| {
-        l.len() >= 12
-            && l.chars().all(|c| c.is_ascii_alphanumeric())
-            && (l.chars().all(|c| c.is_ascii_hexdigit())
-                || (l.chars().any(|c| c.is_ascii_digit())
-                    && l.chars().any(|c| c.is_ascii_alphabetic())))
+        let b = l.as_bytes();
+        if b.len() < 12 || !b.iter().all(u8::is_ascii_alphanumeric) {
+            return false;
+        }
+        if b.iter().all(u8::is_ascii_hexdigit) {
+            return true;
+        }
+        let digits = b.iter().filter(|c| c.is_ascii_digit()).count();
+        if digits == 0 {
+            return false;
+        }
+        let runs = b
+            .iter()
+            .enumerate()
+            .filter(|&(i, c)| c.is_ascii_digit() && (i == 0 || !b[i - 1].is_ascii_digit()))
+            .count();
+        b.len() >= 16 || runs >= 2 || digits * 3 >= b.len()
     })
 }
 
@@ -1266,65 +1285,36 @@ mod tests {
         assert!(d.keep.is_empty() && d.over == 1);
     }
 
+    /// The cases the page's `shareTrackers` is tested against too (`test/codec.test.js`).
+    fn shared_cases() -> (Vec<String>, Vec<String>) {
+        let v: serde_json::Value =
+            serde_json::from_str(include_str!("../testdata/shareable-trackers.json")).unwrap();
+        let list = |k: &str| -> Vec<String> {
+            v[k].as_array()
+                .unwrap()
+                .iter()
+                .map(|s| s.as_str().unwrap().to_string())
+                .collect()
+        };
+        (list("pass"), list("refuse"))
+    }
+
     #[test]
     fn only_trackers_that_say_nothing_private_may_leave_the_owner() {
-        for t in [
-            "udp://tracker.example.org:1337/announce",
-            "udp://tracker.example.org:1337",
-            "http://tracker.example.org/announce.php",
-            "https://tracker.example.org/",
-            "udp://93.184.216.34:6969/announce",
-        ] {
+        let (pass, refuse) = shared_cases();
+        assert!(pass.len() >= 40 && refuse.len() >= 25);
+        for t in &pass {
             assert!(tracker_shareable(t), "{t}");
         }
-        for t in [
-            "https://user:pw@tracker.example.org/announce",
-            "https://tracker.example.org/0123abcd/announce",
-            "https://tracker.example.org/announce?passkey=1",
-            "https://tracker.example.org/announce#x",
-            "udp://192.168.1.20:6969",
-            "udp://nas:6969",
-            "http://localhost/announce",
-            "wss://tracker.example.org",
-            "not a url",
-            // A passkey as a subdomain, and names only a home network answers.
-            "udp://a1b2c3d4e5f6passkey.tracker.example.org:6969/announce",
-            "udp://0123456789abcdef.tracker.example.org:6969/announce",
-            "udp://nas.local:6969/announce",
-            "http://tracker.home.arpa/announce",
-            "http://router.lan/announce",
-            "http://t.corp.internal/announce",
-            "http://router.lan./announce",
-            "http://nas.corp/announce",
-            "http://printer.intranet/announce",
-            "udp://tracker.a1b2c3d4e5f6a7b8c9.example.org:6969/announce",
-            "udp://a1b2c3d4e5f6.tracker.example.org:6969/announce",
-            "udp://tracker.example.org:1337/ann\tounce",
-            // Control characters a URL parser would silently drop.
-            "udp://tracker.example.org:1337/ann\nounce",
-        ] {
+        for t in &refuse {
             assert!(!tracker_shareable(t), "{t}");
         }
-        assert!(tracker_shareable(
-            "udp://opentracker.example.org:6969/announce"
-        ));
-        assert!(tracker_shareable(
-            "udp://publictrackerlist.example.org:6969/announce"
-        ));
-        for t in [
-            "udp://tracker.opentrackr.org:1337/announce",
-            "udp://retracker01-msk-virt.corbina.net:80/announce",
-            "udp://tracker1.bt.moack.co.kr:80/announce",
-            "udp://opentracker.i2p.rocks:6969/announce",
-            "http://tracker.files.fm:6969/announce",
-            "udp://tracker.0x7c0.com:6969/announce",
-            "udp://tracker.openbittorrent.com:6969/announce",
-        ] {
-            assert!(tracker_shareable(t), "{t}");
-        }
         for t in crate::trackers::FALLBACK {
+            assert!(pass.iter().any(|p| p == t), "{t} not in the shared table");
             assert!(tracker_shareable(t), "{t}");
         }
+        // The bridge alone takes a public IPv4 literal (the page refuses every literal).
+        assert!(tracker_shareable("udp://93.184.216.34:6969/announce"));
         let list: Vec<String> = ["udp://nas:6969", "udp://tracker.example.org:1337"]
             .iter()
             .map(|s| s.to_string())

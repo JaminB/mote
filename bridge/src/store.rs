@@ -945,6 +945,33 @@ pub async fn prepare_load(app: &App, hx: &str) {
     .await;
 }
 
+/// `prepare_load` for several torrents a request will load (resume all), before `ops`: one check
+/// of everything they lack, within the one 3 s deadline in all.
+async fn prepare_loads(app: &App, hxs: &[String]) {
+    let loads: Vec<(Vec<String>, bool)> = hxs
+        .iter()
+        .filter(|hx| {
+            Id20::from_str(hx).is_ok_and(|id| app.session.get(TorrentIdOrHash::Hash(id)).is_none())
+        })
+        .filter_map(|hx| Some((app.store.entry(hx)?.trackers, stored_private(app, hx))))
+        .collect();
+    if loads.is_empty() {
+        return;
+    }
+    let checked = crate::trackers::learn_for_loads(
+        &app.store.seen,
+        &loads,
+        std::time::Instant::now(),
+        |lists| async move { crate::trackers::filter_many(&lists).await.0 },
+    )
+    .await;
+    if checked {
+        // A torrent already loaded (paused) may share a tracker this check found usable: upkeep
+        // reloads it, as it would have after a load that left the tracker to ask.
+        app.store.upkeep.notify_one();
+    }
+}
+
 /// Is this stored torrent private (`private=1`)? Unreadable counts as private: no fallback.
 fn stored_private(app: &App, hx: &str) -> bool {
     std::fs::read(app.store.info_path(hx))
@@ -1750,6 +1777,7 @@ fn end_holds(
 /// POST /downloads/stop: hold everything fetching, cancel every resolve, and make background
 /// work wait until `resume all`.
 pub async fn stop_all(app: &App) -> Value {
+    app.stops.fetch_add(1, Ordering::SeqCst);
     app.quiet.store(true, Ordering::SeqCst);
     app.stop_resolves.notify_waiters();
     let _g = app.store.ops.lock().await;
@@ -1764,13 +1792,15 @@ pub async fn stop_all(app: &App) -> Value {
     settle(app, &ids).await
 }
 
-/// POST /downloads/resume: every hold ends, and background work may run again. A torrent that cannot
-/// be loaded keeps its hold; the rest resume, and the answer is the error.
-pub async fn resume_all(app: &App) -> Result<Value, Fail> {
-    app.quiet.store(false, Ordering::SeqCst);
-    let _g = app.store.ops.lock().await;
-    let held: Vec<(String, TorrentEntry, Vec<usize>)> = app
-        .store
+/// May a resume all go on once it holds `ops`? Not when a stop all started after it did (it
+/// waited outside `ops` for the tracker check): that stop is the newer press and stays.
+fn resume_still_wanted(stops_at_start: u64, stops_now: u64) -> bool {
+    stops_at_start == stops_now
+}
+
+/// Every torrent with a held file: its entry and the held files.
+fn held_files(app: &App) -> Vec<(String, TorrentEntry, Vec<usize>)> {
+    app.store
         .index
         .lock()
         .unwrap()
@@ -1781,7 +1811,31 @@ pub async fn resume_all(app: &App) -> Result<Value, Fail> {
             (h.clone(), e.clone(), f)
         })
         .filter(|(_, _, f)| !f.is_empty())
+        .collect()
+}
+
+/// POST /downloads/resume: every hold ends, and background work may run again. A torrent that cannot
+/// be loaded keeps its hold; the rest resume, and the answer is the error.
+pub async fn resume_all(app: &App) -> Result<Value, Fail> {
+    let stops = app.stops.load(Ordering::SeqCst);
+    // The torrents this will load (warm and keep files) get their trackers checked first, all
+    // together and outside `ops`, as `resume_files` does for one.
+    let to_load: Vec<String> = held_files(app)
+        .into_iter()
+        .filter(|(_, e, f)| load_needed(e, f))
+        .map(|(h, _, _)| h)
         .collect();
+    prepare_loads(app, &to_load).await;
+    let _g = app.store.ops.lock().await;
+    if !resume_still_wanted(stops, app.stops.load(Ordering::SeqCst)) {
+        // A stop all came while this waited for the check: the newer press wins.
+        let ids: Vec<Id20> = app
+            .session
+            .with_torrents(|it| it.map(|(_, h)| h.info_hash()).collect());
+        return Ok(settle(app, &ids).await);
+    }
+    app.quiet.store(false, Ordering::SeqCst);
+    let held = held_files(app);
     let mut failed = None;
     for (hx, e, files) in &held {
         let loaded = load_for_resume(app, hx, e, files).await;
@@ -2326,6 +2380,12 @@ mod tests {
         assert!(!load_needed(&e, &[0]));
         assert!(!load_needed(&e, &[2]), "already kept");
         assert!(!load_needed(&e, &[9]));
+    }
+
+    #[test]
+    fn a_stop_all_during_resume_alls_tracker_check_wins() {
+        assert!(resume_still_wanted(3, 3));
+        assert!(!resume_still_wanted(3, 4));
     }
 
     #[test]
