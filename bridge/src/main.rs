@@ -23,6 +23,7 @@ mod share;
 mod ssdp;
 mod store;
 mod streams;
+mod stuck;
 mod tickets;
 mod trackers;
 mod update;
@@ -1133,10 +1134,17 @@ fn peer_limit(setting: Option<u64>, nofile: Option<u64>, files: u64) -> usize {
     want.min(cap) as usize
 }
 
+/// Chunk requests kept outstanding per peer (librqbit's default 128). librqbit gives a peer its next
+/// piece as soon as one request slot frees, so with 2 MiB pieces (128 chunks each) a peer holds two;
+/// a smaller window holds less of the swarm's work on one slow peer, and the piece at a stream's read
+/// position is asked for sooner after a seek.
+const REQUEST_WINDOW: usize = 32;
+
 /// What every peer connection uses, restored torrents and magnet lookups too.
 fn peer_opts(_s: &settings::Settings) -> PeerConnectionOptions {
     PeerConnectionOptions {
         connect_timeout: Some(CONNECT_TIMEOUT),
+        max_request_window: Some(REQUEST_WINDOW),
         ..Default::default()
     }
 }
@@ -1673,7 +1681,7 @@ mod tests {
     }
 
     #[test]
-    fn the_session_connects_with_a_short_timeout_and_tcp() {
+    fn the_session_connects_with_a_short_timeout_a_small_window_and_tcp() {
         let s = settings::Settings::default();
         assert_eq!(
             peer_opts(&s),
@@ -1681,7 +1689,7 @@ mod tests {
                 connect_timeout: Some(Duration::from_secs(4)),
                 read_write_timeout: None,
                 keep_alive_interval: None,
-                max_request_window: None,
+                max_request_window: Some(32),
             }
         );
         for peers in [5, 128, 250, 500] {

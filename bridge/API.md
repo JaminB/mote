@@ -604,7 +604,7 @@ torrent loaded in librqbit (not for unloaded/evicted ones: use `/state`).
     "onDisk": 1835008,
     "fromPeers": 1900544,
     "serving": { "5": { "readers": 1, "fromDisk": 760556, "fromPeers": 239444,
-                        "waiting": false, "source": "disk" } }
+                        "waiting": false, "source": "disk", "waited": 0 } }
 } }
 ```
 
@@ -620,7 +620,7 @@ torrent loaded in librqbit (not for unloaded/evicted ones: use `/state`).
 | `state` | `checking`, `paused`, `live`, `error`. |
 | `onDisk` | Verified bytes of the torrent on disk (cache). |
 | `fromPeers` | Bytes fetched from peers by this bridge run (resets on bridge restart, and from 0.8.0 when the torrent is forgotten). |
-| `serving` | Per file index read in the last 30 s. `fromDisk`: bytes served that were already on disk when asked for. `fromPeers`: bytes served only after waiting for peers. Both count since the bridge started. `waiting`: a read is waiting for peers right now. `source`: where the most recent chunk came from (`disk` or `peers`). `readers`: open HTTP responses. Kept files always count as `disk`. |
+| `serving` | Per file index read in the last 30 s. `fromDisk`: bytes served that were already on disk when asked for. `fromPeers`: bytes served only after waiting for peers. Both count since the bridge started. `waiting`: a read is waiting for peers right now. `source`: where the most recent chunk came from (`disk` or `peers`). `readers`: open HTTP responses. Kept files always count as `disk`. `waited` (0.8.0): whole seconds a player's read (not a peek, a kept file or a hot start) has waited at one place in the file for a missing piece, 0 when none waits; the page says "waiting for one piece" from 5 s on while data still arrives. While it waits on one piece that does not come though others do (12 s and more, at least 4 others and three times their mean time, 2 live peers or more), the bridge asks for that piece again by deselecting and at once reselecting the file: at most twice a piece, a minute apart, and 4 times a torrent in 10 minutes. Nothing about it is in this answer; the log says each one, numbers only. |
 
 "Cache versus peers" for the player: `fromDisk / (fromDisk + fromPeers)` of the file being
 played, plus `waiting` for "buffering from peers", and `/have` ranges on the seek bar.

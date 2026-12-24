@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { pipeline, torrentLine, dockState, DOCK, LABEL, WARN, START_AHEAD, SEEK_AHEAD, AUDIO_AHEAD, NO_PEERS_AFTER, NO_PEERS_BRIDGE_AFTER, STILL_LOOKING_AFTER, noPeersAfter, playError, bridgeReason, SLOW_META_AFTER, STALL_AFTER, startAt, rateChoices, RATES, BOOK_RATES, mediaFacts } from '../js/stages.js'
+import { pipeline, torrentLine, dockState, DOCK, LABEL, WARN, START_AHEAD, SEEK_AHEAD, AUDIO_AHEAD, NO_PEERS_AFTER, NO_PEERS_BRIDGE_AFTER, STILL_LOOKING_AFTER, noPeersAfter, playError, bridgeReason, SLOW_META_AFTER, STALL_AFTER, PIECE_WAIT, startAt, rateChoices, RATES, BOOK_RATES, mediaFacts } from '../js/stages.js'
 
 const ids = r => r.steps.map(s => s.id)
 const states = r => Object.fromEntries(r.steps.map(s => [s.id, s.state]))
@@ -288,6 +288,24 @@ describe('pipeline: a file on disk (bridge cache)', () => {
     expect(pipeline({ ...base, mode: 'bridge', seek: { at: 60 }, source: 'peers', media: { loaded: false } }).detail).toBe('4.8 MB received · 1.9 MB/s · 3 peers')
     expect(pipeline({ ...base, mode: 'bridge', seek: { at: 60 }, peers: 0, source: 'waiting', media: { loaded: false } }).detail).toBe('4.8 MB received · waiting for peers')
     expect(pipeline({ ...base, seek: { at: 60 }, source: 'peers', idle: 99, media: media(0.5) }).steps[0].warn).toBe(true)
+  })
+})
+
+describe('pipeline: one piece holds the read (bridge)', () => {
+  const stuck = { ...base, mode: 'bridge', source: 'waiting' }
+  it('waits 5 s', () => expect(PIECE_WAIT).toBe(5))
+  it('says so once a read has waited 5 s on a piece while data still arrives', () => {
+    expect(pipeline({ ...stuck, pieceWait: 5, media: { loaded: false } }).detail).toBe('4.8 MB received · waiting for one piece · 1.9 MB/s · 3 peers')
+    expect(pipeline({ ...stuck, pieceWait: 12, media: media(1) }).detail).toBe(`1.0 s of ${START_AHEAD} s · waiting for one piece · 1.9 MB/s · 3 peers`)
+    expect(pipeline({ ...stuck, seek: { at: 60 }, pieceWait: 30, media: media(0.5) }).detail).toBe(`0.5 s of ${SEEK_AHEAD} s · waiting for one piece · 1.9 MB/s · 3 peers`)
+  })
+  it('keeps the plain line under 5 s, with nothing arriving, or from the cache', () => {
+    expect(pipeline({ ...stuck, pieceWait: 4, media: { loaded: false } }).detail).toBe('4.8 MB received · 1.9 MB/s · 3 peers')
+    expect(pipeline({ ...stuck, pieceWait: 4, media: media(1) }).detail).toBe(`1.0 s of ${START_AHEAD} s · 1.9 MB/s`)
+    expect(pipeline({ ...stuck, pieceWait: 30, speed: 0, peers: 0, media: { loaded: false } }).detail).toBe('4.8 MB received · waiting for peers')
+    expect(pipeline({ ...stuck, pieceWait: 30, speed: 0, media: media(1) }).detail).toBe(`1.0 s of ${START_AHEAD} s · 0 B/s`)
+    expect(pipeline({ ...stuck, pieceWait: 30, local: 'cache', media: media(1) }).detail).toBe(`1.0 s of ${START_AHEAD} s · from the cache`)
+    expect(pipeline({ ...base, media: media(1) }).detail).toBe(`1.0 s of ${START_AHEAD} s · 1.9 MB/s`)
   })
 })
 

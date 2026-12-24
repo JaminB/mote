@@ -764,7 +764,7 @@ async fn serve(
     let tracked = if how == Reader::Peek {
         Tracked::new_peek(reader.take(n), act, kept)
     } else {
-        Tracked::new(reader.take(n), act, kept)
+        Tracked::new(reader.take(n), act, kept, start)
     };
     drop(opening);
     if !kept {
