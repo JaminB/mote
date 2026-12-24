@@ -1785,7 +1785,8 @@ one (a restart from the page starts the program it ran from, which may be anothe
                                have every IPv4 and IPv6 address replaced by [address] and lose their address and
                                path fields (the bridge's own lines keep its own listen and LAN addresses). A kept
                                file is named by its torrent's info-hash and file index, and an error of librqbit's
-                               the bridge logs loses quoted strings and absolute paths ([path]). librqbit's own
+                               the bridge logs loses quoted strings and absolute paths ([path]). The start-up line names
+                               no directory (the console does). librqbit's own
                                warnings may still hold text the bridge cannot see into (a file name in its message):
                                read the log before sending it to anyone. The bridge's own lines: the same line at most
                                5 times a minute, 2000 a minute in all; librqbit's: 10 a minute from one place in

@@ -644,10 +644,7 @@ pub async fn restart_errored(app: &App, h: &Handle, asked: Asked) -> Restart {
                 Ok(_) => Restart::Started,
                 Err(err) => {
                     // left in `Store::unloaded`: the tick loads it again after a backoff
-                    elogln!(
-                        "cache: reloading {hx}: {}",
-                        crate::log::no_paths(&format!("{err:?}"))
-                    );
+                    elogln!("cache: reloading {hx}: {}", err.logged());
                     Restart::Failed(err)
                 }
             }
@@ -711,10 +708,7 @@ pub(super) async fn load_unloaded(app: &App) {
                 logln!("cache: {hx} loaded again");
                 app.store.retry.lock().unwrap().forget_one(&key(&hx));
             }
-            Err(e) => elogln!(
-                "cache: loading {hx} again: {}",
-                crate::log::no_paths(&format!("{e:?}"))
-            ),
+            Err(e) => elogln!("cache: loading {hx} again: {}", e.logged()),
         }
     }
 }

@@ -1202,7 +1202,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   `addr`, `peer`, `peer_addr`, `hostname`, `relative_filename`, `path`, `filename`, `file` and `storage` are never written
   (`DROPPED`, read from librqbit 9.1's `warn!`/`error!` sites). The bridge's own lines are not passed through it: its
   start line names its own listen address and LAN address on purpose. A kept file is logged by hash and index, a place on
-  this machine only on the console (`logln_at!`), and a librqbit error the bridge logs (a torrent stopped with an error,
+  this machine only on the console (`logln_at!`; the file's start line names no directory), and a librqbit error the bridge logs (a `Fail` through `Fail::logged`) (a torrent stopped with an error,
   a failed reload, remove or select) through `log::no_paths` (a quoted string and an absolute path become `[path]`, the
   OS's reason stays); `/state`'s `err` is unchanged. A source scan pins that no `logln!`/`elogln!` formats a `.display()`.
   Not caught: a name or a path inside librqbit's own message text (an unquoted relative file name), an IPv4 address

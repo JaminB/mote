@@ -537,7 +537,6 @@ async fn run(
     log::line(
         log::Level::Info,
         &start_line(
-            &dirs,
             persistent,
             limit,
             &running,
@@ -780,11 +779,11 @@ fn load_nearby(data: &Path) -> Option<nearby::Nearby> {
     Some(n)
 }
 
-/// What a log needs to read on its own: version, directories and the settings in effect (no secrets).
+/// What a log needs to read on its own: version and the settings in effect (no secrets). No
+/// directory: the log is a file people send, and the console's start lines name them.
 /// `peers`: the peer limit in effect (`peer_limit`), not the setting.
 #[allow(clippy::too_many_arguments)] // one line of many facts, each passed as it is
 fn start_line(
-    dirs: &paths::Dirs,
     persistent: bool,
     limit: u64,
     s: &settings::Settings,
@@ -795,15 +794,12 @@ fn start_line(
 ) -> String {
     let opt = |v: Option<u64>| v.map_or("none".to_string(), |n| n.to_string());
     format!(
-        "mote-bridge {} starting ({}, {:?}{}{}): data {}, cache {}, keep {}, cache limit {}; lan {}, dht {}, local discovery {}, upload {}, incoming {}, peer limit {}, down limit {}, up limit {}, fetch {}, discover {}, start at login {}",
+        "mote-bridge {} starting ({}, {:?}{}{}): cache limit {}; lan {}, dht {}, local discovery {}, upload {}, incoming {}, peer limit {}, down limit {}, up limit {}, fetch {}, discover {}, start at login {}",
         env!("CARGO_PKG_VERSION"),
         std::env::consts::OS,
         state,
         if persistent { "" } else { ", temporary" },
         if resumed { ", restarted" } else { "" },
-        dirs.data.display(),
-        dirs.cache.display(),
-        dirs.keep.display(),
         if locks.cache_limit { format!("{limit} (--cache-limit)") } else { limit.to_string() },
         s.lan,
         s.dht,
@@ -2176,12 +2172,7 @@ mod tests {
     }
 
     #[test]
-    fn the_start_line_says_where_and_how_and_holds_no_secret() {
-        let dirs = paths::Dirs {
-            data: PathBuf::from("/d"),
-            cache: PathBuf::from("/c"),
-            keep: PathBuf::from("/k"),
-        };
+    fn the_start_line_says_how_and_holds_no_secret_or_path() {
         let s = settings::Settings {
             peer_limit: Some(50),
             ..Default::default()
@@ -2192,22 +2183,20 @@ mod tests {
             autostart: false,
         };
         // The limit in effect (40), not the setting (50).
-        let l = start_line(&dirs, true, 7, &s, &locks, install::State::Dev, true, 40);
+        let l = start_line(true, 7, &s, &locks, install::State::Dev, true, 40);
         assert!(l.starts_with(&format!(
             "mote-bridge {} starting (",
             env!("CARGO_PKG_VERSION")
         )));
         for part in [
-            "Dev, restarted)",
-            "data /d, cache /c, keep /k",
-            "cache limit 7 (--cache-limit)",
+            "Dev, restarted): cache limit 7 (--cache-limit)",
             "incoming false, peer limit 40, down limit none",
             "dht true",
         ] {
             assert!(l.contains(part), "{part} in {l}");
         }
         assert!(
-            start_line(&dirs, false, 7, &s, &locks, install::State::Dev, false, 40)
+            start_line(false, 7, &s, &locks, install::State::Dev, false, 40)
                 .contains("Dev, temporary)")
         );
         let on = settings::Settings {
@@ -2215,12 +2204,16 @@ mod tests {
             peer_port: Some(50000),
             ..s.clone()
         };
-        let l = start_line(&dirs, true, 7, &on, &locks, install::State::Dev, false, 40);
+        let l = start_line(true, 7, &on, &locks, install::State::Dev, false, 40);
         assert!(
             l.contains("incoming true (port 50000), peer limit 40"),
             "{l}"
         );
         assert_eq!(log::redact(&l), l);
+        // the log is a file people send: no directory of this machine (the console names them)
+        for p in ["/d", "/c", "/k"] {
+            assert!(!l.contains(p), "{p} in {l}");
+        }
     }
 
     #[test]

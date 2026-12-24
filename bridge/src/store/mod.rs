@@ -58,6 +58,22 @@ pub enum Fail {
     Busy(String),
 }
 
+impl Fail {
+    /// For the log: `Variant: reason`, the reason without paths (`log::no_paths`). Not its `Debug`,
+    /// which quotes the reason, so `no_paths` would take all of it.
+    pub fn logged(&self) -> String {
+        let (kind, why) = match self {
+            Fail::BadRequest(w) => ("BadRequest", w),
+            Fail::NotFound(w) => ("NotFound", w),
+            Fail::Conflict(w) => ("Conflict", w),
+            Fail::Upstream(w) => ("Upstream", w),
+            Fail::Internal(w) => ("Internal", w),
+            Fail::Busy(w) => ("Busy", w),
+        };
+        format!("{kind}: {}", crate::log::no_paths(why))
+    }
+}
+
 /// A magnet whose metadata is being fetched from peers, for "fetching now".
 pub struct Resolving {
     id: u64,
@@ -1226,10 +1242,7 @@ async fn apply_as(app: &App, id: Id20, asked: Asked) {
     hold_prerolls(app, &h, if p.run { &p.preroll } else { &[] }).await;
     if app.store.persistent && !p.move_to_keep.is_empty() && !app.store.any_readers(id) {
         if let Err(e) = move_to_keep(app, &hx, &p.move_to_keep).await {
-            elogln!(
-                "cache: keeping files of {hx}: {}",
-                crate::log::no_paths(&format!("{e:?}"))
-            );
+            elogln!("cache: keeping files of {hx}: {}", e.logged());
         }
     }
 }
@@ -1681,10 +1694,7 @@ pub async fn tick(app: &App) {
         for hx in evict {
             logln!("Cache over its limit: evicting {hx}");
             if let Err(e) = drop_cache_locked(app, &hx).await {
-                elogln!(
-                    "cache: evicting {hx}: {}",
-                    crate::log::no_paths(&format!("{e:?}"))
-                );
+                elogln!("cache: evicting {hx}: {}", e.logged());
             }
         }
     }
@@ -1883,10 +1893,7 @@ pub async fn reconcile(app: &App) -> Recheck {
         match info {
             Some(info) => {
                 if let Err(e) = register(app, info, trackers, vec![]).await {
-                    elogln!(
-                        "cache: recovering {hx}: {}",
-                        crate::log::no_paths(&format!("{e:?}"))
-                    );
+                    elogln!("cache: recovering {hx}: {}", e.logged());
                 }
             }
             None => {
@@ -1929,10 +1936,7 @@ pub async fn reconcile(app: &App) -> Recheck {
                 None => ensure_loaded(app, &hx, true, vec![]).await,
             };
             if let Err(err) = r {
-                elogln!(
-                    "cache: reloading {hx}: {}",
-                    crate::log::no_paths(&format!("{err:?}"))
-                );
+                elogln!("cache: reloading {hx}: {}", err.logged());
             }
         }
     }
@@ -2013,6 +2017,39 @@ mod tests {
             let to = from + code[from..].find("implRemoved{").unwrap();
             assert_eq!(found.len(), 1, "only in take_out");
             assert!((from..to).contains(&found[0]), "only in take_out");
+        }
+    }
+
+    /// A `Fail` in the log keeps its reason and loses only paths: its `Debug` quotes the reason, which
+    /// `no_paths` would take whole.
+    #[test]
+    fn a_fail_in_the_log_keeps_its_reason() {
+        assert_eq!(
+            Fail::NotFound("torrent metadata missing; add the magnet again".into()).logged(),
+            "NotFound: torrent metadata missing; add the magnet again"
+        );
+        let full = Fail::Internal(
+            "error writing to file 0 (\"a.mkv\")\n\nCaused by:\n    There is not enough space on the disk. (os error 112)"
+                .into(),
+        );
+        assert_eq!(
+            full.logged(),
+            "Internal: error writing to file 0 ([path])\n\nCaused by:\n    There is not enough space on the disk. (os error 112)"
+        );
+        assert_eq!(
+            Fail::Busy(r"C:\Users\someone\x: busy".into()).logged(),
+            "Busy: [path]: busy"
+        );
+        for f in [
+            Fail::BadRequest("b".into()),
+            Fail::Conflict("c".into()),
+            Fail::Upstream("u".into()),
+        ] {
+            assert!(
+                f.logged().ends_with(": b")
+                    || f.logged().ends_with(": c")
+                    || f.logged().ends_with(": u")
+            );
         }
     }
 

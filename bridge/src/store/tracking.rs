@@ -411,10 +411,7 @@ async fn refresh_trackers(app: &App) -> bool {
             // loaded again when next asked for; its verified pieces wait for it on disk
             out.park(&app.store.dirs.cache, &app.store.unloaded).await;
         } else if let Err(err) = out.load(app).await {
-            elogln!(
-                "cache: reloading {hx}: {}",
-                crate::log::no_paths(&format!("{err:?}"))
-            );
+            elogln!("cache: reloading {hx}: {}", err.logged());
         }
     }
     wanted > picked.len()
@@ -456,12 +453,9 @@ pub async fn reload_refused(app: &App, h: Handle, own: Option<usize>) -> Result<
         // librqbit 9.1 deletes the piece bitfield with the handle; it is taken before and put
         // back before the load, so only a torrent still checking is hashed in full.
         let out = take_out(&app.session, &app.store, id, Resume::Keep).await;
-        out.load(app).await.inspect_err(|err| {
-            elogln!(
-                "cache: reloading {hx}: {}",
-                crate::log::no_paths(&format!("{err:?}"))
-            )
-        })
+        out.load(app)
+            .await
+            .inspect_err(|err| elogln!("cache: reloading {hx}: {}", err.logged()))
     })
     .await
 }
