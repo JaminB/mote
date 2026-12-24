@@ -369,27 +369,74 @@ fn hex(id: Id20) -> String {
     id.as_string()
 }
 
-pub fn state_name(h: &ManagedTorrent) -> &'static str {
-    h.with_state(state_name_of)
+/// A loaded torrent's state, as the bridge decides on it. librqbit checks a torrent's data first
+/// (`Checking`) and then starts it unless it was added or restored paused (`will_run`: the paused
+/// flag, set before the check starts). `Errored` is librqbit's error state, and the empty state it
+/// passes through between two others (never seen from outside; counted as an error, as before).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Run {
+    Checking { will_run: bool },
+    Paused,
+    Live,
+    Errored,
 }
 
-fn state_name_of(s: &ManagedTorrentState) -> &'static str {
-    match s {
-        ManagedTorrentState::Initializing(_) => "checking",
-        ManagedTorrentState::Paused(_) => "paused",
-        ManagedTorrentState::Live(_) => "live",
-        _ => "error",
+impl Run {
+    /// From librqbit's state and its paused flag (`ManagedTorrent::is_paused`).
+    fn from_parts(s: &ManagedTorrentState, paused: bool) -> Run {
+        match s {
+            ManagedTorrentState::Initializing(_) => Run::Checking { will_run: !paused },
+            ManagedTorrentState::Paused(_) => Run::Paused,
+            ManagedTorrentState::Live(_) => Run::Live,
+            ManagedTorrentState::Error(_) | ManagedTorrentState::None => Run::Errored,
+        }
+    }
+
+    /// The name the page sees (`/t/{hash}`, `/events`, the download list).
+    pub fn name(self) -> &'static str {
+        match self {
+            Run::Checking { .. } => "checking",
+            Run::Paused => "paused",
+            Run::Live => "live",
+            Run::Errored => "error",
+        }
+    }
+
+    /// Does it run, or will it once its check ends? (A handle librqbit restored after a hard kill
+    /// checks its data first.)
+    pub fn runs(self) -> bool {
+        matches!(self, Run::Live | Run::Checking { will_run: true })
+    }
+
+    /// Paused or live: `apply` brings it in line, and eviction may drop it. One checking its data
+    /// or in error is left alone (an errored one is restarted by `apply`, never evicted).
+    pub fn settled(self) -> bool {
+        matches!(self, Run::Paused | Run::Live)
+    }
+
+    /// librqbit's paused flag: also set on one still checking that will not start after.
+    pub fn paused_flag(self) -> bool {
+        matches!(self, Run::Paused | Run::Checking { will_run: false })
     }
 }
 
-/// The name `/events` gives a torrent's state, from its stats.
-pub fn stats_state_name(s: &librqbit::TorrentStatsState) -> &'static str {
-    match s {
-        librqbit::TorrentStatsState::Initializing { .. } => "checking",
-        librqbit::TorrentStatsState::Paused => "paused",
-        librqbit::TorrentStatsState::Live => "live",
-        librqbit::TorrentStatsState::Error => "error",
+impl From<&librqbit::TorrentStatsState> for Run {
+    fn from(s: &librqbit::TorrentStatsState) -> Run {
+        use librqbit::TorrentStatsState as S;
+        match s {
+            S::Initializing { paused } => Run::Checking { will_run: !paused },
+            S::Paused => Run::Paused,
+            S::Live => Run::Live,
+            S::Error => Run::Errored,
+        }
     }
+}
+
+/// A loaded torrent's state. The paused flag is read first, on its own: the two are behind the
+/// same lock, and reading it while holding it for the state can deadlock once a writer waits.
+pub fn run_of(h: &ManagedTorrent) -> Run {
+    let paused = h.is_paused();
+    h.with_state(|s| Run::from_parts(s, paused))
 }
 
 impl Store {
@@ -1124,18 +1171,6 @@ fn reload_at_start(r: crate::trackers::Reload, paused: bool) -> bool {
     r == crate::trackers::Reload::Refused && !paused
 }
 
-/// Will a restored handle run? librqbit restores one that ran (after a hard kill) as checking
-/// its data first (`state_name` "checking") and starts it once that ends, unless it was restored
-/// paused (`ManagedTorrent::is_paused`, set before the check starts). So "checking" alone is not
-/// paused.
-fn restored_runs(state: &str, paused: bool) -> bool {
-    match state {
-        "live" => true,
-        "checking" => !paused,
-        _ => false,
-    }
-}
-
 /// Which handles one `tracker_upkeep` pass loads again: those paused and unread (`cands`: index,
 /// what `reload_need` said, paused and nobody reads it) with a refused tracker first, then those
 /// with a gain, at most `limit` in all; the rest wait for a later pass.
@@ -1301,7 +1336,7 @@ pub fn page_alive(app: &App) -> bool {
 
 /// The error librqbit stopped this torrent with, if it is in its error state.
 pub fn torrent_error(h: &ManagedTorrent) -> Option<String> {
-    (state_name(h) == "error").then(|| h.stats().error.unwrap_or_else(|| "unknown error".into()))
+    (run_of(h) == Run::Errored).then(|| h.stats().error.unwrap_or_else(|| "unknown error".into()))
 }
 
 /// Start a torrent in librqbit's error state again (it checks its data again first), if its
@@ -1357,8 +1392,10 @@ pub async fn apply(app: &App, id: Id20) {
     let Some(h) = app.session.get(TorrentIdOrHash::Hash(id)) else {
         return;
     };
-    let errored = state_name(&h) == "error";
-    if !errored && !matches!(state_name(&h), "paused" | "live") {
+    // One look at its state: `ops` is held, so only librqbit itself changes it meanwhile.
+    let run = run_of(&h);
+    let errored = run == Run::Errored;
+    if !errored && !run.settled() {
         return;
     }
     let hx = hex(id);
@@ -1389,7 +1426,7 @@ pub async fn apply(app: &App, id: Id20) {
         }
         return;
     }
-    if p.run && h.is_paused() {
+    if p.run && run == Run::Paused {
         let n = reload_refused(app, h.clone(), None).await;
         if !Arc::ptr_eq(&n, &h) {
             return; // checking its data again; the next tick brings it in line
@@ -1402,11 +1439,11 @@ pub async fn apply(app: &App, id: Id20) {
             elogln!("cache: selecting files of {hx}: {e:#}");
         }
     }
-    if p.run && h.is_paused() {
+    if p.run && run == Run::Paused {
         if let Err(e) = app.session.unpause(&h).await {
             elogln!("cache: resuming {hx}: {e:#}");
         }
-    } else if !p.run && state_name(&h) == "live" {
+    } else if !p.run && run == Run::Live {
         pause(app, &h).await;
     }
     if app.store.persistent && !app.store.any_readers(id) {
@@ -1666,7 +1703,7 @@ pub async fn delete_kept(app: &App, hx: &str, i: usize) -> Result<(), Fail> {
 /// Bytes of verified data per file of a loaded torrent (empty when not loaded/checking).
 fn progress(app: &App, id: Id20) -> (Vec<u64>, &'static str) {
     match app.session.get(TorrentIdOrHash::Hash(id)) {
-        Some(h) => (h.stats().file_progress, state_name(&h)),
+        Some(h) => (h.stats().file_progress, run_of(&h).name()),
         None => (vec![], "unloaded"),
     }
 }
@@ -1889,7 +1926,7 @@ pub async fn tick(app: &App) {
             ) else {
                 continue;
             };
-            let checking = !matches!(state_name(&h), "paused" | "live");
+            let checking = !run_of(&h).settled();
             let pin = checking || pinned(&views(app, &h, &e, alive)) || app.store.any_readers(id);
             rows.push((hx, cached_bytes(app, id, &e), e.last_used, pin));
         }
@@ -2149,7 +2186,7 @@ pub fn refresh_downloads(app: &App) -> Value {
         torrents.push(downloads::TorrentIn {
             hash: hx,
             name: e.name.clone(),
-            state: state_name(&h),
+            state: run_of(&h).name(),
             peers,
             down,
             up,
@@ -2312,7 +2349,7 @@ async fn refresh_trackers(app: &App) -> bool {
         .iter()
         .enumerate()
         .map(|(i, (h, e))| {
-            let idle = state_name(h) == "paused" && !app.store.any_readers(h.info_hash());
+            let idle = run_of(h) == Run::Paused && !app.store.any_readers(h.info_hash());
             (i, reload_of(app, &hex(h.info_hash()), h, &e.trackers), idle)
         })
         .collect();
@@ -2450,7 +2487,7 @@ pub async fn reconcile(app: &App) -> Recheck {
             // lacks a usable tracker, by `tracker_upkeep` (a few at a time) or when next paused.
             // A tracker that was only silent in the start-up pass is no reason at all.
             let r = reload_of(app, &hx, &h, &e.trackers);
-            if reload_at_start(r, !restored_runs(state_name(&h), h.is_paused())) {
+            if reload_at_start(r, !run_of(&h).runs()) {
                 logln!("Trackers: {hx} runs with a tracker refused in this run; loading it again");
                 if let Some(d) = resume_data(&app.session, id) {
                     resume.insert(hx.clone(), d);
@@ -2538,7 +2575,7 @@ pub async fn pause_all(app: &App) {
         .session
         .with_torrents(|it| it.map(|(_, h)| h.clone()).collect());
     for h in handles {
-        if state_name(&h) == "live" {
+        if run_of(&h) == Run::Live {
             pause(app, &h).await;
         }
     }
@@ -2604,13 +2641,14 @@ mod tests {
         assert!(r.take(H, later + s(30)));
     }
 
-    /// Every decision the bridge takes from a loaded torrent's state, as it stood before the
-    /// typed run state: (state name, `ManagedTorrent::is_paused`, then what each site decides).
-    /// Only the pairs librqbit 9.1 can show: paused is always flagged paused, live never.
+    /// Every decision the bridge takes from a loaded torrent's state, as it stood before `Run`
+    /// (pinned against the string checks it replaced): (state name, `ManagedTorrent::is_paused`,
+    /// then what each site decides). Only the pairs librqbit 9.1 can show: paused is always
+    /// flagged paused, live never.
     struct Decides {
         name: &'static str,
         paused: bool,
-        /// `restored_runs`: a start-up counts it as running
+        /// `Run::runs` (was `restored_runs`): a start-up counts it as running
         runs: bool,
         /// `apply` goes on (else it returns, or restarts an errored one); `tick` does not pin it
         settled: bool,
@@ -2687,20 +2725,38 @@ mod tests {
         },
     ];
 
+    /// The `Run` librqbit's stats give for a row of `DECIDES`.
+    fn run_of_row(name: &str, paused: bool) -> Run {
+        use librqbit::TorrentStatsState as S;
+        Run::from(&match name {
+            "checking" => S::Initializing { paused },
+            "paused" => S::Paused,
+            "live" => S::Live,
+            _ => S::Error,
+        })
+    }
+
     #[test]
     fn each_state_decides_as_before() {
         for d in DECIDES {
             let (s, paused) = (d.name, d.paused);
             let at = format!("{s} paused={paused}");
-            assert_eq!(restored_runs(s, paused), d.runs, "runs: {at}");
+            let run = run_of_row(s, paused);
+            assert_eq!(run.name(), s, "name: {at}");
+            assert_eq!(run.runs(), d.runs, "runs: {at}");
             // apply's gate and tick's pin
-            assert_eq!(matches!(s, "paused" | "live"), d.settled, "settled: {at}");
-            assert_eq!(s == "error", d.errored, "errored: {at}");
-            assert_eq!(s == "live", d.live, "live: {at}");
-            assert_eq!(s == "paused", d.idle, "idle: {at}");
-            // the play path and apply read `is_paused` itself; an errored one never gets there
+            assert_eq!(run.settled(), d.settled, "settled: {at}");
+            assert_eq!(run == Run::Errored, d.errored, "errored: {at}");
+            assert_eq!(run == Run::Live, d.live, "live: {at}");
+            assert_eq!(run == Run::Paused, d.idle, "idle: {at}");
+            // the play path read `is_paused` itself; an errored one never gets there
+            assert_eq!(run.paused_flag(), d.paused_flag, "paused flag: {at}");
             if s != "error" {
                 assert_eq!(paused, d.paused_flag, "paused flag: {at}");
+            }
+            // apply read `is_paused` past its gate, where only paused and live remain
+            if d.settled {
+                assert_eq!(run == Run::Paused, paused, "apply: {at}");
             }
         }
     }
@@ -2708,39 +2764,46 @@ mod tests {
     #[test]
     fn state_names_as_before() {
         use librqbit::TorrentStatsState as S;
+        let name = |s: S| Run::from(&s).name();
+        assert_eq!(name(S::Initializing { paused: false }), "checking");
+        assert_eq!(name(S::Initializing { paused: true }), "checking");
+        assert_eq!(name(S::Paused), "paused");
+        assert_eq!(name(S::Live), "live");
+        assert_eq!(name(S::Error), "error");
         assert_eq!(
-            stats_state_name(&S::Initializing { paused: false }),
-            "checking"
+            Run::from(&S::Initializing { paused: true }),
+            Run::Checking { will_run: false }
         );
         assert_eq!(
-            stats_state_name(&S::Initializing { paused: true }),
-            "checking"
+            Run::from(&S::Initializing { paused: false }),
+            Run::Checking { will_run: true }
         );
-        assert_eq!(stats_state_name(&S::Paused), "paused");
-        assert_eq!(stats_state_name(&S::Live), "live");
-        assert_eq!(stats_state_name(&S::Error), "error");
         // an `anyhow::Error` without the crate: what a bad info-hash gives
         let e = ManagedTorrentState::Error(Id20::from_str("no hash").unwrap_err());
-        assert_eq!(state_name_of(&e), "error");
-        assert_eq!(state_name_of(&ManagedTorrentState::None), "error");
+        for paused in [false, true] {
+            assert_eq!(Run::from_parts(&e, paused), Run::Errored);
+            let none = ManagedTorrentState::None;
+            assert_eq!(Run::from_parts(&none, paused), Run::Errored);
+        }
+        assert_eq!(Run::Errored.name(), "error");
     }
 
     #[test]
     fn a_start_up_loads_again_only_a_running_handle_with_a_refused_tracker() {
         use crate::trackers::Reload;
         // a handle still checking its data after a hard kill runs once that ends: it counts
-        assert!(restored_runs("live", false));
-        assert!(restored_runs("checking", false));
-        assert!(!restored_runs("checking", true));
-        assert!(!restored_runs("paused", true));
-        assert!(!restored_runs("error", false));
+        assert!(Run::Live.runs());
+        assert!(Run::Checking { will_run: true }.runs());
+        assert!(!Run::Checking { will_run: false }.runs());
+        assert!(!Run::Paused.runs());
+        assert!(!Run::Errored.runs());
         assert!(reload_at_start(
             Reload::Refused,
-            !restored_runs("checking", false)
+            !Run::Checking { will_run: true }.runs()
         ));
         assert!(!reload_at_start(
             Reload::Refused,
-            !restored_runs("checking", true)
+            !Run::Checking { will_run: false }.runs()
         ));
         assert!(reload_at_start(Reload::Refused, false));
         assert!(!reload_at_start(Reload::Refused, true));

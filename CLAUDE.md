@@ -891,7 +891,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   or unchecked in this run, since loading again deletes librqbit's piece bitfield (`load_again` puts it back; without it every piece is hashed) (a
   0.7.3 start that was slow on one name did that to every torrent for about 2 minutes, and plays waited behind it). At
   start-up only a running handle with a refused tracker is (`reload_at_start`; one still checking its data after a hard
-  kill counts as running, `restored_runs`); a paused one is just before it next starts
+  kill counts as running, `Run::runs`); a paused one is just before it next starts
   (`reload_refused`, a stream's too; only with no open reader but the asking request, `readers_besides`; an errored one
   is loaded again instead of started), and `tracker_upkeep` reloads paused, unread ones at most 4 a pass
   (`pick_reloads`), a running one when it is next paused. The decisions are unit-tested only; a real start-up with a slow

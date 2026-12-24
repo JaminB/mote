@@ -720,7 +720,7 @@ async fn serve(
             // A paused handle holding a tracker this run refused is loaded again before this read
             // starts it (this request's own `Opening` does not stand in the way; another reader's
             // does, and then the handle is running for that reader already).
-            if h.is_paused() {
+            if store::run_of(&h).paused_flag() {
                 store::reload_refused(&app, h, Some(idx)).await
             } else {
                 h
@@ -947,7 +947,7 @@ async fn events(
                 (l.snapshot.peer_stats.live, l.download_speed.as_bytes(), l.upload_speed.as_bytes())
             });
             let on_disk: u64 = s.file_progress.iter().sum();
-            let state = store::stats_state_name(&s.state);
+            let state = store::Run::from(&s.state).name();
             let id = h.info_hash();
             out.insert(id.as_string(), json!({
                 "peers": peers, "down": down, "up": up, "have": s.progress_bytes, "files": s.file_progress, "err": s.error,
@@ -988,12 +988,12 @@ async fn bridge_info(State(app): S) -> Response {
 fn info_json(app: &App) -> Value {
     let snap = serde_json::to_value(app.session.stats_snapshot()).unwrap_or(Value::Null);
     let mbps = |k: &str| (snap[k]["mbps"].as_f64().unwrap_or(0.0) * 1024.0 * 1024.0) as u64;
-    let states: Vec<&str> = app
+    let states: Vec<store::Run> = app
         .session
-        .with_torrents(|it| it.map(|(_, h)| store::state_name(h)).collect());
+        .with_torrents(|it| it.map(|(_, h)| store::run_of(h)).collect());
     let (loaded, live) = (
         states.len(),
-        states.iter().filter(|s| **s == "live").count(),
+        states.iter().filter(|s| **s == store::Run::Live).count(),
     );
     let known = app.store.index.lock().unwrap().torrents.len();
     let running = app.running.lock().unwrap().clone();
