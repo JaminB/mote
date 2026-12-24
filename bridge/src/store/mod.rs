@@ -123,6 +123,8 @@ pub struct Store {
     prerolls: Mutex<HashMap<(Id20, usize), preroll::Held>>,
     /// What `tick` picked to pre-roll, while it brings every torrent in line (`picked_all`).
     tick_pick: Mutex<Option<Vec<(String, usize)>>>,
+    /// Torrents whose player waits on one piece (`stuck.rs`), and their recent kicks. Memory only.
+    stuck: Mutex<HashMap<Id20, crate::stuck::Watch>>,
 }
 
 /// What this run knows of one torrent beside the index. Memory only.
@@ -228,7 +230,18 @@ pub struct Activity {
     pub from_peers: AtomicU64,
     pub waiting: AtomicBool,
     pub last_from_peers: AtomicBool,
+    /// The players' reads of this file waiting right now: read -> (the byte waited for, since when,
+    /// `now()`). One entry a read at most, taken out by its bytes or its end; `stuck.rs` looks at the
+    /// oldest. Several, because librqbit wakes a waiting stream only when its own piece completes:
+    /// a read is not polled again while it waits, so another read's bytes must not take its place.
+    /// Never a peek's, a kept file's or a pre-roll's (those streams are never read).
+    waits: Mutex<HashMap<u64, (u64, u64)>>,
 }
+
+/// Each read's own key in `Activity::waits`.
+static NEXT_READ: AtomicU64 = AtomicU64::new(0);
+
+pub use crate::stuck::NO_WAIT;
 
 /// Counts a request in `Activity::opening` from before it asks for the handle until it is
 /// dropped (its reader registered, or the request failed or was cancelled).
@@ -266,6 +279,31 @@ impl Activity {
             || self.peekers.load(Ordering::SeqCst) > 0
     }
 
+    fn waits(&self) -> std::sync::MutexGuard<'_, HashMap<u64, (u64, u64)>> {
+        self.waits.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Read `read` waits for byte `at` since `since`.
+    fn wait_begin(&self, read: u64, at: u64, since: u64) {
+        self.waits().insert(read, (at, since));
+    }
+
+    /// Read `read` waits no more (its bytes came, or it ended).
+    fn wait_end(&self, read: u64) {
+        self.waits().remove(&read);
+    }
+
+    /// The longest wait of a player's read here: (the byte, since when) (`stuck::oldest`).
+    pub fn oldest_wait(&self) -> Option<(u64, u64)> {
+        crate::stuck::oldest(self.waits().values().copied())
+    }
+
+    /// Whole seconds a player's read has waited at one place by `t`, 0 when none waits.
+    pub fn waited(&self, t: u64) -> u64 {
+        self.oldest_wait()
+            .map_or(0, |(_, since)| t.saturating_sub(since))
+    }
+
     pub fn reading(&self, t: u64) -> bool {
         self.readers.load(Ordering::Relaxed) > 0
             || t.saturating_sub(self.last.load(Ordering::Relaxed)) < READ_GRACE_SECS
@@ -280,10 +318,16 @@ pub struct Tracked<R> {
     waited: bool,
     always_disk: bool,
     peek: bool,
+    /// Where in the file the next byte comes from.
+    at: u64,
+    /// Its key in `Activity::waits`, and whether it has an entry there now.
+    read: u64,
+    parked: bool,
 }
 
 impl<R> Tracked<R> {
-    pub fn new(inner: R, act: Arc<Activity>, always_disk: bool) -> Self {
+    /// A player's read starting `at` bytes into the file.
+    pub fn new(inner: R, act: Arc<Activity>, always_disk: bool, at: u64) -> Self {
         act.readers.fetch_add(1, Ordering::SeqCst);
         act.last.store(now(), Ordering::Relaxed);
         Tracked {
@@ -292,6 +336,16 @@ impl<R> Tracked<R> {
             waited: false,
             always_disk,
             peek: false,
+            at,
+            read: NEXT_READ.fetch_add(1, Ordering::Relaxed),
+            parked: false,
+        }
+    }
+
+    /// Takes its own wait out (another read's stays).
+    fn unpark(&mut self) {
+        if std::mem::take(&mut self.parked) {
+            self.act.wait_end(self.read);
         }
     }
 
@@ -304,6 +358,9 @@ impl<R> Tracked<R> {
             waited: false,
             always_disk,
             peek: true,
+            at: 0,
+            read: NEXT_READ.fetch_add(1, Ordering::Relaxed),
+            parked: false,
         }
     }
 }
@@ -321,11 +378,19 @@ impl<R: AsyncRead + Unpin> AsyncRead for Tracked<R> {
                 if !this.always_disk {
                     this.waited = true;
                     this.act.waiting.store(true, Ordering::Relaxed);
+                    // its own wait, from its first Pending here (bytes unpark it before `at`
+                    // moves, so an entry is always for this place)
+                    if !this.peek && !this.parked {
+                        this.act.wait_begin(this.read, this.at, now());
+                        this.parked = true;
+                    }
                 }
                 Poll::Pending
             }
             Poll::Ready(r) => {
                 let n = (buf.filled().len() - before) as u64;
+                this.unpark();
+                this.at += n;
                 if n > 0 {
                     let peers = this.waited && !this.always_disk;
                     let c = if peers {
@@ -349,6 +414,7 @@ impl<R: AsyncRead + Unpin> AsyncRead for Tracked<R> {
 
 impl<R> Drop for Tracked<R> {
     fn drop(&mut self) {
+        self.unpark();
         if self.peek {
             self.act.peekers.fetch_sub(1, Ordering::Relaxed);
         } else {
@@ -399,6 +465,7 @@ impl Store {
             unloaded: Default::default(),
             prerolls: Default::default(),
             tick_pick: Default::default(),
+            stuck: Default::default(),
         }
     }
 
@@ -582,6 +649,7 @@ impl Store {
                     "fromPeers": a.from_peers.load(Ordering::Relaxed),
                     "waiting": a.waiting.load(Ordering::Relaxed),
                     "source": if a.last_from_peers.load(Ordering::Relaxed) { "peers" } else { "disk" },
+                    "waited": a.waited(t),
                 }),
             );
         }
@@ -679,6 +747,7 @@ impl Store {
         self.retry.lock().unwrap().forget(&hx);
         self.unloaded.lock().unwrap().remove(&hx);
         self.drop_prerolls(id);
+        self.drop_watch(id);
         if gone == Gone::Data {
             if let Some(r) = self.runtime.lock().unwrap().get_mut(&id) {
                 r.said_no_info = false;
@@ -693,6 +762,11 @@ impl Store {
             .lock()
             .unwrap()
             .retain(|(h, _), a| *h != id || a.in_use());
+    }
+
+    /// Forget what `unstick` watched of `id` (it leaves the session, or its data goes).
+    fn drop_watch(&self, id: Id20) {
+        self.stuck.lock().unwrap().remove(&id);
     }
 
     /// Kept file on disk, if it is still there.
@@ -1552,6 +1626,7 @@ pub async fn tick(app: &App) {
     }
     *app.store.tick_pick.lock().unwrap() = None;
     app.store.sweep_prerolls(&app.session);
+    unstick(app, &ids).await;
     load_unloaded(app).await;
     if app.store.persistent {
         let alive = page_alive(app);
@@ -1595,6 +1670,132 @@ pub async fn tick(app: &App) {
     }
     app.store.save();
     refresh_downloads(app);
+}
+
+/// A player's read held up by one piece a slow peer keeps (`stuck::decide`): that piece is asked
+/// for again (`requeue`). Run by `tick` under `ops`, after the apply loop. Said in the log only once
+/// the file was deselected, so "asked again" is true.
+async fn unstick(app: &App, ids: &[Id20]) {
+    let t = u64::try_from(app.clock.elapsed().as_millis()).unwrap_or(u64::MAX);
+    for &id in ids {
+        let Some(h) = app.session.get(TorrentIdOrHash::Hash(id)) else {
+            continue;
+        };
+        let r = stuck_reading(app, &h);
+        let v = crate::stuck::step(&mut app.store.stuck.lock().unwrap(), id, &r, t);
+        if let crate::stuck::Verdict::Kick(k) = v {
+            if requeue(&app.session, &h, k.file).await {
+                logln!("{}", crate::stuck::line(&k));
+            }
+        }
+    }
+}
+
+/// What `stuck::decide` sees of a loaded torrent: the file a player's read waits in (`watched`:
+/// the lowest that may be kicked), the piece there if it is missing (its verified pieces, as the
+/// pre-roll reads them), whether librqbit would hand that piece out first once the file is
+/// reselected (`first_queued`), and librqbit's counters.
+fn stuck_reading(app: &App, h: &Handle) -> crate::stuck::Reading {
+    use crate::stuck::{first_queued, hole_at, kickable, selected, spans, watched, Read, Reading};
+    let id = h.info_hash();
+    let live = run_of(h) == Run::Live;
+    let none = Reading {
+        live,
+        ..Default::default()
+    };
+    let (true, Some(l)) = (live, h.live()) else {
+        return none;
+    };
+    let reads: Vec<Read> = app
+        .store
+        .activity
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|((x, _), _)| *x == id)
+        .map(|((_, i), a)| Read {
+            file: *i,
+            readers: a.readers.load(Ordering::Relaxed),
+            at: a.oldest_wait().map_or(NO_WAIT, |(at, _)| at),
+        })
+        .collect();
+    if watched(&reads, |_, _| false).is_none() {
+        return none;
+    }
+    let only = h.only_files();
+    let e = app.store.entry(&hex(id));
+    let held = |f: usize| e.as_ref().and_then(|e| e.files.get(f)).map(|x| x.held);
+    let fetched = |f: usize| selected(only.as_deref(), held(f), f);
+    let api = librqbit::Api::new(app.session.clone(), None);
+    let Ok((have, _)) = api.api_dump_haves(TorrentIdOrHash::Hash(id)) else {
+        return none;
+    };
+    let have = have.as_raw_slice();
+    let geo = h.with_metadata(|m| {
+        let files: Vec<(u64, u64)> = m
+            .file_infos
+            .iter()
+            .map(|fi| (fi.offset_in_torrent, fi.len))
+            .collect();
+        let info: Vec<(&Path, std::ops::Range<u32>, bool)> = m
+            .file_infos
+            .iter()
+            .map(|fi| {
+                let path = fi.relative_filename.as_path();
+                (path, fi.piece_range.clone(), fi.attrs.padding)
+            })
+            .collect();
+        let spans = spans(&info, only.as_deref());
+        (m.lengths().default_piece_length() as u64, files, spans)
+    });
+    let Ok((piece, files, spans)) = geo else {
+        return none;
+    };
+    let hole_of = |f: usize, at: u64| {
+        let &(off, len) = files.get(f)?;
+        hole_at(have, piece, off, len, at)
+    };
+    let may = |f: usize, at: u64| {
+        kickable(fetched(f), hole_of(f, at), |p| {
+            first_queued(have, &spans, f, p)
+        })
+    };
+    let Some((file, at)) = watched(&reads, may) else {
+        return none;
+    };
+    let sel = fetched(file);
+    let hole = if sel { hole_of(file, at) } else { None };
+    let s = l.stats_snapshot();
+    Reading {
+        live,
+        selected: sel,
+        hole: hole.map(|p| (file, p)),
+        first: hole.is_some_and(|p| first_queued(have, &spans, file, p)),
+        pieces: s.downloaded_and_checked_pieces,
+        piece_ms: s.total_piece_download_ms,
+        peers: s.peer_stats.live,
+    }
+}
+
+/// Asks again for every missing piece of file `idx` (`stuck::reselect`): deselected and at once
+/// selected again, librqbit marks each of them queued again, the in-flight ones too, their received
+/// chunks forgotten (`mark_piece_broken_if_not_have`), while their peers keep them in `inflight`
+/// and are not told. The stuck one moves to another peer only when the file-order loop hands it out
+/// first (`reserve_piece` then takes it over), which `stuck::first_queued` checked. Peers stay
+/// connected: the player's open stream keeps the torrent interested. If the second call fails, the
+/// next tick's `apply_as` selects the file again. Whether the file was deselected.
+async fn requeue(session: &Arc<librqbit::Session>, h: &Handle, idx: usize) -> bool {
+    let Some((without, all)) = crate::stuck::reselect(h.only_files(), idx) else {
+        return false;
+    };
+    if let Err(e) = session.update_only_files(h, &without).await {
+        elogln!("Stuck: could not ask again: {e:#}");
+        return false;
+    }
+    if let Err(e) = session.update_only_files(h, &all).await {
+        elogln!("Stuck: could not select the file again: {e:#}");
+    }
+    true
 }
 
 /// Does this torrent fetch or keep data without a page asking (loaded at start-up)?
@@ -2098,6 +2299,143 @@ mod tests {
             .contains("hashes.extend(store::preroll_holders(&app));"));
     }
 
+    /// A player waiting on one piece: the file's selection changes only where the plan is applied
+    /// (`apply_as`) and where a stuck piece is asked for again (`requeue`), which selects it again
+    /// straight after it deselected it (nothing in between but the way out of a failed call); the
+    /// kick is made only by the tick, after its apply loop, and its log line formats no hash.
+    #[test]
+    fn a_stuck_piece_is_asked_for_again_only_by_the_tick() {
+        let name = "update_only_files(";
+        for (file, _, code) in sources() {
+            let found: Vec<usize> = code.match_indices(name).map(|(i, _)| i).collect();
+            if file != "store" {
+                assert!(found.is_empty(), "{file}");
+                continue;
+            }
+            let within = |sig: &str, at: usize| {
+                let from = code.find(sig).unwrap();
+                (from..from + body_of(&code, sig).len()).contains(&at)
+            };
+            assert_eq!(found.len(), 3, "{found:?}");
+            assert!(within("asyncfnapply_as(", found[0]));
+            assert!(found[1..].iter().all(|&at| within("asyncfnrequeue(", at)));
+            let requeue = body_of(&code, "asyncfnrequeue(");
+            assert!(requeue.contains(
+                "letSome((without,all))=crate::stuck::reselect(h.only_files(),idx)else{returnfalse;};\
+                 ifletErr(e)=session.update_only_files(h,&without).await{\
+                 elogln!(\"Stuck:couldnotaskagain:{e:#}\");returnfalse;}\
+                 ifletErr(e)=session.update_only_files(h,&all).await{"
+            ));
+            assert!(requeue.ends_with("true}"), "true only past the deselect");
+            assert_eq!(code.matches("requeue(").count(), 2, "defined, called once");
+            let unstick = body_of(&code, "asyncfnunstick(");
+            assert!(unstick.contains(
+                "ifletcrate::stuck::Verdict::Kick(k)=v{\
+                 ifrequeue(&app.session,&h,k.file).await{\
+                 logln!(\"{}\",crate::stuck::line(&k));}}"
+            ));
+            assert!(unstick
+                .contains("crate::stuck::step(&mutapp.store.stuck.lock().unwrap(),id,&r,t);"));
+            // the glue asks the pure decisions, nothing of its own
+            let reading = body_of(&code, "fnstuck_reading(");
+            for call in [
+                "letfetched=|f:usize|selected(only.as_deref(),held(f),f);",
+                "kickable(fetched(f),hole_of(f,at),|p|{first_queued(have,&spans,f,p)})",
+                "watched(&reads,may)",
+                "first:hole.is_some_and(|p|first_queued(have,&spans,file,p)),",
+                "letspans=spans(&info,only.as_deref());",
+                "(path,fi.piece_range.clone(),fi.attrs.padding)",
+                "readers:a.readers.load(Ordering::Relaxed),",
+                "at:a.oldest_wait().map_or(NO_WAIT,|(at,_)|at),",
+            ] {
+                assert!(reading.contains(call), "{call}");
+            }
+            assert_eq!(code.matches("unstick(").count(), 2, "defined, called once");
+            let tick = body_of(&code, "pubasyncfntick(");
+            let applied = tick.find("for&idin&ids{apply(app,id).await;}").unwrap();
+            let kick = tick.find("unstick(app,&ids).await;").unwrap();
+            assert!(applied < kick, "after the apply loop");
+        }
+        let stuck = sources()
+            .into_iter()
+            .find(|(n, ..)| n == "stuck.rs")
+            .unwrap()
+            .2;
+        let line = body_of(&stuck, "pubfnline(k:&Kick)");
+        for no in ["hex", "hash", "Id20", "name", "addr", "piece,", "k.file"] {
+            assert!(!line.contains(no), "{no}");
+        }
+    }
+
+    /// What `unstick` watched goes with the torrent, however it leaves.
+    #[test]
+    fn a_watch_goes_on_every_way_out() {
+        let code = store_code();
+        for (sig, call) in [
+            ("pub(super)asyncfntake_out(", "store.drop_watch(id);"),
+            (
+                "pub(super)asyncfndrop_from_session(",
+                "app.store.drop_watch(id);",
+            ),
+            ("fnforget_runtime(&self,", "self.drop_watch(id);"),
+        ] {
+            assert!(body_of(&code, sig).contains(call), "{sig}: {call}");
+        }
+        let d = std::env::temp_dir().join(format!("mote-watch-{}", std::process::id()));
+        let store = test_store(&d);
+        let id = Id20::from_str(H).unwrap();
+        for gone in [Gone::Data, Gone::Torrent] {
+            store.stuck.lock().unwrap().insert(id, Default::default());
+            store.forget_runtime(id, gone);
+            assert!(store.stuck.lock().unwrap().is_empty(), "{gone:?}");
+        }
+    }
+
+    /// Against a real librqbit session (Linux in CI only, as the others): asking again for a file's
+    /// pieces leaves the torrent running with the same files selected and the same progress, and a
+    /// file not selected is left alone.
+    #[cfg(not(windows))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn asking_again_leaves_a_live_torrent_as_it_was() {
+        let d = std::env::temp_dir().join(format!("mote-requeue-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        const PIECE: usize = 16384;
+        let a: Vec<u8> = (0..3 * PIECE).map(|i| (i % 251) as u8).collect();
+        let b: Vec<u8> = (0..4 * PIECE).map(|i| (i % 241) as u8).collect();
+        let c: Vec<u8> = (0..2 * PIECE).map(|i| (i % 239) as u8).collect();
+        let info = test_torrent(&d, &[("a.mkv", a), ("b.mkv", b), ("c.mkv", c)]);
+        // the second file was never fetched: its pieces are missing
+        std::fs::remove_file(d.join("b.mkv")).unwrap();
+        let session = test_session(&d, None).await;
+        let h = test_add(&session, &d, &info).await;
+        h.wait_until_initialized().await.unwrap();
+        let both: HashSet<usize> = [0, 1].into();
+        session.update_only_files(&h, &both).await.unwrap();
+        session.unpause(&h).await.unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while run_of(&h) != Run::Live {
+            assert!(std::time::Instant::now() < deadline, "{:?}", run_of(&h));
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let before = h.stats().file_progress;
+        let sorted = |h: &Handle| {
+            let mut v = h.only_files().unwrap();
+            v.sort();
+            v
+        };
+        for idx in [1, 0, 2] {
+            requeue(&session, &h, idx).await;
+            assert_eq!(sorted(&h), vec![0, 1], "{idx}");
+            assert_eq!(h.stats().file_progress, before, "{idx}");
+            assert_eq!(run_of(&h), Run::Live, "{idx}");
+        }
+        assert_eq!(before[0], 3 * PIECE as u64);
+        assert_eq!(before[1], 0);
+        session.stop().await;
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     /// A3, by the sources: the use sites of the bug 4 and 5 fixes go through the decisions the
     /// tests above pin by behaviour (`info_usable`, `reload_when`, `start_after_reload`).
     #[test]
@@ -2406,6 +2744,7 @@ mod tests {
             retry: _,
             unloaded: _,
             prerolls: _,
+            stuck: _,
             stopped: _,
             activity: _,
             // the index and its entry: `forget` removes the entry itself
@@ -2547,6 +2886,152 @@ mod tests {
             let _o = Opening::new(&act);
         }
         assert!(!act.in_use());
+    }
+
+    /// A reader that answers from a script: `None` is not ready yet, `Some` bytes are read.
+    struct Script(std::collections::VecDeque<Option<Vec<u8>>>);
+
+    impl AsyncRead for Script {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            match self.0.pop_front() {
+                Some(None) => Poll::Pending,
+                Some(Some(b)) => {
+                    buf.put_slice(&b);
+                    Poll::Ready(Ok(()))
+                }
+                None => Poll::Ready(Ok(())),
+            }
+        }
+    }
+
+    fn script(steps: &[Option<&[u8]>]) -> Script {
+        Script(steps.iter().map(|x| x.map(<[u8]>::to_vec)).collect())
+    }
+
+    /// One poll of `r`: pending, or how many bytes it read.
+    fn poll_once(r: &mut (impl AsyncRead + Unpin)) -> Poll<usize> {
+        let mut b = [0u8; 64];
+        let mut rb = ReadBuf::new(&mut b);
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        match Pin::new(r).poll_read(&mut cx, &mut rb) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(x) => {
+                x.unwrap();
+                Poll::Ready(rb.filled().len())
+            }
+        }
+    }
+
+    /// `stuck.rs` finds the hole where a player's read waits: set while it waits, taken out when its
+    /// bytes come or it ends, and only its own (another read may wait elsewhere in the file).
+    #[test]
+    fn a_players_read_says_where_it_waits() {
+        let act = Arc::new(Activity::default());
+        let w = || act.oldest_wait();
+        let mut a = Tracked::new(
+            script(&[None, None, Some(b"abcd"), None, Some(b"ef")]),
+            act.clone(),
+            false,
+            100,
+        );
+        assert_eq!(w(), None, "not before it waits");
+        assert!(poll_once(&mut a).is_pending());
+        assert!(w().is_some_and(|(at, since)| at == 100 && since > 0));
+        act.wait_begin(a.read, 100, 1); // as if it had begun waiting at 1
+        assert!(poll_once(&mut a).is_pending());
+        assert_eq!(w(), Some((100, 1)), "the same place: the same wait");
+        assert_eq!(poll_once(&mut a), Poll::Ready(4));
+        assert_eq!(w(), None, "its bytes came");
+        assert!(poll_once(&mut a).is_pending());
+        assert!(
+            w().is_some_and(|(at, since)| at == 104 && since > 1),
+            "four bytes on, a new wait"
+        );
+        // another read waits elsewhere: this one's bytes leave it
+        act.wait_begin(u64::MAX, 500, 2);
+        assert_eq!(poll_once(&mut a), Poll::Ready(2));
+        assert_eq!(w(), Some((500, 2)));
+        // a read that ends while it waits takes out its own, not another's
+        let mut b = Tracked::new(script(&[None]), act.clone(), false, 7);
+        assert!(poll_once(&mut b).is_pending());
+        assert_eq!(w(), Some((500, 2)), "the older wait");
+        drop(b);
+        act.wait_end(u64::MAX);
+        assert_eq!(w(), None);
+        let mut c = Tracked::new(script(&[None]), act.clone(), false, 9);
+        assert!(poll_once(&mut c).is_pending());
+        drop(c);
+        assert_eq!(w(), None, "its end took it out");
+        // a peek and a kept file never wait on a piece
+        let mut p = Tracked::new_peek(script(&[None]), act.clone(), false);
+        assert!(poll_once(&mut p).is_pending());
+        assert_eq!(w(), None, "a peek");
+        let mut k = Tracked::new(script(&[None]), act.clone(), true, 3);
+        assert!(poll_once(&mut k).is_pending());
+        assert_eq!(w(), None, "a kept file");
+        drop(a);
+    }
+
+    /// Two players of one file. librqbit wakes a waiting stream only when its own piece completes, so
+    /// the first read is never polled again while it waits: the second one's bytes and its end must
+    /// leave the first one's wait, from when it began, where the tick looks.
+    #[test]
+    fn a_second_read_does_not_hide_the_first_ones_wait() {
+        let act = Arc::new(Activity::default());
+        let mut a = Tracked::new(script(&[None]), act.clone(), false, 100);
+        assert!(poll_once(&mut a).is_pending());
+        act.wait_begin(a.read, 100, 5); // as if it had begun waiting at 5
+        let mut b = Tracked::new(script(&[None, Some(b"xy")]), act.clone(), false, 900);
+        assert!(poll_once(&mut b).is_pending());
+        assert_eq!(act.oldest_wait(), Some((100, 5)), "a waited longer");
+        assert_eq!(poll_once(&mut b), Poll::Ready(2));
+        drop(b);
+        assert_eq!(
+            act.oldest_wait(),
+            Some((100, 5)),
+            "a's wait, never polled again"
+        );
+        drop(a);
+        assert_eq!(act.oldest_wait(), None);
+    }
+
+    /// A read that got bytes and waits again further on waits from then, not from its first wait.
+    #[test]
+    fn a_read_that_moved_on_waits_from_its_new_place() {
+        let act = Arc::new(Activity::default());
+        let mut a = Tracked::new(script(&[None, Some(b"xy"), None]), act.clone(), false, 100);
+        assert!(poll_once(&mut a).is_pending());
+        act.wait_begin(a.read, 100, 5); // as if it had begun waiting at 5
+        assert_eq!(poll_once(&mut a), Poll::Ready(2));
+        assert!(poll_once(&mut a).is_pending());
+        assert!(act
+            .oldest_wait()
+            .is_some_and(|(at, since)| at == 102 && since > 5));
+        assert_eq!(act.waits().len(), 1, "one entry a read");
+    }
+
+    /// The page's "waiting for one piece": whole seconds the longest wait of a player's read lasted,
+    /// 0 when none waits.
+    #[test]
+    fn serving_says_how_long_a_read_waits() {
+        let d = std::env::temp_dir().join(format!("mote-serving-{}", std::process::id()));
+        let store = test_store(&d);
+        let id = Id20::from_str(H).unwrap();
+        let a = store.activity(id, 0);
+        a.readers.fetch_add(1, Ordering::SeqCst);
+        let waited = |s: &Store| s.serving(id)["0"]["waited"].clone();
+        assert_eq!(waited(&store), json!(0));
+        a.wait_begin(1, 5, now() - 7);
+        a.wait_begin(2, 9, now() - 3);
+        assert_eq!(waited(&store), json!(7));
+        a.wait_end(1);
+        assert_eq!(waited(&store), json!(3));
+        a.wait_end(2);
+        assert_eq!(waited(&store), json!(0));
     }
 
     #[test]

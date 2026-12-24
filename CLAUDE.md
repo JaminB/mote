@@ -331,7 +331,7 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 store/ is one module in files: mod.rs (`Store`, the index, add, forget, apply, tick, reconcile,
                 the per-torrent record `Runtime` (`private`, bytes fetched) and `forget_runtime`, the one place a
                 dropped or forgotten torrent's runtime state is cleared (a test names every `Store` field), the
-                source scans, which read every file of `store/` and fail on any other directory), session.rs (the librqbit session side: `Run` (a loaded torrent's state, `run_of`;
+                stuck-piece kick (`unstick`, `requeue`), the source scans, which read every file of `store/` and fail on any other directory), session.rs (the librqbit session side: `Run` (a loaded torrent's state, `run_of`;
                 every state decision asks it, tested as a table), `take_out` -> `Removed` (the only way a torrent
                 leaves librqbit's session with its data kept: `load`, `park` or `discard` say what becomes of its
                 verified pieces; a test reads every file of the module for any other `delete(_, false)`), loads,
@@ -365,6 +365,10 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 one table for start-up, before a start and upkeep) (tested)
                 streams.rs reads through librqbit: the cap on open reads (players, peeks), the stalled-read end (tested
                 with paused tokio time)
+                stuck.rs a player's read waiting on one piece a slow peer holds: when to ask for it again
+                (`decide`, the per-torrent `Watch`, `step`; `hole_at`; whether librqbit would hand the piece
+                out first, `first_queued` over `spans` / `file_order`; `oldest`, `watched`, `kickable`, `selected`,
+                `reselect`; the log `line`) (tested)
                 log.rs <data>/bridge.log: logln!/elogln! (console as before, plus the file), redact, the repeat
                 limiter, rotation, the panic hook, a minimal tracing subscriber for librqbit's warnings (tested)
                 peers.rs the `Peers:` log line: when (`peers_line`, tested) and the counters it reads (`sample`)
@@ -406,7 +410,7 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
   `Viewers` / `parse` / `file_active` / `pick_prerolls` in `viewers.rs`, `may_preroll` / `preroll_at` / `preroll_window` / `preroll_fits` / `evict_pinned` in `cache.rs`, `Gate::check` in `api.rs`, `wanted` / `next_hold` / `Pressure` / `row` / `snapshot` / `preroll_allowed` in `downloads.rs`, `decide` / `target` / `run_value` / `plist` /
   `desktop_entry` / `swap_with` in `install.rs`, `verify` / `parse_manifest` / `unpack` in `update.rs`, `parse` in `pairing.rs`, `format_line` / `rotate_needed` /
   `redact` / `Limiter` / `panic_text` / `Tap` in `log.rs`, `take` / `Guarded` in `streams.rs`, `session_options` / `set_aside_plan` /
-  `start_with` / `peer_limit` / `peer_opts` / `files_line` in `main.rs`, `peers_line` / `tally` in `peers.rs`, `Run` in `store/session.rs`,
+  `start_with` / `peer_limit` / `peer_opts` / `files_line` in `main.rs`, `peers_line` / `tally` in `peers.rs`, `decide` / `step` / `hole_at` / `first_queued` / `spans` / `file_order` / `oldest` / `watched` / `kickable` / `selected` / `reselect` / `line` in `stuck.rs`, `Run` in `store/session.rs`,
   `view` / `Held::need` / `action` / `batches` / `with_fallback` / `Seen::ask_first` / `public_in_use` in `trackers.rs`) and unit-test those. Take a torrent out of the session with its data
   kept only through `take_out` (never `session.delete(_, false)`). Print with `logln!` / `elogln!`, never
   `println!` / `eprintln!`, so a bridge started at login (no console) still leaves its lines in `bridge.log`.
@@ -818,6 +822,46 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   reads from librqbit (needs a session). Never run: a real swarm with 4 s and 250 (time to first peer before and after),
   a real open-file limit on macOS, Linux or Termux (their defaults, 256 and 1024, are from memory), EMFILE, a real
   `Peers:` line. A torrent that starts while another stops within the same 2 s is not seen as a start.
+* One piece holding a player (0.8.0, `stuck.rs`, `unstick` / `requeue` in `store/mod.rs`): seen on a live bridge, a
+  read at the play head waited 70 s and more on one piece while the torrent fetched at 2.8 MB/s and dozens of later
+  pieces arrived. Read in librqbit 9.1's source (`piece_tracker.rs` `acquire_piece` / `try_steal`): a stream's piece goes
+  to the first peer that asks and is not given again by priority while it is in flight; another peer takes it over only
+  once it has been in flight ten times that peer's own mean piece time (three times, after the queue is empty), there is
+  no deadline per piece or request, and a choke mid-piece leaves it with its peer. The tick now looks, per torrent, where
+  a player's read waits (`Activity`'s open waits: each read of a file puts in its own entry, the byte and since when, on
+  its first pending poll there and takes it out when its bytes come or it ends; the oldest is watched, `stuck::oldest`.
+  One entry per read, not one mark per file: librqbit wakes a waiting stream only when its own piece completes, so a
+  waiting read is not polled again and could not mark its place again after another read's bytes. Never a peek, a kept
+  file or a pre-roll, whose streams are never read; of the files, the lowest whose hole may be kicked, handed out first
+  included, is watched, `watched` / `kickable`) and, when the same missing piece has been the hole for 12 s with 4
+  other pieces done meanwhile, three times their mean piece time, 2 live peers or more, the torrent live and the file
+  selected and not held, deselects and at once reselects the file (`requeue`). What that does in librqbit
+  (`ChunkTracker::update_only_files`): every missing piece of the file is marked queued again with its received chunks
+  forgotten (`mark_piece_broken_if_not_have`), the in-flight ones too, but librqbit's `inflight` is left as it is and their
+  peers are not told: they do not ask for those chunks again, so each such piece is fetched afresh by whichever peer the
+  file-order loop next gives it to (`reserve_piece` takes it over). The priority loop skips in-flight pieces, so the stuck
+  one comes only from that loop, which walks the files by path and each file's queued pieces first, last, then the rest in
+  order. So the bridge kicks only when the hole is at most the second piece that loop would hand out (`first_queued`: at
+  most one missing piece ahead of it in librqbit's order (`AHEAD_MAX`: the file's last piece comes second there, and a
+  player reading from the start leaves it missing; one piece ahead costs one peer's ask, the next peer takes the hole), no
+  missing selected piece in a file walked earlier, and the hole not inside another selected file's pieces, which the
+  deselect would leave selected): after a seek forward into pieces not fetched, earlier pieces would go first, and a kick
+  would only throw away the other in-flight pieces' work. Such a hole waits, spending
+  no kick. At most twice a hole (a pause and its counters starting again do not give it more), a minute apart, and 4
+  times a torrent in 10 minutes; one `Stuck:` log line each, only once the deselect succeeded, numbers only. The page's
+  loader says "waiting for one piece" once a read waited 12 s (the same `HOLD_MS`, `PIECE_WAIT` in `stages.js`) while
+  data still arrives (`serving` `waited`, `bufferStep`). A piece being hash-checked at the moment of a kick has its
+  chunk bits cleared too and can be completed a second time, counting its bytes into the file's progress twice; the
+  bridge cannot see that window from outside librqbit. Unit-tested: the decision table (each threshold mutation-checked),
+  `first_queued` against librqbit's own order (its piece-order test rows, files by path, one piece ahead and two, a seek
+  forward, an earlier file, a shared boundary piece, a season pack's first piece, 5,000 files; `AHEAD_MAX`
+  mutation-checked), padding files never selected, the hole, which read and which file are watched, `Tracked`'s waits with
+  two reads (the first never polled again), source scans that pin
+  where the selection changes, that the glue asks these decisions, and that the kick is the tick's; against a real
+  librqbit session (Linux in CI only) a `requeue` of a live torrent leaves its selection, progress and state as they
+  were. **Whether the reselect really moves a held piece to another peer was traced in librqbit's source only and never
+  run against a swarm**; so was the claim that its peers stay connected (an open stream keeps the torrent interested).
+  Never run: a real stuck piece, a real bridge with the page showing the words.
 * Library sync: run end to end by hand once, on Windows only (two Chrome profiles against one bridge:
   add, arrival in a fresh browser, removal, re-add). Not run by hand: a bridge restart with a page
   attached, two tabs of one browser, IndexedDB unavailable. The mirror is saved every 2 s and on a clean

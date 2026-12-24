@@ -18,6 +18,7 @@ export const STILL_LOOKING_AFTER = 25 // through the bridge: "still looking" fro
 export const noPeersAfter = mode => mode === 'bridge' ? NO_PEERS_BRIDGE_AFTER : NO_PEERS_AFTER
 export const SLOW_META_AFTER = 45 // seconds with peers but no file details before saying so
 export const STALL_AFTER = 20 // seconds without a new byte while buffering before saying so
+export const PIECE_WAIT = 12 // seconds the bridge's read waits on one piece, data still arriving, before the loader says so: the bridge's own HOLD_MS (stuck.rs), so an ordinary cold seek never shows it
 
 export const LABEL = {
   peers: 'finding peers',
@@ -100,11 +101,14 @@ function bufferStep (s, target, label) {
   const disk = !!s.local || s.source === 'disk'
   // bytes read from disk do not show up as received, so "no data for a while" would be false there
   if (s.idle >= STALL_AFTER && !disk) return { ...base, warn: true, detail: WARN.stall }
-  const via = disk ? 'from the cache' : s.source === 'waiting' && s.peers === 0 ? 'waiting for peers' : `${fmtSpeed(s.speed)} · ${plural(s.peers, 'peer')}`
+  // the bridge's read has sat on one missing piece while the rest of the file still arrives (a slow peer holds it)
+  const onePiece = !disk && s.pieceWait >= PIECE_WAIT && s.speed > 0
+  const speeds = `${fmtSpeed(s.speed)} · ${plural(s.peers, 'peer')}`
+  const via = disk ? 'from the cache' : onePiece ? `waiting for one piece · ${speeds}` : s.source === 'waiting' && s.peers === 0 ? 'waiting for peers' : speeds
   if (!m?.loaded) return { ...base, detail: disk ? 'reading from the cache' : `${fmtBytes(s.received)} received · ${via}`, fraction: null }
   // the seconds are there but the browser cannot show this position yet (it needs the keyframe before it)
   if (m.ahead >= target) return { ...base, detail: `${secs(m.ahead)} s buffered · preparing the picture`, fraction: null }
-  return { ...base, detail: `${secs(Math.min(m.ahead, target))} s of ${target} s · ${disk ? via : fmtSpeed(s.speed)}`, fraction: clamp(m.ahead / target) }
+  return { ...base, detail: `${secs(Math.min(m.ahead, target))} s of ${target} s · ${disk || onePiece ? via : fmtSpeed(s.speed)}`, fraction: clamp(m.ahead / target) }
 }
 
 function loadStep (s) {
@@ -157,11 +161,12 @@ function fixStep (fix, label) {
  *   error     null, or a sentence: the file cannot be played here
  *   local     null, or 'cache' | 'kept': the whole file is on disk (bridge), so no peers are needed
  *   source    null, or where the bridge served the latest bytes: 'disk' | 'peers' | 'waiting'
+ *   pieceWait s the bridge's read of this file has waited on one missing piece (its `serving` `waited`), 0 when none
  *   offline   the browser reports no network (navigator.onLine false); ignored through the bridge
  * }
  */
 export function pipeline (s) {
-  const f = { kind: 'video', mode: 'webrtc', offline: false, seek: null, peers: 0, waited: 0, metadata: false, received: 0, size: 0, speed: 0, idle: 0, media: null, audio: null, fix: null, error: null, local: null, source: null, ...s }
+  const f = { kind: 'video', mode: 'webrtc', offline: false, seek: null, peers: 0, waited: 0, pieceWait: 0, metadata: false, received: 0, size: 0, speed: 0, idle: 0, media: null, audio: null, fix: null, error: null, local: null, source: null, ...s }
   let raw
   if (f.seek) {
     raw = [bufferStep(f, SEEK_AHEAD, f.seek.at != null ? `buffering at ${fmtTime(f.seek.at)}` : 'buffering')]
