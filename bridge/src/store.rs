@@ -974,12 +974,13 @@ pub async fn ensure_loaded(
         .ok_or_else(|| Fail::NotFound("unknown torrent".into()))?;
     let info = std::fs::read(app.store.info_path(hex))
         .map_err(|_| Fail::NotFound("torrent metadata missing; add the magnet again".into()))?;
-    // Checked before librqbit sees it: a torn or foreign one would add the wrong torrent.
-    if !info_usable(&info, id) {
-        return Err(Fail::NotFound(
-            "torrent metadata damaged; add the magnet again".into(),
-        ));
-    }
+    // Checked before librqbit sees it (`info_usable`): a torn or foreign one would add the wrong
+    // torrent.
+    let private = parse_info(&info)
+        .ok()
+        .filter(|m| m.hash == id)
+        .ok_or_else(|| Fail::NotFound("torrent metadata damaged; add the magnet again".into()))?
+        .private;
     let dir = app.store.torrent_dir(hex);
     let opts = AddTorrentOptions {
         paused,
@@ -994,7 +995,6 @@ pub async fn ensure_loaded(
         initial_peers: (!peers.is_empty()).then_some(peers),
         ..Default::default()
     };
-    let private = parse_info(&info).map_or(true, |m| m.private);
     let trackers = session_trackers(app, hex, &entry.trackers, private);
     let bytes = torrent_bytes(&info, &trackers);
     let res = app
