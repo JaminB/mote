@@ -131,6 +131,8 @@ pub struct App {
     pub pressure: Mutex<downloads::Pressure>,
     /// Stop all: background resolves and peeks wait until resume all (memory only).
     pub quiet: AtomicBool,
+    /// Counts stop alls, so a resume all that waited (tracker checks) never undoes a newer one.
+    pub stops: std::sync::atomic::AtomicU64,
     /// Cancels every resolve in flight (stop all).
     pub stop_resolves: tokio::sync::Notify,
     /// The "fetching now" list as last built (`store::refresh_downloads`).
@@ -536,6 +538,7 @@ async fn run(
         level: tokio::sync::watch::Sender::new(downloads::Level::default()),
         pressure: Mutex::default(),
         quiet: AtomicBool::new(false),
+        stops: Default::default(),
         stop_resolves: tokio::sync::Notify::new(),
         downloads: Mutex::new(Arc::from(downloads::EMPTY)),
     });

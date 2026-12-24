@@ -163,9 +163,12 @@ or `/announce.php`, no name under `.local`, `.lan`, `.home`, `.home.arpa`, `.int
 (12 or more letters and digits, all hex, or letters and digits mixed and either 16 or more long,
 with 2 or more runs of digits, or a digit in every 3 characters or more; a word with a number in
 it, such as `ipv4announce`, passes) (`netguard::tracker_shareable`; the page's `shareTrackers`
-decides the same, and both are tested against one table, `bridge/testdata/shareable-trackers.json`). A private tracker's passkey (in the path, the
-query or a subdomain), credentials, private or local addresses and local names stay in `original`, which only the owner's page gets
-(`POST /t`, `GET /state` and the routes that answer a torrent as `/state` does). A name that
+decides the same, and both are tested against one table, `bridge/testdata/shareable-trackers.json`). A private tracker's passkey (in the path or the
+query), credentials, private or local addresses and local names stay in `original`, which only the owner's page gets
+(`POST /t`, `GET /state` and the routes that answer a torrent as `/state` does). A passkey as a subdomain is caught only by
+that guess at its shape: a key of 12 to 15 letters and digits with a single short run of digits looks
+like a name and is shared (8-16% of random keys of 12 to 15 characters). That is the price of not refusing
+real public trackers: with no list of private trackers, a label can only be judged by its shape. A name that
 resolves to a private address is not known without a lookup, so it can be shared; it is never used.
 
 `?trackers=1` (0.7.3): the body is a magnet of a torrent the index already holds (`404` otherwise,

@@ -875,7 +875,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   the guest and pair lists, the page's share link and its share dialog's copy carry only shareable trackers
   (`tracker_shareable`, `ListTorrent::from_entry`, `shareTrackers`: no credentials, query, fragment or passkey path, no
   private or local address or name, no key-like host label; both are tested against one table,
-  `bridge/testdata/shareable-trackers.json`, so they agree); `original` goes only to the owner's page. Torrents from a plugin carry no trackers of their own
+  `bridge/testdata/shareable-trackers.json`, so they agree; a key-like label is judged by its shape only, so a passkey
+  subdomain of 12 to 15 characters with one short digit run, 8-16% of random ones, is shared); `original` goes only to the owner's page. Torrents from a plugin carry no trackers of their own
   (`reduceMagnet` keeps only `KNOWN_TRACKERS` entries, spelt exactly). The bridge announces a torrent with no usable
   tracker of its own to a fixed public list (`trackers::FALLBACK`, the UDP entries of `KNOWN_TRACKERS`, checked like
   any other), decided per load, never for a private torrent (`private=1`), and never stored, put in a magnet or shared; `/state` says `fallback` and the player's
