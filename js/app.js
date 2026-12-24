@@ -2730,7 +2730,7 @@ async function probeStream (url) {
     // the status comes before the body: served means the byte itself arrived (within the same 5 s)
     if (r.ok) return (await r.arrayBuffer()).byteLength > 0 ? { ok: true, status: r.status } : { ok: false, status: 0 }
     const st = r.headers.get('x-mote-status')
-    return { ok: false, status: r.status, error: st === 'error', busy: st === 'busy', text: await r.text().catch(() => '') }
+    return { ok: false, status: r.status, error: st === 'error', busy: st === 'busy', retry: Number(r.headers.get('retry-after')) || 0, text: await r.text().catch(() => '') }
   } catch { return { ok: false, status: 0 } }
 }
 

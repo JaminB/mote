@@ -653,6 +653,8 @@ async fn run(
         open_page(&link);
     }
 
+    // the listener is bound; before the first tick, which may move a keep file to the same part
+    store::sweep_parts_at_start(app.clone()).await;
     tokio::spawn(store::housekeeping(app.clone()));
     let server = axum::serve(
         listener,

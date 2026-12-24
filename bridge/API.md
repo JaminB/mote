@@ -29,6 +29,10 @@ opens the running bridge's link and exits. `POST /pairing/rotate` makes a new to
   rules, and a UDP responder that lets bridges on the same home network find this one. See
   [Other bridges](#other-bridges) and [Bridges nearby](#bridges-nearby).
 
+A request whose client leaves (an abort) is ended, and does nothing more, unless it already
+began changing the bridge's torrents (the part under the bridge's one lock): that part runs to its
+end. So an aborted `POST /t` that was still resolving adds nothing.
+
 Errors other than the guard are `text/plain` messages with these codes (the plugin routes,
 [below](#plugin-support), answer JSON `{"error": "..."}` instead):
 
@@ -54,7 +58,7 @@ Every file has one mode. The default is `stream`.
 | --- | --- | --- | --- |
 | `stream` | Only while it is watched: a page's [viewing lease](#put-tokenviewing) lists it, or (for pages without a lease) it has open readers, or had one in the last 30 s, while a page is in touch and no lease holds it idle. Peek reads (`?peek=1`) never count. Pieces already fetched stay in the cache. | cache dir | yes, least recently used first |
 | `warm` | The whole file, in the background, even with no page connected. The torrent pauses when done. | cache dir | yes, once complete (never while warming) |
-| `keep` | The whole file, even with no page connected. When complete, the file is moved to the keep dir under its real name. | keep dir | never |
+| `keep` | The whole file, even with no page connected. When complete, the file is moved to the keep dir under its real name (from 0.8.0 all of a torrent's finished keep files at once, its other data checked only by a sample: see `PUT …/mode`). | keep dir | never |
 
 A torrent runs (is connected to peers) only while it has something to fetch, while a peek read of it
 is open and part of it is missing, or for 30 s after the page opened it (so playback starts fast);
@@ -203,7 +207,9 @@ check reloads paused, unread torrents with a gain, at most 4 per pass (another p
 later while some are left). A running one is reloaded when it is next paused. From 0.7.5 a stream
 that starts a paused torrent holding a refused tracker reloads it first, unless another read holds the
 handle (it is running for that read already), and a torrent in `error` holding a refused tracker is
-loaded again instead of started, and left as it is while another read holds it.
+loaded again instead of started, and left as it is while another read holds it. From 0.8.0 every
+torrent in `error` is loaded again rather than started (see `state` under `GET /state`), which gives
+it this run's trackers, whoever else reads it (a read of a torrent in `error` gets no more bytes).
 
 Consequences: a private tracker on your own LAN (or on this machine) is never used by the bridge.
 There is no switch for it.
@@ -285,8 +291,24 @@ a restart (of the page or of the bridge).
   data on disk), `paused`, `live` (connected to peers), `error` (librqbit stopped it: a write that
   failed, a disk that was full). From 0.7.4 a torrent in `error` is started again while something
   wants it to run (a lease, a stream, warm or keep): the first time at once, then no sooner than 30 s
-  after the last try, doubling up to 10 min (forgotten after 20 min without one). librqbit checks all
-  its data again on each such start. Before 0.7.4 it stayed in `error` until the bridge restarted.
+  after the last try, doubling up to 10 min (forgotten after 20 min without one). Before 0.7.4 it stayed
+  in `error` until the bridge restarted. In 0.7.4 and 0.7.5 librqbit checked all its data again on each
+  such start. From 0.8.0 it is loaded again from the pieces it had verified (its resume file, if its
+  length is right), so only a sample is checked; it shows `checking`, then `paused`, and the next pass
+  starts it. The bridge does that by itself (a lease, warm or keep) only when such a resume file is
+  there and the error was not a full disk (or quota); otherwise it stays in `error` until the user plays
+  a file of it (`GET /t/{hash}/{i}`), resumes it (`POST …/resume`) or resumes all, which start it again
+  even when every piece is then checked. Any read that is not a peek counts as the user's (a player, a
+  LAN renderer, `?dl=1`); a peek counts as the bridge's own. The backoff applies to the user's asks too,
+  but one made within it is remembered for a while: if something still wants the torrent to run (a
+  lease, warm or keep) when the bridge's own pass comes after the backoff, within one more backoff
+  period, that pass starts it as the user asked (even after a full disk, or with no usable resume
+  file), once. Nothing promises that start: a stream-only file whose player was closed is wanted by
+  nothing, and the ask lapses (also once the torrent is seen running). A resume of a `warm`/`keep` file
+  of one within its backoff ends the hold and answers as usual, so the file is wanted and the start
+  follows; a resume whose restart failed answers the error and keeps the hold. A torrent
+  whose reload failed is loaded again by the bridge after 30 s, doubling to 10 min. What survives a
+  bridge restart: the verified pieces on disk; the backoff and a remembered ask are memory only.
 - `have`: verified bytes of the file on disk. `complete`: `have >= length`.
 - `localPath`: only for kept files that exist; for display only. The page can never send a path.
 - `cached`: the cache directory may hold data for this torrent.
@@ -306,8 +328,14 @@ with `Content-Range`; `?dl=1` adds `Content-Disposition: attachment`. `Cache-Con
   for missing pieces.
 - A torrent librqbit stopped with an error (0.7.4) is never waited on: the answer is at once `503`
   with `x-mote-status: error` (an exposed header) and a `text/plain` body `torrent error: <librqbit's
-  text>`, e.g. a disk that was full. The request counts as wanting the torrent to run, so it is started
-  again if its backoff allows (see `state` under `GET /state`); asking again later may then succeed.
+  text>`, e.g. a disk that was full. The request counts as the user wanting the torrent to run, so it is
+  started again if its backoff allows (see `state` under `GET /state`; a peek counts as the bridge's own);
+  asking again later may then succeed. Within the backoff (0.8.0) a read that is not a peek also gets
+  `Retry-After: <seconds>` (an exposed header, at least 1): asking again sooner changes nothing; asking
+  then may start it. The bridge starts it by itself then only if something still wants it to run (see
+  `state` under `GET /state`). A peek never gets it. A read that waited for another
+  request's work on the torrent and found the file kept meanwhile is read from the keep directory. From 0.8.0 a stream that would reload a paused torrent holding a
+  refused tracker, and whose load fails, is answered with that error instead of reading the old handle.
   A read already open when the torrent fails may wait for pieces that do not come; the page's player
   loads it again, and that request gets the `503`.
 - At most 24 reads through librqbit are open at once (players and LAN renderers), and apart from them
@@ -375,9 +403,30 @@ second every file of the torrent. Returns the torrent as in `/state` (one elemen
 `torrents`).
 
 - `warm` / `keep` start fetching at once, page or no page.
+- A `keep` file that is complete moves to the keep directory on the next pass with no open read
+  of the torrent, all of a torrent's at once (0.8.0). The torrent keeps its verified pieces but
+  the moved files' (and the up to 2 pieces they share with a neighbour, fetched again when that
+  neighbour needs them), so only a sample is checked; before 0.8.0 every piece was checked once
+  per kept file. The files move one at a time, and each is recorded kept (the index saved, the
+  pieces left written to the torrent's resume file) as it lands, so a quit or an update part way
+  loses neither. A file that cannot be moved, or has no free or safe name there, stays in the cache
+  and is tried again after 30 s, doubling up to 10 min. A copy across volumes is written as
+  `.<name>.mote-part` beside its place, a file the copy itself creates (a file already of that name is
+  never written over: the move waits), and linked into place when whole, never replacing a file that
+  appeared there meanwhile (that name counts as taken); one that fails is removed. A move on one
+  volume is a hard link too. On a volume without hard links (FAT, exFAT, some network shares) the
+  bridge renames only into a place it found free; a file created there in the instant between is
+  replaced. The index records each part before its copy starts, and keeps it until the file is gone;
+  one a quit or crash cut off is removed by the next copy to it, or at the next start (before any
+  move begins), only if the index recorded it, it is in the keep directory and it is no kept
+  file's place. A crash between linking a file on one volume and removing the cache's copy leaves
+  the data under a second name; the next move uses `name (1)`. A 0.7.5 bridge drops the record when
+  it next saves the index. No folder is listed. Moving a file back into the cache copies it straight to its
+  place. Two bridges sharing one keep directory are not supported.
 - `keep` → `stream`/`warm` on a kept file moves it back from the keep directory into the
-  cache, then librqbit re-verifies it (pieces shared with neighbouring files whose data is
-  gone are fetched again when needed).
+  cache, then librqbit re-verifies it in full (pieces shared with neighbouring files whose data is
+  gone are fetched again when needed); pieces the torrent kept for its next load are dropped first
+  (0.8.0), or the moved file would be fetched again rather than found.
 - Errors: `400` bad body, `404` unknown torrent/file, `409` cache off (`--no-cache` accepts
   only `stream`), `409` warm of more bytes than the cache limit, `409` keep→other while the
   torrent is being read (retry when playback stops).
