@@ -714,6 +714,12 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   decodes it. ASF without a fixed packet size, or a live broadcast, is copied whole. A part of a book starts only once
   20 s are converted (a second or two), so the gap between files is longer than for MP3.
   `.ac3`/`.dts` files are not counted as audio (beside a film they are its other soundtracks), so they never reach the dock.
+* A film that plays with no buffered ranges (`mediaFacts` `blind`, `bufferStep` in `stages.js`): Chrome 159 on Windows
+  played one Matroska file (HEVC, two AAC tracks, 40 text tracks, a negative start time) with `video.buffered` empty the
+  whole time, so the loader's "seconds ahead" never came and it sat on "buffering video" for ever, at any download
+  percentage. With no ranges at all the loader now takes `readyState` 4 as enough, at the start and after a seek. Why
+  Chrome reports none for that file is not known. Checked in headless Chrome with that file from a plain local server
+  through `mediaFacts` and `pipeline` only; never in the page with the bridge.
 * Fix audio, the bridge pairing flow and playback have only been verified by hand in Chrome.
   There is no automated browser (e2e) test yet; adding Playwright is the next quality step.
 * Bridge builds: file names in `.github/workflows/bridge-release.yml` and `js/platform.js` must match

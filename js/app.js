@@ -19,7 +19,7 @@ import { BUILDS, currentPlatform, detectPlatform, downloadUrl, SOURCE } from './
 import { bridgeNotice, NOTICE_TEXT, recheckMessage, PREF } from './onboard.js'
 import { summary as bridgeSummary, noSettings, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, pillTitle, overLan, installLine, updateModel, updateConfirm, quitPlan, stillQuit } from './bridgeinfo.js'
 import { newClientId, leaseFor, pausedFor, playerState, createLeaseSender, streamingIncomplete } from './viewing.js'
-import { pipeline, torrentLine, dockState, LABEL, AUDIO_AHEAD, startAt, rateChoices, BOOK_RATES, playError } from './stages.js'
+import { pipeline, torrentLine, dockState, LABEL, AUDIO_AHEAD, startAt, rateChoices, BOOK_RATES, playError, mediaFacts } from './stages.js'
 import { whenReady, createConnector, reopenWhy } from './handles.js'
 import { createStreamGuard, createSoundWatch, exactReader } from './audioguard.js'
 import { readAsf, asfSlicer } from './asf.js'
@@ -2618,15 +2618,6 @@ function renderLoader (mine, r, show) {
       r.actions.includes('close') && h('button', { class: 'btn sec sm', type: 'button', onclick: () => closeTheater(true) }, 'cancel')
     ].filter(Boolean))
   }
-}
-
-// Seconds buffered past the playhead, and whether the element can play there.
-function mediaFacts (v) {
-  if (!v || v.readyState < 1) return null
-  const t = v.currentTime
-  let ahead = 0
-  for (let i = 0; i < v.buffered.length; i++) if (v.buffered.start(i) <= t + 0.1 && v.buffered.end(i) >= t) ahead = v.buffered.end(i) - t
-  return { loaded: true, ready: v.readyState >= 3, enough: v.readyState >= 4, ahead, left: isFinite(v.duration) ? v.duration - t : Infinity }
 }
 
 // Everything the loader needs to know, as plain values (stages.js turns them into steps).

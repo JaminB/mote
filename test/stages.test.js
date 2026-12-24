@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { pipeline, torrentLine, dockState, DOCK, LABEL, WARN, START_AHEAD, SEEK_AHEAD, AUDIO_AHEAD, NO_PEERS_AFTER, NO_PEERS_BRIDGE_AFTER, STILL_LOOKING_AFTER, noPeersAfter, playError, bridgeReason, SLOW_META_AFTER, STALL_AFTER, startAt, rateChoices, RATES, BOOK_RATES } from '../js/stages.js'
+import { pipeline, torrentLine, dockState, DOCK, LABEL, WARN, START_AHEAD, SEEK_AHEAD, AUDIO_AHEAD, NO_PEERS_AFTER, NO_PEERS_BRIDGE_AFTER, STILL_LOOKING_AFTER, noPeersAfter, playError, bridgeReason, SLOW_META_AFTER, STALL_AFTER, startAt, rateChoices, RATES, BOOK_RATES, mediaFacts } from '../js/stages.js'
 
 const ids = r => r.steps.map(s => s.id)
 const states = r => Object.fromEntries(r.steps.map(s => [s.id, s.state]))
@@ -96,6 +96,16 @@ describe('pipeline: start of a video', () => {
   it('also finishes when the browser says it can play through, as long as something is buffered', () => {
     expect(pipeline({ ...base, media: media(1, { enough: true }) }).steps[2]).toMatchObject({ state: 'done', detail: '1.0 s ahead' })
     expect(pipeline({ ...base, media: media(0, { enough: true }) }).steps[2].state).toBe('active')
+  })
+
+  // a film that Chrome played while reporting no buffered ranges at all sat on "buffering video" for ever
+  it('takes the browser at its word when it reports no buffered ranges at all', () => {
+    const blind = pipeline({ ...base, media: media(0, { enough: true, blind: true }) })
+    expect(blind.steps[2]).toMatchObject({ state: 'done', detail: 'ready' })
+    expect(pipeline({ ...base, media: media(0, { ready: true, blind: true }) }).steps[2].state).toBe('active') // can show a frame, not play on
+    expect(pipeline({ ...base, media: media(0, { ready: false, enough: true, blind: true }) }).steps[2].state).toBe('active')
+    const seek = pipeline({ ...base, seek: { at: 600 }, media: media(0, { enough: true, blind: true }) })
+    expect(seek.done).toBe(true) // a seek waits on the same step
   })
 
   it('says when the download stalls', () => {
@@ -495,5 +505,22 @@ describe('bridgeReason', () => {
     const long = bridgeReason('x'.repeat(400))
     expect(long.length).toBeLessThan(260)
     expect(long).toMatch(/…/)
+  })
+})
+
+describe('mediaFacts', () => {
+  const el = (o, ranges = []) => ({ readyState: 4, currentTime: 0, duration: 100, ...o, buffered: { length: ranges.length, start: i => ranges[i][0], end: i => ranges[i][1] } })
+  it('is nothing before the element has metadata', () => {
+    expect(mediaFacts(null)).toBeNull()
+    expect(mediaFacts(el({ readyState: 0 }))).toBeNull()
+  })
+  it('counts the seconds past the playhead in the range that holds it', () => {
+    expect(mediaFacts(el({ currentTime: 10, readyState: 3 }, [[0, 4], [9.95, 25], [40, 60]]))).toEqual({ loaded: true, ready: true, enough: false, ahead: 15, left: 90, blind: false })
+    expect(mediaFacts(el({ currentTime: 30 }, [[0, 4]]))).toMatchObject({ ahead: 0, blind: false, enough: true })
+    expect(mediaFacts(el({ readyState: 2 }, [[0, 4]]))).toMatchObject({ ready: false, enough: false })
+  })
+  it('says so when no ranges are reported at all, and has no end for a stream of unknown length', () => {
+    expect(mediaFacts(el({ currentTime: 5 }))).toEqual({ loaded: true, ready: true, enough: true, ahead: 0, left: 95, blind: true })
+    expect(mediaFacts(el({ duration: Infinity })).left).toBe(Infinity)
   })
 })
