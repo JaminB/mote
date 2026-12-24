@@ -1217,6 +1217,17 @@ const INIT_LIMIT: usize = 2;
 /// its retransmits at about 1 s and 3 s; a peer that misses it is tried again after librqbit's
 /// backoff. The handshake after it keeps librqbit's own 10 s.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(4);
+/// Chunk requests (16 KiB each) kept outstanding per peer: 512 KiB, librqbit's default 128 (2 MiB).
+/// librqbit gives a player's next piece to the next peer that asks, and that peer sends it after the
+/// chunks already asked of it, so the piece a read waits on queues behind up to 2 MiB of other
+/// pieces at one peer's rate. Measured on a real swarm (a 129 MB file of 128 KiB pieces, 40-60
+/// peers at 1-3 MB/s, a player reading at 1 MB/s from a fresh cache, 3 runs each): the longest
+/// wait of the read on one piece was 25-99 s with 128 (one run's read waited for ever, see
+/// `cache::file_have`) and 7-12 s with 32; the file arrived as fast (52-81 s against 57-145 s).
+/// librqbit's own steal of a piece held up by one peer (ten times that peer's mean piece time) comes
+/// sooner too, its mean piece time falling from 10-11.5 s to about 7 s. A peer still carries 512 KiB
+/// a round trip: 2.5 MB/s at 200 ms, more than a typical peer gives.
+pub const REQUEST_WINDOW: usize = 32;
 /// Peers per torrent without a `peerLimit` setting.
 pub const PEERS_DEFAULT: u64 = 250;
 /// librqbit's own default: the most an unset `peerLimit` gives where the open-file budget binds,
@@ -1314,6 +1325,7 @@ fn peer_limit(setting: Option<u64>, nofile: Option<u64>, files: u64) -> usize {
 fn peer_opts(_s: &settings::Settings) -> PeerConnectionOptions {
     PeerConnectionOptions {
         connect_timeout: Some(CONNECT_TIMEOUT),
+        max_request_window: Some(REQUEST_WINDOW),
         ..Default::default()
     }
 }
@@ -2335,7 +2347,7 @@ mod tests {
                 connect_timeout: Some(Duration::from_secs(4)),
                 read_write_timeout: None,
                 keep_alive_interval: None,
-                max_request_window: None,
+                max_request_window: Some(32),
             }
         );
         for peers in [5, 128, 250, 500] {

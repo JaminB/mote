@@ -434,7 +434,7 @@ a restart (of the page or of the bridge).
   follows; a resume whose restart failed answers the error and keeps the hold. A torrent
   whose reload failed is loaded again by the bridge after 30 s, doubling to 10 min. What survives a
   bridge restart: the verified pieces on disk; the backoff and a remembered ask are memory only.
-- `have`: verified bytes of the file on disk. `complete`: `have >= length`.
+- `have`: verified bytes of the file on disk, the bytes of its pieces in librqbit's piece bitfield (0.8.0: never librqbit's own per-file counter, which can count a piece twice). `complete`: `have >= length`, so every piece of the file is verified.
 - `localPath`: only for kept files that exist; for display only. The page can never send a path.
 - `cached`: the cache directory may hold data for this torrent.
 - `fallback` (0.7.3): the loaded torrent holds only public-list trackers that are not its own (see
@@ -688,10 +688,10 @@ torrent loaded in librqbit (not for unloaded/evicted ones: use `/state`).
 | `_dl` | Top-level (0.6): the [fetching now](#what-is-fetching-now) list, as `GET /downloads` answers it. Always present. |
 | `peers`, `down`, `up` | Live peers, download/upload speed in bytes/s (0 when paused). |
 | `have` | Unchanged legacy field: verified bytes of the *selected* files. Use `onDisk`. |
-| `files` | Verified bytes on disk per file index. |
+| `files` | Verified bytes on disk per file index: the bytes of the file's pieces in librqbit's piece bitfield (0.8.0; before, librqbit's own per-file counter, which can count a piece twice and reach a file's length with a piece of it missing). A file is complete when this equals its length, and only then. |
 | `err` | librqbit error text or `null`. |
 | `state` | `checking`, `paused`, `live`, `error`. |
-| `onDisk` | Verified bytes of the torrent on disk (cache). |
+| `onDisk` | Verified bytes of the torrent on disk (cache): the sum of `files`. |
 | `fromPeers` | Bytes fetched from peers by this bridge run (resets on bridge restart, and from 0.8.0 when the torrent is forgotten). |
 | `serving` | Per file index read in the last 30 s. `fromDisk`: bytes served that were already on disk when asked for. `fromPeers`: bytes served only after waiting for peers. Both count since the bridge started. `waiting`: a read is waiting for peers right now. `source`: where the most recent chunk came from (`disk` or `peers`). `readers`: open HTTP responses. Kept files always count as `disk`. `waited` (0.8.0): whole seconds the longest-waiting player's read of the file (not a peek, a kept file or a hot start) has waited at one place for a missing piece, 0 when none waits; the page says "waiting for one piece" from 12 s on while data still arrives (`PIECE_WAIT` in `stages.js`, the same as the bridge's `HOLD_MS` in `stuck.rs`). While it waits on one piece that does not come though others do (12 s and more, at least 4 others and three times their mean time, 2 live peers or more), and that piece has at most one missing piece ahead of it in librqbit's order once the file is selected again, the bridge deselects and at once reselects the file: every missing piece of it is queued again, the other in-flight ones too, their received chunks dropped. At most twice a piece, a minute apart, and 4 times a torrent in 10 minutes. Nothing about it is in this answer; the log says each one, numbers only. |
 

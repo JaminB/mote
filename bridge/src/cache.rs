@@ -228,6 +228,25 @@ pub fn file_ranges(
     out
 }
 
+/// Bytes of each file whose pieces are verified on disk (`file_ranges`, summed); `files` are each
+/// file's (offset in the torrent, length). The bridge's one measure of a file's progress, so a file
+/// is complete only once every piece of it is in the bitfield. librqbit's own per-file counter
+/// (`TorrentStats::file_progress`) adds a piece's bytes each time a piece completes, never checking
+/// whether it was had already: in a real swarm it counted one piece twice and reached the file's
+/// length with that piece still missing, and the bridge, taking the file for complete, deselected it
+/// and paused the torrent while a player waited on that piece.
+pub fn file_have(have: &[u8], piece_len: u64, total_len: u64, files: &[(u64, u64)]) -> Vec<u64> {
+    files
+        .iter()
+        .map(|&(off, len)| {
+            file_ranges(have, piece_len, total_len, off, len)
+                .iter()
+                .map(|(s, e)| e - s)
+                .sum()
+        })
+        .collect()
+}
+
 /// Clears in `have` (as `file_ranges` reads it) every piece that overlaps the file's bytes
 /// `[file_offset, file_offset + file_len)`, the pieces it shares with its neighbours too: for a file
 /// moved out of the torrent's folder (kept). librqbit re-creates it empty, so any piece with a byte
@@ -637,6 +656,25 @@ mod tests {
         assert_eq!(file_ranges(&have, 4, 40, 30, 10), vec![(2, 6)]);
         // All present.
         assert_eq!(file_ranges(&[0xff, 0xff], 4, 40, 3, 30), vec![(0, 30)]);
+    }
+
+    /// A file is complete only with every piece of it in the bitfield, whatever librqbit's own
+    /// per-file counter says (it counted one piece twice in a real swarm and reached the length).
+    #[test]
+    fn a_file_has_only_the_bytes_of_its_verified_pieces() {
+        // 4 pieces of 10 bytes, total 35; files: 0..12, 12..30, 30..35
+        let files = [(0, 12), (12, 18), (30, 5)];
+        assert_eq!(file_have(&[0xf0], 10, 35, &files), vec![12, 18, 5]);
+        // piece 1 (bytes 10..20) missing: both files it touches lack exactly their part of it
+        assert_eq!(file_have(&[0b1011_0000], 10, 35, &files), vec![10, 10, 5]);
+        // one interior piece missing keeps a whole file one piece short of its length
+        let big = [(0, 40)];
+        assert_eq!(file_have(&[0b1110_0000], 10, 40, &big), vec![30]);
+        assert_eq!(file_have(&[0xf0], 10, 40, &big), vec![40]);
+        // nothing known (checking, not loaded): no bytes; an empty file and no files
+        assert_eq!(file_have(&[], 10, 35, &files), vec![0, 0, 0]);
+        assert_eq!(file_have(&[0xff], 10, 35, &[(5, 0)]), vec![0]);
+        assert!(file_have(&[0xff], 10, 35, &[]).is_empty());
     }
 
     #[test]

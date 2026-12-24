@@ -1181,7 +1181,7 @@ async fn apply_as(app: &App, id: Id20, asked: Asked) {
         return;
     };
     let alive = page_alive(app);
-    let mut f = facts(app, id, &h.stats().file_progress, &e, alive);
+    let mut f = facts(app, id, &file_bytes(&app.session, &h), &e, alive);
     for (i, x) in f.iter_mut().enumerate() {
         let n = downloads::next_hold(x);
         if n != x.hold {
@@ -1391,12 +1391,12 @@ pub async fn forget(app: &Arc<App>, hx: &str, kept: Option<KeptAction>) -> Resul
 
 /// Bytes of verified data per file of a loaded torrent (empty when not loaded/checking).
 fn progress(app: &App, id: Id20) -> (Vec<u64>, &'static str) {
-    progress_of(app.session.get(TorrentIdOrHash::Hash(id)).as_ref())
+    progress_of(app, app.session.get(TorrentIdOrHash::Hash(id)).as_ref())
 }
 
-fn progress_of(h: Option<&Handle>) -> (Vec<u64>, &'static str) {
+fn progress_of(app: &App, h: Option<&Handle>) -> (Vec<u64>, &'static str) {
     match h {
-        Some(h) => (h.stats().file_progress, run_of(h).name()),
+        Some(h) => (file_bytes(&app.session, h), run_of(h).name()),
         None => (vec![], "unloaded"),
     }
 }
@@ -1405,7 +1405,7 @@ fn torrent_json(app: &App, hx: &str) -> Option<Value> {
     let e = app.store.entry(hx)?;
     let id = Id20::from_str(hx).ok()?;
     let h = app.session.get(TorrentIdOrHash::Hash(id));
-    let (fp, state) = progress_of(h.as_ref());
+    let (fp, state) = progress_of(app, h.as_ref());
     // What the loaded handle announces to; nothing when it is not loaded. `fallback`: public-list
     // trackers only; `publicTrackers`: any (0.8.0).
     let fallback = h
@@ -2543,6 +2543,36 @@ mod tests {
             .2;
         assert!(body_of(&api, "asyncfnviewing(State(app):S,")
             .contains("hashes.extend(store::preroll_holders(&app));"));
+    }
+
+    /// A file's progress comes from librqbit's piece bitfield only (`file_bytes`): its own
+    /// `file_progress` counted a piece twice in a real swarm, the file passed for complete with the
+    /// piece a player waited on missing, and `apply_as` deselected it and paused the torrent, so the
+    /// read waited for ever. No code of the bridge reads it, the page's `/events` included.
+    #[test]
+    fn progress_is_read_from_the_bitfield_only() {
+        let all = sources();
+        for (name, _, code) in &all {
+            assert!(
+                !code.contains(".file_progress"),
+                "{name} reads file_progress"
+            );
+        }
+        let store = &all.iter().find(|(n, ..)| n == "store").unwrap().2;
+        let fb = body_of(store, "pubfnfile_bytes(");
+        assert!(fb.contains("resume_data(session,h.info_hash())"), "{fb}");
+        assert!(fb.contains("crate::cache::file_have("), "{fb}");
+        for (sig, want) in [
+            (
+                "asyncfnapply_as(",
+                "facts(app,id,&file_bytes(&app.session,&h),&e,alive)",
+            ),
+            ("fnprogress_of(", "file_bytes(&app.session,h)"),
+        ] {
+            assert!(body_of(store, sig).contains(want), "{sig}");
+        }
+        let api = &all.iter().find(|(n, ..)| n == "api.rs").unwrap().2;
+        assert!(body_of(api, "asyncfnevents(").contains("store::file_bytes(&app.session,&h)"));
     }
 
     /// A player waiting on one piece: the file's selection changes only where the plan is applied

@@ -437,7 +437,7 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
   `fixtures/`; `npm run plugins` runs them. Build hostile definitions and answers in the test
   (`test/source-run.test.js`). `node scripts/plugin.mjs live …` asks a real site; never in CI or tests.
 * **Rust**: keep decisions in small pure functions (`host_allowed`, `origin_allowed`,
-  `parse_range`, and the cache's `plan`, `pick_evictions`, `file_ranges`, `resolve_dirs`,
+  `parse_range`, and the cache's `plan`, `pick_evictions`, `file_ranges`, `file_have`, `resolve_dirs`,
   `component_ok` in `cache.rs` / `paths.rs`, the library's `merge`, `parse_item`, `parse_file` in `library.rs`, `check_url`, `v4_public`, `v6_public`,
   `filter_headers`, `redirect` in `netguard.rs`, `accept` in `ssdp.rs`, `Tickets`, `stream_host_ok`, `peer_ok` in
   `tickets.rs`, `validate` in `plugins.rs`, `tracker_target` / `decide_trackers` in `netguard.rs`,
@@ -829,7 +829,10 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   live lease names keeps its slot until that lease ends.
 * Peer connections (0.8.0): `session_options` gives librqbit a 4 s connect timeout (`peer_opts`, its default 10 s; the
   handshake after it keeps 10 s; TCP only, no proxy) and 250 peers per torrent without a `peerLimit` (`PEERS_DEFAULT`,
-  librqbit's 128), for faster starts: a dead peer is given up sooner and more are tried at once. librqbit's limit counts
+  librqbit's 128), for faster starts: a dead peer is given up sooner and more are tried at once. Each peer is asked for at
+  most 32 chunks at once (`REQUEST_WINDOW`, 512 KiB; librqbit's default 128, 2 MiB): a player's next piece goes to the
+  next peer that asks and comes after the chunks already asked of it, so with 128 the piece a read waited on queued
+  behind up to 2 MiB at one peer's rate (measured below, "One piece holding a player"). librqbit's limit counts
   connecting and connected peers per running torrent, each one socket. And every torrent in librqbit's session, paused
   and restored ones too, holds one descriptor per (non-padding) file for its whole life (read in librqbit 9.1:
   `Session::add_torrent` calls `create_and_init` on every add, `storage/filesystem/fs.rs` `init` opens every file,
@@ -887,17 +890,34 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   times a torrent in 10 minutes; one `Stuck:` log line each, only once the deselect succeeded, numbers only. The page's
   loader says "waiting for one piece" once a read waited 12 s (the same `HOLD_MS`, `PIECE_WAIT` in `stages.js`) while
   data still arrives (`serving` `waited`, `bufferStep`). A piece being hash-checked at the moment of a kick has its
-  chunk bits cleared too and can be completed a second time, counting its bytes into the file's progress twice; the
-  bridge cannot see that window from outside librqbit. Unit-tested: the decision table (each threshold mutation-checked),
+  chunk bits cleared too and can be completed a second time; librqbit's per-file counter (`file_progress`) then counts
+  its bytes twice. It does so without any kick too: in a real swarm (0.8.0 before the fix, the default request window,
+  no kick that run) it ran one piece ahead of the bitfield, reached the file's length with the piece a player waited
+  on still missing, and the bridge took the file for complete, deselected it and paused the torrent: the read waited
+  for ever (the hand run's "hang after the kick" fits this or curl's own 80 s timeout, after which the 30 s read grace
+  paused the stream as designed; its log cannot tell which). Which librqbit path counts twice without a kick was not
+  found. So the bridge never reads that counter: a file's bytes are those of its pieces in the bitfield
+  (`cache::file_have`, `file_bytes`, `/events` `files` too), pinned by a scan. librqbit itself still skips a file
+  whose counter reached its length when it hands out queued pieces (`iter_queued_pieces`), so a piece missing that
+  way comes only when a stream asks for it: a `warm`/`keep` file could stay one piece short (never seen). Unit-tested: the decision table (each threshold mutation-checked),
   `first_queued` against librqbit's own order (its piece-order test rows, files by path, one piece ahead and two, a seek
   forward, an earlier file, a shared boundary piece, a season pack's first piece, 5,000 files; `AHEAD_MAX`
   mutation-checked), padding files never selected, the hole, which read and which file are watched, `Tracked`'s waits with
   two reads (the first never polled again), source scans that pin
   where the selection changes, that the glue asks these decisions, and that the kick is the tick's; against a real
   librqbit session (Linux in CI only) a `requeue` of a live torrent leaves its selection, progress and state as they
-  were. **Whether the reselect really moves a held piece to another peer was traced in librqbit's source only and never
-  run against a swarm**; so was the claim that its peers stay connected (an open stream keeps the torrent interested).
-  Never run: a real stuck piece, a real bridge with the page showing the words.
+  were. **Run against a real swarm (2026-12-24, Windows, a debug bridge with fresh folders, the CC-BY Sintel torrent
+  added as a bare magnet, its 129 MB file of 128 KiB pieces read with curl at 1 MB/s from a fresh cache, 40-60 peers at
+  1-3 MB/s):** the wait is mostly not one slow peer but librqbit's request window: the piece a read waits on is asked of
+  one peer after the 2 MiB already asked of it (`REQUEST_WINDOW` in `main.rs`). With librqbit's 128 the longest wait
+  of the read on one piece was 18, 25, 43 and 72 s and once for ever (the counter above; the 240 s is curl's timeout),
+  full reads 168-260 s, the mean piece time 10-11.5 s; with 32 (3 runs before the change, 5 after, kick on) 7-37 s,
+  every read whole in 134-170 s, mean piece time 6-7 s; with 16, 4-16 s (3 runs), much the same. The kick fired 6
+  times in all: the piece came 4 s after it twice and 8, 10, 36 and 53 s after it the other times, no read hung after
+  one and no counter ran ahead after one, so a kick neither clearly helps nor was seen to harm; it is kept unchanged,
+  with its 12 s / three-times-the-mean trigger (with 32 it fired after 18-28 s). Peers stayed connected through every
+  kick. Not measured: a torrent of 2 MiB pieces (the window cannot shorten one piece's own time at one peer), more than
+  one reader, seeks, the page. Never run: a real bridge with the page showing the words.
 * Library sync: run end to end by hand once, on Windows only (two Chrome profiles against one bridge:
   add, arrival in a fresh browser, removal, re-add). Not run by hand: a bridge restart with a page
   attached, two tabs of one browser, IndexedDB unavailable. The mirror is saved every 2 s and on a clean
