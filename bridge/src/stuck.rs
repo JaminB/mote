@@ -6,8 +6,8 @@
 //! it arrive. `decide` says when that is what happens; the store then deselects and reselects the
 //! file (`requeue`), which marks every missing piece of it queued again. librqbit's `inflight` is
 //! left as it is, so the priority loop of `acquire_piece` (which skips in-flight pieces) never hands
-//! the stuck piece out; only its file-order loop does, and only when it is the first queued piece
-//! there (`first_queued`). Pure: time, the bitfield and the torrent's counters are passed in.
+//! the stuck piece out; only its file-order loop does, so it is kicked only with at most
+//! `AHEAD_MAX` queued pieces ahead of it there (`first_queued`). Pure: time, the bitfield and the torrent's counters are passed in.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -43,7 +43,7 @@ pub struct Reading {
     pub selected: bool,
     /// (file, piece) a player's read waits on, the piece confirmed missing.
     pub hole: Option<(usize, u32)>,
-    /// The hole would be the first piece librqbit hands out once the file is reselected
+    /// The hole would be among the first pieces librqbit hands out once the file is reselected
     /// (`first_queued`): otherwise a kick only throws away the work of the file's other in-flight
     /// pieces and the stuck one stays where it is.
     pub first: bool,
@@ -165,6 +165,13 @@ fn piece_order(r: Range<u32>) -> impl Iterator<Item = u32> {
     first.chain(last).chain(mid).take(len)
 }
 
+/// Missing pieces of the hole's own file that may come before it in `piece_order`. The file's last
+/// piece comes second there, and a player reading from the start (a Matroska file whose tail the
+/// browser never reads) leaves it missing, so with none allowed a hole in the middle never counts as
+/// first. One queued piece ahead costs one peer's acquire: the first peer to ask takes it, the next
+/// takes the hole.
+pub const AHEAD_MAX: usize = 1;
+
 /// One file of the torrent, as `first_queued` reads it: its pieces and whether it is selected.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Span {
@@ -179,10 +186,10 @@ pub struct Span {
 /// and `update_only_files` leaves `inflight` as it is, so the stuck piece comes only from
 /// `iter_queued_pieces` (`chunk_tracker.rs`): files in that order, an unfinished file's queued
 /// pieces in `piece_order`. A queued piece is a selected one not had (and not in flight, but after
-/// the reselect every missing piece of `file` is queued, its in-flight ones too). So: no piece
-/// before it in this file's order missing, none missing and selected in a file earlier in the order,
-/// and the hole not inside another selected file's pieces (deselecting `file` would keep it
-/// selected, so it would not be queued again).
+/// the reselect every missing piece of `file` is queued, its in-flight ones too). So: at most
+/// `AHEAD_MAX` pieces before it in this file's order missing, none missing and selected in a file
+/// earlier in the order, and the hole not inside another selected file's pieces (deselecting `file`
+/// would keep it selected, so it would not be queued again).
 pub fn first_queued(have: &[u8], spans: &[Span], file: usize, hole: u32) -> bool {
     let selected = |p: u32| spans.iter().any(|s| s.selected && s.pieces.contains(&p));
     let shared = spans
@@ -201,12 +208,16 @@ pub fn first_queued(have: &[u8], spans: &[Span], file: usize, hole: u32) -> bool
             }
             continue;
         }
+        let mut ahead = 0;
         for p in piece_order(s.pieces.clone()) {
             if p == hole {
                 return true;
             }
             if !has(have, u64::from(p)) {
-                return false;
+                ahead += 1;
+                if ahead > AHEAD_MAX {
+                    return false;
+                }
             }
         }
         return false;
@@ -645,7 +656,13 @@ mod tests {
         let rows: Vec<(&str, Vec<u8>, usize, u32, bool)> = vec![
             ("the file's first piece", bits(&[]), 0, 0, true),
             ("the last, after the first", bits(&[0]), 0, 9, true),
-            ("the last, the first missing", bits(&[]), 0, 9, false),
+            (
+                "the last, the first missing: one ahead",
+                bits(&[]),
+                0,
+                9,
+                true,
+            ),
             (
                 "the play head, all before it here",
                 bits(&before5),
@@ -654,15 +671,29 @@ mod tests {
                 true,
             ),
             (
-                "after a seek, a piece before it missing",
-                bits(&[0, 9, 1, 2, 4]),
+                "the last missing, 1..4 had: one ahead",
+                bits(&[0, 1, 2, 3, 4]),
+                0,
+                5,
+                true,
+            ),
+            (
+                "the last and one more missing",
+                bits(&[0, 1, 2, 4]),
                 0,
                 5,
                 false,
             ),
             (
-                "the file's last piece missing",
-                bits(&[0, 1, 2, 3, 4]),
+                "after a seek, two before it missing",
+                bits(&[0, 9, 1, 2]),
+                0,
+                5,
+                false,
+            ),
+            (
+                "the first and the last missing",
+                bits(&[1, 2, 3, 4]),
                 0,
                 5,
                 false,

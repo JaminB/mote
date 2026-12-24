@@ -837,18 +837,20 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   peers are not told: they do not ask for those chunks again, so each such piece is fetched afresh by whichever peer the
   file-order loop next gives it to (`reserve_piece` takes it over). The priority loop skips in-flight pieces, so the stuck
   one comes only from that loop, which walks the files by path and each file's queued pieces first, last, then the rest in
-  order. So the bridge kicks only when the hole is the first piece that loop would hand out (`first_queued`: every piece
-  before it in that order on disk, no missing selected piece in a file walked earlier, and the hole not inside another
-  selected file's pieces, which the deselect would leave selected): after a seek forward into pieces not fetched, earlier
-  pieces would go first, and a kick would only throw away the other in-flight pieces' work. Such a hole waits, spending
+  order. So the bridge kicks only when the hole is at most the second piece that loop would hand out (`first_queued`: at
+  most one missing piece ahead of it in librqbit's order (`AHEAD_MAX`: the file's last piece comes second there, and a
+  player reading from the start leaves it missing; one piece ahead costs one peer's ask, the next peer takes the hole), no
+  missing selected piece in a file walked earlier, and the hole not inside another selected file's pieces, which the
+  deselect would leave selected): after a seek forward into pieces not fetched, earlier pieces would go first, and a kick
+  would only throw away the other in-flight pieces' work. Such a hole waits, spending
   no kick. At most twice a hole (a pause and its counters starting again do not give it more), a minute apart, and 4
   times a torrent in 10 minutes; one `Stuck:` log line each, only once the deselect succeeded, numbers only. The page's
   loader says "waiting for one piece" once a read waited 12 s (the same `HOLD_MS`, `PIECE_WAIT` in `stages.js`) while
   data still arrives (`serving` `waited`, `bufferStep`). A piece being hash-checked at the moment of a kick has its
   chunk bits cleared too and can be completed a second time, counting its bytes into the file's progress twice; the
   bridge cannot see that window from outside librqbit. Unit-tested: the decision table (each threshold mutation-checked),
-  `first_queued` against librqbit's own order (its piece-order test rows, files by path, a seek forward, an earlier file,
-  a shared boundary piece), the hole, which read is watched, `Tracked`'s `wait_at` with two reads, source scans that pin
+  `first_queued` against librqbit's own order (its piece-order test rows, files by path, one piece ahead and two, a seek
+  forward, an earlier file, a shared boundary piece; `AHEAD_MAX` mutation-checked), the hole, which read is watched, `Tracked`'s `wait_at` with two reads, source scans that pin
   where the selection changes, that the glue asks these decisions, and that the kick is the tick's; against a real
   librqbit session (Linux in CI only) a `requeue` of a live torrent leaves its selection, progress and state as they
   were. **Whether the reselect really moves a held piece to another peer was traced in librqbit's source only and never
