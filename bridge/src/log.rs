@@ -186,8 +186,9 @@ impl Sink {
 }
 
 static SINK: Mutex<Sink> = Mutex::new(Sink::new());
-/// Where the file is, once `start` opened it (the panic hook writes there itself).
-static PATH: OnceLock<PathBuf> = OnceLock::new();
+/// The file, once `start` opened it: the writer thread writes there, and the panic hook through
+/// the same `Out`, so its line counts toward the cap like any other.
+static OUT: OnceLock<Mutex<Out>> = OnceLock::new();
 /// Lines queued and not yet written.
 static PENDING: AtomicUsize = AtomicUsize::new(0);
 /// A write failed once: said on stderr, never again.
@@ -235,12 +236,17 @@ pub fn start(data: &Path) {
             return;
         }
     };
-    let _ = PATH.set(path.clone());
-    let (tx, rx) = mpsc::sync_channel::<String>(QUEUE);
     let len = file.metadata().map_or(0, |m| m.len());
+    if OUT
+        .set(Mutex::new(Out::new(path, Some(file), len)))
+        .is_err()
+    {
+        return; // started already
+    }
+    let (tx, rx) = mpsc::sync_channel::<String>(QUEUE);
     let spawned = std::thread::Builder::new()
         .name("mote-log".into())
-        .spawn(move || writer(rx, path, Some(file), len));
+        .spawn(move || writer(rx, OUT.get().expect("set above")));
     let mut s = sink();
     if spawned.is_err() {
         s.state = State::Off;
@@ -262,88 +268,143 @@ fn open(path: &Path) -> std::io::Result<std::fs::File> {
     o.open(path)
 }
 
-fn writer(
-    rx: mpsc::Receiver<String>,
+/// The open file and what the writer knows of it: its length (every line written, the panic line
+/// too), and a rotation that failed.
+struct Out {
     path: PathBuf,
-    mut file: Option<std::fs::File>,
-    mut len: u64,
-) {
-    // a rotation that failed and a file that could not be started afresh either: nothing is
-    // written until then (the cap holds), and the rotation is tried again once
-    let mut blocked: Option<std::time::Instant> = None;
-    let mut skipped: u64 = 0;
-    let reopen = |file: &mut Option<std::fs::File>, len: &mut u64| {
-        *file = open(&path).map_err(failed).ok();
-        *len = file
+    file: Option<std::fs::File>,
+    len: u64,
+    /// a rotation that failed and a file that could not be started afresh either: nothing is
+    /// written until then (the cap holds), and the rotation is tried again once
+    blocked: Option<std::time::Instant>,
+    skipped: u64,
+}
+
+impl Out {
+    fn new(path: PathBuf, file: Option<std::fs::File>, len: u64) -> Out {
+        Out {
+            path,
+            file,
+            len,
+            blocked: None,
+            skipped: 0,
+        }
+    }
+
+    fn reopen(&mut self) {
+        self.file = open(&self.path).map_err(failed).ok();
+        self.len = self
+            .file
             .as_ref()
             .and_then(|f| f.metadata().ok())
             .map_or(0, |m| m.len());
-    };
+    }
+
+    /// Writes one formatted line, moving the file aside first if it would pass the cap.
+    fn put(&mut self, l: &str) {
+        if self.blocked.is_some_and(|t| std::time::Instant::now() < t) {
+            self.skipped += 1;
+            return;
+        }
+        self.blocked = None;
+        if self.file.is_none() {
+            self.reopen();
+        }
+        // what goes before the line counts toward the cap too
+        let mut pre = String::new();
+        if self.skipped > 0 {
+            pre = format_line(
+                now_ms(),
+                Level::Warn,
+                &format!(
+                    "log: {} lines not written (the file could not be rotated or opened)",
+                    self.skipped
+                ),
+            );
+        }
+        if rotate_needed(self.len + (pre.len() + l.len()) as u64, CAP) && self.len > 0 {
+            self.file = None; // closed before the rename (Windows)
+            if let Err(e) = rotate(&self.path) {
+                // could not be moved aside (another program holds bridge.log or bridge.log.1):
+                // start it afresh in place, never past the cap and never by deleting it, and
+                // say so as its first line
+                if let Err(e) = truncate(&self.path) {
+                    failed(e);
+                    self.blocked = Some(std::time::Instant::now() + Duration::from_secs(WINDOW));
+                    self.skipped += 1;
+                    return;
+                }
+                let note = format_line(
+                    now_ms(),
+                    Level::Warn,
+                    &format!("log: could not rotate ({e}); emptied in place"),
+                );
+                pre = note + &pre;
+            }
+            self.reopen();
+        }
+        let Some(f) = &mut self.file else {
+            self.skipped += 1;
+            return;
+        };
+        let whole = pre + l;
+        match f.write_all(whole.as_bytes()) {
+            Ok(()) => {
+                self.len += whole.len() as u64;
+                self.skipped = 0;
+            }
+            Err(e) => {
+                failed(e);
+                self.file = None;
+                self.skipped += 1;
+            }
+        }
+    }
+}
+
+fn lock(out: &Mutex<Out>) -> std::sync::MutexGuard<'_, Out> {
+    out.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn writer(rx: mpsc::Receiver<String>, out: &Mutex<Out>) {
     while let Ok(first) = rx.recv() {
         let mut batch = vec![first];
         while let Ok(l) = rx.try_recv() {
             batch.push(l);
         }
         for l in &batch {
-            if blocked.is_some_and(|t| std::time::Instant::now() < t) {
-                skipped += 1;
-                continue;
-            }
-            blocked = None;
-            if file.is_none() {
-                reopen(&mut file, &mut len);
-            }
-            // what goes before the line counts toward the cap too
-            let mut pre = String::new();
-            if skipped > 0 {
-                pre = format_line(
-                    now_ms(),
-                    Level::Warn,
-                    &format!("log: {skipped} lines not written (the file could not be rotated or opened)"),
-                );
-            }
-            if rotate_needed(len + (pre.len() + l.len()) as u64, CAP) && len > 0 {
-                file = None; // closed before the rename (Windows)
-                if let Err(e) = rotate(&path) {
-                    // could not be moved aside (another program holds bridge.log or bridge.log.1):
-                    // start it afresh in place, never past the cap and never by deleting it, and
-                    // say so as its first line
-                    if let Err(e) = truncate(&path) {
-                        failed(e);
-                        blocked = Some(std::time::Instant::now() + Duration::from_secs(WINDOW));
-                        skipped += 1;
-                        continue;
-                    }
-                    let note = format_line(
-                        now_ms(),
-                        Level::Warn,
-                        &format!("log: could not rotate ({e}); emptied in place"),
-                    );
-                    pre = note + &pre;
-                }
-                reopen(&mut file, &mut len);
-            }
-            let Some(f) = &mut file else {
-                skipped += 1;
-                continue;
-            };
-            let whole = pre + l;
-            match f.write_all(whole.as_bytes()) {
-                Ok(()) => {
-                    len += whole.len() as u64;
-                    skipped = 0;
-                }
-                Err(e) => {
-                    failed(e);
-                    file = None;
-                    skipped += 1;
-                }
-            }
+            // one line at a time: the panic hook may need the file between two
+            lock(out).put(l);
         }
-        if let Some(f) = &mut file {
+        if let Some(f) = &mut lock(out).file {
             let _ = f.flush();
         }
         PENDING.fetch_sub(batch.len(), Ordering::SeqCst);
+    }
+}
+
+/// The panic line, through the writer's own `Out` (its length and the cap hold), synced to disk.
+/// Waits at most `wait` for the writer to let go of it; a panic in the writer thread itself, which
+/// holds it, writes nothing rather than wait for itself. Whether it was written.
+fn write_panic(out: &Mutex<Out>, line: &str, wait: Duration) -> bool {
+    let until = std::time::Instant::now() + wait;
+    loop {
+        let mut o = match out.try_lock() {
+            Ok(o) => o,
+            Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                if std::time::Instant::now() >= until {
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+                continue;
+            }
+        };
+        o.put(line);
+        if let Some(f) = &o.file {
+            let _ = f.sync_all();
+        }
+        return true;
     }
 }
 
@@ -764,7 +825,7 @@ impl Limiter {
 
 /// Waits (at most `wait`) for queued lines to reach the file: before the process ends.
 pub fn flush(wait: Duration) {
-    if PATH.get().is_none() {
+    if OUT.get().is_none() {
         return;
     }
     let until = std::time::Instant::now() + wait;
@@ -803,12 +864,10 @@ pub fn panic_hook() {
         let at = info.location().map(|l| (l.file(), l.line(), l.column()));
         let current = std::thread::current();
         let text = panic_text(message, at, current.name());
-        if let Some(path) = PATH.get() {
+        if let Some(out) = OUT.get() {
             flush(Duration::from_millis(300));
-            if let Ok(mut f) = open(path) {
-                let _ = f.write_all(format_line(now_ms(), Level::Panic, &redact(&text)).as_bytes());
-                let _ = f.sync_all();
-            }
+            let line = format_line(now_ms(), Level::Panic, &redact(&text));
+            write_panic(out, &line, Duration::from_millis(300));
         }
         before(info);
     }));
@@ -981,7 +1040,7 @@ mod tests {
         tx.send(line.clone()).unwrap();
         drop(tx);
         let f = open(&p).unwrap();
-        writer(rx, p.clone(), Some(f), CAP - 100);
+        writer(rx, &Mutex::new(Out::new(p.clone(), Some(f), CAP - 100)));
         assert_eq!(std::fs::read_to_string(&p).unwrap(), line.repeat(2));
         assert_eq!(std::fs::metadata(d.join(OLD)).unwrap().len(), CAP - 100);
         #[cfg(unix)]
@@ -990,6 +1049,41 @@ mod tests {
             let mode = std::fs::metadata(&p).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600);
         }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The panic line goes through the writer's `Out`: it moves a full file aside rather than pass
+    /// the cap, and the writer's length counts it, so the next line is placed by the true size.
+    #[test]
+    fn the_panic_line_counts_toward_the_cap() {
+        let d = std::env::temp_dir().join(format!("mote-log-panic-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join(FILE);
+        std::fs::write(&p, "y".repeat((CAP - 10) as usize)).unwrap();
+        let out = Mutex::new(Out::new(p.clone(), Some(open(&p).unwrap()), CAP - 10));
+        let panic = format_line(0, Level::Panic, "panic at src/x.rs:1:1: boom");
+        assert!(write_panic(&out, &panic, Duration::from_millis(50)));
+        assert_eq!(
+            std::fs::read_to_string(&p).unwrap(),
+            panic,
+            "moved aside first"
+        );
+        assert_eq!(std::fs::metadata(d.join(OLD)).unwrap().len(), CAP - 10);
+        assert_eq!(lock(&out).len, panic.len() as u64, "counted");
+        // then lines up to the cap, and never past it
+        let line = "x".repeat(999) + "\n";
+        for _ in 0..1100 {
+            lock(&out).put(&line);
+            let on_disk = std::fs::metadata(&p).unwrap().len();
+            assert_eq!(lock(&out).len, on_disk);
+            assert!(on_disk <= CAP);
+        }
+        // the writer holding the file (a panic in its own thread): nothing, and no hang
+        let held = lock(&out);
+        assert!(!write_panic(&out, &panic, Duration::from_millis(20)));
+        drop(held);
+        drop(out);
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -1299,7 +1393,7 @@ mod tests {
         }
         drop(tx);
         let f = open(&p).unwrap();
-        writer(rx, p.clone(), Some(f), CAP - 100);
+        writer(rx, &Mutex::new(Out::new(p.clone(), Some(f), CAP - 100)));
         let len = std::fs::metadata(&p).unwrap().len();
         drop(held);
         let _ = std::fs::remove_dir_all(&d);
@@ -1327,7 +1421,10 @@ mod tests {
         PENDING.fetch_add(1, Ordering::SeqCst);
         tx.send("newest line\n".to_string()).unwrap();
         drop(tx);
-        writer(rx, p.clone(), Some(open(&p).unwrap()), CAP - 10);
+        writer(
+            rx,
+            &Mutex::new(Out::new(p.clone(), Some(open(&p).unwrap()), CAP - 10)),
+        );
         drop(held);
         let now = std::fs::read_to_string(&p).unwrap();
         let older = std::fs::read(d.join(OLD)).unwrap();

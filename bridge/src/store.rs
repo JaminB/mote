@@ -918,15 +918,42 @@ fn remove_resume_files(cache: &Path, hx: &str) {
     }
 }
 
-/// Give a torrent that is not loaded its resume file back, whole or not at all.
+/// Give a torrent that is not loaded its resume file back, whole or not at all. Tried 3 times,
+/// 50 ms apart: on Windows the file librqbit just deleted with the handle can stay "delete
+/// pending" for a moment (its flusher still has it open), and a rename onto it fails meanwhile.
 fn put_resume(cache: &Path, hx: &str, data: &[u8]) -> std::io::Result<()> {
+    put_resume_by(
+        cache,
+        hx,
+        data,
+        std::time::Duration::from_millis(50),
+        |tmp, to, data| std::fs::write(tmp, data).and_then(|()| std::fs::rename(tmp, to)),
+    )
+}
+
+/// `put_resume`, the write given (a test makes it fail).
+fn put_resume_by(
+    cache: &Path,
+    hx: &str,
+    data: &[u8],
+    pause: std::time::Duration,
+    mut write: impl FnMut(&Path, &Path, &[u8]) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     let to = resume_path(cache, hx);
     let tmp = to.with_extension("bitv.new");
-    std::fs::write(&tmp, data)
-        .and_then(|()| std::fs::rename(&tmp, &to))
-        .inspect_err(|_| {
+    let mut last = Ok(());
+    for n in 0..3 {
+        if n > 0 {
+            std::thread::sleep(pause);
+        }
+        last = write(&tmp, &to, data).inspect_err(|_| {
             let _ = std::fs::remove_file(&tmp);
-        })
+        });
+        if last.is_ok() {
+            break;
+        }
+    }
+    last
 }
 
 /// The torrent's handle, adding it back from the stored info dict if it is not loaded.
@@ -3757,6 +3784,39 @@ mod tests {
         assert_eq!(std::fs::read(resume_path(&d, H)).unwrap(), [0xf0, 0x00]);
         let n = std::fs::read_dir(d.join(crate::SESSION_DIR)).unwrap();
         assert_eq!(n.count(), 1, "no temporary file left");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_resume_file_is_tried_three_times() {
+        let d = std::env::temp_dir().join(format!("mote-bitv3-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join(crate::SESSION_DIR)).unwrap();
+        let pause = std::time::Duration::from_millis(1);
+        let mut calls = 0;
+        let ok = put_resume_by(&d, H, &[0xe0], pause, |tmp, to, data| {
+            calls += 1;
+            std::fs::write(tmp, data)?;
+            if calls < 3 {
+                return Err(std::io::Error::other("delete pending"));
+            }
+            std::fs::rename(tmp, to)
+        });
+        assert!(ok.is_ok(), "the third try");
+        assert_eq!(calls, 3);
+        assert_eq!(std::fs::read(resume_path(&d, H)).unwrap(), [0xe0]);
+        let mut calls = 0;
+        let failed = put_resume_by(&d, "ab", &[1], pause, |tmp, _, data| {
+            calls += 1;
+            std::fs::write(tmp, data)?;
+            Err(std::io::Error::other("delete pending"))
+        });
+        assert!(failed.is_err());
+        assert_eq!(calls, 3, "no more than 3");
+        let n = std::fs::read_dir(d.join(crate::SESSION_DIR))
+            .unwrap()
+            .count();
+        assert_eq!(n, 1, "no temporary file left");
         let _ = std::fs::remove_dir_all(&d);
     }
 
