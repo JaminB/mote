@@ -165,7 +165,7 @@ pub fn restored_fallback(handle: &[String], stored: &[String]) -> bool {
 
 /// Why a loaded handle should be loaded again with this run's trackers. librqbit 9.1 cannot change a
 /// loaded torrent's trackers, and loading again means deleting the handle, which deletes its piece
-/// bitfield (`.bitv`): the next load checks every piece on disk again. So only for a real reason.
+/// bitfield (`.bitv`): the bridge puts it back (`store::load_again`), and a sample is checked. Still only for a real reason.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reload {
     /// Nothing to gain: what it has is what this run would give, or differs only by trackers that

@@ -605,6 +605,49 @@ async fn remove_from_session(app: &App, id: Id20, delete_files: bool) {
     }
 }
 
+/// The pieces librqbit has verified of a loaded torrent, as its resume file (`<hash>.bitv`) holds
+/// them. `None` while it is still checking, or after an error: then only a full check will do.
+fn resume_data(session: &Arc<librqbit::Session>, id: Id20) -> Option<Vec<u8>> {
+    librqbit::Api::new(session.clone(), None)
+        .api_dump_haves(TorrentIdOrHash::Hash(id))
+        .ok()
+        .map(|(have, _)| have.as_raw_slice().to_vec())
+}
+
+fn resume_path(cache: &Path, hx: &str) -> PathBuf {
+    cache.join(crate::SESSION_DIR).join(format!("{hx}.bitv"))
+}
+
+/// Give a torrent that is not loaded its resume file back, whole or not at all.
+fn put_resume(cache: &Path, hx: &str, data: &[u8]) -> std::io::Result<()> {
+    let to = resume_path(cache, hx);
+    let tmp = to.with_extension("bitv.new");
+    std::fs::write(&tmp, data)
+        .and_then(|()| std::fs::rename(&tmp, &to))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })
+}
+
+/// Load a torrent again that was just taken out of the session with its data left in place.
+/// Taking it out deletes librqbit's resume file, and without one every byte is hashed again
+/// (tens of GB, when the trackers of many torrents changed). `resume` is
+/// what `resume_data` gave before; librqbit still checks a sample of it.
+async fn load_again(app: &App, hx: &str, resume: Option<Vec<u8>>) -> Result<Handle, Fail> {
+    let cache = &app.store.dirs.cache;
+    let put = match &resume {
+        Some(d) => put_resume(cache, hx, d)
+            .inspect_err(|e| eprintln!("cache: resume data of {hx}: {e}"))
+            .is_ok(),
+        None => false,
+    };
+    let r = ensure_loaded(app, hx, true, vec![]).await;
+    if put && r.is_err() {
+        let _ = std::fs::remove_file(resume_path(cache, hx));
+    }
+    r
+}
+
 /// The torrent's handle, adding it back from the stored info dict if it is not loaded.
 /// librqbit re-checks whatever is on disk before it serves or fetches anything.
 pub async fn ensure_loaded(
@@ -1045,7 +1088,7 @@ fn reload_of(app: &App, hx: &str, h: &Handle, stored: &[String]) -> crate::track
 }
 
 /// At most this many handles are loaded again for their trackers in one upkeep pass: each one
-/// checks every piece on disk again (librqbit 9.1 deletes the piece bitfield with the handle).
+/// takes it out of the session and checks a sample of its pieces (`load_again`).
 const RELOADS_PER_PASS: usize = 4;
 /// A pass that left handles to load again comes back for them after this long.
 const RELOAD_AGAIN: std::time::Duration = std::time::Duration::from_secs(120);
@@ -2227,7 +2270,7 @@ fn handle_trackers(h: &Handle) -> Vec<String> {
 /// After a later check: a torrent loaded with trackers this run refused, or lacking a usable one
 /// (loaded while the network was down), is loaded again with the right ones, if it is paused and
 /// nobody reads it (`trackers::reload_need`); at most `RELOADS_PER_PASS` at a time, since each one
-/// checks its data again. A running one keeps its list until it is next paused. Whether some were
+/// checks some of its data. A running one keeps its list until it is next paused. Whether some were
 /// left for a later pass.
 async fn refresh_trackers(app: &App) -> bool {
     let _g = app.store.ops.lock().await;
@@ -2254,11 +2297,16 @@ async fn refresh_trackers(app: &App) -> bool {
         let (h, e) = &handles[i];
         let id = h.info_hash();
         let hx = hex(id);
-        println!(
-            "Trackers: loading {hx} again with this run's trackers (its data is checked again)"
-        );
+        println!("Trackers: loading {hx} again with this run's trackers");
         if !wants_data(e) {
-            remove_from_session(app, id, false).await; // loaded again when next asked for
+            // loaded again when next asked for; its verified pieces wait for it on disk
+            let resume = resume_data(&app.session, id);
+            remove_from_session(app, id, false).await;
+            if let Some(d) = resume {
+                if let Err(err) = put_resume(&app.store.dirs.cache, &hx, &d) {
+                    eprintln!("cache: resume data of {hx}: {err}");
+                }
+            }
         } else if let Err(err) = reload_handle(app, id).await {
             eprintln!("cache: reloading {hx}: {err:?}");
         }
@@ -2268,11 +2316,13 @@ async fn refresh_trackers(app: &App) -> bool {
 
 /// Loads a torrent again with this run's trackers, its data where it is: the one place a handle
 /// is deleted and added back for its trackers (an upkeep pass, `reload_refused`, `restart_errored`).
-/// librqbit 9.1 deletes the piece bitfield with the handle, so the load checks every piece again.
+/// librqbit 9.1 deletes the piece bitfield with the handle; it is taken before (`resume_data`) and
+/// put back before the load (`load_again`), so only a torrent still checking is hashed in full.
 /// The caller holds `ops`.
 async fn reload_handle(app: &App, id: Id20) -> Result<Handle, Fail> {
+    let resume = resume_data(&app.session, id);
     remove_from_session(app, id, false).await;
-    ensure_loaded(app, &hex(id), true, vec![]).await
+    load_again(app, &hex(id), resume).await
 }
 
 /// Before a paused handle starts (a play, a lease, warm or keep): one holding a tracker this run
@@ -2355,6 +2405,7 @@ pub async fn reconcile(app: &App) -> Recheck {
     let handles: Vec<Handle> = app
         .session
         .with_torrents(|it| it.map(|(_, h)| h.clone()).collect());
+    let mut resume: HashMap<String, Vec<u8>> = HashMap::new();
     for h in handles {
         let id = h.info_hash();
         let hx = hex(id);
@@ -2365,7 +2416,7 @@ pub async fn reconcile(app: &App) -> Recheck {
         }
         if let Some(e) = app.store.entry(&hx) {
             // librqbit restored this torrent with the trackers it was given last time. Loading
-            // it again deletes its piece bitfield, so every piece is checked again: done here
+            // it again deletes its piece bitfield, which `load_again` puts back: done here
             // only for one that runs with a tracker this run refused. A paused one with a
             // refused tracker is loaded again before it next starts (`reload_refused`); one that
             // lacks a usable tracker, by `tracker_upkeep` (a few at a time) or when next paused.
@@ -2375,6 +2426,9 @@ pub async fn reconcile(app: &App) -> Recheck {
                 println!(
                     "Trackers: {hx} runs with a tracker refused in this run; loading it again"
                 );
+                if let Some(d) = resume_data(&app.session, id) {
+                    resume.insert(hx.clone(), d);
+                }
                 let _ = app.session.delete(TorrentIdOrHash::Hash(id), false).await;
                 continue;
             }
@@ -2442,7 +2496,8 @@ pub async fn reconcile(app: &App) -> Recheck {
             app.store.mark_dirty();
         }
         if wants_data(&e) {
-            if let Err(err) = ensure_loaded(app, &hx, true, vec![]).await {
+            let resume = resume.remove(&hx);
+            if let Err(err) = load_again(app, &hx, resume).await {
                 eprintln!("cache: reloading {hx}: {err:?}");
             }
         }
@@ -2828,5 +2883,88 @@ mod tests {
             ..held
         };
         assert!(peek_refusal(&done, Some("stopped")).is_none());
+    }
+
+    #[test]
+    fn a_resume_file_is_put_back_whole() {
+        let d = std::env::temp_dir().join(format!("mote-bitv-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        assert!(put_resume(&d, H, &[1]).is_err(), "no session directory");
+        std::fs::create_dir_all(d.join(crate::SESSION_DIR)).unwrap();
+        put_resume(&d, H, &[0xff, 0x80]).unwrap();
+        put_resume(&d, H, &[0xf0, 0x00]).unwrap();
+        assert_eq!(std::fs::read(resume_path(&d, H)).unwrap(), [0xf0, 0x00]);
+        let n = std::fs::read_dir(d.join(crate::SESSION_DIR)).unwrap();
+        assert_eq!(n.count(), 1, "no temporary file left");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Against a real librqbit session, without DHT, peers or trackers. Not on Windows: a session
+    /// opens a UDP socket, and the firewall there asks the user about every new test program.
+    #[cfg(not(windows))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_torrent_loaded_again_keeps_its_verified_pieces() {
+        use aws_lc_rs::digest::{digest, SHA1_FOR_LEGACY_USE_ONLY};
+        use librqbit::{Session, SessionOptions, SessionPersistenceConfig};
+        const PIECE: usize = 16384;
+        let d = std::env::temp_dir().join(format!("mote-again-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let out = d.join("data");
+        std::fs::create_dir_all(&out).unwrap();
+        let data: Vec<u8> = (0..PIECE * 4).map(|i| (i / PIECE) as u8 + 1).collect();
+        std::fs::write(out.join("a"), &data).unwrap();
+        let mut info = format!(
+            "d6:lengthi{}e4:name1:a12:piece lengthi{PIECE}e6:pieces80:",
+            data.len()
+        )
+        .into_bytes();
+        for p in data.chunks(PIECE) {
+            info.extend(digest(&SHA1_FOR_LEGACY_USE_ONLY, p).as_ref());
+        }
+        info.push(b'e');
+        let session = Session::new_with_opts(
+            d.clone(),
+            SessionOptions {
+                dht: None,
+                disable_local_service_discovery: true,
+                persistence: Some(SessionPersistenceConfig::Json {
+                    folder: Some(d.join(crate::SESSION_DIR)),
+                }),
+                fastresume: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let load = || async {
+            let opts = AddTorrentOptions {
+                paused: true,
+                only_files: Some(vec![]),
+                overwrite: true,
+                output_folder: Some(out.to_str().unwrap().into()),
+                ..Default::default()
+            };
+            let add = AddTorrent::TorrentFileBytes(torrent_bytes(&info, &[]).into());
+            let h = session.add_torrent(add, Some(opts)).await.unwrap();
+            let h = h.into_handle().unwrap();
+            h.wait_until_initialized().await.unwrap();
+            h.info_hash()
+        };
+        let id = load().await;
+        assert_eq!(resume_data(&session, id), Some(vec![0xf0]), "hashed: all 4");
+
+        let hash = TorrentIdOrHash::Hash(id);
+        session.delete(hash, false).await.unwrap();
+        assert!(!resume_path(&d, &hex(id)).exists(), "why it is put back");
+        assert_eq!(resume_data(&session, id), None, "not loaded");
+        // One piece fewer than there is, to tell a resume from a full check.
+        put_resume(&d, &hex(id), &[0xe0]).unwrap();
+        load().await;
+        assert_eq!(resume_data(&session, id), Some(vec![0xe0]), "resumed");
+
+        session.delete(hash, false).await.unwrap();
+        load().await;
+        assert_eq!(resume_data(&session, id), Some(vec![0xf0]), "hashed again");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
