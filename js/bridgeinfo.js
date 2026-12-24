@@ -80,7 +80,7 @@ const rateWords = n => `${+(n / MB).toFixed(2)} MB/s`
 const GROUPS = [
   { id: 'storage', label: 'storage', fields: ['cacheLimit'] },
   { id: 'speed', label: 'speed', fields: ['downLimit', 'upLimit'] },
-  { id: 'network', label: 'network', fields: ['dht', 'localDiscovery', 'upload', 'peerLimit', 'lan'] },
+  { id: 'network', label: 'network', fields: ['dht', 'trackerList', 'localDiscovery', 'upload', 'peerLimit', 'lan'] },
   { id: 'plugins', label: 'plugins', fields: ['fetch', 'discover'] },
   { id: 'startup', label: 'startup', fields: ['autostart'] }
 ]
@@ -89,6 +89,7 @@ const FIELDS = {
   downLimit: { label: 'download', kind: 'rate', unit: 'MB/s', empty: 'no limit', help: '' },
   upLimit: { label: 'upload', kind: 'rate', unit: 'MB/s', empty: 'no limit', help: 'Peers send faster to those who send back.' },
   dht: { label: 'dht', kind: 'toggle', help: 'Finds peers without trackers. Most torrents need it.' },
+  trackerList: { label: 'public tracker list', kind: 'toggle', help: 'Once a day the bridge fetches a list of public trackers from raw.githubusercontent.com (GitHub), which sees this computer’s address, so torrents find more peers. The trackers on it, chosen by the list’s maintainers, then get this computer’s address and the info-hashes of torrents that are not private, as any tracker does. Never for private torrents. Off: only the trackers built into the bridge.' },
   localDiscovery: { label: 'local peer discovery', kind: 'toggle', help: 'Announces your torrents on this network, so nearby peers can find them.' },
   upload: { label: 'send to peers', kind: 'toggle', help: 'While a torrent is fetching, never after it is done. Off: fetch only; some peers then send slower.' },
   peerLimit: { label: 'peers per torrent', kind: 'count', unit: '', empty: 'default (250)', help: 'More finds sources faster; each peer is one connection.' },
@@ -125,10 +126,26 @@ export function settingsModel (info) {
         restart: atStart.has(key),
         pending: pending.has(key),
         locked: locked.has(key),
-        note: locked.has(key) ? LOCKED[key] : pending.has(key) ? 'applies when the bridge restarts' : atStart.has(key) ? 'applies at restart' : ''
+        note: locked.has(key) ? LOCKED[key] : pending.has(key) ? 'applies when the bridge restarts' : atStart.has(key) ? 'applies at restart' : key === 'trackerList' ? trackerListNote(info) : ''
       }
     })
   })).filter(g => g.fields.length)
+}
+
+/**
+ * How the maintained tracker list stands (GET /bridge `trackerList`, 0.8.0: numbers only), in words; '' when
+ * the bridge does not say (an older bridge, or a temporary run). `onList` is how many fetched trackers are on the
+ * bridge's public list now, not how many torrents use; `age` counts from the last good answer (200 or 304).
+ */
+export function trackerListNote (info) {
+  const t = info?.trackerList
+  if (!t || typeof t !== 'object') return ''
+  if (!t.on) return 'off'
+  if (!Number.isInteger(t.age) || t.age < 0) return 'not checked yet'
+  const when = t.age < 60 ? 'just now' : `${fmtUptime(t.age).replace(/ \d+ (h|min)$/, '')} ago`
+  const n = Number.isInteger(t.onList) && t.onList > 0 ? t.onList : 0
+  const per = Number.isInteger(t.perTorrent) && t.perTorrent > 0 ? t.perTorrent : 8
+  return `checked ${when} · ${n ? `${n} on the list, up to ${per} a torrent` : 'none on the list yet (each waits 20 h)'}`
 }
 
 // A saved value as the text box shows it ('' = the default / no limit).

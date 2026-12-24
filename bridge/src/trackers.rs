@@ -161,22 +161,14 @@ const _: () = assert!(FALLBACK.len() + PUBLIC_MORE.len() <= crate::netguard::MAX
 /// Public-list trackers a load gives one torrent beside its own (`with_fallback`): the first
 /// usable ones, in the list's order.
 pub const PUBLIC_PER_TORRENT: usize = 12;
+/// Of those, at most this many from the fetched list (`tracklist.rs`, 0.8.0): the rest of a
+/// torrent's public places stay with the built-in list while enough of it is usable.
+pub const FETCHED_PER_TORRENT: usize = 8;
+const _: () = assert!(FETCHED_PER_TORRENT < PUBLIC_PER_TORRENT);
 
-/// The public trackers a load may give a torrent that is not private, beside its own: the one
-/// place that says which (`FALLBACK`, then `PUBLIC_MORE`). Every plan, view and check of the
-/// public list asks this, and is handed what it answers.
-pub fn public_list() -> Vec<String> {
-    FALLBACK
-        .iter()
-        .chain(&PUBLIC_MORE)
-        .map(|s| s.to_string())
-        .collect()
-}
-
-/// Every URL ever on the public list (`FALLBACK`, `FALLBACK_SKIPPED`, `PUBLIC_MORE`) as parsed
-/// URLs, made once: `/state` asks per torrent. What a handle holds of these is never stored as a
-/// torrent's own (`own_trackers`), so it never reaches a magnet or a shared list.
-static PUBLIC_EVER: std::sync::LazyLock<HashSet<String>> = std::sync::LazyLock::new(|| {
+/// Every URL ever on the built-in public list (`FALLBACK`, `FALLBACK_SKIPPED`, `PUBLIC_MORE`) as
+/// parsed URLs, made once.
+static BUILT_IN: std::sync::LazyLock<HashSet<String>> = std::sync::LazyLock::new(|| {
     FALLBACK
         .iter()
         .chain(&FALLBACK_SKIPPED)
@@ -185,9 +177,110 @@ static PUBLIC_EVER: std::sync::LazyLock<HashSet<String>> = std::sync::LazyLock::
         .collect()
 });
 
-/// Is this one of the public-list trackers, of this run or an earlier one (compared as parsed URLs)?
+/// Is this one of the built-in public trackers (compared as parsed URLs)? Every other public-list
+/// tracker came from the fetched list.
+fn built_in(t: &str) -> bool {
+    BUILT_IN.contains(&norm(t))
+}
+
+/// The public list in effect, and every URL known as public (0.8.0): the built-in list, then the
+/// fetched list's entries in use (`tracklist.rs`), and every URL the fetched list ever held, as
+/// parsed URLs. Process-wide (`current`), set only by `tracklist.rs` (`set_public`, a scan).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Public {
+    list: Vec<String>,
+    ever: HashSet<String>,
+}
+
+impl Public {
+    /// The built-in list alone (no fetched list, or the setting off).
+    pub fn built_in() -> Public {
+        Public::with_fetched(&[], &[])
+    }
+
+    /// The built-in list, then the `fetched` entries in use that it does not hold already, at most
+    /// `MAX_TRACKERS` in all (the public list is checked as one list, the cap of one decision);
+    /// known as public: the built-in ones, `ever` (every URL the fetched list held) and the list.
+    pub fn with_fetched(fetched: &[String], ever: &[String]) -> Public {
+        let mut list: Vec<String> = FALLBACK
+            .iter()
+            .chain(&PUBLIC_MORE)
+            .map(|s| s.to_string())
+            .collect();
+        let mut has: HashSet<String> = list.iter().map(|t| norm(t)).collect();
+        for t in fetched {
+            if list.len() >= crate::netguard::MAX_TRACKERS {
+                break;
+            }
+            if has.insert(norm(t)) {
+                list.push(t.clone());
+            }
+        }
+        let mut known = BUILT_IN.clone();
+        known.extend(ever.iter().chain(&list).map(|t| norm(t)));
+        Public { list, ever: known }
+    }
+
+    pub fn list(&self) -> &[String] {
+        &self.list
+    }
+
+    /// Is `t` a public-list tracker, of this list or an earlier one (compared as parsed URLs)?
+    pub fn knows(&self, t: &str) -> bool {
+        self.ever.contains(&norm(t))
+    }
+}
+
+static CURRENT: std::sync::LazyLock<std::sync::RwLock<Arc<Public>>> =
+    std::sync::LazyLock::new(|| std::sync::RwLock::new(Arc::new(Public::built_in())));
+
+#[cfg(test)]
+thread_local! {
+    /// A test's own public list (`with_public`), for this thread only: tests never call
+    /// `set_public`, which would change the list under every other test.
+    static TEST_PUBLIC: std::cell::RefCell<Option<Arc<Public>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The public list in effect. Never held across an await, nor while `Seen` is locked.
+fn current() -> Arc<Public> {
+    #[cfg(test)]
+    if let Some(p) = TEST_PUBLIC.with(|c| c.borrow().clone()) {
+        return p;
+    }
+    CURRENT.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// The public list from now on. Called only by `tracklist.rs` (a scan says so): the file holding
+/// every URL in `p` is saved first, so no URL is given to librqbit before it is known as public.
+pub fn set_public(p: Public) {
+    *CURRENT.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(p);
+}
+
+/// Run `f` with `p` as this thread's public list (tests only).
+#[cfg(test)]
+pub fn with_public<R>(p: Public, f: impl FnOnce() -> R) -> R {
+    struct Reset(Option<Arc<Public>>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_PUBLIC.with(|c| *c.borrow_mut() = self.0.take());
+        }
+    }
+    let _r = Reset(TEST_PUBLIC.with(|c| c.borrow_mut().replace(Arc::new(p))));
+    f()
+}
+
+/// The public trackers a load may give a torrent that is not private, beside its own: the one
+/// place that says which (`FALLBACK`, then `PUBLIC_MORE`, then the fetched list's entries in use).
+/// Every plan, view and check of the public list asks this, and is handed what it answers.
+pub fn public_list() -> Vec<String> {
+    current().list.clone()
+}
+
+/// Is this one of the public-list trackers, of this run or an earlier one (compared as parsed
+/// URLs): built in, or ever on the fetched list (`Public::knows`)? What a handle holds of these is
+/// never stored as a torrent's own (`own_trackers`), so it never reaches a magnet or a shared list.
 pub fn is_fallback(t: &str) -> bool {
-    PUBLIC_EVER.contains(&norm(t))
+    current().knows(t)
 }
 
 /// A tracker URL in the form librqbit reports it (a parsed URL), or as given if it does not parse.
@@ -431,17 +524,24 @@ pub fn action(need: Reload, run: crate::store::Run, other_readers: bool, at: At)
 
 /// What librqbit is given in this run for a torrent that is not private: its own usable trackers,
 /// then up to `PUBLIC_PER_TORRENT` usable public-list ones it does not already have (compared as
-/// parsed URLs), in the list's order (0.8.0: before, the public ones only when it had none of its
-/// own); and whether it has only public ones (`fallback`).
+/// parsed URLs), in the list's order, at most `FETCHED_PER_TORRENT` of them not built in (0.8.0:
+/// before, the public ones only when it had none of its own); and whether it has only public ones
+/// (`fallback`).
 pub fn with_fallback(own_usable: Vec<String>, public_usable: Vec<String>) -> (Vec<String>, bool) {
     let own = own_usable.len();
     let mut has: HashSet<String> = own_usable.iter().map(|t| norm(t)).collect();
     let mut out = own_usable;
+    let mut fetched = 0;
     for t in public_usable {
         if out.len() - own >= PUBLIC_PER_TORRENT {
             break;
         }
+        let from_list = !built_in(&t);
+        if from_list && fetched >= FETCHED_PER_TORRENT {
+            continue;
+        }
         if has.insert(norm(&t)) {
+            fetched += usize::from(from_list);
             out.push(t);
         }
     }
@@ -983,7 +1083,7 @@ mod tests {
             "",
         ];
         assert_eq!(
-            PUBLIC_EVER.len(),
+            BUILT_IN.len(),
             FALLBACK.len() + FALLBACK_SKIPPED.len() + PUBLIC_MORE.len()
         );
         for t in FALLBACK
@@ -1401,13 +1501,17 @@ mod tests {
         // and one listed twice in the public list under two spellings, once
         let twice = st(&[FALLBACK[1], "UDP://open.tracker.cl:1337/announce"]);
         assert_eq!(with_fallback(vec![], twice.clone()).0, twice[..1]);
-        // 20 public: the first 12
-        assert_eq!(with_fallback(vec![], public(20)).0, public(20)[..12]);
-        // own 32 plus public 20: 44, every own one kept
-        let (g, only) = with_fallback(own(32), public(20));
+        // the 13 built-in ones: the first 12
+        let built = public_list();
+        assert!(built.len() > PUBLIC_PER_TORRENT);
+        assert_eq!(with_fallback(vec![], built.clone()).0, built[..12]);
+        // 20 that are not built in (a fetched list): the first 8 (`FETCHED_PER_TORRENT`)
+        assert_eq!(with_fallback(vec![], public(20)).0, public(20)[..8]);
+        // own 32 plus the public list: 44, every own one kept
+        let (g, only) = with_fallback(own(32), built.clone());
         assert_eq!(g.len(), 32 + PUBLIC_PER_TORRENT);
         assert_eq!(g[..32], own(32));
-        assert_eq!(g[32..], public(20)[..12]);
+        assert_eq!(g[32..], built[..12]);
         assert!(!only);
     }
 
@@ -2587,5 +2691,188 @@ mod tests {
         let m = merge(&stored, &many);
         assert_eq!(m.len(), crate::netguard::MAX_TRACKERS);
         assert_eq!(m[..2], stored);
+    }
+
+    // ---- The fetched list (`tracklist.rs`, 0.8.0) ----
+
+    fn fetched(n: usize) -> Vec<String> {
+        (0..n)
+            .map(|i| format!("udp://f{i}.example.org:6969/announce"))
+            .collect()
+    }
+
+    /// A public list of the built-in entries and `n` fetched ones, as `tracklist` composes it.
+    fn with_list(n: usize) -> Public {
+        Public::with_fetched(&fetched(n), &fetched(n))
+    }
+
+    /// 3.8: at most 12 public trackers per torrent, at most 8 of them from the fetched list, in the
+    /// list's order (built in first).
+    #[test]
+    fn at_most_8_of_a_torrents_12_public_trackers_are_fetched() {
+        let mine = st(&["udp://tracker.example.org:1337/announce"]);
+        let built: Vec<String> = Public::built_in().list().to_vec();
+        let p = with_list(20);
+        assert_eq!(p.list()[..built.len()], built[..]);
+        // every built-in one usable: the first 12 of them, no fetched one
+        let (g, _) = with_fallback(mine.clone(), p.list().to_vec());
+        assert_eq!(g[1..], built[..PUBLIC_PER_TORRENT]);
+        // 3 built-in usable: those, then 8 fetched, not 9
+        let usable: Vec<String> = built[..3].iter().cloned().chain(fetched(20)).collect();
+        let (g, _) = with_fallback(mine.clone(), usable);
+        assert_eq!(g.len(), 1 + 3 + FETCHED_PER_TORRENT);
+        assert_eq!(g[4..], fetched(FETCHED_PER_TORRENT)[..]);
+        // 5 built-in usable: 5 + 7 fetched fill the 12
+        let usable: Vec<String> = built[..5].iter().cloned().chain(fetched(20)).collect();
+        let (g, _) = with_fallback(vec![], usable);
+        assert_eq!(g.len(), PUBLIC_PER_TORRENT);
+        assert_eq!(g.iter().filter(|t| !built_in(t)).count(), 7);
+        // none built in: 8 fetched only, and the torrent holds only public ones
+        let (g, only) = with_fallback(vec![], fetched(20));
+        assert_eq!(g, fetched(FETCHED_PER_TORRENT));
+        assert!(only);
+        // built-in ones after the fetched ones in the list still get their places
+        let usable: Vec<String> = fetched(10).into_iter().chain(built[..2].to_vec()).collect();
+        let (g, _) = with_fallback(vec![], usable);
+        assert_eq!(g.len(), FETCHED_PER_TORRENT + 2);
+        // a fetched one the torrent holds as its own is its own, not counted
+        let own = st(&["udp://f0.example.org:6969/announce"]);
+        let (g, _) = with_fallback(own, fetched(20));
+        assert_eq!(g.len(), 1 + FETCHED_PER_TORRENT);
+        assert_eq!(g[1..], fetched(9)[1..]);
+    }
+
+    #[test]
+    fn the_composed_list_is_capped_and_knows_every_url_it_held() {
+        let built = Public::built_in();
+        assert_eq!(
+            built.list(),
+            public_list(),
+            "tests run with the built-in list"
+        );
+        let p = with_list(40);
+        assert_eq!(p.list().len(), crate::netguard::MAX_TRACKERS);
+        assert!(
+            p.knows("udp://f39.example.org:6969/announce"),
+            "ever, not listed"
+        );
+        assert!(
+            p.knows("UDP://f0.example.org:6969/announce"),
+            "as parsed URLs"
+        );
+        assert!(p.knows(FALLBACK_SKIPPED[0]) && p.knows(PUBLIC_MORE[0]));
+        assert!(!p.knows("udp://tracker.example.org:1337/announce"));
+        assert!(!built.knows("udp://f0.example.org:6969/announce"));
+        // `is_fallback` asks the list in effect
+        let f = "udp://f3.example.org:6969/announce";
+        assert!(!is_fallback(f));
+        with_public(with_list(5), || {
+            assert!(is_fallback(f));
+            assert_eq!(public_list().len(), built.list().len() + 5);
+        });
+        assert!(!is_fallback(f), "a test's list ends with it");
+    }
+
+    /// A private torrent with a fetched list in effect still gets its own trackers only, by every
+    /// path (`Seen::session`, `plan`, `ask_first`).
+    #[test]
+    fn a_private_torrent_gets_no_fetched_tracker() {
+        let a = "udp://tracker.example.org:1337/announce";
+        let p = with_list(20);
+        let all: Vec<&str> = p.list().iter().map(String::as_str).collect();
+        let s = seen_with(&[&[a][..], &all].concat(), &[], &[]);
+        let now = Instant::now();
+        let (given, fallback) = s.session(&st(&[a]), true, p.list());
+        assert_eq!((given, fallback), (st(&[a]), false));
+        assert_eq!(s.plan(&st(&[a]), true, p.list(), now).given, st(&[a]));
+        assert!(s.session(&[], true, p.list()).0.is_empty());
+        let fresh = Seen::default();
+        assert!(fresh
+            .plan(&st(&[a]), true, p.list(), now)
+            .ask
+            .iter()
+            .all(|t| t == a));
+        assert_eq!(
+            fresh.ask_first(&[], true, p.list(), now),
+            Vec::<String>::new()
+        );
+        assert!(!fresh.must_wait_for_public(&[], true, p.list()));
+        // the same torrent not private gets fetched ones beside the built-in ones
+        let given = s.session(&st(&[a]), false, p.list()).0;
+        assert_eq!(given.len(), 1 + PUBLIC_PER_TORRENT);
+        // a view of a private handle compares only its own
+        with_public(p.clone(), || {
+            let v = view(&s, &st(&[a]), true, p.list(), Some(&st(&[a])), true, now);
+            assert_eq!(v.held.map(Held::need), Some(Reload::Keep));
+        });
+    }
+
+    /// A fetched tracker a handle holds is known as public: never taken for its own (may it still
+    /// work, an index rebuilt, `/state`), as long as the file remembers it, also after it left the
+    /// list or the setting was turned off.
+    #[test]
+    fn a_fetched_tracker_is_never_a_torrents_own() {
+        let a = "udp://tracker.example.org:1337/announce";
+        let f0 = "udp://f0.example.org:6969/announce";
+        let handle = st(&[a, f0]);
+        with_public(with_list(3), || {
+            assert!(is_fallback(f0));
+            assert!(public_in_use(&handle, &st(&[a])));
+            assert!(!fallback_in_use(&handle, &st(&[a])));
+            assert!(fallback_in_use(&st(&[f0]), &[]));
+        });
+        // the setting off: the list is the built-in one, f0 still known
+        let off = Public::with_fetched(&[], &fetched(3));
+        with_public(off.clone(), || {
+            assert_eq!(public_list(), Public::built_in().list());
+            assert!(is_fallback(f0));
+            assert!(public_in_use(&handle, &st(&[a])));
+        });
+        assert!(!is_fallback(f0), "unknown without the file");
+    }
+
+    /// A changed fetched list reloads no handle that holds public trackers (`Held::public_due`
+    /// counts any public-list tracker, the built-in ones included): one reload per handle at most.
+    #[test]
+    fn a_new_fetched_list_reloads_no_handle_holding_public_trackers() {
+        let a = "udp://tracker.example.org:1337/announce";
+        let built: Vec<String> = Public::built_in().list().to_vec();
+        let now = Instant::now();
+        // what a handle loaded with the built-in list holds
+        let handle: Vec<String> = std::iter::once(a.to_string())
+            .chain(built[..PUBLIC_PER_TORRENT].to_vec())
+            .collect();
+        // a new list: 3 built-in names dead, 20 fetched ones usable
+        let p = with_list(20);
+        let usable: Vec<&str> = std::iter::once(a)
+            .chain(built[3..].iter().map(String::as_str))
+            .chain(p.list()[built.len()..].iter().map(String::as_str))
+            .collect();
+        let s = seen_with(
+            &usable,
+            &built[..3].iter().map(String::as_str).collect::<Vec<_>>(),
+            &[],
+        );
+        with_public(p.clone(), || {
+            for ran in [false, true] {
+                let v = view(&s, &st(&[a]), false, p.list(), Some(&handle), ran, now);
+                let held = v.held.unwrap();
+                assert!(held.lacks_public, "a load would give fetched ones");
+                assert!(!held.public_due, "it holds public ones");
+                assert_eq!(held.need(), Reload::Keep, "ran: {ran}");
+            }
+            // one holding the earlier fetched entries only (since left the list): not due either
+            let old = Public::with_fetched(&[], &fetched(40));
+            with_public(old, || {
+                let h = st(&[a, "udp://f30.example.org:6969/announce"]);
+                let v = view(&s, &st(&[a]), false, p.list(), Some(&h), true, now);
+                assert_eq!(v.held.map(Held::need), Some(Reload::Keep));
+            });
+        });
+        // a handle that ran holding none: once, as before
+        with_public(p.clone(), || {
+            let v = view(&s, &st(&[a]), false, p.list(), Some(&st(&[a])), true, now);
+            assert_eq!(v.held.map(Held::need), Some(Reload::Gain));
+        });
     }
 }

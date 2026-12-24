@@ -31,6 +31,7 @@ pub const LIVE: &[&str] = &[
     "fetch",
     "discover",
     "autostart",
+    "trackerList",
 ];
 /// Applied when the bridge starts.
 pub const AT_START: &[&str] = &["lan", "dht", "localDiscovery", "upload", "peerLimit"];
@@ -57,6 +58,8 @@ pub struct Settings {
     pub peer_limit: Option<u64>,
     /// The installed bridge starts at login (install.rs `set_autostart`).
     pub autostart: bool,
+    /// The maintained public tracker list, fetched once a day (`tracklist.rs`, 0.8.0).
+    pub tracker_list: bool,
 }
 
 impl Default for Settings {
@@ -73,6 +76,7 @@ impl Default for Settings {
             upload: true,
             peer_limit: None,
             autostart: true,
+            tracker_list: true,
         }
     }
 }
@@ -122,6 +126,7 @@ impl Settings {
             "upload": self.upload,
             "peerLimit": opt(self.peer_limit),
             "autostart": self.autostart,
+            "trackerList": self.tracker_list,
         })
     }
 
@@ -164,6 +169,7 @@ impl Settings {
                 "localDiscovery" => s.local_discovery = boolean(k, v)?,
                 "upload" => s.upload = boolean(k, v)?,
                 "autostart" => s.autostart = boolean(k, v)?,
+                "trackerList" => s.tracker_list = boolean(k, v)?,
                 _ => return Err(format!("unknown setting {k:?}")),
             }
         }
@@ -191,6 +197,11 @@ impl Settings {
             _ => unreachable!(),
         };
         m.insert("v".into(), Value::from(VERSION));
+        // on is the default: written only when off, so a file of a bridge where nobody turned it
+        // off still reads in a 0.7.x bridge (which sets aside a file with a field it does not know)
+        if self.tracker_list {
+            m.remove("trackerList");
+        }
         serde_json::to_vec_pretty(&Value::Object(m)).unwrap_or_default()
     }
 }
@@ -363,6 +374,55 @@ mod tests {
                 .unwrap()
                 .autostart
         );
+    }
+
+    /// 0.8.0: the maintained tracker list, on by default, applied at once.
+    #[test]
+    fn the_tracker_list_is_a_switch_on_by_default() {
+        let d = Settings::default();
+        assert!(d.tracker_list, "on by default");
+        let off = patch(r#"{"trackerList":false}"#).unwrap();
+        assert!(!off.tracker_list);
+        assert_eq!(
+            off,
+            Settings {
+                tracker_list: false,
+                ..d.clone()
+            },
+            "nothing else"
+        );
+        assert!(
+            off.patch(br#"{"trackerList":true}"#, Locks::default())
+                .unwrap()
+                .tracker_list
+        );
+        for bad in [
+            r#"{"trackerList":"yes"}"#,
+            r#"{"trackerList":null}"#,
+            r#"{"trackerList":1}"#,
+            r#"{"trackerList":"https://evil.example/list.txt"}"#,
+            r#"{"trackerList":{"url":"https://evil.example"}}"#,
+            r#"{"trackerListUrl":"https://evil.example"}"#,
+        ] {
+            assert!(patch(bad).is_err(), "accepted {bad}");
+        }
+        assert!(LIVE.contains(&"trackerList") && !AT_START.contains(&"trackerList"));
+        // round trip, and a file written before 0.8.0 (no trackerList) reads as on
+        assert_eq!(Settings::parse_file(&off.file_bytes()).unwrap(), off);
+        assert!(
+            Settings::parse_file(br#"{"v":1,"dht":false}"#)
+                .unwrap()
+                .tracker_list
+        );
+        assert!(Settings::parse_file(br#"{"v":1,"trackerList":"off"}"#).is_err());
+        // written only when off: a file where nobody turned it off still reads in a 0.7.x bridge
+        let on = String::from_utf8(d.file_bytes()).unwrap();
+        assert!(!on.contains("trackerList"), "{on}");
+        assert_eq!(Settings::parse_file(on.as_bytes()).unwrap(), d);
+        let written = String::from_utf8(off.file_bytes()).unwrap();
+        assert!(written.contains("\"trackerList\": false"), "{written}");
+        assert_eq!(d.to_json()["trackerList"], true, "/bridge still says it");
+        assert!(off.pending(&d).is_empty(), "nothing waits for a restart");
     }
 
     #[test]

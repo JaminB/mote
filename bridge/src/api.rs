@@ -1127,6 +1127,7 @@ fn info_json(app: &App) -> Value {
         "atStart": crate::settings::AT_START,
         "install": install_json(app),
         "update": update_json(app),
+        "trackerList": crate::tracklist::info_json(app),
     })
 }
 
@@ -1220,6 +1221,7 @@ fn apply_live(app: &App, s: &crate::settings::Settings) {
     app.session.ratelimits.set_upload_bps(bps(s.up_limit));
     app.fetch_on.store(s.fetch, Ordering::Relaxed);
     app.discover_on.store(s.discover, Ordering::Relaxed);
+    crate::tracklist::set_on(app, s.tracker_list);
     let mut r = app.running.lock().unwrap();
     if !app.locks.cache_limit {
         r.cache_limit = s.cache_limit;
@@ -1229,6 +1231,7 @@ fn apply_live(app: &App, s: &crate::settings::Settings) {
     r.fetch = s.fetch;
     r.discover = s.discover;
     r.autostart = s.autostart;
+    r.tracker_list = s.tracker_list;
 }
 
 /// Answer first, then shut down cleanly; `main` starts the same program again (same path, same

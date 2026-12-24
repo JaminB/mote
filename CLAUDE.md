@@ -85,7 +85,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    its own cache. Never add a fourth route to the share listener or another UDP message. Never add another tokenless route. The bridge caches torrent data in directories it
    chooses itself (flags or per-OS defaults, never the page): it writes only its own lock and `bridge.pid`, librqbit-verified torrent
    content, the torrent's info dict, its own index, the library mirror, plugin packages, `share.json`,
-   `remotes.json`, `nearby.json`, librqbit's DHT table (`dht.json`, never librqbit's own OS default place) and its own log
+   `remotes.json`, `nearby.json`, `trackers.json` (the maintained tracker list, below), librqbit's DHT table (`dht.json`, never librqbit's own OS default place) and its own log
    (`bridge.log` and one older `bridge.log.1`, owner-only, 1 MiB each, every line through `log::redact`: never the token, the
    pairing link, a link key, a ticket, a pair's secret or a tracker's passkey; none in a temporary run), and reads only
    inside its cache, keep and data directories. Exactly four kinds of route store page-supplied data:
@@ -130,6 +130,16 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    strictly newer version, checks the download's SHA-256, unpacks exactly one regular file under a cap, and
    writes only `mote-bridge[.new|.old][.exe]` and the empty `mote-bridge.lock` in its own install directory,
    with rollback (an install stages as `mote-bridge.setup[.exe]`); a start repairs a swap that was cut off.
+   **The one request the bridge makes unasked** (`tracklist.rs`, 0.8.0): once a day (never in a temporary run, and not
+   while the setting `trackerList` is off) it fetches the fixed URL
+   `https://raw.githubusercontent.com/ngosang/trackerslist/master/trackers_best.txt` from that one host only (https, every
+   redirect checked against it before anything is resolved, pinned like `/fetch`, no cookies, credentials or proxy, 64 KiB,
+   30 s, a conditional GET with the last good ETag), which tells GitHub's raw host this machine's address and nothing else.
+   It keeps at most 20 udp entries that pass `tracklist::parse_list` and writes only its own serialisation of them (entries,
+   ETag, times) into the one fixed file `<data>/trackers.json`, parsed again strictly when read. An entry is used only after
+   20 hours on the list, is checked like any tracker before librqbit gets it, fills at most 8 of a torrent's 12 public
+   places, is never given to a private torrent, never replaces a torrent's own trackers, and is never stored with a
+   torrent or shared. The page and the setting name nothing: no URL, host or path.
    A start with `--autostart` or `--background` never prints a pairing link. Every function that changes the system (copy, swap, autostart, hand-off, uninstall) starts
    with `if cfg!(debug_assertions)` returning without doing anything, so tests and `cargo run` never
    install, write the registry or replace a program. Never sign in CI outside the `release` environment. In both the page still cannot name a path, and
@@ -177,8 +187,9 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `background_blocked` / `preroll_allowed`, `viewers::pick_prerolls`, the share listener's
    `guest_request_ok` / `guest_host_ok` / `guest_peer_ok` / `v4_cgnat` / `Shares::check` / `listing` /
    `start_on` / `knock_request_ok` / `pair_request_ok` in `share.rs`, `home_nets` / `on_link` / `tailscale_ip` / `parse_query` / `accept_reply` /
-   `parse_knock` / `Nearby::knock` / `check_pair` / `parse_change` in `nearby.rs`, and `parse_remote` / `addresses_ok` / `remote_dest_ok` / `dest_allowed` / `check_list` in
-   `remotes.rs`) needs a test for the accepting case and the rejecting case.**
+   `parse_knock` / `Nearby::knock` / `check_pair` / `parse_change` in `nearby.rs`, `parse_remote` / `addresses_ok` / `remote_dest_ok` / `dest_allowed` / `check_list` in
+   `remotes.rs`, and `parse_list` / `entry_ok` / `etag_ok` / `File::parse_file` in `tracklist.rs` with the tracker list's
+   fetch, its one host checked on every hop (`HOSTS`, `fetch::get_capped_if`)) needs a test for the accepting case and the rejecting case.**
 10. **Plugins are untrusted code, and the page is the boundary** (PLUGINS.md). Plugin code runs only in
    a Worker inside an `allow-scripts`-only sandboxed iframe under the CSP in `plugin-sandbox.js`
    (`connect-src 'none'`, no eval, workers from blob: only), after `lockdown()`; it is never evaluated
@@ -361,8 +372,12 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 trackers.rs tracker check before librqbit: resolve with a deadline, use public only, store
                 every tracker as given for later checks, merge lists, check asks in lists of 32, 512 a round
                 (`batches`, `learn`; the one recorder of what a check decided); the tracker policy: what a load gives
-                (its own and up to 12 of the public list, `with_fallback`) and how a loaded handle compares (`view`, `Held`), and when it is loaded again (`action`,
-                one table for start-up, before a start and upkeep) (tested)
+                (its own and up to 12 of the public list, at most 8 of them fetched, `with_fallback`) and how a loaded handle compares (`view`, `Held`), and when it is loaded again (`action`,
+                one table for start-up, before a start and upkeep); the public list in effect (`Public`, `public_list`,
+                `set_public`, which only tracklist.rs calls) (tested)
+                tracklist.rs the maintained public tracker list: the daily fetch from one fixed URL, `parse_list`,
+                <data>/trackers.json, the 20-hour rule, the schedule (tested; the fetch in process against 127.0.0.1
+                through a cfg(test)-only scope)
                 streams.rs reads through librqbit: the cap on open reads (players, peeks), the stalled-read end (tested
                 with paused tokio time)
                 stuck.rs a player's read waiting on one piece a slow peer holds: when to ask for it again
@@ -411,7 +426,8 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
   `desktop_entry` / `swap_with` in `install.rs`, `verify` / `parse_manifest` / `unpack` in `update.rs`, `parse` in `pairing.rs`, `format_line` / `rotate_needed` /
   `redact` / `Limiter` / `panic_text` / `Tap` in `log.rs`, `take` / `Guarded` in `streams.rs`, `session_options` / `set_aside_plan` /
   `start_with` / `peer_limit` / `peer_opts` / `files_line` in `main.rs`, `peers_line` / `tally` in `peers.rs`, `decide` / `step` / `hole_at` / `first_queued` / `spans` / `file_order` / `oldest` / `watched` / `kickable` / `selected` / `reselect` / `line` in `stuck.rs`, `Run` in `store/session.rs`,
-  `view` / `Held::need` / `action` / `batches` / `with_fallback` / `Seen::ask_first` / `public_in_use` in `trackers.rs`) and unit-test those. Take a torrent out of the session with its data
+  `view` / `Held::need` / `action` / `batches` / `with_fallback` / `Seen::ask_first` / `public_in_use` / `Public::with_fetched` in `trackers.rs`,
+  `parse_list` / `entry_ok` / `etag_ok` / `File` (`parse_file`, `after`, `active`, `public`) / `next_fetch` / `info` in `tracklist.rs`) and unit-test those. Take a torrent out of the session with its data
   kept only through `take_out` (never `session.delete(_, false)`). Print with `logln!` / `elogln!`, never
   `println!` / `eprintln!`, so a bridge started at login (no console) still leaves its lines in `bridge.log`.
   Signature tests use keys made in the test or the openssl fixture in `bridge/testdata/`; never a real key. Build zip fixtures in the test
@@ -1063,15 +1079,15 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   `bridge/testdata/shareable-trackers.json`, so they agree; a key-like label is judged by its shape only, so a passkey
   subdomain of 12 to 15 characters with one short digit run, 8-16% of random ones, is shared); `original` goes only to the owner's page. Torrents from a plugin carry no trackers of their own
   (`reduceMagnet` keeps only `KNOWN_TRACKERS` entries, spelt exactly). The bridge announces every torrent that is not
-  private to its own usable trackers and, beside them, the first 12 usable entries of a fixed public list (the union,
+  private to its own usable trackers and, beside them, the first 12 usable entries of a public list (the union,
   0.8.0, `trackers::with_fallback`, `PUBLIC_PER_TORRENT`; before, the list only when none of its own was usable): the
   list is `trackers::FALLBACK` (the UDP entries of `KNOWN_TRACKERS` less the four whose names did not resolve when probed
   on 2026-12-23, `FALLBACK_SKIPPED`; `exodus.desync.com` and `open.stealth.si` resolved without answering and stay), then
   `PUBLIC_MORE` (six more over UDP seen in public tracker lists on 2026-12-24; the list is UDP only, tested; whether
-  they answer was never checked: the bridge's own check at run time decides what is used), each checked like any other
-  tracker. Decided per load, never for a private torrent (`private=1`; for a loaded torrent read off its handle, else the
-  info dict, once a run: `Store::private_of`; `Seen::session` is the one place that says so), and never stored, put in a
-  magnet or shared (every URL ever on the list, `is_fallback`, is left out of an index rebuilt from a handle). A request
+  they answer was never checked: the bridge's own check at run time decides what is used), then the maintained list's
+  entries in use (below), each checked like any other tracker. Decided per load, never for a private torrent (`private=1`; for a loaded torrent read off its handle, else the
+  info dict, once a run: `Store::private_of`; `Seen::session` is the one place that says so), and never stored with a torrent, put in a
+  magnet or shared (every URL ever on the list, `is_fallback`, the fetched ones `trackers.json` remembers included, is left out of an index rebuilt from a handle). A request
   that waits for a load waits for public names only when the torrent has no usable tracker of its own and none of the
   public list is known usable yet (`Seen::ask_first`, `must_wait_for_public`; an add, and a tracker-less magnet's metadata
   fetch, by the same rule); every other public name goes to `tracker_upkeep`. A handle loaded before 0.8.0 lacks the public
@@ -1094,6 +1110,37 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   until a load asks it in the background. A check that finds a refused name only silent keeps the refusal (0.8.0).
   A public-list name whose DNS answer flaps between public and private addresses can reload a handle that ran and was
   paused about once per two `RETRY` windows while it flaps (a sample check, no re-hash).
+* The maintained tracker list (`tracklist.rs`, 0.8.0, setting `trackerList`, on by default, applied at once): once a day
+  the bridge asks `raw.githubusercontent.com` for ngosang/trackerslist's `trackers_best.txt` (a conditional GET; never in a
+  temporary run), which tells GitHub's raw host this machine's address (the VPN's, if one is up), the time and the bridge's
+  User-Agent, nothing else. It is the bridge's one request nobody asked for. Not sooner than a minute (plus up to a minute)
+  after start; then a day (plus up to an hour, drawn per run) after the last answer, which `trackers.json` keeps, so restarts
+  add none; after failures 15 min, 1 h, 4 h, then daily, the last good list kept. It keeps at most 20 entries: udp only (the
+  built-in list keeps its own entries; librqbit's HTTP tracker client follows redirects unchecked, so a stranger's list adds
+  none), names only, the shareable form, ports the fetch allows, one per host. An entry is used only after 20 hours on the
+  list (`ACTIVE_AFTER`; one that leaves and comes back starts again), after the built-in list (`Public::with_fetched`, 32 in
+  all), and a torrent gets at most 8 of them among its 12 public trackers (`FETCHED_PER_TORRENT`): while the built-in ones
+  answer, fetched ones only fill the places of those that do not. A new list reloads no handle that holds public trackers
+  (`Held::public_due`, tested). Turned off: the built-in list alone at once; the file stays, so every URL it ever held (500 at
+  most, the oldest dropped) is still known as public and never stored with a torrent. `/bridge` says `trackerList` in
+  numbers (on, entries, how many are on the public list now, never how many torrents use them, up to 8 a
+  torrent, and the age of the last good answer, a 200 or a 304). Unit-tested: the parser's every rule and cap, the file (round trip, every damaged
+  form set aside), the schedule, the 20-hour rule, the composed list and the 8-of-12 cap, a private torrent with the list in
+  effect, a fetched tracker never stored; the fetch in process against 127.0.0.1 (ETag, 304, a hop off the host, the cap, a
+  stall, a 404). Pinned by a scan: only tracklist.rs sets the list, and only it names the host. Never run: the real host
+  (a real 200 and a 304 on the next start), a real swarm with fetched trackers, a hostile list. What a hostile list gets (whoever
+  writes it: that repository's maintainers, anyone who takes it over, or GitHub's raw host), a day after an edit, on every
+  install with the setting on and with no action by the user (unlike a tracker in a magnet the user added): announces of
+  the public torrents loaded after an entry came into use, to at most 8 hosts of its choosing per torrent, which learn this
+  address and the info-hashes; peer addresses librqbit connects to (LAN ones included, as from any tracker); and DNS. Whoever
+  writes the list also controls DNS for the names on it, and librqbit resolves a tracker's name again on every announce with
+  nothing pinned: a name that answered public addresses when the bridge checked it can later answer a LAN address, and the
+  bridge then sends UDP announce packets (BitTorrent's fixed connect packet, then announces) to that address and port for every
+  non-private torrent holding it, until the next start checks the name again. What limits it: the 20-hour rule, udp only (no
+  http redirects, a fixed payload the list cannot shape), the refused ports (no DNS, NTP, SNMP and the like), names only, 8 a
+  torrent, and the switch, which drops the list's entries at once (a torrent already loaded keeps them until it is next
+  loaded). A URL dropped from the 500 and still held by a restored handle would be
+  stored as a torrent's own on an index rebuilt from that handle (a public tracker URL, so nothing private leaks).
 * The bridge's log (`log.rs`, 0.8.0): `format_line`, rotation in a temp dir, `redact`, the repeat limiter, the panic
   line and the tracing subscriber (under `with_default`) are unit-tested. Never run: a real bridge writing it, a login
   start, a real panic in a release build (abort) and librqbit's own warnings reaching it. The panic line goes through the
@@ -1195,7 +1242,10 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   pauses when it writes the index. The set-aside file stays on disk; nothing restores it. A 0.7.x bridge started
   after 0.8.0 keeps a restored torrent's public trackers (librqbit's session holds them, and it sees no reason to
   reload) until that torrent is next loaded again, and an index it rebuilds from such a handle would store the 0.8.0
-  list's new entries (`PUBLIC_MORE`) as the torrent's own, since it does not know them as public.
+  list's new entries (`PUBLIC_MORE`) and the fetched list's (`trackers.json`) as the torrent's own, since it does not know
+  them as public. `settings.json` holds `trackerList` only once it was turned off (on, the default, is not written), and a
+  0.7.x bridge, which does not know it, then sets the whole file aside and starts with the defaults (as a 0.5 bridge does
+  with `autostart`).
 * Start at login is one entry per user, but the setting is saved per data directory: two installed bridges
   with different `--data-dir`s can each turn it on or off, and the last one started wins. An entry the
   desktop switched off (Linux `Hidden=true`) is written again at the next start while the setting is on.
