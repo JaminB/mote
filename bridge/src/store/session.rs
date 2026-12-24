@@ -1529,4 +1529,51 @@ mod tests {
         session.stop().await;
         let _ = std::fs::remove_dir_all(&d);
     }
+    /// What `/state`'s `fallback` and `reload_of` read off a loaded handle: its private flag is
+    /// its info dict's (`handle_private`, never the disk), and its trackers are the ones its load
+    /// gave it, as parsed URLs (`handle_trackers`). Added paused: nothing is announced.
+    #[cfg(not(windows))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_handle_says_what_its_info_dict_and_its_load_gave() {
+        let d = std::env::temp_dir().join(format!("mote-handle-says-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let out = d.join("data");
+        std::fs::create_dir_all(&out).unwrap();
+        let session = test_session(&d, None).await;
+        let given: Vec<String> = [
+            "udp://tracker.example.org:1337/announce",
+            "http://other.example.org:80/announce",
+            "UDP://third.example.org:6969/announce",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        for (name, private) in [("pub", false), ("priv", true)] {
+            let data: Vec<u8> = (0..16384 * 2)
+                .map(|i| (i % 251) as u8 + private as u8)
+                .collect();
+            let mut info = test_torrent(&out, &[(name, data)]);
+            if private {
+                info.pop();
+                info.extend(b"7:privatei1ee");
+            }
+            assert_eq!(parse_info(&info).unwrap().private, private, "{name}");
+            let opts = AddTorrentOptions {
+                paused: true,
+                only_files: Some(vec![]),
+                overwrite: true,
+                output_folder: Some(out.to_str().unwrap().into()),
+                ..Default::default()
+            };
+            let add = AddTorrent::TorrentFileBytes(torrent_bytes(&info, &given).into());
+            let h = session.add_torrent(add, Some(opts)).await.unwrap();
+            let h = h.into_handle().unwrap();
+            assert_eq!(handle_private(&h), private, "{name}");
+            let held = handle_trackers(&h);
+            assert!(crate::trackers::same_set(&held, &given), "{name}: {held:?}");
+            assert!(!crate::trackers::fallback_in_use(&held, &[]), "{name}");
+        }
+        session.stop().await;
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }
