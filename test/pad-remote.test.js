@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import {
   swipeDir, tapGuard, pointerOwner, undoPairing, launchPair, retryDelay, livePos, nextSkew, takeState, takeText, liveKeys, jump, clock, spokenTime, statusLine, failState, phoneName,
   nopeSays, REFUSED_BUZZ, EDGE_BUZZ, REMOTE_TEXT, SWIPE_PX, TRUST_MS, TYPED_MS, RETRY_S,
-  screenOf, autoSwitch, sectionStrip, touchStart, padSteps, isTap, edgeDir, artJoin, keepArt, artFor, playLine, rateLabel, transport,
+  screenOf, autoSwitch, IDLE_MS, sectionStrip, touchStart, touchMore, padSteps, isTap, edgeDir, artJoin, keepArt, artFor, playLine, rateLabel, transport,
   STEP_PX, SLOP_PX, TAP_MS, EDGE_PX, ART_KEEP, STATES
 } from '../js/pad-remote.js'
 import { artParts, checkArt, GO_TO } from '../js/pad-wire.js'
@@ -213,10 +213,11 @@ describe('level 2: screens', () => {
     for (const s of ['idle', 'connecting', 'slow', 'live', 'lost']) expect(screenOf({ state: s, paired: true })).toBe('pad')
     for (const s of STATES) expect(['pair', 'down', 'pad']).toContain(screenOf({ state: s, paired: true }))
   })
-  it('switches to playing when something starts, back to remote when it stops or the TV wants typing', () => {
+  it('switches to playing on the first play, back to remote after a quiet stop or when the TV wants typing', () => {
     const p = { kind: 'video', title: 'T' }
-    expect(autoSwitch({ pivot: 'remote', was: null, now: p })).toBe('playing')
-    expect(autoSwitch({ pivot: 'playing', was: p, now: null })).toBe('remote')
+    expect(autoSwitch({ pivot: 'remote', was: null, now: p, first: true })).toBe('playing')
+    expect(autoSwitch({ pivot: 'remote', was: null, now: p, idle: 0, t: IDLE_MS })).toBe('playing')
+    expect(autoSwitch({ pivot: 'playing', was: null, now: null, idle: 1000, t: 1000 + IDLE_MS })).toBe('remote')
     expect(autoSwitch({ pivot: 'playing', was: p, now: p, typing: { kind: 'search' } })).toBe('remote')
     expect(autoSwitch({ pivot: 'playing', was: p, now: p, typing: { kind: 'secret' } })).toBe('playing')
   })
@@ -225,6 +226,30 @@ describe('level 2: screens', () => {
     expect(autoSwitch({ pivot: 'remote', was: p, now: p })).toBe('remote')
     expect(autoSwitch({ pivot: 'playing', was: null, now: null })).toBe('playing')
     expect(autoSwitch({ pivot: 'elsewhere', was: null, now: null })).toBe('remote')
+  })
+  it('never moves a pivot the user chose by hand on this connection', () => {
+    const p = { kind: 'video', title: 'T' }
+    expect(autoSwitch({ pivot: 'remote', was: null, now: p, first: true, byHand: true })).toBe('remote')
+    expect(autoSwitch({ pivot: 'remote', was: null, now: p, idle: 0, t: 60000, byHand: true })).toBe('remote')
+    expect(autoSwitch({ pivot: 'playing', was: null, now: null, idle: 0, t: 60000, byHand: true })).toBe('playing')
+    expect(autoSwitch({ pivot: 'playing', was: p, now: p, typing: { kind: 'search' }, byHand: true })).toBe('playing')
+  })
+  it('does not flip on a short gap: a stop, then the next play within IDLE_MS', () => {
+    const p = { kind: 'video', title: 'T' }
+    const q = { kind: 'video', title: 'U' }
+    expect(autoSwitch({ pivot: 'remote', was: p, now: null, idle: 100, t: 100 })).toBe('remote') // stopped, not yet quiet
+    expect(autoSwitch({ pivot: 'playing', was: p, now: null, idle: 100, t: 100 })).toBe('playing')
+    expect(autoSwitch({ pivot: 'remote', was: null, now: q, idle: 100, t: 100 + IDLE_MS - 1 })).toBe('remote') // the next one, soon after
+    expect(autoSwitch({ pivot: 'remote', was: null, now: q, idle: null, t: 9e9 })).toBe('remote') // never quiet, not the first
+  })
+  it('keeps the card through a film loading: a loading play is open, and its line says so', () => {
+    const loading = { kind: 'video', title: 'T', sub: 'S1 E2', loading: true }
+    const playing = { kind: 'video', title: 'T', sub: 'S1 E2' }
+    // the theater opens (loading), then the file arrives: open all the way, the user's remote pivot stays
+    expect(autoSwitch({ pivot: 'remote', was: loading, now: playing })).toBe('remote')
+    expect(autoSwitch({ pivot: 'playing', was: loading, now: playing })).toBe('playing')
+    expect(playLine(loading)).toBe('S1 E2 · loading')
+    expect(playLine({ title: 'T', loading: true })).toBe(REMOTE_TEXT.loading)
   })
   it('lights the TV\'s section on the strip, and rests it while a go would be refused', () => {
     const s = sectionStrip('music')
@@ -273,6 +298,8 @@ describe('level 2: the touchpad', () => {
     expect(isTap(r.g, TAP_MS + 1)).toBe(false)
     expect(isTap(drag(50, 0).g, 50)).toBe(false)
     expect(isTap(null, 1)).toBe(false)
+    expect(isTap(touchMore(r.g), 10)).toBe(false) // a second finger: a pinch never taps
+    expect(touchMore(null)).toBe(null)
     expect(padSteps(g, NaN, 5).moves).toEqual([])
   })
   it('repeats at the edge it was moving toward, only there', () => {

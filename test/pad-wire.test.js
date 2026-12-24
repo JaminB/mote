@@ -10,7 +10,7 @@ const N = nonce()
 const M = 'A'.repeat(43)
 // what a state and a play carry from level 2 on, when the page says none of it
 const STATE2 = { pivot: '', layer: 'page', offer: false }
-const PLAY2 = { art: '', shape: '', prev: false, next: false, fill: false, chap: null, subs: [], rates: [] }
+const PLAY2 = { art: '', shape: '', prev: false, next: false, fill: false, loading: false, chap: null, subs: [], rates: [] }
 
 describe('decode / encode', () => {
   it('reads a plain object with a string t', () => {
@@ -213,6 +213,10 @@ describe('level 2: TV -> phone', () => {
     expect(p).toMatchObject({ art: 'k3j2a9', shape: 'square', prev: true, next: true, fill: true })
     const q = checkPlay({ ...play, art: 'https://x/y.jpg', shape: 'round', prev: 1, next: 'y', fill: {} })
     expect(q).toMatchObject({ art: '', shape: '', prev: false, next: false, fill: false })
+  })
+  it('reads loading only as true, and anything else as not loading', () => {
+    expect(checkPlay({ ...play, loading: true }).loading).toBe(true)
+    for (const v of [1, 'true', {}, null, undefined]) expect(checkPlay({ ...play, loading: v }).loading).toBe(false)
     expect(checkPlay({ ...play, art: 'A'.repeat(17) }).art).toBe('')
   })
   it('reads a chapter, and refuses one out of its bounds', () => {

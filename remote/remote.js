@@ -13,7 +13,7 @@ import { connectPad } from '../js/pad-client.js'
 import {
   HOLD_MS, REPEAT_MS, TEXT_EVERY_MS, SLOW_MS, swipeDir, retryDelay, livePos, nextSkew, takeState, takeText, liveKeys, jump, clock,
   spokenTime, statusLine, failState, phoneName, tapGuard, pointerOwner, undoPairing, launchPair, nopeSays, REFUSED_BUZZ, REMOTE_TEXT,
-  PIVOTS, screenOf, autoSwitch, sectionStrip, touchStart, padSteps, isTap, edgeDir, artJoin, keepArt, artFor, playLine, rateLabel, transport
+  PIVOTS, IDLE_MS, screenOf, autoSwitch, sectionStrip, touchStart, touchMore, padSteps, isTap, edgeDir, artJoin, keepArt, artFor, playLine, rateLabel, transport
 } from '../js/pad-remote.js'
 import { installOffer, workerSupported, warmUrls, launchEntry, INSTALL_TEXT } from '../js/pwa.js'
 import { detectPlatform } from '../js/platform.js'
@@ -48,6 +48,8 @@ const S = {
   typing: null, typedAt: 0, textT: 0, textAt: 0,
   gesture: false, others: [], said: '', saidAt: 0,
   pivot: 'remote', tvPivot: '', layer: 'page',
+  // autoSwitch: the user chose a pivot on this connection; a play was seen on it; since when nothing is open
+  byHand: false, seenPlay: false, idleAt: null, idleT: 0,
   arts: [], held: null, // pictures: the few kept in memory (pad-remote keepArt), the one being joined
   drag: false, dragUntil: 0,
   installEv: null, used: false,
@@ -90,6 +92,7 @@ async function connect () {
     })
     if (g !== S.gen) { sess.close(); return }
     S.sess = sess; S.f = sess.f; S.attempt = 0; S.wasLive = true
+    S.byHand = false; S.seenPlay = false; S.idleAt = Date.now(); clearTimeout(S.idleT)
     if (S.undo?.room === S.tv.room) S.undo = null // the new pairing works: what it replaced is gone for good
     S.rec = usedTv(S.rec, S.tv.room, sess.name, Date.now()); save()
     S.tv = S.rec.tvs[0]
@@ -162,12 +165,24 @@ function heard (m) {
   S.typing = m.typing
   S.gesture = m.gesture; S.others = m.others
   S.tvPivot = m.pivot; S.layer = m.layer
-  const pivot = autoSwitch({ pivot: S.pivot, was, now: m.play, typing: !wasTyping && m.typing ? m.typing : null })
-  if (pivot !== S.pivot) setPivot(pivot, false)
+  autoPivot(was, m.play, !wasTyping && m.typing ? m.typing : null, now) // against the quiet as it stood before this state
+  if (m.play) S.seenPlay = true
+  // something open again ends the quiet; nothing open starts it (and looks again once it has lasted)
+  if (m.play) { S.idleAt = null; clearTimeout(S.idleT) } else if (was || S.idleAt == null) {
+    S.idleAt = was ? now : S.idleAt ?? now
+    clearTimeout(S.idleT); S.idleT = setTimeout(quietSwitch, IDLE_MS + 50)
+  }
   if (m.focus && m.focus !== S.said && now - S.saidAt > 2000) { S.said = m.focus; S.saidAt = now; say(m.focus) }
   drawTyping(!wasTyping && !!m.typing)
   drawStrip(); drawNp(); drawKeys(); drawStatus()
 }
+
+function autoPivot (was, now, typing, t) {
+  const pivot = autoSwitch({ pivot: S.pivot, was, now, typing, byHand: S.byHand, first: !S.seenPlay, idle: S.idleAt, t })
+  if (pivot !== S.pivot) setPivot(pivot, false)
+}
+// nothing has been open for IDLE_MS: back to "remote" (unless the user chose a pivot)
+function quietSwitch () { if (live() && !S.tvPlay) autoPivot(null, null, null, Date.now()) }
 
 /* ---- sending ---- */
 function send (m) {
@@ -206,7 +221,8 @@ function holdable (btn, k) {
   const tap = tapGuard(); const own = pointerOwner()
   const stop = () => { clearTimeout(t); clearInterval(r); btn.classList.remove('held') }
   btn.addEventListener('pointerdown', e => {
-    if (e.button > 0 || !own.take(e.pointerId)) return
+    if (e.button > 0) return
+    if (!own.take(e.pointerId)) return
     btn.classList.add('held')
     tap.down() // sent or refused here: the click this touch makes is the same press either way
     if (!press(k)) return stop()
@@ -242,7 +258,8 @@ function ring () {
   const own = pointerOwner()
   const stop = () => { clearTimeout(t); clearInterval(r); start?.btn?.classList.remove('held') }
   el.addEventListener('pointerdown', e => {
-    if (e.button > 0 || !own.take(e.pointerId)) return
+    if (e.button > 0) return
+    if (!own.take(e.pointerId)) return
     el.setPointerCapture(e.pointerId)
     const btn = e.target.closest('.key')
     start = { x: e.clientX, y: e.clientY, btn, k: btn?.dataset.k, moved: false, repeated: false }
@@ -289,7 +306,8 @@ function touchpad () {
   const step = (dir, repeat = false) => { if (press(dir, repeat)) flash(dir); else stopEdge() }
   const at = e => { const r = el.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top, box: { w: r.width, h: r.height } } }
   el.addEventListener('pointerdown', e => {
-    if (e.button > 0 || !own.take(e.pointerId)) return
+    if (e.button > 0) return
+    if (!own.take(e.pointerId)) { g = touchMore(g); return } // a second finger: a pinch never sends ok
     el.setPointerCapture(e.pointerId)
     g = touchStart(e.clientX, e.clientY); t0 = e.timeStamp
     const p = at(e)
@@ -392,6 +410,7 @@ function drawStrip () {
 function setPivot (p, mine = true) {
   if (!PIVOTS.includes(p)) return
   S.pivot = p
+  if (mine) S.byHand = true // the user's choice wins for the rest of the connection (autoSwitch)
   const { pivots, panes } = S.el
   if (!pivots) return
   for (const b of pivots.querySelectorAll('button')) b.setAttribute('aria-selected', String(b.dataset.p === p))
@@ -424,15 +443,19 @@ function swipeable (panes) {
 
 /* ---- what plays: the mini bar on the remote pane, the playing card ---- */
 function artBox (cls) {
-  const box = h('div', { class: 'art ' + cls, 'aria-hidden': 'true' }, h('img', { alt: '', hidden: true, decoding: 'async' }), h('span', { class: 'ph' }, icon('video')))
+  const img = h('img', { alt: '', hidden: true, decoding: 'async' })
+  const box = h('div', { class: 'art ' + cls, 'aria-hidden': 'true' }, img, h('span', { class: 'ph' }, icon('video')))
+  // a picture that passed artOk can still be broken past its first bytes: the placeholder comes back
+  img.addEventListener('error', () => { img.dataset.bad = img.getAttribute('src') || ''; img.hidden = true; box.classList.remove('has') })
   ;(S.el.arts ||= []).push(box)
   return box
 }
 function drawArt () {
   const p = S.play || S.tvPlay
-  const url = artFor(S.arts, p?.art)
+  const found = artFor(S.arts, p?.art)
   for (const box of S.el.arts || []) {
     const img = box.querySelector('img')
+    const url = found && img.dataset.bad !== found ? found : null
     if (url) { if (img.src !== url) img.src = url; img.hidden = false } else { img.hidden = true; img.removeAttribute('src') }
     box.dataset.shape = p?.shape || 'square'
     box.querySelector('.ph').replaceChildren(icon(p?.kind === 'video' ? 'video' : 'audio'))

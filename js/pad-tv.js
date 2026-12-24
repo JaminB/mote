@@ -217,7 +217,8 @@ export const seekTarget = (to, dur) => Math.max(0, Number.isFinite(dur) && dur >
  * The playing item as the page tells its remotes -> pad-wire's play shape, or null.
  * p: { kind, title, sub, pos, dur, paused, rate, vol, muted } from the theater or the dock; at: now (ms).
  * Level 2 adds, all optional: art (artId of the picture), shape, prev / next (there is one), fill (the player
- * fills the window), chap ({ i, n, title }), subs (subsOf), rates (phoneRates).
+ * fills the window), loading (the player is open, its file not yet: the phone keeps the card and says so),
+ * chap ({ i, n, title }), subs (subsOf), rates (phoneRates).
  */
 export function playState (p, at) {
   if (!p || !p.title || !Number.isFinite(p.pos)) return null
@@ -230,6 +231,7 @@ export function playState (p, at) {
     prev: !!p.prev,
     next: !!p.next,
     fill: !!p.fill,
+    loading: !!p.loading,
     chap,
     subs: Array.isArray(p.subs) ? p.subs.slice(0, 8) : [],
     rates: Array.isArray(p.rates) ? p.rates.slice(0, 8) : [],
@@ -255,7 +257,7 @@ export function stateChanged (a, b) {
   const { play: pa, ...ra } = a; const { play: pb, ...rb } = b
   if (JSON.stringify(ra) !== JSON.stringify(rb)) return true
   if (!pa || !pb) return pa !== pb
-  for (const k of ['kind', 'title', 'sub', 'dur', 'paused', 'rate', 'vol', 'muted', 'art', 'shape', 'prev', 'next', 'fill']) if (pa[k] !== pb[k]) return true
+  for (const k of ['kind', 'title', 'sub', 'dur', 'paused', 'rate', 'vol', 'muted', 'art', 'shape', 'prev', 'next', 'fill', 'loading']) if (pa[k] !== pb[k]) return true
   for (const k of ['chap', 'subs', 'rates']) if (JSON.stringify(pa[k] ?? null) !== JSON.stringify(pb[k] ?? null)) return true
   const expected = pa.paused ? pa.pos : pa.pos + (pb.at - pa.at) / 1000 * pa.rate
   return Math.abs(pb.pos - expected) > 1.5

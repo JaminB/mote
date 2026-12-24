@@ -132,16 +132,25 @@ export function screenOf ({ state, paired }) {
   return line.retry || line.forget ? 'down' : 'pad'
 }
 
+/** How long nothing must have been open before a new play (or the stop) moves the pivot by itself. */
+export const IDLE_MS = 5000
+
 /**
- * The pivot after a page state: to "playing" when something starts to play, back to "remote" when it stops
- * or the TV's field wants typing; otherwise where the user left it (their own swipe or tap stays).
- * was / now: the play before and after (checkPlay's or null); typing: the TV's field (checkTyping's or null).
+ * The pivot after a page state. A pivot the user chose by hand (a tap, a swipe) wins for the rest of the
+ * connection: nothing moves it again. Otherwise: to "playing" on the connection's first play, or on a play
+ * that starts after IDLE_MS with nothing open (so not the next episode after a short gap); back to "remote" once nothing has been open for IDLE_MS, or when the TV's field
+ * wants typing. was / now: the play before and after (checkPlay's or null; a loading one counts as open);
+ * typing: the TV's field (checkTyping's or null); byHand: the user chose the pivot since connecting;
+ * first: no play was seen yet on this connection; idle: when nothing became open (ms), null while open; t: now.
  */
-export function autoSwitch ({ pivot, was, now, typing = null }) {
+export function autoSwitch ({ pivot, was, now, typing = null, byHand = false, first = false, idle = null, t = 0 }) {
+  const keep = PIVOTS.includes(pivot) ? pivot : 'remote'
+  if (byHand) return keep
   if (typing && typing.kind !== 'secret') return 'remote'
-  if (!was && now) return 'playing'
-  if (was && !now) return 'remote'
-  return PIVOTS.includes(pivot) ? pivot : 'remote'
+  const quiet = idle != null && t - idle >= IDLE_MS
+  if (now && !was) return first || quiet ? 'playing' : keep
+  if (!now && quiet) return 'remote'
+  return keep
 }
 
 /**
@@ -182,7 +191,10 @@ export function padSteps (g, x, y, step = STEP_PX) {
 }
 
 /** Was the gesture a tap (ok)? Short, and the finger never picked an axis. */
-export const isTap = (g, ms) => !!g && !g.axis && ms < TAP_MS
+export const isTap = (g, ms) => !!g && !g.axis && !g.multi && ms < TAP_MS
+
+/** A second finger came down: the gesture can no longer be a tap (a pinch never sends ok). */
+export const touchMore = g => g && { ...g, multi: true }
 
 /**
  * A finger held still near the edge it was moving toward -> that direction (it repeats), else null.
@@ -221,7 +233,7 @@ export const artFor = (list, id) => (id && (list || []).find(x => x.id === id)?.
 /* ---- the playing card's words ---- */
 
 /** The line under the title: who or what it is from, and the chapter. */
-export const playLine = play => [play?.sub, play?.chap?.title].filter(Boolean).join(' · ')
+export const playLine = play => [play?.sub, play?.loading ? REMOTE_TEXT.loading : play?.chap?.title].filter(Boolean).join(' · ')
 
 /** "1.25×". */
 export const rateLabel = r => `${Math.round(r * 100) / 100}×`
@@ -311,6 +323,7 @@ export const REMOTE_TEXT = {
   goRefused: 'Close what is open on the TV first.',
   touch: 'swipe to move · tap for ok',
   search: 'search on the TV',
+  loading: 'loading',
   searchNote: 'The results show on the TV. Search takes you to the first one.',
   subs: 'subtitles',
   subsOff: 'off',

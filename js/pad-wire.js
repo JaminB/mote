@@ -132,6 +132,7 @@ export function checkPlay (p) {
     prev: p.prev === true,
     next: p.next === true,
     fill: p.fill === true,
+    loading: p.loading === true,
     chap: checkChap(p.chap),
     subs: Array.isArray(p.subs) ? p.subs.slice(0, MAX_SUBS).filter(s => isObj(s) && str(s.label, MAX_SUB_LABEL * 2)).map(s => ({ label: cleanLine(s.label, MAX_SUB_LABEL), on: s.on === true })) : [],
     rates: Array.isArray(p.rates) ? p.rates.slice(0, MAX_RATES).filter(r => num(r, 0.25, 4)) : []

@@ -815,11 +815,15 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   ticking without a toast and a refusal still showing one. Never run with a real phone, a real TV browser or a playing file.
   **The phone app** (`remote/`, `pad-remote.js`): two pivots, "remote" (the touchpad or the ring, the section strip, search,
   back and home, a mini bar of what plays) and "playing" (the picture, title, a line of who and the chapter, the bar, the
-  transport, subtitles and fill for a film, chapters, half minutes and speeds for a book, volume and mute). It goes to
-  "playing" when something starts and back when it stops or the TV's field wants typing (`autoSwitch`); a tap on a pivot's
-  name or a sideways swipe off the touchpad switches by hand. Landscape and a tablet show both side by side. The touchpad moves
-  one step per 44 px along the axis the swipe started on (`padSteps`), ticks each step, takes a tap as ok and keeps moving
-  while the finger is held at the edge it moved toward (`edgeDir`); a screen reader gets five plain buttons inside it. Search
+  transport, subtitles and fill for a film, chapters, half minutes and speeds for a book, volume and mute). A tap on a pivot's
+  name or a sideways swipe off the touchpad switches by hand, and a pivot chosen by hand is never moved again on that
+  connection. Otherwise (`autoSwitch`) it goes to "playing" on the connection's first play or on a play that starts after
+  5 s with nothing open (`IDLE_MS`), and back to "remote" once nothing has been open for 5 s or when the TV's field wants
+  typing; so the next episode after a short gap moves nothing. A player open on the TV whose file has not arrived is a play
+  marked `loading` (the card and the mini bar keep its title and say "loading"). Landscape and a tablet show both side by side. The touchpad moves
+  one step per 44 px along the axis the swipe started on (`padSteps`), ticks each step, takes a tap as ok (never with a
+  second finger down: `touchMore`) and keeps moving while the finger is held at the edge it moved toward (`edgeDir`); a
+  screen reader gets five plain buttons inside it. A picture that passed `artOk` but does not decode shows the placeholder. Search
   takes the screen while it has the keyboard; Enter searches on the TV, whose focus lands on the first result, and the
   keyboard goes. A Mote that is not answering (or a pairing that ended) gets a card of its own with try again and the other
   pairings (`screenOf`). Each end says its **feature level** (`f`, `FEATURES` = 2, in auth and ok; none is level 1) and both
@@ -828,14 +832,16 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   (a closed list of sections, `GO_TO`, mapped by the page to its own hashes: never a route, link, magnet or id; refused with
   a menu, a dialog or the player open, `padGo`), `sub` (a track by its place in the list sent, or -1), `rate` (only a speed the
   page offered, `phoneRates`: 8 at most, the playing one always among them) and the keys `chap-prev` / `chap-next`; page to
-  phone, `pivot`, `layer` and `offer` in state and the picture's id, shape, prev / next, fill, chapter, subtitles (8 at
+  phone, `pivot`, `layer` and `offer` in state and the picture's id, shape, prev / next, fill, loading, chapter, subtitles (8 at
   most) and speeds in play, and **pictures**: only a `data:` URL the page already holds, JPEG, PNG or WebP whose first bytes
   are what it says, 64 KB at most (`artOk`; never SVG, never an address), in parts of 3500 characters (`artParts`), once per
   picture per remote, joined on the phone for the playing item only and checked whole again (`artJoin`), at most 4 held in
   memory, never stored. Run in headless Chrome only (the TV and the phone in two windows of one throwaway browser on
   127.0.0.1, both visible, the phone at 390×844 and 844×390 with touch, through the real public tracker, invented items):
-  the strip both ways, a go refused under a dialog, touchpad drags of 50 and 200 px giving 1 and 4 moves, a tap, the mirror
-  of the dock drawn as if a track played, a film's picture crossing in parts and one over 64 KB never sent, the subtitle
+  the strip both ways, a go refused under a dialog, touchpad drags of 50 and 200 px giving 1 and 4 moves, a tap, a two-finger
+  touch sending no ok, the mirror of the dock drawn as if a track played, the pivot kept through a stop for 5 s, a film's
+  player loading (card kept, one switch in all), a pivot chosen by hand kept over a stop and a new play, a film's picture
+  crossing in parts, one over 64 KB never sent and a corrupt PNG showing the placeholder, the subtitle
   picker against two tracks added to a video element the player was given by hand (no file loads headless), fill, the
   speed picker and a speed not offered refused, search, the disconnected card (the "not answering" state set by hand: a real
   one takes a minute of retries) and try again reconnecting, both layouts with nothing off the screen, and no

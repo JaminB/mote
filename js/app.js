@@ -7184,6 +7184,16 @@ function padPic (th) {
 }
 function padPlay () {
   const now = Date.now()
+  // the player is open but its file is not there yet (the loader): still what plays, loading, so the phone
+  // keeps its card and does not take the gap for a stop
+  if (!theater.hidden && tv && !tv.video) {
+    const e = lib.get(tv.hash); const f = e?.files?.[tv.idx]
+    const { prev, next } = around(tv.hash, tv.idx)
+    return playState({
+      kind: 'video', title: $('#theater-title')?.textContent || '', sub: f?.m.show ? `S${f.m.season} E${f.m.episode}` : '', pos: 0, dur: 0, paused: true, loading: true,
+      art: padPic(f?.th || e?.th), shape: 'poster', prev: !!prev, next: !!next, fill: theater.classList.contains('fill')
+    }, now)
+  }
   if (!theater.hidden && tv?.video) {
     const v = tv.video; const e = lib.get(tv.hash); const f = e?.files?.[tv.idx]
     const { prev, next } = around(tv.hash, tv.idx)

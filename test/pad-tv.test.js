@@ -337,6 +337,8 @@ describe('level 2: the playing item', () => {
   const p = { kind: 'book', title: 'T', pos: 1, art: 'abc', prev: true, next: 1, fill: 0, chap: { i: 1, n: 4, title: 'Two' }, rates: [1, 1.5] }
   it('carries the picture, the neighbours, the chapter and the speeds, as checkPlay reads them', () => {
     const s = playState(p, 9)
+    expect(s.loading).toBe(false)
+    expect(playState({ kind: 'video', title: 'T', pos: 0, dur: 0, loading: 1 }, 0)).toMatchObject({ loading: true, dur: 0, shape: 'poster' })
     expect(s).toMatchObject({ art: 'abc', shape: 'square', prev: true, next: true, fill: false, chap: { i: 1, n: 4, title: 'Two' }, rates: [1, 1.5] })
     expect(checkPlay(s)).toEqual(s)
     expect(playState({ ...p, kind: 'video', chap: { i: 4, n: 4 } }, 9)).toMatchObject({ shape: 'poster', chap: null })
@@ -350,6 +352,7 @@ describe('level 2: the playing item', () => {
     expect(stateChanged(a, { play: playState({ ...p, subs: [{ label: 'en', on: true }] }, 0) })).toBe(true)
     expect(stateChanged(a, { play: playState({ ...p, rates: [1] }, 0) })).toBe(true)
     expect(stateChanged(a, { play: playState({ ...p, fill: true }, 0) })).toBe(true)
+    expect(stateChanged(a, { play: playState({ ...p, loading: true }, 0) })).toBe(true) // the file arriving is news
   })
   it('names a picture by its data, the same each time, in the form the phone accepts', () => {
     const a = artId('data:image/jpeg;base64,AAAA'); const b = artId('data:image/jpeg;base64,AAAB')
