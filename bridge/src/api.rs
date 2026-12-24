@@ -728,7 +728,10 @@ async fn serve(
             // starts it (this request's own `Opening` does not stand in the way; another reader's
             // does, and then the handle is running for that reader already).
             if h.is_paused() {
-                store::reload_refused(&app, h, Some(idx)).await
+                match store::reload_refused(&app, h, Some(idx)).await {
+                    Ok(h) => h,
+                    Err(e) => return e.into_response(),
+                }
             } else {
                 h
             }

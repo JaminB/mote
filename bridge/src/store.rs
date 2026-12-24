@@ -856,7 +856,7 @@ impl Removed {
     }
 
     /// Loaded again at once (paused), its verified pieces put back first; librqbit still checks
-    /// a sample of them. A load that fails takes the resume file away again.
+    /// a sample of them. A load that fails leaves them parked for the next load.
     async fn load(self, app: &App) -> Result<Handle, Fail> {
         let hx = self.hx.clone();
         let load = ensure_loaded(app, &hx, true, vec![]);
@@ -869,15 +869,10 @@ impl Removed {
         cache: &Path,
         load: impl std::future::Future<Output = Result<T, E>>,
     ) -> Result<T, E> {
-        let put = self
-            .put(cache)
-            .inspect_err(|e| elogln!("cache: resume data of {}: {e}", self.hx))
-            .unwrap_or(false);
-        let r = load.await;
-        if put && r.is_err() {
-            let _ = std::fs::remove_file(resume_path(cache, &self.hx));
+        if let Err(e) = self.put(cache) {
+            elogln!("cache: resume data of {}: {e}", self.hx);
         }
-        r
+        load.await
     }
 
     /// No pieces are wanted back: it is not loaded again, or its data must be checked in full.
@@ -952,6 +947,12 @@ pub async fn ensure_loaded(
         .ok_or_else(|| Fail::NotFound("unknown torrent".into()))?;
     let info = std::fs::read(app.store.info_path(hex))
         .map_err(|_| Fail::NotFound("torrent metadata missing; add the magnet again".into()))?;
+    // Checked before librqbit sees it: a torn or foreign one would add the wrong torrent.
+    if !info_usable(&info, id) {
+        return Err(Fail::NotFound(
+            "torrent metadata damaged; add the magnet again".into(),
+        ));
+    }
     let dir = app.store.torrent_dir(hex);
     let opts = AddTorrentOptions {
         paused,
@@ -974,14 +975,17 @@ pub async fn ensure_loaded(
         .add_torrent(AddTorrent::TorrentFileBytes(bytes.into()), Some(opts))
         .await
         .map_err(|e| Fail::Internal(format!("{e:#}")))?;
-    let h = match res {
-        AddTorrentResponse::Added(_, h) | AddTorrentResponse::AlreadyManaged(_, h) => h,
+    let (h, added) = match res {
+        AddTorrentResponse::Added(_, h) => (h, true),
+        AddTorrentResponse::AlreadyManaged(_, h) => (h, false),
         _ => return Err(Fail::Internal("unexpected response".into())),
     };
     if h.info_hash() != id {
-        take_out(&app.session, &app.store, h.info_hash(), Resume::Discard)
-            .await
-            .discard();
+        if take_out_wrong(id, h.info_hash(), added) {
+            take_out(&app.session, &app.store, h.info_hash(), Resume::Discard)
+                .await
+                .discard();
+        }
         return Err(Fail::Internal(
             "stored metadata does not match its hash".into(),
         ));
@@ -991,6 +995,17 @@ pub async fn ensure_loaded(
     }
     app.store.mark_dirty();
     Ok(h)
+}
+
+/// `ensure_loaded` got a handle for another torrent than it asked for (`got`): is it to be taken out?
+/// Only one this call added: an `AlreadyManaged` answer is another torrent the user has loaded.
+fn take_out_wrong(want: Id20, got: Id20, added: bool) -> bool {
+    added && got != want
+}
+
+/// Is this stored info dict whole, and the one of `id`? (A torn `.info` from a cut-off write.)
+fn info_usable(info: &[u8], id: Id20) -> bool {
+    parse_info(info).is_ok_and(|m| m.hash == id)
 }
 
 /// Record a torrent (verified info dict + trackers) in the index and load it.
@@ -1009,7 +1024,8 @@ async fn register(
     }
     let h = hex(meta.hash);
     let ip = app.store.info_path(&h);
-    if !ip.exists() {
+    // Written when missing, or when the stored one is torn (a write cut off) or not this torrent's.
+    if std::fs::read(&ip).map_or(true, |old| !info_usable(&old, meta.hash)) {
         std::fs::create_dir_all(ip.parent().unwrap()).map_err(fail_internal)?;
         let tmp = ip.with_extension("info.tmp");
         std::fs::write(&tmp, &info).map_err(fail_internal)?;
@@ -1069,8 +1085,13 @@ pub async fn add(app: &App, body: &[u8], background: bool) -> Result<Value, Fail
             // while it fetches metadata.
             let checked = checked_trackers(app, &h, &m.trackers).await;
             let trackers = checked.keep;
-            if app.store.info_path(&h).exists() && app.store.entry(&h).is_some() {
-                let info = std::fs::read(app.store.info_path(&h)).map_err(fail_internal)?;
+            // A stored info dict that is torn is fetched from peers again (`register` rewrites it).
+            let stored = app
+                .store
+                .entry(&h)
+                .and_then(|_| std::fs::read(app.store.info_path(&h)).ok())
+                .filter(|info| info_usable(info, id));
+            if let Some(info) = stored {
                 (info, trackers, vec![])
             } else {
                 // A background resolve (the page's peek queue) waits while a stream plays or
@@ -1666,9 +1687,10 @@ async fn apply_as(app: &App, id: Id20, asked: Asked) {
         return;
     }
     if p.run && run == Run::Paused {
-        let n = reload_refused(app, h.clone(), None).await;
-        if !Arc::ptr_eq(&n, &h) {
-            return; // checking its data again; the next tick brings it in line
+        match reload_refused(app, h.clone(), None).await {
+            Ok(n) if Arc::ptr_eq(&n, &h) => {}
+            // checking its data again (or not loaded: said already); the next tick goes on
+            _ => return,
         }
     }
     let want: HashSet<usize> = p.fetch.iter().copied().collect();
@@ -2680,28 +2702,33 @@ async fn refresh_trackers(app: &App) -> bool {
 /// refused is loaded again first, so it never announces there. Only when nobody reads it (an open
 /// stream holds the old handle); `own`: the file of a stream request asking, whose own `Opening`
 /// does not count. The caller holds `ops`.
-pub async fn reload_refused(app: &App, h: Handle, own: Option<usize>) -> Handle {
+pub async fn reload_refused(app: &App, h: Handle, own: Option<usize>) -> Result<Handle, Fail> {
     let id = h.info_hash();
     let hx = hex(id);
     let Some(e) = app.store.entry(&hx) else {
-        return h;
+        return after_reload(h, None);
     };
     if reload_of(app, &hx, &h, &e.trackers) != crate::trackers::Reload::Refused
         || app.store.readers_besides(id, own)
     {
-        return h;
+        return after_reload(h, None);
     }
     logln!("Trackers: {hx} holds a tracker refused in this run; loading it again first");
     // librqbit 9.1 deletes the piece bitfield with the handle; it is taken before and put back
     // before the load, so only a torrent still checking is hashed in full.
     let out = take_out(&app.session, &app.store, id, Resume::Keep).await;
-    match out.load(app).await {
-        Ok(n) => n,
-        Err(err) => {
-            elogln!("cache: reloading {hx}: {err:?}");
-            h
-        }
-    }
+    let loaded = out
+        .load(app)
+        .await
+        .inspect_err(|err| elogln!("cache: reloading {hx}: {err:?}"));
+    after_reload(h, Some(loaded))
+}
+
+/// What a caller of `reload_refused` goes on with: the handle it had when nothing was reloaded,
+/// the new one, or nothing when the load failed. The old handle is out of the session by then:
+/// streaming from it, selecting its files or unpausing it would act on a deleted torrent.
+fn after_reload<H>(old: H, reloaded: Option<Result<H, Fail>>) -> Result<H, Fail> {
+    reloaded.unwrap_or(Ok(old))
 }
 
 /// Checks the stored trackers again while the start-up pass found no network (backing off), and
@@ -2862,12 +2889,18 @@ pub async fn reconcile(app: &App) -> Recheck {
             }
         }
     }
-    // the rest are loaded again when next asked for, their data checked then
-    for (_, out) in taken {
-        out.discard();
-    }
+    finish_unloaded(taken, &app.store.dirs.cache);
     app.store.save();
     checked
+}
+
+/// The torrents `reconcile` took out and did not load again (they want no data): loaded again
+/// when next asked for. One that kept its pieces (a refused tracker) parks them for that load; one
+/// whose cache moved kept none and is checked in full then.
+fn finish_unloaded(taken: HashMap<String, Removed>, cache: &Path) {
+    for (_, out) in taken {
+        out.park(cache);
+    }
 }
 
 /// On exit: pause everything so librqbit's session records it paused.
@@ -3638,6 +3671,81 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// Bug 1: a torrent `reconcile` took out keeping its pieces (running with a refused tracker)
+    /// that wants no data is not loaded at start-up; its pieces must wait on disk for its next
+    /// load, or that load hashes every byte.
+    #[test]
+    fn a_torrent_taken_out_at_start_up_and_not_loaded_keeps_its_pieces() {
+        let d = std::env::temp_dir().join(format!("mote-unloaded-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join(crate::SESSION_DIR)).unwrap();
+        let other = "0000000000000000000000000000000000000001";
+        let mut taken = HashMap::new();
+        let kept = Removed {
+            hx: H.into(),
+            resume: Some(vec![0xe0]),
+        };
+        let moved = Removed {
+            hx: other.into(),
+            resume: None,
+        };
+        taken.insert(H.to_string(), kept);
+        taken.insert(other.to_string(), moved);
+        finish_unloaded(taken, &d);
+        assert_eq!(std::fs::read(resume_path(&d, H)).unwrap(), [0xe0], "parked");
+        assert!(!resume_path(&d, other).exists(), "a discarded one has none");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Bug 2: a load that fails after its pieces were put back leaves them there, so a passing
+    /// failure (the stored metadata unreadable for a moment, librqbit busy) costs no full check later.
+    #[tokio::test]
+    async fn a_failed_load_leaves_the_pieces_for_the_next() {
+        let d = std::env::temp_dir().join(format!("mote-failload-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join(crate::SESSION_DIR)).unwrap();
+        let out = Removed {
+            hx: H.into(),
+            resume: Some(vec![0xe0]),
+        };
+        let failed = out.load_by(&d, async { Err::<(), _>("refused") }).await;
+        assert_eq!(failed, Err("refused"));
+        assert_eq!(std::fs::read(resume_path(&d, H)).unwrap(), [0xe0]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Bug 4: once a reload took the old handle out, a failed load leaves the caller nothing to go
+    /// on with (streaming from, selecting files of or unpausing a deleted torrent).
+    #[test]
+    fn a_failed_reload_gives_no_handle_back() {
+        assert_eq!(after_reload(1, None).unwrap(), 1, "nothing reloaded");
+        assert_eq!(after_reload(1, Some(Ok(2))).unwrap(), 2, "the new one");
+        assert!(
+            after_reload(1, Some(Err(Fail::Internal("x".into())))).is_err(),
+            "not the old one"
+        );
+    }
+
+    /// Bug 5: a stored info dict that is torn or another torrent's is refused before librqbit sees
+    /// it, and a handle `add_torrent` answered for another torrent already loaded is never taken
+    /// out: only one this call added.
+    #[test]
+    fn a_wrong_or_torn_info_dict_never_costs_another_torrent() {
+        let info = b"d6:lengthi4e4:name1:a12:piece lengthi16384e6:pieces20:aaaaaaaaaaaaaaaaaaaae";
+        let id = parse_info(info).unwrap().hash;
+        assert!(info_usable(info, id));
+        let other = Id20::from_str(H).unwrap();
+        assert!(!info_usable(info, other), "another torrent's");
+        assert!(!info_usable(&info[..info.len() - 5], id), "torn");
+        assert!(!info_usable(b"", id), "empty");
+        assert!(!take_out_wrong(id, id, true));
+        assert!(take_out_wrong(id, other, true), "this call added it");
+        assert!(
+            !take_out_wrong(id, other, false),
+            "already loaded: someone else's"
+        );
+    }
+
     #[test]
     fn a_resume_file_is_put_back_whole() {
         let d = std::env::temp_dir().join(format!("mote-bitv-{}", std::process::id()));
@@ -3871,13 +3979,25 @@ mod tests {
         load().await;
         assert_eq!(resume_data(&session, id), Some(vec![0xe0]), "park resumed");
 
-        // Keep, a load that fails: the resume file goes again
+        // Keep, a load that fails: the resume file stays for the next load
         let out = take_out(&session, &store, id, Resume::Keep).await;
         let failed = out.load_by(&d, async { Err::<(), _>("refused") }).await;
         assert_eq!(failed, Err("refused"));
-        assert!(!bitv.exists(), "taken away after a failed load");
+        assert_eq!(
+            std::fs::read(&bitv).unwrap(),
+            [0xe0],
+            "left after a failed load"
+        );
+        load().await;
+        assert_eq!(
+            resume_data(&session, id),
+            Some(vec![0xe0]),
+            "the next resumed"
+        );
 
         // Discard, loaded: checked in full
+        let out = take_out(&session, &store, id, Resume::Discard).await;
+        out.discard();
         load().await;
         assert_eq!(resume_data(&session, id), Some(vec![0xf0]), "hashed again");
         let out = take_out(&session, &store, id, Resume::Discard).await;
