@@ -206,12 +206,12 @@ body.searching .panes .pane { transform: none; opacity: 1; pointer-events: auto;
 .big { position: fixed; left: 50%; top: 30%; transform: translate(-50%, -50%); font: var(--w-light) 56px/1 var(--font-display); font-variant-numeric: tabular-nums; pointer-events: none; text-shadow: 0 2px 12px var(--bg); }
 
 /* the Mote does not answer: a card of its own, and the other Motes */
-.down { flex: 1; display: flex; flex-direction: column; justify-content: flex-end; gap: var(--s3); padding-bottom: var(--s4); }
+.offline { flex: 1; display: flex; flex-direction: column; justify-content: flex-end; gap: var(--s3); padding-bottom: var(--s4); }
 .downcard { display: grid; gap: var(--s4); padding: var(--s5) var(--s4); background: var(--surface); border: 1px solid var(--line); border-left: 3px solid var(--ctl); border-radius: var(--r); }
 .downcard h2 { margin: 0; font: var(--w-light) var(--t-title)/1.25 var(--font-display); }
 .downcard .acts { display: flex; gap: var(--s2); flex-wrap: wrap; }
 .downcard .btn { min-height: 48px; padding: 0 var(--s5); }
-.down h3 { margin: var(--s3) 0 0; font: var(--w-bold) var(--t-small)/1.2 var(--font); color: var(--dim); letter-spacing: .04em; }
+.offline h3 { margin: var(--s3) 0 0; font: var(--w-bold) var(--t-small)/1.2 var(--font); color: var(--dim); letter-spacing: .04em; }
 
 /* pairing */
 .pair { display: flex; flex-direction: column; gap: var(--s3); padding-top: var(--s5); overflow: auto; }

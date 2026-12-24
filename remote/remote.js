@@ -668,7 +668,7 @@ function drawPad () {
   const playPane = h('section', { class: 'pane playing', role: 'tabpanel', 'aria-label': 'playing' }, card)
   const panes = h('div', { class: 'panes', data: { on: S.pivot } }, remotePane, playPane)
   swipeable(panes)
-  const down = h('section', { class: 'down', hidden: true, 'aria-label': 'not connected' })
+  const down = h('section', { class: 'offline', hidden: true, 'aria-label': 'not connected' })
   const pad = h('div', { class: 'pad off' }, pivotRow(), status, panes, big)
   Object.assign(S.el, { pad, panes, down })
   app.replaceChildren(head, pad, down, liveEl)
