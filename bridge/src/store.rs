@@ -1059,6 +1059,18 @@ fn reload_at_start(r: crate::trackers::Reload, paused: bool) -> bool {
     r == crate::trackers::Reload::Refused && !paused
 }
 
+/// Will a restored handle run? librqbit restores one that ran (after a hard kill) as checking
+/// its data first (`state_name` "checking") and starts it once that ends, unless it was restored
+/// paused (`ManagedTorrent::is_paused`, set before the check starts). So "checking" alone is not
+/// paused.
+fn restored_runs(state: &str, paused: bool) -> bool {
+    match state {
+        "live" => true,
+        "checking" => !paused,
+        _ => false,
+    }
+}
+
 /// Which handles one `tracker_upkeep` pass loads again: those paused and unread (`cands`: index,
 /// what `reload_need` said, paused and nobody reads it) with a refused tracker first, then those
 /// with a gain, at most `limit` in all; the rest wait for a later pass.
@@ -1258,8 +1270,7 @@ pub async fn restart_errored(app: &App, h: &Handle, own: Option<usize>) -> bool 
     }
     if refused {
         println!("cache: {hx} stopped with an error ({why}); loading it again (a refused tracker)");
-        remove_from_session(app, id, false).await;
-        return match ensure_loaded(app, &hx, true, vec![]).await {
+        return match reload_handle(app, id).await {
             Ok(_) => true,
             Err(err) => {
                 eprintln!("cache: reloading {hx}: {err:?}");
@@ -2246,14 +2257,22 @@ async fn refresh_trackers(app: &App) -> bool {
         println!(
             "Trackers: loading {hx} again with this run's trackers (its data is checked again)"
         );
-        remove_from_session(app, id, false).await;
-        if wants_data(e) {
-            if let Err(err) = ensure_loaded(app, &hx, true, vec![]).await {
-                eprintln!("cache: reloading {hx}: {err:?}");
-            }
+        if !wants_data(e) {
+            remove_from_session(app, id, false).await; // loaded again when next asked for
+        } else if let Err(err) = reload_handle(app, id).await {
+            eprintln!("cache: reloading {hx}: {err:?}");
         }
     }
     wanted > picked.len()
+}
+
+/// Loads a torrent again with this run's trackers, its data where it is: the one place a handle
+/// is deleted and added back for its trackers (an upkeep pass, `reload_refused`, `restart_errored`).
+/// librqbit 9.1 deletes the piece bitfield with the handle, so the load checks every piece again.
+/// The caller holds `ops`.
+async fn reload_handle(app: &App, id: Id20) -> Result<Handle, Fail> {
+    remove_from_session(app, id, false).await;
+    ensure_loaded(app, &hex(id), true, vec![]).await
 }
 
 /// Before a paused handle starts (a play, a lease, warm or keep): one holding a tracker this run
@@ -2272,8 +2291,7 @@ pub async fn reload_refused(app: &App, h: Handle, own: Option<usize>) -> Handle 
         return h;
     }
     println!("Trackers: {hx} holds a tracker refused in this run; loading it again first");
-    remove_from_session(app, id, false).await;
-    match ensure_loaded(app, &hx, true, vec![]).await {
+    match reload_handle(app, id).await {
         Ok(n) => n,
         Err(err) => {
             eprintln!("cache: reloading {hx}: {err:?}");
@@ -2353,7 +2371,7 @@ pub async fn reconcile(app: &App) -> Recheck {
             // lacks a usable tracker, by `tracker_upkeep` (a few at a time) or when next paused.
             // A tracker that was only silent in the start-up pass is no reason at all.
             let r = reload_of(app, &hx, &h, &e.trackers);
-            if reload_at_start(r, state_name(&h) != "live") {
+            if reload_at_start(r, !restored_runs(state_name(&h), h.is_paused())) {
                 println!(
                     "Trackers: {hx} runs with a tracker refused in this run; loading it again"
                 );
@@ -2508,6 +2526,20 @@ mod tests {
     #[test]
     fn a_start_up_loads_again_only_a_running_handle_with_a_refused_tracker() {
         use crate::trackers::Reload;
+        // a handle still checking its data after a hard kill runs once that ends: it counts
+        assert!(restored_runs("live", false));
+        assert!(restored_runs("checking", false));
+        assert!(!restored_runs("checking", true));
+        assert!(!restored_runs("paused", true));
+        assert!(!restored_runs("error", false));
+        assert!(reload_at_start(
+            Reload::Refused,
+            !restored_runs("checking", false)
+        ));
+        assert!(!reload_at_start(
+            Reload::Refused,
+            !restored_runs("checking", true)
+        ));
         assert!(reload_at_start(Reload::Refused, false));
         assert!(!reload_at_start(Reload::Refused, true));
         assert!(!reload_at_start(Reload::Gain, false));
