@@ -125,6 +125,8 @@ struct Runtime {
     private: Option<bool>,
     /// Bytes fetched from peers in earlier live periods of this run (librqbit resets on pause).
     fetched_base: u64,
+    /// "Its metadata is missing; not started" was said (`refused_without_info`).
+    said_no_info: bool,
 }
 
 /// How much of a torrent is gone, for `Store::forget_runtime`.
@@ -584,8 +586,19 @@ impl Store {
     }
 
     /// The torrent's `private` flag, from its info dict read in this run.
+    /// Its info dict was read (an add wrote it): a missing one is said again.
     fn note_private(&self, id: Id20, private: bool) {
-        self.runtime.lock().unwrap().entry(id).or_default().private = Some(private);
+        let mut rt = self.runtime.lock().unwrap();
+        let r = rt.entry(id).or_default();
+        r.private = Some(private);
+        r.said_no_info = false;
+    }
+
+    /// Whether "its metadata is missing" is still to be said for `id` (true once).
+    fn say_no_info_once(&self, id: Id20) -> bool {
+        let mut rt = self.runtime.lock().unwrap();
+        let r = rt.entry(id).or_default();
+        !std::mem::replace(&mut r.said_no_info, true)
     }
 
     /// Is the torrent private (`private=1`)? Loaded: what its handle says, never the disk.
@@ -633,6 +646,9 @@ impl Store {
         self.retry.lock().unwrap().forget(&hx);
         self.unloaded.lock().unwrap().remove(&hx);
         if gone == Gone::Data {
+            if let Some(r) = self.runtime.lock().unwrap().get_mut(&id) {
+                r.said_no_info = false;
+            }
             return;
         }
         self.runtime.lock().unwrap().remove(&id);
@@ -1731,34 +1747,66 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    /// What follows a file's test module, squeezed (`""` when nothing does). rustfmt indents
-    /// everything inside it, so its first line that is a bare `}` closes it.
-    fn after_tests(src: &str) -> String {
+    /// Items after a file's test module that are not `#[cfg(test)]` (their first lines). rustfmt
+    /// indents everything inside an item, so its first line that is a bare `}` closes the module,
+    /// and an item after it starts at column 0, its attributes and doc comment above it.
+    fn after_tests(src: &str) -> Vec<String> {
         let lines: Vec<&str> = src.lines().collect();
         let Some(m) = lines.iter().position(|l| *l == "mod tests {") else {
-            return String::new();
+            return vec![];
         };
         let end = m + lines[m..].iter().position(|l| *l == "}").expect("closed");
-        squeeze(&lines[end + 1..].join("\n"))
+        let mut test_only = false;
+        let mut found = vec![];
+        for l in &lines[end + 1..] {
+            if l.is_empty() || l.starts_with(char::is_whitespace) || l.starts_with("//") {
+                continue;
+            }
+            if l.starts_with('#') {
+                test_only |= *l == "#[cfg(test)]";
+                continue;
+            }
+            if l.starts_with(['}', ')', ']']) {
+                continue;
+            }
+            if !test_only {
+                found.push(l.to_string());
+            }
+            test_only = false;
+        }
+        found
     }
 
-    /// The code-only scans cut each file of `store/` at its test module: code after it would
-    /// escape them.
+    /// The code-only scans cut each file at its test module: code after it would escape them.
+    /// Only `#[cfg(test)]` items may follow it (cache.rs's `leak`).
     #[test]
-    fn no_code_follows_a_test_module_in_store() {
+    fn no_code_follows_a_test_module() {
         let one = "fn a() {}\n#[cfg(test)]\nmod tests {\n    fn t() {\n    }\n}\n// end\n";
-        assert_eq!(after_tests(one), "");
-        assert_eq!(after_tests("fn a() {}\n"), "");
+        assert!(after_tests(one).is_empty());
+        assert!(after_tests("fn a() {}\n").is_empty());
         let hidden = "#[cfg(test)]\nmod tests {\n    fn t() {}\n}\nfn hidden() {}\n";
-        assert_eq!(after_tests(hidden), "fnhidden(){}");
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("src")
-            .join("store");
-        for f in std::fs::read_dir(dir).unwrap() {
-            let p = f.unwrap().path();
-            let src = std::fs::read_to_string(&p).unwrap();
-            assert_eq!(after_tests(&src), "", "{}", p.display());
+        assert_eq!(after_tests(hidden), ["fn hidden() {}"]);
+        let helper = "#[cfg(test)]\nmod tests {\n}\n/// for tests\n#[cfg(test)]\n#[allow(x)]\npub mod leak {\n    fn f() {}\n}\n";
+        assert!(
+            after_tests(helper).is_empty(),
+            "a test-only item may follow"
+        );
+        let then = format!("{helper}const X: u8 = 1;\n");
+        assert_eq!(after_tests(&then), ["const X: u8 = 1;"], "not one after it");
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = 0;
+        for dir in [src.clone(), src.join("store")] {
+            for f in std::fs::read_dir(dir).unwrap() {
+                let p = f.unwrap().path();
+                if p.extension() != Some(std::ffi::OsStr::new("rs")) {
+                    continue;
+                }
+                let code = std::fs::read_to_string(&p).unwrap();
+                assert!(after_tests(&code).is_empty(), "{}", p.display());
+                files += 1;
+            }
         }
+        assert!(files > 20, "every file of bridge/src read");
     }
 
     /// librqbit's own restart (`unpause`) of a torrent in error deletes its resume file and checks
@@ -1858,6 +1906,16 @@ mod tests {
             reload.ends_with(".await}"),
             "reload_when's answer is its answer"
         );
+        // no info dict: not taken out, and not started either (it holds a refused tracker)
+        assert!(
+            reload.contains(
+                "letneed=matchreload_made(due,||app.store.has_info(&hx)){Made::Reload=>true,\
+                 Made::Leave=>false,Made::Refuse=>returnErr(refused_without_info(&app.store,id)),};"
+            ),
+            "reload_refused refuses without an info dict"
+        );
+        let upkeep = body_of(&code, "asyncfnrefresh_trackers(");
+        assert!(upkeep.contains("app.store.has_info(&hex(h.info_hash())))==Made::Reload;"));
         let apply = body_of(&code, "asyncfnapply_as(");
         let start = "letr=reload_refused(app,h.clone(),None).await;\
                      if!start_after_reload(&h,&r,Arc::ptr_eq){return;}";
@@ -1915,7 +1973,8 @@ mod tests {
             record(&store),
             Some(Runtime {
                 private: Some(true),
-                fetched_base: 7
+                fetched_base: 7,
+                said_no_info: false,
             }),
             "the info dict and the entry stay: so does the record"
         );

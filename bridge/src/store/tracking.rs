@@ -297,7 +297,7 @@ async fn refresh_trackers(app: &App) -> bool {
             let due = r != crate::trackers::Reload::Keep
                 && run_of(h) == Run::Paused
                 && !app.store.any_readers(h.info_hash());
-            let idle = reload_made(due, || app.store.has_info(&hex(h.info_hash())));
+            let idle = reload_made(due, || app.store.has_info(&hex(h.info_hash()))) == Made::Reload;
             (i, r, idle)
         })
         .collect();
@@ -324,7 +324,7 @@ async fn refresh_trackers(app: &App) -> bool {
 /// stream holds the old handle); `own`: the file of a stream request asking, whose own `Opening`
 /// does not count. With its info dict gone it is not taken out (its load would fail) and not
 /// started either: the caller gets an error and the handle stays paused until the magnet is
-/// added again (`reload_made`). The caller holds `ops`.
+/// added again (`reload_made`: `Made::Refuse`). The caller holds `ops`.
 pub async fn reload_refused(app: &App, h: Handle, own: Option<usize>) -> Result<Handle, Fail> {
     let id = h.info_hash();
     let hx = hex(id);
@@ -333,13 +333,11 @@ pub async fn reload_refused(app: &App, h: Handle, own: Option<usize>) -> Result<
         .entry(&hx)
         .is_some_and(|e| reload_of(app, &h, &e.trackers) == crate::trackers::Reload::Refused)
         && !app.store.readers_besides(id, own);
-    let need = reload_made(due, || app.store.has_info(&hx));
-    if due && !need {
-        elogln!("cache: {hx} holds a tracker refused in this run and its metadata is missing; not started");
-        return Err(Fail::NotFound(
-            "torrent metadata missing; add the magnet again".into(),
-        ));
-    }
+    let need = match reload_made(due, || app.store.has_info(&hx)) {
+        Made::Reload => true,
+        Made::Leave => false,
+        Made::Refuse => return Err(refused_without_info(&app.store, id)),
+    };
     reload_when(h, need, async {
         logln!("Trackers: {hx} holds a tracker refused in this run; loading it again first");
         // librqbit 9.1 deletes the piece bitfield with the handle; it is taken before and put
@@ -352,13 +350,42 @@ pub async fn reload_refused(app: &App, h: Handle, own: Option<usize>) -> Result<
     .await
 }
 
+/// What becomes of a tracker reload (`reload_made`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Made {
+    /// None is due: the handle goes on as it is.
+    Leave,
+    /// Taken out and loaded again.
+    Reload,
+    /// Due, but its info dict is gone: not taken out (the load would fail and the torrent leave
+    /// the session). `reload_refused` then refuses to start it (it holds a refused tracker);
+    /// `refresh_trackers` leaves it as it is.
+    Refuse,
+}
+
 /// Is a tracker reload that is `due` made? Only while the torrent's info dict is on disk
 /// (`on_disk`, asked only when one is due: one metadata call, nothing parsed): the reload takes
 /// the handle out and loads it again from that file, and without it the load fails and the torrent
 /// leaves the session, to wait in `Store::unloaded` until its magnet is added again. A torn file
 /// still gets through (the load then fails as before).
-fn reload_made(due: bool, on_disk: impl FnOnce() -> bool) -> bool {
-    due && on_disk()
+fn reload_made(due: bool, on_disk: impl FnOnce() -> bool) -> Made {
+    match (due, due && on_disk()) {
+        (false, _) => Made::Leave,
+        (true, true) => Made::Reload,
+        (true, false) => Made::Refuse,
+    }
+}
+
+/// `reload_refused`'s answer for `Made::Refuse`: an error, said in the log once per torrent (the
+/// tick asks every 2 s while it is wanted) until its metadata is noted again or it is forgotten.
+fn refused_without_info(store: &Store, id: Id20) -> Fail {
+    if store.say_no_info_once(id) {
+        elogln!(
+            "cache: {} holds a tracker refused in this run and its metadata is missing; not started",
+            hex(id)
+        );
+    }
+    Fail::NotFound("torrent metadata missing; add the magnet again".into())
 }
 
 /// What a caller of `reload_refused` goes on with: the handle it had when nothing is reloaded
@@ -522,24 +549,44 @@ mod tests {
                 there
             }
         };
-        assert!(!reload_made(false, on(true)));
-        assert!(!reload_made(false, on(false)));
+        // (due, on disk) -> what becomes of it
+        assert_eq!(reload_made(false, on(true)), Made::Leave);
+        assert_eq!(reload_made(false, on(false)), Made::Leave);
         assert_eq!(asked.get(), 0, "nothing due: the disk is not asked");
-        assert!(reload_made(true, on(true)));
-        assert!(!reload_made(true, on(false)), "no info dict: no reload");
+        assert_eq!(reload_made(true, on(true)), Made::Reload);
+        assert_eq!(
+            reload_made(true, on(false)),
+            Made::Refuse,
+            "no info dict: not taken out, and not started"
+        );
         assert_eq!(asked.get(), 2);
 
         let d = std::env::temp_dir().join(format!("mote-has-info-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         let store = crate::store::test_support::test_store(&d);
         let hx = crate::store::test_support::H;
-        assert!(!reload_made(true, || store.has_info(hx)));
+        assert_eq!(reload_made(true, || store.has_info(hx)), Made::Refuse);
         std::fs::create_dir_all(store.info_path(hx).parent().unwrap()).unwrap();
         std::fs::write(store.info_path(hx), b"d4:na").unwrap();
-        assert!(
+        assert_eq!(
             reload_made(true, || store.has_info(hx)),
+            Made::Reload,
             "a torn one still gets through"
         );
+        // the refusal is said once per torrent, again once its metadata is noted or it is forgotten
+        let id = Id20::from_str(hx).unwrap();
+        assert!(store.say_no_info_once(id));
+        assert!(!store.say_no_info_once(id));
+        assert!(matches!(
+            refused_without_info(&store, id),
+            Fail::NotFound(_)
+        ));
+        store.note_private(id, false);
+        assert!(store.say_no_info_once(id), "an add wrote it since");
+        store.forget_runtime(id, Gone::Data);
+        assert!(store.say_no_info_once(id), "its data dropped");
+        store.forget_runtime(id, Gone::Torrent);
+        assert!(store.say_no_info_once(id), "forgotten");
         let _ = std::fs::remove_dir_all(&d);
     }
 

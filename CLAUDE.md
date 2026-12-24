@@ -943,7 +943,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   handle, never the deleted one), and `tracker_upkeep` reloads paused, unread ones at most 4 a pass
   (`pick_reloads`), a running one when it is next paused. No tracker reload is made while the torrent's `<hash>.info`
   is missing (`reload_made`, 0.8.0; one metadata call, a torn file still gets through): upkeep leaves the handle as it
-  is, and a start of one holding a refused tracker answers an error and leaves it paused until the magnet is added again. The decisions are unit-tested only; a real start-up with a slow
+  is, and a start of one holding a refused tracker answers an error and leaves it paused until the magnet is added again
+  (`Made::Refuse`; said in the log once per torrent). The decisions are unit-tested only; a real start-up with a slow
   name and a refused tracker on a restored handle were never run. A load resolves nothing (it runs under `ops`): it uses what the run
   knows (`Seen::plan`) and leaves the rest to `tracker_upkeep`; a stream, a mode change and a resume check what it lacks
   first, outside `ops`, within 3 s (`prepare_load`); resume all does it for every torrent it loads in one pass, 3 s in all

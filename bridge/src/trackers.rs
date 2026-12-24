@@ -161,11 +161,12 @@ fn norm(s: &str) -> String {
 /// trackers and every one is a fallback tracker, of this run or an earlier one (librqbit's
 /// `.session` keeps what a handle was given), that the torrent does not store as its own.
 pub fn fallback_in_use(handle: &[String], stored: &[String]) -> bool {
+    // Nearly every handle holds a tracker of its own: answered at the first, nothing stored parsed.
+    if handle.is_empty() || !handle.iter().all(|t| is_fallback(t)) {
+        return false;
+    }
     let own: HashSet<String> = stored.iter().map(|t| norm(t)).collect();
-    !handle.is_empty()
-        && handle
-            .iter()
-            .all(|t| is_fallback(t) && !own.contains(&norm(t)))
+    handle.iter().all(|t| !own.contains(&norm(t)))
 }
 
 /// Why a loaded handle should be loaded again with this run's trackers. librqbit 9.1 cannot change a
