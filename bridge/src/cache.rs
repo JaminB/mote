@@ -267,16 +267,71 @@ pub struct FileView {
     pub active: bool,
     /// The user's hold on it (`downloads::Hold`).
     pub hold: Hold,
+    /// A page shows the item this file plays (`viewers` `next`), and the bridge picked it for a
+    /// pre-roll (`viewers::pick_prerolls`: capped, and only while nothing plays, nothing is stopped
+    /// and the disk is not full).
+    pub next: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Plan {
     /// Files librqbit should fetch.
     pub fetch: Vec<usize>,
-    /// Keep the torrent connected to peers.
+    /// Keep the torrent connected to peers, for something other than a pre-roll. Only this starts an
+    /// errored torrent again.
     pub run: bool,
     /// Complete keep-mode files still in the cache: move them to the keep directory.
     pub move_to_keep: Vec<usize>,
+    /// Files whose head a stream of the bridge's own holds (`store::hold_prerolls`): the torrent runs
+    /// for them too, but nothing is selected, so only what that stream asks for arrives.
+    pub preroll: Vec<usize>,
+}
+
+impl Plan {
+    /// Does the torrent run: for `run`, or for a pre-roll.
+    pub fn runs(&self) -> bool {
+        self.run || !self.preroll.is_empty()
+    }
+}
+
+/// May file `i` be pre-rolled, whatever pages name: data of it is missing, nobody plays it, nothing
+/// else fetches it (its mode, a watch), and the user holds no file of the torrent (a pause, a
+/// stop all). The last in line: it never makes a file wanted, kept or watched.
+pub fn may_preroll(files: &[FileView], i: usize, starved: bool) -> bool {
+    let Some(f) = files.get(i) else {
+        return false;
+    };
+    !f.complete
+        && !f.kept
+        && !f.active
+        && !crate::downloads::wanted(f.mode, f.active, f.hold, starved)
+        && files.iter().all(|x| x.hold == Hold::None)
+}
+
+/// librqbit fetches the pieces from an open stream's position up to this far ahead (its fixed
+/// `PER_STREAM_BUF_DEFAULT`, 9.1 `torrent_state/streaming.rs`): the head a pre-roll brings.
+pub const PREROLL_HEAD: u64 = 32 * 1024 * 1024;
+/// The end of a file a pre-roll brings once the head is there: where an MP4 may keep its index,
+/// which a player asks for right after the first bytes.
+pub const PREROLL_TAIL: u64 = 2 * 1024 * 1024;
+
+/// Where a pre-roll holds its stream in a file (`have` as `file_ranges` reads it): at its start while
+/// any of its first `PREROLL_HEAD` bytes is missing, then at its last `PREROLL_TAIL` bytes. librqbit
+/// then fetches the pieces from there to at most `PREROLL_HEAD` further, never past the file's end;
+/// once the tail is there too, nothing is left in that window and nothing more arrives.
+pub fn preroll_at(
+    have: &[u8],
+    piece_len: u64,
+    total_len: u64,
+    file_offset: u64,
+    file_len: u64,
+) -> u64 {
+    let head = file_len.min(PREROLL_HEAD);
+    let ranges = file_ranges(have, piece_len, total_len, file_offset, file_len);
+    match ranges.first() {
+        Some(&(0, end)) if end >= head => file_len.saturating_sub(PREROLL_TAIL),
+        _ => 0,
+    }
 }
 
 /// The whole download policy. Warm and keep run to completion with or without a page, except
@@ -284,7 +339,8 @@ pub struct Plan {
 /// fetched only while it is looked at (`active`); a torrent with nothing to fetch is paused (so
 /// the bridge never sits seeding), except while a peek read is open (`probing`: librqbit fetches
 /// the pieces an open stream asks for, and only a running torrent has peers) and briefly after
-/// the page added or opened it.
+/// the page added or opened it. Last in line, a file a page shows next (`FileView::next`) that
+/// `may_preroll` is pre-rolled: the torrent runs, nothing is selected for it.
 pub fn plan(
     files: &[FileView],
     page_alive: bool,
@@ -309,10 +365,14 @@ pub fn plan(
     // Just added or touched: stay connected so playback starts fast, unless all is on disk.
     let missing = files.iter().any(|f| !f.complete && !f.kept);
     let run = !fetch.is_empty() || (missing && (probing || (page_alive && recently_touched)));
+    let preroll = (0..files.len())
+        .filter(|&i| files[i].next && may_preroll(files, i, starved))
+        .collect();
     Plan {
         fetch,
         run,
         move_to_keep,
+        preroll,
     }
 }
 
@@ -592,6 +652,7 @@ mod tests {
             kept,
             active,
             hold: Hold::None,
+            next: false,
         }
     }
 
@@ -735,6 +796,151 @@ mod tests {
             !p.run,
             "a warm torrent alone pauses for a starved stream elsewhere"
         );
+    }
+
+    fn next(mode: Mode, complete: bool) -> FileView {
+        FileView {
+            next: true,
+            ..fv(mode, complete, false, false)
+        }
+    }
+
+    #[test]
+    fn plan_pre_rolls_last() {
+        let stream = fv(Mode::Stream, false, false, false);
+        // no page shows anything next: as before
+        let p = plan(&[stream], true, false, false, false);
+        assert!(p.preroll.is_empty() && !p.runs());
+        // a paused torrent a page shows next: it runs, nothing is selected (only the held
+        // stream's head arrives), and it is no reason to start it after an error
+        let p = plan(
+            &[next(Mode::Stream, false), stream],
+            true,
+            false,
+            false,
+            false,
+        );
+        assert_eq!(p.preroll, vec![0]);
+        assert!(p.fetch.is_empty(), "never a whole file");
+        assert!(!p.run && p.runs(), "runs for the pre-roll only");
+        // without a page in touch too: the lease is the page
+        let p = plan(&[next(Mode::Stream, false)], false, false, false, false);
+        assert_eq!(p.preroll, vec![0]);
+        // complete or kept: nothing to do
+        let p = plan(&[next(Mode::Stream, true)], true, false, false, false);
+        assert!(p.preroll.is_empty() && !p.runs());
+        let kept = FileView {
+            kept: true,
+            ..next(Mode::Keep, true)
+        };
+        let p = plan(&[kept], true, false, false, false);
+        assert!(p.preroll.is_empty() && !p.runs());
+        // fetched in full by its mode: warm/keep keep their own rules, no pre-roll beside them
+        let p = plan(&[next(Mode::Warm, false)], false, false, false, false);
+        assert_eq!((p.fetch, p.preroll), (vec![0], vec![]));
+        // watched: the player reads it (and stream first stops every pre-roll: `preroll_allowed`)
+        let watched = FileView {
+            active: true,
+            ..next(Mode::Stream, false)
+        };
+        let p = plan(&[watched], true, false, false, false);
+        assert_eq!((p.fetch, p.preroll), (vec![0], vec![]));
+        // the user's hold on any file of the torrent: never started for a pre-roll
+        for hold in [Hold::Stopped, Hold::Parked] {
+            let held = FileView {
+                hold,
+                ..fv(Mode::Warm, false, false, false)
+            };
+            let p = plan(
+                &[next(Mode::Stream, false), held],
+                true,
+                false,
+                false,
+                false,
+            );
+            assert!(p.preroll.is_empty() && !p.runs(), "{hold:?}");
+            let own = FileView {
+                hold,
+                ..next(Mode::Stream, false)
+            };
+            let p = plan(&[own], true, false, false, false);
+            assert!(p.preroll.is_empty() && !p.runs(), "{hold:?}");
+        }
+        // a pre-roll beside a real reason to run changes nothing of that reason
+        let p = plan(
+            &[
+                next(Mode::Stream, false),
+                fv(Mode::Warm, false, false, false),
+            ],
+            false,
+            false,
+            false,
+            false,
+        );
+        assert_eq!((p.fetch, p.preroll, p.run), (vec![1], vec![0], true));
+        // and it is no reason to pin the cache, or to call it watched
+        assert!(!pinned(&[next(Mode::Stream, false)]));
+        // a file the plan does not hold
+        assert!(!may_preroll(&[stream], 1, false));
+    }
+
+    /// A bitfield of `n` pieces with `has(piece)` set.
+    fn bits(n: u64, has: impl Fn(u64) -> bool) -> Vec<u8> {
+        let mut b = vec![0u8; n.div_ceil(8) as usize];
+        for p in (0..n).filter(|&p| has(p)) {
+            b[(p / 8) as usize] |= 0x80 >> (p % 8);
+        }
+        b
+    }
+
+    #[test]
+    fn a_pre_roll_holds_the_head_then_the_tail() {
+        const MIB: u64 = 1024 * 1024;
+        let pl = 4 * MIB;
+        // one 100 MiB file in 4 MiB pieces: the head is pieces 0..8
+        let total = 100 * MIB;
+        let n = total.div_ceil(pl);
+        assert_eq!(preroll_at(&bits(n, |_| false), pl, total, 0, total), 0);
+        let head = bits(n, |p| p < 8);
+        assert_eq!(preroll_at(&head, pl, total, 0, total), total - PREROLL_TAIL);
+        // one piece of the head missing: still at the start
+        let gap = bits(n, |p| p < 8 && p != 7);
+        assert_eq!(preroll_at(&gap, pl, total, 0, total), 0);
+        // pieces past the head alone do not count
+        assert_eq!(preroll_at(&bits(n, |p| p >= 1), pl, total, 0, total), 0);
+        // a file starting part way into a piece: its head ends in piece 8
+        let (off, len) = (3 * MIB, 90 * MIB);
+        let t2 = off + len + 5 * MIB;
+        let n2 = t2.div_ceil(pl);
+        assert_eq!(preroll_at(&bits(n2, |p| p < 8), pl, t2, off, len), 0);
+        assert_eq!(
+            preroll_at(&bits(n2, |p| p < 9), pl, t2, off, len),
+            len - PREROLL_TAIL
+        );
+        // a file smaller than the head: its head is all of it, so it is held at the start until
+        // complete (and a complete file is never pre-rolled)
+        let small = 10 * MIB;
+        let n3 = small.div_ceil(pl);
+        assert_eq!(preroll_at(&bits(n3, |p| p < 2), pl, small, 0, small), 0);
+        assert_eq!(
+            preroll_at(&bits(n3, |_| true), pl, small, 0, small),
+            small - PREROLL_TAIL
+        );
+        // the last file, ending in a short last piece: the tail window ends at the file's end
+        let (off4, len4) = (50 * MIB, 41 * MIB + 7);
+        let t4 = off4 + len4;
+        let n4 = t4.div_ceil(pl);
+        let head4 = bits(n4, |p| (12..=20).contains(&p));
+        assert_eq!(preroll_at(&head4, pl, t4, off4, len4), len4 - PREROLL_TAIL);
+        // a file between the head and the head plus the tail: the tail starts inside the head
+        let mid = PREROLL_HEAD + MIB;
+        let n5 = mid.div_ceil(pl);
+        assert_eq!(
+            preroll_at(&bits(n5, |p| p < 8), pl, mid, 0, mid),
+            mid - PREROLL_TAIL
+        );
+        // nothing known (no pieces, an empty file)
+        assert_eq!(preroll_at(&[], 0, 0, 0, 0), 0);
     }
 
     #[test]

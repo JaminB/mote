@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { HEARTBEAT_MS, PAUSE_GRACE_MS, MAX_ENTRIES, newClientId, leaseFor, sameLease, emptyLease, isEmpty, shouldSend, pausedFor, playerState, createLeaseSender, streamingIncomplete } from '../js/viewing.js'
+import { HEARTBEAT_MS, PAUSE_GRACE_MS, MAX_ENTRIES, MAX_NEXT, takesNext, leaseBody, bodyEmpty, newClientId, leaseFor, sameLease, emptyLease, isEmpty, shouldSend, pausedFor, playerState, createLeaseSender, streamingIncomplete } from '../js/viewing.js'
 
 const H = '08ada5a7a6183aae1e09d831df6748d566095a10'
 const H2 = 'c9e15763f722f23e98a29decdfae341b98d53056'
@@ -41,6 +41,53 @@ describe('leaseFor', () => {
     const idle = Array.from({ length: 12 }, (_, i) => ({ hash: H, idx: i, ended: true }))
     expect(leaseFor(idle).idle).toHaveLength(MAX_ENTRIES)
     expect(leaseFor()).toEqual(emptyLease())
+  })
+})
+
+describe('next: the open title\'s page', () => {
+  const C = '0123456789abcdef'
+  it('names what play would read, after the players, never a file a player holds', () => {
+    // no title open: the lease is as before, with no next at all
+    expect(leaseFor([{ hash: H, idx: 0, playing: true }], [])).toEqual({ watch: [[H, 0]], idle: [] })
+    expect(leaseFor([], [{ h: H, i: 3 }])).toEqual({ watch: [], idle: [], next: [[H, 3]] })
+    // a film's resume point and its start; one twice is named once
+    expect(leaseFor([], [{ h: H, i: 2 }, { h: H, i: 0 }, { h: H, i: 2 }]).next).toEqual([[H, 2], [H, 0]])
+    // watched or idle in a player: the player's word wins
+    const players = [{ hash: H, idx: 0, playing: true }, { hash: H2, idx: 1, ended: true }]
+    expect(leaseFor(players, [{ h: H, i: 0 }, { h: H2, i: 1 }])).toEqual({ watch: [[H, 0]], idle: [[H2, 1]] })
+    // anything that is not a file of a torrent, and more than the bridge takes
+    expect(leaseFor([], [null, { h: 'nope', i: 0 }, { h: H, i: -1 }, { h: H, i: 1.5 }, { h: H.toUpperCase(), i: 0 }, { i: 0 }])).toEqual(emptyLease())
+    const three = [{ h: H, i: 0 }, { h: H, i: 1 }, { h: H2, i: 0 }]
+    expect(leaseFor([], three).next).toHaveLength(MAX_NEXT)
+  })
+
+  it('is part of what changed and of what is empty', () => {
+    const a = leaseFor([], [{ h: H, i: 0 }])
+    expect(isEmpty(a)).toBe(false)
+    expect(sameLease(a, leaseFor([], [{ h: H, i: 0 }]))).toBe(true)
+    expect(sameLease(a, leaseFor([], [{ h: H, i: 1 }]))).toBe(false)
+    expect(sameLease(a, emptyLease())).toBe(false)
+    // a change of next alone is sent at once; the title closed sends the release once
+    expect(shouldSend(emptyLease(), a, { now: 1, sentAt: 0 })).toBe(true)
+    expect(shouldSend(a, emptyLease(), { now: 1, sentAt: 0 })).toBe(true)
+  })
+
+  it('goes only to a bridge from 0.8.0, which refuses nothing it does not know of', () => {
+    for (const v of ['0.8.0', '0.8.1', '0.9.0', '1.0.0', '0.8.0-dev']) expect(takesNext(v), v).toBe(true)
+    for (const v of ['0.7.5', '0.7.9', '0.6.0', '', undefined, null, 'x', '8']) expect(takesNext(v), String(v)).toBe(false)
+    const l = leaseFor([{ hash: H2, idx: 1, playing: true }], [{ h: H, i: 0 }])
+    expect(leaseBody(C, l, true)).toEqual({ client: C, watch: [[H2, 1]], idle: [], next: [[H, 0]] })
+    // an older bridge (0.7.5 says "unknown field") gets the lease without it
+    expect(leaseBody(C, l, false)).toEqual({ client: C, watch: [[H2, 1]], idle: [] })
+    expect(leaseBody(C, l, undefined)).toEqual({ client: C, watch: [[H2, 1]], idle: [] })
+    // no next: never an empty list
+    expect(leaseBody(C, emptyLease(), true)).toEqual({ client: C, watch: [], idle: [] })
+    // a lease of only a next is a release to an older bridge
+    const only = leaseFor([], [{ h: H, i: 0 }])
+    expect(bodyEmpty(leaseBody(C, only, false))).toBe(true)
+    expect(bodyEmpty(leaseBody(C, only, true))).toBe(false)
+    expect(bodyEmpty(leaseBody(C, l, false))).toBe(false)
+    expect(bodyEmpty({ client: C, watch: [], idle: [[H, 0]] })).toBe(false)
   })
 })
 

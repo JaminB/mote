@@ -1,0 +1,289 @@
+//! Hot start: the head of a file a page shows next (`viewers` `next`), fetched before play is pressed.
+//!
+//! The bridge opens a librqbit stream of the file itself and never reads it. librqbit fetches, ahead of
+//! anything else, the pieces from an open stream's position to 32 MiB further (`cache::PREROLL_HEAD`),
+//! whether or not the file is selected, and keeps a torrent connected while a stream of an unfinished
+//! file is open. So with nothing selected, only that window arrives: the head, then (the stream moved
+//! to `cache::preroll_at`) the tail. Nothing here touches the index: no mode, no hold, no `lastUsed`.
+
+use super::*;
+use tokio::io::AsyncSeekExt;
+
+/// One file being pre-rolled: a stream of the handle it was opened on, held at `at`.
+pub(super) struct Held {
+    handle: Handle,
+    /// librqbit's `FileStream` (not nameable from outside the crate).
+    stream: Box<dyn tokio::io::AsyncSeek + Send + Unpin>,
+    at: u64,
+}
+
+/// A torrent stopped on a full disk: nothing is pre-rolled until that clears.
+fn disk_full(app: &App) -> bool {
+    let handles: Vec<Handle> = app
+        .session
+        .with_torrents(|it| it.map(|(_, h)| h.clone()).collect());
+    handles.iter().any(|h| {
+        torrent_error(h).is_some_and(|t| classify_error(&t, cfg!(windows)) == Why::DiskFull)
+    })
+}
+
+/// The files of a loaded torrent as the plan sees them, if it may be pre-rolled at all: settled (not
+/// checking) and not in librqbit's error state, so a pre-roll never asks for a restart.
+fn preroll_views(app: &App, hx: &str, alive: bool) -> Option<Vec<FileView>> {
+    let id = Id20::from_str(hx).ok()?;
+    let h = app.session.get(TorrentIdOrHash::Hash(id))?;
+    if !matches!(run_of(&h), Run::Paused | Run::Live) {
+        return None;
+    }
+    let e = app.store.entry(hx)?;
+    Some(views(app, &h, &e, alive))
+}
+
+/// The files of `id` the bridge pre-rolls now: those pages name in `next` that
+/// `viewers::pick_prerolls` takes, of torrents already loaded in this run (none is loaded or added
+/// for it), while `downloads::preroll_allowed`.
+pub(super) fn picked_prerolls(app: &App, id: Id20) -> Vec<usize> {
+    let hx = hex(id);
+    let t = now();
+    if !app.viewers.lock().unwrap().names_next(t, &hx) {
+        return Vec::new();
+    }
+    let level = *app.level.borrow();
+    if !downloads::preroll_allowed(level, app.quiet.load(Ordering::SeqCst), disk_full(app)) {
+        return Vec::new();
+    }
+    let files = app.viewers.lock().unwrap().next_files(t);
+    let alive = page_alive(app);
+    let mut seen: HashMap<String, Option<Vec<FileView>>> = HashMap::new();
+    let picked = crate::viewers::pick_prerolls(&files, |h, i| {
+        seen.entry(h.to_string())
+            .or_insert_with(|| preroll_views(app, h, alive))
+            .as_ref()
+            .is_some_and(|v| crate::cache::may_preroll(v, i, level.starved))
+    });
+    picked
+        .into_iter()
+        .filter(|(h, _)| *h == hx)
+        .map(|(_, i)| i)
+        .collect()
+}
+
+/// The plan as carried out: a pre-roll makes the torrent run (`Plan::run`) only when it can start
+/// as it is. One that would have to be loaded again first (it holds a tracker refused in this run)
+/// is not pre-rolled: a pre-roll never reloads a handle; the play does that.
+pub(super) fn with_preroll(app: &App, h: &Handle, run: Run, mut p: Plan) -> Plan {
+    if !p.run && !p.preroll.is_empty() && run == Run::Paused && refused_reload_due(app, h, None) {
+        p.preroll.clear();
+    }
+    p.run = p.runs();
+    p
+}
+
+/// Hold a stream on each of `files` of `h` at its `preroll_at` place, and let go of every other this
+/// torrent holds (or one opened on a handle that has since been replaced). Caller holds `ops`.
+pub(super) async fn hold_prerolls(app: &App, h: &Handle, files: &[usize]) {
+    let id = h.info_hash();
+    let stale: Vec<Held> = {
+        let mut held = app.store.prerolls.lock().unwrap();
+        let gone: Vec<(Id20, usize)> = held
+            .iter()
+            .filter(|((x, i), k)| *x == id && (!files.contains(i) || !Arc::ptr_eq(&k.handle, h)))
+            .map(|(k, _)| *k)
+            .collect();
+        gone.iter().filter_map(|k| held.remove(k)).collect()
+    };
+    drop(stale);
+    if files.is_empty() {
+        return;
+    }
+    let Some(places) = places(app, h, files) else {
+        return;
+    };
+    let hx = hex(id);
+    for (i, at) in places {
+        let had = app.store.prerolls.lock().unwrap().remove(&(id, i));
+        let mut k = match had {
+            Some(k) => k,
+            None => match h.clone().stream(i).await {
+                Ok(stream) => Held {
+                    handle: h.clone(),
+                    stream: Box::new(stream),
+                    at: 0,
+                },
+                Err(e) => {
+                    elogln!("cache: pre-roll of {hx} file {i}: {e:#}");
+                    continue;
+                }
+            },
+        };
+        if k.at != at {
+            if let Err(e) = k.stream.seek(std::io::SeekFrom::Start(at)).await {
+                elogln!("cache: pre-roll of {hx} file {i}: {e:#}");
+                continue;
+            }
+            k.at = at;
+        }
+        app.store.prerolls.lock().unwrap().insert((id, i), k);
+    }
+}
+
+/// Where each of `files` is held (`preroll_at`), from the torrent's verified pieces.
+fn places(app: &App, h: &Handle, files: &[usize]) -> Option<Vec<(usize, u64)>> {
+    let id = h.info_hash();
+    let api = librqbit::Api::new(app.session.clone(), None);
+    let (have, _) = api.api_dump_haves(TorrentIdOrHash::Hash(id)).ok()?;
+    h.with_metadata(|m| {
+        let piece = m.lengths().default_piece_length() as u64;
+        let total = m.lengths().total_length();
+        files
+            .iter()
+            .filter_map(|&i| {
+                let fi = m.file_infos.get(i)?;
+                let at = crate::cache::preroll_at(
+                    have.as_raw_slice(),
+                    piece,
+                    total,
+                    fi.offset_in_torrent,
+                    fi.len,
+                );
+                Some((i, at))
+            })
+            .collect()
+    })
+    .ok()
+}
+
+impl Store {
+    /// Let go of every pre-roll of `id` (it leaves the session, its data goes, or it is in error).
+    pub(super) fn drop_prerolls(&self, id: Id20) {
+        let gone: Vec<Held> = {
+            let mut held = self.prerolls.lock().unwrap();
+            let keys: Vec<(Id20, usize)> = held.keys().filter(|(x, _)| *x == id).copied().collect();
+            keys.iter().filter_map(|k| held.remove(k)).collect()
+        };
+        drop(gone);
+    }
+
+    /// Pre-rolls whose torrent left the session, or was loaded again, go (`tick`).
+    pub(super) fn sweep_prerolls(&self, session: &librqbit::Session) {
+        let gone: Vec<Held> = {
+            let mut held = self.prerolls.lock().unwrap();
+            let keys: Vec<(Id20, usize)> = held
+                .iter()
+                .filter(|((id, _), k)| {
+                    session
+                        .get(TorrentIdOrHash::Hash(*id))
+                        .is_none_or(|h| !Arc::ptr_eq(&h, &k.handle))
+                })
+                .map(|(k, _)| *k)
+                .collect();
+            keys.iter().filter_map(|k| held.remove(k)).collect()
+        };
+        drop(gone);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+
+    /// Against two real librqbit sessions on 127.0.0.1 (one seeds, one fetches; no DHT, trackers or
+    /// discovery): a stream held and never read, on a torrent that selects nothing, brings the head
+    /// of the file and then, moved to `preroll_at`, its tail, and nothing in between; the file stays
+    /// unselected. Not on Windows: the seed listens, and the firewall there asks the user about every
+    /// new test program.
+    #[cfg(not(windows))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_held_stream_brings_the_head_then_the_tail_and_nothing_else() {
+        use super::*;
+        use crate::cache::{file_ranges, preroll_at, PREROLL_HEAD, PREROLL_TAIL};
+        use crate::store::test_support::*;
+        use librqbit::{ListenerMode, ListenerOptions, Session, SessionOptions};
+        use std::time::Duration;
+        const PIECE: u64 = 16384;
+        let d = std::env::temp_dir().join(format!("mote-preroll-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let (seed_dir, get_dir) = (d.join("seed"), d.join("get"));
+        std::fs::create_dir_all(&seed_dir).unwrap();
+        std::fs::create_dir_all(&get_dir).unwrap();
+        let len = PREROLL_HEAD + 16 * 1024 * 1024;
+        let data: Vec<u8> = (0..len).map(|i| (i / PIECE % 251) as u8).collect();
+        let info = test_torrent(&seed_dir, &[("a.mkv", data)]);
+        let quiet = |listen| SessionOptions {
+            dht: None,
+            disable_local_service_discovery: true,
+            listen,
+            ..Default::default()
+        };
+        let seed = Session::new_with_opts(
+            seed_dir.clone(),
+            quiet(Some(ListenerOptions {
+                mode: ListenerMode::TcpOnly,
+                listen_addr: (std::net::Ipv4Addr::LOCALHOST, 0).into(),
+                ipv4_only: true,
+                ..Default::default()
+            })),
+        )
+        .await
+        .unwrap();
+        let add = AddTorrent::TorrentFileBytes(torrent_bytes(&info, &[]).into());
+        let opts = AddTorrentOptions {
+            overwrite: true,
+            output_folder: Some(seed_dir.to_str().unwrap().into()),
+            ..Default::default()
+        };
+        let s = seed.add_torrent(add, Some(opts)).await.unwrap();
+        s.into_handle()
+            .unwrap()
+            .wait_until_initialized()
+            .await
+            .unwrap();
+        let at = seed.listen_addr().unwrap();
+
+        let mut o = quiet(None);
+        o.disable_upload = true; // as the bridge runs by default
+        let get = Session::new_with_opts(get_dir.clone(), o).await.unwrap();
+        let add = AddTorrent::TorrentFileBytes(torrent_bytes(&info, &[]).into());
+        let opts = AddTorrentOptions {
+            paused: true,
+            only_files: Some(vec![]),
+            overwrite: true,
+            output_folder: Some(get_dir.to_str().unwrap().into()),
+            initial_peers: Some(vec![at]),
+            ..Default::default()
+        };
+        let h = get.add_torrent(add, Some(opts)).await.unwrap();
+        let h = h.into_handle().unwrap();
+        h.wait_until_initialized().await.unwrap();
+        // as `apply_as` does: started, then the stream opened
+        get.unpause(&h).await.unwrap();
+        let mut stream = h.clone().stream(0).await.unwrap();
+        let api = librqbit::Api::new(get.clone(), None);
+        let id = TorrentIdOrHash::Hash(h.info_hash());
+        let have = || api.api_dump_haves(id).unwrap().0.as_raw_slice().to_vec();
+        let ranges = || file_ranges(&have(), PIECE, len, 0, len);
+        async fn until(want: impl Fn() -> bool, show: impl Fn() -> String) {
+            let deadline = std::time::Instant::now() + Duration::from_secs(60);
+            while !want() {
+                assert!(std::time::Instant::now() < deadline, "{}", show());
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+        let show = || format!("{:?}", ranges());
+        until(|| preroll_at(&have(), PIECE, len, 0, len) != 0, show).await;
+        // a moment more: nothing past the head arrives
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(ranges(), vec![(0, PREROLL_HEAD)]);
+        let tail = preroll_at(&have(), PIECE, len, 0, len);
+        assert_eq!(tail, len - PREROLL_TAIL);
+        stream.seek(std::io::SeekFrom::Start(tail)).await.unwrap();
+        let both = vec![(0, PREROLL_HEAD), (tail, len)];
+        until(|| ranges() == both, show).await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(ranges(), both);
+        assert_eq!(h.only_files(), Some(vec![]), "never selected");
+        drop(stream);
+        get.stop().await;
+        seed.stop().await;
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}

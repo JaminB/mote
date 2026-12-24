@@ -5,7 +5,7 @@ use crate::{
     api::now,
     cache::{
         build_magnet, clear_file_pieces, file_ranges, load_index, pick_evictions, pinned, plan,
-        save_index, torrent_bytes, CacheItem, FileEntry, FileView, Index, Mode, TorrentEntry,
+        save_index, torrent_bytes, CacheItem, FileEntry, FileView, Index, Mode, Plan, TorrentEntry,
         PAGE_TIMEOUT_SECS, READ_GRACE_SECS,
     },
     downloads::{self, Facts, Hold},
@@ -33,12 +33,14 @@ use tokio::io::{AsyncRead, ReadBuf};
 
 mod holds;
 mod keep;
+mod preroll;
 mod retry;
 mod session;
 #[cfg(test)]
 mod test_support;
 mod tracking;
 
+use self::preroll::{hold_prerolls, picked_prerolls, with_preroll};
 pub use self::{holds::*, keep::*, retry::*, session::*, tracking::*};
 
 pub type Handle = Arc<ManagedTorrent>;
@@ -116,6 +118,8 @@ pub struct Store {
     /// on disk), or their pieces could not be put back (kept here). `tick` tries again
     /// (`load_unloaded`), and any load of one puts its pieces back first (`ensure_loaded`).
     unloaded: Mutex<HashMap<String, Removed>>,
+    /// Files being pre-rolled (`preroll.rs`): a stream of the bridge's own, never read. Memory only.
+    prerolls: Mutex<HashMap<(Id20, usize), preroll::Held>>,
 }
 
 /// What this run knows of one torrent beside the index. Memory only.
@@ -385,6 +389,7 @@ impl Store {
             upkeep: tokio::sync::Notify::new(),
             retry: Default::default(),
             unloaded: Default::default(),
+            prerolls: Default::default(),
         }
     }
 
@@ -645,6 +650,7 @@ impl Store {
         let hx = hex(id);
         self.retry.lock().unwrap().forget(&hx);
         self.unloaded.lock().unwrap().remove(&hx);
+        self.drop_prerolls(id);
         if gone == Gone::Data {
             if let Some(r) = self.runtime.lock().unwrap().get_mut(&id) {
                 r.said_no_info = false;
@@ -1046,7 +1052,12 @@ async fn apply_as(app: &App, id: Id20, asked: Asked) {
             x.hold = n;
         }
     }
-    let v: Vec<FileView> = f.iter().map(view_of).collect();
+    let mut v: Vec<FileView> = f.iter().map(view_of).collect();
+    for i in picked_prerolls(app, id) {
+        if let Some(x) = v.get_mut(i) {
+            x.next = true;
+        }
+    }
     let touched = now().saturating_sub(e.last_used) < READ_GRACE_SECS;
     let any_hold = f.iter().any(|x| x.hold != Hold::None);
     let level = *app.level.borrow();
@@ -1055,12 +1066,15 @@ async fn apply_as(app: &App, id: Id20, asked: Asked) {
     let p = plan(&v, alive, touched && !any_hold, probing, level.starved);
     if errored {
         // librqbit stopped it (a write that failed, a disk that was full): started again only while
-        // something wants it to run, and no sooner than its backoff allows (`ErrorRetry`).
+        // something wants it to run, and no sooner than its backoff allows (`ErrorRetry`). A
+        // pre-roll is no such reason (`Plan::run` leaves it out).
+        app.store.drop_prerolls(id);
         if p.run {
             restart_errored(app, &h, asked).await;
         }
         return;
     }
+    let p = with_preroll(app, &h, run, p);
     if p.run && run == Run::Paused {
         let r = reload_refused(app, h.clone(), None).await;
         if !start_after_reload(&h, &r, Arc::ptr_eq) {
@@ -1082,6 +1096,7 @@ async fn apply_as(app: &App, id: Id20, asked: Asked) {
     } else if !p.run && run == Run::Live {
         pause(app, &h).await;
     }
+    hold_prerolls(app, &h, if p.run { &p.preroll } else { &[] }).await;
     if app.store.persistent && !p.move_to_keep.is_empty() && !app.store.any_readers(id) {
         if let Err(e) = move_to_keep(app, &hx, &p.move_to_keep).await {
             elogln!("cache: keeping files of {hx}: {e:?}");
@@ -1463,6 +1478,7 @@ pub async fn tick(app: &App) {
     for &id in &ids {
         apply(app, id).await;
     }
+    app.store.sweep_prerolls(&app.session);
     load_unloaded(app).await;
     if app.store.persistent {
         let alive = page_alive(app);
@@ -1930,6 +1946,43 @@ mod tests {
         }
     }
 
+    /// A pre-roll is the last in line and leaves no trace: nothing in `preroll.rs` touches the index
+    /// (no `lastUsed`, so a title merely opened is evicted as before; no mode, no hold, no kept), a
+    /// read's bookkeeping (it is never a player, so never watching nor stream first), the user's
+    /// errored-torrent restart, or a reload; and `apply_as` restarts an errored torrent only for the
+    /// plan's own `run`, before a pre-roll is folded into it.
+    #[test]
+    fn a_pre_roll_writes_nothing_and_restarts_nothing() {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/store/preroll.rs");
+        let mut code = squeeze(&std::fs::read_to_string(src).unwrap());
+        code.truncate(code.find("#[cfg(test)]modtests{").unwrap());
+        for no in [
+            "touch(",
+            "last_used",
+            "set_mode",
+            "set_hold",
+            "mark_dirty",
+            "index.lock",
+            "activity(",
+            "Opening",
+            "restart_errored",
+            "Asked::",
+            "reload_refused(",
+            "take_out(",
+            "ensure_loaded(",
+        ] {
+            assert!(!code.contains(no), "{no}");
+        }
+        let all = store_code();
+        let apply = body_of(&all, "asyncfnapply_as(");
+        let errored = apply.find("iferrored{").unwrap();
+        let folded = apply.find("letp=with_preroll(app,&h,run,p);").unwrap();
+        assert!(
+            errored < folded,
+            "the errored arm sees the plan without the pre-roll"
+        );
+    }
+
     /// A3, by the sources: the use sites of the bug 4 and 5 fixes go through the decisions the
     /// tests above pin by behaviour (`info_usable`, `reload_when`, `start_after_reload`).
     #[test]
@@ -2033,7 +2086,7 @@ mod tests {
         let code = store_code();
         // each site asks with its own `At`, and no other
         for (sig, at) in [
-            ("pubasyncfnreload_refused(", "At::BeforeStart"),
+            ("pub(super)fnrefused_reload_due(", "At::BeforeStart"),
             ("asyncfnrefresh_trackers(", "At::Upkeep"),
             ("pubasyncfnreconcile(", "At::Start"),
             ("pub(super)asyncfnpause(", "At::Upkeep"),
@@ -2059,8 +2112,14 @@ mod tests {
                                  letmore=refresh_after(left)&&refresh_trackers(&app).await;"
         ));
         let reload = body_of(&code, "pubasyncfnreload_refused(");
-        assert!(reload.contains("At::BeforeStart"));
-        assert!(!reload.contains("==crate::trackers::Reload::Refused)"));
+        assert!(reload.contains("letdue=refused_reload_due(app,&h,own);"));
+        assert!(!reload.contains("At::"));
+        let due = body_of(&code, "pub(super)fnrefused_reload_due(");
+        assert!(!due.contains("==crate::trackers::Reload::Refused)"));
+        // the pre-roll asks the same question, and reloads nothing itself
+        let pre = body_of(&code, "fnwith_preroll(");
+        assert!(pre.contains("refused_reload_due(app,h,None)"));
+        assert!(!pre.contains("reload_refused(") && !pre.contains("take_out("));
         let api = sources()
             .into_iter()
             .find(|(n, ..)| n == "api.rs")
@@ -2157,6 +2216,7 @@ mod tests {
             runtime: _,
             retry: _,
             unloaded: _,
+            prerolls: _,
             stopped: _,
             activity: _,
             // the index and its entry: `forget` removes the entry itself

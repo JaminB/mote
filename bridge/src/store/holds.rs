@@ -56,6 +56,7 @@ pub(super) fn view_of(f: &Facts) -> FileView {
         kept: f.kept,
         active: f.active,
         hold: f.hold,
+        next: false,
     }
 }
 
