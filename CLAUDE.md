@@ -826,9 +826,10 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   to librqbit, checked at add, at a load and at each start-up. The check decides only what librqbit gets in this run
   (`TrackerDecision`, `Seen`): every tracker as given is stored (32 at most, 512 bytes each), whether refused or silent,
   and checked again later, so a failed lookup or a wrong answer never loses one. A start-up pass in which no name
-  resolves is tried again (15 s doubling to 5 min), and while names stay silent every stored tracker is checked every
-  30 min; a paused torrent loaded with fewer usable trackers is then reloaded, a running one keeps its list until its
-  next load. A re-add never shortens the stored list (`trackers::merge`), nor does the page's library
+  resolves is tried again (15 s doubling to 5 min), and while names stay silent or refused for a private answer every
+  stored tracker is checked every 30 min (`Seen::recheck_due`); a paused torrent loaded with other trackers is then
+  reloaded, a running one when it is next paused. A load resolves nothing (it runs under `ops`): it uses what the run
+  knows (`Seen::plan`) and leaves the rest to `tracker_upkeep`. Over the cap of 32, trackers of a usable form go first. A re-add never shortens the stored list (`trackers::merge`), nor does the page's library
   (`libraryTrackers`, 32). The page gives back, once a torrent per visit, trackers its library holds that a 0.7.3
   bridge's stored magnet lacks (`trackersToRestore`, `POST /t?trackers=1`, which loads nothing); a bridge before 0.7.3
   dropped them for good. Unit-tested only: the login start with no network, the later passes, the reload and the page
@@ -838,7 +839,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   private or local address or name); `original` goes only to the owner's page. Torrents from a plugin carry no trackers of their own
   (`reduceMagnet` keeps only `KNOWN_TRACKERS` entries, spelt exactly). The bridge announces a torrent with no usable
   tracker of its own to a fixed public list (`trackers::FALLBACK`, the UDP entries of `KNOWN_TRACKERS`, checked like
-  any other), decided per load and never stored, put in a magnet or shared; `/state` says `fallback` and the player's
+  any other), decided per load, never for a private torrent (`private=1`), and never stored, put in a magnet or shared; `/state` says `fallback` and the player's
   peers step says "public trackers". Never run against a real swarm. Not binding: librqbit 9.1 resolves tracker names
   itself on every announce with no hook to pin them, so DNS rebinding after the check still reaches a local
   address until the next start-up. Peer addresses from trackers, DHT and PEX are not filtered. A tracker on the

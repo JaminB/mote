@@ -32,7 +32,7 @@ import { ALL, HERE, merge as mergeSources, listsSig, sourceList, findRemote, nor
 import { isEmpty as emptyQuery } from './query.js'
 import {
   fileState, fileWords, fileActions, rowKey, controlsFor, CONTROLS_TEXT, torrentSummary, torrentActions, MARK_LABEL, haveSpans,
-  servingLine, forgetPlan, overview, adoptEntry, bridgeError, storageNote, pct, cacheUsage, trackersToRestore, restoreSupported
+  servingLine, forgetPlan, overview, adoptEntry, bridgeError, storageNote, pct, cacheUsage, trackersToRestore, restoreSupported, restoreCheckDue
 } from './cache.js'
 import {
   parseJoin, joinLink, linkBase, shareLink, joinTries, addrLines, joinAddrs, linkNote, cleanName, checkListing, entryOf, shelves as remoteShelves, statusOf, STATE_DOT,
@@ -219,7 +219,7 @@ function release (hash) {
 const C = { state: null, loading: null, sig: '' }
 function refreshCache () {
   if (engine.mode !== 'bridge') { C.state = null; return Promise.resolve(null) }
-  C.loading ||= engine.cacheState().then(st => { C.state = st; C.failed = false; return st }, () => C.state).finally(() => { C.loading = null })
+  C.loading ||= engine.cacheState().then(st => { C.state = st; C.failed = false; return st }, () => { RT.ok = false; RT.asked = 0; return C.state }).finally(() => { C.loading = null })
   return C.loading
 }
 const cacheTorrent = hash => C.state?.torrents?.find(t => t.infoHash === hash) || null
@@ -232,12 +232,13 @@ async function restoreTrackers () {
   if (!todo.length) return
   RT.busy = true
   try {
-    if (!RT.ok) { // an older bridge would start each torrent: ask its version, at most once a minute
-      if (Date.now() - RT.asked < 60000) return
+    // an older bridge would start each torrent: ask its version (restoreCheckDue), and again after
+    // the connection was lost, since the bridge that answers next may be another version
+    if (restoreCheckDue(RT, Date.now())) {
       RT.asked = Date.now()
       RT.ok = restoreSupported((await engine.bridgeInfo().catch(() => null))?.version)
-      if (!RT.ok) return
     }
+    if (!RT.ok) return
     for (const { hash, magnet } of todo) {
       RT.done.add(hash)
       await engine.addTrackers(magnet)
@@ -1582,7 +1583,8 @@ function diskView () {
 }
 
 function adopt (t) {
-  const m = parseMagnet(t.magnet || '')
+  // `original` (0.7.3) holds every tracker the bridge stored; `magnet` only the shareable ones
+  const m = parseMagnet(t.original || t.magnet || '')
   lib.upsert(t.infoHash, adoptEntry(t, libraryTrackers(lib.get(t.infoHash)?.tr, m?.trackers)))
 }
 

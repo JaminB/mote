@@ -93,8 +93,13 @@ describe('shareTrackers', () => {
     expect(shareTrackers([
       'https://user:pw@t.example.org/announce', 'https://t.example.org/SECRET/announce', 'https://t.example.org/announce?passkey=1',
       'https://t.example.org/announce#x', 'udp://192.168.1.20:6969', 'udp://[fe80::1]:6969', 'udp://nas:6969', 'http://localhost/announce',
-      'http://x.localhost/announce', 'wss://tracker.webtorrent.dev', 'not a url', 7
+      'http://x.localhost/announce', 'wss://tracker.webtorrent.dev', 'not a url', 7,
+      'udp://a1b2c3d4e5f6passkey.tracker.example.org:6969/announce', 'udp://0123456789abcdef.tracker.example.org:6969',
+      'udp://nas.local:6969/announce', 'http://tracker.home.arpa/announce', 'http://router.lan/announce',
+      'http://t.corp.internal/announce', 'udp://tracker.example.org:1337/ann\nounce'
     ])).toEqual([])
+    const fine = ['udp://opentracker.example.org:6969/announce', 'udp://publictrackerlist.example.org:6969/announce']
+    expect(shareTrackers(fine)).toEqual(fine)
     expect(shareTrackers(undefined)).toEqual([])
   })
 })

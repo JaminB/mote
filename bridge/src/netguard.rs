@@ -366,12 +366,39 @@ pub fn tracker_addrs_ok(
 /// tracker puts its passkey in the path or the query). The stored original keeps the rest for
 /// the owner only.
 pub fn tracker_shareable(raw: &str) -> bool {
-    tracker_target(raw).is_ok()
+    !raw.chars().any(char::is_control)
+        && tracker_target(raw).is_ok()
         && Url::parse(raw.trim()).is_ok_and(|u| {
             u.query().is_none()
                 && u.fragment().is_none()
                 && matches!(u.path(), "" | "/" | "/announce" | "/announce.php")
+                && u.host_str()
+                    .is_some_and(|h| !local_name(h) && !token_label(h))
         })
+}
+
+/// A name only a home network answers (and that says where the owner is).
+fn local_name(host: &str) -> bool {
+    let h = host.trim_end_matches('.').to_ascii_lowercase();
+    [
+        ".local",
+        ".lan",
+        ".home.arpa",
+        ".internal",
+        ".home",
+        ".localdomain",
+    ]
+    .iter()
+    .any(|s| h.ends_with(s))
+}
+
+/// A first label that looks like a key rather than a name (a passkey as a subdomain): 16 or more
+/// letters and digits, all hex or with a digit among them.
+fn token_label(host: &str) -> bool {
+    let l = host.split('.').next().unwrap_or("");
+    l.len() >= 16
+        && l.chars().all(|c| c.is_ascii_alphanumeric())
+        && (l.chars().all(|c| c.is_ascii_hexdigit()) || l.chars().any(|c| c.is_ascii_digit()))
 }
 
 /// The shareable trackers of a list, in order (`tracker_shareable`).
@@ -415,14 +442,31 @@ pub fn decide_trackers(
     is_self: &dyn Fn(&SocketAddr) -> bool,
 ) -> TrackerDecision {
     let mut d = TrackerDecision::default();
+    let mut unique: Vec<&String> = Vec::new();
     for t in list {
-        if d.keep.contains(t) {
+        if unique.contains(&t) {
             continue;
         }
-        if d.keep.len() >= MAX_TRACKERS || t.len() > TRACKER_URL_MAX {
+        if t.len() > TRACKER_URL_MAX {
             d.over += 1;
             continue;
         }
+        unique.push(t);
+    }
+    // Over the cap, trackers librqbit could ever use (their form passes) take the places first:
+    // a usable one is never dropped for one that never will be. The order given is kept.
+    if unique.len() > MAX_TRACKERS {
+        let chosen: Vec<&String> = unique
+            .iter()
+            .filter(|t| tracker_target(t).is_ok())
+            .chain(unique.iter().filter(|t| tracker_target(t).is_err()))
+            .take(MAX_TRACKERS)
+            .copied()
+            .collect();
+        d.over += unique.len() - MAX_TRACKERS;
+        unique.retain(|t| chosen.contains(t));
+    }
+    for t in unique {
         d.keep.push(t.clone());
         let usable = match tracker_target(t) {
             Err(_) => false,
@@ -1237,14 +1281,46 @@ mod tests {
             "http://localhost/announce",
             "wss://tracker.example.org",
             "not a url",
+            // A passkey as a subdomain, and names only a home network answers.
+            "udp://a1b2c3d4e5f6passkey.tracker.example.org:6969/announce",
+            "udp://0123456789abcdef.tracker.example.org:6969/announce",
+            "udp://nas.local:6969/announce",
+            "http://tracker.home.arpa/announce",
+            "http://router.lan/announce",
+            "http://t.corp.internal/announce",
+            // Control characters a URL parser would silently drop.
+            "udp://tracker.example.org:1337/ann\nounce",
         ] {
             assert!(!tracker_shareable(t), "{t}");
         }
+        assert!(tracker_shareable(
+            "udp://opentracker.example.org:6969/announce"
+        ));
+        assert!(tracker_shareable(
+            "udp://publictrackerlist.example.org:6969/announce"
+        ));
         let list: Vec<String> = ["udp://nas:6969", "udp://tracker.example.org:1337"]
             .iter()
             .map(|s| s.to_string())
             .collect();
         assert_eq!(shareable_trackers(&list), list[1..]);
+    }
+
+    #[test]
+    fn over_the_cap_a_usable_tracker_is_never_dropped_for_one_that_never_will_be() {
+        let mut list: Vec<String> = (0..32)
+            .map(|i| format!("wss://ws{i}.example.org/announce"))
+            .collect();
+        list.push("udp://93.184.216.34:6969/announce".into());
+        let d = decide_trackers(&list, &std::collections::HashMap::new(), &|_| false);
+        assert_eq!(d.keep.len(), MAX_TRACKERS);
+        assert_eq!(d.usable, ["udp://93.184.216.34:6969/announce"]);
+        assert_eq!(d.over, 1);
+        assert_eq!(d.keep[..31], list[..31], "the order given is kept");
+        assert_eq!(d.keep[31], list[32]);
+        // Under the cap nothing moves.
+        let d = decide_trackers(&list[1..], &std::collections::HashMap::new(), &|_| false);
+        assert_eq!(d.keep, list[1..]);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
-  trackersToRestore, RESTORE_MAX, restoreSupported,
+  trackersToRestore, RESTORE_MAX, restoreSupported, restoreCheckDue, RESTORE_ASK,
   pct, fileState, fileWords, fileActions, controlsFor, CONTROLS_TEXT, torrentSummary, torrentActions, MARK_LABEL, STATE_LABEL,
   cacheUsage, haveSpans, servingLine, forgetPlan, overview, adoptEntry, bridgeError, storageNote, rowKey
 } from '../js/cache.js'
@@ -342,6 +342,15 @@ describe('trackersToRestore', () => {
     const hs = Array.from({ length: RESTORE_MAX + 3 }, (_, i) => i.toString(16).padStart(40, '0'))
     const out = trackersToRestore(hs.map(h => ({ h, tr: [A] })), hs.map(h => ({ infoHash: h, magnet: mag(h) })), new Set())
     expect(out).toHaveLength(RESTORE_MAX)
+  })
+})
+
+describe('restoreCheckDue', () => {
+  it('asks again a minute after a refusal, and checks a yes again every ten minutes', () => {
+    expect(restoreCheckDue({ ok: false, asked: 0 }, RESTORE_ASK.again - 1)).toBe(false)
+    expect(restoreCheckDue({ ok: false, asked: 0 }, RESTORE_ASK.again)).toBe(true)
+    expect(restoreCheckDue({ ok: true, asked: 0 }, RESTORE_ASK.again)).toBe(false)
+    expect(restoreCheckDue({ ok: true, asked: 0 }, RESTORE_ASK.verify)).toBe(true)
   })
 })
 

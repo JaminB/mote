@@ -138,6 +138,29 @@ pub fn with_fallback(own_usable: Vec<String>, fallback_usable: Vec<String>) -> (
     }
 }
 
+/// What a load gives librqbit, and what to check for it in the background.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Load {
+    pub given: Vec<String>,
+    pub fallback: bool,
+    pub ask: Vec<String>,
+}
+
+/// Check `ask` with `check` (the resolver: `filter` at run time) and remember the answer. Called
+/// only where no lock is held that a request waits on.
+pub async fn learn<F, Fut>(seen: &std::sync::Mutex<Seen>, ask: Vec<String>, check: F)
+where
+    F: FnOnce(Vec<String>) -> Fut,
+    Fut: std::future::Future<Output = TrackerDecision>,
+{
+    if ask.is_empty() {
+        return;
+    }
+    let t = Instant::now();
+    let d = check(ask.clone()).await;
+    seen.lock().unwrap().record(&ask, &d, t);
+}
+
 /// A tracker found not usable (refused or not resolved) is asked again at a load no sooner than
 /// this.
 pub const RETRY: Duration = Duration::from_secs(300);
@@ -194,18 +217,44 @@ impl Seen {
     }
 
     /// Is any tracker waiting for its name to answer?
+    #[cfg(test)]
     pub fn any_skipped(&self) -> bool {
         self.waiting.values().any(|(_, silent)| *silent)
     }
 
     /// What a torrent with these stored trackers is given in this run, from what is known now
-    /// (no lookup): `with_fallback` over the usable own and fallback trackers.
-    pub fn session(&self, stored: &[String]) -> (Vec<String>, bool) {
+    /// (no lookup): `with_fallback` over the usable own and fallback trackers. A private torrent
+    /// (info `private=1`: librqbit then keeps it off the DHT) never gets the fallback: its
+    /// info-hash and this machine's address would go to public trackers.
+    pub fn session(&self, stored: &[String], private: bool) -> (Vec<String>, bool) {
         let own = self.usable(stored);
-        if !own.is_empty() {
+        if !own.is_empty() || private {
             return (own, false);
         }
         with_fallback(own, self.usable(&fallback_list()))
+    }
+
+    /// A load: what librqbit is given now (`session`, no lookup) and what to check later, away
+    /// from the caller (its stored trackers this run has not checked, or not lately, and the
+    /// fallback's while it may need it). A load never waits for a name to resolve.
+    pub fn plan(&self, stored: &[String], private: bool, now: Instant) -> Load {
+        let (given, fallback) = self.session(stored, private);
+        let mut ask = self.split(stored, now).1;
+        if !private && self.usable(stored).is_empty() {
+            ask.extend(self.split(&fallback_list(), now).1);
+        }
+        Load {
+            given,
+            fallback,
+            ask,
+        }
+    }
+
+    /// Is any tracker waiting for an answer that may change: a name that did not answer, or one
+    /// (a name or an address) refused for where it points, which a captive portal or a network
+    /// not up yet may have caused. One refused for its form never changes and is not counted.
+    pub fn recheck_due(&self) -> bool {
+        self.waiting.keys().any(|t| tracker_target(t).is_ok())
     }
 
     /// Of `list`, the ones usable now (anything not known to be usable is not).
@@ -368,7 +417,7 @@ mod tests {
         let private = FALLBACK[3];
         let mut seen = fallback_checked(private);
         // None stored: the fallback, without the one whose name answered a private address.
-        let (given, fb) = seen.session(&[]);
+        let (given, fb) = seen.session(&[], false);
         assert!(fb);
         assert_eq!(given.len(), FALLBACK.len() - 1);
         assert!(
@@ -377,14 +426,86 @@ mod tests {
         );
         // Stored ones not usable (refused, or not checked yet): still the fallback.
         let own = vec!["udp://tracker.example.org:1337/announce".to_string()];
-        assert!(seen.session(&own).1);
+        assert!(seen.session(&own, false).1);
         // Once one of its own is usable, that alone: the fallback drops away.
         let d = decide_trackers(&own, &resolved(), &|_| false);
         seen.record(&own, &d, Instant::now());
-        assert_eq!(seen.session(&own), (own.clone(), false));
+        assert_eq!(seen.session(&own, false), (own.clone(), false));
         // Nothing usable anywhere (offline): nothing, and no fallback claimed.
         assert_eq!(with_fallback(vec![], vec![]), (vec![], false));
-        assert_eq!(Seen::default().session(&[]), (vec![], false));
+        assert_eq!(Seen::default().session(&[], false), (vec![], false));
+    }
+
+    #[test]
+    fn a_private_torrent_never_gets_the_public_fallback() {
+        // Its own tracker on the LAN (refused) or silent at load; the fallback all usable.
+        let mut seen = fallback_checked("none");
+        let own = vec!["http://192.168.1.20:2710/announce".to_string()];
+        let d = decide_trackers(&own, &HashMap::new(), &|_| false);
+        seen.record(&own, &d, Instant::now());
+        assert!(seen.session(&own, false).1, "a public torrent does get it");
+        assert_eq!(seen.session(&own, true), (vec![], false));
+        let l = seen.plan(&own, true, Instant::now());
+        assert!(l.given.is_empty() && !l.fallback);
+        assert!(!l.ask.iter().any(|t| FALLBACK.contains(&t.as_str())));
+    }
+
+    #[test]
+    fn a_pass_answered_by_a_portal_is_checked_again() {
+        // Every name answered a private address (a captive portal, DNS hijacked at start): all
+        // refused, none silent, and still due for a recheck.
+        let a = |s: &str| s.parse::<SocketAddr>().unwrap();
+        let own = vec!["udp://tracker.example.org:1337/announce".to_string()];
+        let mut seen = Seen::default();
+        for l in [own.clone(), fallback_list()] {
+            let r: HashMap<_, _> = l
+                .iter()
+                .map(|t| (tracker_target(t).unwrap(), vec![a("10.9.9.9:1")]))
+                .collect();
+            let d = decide_trackers(&l, &r, &|_| false);
+            seen.record(&l, &d, Instant::now());
+        }
+        assert_eq!(seen.session(&own, false), (vec![], false));
+        assert!(!seen.any_skipped());
+        assert!(seen.recheck_due());
+        // A tracker refused for its form only never needs it.
+        let mut seen = Seen::default();
+        let bad = vec!["wss://tracker.example.org/announce".to_string()];
+        let d = decide_trackers(&bad, &HashMap::new(), &|_| false);
+        seen.record(&bad, &d, Instant::now());
+        assert!(!seen.recheck_due());
+    }
+
+    #[tokio::test]
+    async fn a_load_resolves_nothing_and_what_it_lacks_is_learned_later() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let calls = AtomicUsize::new(0);
+        let seen = std::sync::Mutex::new(Seen::default());
+        let own = vec!["udp://tracker.example.org:1337/announce".to_string()];
+        let ops = tokio::sync::Mutex::new(());
+        // Under the lock a load only plans: nothing known yet, so the fallback is not usable
+        // either, and both are left to ask.
+        let plan = {
+            let _g = ops.lock().await;
+            seen.lock().unwrap().plan(&own, false, Instant::now())
+        };
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "no resolver call under the lock"
+        );
+        assert!(plan.given.is_empty());
+        assert_eq!(plan.ask.len(), 1 + FALLBACK.len());
+        // Away from the lock, the fake resolver answers; the next plan has the torrent's own.
+        learn(&seen, plan.ask, |l| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            async move { decide_trackers(&l, &resolved(), &|_| false) }
+        })
+        .await;
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let again = seen.lock().unwrap().plan(&own, false, Instant::now());
+        assert_eq!((again.given, again.fallback), (own.clone(), false));
+        assert!(again.ask.is_empty());
     }
 
     #[test]

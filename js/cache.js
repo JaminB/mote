@@ -322,6 +322,12 @@ export const RESTORE_MAX = 8
 // POST /t?trackers=1 is there from this bridge version on.
 export const RESTORE_SINCE = '0.7.3'
 export const restoreSupported = v => !!parseVersion(v) && compareVersions(v, RESTORE_SINCE) >= 0
+
+// When to ask the bridge's version again: not yet known to be new enough, at most once a minute;
+// known, every 10 minutes (a self-update or another bridge on the same port changes it). A lost
+// connection forgets the answer (the caller sets ok to false), so a bridge that comes back is asked.
+export const RESTORE_ASK = { again: 60000, verify: 600000 }
+export const restoreCheckDue = ({ ok, asked }, now) => now - asked >= (ok ? RESTORE_ASK.verify : RESTORE_ASK.again)
 export function trackersToRestore (items, torrents, done, max = RESTORE_MAX) {
   const out = []
   const norm = t => String(t).replace(/\/+$/, '')

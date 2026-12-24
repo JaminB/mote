@@ -127,9 +127,16 @@ answer in time (at a start at login the network or a VPN may not be up yet). Bef
 refused tracker, and one whose name did not resolve within the deadline, was dropped from the
 index for good. The bridge prints one line with the counts; the page gets no error.
 
-A tracker not usable now is checked again later: at the next add of the torrent, at a load more
-than 5 minutes after it was last checked, and at the passes below. One found usable stays usable
-for the rest of the run unless a later check finds a private address.
+A load (playing, warm, keep, a start-up resume) never waits for a name: it runs under the lock
+every route shares, so it gives librqbit only what this run already knows, and leaves what it has
+not checked yet (or not in the last 5 minutes) to a background check, which loads the torrent again
+once it is paused. A tracker not usable now is checked again later: at the next add of the
+torrent, at that background check after a load, and at the passes below. One found usable stays
+usable for the rest of the run unless a later check finds a private address.
+
+Over the 32, trackers whose form librqbit could ever use (the rules above, before any lookup) take
+the places first, in the order given; the others fill what is left. A usable tracker is never
+dropped for one that will never be.
 
 Stored trackers are never replaced by a shorter list: an add of a torrent the bridge already
 knows (a magnet with fewer trackers, an info-hash only, a `.torrent`) adds its new trackers after
@@ -139,16 +146,21 @@ the stored ones, without duplicates, up to the 32.
 plugin's hash-and-name magnet, or none usable in this run) is announced to a fixed public list
 instead: the UDP entries of the page's `KNOWN_TRACKERS` (`trackers::FALLBACK`, a test keeps the
 two equal), checked like any other tracker, so one whose name answers a private address is left
-out. It is decided per load: it is never stored, never in `magnet`, `original` or `announce`,
+out. Never for a private torrent (`private=1` in its info dict, BEP 27: librqbit keeps it off the
+DHT, and the fallback would give its info-hash and this machine's address to public trackers),
+and for a magnet still fetching its metadata only when it carries no trackers at all (one whose
+own are all refused may be private). It is decided per load: it is never stored, never in `magnet`, `original` or `announce`,
 and never in a shared list. A torrent with at least one usable tracker of its own gets none of
 it; once one of its own becomes usable, a paused torrent is loaded again without it (as above),
 a running one at its next load. `GET /state` says `"fallback": true` for a torrent loaded with it.
 
 **Shareable** (0.7.3). What leaves the owner (a guest's or a nearby bridge's list, and the
 `magnet` field of every answer) carries only trackers that pass the rules of form above and say
-nothing private: no query, no fragment, and a path of nothing, `/`, `/announce` or `/announce.php`
-(`netguard::tracker_shareable`). A private tracker's passkey (in the path or the query), credentials,
-private or local addresses and local names stay in `original`, which only the owner's page gets
+nothing private: no control character, no query, no fragment, a path of nothing, `/`, `/announce`
+or `/announce.php`, no name under `.local`, `.lan`, `.home`, `.home.arpa`, `.internal` or
+`.localdomain`, and no first label that looks like a key (16 or more letters and digits, all hex
+or with a digit) (`netguard::tracker_shareable`). A private tracker's passkey (in the path, the
+query or a subdomain), credentials, private or local addresses and local names stay in `original`, which only the owner's page gets
 (`POST /t`, `GET /state` and the routes that answer a torrent as `/state` does). A name that
 resolves to a private address is not known without a lookup, so it can be shared; it is never used.
 
@@ -159,12 +171,15 @@ uses it to give back trackers a bridge before 0.7.3 dropped, from its own librar
 
 At every start-up the stored trackers of every torrent are checked again (one resolution pass,
 same 3 s deadline). A pass in which not one name resolves is tried again after 15 s, then 30 s,
-doubling up to every 5 minutes, until the network answers. While some stored names do not resolve
-(left by a pass, an add or a load), every stored tracker is checked again every 30 minutes. A
+doubling up to every 5 minutes, until the network answers. Then every 30 minutes, while some name
+did not answer or was refused for where it points (a captive portal or a DNS answer at start-up
+may give a private address; a tracker refused for its form is never asked again), every stored
+tracker is checked again. A
 torrent librqbit restored with other trackers than those usable in this run (one not usable now,
 or fewer) is reloaded with those; one loaded with fewer usable trackers than a later pass allows
 (loaded while the network was down) is loaded again with them once it is paused and nobody reads
-it (a running torrent keeps its list until it is next loaded).
+it. librqbit cannot change a running torrent's trackers, so one that was read meanwhile is loaded
+again when it is next paused.
 
 Consequences: a private tracker on your own LAN (or on this machine) is never used by the bridge.
 There is no switch for it.
