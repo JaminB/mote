@@ -2727,7 +2727,8 @@ function watchTorrent (mine) {
 async function probeStream (url) {
   try {
     const r = await fetch(url, { headers: { Range: 'bytes=0-0' }, signal: AbortSignal.timeout(5000) })
-    if (r.ok) { r.body?.cancel().catch(() => {}); return { ok: true, status: r.status } }
+    // the status comes before the body: served means the byte itself arrived (within the same 5 s)
+    if (r.ok) return (await r.arrayBuffer()).byteLength > 0 ? { ok: true, status: r.status } : { ok: false, status: 0 }
     return { ok: false, status: r.status, error: r.headers.get('x-mote-status') === 'error', text: await r.text().catch(() => '') }
   } catch { return { ok: false, status: 0 } }
 }

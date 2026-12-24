@@ -320,12 +320,14 @@ export function playError ({ played = false, ext = '', mode = 'webrtc', err = nu
   return `The bridge could not serve this file (${probe.status}).`
 }
 
-const DISK_FULL = /not enough space|no space left|disk (is )?full|os error (112|28)\b|enospc/i
+// By the words only: an OS error number means another thing on another system (Linux's 5 is EIO,
+// Windows' access denied; Windows' 112 is a full disk, Linux's host down).
+const DISK_FULL = /not enough space|no space left|disk (is )?full|enospc/i
 /** A librqbit error, in plain words; its own text, cut short, when it is none of the known ones. */
 export function bridgeReason (text) {
   const t = String(text || '').replace(/^torrent error:\s*/i, '').trim()
   if (DISK_FULL.test(t)) return 'The bridge could not write to its disk (disk full?). Free some space; it tries again by itself.'
-  if (/permission denied|access is denied|os error 5\b/i.test(t)) return 'The bridge may not write to its cache folder (permission denied).'
+  if (/permission denied|access is denied|eacces/i.test(t)) return 'The bridge may not write to its cache folder (permission denied).'
   const short = t.length > 160 ? t.slice(0, 157) + '…' : t
   return 'The bridge stopped this torrent with an error' + (short ? ` (${short})` : '') + '. It tries again by itself.'
 }

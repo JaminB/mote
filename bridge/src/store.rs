@@ -498,6 +498,22 @@ impl Store {
             .any(|((h, _), a)| *h == id && a.in_use())
     }
 
+    /// `any_readers`, but not counting one request of file `own` that holds an `Opening` (the
+    /// caller itself, under `ops`): may the handle be replaced for that request?
+    pub fn readers_besides(&self, id: Id20, own: Option<usize>) -> bool {
+        self.activity.lock().unwrap().iter().any(|((h, i), a)| {
+            if *h != id {
+                return false;
+            }
+            if Some(*i) != own {
+                return a.in_use();
+            }
+            a.opening.load(Ordering::SeqCst) > 1
+                || a.readers.load(Ordering::SeqCst) > 0
+                || a.peekers.load(Ordering::SeqCst) > 0
+        })
+    }
+
     /// Any player reading anything (peeks are not players): what an update waits for.
     pub fn any_players(&self) -> bool {
         self.activity
@@ -1043,6 +1059,18 @@ fn reload_at_start(r: crate::trackers::Reload, paused: bool) -> bool {
     r == crate::trackers::Reload::Refused && !paused
 }
 
+/// Will a restored handle run? librqbit restores one that ran (after a hard kill) as checking
+/// its data first (`state_name` "checking") and starts it once that ends, unless it was restored
+/// paused (`ManagedTorrent::is_paused`, set before the check starts). So "checking" alone is not
+/// paused.
+fn restored_runs(state: &str, paused: bool) -> bool {
+    match state {
+        "live" => true,
+        "checking" => !paused,
+        _ => false,
+    }
+}
+
 /// Which handles one `tracker_upkeep` pass loads again: those paused and unread (`cands`: index,
 /// what `reload_need` said, paused and nobody reads it) with a refused tracker first, then those
 /// with a gain, at most `limit` in all; the rest wait for a later pass.
@@ -1214,11 +1242,23 @@ pub fn torrent_error(h: &ManagedTorrent) -> Option<String> {
 /// Start a torrent in librqbit's error state again (it checks its data again first), if its
 /// backoff allows (`ErrorRetry`). Something wants it to run: a lease, a read, warm or keep. The
 /// caller holds `ops`. Whether it was started.
-pub async fn restart_errored(app: &App, h: &Handle) -> bool {
-    let hx = hex(h.info_hash());
+///
+/// One holding a tracker this run refused is not simply started (it would announce there): it is
+/// loaded again instead, which also clears the error, and while someone else reads it nothing is
+/// started at all. `own`: the file a stream request asking for it holds an `Opening` for.
+pub async fn restart_errored(app: &App, h: &Handle, own: Option<usize>) -> bool {
+    let id = h.info_hash();
+    let hx = hex(id);
     let Some(why) = torrent_error(h) else {
         return false;
     };
+    let refused = app
+        .store
+        .entry(&hx)
+        .is_some_and(|e| reload_of(app, &hx, h, &e.trackers) == crate::trackers::Reload::Refused);
+    if refused && app.store.readers_besides(id, own) {
+        return false;
+    }
     if !app
         .store
         .retry
@@ -1227,6 +1267,16 @@ pub async fn restart_errored(app: &App, h: &Handle) -> bool {
         .take(&hx, std::time::Instant::now())
     {
         return false;
+    }
+    if refused {
+        println!("cache: {hx} stopped with an error ({why}); loading it again (a refused tracker)");
+        return match reload_handle(app, id).await {
+            Ok(_) => true,
+            Err(err) => {
+                eprintln!("cache: reloading {hx}: {err:?}");
+                false
+            }
+        };
     }
     println!("cache: {hx} stopped with an error ({why}); starting it again");
     if let Err(e) = app.session.unpause(h).await {
@@ -1270,12 +1320,12 @@ pub async fn apply(app: &App, id: Id20) {
         // librqbit stopped it (a write that failed, a disk that was full): started again only while
         // something wants it to run, and no sooner than its backoff allows (`ErrorRetry`).
         if p.run {
-            restart_errored(app, &h).await;
+            restart_errored(app, &h, None).await;
         }
         return;
     }
     if p.run && h.is_paused() {
-        let n = reload_refused(app, h.clone()).await;
+        let n = reload_refused(app, h.clone(), None).await;
         if !Arc::ptr_eq(&n, &h) {
             return; // checking its data again; the next tick brings it in line
         }
@@ -2207,33 +2257,41 @@ async fn refresh_trackers(app: &App) -> bool {
         println!(
             "Trackers: loading {hx} again with this run's trackers (its data is checked again)"
         );
-        remove_from_session(app, id, false).await;
-        if wants_data(e) {
-            if let Err(err) = ensure_loaded(app, &hx, true, vec![]).await {
-                eprintln!("cache: reloading {hx}: {err:?}");
-            }
+        if !wants_data(e) {
+            remove_from_session(app, id, false).await; // loaded again when next asked for
+        } else if let Err(err) = reload_handle(app, id).await {
+            eprintln!("cache: reloading {hx}: {err:?}");
         }
     }
     wanted > picked.len()
 }
 
+/// Loads a torrent again with this run's trackers, its data where it is: the one place a handle
+/// is deleted and added back for its trackers (an upkeep pass, `reload_refused`, `restart_errored`).
+/// librqbit 9.1 deletes the piece bitfield with the handle, so the load checks every piece again.
+/// The caller holds `ops`.
+async fn reload_handle(app: &App, id: Id20) -> Result<Handle, Fail> {
+    remove_from_session(app, id, false).await;
+    ensure_loaded(app, &hex(id), true, vec![]).await
+}
+
 /// Before a paused handle starts (a play, a lease, warm or keep): one holding a tracker this run
 /// refused is loaded again first, so it never announces there. Only when nobody reads it (an open
-/// stream holds the old handle). The caller holds `ops`.
-async fn reload_refused(app: &App, h: Handle) -> Handle {
+/// stream holds the old handle); `own`: the file of a stream request asking, whose own `Opening`
+/// does not count. The caller holds `ops`.
+pub async fn reload_refused(app: &App, h: Handle, own: Option<usize>) -> Handle {
     let id = h.info_hash();
     let hx = hex(id);
     let Some(e) = app.store.entry(&hx) else {
         return h;
     };
     if reload_of(app, &hx, &h, &e.trackers) != crate::trackers::Reload::Refused
-        || app.store.any_readers(id)
+        || app.store.readers_besides(id, own)
     {
         return h;
     }
     println!("Trackers: {hx} holds a tracker refused in this run; loading it again first");
-    remove_from_session(app, id, false).await;
-    match ensure_loaded(app, &hx, true, vec![]).await {
+    match reload_handle(app, id).await {
         Ok(n) => n,
         Err(err) => {
             eprintln!("cache: reloading {hx}: {err:?}");
@@ -2313,7 +2371,7 @@ pub async fn reconcile(app: &App) -> Recheck {
             // lacks a usable tracker, by `tracker_upkeep` (a few at a time) or when next paused.
             // A tracker that was only silent in the start-up pass is no reason at all.
             let r = reload_of(app, &hx, &h, &e.trackers);
-            if reload_at_start(r, state_name(&h) != "live") {
+            if reload_at_start(r, !restored_runs(state_name(&h), h.is_paused())) {
                 println!(
                     "Trackers: {hx} runs with a tracker refused in this run; loading it again"
                 );
@@ -2468,6 +2526,20 @@ mod tests {
     #[test]
     fn a_start_up_loads_again_only_a_running_handle_with_a_refused_tracker() {
         use crate::trackers::Reload;
+        // a handle still checking its data after a hard kill runs once that ends: it counts
+        assert!(restored_runs("live", false));
+        assert!(restored_runs("checking", false));
+        assert!(!restored_runs("checking", true));
+        assert!(!restored_runs("paused", true));
+        assert!(!restored_runs("error", false));
+        assert!(reload_at_start(
+            Reload::Refused,
+            !restored_runs("checking", false)
+        ));
+        assert!(!reload_at_start(
+            Reload::Refused,
+            !restored_runs("checking", true)
+        ));
         assert!(reload_at_start(Reload::Refused, false));
         assert!(!reload_at_start(Reload::Refused, true));
         assert!(!reload_at_start(Reload::Gain, false));
@@ -2625,6 +2697,44 @@ mod tests {
     fn a_stop_all_during_resume_alls_tracker_check_wins() {
         assert!(resume_still_wanted(3, 3));
         assert!(!resume_still_wanted(3, 4));
+    }
+
+    #[test]
+    fn a_requests_own_opening_does_not_keep_its_handle_from_a_reload() {
+        let d = std::env::temp_dir().join(format!("mote-store-besides-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let dirs = Dirs {
+            data: d.clone(),
+            cache: d.join("cache"),
+            keep: d.join("keep"),
+        };
+        let store = Store::new(dirs, false, 1000);
+        let id = Id20::from_str(H).unwrap();
+        assert!(!store.readers_besides(id, Some(0)));
+        let a0 = store.activity(id, 0);
+        let me = Opening::new(&a0);
+        assert!(
+            !store.readers_besides(id, Some(0)),
+            "only the asking request"
+        );
+        assert!(store.readers_besides(id, None), "someone else asks");
+        assert!(store.readers_besides(id, Some(1)));
+        let other = Opening::new(&a0);
+        assert!(
+            store.readers_besides(id, Some(0)),
+            "a second request of the same file"
+        );
+        drop(other);
+        a0.readers.fetch_add(1, Ordering::SeqCst);
+        assert!(store.readers_besides(id, Some(0)), "an open read of it");
+        a0.readers.fetch_sub(1, Ordering::SeqCst);
+        let a1 = store.activity(id, 1);
+        a1.peekers.fetch_add(1, Ordering::SeqCst);
+        assert!(store.readers_besides(id, Some(0)), "a peek of another file");
+        a1.peekers.fetch_sub(1, Ordering::SeqCst);
+        drop(me);
+        assert!(!store.readers_besides(id, None));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
