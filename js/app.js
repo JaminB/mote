@@ -19,7 +19,8 @@ import { BUILDS, currentPlatform, detectPlatform, downloadUrl, SOURCE } from './
 import { bridgeNotice, NOTICE_TEXT, recheckMessage, PREF } from './onboard.js'
 import { summary as bridgeSummary, noSettings, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, pillTitle, overLan, installLine, updateModel, updateConfirm, quitPlan, stillQuit } from './bridgeinfo.js'
 import { newClientId, leaseFor, pausedFor, playerState, createLeaseSender, streamingIncomplete } from './viewing.js'
-import { pipeline, torrentLine, dockState, LABEL, AUDIO_AHEAD, startAt, rateChoices, BOOK_RATES } from './stages.js'
+import { pipeline, torrentLine, dockState, LABEL, AUDIO_AHEAD, startAt, rateChoices, BOOK_RATES, playError } from './stages.js'
+import { whenReady, createConnector, reopenWhy } from './handles.js'
 import { createStreamGuard, createSoundWatch, exactReader } from './audioguard.js'
 import { readAsf, asfSlicer } from './asf.js'
 import { convertFirst, sourceKind, standIn, STAND_IN, dockPlaying, usableLength, convertOnError, startNow, sliceUsable, tempName, tempLock, isTemp } from './dockaudio.js'
@@ -125,15 +126,6 @@ const fsa = 'showSaveFilePicker' in window
 
 /* ------------------------------------------------------------------ torrents */
 
-function whenReady (t) {
-  return new Promise((resolve, reject) => {
-    if (t.ready) return resolve(t)
-    t.once('ready', () => resolve(t))
-    t.once('close', () => reject(new Error('Torrent closed')))
-    t.once('error', reject)
-  })
-}
-
 function attach (t) {
   const hash = t.infoHash
   if (S.live.get(hash) === t) return
@@ -144,30 +136,17 @@ function attach (t) {
   whenReady(t).then(onReady).catch(() => {})
 }
 
-// bg: the background peek queue (the bridge then makes it wait while a stream plays)
-async function connect (hash, { bg = false } = {}) {
-  // a background add the user now wants becomes theirs: a stream elsewhere no longer defers it, and the
-  // background queue no longer lets it go (gc does)
-  const mine = t => { if (!bg) { t.__wanted = true; t.promote?.() } return t }
-  const live = S.live.get(hash)
-  if (live && !live.deferred) return mine(live)
-  if (S.connecting.has(hash)) {
-    const t = await S.connecting.get(hash)
-    return bg || !t.deferred ? mine(t) : connect(hash)
-  }
-  const p = (async () => {
-    let t = await engine.find(hash)
-    if (!t) {
-      const e = lib.get(hash)
-      t = await engine.add(buildMagnet({ hash, name: e?.n, trackers: e?.tr || [] }), { bg })
-    }
-    attach(t)
-    return t
-  })()
-  S.connecting.set(hash, p)
-  p.then(() => S.connecting.delete(hash), () => S.connecting.delete(hash))
-  return mine(await p)
-}
+// bg: the background peek queue (the bridge then makes it wait while a stream plays). handles.js decides
+// who gets which object: a background add the user now wants becomes theirs (a stream elsewhere no longer
+// defers it, and the background queue no longer lets it go: gc does), and nobody is handed one that was
+// let go of or deferred.
+const connect = createConnector({
+  live: S.live,
+  connecting: S.connecting,
+  find: hash => engine.find(hash),
+  add: (hash, bg) => { const e = lib.get(hash); return engine.add(buildMagnet({ hash, name: e?.n, trackers: e?.tr || [] }), { bg }) },
+  attach
+})
 
 function onReady (t) {
   const hash = t.infoHash
@@ -2493,9 +2472,18 @@ async function openFile (hash, idx) {
     if (S.going === k) S.going = null
     S.hold.delete(k); S.rate.delete(k); S.exact.delete(k); S.start.delete(k)
   }
+  // the theater this attempt opened: a newer one (another file, or this one opened again because its
+  // torrent stopped getting events: reopenTheater) is not this attempt's to close
+  const shown = tv && tv.hash === hash && tv.idx === idx ? tv : null
+  const replaced = () => !!shown && tv !== shown
   let t
-  try { t = await connect(hash); await whenReady(t) } catch (err) { if (gone()) return abandon(); endOpening(); forgetStart(); toast('Could not connect: ' + (err.message || err), 'bad'); closeTheater(true); return }
+  try {
+    t = await connect(hash)
+    if (shown && tv === shown) { shown.t = t; shown.tAt = Date.now() }
+    await whenReady(t)
+  } catch (err) { if (gone()) return abandon(); if (replaced()) return; endOpening(); forgetStart(); toast('Could not connect: ' + (err.message || err), 'bad'); closeTheater(true); return }
   if (gone()) return abandon()
+  if (replaced()) return
   const f = t.files[idx]
   if (!f) { endOpening(); forgetStart(); toast('That file isn’t in this torrent.', 'bad'); closeTheater(true); return }
   const kind = kindOf(f.path)
@@ -2681,6 +2669,8 @@ function factsOf (mine) {
 // once the start pipeline is done, resumes it once a seek's is.
 function tickTheater (mine) {
   if (tv !== mine) return clearInterval(mine.tick)
+  watchTorrent(mine)
+  if (tv !== mine) return
   const r = pipeline(factsOf(mine))
   const now = Date.now()
   const act = r.steps.find(s => s.state === 'active')?.id || null
@@ -2688,6 +2678,7 @@ function tickTheater (mine) {
   const v = mine.video
   if (r.done && mine.phase === 'start' && (v || mine.kind !== 'video')) {
     mine.phase = 'playing'
+    if (REOPEN.key === key(mine.hash, mine.idx)) REOPEN.key = null
     if (v && mine.wantPlay) { mine.wantPlay = false; v.play().catch(() => {}) } // may be refused without a user gesture: the controls are there
   } else if (r.done && mine.seek) {
     const go = mine.seek.resume
@@ -2703,6 +2694,42 @@ function tickTheater (mine) {
   renderLoader(mine, r, show)
   renderPlayerDisk(mine)
   return r
+}
+
+// The safety net under the player: before its file is shown it must wait on a torrent object that still
+// gets events. One that was let go of, deferred, replaced or dropped by the engine, or one whose file
+// details never came although the bridge has the torrent, is opened again (handles.js reopenWhy), a few
+// times per file at most.
+const REOPEN = { key: null, n: 0 }
+function watchTorrent (mine) {
+  if (mine.phase !== 'start' || mine.video || mine.loaded || mine.error || !mine.t) return
+  const k = key(mine.hash, mine.idx)
+  const why = reopenWhy({
+    shown: mine.t,
+    current: S.live.get(mine.hash) || null,
+    tracked: engine.tracks(mine.t),
+    known: engine.mode === 'bridge' && !!engine.liveStats(mine.hash),
+    waited: (Date.now() - (mine.tAt || Date.now())) / 1000,
+    tries: REOPEN.key === k ? REOPEN.n : 0
+  })
+  if (!why) return
+  REOPEN.n = REOPEN.key === k ? REOPEN.n + 1 : 1
+  REOPEN.key = k
+  console.warn('player: opening the torrent again (' + why + ')')
+  const t = mine.t
+  mine.t = null
+  if (S.live.get(mine.hash) === t) S.live.delete(mine.hash)
+  if (!t.destroyed) engine.destroy(t)
+  openFile(mine.hash, mine.idx)
+}
+
+// What the bridge answers for a file's first byte: whether it serves it, and if not, why.
+async function probeStream (url) {
+  try {
+    const r = await fetch(url, { headers: { Range: 'bytes=0-0' }, signal: AbortSignal.timeout(5000) })
+    if (r.ok) { r.body?.cancel().catch(() => {}); return { ok: true, status: r.status } }
+    return { ok: false, status: r.status, error: r.headers.get('x-mote-status') === 'error', text: await r.text().catch(() => '') }
+  } catch { return { ok: false, status: 0 } }
 }
 
 // The player's view of the cache: the ranges on disk along the seek bar, where the bytes come from
@@ -2890,8 +2917,15 @@ async function fillTheater (t, idx, kind) {
   v.addEventListener('error', () => {
     const wait = mine.phase === 'playing' ? mine.guard.error() : null
     if (wait != null) return void reload(wait)
-    mine.error = mine.guard.played ? 'Playback stopped: the file can no longer be read.' : 'This browser cannot play .' + (f.name.split('.').pop() || '?') + ' files. Download to play elsewhere.'
-    tickTheater(mine)
+    // the element says nothing about why: through the bridge its own word comes first (stages.js playError)
+    const bridged = engine.mode === 'bridge'
+    const say = probe => {
+      if (tv !== mine) return
+      mine.error = playError({ played: mine.guard.played, ext: f.name.split('.').pop(), mode: bridged ? 'bridge' : 'webrtc', err: bridged ? engine.liveStats(t.infoHash)?.err || null : null, probe })
+      tickTheater(mine)
+    }
+    if (!bridged || mine.guard.played) return say(null)
+    probeStream(url).then(say)
   })
   v.addEventListener('loadedmetadata', () => {
     const e = lib.get(t.infoHash); const rec = e?.files?.[idx]

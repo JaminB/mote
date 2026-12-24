@@ -389,6 +389,15 @@ describe('sharedResolve', () => {
     expect(x.fill).toHaveBeenCalledWith({ name: 'n' })
     expect(x.defer).not.toHaveBeenCalled()
   })
+  it('a promote after the bridge deferred it says it came too late', async () => {
+    const x = setup(true, busy)
+    await flush()
+    expect(x.defer).toHaveBeenCalledTimes(1)
+    expect(x.job.promote()).toBe(false)
+    expect(x.asked()).toEqual([true]) // nothing asked again: the closed torrent is not the user's
+    const y = setup(true, { name: 'n' })
+    expect(y.job.promote()).toBe(true)
+  })
   it('any other failure, and a refusal of the user’s own, is reported', async () => {
     const x = setup(true, new Error('no peers'))
     const y = setup(false, busy)

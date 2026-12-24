@@ -265,7 +265,8 @@ js/keys.js      keyboard shortcut and focus decisions, which press on a dialog's
 js/bridgeinfo.js the bridge page: what the running bridge reports, its settings as fields, their bounds (tested)
 js/platform.js  which bridge build fits this device, install steps (tested)
 js/onboard.js   bridge first: which notice a view gets (panel/banner/none) (tested)
-js/stages.js    the loader steps (start, seek), torrent status words, what the audio dock waits for (tested)
+js/stages.js    the loader steps (start, seek), torrent status words, what the audio dock waits for, why a file did not play (tested)
+js/handles.js   the page's torrent objects: one per hash, ready or closed, who may have one, when the player opens its torrent again (tested)
 js/cache.js     bridge cache: file/torrent states, warm/keep actions, have ranges, words, trackers to give back to the bridge (tested)
 js/viewing.js   the viewing lease: what this page's players watch (tested)
 js/downloads.js "fetching now" on the bridge page: the bridge's list checked, rows, pause/resume (tested)
@@ -349,7 +350,7 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
 
 ## How to test things
 
-* **Pure modules** (`codec`, `infer`, `books`, `listening`, `review`, `watching`, `bookinfo`, `mediainfo`, `infosource`, `matchpick`, `tags`, `mp4`, `mkv`, `asf`, `dockaudio`, `pcm`, `peek`, `library`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `nav`, `subtitles`, `keys`, `platform`, `onboard`, `stages`, `cache`, `remotes`, `sources`, `nearby`, `qr`, `pad-pair`, `pad-wire`, `pad-signal`, `pad-link`, `pad-host`, `pad-client`, `pad-tv`, `pad-remote`, `spatial`, `pad-focus`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
+* **Pure modules** (`codec`, `infer`, `books`, `listening`, `review`, `watching`, `bookinfo`, `mediainfo`, `infosource`, `matchpick`, `tags`, `mp4`, `mkv`, `asf`, `dockaudio`, `pcm`, `peek`, `library`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `nav`, `subtitles`, `keys`, `platform`, `onboard`, `stages`, `handles`, `cache`, `remotes`, `sources`, `nearby`, `qr`, `pad-pair`, `pad-wire`, `pad-signal`, `pad-link`, `pad-host`, `pad-client`, `pad-tv`, `pad-remote`, `spatial`, `pad-focus`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
   the in-memory `localStorage` in `test/storage.js` (it can fail a write mid-commit) and an in-memory
   detail backend; `idb` against a fake IndexedDB; `sync` against a fake bridge that merges like the real one; `tags` runs against a fake file with a `stream({start,end})`, `mp4`/`mkv`/`asf` against a `read(start, length)` over bytes built in the test. Every cap in `LIMITS` (peek.js), `TAG_LIMITS`, `MP4_LIMITS`, `PEEK_LIMITS` (mkv.js), `ASF_LIMITS` and `STAND_IN.maxSeconds` (dockaudio.js) has a test for the refusing case.
   Build binary fixtures in the test (see `test/tags.test.js`), do not commit sample media.
@@ -863,8 +864,14 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   (`TrackerDecision`, `Seen`): every tracker as given is stored (32 at most, 512 bytes each), whether refused or silent,
   and checked again later, so a failed lookup or a wrong answer never loses one. A start-up pass in which no name
   resolves is tried again (15 s doubling to 5 min), and while names stay silent or refused for a private answer every
-  stored tracker is checked every 30 min (`Seen::recheck_due`); a paused torrent loaded with other trackers is then
-  reloaded, a running one when it is next paused. A load resolves nothing (it runs under `ops`): it uses what the run
+  stored tracker is checked every 30 min (`Seen::recheck_due`). A loaded handle is loaded again only for a real reason
+  (`trackers::reload_need`, 0.7.4): a tracker this run refused, or a usable one it lacks; never because a name was silent
+  or unchecked in this run, since loading again deletes librqbit's piece bitfield and every piece is checked again (a
+  0.7.3 start that was slow on one name did that to every torrent for about 2 minutes, and plays waited behind it). At
+  start-up only a running handle with a refused tracker is (`reload_at_start`); a paused one is just before it next starts
+  (`reload_refused`, only with no open reader), and `tracker_upkeep` reloads paused, unread ones at most 4 a pass
+  (`pick_reloads`), a running one when it is next paused. The decisions are unit-tested only; a real start-up with a slow
+  name and a refused tracker on a restored handle were never run. A load resolves nothing (it runs under `ops`): it uses what the run
   knows (`Seen::plan`) and leaves the rest to `tracker_upkeep`; a stream, a mode change and a resume check what it lacks
   first, outside `ops`, within 3 s (`prepare_load`); resume all does it for every torrent it loads in one pass, 3 s in all
   (`prepare_loads`, `learn_for_loads`). An index rebuilt from a restored handle stores no fallback tracker. Over the cap of 32, trackers of a usable form go first. A re-add never shortens the stored list (`trackers::merge`), nor does the page's library
@@ -878,9 +885,11 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   `bridge/testdata/shareable-trackers.json`, so they agree; a key-like label is judged by its shape only, so a passkey
   subdomain of 12 to 15 characters with one short digit run, 8-16% of random ones, is shared); `original` goes only to the owner's page. Torrents from a plugin carry no trackers of their own
   (`reduceMagnet` keeps only `KNOWN_TRACKERS` entries, spelt exactly). The bridge announces a torrent with no usable
-  tracker of its own to a fixed public list (`trackers::FALLBACK`, the UDP entries of `KNOWN_TRACKERS`, checked like
-  any other), decided per load, never for a private torrent (`private=1`), and never stored, put in a magnet or shared; `/state` says `fallback` and the player's
-  peers step says "public trackers". Never run against a real swarm. Not binding: librqbit 9.1 resolves tracker names
+  tracker of its own to a fixed public list (`trackers::FALLBACK`, the UDP entries of `KNOWN_TRACKERS` less the four
+  whose names did not resolve when probed on 2026-12-23 (`FALLBACK_SKIPPED`; `exodus.desync.com` and `open.stealth.si`
+  resolved without answering and stay), checked like any other), decided per load, never for a private torrent (`private=1`), and never stored, put in a magnet or shared; `/state` says `fallback` (also for a handle
+  librqbit restored with only fallback trackers, `restored_fallback`, 0.7.4) and the player's peers step says "public
+  trackers". Never run against a real swarm. Not binding: librqbit 9.1 resolves tracker names
   itself on every announce with no hook to pin them, so DNS rebinding after the check still reaches a local
   address until the next start-up. Peer addresses from trackers, DHT and PEX are not filtered. A tracker on the
   user's own LAN is never used (no opt-out).
@@ -955,3 +964,21 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   from before 0.6 sends no `bg` flag, so its background resolves are not deferred. While a paused stream's
   torrent still runs for another file, an open reader keeps up to 32 MiB of it arriving. Per-file rates are
   estimated from progress. Without the bridge there is no panel; the page defers only its own peek queue.
+* The player's torrent (`handles.js`, 0.7.4 bridge): a player once sat on "No peers yet" for a film the bridge was
+  fetching with peers until the page was reloaded. The exact cause was not reproduced against a real bridge; the holes
+  that can leave a player waiting on an object that gets no events are closed and unit-tested: `whenReady` of a torrent
+  already closed waited for ever (now rejects), `connect` could hand a caller waiting on a shared connect a torrent let go
+  of meanwhile, or one whose `promote` came after the bridge had deferred it (now a new one, one retry), and bridge.js'
+  `destroy` of an old object removed a newer one for the same hash from the events map (`registry`). A destroyed
+  torrent's `POST /t` is aborted. The theater checks four times a second, before its file is shown, that its torrent is
+  not closed, deferred, replaced or dropped, and that the bridge, which lists the torrent, sent its file details within
+  20 s; otherwise it opens it again (`reopenWhy`, 3 times a file). An events stream that the browser closed for good is
+  opened again (1 s doubling to 30 s). The theater's reopen and the events reopen are browser-bound and were never run.
+  The words: through the bridge the peers step says "still looking" after 25 s and warns at 60 s (`noPeersAfter`;
+  in-page WebRTC still at 25 s), and names tcp and dht only (librqbit has no listener, so no uTP). A video that fails
+  before it played says the bridge's reason (`playError`: the torrent's `err` from events, or a 1-byte read's answer;
+  a full disk in plain words) and blames the format only when the bridge served bytes. Unit-tested only; never seen
+  in a browser against a real bridge. A torrent in librqbit's error state is started again while something wants it
+  (`ErrorRetry`: at once, then 30 s doubling to 10 min; each start checks its data again), and a stream of one is
+  answered `503` `x-mote-status: error` at once; never run against a real failing disk. A read already open when the
+  torrent fails may still wait.

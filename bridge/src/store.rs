@@ -100,6 +100,45 @@ pub struct Store {
     /// `tracker_upkeep`, never under `ops`, which wakes on `upkeep`.
     to_ask: Mutex<Vec<String>>,
     pub upkeep: tokio::sync::Notify,
+    /// When each torrent librqbit stopped with an error may be started again.
+    retry: Mutex<ErrorRetry>,
+}
+
+/// The first wait after a restart from an error, doubled after each one up to `RETRY_MAX`, and
+/// forgotten once a torrent went `RETRY_FORGET` without a restart.
+const RETRY_FIRST: std::time::Duration = std::time::Duration::from_secs(30);
+const RETRY_MAX: std::time::Duration = std::time::Duration::from_secs(600);
+const RETRY_FORGET: std::time::Duration = std::time::Duration::from_secs(1200);
+
+/// Restarts of torrents in librqbit's error state, per torrent: the first at once, then no sooner
+/// than 30 s after the last, doubling up to 10 min, so an error that stays (a disk still full) does
+/// not spin; each restart checks the torrent's data again. Memory only.
+#[derive(Default)]
+pub struct ErrorRetry {
+    /// info-hash -> (the last restart, the wait before the next)
+    last: HashMap<String, (std::time::Instant, std::time::Duration)>,
+}
+
+impl ErrorRetry {
+    /// May `hx` be started again now? If so, the restart is counted.
+    pub fn take(&mut self, hx: &str, now: std::time::Instant) -> bool {
+        let wait = match self.last.get(hx) {
+            None => RETRY_FIRST,
+            Some(&(at, wait)) => {
+                let since = now.saturating_duration_since(at);
+                if since < wait {
+                    return false;
+                }
+                if since >= RETRY_FORGET {
+                    RETRY_FIRST
+                } else {
+                    (wait * 2).min(RETRY_MAX)
+                }
+            }
+        };
+        self.last.insert(hx.to_string(), (now, wait));
+        true
+    }
 }
 
 /// Parsed torrent metadata from a stored info dict.
@@ -372,6 +411,7 @@ impl Store {
             fallback: Default::default(),
             to_ask: Default::default(),
             upkeep: tokio::sync::Notify::new(),
+            retry: Default::default(),
         }
     }
 
@@ -527,8 +567,7 @@ async fn pause(app: &App, h: &Handle) {
         // ran gets them now that it stopped (`tracker_upkeep` loads it again).
         let hx = hex(h.info_hash());
         if let Some(e) = app.store.entry(&hx) {
-            let want = expected_trackers(app, &hx, &e.trackers);
-            if !crate::trackers::same_set(&handle_trackers(h), &want) {
+            if reload_of(app, &hx, h, &e.trackers) != crate::trackers::Reload::Keep {
                 app.store.upkeep.notify_one();
             }
         }
@@ -980,10 +1019,45 @@ fn stored_private(app: &App, hx: &str) -> bool {
         .is_none_or(|m| m.private)
 }
 
-/// What a loaded torrent should have now, from what this run knows (no lookup).
-fn expected_trackers(app: &App, hx: &str, stored: &[String]) -> Vec<String> {
+/// Should this loaded handle be loaded again for its trackers (`trackers::reload_need`), from what
+/// this run knows (no lookup)?
+fn reload_of(app: &App, hx: &str, h: &Handle, stored: &[String]) -> crate::trackers::Reload {
     let private = stored_private(app, hx);
-    app.store.seen.lock().unwrap().session(stored, private).0
+    let seen = app.store.seen.lock().unwrap();
+    let (want, fallback) = seen.session(stored, private);
+    crate::trackers::reload_need(&seen, &handle_trackers(h), &want, fallback)
+}
+
+/// At most this many handles are loaded again for their trackers in one upkeep pass: each one
+/// checks every piece on disk again (librqbit 9.1 deletes the piece bitfield with the handle).
+const RELOADS_PER_PASS: usize = 4;
+/// A pass that left handles to load again comes back for them after this long.
+const RELOAD_AGAIN: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// At start-up, is a restored handle loaded again for its trackers? Only one that runs (librqbit
+/// restored it live, after a hard kill) with a tracker this run refused: a paused one announces
+/// nothing, and gets its trackers at its next load (`reload_refused`) or from `tracker_upkeep`.
+/// Before 0.7.4 every handle whose list differed was, so a start-up lookup that was slow for one
+/// name checked every piece of every torrent again.
+fn reload_at_start(r: crate::trackers::Reload, paused: bool) -> bool {
+    r == crate::trackers::Reload::Refused && !paused
+}
+
+/// Which handles one `tracker_upkeep` pass loads again: those paused and unread (`cands`: index,
+/// what `reload_need` said, paused and nobody reads it) with a refused tracker first, then those
+/// with a gain, at most `limit` in all; the rest wait for a later pass.
+fn pick_reloads(cands: &[(usize, crate::trackers::Reload, bool)], limit: usize) -> Vec<usize> {
+    use crate::trackers::Reload;
+    let of = |want: Reload| {
+        cands
+            .iter()
+            .filter(move |(_, r, idle)| *r == want && *idle)
+            .map(|(i, _, _)| *i)
+    };
+    of(Reload::Refused)
+        .chain(of(Reload::Gain))
+        .take(limit)
+        .collect()
 }
 
 /// A .torrent from an http(s) URL, through the `/fetch` guard: at most 8 MiB, 30 s.
@@ -1132,13 +1206,44 @@ pub fn page_alive(app: &App) -> bool {
     now().saturating_sub(app.seen.load(Ordering::Relaxed)) < PAGE_TIMEOUT_SECS
 }
 
+/// The error librqbit stopped this torrent with, if it is in its error state.
+pub fn torrent_error(h: &ManagedTorrent) -> Option<String> {
+    (state_name(h) == "error").then(|| h.stats().error.unwrap_or_else(|| "unknown error".into()))
+}
+
+/// Start a torrent in librqbit's error state again (it checks its data again first), if its
+/// backoff allows (`ErrorRetry`). Something wants it to run: a lease, a read, warm or keep. The
+/// caller holds `ops`. Whether it was started.
+pub async fn restart_errored(app: &App, h: &Handle) -> bool {
+    let hx = hex(h.info_hash());
+    let Some(why) = torrent_error(h) else {
+        return false;
+    };
+    if !app
+        .store
+        .retry
+        .lock()
+        .unwrap()
+        .take(&hx, std::time::Instant::now())
+    {
+        return false;
+    }
+    println!("cache: {hx} stopped with an error ({why}); starting it again");
+    if let Err(e) = app.session.unpause(h).await {
+        eprintln!("cache: restarting {hx}: {e:#}");
+        return false;
+    }
+    true
+}
+
 /// Bring one torrent in line with the plan: which files librqbit fetches, whether it runs,
 /// and which finished keep files move out of the cache. Caller holds `ops`.
 pub async fn apply(app: &App, id: Id20) {
     let Some(h) = app.session.get(TorrentIdOrHash::Hash(id)) else {
         return;
     };
-    if !matches!(state_name(&h), "paused" | "live") {
+    let errored = state_name(&h) == "error";
+    if !errored && !matches!(state_name(&h), "paused" | "live") {
         return;
     }
     let hx = hex(id);
@@ -1161,6 +1266,20 @@ pub async fn apply(app: &App, id: Id20) {
     // A peek keeps the torrent connected only while background work may run.
     let probing = downloads::peek_waiting(&f) && blocked(app).is_none();
     let p = plan(&v, alive, touched && !any_hold, probing, level.starved);
+    if errored {
+        // librqbit stopped it (a write that failed, a disk that was full): started again only while
+        // something wants it to run, and no sooner than its backoff allows (`ErrorRetry`).
+        if p.run {
+            restart_errored(app, &h).await;
+        }
+        return;
+    }
+    if p.run && h.is_paused() {
+        let n = reload_refused(app, h.clone()).await;
+        if !Arc::ptr_eq(&n, &h) {
+            return; // checking its data again; the next tick brings it in line
+        }
+    }
     let want: HashSet<usize> = p.fetch.iter().copied().collect();
     let cur: Option<HashSet<usize>> = h.only_files().map(|v| v.into_iter().collect());
     if cur.as_ref() != Some(&want) {
@@ -2039,13 +2158,13 @@ async fn recheck_trackers(app: &App) -> Recheck {
 /// fallback URL is left out then (a torrent whose own were spelt like them gets them as its
 /// fallback anyway). `gave`: what this run gave it, for a fallback list that may change.
 fn own_trackers(given: Vec<String>, gave: &[String]) -> Vec<String> {
-    let fb = crate::trackers::fallback_list();
     given
         .into_iter()
         .filter(|t| {
-            !fb.iter().chain(gave).any(|f| {
-                crate::trackers::same_set(std::slice::from_ref(f), std::slice::from_ref(t))
-            })
+            !crate::trackers::is_fallback(t)
+                && !gave.iter().any(|f| {
+                    crate::trackers::same_set(std::slice::from_ref(f), std::slice::from_ref(t))
+                })
         })
         .collect()
 }
@@ -2055,33 +2174,70 @@ fn handle_trackers(h: &Handle) -> Vec<String> {
     h.shared().trackers.iter().map(|u| u.to_string()).collect()
 }
 
-/// After a later check: a torrent loaded with other trackers than this run may now use (loaded
-/// while the network was down, or one of them refused since) is loaded again with the right
-/// ones, if it is paused and nobody reads it. A running one keeps its list until it is next
-/// loaded.
-async fn refresh_trackers(app: &App) {
+/// After a later check: a torrent loaded with trackers this run refused, or lacking a usable one
+/// (loaded while the network was down), is loaded again with the right ones, if it is paused and
+/// nobody reads it (`trackers::reload_need`); at most `RELOADS_PER_PASS` at a time, since each one
+/// checks its data again. A running one keeps its list until it is next paused. Whether some were
+/// left for a later pass.
+async fn refresh_trackers(app: &App) -> bool {
     let _g = app.store.ops.lock().await;
-    let handles: Vec<Handle> = app
+    let handles: Vec<(Handle, TorrentEntry)> = app
         .session
-        .with_torrents(|it| it.map(|(_, h)| h.clone()).collect());
-    for h in handles {
+        .with_torrents(|it| it.map(|(_, h)| h.clone()).collect::<Vec<_>>())
+        .into_iter()
+        .filter_map(|h| {
+            let e = app.store.entry(&hex(h.info_hash()))?;
+            Some((h, e))
+        })
+        .collect();
+    let cands: Vec<(usize, crate::trackers::Reload, bool)> = handles
+        .iter()
+        .enumerate()
+        .map(|(i, (h, e))| {
+            let idle = state_name(h) == "paused" && !app.store.any_readers(h.info_hash());
+            (i, reload_of(app, &hex(h.info_hash()), h, &e.trackers), idle)
+        })
+        .collect();
+    let picked = pick_reloads(&cands, RELOADS_PER_PASS);
+    let wanted = pick_reloads(&cands, usize::MAX).len();
+    for i in picked.iter().copied() {
+        let (h, e) = &handles[i];
         let id = h.info_hash();
         let hx = hex(id);
-        let Some(e) = app.store.entry(&hx) else {
-            continue;
-        };
-        let usable = expected_trackers(app, &hx, &e.trackers);
-        if crate::trackers::same_set(&handle_trackers(&h), &usable)
-            || state_name(&h) != "paused"
-            || app.store.any_readers(id)
-        {
-            continue;
-        }
+        println!(
+            "Trackers: loading {hx} again with this run's trackers (its data is checked again)"
+        );
         remove_from_session(app, id, false).await;
-        if wants_data(&e) {
+        if wants_data(e) {
             if let Err(err) = ensure_loaded(app, &hx, true, vec![]).await {
                 eprintln!("cache: reloading {hx}: {err:?}");
             }
+        }
+    }
+    wanted > picked.len()
+}
+
+/// Before a paused handle starts (a play, a lease, warm or keep): one holding a tracker this run
+/// refused is loaded again first, so it never announces there. Only when nobody reads it (an open
+/// stream holds the old handle). The caller holds `ops`.
+async fn reload_refused(app: &App, h: Handle) -> Handle {
+    let id = h.info_hash();
+    let hx = hex(id);
+    let Some(e) = app.store.entry(&hx) else {
+        return h;
+    };
+    if reload_of(app, &hx, &h, &e.trackers) != crate::trackers::Reload::Refused
+        || app.store.any_readers(id)
+    {
+        return h;
+    }
+    println!("Trackers: {hx} holds a tracker refused in this run; loading it again first");
+    remove_from_session(app, id, false).await;
+    match ensure_loaded(app, &hx, true, vec![]).await {
+        Ok(n) => n,
+        Err(err) => {
+            eprintln!("cache: reloading {hx}: {err:?}");
+            h
         }
     }
 }
@@ -2107,17 +2263,21 @@ pub async fn tracker_upkeep(app: Arc<App>, first: Recheck) {
             ask.sort();
             ask.dedup();
             ask_trackers(&app, &ask).await;
-            refresh_trackers(&app).await;
+            let more = refresh_trackers(&app).await;
             wait = wait.saturating_sub(start.elapsed());
+            if more {
+                wait = wait.min(RELOAD_AGAIN);
+            }
             continue;
         }
         if r == Recheck::Offline || app.store.seen.lock().unwrap().recheck_due() {
             r = recheck_trackers(&app).await;
         }
-        if r != Recheck::Offline {
-            refresh_trackers(&app).await;
-        }
+        let more = r != Recheck::Offline && refresh_trackers(&app).await;
         wait = next_recheck(r, &mut backoff);
+        if more {
+            wait = wait.min(RELOAD_AGAIN);
+        }
     }
 }
 
@@ -2146,13 +2306,28 @@ pub async fn reconcile(app: &App) -> Recheck {
             continue;
         }
         if let Some(e) = app.store.entry(&hx) {
-            // librqbit restored this torrent with the trackers it was given last time; if any
-            // is not usable in this run (refused since, or not resolved yet), drop the handle
-            // (data stays) so it is loaded again below with the checked list.
-            // A handle with fewer (one loaded while the network was down) is loaded again too.
-            let usable = expected_trackers(app, &hx, &e.trackers);
-            if !crate::trackers::same_set(&handle_trackers(&h), &usable) {
+            // librqbit restored this torrent with the trackers it was given last time. Loading
+            // it again deletes its piece bitfield, so every piece is checked again: done here
+            // only for one that runs with a tracker this run refused. A paused one with a
+            // refused tracker is loaded again before it next starts (`reload_refused`); one that
+            // lacks a usable tracker, by `tracker_upkeep` (a few at a time) or when next paused.
+            // A tracker that was only silent in the start-up pass is no reason at all.
+            let r = reload_of(app, &hx, &h, &e.trackers);
+            if reload_at_start(r, state_name(&h) != "live") {
+                println!(
+                    "Trackers: {hx} runs with a tracker refused in this run; loading it again"
+                );
                 let _ = app.session.delete(TorrentIdOrHash::Hash(id), false).await;
+                continue;
+            }
+            // `/state`'s `fallback` for a handle restored with the fallback (a load in this run
+            // records it in `session_trackers`).
+            let given = handle_trackers(&h);
+            let mut map = app.store.fallback.lock().unwrap();
+            if crate::trackers::restored_fallback(&given, &e.trackers) {
+                map.insert(hx.clone(), given);
+            } else {
+                map.remove(&hx);
             }
             continue;
         }
@@ -2261,6 +2436,64 @@ mod tests {
     }
 
     #[test]
+    fn a_torrent_in_error_is_started_again_with_a_backoff() {
+        use std::time::{Duration, Instant};
+        let mut r = ErrorRetry::default();
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        // the first at once, then 30 s, 60 s, ... up to 10 min between restarts
+        assert!(r.take(H, t0));
+        assert!(!r.take(H, t0 + s(29)));
+        assert!(r.take(H, t0 + s(30)));
+        assert!(!r.take(H, t0 + s(30 + 59)));
+        assert!(r.take(H, t0 + s(90)));
+        let mut at = t0 + s(90);
+        let mut wait = s(120);
+        for _ in 0..8 {
+            assert!(!r.take(H, at + wait - s(1)));
+            at += wait;
+            assert!(r.take(H, at));
+            wait = (wait * 2).min(RETRY_MAX);
+        }
+        assert_eq!(wait, s(600), "capped at 10 min");
+        // another torrent has its own count
+        assert!(r.take("ab", at));
+        // 20 min without a restart: forgotten, the next wait is 30 s again
+        let later = at + s(1200);
+        assert!(r.take(H, later));
+        assert!(!r.take(H, later + s(29)));
+        assert!(r.take(H, later + s(30)));
+    }
+
+    #[test]
+    fn a_start_up_loads_again_only_a_running_handle_with_a_refused_tracker() {
+        use crate::trackers::Reload;
+        assert!(reload_at_start(Reload::Refused, false));
+        assert!(!reload_at_start(Reload::Refused, true));
+        assert!(!reload_at_start(Reload::Gain, false));
+        assert!(!reload_at_start(Reload::Gain, true));
+        assert!(!reload_at_start(Reload::Keep, false));
+    }
+
+    #[test]
+    fn an_upkeep_pass_loads_again_a_few_idle_handles_refusals_first() {
+        use crate::trackers::Reload::*;
+        let c = vec![
+            (0, Gain, true),
+            (1, Keep, true),
+            (2, Refused, true),
+            (3, Gain, false), // read or running: waits for its pause
+            (4, Gain, true),
+            (5, Refused, false),
+            (6, Gain, true),
+        ];
+        assert_eq!(pick_reloads(&c, usize::MAX), vec![2, 0, 4, 6]);
+        assert_eq!(pick_reloads(&c, 2), vec![2, 0]);
+        assert!(pick_reloads(&c, 0).is_empty());
+        assert!(pick_reloads(&[(0, Keep, true)], 4).is_empty());
+    }
+
+    #[test]
     fn the_fallback_is_never_taken_for_a_torrents_own_trackers() {
         // An index rebuilt from a handle: no fallback tracker is stored, given this run or not
         // (librqbit's `.session` keeps a handle's trackers from an earlier run).
@@ -2273,6 +2506,12 @@ mod tests {
             own_trackers(vec![mine.clone(), fb[0].clone()], &[]),
             std::slice::from_ref(&mine)
         );
+        // an earlier run's fallback, names since left out of it included
+        let old: Vec<String> = crate::trackers::FALLBACK_SKIPPED
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert!(own_trackers(old, &[]).is_empty());
         let mut e = crate::cache::leak::entry();
         e.trackers = own_trackers(fb.clone(), &[]);
         let m = e.public_magnet("08ada5a7a6183aae1e09d831df6748d566095a10");

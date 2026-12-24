@@ -10,7 +10,12 @@ import { fmtBytes, fmtSpeed, fmtTime, plural } from './format.js'
 export const START_AHEAD = 4 // seconds of video buffered past the playhead before playback starts
 export const SEEK_AHEAD = 2 // the same after a seek or a stall
 export const AUDIO_AHEAD = 20 // seconds of converted audio ahead before playback (re)starts (fixaudio.js uses this)
-export const NO_PEERS_AFTER = 25 // seconds without a peer before saying so
+export const NO_PEERS_AFTER = 25 // seconds without a peer before saying so (in-page WebRTC)
+// Through the bridge peers come from TCP and the DHT (librqbit makes outbound connections only, so
+// no uTP): a swarm found only through the DHT often takes longer than 25 s, which is no reason to warn.
+export const NO_PEERS_BRIDGE_AFTER = 60
+export const STILL_LOOKING_AFTER = 25 // through the bridge: "still looking" from here until the warning
+export const noPeersAfter = mode => mode === 'bridge' ? NO_PEERS_BRIDGE_AFTER : NO_PEERS_AFTER
 export const SLOW_META_AFTER = 45 // seconds with peers but no file details before saying so
 export const STALL_AFTER = 20 // seconds without a new byte while buffering before saying so
 
@@ -56,13 +61,14 @@ function peersStep (s) {
   if (done) return { id: 'peers', label: LABEL.peers, done, detail: s.peers > 0 ? plural(s.peers, 'peer') : 'receiving data' }
   // only in-page: the bridge is on loopback and may have the file on disk, so it is never held back
   if (s.offline && s.mode !== 'bridge') return { id: 'peers', label: LABEL.peers, done, warn: true, detail: WARN.offline }
-  if (s.waited >= NO_PEERS_AFTER) {
+  if (s.waited >= noPeersAfter(s.mode)) {
     const webrtc = s.mode !== 'bridge'
     return { id: 'peers', label: LABEL.peers, done, warn: true, detail: webrtc ? WARN.peersWebrtc : WARN.peersBridge, hint: webrtc ? 'bridge' : null }
   }
+  if (s.mode !== 'bridge') return { id: 'peers', label: LABEL.peers, done, detail: 'webrtc peers only' }
   // fallback: the bridge announces a torrent with no usable tracker of its own to a fixed public list
-  const bridge = s.fallback ? 'tcp, utp, dht and public trackers' : 'tcp, utp and dht'
-  return { id: 'peers', label: LABEL.peers, done, detail: s.mode === 'bridge' ? bridge : 'webrtc peers only' }
+  const via = s.fallback ? 'tcp, dht and public trackers' : 'tcp and dht'
+  return { id: 'peers', label: LABEL.peers, done, detail: s.waited >= STILL_LOOKING_AFTER ? 'still looking · ' + via : via }
 }
 
 function metaStep (s) {
@@ -196,7 +202,7 @@ export function torrentLine ({ torrent = false, connecting = false, metadata = f
   const live = peers > 0 || received > 0
   if (offline && mode !== 'bridge' && !live) return { tone: 'off', text: LABEL.noNetwork, notice: { text: WARN.offline, hint: null } }
   let notice = null
-  if (peers === 0 && waited >= NO_PEERS_AFTER) {
+  if (peers === 0 && waited >= noPeersAfter(mode)) {
     notice = mode === 'bridge' ? { text: WARN.peersBridge, hint: null } : { text: WARN.peersWebrtc, hint: 'bridge' }
   }
   if (!metadata) return { tone: 'wait', text: peers > 0 ? LABEL.meta : LABEL.peers, notice }
@@ -249,7 +255,7 @@ export function dockState (s = {}) {
   if (f.opening && !f.metadata) {
     if (f.local) return out('connect', DOCK.connect, f.local === 'kept' ? LABEL.kept : LABEL.cache)
     if (f.offline && f.mode !== 'bridge' && f.peers === 0) return out('connect', DOCK.peers, WARN.offline, true)
-    if (f.peers === 0 && f.waited >= NO_PEERS_AFTER) return out('connect', DOCK.peers, f.mode === 'bridge' ? WARN.peersBridge : WARN.peersWebrtc, true)
+    if (f.peers === 0 && f.waited >= noPeersAfter(f.mode)) return out('connect', DOCK.peers, f.mode === 'bridge' ? WARN.peersBridge : WARN.peersWebrtc, true)
     if (f.peers > 0 && f.waited >= SLOW_META_AFTER) return out('connect', DOCK.meta, WARN.meta, true)
     return out('connect', f.peers > 0 ? DOCK.meta : f.waited < 1 ? DOCK.connect : DOCK.peers, f.peers > 0 ? plural(f.peers, 'peer') : '')
   }
@@ -290,4 +296,36 @@ export const BOOK_RATES = [0.75, 0.9, 1, 1.1, 1.2, 1.25, 1.3, 1.4, 1.5, 1.75, 2,
 export function rateChoices (current, rates = RATES) {
   if (!Number.isFinite(current) || rates.includes(current)) return rates
   return [...rates, current].sort((a, b) => a - b)
+}
+
+/**
+ * What the player says when the video element failed before it ever played. Through the bridge the
+ * element's error says nothing about why, so the bridge's own word goes first: the torrent's error from
+ * the events stream (`err`), or the stream's answer (`probe`: { ok, status, error, text } from a 1-byte
+ * read; status 0 when it did not answer). The file's format is blamed only when the bridge served bytes
+ * (or there is no bridge) and the element still refused them.
+ * -> a sentence
+ */
+export function playError ({ played = false, ext = '', mode = 'webrtc', err = null, probe = null } = {}) {
+  if (played) return 'Playback stopped: the file can no longer be read.'
+  const format = 'This browser cannot play .' + (ext || '?') + ' files. Download to play elsewhere.'
+  if (mode !== 'bridge') return format
+  const why = err || (probe && !probe.ok && probe.error ? probe.text : null)
+  if (why) return bridgeReason(why)
+  if (!probe) return format
+  if (probe.ok) return format
+  if (probe.status === 0) return 'The bridge did not answer. Check that it is running.'
+  if (probe.status === 404) return 'The bridge no longer has this file. Open the torrent again.'
+  if (probe.status === 409) return 'The bridge is not fetching this file (paused). Resume it to play.'
+  return `The bridge could not serve this file (${probe.status}).`
+}
+
+const DISK_FULL = /not enough space|no space left|disk (is )?full|os error (112|28)\b|enospc/i
+/** A librqbit error, in plain words; its own text, cut short, when it is none of the known ones. */
+export function bridgeReason (text) {
+  const t = String(text || '').replace(/^torrent error:\s*/i, '').trim()
+  if (DISK_FULL.test(t)) return 'The bridge could not write to its disk (disk full?). Free some space; it tries again by itself.'
+  if (/permission denied|access is denied|os error 5\b/i.test(t)) return 'The bridge may not write to its cache folder (permission denied).'
+  const short = t.length > 160 ? t.slice(0, 157) + '…' : t
+  return 'The bridge stopped this torrent with an error' + (short ? ` (${short})` : '') + '. It tries again by itself.'
 }

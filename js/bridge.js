@@ -2,6 +2,7 @@
 // the app uses (torrent: infoHash/ready/files/numPeers/…; file: path/length/stream()/streamURL).
 import { parseMagnet } from './codec.js'
 import { sharedResolve } from './peek.js'
+import { registry, eventsRetry } from './handles.js'
 import { bridgeMessage, readCapped } from './plugin-net.js'
 import { ZIP_LIMITS } from './plugin-zip.js'
 
@@ -10,7 +11,8 @@ if (!localStorage.getItem(KEY) && localStorage.getItem('magnetic:bridge')) { // 
   localStorage.setItem(KEY, localStorage.getItem('magnetic:bridge')); localStorage.removeItem('magnetic:bridge')
 }
 let cfg = null // { base, alive }
-const torrents = new Map()
+let events = null // the open events stream
+const torrents = registry() // never loses a newer torrent to an older one's late destroy (handles.js)
 const latest = new Map() // info-hash -> its last events-stream entry, also for torrents this page has not opened
 const libListeners = new Set()
 const dlListeners = new Set()
@@ -41,34 +43,44 @@ export function probe () {
   // Page opened from another device over the LAN (plain http, IP host)? Then the bridge lives on that same machine.
   const lan = location.protocol === 'http:' && /^\d+\.\d+\.\d+\.\d+$/.test(location.hostname) && location.hostname !== '127.0.0.1'
   const base = `http://${lan ? location.hostname : '127.0.0.1'}:${saved.port}/${saved.token}`
+  if (events) { events.close(); events = null }
   return new Promise(resolve => {
-    let es
-    try { es = new EventSource(base + '/events') } catch { return resolve(false) }
-    const timer = setTimeout(() => { es.close(); resolve(false) }, 1500)
-    es.onopen = () => { clearTimeout(timer); cfg = { base, alive: true }; resolve(true) }
-    es.onerror = () => {
-      clearTimeout(timer)
-      if (!cfg) { es.close(); resolve(false) } else {
+    let tries = 0
+    const open = first => {
+      let es
+      try { es = new EventSource(base + '/events') } catch { if (first) resolve(false); return }
+      events = es
+      const timer = first ? setTimeout(() => { es.close(); resolve(false) }, 1500) : null
+      es.onopen = () => { clearTimeout(timer); tries = 0; cfg = { base, alive: true }; resolve(true) }
+      es.onerror = () => {
+        clearTimeout(timer)
+        if (!cfg) { es.close(); resolve(false); return }
         cfg.alive = false
         for (const fn of askListeners) fn(0)
         for (const t of torrents.values()) t.emit('bridge-lost')
+        // The browser retries a dropped stream by itself, but not one that answered with an error (a
+        // bridge starting again can): then nothing would update a torrent until the page is reloaded.
+        if (es.readyState === 2 && events === es) {
+          setTimeout(() => { if (events === es && cfg?.base === base) open(false) }, eventsRetry(tries++))
+        }
+      }
+      es.onmessage = ev => {
+        if (cfg) cfg.alive = true
+        let all; try { all = JSON.parse(ev.data) } catch { return }
+        latest.clear()
+        for (const [hash, s] of Object.entries(all)) {
+          if (hash === '_lib') { for (const fn of libListeners) fn(s); continue }
+          if (hash === '_dl') { dl = s; for (const fn of dlListeners) fn(s); continue }
+          if (hash === '_ask') { for (const fn of askListeners) fn(Number(s) || 0); continue }
+          latest.set(hash, s)
+          const t = torrents.get(hash); if (!t) continue
+          t.numPeers = s.peers; t.downloadSpeed = s.down; t.uploadSpeed = s.up; t.downloaded = s.onDisk ?? s.have; t._fp = s.files
+          if (s.err && s.err !== t._err) t.emit('error', new Error(s.err))
+          t._err = s.err
+        }
       }
     }
-    es.onmessage = ev => {
-      if (cfg) cfg.alive = true
-      let all; try { all = JSON.parse(ev.data) } catch { return }
-      latest.clear()
-      for (const [hash, s] of Object.entries(all)) {
-        if (hash === '_lib') { for (const fn of libListeners) fn(s); continue }
-        if (hash === '_dl') { dl = s; for (const fn of dlListeners) fn(s); continue }
-        if (hash === '_ask') { for (const fn of askListeners) fn(Number(s) || 0); continue }
-        latest.set(hash, s)
-        const t = torrents.get(hash); if (!t) continue
-        t.numPeers = s.peers; t.downloadSpeed = s.down; t.uploadSpeed = s.up; t.downloaded = s.onDisk ?? s.have; t._fp = s.files
-        if (s.err && s.err !== t._err) t.emit('error', new Error(s.err))
-        t._err = s.err
-      }
-    }
+    open(true)
   })
 }
 
@@ -89,14 +101,18 @@ class BTorrent {
     this.emit('metadata'); this.emit('ready')
   }
 
-  // The user opened what background reading had started to add: it is theirs now.
-  promote () { this._job?.promote() }
+  // The user opened what background reading had started to add: it is theirs now. false: too late,
+  // the bridge had deferred it (this object is closed; handles.js makes a new one).
+  promote () { return this._job ? this._job.promote() : true }
 
   // Only lets go of this page's handle. The bridge keeps the cached data: it stops fetching once
   // nothing reads the torrent and pauses it. Deleting data is always its own request (below).
+  // A resolve still in flight is cancelled: nobody waits for its answer any more.
   destroy (_opts, cb) {
+    if (this.destroyed) { queueMicrotask(() => cb?.()); return }
     this.destroyed = true
-    torrents.delete(this.infoHash)
+    torrents.drop(this.infoHash, this)
+    this._ctl?.abort()
     queueMicrotask(() => { this.emit('close'); cb?.() })
   }
 }
@@ -133,8 +149,8 @@ class BFile {
   }
 }
 
-async function post (body, bg = false, query = bg ? '?bg=1' : '') {
-  const r = await fetch(cfg.base + '/t' + query, { method: 'POST', body })
+async function post (body, bg = false, query = bg ? '?bg=1' : '', signal = undefined) {
+  const r = await fetch(cfg.base + '/t' + query, { method: 'POST', body, signal })
   if (!r.ok) throw Object.assign(new Error((await r.text()) || 'bridge responded ' + r.status), { status: r.status })
   return r.json()
 }
@@ -149,9 +165,10 @@ export async function add (source, { bg = false } = {}) {
     if (!m) throw new Error('Not a magnet link')
     if (torrents.has(m.hash)) throw new Error('Cannot add duplicate torrent')
     const t = new BTorrent(m.hash); torrents.set(m.hash, t)
+    t._ctl = new AbortController()
     t._job = sharedResolve({
       bg,
-      post: bg => post(source, bg),
+      post: bg => post(source, bg, undefined, t._ctl.signal),
       fill: info => t.fill(info),
       defer: () => { t.deferred = true; t.destroy() },
       fail: e => t.emit('error', e),
@@ -166,6 +183,8 @@ export async function add (source, { bg = false } = {}) {
   return t
 }
 export const find = hash => torrents.get(hash) || null
+// Does the events stream still update this object? (Not once it was let go of or replaced.)
+export const tracks = t => !!t && torrents.get(t.infoHash) === t
 
 /* ---- cache, warm, keep (bridge/API.md); js/cache.js shapes and words the answers ---- */
 
