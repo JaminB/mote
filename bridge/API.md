@@ -87,8 +87,10 @@ its metadata had just arrived. Without `bg` a resolve is
 never deferred; only stop all cancels it (`409` `stopped`). Stored metadata and `.torrent` bytes or URLs
 are never refused.
 
-Returns the metadata (same shape as before, plus `magnet`). If the bridge already knows the
-torrent (in the index), no peers are needed for metadata, even after eviction.
+Returns the metadata (same shape as before, plus `magnet` and, from 0.7.3, `original`). If the
+bridge already knows the torrent (in the index), no peers are needed for metadata, even after
+eviction. `magnet` carries only the shareable trackers (see **Shareable** below); `original` and
+`announce` carry every stored tracker as given, for the owner's page only.
 
 ```json
 {
@@ -109,27 +111,83 @@ or a file name this OS cannot store safely), `504` (no metadata within 60 s).
 
 **Trackers.** Every tracker the bridge hands to librqbit, from a magnet, a `.torrent` (uploaded or
 downloaded) or the stored index, is checked first, with the same address rules as
-[`POST /fetch`](#outbound-fetch-post-tokenfetch). A tracker is kept only if: its scheme is `http`,
-`https` or `udp` (the only ones librqbit announces to; `ws`/`wss` are dropped); it has no
-credentials; it has a port (udp needs one; http/https ports on the refused-port list are dropped);
-its host is a public IP literal or a dotted name that is not `localhost` or `*.localhost` (single
-labels such as `nas` and numeric spellings such as `udp://2130706433:6969` are dropped); and
-every address the name resolves to is public and not this machine. A name that does not resolve
-within the deadline is dropped as well (fail closed: librqbit could not announce to it at that
-moment either, and re-adding the magnet later checks it again). Names are resolved concurrently,
-all within 3 s per add, so adding a torrent is never held up longer than that; at most 32 trackers
-per torrent are kept.
+[`POST /fetch`](#outbound-fetch-post-tokenfetch). A tracker is used only if: its scheme is `http`,
+`https` or `udp` (the only ones librqbit announces to; `ws`/`wss` are not); it has no
+credentials; it has a port (udp needs one; http/https ports on the refused-port list are not
+used); its host is a public IP literal or a dotted name that is not `localhost` or `*.localhost`
+(single labels such as `nas` and numeric spellings such as `udp://2130706433:6969` are not used);
+and every address the name resolves to is public and not this machine. Names are resolved
+concurrently, all within 3 s per add, so adding a torrent is never held up longer than that.
 
-Refused trackers are dropped silently: they are not given to librqbit (for a magnet not even
-while it fetches metadata), not stored, and not in the `announce`/`magnet` the bridge returns.
-The bridge prints one line with the count; the page gets no error. At every start-up the stored
-trackers of every torrent are checked again (one resolution pass, same 3 s deadline), and a
-torrent librqbit restored with a tracker that no longer passes is reloaded without it.
+The check decides only what librqbit is handed in the current run (fail closed: for a magnet not
+even while it fetches metadata). It never changes what is stored (0.7.3): every tracker as given,
+up to 32 per torrent and 512 bytes each, is kept in the index and in the `announce`/`original` the
+bridge returns to the owner's page, whether it was refused (its form, a private or own address) or its name did not
+answer in time (at a start at login the network or a VPN may not be up yet). Before 0.7.3 a
+refused tracker, and one whose name did not resolve within the deadline, was dropped from the
+index for good. The bridge prints one line with the counts; the page gets no error.
+
+A load (playing, warm, keep, a start-up resume) never waits for a name under the lock every route
+shares: it gives librqbit only what this run already knows. A request that waits for the load (a
+stream, a mode change, a resume) first checks, before that lock and within one 3 s deadline, what
+the load would not know yet (after a start with no network, its trackers until the next pass);
+anything still left goes to a background check, which loads the torrent again once it is paused. A tracker not usable now is checked again later: at the next add of the
+torrent, at that background check after a load, and at the passes below. One found usable stays
+usable for the rest of the run unless a later check finds a private address.
+
+Over the 32, trackers whose form librqbit could ever use (the rules above, before any lookup) take
+the places first, in the order given; the others fill what is left. A usable tracker is never
+dropped for one that will never be.
+
+Stored trackers are never replaced by a shorter list: an add of a torrent the bridge already
+knows (a magnet with fewer trackers, an info-hash only, a `.torrent`) adds its new trackers after
+the stored ones, without duplicates, up to the 32.
+
+**Fallback** (0.7.3). A torrent with no usable tracker of its own (none stored, as for a
+plugin's hash-and-name magnet, or none usable in this run) is announced to a fixed public list
+instead: the UDP entries of the page's `KNOWN_TRACKERS` (`trackers::FALLBACK`, a test keeps the
+two equal), checked like any other tracker, so one whose name answers a private address is left
+out. Never for a private torrent (`private=1` in its info dict, BEP 27: librqbit keeps it off the
+DHT, and the fallback would give its info-hash and this machine's address to public trackers),
+and for a magnet still fetching its metadata only when it carries no trackers at all (one whose
+own are all refused may be private). It is decided per load: it is never stored, never in `magnet`, `original` or `announce`,
+and never in a shared list. A torrent with at least one usable tracker of its own gets none of
+it; once one of its own becomes usable, a paused torrent is loaded again without it (as above),
+a running one at its next load. `GET /state` says `"fallback": true` for a torrent loaded with it.
+
+**Shareable** (0.7.3). What leaves the owner (a guest's or a nearby bridge's list, and the
+`magnet` field of every answer) carries only trackers that pass the rules of form above and say
+nothing private: no control character, no query, no fragment, a path of nothing, `/`, `/announce`
+or `/announce.php`, no name under `.local`, `.lan`, `.home`, `.home.arpa`, `.internal`,
+`.localdomain`, `.corp` or `.intranet`, and no label anywhere in the host that looks like a key
+(12 or more letters and digits, all hex or letters and digits mixed) (`netguard::tracker_shareable`;
+the page's `shareTrackers` decides the same). A private tracker's passkey (in the path, the
+query or a subdomain), credentials, private or local addresses and local names stay in `original`, which only the owner's page gets
+(`POST /t`, `GET /state` and the routes that answer a torrent as `/state` does). A name that
+resolves to a private address is not known without a lookup, so it can be shared; it is never used.
+
+`?trackers=1` (0.7.3): the body is a magnet of a torrent the index already holds (`404` otherwise,
+`400` for anything but a magnet). Its trackers are checked and added after the stored ones as above;
+nothing is loaded, started or fetched from peers. The answer is the same shape as above. The page
+uses it to give back trackers a bridge before 0.7.3 dropped, from its own library.
+
+At every start-up the stored trackers of every torrent are checked again (one resolution pass,
+same 3 s deadline). A pass in which not one name resolves is tried again after 15 s, then 30 s,
+doubling up to every 5 minutes, until the network answers. Then every 30 minutes, while some name
+did not answer or was refused for where it points (a captive portal or a DNS answer at start-up
+may give a private address; a tracker refused for its form is never asked again), every stored
+tracker is checked again. A
+torrent librqbit restored with other trackers than those usable in this run (one not usable now,
+or fewer) is reloaded with those; one loaded with fewer usable trackers than a later pass allows
+(loaded while the network was down) is loaded again with them once it is paused and nobody reads
+it. librqbit cannot change a running torrent's trackers, so one that was read meanwhile is loaded
+again when it is next paused.
 
 Consequences: a private tracker on your own LAN (or on this machine) is never used by the bridge.
 There is no switch for it.
 
-Limit, in plain words: the check happens when the tracker is added and at each start-up. librqbit
+Limit, in plain words: the check happens when the tracker is added, at each start-up and at the
+later passes above; a tracker found usable stays usable for the rest of the run. librqbit
 resolves the name again on every announce and offers no way to pin the address or supply a
 resolver, so a tracker name whose DNS answers with a public address when checked and with a
 local one later (DNS rebinding) still makes the bridge announce to that local address until the
@@ -161,6 +219,8 @@ a restart (of the page or of the bridge).
       "infoHash": "08ada5a7a6183aae1e09d831df6748d566095a10",
       "name": "Sintel",
       "magnet": "magnet:?xt=urn:btih:08ada5a7…&dn=Sintel&tr=…",
+      "original": "magnet:?xt=urn:btih:08ada5a7…&dn=Sintel&tr=…",
+      "fallback": false,
       "lastUsed": 1797616425,
       "added": 1797616100,
       "cached": true,
@@ -204,6 +264,8 @@ a restart (of the page or of the bridge).
 - `have`: verified bytes of the file on disk. `complete`: `have >= length`.
 - `localPath`: only for kept files that exist; for display only. The page can never send a path.
 - `cached`: the cache directory may hold data for this torrent.
+- `fallback` (0.7.3): loaded in this run with the public fallback trackers (see **Fallback** under
+  `POST /t`), since none of its own was usable.
 
 ### `GET /{token}/t/{hash}/{i}`
 
@@ -1103,8 +1165,9 @@ The torrents this bridge knows: every torrent in its index, newest first. Metada
 - `name`: the computer's name (`COMPUTERNAME` / `HOSTNAME`, else the system's host name on macOS and
   Linux; `localhost` counts as none), at most 32 characters, without control, zero-width and
   text-direction characters.
-- `magnet`: the magnet link as this bridge stores it, trackers included (a passkey in a private
-  tracker's URL goes with it).
+- `magnet`: the magnet link with the shareable trackers only (0.7.3; see **Shareable** under
+  `POST /t`). The trackers as stored (`original`) never leave the owner: a private tracker's passkey,
+  credentials or an address on the owner's network are not in this list.
 - `etag`: 16 hex characters of the SHA-256 of the list and its `truncated` flag. With `?etag=` equal to it the answer is
   `{"v": 1, "same": true, "etag": "…"}`.
 - The list is capped at 16 MiB; past that the oldest torrents are left out and `truncated` is `true`.
@@ -1377,6 +1440,14 @@ one (a restart from the page starts the program it ran from, which may be anothe
 <data>/nearby.json             this install's id, where it is visible, allowed and blocked bridges, and those that
                                allowed this one, with the pairs' secrets (owner-only like pairing.json)
 <data>/pairing.json            the pairing: {"v":1,"port":N,"token":"…"}, owner-only (written to pairing.json.tmp then renamed)
+<data>/dht.json                librqbit's DHT routing table, peer store and DHT port (0.7.3; every 60 s, written to
+                               dht.json.tmp.<pid> then renamed); none in a temporary run. One that is not JSON is
+                               set aside as dht.json.unusable-<time> and the table starts empty; one that cannot be
+                               read (held by another program) is left alone and not kept in that run. A start that
+                               fails with it (its remembered UDP port taken) starts again without it, on a random
+                               port, and never touches <cache>/.session for that. It keeps the DHT node id and port
+                               across restarts, so DHT nodes can tell it is the same install on another network
+                               (as libtorrent's saved state does)
 <install dir>/mote-bridge[.exe]          the installed program (release builds; see Install above)
 <install dir>/mote-bridge.lock           empty; held during an install or a swap
 <install dir>/mote-bridge.new[.exe]      transient: a staged update

@@ -5,6 +5,8 @@
 // library keeps names and metadata, the bridge's /state keeps modes, sizes and kept paths, and the
 // views merge the two each time they draw.
 import { fmtBytes, fmtSpeed, plural } from './format.js'
+import { parseMagnet, buildMagnet, libraryTrackers } from './codec.js'
+import { parseVersion, compareVersions } from './plugin-manifest.js'
 
 export const MODES = ['stream', 'warm', 'keep']
 
@@ -305,4 +307,44 @@ export function storageNote ({ bridge = false, cache = null } = {}) {
   const c = controlsFor({ bridge, cache })
   if (c === 'off') return 'This bridge runs with --no-cache: fetched data is deleted when it exits.'
   return 'What is played or warmed stays in the bridge cache until the room is needed. Kept files stay until you delete them.'
+}
+
+/*
+ * Trackers to give back to the bridge. A bridge before 0.7.3 dropped every stored tracker whose name
+ * did not resolve at that moment (a start at login before the network), for good; the library here
+ * may still hold them. For each torrent of this library that the bridge's /state lists, the trackers
+ * the library holds and the bridge's stored magnet lacks, as one magnet for POST /t?trackers=1
+ * (which adds them after the stored ones and loads nothing). At most once a torrent per visit
+ * (`done`, the hashes already sent), at most `max` at a time. items: library entries { h, n, tr };
+ * torrents: /state torrents { infoHash, original, magnet }. -> [{ hash, magnet }]
+ */
+export const RESTORE_MAX = 8
+// POST /t?trackers=1 is there from this bridge version on.
+export const RESTORE_SINCE = '0.7.3'
+export const restoreSupported = v => !!parseVersion(v) && compareVersions(v, RESTORE_SINCE) >= 0
+
+// When to ask the bridge's version again: not yet known to be new enough, at most once a minute;
+// known, every 10 minutes (a self-update or another bridge on the same port changes it). A lost
+// connection forgets the answer (the caller sets ok to false), so a bridge that comes back is asked.
+export const RESTORE_ASK = { again: 60000, verify: 600000 }
+export const restoreCheckDue = ({ ok, asked }, now) => now - asked >= (ok ? RESTORE_ASK.verify : RESTORE_ASK.again)
+export function trackersToRestore (items, torrents, done, max = RESTORE_MAX) {
+  const out = []
+  const norm = t => String(t).replace(/\/+$/, '')
+  const stored = new Map()
+  for (const t of torrents || []) {
+    // `original` (0.7.3) holds every stored tracker; `magnet` only the shareable ones
+    const m = typeof t?.original === 'string' ? t.original : t?.magnet
+    if (t && typeof t.infoHash === 'string' && typeof m === 'string') stored.set(t.infoHash, m)
+  }
+  for (const e of items || []) {
+    if (out.length >= max) break
+    if (!e || typeof e.h !== 'string' || done.has(e.h) || !stored.has(e.h)) continue
+    const mine = libraryTrackers([], e.tr)
+    if (!mine.length) continue
+    const theirs = new Set((parseMagnet(stored.get(e.h))?.trackers || []).map(norm))
+    const missing = mine.filter(t => !theirs.has(t))
+    if (missing.length) out.push({ hash: e.h, magnet: buildMagnet({ hash: e.h, trackers: missing }) })
+  }
+  return out
 }

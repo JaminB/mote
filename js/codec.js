@@ -105,6 +105,54 @@ export function buildMagnet ({ hash, name, trackers = [] }) {
   return m
 }
 
+// The trackers the library keeps for a torrent: the ones it had, then those the engine reports
+// that are not the browser's default WebSocket ones, at most 32 (the bridge's limit). Never fewer
+// than before: an older bridge reported only what it kept, and a torrent loaded while a tracker was
+// refused or offline must not take the user's own trackers out of the library.
+export const LIBRARY_TRACKERS_MAX = 32
+export function libraryTrackers (prev, announce) {
+  const d = new Set(DEFAULT_WS_TRACKERS.map(normTracker))
+  const out = new Set()
+  for (const list of [prev, announce]) {
+    if (!Array.isArray(list)) continue
+    // a pasted magnet may carry any number: stop once the library's share is full
+    for (const t of list) {
+      const n = typeof t === 'string' ? normTracker(t) : ''
+      if (n && !d.has(n)) out.add(n)
+      if (out.size >= LIBRARY_TRACKERS_MAX) return [...out]
+    }
+  }
+  return [...out]
+}
+
+// The trackers that may go into a link for someone else (the share dialog): http, https or udp, a
+// dotted name (no IP literal, no localhost), no credentials, query or fragment, and a path of
+// nothing, /announce or /announce.php. A private tracker's passkey sits in its path, its query or
+// a label of its host, and an address or a name on the owner's network (.local, .lan,
+// .home.arpa, .internal, .corp) says where they are; all stay in the owner's library only. The bridge's
+// `netguard::tracker_shareable` decides the same.
+const LOCAL_SUFFIXES = ['.local', '.lan', '.home.arpa', '.internal', '.home', '.localdomain', '.corp', '.intranet']
+// a label anywhere in the host that looks like a key: 12+ letters and digits, all hex or mixed
+const tokenLabel = host => host.split('.').some(l =>
+  l.length >= 12 && /^[a-z0-9]+$/.test(l) && (/^[0-9a-f]+$/.test(l) || (/\d/.test(l) && /[a-z]/.test(l))))
+const hasControl = s => [...s].some(c => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)
+export function shareTrackers (list) {
+  const out = []
+  for (const t of Array.isArray(list) ? list : []) {
+    if (typeof t !== 'string' || hasControl(t)) continue
+    let u
+    try { u = new URL(t) } catch { continue }
+    if (!['http:', 'https:', 'udp:'].includes(u.protocol)) continue
+    if (u.username || u.password || u.search || u.hash) continue
+    if (!['', '/', '/announce', '/announce.php'].includes(u.pathname)) continue
+    const host = u.hostname.toLowerCase()
+    if (!host.includes('.') || host.startsWith('[') || /^[\d.]+$/.test(host) || host === 'localhost' || host.endsWith('.localhost')) continue
+    if (LOCAL_SUFFIXES.some(s => host.replace(/\.$/, '').endsWith(s)) || tokenLabel(host)) continue
+    out.push(t)
+  }
+  return out
+}
+
 // ---------- varint ----------
 function pushVarint (arr, n) {
   while (n >= 0x80) { arr.push((n & 0x7f) | 0x80); n = Math.floor(n / 128) }

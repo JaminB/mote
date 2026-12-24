@@ -25,7 +25,8 @@ mod update;
 mod viewers;
 
 use librqbit::{
-    limits::LimitsConfig, DhtSessionConfig, Session, SessionOptions, SessionPersistenceConfig,
+    dht::DhtPersistenceConfig, limits::LimitsConfig, DhtSessionConfig, Session, SessionOptions,
+    SessionPersistenceConfig,
 };
 use std::{
     net::SocketAddr,
@@ -436,7 +437,8 @@ async fn run(
         }
     }
 
-    let session = start_session(&dirs.cache, persistent, &s).await?;
+    let dht_file = dht_state(&dirs.data, persistent, api::now());
+    let session = start_session(&dirs.cache, persistent, dht_file, &s).await?;
 
     // The pairing is remembered (pairing.json): the same token every start, and the same port when
     // it is free, so a page stays paired across logins.
@@ -538,7 +540,8 @@ async fn run(
         downloads: Mutex::new(Arc::from(downloads::EMPTY)),
     });
     if persistent {
-        store::reconcile(&app).await;
+        let checked = store::reconcile(&app).await;
+        tokio::spawn(store::tracker_upkeep(app.clone(), checked));
     }
 
     let link = format!("{site}/#b={port}.{token}");
@@ -797,19 +800,99 @@ async fn choose_dirs(
     Ok((dirs, true, limit, Some(lock), None))
 }
 
+/// The DHT routing table librqbit keeps between starts (`<data>/dht.json`, dumped every 60 s), so
+/// a restart does not begin with an empty table and slow first lookups. Only in our own data
+/// directory, never librqbit's OS default; none in a temporary run (no data directory to keep).
+/// Two bridges with their own data directories each keep their own. A file that is not JSON, or
+/// cannot be read, is set aside (`dht.json.unusable-<time>`) and the table starts empty; if it
+/// cannot be moved, the table is not kept in this run.
+fn dht_state(data: &Path, persistent: bool, now: u64) -> Option<PathBuf> {
+    if !persistent {
+        return None;
+    }
+    let f = data.join(DHT_FILE);
+    match std::fs::read(&f) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(f),
+        // Held by another program, or no access: left alone, and not kept in this run.
+        Err(e) => {
+            eprintln!("DHT: state not readable ({e}); not kept in this run");
+            None
+        }
+        Ok(b) if serde_json::from_slice::<serde_json::Value>(&b).is_ok() => Some(f),
+        Ok(_) => {
+            let to = data.join(format!("{DHT_FILE}.unusable-{now}"));
+            match std::fs::rename(&f, &to) {
+                Ok(()) => {
+                    eprintln!("DHT: state not JSON; moved to {}", to.display());
+                    Some(f)
+                }
+                Err(e) => {
+                    eprintln!("DHT: state not JSON and not movable ({e}); not kept in this run");
+                    None
+                }
+            }
+        }
+    }
+}
+
+/// How a start that failed is tried again. A kept DHT table can make it fail for reasons of its
+/// own (librqbit binds the UDP port it remembers, and another program may hold it): first without
+/// it (a random port; `dht.json` left as it is). Only a start that fails without it too is taken
+/// for an unreadable `<cache>/.session`, which is then set aside (its fastresume is lost).
+async fn start_with<T, F, Fut>(
+    persistent: bool,
+    dht_kept: bool,
+    mut start: F,
+    set_aside: impl FnOnce() -> Result<(), String>,
+) -> Result<T, String>
+where
+    F: FnMut(bool) -> Fut,
+    Fut: std::future::Future<Output = Result<T, String>>,
+{
+    let mut e = match start(dht_kept).await {
+        Ok(s) => return Ok(s),
+        Err(e) => e,
+    };
+    if dht_kept {
+        match start(false).await {
+            Ok(s) => {
+                eprintln!("DHT: could not start with its kept state ({e}); started without it");
+                return Ok(s);
+            }
+            Err(e2) => e = e2,
+        }
+    }
+    if !persistent {
+        return Err(e);
+    }
+    eprintln!("cache: session state unreadable ({e})");
+    set_aside()?;
+    start(false).await
+}
+
+const DHT_FILE: &str = "dht.json";
+
 /// librqbit's own session file (torrent list + per-torrent piece bitfields, "fastresume")
 /// lives in `<cache>/.session`, so a restart does not re-hash the whole cache. A file it
 /// cannot read is set aside rather than deleted; the index then re-adds what it knows.
 async fn start_session(
     cache_dir: &Path,
     persistent: bool,
+    dht_file: Option<PathBuf>,
     s: &settings::Settings,
 ) -> Result<Arc<Session>, String> {
     let bps = |v: Option<u64>| v.and_then(|n| NonZeroU32::new(n.min(u32::MAX as u64) as u32));
-    let opts = |persist: bool| SessionOptions {
-        // No DHT state file: nothing outside our directories, and two bridges can run side by side.
+    let opts = |persist: bool, keep_dht: bool| SessionOptions {
+        // The DHT state only in our own data directory (`dht_state`): nothing outside our
+        // directories, and two bridges with their own data directories can run side by side.
         dht: s.dht.then(|| DhtSessionConfig {
-            persistence: None,
+            persistence: dht_file
+                .clone()
+                .filter(|_| keep_dht)
+                .map(|f| DhtPersistenceConfig {
+                    config_filename: Some(f),
+                    dump_interval: None,
+                }),
             ..Default::default()
         }),
         disable_local_service_discovery: !s.local_discovery,
@@ -826,22 +909,28 @@ async fn start_session(
         fastresume: persist,
         ..Default::default()
     };
-    match Session::new_with_opts(cache_dir.to_path_buf(), opts(persistent)).await {
-        Ok(s) => Ok(s),
-        Err(e) if persistent => {
-            let from = cache_dir.join(".session");
-            let to = cache_dir.join(format!(".session.unusable-{}", api::now()));
-            eprintln!(
-                "cache: session state unreadable ({e:#}); moved to {}",
-                to.display()
-            );
-            std::fs::rename(&from, &to).map_err(|e| e.to_string())?;
-            Session::new_with_opts(cache_dir.to_path_buf(), opts(true))
-                .await
-                .map_err(|e| e.to_string())
-        }
-        Err(e) => Err(e.to_string()),
-    }
+    let set_aside = || {
+        let from = cache_dir.join(".session");
+        let to = cache_dir.join(format!(".session.unusable-{}", api::now()));
+        std::fs::rename(&from, &to).map_err(|e| e.to_string())?;
+        eprintln!("cache: session state moved to {}", to.display());
+        Ok(())
+    };
+    let kept = dht_file.is_some() && s.dht;
+    start_with(
+        persistent,
+        kept,
+        |dht: bool| {
+            let o = opts(persistent, dht);
+            async move {
+                Session::new_with_opts(cache_dir.to_path_buf(), o)
+                    .await
+                    .map_err(|e| format!("{e:#}"))
+            }
+        },
+        set_aside,
+    )
+    .await
 }
 
 async fn shutdown() {
@@ -877,6 +966,100 @@ mod tests {
         }
         assert!(!lan_line(true, &link).contains(t));
         assert!(lan_line(false, &link).contains(&link));
+    }
+
+    #[test]
+    fn the_dht_state_is_kept_only_in_our_data_directory() {
+        let d = std::env::temp_dir().join(format!("mote-dht-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        // A temporary run (no data directory kept) keeps no table.
+        assert_eq!(dht_state(&d, false, 7), None);
+        // None yet, or a good one: under the data directory, left as it is.
+        assert_eq!(dht_state(&d, true, 7), Some(d.join("dht.json")));
+        std::fs::write(d.join("dht.json"), b"{\"addr\":\"0.0.0.0:1\"}").unwrap();
+        assert_eq!(dht_state(&d, true, 7), Some(d.join("dht.json")));
+        // A broken one is set aside, not fatal: the table starts empty in the same place.
+        // (One that cannot be read at all, held by another program, is left alone: not kept.)
+        std::fs::write(d.join("dht.json"), b"\x00not json").unwrap();
+        assert_eq!(dht_state(&d, true, 7), Some(d.join("dht.json")));
+        assert!(!d.join("dht.json").exists());
+        assert_eq!(
+            std::fs::read(d.join("dht.json.unusable-7")).unwrap(),
+            b"\x00not json"
+        );
+        // A second bridge with its own data directory has its own file.
+        let other = d.join("other");
+        assert_eq!(dht_state(&other, true, 7), Some(other.join("dht.json")));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[tokio::test]
+    async fn a_start_the_kept_dht_table_breaks_starts_without_it_and_keeps_the_session() {
+        use std::cell::{Cell, RefCell};
+        // The kept table's port is taken: only a start with it fails.
+        let tries = RefCell::new(Vec::new());
+        let aside = Cell::new(false);
+        let r = start_with(
+            true,
+            true,
+            |dht| {
+                tries.borrow_mut().push(dht);
+                async move {
+                    if dht {
+                        Err("port in use".to_string())
+                    } else {
+                        Ok(1)
+                    }
+                }
+            },
+            || {
+                aside.set(true);
+                Ok(())
+            },
+        )
+        .await;
+        assert_eq!(r, Ok(1));
+        assert_eq!(*tries.borrow(), [true, false]);
+        assert!(!aside.get(), ".session is never touched for a DHT error");
+        // A session that cannot be read: set aside only after a start without the table failed.
+        let tries = RefCell::new(Vec::new());
+        let r = start_with(
+            true,
+            true,
+            |dht| {
+                let n = tries.borrow().len();
+                tries.borrow_mut().push(dht);
+                async move {
+                    if n < 2 {
+                        Err("bad session".to_string())
+                    } else {
+                        Ok(2)
+                    }
+                }
+            },
+            || {
+                aside.set(true);
+                Ok(())
+            },
+        )
+        .await;
+        assert_eq!(r, Ok(2));
+        assert_eq!(*tries.borrow(), [true, false, false]);
+        assert!(aside.get());
+        // A temporary run (nothing kept) never sets anything aside.
+        aside.set(false);
+        let r: Result<i32, String> = start_with(
+            false,
+            false,
+            |_| async { Err("no".to_string()) },
+            || {
+                aside.set(true);
+                Ok(())
+            },
+        )
+        .await;
+        assert!(r.is_err() && !aside.get());
     }
 
     #[test]

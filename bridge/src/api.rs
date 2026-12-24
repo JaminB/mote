@@ -340,8 +340,14 @@ fn parse_hash(s: &str) -> Result<(Id20, String), Response> {
 }
 
 /// `?bg=1`: the page's background resolve, which waits while a stream plays (503).
+/// `?trackers=1`: only a known torrent's trackers added (the page's own copy brought back).
 async fn add(State(app): S, Query(q): Query<HashMap<String, String>>, body: Bytes) -> Response {
-    match store::add(&app, &body, q.contains_key("bg")).await {
+    let r = if q.contains_key("trackers") {
+        store::add_trackers(&app, &body).await
+    } else {
+        store::add(&app, &body, q.contains_key("bg")).await
+    };
+    match r {
         Ok(v) => Json(v).into_response(),
         Err(e) => e.into_response(),
     }
@@ -668,6 +674,9 @@ async fn serve(
         return f.into_response();
     }
     let act = app.store.activity(id, idx);
+    // Held until the reader is registered (or this request ends): a tracker refresh must not
+    // take away the handle this request is about to read from.
+    let opening = store::Opening::new(&act);
 
     // A kept file is served straight from the keep directory: no torrent, no peers.
     let (reader, len): (Box<dyn ReadSeek>, u64) = if let Some(p) = app.store.kept_path(f) {
@@ -676,6 +685,8 @@ async fn serve(
             Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e),
         }
     } else {
+        // Trackers this run has not checked are checked first, outside `ops` (3 s at most).
+        store::prepare_load(&app, &hx).await;
         let handle = {
             let _g = app.store.ops.lock().await;
             match store::ensure_loaded(&app, &hx, true, vec![]).await {
@@ -715,6 +726,7 @@ async fn serve(
     } else {
         Tracked::new(reader.take(n), act, kept)
     };
+    drop(opening);
     if !kept {
         let _g = app.store.ops.lock().await;
         if how != Reader::Peek {
@@ -1548,21 +1560,8 @@ fn share_torrents(app: &App) -> Vec<crate::share::ListTorrent> {
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
     entries
-        .into_iter()
-        .map(|(hx, e)| crate::share::ListTorrent {
-            info_hash: hx,
-            name: e.name,
-            magnet: e.magnet,
-            added: e.added,
-            files: e
-                .files
-                .iter()
-                .map(|f| crate::share::ListFile {
-                    path: f.path.clone(),
-                    length: f.length,
-                })
-                .collect(),
-        })
+        .iter()
+        .map(|(hx, e)| crate::share::ListTorrent::from_entry(hx, e))
         .collect()
 }
 

@@ -60,7 +60,9 @@ function peersStep (s) {
     const webrtc = s.mode !== 'bridge'
     return { id: 'peers', label: LABEL.peers, done, warn: true, detail: webrtc ? WARN.peersWebrtc : WARN.peersBridge, hint: webrtc ? 'bridge' : null }
   }
-  return { id: 'peers', label: LABEL.peers, done, detail: s.mode === 'bridge' ? 'tcp, utp and dht' : 'webrtc peers only' }
+  // fallback: the bridge announces a torrent with no usable tracker of its own to a fixed public list
+  const bridge = s.fallback ? 'tcp, utp, dht and public trackers' : 'tcp, utp and dht'
+  return { id: 'peers', label: LABEL.peers, done, detail: s.mode === 'bridge' ? bridge : 'webrtc peers only' }
 }
 
 function metaStep (s) {
@@ -121,6 +123,7 @@ function fixStep (fix, label) {
  * facts: {
  *   kind      'video' | 'image' | 'text'
  *   mode      'bridge' | 'webrtc'
+ *   fallback  the bridge announces this torrent to its public fallback trackers (none of its own usable)
  *   seek      null for the start, or { at } for a seek (at: seconds) or a stall (at: null)
  *   peers, waited (s since the torrent started), metadata (file details known)
  *   received  bytes of this file so far, size: its length, speed: bytes/s, idle: s since the last new byte

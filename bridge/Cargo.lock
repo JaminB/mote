@@ -1783,7 +1783,7 @@ dependencies = [
 
 [[package]]
 name = "mote-bridge"
-version = "0.7.2"
+version = "0.7.3"
 dependencies = [
  "aws-lc-rs",
  "axum",

@@ -92,7 +92,7 @@ export async function find (hash) {
 
 // Bridge only: the cache on disk (warm, keep, drop, forget). Callers check mode === 'bridge' first.
 export { info as bridgeInfo, saveSettings as saveBridgeSettings, restart as restartBridge, quit as quitBridge, update as updateBridge, rotatePairing, viewing, release as releaseViewing } from './bridge.js'
-export { state as cacheState, have as cacheHave, setMode, dropCache, forget as forgetTorrent, deleteKept, live as liveStats } from './bridge.js'
+export { addTrackers, state as cacheState, have as cacheHave, setMode, dropCache, forget as forgetTorrent, deleteKept, live as liveStats } from './bridge.js'
 export { remotes, share, nearby, onAsk } from './bridge.js'
 export { onDownloads, downloads, pauseDownload, resumeDownload, stopAll as stopAllDownloads, resumeAll as resumeAllDownloads } from './bridge.js'
 

@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
+  trackersToRestore, RESTORE_MAX, restoreSupported, restoreCheckDue, RESTORE_ASK,
   pct, fileState, fileWords, fileActions, controlsFor, CONTROLS_TEXT, torrentSummary, torrentActions, MARK_LABEL, STATE_LABEL,
   cacheUsage, haveSpans, servingLine, forgetPlan, overview, adoptEntry, bridgeError, storageNote, rowKey
 } from '../js/cache.js'
@@ -302,5 +303,63 @@ describe('rowKey', () => {
     expect(rowKey(f({ held: true, have: 50 }))).toBe(rowKey(f({ held: true })))
     expect(rowKey(f({ have: 50 }))).toBe(rowKey(f()))
     expect(rowKey(f({ mode: 'keep' }))).not.toBe(rowKey(f()))
+  })
+})
+
+describe('trackersToRestore', () => {
+  const H1 = 'a'.repeat(40)
+  const H2 = 'b'.repeat(40)
+  const H3 = 'c'.repeat(40)
+  const A = 'udp://a.example.org:1337/announce'
+  const B = 'udp://b.example.org:6969'
+  const mag = (h, tr = []) => 'magnet:?xt=urn:btih:' + h + tr.map(t => '&tr=' + encodeURIComponent(t)).join('')
+  it('sends the trackers the library holds and the bridge lost, once per torrent', () => {
+    const items = [{ h: H1, n: 'One', tr: [A, B] }, { h: H2, tr: [A] }, { h: H3, tr: [B] }]
+    const torrents = [{ infoHash: H1, magnet: mag(H1) }, { infoHash: H2, magnet: mag(H2, [A + '/']) }]
+    const done = new Set()
+    const out = trackersToRestore(items, torrents, done)
+    // H2 already has A (a trailing slash is the same tracker); H3 the bridge does not know
+    expect(out).toEqual([{ hash: H1, magnet: mag(H1, [A, B]) }])
+    done.add(H1)
+    expect(trackersToRestore(items, torrents, done)).toEqual([])
+  })
+  it('sends only the missing ones, never for items without trackers or bad rows', () => {
+    const torrents = [{ infoHash: H1, magnet: mag(H1, [A]) }, { infoHash: H2, magnet: 'junk' }, null, { infoHash: H3 }]
+    const items = [{ h: H1, tr: [A, B] }, { h: H2, tr: [] }, { h: H3, tr: [A] }, null, { tr: [A] }]
+    expect(trackersToRestore(items, torrents, new Set())).toEqual([{ hash: H1, magnet: mag(H1, [B]) }])
+    expect(trackersToRestore(undefined, undefined, new Set())).toEqual([])
+  })
+  it('a torrent the bridge holds with an unreadable magnet gets all of them', () => {
+    expect(trackersToRestore([{ h: H2, tr: [A] }], [{ infoHash: H2, magnet: 'junk' }], new Set())).toEqual([{ hash: H2, magnet: mag(H2, [A]) }])
+  })
+  it('compares with the original the bridge stored, not the shareable magnet', () => {
+    const P = 'https://t.example.org/SECRET/announce'
+    const torrents = [{ infoHash: H1, magnet: mag(H1), original: mag(H1, [P]) }]
+    expect(trackersToRestore([{ h: H1, tr: [P] }], torrents, new Set())).toEqual([])
+    expect(trackersToRestore([{ h: H1, tr: [P, A] }], torrents, new Set())).toEqual([{ hash: H1, magnet: mag(H1, [A]) }])
+  })
+  it('stops at RESTORE_MAX a call', () => {
+    const hs = Array.from({ length: RESTORE_MAX + 3 }, (_, i) => i.toString(16).padStart(40, '0'))
+    const out = trackersToRestore(hs.map(h => ({ h, tr: [A] })), hs.map(h => ({ infoHash: h, magnet: mag(h) })), new Set())
+    expect(out).toHaveLength(RESTORE_MAX)
+  })
+})
+
+describe('restoreCheckDue', () => {
+  it('asks again a minute after a refusal, and checks a yes again every ten minutes', () => {
+    expect(restoreCheckDue({ ok: false, asked: 0 }, RESTORE_ASK.again - 1)).toBe(false)
+    expect(restoreCheckDue({ ok: false, asked: 0 }, RESTORE_ASK.again)).toBe(true)
+    expect(restoreCheckDue({ ok: true, asked: 0 }, RESTORE_ASK.again)).toBe(false)
+    expect(restoreCheckDue({ ok: true, asked: 0 }, RESTORE_ASK.verify)).toBe(true)
+  })
+})
+
+describe('restoreSupported', () => {
+  it('asks only a bridge that adds trackers without loading the torrent', () => {
+    expect(restoreSupported('0.7.3')).toBe(true)
+    expect(restoreSupported('0.8.0')).toBe(true)
+    expect(restoreSupported('0.7.2')).toBe(false)
+    expect(restoreSupported(undefined)).toBe(false)
+    expect(restoreSupported('junk')).toBe(false)
   })
 })

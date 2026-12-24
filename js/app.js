@@ -1,6 +1,6 @@
 import * as engine from './engine.js'
 import * as lib from './library.js'
-import { parseMagnet, buildMagnet, decodeShare, decodeLink, makeShareUrl, DEFAULT_WS_TRACKERS, KNOWN_TRACKERS } from './codec.js'
+import { parseMagnet, buildMagnet, decodeShare, decodeLink, makeShareUrl, libraryTrackers, shareTrackers, KNOWN_TRACKERS } from './codec.js'
 import { kindOf } from './infer.js'
 import { readTags, thumbnail, readRange, fileReader, ShortRead } from './tags.js'
 import { LIMITS, PeekLimit, meter, metered, imageType, needsPeek, wantsPeek, planTorrent, learnedFrom, createPeekQueue, holdReason, deferred, takesCover, sidecarCover, sidecarFills } from './peek.js'
@@ -32,7 +32,7 @@ import { ALL, HERE, merge as mergeSources, listsSig, sourceList, findRemote, nor
 import { isEmpty as emptyQuery } from './query.js'
 import {
   fileState, fileWords, fileActions, rowKey, controlsFor, CONTROLS_TEXT, torrentSummary, torrentActions, MARK_LABEL, haveSpans,
-  servingLine, forgetPlan, overview, adoptEntry, bridgeError, storageNote, pct, cacheUsage
+  servingLine, forgetPlan, overview, adoptEntry, bridgeError, storageNote, pct, cacheUsage, trackersToRestore, restoreSupported, restoreCheckDue
 } from './cache.js'
 import {
   parseJoin, joinLink, linkBase, shareLink, joinTries, addrLines, joinAddrs, linkNote, cleanName, checkListing, entryOf, shelves as remoteShelves, statusOf, STATE_DOT,
@@ -125,11 +125,6 @@ const fsa = 'showSaveFilePicker' in window
 
 /* ------------------------------------------------------------------ torrents */
 
-const extraTrackers = list => {
-  const d = new Set(DEFAULT_WS_TRACKERS.map(t => t.replace(/\/+$/, '')))
-  return [...new Set((list || []).map(t => t.replace(/\/+$/, '')))].filter(t => !d.has(t)).slice(0, 10)
-}
-
 function whenReady (t) {
   return new Promise((resolve, reject) => {
     if (t.ready) return resolve(t)
@@ -183,7 +178,7 @@ function onReady (t) {
     if (old && old.p === f.path && old.l === f.length) { if (old.x) r.x = old.x; if (old.th) r.th = old.th } // keep what we already learned
     return r
   })
-  lib.upsert(hash, { n: t.name, size: t.length, files, tr: extraTrackers(t.announce) })
+  lib.upsert(hash, { n: t.name, size: t.length, files, tr: libraryTrackers(prev?.tr, t.announce) })
   if (S.cur === hash) { renderTorrent(); maybeAutoplay(t) }
   peekTorrent(t)
 }
@@ -224,10 +219,33 @@ function release (hash) {
 const C = { state: null, loading: null, sig: '' }
 function refreshCache () {
   if (engine.mode !== 'bridge') { C.state = null; return Promise.resolve(null) }
-  C.loading ||= engine.cacheState().then(st => { C.state = st; C.failed = false; return st }, () => C.state).finally(() => { C.loading = null })
+  C.loading ||= engine.cacheState().then(st => { C.state = st; C.failed = false; return st }, () => { RT.ok = false; RT.asked = 0; return C.state }).finally(() => { C.loading = null })
   return C.loading
 }
 const cacheTorrent = hash => C.state?.torrents?.find(t => t.infoHash === hash) || null
+// Trackers the library holds that the bridge lost (trackersToRestore): sent one at a time, a second
+// apart, each torrent once a visit; only this library's own items, never a linked library's
+const RT = { done: new Set(), busy: false, ok: false, asked: 0 }
+async function restoreTrackers () {
+  if (RT.busy || engine.mode !== 'bridge' || !C.state) return
+  const todo = trackersToRestore(lib.all(), C.state.torrents, RT.done)
+  if (!todo.length) return
+  RT.busy = true
+  try {
+    // an older bridge would start each torrent: ask its version (restoreCheckDue), and again after
+    // the connection was lost, since the bridge that answers next may be another version
+    if (restoreCheckDue(RT, Date.now())) {
+      RT.asked = Date.now()
+      RT.ok = restoreSupported((await engine.bridgeInfo().catch(() => null))?.version)
+    }
+    if (!RT.ok) return
+    for (const { hash, magnet } of todo) {
+      RT.done.add(hash)
+      await engine.addTrackers(magnet)
+      await new Promise(resolve => setTimeout(resolve, 1000))
+    }
+  } finally { RT.busy = false }
+}
 // kept, warmed or fully cached on the bridge: the user (or a plugin they pressed) wanted it there. A
 // partial file is not counted: reading a torrent's page for tags and pictures leaves those behind.
 const onDiskByChoice = hash => !!cacheTorrent(hash)?.files?.some(f => ['kept', 'keeping', 'warming', 'cached'].includes(fileState(f).state))
@@ -739,7 +757,7 @@ async function handleShare (str, v) {
   let s
   try { s = v === 2 ? decodeLink(str) : await decodeShare(str) } catch { toast('That share link is damaged.', 'bad'); history.replaceState(history.state, '', location.pathname); return showSection(parseRoute('')) }
   const cur = lib.get(s.hash)
-  lib.upsert(s.hash, { n: cur?.n || s.name, tr: extraTrackers([...(cur?.tr || []), ...s.trackers]) })
+  lib.upsert(s.hash, { n: cur?.n || s.name, tr: libraryTrackers(cur?.tr, s.trackers) })
   if (s.time && s.file != null) S.start.set(key(s.hash, s.file), s.time)
   if (s.play) S.autoplay = { hash: s.hash, idx: s.file }
   history.replaceState(history.state, '', location.pathname + location.search + '#/t/' + s.hash)
@@ -750,7 +768,7 @@ async function openMagnet (uri) {
   const m = parseMagnet(uri)
   if (!m) return toast('Not a magnet link.', 'bad')
   const cur = lib.get(m.hash)
-  lib.upsert(m.hash, { n: cur?.n || m.name, tr: extraTrackers([...(cur?.tr || []), ...m.trackers]) })
+  lib.upsert(m.hash, { n: cur?.n || m.name, tr: libraryTrackers(cur?.tr, m.trackers) })
   lib.touch(m.hash)
   const target = '#/t/' + m.hash
   if (location.hash === target) return route()
@@ -762,7 +780,7 @@ async function openTorrentFile (file) {
     const bytes = new Uint8Array(await file.arrayBuffer())
     const t = await engine.add(bytes)
     attach(t)
-    lib.upsert(t.infoHash, { n: t.name || file.name.replace(/\.torrent$/i, ''), tr: extraTrackers(t.announce) })
+    lib.upsert(t.infoHash, { n: t.name || file.name.replace(/\.torrent$/i, ''), tr: libraryTrackers(lib.get(t.infoHash)?.tr, t.announce) })
     location.hash = '#/t/' + t.infoHash
   } catch (err) {
     toast(/duplicate/i.test(err.message) ? 'That torrent is already open.' : 'Could not read torrent: ' + err.message, 'bad')
@@ -1565,8 +1583,9 @@ function diskView () {
 }
 
 function adopt (t) {
-  const m = parseMagnet(t.magnet || '')
-  lib.upsert(t.infoHash, adoptEntry(t, extraTrackers(m?.trackers || [])))
+  // `original` (0.7.3) holds every tracker the bridge stored; `magnet` only the shareable ones
+  const m = parseMagnet(t.original || t.magnet || '')
+  lib.upsert(t.infoHash, adoptEntry(t, libraryTrackers(lib.get(t.infoHash)?.tr, m?.trackers)))
 }
 
 function diskRow (r) {
@@ -2653,6 +2672,7 @@ function factsOf (mine) {
     fix,
     error: mine.error,
     local: fs?.ready ? (fs.state === 'kept' ? 'kept' : 'cache') : null,
+    fallback: engine.mode === 'bridge' && cacheTorrent(mine.hash)?.fallback === true,
     source: sv ? (sv.waiting ? 'waiting' : sv.source) : null
   }
 }
@@ -3994,7 +4014,7 @@ async function openShare (hash, idx, time = 0) {
   const url = h('input', { class: 'url', readonly: true, onfocus: ev => ev.target.select() })
   const info = h('span', {})
   const refresh = async () => {
-    const link = await makeShareUrl({ hash, name: state.name ? e.n || '' : '', trackers: e.tr || [], file: idx, play: state.play, time: state.time ? time : 0 })
+    const link = await makeShareUrl({ hash, name: state.name ? e.n || '' : '', trackers: shareTrackers(e.tr), file: idx, play: state.play, time: state.time ? time : 0 })
     url.value = link; info.textContent = `${link.length} characters`
   }
   const opt = (label, hint, prop, disabled) => h('label', { class: 'opt' },
@@ -4006,7 +4026,7 @@ async function openShare (hash, idx, time = 0) {
     time > 0 && opt('Start at ' + fmtTime(time), '', 'time'),
     e.n && opt('Include the name', 'longer link; the name loads from peers anyway', 'name'),
     h('div', { class: 'foot' }, info, h('div', { class: 'ract' },
-      h('button', { class: 'btn sec sm', type: 'button', onclick: () => { navigator.clipboard.writeText(buildMagnet({ hash, name: e.n, trackers: e.tr })); toast('Magnet link copied') } }, 'Copy magnet'),
+      h('button', { class: 'btn sec sm', type: 'button', onclick: () => { navigator.clipboard.writeText(buildMagnet({ hash, name: e.n, trackers: shareTrackers(e.tr) })); toast('Magnet link copied') } }, 'Copy magnet'),
       h('button', { class: 'btn sm', type: 'button', onclick: async () => { await navigator.clipboard.writeText(url.value); toast('Link copied'); close() } }, 'Copy link'))))
   await refresh()
   url.focus(); url.select()
@@ -4093,7 +4113,7 @@ function pluginDeps () {
         const m = parseMagnet(magnet)
         if (!m) return null
         if (lib.has(m.hash)) return { h: m.hash, added: false } // never touched: no trackers merged in
-        lib.upsert(m.hash, { n: name || m.name, tr: extraTrackers(m.trackers), by: pid })
+        lib.upsert(m.hash, { n: name || m.name, tr: libraryTrackers([], m.trackers), by: pid })
         keepSupplied(m.hash, pid, fields)
         return { h: m.hash, added: true }
       },
@@ -4162,7 +4182,7 @@ const saveMeta = (k, v) => emptyMeta(v) ? PL.store.meta.delete(k) : PL.store.met
 async function openFromPlugin (link, pid, fields = null) {
   const r = await reduceLink(link, rulesOf(pid))
   if (!r) return false
-  if (!lib.has(r.hash)) { lib.upsert(r.hash, { n: r.name || undefined, tr: extraTrackers(r.trackers), by: pid }); keepSupplied(r.hash, pid, fields) }
+  if (!lib.has(r.hash)) { lib.upsert(r.hash, { n: r.name || undefined, tr: libraryTrackers([], r.trackers), by: pid }); keepSupplied(r.hash, pid, fields) }
   lib.touch(r.hash)
   const target = '#/t/' + r.hash
   if (location.hash === target) route(); else location.hash = target
@@ -6074,7 +6094,7 @@ function remoteTile (e, held, shape) {
 function openFromRemote (e) {
   const cur = lib.get(e.h)
   // a list cut short (cut) is never stored as the file list: the torrent's own metadata brings it
-  lib.upsert(e.h, { n: cur?.n || e.n, tr: extraTrackers([...(cur?.tr || []), ...e.tr]), ...(cur?.files || e.cut ? {} : { size: e.size, files: e.files.map(f => ({ p: f.p, l: f.l })) }) })
+  lib.upsert(e.h, { n: cur?.n || e.n, tr: libraryTrackers(cur?.tr, e.tr), ...(cur?.files || e.cut ? {} : { size: e.size, files: e.files.map(f => ({ p: f.p, l: f.l })) }) })
 }
 
 function showPlugins ({ quiet = false } = {}) {
@@ -6640,6 +6660,7 @@ setInterval(async () => {
   if (engine.mode !== 'bridge') { if (sync.status().state !== 'off') { sync.disconnect(); updateStoreLine() } return }
   if (document.hidden) return
   await refreshCache()
+  restoreTrackers()
   // /state says whether this bridge keeps a library and at which revision; the events stream's
   // _lib usually gets there first, this catches a bridge that restarted or was swapped
   const L = C.state?.library

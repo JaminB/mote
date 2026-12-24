@@ -91,6 +91,15 @@ pub struct Store {
     pub resolving: Mutex<Vec<Resolving>>,
     next_resolve: AtomicU64,
     rates: Mutex<downloads::Rates>,
+    /// What this run learned about tracker URLs: which librqbit may use, which to ask again.
+    seen: Mutex<crate::trackers::Seen>,
+    /// Torrents loaded in this run with the public fallback trackers (none of their own usable),
+    /// and which they were given.
+    fallback: Mutex<HashMap<String, Vec<String>>>,
+    /// Trackers a load could not decide on (not checked yet in this run): checked by
+    /// `tracker_upkeep`, never under `ops`, which wakes on `upkeep`.
+    to_ask: Mutex<Vec<String>>,
+    pub upkeep: tokio::sync::Notify,
 }
 
 /// Parsed torrent metadata from a stored info dict.
@@ -99,12 +108,15 @@ pub struct Meta {
     pub name: String,
     /// (path components, length)
     pub files: Vec<(Vec<String>, u64)>,
+    /// `private=1`: the torrent may be announced only to its own trackers (BEP 27).
+    pub private: bool,
 }
 
 pub fn parse_info(info: &[u8]) -> Result<Meta, String> {
     let tb = torrent_bytes(info, &[]);
     let t = torrent_from_bytes(&tb).map_err(|e| format!("bad torrent: {e}"))?;
     let hash = t.info_hash;
+    let private = t.info.data.private;
     let v = t
         .info
         .data
@@ -115,7 +127,12 @@ pub fn parse_info(info: &[u8]) -> Result<Meta, String> {
         .iter_file_details()
         .map(|d| (d.filename.to_vec(), d.len))
         .collect();
-    Ok(Meta { hash, name, files })
+    Ok(Meta {
+        hash,
+        name,
+        files,
+        private,
+    })
 }
 
 /// Raw info dict and announce URLs of a .torrent file.
@@ -165,6 +182,9 @@ fn move_file(src: &Path, dst: &Path) -> std::io::Result<()> {
 #[derive(Default)]
 pub struct Activity {
     pub readers: AtomicUsize,
+    /// Requests that have the torrent's handle but have not registered their reader yet
+    /// (`Opening`): a handle they hold must not be taken away meanwhile.
+    pub opening: AtomicUsize,
     /// Open peek reads (`?peek=1`): reading inside a file for tags and covers. They keep the
     /// torrent connected while open but never make the file count as looked at.
     pub peekers: AtomicUsize,
@@ -177,7 +197,42 @@ pub struct Activity {
     pub last_from_peers: AtomicBool,
 }
 
+/// Counts a request in `Activity::opening` from before it asks for the handle until it is
+/// dropped (its reader registered, or the request failed or was cancelled).
+pub struct Opening(Arc<Activity>);
+
+impl Opening {
+    pub fn new(act: &Arc<Activity>) -> Self {
+        act.opening.fetch_add(1, Ordering::SeqCst);
+        Opening(act.clone())
+    }
+}
+
+impl Drop for Opening {
+    fn drop(&mut self) {
+        self.0.opening.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 impl Activity {
+    /// An open read, an open peek, or a request between taking the handle and registering its
+    /// reader. `opening` is read first: a request registers its reader before it drops
+    /// `Opening` (SeqCst), so a check that finds `opening` at zero sees the reader that request
+    /// registered.
+    pub fn in_use(&self) -> bool {
+        self.in_use_then(|| {})
+    }
+
+    /// `in_use`, with `between` run after `opening` is read and before the counts are: where a
+    /// request may hand over from `Opening` to its reader (the test runs it there).
+    fn in_use_then(&self, between: impl FnOnce()) -> bool {
+        let opening = self.opening.load(Ordering::SeqCst) > 0;
+        between();
+        opening
+            || self.readers.load(Ordering::SeqCst) > 0
+            || self.peekers.load(Ordering::SeqCst) > 0
+    }
+
     pub fn reading(&self, t: u64) -> bool {
         self.readers.load(Ordering::Relaxed) > 0
             || t.saturating_sub(self.last.load(Ordering::Relaxed)) < READ_GRACE_SECS
@@ -196,7 +251,7 @@ pub struct Tracked<R> {
 
 impl<R> Tracked<R> {
     pub fn new(inner: R, act: Arc<Activity>, always_disk: bool) -> Self {
-        act.readers.fetch_add(1, Ordering::Relaxed);
+        act.readers.fetch_add(1, Ordering::SeqCst);
         act.last.store(now(), Ordering::Relaxed);
         Tracked {
             inner,
@@ -209,7 +264,7 @@ impl<R> Tracked<R> {
 
     /// A peek read: counted apart, and it never moves `last` (the read grace is for players).
     pub fn new_peek(inner: R, act: Arc<Activity>, always_disk: bool) -> Self {
-        act.peekers.fetch_add(1, Ordering::Relaxed);
+        act.peekers.fetch_add(1, Ordering::SeqCst);
         Tracked {
             inner,
             act,
@@ -313,6 +368,10 @@ impl Store {
             resolving: Default::default(),
             next_resolve: AtomicU64::new(0),
             rates: Default::default(),
+            seen: Default::default(),
+            fallback: Default::default(),
+            to_ask: Default::default(),
+            upkeep: tokio::sync::Notify::new(),
         }
     }
 
@@ -392,10 +451,11 @@ impl Store {
 
     /// Any open read of the torrent, peeks included: its files are in use.
     pub fn any_readers(&self, id: Id20) -> bool {
-        self.activity.lock().unwrap().iter().any(|((h, _), a)| {
-            *h == id
-                && (a.readers.load(Ordering::Relaxed) > 0 || a.peekers.load(Ordering::Relaxed) > 0)
-        })
+        self.activity
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|((h, _), a)| *h == id && a.in_use())
     }
 
     /// Any player reading anything (peeks are not players): what an update waits for.
@@ -463,10 +523,20 @@ async fn pause(app: &App, h: &Handle) {
             .lock()
             .unwrap()
             .insert(h.info_hash(), f);
+        // librqbit cannot change a loaded torrent's trackers: one whose trackers changed while it
+        // ran gets them now that it stopped (`tracker_upkeep` loads it again).
+        let hx = hex(h.info_hash());
+        if let Some(e) = app.store.entry(&hx) {
+            let want = expected_trackers(app, &hx, &e.trackers);
+            if !crate::trackers::same_set(&handle_trackers(h), &want) {
+                app.store.upkeep.notify_one();
+            }
+        }
     }
 }
 
 async fn remove_from_session(app: &App, id: Id20, delete_files: bool) {
+    app.store.fallback.lock().unwrap().remove(&hex(id));
     if let Some(h) = app.session.get(TorrentIdOrHash::Hash(id)) {
         let f = app.store.fetched(&h);
         app.store.fetched_base.lock().unwrap().insert(id, f);
@@ -512,7 +582,9 @@ pub async fn ensure_loaded(
         initial_peers: (!peers.is_empty()).then_some(peers),
         ..Default::default()
     };
-    let bytes = torrent_bytes(&info, &entry.trackers);
+    let private = parse_info(&info).map_or(true, |m| m.private);
+    let trackers = session_trackers(app, hex, &entry.trackers, private);
+    let bytes = torrent_bytes(&info, &trackers);
     let res = app
         .session
         .add_torrent(AddTorrent::TorrentFileBytes(bytes.into()), Some(opts))
@@ -586,12 +658,8 @@ async fn register(
                 added: t,
                 cached: false,
             });
-        for tr in trackers {
-            if !e.trackers.contains(&tr) {
-                e.trackers.push(tr);
-            }
-        }
-        e.magnet = build_magnet(&h, &e.name, &e.trackers);
+        e.trackers = crate::trackers::merge(&e.trackers, &trackers);
+        e.magnet = e.public_magnet(&h);
         e.last_used = t;
     }
     app.store.mark_dirty();
@@ -616,7 +684,8 @@ pub async fn add(app: &App, body: &[u8], background: bool) -> Result<Value, Fail
             let h = hex(id);
             // Checked before librqbit sees any of them: it announces to a magnet's trackers
             // while it fetches metadata.
-            let trackers = checked_trackers(&h, &m.trackers).await;
+            let checked = checked_trackers(app, &h, &m.trackers).await;
+            let trackers = checked.keep;
             if app.store.info_path(&h).exists() && app.store.entry(&h).is_some() {
                 let info = std::fs::read(app.store.info_path(&h)).map_err(fail_internal)?;
                 (info, trackers, vec![])
@@ -629,7 +698,15 @@ pub async fn add(app: &App, body: &[u8], background: bool) -> Result<Value, Fail
                     }
                 }
                 let name = m.name.clone().unwrap_or_default();
-                let safe = build_magnet(&h, &name, &trackers);
+                // A magnet with no trackers at all (a plugin's): the metadata is asked of the public
+                // fallback too. One whose own are all refused or silent may be a private torrent
+                // (its info dict is not here yet), so it gets none.
+                let mut given = checked.usable.clone();
+                if trackers.is_empty() {
+                    ask_trackers(app, &crate::trackers::fallback_list()).await;
+                    given = app.store.seen.lock().unwrap().session(&[], false).0;
+                }
+                let safe = build_magnet(&h, &name, &given);
                 let id = app.store.next_resolve.fetch_add(1, Ordering::Relaxed);
                 {
                     let mut r = app.store.resolving.lock().unwrap();
@@ -669,14 +746,19 @@ pub async fn add(app: &App, body: &[u8], background: bool) -> Result<Value, Fail
             let bytes = download_torrent(t).await?;
             let (info, tr) = split_torrent(&bytes).map_err(Fail::BadRequest)?;
             let h = parse_info(&info).map(|m| hex(m.hash)).unwrap_or_default();
-            (info, checked_trackers(&h, &tr).await, vec![])
+            (info, checked_trackers(app, &h, &tr).await.keep, vec![])
         }
         _ => {
             let (info, tr) = split_torrent(body).map_err(Fail::BadRequest)?;
             let h = parse_info(&info).map(|m| hex(m.hash)).unwrap_or_default();
-            (info, checked_trackers(&h, &tr).await, vec![])
+            (info, checked_trackers(app, &h, &tr).await.keep, vec![])
         }
     };
+    // None of its own usable: the fallback is checked now, before `ops`, so the load below can
+    // give it at once (it resolves nothing itself).
+    if app.store.seen.lock().unwrap().usable(&trackers).is_empty() {
+        ask_trackers(app, &crate::trackers::fallback_list()).await;
+    }
     let _g = app.store.ops.lock().await;
     // Stop all sets `quiet`, then sweeps the loaded torrents under this lock: a resolve that ended
     // just before must not register behind it.
@@ -692,15 +774,53 @@ pub async fn add(app: &App, body: &[u8], background: bool) -> Result<Value, Fail
         .store
         .entry(&h)
         .ok_or_else(|| fail_internal("lost entry"))?;
+    Ok(added_json(&h, &e))
+}
+
+/// What `POST /t` answers about a torrent in the index (to the owner's page): `magnet` with the
+/// shareable trackers only, `original` and `announce` with every tracker as given.
+fn added_json(h: &str, e: &TorrentEntry) -> Value {
     let length: u64 = e.files.iter().map(|f| f.length).sum();
     let files: Vec<Value> = e
         .files
         .iter()
         .map(|f| json!({ "path": f.path, "length": f.length }))
         .collect();
-    Ok(
-        json!({ "infoHash": h, "name": e.name, "length": length, "announce": e.trackers, "files": files, "magnet": e.magnet }),
-    )
+    json!({ "infoHash": h, "name": e.name, "length": length, "announce": e.trackers, "files": files,
+            "magnet": e.public_magnet(h), "original": e.original_magnet(h) })
+}
+
+/// POST /t?trackers=1: a magnet's trackers added to a torrent the index already holds, after the
+/// stored ones (`trackers::merge`). Nothing is loaded, started or fetched from peers, so the page
+/// can bring back trackers the bridge lost without starting every torrent. 404 when unknown.
+pub async fn add_trackers(app: &App, body: &[u8]) -> Result<Value, Fail> {
+    let text = std::str::from_utf8(body)
+        .ok()
+        .map(str::trim)
+        .filter(|t| t.starts_with("magnet:"))
+        .ok_or_else(|| Fail::BadRequest("a magnet link only".into()))?;
+    let m = librqbit::Magnet::parse(text).map_err(|e| Fail::BadRequest(format!("{e:#}")))?;
+    let id = m
+        .as_id20()
+        .ok_or_else(|| Fail::BadRequest("magnet has no v1 info-hash".into()))?;
+    let h = hex(id);
+    if app.store.entry(&h).is_none() {
+        return Err(Fail::NotFound("unknown torrent".into()));
+    }
+    let checked = checked_trackers(app, &h, &m.trackers).await;
+    let _g = app.store.ops.lock().await;
+    let e = {
+        let mut idx = app.store.index.lock().unwrap();
+        let e = idx
+            .torrents
+            .get_mut(&h)
+            .ok_or_else(|| Fail::NotFound("unknown torrent".into()))?;
+        e.trackers = crate::trackers::merge(&e.trackers, &checked.keep);
+        e.magnet = e.public_magnet(&h);
+        e.clone()
+    };
+    app.store.mark_dirty();
+    Ok(added_json(&h, &e))
 }
 
 /// A background resolve is asked again later (503); one the user asked for ends.
@@ -721,16 +841,122 @@ fn may_register(background: bool, quiet: bool, notified: bool) -> Result<(), Fai
     Ok(())
 }
 
-/// Trackers that pass `trackers::filter`; the refused ones are dropped silently (a log line).
-async fn checked_trackers(h: &str, list: &[String]) -> Vec<String> {
-    let (kept, refused) = crate::trackers::filter(list).await;
-    if refused > 0 {
+/// A tracker list checked now (`trackers::filter`), and what it taught this run remembered.
+/// Every one is kept (`keep`); only the usable ones go to librqbit (a log line for the rest).
+async fn checked_trackers(app: &App, h: &str, list: &[String]) -> crate::trackers::TrackerDecision {
+    let d = crate::trackers::filter(list).await;
+    app.store
+        .seen
+        .lock()
+        .unwrap()
+        .record(list, &d, std::time::Instant::now());
+    log_check(h, list.len(), &d);
+    d
+}
+
+fn log_check(h: &str, of: usize, d: &crate::trackers::TrackerDecision) {
+    if d.refused > 0 {
         println!(
-            "Trackers: dropped {refused} of {} for {h} (not public, not resolvable, or over the limit)",
-            list.len()
+            "Trackers: {} of {of} for {h} not used (not public); kept, checked again later",
+            d.refused
         );
     }
-    kept
+    if d.skipped > 0 {
+        println!(
+            "Trackers: {} of {of} for {h} did not resolve; kept, not used until they do",
+            d.skipped
+        );
+    }
+    if d.over > 0 {
+        println!(
+            "Trackers: {} of {of} for {h} not kept (over the limit, or too long)",
+            d.over
+        );
+    }
+}
+
+/// The stored trackers of a torrent that librqbit may use in this run. Those this run has not
+/// checked yet (or found not usable a while ago) are checked first, within the deadline. The
+/// stored list never changes here.
+/// With none of them usable, the public fallback (`trackers::FALLBACK`), checked the same way, is
+/// given instead (never to a private torrent); it is never stored. Nothing is resolved here (a
+/// load runs under `ops`, which every route waits on): what this run has not checked yet is
+/// handed to `tracker_upkeep`, which checks it and loads a paused torrent again if that changes
+/// what it gets.
+fn session_trackers(app: &App, h: &str, stored: &[String], private: bool) -> Vec<String> {
+    let load = app
+        .store
+        .seen
+        .lock()
+        .unwrap()
+        .plan(stored, private, std::time::Instant::now());
+    {
+        let mut map = app.store.fallback.lock().unwrap();
+        if load.fallback {
+            map.insert(h.to_string(), load.given.clone());
+        } else {
+            map.remove(h);
+        }
+    }
+    if !load.ask.is_empty() {
+        app.store.to_ask.lock().unwrap().extend(load.ask);
+        app.store.upkeep.notify_one();
+    }
+    load.given
+}
+
+/// Check those of `list` this run has not checked yet (or not lately), within the deadline.
+/// Never called under `ops`.
+async fn ask_trackers(app: &App, list: &[String]) {
+    let ask = app
+        .store
+        .seen
+        .lock()
+        .unwrap()
+        .split(list, std::time::Instant::now())
+        .1;
+    crate::trackers::learn(&app.store.seen, ask, |l| async move {
+        crate::trackers::filter(&l).await
+    })
+    .await;
+}
+
+/// Before a load that a request waits for (play, mode, resume), and before `ops` is taken: check
+/// now, within the one 3 s deadline, what the load would otherwise leave for later (after a start
+/// with no network, its trackers until the next pass). A torrent already loaded needs nothing.
+pub async fn prepare_load(app: &App, hx: &str) {
+    let Ok(id) = Id20::from_str(hx) else {
+        return;
+    };
+    if app.session.get(TorrentIdOrHash::Hash(id)).is_some() {
+        return;
+    }
+    let Some(e) = app.store.entry(hx) else {
+        return;
+    };
+    let private = stored_private(app, hx);
+    crate::trackers::learn_for_load(
+        &app.store.seen,
+        &e.trackers,
+        private,
+        std::time::Instant::now(),
+        |l| async move { crate::trackers::filter(&l).await },
+    )
+    .await;
+}
+
+/// Is this stored torrent private (`private=1`)? Unreadable counts as private: no fallback.
+fn stored_private(app: &App, hx: &str) -> bool {
+    std::fs::read(app.store.info_path(hx))
+        .ok()
+        .and_then(|i| parse_info(&i).ok())
+        .is_none_or(|m| m.private)
+}
+
+/// What a loaded torrent should have now, from what this run knows (no lookup).
+fn expected_trackers(app: &App, hx: &str, stored: &[String]) -> Vec<String> {
+    let private = stored_private(app, hx);
+    app.store.seen.lock().unwrap().session(stored, private).0
 }
 
 /// A .torrent from an http(s) URL, through the `/fetch` guard: at most 8 MiB, 30 s.
@@ -1001,6 +1227,7 @@ pub async fn set_mode(
     if !app.store.persistent && mode != Mode::Stream {
         return Err(Fail::Conflict("the cache is off (--no-cache)".into()));
     }
+    prepare_load(app, hx).await;
     let _g = app.store.ops.lock().await;
     let e = app
         .store
@@ -1209,7 +1436,9 @@ fn torrent_json(app: &App, hx: &str) -> Option<Value> {
     Some(json!({
         "infoHash": hx,
         "name": e.name,
-        "magnet": e.magnet,
+        "magnet": e.public_magnet(hx),
+        "original": e.original_magnet(hx),
+        "fallback": app.store.fallback.lock().unwrap().contains_key(hx),
         "lastUsed": e.last_used,
         "added": e.added,
         "cached": e.cached,
@@ -1475,6 +1704,7 @@ pub async fn pause_files(app: &App, hx: &str, idx: Option<usize>) -> Result<Valu
 
 /// POST …/resume: end the user's hold on a torrent (or one file).
 pub async fn resume_files(app: &App, hx: &str, idx: Option<usize>) -> Result<Value, Fail> {
+    prepare_load(app, hx).await;
     let _g = app.store.ops.lock().await;
     let (e, files) = scope(app, hx, idx)?;
     let id = Id20::from_str(hx).map_err(fail_internal)?;
@@ -1662,49 +1892,194 @@ pub fn refresh_downloads(app: &App) -> Value {
     v
 }
 
-/// On start: check every stored torrent's trackers again (one bounded resolution pass over the
-/// distinct names) and keep only those that pass, in the index and its magnets.
-async fn recheck_trackers(app: &App) {
-    let entries: Vec<(String, Vec<String>)> = app
+/// How a check of every stored tracker went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Recheck {
+    /// Not one name answered: the network is not up yet. Nothing was changed.
+    Offline,
+    /// Checked; this many trackers did not resolve and are kept, skipped for now.
+    Done { skipped: usize },
+}
+
+/// The first wait after a start-up pass that found no network, doubled each time it still finds
+/// none, up to `OFFLINE_MAX`.
+const OFFLINE_FIRST: std::time::Duration = std::time::Duration::from_secs(15);
+const OFFLINE_MAX: std::time::Duration = std::time::Duration::from_secs(300);
+/// While stored trackers do not resolve, they are all checked again this often.
+const SKIPPED_AGAIN: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
+/// How long to wait after `r` before the next look. `backoff` is the next wait while offline,
+/// reset once the network answers. After a pass that answered, the next look comes after
+/// `SKIPPED_AGAIN`, and checks again only if some answer may have changed by then
+/// (`Seen::recheck_due`: a name that did not answer, or one refused for a private answer).
+fn next_recheck(r: Recheck, backoff: &mut std::time::Duration) -> std::time::Duration {
+    match r {
+        Recheck::Offline => {
+            let w = *backoff;
+            *backoff = (w * 2).min(OFFLINE_MAX);
+            w
+        }
+        Recheck::Done { .. } => {
+            *backoff = OFFLINE_FIRST;
+            SKIPPED_AGAIN
+        }
+    }
+}
+
+/// Check every stored torrent's trackers again (one bounded resolution pass over the distinct
+/// names) and remember which librqbit may use in this run. Nothing stored changes: a tracker
+/// refused now (a private answer) or silent (no network yet) is asked again later. A pass in
+/// which no name answers at all says so (`Recheck::Offline`): a start at login may come before
+/// the network.
+async fn recheck_trackers(app: &App) -> Recheck {
+    let lists: Vec<Vec<String>> = app
         .store
         .index
         .lock()
         .unwrap()
         .torrents
-        .iter()
-        .filter(|(_, e)| !e.trackers.is_empty())
-        .map(|(k, e)| (k.clone(), e.trackers.clone()))
+        .values()
+        .filter(|e| !e.trackers.is_empty())
+        .map(|e| e.trackers.clone())
         .collect();
-    if entries.is_empty() {
-        return;
+    let any = !app.store.index.lock().unwrap().torrents.is_empty();
+    if !any {
+        return Recheck::Done { skipped: 0 };
     }
-    let lists: Vec<Vec<String>> = entries.iter().map(|(_, t)| t.clone()).collect();
-    let verdicts = crate::trackers::filter_many(&lists).await;
-    let mut dropped = 0;
-    let mut idx = app.store.index.lock().unwrap();
-    for ((h, _), (kept, refused)) in entries.iter().zip(verdicts) {
-        if refused == 0 {
+    let own = lists.len();
+    // The fallback is checked in the same pass, for the torrents with no usable tracker of their own.
+    let mut lists = lists;
+    lists.push(crate::trackers::fallback_list());
+    let t = std::time::Instant::now();
+    let (verdicts, answered) = crate::trackers::filter_many(&lists).await;
+    let mut seen = app.store.seen.lock().unwrap();
+    let (mut refused, mut skipped) = (0, 0);
+    for (i, (list, d)) in lists.iter().zip(&verdicts).enumerate() {
+        // Offline, every name is only silent: remembered as such, so the loads that follow do
+        // not each wait for the deadline.
+        seen.record(list, d, t);
+        if i < own {
+            refused += d.refused;
+            skipped += d.skipped;
+        }
+    }
+    drop(seen);
+    if !answered {
+        println!("Trackers: no tracker name resolved (no network yet?); checking again later");
+        return Recheck::Offline;
+    }
+    if refused > 0 {
+        println!("Trackers: {refused} stored tracker(s) not used (not public); kept");
+    }
+    if skipped > 0 {
+        println!(
+            "Trackers: {skipped} stored tracker(s) did not resolve; kept, checked again later"
+        );
+    }
+    Recheck::Done { skipped }
+}
+
+/// Of the trackers a handle was loaded with, the torrent's own (an index rebuilt from the handle
+/// alone): all but fallback trackers. librqbit's `.session` keeps what a handle was given, so one
+/// restored from an earlier run may hold that run's fallback, which this run never gave; every
+/// fallback URL is left out then (a torrent whose own were spelt like them gets them as its
+/// fallback anyway). `gave`: what this run gave it, for a fallback list that may change.
+fn own_trackers(given: Vec<String>, gave: &[String]) -> Vec<String> {
+    let fb = crate::trackers::fallback_list();
+    given
+        .into_iter()
+        .filter(|t| {
+            !fb.iter().chain(gave).any(|f| {
+                crate::trackers::same_set(std::slice::from_ref(f), std::slice::from_ref(t))
+            })
+        })
+        .collect()
+}
+
+/// The trackers a loaded torrent was given, as strings.
+fn handle_trackers(h: &Handle) -> Vec<String> {
+    h.shared().trackers.iter().map(|u| u.to_string()).collect()
+}
+
+/// After a later check: a torrent loaded with other trackers than this run may now use (loaded
+/// while the network was down, or one of them refused since) is loaded again with the right
+/// ones, if it is paused and nobody reads it. A running one keeps its list until it is next
+/// loaded.
+async fn refresh_trackers(app: &App) {
+    let _g = app.store.ops.lock().await;
+    let handles: Vec<Handle> = app
+        .session
+        .with_torrents(|it| it.map(|(_, h)| h.clone()).collect());
+    for h in handles {
+        let id = h.info_hash();
+        let hx = hex(id);
+        let Some(e) = app.store.entry(&hx) else {
+            continue;
+        };
+        let usable = expected_trackers(app, &hx, &e.trackers);
+        if crate::trackers::same_set(&handle_trackers(&h), &usable)
+            || state_name(&h) != "paused"
+            || app.store.any_readers(id)
+        {
             continue;
         }
-        dropped += refused;
-        if let Some(e) = idx.torrents.get_mut(h) {
-            e.trackers = kept;
-            e.magnet = build_magnet(h, &e.name, &e.trackers);
+        remove_from_session(app, id, false).await;
+        if wants_data(&e) {
+            if let Err(err) = ensure_loaded(app, &hx, true, vec![]).await {
+                eprintln!("cache: reloading {hx}: {err:?}");
+            }
         }
-    }
-    drop(idx);
-    if dropped > 0 {
-        println!(
-            "Trackers: dropped {dropped} stored tracker(s) that are no longer public or resolvable"
-        );
-        app.store.mark_dirty();
     }
 }
 
+/// Checks the stored trackers again while the start-up pass found no network (backing off), and
+/// every `SKIPPED_AGAIN` while any answer may change (`Seen::recheck_due`: a name silent, or
+/// refused for a private answer, which a captive portal gives), and reloads paused torrents whose
+/// trackers changed. Woken early (`Store::upkeep`) by a load that left trackers to check, and by a
+/// pause, so a torrent that was read while its trackers changed gets them once it stops. Runs for
+/// the whole run; resolves only here and in the add path, never under `ops`.
+pub async fn tracker_upkeep(app: Arc<App>, first: Recheck) {
+    let mut backoff = OFFLINE_FIRST;
+    let mut r = first;
+    let mut wait = next_recheck(r, &mut backoff);
+    loop {
+        let start = tokio::time::Instant::now();
+        let woken = tokio::select! {
+            _ = tokio::time::sleep(wait) => false,
+            _ = app.store.upkeep.notified() => true,
+        };
+        if woken {
+            let mut ask: Vec<String> = std::mem::take(&mut *app.store.to_ask.lock().unwrap());
+            ask.sort();
+            ask.dedup();
+            ask_trackers(&app, &ask).await;
+            refresh_trackers(&app).await;
+            wait = wait.saturating_sub(start.elapsed());
+            continue;
+        }
+        if r == Recheck::Offline || app.store.seen.lock().unwrap().recheck_due() {
+            r = recheck_trackers(&app).await;
+        }
+        if r != Recheck::Offline {
+            refresh_trackers(&app).await;
+        }
+        wait = next_recheck(r, &mut backoff);
+    }
+}
+
+/// Does this torrent fetch or keep data without a page asking (loaded at start-up)?
+fn wants_data(e: &TorrentEntry) -> bool {
+    e.cached
+        || e.files
+            .iter()
+            .any(|f| f.mode != Mode::Stream && f.kept.is_none())
+}
+
 /// On start: make librqbit's restored session and the index agree.
-pub async fn reconcile(app: &App) {
+/// Returns how the check of the stored trackers went, for `tracker_upkeep`.
+pub async fn reconcile(app: &App) -> Recheck {
     let _g = app.store.ops.lock().await;
-    recheck_trackers(app).await;
+    let checked = recheck_trackers(app).await;
     let handles: Vec<Handle> = app
         .session
         .with_torrents(|it| it.map(|(_, h)| h.clone()).collect());
@@ -1718,14 +2093,11 @@ pub async fn reconcile(app: &App) {
         }
         if let Some(e) = app.store.entry(&hx) {
             // librqbit restored this torrent with the trackers it was given last time; if any
-            // is no longer allowed, drop the handle (data stays) so it is loaded again below
-            // from the index with the checked list.
-            let have: Vec<String> = h.shared().trackers.iter().map(|u| u.to_string()).collect();
-            if !have.iter().all(|t| {
-                e.trackers.iter().any(|k| {
-                    crate::trackers::same_set(std::slice::from_ref(k), std::slice::from_ref(t))
-                })
-            }) {
+            // is not usable in this run (refused since, or not resolved yet), drop the handle
+            // (data stays) so it is loaded again below with the checked list.
+            // A handle with fewer (one loaded while the network was down) is loaded again too.
+            let usable = expected_trackers(app, &hx, &e.trackers);
+            if !crate::trackers::same_set(&handle_trackers(&h), &usable) {
                 let _ = app.session.delete(TorrentIdOrHash::Hash(id), false).await;
             }
             continue;
@@ -1733,8 +2105,17 @@ pub async fn reconcile(app: &App) {
         // In librqbit's session but not in the index (index lost or set aside): rebuild
         // the entry from the verified metadata instead of losing track of the data.
         let info = h.metadata.load().as_ref().map(|m| m.info_bytes.to_vec());
-        let all: Vec<String> = h.shared().trackers.iter().map(|u| u.to_string()).collect();
-        let trackers = checked_trackers(&hx, &all).await;
+        let gave = app
+            .store
+            .fallback
+            .lock()
+            .unwrap()
+            .get(&hx)
+            .cloned()
+            .unwrap_or_default();
+        let trackers = checked_trackers(app, &hx, &own_trackers(handle_trackers(&h), &gave))
+            .await
+            .keep;
         match info {
             Some(info) => {
                 if let Err(e) = register(app, info, trackers, vec![]).await {
@@ -1773,17 +2154,14 @@ pub async fn reconcile(app: &App) {
             }
             app.store.mark_dirty();
         }
-        let wants_data = e.cached
-            || e.files
-                .iter()
-                .any(|f| f.mode != Mode::Stream && f.kept.is_none());
-        if wants_data {
+        if wants_data(&e) {
             if let Err(err) = ensure_loaded(app, &hx, true, vec![]).await {
                 eprintln!("cache: reloading {hx}: {err:?}");
             }
         }
     }
     app.store.save();
+    checked
 }
 
 /// On exit: pause everything so librqbit's session records it paused.
@@ -1826,6 +2204,115 @@ mod tests {
             added: 0,
             cached: false,
         }
+    }
+
+    #[test]
+    fn the_fallback_is_never_taken_for_a_torrents_own_trackers() {
+        // An index rebuilt from a handle: no fallback tracker is stored, given this run or not
+        // (librqbit's `.session` keeps a handle's trackers from an earlier run).
+        let fb = crate::trackers::fallback_list();
+        assert!(own_trackers(fb.clone(), &fb).is_empty());
+        assert!(own_trackers(fb.clone(), &[]).is_empty());
+        assert!(own_trackers(vec![], &[]).is_empty());
+        let mine = "udp://tracker.example.org:1337/announce".to_string();
+        assert_eq!(
+            own_trackers(vec![mine.clone(), fb[0].clone()], &[]),
+            std::slice::from_ref(&mine)
+        );
+        let mut e = crate::cache::leak::entry();
+        e.trackers = own_trackers(fb.clone(), &[]);
+        let m = e.public_magnet("08ada5a7a6183aae1e09d831df6748d566095a10");
+        assert!(!m.contains("opentrackr"), "{m}");
+        // What a torrent with no trackers stores and shares holds no fallback tracker.
+        let mut e = crate::cache::leak::entry();
+        e.trackers = vec![];
+        for m in [
+            e.public_magnet("08ada5a7a6183aae1e09d831df6748d566095a10"),
+            e.original_magnet("08ada5a7a6183aae1e09d831df6748d566095a10"),
+        ] {
+            assert!(!m.contains("tr="), "{m}");
+        }
+        let v = added_json("08ada5a7a6183aae1e09d831df6748d566095a10", &e);
+        assert_eq!(v["announce"].as_array().unwrap().len(), 0);
+        assert!(!v.to_string().contains("opentrackr"));
+    }
+
+    #[test]
+    fn a_private_torrent_is_known_from_its_info_dict() {
+        let public = b"d6:lengthi1e4:name1:x12:piece lengthi16384e6:pieces20:aaaaaaaaaaaaaaaaaaaae";
+        let private =
+            b"d6:lengthi1e4:name1:x12:piece lengthi16384e6:pieces20:aaaaaaaaaaaaaaaaaaaa7:privatei1ee";
+        assert!(!parse_info(public).unwrap().private);
+        assert!(parse_info(private).unwrap().private);
+    }
+
+    #[test]
+    fn the_owners_answers_keep_the_original_apart_from_the_magnet() {
+        // POST /t and POST /t?trackers=1 answer `added_json`; GET /state (and the mode routes,
+        // which answer a torrent as in /state) build `magnet` and `original` the same way.
+        use crate::cache::leak;
+        let e = leak::entry();
+        let v = added_json(leak::HASH, &e);
+        leak::assert_public(v["magnet"].as_str().unwrap());
+        assert_eq!(v["magnet"], e.public_magnet(leak::HASH));
+        assert_eq!(v["original"], e.original_magnet(leak::HASH));
+        assert_eq!(v["announce"].as_array().unwrap().len(), e.trackers.len());
+    }
+
+    #[test]
+    fn a_request_counts_as_in_use_from_taking_the_handle_to_its_reader() {
+        let act = Arc::new(Activity::default());
+        assert!(!act.in_use());
+        let opening = Opening::new(&act);
+        assert!(act.in_use(), "has the handle, no reader yet");
+        // The order the stream route follows: the reader is registered, then Opening dropped.
+        act.readers.fetch_add(1, Ordering::SeqCst);
+        assert!(act.in_use());
+        drop(opening);
+        assert_eq!(act.opening.load(Ordering::SeqCst), 0);
+        assert!(act.in_use(), "the reader holds it now");
+        act.readers.fetch_sub(1, Ordering::SeqCst);
+        assert!(!act.in_use());
+        // The check runs while a request hands over: it read `opening` before the request
+        // registered its reader and dropped `Opening`. Read the other way round (the counts first,
+        // then `opening`) it would see neither and call the handle unused.
+        let opening = Opening::new(&act);
+        let handed = std::cell::Cell::new(Some(opening));
+        assert!(act.in_use_then(|| {
+            act.readers.fetch_add(1, Ordering::SeqCst);
+            drop(handed.take());
+        }));
+        assert_eq!(act.opening.load(Ordering::SeqCst), 0);
+        // ... and one started after it read `opening`: its reader is seen by the counts.
+        act.readers.fetch_sub(1, Ordering::SeqCst);
+        assert!(act.in_use_then(|| {
+            act.readers.fetch_add(1, Ordering::SeqCst);
+        }));
+        act.readers.fetch_sub(1, Ordering::SeqCst);
+        // A request that fails or is cancelled releases it too.
+        {
+            let _o = Opening::new(&act);
+        }
+        assert!(!act.in_use());
+    }
+
+    #[test]
+    fn rechecks_back_off_while_offline_then_look_again_every_half_hour() {
+        let mut b = OFFLINE_FIRST;
+        let waits: Vec<_> = (0..6)
+            .map(|_| next_recheck(Recheck::Offline, &mut b).as_secs())
+            .collect();
+        assert_eq!(waits, [15, 30, 60, 120, 240, 300]);
+        assert_eq!(
+            next_recheck(Recheck::Done { skipped: 2 }, &mut b),
+            SKIPPED_AGAIN
+        );
+        assert_eq!(b, OFFLINE_FIRST, "the network answered: back off afresh");
+        // Nothing skipped now still looks again later: an add may leave one skipped meanwhile.
+        assert_eq!(
+            next_recheck(Recheck::Done { skipped: 0 }, &mut b),
+            SKIPPED_AGAIN
+        );
     }
 
     #[test]

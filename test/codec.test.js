@@ -1,7 +1,8 @@
 import { describe, it, expect, vi } from 'vitest'
 import {
   b64uEncode, b64uDecode, deflate, inflate, toHex, fromHex, parseMagnet, buildMagnet,
-  encodeShare, decodeShare, encodeLink, decodeLink, isLink, makeShareUrl, KNOWN_TRACKERS, DEFAULT_WS_TRACKERS
+  encodeShare, decodeShare, encodeLink, decodeLink, isLink, makeShareUrl, KNOWN_TRACKERS, DEFAULT_WS_TRACKERS,
+  libraryTrackers, LIBRARY_TRACKERS_MAX, shareTrackers
 } from '../js/codec.js'
 
 const HASH = '08ada5a7a6183aae1e09d831df6748d566095a10'
@@ -56,6 +57,57 @@ describe('buildMagnet', () => {
     expect(parseMagnet(m)).toMatchObject({ hash: HASH, name: 'A B&C', trackers: ['udp://t:1/announce'] })
   })
   it('omits name and trackers when absent', () => expect(buildMagnet({ hash: HASH })).toBe(`magnet:?xt=urn:btih:${HASH}`))
+})
+
+describe('libraryTrackers', () => {
+  const A = 'udp://a.example.org:1337/announce'
+  const B = 'udp://b.example.org:6969'
+  it('keeps the trackers the library had when the engine reports fewer (a re-add by hash, a bridge that skipped some)', () => {
+    expect(libraryTrackers([A, B], [])).toEqual([A, B])
+    expect(libraryTrackers([A, B], [B])).toEqual([A, B])
+    expect(libraryTrackers([A, B], undefined)).toEqual([A, B])
+  })
+  it('adds new ones after them, once, without trailing slashes or the default WebSocket trackers', () => {
+    expect(libraryTrackers([A], [B + '/', A, ...DEFAULT_WS_TRACKERS])).toEqual([A, B])
+    expect(libraryTrackers(undefined, [B])).toEqual([B])
+    expect(libraryTrackers([1, '', null], [B])).toEqual([B])
+  })
+  it('keeps at most LIBRARY_TRACKERS_MAX, the old ones first', () => {
+    const many = Array.from({ length: 40 }, (_, i) => `udp://t${i}.example.org:6969`)
+    const out = libraryTrackers([A], many)
+    expect(out).toHaveLength(LIBRARY_TRACKERS_MAX)
+    expect(out[0]).toBe(A)
+    // a pasted magnet's list is not read past the cap
+    const big = many.slice()
+    Object.defineProperty(big, LIBRARY_TRACKERS_MAX, { get () { throw new Error('read past the cap') } })
+    expect(libraryTrackers([], big)).toEqual(many.slice(0, LIBRARY_TRACKERS_MAX))
+  })
+})
+
+describe('shareTrackers', () => {
+  it('keeps public trackers that say nothing private', () => {
+    const ok = ['udp://tracker.example.org:1337/announce', 'udp://tracker.example.org:1337', 'http://open.example.net/announce.php', 'https://t.example.org/']
+    expect(shareTrackers(ok)).toEqual(ok)
+  })
+  it('leaves out passkeys, credentials, private addresses and local names', () => {
+    expect(shareTrackers([
+      'https://user:pw@t.example.org/announce', 'https://t.example.org/SECRET/announce', 'https://t.example.org/announce?passkey=1',
+      'https://t.example.org/announce#x', 'udp://192.168.1.20:6969', 'udp://[fe80::1]:6969', 'udp://nas:6969', 'http://localhost/announce',
+      'http://x.localhost/announce', 'wss://tracker.webtorrent.dev', 'not a url', 7,
+      'udp://a1b2c3d4e5f6passkey.tracker.example.org:6969/announce', 'udp://0123456789abcdef.tracker.example.org:6969',
+      'udp://nas.local:6969/announce', 'http://tracker.home.arpa/announce', 'http://router.lan/announce',
+      'http://t.corp.internal/announce', 'udp://tracker.example.org:1337/ann\nounce',
+      'http://router.lan./announce', 'http://nas.corp/announce', 'http://printer.intranet/announce',
+      'udp://tracker.a1b2c3d4e5f6a7b8c9.example.org:6969/announce', 'udp://a1b2c3d4e5f6.tracker.example.org:6969/announce'
+    ])).toEqual([])
+    const fine = ['udp://opentracker.example.org:6969/announce', 'udp://publictrackerlist.example.org:6969/announce',
+      'udp://tracker.opentrackr.org:1337/announce', 'udp://retracker01-msk-virt.corbina.net:80/announce',
+      'udp://tracker1.bt.moack.co.kr:80/announce', 'udp://opentracker.i2p.rocks:6969/announce',
+      'http://tracker.files.fm:6969/announce', 'udp://tracker.0x7c0.com:6969/announce',
+      ...KNOWN_TRACKERS.filter(t => !t.startsWith('wss:'))]
+    expect(shareTrackers(fine)).toEqual(fine)
+    expect(shareTrackers(undefined)).toEqual([])
+  })
 })
 
 describe('share links', () => {
