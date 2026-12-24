@@ -496,11 +496,11 @@ pub fn load_file<T: Default>(
     let to = dir.join(format!("{file}.unusable-{now}"));
     match std::fs::rename(&p, &to) {
         Ok(()) => {
-            eprintln!("{file}: {problem}; moved to {}", to.display());
+            elogln!("{file}: {problem}; moved to {}", to.display());
             Some(T::default())
         }
         Err(e) => {
-            eprintln!("{file}: {problem}, and it could not be moved aside ({e})");
+            elogln!("{file}: {problem}, and it could not be moved aside ({e})");
             None
         }
     }

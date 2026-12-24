@@ -484,7 +484,7 @@ pub async fn run(app: Arc<App>) {
     }
     // 6. restart into the new program (same path, same arguments, same port and token)
     set(&app, |s| s.phase = Phase::Restarting);
-    println!("Updated to {v}; restarting.");
+    logln!("Updated to {v}; restarting.");
     tokio::time::sleep(Duration::from_millis(500)).await;
     app.restart.notify_one();
 }

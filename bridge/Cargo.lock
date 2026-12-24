@@ -1804,6 +1804,7 @@ dependencies = [
  "tokio-util",
  "tower",
  "tower-http",
+ "tracing",
  "url",
  "webpki-roots",
  "winreg",

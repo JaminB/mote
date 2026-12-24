@@ -1480,6 +1480,16 @@ one (a restart from the page starts the program it ran from, which may be anothe
                                port, and never touches <cache>/.session for that. It keeps the DHT node id and port
                                across restarts, so DHT nodes can tell it is the same install on another network
                                (as libtorrent's saved state does)
+<data>/bridge.log              the bridge's log (0.8.0): every line it prints, librqbit's warnings and errors, its
+                               data-check lines ("Doing initial checksum validation", "Initial check results"), the
+                               start-up settings and a panic, each with a UTC time. Owner-only (as pairing.json).
+                               At 1 MiB it becomes bridge.log.1 (one older file, replaced each time). Every line is
+                               redacted: no token, pairing link, link key, ticket, pair secret or 32+ hex key (info-
+                               hashes stay), and URLs only in their shareable form (a tracker's passkey path, query
+                               or credentials become /[redacted]). The same line is written at most 5 times a
+                               minute and 300 lines a minute in all ("… repeated K more times"). None in a
+                               temporary run (--no-cache, or another bridge holds the data directory)
+<data>/bridge.log.1            the previous bridge.log
 <install dir>/mote-bridge[.exe]          the installed program (release builds; see Install above)
 <install dir>/mote-bridge.lock           empty; held during an install or a swap
 <install dir>/mote-bridge.new[.exe]      transient: a staged update
