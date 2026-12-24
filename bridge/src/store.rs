@@ -205,7 +205,15 @@ impl Activity {
     /// `Opening` (SeqCst), so a check that finds `opening` at zero sees the reader that request
     /// registered.
     pub fn in_use(&self) -> bool {
-        self.opening.load(Ordering::SeqCst) > 0
+        self.in_use_then(|| {})
+    }
+
+    /// `in_use`, with `between` run after `opening` is read and before the counts are: where a
+    /// request may hand over from `Opening` to its reader (the test runs it there).
+    fn in_use_then(&self, between: impl FnOnce()) -> bool {
+        let opening = self.opening.load(Ordering::SeqCst) > 0;
+        between();
+        opening
             || self.readers.load(Ordering::SeqCst) > 0
             || self.peekers.load(Ordering::SeqCst) > 0
     }
@@ -2043,6 +2051,22 @@ mod tests {
         assert!(act.in_use(), "the reader holds it now");
         act.readers.fetch_sub(1, Ordering::SeqCst);
         assert!(!act.in_use());
+        // The check runs while a request hands over: it read `opening` before the request
+        // registered its reader and dropped `Opening`. Read the other way round (the counts first,
+        // then `opening`) it would see neither and call the handle unused.
+        let opening = Opening::new(&act);
+        let handed = std::cell::Cell::new(Some(opening));
+        assert!(act.in_use_then(|| {
+            act.readers.fetch_add(1, Ordering::SeqCst);
+            drop(handed.take());
+        }));
+        assert_eq!(act.opening.load(Ordering::SeqCst), 0);
+        // ... and one started after it read `opening`: its reader is seen by the counts.
+        act.readers.fetch_sub(1, Ordering::SeqCst);
+        assert!(act.in_use_then(|| {
+            act.readers.fetch_add(1, Ordering::SeqCst);
+        }));
+        act.readers.fetch_sub(1, Ordering::SeqCst);
         // A request that fails or is cancelled releases it too.
         {
             let _o = Opening::new(&act);
