@@ -196,12 +196,14 @@ holds a tracker this run refused (a private or own address), or it lacks a track
 usable (the fallback counts only when nothing it holds may still work). A tracker that was merely
 silent or not checked in this run is no reason: a start-up lookup that ran to the deadline for one
 name no longer reloads (and checks again) every torrent that has it. At start-up only a torrent
-librqbit restored running (after a hard kill) with a refused tracker is reloaded; a paused one with a
+librqbit restored running (after a hard kill; also while it still checks its data before it runs)
+with a refused tracker is reloaded; a paused one with a
 refused tracker is reloaded just before it next starts (a lease, warm or keep), and the background
 check reloads paused, unread torrents with a gain, at most 4 per pass (another pass follows 2 min
-later while some are left). A running one is reloaded when it is next paused. A stream that starts
-on a paused torrent holding a refused tracker reloads it only when no lease asked first (an open
-reader holds the old handle).
+later while some are left). A running one is reloaded when it is next paused. From 0.7.5 a stream
+that starts a paused torrent holding a refused tracker reloads it first, unless another read holds the
+handle (it is running for that read already), and a torrent in `error` holding a refused tracker is
+loaded again instead of started, and left as it is while another read holds it.
 
 Consequences: a private tracker on your own LAN (or on this machine) is never used by the bridge.
 There is no switch for it.

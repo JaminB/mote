@@ -183,7 +183,15 @@ pub enum Reload {
 /// (`Seen::session`); `fallback`: `expected` is the fallback list.
 pub fn reload_need(seen: &Seen, handle: &[String], expected: &[String], fallback: bool) -> Reload {
     let has: HashSet<String> = handle.iter().map(|t| norm(t)).collect();
-    let refused = seen.refused_norm();
+    // `Seen` keeps each spelling as given; a spelling of the same tracker that this run found
+    // usable is what `session` hands out, so it is no refusal here (else a load giving that
+    // spelling would be loaded again, and again).
+    let usable = seen.usable_norm();
+    let refused: HashSet<String> = seen
+        .refused_norm()
+        .into_iter()
+        .filter(|t| !usable.contains(t))
+        .collect();
     if has.iter().any(|t| refused.contains(t)) {
         return Reload::Refused;
     }
@@ -194,7 +202,6 @@ pub fn reload_need(seen: &Seen, handle: &[String], expected: &[String], fallback
     if fallback {
         // The fallback instead of trackers of its own that may still work (silent, unchecked):
         // not worth checking every piece again.
-        let usable = seen.usable_norm();
         let maybe = handle
             .iter()
             .any(|t| (!is_fallback(t) && !refused.contains(&norm(t))) || usable.contains(&norm(t)));
@@ -651,6 +658,36 @@ mod tests {
             reload_need(&s, &st(&[a, b]), &st(&[b, a]), false),
             Reload::Keep
         );
+    }
+
+    #[test]
+    fn two_spellings_of_one_tracker_never_reload_for_ever() {
+        // Stored twice, spelt two ways; one check found the name private, a later one public.
+        let up = "UDP://tracker.example.org:1337/announce";
+        let low = "udp://tracker.example.org:1337/announce";
+        let mut s = Seen::default();
+        let t = Instant::now();
+        let refused = TrackerDecision {
+            keep: st(&[up]),
+            ..Default::default()
+        };
+        s.record(&st(&[up]), &refused, t);
+        let ok = TrackerDecision {
+            usable: st(&[low]),
+            ..Default::default()
+        };
+        s.record(&st(&[low]), &ok, t);
+        let stored = st(&[up, low]);
+        let given = s.session(&stored, false).0;
+        assert_eq!(given, st(&[low]));
+        // a handle loaded with what this run gives is never loaded again for it
+        assert_eq!(reload_need(&s, &given, &given, false), Reload::Keep);
+        // nor is a handle that librqbit spells its own way
+        assert_eq!(reload_need(&s, &st(&[up]), &given, false), Reload::Keep);
+        // while the only spelling known is refused, it is
+        let mut r = Seen::default();
+        r.record(&st(&[up]), &refused, t);
+        assert_eq!(reload_need(&r, &st(&[low]), &[], false), Reload::Refused);
     }
 
     #[test]

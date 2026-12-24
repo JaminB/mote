@@ -43,28 +43,41 @@ export function probe () {
   // Page opened from another device over the LAN (plain http, IP host)? Then the bridge lives on that same machine.
   const lan = location.protocol === 'http:' && /^\d+\.\d+\.\d+\.\d+$/.test(location.hostname) && location.hostname !== '127.0.0.1'
   const base = `http://${lan ? location.hostname : '127.0.0.1'}:${saved.port}/${saved.token}`
-  if (events) { events.close(); events = null }
   return new Promise(resolve => {
     let tries = 0
     const open = first => {
       let es
       try { es = new EventSource(base + '/events') } catch { if (first) resolve(false); return }
-      events = es
-      const timer = first ? setTimeout(() => { es.close(); resolve(false) }, 1500) : null
-      es.onopen = () => { clearTimeout(timer); tries = 0; cfg = { base, alive: true }; resolve(true) }
+      // The stream in use stays until this one opens: a probe again that fails must not leave the
+      // page with none (a closed EventSource never reconnects by itself).
+      let settled = false
+      if (!first) events = es // a reopen: the stream it replaces is closed already
+      const fail = () => { settled = true; es.close(); if (events === es) events = null; resolve(false) }
+      const timer = first ? setTimeout(() => { if (!settled) fail() }, 1500) : null
+      es.onopen = () => {
+        clearTimeout(timer)
+        settled = true
+        if (events && events !== es) events.close()
+        events = es
+        tries = 0
+        cfg = { base, alive: true }
+        resolve(true)
+      }
       es.onerror = () => {
         clearTimeout(timer)
-        if (!cfg) { es.close(); resolve(false); return }
+        if (!settled && first) return fail()
+        if (events !== es) { es.close(); return } // replaced, or never took over
         cfg.alive = false
         for (const fn of askListeners) fn(0)
         for (const t of torrents.values()) t.emit('bridge-lost')
         // The browser retries a dropped stream by itself, but not one that answered with an error (a
         // bridge starting again can): then nothing would update a torrent until the page is reloaded.
-        if (es.readyState === 2 && events === es) {
+        if (es.readyState === 2) {
           setTimeout(() => { if (events === es && cfg?.base === base) open(false) }, eventsRetry(tries++))
         }
       }
       es.onmessage = ev => {
+        if (events !== es) return
         if (cfg) cfg.alive = true
         let all; try { all = JSON.parse(ev.data) } catch { return }
         latest.clear()

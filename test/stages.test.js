@@ -464,6 +464,9 @@ describe('bridgeReason', () => {
   it('words known errors plainly and keeps others short', () => {
     expect(bridgeReason('torrent error: Access is denied. (os error 5)')).toMatch(/permission denied/)
     expect(bridgeReason('ENOSPC')).toMatch(/disk full/)
+    // an OS error number alone says nothing: Linux's 5 is an input/output error, its 112 a host down
+    expect(bridgeReason('Input/output error (os error 5)')).toBe('The bridge stopped this torrent with an error (Input/output error (os error 5)). It tries again by itself.')
+    expect(bridgeReason('Host is down (os error 112)')).not.toMatch(/disk full/)
     expect(bridgeReason('torrent error: something odd')).toBe('The bridge stopped this torrent with an error (something odd). It tries again by itself.')
     expect(bridgeReason('')).toBe('The bridge stopped this torrent with an error. It tries again by itself.')
     const long = bridgeReason('x'.repeat(400))
