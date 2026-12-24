@@ -300,11 +300,12 @@ impl Out {
             .map_or(0, |m| m.len());
     }
 
-    /// Writes one formatted line, moving the file aside first if it would pass the cap.
-    fn put(&mut self, l: &str) {
+    /// Writes one formatted line, moving the file aside first if it would pass the cap. Whether
+    /// it was written.
+    fn put(&mut self, l: &str) -> bool {
         if self.blocked.is_some_and(|t| std::time::Instant::now() < t) {
             self.skipped += 1;
-            return;
+            return false;
         }
         self.blocked = None;
         if self.file.is_none() {
@@ -332,7 +333,7 @@ impl Out {
                     failed(e);
                     self.blocked = Some(std::time::Instant::now() + Duration::from_secs(WINDOW));
                     self.skipped += 1;
-                    return;
+                    return false;
                 }
                 let note = format_line(
                     now_ms(),
@@ -345,18 +346,20 @@ impl Out {
         }
         let Some(f) = &mut self.file else {
             self.skipped += 1;
-            return;
+            return false;
         };
         let whole = pre + l;
         match f.write_all(whole.as_bytes()) {
             Ok(()) => {
                 self.len += whole.len() as u64;
                 self.skipped = 0;
+                true
             }
             Err(e) => {
                 failed(e);
                 self.file = None;
                 self.skipped += 1;
+                false
             }
         }
     }
@@ -374,7 +377,7 @@ fn writer(rx: mpsc::Receiver<String>, out: &Mutex<Out>) {
         }
         for l in &batch {
             // one line at a time: the panic hook may need the file between two
-            lock(out).put(l);
+            let _ = lock(out).put(l);
         }
         if let Some(f) = &mut lock(out).file {
             let _ = f.flush();
@@ -400,17 +403,21 @@ fn write_panic(out: &Mutex<Out>, line: &str, wait: Duration) -> bool {
                 continue;
             }
         };
-        o.put(line);
+        let written = o.put(line);
         if let Some(f) = &o.file {
             let _ = f.sync_all();
         }
-        return true;
+        return written;
     }
 }
 
 fn failed(e: std::io::Error) {
     if !FAILED.swap(true, Ordering::SeqCst) {
-        eprintln!("log: could not write the log file ({e}); later failures are not shown");
+        // never `eprintln!`: it panics when stderr is gone, and the panic hook comes here too
+        let _ = writeln!(
+            std::io::stderr(),
+            "log: could not write the log file ({e}); later failures are not shown"
+        );
     }
 }
 
@@ -1074,11 +1081,15 @@ mod tests {
         // then lines up to the cap, and never past it
         let line = "x".repeat(999) + "\n";
         for _ in 0..1100 {
-            lock(&out).put(&line);
+            assert!(lock(&out).put(&line));
             let on_disk = std::fs::metadata(&p).unwrap().len();
             assert_eq!(lock(&out).len, on_disk);
             assert!(on_disk <= CAP);
         }
+        // a rotation that failed and is waiting: not written, and said so
+        lock(&out).blocked = Some(std::time::Instant::now() + Duration::from_secs(60));
+        assert!(!write_panic(&out, &panic, Duration::from_millis(20)));
+        lock(&out).blocked = None;
         // the writer holding the file (a panic in its own thread): nothing, and no hang
         let held = lock(&out);
         assert!(!write_panic(&out, &panic, Duration::from_millis(20)));
