@@ -305,6 +305,18 @@ mod tests {
     }
 
     #[test]
+    fn a_torrent_that_stops_before_its_line_owes_none_to_the_next() {
+        let mut l = PeersLog::default();
+        // Starts at 0 (a line owed at 15), stops at 5 having tried connects.
+        assert_eq!(peers_line(&mut l, &running(1, 10), 0), None);
+        assert_eq!(peers_line(&mut l, &running(0, 20), 5), None);
+        // Another starts at 100: its own 15 s, not the old torrent's time.
+        assert_eq!(peers_line(&mut l, &running(1, 30), 100), None);
+        assert_eq!(peers_line(&mut l, &running(1, 40), 114), None);
+        assert!(peers_line(&mut l, &running(1, 50), 115).is_some());
+    }
+
+    #[test]
     fn the_line_is_an_aggregate_and_names_nothing() {
         let mut l = PeersLog::default();
         peers_line(&mut l, &running(2, 0), 0);

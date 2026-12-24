@@ -1043,7 +1043,7 @@ Added in 0.5. Older bridges answer `404` here; the page then says so and offers 
   "renderers": 0, "tickets": 0,
   "settings": { "cacheLimit": null, "downLimit": null, "upLimit": null, "fetch": true, "discover": true,
                 "lan": false, "dht": true, "localDiscovery": true, "upload": true, "peerLimit": null },
-  "running": { "…": "the same fields, as in effect now" },
+  "running": { "…": "the same fields, as in effect now", "peerLimitInEffect": 250 },
   "locked": [], "pending": [],
   "live": ["cacheLimit", "downLimit", "upLimit", "fetch", "discover", "autostart"],
   "atStart": ["lan", "dht", "localDiscovery", "upload", "peerLimit"],
@@ -1064,7 +1064,8 @@ Added in 0.5. Older bridges answer `404` here; the page then says so and offers 
   persistent data directory.
 - `settings`: what is saved; `null` without a persistent data directory (`--no-cache`, or another
   bridge holds it), or when an unusable `settings.json` could not be moved aside. `running`: what is in effect. `pending`: start-time fields whose saved value differs
-  from what runs (a restart applies them). `locked`: fields a start flag decides (`--lan` → `lan`,
+  from what runs (a restart applies them). `running.peerLimitInEffect` (0.8.0): the peers per torrent librqbit was
+  given, the `peerLimit` in effect held to the open-file budget (below); not a setting, never in `settings`. `locked`: fields a start flag decides (`--lan` → `lan`,
   `--cache-limit` → `cacheLimit`); the page shows them but cannot change them. `autostart` is locked
   unless this is the installed copy.
 - `install` (0.6): `state` is `installed` (running from the install path), `portable` (another copy:
@@ -1094,7 +1095,7 @@ Answers with `GET /bridge`'s body. `409` without a persistent data directory.
 | `discover` | bool | now | `POST /lan/ssdp` the same; also `POST /nearby/search` and `/nearby/ask` (`409`) |
 | `lan` | bool | at start | as `--lan`; refused while `--lan` is given |
 | `dht`, `localDiscovery`, `upload` | bool | at start | librqbit's DHT, local service discovery, uploading |
-| `peerLimit` | 5 to 500, or `null` (250; before 0.8.0 librqbit's 128) | at start | peers per torrent, connecting or connected. On macOS, Linux and Android it is also held to what the open-file limit allows (that limit less 128, shared by 4 torrents, at least 32), the setting too; the start's `Files:` log line says when |
+| `peerLimit` | 5 to 500, or `null` (250; before 0.8.0 librqbit's 128) | at start | peers per torrent, connecting or connected. On macOS, Linux and Android it is also held to what the open-file limit allows: that limit less 128 and less one per file of every torrent in the library (librqbit holds each open, paused torrents too), shared by 4 torrents, at least 32; the setting too, and `null` then gives at most 128. A limit of 2^31 or more counts as none. `running.peerLimitInEffect` and the start's `Files:` log line say what it came to |
 | `autostart` | bool (default `true`) | now | start at login; refused (`autostart needs the installed bridge`) unless this is the installed copy. The bridge changes the start-at-login entry first; if that fails, `500` and nothing is saved; if saving fails, the entry is put back |
 
 The bridge writes its own serialisation of the checked values to `<data>/settings.json`
@@ -1565,12 +1566,18 @@ one (a restart from the page starts the program it ran from, which may be anothe
                                line says. None in a temporary run (--no-cache, or another bridge holds the data
                                directory). From 0.8.0 the start line gives the peer limit in effect, and on
                                macOS, Linux and Android a line "Files: this program may hold N open at once" (the
-                               open-file limit after raising it to the system's maximum), with "; peers per torrent
-                               limited to M" when that cut the peer limit. While torrents run, a "Peers:" line (15 s
-                               after a torrent starts, then every 5 minutes, only when connects were tried since the
-                               last one) counts the running torrents' peers (connected, connecting, waiting, failed,
-                               known) and the connects tried and made (IPv4 and IPv6): numbers only, never a
-                               torrent, a name or an address
+                               open-file limit after raising it to the system's maximum; "Files: no limit on open
+                               files" when there is none). When the raise fails the line is a WARN: "Files: could not
+                               raise the open-file limit (why); it stays at N" (or "; there is no limit"), or, when
+                               the limit cannot be read either, "Files: could not raise or read the open-file limit
+                               (why); assuming 256". Any of them ends with "; peers per torrent limited to M" when
+                               the limit cut the peer limit, and with ", since the library's torrents keep K files
+                               open" when those files alone put it at the floor of 32. While torrents run, a
+                               "Peers:" line (15 s after a torrent starts, then every 5 minutes, only when connects
+                               were tried since the last one; a start soon after a line waits until a minute after
+                               it, so at most one a minute) counts the running torrents' peers (connected,
+                               connecting, waiting, failed, known) and the connects tried and made (IPv4 and IPv6):
+                               numbers only, never a torrent, a name or an address
 <data>/bridge.log.1            the previous bridge.log
 <install dir>/mote-bridge[.exe]          the installed program (release builds; see Install above)
 <install dir>/mote-bridge.lock           empty; held during an install or a swap

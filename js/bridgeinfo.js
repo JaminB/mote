@@ -118,7 +118,7 @@ export function settingsModel (info) {
       return {
         key,
         ...f,
-        ...(key === 'peerLimit' && !peersDefault250(info.version) ? { empty: 'default' } : {}),
+        ...(key === 'peerLimit' ? { empty: peersEmpty(info) } : {}),
         value,
         input: toInput(f.kind, value),
         running: info.running?.[key],
@@ -189,9 +189,12 @@ export function restartPlan (info, { remote = false } = {}) {
   }
 }
 
-// 0.8.0 made an empty peer limit 250; an older bridge leaves it to librqbit (128).
-function peersDefault250 (version) {
-  return !newerRelease(version, 'bridge-v0.8.0')
+// An empty peer limit: what the bridge says it runs with (0.8.0: 250 held to its open files),
+// else 250 from 0.8.0, else plain default (an older bridge leaves it to librqbit's 128).
+function peersEmpty (info) {
+  const n = info.running?.peerLimitInEffect
+  if (Number.isInteger(n) && n > 0) return `default (${n})`
+  return newerRelease(info.version, 'bridge-v0.8.0') ? 'default' : 'default (250)'
 }
 
 /** A release tag of the bridge ('bridge-v0.5.0') newer than this version ('0.4.0')? */

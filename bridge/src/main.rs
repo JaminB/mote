@@ -62,6 +62,8 @@ pub struct App {
     /// Port of the site's origin (LAN pages are served from other hosts on the same port).
     pub site_port: Option<u16>,
     pub store: store::Store,
+    /// Peers per torrent librqbit was given (`peer_limit`): the setting within the open files.
+    pub peers: usize,
     /// The page's library mirror (`<data>/library.json`); `None` without a persistent data
     /// directory (`--no-cache`, or another bridge holds it).
     pub library: Option<library::Library>,
@@ -468,8 +470,12 @@ async fn run(
         }
     }
 
-    // Once, before librqbit opens anything: the peer limit is sized from what this leaves.
-    let (nofile, nofile_err) = raise_nofile();
+    // Once, before librqbit opens anything: the peer limit is sized from what this leaves after
+    // the files the library's torrents will hold.
+    let store = store::Store::new(dirs.clone(), persistent, limit);
+    let files = library_files(&store.index.lock().unwrap());
+    let open = raise_nofile();
+    let peers = peer_limit(running.peer_limit, open.limit(), files);
     log::line(
         log::Level::Info,
         &start_line(
@@ -480,11 +486,11 @@ async fn run(
             &locks,
             state,
             resume.is_some(),
-            peer_limit(running.peer_limit, nofile),
+            peers,
         ),
     );
-    if let Some(l) = files_line(nofile, nofile_err.as_deref(), running.peer_limit) {
-        let level = if nofile_err.is_some() {
+    if let Some(l) = files_line(&open, running.peer_limit, files) {
+        let level = if open.failed() {
             log::Level::Warn
         } else {
             log::Level::Info
@@ -492,7 +498,7 @@ async fn run(
         log::line(level, &l);
     }
     let dht_file = dht_state(&dirs.data, persistent, api::now());
-    let session = start_session(&dirs.cache, persistent, dht_file, &s, nofile).await?;
+    let session = start_session(&dirs.cache, persistent, dht_file, &s, peers).await?;
 
     // The pairing is remembered (pairing.json): the same token every start, and the same port when
     // it is free, so a page stays paired across logins.
@@ -525,7 +531,8 @@ async fn run(
         lan,
         site_port: origin.rsplit(':').next().and_then(|p| p.parse().ok()),
         seen: AtomicU64::new(api::now()),
-        store: store::Store::new(dirs.clone(), persistent, limit),
+        store,
+        peers,
         library: persistent
             .then(|| library::Library::open(&dirs.data, api::now()))
             .and_then(|r| r.map_err(|e| elogln!("library: {e}")).ok()),
@@ -1033,27 +1040,96 @@ const INIT_LIMIT: usize = 2;
 /// its retransmits at about 1 s and 3 s; a peer that misses it is tried again after librqbit's
 /// backoff. The handshake after it keeps librqbit's own 10 s.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(4);
-/// Peers per torrent without a `peerLimit` setting (librqbit's default is 128).
+/// Peers per torrent without a `peerLimit` setting.
 pub const PEERS_DEFAULT: u64 = 250;
-/// Open files kept back from peers: streams, torrent files, the log, HTTP.
+/// librqbit's own default: the most an unset `peerLimit` gives where the open-file budget binds,
+/// so a low limit is never pushed harder than before 0.8.0.
+const PEERS_BEFORE: u64 = 128;
+/// Open files kept back for the bridge itself: streams, the log, HTTP, its own files.
 const FD_RESERVE: u64 = 128;
-/// Running torrents the open-file budget is shared between.
+/// Running torrents the open-file budget is shared between (a budget: nothing enforces it).
 const FD_TORRENTS: u64 = 4;
 /// Fewest peers per torrent the budget gives, however low the limit.
 const FD_FLOOR: u64 = 32;
-/// The open-file limit assumed when it could not be read or raised (macOS's default for a
+/// The open-file limit assumed when it could be neither raised nor read (macOS's default for a
 /// login item).
-#[cfg_attr(not(unix), allow(dead_code))]
 const FD_ASSUMED: u64 = 256;
+/// A limit this high is none (`RLIM_INFINITY` and the like).
+const FD_NO_LIMIT: u64 = 1 << 31;
 
-/// Peers per torrent: the setting (`None`: `PEERS_DEFAULT`), never more than the open-file limit
-/// allows. Each connecting or live peer holds a socket, and librqbit's limit is per torrent.
-/// `nofile`: the soft limit after raising it; `None` where there is none (Windows).
-fn peer_limit(setting: Option<u64>, nofile: Option<u64>) -> usize {
+/// The open-file limit at start (`open_files`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(not(unix), allow(dead_code))] // Windows has none of these
+enum OpenFiles {
+    /// Windows: no such limit.
+    #[cfg_attr(unix, allow(dead_code))]
+    NotHere,
+    /// The soft limit after raising it.
+    Raised(u64),
+    /// The raise failed: the soft limit as it stands, and why.
+    Kept(u64, String),
+    /// The raise failed and the limit could not be read either: `FD_ASSUMED`, and why.
+    Assumed(String),
+}
+
+impl OpenFiles {
+    /// The limit peers are held to; `None` where none binds (Windows, or one too high to matter).
+    fn limit(&self) -> Option<u64> {
+        let n = match self {
+            OpenFiles::NotHere => return None,
+            OpenFiles::Raised(n) | OpenFiles::Kept(n, _) => *n,
+            OpenFiles::Assumed(_) => FD_ASSUMED,
+        };
+        (n < FD_NO_LIMIT).then_some(n)
+    }
+
+    fn failed(&self) -> bool {
+        matches!(self, OpenFiles::Kept(..) | OpenFiles::Assumed(_))
+    }
+}
+
+/// What the raise came to; `current` (the soft limit as it stands) is asked only after a failure.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn open_files(raised: Result<u64, String>, current: impl FnOnce() -> Option<u64>) -> OpenFiles {
+    match raised {
+        Ok(n) => OpenFiles::Raised(n),
+        Err(e) => match current() {
+            Some(n) => OpenFiles::Kept(n, e),
+            None => OpenFiles::Assumed(e),
+        },
+    }
+}
+
+/// Files the library's torrents hold open. librqbit 9.1 opens every (non-padding) file of every
+/// torrent in its session when it is added, restored and paused ones too, and holds it for the
+/// torrent's life (`Session::add_torrent` -> `create_and_init`, `storage/filesystem/fs.rs` `init`,
+/// `OpenedFile`, `TorrentStatePaused::files`). The index's count is an upper bound of that.
+fn library_files(index: &cache::Index) -> u64 {
+    index.torrents.values().map(|e| e.files.len() as u64).sum()
+}
+
+/// Peers per torrent the open files allow: what is left after the bridge's reserve and the
+/// library's files, shared by `FD_TORRENTS`, at least `FD_FLOOR`. `None`: no limit binds.
+fn peer_cap(nofile: Option<u64>, files: u64) -> Option<u64> {
+    let n = nofile.filter(|&n| n < FD_NO_LIMIT)?;
+    let left = n.saturating_sub(FD_RESERVE).saturating_sub(files);
+    Some((left / FD_TORRENTS).max(FD_FLOOR))
+}
+
+/// Peers per torrent: the setting (`None`: `PEERS_DEFAULT`), never more than the open files allow
+/// (`peer_cap`). Each connecting or live peer holds a socket, and librqbit's limit is per torrent.
+/// Without a setting, a limit that binds gives at most librqbit's old 128.
+/// `nofile`: the limit in force (`OpenFiles::limit`); `files`: `library_files`.
+fn peer_limit(setting: Option<u64>, nofile: Option<u64>, files: u64) -> usize {
     let want = setting.unwrap_or(PEERS_DEFAULT);
-    let cap = nofile.map_or(u64::MAX, |n| {
-        (n.saturating_sub(FD_RESERVE) / FD_TORRENTS).max(FD_FLOOR)
-    });
+    let Some(cap) = peer_cap(nofile, files) else {
+        return want as usize;
+    };
+    let want = if setting.is_none() && cap < PEERS_DEFAULT {
+        want.min(PEERS_BEFORE)
+    } else {
+        want
+    };
     want.min(cap) as usize
 }
 
@@ -1066,46 +1142,78 @@ fn peer_opts(_s: &settings::Settings) -> PeerConnectionOptions {
 }
 
 /// The open-file limit in force: raised on Unix to the hard limit (librqbit's helper, which also
-/// respects macOS's per-process maximum), once, before the session starts. When that fails, the
-/// limit assumed (`FD_ASSUMED`) and why. Not called by tests: it changes the test process.
+/// respects macOS's per-process maximum), once, before the session starts; read as it stands if
+/// that fails. Not called by tests: it changes the test process. Programs the bridge starts (the
+/// browser opener, its own restart) inherit the raised limit.
 #[cfg(unix)]
-fn raise_nofile() -> (Option<u64>, Option<String>) {
-    match librqbit::try_increase_nofile_limit() {
-        Ok(n) => (Some(n), None),
-        Err(e) => (Some(FD_ASSUMED), Some(format!("{e:#}"))),
+fn raise_nofile() -> OpenFiles {
+    open_files(
+        librqbit::try_increase_nofile_limit().map_err(|e| format!("{e:#}")),
+        soft_nofile,
+    )
+}
+
+/// The soft `RLIMIT_NOFILE` as it stands.
+#[cfg(unix)]
+#[allow(clippy::unnecessary_cast)] // rlim_t is u64 on some systems, not on all
+fn soft_nofile() -> Option<u64> {
+    // SAFETY: a zeroed rlimit is a valid value, and getrlimit only writes the struct it is given.
+    let mut r: libc::rlimit = unsafe { std::mem::zeroed() };
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut r) } == 0 {
+        Some(r.rlim_cur as u64)
+    } else {
+        None
     }
 }
 
 /// Windows has no such limit.
 #[cfg(not(unix))]
-fn raise_nofile() -> (Option<u64>, Option<String>) {
-    (None, None)
+fn raise_nofile() -> OpenFiles {
+    OpenFiles::NotHere
 }
 
-/// The start's line about open files, with the peer limit when they cut it (none on Windows).
-fn files_line(nofile: Option<u64>, failed: Option<&str>, setting: Option<u64>) -> Option<String> {
-    let n = nofile?;
-    let head = match failed {
-        None => format!("Files: this program may hold {n} open at once"),
-        Some(e) => format!("Files: could not raise the open-file limit ({e}); assuming {n}"),
+/// The start's line about open files (none on Windows): the limit, and the peer limit when it cut
+/// it, saying so when the library's own files are why it is at the floor. Numbers only.
+fn files_line(open: &OpenFiles, setting: Option<u64>, files: u64) -> Option<String> {
+    let head = match open {
+        OpenFiles::NotHere => return None,
+        OpenFiles::Raised(n) if *n >= FD_NO_LIMIT => "Files: no limit on open files".to_string(),
+        OpenFiles::Raised(n) => format!("Files: this program may hold {n} open at once"),
+        OpenFiles::Kept(n, e) if *n >= FD_NO_LIMIT => {
+            format!("Files: could not raise the open-file limit ({e}); there is no limit")
+        }
+        OpenFiles::Kept(n, e) => {
+            format!("Files: could not raise the open-file limit ({e}); it stays at {n}")
+        }
+        OpenFiles::Assumed(e) => format!(
+            "Files: could not raise or read the open-file limit ({e}); assuming {FD_ASSUMED}"
+        ),
     };
-    let peers = peer_limit(setting, Some(n));
-    Some(if (peers as u64) < setting.unwrap_or(PEERS_DEFAULT) {
-        format!("{head}; peers per torrent limited to {peers}")
+    let nofile = open.limit();
+    let peers = peer_limit(setting, nofile, files) as u64;
+    if peers >= setting.unwrap_or(PEERS_DEFAULT) {
+        return Some(head);
+    }
+    let by_library = peer_cap(nofile, files) == Some(FD_FLOOR)
+        && peer_cap(nofile, 0).is_some_and(|c| c > FD_FLOOR);
+    Some(if by_library {
+        format!(
+            "{head}; peers per torrent limited to {peers}, since the library's torrents keep {files} files open"
+        )
     } else {
-        head
+        format!("{head}; peers per torrent limited to {peers}")
     })
 }
 
 /// The session's options, from the settings in effect at start. `dht_file`: the DHT table to keep,
-/// if any (`dht_state`, and `None` for a start without it). `nofile`: the open-file limit
-/// (`raise_nofile`).
+/// if any (`dht_state`, and `None` for a start without it). `peers`: peers per torrent
+/// (`peer_limit`).
 fn session_options(
     s: &settings::Settings,
     cache_dir: &Path,
     persist: bool,
     dht_file: Option<PathBuf>,
-    nofile: Option<u64>,
+    peers: usize,
 ) -> SessionOptions {
     let bps = |v: Option<u64>| v.and_then(|n| NonZeroU32::new(n.min(u32::MAX as u64) as u32));
     SessionOptions {
@@ -1120,7 +1228,7 @@ fn session_options(
         }),
         disable_local_service_discovery: !s.local_discovery,
         disable_upload: !s.upload,
-        peer_limit: Some(peer_limit(s.peer_limit, nofile)),
+        peer_limit: Some(peers),
         // TCP only, no proxy, as librqbit's default; a shorter connect timeout.
         connect: Some(ConnectionOptions {
             peer_opts: Some(peer_opts(s)),
@@ -1149,7 +1257,7 @@ async fn start_session(
     persistent: bool,
     dht_file: Option<PathBuf>,
     s: &settings::Settings,
-    nofile: Option<u64>,
+    peers: usize,
 ) -> Result<Arc<Session>, String> {
     let kept = dht_file.is_some() && s.dht;
     start_with(
@@ -1161,7 +1269,7 @@ async fn start_session(
                 cache_dir,
                 persistent,
                 dht_file.clone().filter(|_| dht),
-                nofile,
+                peers,
             );
             async move {
                 Session::new_with_opts(cache_dir.to_path_buf(), o)
@@ -1391,7 +1499,7 @@ mod tests {
             )
         };
         let s = settings::Settings::default();
-        let o = session_options(&s, Path::new("c"), true, None, None);
+        let o = session_options(&s, Path::new("c"), true, None, 250);
         assert_eq!(o.runtime_worker_threads, Some(BLOCKING_PERMITS));
         assert_eq!(o.concurrent_init_limit, Some(INIT_LIMIT));
         assert!(o.listen.is_none(), "outbound only");
@@ -1406,7 +1514,7 @@ mod tests {
             Path::new("c"),
             false,
             Some(PathBuf::from("d/dht.json")),
-            None,
+            250,
         );
         assert!(t.persistence.is_none() && !t.fastresume);
         let dht = t.dht.expect("dht on by default");
@@ -1432,7 +1540,8 @@ mod tests {
             cache_limit: true,
             autostart: false,
         };
-        let l = start_line(&dirs, true, 7, &s, &locks, install::State::Dev, true, 50);
+        // The limit in effect (40), not the setting (50).
+        let l = start_line(&dirs, true, 7, &s, &locks, install::State::Dev, true, 40);
         assert!(l.starts_with(&format!(
             "mote-bridge {} starting (",
             env!("CARGO_PKG_VERSION")
@@ -1441,13 +1550,13 @@ mod tests {
             "Dev, restarted)",
             "data /d, cache /c, keep /k",
             "cache limit 7 (--cache-limit)",
-            "peer limit 50, down limit none",
+            "peer limit 40, down limit none",
             "dht true",
         ] {
             assert!(l.contains(part), "{part} in {l}");
         }
         assert!(
-            start_line(&dirs, false, 7, &s, &locks, install::State::Dev, false, 50)
+            start_line(&dirs, false, 7, &s, &locks, install::State::Dev, false, 40)
                 .contains("Dev, temporary)")
         );
         assert_eq!(log::redact(&l), l);
@@ -1455,33 +1564,107 @@ mod tests {
 
     #[test]
     fn the_peer_limit_is_the_setting_within_the_open_file_budget() {
-        for (setting, nofile, want) in [
-            (None, None, 250),
-            (None, Some(256), 32),
-            (None, Some(1024), 224),
-            (None, Some(4096), 250),
-            (None, Some(1 << 20), 250),
-            (None, Some(0), 32),
-            (None, Some(100), 32),
-            (None, Some(128 + 4 * 32), 32),
-            (None, Some(128 + 4 * 33), 33),
-            // An explicit setting is clamped too (the floor still holds).
-            (Some(500), Some(1024), 224),
-            (Some(500), Some(256), 32),
-            (Some(500), Some(4096), 500),
-            (Some(500), None, 500),
-            (Some(5), Some(256), 5),
-            (Some(5), Some(0), 5),
-            (Some(100), Some(1024), 100),
-            (Some(settings::MIN_PEERS), None, 5),
-            (Some(settings::MAX_PEERS), None, 500),
+        for (setting, nofile, files, want) in [
+            (None, None, 0, 250),
+            (None, None, 100_000, 250),
+            (None, Some(256), 0, 32),
+            // Where the budget binds, an unset limit stays at librqbit's old 128.
+            (None, Some(1024), 0, 128),
+            (None, Some(1127), 0, 128),
+            (None, Some(4096), 0, 250),
+            (None, Some(1 << 20), 0, 250),
+            (None, Some(0), 0, 32),
+            (None, Some(100), 0, 32),
+            (None, Some(128 + 4 * 32), 0, 32),
+            (None, Some(128 + 4 * 33), 0, 33),
+            // The library's files come off the budget first.
+            (None, Some(1024), 600, 74),
+            (None, Some(1024), 800, 32),
+            (None, Some(65536), 600, 250),
+            (None, Some(1024), 5000, 32),
+            (None, Some(1024), u64::MAX, 32),
+            // A limit that high is none.
+            (None, Some(FD_NO_LIMIT), 5000, 250),
+            (None, Some(u64::MAX), 0, 250),
+            (Some(500), Some(u64::MAX), 0, 500),
+            // An explicit setting is clamped to the budget (the floor still holds), never to 128.
+            (Some(500), Some(1024), 0, 224),
+            (Some(200), Some(1024), 0, 200),
+            (Some(500), Some(1024), 600, 74),
+            (Some(500), Some(256), 0, 32),
+            (Some(500), Some(4096), 0, 500),
+            (Some(500), None, 0, 500),
+            (Some(5), Some(256), 0, 5),
+            (Some(5), Some(0), 0, 5),
+            (Some(100), Some(1024), 0, 100),
+            (Some(settings::MIN_PEERS), None, 0, 5),
+            (Some(settings::MAX_PEERS), None, 0, 500),
         ] {
-            assert_eq!(peer_limit(setting, nofile), want, "{setting:?} {nofile:?}");
+            assert_eq!(
+                peer_limit(setting, nofile, files),
+                want,
+                "{setting:?} {nofile:?} {files}"
+            );
         }
-        // Never more than librqbit is told, whatever the limit.
         for n in [0, 1, 255, 256, 1023, 1024, 4095, u64::MAX] {
-            assert!(peer_limit(None, Some(n)) <= PEERS_DEFAULT as usize);
-            assert!(peer_limit(None, Some(n)) >= FD_FLOOR as usize);
+            for files in [0, 600, u64::MAX] {
+                let p = peer_limit(None, Some(n), files) as u64;
+                assert!((FD_FLOOR..=PEERS_DEFAULT).contains(&p), "{n} {files}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_library_files_are_counted_from_the_index() {
+        let mut i = cache::Index::default();
+        assert_eq!(library_files(&i), 0);
+        let entry = |n: usize| {
+            let mut e: cache::TorrentEntry = serde_json::from_value(serde_json::json!({
+                "name": "x", "magnet": "magnet:?xt=urn:btih:00", "files": [], "lastUsed": 0, "added": 0
+            }))
+            .unwrap();
+            e.files = (0..n)
+                .map(|k| {
+                    serde_json::from_value(
+                        serde_json::json!({ "path": format!("x/{k}"), "length": 1 }),
+                    )
+                    .unwrap()
+                })
+                .collect();
+            e
+        };
+        i.torrents.insert("a".into(), entry(1));
+        i.torrents.insert("b".into(), entry(40));
+        assert_eq!(library_files(&i), 41);
+    }
+
+    #[test]
+    fn a_failed_raise_reads_the_limit_as_it_stands_then_assumes() {
+        let never = || -> Option<u64> { panic!("read only after a failure") };
+        assert_eq!(open_files(Ok(4096), never), OpenFiles::Raised(4096));
+        assert_eq!(
+            open_files(Err("denied".into()), || Some(1024)),
+            OpenFiles::Kept(1024, "denied".into())
+        );
+        assert_eq!(
+            open_files(Err("denied".into()), || None),
+            OpenFiles::Assumed("denied".into())
+        );
+        for (o, limit, failed) in [
+            (OpenFiles::NotHere, None, false),
+            (OpenFiles::Raised(4096), Some(4096), false),
+            (OpenFiles::Raised(u64::MAX), None, false),
+            (OpenFiles::Raised(FD_NO_LIMIT), None, false),
+            (
+                OpenFiles::Raised(FD_NO_LIMIT - 1),
+                Some(FD_NO_LIMIT - 1),
+                false,
+            ),
+            (OpenFiles::Kept(1024, "e".into()), Some(1024), true),
+            (OpenFiles::Kept(u64::MAX, "e".into()), None, true),
+            (OpenFiles::Assumed("e".into()), Some(FD_ASSUMED), true),
+        ] {
+            assert_eq!((o.limit(), o.failed()), (limit, failed), "{o:?}");
         }
     }
 
@@ -1497,18 +1680,9 @@ mod tests {
                 max_request_window: None,
             }
         );
-        for (setting, nofile, peers) in [
-            (None, None, 250),
-            (None, Some(1024), 224),
-            (Some(40), None, 40),
-            (Some(400), Some(256), 32),
-        ] {
-            let s = settings::Settings {
-                peer_limit: setting,
-                ..Default::default()
-            };
-            let o = session_options(&s, Path::new("c"), true, None, nofile);
-            assert_eq!(o.peer_limit, Some(peers), "{setting:?} {nofile:?}");
+        for peers in [5, 128, 250, 500] {
+            let o = session_options(&s, Path::new("c"), true, None, peers);
+            assert_eq!(o.peer_limit, Some(peers));
             let c = o.connect.expect("connect options");
             assert!(c.enable_tcp && c.proxy_url.is_none());
             assert_eq!(c.peer_opts, Some(peer_opts(&s)));
@@ -1518,29 +1692,51 @@ mod tests {
 
     #[test]
     fn the_files_line_says_the_limit_and_when_it_cut_the_peers() {
+        let line = |o: OpenFiles, setting, files| files_line(&o, setting, files);
         // Windows: no limit, no line.
-        assert_eq!(files_line(None, None, None), None);
+        assert_eq!(line(OpenFiles::NotHere, None, 0), None);
         assert_eq!(
-            files_line(Some(4096), None, None).unwrap(),
+            line(OpenFiles::Raised(4096), None, 0).unwrap(),
             "Files: this program may hold 4096 open at once"
         );
         assert_eq!(
-            files_line(Some(1024), None, None).unwrap(),
-            "Files: this program may hold 1024 open at once; peers per torrent limited to 224"
+            line(OpenFiles::Raised(u64::MAX), Some(500), 100_000).unwrap(),
+            "Files: no limit on open files"
+        );
+        assert_eq!(
+            line(OpenFiles::Raised(1024), None, 0).unwrap(),
+            "Files: this program may hold 1024 open at once; peers per torrent limited to 128"
         );
         // A setting under the budget is not cut.
         assert_eq!(
-            files_line(Some(1024), None, Some(100)).unwrap(),
+            line(OpenFiles::Raised(1024), Some(100), 0).unwrap(),
             "Files: this program may hold 1024 open at once"
         );
         assert_eq!(
-            files_line(Some(1024), None, Some(500)).unwrap(),
+            line(OpenFiles::Raised(1024), Some(500), 0).unwrap(),
             "Files: this program may hold 1024 open at once; peers per torrent limited to 224"
         );
-        let f = files_line(Some(FD_ASSUMED), Some("denied"), None).unwrap();
+        // At the floor because of the library: said, with numbers only.
         assert_eq!(
-            f,
-            "Files: could not raise the open-file limit (denied); assuming 256; peers per torrent limited to 32"
+            line(OpenFiles::Raised(1024), None, 900).unwrap(),
+            "Files: this program may hold 1024 open at once; peers per torrent limited to 32, since the library's torrents keep 900 files open"
+        );
+        // At the floor whatever the library holds: nothing about it.
+        assert_eq!(
+            line(OpenFiles::Raised(256), None, 900).unwrap(),
+            "Files: this program may hold 256 open at once; peers per torrent limited to 32"
+        );
+        assert_eq!(
+            line(OpenFiles::Kept(1024, "denied".into()), Some(100), 0).unwrap(),
+            "Files: could not raise the open-file limit (denied); it stays at 1024"
+        );
+        assert_eq!(
+            line(OpenFiles::Kept(u64::MAX, "denied".into()), None, 0).unwrap(),
+            "Files: could not raise the open-file limit (denied); there is no limit"
+        );
+        assert_eq!(
+            line(OpenFiles::Assumed("denied".into()), None, 0).unwrap(),
+            "Files: could not raise or read the open-file limit (denied); assuming 256; peers per torrent limited to 32"
         );
     }
 

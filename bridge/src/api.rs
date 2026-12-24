@@ -1055,6 +1055,14 @@ async fn bridge_info(State(app): S) -> Response {
     Json(info_json(&app)).into_response()
 }
 
+/// `/bridge`'s `running`: the settings in effect, and the peers per torrent librqbit was given
+/// (the setting held to the open files; `peerLimit` itself stays what was set).
+fn running_json(running: &crate::settings::Settings, peers: usize) -> Value {
+    let mut r = running.to_json();
+    r["peerLimitInEffect"] = json!(peers);
+    r
+}
+
 /// `/bridge`'s `traffic`: from librqbit's session snapshot (as JSON) and the peer counters.
 fn traffic_json(snap: &Value, peers: &crate::peers::PeersSample) -> Value {
     let mbps = |k: &str| (snap[k]["mbps"].as_f64().unwrap_or(0.0) * 1024.0 * 1024.0) as u64;
@@ -1112,7 +1120,7 @@ fn info_json(app: &App) -> Value {
         "renderers": app.renderers.lock().unwrap().len(),
         "tickets": app.tickets.lock().unwrap().len(),
         "settings": saved.as_ref().map(|s| s.to_json()),
-        "running": running.to_json(),
+        "running": running_json(&running, app.peers),
         "locked": app.locks.names(),
         "pending": pending,
         "live": crate::settings::LIVE,
@@ -2808,6 +2816,28 @@ async fn remotes_relay_list(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn running_says_the_peer_limit_in_effect_beside_the_setting() {
+        let s = crate::settings::Settings {
+            peer_limit: Some(500),
+            ..Default::default()
+        };
+        let r = running_json(&s, 224);
+        assert_eq!(
+            (r["peerLimit"].clone(), r["peerLimitInEffect"].clone()),
+            (json!(500), json!(224))
+        );
+        let r = running_json(&Default::default(), 128);
+        assert_eq!(
+            (r["peerLimit"].clone(), r["peerLimitInEffect"].clone()),
+            (Value::Null, json!(128))
+        );
+        // Every setting is still there as it was.
+        let mut r = running_json(&s, 224);
+        r.as_object_mut().unwrap().remove("peerLimitInEffect");
+        assert_eq!(r, s.to_json());
+    }
 
     #[test]
     fn the_traffic_says_the_connects_from_the_peer_counters() {
