@@ -1,6 +1,6 @@
 import * as engine from './engine.js'
 import * as lib from './library.js'
-import { parseMagnet, buildMagnet, decodeShare, decodeLink, makeShareUrl, libraryTrackers, KNOWN_TRACKERS } from './codec.js'
+import { parseMagnet, buildMagnet, decodeShare, decodeLink, makeShareUrl, libraryTrackers, shareTrackers, KNOWN_TRACKERS } from './codec.js'
 import { kindOf } from './infer.js'
 import { readTags, thumbnail, readRange, fileReader, ShortRead } from './tags.js'
 import { LIMITS, PeekLimit, meter, metered, imageType, needsPeek, wantsPeek, planTorrent, learnedFrom, createPeekQueue, holdReason, deferred, takesCover, sidecarCover, sidecarFills } from './peek.js'
@@ -4008,7 +4008,7 @@ async function openShare (hash, idx, time = 0) {
   const url = h('input', { class: 'url', readonly: true, onfocus: ev => ev.target.select() })
   const info = h('span', {})
   const refresh = async () => {
-    const link = await makeShareUrl({ hash, name: state.name ? e.n || '' : '', trackers: e.tr || [], file: idx, play: state.play, time: state.time ? time : 0 })
+    const link = await makeShareUrl({ hash, name: state.name ? e.n || '' : '', trackers: shareTrackers(e.tr), file: idx, play: state.play, time: state.time ? time : 0 })
     url.value = link; info.textContent = `${link.length} characters`
   }
   const opt = (label, hint, prop, disabled) => h('label', { class: 'opt' },
@@ -4020,7 +4020,7 @@ async function openShare (hash, idx, time = 0) {
     time > 0 && opt('Start at ' + fmtTime(time), '', 'time'),
     e.n && opt('Include the name', 'longer link; the name loads from peers anyway', 'name'),
     h('div', { class: 'foot' }, info, h('div', { class: 'ract' },
-      h('button', { class: 'btn sec sm', type: 'button', onclick: () => { navigator.clipboard.writeText(buildMagnet({ hash, name: e.n, trackers: e.tr })); toast('Magnet link copied') } }, 'Copy magnet'),
+      h('button', { class: 'btn sec sm', type: 'button', onclick: () => { navigator.clipboard.writeText(buildMagnet({ hash, name: e.n, trackers: shareTrackers(e.tr) })); toast('Magnet link copied') } }, 'Copy magnet'),
       h('button', { class: 'btn sm', type: 'button', onclick: async () => { await navigator.clipboard.writeText(url.value); toast('Link copied'); close() } }, 'Copy link'))))
   await refresh()
   url.focus(); url.select()

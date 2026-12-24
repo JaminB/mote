@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 import {
   b64uEncode, b64uDecode, deflate, inflate, toHex, fromHex, parseMagnet, buildMagnet,
   encodeShare, decodeShare, encodeLink, decodeLink, isLink, makeShareUrl, KNOWN_TRACKERS, DEFAULT_WS_TRACKERS,
-  libraryTrackers, LIBRARY_TRACKERS_MAX
+  libraryTrackers, LIBRARY_TRACKERS_MAX, shareTrackers
 } from '../js/codec.js'
 
 const HASH = '08ada5a7a6183aae1e09d831df6748d566095a10'
@@ -81,6 +81,21 @@ describe('libraryTrackers', () => {
     const big = many.slice()
     Object.defineProperty(big, LIBRARY_TRACKERS_MAX, { get () { throw new Error('read past the cap') } })
     expect(libraryTrackers([], big)).toEqual(many.slice(0, LIBRARY_TRACKERS_MAX))
+  })
+})
+
+describe('shareTrackers', () => {
+  it('keeps public trackers that say nothing private', () => {
+    const ok = ['udp://tracker.example.org:1337/announce', 'udp://tracker.example.org:1337', 'http://open.example.net/announce.php', 'https://t.example.org/']
+    expect(shareTrackers(ok)).toEqual(ok)
+  })
+  it('leaves out passkeys, credentials, private addresses and local names', () => {
+    expect(shareTrackers([
+      'https://user:pw@t.example.org/announce', 'https://t.example.org/SECRET/announce', 'https://t.example.org/announce?passkey=1',
+      'https://t.example.org/announce#x', 'udp://192.168.1.20:6969', 'udp://[fe80::1]:6969', 'udp://nas:6969', 'http://localhost/announce',
+      'http://x.localhost/announce', 'wss://tracker.webtorrent.dev', 'not a url', 7
+    ])).toEqual([])
+    expect(shareTrackers(undefined)).toEqual([])
   })
 })
 

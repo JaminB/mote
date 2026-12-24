@@ -1558,21 +1558,8 @@ fn share_torrents(app: &App) -> Vec<crate::share::ListTorrent> {
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
     entries
-        .into_iter()
-        .map(|(hx, e)| crate::share::ListTorrent {
-            info_hash: hx,
-            name: e.name,
-            magnet: e.magnet,
-            added: e.added,
-            files: e
-                .files
-                .iter()
-                .map(|f| crate::share::ListFile {
-                    path: f.path.clone(),
-                    length: f.length,
-                })
-                .collect(),
-        })
+        .iter()
+        .map(|(hx, e)| crate::share::ListTorrent::from_entry(hx, e))
         .collect()
 }
 

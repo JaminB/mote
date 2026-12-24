@@ -316,7 +316,7 @@ export function storageNote ({ bridge = false, cache = null } = {}) {
  * the library holds and the bridge's stored magnet lacks, as one magnet for POST /t?trackers=1
  * (which adds them after the stored ones and loads nothing). At most once a torrent per visit
  * (`done`, the hashes already sent), at most `max` at a time. items: library entries { h, n, tr };
- * torrents: /state torrents { infoHash, magnet }. -> [{ hash, magnet }]
+ * torrents: /state torrents { infoHash, original, magnet }. -> [{ hash, magnet }]
  */
 export const RESTORE_MAX = 8
 // POST /t?trackers=1 is there from this bridge version on.
@@ -327,7 +327,9 @@ export function trackersToRestore (items, torrents, done, max = RESTORE_MAX) {
   const norm = t => String(t).replace(/\/+$/, '')
   const stored = new Map()
   for (const t of torrents || []) {
-    if (t && typeof t.infoHash === 'string' && typeof t.magnet === 'string') stored.set(t.infoHash, t.magnet)
+    // `original` (0.7.3) holds every stored tracker; `magnet` only the shareable ones
+    const m = typeof t?.original === 'string' ? t.original : t?.magnet
+    if (t && typeof t.infoHash === 'string' && typeof m === 'string') stored.set(t.infoHash, m)
   }
   for (const e of items || []) {
     if (out.length >= max) break

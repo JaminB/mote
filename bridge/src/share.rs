@@ -334,6 +334,27 @@ pub struct ListTorrent {
     pub files: Vec<ListFile>,
 }
 
+impl ListTorrent {
+    /// A torrent of the index as others see it: its magnet with the shareable trackers only
+    /// (`TorrentEntry::public_magnet`), never the original list, and no local detail.
+    pub fn from_entry(info_hash: &str, e: &crate::cache::TorrentEntry) -> Self {
+        ListTorrent {
+            info_hash: info_hash.to_string(),
+            name: e.name.clone(),
+            magnet: e.public_magnet(info_hash),
+            added: e.added,
+            files: e
+                .files
+                .iter()
+                .map(|f| ListFile {
+                    path: f.path.clone(),
+                    length: f.length,
+                })
+                .collect(),
+        }
+    }
+}
+
 /// Characters that draw nothing or turn the text around: with them one name can look like another.
 fn hidden_char(c: char) -> bool {
     matches!(c,
@@ -779,6 +800,23 @@ pub(crate) mod tests {
                 })
                 .collect(),
         }
+    }
+
+    #[test]
+    fn a_guest_or_a_paired_bridge_never_sees_a_private_tracker() {
+        // GET /guest/{key}/list and GET /pair/{pid}/list both answer `listing` over
+        // `ListTorrent::from_entry` (api.rs `share_torrents`).
+        use crate::cache::leak;
+        let e = leak::entry();
+        let v = listing(
+            "DESK-PC",
+            vec![ListTorrent::from_entry(leak::HASH, &e)],
+            LIST_MAX_BYTES,
+        );
+        let text = v.to_string();
+        leak::assert_public(&text);
+        assert_eq!(v["torrents"][0]["magnet"], e.public_magnet(leak::HASH));
+        assert!(v["torrents"][0].get("original").is_none());
     }
 
     #[test]

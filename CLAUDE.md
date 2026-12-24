@@ -832,7 +832,10 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   (`libraryTrackers`, 32). The page gives back, once a torrent per visit, trackers its library holds that a 0.7.3
   bridge's stored magnet lacks (`trackersToRestore`, `POST /t?trackers=1`, which loads nothing); a bridge before 0.7.3
   dropped them for good. Unit-tested only: the login start with no network, the later passes, the reload and the page
-  giving trackers back were never run against a real bridge. Torrents from a plugin carry no trackers of their own
+  giving trackers back were never run against a real bridge. The stored list is the owner's: every answer's `magnet`,
+  the guest and pair lists, the page's share link and its share dialog's copy carry only shareable trackers
+  (`tracker_shareable`, `ListTorrent::from_entry`, `shareTrackers`: no credentials, query, fragment or passkey path, no
+  private or local address or name); `original` goes only to the owner's page. Torrents from a plugin carry no trackers of their own
   (`reduceMagnet` keeps only `KNOWN_TRACKERS` entries, spelt exactly), so through the bridge they find peers by the
   DHT alone. Not binding: librqbit 9.1 resolves tracker names
   itself on every announce with no hook to pin them, so DNS rebinding after the check still reaches a local

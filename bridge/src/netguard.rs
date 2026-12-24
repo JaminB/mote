@@ -359,6 +359,29 @@ pub fn tracker_addrs_ok(
     addrs.is_some_and(|a| !a.is_empty() && a.iter().all(|x| ip_public(x.ip()) && !is_self(x)))
 }
 
+/// May this tracker leave the owner (a guest's list, a nearby bridge's, `magnet` in any answer)?
+/// Only if it passes the rules of form (`tracker_target`: http, https or udp, no credentials, a
+/// port, no private or local literal, no local name) and its URL carries nothing private: no
+/// query, no fragment, and a path of nothing, `/`, `/announce` or `/announce.php` (a private
+/// tracker puts its passkey in the path or the query). The stored original keeps the rest for
+/// the owner only.
+pub fn tracker_shareable(raw: &str) -> bool {
+    tracker_target(raw).is_ok()
+        && Url::parse(raw.trim()).is_ok_and(|u| {
+            u.query().is_none()
+                && u.fragment().is_none()
+                && matches!(u.path(), "" | "/" | "/announce" | "/announce.php")
+        })
+}
+
+/// The shareable trackers of a list, in order (`tracker_shareable`).
+pub fn shareable_trackers(list: &[String]) -> Vec<String> {
+    list.iter()
+        .filter(|t| tracker_shareable(t))
+        .cloned()
+        .collect()
+}
+
 /// Longest tracker URL stored; a longer one is not kept (no tracker needs it).
 pub const TRACKER_URL_MAX: usize = 512;
 
@@ -1191,6 +1214,37 @@ mod tests {
         )];
         let d = decide_trackers(&long, &resolved, &|_| false);
         assert!(d.keep.is_empty() && d.over == 1);
+    }
+
+    #[test]
+    fn only_trackers_that_say_nothing_private_may_leave_the_owner() {
+        for t in [
+            "udp://tracker.example.org:1337/announce",
+            "udp://tracker.example.org:1337",
+            "http://tracker.example.org/announce.php",
+            "https://tracker.example.org/",
+            "udp://93.184.216.34:6969/announce",
+        ] {
+            assert!(tracker_shareable(t), "{t}");
+        }
+        for t in [
+            "https://user:pw@tracker.example.org/announce",
+            "https://tracker.example.org/0123abcd/announce",
+            "https://tracker.example.org/announce?passkey=1",
+            "https://tracker.example.org/announce#x",
+            "udp://192.168.1.20:6969",
+            "udp://nas:6969",
+            "http://localhost/announce",
+            "wss://tracker.example.org",
+            "not a url",
+        ] {
+            assert!(!tracker_shareable(t), "{t}");
+        }
+        let list: Vec<String> = ["udp://nas:6969", "udp://tracker.example.org:1337"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(shareable_trackers(&list), list[1..]);
     }
 
     #[test]

@@ -87,8 +87,10 @@ its metadata had just arrived. Without `bg` a resolve is
 never deferred; only stop all cancels it (`409` `stopped`). Stored metadata and `.torrent` bytes or URLs
 are never refused.
 
-Returns the metadata (same shape as before, plus `magnet`). If the bridge already knows the
-torrent (in the index), no peers are needed for metadata, even after eviction.
+Returns the metadata (same shape as before, plus `magnet` and, from 0.7.3, `original`). If the
+bridge already knows the torrent (in the index), no peers are needed for metadata, even after
+eviction. `magnet` carries only the shareable trackers (see **Shareable** below); `original` and
+`announce` carry every stored tracker as given, for the owner's page only.
 
 ```json
 {
@@ -119,8 +121,8 @@ concurrently, all within 3 s per add, so adding a torrent is never held up longe
 
 The check decides only what librqbit is handed in the current run (fail closed: for a magnet not
 even while it fetches metadata). It never changes what is stored (0.7.3): every tracker as given,
-up to 32 per torrent and 512 bytes each, is kept in the index and in the `announce`/`magnet` the
-bridge returns, whether it was refused (its form, a private or own address) or its name did not
+up to 32 per torrent and 512 bytes each, is kept in the index and in the `announce`/`original` the
+bridge returns to the owner's page, whether it was refused (its form, a private or own address) or its name did not
 answer in time (at a start at login the network or a VPN may not be up yet). Before 0.7.3 a
 refused tracker, and one whose name did not resolve within the deadline, was dropped from the
 index for good. The bridge prints one line with the counts; the page gets no error.
@@ -132,6 +134,14 @@ for the rest of the run unless a later check finds a private address.
 Stored trackers are never replaced by a shorter list: an add of a torrent the bridge already
 knows (a magnet with fewer trackers, an info-hash only, a `.torrent`) adds its new trackers after
 the stored ones, without duplicates, up to the 32.
+
+**Shareable** (0.7.3). What leaves the owner (a guest's or a nearby bridge's list, and the
+`magnet` field of every answer) carries only trackers that pass the rules of form above and say
+nothing private: no query, no fragment, and a path of nothing, `/`, `/announce` or `/announce.php`
+(`netguard::tracker_shareable`). A private tracker's passkey (in the path or the query), credentials,
+private or local addresses and local names stay in `original`, which only the owner's page gets
+(`POST /t`, `GET /state` and the routes that answer a torrent as `/state` does). A name that
+resolves to a private address is not known without a lookup, so it can be shared; it is never used.
 
 `?trackers=1` (0.7.3): the body is a magnet of a torrent the index already holds (`404` otherwise,
 `400` for anything but a magnet). Its trackers are checked and added after the stored ones as above;
@@ -183,6 +193,7 @@ a restart (of the page or of the bridge).
       "infoHash": "08ada5a7a6183aae1e09d831df6748d566095a10",
       "name": "Sintel",
       "magnet": "magnet:?xt=urn:btih:08ada5a7…&dn=Sintel&tr=…",
+      "original": "magnet:?xt=urn:btih:08ada5a7…&dn=Sintel&tr=…",
       "lastUsed": 1797616425,
       "added": 1797616100,
       "cached": true,
@@ -1125,8 +1136,9 @@ The torrents this bridge knows: every torrent in its index, newest first. Metada
 - `name`: the computer's name (`COMPUTERNAME` / `HOSTNAME`, else the system's host name on macOS and
   Linux; `localhost` counts as none), at most 32 characters, without control, zero-width and
   text-direction characters.
-- `magnet`: the magnet link as this bridge stores it, trackers included (a passkey in a private
-  tracker's URL goes with it).
+- `magnet`: the magnet link with the shareable trackers only (0.7.3; see **Shareable** under
+  `POST /t`). The trackers as stored (`original`) never leave the owner: a private tracker's passkey,
+  credentials or an address on the owner's network are not in this list.
 - `etag`: 16 hex characters of the SHA-256 of the list and its `truncated` flag. With `?etag=` equal to it the answer is
   `{"v": 1, "same": true, "etag": "…"}`.
 - The list is capped at 16 MiB; past that the oldest torrents are left out and `truncated` is `true`.

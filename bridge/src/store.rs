@@ -630,7 +630,7 @@ async fn register(
                 cached: false,
             });
         e.trackers = crate::trackers::merge(&e.trackers, &trackers);
-        e.magnet = build_magnet(&h, &e.name, &e.trackers);
+        e.magnet = e.public_magnet(&h);
         e.last_used = t;
     }
     app.store.mark_dirty();
@@ -735,7 +735,8 @@ pub async fn add(app: &App, body: &[u8], background: bool) -> Result<Value, Fail
     Ok(added_json(&h, &e))
 }
 
-/// What `POST /t` answers about a torrent in the index.
+/// What `POST /t` answers about a torrent in the index (to the owner's page): `magnet` with the
+/// shareable trackers only, `original` and `announce` with every tracker as given.
 fn added_json(h: &str, e: &TorrentEntry) -> Value {
     let length: u64 = e.files.iter().map(|f| f.length).sum();
     let files: Vec<Value> = e
@@ -743,7 +744,8 @@ fn added_json(h: &str, e: &TorrentEntry) -> Value {
         .iter()
         .map(|f| json!({ "path": f.path, "length": f.length }))
         .collect();
-    json!({ "infoHash": h, "name": e.name, "length": length, "announce": e.trackers, "files": files, "magnet": e.magnet })
+    json!({ "infoHash": h, "name": e.name, "length": length, "announce": e.trackers, "files": files,
+            "magnet": e.public_magnet(h), "original": e.original_magnet(h) })
 }
 
 /// POST /t?trackers=1: a magnet's trackers added to a torrent the index already holds, after the
@@ -772,7 +774,7 @@ pub async fn add_trackers(app: &App, body: &[u8]) -> Result<Value, Fail> {
             .get_mut(&h)
             .ok_or_else(|| Fail::NotFound("unknown torrent".into()))?;
         e.trackers = crate::trackers::merge(&e.trackers, &checked.keep);
-        e.magnet = build_magnet(&h, &e.name, &e.trackers);
+        e.magnet = e.public_magnet(&h);
         e.clone()
     };
     app.store.mark_dirty();
@@ -1321,7 +1323,8 @@ fn torrent_json(app: &App, hx: &str) -> Option<Value> {
     Some(json!({
         "infoHash": hx,
         "name": e.name,
-        "magnet": e.magnet,
+        "magnet": e.public_magnet(hx),
+        "original": e.original_magnet(hx),
         "lastUsed": e.last_used,
         "added": e.added,
         "cached": e.cached,
@@ -2035,6 +2038,19 @@ mod tests {
             added: 0,
             cached: false,
         }
+    }
+
+    #[test]
+    fn the_owners_answers_keep_the_original_apart_from_the_magnet() {
+        // POST /t and POST /t?trackers=1 answer `added_json`; GET /state (and the mode routes,
+        // which answer a torrent as in /state) build `magnet` and `original` the same way.
+        use crate::cache::leak;
+        let e = leak::entry();
+        let v = added_json(leak::HASH, &e);
+        leak::assert_public(v["magnet"].as_str().unwrap());
+        assert_eq!(v["magnet"], e.public_magnet(leak::HASH));
+        assert_eq!(v["original"], e.original_magnet(leak::HASH));
+        assert_eq!(v["announce"].as_array().unwrap().len(), e.trackers.len());
     }
 
     #[test]

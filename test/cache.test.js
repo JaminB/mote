@@ -332,6 +332,12 @@ describe('trackersToRestore', () => {
   it('a torrent the bridge holds with an unreadable magnet gets all of them', () => {
     expect(trackersToRestore([{ h: H2, tr: [A] }], [{ infoHash: H2, magnet: 'junk' }], new Set())).toEqual([{ hash: H2, magnet: mag(H2, [A]) }])
   })
+  it('compares with the original the bridge stored, not the shareable magnet', () => {
+    const P = 'https://t.example.org/SECRET/announce'
+    const torrents = [{ infoHash: H1, magnet: mag(H1), original: mag(H1, [P]) }]
+    expect(trackersToRestore([{ h: H1, tr: [P] }], torrents, new Set())).toEqual([])
+    expect(trackersToRestore([{ h: H1, tr: [P, A] }], torrents, new Set())).toEqual([{ hash: H1, magnet: mag(H1, [A]) }])
+  })
   it('stops at RESTORE_MAX a call', () => {
     const hs = Array.from({ length: RESTORE_MAX + 3 }, (_, i) => i.toString(16).padStart(40, '0'))
     const out = trackersToRestore(hs.map(h => ({ h, tr: [A] })), hs.map(h => ({ infoHash: h, magnet: mag(h) })), new Set())

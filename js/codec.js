@@ -125,6 +125,25 @@ export function libraryTrackers (prev, announce) {
   return [...out]
 }
 
+// The trackers that may go into a link for someone else (the share dialog): http, https or udp, a
+// dotted name (no IP literal, no localhost), no credentials, query or fragment, and a path of
+// nothing, /announce or /announce.php. A private tracker's passkey sits in its path or query, and
+// an address on the owner's network says where they are; both stay in the owner's library only.
+export function shareTrackers (list) {
+  const out = []
+  for (const t of Array.isArray(list) ? list : []) {
+    let u
+    try { u = new URL(String(t)) } catch { continue }
+    if (!['http:', 'https:', 'udp:'].includes(u.protocol)) continue
+    if (u.username || u.password || u.search || u.hash) continue
+    if (!['', '/', '/announce', '/announce.php'].includes(u.pathname)) continue
+    const host = u.hostname.toLowerCase()
+    if (!host.includes('.') || host.startsWith('[') || /^[\d.]+$/.test(host) || host === 'localhost' || host.endsWith('.localhost')) continue
+    out.push(t)
+  }
+  return out
+}
+
 // ---------- varint ----------
 function pushVarint (arr, n) {
   while (n >= 0x80) { arr.push((n & 0x7f) | 0x80); n = Math.floor(n / 128) }

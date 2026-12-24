@@ -63,8 +63,10 @@ fn is_false(b: &bool) -> bool {
 #[serde(rename_all = "camelCase")]
 pub struct TorrentEntry {
     pub name: String,
-    /// Always kept, so anything can be shared again after its data is gone.
+    /// Always kept, so anything can be shared again after its data is gone. Only the shareable
+    /// trackers (`public_magnet`); answers build it afresh rather than read this field.
     pub magnet: String,
+    /// The trackers as given (`original_magnet`): for the owner only, never in a list others read.
     #[serde(default)]
     pub trackers: Vec<String>,
     pub files: Vec<FileEntry>,
@@ -299,6 +301,22 @@ fn pct(s: &str) -> String {
         .collect()
 }
 
+impl TorrentEntry {
+    /// The magnet anyone may see: the shareable trackers only (`netguard::tracker_shareable`).
+    pub fn public_magnet(&self, hash: &str) -> String {
+        build_magnet(
+            hash,
+            &self.name,
+            &crate::netguard::shareable_trackers(&self.trackers),
+        )
+    }
+
+    /// The magnet with every tracker as given: for the owner's own page only.
+    pub fn original_magnet(&self, hash: &str) -> String {
+        build_magnet(hash, &self.name, &self.trackers)
+    }
+}
+
 /// `magnet:?xt=urn:btih:<hash>&dn=<name>&tr=<tracker>…`
 pub fn build_magnet(hash: &str, name: &str, trackers: &[String]) -> String {
     let mut m = format!("magnet:?xt=urn:btih:{hash}");
@@ -345,6 +363,16 @@ pub fn torrent_bytes(info: &[u8], trackers: &[String]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_public_magnet_holds_only_shareable_trackers_and_the_original_all() {
+        let e = leak::entry();
+        leak::assert_public(&e.public_magnet(leak::HASH));
+        let all = e.original_magnet(leak::HASH);
+        for t in leak::PRIVATE.iter().chain(leak::PUBLIC.iter()) {
+            assert!(all.contains(&pct(t)), "{t}");
+        }
+    }
 
     fn entry() -> TorrentEntry {
         TorrentEntry {
@@ -709,5 +737,59 @@ mod tests {
         assert_eq!(Mode::parse("Keep"), None);
         assert!(is_hex_hash("08ada5a7a6183aae1e09d831df6748d566095a10"));
         assert!(!is_hex_hash("08ADA5A7A6183AAE1E09D831DF6748D566095A10"));
+    }
+}
+
+/// A torrent whose trackers hold every kind that must never leave the owner, for the tests of
+/// every route that answers with an index entry.
+#[cfg(test)]
+pub(crate) mod leak {
+    use super::*;
+    pub const PUBLIC: [&str; 3] = [
+        "udp://tracker.example.org:1337/announce",
+        "http://open.example.net/announce.php",
+        "udp://93.184.216.34:6969",
+    ];
+    /// Each carries the marker `SECRET` or a private address: none may be seen by others.
+    pub const PRIVATE: [&str; 7] = [
+        "https://user:SECRET@tracker.example.org/announce",
+        "https://tracker.example.org/SECRET/announce",
+        "https://tracker.example.org/announce?passkey=SECRET",
+        "udp://192.168.1.20:6969",
+        "http://10.0.0.5/announce",
+        "udp://nas:6969",
+        "http://localhost:8080/announce",
+    ];
+    pub const HASH: &str = "08ada5a7a6183aae1e09d831df6748d566095a10";
+    pub fn entry() -> TorrentEntry {
+        TorrentEntry {
+            name: "Public Domain Film".into(),
+            magnet: String::new(),
+            trackers: PRIVATE
+                .iter()
+                .zip(PUBLIC.iter().chain(PUBLIC.iter()).chain(PUBLIC.iter()))
+                .flat_map(|(a, b)| [a.to_string(), b.to_string()])
+                .collect(),
+            files: vec![FileEntry {
+                path: "f.mkv".into(),
+                length: 1,
+                mode: Mode::Stream,
+                kept: None,
+                held: false,
+            }],
+            last_used: 0,
+            added: 1,
+            cached: false,
+        }
+    }
+    /// Nothing private in `text`, and every public tracker there.
+    pub fn assert_public(text: &str) {
+        assert!(!text.contains("SECRET"), "{text}");
+        for p in ["192.168.1.20", "10.0.0.5", "nas%3A", "localhost"] {
+            assert!(!text.contains(p), "{p} in {text}");
+        }
+        for t in PUBLIC {
+            assert!(text.contains(&pct(t)), "{t} missing from {text}");
+        }
     }
 }
