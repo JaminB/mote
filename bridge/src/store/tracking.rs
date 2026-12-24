@@ -482,6 +482,109 @@ mod tests {
         assert!(!reload_at_start(Reload::Keep, false));
     }
 
+    /// Where a tracker reload is decided (B1-B5), whose rule it asks, and the answer.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum At {
+        /// `reconcile`
+        Start,
+        /// `apply_as` and the stream path, just before a paused handle starts
+        BeforeStart,
+        /// `refresh_trackers` (and `pause`'s wake)
+        Upkeep,
+    }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Act {
+        Leave,
+        Reload,
+        /// not now: a later upkeep pass (woken by `pause`)
+        Later,
+    }
+
+    /// The whole tracker reload policy, one row per (where, run state, need, other readers): 90
+    /// rows. Each `(at, run)` line gives the answer for `Keep`, `Refused`, `Gain`, each without and
+    /// with another reader.
+    fn policy_rows() -> Vec<(At, Run, crate::trackers::Reload, bool, Act)> {
+        use crate::trackers::Reload::*;
+        use Act::*;
+        use At::*;
+        let ct = Run::Checking { will_run: true };
+        let cf = Run::Checking { will_run: false };
+        let p = Run::Paused;
+        let l = Run::Live;
+        let e = Run::Errored;
+        let lines: [(At, Run, [Act; 6]); 15] = [
+            //                Keep           Refused          Gain
+            (Start, ct, [Leave, Leave, Reload, Reload, Leave, Leave]),
+            (Start, cf, [Leave, Leave, Leave, Leave, Leave, Leave]),
+            (Start, p, [Leave, Leave, Leave, Leave, Leave, Leave]),
+            (Start, l, [Leave, Leave, Reload, Reload, Leave, Leave]),
+            (Start, e, [Leave, Leave, Leave, Leave, Leave, Leave]),
+            (BeforeStart, ct, [Leave, Leave, Leave, Leave, Leave, Leave]),
+            (BeforeStart, cf, [Leave, Leave, Reload, Leave, Leave, Leave]),
+            (BeforeStart, p, [Leave, Leave, Reload, Leave, Leave, Leave]),
+            (BeforeStart, l, [Leave, Leave, Leave, Leave, Leave, Leave]),
+            (BeforeStart, e, [Leave, Leave, Leave, Leave, Leave, Leave]),
+            (Upkeep, ct, [Leave, Leave, Later, Later, Later, Later]),
+            (Upkeep, cf, [Leave, Leave, Later, Later, Later, Later]),
+            (Upkeep, p, [Leave, Leave, Reload, Later, Reload, Later]),
+            (Upkeep, l, [Leave, Leave, Later, Later, Later, Later]),
+            (Upkeep, e, [Leave, Leave, Later, Later, Later, Later]),
+        ];
+        let mut rows = Vec::new();
+        for (at, run, acts) in lines {
+            for (k, need) in [Keep, Refused, Gain].into_iter().enumerate() {
+                for (j, readers) in [false, true].into_iter().enumerate() {
+                    rows.push((at, run, need, readers, acts[k * 2 + j]));
+                }
+            }
+        }
+        rows
+    }
+
+    /// The policy table against the code as it stood before `action` (commit 1 of PR 6b): `Start`
+    /// is `reload_at_start`, `Upkeep` is `pick_reloads` (and `pause` wakes upkeep for anything but
+    /// `Keep`), `BeforeStart` is the rule the stream path and `reload_refused` write out (tied to
+    /// the code by `tracker_policy_as_before_is_the_code`): a refused tracker, the paused flag set
+    /// (`Paused`, or `Checking` that will not run; an errored handle never gets that far) and no
+    /// other reader.
+    #[test]
+    fn tracker_policy_as_before() {
+        use crate::trackers::Reload;
+        let rows = policy_rows();
+        assert_eq!(rows.len(), 90);
+        for (at, run, need, readers, want) in rows {
+            let row = format!("{at:?} {run:?} {need:?} readers={readers}");
+            let got = match at {
+                At::Start => {
+                    if reload_at_start(need, !run.runs()) {
+                        Act::Reload
+                    } else {
+                        Act::Leave
+                    }
+                }
+                At::BeforeStart => {
+                    let flagged = matches!(run, Run::Paused | Run::Checking { will_run: false });
+                    if need == Reload::Refused && flagged && !readers {
+                        Act::Reload
+                    } else {
+                        Act::Leave
+                    }
+                }
+                At::Upkeep => {
+                    let idle = run == Run::Paused && !readers;
+                    if !pick_reloads(&[(0, need, idle)], usize::MAX).is_empty() {
+                        Act::Reload
+                    } else if need != Reload::Keep {
+                        Act::Later
+                    } else {
+                        Act::Leave
+                    }
+                }
+            };
+            assert_eq!(got, want, "{row}");
+        }
+    }
+
     #[test]
     fn an_upkeep_pass_loads_again_a_few_idle_handles_refusals_first() {
         use crate::trackers::Reload::*;

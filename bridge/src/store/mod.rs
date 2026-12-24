@@ -1926,6 +1926,24 @@ mod tests {
         assert_eq!(apply.matches("reload_refused(").count(), 1);
     }
 
+    /// `tracker_policy_as_before`'s `BeforeStart` rows are the code's rule: the stream path asks
+    /// `reload_refused` only with the paused flag set, and `reload_refused` reloads only for a
+    /// refused tracker with no other reader.
+    #[test]
+    fn tracker_policy_as_before_is_the_code() {
+        let api = sources()
+            .into_iter()
+            .find(|(n, ..)| n == "api.rs")
+            .unwrap()
+            .2;
+        let stream = body_of(&api, "asyncfnstream_handle(");
+        assert!(stream.contains("ifh.is_paused(){store::reload_refused("));
+        let code = store_code();
+        let reload = body_of(&code, "pubasyncfnreload_refused(");
+        assert!(reload
+            .contains("==crate::trackers::Reload::Refused)&&!app.store.readers_besides(id,own)"));
+    }
+
     /// S4: what this run holds about a torrent goes with it. Before 0.8.0 the bytes fetched
     /// earlier stayed (a torrent forgotten and added again showed its old `fromPeers`), and the
     /// branches for a torrent not in the index and `--no-cache` left some of the rest.
