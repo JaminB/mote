@@ -748,7 +748,8 @@ pub async fn add(app: &Arc<App>, body: &[u8], background: bool) -> Result<Value,
     let stop = app.stop_resolves.notified();
     tokio::pin!(stop);
     let mut resolved = false;
-    let (info, trackers, peers) = match text {
+    // (info dict, trackers to store, peers, the info dict parsed when an arm needed it)
+    let (info, trackers, peers, parsed) = match text {
         Some(t) if t.starts_with("magnet:") => {
             let m = librqbit::Magnet::parse(t).map_err(|e| Fail::BadRequest(format!("{e:#}")))?;
             let id = m
@@ -766,7 +767,7 @@ pub async fn add(app: &Arc<App>, body: &[u8], background: bool) -> Result<Value,
                 .and_then(|_| std::fs::read(app.store.info_path(&h)).ok())
                 .filter(|info| info_usable(info, id).is_some());
             if let Some(info) = stored {
-                (info, trackers, vec![])
+                (info, trackers, vec![], None)
             } else {
                 // A background resolve (the page's peek queue) waits while a stream plays or
                 // everything is stopped; one the user asked for never does.
@@ -781,8 +782,14 @@ pub async fn add(app: &Arc<App>, body: &[u8], background: bool) -> Result<Value,
                 // (its info dict is not here yet), so it gets none.
                 let mut given = checked.usable.clone();
                 if trackers.is_empty() {
-                    ask_trackers(app, &crate::trackers::fallback_list()).await;
-                    given = app.store.seen.lock().unwrap().session(&[], false).0;
+                    ask_trackers(app, &crate::trackers::public_list()).await;
+                    given = app
+                        .store
+                        .seen
+                        .lock()
+                        .unwrap()
+                        .session(&[], false, &crate::trackers::public_list())
+                        .0;
                 }
                 let safe = build_magnet(&h, &name, &given);
                 let id = app.store.next_resolve.fetch_add(1, Ordering::Relaxed);
@@ -815,7 +822,7 @@ pub async fn add(app: &Arc<App>, body: &[u8], background: bool) -> Result<Value,
                 };
                 resolved = true;
                 let (info, _) = split_torrent(&lr.torrent_bytes).map_err(Fail::Upstream)?;
-                (info, trackers, lr.seen_peers)
+                (info, trackers, lr.seen_peers, None)
             }
         }
         Some(t) if t.starts_with("http://") || t.starts_with("https://") => {
@@ -823,19 +830,41 @@ pub async fn add(app: &Arc<App>, body: &[u8], background: bool) -> Result<Value,
             // librqbit's own client, then handled like uploaded bytes.
             let bytes = download_torrent(t).await?;
             let (info, tr) = split_torrent(&bytes).map_err(Fail::BadRequest)?;
-            let h = parse_info(&info).map(|m| hex(m.hash)).unwrap_or_default();
-            (info, checked_trackers(app, &h, &tr).await.keep, vec![])
+            let m = parse_info(&info);
+            let h = m.as_ref().map(|m| hex(m.hash)).unwrap_or_default();
+            (
+                info,
+                checked_trackers(app, &h, &tr).await.keep,
+                vec![],
+                Some(m),
+            )
         }
         _ => {
             let (info, tr) = split_torrent(body).map_err(Fail::BadRequest)?;
-            let h = parse_info(&info).map(|m| hex(m.hash)).unwrap_or_default();
-            (info, checked_trackers(app, &h, &tr).await.keep, vec![])
+            let m = parse_info(&info);
+            let h = m.as_ref().map(|m| hex(m.hash)).unwrap_or_default();
+            (
+                info,
+                checked_trackers(app, &h, &tr).await.keep,
+                vec![],
+                Some(m),
+            )
         }
     };
-    // None of its own usable: the fallback is checked now, before `ops`, so the load below can
-    // give it at once (it resolves nothing itself).
-    if app.store.seen.lock().unwrap().usable(&trackers).is_empty() {
-        ask_trackers(app, &crate::trackers::fallback_list()).await;
+    // A load may need the public list (`Seen::needs_public`: not private, and none of its own
+    // usable, the ones already stored included): checked now, before `ops`, so the load below can
+    // give it at once (it resolves nothing itself). An info dict that does not parse counts as
+    // private (`register` refuses it anyway).
+    let meta = parsed.unwrap_or_else(|| parse_info(&info)).ok();
+    let stored = meta
+        .as_ref()
+        .and_then(|m| app.store.entry(&hex(m.hash)))
+        .map(|e| e.trackers)
+        .unwrap_or_default();
+    let private = meta.as_ref().is_none_or(|m| m.private);
+    let ask = add_asks_public(&app.store.seen.lock().unwrap(), &stored, &trackers, private);
+    if ask {
+        ask_trackers(app, &crate::trackers::public_list()).await;
     }
     // Up to here (the resolve, the tracker checks, the wait for `ops`) a client that leaves ends
     // this request, and nothing is registered.
@@ -859,6 +888,18 @@ pub async fn add(app: &Arc<App>, body: &[u8], background: bool) -> Result<Value,
         Ok(added_json(&h, &e))
     })
     .await
+}
+
+/// Does an add check the public list before its load? As a load plans (`Seen::needs_public`): not
+/// for a private torrent, nor when a tracker of its own is usable, the ones stored before this add
+/// (`stored`) included.
+fn add_asks_public(
+    seen: &crate::trackers::Seen,
+    stored: &[String],
+    given: &[String],
+    private: bool,
+) -> bool {
+    seen.needs_public(&crate::trackers::merge(stored, given), private)
 }
 
 /// What `POST /t` answers about a torrent in the index (to the owner's page): `magnet` with the
@@ -1492,7 +1533,8 @@ pub async fn reconcile(app: &App) -> Recheck {
             // lacks a usable tracker, by `tracker_upkeep` (a few at a time) or when next paused.
             // A tracker that was only silent in the start-up pass is no reason at all.
             let r = reload_of(app, &h, &e.trackers);
-            if reload_at_start(r, !run_of(&h).runs()) {
+            let act = crate::trackers::action(r, run_of(&h), false, crate::trackers::At::Start);
+            if act == crate::trackers::Act::Reload {
                 logln!("Trackers: {hx} runs with a tracker refused in this run; loading it again");
                 let out = take_out(&app.session, &app.store, id, Resume::Keep).await;
                 taken.insert(hx, out);
@@ -1924,6 +1966,101 @@ mod tests {
             "apply goes on only by start_after_reload"
         );
         assert_eq!(apply.matches("reload_refused(").count(), 1);
+    }
+
+    /// Before 0.8.0 an add checked the public list whenever this request brought no usable
+    /// tracker (`seen.usable(&trackers).is_empty()`): also for a private `.torrent`, and for a
+    /// bare-hash add of a torrent whose stored trackers work. It follows a load's rule now.
+    #[test]
+    fn a_private_add_asks_no_public_tracker() {
+        let u = "udp://tracker.example.org:1337/announce".to_string();
+        let silent = "udp://silent.example.org:6969/announce".to_string();
+        let seen = crate::trackers::Seen::knowing(&[&u]);
+        let none: Vec<String> = vec![];
+        // (stored, this add's trackers, private, asks)
+        let rows = [
+            (&none, &none, false, true),
+            (&none, &vec![u.clone()], false, false),
+            (&none, &vec![silent.clone()], false, true),
+            (&vec![silent.clone()], &none, false, true),
+            (&vec![u.clone()], &none, false, false), // asked before
+            (&none, &none, true, false),             // asked before
+            (&vec![u.clone()], &none, true, false),  // asked before
+            (&none, &vec![silent.clone()], true, false), // asked before
+        ];
+        for (stored, given, private, asks) in rows {
+            let row = format!("{stored:?} {given:?} private={private}");
+            assert_eq!(
+                add_asks_public(&seen, stored, given, private),
+                asks,
+                "{row}"
+            );
+        }
+    }
+
+    /// One learn path: what a check decided is remembered only in `trackers.rs` (`record_all`,
+    /// with the time taken before the check), never by the bridge's other files.
+    #[test]
+    fn a_check_is_remembered_only_by_trackers() {
+        for (file, _, code) in sources() {
+            if file == "trackers.rs" {
+                let record = body_of(&code, "fnrecord(&mutself,");
+                assert!(record.starts_with("fnrecord("));
+                for vis in ["pubfnrecord(", "pub(crate)fnrecord(", "pub(super)fnrecord("] {
+                    assert!(!code.contains(vis), "{vis}");
+                }
+                continue;
+            }
+            assert!(!code.contains("Seen::record"), "{file}");
+            assert!(!code.contains("seen.lock().unwrap().record("), "{file}");
+            assert!(!code.contains(".unwrap().record(list"), "{file}");
+        }
+    }
+
+    /// The tracker reload policy is `trackers::action` (its table test), and every site asks it:
+    /// none writes out a rule of its own. The stream path no longer reads the paused flag itself
+    /// (`At::BeforeStart` covers the states it did).
+    #[test]
+    fn every_tracker_reload_asks_the_policy() {
+        let code = store_code();
+        // each site asks with its own `At`, and no other
+        for (sig, at) in [
+            ("pubasyncfnreload_refused(", "At::BeforeStart"),
+            ("asyncfnrefresh_trackers(", "At::Upkeep"),
+            ("pubasyncfnreconcile(", "At::Start"),
+            ("pub(super)asyncfnpause(", "At::Upkeep"),
+        ] {
+            let body = body_of(&code, sig);
+            assert!(body.contains("action("), "{sig}");
+            assert!(body.contains(at), "{sig}: {at}");
+            assert_eq!(
+                body.matches("At::").count(),
+                body.matches(at).count(),
+                "{sig}: only {at}"
+            );
+        }
+        // a pause wakes upkeep for anything but `Leave` (a `Later` included)
+        let pause = body_of(&code, "pub(super)asyncfnpause(");
+        assert!(pause.contains("action(need,Run::Paused,readers,at)!=crate::trackers::Act::Leave"));
+        assert!(body_of(&code, "asyncfnrefresh_trackers(")
+            .contains("crate::trackers::action(r,run_of(h),readers,At::Upkeep)"));
+        // the reloads of a woken pass wait for the last round of asks
+        let upkeep = body_of(&code, "pubasyncfntracker_upkeep(");
+        assert!(upkeep.contains(
+            "letleft=ask_trackers(&app,&ask).await;\
+                                 letmore=refresh_after(left)&&refresh_trackers(&app).await;"
+        ));
+        let reload = body_of(&code, "pubasyncfnreload_refused(");
+        assert!(reload.contains("At::BeforeStart"));
+        assert!(!reload.contains("==crate::trackers::Reload::Refused)"));
+        let api = sources()
+            .into_iter()
+            .find(|(n, ..)| n == "api.rs")
+            .unwrap()
+            .2;
+        let stream = body_of(&api, "asyncfnstream_handle(");
+        assert!(stream.contains("store::reload_refused(app,h,Some(idx))"));
+        assert!(!stream.contains("is_paused"));
     }
 
     /// S4: what this run holds about a torrent goes with it. Before 0.8.0 the bytes fetched

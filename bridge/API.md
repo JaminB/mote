@@ -138,7 +138,11 @@ stream, a mode change, a resume, and resume all for every torrent it loads, toge
 first checks, before that lock and within one 3 s deadline in all, what the load would not know yet (after a start with no network, its trackers until the next pass);
 anything still left goes to a background check, which loads the torrent again once it is paused. A tracker not usable now is checked again later: at the next add of the
 torrent, at that background check after a load, and at the passes below. One found usable stays
-usable for the rest of the run unless a later check finds a private address.
+usable for the rest of the run unless a later check finds a private address. Trackers waiting for a
+check are checked in lists of 32 (the cap of one decision), at most 512 a pass (as many names as one
+resolution pass looks up), in the order they were asked; any past 512 are checked in the pass that
+follows at once (0.8.0; before, a check of more than 32 at once left the rest unchecked until a later
+load asked them again, and a load with 26 or more unchecked trackers of its own could miss the fallback).
 
 Over the 32, trackers whose form librqbit could ever use (the rules above, before any lookup) take
 the places first, in the order given; the others fill what is left. A usable tracker is never
@@ -157,7 +161,9 @@ resolve (from 0.7.4: `tracker.openbittorrent.com`, `tracker.tiny-vps.com`, `trac
 out. Never for a private torrent (`private=1` in its info dict, BEP 27: librqbit keeps it off the
 DHT, and the fallback would give its info-hash and this machine's address to public trackers),
 and for a magnet still fetching its metadata only when it carries no trackers at all (one whose
-own are all refused may be private). It is decided per load: it is never stored, never in `magnet`, `original` or `announce`,
+own are all refused may be private). An add checks the fallback before its load only when that load
+may need it, as a load decides (from 0.8.0: not for a private `.torrent`, nor when a tracker already
+stored for the torrent is usable). It is decided per load: it is never stored, never in `magnet`, `original` or `announce`,
 and never in a shared list. A torrent with at least one usable tracker of its own gets none of
 it; once one of its own becomes usable, a paused torrent is loaded again without it (as above),
 a running one at its next load. `GET /state` says `"fallback": true` when the loaded torrent holds
@@ -197,7 +203,7 @@ tracker is checked again.
 librqbit cannot change a loaded torrent's trackers, and taking one out to load it again deletes its
 piece bitfield with the handle. The bridge puts the bitfield back first, so only a sample of the pieces
 is checked again (up to 0.7.4 every piece on disk was). From 0.7.4 a handle is
-loaded again only for a real reason (`trackers::reload_need`): it
+loaded again only for a real reason (`trackers::Held::need`; where and when, `trackers::action`): it
 holds a tracker this run refused (a private or own address), or it lacks a tracker this run found
 usable (the fallback counts only when nothing it holds may still work). A tracker that was merely
 silent or not checked in this run is no reason: a start-up lookup that ran to the deadline for one

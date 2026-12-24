@@ -894,14 +894,11 @@ async fn stream_handle(
     }
     // A paused handle holding a tracker this run refused is loaded again before this read starts
     // it (this request's own `Opening` does not stand in the way; another reader's does, and then
-    // the handle is running for that reader already).
-    if h.is_paused() {
-        store::reload_refused(app, h, Some(idx))
-            .await
-            .map_err(IntoResponse::into_response)
-    } else {
-        Ok(h)
-    }
+    // the handle is running for that reader already). Which states count is `trackers::action`'s
+    // (`At::BeforeStart`): paused, or checking with the paused flag set.
+    store::reload_refused(app, h, Some(idx))
+        .await
+        .map_err(IntoResponse::into_response)
 }
 
 /// The answer for a torrent librqbit stopped with an error (0.7.4): `503`, `x-mote-status: error`

@@ -1,4 +1,5 @@
 use super::*;
+use crate::trackers::{Act, At};
 
 /// A tracker list checked now (`trackers::filter`), and what it taught this run remembered.
 /// Every one is kept (`keep`); only the usable ones go to librqbit (a log line for the rest).
@@ -7,12 +8,10 @@ pub(super) async fn checked_trackers(
     h: &str,
     list: &[String],
 ) -> crate::trackers::TrackerDecision {
-    let d = crate::trackers::filter(list).await;
-    app.store
-        .seen
-        .lock()
-        .unwrap()
-        .record(list, &d, std::time::Instant::now());
+    let d = crate::trackers::learn_given(&app.store.seen, list, |l| async move {
+        crate::trackers::filter(&l).await
+    })
+    .await;
     log_check(h, list.len(), &d);
     d
 }
@@ -48,12 +47,15 @@ fn log_check(h: &str, of: usize, d: &crate::trackers::TrackerDecision) {
 /// handed to `tracker_upkeep`, which checks it and loads a paused torrent again if that changes
 /// what it gets.
 pub(super) fn session_trackers(app: &App, stored: &[String], private: bool) -> Vec<String> {
-    let load = app
-        .store
-        .seen
-        .lock()
-        .unwrap()
-        .plan(stored, private, std::time::Instant::now());
+    let load = crate::trackers::view(
+        &app.store.seen.lock().unwrap(),
+        stored,
+        private,
+        &crate::trackers::public_list(),
+        None,
+        std::time::Instant::now(),
+    )
+    .load;
     if !load.ask.is_empty() {
         app.store.to_ask.lock().unwrap().extend(load.ask);
         app.store.upkeep.notify_one();
@@ -61,20 +63,44 @@ pub(super) fn session_trackers(app: &App, stored: &[String], private: bool) -> V
     load.given
 }
 
-/// Check those of `list` this run has not checked yet (or not lately), within the deadline.
-/// Never called under `ops`.
-pub(super) async fn ask_trackers(app: &App, list: &[String]) {
-    let ask = app
-        .store
+/// Check those of `list` this run has not checked yet (or not lately), within the deadline: at
+/// most `MAX_NAMES` in one round, in lists of 32, none dropped. What one round could not take goes
+/// back to `tracker_upkeep`, ahead of what was asked meanwhile, which asks it next. Whether
+/// anything went back. Never called under `ops`.
+pub(super) async fn ask_trackers(app: &App, list: &[String]) -> bool {
+    ask_with(&app.store, list, |l| async move {
+        crate::trackers::filter_many(&l).await.0
+    })
+    .await
+}
+
+/// `ask_trackers` with the resolver `check` (`filter_many` at run time).
+async fn ask_with<F, Fut>(store: &Store, list: &[String], check: F) -> bool
+where
+    F: FnOnce(Vec<Vec<String>>) -> Fut,
+    Fut: std::future::Future<Output = Vec<crate::trackers::TrackerDecision>>,
+{
+    let ask = store
         .seen
         .lock()
         .unwrap()
         .split(list, std::time::Instant::now())
         .1;
-    crate::trackers::learn(&app.store.seen, ask, |l| async move {
-        crate::trackers::filter(&l).await
-    })
-    .await;
+    let left = crate::trackers::learn(&store.seen, ask, check).await;
+    if left.is_empty() {
+        return false;
+    }
+    store.to_ask.lock().unwrap().splice(0..0, left);
+    store.upkeep.notify_one();
+    true
+}
+
+/// Does an upkeep pass that was woken go on to reload handles (`refresh_trackers`) after its
+/// round of asks? Not while asks are left for the next round, which follows at once: the reloads
+/// wait for the last round, so a long list costs one pass of at most `RELOADS_PER_PASS`, not one
+/// per round.
+fn refresh_after(asks_left: bool) -> bool {
+    !asks_left
 }
 
 /// Before a load that a request waits for (play, mode, resume), and before `ops` is taken: check
@@ -96,7 +122,7 @@ pub async fn prepare_load(app: &App, hx: &str) {
         &e.trackers,
         private,
         std::time::Instant::now(),
-        |l| async move { crate::trackers::filter(&l).await },
+        |l| async move { crate::trackers::filter_many(&l).await.0 },
     )
     .await;
 }
@@ -130,13 +156,34 @@ pub(super) async fn prepare_loads(app: &App, hxs: &[String]) {
     }
 }
 
-/// Should this loaded handle be loaded again for its trackers (`trackers::reload_need`), from what
-/// this run knows (no lookup)? Whether it is private comes from the handle: no disk read here.
+/// Should this loaded handle be loaded again for its trackers (`trackers::view`), from what this
+/// run knows (no lookup)? Whether it is private comes from the handle: no disk read here.
 pub(super) fn reload_of(app: &App, h: &Handle, stored: &[String]) -> crate::trackers::Reload {
     let private = handle_private(h);
     let seen = app.store.seen.lock().unwrap();
-    let (want, fallback) = seen.session(stored, private);
-    crate::trackers::reload_need(&seen, &handle_trackers(h), &want, fallback)
+    need_of(&seen, None, h, private, stored)
+}
+
+/// `reload_of` with the parsed sets of `Seen` made once for a whole pass (`known`).
+fn need_of(
+    seen: &crate::trackers::Seen,
+    known: Option<&crate::trackers::Known>,
+    h: &Handle,
+    private: bool,
+    stored: &[String],
+) -> crate::trackers::Reload {
+    let handle = handle_trackers(h);
+    crate::trackers::view_with(
+        seen,
+        known,
+        stored,
+        private,
+        &crate::trackers::public_list(),
+        Some(&handle),
+        std::time::Instant::now(),
+    )
+    .held
+    .map_or(crate::trackers::Reload::Keep, crate::trackers::Held::need)
 }
 
 /// At most this many handles are loaded again for their trackers in one upkeep pass: each one
@@ -145,17 +192,8 @@ const RELOADS_PER_PASS: usize = 4;
 /// A pass that left handles to load again comes back for them after this long.
 const RELOAD_AGAIN: std::time::Duration = std::time::Duration::from_secs(120);
 
-/// At start-up, is a restored handle loaded again for its trackers? Only one that runs (librqbit
-/// restored it live, after a hard kill) with a tracker this run refused: a paused one announces
-/// nothing, and gets its trackers at its next load (`reload_refused`) or from `tracker_upkeep`.
-/// Before 0.7.4 every handle whose list differed was, so a start-up lookup that was slow for one
-/// name checked every piece of every torrent again.
-pub(super) fn reload_at_start(r: crate::trackers::Reload, paused: bool) -> bool {
-    r == crate::trackers::Reload::Refused && !paused
-}
-
 /// Which handles one `tracker_upkeep` pass loads again: those paused and unread (`cands`: index,
-/// what `reload_need` said, paused and nobody reads it) with a refused tracker first, then those
+/// what `Held::need` said, paused and nobody reads it) with a refused tracker first, then those
 /// with a gain, at most `limit` in all; the rest wait for a later pass.
 fn pick_reloads(cands: &[(usize, crate::trackers::Reload, bool)], limit: usize) -> Vec<usize> {
     use crate::trackers::Reload;
@@ -228,21 +266,19 @@ pub(super) async fn recheck_trackers(app: &App) -> Recheck {
     let own = lists.len();
     // The fallback is checked in the same pass, for the torrents with no usable tracker of their own.
     let mut lists = lists;
-    lists.push(crate::trackers::fallback_list());
-    let t = std::time::Instant::now();
-    let (verdicts, answered) = crate::trackers::filter_many(&lists).await;
-    let mut seen = app.store.seen.lock().unwrap();
+    lists.push(crate::trackers::public_list());
+    // Offline, every name is only silent: remembered as such, so the loads that follow do not
+    // each wait for the deadline.
+    let (verdicts, answered) =
+        crate::trackers::learn_all(&app.store.seen, &lists, |l| async move {
+            crate::trackers::filter_many(&l).await
+        })
+        .await;
     let (mut refused, mut skipped) = (0, 0);
-    for (i, (list, d)) in lists.iter().zip(&verdicts).enumerate() {
-        // Offline, every name is only silent: remembered as such, so the loads that follow do
-        // not each wait for the deadline.
-        seen.record(list, d, t);
-        if i < own {
-            refused += d.refused;
-            skipped += d.skipped;
-        }
+    for d in verdicts.iter().take(own) {
+        refused += d.refused;
+        skipped += d.skipped;
     }
-    drop(seen);
     if !answered {
         logln!("Trackers: no tracker name resolved (no network yet?); checking again later");
         return Recheck::Offline;
@@ -275,7 +311,7 @@ pub(super) fn handle_trackers(h: &Handle) -> Vec<String> {
 
 /// After a later check: a torrent loaded with trackers this run refused, or lacking a usable one
 /// (loaded while the network was down), is loaded again with the right ones, if it is paused and
-/// nobody reads it (`trackers::reload_need`); at most `RELOADS_PER_PASS` at a time, since each one
+/// nobody reads it (`trackers::view`, `Held::need`, `action`); at most `RELOADS_PER_PASS` at a time, since each one
 /// checks some of its data. A running one keeps its list until it is next paused. Whether some were
 /// left for a later pass.
 async fn refresh_trackers(app: &App) -> bool {
@@ -289,14 +325,25 @@ async fn refresh_trackers(app: &App) -> bool {
             Some((h, e))
         })
         .collect();
+    // What each needs, under one lock of `Seen` and its URLs parsed once for the pass.
+    let privates: Vec<bool> = handles.iter().map(|(h, _)| handle_private(h)).collect();
+    let needs: Vec<crate::trackers::Reload> = {
+        let seen = app.store.seen.lock().unwrap();
+        let known = seen.known();
+        handles
+            .iter()
+            .zip(privates)
+            .map(|((h, e), private)| need_of(&seen, Some(&known), h, private, &e.trackers))
+            .collect()
+    };
     let cands: Vec<(usize, crate::trackers::Reload, bool)> = handles
         .iter()
+        .zip(needs)
         .enumerate()
-        .map(|(i, (h, e))| {
-            let r = reload_of(app, h, &e.trackers);
-            let due = r != crate::trackers::Reload::Keep
-                && run_of(h) == Run::Paused
-                && !app.store.any_readers(h.info_hash());
+        .map(|(i, ((h, _), r))| {
+            let readers = app.store.any_readers(h.info_hash());
+            let act = crate::trackers::action(r, run_of(h), readers, At::Upkeep);
+            let due = act == Act::Reload;
             let idle = reload_made(due, || app.store.has_info(&hex(h.info_hash()))) == Made::Reload;
             (i, r, idle)
         })
@@ -328,11 +375,16 @@ async fn refresh_trackers(app: &App) -> bool {
 pub async fn reload_refused(app: &App, h: Handle, own: Option<usize>) -> Result<Handle, Fail> {
     let id = h.info_hash();
     let hx = hex(id);
-    let due = app
-        .store
-        .entry(&hx)
-        .is_some_and(|e| reload_of(app, &h, &e.trackers) == crate::trackers::Reload::Refused)
-        && !app.store.readers_besides(id, own);
+    let run = run_of(&h);
+    let readers = app.store.readers_besides(id, own);
+    let reloads =
+        |need| crate::trackers::action(need, run, readers, At::BeforeStart) == Act::Reload;
+    // Asked first, with the worst need: a live or read handle costs no walk of `Seen`.
+    let due = reloads(crate::trackers::Reload::Refused)
+        && app
+            .store
+            .entry(&hx)
+            .is_some_and(|e| reloads(reload_of(app, &h, &e.trackers)));
     let need = match reload_made(due, || app.store.has_info(&hx)) {
         Made::Reload => true,
         Made::Leave => false,
@@ -433,10 +485,11 @@ pub async fn tracker_upkeep(app: Arc<App>, first: Recheck) {
         };
         if woken {
             let mut ask: Vec<String> = std::mem::take(&mut *app.store.to_ask.lock().unwrap());
-            ask.sort();
-            ask.dedup();
-            ask_trackers(&app, &ask).await;
-            let more = refresh_trackers(&app).await;
+            // first asked, first checked (a round takes at most `MAX_NAMES`; the rest come back)
+            let mut once = HashSet::new();
+            ask.retain(|t| once.insert(t.clone()));
+            let left = ask_trackers(&app, &ask).await;
+            let more = refresh_after(left) && refresh_trackers(&app).await;
             wait = wait.saturating_sub(start.elapsed());
             if more {
                 wait = wait.min(RELOAD_AGAIN);
@@ -458,28 +511,53 @@ pub async fn tracker_upkeep(app: Arc<App>, first: Recheck) {
 mod tests {
     use super::*;
 
+    /// A round of more than `MAX_NAMES` asks gives the rest back to upkeep, ahead of what was asked
+    /// while it ran, and wakes it; a round that took everything gives nothing back.
+    #[tokio::test]
+    async fn asks_left_by_a_round_go_back_first_and_wake_upkeep() {
+        let d = std::env::temp_dir().join(format!("mote-ask-left-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let store = crate::store::test_support::test_store(&d);
+        let many = |p: &str, n: usize| -> Vec<String> {
+            (0..n)
+                .map(|i| format!("udp://{p}{i}.example.org:6969/announce"))
+                .collect()
+        };
+        let silent = |l: Vec<Vec<String>>| {
+            l.iter()
+                .map(|l| crate::netguard::decide_trackers(l, &HashMap::new(), &|_| false))
+                .collect::<Vec<_>>()
+        };
+        let woken = |s: &Store| {
+            let n = s.upkeep.notified();
+            tokio::pin!(n);
+            n.as_mut().enable()
+        };
+        // 512 or fewer: all taken, nothing back, upkeep not woken
+        assert!(!ask_with(&store, &many("a", 512), |l| async move { silent(l) }).await);
+        assert!(store.to_ask.lock().unwrap().is_empty());
+        assert!(!woken(&store));
+        // 600: the 88 left go back, before one asked while the round ran
+        let ask = many("b", 600);
+        let late = "udp://late.example.org:6969/announce".to_string();
+        let left = ask_with(&store, &ask, |l| {
+            store.to_ask.lock().unwrap().push(late.clone());
+            async move { silent(l) }
+        })
+        .await;
+        assert!(left);
+        let queued = store.to_ask.lock().unwrap().clone();
+        assert_eq!(queued.len(), 89);
+        assert_eq!(queued[..88], ask[512..]);
+        assert_eq!(queued[88], late);
+        assert!(woken(&store), "upkeep woken for them");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
-    fn a_start_up_loads_again_only_a_running_handle_with_a_refused_tracker() {
-        use crate::trackers::Reload;
-        // a handle still checking its data after a hard kill runs once that ends: it counts
-        assert!(Run::Live.runs());
-        assert!(Run::Checking { will_run: true }.runs());
-        assert!(!Run::Checking { will_run: false }.runs());
-        assert!(!Run::Paused.runs());
-        assert!(!Run::Errored.runs());
-        assert!(reload_at_start(
-            Reload::Refused,
-            !Run::Checking { will_run: true }.runs()
-        ));
-        assert!(!reload_at_start(
-            Reload::Refused,
-            !Run::Checking { will_run: false }.runs()
-        ));
-        assert!(reload_at_start(Reload::Refused, false));
-        assert!(!reload_at_start(Reload::Refused, true));
-        assert!(!reload_at_start(Reload::Gain, false));
-        assert!(!reload_at_start(Reload::Gain, true));
-        assert!(!reload_at_start(Reload::Keep, false));
+    fn reloads_wait_for_the_last_round_of_asks() {
+        assert!(!refresh_after(true));
+        assert!(refresh_after(false));
     }
 
     #[test]
@@ -504,7 +582,7 @@ mod tests {
     fn the_fallback_is_never_taken_for_a_torrents_own_trackers() {
         // An index rebuilt from a handle: no fallback tracker is stored, given this run or not
         // (librqbit's `.session` keeps a handle's trackers from an earlier run).
-        let fb = crate::trackers::fallback_list();
+        let fb = crate::trackers::public_list();
         assert!(own_trackers(fb.clone()).is_empty());
         assert!(own_trackers(vec![]).is_empty());
         let mine = "udp://tracker.example.org:1337/announce".to_string();
