@@ -11,6 +11,17 @@ import { artParts } from '../js/pad-wire.js'
 
 const tick = () => new Promise(r => setImmediate(r)) // not a faked timer
 const settle = async (n = 20) => { for (let i = 0; i < n; i++) await tick() }
+// crypto.subtle (the room hash, the handshake MACs) finishes on Node's thread pool, not in a microtask, a
+// few ticks or a faked timer: on a busy machine it can take many turns of the event loop. A test on faked
+// timers waits for it here, in real time, before it moves the clock; otherwise the clock passes timers the
+// code has not set yet, and they never fire.
+async function until (cond, ms = 4000) {
+  const end = performance.now() + ms
+  while (!cond()) {
+    if (performance.now() > end) throw new Error('still waiting after ' + ms + ' ms')
+    await tick()
+  }
+}
 
 // --- a tracker: sockets announce into rooms; as a real one, it hands offer i to the i-th of the room's other
 // peers it picks (here the latest to arrive first, the page last), at most numwant of them; answers go to
@@ -24,6 +35,7 @@ function fakeNet ({ dropAnswers = false, noChannel = false, neverOpen = false } 
     send (s) {
       const m = JSON.parse(s)
       const room = rooms.get(m.info_hash) || new Map(); rooms.set(m.info_hash, room)
+      if (m.offers?.length) net.offered++ // a remote's announce: its room hash is done
       if (m.event === 'stopped') { room.delete(m.peer_id); return }
       room.set(m.peer_id, this)
       const others = [...room].filter(([id]) => id !== m.peer_id).reverse().slice(0, m.numwant ?? 0)
@@ -73,7 +85,7 @@ function fakeNet ({ dropAnswers = false, noChannel = false, neverOpen = false } 
 
     close () { this.dc?.close(); this.closed = true }
   }
-  const net = { WS, RTC, mute: false }
+  const net = { WS, RTC, mute: false, offered: 0 }
   return net
 }
 
@@ -271,9 +283,14 @@ describe('a remote and the page', () => {
       const net = fakeNet({ neverOpen: true })
       const { host, connect } = await setup(net)
       let out = null
-      connect().catch(e => { out = e })
-      for (let i = 0; i < 30 && !out; i++) { await settle(); await vi.advanceTimersByTimeAsync(OPEN_MS / 10) }
-      expect(out.code).toBe('unreachable')
+      connect().then(() => { out = 'connected' }, e => { out = e })
+      await until(() => net.offered === 1)
+      await settle() // the answer comes back; the channel is made and never opens
+      await vi.advanceTimersByTimeAsync(OPEN_MS - 1)
+      expect(out).toBe(null) // still waiting for it
+      await vi.advanceTimersByTimeAsync(1)
+      await settle()
+      expect(out?.code).toBe('unreachable')
       await vi.advanceTimersByTimeAsync(CHANNEL_MS) // the page gives its half up too
       host.stop()
     } finally { vi.useRealTimers() }
@@ -307,6 +324,8 @@ describe('a remote and the page', () => {
       const net = fakeNet({ noChannel: true })
       const { host, connect } = await setup(net)
       const tries = Array.from({ length: MAX_PENDING + 3 }, () => connect({ timeoutMs: 1000 }).catch(e => e.code))
+      await until(() => net.offered === MAX_PENDING + 3) // every phone's offer is out and its timeout set
+      await settle() // the page answers the ones it takes
       await vi.advanceTimersByTimeAsync(OPEN_MS + 1000)
       const codes = await Promise.all(tries)
       // the answered ones got their answer and then no channel; the ones over the limit no answer at all
