@@ -331,15 +331,16 @@ const DISK_FULL = /not enough space|no space left|disk (is )?full|enospc|edquot|
  * A librqbit error, in plain words; its own text, cut short, when it is none of the known ones. From
  * 0.8.0 the bridge starts such a torrent again by itself only when that is cheap and its disk was not
  * full; a play or a resume always does. So the words say what the user does next. `retry`: the
- * seconds the bridge said it waits (Retry-After: it was tried moments ago, and starts it by itself
- * then, as asked); playing again before that changes nothing.
+ * seconds the bridge said it waits (Retry-After: it was tried moments ago). Playing again before
+ * then changes nothing; the bridge may start it by itself then, but only while something still wants
+ * it to run, so the words promise nothing.
  */
 export function bridgeReason (text, retry = 0) {
   const t = String(text || '').replace(/^torrent error:\s*/i, '').trim()
   const s = Math.ceil(Number(retry) || 0)
-  const wait = s > 0 ? ` The bridge will try again in about ${s} s.` : ''
-  if (DISK_FULL.test(t)) return 'The bridge could not write to its disk (disk full?).' + (wait ? ' Free some space.' + wait : ' Free some space, then play it again (or resume it).')
-  if (/permission denied|access is denied|eacces/i.test(t)) return 'The bridge may not write to its cache folder (permission denied).' + (wait ? ' Fix that.' + wait : ' Fix that, then play it again.')
+  const again = s > 0 ? ` in about ${s} s` : ''
+  if (DISK_FULL.test(t)) return 'The bridge could not write to its disk (disk full?). Free some space, then play it again' + (again || ' (or resume it)') + '.'
+  if (/permission denied|access is denied|eacces/i.test(t)) return 'The bridge may not write to its cache folder (permission denied). Fix that, then play it again' + again + '.'
   const short = t.length > 160 ? t.slice(0, 157) + '…' : t
-  return 'The bridge stopped this torrent with an error' + (short ? ` (${short})` : '') + '.' + (wait || ' Play it again to try once more.')
+  return 'The bridge stopped this torrent with an error' + (short ? ` (${short})` : '') + (again ? `. It was tried moments ago: play it again${again}.` : '. Play it again to try once more.')
 }

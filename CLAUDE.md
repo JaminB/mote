@@ -722,15 +722,22 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   `ops`, and as each lands its pieces cleared (`clear_file_pieces`, the ones a neighbour shares too, so that neighbour lacks
   at most 2 pieces until fetched again), it is marked kept, the index saved and the pieces left written to its `.bitv`, so
   a quit or an update part way loses neither; then loaded again from what is left: a sample check, not a check of every
-  piece once per kept file. A copy across volumes is written as `.<name>.mote-part` beside its place and renamed when whole
-  (`keep_part_path`); a start removes leftovers named exactly so (`is_keep_part`, `sweep_keep_parts`), nothing else. A
-  move task that died counts by which side is on disk (`moved_file`). A file that could not be moved is tried again after
+  piece once per kept file. The pieces left are written to the `.bitv` right after the take-out too. A copy across volumes
+  into the keep directory is written as `.<name>.mote-part` beside its place (`copy_target`) and hard-linked into place
+  when whole, so a file that appeared there meanwhile is never replaced (`final_step`, `place_part`; without hard links,
+  FAT, exFAT, some shares: renamed only if the place is still free); a copy back into the cache goes straight to its place.
+  Once the bridge listens, a task removes leftovers named exactly so (`is_keep_part`) from the folders the index puts keep
+  files in (`keep_part_dirs`: one listing each, under `ops`, nothing deeper; `sweep_parts_at_start`), nothing else. Two
+  bridges sharing one keep directory are not supported. A move task that died counts by which side is on disk
+  (`moved_file`). A file that could not be moved is tried again after
   a backoff (`ErrorRetry`, keyed `<hash>/<file>`). A play that waited for `ops` while a move ran reads the index again and
   serves the keep copy. Moving a kept file back (`move_from_keep`) still checks the torrent in full (the keep directory is
   the user's), its kept pieces dropped first (`forget_pieces`). Against a real librqbit session (Linux in CI only): a file
   moved away with its pieces cleared resumes from them, with them left set is checked in full, and moved back after
-  `forget_pieces` is found by that full check. Never run: a real keep of a finished file in a running bridge, a season
-  pack, a quit part way through a batch.
+  `forget_pieces` is found by that full check. The use sites of the fixed decisions (`info_usable`, `reload_when`,
+  `start_after_reload`) and the one `unpause` are pinned by source scans (`the_fixed_decisions_are_the_ones_used`,
+  `only_a_paused_handle_is_unpaused`), the decisions themselves by behaviour. Never run: a real keep of a finished file in
+  a running bridge, a season pack, a quit part way through a batch, a keep folder on FAT/exFAT or a network share.
 * Start-up safety (0.8.0): librqbit gets 64 blocking permits (`runtime_worker_threads`, default 8) and checks 2 torrents
   at once (`concurrent_init_limit`, default 3); the bridge opens at most 24 reads through librqbit (players, renderers)
   plus 8 peeks, the next answered `503` `x-mote-status: busy` (the page says so for a player, and reads a peek later);
@@ -1052,14 +1059,18 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   cheap (a right-length `.bitv`) and the disk was not full (`classify_error`: by its words, and by this OS's own error
   number only), else it says so once in the log and waits (said again once it is seen running); any read that is not a
   peek (a player, a renderer, a download), a resume or resume all always may (`Asked::User`), even when that checks every
-  piece. Within the backoff nothing is read (this runs every tick) and the user's ask is remembered (`ErrorRetry::take`):
-  the tick's start once it runs out counts as the user's, once. So a resume within it ends its holds (`resumed`); one whose
-  load failed keeps them (`load_for_resume`). A torrent taken out whose load failed, or whose pieces could not be put back
+  piece. Within the backoff nothing is read (this runs every tick) and the user's ask is remembered (`ErrorRetry::take`)
+  until one backoff period after the backoff ends, or until the torrent is seen running: a start in that window counts as
+  the user's, once, but only the tick's pass for a torrent still wanted (a lease, warm, keep) makes one, so nothing
+  promises it. A resume within it ends its holds (`resumed`), which makes a warm/keep file wanted; one whose load failed
+  keeps them (`load_for_resume`). Every guarded route and the renderer's route run their handler in a task of their own
+  (`detach` in `api.rs`): axum drops a handler whose client left, and one dropped between a `take_out` and its load
+  would lose the torrent's pieces. A torrent taken out whose load failed, or whose pieces could not be put back
   (then it is not loaded at all, nor dropped by a park), waits in `Store::unloaded` and is loaded again by the tick after a
   backoff that starts at that failure (`load_unloaded`, `unload_again`), its pieces put back first; a load from elsewhere
   (a play, reconcile) that fails leaves it there again (`load_waiting`). Forget and dropped data clear it. A stream of one is
   answered `503` `x-mote-status: error` at once, within the backoff with `Retry-After`, and the player says what to do
-  (`bridgeReason`: free space, then play it again; within the backoff, that the bridge tries again in about N s).
+  (`bridgeReason`: free space, then play it again; within the backoff, play it again in about N s).
   Unit-tested: the rule over every (why, cheap, asked, time), the classifier with the real Windows, nix and std strings, the
   source choice. Against a real session (Linux in CI only): a torrent whose check failed taken out keeping the
   `.bitv` on disk and resuming from it, librqbit's `unpause` of one deleting it, one still checking taken out keeping its

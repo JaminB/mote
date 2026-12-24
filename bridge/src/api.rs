@@ -227,13 +227,16 @@ pub fn router(app: Arc<App>) -> Router {
         )
         .route("/{token}/nearby/pairs/{pid}", delete(nearby_unpair))
         .route("/{token}/nearby/blocked/{bid}", delete(nearby_unblock))
+        .layer(axum::middleware::from_fn(detach)) // inside the guard: only allowed requests
         .layer(from_fn_with_state(app.clone(), guard))
         .layer(cors); // outermost: answers preflights itself
 
     // Merged after the guard and CORS layers, so neither applies (see the test
     // `routes_merged_after_a_layer_skip_it`): the one tokenless route, for a media renderer on the
     // LAN, with its own checks (`ticket_stream`) and no CORS headers at all.
-    let stream = Router::new().route("/s/{ticket}/{name}", get(ticket_stream));
+    let stream = Router::new()
+        .route("/s/{ticket}/{name}", get(ticket_stream))
+        .layer(axum::middleware::from_fn(detach));
     api.merge(stream).with_state(app)
 }
 
@@ -269,6 +272,25 @@ fn origin_allowed(origin: &str, site: &str, lan: bool, site_port: Option<u16>) -
 }
 
 /// Host must be our loopback address (DNS-rebinding), Origin (if any) must be the page, token in path.
+/// Runs the handler in a task of its own, to its end. axum drops a handler's future when the client
+/// goes away, and one dropped under `ops` between a `take_out` and its load (a restart, a reload for
+/// trackers, a keep move, a load of one waiting in `Store::unloaded`) would leave the torrent out of
+/// the session and of `unloaded`, its pieces lost. The response, and a stream's body, are the
+/// client's as before.
+async fn detach(req: Request, next: Next) -> Response {
+    run_detached(next.run(req)).await.unwrap_or_else(|e| {
+        elogln!("request: {e}");
+        StatusCode::INTERNAL_SERVER_ERROR.into_response()
+    })
+}
+
+/// `detach`'s task: `f` runs to its end even when the caller's future is dropped.
+async fn run_detached<T: Send + 'static>(
+    f: impl std::future::Future<Output = T> + Send + 'static,
+) -> Result<T, tokio::task::JoinError> {
+    tokio::spawn(f).await
+}
+
 async fn guard(State(app): S, req: Request, next: Next) -> Response {
     let gate = Gate {
         port: app.port,
@@ -3152,6 +3174,68 @@ mod tests {
             t.starts_with("torrent error: ") && t.contains("os error 112"),
             "{t}"
         );
+    }
+
+    /// A request dropped by its client (axum drops the handler's future) still runs its handler to
+    /// the end: one between a take-out and its load must reach the load. Through a router with the
+    /// `detach` layer, as `router` installs it.
+    #[tokio::test]
+    async fn a_request_whose_client_left_runs_to_its_end() {
+        use std::sync::atomic::AtomicBool;
+        use tower::ServiceExt;
+        let (go, wait) = tokio::sync::oneshot::channel::<()>();
+        let wait = Arc::new(tokio::sync::Mutex::new(Some(wait)));
+        let done = Arc::new(AtomicBool::new(false));
+        let (w, d) = (wait.clone(), done.clone());
+        let r: Router = Router::new()
+            .route(
+                "/x",
+                get(move || {
+                    let (w, d) = (w.clone(), d.clone());
+                    async move {
+                        let rx = w.lock().await.take().unwrap();
+                        let _ = rx.await;
+                        d.store(true, Ordering::SeqCst);
+                        "ok"
+                    }
+                }),
+            )
+            .layer(axum::middleware::from_fn(detach));
+        let req = Request::builder().uri("/x").body(Body::empty()).unwrap();
+        let call = r.oneshot(req);
+        // the client goes away while the handler waits
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(50), call)
+                .await
+                .is_err()
+        );
+        assert!(!done.load(Ordering::SeqCst));
+        go.send(()).unwrap();
+        for _ in 0..100 {
+            if done.load(Ordering::SeqCst) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert!(done.load(Ordering::SeqCst), "ran to its end");
+
+        // and the bare helper
+        let (go, rx) = tokio::sync::oneshot::channel::<()>();
+        let flag = Arc::new(AtomicBool::new(false));
+        let f = flag.clone();
+        let outer = run_detached(async move {
+            let _ = rx.await;
+            f.store(true, Ordering::SeqCst);
+        });
+        drop(tokio::time::timeout(std::time::Duration::from_millis(10), outer).await);
+        go.send(()).unwrap();
+        for _ in 0..100 {
+            if flag.load(Ordering::SeqCst) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert!(flag.load(Ordering::SeqCst));
     }
 
     /// A read of a torrent in error within its backoff says when the bridge starts it by itself:

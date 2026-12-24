@@ -9,7 +9,7 @@ use crate::{
         PAGE_TIMEOUT_SECS, READ_GRACE_SECS,
     },
     downloads::{self, Facts, Hold},
-    paths::{join_inside, keep_rel_path, torrent_names_ok, Dirs},
+    paths::{join_inside, keep_rel_path, sanitize_component, torrent_names_ok, Dirs},
     App,
 };
 use librqbit::{
@@ -18,7 +18,7 @@ use librqbit::{
 };
 use serde_json::{json, Value};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     net::SocketAddr,
     path::{Path, PathBuf},
     pin::Pin,
@@ -180,9 +180,11 @@ pub struct ErrorRetry {
     last: HashMap<String, (std::time::Instant, std::time::Duration)>,
     /// Torrents whose "not by itself" was already said, until they are started again.
     said: HashSet<String>,
-    /// Torrents a user's play or resume found within their backoff: the next start once it ran
-    /// out counts as the user's, whoever asks (the bridge's own tick, two seconds later).
-    user_waits: HashSet<String>,
+    /// Torrents a user's play or resume found within their backoff, and until when that ask
+    /// stands: a start once the backoff ran out counts as the user's, whoever asks (the bridge's own
+    /// tick, two seconds later, if the torrent is still wanted), within one more backoff period.
+    /// Later, or once it was seen running, the ask is old and the bridge's own rules apply again.
+    user_waits: HashMap<String, std::time::Instant>,
 }
 
 impl ErrorRetry {
@@ -202,9 +204,9 @@ impl ErrorRetry {
             })
     }
 
-    /// Did a user ask for `hx` while it waited (`take`)?
-    fn user_waits(&self, hx: &str) -> bool {
-        self.user_waits.contains(hx)
+    /// Did a user ask for `hx` while it waited (`take`), and does that ask still stand at `now`?
+    fn user_waits(&self, hx: &str, now: std::time::Instant) -> bool {
+        self.user_waits.get(hx).is_some_and(|&until| now <= until)
     }
 
     /// Count a try of `key` now: the next waits 30 s, then twice as long each time.
@@ -230,16 +232,15 @@ impl ErrorRetry {
         asked: Asked,
     ) -> Retry {
         if !self.ready(hx, now) {
-            if asked == Asked::User {
-                self.user_waits.insert(hx.to_string());
+            if let (Asked::User, Some(&(at, wait))) = (asked, self.last.get(hx)) {
+                // honoured by a start within one backoff period after the backoff ends
+                self.user_waits.insert(hx.to_string(), at + wait + wait);
             }
             return Retry::Wait;
         }
-        let asked = if self.user_waits.remove(hx) {
-            Asked::User
-        } else {
-            asked
-        };
+        let stands = self.user_waits(hx, now);
+        self.user_waits.remove(hx);
+        let asked = if stands { Asked::User } else { asked };
         if asked == Asked::Auto && (why == Why::DiskFull || !cheap) {
             return Retry::GiveUp;
         }
@@ -261,9 +262,11 @@ impl ErrorRetry {
         }
     }
 
-    /// `hx` is seen running (not in error): a later error is said again (`say_once`).
+    /// `hx` is seen running (not in error): a later error is said again (`say_once`), and an ask
+    /// made while it waited is used up.
     fn running(&mut self, hx: &str) {
         self.said.remove(hx);
+        self.user_waits.remove(hx);
     }
 
     /// One key's count goes (a kept file that moved after all).
@@ -341,14 +344,21 @@ fn rel_of(parts: &[String]) -> PathBuf {
     parts.iter().collect()
 }
 
-/// Rename, or copy then delete when the directories are on different volumes.
+/// Rename, or copy then delete when the directories are on different volumes; into the cache
+/// (`Dest::Cache`: a kept file moved back).
 fn move_file(src: &Path, dst: &Path) -> std::io::Result<()> {
     move_file_by(
         src,
         dst,
+        Dest::Cache,
         |a, b| std::fs::rename(a, b),
-        |a, b| std::fs::copy(a, b).map(|_| ()),
+        copy_file,
+        |a, b| std::fs::hard_link(a, b),
     )
+}
+
+fn copy_file(a: &Path, b: &Path) -> std::io::Result<()> {
+    std::fs::copy(a, b).map(|_| ())
 }
 
 /// Moves one file into the keep directory, only if its place is still free: two names that
@@ -356,50 +366,117 @@ fn move_file(src: &Path, dst: &Path) -> std::io::Result<()> {
 /// (it is tried again later, under another name).
 fn move_to_free(src: &Path, dst: &Path) -> std::io::Result<()> {
     if dst.exists() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::AlreadyExists,
-            "its place in the keep directory was taken",
-        ));
+        return Err(taken());
     }
-    move_file(src, dst)
+    move_file_by(
+        src,
+        dst,
+        Dest::Keep,
+        |a, b| std::fs::rename(a, b),
+        copy_file,
+        |a, b| std::fs::hard_link(a, b),
+    )
 }
 
-/// `move_file`, the rename and the copy given (a test makes them fail). A rename (one volume) is
-/// whole at once. Across volumes the copy goes to a name of the bridge's own beside its place
-/// (`keep_part_path`) and is renamed into place once whole, so a quit or a crash part way leaves no
-/// half file under the real name, only one a start removes (`sweep_keep_parts`). A copy that fails
-/// (a full disk), or whose source cannot be deleted after it, takes its copy away again: the file
-/// stays whole in the cache, and no half or second copy is left.
+fn taken() -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "its place in the keep directory was taken",
+    )
+}
+
+/// Where a moved file goes: the keep directory (the user's: nothing there is ever replaced) or
+/// the cache (the bridge's: librqbit's empty file in its place is replaced, and the torrent is
+/// checked in full after).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Dest {
+    Keep,
+    Cache,
+}
+
+/// What a copy across volumes is written to: into the keep directory a name of the bridge's own
+/// beside its place (`keep_part_path`), renamed when whole; into the cache its place itself (a
+/// leftover there is never swept, and the torrent's own name could make the part name too long).
+fn copy_target(dst: &Path, dest: Dest) -> PathBuf {
+    match dest {
+        Dest::Keep => keep_part_path(dst),
+        Dest::Cache => dst.to_path_buf(),
+    }
+}
+
+/// The last step of a copy into the keep directory, by what a hard link of the part to its place
+/// answered: a link never replaces a file that appeared there during a long copy (a rename does,
+/// on Windows and Unix alike).
+#[derive(Debug, PartialEq, Eq)]
+enum Final {
+    /// Linked: the part goes, the file stays.
+    Placed,
+    /// Something is there now: the name is taken (tried again later under another).
+    Taken,
+    /// This volume has no hard links (FAT, exFAT, some network shares): renamed if still free.
+    NoLinks,
+}
+
+fn final_step(linked: &std::io::Result<()>) -> Final {
+    match linked {
+        Ok(()) => Final::Placed,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Final::Taken,
+        Err(_) => Final::NoLinks,
+    }
+}
+
+/// Puts a whole part file in its place without replacing anything there (`final_step`); the part
+/// is gone afterwards either way.
+fn place_part(
+    part: &Path,
+    dst: &Path,
+    link: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let r = match final_step(&link(part, dst)) {
+        Final::Placed => Ok(()),
+        Final::Taken => Err(taken()),
+        Final::NoLinks if dst.exists() => Err(taken()),
+        Final::NoLinks => std::fs::rename(part, dst),
+    };
+    let _ = std::fs::remove_file(part);
+    r
+}
+
+/// `move_file`, the rename, the copy and the hard link given (a test makes them fail). A rename
+/// (one volume) is whole at once. Across volumes into the keep directory the copy goes to a name of
+/// the bridge's own beside its place (`copy_target`) and is linked into place once whole
+/// (`place_part`), so a quit or a crash part way leaves no half file under the real name, only one
+/// a later start removes (`sweep_keep_parts`). A copy that fails (a full disk), or whose source
+/// cannot be deleted after it, takes its copy away again: the file stays whole in the cache, and no
+/// half or second copy is left.
 fn move_file_by(
     src: &Path,
     dst: &Path,
+    dest: Dest,
     rename: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
     copy: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+    link: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
     if let Some(p) = dst.parent() {
         std::fs::create_dir_all(p)?;
     }
-    if dst.exists() {
+    if dest == Dest::Cache && dst.exists() {
         std::fs::remove_file(dst)?;
     }
     if rename(src, dst).is_ok() {
         return Ok(());
     }
-    let part = keep_part_path(dst);
-    // the part lies beside its place, on its volume: this rename is whole at once
-    copy(src, &part)
-        .and_then(|()| std::fs::rename(&part, dst))
-        .inspect_err(|_| {
-            let _ = std::fs::remove_file(&part);
-        })?;
+    let to = copy_target(dst, dest);
+    copy(src, &to).inspect_err(|_| {
+        let _ = std::fs::remove_file(&to);
+    })?;
+    if dest == Dest::Keep {
+        place_part(&to, dst, link)?;
+    }
     std::fs::remove_file(src).inspect_err(|_| {
         let _ = std::fs::remove_file(dst);
     })
 }
-
-/// How deep `sweep_keep_parts` looks in the keep directory (a kept file is at most a torrent's
-/// folder deep, but the user may have moved things around).
-const KEEP_DEPTH: usize = 16;
 
 /// The end of the names the bridge copies to (`keep_part_path`).
 const KEEP_PART: &str = ".mote-part";
@@ -421,23 +498,62 @@ fn is_keep_part(name: &std::ffi::OsStr) -> bool {
     })
 }
 
-/// At start: copies into the keep directory that a quit or a crash cut off. Only regular files
-/// with the bridge's own names (`is_keep_part`), never a link or a folder; links are not followed.
-fn sweep_keep_parts(dir: &Path, depth: usize) {
-    let Ok(rd) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for e in rd.flatten() {
-        let Ok(t) = e.file_type() else { continue };
-        if t.is_dir() && depth > 0 {
-            sweep_keep_parts(&e.path(), depth - 1);
-        } else if t.is_file() && is_keep_part(&e.file_name()) {
+/// The folders the bridge copies kept files into, as the index says: those of every kept file and
+/// of every `keep` file not moved yet (its first name's folder; a later name, "(1)", is beside it).
+/// Only these are swept for parts (`sweep_keep_parts`); the rest of the keep directory is the
+/// user's and never looked at.
+fn keep_part_dirs(keep: &Path, index: &Index) -> BTreeSet<PathBuf> {
+    let mut dirs = BTreeSet::new();
+    for e in index.torrents.values() {
+        for f in &e.files {
+            let rel = match &f.kept {
+                Some(rel) => rel.clone(),
+                None if f.mode == Mode::Keep => f
+                    .path
+                    .split('/')
+                    .map(sanitize_component)
+                    .collect::<PathBuf>(),
+                None => continue,
+            };
+            if let Some(dir) =
+                join_inside(keep, &rel).and_then(|p| p.parent().map(Path::to_path_buf))
+            {
+                dirs.insert(dir);
+            }
+        }
+    }
+    dirs
+}
+
+/// Copies into the keep directory that a quit or a crash cut off: one listing of each folder the
+/// bridge copies into (`keep_part_dirs`), no deeper. Only regular files with the bridge's own names
+/// (`is_keep_part`), never a link or a folder.
+fn sweep_keep_parts(dirs: &BTreeSet<PathBuf>) {
+    for dir in dirs {
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            if !e.file_type().is_ok_and(|t| t.is_file()) || !is_keep_part(&e.file_name()) {
+                continue;
+            }
             match std::fs::remove_file(e.path()) {
                 Ok(()) => logln!("cache: removed a copy into the keep directory cut off part way"),
                 Err(err) => elogln!("cache: removing a copy cut off part way: {err}"),
             }
         }
     }
+}
+
+/// Once the bridge listens (spawned at start): `sweep_keep_parts` under `ops`, so no copy of a move
+/// in flight is taken for a leftover (keep moves run under `ops`).
+pub async fn sweep_parts_at_start(app: Arc<App>) {
+    if !app.store.persistent {
+        return;
+    }
+    let _g = app.store.ops.lock().await;
+    let dirs = keep_part_dirs(&app.store.dirs.keep, &app.store.index.lock().unwrap());
+    let _ = tokio::task::spawn_blocking(move || sweep_keep_parts(&dirs)).await;
 }
 
 /// Reading activity of one file, for "is it being played" and "cache versus peers".
@@ -1860,7 +1976,7 @@ pub async fn restart_errored(app: &App, h: &Handle, asked: Asked) -> Restart {
             retry.take(&hx, now, why, false, asked);
             return Restart::Wait(retry.left(&hx, now));
         }
-        asked == Asked::User || retry.user_waits(&hx)
+        asked == Asked::User || retry.user_waits(&hx, now)
     };
     // The resume file as it is now, if its length is right: whether the start is a sample check
     // (read only when that can change the answer, or for the log line). An errored handle has no
@@ -2140,6 +2256,12 @@ async fn move_to_keep(app: &App, hx: &str, files: &[usize]) -> Result<(), Fail> 
     }
     drop(h);
     let mut out = take_out(&app.session, &app.store, id, Resume::Keep).await;
+    // on disk at once: a crash before the first file lands costs no check of every piece
+    if let Some(have) = &out.resume {
+        if let Err(e) = put_resume_off(&app.store.dirs.cache, hx, have).await {
+            elogln!("cache: resume data of {hx}: {e}");
+        }
+    }
     for (KeepMove { i, src, rel }, dst) in moves {
         let (s, d) = (src.clone(), dst.clone());
         let r = tokio::task::spawn_blocking(move || move_to_free(&s, &d)).await;
@@ -3257,10 +3379,6 @@ fn wants_data(e: &TorrentEntry) -> bool {
 /// Returns how the check of the stored trackers went, for `tracker_upkeep`.
 pub async fn reconcile(app: &App) -> Recheck {
     let _g = app.store.ops.lock().await;
-    if app.store.persistent {
-        let keep = app.store.dirs.keep.clone();
-        let _ = tokio::task::spawn_blocking(move || sweep_keep_parts(&keep, KEEP_DEPTH)).await;
-    }
     let checked = recheck_trackers(app).await;
     let handles: Vec<Handle> = app
         .session
@@ -3542,7 +3660,7 @@ mod tests {
                 let mut r = ErrorRetry::default();
                 assert_eq!(r.take(H, t0, why, cheap, Asked::User), Retry::Now);
                 assert_eq!(r.take(H, t0 + s(10), why, cheap, Asked::User), Retry::Wait);
-                assert!(r.user_waits(H));
+                assert!(r.user_waits(H, t0 + s(10)));
                 assert_eq!(
                     r.take(H, t0 + s(20), why, cheap, Asked::Auto),
                     Retry::Wait,
@@ -3553,7 +3671,7 @@ mod tests {
                     Retry::Now,
                     "{case}"
                 );
-                assert!(!r.user_waits(H), "{case}: used once");
+                assert!(!r.user_waits(H, t0 + s(30)), "{case}: used once");
                 assert_eq!(
                     r.take(H, t0 + s(90), why, cheap, Asked::Auto),
                     auto(why, cheap),
@@ -3564,7 +3682,7 @@ mod tests {
                 assert_eq!(r.take(H, t0, why, cheap, Asked::User), Retry::Now);
                 assert_eq!(r.take(H, t0 + s(10), why, cheap, Asked::User), Retry::Wait);
                 r.forget(H);
-                assert!(!r.user_waits(H));
+                assert!(!r.user_waits(H, t0 + s(10)));
                 assert_eq!(r.left(H, t0 + s(10)), Duration::ZERO);
                 assert_eq!(
                     r.take(H, t0 + s(10), why, cheap, Asked::Auto),
@@ -3573,6 +3691,72 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A user's ask within the backoff goes stale: once the torrent was seen running, and one
+    /// backoff period after the backoff ended. Then the bridge's own rules apply again.
+    #[test]
+    fn a_users_ask_within_the_backoff_goes_stale() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        let day = s(86_400);
+        // the reviewer's case: asked, seen running, a full disk a day later
+        let mut r = ErrorRetry::default();
+        assert_eq!(r.take(H, t0, Why::DiskFull, false, Asked::User), Retry::Now);
+        assert_eq!(
+            r.take(H, t0 + s(5), Why::DiskFull, false, Asked::User),
+            Retry::Wait
+        );
+        r.running(H);
+        let later = t0 + day;
+        assert_eq!(
+            r.take(H, later, Why::DiskFull, false, Asked::Auto),
+            Retry::GiveUp
+        );
+        // seen running inside the window: used up even then
+        let mut r = ErrorRetry::default();
+        assert_eq!(r.take(H, t0, Why::DiskFull, false, Asked::User), Retry::Now);
+        assert_eq!(
+            r.take(H, t0 + s(5), Why::DiskFull, false, Asked::User),
+            Retry::Wait
+        );
+        r.running(H);
+        assert_eq!(
+            r.take(H, t0 + s(31), Why::DiskFull, false, Asked::Auto),
+            Retry::GiveUp
+        );
+        // never seen running: honoured until one backoff period (30 s) after the backoff (30 s)
+        for (at, want) in [
+            (s(59), Retry::Now),
+            (s(60), Retry::Now),
+            (s(61), Retry::GiveUp),
+        ] {
+            let mut r = ErrorRetry::default();
+            assert_eq!(r.take(H, t0, Why::DiskFull, false, Asked::User), Retry::Now);
+            assert_eq!(
+                r.take(H, t0 + s(5), Why::DiskFull, false, Asked::User),
+                Retry::Wait
+            );
+            assert_eq!(r.user_waits(H, t0 + at), want == Retry::Now, "{at:?}");
+            assert_eq!(
+                r.take(H, t0 + at, Why::DiskFull, false, Asked::Auto),
+                want,
+                "{at:?}"
+            );
+            assert!(!r.user_waits(H, t0 + at), "gone either way");
+        }
+        // a day later without anything in between
+        let mut r = ErrorRetry::default();
+        assert_eq!(r.take(H, t0, Why::DiskFull, false, Asked::User), Retry::Now);
+        assert_eq!(
+            r.take(H, t0 + s(5), Why::DiskFull, false, Asked::User),
+            Retry::Wait
+        );
+        assert_eq!(
+            r.take(H, t0 + day, Why::DiskFull, false, Asked::Auto),
+            Retry::GiveUp
+        );
     }
 
     /// A load that failed starts its backoff at once (the tick does not try it again in the same
@@ -3904,40 +4088,129 @@ mod tests {
         }
     }
 
-    /// librqbit's own restart (`unpause`) of a torrent in error deletes its resume file and checks
-    /// every piece: the bridge calls it in one place only, `apply_as`'s start of a paused handle
-    /// (`Run::Paused`, never an errored one). Reads the sources, like the test above.
-    #[test]
-    fn only_a_paused_handle_is_unpaused() {
-        let call = "unp\x61use(";
+    /// Every `.rs` file of `bridge/src`, squeezed: (file name, whole, without its tests).
+    fn sources() -> Vec<(String, String, String)> {
         let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut out = Vec::new();
         for f in std::fs::read_dir(&src).unwrap() {
             let p = f.unwrap().path();
             if p.extension() != Some(std::ffi::OsStr::new("rs")) {
                 continue;
             }
-            let mut code = squeeze(&std::fs::read_to_string(&p).unwrap());
+            let whole = squeeze(&std::fs::read_to_string(&p).unwrap());
+            let mut code = whole.clone();
             if let Some(t) = code.find("#[cfg(test)]modtests{") {
                 code.truncate(t);
             }
-            let found: Vec<usize> = code.match_indices(call).map(|(i, _)| i).collect();
-            if p.file_name() != Some(std::ffi::OsStr::new("store.rs")) {
-                assert!(found.is_empty(), "{}", p.display());
+            let name = p.file_name().unwrap().to_string_lossy().into_owned();
+            out.push((name, whole, code));
+        }
+        assert!(out.iter().any(|(n, ..)| n == "store.rs"));
+        out
+    }
+
+    /// The squeezed item that starts at `sig`, to its matching closing brace.
+    fn body_of<'a>(code: &'a str, sig: &str) -> &'a str {
+        let from = code.find(sig).unwrap_or_else(|| panic!("{sig} not found"));
+        let open = from + code[from..].find('{').unwrap();
+        let mut depth = 0;
+        for (i, c) in code[open..].char_indices() {
+            match c {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return &code[from..open + i + 1];
+                    }
+                }
+                _ => {}
+            }
+        }
+        panic!("{sig} has no end")
+    }
+
+    fn store_code() -> String {
+        sources()
+            .into_iter()
+            .find(|(n, ..)| n == "store.rs")
+            .unwrap()
+            .2
+    }
+
+    #[test]
+    fn a_body_is_found_to_its_end() {
+        let code = squeeze("fn a(x: u8) -> u8 {\n if x { b(\"{x}\") } else { 0 }\n}\nfn c() {}");
+        assert_eq!(
+            body_of(&code, "fna("),
+            "fna(x:u8)->u8{ifx{b(\"{x}\")}else{0}}"
+        );
+        assert_eq!(body_of(&code, "fnc("), "fnc(){}");
+    }
+
+    /// librqbit's own restart (`unpause`) of a torrent in error deletes its resume file and checks
+    /// every piece: the bridge calls it in one place only, `apply_as`'s start of a paused handle
+    /// (`Run::Paused`, never an errored one), and never names it otherwise (a function pointer) nor
+    /// calls the API's own start, which unpauses too. Reads the sources, like the test above.
+    #[test]
+    fn only_a_paused_handle_is_unpaused() {
+        let name = "unp\x61use";
+        let api_start = "api_torrent_action_st\x61rt";
+        for (file, whole, code) in sources() {
+            assert!(!whole.contains(api_start), "{file}");
+            let found: Vec<usize> = code.match_indices(name).map(|(i, _)| i).collect();
+            if file != "store.rs" {
+                assert!(found.is_empty(), "{file}");
                 continue;
             }
-            assert_eq!(found.len(), 1, "one call, in apply_as");
+            assert_eq!(found.len(), 1, "named once, in apply_as");
             let at = found[0];
+            assert!(
+                code[at..].starts_with("unp\x61use(&h)"),
+                "called, on the handle"
+            );
+            let body = body_of(&code, "asyncfnapply_as(");
             let from = code.find("asyncfnapply_as(").unwrap();
-            let to = from
-                + code[from..]
-                    .find("asyncfnmove_to_keep(")
-                    .unwrap_or(code.len() - from);
-            assert!((from..to).contains(&at), "in apply_as");
+            assert!((from..from + body.len()).contains(&at), "in apply_as");
             let arm = "ifp.run&&run==Run::Paused{ifletErr(e)=app.session.";
             assert!(code[..at].ends_with(arm), "only in its Run::Paused arm");
-            let r = code.find("pubasyncfnrestart_errored(").unwrap();
-            assert!(r < from && !code[r..from].contains(call));
+            assert!(!body_of(&code, "pubasyncfnrestart_errored(").contains(name));
         }
+    }
+
+    /// A3, by the sources: the use sites of the bug 4 and 5 fixes go through the decisions the
+    /// tests above pin by behaviour (`info_usable`, `reload_when`, `start_after_reload`).
+    #[test]
+    fn the_fixed_decisions_are_the_ones_used() {
+        let code = store_code();
+        let ensure = body_of(&code, "pubasyncfnensure_loaded(");
+        assert!(
+            ensure.contains("info_usable(&info,id)"),
+            "ensure_loaded asks info_usable"
+        );
+        assert!(!ensure.contains("parse_info("), "and parses nothing itself");
+        let reload = body_of(&code, "pubasyncfnreload_refused(");
+        assert!(
+            reload.contains("reload_when(h,need,async{"),
+            "reload_refused: reload_when"
+        );
+        for no in [".or(", "unwrap_or", "Ok(h)", "Err(_)"] {
+            assert!(
+                !reload.contains(no),
+                "reload_refused falls back to nothing: {no}"
+            );
+        }
+        assert!(
+            reload.ends_with(".await}"),
+            "reload_when's answer is its answer"
+        );
+        let apply = body_of(&code, "asyncfnapply_as(");
+        let start = "letr=reload_refused(app,h.clone(),None).await;\
+                     if!start_after_reload(&h,&r,Arc::ptr_eq){return;}";
+        assert!(
+            apply.contains(start),
+            "apply goes on only by start_after_reload"
+        );
+        assert_eq!(apply.matches("reload_refused(").count(), 1);
     }
 
     #[test]
@@ -4257,6 +4530,10 @@ mod tests {
         std::fs::create_dir_all(src.parent().unwrap()).unwrap();
         std::fs::write(&src, b"whole file").unwrap();
         let cross = |_: &Path, _: &Path| Err(std::io::Error::other("another volume"));
+        let link = |a: &Path, b: &Path| std::fs::hard_link(a, b);
+        let keep = |s: &Path, d: &Path, copy: &dyn Fn(&Path, &Path) -> std::io::Result<()>| {
+            move_file_by(s, d, Dest::Keep, cross, copy, link)
+        };
         // a copy cut off by a full disk: half written, then the error. It writes to the bridge's
         // own name, never the real one (a quit part way leaves that, which a start removes).
         let part = keep_part_path(&dst);
@@ -4266,30 +4543,115 @@ mod tests {
             std::fs::write(to, b"whole").unwrap();
             Err(std::io::Error::other("disk full"))
         };
-        assert!(move_file_by(&src, &dst, cross, half).is_err());
+        assert!(keep(&src, &dst, &half).is_err());
         assert!(!dst.exists(), "no half copy left");
         assert!(!part.exists(), "nor its part");
         assert_eq!(std::fs::read(&src).unwrap(), b"whole file", "source intact");
         // a copy that worked across volumes: the source goes
         let copy = |a: &Path, b: &Path| std::fs::copy(a, b).map(|_| ());
-        move_file_by(&src, &dst, cross, copy).unwrap();
+        keep(&src, &dst, &copy).unwrap();
         assert_eq!(std::fs::read(&dst).unwrap(), b"whole file");
         assert!(!src.exists());
-        assert!(!part.exists(), "renamed into place");
+        assert!(!part.exists(), "linked into place, the part gone");
         // a source that cannot be deleted after the copy (a directory here): the copy goes again
         std::fs::remove_file(&dst).unwrap();
         std::fs::create_dir_all(&src).unwrap();
         let made = |_: &Path, b: &Path| std::fs::write(b, b"copy");
-        assert!(move_file_by(&src, &dst, cross, made).is_err());
+        assert!(keep(&src, &dst, &made).is_err());
         assert!(!dst.exists(), "no second copy");
         assert!(!part.exists());
         assert!(src.is_dir());
-        // a plain rename
+        // a file that appeared in its place during the copy is never replaced
         std::fs::remove_dir(&src).unwrap();
-        std::fs::write(&src, b"again").unwrap();
+        std::fs::write(&src, b"mine").unwrap();
+        let racing = |_: &Path, to: &Path| {
+            std::fs::write(&dst, b"the user's").unwrap();
+            std::fs::write(to, b"mine")
+        };
+        let e = keep(&src, &dst, &racing).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&dst).unwrap(), b"the user's", "not replaced");
+        assert_eq!(std::fs::read(&src).unwrap(), b"mine", "left in the cache");
+        assert!(!part.exists());
+        // a plain rename
+        std::fs::remove_file(&dst).unwrap();
         move_file(&src, &dst).unwrap();
-        assert_eq!(std::fs::read(&dst).unwrap(), b"again");
+        assert_eq!(std::fs::read(&dst).unwrap(), b"mine");
         assert!(!src.exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Item 5: a copy into the cache (a kept file moved back) is a plain copy to its place, which
+    /// replaces librqbit's empty file there; only one into the keep directory uses a part file.
+    #[test]
+    fn a_copy_into_the_cache_uses_no_part_file() {
+        let dst = Path::new("c").join("t").join("a.mkv");
+        assert_eq!(copy_target(&dst, Dest::Cache), dst);
+        assert_eq!(
+            copy_target(&dst, Dest::Keep),
+            Path::new("c").join("t").join(".a.mkv.mote-part")
+        );
+        let d = std::env::temp_dir().join(format!("mote-moveback-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let src = d.join("keep").join("a.mkv");
+        let dst = d.join("cache").join("t").join("a.mkv");
+        std::fs::create_dir_all(src.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(dst.parent().unwrap()).unwrap();
+        std::fs::write(&src, b"kept").unwrap();
+        std::fs::write(&dst, b"").unwrap(); // librqbit's empty file
+        let cross = |_: &Path, _: &Path| Err(std::io::Error::other("another volume"));
+        let copy = |a: &Path, b: &Path| {
+            assert_eq!(b, dst, "straight to its place");
+            std::fs::copy(a, b).map(|_| ())
+        };
+        let no_link = |_: &Path, _: &Path| -> std::io::Result<()> { panic!("no link") };
+        move_file_by(&src, &dst, Dest::Cache, cross, copy, no_link).unwrap();
+        assert_eq!(std::fs::read(&dst).unwrap(), b"kept");
+        assert!(!src.exists());
+        assert!(!keep_part_path(&dst).exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Item 6: the last step of a copy into the keep directory never replaces a file; without
+    /// hard links (FAT, exFAT, some shares) it renames only into a free place.
+    #[test]
+    fn a_part_is_put_in_place_without_replacing_anything() {
+        use std::io::{Error, ErrorKind};
+        assert_eq!(final_step(&Ok(())), Final::Placed);
+        assert_eq!(
+            final_step(&Err(Error::from(ErrorKind::AlreadyExists))),
+            Final::Taken
+        );
+        for k in [
+            ErrorKind::Unsupported,
+            ErrorKind::PermissionDenied,
+            ErrorKind::Other,
+            ErrorKind::InvalidInput,
+        ] {
+            assert_eq!(final_step(&Err(Error::from(k))), Final::NoLinks, "{k:?}");
+        }
+        let d = std::env::temp_dir().join(format!("mote-place-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let (part, dst) = (d.join(".a.mote-part"), d.join("a"));
+        let unsupported = |_: &Path, _: &Path| Err(Error::from(ErrorKind::Unsupported));
+        // no links, free: renamed
+        std::fs::write(&part, b"new").unwrap();
+        place_part(&part, &dst, unsupported).unwrap();
+        assert_eq!(std::fs::read(&dst).unwrap(), b"new");
+        assert!(!part.exists());
+        // no links, taken: left alone, the part goes
+        std::fs::write(&part, b"newer").unwrap();
+        let e = place_part(&part, &dst, unsupported).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&dst).unwrap(), b"new");
+        assert!(!part.exists());
+        // a real link onto a taken place
+        std::fs::write(&part, b"newer").unwrap();
+        let e = place_part(&part, &dst, |a, b| std::fs::hard_link(a, b)).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&dst).unwrap(), b"new");
+        assert!(!part.exists());
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -4574,20 +4936,60 @@ mod tests {
             std::fs::write(d.join(f), b"x").unwrap();
             std::fs::write(deep.join(f), b"x").unwrap();
         }
-        sweep_keep_parts(&d, 8);
-        for dir in [&d, &deep] {
-            assert!(!dir.join(".a.mkv.mote-part").exists(), "removed");
-            assert!(dir.join("a.mkv").exists(), "the user's");
-            assert!(dir.join("a.mkv.mote-part").exists(), "the user's too");
-        }
+        // only the folders given, one listing each: the root here, not the folders below it
+        sweep_keep_parts(&BTreeSet::from([d.clone()]));
+        assert!(!d.join(".a.mkv.mote-part").exists(), "removed");
+        assert!(d.join("a.mkv").exists(), "the user's");
+        assert!(d.join("a.mkv.mote-part").exists(), "the user's too");
         assert!(d.join(".b.mkv.mote-part").is_dir(), "a folder stays");
-        // at most this deep
-        let deeper = deep.join("x");
-        std::fs::create_dir_all(&deeper).unwrap();
-        std::fs::write(deeper.join(".c.mote-part"), b"x").unwrap();
-        sweep_keep_parts(&d, 1);
-        assert!(deeper.join(".c.mote-part").exists(), "beyond the depth");
+        assert!(
+            deep.join(".a.mkv.mote-part").exists(),
+            "a folder not given is not looked at"
+        );
+        sweep_keep_parts(&BTreeSet::from([deep.clone(), d.join("gone")]));
+        assert!(!deep.join(".a.mkv.mote-part").exists());
+        assert!(deep.join("a.mkv").exists());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Item 2: the folders swept are those the index puts keep files in: kept ones' and those
+    /// of `keep` files not moved yet, never a stream or warm file's, never outside the keep folder.
+    #[test]
+    fn only_the_folders_keep_files_go_into_are_swept() {
+        let keep = Path::new("K");
+        let f = |path: &str, mode: Mode, kept: Option<&str>| FileEntry {
+            path: path.into(),
+            length: 1,
+            mode,
+            kept: kept.map(PathBuf::from),
+            held: false,
+        };
+        let mut e = crate::cache::leak::entry();
+        e.files = vec![
+            f(
+                "Show/Season 1/e1.mkv",
+                Mode::Keep,
+                Some("Show/Season 1/e1 (1).mkv"),
+            ),
+            f("Show/Season 2/e1.mkv", Mode::Keep, None),
+            f("Show/extras/x.mkv", Mode::Warm, None),
+            f("Show/other/y.mkv", Mode::Stream, None),
+            f("Show/a:b/z.mkv", Mode::Keep, None),
+            f("../up/z.mkv", Mode::Keep, None),
+        ];
+        let mut single = crate::cache::leak::entry();
+        single.files = vec![f("film.mkv", Mode::Keep, None)];
+        let mut index = Index::default();
+        index.torrents.insert("a".into(), e);
+        index.torrents.insert("b".into(), single);
+        let dirs = keep_part_dirs(keep, &index);
+        let s1 = keep.join("Show").join("Season 1");
+        let s2 = keep.join("Show").join("Season 2");
+        let odd = keep.join("Show").join(sanitize_component("a:b"));
+        let up = keep.join(sanitize_component("..")).join("up");
+        let want: BTreeSet<PathBuf> = [s1, s2, odd, up, keep.to_path_buf()].into();
+        assert_eq!(dirs, want);
+        assert!(dirs.iter().all(|d| d.starts_with(keep)), "never outside");
     }
 
     /// B4: which files a keep batch moves, under which names, and why the others wait.
