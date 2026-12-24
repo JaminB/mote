@@ -294,10 +294,14 @@ a restart (of the page or of the bridge).
   starts it. The bridge does that by itself (a lease, warm or keep) only when such a resume file is
   there and the error was not a full disk (or quota); otherwise it stays in `error` until the user plays
   a file of it (`GET /t/{hash}/{i}`), resumes it (`POST …/resume`) or resumes all, which start it again
-  even when every piece is then checked. The backoff applies to those too: a resume of a `warm`/`keep`
-  file of one within it answers `503` and keeps the hold, as does a resume whose restart failed. A torrent
-  whose reload failed is loaded again by the bridge after 30 s, doubling to 10 min. A peek read counts as the
-  bridge's own. What survives a bridge restart: the verified pieces on disk; the backoff is memory only.
+  even when every piece is then checked. Any read that is not a peek counts as the user's (a player, a
+  LAN renderer, `?dl=1`); a peek counts as the bridge's own. The backoff applies to the user's asks too,
+  but one made within it is remembered: the bridge's own next pass once the backoff ran out starts the
+  torrent as the user asked (even after a full disk, or with no usable resume file), and only that once.
+  A resume of a `warm`/`keep` file of one within its backoff ends the hold and answers as usual (the
+  start follows by itself); a resume whose restart failed answers the error and keeps the hold. A torrent
+  whose reload failed is loaded again by the bridge after 30 s, doubling to 10 min. What survives a
+  bridge restart: the verified pieces on disk; the backoff and a remembered ask are memory only.
 - `have`: verified bytes of the file on disk. `complete`: `have >= length`.
 - `localPath`: only for kept files that exist; for display only. The page can never send a path.
 - `cached`: the cache directory may hold data for this torrent.
@@ -319,7 +323,10 @@ with `Content-Range`; `?dl=1` adds `Content-Disposition: attachment`. `Cache-Con
   with `x-mote-status: error` (an exposed header) and a `text/plain` body `torrent error: <librqbit's
   text>`, e.g. a disk that was full. The request counts as the user wanting the torrent to run, so it is
   started again if its backoff allows (see `state` under `GET /state`; a peek counts as the bridge's own);
-  asking again later may then succeed. From 0.8.0 a stream that would reload a paused torrent holding a
+  asking again later may then succeed. Within the backoff (0.8.0) a read that is not a peek also gets
+  `Retry-After: <seconds>` (an exposed header, at least 1): the bridge starts the torrent by itself then,
+  as asked, so asking again sooner changes nothing. A peek never gets it. A read that waited for another
+  request's work on the torrent and found the file kept meanwhile is read from the keep directory. From 0.8.0 a stream that would reload a paused torrent holding a
   refused tracker, and whose load fails, is answered with that error instead of reading the old handle.
   A read already open when the torrent fails may wait for pieces that do not come; the page's player
   loads it again, and that request gets the `503`.
@@ -392,11 +399,16 @@ second every file of the torrent. Returns the torrent as in `/state` (one elemen
   of the torrent, all of a torrent's at once (0.8.0). The torrent keeps its verified pieces but
   the moved files' (and the up to 2 pieces they share with a neighbour, fetched again when that
   neighbour needs them), so only a sample is checked; before 0.8.0 every piece was checked once
-  per kept file. A file that cannot be moved stays in the cache and is tried again after 30 s,
-  doubling up to 10 min; a copy across volumes that fails leaves no partial file.
+  per kept file. The files move one at a time, and each is recorded kept (the index saved, the
+  pieces left written to the torrent's resume file) as it lands, so a quit or an update part way
+  loses neither. A file that cannot be moved, or has no free or safe name there, stays in the cache
+  and is tried again after 30 s, doubling up to 10 min. A copy across volumes is written as
+  `.<name>.mote-part` beside its place and renamed when whole; one that fails is removed, and one
+  a quit or crash cut off is removed at the next start (only files named exactly so).
 - `keep` → `stream`/`warm` on a kept file moves it back from the keep directory into the
   cache, then librqbit re-verifies it in full (pieces shared with neighbouring files whose data is
-  gone are fetched again when needed).
+  gone are fetched again when needed); pieces the torrent kept for its next load are dropped first
+  (0.8.0), or the moved file would be fetched again rather than found.
 - Errors: `400` bad body, `404` unknown torrent/file, `409` cache off (`--no-cache` accepts
   only `stream`), `409` warm of more bytes than the cache limit, `409` keep→other while the
   torrent is being read (retry when playback stops).

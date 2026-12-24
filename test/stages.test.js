@@ -480,6 +480,17 @@ describe('bridgeReason', () => {
     expect(bridgeReason('Host is down (os error 112)')).not.toMatch(/disk full/)
     expect(bridgeReason('torrent error: something odd')).toBe('The bridge stopped this torrent with an error (something odd). Play it again to try once more.')
     expect(bridgeReason('')).toBe('The bridge stopped this torrent with an error. Play it again to try once more.')
+    // within its backoff (Retry-After): the bridge starts it by itself then, so no "play it again"
+    expect(bridgeReason('ENOSPC', 30)).toBe('The bridge could not write to its disk (disk full?). Free some space. The bridge will try again in about 30 s.')
+    expect(bridgeReason('Access is denied. (os error 5)', 12)).toBe('The bridge may not write to its cache folder (permission denied). Fix that. The bridge will try again in about 12 s.')
+    expect(bridgeReason('torrent error: something odd', 1)).toBe('The bridge stopped this torrent with an error (something odd). The bridge will try again in about 1 s.')
+    expect(bridgeReason('something odd', 0)).toMatch(/Play it again/)
+    expect(bridgeReason('something odd', 'x')).toMatch(/Play it again/)
+    expect(bridgeReason('something odd', -3)).toMatch(/Play it again/)
+    // the probe's Retry-After reaches the words; the events' err has none
+    expect(playError({ mode: 'bridge', probe: { ok: false, status: 503, error: true, retry: 25, text: 'torrent error: ENOSPC' } })).toMatch(/try again in about 25 s/)
+    expect(playError({ mode: 'bridge', err: 'ENOSPC', probe: { ok: false, status: 503, error: true, retry: 25, text: 'torrent error: ENOSPC' } })).toMatch(/try again in about 25 s/)
+    expect(playError({ mode: 'bridge', err: 'ENOSPC' })).toMatch(/then play it again/)
     const long = bridgeReason('x'.repeat(400))
     expect(long.length).toBeLessThan(260)
     expect(long).toMatch(/…/)

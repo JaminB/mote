@@ -100,6 +100,7 @@ pub fn router(app: Arc<App>) -> Router {
             header::CONTENT_RANGE,
             header::CONTENT_LENGTH,
             header::ACCEPT_RANGES,
+            header::RETRY_AFTER,
             HeaderName::from_static(X_STATUS),
             HeaderName::from_static(X_URL),
             HeaderName::from_static(X_CTYPE),
@@ -678,7 +679,7 @@ async fn serve(
     // kept file is read from the keep directory and takes none. Refused before `touch`, so a
     // refused read leaves no trace that could start the torrent.
     // Asked once: a kept file deleted meanwhile must not open a librqbit stream without a slot.
-    let kept_at = app.store.kept_path(f);
+    let mut kept_at = app.store.kept_path(f);
     let slot = match crate::streams::admit(
         kept_at.is_some(),
         how == Reader::Peek,
@@ -696,52 +697,42 @@ async fn serve(
     // take away the handle this request is about to read from.
     let opening = store::Opening::new(&act);
 
-    // A kept file is served straight from the keep directory: no torrent, no peers.
-    let (reader, len): (Box<dyn ReadSeek>, u64) = if let Some(p) = &kept_at {
-        match tokio::fs::File::open(&p).await {
-            Ok(fh) => (Box::new(fh), f.length),
-            Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e),
-        }
-    } else {
+    let mut streamed: Option<(Box<dyn ReadSeek>, u64)> = None;
+    if kept_at.is_none() {
         // Trackers this run has not checked are checked first, outside `ops` (3 s at most).
         store::prepare_load(&app, &hx).await;
         let handle = {
             let _g = app.store.ops.lock().await;
-            let h = match store::ensure_loaded(&app, &hx, true, vec![]).await {
-                Ok(h) => h,
-                Err(e) => return e.into_response(),
-            };
-            // librqbit stopped it with an error: never waited on. A play (the user's, or a
-            // renderer's) wants it to run, so it is loaded again if its backoff allows, even when
-            // that checks all its data; a peek is the page's own and only restarts a cheap one.
-            // This request is answered at once either way.
-            if let Some(why) = store::torrent_error(&h) {
-                let asked = if how == Reader::Peek {
-                    store::Asked::Auto
-                } else {
-                    store::Asked::User
-                };
-                store::restart_errored(&app, &h, asked).await;
-                return errored(&why);
-            }
-            // A paused handle holding a tracker this run refused is loaded again before this read
-            // starts it (this request's own `Opening` does not stand in the way; another reader's
-            // does, and then the handle is running for that reader already).
-            if h.is_paused() {
-                match store::reload_refused(&app, h, Some(idx)).await {
-                    Ok(h) => h,
-                    Err(e) => return e.into_response(),
-                }
+            // A keep move may have ended while this request waited for `ops`: the file is in the
+            // keep directory now and its pieces are cleared in the torrent, which would fetch it
+            // again. It is read from the keep copy instead.
+            kept_at = app.store.kept_path_of(&hx, idx);
+            if kept_at.is_some() {
+                None
             } else {
-                h
+                match stream_handle(&app, &hx, idx, how).await {
+                    Ok(h) => Some(h),
+                    Err(r) => return r,
+                }
             }
         };
-        let s = match handle.clone().stream(idx).await {
-            Ok(s) => s,
+        if let Some(handle) = handle {
+            let s = match handle.stream(idx).await {
+                Ok(s) => s,
+                Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e),
+            };
+            let len = s.len();
+            streamed = Some((Box::new(s), len));
+        }
+    }
+    // A kept file is served straight from the keep directory: no torrent, no peers.
+    let (reader, len): (Box<dyn ReadSeek>, u64) = match (streamed, &kept_at) {
+        (Some(s), _) => s,
+        (None, Some(p)) => match tokio::fs::File::open(&p).await {
+            Ok(fh) => (Box::new(fh), f.length),
             Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e),
-        };
-        let len = s.len();
-        (Box::new(s), len)
+        },
+        (None, None) => return err(StatusCode::INTERNAL_SERVER_ERROR, "no source"),
     };
     let kept = kept_at.is_some();
     let (status, start, end) = match headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
@@ -857,10 +848,46 @@ async fn serve(
     res
 }
 
+/// The handle a stream reads from, loaded and started again as needed. Caller holds `ops`.
+async fn stream_handle(
+    app: &App,
+    hx: &str,
+    idx: usize,
+    how: Reader,
+) -> Result<store::Handle, Response> {
+    let h = store::ensure_loaded(app, hx, true, vec![])
+        .await
+        .map_err(IntoResponse::into_response)?;
+    // librqbit stopped it with an error: never waited on. A play (the user's, or a renderer's: any
+    // read but a peek) wants it to run, so it is loaded again if its backoff allows, even when
+    // that checks all its data; a peek is the page's own and only restarts a cheap one. This
+    // request is answered at once either way; within the backoff with when the bridge starts it
+    // by itself (`Retry-After`).
+    if let Some(why) = store::torrent_error(&h) {
+        let asked = if how == Reader::Peek {
+            store::Asked::Auto
+        } else {
+            store::Asked::User
+        };
+        let r = store::restart_errored(app, &h, asked).await;
+        return Err(errored(&why, retry_after(asked, &r)));
+    }
+    // A paused handle holding a tracker this run refused is loaded again before this read starts
+    // it (this request's own `Opening` does not stand in the way; another reader's does, and then
+    // the handle is running for that reader already).
+    if h.is_paused() {
+        store::reload_refused(app, h, Some(idx))
+            .await
+            .map_err(IntoResponse::into_response)
+    } else {
+        Ok(h)
+    }
+}
+
 /// The answer for a torrent librqbit stopped with an error (0.7.4): `503`, `x-mote-status: error`
 /// and its error text, so the page can say why instead of blaming the file's format.
-fn errored(why: &str) -> Response {
-    (
+fn errored(why: &str, retry: Option<u64>) -> Response {
+    let mut r = (
         StatusCode::SERVICE_UNAVAILABLE,
         [(
             HeaderName::from_static(X_STATUS),
@@ -868,7 +895,23 @@ fn errored(why: &str) -> Response {
         )],
         format!("torrent error: {why}"),
     )
-        .into_response()
+        .into_response();
+    if let Some(s) = retry {
+        r.headers_mut().insert(header::RETRY_AFTER, s.into());
+    }
+    r
+}
+
+/// Seconds until the bridge starts an errored torrent by itself, for a read that found it within
+/// its backoff: only a read that counts as the user's (not a peek), whose ask the start then honours
+/// (`ErrorRetry::take`). At least 1.
+fn retry_after(asked: store::Asked, r: &store::Restart) -> Option<u64> {
+    match (asked, r) {
+        (store::Asked::User, store::Restart::Wait(left)) => {
+            Some(left.as_secs() + u64::from(left.subsec_nanos() > 0)).map(|s| s.max(1))
+        }
+        _ => None,
+    }
 }
 
 /// Too many reads open at once (`streams.rs`): `503`, `x-mote-status: busy` and why, at once.
@@ -3098,15 +3141,39 @@ mod tests {
     async fn a_torrent_in_error_is_answered_at_once_with_its_reason() {
         let r = errored(
             "error writing to file 0: There is not enough space on the disk (os error 112)",
+            None,
         );
         assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(r.headers().get(X_STATUS).unwrap(), "error");
+        assert!(r.headers().get(header::RETRY_AFTER).is_none());
         let b = axum::body::to_bytes(r.into_body(), 4096).await.unwrap();
         let t = String::from_utf8(b.to_vec()).unwrap();
         assert!(
             t.starts_with("torrent error: ") && t.contains("os error 112"),
             "{t}"
         );
+    }
+
+    /// A read of a torrent in error within its backoff says when the bridge starts it by itself:
+    /// only a read that counts as the user's, whose ask that start honours (a peek's does not).
+    #[test]
+    fn a_read_within_the_backoff_says_when_it_starts_again() {
+        use store::{Asked, Restart};
+        let s = std::time::Duration::from_millis;
+        assert_eq!(
+            retry_after(Asked::User, &Restart::Wait(s(29_100))),
+            Some(30)
+        );
+        assert_eq!(
+            retry_after(Asked::User, &Restart::Wait(s(30_000))),
+            Some(30)
+        );
+        assert_eq!(retry_after(Asked::User, &Restart::Wait(s(0))), Some(1));
+        assert_eq!(retry_after(Asked::Auto, &Restart::Wait(s(5_000))), None);
+        assert_eq!(retry_after(Asked::User, &Restart::Started), None);
+        assert_eq!(retry_after(Asked::User, &Restart::GaveUp), None);
+        let r = errored("x", Some(30));
+        assert_eq!(r.headers().get(header::RETRY_AFTER).unwrap(), "30");
     }
 
     #[tokio::test]

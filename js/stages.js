@@ -301,8 +301,8 @@ export function rateChoices (current, rates = RATES) {
 /**
  * What the player says when the video element failed before it ever played. Through the bridge the
  * element's error says nothing about why, so the bridge's own word goes first: the torrent's error from
- * the events stream (`err`), or the stream's answer (`probe`: { ok, status, error, busy, text } from a 1-byte
- * read; status 0 when it did not answer). The file's format is blamed only when the bridge served bytes
+ * the events stream (`err`), or the stream's answer (`probe`: { ok, status, error, busy, retry, text } from a 1-byte
+ * read; status 0 when it did not answer; `retry`: its Retry-After seconds, 0 when none). The file's format is blamed only when the bridge served bytes
  * (or there is no bridge) and the element still refused them.
  * -> a sentence
  */
@@ -313,8 +313,9 @@ export function playError ({ played = false, ext = '', mode = 'webrtc', err = nu
   if (played) return 'Playback stopped: the file can no longer be read.'
   const format = 'This browser cannot play .' + (ext || '?') + ' files. Download to play elsewhere.'
   if (mode !== 'bridge') return format
-  const why = err || (probe && !probe.ok && probe.error ? probe.text : null)
-  if (why) return bridgeReason(why)
+  const failed = probe && !probe.ok && probe.error
+  const why = err || (failed ? probe.text : null)
+  if (why) return bridgeReason(why, failed ? probe.retry : 0)
   if (!probe) return format
   if (probe.ok) return format
   if (probe.status === 0) return 'The bridge did not answer. Check that it is running.'
@@ -329,12 +330,16 @@ const DISK_FULL = /not enough space|no space left|disk (is )?full|enospc|edquot|
 /**
  * A librqbit error, in plain words; its own text, cut short, when it is none of the known ones. From
  * 0.8.0 the bridge starts such a torrent again by itself only when that is cheap and its disk was not
- * full; a play or a resume always does. So the words say what the user does next.
+ * full; a play or a resume always does. So the words say what the user does next. `retry`: the
+ * seconds the bridge said it waits (Retry-After: it was tried moments ago, and starts it by itself
+ * then, as asked); playing again before that changes nothing.
  */
-export function bridgeReason (text) {
+export function bridgeReason (text, retry = 0) {
   const t = String(text || '').replace(/^torrent error:\s*/i, '').trim()
-  if (DISK_FULL.test(t)) return 'The bridge could not write to its disk (disk full?). Free some space, then play it again (or resume it).'
-  if (/permission denied|access is denied|eacces/i.test(t)) return 'The bridge may not write to its cache folder (permission denied). Fix that, then play it again.'
+  const s = Math.ceil(Number(retry) || 0)
+  const wait = s > 0 ? ` The bridge will try again in about ${s} s.` : ''
+  if (DISK_FULL.test(t)) return 'The bridge could not write to its disk (disk full?).' + (wait ? ' Free some space.' + wait : ' Free some space, then play it again (or resume it).')
+  if (/permission denied|access is denied|eacces/i.test(t)) return 'The bridge may not write to its cache folder (permission denied).' + (wait ? ' Fix that.' + wait : ' Fix that, then play it again.')
   const short = t.length > 160 ? t.slice(0, 157) + '…' : t
-  return 'The bridge stopped this torrent with an error' + (short ? ` (${short})` : '') + '. Play it again to try once more.'
+  return 'The bridge stopped this torrent with an error' + (short ? ` (${short})` : '') + '.' + (wait || ' Play it again to try once more.')
 }
