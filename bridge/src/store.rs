@@ -1690,12 +1690,17 @@ pub async fn restart_errored(app: &App, h: &Handle, asked: Asked) -> Restart {
     let why = classify_error(&text, cfg!(windows));
     // Whether the start would be a sample check: a resume file of the right length (asked only when
     // it can change the answer, or for the log line).
-    let cheap = (asked == Asked::User || why != Why::DiskFull)
-        && h.with_metadata(|m| m.lengths().piece_bitfield_bytes())
-            .is_ok_and(|len| {
-                std::fs::metadata(resume_path(&app.store.dirs.cache, &hx))
-                    .is_ok_and(|m| m.is_file() && m.len() == len as u64)
-            });
+    // The resume file as it is now (read only when it can change the answer, or for the log
+    // line). An errored handle has no live bitfield, so nothing writes it before the take-out; these
+    // bytes stand in if `take_out`'s own read of it fails, rather than a check of every piece.
+    let disk = (asked == Asked::User || why != Why::DiskFull)
+        .then(|| h.with_metadata(|m| m.lengths().piece_bitfield_bytes()).ok())
+        .flatten()
+        .and_then(|len| {
+            let file = std::fs::read(resume_path(&app.store.dirs.cache, &hx)).ok();
+            resume_source(None, file, len)
+        });
+    let cheap = disk.is_some();
     let decided =
         app.store
             .retry
@@ -1723,7 +1728,10 @@ pub async fn restart_errored(app: &App, h: &Handle, asked: Asked) -> Restart {
                 "checking all its data"
             };
             logln!("cache: {hx} stopped with an error ({text}); loading it again, {how}");
-            let out = take_out(&app.session, &app.store, id, Resume::Keep).await;
+            let mut out = take_out(&app.session, &app.store, id, Resume::Keep).await;
+            if out.resume.is_none() {
+                out.resume = disk;
+            }
             match out.load(app).await {
                 Ok(_) => Restart::Started,
                 Err(err) => {
