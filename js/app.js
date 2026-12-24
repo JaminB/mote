@@ -2657,6 +2657,7 @@ function factsOf (mine) {
     error: mine.error,
     local: fs?.ready ? (fs.state === 'kept' ? 'kept' : 'cache') : null,
     fallback: engine.mode === 'bridge' && cacheTorrent(mine.hash)?.fallback === true,
+    publicTrackers: engine.mode === 'bridge' && cacheTorrent(mine.hash)?.publicTrackers === true,
     source: sv ? (sv.waiting ? 'waiting' : sv.source) : null
   }
 }

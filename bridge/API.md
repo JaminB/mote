@@ -144,6 +144,9 @@ check are checked in lists of 32 (the cap of one decision), at most 512 a pass (
 resolution pass looks up), in the order they were asked; any past 512 are checked in the pass that
 follows at once (0.8.0; before, a check of more than 32 at once left the rest unchecked until a later
 load asked them again, and a load with 26 or more unchecked trackers of its own could miss the fallback).
+A check that finds a refused name merely silent keeps the refusal, and the check of every stored
+tracker records nothing for a name its pass did not look up (0.8.0; before, both were recorded as
+silent, so a handle holding a refused tracker could stop being loaded again for it).
 
 Over the 32, trackers whose form librqbit could ever use (the rules above, before any lookup) take
 the places first, in the order given; the others fill what is left. A usable tracker is never
@@ -153,25 +156,64 @@ Stored trackers are never replaced by a shorter list: an add of a torrent the br
 knows (a magnet with fewer trackers, an info-hash only, a `.torrent`) adds its new trackers after
 the stored ones, without duplicates, up to the 32.
 
-**Fallback** (0.7.3). A torrent with no usable tracker of its own (none stored, as for a
-plugin's hash-and-name magnet, or none usable in this run) is announced to a fixed public list
-instead: the UDP entries of the page's `KNOWN_TRACKERS` in its order, less four whose names no longer
-resolve (from 0.7.4: `tracker.openbittorrent.com`, `tracker.tiny-vps.com`, `tracker.moeking.me` and
-`opentracker.i2p.rocks`, `trackers::FALLBACK_SKIPPED`; each only cost a lookup that ran to the deadline)
-(`trackers::FALLBACK`, a test keeps them tied), checked like any other tracker, so one whose name answers a private address is left
-out. Never for a private torrent (`private=1` in its info dict, BEP 27: librqbit keeps it off the
-DHT, and the fallback would give its info-hash and this machine's address to public trackers),
-and for a magnet still fetching its metadata only when it carries no trackers at all (one whose
-own are all refused may be private). An add checks the fallback before its load only when that load
-may need it, as a load decides (from 0.8.0: not for a private `.torrent`, nor when a tracker already
-stored for the torrent is usable). It is decided per load: it is never stored, never in `magnet`, `original` or `announce`,
-and never in a shared list. A torrent with at least one usable tracker of its own gets none of
-it; once one of its own becomes usable, a paused torrent is loaded again without it (as above),
-a running one at its next load. `GET /state` says `"fallback": true` when the loaded torrent holds
-only public-list trackers that are not its own (this run's list or an earlier one's, the skipped
-names included: librqbit restores a torrent at start-up with what it was given last time). From
-0.8.0 it is read off the loaded torrent: `false` when it is not loaded, and `false` when a stored
-tracker of its own is another spelling of a public one (it announces to its own tracker then).
+**Public trackers** (0.7.3 as the fallback; the union from 0.8.0). A torrent that is not private
+is announced to its own usable trackers and, beside them, to the first 12 usable trackers of a
+fixed public list (`trackers::PUBLIC_PER_TORRENT`, in the list's order, one that is another spelling
+of its own left out): at most 32 of its own and 12 public. Up to 0.7.5 the public list was given
+only to a torrent with no usable tracker of its own (none stored, as for a plugin's hash-and-name
+magnet, or none usable in this run), and only then does it still hold public ones alone. The list
+(`trackers::public_list`) is the UDP entries of the page's `KNOWN_TRACKERS` in its order, less four
+whose names no longer resolve (from 0.7.4: `tracker.openbittorrent.com`, `tracker.tiny-vps.com`,
+`tracker.moeking.me` and `opentracker.i2p.rocks`, `trackers::FALLBACK_SKIPPED`; each only cost a
+lookup that ran to the deadline) (`trackers::FALLBACK`, a test keeps them tied), then, from 0.8.0,
+six more over UDP (`trackers::PUBLIC_MORE`): `tracker.qu.ax:6969`, `tracker-udp.gbitt.info:80`,
+`tracker.dler.org:6969`, `tracker.bittor.pw:1337`, `tracker.theoks.net:6969` and
+`tracker.tryhackx.org:6969`. The list is UDP only (a test keeps it so): the bridge adds no http or
+https tracker by its own choice (see "Limit, in plain words"). They were taken from public
+tracker lists as published on 2026-12-24; whether each answers is not known in advance. Each is
+checked like any other tracker, so one whose name does not resolve or answers a private address is
+left out, and one that never answers costs librqbit an announce retried in the background.
+
+Never for a private torrent (`private=1` in its info dict, BEP 27: librqbit keeps it off the DHT,
+and the public list would give its info-hash and this machine's address to public trackers), by
+any path: a load, a reload, an add, resume all. For a magnet still fetching its metadata only when
+it carries no trackers at all (one with trackers of its own, even all refused, may be private).
+Public trackers are never stored, never in `magnet`, `original` or `announce`, and never in a
+shared list: a torrent whose index is rebuilt from what librqbit holds stores none of them (every
+URL ever on the list, the skipped ones and `PUBLIC_MORE` included), unless it is private: a
+private torrent is never given one, so every tracker its handle holds is its own.
+
+A request that waits for a load (a stream, a mode change, a resume, resume all, an add) waits for
+the public list only when the torrent has no usable tracker of its own and no public one is known
+usable yet (`Seen::must_wait_for_public`, 0.8.0): otherwise it would get nothing at all. Every other
+public name a load lacks is checked in the background, so a play of a torrent with a tracker of its
+own never waits for a public name that does not answer. With no torrent stored, the list is checked
+in the background soon after start-up.
+
+When an existing torrent gains them: librqbit restores a torrent with the trackers it had, and a
+torrent loaded before 0.8.0 holds none of the public ones. That alone never reloads it (a reload
+checks a sample of its pieces), so the first 0.8.0 start reloads no torrent that 0.7.5 would not,
+except one holding nothing that may still work when a newly added list entry is the only usable
+tracker (by the background check: at most 4 per pass, its piece bitfield kept).
+A torrent that was loaded again for another reason, added again or dropped and added gets them at
+that load. One that ran in this run and was then paused, holding none of the public ones a load
+would give, is loaded again once with them (its first pause wakes nothing for that alone; a later
+pause in this run may), by the background check like any other reload (paused,
+nobody reading it, its info dict on disk and whole, at most 4 per pass); afterwards it holds some
+of the list, so it is not loaded again for them, whichever 12 a later load would give. A running
+torrent gets them at its next load. A temporary run (`--no-cache`) has no background check: there a
+torrent gets public trackers only when a request waits for them (above).
+
+Going back to a 0.7.x bridge after 0.8.0: librqbit restores each torrent with the trackers it
+held, public ones included, and the older bridge has no reason to reload it, so it keeps announcing
+to them until it is next loaded again. If that bridge also rebuilds its index from such a torrent, it
+does not know the six new entries as public and stores them as the torrent's own.
+
+`GET /state` says `"fallback": true` when the loaded torrent holds only public-list trackers that
+are not its own (this run's list or an earlier one's, the skipped names included: librqbit restores
+a torrent at start-up with what it was given last time), and `"publicTrackers": true` (0.8.0) when
+it holds at least one. Both are read off the loaded torrent: `false` when it is not loaded, and a
+stored tracker of its own that is another spelling of a public one counts as its own.
 
 **Shareable** (0.7.3). What leaves the owner (a guest's or a nearby bridge's list, and the
 `magnet` field of every answer) carries only trackers that pass the rules of form above and say
@@ -206,7 +248,8 @@ piece bitfield with the handle. The bridge puts the bitfield back first, so only
 is checked again (up to 0.7.4 every piece on disk was). From 0.7.4 a handle is
 loaded again only for a real reason (`trackers::Held::need`; where and when, `trackers::action`): it
 holds a tracker this run refused (a private or own address), or it lacks a tracker this run found
-usable (the fallback counts only when nothing it holds may still work). A tracker that was merely
+usable (public ones count only when nothing it holds may still work, or once after it ran, see
+**Public trackers**). A tracker that was merely
 silent or not checked in this run is no reason: a start-up lookup that ran to the deadline for one
 name no longer reloads (and checks again) every torrent that has it. At start-up only a torrent
 librqbit restored running (after a hard kill; also while it still checks its data before it runs)
@@ -231,7 +274,10 @@ local one later (DNS rebinding) still makes the bridge announce to that local ad
 next start-up. For the same reason a torrent restored by librqbit after a hard kill may announce
 once with its old trackers before the start-up check drops it. Peers that trackers, the DHT or
 other peers report are not filtered: the bridge may open BitTorrent connections to private
-addresses they name.
+addresses they name. librqbit's HTTP tracker client sets no timeout and follows up to 10 redirects
+to any address without a check, so an `http`/`https` tracker of a torrent's own can send the
+announce to a local address, and one that never answers holds a connection while the torrent runs.
+The bridge cannot change that; its own public list is UDP only, so it adds no such tracker.
 
 An `http(s)://` `.torrent` URL is now downloaded under the `/fetch` rules (public addresses only,
 redirects checked, at most 8 MiB, 30 s) instead of by librqbit: a URL on the LAN or this machine
@@ -258,6 +304,7 @@ a restart (of the page or of the bridge).
       "magnet": "magnet:?xt=urn:btih:08ada5a7…&dn=Sintel&tr=…",
       "original": "magnet:?xt=urn:btih:08ada5a7…&dn=Sintel&tr=…",
       "fallback": false,
+      "publicTrackers": true,
       "lastUsed": 1797616425,
       "added": 1797616100,
       "cached": true,
@@ -322,8 +369,11 @@ a restart (of the page or of the bridge).
 - `localPath`: only for kept files that exist; for display only. The page can never send a path.
 - `cached`: the cache directory may hold data for this torrent.
 - `fallback` (0.7.3): the loaded torrent holds only public-list trackers that are not its own (see
-  **Fallback** under `POST /t`), since none of its own was usable. `false` when it is not loaded
+  **Public trackers** under `POST /t`), since none of its own was usable. `false` when it is not loaded
   (0.8.0; before, it said what a load earlier in this run was planned with).
+- `publicTrackers` (0.8.0): the loaded torrent holds at least one public-list tracker that is not its
+  own (beside its own, or only those). `false` when it is not loaded, and for a private torrent
+  unless an older bridge rebuilt its stored list from a handle holding public trackers.
 
 ### `GET /{token}/t/{hash}/{i}`
 

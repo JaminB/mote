@@ -66,8 +66,9 @@ function peersStep (s) {
     return { id: 'peers', label: LABEL.peers, done, warn: true, detail: webrtc ? WARN.peersWebrtc : WARN.peersBridge, hint: webrtc ? 'bridge' : null }
   }
   if (s.mode !== 'bridge') return { id: 'peers', label: LABEL.peers, done, detail: 'webrtc peers only' }
-  // fallback: the bridge announces a torrent with no usable tracker of its own to a fixed public list
-  const via = s.fallback ? 'tcp, dht and public trackers' : 'tcp and dht'
+  // the bridge announces a torrent to public trackers: beside its own from 0.8.0 (publicTrackers), only
+  // them before (fallback, which a 0.8.0 bridge still sends when it holds no tracker of its own)
+  const via = (s.fallback || s.publicTrackers) ? 'tcp, dht and public trackers' : 'tcp and dht'
   return { id: 'peers', label: LABEL.peers, done, detail: s.waited >= STILL_LOOKING_AFTER ? 'still looking · ' + via : via }
 }
 
@@ -141,7 +142,8 @@ function fixStep (fix, label) {
  * facts: {
  *   kind      'video' | 'image' | 'text'
  *   mode      'bridge' | 'webrtc'
- *   fallback  the bridge announces this torrent to its public fallback trackers (none of its own usable)
+ *   fallback  the bridge announces this torrent to public-list trackers only (none of its own usable)
+ *   publicTrackers  the bridge announces this torrent to public-list trackers, beside its own or not (0.8.0)
  *   seek      null for the start, or { at } for a seek (at: seconds) or a stall (at: null)
  *   peers, waited (s since the torrent started), metadata (file details known)
  *   received  bytes of this file so far, size: its length, speed: bytes/s, idle: s since the last new byte

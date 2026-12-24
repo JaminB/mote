@@ -134,6 +134,11 @@ struct Runtime {
     fetched_base: u64,
     /// "Its metadata is missing; not started" was said (`refused_without_info`).
     said_no_info: bool,
+    /// Its handle ran in this run and was then paused (`pause`): a handle that holds none of the
+    /// public-list trackers a load would give gains them once, when idle (`Held::public_due`). Never
+    /// set at start-up, so a start reloads nothing for them. Set after the first pause's wake
+    /// decision, so that pause wakes nothing for them alone; a later pause in this run may.
+    ran: bool,
 }
 
 /// How much of a torrent is gone, for `Store::forget_runtime`.
@@ -441,6 +446,15 @@ impl Store {
         std::fs::metadata(self.info_path(hex)).is_ok()
     }
 
+    /// Is `id`'s info dict on disk and whole (`info_usable`: it parses and is this torrent's)? Read
+    /// whole: asked only for a reload upkeep is about to make (`refresh_trackers`).
+    fn info_ok(&self, id: Id20) -> bool {
+        std::fs::read(self.info_path(&hex(id)))
+            .ok()
+            .and_then(|info| info_usable(&info, id))
+            .is_some()
+    }
+
     pub fn torrent_dir(&self, hex: &str) -> PathBuf {
         self.dirs.cache.join(hex)
     }
@@ -603,6 +617,16 @@ impl Store {
         r.said_no_info = false;
     }
 
+    /// The handle of `id` ran in this run and was paused (`pause`, after its own wake decision).
+    fn note_ran(&self, id: Id20) {
+        self.runtime.lock().unwrap().entry(id).or_default().ran = true;
+    }
+
+    /// Did the handle of `id` run in this run (`note_ran`)? False at start-up.
+    fn ran(&self, id: Id20) -> bool {
+        self.runtime.lock().unwrap().get(&id).is_some_and(|r| r.ran)
+    }
+
     /// Whether "its metadata is missing" is still to be said for `id` (true once).
     fn say_no_info_once(&self, id: Id20) -> bool {
         let mut rt = self.runtime.lock().unwrap();
@@ -658,6 +682,8 @@ impl Store {
         if gone == Gone::Data {
             if let Some(r) = self.runtime.lock().unwrap().get_mut(&id) {
                 r.said_no_info = false;
+                // the handle that ran is gone; the next one is loaded with this run's trackers
+                r.ran = false;
             }
             return;
         }
@@ -788,11 +814,21 @@ pub async fn add(app: &Arc<App>, body: &[u8], background: bool) -> Result<Value,
                 }
                 let name = m.name.clone().unwrap_or_default();
                 // A magnet with no trackers at all (a plugin's): the metadata is asked of the public
-                // fallback too. One whose own are all refused or silent may be a private torrent
-                // (its info dict is not here yet), so it gets none.
+                // list too, waiting for it only while none of it is known usable. One with
+                // trackers of its own (even all refused or silent) may be a private torrent (its
+                // info dict is not here yet), so it gets none.
                 let mut given = checked.usable.clone();
                 if trackers.is_empty() {
-                    ask_trackers(app, &crate::trackers::public_list()).await;
+                    let public = crate::trackers::public_list();
+                    let wait =
+                        app.store
+                            .seen
+                            .lock()
+                            .unwrap()
+                            .must_wait_for_public(&[], false, &public);
+                    if wait {
+                        ask_trackers(app, &public).await;
+                    }
                     given = app
                         .store
                         .seen
@@ -861,10 +897,12 @@ pub async fn add(app: &Arc<App>, body: &[u8], background: bool) -> Result<Value,
             )
         }
     };
-    // A load may need the public list (`Seen::needs_public`: not private, and none of its own
-    // usable, the ones already stored included): checked now, before `ops`, so the load below can
-    // give it at once (it resolves nothing itself). An info dict that does not parse counts as
-    // private (`register` refuses it anyway).
+    // A load that would otherwise get nothing waits for the public list
+    // (`Seen::must_wait_for_public`: not private, none of its own usable, the ones already stored
+    // included, and none of the public list known usable yet): checked now, before `ops`, so the
+    // load below can give it at once (it resolves nothing itself). Any other public name the load
+    // leaves goes to the background. An info dict that does not parse counts as private
+    // (`register` refuses it anyway).
     let meta = parsed.unwrap_or_else(|| parse_info(&info)).ok();
     let stored = meta
         .as_ref()
@@ -900,16 +938,21 @@ pub async fn add(app: &Arc<App>, body: &[u8], background: bool) -> Result<Value,
     .await
 }
 
-/// Does an add check the public list before its load? As a load plans (`Seen::needs_public`): not
-/// for a private torrent, nor when a tracker of its own is usable, the ones stored before this add
-/// (`stored`) included.
+/// Does an add check the public list before its load? As a request waiting on a load decides
+/// (`Seen::must_wait_for_public`): not for a private torrent, nor when a tracker of its own is
+/// usable, the ones stored before this add (`stored`) included, nor when a public one is already
+/// known usable.
 fn add_asks_public(
     seen: &crate::trackers::Seen,
     stored: &[String],
     given: &[String],
     private: bool,
 ) -> bool {
-    seen.needs_public(&crate::trackers::merge(stored, given), private)
+    seen.must_wait_for_public(
+        &crate::trackers::merge(stored, given),
+        private,
+        &crate::trackers::public_list(),
+    )
 }
 
 /// What `POST /t` answers about a torrent in the index (to the owner's page): `magnet` with the
@@ -1267,9 +1310,14 @@ fn torrent_json(app: &App, hx: &str) -> Option<Value> {
     let id = Id20::from_str(hx).ok()?;
     let h = app.session.get(TorrentIdOrHash::Hash(id));
     let (fp, state) = progress_of(h.as_ref());
-    // What the loaded handle announces to; nothing when it is not loaded.
-    let fallback =
-        h.is_some_and(|h| crate::trackers::fallback_in_use(&handle_trackers(&h), &e.trackers));
+    // What the loaded handle announces to; nothing when it is not loaded. `fallback`: public-list
+    // trackers only; `publicTrackers`: any (0.8.0).
+    let fallback = h
+        .as_ref()
+        .is_some_and(|h| crate::trackers::fallback_in_use(&handle_trackers(h), &e.trackers));
+    let public_trackers = h
+        .as_ref()
+        .is_some_and(|h| crate::trackers::public_in_use(&handle_trackers(h), &e.trackers));
     let files: Vec<Value> = e
         .files
         .iter()
@@ -1298,6 +1346,7 @@ fn torrent_json(app: &App, hx: &str) -> Option<Value> {
         "magnet": e.public_magnet(hx),
         "original": e.original_magnet(hx),
         "fallback": fallback,
+        "publicTrackers": public_trackers,
         "lastUsed": e.last_used,
         "added": e.added,
         "cached": e.cached,
@@ -1597,9 +1646,13 @@ pub async fn reconcile(app: &App) -> Recheck {
         // In librqbit's session but not in the index (index lost or set aside): rebuild
         // the entry from the verified metadata instead of losing track of the data.
         let info = h.metadata.load().as_ref().map(|m| m.info_bytes.to_vec());
-        let trackers = checked_trackers(app, &hx, &own_trackers(handle_trackers(&h)))
-            .await
-            .keep;
+        let trackers = checked_trackers(
+            app,
+            &hx,
+            &own_trackers(handle_trackers(&h), handle_private(&h)),
+        )
+        .await
+        .keep;
         match info {
             Some(info) => {
                 if let Err(e) = register(app, info, trackers, vec![]).await {
@@ -2080,7 +2133,9 @@ mod tests {
             "reload_refused refuses without an info dict"
         );
         let upkeep = body_of(&code, "asyncfnrefresh_trackers(");
-        assert!(upkeep.contains("app.store.has_info(&hex(h.info_hash())))==Made::Reload;"));
+        assert!(
+            upkeep.contains("reload_made(due,||app.store.info_ok(h.info_hash()))==Made::Reload;")
+        );
         let apply = body_of(&code, "asyncfnapply_as(");
         let start = "letr=reload_refused(app,h.clone(),None).await;\
                      if!start_after_reload(&h,&r,Arc::ptr_eq){return;}";
@@ -2192,6 +2247,72 @@ mod tests {
         assert!(!stream.contains("is_paused"));
     }
 
+    /// Option B (3.5): a handle ran in this run once `pause` saw it stop; memory only, so no handle
+    /// counts as having run at start-up. `pause` notes it after its own wake decision, which
+    /// therefore never wakes upkeep for public trackers alone.
+    #[test]
+    fn a_pause_notes_that_the_handle_ran() {
+        let d = std::env::temp_dir().join(format!("mote-ran-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let store = test_store(&d);
+        let id = Id20::from_str(H).unwrap();
+        assert!(!store.ran(id), "nothing ran at start-up");
+        store.note_ran(id);
+        assert!(store.ran(id));
+        store.note_private(id, false);
+        assert!(store.ran(id), "the rest of the record leaves it");
+        let _ = std::fs::remove_dir_all(&d);
+        let code = store_code();
+        let pause = body_of(&code, "pub(super)asyncfnpause(");
+        let wake = pause
+            .find("action(need,Run::Paused,readers,at)!=crate::trackers::Act::Leave")
+            .unwrap();
+        let ran = pause.find("app.store.note_ran(h.info_hash());").unwrap();
+        assert!(wake < ran, "noted after the wake decision");
+        assert_eq!(
+            code.matches(".note_ran(").count(),
+            1,
+            "only a pause notes it"
+        );
+        // every reload decision reads it: `reload_of` and the upkeep pass
+        assert!(body_of(&code, "pub(super)fnreload_of(").contains("app.store.ran(h.info_hash())"));
+        assert!(body_of(&code, "asyncfnrefresh_trackers(").contains("app.store.ran(h.info_hash())"));
+    }
+
+    /// The union's glue (0.8.0), by the sources: `held` splits a load at its own part, a request
+    /// waiting on a load asks `ask_first`, only `Seen::session` makes the union, and the check of
+    /// every stored list asks the public list first.
+    #[test]
+    fn the_union_is_made_in_one_place() {
+        let all = sources();
+        let trackers = &all.iter().find(|(n, ..)| n == "trackers.rs").unwrap().2;
+        let held = body_of(trackers, "fnheld(k:&Known,");
+        assert!(held.contains("split_at(load.own"));
+        assert!(body_of(trackers, "pubfnview_with(").contains("held(k,h,stored,&load,ran)"));
+        assert!(body_of(trackers, "pubasyncfnlearn_for_load<").contains(".ask_first("));
+        assert!(body_of(trackers, "pubasyncfnlearn_for_loads<").contains(".ask_first("));
+        let session = body_of(trackers, "pubfnsession(");
+        assert!(session.contains("ifprivate{return(own,false);}"));
+        assert!(session.contains("with_fallback(own,self.usable(public))"));
+        assert_eq!(
+            trackers.matches("with_fallback(").count(),
+            2,
+            "its definition and session"
+        );
+        for (file, _, code) in &all {
+            if file != "trackers.rs" {
+                assert!(!code.contains("with_fallback("), "{file}");
+            }
+        }
+        let code = store_code();
+        let recheck = body_of(&code, "pub(super)asyncfnrecheck_trackers(");
+        assert!(recheck.contains("std::iter::once(crate::trackers::public_list()).chain(lists)"));
+        assert!(recheck.contains("verdicts.iter().skip(1)"));
+        assert!(body_of(&code, "fnadd_asks_public(").contains(".must_wait_for_public("));
+        let add = body_of(&code, "pubasyncfnadd(");
+        assert!(add.contains(".must_wait_for_public(&[],false,&public);ifwait{"));
+    }
+
     /// S4: what this run holds about a torrent goes with it. Before 0.8.0 the bytes fetched
     /// earlier stayed (a torrent forgotten and added again showed its old `fromPeers`), and the
     /// branches for a torrent not in the index and `--no-cache` left some of the rest.
@@ -2207,6 +2328,8 @@ mod tests {
             store.note_private(id, true);
             store.set_fetched_base(id, 7);
             store.set_fetched_base(other, 3);
+            store.note_ran(id);
+            store.note_ran(other);
             let mut r = store.retry.lock().unwrap();
             for k in [H.to_string(), format!("{H}/0"), load_key(H)] {
                 r.record(&k, t0);
@@ -2241,9 +2364,11 @@ mod tests {
                 private: Some(true),
                 fetched_base: 7,
                 said_no_info: false,
+                ran: false,
             }),
-            "the info dict and the entry stay: so does the record"
+            "the info dict and the entry stay: so does the record (not that its handle ran)"
         );
+        assert!(!store.ran(id));
         assert!(store.stopped.lock().unwrap().contains(&(H.into(), 0)));
 
         fill(&store);
@@ -2251,6 +2376,8 @@ mod tests {
         assert!(!retried(&store));
         assert!(store.unloaded.lock().unwrap().is_empty());
         assert_eq!(record(&store), None, "fromPeers starts again at 0");
+        assert!(!store.ran(id));
+        assert!(store.ran(other), "another torrent's handle still ran");
         assert!(!store.stopped.lock().unwrap().contains(&(H.into(), 0)));
         assert!(!store.activity.lock().unwrap().contains_key(&(id, 0)));
         // another torrent keeps everything
@@ -2356,7 +2483,9 @@ mod tests {
         }
         let code = store_code();
         let json = body_of(&code, "fntorrent_json(");
-        assert!(json.contains("fallback_in_use(&handle_trackers(&h),&e.trackers)"));
+        assert!(json.contains("fallback_in_use(&handle_trackers(h),&e.trackers)"));
+        assert!(json.contains("public_in_use(&handle_trackers(h),&e.trackers)"));
+        assert!(json.contains("\"publicTrackers\":public_trackers,"));
         let reload_of = body_of(&code, "pub(super)fnreload_of(");
         assert!(reload_of.contains("letprivate=handle_private(h);"));
     }

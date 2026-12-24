@@ -361,7 +361,7 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 trackers.rs tracker check before librqbit: resolve with a deadline, use public only, store
                 every tracker as given for later checks, merge lists, check asks in lists of 32, 512 a round
                 (`batches`, `learn`; the one recorder of what a check decided); the tracker policy: what a load gives
-                and how a loaded handle compares (`view`, `Held`), and when it is loaded again (`action`,
+                (its own and up to 12 of the public list, `with_fallback`) and how a loaded handle compares (`view`, `Held`), and when it is loaded again (`action`,
                 one table for start-up, before a start and upkeep) (tested)
                 streams.rs reads through librqbit: the cap on open reads (players, peeks), the stalled-read end (tested
                 with paused tokio time)
@@ -406,7 +406,8 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
   `Viewers` / `parse` / `file_active` / `pick_prerolls` in `viewers.rs`, `may_preroll` / `preroll_at` / `preroll_window` / `preroll_fits` / `evict_pinned` in `cache.rs`, `Gate::check` in `api.rs`, `wanted` / `next_hold` / `Pressure` / `row` / `snapshot` / `preroll_allowed` in `downloads.rs`, `decide` / `target` / `run_value` / `plist` /
   `desktop_entry` / `swap_with` in `install.rs`, `verify` / `parse_manifest` / `unpack` in `update.rs`, `parse` in `pairing.rs`, `format_line` / `rotate_needed` /
   `redact` / `Limiter` / `panic_text` / `Tap` in `log.rs`, `take` / `Guarded` in `streams.rs`, `session_options` / `set_aside_plan` /
-  `start_with` / `peer_limit` / `peer_opts` / `files_line` in `main.rs`, `peers_line` / `tally` in `peers.rs`, `Run` in `store/session.rs`, `view` / `Held::need` / `action` / `batches` in `trackers.rs`) and unit-test those. Take a torrent out of the session with its data
+  `start_with` / `peer_limit` / `peer_opts` / `files_line` in `main.rs`, `peers_line` / `tally` in `peers.rs`, `Run` in `store/session.rs`,
+  `view` / `Held::need` / `action` / `batches` / `with_fallback` / `Seen::ask_first` / `public_in_use` in `trackers.rs`) and unit-test those. Take a torrent out of the session with its data
   kept only through `take_out` (never `session.delete(_, false)`). Print with `logln!` / `elogln!`, never
   `println!` / `eprintln!`, so a bridge started at login (no console) still leaves its lines in `bridge.log`.
   Signature tests use keys made in the test or the openssl fixture in `bridge/testdata/`; never a real key. Build zip fixtures in the test
@@ -994,7 +995,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   is loaded again instead of started, as every errored one is from 0.8.0; a reload whose load fails gives the caller no
   handle, never the deleted one), and `tracker_upkeep` reloads paused, unread ones at most 4 a pass
   (`pick_reloads`), a running one when it is next paused. No tracker reload is made while the torrent's `<hash>.info`
-  is missing (`reload_made`, 0.8.0; one metadata call, a torn file still gets through): upkeep leaves the handle as it
+  is missing (`reload_made`, 0.8.0; before a start one metadata call, so a torn file still gets through there; upkeep reads
+  and parses it, `Store::info_ok`, since it may now reload a handle that works, for public trackers): upkeep leaves the handle as it
   is, and a start of one holding a refused tracker answers an error and leaves it paused until the magnet is added again
   (`Made::Refuse`; said in the log once per torrent). The decisions are unit-tested only; a real start-up with a slow
   name and a refused tracker on a restored handle were never run. A load resolves nothing (it runs under `ops`): it uses what the run
@@ -1006,7 +1008,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   back to the front of `tracker_upkeep`'s queue for the next round at once, and the reloads of a pass wait until the
   last round (`refresh_after`) (0.8.0: before, a check of more than 32 at once left the rest never checked, and a load
   with 26 or more unchecked trackers of its own could miss the fallback). Unit-tested with a fake resolver only; a real
-  torrent with 33 or more trackers was never run. An index rebuilt from a restored handle stores no fallback tracker. Over the cap of 32, trackers of a usable form go first. A re-add never shortens the stored list (`trackers::merge`), nor does the page's library
+  torrent with 33 or more trackers was never run. An index rebuilt from a restored handle stores no public-list tracker, unless the torrent is private (never given one, so all of its handle's are its own). Over the cap of 32, trackers of a usable form go first. A re-add never shortens the stored list (`trackers::merge`), nor does the page's library
   (`libraryTrackers`, 32). The page gives back, once a torrent per visit, trackers its library holds that a 0.7.3
   bridge's stored magnet lacks (`trackersToRestore`, `POST /t?trackers=1`, which loads nothing); a bridge before 0.7.3
   dropped them for good. Unit-tested only: the login start with no network, the later passes, the reload and the page
@@ -1016,20 +1018,38 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   private or local address or name, no key-like host label; both are tested against one table,
   `bridge/testdata/shareable-trackers.json`, so they agree; a key-like label is judged by its shape only, so a passkey
   subdomain of 12 to 15 characters with one short digit run, 8-16% of random ones, is shared); `original` goes only to the owner's page. Torrents from a plugin carry no trackers of their own
-  (`reduceMagnet` keeps only `KNOWN_TRACKERS` entries, spelt exactly). The bridge announces a torrent with no usable
-  tracker of its own to a fixed public list (`trackers::FALLBACK`, the UDP entries of `KNOWN_TRACKERS` less the four
-  whose names did not resolve when probed on 2026-12-23 (`FALLBACK_SKIPPED`; `exodus.desync.com` and `open.stealth.si`
-  resolved without answering and stay), checked like any other), decided per load (an add checks it first only when the load may need it, `Seen::needs_public`, the same rule), never for a private torrent (`private=1`; for a loaded torrent read off its
-  handle, else the info dict, once a run: `Store::private_of`), and never stored, put in a magnet or shared; `/state` says `fallback`
-  when the loaded torrent holds only public-list trackers that are not its own (`trackers::fallback_in_use`, read off the
-  handle from 0.8.0, so also for one librqbit restored with an earlier run's list; false when not loaded) and the player's peers step says "public
-  trackers". Never run against a real swarm. Not binding: librqbit 9.1 resolves tracker names
+  (`reduceMagnet` keeps only `KNOWN_TRACKERS` entries, spelt exactly). The bridge announces every torrent that is not
+  private to its own usable trackers and, beside them, the first 12 usable entries of a fixed public list (the union,
+  0.8.0, `trackers::with_fallback`, `PUBLIC_PER_TORRENT`; before, the list only when none of its own was usable): the
+  list is `trackers::FALLBACK` (the UDP entries of `KNOWN_TRACKERS` less the four whose names did not resolve when probed
+  on 2026-12-23, `FALLBACK_SKIPPED`; `exodus.desync.com` and `open.stealth.si` resolved without answering and stay), then
+  `PUBLIC_MORE` (six more over UDP seen in public tracker lists on 2026-12-24; the list is UDP only, tested; whether
+  they answer was never checked: the bridge's own check at run time decides what is used), each checked like any other
+  tracker. Decided per load, never for a private torrent (`private=1`; for a loaded torrent read off its handle, else the
+  info dict, once a run: `Store::private_of`; `Seen::session` is the one place that says so), and never stored, put in a
+  magnet or shared (every URL ever on the list, `is_fallback`, is left out of an index rebuilt from a handle). A request
+  that waits for a load waits for public names only when the torrent has no usable tracker of its own and none of the
+  public list is known usable yet (`Seen::ask_first`, `must_wait_for_public`; an add, and a tracker-less magnet's metadata
+  fetch, by the same rule); every other public name goes to `tracker_upkeep`. A handle loaded before 0.8.0 lacks the public
+  ones, which alone never reloads it (`Held::need`; the first 0.8.0 start reloads nothing new except a handle with
+  nothing that may still work, when a newly added list entry is the only usable one (4 a pass, bitfield kept), tested as a
+  table against 6b's rule written out); one that ran in this run and was paused (`Runtime::ran`, memory only, set by `pause`
+  after its own wake decision, so the first pause wakes nothing for them alone; a later pause in that run may) holding
+  none of them is loaded again once, through the upkeep rule (paused, unread, info dict on disk and whole, `info_ok`, 4 a
+  pass). `/state` says `fallback` when the loaded torrent holds only public-list trackers that are not
+  its own (`trackers::fallback_in_use`, read off the handle from 0.8.0, so also for one librqbit restored with an earlier
+  run's list; false when not loaded) and `publicTrackers` when it holds any (`public_in_use`, 0.8.0); the player's peers
+  step says "public trackers" for either. Never run against a real swarm or a real tracker, and the reload after a run
+  never in a running bridge; librqbit's HTTP tracker client follows redirects unchecked and has no timeout, so an http tracker of a torrent's
+  own can point the announce at a local address (API.md); the public list adds none, being UDP only. Not binding: librqbit 9.1 resolves tracker names
   itself on every announce with no hook to pin them, so DNS rebinding after the check still reaches a local
   address until the next start-up. Peer addresses from trackers, DHT and PEX are not filtered. A tracker on the
   user's own LAN is never used (no opt-out). Known limit: one resolution pass looks up at most 512 distinct names
-  (`resolve_all`, `MAX_NAMES`); in the check of every stored tracker (`recheck_trackers`) a name past that is recorded
-  as silent without being looked up, pass after pass, so a library with more than 512 distinct tracker host names
-  leaves some of them unused.
+  (`resolve_all`, `MAX_NAMES`); in the check of every stored tracker (`recheck_trackers`, the public list first) a name
+  past that is not recorded at all (0.8.0; before, it was recorded as silent, a refusal included), so it stays unchecked
+  until a load asks it in the background. A check that finds a refused name only silent keeps the refusal (0.8.0).
+  A public-list name whose DNS answer flaps between public and private addresses can reload a handle that ran and was
+  paused about once per two `RETRY` windows while it flaps (a sample check, no re-hash).
 * The bridge's log (`log.rs`, 0.8.0): `format_line`, rotation in a temp dir, `redact`, the repeat limiter, the panic
   line and the tracing subscriber (under `with_default`) are unit-tested. Never run: a real bridge writing it, a login
   start, a real panic in a release build (abort) and librqbit's own warnings reaching it. The panic line goes through the
@@ -1128,7 +1148,10 @@ before merge; merging to `main` deploys the site to GitHub Pages.
 * Going back to an older bridge: a 0.5 bridge refuses a `settings.json` that holds `autostart`: it sets the
   whole file aside and starts with the defaults (so `fetch`, `discover` or `upload` turned off are on again,
   and LAN mode is off). It also does not know `held`: it fetches paused `warm`/`keep` files, and drops the
-  pauses when it writes the index. The set-aside file stays on disk; nothing restores it.
+  pauses when it writes the index. The set-aside file stays on disk; nothing restores it. A 0.7.x bridge started
+  after 0.8.0 keeps a restored torrent's public trackers (librqbit's session holds them, and it sees no reason to
+  reload) until that torrent is next loaded again, and an index it rebuilds from such a handle would store the 0.8.0
+  list's new entries (`PUBLIC_MORE`) as the torrent's own, since it does not know them as public.
 * Start at login is one entry per user, but the setting is saved per data directory: two installed bridges
   with different `--data-dir`s can each turn it on or off, and the last one started wins. An entry the
   desktop switched off (Linux `Hidden=true`) is written again at the next start while the setting is on.

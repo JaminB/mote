@@ -81,6 +81,10 @@ pub(super) async fn pause(app: &App, h: &Handle) {
                 app.store.upkeep.notify_one();
             }
         }
+        // After the wake decision, so the first pause wakes nothing for public trackers alone (a
+        // later one, `ran` already set, may): the next pass loads it again once if it holds none of
+        // them (`Held::public_due`).
+        app.store.note_ran(h.info_hash());
     }
 }
 
@@ -1586,6 +1590,33 @@ mod tests {
             assert!(crate::trackers::same_set(&held, &given), "{name}: {held:?}");
             assert!(!crate::trackers::fallback_in_use(&held, &[]), "{name}");
         }
+        // 0.8.0, the union at its largest: 32 of its own and 12 public, all reported back (`held`
+        // compares what a handle holds with what a load gives).
+        let own: Vec<String> = (0..crate::netguard::MAX_TRACKERS)
+            .map(|i| format!("udp://t{i}.example.org:6969/announce"))
+            .collect();
+        let union: Vec<String> = own
+            .iter()
+            .cloned()
+            .chain(crate::trackers::public_list()[..crate::trackers::PUBLIC_PER_TORRENT].to_vec())
+            .collect();
+        assert_eq!(union.len(), 44);
+        let data: Vec<u8> = (0..16384 * 2).map(|i| (i % 251) as u8 + 2).collect();
+        let info = test_torrent(&out, &[("union", data)]);
+        let opts = AddTorrentOptions {
+            paused: true,
+            only_files: Some(vec![]),
+            overwrite: true,
+            output_folder: Some(out.to_str().unwrap().into()),
+            ..Default::default()
+        };
+        let add = AddTorrent::TorrentFileBytes(torrent_bytes(&info, &union).into());
+        let h = session.add_torrent(add, Some(opts)).await.unwrap();
+        let h = h.into_handle().unwrap();
+        let held = handle_trackers(&h);
+        assert!(crate::trackers::same_set(&held, &union), "{held:?}");
+        assert!(crate::trackers::public_in_use(&held, &own));
+        assert!(!crate::trackers::fallback_in_use(&held, &own));
         session.stop().await;
         let _ = std::fs::remove_dir_all(&d);
     }

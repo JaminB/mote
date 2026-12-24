@@ -28,6 +28,14 @@ describe('pipeline: start of a video', () => {
     expect(pipeline({ mode: 'webrtc', fallback: true }).detail).toBe('webrtc peers only')
   })
 
+  it('names public trackers a 0.8.0 bridge gives beside the torrent\'s own', () => {
+    expect(pipeline({ mode: 'bridge', publicTrackers: true }).detail).toBe('tcp, dht and public trackers')
+    expect(pipeline({ mode: 'bridge', fallback: true, publicTrackers: true }).detail).toBe('tcp, dht and public trackers')
+    // an older bridge sends no publicTrackers; a private torrent holds none
+    expect(pipeline({ mode: 'bridge', fallback: false, publicTrackers: false }).detail).toBe('tcp and dht')
+    expect(pipeline({ mode: 'webrtc', publicTrackers: true }).detail).toBe('webrtc peers only')
+  })
+
   it('counts peers once found, then waits for file details', () => {
     const r = pipeline({ kind: 'video', peers: 2 })
     expect(states(r)).toMatchObject({ peers: 'done', meta: 'active' })
