@@ -45,6 +45,9 @@ const SITE: &str = match option_env!("MOTE_SITE") {
     None => "http://localhost:8137",
 };
 
+/// librqbit's own state, inside the cache directory.
+pub const SESSION_DIR: &str = ".session";
+
 pub struct App {
     pub session: Arc<Session>,
     pub token: String,
@@ -907,13 +910,13 @@ async fn start_session(
         },
         listen: None, // outbound only: no open port, no UPnP, no firewall prompt
         persistence: persist.then(|| SessionPersistenceConfig::Json {
-            folder: Some(cache_dir.join(".session")),
+            folder: Some(cache_dir.join(SESSION_DIR)),
         }),
         fastresume: persist,
         ..Default::default()
     };
     let set_aside = || {
-        let from = cache_dir.join(".session");
+        let from = cache_dir.join(SESSION_DIR);
         let to = cache_dir.join(format!(".session.unusable-{}", api::now()));
         std::fs::rename(&from, &to).map_err(|e| e.to_string())?;
         eprintln!("cache: session state moved to {}", to.display());

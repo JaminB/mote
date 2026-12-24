@@ -188,9 +188,10 @@ did not answer or was refused for where it points (a captive portal or a DNS ans
 may give a private address; a tracker refused for its form is never asked again), every stored
 tracker is checked again.
 
-librqbit cannot change a loaded torrent's trackers, and loading one again deletes its piece
-bitfield with the handle (librqbit 9.1 has no way around it), so the next load checks every piece on
-disk again. From 0.7.4 a handle is loaded again only for a real reason (`trackers::reload_need`): it
+librqbit cannot change a loaded torrent's trackers, and taking one out to load it again deletes its
+piece bitfield with the handle. The bridge puts the bitfield back first, so only a sample of the pieces
+is checked again (up to 0.7.4 every piece on disk was). From 0.7.4 a handle is
+loaded again only for a real reason (`trackers::reload_need`): it
 holds a tracker this run refused (a private or own address), or it lacks a tracker this run found
 usable (the fallback counts only when nothing it holds may still work). A tracker that was merely
 silent or not checked in this run is no reason: a start-up lookup that ran to the deadline for one

@@ -866,7 +866,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   resolves is tried again (15 s doubling to 5 min), and while names stay silent or refused for a private answer every
   stored tracker is checked every 30 min (`Seen::recheck_due`). A loaded handle is loaded again only for a real reason
   (`trackers::reload_need`, 0.7.4): a tracker this run refused, or a usable one it lacks; never because a name was silent
-  or unchecked in this run, since loading again deletes librqbit's piece bitfield and every piece is checked again (a
+  or unchecked in this run, since loading again deletes librqbit's piece bitfield (`load_again` puts it back; without it every piece is hashed) (a
   0.7.3 start that was slow on one name did that to every torrent for about 2 minutes, and plays waited behind it). At
   start-up only a running handle with a refused tracker is (`reload_at_start`); a paused one is just before it next starts
   (`reload_refused`, only with no open reader), and `tracker_upkeep` reloads paused, unread ones at most 4 a pass
