@@ -31,6 +31,8 @@ aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"]
 network-interface = "2.0.5"
 # Self-update: unpacking the .tar.gz builds (already in the tree through reqwest's gzip).
 flate2 = "1"
+# The log file: librqbit's warnings (already in the tree through librqbit; no subscriber crate).
+tracing = { version = "0.1", default-features = false, features = ["std"] }
 
 # Start at login on Windows: the HKCU Run value, without running reg.exe.
 [target.'cfg(windows)'.dependencies]

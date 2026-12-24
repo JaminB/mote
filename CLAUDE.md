@@ -85,7 +85,9 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    its own cache. Never add a fourth route to the share listener or another UDP message. Never add another tokenless route. The bridge caches torrent data in directories it
    chooses itself (flags or per-OS defaults, never the page): it writes only its own lock and `bridge.pid`, librqbit-verified torrent
    content, the torrent's info dict, its own index, the library mirror, plugin packages, `share.json`,
-   `remotes.json`, `nearby.json` and librqbit's DHT table (`dht.json`, never librqbit's own OS default place), and reads only
+   `remotes.json`, `nearby.json`, librqbit's DHT table (`dht.json`, never librqbit's own OS default place) and its own log
+   (`bridge.log` and one older `bridge.log.1`, owner-only, 1 MiB each, every line through `log::redact`: never the token, the
+   pairing link, a link key, a ticket, a pair's secret or a tracker's passkey; none in a temporary run), and reads only
    inside its cache, keep and data directories. Exactly four kinds of route store page-supplied data:
    the library mirror (`POST /library`, `library.rs`): bounded (16 MiB body, 256 KiB item, 50,000 items,
    256 MiB total), each item parsed as a JSON object with a validated id, written as JSON only into the one
@@ -340,6 +342,8 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 (tested in process on 127.0.0.1; tests never broadcast)
                 trackers.rs tracker check before librqbit: resolve with a deadline, use public only, store
                 every tracker as given for later checks, merge lists (tested)
+                log.rs <data>/bridge.log: logln!/elogln! (console as before, plus the file), redact, the repeat
+                limiter, rotation, the panic hook, a minimal tracing subscriber for librqbit's warnings (tested)
 test/           vitest unit tests, one file per module
 scripts/build.mjs   copies the site into dist/ (never plugins/ or test/)
 scripts/plugin.mjs  validate / pack / dry-run / live: plugins with the page's own checks and every source
@@ -376,7 +380,9 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
   `tickets.rs`, `validate` in `plugins.rs`, `tracker_target` / `decide_trackers` in `netguard.rs`,
   `Shares`, `pick_port`, `start_on`, `guest_request_ok`, `listing` in `share.rs`, `parse_remote`, `remote_dest_ok`, `check_list`, `attempts` in `remotes.rs`, everything but the loops in `nearby.rs` (time, addresses and networks are passed in),
   `Viewers` / `parse` / `file_active` in `viewers.rs`, `Gate::check` in `api.rs`, `wanted` / `next_hold` / `Pressure` / `row` / `snapshot` in `downloads.rs`, `decide` / `target` / `run_value` / `plist` /
-  `desktop_entry` / `swap_with` in `install.rs`, `verify` / `parse_manifest` / `unpack` in `update.rs`, `parse` in `pairing.rs`) and unit-test those.
+  `desktop_entry` / `swap_with` in `install.rs`, `verify` / `parse_manifest` / `unpack` in `update.rs`, `parse` in `pairing.rs`, `format_line` / `rotate_needed` /
+  `redact` / `Limiter` / `panic_text` / `Tap` in `log.rs`) and unit-test those. Print with `logln!` / `elogln!`, never
+  `println!` / `eprintln!`, so a bridge started at login (no console) still leaves its lines in `bridge.log`.
   Signature tests use keys made in the test or the openssl fixture in `bridge/testdata/`; never a real key. Build zip fixtures in the test
   (`plugins::testzip`). Fetch tests run against an in-process `127.0.0.1` server; tests never bind `0.0.0.0` and
   never send multicast or broadcast. Do not try to construct the whole `App` in a test.
@@ -895,6 +901,21 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   itself on every announce with no hook to pin them, so DNS rebinding after the check still reaches a local
   address until the next start-up. Peer addresses from trackers, DHT and PEX are not filtered. A tracker on the
   user's own LAN is never used (no opt-out).
+* The bridge's log (`log.rs`, 0.8.0): `format_line`, rotation in a temp dir, `redact`, the repeat limiter, the panic
+  line and the tracing subscriber (under `with_default`) are unit-tested. Never run: a real bridge writing it, a login
+  start, a real panic in a release build (abort) and librqbit's own warnings reaching it. Lines printed before the data
+  directory is known are kept (256 at most) and written once it is; a run that hands off to the installed copy, or that
+  only opens the running bridge's link, writes none. librqbit's "Doing initial checksum validation" line names no
+  torrent (its spans are DEBUG and not recorded); "Initial check results" carries librqbit's torrent id. A held-back
+  repeat is reported only when a later line arrives. A full queue (1024 lines) drops lines and says how many.
+  The bridge's own lines: the same text at most 5 times a minute, 2000 lines a minute in all (a start-up line per
+  torrent fits); librqbit's: at most 10 a minute from one place in its code and 120 in all, counted apart, so a swarm
+  cannot crowd out the bridge's lines; its data-check lines (a line or two per torrent) by text instead, 1000 a minute,
+  apart again. A rotation that fails (another program holds a file) empties `bridge.log` in place instead and says so
+  as its first line; if even that fails nothing is written for a minute, then it is tried again (the cap always holds).
+  Every secret the bridge makes is hex, which is what `redact` relies on (32 hex digits or more, glued to letters
+  too; 40 only standing alone or written `0x…`, an info-hash): a secret in another format must extend `redact`. Not caught: a passkey
+  in a tracker written without its scheme, or in a `Debug`-printed `Url`.
 * In-page WebTorrent needs a secure context; on plain http (e.g. a phone on the LAN) only the
   bridge works, and Fix audio is unavailable. The service worker needs one too, so there the page is not
   installable and does not work offline.

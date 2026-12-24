@@ -498,7 +498,7 @@ pub fn repair(target: &Path) {
     }
     if let Ok(_lock) = lock(target) {
         if repair_files(target) {
-            println!("Put the installed bridge back after an interrupted update.");
+            logln!("Put the installed bridge back after an interrupted update.");
         }
     }
 }
@@ -644,7 +644,7 @@ pub fn uninstall(env: &Env, exe: &Path, running: Option<u32>) -> Result<(), Stri
     let dir = target.parent().map(Path::to_path_buf).unwrap_or_default();
     if same_path(exe, &target, env.os == Os::Windows) && env.os == Os::Windows {
         // a running program cannot delete itself on Windows
-        println!(
+        logln!(
             "Removed start at login. Delete this folder to finish: {}",
             dir.display()
         );
@@ -654,10 +654,10 @@ pub fn uninstall(env: &Env, exe: &Path, running: Option<u32>) -> Result<(), Stri
             _ => {}
         }
         let _ = std::fs::remove_dir(&dir);
-        println!("Removed {} and start at login.", target.display());
+        logln!("Removed {} and start at login.", target.display());
     }
     if let Ok(d) = crate::paths::resolve_dirs(env, &crate::paths::DirFlags::default()) {
-        println!(
+        logln!(
             "Your data, cache and kept files stay where they are:\n  {}\n  {}\n  {}",
             d.data.display(),
             d.cache.display(),

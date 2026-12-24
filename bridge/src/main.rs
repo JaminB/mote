@@ -3,6 +3,8 @@
 //! Torrent data is cached on disk (verified by piece hash) under a directory the bridge
 //! chooses; `--no-cache` keeps the old behaviour (temp dir, wiped on exit).
 
+#[macro_use]
+mod log;
 mod api;
 mod cache;
 mod downloads;
@@ -225,6 +227,8 @@ fn main() -> anyhow_free::Result {
         );
         return Ok(());
     }
+    log::panic_hook();
+    log::tap();
     // Before any runtime, socket or lock: the first run of a release build installs itself and
     // hands over, so only the installed copy ever listens (one firewall prompt, for one path).
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -264,30 +268,30 @@ fn main() -> anyhow_free::Result {
             let own = install::Version::own();
             match install_copy(&env, &exe, &t, data.as_deref()) {
                 Ok(install::Placement::Keep(v)) => {
-                    println!("mote-bridge {v} is installed; starting that one.");
+                    logln!("mote-bridge {v} is installed; starting that one.");
                     return install::hand_off(&t, &args);
                 }
                 Ok(install::Placement::CopyIn) => {
                     if let Some(pid) = facts.running_pid {
-                        println!("{}", switch_message(own, pid, &t));
+                        logln!("{}", switch_message(own, pid, &t));
                         std::thread::sleep(Duration::from_secs(10));
                         return Ok(());
                     }
-                    println!(
+                    logln!(
                         "mote-bridge {own} is installed for this user at {}; starting it there.",
                         t.display()
                     );
                     return install::hand_off(&t, &args);
                 }
                 Ok(install::Placement::Unknown) => {
-                    println!(
+                    logln!(
                         "The installed bridge at {} did not say its version, so it was left alone; running this one from here. To install again, run this one with --uninstall first.",
                         t.display()
                     );
                     install::State::Portable
                 }
                 Err(e) => {
-                    println!("Could not install the bridge ({e}); running it from here.");
+                    logln!("Could not install the bridge ({e}); running it from here.");
                     install::State::Portable
                 }
             }
@@ -302,7 +306,7 @@ fn main() -> anyhow_free::Result {
             }
             let site = arg("--site").unwrap_or_else(|| SITE.to_string());
             let link = format!("{}/#b={port}.{token}", site.trim_end_matches('/'));
-            println!("A bridge is already running (process {pid}). Its pairing link:\n{link}");
+            logln!("A bridge is already running (process {pid}). Its pairing link:\n{link}");
             if !flag("--no-open") {
                 open_page(&link);
             }
@@ -338,9 +342,19 @@ fn main() -> anyhow_free::Result {
     // every task (housekeeping, librqbit's own, open file handles) ends with the runtime, before the
     // data directory lock is released: the new process must never share the cache with this one
     rt.shutdown_timeout(Duration::from_secs(10));
+    if let Err(e) = &restart {
+        // main's own error goes to stderr only
+        log::line(log::Level::Error, &format!("stopped: {e}"));
+    }
+    log::flush(Duration::from_secs(1));
     if let Some(r) = restart? {
         drop(r.lock);
-        relaunch(&r.exe, r.port, &r.token, r.open)?;
+        if let Err(e) = relaunch(&r.exe, r.port, &r.token, r.open) {
+            // nothing else will say why the bridge did not come back
+            log::line(log::Level::Error, &e);
+            log::flush(Duration::from_secs(1));
+            return Err(e);
+        }
     }
     Ok(())
 }
@@ -379,7 +393,7 @@ fn install_copy(
         .is_none_or(|s| s.autostart);
     if install::autostart_supported(env) {
         if let Err(e) = install::set_autostart(env, target, on) {
-            println!("Could not set start at login: {e}");
+            logln!("Could not set start at login: {e}");
         }
     }
     Ok(place)
@@ -407,6 +421,13 @@ async fn run(
     let tmp = std::env::temp_dir();
     sweep_stale(&tmp);
     let (dirs, persistent, limit, lock, held_by) = choose_dirs(&tmp, resume.is_some()).await?;
+    // a log only in our own data directory, like dht.json: none in a temporary run (and never in the
+    // directory of the bridge that holds it)
+    if persistent {
+        log::start(&dirs.data);
+    } else {
+        log::none();
+    }
 
     let locks = settings::Locks {
         lan: flag("--lan"),
@@ -436,12 +457,24 @@ async fn run(
         if let Some(t) = &install_target {
             if install::autostart_supported(&env) && install::autostart_on(&env, t) != s.autostart {
                 if let Err(e) = install::set_autostart(&env, t, s.autostart) {
-                    eprintln!("start at login: {e}");
+                    elogln!("start at login: {e}");
                 }
             }
         }
     }
 
+    log::line(
+        log::Level::Info,
+        &start_line(
+            &dirs,
+            persistent,
+            limit,
+            &running,
+            &locks,
+            state,
+            resume.is_some(),
+        ),
+    );
     let dht_file = dht_state(&dirs.data, persistent, api::now());
     let session = start_session(&dirs.cache, persistent, dht_file, &s).await?;
 
@@ -464,7 +497,7 @@ async fn run(
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     if persistent && saved_pair.as_ref() != Some(&(port, token.clone())) {
         if let Err(e) = pairing::save(&dirs.data, port, &token) {
-            eprintln!("pairing: could not save it ({e}); the page pairs again next start");
+            elogln!("pairing: could not save it ({e}); the page pairs again next start");
         }
     }
 
@@ -479,10 +512,10 @@ async fn run(
         store: store::Store::new(dirs.clone(), persistent, limit),
         library: persistent
             .then(|| library::Library::open(&dirs.data, api::now()))
-            .and_then(|r| r.map_err(|e| eprintln!("library: {e}")).ok()),
+            .and_then(|r| r.map_err(|e| elogln!("library: {e}")).ok()),
         plugins: persistent
             .then(|| plugins::Plugins::open(&dirs.data))
-            .and_then(|r| r.map_err(|e| eprintln!("plugins: {e}")).ok()),
+            .and_then(|r| r.map_err(|e| elogln!("plugins: {e}")).ok()),
         fetch_slots: tokio::sync::Semaphore::new(netguard::MAX_IN_FLIGHT),
         ssdp_slot: tokio::sync::Semaphore::new(1),
         renderers: Mutex::default(),
@@ -553,41 +586,41 @@ async fn run(
     let link = format!("{site}/#b={port}.{token}");
     if resume.is_some() {
         if std::env::var_os(OPEN_PAIRING).is_some() {
-            println!("Restarted with a new pairing: pages paired before must pair again.");
+            logln!("Restarted with a new pairing: pages paired before must pair again.");
         } else {
-            println!("Restarted by the page, which stays paired.");
+            logln!("Restarted by the page, which stays paired.");
         }
         #[cfg(unix)]
-        println!(
+        logln!(
             "Ctrl+C no longer reaches this bridge from this terminal; stop it with: kill {}",
             std::process::id()
         );
     }
     if lan && !locks.lan {
-        println!("LAN mode was turned on in the bridge settings (from the page).");
+        logln!("LAN mode was turned on in the bridge settings (from the page).");
     }
     let open =
         std::env::var_os(OPEN_PAIRING).is_some() || !(flag("--no-open") || flag("--autostart"));
     let quiet = flag("--autostart") || flag("--background");
-    println!(
+    logln!(
         "Mote bridge running on {}:{port}\n{}",
         if lan { "0.0.0.0" } else { "127.0.0.1" },
         pairing_line(quiet, open, &link)
     );
     if persistent {
-        println!(
+        logln!(
             "Cache: {} (limit {:.2} GB)\nKept files: {}\n(Ctrl+C to quit)",
             dirs.cache.display(),
             limit as f64 / 1e9,
             dirs.keep.display()
         );
     } else {
-        println!("(Ctrl+C to quit; downloaded data is deleted on exit)");
+        logln!("(Ctrl+C to quit; downloaded data is deleted on exit)");
     }
     if lan {
         if let Some(ip) = api::lan_address() {
             let sp = app.site_port.map(|p| format!(":{p}")).unwrap_or_default();
-            println!(
+            logln!(
                 "{}",
                 lan_line(quiet, &format!("http://{ip}{sp}/#b={port}.{token}"))
             );
@@ -595,7 +628,7 @@ async fn run(
     }
     let saved_on = app.shares.as_ref().is_some_and(|s| s.lock().unwrap().on);
     if flag("--share") && app.shares.is_none() {
-        println!("\nCould not start sharing: it needs the bridge's data directory (not with --no-cache, or while another bridge uses it).");
+        logln!("\nCould not start sharing: it needs the bridge's data directory (not with --no-cache, or while another bridge uses it).");
     }
     if share::start_on(flag("--share"), saved_on) && app.shares.is_some() {
         match api::start_sharing(&app).await {
@@ -605,9 +638,9 @@ async fn run(
                     .as_ref()
                     .map_or(0, |s| s.lock().unwrap().links.len());
                 let at = share::addrs_line(&api::share_addrs(), p);
-                println!("\nSharing this bridge's list (names, file lists and magnet links, never the files) at {at} ({links} links). Turn it off under \"bridges\" in the page.");
+                logln!("\nSharing this bridge's list (names, file lists and magnet links, never the files) at {at} ({links} links). Turn it off under \"bridges\" in the page.");
             }
-            Err((_, m)) => println!("\nCould not start sharing: {m}"),
+            Err((_, m)) => logln!("\nCould not start sharing: {m}"),
         }
     }
     if open {
@@ -622,10 +655,10 @@ async fn run(
 
     let mut restart = false;
     tokio::select! {
-        r = server => { if let Err(e) = r { eprintln!("server: {e}"); } }
+        r = server => { if let Err(e) = r { elogln!("server: {e}"); } }
         _ = shutdown() => {}
-        _ = app.restart.notified() => { restart = true; println!("Restarting…"); }
-        _ = app.quit.notified() => { println!("Quit from the page."); }
+        _ = app.restart.notified() => { restart = true; logln!("Restarting…"); }
+        _ = app.quit.notified() => { logln!("Quit from the page."); }
     }
     if let Some(l) = &app.library {
         l.save();
@@ -654,14 +687,49 @@ async fn run(
 fn load_nearby(data: &Path) -> Option<nearby::Nearby> {
     let d = share::load_file(data, nearby::FILE, api::now(), nearby::Data::parse_file)?;
     let (n, fresh) = nearby::Nearby::new(d)
-        .map_err(|e| eprintln!("nearby: {e}"))
+        .map_err(|e| elogln!("nearby: {e}"))
         .ok()?;
     if fresh {
         if let Err(e) = pairing::save_private(data, nearby::FILE, &n.data.file_bytes()) {
-            eprintln!("nearby: could not save {} ({e})", nearby::FILE);
+            elogln!("nearby: could not save {} ({e})", nearby::FILE);
         }
     }
     Some(n)
+}
+
+/// What a log needs to read on its own: version, directories and the settings in effect (no secrets).
+fn start_line(
+    dirs: &paths::Dirs,
+    persistent: bool,
+    limit: u64,
+    s: &settings::Settings,
+    locks: &settings::Locks,
+    state: install::State,
+    resumed: bool,
+) -> String {
+    let opt = |v: Option<u64>| v.map_or("none".to_string(), |n| n.to_string());
+    format!(
+        "mote-bridge {} starting ({}, {:?}{}{}): data {}, cache {}, keep {}, cache limit {}; lan {}, dht {}, local discovery {}, upload {}, peer limit {}, down limit {}, up limit {}, fetch {}, discover {}, start at login {}",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+        state,
+        if persistent { "" } else { ", temporary" },
+        if resumed { ", restarted" } else { "" },
+        dirs.data.display(),
+        dirs.cache.display(),
+        dirs.keep.display(),
+        if locks.cache_limit { format!("{limit} (--cache-limit)") } else { limit.to_string() },
+        s.lan,
+        s.dht,
+        s.local_discovery,
+        s.upload,
+        opt(s.peer_limit),
+        opt(s.down_limit),
+        opt(s.up_limit),
+        s.fetch,
+        s.discover,
+        s.autostart,
+    )
 }
 
 /// The pairing outlives this run, and what a login start prints may end up in a log someone else can
@@ -791,7 +859,7 @@ async fn choose_dirs(
         let who = held_by
             .map(|p| format!(" (process {p})"))
             .unwrap_or_default();
-        eprintln!(
+        elogln!(
             "Another bridge{who} is using {}; this one runs without a cache (temp dir, wiped on exit). Close the other one, then restart this one.",
             dirs.data.display()
         );
@@ -821,7 +889,7 @@ fn dht_state(data: &Path, persistent: bool, now: u64) -> Option<PathBuf> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(f),
         // Held by another program, or no access: left alone, and not kept in this run.
         Err(e) => {
-            eprintln!("DHT: state not readable ({e}); not kept in this run");
+            elogln!("DHT: state not readable ({e}); not kept in this run");
             None
         }
         Ok(b) if serde_json::from_slice::<serde_json::Value>(&b).is_ok() => Some(f),
@@ -829,11 +897,11 @@ fn dht_state(data: &Path, persistent: bool, now: u64) -> Option<PathBuf> {
             let to = data.join(format!("{DHT_FILE}.unusable-{now}"));
             match std::fs::rename(&f, &to) {
                 Ok(()) => {
-                    eprintln!("DHT: state not JSON; moved to {}", to.display());
+                    elogln!("DHT: state not JSON; moved to {}", to.display());
                     Some(f)
                 }
                 Err(e) => {
-                    eprintln!("DHT: state not JSON and not movable ({e}); not kept in this run");
+                    elogln!("DHT: state not JSON and not movable ({e}); not kept in this run");
                     None
                 }
             }
@@ -862,7 +930,7 @@ where
     if dht_kept {
         match start(false).await {
             Ok(s) => {
-                eprintln!("DHT: could not start with its kept state ({e}); started without it");
+                elogln!("DHT: could not start with its kept state ({e}); started without it");
                 return Ok(s);
             }
             Err(e2) => e = e2,
@@ -871,7 +939,7 @@ where
     if !persistent {
         return Err(e);
     }
-    eprintln!("cache: session state unreadable ({e})");
+    elogln!("cache: session state unreadable ({e})");
     set_aside()?;
     start(false).await
 }
@@ -919,7 +987,7 @@ async fn start_session(
         let from = cache_dir.join(SESSION_DIR);
         let to = cache_dir.join(format!(".session.unusable-{}", api::now()));
         std::fs::rename(&from, &to).map_err(|e| e.to_string())?;
-        eprintln!("cache: session state moved to {}", to.display());
+        elogln!("cache: session state moved to {}", to.display());
         Ok(())
     };
     let kept = dht_file.is_some() && s.dht;
@@ -1066,6 +1134,43 @@ mod tests {
         )
         .await;
         assert!(r.is_err() && !aside.get());
+    }
+
+    #[test]
+    fn the_start_line_says_where_and_how_and_holds_no_secret() {
+        let dirs = paths::Dirs {
+            data: PathBuf::from("/d"),
+            cache: PathBuf::from("/c"),
+            keep: PathBuf::from("/k"),
+        };
+        let s = settings::Settings {
+            peer_limit: Some(50),
+            ..Default::default()
+        };
+        let locks = settings::Locks {
+            lan: false,
+            cache_limit: true,
+            autostart: false,
+        };
+        let l = start_line(&dirs, true, 7, &s, &locks, install::State::Dev, true);
+        assert!(l.starts_with(&format!(
+            "mote-bridge {} starting (",
+            env!("CARGO_PKG_VERSION")
+        )));
+        for part in [
+            "Dev, restarted)",
+            "data /d, cache /c, keep /k",
+            "cache limit 7 (--cache-limit)",
+            "peer limit 50, down limit none",
+            "dht true",
+        ] {
+            assert!(l.contains(part), "{part} in {l}");
+        }
+        assert!(
+            start_line(&dirs, false, 7, &s, &locks, install::State::Dev, false)
+                .contains("Dev, temporary)")
+        );
+        assert_eq!(log::redact(&l), l);
     }
 
     #[test]

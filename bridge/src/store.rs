@@ -391,7 +391,7 @@ impl Store {
         let index_path = dirs.data.join("index.json");
         let (index, note) = load_index(&index_path, now());
         if let Some(n) = note {
-            eprintln!("cache: {n}; starting with an empty index");
+            elogln!("cache: {n}; starting with an empty index");
         }
         Store {
             dirs,
@@ -468,7 +468,7 @@ impl Store {
         }
         let snapshot = self.index.lock().unwrap().clone();
         if let Err(e) = save_index(&self.index_path, &snapshot) {
-            eprintln!("cache: could not write the index: {e}");
+            elogln!("cache: could not write the index: {e}");
             self.mark_dirty();
         }
     }
@@ -600,7 +600,7 @@ async fn remove_from_session(app: &App, id: Id20, delete_files: bool) {
             .delete(TorrentIdOrHash::Hash(id), delete_files)
             .await
         {
-            eprintln!("cache: removing {}: {e:#}", hex(id));
+            elogln!("cache: removing {}: {e:#}", hex(id));
         }
     }
 }
@@ -637,7 +637,7 @@ async fn load_again(app: &App, hx: &str, resume: Option<Vec<u8>>) -> Result<Hand
     let cache = &app.store.dirs.cache;
     let put = match &resume {
         Some(d) => put_resume(cache, hx, d)
-            .inspect_err(|e| eprintln!("cache: resume data of {hx}: {e}"))
+            .inspect_err(|e| elogln!("cache: resume data of {hx}: {e}"))
             .is_ok(),
         None => false,
     };
@@ -954,19 +954,19 @@ async fn checked_trackers(app: &App, h: &str, list: &[String]) -> crate::tracker
 
 fn log_check(h: &str, of: usize, d: &crate::trackers::TrackerDecision) {
     if d.refused > 0 {
-        println!(
+        logln!(
             "Trackers: {} of {of} for {h} not used (not public); kept, checked again later",
             d.refused
         );
     }
     if d.skipped > 0 {
-        println!(
+        logln!(
             "Trackers: {} of {of} for {h} did not resolve; kept, not used until they do",
             d.skipped
         );
     }
     if d.over > 0 {
-        println!(
+        logln!(
             "Trackers: {} of {of} for {h} not kept (over the limit, or too long)",
             d.over
         );
@@ -1312,18 +1312,18 @@ pub async fn restart_errored(app: &App, h: &Handle, own: Option<usize>) -> bool 
         return false;
     }
     if refused {
-        println!("cache: {hx} stopped with an error ({why}); loading it again (a refused tracker)");
+        logln!("cache: {hx} stopped with an error ({why}); loading it again (a refused tracker)");
         return match reload_handle(app, id).await {
             Ok(_) => true,
             Err(err) => {
-                eprintln!("cache: reloading {hx}: {err:?}");
+                elogln!("cache: reloading {hx}: {err:?}");
                 false
             }
         };
     }
-    println!("cache: {hx} stopped with an error ({why}); starting it again");
+    logln!("cache: {hx} stopped with an error ({why}); starting it again");
     if let Err(e) = app.session.unpause(h).await {
-        eprintln!("cache: restarting {hx}: {e:#}");
+        elogln!("cache: restarting {hx}: {e:#}");
         return false;
     }
     true
@@ -1377,12 +1377,12 @@ pub async fn apply(app: &App, id: Id20) {
     let cur: Option<HashSet<usize>> = h.only_files().map(|v| v.into_iter().collect());
     if cur.as_ref() != Some(&want) {
         if let Err(e) = app.session.update_only_files(&h, &want).await {
-            eprintln!("cache: selecting files of {hx}: {e:#}");
+            elogln!("cache: selecting files of {hx}: {e:#}");
         }
     }
     if p.run && h.is_paused() {
         if let Err(e) = app.session.unpause(&h).await {
-            eprintln!("cache: resuming {hx}: {e:#}");
+            elogln!("cache: resuming {hx}: {e:#}");
         }
     } else if !p.run && state_name(&h) == "live" {
         pause(app, &h).await;
@@ -1390,7 +1390,7 @@ pub async fn apply(app: &App, id: Id20) {
     if app.store.persistent && !app.store.any_readers(id) {
         for i in p.move_to_keep {
             if let Err(e) = move_to_keep(app, &hx, i).await {
-                eprintln!("cache: keeping file {i} of {hx}: {e:?}");
+                elogln!("cache: keeping file {i} of {hx}: {e:?}");
             }
         }
     }
@@ -1423,7 +1423,7 @@ async fn move_to_keep(app: &App, hx: &str, i: usize) -> Result<(), Fail> {
             e.files[i].kept = Some(rel);
         }
         app.store.mark_dirty();
-        println!("Kept {}", dst.display());
+        logln!("Kept {}", dst.display());
     }
     ensure_loaded(app, hx, true, vec![]).await?;
     moved.map_err(fail_internal)
@@ -1880,9 +1880,9 @@ pub async fn tick(app: &App) {
             .map(str::to_string)
             .collect();
         for hx in evict {
-            println!("Cache over its limit: evicting {hx}");
+            logln!("Cache over its limit: evicting {hx}");
             if let Err(e) = drop_cache_locked(app, &hx).await {
-                eprintln!("cache: evicting {hx}: {e:?}");
+                elogln!("cache: evicting {hx}: {e:?}");
             }
         }
     }
@@ -2052,7 +2052,7 @@ pub async fn resume_all(app: &App) -> Result<Value, Fail> {
     for (hx, e, files) in &held {
         let loaded = load_for_resume(app, hx, e, files).await;
         if let Err(f) = end_holds(&app.store, hx, files, loaded) {
-            eprintln!("cache: resuming {hx}: {f:?}");
+            elogln!("cache: resuming {hx}: {f:?}");
             failed = Some(f);
         }
     }
@@ -2231,16 +2231,14 @@ async fn recheck_trackers(app: &App) -> Recheck {
     }
     drop(seen);
     if !answered {
-        println!("Trackers: no tracker name resolved (no network yet?); checking again later");
+        logln!("Trackers: no tracker name resolved (no network yet?); checking again later");
         return Recheck::Offline;
     }
     if refused > 0 {
-        println!("Trackers: {refused} stored tracker(s) not used (not public); kept");
+        logln!("Trackers: {refused} stored tracker(s) not used (not public); kept");
     }
     if skipped > 0 {
-        println!(
-            "Trackers: {skipped} stored tracker(s) did not resolve; kept, checked again later"
-        );
+        logln!("Trackers: {skipped} stored tracker(s) did not resolve; kept, checked again later");
     }
     Recheck::Done { skipped }
 }
@@ -2297,18 +2295,18 @@ async fn refresh_trackers(app: &App) -> bool {
         let (h, e) = &handles[i];
         let id = h.info_hash();
         let hx = hex(id);
-        println!("Trackers: loading {hx} again with this run's trackers");
+        logln!("Trackers: loading {hx} again with this run's trackers");
         if !wants_data(e) {
             // loaded again when next asked for; its verified pieces wait for it on disk
             let resume = resume_data(&app.session, id);
             remove_from_session(app, id, false).await;
             if let Some(d) = resume {
                 if let Err(err) = put_resume(&app.store.dirs.cache, &hx, &d) {
-                    eprintln!("cache: resume data of {hx}: {err}");
+                    elogln!("cache: resume data of {hx}: {err}");
                 }
             }
         } else if let Err(err) = reload_handle(app, id).await {
-            eprintln!("cache: reloading {hx}: {err:?}");
+            elogln!("cache: reloading {hx}: {err:?}");
         }
     }
     wanted > picked.len()
@@ -2340,11 +2338,11 @@ pub async fn reload_refused(app: &App, h: Handle, own: Option<usize>) -> Handle 
     {
         return h;
     }
-    println!("Trackers: {hx} holds a tracker refused in this run; loading it again first");
+    logln!("Trackers: {hx} holds a tracker refused in this run; loading it again first");
     match reload_handle(app, id).await {
         Ok(n) => n,
         Err(err) => {
-            eprintln!("cache: reloading {hx}: {err:?}");
+            elogln!("cache: reloading {hx}: {err:?}");
             h
         }
     }
@@ -2423,9 +2421,7 @@ pub async fn reconcile(app: &App) -> Recheck {
             // A tracker that was only silent in the start-up pass is no reason at all.
             let r = reload_of(app, &hx, &h, &e.trackers);
             if reload_at_start(r, !restored_runs(state_name(&h), h.is_paused())) {
-                println!(
-                    "Trackers: {hx} runs with a tracker refused in this run; loading it again"
-                );
+                logln!("Trackers: {hx} runs with a tracker refused in this run; loading it again");
                 if let Some(d) = resume_data(&app.session, id) {
                     resume.insert(hx.clone(), d);
                 }
@@ -2460,7 +2456,7 @@ pub async fn reconcile(app: &App) -> Recheck {
         match info {
             Some(info) => {
                 if let Err(e) = register(app, info, trackers, vec![]).await {
-                    eprintln!("cache: recovering {hx}: {e:?}");
+                    elogln!("cache: recovering {hx}: {e:?}");
                 }
             }
             None => {
@@ -2498,7 +2494,7 @@ pub async fn reconcile(app: &App) -> Recheck {
         if wants_data(&e) {
             let resume = resume.remove(&hx);
             if let Err(err) = load_again(app, &hx, resume).await {
-                eprintln!("cache: reloading {hx}: {err:?}");
+                elogln!("cache: reloading {hx}: {err:?}");
             }
         }
     }

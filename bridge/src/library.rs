@@ -565,7 +565,7 @@ impl Library {
                 std::fs::rename(&path, &aside).map_err(|e| {
                     format!("library {why}; could not move it aside ({e}), library sync is off")
                 })?;
-                eprintln!(
+                elogln!(
                     "library: {why}; moved to {}; starting with an empty library",
                     aside.display()
                 );
@@ -623,7 +623,7 @@ impl Library {
             to_file(&lib)
         };
         if let Err(e) = write_atomic(&self.path, &bytes) {
-            eprintln!("library: could not write {}: {e}", self.path.display());
+            elogln!("library: could not write {}: {e}", self.path.display());
             self.dirty.store(true, Ordering::Relaxed);
         }
     }

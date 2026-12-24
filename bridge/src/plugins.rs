@@ -366,7 +366,7 @@ impl Plugins {
                     continue;
                 };
                 let Some(bytes) = read_bounded(&e.path()) else {
-                    eprintln!("plugins: ignoring {name}: not a regular file of at most 2 MiB");
+                    elogln!("plugins: ignoring {name}: not a regular file of at most 2 MiB");
                     continue;
                 };
                 match validate(id, &bytes) {
@@ -381,7 +381,7 @@ impl Plugins {
                             },
                         );
                     }
-                    Err(m) => eprintln!("plugins: ignoring {name}: {m}"),
+                    Err(m) => elogln!("plugins: ignoring {name}: {m}"),
                 }
                 if index.len() >= MAX_PACKAGES {
                     break;

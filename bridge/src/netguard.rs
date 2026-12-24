@@ -404,7 +404,7 @@ fn local_name(host: &str) -> bool {
 /// refusing real trackers. A longer mix is refused whatever its shape. Words ("opentracker", "openbittorrent") and names with hyphens
 /// pass. The page's `shareTrackers` (`js/codec.js`) decides the same, and both are tested
 /// against `bridge/testdata/shareable-trackers.json`.
-fn token_label(host: &str) -> bool {
+pub(crate) fn token_label(host: &str) -> bool {
     host.split('.').any(|l| {
         let b = l.as_bytes();
         if b.len() < 12 || !b.iter().all(u8::is_ascii_alphanumeric) {
