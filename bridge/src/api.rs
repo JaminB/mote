@@ -1065,6 +1065,7 @@ fn info_json(app: &App) -> Value {
         states.len(),
         states.iter().filter(|s| **s == store::Run::Live).count(),
     );
+    let peers = crate::peers::sample(&app.session);
     let known = app.store.index.lock().unwrap().torrents.len();
     let running = app.running.lock().unwrap().clone();
     let saved = app.settings.as_ref().map(|s| s.lock().unwrap().clone());
@@ -1100,6 +1101,8 @@ fn info_json(app: &App) -> Value {
             "fetched": snap["counters"]["fetched_bytes"].as_u64().unwrap_or(0),
             "uploaded": snap["counters"]["uploaded_bytes"].as_u64().unwrap_or(0),
             "peers": snap["peers"]["live"].as_u64().unwrap_or(0),
+            "connecting": peers.connecting,
+            "connects": { "tried": peers.tried(), "made": peers.made() },
         },
         "torrents": { "known": known, "loaded": loaded, "live": live },
         "renderers": app.renderers.lock().unwrap().len(),

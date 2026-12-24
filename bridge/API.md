@@ -1037,7 +1037,8 @@ Added in 0.5. Older bridges answer `404` here; the page then says so and offers 
   "persistent": true,
   "dirs": { "data": "C:\\Users\\a\\AppData\\Local\\Mote", "cache": "…\\Cache", "keep": "…\\Downloads\\Mote" },
   "cacheLimit": 20000000000,
-  "traffic": { "down": 2400000, "up": 1024, "fetched": 3000000000, "uploaded": 1000000, "peers": 12 },
+  "traffic": { "down": 2400000, "up": 1024, "fetched": 3000000000, "uploaded": 1000000, "peers": 12,
+               "connecting": 40, "connects": { "tried": 2210, "made": 201 } },
   "torrents": { "known": 30, "loaded": 4, "live": 2 },
   "renderers": 0, "tickets": 0,
   "settings": { "cacheLimit": null, "downLimit": null, "upLimit": null, "fetch": true, "discover": true,
@@ -1054,6 +1055,8 @@ Added in 0.5. Older bridges answer `404` here; the page then says so and offers 
 ```
 
 - `down`/`up`: bytes per second now; `fetched`/`uploaded`: bytes since this process started.
+  `peers`: peers connected now. `connecting` (0.8.0): peer connections being opened now, over the running
+  torrents. `connects` (0.8.0): TCP connections to peers `tried` and `made` since librqbit's session started.
 - `lan.address`: the IPv4 address other devices use, only with LAN mode on.
 - `heldBy`: the process id of another bridge that holds the data directory, so this one runs in a
   temporary directory without settings (`null` otherwise). Read from `<data>/bridge.pid`.
@@ -1091,7 +1094,7 @@ Answers with `GET /bridge`'s body. `409` without a persistent data directory.
 | `discover` | bool | now | `POST /lan/ssdp` the same; also `POST /nearby/search` and `/nearby/ask` (`409`) |
 | `lan` | bool | at start | as `--lan`; refused while `--lan` is given |
 | `dht`, `localDiscovery`, `upload` | bool | at start | librqbit's DHT, local service discovery, uploading |
-| `peerLimit` | 5 to 500, or `null` | at start | peers per torrent |
+| `peerLimit` | 5 to 500, or `null` (250; before 0.8.0 librqbit's 128) | at start | peers per torrent, connecting or connected. On macOS, Linux and Android it is also held to what the open-file limit allows (that limit less 128, shared by 4 torrents, at least 32), the setting too; the start's `Files:` log line says when |
 | `autostart` | bool (default `true`) | now | start at login; refused (`autostart needs the installed bridge`) unless this is the installed copy. The bridge changes the start-at-login entry first; if that fails, `500` and nothing is saved; if saving fails, the entry is put back |
 
 The bridge writes its own serialisation of the checked values to `<data>/settings.json`
@@ -1560,7 +1563,14 @@ one (a restart from the page starts the program it ran from, which may be anothe
                                its code, 120 in all, and its data-check lines by text, 1000 a minute ("… repeated
                                K more times"). A file that cannot be rotated is emptied in place, which its first
                                line says. None in a temporary run (--no-cache, or another bridge holds the data
-                               directory)
+                               directory). From 0.8.0 the start line gives the peer limit in effect, and on
+                               macOS, Linux and Android a line "Files: this program may hold N open at once" (the
+                               open-file limit after raising it to the system's maximum), with "; peers per torrent
+                               limited to M" when that cut the peer limit. While torrents run, a "Peers:" line (15 s
+                               after a torrent starts, then every 5 minutes, only when connects were tried since the
+                               last one) counts the running torrents' peers (connected, connecting, waiting, failed,
+                               known) and the connects tried and made (IPv4 and IPv6): numbers only, never a
+                               torrent, a name or an address
 <data>/bridge.log.1            the previous bridge.log
 <install dir>/mote-bridge[.exe]          the installed program (release builds; see Install above)
 <install dir>/mote-bridge.lock           empty; held during an install or a swap

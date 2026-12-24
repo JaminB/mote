@@ -82,6 +82,8 @@ describe('settingsModel', () => {
     expect([f.cacheLimit.input, f.upLimit.input, f.dht.input, f.peerLimit.input]).toEqual(['', '0.5', true, ''])
     expect([f.cacheLimit.note, f.dht.note]).toEqual(['', 'applies at restart'])
     expect(f.lan.restart && !f.fetch.restart).toBe(true)
+    // An empty peer limit is the bridge's 250 (0.8.0), not librqbit's own default.
+    expect([f.peerLimit.empty, f.peerLimit.help]).toEqual(['default (250)', 'More finds sources faster; each peer is one connection.'])
   })
   it('shows saved values exactly, so they save back unchanged', () => {
     const m = settingsModel(info({ settings: { ...info().settings, cacheLimit: 1234000000, downLimit: 1e9, upLimit: 16384 } }))

@@ -359,6 +359,7 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 with paused tokio time)
                 log.rs <data>/bridge.log: logln!/elogln! (console as before, plus the file), redact, the repeat
                 limiter, rotation, the panic hook, a minimal tracing subscriber for librqbit's warnings (tested)
+                peers.rs the `Peers:` log line: when (`peers_line`, tested) and the counters it reads (`sample`)
 test/           vitest unit tests, one file per module
 scripts/build.mjs   copies the site into dist/ (never plugins/ or test/)
 scripts/plugin.mjs  validate / pack / dry-run / live: plugins with the page's own checks and every source
@@ -397,7 +398,7 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
   `Viewers` / `parse` / `file_active` in `viewers.rs`, `Gate::check` in `api.rs`, `wanted` / `next_hold` / `Pressure` / `row` / `snapshot` in `downloads.rs`, `decide` / `target` / `run_value` / `plist` /
   `desktop_entry` / `swap_with` in `install.rs`, `verify` / `parse_manifest` / `unpack` in `update.rs`, `parse` in `pairing.rs`, `format_line` / `rotate_needed` /
   `redact` / `Limiter` / `panic_text` / `Tap` in `log.rs`, `take` / `Guarded` in `streams.rs`, `session_options` / `set_aside_plan` /
-  `start_with` in `main.rs`, `Run` in `store/session.rs`, `view` / `Held::need` / `action` / `batches` in `trackers.rs`) and unit-test those. Take a torrent out of the session with its data
+  `start_with` / `peer_limit` / `peer_opts` / `files_line` in `main.rs`, `peers_line` in `peers.rs`, `Run` in `store/session.rs`, `view` / `Held::need` / `action` / `batches` in `trackers.rs`) and unit-test those. Take a torrent out of the session with its data
   kept only through `take_out` (never `session.delete(_, false)`). Print with `logln!` / `elogln!`, never
   `println!` / `eprintln!`, so a bridge started at login (no console) still leaves its lines in `bridge.log`.
   Signature tests use keys made in the test or the openssl fixture in `bridge/testdata/`; never a real key. Build zip fixtures in the test
@@ -771,6 +772,22 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   starvation itself was read from librqbit's code, never reproduced). A read with no lease (an older page, a renderer)
   ends after 10 minutes without data, even when its player is still waiting for peers; an abandoned read of a file a
   live lease names keeps its slot until that lease ends.
+* Peer connections (0.8.0): `session_options` gives librqbit a 4 s connect timeout (`peer_opts`, its default 10 s; the
+  handshake after it keeps 10 s; TCP only, no proxy) and 250 peers per torrent without a `peerLimit` (`PEERS_DEFAULT`,
+  librqbit's 128), for faster starts: a dead peer is given up sooner and more are tried at once. librqbit's limit counts
+  connecting and connected peers per running torrent, each one socket, so on Unix the bridge raises the soft open-file
+  limit once before the session starts (`raise_nofile`: librqbit's `try_increase_nofile_limit`, up to the hard limit and
+  macOS's per-process maximum; 256 assumed if that fails) and `peer_limit` holds the peers, an explicit setting too, to
+  (limit - 128) / 4 running torrents, never under 32; the `Files:` start line says the limit and when it cut the peers.
+  Windows has no such limit and no call. Housekeeping writes a `Peers:` line (`peers_line`: 15 s after a torrent starts
+  running, then every 5 minutes, only when connects were tried since; at most one a minute for starts close together):
+  numbers summed over the running torrents and the session's connect counts, never a hash, name, path or address; `/bridge`'s
+  `traffic` carries `connecting` and `connects` from the same reading (`peers::sample`, atomic loads outside `ops`).
+  Unit-tested: the limit table, the options, the line's rules and that it names nothing. Not covered by tests: the
+  raise itself (it would change the test process; macOS, Linux and Android in CI only compile it), `sample` (needs a
+  session). Never run: a real swarm with 4 s and 250 (time to first peer before and after), a real open-file limit on
+  macOS, Linux or Termux (their defaults, 256 and 1024, are from memory), EMFILE, whether paused torrents hold files open,
+  a real `Peers:` line. A torrent that starts while another stops within the same 2 s is not seen as a start.
 * Library sync: run end to end by hand once, on Windows only (two Chrome profiles against one bridge:
   add, arrival in a fresh browser, removal, re-add). Not run by hand: a bridge restart with a page
   attached, two tabs of one browser, IndexedDB unavailable. The mirror is saved every 2 s and on a clean
