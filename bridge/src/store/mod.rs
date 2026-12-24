@@ -2023,14 +2023,33 @@ mod tests {
     #[test]
     fn every_tracker_reload_asks_the_policy() {
         let code = store_code();
-        for sig in [
-            "pubasyncfnreload_refused(",
-            "asyncfnrefresh_trackers(",
-            "pubasyncfnreconcile(",
-            "pub(super)asyncfnpause(",
+        // each site asks with its own `At`, and no other
+        for (sig, at) in [
+            ("pubasyncfnreload_refused(", "At::BeforeStart"),
+            ("asyncfnrefresh_trackers(", "At::Upkeep"),
+            ("pubasyncfnreconcile(", "At::Start"),
+            ("pub(super)asyncfnpause(", "At::Upkeep"),
         ] {
-            assert!(body_of(&code, sig).contains("action("), "{sig}");
+            let body = body_of(&code, sig);
+            assert!(body.contains("action("), "{sig}");
+            assert!(body.contains(at), "{sig}: {at}");
+            assert_eq!(
+                body.matches("At::").count(),
+                body.matches(at).count(),
+                "{sig}: only {at}"
+            );
         }
+        // a pause wakes upkeep for anything but `Leave` (a `Later` included)
+        let pause = body_of(&code, "pub(super)asyncfnpause(");
+        assert!(pause.contains("action(need,Run::Paused,readers,at)!=crate::trackers::Act::Leave"));
+        assert!(body_of(&code, "asyncfnrefresh_trackers(")
+            .contains("crate::trackers::action(r,run_of(h),readers,At::Upkeep)"));
+        // the reloads of a woken pass wait for the last round of asks
+        let upkeep = body_of(&code, "pubasyncfntracker_upkeep(");
+        assert!(upkeep.contains(
+            "letleft=ask_trackers(&app,&ask).await;\
+                                 letmore=refresh_after(left)&&refresh_trackers(&app).await;"
+        ));
         let reload = body_of(&code, "pubasyncfnreload_refused(");
         assert!(reload.contains("At::BeforeStart"));
         assert!(!reload.contains("==crate::trackers::Reload::Refused)"));

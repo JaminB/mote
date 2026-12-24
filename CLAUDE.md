@@ -936,7 +936,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   and checked again later, so a failed lookup or a wrong answer never loses one. A start-up pass in which no name
   resolves is tried again (15 s doubling to 5 min), and while names stay silent or refused for a private answer every
   stored tracker is checked every 30 min (`Seen::recheck_due`). A loaded handle is loaded again only for a real reason
-  (`trackers::reload_need`, 0.7.4): a tracker this run refused, or a usable one it lacks; never because a name was silent
+  (`trackers::Held::need` over `view`, 0.7.4): a tracker this run refused, or a usable one it lacks; never because a name was silent
   or unchecked in this run, since loading again deletes librqbit's piece bitfield (`Removed::load` puts it back; without it every piece is hashed) (a
   0.7.3 start that was slow on one name did that to every torrent for about 2 minutes, and plays waited behind it). Where
   and when is one table, `trackers::action` (tested row by row: where, run state, need, other readers; every site asks
@@ -955,11 +955,12 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   knows (`Seen::plan`) and leaves the rest to `tracker_upkeep`; a stream, a mode change and a resume check what it lacks
   first, outside `ops`, within 3 s (`prepare_load`); resume all does it for every torrent it loads in one pass, 3 s in all
   (`prepare_loads`, `learn_for_loads`). Every check is remembered through one private recorder in `trackers.rs`
-(`record_all`, the time taken before the check; `Seen::record` is private, pinned by a scan). Asks are checked in lists
-of 32 (the cap of one decision), at most 512 a round (`batches`, `MAX_NAMES`), first asked first; the rest go back to
-`tracker_upkeep` for the next round at once (0.8.0: before, a check of more than 32 at once left the rest never
-checked, and a load with 26 or more unchecked trackers of its own could miss the fallback). Unit-tested with a fake
-resolver only; a real torrent with 33 or more trackers was never run. An index rebuilt from a restored handle stores no fallback tracker. Over the cap of 32, trackers of a usable form go first. A re-add never shortens the stored list (`trackers::merge`), nor does the page's library
+  (`record_all`, the time taken before the check; `Seen::record` is private, pinned by a scan). Asks are checked in
+  lists of 32 (the cap of one decision), at most 512 a round (`batches`, `MAX_NAMES`), first asked first; the rest go
+  back to the front of `tracker_upkeep`'s queue for the next round at once, and the reloads of a pass wait until the
+  last round (`refresh_after`) (0.8.0: before, a check of more than 32 at once left the rest never checked, and a load
+  with 26 or more unchecked trackers of its own could miss the fallback). Unit-tested with a fake resolver only; a real
+  torrent with 33 or more trackers was never run. An index rebuilt from a restored handle stores no fallback tracker. Over the cap of 32, trackers of a usable form go first. A re-add never shortens the stored list (`trackers::merge`), nor does the page's library
   (`libraryTrackers`, 32). The page gives back, once a torrent per visit, trackers its library holds that a 0.7.3
   bridge's stored magnet lacks (`trackersToRestore`, `POST /t?trackers=1`, which loads nothing); a bridge before 0.7.3
   dropped them for good. Unit-tested only: the login start with no network, the later passes, the reload and the page
