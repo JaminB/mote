@@ -1622,10 +1622,19 @@ mod tests {
     /// Every `.rs` file of `bridge/src`, squeezed: (file name, whole, without its tests). The files
     /// of `src/store/` come as one, named `store`: a scan of it covers every file of the module.
     fn sources() -> Vec<(String, String, String)> {
-        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        sources_in(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"))
+    }
+
+    /// `sources`, of the source directory `src`.
+    fn sources_in(src: &Path) -> Vec<(String, String, String)> {
         let mut out = Vec::new();
-        for f in std::fs::read_dir(&src).unwrap() {
+        for f in std::fs::read_dir(src).unwrap() {
             let p = f.unwrap().path();
+            if p.is_dir() {
+                // a module directory would be skipped: `store/` is read below, nothing else is
+                assert_eq!(p.file_name().unwrap(), "store", "{}", p.display());
+                continue;
+            }
             if p.extension() != Some(std::ffi::OsStr::new("rs")) {
                 continue;
             }
@@ -1651,14 +1660,15 @@ mod tests {
             code += &part;
         }
         // as one file was: all the code, then all the tests
+        assert!(code.contains("asyncfntake_out("), "store/ read");
         out.push((String::from("store"), code.clone() + &tests, code));
-        assert!(out.iter().any(|(n, ..)| n == "store"));
         out
     }
 
     /// The squeezed item that starts at `sig`, to its matching closing brace.
     fn body_of<'a>(code: &'a str, sig: &str) -> &'a str {
         let from = code.find(sig).unwrap_or_else(|| panic!("{sig} not found"));
+        assert_eq!(code.matches(sig).count(), 1, "{sig} more than once");
         let open = from + code[from..].find('{').unwrap();
         let mut depth = 0;
         for (i, c) in code[open..].char_indices() {
@@ -1692,6 +1702,63 @@ mod tests {
             "fna(x:u8)->u8{ifx{b(\"{x}\")}else{0}}"
         );
         assert_eq!(body_of(&code, "fnc("), "fnc(){}");
+        // a second item of the same name (another file of `store/`) is not passed over
+        let twice = squeeze("fn a() {}\nfn a() { b() }");
+        assert!(std::panic::catch_unwind(|| body_of(&twice, "fna(")).is_err());
+    }
+
+    /// `sources_in` covers every file: a directory other than `store/` beside the files fails it,
+    /// and so does a `store/` without its code.
+    #[test]
+    fn the_sources_skip_nothing() {
+        let d = std::env::temp_dir().join(format!("mote-sources-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("store")).unwrap();
+        std::fs::write(d.join("a.rs"), "fn a() {}").unwrap();
+        std::fs::write(d.join("store").join("mod.rs"), "async fn take_out() {}").unwrap();
+        assert_eq!(sources_in(&d).len(), 2);
+        std::fs::write(d.join("store").join("mod.rs"), "fn other() {}").unwrap();
+        assert!(
+            std::panic::catch_unwind(|| sources_in(&d)).is_err(),
+            "no take_out"
+        );
+        std::fs::write(d.join("store").join("mod.rs"), "async fn take_out() {}").unwrap();
+        std::fs::create_dir_all(d.join("net")).unwrap();
+        assert!(
+            std::panic::catch_unwind(|| sources_in(&d)).is_err(),
+            "net/ skipped"
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// What follows a file's test module, squeezed (`""` when nothing does). rustfmt indents
+    /// everything inside it, so its first line that is a bare `}` closes it.
+    fn after_tests(src: &str) -> String {
+        let lines: Vec<&str> = src.lines().collect();
+        let Some(m) = lines.iter().position(|l| *l == "mod tests {") else {
+            return String::new();
+        };
+        let end = m + lines[m..].iter().position(|l| *l == "}").expect("closed");
+        squeeze(&lines[end + 1..].join("\n"))
+    }
+
+    /// The code-only scans cut each file of `store/` at its test module: code after it would
+    /// escape them.
+    #[test]
+    fn no_code_follows_a_test_module_in_store() {
+        let one = "fn a() {}\n#[cfg(test)]\nmod tests {\n    fn t() {\n    }\n}\n// end\n";
+        assert_eq!(after_tests(one), "");
+        assert_eq!(after_tests("fn a() {}\n"), "");
+        let hidden = "#[cfg(test)]\nmod tests {\n    fn t() {}\n}\nfn hidden() {}\n";
+        assert_eq!(after_tests(hidden), "fnhidden(){}");
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src")
+            .join("store");
+        for f in std::fs::read_dir(dir).unwrap() {
+            let p = f.unwrap().path();
+            let src = std::fs::read_to_string(&p).unwrap();
+            assert_eq!(after_tests(&src), "", "{}", p.display());
+        }
     }
 
     /// librqbit's own restart (`unpause`) of a torrent in error deletes its resume file and checks
