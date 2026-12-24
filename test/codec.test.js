@@ -77,6 +77,10 @@ describe('libraryTrackers', () => {
     const out = libraryTrackers([A], many)
     expect(out).toHaveLength(LIBRARY_TRACKERS_MAX)
     expect(out[0]).toBe(A)
+    // a pasted magnet's list is not read past the cap
+    const big = many.slice()
+    Object.defineProperty(big, LIBRARY_TRACKERS_MAX, { get () { throw new Error('read past the cap') } })
+    expect(libraryTrackers([], big)).toEqual(many.slice(0, LIBRARY_TRACKERS_MAX))
   })
 })
 

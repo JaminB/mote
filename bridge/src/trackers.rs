@@ -137,21 +137,26 @@ impl Seen {
         (usable, ask)
     }
 
-    /// Remember what checking `checked` decided.
+    /// Remember what checking `checked` decided. A tracker found usable stays usable for the run
+    /// unless a check refuses it: a lookup that fails (or was not made, past `MAX_NAMES`) finds no
+    /// private address, and librqbit cannot reach the name then either.
     pub fn record(&mut self, checked: &[String], d: &TrackerDecision, now: Instant) {
         for t in checked {
             if d.usable.contains(t) {
                 self.usable.insert(t.clone());
                 self.skipped.remove(t);
-            } else {
+            } else if !d.keep.contains(t) {
                 self.usable.remove(t);
-                if d.keep.contains(t) {
-                    self.skipped.insert(t.clone(), now);
-                } else {
-                    self.skipped.remove(t);
-                }
+                self.skipped.remove(t);
+            } else if !self.usable.contains(t) {
+                self.skipped.insert(t.clone(), now);
             }
         }
+    }
+
+    /// Is any tracker waiting to be asked again?
+    pub fn any_skipped(&self) -> bool {
+        !self.skipped.is_empty()
     }
 
     /// Of `list`, the ones usable now (anything not known to be usable is not).
@@ -339,6 +344,7 @@ mod tests {
         assert_eq!(seen.split(&list, t0), (vec![], list.clone()));
         let d = decide_trackers(&list, &resolved(), &|_| false);
         seen.record(&list, &d, t0);
+        assert!(seen.any_skipped());
         assert_eq!(seen.usable(&list), list[..1]);
         // Right after: the usable one is used, the silent one waits, the refused one is asked
         // again only if it comes back (it is no longer stored, so it does not).
@@ -357,6 +363,12 @@ mod tests {
         let d = decide_trackers(&list[1..2], &answered, &|_| false);
         seen.record(&list[1..2], &d, t0 + RETRY);
         assert_eq!(seen.usable(&list), list[..2]);
+        assert!(!seen.any_skipped());
+        // A later lookup that fails (or is not made) leaves a usable one usable.
+        let d = decide_trackers(&list[1..2], &HashMap::new(), &|_| false);
+        seen.record(&list[1..2], &d, t0 + RETRY);
+        assert_eq!(seen.usable(&list), list[..2]);
+        assert!(!seen.any_skipped());
         // A later check that refuses a name takes it out.
         let private: HashMap<TrackerTarget, Vec<SocketAddr>> = [(
             TrackerTarget::Name("silent.example.net".into(), 6969),

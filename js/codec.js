@@ -112,13 +112,17 @@ export function buildMagnet ({ hash, name, trackers = [] }) {
 export const LIBRARY_TRACKERS_MAX = 10
 export function libraryTrackers (prev, announce) {
   const d = new Set(DEFAULT_WS_TRACKERS.map(normTracker))
-  const out = []
-  for (const t of [...(Array.isArray(prev) ? prev : []), ...(Array.isArray(announce) ? announce : [])]) {
-    if (typeof t !== 'string') continue
-    const n = normTracker(t)
-    if (n && !d.has(n) && !out.includes(n)) out.push(n)
+  const out = new Set()
+  for (const list of [prev, announce]) {
+    if (!Array.isArray(list)) continue
+    // a pasted magnet may carry any number: stop once the library's share is full
+    for (const t of list) {
+      const n = typeof t === 'string' ? normTracker(t) : ''
+      if (n && !d.has(n)) out.add(n)
+      if (out.size >= LIBRARY_TRACKERS_MAX) return [...out]
+    }
   }
-  return out.slice(0, LIBRARY_TRACKERS_MAX)
+  return [...out]
 }
 
 // ---------- varint ----------

@@ -135,9 +135,10 @@ the stored ones, without duplicates, up to the 32.
 At every start-up the stored trackers of every torrent are checked again (one resolution pass,
 same 3 s deadline). Only refused ones leave the index; a pass in which not one name resolves
 changes nothing stored and is tried again after 15 s, then 30 s, doubling up to every 5 minutes,
-until the network answers. While some stored names do not resolve, every stored tracker is checked
-again every 30 minutes. A torrent librqbit restored with a tracker that is not usable in this run
-is reloaded without it; one loaded with fewer usable trackers than a later pass allows (loaded
+until the network answers. While some stored names do not resolve (left by a pass, an add or a
+load), every stored tracker is checked again every 30 minutes. A torrent librqbit restored with
+other trackers than those usable in this run (one not usable now, or fewer) is reloaded with
+those; one loaded with fewer usable trackers than a later pass allows (loaded
 while the network was down) is loaded again with them once it is paused and nobody reads it (a
 running torrent keeps its list until it is next loaded).
 

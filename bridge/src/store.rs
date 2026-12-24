@@ -167,6 +167,9 @@ fn move_file(src: &Path, dst: &Path) -> std::io::Result<()> {
 #[derive(Default)]
 pub struct Activity {
     pub readers: AtomicUsize,
+    /// Requests that have the torrent's handle but have not registered their reader yet
+    /// (`Opening`): a handle they hold must not be taken away meanwhile.
+    pub opening: AtomicUsize,
     /// Open peek reads (`?peek=1`): reading inside a file for tags and covers. They keep the
     /// torrent connected while open but never make the file count as looked at.
     pub peekers: AtomicUsize,
@@ -177,6 +180,23 @@ pub struct Activity {
     pub from_peers: AtomicU64,
     pub waiting: AtomicBool,
     pub last_from_peers: AtomicBool,
+}
+
+/// Counts a request in `Activity::opening` from before it asks for the handle until it is
+/// dropped (its reader registered, or the request failed or was cancelled).
+pub struct Opening(Arc<Activity>);
+
+impl Opening {
+    pub fn new(act: &Arc<Activity>) -> Self {
+        act.opening.fetch_add(1, Ordering::SeqCst);
+        Opening(act.clone())
+    }
+}
+
+impl Drop for Opening {
+    fn drop(&mut self) {
+        self.0.opening.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl Activity {
@@ -397,7 +417,9 @@ impl Store {
     pub fn any_readers(&self, id: Id20) -> bool {
         self.activity.lock().unwrap().iter().any(|((h, _), a)| {
             *h == id
-                && (a.readers.load(Ordering::Relaxed) > 0 || a.peekers.load(Ordering::Relaxed) > 0)
+                && (a.readers.load(Ordering::Relaxed) > 0
+                    || a.peekers.load(Ordering::Relaxed) > 0
+                    || a.opening.load(Ordering::SeqCst) > 0)
         })
     }
 
@@ -1717,18 +1739,20 @@ const OFFLINE_MAX: std::time::Duration = std::time::Duration::from_secs(300);
 /// While stored trackers do not resolve, they are all checked again this often.
 const SKIPPED_AGAIN: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
-/// When to check every stored tracker again after `r`, or never (`None`: all answered).
-/// `backoff` is the next wait while offline, reset once the network answers.
-fn next_recheck(r: Recheck, backoff: &mut std::time::Duration) -> Option<std::time::Duration> {
+/// How long to wait after `r` before the next look. `backoff` is the next wait while offline,
+/// reset once the network answers. After a pass that answered, the next look comes after
+/// `SKIPPED_AGAIN`, and checks again only if some tracker is skipped by then (`Seen::any_skipped`:
+/// one from this pass, or one a later add or load could not resolve).
+fn next_recheck(r: Recheck, backoff: &mut std::time::Duration) -> std::time::Duration {
     match r {
         Recheck::Offline => {
             let w = *backoff;
             *backoff = (w * 2).min(OFFLINE_MAX);
-            Some(w)
+            w
         }
-        Recheck::Done { skipped } => {
+        Recheck::Done { .. } => {
             *backoff = OFFLINE_FIRST;
-            (skipped > 0).then_some(SKIPPED_AGAIN)
+            SKIPPED_AGAIN
         }
     }
 }
@@ -1851,14 +1875,17 @@ async fn refresh_trackers(app: &App) {
     }
 }
 
-/// Checks the stored trackers again while the start-up pass found no network (backing off), or
-/// while some of them do not resolve (every `SKIPPED_AGAIN`), and reloads paused torrents whose
-/// usable trackers changed. Ends once every stored name answered.
+/// Checks the stored trackers again while the start-up pass found no network (backing off), and
+/// every `SKIPPED_AGAIN` while any tracker is skipped (from a pass, an add or a load), and reloads
+/// paused torrents whose usable trackers changed. Runs for the whole run.
 pub async fn tracker_upkeep(app: Arc<App>, first: Recheck) {
     let mut backoff = OFFLINE_FIRST;
     let mut r = first;
-    while let Some(wait) = next_recheck(r, &mut backoff) {
-        tokio::time::sleep(wait).await;
+    loop {
+        tokio::time::sleep(next_recheck(r, &mut backoff)).await;
+        if r != Recheck::Offline && !app.store.seen.lock().unwrap().any_skipped() {
+            continue;
+        }
         r = recheck_trackers(&app).await;
         if r != Recheck::Offline {
             refresh_trackers(&app).await;
@@ -1894,12 +1921,9 @@ pub async fn reconcile(app: &App) -> Recheck {
             // librqbit restored this torrent with the trackers it was given last time; if any
             // is not usable in this run (refused since, or not resolved yet), drop the handle
             // (data stays) so it is loaded again below with the checked list.
+            // A handle with fewer (one loaded while the network was down) is loaded again too.
             let usable = app.store.seen.lock().unwrap().usable(&e.trackers);
-            if !handle_trackers(&h).iter().all(|t| {
-                usable.iter().any(|k| {
-                    crate::trackers::same_set(std::slice::from_ref(k), std::slice::from_ref(t))
-                })
-            }) {
+            if !crate::trackers::same_set(&handle_trackers(&h), &usable) {
                 let _ = app.session.delete(TorrentIdOrHash::Hash(id), false).await;
             }
             continue;
@@ -2056,18 +2080,22 @@ mod tests {
     }
 
     #[test]
-    fn rechecks_back_off_while_offline_and_stop_once_every_name_answered() {
+    fn rechecks_back_off_while_offline_then_look_again_every_half_hour() {
         let mut b = OFFLINE_FIRST;
         let waits: Vec<_> = (0..6)
-            .map(|_| next_recheck(Recheck::Offline, &mut b).unwrap().as_secs())
+            .map(|_| next_recheck(Recheck::Offline, &mut b).as_secs())
             .collect();
         assert_eq!(waits, [15, 30, 60, 120, 240, 300]);
         assert_eq!(
             next_recheck(Recheck::Done { skipped: 2 }, &mut b),
-            Some(SKIPPED_AGAIN)
+            SKIPPED_AGAIN
         );
         assert_eq!(b, OFFLINE_FIRST, "the network answered: back off afresh");
-        assert_eq!(next_recheck(Recheck::Done { skipped: 0 }, &mut b), None);
+        // Nothing skipped now still looks again later: an add may leave one skipped meanwhile.
+        assert_eq!(
+            next_recheck(Recheck::Done { skipped: 0 }, &mut b),
+            SKIPPED_AGAIN
+        );
     }
 
     #[test]

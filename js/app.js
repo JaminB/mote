@@ -1561,7 +1561,7 @@ function diskView () {
 
 function adopt (t) {
   const m = parseMagnet(t.magnet || '')
-  lib.upsert(t.infoHash, adoptEntry(t, libraryTrackers([], m?.trackers)))
+  lib.upsert(t.infoHash, adoptEntry(t, libraryTrackers(lib.get(t.infoHash)?.tr, m?.trackers)))
 }
 
 function diskRow (r) {
