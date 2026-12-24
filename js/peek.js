@@ -238,19 +238,21 @@ export const deferred = () => Object.assign(new Error('deferred'), { deferred: t
  * One add to the bridge that background reading and the user may share. post(bg) asks the bridge; a
  * background one it defers (503) closes quietly with defer(), unless promote() was called meanwhile
  * (the user opened the torrent): then it is asked again as the user's own, which the bridge never defers.
- * gone(): the page let go of the torrent; nothing is reported then.
+ * gone(): the page let go of the torrent; nothing is reported then. promote() says whether it took: false
+ * once the add was deferred (the torrent is closed then, and the user needs a new one: handles.js).
  */
 export function sharedResolve ({ bg = false, post, fill, defer, fail, gone = () => false }) {
+  let deferredNow = false
   const go = () => {
     const asked = bg
     post(asked).then(fill, err => {
       if (gone()) return
       if (!asked || err?.status !== 503) return fail(err)
-      if (bg) defer(); else go()
+      if (bg) { deferredNow = true; defer() } else go()
     })
   }
   go()
-  return { promote () { bg = false } }
+  return { promote () { if (deferredNow) return false; bg = false; return true } }
 }
 
 /**

@@ -689,10 +689,17 @@ async fn serve(
         store::prepare_load(&app, &hx).await;
         let handle = {
             let _g = app.store.ops.lock().await;
-            match store::ensure_loaded(&app, &hx, true, vec![]).await {
+            let h = match store::ensure_loaded(&app, &hx, true, vec![]).await {
                 Ok(h) => h,
                 Err(e) => return e.into_response(),
+            };
+            // librqbit stopped it with an error: never waited on. A play wants it to run, so it
+            // is started again if its backoff allows; this request is answered at once either way.
+            if let Some(why) = store::torrent_error(&h) {
+                store::restart_errored(&app, &h).await;
+                return errored(&why);
             }
+            h
         };
         let s = match handle.clone().stream(idx).await {
             Ok(s) => s,
@@ -801,6 +808,20 @@ async fn serve(
         }
     }
     res
+}
+
+/// The answer for a torrent librqbit stopped with an error (0.7.4): `503`, `x-mote-status: error`
+/// and its error text, so the page can say why instead of blaming the file's format.
+fn errored(why: &str) -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        [(
+            HeaderName::from_static(X_STATUS),
+            HeaderValue::from_static("error"),
+        )],
+        format!("torrent error: {why}"),
+    )
+        .into_response()
 }
 
 /// Content type by extension: just the media a browser can be asked to play or show.
@@ -3016,6 +3037,21 @@ mod tests {
         assert!(parse_ticket_body(br#"{"for":"192.168.1.40"}"#).is_err());
         assert!(parse_ticket_body(br#"{"for":7}"#).is_err());
         assert!(parse_ticket_body(b"nope").is_err());
+    }
+
+    #[tokio::test]
+    async fn a_torrent_in_error_is_answered_at_once_with_its_reason() {
+        let r = errored(
+            "error writing to file 0: There is not enough space on the disk (os error 112)",
+        );
+        assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(r.headers().get(X_STATUS).unwrap(), "error");
+        let b = axum::body::to_bytes(r.into_body(), 4096).await.unwrap();
+        let t = String::from_utf8(b.to_vec()).unwrap();
+        assert!(
+            t.starts_with("torrent error: ") && t.contains("os error 112"),
+            "{t}"
+        );
     }
 
     #[test]

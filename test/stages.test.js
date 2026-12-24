@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { pipeline, torrentLine, dockState, DOCK, LABEL, WARN, START_AHEAD, SEEK_AHEAD, AUDIO_AHEAD, NO_PEERS_AFTER, SLOW_META_AFTER, STALL_AFTER, startAt, rateChoices, RATES, BOOK_RATES } from '../js/stages.js'
+import { pipeline, torrentLine, dockState, DOCK, LABEL, WARN, START_AHEAD, SEEK_AHEAD, AUDIO_AHEAD, NO_PEERS_AFTER, NO_PEERS_BRIDGE_AFTER, STILL_LOOKING_AFTER, noPeersAfter, playError, bridgeReason, SLOW_META_AFTER, STALL_AFTER, startAt, rateChoices, RATES, BOOK_RATES } from '../js/stages.js'
 
 const ids = r => r.steps.map(s => s.id)
 const states = r => Object.fromEntries(r.steps.map(s => [s.id, s.state]))
@@ -22,8 +22,9 @@ describe('pipeline: start of a video', () => {
   })
 
   it('names the bridge transports in bridge mode', () => {
-    expect(pipeline({ mode: 'bridge' }).detail).toBe('tcp, utp and dht')
-    expect(pipeline({ mode: 'bridge', fallback: true }).detail).toBe('tcp, utp, dht and public trackers')
+    // librqbit connects out only (no listener), so there is no uTP to name
+    expect(pipeline({ mode: 'bridge' }).detail).toBe('tcp and dht')
+    expect(pipeline({ mode: 'bridge', fallback: true }).detail).toBe('tcp, dht and public trackers')
     expect(pipeline({ mode: 'webrtc', fallback: true }).detail).toBe('webrtc peers only')
   })
 
@@ -46,8 +47,20 @@ describe('pipeline: start of a video', () => {
     expect(r.announce).toBe(LABEL.peers + '. ' + WARN.peersWebrtc)
   })
 
-  it('warns without the hint in bridge mode', () => {
+  it('through the bridge, says it is still looking before it warns at 60 s', () => {
+    expect(noPeersAfter('bridge')).toBe(60)
+    expect(noPeersAfter('webrtc')).toBe(NO_PEERS_AFTER)
+    expect(pipeline({ waited: STILL_LOOKING_AFTER - 1, mode: 'bridge' }).steps[0]).toMatchObject({ warn: false, detail: 'tcp and dht' })
     const r = pipeline({ waited: NO_PEERS_AFTER, mode: 'bridge' })
+    expect(r.steps[0]).toMatchObject({ state: 'active', warn: false, detail: 'still looking · tcp and dht' })
+    expect(r.announce).toBe(LABEL.peers) // read once, not as a warning
+    expect(pipeline({ waited: NO_PEERS_BRIDGE_AFTER - 1, mode: 'bridge', fallback: true }).steps[0].detail).toBe('still looking · tcp, dht and public trackers')
+    expect(torrentLine({ torrent: true, waited: NO_PEERS_BRIDGE_AFTER - 1, mode: 'bridge' }).notice).toBeNull()
+    expect(dockState({ opening: true, mode: 'bridge', waited: NO_PEERS_BRIDGE_AFTER - 1 }).warn).toBe(false)
+  })
+
+  it('warns without the hint in bridge mode', () => {
+    const r = pipeline({ waited: NO_PEERS_BRIDGE_AFTER, mode: 'bridge' })
     expect(r.steps[0]).toMatchObject({ warn: true, detail: WARN.peersBridge, hint: null })
     expect(r.hint).toBeNull()
   })
@@ -232,7 +245,7 @@ describe('torrentLine', () => {
   it('gives the same no-peers notice as the loader, with the bridge hint in WebRTC mode', () => {
     expect(torrentLine({ torrent: true, waited: NO_PEERS_AFTER - 1 }).notice).toBeNull()
     expect(torrentLine({ torrent: true, waited: NO_PEERS_AFTER }).notice).toEqual({ text: WARN.peersWebrtc, hint: 'bridge' })
-    expect(torrentLine({ torrent: true, waited: NO_PEERS_AFTER, mode: 'bridge' }).notice).toEqual({ text: WARN.peersBridge, hint: null })
+    expect(torrentLine({ torrent: true, waited: NO_PEERS_BRIDGE_AFTER, mode: 'bridge' }).notice).toEqual({ text: WARN.peersBridge, hint: null })
     expect(torrentLine({ torrent: true, peers: 1, waited: 99 }).notice).toBeNull()
   })
 })
@@ -285,7 +298,7 @@ describe('offline (in-page only)', () => {
     const r = pipeline({ offline: true })
     expect(r.steps[0]).toMatchObject({ id: 'peers', state: 'active', warn: true, detail: WARN.offline })
     expect(r.announce).toBe(LABEL.peers + '. ' + WARN.offline)
-    expect(pipeline({ offline: true, mode: 'bridge' }).steps[0]).toMatchObject({ warn: false, detail: 'tcp, utp and dht' })
+    expect(pipeline({ offline: true, mode: 'bridge' }).steps[0]).toMatchObject({ warn: false, detail: 'tcp and dht' })
     expect(pipeline({ offline: true, local: 'kept' }).steps[0]).toMatchObject({ state: 'done' })
     expect(pipeline({ offline: true, peers: 1 }).steps[0]).toMatchObject({ state: 'done' })
   })
@@ -350,7 +363,7 @@ describe('dockState: what the audio dock waits for', () => {
     const none = dockState({ ...opening, waited: NO_PEERS_AFTER })
     expect(none).toMatchObject({ busy: true, warn: true, detail: WARN.peersWebrtc })
     expect(none.announce).toBe(DOCK.peers + '. ' + WARN.peersWebrtc)
-    expect(dockState({ ...opening, mode: 'bridge', waited: NO_PEERS_AFTER }).detail).toBe(WARN.peersBridge)
+    expect(dockState({ ...opening, mode: 'bridge', waited: NO_PEERS_BRIDGE_AFTER }).detail).toBe(WARN.peersBridge)
     expect(dockState({ ...opening, peers: 1, waited: SLOW_META_AFTER })).toMatchObject({ label: DOCK.meta, warn: true, detail: WARN.meta })
   })
 
@@ -416,5 +429,45 @@ describe('dockState: what the audio dock waits for', () => {
 
   it('an error wins over everything', () => {
     expect(dockState({ ...opening, error: 'gone' })).toMatchObject({ phase: 'error', busy: false, warn: true, label: 'cannot play', detail: 'gone' })
+  })
+})
+
+describe('playError', () => {
+  const format = 'This browser cannot play .mkv files. Download to play elsewhere.'
+  it('blames the format without the bridge, or when the bridge served bytes', () => {
+    expect(playError({ ext: 'mkv' })).toBe(format)
+    expect(playError({ ext: 'mkv', mode: 'bridge', probe: { ok: true, status: 206 } })).toBe(format)
+    expect(playError({ ext: 'mkv', mode: 'bridge' })).toBe(format) // nothing else known
+    expect(playError({})).toBe('This browser cannot play .? files. Download to play elsewhere.')
+  })
+  it('says a stream that played stopped, whatever else', () => {
+    expect(playError({ played: true, mode: 'bridge', err: 'x' })).toBe('Playback stopped: the file can no longer be read.')
+  })
+  it('gives the bridge’s own reason before the format', () => {
+    const full = 'error writing to file 0: There is not enough space on the disk. (os error 112)'
+    expect(playError({ ext: 'mkv', mode: 'bridge', err: full })).toMatch(/^The bridge could not write to its disk \(disk full\?\)/)
+    expect(playError({ ext: 'mkv', mode: 'bridge', probe: { ok: false, status: 503, error: true, text: 'torrent error: ' + full } })).toMatch(/disk full/)
+    // the events' err wins over the answer
+    expect(playError({ mode: 'bridge', err: 'No space left on device (os error 28)', probe: { ok: true } })).toMatch(/disk full/)
+  })
+  it('words the stream’s other answers', () => {
+    expect(playError({ mode: 'bridge', probe: { ok: false, status: 0 } })).toMatch(/did not answer/)
+    expect(playError({ mode: 'bridge', probe: { ok: false, status: 404 } })).toMatch(/no longer has this file/)
+    expect(playError({ mode: 'bridge', probe: { ok: false, status: 409 } })).toMatch(/paused/)
+    expect(playError({ mode: 'bridge', probe: { ok: false, status: 500 } })).toBe('The bridge could not serve this file (500).')
+    // a 503 that is no torrent error (a peek waiting) is not one either
+    expect(playError({ mode: 'bridge', probe: { ok: false, status: 503, error: false, text: 'a stream is playing' } })).toMatch(/\(503\)/)
+  })
+})
+
+describe('bridgeReason', () => {
+  it('words known errors plainly and keeps others short', () => {
+    expect(bridgeReason('torrent error: Access is denied. (os error 5)')).toMatch(/permission denied/)
+    expect(bridgeReason('ENOSPC')).toMatch(/disk full/)
+    expect(bridgeReason('torrent error: something odd')).toBe('The bridge stopped this torrent with an error (something odd). It tries again by itself.')
+    expect(bridgeReason('')).toBe('The bridge stopped this torrent with an error. It tries again by itself.')
+    const long = bridgeReason('x'.repeat(400))
+    expect(long.length).toBeLessThan(260)
+    expect(long).toMatch(/…/)
   })
 })

@@ -40,6 +40,7 @@ Errors other than the guard are `text/plain` messages with these codes (the plug
 | 413 | `POST /library` body over 16 MiB (axum's plain-text message) |
 | 416 | Range not satisfiable (`Content-Range: bytes */<len>`) |
 | 500 | Internal error (disk, librqbit) |
+| 503 | Background work that waits (`POST /t?bg=1`, `?peek=1`, see Stream first); from 0.7.4 also a stream of a torrent librqbit stopped with an error (`x-mote-status: error`, see `GET /t/{hash}/{i}`) |
 | 504 | No metadata from peers within 60 s |
 
 `{hash}` is the 40-character hex info-hash (any case accepted; responses are lowercase).
@@ -145,15 +146,19 @@ the stored ones, without duplicates, up to the 32.
 
 **Fallback** (0.7.3). A torrent with no usable tracker of its own (none stored, as for a
 plugin's hash-and-name magnet, or none usable in this run) is announced to a fixed public list
-instead: the UDP entries of the page's `KNOWN_TRACKERS` (`trackers::FALLBACK`, a test keeps the
-two equal), checked like any other tracker, so one whose name answers a private address is left
+instead: the UDP entries of the page's `KNOWN_TRACKERS` in its order, less four whose names no longer
+resolve (from 0.7.4: `tracker.openbittorrent.com`, `tracker.tiny-vps.com`, `tracker.moeking.me` and
+`opentracker.i2p.rocks`, `trackers::FALLBACK_SKIPPED`; each only cost a lookup that ran to the deadline)
+(`trackers::FALLBACK`, a test keeps them tied), checked like any other tracker, so one whose name answers a private address is left
 out. Never for a private torrent (`private=1` in its info dict, BEP 27: librqbit keeps it off the
 DHT, and the fallback would give its info-hash and this machine's address to public trackers),
 and for a magnet still fetching its metadata only when it carries no trackers at all (one whose
 own are all refused may be private). It is decided per load: it is never stored, never in `magnet`, `original` or `announce`,
 and never in a shared list. A torrent with at least one usable tracker of its own gets none of
 it; once one of its own becomes usable, a paused torrent is loaded again without it (as above),
-a running one at its next load. `GET /state` says `"fallback": true` for a torrent loaded with it.
+a running one at its next load. `GET /state` says `"fallback": true` for a torrent loaded with it,
+also (0.7.4) for one librqbit restored at start-up with only fallback trackers (an earlier run's list,
+the skipped names included).
 
 **Shareable** (0.7.3). What leaves the owner (a guest's or a nearby bridge's list, and the
 `magnet` field of every answer) carries only trackers that pass the rules of form above and say
@@ -181,12 +186,21 @@ same 3 s deadline). A pass in which not one name resolves is tried again after 1
 doubling up to every 5 minutes, until the network answers. Then every 30 minutes, while some name
 did not answer or was refused for where it points (a captive portal or a DNS answer at start-up
 may give a private address; a tracker refused for its form is never asked again), every stored
-tracker is checked again. A
-torrent librqbit restored with other trackers than those usable in this run (one not usable now,
-or fewer) is reloaded with those; one loaded with fewer usable trackers than a later pass allows
-(loaded while the network was down) is loaded again with them once it is paused and nobody reads
-it. librqbit cannot change a running torrent's trackers, so one that was read meanwhile is loaded
-again when it is next paused.
+tracker is checked again.
+
+librqbit cannot change a loaded torrent's trackers, and loading one again deletes its piece
+bitfield with the handle (librqbit 9.1 has no way around it), so the next load checks every piece on
+disk again. From 0.7.4 a handle is loaded again only for a real reason (`trackers::reload_need`): it
+holds a tracker this run refused (a private or own address), or it lacks a tracker this run found
+usable (the fallback counts only when nothing it holds may still work). A tracker that was merely
+silent or not checked in this run is no reason: a start-up lookup that ran to the deadline for one
+name no longer reloads (and checks again) every torrent that has it. At start-up only a torrent
+librqbit restored running (after a hard kill) with a refused tracker is reloaded; a paused one with a
+refused tracker is reloaded just before it next starts (a lease, warm or keep), and the background
+check reloads paused, unread torrents with a gain, at most 4 per pass (another pass follows 2 min
+later while some are left). A running one is reloaded when it is next paused. A stream that starts
+on a paused torrent holding a refused tracker reloads it only when no lease asked first (an open
+reader holds the old handle).
 
 Consequences: a private tracker on your own LAN (or on this machine) is never used by the bridge.
 There is no switch for it.
@@ -265,7 +279,11 @@ a restart (of the page or of the bridge).
 - `used`: verified bytes in the cache directory (kept files not included). `limit` is `null`
   and `keepDir` is `null` with `--no-cache`.
 - `state`: `unloaded` (no data loaded, e.g. after eviction), `checking` (librqbit is verifying
-  data on disk), `paused`, `live` (connected to peers), `error`.
+  data on disk), `paused`, `live` (connected to peers), `error` (librqbit stopped it: a write that
+  failed, a disk that was full). From 0.7.4 a torrent in `error` is started again while something
+  wants it to run (a lease, a stream, warm or keep): the first time at once, then no sooner than 30 s
+  after the last try, doubling up to 10 min (forgotten after 20 min without one). librqbit checks all
+  its data again on each such start. Before 0.7.4 it stayed in `error` until the bridge restarted.
 - `have`: verified bytes of the file on disk. `complete`: `have >= length`.
 - `localPath`: only for kept files that exist; for display only. The page can never send a path.
 - `cached`: the cache directory may hold data for this torrent.
@@ -283,6 +301,12 @@ with `Content-Range`; `?dl=1` adds `Content-Disposition: attachment`. `Cache-Con
 - Otherwise the torrent is loaded if needed (from stored metadata, no peers needed), the
   file is selected, and the torrent is resumed if any requested piece is missing. Reads wait
   for missing pieces.
+- A torrent librqbit stopped with an error (0.7.4) is never waited on: the answer is at once `503`
+  with `x-mote-status: error` (an exposed header) and a `text/plain` body `torrent error: <librqbit's
+  text>`, e.g. a disk that was full. The request counts as wanting the torrent to run, so it is started
+  again if its backoff allows (see `state` under `GET /state`); asking again later may then succeed.
+  A read already open when the torrent fails may wait for pieces that do not come; the page's player
+  loads it again, and that request gets the `503`.
 - Reading marks the file as being played for a page that sends no [viewing lease](#put-tokenviewing):
   it keeps fetching while there are readers and for 30 s after the last one ends, unless a lease holds
   the file idle. The torrent's `lastUsed` is updated (eviction order).

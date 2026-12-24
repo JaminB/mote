@@ -108,24 +108,101 @@ fn decide_pass(
 
 /// Public trackers a torrent is announced to when none of its own is usable (a plugin's magnet
 /// carries none; a private one may be refused). The UDP entries of the page's `KNOWN_TRACKERS`
-/// (`js/codec.js`), in its order: a test reads that file. Never stored with a torrent, never in a
-/// magnet, `/state` or a shared list, and checked like any other tracker before librqbit gets one.
-pub const FALLBACK: [&str; 11] = [
+/// (`js/codec.js`), in its order, less `FALLBACK_SKIPPED`: a test reads that file. Never stored with
+/// a torrent, never in a magnet, `/state` or a shared list, and checked like any other tracker before
+/// librqbit gets one.
+pub const FALLBACK: [&str; 7] = [
     "udp://tracker.opentrackr.org:1337/announce",
     "udp://open.tracker.cl:1337/announce",
     "udp://open.demonii.com:1337/announce",
-    "udp://tracker.openbittorrent.com:6969/announce",
     "udp://exodus.desync.com:6969/announce",
     "udp://tracker.torrent.eu.org:451/announce",
-    "udp://tracker.tiny-vps.com:6969/announce",
     "udp://explodie.org:6969/announce",
     "udp://open.stealth.si:80/announce",
+];
+
+/// UDP entries of `KNOWN_TRACKERS` left out of `FALLBACK` (0.7.4): their names no longer resolve,
+/// so each only cost a lookup that ran to the deadline. `KNOWN_TRACKERS` keeps them (it is
+/// append-only: share links carry its indexes). Still recognised as fallback trackers in a handle
+/// an earlier run gave them to (`is_fallback`).
+pub const FALLBACK_SKIPPED: [&str; 4] = [
+    "udp://tracker.openbittorrent.com:6969/announce",
+    "udp://tracker.tiny-vps.com:6969/announce",
     "udp://tracker.moeking.me:6969/announce",
     "udp://opentracker.i2p.rocks:6969/announce",
 ];
 
 pub fn fallback_list() -> Vec<String> {
     FALLBACK.iter().map(|s| s.to_string()).collect()
+}
+
+/// Is this one of the fallback trackers, of this run or an earlier one (compared as parsed URLs)?
+pub fn is_fallback(t: &str) -> bool {
+    let n = norm(t);
+    FALLBACK
+        .iter()
+        .chain(&FALLBACK_SKIPPED)
+        .any(|f| norm(f) == n)
+}
+
+/// A tracker URL in the form librqbit reports it (a parsed URL), or as given if it does not parse.
+fn norm(s: &str) -> String {
+    reqwest::Url::parse(s)
+        .map(|u| u.to_string())
+        .unwrap_or_else(|_| s.to_string())
+}
+
+/// Was a handle restored from librqbit's `.session` loaded with the fallback? Yes when it has
+/// trackers and every one is a fallback tracker the torrent does not store as its own. Then it
+/// gets what it was given as its fallback (`/state`'s `fallback`), as a load in this run would.
+pub fn restored_fallback(handle: &[String], stored: &[String]) -> bool {
+    let own: HashSet<String> = stored.iter().map(|t| norm(t)).collect();
+    !handle.is_empty()
+        && handle
+            .iter()
+            .all(|t| is_fallback(t) && !own.contains(&norm(t)))
+}
+
+/// Why a loaded handle should be loaded again with this run's trackers. librqbit 9.1 cannot change a
+/// loaded torrent's trackers, and loading again means deleting the handle, which deletes its piece
+/// bitfield (`.bitv`): the next load checks every piece on disk again. So only for a real reason.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reload {
+    /// Nothing to gain: what it has is what this run would give, or differs only by trackers that
+    /// were silent or not checked in this run (a slow lookup at start-up is not a reason).
+    Keep,
+    /// It lacks a tracker this run found usable (one of its own, or the fallback for one that has
+    /// nothing usable or silent left).
+    Gain,
+    /// It has a tracker this run refused (a private or own address, or a form not allowed): it
+    /// must not announce there.
+    Refused,
+}
+
+/// `handle`: the trackers the handle was loaded with; `expected`: what a load would give now
+/// (`Seen::session`); `fallback`: `expected` is the fallback list.
+pub fn reload_need(seen: &Seen, handle: &[String], expected: &[String], fallback: bool) -> Reload {
+    let has: HashSet<String> = handle.iter().map(|t| norm(t)).collect();
+    let refused = seen.refused_norm();
+    if has.iter().any(|t| refused.contains(t)) {
+        return Reload::Refused;
+    }
+    let lacks = expected.iter().any(|t| !has.contains(&norm(t)));
+    if !lacks {
+        return Reload::Keep;
+    }
+    if fallback {
+        // The fallback instead of trackers of its own that may still work (silent, unchecked):
+        // not worth checking every piece again.
+        let usable = seen.usable_norm();
+        let maybe = handle
+            .iter()
+            .any(|t| (!is_fallback(t) && !refused.contains(&norm(t))) || usable.contains(&norm(t)));
+        if maybe {
+            return Reload::Keep;
+        }
+    }
+    Reload::Gain
 }
 
 /// What librqbit is given in this run: the torrent's own usable trackers, or, only when it has
@@ -340,6 +417,20 @@ impl Seen {
         self.waiting.keys().any(|t| tracker_target(t).is_ok())
     }
 
+    /// Trackers this run refused when it last checked them (not merely silent), as parsed URLs.
+    fn refused_norm(&self) -> HashSet<String> {
+        self.waiting
+            .iter()
+            .filter(|(_, (_, silent))| !silent)
+            .map(|(t, _)| norm(t))
+            .collect()
+    }
+
+    /// Trackers usable in this run, as parsed URLs.
+    fn usable_norm(&self) -> HashSet<String> {
+        self.usable.iter().map(|t| norm(t)).collect()
+    }
+
     /// Of `list`, the ones usable now (anything not known to be usable is not).
     pub fn usable(&self, list: &[String]) -> Vec<String> {
         list.iter()
@@ -370,16 +461,8 @@ pub fn merge(stored: &[String], more: &[String]) -> Vec<String> {
 
 /// librqbit reports trackers as parsed URLs; compare on that form.
 pub fn same_set(a: &[String], b: &[String]) -> bool {
-    let norm = |v: &[String]| -> HashSet<String> {
-        v.iter()
-            .map(|s| {
-                reqwest::Url::parse(s)
-                    .map(|u| u.to_string())
-                    .unwrap_or_else(|_| s.clone())
-            })
-            .collect()
-    };
-    norm(a) == norm(b)
+    let set = |v: &[String]| -> HashSet<String> { v.iter().map(|s| norm(s)).collect() };
+    set(a) == set(b)
 }
 
 #[cfg(test)]
@@ -461,7 +544,7 @@ mod tests {
     }
 
     #[test]
-    fn the_fallback_is_the_pages_udp_trackers() {
+    fn the_fallback_is_the_pages_udp_trackers_less_the_skipped_ones() {
         let codec = include_str!("../../js/codec.js");
         let start = codec.find("export const KNOWN_TRACKERS = [").unwrap();
         let end = start + codec[start..].find(']').unwrap();
@@ -470,7 +553,134 @@ mod tests {
             .map(|l| l.trim().trim_end_matches(',').trim_matches('\''))
             .filter(|l| l.starts_with("udp://"))
             .collect();
-        assert_eq!(udp, FALLBACK);
+        // A documented subset, in the page's order: every UDP entry is either in FALLBACK or named
+        // in FALLBACK_SKIPPED, and nothing else is in either.
+        let kept: Vec<&str> = udp
+            .iter()
+            .copied()
+            .filter(|t| !FALLBACK_SKIPPED.contains(t))
+            .collect();
+        assert_eq!(kept, FALLBACK);
+        assert!(FALLBACK_SKIPPED.iter().all(|t| udp.contains(t)));
+        assert_eq!(udp.len(), FALLBACK.len() + FALLBACK_SKIPPED.len());
+        for t in FALLBACK.iter().chain(&FALLBACK_SKIPPED) {
+            assert!(is_fallback(t), "{t}");
+        }
+        assert!(is_fallback("udp://explodie.org:6969/announce"));
+        assert!(!is_fallback("udp://tracker.example.org:1337/announce"));
+    }
+
+    fn st(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn a_restored_handle_with_only_fallback_trackers_was_given_the_fallback() {
+        let fb = fallback_list();
+        assert!(restored_fallback(&fb, &[]));
+        // an earlier run's longer list, the skipped ones included
+        let old: Vec<String> = fb
+            .iter()
+            .cloned()
+            .chain(FALLBACK_SKIPPED.iter().map(|s| s.to_string()))
+            .collect();
+        assert!(restored_fallback(
+            &old,
+            &st(&["http://192.168.1.2:80/announce"])
+        ));
+        // one of them alone
+        assert!(restored_fallback(
+            &st(&["udp://explodie.org:6969/announce"]),
+            &[]
+        ));
+        // its own trackers, or one of them spelt like a fallback one: not the fallback
+        let own = st(&["udp://tracker.example.org:1337/announce"]);
+        assert!(!restored_fallback(&own, &own));
+        assert!(!restored_fallback(&[fb[0].clone()], &[fb[0].clone()]));
+        let mixed: Vec<String> = own.iter().chain(&fb).cloned().collect();
+        assert!(!restored_fallback(&mixed, &own));
+        assert!(!restored_fallback(&[], &[]));
+    }
+
+    fn seen_with(usable: &[&str], silent: &[&str], refused: &[&str]) -> Seen {
+        let mut s = Seen::default();
+        let t = Instant::now();
+        for u in usable {
+            s.usable.insert(u.to_string());
+        }
+        for u in silent {
+            s.waiting.insert(u.to_string(), (t, true));
+        }
+        for u in refused {
+            s.waiting.insert(u.to_string(), (t, false));
+        }
+        s
+    }
+
+    #[test]
+    fn a_handle_is_loaded_again_only_for_a_real_gain_or_a_refusal() {
+        let a = "udp://tracker.example.org:1337/announce";
+        let b = "http://other.example.org:80/announce";
+        let lan = "http://nas.example.org:80/announce";
+        // The start-up lookup of `a` was slow (silent): the handle keeps it, nothing to gain.
+        let s = seen_with(&[b], &[a], &[]);
+        let want = s.session(&st(&[a, b]), false).0;
+        assert_eq!(want, st(&[b]));
+        assert_eq!(reload_need(&s, &st(&[a, b]), &want, false), Reload::Keep);
+        // Not checked at all in this run: the same.
+        let s = seen_with(&[b], &[], &[]);
+        assert_eq!(
+            reload_need(&s, &st(&[a, b]), &st(&[b]), false),
+            Reload::Keep
+        );
+        // A usable tracker it lacks: a gain.
+        let s = seen_with(&[a, b], &[], &[]);
+        assert_eq!(
+            reload_need(&s, &st(&[b]), &st(&[a, b]), false),
+            Reload::Gain
+        );
+        // One it has now answers a private address: it must go, whatever else.
+        let s = seen_with(&[b], &[], &[lan]);
+        assert_eq!(
+            reload_need(&s, &st(&[b, lan]), &st(&[b]), false),
+            Reload::Refused
+        );
+        // Exactly what it would get: nothing to do.
+        let s = seen_with(&[a, b], &[], &[]);
+        assert_eq!(
+            reload_need(&s, &st(&[a, b]), &st(&[b, a]), false),
+            Reload::Keep
+        );
+    }
+
+    #[test]
+    fn the_fallback_replaces_its_own_trackers_only_when_none_may_work() {
+        let a = "udp://tracker.example.org:1337/announce";
+        let fb = fallback_list();
+        let fbs: Vec<&str> = FALLBACK.to_vec();
+        // Its own `a` was silent at start-up, so a load would give the fallback: not worth it.
+        let s = seen_with(&fbs, &[a], &[]);
+        assert_eq!(s.session(&st(&[a]), false), (fb.clone(), true));
+        assert_eq!(reload_need(&s, &st(&[a]), &fb, true), Reload::Keep);
+        // Its own was refused since: it goes (refused wins), and gets the fallback.
+        let s = seen_with(&fbs, &[], &[a]);
+        assert_eq!(reload_need(&s, &st(&[a]), &fb, true), Reload::Refused);
+        // Restored with an earlier run's fallback, the skipped names among them: they answer
+        // nothing, the rest is what it would get.
+        let old: Vec<String> = fb
+            .iter()
+            .cloned()
+            .chain(FALLBACK_SKIPPED.iter().map(|s| s.to_string()))
+            .collect();
+        let s = seen_with(&fbs, &[], &[]);
+        assert_eq!(reload_need(&s, &old, &fb, true), Reload::Keep);
+        // Some of the fallback it lacks, but it has usable ones: kept.
+        assert_eq!(reload_need(&s, &fb[..2], &fb, true), Reload::Keep);
+        // Nothing at all (loaded while offline): a gain.
+        assert_eq!(reload_need(&s, &[], &fb, true), Reload::Gain);
+        // Restored with the fallback, and one of its own is usable now: a gain.
+        let s = seen_with(&[a], &[], &[]);
+        assert_eq!(reload_need(&s, &fb, &st(&[a]), false), Reload::Gain);
     }
 
     fn fallback_checked(private: &str) -> Seen {
