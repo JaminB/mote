@@ -214,6 +214,7 @@ fn rel_of(parts: &[String]) -> PathBuf {
 }
 
 /// Reading activity of one file, for "is it being played" and "cache versus peers".
+#[derive(Default)]
 pub struct Activity {
     pub readers: AtomicUsize,
     /// Requests that have the torrent's handle but have not registered their reader yet
@@ -229,31 +230,18 @@ pub struct Activity {
     pub from_peers: AtomicU64,
     pub waiting: AtomicBool,
     pub last_from_peers: AtomicBool,
-    /// The byte of the file a player's read waits for right now (`NO_WAIT`: none), and since when
-    /// (`now()`): where `stuck.rs` looks for the hole. Never a peek's, a kept file's or a pre-roll's
-    /// (those streams are never read).
-    pub wait_at: AtomicU64,
-    pub wait_since: AtomicU64,
+    /// The players' reads of this file waiting right now: read -> (the byte waited for, since when,
+    /// `now()`). One entry a read at most, taken out by its bytes or its end; `stuck.rs` looks at the
+    /// oldest. Several, because librqbit wakes a waiting stream only when its own piece completes:
+    /// a read is not polled again while it waits, so another read's bytes must not take its place.
+    /// Never a peek's, a kept file's or a pre-roll's (those streams are never read).
+    waits: Mutex<HashMap<u64, (u64, u64)>>,
 }
+
+/// Each read's own key in `Activity::waits`.
+static NEXT_READ: AtomicU64 = AtomicU64::new(0);
 
 pub use crate::stuck::NO_WAIT;
-
-impl Default for Activity {
-    fn default() -> Self {
-        Activity {
-            readers: Default::default(),
-            opening: Default::default(),
-            peekers: Default::default(),
-            last: Default::default(),
-            from_disk: Default::default(),
-            from_peers: Default::default(),
-            waiting: Default::default(),
-            last_from_peers: Default::default(),
-            wait_at: AtomicU64::new(NO_WAIT),
-            wait_since: Default::default(),
-        }
-    }
-}
 
 /// Counts a request in `Activity::opening` from before it asks for the handle until it is
 /// dropped (its reader registered, or the request failed or was cancelled).
@@ -291,12 +279,29 @@ impl Activity {
             || self.peekers.load(Ordering::SeqCst) > 0
     }
 
+    fn waits(&self) -> std::sync::MutexGuard<'_, HashMap<u64, (u64, u64)>> {
+        self.waits.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Read `read` waits for byte `at` since `since`.
+    fn wait_begin(&self, read: u64, at: u64, since: u64) {
+        self.waits().insert(read, (at, since));
+    }
+
+    /// Read `read` waits no more (its bytes came, or it ended).
+    fn wait_end(&self, read: u64) {
+        self.waits().remove(&read);
+    }
+
+    /// The longest wait of a player's read here: (the byte, since when) (`stuck::oldest`).
+    pub fn oldest_wait(&self) -> Option<(u64, u64)> {
+        crate::stuck::oldest(self.waits().values().copied())
+    }
+
     /// Whole seconds a player's read has waited at one place by `t`, 0 when none waits.
     pub fn waited(&self, t: u64) -> u64 {
-        if self.wait_at.load(Ordering::Relaxed) == NO_WAIT {
-            return 0;
-        }
-        t.saturating_sub(self.wait_since.load(Ordering::Relaxed))
+        self.oldest_wait()
+            .map_or(0, |(_, since)| t.saturating_sub(since))
     }
 
     pub fn reading(&self, t: u64) -> bool {
@@ -315,9 +320,9 @@ pub struct Tracked<R> {
     peek: bool,
     /// Where in the file the next byte comes from.
     at: u64,
-    /// Where this read waits and since when (`now()`), to mark it in `Activity::wait_at` and take out
-    /// again only its own.
-    parked: Option<(u64, u64)>,
+    /// Its key in `Activity::waits`, and whether it has an entry there now.
+    read: u64,
+    parked: bool,
 }
 
 impl<R> Tracked<R> {
@@ -332,17 +337,15 @@ impl<R> Tracked<R> {
             always_disk,
             peek: false,
             at,
-            parked: None,
+            read: NEXT_READ.fetch_add(1, Ordering::Relaxed),
+            parked: false,
         }
     }
 
-    /// Takes its own `wait_at` out (another read's stays).
+    /// Takes its own wait out (another read's stays).
     fn unpark(&mut self) {
-        if let Some((p, _)) = self.parked.take() {
-            let _ =
-                self.act
-                    .wait_at
-                    .compare_exchange(p, NO_WAIT, Ordering::Relaxed, Ordering::Relaxed);
+        if std::mem::take(&mut self.parked) {
+            self.act.wait_end(self.read);
         }
     }
 
@@ -356,7 +359,8 @@ impl<R> Tracked<R> {
             always_disk,
             peek: true,
             at: 0,
-            parked: None,
+            read: NEXT_READ.fetch_add(1, Ordering::Relaxed),
+            parked: false,
         }
     }
 }
@@ -374,16 +378,11 @@ impl<R: AsyncRead + Unpin> AsyncRead for Tracked<R> {
                 if !this.always_disk {
                     this.waited = true;
                     this.act.waiting.store(true, Ordering::Relaxed);
-                    if !this.peek {
-                        // its own wait, from when it began here (bytes unpark it before `at`
-                        // moves, so a place kept is always this one); marked again whenever
-                        // another read's bytes took the mark away while this one still waits
-                        let since = this.parked.map_or_else(now, |(_, s)| s);
-                        this.parked = Some((this.at, since));
-                        if this.act.wait_at.load(Ordering::Relaxed) != this.at {
-                            this.act.wait_at.store(this.at, Ordering::Relaxed);
-                            this.act.wait_since.store(since, Ordering::Relaxed);
-                        }
+                    // its own wait, from its first Pending here (bytes unpark it before `at`
+                    // moves, so an entry is always for this place)
+                    if !this.peek && !this.parked {
+                        this.act.wait_begin(this.read, this.at, now());
+                        this.parked = true;
                     }
                 }
                 Poll::Pending
@@ -1697,7 +1696,7 @@ async fn unstick(app: &App, ids: &[Id20]) {
 /// pre-roll reads them), whether librqbit would hand that piece out first once the file is
 /// reselected (`first_queued`), and librqbit's counters.
 fn stuck_reading(app: &App, h: &Handle) -> crate::stuck::Reading {
-    use crate::stuck::{file_order, first_queued, hole_at, selected, watched, Read, Reading, Span};
+    use crate::stuck::{first_queued, hole_at, kickable, selected, spans, watched, Read, Reading};
     let id = h.info_hash();
     let live = run_of(h) == Run::Live;
     let none = Reading {
@@ -1717,7 +1716,7 @@ fn stuck_reading(app: &App, h: &Handle) -> crate::stuck::Reading {
         .map(|((_, i), a)| Read {
             file: *i,
             readers: a.readers.load(Ordering::Relaxed),
-            at: a.wait_at.load(Ordering::Relaxed),
+            at: a.oldest_wait().map_or(NO_WAIT, |(at, _)| at),
         })
         .collect();
     if watched(&reads, |_, _| false).is_none() {
@@ -1738,20 +1737,15 @@ fn stuck_reading(app: &App, h: &Handle) -> crate::stuck::Reading {
             .iter()
             .map(|fi| (fi.offset_in_torrent, fi.len))
             .collect();
-        let paths: Vec<&Path> = m
+        let info: Vec<(&Path, std::ops::Range<u32>, bool)> = m
             .file_infos
             .iter()
-            .map(|fi| fi.relative_filename.as_path())
-            .collect();
-        let spans: Vec<Span> = file_order(&paths)
-            .into_iter()
-            .map(|i| Span {
-                file: i,
-                pieces: m.file_infos[i].piece_range.clone(),
-                selected: !m.file_infos[i].attrs.padding
-                    && only.as_ref().is_some_and(|v| v.contains(&i)),
+            .map(|fi| {
+                let path = fi.relative_filename.as_path();
+                (path, fi.piece_range.clone(), fi.attrs.padding)
             })
             .collect();
+        let spans = spans(&info, only.as_deref());
         (m.lengths().default_piece_length() as u64, files, spans)
     });
     let Ok((piece, files, spans)) = geo else {
@@ -1761,7 +1755,12 @@ fn stuck_reading(app: &App, h: &Handle) -> crate::stuck::Reading {
         let &(off, len) = files.get(f)?;
         hole_at(have, piece, off, len, at)
     };
-    let Some((file, at)) = watched(&reads, |f, at| fetched(f) && hole_of(f, at).is_some()) else {
+    let may = |f: usize, at: u64| {
+        kickable(fetched(f), hole_of(f, at), |p| {
+            first_queued(have, &spans, f, p)
+        })
+    };
+    let Some((file, at)) = watched(&reads, may) else {
         return none;
     };
     let sel = fetched(file);
@@ -2341,10 +2340,13 @@ mod tests {
             let reading = body_of(&code, "fnstuck_reading(");
             for call in [
                 "letfetched=|f:usize|selected(only.as_deref(),held(f),f);",
-                "watched(&reads,|f,at|fetched(f)&&hole_of(f,at).is_some())",
+                "kickable(fetched(f),hole_of(f,at),|p|{first_queued(have,&spans,f,p)})",
+                "watched(&reads,may)",
                 "first:hole.is_some_and(|p|first_queued(have,&spans,file,p)),",
-                "file_order(&paths)",
+                "letspans=spans(&info,only.as_deref());",
+                "(path,fi.piece_range.clone(),fi.attrs.padding)",
                 "readers:a.readers.load(Ordering::Relaxed),",
+                "at:a.oldest_wait().map_or(NO_WAIT,|(at,_)|at),",
             ] {
                 assert!(reading.contains(call), "{call}");
             }
@@ -2929,71 +2931,72 @@ mod tests {
     #[test]
     fn a_players_read_says_where_it_waits() {
         let act = Arc::new(Activity::default());
-        let at = || act.wait_at.load(Ordering::Relaxed);
-        let since = || act.wait_since.load(Ordering::Relaxed);
+        let w = || act.oldest_wait();
         let mut a = Tracked::new(
             script(&[None, None, Some(b"abcd"), None, Some(b"ef")]),
             act.clone(),
             false,
             100,
         );
-        assert_eq!(at(), NO_WAIT, "not before it waits");
+        assert_eq!(w(), None, "not before it waits");
         assert!(poll_once(&mut a).is_pending());
-        assert_eq!(at(), 100);
-        assert!(since() > 0);
-        act.wait_since.store(1, Ordering::Relaxed);
+        assert!(w().is_some_and(|(at, since)| at == 100 && since > 0));
+        act.wait_begin(a.read, 100, 1); // as if it had begun waiting at 1
         assert!(poll_once(&mut a).is_pending());
-        assert_eq!((at(), since()), (100, 1), "the same place: the same wait");
+        assert_eq!(w(), Some((100, 1)), "the same place: the same wait");
         assert_eq!(poll_once(&mut a), Poll::Ready(4));
-        assert_eq!(at(), NO_WAIT, "its bytes came");
+        assert_eq!(w(), None, "its bytes came");
         assert!(poll_once(&mut a).is_pending());
-        assert_eq!(at(), 104, "four bytes on");
-        assert!(since() > 1, "a new wait");
-        // another read waits elsewhere now: this one's bytes leave it
-        act.wait_at.store(500, Ordering::Relaxed);
+        assert!(
+            w().is_some_and(|(at, since)| at == 104 && since > 1),
+            "four bytes on, a new wait"
+        );
+        // another read waits elsewhere: this one's bytes leave it
+        act.wait_begin(u64::MAX, 500, 2);
         assert_eq!(poll_once(&mut a), Poll::Ready(2));
-        assert_eq!(at(), 500);
+        assert_eq!(w(), Some((500, 2)));
         // a read that ends while it waits takes out its own, not another's
         let mut b = Tracked::new(script(&[None]), act.clone(), false, 7);
         assert!(poll_once(&mut b).is_pending());
-        assert_eq!(at(), 7);
+        assert_eq!(w(), Some((500, 2)), "the older wait");
         drop(b);
-        assert_eq!(at(), NO_WAIT);
+        act.wait_end(u64::MAX);
+        assert_eq!(w(), None);
         let mut c = Tracked::new(script(&[None]), act.clone(), false, 9);
         assert!(poll_once(&mut c).is_pending());
-        act.wait_at.store(500, Ordering::Relaxed);
         drop(c);
-        assert_eq!(at(), 500);
+        assert_eq!(w(), None, "its end took it out");
         // a peek and a kept file never wait on a piece
-        act.wait_at.store(NO_WAIT, Ordering::Relaxed);
         let mut p = Tracked::new_peek(script(&[None]), act.clone(), false);
         assert!(poll_once(&mut p).is_pending());
-        assert_eq!(at(), NO_WAIT, "a peek");
+        assert_eq!(w(), None, "a peek");
         let mut k = Tracked::new(script(&[None]), act.clone(), true, 3);
         assert!(poll_once(&mut k).is_pending());
-        assert_eq!(at(), NO_WAIT, "a kept file");
+        assert_eq!(w(), None, "a kept file");
         drop(a);
     }
 
-    /// Two players of one file: the second one's bytes take out only its own wait, and the first,
-    /// still waiting, marks its place again (with its own start) the next time it is polled.
+    /// Two players of one file. librqbit wakes a waiting stream only when its own piece completes, so
+    /// the first read is never polled again while it waits: the second one's bytes and its end must
+    /// leave the first one's wait, from when it began, where the tick looks.
     #[test]
     fn a_second_read_does_not_hide_the_first_ones_wait() {
         let act = Arc::new(Activity::default());
-        let at = || act.wait_at.load(Ordering::Relaxed);
-        let since = || act.wait_since.load(Ordering::Relaxed);
-        let mut a = Tracked::new(script(&[None, None, None]), act.clone(), false, 100);
+        let mut a = Tracked::new(script(&[None]), act.clone(), false, 100);
+        assert!(poll_once(&mut a).is_pending());
+        act.wait_begin(a.read, 100, 5); // as if it had begun waiting at 5
         let mut b = Tracked::new(script(&[None, Some(b"xy")]), act.clone(), false, 900);
-        assert!(poll_once(&mut a).is_pending());
-        assert_eq!(at(), 100);
-        act.wait_since.store(5, Ordering::Relaxed);
-        a.parked = Some((100, 5)); // as if it had begun waiting at 5
         assert!(poll_once(&mut b).is_pending());
-        assert_eq!(at(), 900);
+        assert_eq!(act.oldest_wait(), Some((100, 5)), "a waited longer");
         assert_eq!(poll_once(&mut b), Poll::Ready(2));
-        assert_eq!(at(), NO_WAIT, "b's own wait went");
-        assert!(poll_once(&mut a).is_pending());
-        assert_eq!((at(), since()), (100, 5), "a's wait, from when it began");
+        drop(b);
+        assert_eq!(
+            act.oldest_wait(),
+            Some((100, 5)),
+            "a's wait, never polled again"
+        );
+        drop(a);
+        assert_eq!(act.oldest_wait(), None);
     }
 
     /// A read that got bytes and waits again further on waits from then, not from its first wait.
@@ -3002,16 +3005,17 @@ mod tests {
         let act = Arc::new(Activity::default());
         let mut a = Tracked::new(script(&[None, Some(b"xy"), None]), act.clone(), false, 100);
         assert!(poll_once(&mut a).is_pending());
-        a.parked = Some((100, 5)); // as if it had begun waiting at 5
-        act.wait_since.store(5, Ordering::Relaxed);
+        act.wait_begin(a.read, 100, 5); // as if it had begun waiting at 5
         assert_eq!(poll_once(&mut a), Poll::Ready(2));
         assert!(poll_once(&mut a).is_pending());
-        assert_eq!(act.wait_at.load(Ordering::Relaxed), 102);
-        assert!(act.wait_since.load(Ordering::Relaxed) > 5, "a new wait");
-        assert!(a.parked.is_some_and(|(at, s)| at == 102 && s > 5));
+        assert!(act
+            .oldest_wait()
+            .is_some_and(|(at, since)| at == 102 && since > 5));
+        assert_eq!(act.waits().len(), 1, "one entry a read");
     }
 
-    /// The page's "waiting for one piece": whole seconds a player's read has waited, 0 when none does.
+    /// The page's "waiting for one piece": whole seconds the longest wait of a player's read lasted,
+    /// 0 when none waits.
     #[test]
     fn serving_says_how_long_a_read_waits() {
         let d = std::env::temp_dir().join(format!("mote-serving-{}", std::process::id()));
@@ -3021,10 +3025,12 @@ mod tests {
         a.readers.fetch_add(1, Ordering::SeqCst);
         let waited = |s: &Store| s.serving(id)["0"]["waited"].clone();
         assert_eq!(waited(&store), json!(0));
-        a.wait_at.store(5, Ordering::Relaxed);
-        a.wait_since.store(now() - 7, Ordering::Relaxed);
+        a.wait_begin(1, 5, now() - 7);
+        a.wait_begin(2, 9, now() - 3);
         assert_eq!(waited(&store), json!(7));
-        a.wait_at.store(NO_WAIT, Ordering::Relaxed);
+        a.wait_end(1);
+        assert_eq!(waited(&store), json!(3));
+        a.wait_end(2);
         assert_eq!(waited(&store), json!(0));
     }
 

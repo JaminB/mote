@@ -16,8 +16,14 @@ use std::{
     path::Path,
 };
 
-/// `Activity::wait_at` when no player's read waits.
+/// `Read::at` when no player's read waits.
 pub const NO_WAIT: u64 = u64::MAX;
+
+/// Of the waits of one file's reads, (the byte, since when), the one the tick watches: the oldest,
+/// and of two as old the one nearer the start.
+pub fn oldest(waits: impl Iterator<Item = (u64, u64)>) -> Option<(u64, u64)> {
+    waits.min_by_key(|&(at, since)| (since, at))
+}
 
 /// How long the same piece must be the hole before it is asked for again.
 pub const HOLD_MS: u64 = 12_000;
@@ -188,41 +194,75 @@ pub struct Span {
 /// pieces in `piece_order`. A queued piece is a selected one not had (and not in flight, but after
 /// the reselect every missing piece of `file` is queued, its in-flight ones too). So: at most
 /// `AHEAD_MAX` pieces before it in this file's order missing, none missing and selected in a file
-/// earlier in the order, and the hole not inside another selected file's pieces (deselecting `file`
-/// would keep it selected, so it would not be queued again).
+/// earlier in the order (a piece it shares with this file aside: queued once, it is counted in this
+/// file's order), and the hole not inside another selected file's pieces (deselecting `file` would
+/// keep it selected, so it would not be queued again). The selected pieces are worked out once a
+/// call, so a torrent of thousands of files costs its pieces plus its files.
 pub fn first_queued(have: &[u8], spans: &[Span], file: usize, hole: u32) -> bool {
-    let selected = |p: u32| spans.iter().any(|s| s.selected && s.pieces.contains(&p));
+    let Some(own) = spans.iter().find(|s| s.file == file) else {
+        return false;
+    };
     let shared = spans
         .iter()
         .any(|s| s.file != file && s.selected && s.pieces.contains(&hole));
-    if shared {
+    if !own.pieces.contains(&hole) || shared {
         return false;
     }
-    for s in spans {
-        if s.file != file {
-            if s.pieces
-                .clone()
-                .any(|p| !has(have, u64::from(p)) && selected(p))
-            {
+    // which pieces some selected file holds, once a call (files x pieces is too slow for a season
+    // pack, every tick a read waits)
+    let end = spans.iter().map(|s| s.pieces.end).max().unwrap_or(0);
+    let mut selected = vec![false; end as usize];
+    for s in spans.iter().filter(|s| s.selected) {
+        for p in s.pieces.clone() {
+            selected[p as usize] = true;
+        }
+    }
+    let queued = |p: u32| selected[p as usize] && !has(have, u64::from(p));
+    // files walked before this one; a piece this file shares with one of them is queued once, and
+    // counted below in this file's order
+    for s in spans.iter().take_while(|s| s.file != file) {
+        if s.pieces
+            .clone()
+            .any(|p| !own.pieces.contains(&p) && queued(p))
+        {
+            return false;
+        }
+    }
+    let mut ahead = 0;
+    for p in piece_order(own.pieces.clone()) {
+        if p == hole {
+            return true;
+        }
+        if !has(have, u64::from(p)) {
+            ahead += 1;
+            if ahead > AHEAD_MAX {
                 return false;
             }
-            continue;
         }
-        let mut ahead = 0;
-        for p in piece_order(s.pieces.clone()) {
-            if p == hole {
-                return true;
-            }
-            if !has(have, u64::from(p)) {
-                ahead += 1;
-                if ahead > AHEAD_MAX {
-                    return false;
-                }
-            }
-        }
-        return false;
     }
     false
+}
+
+/// The files of a torrent as `first_queued` reads them, in `file_order`, from each file's path,
+/// pieces and whether it is padding: selected when `only` names it and it is no padding file
+/// (librqbit's `compute_selected_pieces` leaves padding out).
+pub fn spans(files: &[(&Path, Range<u32>, bool)], only: Option<&[usize]>) -> Vec<Span> {
+    let paths: Vec<&Path> = files.iter().map(|f| f.0).collect();
+    file_order(&paths)
+        .into_iter()
+        .map(|i| Span {
+            file: i,
+            pieces: files[i].1.clone(),
+            selected: !files[i].2 && only.is_some_and(|v| v.contains(&i)),
+        })
+        .collect()
+}
+
+/// May a read waiting at `hole` in a file be kicked: the file fetched, the piece missing, and it
+/// handed out first (`first`, the `first_queued` answer)? What `watched` asks, so a lower file
+/// whose hole is not first does not hide a higher one whose hole is.
+pub fn kickable(fetched: bool, hole: Option<u32>, first: impl FnOnce(u32) -> bool) -> bool {
+    fetched && hole.is_some_and(first)
 }
 
 /// Is `file` one the bridge fetches now: in librqbit's `only_files` and not held by the user (an
@@ -720,6 +760,11 @@ mod tests {
             !first_queued(&bits(&gap), &both, 0, 13),
             "file 1 lacks a piece"
         );
+        // a file walked later does not hold up one walked before it
+        assert!(
+            first_queued(&bits(&[0, 9, 1, 2]), &both, 1, 3),
+            "file 0 comes after"
+        );
         // not selected: its missing pieces are not queued
         let off = [span(1, 0..10, false), span(0, 10..20, true)];
         assert!(first_queued(&bits(&had0), &off, 0, 13));
@@ -729,7 +774,48 @@ mod tests {
             first_queued(&bits(&had0), &shared, 0, 13),
             "piece 10 is had"
         );
-        assert!(!first_queued(&bits(&[19, 11, 12]), &shared, 0, 13));
+        // piece 10 missing is queued once, as file 0's first: one piece ahead of the hole
+        assert!(
+            first_queued(&bits(&[19, 11, 12]), &shared, 0, 13),
+            "one ahead"
+        );
+        assert!(!first_queued(&bits(&[19, 11]), &shared, 0, 13), "two ahead");
+        // a season pack: the earlier-named, unselected neighbour shares the file's first piece
+        assert!(
+            first_queued(&bits(&[]), &shared, 0, 10),
+            "the hole is that first piece"
+        );
+        // a selected earlier file sharing that piece: it is still walked once, in file 0
+        let both_share = [span(1, 0..11, true), span(0, 10..20, true)];
+        let mut done1: Vec<u32> = (0..10).collect();
+        done1.extend([19, 11, 12]);
+        assert!(
+            first_queued(&bits(&done1), &both_share, 0, 13),
+            "piece 10 one ahead"
+        );
+        assert!(
+            !first_queued(&bits(&done1), &both_share, 0, 15),
+            "10 and 13 ahead"
+        );
+    }
+
+    #[test]
+    fn a_torrent_of_many_files_is_judged_the_same() {
+        // 5,000 one-piece files, walked in index order; the hole is in the last one
+        let n = 5_000u32;
+        let spans: Vec<Span> = (0..n).map(|i| span(i as usize, i..i + 1, true)).collect();
+        let mut have = vec![0xffu8; (n as usize).div_ceil(8)];
+        let clear = |b: &mut Vec<u8>, p: u32| b[(p / 8) as usize] &= !(0x80 >> (p % 8));
+        clear(&mut have, n - 1);
+        assert!(
+            first_queued(&have, &spans, (n - 1) as usize, n - 1),
+            "all before it had"
+        );
+        clear(&mut have, 1_234);
+        assert!(
+            !first_queued(&have, &spans, (n - 1) as usize, n - 1),
+            "an earlier file lacks one"
+        );
     }
 
     #[test]
@@ -766,6 +852,22 @@ mod tests {
     }
 
     #[test]
+    fn the_oldest_wait_is_watched() {
+        let w = |v: &[(u64, u64)]| oldest(v.iter().copied());
+        assert_eq!(w(&[]), None);
+        assert_eq!(
+            w(&[(900, 20), (100, 10), (50, 30)]),
+            Some((100, 10)),
+            "the oldest"
+        );
+        assert_eq!(
+            w(&[(900, 10), (100, 10)]),
+            Some((100, 10)),
+            "as old: nearer the start"
+        );
+    }
+
+    #[test]
     fn the_watched_read_is_the_lowest_that_may_be_kicked() {
         let r = |file, readers, at| Read { file, readers, at };
         let reads = [
@@ -792,6 +894,64 @@ mod tests {
         );
         // no reader (a read that ended) and no wait are not looked at
         assert_eq!(watched(&[r(0, 0, 5), r(1, 2, NO_WAIT)], |_, _| true), None);
+    }
+
+    #[test]
+    fn a_lower_file_whose_hole_is_not_first_does_not_hide_a_higher_one() {
+        // file 1's name sorts first, so librqbit walks it before file 0
+        let two = [span(1, 10..20, true), span(0, 0..10, true)];
+        let hole = |f: usize, _at: u64| Some(if f == 0 { 5 } else { 12 });
+        let pick = |have: &[u8]| {
+            let r = [
+                Read {
+                    file: 0,
+                    readers: 1,
+                    at: 1,
+                },
+                Read {
+                    file: 1,
+                    readers: 1,
+                    at: 1,
+                },
+            ];
+            watched(&r, |f, at| {
+                kickable(true, hole(f, at), |p| first_queued(have, &two, f, p))
+            })
+        };
+        // file 1 lacks 13..=18: file 0's hole is not first, file 1's is
+        assert_eq!(pick(&bits(&[10, 19, 11, 0, 9, 1, 2, 3, 4])), Some((1, 1)));
+        // file 1 done: file 0's hole is first, and it is the lower
+        let mut done: Vec<u32> = (10..20).collect();
+        done.extend([0, 9, 1, 2, 3, 4]);
+        assert_eq!(pick(&bits(&done)), Some((0, 1)));
+        assert!(!kickable(false, Some(5), |_| true), "not fetched");
+        assert!(!kickable(true, None, |_| true), "no hole");
+        assert!(!kickable(true, Some(5), |_| false), "not first");
+        assert!(kickable(true, Some(5), |_| true));
+    }
+
+    #[test]
+    fn a_padding_file_is_never_selected() {
+        let p = |s: &'static str| Path::new(s);
+        let files = [
+            (p("b.mkv"), 2..5, false),
+            (p(".pad/0"), 1..2, true),
+            (p("a.mkv"), 0..2, false),
+        ];
+        let got = spans(&files, Some(&[0, 1, 2]));
+        assert_eq!(
+            got,
+            vec![
+                span(1, 1..2, false),
+                span(2, 0..2, true),
+                span(0, 2..5, true)
+            ],
+            "by path; the padding file not selected though named"
+        );
+        assert!(spans(&files, Some(&[2]))
+            .iter()
+            .all(|s| s.selected == (s.file == 2)));
+        assert!(spans(&files, None).iter().all(|s| !s.selected));
     }
 
     #[test]
