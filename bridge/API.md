@@ -161,7 +161,7 @@ nothing private: no control character, no query, no fragment, a path of nothing,
 or `/announce.php`, no name under `.local`, `.lan`, `.home`, `.home.arpa`, `.internal`,
 `.localdomain`, `.corp` or `.intranet`, and no label anywhere in the host that looks like a key
 (12 or more letters and digits, all hex, or letters and digits mixed and either 16 or more long,
-with 3 or more runs of digits, or a digit in every 3 characters or more; a word with a number in
+with 2 or more runs of digits, or a digit in every 3 characters or more; a word with a number in
 it, such as `ipv4announce`, passes) (`netguard::tracker_shareable`; the page's `shareTrackers`
 decides the same, and both are tested against one table, `bridge/testdata/shareable-trackers.json`). A private tracker's passkey (in the path, the
 query or a subdomain), credentials, private or local addresses and local names stay in `original`, which only the owner's page gets

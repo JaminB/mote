@@ -396,11 +396,12 @@ fn local_name(host: &str) -> bool {
 
 /// A label anywhere in the host that looks like a key rather than a name (a passkey as a
 /// subdomain), of 12 or more letters and digits only: all hex, or letters and digits mixed and
-/// either 16 or more long, or with 3 or more runs of digits, or a digit in every 3 characters or
-/// more. A public tracker's name is a word or two with at most a number in it ("ipv4announce",
-/// "tracker2024"): one or two digit runs and few digits. A key is random, so a mix of 12 to 15
-/// characters breaks into many digit runs (of 36 symbols, 10 are digits) and a longer one is
-/// refused whatever its shape. Words ("opentracker", "openbittorrent") and names with hyphens
+/// either 16 or more long, or with 2 or more runs of digits, or a digit in every 3 characters or
+/// more. A public tracker's name is a word or two with one number in it ("ipv4announce",
+/// "tracker2024"): a single digit run and few digits. A random key of 12 to 15 characters
+/// (base36, base32 or base62) usually has two runs or more; one with a single short run still
+/// passes (about 8-16% of random keys, against 28-42% with 3 runs), which is the price of not
+/// refusing real trackers. A longer mix is refused whatever its shape. Words ("opentracker", "openbittorrent") and names with hyphens
 /// pass. The page's `shareTrackers` (`js/codec.js`) decides the same, and both are tested
 /// against `bridge/testdata/shareable-trackers.json`.
 fn token_label(host: &str) -> bool {
@@ -421,7 +422,7 @@ fn token_label(host: &str) -> bool {
             .enumerate()
             .filter(|&(i, c)| c.is_ascii_digit() && (i == 0 || !b[i - 1].is_ascii_digit()))
             .count();
-        b.len() >= 16 || runs >= 3 || digits * 3 >= b.len()
+        b.len() >= 16 || runs >= 2 || digits * 3 >= b.len()
     })
 }
 
