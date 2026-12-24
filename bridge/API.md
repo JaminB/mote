@@ -199,8 +199,9 @@ librqbit restored running (after a hard kill) with a refused tracker is reloaded
 refused tracker is reloaded just before it next starts (a lease, warm or keep), and the background
 check reloads paused, unread torrents with a gain, at most 4 per pass (another pass follows 2 min
 later while some are left). A running one is reloaded when it is next paused. A stream that starts
-on a paused torrent holding a refused tracker reloads it only when no lease asked first (an open
-reader holds the old handle).
+a paused torrent holding a refused tracker reloads it first, unless another read holds the handle
+(it is running for that read already). A torrent in `error` holding a refused tracker is loaded again
+instead of started, and left as it is while another read holds it.
 
 Consequences: a private tracker on your own LAN (or on this machine) is never used by the bridge.
 There is no switch for it.

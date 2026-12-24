@@ -696,10 +696,17 @@ async fn serve(
             // librqbit stopped it with an error: never waited on. A play wants it to run, so it
             // is started again if its backoff allows; this request is answered at once either way.
             if let Some(why) = store::torrent_error(&h) {
-                store::restart_errored(&app, &h).await;
+                store::restart_errored(&app, &h, Some(idx)).await;
                 return errored(&why);
             }
-            h
+            // A paused handle holding a tracker this run refused is loaded again before this read
+            // starts it (this request's own `Opening` does not stand in the way; another reader's
+            // does, and then the handle is running for that reader already).
+            if h.is_paused() {
+                store::reload_refused(&app, h, Some(idx)).await
+            } else {
+                h
+            }
         };
         let s = match handle.clone().stream(idx).await {
             Ok(s) => s,
