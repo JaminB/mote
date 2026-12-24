@@ -1123,14 +1123,23 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   answer, fetched ones only fill the places of those that do not. A new list reloads no handle that holds public trackers
   (`Held::public_due`, tested). Turned off: the built-in list alone at once; the file stays, so every URL it ever held (500 at
   most, the oldest dropped) is still known as public and never stored with a torrent. `/bridge` says `trackerList` in
-  numbers (on, entries, in use, age). Unit-tested: the parser's every rule and cap, the file (round trip, every damaged
+  numbers (on, entries, how many are on the public list now, never how many torrents use them, up to 8 a
+  torrent, and the age of the last good answer, a 200 or a 304). Unit-tested: the parser's every rule and cap, the file (round trip, every damaged
   form set aside), the schedule, the 20-hour rule, the composed list and the 8-of-12 cap, a private torrent with the list in
   effect, a fetched tracker never stored; the fetch in process against 127.0.0.1 (ETag, 304, a hop off the host, the cap, a
   stall, a 404). Pinned by a scan: only tracklist.rs sets the list, and only it names the host. Never run: the real host
-  (a real 200 and a 304 on the next start), a real swarm with fetched trackers, a hostile list. What a hostile list (whoever
-  controls that repository or GitHub's raw host) gets for a day and more: announces of the public torrents loaded after an
-  entry came into use, to at most 8 hosts of its choosing, and peer addresses librqbit connects to (LAN ones included, as from
-  any tracker); the owner can turn it off at once. A URL dropped from the 500 and still held by a restored handle would be
+  (a real 200 and a 304 on the next start), a real swarm with fetched trackers, a hostile list. What a hostile list gets (whoever
+  writes it: that repository's maintainers, anyone who takes it over, or GitHub's raw host), a day after an edit, on every
+  install with the setting on and with no action by the user (unlike a tracker in a magnet the user added): announces of
+  the public torrents loaded after an entry came into use, to at most 8 hosts of its choosing per torrent, which learn this
+  address and the info-hashes; peer addresses librqbit connects to (LAN ones included, as from any tracker); and DNS. Whoever
+  writes the list also controls DNS for the names on it, and librqbit resolves a tracker's name again on every announce with
+  nothing pinned: a name that answered public addresses when the bridge checked it can later answer a LAN address, and the
+  bridge then sends UDP announce packets (BitTorrent's fixed connect packet, then announces) to that address and port for every
+  non-private torrent holding it, until the next start checks the name again. What limits it: the 20-hour rule, udp only (no
+  http redirects, a fixed payload the list cannot shape), the refused ports (no DNS, NTP, SNMP and the like), names only, 8 a
+  torrent, and the switch, which drops the list's entries at once (a torrent already loaded keeps them until it is next
+  loaded). A URL dropped from the 500 and still held by a restored handle would be
   stored as a torrent's own on an index rebuilt from that handle (a public tracker URL, so nothing private leaks).
 * The bridge's log (`log.rs`, 0.8.0): `format_line`, rotation in a temp dir, `redact`, the repeat limiter, the panic
   line and the tracing subscriber (under `with_default`) are unit-tested. Never run: a real bridge writing it, a login
@@ -1234,8 +1243,9 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   after 0.8.0 keeps a restored torrent's public trackers (librqbit's session holds them, and it sees no reason to
   reload) until that torrent is next loaded again, and an index it rebuilds from such a handle would store the 0.8.0
   list's new entries (`PUBLIC_MORE`) and the fetched list's (`trackers.json`) as the torrent's own, since it does not know
-  them as public. Once 0.8.0 saves the settings, `settings.json` holds `trackerList`, which a 0.7.x bridge does not know: it
-  sets the whole file aside and starts with the defaults (as a 0.5 bridge does with `autostart`).
+  them as public. `settings.json` holds `trackerList` only once it was turned off (on, the default, is not written), and a
+  0.7.x bridge, which does not know it, then sets the whole file aside and starts with the defaults (as a 0.5 bridge does
+  with `autostart`).
 * Start at login is one entry per user, but the setting is saved per data directory: two installed bridges
   with different `--data-dir`s can each turn it on or off, and the last one started wins. An entry the
   desktop switched off (Linux `Hidden=true`) is written again at the next start while the setting is on.

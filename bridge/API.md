@@ -207,11 +207,24 @@ of the list, as above). Turned off (`PUT /settings`), the fetched entries leave 
 fetched; `trackers.json` stays, so every URL it ever held is still known as public. The log says
 `Trackers: public list updated (N entries; new: <hosts>; …)` and
 `Trackers: public list not fetched (<why>); trying again in N min` (host names only, never the
-ETag); a `304` says nothing. Supply chain: whoever controls that repository or GitHub's raw host
-can, a day after a change, have the public torrents this bridge loads announced to at most 8 hosts
-of their choosing, which then learn this address, the info-hash and progress, and can answer with
-any peer addresses (librqbit connects to them, LAN ones included, as for any tracker). The owner
-can turn it off at once.
+ETag); a `304` says nothing.
+
+Supply chain, in plain words. Whoever writes the list (that repository's maintainers, anyone who
+takes it over, or GitHub's raw host) can, a day after an edit, on every bridge with the setting on
+and with no action by its user (unlike a tracker in a magnet the user added):
+- have the public torrents it loads announced to at most 8 hosts of their choosing per torrent,
+  which learn this address, the info-hash and progress, and can answer with any peer addresses
+  (librqbit connects to them, LAN ones included, as for any tracker);
+- point those names anywhere later: whoever writes the list also controls DNS for the names on it,
+  and librqbit resolves a tracker's name again on every announce with nothing pinned (see "Limit,
+  in plain words"). A name that answered public addresses when the bridge checked it can then
+  answer a LAN address, and the bridge sends UDP announce packets (BitTorrent's fixed connect
+  packet, then announces) to that address and port for every non-private torrent holding it, until
+  the next start checks the name again.
+
+What limits it: the 20-hour rule; udp only, so no http redirects and a fixed payload the list cannot
+shape; the refused ports (no DNS, NTP, SNMP and the like); names only; 8 a torrent; and the switch,
+which drops the list's entries at once (a torrent already loaded keeps them until it is next loaded).
 
 Never for a private torrent (`private=1` in its info dict, BEP 27: librqbit keeps it off the DHT,
 and the public list would give its info-hash and this machine's address to public trackers), by
@@ -249,7 +262,8 @@ held, public ones included, and the older bridge has no reason to reload it, so 
 to them until it is next loaded again. If that bridge also rebuilds its index from such a torrent, it
 does not know the six new entries, nor the maintained list's, as public and stores them as the torrent's own.
 It also sets aside a `settings.json` that holds `trackerList` (a field it does not know) and
-starts with the default settings.
+starts with the default settings; the bridge writes that field only once it was turned off (on,
+the default, is left out of the file).
 
 `GET /state` says `"fallback": true` when the loaded torrent holds only public-list trackers that
 are not its own (this run's list or an earlier one's, the skipped names included: librqbit restores
@@ -1176,7 +1190,7 @@ Added in 0.5. Older bridges answer `404` here; the page then says so and offers 
                "autostart": { "supported": true, "on": true } },
   "update": { "can": true, "why": null, "phase": "idle", "found": null, "result": null, "error": null,
               "received": 0, "total": 0 },
-  "trackerList": { "on": true, "entries": 20, "used": 8, "age": 3600 }
+  "trackerList": { "on": true, "entries": 20, "onList": 19, "perTorrent": 8, "age": 3600 }
 }
 ```
 
@@ -1195,8 +1209,10 @@ Added in 0.5. Older bridges answer `404` here; the page then says so and offers 
   `--cache-limit` → `cacheLimit`); the page shows them but cannot change them. `autostart` is locked
   unless this is the installed copy.
 - `trackerList` (0.8.0): the maintained tracker list in numbers only: `on` (the setting in effect),
-  `entries` (on the list as last fetched), `used` (in the public list now: 20 hours on the list, 32
-  in all with the built-in ones), `age` (seconds since a list last arrived; `null`: never). `null`
+  `entries` (on the list as last fetched), `onList` (of them, on the bridge's public list now: 20
+  hours listed, 32 in all with the built-in ones; not how many torrents use them, since a torrent
+  gets at most `perTorrent`, 8, and only those its check found usable), `age` (seconds since the
+  last good answer, a `200` or a `304`; `null`: never). `null`
   without a persistent data directory, or when an unusable `trackers.json` could not be moved aside
   (then nothing is fetched in that run).
 - `install` (0.6): `state` is `installed` (running from the install path), `portable` (another copy:
@@ -1231,7 +1247,8 @@ Answers with `GET /bridge`'s body. `409` without a persistent data directory.
 | `autostart` | bool (default `true`) | now | start at login; refused (`autostart needs the installed bridge`) unless this is the installed copy. The bridge changes the start-at-login entry first; if that fails, `500` and nothing is saved; if saving fails, the entry is put back |
 
 The bridge writes its own serialisation of the checked values to `<data>/settings.json`
-(`{"v":1, …the fields…}`, via a `.tmp` file and a rename). An unreadable file, or one from another
+(`{"v":1, …the fields…}`, via a `.tmp` file and a rename; `trackerList` only when it is `false`, so a
+file a 0.7.x bridge can read stays readable until the user turns it off). An unreadable file, or one from another
 version, is renamed `settings.json.unusable-<time>` and the defaults apply.
 
 ### `POST /{token}/restart`

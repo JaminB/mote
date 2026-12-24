@@ -197,6 +197,11 @@ impl Settings {
             _ => unreachable!(),
         };
         m.insert("v".into(), Value::from(VERSION));
+        // on is the default: written only when off, so a file of a bridge where nobody turned it
+        // off still reads in a 0.7.x bridge (which sets aside a file with a field it does not know)
+        if self.tracker_list {
+            m.remove("trackerList");
+        }
         serde_json::to_vec_pretty(&Value::Object(m)).unwrap_or_default()
     }
 }
@@ -410,6 +415,13 @@ mod tests {
                 .tracker_list
         );
         assert!(Settings::parse_file(br#"{"v":1,"trackerList":"off"}"#).is_err());
+        // written only when off: a file where nobody turned it off still reads in a 0.7.x bridge
+        let on = String::from_utf8(d.file_bytes()).unwrap();
+        assert!(!on.contains("trackerList"), "{on}");
+        assert_eq!(Settings::parse_file(on.as_bytes()).unwrap(), d);
+        let written = String::from_utf8(off.file_bytes()).unwrap();
+        assert!(written.contains("\"trackerList\": false"), "{written}");
+        assert_eq!(d.to_json()["trackerList"], true, "/bridge still says it");
         assert!(off.pending(&d).is_empty(), "nothing waits for a restart");
     }
 

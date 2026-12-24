@@ -2541,13 +2541,23 @@ mod tests {
         let mut named = 0;
         for (file, whole, code) in sources() {
             match file.as_str() {
+                // the bare name, so an import under another name is caught too
                 "trackers.rs" => {
-                    assert_eq!(whole.matches("set_public(").count(), 1, "defined only");
+                    assert_eq!(whole.matches("set_public").count(), 1, "defined only");
                     assert!(code.contains("pubfnset_public(p:Public){"));
                 }
                 "tracklist.rs" => {
-                    assert_eq!(code.matches("set_public(").count(), 1, "{file}");
-                    assert_eq!(whole.matches("set_public(").count(), 1, "not in its tests");
+                    assert_eq!(code.matches("set_public").count(), 1, "{file}");
+                    assert_eq!(whole.matches("set_public").count(), 1, "not in its tests");
+                    // a new list's names go to the check before any load, and a change of the
+                    // setting sets the list at once
+                    assert!(body_of(&code, "pubfnapply(app:&App){").contains(
+                        "letnew=new_names(&crate::trackers::public_list(),p.list());\
+                         crate::trackers::set_public(p);crate::store::ask_later(app,new);"
+                    ));
+                    assert!(body_of(&code, "pubfnset_on(app:&App,on:bool){").contains(
+                        "ifl.on.swap(on,Ordering::Relaxed)!=on{apply(app);l.wake.notify_one();}"
+                    ));
                     assert_eq!(code.matches("\"raw.githubusercontent.com\"").count(), 1);
                     assert_eq!(code.matches("ngosang/trackerslist").count(), 1);
                     for line in code.split("logln!(").skip(1) {
@@ -2559,7 +2569,7 @@ mod tests {
                 _ => {
                     // this scan names them itself: the store's own tests are left out
                     let whole = if file == "store" { &code } else { &whole };
-                    assert!(!whole.contains("set_public("), "{file}");
+                    assert!(!whole.contains("set_public"), "{file}");
                     assert!(!code.contains("raw.githubusercontent.com"), "{file}");
                     assert!(!code.contains("trackerslist"), "{file}");
                 }

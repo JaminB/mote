@@ -901,6 +901,67 @@ mod tests {
         assert!(e.contains("304"), "{e}");
     }
 
+    fn unannounced(head: &str, _: u16) -> Vec<u8> {
+        let path = head.split(' ').nth(1).unwrap_or("");
+        match path {
+            // no Content-Length: chunked, 3 chunks of 400 bytes
+            "/chunked" => {
+                let mut v =
+                    b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+                        .to_vec();
+                for _ in 0..3 {
+                    v.extend_from_slice(b"190\r\n");
+                    v.extend_from_slice(&[b'u'; 400]);
+                    v.extend_from_slice(b"\r\n");
+                }
+                v.extend_from_slice(b"0\r\n\r\n");
+                v
+            }
+            // a few dozen bytes on the wire that inflate to 10 000
+            "/inflates" => {
+                use std::io::Write;
+                let mut e =
+                    flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+                e.write_all(&[b'z'; 10_000]).unwrap();
+                resp("200 OK", "Content-Encoding: gzip\r\n", &e.finish().unwrap())
+            }
+            _ => resp("404 Not Found", "", b""),
+        }
+    }
+
+    /// The cap holds while the bytes arrive, not only against what the server announced: a body
+    /// with no length, and one that is small on the wire and inflates past the cap.
+    #[tokio::test]
+    async fn the_cap_holds_for_a_body_of_no_or_a_smaller_length() {
+        let p = server(unannounced).await;
+        let get = |path: &str, max: u64| {
+            let url = format!("http://localhost:{p}{path}");
+            async move {
+                get_capped_if(
+                    &url,
+                    &["localhost"],
+                    max,
+                    std::time::Duration::from_secs(5),
+                    std::time::Duration::from_secs(5),
+                    Scope::TestLoopback,
+                    None,
+                )
+                .await
+            }
+        };
+        assert!(
+            matches!(get("/chunked", 1_200).await, Ok(Got::Fresh { ref body, .. }) if body.len() == 1_200)
+        );
+        assert!(get("/chunked", 1_199).await.unwrap_err().contains("larger"));
+        assert!(
+            matches!(get("/inflates", 10_000).await, Ok(Got::Fresh { ref body, .. }) if body.len() == 10_000)
+        );
+        assert!(get("/inflates", 1_000)
+            .await
+            .unwrap_err()
+            .contains("larger"));
+    }
+
     #[tokio::test]
     async fn timeout_is_504_and_refused_connection_is_502() {
         let p = server(routes).await;

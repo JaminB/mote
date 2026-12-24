@@ -283,6 +283,15 @@ impl File {
         .unwrap_or_default()
     }
 
+    /// Every entry's `since` no later than `now`: a file written while the clock was ahead must not
+    /// hold its entries back until the clock catches up.
+    pub fn clamped(mut self, now: u64) -> File {
+        for e in &mut self.list {
+            e.since = e.since.min(now);
+        }
+        self
+    }
+
     /// The entries in use at `now`: on the list for `ACTIVE_AFTER` or longer, in its order.
     pub fn active(&self, now: u64) -> Vec<String> {
         self.list
@@ -335,7 +344,7 @@ impl File {
             .iter()
             .map(|u| Entry {
                 u: u.clone(),
-                since: old.get(u.as_str()).copied().unwrap_or(now),
+                since: old.get(u.as_str()).map_or(now, |s| (*s).min(now)),
             })
             .collect();
         for u in &list {
@@ -407,16 +416,29 @@ pub fn next_fetch(
     Next::In(Duration::from_secs(wait.max(floor)))
 }
 
-/// `/bridge`'s `trackerList`: numbers only. `entries`: on the list; `used`: in the public list now;
-/// `age`: seconds since the last list arrived (`null`: never).
+/// `/bridge`'s `trackerList`: numbers only. `entries`: on the fetched list; `onList`: of them, on
+/// the public list now (20 hours listed; a torrent gets at most `FETCHED_PER_TORRENT` of them, and
+/// only those its check found usable); `age`: seconds since the last good answer, a 200 or a 304
+/// (`null`: never).
 pub fn info(f: &File, on: bool, now: u64) -> Value {
-    let used = f.public(on, now).list().len() - Public::built_in().list().len();
+    let on_list = f.public(on, now).list().len() - Public::built_in().list().len();
     json!({
         "on": on,
         "entries": f.list.len(),
-        "used": used,
-        "age": f.fetched.map(|t| now.saturating_sub(t)),
+        "onList": on_list,
+        "perTorrent": crate::trackers::FETCHED_PER_TORRENT,
+        "age": f.checked.map(|t| now.saturating_sub(t)),
     })
+}
+
+/// Of `after` (a new public list), the names `before` did not hold: what `apply` hands to
+/// `tracker_upkeep` to check before any load gives one out.
+pub fn new_names(before: &[String], after: &[String]) -> Vec<String> {
+    after
+        .iter()
+        .filter(|t| !before.contains(t))
+        .cloned()
+        .collect()
 }
 
 // ---- The run: thin glue around the decisions above. ----
@@ -435,7 +457,7 @@ pub struct List {
 /// Read `<data>/trackers.json` (`share::load_file`: a file that is not the bridge's own is moved
 /// to `trackers.json.unusable-<time>`).
 pub fn open(dir: &Path, on: bool, now: u64) -> Option<List> {
-    let file = crate::share::load_file(dir, FILE, now, File::parse_file)?;
+    let file = crate::share::load_file(dir, FILE, now, File::parse_file)?.clamped(now);
     Some(List {
         dir: dir.to_path_buf(),
         file: Mutex::new(file),
@@ -455,13 +477,7 @@ pub fn apply(app: &App) {
         .lock()
         .unwrap()
         .public(l.on.load(Ordering::Relaxed), crate::api::now());
-    let before = crate::trackers::public_list();
-    let new: Vec<String> = p
-        .list()
-        .iter()
-        .filter(|t| !before.contains(t))
-        .cloned()
-        .collect();
+    let new = new_names(&crate::trackers::public_list(), p.list());
     crate::trackers::set_public(p);
     crate::store::ask_later(app, new);
 }
@@ -952,7 +968,10 @@ mod tests {
         let l = open(&d, true, 1).unwrap();
         assert_eq!(*l.file.lock().unwrap(), File::default(), "no file yet");
         crate::share::save_file(&d, FILE, &sample().file_bytes()).unwrap();
-        assert_eq!(*open(&d, true, 2).unwrap().file.lock().unwrap(), sample());
+        assert_eq!(
+            *open(&d, true, 5_000).unwrap().file.lock().unwrap(),
+            sample()
+        );
         std::fs::write(d.join(FILE), br#"{"v":1,"list":"udp://evil"}"#).unwrap();
         assert_eq!(
             *open(&d, true, 3).unwrap().file.lock().unwrap(),
@@ -1152,19 +1171,86 @@ mod tests {
         );
         let p = File::default().after(fresh(&dup), 0).0.public(true, t);
         assert_eq!(p.list().len(), built.len() + 1);
-        // /bridge: numbers only
+        // /bridge: numbers only; `onList` is on the public list, not "in use by torrents"
+        let n = crate::netguard::MAX_TRACKERS - built.len();
         assert_eq!(
             info(&f, true, t),
-            json!({ "on": true, "entries": 20, "used": crate::netguard::MAX_TRACKERS - built.len(), "age": t })
+            json!({ "on": true, "entries": 20, "onList": n, "perTorrent": 8, "age": t })
         );
         assert_eq!(
             info(&f, false, t),
-            json!({ "on": false, "entries": 20, "used": 0, "age": t })
+            json!({ "on": false, "entries": 20, "onList": 0, "perTorrent": 8, "age": t })
+        );
+        assert_eq!(
+            info(&f, true, ACTIVE_AFTER - 1)["onList"],
+            json!(0),
+            "listed, not yet 20 h"
         );
         assert_eq!(
             info(&File::default(), true, t),
-            json!({ "on": true, "entries": 0, "used": 0, "age": null })
+            json!({ "on": true, "entries": 0, "onList": 0, "perTorrent": 8, "age": null })
         );
+        // the age counts from the last good answer, a 304 included, not from the last change
+        let same = f.after(Ok(Got::Same), t - 60).0;
+        assert_eq!(info(&same, true, t)["age"], json!(60));
+        let failed = same.after(Err("no answer".into()), t - 5).0;
+        assert_eq!(
+            info(&failed, true, t)["age"],
+            json!(60),
+            "a failure is no answer"
+        );
+    }
+
+    #[test]
+    fn new_names_are_those_the_last_list_lacked() {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let (a, b, c) = (
+            "udp://a.example.org:1337",
+            "udp://b.example.org:1337",
+            "udp://c.example.org:1337",
+        );
+        assert_eq!(new_names(&s(&[a]), &s(&[a, b, c])), s(&[b, c]));
+        assert_eq!(
+            new_names(&s(&[a, b]), &s(&[a])),
+            s(&[]),
+            "one gone: nothing to ask"
+        );
+        assert_eq!(new_names(&s(&[]), &s(&[c, a])), s(&[c, a]), "in order");
+        assert_eq!(new_names(&s(&[a, b]), &s(&[b, a])), s(&[]));
+    }
+
+    /// A file written while the clock was ahead: its entries' `since` is taken as now, when read and
+    /// when merged, so they come into use 20 h later instead of when the clock catches up.
+    #[test]
+    fn a_since_ahead_of_the_clock_is_now() {
+        let a = "udp://a.example.org:6969/announce";
+        let now = 1_000_000;
+        let ahead = File {
+            list: vec![entry(a, now + 10 * DAY)],
+            ..File::default()
+        };
+        let f = ahead.clone().clamped(now);
+        assert_eq!(f.list[0].since, now);
+        assert_eq!(f.active(now + ACTIVE_AFTER), [a]);
+        assert_eq!(
+            f.clone().clamped(now + 5).list[0].since,
+            now,
+            "an earlier one stays"
+        );
+        let merged = ahead
+            .after(fresh("udp://a.example.org:6969/announce\n"), now)
+            .0;
+        assert_eq!(merged.list[0].since, now);
+        // `open` clamps what it reads
+        let d = std::env::temp_dir().join(format!("mote-tracklist-ahead-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        crate::share::save_file(&d, FILE, &ahead.file_bytes()).unwrap();
+        assert_eq!(
+            open(&d, true, now).unwrap().file.lock().unwrap().list[0].since,
+            now
+        );
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
