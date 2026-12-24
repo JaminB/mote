@@ -335,7 +335,8 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 process against 127.0.0.1 through a cfg(test)-only scope)
                 nearby.rs bridges on the home network: finding, asking (codes, limits), sealed lists, nearby.json
                 (tested in process on 127.0.0.1; tests never broadcast)
-                trackers.rs tracker check before librqbit: resolve with a deadline, keep public only
+                trackers.rs tracker check before librqbit: resolve with a deadline, use public only, keep
+                what did not resolve for a later check, merge lists (tested)
 test/           vitest unit tests, one file per module
 scripts/build.mjs   copies the site into dist/ (never plugins/ or test/)
 scripts/plugin.mjs  validate / pack / dry-run / live: plugins with the page's own checks and every source
@@ -822,7 +823,16 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   compares them; a wrong guess has 1 chance in 10,000 per rate-limited attempt. Blocking is by install id, which
   a hostile device can change; the rate limits are the bound. While the video element itself is fullscreen a request cannot be drawn and waits.
 * Trackers (`trackers.rs`, decisions in `netguard.rs`): only trackers whose addresses are all public are handed
-  to librqbit or stored, checked at add and at each start-up. Not binding: librqbit 9.1 resolves tracker names
+  to librqbit, checked at add, at a load and at each start-up. A tracker refused by its form or a private or own address
+  is never stored; one whose name does not resolve (no network yet at a login start, a slow answer) is stored and only
+  skipped until a later check finds it public (`TrackerDecision`, `Seen`): stored trackers are never lost to a failed
+  lookup. A start-up pass in which no name resolves changes nothing and is tried again (15 s doubling to 5 min), and
+  while names stay silent every stored tracker is checked every 30 min; a paused torrent loaded with fewer usable
+  trackers is then reloaded, a running one keeps its list until its next load. A re-add never shortens the stored list
+  (`trackers::merge`, 32 at most), nor does the page's library (`libraryTrackers`, 10). Unit-tested only: the login
+  start with no network, the later passes and the reload were never run against a real bridge. Torrents from a plugin
+  carry no trackers of their own (`reduceMagnet` keeps only `KNOWN_TRACKERS` entries, spelt exactly), so through the
+  bridge they find peers by the DHT alone. Not binding: librqbit 9.1 resolves tracker names
   itself on every announce with no hook to pin them, so DNS rebinding after the check still reaches a local
   address until the next start-up. Peer addresses from trackers, DHT and PEX are not filtered. A tracker on the
   user's own LAN is never used (no opt-out).

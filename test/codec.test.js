@@ -1,7 +1,8 @@
 import { describe, it, expect, vi } from 'vitest'
 import {
   b64uEncode, b64uDecode, deflate, inflate, toHex, fromHex, parseMagnet, buildMagnet,
-  encodeShare, decodeShare, encodeLink, decodeLink, isLink, makeShareUrl, KNOWN_TRACKERS, DEFAULT_WS_TRACKERS
+  encodeShare, decodeShare, encodeLink, decodeLink, isLink, makeShareUrl, KNOWN_TRACKERS, DEFAULT_WS_TRACKERS,
+  libraryTrackers, LIBRARY_TRACKERS_MAX
 } from '../js/codec.js'
 
 const HASH = '08ada5a7a6183aae1e09d831df6748d566095a10'
@@ -56,6 +57,27 @@ describe('buildMagnet', () => {
     expect(parseMagnet(m)).toMatchObject({ hash: HASH, name: 'A B&C', trackers: ['udp://t:1/announce'] })
   })
   it('omits name and trackers when absent', () => expect(buildMagnet({ hash: HASH })).toBe(`magnet:?xt=urn:btih:${HASH}`))
+})
+
+describe('libraryTrackers', () => {
+  const A = 'udp://a.example.org:1337/announce'
+  const B = 'udp://b.example.org:6969'
+  it('keeps the trackers the library had when the engine reports fewer (a re-add by hash, a bridge that skipped some)', () => {
+    expect(libraryTrackers([A, B], [])).toEqual([A, B])
+    expect(libraryTrackers([A, B], [B])).toEqual([A, B])
+    expect(libraryTrackers([A, B], undefined)).toEqual([A, B])
+  })
+  it('adds new ones after them, once, without trailing slashes or the default WebSocket trackers', () => {
+    expect(libraryTrackers([A], [B + '/', A, ...DEFAULT_WS_TRACKERS])).toEqual([A, B])
+    expect(libraryTrackers(undefined, [B])).toEqual([B])
+    expect(libraryTrackers([1, '', null], [B])).toEqual([B])
+  })
+  it('keeps at most LIBRARY_TRACKERS_MAX, the old ones first', () => {
+    const many = Array.from({ length: 15 }, (_, i) => `udp://t${i}.example.org:6969`)
+    const out = libraryTrackers([A], many)
+    expect(out).toHaveLength(LIBRARY_TRACKERS_MAX)
+    expect(out[0]).toBe(A)
+  })
 })
 
 describe('share links', () => {

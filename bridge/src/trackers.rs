@@ -1,23 +1,26 @@
-//! Tracker URLs on their way to librqbit: only trackers whose every address is public (and not
-//! this machine) are handed over or stored. The decisions are `netguard::tracker_target`,
-//! `tracker_addrs_ok` and `decide_trackers` (pure, tested); this file only resolves names, with a
-//! hard deadline, and applies them.
+//! Tracker URLs on their way to librqbit: only trackers whose every address was checked public
+//! (and not this machine) are handed over. A tracker refused by the rules or by its addresses is
+//! never stored; one whose name did not resolve (no network yet, a slow answer) is stored and only
+//! skipped until it is asked again. The decisions are `netguard::tracker_target`,
+//! `tracker_addrs_ok` and `decide_trackers` (pure, tested); this file resolves names, with a hard
+//! deadline, and remembers what this run learned (`Seen`).
 //!
 //! Not binding against DNS rebinding: librqbit 9.1 resolves tracker names again itself on every
 //! announce (its own reqwest client for http/https, `tokio::net::lookup_host` for udp) and offers
 //! no resolver, connector or address hook, so a name that is public when checked and private
 //! later still reaches the private address. See API.md.
 
+pub use crate::netguard::TrackerDecision;
 use crate::netguard::{decide_trackers, local_or_on_link, tracker_target, TrackerTarget};
 use std::{
     collections::{HashMap, HashSet},
     net::SocketAddr,
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// The whole resolution step never takes longer than this; names not answered by then count as
-/// not resolved (and are dropped).
+/// not resolved (kept, and skipped until they are asked again).
 pub const DEADLINE: Duration = Duration::from_secs(3);
 /// Names resolved at once, and in all per call.
 const CONCURRENT: usize = 32;
@@ -72,19 +75,111 @@ async fn resolve_all<'a>(
     out
 }
 
-/// The trackers of one torrent librqbit may use, and how many were dropped.
-pub async fn filter(list: &[String]) -> (Vec<String>, usize) {
+/// One torrent's trackers: which to store and which librqbit may use now.
+pub async fn filter(list: &[String]) -> TrackerDecision {
     let resolved = resolve_all([list]).await;
     decide_trackers(list, &resolved, &is_self)
 }
 
-/// Several torrents at once (start-up): one resolution pass over the distinct names.
-pub async fn filter_many(lists: &[Vec<String>]) -> Vec<(Vec<String>, usize)> {
+/// Several torrents at once (start-up): one resolution pass over the distinct names, and whether
+/// the network answered. `false` when there were names and not one of them answered: the network
+/// is not up (a login start before Wi-Fi or a VPN is), and such a pass must change nothing stored.
+pub async fn filter_many(lists: &[Vec<String>]) -> (Vec<TrackerDecision>, bool) {
     let resolved = resolve_all(lists.iter().map(Vec::as_slice)).await;
-    lists
+    decide_pass(lists, &resolved, &is_self)
+}
+
+fn decide_pass(
+    lists: &[Vec<String>],
+    resolved: &HashMap<TrackerTarget, Vec<SocketAddr>>,
+    is_self: &dyn Fn(&SocketAddr) -> bool,
+) -> (Vec<TrackerDecision>, bool) {
+    let names = lists
         .iter()
-        .map(|l| decide_trackers(l, &resolved, &is_self))
-        .collect()
+        .flatten()
+        .any(|t| matches!(tracker_target(t), Ok(TrackerTarget::Name(..))));
+    let answered = !names || resolved.values().any(|a| !a.is_empty());
+    let d = lists
+        .iter()
+        .map(|l| decide_trackers(l, resolved, is_self))
+        .collect();
+    (d, answered)
+}
+
+/// A name skipped (not resolved) is asked again at a load no sooner than this.
+pub const RETRY: Duration = Duration::from_secs(300);
+
+/// What this run learned about tracker URLs, so a load does not resolve again what the start-up
+/// pass or an add just checked. Memory only.
+#[derive(Default)]
+pub struct Seen {
+    usable: HashSet<String>,
+    skipped: HashMap<String, Instant>,
+}
+
+impl Seen {
+    /// Of `list`: the ones usable now, in order, and the ones to resolve first (never checked in
+    /// this run, or skipped more than `RETRY` ago).
+    pub fn split(&self, list: &[String], now: Instant) -> (Vec<String>, Vec<String>) {
+        let mut usable = Vec::new();
+        let mut ask = Vec::new();
+        for t in list {
+            if self.usable.contains(t) {
+                usable.push(t.clone());
+            } else if self
+                .skipped
+                .get(t)
+                .is_none_or(|at| now.saturating_duration_since(*at) >= RETRY)
+            {
+                ask.push(t.clone());
+            }
+        }
+        (usable, ask)
+    }
+
+    /// Remember what checking `checked` decided.
+    pub fn record(&mut self, checked: &[String], d: &TrackerDecision, now: Instant) {
+        for t in checked {
+            if d.usable.contains(t) {
+                self.usable.insert(t.clone());
+                self.skipped.remove(t);
+            } else {
+                self.usable.remove(t);
+                if d.keep.contains(t) {
+                    self.skipped.insert(t.clone(), now);
+                } else {
+                    self.skipped.remove(t);
+                }
+            }
+        }
+    }
+
+    /// Of `list`, the ones usable now (anything not known to be usable is not).
+    pub fn usable(&self, list: &[String]) -> Vec<String> {
+        list.iter()
+            .filter(|t| self.usable.contains(*t))
+            .cloned()
+            .collect()
+    }
+}
+
+/// A stored list with more trackers added: the stored ones first and never lost, then the new
+/// ones not already there (compared as parsed URLs), at most `MAX_TRACKERS` in all. A re-add
+/// that brings fewer trackers (an info-hash only) keeps every stored one.
+pub fn merge(stored: &[String], more: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for t in stored.iter().chain(more) {
+        if out.len() >= crate::netguard::MAX_TRACKERS {
+            break;
+        }
+        if !out
+            .iter()
+            .any(|k| same_set(std::slice::from_ref(k), std::slice::from_ref(t)))
+        {
+            out.push(t.clone());
+        }
+    }
+    out
 }
 
 /// librqbit reports trackers as parsed URLs; compare on that form.
@@ -143,9 +238,10 @@ mod tests {
         let magnet = format!("magnet:?xt=urn:btih:08ada5a7a6183aae1e09d831df6748d566095a10{tr}");
         let m = librqbit::Magnet::parse(&magnet).unwrap();
         assert_eq!(m.trackers.len(), 5);
-        let (kept, refused) = decide_trackers(&m.trackers, &resolved(), &|_| false);
+        let d = decide_trackers(&m.trackers, &resolved(), &|_| false);
+        let kept = d.usable;
         assert_eq!(kept, KEPT);
-        assert_eq!(refused, 3);
+        assert_eq!(d.refused, 3);
         // What librqbit is then given for metadata: a magnet with the kept trackers only.
         let again =
             crate::cache::build_magnet("08ada5a7a6183aae1e09d831df6748d566095a10", "", &kept);
@@ -162,7 +258,7 @@ mod tests {
             .iter_announce()
             .map(|b| String::from_utf8(b.as_ref().to_vec()).unwrap())
             .collect();
-        let (kept, _) = decide_trackers(&listed, &resolved(), &|_| false);
+        let kept = decide_trackers(&listed, &resolved(), &|_| false).usable;
         assert_eq!(kept, KEPT);
         // The bytes librqbit receives are rebuilt from the kept list only.
         let given = torrent_bytes(info, &kept);
@@ -191,5 +287,115 @@ mod tests {
             ],
             &["http://t.example.org/".into()]
         ));
+    }
+
+    fn v(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn a_pass_in_which_nothing_answers_is_told_apart() {
+        let lists = vec![
+            v(&["udp://tracker.example.org:1337/announce"]),
+            v(&["udp://other.example.net:6969", "ws://x.example.org/"]),
+        ];
+        // The start-up pass at login, before the network is up: no name answered. Every name is
+        // only skipped (so loads do not ask again at once), and the pass says it was offline.
+        let (d, answered) = decide_pass(&lists, &HashMap::new(), &|_| false);
+        assert!(!answered);
+        assert_eq!(d[0].keep, lists[0]);
+        assert!(d.iter().all(|d| d.usable.is_empty()));
+        // Answers with no address are no answers either.
+        let empty = [(
+            TrackerTarget::Name("tracker.example.org".into(), 1337),
+            vec![],
+        )]
+        .into_iter()
+        .collect();
+        assert!(!decide_pass(&lists, &empty, &|_| false).1);
+        // One name answered: the network is up, and the pass decides (the silent one is kept).
+        let (d, answered) = decide_pass(&lists, &resolved(), &|_| false);
+        assert!(answered);
+        assert_eq!(d[0].usable, lists[0]);
+        assert_eq!(d[1].keep, v(&["udp://other.example.net:6969"]));
+        assert_eq!((d[1].skipped, d[1].refused), (1, 1));
+        // Lists without names need no network at all.
+        let literal = vec![v(&["udp://93.184.216.34:6969"])];
+        let (d, answered) = decide_pass(&literal, &HashMap::new(), &|_| false);
+        assert!(answered);
+        assert_eq!(d[0].usable, literal[0]);
+    }
+
+    #[test]
+    fn what_a_run_learned_is_used_and_a_skipped_name_is_asked_again_later() {
+        let list = v(&[
+            "udp://tracker.example.org:1337/announce",
+            "udp://silent.example.net:6969",
+            "http://evil.example.org:8080/announce",
+        ]);
+        let t0 = Instant::now();
+        let mut seen = Seen::default();
+        // Nothing known yet: every one is asked.
+        assert_eq!(seen.split(&list, t0), (vec![], list.clone()));
+        let d = decide_trackers(&list, &resolved(), &|_| false);
+        seen.record(&list, &d, t0);
+        assert_eq!(seen.usable(&list), list[..1]);
+        // Right after: the usable one is used, the silent one waits, the refused one is asked
+        // again only if it comes back (it is no longer stored, so it does not).
+        let (use_now, ask) = seen.split(&list, t0 + Duration::from_secs(10));
+        assert_eq!(use_now, list[..1]);
+        assert_eq!(ask, list[2..]);
+        let (_, ask) = seen.split(&list[..2], t0 + RETRY);
+        assert_eq!(ask, list[1..2], "asked again after RETRY");
+        // It answers now: usable from then on.
+        let answered: HashMap<TrackerTarget, Vec<SocketAddr>> = [(
+            TrackerTarget::Name("silent.example.net".into(), 6969),
+            vec!["93.184.216.35:6969".parse().unwrap()],
+        )]
+        .into_iter()
+        .collect();
+        let d = decide_trackers(&list[1..2], &answered, &|_| false);
+        seen.record(&list[1..2], &d, t0 + RETRY);
+        assert_eq!(seen.usable(&list), list[..2]);
+        // A later check that refuses a name takes it out.
+        let private: HashMap<TrackerTarget, Vec<SocketAddr>> = [(
+            TrackerTarget::Name("silent.example.net".into(), 6969),
+            vec!["10.1.2.3:6969".parse().unwrap()],
+        )]
+        .into_iter()
+        .collect();
+        let d = decide_trackers(&list[1..2], &private, &|_| false);
+        seen.record(&list[1..2], &d, t0 + RETRY);
+        assert_eq!(seen.usable(&list), list[..1]);
+    }
+
+    #[test]
+    fn merging_never_loses_a_stored_tracker() {
+        let stored = v(&[
+            "udp://a.example.org:1337/announce",
+            "http://b.example.org/announce",
+        ]);
+        // A re-add by info-hash only brings nothing: everything stays.
+        assert_eq!(merge(&stored, &[]), stored);
+        // More trackers are added after the stored ones, a parsed duplicate once.
+        assert_eq!(
+            merge(
+                &stored,
+                &v(&["http://b.example.org/announce", "udp://c.example.org:6969"])
+            ),
+            v(&[
+                "udp://a.example.org:1337/announce",
+                "http://b.example.org/announce",
+                "udp://c.example.org:6969"
+            ])
+        );
+        assert_eq!(merge(&[], &stored), stored);
+        // At most MAX_TRACKERS in all, the stored ones first.
+        let many: Vec<String> = (0..40)
+            .map(|i| format!("udp://t{i}.example.org:6969"))
+            .collect();
+        let m = merge(&stored, &many);
+        assert_eq!(m.len(), crate::netguard::MAX_TRACKERS);
+        assert_eq!(m[..2], stored);
     }
 }

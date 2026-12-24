@@ -114,22 +114,38 @@ downloaded) or the stored index, is checked first, with the same address rules a
 credentials; it has a port (udp needs one; http/https ports on the refused-port list are dropped);
 its host is a public IP literal or a dotted name that is not `localhost` or `*.localhost` (single
 labels such as `nas` and numeric spellings such as `udp://2130706433:6969` are dropped); and
-every address the name resolves to is public and not this machine. A name that does not resolve
-within the deadline is dropped as well (fail closed: librqbit could not announce to it at that
-moment either, and re-adding the magnet later checks it again). Names are resolved concurrently,
-all within 3 s per add, so adding a torrent is never held up longer than that; at most 32 trackers
-per torrent are kept.
+every address the name resolves to is public and not this machine. Names are resolved
+concurrently, all within 3 s per add, so adding a torrent is never held up longer than that; at
+most 32 trackers per torrent are kept.
 
 Refused trackers are dropped silently: they are not given to librqbit (for a magnet not even
 while it fetches metadata), not stored, and not in the `announce`/`magnet` the bridge returns.
-The bridge prints one line with the count; the page gets no error. At every start-up the stored
-trackers of every torrent are checked again (one resolution pass, same 3 s deadline), and a
-torrent librqbit restored with a tracker that no longer passes is reloaded without it.
+The bridge prints one line with the count; the page gets no error.
+
+A name that does not resolve, or not within the deadline, is **not** refused (0.7.3): a failed
+lookup says nothing about the tracker (at a start at login the network or a VPN may not be up
+yet). It is kept in the index, `announce` and `magnet`, but not handed to librqbit (fail closed)
+until a later check finds its addresses public: the next add of the torrent, a load more than
+5 minutes after it was last asked, or the next pass over every stored tracker.
+
+Stored trackers are never replaced by a shorter list: an add of a torrent the bridge already
+knows (a magnet with fewer trackers, an info-hash only, a `.torrent`) adds its new trackers after
+the stored ones, without duplicates, up to the 32.
+
+At every start-up the stored trackers of every torrent are checked again (one resolution pass,
+same 3 s deadline). Only refused ones leave the index; a pass in which not one name resolves
+changes nothing stored and is tried again after 15 s, then 30 s, doubling up to every 5 minutes,
+until the network answers. While some stored names do not resolve, every stored tracker is checked
+again every 30 minutes. A torrent librqbit restored with a tracker that is not usable in this run
+is reloaded without it; one loaded with fewer usable trackers than a later pass allows (loaded
+while the network was down) is loaded again with them once it is paused and nobody reads it (a
+running torrent keeps its list until it is next loaded).
 
 Consequences: a private tracker on your own LAN (or on this machine) is never used by the bridge.
 There is no switch for it.
 
-Limit, in plain words: the check happens when the tracker is added and at each start-up. librqbit
+Limit, in plain words: the check happens when the tracker is added, at each start-up and at the
+later passes above; a tracker found usable stays usable for the rest of the run. librqbit
 resolves the name again on every announce and offers no way to pin the address or supply a
 resolver, so a tracker name whose DNS answers with a public address when checked and with a
 local one later (DNS rebinding) still makes the bridge announce to that local address until the

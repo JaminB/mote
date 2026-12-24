@@ -105,6 +105,22 @@ export function buildMagnet ({ hash, name, trackers = [] }) {
   return m
 }
 
+// The trackers the library keeps for a torrent: the ones it had, then those the engine reports
+// that are not the browser's default WebSocket ones, at most 10. Never fewer than before: the
+// bridge reports only what it kept, and a torrent loaded while a tracker was refused or offline
+// must not take the user's own trackers out of the library (the bridge checks them again).
+export const LIBRARY_TRACKERS_MAX = 10
+export function libraryTrackers (prev, announce) {
+  const d = new Set(DEFAULT_WS_TRACKERS.map(normTracker))
+  const out = []
+  for (const t of [...(Array.isArray(prev) ? prev : []), ...(Array.isArray(announce) ? announce : [])]) {
+    if (typeof t !== 'string') continue
+    const n = normTracker(t)
+    if (n && !d.has(n) && !out.includes(n)) out.push(n)
+  }
+  return out.slice(0, LIBRARY_TRACKERS_MAX)
+}
+
 // ---------- varint ----------
 function pushVarint (arr, n) {
   while (n >= 0x80) { arr.push((n & 0x7f) | 0x80); n = Math.floor(n / 128) }

@@ -538,7 +538,8 @@ async fn run(
         downloads: Mutex::new(Arc::from(downloads::EMPTY)),
     });
     if persistent {
-        store::reconcile(&app).await;
+        let checked = store::reconcile(&app).await;
+        tokio::spawn(store::tracker_upkeep(app.clone(), checked));
     }
 
     let link = format!("{site}/#b={port}.{token}");

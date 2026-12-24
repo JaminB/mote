@@ -359,32 +359,61 @@ pub fn tracker_addrs_ok(
     addrs.is_some_and(|a| !a.is_empty() && a.iter().all(|x| ip_public(x.ip()) && !is_self(x)))
 }
 
-/// Split a tracker list into the ones librqbit may use, given what each name resolved to.
-/// Order is kept, duplicates removed, at most `MAX_TRACKERS` kept. Returns (kept, refused count).
+/// What one check of a tracker list decided. Order is kept and duplicates removed.
+#[derive(Debug, Default, PartialEq, Eq, Clone)]
+pub struct TrackerDecision {
+    /// Kept in storage (at most `MAX_TRACKERS`): passes the rules of form, and its name did not
+    /// resolve to a private address or this machine.
+    pub keep: Vec<String>,
+    /// Of `keep`, the ones librqbit may use now: every address checked public.
+    pub usable: Vec<String>,
+    /// Refused for good: form, a private or own address, or over the limit.
+    pub refused: usize,
+    /// Kept but not usable now: the name did not resolve, or not within the deadline. A lookup
+    /// that fails says nothing about the tracker (the network may not be up yet), so it is
+    /// retried later instead of being dropped.
+    pub skipped: usize,
+}
+
+/// Decide a tracker list, given what each name resolved to (`resolved` holds only names that
+/// answered; a missing name did not resolve or was not answered in time).
 pub fn decide_trackers(
     list: &[String],
     resolved: &std::collections::HashMap<TrackerTarget, Vec<SocketAddr>>,
     is_self: &dyn Fn(&SocketAddr) -> bool,
-) -> (Vec<String>, usize) {
-    let mut kept: Vec<String> = Vec::new();
-    let mut refused = 0;
+) -> TrackerDecision {
+    let mut d = TrackerDecision::default();
     for t in list {
-        if kept.contains(t) {
+        if d.keep.contains(t) {
             continue;
         }
-        let ok = kept.len() < MAX_TRACKERS
-            && match tracker_target(t) {
-                Ok(TrackerTarget::Addr(a)) => tracker_addrs_ok(Some(&[a]), is_self),
-                Ok(n) => tracker_addrs_ok(resolved.get(&n).map(Vec::as_slice), is_self),
-                Err(_) => false,
-            };
-        if ok {
-            kept.push(t.clone());
+        if d.keep.len() >= MAX_TRACKERS {
+            d.refused += 1;
+            continue;
+        }
+        let usable = match tracker_target(t) {
+            Err(_) => {
+                d.refused += 1;
+                continue;
+            }
+            Ok(TrackerTarget::Addr(a)) => tracker_addrs_ok(Some(&[a]), is_self),
+            Ok(n) => match resolved.get(&n) {
+                Some(a) if !a.is_empty() => tracker_addrs_ok(Some(a), is_self),
+                _ => {
+                    d.keep.push(t.clone());
+                    d.skipped += 1;
+                    continue;
+                }
+            },
+        };
+        if usable {
+            d.keep.push(t.clone());
+            d.usable.push(t.clone());
         } else {
-            refused += 1;
+            d.refused += 1;
         }
     }
-    (kept, refused)
+    d
 }
 
 pub fn same_origin(a: &Url, b: &Url) -> bool {
@@ -1125,20 +1154,81 @@ mod tests {
         .iter()
         .map(|s| s.to_string())
         .collect();
-        let (kept, refused) = decide_trackers(&list, &resolved, &|_| false);
+        let d = decide_trackers(&list, &resolved, &|_| false);
         assert_eq!(
-            kept,
+            d.usable,
             [
                 "udp://good.example.org:6969/announce",
                 "http://93.184.216.34/announce"
             ]
         );
-        assert_eq!(refused, 5, "duplicates are not counted");
+        // A name that did not resolve is kept in storage, only not used now.
+        assert_eq!(
+            d.keep,
+            [
+                "udp://good.example.org:6969/announce",
+                "udp://dead.example.org:6969",
+                "http://93.184.216.34/announce"
+            ]
+        );
+        assert_eq!((d.refused, d.skipped), (4, 1), "duplicates are not counted");
         let many: Vec<String> = (0..40)
             .map(|i| format!("http://93.184.216.34/a{i}"))
             .collect();
-        let (kept, refused) = decide_trackers(&many, &resolved, &|_| false);
-        assert_eq!((kept.len(), refused), (MAX_TRACKERS, 8));
+        let d = decide_trackers(&many, &resolved, &|_| false);
+        assert_eq!(
+            (d.keep.len(), d.usable.len(), d.refused),
+            (MAX_TRACKERS, MAX_TRACKERS, 8)
+        );
+    }
+
+    #[test]
+    fn a_name_that_does_not_resolve_is_kept_and_skipped_never_refused() {
+        let a = |s: &str| s.parse::<SocketAddr>().unwrap();
+        let list: Vec<String> = [
+            "udp://tracker.example.org:1337/announce",
+            "https://other.example.net/announce",
+            "udp://nas:6969",
+            "udp://10.0.0.5:6969",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        // No network: nothing answered at all.
+        let none = std::collections::HashMap::new();
+        let d = decide_trackers(&list, &none, &|_| false);
+        assert_eq!(d.keep, list[..2]);
+        assert!(d.usable.is_empty());
+        assert_eq!((d.refused, d.skipped), (2, 2), "form rules still refuse");
+        // An answer with no address counts as no answer.
+        let empty = [(
+            TrackerTarget::Name("tracker.example.org".into(), 1337),
+            vec![],
+        )]
+        .into_iter()
+        .collect();
+        let d = decide_trackers(&list, &empty, &|_| false);
+        assert_eq!((d.keep.len(), d.skipped), (2, 2));
+        // Once it answers, a public address makes it usable and a private one refuses it.
+        let answered = [
+            (
+                TrackerTarget::Name("tracker.example.org".into(), 1337),
+                vec![a("93.184.216.34:1337")],
+            ),
+            (
+                TrackerTarget::Name("other.example.net".into(), 443),
+                vec![a("192.168.0.9:443")],
+            ),
+        ]
+        .into_iter()
+        .collect();
+        let d = decide_trackers(&list, &answered, &|_| false);
+        assert_eq!(d.keep, list[..1]);
+        assert_eq!(d.usable, list[..1]);
+        assert_eq!((d.refused, d.skipped), (3, 0));
+        // This machine's own address is refused like a private one.
+        let d = decide_trackers(&list[..1], &answered, &|_| true);
+        assert!(d.keep.is_empty() && d.refused == 1);
     }
 
     #[test]
