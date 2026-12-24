@@ -4267,7 +4267,7 @@ mod tests {
         let h = test_add(&session, &out, &info).await;
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         assert_eq!(run_of(&h), Run::Checking { will_run: false });
-        assert!(run_of(&h).paused_flag(), "what the play path asks");
+        assert!(h.is_paused(), "what the play path asks");
         let taken = take_out(&session, &store, id, Resume::Keep).await;
         assert_eq!(taken.resume, Some(vec![0xe0]));
         assert!(!bitv.exists());
