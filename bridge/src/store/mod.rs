@@ -2533,6 +2533,41 @@ mod tests {
         }
     }
 
+    /// The process-wide public list is set only by `tracklist.rs` (0.8.0), and no test sets it (a
+    /// test's own list is `with_public`, its thread only). The one fixed address and its host are
+    /// named only there, and the ETag never reaches the log.
+    #[test]
+    fn the_public_list_is_set_only_by_the_tracker_list() {
+        let mut named = 0;
+        for (file, whole, code) in sources() {
+            match file.as_str() {
+                "trackers.rs" => {
+                    assert_eq!(whole.matches("set_public(").count(), 1, "defined only");
+                    assert!(code.contains("pubfnset_public(p:Public){"));
+                }
+                "tracklist.rs" => {
+                    assert_eq!(code.matches("set_public(").count(), 1, "{file}");
+                    assert_eq!(whole.matches("set_public(").count(), 1, "not in its tests");
+                    assert_eq!(code.matches("\"raw.githubusercontent.com\"").count(), 1);
+                    assert_eq!(code.matches("ngosang/trackerslist").count(), 1);
+                    for line in code.split("logln!(").skip(1) {
+                        let args = &line[..line.find(");").unwrap_or(line.len())];
+                        assert!(!args.contains("etag"), "{args}");
+                    }
+                    named += 1;
+                }
+                _ => {
+                    // this scan names them itself: the store's own tests are left out
+                    let whole = if file == "store" { &code } else { &whole };
+                    assert!(!whole.contains("set_public("), "{file}");
+                    assert!(!code.contains("raw.githubusercontent.com"), "{file}");
+                    assert!(!code.contains("trackerslist"), "{file}");
+                }
+            }
+        }
+        assert_eq!(named, 1);
+    }
+
     /// The tracker reload policy is `trackers::action` (its table test), and every site asks it:
     /// none writes out a rule of its own. The stream path no longer reads the paused flag itself
     /// (`At::BeforeStart` covers the states it did).

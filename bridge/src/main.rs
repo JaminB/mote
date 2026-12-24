@@ -26,6 +26,7 @@ mod streams;
 mod stuck;
 mod tickets;
 mod trackers;
+mod tracklist;
 mod update;
 mod viewers;
 
@@ -150,6 +151,9 @@ pub struct App {
     /// Reads through librqbit open at once: players and renderers, and peeks apart (`streams.rs`).
     pub stream_slots: Arc<tokio::sync::Semaphore>,
     pub peek_slots: Arc<tokio::sync::Semaphore>,
+    /// The maintained public tracker list (`<data>/trackers.json`, 0.8.0); `None` without a
+    /// persistent data directory, or when an unusable file could not be moved aside.
+    pub tracklist: Option<tracklist::List>,
 }
 
 fn arg(name: &str) -> Option<String> {
@@ -603,10 +607,16 @@ async fn run(
         downloads: Mutex::new(Arc::from(downloads::EMPTY)),
         stream_slots: Arc::new(tokio::sync::Semaphore::new(streams::STREAM_SLOTS)),
         peek_slots: Arc::new(tokio::sync::Semaphore::new(streams::PEEK_SLOTS)),
+        tracklist: persistent
+            .then(|| tracklist::open(&dirs.data, s.tracker_list, api::now()))
+            .flatten(),
     });
     if persistent {
+        // the list the file holds, before the start-up check of every tracker (which asks it first)
+        tracklist::apply(&app);
         let checked = store::reconcile(&app).await;
         tokio::spawn(store::tracker_upkeep(app.clone(), checked));
+        tokio::spawn(tracklist::run(app.clone()));
     }
 
     let link = format!("{site}/#b={port}.{token}");

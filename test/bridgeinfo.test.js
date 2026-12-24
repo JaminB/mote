@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { noSettings, fmtDec, overLan, fmtUptime, summary, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, pillTitle, installLine, updateModel, updateConfirm, quitPlan, LIMITS, GB, stillQuit } from '../js/bridgeinfo.js'
+import { noSettings, fmtDec, overLan, fmtUptime, summary, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, pillTitle, installLine, updateModel, updateConfirm, quitPlan, LIMITS, GB, stillQuit, trackerListNote } from '../js/bridgeinfo.js'
 
 const info = (o = {}) => ({
   version: '0.5.0', os: 'windows', arch: 'x86_64', uptime: 8040, port: 50123,
@@ -120,6 +120,35 @@ describe('settingsModel', () => {
     expect(settingsModel(info()).some(g => g.id === 'startup')).toBe(false)
     const up = settingsModel(info()).flatMap(g => g.fields).find(f => f.key === 'upload')
     expect(up.help).toMatch(/^While a torrent is fetching, never after it is done\./)
+  })
+  it('the public tracker list (0.8.0): a switch after dht, applied at once, saying what it costs and how it stands', () => {
+    const s = { ...info().settings, trackerList: true }
+    const tl = { on: true, entries: 20, used: 8, age: 3 * 3600 + 120 }
+    const field = o => settingsModel(info({ settings: s, ...o })).flatMap(g => g.fields).find(f => f.key === 'trackerList')
+    const net = settingsModel(info({ settings: s })).find(g => g.id === 'network').fields.map(f => f.key)
+    expect(net.slice(0, 2)).toEqual(['dht', 'trackerList'])
+    const f = field({ trackerList: tl })
+    expect([f.label, f.kind, f.input, f.restart, f.locked]).toEqual(['public tracker list', 'toggle', true, false, false])
+    expect(f.help).toMatch(/^Once a day the bridge fetches a list of public trackers from raw\.githubusercontent\.com \(GitHub\), which sees this computer’s address/)
+    expect(f.help).toMatch(/Never for private torrents\./)
+    expect(f.note).toBe('updated 3 h ago · 8 trackers in use')
+    expect(field({ trackerList: { ...tl, on: false } }).note).toBe('off')
+    expect(field({}).note).toBe('')
+    expect(parseField('trackerList', false)).toEqual({ value: false })
+    expect(parseField('trackerList', 'off')).toEqual({ error: 'on or off' })
+    // a bridge before 0.8.0 has no such setting: not drawn
+    expect(settingsModel(info()).flatMap(g => g.fields).some(f => f.key === 'trackerList')).toBe(false)
+  })
+  it('trackerListNote: in words from numbers only', () => {
+    const n = o => trackerListNote({ trackerList: { on: true, entries: 20, used: 1, age: 120, ...o } })
+    expect(n()).toBe('updated 2 min ago · 1 tracker in use')
+    expect(n({ age: 30 })).toBe('updated just now · 1 tracker in use')
+    expect(n({ age: 90000, used: 8 })).toBe('updated 1 d ago · 8 trackers in use')
+    expect(n({ age: 600, used: 0 })).toBe('updated 10 min ago · in use after 20 h on the list')
+    expect(n({ age: 600, used: 'x' })).toBe('updated 10 min ago · in use after 20 h on the list')
+    for (const age of [null, undefined, -1, 1.5, '60']) expect(n({ age })).toBe('not fetched yet')
+    expect(n({ on: false })).toBe('off')
+    for (const i of [{}, null, { trackerList: null }, { trackerList: 'on' }]) expect(trackerListNote(i)).toBe('')
   })
   it('none without settings (--no-cache, or an older bridge)', () => {
     expect(settingsModel(info({ settings: null }))).toBe(null)

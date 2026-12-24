@@ -80,6 +80,14 @@ fn queue_asks(store: &Store, ask: Vec<String>) -> bool {
     true
 }
 
+/// A changed public list (`tracklist::apply`): its new names are checked by `tracker_upkeep`, as a
+/// load's asks are; nothing is given to librqbit before a check found it usable.
+pub fn ask_later(app: &App, names: Vec<String>) {
+    if queue_asks(&app.store, names) {
+        app.store.upkeep.notify_one();
+    }
+}
+
 /// Check those of `list` this run has not checked yet (or not lately), within the deadline: at
 /// most `MAX_NAMES` in one round, in lists of 32, none dropped. What one round could not take goes
 /// back to `tracker_upkeep`, ahead of what was asked meanwhile, which asks it next. Whether
@@ -694,6 +702,48 @@ mod tests {
         let held = vec![mine.clone(), hop.clone(), fb.clone()];
         assert_eq!(own_trackers(held.clone(), true), held);
         assert_eq!(own_trackers(held, false), vec![mine]);
+    }
+
+    /// 0.8.0: a fetched tracker a handle holds (`tracklist.rs`) is never stored as the torrent's
+    /// own, so it never reaches a magnet or a shared list; a private torrent's handle holds only
+    /// its own, so every one is kept.
+    #[test]
+    fn a_fetched_tracker_is_never_stored_with_a_torrent() {
+        let list: Vec<String> = (0..3)
+            .map(|i| format!("udp://f{i}.example.org:6969/announce"))
+            .collect();
+        let mine = "udp://tracker.example.org:1337/announce".to_string();
+        let held = vec![mine.clone(), list[0].clone(), list[2].clone()];
+        let p = crate::trackers::Public::with_fetched(&list, &list);
+        crate::trackers::with_public(p, || {
+            assert_eq!(
+                own_trackers(held.clone(), false),
+                std::slice::from_ref(&mine)
+            );
+            assert_eq!(own_trackers(held.clone(), true), held);
+            let mut e = crate::cache::leak::entry();
+            e.trackers = own_trackers(held.clone(), false);
+            for m in [
+                e.public_magnet("08ada5a7a6183aae1e09d831df6748d566095a10"),
+                e.original_magnet("08ada5a7a6183aae1e09d831df6748d566095a10"),
+            ] {
+                assert!(
+                    !m.contains("f0.example") && !m.contains("f2.example"),
+                    "{m}"
+                );
+            }
+            assert!(!added_json("08ada5a7a6183aae1e09d831df6748d566095a10", &e)
+                .to_string()
+                .contains("f0.example"));
+        });
+        // the setting off: the list is the built-in one, every URL the file held still known
+        let off = crate::trackers::Public::with_fetched(&[], &list);
+        crate::trackers::with_public(off, || {
+            assert_eq!(
+                own_trackers(held.clone(), false),
+                std::slice::from_ref(&mine)
+            );
+        });
     }
 
     /// Review of #69: every load of a torrent that is not private queues the public names it

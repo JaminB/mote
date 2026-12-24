@@ -158,8 +158,8 @@ the stored ones, without duplicates, up to the 32.
 
 **Public trackers** (0.7.3 as the fallback; the union from 0.8.0). A torrent that is not private
 is announced to its own usable trackers and, beside them, to the first 12 usable trackers of a
-fixed public list (`trackers::PUBLIC_PER_TORRENT`, in the list's order, one that is another spelling
-of its own left out): at most 32 of its own and 12 public. Up to 0.7.5 the public list was given
+public list (`trackers::PUBLIC_PER_TORRENT`, in the list's order, one that is another spelling
+of its own left out, at most 8 of them from the maintained list below, `trackers::FETCHED_PER_TORRENT`): at most 32 of its own and 12 public. Up to 0.7.5 the public list was given
 only to a torrent with no usable tracker of its own (none stored, as for a plugin's hash-and-name
 magnet, or none usable in this run), and only then does it still hold public ones alone. The list
 (`trackers::public_list`) is the UDP entries of the page's `KNOWN_TRACKERS` in its order, less four
@@ -174,13 +174,53 @@ tracker lists as published on 2026-12-24; whether each answers is not known in a
 checked like any other tracker, so one whose name does not resolve or answers a private address is
 left out, and one that never answers costs librqbit an announce retried in the background.
 
+**The maintained list** (0.8.0, `tracklist.rs`, the setting `trackerList`, on by default). After the
+built-in entries the public list holds those of a list fetched once a day from one fixed address,
+`https://raw.githubusercontent.com/ngosang/trackerslist/master/trackers_best.txt`, on that host only
+(https; every redirect checked against it before anything is resolved; addresses resolved once, checked
+public and the connection pinned to them, as for `/fetch`; no cookies, credentials or proxy; 64 KiB;
+30 s in all and 15 s without a byte; `If-None-Match` with the last good list's ETag, and a `304`
+keeps the list). This is the one request the bridge makes that nobody asked for: it tells GitHub's
+raw host this machine's address (a VPN's, if one is up), the time and the User-Agent
+`Mozilla/5.0 (compatible; mote-bridge)`, and nothing else (no identifier, nothing about the library).
+Never in a temporary run (`--no-cache`), never while the setting is off. When: not sooner than a
+minute (plus up to a minute) after start, then a day (plus up to an hour, drawn once per run) after
+the last `200` or `304`, which the file keeps, so restarts add no request; after a failure 15 minutes,
+then 1 hour, 4 hours, then a day after the last try; a failure keeps the last good list.
+
+Of the file, at most 20 entries are kept, in its order (`tracklist::parse_list`): a line of at
+most 256 printable ASCII bytes, `udp://` only (an http, https or websocket entry is skipped:
+librqbit's HTTP tracker client follows redirects unchecked, so a list from elsewhere must not
+point announces anywhere), a name and never an address literal, an explicit port the fetch allows
+(not 53, 123, 25 and the rest of `netguard`'s refused ports, for udp too), the shareable form
+(below), one entry per host. At most 400 lines are read; a file over 64 KiB, not UTF-8 or with
+no entry is refused whole. An entry is used only once it has been on the list for 20 hours (one
+that leaves and comes back starts again), so a change reverted within a day reaches no bridge.
+The list is then the built-in entries, then the fetched ones in use that are not among them, 32 at
+most; a torrent's 12 public places go to the first usable ones in that order, at most 8 of them
+fetched, so while the built-in entries answer the fetched ones only fill the places of those that
+do not. Each is checked like any other tracker before librqbit gets it, is never given to a private
+torrent, never replaces a tracker of the torrent's own, and is never stored with a torrent, put in
+a magnet or shared. A new list reloads no torrent that already holds public trackers (it holds some
+of the list, as above). Turned off (`PUT /settings`), the fetched entries leave the list at once
+(a torrent already loaded keeps announcing to them until it is next loaded) and nothing is
+fetched; `trackers.json` stays, so every URL it ever held is still known as public. The log says
+`Trackers: public list updated (N entries; new: <hosts>; …)` and
+`Trackers: public list not fetched (<why>); trying again in N min` (host names only, never the
+ETag); a `304` says nothing. Supply chain: whoever controls that repository or GitHub's raw host
+can, a day after a change, have the public torrents this bridge loads announced to at most 8 hosts
+of their choosing, which then learn this address, the info-hash and progress, and can answer with
+any peer addresses (librqbit connects to them, LAN ones included, as for any tracker). The owner
+can turn it off at once.
+
 Never for a private torrent (`private=1` in its info dict, BEP 27: librqbit keeps it off the DHT,
 and the public list would give its info-hash and this machine's address to public trackers), by
 any path: a load, a reload, an add, resume all. For a magnet still fetching its metadata only when
 it carries no trackers at all (one with trackers of its own, even all refused, may be private).
-Public trackers are never stored, never in `magnet`, `original` or `announce`, and never in a
+Public trackers are never stored with a torrent, never in `magnet`, `original` or `announce`, and never in a
 shared list: a torrent whose index is rebuilt from what librqbit holds stores none of them (every
-URL ever on the list, the skipped ones and `PUBLIC_MORE` included), unless it is private: a
+URL ever on the list, the skipped ones, `PUBLIC_MORE` and every URL the maintained list held that
+`trackers.json` remembers, 500 at most, included), unless it is private: a
 private torrent is never given one, so every tracker its handle holds is its own.
 
 A request that waits for a load (a stream, a mode change, a resume, resume all, an add) waits for
@@ -207,7 +247,9 @@ torrent gets public trackers only when a request waits for them (above).
 Going back to a 0.7.x bridge after 0.8.0: librqbit restores each torrent with the trackers it
 held, public ones included, and the older bridge has no reason to reload it, so it keeps announcing
 to them until it is next loaded again. If that bridge also rebuilds its index from such a torrent, it
-does not know the six new entries as public and stores them as the torrent's own.
+does not know the six new entries, nor the maintained list's, as public and stores them as the torrent's own.
+It also sets aside a `settings.json` that holds `trackerList` (a field it does not know) and
+starts with the default settings.
 
 `GET /state` says `"fallback": true` when the loaded torrent holds only public-list trackers that
 are not its own (this run's list or an earlier one's, the skipped names included: librqbit restores
@@ -1124,15 +1166,17 @@ Added in 0.5. Older bridges answer `404` here; the page then says so and offers 
   "torrents": { "known": 30, "loaded": 4, "live": 2 },
   "renderers": 0, "tickets": 0,
   "settings": { "cacheLimit": null, "downLimit": null, "upLimit": null, "fetch": true, "discover": true,
-                "lan": false, "dht": true, "localDiscovery": true, "upload": true, "peerLimit": null },
+                "lan": false, "dht": true, "localDiscovery": true, "upload": true, "peerLimit": null,
+                "autostart": true, "trackerList": true },
   "running": { "…": "the same fields, as in effect now", "peerLimitInEffect": 250 },
   "locked": [], "pending": [],
-  "live": ["cacheLimit", "downLimit", "upLimit", "fetch", "discover", "autostart"],
+  "live": ["cacheLimit", "downLimit", "upLimit", "fetch", "discover", "autostart", "trackerList"],
   "atStart": ["lan", "dht", "localDiscovery", "upload", "peerLimit"],
   "install": { "state": "installed", "path": "C:\\Users\\a\\AppData\\Local\\Programs\\mote\\mote-bridge.exe",
                "autostart": { "supported": true, "on": true } },
   "update": { "can": true, "why": null, "phase": "idle", "found": null, "result": null, "error": null,
-              "received": 0, "total": 0 }
+              "received": 0, "total": 0 },
+  "trackerList": { "on": true, "entries": 20, "used": 8, "age": 3600 }
 }
 ```
 
@@ -1150,6 +1194,11 @@ Added in 0.5. Older bridges answer `404` here; the page then says so and offers 
   given, the `peerLimit` in effect held to the open-file budget (below); not a setting, never in `settings`. `locked`: fields a start flag decides (`--lan` → `lan`,
   `--cache-limit` → `cacheLimit`); the page shows them but cannot change them. `autostart` is locked
   unless this is the installed copy.
+- `trackerList` (0.8.0): the maintained tracker list in numbers only: `on` (the setting in effect),
+  `entries` (on the list as last fetched), `used` (in the public list now: 20 hours on the list, 32
+  in all with the built-in ones), `age` (seconds since a list last arrived; `null`: never). `null`
+  without a persistent data directory, or when an unusable `trackers.json` could not be moved aside
+  (then nothing is fetched in that run).
 - `install` (0.6): `state` is `installed` (running from the install path), `portable` (another copy:
   started with flags, `--no-install`, or the install failed), `dev` (a debug build) or `unsupported`
   (Android). `path`: the program's path, for display only. `autostart.supported`: this copy can start
@@ -1178,6 +1227,7 @@ Answers with `GET /bridge`'s body. `409` without a persistent data directory.
 | `lan` | bool | at start | as `--lan`; refused while `--lan` is given |
 | `dht`, `localDiscovery`, `upload` | bool | at start | librqbit's DHT, local service discovery, uploading |
 | `peerLimit` | 5 to 500, or `null` (250; before 0.8.0 librqbit's 128) | at start | peers per torrent, connecting or connected. On macOS, Linux and Android it is also held to what the open-file limit allows: that limit less 128 and less one per file of every torrent in the library (librqbit holds each open, paused torrents too), shared by 4 torrents, at least 32; the setting too, and `null` then gives at most 128. A limit of 2^31 or more counts as none. `running.peerLimitInEffect` and the start's `Files:` log line say what it came to |
+| `trackerList` | bool (default `true`, 0.8.0) | now | the maintained public tracker list (see "The maintained list"): off drops its entries from the public list at once and fetches nothing; on uses the stored list again and fetches when due. It names nothing: the address is fixed |
 | `autostart` | bool (default `true`) | now | start at login; refused (`autostart needs the installed bridge`) unless this is the installed copy. The bridge changes the start-at-login entry first; if that fails, `500` and nothing is saved; if saving fails, the entry is put back |
 
 The bridge writes its own serialisation of the checked values to `<data>/settings.json`
@@ -1626,6 +1676,10 @@ one (a restart from the page starts the program it ran from, which may be anothe
 <data>/remotes.json            other bridges: addresses, port, key, name (written to remotes.json.tmp then renamed)
 <data>/nearby.json             this install's id, where it is visible, allowed and blocked bridges, and those that
                                allowed this one, with the pairs' secrets (owner-only like pairing.json)
+<data>/trackers.json           the maintained tracker list (0.8.0): {"v":1,"etag","fetched","checked","tried","fails",
+                               "list":[{"u","since"}],"ever":[…]}, the bridge's own serialisation (written to
+                               trackers.json.tmp then renamed); read strictly, every entry checked again; one that
+                               is not the bridge's own is renamed trackers.json.unusable-<time>. None in a temporary run
 <data>/pairing.json            the pairing: {"v":1,"port":N,"token":"…"}, owner-only (written to pairing.json.tmp then renamed)
 <data>/dht.json                librqbit's DHT routing table, peer store and DHT port (0.7.3; every 60 s, written to
                                dht.json.tmp.<pid> then renamed); none in a temporary run. One that is not JSON is
@@ -1712,6 +1766,9 @@ reserved Windows names, trailing dots/spaces, length). An existing file is never
   bridge does not sit seeding. Viewing leases are memory only: a restart forgets them and the page
   sends its lease again within 20 s.
 - The pairing (`pairing.json`): the same token, and the same port when it is free.
+- The maintained tracker list (`trackers.json`): its entries and since when each is listed, the ETag
+  and when it was last fetched, so a restart neither fetches before a day has passed nor starts
+  the 20 hours again.
 - Pauses ("fetching now"): a paused `warm`/`keep` file stays paused (it plays when watched); a paused
   stream and stop all are forgotten.
 - Sharing: on/off, its port and the links (`share.json`); when it says `on` (or with `--share`),

@@ -252,7 +252,46 @@ pub async fn get_capped(
     scope: Scope,
     sink: &mut (dyn FnMut(u64, u64) + Send),
 ) -> Result<Vec<u8>, String> {
-    match tokio::time::timeout(total, get_capped_inner(url, hosts, max, stall, scope, sink)).await {
+    match tokio::time::timeout(
+        total,
+        get_capped_inner(url, hosts, max, stall, scope, None, sink),
+    )
+    .await
+    {
+        Ok(Ok(Got::Fresh { body, .. })) => Ok(body),
+        Ok(Ok(Got::Same)) => Err("the host answered 304".into()),
+        Ok(Err(e)) => Err(e),
+        Err(_) => Err("the download took too long".into()),
+    }
+}
+
+/// What a conditional download (`get_capped_if`) brought.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Got {
+    /// `304 Not Modified`: what the caller holds under that ETag is still current.
+    Same,
+    /// A `200`, with its `ETag` header as sent (unchecked: the caller checks it).
+    Fresh { body: Vec<u8>, etag: Option<String> },
+}
+
+/// `get_capped` with `If-None-Match: <etag>` when one is given (the tracker list, `tracklist.rs`):
+/// a `304` answer to it is `Got::Same`, a `200` the body and its `ETag`. Every other rule as
+/// `get_capped`.
+pub async fn get_capped_if(
+    url: &str,
+    hosts: &[&str],
+    max: u64,
+    total: std::time::Duration,
+    stall: std::time::Duration,
+    scope: Scope,
+    etag: Option<&str>,
+) -> Result<Got, String> {
+    match tokio::time::timeout(
+        total,
+        get_capped_inner(url, hosts, max, stall, scope, etag, &mut |_, _| {}),
+    )
+    .await
+    {
         Ok(r) => r,
         Err(_) => Err("the download took too long".into()),
     }
@@ -264,10 +303,12 @@ async fn get_capped_inner(
     max: u64,
     stall: std::time::Duration,
     scope: Scope,
+    etag: Option<&str>,
     sink: &mut (dyn FnMut(u64, u64) + Send),
-) -> Result<Vec<u8>, String> {
+) -> Result<Got, String> {
     let hosts: Vec<String> = hosts.iter().map(|h| h.to_string()).collect();
     let mut url = Url::parse(url).map_err(|_| "bad URL".to_string())?;
+    let if_none = etag.and_then(|e| HeaderValue::from_str(e).ok());
     let mut hops = 0;
     loop {
         #[cfg(test)]
@@ -278,24 +319,23 @@ async fn get_capped_inner(
             return Err("not an https address".into());
         }
         if !host_matches(&url, &hosts) {
-            return Err("an address outside the release hosts".into());
+            return Err("an address outside the allowed hosts".into());
         }
         let (name, addrs) = destination(&url, &scope)
             .await
-            .map_err(|_| "could not reach the release host".to_string())?;
+            .map_err(|_| "could not reach the host".to_string())?;
         let c = client(name.as_deref(), &addrs).map_err(|_| "no HTTP client".to_string())?;
-        let mut res = tokio::time::timeout(
-            stall,
-            c.get(url.clone())
-                .header(
-                    reqwest::header::USER_AGENT,
-                    crate::netguard::DEFAULT_USER_AGENT,
-                )
-                .send(),
-        )
-        .await
-        .map_err(|_| "no answer in time".to_string())?
-        .map_err(|_| "could not reach the release host".to_string())?;
+        let mut rb = c.get(url.clone()).header(
+            reqwest::header::USER_AGENT,
+            crate::netguard::DEFAULT_USER_AGENT,
+        );
+        if let Some(v) = &if_none {
+            rb = rb.header(reqwest::header::IF_NONE_MATCH, v.clone());
+        }
+        let mut res = tokio::time::timeout(stall, rb.send())
+            .await
+            .map_err(|_| "no answer in time".to_string())?
+            .map_err(|_| "could not reach the host".to_string())?;
         let status = res.status().as_u16();
         let loc = res.headers().get(LOCATION).and_then(|v| v.to_str().ok());
         if let Some(h) = redirect(status, loc, &url, Method::Get, false) {
@@ -306,9 +346,17 @@ async fn get_capped_inner(
             url = h.url;
             continue;
         }
-        if status != 200 {
-            return Err(format!("the release host answered {status}"));
+        if status == 304 && if_none.is_some() {
+            return Ok(Got::Same);
         }
+        if status != 200 {
+            return Err(format!("the host answered {status}"));
+        }
+        let tag = res
+            .headers()
+            .get(reqwest::header::ETAG)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
         let announced = res.content_length().unwrap_or(0);
         if announced > max {
             return Err("larger than allowed".into());
@@ -326,7 +374,10 @@ async fn get_capped_inner(
             out.extend_from_slice(&chunk);
             sink(out.len() as u64, announced);
         }
-        return Ok(out);
+        return Ok(Got::Fresh {
+            body: out,
+            etag: tag,
+        });
     }
 }
 
@@ -772,6 +823,82 @@ mod tests {
         .await
         .unwrap_err();
         assert!(e.contains("https"));
+    }
+
+    fn conditional(head: &str, _: u16) -> Vec<u8> {
+        let path = head.split(' ').nth(1).unwrap_or("");
+        let asked = head
+            .to_ascii_lowercase()
+            .contains("if-none-match: \"v1\"\r\n");
+        match path {
+            "/list" if asked => resp("304 Not Modified", "ETag: \"v1\"\r\n", b""),
+            "/list" => resp("200 OK", "ETag: \"v1\"\r\n", b"one"),
+            "/bare" => resp("200 OK", "", b"two"),
+            "/always-304" => resp("304 Not Modified", "", b""),
+            _ => resp("404 Not Found", "", b""),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_conditional_get_sends_the_etag_and_takes_304_as_the_same() {
+        let p = server(conditional).await;
+        let get = |path: &str, etag: Option<&'static str>| {
+            let url = format!("http://localhost:{p}{path}");
+            async move {
+                get_capped_if(
+                    &url,
+                    &["localhost"],
+                    100,
+                    std::time::Duration::from_secs(5),
+                    std::time::Duration::from_secs(5),
+                    Scope::TestLoopback,
+                    etag,
+                )
+                .await
+            }
+        };
+        assert_eq!(
+            get("/list", None).await.unwrap(),
+            Got::Fresh {
+                body: b"one".to_vec(),
+                etag: Some("\"v1\"".into())
+            }
+        );
+        assert_eq!(get("/list", Some("\"v1\"")).await.unwrap(), Got::Same);
+        assert_eq!(
+            get("/list", Some("\"v0\"")).await.unwrap(),
+            Got::Fresh {
+                body: b"one".to_vec(),
+                etag: Some("\"v1\"".into())
+            },
+            "another tag: the whole list"
+        );
+        assert_eq!(
+            get("/bare", Some("\"v1\"")).await.unwrap(),
+            Got::Fresh {
+                body: b"two".to_vec(),
+                etag: None
+            }
+        );
+        // a 304 nobody asked for is no answer
+        assert!(get("/always-304", None).await.unwrap_err().contains("304"));
+        assert!(get("/gone", Some("\"v1\""))
+            .await
+            .unwrap_err()
+            .contains("404"));
+        // `get_capped` takes a 304 for an error too
+        let e = get_capped(
+            &format!("http://localhost:{p}/always-304"),
+            &["localhost"],
+            100,
+            std::time::Duration::from_secs(5),
+            std::time::Duration::from_secs(5),
+            Scope::TestLoopback,
+            &mut |_, _| {},
+        )
+        .await
+        .unwrap_err();
+        assert!(e.contains("304"), "{e}");
     }
 
     #[tokio::test]
