@@ -1417,9 +1417,17 @@ pub async fn housekeeping(app: Arc<App>) {
     let mut t = tokio::time::interval(std::time::Duration::from_secs(2));
     // A pass that took long (waiting on `ops`) is followed by one 2 s later, not by a burst.
     t.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut peers = crate::peers::PeersLog::default();
     loop {
         t.tick().await;
         tick(&app).await;
+        // Outside `ops`: counters only. Timed by the monotonic clock: a wall clock set back would
+        // hold a line owed in 15 s for as long.
+        let p = crate::peers::sample(&app.session);
+        let secs = app.clock.elapsed().as_secs();
+        if let Some(l) = crate::peers::peers_line(&mut peers, &p, secs) {
+            crate::log::line(crate::log::Level::Info, &l);
+        }
         if let Some(l) = &app.library {
             l.save();
         }

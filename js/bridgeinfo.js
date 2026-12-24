@@ -91,7 +91,7 @@ const FIELDS = {
   dht: { label: 'dht', kind: 'toggle', help: 'Finds peers without trackers. Most torrents need it.' },
   localDiscovery: { label: 'local peer discovery', kind: 'toggle', help: 'Announces your torrents on this network, so nearby peers can find them.' },
   upload: { label: 'send to peers', kind: 'toggle', help: 'While a torrent is fetching, never after it is done. Off: fetch only; some peers then send slower.' },
-  peerLimit: { label: 'peers per torrent', kind: 'count', unit: '', empty: 'default', help: '' },
+  peerLimit: { label: 'peers per torrent', kind: 'count', unit: '', empty: 'default (250)', help: 'More finds sources faster; each peer is one connection.' },
   lan: { label: 'lan mode', kind: 'toggle', help: 'Lets phones and other devices on this network use the bridge with its link. Anyone on the network who has the link can drive it.' },
   fetch: { label: 'plugin requests', kind: 'toggle', help: 'Plugins may reach the sites they declared through the bridge (needed for most search plugins).' },
   discover: { label: 'find devices', kind: 'toggle', help: 'Finds other bridges on this network. Plugins may look for TVs and speakers on it.' },
@@ -118,6 +118,7 @@ export function settingsModel (info) {
       return {
         key,
         ...f,
+        ...(key === 'peerLimit' ? { empty: peersEmpty(info) } : {}),
         value,
         input: toInput(f.kind, value),
         running: info.running?.[key],
@@ -186,6 +187,14 @@ export function restartPlan (info, { remote = false } = {}) {
     effect: cutOff ? 'The bridge keeps running on its own computer.' : 'Playback pauses for a few seconds. This page stays paired.',
     cutOff
   }
+}
+
+// An empty peer limit: what the bridge says it runs with (0.8.0: 250 held to its open files),
+// else 250 from 0.8.0, else plain default (an older bridge leaves it to librqbit's 128).
+function peersEmpty (info) {
+  const n = info.running?.peerLimitInEffect
+  if (Number.isInteger(n) && n > 0) return `default (${n})`
+  return newerRelease(info.version, 'bridge-v0.8.0') ? 'default' : 'default (250)'
 }
 
 /** A release tag of the bridge ('bridge-v0.5.0') newer than this version ('0.4.0')? */

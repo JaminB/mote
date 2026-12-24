@@ -1,0 +1,359 @@
+//! The `Peers:` log line: how many peers the running torrents find and reach, so a slow start can be
+//! read from `bridge.log`. One aggregate line, never a torrent's hash, name or path, nor a peer's
+//! address. `peers_line` decides when (pure); `sample` reads librqbit's counters (atomic loads).
+
+use crate::store::{run_of, Run};
+use librqbit::Session;
+
+/// The first line this long after a torrent starts running (time to first peer).
+pub const FIRST_AFTER: u64 = 15;
+/// Then one line this often while torrents run.
+pub const EVERY: u64 = 300;
+/// A torrent starting soon after a line waits at least this long for its own.
+pub const MIN_GAP: u64 = 60;
+
+/// One reading: gauges summed over the running torrents, connects counted by the session since it
+/// started (TCP: the bridge has no proxy and no listener, so no uTP).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PeersSample {
+    pub running: u64,
+    pub live: u64,
+    pub connecting: u64,
+    pub queued: u64,
+    pub dead: u64,
+    pub seen: u64,
+    pub v4_tried: u64,
+    pub v4_made: u64,
+    pub v6_tried: u64,
+    pub v6_made: u64,
+}
+
+impl PeersSample {
+    pub fn tried(&self) -> u64 {
+        self.v4_tried.saturating_add(self.v6_tried)
+    }
+
+    pub fn made(&self) -> u64 {
+        self.v4_made.saturating_add(self.v6_made)
+    }
+}
+
+/// What the last lines were, for the next decision.
+#[derive(Debug, Default)]
+pub struct PeersLog {
+    /// Torrents running at the last reading.
+    running: u64,
+    /// When a line is owed because a torrent started running.
+    first: Option<u64>,
+    /// When the last line was written.
+    last: Option<u64>,
+    /// Connects tried at the last line.
+    tried: u64,
+}
+
+/// The line to write now, if any. None while nothing runs, and none unless connects were tried
+/// since the last line (a count lower than before, after librqbit's session started again, counts
+/// as moved). The first `FIRST_AFTER` seconds after a torrent starts running (not sooner than
+/// `MIN_GAP` after the last line), then every `EVERY` seconds. A torrent that starts while another
+/// stops in the same 2 s is not seen as a start.
+pub fn peers_line(log: &mut PeersLog, s: &PeersSample, now: u64) -> Option<String> {
+    if s.running == 0 {
+        log.running = 0;
+        log.first = None;
+        return None;
+    }
+    if s.running > log.running {
+        log.first.get_or_insert(now.saturating_add(FIRST_AFTER));
+    }
+    log.running = s.running;
+    let after = |l: Option<u64>, d: u64| l.is_none_or(|l| now >= l.saturating_add(d));
+    let due = match log.first {
+        Some(f) => now >= f && after(log.last, MIN_GAP),
+        None => after(log.last, EVERY),
+    };
+    if !due || s.tried() == log.tried {
+        return None;
+    }
+    log.first = None;
+    log.last = Some(now);
+    log.tried = s.tried();
+    Some(format!(
+        "Peers: {} running; {} connected, {} connecting, {} waiting, {} failed, {} known; connects {} tried, {} made (IPv4 {} of {}, IPv6 {} of {})",
+        s.running,
+        s.live,
+        s.connecting,
+        s.queued,
+        s.dead,
+        s.seen,
+        s.tried(),
+        s.made(),
+        s.v4_made,
+        s.v4_tried,
+        s.v6_made,
+        s.v6_tried,
+    ))
+}
+
+/// One torrent's peer gauges, as librqbit counts them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PeerCounts {
+    pub live: u32,
+    pub connecting: u32,
+    pub queued: u32,
+    pub dead: u32,
+    pub seen: u32,
+}
+
+/// TCP connects (tried, made) by address family, since librqbit's session started.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Connects {
+    pub v4: (u64, u64),
+    pub v6: (u64, u64),
+}
+
+/// The reading from each loaded torrent's state and gauges (`None`: not live in librqbit) and the
+/// session's connects. Only running torrents count: a paused one holds no peers.
+pub fn tally(
+    torrents: impl IntoIterator<Item = (Run, Option<PeerCounts>)>,
+    c: Connects,
+) -> PeersSample {
+    let mut p = PeersSample::default();
+    for (run, counts) in torrents {
+        let (Run::Live, Some(s)) = (run, counts) else {
+            continue;
+        };
+        p.running += 1;
+        p.live += u64::from(s.live);
+        p.connecting += u64::from(s.connecting);
+        p.queued += u64::from(s.queued);
+        p.dead += u64::from(s.dead);
+        p.seen += u64::from(s.seen);
+    }
+    (p.v4_tried, p.v4_made) = c.v4;
+    (p.v6_tried, p.v6_made) = c.v6;
+    p
+}
+
+/// Read the counters (`tally`). Atomic loads and librqbit's short locks; nothing waits.
+pub fn sample(session: &Session) -> PeersSample {
+    let torrents: Vec<(Run, Option<PeerCounts>)> = session.with_torrents(|it| {
+        it.map(|(_, h)| {
+            let counts = h.live().map(|l| {
+                let s = l.stats_snapshot().peer_stats;
+                PeerCounts {
+                    live: s.live,
+                    connecting: s.connecting,
+                    queued: s.queued,
+                    dead: s.dead,
+                    seen: s.seen,
+                }
+            });
+            (run_of(h), counts)
+        })
+        .collect()
+    });
+    let tcp = session.stats_snapshot().connections.tcp;
+    tally(
+        torrents,
+        Connects {
+            v4: (tcp.v4.attempts, tcp.v4.successes),
+            v6: (tcp.v6.attempts, tcp.v6.successes),
+        },
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn running(n: u64, tried: u64) -> PeersSample {
+        PeersSample {
+            running: n,
+            live: 41,
+            connecting: 118,
+            queued: 902,
+            dead: 377,
+            seen: 1438,
+            v4_tried: tried,
+            v4_made: tried / 10,
+            v6_tried: 0,
+            v6_made: 0,
+        }
+    }
+
+    #[test]
+    fn only_running_torrents_count_and_each_family_keeps_its_own_connects() {
+        let c = |n: u32| PeerCounts {
+            live: n,
+            connecting: 10 * n,
+            queued: 100 * n,
+            dead: 1000 * n,
+            seen: 10_000 * n,
+        };
+        let p = tally(
+            [
+                (Run::Live, Some(c(1))),
+                (Run::Paused, Some(c(2))),
+                (Run::Checking { will_run: true }, None),
+                (Run::Errored, Some(c(3))),
+                (Run::Live, None),
+                (Run::Live, Some(c(4))),
+            ],
+            Connects {
+                v4: (1900, 190),
+                v6: (310, 11),
+            },
+        );
+        assert_eq!(
+            p,
+            PeersSample {
+                running: 2,
+                live: 5,
+                connecting: 50,
+                queued: 500,
+                dead: 5000,
+                seen: 50_000,
+                v4_tried: 1900,
+                v4_made: 190,
+                v6_tried: 310,
+                v6_made: 11,
+            }
+        );
+        assert_eq!((p.tried(), p.made()), (2210, 201));
+        assert_eq!(tally([], Connects::default()), PeersSample::default());
+    }
+
+    #[test]
+    fn nothing_running_says_nothing() {
+        let mut l = PeersLog::default();
+        for t in [0, 15, 400, 10_000] {
+            assert_eq!(peers_line(&mut l, &running(0, t + 1), t), None);
+        }
+    }
+
+    #[test]
+    fn the_first_line_comes_15_s_after_a_start_then_every_5_minutes() {
+        let mut l = PeersLog::default();
+        // A torrent starts at 100.
+        assert_eq!(peers_line(&mut l, &running(1, 10), 100), None);
+        assert_eq!(peers_line(&mut l, &running(1, 20), 114), None);
+        assert!(peers_line(&mut l, &running(1, 30), 115).is_some());
+        // The next one 300 s after that line, not a second sooner.
+        assert_eq!(peers_line(&mut l, &running(1, 40), 116), None);
+        assert_eq!(peers_line(&mut l, &running(1, 50), 414), None);
+        assert!(peers_line(&mut l, &running(1, 60), 415).is_some());
+        assert_eq!(peers_line(&mut l, &running(1, 70), 714), None);
+        assert!(peers_line(&mut l, &running(1, 80), 715).is_some());
+    }
+
+    #[test]
+    fn no_new_connects_no_line() {
+        let mut l = PeersLog::default();
+        assert_eq!(peers_line(&mut l, &running(1, 0), 0), None);
+        // Due at 15, but nothing was tried yet: the line waits for the first attempt.
+        assert_eq!(peers_line(&mut l, &running(1, 0), 15), None);
+        assert_eq!(peers_line(&mut l, &running(1, 0), 40), None);
+        assert!(peers_line(&mut l, &running(1, 5), 42).is_some());
+        // Due again at 342, but the count stood still.
+        assert_eq!(peers_line(&mut l, &running(1, 5), 342), None);
+        assert_eq!(peers_line(&mut l, &running(1, 5), 900), None);
+        assert!(peers_line(&mut l, &running(1, 6), 902).is_some());
+    }
+
+    #[test]
+    fn counts_that_go_back_after_a_restarted_session_still_count_as_moved() {
+        let mut l = PeersLog::default();
+        peers_line(&mut l, &running(1, 0), 0);
+        assert!(peers_line(&mut l, &running(1, 5000), 15).is_some());
+        assert!(peers_line(&mut l, &running(1, 12), 315).is_some());
+        assert!(peers_line(&mut l, &running(1, 13), 615).is_some());
+    }
+
+    #[test]
+    fn another_start_gets_its_own_first_line_but_not_right_after_one() {
+        let mut l = PeersLog::default();
+        peers_line(&mut l, &running(1, 0), 0);
+        assert!(peers_line(&mut l, &running(1, 10), 15).is_some());
+        // A second torrent starts at 30: owed at 45, but the last line was at 15 (gap 60).
+        assert_eq!(peers_line(&mut l, &running(2, 20), 30), None);
+        assert_eq!(peers_line(&mut l, &running(2, 30), 45), None);
+        assert_eq!(peers_line(&mut l, &running(2, 40), 74), None);
+        assert!(peers_line(&mut l, &running(2, 50), 75).is_some());
+        // A start long after: its line 15 s later, not 300 s after the last.
+        assert_eq!(peers_line(&mut l, &running(3, 60), 200), None);
+        assert!(peers_line(&mut l, &running(3, 70), 215).is_some());
+        // A start while one is owed keeps the earlier time.
+        assert_eq!(peers_line(&mut l, &running(4, 80), 300), None);
+        assert_eq!(peers_line(&mut l, &running(5, 90), 310), None);
+        assert!(peers_line(&mut l, &running(5, 100), 315).is_some());
+        // Fewer running is no start.
+        assert_eq!(peers_line(&mut l, &running(2, 110), 320), None);
+        assert_eq!(peers_line(&mut l, &running(2, 120), 400), None);
+        assert!(peers_line(&mut l, &running(2, 130), 615).is_some());
+    }
+
+    #[test]
+    fn a_start_after_an_idle_spell_waits_15_s_again() {
+        let mut l = PeersLog::default();
+        peers_line(&mut l, &running(1, 0), 0);
+        assert!(peers_line(&mut l, &running(1, 10), 15).is_some());
+        assert_eq!(peers_line(&mut l, &running(0, 20), 100), None);
+        // Long enough after the last line for the 5-minute rule, but the start's own 15 s come first.
+        assert_eq!(peers_line(&mut l, &running(1, 30), 1000), None);
+        assert_eq!(peers_line(&mut l, &running(1, 40), 1014), None);
+        assert!(peers_line(&mut l, &running(1, 50), 1015).is_some());
+    }
+
+    #[test]
+    fn a_torrent_that_stops_before_its_line_owes_none_to_the_next() {
+        let mut l = PeersLog::default();
+        // Starts at 0 (a line owed at 15), stops at 5 having tried connects.
+        assert_eq!(peers_line(&mut l, &running(1, 10), 0), None);
+        assert_eq!(peers_line(&mut l, &running(0, 20), 5), None);
+        // Another starts at 100: its own 15 s, not the old torrent's time.
+        assert_eq!(peers_line(&mut l, &running(1, 30), 100), None);
+        assert_eq!(peers_line(&mut l, &running(1, 40), 114), None);
+        assert!(peers_line(&mut l, &running(1, 50), 115).is_some());
+    }
+
+    #[test]
+    fn the_line_is_an_aggregate_and_names_nothing() {
+        let mut l = PeersLog::default();
+        peers_line(&mut l, &running(2, 0), 0);
+        let s = PeersSample {
+            running: 2,
+            live: 41,
+            connecting: 118,
+            queued: 902,
+            dead: 377,
+            seen: 1438,
+            v4_tried: 1900,
+            v4_made: 190,
+            v6_tried: 310,
+            v6_made: 11,
+        };
+        let t = peers_line(&mut l, &s, 15).unwrap();
+        assert_eq!(
+            t,
+            "Peers: 2 running; 41 connected, 118 connecting, 902 waiting, 377 failed, 1438 known; connects 2210 tried, 201 made (IPv4 190 of 1900, IPv6 11 of 310)"
+        );
+        let b = t.as_bytes();
+        // No hex run that could be a hash, no dotted address, no port after a colon.
+        let mut hex = 0;
+        for (i, &c) in b.iter().enumerate() {
+            hex = if c.is_ascii_hexdigit() { hex + 1 } else { 0 };
+            assert!(hex < 8, "hex run in {t}");
+            if c == b'.' || c == b':' {
+                let next = b.get(i + 1).copied().unwrap_or(b' ');
+                let prev = if i > 0 { b[i - 1] } else { b' ' };
+                assert!(
+                    !next.is_ascii_digit() && !prev.is_ascii_digit(),
+                    "address-like {} in {t}",
+                    c as char
+                );
+            }
+        }
+        assert!(!t.contains('/') && !t.contains('['), "{t}");
+        assert_eq!(crate::log::redact(&t), t);
+    }
+}

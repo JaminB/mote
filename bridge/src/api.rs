@@ -1055,9 +1055,30 @@ async fn bridge_info(State(app): S) -> Response {
     Json(info_json(&app)).into_response()
 }
 
+/// `/bridge`'s `running`: the settings in effect, and the peers per torrent librqbit was given
+/// (the setting held to the open files; `peerLimit` itself stays what was set).
+fn running_json(running: &crate::settings::Settings, peers: usize) -> Value {
+    let mut r = running.to_json();
+    r["peerLimitInEffect"] = json!(peers);
+    r
+}
+
+/// `/bridge`'s `traffic`: from librqbit's session snapshot (as JSON) and the peer counters.
+fn traffic_json(snap: &Value, peers: &crate::peers::PeersSample) -> Value {
+    let mbps = |k: &str| (snap[k]["mbps"].as_f64().unwrap_or(0.0) * 1024.0 * 1024.0) as u64;
+    json!({
+        "down": mbps("download_speed"),
+        "up": mbps("upload_speed"),
+        "fetched": snap["counters"]["fetched_bytes"].as_u64().unwrap_or(0),
+        "uploaded": snap["counters"]["uploaded_bytes"].as_u64().unwrap_or(0),
+        "peers": snap["peers"]["live"].as_u64().unwrap_or(0),
+        "connecting": peers.connecting,
+        "connects": { "tried": peers.tried(), "made": peers.made() },
+    })
+}
+
 fn info_json(app: &App) -> Value {
     let snap = serde_json::to_value(app.session.stats_snapshot()).unwrap_or(Value::Null);
-    let mbps = |k: &str| (snap[k]["mbps"].as_f64().unwrap_or(0.0) * 1024.0 * 1024.0) as u64;
     let states: Vec<store::Run> = app
         .session
         .with_torrents(|it| it.map(|(_, h)| store::run_of(h)).collect());
@@ -1094,18 +1115,12 @@ fn info_json(app: &App) -> Value {
             "keep": app.store.persistent.then(|| app.store.dirs.keep.display().to_string()),
         },
         "cacheLimit": app.store.persistent.then(|| app.store.limit()),
-        "traffic": {
-            "down": mbps("download_speed"),
-            "up": mbps("upload_speed"),
-            "fetched": snap["counters"]["fetched_bytes"].as_u64().unwrap_or(0),
-            "uploaded": snap["counters"]["uploaded_bytes"].as_u64().unwrap_or(0),
-            "peers": snap["peers"]["live"].as_u64().unwrap_or(0),
-        },
+        "traffic": traffic_json(&snap, &crate::peers::sample(&app.session)),
         "torrents": { "known": known, "loaded": loaded, "live": live },
         "renderers": app.renderers.lock().unwrap().len(),
         "tickets": app.tickets.lock().unwrap().len(),
         "settings": saved.as_ref().map(|s| s.to_json()),
-        "running": running.to_json(),
+        "running": running_json(&running, app.peers),
         "locked": app.locks.names(),
         "pending": pending,
         "live": crate::settings::LIVE,
@@ -2801,6 +2816,60 @@ async fn remotes_relay_list(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn running_says_the_peer_limit_in_effect_beside_the_setting() {
+        let s = crate::settings::Settings {
+            peer_limit: Some(500),
+            ..Default::default()
+        };
+        let r = running_json(&s, 224);
+        assert_eq!(
+            (r["peerLimit"].clone(), r["peerLimitInEffect"].clone()),
+            (json!(500), json!(224))
+        );
+        let r = running_json(&Default::default(), 128);
+        assert_eq!(
+            (r["peerLimit"].clone(), r["peerLimitInEffect"].clone()),
+            (Value::Null, json!(128))
+        );
+        // Every setting is still there as it was.
+        let mut r = running_json(&s, 224);
+        r.as_object_mut().unwrap().remove("peerLimitInEffect");
+        assert_eq!(r, s.to_json());
+    }
+
+    #[test]
+    fn the_traffic_says_the_connects_from_the_peer_counters() {
+        let snap = json!({
+            "download_speed": { "mbps": 2.0 }, "upload_speed": { "mbps": 0.5 },
+            "counters": { "fetched_bytes": 3000, "uploaded_bytes": 40 },
+            "peers": { "live": 12 },
+        });
+        let p = crate::peers::PeersSample {
+            running: 2,
+            live: 12,
+            connecting: 40,
+            v4_tried: 1900,
+            v4_made: 190,
+            v6_tried: 310,
+            v6_made: 11,
+            ..Default::default()
+        };
+        assert_eq!(
+            traffic_json(&snap, &p),
+            json!({
+                "down": 2 * 1024 * 1024, "up": 512 * 1024, "fetched": 3000, "uploaded": 40, "peers": 12,
+                "connecting": 40, "connects": { "tried": 2210, "made": 201 },
+            })
+        );
+        // A snapshot librqbit could not give: zeros, never a missing key.
+        assert_eq!(
+            traffic_json(&Value::Null, &Default::default()),
+            json!({ "down": 0, "up": 0, "fetched": 0, "uploaded": 0, "peers": 0,
+                    "connecting": 0, "connects": { "tried": 0, "made": 0 } })
+        );
+    }
 
     #[test]
     fn a_removal_forgets_where_the_bridge_answered_only_once_saved() {

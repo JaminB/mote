@@ -53,7 +53,7 @@ pub struct Settings {
     pub local_discovery: bool,
     /// Send pieces to other peers while fetching.
     pub upload: bool,
-    /// Peers per torrent; `None`: librqbit's default.
+    /// Peers per torrent; `None`: `PEERS_DEFAULT` (250) in `main.rs`. Held to the open-file budget.
     pub peer_limit: Option<u64>,
     /// The installed bridge starts at login (install.rs `set_autostart`).
     pub autostart: bool,
