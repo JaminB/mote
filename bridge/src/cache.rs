@@ -220,6 +220,32 @@ pub fn file_ranges(
     out
 }
 
+/// Clears in `have` (as `file_ranges` reads it) every piece that overlaps the file's bytes
+/// `[file_offset, file_offset + file_len)`, the pieces it shares with its neighbours too: for a file
+/// moved out of the torrent's folder (kept). librqbit re-creates it empty, so any piece with a byte
+/// of it no longer hashes, and its sample check of a claimed piece in every file would otherwise
+/// fail and check every piece. A neighbour lacks its shared pieces (at most 2) until fetched again.
+pub fn clear_file_pieces(
+    have: &mut [u8],
+    piece_len: u64,
+    total_len: u64,
+    file_offset: u64,
+    file_len: u64,
+) {
+    if piece_len == 0 || file_len == 0 {
+        return;
+    }
+    let fend = (file_offset + file_len).min(total_len);
+    if file_offset >= fend {
+        return;
+    }
+    for p in file_offset / piece_len..=(fend - 1) / piece_len {
+        if let Some(b) = have.get_mut((p / 8) as usize) {
+            *b &= !(0x80u8 >> (p % 8));
+        }
+    }
+}
+
 /// What the cache knows about one file when deciding what to fetch.
 #[derive(Clone, Copy, Debug)]
 pub struct FileView {
@@ -513,6 +539,42 @@ mod tests {
         assert_eq!(file_ranges(&have, 4, 40, 30, 10), vec![(2, 6)]);
         // All present.
         assert_eq!(file_ranges(&[0xff, 0xff], 4, 40, 3, 30), vec![(0, 30)]);
+    }
+
+    #[test]
+    fn a_kept_files_pieces_are_cleared_with_the_ones_it_shares() {
+        // 4 pieces of 10 bytes, total 35 (the last piece 5), all verified.
+        let clear = |off, len| {
+            let mut have = [0b1111_0000u8];
+            clear_file_pieces(&mut have, 10, 35, off, len);
+            have[0]
+        };
+        // inside: piece 1 alone
+        assert_eq!(clear(10, 10), 0b1011_0000);
+        // starting and ending mid-piece: both boundary pieces go
+        assert_eq!(clear(5, 20), 0b0001_0000);
+        // the last, short piece
+        assert_eq!(clear(30, 5), 0b1110_0000);
+        assert_eq!(clear(28, 7), 0b1100_0000);
+        // within one piece
+        assert_eq!(clear(21, 3), 0b1101_0000);
+        // empty, past the end, no pieces at all: nothing
+        assert_eq!(clear(12, 0), 0b1111_0000);
+        assert_eq!(clear(40, 5), 0b1111_0000);
+        let mut have = [0xffu8];
+        clear_file_pieces(&mut have, 0, 35, 0, 35);
+        assert_eq!(have, [0xff]);
+        // a short bitfield: what it has
+        clear_file_pieces(&mut [], 10, 35, 0, 35);
+        // across bytes: piece 8 is the top bit of the second byte
+        let mut have = [0xff, 0xff];
+        clear_file_pieces(&mut have, 4, 40, 30, 4);
+        assert_eq!(have, [0xfe, 0x7f], "pieces 7 and 8");
+        // and the cleared file then has nothing verified
+        let mut have = [0b1111_0000u8];
+        clear_file_pieces(&mut have, 10, 35, 5, 20);
+        assert!(file_ranges(&have, 10, 35, 5, 20).is_empty());
+        assert_eq!(file_ranges(&have, 10, 35, 25, 10), vec![(5, 10)]);
     }
 
     fn fv(mode: Mode, complete: bool, kept: bool, active: bool) -> FileView {

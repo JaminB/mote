@@ -4,8 +4,8 @@
 use crate::{
     api::now,
     cache::{
-        build_magnet, file_ranges, load_index, pick_evictions, pinned, plan, save_index,
-        torrent_bytes, CacheItem, FileEntry, FileView, Index, Mode, TorrentEntry,
+        build_magnet, clear_file_pieces, file_ranges, load_index, pick_evictions, pinned, plan,
+        save_index, torrent_bytes, CacheItem, FileEntry, FileView, Index, Mode, TorrentEntry,
         PAGE_TIMEOUT_SECS, READ_GRACE_SECS,
     },
     downloads::{self, Facts, Hold},
@@ -224,6 +224,11 @@ impl ErrorRetry {
         self.said.insert(hx.to_string())
     }
 
+    /// One key's count goes (a kept file that moved after all).
+    fn forget_one(&mut self, key: &str) {
+        self.last.remove(key);
+    }
+
     /// A torrent forgotten or its data dropped: its count, and its kept files' counts, go.
     pub fn forget(&mut self, hx: &str) {
         let files = format!("{hx}/");
@@ -295,17 +300,37 @@ fn rel_of(parts: &[String]) -> PathBuf {
 
 /// Rename, or copy then delete when the directories are on different volumes.
 fn move_file(src: &Path, dst: &Path) -> std::io::Result<()> {
+    move_file_by(
+        src,
+        dst,
+        |a, b| std::fs::rename(a, b),
+        |a, b| std::fs::copy(a, b).map(|_| ()),
+    )
+}
+
+/// `move_file`, the rename and the copy given (a test makes them fail). A copy that fails part way
+/// (a full disk), or whose source cannot be deleted after it, takes its copy away again: the file
+/// stays whole in the cache, and no half or second copy is left in the keep directory.
+fn move_file_by(
+    src: &Path,
+    dst: &Path,
+    rename: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+    copy: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     if let Some(p) = dst.parent() {
         std::fs::create_dir_all(p)?;
     }
     if dst.exists() {
         std::fs::remove_file(dst)?;
     }
-    if std::fs::rename(src, dst).is_ok() {
+    if rename(src, dst).is_ok() {
         return Ok(());
     }
-    std::fs::copy(src, dst)?;
-    std::fs::remove_file(src)
+    copy(src, dst)
+        .and_then(|()| std::fs::remove_file(src))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(dst);
+        })
 }
 
 /// Reading activity of one file, for "is it being played" and "cache versus peers".
@@ -864,8 +889,11 @@ impl Removed {
 /// bytes; another length is librqbit's own "full check" anyway). A file on disk is never newer than
 /// memory: librqbit sets a piece only after hashing it, writes the file every 16 MiB of pieces and
 /// when it stops, and never clears a piece while it runs, so a stale file only lacks pieces. One
-/// that claims a piece whose data changed afterwards (a crash, a file moved away) fails librqbit's
-/// sample check (a claimed piece in every file, up to 64 more) and is checked in full.
+/// that claims a piece of a file now missing or short (moved away) fails librqbit's sample check (a
+/// claimed piece in every file, up to 64 more, read at the torrent's own lengths) and is checked in
+/// full. librqbit 9.1 counts only a piece it cannot read as broken there: one whose bytes changed in
+/// place (a crash mid-write) passes with a warning, so a file is never used for data that moved
+/// (`Resume::Discard` then).
 fn resume_source(
     dump: Option<Vec<u8>>,
     on_disk: Option<Vec<u8>>,
@@ -1657,46 +1685,104 @@ async fn apply_as(app: &App, id: Id20, asked: Asked) {
     } else if !p.run && run == Run::Live {
         pause(app, &h).await;
     }
-    if app.store.persistent && !app.store.any_readers(id) {
-        for i in p.move_to_keep {
-            if let Err(e) = move_to_keep(app, &hx, i).await {
-                elogln!("cache: keeping file {i} of {hx}: {e:?}");
-            }
+    if app.store.persistent && !p.move_to_keep.is_empty() && !app.store.any_readers(id) {
+        if let Err(e) = move_to_keep(app, &hx, &p.move_to_keep).await {
+            elogln!("cache: keeping files of {hx}: {e:?}");
         }
     }
 }
 
-/// A complete keep-mode file leaves the cache for the keep directory. librqbit cannot
-/// relocate a live file, so: drop the torrent (files stay), move, add it back (re-check).
-async fn move_to_keep(app: &App, hx: &str, i: usize) -> Result<(), Fail> {
+/// Complete keep-mode files leave the cache for the keep directory, all of a torrent's at once.
+/// librqbit cannot relocate a file it has open, so: 1. the torrent is taken out keeping its
+/// verified pieces (paused or live here: from memory); 2. the files move, in one blocking task,
+/// `ops` still held; 3. each file that moved has its pieces cleared from them (`clear_file_pieces`:
+/// librqbit re-creates it empty, and a claimed piece there would fail its sample check and cost a
+/// check of every piece) and is marked kept; 4. the index is saved; 5. the torrent is loaded again
+/// from the pieces left, so only a sample is checked. A file that could not be moved stays in the
+/// cache and is tried again after a backoff (`ErrorRetry`, keyed `<hash>/<file>`), not under the
+/// next free name 2 s later.
+async fn move_to_keep(app: &App, hx: &str, files: &[usize]) -> Result<(), Fail> {
     let id = Id20::from_str(hx).map_err(fail_internal)?;
+    let h = app
+        .session
+        .get(TorrentIdOrHash::Hash(id))
+        .ok_or_else(|| fail_internal("not loaded"))?;
+    let (piece, total, offsets) = h
+        .with_metadata(|m| {
+            (
+                m.lengths().default_piece_length() as u64,
+                m.lengths().total_length(),
+                m.file_infos
+                    .iter()
+                    .map(|f| (f.offset_in_torrent, f.len))
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .map_err(fail_internal)?;
     let info = std::fs::read(app.store.info_path(hx)).map_err(fail_internal)?;
     let meta = parse_info(&info).map_err(fail_internal)?;
-    let (parts, _) = meta
-        .files
-        .get(i)
-        .ok_or_else(|| fail_internal("no such file"))?;
     let multi = meta.files.len() > 1;
-    let src = join_inside(&app.store.torrent_dir(hx), &rel_of(parts))
-        .ok_or_else(|| fail_internal("unsafe path"))?;
     let name = app.store.entry(hx).map(|e| e.name).unwrap_or_default();
-    let rel = (0..1000)
-        .map(|n| keep_rel_path(&name, parts, multi, n))
-        .find(|r| !app.store.dirs.keep.join(r).exists())
-        .ok_or_else(|| fail_internal("no free name in the keep directory"))?;
-    let dst =
-        join_inside(&app.store.dirs.keep, &rel).ok_or_else(|| fail_internal("unsafe path"))?;
-    let out = take_out(&app.session, &app.store, id, Resume::Discard).await;
-    let moved = move_file(&src, &dst);
-    if moved.is_ok() {
-        if let Some(e) = app.store.index.lock().unwrap().torrents.get_mut(hx) {
-            e.files[i].kept = Some(rel);
+    let now = std::time::Instant::now();
+    let key = |i: usize| format!("{hx}/{i}");
+    // (file, from, keep-relative name, to)
+    let mut moves: Vec<(usize, PathBuf, PathBuf, PathBuf)> = Vec::new();
+    for &i in files {
+        if !app.store.retry.lock().unwrap().ready(&key(i), now) {
+            continue;
         }
-        app.store.mark_dirty();
-        logln!("Kept {}", dst.display());
+        let Some((parts, _)) = meta.files.get(i) else {
+            continue;
+        };
+        let src = join_inside(&app.store.torrent_dir(hx), &rel_of(parts))
+            .ok_or_else(|| fail_internal("unsafe path"))?;
+        let rel = (0..1000)
+            .map(|n| keep_rel_path(&name, parts, multi, n))
+            .find(|r| !app.store.dirs.keep.join(r).exists() && !moves.iter().any(|m| &m.2 == r))
+            .ok_or_else(|| fail_internal("no free name in the keep directory"))?;
+        let dst =
+            join_inside(&app.store.dirs.keep, &rel).ok_or_else(|| fail_internal("unsafe path"))?;
+        moves.push((i, src, rel, dst));
     }
-    out.load(app).await?;
-    moved.map_err(fail_internal)
+    if moves.is_empty() {
+        return Ok(());
+    }
+    drop(h);
+    let mut out = take_out(&app.session, &app.store, id, Resume::Keep).await;
+    let jobs: Vec<(PathBuf, PathBuf)> = moves
+        .iter()
+        .map(|(_, s, _, d)| (s.clone(), d.clone()))
+        .collect();
+    let n = jobs.len();
+    let moved: Vec<std::io::Result<()>> =
+        tokio::task::spawn_blocking(move || jobs.iter().map(|(s, d)| move_file(s, d)).collect())
+            .await
+            .unwrap_or_else(|e| {
+                (0..n)
+                    .map(|_| Err(std::io::Error::other(e.to_string())))
+                    .collect()
+            });
+    for ((i, _, rel, dst), r) in moves.into_iter().zip(moved) {
+        match r {
+            Ok(()) => {
+                if let (Some(have), Some(&(off, len))) = (out.resume.as_mut(), offsets.get(i)) {
+                    clear_file_pieces(have, piece, total, off, len);
+                }
+                if let Some(e) = app.store.index.lock().unwrap().torrents.get_mut(hx) {
+                    e.files[i].kept = Some(rel);
+                }
+                app.store.retry.lock().unwrap().forget_one(&key(i));
+                logln!("Kept {}", dst.display());
+            }
+            Err(e) => {
+                app.store.retry.lock().unwrap().record(&key(i), now);
+                elogln!("cache: keeping file {i} of {hx}: {e}");
+            }
+        }
+    }
+    app.store.mark_dirty();
+    app.store.save();
+    out.load(app).await.map(|_| ())
 }
 
 /// A kept file goes back under the cache rules: drop the torrent, move the file to its
@@ -3514,6 +3600,45 @@ mod tests {
     }
 
     #[test]
+    fn a_move_that_fails_leaves_no_partial_copy() {
+        let d = std::env::temp_dir().join(format!("mote-move-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let src = d.join("cache").join("a.mkv");
+        let dst = d.join("keep").join("t").join("a.mkv");
+        std::fs::create_dir_all(src.parent().unwrap()).unwrap();
+        std::fs::write(&src, b"whole file").unwrap();
+        let cross = |_: &Path, _: &Path| Err(std::io::Error::other("another volume"));
+        // a copy cut off by a full disk: half written, then the error
+        let half = |_: &Path, to: &Path| {
+            std::fs::write(to, b"whole").unwrap();
+            Err(std::io::Error::other("disk full"))
+        };
+        assert!(move_file_by(&src, &dst, cross, half).is_err());
+        assert!(!dst.exists(), "no half copy left");
+        assert_eq!(std::fs::read(&src).unwrap(), b"whole file", "source intact");
+        // a copy that worked across volumes: the source goes
+        let copy = |a: &Path, b: &Path| std::fs::copy(a, b).map(|_| ());
+        move_file_by(&src, &dst, cross, copy).unwrap();
+        assert_eq!(std::fs::read(&dst).unwrap(), b"whole file");
+        assert!(!src.exists());
+        // a source that cannot be deleted after the copy (a directory here): the copy goes again
+        std::fs::remove_file(&dst).unwrap();
+        std::fs::create_dir_all(&src).unwrap();
+        let made = |_: &Path, b: &Path| std::fs::write(b, b"copy");
+        assert!(move_file_by(&src, &dst, cross, made).is_err());
+        assert!(!dst.exists(), "no second copy");
+        assert!(src.is_dir());
+        // a plain rename
+        std::fs::remove_dir(&src).unwrap();
+        std::fs::write(&src, b"again").unwrap();
+        move_file(&src, &dst).unwrap();
+        assert_eq!(std::fs::read(&dst).unwrap(), b"again");
+        assert!(!src.exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn a_resume_file_is_put_back_whole() {
         let d = std::env::temp_dir().join(format!("mote-bitv-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
@@ -3974,6 +4099,102 @@ mod tests {
         let h = test_add(&session, &out, &info).await;
         h.wait_until_initialized().await.unwrap();
         assert_eq!(resume_data(&session, id), Some(vec![0xe0]), "resumed");
+        session.stop().await;
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The two files of the keep tests: `a` ends inside piece 2, which `b` shares; 6 pieces of
+    /// 16 KiB in all, every one verified (0xfc).
+    #[cfg(not(windows))]
+    fn keep_files() -> Vec<(&'static str, Vec<u8>)> {
+        const PIECE: usize = 16384;
+        let all: Vec<u8> = (0..PIECE * 6).map(|i| (i / 1000) as u8).collect();
+        let cut = PIECE * 2 + PIECE / 2;
+        vec![("a", all[..cut].to_vec()), ("b", all[cut..].to_vec())]
+    }
+
+    /// R4: a kept file moved out of the torrent's folder costs no full check. File `a` (pieces 0-2)
+    /// moves away; its pieces are cleared, the one it shares with `b` too, and the load resumes from
+    /// what is left: piece 4 is cleared as well, and still missing after the load, so no piece was
+    /// hashed beyond librqbit's sample.
+    #[cfg(not(windows))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_kept_file_moved_away_costs_no_full_check() {
+        let d = std::env::temp_dir().join(format!("mote-keepmove-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let out = d.join("data");
+        std::fs::create_dir_all(&out).unwrap();
+        let info = test_torrent(&out, &keep_files());
+        let session = test_session(&d, None).await;
+        let store = test_store(&d);
+        let h = test_add(&session, &out, &info).await;
+        h.wait_until_initialized().await.unwrap();
+        let id = h.info_hash();
+        let (piece, total, files) = h
+            .with_metadata(|m| {
+                let f: Vec<(u64, u64)> = m
+                    .file_infos
+                    .iter()
+                    .map(|f| (f.offset_in_torrent, f.len))
+                    .collect();
+                (
+                    m.lengths().default_piece_length() as u64,
+                    m.lengths().total_length(),
+                    f,
+                )
+            })
+            .unwrap();
+        drop(h);
+        assert_eq!(resume_data(&session, id), Some(vec![0xfc]), "all 6");
+        let mut taken = take_out(&session, &store, id, Resume::Keep).await;
+        std::fs::create_dir_all(d.join("keep")).unwrap();
+        std::fs::rename(out.join("t").join("a"), d.join("keep").join("a")).unwrap();
+        let have = taken.resume.as_mut().unwrap();
+        clear_file_pieces(have, piece, total, files[0].0, files[0].1);
+        assert_eq!(have, &[0x1c], "pieces 0-2 cleared, 2 shared with b");
+        have[0] &= !(0x80 >> 4);
+        let put = have.clone();
+        let load = async {
+            let h = test_add(&session, &out, &info).await;
+            h.wait_until_initialized().await.map(|()| h.info_hash())
+        };
+        taken.load_by(&d, load).await.unwrap();
+        assert_eq!(resume_data(&session, id), Some(put), "resumed, not hashed");
+        session.stop().await;
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The other side of the test above: with the moved file's pieces left set, librqbit's sample
+    /// check reads a claimed piece of the now empty file, fails, and hashes everything, so the
+    /// cleared piece 4 comes back.
+    #[cfg(not(windows))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_kept_file_moved_away_with_its_pieces_left_is_checked_in_full() {
+        let d = std::env::temp_dir().join(format!("mote-keepfull-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let out = d.join("data");
+        std::fs::create_dir_all(&out).unwrap();
+        let info = test_torrent(&out, &keep_files());
+        let session = test_session(&d, None).await;
+        let store = test_store(&d);
+        let h = test_add(&session, &out, &info).await;
+        h.wait_until_initialized().await.unwrap();
+        let id = h.info_hash();
+        drop(h);
+        let mut taken = take_out(&session, &store, id, Resume::Keep).await;
+        std::fs::create_dir_all(d.join("keep")).unwrap();
+        std::fs::rename(out.join("t").join("a"), d.join("keep").join("a")).unwrap();
+        taken.resume.as_mut().unwrap()[0] &= !(0x80 >> 4);
+        let load = async {
+            let h = test_add(&session, &out, &info).await;
+            h.wait_until_initialized().await.map(|()| h.info_hash())
+        };
+        taken.load_by(&d, load).await.unwrap();
+        assert_eq!(
+            resume_data(&session, id),
+            Some(vec![0x1c]),
+            "hashed in full: piece 4 is back, a's are gone"
+        );
         session.stop().await;
         let _ = std::fs::remove_dir_all(&d);
     }
