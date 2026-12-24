@@ -720,7 +720,7 @@ async fn serve(
             // A paused handle holding a tracker this run refused is loaded again before this read
             // starts it (this request's own `Opening` does not stand in the way; another reader's
             // does, and then the handle is running for that reader already).
-            if store::run_of(&h).paused_flag() {
+            if h.is_paused() {
                 store::reload_refused(&app, h, Some(idx)).await
             } else {
                 h

@@ -413,11 +413,6 @@ impl Run {
     pub fn settled(self) -> bool {
         matches!(self, Run::Paused | Run::Live)
     }
-
-    /// librqbit's paused flag: also set on one still checking that will not start after.
-    pub fn paused_flag(self) -> bool {
-        matches!(self, Run::Paused | Run::Checking { will_run: false })
-    }
 }
 
 impl From<&librqbit::TorrentStatsState> for Run {
@@ -1463,7 +1458,8 @@ pub async fn apply(app: &App, id: Id20) {
     let Some(h) = app.session.get(TorrentIdOrHash::Hash(id)) else {
         return;
     };
-    // One look at its state: `ops` is held, so only librqbit itself changes it meanwhile.
+    // One look at its state, used throughout: under `ops` it changes meanwhile only through
+    // librqbit itself or `pause_all` at exit, which does not take `ops`.
     let run = run_of(&h);
     let errored = run == Run::Errored;
     if !errored && !run.settled() {
@@ -2725,8 +2721,9 @@ mod tests {
         live: bool,
         /// `refresh_trackers` may load it again (when unread)
         idle: bool,
-        /// a play asks `reload_refused` first; `apply` unpauses it
-        paused_flag: bool,
+        /// `ManagedTorrent::is_paused`, which the play path reads itself (a play asks
+        /// `reload_refused` first); `apply` unpauses it
+        flagged_paused: bool,
     }
 
     const DECIDES: &[Decides] = &[
@@ -2738,7 +2735,7 @@ mod tests {
             errored: false,
             live: false,
             idle: false,
-            paused_flag: false,
+            flagged_paused: false,
         },
         Decides {
             name: "checking",
@@ -2748,7 +2745,7 @@ mod tests {
             errored: false,
             live: false,
             idle: false,
-            paused_flag: true,
+            flagged_paused: true,
         },
         Decides {
             name: "paused",
@@ -2758,7 +2755,7 @@ mod tests {
             errored: false,
             live: false,
             idle: true,
-            paused_flag: true,
+            flagged_paused: true,
         },
         Decides {
             name: "live",
@@ -2768,7 +2765,7 @@ mod tests {
             errored: false,
             live: true,
             idle: false,
-            paused_flag: false,
+            flagged_paused: false,
         },
         Decides {
             name: "error",
@@ -2778,7 +2775,7 @@ mod tests {
             errored: true,
             live: false,
             idle: false,
-            paused_flag: false,
+            flagged_paused: false,
         },
         Decides {
             name: "error",
@@ -2788,7 +2785,7 @@ mod tests {
             errored: true,
             live: false,
             idle: false,
-            paused_flag: false,
+            flagged_paused: true,
         },
     ];
 
@@ -2816,11 +2813,8 @@ mod tests {
             assert_eq!(run == Run::Errored, d.errored, "errored: {at}");
             assert_eq!(run == Run::Live, d.live, "live: {at}");
             assert_eq!(run == Run::Paused, d.idle, "idle: {at}");
-            // the play path read `is_paused` itself; an errored one never gets there
-            assert_eq!(run.paused_flag(), d.paused_flag, "paused flag: {at}");
-            if s != "error" {
-                assert_eq!(paused, d.paused_flag, "paused flag: {at}");
-            }
+            // the play path reads the flag itself, as before (`Run` drops it for an errored one)
+            assert_eq!(paused, d.flagged_paused, "flagged paused: {at}");
             // apply read `is_paused` past its gate, where only paused and live remain
             if d.settled {
                 assert_eq!(run == Run::Paused, paused, "apply: {at}");
@@ -2855,26 +2849,20 @@ mod tests {
         assert_eq!(Run::Errored.name(), "error");
     }
 
-    /// `take_out` is the one place a torrent leaves the session with its data kept: anywhere
-    /// else, its verified pieces would be lost and its next load would hash every byte again.
-    /// Reads the sources, so that a new such call cannot be added unnoticed.
-    #[test]
-    fn only_take_out_takes_a_torrent_out_with_its_data() {
-        let call = concat!(".del", "ete(");
+    /// Source without comment lines or whitespace, as `kept_data_deletes` reads it.
+    fn squeeze(src: &str) -> String {
+        src.lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .flat_map(|l| l.chars())
+            .filter(|c| !c.is_whitespace())
+            .collect()
+    }
+
+    /// Where squeezed source calls `delete` with a literal `false` last (a method call or the
+    /// `Type::delete(..)` form, one line or wrapped by rustfmt with a trailing comma).
+    fn kept_data_deletes(code: &str) -> Vec<usize> {
         let mut found = vec![];
-        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        for f in std::fs::read_dir(&src).unwrap() {
-            let p = f.unwrap().path();
-            if p.extension() != Some(std::ffi::OsStr::new("rs")) {
-                continue;
-            }
-            let code: String = std::fs::read_to_string(&p)
-                .unwrap()
-                .lines()
-                .filter(|l| !l.trim_start().starts_with("//"))
-                .flat_map(|l| l.chars())
-                .filter(|c| !c.is_whitespace())
-                .collect();
+        for call in [concat!(".del", "ete("), concat!("::del", "ete(")] {
             let mut at = 0;
             while let Some(i) = code[at..].find(call) {
                 let start = at + i + call.len();
@@ -2891,13 +2879,50 @@ mod tests {
                         break;
                     }
                 }
-                if code[start..end].ends_with(",false") {
-                    found.push(p.file_name().unwrap().to_string_lossy().into_owned());
+                let args = &code[start..end];
+                if args.strip_suffix(',').unwrap_or(args).ends_with(",false") {
+                    found.push(at + i);
                 }
                 at = end;
             }
         }
-        assert_eq!(found, ["store.rs"], "only in take_out");
+        found
+    }
+
+    /// `take_out` is the one place a torrent leaves the session with its data kept: anywhere
+    /// else, its verified pieces would be lost and its next load would hash every byte again.
+    /// Reads the sources, so that a new such call cannot be added unnoticed. Only a literal
+    /// `false` is seen: one passed as a variable, or through a helper, gets past it.
+    #[test]
+    fn only_take_out_takes_a_torrent_out_with_its_data() {
+        // the scanner itself: one line, wrapped by rustfmt, `Type::delete`; not `true`
+        let one = "s.del\x65te(TorrentIdOrHash::Hash(id), false).await";
+        let wrapped = "s\n    .del\x65te(\n        TorrentIdOrHash::Hash(id),\n        false,\n    )\n    .await";
+        let ufcs = "Session::del\x65te(&s, TorrentIdOrHash::Hash(id), false).await";
+        for f in [one, wrapped, ufcs] {
+            assert_eq!(kept_data_deletes(&squeeze(f)).len(), 1, "{f}");
+        }
+        let gone = "s.del\x65te(TorrentIdOrHash::Hash(id), true).await";
+        assert!(kept_data_deletes(&squeeze(gone)).is_empty());
+
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        for f in std::fs::read_dir(&src).unwrap() {
+            let p = f.unwrap().path();
+            if p.extension() != Some(std::ffi::OsStr::new("rs")) {
+                continue;
+            }
+            let code = squeeze(&std::fs::read_to_string(&p).unwrap());
+            let found = kept_data_deletes(&code);
+            if p.file_name() != Some(std::ffi::OsStr::new("store.rs")) {
+                assert!(found.is_empty(), "{}", p.display());
+                continue;
+            }
+            // inside `take_out`: after its start, before the next item (`impl Removed`)
+            let from = code.find("asyncfntake_out(").unwrap();
+            let to = from + code[from..].find("implRemoved{").unwrap();
+            assert_eq!(found.len(), 1, "only in take_out");
+            assert!((from..to).contains(&found[0]), "only in take_out");
+        }
     }
 
     #[test]
