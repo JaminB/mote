@@ -1546,6 +1546,88 @@ mod tests {
         assert_eq!(n, 90);
     }
 
+    /// Every name of `list` answers `ip`.
+    fn answering(list: &[String], ip: [u8; 4]) -> HashMap<TrackerTarget, Vec<SocketAddr>> {
+        list.iter()
+            .filter_map(|t| match tracker_target(t) {
+                Ok(n @ TrackerTarget::Name(_, p)) => Some((n, vec![SocketAddr::from((ip, p))])),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn many(prefix: &str, n: usize) -> Vec<String> {
+        (0..n)
+            .map(|i| format!("udp://{prefix}{i}.example.org:6969/announce"))
+            .collect()
+    }
+
+    /// Is `t` known to this run (usable, or waiting after a check)?
+    fn checked(seen: &Seen, t: &str) -> bool {
+        seen.usable.contains(t) || seen.waiting.contains_key(t)
+    }
+
+    /// Bug: one check of more than `MAX_TRACKERS` asks dropped the rest (the cap of one decision),
+    /// and they were left never checked, so nothing asked them again.
+    #[tokio::test]
+    async fn asks_past_32_are_all_checked() {
+        let ask = many("t", 40);
+        let all = answering(&ask, [93, 184, 216, 34]);
+        let seen = std::sync::Mutex::new(Seen::default());
+        let mut calls = 0;
+        learn(&seen, ask.clone(), |l| {
+            calls += 1;
+            let all = all.clone();
+            async move { decide_trackers(&l, &all, &|_| false) }
+        })
+        .await;
+        assert_eq!(calls, 1, "one check, one deadline");
+        let s = seen.lock().unwrap();
+        let unknown: Vec<&String> = ask.iter().filter(|t| !checked(&s, t)).collect();
+        assert!(unknown.is_empty(), "never checked: {unknown:?}");
+        assert_eq!(s.usable(&ask), ask);
+    }
+
+    /// Bug: a load's asks are its own unchecked trackers (up to 32) and then the public list: with
+    /// 32 of its own, the public ones fell off, and when its own then proved unusable it got none.
+    #[tokio::test]
+    async fn a_load_with_32_trackers_still_learns_the_fallback() {
+        let own = many("own", crate::netguard::MAX_TRACKERS);
+        let mut all = answering(&own, [10, 1, 2, 3]);
+        all.extend(answering(&public_list(), [93, 184, 216, 34]));
+        let seen = std::sync::Mutex::new(Seen::default());
+        let now = Instant::now();
+        learn_for_load(&seen, &own, false, now, |l| {
+            let all = all.clone();
+            async move { decide_trackers(&l, &all, &|_| false) }
+        })
+        .await;
+        let plan = seen.lock().unwrap().plan(&own, false, &public_list(), now);
+        assert!(plan.fallback);
+        assert_eq!(plan.given, public_list());
+    }
+
+    /// One round asks at most `MAX_NAMES` (a resolution pass looks up no more); the rest are left
+    /// for the next round, unrecorded: not marked silent without having been looked up.
+    #[tokio::test]
+    async fn asks_past_one_round_come_back() {
+        let ask = many("r", 600);
+        let all = answering(&ask, [93, 184, 216, 34]);
+        let seen = std::sync::Mutex::new(Seen::default());
+        let mut asked: Vec<String> = Vec::new();
+        learn(&seen, ask.clone(), |l| {
+            asked = l.clone();
+            let all = all.clone();
+            async move { decide_trackers(&l, &all, &|_| false) }
+        })
+        .await;
+        assert_eq!(asked.len(), MAX_NAMES);
+        assert_eq!(asked, ask[..MAX_NAMES]);
+        let s = seen.lock().unwrap();
+        assert!(ask[..MAX_NAMES].iter().all(|t| s.usable.contains(t)));
+        assert!(ask[MAX_NAMES..].iter().all(|t| !checked(&s, t)));
+    }
+
     #[test]
     fn tracker_sets_compare_as_parsed_urls() {
         assert!(same_set(
