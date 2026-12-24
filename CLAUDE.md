@@ -264,7 +264,7 @@ js/bridgeinfo.js the bridge page: what the running bridge reports, its settings 
 js/platform.js  which bridge build fits this device, install steps (tested)
 js/onboard.js   bridge first: which notice a view gets (panel/banner/none) (tested)
 js/stages.js    the loader steps (start, seek), torrent status words, what the audio dock waits for (tested)
-js/cache.js     bridge cache: file/torrent states, warm/keep actions, have ranges, words (tested)
+js/cache.js     bridge cache: file/torrent states, warm/keep actions, have ranges, words, trackers to give back to the bridge (tested)
 js/viewing.js   the viewing lease: what this page's players watch (tested)
 js/downloads.js "fetching now" on the bridge page: the bridge's list checked, rows, pause/resume (tested)
 js/remotes.js   other bridges: join links, a remote list's checks, shelves, states, words (tested)
@@ -335,8 +335,8 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 process against 127.0.0.1 through a cfg(test)-only scope)
                 nearby.rs bridges on the home network: finding, asking (codes, limits), sealed lists, nearby.json
                 (tested in process on 127.0.0.1; tests never broadcast)
-                trackers.rs tracker check before librqbit: resolve with a deadline, use public only, keep
-                what did not resolve for a later check, merge lists (tested)
+                trackers.rs tracker check before librqbit: resolve with a deadline, use public only, store
+                every tracker as given for later checks, merge lists (tested)
 test/           vitest unit tests, one file per module
 scripts/build.mjs   copies the site into dist/ (never plugins/ or test/)
 scripts/plugin.mjs  validate / pack / dry-run / live: plugins with the page's own checks and every source
@@ -823,16 +823,18 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   compares them; a wrong guess has 1 chance in 10,000 per rate-limited attempt. Blocking is by install id, which
   a hostile device can change; the rate limits are the bound. While the video element itself is fullscreen a request cannot be drawn and waits.
 * Trackers (`trackers.rs`, decisions in `netguard.rs`): only trackers whose addresses are all public are handed
-  to librqbit, checked at add, at a load and at each start-up. A tracker refused by its form or a private or own address
-  is never stored; one whose name does not resolve (no network yet at a login start, a slow answer) is stored and only
-  skipped until a later check finds it public (`TrackerDecision`, `Seen`): stored trackers are never lost to a failed
-  lookup. A start-up pass in which no name resolves changes nothing and is tried again (15 s doubling to 5 min), and
-  while names stay silent every stored tracker is checked every 30 min; a paused torrent loaded with fewer usable
-  trackers is then reloaded, a running one keeps its list until its next load. A re-add never shortens the stored list
-  (`trackers::merge`, 32 at most), nor does the page's library (`libraryTrackers`, 10). Unit-tested only: the login
-  start with no network, the later passes and the reload were never run against a real bridge. Torrents from a plugin
-  carry no trackers of their own (`reduceMagnet` keeps only `KNOWN_TRACKERS` entries, spelt exactly), so through the
-  bridge they find peers by the DHT alone. Not binding: librqbit 9.1 resolves tracker names
+  to librqbit, checked at add, at a load and at each start-up. The check decides only what librqbit gets in this run
+  (`TrackerDecision`, `Seen`): every tracker as given is stored (32 at most, 512 bytes each), whether refused or silent,
+  and checked again later, so a failed lookup or a wrong answer never loses one. A start-up pass in which no name
+  resolves is tried again (15 s doubling to 5 min), and while names stay silent every stored tracker is checked every
+  30 min; a paused torrent loaded with fewer usable trackers is then reloaded, a running one keeps its list until its
+  next load. A re-add never shortens the stored list (`trackers::merge`), nor does the page's library
+  (`libraryTrackers`, 32). The page gives back, once a torrent per visit, trackers its library holds that a 0.7.3
+  bridge's stored magnet lacks (`trackersToRestore`, `POST /t?trackers=1`, which loads nothing); a bridge before 0.7.3
+  dropped them for good. Unit-tested only: the login start with no network, the later passes, the reload and the page
+  giving trackers back were never run against a real bridge. Torrents from a plugin carry no trackers of their own
+  (`reduceMagnet` keeps only `KNOWN_TRACKERS` entries, spelt exactly), so through the bridge they find peers by the
+  DHT alone. Not binding: librqbit 9.1 resolves tracker names
   itself on every announce with no hook to pin them, so DNS rebinding after the check still reaches a local
   address until the next start-up. Peer addresses from trackers, DHT and PEX are not filtered. A tracker on the
   user's own LAN is never used (no opt-out).

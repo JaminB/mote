@@ -1,7 +1,7 @@
 //! Tracker URLs on their way to librqbit: only trackers whose every address was checked public
-//! (and not this machine) are handed over. A tracker refused by the rules or by its addresses is
-//! never stored; one whose name did not resolve (no network yet, a slow answer) is stored and only
-//! skipped until it is asked again. The decisions are `netguard::tracker_target`,
+//! (and not this machine) are handed over. Every tracker is stored as given: a check decides only
+//! what librqbit gets in this run, so one refused (its form, a private address) or skipped (no
+//! network yet, a slow answer) is asked again later and never lost. The decisions are `netguard::tracker_target`,
 //! `tracker_addrs_ok` and `decide_trackers` (pure, tested); this file resolves names, with a hard
 //! deadline, and remembers what this run learned (`Seen`).
 //!
@@ -106,7 +106,8 @@ fn decide_pass(
     (d, answered)
 }
 
-/// A name skipped (not resolved) is asked again at a load no sooner than this.
+/// A tracker found not usable (refused or not resolved) is asked again at a load no sooner than
+/// this.
 pub const RETRY: Duration = Duration::from_secs(300);
 
 /// What this run learned about tracker URLs, so a load does not resolve again what the start-up
@@ -114,12 +115,13 @@ pub const RETRY: Duration = Duration::from_secs(300);
 #[derive(Default)]
 pub struct Seen {
     usable: HashSet<String>,
-    skipped: HashMap<String, Instant>,
+    /// Not usable when last checked: when, and whether it was because the name did not answer.
+    waiting: HashMap<String, (Instant, bool)>,
 }
 
 impl Seen {
-    /// Of `list`: the ones usable now, in order, and the ones to resolve first (never checked in
-    /// this run, or skipped more than `RETRY` ago).
+    /// Of `list`: the ones usable now, in order, and the ones to check first (never checked in
+    /// this run, or found not usable more than `RETRY` ago).
     pub fn split(&self, list: &[String], now: Instant) -> (Vec<String>, Vec<String>) {
         let mut usable = Vec::new();
         let mut ask = Vec::new();
@@ -127,9 +129,9 @@ impl Seen {
             if self.usable.contains(t) {
                 usable.push(t.clone());
             } else if self
-                .skipped
+                .waiting
                 .get(t)
-                .is_none_or(|at| now.saturating_duration_since(*at) >= RETRY)
+                .is_none_or(|(at, _)| now.saturating_duration_since(*at) >= RETRY)
             {
                 ask.push(t.clone());
             }
@@ -144,19 +146,24 @@ impl Seen {
         for t in checked {
             if d.usable.contains(t) {
                 self.usable.insert(t.clone());
-                self.skipped.remove(t);
-            } else if !d.keep.contains(t) {
+                self.waiting.remove(t);
+            } else if d.silent.contains(t) {
+                if !self.usable.contains(t) {
+                    self.waiting.insert(t.clone(), (now, true));
+                }
+            } else if d.keep.contains(t) {
                 self.usable.remove(t);
-                self.skipped.remove(t);
-            } else if !self.usable.contains(t) {
-                self.skipped.insert(t.clone(), now);
+                self.waiting.insert(t.clone(), (now, false));
+            } else {
+                self.usable.remove(t);
+                self.waiting.remove(t);
             }
         }
     }
 
-    /// Is any tracker waiting to be asked again?
+    /// Is any tracker waiting for its name to answer?
     pub fn any_skipped(&self) -> bool {
-        !self.skipped.is_empty()
+        self.waiting.values().any(|(_, silent)| *silent)
     }
 
     /// Of `list`, the ones usable now (anything not known to be usable is not).
@@ -322,7 +329,8 @@ mod tests {
         let (d, answered) = decide_pass(&lists, &resolved(), &|_| false);
         assert!(answered);
         assert_eq!(d[0].usable, lists[0]);
-        assert_eq!(d[1].keep, v(&["udp://other.example.net:6969"]));
+        assert_eq!(d[1].keep, lists[1], "stored as given");
+        assert!(d[1].usable.is_empty());
         assert_eq!((d[1].skipped, d[1].refused), (1, 1));
         // Lists without names need no network at all.
         let literal = vec![v(&["udp://93.184.216.34:6969"])];
@@ -346,13 +354,13 @@ mod tests {
         seen.record(&list, &d, t0);
         assert!(seen.any_skipped());
         assert_eq!(seen.usable(&list), list[..1]);
-        // Right after: the usable one is used, the silent one waits, the refused one is asked
-        // again only if it comes back (it is no longer stored, so it does not).
+        // Right after: the usable one is used, the silent and the refused one wait (both stay
+        // stored), and both are asked again after RETRY: an answer may change.
         let (use_now, ask) = seen.split(&list, t0 + Duration::from_secs(10));
         assert_eq!(use_now, list[..1]);
-        assert_eq!(ask, list[2..]);
-        let (_, ask) = seen.split(&list[..2], t0 + RETRY);
-        assert_eq!(ask, list[1..2], "asked again after RETRY");
+        assert!(ask.is_empty());
+        let (_, ask) = seen.split(&list, t0 + RETRY);
+        assert_eq!(ask, list[1..], "asked again after RETRY");
         // It answers now: usable from then on.
         let answered: HashMap<TrackerTarget, Vec<SocketAddr>> = [(
             TrackerTarget::Name("silent.example.net".into(), 6969),

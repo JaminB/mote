@@ -133,8 +133,8 @@ class BFile {
   }
 }
 
-async function post (body, bg = false) {
-  const r = await fetch(cfg.base + '/t' + (bg ? '?bg=1' : ''), { method: 'POST', body })
+async function post (body, bg = false, query = bg ? '?bg=1' : '') {
+  const r = await fetch(cfg.base + '/t' + query, { method: 'POST', body })
   if (!r.ok) throw Object.assign(new Error((await r.text()) || 'bridge responded ' + r.status), { status: r.status })
   return r.json()
 }
@@ -181,6 +181,9 @@ async function call (path, init) {
 const json = body => ({ method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
 
 export const state = () => call('/state')
+// A known torrent's trackers added from a magnet: nothing loaded or started (bridge 0.7.3: an older
+// one would add the magnet like any other, so the page asks only a bridge that has it)
+export const addTrackers = magnet => post(magnet, false, '?trackers=1').then(() => true, () => false)
 // This bridge: version, uptime, traffic, directories and settings (404 from bridges before 0.5).
 export const info = () => call('/bridge')
 export const saveSettings = patch => call('/settings', json(patch))

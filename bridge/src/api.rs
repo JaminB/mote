@@ -340,8 +340,14 @@ fn parse_hash(s: &str) -> Result<(Id20, String), Response> {
 }
 
 /// `?bg=1`: the page's background resolve, which waits while a stream plays (503).
+/// `?trackers=1`: only a known torrent's trackers added (the page's own copy brought back).
 async fn add(State(app): S, Query(q): Query<HashMap<String, String>>, body: Bytes) -> Response {
-    match store::add(&app, &body, q.contains_key("bg")).await {
+    let r = if q.contains_key("trackers") {
+        store::add_trackers(&app, &body).await
+    } else {
+        store::add(&app, &body, q.contains_key("bg")).await
+    };
+    match r {
         Ok(v) => Json(v).into_response(),
         Err(e) => e.into_response(),
     }

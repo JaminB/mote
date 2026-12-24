@@ -73,7 +73,7 @@ describe('libraryTrackers', () => {
     expect(libraryTrackers([1, '', null], [B])).toEqual([B])
   })
   it('keeps at most LIBRARY_TRACKERS_MAX, the old ones first', () => {
-    const many = Array.from({ length: 15 }, (_, i) => `udp://t${i}.example.org:6969`)
+    const many = Array.from({ length: 40 }, (_, i) => `udp://t${i}.example.org:6969`)
     const out = libraryTrackers([A], many)
     expect(out).toHaveLength(LIBRARY_TRACKERS_MAX)
     expect(out[0]).toBe(A)

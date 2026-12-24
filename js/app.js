@@ -32,7 +32,7 @@ import { ALL, HERE, merge as mergeSources, listsSig, sourceList, findRemote, nor
 import { isEmpty as emptyQuery } from './query.js'
 import {
   fileState, fileWords, fileActions, rowKey, controlsFor, CONTROLS_TEXT, torrentSummary, torrentActions, MARK_LABEL, haveSpans,
-  servingLine, forgetPlan, overview, adoptEntry, bridgeError, storageNote, pct, cacheUsage
+  servingLine, forgetPlan, overview, adoptEntry, bridgeError, storageNote, pct, cacheUsage, trackersToRestore, restoreSupported
 } from './cache.js'
 import {
   parseJoin, joinLink, linkBase, shareLink, joinTries, addrLines, joinAddrs, linkNote, cleanName, checkListing, entryOf, shelves as remoteShelves, statusOf, STATE_DOT,
@@ -223,6 +223,28 @@ function refreshCache () {
   return C.loading
 }
 const cacheTorrent = hash => C.state?.torrents?.find(t => t.infoHash === hash) || null
+// Trackers the library holds that the bridge lost (trackersToRestore): sent one at a time, a second
+// apart, each torrent once a visit; only this library's own items, never a linked library's
+const RT = { done: new Set(), busy: false, ok: false, asked: 0 }
+async function restoreTrackers () {
+  if (RT.busy || engine.mode !== 'bridge' || !C.state) return
+  const todo = trackersToRestore(lib.all(), C.state.torrents, RT.done)
+  if (!todo.length) return
+  RT.busy = true
+  try {
+    if (!RT.ok) { // an older bridge would start each torrent: ask its version, at most once a minute
+      if (Date.now() - RT.asked < 60000) return
+      RT.asked = Date.now()
+      RT.ok = restoreSupported((await engine.bridgeInfo().catch(() => null))?.version)
+      if (!RT.ok) return
+    }
+    for (const { hash, magnet } of todo) {
+      RT.done.add(hash)
+      await engine.addTrackers(magnet)
+      await new Promise(resolve => setTimeout(resolve, 1000))
+    }
+  } finally { RT.busy = false }
+}
 // kept, warmed or fully cached on the bridge: the user (or a plugin they pressed) wanted it there. A
 // partial file is not counted: reading a torrent's page for tags and pictures leaves those behind.
 const onDiskByChoice = hash => !!cacheTorrent(hash)?.files?.some(f => ['kept', 'keeping', 'warming', 'cached'].includes(fileState(f).state))
@@ -6632,6 +6654,7 @@ setInterval(async () => {
   if (engine.mode !== 'bridge') { if (sync.status().state !== 'off') { sync.disconnect(); updateStoreLine() } return }
   if (document.hidden) return
   await refreshCache()
+  restoreTrackers()
   // /state says whether this bridge keeps a library and at which revision; the events stream's
   // _lib usually gets there first, this catches a bridge that restarted or was swapped
   const L = C.state?.library

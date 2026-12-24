@@ -106,10 +106,10 @@ export function buildMagnet ({ hash, name, trackers = [] }) {
 }
 
 // The trackers the library keeps for a torrent: the ones it had, then those the engine reports
-// that are not the browser's default WebSocket ones, at most 10. Never fewer than before: the
-// bridge reports only what it kept, and a torrent loaded while a tracker was refused or offline
-// must not take the user's own trackers out of the library (the bridge checks them again).
-export const LIBRARY_TRACKERS_MAX = 10
+// that are not the browser's default WebSocket ones, at most 32 (the bridge's limit). Never fewer
+// than before: an older bridge reported only what it kept, and a torrent loaded while a tracker was
+// refused or offline must not take the user's own trackers out of the library.
+export const LIBRARY_TRACKERS_MAX = 32
 export function libraryTrackers (prev, announce) {
   const d = new Set(DEFAULT_WS_TRACKERS.map(normTracker))
   const out = new Set()
