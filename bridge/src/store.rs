@@ -992,13 +992,16 @@ impl Store {
 
     /// A part file about to be copied (`Index::parts`), recorded on disk before the copy starts.
     /// Whether it was recorded already (`record_part`): a file there is the bridge's own leftover.
-    fn note_part(&self, p: &Path) -> bool {
+    /// An error when the index could not be written (also for a part recorded in memory by an
+    /// earlier try whose save failed): then no copy may start, or a crash part way would leave a
+    /// part no record names, whose name `copy_new` refuses for ever.
+    fn note_part(&self, p: &Path) -> std::io::Result<bool> {
         let had = record_part(&mut self.index.lock().unwrap().parts, p);
-        if !had {
+        if !had || self.dirty.load(Ordering::Relaxed) {
             self.mark_dirty();
-            self.save();
+            self.save_now()?;
         }
-        had
+        Ok(had)
     }
 
     /// That copy ended: its entry goes once its part is gone, or when the copy step found a file
@@ -1030,14 +1033,18 @@ impl Store {
     }
 
     pub fn save(&self) {
+        if let Err(e) = self.save_now() {
+            elogln!("cache: could not write the index: {e}");
+        }
+    }
+
+    /// `save`, its error given back (still dirty then, to be tried again).
+    fn save_now(&self) -> std::io::Result<()> {
         if !self.dirty.swap(false, Ordering::Relaxed) {
-            return;
+            return Ok(());
         }
         let snapshot = self.index.lock().unwrap().clone();
-        if let Err(e) = save_index(&self.index_path, &snapshot) {
-            elogln!("cache: could not write the index: {e}");
-            self.mark_dirty();
-        }
+        save_index(&self.index_path, &snapshot).inspect_err(|_| self.mark_dirty())
     }
 
     pub fn touch(&self, hex: &str) {
@@ -2522,19 +2529,24 @@ async fn move_to_keep(app: &App, hx: &str, files: &[usize]) -> Result<(), Fail> 
             Ok(Ok(false)) => {
                 // another volume: a part file is made, recorded first (`Index::parts`)
                 let part = keep_part_path(&dst);
-                let leftover = app.store.note_part(&part);
-                let (s, d, p) = (src.clone(), dst.clone(), part.clone());
-                let r = tokio::task::spawn_blocking(move || {
-                    keep_copy_over(&s, &d, &p, leftover, copy_new, |a, b| {
-                        std::fs::hard_link(a, b)
-                    })
-                })
-                .await;
-                // a copy task that died leaves its part recorded
-                if let Ok(c) = &r {
-                    app.store.part_done(&part, c.refused);
+                match app.store.note_part(&part) {
+                    // not recorded on disk: no copy now; a failed move, tried after its backoff
+                    Err(e) => Ok(Err(e)),
+                    Ok(leftover) => {
+                        let (s, d, p) = (src.clone(), dst.clone(), part.clone());
+                        let r = tokio::task::spawn_blocking(move || {
+                            keep_copy_over(&s, &d, &p, leftover, copy_new, |a, b| {
+                                std::fs::hard_link(a, b)
+                            })
+                        })
+                        .await;
+                        // a copy task that died leaves its part recorded
+                        if let Ok(c) = &r {
+                            app.store.part_done(&part, c.refused);
+                        }
+                        r.map(|c| c.result)
+                    }
                 }
-                r.map(|c| c.result)
             }
             Ok(Ok(true)) => Ok(Ok(())),
             other => other.map(|r| r.map(|_| ())),
@@ -5532,6 +5544,31 @@ mod tests {
         let r: Result<(), _> = t.await;
         let p = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| joined(r)));
         assert!(p.is_err(), "the panic goes on");
+    }
+
+    /// CodeRabbit 5045681057: a part is noted only once the index holding it is on disk. A save
+    /// that fails is an error (no copy starts); the next try saves again even though the part is
+    /// already in memory, and only then says it may go on.
+    #[test]
+    fn a_part_is_noted_only_once_the_index_is_written() {
+        let d = std::env::temp_dir().join(format!("mote-note-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let store = test_store(&d);
+        // the index's folder is a file: nothing can be written there
+        std::fs::write(d.join("index"), b"in the way").unwrap();
+        let part = d.join("keep").join(".a.mkv.mote-part");
+        assert!(store.note_part(&part).is_err(), "not on disk: no copy");
+        assert!(store.note_part(&part).is_err(), "still not on disk");
+        std::fs::remove_file(d.join("index")).unwrap();
+        std::fs::create_dir_all(d.join("index")).unwrap();
+        assert!(
+            store.note_part(&part).unwrap(),
+            "saved now; recorded before"
+        );
+        let (on_disk, _) = load_index(&d.join("index").join("index.json"), now());
+        assert_eq!(on_disk.parts, [part]);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// The record survives a save and a load; an older index has none.
