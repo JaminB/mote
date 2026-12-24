@@ -268,8 +268,9 @@ pub struct Held {
     /// It holds something that may still work: one of its own not refused (silent, unchecked; a
     /// stored one spelt like a public-list URL counts as its own), or anything usable.
     pub may_work: bool,
-    /// It ran in this run (`Runtime::ran`, memory only: never at start-up), and holds none of the
-    /// public-list trackers a load would give: it gains them once, when idle (0.8.0).
+    /// It ran in this run (`Runtime::ran`, memory only: never at start-up), a load would give it
+    /// public-list trackers, and it holds none of the list's (any that is not its own): it gains
+    /// them once, when idle (0.8.0).
     pub public_due: bool,
 }
 
@@ -316,7 +317,13 @@ fn held(k: &Known, handle: &[String], stored: &[String], load: &Load, ran: bool)
             ((!is_fallback(t) || own.contains(&n)) && !k.refused.contains(&n))
                 || k.usable.contains(&n)
         }),
-        public_due: ran && !public.is_empty() && public.iter().all(|t| !has.contains(&norm(t))),
+        // none of the list at all, not only of today's 12: which 12 a load gives moves as more of
+        // the list proves usable, and a handle that gained some is never due again
+        public_due: ran
+            && !public.is_empty()
+            && !handle
+                .iter()
+                .any(|t| is_fallback(t) && !own.contains(&norm(t))),
     }
 }
 
@@ -1504,6 +1511,27 @@ mod tests {
             .chain(many("new", 3))
             .collect();
         assert_eq!(need(&reloaded, true, &changed), Reload::Keep);
+    }
+
+    /// Review of #69: the public part of a load is capped at 12, so which public trackers a load
+    /// gives can move as more of the list proves usable. A handle that already holds a usable
+    /// public tracker outside today's 12 is not due again.
+    #[test]
+    fn a_handle_holding_a_public_tracker_past_the_cap_is_not_due_again() {
+        let a = "udp://tracker.example.org:1337/announce";
+        let list = public_list();
+        let last = list[list.len() - 1].clone();
+        let now = Instant::now();
+        // only its own and the last entry were usable when it was reloaded
+        let s = seen_with(&[a, last.as_str()], &[], &[]);
+        let reloaded = s.plan(&st(&[a]), false, &list, now).given;
+        assert_eq!(reloaded, st(&[a, last.as_str()]));
+        // later the whole list is usable: the last entry falls outside the first 12
+        let alls: Vec<&str> = list.iter().map(String::as_str).collect();
+        let s = seen_with(&[&[a][..], &alls].concat(), &[], &[]);
+        let v = view(&s, &st(&[a]), false, &list, Some(&reloaded), true, now);
+        assert!(!v.load.given.contains(&last));
+        assert_eq!(v.held.unwrap().need(), Reload::Keep);
     }
 
     /// 3.6: with `ran` false (every handle at start-up), a 0.8.0 run reloads a handle only where

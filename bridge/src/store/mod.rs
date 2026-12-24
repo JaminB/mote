@@ -445,6 +445,15 @@ impl Store {
         std::fs::metadata(self.info_path(hex)).is_ok()
     }
 
+    /// Is `id`'s info dict on disk and whole (`info_usable`: it parses and is this torrent's)? Read
+    /// whole: asked only for a reload upkeep is about to make (`refresh_trackers`).
+    fn info_ok(&self, id: Id20) -> bool {
+        std::fs::read(self.info_path(&hex(id)))
+            .ok()
+            .and_then(|info| info_usable(&info, id))
+            .is_some()
+    }
+
     pub fn torrent_dir(&self, hex: &str) -> PathBuf {
         self.dirs.cache.join(hex)
     }
@@ -1636,9 +1645,13 @@ pub async fn reconcile(app: &App) -> Recheck {
         // In librqbit's session but not in the index (index lost or set aside): rebuild
         // the entry from the verified metadata instead of losing track of the data.
         let info = h.metadata.load().as_ref().map(|m| m.info_bytes.to_vec());
-        let trackers = checked_trackers(app, &hx, &own_trackers(handle_trackers(&h)))
-            .await
-            .keep;
+        let trackers = checked_trackers(
+            app,
+            &hx,
+            &own_trackers(handle_trackers(&h), handle_private(&h)),
+        )
+        .await
+        .keep;
         match info {
             Some(info) => {
                 if let Err(e) = register(app, info, trackers, vec![]).await {
@@ -2119,7 +2132,9 @@ mod tests {
             "reload_refused refuses without an info dict"
         );
         let upkeep = body_of(&code, "asyncfnrefresh_trackers(");
-        assert!(upkeep.contains("app.store.has_info(&hex(h.info_hash())))==Made::Reload;"));
+        assert!(
+            upkeep.contains("reload_made(due,||app.store.info_ok(h.info_hash()))==Made::Reload;")
+        );
         let apply = body_of(&code, "asyncfnapply_as(");
         let start = "letr=reload_refused(app,h.clone(),None).await;\
                      if!start_after_reload(&h,&r,Arc::ptr_eq){return;}";

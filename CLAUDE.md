@@ -995,7 +995,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   is loaded again instead of started, as every errored one is from 0.8.0; a reload whose load fails gives the caller no
   handle, never the deleted one), and `tracker_upkeep` reloads paused, unread ones at most 4 a pass
   (`pick_reloads`), a running one when it is next paused. No tracker reload is made while the torrent's `<hash>.info`
-  is missing (`reload_made`, 0.8.0; one metadata call, a torn file still gets through): upkeep leaves the handle as it
+  is missing (`reload_made`, 0.8.0; before a start one metadata call, so a torn file still gets through there; upkeep reads
+  and parses it, `Store::info_ok`, since it may now reload a handle that works, for public trackers): upkeep leaves the handle as it
   is, and a start of one holding a refused tracker answers an error and leaves it paused until the magnet is added again
   (`Made::Refuse`; said in the log once per torrent). The decisions are unit-tested only; a real start-up with a slow
   name and a refused tracker on a restored handle were never run. A load resolves nothing (it runs under `ops`): it uses what the run
@@ -1007,7 +1008,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   back to the front of `tracker_upkeep`'s queue for the next round at once, and the reloads of a pass wait until the
   last round (`refresh_after`) (0.8.0: before, a check of more than 32 at once left the rest never checked, and a load
   with 26 or more unchecked trackers of its own could miss the fallback). Unit-tested with a fake resolver only; a real
-  torrent with 33 or more trackers was never run. An index rebuilt from a restored handle stores no fallback tracker. Over the cap of 32, trackers of a usable form go first. A re-add never shortens the stored list (`trackers::merge`), nor does the page's library
+  torrent with 33 or more trackers was never run. An index rebuilt from a restored handle stores no public-list tracker, unless the torrent is private (never given one, so all of its handle's are its own). Over the cap of 32, trackers of a usable form go first. A re-add never shortens the stored list (`trackers::merge`), nor does the page's library
   (`libraryTrackers`, 32). The page gives back, once a torrent per visit, trackers its library holds that a 0.7.3
   bridge's stored magnet lacks (`trackersToRestore`, `POST /t?trackers=1`, which loads nothing); a bridge before 0.7.3
   dropped them for good. Unit-tested only: the login start with no network, the later passes, the reload and the page
@@ -1143,7 +1144,10 @@ before merge; merging to `main` deploys the site to GitHub Pages.
 * Going back to an older bridge: a 0.5 bridge refuses a `settings.json` that holds `autostart`: it sets the
   whole file aside and starts with the defaults (so `fetch`, `discover` or `upload` turned off are on again,
   and LAN mode is off). It also does not know `held`: it fetches paused `warm`/`keep` files, and drops the
-  pauses when it writes the index. The set-aside file stays on disk; nothing restores it.
+  pauses when it writes the index. The set-aside file stays on disk; nothing restores it. A 0.7.x bridge started
+  after 0.8.0 keeps a restored torrent's public trackers (librqbit's session holds them, and it sees no reason to
+  reload) until that torrent is next loaded again, and an index it rebuilds from such a handle would store the 0.8.0
+  list's new entries (`PUBLIC_MORE`) as the torrent's own, since it does not know them as public.
 * Start at login is one entry per user, but the setting is saved per data directory: two installed bridges
   with different `--data-dir`s can each turn it on or off, and the last one started wins. An entry the
   desktop switched off (Linux `Hidden=true`) is written again at the next start while the setting is on.

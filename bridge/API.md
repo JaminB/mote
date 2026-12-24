@@ -180,7 +180,8 @@ any path: a load, a reload, an add, resume all. For a magnet still fetching its 
 it carries no trackers at all (one with trackers of its own, even all refused, may be private).
 Public trackers are never stored, never in `magnet`, `original` or `announce`, and never in a
 shared list: a torrent whose index is rebuilt from what librqbit holds stores none of them (every
-URL ever on the list, the skipped ones and `PUBLIC_MORE` included).
+URL ever on the list, the skipped ones and `PUBLIC_MORE` included), unless it is private: a
+private torrent is never given one, so every tracker its handle holds is its own.
 
 A request that waits for a load (a stream, a mode change, a resume, resume all, an add) waits for
 the public list only when the torrent has no usable tracker of its own and no public one is known
@@ -195,8 +196,15 @@ checks a sample of its pieces), so the first 0.8.0 start reloads no torrent that
 A torrent that was loaded again for another reason, added again or dropped and added gets them at
 that load. One that ran in this run and was then paused, holding none of the public ones a load
 would give, is loaded again once with them, by the background check like any other reload (paused,
-nobody reading it, its info dict on disk, at most 4 per pass); afterwards it holds them, so it is
-not loaded again for them. A running torrent gets them at its next load.
+nobody reading it, its info dict on disk and whole, at most 4 per pass); afterwards it holds some
+of the list, so it is not loaded again for them, whichever 12 a later load would give. A running
+torrent gets them at its next load. A temporary run (`--no-cache`) has no background check: there a
+torrent gets public trackers only when a request waits for them (above).
+
+Going back to a 0.7.x bridge after 0.8.0: librqbit restores each torrent with the trackers it
+held, public ones included, and the older bridge has no reason to reload it, so it keeps announcing
+to them until it is next loaded again. If that bridge also rebuilds its index from such a torrent, it
+does not know the eight new entries as public and stores them as the torrent's own.
 
 `GET /state` says `"fallback": true` when the loaded torrent holds only public-list trackers that
 are not its own (this run's list or an earlier one's, the skipped names included: librqbit restores

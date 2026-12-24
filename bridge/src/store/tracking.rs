@@ -57,11 +57,27 @@ pub(super) fn session_trackers(app: &App, stored: &[String], private: bool) -> V
         std::time::Instant::now(),
     )
     .load;
-    if !load.ask.is_empty() {
-        app.store.to_ask.lock().unwrap().extend(load.ask);
+    if queue_asks(&app.store, load.ask) {
         app.store.upkeep.notify_one();
     }
     load.given
+}
+
+/// Queue a load's asks for `tracker_upkeep`, each name once: every load of a torrent that is not
+/// private leaves the public names it lacks, and a temporary run (`--no-cache`) has no upkeep to
+/// take them (it then gets public trackers only when a request waits for them, `ask_first`).
+/// Whether anything was asked.
+fn queue_asks(store: &Store, ask: Vec<String>) -> bool {
+    if ask.is_empty() {
+        return false;
+    }
+    let mut q = store.to_ask.lock().unwrap();
+    for t in ask {
+        if !q.contains(&t) {
+            q.push(t);
+        }
+    }
+    true
 }
 
 /// Check those of `list` this run has not checked yet (or not lately), within the deadline: at
@@ -308,11 +324,16 @@ pub(super) async fn recheck_trackers(app: &App) -> Recheck {
 
 /// Of the trackers a handle was loaded with, the torrent's own (an index rebuilt from the handle
 /// alone): all but public-list trackers (every URL ever on the list, `is_fallback`), so none is
-/// ever stored, put in a magnet or shared. librqbit's `.session` keeps what a handle was given, so one
+/// ever stored, put in a magnet or shared. A private torrent is never given one, so all of its
+/// handle's are its own, a URL that is also on the public list included (its next load could not
+/// get it back otherwise). librqbit's `.session` keeps what a handle was given, so one
 /// restored from an earlier run may hold that run's fallback, which this run never gave; every
 /// fallback URL, of this run's list or an earlier one's (`is_fallback`), is left out then (a
 /// torrent whose own were spelt like them gets them as its fallback anyway).
-pub(super) fn own_trackers(given: Vec<String>) -> Vec<String> {
+pub(super) fn own_trackers(given: Vec<String>, private: bool) -> Vec<String> {
+    if private {
+        return given;
+    }
     given
         .into_iter()
         .filter(|t| !crate::trackers::is_fallback(t))
@@ -364,7 +385,9 @@ async fn refresh_trackers(app: &App) -> bool {
             let readers = app.store.any_readers(h.info_hash());
             let act = crate::trackers::action(r, run_of(h), readers, At::Upkeep);
             let due = act == Act::Reload;
-            let idle = reload_made(due, || app.store.has_info(&hex(h.info_hash()))) == Made::Reload;
+            // the whole info dict checked, not only that it is there: a reload with a torn one
+            // fails and leaves a handle that worked unloaded, and here nothing forces it
+            let idle = reload_made(due, || app.store.info_ok(h.info_hash())) == Made::Reload;
             (i, r, idle)
         })
         .collect();
@@ -608,13 +631,13 @@ mod tests {
     #[test]
     fn the_fallback_is_never_taken_for_a_torrents_own_trackers() {
         // An index rebuilt from a handle: no fallback tracker is stored, given this run or not
-        // (librqbit's `.session` keeps a handle's trackers from an earlier run).
+        // (librqbit's `.session` keeps a handle's trackers from an earlier run, false).
         let fb = crate::trackers::public_list();
-        assert!(own_trackers(fb.clone()).is_empty());
-        assert!(own_trackers(vec![]).is_empty());
+        assert!(own_trackers(fb.clone(), false).is_empty());
+        assert!(own_trackers(vec![], false).is_empty());
         let mine = "udp://tracker.example.org:1337/announce".to_string();
         assert_eq!(
-            own_trackers(vec![mine.clone(), fb[0].clone()]),
+            own_trackers(vec![mine.clone(), fb[0].clone()], false),
             std::slice::from_ref(&mine)
         );
         // an earlier run's fallback, names since left out of it included
@@ -622,17 +645,20 @@ mod tests {
             .iter()
             .map(|s| s.to_string())
             .collect();
-        assert!(own_trackers(old).is_empty());
+        assert!(own_trackers(old, false).is_empty());
         // 0.8.0: the rest of the public list, which a handle now holds beside its own
         let more: Vec<String> = crate::trackers::PUBLIC_MORE
             .iter()
             .map(|s| s.to_string())
             .collect();
-        assert!(own_trackers(more.clone()).is_empty());
+        assert!(own_trackers(more.clone(), false).is_empty());
         let union: Vec<String> = std::iter::once(mine.clone()).chain(more).collect();
-        assert_eq!(own_trackers(union.clone()), std::slice::from_ref(&mine));
+        assert_eq!(
+            own_trackers(union.clone(), false),
+            std::slice::from_ref(&mine)
+        );
         let mut e = crate::cache::leak::entry();
-        e.trackers = own_trackers(union);
+        e.trackers = own_trackers(union, false);
         for m in [
             e.public_magnet("08ada5a7a6183aae1e09d831df6748d566095a10"),
             e.original_magnet("08ada5a7a6183aae1e09d831df6748d566095a10"),
@@ -640,7 +666,7 @@ mod tests {
             assert!(!m.contains("aburaya") && !m.contains("qu.ax"), "{m}");
         }
         let mut e = crate::cache::leak::entry();
-        e.trackers = own_trackers(fb.clone());
+        e.trackers = own_trackers(fb.clone(), false);
         let m = e.public_magnet("08ada5a7a6183aae1e09d831df6748d566095a10");
         assert!(!m.contains("opentrackr"), "{m}");
         // What a torrent with no trackers stores and shares holds no fallback tracker.
@@ -655,6 +681,71 @@ mod tests {
         let v = added_json("08ada5a7a6183aae1e09d831df6748d566095a10", &e);
         assert_eq!(v["announce"].as_array().unwrap().len(), 0);
         assert!(!v.to_string().contains("opentrackr"));
+    }
+
+    /// Review of #69: an index rebuilt from a private torrent's handle keeps every tracker of it,
+    /// one that is also on the public list included: a private torrent is never given a public one,
+    /// and its next load (own only) could not get it back.
+    #[test]
+    fn a_private_torrents_own_trackers_survive_an_index_rebuild() {
+        let hop = crate::trackers::PUBLIC_MORE[0].to_string();
+        let fb = crate::trackers::FALLBACK[0].to_string();
+        let mine = "udp://tracker.example.org:1337/announce".to_string();
+        let held = vec![mine.clone(), hop.clone(), fb.clone()];
+        assert_eq!(own_trackers(held.clone(), true), held);
+        assert_eq!(own_trackers(held, false), vec![mine]);
+    }
+
+    /// Review of #69: every load of a torrent that is not private queues the public names it
+    /// lacks; a name already waiting is not queued again (a temporary run has no upkeep to take them).
+    #[test]
+    fn a_name_waiting_to_be_asked_is_queued_once() {
+        let d = std::env::temp_dir().join(format!("mote-queue-once-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let store = crate::store::test_support::test_store(&d);
+        assert!(!queue_asks(&store, vec![]));
+        let public = crate::trackers::public_list();
+        for _ in 0..3 {
+            assert!(queue_asks(&store, public.clone()));
+        }
+        let own = "udp://tracker.example.org:1337/announce".to_string();
+        assert!(queue_asks(&store, vec![own.clone(), public[0].clone()]));
+        let q = store.to_ask.lock().unwrap().clone();
+        assert_eq!(q.len(), public.len() + 1);
+        assert_eq!(q[..public.len()], public);
+        assert_eq!(q[public.len()], own);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Review of #69: upkeep (which now also reloads a handle that works, for public trackers)
+    /// reloads only with a whole info dict; a torn one would leave the torrent unloaded.
+    #[test]
+    fn upkeep_reloads_only_with_a_whole_info_dict() {
+        let d = std::env::temp_dir().join(format!("mote-info-ok-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let store = crate::store::test_support::test_store(&d);
+        let public = b"d6:lengthi1e4:name1:x12:piece lengthi16384e6:pieces20:aaaaaaaaaaaaaaaaaaaae";
+        let id = parse_info(public).unwrap().hash;
+        let hx = hex(id);
+        assert_eq!(
+            reload_made(true, || store.info_ok(id)),
+            Made::Refuse,
+            "none"
+        );
+        std::fs::create_dir_all(store.info_path(&hx).parent().unwrap()).unwrap();
+        std::fs::write(store.info_path(&hx), &public[..20]).unwrap();
+        assert!(store.has_info(&hx));
+        assert_eq!(
+            reload_made(true, || store.info_ok(id)),
+            Made::Refuse,
+            "torn"
+        );
+        let other = Id20::from_str("0000000000000000000000000000000000000001").unwrap();
+        std::fs::write(store.info_path(&hex(other)), public).unwrap();
+        assert!(!store.info_ok(other), "another torrent's");
+        std::fs::write(store.info_path(&hx), public).unwrap();
+        assert_eq!(reload_made(true, || store.info_ok(id)), Made::Reload);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// Hazard 6.1: a tracker reload takes the handle out and loads it from `<hash>.info`; with
