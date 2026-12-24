@@ -858,6 +858,16 @@ async fn serve(
     res
 }
 
+/// A read's section under `ops` cancelled (the runtime shutting down): 503.
+impl<T> store::Ended for Result<T, Response> {
+    fn ended() -> Self {
+        Err(err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the bridge is stopping",
+        ))
+    }
+}
+
 /// The handle a stream reads from, loaded and started again as needed. Caller holds `ops`.
 async fn stream_handle(
     app: &App,

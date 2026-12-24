@@ -724,12 +724,13 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   a quit or an update part way loses neither; then loaded again from what is left: a sample check, not a check of every
   piece once per kept file. The pieces left are written to the `.bitv` right after the take-out too. Nothing in the keep
   directory is ever replaced: a move on one volume is a hard link, and a copy across volumes is written to
-  `.<name>.mote-part` beside its place (`copy_target`), a file the copy creates itself (`copy_new`: one already there is
+  `.<name>.mote-part` beside its place (`keep_part_path`), a file the copy creates itself (`copy_new`: one already there is
   left alone and the move waits), then hard-linked into place when whole (`put_without_replacing`, `final_step`,
   `place_part`). Without hard links (FAT, exFAT, some shares) it is renamed only into a place found free; a file made in
   that instant is replaced (not caught: no portable no-replace rename). A copy back into the cache goes straight to its
   place. A part (made only by a copy across volumes) is recorded once in the index (`Index::parts`) before its copy starts,
-  and leaves the record only once it is known gone (or the copy found a file there it did not make); a recorded part
+  and leaves the record only once it is known gone, or when the copy step itself found a file of that name it did not
+  make (`Copied::refused`, saved at once; a place taken meanwhile is no such refusal: that part is the bridge's own); a recorded part
   still there is the bridge's own leftover and is removed before the next copy to it (`keep_copy_over`). Once the
   bridge listens and before the first tick, the start removes the recorded ones a quit or crash left (`sweep_record`:
   inside the keep directory, named as the bridge names them, never a kept file's place; a failed removal stays recorded,

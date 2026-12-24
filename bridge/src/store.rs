@@ -347,16 +347,10 @@ fn rel_of(parts: &[String]) -> PathBuf {
 }
 
 /// Rename, or copy then delete when the directories are on different volumes; into the cache
-/// (`Dest::Cache`: a kept file moved back).
+/// (a kept file moved back): straight to its place, librqbit's empty file there replaced, and the
+/// torrent checked in full after.
 fn move_file(src: &Path, dst: &Path) -> std::io::Result<()> {
-    move_file_by(
-        src,
-        dst,
-        Dest::Cache,
-        |a, b| std::fs::rename(a, b),
-        copy_file,
-        |a, b| std::fs::hard_link(a, b),
-    )
+    move_file_by(src, dst, |a, b| std::fs::rename(a, b), copy_file)
 }
 
 fn copy_file(a: &Path, b: &Path) -> std::io::Result<()> {
@@ -381,17 +375,29 @@ fn copy_new(a: &Path, b: &Path) -> std::io::Result<()> {
 /// (`keep_first`, `keep_copy`), to record a part file only when one is made.
 #[cfg(test)]
 fn move_to_free(src: &Path, dst: &Path) -> std::io::Result<()> {
-    if dst.exists() {
-        return Err(taken());
-    }
-    move_file_by(
+    keep_move_by(
         src,
         dst,
-        Dest::Keep,
         |a, b| std::fs::rename(a, b),
         copy_new,
         |a, b| std::fs::hard_link(a, b),
     )
+}
+
+/// The keep move's two steps as one, the rename, the copy and the hard link given (a test makes
+/// them fail); no part is recorded.
+#[cfg(test)]
+fn keep_move_by(
+    src: &Path,
+    dst: &Path,
+    rename: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+    copy: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+    link: impl Fn(&Path, &Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    if keep_first(src, dst, rename, &link)? {
+        return Ok(());
+    }
+    keep_copy_over(src, dst, &keep_part_path(dst), false, copy, link).result
 }
 
 fn taken() -> std::io::Error {
@@ -399,25 +405,6 @@ fn taken() -> std::io::Error {
         std::io::ErrorKind::AlreadyExists,
         "its place in the keep directory was taken",
     )
-}
-
-/// Where a moved file goes: the keep directory (the user's: nothing there is ever replaced) or
-/// the cache (the bridge's: librqbit's empty file in its place is replaced, and the torrent is
-/// checked in full after).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Dest {
-    Keep,
-    Cache,
-}
-
-/// What a copy across volumes is written to: into the keep directory a name of the bridge's own
-/// beside its place (`keep_part_path`), renamed when whole; into the cache its place itself (a
-/// leftover there is never swept, and the torrent's own name could make the part name too long).
-fn copy_target(dst: &Path, dest: Dest) -> PathBuf {
-    match dest {
-        Dest::Keep => keep_part_path(dst),
-        Dest::Cache => dst.to_path_buf(),
-    }
 }
 
 /// The last step of a copy into the keep directory, by what a hard link of the part to its place
@@ -479,41 +466,24 @@ fn place_part(
     r
 }
 
-/// `move_file`, the rename, the copy and the hard link given (a test makes them fail). Into the
-/// cache: a rename, else a copy to its place (librqbit's empty file there replaced). Into the keep
-/// directory nothing is ever replaced: a hard link, else (no links on that volume) a rename into a
-/// place still free (`put_without_replacing`); across volumes a copy to a file of the bridge's own
-/// beside its place (`copy_target`, made by the copy alone: `copy_new`), linked into place once
-/// whole (`place_part`), so a quit or a crash part way leaves no half file under the real name,
-/// only a part a later start removes (`Index::parts`). A copy that fails (a full disk), or whose
-/// source cannot be deleted after it, takes its copy away again: the file stays whole in the cache,
-/// and no half or second copy is left.
+/// `move_file`, the rename and the copy given (a test makes them fail): a rename, else a copy to
+/// its place (librqbit's empty file there replaced). A copy that fails (a full disk), or whose
+/// source cannot be deleted after it, takes its copy away again: the file stays whole where it was.
+/// Into the keep directory nothing is ever replaced: `keep_first`, then `keep_copy_over`.
 fn move_file_by(
     src: &Path,
     dst: &Path,
-    dest: Dest,
     rename: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
     copy: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
-    link: impl Fn(&Path, &Path) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
     if let Some(p) = dst.parent() {
         std::fs::create_dir_all(p)?;
     }
-    match dest {
-        Dest::Cache => {
-            if dst.exists() {
-                std::fs::remove_file(dst)?;
-            }
-            if rename(src, dst).is_ok() {
-                return Ok(());
-            }
-        }
-        Dest::Keep => {
-            if keep_first(src, dst, rename, &link)? {
-                return Ok(());
-            }
-            return keep_copy(src, dst, copy, &link);
-        }
+    if dst.exists() {
+        std::fs::remove_file(dst)?;
+    }
+    if rename(src, dst).is_ok() {
+        return Ok(());
     }
     copy(src, dst).inspect_err(|_| {
         let _ = std::fs::remove_file(dst);
@@ -540,25 +510,45 @@ fn keep_first(
     put_without_replacing(src, dst, &link, rename)
 }
 
-/// A keep move across volumes: a copy to the part file (`copy_target`), linked into place when
+/// What a keep copy came to, and whether its copy step found a file at the part's name that it did
+/// not make (`copy_new` refused it): that file is someone else's, and must not stay recorded. Only
+/// the copy step sets `refused`; a place taken meanwhile (`place_part`) says `AlreadyExists` too,
+/// but the part there is the bridge's own.
+#[derive(Debug)]
+struct Copied {
+    result: std::io::Result<()>,
+    refused: bool,
+}
+
+/// A keep move across volumes: a copy to the part file (`keep_part_path`), linked into place when
 /// whole (`place_part`), then the cache's copy goes.
 fn keep_copy(
     src: &Path,
     dst: &Path,
     copy: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
     link: impl Fn(&Path, &Path) -> std::io::Result<()>,
-) -> std::io::Result<()> {
-    let to = copy_target(dst, Dest::Keep);
-    copy(src, &to).inspect_err(|e| {
+) -> Copied {
+    let to = keep_part_path(dst);
+    if let Err(e) = copy(src, &to) {
         // a part name already there is someone else's file: left alone
-        if e.kind() != std::io::ErrorKind::AlreadyExists {
+        let refused = e.kind() == std::io::ErrorKind::AlreadyExists;
+        if !refused {
             let _ = std::fs::remove_file(&to);
         }
-    })?;
-    place_part(&to, dst, &link)?;
-    std::fs::remove_file(src).inspect_err(|_| {
-        let _ = std::fs::remove_file(dst);
-    })
+        return Copied {
+            result: Err(e),
+            refused,
+        };
+    }
+    let result = place_part(&to, dst, &link).and_then(|()| {
+        std::fs::remove_file(src).inspect_err(|_| {
+            let _ = std::fs::remove_file(dst);
+        })
+    });
+    Copied {
+        result,
+        refused: false,
+    }
 }
 
 /// `keep_copy`, a part file at `part` removed first when the record holds it (`leftover`): the
@@ -571,10 +561,15 @@ fn keep_copy_over(
     leftover: bool,
     copy: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
     link: impl Fn(&Path, &Path) -> std::io::Result<()>,
-) -> std::io::Result<()> {
+) -> Copied {
     if leftover {
         match remove_part_file(part) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Copied {
+                    result: Err(e),
+                    refused: false,
+                };
+            }
             _ => {}
         }
     }
@@ -612,16 +607,7 @@ fn record_part(record: &mut Vec<PathBuf>, p: &Path) -> bool {
     had
 }
 
-/// Did `keep_copy_over` find a file at the part's name that it did not make? Only its copy says
-/// `AlreadyExists` (`copy_new`); that file is someone else's, and must not stay recorded, or the
-/// next move or start would remove it.
-fn not_ours(copied: &std::io::Result<()>) -> bool {
-    copied
-        .as_ref()
-        .is_err_and(|e| e.kind() == std::io::ErrorKind::AlreadyExists)
-}
-
-/// After a copy: its entry leaves the record only once its file is known gone (or not ours).
+/// After a copy: its entry leaves the record only once its file is known gone (or not ours: `Copied::refused`).
 fn settle_part(record: &mut Vec<PathBuf>, p: &Path, gone: bool) {
     if gone {
         record.retain(|x| x != p);
@@ -683,7 +669,8 @@ fn remove_part_file(p: &Path) -> std::io::Result<()> {
 /// keep file): part files a quit or a crash left, by the record (`sweep_record`). No folder is
 /// listed.
 pub async fn sweep_parts_at_start(app: Arc<App>) {
-    if !app.store.persistent {
+    // nothing records a part before the tick starts: an empty record needs no lock
+    if !app.store.persistent || app.store.index.lock().unwrap().parts.is_empty() {
         return;
     }
     let _g = app.store.ops.lock().await;
@@ -1014,17 +1001,17 @@ impl Store {
         had
     }
 
-    /// That copy ended (`copied`, from `keep_copy_over`): its entry goes once its part is gone,
-    /// or when the copy found a file there it did not make (`settle_part`).
-    fn part_done(&self, p: &Path, copied: &std::io::Result<()>) {
+    /// That copy ended: its entry goes once its part is gone, or when the copy step found a file
+    /// there it did not make (`refused`, `settle_part`). That one is saved at once, as `note_part`
+    /// is: a crash must not leave someone else's file recorded.
+    fn part_done(&self, p: &Path, refused: bool) {
         let gone =
             std::fs::symlink_metadata(p).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
-        settle_part(
-            &mut self.index.lock().unwrap().parts,
-            p,
-            gone || not_ours(copied),
-        );
+        settle_part(&mut self.index.lock().unwrap().parts, p, gone || refused);
         self.mark_dirty();
+        if refused {
+            self.save();
+        }
     }
 
     /// A torrent taken out whose load failed, or whose pieces could not be put back: left for the
@@ -1418,22 +1405,52 @@ async fn ops_owned(app: &App) -> tokio::sync::OwnedMutexGuard<()> {
 /// the torrent out of the session and of `Store::unloaded`, its pieces lost. Only what runs under
 /// `ops` is kept from the client's abort; everything before it (a resolve, a tracker check, the
 /// wait for the lock) still ends with the request.
-pub async fn to_end<T: Send + 'static>(
+pub async fn to_end<T: Ended + Send + 'static>(
     guard: tokio::sync::OwnedMutexGuard<()>,
     section: impl std::future::Future<Output = T> + Send + 'static,
 ) -> T {
-    let task = tokio::spawn(async move {
-        let _g = guard;
-        section.await
-    });
-    match task.await {
+    joined(
+        tokio::spawn(async move {
+            let _g = guard;
+            section.await
+        })
+        .await,
+    )
+}
+
+/// A section's task joined: its panic goes on up; a task cancelled (the runtime shutting down)
+/// answers `Ended::ended`.
+fn joined<T: Ended>(r: Result<T, tokio::task::JoinError>) -> T {
+    match r {
         Ok(t) => t,
-        Err(e) => std::panic::resume_unwind(e.into_panic()),
+        Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
+        Err(_) => T::ended(),
+    }
+}
+
+/// What a section under `ops` answers when its task was cancelled before it ended.
+pub trait Ended {
+    fn ended() -> Self;
+}
+
+impl Ended for () {
+    fn ended() -> Self {}
+}
+
+impl Ended for Value {
+    fn ended() -> Self {
+        json!({ "error": "the bridge is stopping" })
+    }
+}
+
+impl<T> Ended for Result<T, Fail> {
+    fn ended() -> Self {
+        Err(Fail::Busy("the bridge is stopping".into()))
     }
 }
 
 /// `ops_owned`, then `section` (given the app) `to_end` (`under`).
-pub async fn with_ops<T: Send + 'static, F>(
+pub async fn with_ops<T: Ended + Send + 'static, F>(
     app: &Arc<App>,
     section: impl FnOnce(Arc<App>) -> F,
 ) -> T
@@ -1445,7 +1462,7 @@ where
 
 /// `lock` taken in the caller's own future (dropped while it waits: nothing runs), then `section`
 /// `to_end`.
-async fn under<T: Send + 'static>(
+async fn under<T: Ended + Send + 'static>(
     lock: &Arc<tokio::sync::Mutex<()>>,
     section: impl std::future::Future<Output = T> + Send + 'static,
 ) -> T {
@@ -2514,10 +2531,10 @@ async fn move_to_keep(app: &App, hx: &str, files: &[usize]) -> Result<(), Fail> 
                 })
                 .await;
                 // a copy task that died leaves its part recorded
-                if let Ok(copied) = &r {
-                    app.store.part_done(&part, copied);
+                if let Ok(c) = &r {
+                    app.store.part_done(&part, c.refused);
                 }
-                r
+                r.map(|c| c.result)
             }
             Ok(Ok(true)) => Ok(Ok(())),
             other => other.map(|r| r.map(|_| ())),
@@ -4903,7 +4920,7 @@ mod tests {
             }
         };
         let keep = |s: &Path, d: &Path, copy: &dyn Fn(&Path, &Path) -> std::io::Result<()>| {
-            move_file_by(s, d, Dest::Keep, cross, copy, link)
+            keep_move_by(s, d, cross, copy, link)
         };
         // a copy cut off by a full disk: half written, then the error. It writes to the bridge's
         // own name, never the real one (a quit part way leaves that, which a start removes).
@@ -4968,7 +4985,7 @@ mod tests {
             std::fs::hard_link(a, b)
         };
         std::fs::remove_file(&dst).unwrap();
-        let e = move_file_by(&src, &dst, Dest::Keep, cross, copy_new, racing_link).unwrap_err();
+        let e = keep_move_by(&src, &dst, cross, copy_new, racing_link).unwrap_err();
         assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
         assert_eq!(std::fs::read(&dst).unwrap(), b"raced", "not replaced");
         assert_eq!(std::fs::read(&src).unwrap(), b"again");
@@ -4988,9 +5005,8 @@ mod tests {
     #[test]
     fn a_copy_into_the_cache_uses_no_part_file() {
         let dst = Path::new("c").join("t").join("a.mkv");
-        assert_eq!(copy_target(&dst, Dest::Cache), dst);
         assert_eq!(
-            copy_target(&dst, Dest::Keep),
+            keep_part_path(&dst),
             Path::new("c").join("t").join(".a.mkv.mote-part")
         );
         let d = std::env::temp_dir().join(format!("mote-moveback-{}", std::process::id()));
@@ -5006,8 +5022,7 @@ mod tests {
             assert_eq!(b, dst, "straight to its place");
             std::fs::copy(a, b).map(|_| ())
         };
-        let no_link = |_: &Path, _: &Path| -> std::io::Result<()> { panic!("no link") };
-        move_file_by(&src, &dst, Dest::Cache, cross, copy, no_link).unwrap();
+        move_file_by(&src, &dst, cross, copy).unwrap();
         assert_eq!(std::fs::read(&dst).unwrap(), b"kept");
         assert!(!src.exists());
         assert!(!keep_part_path(&dst).exists());
@@ -5423,10 +5438,6 @@ mod tests {
         assert_eq!(r, [a.clone(), b.clone()], "still there: kept");
         settle_part(&mut r, &a, true);
         assert_eq!(r, [b], "gone: leaves");
-        let refused = std::io::Error::from(std::io::ErrorKind::AlreadyExists);
-        assert!(not_ours(&Err(refused)), "a file the copy did not make");
-        assert!(!not_ours(&Err(std::io::Error::other("full disk"))));
-        assert!(!not_ours(&Ok(())));
     }
 
     /// A part file the record holds is the bridge's own leftover: removed before the copy. One it
@@ -5441,7 +5452,9 @@ mod tests {
         let link = |a: &Path, b: &Path| std::fs::hard_link(a, b);
         std::fs::write(&src, b"whole").unwrap();
         std::fs::write(&part, b"user").unwrap();
-        let e = keep_copy_over(&src, &dst, &part, false, copy_new, link).unwrap_err();
+        let c = keep_copy_over(&src, &dst, &part, false, copy_new, link);
+        assert!(c.refused);
+        let e = c.result.unwrap_err();
         assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
         assert_eq!(
             std::fs::read(&part).unwrap(),
@@ -5450,10 +5463,75 @@ mod tests {
         );
         assert!(src.exists() && !dst.exists());
         std::fs::write(&part, b"hal").unwrap();
-        keep_copy_over(&src, &dst, &part, true, copy_new, link).unwrap();
+        keep_copy_over(&src, &dst, &part, true, copy_new, link)
+            .result
+            .unwrap();
         assert_eq!(std::fs::read(&dst).unwrap(), b"whole");
         assert!(!part.exists() && !src.exists());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Round 4: a place taken during the copy (`place_part` says `AlreadyExists`) is no refusal of
+    /// the part's name: the part is the bridge's own, and while it cannot be removed (held open)
+    /// it stays recorded.
+    #[test]
+    fn a_place_taken_meanwhile_keeps_the_part_recorded() {
+        let d = std::env::temp_dir().join(format!("mote-taken-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let (src, dst) = (d.join("cache.mkv"), d.join("a.mkv"));
+        let part = keep_part_path(&dst);
+        std::fs::write(&src, b"whole").unwrap();
+        let held = std::sync::Mutex::new(None::<std::fs::File>);
+        let racing = |a: &Path, b: &Path| {
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                // share read only: the part cannot be removed while this is open
+                let f = std::fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(1)
+                    .open(a)
+                    .unwrap();
+                *held.lock().unwrap() = Some(f);
+            }
+            std::fs::write(b, b"raced").unwrap();
+            std::fs::hard_link(a, b)
+        };
+        let c = keep_copy_over(&src, &dst, &part, false, copy_new, racing);
+        assert_eq!(
+            c.result.unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert!(!c.refused, "the part's name was not refused");
+        let mut r = vec![part.clone()];
+        settle_part(&mut r, &part, !part.exists() || c.refused);
+        if cfg!(windows) {
+            assert!(part.exists(), "held open");
+            assert_eq!(
+                r,
+                std::slice::from_ref(&part),
+                "still there: still recorded"
+            );
+        }
+        assert_eq!(std::fs::read(&dst).unwrap(), b"raced");
+        drop(held.lock().unwrap().take());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Round 4: a section's task cancelled (the runtime shutting down) answers `Ended`; a panic
+    /// goes on up.
+    #[tokio::test]
+    async fn a_cancelled_section_answers_and_a_panic_goes_on() {
+        let t = tokio::spawn(std::future::pending::<Result<(), Fail>>());
+        t.abort();
+        let r = t.await;
+        assert!(r.as_ref().is_err_and(|e| e.is_cancelled()));
+        assert!(matches!(joined(r), Err(Fail::Busy(_))));
+        let t = tokio::spawn(async { panic!("boom") });
+        let r: Result<(), _> = t.await;
+        let p = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| joined(r)));
+        assert!(p.is_err(), "the panic goes on");
     }
 
     /// The record survives a save and a load; an older index has none.
