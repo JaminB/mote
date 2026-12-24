@@ -15,12 +15,13 @@ export const OFFER_COPIES = MAX_PADS + 1
 const err = (code, msg = code) => Object.assign(new Error(msg), { code })
 
 /**
- * tv: { room, id, key }; inst / name: this phone's. -> Promise<{ name, send(msg), close() }>; throws with a
+ * tv: { room, id, key }; inst / name: this phone's; level: the feature level it speaks (default FEATURES).
+ * -> Promise<{ name, f (the level both ends speak), send(msg), close() }>; throws with a
  * code: 'offline' | 'timeout' | 'unreachable' | 'gone' | 'used' | 'fake' | 'bad' | 'busy' | 'slow' | 'closed'.
  * onMessage(msg) gets every checked message after the handshake; onClose() once when the channel ends
  * for any reason but close().
  */
-export async function connectPad ({ tv, inst, name, trackers, RTC, WebSocket, timers = globalThis, now = Date.now, fill, onMessage = () => {}, onClose = () => {}, timeoutMs }) {
+export async function connectPad ({ tv, inst, name, trackers, RTC, WebSocket, timers = globalThis, now = Date.now, fill, onMessage = () => {}, onClose = () => {}, timeoutMs, level }) {
   const rand = fill || (a => crypto.getRandomValues(a))
   const { pc, dc, offer } = await makeOffer({ RTC, timers })
   let closing = false
@@ -40,7 +41,7 @@ export async function connectPad ({ tv, inst, name, trackers, RTC, WebSocket, ti
     const ch = wrap(dc, timers)
     const fps = fingerprints(pc)
     if (!fps) throw err('fake')
-    const hello = await padHandshake({ ch, fps, tv, inst, name, fill })
+    const hello = await padHandshake({ ch, fps, tv, inst, name, fill, level })
     const alive = keepAlive({ ch, lost: () => end(), timers, now })
     let ended = false
     function end () {
@@ -56,7 +57,7 @@ export async function connectPad ({ tv, inst, name, trackers, RTC, WebSocket, ti
       const m = fromTv(decode(text))
       if (m && m.t !== 'ping') onMessage(m)
     })
-    return { name: hello.name, send: m => ch.send(m), close () { closing = true; end() } }
+    return { name: hello.name, f: hello.f, send: m => ch.send(m), close () { closing = true; end() } }
   } catch (e) {
     try { pc.close() } catch { /* already gone */ }
     throw e.code ? e : err('unreachable', e.message)

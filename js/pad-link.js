@@ -2,7 +2,7 @@
 // (pad-signal.js) and opened only after both ends proved the pairing key (pad-wire.js). RTCPeerConnection,
 // timers and randomness are passed in, so the whole exchange runs in tests against fakes; the page and the
 // remote app only wire these to the browser's own.
-import { decode, encode, fromPad, fromTv, fingerprint, nonce as newNonce, mac as hmac, macText, sameMac } from './pad-wire.js'
+import { decode, encode, fromPad, fromTv, fingerprint, nonce as newNonce, mac as hmac, macText, sameMac, FEATURES } from './pad-wire.js'
 import { admit } from './pad-pair.js'
 
 // The STUN servers WebTorrent itself uses (vendor/webtorrent.min.js): a phone and a PC on one network
@@ -99,10 +99,11 @@ export function wrap (dc, timers = globalThis) {
  * The page proves itself and checks the remote. ch: wrap()'s channel; fps: fingerprints(); host(): the
  * page's record now (pad-pair.js checkHost). claims: pad id -> install id, the claims this page admitted
  * and may not have written to its record yet (shared by every handshake of one host): a second phone that
- * claims the same link meanwhile is told 'used', not admitted too. -> { id, inst, name, claim } on
+ * claims the same link meanwhile is told 'used', not admitted too. level: the feature level this page speaks
+ * (pad-wire FEATURES; a level-1 page says none). -> { id, inst, name, claim, f: the level both speak } on
  * success; on failure the remote is told why (when it may know) and this throws with that code.
  */
-export async function tvHandshake ({ ch, fps, host, tvName, now = Date.now, fill, claims = new Map() }) {
+export async function tvHandshake ({ ch, fps, host, tvName, now = Date.now, fill, claims = new Map(), level = FEATURES }) {
   const hello = fromPad(decode(await ch.next(HELLO_MS)))
   if (hello?.t !== 'hello') throw err('bad')
   const pad = host()?.pads.find(p => p.id === hello.id)
@@ -118,16 +119,17 @@ export async function tvHandshake ({ ch, fps, host, tvName, now = Date.now, fill
   if (said === 'claim' && claims.has(hello.id) && claims.get(hello.id) !== auth.inst) said = 'used'
   if (said !== 'ok' && said !== 'claim') { ch.send({ t: 'no', why: said }); throw err(said) }
   if (said === 'claim') claims.set(hello.id, auth.inst) // at once, in the same turn as the check above
-  ch.send({ t: 'ok', name: tvName })
-  return { id: hello.id, inst: auth.inst, name: auth.name, claim: said === 'claim' }
+  ch.send({ t: 'ok', name: tvName, ...(level > 1 && { f: level }) })
+  return { id: hello.id, inst: auth.inst, name: auth.name, claim: said === 'claim', f: Math.min(level, auth.f) }
 }
 
 /**
  * The remote checks the page and proves itself. tv: { id, key }; inst / name: this phone's.
- * -> { name } (the page's) on success; throws 'gone' | 'used' | 'bad' | 'busy' | 'fake' | 'slow' | 'closed'.
+ * level: the feature level this phone speaks (a level-1 phone says none).
+ * -> { name (the page's), f: the level both speak } on success; throws 'gone' | 'used' | 'bad' | 'busy' | 'fake' | 'slow' | 'closed'.
  * 'fake': the other end could not prove the key (not the page this was paired with, or someone between).
  */
-export async function padHandshake ({ ch, fps, tv, inst, name, fill }) {
+export async function padHandshake ({ ch, fps, tv, inst, name, fill, level = FEATURES }) {
   const nR = newNonce(fill)
   ch.send({ t: 'hello', v: 1, id: tv.id, n: nR })
   const hi = fromTv(decode(await ch.next(HELLO_MS)))
@@ -135,11 +137,11 @@ export async function padHandshake ({ ch, fps, tv, inst, name, fill }) {
   if (hi?.t !== 'hi') throw err('fake')
   const base = { nR, nT: hi.n, offer: fps.offer, answer: fps.answer }
   if (!sameMac(hi.mac, await hmac(tv.key, macText('tv', base)))) throw err('fake')
-  ch.send({ t: 'auth', mac: await hmac(tv.key, macText('pad', { ...base, inst })), inst, name })
+  ch.send({ t: 'auth', mac: await hmac(tv.key, macText('pad', { ...base, inst })), inst, name, ...(level > 1 && { f: level }) })
   const ok = fromTv(decode(await ch.next(HELLO_MS)))
   if (ok?.t === 'no') throw err(ok.why)
   if (ok?.t !== 'ok') throw err('fake')
-  return { name: ok.name }
+  return { name: ok.name, f: Math.min(level, ok.f) }
 }
 
 /**

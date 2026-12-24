@@ -7,6 +7,7 @@ import { newHost, newPad, addPad, newInst, seenPad } from '../js/pad-pair.js'
 import { roomHash } from '../js/pad-pair.js'
 import { QUIET_MS, PING_MS } from '../js/pad-link.js'
 import { bin } from '../js/pad-signal.js'
+import { artParts } from '../js/pad-wire.js'
 
 const tick = () => new Promise(r => setImmediate(r)) // not a faked timer
 const settle = async (n = 20) => { for (let i = 0; i < n; i++) await tick() }
@@ -111,12 +112,68 @@ describe('a remote and the page', () => {
     ev.live[0].send({ t: 'state', ack: 1 })
     ev.live[0].send({ t: 'nonsense' })
     await settle()
-    expect(got).toEqual([{ t: 'state', ack: 1, view: '', focus: '', typing: null, play: null, gesture: false, others: [] }])
+    expect(got).toEqual([{ t: 'state', ack: 1, view: '', focus: '', typing: null, play: null, gesture: false, others: [], pivot: '', layer: 'page', offer: false }])
     s.close()
     await settle()
     expect(closed).not.toHaveBeenCalled() // closed by the phone itself
     expect(ev.end).toHaveLength(1)
     expect(host.sessions()).toHaveLength(0)
+    host.stop()
+  })
+
+  it('a level-1 phone drives a level-2 page as before', async () => {
+    const { host, ev, connect } = await setup()
+    const got = []
+    const s = await connect({ level: 1, onMessage: m => got.push(m) })
+    await settle()
+    expect(s.f).toBe(1); expect(ev.live[0].f).toBe(1) // the page speaks 1 to it: no pictures, nothing new asked
+    s.send({ t: 'key', k: 'ok', s: 1 }); s.send({ t: 'text', v: 'harbor', s: 2 })
+    await settle()
+    expect(ev.msg).toEqual([{ t: 'key', k: 'ok', s: 1, r: false }, { t: 'text', v: 'harbor', s: 2 }])
+    // what the page sends a level-2 phone too reaches it; the extra fields are what an older phone drops
+    ev.live[0].send({ t: 'state', ack: 2, view: 'movies', pivot: 'movies', layer: 'page', play: { kind: 'video', title: 'T', pos: 1, at: 1, art: 'ab1' } })
+    await settle()
+    expect(got[0]).toMatchObject({ ack: 2, view: 'movies', play: { title: 'T' } })
+    host.stop()
+  })
+
+  it('a level-2 phone drives a level-1 page with what that page knows', async () => {
+    const net = fakeNet()
+    const pad = newPad(); const inst = newInst()
+    const rec = addPad(newHost(), pad, Date.now())
+    const msgs = []; const lives = []
+    const host = createPadHost({
+      trackers: T, hash: await roomHash(rec.room), host: () => rec, tvName: () => 'Den', RTC: net.RTC, WebSocket: net.WS, level: 1,
+      onLive: x => lives.push(x), onMessage: (x, m) => msgs.push(m)
+    })
+    await settle()
+    const got = []
+    const s = await connectPad({ tv: { room: rec.room, ...pad }, inst, name: 'Pixel', trackers: T, RTC: net.RTC, WebSocket: net.WS, onMessage: m => got.push(m) })
+    await settle()
+    expect(s.f).toBe(1); expect(lives[0].f).toBe(1) // the phone hides go, subtitles, speeds and chapters
+    s.send({ t: 'key', k: 'down', s: 1 })
+    await settle()
+    expect(msgs).toEqual([{ t: 'key', k: 'down', s: 1, r: false }])
+    lives[0].send({ t: 'state', ack: 1, view: 'home' }) // a level-1 page's state: no pivot, layer or offer
+    await settle()
+    expect(got[0]).toMatchObject({ ack: 1, view: 'home', pivot: '', layer: 'page', offer: false })
+    host.stop()
+  })
+
+  it('two level-2 ends speak level 2, and a picture crosses in parts', async () => {
+    const { host, ev, connect } = await setup()
+    const got = []
+    const s = await connect({ onMessage: m => got.push(m) })
+    await settle()
+    expect(s.f).toBe(2); expect(ev.live[0].f).toBe(2)
+    s.send({ t: 'go', to: 'books', s: 1 }); s.send({ t: 'sub', i: -1, s: 2 }); s.send({ t: 'rate', v: 1.5, s: 3 }); s.send({ t: 'key', k: 'chap-next', s: 4 })
+    s.send({ t: 'go', to: '#/settings', s: 5 }) // dropped: not a section
+    await settle()
+    expect(ev.msg.map(m => m.t + ':' + (m.to ?? m.i ?? m.v ?? m.k))).toEqual(['go:books', 'sub:-1', 'rate:1.5', 'key:chap-next'])
+    const url = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII='
+    for (const p of artParts('p1', url)) ev.live[0].send(p)
+    await settle()
+    expect(got.filter(m => m.t === 'art').map(m => m.d).join('')).toBe(url)
     host.stop()
   })
 

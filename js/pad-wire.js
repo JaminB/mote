@@ -5,7 +5,12 @@
 //   remote -> TV   { t: 'hello', v: 1, id, n }          n: the remote's nonce
 //   TV -> remote   { t: 'hi', n, mac }                  mac = HMAC(key, 'tv' | nR | nT | fingerprints)
 //   remote -> TV   { t: 'auth', mac, inst, name }       mac = HMAC(key, 'pad' | nR | nT | fingerprints | inst)
-//   TV -> remote   { t: 'ok', name } | { t: 'no', why }
+//   TV -> remote   { t: 'ok', name, f } | { t: 'no', why }
+// f, in auth and ok: the feature level each end speaks (FEATURES). An end that sends none is level 1, and
+// everything a level adds is optional: unknown messages and fields are dropped on both ends, so a level-1
+// phone drives a level-2 page as before, and a level-2 phone shows a level-1 page what it has.
+// Level 2 adds go, sub, rate and the chapter keys (phone -> TV); pivot, layer and offer in state, the
+// picture's id, prev/next, fill, chapter, subtitles and speeds in play, and art chunks (TV -> phone).
 // Both MACs cover the DTLS fingerprints of the two ends as each saw them in the SDP. The tracker that
 // carried the SDP could put itself in the middle with fingerprints of its own, but then the two ends see
 // different fingerprints, the MACs cannot match, and nothing after the handshake is accepted. With the
@@ -14,25 +19,61 @@
 // Every message from the other end is a stranger's text: capped in size before JSON.parse, and every field
 // checked against its own bounds here. A message that fails is dropped, never half-read.
 import { b64uEncode, b64uDecode } from './codec.js'
-import { isId, isInst, cleanName } from './pad-pair.js'
+import { isId, isInst, cleanName, cleanLine } from './pad-pair.js'
 
 export const MAX_MSG = 4096 // characters of one message
 export const MAX_TEXT = 512 // characters of a field's value either way
 export const NONCE_BYTES = 16
+export const FEATURES = 2 // the feature level this code speaks
 
-export const KEYS = new Set(['up', 'down', 'left', 'right', 'ok', 'back', 'home', 'toggle', 'rew', 'ffw', 'prev', 'next', 'fill', 'vol-up', 'vol-down', 'mute'])
+export const KEYS = new Set(['up', 'down', 'left', 'right', 'ok', 'back', 'home', 'toggle', 'rew', 'ffw', 'prev', 'next', 'fill', 'vol-up', 'vol-down', 'mute', 'chap-prev', 'chap-next'])
 export const NO_WHY = new Set(['gone', 'used', 'bad', 'busy'])
 export const NOPE_WHY = new Set(['edge']) // a nope with no why (or one this remote does not know) is a refusal
+export const NOPE_OF = new Set(['text', 'go', 'sub', 'rate']) // what a nope may be about besides a key
 export const KINDS = new Set(['video', 'audio', 'book'])
 export const FIELD_KINDS = new Set(['text', 'search', 'secret'])
+// The section strip, in order: a closed list, never a route (the page maps each to its own hash).
+export const GO_TO = ['home', 'movies', 'shows', 'music', 'books']
+export const LAYERS = new Set(['page', 'menu', 'dialog', 'player', 'dock'])
+export const SHAPES = new Set(['poster', 'square', 'wide'])
+export const MAX_SUBS = 8
+export const MAX_RATES = 8
+export const MAX_SUB_LABEL = 64
+export const MAX_CHAP_TITLE = 120
+// Pictures: only a data: URL the page already holds, of these types, never an address and never SVG.
+export const ART_MAX = 65536 // characters of the whole data: URL
+export const ART_CHUNK = 3500 // characters of one art message's part
+export const ART_PARTS = Math.ceil(ART_MAX / ART_CHUNK)
+export const ART_ID = /^[a-z0-9]{1,16}$/
 
 const NONCE = /^[A-Za-z0-9_-]{22}$/
 const MAC = /^[A-Za-z0-9_-]{43}$/
+const ART_HEAD = /^data:image\/(jpeg|png|webp);base64,/
+const ART_PART = /^[A-Za-z0-9+/=:;,]+$/
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v)
 const num = (v, lo, hi) => typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi
 const seqOk = v => Number.isInteger(v) && v >= 0 && v <= 2 ** 31
 const str = (v, max) => typeof v === 'string' && v.length <= max
 const bool = v => typeof v === 'boolean'
+const int = (v, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi
+/** A feature level as an end said it: absent or malformed is 1. */
+export const level = v => int(v, 1, 1000) ? v : 1
+
+/**
+ * Is this a picture a remote may be shown: a data: URL of JPEG, PNG or WebP, at most ART_MAX characters,
+ * well-formed base64 whose first bytes are what the type says? Never SVG (it can carry script) or an address.
+ */
+export function artOk (url) {
+  if (typeof url !== 'string' || url.length > ART_MAX) return false
+  const m = ART_HEAD.exec(url)
+  if (!m) return false
+  const b = url.slice(m[0].length)
+  if (b.length < 16 || b.length % 4 || !/^[A-Za-z0-9+/]+={0,2}$/.test(b)) return false
+  const head = atob(b.slice(0, 16)) // 12 bytes: the format's own signature
+  if (m[1] === 'jpeg') return head.charCodeAt(0) === 0xff && head.charCodeAt(1) === 0xd8 && head.charCodeAt(2) === 0xff
+  if (m[1] === 'png') return head.startsWith('\x89PNG\r\n')
+  return head.startsWith('RIFF') && head.slice(8, 12) === 'WEBP'
+}
 
 /** A message as text -> a plain object with a string `t`, or null. */
 export function decode (text) {
@@ -53,8 +94,14 @@ export function fromPad (m) {
   if (!isObj(m)) return null
   switch (m.t) {
     case 'hello': return m.v === 1 && isId(m.id) && NONCE.test(m.n ?? '') ? { t: 'hello', id: m.id, n: m.n } : null
-    case 'auth': return MAC.test(m.mac ?? '') && isInst(m.inst) && str(m.name ?? '', 256) ? { t: 'auth', mac: m.mac, inst: m.inst, name: cleanName(m.name) } : null
+    case 'auth': return MAC.test(m.mac ?? '') && isInst(m.inst) && str(m.name ?? '', 256) ? { t: 'auth', mac: m.mac, inst: m.inst, name: cleanName(m.name), f: level(m.f) } : null
     case 'key': return KEYS.has(m.k) && seqOk(m.s) && (m.r === undefined || bool(m.r)) ? { t: 'key', k: m.k, s: m.s, r: !!m.r } : null
+    // a section of the strip by its name in GO_TO; the phone never sends a route, a link or an id
+    case 'go': return GO_TO.includes(m.to) && seqOk(m.s) ? { t: 'go', to: m.to, s: m.s } : null
+    // a subtitle track by its place in the list the page sent (play.subs), or -1 for none
+    case 'sub': return int(m.i, -1, MAX_SUBS - 1) && seqOk(m.s) ? { t: 'sub', i: m.i, s: m.s } : null
+    // a speed; the page takes only one it offered (play.rates)
+    case 'rate': return num(m.v, 0.25, 4) && seqOk(m.s) ? { t: 'rate', v: m.v, s: m.s } : null
     case 'seek': return num(m.to, 0, 1e7) && seqOk(m.s) ? { t: 'seek', to: m.to, s: m.s } : null
     case 'vol': return num(m.v, 0, 1) && seqOk(m.s) ? { t: 'vol', v: m.v, s: m.s } : null
     case 'text': return str(m.v, MAX_TEXT) && seqOk(m.s) ? { t: 'text', v: m.v, s: m.s } : null
@@ -79,8 +126,36 @@ export function checkPlay (p) {
     rate: num(p.rate, 0.25, 4) ? p.rate : 1,
     vol: num(p.vol, 0, 1) ? p.vol : 1,
     muted: p.muted === true,
-    at: p.at
+    at: p.at,
+    art: str(p.art, 16) && ART_ID.test(p.art) ? p.art : '',
+    shape: SHAPES.has(p.shape) ? p.shape : '',
+    prev: p.prev === true,
+    next: p.next === true,
+    fill: p.fill === true,
+    chap: checkChap(p.chap),
+    subs: Array.isArray(p.subs) ? p.subs.slice(0, MAX_SUBS).filter(s => isObj(s) && str(s.label, MAX_SUB_LABEL * 2)).map(s => ({ label: cleanLine(s.label, MAX_SUB_LABEL), on: s.on === true })) : [],
+    rates: Array.isArray(p.rates) ? p.rates.slice(0, MAX_RATES).filter(r => num(r, 0.25, 4)) : []
   }
+}
+
+/** A book's chapter as the TV reports it: { i, n, title } with i in 0..n-1; null for none or malformed. */
+export function checkChap (c) {
+  if (!isObj(c) || !int(c.n, 1, 9999) || !int(c.i, 0, c.n - 1) || !str(c.title ?? '', MAX_CHAP_TITLE * 2)) return null
+  return { i: c.i, n: c.n, title: cleanLine(c.title, MAX_CHAP_TITLE) }
+}
+
+/** One part of a picture (TV -> phone), checked as a part; the whole is checked once joined (artOk). */
+export function checkArt (m) {
+  if (!isObj(m) || !str(m.id, 16) || !ART_ID.test(m.id) || !int(m.n, 1, ART_PARTS) || !int(m.i, 0, m.n - 1)) return null
+  if (typeof m.d !== 'string' || !m.d.length || m.d.length > ART_CHUNK || !ART_PART.test(m.d)) return null
+  return { t: 'art', id: m.id, i: m.i, n: m.n, d: m.d }
+}
+
+/** A picture as the art messages that carry it, or null when it is not one a remote may be shown (artOk). */
+export function artParts (id, url) {
+  if (!ART_ID.test(id ?? '') || !artOk(url)) return null
+  const n = Math.ceil(url.length / ART_CHUNK)
+  return Array.from({ length: n }, (_, i) => ({ t: 'art', id, i, n, d: url.slice(i * ART_CHUNK, (i + 1) * ART_CHUNK) }))
 }
 
 /** The field focused on the TV, checked; null for none or malformed. A secret field's value never comes. */
@@ -94,12 +169,13 @@ export function fromTv (m) {
   if (!isObj(m)) return null
   switch (m.t) {
     case 'hi': return NONCE.test(m.n ?? '') && MAC.test(m.mac ?? '') ? { t: 'hi', n: m.n, mac: m.mac } : null
-    case 'ok': return str(m.name ?? '', 256) ? { t: 'ok', name: cleanName(m.name) } : null
+    case 'ok': return str(m.name ?? '', 256) ? { t: 'ok', name: cleanName(m.name), f: level(m.f) } : null
     case 'no': return NO_WHY.has(m.why) ? { t: 'no', why: m.why } : null
     case 'nope':
-      if (!KEYS.has(m.k) && m.k !== 'text') return null
+      if (!KEYS.has(m.k) && !NOPE_OF.has(m.k)) return null
       return NOPE_WHY.has(m.why) ? { t: 'nope', k: m.k, why: m.why } : { t: 'nope', k: m.k }
     case 'ping': return { t: 'ping' }
+    case 'art': return checkArt(m)
     case 'state': {
       if (!seqOk(m.ack)) return null
       return {
@@ -110,7 +186,10 @@ export function fromTv (m) {
         typing: checkTyping(m.typing),
         play: checkPlay(m.play),
         gesture: m.gesture === true,
-        others: Array.isArray(m.others) ? m.others.slice(0, 4).filter(n => str(n, 256)).map(cleanName) : []
+        others: Array.isArray(m.others) ? m.others.slice(0, 4).filter(n => str(n, 256)).map(cleanName) : [],
+        pivot: GO_TO.includes(m.pivot) ? m.pivot : '', // the strip's section the TV is in, or none
+        layer: LAYERS.has(m.layer) ? m.layer : 'page', // what the arrows move in on the TV
+        offer: m.offer === true // the player's up-next card is up
       }
     }
     default: return null
@@ -118,16 +197,26 @@ export function fromTv (m) {
 }
 
 /** The state message the TV sends, with every text cut to what the remote accepts. */
-export function stateMessage ({ ack = 0, view = '', focus = '', typing = null, play = null, gesture = false, others = [] } = {}) {
+export function stateMessage ({ ack = 0, view = '', focus = '', typing = null, play = null, gesture = false, others = [], pivot = '', layer = 'page', offer = false } = {}) {
   return {
     t: 'state',
     ack,
     view: cut(view, 32),
     focus: cut(focus, 200),
     typing: typing && { kind: typing.kind, label: cut(typing.label, 120), value: typing.kind === 'secret' ? '' : cut(typing.value, MAX_TEXT) },
-    play: play && { ...play, title: cut(play.title, 300), sub: cut(play.sub, 300) },
+    play: play && {
+      ...play,
+      title: cut(play.title, 300),
+      sub: cut(play.sub, 300),
+      ...(play.chap && { chap: { ...play.chap, title: cut(play.chap.title, MAX_CHAP_TITLE) } }),
+      ...(play.subs && { subs: play.subs.slice(0, MAX_SUBS).map(s => ({ label: cut(s.label, MAX_SUB_LABEL), on: !!s.on })) }),
+      ...(play.rates && { rates: play.rates.slice(0, MAX_RATES) })
+    },
     gesture: !!gesture,
-    others: others.slice(0, 4).map(n => cut(n, MAX_TEXT))
+    others: others.slice(0, 4).map(n => cut(n, MAX_TEXT)),
+    pivot: GO_TO.includes(pivot) ? pivot : '',
+    layer: LAYERS.has(layer) ? layer : 'page',
+    offer: !!offer
   }
 }
 

@@ -44,9 +44,9 @@ import {
 import { encode as encodeQr, svgPath } from './qr.js'
 import { checkHost, newHost, newPad, addPad, dropPad, sweepPads, seenPad, renamePad, pairLink, parsePair, remoteBase, roomHash, MAX_PADS, MAX_NAME as PAD_MAX_NAME } from './pad-pair.js'
 import { createPadHost } from './pad-host.js'
-import { padAction, padMayPress, padMayType, padMaySubmit, padBack, padNope, navDepth, stampNav, fieldKind, nextVolume, seekTarget, playState, stateChanged, padLine, PAD_TEXT, REFUSED_VIEWS, FOCUS_IDLE_MS, NOPE_EDGE } from './pad-tv.js'
+import { padAction, padMayPress, padMayType, padMaySubmit, padBack, padNope, navDepth, stampNav, fieldKind, nextVolume, seekTarget, playState, stateChanged, padLine, PAD_TEXT, REFUSED_VIEWS, FOCUS_IDLE_MS, NOPE_EDGE, padGo, stripOf, layerOf, phoneRates, rateOffered, subsOf, subModes, artId } from './pad-tv.js'
 import { PAD_SELECT, PAD_GROUPS, PAD_RINGS, LIFT, classify as padClassify, enterOf, itemKey, routeMemory, afterDraw as padAfterDrawRule, landing as padLanding } from './pad-focus.js'
-import { stateMessage } from './pad-wire.js'
+import { stateMessage, artOk, artParts } from './pad-wire.js'
 import { move as padSpatialMove, start as padSpatialStart, edge as padEdge, ringBox } from './spatial.js'
 import {
   movieLine, movieTileLine, versionLine, episodeCode, episodeTitle, seasonLabel, showLine, showTileLine, defaultSeason, deckLine,
@@ -83,7 +83,7 @@ import { suppliedOf } from './source-fields.js'
 // remotes (pad-*.js): declared here, before the first view is drawn; the rest is near the end of the file
 const PAD_STORE = 'mote:pads'
 const PAD_TRACKERS = KNOWN_TRACKERS.filter(t => t.startsWith('wss://'))
-const PAD = { rec: null, host: null, release: null, acks: new Map(), last: new Map(), beat: 0, sendT: 0, waitClose: null, focusAt: 0, mem: routeMemory(40), land: '', drawT: 0 }
+const PAD = { rec: null, host: null, release: null, acks: new Map(), last: new Map(), beat: 0, sendT: 0, waitClose: null, focusAt: 0, mem: routeMemory(40), land: '', drawT: 0, art: new Map(), pic: { url: null, id: '' } }
 const NAV = { depth: 0, seen: false } // this history entry's depth among Mote's own (navStamp, at boot)
 
 // An app launch (share target, or a protocol handler forced into the query) carries its data in
@@ -3704,6 +3704,9 @@ function renderDock () {
   const letGo = () => { const d = dk; setTimeout(() => { if (d === dk && d.drag != null) { d.drag = null; drawTime() } }, 250) }
   dk = {
     book,
+    cover, // its picture's key or data: URL, for a remote (padPic)
+    prev: !!prev,
+    next: !!next,
     drag: null,
     mark: -1,
     chap: h('button', { class: 'chap', type: 'button', title: 'Chapters', onclick: chapterMenu }),
@@ -6782,7 +6785,7 @@ async function padLive (s) {
   const name = padName(s)
   toast(s.claim ? PAD_TEXT.pairedToast(name) : PAD_TEXT.connected(name))
   if (s.claim) PAD.waitClose?.()
-  PAD.acks.set(s.id, 0); PAD.last.delete(s.id)
+  PAD.acks.set(s.id, 0); PAD.last.delete(s.id); PAD.art.delete(s.id)
   padSend(true)
   padDrawLive()
   if (!PAD.beat) PAD.beat = setInterval(() => padSend(true), 5000)
@@ -6790,7 +6793,7 @@ async function padLive (s) {
 // A remote's name as this page shows it: the owner's rename, else the phone's own (seenPad).
 const padName = s => PAD.rec?.pads.find(p => p.id === s.id)?.name || s.name || PAD_TEXT.unnamed
 function padEnd (s) {
-  PAD.acks.delete(s.id); PAD.last.delete(s.id)
+  PAD.acks.delete(s.id); PAD.last.delete(s.id); PAD.art.delete(s.id)
   if (!PAD.host?.sessions().length) { clearInterval(PAD.beat); PAD.beat = 0; document.body.classList.remove('pad') }
   padDrawLive()
 }
@@ -7128,7 +7131,9 @@ function padDo (s, m) {
     else if (S.play && bookNow() != null) seekBook(seekTarget(m.to, +dk.seek.max))
     else if (S.play) audio.currentTime = seekTarget(m.to, audio.duration)
     else ok = false
-  } else if (m.t === 'vol') { const v = padMedia(); if (v) { v.muted = false; v.volume = m.v } else ok = false }
+  } else if (m.t === 'vol') { const v = padMedia(); if (v) { v.muted = false; v.volume = m.v } else ok = false } else if (m.t === 'go') ok = padGoTo(m.to)
+  else if (m.t === 'sub') ok = padSub(m.i)
+  else if (m.t === 'rate') ok = padRate(m.v)
   if (m.t === 'key' && /^(up|down|left|right)$/.test(m.k)) PAD.focusAt = Date.now()
   const no = padNope(m, ok)
   if (no) { s.send(no.msg); if (no.toast) toast(PAD_TEXT.refused) }
@@ -7136,20 +7141,70 @@ function padDo (s, m) {
   clearTimeout(PAD.sendT); PAD.sendT = setTimeout(() => padSend(), 200) // the view redrawn after the press
 }
 
+// A section of the strip (level 2): the page's own hash for that name (pad-tv padGo), never a route from the
+// phone. Refused with a menu, a dialog or the player open; the full-screen dock steps aside. Focus lands on
+// the section's start once it is drawn, as for home.
+function padGoTo (to) {
+  const ctx = padCtx()
+  const hash = padGo(to, ctx)
+  if (!hash) return false
+  if (ctx.full) setFull(false)
+  document.body.classList.add('pad')
+  if ((location.hash || '#/') === hash) { padStart(padItems(), true); return true }
+  PAD.land = parseRoute(hash).view
+  location.hash = hash
+  return true
+}
+// A subtitle track by its place in the list the phone was sent (subsOf), or -1 for none: the player's own tracks.
+function padSub (i) {
+  const v = !theater.hidden && tv?.video
+  if (!v) return false
+  const tracks = [...v.textTracks]
+  const modes = subModes(i, tracks.length)
+  if (!modes) return false
+  tracks.forEach((t, j) => { t.mode = modes[j] })
+  return true
+}
+// A speed, only one this page offered the phone (phoneRates): a book keeps it as its own, as the dock's select does.
+function padRate (v) {
+  if (!theater.hidden || !S.play || !rateOffered(v, padPlay()?.rates)) return false
+  if (playingBook()) setBookRate(v); else setRate(v)
+  return true
+}
+
 /* what the remotes are told */
 
+// The playing item's picture for a remote: only a data: URL this page already holds and a remote may be shown
+// (pad-wire artOk: JPEG, PNG or WebP, 64 KB at most), never an address. -> its id (artId), or ''.
+function padPic (th) {
+  const url = !th ? null : th.startsWith('data:') ? th : lib.cachedThumb(th)
+  if (!url || !artOk(url)) return ''
+  if (PAD.pic.url !== url) PAD.pic = { url, id: artId(url) }
+  return PAD.pic.id
+}
 function padPlay () {
   const now = Date.now()
   if (!theater.hidden && tv?.video) {
-    const v = tv.video; const f = lib.get(tv.hash)?.files?.[tv.idx]
-    return playState({ kind: 'video', title: $('#theater-title')?.textContent || '', sub: f?.m.show ? `S${f.m.season} E${f.m.episode}` : '', pos: v.currentTime, dur: v.duration, paused: v.paused, rate: v.playbackRate, vol: v.volume, muted: v.muted }, now)
+    const v = tv.video; const e = lib.get(tv.hash); const f = e?.files?.[tv.idx]
+    const { prev, next } = around(tv.hash, tv.idx)
+    return playState({
+      kind: 'video', title: $('#theater-title')?.textContent || '', sub: f?.m.show ? `S${f.m.season} E${f.m.episode}` : '', pos: v.currentTime, dur: v.duration, paused: v.paused, rate: v.playbackRate, vol: v.volume, muted: v.muted,
+      art: padPic(f?.th || e?.th), shape: 'poster', prev: !!prev, next: !!next, fill: theater.classList.contains('fill'), subs: subsOf(v.textTracks)
+    }, now)
   }
   if (!S.play) return null
   const e = lib.get(S.play.hash); const f = e?.files?.[S.play.idx]
   const book = dk?.book; const bt = bookNow()
   const title = book ? book.b.title : f?.m.title || f?.p.split('/').pop() || ''
   const sub = book ? (book.b.author !== UNKNOWN_AUTHOR ? book.b.author : '') : f?.m.artist || e?.n || ''
-  return playState({ kind: book ? 'book' : 'audio', title, sub, pos: bt ?? audio.currentTime, dur: bt != null ? +dk.seek.max : audio.duration, paused: audio.paused, rate: audio.playbackRate, vol: audio.volume, muted: audio.muted }, now)
+  const marks = book?.marks || []
+  const n = marks.length > 1 ? (dk.mark >= 0 ? dk.mark : markAt(marks, book.at, playhead())) : -1
+  return playState({
+    kind: book ? 'book' : 'audio', title, sub, pos: bt ?? audio.currentTime, dur: bt != null ? +dk.seek.max : audio.duration, paused: audio.paused, rate: audio.playbackRate, vol: audio.volume, muted: audio.muted,
+    art: padPic(dk?.cover), shape: 'square', prev: book ? marks.length > 1 : !!dk?.prev, next: book ? marks.length > 1 : !!dk?.next,
+    chap: n >= 0 ? { i: n, n: marks.length, title: marks[n].title || '' } : null,
+    rates: book ? phoneRates(audio.playbackRate) : []
+  }, now)
 }
 function padFocusName (el) {
   if (!el || el === document.body || el === view) return ''
@@ -7165,16 +7220,25 @@ function padState (s) {
     typing: kind && { kind, label: a.getAttribute('aria-label') || a.placeholder || '', value: kind === 'secret' ? '' : a.value ?? a.textContent ?? '' },
     play: padPlay(),
     gesture: navigator.userActivation ? !navigator.userActivation.hasBeenActive && !!(padMedia()?.paused) : false,
-    others: (PAD.host?.sessions() || []).filter(x => x.id !== s.id).map(padName)
+    others: (PAD.host?.sessions() || []).filter(x => x.id !== s.id).map(padName),
+    pivot: stripOf(pivotOf(parseRoute(location.hash))),
+    layer: layerOf(padCtx()),
+    offer: !theater.hidden && !!tv?.upCard
   }
 }
 // force: a heartbeat or an answer to a press (the ack moves); otherwise only a change is worth a message.
+// A remote of level 2 also gets the playing item's picture, once per picture (pad-wire artParts).
 function padSend (force = false) {
   for (const s of PAD.host?.sessions() || []) {
     const st = padState(s)
     if (!force && !stateChanged(PAD.last.get(s.id), st)) continue
     PAD.last.set(s.id, st)
     s.send(stateMessage(st))
+    const id = st.play?.art
+    if (s.f >= 2 && id && PAD.art.get(s.id) !== id && PAD.pic.id === id) {
+      PAD.art.set(s.id, id)
+      for (const part of artParts(id, PAD.pic.url) || []) s.send(part)
+    }
   }
 }
 const padSoon = () => { if (PAD.host?.sessions().length) { clearTimeout(PAD.sendT); PAD.sendT = setTimeout(() => padSend(), 80) } }
