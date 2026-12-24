@@ -77,13 +77,25 @@ function metaStep (s) {
   return { id: 'meta', label: LABEL.meta, done: false, warn: slow, detail: slow ? WARN.meta : 'file list and sizes' }
 }
 
+/** Seconds buffered past the playhead, and whether the element can play there. v: a media element. */
+export function mediaFacts (v) {
+  if (!v || v.readyState < 1) return null
+  const t = v.currentTime
+  const b = v.buffered
+  let ahead = 0
+  for (let i = 0; i < b.length; i++) if (b.start(i) <= t + 0.1 && b.end(i) >= t) ahead = b.end(i) - t
+  return { loaded: true, ready: v.readyState >= 3, enough: v.readyState >= 4, ahead, left: isFinite(v.duration) ? v.duration - t : Infinity, blind: b.length === 0 }
+}
+
 function bufferStep (s, target, label) {
   const m = s.media
   // enough: the browser itself says it can play through (it may stop fetching while paused, so
   // waiting for our own target alone could wait forever)
-  const done = !!m?.ready && (m.ahead >= target || m.ahead >= m.left - 0.25 || (!!m.enough && m.ahead > 0))
+  // blind: some files (seen: a Matroska film in Chrome) play with no buffered ranges reported at all, so
+  // the seconds never come; there the browser's own word is all there is
+  const done = !!m?.ready && (m.ahead >= target || m.ahead >= m.left - 0.25 || (!!m.enough && (m.ahead > 0 || !!m.blind)))
   const base = { id: 'buffer', label, done }
-  if (done) return { ...base, detail: m.ahead >= m.left - 0.25 ? 'to the end' : `${secs(m.ahead)} s ahead` }
+  if (done) return { ...base, detail: m.ahead >= m.left - 0.25 ? 'to the end' : m.ahead > 0 ? `${secs(m.ahead)} s ahead` : 'ready' }
   const disk = !!s.local || s.source === 'disk'
   // bytes read from disk do not show up as received, so "no data for a while" would be false there
   if (s.idle >= STALL_AFTER && !disk) return { ...base, warn: true, detail: WARN.stall }
@@ -133,9 +145,11 @@ function fixStep (fix, label) {
  *   seek      null for the start, or { at } for a seek (at: seconds) or a stall (at: null)
  *   peers, waited (s since the torrent started), metadata (file details known)
  *   received  bytes of this file so far, size: its length, speed: bytes/s, idle: s since the last new byte
- *   media     null before the element has metadata, else { loaded, ready, enough, ahead, left }:
+ *   media     null before the element has metadata, else { loaded, ready, enough, ahead, left, blind }
+ *             (mediaFacts):
  *             ready = can play at the playhead, enough = the browser expects to play through,
- *             ahead = s buffered past it, left = s to the end
+ *             ahead = s buffered past it, left = s to the end, blind = the element reports no buffered
+ *             ranges at all
  *   audio     null while checking, else 'ok' | 'silent' | 'unknown'
  *   fix       null, or { phase: 'index'|'copy'|'loader'|'convert'|'done'|'failed'|'off', done, total, ready, need, codec }
  *   error     null, or a sentence: the file cannot be played here
