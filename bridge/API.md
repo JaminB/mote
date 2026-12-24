@@ -40,7 +40,7 @@ Errors other than the guard are `text/plain` messages with these codes (the plug
 | 413 | `POST /library` body over 16 MiB (axum's plain-text message) |
 | 416 | Range not satisfiable (`Content-Range: bytes */<len>`) |
 | 500 | Internal error (disk, librqbit) |
-| 503 | Background work that waits (`POST /t?bg=1`, `?peek=1`, see Stream first); from 0.7.4 also a stream of a torrent librqbit stopped with an error (`x-mote-status: error`, see `GET /t/{hash}/{i}`) |
+| 503 | Background work that waits (`POST /t?bg=1`, `?peek=1`, see Stream first); from 0.7.4 also a stream of a torrent librqbit stopped with an error (`x-mote-status: error`, see `GET /t/{hash}/{i}`); from 0.8.0 also a read over the bridge's cap of open reads (`x-mote-status: busy`) |
 | 504 | No metadata from peers within 60 s |
 
 `{hash}` is the 40-character hex info-hash (any case accepted; responses are lowercase).
@@ -310,6 +310,17 @@ with `Content-Range`; `?dl=1` adds `Content-Disposition: attachment`. `Cache-Con
   again if its backoff allows (see `state` under `GET /state`); asking again later may then succeed.
   A read already open when the torrent fails may wait for pieces that do not come; the page's player
   loads it again, and that request gets the `503`.
+- At most 24 reads through librqbit are open at once (players and LAN renderers), and apart from them
+  8 peeks (`?peek=1`), since librqbit holds one of its blocking permits for each open read and needs the
+  rest to write pieces (0.8.0). One more is answered at once `503` with `x-mote-status: busy` and a
+  `text/plain` body `too many streams open (at most 24); close a player and try again` (for a peek
+  `too many peek reads open (at most 8); try again later`); nothing is loaded or started for it. A kept file takes no slot.
+- A read that has waited 10 minutes for data without a single byte, for a file no live
+  [viewing lease](#put-tokenviewing) names (watched or idle), is ended (the response stops short of its
+  `Content-Length`), so a read nobody is behind gives its slot back (0.8.0). Only time spent waiting for
+  data counts: a player that stopped reading (paused, its buffer full) is never ended for it, and a read of
+  a file a lease names (a player's or a peek's) waits as long as the lease lives. A read of a file no lease
+  names (from a page that sends none, a renderer, a peek of such a file) ends after 10 minutes without data.
 - Reading marks the file as being played for a page that sends no [viewing lease](#put-tokenviewing):
   it keeps fetching while there are readers and for 30 s after the last one ends, unless a lease holds
   the file idle. The torrent's `lastUsed` is updated (eviction order).
@@ -1499,7 +1510,13 @@ one (a restart from the page starts the program it ran from, which may be anothe
 <install dir>/mote-bridge.setup[.exe]    transient: a staged install; deleted at the next start
 <install dir>/mote-bridge.old[.exe]      transient (Windows): the program set aside by a swap; deleted at the next start
 <cache>/<hash>/<file path>     torrent files, sparse, as in the torrent (no name folder)
-<cache>/.session/              librqbit's session: torrent list + piece bitfields (fastresume)
+<cache>/.session/              librqbit's session (fastresume): session.json (the torrent list), <hash>.bitv (each
+                               torrent's verified pieces) and <hash>.torrent. A session.json librqbit cannot start
+                               from (torn by a power cut, one entry it refuses) is renamed session.json.unusable-<time>
+                               (with session.json.tmp, if there) and librqbit starts again without it; every
+                               <hash>.bitv stays and is used when the index adds that torrent again, so only a sample
+                               of pieces is checked (0.8.0; before, the whole directory was set aside and every
+                               torrent was hashed in full)
 <keep>/<torrent name>/<path>   kept files of a multi-file torrent
 <keep>/<file name>             kept file of a single-file torrent
 ```
@@ -1519,8 +1536,12 @@ reserved Windows names, trailing dots/spaces, length). An existing file is never
   `stream`); the bridge does not fetch it again on its own.
 - An unreadable or newer `index.json` is renamed `index.json.unusable-<time>` and the bridge
   starts with an empty index, then rebuilds entries for every torrent librqbit still has
-  (modes reset to `stream`). An unreadable `.session` is renamed `.session.unusable-<time>`.
-  Nothing is deleted in either case.
+  (modes reset to `stream`). An unreadable librqbit session list is renamed
+  `.session/session.json.unusable-<time>` and its piece bitfields are kept (see On disk; a `.session` that is not
+  a directory is renamed `.session.unusable-<time>`). Nothing is deleted in either case.
+- A cache directory that moved since the last run (librqbit's restored torrents name the old place): each torrent
+  is loaded again from the new place and checked in full. Its bitfield is not carried over: it describes the old
+  place, and a copy cut off part way could pass librqbit's sample check.
 - The library mirror: every document, its `rev`, and the library `rev`. It is written at most
   every 2 s while it changes and once more on a clean exit (Ctrl+C, closing the console,
   SIGTERM); a hard kill can lose the last 2 s of changes, which the page still holds and pushes

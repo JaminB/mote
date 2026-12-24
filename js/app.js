@@ -2729,7 +2729,8 @@ async function probeStream (url) {
     const r = await fetch(url, { headers: { Range: 'bytes=0-0' }, signal: AbortSignal.timeout(5000) })
     // the status comes before the body: served means the byte itself arrived (within the same 5 s)
     if (r.ok) return (await r.arrayBuffer()).byteLength > 0 ? { ok: true, status: r.status } : { ok: false, status: 0 }
-    return { ok: false, status: r.status, error: r.headers.get('x-mote-status') === 'error', text: await r.text().catch(() => '') }
+    const st = r.headers.get('x-mote-status')
+    return { ok: false, status: r.status, error: st === 'error', busy: st === 'busy', text: await r.text().catch(() => '') }
   } catch { return { ok: false, status: 0 } }
 }
 
@@ -2925,7 +2926,8 @@ async function fillTheater (t, idx, kind) {
       mine.error = playError({ played: mine.guard.played, ext: f.name.split('.').pop(), mode: bridged ? 'bridge' : 'webrtc', err: bridged ? engine.liveStats(t.infoHash)?.err || null : null, probe })
       tickTheater(mine)
     }
-    if (!bridged || mine.guard.played) return say(null)
+    // after it played too: a refused read (too many open, 503 busy) is not the file's fault
+    if (!bridged) return say(null)
     probeStream(url).then(say)
   })
   v.addEventListener('loadedmetadata', () => {
