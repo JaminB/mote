@@ -618,6 +618,12 @@ fn resume_path(cache: &Path, hx: &str) -> PathBuf {
     cache.join(crate::SESSION_DIR).join(format!("{hx}.bitv"))
 }
 
+/// A loaded torrent's resume data: what librqbit holds (`resume_data`), else, while it is still
+/// checking a restored bitfield, the file it loaded it from.
+fn saved_resume(dump: Option<Vec<u8>>, cache: &Path, hx: &str) -> Option<Vec<u8>> {
+    dump.or_else(|| std::fs::read(resume_path(cache, hx)).ok())
+}
+
 /// Give a torrent that is not loaded its resume file back, whole or not at all.
 fn put_resume(cache: &Path, hx: &str, data: &[u8]) -> std::io::Result<()> {
     let to = resume_path(cache, hx);
@@ -1814,6 +1820,8 @@ pub fn have_ranges(app: &App, hx: &str, i: usize) -> Result<Value, Fail> {
 /// Once a second's worth of housekeeping, every 2 s: apply plans, evict, save.
 pub async fn housekeeping(app: Arc<App>) {
     let mut t = tokio::time::interval(std::time::Duration::from_secs(2));
+    // A pass that took long (waiting on `ops`) is followed by one 2 s later, not by a burst.
+    t.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         t.tick().await;
         tick(&app).await;
@@ -2408,8 +2416,17 @@ pub async fn reconcile(app: &App) -> Recheck {
         let id = h.info_hash();
         let hx = hex(id);
         if h.output_folder() != app.store.torrent_dir(&hx) {
-            // The cache directory changed since last run: reload from the new place.
+            // The cache directory changed since last run: reload from the new place. Its piece
+            // bitfield is kept (taking the handle out deletes it): when the data moved with the
+            // cache, librqbit's sample check passes and nothing is hashed again; when it did not,
+            // the sample fails at the first missing file and librqbit checks it in full, as before.
+            let kept = saved_resume(resume_data(&app.session, id), &app.store.dirs.cache, &hx);
             let _ = app.session.delete(TorrentIdOrHash::Hash(id), false).await;
+            if let Some(d) = kept {
+                if let Err(e) = put_resume(&app.store.dirs.cache, &hx, &d) {
+                    elogln!("cache: resume data of {hx}: {e}");
+                }
+            }
             continue;
         }
         if let Some(e) = app.store.entry(&hx) {
@@ -2892,6 +2909,101 @@ mod tests {
         assert_eq!(std::fs::read(resume_path(&d, H)).unwrap(), [0xf0, 0x00]);
         let n = std::fs::read_dir(d.join(crate::SESSION_DIR)).unwrap();
         assert_eq!(n.count(), 1, "no temporary file left");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_handle_still_checking_gives_the_bitfield_it_was_restored_from() {
+        let d = std::env::temp_dir().join(format!("mote-saved-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        assert_eq!(saved_resume(None, &d, H), None, "none anywhere");
+        std::fs::create_dir_all(d.join(crate::SESSION_DIR)).unwrap();
+        put_resume(&d, H, &[0xc0]).unwrap();
+        assert_eq!(saved_resume(None, &d, H), Some(vec![0xc0]), "from its file");
+        assert_eq!(
+            saved_resume(Some(vec![0xe0]), &d, H),
+            Some(vec![0xe0]),
+            "what librqbit holds wins"
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A torn `session.json` (a power cut) fails librqbit's start; the bridge sets aside only that
+    /// file, and a torrent added again afterwards resumes from its bitfield instead of a full check.
+    /// Not on Windows, for the reason below.
+    #[cfg(not(windows))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_torn_session_list_costs_no_bitfield() {
+        use aws_lc_rs::digest::{digest, SHA1_FOR_LEGACY_USE_ONLY};
+        use librqbit::{Session, SessionOptions, SessionPersistenceConfig};
+        const PIECE: usize = 16384;
+        let d = std::env::temp_dir().join(format!("mote-torn-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let out = d.join("data");
+        std::fs::create_dir_all(&out).unwrap();
+        let data: Vec<u8> = (0..PIECE * 4).map(|i| (i / PIECE) as u8 + 1).collect();
+        std::fs::write(out.join("a"), &data).unwrap();
+        let mut info = format!(
+            "d6:lengthi{}e4:name1:a12:piece lengthi{PIECE}e6:pieces80:",
+            data.len()
+        )
+        .into_bytes();
+        for p in data.chunks(PIECE) {
+            info.extend(digest(&SHA1_FOR_LEGACY_USE_ONLY, p).as_ref());
+        }
+        info.push(b'e');
+        let open = || {
+            Session::new_with_opts(
+                d.clone(),
+                SessionOptions {
+                    dht: None,
+                    disable_local_service_discovery: true,
+                    persistence: Some(SessionPersistenceConfig::Json {
+                        folder: Some(d.join(crate::SESSION_DIR)),
+                    }),
+                    fastresume: true,
+                    ..Default::default()
+                },
+            )
+        };
+        let load = |session: Arc<Session>| {
+            let out = out.clone();
+            let info = info.clone();
+            async move {
+                let opts = AddTorrentOptions {
+                    paused: true,
+                    only_files: Some(vec![]),
+                    overwrite: true,
+                    output_folder: Some(out.to_str().unwrap().into()),
+                    ..Default::default()
+                };
+                let add = AddTorrent::TorrentFileBytes(torrent_bytes(&info, &[]).into());
+                let h = session.add_torrent(add, Some(opts)).await.unwrap();
+                let h = h.into_handle().unwrap();
+                h.wait_until_initialized().await.unwrap();
+                h.info_hash()
+            }
+        };
+        let session = open().await.unwrap();
+        let id = load(session.clone()).await;
+        session.stop().await;
+        drop(session);
+        // One piece fewer than there is, to tell a resume from a full check.
+        put_resume(&d, &hex(id), &[0xe0]).unwrap();
+        let list = d.join(crate::SESSION_DIR).join("session.json");
+        let whole = std::fs::read(&list).unwrap();
+        std::fs::write(&list, &whole[..whole.len() / 2]).unwrap();
+        assert!(open().await.is_err(), "librqbit refuses a torn list");
+
+        crate::set_aside_session(&d, 5).unwrap();
+        let session = open().await.unwrap();
+        assert!(
+            session.get(TorrentIdOrHash::Hash(id)).is_none(),
+            "list gone"
+        );
+        load(session.clone()).await;
+        assert_eq!(resume_data(&session, id), Some(vec![0xe0]), "resumed");
+        session.stop().await;
         let _ = std::fs::remove_dir_all(&d);
     }
 

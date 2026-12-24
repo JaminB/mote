@@ -21,6 +21,7 @@ mod settings;
 mod share;
 mod ssdp;
 mod store;
+mod streams;
 mod tickets;
 mod trackers;
 mod update;
@@ -142,6 +143,9 @@ pub struct App {
     pub stop_resolves: tokio::sync::Notify,
     /// The "fetching now" list as last built (`store::refresh_downloads`).
     pub downloads: Mutex<Arc<str>>,
+    /// Reads through librqbit open at once: players and renderers, and peeks apart (`streams.rs`).
+    pub stream_slots: Arc<tokio::sync::Semaphore>,
+    pub peek_slots: Arc<tokio::sync::Semaphore>,
 }
 
 fn arg(name: &str) -> Option<String> {
@@ -577,6 +581,8 @@ async fn run(
         stops: Default::default(),
         stop_resolves: tokio::sync::Notify::new(),
         downloads: Mutex::new(Arc::from(downloads::EMPTY)),
+        stream_slots: Arc::new(tokio::sync::Semaphore::new(streams::STREAM_SLOTS)),
+        peek_slots: Arc::new(tokio::sync::Semaphore::new(streams::PEEK_SLOTS)),
     });
     if persistent {
         let checked = store::reconcile(&app).await;
@@ -912,7 +918,8 @@ fn dht_state(data: &Path, persistent: bool, now: u64) -> Option<PathBuf> {
 /// How a start that failed is tried again. A kept DHT table can make it fail for reasons of its
 /// own (librqbit binds the UDP port it remembers, and another program may hold it): first without
 /// it (a random port; `dht.json` left as it is). Only a start that fails without it too is taken
-/// for an unreadable `<cache>/.session`, which is then set aside (its fastresume is lost).
+/// for an unreadable session list (`<cache>/.session/session.json`), which is then set aside; the
+/// piece bitfields beside it stay (`set_aside_plan`).
 async fn start_with<T, F, Fut>(
     persistent: bool,
     dht_kept: bool,
@@ -939,34 +946,89 @@ where
     if !persistent {
         return Err(e);
     }
-    elogln!("cache: session state unreadable ({e})");
+    elogln!(
+        "cache: librqbit's session list unreadable ({e}); setting it aside, piece bitfields kept"
+    );
     set_aside()?;
     start(false).await
 }
 
 const DHT_FILE: &str = "dht.json";
 
-/// librqbit's own session file (torrent list + per-torrent piece bitfields, "fastresume")
-/// lives in `<cache>/.session`, so a restart does not re-hash the whole cache. A file it
-/// cannot read is set aside rather than deleted; the index then re-adds what it knows.
-async fn start_session(
-    cache_dir: &Path,
-    persistent: bool,
-    dht_file: Option<PathBuf>,
+/// librqbit's session list in `<cache>/.session`, and the temporary file it writes it through
+/// (`session_persistence/json.rs`: `session.json.tmp`, then renamed).
+const SESSION_FILES: [&str; 2] = ["session.json", "session.json.tmp"];
+
+/// What to move when librqbit cannot start from `<cache>/.session` (a `session.json` torn by a
+/// power cut, one entry it refuses): only the session list, never the `<hash>.bitv` piece
+/// bitfields. librqbit finds a bitfield by info-hash when that torrent is added again
+/// (`initializing.rs` `check` loads `<hash>.bitv` and checks a sample of it), so the index's
+/// re-adds start from what was verified instead of hashing the whole cache. `<hash>.torrent`
+/// files stay too: librqbit reads one only for an entry of `session.json`, and an add writes it
+/// again. `names`: the directory's entries.
+fn set_aside_plan(dir: &Path, names: &[String], now: u64) -> Vec<(PathBuf, PathBuf)> {
+    SESSION_FILES
+        .iter()
+        .filter(|f| names.iter().any(|n| n == *f))
+        .map(|f| (dir.join(f), dir.join(format!("{f}.unusable-{now}"))))
+        .collect()
+}
+
+/// Set aside what `set_aside_plan` names. A `.session` that is not a directory is moved whole
+/// (`.session.unusable-<time>`); nothing to move is an error (starting again would fail the same way).
+fn set_aside_session(cache_dir: &Path, now: u64) -> Result<(), String> {
+    let dir = cache_dir.join(SESSION_DIR);
+    let meta = std::fs::metadata(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let moves = if meta.is_dir() {
+        let names: Vec<String> = std::fs::read_dir(&dir)
+            .map_err(|e| format!("{}: {e}", dir.display()))?
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        set_aside_plan(&dir, &names, now)
+    } else {
+        vec![(
+            dir.clone(),
+            cache_dir.join(format!("{SESSION_DIR}.unusable-{now}")),
+        )]
+    };
+    if moves.is_empty() {
+        return Err(format!("nothing to set aside in {}", dir.display()));
+    }
+    for (from, to) in moves {
+        std::fs::rename(&from, &to).map_err(|e| format!("{}: {e}", from.display()))?;
+        elogln!("cache: moved {} to {}", from.display(), to.display());
+    }
+    Ok(())
+}
+
+/// librqbit's blocking permits (`runtime_worker_threads`, default 8): one is held for the life of
+/// every open file stream (`streaming.rs`), and the same pool runs the initial checks, every piece
+/// write, bitfield flushes and each add. With 8, a few open streams and a check starved the writes,
+/// and a play then waited in `add_torrent` while holding `ops`. The bridge caps its own streams
+/// (`streams::STREAM_SLOTS`, `streams::PEEK_SLOTS`) well below this.
+const BLOCKING_PERMITS: usize = 64;
+/// Torrents librqbit checks at once (`concurrent_init_limit`, default 3); each holds a blocking
+/// permit for the whole check.
+const INIT_LIMIT: usize = 2;
+
+/// The session's options, from the settings in effect at start. `dht_file`: the DHT table to keep,
+/// if any (`dht_state`, and `None` for a start without it).
+fn session_options(
     s: &settings::Settings,
-) -> Result<Arc<Session>, String> {
+    cache_dir: &Path,
+    persist: bool,
+    dht_file: Option<PathBuf>,
+) -> SessionOptions {
     let bps = |v: Option<u64>| v.and_then(|n| NonZeroU32::new(n.min(u32::MAX as u64) as u32));
-    let opts = |persist: bool, keep_dht: bool| SessionOptions {
+    SessionOptions {
         // The DHT state only in our own data directory (`dht_state`): nothing outside our
         // directories, and two bridges with their own data directories can run side by side.
         dht: s.dht.then(|| DhtSessionConfig {
-            persistence: dht_file
-                .clone()
-                .filter(|_| keep_dht)
-                .map(|f| DhtPersistenceConfig {
-                    config_filename: Some(f),
-                    dump_interval: None,
-                }),
+            persistence: dht_file.map(|f| DhtPersistenceConfig {
+                config_filename: Some(f),
+                dump_interval: None,
+            }),
             ..Default::default()
         }),
         disable_local_service_discovery: !s.local_discovery,
@@ -981,28 +1043,34 @@ async fn start_session(
             folder: Some(cache_dir.join(SESSION_DIR)),
         }),
         fastresume: persist,
+        runtime_worker_threads: Some(BLOCKING_PERMITS),
+        concurrent_init_limit: Some(INIT_LIMIT),
         ..Default::default()
-    };
-    let set_aside = || {
-        let from = cache_dir.join(SESSION_DIR);
-        let to = cache_dir.join(format!(".session.unusable-{}", api::now()));
-        std::fs::rename(&from, &to).map_err(|e| e.to_string())?;
-        elogln!("cache: session state moved to {}", to.display());
-        Ok(())
-    };
+    }
+}
+
+/// librqbit's own session file (torrent list + per-torrent piece bitfields, "fastresume")
+/// lives in `<cache>/.session`, so a restart does not re-hash the whole cache. A session list it
+/// cannot read is set aside rather than deleted; the index then re-adds what it knows.
+async fn start_session(
+    cache_dir: &Path,
+    persistent: bool,
+    dht_file: Option<PathBuf>,
+    s: &settings::Settings,
+) -> Result<Arc<Session>, String> {
     let kept = dht_file.is_some() && s.dht;
     start_with(
         persistent,
         kept,
         |dht: bool| {
-            let o = opts(persistent, dht);
+            let o = session_options(s, cache_dir, persistent, dht_file.clone().filter(|_| dht));
             async move {
                 Session::new_with_opts(cache_dir.to_path_buf(), o)
                     .await
                     .map_err(|e| format!("{e:#}"))
             }
         },
-        set_aside,
+        || set_aside_session(cache_dir, api::now()),
     )
     .await
 }
@@ -1134,6 +1202,113 @@ mod tests {
         )
         .await;
         assert!(r.is_err() && !aside.get());
+    }
+
+    #[test]
+    fn only_the_session_list_is_set_aside() {
+        let d = Path::new("c");
+        let names: Vec<String> = [
+            "session.json",
+            "session.json.tmp",
+            "08ada5a7a6183aae1e09d831df6748d566095a10.bitv",
+            "08ada5a7a6183aae1e09d831df6748d566095a10.torrent",
+            "session.json.unusable-3",
+        ]
+        .map(String::from)
+        .to_vec();
+        assert_eq!(
+            set_aside_plan(d, &names, 7),
+            vec![
+                (d.join("session.json"), d.join("session.json.unusable-7")),
+                (
+                    d.join("session.json.tmp"),
+                    d.join("session.json.tmp.unusable-7")
+                ),
+            ]
+        );
+        // Bitfields alone: nothing to move.
+        assert!(set_aside_plan(d, &names[2..4], 7).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_session_that_cannot_start_loses_its_list_and_keeps_its_bitfields() {
+        let c = std::env::temp_dir().join(format!("mote-aside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&c);
+        let s = c.join(SESSION_DIR);
+        std::fs::create_dir_all(&s).unwrap();
+        let bitv = s.join("08ada5a7a6183aae1e09d831df6748d566095a10.bitv");
+        let torrent = s.join("08ada5a7a6183aae1e09d831df6748d566095a10.torrent");
+        std::fs::write(s.join("session.json"), b"{\"torrents\":{\"0\":").unwrap();
+        std::fs::write(&bitv, [0xf0]).unwrap();
+        std::fs::write(&torrent, b"d4:infod").unwrap();
+        // Like librqbit: a session.json it cannot parse fails the start.
+        let starts = std::cell::Cell::new(0);
+        let r = start_with(
+            true,
+            false,
+            |_| {
+                starts.set(starts.get() + 1);
+                let torn = s.join("session.json").exists();
+                async move {
+                    if torn {
+                        Err("error deserializing session database".to_string())
+                    } else {
+                        Ok(())
+                    }
+                }
+            },
+            || set_aside_session(&c, 9),
+        )
+        .await;
+        assert_eq!(r, Ok(()));
+        assert_eq!(starts.get(), 2);
+        assert_eq!(std::fs::read(&bitv).unwrap(), [0xf0], "bitfield kept");
+        assert!(torrent.exists());
+        assert!(!s.join("session.json").exists());
+        assert!(s.join("session.json.unusable-9").exists());
+        assert!(
+            !c.join(".session.unusable-9").exists(),
+            "the directory stays"
+        );
+        // Nothing left to set aside: the start fails instead of trying the same again.
+        assert!(set_aside_session(&c, 10).is_err());
+        // A `.session` that is not a directory is moved whole.
+        std::fs::remove_dir_all(&s).unwrap();
+        std::fs::write(&s, b"x").unwrap();
+        set_aside_session(&c, 11).unwrap();
+        assert!(!s.exists() && c.join(".session.unusable-11").exists());
+        let _ = std::fs::remove_dir_all(&c);
+    }
+
+    #[test]
+    fn the_session_gets_enough_blocking_permits_for_the_streams_the_bridge_allows() {
+        // Streams and peeks each hold a permit for life, each check one: what is left runs the
+        // piece writes, bitfield flushes and adds those reads wait for.
+        const MARGIN: usize = 16;
+        const {
+            assert!(
+                BLOCKING_PERMITS
+                    >= streams::STREAM_SLOTS + streams::PEEK_SLOTS + INIT_LIMIT + MARGIN
+            )
+        };
+        let s = settings::Settings::default();
+        let o = session_options(&s, Path::new("c"), true, None);
+        assert_eq!(o.runtime_worker_threads, Some(BLOCKING_PERMITS));
+        assert_eq!(o.concurrent_init_limit, Some(INIT_LIMIT));
+        assert!(o.listen.is_none(), "outbound only");
+        assert!(o.fastresume);
+        assert!(matches!(
+            o.persistence,
+            Some(SessionPersistenceConfig::Json { folder: Some(ref f) }) if f == &Path::new("c").join(SESSION_DIR)
+        ));
+        // A temporary run keeps nothing; a kept DHT table only when given.
+        let t = session_options(&s, Path::new("c"), false, Some(PathBuf::from("d/dht.json")));
+        assert!(t.persistence.is_none() && !t.fastresume);
+        let dht = t.dht.expect("dht on by default");
+        assert_eq!(
+            dht.persistence.and_then(|p| p.config_filename),
+            Some(PathBuf::from("d/dht.json"))
+        );
     }
 
     #[test]

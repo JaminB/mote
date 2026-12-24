@@ -678,13 +678,26 @@ async fn serve(
     // take away the handle this request is about to read from.
     let opening = store::Opening::new(&act);
 
-    // A kept file is served straight from the keep directory: no torrent, no peers.
+    // A kept file is served straight from the keep directory: no torrent, no peers, no slot.
+    let mut slot = None;
     let (reader, len): (Box<dyn ReadSeek>, u64) = if let Some(p) = app.store.kept_path(f) {
         match tokio::fs::File::open(&p).await {
             Ok(fh) => (Box::new(fh), f.length),
             Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e),
         }
     } else {
+        // Each librqbit stream holds one of its blocking permits for its whole life: the bridge
+        // refuses one over its own cap rather than let reads take every permit (`streams.rs`).
+        let peek = how == Reader::Peek;
+        let slots = if peek {
+            &app.peek_slots
+        } else {
+            &app.stream_slots
+        };
+        slot = match crate::streams::take(slots, peek) {
+            Ok(p) => Some(p),
+            Err(why) => return busy(&why),
+        };
         // Trackers this run has not checked are checked first, outside `ops` (3 s at most).
         store::prepare_load(&app, &hx).await;
         let handle = {
@@ -748,8 +761,20 @@ async fn serve(
         }
         store::apply(&app, id).await;
     }
+    // A read librqbit keeps waiting for 10 minutes is ended unless a viewing lease names the file
+    // (watched or held idle): a paused player keeps its read, a read nobody is behind gives its
+    // permit back.
+    let watched = {
+        let a = app.clone();
+        let hx = hx.clone();
+        move || {
+            let v = a.viewers.lock().unwrap().view(now(), &hx, idx);
+            v.watch || v.idle
+        }
+    };
+    let guarded = crate::streams::Guarded::new(tracked, slot, crate::streams::STALL, watched);
     let mime = mime_for(&fname);
-    let chunks = ReaderStream::with_capacity(tracked, 64 * 1024);
+    let chunks = ReaderStream::with_capacity(guarded, 64 * 1024);
     let mut res = if renderer {
         let a = app.clone();
         Response::new(Body::from_stream(chunks.map(move |c| {
@@ -827,6 +852,19 @@ fn errored(why: &str) -> Response {
             HeaderValue::from_static("error"),
         )],
         format!("torrent error: {why}"),
+    )
+        .into_response()
+}
+
+/// Too many reads open at once (`streams.rs`): `503`, `x-mote-status: busy` and why, at once.
+fn busy(why: &str) -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        [(
+            HeaderName::from_static(X_STATUS),
+            HeaderValue::from_static("busy"),
+        )],
+        why.to_string(),
     )
         .into_response()
 }
@@ -3059,6 +3097,20 @@ mod tests {
             t.starts_with("torrent error: ") && t.contains("os error 112"),
             "{t}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_stream_over_the_cap_is_refused_at_once_with_busy() {
+        let slots = Arc::new(tokio::sync::Semaphore::new(1));
+        let _held = crate::streams::take(&slots, false).unwrap();
+        let why = crate::streams::take(&slots, false).unwrap_err();
+        let r = busy(&why);
+        assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(r.headers().get(X_STATUS).unwrap(), "busy");
+        let b = axum::body::to_bytes(r.into_body(), 4096).await.unwrap();
+        assert!(String::from_utf8(b.to_vec())
+            .unwrap()
+            .starts_with("too many streams open"));
     }
 
     #[test]

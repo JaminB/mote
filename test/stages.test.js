@@ -457,6 +457,9 @@ describe('playError', () => {
     expect(playError({ mode: 'bridge', probe: { ok: false, status: 500 } })).toBe('The bridge could not serve this file (500).')
     // a 503 that is no torrent error (a peek waiting) is not one either
     expect(playError({ mode: 'bridge', probe: { ok: false, status: 503, error: false, text: 'a stream is playing' } })).toMatch(/\(503\)/)
+    // too many reads open on the bridge (0.8.0, x-mote-status: busy)
+    expect(playError({ mode: 'bridge', probe: { ok: false, status: 503, busy: true, text: 'too many streams open (at most 24)' } })).toMatch(/too many files open/)
+    expect(playError({ mode: 'bridge', probe: { ok: false, status: 500, busy: true } })).toMatch(/\(500\)/)
   })
 })
 

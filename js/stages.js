@@ -301,7 +301,7 @@ export function rateChoices (current, rates = RATES) {
 /**
  * What the player says when the video element failed before it ever played. Through the bridge the
  * element's error says nothing about why, so the bridge's own word goes first: the torrent's error from
- * the events stream (`err`), or the stream's answer (`probe`: { ok, status, error, text } from a 1-byte
+ * the events stream (`err`), or the stream's answer (`probe`: { ok, status, error, busy, text } from a 1-byte
  * read; status 0 when it did not answer). The file's format is blamed only when the bridge served bytes
  * (or there is no bridge) and the element still refused them.
  * -> a sentence
@@ -317,6 +317,7 @@ export function playError ({ played = false, ext = '', mode = 'webrtc', err = nu
   if (probe.status === 0) return 'The bridge did not answer. Check that it is running.'
   if (probe.status === 404) return 'The bridge no longer has this file. Open the torrent again.'
   if (probe.status === 409) return 'The bridge is not fetching this file (paused). Resume it to play.'
+  if (probe.status === 503 && probe.busy) return 'The bridge has too many files open at once. Close another player or tab and try again.'
   return `The bridge could not serve this file (${probe.status}).`
 }
 
