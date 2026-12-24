@@ -4106,8 +4106,8 @@ mod tests {
         .unwrap()
     }
 
-    /// Writes the files into `out` and makes their info dict (16 KiB pieces, one file alone or a
-    /// folder `t` of several).
+    /// Writes the files into `out` and makes their info dict (16 KiB pieces; several are torrent
+    /// `t`, whose files librqbit keeps straight in the output folder, as the bridge's own).
     #[cfg(not(windows))]
     fn test_torrent(out: &Path, files: &[(&str, Vec<u8>)]) -> Vec<u8> {
         use aws_lc_rs::digest::{digest, SHA1_FOR_LEGACY_USE_ONLY};
@@ -4122,10 +4122,9 @@ mod tests {
                 files[0].0
             )
         } else {
-            std::fs::create_dir_all(out.join("t")).unwrap();
             let mut l = String::from("d5:filesl");
             for (n, b) in files {
-                std::fs::write(out.join("t").join(n), b).unwrap();
+                std::fs::write(out.join(n), b).unwrap();
                 l += &format!("d6:lengthi{}e4:pathl{}:{n}ee", b.len(), n.len());
             }
             l + "e4:name1:t"
@@ -4328,7 +4327,7 @@ mod tests {
         assert_eq!(resume_data(&session, id), Some(vec![0xfc]), "all 6");
         let mut taken = take_out(&session, &store, id, Resume::Keep).await;
         std::fs::create_dir_all(d.join("keep")).unwrap();
-        std::fs::rename(out.join("t").join("a"), d.join("keep").join("a")).unwrap();
+        std::fs::rename(out.join("a"), d.join("keep").join("a")).unwrap();
         let have = taken.resume.as_mut().unwrap();
         clear_file_pieces(have, piece, total, files[0].0, files[0].1);
         assert_eq!(have, &[0x1c], "pieces 0-2 cleared, 2 shared with b");
@@ -4363,7 +4362,7 @@ mod tests {
         drop(h);
         let mut taken = take_out(&session, &store, id, Resume::Keep).await;
         std::fs::create_dir_all(d.join("keep")).unwrap();
-        std::fs::rename(out.join("t").join("a"), d.join("keep").join("a")).unwrap();
+        std::fs::rename(out.join("a"), d.join("keep").join("a")).unwrap();
         taken.resume.as_mut().unwrap()[0] &= !(0x80 >> 4);
         let load = async {
             let h = test_add(&session, &out, &info).await;
