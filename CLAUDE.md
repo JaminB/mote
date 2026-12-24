@@ -351,7 +351,8 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 nearby.rs bridges on the home network: finding, asking (codes, limits), sealed lists, nearby.json
                 (tested in process on 127.0.0.1; tests never broadcast)
                 trackers.rs tracker check before librqbit: resolve with a deadline, use public only, store
-                every tracker as given for later checks, merge lists; the tracker policy: what a load gives
+                every tracker as given for later checks, merge lists, check asks in lists of 32, 512 a round
+                (`batches`, `learn`; the one recorder of what a check decided); the tracker policy: what a load gives
                 and how a loaded handle compares (`view`, `Held`), and when it is loaded again (`action`,
                 one table for start-up, before a start and upkeep) (tested)
                 streams.rs reads through librqbit: the cap on open reads (players, peeks), the stalled-read end (tested
@@ -396,7 +397,7 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
   `Viewers` / `parse` / `file_active` in `viewers.rs`, `Gate::check` in `api.rs`, `wanted` / `next_hold` / `Pressure` / `row` / `snapshot` in `downloads.rs`, `decide` / `target` / `run_value` / `plist` /
   `desktop_entry` / `swap_with` in `install.rs`, `verify` / `parse_manifest` / `unpack` in `update.rs`, `parse` in `pairing.rs`, `format_line` / `rotate_needed` /
   `redact` / `Limiter` / `panic_text` / `Tap` in `log.rs`, `take` / `Guarded` in `streams.rs`, `session_options` / `set_aside_plan` /
-  `start_with` in `main.rs`, `Run` in `store/session.rs`, `view` / `Held::need` / `action` in `trackers.rs`) and unit-test those. Take a torrent out of the session with its data
+  `start_with` in `main.rs`, `Run` in `store/session.rs`, `view` / `Held::need` / `action` / `batches` in `trackers.rs`) and unit-test those. Take a torrent out of the session with its data
   kept only through `take_out` (never `session.delete(_, false)`). Print with `logln!` / `elogln!`, never
   `println!` / `eprintln!`, so a bridge started at login (no console) still leaves its lines in `bridge.log`.
   Signature tests use keys made in the test or the openssl fixture in `bridge/testdata/`; never a real key. Build zip fixtures in the test
@@ -953,7 +954,12 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   name and a refused tracker on a restored handle were never run. A load resolves nothing (it runs under `ops`): it uses what the run
   knows (`Seen::plan`) and leaves the rest to `tracker_upkeep`; a stream, a mode change and a resume check what it lacks
   first, outside `ops`, within 3 s (`prepare_load`); resume all does it for every torrent it loads in one pass, 3 s in all
-  (`prepare_loads`, `learn_for_loads`). An index rebuilt from a restored handle stores no fallback tracker. Over the cap of 32, trackers of a usable form go first. A re-add never shortens the stored list (`trackers::merge`), nor does the page's library
+  (`prepare_loads`, `learn_for_loads`). Every check is remembered through one private recorder in `trackers.rs`
+(`record_all`, the time taken before the check; `Seen::record` is private, pinned by a scan). Asks are checked in lists
+of 32 (the cap of one decision), at most 512 a round (`batches`, `MAX_NAMES`), first asked first; the rest go back to
+`tracker_upkeep` for the next round at once (0.8.0: before, a check of more than 32 at once left the rest never
+checked, and a load with 26 or more unchecked trackers of its own could miss the fallback). Unit-tested with a fake
+resolver only; a real torrent with 33 or more trackers was never run. An index rebuilt from a restored handle stores no fallback tracker. Over the cap of 32, trackers of a usable form go first. A re-add never shortens the stored list (`trackers::merge`), nor does the page's library
   (`libraryTrackers`, 32). The page gives back, once a torrent per visit, trackers its library holds that a 0.7.3
   bridge's stored magnet lacks (`trackersToRestore`, `POST /t?trackers=1`, which loads nothing); a bridge before 0.7.3
   dropped them for good. Unit-tested only: the login start with no network, the later passes, the reload and the page
@@ -966,7 +972,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   (`reduceMagnet` keeps only `KNOWN_TRACKERS` entries, spelt exactly). The bridge announces a torrent with no usable
   tracker of its own to a fixed public list (`trackers::FALLBACK`, the UDP entries of `KNOWN_TRACKERS` less the four
   whose names did not resolve when probed on 2026-12-23 (`FALLBACK_SKIPPED`; `exodus.desync.com` and `open.stealth.si`
-  resolved without answering and stay), checked like any other), decided per load, never for a private torrent (`private=1`; for a loaded torrent read off its
+  resolved without answering and stay), checked like any other), decided per load (an add checks it first only when the load may need it, `Seen::needs_public`, the same rule), never for a private torrent (`private=1`; for a loaded torrent read off its
   handle, else the info dict, once a run: `Store::private_of`), and never stored, put in a magnet or shared; `/state` says `fallback`
   when the loaded torrent holds only public-list trackers that are not its own (`trackers::fallback_in_use`, read off the
   handle from 0.8.0, so also for one librqbit restored with an earlier run's list; false when not loaded) and the player's peers step says "public

@@ -8,12 +8,10 @@ pub(super) async fn checked_trackers(
     h: &str,
     list: &[String],
 ) -> crate::trackers::TrackerDecision {
-    let d = crate::trackers::filter(list).await;
-    app.store
-        .seen
-        .lock()
-        .unwrap()
-        .record(list, &d, std::time::Instant::now());
+    let d = crate::trackers::learn_given(&app.store.seen, list, |l| async move {
+        crate::trackers::filter(&l).await
+    })
+    .await;
     log_check(h, list.len(), &d);
     d
 }
@@ -65,8 +63,9 @@ pub(super) fn session_trackers(app: &App, stored: &[String], private: bool) -> V
     load.given
 }
 
-/// Check those of `list` this run has not checked yet (or not lately), within the deadline.
-/// Never called under `ops`.
+/// Check those of `list` this run has not checked yet (or not lately), within the deadline: at
+/// most `MAX_NAMES` in one round, in lists of 32, none dropped. What one round could not take goes
+/// back to `tracker_upkeep`, which asks it next. Never called under `ops`.
 pub(super) async fn ask_trackers(app: &App, list: &[String]) {
     let ask = app
         .store
@@ -75,10 +74,14 @@ pub(super) async fn ask_trackers(app: &App, list: &[String]) {
         .unwrap()
         .split(list, std::time::Instant::now())
         .1;
-    crate::trackers::learn(&app.store.seen, ask, |l| async move {
-        crate::trackers::filter(&l).await
+    let left = crate::trackers::learn(&app.store.seen, ask, |l| async move {
+        crate::trackers::filter_many(&l).await.0
     })
     .await;
+    if !left.is_empty() {
+        app.store.to_ask.lock().unwrap().extend(left);
+        app.store.upkeep.notify_one();
+    }
 }
 
 /// Before a load that a request waits for (play, mode, resume), and before `ops` is taken: check
@@ -100,7 +103,7 @@ pub async fn prepare_load(app: &App, hx: &str) {
         &e.trackers,
         private,
         std::time::Instant::now(),
-        |l| async move { crate::trackers::filter(&l).await },
+        |l| async move { crate::trackers::filter_many(&l).await.0 },
     )
     .await;
 }
@@ -245,20 +248,18 @@ pub(super) async fn recheck_trackers(app: &App) -> Recheck {
     // The fallback is checked in the same pass, for the torrents with no usable tracker of their own.
     let mut lists = lists;
     lists.push(crate::trackers::public_list());
-    let t = std::time::Instant::now();
-    let (verdicts, answered) = crate::trackers::filter_many(&lists).await;
-    let mut seen = app.store.seen.lock().unwrap();
+    // Offline, every name is only silent: remembered as such, so the loads that follow do not
+    // each wait for the deadline.
+    let (verdicts, answered) =
+        crate::trackers::learn_all(&app.store.seen, &lists, |l| async move {
+            crate::trackers::filter_many(&l).await
+        })
+        .await;
     let (mut refused, mut skipped) = (0, 0);
-    for (i, (list, d)) in lists.iter().zip(&verdicts).enumerate() {
-        // Offline, every name is only silent: remembered as such, so the loads that follow do
-        // not each wait for the deadline.
-        seen.record(list, d, t);
-        if i < own {
-            refused += d.refused;
-            skipped += d.skipped;
-        }
+    for d in verdicts.iter().take(own) {
+        refused += d.refused;
+        skipped += d.skipped;
     }
-    drop(seen);
     if !answered {
         logln!("Trackers: no tracker name resolved (no network yet?); checking again later");
         return Recheck::Offline;
@@ -465,8 +466,9 @@ pub async fn tracker_upkeep(app: Arc<App>, first: Recheck) {
         };
         if woken {
             let mut ask: Vec<String> = std::mem::take(&mut *app.store.to_ask.lock().unwrap());
-            ask.sort();
-            ask.dedup();
+            // first asked, first checked (a round takes at most `MAX_NAMES`; the rest come back)
+            let mut once = HashSet::new();
+            ask.retain(|t| once.insert(t.clone()));
             ask_trackers(&app, &ask).await;
             let more = refresh_trackers(&app).await;
             wait = wait.saturating_sub(start.elapsed());

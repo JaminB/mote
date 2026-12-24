@@ -360,23 +360,73 @@ pub struct Load {
     pub ask: Vec<String>,
 }
 
-/// Check `ask` with `check` (the resolver: `filter` at run time) and remember the answer. Called
-/// only where no lock is held that a request waits on.
-pub async fn learn<F, Fut>(seen: &std::sync::Mutex<Seen>, ask: Vec<String>, check: F)
+/// Remember what one check decided, list by list; `t`: when the check began. Every result this
+/// run learns goes through here (`Seen::record` is private to this file).
+fn record_all<'a>(
+    seen: &std::sync::Mutex<Seen>,
+    checked: impl IntoIterator<Item = (&'a [String], &'a TrackerDecision)>,
+    t: Instant,
+) {
+    let mut s = seen.lock().unwrap();
+    for (list, d) in checked {
+        s.record(list, d, t);
+    }
+}
+
+/// A list given with a torrent (an add, an index rebuilt), checked as one with `check` (`filter`
+/// at run time): the cap of a stored list applies (`keep`, `over`). Its decision, remembered.
+pub async fn learn_given<F, Fut>(
+    seen: &std::sync::Mutex<Seen>,
+    list: &[String],
+    check: F,
+) -> TrackerDecision
 where
     F: FnOnce(Vec<String>) -> Fut,
     Fut: std::future::Future<Output = TrackerDecision>,
 {
-    if ask.is_empty() {
-        return;
+    let t = Instant::now();
+    let d = check(list.to_vec()).await;
+    record_all(seen, [(list, &d)], t);
+    d
+}
+
+/// Of `ask`, in the order first asked and each once: what one round checks, in lists of at most
+/// `MAX_TRACKERS` (the cap of one decision, so none is dropped) and at most `MAX_NAMES` in all (as
+/// many as one resolution pass looks up, so none is taken for silent without a lookup); and the
+/// rest, for the next round.
+fn batches(ask: Vec<String>) -> (Vec<Vec<String>>, Vec<String>) {
+    let mut once = HashSet::new();
+    let mut ask = ask;
+    ask.retain(|t| once.insert(t.clone()));
+    let rest = ask.split_off(ask.len().min(MAX_NAMES));
+    let lists = ask
+        .chunks(crate::netguard::MAX_TRACKERS)
+        .map(<[String]>::to_vec)
+        .collect();
+    (lists, rest)
+}
+
+/// Check `ask` with `check` (the resolver: `filter_many` at run time, one resolution pass and one
+/// deadline for all its lists) and remember the answer. What one round could not take is given
+/// back, unrecorded. Called only where no lock is held that a request waits on.
+pub async fn learn<F, Fut>(seen: &std::sync::Mutex<Seen>, ask: Vec<String>, check: F) -> Vec<String>
+where
+    F: FnOnce(Vec<Vec<String>>) -> Fut,
+    Fut: std::future::Future<Output = Vec<TrackerDecision>>,
+{
+    let (lists, rest) = batches(ask);
+    if lists.is_empty() {
+        return rest;
     }
     let t = Instant::now();
-    let d = check(ask.clone()).await;
-    seen.lock().unwrap().record(&ask, &d, t);
+    let d = check(lists.clone()).await;
+    record_all(seen, lists.iter().map(Vec::as_slice).zip(&d), t);
+    rest
 }
 
 /// What a load would leave for later (`Seen::plan`), checked now in one `check` (one deadline for
-/// all, not per name). For a request that waits on the load, before it takes the lock.
+/// all, not per name). For a request that waits on the load, before it takes the lock. At most
+/// `MAX_TRACKERS` of its own and the public list: one round always takes them all.
 pub async fn learn_for_load<F, Fut>(
     seen: &std::sync::Mutex<Seen>,
     stored: &[String],
@@ -384,15 +434,36 @@ pub async fn learn_for_load<F, Fut>(
     now: Instant,
     check: F,
 ) where
-    F: FnOnce(Vec<String>) -> Fut,
-    Fut: std::future::Future<Output = TrackerDecision>,
+    F: FnOnce(Vec<Vec<String>>) -> Fut,
+    Fut: std::future::Future<Output = Vec<TrackerDecision>>,
 {
     let ask = seen
         .lock()
         .unwrap()
         .plan(stored, private, &public_list(), now)
         .ask;
-    learn(seen, ask, check).await;
+    // Nothing is left (at most 39 asks); were anything, the load would queue it as it queues
+    // every ask it leaves (`session_trackers`).
+    let _ = learn(seen, ask, check).await;
+}
+
+/// Every stored list checked again (start-up, and the 30 min pass), in one `check` (`filter_many`
+/// at run time): each list's decision, and whether the network answered. Remembered either way:
+/// offline, every name is only silent, so the loads that follow do not each wait for the
+/// deadline.
+pub async fn learn_all<F, Fut>(
+    seen: &std::sync::Mutex<Seen>,
+    lists: &[Vec<String>],
+    check: F,
+) -> (Vec<TrackerDecision>, bool)
+where
+    F: FnOnce(Vec<Vec<String>>) -> Fut,
+    Fut: std::future::Future<Output = (Vec<TrackerDecision>, bool)>,
+{
+    let t = Instant::now();
+    let (d, answered) = check(lists.to_vec()).await;
+    record_all(seen, lists.iter().map(Vec::as_slice).zip(&d), t);
+    (d, answered)
 }
 
 /// `learn_for_load` for several torrents at once (resume all): what each load would leave for
@@ -455,10 +526,7 @@ where
     }
     let t = Instant::now();
     let decisions = check(lists.clone()).await;
-    let mut s = seen.lock().unwrap();
-    for (l, d) in lists.iter().zip(&decisions) {
-        s.record(l, d, t);
-    }
+    record_all(seen, lists.iter().map(Vec::as_slice).zip(&decisions), t);
     true
 }
 
@@ -498,7 +566,7 @@ impl Seen {
     /// Remember what checking `checked` decided. A tracker found usable stays usable for the run
     /// unless a check refuses it: a lookup that fails (or was not made, past `MAX_NAMES`) finds no
     /// private address, and librqbit cannot reach the name then either.
-    pub fn record(&mut self, checked: &[String], d: &TrackerDecision, now: Instant) {
+    fn record(&mut self, checked: &[String], d: &TrackerDecision, now: Instant) {
         for t in checked {
             if d.usable.contains(t) {
                 self.usable.insert(t.clone());
@@ -1322,7 +1390,7 @@ mod tests {
         // Away from the lock, the fake resolver answers; the next plan has the torrent's own.
         learn(&seen, plan.ask, |l| {
             calls.fetch_add(1, Ordering::SeqCst);
-            async move { decide_trackers(&l, &resolved(), &|_| false) }
+            async move { each(&l, &resolved()) }
         })
         .await;
         assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -1352,7 +1420,7 @@ mod tests {
         let mut calls = 0;
         learn_for_load(&seen, &own, false, later, |l| {
             calls += 1;
-            async move { decide_trackers(&l, &resolved(), &|_| false) }
+            async move { each(&l, &resolved()) }
         })
         .await;
         assert_eq!(calls, 1);
@@ -1562,6 +1630,17 @@ mod tests {
             .collect()
     }
 
+    /// A fake `filter_many`: each list decided against `resolved`.
+    fn each(
+        lists: &[Vec<String>],
+        resolved: &HashMap<TrackerTarget, Vec<SocketAddr>>,
+    ) -> Vec<TrackerDecision> {
+        lists
+            .iter()
+            .map(|l| decide_trackers(l, resolved, &|_| false))
+            .collect()
+    }
+
     /// Is `t` known to this run (usable, or waiting after a check)?
     fn checked(seen: &Seen, t: &str) -> bool {
         seen.usable.contains(t) || seen.waiting.contains_key(t)
@@ -1575,13 +1654,17 @@ mod tests {
         let all = answering(&ask, [93, 184, 216, 34]);
         let seen = std::sync::Mutex::new(Seen::default());
         let mut calls = 0;
-        learn(&seen, ask.clone(), |l| {
+        let mut sizes = Vec::new();
+        let left = learn(&seen, ask.clone(), |l| {
             calls += 1;
+            sizes = l.iter().map(Vec::len).collect();
             let all = all.clone();
-            async move { decide_trackers(&l, &all, &|_| false) }
+            async move { each(&l, &all) }
         })
         .await;
         assert_eq!(calls, 1, "one check, one deadline");
+        assert_eq!(sizes, [32, 8], "lists no decision caps");
+        assert!(left.is_empty());
         let s = seen.lock().unwrap();
         let unknown: Vec<&String> = ask.iter().filter(|t| !checked(&s, t)).collect();
         assert!(unknown.is_empty(), "never checked: {unknown:?}");
@@ -1599,7 +1682,7 @@ mod tests {
         let now = Instant::now();
         learn_for_load(&seen, &own, false, now, |l| {
             let all = all.clone();
-            async move { decide_trackers(&l, &all, &|_| false) }
+            async move { each(&l, &all) }
         })
         .await;
         let plan = seen.lock().unwrap().plan(&own, false, &public_list(), now);
@@ -1615,17 +1698,51 @@ mod tests {
         let all = answering(&ask, [93, 184, 216, 34]);
         let seen = std::sync::Mutex::new(Seen::default());
         let mut asked: Vec<String> = Vec::new();
-        learn(&seen, ask.clone(), |l| {
-            asked = l.clone();
+        let left = learn(&seen, ask.clone(), |l| {
+            asked = l.concat();
             let all = all.clone();
-            async move { decide_trackers(&l, &all, &|_| false) }
+            async move { each(&l, &all) }
         })
         .await;
+        assert_eq!(left, ask[MAX_NAMES..], "the 88 left, in order");
         assert_eq!(asked.len(), MAX_NAMES);
         assert_eq!(asked, ask[..MAX_NAMES]);
         let s = seen.lock().unwrap();
         assert!(ask[..MAX_NAMES].iter().all(|t| s.usable.contains(t)));
         assert!(ask[MAX_NAMES..].iter().all(|t| !checked(&s, t)));
+    }
+
+    #[test]
+    fn batches_table() {
+        let sizes = |n: usize| {
+            let (lists, rest) = batches(many("b", n));
+            (lists.iter().map(Vec::len).collect::<Vec<_>>(), rest.len())
+        };
+        assert_eq!(sizes(0), (vec![], 0));
+        assert_eq!(sizes(1), (vec![1], 0));
+        assert_eq!(sizes(32), (vec![32], 0));
+        assert_eq!(sizes(33), (vec![32, 1], 0));
+        assert_eq!(sizes(39), (vec![32, 7], 0));
+        assert_eq!(sizes(512), (vec![32; 16], 0));
+        assert_eq!(sizes(513), (vec![32; 16], 1));
+        assert_eq!(sizes(1100), (vec![32; 16], 588));
+        // duplicates dropped, the first place kept; every list in the order asked
+        let x = many("b", 3);
+        let ask = vec![
+            x[2].clone(),
+            x[0].clone(),
+            x[2].clone(),
+            x[1].clone(),
+            x[0].clone(),
+        ];
+        assert_eq!(
+            batches(ask),
+            (vec![vec![x[2].clone(), x[0].clone(), x[1].clone()]], vec![])
+        );
+        let all = many("b", 1100);
+        let (lists, rest) = batches(all.clone());
+        assert_eq!(lists.concat(), all[..MAX_NAMES]);
+        assert_eq!(rest, all[MAX_NAMES..]);
     }
 
     #[test]

@@ -1998,6 +1998,25 @@ mod tests {
         }
     }
 
+    /// One learn path: what a check decided is remembered only in `trackers.rs` (`record_all`,
+    /// with the time taken before the check), never by the bridge's other files.
+    #[test]
+    fn a_check_is_remembered_only_by_trackers() {
+        for (file, _, code) in sources() {
+            if file == "trackers.rs" {
+                let record = body_of(&code, "fnrecord(&mutself,");
+                assert!(record.starts_with("fnrecord("));
+                for vis in ["pubfnrecord(", "pub(crate)fnrecord(", "pub(super)fnrecord("] {
+                    assert!(!code.contains(vis), "{vis}");
+                }
+                continue;
+            }
+            assert!(!code.contains("Seen::record"), "{file}");
+            assert!(!code.contains("seen.lock().unwrap().record("), "{file}");
+            assert!(!code.contains(".unwrap().record(list"), "{file}");
+        }
+    }
+
     /// The tracker reload policy is `trackers::action` (its table test), and every site asks it:
     /// none writes out a rule of its own. The stream path no longer reads the paused flag itself
     /// (`At::BeforeStart` covers the states it did).
