@@ -142,12 +142,10 @@ pub const FALLBACK_SKIPPED: [&str; 4] = [
 /// The rest of the public list (0.8.0), after `FALLBACK`. Not tied to the page (`KNOWN_TRACKERS`
 /// is the share-link format). Entries seen in public tracker lists on 2026-12-24; whether one
 /// answers is not known here: the bridge checks each like any tracker (its name and addresses),
-/// and a tracker that never answers costs librqbit an announce retried in the background. One
-/// plain-http (works where UDP is blocked) and one https entry only: librqbit's HTTP tracker
-/// client follows redirects without a check (API.md, "Limit, in plain words").
-pub const PUBLIC_MORE: [&str; 8] = [
-    "http://tracker.opentrackr.org:1337/announce",
-    "https://tracker.aburaya.live:443/announce",
+/// and a tracker that never answers costs librqbit an announce retried in the background. UDP
+/// only: librqbit's HTTP tracker client follows redirects without a check (API.md, "Limit, in
+/// plain words"), and the bridge adds no such tracker by its own choice.
+pub const PUBLIC_MORE: [&str; 6] = [
     "udp://tracker.qu.ax:6969/announce",
     "udp://tracker-udp.gbitt.info:80/announce",
     "udp://tracker.dler.org:6969/announce",
@@ -997,8 +995,8 @@ mod tests {
             assert_eq!(is_fallback(t), per_call(t), "{t}");
         }
         assert!(is_fallback(others[0]), "a scheme spelt otherwise");
-        // 0.8.0: the plain-http face of opentrackr is on the list (`PUBLIC_MORE`)
-        assert!(is_fallback(others[4]));
+        // the list is udp only: the plain-http face of opentrackr is not on it
+        assert!(!is_fallback(others[4]));
     }
 
     fn st(v: &[&str]) -> Vec<String> {
@@ -1751,6 +1749,21 @@ mod tests {
         }
     }
 
+    /// The bridge adds no http(s) tracker by its own choice: librqbit follows an http(s) tracker's
+    /// redirects to any address without a check. A torrent's own http trackers are unchanged.
+    #[test]
+    fn the_built_in_public_list_is_udp_only() {
+        let every: Vec<&str> = FALLBACK
+            .iter()
+            .chain(&FALLBACK_SKIPPED)
+            .chain(&PUBLIC_MORE)
+            .copied()
+            .collect();
+        let not_udp: Vec<&&str> = every.iter().filter(|t| !t.starts_with("udp://")).collect();
+        assert!(not_udp.is_empty(), "{not_udp:?}");
+        assert!(public_list().iter().all(|t| t.starts_with("udp://")));
+    }
+
     #[test]
     fn the_public_list_fits_one_decision() {
         let list = public_list();
@@ -1764,9 +1777,6 @@ mod tests {
             assert!(is_fallback(t), "{t}");
             assert!(once.insert(norm(t)), "{t} twice");
         }
-        // one plain-http and one https entry (librqbit follows their redirects unchecked)
-        assert_eq!(list.iter().filter(|t| t.starts_with("http://")).count(), 1);
-        assert_eq!(list.iter().filter(|t| t.starts_with("https://")).count(), 1);
         // one check of the list as one decision keeps every entry
         let d = decide_trackers(&list, &answering(&list, [93, 184, 216, 34]), &|_| false);
         assert_eq!(d.usable, list);
@@ -1860,9 +1870,8 @@ mod tests {
         // None stored: the fallback, without the one whose name answered a private address.
         let (given, fb) = seen.session(&[], false, &public_list());
         assert!(fb);
-        // (the plain-http face of opentrackr shares its name and port with the udp one)
         assert_eq!(given, seen.usable(&public_list()));
-        assert_eq!(given.len(), FALLBACK.len() - 1 + 1);
+        assert_eq!(given.len(), FALLBACK.len() - 1);
         assert!(
             !given.iter().any(|t| t == private),
             "a refused name is never in it"

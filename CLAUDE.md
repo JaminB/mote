@@ -1023,7 +1023,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   0.8.0, `trackers::with_fallback`, `PUBLIC_PER_TORRENT`; before, the list only when none of its own was usable): the
   list is `trackers::FALLBACK` (the UDP entries of `KNOWN_TRACKERS` less the four whose names did not resolve when probed
   on 2026-12-23, `FALLBACK_SKIPPED`; `exodus.desync.com` and `open.stealth.si` resolved without answering and stay), then
-  `PUBLIC_MORE` (eight more seen in public tracker lists on 2026-12-24, one plain-http and one https among them; whether
+  `PUBLIC_MORE` (six more over UDP seen in public tracker lists on 2026-12-24; the list is UDP only, tested; whether
   they answer was never checked: the bridge's own check at run time decides what is used), each checked like any other
   tracker. Decided per load, never for a private torrent (`private=1`; for a loaded torrent read off its handle, else the
   info dict, once a run: `Store::private_of`; `Seen::session` is the one place that says so), and never stored, put in a
@@ -1038,8 +1038,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   its own (`trackers::fallback_in_use`, read off the handle from 0.8.0, so also for one librqbit restored with an earlier
   run's list; false when not loaded) and `publicTrackers` when it holds any (`public_in_use`, 0.8.0); the player's peers
   step says "public trackers" for either. Never run against a real swarm or a real tracker, and the reload after a run
-  never in a running bridge; librqbit's HTTP tracker client follows redirects unchecked and has no timeout, which the two
-  http/https entries of the list expose as any http tracker of a torrent's own does (API.md). Not binding: librqbit 9.1 resolves tracker names
+  never in a running bridge; librqbit's HTTP tracker client follows redirects unchecked and has no timeout, so an http tracker of a torrent's
+  own can point the announce at a local address (API.md); the public list adds none, being UDP only. Not binding: librqbit 9.1 resolves tracker names
   itself on every announce with no hook to pin them, so DNS rebinding after the check still reaches a local
   address until the next start-up. Peer addresses from trackers, DHT and PEX are not filtered. A tracker on the
   user's own LAN is never used (no opt-out). Known limit: one resolution pass looks up at most 512 distinct names

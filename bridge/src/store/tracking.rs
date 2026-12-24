@@ -663,7 +663,7 @@ mod tests {
             e.public_magnet("08ada5a7a6183aae1e09d831df6748d566095a10"),
             e.original_magnet("08ada5a7a6183aae1e09d831df6748d566095a10"),
         ] {
-            assert!(!m.contains("aburaya") && !m.contains("qu.ax"), "{m}");
+            assert!(!m.contains("qu.ax") && !m.contains("dler"), "{m}");
         }
         let mut e = crate::cache::leak::entry();
         e.trackers = own_trackers(fb.clone(), false);

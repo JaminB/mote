@@ -166,10 +166,10 @@ magnet, or none usable in this run), and only then does it still hold public one
 whose names no longer resolve (from 0.7.4: `tracker.openbittorrent.com`, `tracker.tiny-vps.com`,
 `tracker.moeking.me` and `opentracker.i2p.rocks`, `trackers::FALLBACK_SKIPPED`; each only cost a
 lookup that ran to the deadline) (`trackers::FALLBACK`, a test keeps them tied), then, from 0.8.0,
-eight more (`trackers::PUBLIC_MORE`): `http://tracker.opentrackr.org:1337/announce` (the TCP face of
-the first, for networks that block UDP), `https://tracker.aburaya.live:443/announce`, and
-`tracker.qu.ax:6969`, `tracker-udp.gbitt.info:80`, `tracker.dler.org:6969`, `tracker.bittor.pw:1337`,
-`tracker.theoks.net:6969` and `tracker.tryhackx.org:6969` over UDP. They were taken from public
+six more over UDP (`trackers::PUBLIC_MORE`): `tracker.qu.ax:6969`, `tracker-udp.gbitt.info:80`,
+`tracker.dler.org:6969`, `tracker.bittor.pw:1337`, `tracker.theoks.net:6969` and
+`tracker.tryhackx.org:6969`. The list is UDP only (a test keeps it so): the bridge adds no http or
+https tracker by its own choice (see "Limit, in plain words"). They were taken from public
 tracker lists as published on 2026-12-24; whether each answers is not known in advance. Each is
 checked like any other tracker, so one whose name does not resolve or answers a private address is
 left out, and one that never answers costs librqbit an announce retried in the background.
@@ -204,7 +204,7 @@ torrent gets public trackers only when a request waits for them (above).
 Going back to a 0.7.x bridge after 0.8.0: librqbit restores each torrent with the trackers it
 held, public ones included, and the older bridge has no reason to reload it, so it keeps announcing
 to them until it is next loaded again. If that bridge also rebuilds its index from such a torrent, it
-does not know the eight new entries as public and stores them as the torrent's own.
+does not know the six new entries as public and stores them as the torrent's own.
 
 `GET /state` says `"fallback": true` when the loaded torrent holds only public-list trackers that
 are not its own (this run's list or an earlier one's, the skipped names included: librqbit restores
@@ -272,10 +272,9 @@ next start-up. For the same reason a torrent restored by librqbit after a hard k
 once with its old trackers before the start-up check drops it. Peers that trackers, the DHT or
 other peers report are not filtered: the bridge may open BitTorrent connections to private
 addresses they name. librqbit's HTTP tracker client sets no timeout and follows up to 10 redirects
-to any address without a check, so an `http`/`https` tracker (one of a torrent's own, or the two on
-the public list) can send the announce to a local address, and one that never answers holds a
-connection while the torrent runs. The bridge cannot change that; the public list keeps such
-entries to two.
+to any address without a check, so an `http`/`https` tracker of a torrent's own can send the
+announce to a local address, and one that never answers holds a connection while the torrent runs.
+The bridge cannot change that; its own public list is UDP only, so it adds no such tracker.
 
 An `http(s)://` `.torrent` URL is now downloaded under the `/fetch` rules (public addresses only,
 redirects checked, at most 8 MiB, 30 s) instead of by librqbit: a URL on the LAN or this machine
