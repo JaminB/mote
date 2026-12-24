@@ -68,16 +68,11 @@ pub fn run_of(h: &ManagedTorrent) -> Run {
 pub(super) async fn pause(app: &App, h: &Handle) {
     let f = app.store.fetched(h);
     if app.session.pause(h).await.is_ok() {
-        app.store
-            .fetched_base
-            .lock()
-            .unwrap()
-            .insert(h.info_hash(), f);
+        app.store.set_fetched_base(h.info_hash(), f);
         // librqbit cannot change a loaded torrent's trackers: one whose trackers changed while it
         // ran gets them now that it stopped (`tracker_upkeep` loads it again).
-        let hx = hex(h.info_hash());
-        if let Some(e) = app.store.entry(&hx) {
-            if reload_of(app, &hx, h, &e.trackers) != crate::trackers::Reload::Keep {
+        if let Some(e) = app.store.entry(&hex(h.info_hash())) {
+            if reload_of(app, h, &e.trackers) != crate::trackers::Reload::Keep {
                 app.store.upkeep.notify_one();
             }
         }
@@ -87,10 +82,9 @@ pub(super) async fn pause(app: &App, h: &Handle) {
 /// Takes a torrent out of the session and deletes its data (evicted, deleted, or dropped with
 /// `--no-cache`). One whose data stays is taken out by `take_out`.
 pub(super) async fn drop_from_session(app: &App, id: Id20) {
-    app.store.fallback.lock().unwrap().remove(&hex(id));
     if let Some(h) = app.session.get(TorrentIdOrHash::Hash(id)) {
         let f = app.store.fetched(&h);
-        app.store.fetched_base.lock().unwrap().insert(id, f);
+        app.store.set_fetched_base(id, f);
         if let Err(e) = app.session.delete(TorrentIdOrHash::Hash(id), true).await {
             elogln!("cache: removing {}: {e:#}", hex(id));
         }
@@ -147,10 +141,9 @@ pub(super) async fn take_out(
         }
         Resume::Discard => None,
     };
-    store.fallback.lock().unwrap().remove(&hex(id));
     if let Some(h) = session.get(TorrentIdOrHash::Hash(id)) {
         let f = store.fetched(&h);
-        store.fetched_base.lock().unwrap().insert(id, f);
+        store.set_fetched_base(id, f);
         if let Err(e) = session.delete(TorrentIdOrHash::Hash(id), false).await {
             elogln!("cache: removing {}: {e:#}", hex(id));
         }
@@ -411,6 +404,7 @@ pub async fn ensure_loaded(
     // Checked before librqbit sees it: a torn or foreign one would add the wrong torrent.
     let private = info_usable(&info, id)
         .ok_or_else(|| Fail::NotFound("torrent metadata damaged; add the magnet again".into()))?;
+    app.store.note_private(id, private);
     let load = add_stored(app, hex, id, &entry, &info, private, paused, peers);
     load_waiting(
         &app.store.unloaded,
@@ -481,7 +475,7 @@ async fn add_stored(
         initial_peers: (!peers.is_empty()).then_some(peers),
         ..Default::default()
     };
-    let trackers = session_trackers(app, hex, &entry.trackers, private);
+    let trackers = session_trackers(app, &entry.trackers, private);
     let bytes = torrent_bytes(info, &trackers);
     let res = app
         .session
@@ -523,6 +517,12 @@ pub(super) fn info_usable(info: &[u8], id: Id20) -> Option<bool> {
         .ok()
         .filter(|m| m.hash == id)
         .map(|m| m.private)
+}
+
+/// Is a loaded torrent private (`private=1`)? From its handle, as librqbit itself asks before it
+/// starts peers; never from disk. Counted as private when the handle has no metadata (no fallback).
+pub(super) fn handle_private(h: &ManagedTorrent) -> bool {
+    h.with_metadata(|m| m.info.info().private).unwrap_or(true)
 }
 
 /// The error librqbit stopped this torrent with, if it is in its error state.
@@ -1327,16 +1327,21 @@ mod tests {
         let bitv = resume_path(&d, &hex(id));
         let loaded = || async { Ok::<_, ()>(load().await) };
 
-        // What `remove_from_session` did, every take-out does: the fallback entry goes, and the
-        // bytes fetched so far are carried over (a paused handle adds none; never counted twice).
-        store.fetched_base.lock().unwrap().insert(id, 7);
-        store.fallback.lock().unwrap().insert(hex(id), vec![]);
-        let base = |store: &Store| store.fetched_base.lock().unwrap().get(&id).copied();
+        // What `remove_from_session` did, every take-out does: the bytes fetched so far are
+        // carried over (a paused handle adds none; never counted twice).
+        store.set_fetched_base(id, 7);
+        let base = |store: &Store| {
+            store
+                .runtime
+                .lock()
+                .unwrap()
+                .get(&id)
+                .map(|r| r.fetched_base)
+        };
 
         // Discard, discarded: out of the session, and nothing left to resume from
         let out = take_out(&session, &store, id, Resume::Discard).await;
         assert_eq!(base(&store), Some(7), "fetched bytes kept");
-        assert!(!store.fallback.lock().unwrap().contains_key(&hex(id)));
         assert!(!bitv.exists(), "librqbit deletes it with the handle");
         assert_eq!(resume_data(&session, id), None, "not loaded");
         out.discard();
@@ -1402,7 +1407,7 @@ mod tests {
         // the count is written at the take-out (with no base, what the handle reports: here 0;
         // a test has no peer to fetch live bytes from)
         load().await;
-        store.fetched_base.lock().unwrap().remove(&id);
+        store.runtime.lock().unwrap().remove(&id);
         take_out(&session, &store, id, Resume::Discard)
             .await
             .discard();
@@ -1521,6 +1526,53 @@ mod tests {
         let h = test_add(&session, &out, &info).await;
         h.wait_until_initialized().await.unwrap();
         assert_eq!(resume_data(&session, id), Some(vec![0xe0]), "resumed");
+        session.stop().await;
+        let _ = std::fs::remove_dir_all(&d);
+    }
+    /// What `/state`'s `fallback` and `reload_of` read off a loaded handle: its private flag is
+    /// its info dict's (`handle_private`, never the disk), and its trackers are the ones its load
+    /// gave it, as parsed URLs (`handle_trackers`). Added paused: nothing is announced.
+    #[cfg(not(windows))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_handle_says_what_its_info_dict_and_its_load_gave() {
+        let d = std::env::temp_dir().join(format!("mote-handle-says-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let out = d.join("data");
+        std::fs::create_dir_all(&out).unwrap();
+        let session = test_session(&d, None).await;
+        let given: Vec<String> = [
+            "udp://tracker.example.org:1337/announce",
+            "http://other.example.org:80/announce",
+            "UDP://third.example.org:6969/announce",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        for (name, private) in [("pub", false), ("priv", true)] {
+            let data: Vec<u8> = (0..16384 * 2)
+                .map(|i| (i % 251) as u8 + private as u8)
+                .collect();
+            let mut info = test_torrent(&out, &[(name, data)]);
+            if private {
+                info.pop();
+                info.extend(b"7:privatei1ee");
+            }
+            assert_eq!(parse_info(&info).unwrap().private, private, "{name}");
+            let opts = AddTorrentOptions {
+                paused: true,
+                only_files: Some(vec![]),
+                overwrite: true,
+                output_folder: Some(out.to_str().unwrap().into()),
+                ..Default::default()
+            };
+            let add = AddTorrent::TorrentFileBytes(torrent_bytes(&info, &given).into());
+            let h = session.add_torrent(add, Some(opts)).await.unwrap();
+            let h = h.into_handle().unwrap();
+            assert_eq!(handle_private(&h), private, "{name}");
+            let held = handle_trackers(&h);
+            assert!(crate::trackers::same_set(&held, &given), "{name}: {held:?}");
+            assert!(!crate::trackers::fallback_in_use(&held, &[]), "{name}");
+        }
         session.stop().await;
         let _ = std::fs::remove_dir_all(&d);
     }

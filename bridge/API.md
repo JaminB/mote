@@ -160,9 +160,11 @@ and for a magnet still fetching its metadata only when it carries no trackers at
 own are all refused may be private). It is decided per load: it is never stored, never in `magnet`, `original` or `announce`,
 and never in a shared list. A torrent with at least one usable tracker of its own gets none of
 it; once one of its own becomes usable, a paused torrent is loaded again without it (as above),
-a running one at its next load. `GET /state` says `"fallback": true` for a torrent loaded with it,
-also (0.7.4) for one librqbit restored at start-up with only fallback trackers (an earlier run's list,
-the skipped names included).
+a running one at its next load. `GET /state` says `"fallback": true` when the loaded torrent holds
+only public-list trackers that are not its own (this run's list or an earlier one's, the skipped
+names included: librqbit restores a torrent at start-up with what it was given last time). From
+0.8.0 it is read off the loaded torrent: `false` when it is not loaded, and `false` when a stored
+tracker of its own is another spelling of a public one (it announces to its own tracker then).
 
 **Shareable** (0.7.3). What leaves the owner (a guest's or a nearby bridge's list, and the
 `magnet` field of every answer) carries only trackers that pass the rules of form above and say
@@ -312,8 +314,9 @@ a restart (of the page or of the bridge).
 - `have`: verified bytes of the file on disk. `complete`: `have >= length`.
 - `localPath`: only for kept files that exist; for display only. The page can never send a path.
 - `cached`: the cache directory may hold data for this torrent.
-- `fallback` (0.7.3): loaded in this run with the public fallback trackers (see **Fallback** under
-  `POST /t`), since none of its own was usable.
+- `fallback` (0.7.3): the loaded torrent holds only public-list trackers that are not its own (see
+  **Fallback** under `POST /t`), since none of its own was usable. `false` when it is not loaded
+  (0.8.0; before, it said what a load earlier in this run was planned with).
 
 ### `GET /{token}/t/{hash}/{i}`
 
@@ -528,7 +531,7 @@ torrent loaded in librqbit (not for unloaded/evicted ones: use `/state`).
 | `err` | librqbit error text or `null`. |
 | `state` | `checking`, `paused`, `live`, `error`. |
 | `onDisk` | Verified bytes of the torrent on disk (cache). |
-| `fromPeers` | Bytes fetched from peers by this bridge run (resets on bridge restart). |
+| `fromPeers` | Bytes fetched from peers by this bridge run (resets on bridge restart, and from 0.8.0 when the torrent is forgotten). |
 | `serving` | Per file index read in the last 30 s. `fromDisk`: bytes served that were already on disk when asked for. `fromPeers`: bytes served only after waiting for peers. Both count since the bridge started. `waiting`: a read is waiting for peers right now. `source`: where the most recent chunk came from (`disk` or `peers`). `readers`: open HTTP responses. Kept files always count as `disk`. |
 
 "Cache versus peers" for the player: `fromDisk / (fromDisk + fromPeers)` of the file being

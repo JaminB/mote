@@ -322,7 +322,9 @@ mote-plugins.json  makes this repository a plugin repository
 bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is the HTTP contract
                 api.rs routes + guard, store/ cache runtime, cache.rs / paths.rs pure decisions (tested),
                 store/ is one module in files: mod.rs (`Store`, the index, add, forget, apply, tick, reconcile,
-                the source scans), session.rs (the librqbit session side: `Run` (a loaded torrent's state, `run_of`;
+                the per-torrent record `Runtime` (`private`, bytes fetched) and `forget_runtime`, the one place a
+                dropped or forgotten torrent's runtime state is cleared (a test names every `Store` field), the
+                source scans, which read every file of `store/` and fail on any other directory), session.rs (the librqbit session side: `Run` (a loaded torrent's state, `run_of`;
                 every state decision asks it, tested as a table), `take_out` -> `Removed` (the only way a torrent
                 leaves librqbit's session with its data kept: `load`, `park` or `discard` say what becomes of its
                 verified pieces; a test reads every file of the module for any other `delete(_, false)`), loads,
@@ -939,7 +941,10 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   (`reload_refused`, a stream's too; only with no open reader but the asking request, `readers_besides`; an errored one
   is loaded again instead of started, as every errored one is from 0.8.0; a reload whose load fails gives the caller no
   handle, never the deleted one), and `tracker_upkeep` reloads paused, unread ones at most 4 a pass
-  (`pick_reloads`), a running one when it is next paused. The decisions are unit-tested only; a real start-up with a slow
+  (`pick_reloads`), a running one when it is next paused. No tracker reload is made while the torrent's `<hash>.info`
+  is missing (`reload_made`, 0.8.0; one metadata call, a torn file still gets through): upkeep leaves the handle as it
+  is, and a start of one holding a refused tracker answers an error and leaves it paused until the magnet is added again
+  (`Made::Refuse`; said in the log once per torrent). The decisions are unit-tested only; a real start-up with a slow
   name and a refused tracker on a restored handle were never run. A load resolves nothing (it runs under `ops`): it uses what the run
   knows (`Seen::plan`) and leaves the rest to `tracker_upkeep`; a stream, a mode change and a resume check what it lacks
   first, outside `ops`, within 3 s (`prepare_load`); resume all does it for every torrent it loads in one pass, 3 s in all
@@ -956,12 +961,17 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   (`reduceMagnet` keeps only `KNOWN_TRACKERS` entries, spelt exactly). The bridge announces a torrent with no usable
   tracker of its own to a fixed public list (`trackers::FALLBACK`, the UDP entries of `KNOWN_TRACKERS` less the four
   whose names did not resolve when probed on 2026-12-23 (`FALLBACK_SKIPPED`; `exodus.desync.com` and `open.stealth.si`
-  resolved without answering and stay), checked like any other), decided per load, never for a private torrent (`private=1`), and never stored, put in a magnet or shared; `/state` says `fallback` (also for a handle
-  librqbit restored with only fallback trackers, `restored_fallback`, 0.7.4) and the player's peers step says "public
+  resolved without answering and stay), checked like any other), decided per load, never for a private torrent (`private=1`; for a loaded torrent read off its
+  handle, else the info dict, once a run: `Store::private_of`), and never stored, put in a magnet or shared; `/state` says `fallback`
+  when the loaded torrent holds only public-list trackers that are not its own (`trackers::fallback_in_use`, read off the
+  handle from 0.8.0, so also for one librqbit restored with an earlier run's list; false when not loaded) and the player's peers step says "public
   trackers". Never run against a real swarm. Not binding: librqbit 9.1 resolves tracker names
   itself on every announce with no hook to pin them, so DNS rebinding after the check still reaches a local
   address until the next start-up. Peer addresses from trackers, DHT and PEX are not filtered. A tracker on the
-  user's own LAN is never used (no opt-out).
+  user's own LAN is never used (no opt-out). Known limit: one resolution pass looks up at most 512 distinct names
+  (`resolve_all`, `MAX_NAMES`); in the check of every stored tracker (`recheck_trackers`) a name past that is recorded
+  as silent without being looked up, pass after pass, so a library with more than 512 distinct tracker host names
+  leaves some of them unused.
 * The bridge's log (`log.rs`, 0.8.0): `format_line`, rotation in a temp dir, `redact`, the repeat limiter, the panic
   line and the tracing subscriber (under `with_default`) are unit-tested. Never run: a real bridge writing it, a login
   start, a real panic in a release build (abort) and librqbit's own warnings reaching it. The panic line goes through the
