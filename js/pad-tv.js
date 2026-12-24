@@ -57,8 +57,74 @@ export function padAction (k, ctx = {}) {
     case 'next': return ctx.theater ? 'next' : ctx.book ? 'book-next' : ctx.dock ? 'dock-next' : null
     case 'fill': return ctx.theater ? 'fill' : ctx.dock ? 'dock-full' : null
     case 'vol-up': case 'vol-down': case 'mute': return ctx.theater || ctx.dock ? k : null
+    // a book's chapters (level 2): the same as the book's own prev / next
+    case 'chap-prev': return ctx.book && !ctx.theater ? 'book-prev' : null
+    case 'chap-next': return ctx.book && !ctx.theater ? 'book-next' : null
     default: return null
   }
+}
+
+// The section strip's names (pad-wire GO_TO) -> this page's own hashes. The phone names a section, never a route.
+export const GO_HASH = { home: '#/', movies: '#/movies', shows: '#/shows', music: '#/music', books: '#/audiobooks' }
+const STRIP_OF = { home: 'home', movies: 'movies', shows: 'shows', music: 'music', audiobooks: 'books' }
+
+/** The strip's section a page pivot (routes.js pivotOf) belongs to, or '' (files, apps, devices, a search). */
+export const stripOf = pivot => Object.hasOwn(STRIP_OF, pivot ?? '') ? STRIP_OF[pivot] : ''
+
+/**
+ * Where a remote's go lands -> the hash, or null (refused). Refused wherever home would leave something
+ * open behind it that a question waits on or a film plays in: a menu, a dialog, the player. ctx: padAction's.
+ */
+export const padGo = (to, ctx = {}) => Object.hasOwn(GO_HASH, to ?? '') && !ctx.menu && !ctx.modal && !ctx.theater ? GO_HASH[to] : null
+
+/** What a remote's arrows move in now, for the phone (pad-wire LAYERS). ctx: padAction's. */
+export const layerOf = (ctx = {}) => ctx.menu ? 'menu' : ctx.modal ? 'dialog' : ctx.theater ? 'player' : ctx.full ? 'dock' : 'page'
+
+// The speeds a book offers the phone: BOOK_RATES (stages.js) is too long for its sheet.
+export const PHONE_BOOK_RATES = [0.75, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5]
+
+/**
+ * The speeds offered to the phone, at most 8: `base`, with the current speed in place of the nearest one
+ * when it is none of them (a plugin may set 1.15), so the phone always shows the speed that plays.
+ */
+export function phoneRates (current, base = PHONE_BOOK_RATES) {
+  const list = base.slice(0, 8)
+  if (!Number.isFinite(current) || current < 0.25 || current > 4 || list.includes(current)) return list
+  let near = 0
+  for (let i = 1; i < list.length; i++) if (Math.abs(list[i] - current) < Math.abs(list[near] - current)) near = i
+  list[near] = current
+  return list.sort((a, b) => a - b)
+}
+
+/** May the phone's speed be set? Only to one this page offered it. */
+export const rateOffered = (v, offered) => Array.isArray(offered) && offered.includes(v)
+
+/**
+ * A video's text tracks as the phone's subtitle list: [{ label, on }], at most 8 (pad-wire MAX_SUBS).
+ * tracks: [{ label, language, mode }]. A track without a label is named by its language, else by its place.
+ */
+export function subsOf (tracks) {
+  return [...(tracks || [])].slice(0, 8).map((t, i) => ({ label: String(t.label || t.language || `track ${i + 1}`).slice(0, 64), on: t.mode === 'showing' }))
+}
+
+/**
+ * The modes after the phone picked track i (-1: none) among n tracks -> an array of 'showing' | 'disabled',
+ * or null when there is no such track.
+ */
+export function subModes (i, n) {
+  if (!Number.isInteger(i) || i < -1 || i >= Math.min(n, 8)) return null
+  return Array.from({ length: n }, (_, j) => j === i ? 'showing' : 'disabled')
+}
+
+/**
+ * A short id for a picture, the same for the same data: URL (FNV-1a over it, base 36). It names the
+ * picture to the phone, never an item; the phone keeps a picture only under it, and only while it plays.
+ */
+export function artId (url) {
+  let x = 0x811c9dc5
+  const s = String(url ?? '')
+  for (let i = 0; i < s.length; i++) { x ^= s.charCodeAt(i); x = Math.imul(x, 0x01000193) >>> 0 }
+  return x.toString(36) + s.length.toString(36)
 }
 
 /**
@@ -81,10 +147,11 @@ export const NOPE_EDGE = 'edge'
  * or submit is also shown on this screen (toast). Seeks and volume are never answered.
  */
 export function padNope (m, result) {
-  if (result === true || !m || (m.t !== 'key' && m.t !== 'text' && m.t !== 'submit')) return null
-  const k = m.t === 'key' ? m.k : 'text'
+  if (result === true || !m || !['key', 'text', 'submit', 'go', 'sub', 'rate'].includes(m.t)) return null
+  const k = m.t === 'key' ? m.k : m.t === 'submit' ? 'text' : m.t
   if (result === NOPE_EDGE) return { msg: { t: 'nope', k, why: NOPE_EDGE }, toast: false }
-  return { msg: { t: 'nope', k }, toast: m.t === 'submit' || k === 'ok' }
+  // a go refused here: what is open (a dialog, the player) is seen on this screen; a stale subtitle or speed is not
+  return { msg: { t: 'nope', k }, toast: m.t === 'submit' || k === 'ok' || k === 'go' }
 }
 
 /** May a remote type into this field? Never in a refused view or a field marked data-pad="no". */
@@ -149,10 +216,25 @@ export const seekTarget = (to, dur) => Math.max(0, Number.isFinite(dur) && dur >
 /**
  * The playing item as the page tells its remotes -> pad-wire's play shape, or null.
  * p: { kind, title, sub, pos, dur, paused, rate, vol, muted } from the theater or the dock; at: now (ms).
+ * Level 2 adds, all optional: art (artId of the picture), shape, prev / next (there is one), fill (the player
+ * fills the window), loading (the player is open, its file not yet: the phone keeps the card and says so),
+ * chap ({ i, n, title }), subs (subsOf), rates (phoneRates).
  */
 export function playState (p, at) {
   if (!p || !p.title || !Number.isFinite(p.pos)) return null
+  const chap = p.chap && Number.isInteger(p.chap.n) && p.chap.n > 0 && Number.isInteger(p.chap.i) && p.chap.i >= 0 && p.chap.i < p.chap.n
+    ? { i: p.chap.i, n: p.chap.n, title: String(p.chap.title ?? '') }
+    : null
   return {
+    art: typeof p.art === 'string' ? p.art : '',
+    shape: p.shape || (p.kind === 'video' ? 'poster' : 'square'),
+    prev: !!p.prev,
+    next: !!p.next,
+    fill: !!p.fill,
+    loading: !!p.loading,
+    chap,
+    subs: Array.isArray(p.subs) ? p.subs.slice(0, 8) : [],
+    rates: Array.isArray(p.rates) ? p.rates.slice(0, 8) : [],
     kind: p.kind === 'video' || p.kind === 'book' ? p.kind : 'audio',
     title: String(p.title),
     sub: String(p.sub ?? ''),
@@ -175,7 +257,8 @@ export function stateChanged (a, b) {
   const { play: pa, ...ra } = a; const { play: pb, ...rb } = b
   if (JSON.stringify(ra) !== JSON.stringify(rb)) return true
   if (!pa || !pb) return pa !== pb
-  for (const k of ['kind', 'title', 'sub', 'dur', 'paused', 'rate', 'vol', 'muted']) if (pa[k] !== pb[k]) return true
+  for (const k of ['kind', 'title', 'sub', 'dur', 'paused', 'rate', 'vol', 'muted', 'art', 'shape', 'prev', 'next', 'fill', 'loading']) if (pa[k] !== pb[k]) return true
+  for (const k of ['chap', 'subs', 'rates']) if (JSON.stringify(pa[k] ?? null) !== JSON.stringify(pb[k] ?? null)) return true
   const expected = pa.paused ? pa.pos : pa.pos + (pb.at - pa.at) / 1000 * pa.rate
   return Math.abs(pb.pos - expected) > 1.5
 }

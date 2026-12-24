@@ -73,13 +73,21 @@ export async function roomHash (room) {
   return new Uint8Array(d)
 }
 
-/** A name as shown and stored: one line, trimmed, at most MAX_NAME characters; '' when nothing is left. */
-export function cleanName (s) {
+/** A text as shown: one line, trimmed, at most `max` characters; '' when nothing is left. */
+export function cleanLine (s, max) {
   // controls, line and paragraph separators, and the bidi overrides that could turn a name around
   // eslint-disable-next-line no-control-regex
   const one = String(s ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, ' ').replace(/\s+/g, ' ').trim()
-  return [...one].slice(0, MAX_NAME).join('').trim()
+  return [...one].slice(0, max).join('').trim()
 }
+
+/** A name as shown and stored: one line, trimmed, at most MAX_NAME characters; '' when nothing is left. */
+export const cleanName = s => cleanLine(s, MAX_NAME)
+
+/** The remote's two ways to move: 'pad' (a touchpad: swipe, tap) and 'ring' (five buttons). */
+export const SURFACES = new Set(['pad', 'ring'])
+/** Which one a phone's record uses: a record from before there was a choice had the ring. */
+export const surfOf = rec => SURFACES.has(rec?.surf) ? rec.surf : 'ring'
 
 const time = t => Number.isFinite(t) && t >= 0 && t < 1e14 ? Math.floor(t) : 0
 
@@ -154,8 +162,10 @@ export function renamePad (rec, id, name) {
 }
 
 /**
- * The phone's record (localStorage `mote:pad`): { v: 1, inst, name, buzz, tvs: [{ room, id, key, name, used }] },
- * the most recently used first; buzz: vibrate on presses (on unless turned off). A missing or bad install id gets a new one (fill), so a phone always has one.
+ * The phone's record (localStorage `mote:pad`): { v: 1, inst, name, buzz, surf?, tvs: [{ room, id, key, name, used }] },
+ * the most recently used first; buzz: vibrate on presses (on unless turned off); surf: 'pad' or 'ring' (surfOf).
+ * A new install starts with the touchpad; a record from before surf existed loads as it was (no surf: the
+ * ring it had). A missing or bad install id gets a new one (fill), so a phone always has one.
  */
 export function checkPhone (raw, fill = defaultFill) {
   const ok = !!raw && typeof raw === 'object' && raw.v === 1
@@ -165,7 +175,8 @@ export function checkPhone (raw, fill = defaultFill) {
     tvs.push({ room: t.room, id: t.id, key: t.key, name: cleanName(t.name), used: time(t.used) })
     if (tvs.length === MAX_TVS) break
   }
-  return { v: 1, inst: ok && isInst(raw.inst) ? raw.inst : newInst(fill), name: ok ? cleanName(raw.name) : '', buzz: !ok || raw.buzz !== false, tvs }
+  const surf = !ok ? 'pad' : SURFACES.has(raw.surf) ? raw.surf : null
+  return { v: 1, inst: ok && isInst(raw.inst) ? raw.inst : newInst(fill), name: ok ? cleanName(raw.name) : '', buzz: !ok || raw.buzz !== false, ...(surf && { surf }), tvs }
 }
 
 /**

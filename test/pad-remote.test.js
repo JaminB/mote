@@ -1,8 +1,11 @@
 import { describe, it, expect } from 'vitest'
 import {
   swipeDir, tapGuard, pointerOwner, undoPairing, launchPair, retryDelay, livePos, nextSkew, takeState, takeText, liveKeys, jump, clock, spokenTime, statusLine, failState, phoneName,
-  nopeSays, REFUSED_BUZZ, EDGE_BUZZ, REMOTE_TEXT, SWIPE_PX, TRUST_MS, TYPED_MS, RETRY_S
+  nopeSays, REFUSED_BUZZ, EDGE_BUZZ, REMOTE_TEXT, SWIPE_PX, TRUST_MS, TYPED_MS, RETRY_S,
+  screenOf, autoSwitch, IDLE_MS, sectionStrip, touchStart, touchMore, padSteps, isTap, edgeDir, artJoin, keepArt, artFor, playLine, rateLabel, transport,
+  STEP_PX, SLOP_PX, TAP_MS, EDGE_PX, ART_KEEP, STATES
 } from '../js/pad-remote.js'
+import { artParts, checkArt, GO_TO } from '../js/pad-wire.js'
 import { newRoom, newPad, pairLink } from '../js/pad-pair.js'
 
 describe('nopeSays', () => {
@@ -174,5 +177,192 @@ describe('launchPair', () => {
   })
   it('has words for a pairing this phone could not save', () => {
     expect(REMOTE_TEXT.unsaved).toMatch(/did not use the link/)
+  })
+})
+
+describe('level 2: nopeSays for a go', () => {
+  it('says what to do when a go is refused', () => {
+    expect(nopeSays({ t: 'nope', k: 'go' })).toEqual({ buzz: REFUSED_BUZZ, toast: REMOTE_TEXT.goRefused })
+  })
+  it('only buzzes for a subtitle or speed the TV no longer offers', () => {
+    expect(nopeSays({ t: 'nope', k: 'sub' })).toEqual({ buzz: REFUSED_BUZZ, toast: null })
+    expect(nopeSays({ t: 'nope', k: 'rate' })).toEqual({ buzz: REFUSED_BUZZ, toast: null })
+  })
+})
+
+describe('level 2: liveKeys and transport', () => {
+  const book = { kind: 'book', chap: { i: 0, n: 3, title: 'One' } }
+  it('offers the chapter keys only to a page that speaks level 2 and sends a chapter', () => {
+    expect(liveKeys(book, 2).has('chap-next')).toBe(true)
+    expect(liveKeys(book, 1).has('chap-next')).toBe(false)
+    expect(liveKeys({ kind: 'book', chap: null }, 2).has('chap-prev')).toBe(false)
+    expect(liveKeys(null, 2).has('chap-prev')).toBe(false)
+  })
+  it('gives a book its chapters, everything else its neighbours', () => {
+    expect(transport(book, 2)).toEqual(['chap-prev', 'rew', 'toggle', 'ffw', 'chap-next'])
+    expect(transport(book, 1)).toEqual(['prev', 'rew', 'toggle', 'ffw', 'next'])
+    expect(transport({ kind: 'video' }, 2)).toEqual(['prev', 'rew', 'toggle', 'ffw', 'next'])
+    expect(transport(null)).toEqual(['prev', 'rew', 'toggle', 'ffw', 'next'])
+  })
+})
+
+describe('level 2: screens', () => {
+  it('shows pairing with nothing paired, the card when the Mote is not answering or the pairing ended, else the pivots', () => {
+    expect(screenOf({ state: 'live', paired: false })).toBe('pair')
+    for (const s of ['asleep', 'offline', 'gone', 'used', 'fake']) expect(screenOf({ state: s, paired: true })).toBe('down')
+    for (const s of ['idle', 'connecting', 'slow', 'live', 'lost']) expect(screenOf({ state: s, paired: true })).toBe('pad')
+    for (const s of STATES) expect(['pair', 'down', 'pad']).toContain(screenOf({ state: s, paired: true }))
+  })
+  it('switches to playing on the first play, back to remote after a quiet stop or when the TV wants typing', () => {
+    const p = { kind: 'video', title: 'T' }
+    expect(autoSwitch({ pivot: 'remote', was: null, now: p, first: true })).toBe('playing')
+    expect(autoSwitch({ pivot: 'remote', was: null, now: p, idle: 0, t: IDLE_MS })).toBe('playing')
+    expect(autoSwitch({ pivot: 'playing', was: null, now: null, idle: 1000, t: 1000 + IDLE_MS })).toBe('remote')
+    expect(autoSwitch({ pivot: 'playing', was: p, now: p, typing: { kind: 'search' } })).toBe('remote')
+    expect(autoSwitch({ pivot: 'playing', was: p, now: p, typing: { kind: 'secret' } })).toBe('playing')
+  })
+  it('leaves the user\'s own choice alone between those', () => {
+    const p = { kind: 'video', title: 'T' }
+    expect(autoSwitch({ pivot: 'remote', was: p, now: p })).toBe('remote')
+    expect(autoSwitch({ pivot: 'playing', was: null, now: null })).toBe('playing')
+    expect(autoSwitch({ pivot: 'elsewhere', was: null, now: null })).toBe('remote')
+  })
+  it('never moves a pivot the user chose by hand on this connection', () => {
+    const p = { kind: 'video', title: 'T' }
+    expect(autoSwitch({ pivot: 'remote', was: null, now: p, first: true, byHand: true })).toBe('remote')
+    expect(autoSwitch({ pivot: 'remote', was: null, now: p, idle: 0, t: 60000, byHand: true })).toBe('remote')
+    expect(autoSwitch({ pivot: 'playing', was: null, now: null, idle: 0, t: 60000, byHand: true })).toBe('playing')
+    expect(autoSwitch({ pivot: 'playing', was: p, now: p, typing: { kind: 'search' }, byHand: true })).toBe('playing')
+  })
+  it('does not flip on a short gap: a stop, then the next play within IDLE_MS', () => {
+    const p = { kind: 'video', title: 'T' }
+    const q = { kind: 'video', title: 'U' }
+    expect(autoSwitch({ pivot: 'remote', was: p, now: null, idle: 100, t: 100 })).toBe('remote') // stopped, not yet quiet
+    expect(autoSwitch({ pivot: 'playing', was: p, now: null, idle: 100, t: 100 })).toBe('playing')
+    expect(autoSwitch({ pivot: 'remote', was: null, now: q, idle: 100, t: 100 + IDLE_MS - 1 })).toBe('remote') // the next one, soon after
+    expect(autoSwitch({ pivot: 'remote', was: null, now: q, idle: null, t: 9e9 })).toBe('remote') // never quiet, not the first
+  })
+  it('keeps the card through a film loading: a loading play is open, and its line says so', () => {
+    const loading = { kind: 'video', title: 'T', sub: 'S1 E2', loading: true }
+    const playing = { kind: 'video', title: 'T', sub: 'S1 E2' }
+    // the theater opens (loading), then the file arrives: open all the way, the user's remote pivot stays
+    expect(autoSwitch({ pivot: 'remote', was: loading, now: playing })).toBe('remote')
+    expect(autoSwitch({ pivot: 'playing', was: loading, now: playing })).toBe('playing')
+    expect(playLine(loading)).toBe('S1 E2 · loading')
+    expect(playLine({ title: 'T', loading: true })).toBe(REMOTE_TEXT.loading)
+  })
+  it('lights the TV\'s section on the strip, and rests it while a go would be refused', () => {
+    const s = sectionStrip('music')
+    expect(s.map(x => x.to)).toEqual(GO_TO)
+    expect(s.filter(x => x.on).map(x => x.to)).toEqual(['music'])
+    expect(s.every(x => !x.rests)).toBe(true)
+    expect(sectionStrip('', 'dialog').every(x => x.rests && !x.on)).toBe(true)
+    expect(sectionStrip('home', 'player').every(x => x.rests)).toBe(true)
+    expect(sectionStrip('home', 'dock').every(x => !x.rests)).toBe(true)
+  })
+})
+
+describe('level 2: the touchpad', () => {
+  const drag = (dx, dy, steps = 10) => {
+    let g = touchStart(100, 100); const moves = []
+    for (let i = 1; i <= steps; i++) { const r = padSteps(g, 100 + dx * i / steps, 100 + dy * i / steps); g = r.g; moves.push(...r.moves) }
+    return { g, moves }
+  }
+  it('moves one step per 44 px: a drag of 50 px is one move, of 200 px four', () => {
+    expect(STEP_PX).toBe(44)
+    expect(drag(50, 0).moves).toEqual(['right'])
+    expect(drag(0, 200).moves).toEqual(['down', 'down', 'down', 'down'])
+    expect(drag(-200, 0, 1).moves).toEqual(['left', 'left', 'left', 'left']) // one big jump of the finger
+    expect(drag(0, -90).moves).toEqual(['up', 'up'])
+    expect(drag(43, 0).moves).toEqual([])
+  })
+  it('locks to the axis it started on', () => {
+    // mostly right, drifting down by more than a step: still only right
+    expect(drag(100, 60).moves).toEqual(['right', 'right'])
+    let g = touchStart(0, 0)
+    g = padSteps(g, 12, 2).g
+    expect(g.axis).toBe('x')
+    expect(padSteps(g, 12, 300).moves).toEqual([])
+  })
+  it('sends steps back the other way when the finger goes back over its line', () => {
+    let { g } = drag(100, 0)
+    const back = padSteps(g, 100 + 80, 100); g = back.g
+    expect(back.moves).toEqual(['left'])
+    expect(padSteps(g, 100 - 50, 100).moves).toEqual(['left', 'left'])
+  })
+  it('waits for SLOP_PX before choosing an axis, and a still finger is a tap', () => {
+    const g = touchStart(5, 5)
+    const r = padSteps(g, 5 + SLOP_PX - 1, 5)
+    expect(r.moves).toEqual([]); expect(r.g.axis).toBeNull()
+    expect(isTap(r.g, TAP_MS - 1)).toBe(true)
+    expect(isTap(r.g, TAP_MS + 1)).toBe(false)
+    expect(isTap(drag(50, 0).g, 50)).toBe(false)
+    expect(isTap(null, 1)).toBe(false)
+    expect(isTap(touchMore(r.g), 10)).toBe(false) // a second finger: a pinch never taps
+    expect(touchMore(null)).toBe(null)
+    expect(padSteps(g, NaN, 5).moves).toEqual([])
+  })
+  it('repeats at the edge it was moving toward, only there', () => {
+    const box = { w: 300, h: 200 }
+    const right = drag(100, 0).g
+    expect(edgeDir(right, { x: box.w - EDGE_PX + 1, y: 50 }, box)).toBe('right')
+    expect(edgeDir(right, { x: 150, y: 50 }, box)).toBeNull()
+    expect(edgeDir(right, { x: 2, y: 50 }, box)).toBeNull() // the other edge
+    expect(edgeDir(drag(-100, 0).g, { x: 2, y: 50 }, box)).toBe('left')
+    expect(edgeDir(drag(0, 100).g, { x: 50, y: box.h - 2 }, box)).toBe('down')
+    expect(edgeDir(drag(0, 100).g, { x: 50, y: 50 }, box)).toBeNull()
+    expect(edgeDir(drag(0, -100).g, { x: 50, y: 2 }, box)).toBe('up')
+    expect(edgeDir(drag(0, -100).g, { x: 50, y: 150 }, box)).toBeNull()
+    expect(edgeDir(touchStart(0, 0), { x: 0, y: 0 }, box)).toBeNull()
+  })
+})
+
+describe('level 2: pictures on the phone', () => {
+  const url = 'data:image/jpeg;base64,' + Buffer.from([0xff, 0xd8, 0xff, 0xe0, ...Array(9000).fill(3)]).toString('base64')
+  const parts = artParts('pic1', url).map(checkArt)
+  it('joins the parts of the playing picture, in any order', () => {
+    let held = null; let got = null
+    for (const m of [...parts].reverse()) { const r = artJoin(held, m, 'pic1'); held = r.held; got = r.url ?? got }
+    expect(got).toBe(url)
+    expect(held).toBeNull()
+  })
+  it('drops parts of a picture that is not the one playing', () => {
+    const r = artJoin(null, parts[0], 'other')
+    expect(r).toEqual({ held: null, url: null })
+    expect(artJoin(null, parts[0], '').url).toBeNull()
+    const mid = artJoin(null, parts[0], 'pic1').held
+    expect(artJoin(mid, { ...parts[1], id: 'other' }, 'pic1').held).toBe(mid)
+  })
+  it('starts over when a part says another count, and refuses a whole that is not a picture', () => {
+    const mid = artJoin(null, parts[0], 'pic1').held
+    const again = artJoin(mid, { t: 'art', id: 'pic1', i: 0, n: 2, d: 'AAAA' }, 'pic1').held
+    expect(again.n).toBe(2)
+    const svg = 'data:image/svg+xml;base64,' + Buffer.from('<svg></svg>').toString('base64')
+    expect(artJoin(null, { t: 'art', id: 'x', i: 0, n: 1, d: svg }, 'x')).toEqual({ held: null, url: null })
+  })
+  it('keeps at most 4 pictures, the newest first', () => {
+    let list = []
+    for (let i = 0; i < 6; i++) list = keepArt(list, 'p' + i, 'u' + i)
+    expect(list.map(x => x.id)).toEqual(['p5', 'p4', 'p3', 'p2'])
+    expect(ART_KEEP).toBe(4)
+    list = keepArt(list, 'p3', 'u3')
+    expect(list.map(x => x.id)).toEqual(['p3', 'p5', 'p4', 'p2'])
+    expect(artFor(list, 'p4')).toBe('u4')
+    expect(artFor(list, 'p0')).toBeNull()
+    expect(artFor(null, 'p0')).toBeNull()
+    expect(artFor(list, '')).toBeNull()
+    expect(keepArt(null, 'a', 'b')).toEqual([{ id: 'a', url: 'b' }])
+  })
+})
+
+describe('level 2: the playing card\'s words', () => {
+  it('puts who and the chapter under the title', () => {
+    expect(playLine({ sub: 'Mara Vell', chap: { title: 'Two' } })).toBe('Mara Vell · Two')
+    expect(playLine({ sub: '', chap: null })).toBe('')
+    expect(playLine(null)).toBe('')
+  })
+  it('writes a speed', () => {
+    expect(rateLabel(1.25)).toBe('1.25×')
+    expect(rateLabel(1)).toBe('1×')
   })
 })

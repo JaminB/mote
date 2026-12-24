@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
-import { padAction, padNope, NOPE_EDGE, padMayPress, padMayType, padMaySubmit, opensLink, padBack, navDepth, stampNav, fieldKind, nextVolume, seekTarget, playState, stateChanged, padLine, ago, PAD_TEXT } from '../js/pad-tv.js'
-import { checkPlay } from '../js/pad-wire.js'
+import { padAction, padNope, NOPE_EDGE, padMayPress, padMayType, padMaySubmit, opensLink, padBack, navDepth, stampNav, fieldKind, nextVolume, seekTarget, playState, stateChanged, padLine, ago, PAD_TEXT, padGo, GO_HASH, stripOf, layerOf, phoneRates, PHONE_BOOK_RATES, rateOffered, subsOf, subModes, artId } from '../js/pad-tv.js'
+import { checkPlay, GO_TO, ART_ID } from '../js/pad-wire.js'
+import { parseRoute, pivotOf, PIVOTS } from '../js/routes.js'
 import { newRoom, newPad, pairLink } from '../js/pad-pair.js'
 
 describe('padAction', () => {
@@ -253,5 +254,110 @@ describe('a remote\'s back', () => {
 describe('the remotes pane words', () => {
   it('says when the record could not be saved', () => {
     expect(PAD_TEXT.unsaved).toMatch(/Nothing changed/)
+  })
+})
+
+describe('level 2: the section strip', () => {
+  it('maps every strip name to one of the page\'s own pivots, and back', () => {
+    for (const to of GO_TO) {
+      const hash = padGo(to, {})
+      expect(PIVOTS.some(([, , h]) => h === hash)).toBe(true)
+      expect(stripOf(pivotOf(parseRoute(hash)))).toBe(to)
+    }
+    expect(Object.keys(GO_HASH)).toEqual(GO_TO)
+  })
+  it('refuses a go with a menu, a dialog or the player open, and anything not on the strip', () => {
+    for (const ctx of [{ modal: true }, { menu: true }, { theater: true }]) expect(padGo('movies', ctx)).toBeNull()
+    expect(padGo('movies', { full: true, typing: true, dock: true })).toBe('#/movies')
+    for (const to of ['files', 'settings', '#/t/x', 'constructor', '__proto__', undefined]) expect(padGo(to, {})).toBeNull()
+  })
+  it('names no strip section outside it', () => {
+    for (const p of ['files', 'apps', 'devices', null, undefined, 'constructor']) expect(stripOf(p)).toBe('')
+    expect(stripOf('audiobooks')).toBe('books')
+  })
+  it('tells the phone what the arrows move in', () => {
+    expect(layerOf({})).toBe('page')
+    expect(layerOf({ full: true })).toBe('dock')
+    expect(layerOf({ theater: true, full: true })).toBe('player')
+    expect(layerOf({ modal: true, theater: true })).toBe('dialog')
+    expect(layerOf({ menu: true, modal: true })).toBe('menu')
+    expect(layerOf()).toBe('page')
+  })
+  it('maps the chapter keys to a book\'s own, and nothing elsewhere', () => {
+    expect(padAction('chap-prev', { book: true, dock: true })).toBe('book-prev')
+    expect(padAction('chap-next', { book: true, dock: true })).toBe('book-next')
+    expect(padAction('chap-next', { dock: true })).toBeNull()
+    expect(padAction('chap-prev', { book: true, theater: true })).toBeNull()
+  })
+  it('refuses a go out loud, and a stale subtitle or speed quietly', () => {
+    expect(padNope({ t: 'go', to: 'movies', s: 1 }, false)).toEqual({ msg: { t: 'nope', k: 'go' }, toast: true })
+    expect(padNope({ t: 'sub', i: 3, s: 1 }, false)).toEqual({ msg: { t: 'nope', k: 'sub' }, toast: false })
+    expect(padNope({ t: 'rate', v: 3, s: 1 }, false)).toEqual({ msg: { t: 'nope', k: 'rate' }, toast: false })
+    expect(padNope({ t: 'go', to: 'movies', s: 1 }, true)).toBeNull()
+  })
+})
+
+describe('level 2: speeds and subtitles', () => {
+  it('offers at most 8 speeds, always with the one that plays', () => {
+    expect(phoneRates(1)).toEqual(PHONE_BOOK_RATES)
+    expect(phoneRates(1.15)).toHaveLength(8)
+    expect(phoneRates(1.15)).toContain(1.15)
+    expect(phoneRates(1.15)).not.toContain(1.1) // the nearest made room
+    expect(phoneRates(3.5)).toContain(3.5)
+    expect(phoneRates(3.5)).not.toContain(2.5)
+    expect(phoneRates(NaN)).toEqual(PHONE_BOOK_RATES)
+    expect(phoneRates(9)).toEqual(PHONE_BOOK_RATES)
+    expect(phoneRates(2, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10])).toHaveLength(8)
+    expect(PHONE_BOOK_RATES.length).toBeLessThanOrEqual(8)
+  })
+  it('takes only a speed it offered', () => {
+    expect(rateOffered(1.25, [1, 1.25])).toBe(true)
+    expect(rateOffered(1.3, [1, 1.25])).toBe(false)
+    expect(rateOffered(1, undefined)).toBe(false)
+  })
+  it('lists a video\'s tracks, at most 8, named and lit', () => {
+    const tracks = [{ label: 'English', mode: 'showing' }, { label: '', language: 'fr', mode: 'disabled' }, { mode: 'hidden' }]
+    expect(subsOf(tracks)).toEqual([{ label: 'English', on: true }, { label: 'fr', on: false }, { label: 'track 3', on: false }])
+    expect(subsOf(Array(12).fill({ label: 'x'.repeat(90) }))).toHaveLength(8)
+    expect(subsOf(Array(1).fill({ label: 'x'.repeat(90) }))[0].label).toHaveLength(64)
+    expect(subsOf(null)).toEqual([])
+    expect(checkPlay(playState({ kind: 'video', title: 'T', pos: 0, subs: subsOf(tracks) }, 1)).subs).toEqual(subsOf(tracks))
+  })
+  it('shows the track picked and hides the others; -1 hides all; no such track is refused', () => {
+    expect(subModes(1, 3)).toEqual(['disabled', 'showing', 'disabled'])
+    expect(subModes(-1, 2)).toEqual(['disabled', 'disabled'])
+    expect(subModes(3, 3)).toBeNull()
+    expect(subModes(8, 12)).toBeNull() // past the 8 the phone was shown
+    expect(subModes(-2, 3)).toBeNull()
+    expect(subModes(0.5, 3)).toBeNull()
+  })
+})
+
+describe('level 2: the playing item', () => {
+  const p = { kind: 'book', title: 'T', pos: 1, art: 'abc', prev: true, next: 1, fill: 0, chap: { i: 1, n: 4, title: 'Two' }, rates: [1, 1.5] }
+  it('carries the picture, the neighbours, the chapter and the speeds, as checkPlay reads them', () => {
+    const s = playState(p, 9)
+    expect(s.loading).toBe(false)
+    expect(playState({ kind: 'video', title: 'T', pos: 0, dur: 0, loading: 1 }, 0)).toMatchObject({ loading: true, dur: 0, shape: 'poster' })
+    expect(s).toMatchObject({ art: 'abc', shape: 'square', prev: true, next: true, fill: false, chap: { i: 1, n: 4, title: 'Two' }, rates: [1, 1.5] })
+    expect(checkPlay(s)).toEqual(s)
+    expect(playState({ ...p, kind: 'video', chap: { i: 4, n: 4 } }, 9)).toMatchObject({ shape: 'poster', chap: null })
+    expect(playState({ ...p, art: 5, shape: 'wide' }, 9)).toMatchObject({ art: '', shape: 'wide' })
+  })
+  it('counts a new picture, chapter, subtitle or speed as a change', () => {
+    const a = { play: playState(p, 0) }
+    expect(stateChanged(a, { play: playState(p, 0) })).toBe(false)
+    expect(stateChanged(a, { play: playState({ ...p, art: 'def' }, 0) })).toBe(true)
+    expect(stateChanged(a, { play: playState({ ...p, chap: { i: 2, n: 4, title: 'Three' } }, 0) })).toBe(true)
+    expect(stateChanged(a, { play: playState({ ...p, subs: [{ label: 'en', on: true }] }, 0) })).toBe(true)
+    expect(stateChanged(a, { play: playState({ ...p, rates: [1] }, 0) })).toBe(true)
+    expect(stateChanged(a, { play: playState({ ...p, fill: true }, 0) })).toBe(true)
+    expect(stateChanged(a, { play: playState({ ...p, loading: true }, 0) })).toBe(true) // the file arriving is news
+  })
+  it('names a picture by its data, the same each time, in the form the phone accepts', () => {
+    const a = artId('data:image/jpeg;base64,AAAA'); const b = artId('data:image/jpeg;base64,AAAB')
+    expect(a).toBe(artId('data:image/jpeg;base64,AAAA'))
+    expect(a).not.toBe(b)
+    for (const id of [a, b, artId(''), artId('x'.repeat(70000))]) expect(ART_ID.test(id)).toBe(true)
   })
 })

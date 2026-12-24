@@ -134,24 +134,30 @@ describe('handshake', () => {
   const pad = newPad(); const inst = newInst()
   const fps = { offer: 'sha-256 AA', answer: 'sha-256 BB' }
   const fresh = () => addPad(newHost(), pad, now)
-  const run = (host, { tv = pad, padFps = fps, tvFps = fps, phone = inst, at = now + 1 } = {}) => {
+  const run = (host, { tv = pad, padFps = fps, tvFps = fps, phone = inst, at = now + 1, padLevel, tvLevel } = {}) => {
     const [p, t] = pipe()
     return Promise.allSettled([
-      padHandshake({ ch: p, fps: padFps, tv, inst: phone, name: 'Pixel' }).catch(e => { p.close(); throw e }),
-      tvHandshake({ ch: t, fps: tvFps, host: () => host, tvName: 'Living room', now: () => at })
+      padHandshake({ ch: p, fps: padFps, tv, inst: phone, name: 'Pixel', level: padLevel }).catch(e => { p.close(); throw e }),
+      tvHandshake({ ch: t, fps: tvFps, host: () => host, tvName: 'Living room', now: () => at, level: tvLevel })
     ])
   }
 
   it('claims a fresh pairing, then admits only that phone', async () => {
     const host = fresh()
     const [p, t] = await run(host)
-    expect(p.value).toEqual({ name: 'Living room' })
-    expect(t.value).toEqual({ id: pad.id, inst, name: 'Pixel', claim: true })
+    expect(p.value).toEqual({ name: 'Living room', f: 2 })
+    expect(t.value).toEqual({ id: pad.id, inst, name: 'Pixel', claim: true, f: 2 })
     const claimed = seenPad(host, pad.id, inst, 'Pixel', now)
     const [p2, t2] = await run(claimed, { at: now + 99 * CLAIM_MS })
     expect(p2.status).toBe('fulfilled'); expect(t2.value.claim).toBe(false)
     const [p3, t3] = await run(claimed, { phone: newInst() })
     expect(p3.reason.code).toBe('used'); expect(t3.reason.code).toBe('used')
+  })
+  it('agrees on the lower feature level: a level-1 end says none, and the other speaks 1 to it', async () => {
+    const [p, t] = await run(fresh(), { padLevel: 1 })
+    expect(p.value.f).toBe(1); expect(t.value.f).toBe(1)
+    const [p2, t2] = await run(fresh(), { tvLevel: 1 })
+    expect(p2.value.f).toBe(1); expect(t2.value.f).toBe(1)
   })
   it('admits one claim of a link: a second phone claiming it at the same time is told used', async () => {
     const host = fresh() // nobody wrote a claim to the record yet: both handshakes read it unclaimed

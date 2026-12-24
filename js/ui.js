@@ -50,7 +50,14 @@ const PATHS = {
   circle: 'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zm0 2a6 6 0 1 1 0 12 6 6 0 0 1 0-12z',
   edit: 'M4 17.2V20h2.8l8.3-8.3-2.8-2.8zM18.7 8.1a1 1 0 0 0 0-1.4l-1.4-1.4a1 1 0 0 0-1.4 0l-1.2 1.2 2.8 2.8z',
   expand: 'M4 4h6v2H6v4H4zM14 4h6v6h-2V6h-4zM4 14h2v4h4v2H4zM18 14h2v6h-6v-2h4z',
-  collapse: 'M8 4h2v6H4V8h4zM14 4h2v4h4v2h-6zM4 14h6v6H8v-4H4zM14 14h6v2h-4v4h-2z'
+  collapse: 'M8 4h2v6H4V8h4zM14 4h2v4h4v2h-6zM4 14h6v6H8v-4H4zM14 14h6v2h-4v4h-2z',
+  home: 'M12 3 2 12h3v8h5v-5h4v5h5v-8h3z',
+  search: 'M10 3a7 7 0 0 1 5.6 11.2l5.6 5.6-1.4 1.4-5.6-5.6A7 7 0 1 1 10 3zm0 2a5 5 0 1 0 0 10 5 5 0 0 0 0-10z',
+  cc: 'M3 5h18v14H3zM5 7v10h14V7zM7 10h4v1.5H8.5v1h2.5V14H7zM13 10h4v1.5h-2.5v1H17V14h-4z',
+  volume: 'M3 9h4l5-4v14l-5-4H3zM15 8.5a4.5 4.5 0 0 1 0 7v-2a2.5 2.5 0 0 0 0-3z',
+  muted: 'M3 9h4l5-4v14l-5-4H3zM15.6 9.2l1.4-1.4 2 2 2-2 1.4 1.4-2 2 2 2-1.4 1.4-2-2-2 2-1.4-1.4 2-2z',
+  chapprev: 'M4 6h2v12H4zM7 12l6 6V6zM13 12l6 6V6z',
+  chapnext: 'M18 6h2v12h-2zM17 12l-6 6V6zM11 12l-6 6V6z'
 }
 export function icon (name) {
   const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg')

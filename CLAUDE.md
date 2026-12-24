@@ -34,7 +34,9 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    question it answers and the id of the work found; checked again when read, never synced or exported),
    the remotes' pairings (`pad-pair.js`, checked again when read, never synced or exported): `mote:pads` on the page (its room
    and each paired remote's id, key, name, whether the owner renamed it, times and the install id that claimed it) and `mote:pad` in the remote app at
-   `remote/` (its own install id, its name, vibrate on or off, and each paired page's room, id, key and name),
+   `remote/` (its own install id, its name, vibrate on or off, `surf`: the touchpad or the ring (a new install starts
+   with the touchpad; a record from before `surf` loads unchanged and keeps the ring, `surfOf`), and each paired page's room, id, key and name;
+   the playing item's pictures a page sends it are held in memory only, at most 4, never stored),
    and one Cache Storage cache (`mote-shell`, written only by `sw.js`) holding copies of
    the page's own files and the vendored libraries exactly as the site served them. Never file
    contents: no torrent data, no WebTorrent stream response and no bridge response is ever cached.
@@ -277,8 +279,8 @@ js/pad-signal.js remotes: one offer (in copies, one per peer the room can hold) 
 js/pad-link.js  remotes: peer connection, channel, handshake, keep-alive (tested against fake RTC)
 js/pad-host.js  remotes: the page hosting them: limits on offers, handshakes, messages (tested end to end with pad-client)
 js/pad-client.js remotes: the phone connecting (tested end to end with pad-host)
-js/pad-tv.js    remotes: what a press does in each state of the page, what a remote may not do, what it is told (tested)
-js/pad-remote.js remotes: the remote app's decisions: connection states and words, the bar between messages (tested)
+js/pad-tv.js    remotes: what a press does in each state of the page, what a remote may not do, what it is told, the strip's sections, speeds, subtitles (tested)
+js/pad-remote.js remotes: the remote app's decisions: connection states and words, the bar between messages, its screens and pivots, the touchpad's steps, pictures joined (tested)
 js/spatial.js   remotes: which target lies up/down/left/right, groups entered by memory, the start, the edge, the ring's box (tested)
 js/pad-focus.js remotes: what a TV remote's arrows may land on (default deny, the target table, data-pad*), memory per route (tested)
 remote/         the remote app (index.html, remote.js, remote.css, its own manifest): a thin browser-bound shell over js/pad-*.js
@@ -811,6 +813,40 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   tab and a row's last tile, a mouse move ending it, the edge, a search, settings, the up-next card (raised by hand) and the
   full-screen dock (drawn as if a file played: none loads headless); and with a phone tab through the public tracker, an edge
   ticking without a toast and a refusal still showing one. Never run with a real phone, a real TV browser or a playing file.
+  **The phone app** (`remote/`, `pad-remote.js`): two pivots, "remote" (the touchpad or the ring, the section strip, search,
+  back and home, a mini bar of what plays) and "playing" (the picture, title, a line of who and the chapter, the bar, the
+  transport, subtitles and fill for a film, chapters, half minutes and speeds for a book, volume and mute). A tap on a pivot's
+  name or a sideways swipe off the touchpad switches by hand, and a pivot chosen by hand is never moved again on that
+  connection. Otherwise (`autoSwitch`) it goes to "playing" on the connection's first play or on a play that starts after
+  5 s with nothing open (`IDLE_MS`), and back to "remote" once nothing has been open for 5 s or when the TV's field wants
+  typing; so the next episode after a short gap moves nothing. A player open on the TV whose file has not arrived is a play
+  marked `loading` (the card and the mini bar keep its title and say "loading"). Landscape and a tablet show both side by side. The touchpad moves
+  one step per 44 px along the axis the swipe started on (`padSteps`), ticks each step, takes a tap as ok (never with a
+  second finger down: `touchMore`) and keeps moving while the finger is held at the edge it moved toward (`edgeDir`); a
+  screen reader gets five plain buttons inside it. A picture that passed `artOk` but does not decode shows the placeholder. Search
+  takes the screen while it has the keyboard; Enter searches on the TV, whose focus lands on the first result, and the
+  keyboard goes. A Mote that is not answering (or a pairing that ended) gets a card of its own with try again and the other
+  pairings (`screenOf`). Each end says its **feature level** (`f`, `FEATURES` = 2, in auth and ok; none is level 1) and both
+  speak the lower: a level-1 phone drives a level-2 page as before and the reverse (unknown messages and fields are dropped on
+  both ends); the phone shows the strip, subtitles, speeds and chapters only at level 2. Level 2 adds, phone to page, `go`
+  (a closed list of sections, `GO_TO`, mapped by the page to its own hashes: never a route, link, magnet or id; refused with
+  a menu, a dialog or the player open, `padGo`), `sub` (a track by its place in the list sent, or -1), `rate` (only a speed the
+  page offered, `phoneRates`: 8 at most, the playing one always among them) and the keys `chap-prev` / `chap-next`; page to
+  phone, `pivot`, `layer` and `offer` in state and the picture's id, shape, prev / next, fill, loading, chapter, subtitles (8 at
+  most) and speeds in play, and **pictures**: only a `data:` URL the page already holds, JPEG, PNG or WebP whose first bytes
+  are what it says, 64 KB at most (`artOk`; never SVG, never an address), in parts of 3500 characters (`artParts`), once per
+  picture per remote, joined on the phone for the playing item only and checked whole again (`artJoin`), at most 4 held in
+  memory, never stored. Run in headless Chrome only (the TV and the phone in two windows of one throwaway browser on
+  127.0.0.1, both visible, the phone at 390×844 and 844×390 with touch, through the real public tracker, invented items):
+  the strip both ways, a go refused under a dialog, touchpad drags of 50 and 200 px giving 1 and 4 moves, a tap, a two-finger
+  touch sending no ok, the mirror of the dock drawn as if a track played, the pivot kept through a stop for 5 s, a film's
+  player loading (card kept, one switch in all), a pivot chosen by hand kept over a stop and a new play, a film's picture
+  crossing in parts, one over 64 KB never sent and a corrupt PNG showing the placeholder, the subtitle
+  picker against two tracks added to a video element the player was given by hand (no file loads headless), fill, the
+  speed picker and a speed not offered refused, search, the disconnected card (the "not answering" state set by hand: a real
+  one takes a minute of retries) and try again reconnecting, both layouts with nothing off the screen, and no
+  installability errors for `remote/`. Never run: a real phone, a real touch, haptics, a playing file (so the bar, seeking,
+  volume and the chapter keys moving a playing book), and a real Mote going away.
 * Bridges nearby (`nearby.rs`, `js/nearby.js`, `js/qr.js`): unit-tested, ask → allow → sealed list in process on 127.0.0.1, and the
   page in headless Chrome against a fake bridge. Never run: any of it between two real bridges or on a real
   network, so also not the broadcast and its 1.5 s window, the firewall prompt on Windows (one is expected for TCP and

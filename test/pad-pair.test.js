@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   newRoom, newPad, newInst, newHost, pairLink, parsePair, remoteBase, roomHash, cleanName, isRoom, isId, isKey, isInst,
-  checkHost, addPad, dropPad, sweepPads, admit, seenPad, renamePad, checkPhone, addTv, usedTv, forgetTv,
+  checkHost, addPad, dropPad, sweepPads, admit, seenPad, renamePad, checkPhone, addTv, usedTv, forgetTv, surfOf, cleanLine,
   MAX_PADS, MAX_TVS, MAX_NAME, CLAIM_MS
 } from '../js/pad-pair.js'
 import { SHARED_MAX } from '../js/routes.js'
@@ -177,5 +177,32 @@ describe('the phone record', () => {
     expect(r.tvs).toHaveLength(1)
     const many = Array.from({ length: 12 }, (_, i) => ({ room: newRoom(counter(i * 20 + 1)), ...PAD }))
     expect(checkPhone({ v: 1, inst: INST, tvs: many }).tvs).toHaveLength(MAX_TVS)
+  })
+})
+
+describe('the phone\'s surface (surf)', () => {
+  it('starts a new install on the touchpad', () => {
+    expect(checkPhone(null).surf).toBe('pad')
+    expect(checkPhone({ v: 2 }).surf).toBe('pad') // nothing usable: a new install
+    expect(surfOf(checkPhone(null))).toBe('pad')
+  })
+  it('loads a record from before surf existed unchanged: it keeps the ring it had', () => {
+    const old = { v: 1, inst: INST, name: 'kitchen phone', buzz: false, tvs: [{ room: ROOM, id: PAD.id, key: PAD.key, name: 'Living room', used: 1700000000000 }] }
+    const r = checkPhone(JSON.parse(JSON.stringify(old)))
+    expect(r).toEqual(old)
+    expect(JSON.stringify(checkPhone(JSON.parse(JSON.stringify(r))))).toBe(JSON.stringify(r)) // and saved again as it was
+    expect(surfOf(r)).toBe('ring')
+  })
+  it('keeps a choice made, and drops one it does not know', () => {
+    expect(checkPhone({ v: 1, inst: INST, surf: 'ring' }).surf).toBe('ring')
+    expect(checkPhone({ v: 1, inst: INST, surf: 'pad' }).surf).toBe('pad')
+    expect('surf' in checkPhone({ v: 1, inst: INST, surf: 'wheel' })).toBe(false)
+    expect(surfOf({ surf: 'wheel' })).toBe('ring')
+    expect(surfOf(null)).toBe('ring')
+    expect(addTv(checkPhone({ v: 1, inst: INST, surf: 'ring' }), { room: ROOM, ...PAD }, 5).surf).toBe('ring')
+  })
+  it('cleans a line to any length', () => {
+    expect(cleanLine(' a\n\u202eb ', 10)).toBe('a b')
+    expect(cleanLine('x'.repeat(80), 64)).toHaveLength(64)
   })
 })

@@ -13,12 +13,13 @@ export const CHANNEL_MS = 15000 // an answered offer whose channel never opens i
 
 /**
  * deps: { trackers, hash (Uint8Array, roomHash), host() -> the page's record, tvName() -> string, RTC,
- * WebSocket, timers, now, fill, onLive(session), onEnd(session), onMessage(session, msg) }
- * session: { id, inst, name, claim, send(msg), close() }
+ * WebSocket, timers, now, fill, onLive(session), onEnd(session), onMessage(session, msg), level (the feature
+ * level this page speaks, default FEATURES) }
+ * session: { id, inst, name, claim, f (the level the remote and the page both speak), send(msg), close() }
  * -> { stop(), sessions() -> session[], kick(id) (a removed remote: closed at once), live() trackers up }
  */
 export function createPadHost (deps) {
-  const { trackers, hash, host, tvName, RTC, WebSocket, timers = globalThis, now = Date.now, fill, onLive = () => {}, onEnd = () => {}, onMessage = () => {} } = deps
+  const { trackers, hash, host, tvName, RTC, WebSocket, timers = globalThis, now = Date.now, fill, onLive = () => {}, onEnd = () => {}, onMessage = () => {}, level } = deps
   const live = new Map() // pad id -> session
   // pad id -> install id: claims admitted (tvHandshake), kept while this host runs. A claim is made by the
   // handshake's last step, so a failed handshake never made one; the one thing that can still fail after
@@ -40,7 +41,7 @@ export function createPadHost (deps) {
       timers.clearTimeout(giveUp)
       const fps = fingerprints(pc)
       if (!fps) throw new Error('no fingerprints')
-      const who = await tvHandshake({ ch, fps, host, tvName: tvName(), now, fill, claims })
+      const who = await tvHandshake({ ch, fps, host, tvName: tvName(), now, fill, claims, level })
       if (stopped) throw new Error('stopped')
       pending--
       start(who, ch, pc, dc)

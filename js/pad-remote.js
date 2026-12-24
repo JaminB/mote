@@ -3,6 +3,7 @@
 // apply. Pure; remote/remote.js draws the screen and sends what these decide.
 import { fmtTime } from './format.js'
 import { parsePair } from './pad-pair.js'
+import { GO_TO, artOk } from './pad-wire.js'
 
 export const HOLD_MS = 400 // a press held this long starts repeating
 export const REPEAT_MS = 110
@@ -101,14 +102,146 @@ export const EDGE_BUZZ = 4 // a tick: as far as it goes that way
  * What the phone does with a nope (pad-wire fromTv): an arrow at the edge only ticks; a refusal buzzes and
  * says so. -> { buzz: a vibrate pattern, toast: words or null }
  */
-export const nopeSays = m => m?.why === 'edge' ? { buzz: EDGE_BUZZ, toast: null } : { buzz: REFUSED_BUZZ, toast: REMOTE_TEXT.refused }
+export function nopeSays (m) {
+  if (m?.why === 'edge') return { buzz: EDGE_BUZZ, toast: null }
+  // a subtitle or a speed the TV no longer offers: the next state shows what it has
+  if (m?.k === 'sub' || m?.k === 'rate') return { buzz: REFUSED_BUZZ, toast: null }
+  return { buzz: REFUSED_BUZZ, toast: m?.k === 'go' ? REMOTE_TEXT.goRefused : REMOTE_TEXT.refused }
+}
 
-/** Which buttons do something in the page's state. play: checkPlay's or null. */
-export function liveKeys (play) {
+/** Which buttons do something in the page's state. play: checkPlay's or null; f: the level both ends speak. */
+export function liveKeys (play, f = 1) {
   const on = new Set(['up', 'down', 'left', 'right', 'ok', 'back', 'home'])
   if (!play) return on
   for (const k of ['toggle', 'rew', 'ffw', 'prev', 'next', 'fill', 'vol-up', 'vol-down', 'mute']) on.add(k)
+  if (f >= 2 && play.chap) { on.add('chap-prev'); on.add('chap-next') }
   return on
+}
+
+/* ---- the screens ---- */
+
+export const PIVOTS = ['remote', 'playing']
+
+/**
+ * Which screen the phone shows: 'pair' (no Mote to drive), 'down' (the disconnected card: the Mote is not
+ * answering, or the pairing is over), else 'pad' (the pivots). state: STATES; paired: a Mote is chosen.
+ */
+export function screenOf ({ state, paired }) {
+  if (!paired) return 'pair'
+  const line = statusLine(state, '')
+  return line.retry || line.forget ? 'down' : 'pad'
+}
+
+/** How long nothing must have been open before a new play (or the stop) moves the pivot by itself. */
+export const IDLE_MS = 5000
+
+/**
+ * The pivot after a page state. A pivot the user chose by hand (a tap, a swipe) wins for the rest of the
+ * connection: nothing moves it again. Otherwise: to "playing" on the connection's first play, or on a play
+ * that starts after IDLE_MS with nothing open (so not the next episode after a short gap); back to "remote" once nothing has been open for IDLE_MS, or when the TV's field
+ * wants typing. was / now: the play before and after (checkPlay's or null; a loading one counts as open);
+ * typing: the TV's field (checkTyping's or null); byHand: the user chose the pivot since connecting;
+ * first: no play was seen yet on this connection; idle: when nothing became open (ms), null while open; t: now.
+ */
+export function autoSwitch ({ pivot, was, now, typing = null, byHand = false, first = false, idle = null, t = 0 }) {
+  const keep = PIVOTS.includes(pivot) ? pivot : 'remote'
+  if (byHand) return keep
+  if (typing && typing.kind !== 'secret') return 'remote'
+  const quiet = idle != null && t - idle >= IDLE_MS
+  if (now && !was) return first || quiet ? 'playing' : keep
+  if (!now && quiet) return 'remote'
+  return keep
+}
+
+/**
+ * The section strip: GO_TO's sections with the TV's own one lit. pivot: the state's; layer: what the TV's
+ * arrows move in (a dialog, a menu or the player refuses a go, so the strip rests).
+ */
+export function sectionStrip (pivot, layer = 'page') {
+  const rests = layer === 'dialog' || layer === 'menu' || layer === 'player'
+  return GO_TO.map(to => ({ to, label: to, on: to === pivot, rests }))
+}
+
+/* ---- the touchpad: a swipe moves one step per STEP_PX, along the axis it started on; a tap is ok ---- */
+
+export const STEP_PX = 44
+export const SLOP_PX = 10 // a finger that moved less than this has not picked an axis yet (and can still tap)
+export const TAP_MS = 350
+export const EDGE_PX = 28 // a finger held this close to the pad's edge keeps moving that way
+
+/** A new gesture at (x, y). */
+export const touchStart = (x, y) => ({ x0: x, y0: y, axis: null, sent: 0 })
+
+/**
+ * The finger moved to (x, y): -> { g, moves }, the gesture now and the steps to send since the last call
+ * ('up' | 'down' | 'left' | 'right'). One axis per gesture (the first that passes SLOP_PX); going back over the
+ * same line sends steps the other way.
+ */
+export function padSteps (g, x, y, step = STEP_PX) {
+  const dx = x - g.x0; const dy = y - g.y0
+  let axis = g.axis
+  if (!axis) {
+    if (!Number.isFinite(dx) || !Number.isFinite(dy) || Math.max(Math.abs(dx), Math.abs(dy)) < SLOP_PX) return { g, moves: [] }
+    axis = Math.abs(dx) >= Math.abs(dy) ? 'x' : 'y'
+  }
+  const want = Math.trunc((axis === 'x' ? dx : dy) / step)
+  const n = want - g.sent
+  const dir = axis === 'x' ? (n > 0 ? 'right' : 'left') : (n > 0 ? 'down' : 'up')
+  return { g: { ...g, axis, sent: want }, moves: Array(Math.abs(n)).fill(dir) }
+}
+
+/** Was the gesture a tap (ok)? Short, and the finger never picked an axis. */
+export const isTap = (g, ms) => !!g && !g.axis && !g.multi && ms < TAP_MS
+
+/** A second finger came down: the gesture can no longer be a tap (a pinch never sends ok). */
+export const touchMore = g => g && { ...g, multi: true }
+
+/**
+ * A finger held still near the edge it was moving toward -> that direction (it repeats), else null.
+ * at: { x, y } in the pad's own box { w, h }.
+ */
+export function edgeDir (g, at, box) {
+  if (!g?.axis || !g.sent) return null
+  if (g.axis === 'x') return g.sent > 0 ? (at.x > box.w - EDGE_PX ? 'right' : null) : (at.x < EDGE_PX ? 'left' : null)
+  return g.sent > 0 ? (at.y > box.h - EDGE_PX ? 'down' : null) : (at.y < EDGE_PX ? 'up' : null)
+}
+
+/* ---- pictures: joined from the TV's parts, checked whole, held for the playing item only, never stored ---- */
+
+export const ART_KEEP = 4
+
+/**
+ * One art part arrived. held: the picture being joined ({ id, n, parts }) or null; m: checkArt's; want: the
+ * id the playing item names. -> { held, url }: url is the whole picture once every part is in and it passes
+ * artOk, else null. A part for another picture than the one playing is dropped.
+ */
+export function artJoin (held, m, want) {
+  if (!m || !want || m.id !== want) return { held, url: null }
+  const h = held && held.id === m.id && held.n === m.n ? { ...held, parts: held.parts.slice() } : { id: m.id, n: m.n, parts: Array(m.n).fill(null) }
+  h.parts[m.i] = m.d
+  if (h.parts.some(p => p === null)) return { held: h, url: null }
+  const url = h.parts.join('')
+  return { held: null, url: artOk(url) ? url : null }
+}
+
+/** The pictures kept in memory: the newest first, at most ART_KEEP. list: [{ id, url }]. */
+export const keepArt = (list, id, url) => [{ id, url }, ...(list || []).filter(x => x.id !== id)].slice(0, ART_KEEP)
+
+/** A picture kept for this id, or null. */
+export const artFor = (list, id) => (id && (list || []).find(x => x.id === id)?.url) || null
+
+/* ---- the playing card's words ---- */
+
+/** The line under the title: who or what it is from, and the chapter. */
+export const playLine = play => [play?.sub, play?.loading ? REMOTE_TEXT.loading : play?.chap?.title].filter(Boolean).join(' · ')
+
+/** "1.25×". */
+export const rateLabel = r => `${Math.round(r * 100) / 100}×`
+
+/** The transport the playing card shows for a kind: a book's chapters and half minutes, else the item's. */
+export function transport (play, f = 1) {
+  if (play?.kind === 'book') return f >= 2 && play.chap ? ['chap-prev', 'rew', 'toggle', 'ffw', 'chap-next'] : ['prev', 'rew', 'toggle', 'ffw', 'next']
+  return ['prev', 'rew', 'toggle', 'ffw', 'next']
 }
 
 /** How far ⏪ / ⏩ jump, in seconds, for the words on the buttons. */
@@ -186,5 +319,16 @@ export const REMOTE_TEXT = {
   nothing: 'Nothing playing.',
   insecure: 'The remote needs https.',
   unsaved: 'This phone could not save the pairing, so it did not use the link. Free some storage and try again.',
-  refused: 'Do that on the TV itself.'
+  refused: 'Do that on the TV itself.',
+  goRefused: 'Close what is open on the TV first.',
+  touch: 'swipe to move · tap for ok',
+  search: 'search on the TV',
+  loading: 'loading',
+  searchNote: 'The results show on the TV. Search takes you to the first one.',
+  subs: 'subtitles',
+  subsOff: 'off',
+  speed: 'speed',
+  pairedHere: 'paired with this phone',
+  surfPad: 'touchpad',
+  surfRing: 'ring'
 }
