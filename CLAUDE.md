@@ -158,8 +158,10 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    part, 30 s after the page opened it, or, last in line, a pre-roll (0.8.0, `store/preroll.rs`: a lease's
    `next`, the file a page showing a title would play, of a torrent already loaded: never while stream first
    or stop all holds or a disk is full, never a torrent with a held file, in error or needing a reload; at
-   most 2 torrents and 4 files; a stream of the bridge's own, never read, so only the head (32 MiB) and the
-   tail (2 MiB) arrive; nothing selected, no mode, hold, `lastUsed` or watch changes). Everything else is paused, so the bridge never seeds a finished
+   most 2 torrents and 4 files; a stream of the bridge's own, never read, so only the pieces covering the
+   head (32 MiB) and then the tail (2 MiB) arrive, up to 64 MiB more with 16 MiB pieces, and then the stream
+   is let go; nothing selected, no mode, hold, `lastUsed` or watch changes; a torrent holding one is not
+   evicted, and one starts only while it fits under the cache limit). Everything else is paused, so the bridge never seeds a finished
    file or a torrent nobody watches. Stream first (`downloads.rs`): while a watched file is incomplete the
    bridge resolves no background magnet (`POST /t?bg=1`) and serves no peek of missing data; warm/keep
    yield while a stream waits on peers; a user hold stops a file until it is resumed or played. The
@@ -401,7 +403,7 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
   `filter_headers`, `redirect` in `netguard.rs`, `accept` in `ssdp.rs`, `Tickets`, `stream_host_ok`, `peer_ok` in
   `tickets.rs`, `validate` in `plugins.rs`, `tracker_target` / `decide_trackers` in `netguard.rs`,
   `Shares`, `pick_port`, `start_on`, `guest_request_ok`, `listing` in `share.rs`, `parse_remote`, `remote_dest_ok`, `check_list`, `attempts` in `remotes.rs`, everything but the loops in `nearby.rs` (time, addresses and networks are passed in),
-  `Viewers` / `parse` / `file_active` / `pick_prerolls` in `viewers.rs`, `may_preroll` / `preroll_at` in `cache.rs`, `Gate::check` in `api.rs`, `wanted` / `next_hold` / `Pressure` / `row` / `snapshot` / `preroll_allowed` in `downloads.rs`, `decide` / `target` / `run_value` / `plist` /
+  `Viewers` / `parse` / `file_active` / `pick_prerolls` in `viewers.rs`, `may_preroll` / `preroll_at` / `preroll_window` / `preroll_fits` / `evict_pinned` in `cache.rs`, `Gate::check` in `api.rs`, `wanted` / `next_hold` / `Pressure` / `row` / `snapshot` / `preroll_allowed` in `downloads.rs`, `decide` / `target` / `run_value` / `plist` /
   `desktop_entry` / `swap_with` in `install.rs`, `verify` / `parse_manifest` / `unpack` in `update.rs`, `parse` in `pairing.rs`, `format_line` / `rotate_needed` /
   `redact` / `Limiter` / `panic_text` / `Tap` in `log.rs`, `take` / `Guarded` in `streams.rs`, `session_options` / `set_aside_plan` /
   `start_with` / `peer_limit` / `peer_opts` / `files_line` in `main.rs`, `peers_line` / `tally` in `peers.rs`, `Run` in `store/session.rs`, `view` / `Held::need` / `action` / `batches` in `trackers.rs`) and unit-test those. Take a torrent out of the session with its data
@@ -1094,13 +1096,20 @@ before merge; merging to `main` deploys the site to GitHub Pages.
 * Hot start (0.8.0, `viewers` `next`, `store/preroll.rs`): a title's page (a film, a show) names in the lease the
   file play or resume would read (`S.next`, set by `movieView` / `showView`; only items this library holds, only
   while the page is in sight); the bridge keeps that torrent running and holds a stream of its own on the file,
-  never read, so librqbit fetches its head (32 MiB, librqbit's fixed stream window) and then its tail (2 MiB).
+  never read, so librqbit fetches the pieces covering its head (32 MiB, librqbit's fixed stream window) and then
+  its tail (2 MiB): whole pieces, so up to 64 MiB more with 16 MiB pieces (`preroll_window`). A resume point is
+  pre-rolled from the file's start, not from the resume position. Once both are on disk the stream is let go and
+  the torrent pauses (`preroll_at` answers `None`). A torrent holding a pre-roll is not evicted (`evict_pinned`),
+  and a pre-roll starts only while the cache, the others starting with it and its window fit under the limit
+  (`preroll_fits`), so it never evicts anything; the pick is worked out once per tick (`Store::tick_pick`).
   The page sends `next` only to a bridge reporting 0.8.0 or later (`takesNext`: a 0.7.5 bridge refuses the whole
   lease with an unknown field), asking `GET /bridge` once per connection when it has one to send. Unit-tested:
   the parser, the order, grace and time limit, the caps, the plan (`may_preroll`, `Plan::preroll`, `run` without
-  it), the gate (`preroll_allowed`), where the stream is held (`preroll_at`), the page's lease and body; source
-  scans pin that `preroll.rs` touches no index field, read bookkeeping, restart or reload, and that an errored
-  torrent is restarted only for the plan without the pre-roll. Against two real librqbit sessions on 127.0.0.1
+  it), the gate (`preroll_allowed`), where the stream is held and when it is let go (`preroll_at`), the window,
+  the fit and the eviction pin, the page's lease and body; source scans pin that `preroll.rs` touches no index
+  field, read bookkeeping, restart or reload, that an errored torrent is restarted only for the plan without the
+  pre-roll, and that every way out lets go of the streams (`take_out`, `drop_from_session`, `forget_runtime`, the
+  errored arm, the tick's sweep) and a lease change brings every holder in line. Against two real librqbit sessions on 127.0.0.1
   (Linux in CI only): a held stream on an unselected file brings exactly the head, then the tail, and the file
   stays unselected. Never run: a real swarm, a real bridge with the page (the page's side ran in no browser),
   a torrent not yet loaded in this run (after a restart a stream-mode torrent loads at its first play, so its

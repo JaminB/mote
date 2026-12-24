@@ -317,21 +317,45 @@ pub const PREROLL_TAIL: u64 = 2 * 1024 * 1024;
 
 /// Where a pre-roll holds its stream in a file (`have` as `file_ranges` reads it): at its start while
 /// any of its first `PREROLL_HEAD` bytes is missing, then at its last `PREROLL_TAIL` bytes. librqbit
-/// then fetches the pieces from there to at most `PREROLL_HEAD` further, never past the file's end;
-/// once the tail is there too, nothing is left in that window and nothing more arrives.
+/// then fetches the pieces covering from there to at most `PREROLL_HEAD` further, never past the
+/// file's end. `None` once the head and the tail are both on disk: nothing is left to bring, so the
+/// stream is let go and the torrent pauses (no peers held for nothing).
 pub fn preroll_at(
     have: &[u8],
     piece_len: u64,
     total_len: u64,
     file_offset: u64,
     file_len: u64,
-) -> u64 {
+) -> Option<u64> {
     let head = file_len.min(PREROLL_HEAD);
+    let tail = file_len.saturating_sub(PREROLL_TAIL);
     let ranges = file_ranges(have, piece_len, total_len, file_offset, file_len);
-    match ranges.first() {
-        Some(&(0, end)) if end >= head => file_len.saturating_sub(PREROLL_TAIL),
-        _ => 0,
+    let head_in = matches!(ranges.first(), Some(&(0, end)) if end >= head);
+    let tail_in = matches!(ranges.last(), Some(&(start, end)) if start <= tail && end >= file_len);
+    match (head_in, tail_in) {
+        (false, _) => Some(0),
+        (true, false) => Some(tail),
+        (true, true) => None,
     }
+}
+
+/// The most a pre-roll of a file brings: the pieces covering its head and its tail, so up to two
+/// pieces more at each end (one 16 MiB piece each side of a 32 MiB head is 64 MiB).
+pub fn preroll_window(piece_len: u64, file_len: u64) -> u64 {
+    (PREROLL_HEAD + PREROLL_TAIL).min(file_len) + 4 * piece_len
+}
+
+/// May a pre-roll start: the cache (`used`), the pre-rolls already admitted in this pick
+/// (`reserved`) and this one's `window` stay within the limit, so a pre-roll never makes the bridge
+/// evict anything.
+pub fn preroll_fits(used: u64, reserved: u64, window: u64, limit: u64) -> bool {
+    used.saturating_add(reserved).saturating_add(window) <= limit
+}
+
+/// A cached torrent eviction must not take: still checking, a file `pinned` says so of, an open
+/// read, or a pre-roll held on it (the head it is fetching would go with it).
+pub fn evict_pinned(checking: bool, files_pinned: bool, reading: bool, prerolling: bool) -> bool {
+    checking || files_pinned || reading || prerolling
 }
 
 /// The whole download policy. Warm and keep run to completion with or without a page, except
@@ -900,47 +924,111 @@ mod tests {
         // one 100 MiB file in 4 MiB pieces: the head is pieces 0..8
         let total = 100 * MIB;
         let n = total.div_ceil(pl);
-        assert_eq!(preroll_at(&bits(n, |_| false), pl, total, 0, total), 0);
+        assert_eq!(
+            preroll_at(&bits(n, |_| false), pl, total, 0, total),
+            Some(0)
+        );
         let head = bits(n, |p| p < 8);
-        assert_eq!(preroll_at(&head, pl, total, 0, total), total - PREROLL_TAIL);
+        assert_eq!(
+            preroll_at(&head, pl, total, 0, total),
+            Some(total - PREROLL_TAIL)
+        );
         // one piece of the head missing: still at the start
         let gap = bits(n, |p| p < 8 && p != 7);
-        assert_eq!(preroll_at(&gap, pl, total, 0, total), 0);
+        assert_eq!(preroll_at(&gap, pl, total, 0, total), Some(0));
         // pieces past the head alone do not count
-        assert_eq!(preroll_at(&bits(n, |p| p >= 1), pl, total, 0, total), 0);
+        assert_eq!(
+            preroll_at(&bits(n, |p| p >= 1), pl, total, 0, total),
+            Some(0)
+        );
         // a file starting part way into a piece: its head ends in piece 8
         let (off, len) = (3 * MIB, 90 * MIB);
         let t2 = off + len + 5 * MIB;
         let n2 = t2.div_ceil(pl);
-        assert_eq!(preroll_at(&bits(n2, |p| p < 8), pl, t2, off, len), 0);
+        assert_eq!(preroll_at(&bits(n2, |p| p < 8), pl, t2, off, len), Some(0));
         assert_eq!(
             preroll_at(&bits(n2, |p| p < 9), pl, t2, off, len),
-            len - PREROLL_TAIL
+            Some(len - PREROLL_TAIL)
         );
         // a file smaller than the head: its head is all of it, so it is held at the start until
         // complete (and a complete file is never pre-rolled)
         let small = 10 * MIB;
         let n3 = small.div_ceil(pl);
-        assert_eq!(preroll_at(&bits(n3, |p| p < 2), pl, small, 0, small), 0);
         assert_eq!(
-            preroll_at(&bits(n3, |_| true), pl, small, 0, small),
-            small - PREROLL_TAIL
+            preroll_at(&bits(n3, |p| p < 2), pl, small, 0, small),
+            Some(0)
         );
+        assert_eq!(preroll_at(&bits(n3, |_| true), pl, small, 0, small), None);
         // the last file, ending in a short last piece: the tail window ends at the file's end
         let (off4, len4) = (50 * MIB, 41 * MIB + 7);
         let t4 = off4 + len4;
         let n4 = t4.div_ceil(pl);
         let head4 = bits(n4, |p| (12..=20).contains(&p));
-        assert_eq!(preroll_at(&head4, pl, t4, off4, len4), len4 - PREROLL_TAIL);
+        assert_eq!(
+            preroll_at(&head4, pl, t4, off4, len4),
+            Some(len4 - PREROLL_TAIL)
+        );
         // a file between the head and the head plus the tail: the tail starts inside the head
         let mid = PREROLL_HEAD + MIB;
         let n5 = mid.div_ceil(pl);
         assert_eq!(
             preroll_at(&bits(n5, |p| p < 8), pl, mid, 0, mid),
-            mid - PREROLL_TAIL
+            Some(mid - PREROLL_TAIL)
         );
+        // head and tail both on disk: nothing left, the stream is let go
+        let both = bits(n, |p| p < 8 || p >= (total - PREROLL_TAIL) / pl);
+        assert_eq!(preroll_at(&both, pl, total, 0, total), None);
+        // the tail alone is no head
+        let tail_only = bits(n, |p| p >= (total - PREROLL_TAIL) / pl);
+        assert_eq!(preroll_at(&tail_only, pl, total, 0, total), Some(0));
+        // the tail's first piece missing: held at the tail
+        let gap = bits(n, |p| p < 8 || p > (total - PREROLL_TAIL) / pl);
+        assert_eq!(
+            preroll_at(&gap, pl, total, 0, total),
+            Some(total - PREROLL_TAIL)
+        );
+        // the short last piece of the last file counts for its tail
+        let all4 = bits(n4, |p| (12..=20).contains(&p) || p == n4 - 1);
+        assert_eq!(preroll_at(&all4, pl, t4, off4, len4), None);
         // nothing known (no pieces, an empty file)
-        assert_eq!(preroll_at(&[], 0, 0, 0, 0), 0);
+        assert_eq!(preroll_at(&[], 0, 0, 0, 0), Some(0));
+    }
+
+    #[test]
+    fn a_pre_roll_fits_the_cache_or_does_not_start() {
+        const MIB: u64 = 1024 * 1024;
+        // the window: head and tail, the pieces around them at worst; a small file at most itself
+        assert_eq!(preroll_window(16 * 1024, 1 << 40), 34 * MIB + 64 * 1024);
+        assert_eq!(preroll_window(16 * MIB, 1 << 40), 34 * MIB + 64 * MIB);
+        assert_eq!(preroll_window(MIB, 10 * MIB), 14 * MIB);
+        let w = preroll_window(4 * MIB, 1 << 40);
+        let limit = 1000 * MIB;
+        assert!(preroll_fits(0, 0, w, limit));
+        assert!(preroll_fits(limit - w, 0, w, limit), "exactly at the limit");
+        assert!(!preroll_fits(limit - w + 1, 0, w, limit), "one byte over");
+        // the ones admitted before it in the same pick count
+        assert!(preroll_fits(limit - 2 * w, w, w, limit));
+        assert!(!preroll_fits(limit - 2 * w, w + 1, w, limit));
+        // a cache already over its limit starts none
+        assert!(!preroll_fits(limit + 1, 0, 0, limit));
+        assert!(
+            !preroll_fits(u64::MAX, u64::MAX, u64::MAX, limit),
+            "never wraps"
+        );
+    }
+
+    #[test]
+    fn a_torrent_holding_a_pre_roll_is_never_evicted() {
+        assert!(!evict_pinned(false, false, false, false));
+        assert!(evict_pinned(false, false, false, true), "its head would go");
+        for (c, f, r) in [
+            (true, false, false),
+            (false, true, false),
+            (false, false, true),
+        ] {
+            assert!(evict_pinned(c, f, r, false));
+            assert!(evict_pinned(c, f, r, true));
+        }
     }
 
     #[test]

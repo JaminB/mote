@@ -401,12 +401,18 @@ From 0.8.0 the body may also hold `"next": [["<info-hash>", 2]]` (see below).
   loaded or reloaded for it.
   What the bridge does with it: while no watched file is incomplete (stream first), nothing is stopped
   (stop all) and no torrent stopped on a full disk, it keeps such a torrent running and opens a stream of
-  the file itself that it never reads. librqbit fetches the pieces from an open stream's position up to
-  32 MiB further, selected or not, so with nothing selected only the file's first 32 MiB arrive, then
-  (the stream moved there once the head is on disk) its last 2 MiB, where an MP4 may keep its index; then
-  nothing more. It never selects the file, changes its mode, marks anything kept or held, counts it as
-  watched or read (no stream first, no `lastUsed`: opening a title's page does not keep it from eviction),
-  pins it in the cache or starts a torrent in librqbit's error state. It yields: a file being fetched for
+  the file itself that it never reads. librqbit fetches the pieces covering an open stream's position up
+  to 32 MiB further, selected or not, so with nothing selected only the pieces covering the file's first
+  32 MiB arrive, then (the stream moved there once the head is on disk) the pieces covering its last 2 MiB,
+  where an MP4 may keep its index. Whole pieces move, so with 16 MiB pieces that is up to 64 MiB more at
+  worst (`cache::preroll_window`). Once head and tail are both on disk the stream is let go and the torrent
+  pauses at the next pass (no peers held with nothing to fetch); it is not opened again while that stays
+  so. The file is pre-rolled from its start, also for a resume point: the resume position itself is not
+  fetched ahead. It never selects the file, changes its mode, marks anything kept or held, counts it as
+  watched or read (no stream first, no `lastUsed`) or starts a torrent in librqbit's error state. While a
+  torrent holds a pre-roll it is not evicted (its head would go with it), and a pre-roll not yet held
+  starts only while the cache's bytes, the windows of the others starting with it and its own window stay
+  within the cache limit, so a pre-roll never makes the bridge evict anything. It yields: a file being fetched for
   its mode or a watch, a complete or kept file, a torrent with any file the user paused, and one that would
   have to be loaded again first (it holds a tracker refused in this run) get none. At most 2 torrents and
   4 files are pre-rolled at once, the newest `next` first. A file a lease stops naming is pre-rolled

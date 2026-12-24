@@ -27,10 +27,21 @@ fn disk_full(app: &App) -> bool {
     })
 }
 
-/// The files of a loaded torrent as the plan sees them, if it may be pre-rolled at all: settled (not
-/// checking) and not in librqbit's error state, so a pre-roll never asks for a restart; and, paused,
-/// startable as it is (no tracker reload due), so one that cannot be pre-rolled takes no place.
-fn preroll_views(app: &App, hx: &str, alive: bool) -> Option<Vec<FileView>> {
+/// A loaded torrent as the pick sees it: its files as the plan does, and where each lies in its
+/// verified pieces (for `preroll_at` and `preroll_window`).
+struct Candidate {
+    views: Vec<FileView>,
+    have: Vec<u8>,
+    piece: u64,
+    total: u64,
+    /// (offset in the torrent, length) per file
+    files: Vec<(u64, u64)>,
+}
+
+/// A torrent, if it may be pre-rolled at all: settled (not checking) and not in librqbit's error
+/// state, so a pre-roll never asks for a restart; and, paused, startable as it is (no tracker reload
+/// due), so one that cannot be pre-rolled takes no place.
+fn candidate(app: &App, hx: &str, alive: bool) -> Option<Candidate> {
     let id = Id20::from_str(hx).ok()?;
     let h = app.session.get(TorrentIdOrHash::Hash(id))?;
     match run_of(&h) {
@@ -39,7 +50,34 @@ fn preroll_views(app: &App, hx: &str, alive: bool) -> Option<Vec<FileView>> {
         _ => return None,
     }
     let e = app.store.entry(hx)?;
-    Some(views(app, &h, &e, alive))
+    let api = librqbit::Api::new(app.session.clone(), None);
+    let (have, _) = api.api_dump_haves(TorrentIdOrHash::Hash(id)).ok()?;
+    let (piece, total, files) = h
+        .with_metadata(|m| {
+            let files = m
+                .file_infos
+                .iter()
+                .map(|fi| (fi.offset_in_torrent, fi.len))
+                .collect();
+            let l = m.lengths();
+            (l.default_piece_length() as u64, l.total_length(), files)
+        })
+        .ok()?;
+    Some(Candidate {
+        views: views(app, &h, &e, alive),
+        have: have.as_raw_slice().to_vec(),
+        piece,
+        total,
+        files,
+    })
+}
+
+impl Candidate {
+    /// Where its file `i` would be held, `None` once its head and tail are on disk (or no such file).
+    fn at(&self, i: usize) -> Option<u64> {
+        let &(off, len) = self.files.get(i)?;
+        crate::cache::preroll_at(&self.have, self.piece, self.total, off, len)
+    }
 }
 
 /// The files of `id` the bridge pre-rolls now: those pages name in `next` that
@@ -57,8 +95,17 @@ pub(super) fn picked_prerolls(app: &App, id: Id20) -> Vec<usize> {
         .collect()
 }
 
-/// Every file the bridge pre-rolls now, of any torrent.
+/// Every file the bridge pre-rolls now, of any torrent: worked out once per tick (`tick` keeps it
+/// in `Store::tick_pick` while it brings every torrent in line), afresh for any other caller.
 fn picked_all(app: &App) -> Vec<(String, usize)> {
+    if let Some(p) = app.store.tick_pick.lock().unwrap().as_ref() {
+        return p.clone();
+    }
+    pick_now(app)
+}
+
+/// `picked_all`, worked out now.
+pub(super) fn pick_now(app: &App) -> Vec<(String, usize)> {
     let t = now();
     let level = *app.level.borrow();
     if !downloads::preroll_allowed(level, app.quiet.load(Ordering::SeqCst), disk_full(app)) {
@@ -66,13 +113,45 @@ fn picked_all(app: &App) -> Vec<(String, usize)> {
     }
     let files = app.viewers.lock().unwrap().next_files(t);
     let alive = page_alive(app);
-    let mut seen: HashMap<String, Option<Vec<FileView>>> = HashMap::new();
+    // a pre-roll never makes the bridge evict anything: one not yet held starts only while its
+    // window fits under the limit (held ones are pinned, and their bytes are in `used` already)
+    let mut used: Option<Option<u64>> = None;
+    let mut reserved = 0u64;
+    let mut seen: HashMap<String, Option<Candidate>> = HashMap::new();
     crate::viewers::pick_prerolls(&files, |h, i| {
-        seen.entry(h.to_string())
-            .or_insert_with(|| preroll_views(app, h, alive))
+        let Some(c) = seen
+            .entry(h.to_string())
+            .or_insert_with(|| candidate(app, h, alive))
             .as_ref()
-            .is_some_and(|v| crate::cache::may_preroll(v, i, level.starved))
+        else {
+            return false;
+        };
+        if !crate::cache::may_preroll(&c.views, i, level.starved) || c.at(i).is_none() {
+            return false;
+        }
+        let held = Id20::from_str(h)
+            .is_ok_and(|id| app.store.prerolls.lock().unwrap().contains_key(&(id, i)));
+        if held {
+            return true;
+        }
+        let used = *used.get_or_insert_with(|| app.store.persistent.then(|| cache_used(app)));
+        let Some(used) = used else {
+            return true;
+        };
+        let window = crate::cache::preroll_window(c.piece, c.files[i].1);
+        if !crate::cache::preroll_fits(used, reserved, window, app.store.limit()) {
+            return false;
+        }
+        reserved += window;
+        true
     })
+}
+
+impl Store {
+    /// Does `id` hold a pre-roll now (eviction leaves it alone: `cache::evict_pinned`)?
+    pub(super) fn holds_preroll(&self, id: Id20) -> bool {
+        self.prerolls.lock().unwrap().keys().any(|(x, _)| *x == id)
+    }
 }
 
 /// The torrents holding a pre-roll now: brought in line with the rest when a lease changes, so one a
@@ -192,7 +271,7 @@ fn places(app: &App, h: &Handle, files: &[usize]) -> Option<Vec<(usize, u64)>> {
                     total,
                     fi.offset_in_torrent,
                     fi.len,
-                );
+                )?;
                 Some((i, at))
             })
             .collect()
@@ -316,11 +395,11 @@ mod tests {
             }
         }
         let show = || format!("{:?}", ranges());
-        until(|| preroll_at(&have(), PIECE, len, 0, len) != 0, show).await;
+        until(|| preroll_at(&have(), PIECE, len, 0, len) != Some(0), show).await;
         // a moment more: nothing past the head arrives
         tokio::time::sleep(Duration::from_secs(2)).await;
         assert_eq!(ranges(), vec![(0, PREROLL_HEAD)]);
-        let tail = preroll_at(&have(), PIECE, len, 0, len);
+        let tail = preroll_at(&have(), PIECE, len, 0, len).unwrap();
         assert_eq!(tail, len - PREROLL_TAIL);
         stream.seek(std::io::SeekFrom::Start(tail)).await.unwrap();
         let both = vec![(0, PREROLL_HEAD), (tail, len)];
@@ -328,6 +407,11 @@ mod tests {
         tokio::time::sleep(Duration::from_secs(2)).await;
         assert_eq!(ranges(), both);
         assert_eq!(h.only_files(), Some(vec![]), "never selected");
+        assert_eq!(
+            preroll_at(&have(), PIECE, len, 0, len),
+            None,
+            "done: let go"
+        );
         drop(stream);
         get.stop().await;
         seed.stop().await;
