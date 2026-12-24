@@ -711,10 +711,17 @@ async fn serve(
                 Ok(h) => h,
                 Err(e) => return e.into_response(),
             };
-            // librqbit stopped it with an error: never waited on. A play wants it to run, so it
-            // is started again if its backoff allows; this request is answered at once either way.
+            // librqbit stopped it with an error: never waited on. A play (the user's, or a
+            // renderer's) wants it to run, so it is loaded again if its backoff allows, even when
+            // that checks all its data; a peek is the page's own and only restarts a cheap one.
+            // This request is answered at once either way.
             if let Some(why) = store::torrent_error(&h) {
-                store::restart_errored(&app, &h, Some(idx)).await;
+                let asked = if how == Reader::Peek {
+                    store::Asked::Auto
+                } else {
+                    store::Asked::User
+                };
+                store::restart_errored(&app, &h, asked).await;
                 return errored(&why);
             }
             // A paused handle holding a tracker this run refused is loaded again before this read

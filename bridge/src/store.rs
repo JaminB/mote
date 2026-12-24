@@ -110,34 +110,125 @@ const RETRY_FIRST: std::time::Duration = std::time::Duration::from_secs(30);
 const RETRY_MAX: std::time::Duration = std::time::Duration::from_secs(600);
 const RETRY_FORGET: std::time::Duration = std::time::Duration::from_secs(1200);
 
+/// Why librqbit stopped a torrent, as far as a restart cares.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Why {
+    /// The disk (or the user's quota) is full: nothing changes until the user frees space.
+    DiskFull,
+    Other,
+}
+
+/// librqbit's error text (`torrent_error`: its error chain, `{e:?}`) read for a full disk. By the
+/// words, and by the OS's own error number for this OS only (`windows`: `cfg!(windows)`): Windows'
+/// 112 is a full disk, Linux's 112 is "host is down". Windows says `(os error 112)` after a localised
+/// message; Linux, macOS and Android write through `pwritev` and say `ENOSPC: No space left on
+/// device`, or `No space left on device (os error 28)` past 2 GiB on a 32-bit system.
+pub fn classify_error(text: &str, windows: bool) -> Why {
+    let t = text.to_ascii_lowercase();
+    let words = [
+        "enospc",
+        "edquot",
+        "no space left",
+        "not enough space",
+        "quota exceeded",
+    ];
+    let nums: &[&str] = if windows {
+        // ERROR_DISK_FULL, ERROR_HANDLE_DISK_FULL, ERROR_DISK_QUOTA_EXCEEDED
+        &["(os error 112)", "(os error 39)", "(os error 1295)"]
+    } else {
+        &["(os error 28)"]
+    };
+    if words.iter().chain(nums).any(|w| t.contains(w)) {
+        Why::DiskFull
+    } else {
+        Why::Other
+    }
+}
+
+/// Who wants an errored torrent started again: the bridge itself (a lease, warm, keep: every tick),
+/// or the user (a play, a resume, resume all).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Asked {
+    Auto,
+    User,
+}
+
+/// What `ErrorRetry::take` decides for a torrent in librqbit's error state.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Retry {
+    /// Start it again now (counted).
+    Now,
+    /// Its backoff has not run out yet.
+    Wait,
+    /// Not by itself: a disk still full, or a start that would check every piece. A play or a
+    /// resume starts it. Decided afresh each time, never stored.
+    GiveUp,
+}
+
 /// Restarts of torrents in librqbit's error state, per torrent: the first at once, then no sooner
-/// than 30 s after the last, doubling up to 10 min, so an error that stays (a disk still full) does
-/// not spin; each restart checks the torrent's data again. Memory only.
+/// than 30 s after the last, doubling up to 10 min, so an error that stays does not spin. The bridge
+/// restarts one by itself only when that is cheap (its verified pieces are on disk) and the disk was
+/// not full; the user's play or resume always may, once the backoff allows. Also the backoff of a
+/// kept file that could not be moved (keyed `<hash>/<file>`). Memory only.
 #[derive(Default)]
 pub struct ErrorRetry {
-    /// info-hash -> (the last restart, the wait before the next)
+    /// key -> (the last try, the wait before the next)
     last: HashMap<String, (std::time::Instant, std::time::Duration)>,
+    /// Torrents whose "not by itself" was already said, until they are started again.
+    said: HashSet<String>,
 }
 
 impl ErrorRetry {
-    /// May `hx` be started again now? If so, the restart is counted.
-    pub fn take(&mut self, hx: &str, now: std::time::Instant) -> bool {
-        let wait = match self.last.get(hx) {
-            None => RETRY_FIRST,
-            Some(&(at, wait)) => {
-                let since = now.saturating_duration_since(at);
-                if since < wait {
-                    return false;
-                }
-                if since >= RETRY_FORGET {
-                    RETRY_FIRST
-                } else {
-                    (wait * 2).min(RETRY_MAX)
-                }
+    /// May `key` be tried again now (its backoff ran out, or it has none)?
+    fn ready(&self, key: &str, now: std::time::Instant) -> bool {
+        self.last
+            .get(key)
+            .is_none_or(|&(at, wait)| now.saturating_duration_since(at) >= wait)
+    }
+
+    /// Count a try of `key` now: the next waits 30 s, then twice as long each time.
+    fn record(&mut self, key: &str, now: std::time::Instant) {
+        let wait = match self.last.get(key) {
+            Some(&(at, wait)) if now.saturating_duration_since(at) < RETRY_FORGET => {
+                (wait * 2).min(RETRY_MAX)
             }
+            _ => RETRY_FIRST,
         };
-        self.last.insert(hx.to_string(), (now, wait));
-        true
+        self.last.insert(key.to_string(), (now, wait));
+    }
+
+    /// May `hx` (in librqbit's error state with `why`) be started again now? `cheap`: a resume
+    /// file of the right length is on disk, so a start checks a sample of pieces, not all of them.
+    /// `Now` is counted.
+    pub fn take(
+        &mut self,
+        hx: &str,
+        now: std::time::Instant,
+        why: Why,
+        cheap: bool,
+        asked: Asked,
+    ) -> Retry {
+        if !self.ready(hx, now) {
+            return Retry::Wait;
+        }
+        if asked == Asked::Auto && (why == Why::DiskFull || !cheap) {
+            return Retry::GiveUp;
+        }
+        self.record(hx, now);
+        self.said.remove(hx);
+        Retry::Now
+    }
+
+    /// Whether "not by itself" is still to be said for `hx` (true once per error).
+    pub fn say_once(&mut self, hx: &str) -> bool {
+        self.said.insert(hx.to_string())
+    }
+
+    /// A torrent forgotten or its data dropped: its count, and its kept files' counts, go.
+    pub fn forget(&mut self, hx: &str) {
+        let files = format!("{hx}/");
+        self.last.retain(|k, _| k != hx && !k.starts_with(&files));
+        self.said.remove(hx);
     }
 }
 
@@ -662,7 +753,8 @@ async fn drop_from_session(app: &App, id: Id20) {
 /// What a torrent taken out of the session (`take_out`) keeps of its verified pieces.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Resume {
-    /// What librqbit holds of them (`resume_data`): none while it still checks, or after an error.
+    /// What librqbit holds of them (`resume_data`), else its resume file on disk, read before the
+    /// delete takes it (`resume_source`): while it still checks, or after an error.
     Keep,
     /// None: its next load checks every piece (its data moved, or it is not loaded again).
     Discard,
@@ -688,7 +780,23 @@ async fn take_out(
     resume: Resume,
 ) -> Removed {
     let resume = match resume {
-        Resume::Keep => resume_data(session, id),
+        Resume::Keep => {
+            let dump = resume_data(session, id);
+            // Only when librqbit has none in memory (checking, or in error): the file it last
+            // wrote, which the delete below removes. A paused or live one's memory is newer.
+            let on_disk = || {
+                let len = session
+                    .get(TorrentIdOrHash::Hash(id))?
+                    .with_metadata(|m| m.lengths().piece_bitfield_bytes())
+                    .ok()?;
+                let file = std::fs::read(resume_path(&store.dirs.cache, &hex(id))).ok();
+                Some((file, len))
+            };
+            match dump {
+                Some(d) => Some(d),
+                None => on_disk().and_then(|(file, len)| resume_source(None, file, len)),
+            }
+        }
         Resume::Discard => None,
     };
     store.fallback.lock().unwrap().remove(&hex(id));
@@ -751,8 +859,23 @@ impl Removed {
     fn discard(self) {}
 }
 
+/// The pieces a torrent taken out keeps (`Resume::Keep`): what librqbit holds in memory, else its
+/// resume file as read from disk, if it is as long as this torrent's bitfield (`expected_len`
+/// bytes; another length is librqbit's own "full check" anyway). A file on disk is never newer than
+/// memory: librqbit sets a piece only after hashing it, writes the file every 16 MiB of pieces and
+/// when it stops, and never clears a piece while it runs, so a stale file only lacks pieces. One
+/// that claims a piece whose data changed afterwards (a crash, a file moved away) fails librqbit's
+/// sample check (a claimed piece in every file, up to 64 more) and is checked in full.
+fn resume_source(
+    dump: Option<Vec<u8>>,
+    on_disk: Option<Vec<u8>>,
+    expected_len: usize,
+) -> Option<Vec<u8>> {
+    dump.or_else(|| on_disk.filter(|d| d.len() == expected_len))
+}
+
 /// The pieces librqbit has verified of a loaded torrent, as its resume file (`<hash>.bitv`) holds
-/// them. `None` while it is still checking, or after an error: then only a full check will do.
+/// them. `None` while it is still checking, or after an error (`take_out` then reads the file).
 fn resume_data(session: &Arc<librqbit::Session>, id: Id20) -> Option<Vec<u8>> {
     librqbit::Api::new(session.clone(), None)
         .api_dump_haves(TorrentIdOrHash::Hash(id))
@@ -1404,57 +1527,78 @@ pub fn torrent_error(h: &ManagedTorrent) -> Option<String> {
     (run_of(h) == Run::Errored).then(|| h.stats().error.unwrap_or_else(|| "unknown error".into()))
 }
 
-/// Start a torrent in librqbit's error state again (it checks its data again first), if its
-/// backoff allows (`ErrorRetry`). Something wants it to run: a lease, a read, warm or keep. The
-/// caller holds `ops`. Whether it was started.
+/// Start a torrent in librqbit's error state again, if `ErrorRetry` allows: something wants it to
+/// run (`asked`: the bridge itself for a lease, warm or keep; the user for a play or a resume). The
+/// caller holds `ops`. Whether it was loaded again.
 ///
-/// One holding a tracker this run refused is not simply started (it would announce there): it is
-/// loaded again instead, which also clears the error, and while someone else reads it nothing is
-/// started at all. `own`: the file a stream request asking for it holds an `Opening` for.
-pub async fn restart_errored(app: &App, h: &Handle, own: Option<usize>) -> bool {
+/// Never by librqbit's own restart (`unpause`): that deletes the resume file and checks every piece
+/// (55 GB, for one torrent of 2026-12-23). It is taken out keeping its pieces (from disk: librqbit
+/// keeps none in memory after an error) and loaded again, paused; the next tick starts it. That
+/// load also gives it this run's trackers, so one holding a refused tracker needs nothing more. A
+/// read still open on the old handle fails at its next poll, as it would have anyway.
+pub async fn restart_errored(app: &App, h: &Handle, asked: Asked) -> bool {
     let id = h.info_hash();
     let hx = hex(id);
-    let Some(why) = torrent_error(h) else {
+    let Some(text) = torrent_error(h) else {
         return false;
     };
-    let refused = app
-        .store
-        .entry(&hx)
-        .is_some_and(|e| reload_of(app, &hx, h, &e.trackers) == crate::trackers::Reload::Refused);
-    if refused && app.store.readers_besides(id, own) {
-        return false;
-    }
-    if !app
-        .store
-        .retry
-        .lock()
-        .unwrap()
-        .take(&hx, std::time::Instant::now())
-    {
-        return false;
-    }
-    if refused {
-        logln!("cache: {hx} stopped with an error ({why}); loading it again (a refused tracker)");
-        let out = take_out(&app.session, &app.store, id, Resume::Keep).await;
-        return match out.load(app).await {
-            Ok(_) => true,
-            Err(err) => {
-                elogln!("cache: reloading {hx}: {err:?}");
-                false
+    let why = classify_error(&text, cfg!(windows));
+    // Whether the start would be a sample check: a resume file of the right length (asked only when
+    // it can change the answer, or for the log line).
+    let cheap = (asked == Asked::User || why != Why::DiskFull)
+        && h.with_metadata(|m| m.lengths().piece_bitfield_bytes())
+            .is_ok_and(|len| {
+                std::fs::metadata(resume_path(&app.store.dirs.cache, &hx))
+                    .is_ok_and(|m| m.is_file() && m.len() == len as u64)
+            });
+    let decided =
+        app.store
+            .retry
+            .lock()
+            .unwrap()
+            .take(&hx, std::time::Instant::now(), why, cheap, asked);
+    match decided {
+        Retry::Wait => false,
+        Retry::GiveUp => {
+            if app.store.retry.lock().unwrap().say_once(&hx) {
+                let until = match why {
+                    Why::DiskFull => "space is freed and it is played or resumed",
+                    Why::Other => "it is played or resumed (its data is checked in full then)",
+                };
+                logln!(
+                    "cache: {hx} stopped with an error ({text}); not started again until {until}"
+                );
             }
-        };
+            false
+        }
+        Retry::Now => {
+            let how = if cheap {
+                "from its verified pieces"
+            } else {
+                "checking all its data"
+            };
+            logln!("cache: {hx} stopped with an error ({text}); loading it again, {how}");
+            let out = take_out(&app.session, &app.store, id, Resume::Keep).await;
+            match out.load(app).await {
+                Ok(_) => true,
+                Err(err) => {
+                    elogln!("cache: reloading {hx}: {err:?}");
+                    false
+                }
+            }
+        }
     }
-    logln!("cache: {hx} stopped with an error ({why}); starting it again");
-    if let Err(e) = app.session.unpause(h).await {
-        elogln!("cache: restarting {hx}: {e:#}");
-        return false;
-    }
-    true
 }
 
 /// Bring one torrent in line with the plan: which files librqbit fetches, whether it runs,
 /// and which finished keep files move out of the cache. Caller holds `ops`.
 pub async fn apply(app: &App, id: Id20) {
+    apply_as(app, id, Asked::Auto).await
+}
+
+/// `apply`, for a press of the user's (`Asked::User`: a resume) or the bridge's own pass: who
+/// wants an errored torrent started again (`restart_errored`).
+async fn apply_as(app: &App, id: Id20, asked: Asked) {
     let Some(h) = app.session.get(TorrentIdOrHash::Hash(id)) else {
         return;
     };
@@ -1489,7 +1633,7 @@ pub async fn apply(app: &App, id: Id20) {
         // librqbit stopped it (a write that failed, a disk that was full): started again only while
         // something wants it to run, and no sooner than its backoff allows (`ErrorRetry`).
         if p.run {
-            restart_errored(app, &h, None).await;
+            restart_errored(app, &h, asked).await;
         }
         return;
     }
@@ -1642,6 +1786,7 @@ async fn drop_cache_locked(app: &App, hx: &str) -> Result<(), Fail> {
     // librqbit removes these only for a torrent it has loaded; after a session list was set aside
     // one the index has not added again still has them.
     remove_resume_files(&app.store.dirs.cache, &hex(id));
+    app.store.retry.lock().unwrap().forget(hx);
     if let Some(d) = join_inside(&app.store.dirs.cache, Path::new(hx)) {
         let _ = std::fs::remove_dir_all(d);
     }
@@ -1712,6 +1857,7 @@ pub async fn forget(app: &App, hx: &str, kept: Option<KeptAction>) -> Result<(),
         return match app.session.get(TorrentIdOrHash::Hash(id)) {
             Some(_) => {
                 drop_from_session(app, id).await;
+                app.store.retry.lock().unwrap().forget(hx);
                 Ok(())
             }
             None => Err(Fail::NotFound("unknown torrent".into())),
@@ -2056,8 +2202,14 @@ fn hold_files(app: &App, id: Id20, e: &TorrentEntry, files: &[usize]) {
 }
 
 async fn settle(app: &App, ids: &[Id20]) -> Value {
+    settle_as(app, ids, Asked::Auto).await
+}
+
+/// `settle` for the user's resume: an errored torrent among them that is wanted again is started
+/// again even when that checks all its data (a full disk the user has freed, say).
+async fn settle_as(app: &App, ids: &[Id20], asked: Asked) -> Value {
     for &id in ids {
-        apply(app, id).await;
+        apply_as(app, id, asked).await;
     }
     app.store.save();
     refresh_downloads(app)
@@ -2080,7 +2232,7 @@ pub async fn resume_files(app: &App, hx: &str, idx: Option<usize>) -> Result<Val
     let id = Id20::from_str(hx).map_err(fail_internal)?;
     let loaded = load_for_resume(app, hx, &e, &files).await;
     end_holds(&app.store, hx, &files, loaded)?;
-    Ok(settle(app, &[id]).await)
+    Ok(settle_as(app, &[id], Asked::User).await)
 }
 
 /// Does resuming these files need the torrent loaded? A warm or keep file is fetched with no page, so
@@ -2190,7 +2342,7 @@ pub async fn resume_all(app: &App) -> Result<Value, Fail> {
     let ids: Vec<Id20> = app
         .session
         .with_torrents(|it| it.map(|(_, h)| h.info_hash()).collect());
-    let v = settle(app, &ids).await;
+    let v = settle_as(app, &ids, Asked::User).await;
     match failed {
         None => Ok(v),
         Some(f) => Err(f),
@@ -2680,28 +2832,157 @@ mod tests {
         let mut r = ErrorRetry::default();
         let t0 = Instant::now();
         let s = Duration::from_secs;
+        let mut take = |at| r.take(H, at, Why::Other, true, Asked::Auto) == Retry::Now;
         // the first at once, then 30 s, 60 s, ... up to 10 min between restarts
-        assert!(r.take(H, t0));
-        assert!(!r.take(H, t0 + s(29)));
-        assert!(r.take(H, t0 + s(30)));
-        assert!(!r.take(H, t0 + s(30 + 59)));
-        assert!(r.take(H, t0 + s(90)));
+        assert!(take(t0));
+        assert!(!take(t0 + s(29)));
+        assert!(take(t0 + s(30)));
+        assert!(!take(t0 + s(30 + 59)));
+        assert!(take(t0 + s(90)));
         let mut at = t0 + s(90);
         let mut wait = s(120);
         for _ in 0..8 {
-            assert!(!r.take(H, at + wait - s(1)));
+            assert!(!take(at + wait - s(1)));
             at += wait;
-            assert!(r.take(H, at));
+            assert!(take(at));
             wait = (wait * 2).min(RETRY_MAX);
         }
         assert_eq!(wait, s(600), "capped at 10 min");
-        // another torrent has its own count
-        assert!(r.take("ab", at));
         // 20 min without a restart: forgotten, the next wait is 30 s again
         let later = at + s(1200);
-        assert!(r.take(H, later));
-        assert!(!r.take(H, later + s(29)));
-        assert!(r.take(H, later + s(30)));
+        assert!(take(later));
+        assert!(!take(later + s(29)));
+        assert!(take(later + s(30)));
+        // another torrent has its own count
+        assert_eq!(
+            r.take("ab", later, Why::Other, true, Asked::Auto),
+            Retry::Now
+        );
+    }
+
+    /// The whole rule: (why, cheap, asked) once the backoff allows, and every one of them while it
+    /// does not. The bridge by itself restarts only a cheap one whose disk was not full; the user
+    /// always may. A give-up is not counted: it is decided again next time.
+    #[test]
+    fn who_may_restart_an_errored_torrent_and_when() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        for why in [Why::DiskFull, Why::Other] {
+            for cheap in [false, true] {
+                for asked in [Asked::Auto, Asked::User] {
+                    let want = if asked == Asked::User || (why == Why::Other && cheap) {
+                        Retry::Now
+                    } else {
+                        Retry::GiveUp
+                    };
+                    let case = format!("{why:?} cheap={cheap} {asked:?}");
+                    let mut r = ErrorRetry::default();
+                    assert_eq!(r.take(H, t0, why, cheap, asked), want, "{case}");
+                    // a give-up counts nothing: the same answer at once
+                    if want == Retry::GiveUp {
+                        assert_eq!(r.take(H, t0, why, cheap, asked), Retry::GiveUp, "{case}");
+                        assert_eq!(
+                            r.take(H, t0, why, cheap, Asked::User),
+                            Retry::Now,
+                            "{case}: the user still may"
+                        );
+                    }
+                    // within the backoff every caller waits, the user too
+                    for w in [Why::DiskFull, Why::Other] {
+                        for c in [false, true] {
+                            for a in [Asked::Auto, Asked::User] {
+                                assert_eq!(r.take(H, t0 + s(29), w, c, a), Retry::Wait, "{case}");
+                            }
+                        }
+                    }
+                    assert_eq!(r.take(H, t0 + s(30), why, cheap, asked), want, "{case}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_give_up_is_said_once_until_the_torrent_starts_again() {
+        let t0 = std::time::Instant::now();
+        let mut r = ErrorRetry::default();
+        assert!(r.say_once(H));
+        assert!(!r.say_once(H));
+        assert!(r.say_once("ab"), "per torrent");
+        assert_eq!(r.take(H, t0, Why::DiskFull, false, Asked::User), Retry::Now);
+        assert!(r.say_once(H), "said again after a restart");
+    }
+
+    #[test]
+    fn forgetting_a_torrent_forgets_its_restarts_and_its_kept_files() {
+        let t0 = std::time::Instant::now();
+        let mut r = ErrorRetry::default();
+        r.record(H, t0);
+        r.record(&format!("{H}/0"), t0);
+        r.record(&format!("{H}/12"), t0);
+        r.record("ab/0", t0);
+        assert!(r.say_once(H));
+        assert!(!r.ready(H, t0));
+        r.forget(H);
+        assert!(r.ready(H, t0));
+        assert!(r.ready(&format!("{H}/0"), t0));
+        assert!(r.ready(&format!("{H}/12"), t0));
+        assert!(!r.ready("ab/0", t0), "another torrent's stays");
+        assert!(r.say_once(H), "said again");
+    }
+
+    #[test]
+    fn a_full_disk_is_known_by_its_words_and_this_oss_number() {
+        // Windows, through librqbit's chain (`{e:?}`): its context, then the OS's localised words
+        let win = "error writing to file 0 (\"a.mkv\")\n\nCaused by:\n    There is not enough space on the disk. (os error 112)";
+        assert_eq!(classify_error(win, true), Why::DiskFull);
+        // another language: the number alone
+        let de = "error writing to file 0 (\"a.mkv\")\n\nCaused by:\n    Auf dem Datenträger ist nicht genügend Speicherplatz vorhanden. (os error 112)";
+        assert_eq!(classify_error(de, true), Why::DiskFull);
+        assert_eq!(classify_error("x (os error 39)", true), Why::DiskFull);
+        assert_eq!(classify_error("x (os error 1295)", true), Why::DiskFull);
+        // Linux, macOS, Android: pwritev through nix
+        let nix = "error writing to file 1 (\"b.mkv\")\n\nCaused by:\n    0: error calling pwritev\n    1: ENOSPC: No space left on device";
+        assert_eq!(classify_error(nix, false), Why::DiskFull);
+        // past 2 GiB on a 32-bit system: std's write
+        let std = "error writing to file 0 (\"a\")\n\nCaused by:\n    No space left on device (os error 28)";
+        assert_eq!(classify_error(std, false), Why::DiskFull);
+        assert_eq!(
+            classify_error("EDQUOT: Disk quota exceeded", false),
+            Why::DiskFull
+        );
+        // another OS's number means another thing: Linux's 112 is "host is down"
+        assert_eq!(classify_error("x (os error 112)", false), Why::Other);
+        assert_eq!(classify_error("x (os error 28)", true), Why::Other);
+        // not a full disk
+        let denied =
+            "error writing to file 0 (\"a\")\n\nCaused by:\n    Access is denied. (os error 5)";
+        assert_eq!(classify_error(denied, true), Why::Other);
+        assert_eq!(
+            classify_error("EACCES: Permission denied", false),
+            Why::Other
+        );
+        assert_eq!(classify_error("", false), Why::Other);
+    }
+
+    #[test]
+    fn a_torrent_taken_out_keeps_memory_first_then_a_right_length_file() {
+        let mem = Some(vec![0xf0]);
+        let disk = Some(vec![0xe0]);
+        assert_eq!(
+            resume_source(mem.clone(), disk.clone(), 1),
+            mem,
+            "memory wins"
+        );
+        assert_eq!(resume_source(mem.clone(), None, 1), mem);
+        assert_eq!(
+            resume_source(None, disk.clone(), 1),
+            disk,
+            "checking or errored"
+        );
+        assert_eq!(resume_source(None, disk.clone(), 2), None, "wrong length");
+        assert_eq!(resume_source(None, Some(vec![]), 1), None, "empty");
+        assert_eq!(resume_source(None, None, 1), None, "none on disk");
     }
 
     /// Every decision the bridge takes from a loaded torrent's state, as it stood before `Run`
@@ -3494,6 +3775,206 @@ mod tests {
             .await
             .discard();
         assert_eq!(base(&store), Some(0), "recorded at the take-out");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A real librqbit session for the tests below: no DHT, no discovery, its list and resume files
+    /// in `<d>/.session`, as the bridge keeps them. `init`: how many torrents may check at once
+    /// (librqbit's default is 3; 0 keeps every one checking).
+    #[cfg(not(windows))]
+    async fn test_session(d: &Path, init: Option<usize>) -> Arc<librqbit::Session> {
+        use librqbit::{Session, SessionOptions, SessionPersistenceConfig};
+        Session::new_with_opts(
+            d.to_path_buf(),
+            SessionOptions {
+                dht: None,
+                disable_local_service_discovery: true,
+                persistence: Some(SessionPersistenceConfig::Json {
+                    folder: Some(d.join(crate::SESSION_DIR)),
+                }),
+                fastresume: true,
+                concurrent_init_limit: init,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+    }
+
+    /// Writes the files into `out` and makes their info dict (16 KiB pieces, one file alone or a
+    /// folder `t` of several).
+    #[cfg(not(windows))]
+    fn test_torrent(out: &Path, files: &[(&str, Vec<u8>)]) -> Vec<u8> {
+        use aws_lc_rs::digest::{digest, SHA1_FOR_LEGACY_USE_ONLY};
+        const PIECE: usize = 16384;
+        let all: Vec<u8> = files.iter().flat_map(|(_, b)| b.clone()).collect();
+        let mut info = if files.len() == 1 {
+            std::fs::write(out.join(files[0].0), &files[0].1).unwrap();
+            format!(
+                "d6:lengthi{}e4:name{}:{}",
+                all.len(),
+                files[0].0.len(),
+                files[0].0
+            )
+        } else {
+            std::fs::create_dir_all(out.join("t")).unwrap();
+            let mut l = String::from("d5:filesl");
+            for (n, b) in files {
+                std::fs::write(out.join("t").join(n), b).unwrap();
+                l += &format!("d6:lengthi{}e4:pathl{}:{n}ee", b.len(), n.len());
+            }
+            l + "e4:name1:t"
+        }
+        .into_bytes();
+        let pieces = all.len().div_ceil(PIECE);
+        info.extend(format!("12:piece lengthi{PIECE}e6:pieces{}:", pieces * 20).bytes());
+        for p in all.chunks(PIECE) {
+            info.extend(digest(&SHA1_FOR_LEGACY_USE_ONLY, p).as_ref());
+        }
+        info.push(b'e');
+        info
+    }
+
+    /// Adds the torrent paused, as `ensure_loaded` does, into `out`.
+    #[cfg(not(windows))]
+    async fn test_add(session: &Arc<librqbit::Session>, out: &Path, info: &[u8]) -> Handle {
+        let opts = AddTorrentOptions {
+            paused: true,
+            only_files: Some(vec![]),
+            overwrite: true,
+            output_folder: Some(out.to_str().unwrap().into()),
+            ..Default::default()
+        };
+        let add = AddTorrent::TorrentFileBytes(torrent_bytes(info, &[]).into());
+        let h = session.add_torrent(add, Some(opts)).await.unwrap();
+        h.into_handle().unwrap()
+    }
+
+    #[cfg(not(windows))]
+    fn test_store(d: &Path) -> Store {
+        Store::new(
+            Dirs {
+                data: d.join("index"),
+                cache: d.to_path_buf(),
+                keep: d.join("keep"),
+            },
+            false,
+            1000,
+        )
+    }
+
+    /// R1: a torrent in librqbit's error state keeps its verified pieces through a restart. Its
+    /// check is made to fail (its resume file is a directory), then the file is put right: taking
+    /// it out with `Keep` reads the file from disk (librqbit has nothing in memory after an error),
+    /// and a park then a load resumes from it instead of hashing every piece.
+    #[cfg(not(windows))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_errored_torrent_taken_out_keeps_the_pieces_on_disk() {
+        let d = std::env::temp_dir().join(format!("mote-errkeep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let out = d.join("data");
+        std::fs::create_dir_all(&out).unwrap();
+        let data: Vec<u8> = (0..16384 * 4).map(|i| (i / 16384) as u8 + 1).collect();
+        let info = test_torrent(&out, &[("a", data)]);
+        let id = parse_info(&info).unwrap().hash;
+        let bitv = resume_path(&d, &hex(id));
+        let session = test_session(&d, None).await;
+        let store = test_store(&d);
+        std::fs::create_dir_all(&bitv).unwrap();
+        let h = test_add(&session, &out, &info).await;
+        assert!(h.wait_until_initialized().await.is_err(), "its check fails");
+        assert_eq!(run_of(&h), Run::Errored);
+        assert!(torrent_error(&h).is_some());
+        assert_eq!(resume_data(&session, id), None, "nothing in memory");
+        // One piece fewer than there is, to tell a resume from a full check.
+        std::fs::remove_dir(&bitv).unwrap();
+        std::fs::write(&bitv, [0xe0]).unwrap();
+        let taken = take_out(&session, &store, id, Resume::Keep).await;
+        assert_eq!(taken.resume, Some(vec![0xe0]), "read from disk");
+        assert!(!bitv.exists(), "librqbit deleted it with the handle");
+        taken.park(&d);
+        assert_eq!(std::fs::read(&bitv).unwrap(), [0xe0], "parked");
+        let h = test_add(&session, &out, &info).await;
+        h.wait_until_initialized().await.unwrap();
+        assert_eq!(resume_data(&session, id), Some(vec![0xe0]), "resumed");
+
+        // A file of the wrong length is not taken: its next load is checked in full.
+        let taken = take_out(&session, &store, id, Resume::Keep).await;
+        taken.discard();
+        std::fs::create_dir_all(&bitv).unwrap();
+        let h = test_add(&session, &out, &info).await;
+        assert!(h.wait_until_initialized().await.is_err());
+        std::fs::remove_dir(&bitv).unwrap();
+        std::fs::write(&bitv, [0xe0, 0x00]).unwrap();
+        let taken = take_out(&session, &store, id, Resume::Keep).await;
+        assert_eq!(taken.resume, None, "two bytes for four pieces");
+        session.stop().await;
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Why `restart_errored` never uses librqbit's own restart: `unpause` of a torrent in error
+    /// deletes its resume file and checks every piece.
+    #[cfg(not(windows))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn librqbits_own_restart_of_an_errored_torrent_hashes_everything() {
+        let d = std::env::temp_dir().join(format!("mote-unpause-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let out = d.join("data");
+        std::fs::create_dir_all(&out).unwrap();
+        let data: Vec<u8> = (0..16384 * 4).map(|i| (i / 16384) as u8 + 1).collect();
+        let info = test_torrent(&out, &[("a", data)]);
+        let id = parse_info(&info).unwrap().hash;
+        let bitv = resume_path(&d, &hex(id));
+        let session = test_session(&d, None).await;
+        std::fs::create_dir_all(&bitv).unwrap();
+        let h = test_add(&session, &out, &info).await;
+        assert!(h.wait_until_initialized().await.is_err());
+        std::fs::remove_dir(&bitv).unwrap();
+        std::fs::write(&bitv, [0xe0]).unwrap();
+        session.unpause(&h).await.unwrap();
+        h.wait_until_initialized().await.unwrap();
+        assert_eq!(
+            resume_data(&session, id),
+            Some(vec![0xf0]),
+            "the file put back was deleted: all 4 hashed"
+        );
+        session.stop().await;
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Quirk A: a play reloads a paused handle with a refused tracker even while it still checks
+    /// its data (librqbit's paused flag is set). Its resume file is then the only record of its
+    /// pieces, and `Keep` reads it before the delete takes it. Kept checking by allowing no check
+    /// at all (`concurrent_init_limit` 0); parked, then loaded into a second session.
+    #[cfg(not(windows))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_torrent_taken_out_while_checking_keeps_its_resume_file() {
+        let d = std::env::temp_dir().join(format!("mote-checking-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let out = d.join("data");
+        std::fs::create_dir_all(&out).unwrap();
+        let data: Vec<u8> = (0..16384 * 4).map(|i| (i / 16384) as u8 + 1).collect();
+        let info = test_torrent(&out, &[("a", data)]);
+        let id = parse_info(&info).unwrap().hash;
+        let bitv = resume_path(&d, &hex(id));
+        let session = test_session(&d, Some(0)).await;
+        let store = test_store(&d);
+        put_resume(&d, &hex(id), &[0xe0]).unwrap();
+        let h = test_add(&session, &out, &info).await;
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert_eq!(run_of(&h), Run::Checking { will_run: false });
+        assert!(run_of(&h).paused_flag(), "what the play path asks");
+        let taken = take_out(&session, &store, id, Resume::Keep).await;
+        assert_eq!(taken.resume, Some(vec![0xe0]));
+        assert!(!bitv.exists());
+        taken.park(&d);
+        session.stop().await;
+        drop(session);
+        let session = test_session(&d, None).await;
+        let h = test_add(&session, &out, &info).await;
+        h.wait_until_initialized().await.unwrap();
+        assert_eq!(resume_data(&session, id), Some(vec![0xe0]), "resumed");
+        session.stop().await;
         let _ = std::fs::remove_dir_all(&d);
     }
 }
