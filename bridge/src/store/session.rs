@@ -81,8 +81,9 @@ pub(super) async fn pause(app: &App, h: &Handle) {
                 app.store.upkeep.notify_one();
             }
         }
-        // After the wake decision, so a pause wakes nothing for public trackers alone: the next
-        // pass loads it again once if it holds none of them (`Held::public_due`).
+        // After the wake decision, so the first pause wakes nothing for public trackers alone (a
+        // later one, `ran` already set, may): the next pass loads it again once if it holds none of
+        // them (`Held::public_due`).
         app.store.note_ran(h.info_hash());
     }
 }

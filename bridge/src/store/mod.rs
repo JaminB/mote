@@ -136,7 +136,8 @@ struct Runtime {
     said_no_info: bool,
     /// Its handle ran in this run and was then paused (`pause`): a handle that holds none of the
     /// public-list trackers a load would give gains them once, when idle (`Held::public_due`). Never
-    /// set at start-up, so a start reloads nothing for them.
+    /// set at start-up, so a start reloads nothing for them. Set after the first pause's wake
+    /// decision, so that pause wakes nothing for them alone; a later pause in this run may.
     ran: bool,
 }
 

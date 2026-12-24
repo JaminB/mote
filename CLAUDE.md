@@ -1031,10 +1031,12 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   that waits for a load waits for public names only when the torrent has no usable tracker of its own and none of the
   public list is known usable yet (`Seen::ask_first`, `must_wait_for_public`; an add, and a tracker-less magnet's metadata
   fetch, by the same rule); every other public name goes to `tracker_upkeep`. A handle loaded before 0.8.0 lacks the public
-  ones, which alone never reloads it (`Held::need`; the first 0.8.0 start reloads nothing 0.7.5 would not, tested as a
+  ones, which alone never reloads it (`Held::need`; the first 0.8.0 start reloads nothing new except a handle with
+  nothing that may still work, when a newly added list entry is the only usable one (4 a pass, bitfield kept), tested as a
   table against 6b's rule written out); one that ran in this run and was paused (`Runtime::ran`, memory only, set by `pause`
-  after its own wake decision) holding none of them is loaded again once, through the upkeep rule (paused, unread, info
-  dict on disk, 4 a pass). `/state` says `fallback` when the loaded torrent holds only public-list trackers that are not
+  after its own wake decision, so the first pause wakes nothing for them alone; a later pause in that run may) holding
+  none of them is loaded again once, through the upkeep rule (paused, unread, info dict on disk and whole, `info_ok`, 4 a
+  pass). `/state` says `fallback` when the loaded torrent holds only public-list trackers that are not
   its own (`trackers::fallback_in_use`, read off the handle from 0.8.0, so also for one librqbit restored with an earlier
   run's list; false when not loaded) and `publicTrackers` when it holds any (`public_in_use`, 0.8.0); the player's peers
   step says "public trackers" for either. Never run against a real swarm or a real tracker, and the reload after a run
@@ -1046,6 +1048,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   (`resolve_all`, `MAX_NAMES`); in the check of every stored tracker (`recheck_trackers`, the public list first) a name
   past that is not recorded at all (0.8.0; before, it was recorded as silent, a refusal included), so it stays unchecked
   until a load asks it in the background. A check that finds a refused name only silent keeps the refusal (0.8.0).
+  A public-list name whose DNS answer flaps between public and private addresses can reload a handle that ran and was
+  paused about once per two `RETRY` windows while it flaps (a sample check, no re-hash).
 * The bridge's log (`log.rs`, 0.8.0): `format_line`, rotation in a temp dir, `redact`, the repeat limiter, the panic
   line and the tracing subscriber (under `with_default`) are unit-tested. Never run: a real bridge writing it, a login
   start, a real panic in a release build (abort) and librqbit's own warnings reaching it. The panic line goes through the

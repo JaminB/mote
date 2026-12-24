@@ -192,10 +192,13 @@ in the background soon after start-up.
 
 When an existing torrent gains them: librqbit restores a torrent with the trackers it had, and a
 torrent loaded before 0.8.0 holds none of the public ones. That alone never reloads it (a reload
-checks a sample of its pieces), so the first 0.8.0 start reloads no torrent that 0.7.5 would not.
+checks a sample of its pieces), so the first 0.8.0 start reloads no torrent that 0.7.5 would not,
+except one holding nothing that may still work when a newly added list entry is the only usable
+tracker (by the background check: at most 4 per pass, its piece bitfield kept).
 A torrent that was loaded again for another reason, added again or dropped and added gets them at
 that load. One that ran in this run and was then paused, holding none of the public ones a load
-would give, is loaded again once with them, by the background check like any other reload (paused,
+would give, is loaded again once with them (its first pause wakes nothing for that alone; a later
+pause in this run may), by the background check like any other reload (paused,
 nobody reading it, its info dict on disk and whole, at most 4 per pass); afterwards it holds some
 of the list, so it is not loaded again for them, whichever 12 a later load would give. A running
 torrent gets them at its next load. A temporary run (`--no-cache`) has no background check: there a
@@ -369,7 +372,8 @@ a restart (of the page or of the bridge).
   **Public trackers** under `POST /t`), since none of its own was usable. `false` when it is not loaded
   (0.8.0; before, it said what a load earlier in this run was planned with).
 - `publicTrackers` (0.8.0): the loaded torrent holds at least one public-list tracker that is not its
-  own (beside its own, or only those). `false` when it is not loaded, and for a private torrent.
+  own (beside its own, or only those). `false` when it is not loaded, and for a private torrent
+  unless an older bridge rebuilt its stored list from a handle holding public trackers.
 
 ### `GET /{token}/t/{hash}/{i}`
 

@@ -1532,9 +1532,11 @@ mod tests {
         assert_eq!(v.held.unwrap().need(), Reload::Keep);
     }
 
-    /// 3.6: with `ran` false (every handle at start-up), a 0.8.0 run reloads a handle only where
-    /// 0.7.5/main did, for the same reason. 6b's `held`, `session` and public set are written out
-    /// here and compared over every (what the run knows, stored, private, handle) below.
+    /// 3.6: with `ran` false (every handle at start-up), a 0.8.0 run reloads nothing new except a
+    /// handle with nothing that may still work, when a newly added list entry is the only usable
+    /// one (then through upkeep: 4 a pass, bitfield kept). 6b's `held`, `session` and public set
+    /// are written out here and compared over every (what the run knows, stored, private, handle)
+    /// below; every difference must be that exception.
     #[test]
     fn the_first_start_reloads_nothing_new() {
         let old_public: HashSet<String> = FALLBACK
@@ -1595,6 +1597,7 @@ mod tests {
             seen_with(&alls[1..], &[], &[alls[0]]),
             seen_with(&[b], &[a], &[lan]),
             seen_with(&cat(&[&alls, &[b]]), &[a, up], &[lan]),
+            seen_with(&alls[FALLBACK.len()..], &fbs, &[]),
         ];
         let storeds = [
             vec![],
@@ -1612,7 +1615,7 @@ mod tests {
             .map(|t| t.to_string())
             .collect();
         let now = Instant::now();
-        let (mut rows, mut kept, mut gains) = (0, 0, 0);
+        let (mut rows, mut kept, mut gains, mut excepted) = (0, 0, 0, 0);
         for s in &seens {
             for stored in &storeds {
                 for private in [false, true] {
@@ -1623,19 +1626,22 @@ mod tests {
                         stored.clone(),
                         stored.iter().take(1).cloned().collect(),
                         old_list[..2].to_vec(),
+                        FALLBACK.map(String::from).to_vec(),
                     ];
                     for handle in &handles {
                         let old = old_need(s, handle, stored, private);
                         let v = view(s, stored, private, &all, Some(handle), false, now);
-                        let new = v.held.unwrap().need();
+                        let held = v.held.unwrap();
+                        let new = held.need();
                         let row = format!("{stored:?} private={private} {handle:?}");
-                        if old == Reload::Keep {
-                            assert_eq!(new, Reload::Keep, "{row}");
+                        if new != old {
+                            // the one exception: nothing on the handle may still work and a
+                            // newly added list entry is the only usable tracker
+                            assert_eq!((old, new), (Reload::Keep, Reload::Gain), "{row}");
+                            assert!(!held.may_work && held.lacks_public, "{row}");
+                            assert!(!held.lacks_own && !held.refused, "{row}");
+                            excepted += 1;
                         }
-                        if new == Reload::Gain {
-                            assert_eq!(old, Reload::Gain, "{row}");
-                        }
-                        assert_eq!(new == Reload::Refused, old == Reload::Refused, "{row}");
                         rows += 1;
                         kept += usize::from(new == Reload::Keep);
                         gains += usize::from(new == Reload::Gain);
@@ -1643,11 +1649,12 @@ mod tests {
                 }
             }
         }
-        assert_eq!(rows, seens.len() * storeds.len() * 2 * 6);
+        assert_eq!(rows, seens.len() * storeds.len() * 2 * 7);
         assert!(
             kept > 0 && gains > 0 && kept + gains < rows,
             "every outcome met"
         );
+        assert!(excepted > 0, "the exception is met");
     }
 
     #[test]
