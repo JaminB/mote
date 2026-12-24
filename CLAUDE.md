@@ -83,7 +83,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    its own cache. Never add a fourth route to the share listener or another UDP message. Never add another tokenless route. The bridge caches torrent data in directories it
    chooses itself (flags or per-OS defaults, never the page): it writes only its own lock and `bridge.pid`, librqbit-verified torrent
    content, the torrent's info dict, its own index, the library mirror, plugin packages, `share.json`,
-   `remotes.json` and `nearby.json`, and reads only
+   `remotes.json`, `nearby.json` and librqbit's DHT table (`dht.json`, never librqbit's own OS default place), and reads only
    inside its cache, keep and data directories. Exactly four kinds of route store page-supplied data:
    the library mirror (`POST /library`, `library.rs`): bounded (16 MiB body, 256 KiB item, 50,000 items,
    256 MiB total), each item parsed as a JSON object with a validated id, written as JSON only into the one

@@ -25,7 +25,8 @@ mod update;
 mod viewers;
 
 use librqbit::{
-    limits::LimitsConfig, DhtSessionConfig, Session, SessionOptions, SessionPersistenceConfig,
+    dht::DhtPersistenceConfig, limits::LimitsConfig, DhtSessionConfig, Session, SessionOptions,
+    SessionPersistenceConfig,
 };
 use std::{
     net::SocketAddr,
@@ -436,7 +437,8 @@ async fn run(
         }
     }
 
-    let session = start_session(&dirs.cache, persistent, &s).await?;
+    let dht_file = dht_state(&dirs.data, persistent, api::now());
+    let session = start_session(&dirs.cache, persistent, dht_file, &s).await?;
 
     // The pairing is remembered (pairing.json): the same token every start, and the same port when
     // it is free, so a page stays paired across logins.
@@ -798,19 +800,48 @@ async fn choose_dirs(
     Ok((dirs, true, limit, Some(lock), None))
 }
 
+/// The DHT routing table librqbit keeps between starts (`<data>/dht.json`, dumped every 60 s), so
+/// a restart does not begin with an empty table and slow first lookups. Only in our own data
+/// directory, never librqbit's OS default; none in a temporary run (no data directory to keep).
+/// Two bridges with their own data directories each keep their own. A file that is not JSON, or
+/// cannot be read, is set aside (`dht.json.unusable-<time>`) and the table starts empty; if it
+/// cannot be moved, the table is not kept in this run.
+fn dht_state(data: &Path, persistent: bool, now: u64) -> Option<PathBuf> {
+    if !persistent {
+        return None;
+    }
+    let f = data.join(DHT_FILE);
+    match std::fs::read(&f) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(f),
+        Ok(b) if serde_json::from_slice::<serde_json::Value>(&b).is_ok() => Some(f),
+        _ => {
+            let to = data.join(format!("{DHT_FILE}.unusable-{now}"));
+            eprintln!("DHT: state unreadable; moved to {}", to.display());
+            std::fs::rename(&f, &to).ok().map(|_| f)
+        }
+    }
+}
+
+const DHT_FILE: &str = "dht.json";
+
 /// librqbit's own session file (torrent list + per-torrent piece bitfields, "fastresume")
 /// lives in `<cache>/.session`, so a restart does not re-hash the whole cache. A file it
 /// cannot read is set aside rather than deleted; the index then re-adds what it knows.
 async fn start_session(
     cache_dir: &Path,
     persistent: bool,
+    dht_file: Option<PathBuf>,
     s: &settings::Settings,
 ) -> Result<Arc<Session>, String> {
     let bps = |v: Option<u64>| v.and_then(|n| NonZeroU32::new(n.min(u32::MAX as u64) as u32));
     let opts = |persist: bool| SessionOptions {
-        // No DHT state file: nothing outside our directories, and two bridges can run side by side.
+        // The DHT state only in our own data directory (`dht_state`): nothing outside our
+        // directories, and two bridges with their own data directories can run side by side.
         dht: s.dht.then(|| DhtSessionConfig {
-            persistence: None,
+            persistence: dht_file.clone().map(|f| DhtPersistenceConfig {
+                config_filename: Some(f),
+                dump_interval: None,
+            }),
             ..Default::default()
         }),
         disable_local_service_discovery: !s.local_discovery,
@@ -878,6 +909,31 @@ mod tests {
         }
         assert!(!lan_line(true, &link).contains(t));
         assert!(lan_line(false, &link).contains(&link));
+    }
+
+    #[test]
+    fn the_dht_state_is_kept_only_in_our_data_directory() {
+        let d = std::env::temp_dir().join(format!("mote-dht-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        // A temporary run (no data directory kept) keeps no table.
+        assert_eq!(dht_state(&d, false, 7), None);
+        // None yet, or a good one: under the data directory, left as it is.
+        assert_eq!(dht_state(&d, true, 7), Some(d.join("dht.json")));
+        std::fs::write(d.join("dht.json"), b"{\"addr\":\"0.0.0.0:1\"}").unwrap();
+        assert_eq!(dht_state(&d, true, 7), Some(d.join("dht.json")));
+        // A broken one is set aside, not fatal: the table starts empty in the same place.
+        std::fs::write(d.join("dht.json"), b"\x00not json").unwrap();
+        assert_eq!(dht_state(&d, true, 7), Some(d.join("dht.json")));
+        assert!(!d.join("dht.json").exists());
+        assert_eq!(
+            std::fs::read(d.join("dht.json.unusable-7")).unwrap(),
+            b"\x00not json"
+        );
+        // A second bridge with its own data directory has its own file.
+        let other = d.join("other");
+        assert_eq!(dht_state(&other, true, 7), Some(other.join("dht.json")));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

@@ -1423,6 +1423,9 @@ one (a restart from the page starts the program it ran from, which may be anothe
 <data>/nearby.json             this install's id, where it is visible, allowed and blocked bridges, and those that
                                allowed this one, with the pairs' secrets (owner-only like pairing.json)
 <data>/pairing.json            the pairing: {"v":1,"port":N,"token":"…"}, owner-only (written to pairing.json.tmp then renamed)
+<data>/dht.json                librqbit's DHT routing table, peer store and DHT port (0.7.3; every 60 s, written to
+                               dht.json.tmp.<pid> then renamed); none in a temporary run. One that cannot be read
+                               as JSON is set aside as dht.json.unusable-<time> and the table starts empty
 <install dir>/mote-bridge[.exe]          the installed program (release builds; see Install above)
 <install dir>/mote-bridge.lock           empty; held during an install or a swap
 <install dir>/mote-bridge.new[.exe]      transient: a staged update
