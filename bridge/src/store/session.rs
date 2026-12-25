@@ -401,18 +401,68 @@ pub(super) fn flush_plan(disk: Option<&[u8]>, mem: &[u8]) -> Flush {
     }
 }
 
-/// `flush_plan`, then the write given (`write_resume`; a test makes it fail). Answers what was
-/// written, or the write's error.
+/// `flush_plan`, then, when there is something to write, the data made durable first (`sync`:
+/// `sync_files`) and only then the write given (`write_resume`; a test makes either fail). A
+/// bitfield that reached the disk before its pieces' data would, after a power cut, claim pieces
+/// whose bytes are zeros, and librqbit's sample check passes a piece whose hash does not match
+/// (it counts only one it cannot read): a failed sync writes nothing, and the stale file is safe.
+/// Answers what was written, or the first error.
 fn flush_by(
     disk: Option<&[u8]>,
     mem: &[u8],
+    sync: impl FnOnce() -> std::io::Result<()>,
     write: impl FnOnce(Flush, &[u8]) -> std::io::Result<()>,
 ) -> std::io::Result<Flush> {
     let how = flush_plan(disk, mem);
     if how != Flush::Skip {
+        sync()?;
         write(how, mem)?;
     }
     Ok(how)
+}
+
+/// The files whose data must be on disk before `mem` is written over `disk`: every file (not a
+/// padding file, not empty) overlapping a piece set in `mem` and not in `disk`. A missing file, or
+/// one of another length, counts as none set. `files`: offset in the torrent, length, padding.
+pub(super) fn files_to_sync(
+    disk: Option<&[u8]>,
+    mem: &[u8],
+    piece: u64,
+    files: &[(u64, u64, bool)],
+) -> Vec<usize> {
+    let disk = disk.filter(|d| d.len() == mem.len());
+    let bit = |b: &[u8], i: u64| {
+        b.get((i / 8) as usize)
+            .is_some_and(|x| x & (0x80 >> (i % 8)) != 0)
+    };
+    let gained = |i: u64| bit(mem, i) && !disk.is_some_and(|d| bit(d, i));
+    if piece == 0 {
+        return Vec::new();
+    }
+    files
+        .iter()
+        .enumerate()
+        .filter(|(_, &(off, len, pad))| {
+            !pad && len > 0 && (off / piece..=(off + len - 1) / piece).any(gained)
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// `files_to_sync`'s files made durable (`sync_data`): each opened as it is, inside the torrent's
+/// own cache directory only, never created (write access, which Windows' flush needs; librqbit
+/// opens its files sharing read, write and delete). A missing file is an error, so the bitfield
+/// is not written.
+fn sync_files(dir: &Path, rels: &[&Path]) -> std::io::Result<()> {
+    for rel in rels {
+        let p = crate::paths::join_inside(dir, rel)
+            .ok_or_else(|| std::io::Error::other("a file outside the cache"))?;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(p)?
+            .sync_data()?;
+    }
+    Ok(())
 }
 
 /// A resume file written as `flush_plan` said: over the one there, or made whole (`put_resume`),
@@ -457,10 +507,30 @@ pub(super) async fn flush_resume(
     let Some(mem) = resume_data(session, h.info_hash()) else {
         return Ok(Flush::Skip);
     };
+    let Ok((piece, files, rels)) = h.with_metadata(|m| {
+        let files: Vec<(u64, u64, bool)> = m
+            .file_infos
+            .iter()
+            .map(|fi| (fi.offset_in_torrent, fi.len, fi.attrs.padding))
+            .collect();
+        let rels: Vec<PathBuf> = m
+            .file_infos
+            .iter()
+            .map(|fi| fi.relative_filename.clone())
+            .collect();
+        (m.lengths().default_piece_length() as u64, files, rels)
+    }) else {
+        return Ok(Flush::Skip);
+    };
     let (c, hx) = (cache.to_path_buf(), hex(h.info_hash()));
     tokio::task::spawn_blocking(move || {
         let disk = read_resume(&resume_path(&c, &hx))?;
-        flush_by(disk.as_deref(), &mem, |how, d| {
+        let sync = || {
+            let want = files_to_sync(disk.as_deref(), &mem, piece, &files);
+            let rels: Vec<&Path> = want.iter().map(|&i| rels[i].as_path()).collect();
+            sync_files(&c.join(&hx), &rels)
+        };
+        flush_by(disk.as_deref(), &mem, sync, |how, d| {
             write_resume(&c, &hx, how, d)
         })
     })
@@ -909,6 +979,10 @@ const EXIT_FLUSH_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 /// section that holds `ops` longer than `EXIT_FLUSH_WAIT` (a keep move across volumes) leaves the
 /// files as librqbit last wrote them: said once.
 pub async fn flush_at_exit(app: &App) {
+    if !app.store.persistent {
+        // a temporary run: its cache directory is deleted a moment later
+        return;
+    }
     let Ok(_g) = tokio::time::timeout(EXIT_FLUSH_WAIT, app.store.ops.lock()).await else {
         elogln!("cache: the pieces of paused torrents were not saved at exit: busy");
         return;
@@ -1374,20 +1448,110 @@ mod tests {
     #[test]
     fn a_flush_writes_memory_as_planned_and_a_failure_is_answered() {
         let mem = [0xf0, 0x80];
-        let mut seen = vec![];
-        let r = flush_by(Some(&[0xc0, 0x00]), &mem, |how, d| {
-            seen.push((how, d.to_vec()));
+        let order = std::cell::RefCell::new(vec![]);
+        let sync = || {
+            order.borrow_mut().push("sync");
+            Ok(())
+        };
+        let r = flush_by(Some(&[0xc0, 0x00]), &mem, sync, |how, d| {
+            order.borrow_mut().push("write");
+            assert_eq!((how, d), (Flush::InPlace, &mem[..]));
             Ok(())
         });
         assert_eq!(r.unwrap(), Flush::InPlace);
-        assert_eq!(seen, [(Flush::InPlace, mem.to_vec())]);
-        let r = flush_by(Some(&mem), &mem, |_, _| panic!("nothing to write"));
+        assert_eq!(*order.borrow(), ["sync", "write"], "the data first");
+        let r = flush_by(
+            Some(&mem),
+            &mem,
+            || panic!("nothing to sync"),
+            |_, _| panic!("nothing to write"),
+        );
         assert_eq!(r.unwrap(), Flush::Skip);
-        let r = flush_by(None, &mem, |how, _| {
-            assert_eq!(how, Flush::Create);
-            Err(std::io::Error::from_raw_os_error(28))
-        });
+        let r = flush_by(
+            None,
+            &mem,
+            || Ok(()),
+            |how, _| {
+                assert_eq!(how, Flush::Create);
+                Err(std::io::Error::from_raw_os_error(28))
+            },
+        );
         assert_eq!(r.unwrap_err().raw_os_error(), Some(28));
+        // the data could not be made durable: no bitfield is written
+        let r = flush_by(
+            None,
+            &mem,
+            || Err(std::io::Error::from_raw_os_error(5)),
+            |_, _| panic!("written before its data"),
+        );
+        assert_eq!(r.unwrap_err().raw_os_error(), Some(5));
+    }
+
+    /// Which files' data must reach the disk first: 8 pieces of 10 bytes; files a (0..25, pieces
+    /// 0-2), a padding file (25..30, in piece 2), b (30..55, pieces 3-5), c (55..80, pieces 5-7,
+    /// piece 5 shared with b), and an empty file.
+    #[test]
+    fn the_data_of_the_pieces_gained_is_synced_first() {
+        let files = [
+            (0, 25, false),
+            (25, 5, true),
+            (30, 25, false),
+            (55, 25, false),
+            (80, 0, false),
+        ];
+        type Row = (Option<&'static [u8]>, u8, &'static [usize], &'static str);
+        let rows: &[Row] = &[
+            (Some(&[0xe0]), 0xe0, &[], "none gained"),
+            (Some(&[0x00]), 0x40, &[0], "piece 1: a only"),
+            (
+                Some(&[0x00]),
+                0x20,
+                &[0],
+                "piece 2: a, the padding file skipped",
+            ),
+            (Some(&[0x00]), 0x04, &[2, 3], "piece 5 spans b and c"),
+            (Some(&[0x04]), 0x05, &[3], "piece 7 gained, 5 was had"),
+            (
+                Some(&[0x80]),
+                0x00,
+                &[],
+                "memory lacks what disk has: nothing gained",
+            ),
+            (None, 0x84, &[0, 2, 3], "no file: every file with a piece"),
+            (Some(&[0xff, 0xff]), 0x80, &[0], "another length: as none"),
+            (Some(&[]), 0x01, &[3], "an empty file: as none"),
+        ];
+        for (disk, mem, want, why) in rows {
+            assert_eq!(files_to_sync(*disk, &[*mem], 10, &files), *want, "{why}");
+        }
+        assert!(
+            files_to_sync(None, &[0xff], 0, &files).is_empty(),
+            "no piece length"
+        );
+        let edge = [(0, 0, false), (0, 10, false), (10, 10, false)];
+        let at = |mem: u8| files_to_sync(None, &[mem], 10, &edge);
+        assert_eq!(at(0x40), [2], "a file ending at a piece's end");
+        assert_eq!(at(0x80), [1], "an empty file at 0");
+    }
+
+    #[test]
+    fn a_file_to_sync_is_opened_as_it_is_inside_its_directory() {
+        let d = std::env::temp_dir().join(format!("mote-flushsync-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("sub")).unwrap();
+        std::fs::write(d.join("sub").join("a"), [1, 2, 3]).unwrap();
+        sync_files(&d, &[Path::new("sub/a")]).unwrap();
+        assert_eq!(
+            std::fs::read(d.join("sub").join("a")).unwrap(),
+            [1, 2, 3],
+            "unchanged"
+        );
+        let missing = sync_files(&d, &[Path::new("sub/a"), Path::new("b")]);
+        assert_eq!(missing.unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        assert!(!d.join("b").exists(), "never created");
+        assert!(sync_files(&d, &[Path::new("../x")]).is_err(), "outside");
+        sync_files(&d, &[]).unwrap();
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

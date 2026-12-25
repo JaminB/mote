@@ -786,14 +786,25 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   (`resume_data`), only when the file says otherwise and memory holds a piece (`flush_plan`), only while the torrent
   is paused (librqbit's own flusher is then sent nothing; any mix of the two writes is a copy of memory, which only
   gains pieces), over the file librqbit holds open (`unpause` keeps that file; a rename over it would take its later
-  writes away), a missing one through `put_resume` (a file that is there but cannot be read is left alone); a failed
-  write is one line, numbers only (0.8.1). Not excluded: a 16 MiB write librqbit queued just before a pause landing after
+  writes away), a missing one through `put_resume` (a file that is there but cannot be read is left alone). Before it,
+  in the same blocking task, the data of every cache file overlapping a piece the write adds (`files_to_sync`, padding
+  and empty files skipped; a missing or wrong-length file counts as none had) is made durable (`sync_files`: opened as
+  it is, inside `<cache>/<hash>` only, write access for Windows' flush, `sync_data`); a sync that fails or a file that is
+  missing writes no bitfield (stale is safe). Without it a power cut just after the write could leave a claimed piece
+  of zeros, which librqbit 9.1's sample check passes (it counts only a piece it cannot read). A failed sync or write is
+  one line, numbers only (0.8.1). A temporary run (`--no-cache`) writes none at exit. Not excluded: a 16 MiB write librqbit queued just before a pause landing after
   the bridge's, which puts the file back to what 0.8.0 left (no API to wait for librqbit's flusher). A hard kill or
-  crash of a running torrent can still lose up to 16 MiB of piece bookkeeping per torrent (refetched, never corrupt).
+  crash mid-download can still lose up to 16 MiB of piece bookkeeping per torrent (refetched). librqbit's own 16 MiB
+  writes do not sync the data first, so a power cut or OS crash within the OS's write-back window after one of those
+  can still leave a piece claimed without its data (served as verified until a full check); that predates 0.8.1.
+  Closing the console window on Windows ends the process about 5 s after the close: a busy exit can be cut part way
+  (the file only older).
   Run by hand on Windows (Sintel, a debug bridge, 600 KB/s): a pause then a quit kept all ~40 MB where 0.8.0 kept
   16 of ~32; a quit mid-download kept all where 0.8.0 lost ~14 MB; a pause then a hard kill kept all. Against a real
   session (Linux in CI only): 4 MiB fetched and unwritten while running, written once paused, over the same file.
-  Never run: the exit giving up on `ops` or on the disk, a failed write, a missing file at a pause. A stored info dict that
+  With the sync, a pause still wrote the file within 0.1 s of `/state` saying paused (0.0-1.2 s without it, 100 ms
+  polling), and a quit then a restart still lost nothing. Never run: a real power cut, the exit giving up on `ops` or on
+  the disk, a failed sync or write, a missing file at a pause, closing the console window mid-exit. A stored info dict that
   is torn or another torrent's is refused before librqbit sees it (`info_usable`) and written again by the next add (0.8.0).
 * Keep moves (0.8.0): a torrent's finished keep files leave the cache together (`move_to_keep`): taken out once keeping its
   pieces, which files and names decided by `plan_keep` (backoff, an unsafe place, no free name: each skipped alone; no

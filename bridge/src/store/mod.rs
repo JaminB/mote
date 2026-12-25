@@ -2591,10 +2591,24 @@ mod tests {
             assert!(all_.contains("pause_only(app,&h).await;") && !all_.contains("flush"));
             let exit = inner("pubasyncfnflush_at_exit(");
             assert!(exit.starts_with(
-                "{letOk(_g)=tokio::time::timeout(EXIT_FLUSH_WAIT,app.store.ops.lock()).awaitelse{"
+                "{if!app.store.persistent{return;}\
+                 letOk(_g)=tokio::time::timeout(EXIT_FLUSH_WAIT,app.store.ops.lock()).awaitelse{"
             ));
+            // the pass itself is bounded, and each failure is counted for the one line
+            assert!(exit.contains("letpass=async{forhinhandles{ifletErr(os)=flush_resume("));
+            assert!(exit.contains("{failed+=1;first=first.or(os);}"));
+            assert!(exit.contains("iftokio::time::timeout(EXIT_FLUSH_WAIT,pass).await.is_err(){"));
             let resume = inner("pub(super)asyncfnflush_resume(");
             assert!(resume.starts_with("{ifrun_of(h)!=Run::Paused{returnOk(Flush::Skip);}"));
+            // the data is made durable before the bitfield that claims it
+            let sync = resume.find("sync_files(&c.join(&hx),&rels)").unwrap();
+            let write = resume.find("write_resume(&c,&hx,how,d)").unwrap();
+            assert!(sync < write);
+            assert!(resume.contains("flush_by(disk.as_deref(),&mem,sync,|how,d|"));
+            assert!(inner("fnflush_by(").contains("{sync()?;write(how,mem)?;}"));
+            assert!(inner("fnsync_files(").contains(".write(true).open(p)?.sync_data()?;"));
+            assert!(inner("fnwrite_in_place(")
+                .ends_with("f.write_all(data)?;f.set_len(data.len()asu64)?;f.sync_all()}"));
         }
         let main = &all.iter().find(|(n, ..)| n == "main.rs").unwrap().2;
         assert!(main.contains(
