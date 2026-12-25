@@ -249,6 +249,12 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    auto-started, and a load at the plugins section (`#/settings[/plugins]`, or the old `#/plugins`) starts none. `cast` and `lan` are reserved and refused. Never add an
    API call without a permission, a limit and tests for the refusing case; never widen the sandbox or
    the CSP; a change to any of these needs the hostile-plugin browser check (below) run again.
+   `mote.health.check` (permission `health`, API level 3) asks only about torrents the plugin listed itself this session
+   (its search results and its views' `{ open }` actions, `createReturned`, 500 per plugin, memory only) or, with
+   `library.read`, library items; never one whose reduced link kept the plugin's own trackers (`carriesOwn`); at most 50
+   a call, 6 calls a minute and 200 a day (`BUDGETS.health`, cached answers count); `unavailable` without the bridge or
+   with its setting off. It gets back only `pluginView` (score, band, seeders, leechers, age), never this connection's
+   reach, peak or limit or the bridge's own measurements; a private torrent has no score there.
    **Source definitions** (SOURCES.md) are a stranger's data run by trusted code (`source-*.js`): they are
    never evaluated, their requests go only through the plugin's `net.fetch`, every address built from or
    read out of an answer is re-checked against the declared hosts, their patterns run only on the
@@ -334,6 +340,8 @@ js/onboard.js   bridge first: which notice a view gets (panel/banner/none) (test
 js/stages.js    the loader steps (start, seek), torrent status words, what the audio dock waits for, why a file did not play (tested)
 js/handles.js   the page's torrent objects: one per hash, ready or closed, who may have one, when the player opens its torrent again (tested)
 js/cache.js     bridge cache: file/torrent states, warm/keep actions, have ranges, words, trackers to give back to the bridge (tested)
+js/health.js    stream health, the page side: the score from the bridge's facts, the bands and words, the cache and
+                queue, what the tiles, the item line, the why-sheet and a plugin are shown (`pluginView`) (tested)
 js/viewing.js   the viewing lease: what this page's players watch, the open title's next, the 0.8.0 gate (tested)
 js/downloads.js "fetching now" on the bridge page: the bridge's list checked, rows, pause/resume (tested)
 js/remotes.js   other bridges: join links, a remote list's checks, shelves, states, words (tested)
@@ -456,7 +464,7 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
 
 ## How to test things
 
-* **Pure modules** (`codec`, `infer`, `books`, `listening`, `review`, `watching`, `bookinfo`, `mediainfo`, `infosource`, `matchpick`, `tags`, `mp4`, `mkv`, `asf`, `dockaudio`, `pcm`, `peek`, `library`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `nav`, `subtitles`, `keys`, `platform`, `onboard`, `stages`, `handles`, `cache`, `remotes`, `sources`, `nearby`, `qr`, `pad-pair`, `pad-wire`, `pad-signal`, `pad-link`, `pad-host`, `pad-client`, `pad-tv`, `pad-remote`, `spatial`, `pad-focus`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`, `markdown`, `docsite`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
+* **Pure modules** (`codec`, `infer`, `books`, `listening`, `review`, `watching`, `bookinfo`, `mediainfo`, `infosource`, `matchpick`, `tags`, `mp4`, `mkv`, `asf`, `dockaudio`, `pcm`, `peek`, `library`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `nav`, `subtitles`, `keys`, `platform`, `onboard`, `stages`, `handles`, `cache`, `health`, `remotes`, `sources`, `nearby`, `qr`, `pad-pair`, `pad-wire`, `pad-signal`, `pad-link`, `pad-host`, `pad-client`, `pad-tv`, `pad-remote`, `spatial`, `pad-focus`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`, `markdown`, `docsite`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
   the in-memory `localStorage` in `test/storage.js` (it can fail a write mid-commit) and an in-memory
   detail backend; `idb` against a fake IndexedDB; `sync` against a fake bridge that merges like the real one; `tags` runs against a fake file with a `stream({start,end})`, `mp4`/`mkv`/`asf` against a `read(start, length)` over bytes built in the test. Every cap in `LIMITS` (peek.js), `TAG_LIMITS`, `MP4_LIMITS`, `PEEK_LIMITS` (mkv.js), `ASF_LIMITS` and `STAND_IN.maxSeconds` (dockaudio.js) has a test for the refusing case.
   Build binary fixtures in the test (see `test/tags.test.js`), do not commit sample media.
@@ -1226,6 +1234,18 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   receives; unverified). Known limits: a hash the bridge does not hold is asked at public trackers even if it is
   private; trackers that agree on fake counts for a torrent never played still read high; the measured peak is a lower
   bound of the connection; a 0.8.0 bridge drops `seen` and `line` on its next save.
+* Stream health for plugins (`mote.health.check`, `js/plugin-api.js`, the page glue `healthForPlugins` in `app.js`): the
+  rules (permission, 50 a call, a hash it never listed, a library item without `library.read`, a row or magnet with its
+  own trackers, the budget, malformed input, no bridge, the setting off, a failed ask) are unit-tested and run end to end
+  in Node (`test/plugin-health.test.js`, through `test/pluginkit.js`). The hostile plugin's three health lines (a hash it
+  never listed, 51 at once, 10 in a row) were run in headless Chrome against a stand-in bridge in Node: all blocked with
+  the permission (stopping after 6 for the budget), all blocked by the permission with it taken out, and unavailable once
+  **stream health** was turned off on the bridge page. Never run: a real bridge or tracker behind it, a plugin's own
+  `{ open }` view actions in a browser (unit-tested only), a code plugin in this repository using it (none lists
+  torrents: archive-search has no code, and its rows keep the Archive's own trackers, so they are never checked). An
+  answer the bridge had in the page's memory is given again without asking (fresh 10 minutes), also after the bridge's
+  setting was turned off behind the page's back (another tab); a `pending` answer is asked again on the plugin's next
+  call (the bridge waits at most 1.5 s for a round, so a first call often gets `score: null`).
 * The maintained tracker list (`tracklist.rs`, 0.8.0, setting `trackerList`, on by default, applied at once): once a day
   the bridge asks `raw.githubusercontent.com` for ngosang/trackerslist's `trackers_best.txt` (a conditional GET; never in a
   temporary run), which tells GitHub's raw host this machine's address (the VPN's, if one is up), the time and the bridge's

@@ -1,0 +1,248 @@
+// mote.health.check end to end (package -> runtime -> channel -> API table -> fakes), and its pure parts:
+// which torrents a plugin may ask about, the budget, what it is told and what it never is.
+import { describe, it, expect, afterEach } from 'vitest'
+import { runPlugin, fakeDeps } from './pluginkit.js'
+import { buildApi, createReturned, noteResults, noteView, BUDGETS, API_LIMITS } from '../js/plugin-api.js'
+import { validateManifest } from '../js/plugin-manifest.js'
+import { createPluginStore } from '../js/plugin-store.js'
+import { score, pluginView, needOfEntry, K } from '../js/health.js'
+
+const A = 'a'.repeat(40) // listed by the plugin
+const B = 'b'.repeat(40) // listed by the plugin
+const F = 'f'.repeat(40) // never listed: a stranger's
+const L = 'c'.repeat(40) // in the library only
+const OWN = 'd'.repeat(40) // listed with the plugin's own tracker
+const OWN_TRACKER = 'udp://tracker.example.org:6969/announce'
+const fresh = (s, l, n = 3) => ({ state: 'fresh', s, l, c: 5, n, age: 30, dht: null, own: { peak: 2e6, peers: 9, secs: 400, age: 3600 } })
+
+const manifest = (over = {}) => ({
+  mote: 1,
+  id: 'org.example.health',
+  name: 'Health test',
+  version: '1.0.0',
+  description: 'test',
+  author: 'me',
+  license: 'MIT',
+  main: 'main.js',
+  files: ['main.js'],
+  api: 3,
+  permissions: ['search', 'health'],
+  contributes: { search: [{ id: 's', label: 'results' }] },
+  ...over
+})
+const MAIN = `
+module.exports = {
+  search: () => ({ items: [
+    { title: 'Alpha Field', magnet: 'magnet:?xt=urn:btih:${A}&dn=Alpha%20Field' },
+    { title: 'Bravo Hill', magnet: '${B}' },
+    { title: 'Own Tracker Row', magnet: 'magnet:?xt=urn:btih:${OWN}&tr=' + encodeURIComponent('${OWN_TRACKER}') }
+  ] }),
+  // the error's code reaches the plugin: say it in the message the host passes on
+  check: list => mote.health.check(list).catch(e => { throw new Error(e.code + ': ' + e.message) })
+}`
+const files = over => ({ 'plugin.json': manifest(over), 'main.js': MAIN })
+
+let run
+afterEach(() => run?.close())
+
+async function started (over, deps = fakeDeps()) {
+  run = await runPlugin(files(over), { deps })
+  await run.search()
+  return run
+}
+
+describe('mote.health.check: what a plugin is told', () => {
+  it('scores the torrents it listed, with counts and age, and never this connection or the bridge\'s own measurements', async () => {
+    const deps = fakeDeps()
+    deps.healthFacts = { [A]: fresh(140, 12), [B]: { state: 'pending', age: 0, dht: null, own: null } }
+    deps.healthMe = { reach: 0.21, tried: 2210, made: 464, incoming: false, peak: 11744051, limit: null }
+    await started({}, deps)
+    const got = await run.call('check', [A, 'magnet:?xt=urn:btih:' + B + '&dn=x'])
+    const want = score(deps.healthFacts[A], deps.healthMe, K.NEED_DEFAULT)
+    expect(got).toEqual([
+      { h: A, score: want.score, band: want.band, seeders: 140, leechers: 12, age: 30 },
+      { h: B, score: null, band: null, seeders: null, leechers: null, age: 0 }
+    ])
+    for (const r of got) expect(Object.keys(r)).toEqual(['h', 'score', 'band', 'seeders', 'leechers', 'age'])
+    expect(JSON.stringify(got)).not.toMatch(/reach|peak|tried|made|incoming|limit|own|secs|peers/)
+    expect(deps.calls.filter(c => c[0] === 'health')).toEqual([['health', [A, B]]])
+  })
+
+  it('needs no press, and asks each hash once however often it is named', async () => {
+    const deps = fakeDeps()
+    deps.healthFacts = { [A]: fresh(5, 1) }
+    await started({}, deps)
+    expect((await run.call('check', [A, A, A.toUpperCase()])).map(r => r.h)).toEqual([A])
+  })
+
+  it('a private torrent has no score for a plugin, even when the bridge measured it', () => {
+    const entry = { facts: { state: 'private', age: 0, dht: null, own: { peak: 9e6, peers: 20, secs: 900, age: 60 } }, fresh: true, age: 0 }
+    expect(score(entry.facts, null, K.NEED_DEFAULT).score).not.toBeNull() // the page shows it from its own measurement
+    expect(pluginView(A, entry, null, K.NEED_DEFAULT)).toEqual({ h: A, score: null, band: null, seeders: null, leechers: null, age: 0 })
+    expect(pluginView(A, null, null, K.NEED_DEFAULT)).toEqual({ h: A, score: null, band: null, seeders: null, leechers: null, age: null })
+  })
+
+  it('reads a library item\'s own need only for a plugin that may read the library', async () => {
+    const big = { h: L, n: 'Night Harbor', files: [{ p: 'Night Harbor.mkv', l: 30e9, m: { kind: 'video', dur: 7200 } }] }
+    const facts = fresh(30, 2, 2)
+    const deps = fakeDeps()
+    deps.lib.items.set(L, big)
+    deps.healthFacts = { [L]: facts }
+    await started({ permissions: ['search', 'health', 'library.read'] }, deps)
+    const [r] = await run.call('check', [L])
+    expect(r.score).toBe(score(facts, null, needOfEntry(big)).score)
+    expect(r.score).not.toBe(score(facts, null, K.NEED_DEFAULT).score)
+  })
+})
+
+describe('mote.health.check: refusals', () => {
+  it('without the health permission', async () => {
+    await started({ permissions: ['search'] })
+    await expect(run.call('check', [A])).rejects.toThrow('permission "health" was not granted')
+  })
+
+  it('more than 50 at once', async () => {
+    const deps = fakeDeps()
+    deps.healthFacts = {}
+    await started({}, deps)
+    const many = Array.from({ length: API_LIMITS.health + 1 }, () => A)
+    await expect(run.call('check', many)).rejects.toThrow('limit: at most 50 torrents at once')
+    expect((await run.call('check', many.slice(1))).length).toBe(1) // 50 is fine
+  })
+
+  it('drops a hash it never listed without a word, and refuses a list of nothing else', async () => {
+    const deps = fakeDeps()
+    deps.healthFacts = { [A]: fresh(5, 1), [F]: fresh(500, 1) }
+    await started({}, deps)
+    expect((await run.call('check', [F, A])).map(r => r.h)).toEqual([A])
+    await expect(run.call('check', [F])).rejects.toThrow('only for torrents this plugin listed')
+    expect(deps.calls.filter(c => c[0] === 'health').flatMap(c => c[1])).not.toContain(F)
+  })
+
+  it('a library item only with library.read', async () => {
+    const deps = fakeDeps()
+    deps.lib.items.set(L, { h: L, n: 'Glass Road' })
+    deps.healthFacts = { [L]: fresh(5, 1) }
+    await started({}, deps)
+    await expect(run.call('check', [L])).rejects.toThrow('only for torrents this plugin listed')
+  })
+
+  it('never a row that kept its own trackers, nor a magnet that carries them', async () => {
+    const deps = fakeDeps()
+    deps.healthFacts = { [A]: fresh(5, 1), [OWN]: fresh(5, 1) }
+    deps.lib.items.set(OWN, { h: OWN, n: 'Own Tracker Row' })
+    await started({ permissions: ['search', 'health', 'net', 'trackers', 'library.read'], hosts: ['tracker.example.org'] }, deps)
+    // the row kept its tracker (trackers permission, a declared host): it may be a private torrent
+    expect([deps.returned.of(run.id, OWN), deps.returned.of(run.id, A)]).toEqual(['own', 'listed'])
+    await expect(run.call('check', [OWN])).rejects.toThrow('only for torrents this plugin listed')
+    // a listed hash named through a magnet with the plugin's own tracker is dropped too
+    const withOwn = 'magnet:?xt=urn:btih:' + A + '&tr=' + encodeURIComponent(OWN_TRACKER)
+    await expect(run.call('check', [withOwn])).rejects.toThrow('only for torrents this plugin listed')
+    expect(deps.calls.filter(c => c[0] === 'health')).toEqual([])
+  })
+
+  it('malformed input', async () => {
+    const deps = fakeDeps()
+    deps.healthFacts = {}
+    await started({}, deps)
+    await expect(run.call('check', A)).rejects.toThrow('bad-args: check needs a list of info-hashes or magnet links')
+    await expect(run.call('check', [A, 7])).rejects.toThrow('each torrent is an info-hash or a magnet link')
+    await expect(run.call('check', [A, 'magnet:?xt=urn:sha1:x'])).rejects.toThrow('not a magnet link or info-hash')
+    await expect(run.call('check', ['x'.repeat(9000)])).rejects.toThrow('not a magnet link or info-hash')
+    await expect(run.call('check', [])).rejects.toThrow('only for torrents this plugin listed')
+  })
+
+  it('no bridge, or its stream health off: unavailable', async () => {
+    await started({}) // fakeDeps: no healthFacts, no bridge
+    await expect(run.call('check', [A])).rejects.toThrow('unavailable: stream health needs the bridge')
+    run.close()
+    const deps = fakeDeps()
+    deps.healthFacts = {}
+    deps.health.check = async () => { throw Object.assign(new Error('off'), { unavailable: true }) } // a 403 on the way
+    await started({}, deps)
+    await expect(run.call('check', [A])).rejects.toThrow('unavailable: ')
+    deps.health.check = async () => { throw new Error('the bridge did not answer') }
+    await expect(run.call('check', [A])).rejects.toThrow('failed: the bridge did not answer')
+  })
+
+  it('a page without the health side at all says unavailable', async () => {
+    const m = validateManifest(manifest()).manifest
+    const api = buildApi({ id: m.id, name: m.name, manifest: m, granted: new Set(m.permissions) }, { ...fakeDeps(), health: undefined, store: createPluginStore(null) })
+    // nothing listed yet: refused as a stranger's first
+    await expect(api['health.check'].fn([A])).rejects.toMatchObject({ code: 'limit' })
+    const returned = createReturned()
+    returned.note(m.id, A)
+    const api2 = buildApi({ id: m.id, name: m.name, manifest: m, granted: new Set(m.permissions) }, { ...fakeDeps(), returned, health: undefined, store: createPluginStore(null) })
+    await expect(api2['health.check'].fn([A])).rejects.toMatchObject({ code: 'unavailable' })
+  })
+
+  it('budget spent: 6 a minute and 200 a day, cached answers counted, one budget however often the API is built', async () => {
+    expect(BUDGETS.health).toEqual([[6, 60e3], [200, 86400e3]])
+    let t = 0
+    const base = fakeDeps()
+    base.healthFacts = { [A]: fresh(5, 1) }
+    const deps = { ...base, now: () => t, healthBudgets: new Map(), store: createPluginStore(null) }
+    const m = validateManifest(manifest()).manifest
+    deps.returned.note(m.id, A)
+    const mk = () => buildApi({ id: m.id, name: m.name, manifest: m, granted: new Set(m.permissions) }, deps)
+    const one = mk(); const two = mk()
+    for (let i = 0; i < 6; i++) await (i % 2 ? one : two)['health.check'].fn([A])
+    await expect(one['health.check'].fn([A])).rejects.toMatchObject({ code: 'limit', message: expect.stringMatching('at most 6 a minute and 200 a day') })
+    await expect(two['health.check'].fn([A])).rejects.toMatchObject({ code: 'limit' })
+    let n = 6
+    for (let minute = 1; n < 200; minute++) {
+      t = minute * 60e3 + 1
+      for (let i = 0; i < 6 && n < 200; i++, n++) await one['health.check'].fn([A])
+    }
+    t += 60e3 + 1
+    await expect(one['health.check'].fn([A])).rejects.toMatchObject({ code: 'limit' })
+    t = 86400e3 + 60e3 * 2
+    expect((await one['health.check'].fn([A])).length).toBe(1)
+    // refusals before the budget spend none of it
+    const other = { ...deps, healthBudgets: new Map() }
+    const api = buildApi({ id: m.id, name: m.name, manifest: m, granted: new Set(m.permissions) }, other)
+    for (let i = 0; i < 10; i++) await expect(api['health.check'].fn([F])).rejects.toMatchObject({ code: 'limit' })
+    expect((await api['health.check'].fn([A])).length).toBe(1)
+  })
+})
+
+describe('what a plugin listed (createReturned, noteResults, noteView)', () => {
+  it('remembers 500 per plugin, the oldest out first, apart for each plugin, and a row with its own trackers for good', () => {
+    const r = createReturned()
+    const hex = i => i.toString(16).padStart(40, '0')
+    for (let i = 0; i < 501; i++) r.note('p', hex(i))
+    expect(r.size('p')).toBe(500)
+    expect(r.of('p', hex(0))).toBeNull()
+    expect(r.of('p', hex(500))).toBe('listed')
+    expect(r.of('q', hex(500))).toBeNull()
+    r.note('p', hex(7), true)
+    r.note('p', hex(7))
+    expect(r.of('p', hex(7))).toBe('own')
+    expect(r.note('p', 'ABC')).toBe(false)
+    expect(r.note('p', A.toUpperCase())).toBe(false)
+    r.forget('p')
+    expect(r.size('p')).toBe(0)
+  })
+
+  it('notes a page of results and the open actions of a view, reduced as the page reduces them', () => {
+    const r = createReturned()
+    noteResults(r, 'p', [{ hash: A }, { hash: null }, { hash: OWN, ownTrackers: true }, null])
+    expect([r.of('p', A), r.of('p', OWN)]).toEqual(['listed', 'own'])
+    const tree = {
+      type: 'stack',
+      children: [
+        { type: 'button', label: 'x', action: { open: 'magnet:?xt=urn:btih:' + B + '&tr=' + encodeURIComponent(OWN_TRACKER) } },
+        { type: 'shelf', children: [{ type: 'tile', title: 't', action: { open: F } }, { type: 'tile', title: 'u', action: { open: 'not a link' } }] }
+      ]
+    }
+    noteView(r, 'v', tree, { hosts: ['tracker.example.org'], trackers: true })
+    expect([r.of('v', B), r.of('v', F)]).toEqual(['own', 'listed'])
+    noteView(r, 'w', tree, { hosts: [], trackers: false }) // without the trackers permission the tracker is dropped from the link
+    expect(r.of('w', B)).toBe('listed')
+    // a tree too deep is walked no further than 64 levels
+    let deep = { action: { open: A } }
+    for (let i = 0; i < 70; i++) deep = { children: [deep] }
+    noteView(r, 'd', deep, {})
+    expect(r.of('d', A)).toBeNull()
+  })
+})

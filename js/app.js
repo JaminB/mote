@@ -66,7 +66,7 @@ import { plugins as bridgePlugins } from './bridge.js'
 import { createPluginStore } from './plugin-store.js'
 import { createPluginHost } from './plugin-host.js'
 import { createSandbox } from './plugin-sandbox.js'
-import { buildApi, createActivation } from './plugin-api.js'
+import { buildApi, createActivation, createReturned, noteResults, noteView } from './plugin-api.js'
 import { fromZip, workerSource, assetUrl } from './plugin-package.js'
 import { grantDiff, compareVersions, hostAllowed } from './plugin-manifest.js'
 import { contributions, claimOf, leaves, toClassify, memoMoved, subtitlePlugins } from './plugin-registry.js'
@@ -599,6 +599,31 @@ function healthProbe () {
 const healthHere = () => engine.mode === 'bridge' && HL.on !== false
 const healthEntry = hh => lib.get(hh) || merged().byHash?.get(hh) || null
 const needOfEl = el => +el.dataset.need || needOfEntry(healthEntry(el.dataset.hh))
+// mote.health.check (plugin-api.js decides who may ask about what; this only asks the bridge and fills the cache)
+const healthForPlugins = {
+  available: async () => {
+    if (engine.mode !== 'bridge') return false
+    if (HL.on === null) { healthProbe(); await HL.probing }
+    return HL.on === true
+  },
+  check: async list => {
+    // a pending answer is asked again at once: the plugin asks rarely (6 a minute) and has no queue polling for it
+    const ask = list.filter(hh => { const e = HL.cache.get(hh); return wantsAsk(e) || e.facts.state === 'pending' })
+    if (ask.length) {
+      try {
+        const j = checkFacts(await engine.health(ask))
+        if (!j) throw new Error('unreadable answer')
+        if (j.me) HL.me = j.me
+        if (j.trackers) HL.trackers = j.trackers
+        for (const [hh, facts] of Object.entries(j.t)) { HL.cache.set(hh, facts); paintHash(hh) }
+      } catch (e) {
+        if (e.status === 403 || e.status === 404) { HL.on = false; repaintHealth(); throw Object.assign(new Error('off', { cause: e }), { unavailable: true }) }
+        throw new Error(e.status === 429 ? 'the bridge was asked too often; try again in a minute' : 'the bridge did not answer', { cause: e })
+      }
+    }
+    return { me: HL.me, entries: Object.fromEntries(list.map(hh => [hh, HL.cache.get(hh)])) }
+  }
+}
 // a library item's score now, or null (search, sort, the loader)
 function healthScore (hh, need = needOfEntry(healthEntry(hh))) {
   if (!healthHere() || !isHash(hh)) return null
@@ -4327,9 +4352,14 @@ const PL = {
 const pluginName = pid => PL.host?.get(pid)?.rec.name || pid
 
 const PLUGIN_LIMITERS = new Map() // plugin id -> its one rate limiter (plugin-api.js)
+const PLUGIN_HEALTH = new Map() // plugin id -> its one stream health budget (plugin-api.js)
+const PLUGIN_RETURNED = createReturned() // what each plugin listed this session: the torrents mote.health.check may ask about
 function pluginDeps () {
   return {
     limiters: PLUGIN_LIMITERS,
+    healthBudgets: PLUGIN_HEALTH,
+    returned: PLUGIN_RETURNED,
+    health: healthForPlugins,
     now: Date.now,
     parse: (text, mime) => new DOMParser().parseFromString(text, mime),
     store: PL.store,
@@ -4950,6 +4980,7 @@ async function showPluginTab (r, { warmed = false } = {}) {
   try {
     const raw = await PL.host.call(r.pid, 'view', [{ tab: r.tab, path: r.path, query: r.query }])
     tree = checkView(raw, { hosts: p.rec.granted.hosts, assets: new Set(p.rec.manifest.files), thumbs: p.rec.granted.permissions.includes('library.read'), perms: new Set(p.rec.granted.permissions) })
+    noteView(PLUGIN_RETURNED, r.pid, tree, linkRules(p.rec.granted))
   } catch (err) {
     if (stale()) return
     view.replaceChildren(attribution(), h('h1', { class: 'display' }, tab.label), h('p', { class: 'notice' }, `${p.rec.name} could not show this: ${err.message}`), h('p', {}, h('a', { class: 'link', href: href.plugins() }, 'plugins')))
@@ -5037,7 +5068,9 @@ async function loadProviderPage (s, text, rec, page) {
   try {
     const raw = await PL.host.call(s.pid, 'search', [{ provider: s.id, query: text, page }])
     const granted = PL.host.get(s.pid)?.rec.granted
-    providerPageDone(rec, searchResults(raw, granted?.hosts || [], PROVIDER_ROWS, linkRules(granted)), page)
+    const res = searchResults(raw, granted?.hosts || [], PROVIDER_ROWS, linkRules(granted))
+    noteResults(PLUGIN_RETURNED, s.pid, res.items)
+    providerPageDone(rec, res, page)
   } catch (err) {
     const k = `${s.pid}|${s.id}|${text}`
     if (providerPageFailed(rec, err, page) === 'forget' && PL.results.get(k) === rec) { dropResult(k); return }
@@ -5260,6 +5293,7 @@ function removePlugin (row) {
     // and can be repeated; one cut off by a closed tab is finished at the next start (plugin-store.js)
     try {
       if (!(await PL.host.remove(row.id))) { toast(`${row.name} was not removed: it is not installed`, 'bad'); showPlugins({ quiet: true }); return }
+      PLUGIN_RETURNED.forget(row.id)
     } catch (err) { toast(`${row.name} could not be removed: ${err.message}. Try again.`, 'bad'); showPlugins({ quiet: true }); return }
     if (clear) lib.clearAnnotations(row.id)
     for (const hh of drop) removeTorrent(hh, () => {})

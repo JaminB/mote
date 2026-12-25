@@ -112,7 +112,7 @@ describe('plugin-manifest: validation', () => {
     expect(errs(base({ permissions: ['lan'] })).join()).toMatch('reserved')
     expect(errs(base({ permissions: ['ui', 'ui'] })).join()).toMatch('listed twice')
     expect(errs(base({ permissions: 'ui' })).join()).toMatch('must be a list')
-    expect(Object.keys(PERMISSIONS)).toHaveLength(14)
+    expect(Object.keys(PERMISSIONS)).toHaveLength(15)
   })
   it('ties hosts to the net permission', () => {
     expect(errs(base({ hosts: ['archive.org'] })).join()).toMatch('needs the "net" permission')
@@ -230,6 +230,25 @@ describe('plugin-manifest: the trackers permission', () => {
     const m = validateManifest({ ...base, permissions: ['net', 'trackers'], hosts: ['*.archive.org'] }).manifest
     expect(grantDiff({ permissions: ['net'], hosts: ['*.archive.org'] }, m)).toMatchObject({ consent: true, permissions: ['trackers'] })
     expect(consentLines(m).permissions.map(p => p.id)).toContain('trackers')
+  })
+})
+
+describe('plugin-manifest: the health permission', () => {
+  const base = { mote: 1, id: 'org.example.t', name: 'Health', version: '1.0.0', description: 'd', author: 'a', license: 'MIT', main: 'main.js', files: ['main.js'], contributes: {} }
+  it('says what it sends where, needs code, and an update that adds it asks again', () => {
+    expect(PERMISSIONS.health).toBe('Check how well torrents would stream. This asks public trackers about them, which lets those trackers see your address and which torrents were asked about.')
+    const m = validateManifest({ ...base, permissions: ['health'], api: 3 }).manifest
+    expect(m.permissions).toEqual(['health'])
+    expect(consentLines(m).permissions).toEqual([{ id: 'health', text: PERMISSIONS.health }])
+    expect(grantDiff({ permissions: [], hosts: [] }, m)).toMatchObject({ consent: true, permissions: ['health'] })
+    // a plugin of source definitions only (no code) cannot ask for it
+    const dataOnly = { ...base, main: undefined, files: ['s.json'], permissions: ['net', 'search', 'health'], hosts: ['archive.org'], contributes: { sources: ['s.json'], search: [{ id: 's', label: 'S' }] } }
+    expect(validateManifest(dataOnly).errors.join()).toMatch('permission "health" needs code')
+  })
+  it('is host API level 3: a plugin needing 3 installs, one needing 4 does not', () => {
+    expect(API_LEVEL).toBe(3)
+    expect(validateManifest({ ...base, api: 3 }).errors).toEqual([])
+    expect(validateManifest({ ...base, api: 4 }).errors.join()).toMatch('needs a newer Mote (host API 4; this page has 3)')
   })
 })
 

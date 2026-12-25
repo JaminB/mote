@@ -10,19 +10,62 @@ import { checkRequest, send, createLimiter } from './plugin-net.js'
 import { run as runExtract, links as runLinks, text as runText } from './plugin-extract.js'
 import { API_LEVEL } from './plugin-manifest.js'
 import { pluginPathOk } from './routes.js'
-import { reduceMagnet, reduceLink, plainName, LINK_NAME_MAX } from './plugin-page.js'
+import { reduceMagnet, reduceLink, plainName, LINK_NAME_MAX, carriesOwn } from './plugin-page.js'
+import { K as HEALTH_K, needOfEntry, pluginView } from './health.js'
 import { SUB_LIMITS, parseSubtitles, langTag } from './subtitles.js'
 import { cutText } from './source-fields.js'
 
 export const PARSE_BUDGET = { ms: 1000, window: 5000 } // a fifth of the main thread at most, per plugin
 const perfNow = () => globalThis.performance?.now?.() ?? Date.now()
 
-export const API_LIMITS = { annotation: 4096, query: 200, results: 100, toastText: 200, toastEvery: 3000, route: 200 }
+export const API_LIMITS = { annotation: 4096, query: 200, results: 100, toastText: 200, toastEvery: 3000, route: 200, health: 50, returned: 500 }
 // Side effects a plugin may cause on its own, per plugin (counted in a sliding window).
 export const BUDGETS = {
   add: [[20, 60 * 1000], [200, 24 * 60 * 60 * 1000]], // library.add: 20 a minute, 200 a day
   cache: [[10, 60 * 1000], [100, 60 * 60 * 1000]], // cache.warm / cache.keep
-  subtitles: [[10, 60 * 1000]] // player.subtitles.set: each one is parsed on the main thread
+  subtitles: [[10, 60 * 1000]], // player.subtitles.set: each one is parsed on the main thread
+  health: [[6, 60 * 1000], [200, 24 * 60 * 60 * 1000]] // health.check: each may ask public trackers (cached answers count too)
+}
+
+/**
+ * The torrents each plugin listed this session (its search results, the open actions of its views): the only
+ * ones `health.check` asks about besides library items. A row that kept the plugin's own trackers is
+ * remembered as such and never checked (it may be a private torrent). Memory only, `max` per plugin, the
+ * oldest out first.
+ */
+export function createReturned ({ max = API_LIMITS.returned } = {}) {
+  const by = new Map() // plugin id -> Map(hash -> own)
+  return {
+    note (pid, h, own = false) {
+      if (typeof h !== 'string' || !HEX40.test(h)) return false
+      const m = by.get(pid) || by.set(pid, new Map()).get(pid)
+      const was = m.get(h) === true
+      m.delete(h)
+      m.set(h, was || own === true) // once seen with its own trackers, always so
+      while (m.size > max) m.delete(m.keys().next().value)
+      return true
+    },
+    // -> 'listed' | 'own' | null
+    of (pid, h) { const v = by.get(pid)?.get(h); return v === undefined ? null : v ? 'own' : 'listed' },
+    forget (pid) { by.delete(pid) },
+    size: pid => by.get(pid)?.size || 0
+  }
+}
+/** A page of search results (plugin-page.js searchResults) -> the returned set. */
+export function noteResults (returned, pid, items) {
+  for (const x of items || []) if (x?.hash) returned.note(pid, x.hash, x.ownTrackers === true)
+}
+/** The open actions of a checked view tree -> the returned set, reduced as the page reduces them. rules: linkRules(). */
+export function noteView (returned, pid, tree, rules) {
+  let n = 0
+  const walk = (v, d) => {
+    if (!v || typeof v !== 'object' || d > 64 || n > 5000) return
+    n++
+    if (Array.isArray(v)) { for (const x of v) walk(x, d + 1); return }
+    if (typeof v.open === 'string') { const link = reduceMagnet(v.open, rules); if (link) returned.note(pid, link.hash, carriesOwn(link)) }
+    for (const k of Object.keys(v)) if (v[k] && typeof v[k] === 'object') walk(v[k], d + 1)
+  }
+  walk(tree, 0)
 }
 
 /**
@@ -148,6 +191,8 @@ export function buildApi (plugin, deps) {
   const adds = createBudget(BUDGETS.add, deps.now)
   const caches = createBudget(BUDGETS.cache, deps.now)
   const subs = createBudget(BUDGETS.subtitles, deps.now)
+  // one health budget per plugin however many times its API is built, like the net limiter
+  const healthBudget = deps.healthBudgets ? deps.healthBudgets.get(id) || deps.healthBudgets.set(id, createBudget(BUDGETS.health, deps.now)).get(id) : createBudget(BUDGETS.health, deps.now)
   const offsetOf = s => { if (!Number.isFinite(s) || Math.abs(s) > SUB_LIMITS.offset) throw bad(`offset must be seconds, at most ${SUB_LIMITS.offset} either way`); return s }
   // calls that start something visible need a fresh press in the plugin's own UI (createActivation)
   const pressed = what => { if (!deps.activation?.take(id)) throw new PluginError('activation', `${what} only right after the user presses something in this plugin`) }
@@ -333,6 +378,39 @@ export function buildApi (plugin, deps) {
     'cache.state': { perm: 'cache.read', fn: h => { entry(h); return deps.cache.state(h) } },
     'cache.warm': { perm: 'cache.write', fn: (h, i) => cacheMode(h, i, 'warm') },
     'cache.keep': { perm: 'cache.write', fn: (h, i) => cacheMode(h, i, 'keep') },
+
+    'health.check': {
+      perm: 'health',
+      fn: async list => {
+        if (!Array.isArray(list)) throw bad('check needs a list of info-hashes or magnet links')
+        if (list.length > API_LIMITS.health) throw new PluginError('limit', `at most ${API_LIMITS.health} torrents at once`)
+        const rules = linkRules()
+        const usable = []
+        for (const x of list) {
+          if (typeof x !== 'string') throw bad('each torrent is an info-hash or a magnet link')
+          const link = reduceMagnet(x, rules)
+          if (!link) throw bad('not a magnet link or info-hash')
+          if (carriesOwn(link) || usable.includes(link.hash)) continue
+          // only what this plugin listed itself (never a row with its own trackers), or a library item it may read
+          const was = deps.returned?.of(id, link.hash)
+          const inLib = was !== 'own' && plugin.granted.has('library.read') && !!deps.lib.get(link.hash)
+          if (was === 'listed' || inLib) usable.push(link.hash)
+        }
+        if (!usable.length) throw new PluginError('limit', 'stream health is only for torrents this plugin listed, or library items with "library.read"')
+        if (!deps.health || !(await deps.health.available())) throw new PluginError('unavailable', 'stream health needs the bridge, with stream health on in its settings')
+        if (!healthBudget.spend()) throw new PluginError('limit', 'too many stream health checks; at most 6 a minute and 200 a day')
+        let got
+        try { got = await deps.health.check(usable) } catch (err) {
+          if (err?.unavailable) throw new PluginError('unavailable', 'stream health needs the bridge, with stream health on in its settings')
+          throw new PluginError('failed', String(err?.message || err).slice(0, 200))
+        }
+        // the need of a library item only for a plugin that may read the library: otherwise its score would tell
+        return usable.map(h => {
+          const e = plugin.granted.has('library.read') ? deps.lib.get(h) : null
+          return pluginView(h, got?.entries?.[h] || null, got?.me || null, e ? needOfEntry(e) : HEALTH_K.NEED_DEFAULT)
+        })
+      }
+    },
 
     'storage.get': { perm: 'storage', fn: k => kv().get(k) },
     'storage.set': { perm: 'storage', fn: (k, v) => kv().set(k, v) },

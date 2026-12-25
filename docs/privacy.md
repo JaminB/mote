@@ -56,6 +56,8 @@ Pairing a phone as a remote uses the same WebSocket trackers only to introduce t
 
 Plugins reach only the sites they declared when you installed them, and you agree to each permission. What they send depends on the plugin.
 
+A plugin with the **health** permission ("Check how well torrents would stream…") can ask the bridge's **stream health** about torrents it listed itself, or about your library's items when it may also see your library: at most 50 at a time, 6 times a minute and 200 a day. The bridge then asks public trackers about them, as for the tiles you see (above), and the plugin gets the score and the counts, never your connection's speed or what the bridge measured itself. Never a torrent the plugin gave its own trackers.
+
 Installing or updating a plugin from a repository asks that repository's host: `raw.githubusercontent.com` and `api.github.com` (for the latest commit) for one on GitHub, `gitlab.com` for one on GitLab, or the address you gave. They see your address and which plugin you fetch.
 
 ## Share links

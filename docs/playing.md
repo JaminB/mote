@@ -38,6 +38,8 @@ An item's page has a line such as **stream health 82 · streams well · 140 shar
 
 Without the bridge the line says "stream health needs the bridge" and no glyph is shown. Turn it off with **stream health** on the bridge's page ([The bridge](bridge.md#settings)); what it tells trackers is in [Privacy](privacy.md#the-bridge).
 
+A plugin can ask for the same score only with the **health** permission, which the install dialog names, and only about torrents it listed itself or, when it may also see your library, your library's items; it never learns your connection's speed. See [Privacy](privacy.md#plugins) and, for plugin authors, [PLUGINS.md](../PLUGINS.md).
+
 ## The player
 
 The video player has play and pause, a seek bar, volume, the previous and next file of the torrent, share, download, and full screen. When a film in parts or an episode ends, the next part or episode plays after a 10 second count; any key or press stops the count. The next film of a collection is only offered.

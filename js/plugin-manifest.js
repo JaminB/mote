@@ -3,7 +3,7 @@
 // returns plain-language errors and never throws.
 
 /** The host API level this page implements. A manifest's `api` is the lowest level it needs. */
-export const API_LEVEL = 2
+export const API_LEVEL = 3
 export const MANIFEST_MAX = 64 * 1024 // bytes of plugin.json
 
 // What a plugin may ask for, and the words the user reads before agreeing.
@@ -17,6 +17,7 @@ export const PERMISSIONS = {
   'player.subtitles': 'Show subtitles it supplies on the video you are playing.',
   'cache.read': 'See which files the bridge has on disk.',
   'cache.write': 'Ask the bridge to fetch (warm) or keep files on disk. It cannot delete anything.',
+  health: 'Check how well torrents would stream. This asks public trackers about them, which lets those trackers see your address and which torrents were asked about.',
   storage: 'Keep up to 5 MiB of its own data in this browser.',
   ui: 'Add its own tab, settings, buttons and short messages, drawn with Mote’s own controls.',
   search: 'Add results from its sources when you search.',

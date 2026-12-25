@@ -8,7 +8,8 @@ import { join } from 'node:path'
 import { fromFiles, workerSource } from '../js/plugin-package.js'
 import { createPluginHost } from '../js/plugin-host.js'
 import { createPluginStore } from '../js/plugin-store.js'
-import { buildApi, createActivation } from '../js/plugin-api.js'
+import { buildApi, createActivation, createReturned, noteResults } from '../js/plugin-api.js'
+import { searchResults, linkRules } from '../js/plugin-page.js'
 import { createDeclarative } from '../js/plugin-sources.js'
 import { MessageChannel } from 'node:worker_threads'
 
@@ -128,6 +129,17 @@ export function fakeDeps (over = {}) {
       subtitles: { current: () => deps.video ?? null, set: rec('subtitles.set'), offset: rec('subtitles.offset'), clear: rec('subtitles.clear') }
     },
     cache: { state: () => ({ files: [] }), mode: rec('mode') },
+    // stream health: off (no bridge) until a test sets deps.healthFacts = { <hash>: facts as checkFacts() gives them }
+    returned: createReturned(),
+    healthBudgets: new Map(),
+    health: {
+      available: async () => deps.healthFacts != null,
+      check: async list => {
+        calls.push(['health', list])
+        const entries = Object.fromEntries(list.map(h => [h, deps.healthFacts?.[h] ? { facts: deps.healthFacts[h], fresh: true, age: 0 } : null]))
+        return { me: deps.healthMe ?? null, entries }
+      }
+    },
     ui: { toast: rec('toast'), refresh: rec('refresh'), navigate: rec('navigate'), route: () => deps.here ?? null },
     calls,
     ...over
@@ -168,6 +180,14 @@ export async function runPlugin (pkgOrFiles, { deps = fakeDeps(), store = create
     // like the page: a press handed to the plugin (event, action) grants it one visible call
     call: (method, ...args) => { if (method === 'event' || method === 'action') deps.activation.grant(m.id); return host.call(m.id, method, args) },
     press: () => deps.activation.grant(m.id),
+    // the plugin's search, as the page lists it: rows checked and reduced, and remembered as listed (stream health)
+    search: async (args = {}) => {
+      const raw = await host.call(m.id, 'search', [{ provider: m.contributes.search[0]?.id, query: '', page: 1, ...args }])
+      const granted = { permissions: m.permissions, hosts: m.hosts }
+      const res = searchResults(raw, m.hosts, 30, linkRules(granted))
+      noteResults(deps.returned, m.id, res.items)
+      return res
+    },
     close: () => { host.stop(m.id, 'test over'); sandbox.closeAll() }
   }
 }

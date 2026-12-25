@@ -381,3 +381,23 @@ export function whyView (entry, me, need, { trackers = null, incomingOn = null }
   ].filter(Boolean)
   return { num: v.n, band: bandWords(r.band), head: `${v.n} · ${bandWords(r.band)}`, sentences, rows, incoming: !(incomingOn ?? me.incoming) && POOR.has(r.band) }
 }
+
+/**
+ * What a plugin is told about one hash (PLUGINS.md, `mote.health.check`): the score, its band, the counts the
+ * trackers gave and how long ago. Never this connection's facts (reach, peak, limit) or the bridge's own
+ * observations. entry: cache.get() or null. -> { h, score, band, seeders, leechers, age }
+ */
+export function pluginView (h, entry, me, need) {
+  const f = entry?.facts
+  // a private torrent's only score is this bridge's own measurement of it: not for plugins
+  const r = f && f.state !== 'private' ? score(f, me, need) : null
+  const counts = !!f && f.n > 0
+  return {
+    h,
+    score: r?.score ?? null,
+    band: r?.score != null ? r.band : null,
+    seeders: counts ? f.s : null,
+    leechers: counts ? f.l : null,
+    age: f ? checkedSecs(entry) : null
+  }
+}

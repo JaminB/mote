@@ -5,7 +5,7 @@ in a git repository) holding `plugin.json` and the files it lists. Mote checks e
 is installed, shows what the plugin asks for, and installs nothing without your agreement. Plugins are
 kept in this browser and can be removed in one step from **plugins** (the link at the top of the page).
 
-This file is the standard. Everything in it is implemented by the page as of API level 2; the code is in
+This file is the standard. Everything in it is implemented by the page as of API level 3; the code is in
 `js/plugin-*.js`, each with its tests.
 
 A plugin can also be made **without code**: one or more **source definitions**, JSON files that describe
@@ -126,7 +126,7 @@ Unknown fields are refused, so a typo never passes silently.
 | `permissions` | names from the table below |
 | `hosts` | host names `net.fetch` and images may use: exact names, or `*.name` for subdomains. No IP addresses, no single-label or local names (`localhost`, `.local`, `.lan`, `.home`, `.internal`, `.test`, `.home.arpa`, ...) nor names that answer with any address (`nip.io`, `sslip.io`, `localtest.me`, `lvh.me`, ...), no wildcard over a country suffix or over a shared-hosting name (`*.github.io`, `*.cloudfront.net`, `*.herokuapp.com`, `*.blogspot.com`, `*.s3.amazonaws.com`, `*.kyoto.jp`, ...: a curated list in `js/plugin-manifest.js`, not the whole public suffix list). At most 16. `*.x` means every site under `x` (never `x` itself), and the install dialog says so |
 | `contributes` | what the plugin adds (below) |
-| `api` | optional: the lowest API level it needs (this page is level 2: level 2 added `player.subtitles` and actions on the player). An older page refuses a plugin that asks for more |
+| `api` | optional: the lowest API level it needs (this page is level 3: level 2 added `player.subtitles` and actions on the player, level 3 `health`). An older page refuses a plugin that asks for more |
 
 ## Permissions
 
@@ -143,6 +143,7 @@ The install dialog shows each requested permission in these words.
 | `player.subtitles` | Show subtitles it supplies on the video you are playing. |
 | `cache.read` | See which files the bridge has on disk. |
 | `cache.write` | Ask the bridge to fetch (warm) or keep files on disk. It cannot delete anything. |
+| `health` | Check how well torrents would stream. This asks public trackers about them, which lets those trackers see your address and which torrents were asked about. Needs code: a plugin of source definitions only cannot ask for it |
 | `storage` | Keep up to 5 MiB of its own data in this browser. |
 | `ui` | Add its own tab, settings, buttons and short messages, drawn with Mote's own controls. |
 | `search` | Add results from its sources when you search. |
@@ -210,6 +211,7 @@ The host API, on the global `mote` (every call returns a promise):
 | `player.play({ h, i, at?, rate? })`, `pause()`, `resume()`, `seek(t)`, `rate(r)`, `next()`, `prev()` | `player.control` |
 | `player.subtitles.set({ h, i, text, label, lang?, offset? })` -> `{ cues, dropped }`, `.offset(seconds)`, `.clear()` | `player.subtitles`; `set` and `offset` need a press |
 | `cache.state(h)` / `cache.warm(h, i)`, `cache.keep(h, i)` | `cache.read` / `cache.write` |
+| `health.check([hash or magnet, …])` -> `[{ h, score, band, seeders, leechers, age }]` | `health`; no press needed (below) |
 | `storage.get/set/delete/keys/usage` | `storage` |
 | `ui.toast(text)`, `ui.refresh()`, `ui.navigate(path)` | `ui` |
 | `settings.get()` | none |
@@ -224,6 +226,31 @@ declared hosts (`"hosts"` in `POST /fetch`, `bridge/API.md`): the bridge checks 
 redirect hop against them and contacts nothing off the list; the page checks the final address again.
 A refused request gets one of a few fixed messages: never the bridge's own text, an address it
 resolved, or where a redirect pointed.
+
+**Stream health** (`health.check`, API level 3): how well each torrent would stream through the bridge, the
+same 0-100 score the page shows (docs/playing.md, "Stream health"). Give at most 50 info-hashes or magnet
+links. The answer lists each torrent asked about once: `score` (0-100, or `null` when nothing is known yet:
+asked for the first time, a tracker still answering, or a private torrent), `band` (`well`, `should`,
+`buffer`, `unlikely`, `nobody`, or `null`), `seeders` and `leechers` (the largest counts the trackers gave,
+`null` when none answered) and `age` (seconds since they answered). A score that is `null` because the
+trackers had not answered yet is usually there when asked again a few seconds later. Never more: not this
+connection's reach, speed or limit, and not what the bridge measured itself.
+
+* Only torrents the plugin listed itself in this session (its search results and the `{ open }` actions of
+  its views, the last 500), and, with `library.read`, items in the library. Any other hash is left out
+  without a word; a list with nothing left fails with `limit`.
+* Never a torrent that kept some of the plugin's own trackers (the `trackers` permission), as a result row
+  or in the magnet given: it may be a private torrent. A private torrent the bridge knows is never asked
+  about; it answers `score: null`.
+* A library item is scored for its own largest file only with `library.read`; otherwise every torrent is
+  scored for 1 MiB/s.
+* At most 6 calls a minute and 200 a day per plugin, answered from the page's memory or not.
+* Fails with `unavailable` without the bridge, when the bridge is older than stream health, or when
+  **stream health** is off in the bridge's settings.
+
+The bridge, not the plugin, chooses which public trackers to ask (its own lists, `bridge/API.md`, "Stream
+health"): a plugin names no host. The page itself badges every checkable result row and offers **sort:
+health** on each results section with no plugin code at all.
 
 ## Views
 

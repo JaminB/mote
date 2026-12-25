@@ -48,6 +48,8 @@ export function ownTrackerOk (t, hosts) {
 const ownTracker = ownTrackerOk
 export const LINK_NAME_MAX = 200
 const KNOWN = new Map(KNOWN_TRACKERS.map(t => [t.replace(/\/+$/, ''), t]))
+/** A reduced link that kept some of the plugin's own trackers (the `trackers` permission): it may be a private torrent. */
+export const carriesOwn = link => !!link && link.trackers.some(t => !KNOWN.has(t.replace(/\/+$/, '')))
 export const plainName = s => cutText(String(s || '').replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, ' ').replace(/\s+/g, ' ').trim(), LINK_NAME_MAX)
 const reduced = (hash, name, trackers, rules) => {
   const own = rules?.trackers === true && Array.isArray(rules.hosts) && rules.hosts.length ? rules.hosts : null
@@ -296,7 +298,7 @@ export function searchResults (raw, hosts, max = 30, rules) {
       magnet: hash ? magnet : null,
       hash,
       // the link keeps some of the plugin's own trackers (the `trackers` permission): it may be a private torrent, so stream health never asks about it
-      ownTrackers: !!hash && link.trackers.some(t => !KNOWN.has(t.replace(/\/+$/, ''))),
+      ownTrackers: !!hash && carriesOwn(link),
       link: safeLink(r.link),
       image: safeImage(r.image, hosts),
       size: Number.isFinite(r.size) && r.size >= 0 ? r.size : null,
