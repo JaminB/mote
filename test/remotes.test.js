@@ -384,3 +384,62 @@ describe('pollDue while a stream plays', () => {
     expect(pollDue({ now: 1e6, last: 0, busy: true })).toBe(false)
   })
 })
+describe('lenders: which of your other Motes gives a torrent (0.9)', async () => {
+  const { checkListing, lenderName, mergeListing } = await import('../js/remotes.js')
+  it('mergeListing: a full list replaces, "same" keeps it with what it says about lending, a failure never names', () => {
+    const prev = checkListing({ v: 1, relay: 1, torrents: [torrent()] })
+    const full = checkListing({ v: 1, torrents: [torrent()] })
+    expect(mergeListing(prev, full)).toBe(full)
+    expect(mergeListing(undefined, full)).toBe(full)
+    expect(mergeListing(prev, { same: true, relay: true }), 'nothing changed: the same object').toBe(prev)
+    expect(mergeListing(prev, { same: true, relay: false })).toEqual({ ...prev, relay: false })
+    expect(mergeListing({ ...prev, relay: false }, { same: true, relay: true })).toEqual({ ...prev, relay: true })
+    expect(mergeListing(prev, null), 'a failed read: kept to show, not to name by').toEqual({ ...prev, relay: false })
+    expect(mergeListing(prev, null).torrents).toBe(prev.torrents)
+    expect(mergeListing(undefined, null)).toBe(undefined)
+    expect(mergeListing(undefined, { same: true, relay: true }), 'same, with nothing kept').toBe(undefined)
+    expect(mergeListing(prev, { same: true, relay: 1 }), 'relay must be true').toEqual({ ...prev, relay: false })
+    // a stale yes never names a bridge after a failed read
+    const remotes = [{ id: 'x1', name: 'Desk' }]
+    const A = prev.torrents[0].infoHash
+    expect(lenderName(remotes, new Map([['x1', prev]]), A)).toBe('Desk')
+    expect(lenderName(remotes, new Map([['x1', mergeListing(prev, null)]]), A)).toBe('')
+  })
+  it('lenderOf: whether any of your other Motes lends it, and its name when only one does', async () => {
+    const { lenderOf } = await import('../js/remotes.js')
+    const prev = checkListing({ v: 1, relay: 1, torrents: [torrent()] })
+    const A = prev.torrents[0].infoHash
+    const one = [{ id: 'x1', name: 'Desk' }]
+    const two = [...one, { id: 'x2', name: 'Den' }]
+    expect(lenderOf(one, new Map([['x1', prev]]), A)).toBe('Desk')
+    expect(lenderOf(two, new Map([['x1', prev], ['x2', prev]]), A), 'two: one of them, unnamed').toBe('')
+    expect(lenderOf(one, new Map([['x1', prev]]), A.toUpperCase())).toBe('Desk')
+    expect(lenderOf(one, new Map([['x1', prev]]), 'f'.repeat(40)), 'it does not list it').toBeNull()
+    expect(lenderOf(one, new Map([['x1', mergeListing(prev, null)]]), A), 'a failed read lends nothing').toBeNull()
+    expect(lenderOf(one, new Map([['x1', { ...prev, relay: false }]]), A), 'does not let this one stream').toBeNull()
+    expect(lenderOf(null, null, A)).toBeNull()
+    expect(lenderOf(one, new Map(), A)).toBeNull()
+  })
+  it('checkListing reads "relay": exactly 1, in full and "same" answers', () => {
+    expect(checkListing({ v: 1, relay: 1, torrents: [torrent()] }).relay).toBe(true)
+    expect(checkListing({ v: 1, relay: 1, same: true }).relay).toBe(true)
+    for (const relay of [undefined, 0, 2, true, '1', null]) expect(checkListing({ v: 1, relay, torrents: [torrent()] }).relay, String(relay)).toBe(false)
+    expect(checkListing(Object.assign(Object.create({ relay: 1 }), { v: 1, torrents: [torrent()] })).relay, 'only its own').toBe(false)
+  })
+  it('lenderName: the only bridge that lends and lists it, else none', () => {
+    const lends = (hashes, relay = true) => ({ relay, torrents: hashes.map(h => ({ infoHash: h })) })
+    const A = 'a'.repeat(40); const B = 'b'.repeat(40)
+    const remotes = [{ id: 'x1', name: 'Desk' }, { id: 'x2', name: 'Attic\u200b PC' }]
+    const L = m => new Map(Object.entries(m))
+    expect(lenderName(remotes, L({ x1: lends([A]), x2: lends([B]) }), A)).toBe('Desk')
+    expect(lenderName(remotes, L({ x1: lends([A]), x2: lends([B]) }), A.toUpperCase()), 'any case').toBe('Desk')
+    expect(lenderName(remotes, L({ x1: lends([A]), x2: lends([B]) }), B), 'cleaned').toBe('Attic PC')
+    expect(lenderName(remotes, L({ x1: lends([A]), x2: lends([A]) }), A), 'two could be').toBe('')
+    expect(lenderName(remotes, L({ x1: lends([A], false), x2: lends([B]) }), A), 'does not lend').toBe('')
+    expect(lenderName(remotes, L({ x2: lends([B]) }), A), 'no list yet').toBe('')
+    expect(lenderName(remotes, new Map(), A)).toBe('')
+    expect(lenderName(null, null, A)).toBe('')
+    expect(lenderName([{ id: 'x1', name: 7 }], L({ x1: lends([A]) }), A), 'a name that is not text').toBe('')
+    expect(lenderName(remotes, L({ x1: { relay: true } }), A), 'no torrents').toBe('')
+  })
+})

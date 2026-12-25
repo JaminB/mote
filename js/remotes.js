@@ -134,16 +134,18 @@ const str = (v, max) => typeof v === 'string' && v.length <= max ? v : null
 const count = v => Number.isSafeInteger(v) && v >= 0
 
 /**
- * Another bridge's list, treated as hostile. -> { name, etag, truncated, same, torrents, dropped } or null
+ * Another bridge's list, treated as hostile. -> { name, etag, truncated, same, relay, torrents, dropped } or null
  * when it is not a list at all. Bad torrents are left out and counted in `dropped`; only own
  * properties are read; caps on torrents, files read in all, path and name lengths. A torrent keeps at
  * most `perTorrent` files (`cut: true` past that, its size still counts them all) and the list at most
- * `kept` files: past either cap the list says `truncated`.
+ * `kept` files: past either cap the list says `truncated`. `relay` (0.9): that bridge lets this one play from it
+ * (`"relay": 1`, exactly; a `same` answer says it too).
  */
 export function checkListing (json) {
   if (!plain(json) || !own(json, 'v') || json.v !== 1) return null
   const etag = own(json, 'etag') && typeof json.etag === 'string' && /^[0-9a-f]{16}$/.test(json.etag) ? json.etag : null
-  if (own(json, 'same') && json.same === true) return { same: true, etag, name: '', truncated: false, torrents: [], dropped: 0 }
+  const relay = own(json, 'relay') && json.relay === 1
+  if (own(json, 'same') && json.same === true) return { same: true, etag, relay, name: '', truncated: false, torrents: [], dropped: 0 }
   if (!own(json, 'torrents') || !Array.isArray(json.torrents)) return null
   const name = cleanName(own(json, 'name') && typeof json.name === 'string' ? json.name.slice(0, 256) : '')
   const out = []; const seen = new Set()
@@ -158,7 +160,45 @@ export function checkListing (json) {
     seen.add(c.infoHash); kept += c.files.length; out.push(c)
   }
   if (json.torrents.length > LIST_LIMITS.torrents) truncated = true
-  return { same: false, name, etag, truncated, torrents: out, dropped }
+  return { same: false, name, etag, relay, truncated, torrents: out, dropped }
+}
+
+/**
+ * Which of your other Motes gives a torrent pieces, when it can be told: the bridge says only that some
+ * paired bridge does (`/state` `fromMotes`), never which. The only bridge whose last list lets this one play
+ * from it and lists the torrent is that one. -> its name, or '' (none known, or more than one could be)
+ * remotes: GET /remotes; listings: id -> checkListing() as last read.
+ */
+/**
+ * The list to keep for a bridge after asking for it again. prev: the one kept (or undefined); l: checkListing()'s
+ * answer, null when it was not readable or the request failed. A full list replaces it; `same` keeps it with what
+ * that answer says about lending (`relay`); a failure keeps it to show, but never to name a bridge giving pieces by
+ * (it may have stopped lending meanwhile). -> the list to keep, or undefined (none)
+ */
+export function mergeListing (prev, l) {
+  if (l && !l.same) return l
+  if (!prev) return undefined
+  const relay = !!l && l.relay === true
+  return prev.relay === relay ? prev : { ...prev, relay }
+}
+
+const lendersOf = (remotes, listings, hash) => {
+  const h = typeof hash === 'string' ? hash.toLowerCase() : ''
+  return (Array.isArray(remotes) ? remotes : []).filter(x => {
+    const l = x && listings?.get?.(x.id)
+    return l?.relay === true && Array.isArray(l.torrents) && l.torrents.some(t => t.infoHash === h)
+  })
+}
+export function lenderName (remotes, listings, hash) {
+  const can = lendersOf(remotes, listings, hash)
+  return can.length === 1 ? cleanName(typeof can[0].name === 'string' ? can[0].name : '') : ''
+}
+/**
+ * Whether one of your other Motes lends this torrent, from the listings the page already holds (never a request):
+ * null when none does, its name when exactly one does, '' when more than one (or its name is unusable).
+ */
+export function lenderOf (remotes, listings, hash) {
+  return lendersOf(remotes, listings, hash).length ? lenderName(remotes, listings, hash) : null
 }
 
 function checkTorrent (t) {

@@ -107,6 +107,7 @@ Settings are saved by the bridge in its own folder, so they apply to every brows
 ### Plugins
 
 - **plugin requests**: plugins may reach the sites they declared through the bridge. Most search plugins need it. On by default; applies at once.
+- **play from your other Motes** (0.9, under **your other Motes**): off by default. When another of your computers running Mote has ticked **can play from here** for this one, the parts of a torrent it has downloaded come from it over your home network or Tailscale, and the rest from peers as usual. That computer learns which of its torrents you play and which parts you fetch. Never for a private torrent; while it gives pieces, peers of that torrent may learn that a Mote is there, not your address. Applies at once. Not on macOS or Android, where the bridge cannot tell which program connects to it: there the page shows one line instead of the switch. See [Streaming between your Motes](motes.md) and [Privacy](privacy.md#the-bridge).
 - **find devices**: finds other bridges on your network, and lets plugins look for TVs and speakers on it. On by default; applies at once.
 
 Both have been tested only against stand-ins: never against the real internet, a real network or a real TV, and never on macOS, Linux or Android.

@@ -440,17 +440,23 @@ const QUIET_WORDS = { well: 'Enough people share it to keep up with this file.',
  * (incomingOn: the bridge's setting when the page knows it, else whether a peer connected in).
  * -> { num, band, head, sentences[], rows: [[label, value]], incoming }
  */
-export function whyView (entry, me, need, { incomingOn = null } = {}) {
+export function whyView (entry, me, need, { incomingOn = null, mote = null } = {}) {
   me = me || {}
   const f = entry?.facts
   const v = markView(entry, me, need)
   const r = v.r
+  // one of your other Motes lends it (remotes.js lenderOf: its name, '' unnamed, null none): said once, and the
+  // verdict stays the swarm's, so "unlikely to stream" beside "from Desk" is explained, never contradicted
+  const lent = typeof mote === 'string'
+    ? [`${mote ? `Your Mote ${mote} has it` : 'One of your other Motes has it'}, so it can play from there; the score above is only about other people sharing it.`]
+    : []
   if (!f || v.n == null) {
-    return { num: null, band: '', head: r?.state === 'private' ? 'A private torrent: nothing was asked about it.' : 'No answer yet.', sentences: [], rows: [['needs', needWords(need)]], incoming: false }
+    return { num: null, band: '', head: r?.state === 'private' ? 'A private torrent: nothing was asked about it.' : 'No answer yet.', sentences: lent, rows: [['needs', needWords(need)]], incoming: false }
   }
   const ctx = { f, me, need, band: r.band }
   const sentences = r.reasons.map(c => REASON_WORDS[c](ctx))
   if (!sentences.length) sentences.push(QUIET_WORDS[r.band])
+  sentences.push(...lent)
   const line = [me.peak ? `up to ${rate(me.peak)}` : null, me.incoming ? 'incoming on' : null].filter(Boolean).join(' · ')
   const counted = f.s !== undefined
   const rows = [

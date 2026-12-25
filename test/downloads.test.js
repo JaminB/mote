@@ -97,6 +97,21 @@ describe('panelModel', () => {
     expect(g.files[0]).toMatchObject({ key: `f:${H}:5`, idx: 5, name: 'Sintel.mp4', why: 'watching', text: '41% · 54 of 129 MB · 1.1 MB/s · 1 min left', action: actionKey('pause', H, 5), label: 'pause' })
     expect(g.files[0].fraction).toBeCloseTo(0.418, 2)
   })
+  it('the peers as everywhere on the page: your other Mote is not a stranger, and is named while it gives', () => {
+    const one = motes => panelModel(checkSnapshot(snap({ streamFirst: true })), { motes }).groups[0].line
+    const fm = { attached: true, pieces: 8, bytes: 8 * 65536 }
+    expect(one(() => ({ fromMotes: fm, giving: true, name: 'Desk' }))).toBe('1.1 MB/s down · 29.3 KB/s up · from Desk and 11 peers')
+    expect(one(() => ({ fromMotes: fm, giving: true, name: '' }))).toBe('1.1 MB/s down · 29.3 KB/s up · from your other Mote and 11 peers')
+    expect(one(() => ({ fromMotes: fm, giving: false, name: 'Desk' })), 'gave, gives nothing now').toBe('1.1 MB/s down · 29.3 KB/s up · 11 peers')
+    expect(one(() => ({ fromMotes: { attached: true, pieces: 0 }, giving: false, name: 'Desk' })), 'nothing given yet').toBe('1.1 MB/s down · 29.3 KB/s up · 12 peers')
+    expect(one(() => null), 'an older bridge').toBe('1.1 MB/s down · 29.3 KB/s up · 12 peers')
+    expect(one(undefined)).toBe('1.1 MB/s down · 29.3 KB/s up · 12 peers')
+    const asked = []
+    one(h => { asked.push(h); return null })
+    expect(asked).toEqual([H])
+    const solo = panelModel(checkSnapshot(snap({ items: [item({ peers: 1 })] })), { motes: () => ({ fromMotes: fm, giving: true, name: 'Desk' }) }).groups[0].line
+    expect(solo).toBe('1.1 MB/s down · 29.3 KB/s up · from Desk')
+  })
   it('each status in words, and the torrent action when all or some are held', () => {
     const files = [
       file({ index: 0, why: 'keep', status: 'paused' }),

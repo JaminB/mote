@@ -7,6 +7,7 @@
 import { fmtBytes, fmtSpeed, plural } from './format.js'
 import { parseMagnet, buildMagnet, libraryTrackers } from './codec.js'
 import { parseVersion, compareVersions } from './plugin-manifest.js'
+import { peersText, fromText } from './stages.js'
 
 export const MODES = ['stream', 'warm', 'keep']
 
@@ -55,7 +56,8 @@ export const STATE_LABEL = {
 }
 
 /**
- * The words for a file's state. live: { peers, down, state } of its torrent (events stream) or null.
+ * The words for a file's state. live: { peers, down, state } of its torrent (events stream) or null; with
+ * `mote` (stages.js pipeline()) when one of your other Motes gives it pieces now, `peers` then strangers only.
  * -> { label, detail }
  */
 export function fileWords (fs, live = null) {
@@ -75,8 +77,9 @@ function fetchWords (live) {
   if (!live) return 'starting'
   if (live.state === 'checking') return 'checking data on disk'
   if (live.state === 'error') return 'stopped by an error'
-  if (num(live.peers) === 0) return 'waiting for peers'
-  return `${fmtSpeed(live.down)} from ${plural(live.peers, 'peer')}`
+  const mote = live.mote ?? null
+  if (num(live.peers) === 0 && mote == null) return 'waiting for peers'
+  return `${fmtSpeed(live.down)} ${fromText(num(live.peers), mote)}`
 }
 
 export const ACTION = {
@@ -227,7 +230,7 @@ function splitPct (share) {
 /**
  * The quiet line under the player: where the bytes being played come from right now, and how much
  * of this file's reads came from the cache. s: the file's `serving` entry from the events stream (or
- * null if it was not read in the last 30 s); live: { peers, down } of the torrent; fs: fileState.
+ * null if it was not read in the last 30 s); live: { peers, down, mote } of the torrent (as for fileWords); fs: fileState.
  * -> { source: 'disk' | 'peers' | 'waiting' | null, text, share: fraction from disk or null }
  */
 export function servingLine (s, live = null, fs = null) {
@@ -238,15 +241,17 @@ export function servingLine (s, live = null, fs = null) {
   let source = null; let now = ''
   if (s?.waiting) {
     source = 'waiting'
-    now = num(live?.peers) ? `waiting for data · ${plural(live.peers, 'peer')}` : 'waiting for peers'
+    now = num(live?.peers) || live?.mote != null ? `waiting for data · ${peersText(num(live.peers), live.mote ?? null)}` : 'waiting for peers'
   } else if (s?.source === 'disk' || (!s && fs?.ready)) {
     source = 'disk'
     now = kept ? 'from the kept file' : 'from the cache'
   } else if (s?.source === 'peers') {
     source = 'peers'
-    now = `from ${plural(num(live?.peers), 'peer')} at ${fmtSpeed(live?.down)}`
+    now = `${fromText(num(live?.peers), live?.mote ?? null)} at ${fmtSpeed(live?.down)}`
   }
-  const split = share == null || kept ? '' : `read ${splitPct(share)} from peers`
+  // a Mote giving pieces now: what came over the network may have come from it too (the bridge counts them as one)
+  const net = live?.mote != null ? `from ${live.mote || 'your other Mote'} and peers` : 'from peers'
+  const split = share == null || kept ? '' : `read ${splitPct(share)} ${net}`
   return { source, text: [now, split].filter(Boolean).join(' · '), share }
 }
 

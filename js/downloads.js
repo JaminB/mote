@@ -2,6 +2,7 @@
 // and resume all (bridge/API.md, "What is fetching now"). The bridge sends the list on its events
 // stream as `_dl`; this checks it and turns it into rows. Pure: no DOM, so it is unit-tested.
 import { fmtSpeed } from './format.js'
+import { peersOf, peersText } from './stages.js'
 
 export const SNAPSHOT_LIMITS = { files: 50, name: 1000, path: 4096 }
 /** Torrents the panel draws. The rest are counted; pausing and "stop all" still know them. */
@@ -103,7 +104,7 @@ export function actionOf (key) {
 
 const nameOf = p => p.split('/').pop() || p
 
-function groupOf (it, title) {
+function groupOf (it, title, motes) {
   const name = it.name || title?.(it.infoHash) || it.infoHash.slice(0, 12)
   if (it.state === 'resolving') {
     return { key: 't:' + it.infoHash, hash: it.infoHash, name, line: `${whyWord('metadata')} · ${it.since} s`, action: null, label: '', more: '', files: [] }
@@ -123,7 +124,10 @@ function groupOf (it, title) {
   })
   const ctl = it.files.filter(f => f.why !== 'peek')
   const op = !ctl.length ? null : ctl.every(f => f.status === 'paused') ? 'resume' : 'pause'
-  const line = [fmtSpeed(it.down) + ' down', fmtSpeed(it.up) + ' up', it.peers === 1 ? '1 peer' : `${it.peers} peers`]
+  // the peers as everywhere else on the page: your other Mote is not a stranger (stages.js peersOf)
+  const m = motes?.(it.infoHash) || null
+  const p = peersOf(it.peers, m?.fromMotes, m?.giving)
+  const line = [fmtSpeed(it.down) + ' down', fmtSpeed(it.up) + ' up', peersText(p.peers, p.mote ? (m.name || '') : null)]
   if (it.state !== 'live') line.push(it.state)
   return {
     key: 't:' + it.infoHash,
@@ -139,11 +143,13 @@ function groupOf (it, title) {
 
 /**
  * The panel: a group per torrent, a row per file. title(hash) names a torrent the bridge sent without a
- * name (a magnet still resolving) from the library.
+ * name (a magnet still resolving) from the library. motes(hash) -> { fromMotes (`/state`), giving
+ * (stages.js moteWatch), name (remotes.js lenderName) } or null: one of your other Motes is not counted
+ * as a peer, and is named while it gives pieces.
  */
-export function panelModel (snap, { title } = {}) {
+export function panelModel (snap, { title, motes } = {}) {
   if (!snap) return null
-  const groups = snap.items.slice(0, MAX_GROUPS).map(it => groupOf(it, title))
+  const groups = snap.items.slice(0, MAX_GROUPS).map(it => groupOf(it, title, motes))
   const fetching = snap.items.some(it => it.state === 'resolving' || it.files.some(f => f.status !== 'paused' && f.why !== 'peek'))
   const rest = snap.items.length - groups.length
   return {

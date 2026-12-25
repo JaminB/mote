@@ -699,6 +699,19 @@ describe('health: the queue never sends a hash twice in one request', () => {
 })
 
 describe('health: second review', () => {
+  it('whyView: when one of your Motes lends it, one sentence says so; the verdict stays the swarm\'s', () => {
+    const e = { facts: { state: 'fresh', s: 0, l: 0, n: 0, a: 5, age: 0, dht: null, own: null }, fresh: true, age: 0 }
+    const plain = whyView(e, {}, 300 * 1024)
+    const named = whyView(e, {}, 300 * 1024, { mote: 'Desk' })
+    const unnamed = whyView(e, {}, 300 * 1024, { mote: '' })
+    expect(named.band).toBe(plain.band) // still "nobody is sharing it": the score is about strangers
+    expect(named.sentences).toEqual([...plain.sentences, 'Your Mote Desk has it, so it can play from there; the score above is only about other people sharing it.'])
+    expect(unnamed.sentences.at(-1)).toBe('One of your other Motes has it, so it can play from there; the score above is only about other people sharing it.')
+    expect(whyView(e, {}, 300 * 1024, { mote: null }).sentences).toEqual(plain.sentences)
+    // no answer yet: the sentence still tells where it can play from
+    const none = whyView(null, {}, 300 * 1024, { mote: 'Desk' })
+    expect(none.sentences).toEqual(['Your Mote Desk has it, so it can play from there; the score above is only about other people sharing it.'])
+  })
   it('a guessed need (the default) is never stated as fact: no heavy reason, the sheet says not known yet', () => {
     const f = { state: 'fresh', s: 300, l: 9, n: 3, age: 0, dht: null, own: null }
     expect(score(f, {}, K.NEED_DEFAULT).reasons).not.toContain('heavy')

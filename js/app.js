@@ -19,7 +19,7 @@ import { BUILDS, currentPlatform, detectPlatform, downloadUrl, SOURCE } from './
 import { bridgeNotice, NOTICE_TEXT, recheckMessage, PREF } from './onboard.js'
 import { summary as bridgeSummary, noSettings, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, pillTitle, overLan, installLine, updateModel, updateConfirm, quitPlan, stillQuit } from './bridgeinfo.js'
 import { newClientId, leaseFor, pausedFor, playerState, createLeaseSender, streamingIncomplete } from './viewing.js'
-import { pipeline, torrentLine, dockState, LABEL, AUDIO_AHEAD, startAt, rateChoices, BOOK_RATES, playError, mediaFacts } from './stages.js'
+import { pipeline, torrentLine, dockState, LABEL, AUDIO_AHEAD, startAt, rateChoices, BOOK_RATES, playError, mediaFacts, peersOf, moteWatch, motePollDue } from './stages.js'
 import { whenReady, createConnector, reopenWhy } from './handles.js'
 import { createStreamGuard, createSoundWatch, exactReader } from './audioguard.js'
 import { readAsf, asfSlicer } from './asf.js'
@@ -37,7 +37,7 @@ import {
 } from './cache.js'
 import {
   parseJoin, joinLink, linkBase, shareLink, joinTries, addrLines, joinAddrs, linkNote, cleanName, checkListing, entryOf, shelves as remoteShelves, statusOf, STATE_DOT,
-  TEXT as BTEXT, stateWords, joinError, joinDone, shareLine, diskShareLine, linkLine, remoteLine, pollDue, MAX_NAME
+  TEXT as BTEXT, stateWords, joinError, joinDone, shareLine, diskShareLine, linkLine, remoteLine, pollDue, MAX_NAME, lenderName, lenderOf, mergeListing
 } from './remotes.js'
 import {
   checkNearby, checkFound, checkOut, nearbyLine, nearbyRows, emptyLine, pairLine, blockedLine, promptOf, pressOk, answerError, askError, searchDue, newest, answerBody, TEXT as NTEXT
@@ -197,10 +197,10 @@ function release (hash) {
 
 // The bridge's /state: what is on disk. Read from the bridge every time, never stored by the page
 // (the bridge is the source of truth; the library keeps names and metadata).
-const C = { state: null, loading: null, sig: '' }
+const C = { state: null, loading: null, sig: '', at: 0 }
 function refreshCache () {
   if (engine.mode !== 'bridge') { C.state = null; return Promise.resolve(null) }
-  C.loading ||= engine.cacheState().then(st => { C.state = st; C.failed = false; return st }, () => { RT.ok = false; RT.asked = 0; return C.state }).finally(() => { C.loading = null })
+  C.loading ||= engine.cacheState().then(st => { C.state = st; C.at = Date.now(); C.failed = false; return st }, () => { RT.ok = false; RT.asked = 0; return C.state }).finally(() => { C.loading = null })
   return C.loading
 }
 const cacheTorrent = hash => C.state?.torrents?.find(t => t.infoHash === hash) || null
@@ -231,6 +231,31 @@ async function restoreTrackers () {
 // partial file is not counted: reading a torrent's page for tags and pictures leaves those behind.
 const onDiskByChoice = hash => !!cacheTorrent(hash)?.files?.some(f => ['kept', 'keeping', 'warming', 'cached'].includes(fileState(f).state))
 const liveOf = hash => engine.mode === 'bridge' ? engine.liveStats(hash) : null
+const moteGiving = moteWatch()
+// what a torrent's Motes are, for the downloads panel (downloads.js panelModel)
+function motesOf (hash) {
+  const fromMotes = engine.mode === 'bridge' ? cacheTorrent(hash)?.fromMotes : null
+  return { fromMotes, giving: moteGiving(hash, fromMotes, Date.now()), name: lenderName(R.list, R.listings, hash) }
+}
+// A torrent's peers as the loader words them: strangers only, and the name of your other Mote giving it
+// pieces now ('' when it cannot be told which), else mote null (stages.js peersOf and moteWatch, remotes.js lenderName)
+function peersFor (hash, count) {
+  const fromMotes = engine.mode === 'bridge' ? cacheTorrent(hash)?.fromMotes : null
+  const p = peersOf(count, fromMotes, moteGiving(hash, fromMotes, Date.now()))
+  return { peers: p.peers, mote: p.mote ? lenderName(R.list, R.listings, hash) : null }
+}
+// `/state` again every few seconds while a torrent in view may get pieces from a Mote, so moteWatch sees its count grow
+const inViewSince = new Map() // hash -> when it came into view (ms)
+function pollMotes () {
+  const now = Date.now()
+  const hashes = new Set(engine.mode === 'bridge' ? [S.cur, tv?.hash, S.play?.hash].filter(Boolean) : [])
+  for (const hash of inViewSince.keys()) if (!hashes.has(hash)) inViewSince.delete(hash)
+  for (const hash of hashes) if (!inViewSince.has(hash)) inViewSince.set(hash, now)
+  if (!hashes.size || !C.state) return
+  const inView = [...hashes].map(hash => ({ fromMotes: cacheTorrent(hash)?.fromMotes, live: liveOf(hash)?.state === 'live', since: inViewSince.get(hash) }))
+  if (motePollDue(inView, C.at, now)) refreshCache()
+}
+const liveFor = hash => { const l = liveOf(hash); return l && { ...l, ...peersFor(hash, l.peers) } }
 function fileCache (hash, idx) {
   const f = cacheTorrent(hash)?.files?.[idx]
   return f ? fileState(f, liveOf(hash)?.files?.[idx] ?? null) : null
@@ -291,7 +316,7 @@ function drawNow () {
 }
 
 function nowPanel () {
-  const m = panelModel(DL.snap, { title: hash => lib.get(hash)?.n || null })
+  const m = panelModel(DL.snap, { title: hash => lib.get(hash)?.n || null, motes: motesOf })
   const btn = (act, label, extra = '') => {
     const busy = DL.busy.has(act)
     return h('button', { class: 'btn sm sec ' + extra, type: 'button', data: { act }, disabled: busy || null, onclick: () => runAct(act) }, label)
@@ -571,7 +596,7 @@ function watchTiles () {
 /* ---- stream health (js/health.js decides; the bridge only counts, app.js only draws) ---- */
 // on: the bridge checks (null: not known yet, false: off, too old, or no bridge); me: this connection, the last answer's.
 // One observer: a mark that comes on screen asks for its hash, the last one to leave lets it go.
-const HL = { cache: createHealthCache(), me: null, on: null, incoming: null, probing: null, seen: createSightings(), els: new Set(), sweepAt: 3000, rerun: null, ranAt: 0 }
+const HL = { cache: createHealthCache(), me: null, on: null, incoming: null, fromMotes: false, probing: null, seen: createSightings(), els: new Set(), sweepAt: 3000, rerun: null, ranAt: 0 }
 // one bridge answer in: checked (an unreadable one is an error), this connection's facts kept, each torrent's cached
 async function healthAsk (list, deep = false) {
   const j = checkFacts(await engine.health(list, deep), list)
@@ -594,9 +619,10 @@ const healthQueue = createHealthQueue({
 function healthInfo (info) {
   HL.on = takesHealth(info) && info.health.on === true
   HL.incoming = typeof info?.settings?.incoming === 'boolean' ? info.settings.incoming : null
+  HL.fromMotes = info?.settings?.fromMotes === true
   if (HL.on) healthQueue.resume()
 }
-function healthReset () { HL.on = null; HL.me = null; HL.incoming = null }
+function healthReset () { HL.on = null; HL.me = null; HL.incoming = null; HL.fromMotes = false }
 // a search by health (`health:`, `sort:health`) is drawn again as scores arrive, at most once a second
 function healthRerun () {
   if (HL.rerun) return
@@ -746,7 +772,9 @@ function openWhy (hh, need) {
   const again = h('button', { class: 'btn sm', type: 'button', data: { k: 'health-again' } }, 'check again')
   const draw = () => {
     const entry = HL.cache.get(hh)
-    const w = whyView(entry, HL.me, need, { incomingOn: HL.incoming })
+    // your other Motes lend only public torrents, and only with this bridge's fromMotes on: from listings already held
+    const mote = HL.fromMotes && entry?.facts?.state !== 'private' ? lenderOf(R.list, R.listings, hh) : null
+    const w = whyView(entry, HL.me, need, { incomingOn: HL.incoming, mote })
     const v = markView(entry, HL.me, need)
     body.replaceChildren(...[
       h('p', { class: 'whead' }, glyphOf(v),
@@ -2594,12 +2622,17 @@ function updateRow (hash, idx) {
 }
 
 function updateLive () {
+  pollMotes()
   const hash = S.cur
   if (hash && V.hash === hash && V.status) {
     const t = S.live.get(hash)
     const sum = engine.mode === 'bridge' && cacheTorrent(hash) ? torrentSummary(cacheTorrent(hash), liveOf(hash)) : null
+    // once a tick, for the stats, the line and every file row
+    const lv = liveOf(hash)
+    const pf = peersFor(hash, t ? t.numPeers || 0 : lv?.peers || 0)
+    const live = lv && { ...lv, ...pf }
     if (t) {
-      V.peers.textContent = t.numPeers
+      V.peers.textContent = pf.peers
       V.down.textContent = fmtSpeed(t.downloadSpeed)
       V.up.textContent = fmtSpeed(t.uploadSpeed)
       V.cache.textContent = fmtBytes(sum ? sum.cached + sum.kept : t.downloaded)
@@ -2609,7 +2642,7 @@ function updateLive () {
       torrent: !!t,
       connecting: S.connecting.has(hash),
       metadata: !!t?.ready,
-      peers: t?.numPeers || 0,
+      ...pf,
       received: t?.ready && t.files?.some(f => f.progress > 0) ? 1 : (t?.downloaded || 0),
       waited: t ? (Date.now() - (t.__t0 || Date.now())) / 1000 : 0,
       mode: engine.mode === 'bridge' ? 'bridge' : 'webrtc',
@@ -2617,7 +2650,11 @@ function updateLive () {
       offline: !navigator.onLine
     })
     V.dot.className = 'dot ' + (line.tone === 'off' ? '' : line.tone)
-    if (V.status.textContent !== line.text) V.status.textContent = line.text
+    // the stats row is lowercase: the device's name stays as written
+    if (V.status.textContent !== line.text) {
+      const at = pf.mote ? line.text.indexOf(pf.mote) : -1
+      V.status.replaceChildren(...(at < 0 ? [line.text] : [line.text.slice(0, at), h('span', { class: 'asis' }, pf.mote), line.text.slice(at + pf.mote.length)]))
+    }
     V.notice.hidden = !line.notice
     if (line.notice && V.notice.dataset.text !== line.notice.text) {
       V.notice.dataset.text = line.notice.text
@@ -2630,7 +2667,7 @@ function updateLive () {
       const f = t?.ready ? t.files[idx] : null
       const fs = sum?.files[idx]
       const p = d ? d.written / (d.total || 1) : fs ? fs.fraction : (f ? f.progress : 0)
-      updateRowDisk(hash, idx, r, fs)
+      updateRowDisk(hash, idx, r, fs, live)
       bar.style.width = (p * 100).toFixed(1) + '%'
       bar.parentNode.style.opacity = (!d && p >= 1 && f && f.length < 1e6) ? 0 : 1
       row.classList.toggle('now', S.play?.hash === hash && S.play.idx === idx)
@@ -2666,13 +2703,13 @@ function renderDiskBar () {
 
 // One file's cache line: state in words, how far, and what can be done. Rebuilt only when the state
 // changes, so a focused button is not replaced under the keyboard.
-function updateRowDisk (hash, idx, r, fs) {
+function updateRowDisk (hash, idx, r, fs, live) {
   // in a torrent of many small files, untouched non-media files stay one line each
   const show = controls() === 'controls' && !!fs && (fs.state !== 'none' || r.media || V.rows.size <= 40)
   r.rc.hidden = !show
   r.row.dataset.disk = show ? fs.state : ''
   if (!show) return
-  const w = fileWords(fs, liveOf(hash))
+  const w = fileWords(fs, live)
   const k = rowKey(fs)
   if (r.rcKey !== k) {
     r.rcKey = k
@@ -2882,7 +2919,7 @@ function factsOf (mine) {
     mode: engine.mode === 'bridge' ? 'bridge' : 'webrtc',
     offline: !navigator.onLine,
     seek,
-    peers: t?.numPeers || 0,
+    ...peersFor(mine.hash, t?.numPeers || 0),
     waited: (now - (t?.__t0 || mine.opened)) / 1000,
     metadata: !!t?.ready,
     received,
@@ -2977,7 +3014,7 @@ async function probeStream (url) {
 const PLAYER_ACTIONS = new Set(['warm', 'keep', 'stopWarm', 'stopKeep'])
 function renderPlayerDisk (mine, force = false) {
   if (tv !== mine || !mine.strip) return
-  const live = liveOf(mine.hash)
+  const live = liveFor(mine.hash)
   const fs = fileCache(mine.hash, mine.idx)
   setText(mine.srcLine, servingLine(live?.serving?.[mine.idx] || null, live, fs).text)
   const c = controls()
@@ -3755,7 +3792,7 @@ function dockFacts () {
   const m = !o ? mediaFacts(audio) : null
   return {
     opening: !!o,
-    peers: t?.numPeers || 0,
+    ...peersFor(ref.h, t?.numPeers || 0),
     metadata: !!t?.ready,
     waited: (now - (o?.at || t?.__t0 || now)) / 1000,
     mode: engine.mode === 'bridge' ? 'bridge' : 'webrtc',
@@ -5718,13 +5755,17 @@ function bridgeField (f) {
   const id = 'bset-' + f.key
   const err = BR.errors[f.key]
   const note = h('small', { id: id + '-n', class: err ? 'bad' : f.pending ? 'bpend' : '' }, err || [f.help, f.note].filter(Boolean).join(' · '))
-  const describe = { 'aria-describedby': id + '-n' }
+  // a figure of its own under the explanation (play from your other Motes: what came from them)
+  const figures = f.figures ? h('p', { class: 'small quietline', id: id + '-f' }, f.figures) : null
+  const describe = { 'aria-describedby': id + '-n' + (figures ? ' ' + id + '-f' : '') }
+  // not offered here: only why, no control
+  if (f.kind === 'line') return h('div', { class: 'bfield' }, h('p', { class: 'small quietline', id: id + '-n' }, f.note))
   if (f.kind === 'toggle') {
     return h('div', { class: 'bfield' },
       h('label', { class: 'opt', for: id },
         h('input', { id, type: 'checkbox', checked: f.input || null, disabled: f.locked || !!BR.busy || null, data: { k: id }, ...describe, onchange: ev => saveBridgeField(f.key, ev.target.checked) }),
         f.label),
-      note)
+      note, figures)
   }
   const input = h('input', {
     id, type: 'text', inputmode: 'decimal', value: f.input, placeholder: f.empty, autocomplete: 'off', size: 8,
@@ -5747,7 +5788,7 @@ async function saveBridgeField (key, raw) {
   try {
     BR.info = await engine.saveBridgeSettings({ [key]: r.value })
     if (key === 'cacheLimit') await refreshCache()
-    if (key === 'health' || key === 'incoming') { healthInfo({ ...BR.info, health: { ...BR.info.health, on: BR.info.settings?.health } }); repaintHealth() }
+    if (key === 'health' || key === 'incoming' || key === 'fromMotes') { healthInfo({ ...BR.info, health: { ...BR.info.health, on: BR.info.settings?.health } }); repaintHealth() }
     const restart = BR.info.atStart?.includes(key)
     toast(restart ? 'Saved. It applies when the bridge restarts.' : 'Saved.')
   } catch (e) { BR.errors[key] = e.message || 'not saved' }
@@ -5825,18 +5866,22 @@ function sourcesMoved (was) {
   if (calm && REFRESH_VIEWS.has(r.view)) refreshSection()
 }
 
+// what to keep of a bridge's list after asking for it (remotes.js mergeListing)
+function keepListing (id, l) {
+  const keep = mergeListing(R.listings.get(id), l)
+  if (keep) R.listings.set(id, keep)
+}
+
 async function askListing (id) {
   if (R.asking.has(id)) return
   R.asking.add(id); R.last.set(id, Date.now())
   const was = sourcesSig()
   try {
     const l = checkListing(await engine.remotes.listing(id, R.listings.get(id)?.etag))
-    if (!l) R.status.set(id, 'bad')
-    else {
-      if (!l.same) { l.entries = l.torrents.map(t => { const e = entryOf(t); e.added = addedMs(e.added); lib.derive(e); return e }); R.listings.set(id, l) }
-      R.status.set(id, 'online')
-    }
-  } catch (e) { R.status.set(id, statusOf({ status: e.status ?? 0, error: e.message })) }
+    if (l && !l.same) l.entries = l.torrents.map(t => { const e = entryOf(t); e.added = addedMs(e.added); lib.derive(e); return e })
+    keepListing(id, l)
+    R.status.set(id, l ? 'online' : 'bad')
+  } catch (e) { keepListing(id, null); R.status.set(id, statusOf({ status: e.status ?? 0, error: e.message })) }
   // the bridge notes the address this list came from (reached): read it again, so the tile and the
   // library's page name the address and the way it answered on now, not the one of the last full read
   if (R.status.get(id) === 'online') { try { const list = await engine.remotes.list(); if (Array.isArray(list)) R.list = list } catch { /* keep what we had */ } }

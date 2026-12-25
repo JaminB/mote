@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { noSettings, fmtDec, overLan, fmtUptime, summary, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, pillTitle, installLine, updateModel, updateConfirm, quitPlan, LIMITS, GB, stillQuit, trackerListNote, healthNote, incomingNote, DEFAULT_PEER_PORT, settingFields } from '../js/bridgeinfo.js'
+import { noSettings, fmtDec, overLan, fmtUptime, summary, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, pillTitle, installLine, updateModel, updateConfirm, quitPlan, LIMITS, GB, stillQuit, trackerListNote, healthNote, incomingNote, DEFAULT_PEER_PORT, settingFields, motesAvailable, motesNote, strangers, motesWhy } from '../js/bridgeinfo.js'
 
 const info = (o = {}) => ({
   version: '0.5.0', os: 'windows', arch: 'x86_64', uptime: 8040, port: 50123,
@@ -391,8 +391,66 @@ describe('stillQuit', () => {
 describe('settingFields: every field the form can show (docs/bridge.md names each label)', () => {
   it('lists the form\'s fields in its order, with their groups and labels', () => {
     const all = Object.fromEntries(settingFields().map(f => [f.key, null]))
-    const model = settingsModel(info({ settings: all }))
+    const model = settingsModel(info({ settings: all, fromMotes: { available: true } }))
     expect(settingFields()).toEqual(model.flatMap(g => g.fields.map(f => ({ key: f.key, group: g.label, label: f.label }))))
     expect(settingFields().map(f => f.key)).toEqual(expect.arrayContaining(['cacheLimit', 'trackerList', 'incoming', 'peerPort', 'autostart']))
+  })
+})
+
+describe('playing from your other Motes (0.9 `fromMotes`)', () => {
+  const motes = (o = {}) => ({ on: false, available: true, why: null, listening: false, connections: 0, attached: 0, pieces: 0, bytes: 0, failed: 0, ...o })
+  const field = i => settingsModel(i)?.flatMap(g => g.fields).find(f => f.key === 'fromMotes')
+  const with0_9 = (m, on = false, o = {}) => info({ settings: { ...info().settings, fromMotes: on }, running: { ...info().running, fromMotes: on }, fromMotes: m, ...o })
+  it('motesAvailable: true, false, or null for a bridge that does not say', () => {
+    expect(motesAvailable(with0_9(motes()))).toBe(true)
+    expect(motesAvailable(with0_9(motes({ available: false, why: 'owner-unknown' })))).toBe(false)
+    for (const m of [undefined, null, {}, { available: 'yes' }, [true], true]) expect(motesAvailable(info({ fromMotes: m })), JSON.stringify(m)).toBe(null)
+  })
+  it('a switch where it works, in its own group, with what came from them', () => {
+    const f = field(with0_9(motes({ on: true, bytes: 2.5e9, attached: 2, failed: 1 }), true))
+    expect(f).toMatchObject({ kind: 'toggle', label: 'play from your other Motes', input: true, running: true, locked: false })
+    expect(f.figures, 'a line of its own').toBe('2.5 GB from them since the bridge started · 2 torrents they can give now · 1 request not answered')
+    expect(f.note).toBe('')
+    expect(f.help.split('. ').length, 'two sentences and private torrents').toBe(3)
+    expect(f.help).toMatch(/Never for private torrents\.$/)
+    expect(settingsModel(with0_9(motes())).find(g => g.fields.some(x => x.key === 'fromMotes')).label).toBe('your other Motes')
+    expect(field(with0_9(motes())).figures).toBe('')
+    expect(settingsModel(with0_9(motes({ on: true, bytes: 9e9 }), true)).flatMap(g => g.fields).filter(x => 'figures' in x).map(x => x.key), 'only this switch').toEqual(['fromMotes'])
+    expect(field(with0_9(motes())).help).not.toMatch(/relay|shim|peer id|loopback/i)
+  })
+  it('where it cannot work: one line saying why, no switch', () => {
+    const f = field(with0_9(motes({ available: false, why: 'owner-unknown' }), false, { locked: ['fromMotes'] }))
+    expect(f).toEqual({ key: 'fromMotes', label: 'play from your other Motes', kind: 'line', note: expect.stringContaining('cannot tell which program connects') })
+    expect(field(with0_9(motes({ available: false, why: 'something-new' })))).toMatchObject({ kind: 'line', note: 'Playing from your other Motes is not available on this computer.' })
+    for (const why of ['constructor', '__proto__', 'toString', 'hasOwnProperty', null, 7, ['owner-unknown']]) {
+      expect(motesWhy(why), String(why)).toBe('Playing from your other Motes is not available on this computer.')
+      expect(field(with0_9(motes({ available: false, why }))).note, String(why)).toBe('Playing from your other Motes is not available on this computer.')
+    }
+    expect(motesWhy('owner-unknown')).toMatch(/cannot tell which program/)
+  })
+  it('an older bridge: nothing drawn, and a bridge that reports the setting but not the feature is left alone', () => {
+    expect(field(info())).toBe(undefined)
+    expect(field(info({ settings: { ...info().settings, fromMotes: false } })), 'no fromMotes object').toBe(undefined)
+    expect(field(info({ fromMotes: motes() })), 'no saved setting').toBe(undefined)
+  })
+  it('motesNote: numbers only, nothing while off', () => {
+    expect(motesNote(info({ fromMotes: motes({ on: false, bytes: 5e6 }) }))).toBe('')
+    expect(motesNote(info({ fromMotes: motes({ on: true }) }))).toBe('')
+    expect(motesNote(info({ fromMotes: motes({ on: true, bytes: 5e6, attached: 1 }) }))).toBe('5.0 MB from them since the bridge started · 1 torrent they can give now')
+    expect(motesNote(info({ fromMotes: motes({ on: true, bytes: -3, attached: 1.5, failed: '2' }) }))).toBe('')
+    expect(motesNote(info())).toBe('')
+  })
+  it('the switch saves a boolean, like any toggle', () => {
+    expect(parseField('fromMotes', true)).toEqual({ value: true })
+    expect(parseField('fromMotes', 'on')).toEqual({ error: 'on or off' })
+  })
+  it('strangers: the bridge\'s links to your other Motes are not counted as peers', () => {
+    expect(strangers(info())).toBe(12)
+    expect(strangers(info({ fromMotes: motes({ connections: 2 }) }))).toBe(10)
+    expect(strangers(info({ traffic: { peers: 1 }, fromMotes: motes({ connections: 3 }) }))).toBe(0)
+    expect(strangers(info({ fromMotes: motes({ connections: -1 }) }))).toBe(12)
+    expect(strangers({})).toBe(0)
+    expect(summary(info({ fromMotes: motes({ connections: 2 }) })).figures.find(f => f.label === 'peers').value).toBe('10')
+    expect(pillTitle(info({ fromMotes: motes({ connections: 2 }) }))).toMatch(/10 peers$/)
   })
 })
