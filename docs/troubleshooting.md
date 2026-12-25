@@ -60,6 +60,8 @@ An installed bridge never replaces itself with an older version: an older one yo
 4. Run the older release without flags. It installs itself. (Any flag but `--no-open` would make it run where it is instead.)
 5. Open the bridge's page and check the settings are as you left them.
 
+From a 0.9 bridge to 0.8 the same holds for streaming from your other Motes: a 0.8 bridge sets aside a settings file in which the setting `fromMotes` was turned on (see [Streaming between your Motes](motes.md)). Turn it off first (`PUT /settings` with `{"fromMotes": false}`, see [bridge/API.md](../bridge/API.md); the page has no switch for it yet).
+
 Or run the older one with `--no-install`: it runs from where it is and leaves the installed one in place (which still starts at the next login while **start at login** is on). A 0.5 bridge refuses a settings file that holds **start at login** in the same way.
 
 None of this has been run by hand.

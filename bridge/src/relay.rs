@@ -1,7 +1,6 @@
 //! Mote-to-Mote streaming ("relay"): the pure decisions and the wire, shared by the bridge that
-//! lends pieces and the one that plays them. Nothing calls this yet outside tests: the routes, the
-//! client and the setting come in later changes, once the loopback seeder (`relay_shim.rs`) has
-//! shown on real librqbit sessions that the design holds.
+//! lends pieces (`relay_host.rs`) and the one that plays them (`relay_pull.rs`, through the loopback
+//! seeder `relay_shim.rs`).
 
 use crate::nearby::{hex, mac, mac_ok, pid_ok, unhex};
 use aws_lc_rs::digest::{digest, SHA1_FOR_LEGACY_USE_ONLY};

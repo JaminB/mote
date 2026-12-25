@@ -38,6 +38,7 @@ pub const LIVE: &[&str] = &[
     "discover",
     "autostart",
     "trackerList",
+    "fromMotes",
     "health",
 ];
 /// Applied when the bridge starts.
@@ -75,6 +76,10 @@ pub struct Settings {
     pub autostart: bool,
     /// The maintained public tracker list, fetched once a day (`tracklist.rs`, 0.8.0).
     pub tracker_list: bool,
+    /// Play pieces a paired bridge lends this one (Mote-to-Mote streaming, `relay_pull.rs`, 0.9):
+    /// only from a bridge that allowed this one and lets it stream. Off by default (until it has
+    /// been run between two real bridges), applied at once; never where it is not available.
+    pub from_motes: bool,
     /// Accept BitTorrent connections from peers on `peer_port` (0.8.0, `main.rs` `listen_opts`).
     /// Off by default; never from a start flag or a link.
     pub incoming: bool,
@@ -99,6 +104,7 @@ impl Default for Settings {
             peer_limit: None,
             autostart: true,
             tracker_list: true,
+            from_motes: false,
             incoming: false,
             peer_port: None,
             health: true,
@@ -113,7 +119,12 @@ pub struct Locks {
     pub cache_limit: bool,
     /// Not the installed copy (portable, a development build, Android): start at login is off limits.
     pub autostart: bool,
+    /// Streaming from other Motes is not available here (`relay_pull::AVAILABLE`): it cannot be
+    /// turned on.
+    pub from_motes: bool,
 }
+
+pub const FROM_MOTES_UNAVAILABLE: &str = "fromMotes is not available on this system";
 
 pub const AUTOSTART_LOCKED: &str = "autostart needs the installed bridge";
 
@@ -128,6 +139,9 @@ impl Locks {
         }
         if self.autostart {
             v.push("autostart");
+        }
+        if self.from_motes {
+            v.push("fromMotes");
         }
         v
     }
@@ -152,6 +166,7 @@ impl Settings {
             "peerLimit": opt(self.peer_limit),
             "autostart": self.autostart,
             "trackerList": self.tracker_list,
+            "fromMotes": self.from_motes,
             "incoming": self.incoming,
             "peerPort": opt(self.peer_port),
             "health": self.health,
@@ -205,6 +220,12 @@ impl Settings {
                 "upload" => s.upload = boolean(k, v)?,
                 "autostart" => s.autostart = boolean(k, v)?,
                 "trackerList" => s.tracker_list = boolean(k, v)?,
+                "fromMotes" => {
+                    s.from_motes = boolean(k, v)?;
+                    if s.from_motes && locks.from_motes {
+                        return Err(FROM_MOTES_UNAVAILABLE.into());
+                    }
+                }
                 "incoming" => s.incoming = boolean(k, v)?,
                 "peerPort" => s.peer_port = size(k, v, MIN_PEER_PORT, MAX_PEER_PORT)?,
                 "health" => s.health = boolean(k, v)?,
@@ -239,6 +260,12 @@ impl Settings {
         // off still reads in a 0.7.x bridge (which sets aside a file with a field it does not know)
         if self.tracker_list {
             m.remove("trackerList");
+        }
+        // and for streaming from other Motes (off): a 0.8 bridge sets aside a file that says
+        // `fromMotes`, so only a file where the owner turned it on does (that bridge then starts
+        // with defaults)
+        if !self.from_motes {
+            m.remove("fromMotes");
         }
         // the same for incoming connections (off) and their port (the default)
         if !self.incoming {
@@ -400,6 +427,7 @@ mod tests {
             lan: true,
             cache_limit: true,
             autostart: false,
+            from_motes: false,
         };
         let d = Settings::default();
         assert!(d.patch(br#"{"lan":false}"#, locks).is_err());
@@ -496,6 +524,67 @@ mod tests {
         assert!(off.pending(&d).is_empty(), "nothing waits for a restart");
     }
 
+    /// 0.9: streaming from other Motes, on by default, applied at once, a boolean and nothing else.
+    #[test]
+    fn from_motes_is_a_switch_off_by_default() {
+        let d = Settings::default();
+        assert!(!d.from_motes, "off by default");
+        let on = patch(r#"{"fromMotes":true}"#).unwrap();
+        assert_eq!(
+            on,
+            Settings {
+                from_motes: true,
+                ..d.clone()
+            },
+            "nothing else"
+        );
+        assert!(
+            !on.patch(br#"{"fromMotes":false}"#, Locks::default())
+                .unwrap()
+                .from_motes
+        );
+        for bad in [
+            r#"{"fromMotes":"yes"}"#,
+            r#"{"fromMotes":null}"#,
+            r#"{"fromMotes":1}"#,
+            r#"{"fromMotes":"192.168.1.20"}"#,
+            r#"{"fromMotes":{"pid":"p1234567"}}"#,
+            r#"{"fromMote":true}"#,
+        ] {
+            assert!(patch(bad).is_err(), "accepted {bad}");
+        }
+        assert!(LIVE.contains(&"fromMotes") && !AT_START.contains(&"fromMotes"));
+        assert_eq!(Settings::parse_file(&on.file_bytes()).unwrap(), on);
+        assert!(
+            !Settings::parse_file(br#"{"v":1,"dht":false}"#)
+                .unwrap()
+                .from_motes,
+            "a file from before 0.9 reads as off"
+        );
+        assert!(Settings::parse_file(br#"{"v":1,"fromMotes":"off"}"#).is_err());
+        let off = String::from_utf8(d.file_bytes()).unwrap();
+        assert!(!off.contains("fromMotes"), "written only when on: {off}");
+        let written = String::from_utf8(on.file_bytes()).unwrap();
+        assert!(written.contains("\"fromMotes\": true"), "{written}");
+        assert_eq!(d.to_json()["fromMotes"], false, "/bridge says it");
+        // where it is not available: never turned on, turned off still taken, named as locked
+        let unavailable = Locks {
+            from_motes: true,
+            ..Locks::default()
+        };
+        assert_eq!(
+            d.patch(br#"{"fromMotes":true}"#, unavailable).unwrap_err(),
+            FROM_MOTES_UNAVAILABLE
+        );
+        assert!(
+            !on.patch(br#"{"fromMotes":false}"#, unavailable)
+                .unwrap()
+                .from_motes
+        );
+        assert!(d.patch(br#"{"dht":false}"#, unavailable).is_ok());
+        assert_eq!(unavailable.names(), ["fromMotes"]);
+    }
+
     /// Stream health, on by default, applied at once; a boolean and nothing else (no tracker,
     /// host or address can be named).
     #[test]
@@ -537,6 +626,34 @@ mod tests {
         assert!(Settings::parse_file(br#"{"v":1,"health":"off"}"#).is_err());
         assert_eq!(d.to_json()["health"], true);
         assert!(off.pending(&d).is_empty(), "nothing waits for a restart");
+    }
+
+    /// Stream health and streaming from other Motes together: each written only when it differs
+    /// from its default (health off, fromMotes on), a file with both reads back, one with neither
+    /// holds neither, and the settings JSON names both.
+    #[test]
+    fn health_and_from_motes_live_side_by_side() {
+        let d = Settings::default();
+        let both = patch(r#"{"health":false,"fromMotes":true}"#).unwrap();
+        let file = String::from_utf8(both.file_bytes()).unwrap();
+        assert!(
+            file.contains("\"health\": false") && file.contains("\"fromMotes\": true"),
+            "{file}"
+        );
+        assert_eq!(Settings::parse_file(&both.file_bytes()).unwrap(), both);
+        let plain = String::from_utf8(d.file_bytes()).unwrap();
+        assert!(
+            !plain.contains("health") && !plain.contains("fromMotes"),
+            "{plain}"
+        );
+        assert_eq!(
+            (
+                d.to_json()["health"].clone(),
+                d.to_json()["fromMotes"].clone()
+            ),
+            (json!(true), json!(false))
+        );
+        assert!(LIVE.contains(&"health") && LIVE.contains(&"fromMotes"));
     }
 
     /// 0.8.0: incoming connections, off by default, on one port of the owner's choosing, both
@@ -596,6 +713,7 @@ mod tests {
             lan: true,
             cache_limit: true,
             autostart: true,
+            from_motes: true,
         };
         assert!(!all.names().contains(&"incoming"));
         assert!(d.patch(br#"{"incoming":true}"#, all).is_ok());

@@ -20,10 +20,9 @@ mod paths;
 mod peers;
 mod plugins;
 // Mote-to-Mote streaming: compiled in, exercised only by its tests until the later changes wire it.
-#[cfg_attr(not(test), allow(dead_code))]
 mod relay;
 mod relay_host;
-#[cfg_attr(not(test), allow(dead_code))]
+mod relay_pull;
 mod relay_shim;
 mod remotes;
 mod settings;
@@ -127,6 +126,9 @@ pub struct App {
     pub nearby: Option<Mutex<nearby::Nearby>>,
     /// Lending to pairs that may stream (`relay_host.rs`): this run's epoch, replay windows, places.
     pub lender: Arc<relay_host::Lender>,
+    /// Streaming from other Motes (`relay_pull.rs`): the setting `fromMotes`, what paired bridges
+    /// lend, the loopback seeder once started, the torrents loaded with it. This run only.
+    pub pull: Arc<relay_pull::Pull>,
     /// Answers searches while sharing is on; `None` also when the discovery port is taken.
     pub nearby_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// One search at a time.
@@ -468,6 +470,7 @@ async fn run(
         lan: flag("--lan"),
         cache_limit: arg("--cache-limit").is_some(),
         autostart: state != install::State::Installed,
+        from_motes: !relay_pull::AVAILABLE,
     };
     let saved = if persistent {
         settings::load(&dirs.data, api::now())
@@ -485,6 +488,8 @@ async fn run(
     if locks.cache_limit {
         running.cache_limit = Some(limit); // what --cache-limit set, not what the file says
     }
+    // where the loopback peer cannot tell who connects, streaming from other Motes reads off
+    running.from_motes = relay_pull::usable(running.from_motes, relay_pull::AVAILABLE);
 
     if state == install::State::Installed && persistent {
         // the start-at-login entry follows the saved setting (someone may have removed it by hand)
@@ -644,6 +649,7 @@ async fn run(
             .flatten()
             .map(Mutex::new),
         lender: Arc::default(),
+        pull: Arc::new(relay_pull::Pull::new(s.from_motes)),
         nearby_task: Mutex::new(None),
         search_slot: tokio::sync::Semaphore::new(1),
         clock: std::time::Instant::now(),
@@ -1460,6 +1466,8 @@ fn session_options(
         fastresume: persist,
         runtime_worker_threads: Some(BLOCKING_PERMITS),
         concurrent_init_limit: Some(INIT_LIMIT),
+        // made here, as librqbit makes its own, so the loopback seeder knows its own librqbit
+        peer_id: Some(relay_pull::own_peer_id()),
         ..Default::default()
     }
 }
@@ -2220,6 +2228,7 @@ mod tests {
             lan: false,
             cache_limit: true,
             autostart: false,
+            from_motes: false,
         };
         // The limit in effect (40), not the setting (50).
         let l = start_line(true, 7, &s, &locks, install::State::Dev, true, 40);

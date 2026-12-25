@@ -167,6 +167,8 @@ struct Runtime {
     /// Stream health: what the tick measured while it ran in this run (`observe`); kept in the
     /// index as `seen` when it pauses (`keep_seen`).
     obs: crate::health::Observed,
+    /// Bytes other Motes lent it in this run, taken out of what `obs` measures.
+    motes: crate::health::MoteBytes,
 }
 
 /// How much of a torrent is gone, for `Store::forget_runtime`.
@@ -1545,6 +1547,7 @@ fn torrent_json_of(
         "original": e.original_magnet(hx),
         "fallback": fallback,
         "publicTrackers": public_trackers,
+        "fromMotes": Id20::from_str(hx).map_or(Value::Null, |id| app.pull.torrent_json(&id.0)),
         "lastUsed": e.last_used,
         "added": e.added,
         "cached": e.cached,
@@ -1829,10 +1832,17 @@ fn observe_health(app: &App, ids: &[Id20]) {
         if run_of(&h) != Run::Live {
             continue;
         }
-        let bytes = app.store.fetched(&h);
-        let peers = h.live().map_or(0, |l| l.stats_snapshot().peer_stats.live);
+        // what other Motes lend (through the loopback shim, one peer) is never the swarm's
+        let lent = app.pull.lent(&id.0);
+        let fetched = app.store.fetched(&h);
+        let peers = h
+            .live()
+            .map_or(0, |l| l.stats_snapshot().peer_stats.live)
+            .saturating_sub(u32::from(lent.is_some()));
         let mut rt = app.store.runtime.lock().unwrap();
-        if let Some(r) = rt.entry(id).or_default().obs.fold(t, bytes, peers, unix) {
+        let r = rt.entry(id).or_default();
+        let bytes = r.motes.swarm(fetched, lent.map(|c| c.1));
+        if let Some(r) = r.obs.fold(t, bytes, peers, unix) {
             line = Some(line.unwrap_or(0) + r);
         }
     }
@@ -3456,6 +3466,17 @@ mod tests {
         assert!(only.contains("app.store.keep_seen(h.info_hash());"));
         let tick = body_of(&code, "pubasyncfntick(");
         assert!(tick.contains("observe_health(app,&ids);"));
+        // what other Motes lend is never the swarm's: their bytes and their loopback peer are taken out
+        let obs = body_of(&code, "fnobserve_health(");
+        assert!(obs.contains("letlent=app.pull.lent(&id.0);"), "{obs}");
+        assert!(
+            obs.contains(".motes.swarm(fetched,lent.map(|c|c.1))"),
+            "{obs}"
+        );
+        assert!(
+            obs.contains(".saturating_sub(u32::from(lent.is_some()))"),
+            "{obs}"
+        );
     }
 
     /// Option B (3.5): a handle ran in this run once `pause` saw it stop; memory only, so no handle
@@ -3585,6 +3606,7 @@ mod tests {
                 ran: false,
                 recounted: Some(5),
                 obs: Default::default(),
+                motes: Default::default(),
             }),
             "the info dict and the entry stay: so does the record (not that its handle ran)"
         );

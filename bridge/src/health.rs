@@ -679,6 +679,33 @@ pub struct Observed {
     pub at: u64,
 }
 
+/// The bytes other Motes lent a torrent in this run (`relay_pull::Motes::counts`, a counter that
+/// starts at 0 at each attach and goes when it detaches), kept so that what the swarm fetched is
+/// the rest: bytes a Mote lent never count as the swarm's, before or after it detaches.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct MoteBytes {
+    base: u64,
+    last: u64,
+}
+
+impl MoteBytes {
+    /// `fetched`: all bytes fetched so far; `now`: the Motes' counter now (`None`: not attached).
+    /// -> the swarm's bytes.
+    pub fn swarm(&mut self, fetched: u64, now: Option<u64>) -> u64 {
+        let now = now.unwrap_or(0);
+        if now < self.last {
+            self.base = self.base.saturating_add(self.last);
+        }
+        self.last = now;
+        fetched.saturating_sub(self.taken())
+    }
+
+    /// All bytes Motes lent so far.
+    pub fn taken(&self) -> u64 {
+        self.base.saturating_add(self.last)
+    }
+}
+
 impl Observed {
     /// A tick's reading: `t_ms` on a monotonic clock, the bytes fetched so far (never going
     /// back within a run), live peers, and the unix time. The 10 s average rate, once the window
@@ -1503,6 +1530,36 @@ mod tests {
             m(0),
             m(1)
         );
+    }
+
+    #[test]
+    fn bytes_from_other_motes_never_count_as_the_swarms() {
+        // (fetched in all, what the Motes counter says now) -> the swarm's bytes
+        let mut m = MoteBytes::default();
+        assert_eq!(m.swarm(1_000, None), 1_000, "no Mote lends it");
+        assert_eq!(m.swarm(5_000, Some(3_000)), 2_000);
+        assert_eq!(m.swarm(9_000, Some(6_000)), 3_000);
+        // detached: the counter is gone, its bytes stay taken out (never a burst of "swarm" bytes)
+        assert_eq!(m.swarm(9_500, None), 3_500);
+        // attached again: a new counter from 0 adds to what was taken out before
+        assert_eq!(m.swarm(10_500, Some(1_000)), 3_500);
+        assert_eq!(
+            m.swarm(10_600, Some(400)),
+            3_200,
+            "a smaller counter is a new one"
+        );
+        assert_eq!(m.taken(), 7_400);
+        // never below 0, never going back
+        let mut z = MoteBytes::default();
+        assert_eq!(z.swarm(100, Some(500)), 0);
+        // a torrent only a Mote lends reads no rate at all from the swarm
+        let mut o = Observed::default();
+        let mut mb = MoteBytes::default();
+        for i in 0..=10u64 {
+            let fetched = i * 2_000_000;
+            o.fold(i * 1000, mb.swarm(fetched, Some(fetched)), 1, 0);
+        }
+        assert_eq!(o.peak, 0);
     }
 
     #[test]

@@ -2,8 +2,9 @@
 //! their lists.
 //!
 //! The page talks only to this bridge on loopback; this bridge asks another bridge's share listener
-//! for one thing over plain HTTP: its list (metadata only). Torrent data never comes from another
-//! bridge: an item opened from the list is fetched from the swarm like any other. It calls another
+//! for one thing over plain HTTP: its list (metadata only). An item opened from the list is fetched
+//! from the swarm like any other; pieces come from another bridge only through `relay_pull.rs`, from
+//! a bridge that allowed this one and lets it stream (never for a link). It calls another
 //! bridge only under `remote_dest_ok` (a stored private or CGNAT IPv4 `ip:port`, not this machine),
 //! only on the list path, without redirects, proxy, cookies or `Origin`, and passes on only a JSON
 //! object of at most 16 MiB. Loopback is reachable only through `Scope::TestLoopback`, which exists
