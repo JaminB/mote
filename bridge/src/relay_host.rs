@@ -715,139 +715,9 @@ pub fn timed_body(b: Vec<u8>, places: Arc<Places>, bound: Duration) -> Body {
 mod tests {
     //! Pure tables, the reads in a temp dir, and the routes in process on 127.0.0.1 (a pair made
     //! by `nearby`'s own ask and allow).
+    use super::testkit::*;
     use super::*;
     use crate::relay::{have_ok, tid, Pid};
-    use aws_lc_rs::digest::{digest, SHA1_FOR_LEGACY_USE_ONLY};
-
-    const P: u64 = 16384;
-
-    /// One file of a test torrent: its path, its bytes (a padding file: zeros, not on disk).
-    struct F {
-        path: Vec<&'static str>,
-        len: usize,
-        pad: bool,
-    }
-
-    fn f(path: &'static str, len: usize) -> F {
-        F {
-            path: path.split('/').collect(),
-            len,
-            pad: false,
-        }
-    }
-
-    fn pad(len: usize) -> F {
-        F {
-            path: vec![".pad", "x"],
-            len,
-            pad: true,
-        }
-    }
-
-    fn bs(o: &mut Vec<u8>, b: &[u8]) {
-        o.extend_from_slice(format!("{}:", b.len()).as_bytes());
-        o.extend_from_slice(b);
-    }
-
-    fn int(o: &mut Vec<u8>, n: u64) {
-        o.extend_from_slice(format!("i{n}e").as_bytes());
-    }
-
-    struct T {
-        info: Vec<u8>,
-        id: Id20,
-        data: Vec<u8>,
-        files: Vec<F>,
-    }
-
-    /// A torrent of these files (one alone: a single-file torrent), its bytes a pattern.
-    fn torrent(files: Vec<F>, piece: u64, private: bool) -> T {
-        let mut data = Vec::new();
-        for (k, x) in files.iter().enumerate() {
-            data.extend((0..x.len).map(|i| {
-                if x.pad {
-                    0
-                } else {
-                    (i * 7 + k * 13 + i / 251) as u8
-                }
-            }));
-        }
-        let hashes: Vec<u8> = data
-            .chunks(piece as usize)
-            .flat_map(|c| digest(&SHA1_FOR_LEGACY_USE_ONLY, c).as_ref().to_vec())
-            .collect();
-        let mut o = b"d".to_vec();
-        if files.len() == 1 {
-            bs(&mut o, b"length");
-            int(&mut o, files[0].len as u64);
-            bs(&mut o, b"name");
-            bs(&mut o, files[0].path[0].as_bytes());
-        } else {
-            bs(&mut o, b"files");
-            o.push(b'l');
-            for x in &files {
-                o.push(b'd');
-                if x.pad {
-                    bs(&mut o, b"attr");
-                    bs(&mut o, b"p");
-                }
-                bs(&mut o, b"length");
-                int(&mut o, x.len as u64);
-                bs(&mut o, b"path");
-                o.push(b'l');
-                for c in &x.path {
-                    bs(&mut o, c.as_bytes());
-                }
-                o.extend_from_slice(b"ee");
-            }
-            o.push(b'e');
-            bs(&mut o, b"name");
-            bs(&mut o, b"t");
-        }
-        bs(&mut o, b"piece length");
-        int(&mut o, piece);
-        bs(&mut o, b"pieces");
-        bs(&mut o, &hashes);
-        if private {
-            bs(&mut o, b"private");
-            int(&mut o, 1);
-        }
-        o.push(b'e');
-        let id = Id20::new(
-            digest(&SHA1_FOR_LEGACY_USE_ONLY, &o)
-                .as_ref()
-                .try_into()
-                .unwrap(),
-        );
-        T {
-            info: o,
-            id,
-            data,
-            files,
-        }
-    }
-
-    /// a (40,000 bytes: pieces 0-2), padding (1,000), b (30,000: pieces 2-4), c (6,000: piece 4)
-    fn three() -> T {
-        torrent(
-            vec![
-                f("a.bin", 40_000),
-                pad(1_000),
-                f("d/b.bin", 30_000),
-                f("c.bin", 6_000),
-            ],
-            P,
-            false,
-        )
-    }
-
-    fn bits(n: u32, set: &[u32]) -> Vec<u8> {
-        let mut b = vec![0u8; (n as usize).div_ceil(8)];
-        for &i in set {
-            b[i as usize / 8] |= 0x80 >> (i % 8);
-        }
-        b
-    }
 
     #[test]
     fn an_info_dict_is_read_only_for_its_own_hash() {
@@ -1287,49 +1157,6 @@ mod tests {
 
     // ---- the reads, in a temp dir ----
 
-    struct Dir(PathBuf);
-
-    impl Drop for Dir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    fn dir(name: &str) -> Dir {
-        let d = std::env::temp_dir().join(format!("mote-lend-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        Dir(d)
-    }
-
-    /// The torrent's files written into a cache folder (padding never), its info dict and no `.bitv`.
-    fn held(d: &Path, t: &T) -> Held {
-        let cache = d.join("cache").join(hex(&t.id.0));
-        let mut at = 0;
-        for x in &t.files {
-            if !x.pad {
-                let p = x.path.iter().fold(cache.clone(), |p, c| p.join(c));
-                std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-                std::fs::write(&p, &t.data[at..at + x.len]).unwrap();
-            }
-            at += x.len;
-        }
-        let info = d.join("x.info");
-        std::fs::write(&info, &t.info).unwrap();
-        Held {
-            info,
-            cache,
-            bitv: d.join("x.bitv"),
-            cached: true,
-            kept: vec![None; t.files.len()],
-            loaded: None,
-        }
-    }
-
-    fn piece_of(t: &T, i: usize) -> &[u8] {
-        &t.data[i * P as usize..((i + 1) * P as usize).min(t.data.len())]
-    }
-
     #[test]
     fn a_piece_is_read_whole_and_only_when_it_hashes() {
         let d = dir("read");
@@ -1462,18 +1289,6 @@ mod tests {
     }
 
     // ---- in process, over HTTP on 127.0.0.1 ----
-
-    struct Torrents(Vec<(Id20, Box<dyn Fn() -> Held + Send + Sync>)>);
-
-    impl Holder for Torrents {
-        fn held(&self, id: Id20) -> Option<Held> {
-            self.0.iter().find(|(h, _)| *h == id).map(|(_, f)| f())
-        }
-
-        fn hashes(&self) -> Vec<Id20> {
-            self.0.iter().map(|(h, _)| *h).collect()
-        }
-    }
 
     /// An index that can change and counts how often it was read whole.
     #[derive(Default)]
@@ -1651,129 +1466,6 @@ mod tests {
         );
         assert_eq!(ix.reads(), 1);
         assert!(l.tids.lock().unwrap().contains_key(&pid));
-    }
-
-    struct Host {
-        lender: Arc<Lender>,
-        nearby: Mutex<Nearby>,
-        torrents: Arc<Torrents>,
-        port: std::sync::atomic::AtomicU16,
-    }
-
-    type St = axum::extract::State<Arc<Host>>;
-
-    /// The two routes as `api.rs` serves them, `share_guard`'s lending checks included.
-    async fn serve(h: Arc<Host>) -> u16 {
-        use axum::{
-            extract::{ConnectInfo, Path as P, RawQuery},
-            http::HeaderMap,
-            routing::get,
-            Router,
-        };
-        async fn go(
-            h: Arc<Host>,
-            (m, hd, peer): (Method, HeaderMap, SocketAddr),
-            (kind, pid, tid, index): (&str, &str, &str, Option<&str>),
-            q: Option<String>,
-        ) -> Response {
-            let port = h.port.load(std::sync::atomic::Ordering::Relaxed);
-            let host = hd
-                .get(header::HOST)
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("");
-            let origin = hd.get(header::ORIGIN).map(|v| v.as_bytes());
-            let path = format!("/pair/{pid}/{kind}/{tid}");
-            if let Err(c) = pair_path_ok(&m, &path, (host, port), peer, origin) {
-                return c.into_response();
-            }
-            let a = Asked {
-                kind,
-                pid,
-                tid,
-                index,
-                query: q.as_deref(),
-            };
-            answer(
-                h.lender.clone(),
-                &h.nearby,
-                h.torrents.clone(),
-                (5000, 7, peer.ip()),
-                a,
-            )
-            .await
-        }
-        let have = |axum::extract::State(h): St,
-                    m: Method,
-                    hd: HeaderMap,
-                    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-                    P((pid, hash)): P<(String, String)>,
-                    RawQuery(q): RawQuery| async move {
-            go(h, (m, hd, peer), ("have", &pid, &hash, None), q).await
-        };
-        let piece = |axum::extract::State(h): St,
-                     m: Method,
-                     hd: HeaderMap,
-                     ConnectInfo(peer): ConnectInfo<SocketAddr>,
-                     P((pid, hash, i)): P<(String, String, String)>,
-                     RawQuery(q): RawQuery| async move {
-            go(h, (m, hd, peer), ("piece", &pid, &hash, Some(&i)), q).await
-        };
-        let app = Router::new()
-            .route(HAVE, get(have))
-            .route(PIECE, get(piece))
-            .with_state(h.clone());
-        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = l.local_addr().unwrap().port();
-        h.port.store(port, std::sync::atomic::Ordering::Relaxed);
-        tokio::spawn(async move {
-            axum::serve(l, app.into_make_service_with_connect_info::<SocketAddr>()).await
-        });
-        port
-    }
-
-    /// The pair as the asking bridge holds it: `nearby`'s own ask, the owner's allow (`stream`).
-    fn pair(n: &mut Nearby, stream: bool) -> (String, [u8; 32]) {
-        use crate::nearby::{parse_knock, Asker, Found, Net, Step, Verdict};
-        let nets = vec![Net {
-            ip: "127.0.0.2".parse().unwrap(),
-            mask: "255.0.0.0".parse().unwrap(),
-        }];
-        n.data.show_on(&nets[0].cidr());
-        let f = Found {
-            bid: n.data.bid.clone(),
-            name: "DESK-PC".into(),
-            ip: "127.0.0.1".parse().unwrap(),
-            port: 6683,
-            pk: n.public_key(),
-        };
-        let mut a = Asker::new(&f, "bbbbbbbbbbbbbbbb", "anna-laptop").unwrap();
-        let mut turn = |n: &mut Nearby, now| {
-            let k = parse_knock(a.body().to_string().as_bytes()).unwrap();
-            let (code, v) = n.knock(now, "127.0.0.1".parse().unwrap(), &nets, &k);
-            a.step(code, &v.unwrap_or_default())
-        };
-        assert_eq!(turn(n, 0), Step::Reveal);
-        assert_eq!(turn(n, 10), Step::Wait);
-        let facts = crate::nearby::Facts {
-            name: "DESK-PC",
-            here: None,
-            port: true,
-        };
-        let rid = n.view(10, &facts)["asking"][0]["rid"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        let v = Verdict {
-            rid,
-            allow: true,
-            block: false,
-            stream,
-        };
-        n.answer(10, 1, &v, |_| Ok::<(), ()>(())).unwrap();
-        let Step::Yes(pid) = turn(n, 2000) else {
-            panic!("allowed")
-        };
-        (pid, a.secret())
     }
 
     struct Client {
@@ -2138,5 +1830,321 @@ mod tests {
             .unwrap()
             .set_stream(&pid, false, |_| Ok::<(), ()>(()));
         assert_eq!(c.ask(Ask::Piece(0), t.id).await, (404, vec![]));
+    }
+}
+
+/// What the lending tests use, and the asking side's (`relay_pull.rs`) against a real lender: test
+/// torrents, their files in a temp dir, and the two routes served on 127.0.0.1 as `api.rs` serves them.
+#[cfg(test)]
+pub mod testkit {
+    use super::*;
+    use aws_lc_rs::digest::{digest, SHA1_FOR_LEGACY_USE_ONLY};
+
+    pub const P: u64 = 16384;
+
+    /// One file of a test torrent: its path, its bytes (a padding file: zeros, not on disk).
+    pub struct F {
+        pub path: Vec<&'static str>,
+        pub len: usize,
+        pub pad: bool,
+    }
+
+    pub fn f(path: &'static str, len: usize) -> F {
+        F {
+            path: path.split('/').collect(),
+            len,
+            pad: false,
+        }
+    }
+
+    pub fn pad(len: usize) -> F {
+        F {
+            path: vec![".pad", "x"],
+            len,
+            pad: true,
+        }
+    }
+
+    pub fn bs(o: &mut Vec<u8>, b: &[u8]) {
+        o.extend_from_slice(format!("{}:", b.len()).as_bytes());
+        o.extend_from_slice(b);
+    }
+
+    pub fn int(o: &mut Vec<u8>, n: u64) {
+        o.extend_from_slice(format!("i{n}e").as_bytes());
+    }
+
+    pub struct T {
+        pub info: Vec<u8>,
+        pub id: Id20,
+        pub data: Vec<u8>,
+        pub files: Vec<F>,
+    }
+
+    /// A torrent of these files (one alone: a single-file torrent), its bytes a pattern.
+    pub fn torrent(files: Vec<F>, piece: u64, private: bool) -> T {
+        let mut data = Vec::new();
+        for (k, x) in files.iter().enumerate() {
+            data.extend((0..x.len).map(|i| {
+                if x.pad {
+                    0
+                } else {
+                    (i * 7 + k * 13 + i / 251) as u8
+                }
+            }));
+        }
+        let hashes: Vec<u8> = data
+            .chunks(piece as usize)
+            .flat_map(|c| digest(&SHA1_FOR_LEGACY_USE_ONLY, c).as_ref().to_vec())
+            .collect();
+        let mut o = b"d".to_vec();
+        if files.len() == 1 {
+            bs(&mut o, b"length");
+            int(&mut o, files[0].len as u64);
+            bs(&mut o, b"name");
+            bs(&mut o, files[0].path[0].as_bytes());
+        } else {
+            bs(&mut o, b"files");
+            o.push(b'l');
+            for x in &files {
+                o.push(b'd');
+                if x.pad {
+                    bs(&mut o, b"attr");
+                    bs(&mut o, b"p");
+                }
+                bs(&mut o, b"length");
+                int(&mut o, x.len as u64);
+                bs(&mut o, b"path");
+                o.push(b'l');
+                for c in &x.path {
+                    bs(&mut o, c.as_bytes());
+                }
+                o.extend_from_slice(b"ee");
+            }
+            o.push(b'e');
+            bs(&mut o, b"name");
+            bs(&mut o, b"t");
+        }
+        bs(&mut o, b"piece length");
+        int(&mut o, piece);
+        bs(&mut o, b"pieces");
+        bs(&mut o, &hashes);
+        if private {
+            bs(&mut o, b"private");
+            int(&mut o, 1);
+        }
+        o.push(b'e');
+        let id = Id20::new(
+            digest(&SHA1_FOR_LEGACY_USE_ONLY, &o)
+                .as_ref()
+                .try_into()
+                .unwrap(),
+        );
+        T {
+            info: o,
+            id,
+            data,
+            files,
+        }
+    }
+
+    /// a (40,000 bytes: pieces 0-2), padding (1,000), b (30,000: pieces 2-4), c (6,000: piece 4)
+    pub fn three() -> T {
+        torrent(
+            vec![
+                f("a.bin", 40_000),
+                pad(1_000),
+                f("d/b.bin", 30_000),
+                f("c.bin", 6_000),
+            ],
+            P,
+            false,
+        )
+    }
+
+    pub fn bits(n: u32, set: &[u32]) -> Vec<u8> {
+        let mut b = vec![0u8; (n as usize).div_ceil(8)];
+        for &i in set {
+            b[i as usize / 8] |= 0x80 >> (i % 8);
+        }
+        b
+    }
+
+    pub struct Dir(pub PathBuf);
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    pub fn dir(name: &str) -> Dir {
+        let d = std::env::temp_dir().join(format!("mote-lend-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        Dir(d)
+    }
+
+    /// The torrent's files written into a cache folder (padding never), its info dict and no `.bitv`.
+    pub fn held(d: &Path, t: &T) -> Held {
+        let cache = d.join("cache").join(hex(&t.id.0));
+        let mut at = 0;
+        for x in &t.files {
+            if !x.pad {
+                let p = x.path.iter().fold(cache.clone(), |p, c| p.join(c));
+                std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+                std::fs::write(&p, &t.data[at..at + x.len]).unwrap();
+            }
+            at += x.len;
+        }
+        let info = d.join("x.info");
+        std::fs::write(&info, &t.info).unwrap();
+        Held {
+            info,
+            cache,
+            bitv: d.join("x.bitv"),
+            cached: true,
+            kept: vec![None; t.files.len()],
+            loaded: None,
+        }
+    }
+
+    pub fn piece_of(t: &T, i: usize) -> &[u8] {
+        &t.data[i * P as usize..((i + 1) * P as usize).min(t.data.len())]
+    }
+
+    pub struct Torrents(pub Vec<(Id20, Box<dyn Fn() -> Held + Send + Sync>)>);
+
+    impl Holder for Torrents {
+        fn held(&self, id: Id20) -> Option<Held> {
+            self.0.iter().find(|(h, _)| *h == id).map(|(_, f)| f())
+        }
+
+        fn hashes(&self) -> Vec<Id20> {
+            self.0.iter().map(|(h, _)| *h).collect()
+        }
+    }
+
+    pub struct Host {
+        pub lender: Arc<Lender>,
+        pub nearby: Mutex<Nearby>,
+        pub torrents: Arc<Torrents>,
+        pub port: std::sync::atomic::AtomicU16,
+    }
+
+    pub type St = axum::extract::State<Arc<Host>>;
+
+    /// The two routes as `api.rs` serves them, `share_guard`'s lending checks included.
+    pub async fn serve(h: Arc<Host>) -> u16 {
+        use axum::{
+            extract::{ConnectInfo, Path as P, RawQuery},
+            http::HeaderMap,
+            routing::get,
+            Router,
+        };
+        async fn go(
+            h: Arc<Host>,
+            (m, hd, peer): (Method, HeaderMap, SocketAddr),
+            (kind, pid, tid, index): (&str, &str, &str, Option<&str>),
+            q: Option<String>,
+        ) -> Response {
+            let port = h.port.load(std::sync::atomic::Ordering::Relaxed);
+            let host = hd
+                .get(header::HOST)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            let origin = hd.get(header::ORIGIN).map(|v| v.as_bytes());
+            let path = format!("/pair/{pid}/{kind}/{tid}");
+            if let Err(c) = pair_path_ok(&m, &path, (host, port), peer, origin) {
+                return c.into_response();
+            }
+            let a = Asked {
+                kind,
+                pid,
+                tid,
+                index,
+                query: q.as_deref(),
+            };
+            answer(
+                h.lender.clone(),
+                &h.nearby,
+                h.torrents.clone(),
+                (5000, 7, peer.ip()),
+                a,
+            )
+            .await
+        }
+        let have = |axum::extract::State(h): St,
+                    m: Method,
+                    hd: HeaderMap,
+                    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+                    P((pid, hash)): P<(String, String)>,
+                    RawQuery(q): RawQuery| async move {
+            go(h, (m, hd, peer), ("have", &pid, &hash, None), q).await
+        };
+        let piece = |axum::extract::State(h): St,
+                     m: Method,
+                     hd: HeaderMap,
+                     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+                     P((pid, hash, i)): P<(String, String, String)>,
+                     RawQuery(q): RawQuery| async move {
+            go(h, (m, hd, peer), ("piece", &pid, &hash, Some(&i)), q).await
+        };
+        let app = Router::new()
+            .route(HAVE, get(have))
+            .route(PIECE, get(piece))
+            .with_state(h.clone());
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        h.port.store(port, std::sync::atomic::Ordering::Relaxed);
+        tokio::spawn(async move {
+            axum::serve(l, app.into_make_service_with_connect_info::<SocketAddr>()).await
+        });
+        port
+    }
+
+    /// The pair as the asking bridge holds it: `nearby`'s own ask, the owner's allow (`stream`).
+    pub fn pair(n: &mut Nearby, stream: bool) -> (String, [u8; 32]) {
+        use crate::nearby::{parse_knock, Asker, Found, Net, Step, Verdict};
+        let nets = vec![Net {
+            ip: "127.0.0.2".parse().unwrap(),
+            mask: "255.0.0.0".parse().unwrap(),
+        }];
+        n.data.show_on(&nets[0].cidr());
+        let f = Found {
+            bid: n.data.bid.clone(),
+            name: "DESK-PC".into(),
+            ip: "127.0.0.1".parse().unwrap(),
+            port: 6683,
+            pk: n.public_key(),
+        };
+        let mut a = Asker::new(&f, "bbbbbbbbbbbbbbbb", "anna-laptop").unwrap();
+        let mut turn = |n: &mut Nearby, now| {
+            let k = parse_knock(a.body().to_string().as_bytes()).unwrap();
+            let (code, v) = n.knock(now, "127.0.0.1".parse().unwrap(), &nets, &k);
+            a.step(code, &v.unwrap_or_default())
+        };
+        assert_eq!(turn(n, 0), Step::Reveal);
+        assert_eq!(turn(n, 10), Step::Wait);
+        let facts = crate::nearby::Facts {
+            name: "DESK-PC",
+            here: None,
+            port: true,
+        };
+        let rid = n.view(10, &facts)["asking"][0]["rid"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let v = Verdict {
+            rid,
+            allow: true,
+            block: false,
+            stream,
+        };
+        n.answer(10, 1, &v, |_| Ok::<(), ()>(())).unwrap();
+        let Step::Yes(pid) = turn(n, 2000) else {
+            panic!("allowed")
+        };
+        (pid, a.secret())
     }
 }

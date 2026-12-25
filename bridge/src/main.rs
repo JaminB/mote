@@ -22,6 +22,8 @@ mod plugins;
 mod relay;
 mod relay_host;
 #[cfg_attr(not(test), allow(dead_code))]
+mod relay_pull;
+#[cfg_attr(not(test), allow(dead_code))]
 mod relay_shim;
 mod remotes;
 mod settings;
