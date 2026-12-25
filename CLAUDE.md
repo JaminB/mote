@@ -886,35 +886,57 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   `place_part`). Without hard links (FAT, exFAT, some shares) it is renamed only into a place found free; a file made in
   that instant is replaced (not caught: no portable no-replace rename). A copy back into the cache goes straight to its
   place. From 0.8.1 a copy across volumes runs outside `ops`: the batch's take-out finds it (`keep_first` answers
-  another volume), the torrent is loaded again and the copy starts (`start_copy`: its part recorded on disk first, then
-  `copy_part` in a blocking task nothing waits for, `copy_new_until` looking at a stop flag between 1 MiB blocks), so
-  plays, pauses, the tick and the exit flush no longer wait behind it, and a play of the file reads the cache copy,
-  which stays whole and verified until the commit. Each tick (`settle_copies`, under `ops`, after `load_unloaded`)
-  settles the copies that ended, decided again (`commit_ready`, a table, from `ready_facts`): stopped or the file no
-  longer `keep` and unkept: the part goes; the copy failed, a piece of the file not in the bitfield, the cache file's
-  length or change time not as at the start (or not the file's length), the part not recorded or not a regular file of
-  that length, or its place taken: the part goes and the file waits for its backoff; the torrent not loaded (or
-  checking) or read: it waits; else `place_copy` takes the torrent out, links the part into place and removes the cache
-  copy (`finish_copy`), keeps the file (`land`, as a move on one volume) and loads it again. A file being copied is not
-  moved again (`Store::copying`), its torrent is not evicted (`evict_pinned`), a drop of its data (forget, drop,
-  eviction) and a mode change away from keep stop and settle its copies first (`cancel_copies`, under their `ops`,
-  waiting a block at most), and the exit stops every copy before it pauses (`stop_copies`): a stopped copy removes its
-  part; one already whole, or cut off by a hard kill, stays recorded for the start sweep. Pinned by a source scan
+  another volume; `keep_batch`), the torrent is loaded again and the copy starts (`start_copy`: refused while another copy
+  writes to that place or part, any case, so a part another copy owns is never taken for a leftover; its part recorded on
+  disk first; then a task waiting for one of 2 copy slots, `COPIES_AT_ONCE`, runs `copy_part` in a blocking task nothing
+  waits for: `copy_checked` looks at a stop flag between 1 MiB blocks, hashes every whole piece inside the file as it
+  reads and compares it with the info dict's (`PieceCheck`; a piece shared with a neighbour is left to the bitfield), and
+  syncs the part once whole (`sync_part`)), so plays, pauses, the tick and the exit flush no longer wait behind it, and
+  a play of the file reads the cache copy, which stays whole and verified until the commit. Any other batch counts a
+  place a copy writes to as taken (`copy_places`, case folded), and no batch of a torrent runs while one of its copies
+  runs or waits. Each tick (`settle_copies`, under `ops`, after `load_unloaded`) settles only the torrents whose copies
+  have all ended (`due`, `take_ended`: nothing waits on a running copy, and a running one holds its torrent's others),
+  each decided again (`decide`, its stat calls in a blocking task, then `commit_ready`, a table): stopped or the file no
+  longer `keep` and unkept: the part goes; the copy failed (a piece that did not match included), a piece of the file not
+  in the bitfield, the cache file's length or change time not as at the start (or not the file's length,
+  `source_matches`), the part not recorded, not a regular file of that length or not as the copy left it
+  (`part_matches`: its length and change time at the end), or its place taken: the part goes (never a file the copy step
+  refused) and the file waits for its backoff; the torrent not loaded (or checking) or read: it waits. One that waits holds
+  its torrent's other places (`batch`), so a torrent's copies land together: `place_copies` takes the torrent out once,
+  links each part into place, makes it durable (`sync_placed`; on Unix the directory too) and only then removes the cache
+  copy (`finish_copy_by`), keeps each (`land`, as a move on one volume), and loads it again: a piece a file shares with
+  its neighbour is cleared once, after both. A file being copied is not moved again (`Store::copying`), its torrent is
+  not evicted (`evict_pinned`), a drop of its data (forget, drop, eviction) and a mode change away from keep only tell
+  its copies to stop (`cancel_copies`, no wait: the drop goes ahead), and the exit stops every copy before it pauses
+  (`stop_copies`; the runtime's shutdown waits up to 10 s for their blocking tasks). A stopped copy's commit never
+  passes; it ends at its next block, removing its own part, and the tick then drops it; until its task ends it stays,
+  pinning its torrent, recording its part and keeping a re-added torrent's files from a new batch, and it reads only
+  its cache file and writes only its part. A copy task that never ended (a hung disk) keeps all three for the run; a
+  part left so, already whole, or cut off by a hard kill stays recorded for the start sweep. Pinned by a source scan
   (`a_keep_copy_runs_outside_ops_and_is_settled_under_it`). Costs: a batch whose files all cross volumes takes the
   torrent out and loads it once only to learn that, and the commit takes it out once more (two sample checks); a copy
-  waiting for its commit while the torrent is read keeps its part until nobody reads it. Against a real librqbit
-  session (Linux in CI only, never run on Windows): the copy beside a read through librqbit, a read and an unloaded
-  torrent delaying the commit, the commit resuming from the pieces left, and each way of dropping a copy. A part (made only by a copy across volumes) is recorded once in the index (`Index::parts`) before its copy starts,
+  waiting for its commit while the torrent is read keeps its part until nobody reads it, and holds its torrent's other
+  copies too; a batch that moved one file on the same volume and copies another (a hard link failing for that one file)
+  clears their shared piece at the move, so the copy's commit then finds it missing and waits for it to be fetched again.
+  Unit-tested on every system with real copies held part way by a seam (`between`) in a test-sized block (4 KiB): two
+  copies to one place, a running copy holding its torrent's others and the settle of another torrent waiting on none, a
+  stop and a forget mid-copy, a dropped and a refused part, both of a torrent's copies placed in one take-out with their
+  shared piece cleared once, the order link, sync, remove, the piece check, and the 2 copy slots. Against a real librqbit
+  session (Linux in CI only, never run on Windows): both files of a torrent sharing a piece, copied beside a read
+  through librqbit, a second batch moving nothing meanwhile, a read and an unloaded torrent delaying the commit, and both
+  landing in one take-out, neither dropped. A part (made only by a copy across volumes) is recorded once in the index (`Index::parts`) before its copy starts,
   and leaves the record only once it is known gone, or when the copy step itself found a file of that name it did not
   make (`Copied::refused`, saved at once; a place taken meanwhile is no such refusal: that part is the bridge's own); a recorded part
-  still there is the bridge's own leftover and is removed before the next copy to it (`keep_copy_over`). Once the
+  still there that no copy owns is the bridge's own leftover and is removed before the next copy to it (`copy_part`). Once the
   bridge listens and before the first tick, the start removes the recorded ones a quit or crash left (`sweep_record`:
   inside the keep directory, named as the bridge names them, never a kept file's place; a failed removal stays recorded,
   and a recorded part outside the current keep directory stays recorded and untouched). No folder is listed, and a file
   the bridge did not record is never touched. A crash between the hard link and removing the cache copy of a move on one
   volume leaves a second name for the same data in the cache; the next move uses `name (1)`. A 0.7.5 bridge reading this
   index drops `parts` on its next save. Two bridges sharing one keep directory are not supported. A move task that died counts by
-  which side is on disk (`moved_file`). A file that could not be moved is tried again after
+  which side is on disk (`moved_file`). A move or a commit whose cache copy could not be removed takes the placed
+  copy away again; when that removal fails too, the placed copy stays in the keep directory, not kept, beside the cache
+  copy, and the next try uses `name (1)` (not cleaned up). A file that could not be moved is tried again after
   a backoff (`ErrorRetry`, keyed `<hash>/<file>`). A play that waited for `ops` while a move or a commit ran reads the
   index again and serves the keep copy. Moving a kept file back (`move_from_keep`) still checks the torrent in full (the keep directory is
   the user's), its kept pieces dropped first (`forget_pieces`). Against a real librqbit session (Linux in CI only): a file

@@ -15,25 +15,50 @@ fn copy_file(a: &Path, b: &Path) -> std::io::Result<()> {
 /// named like a part) is never written over, and the error says `AlreadyExists`.
 #[cfg(test)]
 fn copy_new(a: &Path, b: &Path) -> std::io::Result<()> {
-    copy_new_until(a, b, &AtomicBool::new(false))
+    copy_checked(
+        a,
+        b,
+        &AtomicBool::new(false),
+        PieceCheck::none(),
+        |_| {},
+        |f| f.sync_all(),
+    )
 }
 
 /// How much a keep copy writes between two looks at its stop flag.
+#[cfg(not(test))]
 const COPY_BLOCK: usize = 1 << 20;
+/// Small in tests, so a copy of a test torrent's file takes several blocks (a seam holds it).
+#[cfg(test)]
+const COPY_BLOCK: usize = 4096;
 
 /// `copy_new`, given up between two blocks once `stop` is set (a forget, a drop, a mode change,
-/// the exit): a keep copy runs without `ops` for minutes, and stops within a block.
-fn copy_new_until(a: &Path, b: &Path, stop: &AtomicBool) -> std::io::Result<()> {
+/// the exit): a keep copy runs without `ops` for minutes, and stops within a block. Every whole
+/// piece inside the file is hashed as it passes and compared with the torrent's own (`check`): a
+/// file that changed under the copy, or bytes that are not this file's, fail it. `between` runs
+/// after each block (a test holds the copy there); `sync` makes the part durable once whole.
+fn copy_checked(
+    a: &Path,
+    b: &Path,
+    stop: &AtomicBool,
+    mut check: PieceCheck,
+    between: impl Fn(u64),
+    sync: impl FnOnce(&std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     use std::io::{Read, Write};
+    let stopped = || std::io::Error::other("the copy was stopped");
+    // the stop is looked at only once the part is this copy's own (`create_new`): a copy that
+    // fails before takes away a part that is someone else's (`copy_part`)
     let mut from = std::fs::File::open(a)?;
     let mut to = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(b)?;
     let mut buf = vec![0u8; COPY_BLOCK];
+    let mut done = 0u64;
     loop {
         if stop.load(Ordering::Relaxed) {
-            return Err(std::io::Error::other("the copy was stopped"));
+            return Err(stopped());
         }
         let n = match from.read(&mut buf) {
             Ok(0) => break,
@@ -41,9 +66,136 @@ fn copy_new_until(a: &Path, b: &Path, stop: &AtomicBool) -> std::io::Result<()> 
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(e),
         };
+        if !check.feed(&buf[..n]) {
+            return Err(std::io::Error::other("a piece does not match the torrent"));
+        }
         to.write_all(&buf[..n])?;
+        done += n as u64;
+        between(done);
     }
-    to.sync_all()
+    if !check.whole() {
+        return Err(std::io::Error::other(
+            "the file is shorter than the torrent says",
+        ));
+    }
+    sync(&to)
+}
+
+/// The whole pieces inside one file, hashed as a copy reads it from the file's start and compared
+/// with the torrent's own SHA-1s: piece `first` begins `start` bytes into the file, each `piece`
+/// long but the torrent's last; a piece the file shares with a neighbour is not checked here (its
+/// bitfield bit is, at the commit).
+pub(super) struct PieceCheck {
+    hashes: Vec<[u8; 20]>,
+    start: u64,
+    piece: u64,
+    /// Where in the file the last checked piece ends.
+    end: u64,
+    pos: u64,
+    next: usize,
+    ctx: aws_lc_rs::digest::Context,
+}
+
+impl PieceCheck {
+    /// For the file at `off` of `len` bytes in a torrent of `total` bytes in pieces of `piece`,
+    /// the torrent's SHA-1s in `all` (20 bytes each). `None`: the hashes do not cover it.
+    pub(super) fn new(
+        all: &[u8],
+        off: u64,
+        len: u64,
+        piece: u64,
+        total: u64,
+    ) -> Option<PieceCheck> {
+        let (first, count, start) = inner_pieces(off, len, piece, total)?;
+        let hashes = (first..first + count)
+            .map(|p| {
+                let at = usize::try_from(p).ok()?.checked_mul(20)?;
+                all.get(at..at + 20)?.try_into().ok()
+            })
+            .collect::<Option<Vec<[u8; 20]>>>()?;
+        let end = if count == 0 {
+            start
+        } else {
+            ((first + count) * piece).min(total) - off
+        };
+        Some(PieceCheck {
+            hashes,
+            start,
+            piece,
+            end,
+            pos: 0,
+            next: 0,
+            ctx: sha1(),
+        })
+    }
+
+    /// Checks nothing (a test's plain copy).
+    #[cfg(test)]
+    fn none() -> PieceCheck {
+        PieceCheck {
+            hashes: Vec::new(),
+            start: 0,
+            piece: 1,
+            end: 0,
+            pos: 0,
+            next: 0,
+            ctx: sha1(),
+        }
+    }
+
+    /// The next bytes of the file, in order: false at the first piece that does not match.
+    fn feed(&mut self, mut data: &[u8]) -> bool {
+        while !data.is_empty() {
+            if self.next >= self.hashes.len() {
+                self.pos += data.len() as u64;
+                return true;
+            }
+            let s = self.start + self.next as u64 * self.piece;
+            let e = (s + self.piece).min(self.end);
+            if self.pos < s {
+                let skip = (s - self.pos).min(data.len() as u64) as usize;
+                self.pos += skip as u64;
+                data = &data[skip..];
+                continue;
+            }
+            let take = (e - self.pos).min(data.len() as u64) as usize;
+            self.ctx.update(&data[..take]);
+            self.pos += take as u64;
+            data = &data[take..];
+            if self.pos == e {
+                let got = std::mem::replace(&mut self.ctx, sha1()).finish();
+                if got.as_ref() != self.hashes[self.next] {
+                    return false;
+                }
+                self.next += 1;
+            }
+        }
+        true
+    }
+
+    /// Every piece it holds was read and matched.
+    fn whole(&self) -> bool {
+        self.next == self.hashes.len()
+    }
+}
+
+fn sha1() -> aws_lc_rs::digest::Context {
+    aws_lc_rs::digest::Context::new(&aws_lc_rs::digest::SHA1_FOR_LEGACY_USE_ONLY)
+}
+
+/// The pieces lying wholly inside a file at `off` of `len` bytes: (first piece, how many, where
+/// the first begins in the file). The torrent's last piece ends at `total`. `None`: no piece length.
+fn inner_pieces(off: u64, len: u64, piece: u64, total: u64) -> Option<(u64, u64, u64)> {
+    if piece == 0 {
+        return None;
+    }
+    let first = off.div_ceil(piece);
+    let end = off.checked_add(len)?;
+    let mut count = 0;
+    while (first + count) * piece < end && ((first + count + 1) * piece).min(total) <= end {
+        count += 1;
+    }
+    Some((first, count, first * piece - off))
 }
 
 /// Moves one file into the keep directory, only if its place is still free: two names that
@@ -235,19 +387,53 @@ fn copy_part(
     }
 }
 
-/// Its last step (`place_copy`, under `ops`, the torrent taken out): the whole part linked into
-/// place (`place_part`), then the cache's copy goes; if it cannot, the placed copy goes again.
+/// Its last step (`place_copies`, under `ops`, the torrent taken out): the whole part linked into
+/// place (`place_part`), made durable there (`sync_placed`), then the cache's copy goes.
 fn finish_copy(
     src: &Path,
     dst: &Path,
     part: &Path,
     link: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
-    place_part(part, dst, link).and_then(|()| {
-        std::fs::remove_file(src).inspect_err(|_| {
-            let _ = std::fs::remove_file(dst);
-        })
+    finish_copy_by(src, dst, part, link, sync_placed, |p| {
+        std::fs::remove_file(p)
     })
+}
+
+/// `finish_copy`, the sync and the removal given (a test records their order): the cache's copy
+/// goes only once the placed one is durable, as a bitfield is written only after its data
+/// (`sync_files`). If either fails, the placed copy goes again and the cache's stays.
+fn finish_copy_by(
+    src: &Path,
+    dst: &Path,
+    part: &Path,
+    link: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+    sync: impl FnOnce(&Path) -> std::io::Result<()>,
+    remove: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    place_part(part, dst, link)?;
+    sync(dst).and_then(|()| remove(src)).inspect_err(|_| {
+        let _ = std::fs::remove_file(dst);
+    })
+}
+
+/// A whole part made durable before it is reported copied (so before its commit).
+fn sync_part(f: &std::fs::File) -> std::io::Result<()> {
+    f.sync_all()
+}
+
+/// A placed copy made durable: its data (opened for writing, which Windows' flush needs), and on
+/// Unix the directory that now names it.
+fn sync_placed(dst: &Path) -> std::io::Result<()> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(dst)?
+        .sync_all()?;
+    #[cfg(unix)]
+    if let Some(dir) = dst.parent() {
+        std::fs::File::open(dir)?.sync_all()?;
+    }
+    Ok(())
 }
 
 /// Both steps at once, as the tests drive them.
@@ -473,6 +659,13 @@ fn geo_of(h: &ManagedTorrent) -> Result<Geo, Fail> {
     .map_err(fail_internal)
 }
 
+/// The torrent's own piece SHA-1s, 20 bytes each, from its info dict.
+fn piece_hashes(info: &[u8]) -> Result<Vec<u8>, String> {
+    let tb = torrent_bytes(info, &[]);
+    let t = torrent_from_bytes(&tb).map_err(|e| format!("bad torrent: {e}"))?;
+    Ok(t.info.data.pieces.as_ref().to_vec())
+}
+
 /// File `i` of the torrent taken out (`out`) landed in the keep directory at `rel`: its pieces
 /// cleared in what the take-out kept (`clear_file_pieces`: librqbit re-creates it empty, and a
 /// claimed piece there would fail its sample check and cost a check of every piece), marked kept,
@@ -497,43 +690,96 @@ async fn land(store: &Store, out: &mut Removed, i: usize, rel: PathBuf, geo: &Ge
     logln!("Kept file {i} of {hx}");
 }
 
+/// A path as the keep volume may see it: two names that differ only in case are one file there.
+fn folded(p: &Path) -> String {
+    p.to_string_lossy().to_lowercase()
+}
+
+/// A file a batch found on another volume: copied once the torrent is loaded again.
+pub(super) struct ToCopy {
+    i: usize,
+    src: PathBuf,
+    dst: PathBuf,
+    rel: PathBuf,
+    check: PieceCheck,
+}
+
+/// A keep move's first step for one file (`keep_first` on disk; a test answers "another volume").
+type First = fn(&Path, &Path) -> std::io::Result<bool>;
+
+fn keep_first_on_disk(src: &Path, dst: &Path) -> std::io::Result<bool> {
+    keep_first(
+        src,
+        dst,
+        |a, b| std::fs::rename(a, b),
+        |a, b| std::fs::hard_link(a, b),
+    )
+}
+
 /// Complete keep-mode files leave the cache for the keep directory, all of a torrent's in one take
-/// out. librqbit cannot relocate a file it has open, so: 1. the torrent is taken out keeping its
-/// verified pieces (paused or live here: from memory); 2. the files move one by one, each in its own
-/// blocking task, `ops` still held, each one on the same volume linked into place (`keep_first`)
-/// and, as it lands, kept (`land`); 3. the torrent is loaded again from the pieces left, so only a
-/// sample is checked; 4. a file on another volume is copied from then on (`start_copy`), without
-/// `ops` and with the torrent loaded, and kept by a later tick (`settle_copies`). A file that could
-/// not be moved stays in the cache and is tried again after a backoff (`ErrorRetry`, keyed
-/// `<hash>/<file>`), not under the next free name 2 s later; one whose copy is under way waits for it.
+/// out (`keep_batch`), then the torrent is loaded again and the files on another volume are copied
+/// from then on (`start_copies`), without `ops` and with the torrent loaded; a later tick keeps them
+/// (`settle_copies`).
 pub(super) async fn move_to_keep(app: &App, hx: &str, files: &[usize]) -> Result<(), Fail> {
+    let Some((out, to_copy)) =
+        keep_batch(&app.session, &app.store, hx, files, keep_first_on_disk).await?
+    else {
+        return Ok(());
+    };
+    let loaded = out.load(app).await.map(|_| ());
+    start_copies(&app.store, hx, to_copy);
+    loaded
+}
+
+/// `move_to_keep` up to the load. librqbit cannot relocate a file it has open, so: 1. the torrent
+/// is taken out keeping its verified pieces (paused or live here: from memory); 2. the files move
+/// one by one, each in its own blocking task, `ops` still held, each one on the same volume linked
+/// into place (`first`) and kept as it lands (`land`); one on another volume is given back to be
+/// copied. Nothing while a copy of this torrent runs or waits: its files land together, as one take
+/// out, so a neighbour's piece cleared by one does not fail another's commit. A file that could not
+/// be moved stays in the cache and is tried again after a backoff (`ErrorRetry`, keyed
+/// `<hash>/<file>`), not under the next free name 2 s later. A name a copy of another torrent is
+/// writing to counts as taken. `None`: nothing taken out.
+async fn keep_batch(
+    session: &Arc<librqbit::Session>,
+    store: &Store,
+    hx: &str,
+    files: &[usize],
+    first: First,
+) -> Result<Option<(Removed, Vec<ToCopy>)>, Fail> {
+    if store.copying(hx, None) {
+        return Ok(None);
+    }
     let id = Id20::from_str(hx).map_err(fail_internal)?;
-    let h = app
-        .session
+    let h = session
         .get(TorrentIdOrHash::Hash(id))
         .ok_or_else(|| fail_internal("not loaded"))?;
     let geo = geo_of(&h)?;
-    let info = std::fs::read(app.store.info_path(hx)).map_err(fail_internal)?;
+    let info = std::fs::read(store.info_path(hx)).map_err(fail_internal)?;
     let meta = parse_info(&info).map_err(fail_internal)?;
+    let hashes = piece_hashes(&info).map_err(fail_internal)?;
     let multi = meta.files.len() > 1;
-    let name = app.store.entry(hx).map(|e| e.name).unwrap_or_default();
+    let name = store.entry(hx).map(|e| e.name).unwrap_or_default();
     let now = std::time::Instant::now();
     let key = |i: usize| format!("{hx}/{i}");
     let cands: Vec<(usize, Option<PathBuf>)> = files
         .iter()
-        .filter(|&&i| !app.store.copying(hx, Some(i)))
         .filter_map(|&i| {
             let (parts, _) = meta.files.get(i)?;
-            Some((i, join_inside(&app.store.torrent_dir(hx), &rel_of(parts))))
+            Some((i, join_inside(&store.torrent_dir(hx), &rel_of(parts))))
         })
         .collect();
+    let places = store.copy_places();
     let (moves, skips) = {
-        let retry = app.store.retry.lock().unwrap();
+        let retry = store.retry.lock().unwrap();
         plan_keep(
             cands,
             |i| !retry.ready(&key(i), now),
             |i, n| keep_rel_path(&name, &meta.files[i].0, multi, n as u32),
-            |r| app.store.dirs.keep.join(r).exists(),
+            |r| {
+                let p = store.dirs.keep.join(r);
+                p.exists() || places.contains(&folded(&p))
+            },
         )
     };
     for (i, why) in skips {
@@ -542,15 +788,15 @@ pub(super) async fn move_to_keep(app: &App, hx: &str, files: &[usize]) -> Result
             KeepSkip::Unsafe => "its place in the cache is not inside the torrent's folder",
             KeepSkip::NoName => "no free name in the keep directory",
         };
-        app.store.retry.lock().unwrap().record(&key(i), now);
+        store.retry.lock().unwrap().record(&key(i), now);
         elogln!("cache: keeping file {i} of {hx}: {say}");
     }
     let moves: Vec<(KeepMove, PathBuf)> = moves
         .into_iter()
-        .filter_map(|m| match join_inside(&app.store.dirs.keep, &m.rel) {
+        .filter_map(|m| match join_inside(&store.dirs.keep, &m.rel) {
             Some(dst) => Some((m, dst)),
             None => {
-                app.store.retry.lock().unwrap().record(&key(m.i), now);
+                store.retry.lock().unwrap().record(&key(m.i), now);
                 elogln!(
                     "cache: keeping file {} of {hx}: no safe name in the keep directory",
                     m.i
@@ -560,42 +806,57 @@ pub(super) async fn move_to_keep(app: &App, hx: &str, files: &[usize]) -> Result
         })
         .collect();
     if moves.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     drop(h);
-    let mut out = take_out(&app.session, &app.store, id, Resume::Keep).await;
+    let mut out = take_out(session, store, id, Resume::Keep).await;
     // on disk at once: a crash before the first file lands costs no check of every piece
     if let Some(have) = &out.resume {
-        if let Err(e) = put_resume_off(&app.store.dirs.cache, hx, have).await {
+        if let Err(e) = put_resume_off(&store.dirs.cache, hx, have).await {
             elogln!("cache: resume data of {hx}: {e}");
         }
     }
     let mut to_copy = Vec::new();
-    for (m, dst) in moves {
-        let (s, d) = (m.src.clone(), dst.clone());
-        let first = tokio::task::spawn_blocking(move || {
-            keep_first(
-                &s,
-                &d,
-                |a, b| std::fs::rename(a, b),
-                |a, b| std::fs::hard_link(a, b),
-            )
+    for (KeepMove { i, src, rel }, dst) in moves {
+        let (s, d) = (src.clone(), dst.clone());
+        // the move and its two looks at the disk, off the async workers
+        let done = tokio::task::spawn_blocking(move || {
+            let r = first(&s, &d);
+            (r, s.exists(), d.exists())
         })
         .await;
-        let r = match first {
+        let (first_r, src_there, dst_there) = match done {
+            Ok((r, s, d)) => (Ok(r), s, d),
+            // a task that died: counted by which side is on disk
+            Err(e) => (Err(e), src.exists(), dst.exists()),
+        };
+        let r = match first_r {
             // another volume: copied once the torrent is loaded again, without `ops`
             Ok(Ok(false)) => {
-                to_copy.push((m, dst));
-                continue;
+                let (off, len) = geo.offsets.get(i).copied().unwrap_or_default();
+                match PieceCheck::new(&hashes, off, len, geo.piece, geo.total) {
+                    Some(check) => {
+                        to_copy.push(ToCopy {
+                            i,
+                            src,
+                            dst,
+                            rel,
+                            check,
+                        });
+                        continue;
+                    }
+                    None => Ok(Err(std::io::Error::other(
+                        "its pieces are not in the info dict",
+                    ))),
+                }
             }
             Ok(Ok(true)) => Ok(Ok(())),
             other => other.map(|r| r.map(|_| ())),
         };
-        let KeepMove { i, src, rel } = m;
-        if moved_file(r.as_ref().ok(), src.exists(), dst.exists()) {
-            land(&app.store, &mut out, i, rel, &geo).await;
+        if moved_file(r.as_ref().ok(), src_there, dst_there) {
+            land(store, &mut out, i, rel, &geo).await;
         } else {
-            app.store.retry.lock().unwrap().record(&key(i), now);
+            store.retry.lock().unwrap().record(&key(i), now);
             match r {
                 Ok(Err(e)) => elogln!("cache: keeping file {i} of {hx}: {e}"),
                 Ok(Ok(())) => {}
@@ -603,16 +864,31 @@ pub(super) async fn move_to_keep(app: &App, hx: &str, files: &[usize]) -> Result
             }
         }
     }
-    let loaded = out.load(app).await.map(|_| ());
-    for (KeepMove { i, src, rel }, dst) in to_copy {
-        if let Err(e) = start_copy(&app.store, hx, i, src, dst, rel) {
-            // its part not recorded on disk: no copy now; a failed move, tried after its backoff
-            app.store.retry.lock().unwrap().record(&key(i), now);
+    Ok(Some((out, to_copy)))
+}
+
+/// The batch's copies started; one that cannot start (its part not recorded on disk, its place
+/// another copy's) is a failed move, tried again after its backoff.
+fn start_copies(store: &Store, hx: &str, to_copy: Vec<ToCopy>) {
+    let now = std::time::Instant::now();
+    for c in to_copy {
+        let i = c.i;
+        if let Err(e) = start_copy(store, hx, c, |_| {}) {
+            store
+                .retry
+                .lock()
+                .unwrap()
+                .record(&format!("{hx}/{i}"), now);
             elogln!("cache: keeping file {i} of {hx}: {e}");
         }
     }
-    loaded
 }
+
+/// A file's length and change time.
+type Stamp = (u64, Option<std::time::SystemTime>);
+
+/// How many keep copies run at once, in all (a season pack to one USB disk is copied two by two).
+pub(super) const COPIES_AT_ONCE: usize = 2;
 
 /// A keep copy across volumes (`start_copy`) not settled yet (`settle_copies`): file `i` of `hx`,
 /// from `src` in the cache to `part`, then to `dst` (`rel` in the keep directory).
@@ -623,18 +899,28 @@ pub(super) struct KeepCopy {
     dst: PathBuf,
     rel: PathBuf,
     part: PathBuf,
-    /// The cache file's length and change time when the copy began (`Ready::source_same`).
-    was: (u64, Option<std::time::SystemTime>),
-    /// Set by a forget, a drop, a mode change or the exit: the copy stops within a block.
+    /// The cache file when the copy began (`source_matches`).
+    was: Stamp,
+    /// The part as the copy left it once whole: the commit takes only that file (`part_matches`).
+    wrote: Option<Stamp>,
+    /// Set by a forget, a drop, a mode change or the exit: the copy stops within a block, and its
+    /// commit can never pass.
     stop: Arc<AtomicBool>,
     job: Job,
 }
 
 enum Job {
-    /// The copy runs, in a blocking task of its own; nothing holds `ops` for it.
-    Running(tokio::task::JoinHandle<Copied>),
-    /// Copied whole: its commit waits (a reader, a load).
+    /// The copy runs (or waits for one of `COPIES_AT_ONCE`); nothing holds `ops` for it.
+    Running(tokio::task::JoinHandle<(Copied, Option<Stamp>)>),
+    /// Copied whole: its commit waits (a reader, a load, a neighbour's copy).
     Copied,
+}
+
+/// What a copy's task answered.
+struct Ended {
+    copied: bool,
+    refused: bool,
+    why: Option<String>,
 }
 
 impl KeepCopy {
@@ -644,17 +930,58 @@ impl KeepCopy {
             Job::Copied => true,
         }
     }
+
+    /// Its task's answer (at once for a finished one, which is all `settle_torrent` takes).
+    async fn end(&mut self) -> Ended {
+        match std::mem::replace(&mut self.job, Job::Copied) {
+            Job::Copied => Ended {
+                copied: true,
+                refused: false,
+                why: None,
+            },
+            Job::Running(t) => match t.await {
+                Ok((c, wrote)) => {
+                    self.wrote = wrote;
+                    let refused = c.refused;
+                    match c.result {
+                        Ok(()) => Ended {
+                            copied: true,
+                            refused,
+                            why: None,
+                        },
+                        Err(e) => Ended {
+                            copied: false,
+                            refused,
+                            why: Some(e.to_string()),
+                        },
+                    }
+                }
+                // a copy task that died leaves its part recorded while it is there
+                Err(e) => Ended {
+                    copied: false,
+                    refused: false,
+                    why: Some(e.to_string()),
+                },
+            },
+        }
+    }
 }
 
 impl Store {
     /// Is a keep copy of `hx` (of file `i`, or of any) under way or waiting for its commit? Such a
-    /// torrent is not evicted, and the file is not moved again meanwhile.
+    /// torrent is not evicted, and no batch of it is moved meanwhile.
     pub(super) fn copying(&self, hx: &str, i: Option<usize>) -> bool {
         self.copies
             .lock()
             .unwrap()
             .iter()
             .any(|c| c.hx == hx && i.is_none_or(|i| c.i == i))
+    }
+
+    /// The places copies are writing to, case folded: taken for any other batch.
+    fn copy_places(&self) -> HashSet<String> {
+        let all = self.copies.lock().unwrap();
+        all.iter().map(|c| folded(&c.dst)).collect()
     }
 
     /// At exit: every keep copy stops within a block and takes its part away; a part left (a copy
@@ -665,57 +992,141 @@ impl Store {
         }
     }
 
+    /// Before a torrent's data goes (forget, drop, eviction) or files of it leave keep mode
+    /// (`files`; `None`: all): their copies are told to stop, and nothing waits for them. A stopped
+    /// copy's commit never passes; the tick settles it once its task ended (its part removed by the
+    /// copy itself, or by the settle), and until then it pins nothing but its own part and record.
+    pub(super) fn cancel_copies(&self, hx: &str, files: Option<&[usize]>) {
+        for c in self.copies.lock().unwrap().iter() {
+            if c.hx == hx && files.is_none_or(|f| f.contains(&c.i)) {
+                c.stop.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+
     fn take_copies(&self, which: impl Fn(&KeepCopy) -> bool) -> Vec<KeepCopy> {
         let mut all = self.copies.lock().unwrap();
         let (out, keep): (Vec<_>, Vec<_>) = all.drain(..).partition(|c| which(c));
         *all = keep;
         out
     }
+
+    /// The torrents whose copies have all ended (`due`).
+    fn due_copies(&self) -> Vec<String> {
+        let all = self.copies.lock().unwrap();
+        let rows: Vec<(&str, bool)> = all.iter().map(|c| (c.hx.as_str(), c.finished())).collect();
+        due(&rows)
+    }
 }
 
-/// A file's length and change time, as `Ready::source_same` compares them.
-fn stamp(p: &Path) -> std::io::Result<(u64, Option<std::time::SystemTime>)> {
+/// Of each torrent's copies (`hx`, ended), the torrents due for their commits: every copy ended.
+/// One still running holds the others (they land in one take-out, after it).
+fn due(rows: &[(&str, bool)]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for &(hx, _) in rows {
+        if !out.iter().any(|h| h == hx) && rows.iter().all(|&(h, done)| h != hx || done) {
+            out.push(hx.to_string());
+        }
+    }
+    out
+}
+
+/// A cache file's stamp (it follows no link: the cache is the bridge's own).
+fn stamp(p: &Path) -> std::io::Result<Stamp> {
     let m = std::fs::metadata(p)?;
     Ok((m.len(), m.modified().ok()))
 }
 
-/// Starts file `i`'s copy across volumes (`copy_part`), its part recorded on disk first
-/// (`note_part`; an error: no copy), in a blocking task of its own: nothing holds `ops` for it,
-/// and the torrent stays loaded, so a play reads the cache copy meanwhile. `settle_copies` ends it.
+/// A part's stamp, only if a regular file (never through a link).
+fn stamp_file(p: &Path) -> Option<Stamp> {
+    let m = std::fs::symlink_metadata(p).ok()?;
+    m.file_type()
+        .is_file()
+        .then(|| (m.len(), m.modified().ok()))
+}
+
+/// Starts file `c.i`'s copy across volumes (`copy_part`), its part recorded on disk first
+/// (`note_part`; an error: no copy), in a task of its own that waits for one of `COPIES_AT_ONCE`:
+/// nothing holds `ops` for it, and the torrent stays loaded, so a play reads the cache copy
+/// meanwhile. Refused while another copy writes to that place or part: a recorded part is a
+/// leftover only when no copy owns it. `between` runs after each block. `settle_copies` ends it.
 fn start_copy(
     store: &Store,
     hx: &str,
-    i: usize,
-    src: PathBuf,
-    dst: PathBuf,
-    rel: PathBuf,
+    c: ToCopy,
+    between: impl Fn(u64) + Send + 'static,
 ) -> std::io::Result<()> {
-    let part = keep_part_path(&dst);
-    let was = stamp(&src)?;
+    let part = keep_part_path(&c.dst);
+    let busy = store
+        .copies
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|k| k.part == part || folded(&k.dst) == folded(&c.dst));
+    if busy {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "another copy is writing to its place",
+        ));
+    }
+    let was = stamp(&c.src)?;
     let leftover = store.note_part(&part)?;
     let stop = Arc::new(AtomicBool::new(false));
-    let (s, p, halt) = (src.clone(), part.clone(), stop.clone());
-    let task = tokio::task::spawn_blocking(move || {
-        copy_part(&s, &p, leftover, |a, b| copy_new_until(a, b, &halt))
+    let (s, p, halt, check) = (c.src.clone(), part.clone(), stop.clone(), c.check);
+    let slots = store.copy_slots.clone();
+    let task = tokio::spawn(async move {
+        let _slot = slots.acquire_owned().await.ok();
+        tokio::task::spawn_blocking(move || {
+            let r = copy_part(&s, &p, leftover, |a, b| {
+                copy_checked(a, b, &halt, check, between, sync_part)
+            });
+            let wrote = r.result.is_ok().then(|| stamp_file(&p)).flatten();
+            (r, wrote)
+        })
+        .await
+        .unwrap_or_else(|e| {
+            let c = Copied {
+                result: Err(std::io::Error::other(e.to_string())),
+                refused: false,
+            };
+            (c, None)
+        })
     });
     store.copies.lock().unwrap().push(KeepCopy {
         hx: hx.to_string(),
-        i,
-        src,
-        dst,
-        rel,
+        i: c.i,
+        src: c.src,
+        dst: c.dst,
+        rel: c.rel,
         part,
         was,
+        wrote: None,
         stop,
         job: Job::Running(task),
     });
     Ok(())
 }
 
-/// What the tick sees of a finished keep copy, under `ops` (`ready_facts`), for `commit_ready`.
+/// The cache file is as the copy found it: the file's length, then the same length and change time.
+fn source_matches(was: Stamp, now: Option<Stamp>, len: Option<u64>) -> bool {
+    Some(was.0) == len && now == Some(was)
+}
+
+/// The part is the one this copy wrote: recorded, a regular file of the file's length with the
+/// length and change time it had when the copy ended (another copy's bytes there are not).
+fn part_matches(
+    recorded: bool,
+    wrote: Option<Stamp>,
+    now: Option<Stamp>,
+    len: Option<u64>,
+) -> bool {
+    recorded && wrote.is_some() && now == wrote && wrote.map(|w| w.0) == len
+}
+
+/// What the tick sees of a finished keep copy, under `ops` (`decide`), for `commit_ready`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Ready {
-    /// The copy answered that the part is whole.
+    /// The copy answered that the part is whole and every whole piece in it matched.
     copied: bool,
     /// Stopped: a forget, a drop, a mode change or the exit.
     stopped: bool,
@@ -725,9 +1136,9 @@ struct Ready {
     loaded: bool,
     /// Every piece of the file is in its bitfield.
     verified: bool,
-    /// The cache file has the file's length and the length and change time it had at the start.
+    /// `source_matches`.
     source_same: bool,
-    /// The part is in the record and a regular file of that length.
+    /// `part_matches`.
     part_ours: bool,
     /// Nothing is at its place in the keep directory.
     place_free: bool,
@@ -736,9 +1147,9 @@ struct Ready {
 }
 
 /// What becomes of a finished keep copy.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Commit {
-    /// Put in its place now (`place_copy`).
+    /// Put in its place now (`place_copies`).
     Place,
     /// Left for a later tick: the torrent is read, or not loaded to be checked.
     Wait,
@@ -748,8 +1159,8 @@ enum Commit {
 
 /// The commit of a keep copy, decided again under `ops` since nothing held it during the copy: the
 /// file still wanted kept, the torrent loaded with the file's pieces verified, the cache file as it
-/// was, the part the bridge's own, its place still free, nobody reading; else the part goes. A read
-/// only delays it: the cache copy stays whole and verified until the commit.
+/// was, the part the one this copy wrote, its place still free, nobody reading; else the part goes.
+/// A read only delays it: the cache copy stays whole and verified until the commit.
 fn commit_ready(r: Ready) -> Commit {
     if r.stopped || !r.wanted {
         return Commit::Drop { retry: false };
@@ -769,148 +1180,229 @@ fn commit_ready(r: Ready) -> Commit {
     Commit::Place
 }
 
-fn ready_facts(
-    session: &Arc<librqbit::Session>,
-    store: &Store,
-    c: &KeepCopy,
-    copied: bool,
-) -> Ready {
-    let id = Id20::from_str(&c.hx).ok();
-    let h = id.and_then(|id| session.get(TorrentIdOrHash::Hash(id)));
-    let f = store.entry(&c.hx).and_then(|e| e.files.get(c.i).cloned());
-    let len = f.as_ref().map(|f| f.length);
-    let part_len = std::fs::symlink_metadata(&c.part)
-        .ok()
-        .filter(|m| m.file_type().is_file())
-        .map(|m| m.len());
-    Ready {
-        copied,
-        stopped: c.stop.load(Ordering::Relaxed),
-        wanted: f
-            .as_ref()
-            .is_some_and(|f| f.mode == Mode::Keep && f.kept.is_none()),
-        loaded: h.as_ref().is_some_and(|h| run_of(h).settled()),
-        verified: h
-            .as_ref()
-            .is_some_and(|h| len.is_some() && file_bytes(session, h).get(c.i).copied() == len),
-        source_same: Some(c.was.0) == len && stamp(&c.src).ok() == Some(c.was),
-        part_ours: store.index.lock().unwrap().parts.contains(&c.part) && part_len == len,
-        place_free: std::fs::symlink_metadata(&c.dst)
-            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
-        read: id.is_some_and(|id| store.any_readers(id)),
-    }
+/// A torrent's copies land together: while one of them waits, none is placed (its commit would
+/// clear the pieces it shares with the next file, whose commit would then fail).
+fn batch(each: &[Commit]) -> Vec<Commit> {
+    let hold = each.contains(&Commit::Wait);
+    each.iter()
+        .map(|&c| {
+            if hold && c == Commit::Place {
+                Commit::Wait
+            } else {
+                c
+            }
+        })
+        .collect()
 }
 
-/// Settles one keep copy that ended (or was stopped, then awaited): `commit_ready` on what is seen
-/// now. A torrent taken out to put it in place is given back, for the caller to load again.
-async fn settle(
-    session: &Arc<librqbit::Session>,
-    store: &Store,
-    mut c: KeepCopy,
-) -> Option<Removed> {
-    let key = format!("{}/{}", c.hx, c.i);
-    let (copied, refused, why) = match std::mem::replace(&mut c.job, Job::Copied) {
-        Job::Copied => (true, false, None),
-        Job::Running(t) => match t.await {
-            Ok(Copied { result: Ok(()), .. }) => (true, false, None),
-            Ok(Copied {
-                result: Err(e),
-                refused,
-            }) => (false, refused, Some(e.to_string())),
-            // a copy task that died leaves its part recorded while it is there
-            Err(e) => (false, false, Some(e.to_string())),
+/// What the tick sees of a torrent, once for all its copies.
+#[derive(Default)]
+struct Now {
+    loaded: bool,
+    /// Bytes of each file in its bitfield (`file_bytes`).
+    have: Vec<u64>,
+    read: bool,
+}
+
+fn torrent_now(session: &Arc<librqbit::Session>, store: &Store, hx: &str) -> Now {
+    let Ok(id) = Id20::from_str(hx) else {
+        return Now::default();
+    };
+    let h = session.get(TorrentIdOrHash::Hash(id));
+    let loaded = h.as_ref().is_some_and(|h| run_of(h).settled());
+    Now {
+        loaded,
+        have: match &h {
+            Some(h) if loaded => file_bytes(session, h),
+            _ => Vec::new(),
         },
-    };
-    match commit_ready(ready_facts(session, store, &c, copied)) {
-        Commit::Wait => {
-            store.copies.lock().unwrap().push(c);
-            None
-        }
-        Commit::Drop { retry } => {
-            if copied {
-                let _ = remove_part_file(&c.part);
-            }
-            store.part_done(&c.part, refused);
-            if retry {
-                store
-                    .retry
-                    .lock()
-                    .unwrap()
-                    .record(&key, std::time::Instant::now());
-                let why = why.unwrap_or_else(|| "it changed during its copy".into());
-                elogln!("cache: keeping file {} of {}: {why}", c.i, c.hx);
-            }
-            None
-        }
-        Commit::Place => place_copy(session, store, &c).await,
+        read: store.any_readers(id),
     }
 }
 
-/// A whole copy put in its place, under `ops`: the torrent taken out keeping its pieces, the part
-/// linked into place and the cache's copy removed (`finish_copy`), the file kept as it lands
-/// (`land`); else tried again after the backoff. The torrent taken out goes back to the caller.
-async fn place_copy(
-    session: &Arc<librqbit::Session>,
+/// Each ended copy of one torrent decided (`commit_ready`, then `batch`), its disk facts read off
+/// the async workers.
+async fn decide(
     store: &Store,
-    c: &KeepCopy,
-) -> Option<Removed> {
-    let id = Id20::from_str(&c.hx).ok()?;
-    let geo = session
-        .get(TorrentIdOrHash::Hash(id))
-        .and_then(|h| geo_of(&h).ok());
-    let Some(geo) = geo else {
-        // seen loaded a moment ago, under the same `ops`: never; the part goes
+    ended: Vec<(KeepCopy, Ended)>,
+    now: &Now,
+) -> Vec<(KeepCopy, Ended, Commit)> {
+    let mut out = Vec::new();
+    for (c, e) in ended {
+        let f = store.entry(&c.hx).and_then(|t| t.files.get(c.i).cloned());
+        let len = f.as_ref().map(|f| f.length);
+        let (s, p, d) = (c.src.clone(), c.part.clone(), c.dst.clone());
+        let (src_now, part_now, free) = tokio::task::spawn_blocking(move || {
+            let free = std::fs::symlink_metadata(&d)
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+            (stamp(&s).ok(), stamp_file(&p), free)
+        })
+        .await
+        .unwrap_or((None, None, false));
+        let recorded = store.index.lock().unwrap().parts.contains(&c.part);
+        let r = Ready {
+            copied: e.copied,
+            stopped: c.stop.load(Ordering::Relaxed),
+            wanted: f
+                .as_ref()
+                .is_some_and(|f| f.mode == Mode::Keep && f.kept.is_none()),
+            loaded: now.loaded,
+            verified: len.is_some() && now.have.get(c.i).copied() == len,
+            source_same: source_matches(c.was, src_now, len),
+            part_ours: part_matches(recorded, c.wrote, part_now, len),
+            place_free: free,
+            read: now.read,
+        };
+        let d = commit_ready(r);
+        out.push((c, e, d));
+    }
+    let each: Vec<Commit> = out.iter().map(|(_, _, d)| *d).collect();
+    for ((_, _, d), b) in out.iter_mut().zip(batch(&each)) {
+        *d = b;
+    }
+    out
+}
+
+/// A dropped copy: its part removed while the record holds it (never a file the bridge did not
+/// record), the record settled (`part_done`: one metadata call, as small as the save beside it),
+/// and when `retry`, its backoff.
+fn drop_copy(store: &Store, c: &KeepCopy, e: &Ended, retry: bool) {
+    // a part the copy step refused is someone else's file, recorded or not
+    if !e.refused && store.index.lock().unwrap().parts.contains(&c.part) {
         let _ = remove_part_file(&c.part);
-        store.part_done(&c.part, false);
-        return None;
-    };
-    let mut out = take_out(session, store, id, Resume::Keep).await;
-    let (s, d, p) = (c.src.clone(), c.dst.clone(), c.part.clone());
-    let r = tokio::task::spawn_blocking(move || {
-        finish_copy(&s, &d, &p, |a, b| std::fs::hard_link(a, b))
-    })
-    .await;
-    store.part_done(&c.part, false);
-    if moved_file(r.as_ref().ok(), c.src.exists(), c.dst.exists()) {
-        land(store, &mut out, c.i, c.rel.clone(), &geo).await;
-    } else {
+    }
+    store.part_done(&c.part, e.refused);
+    if retry {
         let key = format!("{}/{}", c.hx, c.i);
         store
             .retry
             .lock()
             .unwrap()
             .record(&key, std::time::Instant::now());
-        let why = match r {
-            Ok(Err(e)) => e.to_string(),
-            Ok(Ok(())) => String::new(),
-            Err(e) => e.to_string(),
-        };
+        let why = e.why.as_deref().unwrap_or("it changed during its copy");
         elogln!("cache: keeping file {} of {}: {why}", c.i, c.hx);
     }
+}
+
+/// The decisions carried out but the placing: a waiting copy goes back, a dropped one goes.
+/// What is left is to be placed.
+fn apply_decisions(store: &Store, decided: Vec<(KeepCopy, Ended, Commit)>) -> Vec<KeepCopy> {
+    let mut places = Vec::new();
+    for (c, e, d) in decided {
+        match d {
+            Commit::Wait => store.copies.lock().unwrap().push(c),
+            Commit::Drop { retry } => drop_copy(store, &c, &e, retry),
+            Commit::Place => places.push(c),
+        }
+    }
+    places
+}
+
+/// A torrent's whole copies put in place, under `ops`, in one take-out keeping its pieces: each
+/// part linked into place, made durable and the cache's copy removed (`finish_copy`), the file kept
+/// as it lands (`land`); else tried again after the backoff. The torrent taken out goes back to the
+/// caller to load.
+async fn place_copies(
+    session: &Arc<librqbit::Session>,
+    store: &Store,
+    hx: &str,
+    places: Vec<KeepCopy>,
+) -> Option<Removed> {
+    let id = Id20::from_str(hx).ok();
+    let geo = id
+        .and_then(|id| session.get(TorrentIdOrHash::Hash(id)))
+        .and_then(|h| geo_of(&h).ok());
+    let (Some(id), Some(geo)) = (id, geo) else {
+        // seen loaded a moment ago, under the same `ops`: never; the parts go
+        let e = Ended {
+            copied: true,
+            refused: false,
+            why: Some("not loaded".into()),
+        };
+        for c in &places {
+            drop_copy(store, c, &e, true);
+        }
+        return None;
+    };
+    let mut out = take_out(session, store, id, Resume::Keep).await;
+    place_into(store, &mut out, &geo, places).await;
     Some(out)
 }
 
-/// Run by `tick` under `ops`: every keep copy that ended is settled (`settle`), and a torrent taken
-/// out to put one in place is loaded again. A copy still running is left alone.
-pub(super) async fn settle_copies(app: &App) {
-    for c in app.store.take_copies(KeepCopy::finished) {
-        if let Some(out) = settle(&app.session, &app.store, c).await {
-            if let Err(e) = out.load(app).await {
-                elogln!("cache: keeping files: {}", e.logged());
-            }
+/// `place_copies` once the torrent is out (`out`, its pieces kept).
+async fn place_into(store: &Store, out: &mut Removed, geo: &Geo, places: Vec<KeepCopy>) {
+    for c in places {
+        let (s, d, p) = (c.src.clone(), c.dst.clone(), c.part.clone());
+        let r = tokio::task::spawn_blocking(move || {
+            let r = finish_copy(&s, &d, &p, |a, b| std::fs::hard_link(a, b));
+            let moved = moved_file(Some(&r), s.exists(), d.exists());
+            (moved, r.err().map(|e| e.to_string()))
+        })
+        .await;
+        // a task that died: counted by which side is on disk
+        let (moved, why) = r.unwrap_or_else(|e| {
+            let moved = moved_file(None, c.src.exists(), c.dst.exists());
+            (moved, Some(e.to_string()))
+        });
+        store.part_done(&c.part, false);
+        if moved {
+            land(store, out, c.i, c.rel.clone(), geo).await;
+        } else {
+            let key = format!("{}/{}", c.hx, c.i);
+            store
+                .retry
+                .lock()
+                .unwrap()
+                .record(&key, std::time::Instant::now());
+            let why = why.unwrap_or_default();
+            elogln!("cache: keeping file {} of {}: {why}", c.i, c.hx);
         }
     }
 }
 
-/// Under `ops`, before a torrent's data goes (forget, drop, eviction) or its files leave keep mode:
-/// their copies are stopped, awaited (a block at most) and settled, their parts removed.
-pub(super) async fn cancel_copies(app: &App, hx: &str, files: Option<&[usize]>) {
-    let which = |c: &KeepCopy| c.hx == hx && files.is_none_or(|f| f.contains(&c.i));
-    for c in app.store.take_copies(which) {
-        c.stop.store(true, Ordering::Relaxed);
-        if let Some(out) = settle(&app.session, &app.store, c).await {
-            // never: a stopped copy is not placed
-            out.discard();
+/// One torrent's copies, all ended (`due_copies`): decided together and placed in one take-out.
+async fn settle_torrent(
+    session: &Arc<librqbit::Session>,
+    store: &Store,
+    hx: &str,
+) -> Option<Removed> {
+    let ended = take_ended(store, hx).await;
+    let now = torrent_now(session, store, hx);
+    let places = apply_decisions(store, decide(store, ended, &now).await);
+    if places.is_empty() {
+        return None;
+    }
+    place_copies(session, store, hx, places).await
+}
+
+/// A torrent's copies taken out of `copies`, each with its task's answer: only for a torrent
+/// `due_copies` named, whose copies have all ended, so nothing here waits on a running one.
+async fn take_ended(store: &Store, hx: &str) -> Vec<(KeepCopy, Ended)> {
+    let mut ended = Vec::new();
+    for mut c in store.take_copies(|c| c.hx == hx) {
+        let e = c.end().await;
+        ended.push((c, e));
+    }
+    ended
+}
+
+/// Every torrent whose copies all ended is settled; the ones taken out to be placed come back.
+async fn settle_all(session: &Arc<librqbit::Session>, store: &Store) -> Vec<Removed> {
+    let mut out = Vec::new();
+    for hx in store.due_copies() {
+        if let Some(r) = settle_torrent(session, store, &hx).await {
+            out.push(r);
+        }
+    }
+    out
+}
+
+/// Run by `tick` under `ops`: the torrents whose keep copies all ended are settled (`settle_all`)
+/// and loaded again. A copy still running is left alone, and holds its torrent's others.
+pub(super) async fn settle_copies(app: &App) {
+    for out in settle_all(&app.session, &app.store).await {
+        if let Err(e) = out.load(app).await {
+            elogln!("cache: keeping files: {}", e.logged());
         }
     }
 }
@@ -1555,7 +2047,6 @@ mod tests {
 
     /// The two files of the keep tests: `a` ends inside piece 2, which `b` shares; 6 pieces of
     /// 16 KiB in all, every one verified (0xfc).
-    #[cfg(not(windows))]
     fn keep_files() -> Vec<(&'static str, Vec<u8>)> {
         const PIECE: usize = 16384;
         let all: Vec<u8> = (0..PIECE * 6).map(|i| (i / 1000) as u8).collect();
@@ -1821,62 +2312,692 @@ mod tests {
         );
     }
 
-    /// A keep copy stopped (`stop` set) ends at its next block with an error, not as copied, and
-    /// its part goes (`copy_part`); the source is untouched. One not stopped copies every block.
-    #[test]
-    fn a_stopped_keep_copy_ends_and_leaves_no_part() {
-        let d = std::env::temp_dir().join(format!("mote-copystop-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        let (src, part) = (d.join("a.mkv"), d.join(".a.mkv.mote-part"));
-        let body: Vec<u8> = (0..COPY_BLOCK * 2 + 7).map(|i| (i % 251) as u8).collect();
-        std::fs::write(&src, &body).unwrap();
-        let stop = AtomicBool::new(true);
-        let c = copy_part(&src, &part, false, |a, b| copy_new_until(a, b, &stop));
-        assert!(c.result.is_err() && !c.refused);
-        assert!(!part.exists(), "its part went");
-        assert_eq!(std::fs::read(&src).unwrap(), body, "source intact");
-        stop.store(false, Ordering::Relaxed);
-        let c = copy_part(&src, &part, false, |a, b| copy_new_until(a, b, &stop));
-        c.result.unwrap();
-        assert_eq!(std::fs::read(&part).unwrap(), body, "every block");
-        // a part already there that the record does not hold is refused, and stays
-        let c = copy_part(&src, &part, false, |a, b| copy_new_until(a, b, &stop));
-        assert!(c.refused);
-        assert_eq!(std::fs::read(&part).unwrap(), body);
-        let _ = std::fs::remove_dir_all(&d);
-    }
+    /// A gate a test copy waits at after its first block, until opened (or dropped: a failing
+    /// test leaves no blocking thread waiting for ever).
+    struct Gate(Arc<(Mutex<bool>, std::sync::Condvar)>);
 
-    /// Waits for every keep copy of `store` to end.
-    async fn all_finished(store: &Store) {
-        while !store.copies.lock().unwrap().iter().all(KeepCopy::finished) {
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    impl Gate {
+        fn new() -> Gate {
+            Gate(Arc::new((Mutex::new(false), std::sync::Condvar::new())))
+        }
+
+        /// A copy's `between`: it waits once, after its first block.
+        fn hold(&self) -> impl Fn(u64) + Send + 'static {
+            let g = self.0.clone();
+            move |done| {
+                if done == COPY_BLOCK as u64 {
+                    let (m, c) = &*g;
+                    let mut open = m.lock().unwrap();
+                    while !*open {
+                        open = c.wait(open).unwrap();
+                    }
+                }
+            }
+        }
+
+        fn open(&self) {
+            let (m, c) = &*self.0;
+            *m.lock().unwrap() = true;
+            c.notify_all();
         }
     }
 
-    /// The one keep copy of `store`, once ended.
-    #[cfg(not(windows))]
-    async fn finished_copy(store: &Store) -> KeepCopy {
-        all_finished(store).await;
-        store.take_copies(|_| true).pop().unwrap()
+    impl Drop for Gate {
+        fn drop(&mut self) {
+            self.open();
+        }
     }
 
-    /// `start_copy`: the part is recorded on disk before the copy (a quit or a hard kill part way
-    /// leaves it to the start sweep), the copy runs in its own task with nothing held, and the file
-    /// counts as copying (not moved again, its torrent not evicted) until it is settled. The exit
-    /// stops every copy; a file not recorded on disk starts none.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_keep_copy_is_recorded_first_and_runs_on_its_own() {
-        let d = std::env::temp_dir().join(format!("mote-copystart-{}", std::process::id()));
+    const PIECE: u64 = 16384;
+
+    /// The SHA-1s of `bytes` in pieces of `piece`, as an info dict holds them.
+    fn hashes_of(bytes: &[u8], piece: usize) -> Vec<u8> {
+        use aws_lc_rs::digest::{digest, SHA1_FOR_LEGACY_USE_ONLY};
+        bytes
+            .chunks(piece)
+            .flat_map(|c| digest(&SHA1_FOR_LEGACY_USE_ONLY, c).as_ref().to_vec())
+            .collect()
+    }
+
+    /// File `i` of `bytes` (checked as a torrent of its own), written to the cache as `d/<name>`,
+    /// to be copied to `d/keep/<name>`.
+    fn to_copy(d: &Path, i: usize, name: &str, bytes: &[u8]) -> ToCopy {
+        let src = d.join(name);
+        std::fs::write(&src, bytes).unwrap();
+        let len = bytes.len() as u64;
+        let hashes = hashes_of(bytes, PIECE as usize);
+        ToCopy {
+            i,
+            src,
+            dst: d.join("keep").join(name),
+            rel: name.into(),
+            check: PieceCheck::new(&hashes, 0, len, PIECE, len).unwrap(),
+        }
+    }
+
+    /// A torrent whose files of these lengths are all wanted kept.
+    fn keep_entry(lens: &[u64]) -> TorrentEntry {
+        let files = lens
+            .iter()
+            .map(|&length| FileEntry {
+                length,
+                ..file(Mode::Keep, false, false)
+            })
+            .collect();
+        entry(files)
+    }
+
+    /// A loaded torrent with every piece of these files, nobody reading.
+    fn full(lens: &[u64]) -> Now {
+        Now {
+            loaded: true,
+            have: lens.to_vec(),
+            read: false,
+        }
+    }
+
+    fn copy_dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join("keep")).unwrap();
         std::fs::create_dir_all(d.join("index")).unwrap();
+        d
+    }
+
+    fn body(len: usize, salt: u8) -> Vec<u8> {
+        (0..len).map(|i| (i % 251) as u8 ^ salt).collect()
+    }
+
+    /// Five blocks and a bit: a copy a gate can hold part way.
+    const LEN: usize = COPY_BLOCK * 5 + 100;
+
+    async fn until(what: impl Fn() -> bool) {
+        for _ in 0..2000 {
+            if what() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        panic!("timed out");
+    }
+
+    fn ended(store: &Store, hx: &str, i: usize) -> bool {
+        let all = store.copies.lock().unwrap();
+        all.iter()
+            .filter(|c| c.hx == hx && c.i == i)
+            .all(KeepCopy::finished)
+    }
+
+    fn all_ended(store: &Store) -> bool {
+        store.copies.lock().unwrap().iter().all(KeepCopy::finished)
+    }
+
+    fn stopped(store: &Store, hx: &str, i: usize) -> bool {
+        let all = store.copies.lock().unwrap();
+        let c = all.iter().find(|c| c.hx == hx && c.i == i).unwrap();
+        c.stop.load(Ordering::Relaxed)
+    }
+
+    fn commits(d: &[(KeepCopy, Ended, Commit)]) -> Vec<Commit> {
+        d.iter().map(|(_, _, c)| *c).collect()
+    }
+
+    fn again(d: Vec<(KeepCopy, Ended, Commit)>) -> Vec<(KeepCopy, Ended)> {
+        d.into_iter().map(|(c, e, _)| (c, e)).collect()
+    }
+
+    fn retried(store: &Store, key: &str) -> bool {
+        !store
+            .retry
+            .lock()
+            .unwrap()
+            .ready(key, std::time::Instant::now())
+    }
+
+    /// The cache file and the part as the commit compares them: the source by its length and
+    /// change time against the start and the file's length; the part only when recorded, a file
+    /// this copy left as it found it at the end, of the file's length.
+    #[test]
+    fn a_copy_is_committed_only_from_the_source_and_part_it_had() {
+        let t0 = Some(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1000));
+        let t1 = Some(std::time::UNIX_EPOCH + std::time::Duration::from_secs(2000));
+        assert!(source_matches((5, t0), Some((5, t0)), Some(5)));
+        assert!(
+            !source_matches((5, t0), Some((5, t1)), Some(5)),
+            "changed time"
+        );
+        assert!(
+            !source_matches((5, t0), Some((6, t0)), Some(5)),
+            "changed length"
+        );
+        assert!(
+            !source_matches((5, t0), Some((5, t0)), Some(6)),
+            "not the file's length"
+        );
+        assert!(!source_matches((5, t0), None, Some(5)), "gone");
+        assert!(
+            !source_matches((5, t0), Some((5, t0)), None),
+            "file gone from the index"
+        );
+        assert!(part_matches(true, Some((5, t0)), Some((5, t0)), Some(5)));
+        assert!(
+            !part_matches(false, Some((5, t0)), Some((5, t0)), Some(5)),
+            "not recorded"
+        );
+        assert!(
+            !part_matches(true, None, Some((5, t0)), Some(5)),
+            "never written whole"
+        );
+        assert!(
+            !part_matches(true, Some((5, t0)), Some((5, t1)), Some(5)),
+            "written since"
+        );
+        assert!(
+            !part_matches(true, Some((5, t0)), None, Some(5)),
+            "gone or not a file"
+        );
+        assert!(
+            !part_matches(true, Some((4, t0)), Some((4, t0)), Some(5)),
+            "short"
+        );
+        assert!(!part_matches(true, Some((5, t0)), Some((5, t0)), None));
+    }
+
+    /// The torrents due for their commits: all of a torrent's copies ended. And a torrent's
+    /// commits land together: one waiting holds the others' places, a drop holds nothing.
+    #[test]
+    fn a_torrents_copies_are_committed_together() {
+        assert_eq!(due(&[]), Vec::<String>::new());
+        assert_eq!(due(&[("a", true), ("a", true)]), ["a"]);
+        assert_eq!(due(&[("a", true), ("a", false), ("b", true)]), ["b"]);
+        assert_eq!(due(&[("a", false), ("b", true), ("a", true)]), ["b"]);
+        assert_eq!(due(&[("b", true), ("a", true), ("b", true)]), ["b", "a"]);
+        let (p, w, d, k) = (
+            Commit::Place,
+            Commit::Wait,
+            Commit::Drop { retry: true },
+            Commit::Drop { retry: false },
+        );
+        assert_eq!(batch(&[p, p]), [p, p]);
+        assert_eq!(batch(&[p, w]), [w, w]);
+        assert_eq!(batch(&[w, p, d]), [w, w, d]);
+        assert_eq!(batch(&[p, d, k]), [p, d, k]);
+        assert_eq!(batch(&[]), Vec::<Commit>::new());
+    }
+
+    /// B1: two copies never write to one place. Another torrent's file named the same (a sanitize
+    /// collision, the same keep path) or differing only in case is refused while the first runs, so
+    /// the first part is never taken for a leftover and removed; any other batch's plan counts the
+    /// place taken; the first commits its own bytes, and a part of the same length written there
+    /// after its copy ended is not its own.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn two_copies_never_write_to_one_place() {
+        let d = copy_dir("mote-copyone");
         let store = test_store(&d);
-        let src = d.join("a.mkv");
-        std::fs::write(&src, b"whole file").unwrap();
+        let (ours, theirs) = (body(LEN, 0), body(LEN, 0x5a));
+        let len = LEN as u64;
+        store
+            .index
+            .lock()
+            .unwrap()
+            .torrents
+            .insert(H.into(), keep_entry(&[len]));
+        let gate = Gate::new();
+        start_copy(&store, H, to_copy(&d, 0, "a.mkv", &ours), gate.hold()).unwrap();
         let dst = d.join("keep").join("a.mkv");
         let part = keep_part_path(&dst);
-        start_copy(&store, H, 0, src.clone(), dst.clone(), "a.mkv".into()).unwrap();
+        until(|| part.exists()).await;
+        let places = store.copy_places();
+        assert!(places.contains(&folded(&dst)));
+        assert!(places.contains(&folded(&d.join("keep").join("A.MKV"))));
+        for name in ["a.mkv", "A.mkv"] {
+            let mut other = to_copy(&d, 0, "b.mkv", &theirs);
+            other.dst = d.join("keep").join(name);
+            let e = start_copy(&store, "other", other, |_| {}).unwrap_err();
+            assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists, "{name}");
+            assert!(!store.copying("other", None));
+        }
+        assert_eq!(
+            store.index.lock().unwrap().parts,
+            std::slice::from_ref(&part)
+        );
+        gate.open();
+        until(|| all_ended(&store)).await;
+        assert_eq!(std::fs::read(&part).unwrap(), ours, "its own bytes");
+        let ended = take_ended(&store, H).await;
+        let decided = decide(&store, ended, &full(&[len])).await;
+        assert_eq!(commits(&decided), [Commit::Place]);
+        // the same length of other bytes there since: not this copy's part
+        std::fs::write(&part, &theirs).unwrap();
+        let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1000);
+        std::fs::File::options()
+            .write(true)
+            .open(&part)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        let decided = decide(&store, again(decided), &full(&[len])).await;
+        assert_eq!(commits(&decided), [Commit::Drop { retry: true }]);
+        drop(decided);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// B2 and the tick: a copy still running holds its torrent's other copies (they land in one
+    /// take-out, after it), and settling another torrent takes only its own copies and waits on
+    /// none that runs. Once all ended, they are decided together: a read or a torrent not loaded
+    /// holds every place, a file not verified drops only its own copy; the start's stamp is the
+    /// source's, so an unchanged source places.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_running_copy_holds_its_torrents_others_and_the_tick_waits_on_none() {
+        let d = copy_dir("mote-copyhold");
+        let store = test_store(&d);
+        let bytes = body(LEN, 0);
+        let len = LEN as u64;
+        {
+            let mut idx = store.index.lock().unwrap();
+            idx.torrents.insert(H.into(), keep_entry(&[len, len]));
+            idx.torrents.insert("other".into(), keep_entry(&[len]));
+        }
+        let gate = Gate::new();
+        start_copy(&store, H, to_copy(&d, 0, "a", &bytes), gate.hold()).unwrap();
+        start_copy(&store, H, to_copy(&d, 1, "b", &bytes), |_| {}).unwrap();
+        start_copy(&store, "other", to_copy(&d, 0, "c", &bytes), |_| {}).unwrap();
+        until(|| ended(&store, H, 1) && ended(&store, "other", 0)).await;
+        assert!(!ended(&store, H, 0));
+        assert_eq!(store.due_copies(), ["other"]);
+        let wait = std::time::Duration::from_secs(5);
+        let theirs = tokio::time::timeout(wait, take_ended(&store, "other"))
+            .await
+            .expect("waited on a running copy");
+        assert_eq!(theirs.len(), 1);
+        assert!(store.copying(H, Some(0)) && store.copying(H, Some(1)));
+        assert!(!store.copying("other", None));
+        gate.open();
+        until(|| ended(&store, H, 0)).await;
+        assert_eq!(store.due_copies(), [H]);
+        let ours = take_ended(&store, H).await;
+        let decided = decide(&store, ours, &full(&[len, len])).await;
+        assert_eq!(commits(&decided), [Commit::Place, Commit::Place]);
+        let read = Now {
+            read: true,
+            ..full(&[len, len])
+        };
+        let decided = decide(&store, again(decided), &read).await;
+        assert_eq!(commits(&decided), [Commit::Wait, Commit::Wait]);
+        let unloaded = Now {
+            loaded: false,
+            ..full(&[len, len])
+        };
+        let decided = decide(&store, again(decided), &unloaded).await;
+        assert_eq!(commits(&decided), [Commit::Wait, Commit::Wait]);
+        let decided = decide(&store, again(decided), &full(&[len, len - 1])).await;
+        assert_eq!(
+            commits(&decided),
+            [Commit::Place, Commit::Drop { retry: true }],
+            "b lacks a piece"
+        );
+        // the source touched since the start (its change time only)
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        std::fs::File::options()
+            .write(true)
+            .open(d.join("a"))
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+        let decided = decide(&store, again(decided), &full(&[len, len])).await;
+        assert_eq!(
+            commits(&decided),
+            [Commit::Drop { retry: true }, Commit::Place]
+        );
+        drop((decided, theirs));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// S1: a forget, a drop or a mode change only tells a copy to stop (`cancel_copies`, its
+    /// torrent and files only) and waits for nothing. The copy ends at its next block and takes its
+    /// own part away; until then it stays, pinning its torrent and recording its part, and is not
+    /// due. Its settle drops it, not to be tried again, and touches nothing else.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stopped_copy_ends_by_itself_and_its_settle_touches_only_its_part() {
+        let d = copy_dir("mote-copycancel");
+        let store = test_store(&d);
+        let bytes = body(LEN, 0);
+        let len = LEN as u64;
+        store
+            .index
+            .lock()
+            .unwrap()
+            .torrents
+            .insert(H.into(), keep_entry(&[len, len]));
+        let gate = Gate::new();
+        start_copy(&store, H, to_copy(&d, 0, "a", &bytes), gate.hold()).unwrap();
+        start_copy(&store, H, to_copy(&d, 1, "b", &bytes), |_| {}).unwrap();
+        let part = keep_part_path(&d.join("keep").join("a"));
+        until(|| part.exists() && ended(&store, H, 1)).await;
+        store.cancel_copies(H, Some(&[1]));
+        assert!(!stopped(&store, H, 0) && stopped(&store, H, 1));
+        store.cancel_copies("other", None);
+        assert!(!stopped(&store, H, 0));
+        store.cancel_copies(H, Some(&[0]));
+        assert!(stopped(&store, H, 0));
+        // forgotten meanwhile: the copy still runs, pinned and recorded, not due
+        store.index.lock().unwrap().torrents.remove(H);
+        assert!(store.copying(H, Some(0)));
+        assert!(store.due_copies().is_empty());
+        assert!(store.index.lock().unwrap().parts.contains(&part));
+        gate.open();
+        until(|| ended(&store, H, 0)).await;
+        assert!(!part.exists(), "the copy took its part away");
+        let decided = decide(&store, take_ended(&store, H).await, &full(&[len, len])).await;
+        assert_eq!(
+            commits(&decided),
+            [Commit::Drop { retry: false }, Commit::Drop { retry: false }]
+        );
+        assert!(apply_decisions(&store, decided).is_empty());
+        assert!(store.index.lock().unwrap().parts.is_empty(), "record ended");
+        assert!(!store.copying(H, None), "pin ended");
+        assert!(!retried(&store, &format!("{H}/0")) && !retried(&store, &format!("{H}/1")));
+        assert_eq!(
+            std::fs::read(d.join("a")).unwrap(),
+            bytes,
+            "cache copy intact"
+        );
+        assert!(!d.join("keep").join("a").exists() && !d.join("keep").join("b").exists());
+        assert!(!keep_part_path(&d.join("keep").join("b")).exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A dropped copy takes its part away (a place taken meanwhile: tried again later, the file
+    /// there untouched), but never a file at the part's name that the copy refused: someone else's.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_dropped_copy_takes_its_part_away_and_never_a_strangers() {
+        let d = copy_dir("mote-copydrop");
+        let store = test_store(&d);
+        let bytes = body(LEN, 0);
+        let len = LEN as u64;
+        store
+            .index
+            .lock()
+            .unwrap()
+            .torrents
+            .insert(H.into(), keep_entry(&[len]));
+        let dst = d.join("keep").join("a");
+        let part = keep_part_path(&dst);
+        start_copy(&store, H, to_copy(&d, 0, "a", &bytes), |_| {}).unwrap();
+        until(|| all_ended(&store)).await;
+        std::fs::write(&dst, b"the user's").unwrap();
+        let decided = decide(&store, take_ended(&store, H).await, &full(&[len])).await;
+        assert_eq!(commits(&decided), [Commit::Drop { retry: true }]);
+        assert!(apply_decisions(&store, decided).is_empty());
+        assert!(!part.exists() && store.index.lock().unwrap().parts.is_empty());
+        assert_eq!(std::fs::read(&dst).unwrap(), b"the user's");
+        assert!(retried(&store, &format!("{H}/0")));
+        // a stranger's file at the part's name: refused, left where it is, not recorded
+        std::fs::remove_file(&dst).unwrap();
+        std::fs::write(&part, b"someone's").unwrap();
+        start_copy(&store, H, to_copy(&d, 0, "a", &bytes), |_| {}).unwrap();
+        until(|| all_ended(&store)).await;
+        let decided = decide(&store, take_ended(&store, H).await, &full(&[len])).await;
+        assert_eq!(commits(&decided), [Commit::Drop { retry: true }]);
+        assert!(decided[0].1.refused);
+        assert!(apply_decisions(&store, decided).is_empty());
+        assert_eq!(std::fs::read(&part).unwrap(), b"someone's");
+        assert!(store.index.lock().unwrap().parts.is_empty());
+        assert_eq!(std::fs::read(d.join("a")).unwrap(), bytes);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// B2: a torrent's whole copies placed in one take-out: each linked in, its cache copy gone,
+    /// kept, and the pieces of both cleared once from what the take-out kept, the boundary piece
+    /// they share included (`keep_files`: a ends inside piece 2, b starts there).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn placed_copies_land_together_in_one_take_out() {
+        let d = copy_dir("mote-copyplace");
+        let store = test_store(&d);
+        let files = keep_files();
+        let lens: Vec<u64> = files.iter().map(|f| f.1.len() as u64).collect();
+        store
+            .index
+            .lock()
+            .unwrap()
+            .torrents
+            .insert(H.into(), keep_entry(&lens));
+        for (i, (name, bytes)) in files.iter().enumerate() {
+            start_copy(&store, H, to_copy(&d, i, name, bytes), |_| {}).unwrap();
+        }
+        until(|| all_ended(&store)).await;
+        let decided = decide(&store, take_ended(&store, H).await, &full(&lens)).await;
+        let places = apply_decisions(&store, decided);
+        assert_eq!(places.len(), 2);
+        let geo = Geo {
+            piece: PIECE,
+            total: lens.iter().sum(),
+            offsets: vec![(0, lens[0]), (lens[0], lens[1])],
+        };
+        let mut out = Removed {
+            hx: H.into(),
+            resume: Some(vec![0xfc]),
+        };
+        place_into(&store, &mut out, &geo, places).await;
+        for (i, (name, bytes)) in files.iter().enumerate() {
+            assert_eq!(&std::fs::read(d.join("keep").join(name)).unwrap(), bytes);
+            assert!(!d.join(name).exists(), "cache copy gone");
+            assert_eq!(
+                store.entry(H).unwrap().files[i].kept,
+                Some(PathBuf::from(name))
+            );
+        }
+        assert!(store.index.lock().unwrap().parts.is_empty());
+        assert_eq!(
+            out.resume.as_deref(),
+            Some(&[0x00][..]),
+            "every piece cleared"
+        );
+        out.discard();
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// S2: the cache's copy goes only once the placed one is durable; a sync or a removal that
+    /// fails takes the placed copy away again and leaves the cache's.
+    #[test]
+    fn the_cache_copy_goes_only_once_the_placed_one_is_durable() {
+        let d = copy_dir("mote-copysync");
+        let (src, dst) = (d.join("a"), d.join("keep").join("a"));
+        let part = keep_part_path(&dst);
+        let log = std::cell::RefCell::new(Vec::new());
+        let link = |a: &Path, b: &Path| {
+            log.borrow_mut().push("link");
+            std::fs::hard_link(a, b)
+        };
+        let fresh = || {
+            std::fs::write(&src, b"data").unwrap();
+            std::fs::write(&part, b"data").unwrap();
+        };
+        fresh();
+        finish_copy_by(
+            &src,
+            &dst,
+            &part,
+            link,
+            |p| {
+                log.borrow_mut().push("sync");
+                assert_eq!(p, dst);
+                sync_placed(p)
+            },
+            |p| {
+                log.borrow_mut().push("remove");
+                std::fs::remove_file(p)
+            },
+        )
+        .unwrap();
+        assert_eq!(*log.borrow(), ["link", "sync", "remove"]);
+        assert_eq!(std::fs::read(&dst).unwrap(), b"data");
+        assert!(!src.exists() && !part.exists());
+        std::fs::remove_file(&dst).unwrap();
+        fresh();
+        let e = finish_copy_by(
+            &src,
+            &dst,
+            &part,
+            |a, b| std::fs::hard_link(a, b),
+            |_| Err(std::io::Error::other("disk")),
+            |_| panic!("removed before durable"),
+        );
+        assert!(e.is_err() && src.exists() && !dst.exists());
+        fresh();
+        let e = finish_copy_by(
+            &src,
+            &dst,
+            &part,
+            |a, b| std::fs::hard_link(a, b),
+            |_| Ok(()),
+            |_| Err(std::io::Error::other("held")),
+        );
+        assert!(e.is_err() && src.exists() && !dst.exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// S4: the whole pieces inside a file, and the copy comparing each with the torrent's own
+    /// SHA-1 as it passes: a changed byte in one fails it, one in a piece shared with a neighbour
+    /// is left to the bitfield, a file shorter than said fails, in any size of reads.
+    #[test]
+    fn a_copy_checks_every_whole_piece_inside_its_file() {
+        let p = PIECE;
+        for ((off, len, total), want) in [
+            ((0, 2 * p + p / 2, 6 * p), (0, 2, 0)),
+            ((2 * p + p / 2, 3 * p + p / 2, 6 * p), (3, 3, p / 2)),
+            ((0, 100, 100), (0, 1, 0)),
+            ((100, 50, 1000), (1, 0, p - 100)),
+            ((p, p, 2 * p), (1, 1, 0)),
+            ((p, p, 3 * p), (1, 1, 0)),
+            ((p, p - 1, 3 * p), (1, 0, 0)),
+            ((0, 0, 0), (0, 0, 0)),
+        ] {
+            assert_eq!(
+                inner_pieces(off, len, p, total),
+                Some(want),
+                "{off} {len} {total}"
+            );
+        }
+        assert_eq!(inner_pieces(0, 10, 0, 10), None);
+        let all: Vec<u8> = keep_files().into_iter().flat_map(|f| f.1).collect();
+        let total = all.len() as u64;
+        let hashes = hashes_of(&all, p as usize);
+        let (off, len) = (2 * p + p / 2, 3 * p + p / 2);
+        let b = &all[off as usize..];
+        let run = |bytes: &[u8], step: usize| {
+            let mut c = PieceCheck::new(&hashes, off, len, p, total).unwrap();
+            bytes.chunks(step).all(|ch| c.feed(ch)) && c.whole()
+        };
+        for step in [1000, 4096, 16384, 70000] {
+            assert!(run(b, step), "{step}");
+        }
+        let mut inner = b.to_vec();
+        inner[(p / 2 + p + 5) as usize] ^= 1;
+        assert!(!run(&inner, 4096), "a piece inside changed");
+        let mut shared = b.to_vec();
+        shared[100] ^= 1;
+        assert!(run(&shared, 4096), "the shared piece is the bitfield's");
+        assert!(!run(&b[..b.len() - 1], 4096), "short");
+        assert!(PieceCheck::new(&hashes[..100], off, len, p, total).is_none());
+    }
+
+    /// A copy syncs its part once, whole, and fails without a sync on a piece that is not the
+    /// torrent's, a source shorter than the torrent says, or a stop (seen at the next block).
+    #[test]
+    fn a_copy_fails_on_bytes_not_the_torrents_and_syncs_only_when_whole() {
+        let d = copy_dir("mote-copycheck");
+        let bytes = body(LEN, 0);
+        let len = LEN as u64;
+        let hashes = hashes_of(&bytes, PIECE as usize);
+        let check = || PieceCheck::new(&hashes, 0, len, PIECE, len).unwrap();
+        let (src, part) = (d.join("a"), d.join(".a.mote-part"));
+        std::fs::write(&src, &bytes).unwrap();
+        let no = AtomicBool::new(false);
+        let synced = std::cell::Cell::new(0);
+        copy_checked(
+            &src,
+            &part,
+            &no,
+            check(),
+            |_| {},
+            |f| {
+                synced.set(synced.get() + 1);
+                assert_eq!(f.metadata().unwrap().len(), len);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(synced.get(), 1);
+        assert_eq!(std::fs::read(&part).unwrap(), bytes);
+        std::fs::remove_file(&part).unwrap();
+        let fails = |b: &[u8]| {
+            std::fs::write(&src, b).unwrap();
+            let c = copy_part(&src, &part, false, |a, p| {
+                copy_checked(a, p, &no, check(), |_| {}, |_| panic!("synced"))
+            });
+            c.result.is_err() && !c.refused && !part.exists()
+        };
+        let mut changed = bytes.clone();
+        changed[10] ^= 1;
+        assert!(fails(&changed), "changed");
+        assert!(fails(&bytes[..10000]), "short");
+        std::fs::write(&src, &bytes).unwrap();
+        let stop = AtomicBool::new(false);
+        let blocks = std::cell::Cell::new(0);
+        let e = copy_checked(
+            &src,
+            &part,
+            &stop,
+            check(),
+            |_| {
+                blocks.set(blocks.get() + 1);
+                stop.store(true, Ordering::Relaxed);
+            },
+            |_| panic!("synced"),
+        );
+        assert!(e.is_err());
+        assert_eq!(blocks.get(), 1, "stopped at the next block");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// At most `COPIES_AT_ONCE` copies run; the next waits its turn without making its part.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn at_most_two_copies_run_at_once() {
+        let d = copy_dir("mote-copyslots");
+        let store = test_store(&d);
+        let bytes = body(LEN, 0);
+        let gate = Gate::new();
+        for (i, n) in ["a", "b", "c"].into_iter().enumerate() {
+            start_copy(&store, H, to_copy(&d, i, n, &bytes), gate.hold()).unwrap();
+        }
+        let parts = || {
+            ["a", "b", "c"]
+                .iter()
+                .filter(|n| keep_part_path(&d.join("keep").join(n)).exists())
+                .count()
+        };
+        until(|| parts() == 2).await;
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert_eq!(parts(), 2);
+        gate.open();
+        until(|| all_ended(&store)).await;
+        assert_eq!(parts(), 3);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// `start_copy`: the part is recorded on disk before the copy (a quit or a hard kill part way
+    /// leaves it to the start sweep), and the file counts as copying (not moved again, its torrent
+    /// not evicted) until it is settled. The exit stops every copy; a source not there starts none.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_keep_copy_is_recorded_first_and_runs_on_its_own() {
+        let d = copy_dir("mote-copystart");
+        let store = test_store(&d);
+        let gate = Gate::new();
+        let bytes = body(LEN, 0);
+        start_copy(&store, H, to_copy(&d, 0, "a.mkv", &bytes), gate.hold()).unwrap();
+        let dst = d.join("keep").join("a.mkv");
+        let part = keep_part_path(&dst);
         let (on_disk, _) = load_index(&d.join("index").join("index.json"), now());
         assert_eq!(
             on_disk.parts,
@@ -1885,72 +3006,70 @@ mod tests {
         );
         assert!(store.copying(H, Some(0)) && store.copying(H, None));
         assert!(!store.copying(H, Some(1)) && !store.copying("other", None));
-        all_finished(&store).await;
-        assert_eq!(std::fs::read(&part).unwrap(), b"whole file");
-        assert!(
-            src.exists() && !dst.exists(),
-            "nothing moved before the commit"
-        );
         store.stop_copies();
-        assert!(store.copies.lock().unwrap()[0].stop.load(Ordering::Relaxed));
-        let taken = store.take_copies(|c| c.i == 0);
-        assert_eq!(taken.len(), 1);
-        assert!(!store.copying(H, None), "taken");
-        // a source that is not there: no part recorded, no copy
-        let e = start_copy(
-            &store,
-            H,
-            1,
-            d.join("gone"),
-            d.join("keep").join("b"),
-            "b".into(),
-        );
-        assert!(e.is_err());
+        assert!(stopped(&store, H, 0));
+        gate.open();
+        until(|| all_ended(&store)).await;
+        assert!(!part.exists() && !dst.exists() && d.join("a.mkv").exists());
+        let mut gone = to_copy(&d, 1, "b", &bytes);
+        gone.src = d.join("gone");
+        assert!(start_copy(&store, H, gone, |_| {}).is_err());
         assert!(!store.copying(H, Some(1)));
         assert_eq!(store.index.lock().unwrap().parts, [part]);
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    /// The keep copy against a real librqbit session (Linux in CI only): the copy runs with the
-    /// torrent loaded while its file is read through librqbit (served whole, every piece still
-    /// verified), a read delays the commit, a torrent not loaded waits; then the commit puts it in
-    /// place and the load resumes from the pieces left (no full check). Then each way a copy is
-    /// dropped: the file left keep mode, its place taken, its source changed, stopped, and a copy
-    /// that failed; each leaves the cache copy and anything at the place untouched, no part and no
-    /// record.
+    /// The keep copy against a real librqbit session (Linux in CI only). B2: both files of a
+    /// torrent (`keep_files`, sharing piece 2) on another volume: the batch takes the torrent out
+    /// once and loads it again, both copy beside a read through librqbit (served whole), a second
+    /// batch moves nothing meanwhile, a read and an unloaded torrent delay the commit, and then both
+    /// land in one take-out (the boundary piece cleared once, after both), neither dropped or tried
+    /// again: nothing to fetch again.
     #[cfg(not(windows))]
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_keep_copy_runs_beside_a_read_and_commits_only_when_nothing_changed() {
+    async fn both_copies_of_a_torrent_land_and_nothing_is_fetched_again() {
         use tokio::io::AsyncReadExt;
-        let d = std::env::temp_dir().join(format!("mote-keepcopy-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        let out = d.join("data");
-        std::fs::create_dir_all(&out).unwrap();
-        std::fs::create_dir_all(d.join("keep")).unwrap();
-        std::fs::create_dir_all(d.join("index")).unwrap();
+        let d = copy_dir("mote-keepcopy");
+        let made = d.join("data");
+        std::fs::create_dir_all(&made).unwrap();
         let files = keep_files();
-        let info = test_torrent(&out, &files);
+        let info = test_torrent(&made, &files);
+        // the cache's own place for it, where the batch looks
+        let out = d.join(hex(parse_info(&info).unwrap().hash));
+        std::fs::rename(&made, &out).unwrap();
         let session = test_session(&d, None).await;
         let store = test_store(&d);
         let h = test_add(&session, &out, &info).await;
         h.wait_until_initialized().await.unwrap();
         let id = h.info_hash();
         let hx = hex(id);
-        let mut e = entry(vec![
-            file(Mode::Keep, false, false),
-            file(Mode::Stream, false, false),
-        ]);
-        e.files[0].length = files[0].1.len() as u64;
-        e.files[1].length = files[1].1.len() as u64;
-        store.index.lock().unwrap().torrents.insert(hx.clone(), e);
-        let (src, dst) = (out.join("a"), d.join("keep").join("a"));
-        let part = keep_part_path(&dst);
-        let start = |store: &Store| {
-            start_copy(store, &hx, 0, src.clone(), dst.clone(), "a".into()).unwrap();
+        std::fs::create_dir_all(store.info_path(&hx).parent().unwrap()).unwrap();
+        std::fs::write(store.info_path(&hx), &info).unwrap();
+        let lens: Vec<u64> = files.iter().map(|f| f.1.len() as u64).collect();
+        store
+            .index
+            .lock()
+            .unwrap()
+            .torrents
+            .insert(hx.clone(), keep_entry(&lens));
+        drop(h);
+        let reload = || async {
+            let h = test_add(&session, &out, &info).await;
+            h.wait_until_initialized().await.map(|()| h.info_hash())
         };
-
-        // a play during the copy reads the cache copy, whole and verified
-        start(&store);
+        let other_volume: First = |_, dst| {
+            std::fs::create_dir_all(dst.parent().unwrap())?;
+            Ok(false)
+        };
+        let (taken, to_copy) = keep_batch(&session, &store, &hx, &[0, 1], other_volume)
+            .await
+            .unwrap()
+            .expect("taken out");
+        assert_eq!(to_copy.len(), 2);
+        taken.load_by(&d, reload()).await.unwrap();
+        assert_eq!(resume_data(&session, id), Some(vec![0xfc]));
+        start_copies(&store, &hx, to_copy);
+        let h = session.get(TorrentIdOrHash::Hash(id)).unwrap();
         let mut read = Vec::new();
         h.clone()
             .stream(0)
@@ -1960,146 +3079,43 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(read, files[0].1, "served from the cache copy");
-        let c = finished_copy(&store).await;
-        assert_eq!(std::fs::read(&part).unwrap(), files[0].1);
-        assert_eq!(
-            resume_data(&session, id),
-            Some(vec![0xfc]),
-            "every piece verified"
-        );
-        // a reader: the commit waits, the copy stays
+        drop(h);
+        until(|| all_ended(&store)).await;
+        // a second batch meanwhile moves nothing
+        assert!(keep_batch(&session, &store, &hx, &[0, 1], other_volume)
+            .await
+            .unwrap()
+            .is_none());
         let act = store.activity(id, 0);
         act.readers.fetch_add(1, Ordering::SeqCst);
-        assert!(settle(&session, &store, c).await.is_none());
-        assert!(store.copying(&hx, Some(0)), "waits");
-        assert!(src.exists() && part.exists() && !dst.exists());
+        assert!(settle_all(&session, &store).await.is_empty());
+        assert!(store.copying(&hx, Some(0)) && store.copying(&hx, Some(1)));
         act.readers.fetch_sub(1, Ordering::SeqCst);
-        // not loaded: waits too
-        drop(h);
         let parked = take_out(&session, &store, id, Resume::Keep).await;
-        let c = store.take_copies(|_| true).pop().unwrap();
-        assert!(settle(&session, &store, c).await.is_none());
-        assert!(store.copying(&hx, Some(0)));
-        let load = async {
-            let h = test_add(&session, &out, &info).await;
-            h.wait_until_initialized().await.map(|()| h.info_hash())
-        };
-        parked.load_by(&d, load).await.unwrap();
-        // the second keep of this torrent's file meanwhile would find it copying
-        let c = store.take_copies(|_| true).pop().unwrap();
-        let mut taken = settle(&session, &store, c).await.expect("placed");
-        assert_eq!(std::fs::read(&dst).unwrap(), files[0].1);
-        assert!(!src.exists() && !part.exists());
-        assert!(
-            store.index.lock().unwrap().parts.is_empty(),
-            "record settled"
-        );
-        assert_eq!(
-            store.entry(&hx).unwrap().files[0].kept,
-            Some(PathBuf::from("a"))
-        );
+        assert!(settle_all(&session, &store).await.is_empty(), "not loaded");
+        parked.load_by(&d, reload()).await.unwrap();
+        let mut placed = settle_all(&session, &store).await;
+        assert_eq!(placed.len(), 1);
+        let taken = placed.pop().unwrap();
+        for (i, (name, bytes)) in files.iter().enumerate() {
+            assert_eq!(
+                &std::fs::read(store.dirs.keep.join("t").join(name)).unwrap(),
+                bytes
+            );
+            assert!(
+                store.entry(&hx).unwrap().files[i].kept.is_some(),
+                "{name} kept"
+            );
+            assert!(!retried(&store, &format!("{hx}/{i}")), "{name} not dropped");
+        }
+        assert!(store.copies.lock().unwrap().is_empty());
+        assert!(store.index.lock().unwrap().parts.is_empty());
         assert_eq!(
             taken.resume.as_deref(),
-            Some(&[0x1c][..]),
-            "a's pieces cleared"
+            Some(&[0x00][..]),
+            "cleared once, both"
         );
-        // b's piece 4 cleared too: still missing after the load, so nothing was hashed in full
-        taken.resume.as_mut().unwrap()[0] &= !(0x80 >> 4);
-        let load = async {
-            let h = test_add(&session, &out, &info).await;
-            h.wait_until_initialized().await.map(|()| h.info_hash())
-        };
-        taken.load_by(&d, load).await.unwrap();
-        assert_eq!(
-            resume_data(&session, id),
-            Some(vec![0x14]),
-            "resumed, not hashed"
-        );
-
-        // the ways a copy is dropped, each from a fresh copy of b's twin: a is back in the cache
-        std::fs::rename(&dst, &src).unwrap();
-        let forget_kept = |store: &Store, mode: Mode| {
-            let mut idx = store.index.lock().unwrap();
-            let f = &mut idx.torrents.get_mut(&hx).unwrap().files[0];
-            f.kept = None;
-            f.mode = mode;
-        };
-        forget_kept(&store, Mode::Keep);
-        // pieces are checked against a loaded torrent with all of a's: load it checked in full
-        take_out(&session, &store, id, Resume::Discard)
-            .await
-            .discard();
-        remove_resume_files(&d, &hx);
-        let h = test_add(&session, &out, &info).await;
-        h.wait_until_initialized().await.unwrap();
-        drop(h);
-        assert_eq!(resume_data(&session, id), Some(vec![0xfc]));
-        let dropped = |store: &Store| {
-            assert!(!part.exists(), "no part");
-            assert!(store.index.lock().unwrap().parts.is_empty(), "no record");
-            assert!(!store.copying(&hx, None));
-            assert_eq!(
-                std::fs::read(&src).unwrap(),
-                files[0].1,
-                "cache copy intact"
-            );
-        };
-        let retried = |store: &Store| {
-            !store
-                .retry
-                .lock()
-                .unwrap()
-                .ready(&format!("{hx}/0"), std::time::Instant::now())
-        };
-        // left keep mode: dropped, not tried again
-        start(&store);
-        let c = finished_copy(&store).await;
-        forget_kept(&store, Mode::Stream);
-        assert!(settle(&session, &store, c).await.is_none());
-        dropped(&store);
-        assert!(!retried(&store));
-        forget_kept(&store, Mode::Keep);
-        // its place taken meanwhile: never replaced, tried again later
-        start(&store);
-        let c = finished_copy(&store).await;
-        std::fs::write(&dst, b"the user's").unwrap();
-        assert!(settle(&session, &store, c).await.is_none());
-        dropped(&store);
-        assert_eq!(std::fs::read(&dst).unwrap(), b"the user's");
-        assert!(retried(&store));
-        std::fs::remove_file(&dst).unwrap();
-        store.retry.lock().unwrap().forget_one(&format!("{hx}/0"));
-        // its source changed (length) meanwhile
-        start(&store);
-        let c = finished_copy(&store).await;
-        let f = std::fs::OpenOptions::new().append(true).open(&src).unwrap();
-        f.set_len(files[0].1.len() as u64 + 1).unwrap();
-        assert!(settle(&session, &store, c).await.is_none());
-        f.set_len(files[0].1.len() as u64).unwrap();
-        drop(f);
-        dropped(&store);
-        assert!(!dst.exists() && retried(&store));
-        store.retry.lock().unwrap().forget_one(&format!("{hx}/0"));
-        // stopped (a forget, a drop, the exit): dropped, not tried again
-        start(&store);
-        store.stop_copies();
-        let c = finished_copy(&store).await;
-        assert!(settle(&session, &store, c).await.is_none());
-        dropped(&store);
-        assert!(!dst.exists() && !retried(&store));
-        // a copy that failed (a recorded leftover that cannot be removed, a folder here): no
-        // commit, the cache copy intact, tried again later; what is still there stays recorded
-        std::fs::create_dir_all(&part).unwrap();
-        store.index.lock().unwrap().parts.push(part.clone());
-        start(&store);
-        let c = finished_copy(&store).await;
-        assert!(settle(&session, &store, c).await.is_none());
-        assert!(part.is_dir() && !dst.exists() && retried(&store));
-        assert_eq!(
-            store.index.lock().unwrap().parts,
-            std::slice::from_ref(&part)
-        );
-        assert_eq!(std::fs::read(&src).unwrap(), files[0].1);
+        taken.discard();
         session.stop().await;
         let _ = std::fs::remove_dir_all(&d);
     }
