@@ -549,6 +549,9 @@ ul.kept li { padding: 2px 0; overflow-wrap: anywhere; }
 .askcard .askc { display: flex; align-items: center; gap: var(--s4); margin: var(--s3) 0 var(--s4); color: var(--dim); font-size: var(--t-small); line-height: 1.4; }
 .askcode { font: var(--w-light) 36px/1 var(--font-display); color: var(--text); letter-spacing: .06em; font-variant-numeric: tabular-nums; }
 .askcard .notice { margin: 0 0 var(--s4); }
+.askcard .askstream { display: flex; align-items: flex-start; gap: var(--s2); margin: 0 0 var(--s4); line-height: 1.4; }
+.askcard .askstream small { display: block; color: var(--dim); font-size: var(--t-small); }
+.ract .pstream { margin-right: var(--s3); font-size: var(--t-small); color: var(--dim); white-space: nowrap; }
 .askacts { display: flex; align-items: center; gap: var(--s2); }
 .askacts .link { margin-left: auto; font-size: var(--t-small); }
 .askacts + .small { margin-top: var(--s3); }

@@ -49,7 +49,6 @@ pub(super) async fn test_session(d: &Path, init: Option<usize>) -> Arc<librqbit:
 
 /// Writes the files into `out` and makes their info dict (16 KiB pieces; several are torrent
 /// `t`, whose files librqbit keeps straight in the output folder, as the bridge's own).
-#[cfg(not(windows))]
 pub(super) fn test_torrent(out: &Path, files: &[(&str, Vec<u8>)]) -> Vec<u8> {
     use aws_lc_rs::digest::{digest, SHA1_FOR_LEGACY_USE_ONLY};
     const PIECE: usize = 16384;

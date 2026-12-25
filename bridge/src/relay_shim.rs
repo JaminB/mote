@@ -1681,6 +1681,60 @@ mod tests {
             a.load(Ordering::Relaxed)
         }
 
+        /// (h) Lending reads what librqbit wrote: a torrent fetched from a real seed into the cache
+        /// folder, then every piece read back by `relay_host` from librqbit's own bitfield and files,
+        /// equal to the torrent's, and `have` saying all of them.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn relay_proof_h_a_lent_piece_is_what_librqbit_wrote() {
+            use crate::relay_host::{layout, read_have, read_piece, Held};
+            let d = dir("h");
+            let (sd, gd) = (d.join("seed"), d.join("get"));
+            std::fs::create_dir_all(&sd).unwrap();
+            std::fs::create_dir_all(&gd).unwrap();
+            let t = torrent(&[("a.bin", 50_000), ("b.bin", 16_384), ("c.bin", 7_777)]);
+            let (seed, at) = seeder(&sd, &t, None).await;
+            let get = getter(&gd, false).await;
+            let h = add(&get, &gd, &t, vec![at], false, None).await;
+            let took = until("whole", Duration::from_secs(30), || {
+                count(&get, &h) == t.g.pieces() as usize
+            })
+            .await;
+            let id = librqbit::dht::Id20::new(t.hash);
+            let bits = Api::new(get.clone(), None)
+                .api_dump_haves(TorrentIdOrHash::Hash(id))
+                .unwrap()
+                .0
+                .as_raw_slice()
+                .to_vec();
+            std::fs::write(d.join("t.info"), &t.info).unwrap();
+            let held = Held {
+                info: d.join("t.info"),
+                cache: gd.clone(),
+                bitv: d.join("none.bitv"),
+                cached: true,
+                kept: vec![None; 3],
+                loaded: Some(Some(bits)),
+            };
+            let l = layout(&t.info, id).unwrap();
+            let t0 = Clock::now();
+            for i in 0..t.g.pieces() {
+                let p = read_piece(&held, &l, i).unwrap_or_else(|| panic!("piece {i}"));
+                let at = i as usize * 16384;
+                assert_eq!(p, t.data[at..(at + 16384).min(t.data.len())], "piece {i}");
+            }
+            let read = t0.elapsed();
+            let have =
+                crate::relay::have_ok(&read_have(&held, &l, &[1; 8]).unwrap(), &t.g).unwrap();
+            assert!((0..t.g.pieces()).all(|i| bit(&have.bits, i)));
+            eprintln!(
+                "relay_proof h: {} pieces fetched by librqbit in {took:?}, all lent back equal in {read:?}",
+                t.g.pieces()
+            );
+            get.stop().await;
+            seed.stop().await;
+            let _ = std::fs::remove_dir_all(&d);
+        }
+
         /// (a) A torrent added with the shim as its only peer comes whole from the fake source,
         /// every piece checked by librqbit, and the files on disk are the torrent's.
         #[tokio::test(flavor = "multi_thread")]
@@ -2004,7 +2058,8 @@ mod tests {
                 by.0,
                 by.1,
             );
-            assert!(first_at < Duration::from_secs(2), "{first_at:?}");
+            // within librqbit's 5 s requester sleep (what this guards); the rest is structural
+            assert!(first_at < Duration::from_secs(5), "{first_at:?}");
             assert!(
                 fetched.contains(&0),
                 "the head piece from the shim: {fetched:?}"

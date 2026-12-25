@@ -2049,6 +2049,56 @@ pub async fn reconcile(app: &App) -> Recheck {
     checked
 }
 
+/// What lending reads of a torrent (`relay_host.rs`), from memory only: its index entry and, when
+/// librqbit holds it, librqbit's own bitfield. No `ops`, no file read: nothing is loaded, started,
+/// selected or touched.
+pub struct Lending(pub Arc<App>);
+
+/// What lending needs of torrent `id` from the index, with what `loaded` says of it in the session
+/// (`session_bits`). `None`: not in the index.
+pub fn held_in(
+    store: &Store,
+    id: Id20,
+    loaded: impl FnOnce(Id20) -> Option<Option<Vec<u8>>>,
+) -> Option<crate::relay_host::Held> {
+    let hx = hex(id);
+    let e = store.entry(&hx)?;
+    let keep = &store.dirs.keep;
+    Some(crate::relay_host::Held {
+        info: store.info_path(&hx),
+        cache: store.torrent_dir(&hx),
+        bitv: resume_path(&store.dirs.cache, &hx),
+        cached: e.cached,
+        kept: e
+            .files
+            .iter()
+            .map(|f| join_inside(keep, f.kept.as_ref()?))
+            .collect(),
+        loaded: loaded(id),
+    })
+}
+
+/// Loaded in librqbit's session: its verified pieces (`None` while it checks). Not loaded: `None`.
+pub fn session_bits(session: &Arc<librqbit::Session>, id: Id20) -> Option<Option<Vec<u8>>> {
+    session
+        .get(TorrentIdOrHash::Hash(id))
+        .map(|_| resume_data(session, id))
+}
+
+impl crate::relay_host::Holder for Lending {
+    fn held(&self, id: Id20) -> Option<crate::relay_host::Held> {
+        held_in(&self.0.store, id, |id| session_bits(&self.0.session, id))
+    }
+
+    fn hashes(&self) -> Vec<Id20> {
+        let idx = self.0.store.index.lock().unwrap();
+        idx.torrents
+            .keys()
+            .filter_map(|h| Id20::from_str(h).ok())
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3719,6 +3769,120 @@ mod tests {
             None,
             "no such torrent"
         );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A torrent of three 16 KiB pieces in `store`'s cache, its info dict stored, its pieces in
+    /// the `.bitv` as `bitv` says, and in the index with `cached`. -> its hash, info dict
+    fn lent_torrent(store: &Store, d: &Path, bitv: u8, cached: bool) -> (Id20, Vec<u8>) {
+        let a: Vec<u8> = (0..40_000).map(|i| (i % 253) as u8).collect();
+        let probe = test_torrent(d, &[("a.bin", a.clone())]);
+        let id = librqbit::torrent_from_bytes(&torrent_bytes(&probe, &[]))
+            .unwrap()
+            .info_hash;
+        let hx = hex(id);
+        let out = store.torrent_dir(&hx);
+        std::fs::create_dir_all(&out).unwrap();
+        let info = test_torrent(&out, &[("a.bin", a)]);
+        let at = store.info_path(&hx);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(&at, &info).unwrap();
+        std::fs::create_dir_all(store.dirs.cache.join(crate::SESSION_DIR)).unwrap();
+        put_resume(&store.dirs.cache, &hx, &[bitv]).unwrap();
+        let mut e = entry(vec![FileEntry {
+            path: "a.bin".into(),
+            length: 40_000,
+            mode: Mode::Stream,
+            kept: None,
+            held: false,
+        }]);
+        e.cached = cached;
+        store.index.lock().unwrap().torrents.insert(hx, e);
+        (id, info)
+    }
+
+    /// `Lending` against a real `Store`: what the index says decides, `cached` false lends nothing
+    /// from the cache, and what the session says (`loaded`) is passed on as it is.
+    #[test]
+    fn lending_reads_the_index_and_lends_nothing_from_a_cache_it_says_is_empty() {
+        use crate::relay_host::{layout, read_have, read_piece};
+        let d = std::env::temp_dir().join(format!("mote-lend-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let store = test_store(&d);
+        let (id, info) = lent_torrent(&store, &d, 0xe0, true);
+        let l = layout(&info, id).unwrap();
+        let h = held_in(&store, id, |_| None).unwrap();
+        assert!(h.cached);
+        for i in 0..3 {
+            assert!(read_piece(&h, &l, i).is_some(), "{i}");
+        }
+        assert!(
+            held_in(&store, Id20::new([1; 20]), |_| None).is_none(),
+            "not in the index"
+        );
+        let checking = held_in(&store, id, |_| Some(None)).unwrap();
+        assert_eq!(checking.loaded, Some(None));
+        assert_eq!(
+            read_piece(&checking, &l, 0),
+            None,
+            "while librqbit checks it"
+        );
+        store
+            .index
+            .lock()
+            .unwrap()
+            .torrents
+            .get_mut(&hex(id))
+            .unwrap()
+            .cached = false;
+        let h = held_in(&store, id, |_| None).unwrap();
+        assert!(!h.cached);
+        assert_eq!(
+            read_piece(&h, &l, 0),
+            None,
+            "the index says the cache holds none"
+        );
+        let have = crate::relay::have_ok(&read_have(&h, &l, &[0; 8]).unwrap(), &l.g).unwrap();
+        assert_eq!(have.bits, vec![0]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Against a real librqbit session (Linux in CI only): a loaded torrent is lent by librqbit's
+    /// own bitfield (`session_bits`), not by a stale `.bitv` that says it holds nothing.
+    #[cfg(not(windows))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_loaded_torrent_is_lent_by_librqbits_bitfield() {
+        use crate::relay_host::{layout, read_piece};
+        let d = std::env::temp_dir().join(format!("mote-lend-live-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let store = test_store(&d);
+        let (id, info) = lent_torrent(&store, &d, 0, true);
+        let l = layout(&info, id).unwrap();
+        assert_eq!(
+            read_piece(&held_in(&store, id, |_| None).unwrap(), &l, 0),
+            None,
+            "the stale file"
+        );
+        // librqbit would resume from that file: without it, it checks the data and finds it whole
+        std::fs::remove_file(resume_path(&d, &hex(id))).unwrap();
+        let session = test_session(&d, None).await;
+        let h = test_add(&session, &store.torrent_dir(&hex(id)), &info).await;
+        h.wait_until_initialized().await.unwrap();
+        let bits = session_bits(&session, id);
+        assert_eq!(bits, Some(Some(vec![0xe0])), "checked whole");
+        put_resume(&d, &hex(id), &[0]).unwrap();
+        let held = held_in(&store, id, |id| session_bits(&session, id)).unwrap();
+        for i in 0..3 {
+            assert!(read_piece(&held, &l, i).is_some(), "{i}");
+        }
+        assert_eq!(
+            session_bits(&session, Id20::new([1; 20])),
+            None,
+            "not loaded"
+        );
+        session.stop().await;
         let _ = std::fs::remove_dir_all(&d);
     }
 }

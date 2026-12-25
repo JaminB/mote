@@ -146,9 +146,15 @@ impl Window64 {
         }
     }
 
+    /// The lowest counter that is a new highest: what a refused asker should use next.
+    pub fn next(&self) -> u64 {
+        self.top.map_or(0, |t| t.saturating_add(1))
+    }
+
     /// True once per counter: a new highest, or an unseen one within the window.
     pub fn admit(&mut self, epoch: &[u8; 8], c: u64) -> bool {
-        if epoch != &self.epoch {
+        // the last counter is never taken: past it the window could not move on
+        if epoch != &self.epoch || c == u64::MAX {
             return false;
         }
         let Some(top) = self.top else {
@@ -202,7 +208,9 @@ pub struct Request {
     pub epoch: [u8; 8],
     pub c: u64,
     pub n: [u8; 12],
-    pub hash: Id20,
+    /// The torrent as the path names it: the pair's `tid`, never the info-hash (MAC'd as sent;
+    /// being a keyed hash of the info-hash under the pair's secret, it binds that too).
+    pub tid: [u8; 20],
 }
 
 /// A decimal number as written by `to_string`: digits only, no sign, no leading zero.
@@ -213,14 +221,15 @@ fn number<T: std::str::FromStr>(s: &str) -> Option<T> {
 }
 
 impl Request {
-    /// From the strings of a request's path and query (`index` only for a piece).
+    /// From the strings of a request's path and query (`index` only for a piece; `tid` the path's
+    /// torrent id).
     pub fn parse(
         kind: &str,
         pid: &str,
         epoch: &str,
         c: &str,
         n: &str,
-        hash: &str,
+        tid: &str,
         index: Option<&str>,
     ) -> Option<Request> {
         let ask = match (kind, index) {
@@ -234,11 +243,11 @@ impl Request {
             epoch: unhex::<8>(epoch)?,
             c: number(c)?,
             n: unhex::<12>(n)?,
-            hash: Id20::new(unhex::<20>(hash)?),
+            tid: unhex::<20>(tid)?,
         })
     }
 
-    /// `have|piece\n{pid}\n{epoch}\n{c}\n{n}\n{hash}\n{index}` (no index for `have`).
+    /// `have|piece\n{pid}\n{epoch}\n{c}\n{n}\n{tid}\n{index}` (no index for `have`).
     pub fn msg(&self) -> Vec<u8> {
         let (kind, index) = match self.ask {
             Ask::Have => ("have", String::new()),
@@ -250,9 +259,17 @@ impl Request {
             hex(&self.epoch),
             self.c,
             hex(&self.n),
-            hex(&self.hash.0),
+            hex(&self.tid),
         )
         .into_bytes()
+    }
+
+    /// An answer's AAD: its status and the request, so a refusal cannot be passed off as a
+    /// piece, nor an answer as another request's.
+    pub fn aad(&self, status: u16) -> Vec<u8> {
+        let mut a = format!("{status}\n").into_bytes();
+        a.extend(self.msg());
+        a
     }
 
     /// Under a key of its own, never the list route's.
@@ -263,6 +280,25 @@ impl Request {
     pub fn tag_ok(&self, secret: &[u8; 32], tag: &[u8]) -> bool {
         mac_ok(&mac(secret, b"relay"), &self.msg(), tag)
     }
+}
+
+/// How a pair names a torrent in a lending path (`tid`): 20 bytes of `HMAC(HMAC(S, "tid"), hash)`,
+/// so someone who sees the request (plain HTTP on the home network) does not learn which torrent it
+/// is.
+pub fn tid(secret: &[u8; 32], hash: &Id20) -> [u8; 20] {
+    tid_with(&tid_key(secret), hash)
+}
+
+/// `HMAC(S, "tid")`: made once for a whole index (`tid_with`).
+pub fn tid_key(secret: &[u8; 32]) -> [u8; 32] {
+    mac(secret, b"tid")
+}
+
+pub fn tid_with(key: &[u8; 32], hash: &Id20) -> [u8; 20] {
+    let t = mac(key, &hash.0);
+    let mut out = [0u8; 20];
+    out.copy_from_slice(&t[..20]);
+    out
 }
 
 const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -480,8 +516,8 @@ mod tests {
         assert!(w.admit(&e, 1000), "far ahead clears the window");
         assert!(!w.admit(&e, 76), "now too old");
         assert!(w.admit(&e, 999));
-        assert!(w.admit(&e, u64::MAX));
-        assert!(!w.admit(&e, u64::MAX));
+        assert!(w.admit(&e, u64::MAX - 1));
+        assert!(!w.admit(&e, u64::MAX - 1));
         // from 100, a jump of exactly 63, 64 and 65: what stays inside the 64 counters below the top
         for (jump, c100, c101, c102) in [
             (63u64, false, true, true), // 100 inside and seen, 101 and 102 inside unseen
@@ -499,6 +535,38 @@ mod tests {
         }
         let mut z = Window64::new(e);
         assert!(z.admit(&e, 0) && !z.admit(&e, 0) && z.admit(&e, 1));
+        // the last counter would leave the window nowhere to go: refused, and the one before is not
+        let mut m = Window64::new(e);
+        assert!(!m.admit(&e, u64::MAX));
+        assert_eq!(m.next(), 0, "a refused counter moves nothing");
+        assert!(m.admit(&e, u64::MAX - 1) && !m.admit(&e, u64::MAX));
+    }
+
+    #[test]
+    fn a_torrent_id_is_the_pairs_own_and_not_its_hash() {
+        let h = Id20::new([7; 20]);
+        let t = tid(&[1; 32], &h);
+        assert_ne!(t, h.0, "not the info-hash");
+        assert_eq!(t, tid(&[1; 32], &h), "the same for one pair");
+        assert_ne!(t, tid(&[2; 32], &h), "another pair's differs");
+        assert_ne!(
+            t,
+            tid(&[1; 32], &Id20::new([8; 20])),
+            "another torrent's differs"
+        );
+        assert_eq!(t[..], mac(&mac(&[1; 32], b"tid"), &h.0)[..20]);
+        assert_ne!(
+            t[..],
+            mac(&mac(&[1; 32], b"relay"), &h.0)[..20],
+            "its own key"
+        );
+    }
+
+    #[test]
+    fn an_answer_is_bound_to_its_status_and_request() {
+        let r = req();
+        assert_eq!(r.aad(200), [b"200\n".as_slice(), &r.msg()].concat());
+        assert_ne!(r.aad(200), r.aad(409));
     }
 
     const HASH: &str = "08ada5a7a6183aae1e09d831df6748d566095a10";
@@ -539,8 +607,8 @@ mod tests {
         epoch[7] ^= 1;
         let mut n = r.n;
         n[0] ^= 1;
-        let mut hash = r.hash.0;
-        hash[0] ^= 0x10;
+        let mut other_tid = r.tid;
+        other_tid[0] ^= 0x10;
         for (o, why) in [
             (
                 Request {
@@ -562,10 +630,10 @@ mod tests {
             (Request { n, ..r }, "another nonce"),
             (
                 Request {
-                    hash: Id20::new(hash),
+                    tid: other_tid,
                     ..r
                 },
-                "another hash",
+                "another torrent id",
             ),
         ] {
             assert!(!o.tag_ok(&s, &t), "{why}");
