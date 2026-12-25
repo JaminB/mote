@@ -462,7 +462,10 @@ with `Content-Range`; `?dl=1` adds `Content-Disposition: attachment`. `Cache-Con
   asking again later may then succeed. Within the backoff (0.8.0) a read that is not a peek also gets
   `Retry-After: <seconds>` (an exposed header, at least 1): asking again sooner changes nothing; asking
   then may start it. The bridge starts it by itself then only if something still wants it to run (see
-  `state` under `GET /state`). A peek never gets it. A read that waited for another
+  `state` under `GET /state`). A read that is not a peek and that started it again gets `Retry-After: 3`
+  (0.8.1): it is loaded again paused and the next tick (every 2 s) starts it. Only a client that reads
+  that answer sees it: the page's player does not today (it reads `Retry-After` only from its own
+  second request after the element failed, and by then the torrent is loaded and answers no `503`). A peek never gets it. A read that waited for another
   request's work on the torrent and found the file kept meanwhile is read from the keep directory. From 0.8.0 a stream that would reload a paused torrent holding a
   refused tracker, and whose load fails, is answered with that error instead of reading the old handle.
   A read already open when the torrent fails may wait for pieces that do not come; the page's player
@@ -571,7 +574,10 @@ second every file of the torrent. Returns the torrent as in `/state` (one elemen
   of the torrent, all of a torrent's at once (0.8.0). The torrent keeps its verified pieces but
   the moved files' (and the up to 2 pieces they share with a neighbour, fetched again when that
   neighbour needs them), so only a sample is checked; before 0.8.0 every piece was checked once
-  per kept file. The files move one at a time, and each is recorded kept (the index saved, the
+  per kept file. librqbit makes an empty file in the cache for each kept file whenever it loads the torrent; from
+  0.8.1 the bridge removes it when the torrent leaves librqbit's session, only while the kept copy is a regular file
+  of the file's length, and never when it holds part of a piece the torrent keeps (one shared with a
+  neighbour) or its name, case folded, is another file's of the torrent that is not kept. The files move one at a time, and each is recorded kept (the index saved, the
   pieces left written to the torrent's resume file) as it lands, so a quit or an update part way
   loses neither. A file that cannot be moved, or has no free or safe name there, stays in the cache
   and is tried again after 30 s, doubling up to 10 min. A copy across volumes is written as
@@ -693,7 +699,7 @@ torrent loaded in librqbit (not for unloaded/evicted ones: use `/state`).
 | `state` | `checking`, `paused`, `live`, `error`. |
 | `onDisk` | Verified bytes of the torrent on disk (cache): the sum of `files`. |
 | `fromPeers` | Bytes fetched from peers by this bridge run (resets on bridge restart, and from 0.8.0 when the torrent is forgotten). |
-| `serving` | Per file index read in the last 30 s. `fromDisk`: bytes served that were already on disk when asked for. `fromPeers`: bytes served only after waiting for peers. Both count since the bridge started. `waiting`: a read is waiting for peers right now. `source`: where the most recent chunk came from (`disk` or `peers`). `readers`: open HTTP responses. Kept files always count as `disk`. `waited` (0.8.0): whole seconds the longest-waiting player's read of the file (not a peek, a kept file or a hot start) has waited at one place for a missing piece, 0 when none waits; the page says "waiting for one piece" from 12 s on while data still arrives (`PIECE_WAIT` in `stages.js`, the same as the bridge's `HOLD_MS` in `stuck.rs`). While it waits on one piece that does not come though others do (12 s and more, at least 4 others and three times their mean time, 2 live peers or more), and that piece has at most one missing piece ahead of it in librqbit's order once the file is selected again, the bridge deselects and at once reselects the file: every missing piece of it is queued again, the other in-flight ones too, their received chunks dropped. At most twice a piece, a minute apart, and 4 times a torrent in 10 minutes. Nothing about it is in this answer; the log says each one, numbers only. |
+| `serving` | Per file index read in the last 30 s. `fromDisk`: bytes served that were already on disk when asked for. `fromPeers`: bytes served only after waiting for peers. Both count since the bridge started. `waiting`: a read is waiting for peers right now. `source`: where the most recent chunk came from (`disk` or `peers`). `readers`: open HTTP responses. Kept files always count as `disk`. `waited` (0.8.0): whole seconds the longest-waiting player's read of the file (not a peek, a kept file or a hot start) has waited at one place for a missing piece, 0 when none waits; the page says "waiting for one piece" from 12 s on while data still arrives (`PIECE_WAIT` in `stages.js`, the same as the bridge's `HOLD_MS` in `stuck.rs`). While it waits on one piece that does not come though others do (12 s and more, at least 4 others and three times their mean time, 2 live peers or more; from 0.8.1 the 12 s keep counting while no read waits for up to 8 s since one last waited there, as between a player's two requests), and that piece has at most one missing piece ahead of it in librqbit's order once the file is selected again, the bridge deselects and at once reselects the file: every missing piece of it is queued again, the other in-flight ones too, their received chunks dropped. At most twice a piece, a minute apart, and 4 times a torrent in 10 minutes. Nothing about it is in this answer; the log says each one, numbers only. |
 
 "Cache versus peers" for the player: `fromDisk / (fromDisk + fromPeers)` of the file being
 played, plus `waiting` for "buffering from peers", and `/have` ranges on the seek bar.
@@ -1275,7 +1281,7 @@ Answers with `GET /bridge`'s body. `409` without a persistent data directory.
 | `discover` | bool | now | `POST /lan/ssdp` the same; also `POST /nearby/search` and `/nearby/ask` (`409`) |
 | `lan` | bool | at start | as `--lan`; refused while `--lan` is given |
 | `dht`, `localDiscovery`, `upload` | bool | at start | librqbit's DHT, local service discovery, uploading |
-| `peerLimit` | 5 to 500, or `null` (250; before 0.8.0 librqbit's 128) | at start | peers per torrent, connecting or connected. On macOS, Linux and Android it is also held to what the open-file limit allows: that limit less 128 and less one per file of every torrent in the library (librqbit holds each open, paused torrents too), shared by 4 torrents, at least 32; the setting too, and `null` then gives at most 128. A limit of 2^31 or more counts as none. `running.peerLimitInEffect` and the start's `Files:` log line say what it came to. Not a setting (0.8.0): each peer is asked for at most 32 chunks of 16 KiB at once (librqbit's default 128), so one peer gives about 2.6 MB/s at a 200 ms round trip, for every torrent; a torrent with few fast distant seeds may fetch slower than before |
+| `peerLimit` | 5 to 500, or `null` (250; before 0.8.0 librqbit's 128) | at start | peers per torrent, connecting or connected. On macOS, Linux and Android it is also held to what the open-file limit allows: that limit less 128 and less one per file of every torrent in the library (librqbit holds each open, paused torrents too), shared by 6 torrents (4 before 0.8.1; the 2 hot starts now count), at least 32; the setting too, and `null` then gives at most 128. A limit of 2^31 or more counts as none. `running.peerLimitInEffect` and the start's `Files:` log line say what it came to. Not a setting (0.8.0): each peer is asked for at most 32 chunks of 16 KiB at once (librqbit's default 128), so one peer gives about 2.6 MB/s at a 200 ms round trip, for every torrent; a torrent with few fast distant seeds may fetch slower than before |
 | `incoming` | bool (default `false`, 0.8.0) | at start | accept BitTorrent connections from peers on `peerPort`, TCP only, on every interface (see [Incoming connections](#incoming-connections)) |
 | `peerPort` | 1024 to 65535, or `null` (6684), 0.8.0 | at start | the TCP port for incoming connections; a save that turns `incoming` on, or moves its port while on, is refused with `400` `peerPort is the bridge's own port` or `peerPort is the share port` (the share listener's port, or 6683) |
 | `trackerList` | bool (default `true`, 0.8.0) | now | the maintained public tracker list (see "The maintained list"): off drops its entries from the public list at once and fetches nothing; on uses the stored list again and fetches when due. It names nothing: the address is fixed |
@@ -1933,8 +1939,21 @@ reserved Windows names, trailing dots/spaces, length). An existing file is never
 
 - The index: every torrent's magnet, name, file list, modes, last use, kept paths.
 - Cached data, with librqbit's per-torrent piece bitfield, so nothing is re-hashed in full
-  (a sample of pieces is re-checked). After a hard kill up to 16 MiB of recent pieces per
-  torrent may be forgotten and fetched again.
+  (a sample of pieces is re-checked). librqbit writes that bitfield only every 16 MiB of
+  pieces and when a torrent's selection finishes; from 0.8.1 the bridge also writes it when it
+  pauses a torrent and at exit (a quit, a restart, an update, Ctrl+C, closing the console
+  window), so those normally lose nothing; not when that write fails, or at an exit that waited
+  3 s for other work or for the disk (one log line says so), nor when Windows ends a closing
+  console window's process (after about 5 s) part way, nor when a 16 MiB write librqbit queued
+  just before a pause lands after the bridge's. In each of those the file is only older. Before
+  it writes, the bridge makes the data of the pieces it adds durable (`fsync`), so a power cut just
+  after a pause or an exit leaves no piece claimed without its data; if that fails, nothing is
+  written.
+  A hard kill or a crash mid-download can still lose up to 16 MiB of recent pieces per torrent,
+  fetched again. librqbit's own 16 MiB writes do not make the data durable first, so a power cut
+  or OS crash within the OS's write-back window after one of those can still leave a piece claimed
+  whose data never reached the disk, which the next start's sample check may not catch (this
+  predates 0.8.1). A real power cut was never tried.
 - Torrents with cached data are loaded paused; unfinished `warm`/`keep` files resume at once.
 - A kept file deleted or moved by the user is no longer listed as kept (its mode becomes
   `stream`); the bridge does not fetch it again on its own.
