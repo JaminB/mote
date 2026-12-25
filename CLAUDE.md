@@ -1254,7 +1254,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   rules (permission, 50 a call, a hash it never listed, a library item without `library.read`, a row or magnet with its
   own trackers, the budget, malformed input, no bridge, the setting off, a failed ask) are unit-tested and run end to end
   in Node (`test/plugin-health.test.js`, through `test/pluginkit.js`). The hostile plugin's three health lines (a hash it
-  never listed, 51 at once, 10 in a row) were run in headless Chrome against a stand-in bridge in Node: all blocked with
+  never listed, 51 at once, 10 at once since answers take 1.6 s) were run in headless Chrome against a stand-in bridge in Node: all blocked with
   the permission (stopping after 6 for the budget), all blocked by the permission with it taken out, and unavailable once
   **stream health** was turned off on the bridge page. Never run: a real bridge or tracker behind it, a plugin's own
   `{ open }` view actions in a browser (unit-tested only), a code plugin in this repository using it (none lists

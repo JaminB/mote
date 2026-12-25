@@ -1030,6 +1030,8 @@ body.pad .row:has(> .rmain > .rt:focus) { background: var(--wash); }
 /* fixed widths, so the glyphs of a list line up whatever the numbers */
 .rs .hm .hn { display: inline-block; min-width: 3ch; text-align: right; }
 .rs .hm .hsh { display: inline-block; min-width: 13ch; text-align: right; }
+/* and the actions beside them one width, so "in library" and "add" do not move the glyph */
+@media (min-width: 601px) { .psearch .ract { min-width: 9rem; justify-content: flex-end; } }
 .row:has(.hm .hsh) [data-said] { display: none; }
 /* the item page's line: one button; the number in the display face. At 390 px it wraps after the band words. */
 .hline { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--s2); margin: var(--s2) 0 0; padding: var(--s1) 0; min-height: var(--ctl-h-sm);

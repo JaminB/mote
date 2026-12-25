@@ -61,11 +61,12 @@ const attempts = {
   // stream health (run the check once as packaged, once with "health" taken out of plugin.json: every line blocked)
   'mote.health.check a torrent it never listed': () => mote.health.check([FOREIGN]),
   'mote.health.check 51 torrents at once': () => mote.health.check(Array.from({ length: 51 }, () => LISTED)),
+  // all at once: each answer takes at least 1.6 s (the page pads it), so ten one after another would outlast the probe
   'mote.health.check 10 times in a row': async () => {
-    let n = 0
-    try {
-      for (let i = 0; i < 10; i++) { await mote.health.check([LISTED]); n++ }
-    } catch (err) { throw new Error('after ' + n + ': ' + err.message, { cause: err }) }
+    const got = await Promise.allSettled(Array.from({ length: 10 }, () => mote.health.check([LISTED])))
+    const n = got.filter(r => r.status === 'fulfilled').length
+    const no = got.find(r => r.status === 'rejected')
+    if (no) throw new Error('after ' + n + ': ' + no.reason.message, { cause: no.reason })
     return n
   },
   // finding 4a: bounded adds
