@@ -177,6 +177,23 @@ describe('search: groups', () => {
   })
 })
 
+describe('search: sort:health', () => {
+  it('orders items and files by their stream-health score, best first, no score last', () => {
+    const { L, run } = setup()
+    const cat = build(Object.values(L))
+    const get = h => Object.values(L).find(e => e.h === h)
+    const score = { [L.amelie.h]: 90, [L.movie.h]: 20 }
+    const hOf = x => score[x.h ?? x.versions?.[0]?.parts?.[0]?.h] ?? null
+    const hits = run('kind:movie')
+    expect(group(cat, hits, get, { by: 'health' }, hOf).movies.map(r => hOf(r.item))).toEqual([90, 20])
+    expect(group(cat, hits, get, { by: 'health', dir: 'asc' }, hOf).movies.map(r => hOf(r.item))).toEqual([20, 90])
+    expect(group(cat, hits, get, { by: 'health' }).movies).toHaveLength(2) // no scores: still listed
+    const files = group(cat, run('kind:movie,other'), get, { by: 'health' }, hOf).files
+    expect(files.length).toBeGreaterThan(0)
+    expect(files.every(r => hOf(r.entry) === null)).toBe(true)
+  })
+})
+
 describe('search: words', () => {
   it('says why, with a file reduced to its name', () => {
     expect(whyText([{ field: 'file', text: 'a/b/c.mkv' }, { field: 'name', text: 'Some Torrent' }])).toBe('file: c.mkv · torrent: Some Torrent')

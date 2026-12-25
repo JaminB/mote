@@ -97,7 +97,7 @@ describe('plugin-page: search results', () => {
       ]
     }, ['archive.org'])
     expect(r.more).toBe(true)
-    expect(r.items[0]).toEqual({ title: 'A title', subtitle: 'by x', meta: ['1:00'], magnet: 'magnet:?xt=urn:btih:' + H + '&dn=x', hash: H, link: 'https://archive.org/details/a', image: 'https://archive.org/services/img/a', size: 10, year: 1999, fields: null, resolvable: false })
+    expect(r.items[0]).toEqual({ title: 'A title', subtitle: 'by x', meta: ['1:00'], magnet: 'magnet:?xt=urn:btih:' + H + '&dn=x', hash: H, link: 'https://archive.org/details/a', image: 'https://archive.org/services/img/a', size: 10, year: 1999, fields: null, resolvable: false, ownTrackers: false })
     expect(r.items[1]).toMatchObject({ title: 'B', magnet: null, hash: null, link: null, image: null, size: null, year: null })
     expect(r.items[2]).toMatchObject({ hash: H, link: null, image: 'data:image/png;base64,AAAA' })
     expect(r.items.map(x => x.title)).toEqual(['A title', 'B', 'C', 'D', 'E'])
@@ -268,6 +268,11 @@ describe('plugin-page: a plugin\'s own trackers, with the trackers permission', 
     const raw = { items: [{ title: 't', magnet: mag('http://bt1.archive.org:6969/announce', 'http://evil.example/a') }] }
     expect(parseMagnet(searchResults(raw, own.hosts, 30, own).items[0].magnet).trackers).toEqual(['http://bt1.archive.org:6969/announce'])
     expect(parseMagnet(searchResults(raw, own.hosts).items[0].magnet).trackers).toEqual([])
+  })
+  it('a result whose link keeps its own trackers says so (stream health never asks about it); Mote\'s own do not count', () => {
+    const raw = { items: [{ title: 't', magnet: mag('http://bt1.archive.org:6969/announce') }, { title: 'u', magnet: mag(KNOWN_TRACKERS[0]) }, { title: 'v' }] }
+    expect(searchResults(raw, own.hosts, 30, own).items.map(x => x.ownTrackers)).toEqual([true, false, false])
+    expect(searchResults(raw, own.hosts).items.map(x => x.ownTrackers)).toEqual([false, false, false]) // without the permission none stays
   })
 })
 

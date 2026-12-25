@@ -8,7 +8,7 @@ Nothing plays until each step is done. The loader lists them in order, with what
 
 | Step | What it means |
 | --- | --- |
-| finding peers | looking for peers that have the file. With the bridge it names what it uses: tcp and dht, and public trackers when the torrent has some. "still looking" after 25 s; a warning at 60 s (25 s without the bridge). |
+| finding peers | looking for peers that have the file. With the bridge it names what it uses: tcp and dht, and public trackers when the torrent has some. "still looking" after 25 s; a warning at 60 s (25 s without the bridge). When [stream health](#stream-health) scored the torrent 49 or less, after 8 s it says how few share it: "few people share this: 3". |
 | from the cache, from the kept file | the whole file is already on the bridge's disk: no peers needed. |
 | getting file details | the file list and sizes are arriving from a peer. |
 | buffering video | a few seconds are fetched ahead of where playback starts. It shows the speed and peers, "waiting for peers", or "waiting for one piece" when the bridge has waited 12 s on one piece while other data still arrives. |
@@ -17,6 +17,26 @@ Nothing plays until each step is done. The loader lists them in order, with what
 | preparing audio, converting audio | the sound is being converted (see [Audio the browser cannot play](#audio-the-browser-cannot-play)). |
 
 After a seek the same list shows "buffering at" the new place. A close button stops it at any step.
+
+## Stream health
+
+With the bridge, Mote shows how well a torrent would stream: a score from 0 to 100, from how many share it by the public trackers' own counts, what this connection has managed, and how fast the bridge fetched it before. It is a forecast, never a promise: a torrent few people share may still play, slowly.
+
+A small glyph of four bars says it on every tile not on this device, at the right end of the line under the picture, and beside each version of a film and each search result with its number:
+
+| Bars | Words | Score |
+| --- | --- | --- |
+| 4 | streams well | 75 to 100 |
+| 3 | should stream | 50 to 74 |
+| 2, amber | may buffer | 25 to 49 |
+| 1, red | unlikely to stream | 1 to 24 |
+| none, a red dash | nobody is sharing it | 0 |
+
+The bars breathe while the bridge is asked, and fade when the answer is hours old. Nothing is drawn for a private torrent (never asked about), for one with no answer yet, or for one on this device (it keeps its **cached** or **kept** mark). Only the tiles on screen are asked about.
+
+An item's page has a line such as **stream health 82 · streams well · 140 sharing · checked 2 min ago**. Press it to see why: each reason in a sentence, then the numbers behind them (sharing, downloading, the trackers that answered, this connection, what the file needs). **check again** asks the trackers again and also the peer network (DHT) for 2 seconds. When the forecast is poor and incoming connections are off, the sheet links to that setting.
+
+Without the bridge the line says "stream health needs the bridge" and no glyph is shown. Turn it off with **stream health** on the bridge's page ([The bridge](bridge.md#settings)); what it tells trackers is in [Privacy](privacy.md#the-bridge).
 
 ## The player
 

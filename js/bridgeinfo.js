@@ -82,7 +82,7 @@ const rateWords = n => `${+(n / MB).toFixed(2)} MB/s`
 const GROUPS = [
   { id: 'storage', label: 'storage', fields: ['cacheLimit'] },
   { id: 'speed', label: 'speed', fields: ['downLimit', 'upLimit'] },
-  { id: 'network', label: 'network', fields: ['dht', 'trackerList', 'localDiscovery', 'upload', 'peerLimit', 'incoming', 'peerPort', 'lan'] },
+  { id: 'network', label: 'network', fields: ['dht', 'trackerList', 'health', 'localDiscovery', 'upload', 'peerLimit', 'incoming', 'peerPort', 'lan'] },
   { id: 'plugins', label: 'plugins', fields: ['fetch', 'discover'] },
   { id: 'startup', label: 'startup', fields: ['autostart'] }
 ]
@@ -92,6 +92,7 @@ const FIELDS = {
   upLimit: { label: 'upload', kind: 'rate', unit: 'MB/s', empty: 'no limit', help: 'Peers send faster to those who send back.' },
   dht: { label: 'dht', kind: 'toggle', help: 'Finds peers without trackers. Most torrents need it.' },
   trackerList: { label: 'public tracker list', kind: 'toggle', help: 'Once a day the bridge fetches a list of public trackers from raw.githubusercontent.com (GitHub), which sees this computer’s address, so torrents find more peers. The trackers on it, chosen by the list’s maintainers, then get this computer’s address and the info-hashes of torrents that are not private, as any tracker does. Never for private torrents. Off: only the trackers built into the bridge.' },
+  health: { label: 'stream health', kind: 'toggle', help: 'Shows how well each torrent would stream. The bridge asks a few public trackers from its own list how many share it, which tells them this computer’s address and the torrents asked about, also ones only looked at. Never for private torrents.' },
   localDiscovery: { label: 'local peer discovery', kind: 'toggle', help: 'Finds peers on this network. With incoming connections on, it also announces your running torrents to it.' },
   upload: { label: 'send to peers', kind: 'toggle', help: 'While a torrent is fetching, never after it is done. Off: fetch only; some peers then send slower.' },
   peerLimit: { label: 'peers per torrent', kind: 'count', unit: '', empty: 'default (250)', help: 'More finds sources faster; each peer is one connection.' },
@@ -132,7 +133,7 @@ export function settingsModel (info) {
         restart: atStart.has(key),
         pending: pending.has(key),
         locked: locked.has(key),
-        note: locked.has(key) ? LOCKED[key] : pending.has(key) ? 'applies when the bridge restarts' : (key === 'incoming' && incomingNote(info)) || (atStart.has(key) ? 'applies at restart' : key === 'trackerList' ? trackerListNote(info) : '')
+        note: locked.has(key) ? LOCKED[key] : pending.has(key) ? 'applies when the bridge restarts' : (key === 'incoming' && incomingNote(info)) || (atStart.has(key) ? 'applies at restart' : key === 'trackerList' ? trackerListNote(info) : key === 'health' ? healthNote(info) : '')
       }
     })
   })).filter(g => g.fields.length)
@@ -152,6 +153,20 @@ export function trackerListNote (info) {
   const n = Number.isInteger(t.onList) && t.onList > 0 ? t.onList : 0
   const per = Number.isInteger(t.perTorrent) && t.perTorrent > 0 ? t.perTorrent : 8
   return `checked ${when} · ${n ? `${n} on the list, up to ${per} a torrent` : 'none on the list yet (each waits 20 h)'}`
+}
+
+/**
+ * How stream health stands (GET /bridge `health`: numbers and booleans only), in words: how many of the usable
+ * public trackers answer scrapes, and the fastest this connection has fetched. '' when off or not said.
+ */
+export function healthNote (info) {
+  const t = info?.health
+  if (!t || typeof t !== 'object' || !t.on) return ''
+  const n = x => Number.isInteger(x) && x >= 0 ? x : 0
+  const usable = n(t.trackers?.usable); const answering = Math.min(n(t.trackers?.answering), usable)
+  const out = [usable ? `${answering} of ${plural(usable, 'tracker')} answering` : 'no usable tracker yet']
+  if (Number.isFinite(t.peak) && t.peak > 0) out.push(`fetched at up to ${fmtRate(t.peak)} on this connection`)
+  return out.join(' · ')
 }
 
 /**

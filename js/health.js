@@ -128,13 +128,14 @@ export function glyph (r, { checking = false, stale = false } = {}) {
   return { bars: null, tone: null, title: '', state: 'unknown' }
 }
 
-/** Stable, best first; an item with no score last. get(item) -> number | null. */
-export function sortByHealth (items, get = x => x.health) {
+/** Stable, best first (dir 'asc': worst first); an item with no score last either way. get(item) -> number | null. */
+export function sortByHealth (items, get = x => x.health, dir = 'desc') {
   const has = x => typeof get(x) === 'number'
+  const sign = dir === 'asc' ? -1 : 1
   return items.map((x, i) => ({ x, i })).sort((a, b) => {
     const ha = has(a.x); const hb = has(b.x)
     if (ha !== hb) return ha ? -1 : 1
-    return (ha ? get(b.x) - get(a.x) : 0) || a.i - b.i
+    return (ha ? sign * (get(b.x) - get(a.x)) : 0) || a.i - b.i
   }).map(o => o.x)
 }
 
@@ -215,14 +216,14 @@ export function createHealthCache ({ max = 5000, fresh = 600e3, stale = 6 * 3600
       while (m.size > max) m.delete(m.keys().next().value)
       return true
     },
-    // -> { facts, fresh } | null (never asked, or older than `stale`)
+    // -> { facts, fresh, age (ms since it was set) } | null (never asked, or older than `stale`)
     get (hash) {
       const e = m.get(hash)
       if (!e) return null
       const age = now() - e.at
       if (age > stale) { m.delete(hash); return null }
       m.delete(hash); m.set(hash, e) // used: newest
-      return { facts: e.facts, fresh: age <= fresh }
+      return { facts: e.facts, fresh: age <= fresh, age }
     },
     has: hash => m.has(hash),
     get size () { return m.size }
@@ -234,9 +235,10 @@ export function createHealthCache ({ max = 5000, fresh = 600e3, stale = 6 * 3600
 /**
  * Collects the hashes on screen and asks the bridge a few at a time.
  * ask(hashes) -> Promise of { hash: facts }; got(hash, facts) takes each answer; a hash answered `pending`
- * is asked again once after `repoll` ms. timers: { set, clear } so tests can run it by hand.
+ * is asked again once after `repoll` ms. timers: { set, clear } so tests can run it by hand (the default calls the
+ * browser's own unbound: setTimeout called as a method of another object throws "Illegal invocation").
  */
-export function createHealthQueue ({ ask, got = () => {}, batch = 50, wait = 150, inflight = 1, repoll = 2000, timers = { set: setTimeout, clear: clearTimeout } }) {
+export function createHealthQueue ({ ask, got = () => {}, batch = 50, wait = 150, inflight = 1, repoll = 2000, timers = { set: (fn, ms) => setTimeout(fn, ms), clear: t => clearTimeout(t) } }) {
   const wanted = new Set() // asked for and not yet answered
   const waiting = [] // in order, not yet sent
   const repolled = new Set() // already asked a second time
@@ -281,6 +283,101 @@ export function createHealthQueue ({ ask, got = () => {}, batch = 50, wait = 150
       return true
     },
     drop (hash) { wanted.delete(hash); repolled.delete(hash); polling.delete(hash) },
+    has: hash => wanted.has(hash), // asked for and not answered yet: the page draws it as checking
     get size () { return wanted.size }
   }
+}
+
+/* ------------------------------------------------------------ page views */
+// What the page draws, decided here so app.js only builds elements: the need of a library entry, when a hash
+// is asked again, which marks on screen ask, and the words of the item line and the why-sheet.
+
+const isMedia = f => f?.m && (f.m.kind === 'video' || f.m.kind === 'audio') && !f.m.sample
+/** A library entry's need: its largest video (an episode when it says so), else all its audio, else the default. */
+export function needOfEntry (e) {
+  const media = (e?.files || []).filter(isMedia)
+  const vids = media.filter(f => f.m.kind === 'video')
+  if (vids.length) {
+    const f = vids.reduce((a, b) => (b.l || 0) > (a.l || 0) ? b : a)
+    return needFor({ kind: 'video', size: f.l, dur: f.m.dur, episode: f.m.episode != null })
+  }
+  if (!media.length) return K.NEED_DEFAULT
+  const size = media.reduce((s, f) => s + (f.l || 0), 0)
+  const dur = media.every(f => f.m.dur > 0) ? media.reduce((s, f) => s + f.m.dur, 0) : 0
+  return needFor({ kind: 'audio', size, dur })
+}
+
+export const ASK_AGAIN = 60e3 // an answer the bridge could not refresh (stale, pending) is asked again after a minute on screen
+/** entry: cache.get(). Ask the bridge? Never asked, no longer fresh, or a stale or pending answer a minute old. */
+export const wantsAsk = entry => !entry || !entry.fresh || ((entry.facts.state === 'stale' || entry.facts.state === 'pending') && entry.age >= ASK_AGAIN)
+
+/** How many marks of each hash are on screen: the first one in asks, the last one out lets go. */
+export function createSightings () {
+  const n = new Map()
+  return {
+    enter (h) { const c = (n.get(h) || 0) + 1; n.set(h, c); return c === 1 },
+    leave (h) { const c = n.get(h) || 0; if (c <= 1) { n.delete(h); return c === 1 } n.set(h, c - 1); return false },
+    has: h => n.has(h)
+  }
+}
+
+/** One hash as the page shows it. entry: cache.get() or null; -> { r, g: glyph(), n: score | null, aria } */
+export function markView (entry, me, need, { checking = false } = {}) {
+  const f = entry?.facts
+  const r = f ? score(f, me, need) : null
+  const stale = !!f && (!entry.fresh || f.state === 'stale')
+  const g = glyph(r, { checking, stale })
+  return { r, g, n: r?.score ?? null, aria: r?.score != null ? label(r) : g.title || null }
+}
+
+/** Seconds since the trackers answered, as the page knows it: the bridge's age plus the time it has held the answer. */
+export const checkedSecs = entry => entry ? (entry.facts.age || 0) + Math.floor((entry.age || 0) / 1000) : null
+
+/**
+ * The item page's line. -> { button, num, band, rest[] } or { button: false, text }.
+ * bridge: a bridge is connected; on: it checks (false: the setting is off, null: not known yet); local: on this device.
+ */
+export function lineView ({ bridge, on, local, entry, me, need, checking }) {
+  if (!bridge) return { button: false, text: 'stream health needs the bridge' }
+  if (on === false) return { button: false, text: 'stream health is off in the bridge’s settings' }
+  if (local) return { button: false, text: 'stream health: on this device, no peers needed' }
+  const v = markView(entry, me, need, { checking })
+  const f = entry?.facts
+  if (v.n == null) {
+    const why = v.g.state === 'checking' || (on == null && !f) ? 'checking…' : v.g.state === 'private' ? 'a private torrent: not checked' : 'not known yet'
+    return { button: true, num: null, band: '', rest: [why] }
+  }
+  const sharing = f.n > 0 ? `${f.s.toLocaleString('en-US')} sharing` : f.dht > 0 ? `about ${f.dht} on the peer network` : null
+  return { button: true, num: v.n, band: bandWords(v.r.band), rest: [sharing, 'checked ' + ageWords(checkedSecs(entry))].filter(Boolean) }
+}
+
+const POOR = new Set(['buffer', 'unlikely', 'nobody'])
+const pct = x => Math.round(x * 100) + '%'
+/**
+ * The why-sheet: each reason a sentence, the facts behind it, and whether to point at incoming connections
+ * (incomingOn: the bridge's setting when the page knows it, else whether a peer connected in).
+ * -> { num, band, head, sentences[], rows: [[label, value]], incoming }
+ */
+export function whyView (entry, me, need, { trackers = null, incomingOn = null } = {}) {
+  me = me || {}
+  const f = entry?.facts
+  const v = markView(entry, me, need)
+  const r = v.r
+  if (!f || v.n == null) {
+    return { num: null, band: '', head: r?.state === 'private' ? 'A private torrent: nothing was asked about it.' : 'No answer yet.', sentences: [], rows: [['needs', rate(need)]], incoming: false }
+  }
+  const ctx = { f, me, need }
+  const sentences = r.reasons.map(c => REASON_WORDS[c](ctx))
+  if (!sentences.length) sentences.push(v.n >= 50 ? 'Enough people share it for this connection.' : 'Few of the people sharing it can be reached from here.')
+  const reach = me.tried >= K.REACH_TRIED ? me.made / me.tried : null
+  const rows = [
+    ['sharing', f.n > 0 ? f.s.toLocaleString('en-US') : '–'],
+    ['downloading', f.n > 0 ? f.l.toLocaleString('en-US') : '–'],
+    ['trackers answered', trackers?.asked ? `${f.n} of ${trackers.asked}` : String(f.n || 0)],
+    f.dht != null && ['peer network', `${f.dht} found`],
+    f.own && f.own.secs >= K.OBS_MIN_SECS && ['fetched here', `up to ${rate(f.own.peak)}, ${ageWords(f.own.age)}`],
+    ['this connection', [reach != null ? `reaches ${pct(reach)} of peers` : 'not measured yet', me.peak ? `up to ${rate(me.peak)}` : null, me.incoming ? 'incoming on' : null].filter(Boolean).join(' · ')],
+    ['needs', rate(need)]
+  ].filter(Boolean)
+  return { num: v.n, band: bandWords(r.band), head: `${v.n} · ${bandWords(r.band)}`, sentences, rows, incoming: !(incomingOn ?? me.incoming) && POOR.has(r.band) }
 }

@@ -295,6 +295,8 @@ export function searchResults (raw, hosts, max = 30, rules) {
       meta: Array.isArray(r.meta) ? r.meta.map(x => str(x, 60)).filter(Boolean).slice(0, 4) : [],
       magnet: hash ? magnet : null,
       hash,
+      // the link keeps some of the plugin's own trackers (the `trackers` permission): it may be a private torrent, so stream health never asks about it
+      ownTrackers: !!hash && link.trackers.some(t => !KNOWN.has(t.replace(/\/+$/, ''))),
       link: safeLink(r.link),
       image: safeImage(r.image, hosts),
       size: Number.isFinite(r.size) && r.size >= 0 ? r.size : null,

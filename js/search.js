@@ -7,6 +7,7 @@
 import { tokens, normCodec, normSource, normRes } from './query.js'
 import { refOf, natural } from './catalog.js'
 import { sortItems, DEFAULT_DIR } from './shelves.js'
+import { sortByHealth } from './health.js'
 
 // How much a match in each field counts: the name on the tile first, file names last.
 export const WEIGHT = { title: 4, show: 3, artist: 3, album: 3, author: 3, book: 3, series: 2, name: 1.5, file: 1 }
@@ -233,8 +234,9 @@ function phraseAt (toks, want) {
  *    shows rows carry the matching `episodes`, music rows (albums) the matching `tracks`,
  *    books rows the matching `chapters`,
  *    files rows are { entry, i } (i null: the torrent itself).
+ * healthOf(item | entry) -> 0..100 | null: the stream-health score `sort:health` orders by (no score last).
  */
-export function group (cat, hits, entry, sort = null) {
+export function group (cat, hits, entry, sort = null, healthOf = () => null) {
   const movies = new Map(); const shows = new Map(); const music = new Map(); const books = new Map(); const files = []
   const row = (map, item, hit) => {
     let r = map.get(item.id)
@@ -266,12 +268,14 @@ export function group (cat, hits, entry, sort = null) {
     else files.push({ entry: e, i: hit.i, item: ref.item, score: hit.score, why: hit.why })
   }
   const order = list => {
+    if (sort?.by === 'health') return sortByHealth(list, r => healthOf(r.item), sort.dir)
     if (!sort || sort.by === 'relevance') return list.sort((a, b) => b.score - a.score || natural(a.item.sortTitle, b.item.sortTitle))
     const sorted = sortItems(list.map(r => r.item), sort.by, sort.dir || DEFAULT_DIR[sort.by])
     const rowOf = new Map(list.map(r => [r.item, r]))
     return sorted.map(it => rowOf.get(it))
   }
   const fileOrder = list => {
+    if (sort?.by === 'health') return sortByHealth(list, r => healthOf(r.entry), sort.dir)
     if (!sort || sort.by === 'relevance') return list.sort((a, b) => b.score - a.score || natural(a.entry.n, b.entry.n))
     const sign = (sort.dir || DEFAULT_DIR[sort.by]) === 'desc' ? -1 : 1
     const k = FILE_KEY[sort.by]

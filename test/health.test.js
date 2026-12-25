@@ -1,7 +1,8 @@
 import { describe, it, expect } from 'vitest'
 import {
   K, BANDS, bandOf, needFor, score, REASON_WORDS, bandWords, label, ageWords, glyph, sortByHealth,
-  takesHealth, checkable, checkFacts, createHealthCache, createHealthQueue
+  takesHealth, checkable, checkFacts, createHealthCache, createHealthQueue,
+  needOfEntry, wantsAsk, ASK_AGAIN, createSightings, markView, checkedSecs, lineView, whyView
 } from '../js/health.js'
 
 const H = n => String(n).padStart(40, '0').replace(/[^0-9a-f]/g, '0')
@@ -259,7 +260,7 @@ describe('health: cache', () => {
   it('keeps an answer fresh, then stale, then forgets it', () => {
     const { t, c } = mk({ fresh: 10, stale: 100 })
     expect(c.set(H(1), { n: 1 })).toBe(true)
-    expect(c.get(H(1))).toEqual({ facts: { n: 1 }, fresh: true })
+    expect(c.get(H(1))).toEqual({ facts: { n: 1 }, fresh: true, age: 0 })
     t.v = 10; expect(c.get(H(1)).fresh).toBe(true)
     t.v = 11; expect(c.get(H(1)).fresh).toBe(false)
     t.v = 100; expect(c.get(H(1))).not.toBeNull()
@@ -329,6 +330,25 @@ describe('health: queue', () => {
     expect(most).toBe(1)
     expect(q.size).toBe(0)
   })
+  it('its default timers call the browser\'s setTimeout unbound (a method call throws "Illegal invocation" there)', async () => {
+    const real = globalThis.setTimeout
+    globalThis.setTimeout = function (fn, ms) { if (this !== undefined && this !== globalThis) throw new TypeError('Illegal invocation'); return real(fn, ms) }
+    try {
+      const calls = []
+      const q = createHealthQueue({ ask: async list => { calls.push(list); return {} }, wait: 0 })
+      expect(() => q.want(H(1))).not.toThrow()
+      await new Promise(resolve => real(resolve, 20))
+      expect(calls).toEqual([[H(1)]])
+    } finally { globalThis.setTimeout = real }
+  })
+  it('has: wanted and not answered yet, until answered or dropped', async () => {
+    const { ck, q } = setup(fresh)
+    q.want(H(1)); q.want(H(2))
+    expect(q.has(H(1))).toBe(true)
+    q.drop(H(2)); expect(q.has(H(2))).toBe(false)
+    await ck.advance(200)
+    expect(q.has(H(1))).toBe(false)
+  })
   it('a second request waits for the one in flight', async () => {
     let release
     const { ck, calls, q } = setup(list => new Promise(r => { release = () => r(fresh(list)) }))
@@ -395,5 +415,113 @@ describe('health: queue', () => {
     q.want(H(1))
     await new Promise(r => setTimeout(r, 30))
     expect(got).toEqual(['fresh'])
+  })
+})
+
+describe('health: the page views', () => {
+  const fresh = (facts, extra = {}) => ({ facts: { age: 0, dht: null, own: null, ...facts }, fresh: true, age: 0, ...extra })
+  const ME = { tried: 0, made: 0, incoming: false, peak: 0, limit: null }
+  const good = fresh({ state: 'fresh', s: 140, l: 12, n: 3 })
+
+  it('needOfEntry: the largest video, an episode by its meta, all the audio, else the default', () => {
+    const v = (l, m = {}) => ({ l, m: { kind: 'video', ...m } })
+    expect(needOfEntry({ files: [v(1e8), v(4 * 1024 ** 3, { dur: 7200 }), { l: 9e9, m: { kind: 'video', sample: true } }] })).toBeCloseTo(FILM)
+    expect(needOfEntry({ files: [v(1e9, { episode: 3 })] })).toBeCloseTo(1e9 / K.NEED_EPISODE_SECS)
+    expect(needOfEntry({ files: [{ l: 3e6, m: { kind: 'audio', dur: 150 } }, { l: 3e6, m: { kind: 'audio', dur: 150 } }] })).toBe(2e4)
+    expect(needOfEntry({ files: [{ l: 3e6, m: { kind: 'audio', dur: 150 } }, { l: 3e6, m: { kind: 'audio' } }] })).toBe(K.NEED_AUDIO)
+    expect(needOfEntry({ files: [{ l: 5, m: { kind: 'text' } }] })).toBe(K.NEED_DEFAULT)
+    expect(needOfEntry({})).toBe(K.NEED_DEFAULT)
+    expect(needOfEntry(null)).toBe(K.NEED_DEFAULT)
+  })
+
+  it('wantsAsk: never asked, no longer fresh, or a stale or pending answer a minute old', () => {
+    expect(wantsAsk(null)).toBe(true)
+    expect(wantsAsk(fresh({ state: 'fresh' }, { fresh: false }))).toBe(true)
+    expect(wantsAsk(fresh({ state: 'fresh' }, { age: 10 * ASK_AGAIN }))).toBe(false)
+    expect(wantsAsk(fresh({ state: 'stale' }, { age: ASK_AGAIN - 1 }))).toBe(false)
+    expect(wantsAsk(fresh({ state: 'stale' }, { age: ASK_AGAIN }))).toBe(true)
+    expect(wantsAsk(fresh({ state: 'pending' }, { age: ASK_AGAIN }))).toBe(true)
+    expect(wantsAsk(fresh({ state: 'private' }, { age: 10 * ASK_AGAIN }))).toBe(false)
+  })
+
+  it('sightings: the first mark in asks, the last one out lets go', () => {
+    const s = createSightings()
+    expect(s.enter(H(1))).toBe(true)
+    expect(s.enter(H(1))).toBe(false)
+    expect(s.leave(H(1))).toBe(false)
+    expect(s.has(H(1))).toBe(true)
+    expect(s.leave(H(1))).toBe(true)
+    expect(s.has(H(1))).toBe(false)
+    expect(s.leave(H(1))).toBe(false) // never seen: nothing to let go
+  })
+
+  it('markView: a score, stale when the page or the bridge holds it long, checking, unknown', () => {
+    const v = markView(good, ME, FILM)
+    expect(v.n).toBe(97)
+    expect(v.g).toMatchObject({ bars: 4, tone: 'text', state: 'ok' })
+    expect(v.aria).toBe('stream health 97 of 100, streams well')
+    expect(markView({ ...good, fresh: false }, ME, FILM).g.state).toBe('stale')
+    expect(markView(fresh({ state: 'stale', s: 140, l: 12, n: 3 }), ME, FILM).g.state).toBe('stale')
+    expect(markView(null, ME, FILM, { checking: true })).toMatchObject({ n: null, aria: 'checking stream health', g: { state: 'checking', bars: null } })
+    expect(markView(null, ME, FILM)).toMatchObject({ n: null, aria: null, g: { state: 'unknown' } })
+    expect(markView(fresh({ state: 'private' }), ME, FILM).g.state).toBe('private')
+  })
+
+  it('checkedSecs: the bridge age plus the time the page held it', () => {
+    expect(checkedSecs(fresh({ state: 'fresh', age: 30 }, { age: 90500 }))).toBe(120)
+    expect(checkedSecs(null)).toBeNull()
+    expect(checkedSecs({ facts: {}, age: undefined })).toBe(0)
+  })
+
+  it('lineView: no bridge, off, on this device, a score, and the states with none', () => {
+    const base = { bridge: true, on: true, local: false, entry: good, me: ME, need: FILM, checking: false }
+    expect(lineView({ ...base, bridge: false })).toEqual({ button: false, text: 'stream health needs the bridge' })
+    expect(lineView({ ...base, on: false }).text).toMatch(/off/)
+    expect(lineView({ ...base, local: true }).text).toMatch(/on this device/)
+    expect(lineView(base)).toEqual({ button: true, num: 97, band: 'streams well', rest: ['140 sharing', 'checked just now'] })
+    expect(lineView({ ...base, entry: fresh({ state: 'fresh', s: 1400, l: 0, n: 2, age: 120 }) }).rest).toEqual(['1,400 sharing', 'checked 2 min ago'])
+    expect(lineView({ ...base, entry: fresh({ state: 'fresh', s: 0, l: 0, n: 0, dht: 30 }) }).rest[0]).toBe('about 30 on the peer network')
+    expect(lineView({ ...base, entry: null, checking: true }).rest).toEqual(['checking…'])
+    expect(lineView({ ...base, entry: null, on: null }).rest).toEqual(['checking…'])
+    expect(lineView({ ...base, entry: fresh({ state: 'private' }) }).rest).toEqual(['a private torrent: not checked'])
+    expect(lineView({ ...base, entry: fresh({ state: 'pending' }) }).rest).toEqual(['not known yet'])
+  })
+
+  it('whyView: each reason a sentence with its number, the fact rows, and the incoming link only when poor and off', () => {
+    const few = fresh({ state: 'fresh', s: 3, l: 0, n: 2 })
+    const w = whyView(few, ME, 266 * KIB, { trackers: { asked: 5, answered: 4 } })
+    expect(w).toMatchObject({ num: 18, band: 'unlikely to stream', head: '18 · unlikely to stream' })
+    expect(w.sentences).toEqual(['Only 3 people have the whole thing, so a slow connection among them would be felt.'])
+    expect(Object.fromEntries(w.rows)).toMatchObject({ sharing: '3', downloading: '0', 'trackers answered': '2 of 5', 'this connection': 'not measured yet', needs: '266 KiB/s' })
+    expect(w.incoming).toBe(true)
+    expect(whyView(few, ME, 266 * KIB, { incomingOn: true }).incoming).toBe(false)
+    expect(whyView(few, { ...ME, incoming: true }, 266 * KIB).incoming).toBe(false)
+    expect(whyView(good, ME, FILM).incoming).toBe(false) // streams well: no link
+  })
+
+  it('whyView: a fine torrent still gets a sentence; measured reach, peak, the peer network and own fetches are rows', () => {
+    const f = fresh({ state: 'fresh', s: 140, l: 12, n: 3, dht: 44, own: { peak: 2 * 1048576, peers: 30, secs: 400, age: 7200 } })
+    const w = whyView(f, { tried: 400, made: 100, incoming: true, peak: 3 * 1048576, limit: null }, FILM)
+    expect(w.sentences).toEqual(['This bridge has fetched it fast before.'])
+    const rows = Object.fromEntries(w.rows)
+    expect(rows['peer network']).toBe('44 found')
+    expect(rows['fetched here']).toBe('up to 2.0 MiB/s, 2 h ago')
+    expect(rows['this connection']).toBe('reaches 25% of peers · up to 3.0 MiB/s · incoming on')
+    expect(rows['trackers answered']).toBe('3')
+    expect(whyView(good, ME, FILM).sentences).toEqual(['Enough people share it for this connection.'])
+    const low = fresh({ state: 'fresh', s: 40, l: 0, n: 2 })
+    expect(whyView(low, { ...ME, limit: 10 * KIB }, 50 * 1024 * KIB).sentences[0]).toMatch(/download limit/)
+  })
+
+  it('whyView: nothing known yet, a private torrent, and no tracker counts', () => {
+    expect(whyView(null, null, FILM)).toEqual({ num: null, band: '', head: 'No answer yet.', sentences: [], rows: [['needs', '583 KiB/s']], incoming: false })
+    expect(whyView(fresh({ state: 'private' }), ME, FILM).head).toMatch(/private/)
+    const dht = whyView(fresh({ state: 'fresh', s: 0, l: 0, n: 0, dht: 30 }), ME, FILM)
+    expect(Object.fromEntries(dht.rows)).toMatchObject({ sharing: '–', downloading: '–', 'trackers answered': '0' })
+  })
+
+  it('sortByHealth: asc puts the worst first, no score still last', () => {
+    const xs = [{ health: 10 }, { health: null }, { health: 90 }, { health: 50 }]
+    expect(sortByHealth(xs, undefined, 'asc').map(x => x.health)).toEqual([10, 50, 90, null])
   })
 })
