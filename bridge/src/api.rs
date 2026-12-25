@@ -1016,11 +1016,13 @@ async fn events(
             let (peers, down, up) = s.live.as_ref().map_or((0, 0, 0), |l| {
                 (l.snapshot.peer_stats.live, l.download_speed.as_bytes(), l.upload_speed.as_bytes())
             });
-            let on_disk: u64 = s.file_progress.iter().sum();
+            // the bitfield's bytes, not librqbit's counter, which can count a piece twice
+            let files = store::file_bytes(&app.session, &h);
+            let on_disk: u64 = files.iter().sum();
             let state = store::Run::from(&s.state).name();
             let id = h.info_hash();
             out.insert(id.as_string(), json!({
-                "peers": peers, "down": down, "up": up, "have": s.progress_bytes, "files": s.file_progress, "err": s.error,
+                "peers": peers, "down": down, "up": up, "have": s.progress_bytes, "files": files, "err": s.error,
                 "state": state, "onDisk": on_disk, "fromPeers": app.store.fetched(&h), "serving": app.store.serving(id),
             }));
         }
