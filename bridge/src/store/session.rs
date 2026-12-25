@@ -2029,11 +2029,13 @@ mod tests {
         let at = seed.listen_addr().unwrap();
 
         let get = test_session(&get_dir, None).await;
+        // the bridge's own layout: the session's folder is the cache, each torrent in `<hash>`
+        let out = get_dir.join(hex(parse_info(&info).unwrap().hash));
         let opts = AddTorrentOptions {
             paused: true,
             only_files: Some(vec![]),
             overwrite: true,
-            output_folder: Some(get_dir.to_str().unwrap().into()),
+            output_folder: Some(out.to_str().unwrap().into()),
             initial_peers: Some(vec![at]),
             ..Default::default()
         };
@@ -2078,6 +2080,21 @@ mod tests {
         );
 
         get.pause(&h).await.unwrap();
+        // the data file must be there to be made durable first: without it nothing is written
+        let file = out.join("a.mkv");
+        let aside = out.join("a.aside");
+        std::fs::rename(&file, &aside).unwrap();
+        assert_eq!(
+            flush_resume(&get, &get_dir, &h).await,
+            Err(Some(2)),
+            "missing"
+        );
+        assert_eq!(
+            std::fs::read(&bitv).unwrap(),
+            vec![0; pieces],
+            "not written"
+        );
+        std::fs::rename(&aside, &file).unwrap();
         assert_eq!(flush_resume(&get, &get_dir, &h).await, Ok(Flush::InPlace));
         assert_eq!(std::fs::read(&bitv).unwrap(), vec![0xff; pieces], "written");
         #[cfg(unix)]
