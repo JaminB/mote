@@ -91,8 +91,8 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    address, only on subnets the owner made this bridge visible on, with name, install id, port and public key, never
    more bytes than it was asked with; nothing is announced unasked. Asking never works over Tailscale or carrier NAT.
    **Torrent data leaves this bridge for another only so, and none is fetched from one yet**: the loopback peer that
-   will take it (`relay_shim.rs`) is not wired in, and must hand librqbit only a piece whose SHA-1 matched the torrent's
-   own info dict. A link's guest gets the list and never data. A torrent opened from another bridge's list is added to
+   will take it (`relay_shim.rs`) and the client that will ask for it (`relay_pull.rs`) are not wired in, and must hand
+   librqbit only a piece whose SHA-1 matched the torrent's own info dict. A link's guest gets the list and never data. A torrent opened from another bridge's list is added to
    the library and fetched from the swarm; every device keeps its own cache. Never add a sixth route to the share
    listener or another UDP message. Never add another tokenless route. Never lend to a link, lend a private torrent,
    lend a byte range that is not a whole piece, or fetch for another bridge. The bridge caches torrent data in directories it
@@ -223,7 +223,8 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `parse_knock` / `Nearby::knock` / `check_pair` / `parse_change` / `parse_answer` / `parse_pair_change` / `check_relay` in `nearby.rs`,
    the lending routes' `pair_path_ok` / `relay_request_ok` / `is_relay_path` / `query` / `layout` / `spans` / `servable` /
    `have_bits` / `read_have` / `read_piece` / `Lender::admit` / `Lender::resolve` / `Lender::forget` / `answer` (the MAC before any lookup) / `send_bound` / `timed_body` in
-   `relay_host.rs`, `tid` / `Window64` / `Request::parse` in `relay.rs`, `held_in` / `session_bits` (`Lending::held`) in
+   `relay_host.rs`, `tid` / `Window64` / `Request::parse` in `relay.rs`, the asking side's `conflict_ok` / `Counter` / `Standing` / `outcome_of` /
+   `addrs_of` / `cap_of` / `path_of` and `Motes::piece` (`piece_ok` before the seeder gets it) in `relay_pull.rs`, `held_in` / `session_bits` (`Lending::held`) in
    `store/mod.rs`, `put_pair` / `streaming` in `nearby.rs`, the share listener's `conn_admit` / `Conns` / `Conn` / `accept_again_at_once` in `share.rs`, `parse_remote` / `addresses_ok` / `remote_dest_ok` / `dest_allowed` / `check_list` in
    `remotes.rs`, and `parse_list` / `entry_ok` / `etag_ok` / `File::parse_file` in `tracklist.rs` with the tracker list's
    fetch, its one host checked on every hop (`HOSTS`, `fetch::get_capped_if`)) needs a test for the accepting case and the rejecting case.**
@@ -446,8 +447,10 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 the request's checks, the torrent's layout from its info dict, which pieces may be lent (`servable`,
                 `have_bits`), the reads (verified with `piece_ok` before sending), the places and the replay window
                 (`Lender`), the bounded send (`timed_body`) (tested, and over HTTP on 127.0.0.1)
-                relay.rs, relay_shim.rs Mote-to-Mote streaming, the shim not wired in yet (nothing starts or calls it
-                outside tests): the pure decisions and wire (`piece_ok`, `have_ok`, `Window64`, `wanted`, `Request::parse` and
+                relay.rs, relay_shim.rs, relay_pull.rs Mote-to-Mote streaming, the shim and the asking side not wired in
+                yet (nothing starts or calls them outside tests; `relay_pull.rs`: `Motes`, the seeder's `PieceSource` over
+                HTTP to the bridges that lend, tested against `relay_host`'s own routes on 127.0.0.1 through
+                `relay_host::testkit` and a scripted lender): the pure decisions and wire (`piece_ok`, `have_ok`, `Window64`, `wanted`, `Request::parse` and
                 its MAC) and the loopback seeder over a `PieceSource` (`handshake_ok`, `claim`, `parse_message`,
                 `announce`, `piece_timeout`; 16 served, 32 handshaking, 4 fetches at once), tested
                 with a raw client and, on Linux in CI, against real librqbit sessions (`relay_proof_*`)
@@ -1195,7 +1198,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   real librqbit session (Linux in CI only) every piece librqbit wrote read back equal, and a loaded torrent is lent by
   librqbit's bitfield over a stale `.bitv`. Over plain HTTP an observer on the network sees the pair's id, piece numbers,
   sizes and timing, not which torrent (`tid`). A pair that keeps connections open for the whole 90 s holds at most 8.
-  Nothing asks these routes yet (the asking side is a later version), so **never run between two real bridges**, on a
+  Nothing asks these routes yet: the asking side (`relay_pull.rs`) is built and tested against them in process on
+  127.0.0.1 but not wired in (a later version), so **never run between two real bridges**, on a
   real network or over Tailscale. A torrent not loaded in this run is lent from its stored `.bitv` and info dict; the
   `.bitv` may be up to 16 MiB of pieces behind librqbit's memory (fewer lent, never a wrong one: every piece is
   hash-checked before it is sent). A paired bridge with the switch on learns which torrents of the list this one has
