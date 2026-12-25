@@ -224,7 +224,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    the lending routes' `pair_path_ok` / `relay_request_ok` / `is_relay_path` / `query` / `layout` / `spans` / `servable` /
    `have_bits` / `read_have` / `read_piece` / `Lender::admit` / `Lender::resolve` / `Lender::forget` / `answer` (the MAC before any lookup) / `send_bound` / `timed_body` in
    `relay_host.rs`, `tid` / `Window64` / `Request::parse` in `relay.rs`, the asking side's `conflict_ok` / `Counter` / `Standing` / `outcome_of` /
-   `addrs_of` / `cap_of` / `path_of` and `Motes::piece` (`piece_ok` before the seeder gets it) in `relay_pull.rs`, `held_in` / `session_bits` (`Lending::held`) in
+   `addrs_of` / `cap_of` / `path_of` / `piece_bound` / `too_slow` / `Motes::attach` and `Motes::piece` (`piece_ok` before the seeder gets it) in `relay_pull.rs`, `held_in` / `session_bits` (`Lending::held`) in
    `store/mod.rs`, `put_pair` / `streaming` in `nearby.rs`, the share listener's `conn_admit` / `Conns` / `Conn` / `accept_again_at_once` in `share.rs`, `parse_remote` / `addresses_ok` / `remote_dest_ok` / `dest_allowed` / `check_list` in
    `remotes.rs`, and `parse_list` / `entry_ok` / `etag_ok` / `File::parse_file` in `tracklist.rs` with the tracker list's
    fetch, its one host checked on every hop (`HOSTS`, `fetch::get_capped_if`)) needs a test for the accepting case and the rejecting case.**
