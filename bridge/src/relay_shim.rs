@@ -295,8 +295,13 @@ impl Shim {
         self.addr
     }
 
+    #[cfg(test)]
     pub fn stats(&self) -> &Stats {
         &self.stats
+    }
+
+    pub fn stats_arc(&self) -> Arc<Stats> {
+        self.stats.clone()
     }
 }
 
@@ -700,30 +705,51 @@ async fn wait(out: &mut Out, f: &mut Fetch) -> Result<Option<Vec<u8>>, Close> {
 pub enum Owner {
     /// This process: the bridge's own librqbit.
     Here,
-    /// Another process (or the table says nothing of it).
+    /// Another process, or the OS did not say (a failed table query, a system where it is not
+    /// asked): refused.
     Elsewhere,
-    /// The OS does not say (macOS, an Android that hides `/proc/net/tcp`): the peer id is then the
-    /// only check.
-    Unknown,
 }
 
-/// The shim's admission: never a socket another process holds.
+/// Whether the OS can tell this bridge who holds a loopback socket: Windows (the TCP table) and
+/// Linux (`/proc`). Elsewhere (macOS, Android) streaming from other Motes is not available.
+pub const OWNER_KNOWN: bool = cfg!(any(windows, target_os = "linux"));
+
+/// The shim's admission: only a socket this process holds. Never on the peer id alone.
 pub fn admit_owner(o: Owner) -> bool {
-    o != Owner::Elsewhere
+    o == Owner::Here
 }
 
 /// The shim's `Admit`: the connecting end of `s` is this process's own (Windows: the owner's
-/// process id in the TCP table; Linux and Android: the socket's inode among this process's
-/// descriptors), else refused; where the OS does not say, admitted on the peer id alone.
+/// process id in the TCP table; Linux: the socket's inode among this process's descriptors),
+/// else refused, also when the OS does not say.
 pub fn own_socket(s: &TcpStream) -> bool {
     admit_owner(owner_of(s))
 }
 
-pub fn owner_of(s: &TcpStream) -> Owner {
+/// The connecting end of an accepted socket: its address and the shim's, from the socket itself.
+fn ends(s: &TcpStream) -> Option<(SocketAddrV4, SocketAddrV4)> {
     match (s.peer_addr(), s.local_addr()) {
-        (Ok(SocketAddr::V4(peer)), Ok(SocketAddr::V4(shim))) => owner_os(peer, shim),
+        (Ok(SocketAddr::V4(client)), Ok(SocketAddr::V4(shim))) => Some((client, shim)),
+        _ => None,
+    }
+}
+
+#[cfg(windows)]
+pub fn owner_of(s: &TcpStream) -> Owner {
+    owner_of_row(client_row(s), std::process::id())
+}
+
+#[cfg(target_os = "linux")]
+pub fn owner_of(s: &TcpStream) -> Owner {
+    match client_inode(s) {
+        Some(i) if inode_is_ours(i) => Owner::Here,
         _ => Owner::Elsewhere,
     }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+pub fn owner_of(_: &TcpStream) -> Owner {
+    Owner::Elsewhere
 }
 
 /// One connection of the OS's TCP table: its two ends and the process that owns it.
@@ -735,10 +761,26 @@ pub struct Row {
     pub pid: u32,
 }
 
-/// The connection from `peer` to the shim at `shim`: ours only when its owner is `me`.
+/// The table's row of the client's end of the connection from `client` to the shim at `shim`
+/// (its local end is the client's, its remote the shim's), the first that matches.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub fn owner_in(rows: &[Row], peer: SocketAddrV4, shim: SocketAddrV4, me: u32) -> Owner {
-    match rows.iter().find(|r| r.local == peer && r.remote == shim) {
+pub fn row_in(rows: &[Row], client: SocketAddrV4, shim: SocketAddrV4) -> Option<Row> {
+    rows.iter()
+        .find(|r| r.local == client && r.remote == shim)
+        .copied()
+}
+
+/// That connection: ours only when the client's end is owned by `me` (`client_row` and
+/// `owner_of` on Windows, as a table).
+#[cfg(test)]
+pub fn owner_in(rows: &[Row], client: SocketAddrV4, shim: SocketAddrV4, me: u32) -> Owner {
+    owner_of_row(row_in(rows, client, shim), me)
+}
+
+/// The client's row found (or not): ours only when `me` owns it.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn owner_of_row(r: Option<Row>, me: u32) -> Owner {
+    match r {
         Some(r) if r.pid == me => Owner::Here,
         _ => Owner::Elsewhere,
     }
@@ -770,8 +812,10 @@ pub fn rows_of(words: &[u32]) -> Vec<Row> {
         .collect()
 }
 
+/// The client's row of an accepted socket in Windows' TCP table (`None`: not there, or the table
+/// could not be read).
 #[cfg(windows)]
-fn owner_os(peer: SocketAddrV4, shim: SocketAddrV4) -> Owner {
+pub fn client_row(s: &TcpStream) -> Option<Row> {
     #[link(name = "iphlpapi")]
     extern "system" {
         fn GetExtendedTcpTable(
@@ -786,6 +830,7 @@ fn owner_os(peer: SocketAddrV4, shim: SocketAddrV4) -> Owner {
     const AF_INET: u32 = 2;
     const TCP_TABLE_OWNER_PID_CONNECTIONS: i32 = 4;
     const NO_ERROR: u32 = 0;
+    let (client, shim) = ends(s)?;
     let mut size = 0u32;
     // the table may grow between the two calls: a few tries
     for _ in 0..4 {
@@ -804,16 +849,16 @@ fn owner_os(peer: SocketAddrV4, shim: SocketAddrV4) -> Owner {
             )
         };
         if r == NO_ERROR {
-            return owner_in(&rows_of(&words), peer, shim, std::process::id());
+            return row_in(&rows_of(&words), client, shim);
         }
         size = have.saturating_add(1024);
     }
-    Owner::Unknown
+    None
 }
 
 /// In `/proc/net/tcp` or `tcp6` (a v4 address mapped into v6 there), the inode of the socket from
 /// `local` to `remote`.
-#[cfg_attr(not(any(target_os = "linux", target_os = "android")), allow(dead_code))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn inode_in(table: &str, local: SocketAddrV4, remote: SocketAddrV4) -> Option<u64> {
     let end = |s: &str| -> Option<SocketAddrV4> {
         let (a, p) = s.split_once(':')?;
@@ -840,35 +885,25 @@ pub fn inode_in(table: &str, local: SocketAddrV4, remote: SocketAddrV4) -> Optio
     })
 }
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
-fn owner_os(peer: SocketAddrV4, shim: SocketAddrV4) -> Owner {
-    let tables: Vec<String> = ["/proc/net/tcp", "/proc/net/tcp6"]
+/// The inode of the client's end of an accepted socket (`None`: not found, or no table).
+#[cfg(target_os = "linux")]
+pub fn client_inode(s: &TcpStream) -> Option<u64> {
+    let (client, shim) = ends(s)?;
+    ["/proc/net/tcp", "/proc/net/tcp6"]
         .iter()
         .filter_map(|f| std::fs::read_to_string(f).ok())
-        .collect();
-    if tables.is_empty() {
-        return Owner::Unknown;
-    }
-    let Some(inode) = tables.iter().find_map(|t| inode_in(t, peer, shim)) else {
-        return Owner::Elsewhere;
-    };
-    let Ok(fds) = std::fs::read_dir("/proc/self/fd") else {
-        return Owner::Unknown;
-    };
-    let want = format!("socket:[{inode}]");
-    let ours = fds
-        .flatten()
-        .any(|e| std::fs::read_link(e.path()).is_ok_and(|l| l.as_os_str() == want.as_str()));
-    if ours {
-        Owner::Here
-    } else {
-        Owner::Elsewhere
-    }
+        .find_map(|t| inode_in(&t, client, shim))
 }
 
-#[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
-fn owner_os(_: SocketAddrV4, _: SocketAddrV4) -> Owner {
-    Owner::Unknown
+/// Whether this process holds the socket `inode` (a failed read: no).
+#[cfg(target_os = "linux")]
+fn inode_is_ours(inode: u64) -> bool {
+    let Ok(fds) = std::fs::read_dir("/proc/self/fd") else {
+        return false;
+    };
+    let want = format!("socket:[{inode}]");
+    fds.flatten()
+        .any(|e| std::fs::read_link(e.path()).is_ok_and(|l| l.as_os_str() == want.as_str()))
 }
 
 #[cfg(test)]
@@ -1719,8 +1754,20 @@ mod tests {
         ] {
             assert_eq!(owner_in(&rows, peer, shim, me), want, "{why}");
         }
-        assert!(admit_owner(Owner::Here) && admit_owner(Owner::Unknown));
-        assert!(!admit_owner(Owner::Elsewhere));
+        assert!(admit_owner(Owner::Here));
+        assert!(!admit_owner(Owner::Elsewhere), "never on the peer id alone");
+        // the client's row is another process's, the shim's own accepted end is ours: refused
+        let both = [
+            row("127.0.0.1:40000", "127.0.0.1:50000", me),
+            row("127.0.0.1:50000", "127.0.0.1:40000", 7),
+        ];
+        assert_eq!(owner_in(&both, peer, shim, me), Owner::Elsewhere);
+        assert_eq!(row_in(&both, peer, shim), Some(both[1]), "the client's end");
+        assert_eq!(
+            owner_in(&both, shim, peer, me),
+            Owner::Here,
+            "(swapped, it would pass)"
+        );
         // Windows' table: addresses and ports in network order, a count first
         let ip = |a: [u8; 4]| u32::from_ne_bytes(a);
         let port = |p: u16| u32::from_ne_bytes([(p >> 8) as u8, p as u8, 0, 0]);
@@ -1794,20 +1841,39 @@ mod tests {
     }
 
     /// The real table: a connection made from this process to a listener of its own is its own
-    /// (on Windows and Linux; elsewhere the OS does not say).
+    /// (on Windows and Linux), found by the client's own end; elsewhere refused.
     #[tokio::test]
     async fn a_connection_from_this_process_is_its_own() {
         let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let at = l.local_addr().unwrap();
-        let _c = TcpStream::connect(at).await.unwrap();
+        let c = TcpStream::connect(at).await.unwrap();
         let (s, _) = l.accept().await.unwrap();
-        let want = if cfg!(any(windows, target_os = "linux", target_os = "android")) {
+        let want = if OWNER_KNOWN {
             Owner::Here
         } else {
-            Owner::Unknown
+            Owner::Elsewhere
         };
         assert_eq!(owner_of(&s), want);
-        assert!(own_socket(&s));
+        assert_eq!(own_socket(&s), OWNER_KNOWN);
+        #[cfg(windows)]
+        {
+            let r = client_row(&s).expect("in the table");
+            assert_eq!(
+                SocketAddr::V4(r.local),
+                c.local_addr().unwrap(),
+                "the client's end"
+            );
+            assert_eq!(SocketAddr::V4(r.remote), at);
+            assert_eq!(r.pid, std::process::id());
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::fd::AsRawFd;
+            let link = std::fs::read_link(format!("/proc/self/fd/{}", c.as_raw_fd())).unwrap();
+            let want = format!("socket:[{}]", client_inode(&s).expect("in the table"));
+            assert_eq!(link.as_os_str(), want.as_str(), "the client's end");
+        }
+        drop(c);
     }
 
     // ---- the proofs: real librqbit sessions on 127.0.0.1 ----

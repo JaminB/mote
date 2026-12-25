@@ -2561,7 +2561,17 @@ async fn nearby_ask_stop(State(app): S, Path((_t, id)): Path<(String, String)>) 
         Ok(c) => c,
         Err(r) => return r,
     };
-    let done = cell.lock().unwrap().cancel(&id, |d| save_nearby(&app, d));
+    let mut n = cell.lock().unwrap();
+    let before: Vec<String> = n.data.hosts.iter().map(|h| h.id.clone()).collect();
+    let done = n.cancel(&id, |d| save_nearby(&app, d));
+    // a yes taken back: no piece is asked of that bridge again, from now on
+    for gone in before
+        .iter()
+        .filter(|b| !n.data.hosts.iter().any(|h| &h.id == *b))
+    {
+        app.pull.forget_host(gone);
+    }
+    drop(n);
     done.map_or_else(|r| r, |()| StatusCode::NO_CONTENT.into_response())
 }
 
@@ -2813,6 +2823,8 @@ async fn remotes_remove(State(app): S, Path((_t, id)): Path<(String, String)>) -
             d.hosts.retain(|h| h.id != id);
             Ok(())
         });
+        // no piece is asked of it again, from now on
+        app.pull.forget_host(&id);
         return forget_reached_if_gone(done, &app.reached, &id)
             .map_or_else(|r| r, |()| StatusCode::NO_CONTENT.into_response());
     }
@@ -3155,6 +3167,9 @@ mod tests {
             "axum::serve(conns.tap_io(|_|{}),",
             "unpair(&pid,|d|save_nearby(&app,d));app.lender.forget(&pid);",
             ".put_pair(&pid,&body,|d|save_nearby(&app,d));app.lender.forget(&pid);",
+            "app.pull.forget_host(&id);returnforget_reached_if_gone(done,&app.reached,&id)",
+            "letdone=n.cancel(&id,|d|save_nearby(&app,d));",
+            "{app.pull.forget_host(gone);}drop(n);",
         ] {
             assert_eq!(squeezed.matches(want).count(), 1, "{want}");
         }

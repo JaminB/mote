@@ -135,22 +135,26 @@ pub async fn prepare_load(app: &App, hx: &str) {
     let Ok(id) = Id20::from_str(hx) else {
         return;
     };
-    prepare_motes(app, hx, id).await;
-    if app.session.get(TorrentIdOrHash::Hash(id)).is_some() {
-        return;
-    }
-    let Some(e) = app.store.entry(hx) else {
-        return;
+    // the lenders and the trackers at once: a load waits for the longer of the two (3 s at most),
+    // never their sum
+    let trackers = async {
+        if app.session.get(TorrentIdOrHash::Hash(id)).is_some() {
+            return;
+        }
+        let Some(e) = app.store.entry(hx) else {
+            return;
+        };
+        let private = app.store.private_of(&app.session, id);
+        crate::trackers::learn_for_load(
+            &app.store.seen,
+            &e.trackers,
+            private,
+            std::time::Instant::now(),
+            |l| async move { crate::trackers::filter_many(&l).await.0 },
+        )
+        .await;
     };
-    let private = app.store.private_of(&app.session, id);
-    crate::trackers::learn_for_load(
-        &app.store.seen,
-        &e.trackers,
-        private,
-        std::time::Instant::now(),
-        |l| async move { crate::trackers::filter_many(&l).await.0 },
-    )
-    .await;
+    tokio::join!(prepare_motes(app, hx, id), trackers);
 }
 
 /// What paired bridges that lend hold of this torrent, asked before a load a request waits for
@@ -165,15 +169,13 @@ async fn prepare_motes(app: &App, hx: &str, id: Id20) {
         .as_ref()
         .map(|n| n.lock().unwrap().data.hosts.clone())
         .unwrap_or_default();
-    if hosts.is_empty() || app.store.entry(hx).is_none() {
+    if app.store.entry(hx).is_none() {
         return;
     }
+    // no bridge that allowed this one left: `prepare` lets go of the lenders
     let private = app.store.private_of(&app.session, id);
     let info = app.store.info_path(hx);
-    let g = move || {
-        let l = crate::relay_host::layout(&std::fs::read(info).ok()?, id)?;
-        (!l.private).then_some(l.g)
-    };
+    let g = move || crate::relay_pull::geometry_of(&std::fs::read(info).ok()?, id);
     app.pull.prepare(id.0, private, g, hosts).await;
 }
 
@@ -463,16 +465,32 @@ pub(super) fn refused_reload_due(app: &App, h: &Handle, own: Option<usize>) -> b
 /// (`trackers::action`, `At::BeforeStart`).
 pub(super) fn motes_reload_due(app: &App, h: &Handle, own: Option<usize>) -> bool {
     let id = h.info_hash();
-    let readers = app.store.readers_besides(id, own);
+    motes_reload_wanted(run_of(h), app.store.readers_besides(id, own), || {
+        app.pull
+            .reload_due(id.0, app.store.private_of(&app.session, id))
+    })
+}
+
+/// `motes_reload_due` as a table: only where a refused tracker would be (paused, unread, before a
+/// start), and only when the seeder is due to that handle (`Pull::reload_due`).
+pub(super) fn motes_reload_wanted(
+    run: crate::store::Run,
+    readers: bool,
+    pull_due: impl FnOnce() -> bool,
+) -> bool {
     crate::trackers::action(
         crate::trackers::Reload::Refused,
-        run_of(h),
+        run,
         readers,
         At::BeforeStart,
     ) == Act::Reload
-        && app
-            .pull
-            .reload_due(id.0, app.store.private_of(&app.session, id))
+        && pull_due()
+}
+
+/// Whether `reload_refused` loads the handle again: for a refused tracker (`need`), or so that
+/// librqbit dials the seeder (`for_motes`).
+pub(super) fn reload_wanted(need: bool, for_motes: bool) -> bool {
+    need || for_motes
 }
 
 /// Before a paused handle starts (a play, a lease, warm or keep): one holding a tracker this run
@@ -493,7 +511,7 @@ pub async fn reload_refused(app: &App, h: Handle, own: Option<usize>) -> Result<
     // or so that librqbit dials the loopback seeder (a handle not loaded with it in this run);
     // never without its info dict, whose load would fail: it then starts as it is
     let for_motes = !need && motes_reload_due(app, &h, own) && app.store.has_info(&hx);
-    let need = need || for_motes;
+    let need = reload_wanted(need, for_motes);
     reload_when(h, need, async {
         if for_motes {
             logln!("Motes: a torrent loaded again before it starts, to play from another Mote too");
@@ -618,6 +636,63 @@ pub async fn tracker_upkeep(app: Arc<App>, first: Recheck) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Rule 9, `motes_reload_wanted` / `reload_wanted`: the seeder's reload only where a refused
+    /// tracker's would be (paused, unread, before a start) and only when it is due; and it is a
+    /// reload of its own, whatever the trackers say.
+    #[test]
+    fn a_handle_is_loaded_again_for_the_seeder_only_paused_unread_and_due() {
+        use crate::store::Run;
+        assert!(motes_reload_wanted(Run::Paused, false, || true));
+        assert!(
+            !motes_reload_wanted(Run::Paused, false, || false),
+            "not due"
+        );
+        assert!(
+            !motes_reload_wanted(Run::Paused, true, || true),
+            "another reader"
+        );
+        assert!(
+            !motes_reload_wanted(Run::Live, false, || true),
+            "running: never mid-stream"
+        );
+        for run in [
+            Run::Paused,
+            Run::Live,
+            Run::Errored,
+            Run::Checking { will_run: false },
+            Run::Checking { will_run: true },
+        ] {
+            for readers in [false, true] {
+                let tracker = crate::trackers::action(
+                    crate::trackers::Reload::Refused,
+                    run,
+                    readers,
+                    At::BeforeStart,
+                ) == Act::Reload;
+                assert_eq!(
+                    motes_reload_wanted(run, readers, || true),
+                    tracker,
+                    "{run:?}"
+                );
+                assert!(!motes_reload_wanted(run, readers, || false));
+            }
+        }
+        assert!(reload_wanted(false, true), "for the seeder alone");
+        assert!(reload_wanted(true, false) && reload_wanted(true, true));
+        assert!(!reload_wanted(false, false));
+        // the glue asks them, and the seeder's reload is never without its info dict
+        let code = include_str!("tracking.rs");
+        let code = &code[..code.find("#[cfg(test)]").unwrap()];
+        let sq: String = code.chars().filter(|c| !c.is_whitespace()).collect();
+        for want in [
+            "letfor_motes=!need&&motes_reload_due(app,&h,own)&&app.store.has_info(&hx);letneed=reload_wanted(need,for_motes);reload_when(h,need,async{",
+            "letg=move||crate::relay_pull::geometry_of(&std::fs::read(info).ok()?,id);app.pull.prepare(id.0,private,g,hosts).await;",
+            "tokio::join!(prepare_motes(app,hx,id),trackers);",
+        ] {
+            assert_eq!(sq.matches(want).count(), 1, "{want}");
+        }
+    }
 
     /// A round of more than `MAX_NAMES` asks gives the rest back to upkeep, ahead of what was asked
     /// while it ran, and wakes it; a round that took everything gives nothing back.

@@ -466,6 +466,7 @@ async fn run(
         lan: flag("--lan"),
         cache_limit: arg("--cache-limit").is_some(),
         autostart: state != install::State::Installed,
+        from_motes: !relay_pull::AVAILABLE,
     };
     let saved = if persistent {
         settings::load(&dirs.data, api::now())
@@ -483,6 +484,8 @@ async fn run(
     if locks.cache_limit {
         running.cache_limit = Some(limit); // what --cache-limit set, not what the file says
     }
+    // where the loopback peer cannot tell who connects, streaming from other Motes reads off
+    running.from_motes &= relay_pull::AVAILABLE;
 
     if state == install::State::Installed && persistent {
         // the start-at-login entry follows the saved setting (someone may have removed it by hand)
@@ -2215,6 +2218,7 @@ mod tests {
             lan: false,
             cache_limit: true,
             autostart: false,
+            from_motes: false,
         };
         // The limit in effect (40), not the setting (50).
         let l = start_line(true, 7, &s, &locks, install::State::Dev, true, 40);

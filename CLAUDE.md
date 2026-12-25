@@ -92,11 +92,14 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    more bytes than it was asked with; nothing is announced unasked. Asking never works over Tailscale or carrier NAT.
    **Torrent data leaves this bridge for another only so, and comes from another only through this bridge's own
    loopback peer** (`relay_shim.rs`, started by `relay_pull.rs` the first time a torrent has a lender: 127.0.0.1 on a
-   port the OS picks, admitting only a socket whose other end this process holds (`own_socket`: the owner's process id in
-   Windows' TCP table, the socket's inode among this process's descriptors on Linux and Android; where the OS does not
-   say, macOS and an Android that hides `/proc/net/tcp`, on this session's own peer id alone, which every handshake
-   carries and PEX can pass on, so there another local program can make this bridge ask a lender for pieces), answering
-   only a torrent attached that is not private, while the setting `fromMotes` is on (on by default, applied at once)).
+   port the OS picks, admitting only a socket whose other end this process holds (`own_socket`: the owner's process id of
+   the client's own row in Windows' TCP table, the client socket's inode among this process's descriptors on Linux; a
+   table that cannot be read refuses; never on the peer id alone), answering only a torrent attached that is not private,
+   while the setting `fromMotes` is on (off by default, applied at once). Where the OS cannot say who holds a socket
+   (macOS, Android) it is not available: `fromMotes` reads off and cannot be turned on (`relay_pull::AVAILABLE`).
+   librqbit 9.1 passes its live outgoing peers to the swarm in PEX (`ut_pex`, unfiltered, no option to stop it), so a
+   stranger in the swarm of a torrent attached can learn `127.0.0.1:<the loopback peer's port>` (a port constant for the
+   run: a fingerprint of a Mote, not this machine's address; it reaches only that stranger's own loopback).
    It is given to librqbit as an initial peer of a load only (never stored with a torrent, shared or put in a magnet) when a
    bridge that allowed this one said in its sealed list that it lets this one stream (`"relay": 1`) and named the torrent,
    and its `have` said it holds a piece; a paused handle not loaded with it in this run is loaded again before it starts
@@ -238,9 +241,10 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `have_bits` / `read_have` / `read_piece` / `Lender::admit` / `Lender::resolve` / `Lender::forget` / `answer` (the MAC before any lookup) / `send_bound` / `timed_body` in
    `relay_host.rs`, `tid` / `Window64` / `Request::parse` in `relay.rs`, the asking side's `conflict_ok` / `Counter` / `Standing` / `outcome_of` /
    `addrs_of` / `cap_of` / `path_of` / `piece_bound` / `too_slow` / `Motes::attach` and `Motes::piece` (`piece_ok` before the seeder gets it) / `list_relay` / `lenders_of` / `attach_wanted` /
-   `peer_given` / `reload_for_shim` / `Pull::initial_peer` / `Pull::reload_due` in `relay_pull.rs`, `motes_reload_due` in
-   `store/tracking.rs`, the loopback peer's admission `own_socket` / `owner_of` / `owner_in` / `rows_of` / `inode_in` /
-   `admit_owner` in `relay_shim.rs`, `held_in` / `session_bits` (`Lending::held`) in
+   `peer_given` / `reload_for_shim` / `list_due` / `list_backoff` / `geometry_of` / `Pull::initial_peer` / `Pull::reload_due` /
+   `Pull::forget_host` in `relay_pull.rs`, `motes_reload_wanted` / `reload_wanted` in `store/tracking.rs`, the settings'
+   `fromMotes` lock (`Locks::from_motes`), the loopback peer's admission `own_socket` / `owner_of` / `row_in` /
+   `owner_of_row` / `client_row` / `rows_of` / `inode_in` / `client_inode` / `admit_owner` in `relay_shim.rs`, `held_in` / `session_bits` (`Lending::held`) in
    `store/mod.rs`, `put_pair` / `streaming` in `nearby.rs`, the share listener's `conn_admit` / `Conns` / `Conn` / `accept_again_at_once` in `share.rs`, `parse_remote` / `addresses_ok` / `remote_dest_ok` / `dest_allowed` / `check_list` in
    `remotes.rs`, and `parse_list` / `entry_ok` / `etag_ok` / `File::parse_file` in `tracklist.rs` with the tracker list's
    fetch, its one host checked on every hop (`HOSTS`, `fetch::get_capped_if`)) needs a test for the accepting case and the rejecting case.**
@@ -1222,25 +1226,36 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   hash-checked before it is sent). A paired bridge with the switch on learns which torrents of the list this one has
   downloaded and how much of each. A stolen `nearby.json` with the switch on yields data. Reads of up to 16 MiB a
   piece, 4 at once: up to about 64 MiB in memory while lending. `upload` and `upLimit` do not apply to lending.
-  **Playing from a pair** (0.9, `relay_pull.rs`, the loopback peer `relay_shim.rs`, setting `fromMotes`, on by default,
-  applied at once; no control on the page yet): before a load a request waits for (a play, a mode, a resume) the bridge asks
-  each bridge that allowed this one and whose sealed list in this run (the page's, or one it asks itself, at most once a
-  minute, again after 15 minutes) said `"relay": 1` and named the torrent what it holds (`have`), within 2 s (then the load
-  goes on without it, and the asking for the next one), and gives librqbit its loopback peer as an initial peer when one
-  holds a piece; a handle restored from librqbit's session list is loaded again before it starts (pieces kept). Pieces
-  that lender lacks come from the swarm as before: librqbit still announces to trackers and the DHT. A lender that fails
-  (no answer in time, a bad answer, a piece that is not the info dict's) is not asked for pieces until a `have` answers
-  again (after 2, 4, 8 s), and after 4 failures in a row not in this run; each failure also costs librqbit's backoff
-  for the loopback peer (10 s, then longer). Unit-tested, against `relay_host`'s own routes and a scripted lender on
+  **Playing from a pair** (0.9, `relay_pull.rs`, the loopback peer `relay_shim.rs`, setting `fromMotes`, **off by
+  default** until it has been run between two real bridges, applied at once; no control on the page yet; not available
+  on macOS and Android, where the OS cannot say which process holds a loopback socket): before a load a request waits for
+  (a play, a mode, a resume) the bridge asks each bridge that allowed this one and whose sealed list in this run (the
+  page's, or one it asks itself, at most once a minute, again after 15 minutes; a list that could not be had is not asked
+  again for 1, then 5, then 15 minutes) said `"relay": 1` and named the torrent what it holds (`have`), at the same time
+  as the tracker check, so a load waits at most the tracker check's 3 s, never the sum (the lenders' part is bounded at
+  2 s; the asking goes on for the next load). A torrent already attached to the same lenders waits for nothing (what they
+  hold is asked again in the background, at most every 20 s), and neither does a second request (a seek) while one
+  prepares. The bridge gives librqbit its loopback peer as an initial peer when a lender holds a piece; a handle restored
+  from librqbit's session list is loaded again before it starts (pieces kept). Pieces that lender lacks come from the
+  swarm as before: librqbit still announces to trackers and the DHT. A bridge taken away here (removed, a yes taken
+  back) is asked nothing more at once (`Pull::forget_host`); one at another address or re-paired is asked there from the
+  next load. **Worst case added to a play**: the load's wait above (at most 3 s, as before 0.9), then a piece the player
+  waits on that librqbit asked of the loopback peer: a lender that stalls holds it at most `piece_bound` (3/4 of the
+  loopback peer's own bound: 6 s for pieces up to 2 MiB, up to 48 s for a 16 MiB piece) before it is counted as failed and
+  librqbit gets the piece elsewhere; a lender that answers its `have` but stalls on pieces can do that at most 4 times in a
+  run (2, 4, 8 s apart, each costing librqbit's backoff for the loopback peer, 10 s, then longer) before it is left; one
+  slower than 256 KiB/s (plus 0.5 s) for 3 pieces in a row is hidden the same way; a busy one (429, 503) is waited for
+  (1 s, 2 s) within the same bound, never counted. Unit-tested, against `relay_host`'s own routes and a scripted lender on
   127.0.0.1, and against real librqbit sessions (Linux in CI only, `relay_proof_i`: a file's pieces from the lender over
   HTTP while a seed held the other file, then a lender that went away mid-way with the torrent completed from the seed).
-  Never run between two real bridges, on a real network or over Tailscale, on macOS (admission there falls back to the
-  peer id) or Android. Not done: the swarm peer counts (`/state`, the `Peers:` line, the stuck-piece kick's 2 live peers)
-  still count the loopback peer as one; the `have` of an attached torrent is asked again only when a load prepares it
-  (at most every 20 s), so pieces a lender gets later are not announced meanwhile; `downLimit` also limits pieces from a
-  pair; a lender's list knowledge is in memory only, so after a restart the first play of a torrent waits for its lists
-  (within the 2 s). The owner of the lending bridge learns which of its torrents this one plays and which pieces. Plain
-  HTTP on the home network: the bodies are sealed, the piece numbers and sizes are not.
+  Never run between two real bridges, on a real network or over Tailscale, or on Linux outside CI. Not done: the swarm
+  peer counts (`/state`, the `Peers:` line, the stuck-piece kick's 2 live peers) still count the loopback peer as one
+  (for the page, PR 5: its peer count overlaps); pieces a lender gets after the last `have` are not announced until the
+  next load asks; `downLimit` also limits pieces from a pair; a lender's list knowledge is in memory only, so after a
+  restart the first play of a torrent waits for its lists (within the 2 s); PEX passes the loopback peer's address and
+  port to the swarm (rule 8). The owner of the lending bridge learns which of its torrents this one loads (a play, a mode,
+  a resume) and which pieces. Plain HTTP on the home network: the bodies are sealed, the piece numbers and sizes are not.
+  Going back to a 0.8 bridge: one whose owner turned `fromMotes` on has a `settings.json` that 0.8 sets aside.
 * Trackers (`trackers.rs`, decisions in `netguard.rs`): only trackers whose addresses are all public are handed
   to librqbit, checked at add, at a load and at each start-up. The check decides only what librqbit gets in this run
   (`TrackerDecision`, `Seen`): every tracker as given is stored (32 at most, 512 bytes each), whether refused or silent,
