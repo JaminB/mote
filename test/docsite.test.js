@@ -71,6 +71,12 @@ describe('docsite: routes', () => {
     expect(r.asked.length).toBeLessThanOrEqual(80)
   })
 
+  it('a part of the address longer than 200 characters is no page', () => {
+    expect(docRoute('#/bridge/' + 'a'.repeat(200), pages)).toEqual({ id: 'bridge', anchor: 'a'.repeat(200) })
+    expect(docRoute('#/bridge/' + 'a'.repeat(201), pages).id).toBeNull()
+    expect(docRoute('#/' + 'b'.repeat(201), pages).id).toBeNull()
+  })
+
   it('builds the addresses the router reads back', () => {
     expect(docHref(INDEX)).toBe('#/')
     expect(docHref(INDEX, 'x')).toBe('#/README/x')
@@ -170,6 +176,13 @@ describe('docsite: elements', () => {
     expect(out('# A *b*\n\n**c** `d`  \ne\n\n---')).toBe('<h1 id="a-b">A <em>b</em></h1><p><strong>c</strong> <code>d</code><br></br>e</p><hr></hr>')
   })
 
+  it('h2 and h3 link to themselves; h1 and h4 do not', () => {
+    expect(out('## Start *flags*\n\n### Windows\n\n#### deep', 'bridge')).toBe(
+      '<h2 id="start-flags">Start <em>flags</em><a class="self" href="#/bridge/start-flags" aria-label="Link to the section Start flags">#</a></h2>' +
+      '<h3 id="windows">Windows<a class="self" href="#/bridge/windows" aria-label="Link to the section Windows">#</a></h3><h4 id="deep">deep</h4>')
+    expect(out('## Top')).toContain('href="#/README/top"')
+  })
+
   it('code blocks keep their text and language, focusable to scroll', () => {
     expect(out('```sh\n<b>x</b>\n```')).toBe('<pre tabindex="0"><code data-lang="sh"><b>x</b></code></pre>')
     expect(build('```\n<b>x</b>\n```')[0].children[0].children[0]).toEqual(expect.objectContaining({ isText: true, text: '<b>x</b>' }))
@@ -189,7 +202,7 @@ describe('docsite: elements', () => {
   })
 
   it('tables in a scrolling region, alignment as data', () => {
-    expect(out('| a | b |\n| - | -: |\n| 1 | 2 |')).toBe('<div class="tablewrap" tabindex="0" role="region" aria-label="table"><table><thead><tr><th scope="col">a</th><th data-align="right" scope="col">b</th></tr></thead><tbody><tr><td>1</td><td data-align="right">2</td></tr></tbody></table></div>')
+    expect(out('| a | b |\n| - | -: |\n| 1 | 2 |')).toBe('<div class="tablewrap" tabindex="0"><table><thead><tr><th scope="col">a</th><th data-align="right" scope="col">b</th></tr></thead><tbody><tr><td>1</td><td data-align="right">2</td></tr></tbody></table></div>')
   })
 
   it('links: in the docs, to the app, outside (new tab, no referrer); images', () => {

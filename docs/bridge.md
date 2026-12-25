@@ -43,13 +43,15 @@ If you downloaded the macOS file with a browser instead, macOS blocks it. Clear 
 
 ## First start and pairing
 
-1. Run the program. On Windows, macOS and Linux a release build first installs itself for your user (no administrator rights), turns on start at login, and starts the installed copy. Windows may ask whether to allow it on networks: it asks for the installed program.
-2. The bridge opens a browser tab with its pairing link, `https://jaminb.github.io/mote/#b=<port>.<token>`. Opening that link pairs this browser with the bridge. The header's dot turns to `bridge`.
-3. If no tab opened, open the link the bridge printed in its window, or press **I’ve started it** on the home page once it runs.
+1. Run the program. On Windows, macOS and Linux a release build started without flags first installs itself for your user (no administrator rights), turns on start at login, and starts the installed copy. Windows may ask whether to allow it on networks: it asks for the installed program. This first start has not yet been run as a release build on any system.
+2. The bridge opens a tab in your default browser with its pairing link, `https://jaminb.github.io/mote/#b=<port>.<token>`. Opening that link pairs that browser with the bridge. The header's dot turns to `bridge`.
+3. If no tab opened, or you want to pair another browser or profile, open the link the bridge printed in its window there.
+
+Only the pairing link pairs a browser. **I’ve started it** on the home page does not: it only looks again for a bridge this browser is already paired with (after you started one that was not running).
 
 The pairing is kept on both sides: the bridge keeps its port and token across starts, and the browser keeps the pairing. Every browser profile pairs once, from the link.
 
-Starting the program again while a bridge runs opens the running bridge's pairing link and exits. To pair another browser later, run the program again, or open the link from its window.
+Starting the program again (without flags) while a bridge runs prints the running bridge's pairing link, opens it in your default browser, and exits. To pair another browser later, copy that link into it.
 
 If the link reached someone it should not have, press **new pairing** on the bridge's page: every page paired with the bridge, this one included, loses it, and the bridge restarts and opens its new link on its own computer.
 
@@ -88,7 +90,7 @@ Settings are saved by the bridge in its own folder, so they apply to every brows
 
 ### Speed
 
-- **download** and **upload**: limits in MB/s, at least 0.02 MB/s. Empty means no limit. Apply at once.
+- **download** and **upload**: limits in MB/s, at least 16 KB/s (about 0.016 MB/s). Empty means no limit. Apply at once.
 
 ### Network
 
@@ -105,6 +107,8 @@ Settings are saved by the bridge in its own folder, so they apply to every brows
 
 - **plugin requests**: plugins may reach the sites they declared through the bridge. Most search plugins need it. On by default; applies at once.
 - **find devices**: finds other bridges on your network, and lets plugins look for TVs and speakers on it. On by default; applies at once.
+
+Both have been tested only against stand-ins: never against the real internet, a real network or a real TV, and never on macOS, Linux or Android.
 
 ### Startup
 
@@ -144,7 +148,7 @@ To go back to an older version, see [Troubleshooting](troubleshooting.md#going-b
 
 ## Start flags
 
-Flags are for running the bridge by hand. A copy started with any flag other than `--no-open` runs where it is instead of installing itself (`--install` overrides that).
+Flags are for running the bridge by hand. A copy started with any flag other than `--no-open` or `--autostart` runs where it is instead of installing itself (`--install` overrides that), and so does any copy started with `--no-install` or with the environment variable `MOTE_NO_INSTALL` set.
 
 | Flag | What it does |
 | --- | --- |
@@ -156,13 +160,13 @@ Flags are for running the bridge by hand. A copy started with any flag other tha
 | `--keep-dir <path>` | Where kept files go. |
 | `--data-dir <path>` | Where the index, settings, pairing and log go. |
 | `--no-cache` | Keep nothing: a temporary folder, deleted on exit; no settings, no library copy, no log. |
-| `--share` | Share this bridge's list with other bridges from the start. |
+| `--share` | Turn on sharing this bridge's list with other bridges, and save it on: later starts share too, with or without the flag, until you turn it off in the page. Never run with two real bridges. |
 | `--install` | Install even though other flags are given. |
 | `--no-install` | Run from here; never install or update. |
 | `--uninstall` | Remove the installed program and its start-at-login entry. Quit the bridge first. |
 | `--autostart` | Used by the start-at-login entry: no tab, no pairing link. |
 | `--background` | Used by the start-at-login entry on Windows: no window. |
-| `--version` | Print the version and exit. |
+| `--version`, `-V` | Print the version and exit. |
 
 ## Where its files are
 
@@ -173,12 +177,12 @@ Flags are for running the bridge by hand. A copy started with any flag other tha
 | Linux | `~/.local/share/mote` | `~/.cache/mote` | `~/Downloads/Mote` |
 | Android | `~/.local/share/mote` | `~/.cache/mote` | `~/storage/downloads/Mote` after `termux-setup-storage`, else `~/Downloads/Mote` |
 
-On Linux, `XDG_DATA_HOME`, `XDG_CACHE_HOME` and `XDG_DOWNLOAD_DIR` move them. The bridge's page shows the folders it uses. The page can never name a folder: only the flags above can.
+On Linux, `XDG_DATA_HOME`, `XDG_CACHE_HOME` and `XDG_DOWNLOAD_DIR` move them. Only the Windows folders have been used by a running bridge; the others are tested in code only. The bridge's page shows the folders it uses. The page can never name a folder: only the flags above can.
 
 The library-and-settings folder holds the bridge's index of torrents, a copy of your library (so every browser paired with it shows the same library), its settings, the pairing, its sharing and tracker-list files, and the log.
 
 ## The log
 
-The bridge writes what it prints, and the warnings of the BitTorrent library it uses, to `bridge.log` in its library-and-settings folder (on Windows `%LOCALAPPDATA%\Mote\bridge.log`). At 1 MiB it becomes `bridge.log.1`. Only your user can read it.
+The bridge writes what it prints, and the warnings of the BitTorrent library it uses, to `bridge.log` in its library-and-settings folder (on Windows `%LOCALAPPDATA%\Mote\bridge.log`). At 1 MiB it becomes `bridge.log.1`. On macOS, Linux and Android only your user can read it (the file is made with mode 0600); on Windows it is as private as your user folder, whose permissions it relies on. It has been written by a bridge on Windows only (a development build, 2026-12-24).
 
 It leaves out the pairing token and link, sharing keys and tracker passkeys, and from 0.8.0 peers' addresses and file paths in the BitTorrent library's lines. Torrents are named by info-hash. Some things are not caught (a file name without quotes, unusual address forms), so **read the log before you send it to anyone**. A run with `--no-cache` writes no log.

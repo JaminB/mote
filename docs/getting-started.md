@@ -4,7 +4,7 @@ Open the page, add a torrent, play a file. Mote has been checked mostly in Chrom
 
 ## Open Mote
 
-Go to [jaminb.github.io/mote](https://jaminb.github.io/mote/) in a current browser. There is no account and nothing to sign in to. What you add is kept in this browser (see [Privacy](privacy.md)).
+Go to [jaminb.github.io/mote](https://jaminb.github.io/mote/) in a current browser. There is no account and nothing to sign in to. What you add is kept in this browser, and with the bridge also on your computer (see [Privacy](privacy.md)).
 
 On a first visit without the bridge, the home page shows **get the bridge** first, with the download for your system. You can:
 

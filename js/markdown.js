@@ -23,6 +23,15 @@ export const MD_LIMITS = Object.freeze({
 })
 
 const PUNCT = /[!-/:-@[-`{-~]/
+// Sticky (y) and bounded: tried at one index without copying the rest of the text, so a document full of "[" or
+// "<" stays linear (s.slice(k) at every one of them was quadratic).
+const LINK_DEST = /\(\s*(<[^<>\n]{0,2048}>|[^\s()<>]{0,2048}(?:\([^\s()<>]{0,2048}\)[^\s()<>]{0,2048})?)(?:\s+"[^"\n]{0,2048}")?\s*\)/y
+const AUTOLINK = /<(https:\/\/[^\s<>]{1,2048})>/y
+const at = (re, s, k) => { re.lastIndex = k; return re.exec(s) }
+
+// Work done by the scans below, for the tests' proof that hostile input costs work in proportion to its length
+// (counts, not time). Never read by the docs page.
+export const work = { steps: 0 }
 const FENCE = /^( {0,3})(`{3,}|~{3,})[ \t]*([^`\s]*)[^`]*$/
 const ATX = /^ {0,3}(#{1,6})(?=[ \t]|$)(.*)$/
 const HR = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/
@@ -284,6 +293,7 @@ function codeEnd (s, k, run, memo = new Map()) {
   const key = '`' + run
   if (failedFrom(memo, key, k)) return -1
   for (let j = k + run; j < s.length; j++) {
+    work.steps++
     if (s[j] !== '`') continue
     let r = 1
     while (s[j + r] === '`') r++
@@ -293,12 +303,13 @@ function codeEnd (s, k, run, memo = new Map()) {
   return failed(memo, key, k)
 }
 
-// [text](dest "title") starting at k (s[k] === '['): { text, dest, end } or null.
-function linkAt (s, k, memo) {
-  let level = 0
-  let j = k
-  const stop = Math.min(s.length, k + MD_LIMITS.linkText)
-  for (; j < stop; j++) {
+// Every "[" of s with the index of its "]" (escapes and code spans skipped), in one pass: a search per "[" was
+// quadratic in a text of brackets. -> Map from the index of "[" to that of its "]"; an unmatched one is absent.
+function brackets (s, memo) {
+  const close = new Map()
+  const open = []
+  for (let j = 0; j < s.length; j++) {
+    work.steps++
     const c = s[j]
     if (c === '\\') { j++; continue }
     if (c === '`') {
@@ -308,11 +319,42 @@ function linkAt (s, k, memo) {
       j = e < 0 ? j + r - 1 : e + r - 1
       continue
     }
-    if (c === '[') level++
-    else if (c === ']' && --level === 0) break
+    if (c === '[') open.push(j)
+    else if (c === ']' && open.length) close.set(open.pop(), j)
   }
-  if (j >= stop || s[j + 1] !== '(') return null
-  const m = /^\(\s*(<[^<>\n]*>|[^\s()<>]*(?:\([^\s()<>]*\)[^\s()<>]*)*)(?:\s+"[^"\n]*")?\s*\)/.exec(s.slice(j + 1))
+  return close
+}
+
+// The next index of a character at or after k, or s.length. Each asker (key) asks with k never decreasing, so the
+// asks of one inline() call cost one pass over s per key.
+function nextOf (s) {
+  const seen = new Map()
+  return (key, k) => {
+    let j = seen.get(key)
+    if (j === undefined || j < k) {
+      j = s.indexOf(key[0], k)
+      if (j < 0) j = s.length
+      work.steps += 1
+      seen.set(key, j)
+    }
+    return j
+  }
+}
+
+// [text][label] at k: a reference link, which the subset does not read (only reported).
+function refLinkAt (s, k, next) {
+  // a only grows with k, so each key below is asked with a growing index
+  const a = next(']1', k + 1)
+  if (a === k + 1 || a >= s.length || s[a + 1] !== '[' || next('\n1', k) < a) return false
+  const b = next(']2', a + 2)
+  return b < s.length && next('\n2', a) > b
+}
+
+// [text](dest "title") starting at k (s[k] === '['): { text, dest, end } or null. pairs: brackets(s).
+function linkAt (s, k, pairs) {
+  const j = pairs.get(k)
+  if (j === undefined || j - k > MD_LIMITS.linkText || s[j + 1] !== '(') return null
+  const m = at(LINK_DEST, s, j + 1)
   if (!m) return null
   const dest = m[1].startsWith('<') ? m[1].slice(1, -1) : m[1]
   return { text: s.slice(k + 1, j), dest, end: j + 1 + m[0].length }
@@ -323,6 +365,7 @@ function emphasisEnd (s, k, ch, n, memo) {
   const key = ch + n
   if (failedFrom(memo, key, k)) return -1
   for (let j = k + n; j < s.length; j++) {
+    work.steps++
     const c = s[j]
     if (c === '\\') { j++; continue }
     if (c === '`') {
@@ -350,17 +393,24 @@ export function inline (s, depth = 0, issues = [], line = 0, noLinks = false) {
   const out = []
   let buf = ''
   const memo = new Map()
+  let pairs = null // brackets(s), made at the first "["
+  const next = nextOf(s)
   const flush = () => { if (buf) { out.push({ t: 'text', v: buf }); buf = '' } }
   if (depth > MD_LIMITS.depth) {
     issues.push({ kind: 'nesting', line, text: `emphasis nested deeper than ${MD_LIMITS.depth}` })
     return [{ t: 'text', v: s }]
   }
   for (let k = 0; k < s.length;) {
+    work.steps++
     const c = s[k]
     if (c === '\\' && s[k + 1] === '\n') { buf = buf.trimEnd(); flush(); out.push({ t: 'br' }); k += 2; continue }
     if (c === '\\' && PUNCT.test(s[k + 1] ?? '')) { buf += s[k + 1]; k += 2; continue }
     if (c === '\n') {
-      if (/ {2,}$/.test(buf)) { buf = buf.trimEnd(); flush(); out.push({ t: 'br' }) } else buf = buf.trimEnd() + ' '
+      // the spaces before it were added to buf as they came: read them in s, not by searching the growing buf
+      let sp = 0
+      while (sp < buf.length && s[k - 1 - sp] === ' ') sp++
+      if (sp) buf = buf.slice(0, buf.length - sp)
+      if (sp >= 2) { flush(); out.push({ t: 'br' }) } else buf += ' '
       k++
       continue
     }
@@ -377,7 +427,7 @@ export function inline (s, depth = 0, issues = [], line = 0, noLinks = false) {
       continue
     }
     if (c === '!' && s[k + 1] === '[' && !noLinks) {
-      const l = linkAt(s, k + 1, memo)
+      const l = linkAt(s, k + 1, pairs ??= brackets(s, memo))
       if (l) {
         flush()
         const alt = plainText(inline(l.text, depth + 1, issues, line, true))
@@ -392,7 +442,7 @@ export function inline (s, depth = 0, issues = [], line = 0, noLinks = false) {
       }
     }
     if (c === '[' && !noLinks) {
-      const l = linkAt(s, k, memo)
+      const l = linkAt(s, k, pairs ??= brackets(s, memo))
       if (l) {
         flush()
         const kids = inline(l.text, depth + 1, issues, line, true)
@@ -405,10 +455,10 @@ export function inline (s, depth = 0, issues = [], line = 0, noLinks = false) {
         k = l.end
         continue
       }
-      if (/^\[[^\]\n]+\]\[[^\]\n]*\]/.test(s.slice(k))) issues.push({ kind: 'reference', line, text: 'reference links are not supported' })
+      if (refLinkAt(s, k, next)) issues.push({ kind: 'reference', line, text: 'reference links are not supported' })
     }
     if (c === '<' && !noLinks) {
-      const m = /^<(https:\/\/[^\s<>]+)>/.exec(s.slice(k))
+      const m = at(AUTOLINK, s, k)
       const target = m && linkTarget(m[1])
       if (target) { flush(); out.push({ t: 'a', target, kids: [{ t: 'text', v: m[1] }] }); k += m[0].length; continue }
     }

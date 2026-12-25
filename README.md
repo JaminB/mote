@@ -1,6 +1,6 @@
 # Mote
 
-A web page that plays films, shows, music and audiobooks from magnet links and `.torrent` files, and keeps a library of them. There is no server and no account: the page is static, and what you add stays in your browser.
+A web page that plays films, shows, music and audiobooks from magnet links and `.torrent` files, and keeps a library of them. There is no server and no account: the page is static, and what you add is kept in your browser, and also by the bridge on your computer when you use one (a copy of the library and the data it fetched).
 
 **Open it:** [jaminb.github.io/mote](https://jaminb.github.io/mote/)
 

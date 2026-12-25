@@ -35,8 +35,7 @@ body.docs { min-height: 100vh; }
 .dnav a, .dtoc a { display: block; padding: var(--s1) 0 var(--s1) var(--s3); border-left: 2px solid var(--line); color: var(--dim); line-height: 1.4; }
 .dnav a:hover, .dtoc a:hover { color: var(--text); border-left-color: var(--ctl); }
 .dnav a[aria-current="page"] { color: var(--text); border-left-color: var(--accent); }
-.dtoc summary { margin: 0 0 var(--s2); color: var(--faint); font-size: var(--t-micro); letter-spacing: .08em; text-transform: uppercase; list-style: none; cursor: default; }
-.dtoc summary::-webkit-details-marker { display: none; }
+.dtoc .toc-h, .dtoc summary { margin: 0 0 var(--s2); color: var(--faint); font-size: var(--t-micro); letter-spacing: .08em; text-transform: uppercase; }
 .dtoc .l3 a { padding-left: var(--s5); }
 
 /* the text */
@@ -50,6 +49,11 @@ body.docs { min-height: 100vh; }
 .prose h2 { font-size: var(--t-title); font-weight: var(--w-reg); margin: var(--s7) 0 var(--s3); padding-top: var(--s4); border-top: 1px solid var(--line); }
 .prose h3 { font-size: var(--t-lead); font-weight: var(--w-bold); margin: var(--s6) 0 var(--s2); }
 .prose h4 { font-size: var(--t-body); font-weight: var(--w-bold); margin: var(--s5) 0 var(--s2); color: var(--dim); }
+/* each h2 and h3 links to itself: quiet until the heading is pointed at or the link has the keyboard */
+.prose .self { margin-left: var(--s2); color: var(--faint); font-weight: var(--w-reg); text-decoration: none; opacity: 0; }
+.prose :is(h2, h3):hover .self, .prose .self:focus-visible { opacity: 1; }
+.prose .self:hover { color: var(--accent-hi); }
+@media (hover: none) { .prose .self { opacity: .6; } }
 .prose h1 + p { font-size: var(--t-lead); color: var(--dim); line-height: 1.6; }
 .prose p, .prose ul, .prose ol, .prose pre, .prose blockquote, .prose .tablewrap, .prose .note { margin: 0 0 var(--s4); }
 .prose ul, .prose ol { padding-left: var(--s5); }
@@ -100,7 +104,7 @@ body.docs { min-height: 100vh; }
   .dtoc { position: static; grid-column: 2; grid-row: 1; max-height: none; border: 1px solid var(--line); border-radius: var(--r); padding: var(--s2) var(--s3); }
   .dmain { grid-column: 2; grid-row: 2; }
   .dnav { grid-row: 1 / span 2; }
-  .dtoc summary { cursor: pointer; margin: 0; padding: var(--s1) 0; list-style: revert; }
+  .dtoc summary { cursor: pointer; margin: 0; padding: var(--s1) 0; min-height: 32px; display: list-item; }
   .dtoc details[open] summary { margin-bottom: var(--s2); }
   .dtoc:empty { display: none; }
 }
@@ -108,11 +112,16 @@ body.docs { min-height: 100vh; }
 @media (max-width: 760px) {
   .dtop { padding-left: var(--s4); padding-right: var(--s4); }
   .dbar { flex-wrap: wrap; row-gap: var(--s2); gap: var(--s3); }
-  .dmenu { display: inline-flex; align-items: center; min-height: 44px; }
+  /* a button that looks like one: the app's control border, a list mark before the word */
+  .dmenu { display: inline-flex; align-items: center; gap: var(--s2); min-height: 44px; padding: 0 var(--s3); border: 1px solid var(--ctl); border-radius: var(--r); color: var(--text); }
+  .dmenu::before { content: "\2261"; font-size: 1.2em; line-height: 1; color: var(--dim); }
+  .dmenu[aria-expanded="true"] { border-color: var(--accent); }
   .dapp { min-height: 44px; display: inline-flex; align-items: center; margin-left: auto; }
   .dsearch { order: 10; flex: 1 0 100%; margin-left: 0; }
   .dresults { left: 0; right: 0; width: auto; }
-  .dlayout { display: block; padding: var(--s5) var(--s4) var(--s7); }
+  /* a column whose outline comes first: above the text, folded, not after the pager */
+  .dlayout { display: flex; flex-direction: column; padding: var(--s5) var(--s4) var(--s7); }
+  .dtoc { order: -1; }
   .dnav { display: none; position: fixed; inset: var(--dnav-top, 112px) 0 0 0; align-self: stretch; max-height: none; z-index: var(--z-menu); background: var(--bg);
     padding: var(--s4) var(--s4) var(--s7); border-top: 1px solid var(--line); }
   body.navopen .dnav { display: block; }
@@ -124,8 +133,12 @@ body.docs { min-height: 100vh; }
   .dpager { grid-template-columns: 1fr; }
   .dpager .next { grid-column: 1; }
 }
-/* no motion of its own: hovers change at once, scrolling to a heading jumps, and style.css's reduced-motion rule
-   stills the app's controls used here */
+/* hovers fade, only for those who have not asked for less motion */
+@media (prefers-reduced-motion: no-preference) {
+  .dnav a, .dtoc a { transition: color var(--ease), border-color var(--ease); }
+  .dpager a, .dmenu { transition: border-color var(--ease); }
+  .dresults a, .prose .self { transition: background-color var(--ease), border-color var(--ease), opacity var(--ease), color var(--ease); }
+}
 @media print {
   .dtop, .dnav, .dtoc, .dpager, .dedit, .skip { display: none !important; }
   body.docs, .prose { background: #fff; color: #000; }

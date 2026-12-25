@@ -7,38 +7,39 @@
 <meta name="description" content="How to use Mote: opening and playing torrents, the bridge, the library, privacy and troubleshooting.">
 <meta name="theme-color" content="#0d0f10">
 <meta name="referrer" content="strict-origin">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%230d0f10'/%3E%3Ccircle cx='16' cy='16' r='5' fill='%232dd4bf'/%3E%3C/svg%3E">
 <!-- the app's own stylesheet: its tokens (colours, type scale, spacing) are the docs' too -->
 <link rel="stylesheet" href="../style.css">
 <link rel="stylesheet" href="docs.css">
 </head>
 <body class="docs">
-<a class="skip" href="#ds-main" id="ds-skip">Skip to content</a>
-<header class="dtop">
+<a class="skip" href="#dsMain" id="dsSkip">Skip to content</a>
+<header class="dtop" id="dsTop">
   <div class="dbar">
     <a class="brand" href="../">mote</a>
     <a class="dname" href="#/">docs</a>
-    <button id="ds-menu" class="textbtn dmenu" type="button" aria-expanded="false" aria-controls="ds-nav">pages</button>
-    <div class="dsearch" id="ds-search">
-      <form class="qbox" role="search" id="ds-form">
-        <input id="ds-q" type="search" placeholder="search the docs" aria-label="Search the docs" aria-controls="ds-results" autocomplete="off" spellcheck="false" enterkeyhint="search">
+    <button id="dsMenu" class="textbtn dmenu" type="button" aria-expanded="false" aria-controls="dsNav">pages</button>
+    <div class="dsearch" id="dsSearch">
+      <form class="qbox" role="search" id="dsForm">
+        <input id="dsQ" type="search" placeholder="search the docs" aria-label="Search the docs" aria-controls="dsResults" autocomplete="off" spellcheck="false" enterkeyhint="search">
       </form>
-      <div id="ds-results" class="dresults" hidden>
-        <p id="ds-count" class="dcount" role="status" aria-live="polite"></p>
-        <ul id="ds-hits"></ul>
+      <div id="dsResults" class="dresults" hidden>
+        <p id="dsCount" class="dcount" role="status" aria-live="polite"></p>
+        <ul id="dsHits"></ul>
       </div>
     </div>
     <a class="textbtn dapp" href="../">open mote</a>
   </div>
 </header>
 <div class="dlayout">
-  <nav id="ds-nav" class="dnav" aria-label="Documentation"></nav>
-  <main id="ds-main" class="dmain" tabindex="-1">
-    <article id="ds-article" class="prose"><p class="dquiet">loading…</p></article>
-    <nav id="ds-pager" class="dpager" aria-label="Previous and next page"></nav>
-    <p class="dedit"><a id="ds-edit" class="ext" href="https://github.com/JaminB/mote/tree/main/docs" target="_blank" rel="noopener noreferrer">edit this page on GitHub</a></p>
+  <nav id="dsNav" class="dnav" aria-label="Documentation"></nav>
+  <main id="dsMain" class="dmain" tabindex="-1">
+    <article id="dsArticle" class="prose"><p class="dquiet">loading…</p></article>
+    <nav id="dsPager" class="dpager" aria-label="Previous and next page"></nav>
+    <p class="dedit"><a id="dsEdit" class="ext" href="https://github.com/JaminB/mote/tree/main/docs" target="_blank" rel="noopener noreferrer">edit this page on GitHub</a></p>
   </main>
-  <aside id="ds-toc" class="dtoc" aria-label="On this page"></aside>
+  <aside id="dsToc" class="dtoc" aria-label="On this page"></aside>
 </div>
 <noscript><p class="dquiet">This page needs JavaScript. The same documents read on GitHub: <a href="https://github.com/JaminB/mote/tree/main/docs">github.com/JaminB/mote/tree/main/docs</a>.</p></noscript>
 <script type="module" src="site.js"></script>

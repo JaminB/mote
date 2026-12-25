@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { parse, inline, linkTarget, imageTarget, splitRow, plainText, slug, titleOf, outline, headingIdsOf, MD_LIMITS } from '../js/markdown.js'
+import { parse, inline, linkTarget, imageTarget, splitRow, plainText, slug, titleOf, outline, headingIdsOf, MD_LIMITS, work } from '../js/markdown.js'
 
 const one = src => parse(src).nodes
 const text = v => ({ t: 'text', v })
@@ -165,13 +165,25 @@ describe('markdown: link and image targets', () => {
     expect(linkTarget(raw)).toBeNull()
   })
 
+  // each of these is refused by one check alone: new URL() would accept every one of them
+  it.each([
+    ['https://:pw@example.org/', 'a password without a user'],
+    ['https://example.org/a\\b', 'a backslash (new URL makes it a slash)'],
+    ['https://example.org/a\u0001b', 'a control character (new URL escapes it)'],
+    ['https://example.org/a\u007fb', 'DEL'],
+    ['https://example.org/a\u0085b', 'a C1 control character']
+  ])('refuses %j: %s', raw => {
+    expect(new URL(raw).protocol).toBe('https:')
+    expect(linkTarget(raw)).toBeNull()
+  })
+
   it.each([
     ['images/a.png', { src: 'images/a.png' }],
     ['./images/shot-390.webp', { src: 'images/shot-390.webp' }],
     ['logo.svg', { src: 'logo.svg' }]
   ])('image %j', (raw, want) => expect(imageTarget(raw)).toEqual(want))
 
-  it.each(['../icons/a.png', 'https://example.org/a.png', 'data:image/png;base64,AAAA', 'images/../../x.png', 'images/a.gif', '/images/a.png', 'images/sub/a.png'])('refuses image %j', raw => {
+  it.each(['../icons/a.png', 'https://example.org/a.png', 'data:image/png;base64,AAAA', 'images/../../x.png', 'images/a.gif', '/images/a.png', 'images/sub/a.png', 'images/a.html', 'a.html', 'images/a.png.html', 'images/a.svg.js'])('refuses image %j', raw => {
     expect(imageTarget(raw)).toBeNull()
   })
 })
@@ -254,6 +266,34 @@ describe('markdown: limits', () => {
     parse('`a ``b '.repeat(15000) + '\n\n' + '[a '.repeat(30000) + '\n\n' + '![a]('.repeat(15000))
     parse('- '.repeat(5000) + 'x\n' + '| a '.repeat(3000) + '|\n' + '|-'.repeat(3000) + '|')
     expect(Date.now() - t0).toBeLessThan(3000)
+  })
+
+  // Each of these was quadratic before (seconds to most of a minute at the cap): a search for "]" per "[", the
+  // rest of the text copied per "[" or "<", the growing paragraph searched per line. The inline scans count their
+  // steps (work.steps), so the proof does not hang on this machine's speed: the work per character is the same
+  // at a quarter of the cap and at the cap, and small. The wall bound only catches a gross regression.
+  const fill = (unit, n) => unit.repeat(Math.ceil(n / unit.length)).slice(0, n)
+  const HOSTILE = [
+    ['[', n => fill('[', n)],
+    ['[a', n => fill('[a', n)],
+    ['![a', n => fill('![a', n)],
+    ['a long paragraph of short lines in a list', n => fill('- a\n' + 'b\n'.repeat(n), n)],
+    ['**a [', n => fill('**a [', n)],
+    ['<', n => fill('<', n)],
+    ['<https://a', n => fill('<https://a', n)],
+    ['[a](', n => fill('[a](', n)],
+    ['[a][b] ', n => fill('[a][b] ', n)],
+    ['_a ', n => fill('_a ', n)],
+    ['`a ``b ', n => fill('`a ``b ', n)]
+  ]
+  it.each(HOSTILE)('%s: linear work, at the full cap', (_, make) => {
+    const perChar = n => { work.steps = 0; parse(make(n)); return work.steps / n }
+    const quarter = perChar(MD_LIMITS.chars / 4)
+    const t0 = Date.now()
+    const full = perChar(MD_LIMITS.chars)
+    expect(Date.now() - t0).toBeLessThan(2000)
+    expect(full).toBeLessThanOrEqual(3)
+    expect(full).toBeLessThanOrEqual(quarter * 1.05 + 0.01)
   })
 })
 

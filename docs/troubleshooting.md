@@ -51,10 +51,14 @@ Free some space on the disk that holds the cache, then play the file again. To k
 
 An installed bridge never replaces itself with an older version: an older one you run finds the installed one newer and starts that instead. To go back:
 
-1. Before you go back from 0.8.0 to a 0.7 bridge, set **public tracker list** back on, **incoming connections** back off and **incoming port** back to empty, and save. A 0.7 bridge cannot read a settings file that holds them: it sets the whole file aside and starts with its defaults, which also brings the cache limit back to 20 GB (it then deletes cached data above that; kept files are never deleted). Starting the older bridge with `--cache-limit` avoids that.
+> [!WARNING]
+> A 0.7 bridge cannot read a 0.8.0 settings file that holds **public tracker list** off, **incoming connections** on or an **incoming port**. It then sets the whole file aside and starts with every setting at its default, not only the one it could not read: **send to peers** is on again, the **download** and **upload** limits are gone, **lan mode** is off, **plugin requests** and **find devices** are on, **dht**, **local peer discovery**, **peers per torrent** and **start at login** are back to their defaults, and the **cache limit** is 20 GB again, so cached data above that is deleted (kept files never are).
+
+1. On the 0.8.0 bridge's page, set **public tracker list** on, **incoming connections** off and **incoming port** empty, and save. The file then holds nothing a 0.7 bridge cannot read, and your other settings carry over.
 2. Quit the bridge (**quit the bridge** on its page).
 3. Run the 0.8.0 program with `--uninstall` (see [Uninstalling](bridge.md#uninstalling)).
-4. Run the older release. It installs itself.
+4. Run the older release without flags. It installs itself. (Any flag but `--no-open` would make it run where it is instead.)
+5. Open the bridge's page and check the settings are as you left them.
 
 Or run the older one with `--no-install`: it runs from where it is and leaves the installed one in place (which still starts at the next login while **start at login** is on). A 0.5 bridge refuses a settings file that holds **start at login** in the same way.
 

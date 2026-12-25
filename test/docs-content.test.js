@@ -10,10 +10,10 @@
 // It also checks the documents themselves: the manifest lists every page and no other, every page parses with
 // nothing outside the renderer's subset and under its caps, and every link, anchor and image resolves.
 import { describe, it, expect } from 'vitest'
-import { readFileSync, readdirSync, existsSync, statSync } from 'node:fs'
+import { readFileSync, readdirSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { parse, headingIdsOf, titleOf, MD_LIMITS } from '../js/markdown.js'
+import { parse, headingIdsOf, titleOf, slug, MD_LIMITS } from '../js/markdown.js'
 import { parseNav, INDEX } from '../js/docsite.js'
 import { settingFields } from '../js/bridgeinfo.js'
 import { pivotRow, subnavFor, NAV_TEXT } from '../js/nav.js'
@@ -106,6 +106,55 @@ describe('docs: the pages', () => {
   })
 })
 
+// The bridge's start flags: every quoted "--flag" or "-X" in the files that read the command line (FLAG_FILES), once
+// comments and test modules are taken out, so a test string or a comment elsewhere in bridge/src does not count.
+const FLAG_FILES = ['bridge/src/main.rs', 'bridge/src/install.rs']
+function rustCode (src) {
+  let out = ''
+  for (let i = 0; i < src.length;) {
+    const c = src[i]
+    if (c === '/' && src[i + 1] === '/') { while (i < src.length && src[i] !== '\n') i++; continue }
+    if (c === '/' && src[i + 1] === '*') { const e = src.indexOf('*/', i + 2); i = e < 0 ? src.length : e + 2; out += ' '; continue }
+    if (c === '"') {
+      let j = i + 1
+      while (j < src.length && src[j] !== '"') j += src[j] === '\\' ? 2 : 1
+      out += src.slice(i, j + 1); i = j + 1; continue
+    }
+    if (c === "'" && (src[i + 2] === "'" || src[i + 1] === '\\')) {
+      const e = src.indexOf("'", i + 2 + (src[i + 1] === '\\' ? 1 : 0))
+      out += "' '"; i = e < 0 ? src.length : e + 1; continue
+    }
+    out += c; i++
+  }
+  // a #[cfg(test)] module, braces counted outside strings
+  for (let m; (m = /#\[cfg\(test\)\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{/.exec(out));) {
+    let depth = 1
+    let j = m.index + m[0].length
+    for (; j < out.length && depth; j++) {
+      if (out[j] === '"') { j++; while (j < out.length && out[j] !== '"') j += out[j] === '\\' ? 2 : 1; continue }
+      if (out[j] === '{') depth++
+      else if (out[j] === '}') depth--
+    }
+    out = out.slice(0, m.index) + out.slice(j)
+  }
+  return out
+}
+const flagsIn = src => [...rustCode(src).matchAll(/"(--[a-z][a-z-]*|-[A-Za-z])"/g)].map(m => m[1])
+const flags = () => [...new Set(FLAG_FILES.flatMap(f => flagsIn(read(f))))].sort()
+
+describe('docs: the flag scan', () => {
+  it.each([
+    ['a real flag', 'if flag("--new-thing") {}', ['--new-thing']],
+    ['a short one', 'a == "--version" || a == "-V"', ['--version', '-V']],
+    ['in a line comment', '// run with "--bogus-flag"\nlet x = 1', []],
+    ['in a block comment', '/* "--bogus" */ flag("--real")', ['--real']],
+    ['a URL is no comment', 'let s = "https://x.example/"; flag("--after-url")', ['--after-url']],
+    ['in a test module', 'fn a() { flag("--kept") }\n#[cfg(test)]\nmod tests {\n  fn t() { let v = "--bogus-test"; let b = "}"; if x { } }\n}\nfn b() { flag("--also") }', ['--kept', '--also']],
+    ['a message, not a flag', 'format!("--cache-limit: cannot read {s:?}")', []],
+    ['a char literal with a quote', "let q = '\"'; flag(\"--after-char\")", ['--after-char']]
+  ])('%s', (_, src, want) => expect(flagsIn(src)).toEqual(want))
+})
+
 describe('docs: what a user can see or set is described', () => {
   it.each(settingFields().map(f => [f.label, f]))('the bridge setting **%s**', (label, f) => {
     expect(inBold(label), `docs/ does not describe the bridge setting "${label}" (${f.key}, js/bridgeinfo.js). In docs/bridge.md, under Settings, write **${label}** and say what it does, when it applies and what it tells whom.`).toBe(true)
@@ -137,14 +186,37 @@ describe('docs: what a user can see or set is described', () => {
     expect(all.includes('`' + field + ':'), `docs/ does not describe the search field ${field}: (js/query.js). Add \`${field}:\` with an example to the table under "Search" in docs/library.md.`).toBe(true)
   })
 
-  // every "--flag" the bridge's code reads
-  const rust = dir => readdirSync(dir).flatMap(f => statSync(join(dir, f)).isDirectory() ? rust(join(dir, f)) : f.endsWith('.rs') ? [join(dir, f)] : [])
-  const flags = () => [...new Set(rust(join(root, 'bridge', 'src')).flatMap(f => [...readFileSync(f, 'utf8').matchAll(/"(--[a-z][a-z-]*)"/g)].map(m => m[1])))].sort()
   it('the bridge reads start flags (the scan works)', () => {
-    expect(flags()).toEqual(expect.arrayContaining(['--lan', '--cache-limit', '--no-cache', '--uninstall']))
+    expect(flags()).toEqual(expect.arrayContaining(['--lan', '--cache-limit', '--no-cache', '--uninstall', '--version', '-V']))
+    expect(flags()).not.toContain('--cache-limit: cannot read')
   })
   it.each(flags())('the start flag `%s`', flag => {
     expect(inCode(flag), `docs/ does not describe the bridge's start flag ${flag} (bridge/src). Add it to the table under "Start flags" in docs/bridge.md as \`${flag}\`.`).toBe(true)
+  })
+})
+
+describe('docs: the page itself', () => {
+  const html = read('docs/index.html')
+  const ids = [...html.matchAll(/\sid="([^"]+)"/g)].map(m => m[1])
+  it('no heading can take one of the shell\'s ids: they have capitals, which slug never makes', () => {
+    expect(ids.length).toBeGreaterThan(10)
+    for (const id of ids) {
+      expect(id, `docs/index.html: the id "${id}" could be a heading's; give it a capital letter`).toMatch(/[A-Z]/)
+      expect(slug(id)).not.toBe(id)
+    }
+    for (const t of ['dsToc', 'DS-TOC', 'ds-toc', 'Ds Toc', 'İds', 'ǅx']) expect(slug(t)).toBe(slug(t).toLowerCase())
+    for (const d of docs) for (const id of headingIdsOf(d.nodes)) expect(ids).not.toContain(id)
+  })
+  it('the shell finds its own elements by id, once, never by a selector a document could answer', () => {
+    const site = read('docs/site.js')
+    expect(site).not.toMatch(/querySelector(All)?\(\s*['"`]#/)
+    expect(site).not.toMatch(/document\.querySelector/)
+    for (const [, id] of site.matchAll(/'(ds[A-Z]\w*)'/g)) expect(ids, `docs/site.js asks for #${id}, which docs/index.html lacks`).toContain(id)
+  })
+  it('the page carries a strict CSP', () => {
+    expect(html).toContain(`content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'"`)
+    expect(html).not.toMatch(/<script(?![^>]*\bsrc=)/)
+    expect(html).not.toMatch(/\sstyle=|<style/)
   })
 })
 

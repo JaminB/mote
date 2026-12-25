@@ -36,7 +36,7 @@ Type in the search box in the header (or press `/`). Every word must match the s
 | `year:` | `year:2010`, `year:2000..2009`, `year:>=2015` |
 | `res:` | `res:1080p`, `res:2160p` (also `res:4k`) |
 | `source:` | `source:bluray`, `source:webdl` (as release names write it) |
-| `codec:` | `codec:x265` (also `hevc`, `h264`, `avc`) |
+| `codec:` | `codec:x265` (`h265` and `hevc` mean the same), `codec:x264` (`h264` and `avc` mean the same) |
 | `is:` | `is:watched`, `is:unwatched`, `is:progress` |
 | `disk:` | `disk:cached`, `disk:kept` (with the bridge) |
 | `added:` | `added:<30d` (in the last 30 days), `added:2026-05` |
@@ -71,7 +71,7 @@ Films, shows, albums and audiobooks get a picture, a year, a genre and a summary
 | Albums | Apple (`itunes.apple.com`, pictures from `mzstatic.com`) | the title and the artist |
 | Audiobooks | Open Library (`openlibrary.org`, covers from `covers.openlibrary.org`), then Apple Books | the title and the author |
 
-Never a year, a file name or anything else. Only items with a file in this library are asked about, at most 200 a visit, each site at its own pace. A match needs the whole title (and the year when there is one); when two works share a name and year, nothing matches. Details are kept in this browser only, never synced or exported.
+Never a year, a file name or anything else. Only items with a file in this library are asked about, at most 200 a visit, each site at its own pace. A match needs the whole title (and the year when there is one). When a site's answer holds two works of the same name and year, nothing matches. Details are kept in this browser only, never synced or exported.
 
 On an item's page:
 
@@ -79,7 +79,7 @@ On an item's page:
 - **use looked up** or **use its own**: when the item brings its own picture, year, genre or summary (a cover in the file, tags) and the site says otherwise, choose which side is shown. Your choice is kept. A title you see is never replaced.
 - **pick a match**: search the site by a name you type and pick the right work. From then on that work is asked for by the site's own id. **back to automatic** undoes it.
 
-A wrong match is still possible when an unrelated work has the same name and year: **edit** the title, or **pick a match**.
+A wrong match is still possible when the site's answer holds only an unrelated work of the same name and year (the one you have is not in it): **edit** the title, or **pick a match**.
 
 ## What it does not do
 

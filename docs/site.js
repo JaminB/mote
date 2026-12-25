@@ -2,9 +2,8 @@
 // decision (the manifest, routes, links, search, building the elements) is in js/markdown.js and
 // js/docsite.js, which are unit-tested. Nothing here sets innerHTML.
 import { parse, titleOf, outline } from '../js/markdown.js'
-import { parseNav, docRoute, docHref, neighbours, editUrl, toDom, searchIndex, searchDocs, INDEX } from '../js/docsite.js'
+import { parseNav, docRoute, docHref, neighbours, editUrl, repoUrl, toDom, searchIndex, searchDocs, INDEX } from '../js/docsite.js'
 
-const $ = s => document.querySelector(s)
 const h = (tag, attrs = {}, ...kids) => {
   const e = document.createElement(tag)
   for (const [k, v] of Object.entries(attrs)) {
@@ -15,8 +14,13 @@ const h = (tag, attrs = {}, ...kids) => {
   return e
 }
 
-const article = $('#ds-article')
-const main = $('#ds-main')
+// The shell's elements, found once: a document's headings get ids too, and none of them can be one of these
+// (the shell's ids have capitals, which slug() never makes), but nothing here asks the document again anyway.
+const el = Object.fromEntries(['dsArticle', 'dsMain', 'dsNav', 'dsToc', 'dsPager', 'dsEdit', 'dsMenu', 'dsSearch', 'dsForm',
+  'dsQ', 'dsResults', 'dsCount', 'dsHits', 'dsSkip', 'dsTop'].map(id => [id, document.getElementById(id)]))
+const { dsArticle: article, dsMain: main, dsMenu: menu, dsQ: q, dsResults: results } = el
+const wide = matchMedia('(min-width: 1100px)')
+
 const docs = new Map() // page id -> { nodes, title }
 let nav = null
 let shown = null
@@ -33,34 +37,37 @@ async function load (p) {
 }
 
 function drawNav () {
-  $('#ds-nav').replaceChildren(...nav.sections.map(s => h('section', {},
+  el.dsNav.replaceChildren(...nav.sections.map(s => h('section', {},
     h('p', { class: 'dnav-h' }, s.title),
     h('ul', {}, s.pages.map(p => h('li', {}, h('a', { href: docHref(p.id), 'data-page': p.id }, p.title)))))))
 }
 
 function markCurrent (id) {
-  for (const a of document.querySelectorAll('#ds-nav a')) {
+  for (const a of el.dsNav.querySelectorAll('a')) {
     if (a.dataset.page === id) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current')
   }
+}
+
+// The outline: a plain list under a heading beside the text, a folded list above it on a narrower screen.
+function drawToc (p, d) {
+  const items = p && d ? outline(d.nodes) : []
+  if (!items.length) return el.dsToc.replaceChildren()
+  const list = h('ul', {}, items.map(x => h('li', { class: 'l' + x.level }, h('a', { href: docHref(p.id, x.id) }, x.text))))
+  el.dsToc.replaceChildren(wide.matches
+    ? h('div', { class: 'toc' }, h('p', { class: 'toc-h' }, 'on this page'), list)
+    : h('details', { class: 'toc' }, h('summary', {}, 'on this page'), list))
 }
 
 function drawPage (p, d) {
   article.replaceChildren(...toDom(d.nodes, document, p.id))
   document.title = p.id === INDEX ? 'Mote docs' : `${d.title} · Mote docs`
-  const items = outline(d.nodes)
-  const wide = matchMedia('(min-width: 1100px)').matches
-  $('#ds-toc').replaceChildren(...(items.length
-    ? [h('details', { class: 'toc', open: wide || null },
-        h('summary', {}, 'on this page'),
-        h('ul', {}, items.map(x => h('li', { class: 'l' + x.level }, h('a', { href: docHref(p.id, x.id) }, x.text)))))]
-    : []))
+  drawToc(p, d)
   const { prev, next } = neighbours(nav.pages, p.id)
-  $('#ds-pager').replaceChildren(
+  el.dsPager.replaceChildren(
     prev ? h('a', { class: 'prev', href: docHref(prev.id), rel: 'prev' }, h('span', { class: 'dir' }, 'previous'), h('span', { class: 't' }, prev.title)) : h('span'),
     next ? h('a', { class: 'next', href: docHref(next.id), rel: 'next' }, h('span', { class: 'dir' }, 'next'), h('span', { class: 't' }, next.title)) : h('span'))
-  const edit = $('#ds-edit')
-  edit.href = editUrl(p.file)
-  edit.parentElement.hidden = false
+  el.dsEdit.href = editUrl(p.file)
+  el.dsEdit.parentElement.hidden = false
 }
 
 function drawMissing (asked) {
@@ -69,9 +76,9 @@ function drawMissing (asked) {
   article.replaceChildren(h('h1', {}, 'Not found'),
     h('p', {}, `There is no page called “${asked}”. These are the pages there are:`),
     h('ul', {}, nav.pages.map(p => h('li', {}, h('a', { href: docHref(p.id) }, p.title)))))
-  $('#ds-toc').replaceChildren()
-  $('#ds-pager').replaceChildren()
-  $('#ds-edit').parentElement.hidden = true
+  drawToc(null)
+  el.dsPager.replaceChildren()
+  el.dsEdit.parentElement.hidden = true
   markCurrent(null)
 }
 
@@ -79,12 +86,13 @@ function drawFailed (p) {
   shown = null
   article.replaceChildren(h('h1', {}, p.title),
     h('p', {}, 'This page could not be loaded. If you are offline, it opens here once you are back online. It also reads on GitHub: ',
-      h('a', { class: 'ext', href: 'https://github.com/JaminB/mote/blob/main/docs/' + p.file, target: '_blank', rel: 'noopener noreferrer' }, 'docs/' + p.file), '.'))
+      h('a', { class: 'ext', href: repoUrl('docs/' + p.file), target: '_blank', rel: 'noopener noreferrer' }, 'docs/' + p.file), '.'))
+  drawToc(null)
 }
 
 function goToAnchor (anchor) {
-  const t = anchor && document.getElementById(anchor)
-  if (!t || !article.contains(t)) return false
+  const t = anchor && [...article.querySelectorAll('[id]')].find(x => x.id === anchor)
+  if (!t) return false
   t.setAttribute('tabindex', '-1')
   t.scrollIntoView({ block: 'start' })
   t.focus({ preventScroll: true })
@@ -112,24 +120,22 @@ async function route () {
   if (r.anchor && !goToAnchor(r.anchor) && !first) main.focus({ preventScroll: true })
   first = false
 }
+wide.addEventListener('change', () => { if (shown) drawToc(nav.pages.find(x => x.id === shown), docs.get(shown)) })
 
 /* the page list on a narrow screen */
-const menu = $('#ds-menu')
 function setMenu (open) {
   // the list opens under the header, whose height depends on how the search box wrapped
-  if (open) document.documentElement.style.setProperty('--dnav-top', Math.round($('.dtop').getBoundingClientRect().bottom) + 'px')
+  if (open) document.documentElement.style.setProperty('--dnav-top', Math.round(el.dsTop.getBoundingClientRect().bottom) + 'px')
   menu.setAttribute('aria-expanded', String(open))
   document.body.classList.toggle('navopen', open)
 }
 menu.addEventListener('click', () => {
   const open = menu.getAttribute('aria-expanded') !== 'true'
   setMenu(open)
-  if (open) ($('#ds-nav a[aria-current]') || $('#ds-nav a'))?.focus()
+  if (open) (el.dsNav.querySelector('a[aria-current]') || el.dsNav.querySelector('a'))?.focus()
 })
 
 /* search: every page is fetched once, the first time something is typed */
-const q = $('#ds-q')
-const results = $('#ds-results')
 let index = null
 async function ensureIndex () {
   if (index) return index
@@ -146,33 +152,33 @@ async function runSearch () {
   if (!text.trim()) return hideResults()
   const hits = searchDocs(await ensureIndex(), text)
   if (q.value !== text) return
-  $('#ds-count').textContent = hits.length ? `${hits.length} ${hits.length === 1 ? 'section' : 'sections'}` : 'Nothing in the docs matches.'
-  $('#ds-hits').replaceChildren(...hits.map(x => h('li', {}, h('a', { href: docHref(x.page, x.anchor) },
+  el.dsCount.textContent = hits.length ? `${hits.length} ${hits.length === 1 ? 'section' : 'sections'}` : 'Nothing in the docs matches.'
+  el.dsHits.replaceChildren(...hits.map(x => h('li', {}, h('a', { href: docHref(x.page, x.anchor) },
     h('span', { class: 'rt' }, x.heading ? `${x.title} · ${x.heading}` : x.title),
     h('span', { class: 'rs' }, x.snippet)))))
   results.hidden = false
 }
 q.addEventListener('input', runSearch)
 q.addEventListener('focus', () => { if (q.value.trim()) runSearch() })
-$('#ds-form').addEventListener('submit', ev => {
+el.dsForm.addEventListener('submit', ev => {
   ev.preventDefault()
-  const a = $('#ds-hits a')
+  const a = el.dsHits.querySelector('a')
   if (a && !results.hidden) location.hash = a.getAttribute('href')
 })
-$('#ds-search').addEventListener('keydown', ev => {
+el.dsSearch.addEventListener('keydown', ev => {
   const links = [...results.querySelectorAll('a')]
   const at = links.indexOf(document.activeElement)
   if (ev.key === 'Escape') { if (!results.hidden) { ev.preventDefault(); hideResults(); q.focus() } return }
   if (ev.key === 'ArrowDown' && links.length) { ev.preventDefault(); links[Math.min(at + 1, links.length - 1)].focus() }
   if (ev.key === 'ArrowUp' && links.length) { ev.preventDefault(); if (at <= 0) q.focus(); else links[at - 1].focus() }
 })
-$('#ds-search').addEventListener('focusout', ev => { if (!$('#ds-search').contains(ev.relatedTarget)) hideResults() })
+el.dsSearch.addEventListener('focusout', ev => { if (!el.dsSearch.contains(ev.relatedTarget)) hideResults() })
 addEventListener('keydown', ev => {
   if (ev.key === 'Escape' && document.body.classList.contains('navopen')) { setMenu(false); menu.focus() }
   // "/" searches, as in the app
   if (ev.key === '/' && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName)) { ev.preventDefault(); q.focus(); q.select() }
 })
-$('#ds-skip').addEventListener('click', ev => { ev.preventDefault(); main.focus() })
+el.dsSkip.addEventListener('click', ev => { ev.preventDefault(); main.focus() })
 
 async function start () {
   try {

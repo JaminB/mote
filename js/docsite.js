@@ -186,7 +186,13 @@ export function toDom (nodes, doc, from = INDEX) {
   }
   const block = x => {
     switch (x.t) {
-      case 'h': return el('h' + x.level, { id: x.id }, inlines(x.kids))
+      case 'h': {
+        // h2 and h3 carry a link to themselves, to copy an address that opens the page at that section
+        const self = x.level === 2 || x.level === 3
+          ? el('a', { class: 'self', href: docHref(from, x.id), 'aria-label': 'Link to the section ' + plainText(x.kids) }, [text('#')])
+          : null
+        return el('h' + x.level, { id: x.id }, [...inlines(x.kids), self])
+      }
       case 'p': return el('p', {}, inlines(x.kids))
       case 'hr': return el('hr')
       case 'pre': return el('pre', { tabindex: '0' }, [el('code', x.lang ? { 'data-lang': x.lang } : {}, [text(x.text)])])
@@ -197,7 +203,7 @@ export function toDom (nodes, doc, from = INDEX) {
         return el('aside', { class: 'note ' + x.note, role: 'note' }, [el('p', { class: 'note-h' }, [text(NOTE_WORD[x.note])]), ...x.kids.map(block)])
       case 'table': {
         const cell = (tag, c, i) => el(tag, x.align[i] ? { 'data-align': x.align[i], ...(tag === 'th' ? { scope: 'col' } : {}) } : tag === 'th' ? { scope: 'col' } : {}, inlines(c))
-        return el('div', { class: 'tablewrap', tabindex: '0', role: 'region', 'aria-label': 'table' }, [el('table', {}, [
+        return el('div', { class: 'tablewrap', tabindex: '0' }, [el('table', {}, [
           el('thead', {}, [el('tr', {}, x.head.map((c, i) => cell('th', c, i)))]),
           el('tbody', {}, x.rows.map(r => el('tr', {}, r.map((c, i) => cell('td', c, i)))))
         ])])

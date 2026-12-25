@@ -58,7 +58,7 @@ Shortcuts do nothing while you type in a field, except `Esc`.
 
 | Where | Key | What it does |
 | --- | --- | --- |
-| Everywhere | `/` | go to the search box |
+| Everywhere but the player and dialogs | `/` | go to the search box |
 | Everywhere | `Esc` | close the topmost thing: a menu, a dialog, the player, then the full-screen dock |
 | Video player | `Space` or `K` | play or pause |
 | Video player | `Left`, `Right` | back or ahead 10 seconds |
