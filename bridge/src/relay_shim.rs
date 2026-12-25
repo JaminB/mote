@@ -1438,9 +1438,10 @@ mod tests {
                 n(&st.accepted) == 1
             })
             .await;
-            tokio::time::sleep(Duration::from_secs(30)).await;
+            // 32.5 s: half way between two of librqbit's 5 s re-checks of what to ask
+            tokio::time::sleep(Duration::from_millis(32_500)).await;
             let state = peer(&h, shim.addr());
-            assert_eq!(n(&st.accepted), 1, "no reconnects in 30 s");
+            assert_eq!(n(&st.accepted), 1, "no reconnects in 32.5 s");
             assert_eq!(n(&st.open), 1);
             assert_eq!(state.as_ref().map(|s| s.0.as_str()), Some("live"));
             fake.set([0, 3, 5]);
@@ -1455,7 +1456,7 @@ mod tests {
             })
             .await;
             eprintln!(
-                "relay_proof b: idle 30 s on 1 connection (librqbit state {state:?}); 3 pieces \
+                "relay_proof b: idle 32.5 s on 1 connection (librqbit state {state:?}); 3 pieces \
                  told by Have fetched {:?} after; the other {} told by Bitfield all in {:?} \
                  (first-arrival bound in librqbit: its requester re-checks every 5 s); \
                  connections {}",
@@ -1481,8 +1482,10 @@ mod tests {
             let (sd, gd) = (d.join("seed"), d.join("get"));
             std::fs::create_dir_all(&sd).unwrap();
             std::fs::create_dir_all(&gd).unwrap();
-            let t = torrent(&[("a.bin", 160 * 16384)]);
-            let (seed, seed_at) = seeder(&sd, &t, Some(8 * 1024)).await;
+            // the seed alone would take 200 s; librqbit's limiter needs a rate of at least one
+            // 16 KiB chunk a second, or it never sends one
+            let t = torrent(&[("a.bin", 1600 * 16384)]);
+            let (seed, seed_at) = seeder(&sd, &t, Some(128 * 1024)).await;
             let fake = Fake::new(t.hash, t.data.clone(), t.g.clone(), true);
             fake.failing.store(true, Ordering::SeqCst);
             let shim = shim_for(&t, &fake).await;
@@ -1542,6 +1545,10 @@ mod tests {
                 from_seed,
             );
             assert!(r1 >= Duration::from_secs(9), "{r1:?}");
+            assert!(
+                from_seed.is_some(),
+                "the failed piece came from the seed meanwhile"
+            );
             assert!(r2 > r1, "backoff grows: {r1:?} then {r2:?}");
             assert!(r3 < r2, "reset by a good piece: {r3:?} after {r2:?}");
             get.stop().await;
