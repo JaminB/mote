@@ -1,8 +1,17 @@
 # Mote documentation
 
-Mote is a web page that plays films, shows, music and audiobooks from magnet links and `.torrent` files, and keeps a library of what you opened. These pages say how to use it, what it sends where, and what to do when something does not work.
+Mote is a small media center for BitTorrent, made for watching and listening. Paste a magnet link and it starts playing while it downloads. It sorts what you add into films, shows, music and audiobooks by itself, finds posters and details, remembers where you stopped and plays the next episode. These pages say how to use it, what it sends where, and what to do when something does not work.
 
 Open Mote at [jaminb.github.io/mote](https://jaminb.github.io/mote/). These documents are also readable [on the site](https://jaminb.github.io/mote/docs/) and in the repository's `docs/` folder.
+
+## How it fits together
+
+Mote has two parts, and neither needs an account.
+
+- **The app** is a set of static files that runs in your browser. There is no Mote server and no database: your library is kept on your own devices. Because it is only files, anyone can host a copy: on GitHub Pages as now, in a storage bucket, or on your own computer (see [Hosting it yourself](getting-started.md#hosting-it-yourself)).
+- **The bridge** is a small program you run on your computer. It joins ordinary BitTorrent swarms for the app, keeps a cache on disk, and is what makes most torrents playable.
+
+The app talks to the bridge on your computer, and your library and what you watch never go to a Mote server. Beyond that, it loads its own files from wherever it is hosted, looks up posters and details by title at a few public sites (you can turn this off), uses public WebSocket trackers when it plays without the bridge or pairs a phone remote, and lets plugins you install reach the sites they declared. [Privacy](privacy.md) lists every host.
 
 ## Two ways to run it
 

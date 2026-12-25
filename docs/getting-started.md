@@ -1,6 +1,6 @@
 # Getting started
 
-Open the page, add a torrent, play a file. Mote has been checked mostly in Chrome. This page also says what works without the bridge and where everything is.
+Open Mote, add a torrent, and play it. This page also says what works without the bridge, where everything is, and how to host a copy of your own. Mote has been checked mostly in Chrome.
 
 ## Open Mote
 
@@ -66,3 +66,14 @@ In the header's corner:
 - **help** opens these pages.
 
 The search box (press `/` to reach it) searches the whole library. Its syntax is in [The library](library.md#search).
+
+## Hosting it yourself
+
+Mote is only files, so you can serve your own copy instead of the one at jaminb.github.io.
+
+1. **Take the files.** Either the repository as it is, or the `dist/` folder that `npm run build` makes from it (only the files the browser needs).
+2. **Serve them** with anything that serves files: a web host, a storage bucket such as Amazon S3, or your own computer. For example, run `python -m http.server 8137 --bind 127.0.0.1` in that folder and open `http://127.0.0.1:8137/`.
+3. **Use https, or your own computer's address.** The browser allows some things only on a secure address: playing torrents without the bridge, converting audio, pairing a phone remote, and installing Mote as an app. Secure means https, or `localhost` and `127.0.0.1`. On any other plain http address (a storage bucket's website address is one), torrents play only through the bridge.
+4. **Pair the bridge with your copy.** The released bridge answers only the hosted site. Start it with `--site` and your copy's address, folder included if it has one, for example `mote-bridge --site http://127.0.0.1:8137` (on Windows, the `.exe` you downloaded, from a terminal). It opens the pairing link for that address. Use the very address you open in the browser: scheme, host and port must match, so `localhost` and `127.0.0.1` count as two different sites.
+
+A bridge started with `--site` runs from where it is: it does not install itself or start at login. Quit an installed bridge first; while another bridge runs, this one keeps nothing on disk. The bridge's other start flags are in [The bridge](bridge.md#start-flags).

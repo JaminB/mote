@@ -1,17 +1,18 @@
 # Mote
 
-A web page that plays films, shows, music and audiobooks from magnet links and `.torrent` files, and keeps a library of them. There is no server and no account: the page is static, and what you add is kept in your browser, and also by the bridge on your computer when you use one (a copy of the library and the data it fetched).
+Mote is a small media center for BitTorrent, made for watching and listening. Paste a magnet link or open a `.torrent` file and it starts playing while it downloads. What you add sorts itself, from file names and tags, into films, shows (by season and episode), music (by album) and audiobooks, with posters and details looked up for you. Mote remembers where you stopped and plays the next episode. It has a search with filters, subtitles, a phone remote, a fix for sound your browser cannot play, and plugins that add places to search.
 
 **Open it:** [jaminb.github.io/mote](https://jaminb.github.io/mote/)
 
 **Read how to use it:** [the documentation](https://jaminb.github.io/mote/docs/), also in [`docs/`](docs/README.md): getting started, the library and search, playing, the bridge, privacy and troubleshooting.
 
-## Two ways to run it
+## How it is built
 
-- **In the browser alone.** The page fetches torrents itself (WebTorrent over WebRTC). A browser can reach only WebRTC peers, and most swarms have none, so many torrents find nobody this way.
-- **With the bridge.** A small program for Windows, macOS, Linux and Android (Termux) that makes ordinary BitTorrent connections for the page and keeps what it fetched on disk. Most torrents need it. Get it from the page, or from the [latest release](https://github.com/JaminB/mote/releases/latest). See [The bridge](docs/bridge.md).
+Mote itself is a set of static files that runs in your browser. There is no Mote server, no account and no database: your library is kept in your browser, and by the bridge on your computer when you use one. Because it is only files, it can be served from anywhere that serves files: GitHub Pages (where the copy above lives), a storage bucket such as Amazon S3, or a folder on your own computer. See [Hosting it yourself](docs/getting-started.md#hosting-it-yourself).
 
-What Mote sends where is in [Privacy](docs/privacy.md). The only media this repository names or ships as an example is openly licensed: the sample is Sintel (Blender Foundation, CC BY).
+The **bridge** is the one program you install: a small one, with no administrator rights needed, for Windows, macOS, Linux and Android (Termux). It joins ordinary BitTorrent swarms for the page (peers over TCP, trackers, the DHT) and keeps what it fetched in a cache on disk. Most torrents need it. Without it the page fetches torrents itself, but a browser can reach only WebRTC peers, and most swarms have none. Get it from the page, or from the [latest release](https://github.com/JaminB/mote/releases/latest). See [The bridge](docs/bridge.md).
+
+The page talks to the bridge on your own computer. Your library and what you watch never go to a Mote server, because there is none. Beyond that, the page loads its own files from wherever it is hosted, looks up posters and details by title at a few public sites (on unless you turn it off), uses public WebSocket trackers when it plays without the bridge or pairs a phone remote, and lets plugins you install reach the sites they declared. [Privacy](docs/privacy.md) lists every host and what each one sees. The only media this repository names or ships as an example is openly licensed: the sample is Sintel (Blender Foundation, CC BY).
 
 ## What it does not do
 
