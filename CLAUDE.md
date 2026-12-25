@@ -157,8 +157,9 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `POST /health` (info-hashes and a flag only: `parse_request` refuses any other key, so the page and plugins never name
    a tracker) the bridge sends BEP 15 connect and scrape packets over one IPv4 UDP socket on a port the OS picks, which
    tell each tracker asked this machine's address and the info-hashes asked about, also of torrents the user only looked
-   at, and nothing else. It asks only UDP trackers this run found usable, from its own lists (`targets`: the 4
-   best-answering of the public list, 1 more, and up to 2 of an indexed torrent's own), never one from a request, never
+   at, and nothing else. It asks only UDP trackers this run found usable, from its own lists (`targets`: the 6 of the
+   public list that served best, `Rank` by `merit` = answer rate x share of the round's most count, 1 more, and up to
+   2 of an indexed torrent's own), never one from a request, never
    http(s), never about a private torrent (`private=1` in its info dict; a hash it does not hold cannot be known private
    and is asked at public trackers), each name resolved by the bridge within 1 s, every address checked like any
    tracker's and the packet sent only to that checked IPv4 address (pinned 10 minutes). An answer counts only from that
@@ -260,9 +261,11 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    alone at the default reach (`score({ ...f, own: null }, {}, need)`), so it never moves with this connection's reach,
    peak, limit or incoming or with the bridge's own measurements (a watch-history probe otherwise); `age` counts at most
    from the plugin's own first ask (`firstAsked`) and every answer takes at least `API_LIMITS.healthFloor` (1.6 s), so an
-   answer the page already held does not say the user looked at it; a private torrent has no score there, and a library
-   item naming a tracker outside `KNOWN_TRACKERS` is never asked (`knownTrackersOnly`, also for tiles and item lines).
-   The page badges a plugin's result rows only when that plugin holds `health` (`badgesRow`).
+   answer the page already held does not say the user looked at it; a private torrent has no score there. A library item
+   is asked about whatever trackers it names (also for tiles and item lines): the bridge is the privacy gate (its info
+   dict's `private`, or one it cannot read: no target, state `private`). The page badges every plugin's checkable result
+   rows and offers sort: health whether or not the plugin holds `health` (`badgesRow`: never a result that kept its own
+   trackers and is not in the library); the permission gates only `mote.health.check`.
    **Source definitions** (SOURCES.md) are a stranger's data run by trusted code (`source-*.js`): they are
    never evaluated, their requests go only through the plugin's `net.fetch`, every address built from or
    read out of an answer is re-checked against the declared hosts, their patterns run only on the

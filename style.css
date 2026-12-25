@@ -997,7 +997,7 @@ body.pad .row:has(> .rmain > .rt:focus) { background: var(--wash); }
 /* stream health (js/health.js glyph): four rising bars, 14 x 12. The band is the bar count, colour comes second:
    fine is plain text, poor is --warn / --bad, never teal. Unlit bars are --line. The slot is kept while it is
    checked or unknown, so nothing moves when an answer arrives. */
-.hm { display: inline-flex; align-items: center; gap: 6px; flex: none; min-width: 14px; height: 12px; color: var(--text); line-height: 1; vertical-align: -1px; }
+.hm { display: inline-flex; align-items: center; gap: 6px; flex: none; min-width: 15px; height: 13px; color: var(--text); line-height: 1; vertical-align: -1px; }
 .hm .hb { display: block; flex: none; }
 .hm .hb rect { fill: var(--line); }
 .hm .hb rect.on { fill: currentColor; }
@@ -1005,7 +1005,8 @@ body.pad .row:has(> .rmain > .rt:focus) { background: var(--wash); }
 .hm.t-bad { color: var(--bad); }
 .hm .hb rect.dash { fill: var(--bad); } /* nobody: no bar lit, a baseline under all four */
 /* unlit bars at half --line, so three lit bars read apart from four at 1x */
-.hm:not(.checking) .hb rect:not(.on):not(.dash) { fill-opacity: .5; }
+/* a poor band reads as its colour at a glance: the unlit slots take a faint wash of it */
+.hm.t-warn:not(.checking) .hb rect:not(.on):not(.dash), .hm.t-bad:not(.checking) .hb rect:not(.on):not(.dash) { fill: currentColor; fill-opacity: .28; }
 .hm.stale { opacity: .6; }
 .hm.unknown .hb, .hm.private .hb { visibility: hidden; }
 .hm.off { display: none; }
@@ -1023,7 +1024,7 @@ body.pad .row:has(> .rmain > .rt:focus) { background: var(--wash); }
 /* on a tile: at the right end of the line under it, quiet when fine */
 .tile .s.hs { display: flex; align-items: center; gap: var(--s2); }
 .tile .s.hs .st { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.tile .hm.t-text { color: var(--faint); }
+.tile .hm.t-text { color: var(--dim); }
 .tile .s.hs .hm { padding-left: var(--s1); }
 /* in a row: at the right; a plugin's own seeders count gives way to the checked one */
 .rs .hm { margin-left: auto; padding-left: var(--s3); }

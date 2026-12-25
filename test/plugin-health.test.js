@@ -140,16 +140,20 @@ describe('mote.health.check: what a plugin is told', () => {
     expect(deps.calls.filter(c => c[0] === 'sleep')).toEqual([])
   })
 
-  it('a library item naming trackers outside the known list is never asked about, and reads as unknown', async () => {
+  it('a library item is asked about whatever trackers it names: the bridge reads its private flag', async () => {
     const deps = fakeDeps()
     deps.lib.items.set(A, { h: A, n: 'Alpha Field', tr: ['udp://passkey.tracker.invalid:80/announce'] })
     deps.lib.items.set(B, { h: B, n: 'Bravo Hill', tr: ['udp://tracker.opentrackr.org:1337/announce'] })
     deps.healthFacts = { [A]: fresh(5, 1), [B]: fresh(5, 1) }
     await started({}, deps)
     const got = await run.call('check', [A, B])
-    expect(got[0]).toEqual({ h: A, score: null, band: null, seeders: null, leechers: null, age: null })
-    expect(got[1].seeders).toBe(5)
-    expect(deps.calls.filter(c => c[0] === 'health')).toEqual([['health', [B]]])
+    expect(got.map(r => r.seeders)).toEqual([5, 5])
+    expect(deps.calls.filter(c => c[0] === 'health')).toEqual([['health', [A, B]]])
+  })
+
+  it('zero counts from trackers that answered are zeros, not unknown', () => {
+    const r = pluginView(A, { facts: { state: 'fresh', s: 0, l: 0, n: 0, a: 4, age: 5, dht: null, own: null }, fresh: true, age: 0 }, K.NEED_DEFAULT)
+    expect(r).toEqual({ h: A, score: 0, band: 'nobody', seeders: 0, leechers: 0, age: 5 })
   })
 })
 
@@ -188,7 +192,6 @@ describe('mote.health.check: refusals', () => {
   it('never a row that kept its own trackers, nor a magnet that carries them', async () => {
     const deps = fakeDeps()
     deps.healthFacts = { [A]: fresh(5, 1), [OWN]: fresh(5, 1) }
-    deps.lib.items.set(OWN, { h: OWN, n: 'Own Tracker Row' })
     await started({ permissions: ['search', 'health', 'net', 'trackers', 'library.read'], hosts: ['tracker.example.org'] }, deps)
     // the row kept its tracker (trackers permission, a declared host): it may be a private torrent
     expect([deps.returned.of(run.id, OWN), deps.returned.of(run.id, A)]).toEqual(['own', 'listed'])
@@ -197,6 +200,9 @@ describe('mote.health.check: refusals', () => {
     const withOwn = 'magnet:?xt=urn:btih:' + A + '&tr=' + encodeURIComponent(OWN_TRACKER)
     await expect(run.call('check', [withOwn])).rejects.toThrow('only for torrents this plugin listed')
     expect(deps.calls.filter(c => c[0] === 'health')).toEqual([])
+    // once in the library it is a library item: checked (with library.read) whatever trackers it named
+    deps.lib.items.set(OWN, { h: OWN, n: 'Own Tracker Row' })
+    expect((await run.call('check', [OWN]))[0].seeders).toBe(5)
   })
 
   it('malformed input', async () => {

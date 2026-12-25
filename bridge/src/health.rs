@@ -30,7 +30,7 @@ pub const DEEP_MAX: usize = 2;
 pub const COUNT_MAX: u32 = 10_000_000;
 /// Trackers asked per round: the best-answering public ones, one more to learn about, and up to
 /// two of a torrent's own usable UDP trackers.
-pub const RANKED: usize = 4;
+pub const RANKED: usize = 6;
 pub const EXPLORE: usize = 1;
 pub const OWN_MAX: usize = 2;
 /// Torrents' own trackers asked in one round, all hashes together (a round with many indexed
@@ -313,8 +313,12 @@ pub fn plan(per_hash: &[(Hash, Vec<String>)], public: &[String]) -> Vec<(String,
 }
 
 #[derive(Debug, Clone, Copy)]
-struct Stat {
-    rate: f64,
+pub struct Stat {
+    /// EWMA of answered (1) or missed (0).
+    pub rate: f64,
+    /// EWMA of the round's `shares` when it answered: how much of the most any tracker reported
+    /// this one reports.
+    pub share: f64,
     latency_ms: f64,
     misses: u32,
     skip_until: Option<Instant>,
@@ -326,6 +330,7 @@ impl Default for Stat {
     fn default() -> Self {
         Stat {
             rate: 0.5,
+            share: 0.5,
             latency_ms: f64::INFINITY,
             misses: 0,
             skip_until: None,
@@ -335,17 +340,56 @@ impl Default for Stat {
     }
 }
 
-/// How well each tracker answered in this run (memory only): an EWMA of answered (alpha
-/// `EWMA`), ties by latency; `MISSES` misses in a row leave it out for `SKIP`.
+/// A tracker's worth when asked: the chance it answers times the share of the best count it
+/// gives when it does (its expected share of the round's most). Both start at 0.5, so a run
+/// starts in the built-in list's order, no tracker favoured by name.
+pub fn merit(rate: f64, share: f64) -> f64 {
+    rate * share
+}
+
+/// Each answer's share of one round: over the hashes some tracker of the round reports anyone
+/// for (s + l > 0), the mean of this tracker's s + l over the most any tracker reported. `None`
+/// for an answer with no such hash (it says nothing of the tracker's yield).
+pub fn shares(answers: &[Vec<(Hash, Counts)>]) -> Vec<Option<f64>> {
+    let people = |c: &Counts| c.s as f64 + c.l as f64;
+    let mut most: HashMap<Hash, f64> = HashMap::new();
+    for a in answers {
+        for (h, c) in a {
+            let m = most.entry(*h).or_default();
+            *m = m.max(people(c));
+        }
+    }
+    answers
+        .iter()
+        .map(|a| {
+            let v: Vec<f64> = a
+                .iter()
+                .filter_map(|(h, c)| {
+                    let m = most[h];
+                    (m > 0.0).then(|| people(c) / m)
+                })
+                .collect();
+            (!v.is_empty()).then(|| v.iter().sum::<f64>() / v.len() as f64)
+        })
+        .collect()
+}
+
+/// How well each tracker served in this run (memory only): `merit` of an EWMA of answered and
+/// an EWMA of its `shares` (alpha `EWMA` each), ties by latency, then the list's order;
+/// `MISSES` misses in a row leave it out for `SKIP`.
 #[derive(Debug, Default)]
 pub struct Rank {
     by: HashMap<String, Stat>,
 }
 
 impl Rank {
-    pub fn answered(&mut self, t: &str, latency: Duration, now: Instant) {
+    /// An answer in `latency`; `share`: its `shares` entry for the round.
+    pub fn answered(&mut self, t: &str, latency: Duration, now: Instant, share: Option<f64>) {
         let s = self.by.entry(t.to_string()).or_default();
         s.rate = s.rate * (1.0 - EWMA) + EWMA;
+        if let Some(x) = share {
+            s.share = s.share * (1.0 - EWMA) + x.clamp(0.0, 1.0) * EWMA;
+        }
         let ms = latency.as_secs_f64() * 1000.0;
         s.latency_ms = if s.latency_ms.is_finite() {
             s.latency_ms * (1.0 - EWMA) + ms * EWMA
@@ -377,14 +421,18 @@ impl Rank {
             .is_some_and(|u| now < u)
     }
 
-    /// `list`, best first: answer rate, then latency, then the list's own order.
+    /// One tracker's numbers (a fresh one's when never asked).
+    pub fn stat(&self, t: &str) -> Stat {
+        self.by.get(t).copied().unwrap_or_default()
+    }
+
+    /// `list`, best first: `merit`, then latency, then the list's own order.
     pub fn order<'a>(&self, list: &[&'a String]) -> Vec<&'a String> {
-        let stat = |t: &str| self.by.get(t).copied().unwrap_or_default();
         let mut v: Vec<(usize, &'a String)> = list.iter().copied().enumerate().collect();
         v.sort_by(|(i, a), (j, b)| {
-            let (sa, sb) = (stat(a), stat(b));
-            sb.rate
-                .total_cmp(&sa.rate)
+            let (sa, sb) = (self.stat(a), self.stat(b));
+            merit(sb.rate, sb.share)
+                .total_cmp(&merit(sa.rate, sa.share))
                 .then(sa.latency_ms.total_cmp(&sb.latency_ms))
                 .then(i.cmp(j))
         });
@@ -451,12 +499,13 @@ impl Budget {
     }
 }
 
-/// What the trackers of one round said about one hash: the most any of them said, and how many
-/// answered.
+/// What the trackers of one round said about one hash: the most any of them said, how many
+/// reported anyone (`n`) and how many answered (`a`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Entry {
     pub counts: Counts,
     pub n: u32,
+    pub a: u32,
     pub at: Instant,
 }
 
@@ -516,16 +565,21 @@ impl Cache {
 }
 
 /// One round's answers joined per hash: no trimming (a healthy torrent often lives on one
-/// tracker), the most any tracker said of each count, and how many trackers answered for it.
-pub fn merge(answers: &[Vec<(Hash, Counts)>]) -> HashMap<Hash, (Counts, u32)> {
-    let mut out: HashMap<Hash, (Counts, u32)> = HashMap::new();
+/// tracker), the most any tracker said of each count, how many trackers report anyone for it
+/// (s + l > 0: BEP 15 answers zeros for a hash a tracker does not know, so an answer alone says
+/// nothing) and how many answered.
+pub fn merge(answers: &[Vec<(Hash, Counts)>]) -> HashMap<Hash, (Counts, u32, u32)> {
+    let mut out: HashMap<Hash, (Counts, u32, u32)> = HashMap::new();
     for a in answers {
         for (h, c) in a {
             let e = out.entry(*h).or_default();
             e.0.s = e.0.s.max(c.s);
             e.0.c = e.0.c.max(c.c);
             e.0.l = e.0.l.max(c.l);
-            e.1 += 1;
+            if c.s > 0 || c.l > 0 {
+                e.1 += 1;
+            }
+            e.2 += 1;
         }
     }
     out
@@ -644,8 +698,8 @@ impl State {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Fact {
     pub state: State,
-    /// The counts, trackers answering and the answer's age in seconds.
-    pub swarm: Option<(Counts, u32, u64)>,
+    /// The counts, trackers reporting anyone, trackers answering and the answer's age in seconds.
+    pub swarm: Option<(Counts, u32, u32, u64)>,
     pub dht: Option<u32>,
     pub piece: Option<u64>,
     /// The bridge's own observation and its age in seconds.
@@ -667,9 +721,17 @@ pub fn facts_json(
     };
     let mut t = Map::new();
     for (h, f) in facts {
-        let (s, l, c, n, age) = match f.swarm {
-            Some((k, n, age)) => (json!(k.s), json!(k.l), json!(k.c), json!(n), json!(age)),
+        let (s, l, c, n, a, age) = match f.swarm {
+            Some((k, n, a, age)) => (
+                json!(k.s),
+                json!(k.l),
+                json!(k.c),
+                json!(n),
+                json!(a),
+                json!(age),
+            ),
             None => (
+                Value::Null,
                 Value::Null,
                 Value::Null,
                 Value::Null,
@@ -684,7 +746,7 @@ pub fn facts_json(
         t.insert(
             hex(h),
             json!({
-                "state": f.state.name(), "s": s, "l": l, "c": c, "n": n, "age": age,
+                "state": f.state.name(), "s": s, "l": l, "c": c, "n": n, "a": a, "age": age,
                 "dht": f.dht, "piece": f.piece, "own": own,
             }),
         );
@@ -900,13 +962,13 @@ mod tests {
     }
 
     #[test]
-    fn targets_are_four_ranked_one_more_and_two_own() {
+    fn targets_are_six_ranked_one_more_and_two_own() {
         let now = Instant::now();
-        let public = list(8);
+        let public = list(9);
         let mut rank = Rank::default();
         // t5 and t6 answer, t0 misses: they go first, t0 last
-        rank.answered(&public[5], Duration::from_millis(80), now);
-        rank.answered(&public[6], Duration::from_millis(40), now);
+        rank.answered(&public[5], Duration::from_millis(80), now, None);
+        rank.answered(&public[6], Duration::from_millis(40), now, None);
         rank.missed(&public[0], now);
         let own: Vec<String> = vec![
             "http://own.example.org/announce".into(),
@@ -923,13 +985,15 @@ mod tests {
                 public[5].clone(),
                 public[1].clone(),
                 public[2].clone(),
-                public[3].clone(), // the one more: never asked, first in the list's order
+                public[3].clone(),
+                public[4].clone(),
+                public[7].clone(), // the one more: never asked, first in the list's order
                 own[1].clone(),
                 own[3].clone(),
             ]
         );
         // an unknown hash gets no own trackers
-        assert_eq!(targets(false, false, &own, &public, &rank, now).len(), 5);
+        assert_eq!(targets(false, false, &own, &public, &rank, now).len(), 7);
         // never http(s), even from the public side
         let mixed = vec![
             "https://t.example.org/announce".to_string(),
@@ -1017,7 +1081,7 @@ mod tests {
             1
         );
         // an answer clears it
-        rank.answered(&public[0], Duration::from_millis(10), t0);
+        rank.answered(&public[0], Duration::from_millis(10), t0, None);
         assert!(!rank.skipped(&public[0], t0));
         assert_eq!(rank.answering(&public), 1);
     }
@@ -1045,6 +1109,7 @@ mod tests {
         let e = Entry {
             counts: Counts { s: 3, c: 1, l: 2 },
             n: 2,
+            a: 3,
             at: t0,
         };
         c.put(h(1), e);
@@ -1103,7 +1168,12 @@ mod tests {
                 l: 12,
             },
         )];
-        let m = merge(&[a, b]);
+        // a tracker that does not know a hash answers zeros (BEP 15): it answered, it reports nobody
+        let c = vec![
+            (h(1), Counts::default()),
+            (h(2), Counts { s: 0, c: 7, l: 0 }),
+        ];
+        let m = merge(&[a, b, c]);
         assert_eq!(
             m[&h(1)],
             (
@@ -1112,10 +1182,78 @@ mod tests {
                     c: 5231,
                     l: 12
                 },
-                2
+                2,
+                3
             )
         );
-        assert_eq!(m[&h(2)], (Counts::default(), 1));
+        // completions alone are no one there now
+        assert_eq!(m[&h(2)], (Counts { s: 0, c: 7, l: 0 }, 0, 2));
+    }
+
+    fn k(s: u32, l: u32) -> Counts {
+        Counts { s, c: 0, l }
+    }
+
+    #[test]
+    fn a_trackers_share_is_its_count_over_the_rounds_most() {
+        // hash 1: most 100 (t0); hash 2: most 10 (t1); hash 3: nobody anywhere (left out)
+        let answers = vec![
+            vec![(h(1), k(90, 10)), (h(2), k(0, 0)), (h(3), k(0, 0))],
+            vec![(h(1), k(20, 5)), (h(2), k(8, 2)), (h(3), k(0, 0))],
+            vec![(h(3), k(0, 0))],
+            vec![],
+        ];
+        let s = shares(&answers);
+        assert_eq!(s.len(), 4);
+        assert!((s[0].unwrap() - 0.5).abs() < 1e-9, "(1 + 0) / 2");
+        assert!((s[1].unwrap() - 0.625).abs() < 1e-9, "(0.25 + 1) / 2");
+        assert_eq!(s[2], None, "only hashes nobody reports");
+        assert_eq!(s[3], None);
+    }
+
+    #[test]
+    fn trackers_rank_by_answers_times_share() {
+        // (answer rate, share) -> merit, a table
+        for (rate, share, want) in [
+            (0.5, 0.5, 0.25),
+            (1.0, 1.0, 1.0),
+            (1.0, 0.3, 0.3),
+            (0.5, 1.0, 0.5),
+            (0.0, 1.0, 0.0),
+        ] {
+            assert!((merit(rate, share) - want).abs() < 1e-12, "{rate} {share}");
+        }
+        let now = Instant::now();
+        let public = list(4);
+        let refs: Vec<&String> = public.iter().collect();
+        let mut rank = Rank::default();
+        // cold: the built-in order, whatever the names
+        assert_eq!(rank.order(&refs), refs);
+        // t0 always answers fast but knows little; t1 answers slower and has the most; t2 answers
+        // half the time with the most; t3 is never asked
+        for i in 0..10 {
+            rank.answered(&public[0], Duration::from_millis(20), now, Some(0.1));
+            rank.answered(&public[1], Duration::from_millis(90), now, Some(1.0));
+            if i % 2 == 0 {
+                rank.answered(&public[2], Duration::from_millis(50), now, Some(1.0));
+            } else {
+                rank.missed(&public[2], now);
+            }
+        }
+        let o = rank.order(&refs);
+        assert_eq!(o, vec![refs[1], refs[2], refs[3], refs[0]]);
+        // an answer with no hash anyone reports leaves the share as it was
+        let before = rank.order(&refs);
+        rank.answered(&public[0], Duration::from_millis(20), now, None);
+        assert_eq!(rank.order(&refs)[3], before[3]);
+        // the folds: EWMA of answered and of share, alpha EWMA, both from 0.5
+        let mut r = Rank::default();
+        r.answered(&public[0], Duration::from_millis(1), now, Some(1.0));
+        let st = r.stat(&public[0]);
+        assert!((st.rate - 0.6).abs() < 1e-12 && (st.share - 0.6).abs() < 1e-12);
+        r.missed(&public[0], now);
+        let st = r.stat(&public[0]);
+        assert!((st.rate - 0.48).abs() < 1e-12 && (st.share - 0.6).abs() < 1e-12);
     }
 
     #[test]
@@ -1193,6 +1331,7 @@ mod tests {
                             l: 12,
                         },
                         4,
+                        5,
                         0,
                     )),
                     dht: None,
@@ -1228,10 +1367,10 @@ mod tests {
                         "peak": 11_744_051, "limit": null },
                 "trackers": { "asked": 5, "answered": 4 },
                 "t": {
-                    SINTEL: { "state": "fresh", "s": 140, "l": 12, "c": 5231, "n": 4, "age": 0,
+                    SINTEL: { "state": "fresh", "s": 140, "l": 12, "c": 5231, "n": 4, "a": 5, "age": 0,
                               "dht": null, "piece": 4_194_304,
                               "own": { "peak": 1_992_294, "peers": 31, "secs": 412, "age": 86_400 } },
-                    hex(&h(1)): { "state": "private", "s": null, "l": null, "c": null, "n": null,
+                    hex(&h(1)): { "state": "private", "s": null, "l": null, "c": null, "n": null, "a": null,
                                   "age": null, "dht": null, "piece": null, "own": null },
                 }
             })

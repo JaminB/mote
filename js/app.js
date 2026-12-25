@@ -80,7 +80,7 @@ import { createDeclarative, supplied, suppliedLines } from './plugin-sources.js'
 import { LIMITS as FILE_LIMITS, fileName as libFileName, fileKind, select as selectParts, pluginSection, pack, packBackup, measure, unpack, countParts, errorText as fileErrorText } from './libfile.js'
 import { plan as importPlan, batchOf, touchedHashes, undoOf, undoBatch, kindCounts, kindsLine, fits, previewModel, resultModel, undoneText, pluginRows, zipCheck, exportRows, saveLabel, IO_TEXT } from './libplan.js'
 import { suppliedOf } from './source-fields.js'
-import { createHealthCache, createHealthQueue, createSightings, checkFacts, markView, lineView, whyView, wantsAsk, needOfEntry, needFor, isHash, checkable, knownTrackersOnly, badgesRow, takesHealth, sortByHealth, checkedSecs, ageWords, K as HEALTH_K } from './health.js'
+import { createHealthCache, createHealthQueue, createSightings, checkFacts, markView, lineView, whyView, wantsAsk, needOfEntry, needFor, isHash, checkable, badgesRow, takesHealth, sortByHealth, checkedSecs, ageWords, K as HEALTH_K } from './health.js'
 
 // remotes (pad-*.js): declared here, before the first view is drawn; the rest is near the end of the file
 const PAD_STORE = 'mote:pads'
@@ -670,23 +670,24 @@ function paintHealth (el) {
   el.title = v.g.title || ''
   el.replaceChildren(...[healthBars(v.g.bars ?? 0, v.g.bars === 0), num && v.n != null && h('span', { class: 'hn', 'aria-hidden': 'true' }, String(v.n)), share != null && h('span', { class: 'hsh', 'aria-hidden': 'true' }, share.toLocaleString('en-US') + ' sharing')].filter(Boolean))
 }
-// Four rising bars, 14 x 12: 2 px wide, 1 px radius; lit ones take the mark's colour, the rest --line (style.css .hm)
+// Four rising bars, 15 x 13: 3 px wide, 1 px apart, 1 px radius; lit ones take the mark's colour, the rest --line
+// (a poor band's unlit ones a faint wash of its colour; style.css .hm)
 const SVG_NS = 'http://www.w3.org/2000/svg'
 function healthBars (lit, dash = false) {
   const svg = document.createElementNS(SVG_NS, 'svg')
-  for (const [k, v] of Object.entries({ viewBox: '0 0 14 12', width: 14, height: 12, 'aria-hidden': 'true', focusable: 'false', class: 'hb' })) svg.setAttribute(k, v)
+  for (const [k, v] of Object.entries({ viewBox: '0 0 15 13', width: 15, height: 13, 'aria-hidden': 'true', focusable: 'false', class: 'hb' })) svg.setAttribute(k, v)
   for (let i = 0; i < 4; i++) {
     const r = document.createElementNS(SVG_NS, 'rect')
-    for (const [k, v] of Object.entries({ x: i * 4, y: 9 - i * 3, width: 2, height: 3 + i * 3, rx: 1, class: i < lit ? 'on' : '' })) r.setAttribute(k, v)
+    for (const [k, v] of Object.entries({ x: i * 4, y: 9 - i * 3, width: 3, height: 4 + i * 3, rx: 1, class: i < lit ? 'on' : '' })) r.setAttribute(k, v)
     svg.append(r)
   }
-  if (dash) { const d = document.createElementNS(SVG_NS, 'rect'); for (const [k, v] of Object.entries({ x: 0, y: 10.5, width: 14, height: 1.5, rx: 0.75, class: 'dash' })) d.setAttribute(k, v); svg.append(d) }
+  if (dash) { const d = document.createElementNS(SVG_NS, 'rect'); for (const [k, v] of Object.entries({ x: 0, y: 11, width: 15, height: 2, rx: 1, class: 'dash' })) d.setAttribute(k, v); svg.append(d) }
   return svg
 }
-/** A glyph for a hash, or null where none is drawn (no bridge, the setting off, on disk, a torrent naming trackers of its own). */
-function healthMark (hh, { need = 0, num = false, share = false, onDisk = false, trackers = null } = {}) {
-  // a library item's own trackers count too: one added with a private tracker's is never asked about at public ones
-  if (!healthHere() || !checkable({ hash: hh, bridge: true, onDisk, trackers: trackers ?? healthEntry(hh)?.tr ?? null })) return null
+/** A glyph for a hash, or null where none is drawn (no bridge, the setting off, on disk, a plugin result keeping its own trackers). */
+function healthMark (hh, { need = 0, num = false, share = false, onDisk = false, own = false } = {}) {
+  // a library item is checked whatever trackers it names: the bridge reads its private flag and asks nothing then
+  if (!healthHere() || !checkable({ hash: hh, bridge: true, onDisk, own })) return null
   healthProbe()
   const el = h('span', { class: 'hm', 'aria-hidden': 'true', data: { hh, ...(need ? { need: String(Math.round(need)) } : {}), ...(num ? { num: '1' } : {}), ...(share ? { share: '1' } : {}) } })
   paintHealth(el)
@@ -697,7 +698,7 @@ function healthMark (hh, { need = 0, num = false, share = false, onDisk = false,
 function healthLine (hh, { need = needOfEntry(healthEntry(hh)), local = false } = {}) {
   if (!isHash(hh)) return null
   if (engine.mode === 'bridge') healthProbe()
-  const data = { hh, need: String(Math.round(need)), ...(local ? { local: '1' } : {}), ...(knownTrackersOnly(healthEntry(hh)?.tr ?? null) ? {} : { own: '1' }) }
+  const data = { hh, need: String(Math.round(need)), ...(local ? { local: '1' } : {}) }
   const lv = lineOf(data)
   if (!lv.button) return h('p', { class: 'hline quiet', data }, lv.text)
   const el = h('button', { class: 'hline', type: 'button', data: { ...data, k: 'health' }, onclick: () => openWhy(hh, need) })
@@ -705,7 +706,7 @@ function healthLine (hh, { need = needOfEntry(healthEntry(hh)), local = false } 
   observeHealth(el)
   return el
 }
-const lineOf = d => lineView({ bridge: engine.mode === 'bridge', on: HL.on, local: d.local === '1', own: d.own === '1', entry: HL.cache.get(d.hh), me: HL.me, need: +d.need, checking: healthQueue.has(d.hh) })
+const lineOf = d => lineView({ bridge: engine.mode === 'bridge', on: HL.on, local: d.local === '1', entry: HL.cache.get(d.hh), me: HL.me, need: +d.need, checking: healthQueue.has(d.hh) })
 const glyphOf = v => h('span', { class: 'hm ' + v.g.state + (v.g.tone ? ' t-' + v.g.tone : '') + (v.g.bars === 0 ? ' none' : ''), 'aria-hidden': 'true' }, healthBars(v.g.bars ?? 0, v.g.bars === 0))
 function paintLine (el) {
   const d = el.dataset
@@ -729,7 +730,7 @@ function openWhy (hh, need) {
   const again = h('button', { class: 'btn sm', type: 'button', data: { k: 'health-again' } }, 'check again')
   const draw = () => {
     const entry = HL.cache.get(hh)
-    const w = whyView(entry, HL.me, need, { trackers: HL.trackers, incomingOn: HL.incoming })
+    const w = whyView(entry, HL.me, need, { incomingOn: HL.incoming })
     const v = markView(entry, HL.me, need)
     body.replaceChildren(...[
       h('p', { class: 'whead' }, glyphOf(v),
@@ -5089,8 +5090,8 @@ function rerenderProvider (s, text) {
 }
 function fillProvider (sec, s, text, rec) {
   // "sort: health" orders what is shown by the bridge's checked scores, once, when pressed (rows never jump on their own)
-  const perms = PL.host?.get(s.pid)?.rec.granted.permissions
-  const sortable = healthHere() && rec?.pages?.some(x => badgesRow(x, perms))
+  // every checkable row is badged and sortable whatever the plugin holds: the page's own feature (the queue asks only what is on screen)
+  const sortable = healthHere() && rec?.pages?.some(x => badgesRow(x, !!x?.hash && lib.has(x.hash)))
   const sortBtn = sortable && h('button', { class: 'link hsort', type: 'button', 'aria-pressed': rec.byHealth ? 'true' : 'false', data: { k: 'hsort:' + s.pid + ':' + s.id }, onclick: () => { rec.byHealth = !rec.byHealth; rerenderProvider(s, text) } }, 'sort: health')
   const head = h('div', { class: 'sec-h' }, h('h2', {}, s.label), h('span', { class: 'n' }, 'from ' + s.name), sortBtn && h('span', { class: 'acts' }, sortBtn))
   const state = providerState(rec)
@@ -5098,7 +5099,7 @@ function fillProvider (sec, s, text, rec) {
   if (state === 'error') { sec.replaceChildren(head, h('p', { class: 'quietline' }, `${s.name} could not search: ${rec.err}`)); return }
   if (state === 'empty') { sec.replaceChildren(head, h('p', { class: 'quietline' }, 'Nothing found.')); return }
   const rows = rec.pages.map((x, n) => ({ x, n }))
-  const shown = rec.byHealth && sortable ? sortByHealth(rows, ({ x }) => x.hash && !x.ownTrackers ? healthScore(x.hash, lib.has(x.hash) ? undefined : HEALTH_K.NEED_DEFAULT) : null) : rows
+  const shown = rec.byHealth && sortable ? sortByHealth(rows, ({ x }) => badgesRow(x, !!x.hash && lib.has(x.hash)) ? healthScore(x.hash, lib.has(x.hash) ? undefined : HEALTH_K.NEED_DEFAULT) : null) : rows
   // (filtered: replaceChildren would write a false or null out as text)
   sec.replaceChildren(...[head, rec.pages.length ? h('div', { class: 'list' }, shown.map(({ x, n }) => providerRow(s, x, n))) : h('p', { class: 'quietline' }, 'Nothing on this page.'),
     rec.err && h('p', { class: 'quietline' }, rec.err),
@@ -5118,7 +5119,7 @@ function providerRow (s, x, n) {
         // the plugin's own "N seeders" stays until the bridge's count arrives (.row.hk)
         x.meta.map(m => h('span', { data: x.fields?.seeders != null && m === `${x.fields.seeders} seeders` ? { said: '' } : null }, m)),
         x.link && h('a', { class: 'link', href: x.link, target: '_blank', rel: 'noopener noreferrer' }, 'page'),
-        badgesRow(x, PL.host?.get(s.pid)?.rec.granted.permissions) && healthMark(x.hash, { need: lib.has(x.hash) ? 0 : HEALTH_K.NEED_DEFAULT, num: true, share: true, trackers: x.ownTrackers ? ['own'] : null, onDisk: lib.has(x.hash) && onDiskByChoice(x.hash) }))),
+        badgesRow(x, inLib) && healthMark(x.hash, { need: inLib ? 0 : HEALTH_K.NEED_DEFAULT, num: true, share: true, onDisk: inLib && onDiskByChoice(x.hash) }))),
     h('div', { class: 'ract' },
       x.hash && h('button', { class: 'btn sm sec', type: 'button', disabled: inLib || null, onclick: ev => { const b = ev.currentTarget; pluginDeps().lib.add(x.magnet, x.title, s.pid, x.fields); b.disabled = true; b.textContent = 'in library'; toast('Added to the library') } }, inLib ? 'in library' : 'add'),
       x.hash && h('button', { class: 'btn sm', type: 'button', onclick: () => openFromPlugin(x.magnet, s.pid, x.fields) }, 'open'),

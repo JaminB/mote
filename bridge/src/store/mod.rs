@@ -3265,8 +3265,11 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&d);
         let code = store_code();
+        // `pause` and the exit's `pause_all` both go through `pause_only`
         let pause = body_of(&code, "pub(super)asyncfnpause(");
-        assert!(pause.contains("app.store.keep_seen(h.info_hash());"));
+        assert!(pause.contains("pause_only(app,h).await"));
+        let only = body_of(&code, "asyncfnpause_only(");
+        assert!(only.contains("app.store.keep_seen(h.info_hash());"));
         let tick = body_of(&code, "pubasyncfntick(");
         assert!(tick.contains("observe_health(app,&ids);"));
     }

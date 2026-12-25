@@ -277,7 +277,14 @@ impl Health {
                 };
                 let swarm = cached
                     .filter(|(_, age)| !a.private && *age != Age::Old)
-                    .map(|(e, _)| (e.counts, e.n, now.saturating_duration_since(e.at).as_secs()));
+                    .map(|(e, _)| {
+                        (
+                            e.counts,
+                            e.n,
+                            e.a,
+                            now.saturating_duration_since(e.at).as_secs(),
+                        )
+                    });
                 (
                     a.hash,
                     Fact {
@@ -341,13 +348,12 @@ impl Health {
         let now = Instant::now();
         let mut g = self.inner.lock().unwrap();
         let mut answers = Vec::new();
+        let mut by = Vec::new();
         let (mut asked, mut answered) = (0, 0);
         for (names, o) in done {
             match o {
                 Outcome::Answered(lat, a) => {
-                    for t in &names {
-                        g.rank.answered(t, lat, now);
-                    }
+                    by.push((names, lat));
                     answers.push(a);
                     asked += 1;
                     answered += 1;
@@ -361,8 +367,22 @@ impl Health {
                 Outcome::Skipped => {}
             }
         }
-        for (h, (counts, n)) in health::merge(&answers) {
-            g.cache.put(h, Entry { counts, n, at: now });
+        // each answering tracker's rank takes its share of the round's most (its yield)
+        for ((names, lat), share) in by.iter().zip(health::shares(&answers)) {
+            for t in names {
+                g.rank.answered(t, *lat, now, share);
+            }
+        }
+        for (h, (counts, n, a)) in health::merge(&answers) {
+            g.cache.put(
+                h,
+                Entry {
+                    counts,
+                    n,
+                    a,
+                    at: now,
+                },
+            );
         }
         g.last = (asked, answered);
     }
@@ -728,7 +748,10 @@ mod tests {
         let (facts, tr) = h.check(&[ask(1)], std::slice::from_ref(&f.url)).await;
         assert_eq!(tr, (1, 1));
         assert_eq!(facts[0].1.state, State::Fresh);
-        assert_eq!(facts[0].1.swarm, Some((Counts { s: 11, c: 7, l: 3 }, 1, 0)));
+        assert_eq!(
+            facts[0].1.swarm,
+            Some((Counts { s: 11, c: 7, l: 3 }, 1, 1, 0))
+        );
         // asked again: from the cache, no packet
         let before = f.packets.load(Ordering::SeqCst);
         let (facts, _) = h.check(&[ask(1)], std::slice::from_ref(&f.url)).await;

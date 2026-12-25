@@ -40,13 +40,14 @@ describe('health: bands', () => {
 
 // The design's fifteen worked examples, recomputed. Where the formula as written differs from the design's
 // row, the formula wins: row 5 has no 'busy' (3000 downloading is under 4 x 2500 seeding), row 12 also says 'few'
-// (8.6 effective peers is under 10). Every score and band agrees with the design.
+// (8.6 effective peers is under 10). Every score and band agrees with the design. `n` is the trackers that report
+// anyone for the hash (BEP 15 answers zeros for a hash it does not know), so row 4's zeros come with n 0.
 const own = (peak, secs, age) => ({ peak, peers: 10, secs, age })
 const ROWS = [
   [1, { state: 'fresh', s: 140, l: 12, n: 3, dht: null }, {}, FILM, 97, 'well', []],
   [2, { state: 'fresh', s: 8, l: 2, n: 3, dht: null }, {}, FILM, 34, 'buffer', ['few']],
   [3, { state: 'fresh', s: 3, l: 0, n: 2, dht: null }, {}, 266 * KIB, 18, 'unlikely', ['few']],
-  [4, { state: 'fresh', s: 0, l: 0, n: 3, dht: null }, {}, FILM, 0, 'nobody', ['nobody']],
+  [4, { state: 'fresh', s: 0, l: 0, n: 0, a: 3, dht: null }, {}, FILM, 0, 'nobody', ['nobody']],
   [5, { state: 'fresh', s: 2500, l: 3000, n: 4, dht: null }, { peak: 4 << 20 }, 6990 * KIB, 40, 'buffer', ['line', 'heavy']],
   [6, { state: 'fresh', s: 5, l: 0, n: 2, dht: null }, {}, 40 * KIB, 75, 'well', ['few']],
   [7, { state: 'fresh', s: 60, l: 5, n: 1, dht: null }, {}, FILM, 88, 'well', ['one']],
@@ -177,15 +178,15 @@ describe('health: capability and what may be checked', () => {
     expect(takesHealth(null)).toBe(false)
     expect(takesHealth(undefined)).toBe(false)
   })
-  const item = { hash: 'ab'.repeat(20), bridge: true, onDisk: false, trackers: [] }
+  const item = { hash: 'ab'.repeat(20), bridge: true, onDisk: false, own: false }
   it('checkable', () => {
     expect(checkable(item)).toBe(true)
-    expect(checkable({ ...item, trackers: undefined })).toBe(true)
+    expect(checkable({ ...item, own: undefined })).toBe(true)
   })
   it.each([
     ['in-page mode', { bridge: false }],
     ['a file complete on disk', { onDisk: true }],
-    ['a result carrying its own trackers', { trackers: ['udp://tracker.invalid:1'] }],
+    ['a result carrying its plugin\'s own trackers', { own: true }],
     ['an uppercase hash', { hash: 'AB'.repeat(20) }],
     ['a short hash', { hash: 'ab'.repeat(19) }],
     ['no hash', { hash: undefined }]
@@ -202,6 +203,16 @@ describe('health: checkFacts', () => {
     me: { reach: 0.21, tried: 2210, made: 464, incoming: false, peak: 11744051, limit: null },
     trackers: { asked: 5, answered: 4 },
     t: { [h]: { state: 'fresh', s: 140, l: 12, c: 5231, n: 4, age: 0, dht: null, piece: 4194304, own: { peak: 1992294, peers: 31, secs: 412, age: 86400 } } }
+  })
+  it('n is the trackers that report anyone, a those that answered: a is optional, never fewer than n', () => {
+    const j = good(); j.t[h].a = 5
+    expect(checkFacts(j).t[h]).toMatchObject({ n: 4, a: 5 })
+    j.t[h].a = 3
+    expect(checkFacts(j).t[h]).toBeUndefined()
+    j.t[h].a = 'five'
+    expect(checkFacts(j).t[h]).toBeUndefined()
+    j.t[h].a = null
+    expect(checkFacts(j).t[h].a).toBeUndefined()
   })
   it('passes a well-formed answer through', () => {
     const r = checkFacts(good())
@@ -492,7 +503,8 @@ describe('health: the page views', () => {
     const w = whyView(few, ME, 266 * KIB, { trackers: { asked: 5, answered: 4 } })
     expect(w).toMatchObject({ num: 18, band: 'unlikely to stream', head: '18 · unlikely to stream' })
     expect(w.sentences).toEqual(['Only 3 people have the whole thing, so a slow connection among them would be felt.'])
-    expect(Object.fromEntries(w.rows)).toMatchObject({ sharing: '3', downloading: '0', 'trackers answered': '2 of 5', 'this connection': 'not measured yet', needs: '266 KiB/s' })
+    expect(Object.fromEntries(w.rows)).toMatchObject({ sharing: '3', downloading: '0', 'trackers that know it': '2', 'this connection': 'not measured yet', needs: '266 KiB/s' })
+    expect(Object.fromEntries(whyView(fresh({ state: 'fresh', s: 3, l: 0, n: 2, a: 5 }), ME, 266 * KIB).rows)['trackers that know it']).toBe('2 of 5 that answered')
     expect(w.incoming).toBe(true)
     expect(whyView(few, ME, 266 * KIB, { incomingOn: true }).incoming).toBe(false)
     expect(whyView(few, { ...ME, incoming: true }, 266 * KIB).incoming).toBe(false)
@@ -507,7 +519,7 @@ describe('health: the page views', () => {
     expect(rows['peer network']).toBe('44 found')
     expect(rows['fetched here']).toBe('up to 2.0 MiB/s, 2 h ago')
     expect(rows['this connection']).toBe('reaches 25% of peers · up to 3.0 MiB/s · incoming on')
-    expect(rows['trackers answered']).toBe('3')
+    expect(rows['trackers that know it']).toBe('3')
     expect(whyView(good, ME, FILM).sentences).toEqual(['Enough people share it for this connection.'])
     const low = fresh({ state: 'fresh', s: 40, l: 0, n: 2 })
     expect(whyView(low, { ...ME, limit: 10 * KIB }, 50 * 1024 * KIB).sentences[0]).toMatch(/download limit/)
@@ -517,7 +529,10 @@ describe('health: the page views', () => {
     expect(whyView(null, null, FILM)).toEqual({ num: null, band: '', head: 'No answer yet.', sentences: [], rows: [['needs', '583 KiB/s']], incoming: false })
     expect(whyView(fresh({ state: 'private' }), ME, FILM).head).toMatch(/private/)
     const dht = whyView(fresh({ state: 'fresh', s: 0, l: 0, n: 0, dht: 30 }), ME, FILM)
-    expect(Object.fromEntries(dht.rows)).toMatchObject({ sharing: '–', downloading: '–', 'trackers answered': '0' })
+    // trackers answered with zeros: the counts are real zeros
+    expect(Object.fromEntries(dht.rows)).toMatchObject({ sharing: '0', downloading: '0', 'trackers that know it': '0' })
+    const none = whyView(fresh({ state: 'pending', dht: 30 }), ME, FILM)
+    expect(Object.fromEntries(none.rows)).toMatchObject({ sharing: '–', downloading: '–', 'trackers that know it': '–' })
   })
 
   it('sortByHealth: asc puts the worst first, no score still last', () => {
@@ -546,12 +561,18 @@ describe('health: review fixes', () => {
     expect(at20.reasons).toContain('unconfirmed')
     expect(score({ ...base, dht: 0 }, {}, FILM).score).toBeLessThan(score(base, {}, FILM).score) // still trusted less
   })
+  it('n counts the trackers reporting anyone: one of five reporting is capped as one', () => {
+    const r = score({ state: 'fresh', s: 60, l: 5, n: 1, a: 5, dht: null }, {}, FILM)
+    expect(r).toEqual({ score: 88, band: 'well', reasons: ['one'] })
+  })
   it.each([0, -1, NaN, undefined, Infinity])('a need of %s is the default need, never a TypeError', need => {
     expect(score(base, {}, need)).toEqual(score(base, {}, K.NEED_DEFAULT))
   })
   it('boundaries: each threshold on its exact value', () => {
-    // no tracker and the peer network found nobody: nothing known, not "nobody"
-    expect(score({ state: 'fresh', s: 0, l: 0, n: 0, dht: 0 }, {}, FILM)).toEqual({ score: null, state: 'unknown' })
+    // trackers answered with zeros (none reports anyone) and the peer network found nobody: nobody
+    expect(score({ state: 'fresh', s: 0, l: 0, n: 0, dht: 0 }, {}, FILM)).toEqual({ score: 0, band: 'nobody', reasons: ['nobody'] })
+    // no tracker answered and the peer network found nobody: nothing known, not "nobody"
+    expect(score({ state: 'pending', dht: 0 }, {}, FILM)).toEqual({ score: null, state: 'unknown' })
     // measured reach counts from exactly REACH_TRIED tries
     const six = { state: 'fresh', s: 6, l: 0, n: 2, dht: null }
     expect(score(six, { tried: K.REACH_TRIED, made: K.REACH_TRIED / 2 }, FILM).score).toBeGreaterThan(score(six, { tried: K.REACH_TRIED - 1, made: 99 }, FILM).score)
@@ -592,24 +613,20 @@ describe('health: review fixes', () => {
     const h = 'cd'.repeat(20)
     expect(checkFacts({ t: { [h]: t } }).t[h]).toBeUndefined()
   })
-  it('checkable: a torrent naming a tracker outside the known list is never checked; known ones are fine', () => {
-    const item = { hash: 'ab'.repeat(20), bridge: true, onDisk: false }
-    expect(checkable({ ...item, trackers: ['udp://tracker.opentrackr.org:1337/announce', 'wss://tracker.webtorrent.dev/'] })).toBe(true)
-    expect(checkable({ ...item, trackers: ['udp://tracker.opentrackr.org:1337/announce', 'udp://passkey.tracker.invalid:80/x/announce'] })).toBe(false)
-    expect(checkable({ ...item, trackers: 'udp://x' })).toBe(false)
-    expect(checkable({ ...item, trackers: [7] })).toBe(false)
-    expect(checkable({ ...item, trackers: null })).toBe(true)
+  it('checkable: a library item is checked whatever trackers it names (the bridge reads its private flag)', () => {
+    const item = { hash: 'ab'.repeat(20), bridge: true, onDisk: false, trackers: ['udp://passkey.tracker.invalid:80/x/announce'] }
+    expect(checkable(item)).toBe(true)
+    expect(lineView({ bridge: true, on: true, own: true, entry: null, me: {}, need: 1 << 20 }).button).toBe(true)
   })
-  it('badgesRow: a plugin row gets a glyph only when its plugin holds health', () => {
+  it('badgesRow: every plugin row with a hash, whatever the plugin holds; a result keeping its own trackers only once in the library', () => {
     const x = { hash: 'ab'.repeat(20), ownTrackers: false }
-    expect(badgesRow(x, ['search', 'health'])).toBe(true)
-    expect(badgesRow(x, ['search'])).toBe(false)
-    expect(badgesRow(x, undefined)).toBe(false)
-    expect(badgesRow({ ...x, ownTrackers: true }, ['health'])).toBe(false)
-    expect(badgesRow({ hash: null }, ['health'])).toBe(false)
-  })
-  it('lineView: a torrent with trackers of its own says it is not checked', () => {
-    expect(lineView({ bridge: true, on: true, own: true }).text).toMatch(/not checked/)
+    expect(badgesRow(x)).toBe(true)
+    expect(badgesRow(x, false)).toBe(true)
+    expect(badgesRow({ ...x, ownTrackers: true })).toBe(false)
+    expect(badgesRow({ ...x, ownTrackers: true }, false)).toBe(false)
+    expect(badgesRow({ ...x, ownTrackers: true }, true)).toBe(true)
+    expect(badgesRow({ hash: null }, true)).toBe(false)
+    expect(badgesRow(null)).toBe(false)
   })
 })
 

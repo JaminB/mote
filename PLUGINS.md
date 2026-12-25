@@ -246,8 +246,9 @@ the bridge having fetched the torrent before, so it can tell the plugin none of 
   about; it answers `score: null`.
 * A library item is scored for its own largest file only with `library.read`; otherwise every torrent is
   scored for 1 MiB/s.
-* A library item that names a tracker outside Mote's built-in list may be a private torrent: it is never
-  asked about and answers like one with nothing known (all `null`).
+* A library item is asked about whatever trackers it names: the bridge reads its info dict and never asks
+  about a private one (nor one whose info dict it cannot read). A torrent the bridge does not hold cannot
+  be known to be private, so it is asked about at public trackers.
 * At most 6 calls a minute and 200 a day per plugin, answered from the page's memory or not (both counted
   from when the page was loaded).
 * An answer takes at least 1.6 s, also when the page already held it, so how fast it comes does not tell
@@ -257,10 +258,12 @@ the bridge having fetched the torrent before, so it can tell the plugin none of 
   **stream health** is off in the bridge's settings.
 
 The bridge, not the plugin, chooses which public trackers to ask (its own lists, `bridge/API.md`, "Stream
-health"): a plugin names no host. For a plugin that holds `health`, the page itself badges every checkable
-result row and offers **sort: health** on each results section with no plugin code at all. A plugin without
-`health` gets no badges: its result rows are never asked about, so a plugin cannot have the bridge ask
-trackers about torrents of its choosing without the permission.
+health"): a plugin names no host. The page itself badges every checkable result row of every plugin and
+offers **sort: health** on each results section, whether or not the plugin holds `health`: it is the page's
+own feature, asked only for the rows on screen and only with **stream health** on in the bridge's settings.
+So a plugin's results are asked about at public trackers like any tile; never a result that kept the
+plugin's own trackers and is not in the library. The permission gates only `mote.health.check`, the plugin
+getting the answers itself.
 
 ## Views
 

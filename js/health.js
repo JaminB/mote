@@ -2,7 +2,6 @@
 // connection has managed, what this bridge itself measured) and this module turns them into a 0-100
 // score. Pure: no DOM, no network, no timers of its own. Every number the bridge sends is untrusted and
 // goes through checkFacts() before anything else sees it.
-import { KNOWN_TRACKERS } from './codec.js'
 
 export const K = {
   U_PEER: 200 * 1024, REACH: 0.25, REACH_MIN: 0.08, REACH_MAX: 0.6, REACH_TRIED: 200, REACH_INCOMING: 0.45,
@@ -41,13 +40,16 @@ export function score (f, me, need) {
   const reasons = []
   let reach = me.tried >= K.REACH_TRIED ? clamp(me.made / me.tried, K.REACH_MIN, K.REACH_MAX) : K.REACH
   if (me.incomingReached ?? me.incoming) reach = Math.max(reach, K.REACH_INCOMING)
+  // n: trackers that report anyone for this hash (BEP 15 answers zeros for a hash a tracker does not know);
+  // counted: some tracker answered for it (the bridge sends s, l and n only then), so zeros are real zeros
   const n = f.n || 0
+  const counted = f.s !== undefined
   let swarm = null
   let S = f.s || 0; let L = f.l || 0
   let cap = n >= 2 ? K.CAP_MANY : K.CAP_ONE
   if (n === 1) reasons.push('one')
   if (n === 0 && f.dht > 0) { S = L = f.dht / 2; cap = K.CAP_DHT; reasons.push('dhtonly') }
-  if (n > 0 || f.dht > 0) {
+  if (counted || f.dht > 0) {
     if (S === 0 && L === 0) { swarm = 0; reasons.push('nobody') } else {
       // the swarm's part for S people sharing (before the caps): rho is the share of the need the reachable peers give
       const part = S => {
@@ -157,16 +159,17 @@ export const takesHealth = info => !!info && typeof info.health === 'object' && 
 
 const HASH = /^[0-9a-f]{40}$/
 export const isHash = h => typeof h === 'string' && HASH.test(h)
-const KNOWN = new Set(KNOWN_TRACKERS.map(t => t.replace(/\/+$/, '')))
-/** Every tracker in the list is one of Mote's known public ones (codec.js): any other may be a private torrent's. */
-export const knownTrackersOnly = list => list == null || (Array.isArray(list) && list.every(t => typeof t === 'string' && KNOWN.has(t.replace(/\/+$/, ''))))
 /**
- * item: { hash, bridge, onDisk, trackers }. Never in-page mode, never a file complete on disk, never a torrent naming
- * a tracker outside Mote's known list (a plugin row with its own trackers, a library item added with them).
+ * item: { hash, bridge, onDisk, own }. Never in-page mode, never a file complete on disk, never a plugin result
+ * that kept the plugin's own trackers (own: it may be a private torrent's, and the bridge cannot tell). A library
+ * item is checked whatever trackers it names: the bridge reads its info dict and asks nothing about a private one.
  */
-export const checkable = item => !!item && isHash(item.hash) && item.bridge === true && !item.onDisk && knownTrackersOnly(item.trackers)
-/** A plugin's result row gets a glyph only when the plugin holds `health` (perms: its granted permissions). */
-export const badgesRow = (x, perms) => !!x?.hash && !x.ownTrackers && Array.isArray(perms) && perms.includes('health')
+export const checkable = item => !!item && isHash(item.hash) && item.bridge === true && !item.onDisk && !item.own
+/**
+ * A plugin's result row gets a glyph (the page's own feature, whatever the plugin holds), except a result that kept
+ * the plugin's own trackers and is not in the library (inLib).
+ */
+export const badgesRow = (x, inLib = false) => !!x?.hash && (!x.ownTrackers || inLib === true)
 
 /* ----------------------------------------------------------- bridge facts */
 
@@ -190,6 +193,8 @@ function torrentFacts (o) {
   const n = int(o.n, 1000); if (n !== undefined) out.n = n
   const have = [out.s, out.l, out.n].filter(v => v !== undefined).length
   if (have !== 0 && have !== 3) return null // sharing, downloading and trackers come together, in every state
+  // a: the trackers that answered for it (n of them report anyone); optional, never fewer than n
+  if (o.a !== undefined && o.a !== null) { const a = int(o.a, 1000); if (a === undefined || !have || a < out.n) return null; out.a = a }
   if (counts && !have) return null // no counts is not "nobody"
   out.age = int(o.age, 1e10) ?? 0
   out.dht = o.dht === null || o.dht === undefined ? null : int(o.dht) ?? null
@@ -363,11 +368,10 @@ export const checkedSecs = entry => entry ? (entry.facts.age || 0) + Math.floor(
  * The item page's line. -> { button, num, band, rest[] } or { button: false, text }.
  * bridge: a bridge is connected; on: it checks (false: the setting is off, null: not known yet); local: on this device.
  */
-export function lineView ({ bridge, on, local, own = false, entry, me, need, checking }) {
+export function lineView ({ bridge, on, local, entry, me, need, checking }) {
   if (!bridge) return { button: false, text: 'stream health needs the bridge' }
   if (on === false) return { button: false, text: 'stream health is off in the bridge’s settings' }
   if (local) return { button: false, text: 'stream health: on this device, no peers needed' }
-  if (own) return { button: false, text: 'stream health: not checked, it names trackers of its own (it may be private)' }
   const v = markView(entry, me, need, { checking })
   const f = entry?.facts
   if (v.n == null) {
@@ -385,7 +389,7 @@ const pct = x => Math.round(x * 100) + '%'
  * (incomingOn: the bridge's setting when the page knows it, else whether a peer connected in).
  * -> { num, band, head, sentences[], rows: [[label, value]], incoming }
  */
-export function whyView (entry, me, need, { trackers = null, incomingOn = null } = {}) {
+export function whyView (entry, me, need, { incomingOn = null } = {}) {
   me = me || {}
   const f = entry?.facts
   const v = markView(entry, me, need)
@@ -397,10 +401,11 @@ export function whyView (entry, me, need, { trackers = null, incomingOn = null }
   const sentences = r.reasons.map(c => REASON_WORDS[c](ctx))
   if (!sentences.length) sentences.push(v.n >= 50 ? 'Enough people share it for this connection.' : 'Few of the people sharing it can be reached from here.')
   const reach = me.tried >= K.REACH_TRIED ? me.made / me.tried : null
+  const counted = f.s !== undefined
   const rows = [
-    ['sharing', f.n > 0 ? f.s.toLocaleString('en-US') : '–'],
-    ['downloading', f.n > 0 ? f.l.toLocaleString('en-US') : '–'],
-    ['trackers answered', trackers?.asked ? `${f.n} of ${trackers.asked}` : String(f.n || 0)],
+    ['sharing', counted ? f.s.toLocaleString('en-US') : '–'],
+    ['downloading', counted ? f.l.toLocaleString('en-US') : '–'],
+    ['trackers that know it', !counted ? '–' : f.a != null ? `${f.n} of ${f.a} that answered` : String(f.n)],
     f.dht != null && ['peer network', `${f.dht} found`],
     f.own && f.own.secs >= K.OBS_MIN_SECS && ['fetched here', `up to ${rate(f.own.peak)}, ${ageWords(f.own.age)}`],
     ['this connection', [reach != null ? `reaches ${pct(reach)} of peers` : 'not measured yet', me.peak ? `up to ${rate(me.peak)}` : null, me.incoming ? 'incoming on' : null].filter(Boolean).join(' · ')],
@@ -420,7 +425,7 @@ export function whyView (entry, me, need, { trackers = null, incomingOn = null }
 export function pluginView (h, entry, need, since = Infinity) {
   const f = entry?.facts
   const r = f && f.state !== 'private' ? score({ ...f, own: null }, {}, need) : null
-  const counts = !!f && f.n > 0
+  const counts = !!f && f.s !== undefined
   return {
     h,
     score: r?.score ?? null,
