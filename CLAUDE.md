@@ -69,7 +69,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    most 16. The one other exception is the **share listener** (`share.rs`, `share_router` in `api.rs`), for
    other Mote bridges: off until the user turns it on (`--share` at start-up, or `PUT /share` from the page;
    it then starts again at start-up while `<data>/share.json` says on), a separate listener on its own port
-   with exactly three routes. The first is `GET`/`HEAD /guest/{key}/list`: metadata only, from the bridge's own index
+   with exactly five routes. The first is `GET`/`HEAD /guest/{key}/list`: metadata only, from the bridge's own index
    (info-hashes, names, magnets, file paths and lengths; never the library mirror, local paths, modes,
    progress or plugin data), and this machine's own addresses. It needs an IPv4-literal `Host` with the share port, a private (RFC 1918),
    CGNAT/Tailscale (`100.64.0.0/10`) or loopback peer, no `Origin`, no CORS, and a live link key: 128 bits
@@ -77,13 +77,25 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    The other two are for bridges on the same home network (`nearby.rs`): `POST /knock` asks for access (IPv4-literal
    `Host`, an on-link RFC 1918 peer only, no `Origin`, `application/json`, 512 bytes, strict fields, rate limits; it
    changes nothing until the owner allows it in the page), and `GET`/`HEAD /pair/{pid}/list` is the same metadata for a
-   bridge the owner allowed (peer as for a guest, a MAC under the pair's secret, the answer sealed). Beside them the
+   bridge the owner allowed (peer as for a guest, a MAC under the pair's secret, the answer sealed). The last two are for a
+   bridge the owner allowed and let stream (`stream` on that pair, off until the owner turns it on):
+   `GET /pair/{pid}/have/{tid}` and `GET /pair/{pid}/piece/{tid}/{n}` (`relay_host.rs`): peer, `Host` and no `Origin` as
+   for a pair's list, the torrent named by the pair's own id for it (`tid`, never the info-hash: the traffic is plain
+   HTTP), a MAC under the pair's secret over the whole request as sent (the `tid` included), checked before any
+   lookup, with a counter that is never accepted twice, the answer sealed to its request and status. They give only whole pieces (at most 16 MiB) of a torrent in this bridge's own index that is not
+   private and that this bridge already holds, verified in its bitfield or in a kept file, read only from the cache or
+   keep file the index names (`join_inside`); at most 4 answers in flight, 2 per pair. Every connection of the share
+   listener is closed 90 s after it was accepted, and one address holds at most 8 (`share::Conns`). Lending never loads, starts,
+   selects, touches or pins a torrent, announces nothing and fetches nothing. Beside them the
    **UDP responder** on 6683, open only while sharing is on: it answers a well-formed 300-byte question from an on-link
    address, only on subnets the owner made this bridge visible on, with name, install id, port and public key, never
    more bytes than it was asked with; nothing is announced unasked. Asking never works over Tailscale or carrier NAT.
-   **No torrent data is ever served to another bridge, and none is ever fetched from one**: a torrent
-   opened from another bridge's list is added to the library and fetched from the swarm; every device keeps
-   its own cache. Never add a fourth route to the share listener or another UDP message. Never add another tokenless route. The bridge caches torrent data in directories it
+   **Torrent data leaves this bridge for another only so, and none is fetched from one yet**: the loopback peer that
+   will take it (`relay_shim.rs`) is not wired in, and must hand librqbit only a piece whose SHA-1 matched the torrent's
+   own info dict. A link's guest gets the list and never data. A torrent opened from another bridge's list is added to
+   the library and fetched from the swarm; every device keeps its own cache. Never add a sixth route to the share
+   listener or another UDP message. Never add another tokenless route. Never lend to a link, lend a private torrent,
+   lend a byte range that is not a whole piece, or fetch for another bridge. The bridge caches torrent data in directories it
    chooses itself (flags or per-OS defaults, never the page): it writes only its own lock and `bridge.pid`, librqbit-verified torrent
    content, the torrent's info dict (through `<hash>.info.tmp`), its own index (with `parts`, the part files below), the library mirror, plugin packages,
    `settings.json`, `pairing.json`, `share.json`,
@@ -193,7 +205,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    torrent when it may pre-roll it (as above: nothing being streamed, not stopped, the disk not full, the file incomplete,
    the torrent loaded in this run, its window fitting under the cache limit, at most 2 torrents): the bridge then announces to
    its trackers and the DHT at the page view, not first at play. Everything else is paused, so the bridge never seeds a finished
-   file or a torrent nobody watches. Stream first (`downloads.rs`): while a watched file is incomplete the
+   file or a torrent nobody watches (lending is not a torrent running: no stranger is served). Stream first (`downloads.rs`): while a watched file is incomplete the
    bridge resolves no background magnet (`POST /t?bg=1`) and serves no peek of missing data; warm/keep
    yield while a stream waits on peers; a user hold stops a file until it is resumed or played. The
    "fetching now" routes (`/t/{hash}[/{idx}]/pause|resume`, `/downloads[/stop|/resume]`) take only a hash
@@ -208,7 +220,11 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `background_blocked` / `preroll_allowed`, `viewers::pick_prerolls`, the share listener's
    `guest_request_ok` / `guest_host_ok` / `guest_peer_ok` / `v4_cgnat` / `Shares::check` / `listing` /
    `start_on` / `knock_request_ok` / `pair_request_ok` in `share.rs`, `home_nets` / `on_link` / `tailscale_ip` / `parse_query` / `accept_reply` /
-   `parse_knock` / `Nearby::knock` / `check_pair` / `parse_change` in `nearby.rs`, `parse_remote` / `addresses_ok` / `remote_dest_ok` / `dest_allowed` / `check_list` in
+   `parse_knock` / `Nearby::knock` / `check_pair` / `parse_change` / `parse_answer` / `parse_pair_change` / `check_relay` in `nearby.rs`,
+   the lending routes' `pair_path_ok` / `relay_request_ok` / `is_relay_path` / `query` / `layout` / `spans` / `servable` /
+   `have_bits` / `read_have` / `read_piece` / `Lender::admit` / `Lender::resolve` / `Lender::forget` / `answer` (the MAC before any lookup) / `send_bound` / `timed_body` in
+   `relay_host.rs`, `tid` / `Window64` / `Request::parse` in `relay.rs`, `held_in` / `session_bits` (`Lending::held`) in
+   `store/mod.rs`, `put_pair` / `streaming` in `nearby.rs`, the share listener's `conn_admit` / `Conns` / `Conn` / `accept_again_at_once` in `share.rs`, `parse_remote` / `addresses_ok` / `remote_dest_ok` / `dest_allowed` / `check_list` in
    `remotes.rs`, and `parse_list` / `entry_ok` / `etag_ok` / `File::parse_file` in `tracklist.rs` with the tracker list's
    fetch, its one host checked on every hop (`HOSTS`, `fetch::get_capped_if`)) needs a test for the accepting case and the rejecting case.**
 10. **Plugins are untrusted code, and the page is the boundary** (PLUGINS.md). Plugin code runs only in
@@ -426,7 +442,11 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 log.rs <data>/bridge.log: logln!/elogln! (console as before, plus the file), redact, the repeat
                 limiter, rotation, the panic hook, a minimal tracing subscriber for librqbit's warnings (tested)
                 peers.rs the `Peers:` log line: when (`peers_line`, tested) and the counters it reads (`sample`)
-                relay.rs, relay_shim.rs Mote-to-Mote streaming, not wired in yet (nothing starts or calls them
+                relay_host.rs lending pieces to a pair that may stream (the two share-listener routes, wired in):
+                the request's checks, the torrent's layout from its info dict, which pieces may be lent (`servable`,
+                `have_bits`), the reads (verified with `piece_ok` before sending), the places and the replay window
+                (`Lender`), the bounded send (`timed_body`) (tested, and over HTTP on 127.0.0.1)
+                relay.rs, relay_shim.rs Mote-to-Mote streaming, the shim not wired in yet (nothing starts or calls it
                 outside tests): the pure decisions and wire (`piece_ok`, `have_ok`, `Window64`, `wanted`, `Request::parse` and
                 its MAC) and the loopback seeder over a `PieceSource` (`handshake_ok`, `claim`, `parse_message`,
                 `announce`, `piece_timeout`; 16 served, 32 handshaking, 4 fetches at once), tested
@@ -465,7 +485,7 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
   `component_ok` in `cache.rs` / `paths.rs`, the library's `merge`, `parse_item`, `parse_file` in `library.rs`, `check_url`, `v4_public`, `v6_public`,
   `filter_headers`, `redirect` in `netguard.rs`, `accept` in `ssdp.rs`, `Tickets`, `stream_host_ok`, `peer_ok` in
   `tickets.rs`, `validate` in `plugins.rs`, `tracker_target` / `decide_trackers` in `netguard.rs`,
-  `Shares`, `pick_port`, `start_on`, `guest_request_ok`, `listing` in `share.rs`, `parse_remote`, `remote_dest_ok`, `check_list`, `attempts` in `remotes.rs`, everything but the loops in `nearby.rs` (time, addresses and networks are passed in),
+  `Shares`, `pick_port`, `start_on`, `guest_request_ok`, `listing` in `share.rs`, `servable` / `spans` / `have_bits` / `layout` / `query` / `relay_request_ok` / `Lender::admit` in `relay_host.rs`, `parse_remote`, `remote_dest_ok`, `check_list`, `attempts` in `remotes.rs`, everything but the loops in `nearby.rs` (time, addresses and networks are passed in),
   `Viewers` / `parse` / `file_active` / `pick_prerolls` in `viewers.rs`, `may_preroll` / `preroll_at` / `preroll_window` / `preroll_fits` / `evict_pinned` in `cache.rs`, `Gate::check` in `api.rs`, `wanted` / `next_hold` / `Pressure` / `row` / `snapshot` / `preroll_allowed` in `downloads.rs`, `decide` / `target` / `run_value` / `plist` /
   `desktop_entry` / `swap_with` in `install.rs`, `verify` / `parse_manifest` / `unpack` in `update.rs`, `parse` in `pairing.rs`, `format_line` / `rotate_needed` /
   `redact` / `Limiter` / `panic_text` / `Tap` in `log.rs`, `take` / `Guarded` in `streams.rs`, `session_options` / `set_aside_plan` /
@@ -1183,6 +1203,24 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   presses hide. Whoever is on a chosen network can read the computer's name. The four digits help only an owner who
   compares them; a wrong guess has 1 chance in 10,000 per rate-limited attempt. Blocking is by install id, which
   a hostile device can change; the rate limits are the bound. While the video element itself is fullscreen a request cannot be drawn and waits.
+  **Lending to a pair** (0.9, `relay_host.rs`, `stream` per pair in `nearby.json`, off by default; the allow prompt's
+  box and the pair row's **can play from here**): unit-tested, and over HTTP in process on 127.0.0.1 (ask, allow with
+  stream on, the epoch learnt from a sealed 409, `have` and every held piece opened and hash-checked, and the refusals:
+  a piece not held, past the end, private, over 16 MiB, unknown, replayed, another epoch, a bad MAC, a pair that may
+  not stream, an unknown pair, wrong `Host`, an `Origin`, `HEAD`/`POST`, a link's key, another field, over the places,
+  streaming turned off, the info-hash or another pair's id in the path, the last counter, a refusal not opening as an
+  answer, a replay not counted as a use); the guard's dispatch (`pair_path_ok`) and the router's wiring by a table and
+  source scans only, since the whole `App` is not built in a test. The share listener's deadline and per-address cap
+  were run in process on 127.0.0.1 (a reader that stopped reading, an idle connection, the ninth connection). Against a
+  real librqbit session (Linux in CI only) every piece librqbit wrote read back equal, and a loaded torrent is lent by
+  librqbit's bitfield over a stale `.bitv`. Over plain HTTP an observer on the network sees the pair's id, piece numbers,
+  sizes and timing, not which torrent (`tid`). A pair that keeps connections open for the whole 90 s holds at most 8.
+  Nothing asks these routes yet (the asking side is a later version), so **never run between two real bridges**, on a
+  real network or over Tailscale. A torrent not loaded in this run is lent from its stored `.bitv` and info dict; the
+  `.bitv` may be up to 16 MiB of pieces behind librqbit's memory (fewer lent, never a wrong one: every piece is
+  hash-checked before it is sent). A paired bridge with the switch on learns which torrents of the list this one has
+  downloaded and how much of each. A stolen `nearby.json` with the switch on yields data. Reads of up to 16 MiB a
+  piece, 4 at once: up to about 64 MiB in memory while lending. `upload` and `upLimit` do not apply to lending.
 * Trackers (`trackers.rs`, decisions in `netguard.rs`): only trackers whose addresses are all public are handed
   to librqbit, checked at add, at a load and at each start-up. The check decides only what librqbit gets in this run
   (`TrackerDecision`, `Seen`): every tracker as given is stored (32 at most, 512 bytes each), whether refused or silent,

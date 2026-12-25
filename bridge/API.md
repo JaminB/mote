@@ -25,7 +25,7 @@ opens the running bridge's link and exits. `POST /pairing/rotate` makes a new to
 - Any request that passes the guard counts as "the page is in touch" (see the dead-man switch below).
 - One route has no token and no `Origin` check: `GET`/`HEAD /s/{ticket}/{name}`, for a media
   renderer on the LAN. See [Stream tickets](#stream-tickets).
-- A second listener, off by default, serves other bridges; it has its own three routes and its own
+- A second listener, off by default, serves other bridges; it has its own five routes and its own
   rules, and a UDP responder that lets bridges on the same home network find this one. See
   [Other bridges](#other-bridges) and [Bridges nearby](#bridges-nearby).
 - librqbit itself listens for BitTorrent peers only when the owner turns incoming connections on
@@ -1409,9 +1409,10 @@ sha256 <64 hex> mote-bridge-macos.tar.gz
 A bridge can share its list (metadata only) with other Mote bridges on the same home network or
 Tailscale network, and can connect to up to 8 bridges that share theirs. The page only ever talks
 to its own bridge on `127.0.0.1`; the bridge asks the other bridge for its list (`share.rs`,
-`remotes.rs`). **No torrent data is ever served to another bridge or fetched from one.** Nothing
-is synced: the other bridge's list is read when asked for, and a torrent opened from it is added
-to this page's library and this bridge fetches it from the swarm like any other magnet. Every
+`remotes.rs`). Torrent data is served to another bridge only by [lending](#lending-pieces-to-a-pair-09)
+(0.9): whole verified pieces, to a bridge nearby the owner allowed and let stream, never to a link's
+guest. Nothing is synced: the other bridge's list is read when asked for, and a torrent opened from it
+is added to this page's library and this bridge fetches it from the swarm like any other magnet. Every
 device keeps its own cache.
 
 Both features need a data directory (not with `--no-cache` or a second bridge on the same data
@@ -1481,9 +1482,10 @@ Revokes a link at once. `204`, also for an unknown id.
 
 ### The share listener (guests)
 
-The share listener serves exactly three routes and nothing else: no token routes, no CORS, no
-tickets, no torrent data. `GET /guest/{key}/list` is described here; `POST /knock` and
-`GET /pair/{pid}/list` are in [Bridges nearby](#the-share-listeners-other-two-routes). A guest's request must be `GET` or `HEAD` (else `405`), with an IPv4-literal
+The share listener serves exactly five routes and nothing else: no token routes, no CORS, no
+tickets, and no torrent data for a guest. `GET /guest/{key}/list` is described here; `POST /knock` and
+`GET /pair/{pid}/list` are in [Bridges nearby](#the-share-listeners-other-two-routes), and the two that
+lend pieces to a pair in [Lending pieces to a pair](#lending-pieces-to-a-pair-09). A guest's request must be `GET` or `HEAD` (else `405`), with an IPv4-literal
 `Host` and the share port (else `403`), from a private (RFC 1918), CGNAT/Tailscale
 (`100.64.0.0/10`) or loopback peer (else `403`), with no
 `Origin` header (else `403`: no page can read an answer; a tag's no-cors `GET` carries no
@@ -1586,8 +1588,8 @@ Requests to other bridges: plain HTTP/1.1, no proxy, no redirects followed, no c
 
 Added in 0.7.0 (`nearby.rs`). Bridges on the same home network find each other, and one can ask another for
 its list; the owner there allows or denies it. It works only while sharing is on at the host, and
-never over Tailscale or from outside (a link does that). As above, only metadata crosses: **no torrent
-data is ever served to another bridge.**
+never over Tailscale or from outside (a link does that). The list is metadata only; pieces cross only to a pair the
+owner let stream ([lending](#lending-pieces-to-a-pair-09), 0.9).
 
 A **home network** is one this machine has a private (RFC 1918) address on, with a /16 to /30 mask, on an
 interface that is neither internal nor Tailscale's. "On-link" means: another machine's address in one of them.
@@ -1656,8 +1658,67 @@ The guest list for an allowed bridge, sealed. Method, `Host`, peer and `Origin` 
 Tailscale. `m = HMAC(HMAC(S, "req"), "list\n{pid}\n{n}\n{etag or empty}")`, checked in constant time. The body
 (`application/octet-stream`) is a 12-byte nonce and ChaCha20-Poly1305 under `HMAC(S, "res")` with the AAD
 `"list\n{pid}\n{n}"`, so an old answer cannot be replayed. Inside is the same JSON as `/guest/{key}/list`, plus
-`"addrs"`: this machine's Tailscale address and home address (in that order from 0.7.2), which the guest uses to reach it from elsewhere.
+`"addrs"`: this machine's Tailscale address and home address (in that order from 0.7.2), which the guest uses to reach it from elsewhere,
+and from 0.9 `"relay": 1` when the owner lets this pair stream (beside `addrs`, outside the etag, also on the short
+`same` answer).
 `404` for an unknown `pid` or a wrong `m`; `429` above one request a second per pair or 16 lists in flight.
+
+### Lending pieces to a pair (0.9)
+
+`relay_host.rs`. Two routes for a pair whose `stream` is on (`PUT /{token}/nearby/pairs/{pid}`, off until the owner
+turns it on). Nothing else asks them yet: the bridge that plays from them comes in a later version.
+
+- `GET` only (`HEAD`, `POST`: `405`); `Host`, peer and no `Origin` as for `/pair/{pid}/list` (`403`); `pid` of the
+  pair's shape (`404`).
+- The path names the torrent by the pair's own id for it, never its info-hash: `{tid}` is 40 hex, the first 20 bytes of
+  `HMAC(HMAC(S, "tid"), hash)`. Only for a request whose `m` is right does this bridge look the id up: it works out
+  every id of its index for that pair when first asked (and again, at most once a second, for an id it does not know;
+  a pair taken away or switched off loses them at once); an id that is no torrent of its index is the same empty
+  `404`.
+- The query is exactly `e`, `c`, `n` and `m`, each once (`404` otherwise): `e` 16 hex, this bridge's epoch for this run
+  (8 random bytes); `c` a decimal counter with no sign or leading zero; `n` 24 hex, random per request.
+- `m = HMAC(HMAC(S, "relay"), msg)`, 64 hex, checked in constant time, where `msg` is
+  `"have\n{pid}\n{e}\n{c}\n{n}\n{tid}\n"` or `"piece\n{pid}\n{e}\n{c}\n{n}\n{tid}\n{index}"` (`tid` as sent in
+  the path, 40 lowercase hex: being a keyed hash of the info-hash under the pair's secret, it binds the torrent too;
+  `index` decimal; every field has one spelling, so no two requests share a message). `m` is checked before anything
+  else is looked up. A pair that is unknown or may not stream, any other spelling, and a wrong `m` are all the same
+  empty `404`.
+- Each counter is taken once under the current epoch: a window of 64 per pair from the highest seen; `c` = 2^64-1 is
+  never taken. Another epoch (an old run's, or unknown at first), a counter seen or older than the window: `409`, sealed
+  `{"epoch": "<16 hex>", "next": <the lowest counter that is new>}`. Only a request taken counts as the pair's use
+  (`used`, `from`).
+- Answers and that `409` are sealed as the list is (12-byte nonce, ChaCha20-Poly1305 under `HMAC(S, "res")`), with
+  `"{status}\n" + msg` as the AAD (`200` or `409`): an answer opens only for its own request and status.
+- At most 4 answers are being read or sent at once in all and 2 for one pair; past this pair's 2, `429`, past the 4,
+  `503`. One `have` a second per pair and torrent (`429`). Empty bodies.
+- An answer is read off disk within 10 s (`503` past it) and sent within 10 s, or as long as the asking side waits for a
+  piece of that size at 256 KiB/s (at most 64 s); past that its places are freed and the answer ends.
+- The share listener closes every connection 90 s after it was accepted, whatever it is doing (a reader that stopped
+  reading included; keep-alive does not outlive it), and takes at most 8 connections from one address at once: another
+  is closed as it is accepted. This holds for all five routes. The asking side should open a fresh connection for
+  each request: one kept alive may be cut at its 90 s whatever it is in the middle of.
+- Plain HTTP on the home network: the bodies are sealed, but someone who sees the traffic sees the pair's id, the piece
+  numbers, sizes and timing, not which torrent it is.
+
+What is lent: only a torrent in this bridge's own index, not private, whose info dict is on disk and whose pieces are
+at most 16 MiB; anything else is `404` for both routes, so they say nothing of a torrent they do not lend. A piece is
+lent only when every file it covers gives its part: a kept file on disk at its full length, or the cache when the
+piece is verified there (librqbit's bitfield when the torrent is loaded, `<cache>/.session/<hash>.bitv` when not;
+nothing while librqbit checks it, and nothing from the cache when the index says it holds none), the file holding
+those bytes; padding files are zeros. The piece is read whole from the files the index names (`join_inside`) and sent
+only if its SHA-1 is the one in the info dict. A piece not lent is `404`.
+
+Lending never loads, starts, selects, touches or pins a torrent, changes no mode, hold or `lastUsed`, announces
+nothing and fetches nothing; `upload` and `upLimit` do not apply to it. It takes no `ops`.
+
+#### `GET /pair/{pid}/have/{tid}?e=&c=&n=&m=`
+
+Sealed `{"v":1,"pieces":N,"pieceLen":L,"have":"<base64 bitfield>","epoch":"<16 hex>"}`: the pieces `piece` would give
+now, and nothing it would not (a failed piece costs the asking bridge a long wait before it asks again).
+
+#### `GET /pair/{pid}/piece/{tid}/{index}?e=&c=&n=&m=`
+
+Sealed: exactly one whole piece (the last one may be short).
 
 ### The page's routes
 
@@ -1668,11 +1729,16 @@ Tailscale. `m = HMAC(HMAC(S, "req"), "list\n{pid}\n{n}\n{etag or empty}")`, chec
   "net": { "here": "192.168.1.0/24", "allowed": true },
   "asking": [ { "rid": "a1b2c3d4", "name": "anna-laptop", "ip": "192.168.1.33", "code": "4827", "left": 580, "clash": false } ],
   "held": 0,
-  "pairs": [ { "pid": "p3f9c0a6", "name": "anna-laptop", "ip": "192.168.1.33", "made": 1797616100, "used": null, "from": null } ],
+  "pairs": [ { "pid": "p3f9c0a6", "name": "anna-laptop", "ip": "192.168.1.33", "made": 1797616100, "used": null, "from": null,
+               "stream": false } ],
   "blocked": [ { "bid": "0123456789abcdef", "name": "x", "at": 1797616100 } ],
   "out": [ { "id": "0a1b2c3d", "bid": "aaaaaaaaaaaaaaaa", "name": "ATTIC", "addr": "192.168.1.22:6683", "code": "1093",
-             "state": "wait", "left": 580, "remote": null } ] }
+             "state": "wait", "left": 580, "remote": null } ],
+  "lends": true }
 ```
+
+- `lends` (0.9): this bridge can lend pieces, and `stream` on each pair says whether that pair may ask
+  ([lending](#lending-pieces-to-a-pair-09)). `used` and `from` count those requests too.
 
 - `net.here`: the home network this machine is on now (`null`: none); `allowed`: visible there.
 - `asking`: requests for the owner, oldest first. `clash`: an allowed bridge or another request has the same name.
@@ -1705,9 +1771,18 @@ bridges. The bridge keeps asking without the page, also when the page goes away 
 
 #### `POST /{token}/nearby/answer`
 
-Exactly `{"rid": "a1b2c3d4", "allow": bool, "block": bool}` (not both `true`). Deny keeps that address and `bid` away for 10
+Exactly `{"rid": "a1b2c3d4", "allow": bool, "block": bool}` (not both `true`), and from 0.9 with an allow also
+`"stream": true` to let it stream from this bridge (`stream` with a deny, or not a boolean: `400`; a 0.8 bridge refuses
+the key). Deny keeps that address and `bid` away for 10
 minutes; `block` keeps the `bid` away until unblocked (at most 32, the oldest forgotten) and takes away the access it had. `404` when the request is over;
 `409` at 16 allowed bridges. Answers like `GET`.
+
+#### `PUT /{token}/nearby/pairs/{pid}` (0.9)
+
+Exactly `{"stream": bool}` (else `400`): let this allowed bridge stream from this one, or stop it at its next request.
+Saved to `nearby.json` first. `404` for a pair that is not allowed. Answers like `GET`. In `nearby.json` a pair carries
+`"stream"`; a file without it (before 0.9) loads with it off, and a 0.8 bridge ignores it and drops it on its next save
+(so streaming is off again, never on).
 
 #### `DELETE /{token}/nearby/pairs/{pid}` and `DELETE /{token}/nearby/blocked/{bid}`
 
@@ -1780,8 +1855,9 @@ one (a restart from the page starts the program it ran from, which may be anothe
 <data>/plugins/<id>.zip        plugin packages (written to <id>.zip.tmp then renamed; never unpacked)
 <data>/share.json              sharing: on/off, its port, the links (keys) (written to share.json.tmp then renamed)
 <data>/remotes.json            other bridges: addresses, port, key, name (written to remotes.json.tmp then renamed)
-<data>/nearby.json             this install's id, where it is visible, allowed and blocked bridges, and those that
-                               allowed this one, with the pairs' secrets (owner-only like pairing.json)
+<data>/nearby.json             this install's id, where it is visible, allowed and blocked bridges (and whether each
+                               may stream from this one, 0.9), and those that allowed this one, with the pairs'
+                               secrets (owner-only like pairing.json)
 <data>/trackers.json           the maintained tracker list (0.8.0): {"v":1,"etag","fetched","checked","tried","fails",
                                "list":[{"u","since"}],"ever":[…]}, the bridge's own serialisation (written to
                                trackers.json.tmp then renamed); read strictly, every entry checked again; one that

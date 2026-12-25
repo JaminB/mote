@@ -332,6 +332,8 @@ describe('states and words', () => {
     expect(shareLine({ available: true, on: true, torrents: 42 })).toContain('the 42 torrents this bridge knows: names, file lists, magnet links. Never the files.')
     expect(shareLine({ available: true, on: true })).toContain('0 torrents')
     expect(shareLine({ available: true, on: true, torrents: 12 }, true)).toBe('On. Bridges you allow can see the 12 torrents this bridge knows: names, file lists, magnet links. Never the files.')
+    expect(shareLine({ available: true, on: true, torrents: 12 }, true, true)).toBe('On. Bridges you allow can see the 12 torrents this bridge knows: names, file lists, magnet links. Not the files, unless you let one play from here.')
+    expect(shareLine({ available: true, on: true, torrents: 12 }, false, true)).toContain('Never the files.')
     expect(shareLine({ available: true, on: true, torrents: 12 })).toContain('Bridges with a link')
     expect(diskShareLine(null)).toBe(null)
     expect(diskShareLine({ share: { available: false } })).toBe(null)

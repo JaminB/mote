@@ -40,7 +40,7 @@ import {
   TEXT as BTEXT, stateWords, joinError, joinDone, shareLine, diskShareLine, linkLine, remoteLine, pollDue, MAX_NAME
 } from './remotes.js'
 import {
-  checkNearby, checkFound, checkOut, nearbyLine, nearbyRows, emptyLine, pairLine, blockedLine, promptOf, pressOk, answerError, askError, searchDue, newest, TEXT as NTEXT
+  checkNearby, checkFound, checkOut, nearbyLine, nearbyRows, emptyLine, pairLine, blockedLine, promptOf, pressOk, answerError, askError, searchDue, newest, answerBody, TEXT as NTEXT
 } from './nearby.js'
 import { encode as encodeQr, svgPath } from './qr.js'
 import { checkHost, newHost, newPad, addPad, dropPad, sweepPads, seenPad, renamePad, pairLink, parsePair, remoteBase, roomHash, MAX_PADS, MAX_NAME as PAD_MAX_NAME } from './pad-pair.js'
@@ -5711,7 +5711,7 @@ function nearbyPane () {
 function sharingPane () {
   const s = R.share
   return [h('section', { class: 'dsec' }, h('h2', {}, BTEXT.sharing),
-    h('p', {}, shareLine(s, nearbyOn())),
+    h('p', {}, shareLine(s, nearbyOn(), !!N.data?.lends)),
     s?.available && !s.on && h('div', { class: 'actions' }, h('button', { class: 'btn', type: 'button', data: { k: 'sh-on' }, onclick: askShare }, BTEXT.shareButton)),
     s?.on && (addrLines(s).length
       ? h('p', { class: 'addrs' }, addrLines(s).map(a => h('span', { class: 'addrline' }, h('span', { class: 'mono addr' }, a.addr), ' ', h('span', { class: 'addrkind' }, a.label))))
@@ -5739,7 +5739,7 @@ function linkRow (s, l, i) {
 }
 
 function askShare () {
-  confirmBox(BTEXT.shareAsk, (nearbyOn() ? BTEXT.shareBodyNearby : BTEXT.shareBody).map(p => h('p', {}, p)), [{
+  confirmBox(BTEXT.shareAsk, (nearbyOn() ? (N.data?.lends ? BTEXT.shareBodyLends : BTEXT.shareBodyNearby) : BTEXT.shareBody).map(p => h('p', {}, p)), [{
     label: 'share',
     run: async () => {
       try {
@@ -5848,7 +5848,8 @@ const N = {
   reads: newest(() => engine.nearby.get()), // every change goes through reads.after, so an older read cannot undo it on screen
   found: [], searches: 0, opened: 0, last: 0, busy: false, off: false, // searches, while the bridges view is open
   starting: null, mine: new Set(), // the asks this page started: it says so when one is allowed
-  sig: '', prompt: '', rid: null, shownAt: 0, answering: false
+  sig: '', prompt: '', rid: null, shownAt: 0, answering: false,
+  streamTick: null // the request whose "also let it play" box is ticked (never by default)
 }
 const nearbyKnown = () => engine.mode === 'bridge' && !!C.state && 'nearby' in C.state
 const nearbyOn = () => nearbyKnown() && !!C.state.nearby.available
@@ -5859,7 +5860,7 @@ const nearbyModel = () => nearbyRows({
   revoked: new Set(R.list.filter(x => R.status.get(x.id) === 'revoked').map(x => x.id))
 })
 // what the view shows of it: redrawn only when that changes, so a press never lands on a replaced button
-const nearbySig = () => JSON.stringify([nearbyModel(), emptyLine(N.found.length, N.searches), N.off, N.data && [nearbyLine(N.data), N.data.held > 0, N.data.pairs.map(p => pairLine(p, Date.now() / 1000)), N.data.blocked]])
+const nearbySig = () => JSON.stringify([nearbyModel(), emptyLine(N.found.length, N.searches), N.off, N.data && [nearbyLine(N.data), N.data.held > 0, N.data.pairs.map(p => [pairLine(p, Date.now() / 1000), p.stream]), N.data.lends, N.data.blocked]])
 function drawNearby () {
   drawAsk()
   const typing = view.contains(document.activeElement) && document.activeElement.matches('input')
@@ -5970,23 +5971,33 @@ const stopAsksLine = () => h('p', { class: 'small' }, NTEXT.held, ' ', h('button
 // The owner's side: can this computer be found here, and who was let in.
 function allowParts (n) {
   const line = nearbyLine(n)
-  const person = (name, words, k, label, run, aria) => h('div', { class: 'row' },
+  const person = (name, words, k, label, run, aria, extra) => h('div', { class: 'row' },
     h('div', { class: 'ficon' }, h('span', { class: 'dot', 'aria-hidden': 'true' })),
     h('div', { class: 'rmain' }, h('span', { class: 'rt' }, name), h('div', { class: 'rs' }, h('span', {}, words))),
-    h('div', { class: 'ract' }, h('button', { class: 'link' + (label === 'remove' ? ' danger' : ''), type: 'button', data: { k }, 'aria-label': aria, onclick: run }, label)))
+    h('div', { class: 'ract' }, extra, h('button', { class: 'link' + (label === 'remove' ? ' danger' : ''), type: 'button', data: { k }, 'aria-label': aria, onclick: run }, label)))
+  // 0.9: whether this allowed bridge may play what this computer has downloaded (data-pad="no": the owner's own press)
+  const streams = p => n.lends && h('label', { class: 'opt pstream', data: { pad: 'no' } },
+    h('input', { type: 'checkbox', checked: p.stream || null, data: { k: 'ps:' + p.pid }, 'aria-label': NTEXT.streamAsk(p.name), onchange: ev => setStream(p, ev.target.checked) }), NTEXT.streamRow)
   return [
     h('h3', {}, NTEXT.here),
     h('p', {}, line.text, ' ', line.act && h('button', { class: 'link', type: 'button', data: { k: 'nb-vis' }, onclick: () => changeNearby(line.act.change) }, line.act.label)),
     n.held > 0 && stopAsksLine(),
     h('h3', {}, NTEXT.allowed),
     n.pairs.length
-      ? h('div', { class: 'list' }, n.pairs.map(p => person(p.name, pairLine(p, Date.now() / 1000), 'pr:' + p.pid, 'remove', () => askUnpair(p), 'Remove ' + p.name)))
+      ? h('div', { class: 'list' }, n.pairs.map(p => person(p.name, pairLine(p, Date.now() / 1000), 'pr:' + p.pid, 'remove', () => askUnpair(p), 'Remove ' + p.name, streams(p))))
       : h('p', { class: 'quietline' }, NTEXT.noOne),
     n.blocked.length > 0 && [h('h3', {}, NTEXT.blocked),
       h('div', { class: 'list' }, n.blocked.map(b => person(b.name, blockedLine(b), 'bl:' + b.bid, 'unblock', () => afterNearby(engine.nearby.unblock(b.bid)), 'Unblock ' + b.name)))]
   ]
 }
 const afterNearby = p => N.reads.after(p).catch(e => toast(e.message, 'bad')).then(loadNearby)
+async function setStream (p, on) {
+  try {
+    N.data = checkNearby(await N.reads.after(engine.nearby.stream(p.pid, on)))
+    toast(on ? NTEXT.streamOn(p.name) : NTEXT.streamOff(p.name))
+  } catch (e) { toast(e.message, 'bad'); await loadNearby() }
+  drawNearby()
+}
 function askUnpair (p) {
   confirmBox(NTEXT.removeAsk(p.name), [h('p', {}, NTEXT.removeBody)], [{ label: 'remove', danger: true, run: () => afterNearby(engine.nearby.unpair(p.pid)) }])
 }
@@ -6012,6 +6023,9 @@ function drawAsk () {
     h('p', { class: 'askt' }, p.title, p.count && h('span', { class: 'askn' }, p.count)),
     h('p', { class: 'askc' }, h('span', { class: 'askcode' }, p.code), h('span', {}, h('span', { class: 'mono addr' }, p.ip), h('br'), p.check)),
     p.clash && h('p', { class: 'notice' }, p.clash),
+    p.stream && h('label', { class: 'opt askstream' },
+      h('input', { type: 'checkbox', checked: N.streamTick === p.rid || null, data: { k: 'ask-stream' }, onchange: ev => { N.streamTick = ev.target.checked ? p.rid : null } }),
+      h('span', {}, p.stream, h('small', {}, NTEXT.streamNote))),
     h('div', { class: 'askacts' },
       h('button', { class: 'btn', type: 'button', data: { k: 'ask-yes' }, 'aria-label': 'Allow ' + p.name, onclick: say(true, false) }, 'allow'),
       h('button', { class: 'btn sec', type: 'button', data: { k: 'ask-no' }, 'aria-label': 'Deny ' + p.name, onclick: say(false, false) }, 'deny'),
@@ -6023,7 +6037,8 @@ async function answerAsk (p, allow, block) {
   if (N.answering || !pressOk(N.shownAt, performance.now())) return
   N.answering = true
   try {
-    N.data = checkNearby(await N.reads.after(engine.nearby.answer(p.rid, allow, block)))
+    const stream = N.streamTick === p.rid
+    N.data = checkNearby(await N.reads.after(engine.nearby.answer(answerBody(p.rid, allow, block, stream, N.data?.lends))))
     toast(allow ? NTEXT.allowedToast(p.name) : block ? NTEXT.blockedToast(p.name) : NTEXT.denied)
     drawNearby()
   } catch (e) { toast(answerError(e.status ?? 0, e.message), 'bad'); await loadNearby() }
