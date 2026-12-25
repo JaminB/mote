@@ -1478,6 +1478,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   torrent fails may still wait.
 * Deferred to 0.8.1 (found by the review before 0.8.0): the reload path (`put_resume`'s rename of `<hash>.bitv.new`
   over `<hash>.bitv`) was never run on Windows, and on a volume without POSIX rename semantics (exFAT, some shares) it may
-  leave a torrent out of the session for 30 s. A page reload during a stuck-piece wait starts the 12 s hold again. The
+  leave a torrent out of the session for 30 s. A page reload during a stuck-piece wait starts the 12 s hold again only when no read waits for more than 3 ticks
+  (about 6 s, `ABSENT_TICKS`, 0.8.1). The
   open-file budget assumes 4 running torrents, though hot start can add 2. A keep move across volumes and a tracker
   upkeep pass hold `ops` for their whole length.
