@@ -183,7 +183,10 @@ The exports the host calls, each async, each optional:
 ```js
 module.exports = {
   // contributes.search: -> { items: [{ title, subtitle?, meta?: [text], magnet?, link?, image?, size?, year? }], more? }
-  async search ({ provider, query, page }) {},
+  //   `query` holds the search's plain words: Mote's own field words are taken out of it before you get them,
+  //   and `kind` ('movie', 'show', 'album', 'audiobook' or 'other'), `year` and `res` ('1080p' or '2160p')
+  //   carry what the search named beside them, each null when it named none (a range, a negation or two of them)
+  async search ({ provider, query, page, kind, year, res }) {},
   // contributes.tabs: -> a view tree
   async view ({ tab, path, query }) {},
   // an `event` action in the plugin's view (or a form submit); the view is drawn again afterwards

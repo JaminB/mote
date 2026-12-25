@@ -777,3 +777,65 @@ describe('plugin-host: a plugin Mote replaced', () => {
     expect(host.get(id)).toMatchObject({ state: 'disabled', reason: null })
   })
 })
+
+// A code plugin and a source definition are handed the same search input (SOURCES.md): the host takes
+// Mote's field words out of the query and passes the kind, year and resolution beside it. The last test
+// here is the other half: a search a definition serves is not handed it twice, which would empty them.
+describe('plugin host: what a search is handed', () => {
+  const CODE = 'module.exports = { search: a => a, hello: a => a }'
+  const searchOnly = over => manifest({
+    permissions: [...manifest().permissions, 'search'],
+    contributes: { ...manifest().contributes, search: [{ id: 'src', label: 'src' }] },
+    ...over
+  })
+  const DEF = {
+    'mote-source': 1,
+    id: 'src',
+    name: 'Src',
+    description: 'A lawful test site.',
+    kinds: ['movie'],
+    requests: {
+      search: { url: 'https://example.org/api', query: { q: '{query} {kind}' }, response: 'json' },
+      item: { url: 'https://example.org/item/{row.id}', response: 'json' }
+    },
+    search: { request: 'search', kinds: { '*': '', movie: 'films' }, rows: 'results', fields: { title: 'name', id: 'id', infoHash: 'hash', year: 'year', poster: 'img' } },
+    lists: { latest: { request: 'search', label: 'latest films', rows: 'results', fields: { title: 'name', id: 'id', infoHash: 'hash', year: 'year', poster: 'img', summary: 'about', license: 'lic', genres: 'tags', runtime: 'mins', language: 'lang', author: 'by' } } },
+    detail: { request: 'item', fields: { infoHash: 'hash', summary: 'about' } }
+  }
+  const withSource = () => manifest({
+    permissions: [...manifest().permissions, 'search', 'net'],
+    hosts: ['example.org'],
+    files: [...manifest().files, 'sources/src.json'],
+    contributes: { ...manifest().contributes, sources: ['sources/src.json'], search: [{ id: 'src', label: 'src', source: 'src' }] }
+  })
+  const dataFiles = () => ({ ...files(withSource(), CODE), 'sources/src.json': JSON.stringify(DEF) })
+
+  it('takes Mote\'s field words out of the query and passes what the search named beside them', async () => {
+    run = await runPlugin(files(searchOnly(), CODE))
+    expect(await run.call('search', { provider: 'src', query: 'dune year:1984 kind:movie res:1080p', page: 1 })).toEqual({ provider: 'src', query: 'dune', kind: 'movie', year: '1984', res: '1080p', page: 1 })
+  })
+  it('passes every value whether or not the search named it, null rather than missing', async () => {
+    run = await runPlugin(files(searchOnly(), CODE))
+    expect(await run.call('search', { provider: 'src', query: 'big buck bunny', page: 1 })).toEqual({ provider: 'src', query: 'big buck bunny', kind: null, year: null, res: null, page: 1 })
+  })
+  it('leaves out what no source can ask for whole: a negation, a range, two of one kind', async () => {
+    run = await runPlugin(files(searchOnly(), CODE))
+    expect(await run.call('search', { provider: 'src', query: 'dune -year:1984 year:2000..2010 kind:movie,show', page: 1 })).toEqual({ provider: 'src', query: 'dune', kind: null, year: null, res: null, page: 1 })
+  })
+  it('leaves another method, a search with no query, and a query that is not text, as they stand', async () => {
+    run = await runPlugin(files(searchOnly(), CODE))
+    expect(await run.call('hello', { query: 'kind:movie' })).toEqual({ query: 'kind:movie' })
+    expect(await run.call('search', { provider: 'src', page: 2 })).toEqual({ provider: 'src', page: 2 })
+    expect(await run.call('search', { provider: 'src', query: 5 })).toEqual({ provider: 'src', query: 5 })
+  })
+  it('hands a search a definition serves its input as it stands, and starts no code', async () => {
+    const seen = []
+    const store = createPluginStore(null)
+    const host = createPluginHost({ store, sandbox: () => { throw new Error('must not run') }, makeApi: () => ({}), workerSource: () => '', declarative: () => ({ provides: ['search'], search: arg => { seen.push(arg); return Promise.resolve({ items: [], more: false }) } }) })
+    await host.load()
+    const pkg = await packageOf(dataFiles())
+    await host.install(pkg, { source: {}, granted: { permissions: pkg.manifest.permissions, hosts: pkg.manifest.hosts } })
+    await host.call(pkg.manifest.id, 'search', [{ provider: 'src', query: 'dune year:1984 kind:movie', page: 1 }])
+    expect(seen).toEqual([{ provider: 'src', query: 'dune year:1984 kind:movie', page: 1 }])
+  })
+})

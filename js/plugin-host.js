@@ -12,6 +12,7 @@
 import { fromZip } from './plugin-package.js'
 import { createChannel, PluginError } from './plugin-rpc.js'
 import { grantDiff, retired } from './plugin-manifest.js'
+import { providerInput } from './plugin-sources.js'
 
 export const START_WAIT = 10000 // ms from creating the sandbox to the plugin's 'ready'
 export const TIMEOUTS = { search: 20000, view: 10000, event: 10000, classify: 20000, action: 10000, resolve: 30000 }
@@ -192,6 +193,13 @@ export function createPluginHost (opts) {
       // the call's deadline also stops its work: an Open that timed out must not open later
       const ctl = new AbortController()
       return timed(l[method](args[0], { signal: ctl.signal }), timeout, method).catch(err => { ctl.abort(); throw err })
+    }
+    // a code plugin is handed the same input a source definition is (SOURCES.md): Mote's field words taken
+    // out of the query, and the kind, year and resolution the search named beside them, null when it named
+    // none, so both kinds of plugin see one shape. Another method, or a query that is not text, stands.
+    if (method === 'search' && typeof args[0]?.query === 'string') {
+      const input = providerInput(args[0].query)
+      args = [{ ...args[0], query: input.query, kind: input.kind, year: input.year, res: input.res }]
     }
     const run = await start(id)
     if (!run.provides.includes(method)) throw new PluginError('unsupported', `${plugins.get(id).rec.name} does not provide ${method}`)
