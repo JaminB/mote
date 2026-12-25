@@ -20,9 +20,15 @@
     /^manifest\.webmanifest$/,
     /^icons\/[\w.-]+\.(png|svg)$/,
     /^remote\/(?:remote\.(?:js|css)|manifest\.webmanifest)$/, // the remote app (remote/index.html is a page)
+    // the documentation (docs/index.html is a page): its script, styles, manifest and Markdown files, and its pictures
+    /^docs\/[\w-]+\.(?:js|css|json|md)$/,
+    /^docs\/images\/[\w-]+\.(?:png|jpe?g|webp|svg)$/,
     /^js\/[\w.-]+\.js$/,
     /^vendor\/(?:[\w-]+\/)*[\w.-]+\.(m?js|wasm)$/
   ]
+
+  // the pages beside Mote's own, by folder
+  const PAGES = ['remote/', 'docs/']
 
   const pass = why => ({ handle: false, why })
 
@@ -47,8 +53,8 @@
     if (req.range) return pass('range')
     const base = u.origin + u.pathname
     if (req.mode === 'navigate') {
-      // two pages: Mote, and the remote app beside it (each saved under its own folder's address)
-      const page = rel === '' || rel === 'index.html' ? '' : rel === 'remote/' || rel === 'remote/index.html' ? 'remote/' : null
+      // three pages: Mote, and the remote app and the documentation beside it (each saved under its own folder's address)
+      const page = rel === '' || rel === 'index.html' ? '' : PAGES.find(p => rel === p || rel === p + 'index.html') ?? null
       if (page === null) return pass('not-the-page')
       return { handle: true, key: s.origin + s.pathname + page, fetch: base, page: true, kind: 'page' }
     }
@@ -135,8 +141,8 @@
     const refresh = []; const drop = []
     for (const key of keys || []) {
       let page
-      // a saved page is the scope itself or the remote app's folder (decide's two pages)
-      try { const k = new URL(key).href; const s = new URL(scope).href; page = k === s || k === s + 'remote/' } catch { drop.push(key); continue }
+      // a saved page is the scope itself or one of the folders beside it (decide's pages)
+      try { const k = new URL(key).href; const s = new URL(scope).href; page = k === s || PAGES.some(p => k === s + p) } catch { drop.push(key); continue }
       const d = decide({ url: key, method: 'GET', mode: page ? 'navigate' : 'no-cors', range: null }, scope)
       if (!d.handle || d.key !== key) drop.push(key)
       else if (!(now - (checked?.get(key) ?? -Infinity) < RECHECKED)) refresh.push(key)

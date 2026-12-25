@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { theaterTakesFocus, afterTheaterFocus, afterModalFocus, trapMove, rowToRefocus } from '../js/keys.js'
-import { keyAction, isTypingTarget, SEEK_STEP, menuOwnsKeys, menuClosesOnFocusOut } from '../js/keys.js'
+import { keyAction, isTypingTarget, SEEK_STEP, menuOwnsKeys, menuClosesOnFocusOut, SHORTCUT_KEYS } from '../js/keys.js'
 import { backdropCloses, BACKDROP, onBackdrop, pressHeld, pressStarts } from '../js/keys.js'
 
 const k = (key, mods = {}) => ({ key, ...mods })
@@ -246,5 +246,34 @@ describe('a pointerdown on a dialog\'s backdrop starting a press', () => {
     expect(pressHeld(mouseDown, null)).toBe(true)
     expect(pressHeld(mouseDown, { ...mouseDown, t: 1100 })).toBe(false)
     expect(pressHeld(null, null)).toBe(false)
+  })
+})
+
+describe('SHORTCUT_KEYS: every key keyAction answers, by where (docs/playing.md describes each)', () => {
+  const ev = (key, extra = {}) => ({ key, ...extra })
+  // printable ASCII and the named keys a keyboard sends
+  const CANDIDATES = [...Array.from({ length: 95 }, (_, i) => String.fromCharCode(32 + i)), 'Escape', 'Enter', 'Tab', 'Backspace', 'Delete',
+    'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown', 'F1', 'F11', 'MediaPlayPause']
+  const same = (list, k) => list.includes(k)
+  // the player's letters work in either case; a book's keys as typed
+  const anyCase = (list, k) => list.some(x => x === k || (x.length === 1 && x.toLowerCase() === k.toLowerCase()))
+  it.each([
+    // Escape closes the topmost layer, so with nothing open it does nothing (below)
+    ['everywhere', {}, k => same(SHORTCUT_KEYS.everywhere, k) && k !== 'Escape'],
+    ['in the video player', { theater: true }, k => anyCase(SHORTCUT_KEYS.theater, k) || k === 'Escape'],
+    ['with a book in the dock', { book: true }, k => same(SHORTCUT_KEYS.book, k) || (same(SHORTCUT_KEYS.everywhere, k) && k !== 'Escape')]
+  ])('%s: the list and keyAction agree', (_, ctx, listed) => {
+    for (const k of CANDIDATES) expect([k, keyAction(ev(k), ctx) !== null]).toEqual([k, listed(k)])
+  })
+  it('with Shift, a book takes exactly bookShift', () => {
+    for (const k of CANDIDATES.filter(k => k.length > 1 && k !== 'Escape')) expect([k, keyAction(ev(k, { shiftKey: true }), { book: true }) !== null]).toEqual([k, SHORTCUT_KEYS.bookShift.includes(k)])
+  })
+  it('Escape closes whichever layer is open', () => {
+    expect(SHORTCUT_KEYS.everywhere).toContain('Escape')
+    for (const ctx of [{ menu: true }, { modal: true }, { theater: true }, { full: true }]) expect(keyAction(ev('Escape'), ctx)).not.toBeNull()
+  })
+  it('is frozen', () => {
+    expect(Object.isFrozen(SHORTCUT_KEYS)).toBe(true)
+    expect(Object.isFrozen(SHORTCUT_KEYS.theater)).toBe(true)
   })
 })

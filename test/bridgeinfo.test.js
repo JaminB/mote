@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { noSettings, fmtDec, overLan, fmtUptime, summary, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, pillTitle, installLine, updateModel, updateConfirm, quitPlan, LIMITS, GB, stillQuit, trackerListNote, incomingNote, DEFAULT_PEER_PORT } from '../js/bridgeinfo.js'
+import { noSettings, fmtDec, overLan, fmtUptime, summary, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, pillTitle, installLine, updateModel, updateConfirm, quitPlan, LIMITS, GB, stillQuit, trackerListNote, incomingNote, DEFAULT_PEER_PORT, settingFields } from '../js/bridgeinfo.js'
 
 const info = (o = {}) => ({
   version: '0.5.0', os: 'windows', arch: 'x86_64', uptime: 8040, port: 50123,
@@ -360,5 +360,14 @@ describe('stillQuit', () => {
     expect(stillQuit(true, { pid: 4120 })).toBe(false)
     expect(stillQuit(null, { pid: 4120 })).toBe(false)
     expect(stillQuit(null, {})).toBe(false)
+  })
+})
+
+describe('settingFields: every field the form can show (docs/bridge.md names each label)', () => {
+  it('lists the form\'s fields in its order, with their groups and labels', () => {
+    const all = Object.fromEntries(settingFields().map(f => [f.key, null]))
+    const model = settingsModel(info({ settings: all }))
+    expect(settingFields()).toEqual(model.flatMap(g => g.fields.map(f => ({ key: f.key, group: g.label, label: f.label }))))
+    expect(settingFields().map(f => f.key)).toEqual(expect.arrayContaining(['cacheLimit', 'trackerList', 'incoming', 'peerPort', 'autostart']))
   })
 })

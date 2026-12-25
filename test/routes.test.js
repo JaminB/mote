@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { parseRoute, href, pivotOf, PIVOTS, DEVICE_TABS, sharedHash, launchHash, SHARED_MAX, pluginPathOk, canonicalHash } from '../js/routes.js'
+import { parseRoute, href, pivotOf, PIVOTS, DEVICE_TABS, sharedHash, launchHash, SHARED_MAX, pluginPathOk, canonicalHash, docsHref } from '../js/routes.js'
 
 const HASH = '08ada5a7a6183aae1e09d831df6748d566095a10'
 
@@ -385,4 +385,17 @@ describe('other bridges', () => {
     expect(launchHash('?text=' + encodeURIComponent('https://example.org/#j=' + CODE))).toEqual({ hash: null, search: '' })
     expect(parseRoute('#' + CODE).view).toBe('home')
   })
+})
+
+describe('docsHref: the app\'s links into docs/', () => {
+  it.each([
+    [[], 'docs/'],
+    [['bridge'], 'docs/#/bridge'],
+    [['bridge', 'settings'], 'docs/#/bridge/settings'],
+    [['getting-started', ''], 'docs/#/getting-started'],
+    [['bridge', 'Bad Anchor'], 'docs/#/bridge'],
+    [['../x'], 'docs/'],
+    [['Bridge'], 'docs/'],
+    [['a/b'], 'docs/']
+  ])('%j -> %s', (args, want) => expect(docsHref(...args)).toBe(want))
 })

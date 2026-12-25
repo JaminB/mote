@@ -41,7 +41,8 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    the page's own files and the vendored libraries exactly as the site served them. Never file
    contents: no torrent data, no WebTorrent stream response and no bridge response is ever cached.
    What may enter the cache is decided only by `decide()` in `js/swpolicy.js` (same origin, inside
-   the scope, GET, no Range header, not under `webtorrent/`, a fixed list of shell paths), with a
+   the scope, GET, no Range header, not under `webtorrent/`, a fixed list of shell paths: the page's, the remote
+   app's and the docs' own files), with a
    test for every case; widening it needs a test for the case it admits. Plugin code is never cached
    or loaded as a page file: it lives only in IndexedDB and runs only in the sandbox (rule 10). The
    database is opened without a version and upgraded by one only when a store is missing (`idb.js`,
@@ -239,6 +240,16 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    linear-time engine in `source-regex.js` (never `RegExp`), and every limit in `SOURCE_LIMITS` /
    `RUN_LIMITS` / `DOM_LIMITS` has a test for the refusing case. Never add an expression language, a
    header beyond `HEADERS`, or a way for a definition to name code.
+11. **Every change a user can see or configure updates `docs/` in the same PR.** A view, a control, a route, a
+   setting, a start flag, a keyboard shortcut, a limit they can hit, a privacy-relevant behaviour (a new host
+   contacted, something new stored or sent): the page in `docs/` that covers it says so, in the words the app
+   uses, before the PR merges. A new page goes in `docs/nav.json` and the index (`docs/README.md`).
+   `test/docs-content.test.js` fails the build when a bridge setting (`settingFields` in `bridgeinfo.js`), a
+   section or tab (`nav.js`), a key (`SHORTCUT_KEYS` in `keys.js`), a search field (`query.js` `FIELDS`) or a
+   bridge start flag (any `"--…"` in `bridge/src`) is named in no document, when the manifest and `docs/` disagree,
+   when a link, anchor or image does not resolve, and when a document uses anything outside the renderer's subset
+   (`js/markdown.js`). The test is the floor, not the rule: a changed behaviour whose name did not change still
+   needs its page corrected. A PR with nothing a user can see says "no user-visible change" in its description.
 
 ## Commands
 
@@ -314,6 +325,10 @@ js/remotes.js   other bridges: join links, a remote list's checks, shelves, stat
 js/sources.js   the library merged with other bridges' lists: dedupe, origin, filter, badges (tested; memory only)
 js/nearby.js    bridges nearby: what the owner is asked, the asker's rows, when to search, words (tested)
 js/qr.js        QR codes for links: byte mode, level M, versions 1-10 (tested; read back with jsqr, a devDependency)
+js/markdown.js  the docs' Markdown: a strict CommonMark subset to a tree of plain nodes, link and image targets, heading
+                ids as GitHub makes them, the outline; caps in MD_LIMITS; never HTML (tested)
+js/docsite.js   the docs page: nav.json checked, routes (#/<page>/<heading>), links on the site, search, the tree built
+                into elements with createElement and text nodes only (tested)
 js/pad-pair.js  remotes ("pads": "remotes" means other bridges): pairing links #p=, the page's and the phone's records, claiming (tested)
 js/pad-wire.js  remotes: every message checked, the handshake MACs over both DTLS fingerprints, rate buckets (tested)
 js/pad-signal.js remotes: one offer (in copies, one per peer the room can hold) and one answer through the WebSocket trackers, the room's hash as info-hash (tested, fake tracker)
@@ -325,6 +340,10 @@ js/pad-remote.js remotes: the remote app's decisions: connection states and word
 js/spatial.js   remotes: which target lies up/down/left/right, groups entered by memory, the start, the edge, the ring's box (tested)
 js/pad-focus.js remotes: what a TV remote's arrows may land on (default deny, the target table, data-pad*), memory per route (tested)
 remote/         the remote app (index.html, remote.js, remote.css, its own manifest): a thin browser-bound shell over js/pad-*.js
+docs/           the user documentation: Markdown files that read on GitHub and are what the site shows at docs/
+                (index.html, site.js: a thin shell over js/markdown.js and js/docsite.js; docs.css: the app's
+                tokens only; nav.json: sections and page order; images/: pictures, openly licensed media only).
+                The app's help links (header, bridge panel, empty home, bridge page) go here
 js/engine.js    WebTorrent / bridge switch                    (browser-bound)
 js/bridge.js    makes the bridge look like WebTorrent         (browser-bound)
 js/audioguard.js  keeping sound going: chunk retries and converter restarts, exact reads, stream reloads, vanished sound (tested)
@@ -407,7 +426,7 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 log.rs <data>/bridge.log: logln!/elogln! (console as before, plus the file), redact, the repeat
                 limiter, rotation, the panic hook, a minimal tracing subscriber for librqbit's warnings (tested)
                 peers.rs the `Peers:` log line: when (`peers_line`, tested) and the counters it reads (`sample`)
-test/           vitest unit tests, one file per module
+test/           vitest unit tests, one file per module; test/docs-content.test.js keeps docs/ current (rule 11)
 scripts/build.mjs   copies the site into dist/ (never plugins/ or test/)
 scripts/plugin.mjs  validate / pack / dry-run / live: plugins with the page's own checks and every source
                     fixture (npm run plugins, part of check)
@@ -417,7 +436,7 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
 
 ## How to test things
 
-* **Pure modules** (`codec`, `infer`, `books`, `listening`, `review`, `watching`, `bookinfo`, `mediainfo`, `infosource`, `matchpick`, `tags`, `mp4`, `mkv`, `asf`, `dockaudio`, `pcm`, `peek`, `library`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `nav`, `subtitles`, `keys`, `platform`, `onboard`, `stages`, `handles`, `cache`, `remotes`, `sources`, `nearby`, `qr`, `pad-pair`, `pad-wire`, `pad-signal`, `pad-link`, `pad-host`, `pad-client`, `pad-tv`, `pad-remote`, `spatial`, `pad-focus`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
+* **Pure modules** (`codec`, `infer`, `books`, `listening`, `review`, `watching`, `bookinfo`, `mediainfo`, `infosource`, `matchpick`, `tags`, `mp4`, `mkv`, `asf`, `dockaudio`, `pcm`, `peek`, `library`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `nav`, `subtitles`, `keys`, `platform`, `onboard`, `stages`, `handles`, `cache`, `remotes`, `sources`, `nearby`, `qr`, `pad-pair`, `pad-wire`, `pad-signal`, `pad-link`, `pad-host`, `pad-client`, `pad-tv`, `pad-remote`, `spatial`, `pad-focus`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`, `markdown`, `docsite`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
   the in-memory `localStorage` in `test/storage.js` (it can fail a write mid-commit) and an in-memory
   detail backend; `idb` against a fake IndexedDB; `sync` against a fake bridge that merges like the real one; `tags` runs against a fake file with a `stream({start,end})`, `mp4`/`mkv`/`asf` against a `read(start, length)` over bytes built in the test. Every cap in `LIMITS` (peek.js), `TAG_LIMITS`, `MP4_LIMITS`, `PEEK_LIMITS` (mkv.js), `ASF_LIMITS` and `STAND_IN.maxSeconds` (dockaudio.js) has a test for the refusing case.
   Build binary fixtures in the test (see `test/tags.test.js`), do not commit sample media.
@@ -453,6 +472,10 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
   Signature tests use keys made in the test or the openssl fixture in `bridge/testdata/`; never a real key. Build zip fixtures in the test
   (`plugins::testzip`). Fetch tests run against an in-process `127.0.0.1` server; tests never bind `0.0.0.0` and
   never send multicast or broadcast. Do not try to construct the whole `App` in a test.
+* **The docs** (`docs/`): `markdown` and `docsite` are plain vitest (hostile input, every cap's refusing case, the
+  elements built against `test/fakedom.js`); `test/docs-content.test.js` reads the real documents and sources. The
+  page itself (`docs/site.js`) is run in headless Chrome: every page, nav, outline, previous/next, search, a deep
+  link, 390 and 1280 px, and under a `/mote/` prefix.
 * **Browser-bound code** is verified by running it: start the page and bridge, open it in
   Chrome, and exercise the flow (pairing, playback, Fix audio). Say what you actually ran; do not
   claim a flow works from reading the code.
@@ -464,6 +487,13 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
 * Dark, flat, one teal accent. Colours are the tokens in `style.css` `:root`; system fonts only,
   never from a CDN. No slogans or marketing copy: this is a utility.
 * Third-party code is vendored, version-pinned in `package.json`'s history, and never edited.
+* **How to write docs** (`docs/`): plain words, second person, the task first ("To keep a file, …"), then what it
+  does and what it sends where. Name controls exactly as the app labels them, in bold (**cache limit**); keys,
+  flags, search fields, paths and hosts in backticks. No marketing, no slogans, no "simply" or "just". Say plainly
+  what is not supported and what was never run (from Known gaps below); never claim a flow works that was not run.
+  Example titles are openly licensed (Sintel, Big Buck Bunny) or invented; never a real film, show, album or book.
+  Stay inside the subset `js/markdown.js` reads (its header lists it; the docs test enforces it), so a page reads
+  the same on GitHub and on the site. Pictures go in `docs/images/` and show only openly licensed or invented media.
 * Media is user-supplied via magnet links. Never bundle, link or hard-code copyrighted content;
   the demo torrent is Sintel (Blender Foundation, CC-BY).
   One approved exception (2026-12-20): `plugins/subtitles` searches and downloads subtitles, whose users write
@@ -1255,6 +1285,14 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   worker were checked in headless Chrome only (local root and a `/mote/` prefix). Never run: an install on
   a real device, the `magnet:` protocol handler, the share target, `.torrent` file handling and
   `launch_handler` launched from an OS, iOS Add to Home Screen, and the worker together with the bridge.
+* The documentation site (`docs/`): every page, the nav, the outline, previous / next, search (Enter, no results), a deep
+  link to a heading, an unknown page, the menu at 390 px, the app's help link, and offline (a page read before opens, one
+  never read says so) were run in headless Chrome only, at 1280 and 390 px, at the root and under `/mote/`. Never on a
+  phone, another browser or a screen reader. `docs/` registers no worker of its own: it works offline only once the app's
+  worker controls the scope (the app was opened once), and then only the pages read before (search reads them all).
+  Pages are fetched with `no-cache`, so each view asks the server (mostly 304s). The renderer reads a CommonMark subset
+  (`js/markdown.js`): anything else is shown as text and fails the docs test, so a page that reads well on GitHub may
+  still need rewriting. Example titles are invented or openly licensed; there are no screenshots yet.
 * Share target: shared text reaches the server in the launch request when no service worker is in place
   (see rule 7). Not preventable for a GET share target; POST would send it in the body instead.
 * Updates: `sw.min.js` calls `skipWaiting()`, so every new worker takes over at once; the page never

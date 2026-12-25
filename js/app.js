@@ -59,7 +59,7 @@ import { lookupModel, missingLine, missingTab, lookAllLabel, stateWords as infoW
 import { pivotRow, subnavFor, appsModel, appsLanding, scopeModel, scopeApplies, scopeNotice, missingModel, placeRows, rovingIndex, NAV_TEXT } from './nav.js'
 import { needLook as needLookMedia, lookLine, asIs, asBook, albumFields, trackOverride } from './review.js'
 import { upNext, upNextLine, startCountdown, cancelCountdown, countdown, resumeAt } from './watching.js'
-import { parseRoute, pivotOf, href, launchHash, canonicalHash } from './routes.js'
+import { parseRoute, pivotOf, href, launchHash, canonicalHash, docsHref } from './routes.js'
 import { installOffer, updateNotice, controllerChanged, launchEntry, warmUrls, workerSupported, INSTALL_TEXT, UPDATE_TEXT } from './pwa.js'
 import { keyAction, isTypingTarget, SEEK_STEP, theaterTakesFocus, afterTheaterFocus, rowToRefocus, menuOwnsKeys, menuClosesOnFocusOut } from './keys.js'
 import { plugins as bridgePlugins } from './bridge.js'
@@ -633,6 +633,9 @@ function renderMode () {
 }
 const BRIDGE_ABOUT = 'The bridge is a small local program that opens TCP, uTP and DHT connections for this page. What it fetches is cached on disk, up to a limit (20 GB by default), so playing again needs no peers; files you keep stay in Downloads/Mote. Run it with --no-cache to delete everything on exit.'
 const BRIDGE_INTRO = 'A browser can only reach WebRTC peers. ' + BRIDGE_ABOUT
+// A link into the documentation (docs/). A new tab, so playback and the page's state stay; never a remote's
+// target, since it leaves the app.
+const docsLink = (text, page, anchor) => h('a', { class: 'link', href: docsHref(page, anchor), target: '_blank', rel: 'noopener', data: { pad: 'no' } }, text)
 
 // The build for one system: install steps, the download, and every other build because the
 // user-agent guess can be wrong. Shared by the home panel and the dialog. onPick(id) switches.
@@ -718,7 +721,7 @@ function bridgePanel (kind, pick = platform) {
   const panel = h('section', { class: 'bridgefirst', 'aria-labelledby': 'bf-h' },
     h('h1', { id: 'bf-h' }, 'get the bridge'),
     h('p', { class: 'lead' }, NOTICE_TEXT[kind]),
-    h('p', {}, BRIDGE_ABOUT),
+    h('p', {}, BRIDGE_ABOUT, ' ', docsLink('How the bridge works', 'bridge')),
     bridgeGuide(BUILDS[pick] ? pick : null, k => { const next = bridgePanel(kind, k); panel.replaceWith(next); next.querySelector('.for')?.focus() }),
     h('div', { class: 'recheck' }, again, msg))
   return panel
@@ -1337,7 +1340,8 @@ function homeView (c, items) {
     h('p', { class: 'hint' }, 'Drop a .torrent anywhere · ',
       h('button', { class: 'link', type: 'button', onclick: chooseFile }, 'choose file'), ' · ',
       h('button', { class: 'link', type: 'button', data: { pad: 'no' }, onclick: () => openMagnet(DEMO) }, 'load sample (Sintel)'), ' · ',
-      h('a', { class: 'link', href: href.backup() }, 'import a library')))]
+      h('a', { class: 'link', href: href.backup() }, 'import a library'), ' · ',
+      docsLink('how this works', 'getting-started')))]
   if (!items.length && !merged().remote.size) return welcome()
   // continue and recently played: the library's own (the next episode is never one only another bridge has),
   // none while a bridge's library alone is shown
@@ -5347,7 +5351,8 @@ function bridgePage () {
       h('span', { class: 'bsep' }), h('span', {}, s.system),
       h('span', { class: 'bsep' }), h('span', {}, s.address)),
     !!s.lanLink && h('p', { class: 'small' }, 'Phones on this network open ', h('span', { class: 'mono' }, s.lanLink), ' and then pair with the bridge’s link.'),
-    h('p', { class: 'small' }, 'Sharing this bridge’s list, and other bridges: ', h('a', { class: 'link', href: href.devices(), data: { k: 'br-bridges' } }, 'devices')),
+    h('p', { class: 'small' }, 'Sharing this bridge’s list, and other bridges: ', h('a', { class: 'link', href: href.devices(), data: { k: 'br-bridges' } }, 'devices'),
+      ' · What each setting does: ', docsLink('the bridge’s settings', 'bridge', 'settings')),
     h('dl', { class: 'bfig' }, s.figures.map(f => h('div', {}, h('dt', {}, f.label), h('dd', {}, f.value)))),
     h('section', { class: 'shelf bnow', id: 'bnow', 'aria-label': 'fetching now' }, ...nowPanel()),
     h('section', { class: 'shelf' }, h('h2', { class: 'bh' }, 'on disk'),

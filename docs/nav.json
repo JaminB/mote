@@ -1,0 +1,31 @@
+{
+  "sections": [
+    {
+      "title": "Start here",
+      "pages": [
+        { "file": "README.md", "title": "Mote documentation" },
+        { "file": "getting-started.md", "title": "Getting started" }
+      ]
+    },
+    {
+      "title": "Using Mote",
+      "pages": [
+        { "file": "library.md", "title": "The library" },
+        { "file": "playing.md", "title": "Playing" }
+      ]
+    },
+    {
+      "title": "The bridge",
+      "pages": [
+        { "file": "bridge.md", "title": "The bridge" }
+      ]
+    },
+    {
+      "title": "Reference",
+      "pages": [
+        { "file": "privacy.md", "title": "Privacy" },
+        { "file": "troubleshooting.md", "title": "Troubleshooting" }
+      ]
+    }
+  ]
+}
