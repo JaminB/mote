@@ -95,6 +95,17 @@ describe('search: running a query', () => {
     expect(ids('the -kind:music -kind:show')).toEqual([])
   })
 
+  it('health comes with the query: a score in range matches, no score never does', () => {
+    const { L, run } = setup()
+    const health = h => h === L.movie.h ? 90 : h === L.amelie.h ? 20 : null
+    const ids = q => run(q, { health }).map(x => x.id).sort()
+    expect(ids('health:>70')).toEqual([L.movie.h, L.movie.h + ':0'].sort())
+    expect(ids('health:<25')).toEqual([L.amelie.h, L.amelie.h + ':0'].sort())
+    expect(ids('health:>70 -health:>70').length).toBe(0)
+    expect(run('health:>0')).toEqual([]) // no scores known: nothing matches a range
+    expect(run('health:>70', { health: () => 'high' })).toEqual([])
+  })
+
   it('disk comes from the bridge at query time, not from the index', () => {
     const { L, run } = setup()
     const disk = (h, i) => h === L.movie.h && i === 0 ? 'kept' : h === L.amelie.h && i === 0 ? 'cached' : null
