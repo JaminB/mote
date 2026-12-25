@@ -934,7 +934,9 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   One entry per read, not one mark per file: librqbit wakes a waiting stream only when its own piece completes, so a
   waiting read is not polled again and could not mark its place again after another read's bytes. Never a peek, a kept
   file or a pre-roll, whose streams are never read; of the files, the lowest whose hole may be kicked, handed out first
-  included, is watched, `watched` / `kickable`) and, when the same missing piece has been the hole for 12 s with 4
+  included, is watched, `watched` / `kickable`; from 0.8.1 a hole stays, with its age, through up to 3 ticks in a row
+  without a waiting read (`ABSENT_TICKS`: a player between two requests), while a held file or a paused torrent drops it
+  at once, so `stuck_reading` reports a held file's hole too) and, when the same missing piece has been the hole for 12 s with 4
   other pieces done meanwhile, three times their mean piece time, 2 live peers or more, the torrent live and the file
   selected and not held, deselects and at once reselects the file (`requeue`). What that does in librqbit
   (`ChunkTracker::update_only_files`): every missing piece of the file is marked queued again with its received chunks
@@ -1464,7 +1466,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   backoff that starts at that failure (`load_unloaded`, `unload_again`), its pieces put back first; a load from elsewhere
   (a play, reconcile) that fails leaves it there again (`load_waiting`). Forget and dropped data clear it. A stream of one is
   answered `503` `x-mote-status: error` at once, within the backoff with `Retry-After`, and the player says what to do
-  (`bridgeReason`: free space, then play it again; within the backoff, play it again in about N s).
+  (`bridgeReason`: free space, then play it again; within the backoff, play it again in about N s). A user's read that
+  loaded it again itself (`Restart::Started`) gets `Retry-After: 3` (0.8.1, `STARTED_RETRY_S`): the next tick starts it.
   Unit-tested: the rule over every (why, cheap, asked, time), the classifier with the real Windows, nix and std strings, the
   source choice. Against a real session (Linux in CI only): a torrent whose check failed taken out keeping the
   `.bitv` on disk and resuming from it, librqbit's `unpause` of one deleting it, one still checking taken out keeping its

@@ -33,6 +33,9 @@ pub const MIN_OTHERS: u64 = 4;
 pub const SLOWER: u64 = 3;
 /// Live peers needed: with one, there is nobody else to ask.
 pub const MIN_PEERS: u32 = 2;
+/// Ticks in a row a hole may be away (no read waits, the torrent still live) and still be the
+/// same hole when it is back: a player between two requests is still waiting on it.
+pub const ABSENT_TICKS: u8 = 3;
 /// Kicks for one hole, the second no sooner than `AGAIN_MS` after the first.
 pub const PER_HOLE: u8 = 2;
 pub const AGAIN_MS: u64 = 60_000;
@@ -78,6 +81,8 @@ struct Hole {
     piece_ms: u64,
     kicks: u8,
     last_kick: u64,
+    /// Ticks in a row it has been away (`ABSENT_TICKS`).
+    away: u8,
 }
 
 /// One kick's numbers, for the log line.
@@ -321,6 +326,15 @@ pub fn step<K: Hash + Eq>(all: &mut HashMap<K, Watch>, key: K, r: &Reading, now:
 pub fn decide(w: &mut Watch, r: &Reading, now: u64) -> Verdict {
     w.kicks.retain(|&k| now.saturating_sub(k) < WINDOW_MS);
     let Some((file, piece)) = r.hole.filter(|_| r.live && r.selected) else {
+        // no read waits now, the torrent still live: the hole stays, with its age, a few ticks
+        if let Some(h) = w
+            .hole
+            .as_mut()
+            .filter(|h| r.live && r.hole.is_none() && h.away < ABSENT_TICKS)
+        {
+            h.away += 1;
+            return Verdict::Wait;
+        }
         w.hole = None;
         return Verdict::Drop;
     };
@@ -332,9 +346,13 @@ pub fn decide(w: &mut Watch, r: &Reading, now: u64) -> Verdict {
         piece_ms: r.piece_ms,
         kicks: 0,
         last_kick: 0,
+        away: 0,
     };
     let h = match &mut w.hole {
-        Some(h) if (h.file, h.piece) == (file, piece) => h,
+        Some(h) if (h.file, h.piece) == (file, piece) => {
+            h.away = 0;
+            h
+        }
         other => {
             *other = Some(fresh);
             return Verdict::Wait;
@@ -511,8 +529,9 @@ mod tests {
                 ..seen(122, 188 * S)
             },
             Reading {
+                live: false,
                 hole: None,
-                ..seen(122, 188 * S)
+                ..seen(0, 0)
             },
         ] {
             let mut w = started();
@@ -527,6 +546,58 @@ mod tests {
             assert!(!kicked(decide(&mut w, &seen(130, 220 * S), 30 * S)));
             assert!(kicked(decide(&mut w, &seen(130, 220 * S), 31 * S)));
         }
+    }
+
+    /// No read waits for a tick or three (a player between two requests, a read that ended and
+    /// one about to begin): the hole keeps its age; a fourth tick without it forgets it.
+    #[test]
+    fn a_hole_away_three_ticks_keeps_its_age() {
+        let away = Reading {
+            hole: None,
+            selected: false,
+            first: false,
+            ..seen(110, 140 * S)
+        };
+        for n in 1..=ABSENT_TICKS {
+            let mut w = started();
+            for i in 0..n {
+                let t = (2 + 2 * u64::from(i)) * S;
+                assert_eq!(
+                    decide(&mut w, &away, t),
+                    Verdict::Wait,
+                    "{n} away, tick {i}"
+                );
+                assert!(!w.idle(), "{n}");
+            }
+            // back at 18 s: waited since 0, kicked as if it had never been away
+            match decide(&mut w, &seen(122, 188 * S), 18 * S) {
+                Verdict::Kick(k) => assert_eq!((k.waited_ms, k.nth), (18 * S, 1), "{n}"),
+                v => panic!("{n}: {v:?}"),
+            }
+        }
+        // a fourth: gone, and back it is a new watch
+        let mut w = started();
+        for i in 1..=ABSENT_TICKS {
+            assert_eq!(decide(&mut w, &away, u64::from(i) * 2 * S), Verdict::Wait);
+        }
+        assert_eq!(decide(&mut w, &away, 8 * S), Verdict::Drop);
+        assert!(w.idle());
+        assert_eq!(decide(&mut w, &seen(122, 188 * S), 18 * S), Verdict::Wait);
+        // away counts again from 0 once the hole is back
+        let mut w = started();
+        for t in 1..=12 {
+            let r = if t % 4 == 0 { seen(101, 101 * S) } else { away };
+            assert_eq!(decide(&mut w, &r, t * S), Verdict::Wait, "{t}");
+        }
+        assert!(kicked(decide(&mut w, &seen(122, 188 * S), 18 * S)));
+        // a paused torrent is not away: dropped at once
+        let mut w = started();
+        let paused = Reading {
+            live: false,
+            ..away
+        };
+        assert_eq!(decide(&mut w, &paused, 2 * S), Verdict::Drop);
+        assert!(w.idle());
     }
 
     #[test]
@@ -963,12 +1034,21 @@ mod tests {
             hole: None,
             ..seen(100, 100 * S)
         };
-        assert_eq!(step(&mut all, 1, &gone, S), Verdict::Drop);
+        for t in 1..=u64::from(ABSENT_TICKS) {
+            assert_eq!(step(&mut all, 1, &gone, t * S), Verdict::Wait);
+            assert_eq!(all.len(), 1, "kept while away");
+        }
+        assert_eq!(step(&mut all, 1, &gone, 9 * S), Verdict::Drop);
         assert!(all.is_empty(), "nothing to keep");
         // a watch with a recent kick stays, without its hole
         step(&mut all, 2, &seen(100, 100 * S), 0);
         assert!(kicked(step(&mut all, 2, &seen(122, 188 * S), 18 * S)));
-        assert_eq!(step(&mut all, 2, &gone, 19 * S), Verdict::Drop);
+        let held = Reading {
+            hole: Some((0, 7)),
+            selected: false,
+            ..gone
+        };
+        assert_eq!(step(&mut all, 2, &held, 19 * S), Verdict::Drop);
         assert_eq!(all.len(), 1);
     }
 

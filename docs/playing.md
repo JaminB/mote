@@ -77,7 +77,7 @@ The player says why in plain words. The usual reasons:
 
 - **This browser cannot play the format.** Browsers play MP4 (H.264), WebM, MP3, AAC, FLAC and Ogg; many `.mkv` files play in Chrome and Edge. Others (some HEVC, AVI, WMV video) do not. Download the file and play it with another program.
 - **No peers.** Without the bridge, most torrents have none: see [Troubleshooting](troubleshooting.md#no-peers).
-- **The bridge stopped the torrent with an error.** A full disk or a folder it may not write to is named; free space, then play it again.
+- **The bridge stopped the torrent with an error.** A full disk or a folder it may not write to is named; free space, then play it again. Pressing play starts it again; when the player then says "play it again in about 3 s", the bridge is loading it, and a play a few seconds later usually works.
 - **The bridge has too many files open at once.** Close another player or tab.
 - **The bridge is not fetching this file (paused).** Resume it under **fetching now** on the bridge's page.
 - **The bridge did not answer.** Check that it runs.
