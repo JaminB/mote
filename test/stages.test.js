@@ -552,7 +552,7 @@ describe('mediaFacts', () => {
 })
 
 describe('your other Motes giving pieces (bridge 0.9 `fromMotes`)', async () => {
-  const { peersOf, peersText, fromText, moteWatch, motePollDue, MOTE_GIVING_FOR, MOTE_POLL } = await import('../js/stages.js')
+  const { peersOf, peersText, fromText, moteWatch, motePollDue, MOTE_GIVING_FOR, MOTE_POLL, MOTE_JOIN_FOR } = await import('../js/stages.js')
   it('peersOf: the bridge\'s link to a Mote is not a stranger, once that Mote gave pieces; it gives now only when watched to', () => {
     for (const [count, fromMotes, giving, want, why] of [
       [3, undefined, true, { peers: 3, mote: false }, 'an older bridge: as it was'],
@@ -599,23 +599,37 @@ describe('your other Motes giving pieces (bridge 0.9 `fromMotes`)', async () => 
     expect(g2('a', at(48), 0)).toBe(false)
     expect(g2('a', at(52), 4 * s)).toBe(true)
   })
-  it('motePollDue: /state again every MOTE_POLL s while a torrent in view may get pieces from a Mote', () => {
+  it('motePollDue: /state again every MOTE_POLL s only while a Mote holds a torrent in view, or one may join it soon after it came into view', () => {
     const s = 1000
     expect(MOTE_POLL).toBe(4)
-    const held = { fromMotes: { attached: true, pieces: 0 }, live: false }
-    const fetched = { fromMotes: { attached: false, pieces: 0 }, live: true }
-    const idle = { fromMotes: { attached: false, pieces: 0 }, live: false }
-    const old = { fromMotes: undefined, live: true }
-    expect(motePollDue([held], 0, 4 * s)).toBe(true)
-    expect(motePollDue([held], 0, 4 * s - 1), 'too soon').toBe(false)
-    expect(motePollDue([fetched], 0, 5 * s), 'fetched: a Mote may join').toBe(true)
-    expect(motePollDue([idle], 0, 5 * s), 'nothing to watch').toBe(false)
-    expect(motePollDue([old], 0, 5 * s), 'an older bridge: never').toBe(false)
-    expect(motePollDue([{ fromMotes: null, live: true }], 0, 5 * s)).toBe(false)
-    expect(motePollDue([idle, null, held], 0, 5 * s), 'any of them').toBe(true)
-    expect(motePollDue([], 0, 5 * s)).toBe(false)
-    expect(motePollDue(null, 0, 5 * s)).toBe(false)
-    expect(motePollDue([held], undefined, 5 * s), 'never read: due').toBe(true)
+    expect(MOTE_JOIN_FOR).toBe(20)
+    const off = { attached: false, pieces: 0 }
+    const on = { attached: true, pieces: 0 }
+    // [inView, last read, now, due, why]; every item came into view at 100 s unless it says
+    const T = 100 * s
+    for (const [inView, last, now, want, why] of [
+      [[{ fromMotes: on, live: false, since: T }], T, T + 4 * s, true, 'held by a Mote: every 4 s'],
+      [[{ fromMotes: on, live: true, since: T }], T + 600 * s, T + 604 * s, true, 'held: for as long as it is in view'],
+      [[{ fromMotes: on, live: false, since: T }], T, T + 4 * s - 1, false, 'too soon'],
+      [[{ fromMotes: off, live: true, since: T }], T, T + 4 * s, true, 'fetched, just came into view: a Mote may join'],
+      [[{ fromMotes: off, live: true, since: T }], T + 15 * s, T + 20 * s - 1, true, 'the last moment of the 20 s'],
+      [[{ fromMotes: off, live: true, since: T }], T + 16 * s, T + 20 * s, false, '20 s in view: no more'],
+      [[{ fromMotes: off, live: true, since: T }], T + 600 * s, T + 700 * s, false, 'long in view: never again'],
+      [[{ fromMotes: off, live: true }], 0, T, false, 'no time in view: not polled'],
+      [[{ fromMotes: off, live: false, since: T }], T, T + 5 * s, false, 'not fetched, not held'],
+      [[{ fromMotes: undefined, live: true, since: T }], T, T + 5 * s, false, 'an older bridge: never'],
+      [[{ fromMotes: null, live: true, since: T }], T, T + 5 * s, false, 'null'],
+      [[{ fromMotes: { attached: 'yes' }, live: false, since: T }], T, T + 5 * s, false, 'attached must be true'],
+      [[{ fromMotes: off, live: 'yes', since: T }], T, T + 5 * s, false, 'live must be true'],
+      [[{ fromMotes: off, live: false, since: T }, null, { fromMotes: on, since: 0 }], T, T + 5 * s, true, 'any of them'],
+      [[], 0, T, false, 'nothing in view'],
+      [null, 0, T, false, 'no list'],
+      [[{ fromMotes: on, since: T }], undefined, T, true, 'never read: due']
+    ]) expect(motePollDue(inView, last, now), why).toBe(want)
+    // a title in view, fetched, no Mote: at most 5 reads, all in its first 20 s
+    let last = 0; let reads = 0
+    for (let now = T; now < T + 300 * s; now += s) if (motePollDue([{ fromMotes: off, live: true, since: T }], last, now)) { reads++; last = now }
+    expect(reads).toBe(5)
   })
   it('a Mote that held the first half of a file: once playback is past it, no source, and the warnings come back', () => {
     const giving = moteWatch()

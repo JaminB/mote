@@ -96,14 +96,20 @@ export function moteWatch () {
   }
 }
 
+/** Seconds a torrent being fetched but held by no Mote is watched for one to join, from when it came into view. */
+export const MOTE_JOIN_FOR = 20
+
 /**
- * Whether to read `/state` again for moteWatch: the torrents in view ([{ fromMotes, live }]: `/state`'s
- * `fromMotes`, and whether the bridge fetches it now) and when it was last read (ms). Only a 0.9 bridge
- * sends `fromMotes`; a torrent a Mote holds pieces of, or one being fetched (a Mote may join it), asks.
+ * Whether to read `/state` again for moteWatch. `/state` is the whole library's state, so only while it can
+ * matter: inView [{ fromMotes, live, since }]: `/state`'s `fromMotes` (only a 0.9 bridge sends it), whether the
+ * bridge fetches the torrent now, and when it came into view (ms); last: when `/state` was last read (ms).
+ * A torrent a Mote holds pieces of (`attached`) asks every MOTE_POLL s; one being fetched that no Mote holds
+ * asks only in its first MOTE_JOIN_FOR s in view (a Mote that joins just after the player opened), never after.
  */
 export function motePollDue (inView, last, now) {
   if (now - (Number.isFinite(last) ? last : -Infinity) < MOTE_POLL * 1000) return false
-  return (Array.isArray(inView) ? inView : []).some(t => t && t.fromMotes !== null && typeof t.fromMotes === 'object' && (t.fromMotes.attached === true || t.live === true))
+  return (Array.isArray(inView) ? inView : []).some(t => t && t.fromMotes !== null && typeof t.fromMotes === 'object' &&
+    (t.fromMotes.attached === true || (t.live === true && now - t.since < MOTE_JOIN_FOR * 1000)))
 }
 
 /**

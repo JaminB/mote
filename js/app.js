@@ -244,10 +244,15 @@ function peersFor (hash, count) {
   return { peers: p.peers, mote: p.mote ? lenderName(R.list, R.listings, hash) : null }
 }
 // `/state` again every few seconds while a torrent in view may get pieces from a Mote, so moteWatch sees its count grow
+const inViewSince = new Map() // hash -> when it came into view (ms)
 function pollMotes () {
-  if (engine.mode !== 'bridge' || !C.state) return
-  const inView = [S.cur, tv?.hash, S.play?.hash].filter(Boolean).map(hash => ({ fromMotes: cacheTorrent(hash)?.fromMotes, live: liveOf(hash)?.state === 'live' }))
-  if (motePollDue(inView, C.at, Date.now())) refreshCache()
+  const now = Date.now()
+  const hashes = new Set(engine.mode === 'bridge' ? [S.cur, tv?.hash, S.play?.hash].filter(Boolean) : [])
+  for (const hash of inViewSince.keys()) if (!hashes.has(hash)) inViewSince.delete(hash)
+  for (const hash of hashes) if (!inViewSince.has(hash)) inViewSince.set(hash, now)
+  if (!hashes.size || !C.state) return
+  const inView = [...hashes].map(hash => ({ fromMotes: cacheTorrent(hash)?.fromMotes, live: liveOf(hash)?.state === 'live', since: inViewSince.get(hash) }))
+  if (motePollDue(inView, C.at, now)) refreshCache()
 }
 const liveFor = hash => { const l = liveOf(hash); return l && { ...l, ...peersFor(hash, l.peers) } }
 function fileCache (hash, idx) {

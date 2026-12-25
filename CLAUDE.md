@@ -1315,7 +1315,11 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   has given pieces, `bridgeinfo.js` `strangers` drops `/bridge` `fromMotes.connections`; between a Mote's attaching
   and its first piece the torrent's page counts one peer more than the bridge page. A Mote is a source only while
   `stages.js` `moteWatch` sees its `pieces` grow, for `MOTE_GIVING_FOR` (10 s) after, `/state` read again every
-  `MOTE_POLL` (4 s) while a torrent in view may get pieces (`motePollDue`); then the loader, torrent line, dock,
+  `MOTE_POLL` (4 s) while a Mote holds a torrent in view (`attached`), or one being fetched is in its first
+  `MOTE_JOIN_FOR` (20 s) in view (`motePollDue`), never else (`/state` is the whole library). The page's own read
+  of `/state` every 3 s while visible comes first, so this one adds reads only while the page is hidden (audio in
+  the background): there a Mote that attaches later than 20 s after a title came into view is named only from the
+  next `/state` read (the page visible again, a reload, opening it again); then the loader, torrent line, dock,
   file lines and fetching now say "from <name>" for the one bridge whose list says `"relay": 1` and names the torrent
   (`remotes.js` `lenderName`; `mergeListing` drops `relay` when a list cannot be read), else "from your other
   Mote"; the name is words only); pieces a lender gets after the last `have` are not announced until the
