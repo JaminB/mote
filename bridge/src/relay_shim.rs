@@ -480,13 +480,16 @@ async fn write_loop<S: PieceSource>(
     let mut tick = interval_at(Instant::now() + KEEPALIVE, KEEPALIVE);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut out = Out { wr, tick };
-    let mut told = vec![0u8; ctx.g.bitfield_bytes()];
+    // subscribed before the first look, so no change falls between the two
     let mut changed = ctx.source.changed();
+    // What the source holds now, in the first message: librqbit's requester, finding nothing
+    // to ask of a peer, sleeps 5 s before it looks again (a Have does not wake it), so a zero
+    // bitfield followed at once by Haves delayed every first piece by 5 s (proof a, b, g).
+    let mut told = held(ctx.source.have(&ctx.hash), &ctx.g);
     let mut pieces = Pieces::default();
     let first = async {
         out.send(&message(BITFIELD, &told)).await?;
-        out.send(&message(UNCHOKE, &[])).await?;
-        sync(&mut out, &mut told, ctx).await
+        out.send(&message(UNCHOKE, &[])).await
     };
     if let Err(c) = first.await {
         return c;
@@ -616,6 +619,8 @@ mod tests {
         modes: Mutex<HashMap<u32, Mode>>,
         /// every fetch fails while set
         failing: std::sync::atomic::AtomicBool,
+        /// fetches that still succeed while `failing` is set
+        budget: std::sync::atomic::AtomicU32,
         log: Mutex<Vec<(u32, std::time::Instant, bool)>>,
     }
 
@@ -634,6 +639,7 @@ mod tests {
                 tx: watch::channel(0).0,
                 modes: Mutex::default(),
                 failing: Default::default(),
+                budget: Default::default(),
                 log: Mutex::default(),
             })
         }
@@ -679,7 +685,11 @@ mod tests {
             _hash: Hash,
             index: u32,
         ) -> impl Future<Output = Result<Vec<u8>, String>> + Send {
-            let failing = self.failing.load(Ordering::SeqCst);
+            let failing = self.failing.load(Ordering::SeqCst)
+                && self
+                    .budget
+                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |b| b.checked_sub(1))
+                    .is_err();
             self.log
                 .lock()
                 .unwrap()
@@ -772,26 +782,17 @@ mod tests {
         }
     }
 
-    /// Handshake, the zero bitfield, unchoke.
-    async fn opened(shim: &Shim) -> TcpStream {
+    /// Handshake, the bitfield of what the source holds (`bits`: one byte, three pieces),
+    /// unchoke.
+    async fn opened(shim: &Shim, bits: u8) -> TcpStream {
         let mut s = dial(shim, &H, &OWN).await;
         let hs = their_handshake(&mut s).await.unwrap();
         assert_eq!(&hs[..48], &handshake(&H, &[0; 20])[..48]);
         assert_ne!(&hs[48..], &OWN, "a peer id of its own");
         assert_eq!(&hs[20..28], &[0u8; 8], "no extensions offered");
-        assert_eq!(not_keepalive(&mut s).await.unwrap(), vec![BITFIELD, 0]);
+        assert_eq!(not_keepalive(&mut s).await.unwrap(), vec![BITFIELD, bits]);
         assert_eq!(not_keepalive(&mut s).await.unwrap(), vec![UNCHOKE]);
         s
-    }
-
-    /// What the source of `small(true)` holds: three pieces, so three haves.
-    async fn told_all(s: &mut TcpStream) {
-        for i in 0u32..3 {
-            assert_eq!(
-                not_keepalive(s).await.unwrap(),
-                message(HAVE, &i.to_be_bytes())[4..]
-            );
-        }
     }
 
     fn request(index: u32, begin: u32, length: u32) -> Vec<u8> {
@@ -978,8 +979,7 @@ mod tests {
     #[tokio::test]
     async fn a_good_piece_arrives_whole_in_chunks_in_request_order() {
         let (shim, fake) = small(true).await;
-        let mut s = opened(&shim).await;
-        told_all(&mut s).await;
+        let mut s = opened(&shim, 0xe0).await;
         s.write_all(&message(INTERESTED, &[])).await.unwrap();
         let asks = [
             (2, 16384, 3616),
@@ -1013,8 +1013,7 @@ mod tests {
     #[tokio::test]
     async fn the_next_piece_is_fetched_ahead_once() {
         let (shim, fake) = small(true).await;
-        let mut s = opened(&shim).await;
-        told_all(&mut s).await;
+        let mut s = opened(&shim, 0xe0).await;
         for i in 0..3 {
             s.write_all(&request(i, 0, 16384)).await.unwrap();
             assert_eq!(not_keepalive(&mut s).await.unwrap()[0], PIECE);
@@ -1026,8 +1025,7 @@ mod tests {
     async fn a_piece_with_a_bad_hash_is_never_sent() {
         let (shim, fake) = small(true).await;
         fake.mode(1, Mode::Corrupt);
-        let mut s = opened(&shim).await;
-        told_all(&mut s).await;
+        let mut s = opened(&shim, 0xe0).await;
         s.write_all(&request(1, 0, 16384)).await.unwrap();
         assert!(closes_without_a_piece(&mut s).await);
         assert_eq!(shim.stats().failed.load(Ordering::Relaxed), 1);
@@ -1038,8 +1036,7 @@ mod tests {
     async fn a_corrupt_piece_fetched_ahead_is_fetched_again_then_refused() {
         let (shim, fake) = small(true).await;
         fake.mode(1, Mode::Corrupt);
-        let mut s = opened(&shim).await;
-        told_all(&mut s).await;
+        let mut s = opened(&shim, 0xe0).await;
         s.write_all(&request(0, 0, 16384)).await.unwrap();
         assert_eq!(not_keepalive(&mut s).await.unwrap()[0], PIECE);
         s.write_all(&request(1, 0, 16384)).await.unwrap();
@@ -1051,8 +1048,7 @@ mod tests {
     async fn a_failing_source_closes_the_connection() {
         let (shim, fake) = small(true).await;
         fake.mode(0, Mode::Fail);
-        let mut s = opened(&shim).await;
-        told_all(&mut s).await;
+        let mut s = opened(&shim, 0xe0).await;
         s.write_all(&request(0, 0, 16384)).await.unwrap();
         assert!(closes_without_a_piece(&mut s).await);
         assert_eq!(shim.stats().failed.load(Ordering::Relaxed), 1);
@@ -1062,8 +1058,7 @@ mod tests {
     async fn a_source_that_hangs_closes_after_the_timeout_with_keepalives_meanwhile() {
         let (shim, fake) = small(true).await;
         fake.mode(0, Mode::Hang);
-        let mut s = opened(&shim).await;
-        told_all(&mut s).await;
+        let mut s = opened(&shim, 0xe0).await;
         s.write_all(&request(0, 0, 16384)).await.unwrap();
         let t = Instant::now();
         let mut keepalives = 0;
@@ -1083,7 +1078,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn keepalives_go_every_three_seconds() {
         let (shim, _) = small(false).await;
-        let mut s = opened(&shim).await;
+        let mut s = opened(&shim, 0).await;
         let mut at = Instant::now();
         for _ in 0..4 {
             assert_eq!(frame(&mut s).await.unwrap(), Vec::<u8>::new());
@@ -1095,7 +1090,7 @@ mod tests {
     #[tokio::test]
     async fn pieces_announced_later_come_as_haves() {
         let (shim, fake) = small(false).await;
-        let mut s = opened(&shim).await;
+        let mut s = opened(&shim, 0).await;
         fake.set([1]);
         assert_eq!(not_keepalive(&mut s).await.unwrap(), vec![HAVE, 0, 0, 0, 1]);
         s.write_all(&request(1, 0, 16384)).await.unwrap();
@@ -1113,7 +1108,7 @@ mod tests {
     #[tokio::test]
     async fn a_request_for_a_piece_not_announced_closes() {
         let (shim, fake) = small(false).await;
-        let mut s = opened(&shim).await;
+        let mut s = opened(&shim, 0).await;
         s.write_all(&request(0, 0, 16384)).await.unwrap();
         assert!(closes_without_a_piece(&mut s).await);
         assert!(fake.fetched().is_empty());
@@ -1128,7 +1123,7 @@ mod tests {
             message(PIECE, &[0; 9]),   // a piece
         ] {
             let (shim, _) = small(true).await;
-            let mut s = opened(&shim).await;
+            let mut s = opened(&shim, 0xe0).await;
             s.write_all(&bad).await.unwrap();
             assert!(closes_without_a_piece(&mut s).await, "{bad:?}");
         }
@@ -1153,7 +1148,7 @@ mod tests {
     #[tokio::test]
     async fn one_connection_per_torrent_and_sixteen_in_all() {
         let (shim, _) = small(true).await;
-        let first = opened(&shim).await;
+        let first = opened(&shim, 0xe0).await;
         let mut second = dial(&shim, &H, &OWN).await;
         assert_eq!(their_handshake(&mut second).await, None, "same torrent");
         drop(first);
@@ -1163,7 +1158,7 @@ mod tests {
             assert!(Instant::now() < deadline);
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        let _again = opened(&shim).await;
+        let _again = opened(&shim, 0xe0).await;
         // sockets that never handshake hold the other 15 places
         let mut idle = Vec::new();
         for _ in 0..MAX_CONNS - 1 {
@@ -1411,6 +1406,8 @@ mod tests {
             }
             let st = shim.stats();
             assert_eq!((n(&st.accepted), n(&st.failed)), (1, 0));
+            // the source's bitfield is the first message: no 5 s wait on librqbit's requester
+            assert!(took < Duration::from_secs(3), "{took:?}");
             eprintln!(
                 "relay_proof a: {} pieces (last {} bytes) whole from the shim in {:?} \
                  ({:?} from add), 1 connection, {} pieces verified by the shim, fetches {}",
@@ -1515,22 +1512,19 @@ mod tests {
             })
             .await;
             let closed2 = Clock::now();
-            // 3: good again; the next visit delivers, which resets librqbit's backoff
-            fake.failing.store(false, Ordering::SeqCst);
+            eprintln!("relay_proof c: redial after the 1st failure {r1:?}; failed piece from the seed {from_seed:?} after the close");
+            // 3: the next visit gets three good pieces (librqbit resets its backoff on a good
+            // piece), then fails again
+            fake.budget.store(3, Ordering::SeqCst);
             until("redial 2", limit, || n(&st.accepted) == 3).await;
             let r2 = closed2.elapsed();
-            until("a good piece", Duration::from_secs(30), || {
-                n(&st.pieces) >= 1
-            })
-            .await;
-            tokio::time::sleep(Duration::from_millis(500)).await;
-            let good = n(&st.pieces);
-            fake.failing.store(true, Ordering::SeqCst);
+            eprintln!("relay_proof c: redial after the 2nd failure {r2:?}");
             until("third failure", Duration::from_secs(60), || {
                 n(&st.failed) == 3
             })
             .await;
             let closed3 = Clock::now();
+            let good = n(&st.pieces);
             fake.failing.store(false, Ordering::SeqCst);
             until("redial 3", limit, || n(&st.accepted) == 4).await;
             let r3 = closed3.elapsed();
@@ -1540,7 +1534,8 @@ mod tests {
             eprintln!(
                 "relay_proof c: redial after the 1st failure {r1:?}, after the 2nd {r2:?}, \
                  after a good piece then a 3rd failure {r3:?}; the failed piece {failed_piece} \
-                 came from the seed {:?} after the close (None: not before the redial); good pieces before the 3rd failure {good}; \
+                 came from the seed {:?} after the close (None: not before the redial); good \
+                 pieces before the 3rd failure {good}; \
                  pieces by peer at the end: seed {seed_gave:?}, shim {shim_gave:?}; \
                  shim stats {st:?}",
                 from_seed,
@@ -1737,6 +1732,7 @@ mod tests {
                 idle.0, idle.1, quiet.0, quiet.1,
             );
             assert_eq!(idle.0, 0, "not dialled while not needed");
+            assert!(by_stream < Duration::from_secs(3), "{by_stream:?}");
             assert_eq!(quiet.0, after_stream, "not dialled while not needed");
             get.stop().await;
             let _ = std::fs::remove_dir_all(&d);
