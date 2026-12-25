@@ -26,7 +26,7 @@ pub const DEADLINE: Duration = Duration::from_secs(3);
 const CONCURRENT: usize = 32;
 const MAX_NAMES: usize = 512;
 
-fn is_self(a: &SocketAddr) -> bool {
+pub(crate) fn is_self(a: &SocketAddr) -> bool {
     local_or_on_link(a.ip(), crate::tickets::local_ip_toward(*a))
 }
 

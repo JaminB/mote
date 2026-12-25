@@ -76,6 +76,10 @@ pub struct TorrentEntry {
     /// True while the cache directory may hold data for this torrent.
     #[serde(default)]
     pub cached: bool,
+    /// What the bridge measured while it last fetched this torrent (stream health, `health.rs`):
+    /// numbers only. A 0.8.0 bridge does not know it and drops it on its next save.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen: Option<crate::health::Seen>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -90,6 +94,10 @@ pub struct Index {
     /// A 0.7.5 bridge does not know it and drops it on its next save.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parts: Vec<PathBuf>,
+    /// The highest download rate this bridge measured, and when (stream health, `health.rs`).
+    /// A 0.8.0 bridge does not know it and drops it on its next save.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<crate::health::Line>,
 }
 
 impl Default for Index {
@@ -98,6 +106,7 @@ impl Default for Index {
             v: INDEX_VERSION,
             torrents: BTreeMap::new(),
             parts: Vec::new(),
+            line: None,
         }
     }
 }
@@ -561,7 +570,40 @@ mod tests {
             last_used: 5,
             added: 1,
             cached: true,
+            seen: None,
         }
+    }
+
+    /// Stream health's numbers (`seen`, `line`) round-trip, and an index a 0.8.0 bridge wrote
+    /// (without them) still loads, with none.
+    #[test]
+    fn health_fields_round_trip_and_an_older_index_loads() {
+        let old = br#"{"v":1,"torrents":{"08ada5a7a6183aae1e09d831df6748d566095a10":
+            {"name":"Sintel","magnet":"magnet:?xt=urn:btih:08ada5a7a6183aae1e09d831df6748d566095a10",
+             "trackers":[],"files":[{"path":"Sintel/Sintel.mp4","length":10,"mode":"stream"}],
+             "lastUsed":5,"added":1,"cached":true}}}"#;
+        let Loaded::Ok(i) = parse_index(Some(old)) else {
+            panic!("a 0.8.0 index must load")
+        };
+        assert_eq!(i.line, None);
+        assert!(i.torrents.values().all(|e| e.seen.is_none()));
+        let bare = serde_json::to_string(&i).unwrap();
+        assert!(!bare.contains("seen") && !bare.contains("line"), "{bare}");
+        let mut i = i;
+        i.line = Some(crate::health::Line {
+            peak: 11_744_051,
+            at: 7,
+        });
+        for e in i.torrents.values_mut() {
+            e.seen = Some(crate::health::Seen {
+                at: 9,
+                peak: 1_992_294,
+                peers: 31,
+                secs: 412,
+            });
+        }
+        let json = serde_json::to_vec(&i).unwrap();
+        assert_eq!(parse_index(Some(&json)), Loaded::Ok(i));
     }
 
     #[test]
@@ -1315,6 +1357,7 @@ pub(crate) mod leak {
             last_used: 0,
             added: 1,
             cached: false,
+            seen: None,
         }
     }
     /// Nothing private in `text`, and every public tracker there.

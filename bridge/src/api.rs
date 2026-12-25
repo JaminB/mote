@@ -169,6 +169,10 @@ pub fn router(app: Arc<App>) -> Router {
         )
         .route("/{token}/bridge", get(bridge_info))
         .route(
+            "/{token}/health",
+            post(health).layer(DefaultBodyLimit::max(crate::health::BODY_LIMIT)),
+        )
+        .route(
             "/{token}/settings",
             put(settings_put).layer(DefaultBodyLimit::max(SETTINGS_BODY_LIMIT)),
         )
@@ -1155,7 +1159,110 @@ fn info_json(app: &App) -> Value {
         "update": update_json(app),
         "trackerList": crate::tracklist::info_json(app),
         "incoming": incoming,
+        "health": health_json(app),
     })
+}
+
+/// `/bridge`'s `health` (its presence says the bridge answers `POST /health`): the setting, the
+/// usable public trackers and of them those that answered when last asked, and the highest rate
+/// this bridge measured.
+fn health_json(app: &App) -> Value {
+    let (usable, answering) = app.health.trackers(&app.store.usable_public());
+    json!({
+        "on": app.health_on.load(Ordering::Relaxed),
+        "trackers": { "usable": usable, "answering": answering },
+        "peak": app.store.line_peak(),
+    })
+}
+
+/// `POST /health` (stream health, `health.rs`): facts per info-hash, from the bridge's own lists
+/// of trackers only. Answers in a temporary run and while everything is stopped.
+async fn health(State(app): S, body: Bytes) -> Response {
+    use crate::{health as h, healthnet::Refusal};
+    let started = std::time::Instant::now();
+    let req = match app
+        .health
+        .admit(app.health_on.load(Ordering::Relaxed), &body, started)
+    {
+        Ok(r) => r,
+        Err(Refusal::Off) => return jerr(StatusCode::FORBIDDEN, TURNED_OFF),
+        Err(Refusal::Busy) => {
+            return jerr(
+                StatusCode::TOO_MANY_REQUESTS,
+                format!("at most {} health checks a minute", h::CALLS_PER_MIN),
+            )
+        }
+        Err(Refusal::Bad(m)) => return jerr(StatusCode::BAD_REQUEST, m),
+    };
+    let ids: Vec<Id20> = req.hashes.iter().map(|x| Id20::new(*x)).collect();
+    let asks: Vec<crate::healthnet::Ask> = req
+        .hashes
+        .iter()
+        .zip(&ids)
+        .map(|(x, id)| {
+            let known = app.store.health_ask(&app.session, *id);
+            crate::healthnet::Ask {
+                hash: *x,
+                known: known.is_some(),
+                private: known.as_ref().is_some_and(|k| k.0),
+                own: known.map(|k| k.1).unwrap_or_default(),
+            }
+        })
+        .collect();
+    let public = app.store.usable_public();
+    let deep = async {
+        let dht_on = app.running.lock().unwrap().dht;
+        if !req.deep || !dht_on || !app.health.deep_ok(started) {
+            return vec![None; ids.len()];
+        }
+        let Ok(_slot) = app.health.dht_slot.try_acquire() else {
+            return vec![None; ids.len()];
+        };
+        // a private torrent is never asked about, on the DHT either; the others at once
+        let tasks: Vec<Option<tokio::task::JoinHandle<Option<u32>>>> = ids
+            .iter()
+            .zip(&asks)
+            .map(|(id, a)| {
+                let (session, id) = (app.session.clone(), *id);
+                (!a.private).then(|| {
+                    tokio::spawn(async move { crate::healthnet::dht_count(&session, id).await })
+                })
+            })
+            .collect();
+        let mut out = Vec::new();
+        for t in tasks {
+            out.push(match t {
+                Some(t) => t.await.ok().flatten(),
+                None => None,
+            });
+        }
+        out
+    };
+    let ((mut facts, (asked, answered)), dht) =
+        tokio::join!(app.health.check(&asks, &public), deep);
+    let unix = now();
+    for ((f, id), d) in facts.iter_mut().zip(&ids).zip(dht) {
+        f.1.dht = d;
+        f.1.own = app.store.health_own(*id, unix);
+        f.1.piece = app
+            .session
+            .get(librqbit::api::TorrentIdOrHash::Hash(*id))
+            .and_then(|t| {
+                t.with_metadata(|m| m.lengths().default_piece_length() as u64)
+                    .ok()
+            });
+    }
+    // the session's connect counts, as `/bridge`'s `traffic.connects` (`peers::sample` reads them
+    // so too; it is left to `/bridge` and housekeeping, which also count incoming peers)
+    let tcp = app.session.stats_snapshot().connections.tcp;
+    let me = h::Me {
+        tried: tcp.v4.attempts.saturating_add(tcp.v6.attempts),
+        made: tcp.v4.successes.saturating_add(tcp.v6.successes),
+        incoming: app.incoming_reached.load(Ordering::Relaxed),
+        peak: app.store.line_peak(),
+        limit: app.running.lock().unwrap().down_limit,
+    };
+    Json(h::facts_json(unix, &me, asked, answered, &facts)).into_response()
 }
 
 /// Where this program runs from (display only: the page cannot name a path) and start at login.
@@ -1252,6 +1359,7 @@ fn apply_live(app: &App, s: &crate::settings::Settings) {
     app.session.ratelimits.set_upload_bps(bps(s.up_limit));
     app.fetch_on.store(s.fetch, Ordering::Relaxed);
     app.discover_on.store(s.discover, Ordering::Relaxed);
+    app.health_on.store(s.health, Ordering::Relaxed);
     crate::tracklist::set_on(app, s.tracker_list);
     let mut r = app.running.lock().unwrap();
     if !app.locks.cache_limit {
@@ -1263,6 +1371,7 @@ fn apply_live(app: &App, s: &crate::settings::Settings) {
     r.discover = s.discover;
     r.autostart = s.autostart;
     r.tracker_list = s.tracker_list;
+    r.health = s.health;
 }
 
 /// Answer first, then shut down cleanly; `main` starts the same program again (same path, same

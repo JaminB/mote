@@ -1198,17 +1198,18 @@ Added in 0.5. Older bridges answer `404` here; the page then says so and offers 
   "renderers": 0, "tickets": 0,
   "settings": { "cacheLimit": null, "downLimit": null, "upLimit": null, "fetch": true, "discover": true,
                 "lan": false, "dht": true, "localDiscovery": true, "upload": true, "peerLimit": null,
-                "autostart": true, "trackerList": true, "incoming": false, "peerPort": null },
+                "autostart": true, "trackerList": true, "incoming": false, "peerPort": null, "health": true },
   "running": { "…": "the same fields, as in effect now", "peerLimitInEffect": 250 },
   "locked": [], "pending": [],
-  "live": ["cacheLimit", "downLimit", "upLimit", "fetch", "discover", "autostart", "trackerList"],
+  "live": ["cacheLimit", "downLimit", "upLimit", "fetch", "discover", "autostart", "trackerList", "health"],
   "atStart": ["lan", "dht", "localDiscovery", "upload", "peerLimit", "incoming", "peerPort"],
   "install": { "state": "installed", "path": "C:\\Users\\a\\AppData\\Local\\Programs\\mote\\mote-bridge.exe",
                "autostart": { "supported": true, "on": true } },
   "update": { "can": true, "why": null, "phase": "idle", "found": null, "result": null, "error": null,
               "received": 0, "total": 0 },
   "trackerList": { "on": true, "entries": 20, "onList": 19, "perTorrent": 8, "age": 3600 },
-  "incoming": { "on": false, "port": null, "listening": false, "peers": 0, "reached": false }
+  "incoming": { "on": false, "port": null, "listening": false, "peers": 0, "reached": false },
+  "health": { "on": true, "trackers": { "usable": 11, "answering": 9 }, "peak": 11744051 }
 }
 ```
 
@@ -1243,6 +1244,10 @@ Added in 0.5. Older bridges answer `404` here; the page then says so and offers 
   librqbit's own counter per peer address, which also counts an incoming attempt refused while every
   peer place was taken when that address was already known, so a peer dialed at that same address
   counts too (rare: an incoming peer's address is its outgoing port). Never an address.
+- `health` (stream health): its presence says the bridge answers [`POST /health`](#stream-health).
+  `on`: the setting in effect. `trackers.usable`: the public UDP trackers this run found usable;
+  `answering`: of them, those whose last scrape was answered. `peak`: the highest 10 s average download
+  rate this bridge measured, bytes/s (`null`: none yet), kept in `index.json` as `line`.
 - `install` (0.6): `state` is `installed` (running from the install path), `portable` (another copy:
   started with flags, `--no-install`, or the install failed), `dev` (a debug build) or `unsupported`
   (Android). `path`: the program's path, for display only. `autostart.supported`: this copy can start
@@ -1274,10 +1279,11 @@ Answers with `GET /bridge`'s body. `409` without a persistent data directory.
 | `incoming` | bool (default `false`, 0.8.0) | at start | accept BitTorrent connections from peers on `peerPort`, TCP only, on every interface (see [Incoming connections](#incoming-connections)) |
 | `peerPort` | 1024 to 65535, or `null` (6684), 0.8.0 | at start | the TCP port for incoming connections; a save that turns `incoming` on, or moves its port while on, is refused with `400` `peerPort is the bridge's own port` or `peerPort is the share port` (the share listener's port, or 6683) |
 | `trackerList` | bool (default `true`, 0.8.0) | now | the maintained public tracker list (see "The maintained list"): off drops its entries from the public list at once and fetches nothing; on uses the stored list again and fetches when due. It names nothing: the address is fixed |
+| `health` | bool (default `true`) | now | stream health (see [Stream health](#stream-health)): off answers `POST /health` with `403` `turned off in the bridge settings` and asks no tracker. It names nothing: the trackers are the bridge's own |
 | `autostart` | bool (default `true`) | now | start at login; refused (`autostart needs the installed bridge`) unless this is the installed copy. The bridge changes the start-at-login entry first; if that fails, `500` and nothing is saved; if saving fails, the entry is put back |
 
 The bridge writes its own serialisation of the checked values to `<data>/settings.json`
-(`{"v":1, …the fields…}`, via a `.tmp` file and a rename; `trackerList` only when it is `false`,
+(`{"v":1, …the fields…}`, via a `.tmp` file and a rename; `trackerList` and `health` only when `false`,
 `incoming` only when `true` and `peerPort` only when set, so a file a 0.7.x bridge can read stays
 readable until the user changes one of them). An unreadable file, or one from another
 version, is renamed `settings.json.unusable-<time>` and the defaults apply.
@@ -1323,6 +1329,75 @@ start flag or a link.
   after that it reads live peers only.
 - A peer's extended handshake can name an address (its own IP) that librqbit may later dial, as with
   peer addresses from PEX and trackers, which are not filtered either.
+
+### Stream health
+
+`POST /{token}/health` (the ordinary guard; body at most 8 KiB). The facts the page scores "will this
+stream" with (`js/health.js`): how many share each torrent by the public trackers' own counts (a BEP 15
+scrape over UDP), and what this bridge measured itself. The bridge never scores. Answered in a
+temporary run and while everything is stopped; `403` `turned off in the bridge settings` with the
+setting `health` off; `429` after 30 requests in a minute.
+
+```json
+{"h": ["08ada5a7a6183aae1e09d831df6748d566095a10"], "deep": false}
+```
+
+`h`: 1 to 100 distinct info-hashes, 40 lowercase hex characters each. `deep` (optional): also sample
+the DHT, for at most 2 hashes. Any other key (a tracker, an address), a key given twice, a hash in
+upper case, of another length or given twice: `400`. The request can name no tracker.
+
+```json
+{"at": 1798100000,
+ "me": {"reach": 0.21, "tried": 2210, "made": 464, "incoming": false, "peak": 11744051, "limit": null},
+ "trackers": {"asked": 5, "answered": 4},
+ "t": {"08ada5a7a6183aae1e09d831df6748d566095a10":
+        {"state": "fresh", "s": 140, "l": 12, "c": 5231, "n": 4, "age": 0, "dht": null,
+         "piece": 4194304, "own": {"peak": 1992294, "peers": 31, "secs": 412, "age": 86400}}}}
+```
+
+Numbers and booleans only. `me`: `tried`/`made` are the session's TCP connects to peers (as
+`/bridge`'s `traffic.connects`) and `reach` is `made / tried` (0 before any try); `incoming`: a peer
+connected in during this run; `peak`: the highest 10 s average download rate the bridge measured
+(bytes/s, `null`: none yet); `limit`: the `downLimit` in effect. `trackers`: of the trackers the last
+round asked, how many answered. Per hash: `state` is `fresh` (answered within 10 minutes), `stale`
+(up to 6 hours old; asked again in this request's round), `pending` (no answer yet: the page asks once
+more after 2 s) or `private` (a private torrent the bridge holds: nothing is asked anywhere). `s`,
+`l`, `c`: seeders, leechers and times completed, the most any answering tracker said, each held to
+10 000 000 (no trimming: a healthy torrent often lives on one tracker); `n`: trackers that answered
+for it; `age`: seconds since. `dht` (deep only): distinct peer addresses the DHT gave within 2 s, at
+most 200 (`null` otherwise, with the setting `dht` off, for a private torrent, or past 6 samples a
+minute). `piece`: the piece length of a torrent librqbit holds (`null` otherwise). `own`: what the
+bridge measured while it last fetched the torrent (its highest 10 s average rate, the most live
+peers, the seconds it fetched, and how long ago), `null` when it never fetched it.
+
+What is asked, and of whom (`health.rs` decides, `healthnet.rs` sends):
+
+- Trackers come only from the bridge's own lists: the public list's UDP entries this run found usable
+  (`trackers::public_list`, checked as every tracker is), the 4 that answered best (an average of
+  answers, newest weighted 0.2, ties by latency) and 1 more (the one asked longest ago), and for a
+  torrent in the index up to 2 of its own usable UDP trackers. Never http or https, never a tracker
+  left out after 3 misses in a row (for 10 minutes), never a private torrent's (`private=1` in its
+  info dict). A hash the bridge does not hold is asked of the public ones only: the bridge cannot
+  know whether it is private.
+- Each tracker's name is resolved by the bridge within 1 s, every address checked like any tracker's
+  (public, not this machine), the packet sent only to that checked IPv4 address, which is kept for 10
+  minutes. A connection id is used again for 60 s. One IPv4 UDP socket on a port the OS picks,
+  bound at the first request; an answer counts only from the address asked, with the transaction id
+  asked (32 bits from the OS RNG), of exactly the length its action has. An error answer is a miss;
+  its text is never read, logged or passed on. One try per round, no retransmit; a request is always
+  larger than its answer.
+- One round at a time, at most 1.5 s, every tracker at once; a request that finds a round running
+  is answered from the cache. At most 74 hashes a packet, 1 packet a second to a tracker (a burst of
+  4), 600 hashes not asked about in the last day per 10 minutes (the rest stay `pending`). Answers
+  are kept in memory only: 5000 hashes, dropped after a day.
+- The DHT sample (`deep`) looks peers up without announcing: librqbit-dht 9.1 announces only when a
+  port is given, and none is. One at a time, at most 6 a minute.
+
+What a scrape tells a tracker: this machine's address (the VPN's, if one is up) and the info-hashes
+asked about, which the page asks for the torrents it shows. The bridge's own announces tell the same
+trackers the same for torrents it fetches; a scrape tells it for torrents it does not. A tracker that
+gives false counts is not caught by the bridge (the page caps one tracker's say, and the bridge's own
+measurement and the DHT sample weigh against it).
 
 ### `POST /{token}/restart`
 
@@ -1757,7 +1832,10 @@ one (a restart from the page starts the program it ran from, which may be anothe
 ```
 <data>/index.json              the index (JSON, written to index.json.tmp then renamed). From 0.8.0 it may hold
                                "parts": the keep directory's part files the bridge is copying (below), recorded
-                               before each copy starts, so a start can remove one a quit or crash left
+                               before each copy starts, so a start can remove one a quit or crash left. Since
+                               stream health it may hold "line" ({"peak","at"}: the highest download rate the
+                               bridge measured) and per torrent "seen" ({"at","peak","peers","secs"}: what it
+                               measured while it last fetched it); numbers only, and a 0.8.0 bridge drops both
 <data>/torrents/<hash>.info    the torrent's info dict (what the info-hash is the SHA-1 of; written to
                                <hash>.info.tmp then renamed)
 <data>/lock                    held while a bridge runs

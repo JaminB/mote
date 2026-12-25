@@ -85,7 +85,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    opened from another bridge's list is added to the library and fetched from the swarm; every device keeps
    its own cache. Never add a fourth route to the share listener or another UDP message. Never add another tokenless route. The bridge caches torrent data in directories it
    chooses itself (flags or per-OS defaults, never the page): it writes only its own lock and `bridge.pid`, librqbit-verified torrent
-   content, the torrent's info dict (through `<hash>.info.tmp`), its own index (with `parts`, the part files below), the library mirror, plugin packages,
+   content, the torrent's info dict (through `<hash>.info.tmp`), its own index (with `parts`, the part files below, `line` and each torrent's `seen`: numbers the bridge measured), the library mirror, plugin packages,
    `settings.json`, `pairing.json`, `share.json`,
    `remotes.json`, `nearby.json`, `trackers.json` (the maintained tracker list, below), librqbit's DHT table (`dht.json`, never librqbit's own OS default place),
    its own copy of a torrent's piece bitfield in librqbit's session directory (`<cache>/.session/<hash>.bitv`, through
@@ -153,6 +153,20 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    20 hours on the list, is checked like any tracker before librqbit gets it, fills at most 8 of a torrent's 12 public
    places, is never given to a private torrent, never replaces a torrent's own trackers, and is never stored with a
    torrent or shared. The page and the setting name nothing: no URL, host or path.
+   **Stream health** (`health.rs` decides, `healthnet.rs` sends; setting `health`, on by default, applied at once): for
+   `POST /health` (info-hashes and a flag only: `parse_request` refuses any other key, so the page and plugins never name
+   a tracker) the bridge sends BEP 15 connect and scrape packets over one IPv4 UDP socket on a port the OS picks, which
+   tell each tracker asked this machine's address and the info-hashes asked about, also of torrents the user only looked
+   at, and nothing else. It asks only UDP trackers this run found usable, from its own lists (`targets`: the 4
+   best-answering of the public list, 1 more, and up to 2 of an indexed torrent's own), never one from a request, never
+   http(s), never about a private torrent (`private=1` in its info dict; a hash it does not hold cannot be known private
+   and is asked at public trackers), each name resolved by the bridge within 1 s, every address checked like any
+   tracker's and the packet sent only to that checked IPv4 address (pinned 10 minutes). An answer counts only from that
+   address, with the 32-bit OS-RNG transaction id asked and exactly the length its action has; an error's text is never
+   read; counts are held to 10,000,000. One round at a time (1.5 s), 74 hashes a packet, 1 packet a second to a tracker
+   (burst 4), 3 misses leave it out 10 minutes, 600 new hashes per 10 minutes, 30 requests a minute (429). Answers live
+   in memory only (5000, a day). `deep` also asks the DHT for peers (`get_peers` with no port: librqbit-dht 9.1 then
+   never announces) for 2 s, 200 addresses, only a count kept, at most 6 a minute. A temporary run may ask.
    A start with `--autostart` or `--background` never prints a pairing link. Every function that changes the system (copy, swap, autostart, hand-off, uninstall) starts
    with `if cfg!(debug_assertions)` returning without doing anything, so tests and `cargo run` never
    install, write the registry or replace a program. Never sign in CI outside the `release` environment. In both the page still cannot name a path, and
@@ -210,7 +224,8 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `start_on` / `knock_request_ok` / `pair_request_ok` in `share.rs`, `home_nets` / `on_link` / `tailscale_ip` / `parse_query` / `accept_reply` /
    `parse_knock` / `Nearby::knock` / `check_pair` / `parse_change` in `nearby.rs`, `parse_remote` / `addresses_ok` / `remote_dest_ok` / `dest_allowed` / `check_list` in
    `remotes.rs`, and `parse_list` / `entry_ok` / `etag_ok` / `File::parse_file` in `tracklist.rs` with the tracker list's
-   fetch, its one host checked on every hop (`HOSTS`, `fetch::get_capped_if`)) needs a test for the accepting case and the rejecting case.**
+   fetch, its one host checked on every hop (`HOSTS`, `fetch::get_capped_if`), and `parse_request` / `parse_connect` /
+   `parse_scrape` / `reply_from_ok` / `targets` / `Budget::take` in `health.rs` with the settings patch for `health`) needs a test for the accepting case and the rejecting case.**
 10. **Plugins are untrusted code, and the page is the boundary** (PLUGINS.md). Plugin code runs only in
    a Worker inside an `allow-scripts`-only sandboxed iframe under the CSP in `plugin-sandbox.js`
    (`connect-src 'none'`, no eval, workers from blob: only), after `lockdown()`; it is never evaluated
@@ -426,6 +441,11 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 log.rs <data>/bridge.log: logln!/elogln! (console as before, plus the file), redact, the repeat
                 limiter, rotation, the panic hook, a minimal tracing subscriber for librqbit's warnings (tested)
                 peers.rs the `Peers:` log line: when (`peers_line`, tested) and the counters it reads (`sample`)
+                health.rs stream health's decisions: the request, BEP 15 packets and answers, which trackers
+                (`targets`, `Rank`), `Budget`, the answer cache, `Observed::fold` (the tick's own measurements,
+                `TorrentEntry.seen`, `Index.line`), the reply (`facts_json`) (tested)
+                healthnet.rs its thin UDP side: the socket, the receive task, names with a deadline, the round, the
+                DHT sample (tested in process against a fake tracker on 127.0.0.1 through a cfg(test)-only scope)
 test/           vitest unit tests, one file per module; test/docs-content.test.js keeps docs/ current (rule 11)
 scripts/build.mjs   copies the site into dist/ (never plugins/ or test/)
 scripts/plugin.mjs  validate / pack / dry-run / live: plugins with the page's own checks and every source
@@ -466,7 +486,8 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
   `redact` / `Limiter` / `panic_text` / `Tap` in `log.rs`, `take` / `Guarded` in `streams.rs`, `session_options` / `set_aside_plan` /
   `start_with` / `peer_limit` / `peer_opts` / `files_line` / `listen_opts` / `port_free` / `listener_files` / `incoming_warn` / `is_listen_error` in `main.rs`, `count_incoming` / `scan` in `peers.rs`, `port_clash` / `save_clash` in `settings.rs`, `incoming_json` in `api.rs`, `peers_line` / `tally` in `peers.rs`, `decide` / `step` / `hole_at` / `first_queued` / `spans` / `file_order` / `oldest` / `watched` / `kickable` / `selected` / `reselect` / `line` in `stuck.rs`, `Run` in `store/session.rs`,
   `view` / `Held::need` / `action` / `batches` / `with_fallback` / `Seen::ask_first` / `public_in_use` / `Public::with_fetched` in `trackers.rs`,
-  `parse_list` / `entry_ok` / `etag_ok` / `File` (`parse_file`, `after`, `active`, `public`) / `next_fetch` / `info` in `tracklist.rs`) and unit-test those. Take a torrent out of the session with its data
+  `parse_list` / `entry_ok` / `etag_ok` / `File` (`parse_file`, `after`, `active`, `public`) / `next_fetch` / `info` in `tracklist.rs`,
+  `parse_request` / `parse_connect` / `parse_scrape` / `reply_from_ok` / `targets` / `Rank` / `Budget` / `Cache` / `merge` / `Observed` / `facts_json` in `health.rs`) and unit-test those. Take a torrent out of the session with its data
   kept only through `take_out` (never `session.delete(_, false)`). Print with `logln!` / `elogln!`, never
   `println!` / `eprintln!`, so a bridge started at login (no console) still leaves its lines in `bridge.log`.
   Signature tests use keys made in the test or the openssl fixture in `bridge/testdata/`; never a real key. Build zip fixtures in the test
@@ -1192,6 +1213,19 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   until a load asks it in the background. A check that finds a refused name only silent keeps the refusal (0.8.0).
   A public-list name whose DNS answer flaps between public and private addresses can reload a handle that ran and was
   paused about once per two `RETRY` windows while it flaps (a sample check, no re-hash).
+* Stream health, the bridge side (`health.rs`, `healthnet.rs`, `POST /health`, setting `health`, on by default): the
+  decisions are unit-tested; the scrape client in process against a fake UDP tracker on 127.0.0.1 (an answer, the
+  cache, a connection id used again, a name resolved once and pinned, a name pointing elsewhere refused, an answer from
+  another address, a wrong transaction id, a wrong length, an error, silence, 100 hashes in packets of 74 and 26, the
+  count clamp, the backoff after 3 misses, the packet budget, a private torrent never asked, one round at a time, the
+  setting off as `403`). A probe from Python on 2026-12-24 (Windows, the Sintel hash) found 11 of the 13 built-in public
+  trackers answering scrape (`open.stealth.si` and `tracker-udp.gbitt.info` silent). Never run: the bridge's own client
+  against a real tracker, the route in a running bridge, the DHT sample (read in librqbit-dht 9.1, never called), the
+  tick's measurements (`observe_health`, `keep_seen` at a pause; `Observed::fold` and the record are unit-tested), a
+  Windows firewall prompt for the UDP socket (none expected: it only sends, and the bridge's DHT socket already
+  receives; unverified). Known limits: a hash the bridge does not hold is asked at public trackers even if it is
+  private; trackers that agree on fake counts for a torrent never played still read high; the measured peak is a lower
+  bound of the connection; a 0.8.0 bridge drops `seen` and `line` on its next save.
 * The maintained tracker list (`tracklist.rs`, 0.8.0, setting `trackerList`, on by default, applied at once): once a day
   the bridge asks `raw.githubusercontent.com` for ngosang/trackerslist's `trackers_best.txt` (a conditional GET; never in a
   temporary run), which tells GitHub's raw host this machine's address (the VPN's, if one is up), the time and the bridge's

@@ -159,6 +159,9 @@ struct Runtime {
     ran: bool,
     /// When `recount` last loaded it again (ms on `app.clock`), for `cache::counter_reload_due`.
     recounted: Option<u64>,
+    /// Stream health: what the tick measured while it ran in this run (`observe`); kept in the
+    /// index as `seen` when it pauses (`keep_seen`).
+    obs: crate::health::Observed,
 }
 
 /// How much of a torrent is gone, for `Store::forget_runtime`.
@@ -703,6 +706,67 @@ impl Store {
         r.said_no_info = false;
     }
 
+    /// A torrent paused: what this run measured of it goes into the index as `seen` (when it
+    /// fetched at all; else the earlier one stays), saved by the next tick.
+    pub(super) fn keep_seen(&self, id: Id20) {
+        let Some(seen) = self
+            .runtime
+            .lock()
+            .unwrap()
+            .get(&id)
+            .and_then(|r| r.obs.seen())
+        else {
+            return;
+        };
+        if let Some(e) = self.index.lock().unwrap().torrents.get_mut(&hex(id)) {
+            if e.seen == Some(seen) {
+                return;
+            }
+            e.seen = Some(seen);
+        }
+        self.mark_dirty();
+    }
+
+    /// Stream health: whether a torrent the index holds is private (its info dict, as every
+    /// announce decides it: `private_of`), and its own trackers this run found usable. `None`:
+    /// not in the index.
+    pub fn health_ask(&self, session: &librqbit::Session, id: Id20) -> Option<(bool, Vec<String>)> {
+        let e = self.entry(&hex(id))?;
+        let private = self.private_of(session, id);
+        let own = if private {
+            Vec::new()
+        } else {
+            self.seen.lock().unwrap().usable(&e.trackers)
+        };
+        Some((private, own))
+    }
+
+    /// The public-list trackers usable in this run.
+    pub fn usable_public(&self) -> Vec<String> {
+        self.seen
+            .lock()
+            .unwrap()
+            .usable(&crate::trackers::public_list())
+    }
+
+    /// Stream health: what the bridge measured of a torrent, this run's (while it ran) else the
+    /// index's, with its age in seconds.
+    pub fn health_own(&self, id: Id20, unix: u64) -> Option<(crate::health::Seen, u64)> {
+        let live = self
+            .runtime
+            .lock()
+            .unwrap()
+            .get(&id)
+            .and_then(|r| r.obs.seen());
+        let s = live.or_else(|| self.entry(&hex(id)).and_then(|e| e.seen))?;
+        Some((s, unix.saturating_sub(s.at)))
+    }
+
+    /// The bridge's highest measured rate (`Index.line`).
+    pub fn line_peak(&self) -> Option<u64> {
+        self.index.lock().unwrap().line.map(|l| l.peak)
+    }
+
     /// The handle of `id` ran in this run and was paused (`pause`, after its own wake decision).
     fn note_ran(&self, id: Id20) {
         self.runtime.lock().unwrap().entry(id).or_default().ran = true;
@@ -858,6 +922,7 @@ async fn register(
                 last_used: t,
                 added: t,
                 cached: false,
+                seen: None,
             });
         e.trackers = crate::trackers::merge(&e.trackers, &trackers);
         e.magnet = e.public_magnet(&h);
@@ -1660,6 +1725,7 @@ pub async fn tick(app: &App) {
     app.store.sweep_prerolls(&app.session);
     unstick(app, &ids).await;
     recount(app, &ids).await;
+    observe_health(app, &ids);
     load_unloaded(app).await;
     if app.store.persistent {
         let alive = page_alive(app);
@@ -1703,6 +1769,35 @@ pub async fn tick(app: &App) {
     }
     app.store.save();
     refresh_downloads(app);
+}
+
+/// Stream health's own observations (`health::Observed::fold`), from the tick: each live
+/// torrent's bytes fetched and live peers, and the bridge's highest rate, the sum of theirs
+/// (`Index.line`, written with the next save that happens anyway). Numbers only.
+fn observe_health(app: &App, ids: &[Id20]) {
+    let t = u64::try_from(app.clock.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let unix = now();
+    let mut line: Option<u64> = None;
+    for &id in ids {
+        let Some(h) = app.session.get(TorrentIdOrHash::Hash(id)) else {
+            continue;
+        };
+        if run_of(&h) != Run::Live {
+            continue;
+        }
+        let bytes = app.store.fetched(&h);
+        let peers = h.live().map_or(0, |l| l.stats_snapshot().peer_stats.live);
+        let mut rt = app.store.runtime.lock().unwrap();
+        if let Some(r) = rt.entry(id).or_default().obs.fold(t, bytes, peers, unix) {
+            line = Some(line.unwrap_or(0) + r);
+        }
+    }
+    if let Some(r) = line {
+        let mut idx = app.store.index.lock().unwrap();
+        if idx.line.is_none_or(|l| r > l.peak) {
+            idx.line = Some(crate::health::Line { peak: r, at: unix });
+        }
+    }
 }
 
 /// A player's read held up by one piece a slow peer keeps (`stuck::decide`): that piece is asked
@@ -3020,6 +3115,59 @@ mod tests {
         assert!(!stream.contains("is_paused"));
     }
 
+    /// Stream health: what a run measured goes into the index at a pause (only once it fetched),
+    /// the live record wins over the stored one, and `pause` is where it is kept.
+    #[test]
+    fn a_pause_keeps_what_the_run_measured() {
+        let d = std::env::temp_dir().join(format!("mote-seen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let store = test_store(&d);
+        let id = Id20::from_str(H).unwrap();
+        store
+            .index
+            .lock()
+            .unwrap()
+            .torrents
+            .insert(H.into(), entry(vec![file(Mode::Stream, false, false)]));
+        store.keep_seen(id);
+        assert_eq!(store.entry(H).unwrap().seen, None, "nothing measured");
+        assert_eq!(store.health_own(id, 50), None);
+        {
+            let mut rt = store.runtime.lock().unwrap();
+            let r = rt.entry(id).or_default();
+            for k in 0..=5u64 {
+                r.obs.fold(k * 2000, k * 2_000_000, 9, 40);
+            }
+        }
+        let live = store.health_own(id, 50).unwrap();
+        assert_eq!(
+            live,
+            (
+                crate::health::Seen {
+                    at: 40,
+                    peak: 1_000_000,
+                    peers: 9,
+                    secs: 10
+                },
+                10
+            )
+        );
+        store.keep_seen(id);
+        assert_eq!(store.entry(H).unwrap().seen, Some(live.0));
+        store.forget_runtime(id, Gone::Torrent);
+        assert_eq!(
+            store.health_own(id, 100),
+            Some((live.0, 60)),
+            "then from the index"
+        );
+        let _ = std::fs::remove_dir_all(&d);
+        let code = store_code();
+        let pause = body_of(&code, "pub(super)asyncfnpause(");
+        assert!(pause.contains("app.store.keep_seen(h.info_hash());"));
+        let tick = body_of(&code, "pubasyncfntick(");
+        assert!(tick.contains("observe_health(app,&ids);"));
+    }
+
     /// Option B (3.5): a handle ran in this run once `pause` saw it stop; memory only, so no handle
     /// counts as having run at start-up. `pause` notes it after its own wake decision, which
     /// therefore never wakes upkeep for public trackers alone.
@@ -3146,6 +3294,7 @@ mod tests {
                 said_no_info: false,
                 ran: false,
                 recounted: Some(5),
+                obs: Default::default(),
             }),
             "the info dict and the entry stay: so does the record (not that its handle ran)"
         );
