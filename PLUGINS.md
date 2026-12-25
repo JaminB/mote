@@ -244,13 +244,17 @@ tell the plugin none of them. Never more than that.
   without a word; a list with nothing left fails with `limit`.
 * Never a torrent that kept some of the plugin's own trackers (the `trackers` permission), as a result row
   or in the magnet given: it may be a private torrent. A private torrent the bridge knows is never asked
-  about; it answers `score: null`.
+  about anywhere; with `library.read` it answers `score: null`, without it as below.
 * A library item is scored for its own largest file only with `library.read`; otherwise every torrent is
   scored for 1 MiB/s.
-* Without `library.read`, a torrent the plugin listed that is also in the library is never asked about: it
-  is answered as a torrent no tracker has answered for yet (`score`, `band`, `seeders` and `leechers`
-  `null`; `age` 0 on the first ask, `null` after), on the same 1.6 s, so the answer cannot tell that it is
-  in the library, held on disk or private.
+* Without `library.read`, a torrent the plugin listed that is also in the library is answered as any torrent
+  it listed: asked of the bridge as the page asks it, with the same score, counts and age rules. One that is
+  private (the bridge reads that from its info dict and scrapes nothing) is answered as a torrent nobody
+  shares: all `null` with `age` 0 on the first ask, then `score: 0`, `band: 'nobody'`, `seeders: 0`,
+  `leechers: 0` and an age that grows and starts again after 10 minutes, as a real answer's does; nothing is
+  sent anywhere for the plugin. What still differs: the counts of a library torrent may include its own
+  trackers' answers, so they can be a little higher than a stranger would see. That is a weak hint, not a
+  way to tell that it is in the library.
 * A library item is asked about whatever trackers it names: the bridge reads its info dict and never asks
   about a private one (nor one whose info dict it cannot read). A torrent the bridge does not hold cannot
   be known to be private, so it is asked about at public trackers.
@@ -269,7 +273,7 @@ screen and only with **stream health** on in the bridge's settings:
 * A row that is in the library is checked like any library tile.
 * Any other row is asked about at public trackers only when the plugin holds `health` (its consent names the
   trackers), or after the user presses **check health** on that results section. One press checks the rows
-  then on screen and those scrolled to later, for that search only; a new search needs a new press. So a
+  then on screen, those scrolled to later and those loaded with **more**, for that search only; a new search needs a new press. So a
   plugin with only `search` cannot choose hashes that this machine then sends to public trackers.
 * Never a row that kept the plugin's own trackers and is not in the library.
 

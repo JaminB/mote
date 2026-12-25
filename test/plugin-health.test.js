@@ -93,31 +93,71 @@ describe('mote.health.check: what a plugin is told', () => {
     expect(r.score).not.toBe(score({ ...facts, own: null }, null, K.NEED_DEFAULT).score)
   })
 
-  it('without library.read a library item it listed is never asked about: told what a torrent nobody answered for is', async () => {
-    // arm 1: A is in the library (private, say, or held); arm 2: A is not, and the trackers answer pending, then nothing
-    const arm = async inLib => {
-      let t = 0
-      const deps = fakeDeps({ now: () => t })
-      if (inLib) {
-        deps.lib.items.set(A, { h: A, n: 'Night Harbor', files: [{ p: 'Night Harbor.mkv', l: 30e9, m: { kind: 'video', dur: 7200 } }] })
-        deps.healthFacts = { [A]: { state: 'private', age: 0, dht: null, own: { peak: 2e6, secs: 400, age: 60 } } }
-      } else deps.healthFacts = { [A]: { state: 'pending', age: 0, dht: null, own: null } }
-      await started({}, deps)
-      const first = await run.call('check', [A])
-      if (!inLib) delete deps.healthFacts[A]
-      t += 30e3
-      const second = await run.call('check', [A])
-      run.close(); run = null
-      return { first, second, asked: deps.calls.filter(c => c[0] === 'health').flatMap(c => c[1]), sleeps: deps.calls.filter(c => c[0] === 'sleep') }
+  it('without library.read: a held private torrent reads as a dead stranger, a held public one as a live stranger', async () => {
+    // A held public, P held private, D a stranger nobody shares, C a stranger shared: listed together, asked again and
+    // again over a fake clock against a stand-in that answers as the bridge does (pending, then the counts, ageing,
+    // asked again after 10 minutes; private at once and never scraped)
+    const P = 'e'.repeat(40); const D = '9'.repeat(40); const C = '8'.repeat(40)
+    const main = `module.exports = {
+      search: () => ({ items: [${[A, P, D, C].map((h, i) => `{ title: 'Row ${i}', magnet: '${h}' }`).join(', ')}] }),
+      check: list => mote.health.check(list)
+    }`
+    let t = 1e6
+    const deps = fakeDeps({ now: () => t })
+    deps.healthFacts = {}
+    const film = n => ({ h: n, n: 'Night Harbor', files: [{ p: 'Night Harbor.mkv', l: 30e9, m: { kind: 'video', dur: 7200 } }] })
+    deps.lib.items.set(A, film(A)); deps.lib.items.set(P, film(P))
+    const priv = new Set([P]); const alive = new Map([[A, { s: 40, l: 5, n: 3 }], [C, { s: 40, l: 5, n: 3 }]])
+    const at = new Map()
+    deps.health.check = async list => {
+      deps.calls.push(['health', [...list]])
+      const entries = {}
+      for (const h of list) {
+        const e = f => ({ facts: { dht: null, own: null, ...f }, fresh: true, age: 0 })
+        if (priv.has(h)) { entries[h] = e({ state: 'private', age: 0, own: { peak: 2e6, secs: 400, age: 60 } }); continue }
+        if (!at.has(h)) { at.set(h, t); entries[h] = e({ state: 'pending', age: 0 }); continue }
+        const age = Math.floor((t - at.get(h)) / 1000)
+        if (age >= 600) at.set(h, t)
+        const c = alive.get(h) || { s: 0, l: 0, n: 0 }
+        entries[h] = e({ state: age >= 600 ? 'stale' : 'fresh', s: c.s, l: c.l, c: 0, n: c.n, a: 5, age })
+      }
+      return { entries }
     }
-    const held = await arm(true); const stranger = await arm(false)
-    expect(held.first).toEqual(stranger.first)
-    expect(held.second).toEqual(stranger.second)
-    expect(held.sleeps).toEqual(stranger.sleeps) // the same timing floor
-    expect(held.first).toEqual([{ h: A, score: null, band: null, seeders: null, leechers: null, age: 0 }])
-    expect(held.second).toEqual([{ h: A, score: null, band: null, seeders: null, leechers: null, age: null }])
-    expect(held.asked).toEqual([]) // the bridge was never asked about it
-    expect(stranger.asked).toEqual([A, A])
+    run = await runPlugin({ 'plugin.json': manifest(), 'main.js': main }, { deps })
+    await run.search()
+    const strip = x => ({ ...x, h: '' })
+    for (const step of [0, 2e3, 30e3, 60e3, 400e3, 200e3, 30e3, 5e3, 3600e3, 1e3]) {
+      t += step
+      const before = deps.calls.filter(c => c[0] === 'sleep').length
+      const [a, p, d, c] = await run.call('check', [A, P, D, C])
+      expect(strip(p)).toEqual(strip(d)) // private and held: indistinguishable from a stranger nobody shares
+      expect(strip(a)).toEqual(strip(c)) // public and held: shaped like a live stranger
+      expect(deps.calls.filter(c => c[0] === 'sleep').length).toBe(before + 1) // one floor for the whole call
+    }
+    const sent = deps.calls.filter(c => c[0] === 'health').flatMap(c => c[1])
+    expect(sent.filter(h => h === A).length).toBe(sent.filter(h => h === C).length) // the held public one asked as a stranger is
+  })
+
+  it('a held private torrent: pending first, then nobody, with an age that grows and starts again after 10 minutes', async () => {
+    const P = 'e'.repeat(40)
+    const main = `module.exports = { search: () => ({ items: [{ title: 'Row', magnet: '${P}' }] }), check: list => mote.health.check(list) }`
+    let t = 5e6
+    const deps = fakeDeps({ now: () => t })
+    deps.lib.items.set(P, { h: P, n: 'Night Harbor' })
+    deps.healthFacts = { [P]: { state: 'private', age: 0, dht: null, own: null } }
+    run = await runPlugin({ 'plugin.json': manifest(), 'main.js': main }, { deps })
+    await run.search()
+    const ages = []
+    const nobody = { h: P, score: 0, band: 'nobody', seeders: 0, leechers: 0 }
+    expect(await run.call('check', [P])).toEqual([{ h: P, score: null, band: null, seeders: null, leechers: null, age: 0 }])
+    for (const step of [3e3, 60e3, 540e3, 2e3, 1e3]) { t += step; const [r] = await run.call('check', [P]); expect(r).toMatchObject(nobody); ages.push(r.age) }
+    expect(ages).toEqual([3, 63, 603, 2, 3])
+    // with library.read it may know the item is there: a private torrent has no score, as before
+    run.close()
+    const deps2 = fakeDeps({ now: () => t }); deps2.lib.items.set(P, { h: P, n: 'Night Harbor' }); deps2.healthFacts = deps.healthFacts
+    run = await runPlugin({ 'plugin.json': manifest({ permissions: ['search', 'health', 'library.read'] }), 'main.js': main }, { deps: deps2 })
+    await run.search()
+    expect((await run.call('check', [P]))[0]).toMatchObject({ score: null, band: null })
   })
 
   it('with library.read a library item scores at its own need', async () => {

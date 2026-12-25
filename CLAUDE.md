@@ -280,8 +280,9 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    counts alone (`score({ ...f, own: null, dht: null }, {}, need)`), so it never moves with this connection's
    peak, limit or incoming, with the bridge's own measurements (a watch-history probe otherwise) or with the DHT count of
    the user's deep check; `me` is never in the plugin path. Without `library.read` a listed hash the library holds is
-   never asked of the bridge and answers as an unanswered stranger (`PENDING` on the first ask, all null after, same
-   floor), so held, private and unknown cannot be told apart; `age` counts at most
+   asked and answered as any listed hash; one the bridge says is `private` (nothing scraped) is told as a torrent
+   nobody shares (`PENDING` on the first ask, then `nobodyEntry` ageing by `answeredAgo`, same floor), so a private
+   one cannot be told from a dead stranger; residual: a held public torrent's counts may include its own trackers; `age` counts at most
    from the plugin's own first ask (`firstAsked`) and every answer takes at least `API_LIMITS.healthFloor` (1.6 s), so an
    answer the page already held does not say the user looked at it; a private torrent has no score there. A library item
    is asked about whatever trackers it names (also for tiles and item lines): the bridge is the privacy gate (its info
