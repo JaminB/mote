@@ -1848,8 +1848,11 @@ reserved Windows names, trailing dots/spaces, length). An existing file is never
 
 - The index: every torrent's magnet, name, file list, modes, last use, kept paths.
 - Cached data, with librqbit's per-torrent piece bitfield, so nothing is re-hashed in full
-  (a sample of pieces is re-checked). After a hard kill up to 16 MiB of recent pieces per
-  torrent may be forgotten and fetched again.
+  (a sample of pieces is re-checked). librqbit writes that bitfield only every 16 MiB of
+  pieces and when a torrent's selection finishes; from 0.8.1 the bridge also writes it when it
+  pauses a torrent and at exit (a quit, a restart, an update, Ctrl+C), so those lose nothing.
+  After a hard kill or a crash of a running torrent up to 16 MiB of recent pieces per torrent
+  may be forgotten and fetched again (never claimed without being verified).
 - Torrents with cached data are loaded paused; unfinished `warm`/`keep` files resume at once.
 - A kept file deleted or moved by the user is no longer listed as kept (its mode becomes
   `stream`); the bridge does not fetch it again on its own.
