@@ -407,6 +407,10 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 log.rs <data>/bridge.log: logln!/elogln! (console as before, plus the file), redact, the repeat
                 limiter, rotation, the panic hook, a minimal tracing subscriber for librqbit's warnings (tested)
                 peers.rs the `Peers:` log line: when (`peers_line`, tested) and the counters it reads (`sample`)
+                relay.rs, relay_shim.rs Mote-to-Mote streaming, not wired in yet (nothing starts or calls them
+                outside tests): the pure decisions and wire (`piece_ok`, `have_ok`, `Window64`, `wanted`, the request
+                MAC) and the loopback seeder over a `PieceSource` (`handshake_ok`, `parse_message`, `announce`), tested
+                with a raw client and, on Linux in CI, against real librqbit sessions (`relay_proof_*`)
 test/           vitest unit tests, one file per module
 scripts/build.mjs   copies the site into dist/ (never plugins/ or test/)
 scripts/plugin.mjs  validate / pack / dry-run / live: plugins with the page's own checks and every source

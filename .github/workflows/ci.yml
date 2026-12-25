@@ -56,7 +56,10 @@ jobs:
           workspaces: bridge
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
-      - run: cargo test --locked
+      # The relay proofs (real librqbit sessions, Linux only) run on their own with their output
+      # shown: what they measured is the point of them.
+      - run: cargo test --locked -- --skip relay_proof_
+      - run: cargo test --locked relay_proof_ -- --nocapture
 
   # Publishes the static page to GitHub Pages once every check has passed, on main only.
   deploy:

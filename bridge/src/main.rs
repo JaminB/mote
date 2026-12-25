@@ -17,6 +17,11 @@ mod pairing;
 mod paths;
 mod peers;
 mod plugins;
+// Mote-to-Mote streaming: compiled in, exercised only by its tests until the later changes wire it.
+#[cfg_attr(not(test), allow(dead_code))]
+mod relay;
+#[cfg_attr(not(test), allow(dead_code))]
+mod relay_shim;
 mod remotes;
 mod settings;
 mod share;
