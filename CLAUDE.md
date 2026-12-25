@@ -69,7 +69,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    most 16. The one other exception is the **share listener** (`share.rs`, `share_router` in `api.rs`), for
    other Mote bridges: off until the user turns it on (`--share` at start-up, or `PUT /share` from the page;
    it then starts again at start-up while `<data>/share.json` says on), a separate listener on its own port
-   with exactly three routes. The first is `GET`/`HEAD /guest/{key}/list`: metadata only, from the bridge's own index
+   with exactly five routes. The first is `GET`/`HEAD /guest/{key}/list`: metadata only, from the bridge's own index
    (info-hashes, names, magnets, file paths and lengths; never the library mirror, local paths, modes,
    progress or plugin data), and this machine's own addresses. It needs an IPv4-literal `Host` with the share port, a private (RFC 1918),
    CGNAT/Tailscale (`100.64.0.0/10`) or loopback peer, no `Origin`, no CORS, and a live link key: 128 bits
@@ -77,13 +77,25 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    The other two are for bridges on the same home network (`nearby.rs`): `POST /knock` asks for access (IPv4-literal
    `Host`, an on-link RFC 1918 peer only, no `Origin`, `application/json`, 512 bytes, strict fields, rate limits; it
    changes nothing until the owner allows it in the page), and `GET`/`HEAD /pair/{pid}/list` is the same metadata for a
-   bridge the owner allowed (peer as for a guest, a MAC under the pair's secret, the answer sealed). Beside them the
+   bridge the owner allowed (peer as for a guest, a MAC under the pair's secret, the answer sealed). The last two are for a
+   bridge the owner allowed and let stream (`stream` on that pair, off until the owner turns it on):
+   `GET /pair/{pid}/have/{tid}` and `GET /pair/{pid}/piece/{tid}/{n}` (`relay_host.rs`): peer, `Host` and no `Origin` as
+   for a pair's list, the torrent named by the pair's own id for it (`tid`, never the info-hash: the traffic is plain
+   HTTP), a MAC under the pair's secret over the whole request as sent (the `tid` included), checked before any
+   lookup, with a counter that is never accepted twice, the answer sealed to its request and status. They give only whole pieces (at most 16 MiB) of a torrent in this bridge's own index that is not
+   private and that this bridge already holds, verified in its bitfield or in a kept file, read only from the cache or
+   keep file the index names (`join_inside`); at most 4 answers in flight, 2 per pair. Every connection of the share
+   listener is closed 90 s after it was accepted, and one address holds at most 8 (`share::Conns`). Lending never loads, starts,
+   selects, touches or pins a torrent, announces nothing and fetches nothing. Beside them the
    **UDP responder** on 6683, open only while sharing is on: it answers a well-formed 300-byte question from an on-link
    address, only on subnets the owner made this bridge visible on, with name, install id, port and public key, never
    more bytes than it was asked with; nothing is announced unasked. Asking never works over Tailscale or carrier NAT.
-   **No torrent data is ever served to another bridge, and none is ever fetched from one**: a torrent
-   opened from another bridge's list is added to the library and fetched from the swarm; every device keeps
-   its own cache. Never add a fourth route to the share listener or another UDP message. Never add another tokenless route. The bridge caches torrent data in directories it
+   **Torrent data leaves this bridge for another only so, and none is fetched from one yet**: the loopback peer that
+   will take it (`relay_shim.rs`) is not wired in, and must hand librqbit only a piece whose SHA-1 matched the torrent's
+   own info dict. A link's guest gets the list and never data. A torrent opened from another bridge's list is added to
+   the library and fetched from the swarm; every device keeps its own cache. Never add a sixth route to the share
+   listener or another UDP message. Never add another tokenless route. Never lend to a link, lend a private torrent,
+   lend a byte range that is not a whole piece, or fetch for another bridge. The bridge caches torrent data in directories it
    chooses itself (flags or per-OS defaults, never the page): it writes only its own lock and `bridge.pid`, librqbit-verified torrent
    content, the torrent's info dict (through `<hash>.info.tmp`), its own index (with `parts`, the part files below, `line` and each torrent's `seen`: numbers the bridge measured), the library mirror, plugin packages,
    `settings.json`, `pairing.json`, `share.json`,
@@ -211,7 +223,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    torrent when it may pre-roll it (as above: nothing being streamed, not stopped, the disk not full, the file incomplete,
    the torrent loaded in this run, its window fitting under the cache limit, at most 2 torrents): the bridge then announces to
    its trackers and the DHT at the page view, not first at play. Everything else is paused, so the bridge never seeds a finished
-   file or a torrent nobody watches. Stream first (`downloads.rs`): while a watched file is incomplete the
+   file or a torrent nobody watches (lending is not a torrent running: no stranger is served). Stream first (`downloads.rs`): while a watched file is incomplete the
    bridge resolves no background magnet (`POST /t?bg=1`) and serves no peek of missing data; warm/keep
    yield while a stream waits on peers; a user hold stops a file until it is resumed or played. The
    "fetching now" routes (`/t/{hash}[/{idx}]/pause|resume`, `/downloads[/stop|/resume]`) take only a hash
@@ -226,7 +238,11 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `background_blocked` / `preroll_allowed`, `viewers::pick_prerolls`, the share listener's
    `guest_request_ok` / `guest_host_ok` / `guest_peer_ok` / `v4_cgnat` / `Shares::check` / `listing` /
    `start_on` / `knock_request_ok` / `pair_request_ok` in `share.rs`, `home_nets` / `on_link` / `tailscale_ip` / `parse_query` / `accept_reply` /
-   `parse_knock` / `Nearby::knock` / `check_pair` / `parse_change` in `nearby.rs`, `parse_remote` / `addresses_ok` / `remote_dest_ok` / `dest_allowed` / `check_list` in
+   `parse_knock` / `Nearby::knock` / `check_pair` / `parse_change` / `parse_answer` / `parse_pair_change` / `check_relay` in `nearby.rs`,
+   the lending routes' `pair_path_ok` / `relay_request_ok` / `is_relay_path` / `query` / `layout` / `spans` / `servable` /
+   `have_bits` / `read_have` / `read_piece` / `Lender::admit` / `Lender::resolve` / `Lender::forget` / `answer` (the MAC before any lookup) / `send_bound` / `timed_body` in
+   `relay_host.rs`, `tid` / `Window64` / `Request::parse` in `relay.rs`, `held_in` / `session_bits` (`Lending::held`) in
+   `store/mod.rs`, `put_pair` / `streaming` in `nearby.rs`, the share listener's `conn_admit` / `Conns` / `Conn` / `accept_again_at_once` in `share.rs`, `parse_remote` / `addresses_ok` / `remote_dest_ok` / `dest_allowed` / `check_list` in
    `remotes.rs`, and `parse_list` / `entry_ok` / `etag_ok` / `File::parse_file` in `tracklist.rs` with the tracker list's
    fetch, its one host checked on every hop (`HOSTS`, `fetch::get_capped_if`), and `parse_request` / `parse_connect` /
    `parse_scrape` / `reply_from_ok` / `targets` / `tracker_key` / `plan` / `Budget::take` in `health.rs` with the settings patch for `health`) needs a test for the accepting case and the rejecting case.**
@@ -465,7 +481,11 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 `TorrentEntry.seen`, `Index.line`), the reply (`facts_json`) (tested)
                 healthnet.rs its thin UDP side: the socket, the receive task, names with a deadline, the round, the
                 DHT sample (tested in process against a fake tracker on 127.0.0.1 through a cfg(test)-only scope)
-                relay.rs, relay_shim.rs Mote-to-Mote streaming, not wired in yet (nothing starts or calls them
+                relay_host.rs lending pieces to a pair that may stream (the two share-listener routes, wired in):
+                the request's checks, the torrent's layout from its info dict, which pieces may be lent (`servable`,
+                `have_bits`), the reads (verified with `piece_ok` before sending), the places and the replay window
+                (`Lender`), the bounded send (`timed_body`) (tested, and over HTTP on 127.0.0.1)
+                relay.rs, relay_shim.rs Mote-to-Mote streaming, the shim not wired in yet (nothing starts or calls it
                 outside tests): the pure decisions and wire (`piece_ok`, `have_ok`, `Window64`, `wanted`, `Request::parse` and
                 its MAC) and the loopback seeder over a `PieceSource` (`handshake_ok`, `claim`, `parse_message`,
                 `announce`, `piece_timeout`; 16 served, 32 handshaking, 4 fetches at once), tested
@@ -504,7 +524,7 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
   `component_ok` in `cache.rs` / `paths.rs`, the library's `merge`, `parse_item`, `parse_file` in `library.rs`, `check_url`, `v4_public`, `v6_public`,
   `filter_headers`, `redirect` in `netguard.rs`, `accept` in `ssdp.rs`, `Tickets`, `stream_host_ok`, `peer_ok` in
   `tickets.rs`, `validate` in `plugins.rs`, `tracker_target` / `decide_trackers` in `netguard.rs`,
-  `Shares`, `pick_port`, `start_on`, `guest_request_ok`, `listing` in `share.rs`, `parse_remote`, `remote_dest_ok`, `check_list`, `attempts` in `remotes.rs`, everything but the loops in `nearby.rs` (time, addresses and networks are passed in),
+  `Shares`, `pick_port`, `start_on`, `guest_request_ok`, `listing` in `share.rs`, `servable` / `spans` / `have_bits` / `layout` / `query` / `relay_request_ok` / `Lender::admit` in `relay_host.rs`, `parse_remote`, `remote_dest_ok`, `check_list`, `attempts` in `remotes.rs`, everything but the loops in `nearby.rs` (time, addresses and networks are passed in),
   `Viewers` / `parse` / `file_active` / `pick_prerolls` in `viewers.rs`, `may_preroll` / `preroll_at` / `preroll_window` / `preroll_fits` / `evict_pinned` in `cache.rs`, `Gate::check` in `api.rs`, `wanted` / `next_hold` / `Pressure` / `row` / `snapshot` / `preroll_allowed` in `downloads.rs`, `decide` / `target` / `run_value` / `plist` /
   `desktop_entry` / `swap_with` in `install.rs`, `verify` / `parse_manifest` / `unpack` in `update.rs`, `parse` in `pairing.rs`, `format_line` / `rotate_needed` /
   `redact` / `Limiter` / `panic_text` / `Tap` in `log.rs`, `take` / `Guarded` in `streams.rs`, `session_options` / `set_aside_plan` /
@@ -905,25 +925,80 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   left alone and the move waits), then hard-linked into place when whole (`put_without_replacing`, `final_step`,
   `place_part`). Without hard links (FAT, exFAT, some shares) it is renamed only into a place found free; a file made in
   that instant is replaced (not caught: no portable no-replace rename). A copy back into the cache goes straight to its
-  place. A part (made only by a copy across volumes) is recorded once in the index (`Index::parts`) before its copy starts,
+  place. From 0.8.1 a copy across volumes runs outside `ops`: the batch's take-out finds it (`keep_first` answers
+  another volume; `keep_batch`; the info dict's piece hashes are read only then), the torrent is loaded again and the
+  batch's copies start (`start_copies_by`: each prepared, `prepare_copy`: refused while another copy, running or of this
+  batch, writes to that place or part, any case, so a part another copy owns is never taken for a leftover; its part
+  recorded; then the index saved once for the batch, and only once that returned Ok each copy started, `spawn_copy`; a
+  save that fails starts none and takes their records out again). Each waits in a task for one of 2 copy slots
+  (`COPIES_AT_ONCE`; stopped meanwhile it ends at once, within 100 ms, and makes nothing), then runs `copy_part` in a
+  blocking task nothing waits for: the part is made (`create_new`) before the source is opened, so a failure removes only
+  a part this copy made (`Copied::created`); `copy_checked` looks at a stop flag between 1 MiB blocks, hashes every whole
+  piece inside the file as it reads and compares it with the info dict's (`PieceCheck`; a piece shared with a neighbour
+  is left to the bitfield), and syncs the part once whole (`sync_part`). So plays, pauses, the tick and the exit flush no longer wait behind it, and
+  a play of the file reads the cache copy, which stays whole and verified until the commit. Any other batch counts a
+  place a copy writes to as taken (`copy_places`, case folded), and no batch of a torrent runs while one of its copies
+  runs or waits. Each tick (`settle_copies`, under `ops`, after `load_unloaded`) settles only the torrents whose copies
+  have all ended (`due`, `take_ended`: nothing waits on a running copy, and a running one holds its torrent's others),
+  each decided again (`decide`, its stat calls in a blocking task, then `commit_ready`, a table): stopped or the file no
+  longer `keep` and unkept: the part goes; the copy failed (a piece that did not match included), a piece of the file not
+  in the bitfield, the cache file's length or change time not as at the start (or not the file's length,
+  `source_matches`), the part not recorded, not a regular file of that length or not as the copy left it
+  (`part_matches`: its length and change time at the end), or its place taken: the part goes (only a part this copy made; a
+  record it added for a part it never made goes too) and the file waits for its backoff; the torrent not loaded (checking
+  included, `now_of`) or read: it waits. A Place needs the torrent loaded and unread, as every other copy of it does, so a
+  torrent's copies are placed together or wait together: `place_copies` takes the torrent out once, compares each part's
+  bytes outside its whole pieces (each end under one piece, the whole file when it holds none) with the cache file, now
+  verified by the bitfield (`ends_match`; a difference drops that part, tried again), links each part into place, makes it durable (`sync_placed`; on Unix the directory too) and only then removes the cache
+  copy (`finish_copy_by`), keeps each (`land`, as a move on one volume), and loads it again: a piece a file shares with
+  its neighbour is cleared once, after both. A file being copied is not moved again (`Store::copying`), its torrent is
+  not evicted (`evict_pinned`), a drop of its data (forget, drop, eviction) and a mode change away from keep only tell
+  its copies to stop (`cancel_copies`, no wait: the drop goes ahead), and the exit stops every copy before it pauses
+  (`stop_copies`; the runtime's shutdown waits up to 10 s for their blocking tasks). A stopped copy's commit never
+  passes; one still waiting for a slot ends at once and makes nothing, one copying ends at its next block, removing the
+  part it made, and the tick then drops it; until its task ends it stays,
+  pinning its torrent, recording its part and keeping a re-added torrent's files from a new batch, and it reads only
+  its cache file and writes only its part. A copy task that never ended (a hung disk) keeps all three for the run; a
+  part left so, already whole, or cut off by a hard kill stays recorded for the start sweep. Pinned by a source scan
+  (`a_keep_copy_runs_outside_ops_and_is_settled_under_it`). Costs: a batch whose files all cross volumes takes the
+  torrent out and loads it once only to learn that, and the commit takes it out once more (two sample checks); a copy
+  waiting for its commit while the torrent is read keeps its part until nobody reads it, and holds its torrent's other
+  copies too; a batch that moved one file on the same volume and copies another (a hard link failing for that one file)
+  clears their shared piece at the move, so the copy's commit then finds a piece missing and drops it: the whole file is
+  copied again after its backoff, once that piece was fetched again. A copy that copied nothing for 5 minutes
+  (`COPY_STALL`, a hung disk or share) is said once in the log (`stalled_copies`, hash, index and byte counts only); `/t`
+  and `/state` say `copying` per file while one is under way or waits for its commit (the page does not show it yet). On a
+  network share (SMB) a file's change time may be set when it is closed rather than when written: a part's change time
+  read at the end of its copy could then differ at the commit (`part_matches`) and drop every copy to that share, each
+  tried again; never tried.
+  Unit-tested on every system with real copies held part way by a seam (`between`) in a test-sized block (4 KiB): two
+  copies to one place, a running copy holding its torrent's others and the settle of another torrent waiting on none, a
+  stop and a forget mid-copy, a dropped and a refused part, both of a torrent's copies placed in one take-out with their
+  shared piece cleared once, the order link, sync, remove, the piece check, and the 2 copy slots. Against a real librqbit
+  session (Linux in CI only, never run on Windows): both files of a torrent sharing a piece, copied beside a read
+  through librqbit, a second batch moving nothing meanwhile, a read and an unloaded torrent delaying the commit, and both
+  landing in one take-out, neither dropped. A part (made only by a copy across volumes) is recorded once in the index (`Index::parts`) before its copy starts,
   and leaves the record only once it is known gone, or when the copy step itself found a file of that name it did not
   make (`Copied::refused`, saved at once; a place taken meanwhile is no such refusal: that part is the bridge's own); a recorded part
-  still there is the bridge's own leftover and is removed before the next copy to it (`keep_copy_over`). Once the
+  still there that no copy owns is the bridge's own leftover and is removed before the next copy to it (`copy_part`). Once the
   bridge listens and before the first tick, the start removes the recorded ones a quit or crash left (`sweep_record`:
   inside the keep directory, named as the bridge names them, never a kept file's place; a failed removal stays recorded,
   and a recorded part outside the current keep directory stays recorded and untouched). No folder is listed, and a file
   the bridge did not record is never touched. A crash between the hard link and removing the cache copy of a move on one
   volume leaves a second name for the same data in the cache; the next move uses `name (1)`. A 0.7.5 bridge reading this
   index drops `parts` on its next save. Two bridges sharing one keep directory are not supported. A move task that died counts by
-  which side is on disk (`moved_file`). A file that could not be moved is tried again after
-  a backoff (`ErrorRetry`, keyed `<hash>/<file>`). A play that waited for `ops` while a move ran reads the index again and
-  serves the keep copy. Moving a kept file back (`move_from_keep`) still checks the torrent in full (the keep directory is
+  which side is on disk (`moved_file`). A move or a commit whose cache copy could not be removed takes the placed
+  copy away again; when that removal fails too, the placed copy stays in the keep directory, not kept, beside the cache
+  copy, and the next try uses `name (1)` (not cleaned up). A file that could not be moved is tried again after
+  a backoff (`ErrorRetry`, keyed `<hash>/<file>`). A play that waited for `ops` while a move or a commit ran reads the
+  index again and serves the keep copy. Moving a kept file back (`move_from_keep`) still checks the torrent in full (the keep directory is
   the user's), its kept pieces dropped first (`forget_pieces`). Against a real librqbit session (Linux in CI only): a file
   moved away with its pieces cleared resumes from them, with them left set is checked in full, and moved back after
   `forget_pieces` is found by that full check. The use sites of the fixed decisions (`info_usable`, `reload_when`,
   `start_after_reload`) and the one `unpause` are pinned by source scans (`the_fixed_decisions_are_the_ones_used`,
   `only_a_paused_handle_is_unpaused`), the decisions themselves by behaviour. Never run: a real keep of a finished file in
-  a running bridge, a season pack, a quit part way through a batch, a keep folder on FAT/exFAT or a network share.
+  a running bridge, a season pack, a quit part way through a batch or a copy, a keep folder on FAT/exFAT or a network
+  share, a copy across real volumes (0.8.1's included), a full keep disk.
 * Start-up safety (0.8.0): librqbit gets 64 blocking permits (`runtime_worker_threads`, default 8) and checks 2 torrents
   at once (`concurrent_init_limit`, default 3); the bridge opens at most 24 reads through librqbit (players, renderers)
   plus 8 peeks, the next answered `503` `x-mote-status: busy` (the page says so for a player, and reads a peek later);
@@ -988,8 +1063,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   waiting read is not polled again and could not mark its place again after another read's bytes. Never a peek, a kept
   file or a pre-roll, whose streams are never read; of the files, the lowest whose hole may be kicked, handed out first
   included, is watched, `watched` / `kickable`; from 0.8.1 a hole stays, with its age, for up to 8 s since a read
-  last waited on it (`ABSENT_MS`: a player between two requests; a time, since a tick waits for `ops`, which a keep copy
-  can hold a minute), while a held file or a paused torrent drops it
+  last waited on it (`ABSENT_MS`: a player between two requests; a time, since a tick waits for `ops`, which a tracker
+  upkeep pass can hold), while a held file or a paused torrent drops it
   at once, so `stuck_reading` reports a held file's hole too) and, when the same missing piece has been the hole
   for 12 s with 4 other pieces done meanwhile, three times their mean piece time, 2 live peers or more, the torrent live and the file
   selected and not held, deselects and at once reselects the file (`requeue`). What that does in librqbit
@@ -1203,6 +1278,24 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   presses hide. Whoever is on a chosen network can read the computer's name. The four digits help only an owner who
   compares them; a wrong guess has 1 chance in 10,000 per rate-limited attempt. Blocking is by install id, which
   a hostile device can change; the rate limits are the bound. While the video element itself is fullscreen a request cannot be drawn and waits.
+  **Lending to a pair** (0.9, `relay_host.rs`, `stream` per pair in `nearby.json`, off by default; the allow prompt's
+  box and the pair row's **can play from here**): unit-tested, and over HTTP in process on 127.0.0.1 (ask, allow with
+  stream on, the epoch learnt from a sealed 409, `have` and every held piece opened and hash-checked, and the refusals:
+  a piece not held, past the end, private, over 16 MiB, unknown, replayed, another epoch, a bad MAC, a pair that may
+  not stream, an unknown pair, wrong `Host`, an `Origin`, `HEAD`/`POST`, a link's key, another field, over the places,
+  streaming turned off, the info-hash or another pair's id in the path, the last counter, a refusal not opening as an
+  answer, a replay not counted as a use); the guard's dispatch (`pair_path_ok`) and the router's wiring by a table and
+  source scans only, since the whole `App` is not built in a test. The share listener's deadline and per-address cap
+  were run in process on 127.0.0.1 (a reader that stopped reading, an idle connection, the ninth connection). Against a
+  real librqbit session (Linux in CI only) every piece librqbit wrote read back equal, and a loaded torrent is lent by
+  librqbit's bitfield over a stale `.bitv`. Over plain HTTP an observer on the network sees the pair's id, piece numbers,
+  sizes and timing, not which torrent (`tid`). A pair that keeps connections open for the whole 90 s holds at most 8.
+  Nothing asks these routes yet (the asking side is a later version), so **never run between two real bridges**, on a
+  real network or over Tailscale. A torrent not loaded in this run is lent from its stored `.bitv` and info dict; the
+  `.bitv` may be up to 16 MiB of pieces behind librqbit's memory (fewer lent, never a wrong one: every piece is
+  hash-checked before it is sent). A paired bridge with the switch on learns which torrents of the list this one has
+  downloaded and how much of each. A stolen `nearby.json` with the switch on yields data. Reads of up to 16 MiB a
+  piece, 4 at once: up to about 64 MiB in memory while lending. `upload` and `upLimit` do not apply to lending.
 * Trackers (`trackers.rs`, decisions in `netguard.rs`): only trackers whose addresses are all public are handed
   to librqbit, checked at add, at a load and at each start-up. The check decides only what librqbit gets in this run
   (`TrackerDecision`, `Seen`): every tracker as given is stored (32 at most, 512 bytes each), whether refused or silent,
@@ -1575,5 +1668,5 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   over `<hash>.bitv`) worked on NTFS in a hand run before 0.8.1, which tries it again after 50, 100, 200 and 400 ms
   (`RESUME_RETRY_MS`; 0.8.0 waited 50 ms twice). On a volume without POSIX rename semantics (exFAT, some shares) it may
   leave a torrent out of the session for 30 s. A page reload during a stuck-piece wait starts the 12 s hold again only
-  when no read waits for more than 8 s (`ABSENT_MS`, 0.8.1). A keep move across volumes and a tracker
-  upkeep pass hold `ops` for their whole length.
+  when no read waits for more than 8 s (`ABSENT_MS`, 0.8.1). A tracker upkeep pass holds `ops` for its
+  whole length (a keep copy across volumes no longer does from 0.8.1, "Keep moves" above).

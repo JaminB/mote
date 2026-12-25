@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   checkNearby, checkFound, checkOut, nearbyLine, nearbyRows, outWords, emptyLine, pairLine, blockedLine, promptOf,
-  pressOk, PRESS_AFTER, answerError, askError, searchDue, newest, SEARCH, TEXT
+  pressOk, PRESS_AFTER, answerError, askError, searchDue, newest, SEARCH, TEXT, answerBody
 } from '../js/nearby.js'
 
 const A = 'aaaaaaaaaaaaaaaa'; const B = 'bbbbbbbbbbbbbbbb'
@@ -33,17 +33,25 @@ describe('checkNearby', () => {
       allowed: true,
       port: true,
       held: 0,
-      pairs: [{ pid: 'p3f9c0a6', name: 'anna-laptop', ip: '192.168.1.33', made: 5, used: 9, from: '100.101.102.103' }],
+      lends: false,
+      pairs: [{ pid: 'p3f9c0a6', name: 'anna-laptop', ip: '192.168.1.33', made: 5, used: 9, from: '100.101.102.103', stream: false }],
       blocked: [{ bid: B, name: 'x', at: 7 }],
       asking: [{ rid: 'a1b2c3d4', name: 'anna-laptop', ip: '192.168.1.33', code: '4827', clash: false }],
       out: [{ id: '00000001', bid: A, name: 'DESK-PC', addr: '192.168.1.20:6683', code: '4827', state: 'wait', remote: null }]
     })
   })
+  it('reads whether a pair may stream, and whether this bridge lends at all (0.9)', () => {
+    const p = { pid: 'p3f9c0a6', name: 'anna-laptop', ip: '192.168.1.33', made: 5 }
+    expect(model({ lends: true, pairs: [{ ...p, stream: true }] })).toMatchObject({ lends: true, pairs: [{ stream: true }] })
+    for (const v of [1, 'true', null, undefined]) {
+      expect(model({ lends: v, pairs: [{ ...p, stream: v }] })).toMatchObject({ lends: false, pairs: [{ stream: false }] })
+    }
+  })
   it('is null for a bridge that does not do this', () => {
     for (const v of [null, 7, [], {}, { available: false }, JSON.parse('{"__proto__":{"available":true}}')]) expect(checkNearby(v)).toBe(null)
   })
   it('stands anything missing or odd', () => {
-    expect(checkNearby({ available: true })).toEqual({ name: '', visible: false, asks: false, here: false, allowed: false, port: false, held: 0, pairs: [], blocked: [], asking: [], out: [] })
+    expect(checkNearby({ available: true })).toEqual({ name: '', visible: false, asks: false, here: false, allowed: false, port: false, held: 0, lends: false, pairs: [], blocked: [], asking: [], out: [] })
     expect(model({ name: 7, net: [], held: -1, visible: 1, pairs: {}, blocked: 'x' })).toMatchObject({ name: '', here: false, held: 0, visible: false, pairs: [], blocked: [] })
   })
   it('leaves out requests it could not show honestly', () => {
@@ -236,7 +244,7 @@ describe('the owner’s side', () => {
 describe('promptOf', () => {
   it('asks about one request, with its address and code', () => {
     expect(promptOf(model())).toEqual({
-      rid: 'a1b2c3d4', name: 'anna-laptop', title: 'anna-laptop wants to see this bridge’s list', ip: '192.168.1.33', code: '4827', check: 'check that it shows the same code', clash: '', count: '', held: false
+      rid: 'a1b2c3d4', name: 'anna-laptop', title: 'anna-laptop wants to see this bridge’s list', ip: '192.168.1.33', code: '4827', check: 'check that it shows the same code', clash: '', count: '', held: false, stream: ''
     })
   })
   it('counts several, warns of a name used twice and of requests held back', () => {
@@ -257,5 +265,27 @@ describe('promptOf', () => {
     expect(answerError(409, 'at most 16 bridges can be allowed; remove one first')).toBe(TEXT.allowFull)
     expect(answerError(500, 'saving nearby.json: x')).toBe('saving nearby.json: x')
     expect(answerError(0)).toBe('The bridge did not answer.')
+  })
+})
+
+describe('answerBody', () => {
+  it('names stream only with an allow, ticked, to a bridge that lends', () => {
+    expect(answerBody('a1b2c3d4', true, false, true, true)).toEqual({ rid: 'a1b2c3d4', allow: true, block: false, stream: true })
+    expect(answerBody('a1b2c3d4', true, false, false, true)).toEqual({ rid: 'a1b2c3d4', allow: true, block: false })
+    expect(answerBody('a1b2c3d4', true, false, true, false)).toEqual({ rid: 'a1b2c3d4', allow: true, block: false })
+    expect(answerBody('a1b2c3d4', false, false, true, true)).toEqual({ rid: 'a1b2c3d4', allow: false, block: false })
+    expect(answerBody('a1b2c3d4', false, true, true, true)).toEqual({ rid: 'a1b2c3d4', allow: false, block: true })
+  })
+  it('offers the box in the prompt only where the bridge lends, unticked, in plain words', () => {
+    const on = promptOf(checkNearby(answer({ lends: true })))
+    expect(on.stream).toBe(TEXT.streamAsk('anna-laptop'))
+    expect(on.stream).toBe('also let anna-laptop play what this computer has downloaded')
+    expect(promptOf(checkNearby(answer())).stream).toBe('')
+    // both facts: it fetches as well as from peers (not instead), and it learns what this computer has
+    expect(TEXT.streamNote).toContain('as well as from peers')
+    expect(TEXT.streamNote).toContain('learns which of your torrents you have downloaded')
+    expect(TEXT.streamNote).not.toMatch(/instead|Nothing else/)
+    expect(TEXT.streamOn('x')).toContain('x')
+    expect(TEXT.streamOff('x')).toContain('x')
   })
 })

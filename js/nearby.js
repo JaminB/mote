@@ -40,9 +40,11 @@ export function checkNearby (json) {
     allowed: own(net, 'allowed') === true,
     port: own(json, 'port') === true,
     held: num(own(json, 'held')),
+    // 0.9: an allowed bridge may stream from this one (`stream` per pair; off until the owner ticks it)
+    lends: own(json, 'lends') === true,
     pairs: each(json, 'pairs', 16, get => {
       const pid = PID(get('pid')); const at = ip(get('ip'))
-      return pid && at && { pid, name: named(get, at), ip: at, made: num(get('made')), used: num(get('used')), from: ip(get('from')) }
+      return pid && at && { pid, name: named(get, at), ip: at, made: num(get('made')), used: num(get('used')), from: ip(get('from')), stream: get('stream') === true }
     }),
     blocked: each(json, 'blocked', 32, get => {
       const bid = BID(get('bid'))
@@ -96,6 +98,11 @@ export const TEXT = {
   removeAsk: name => `remove ${name}?`,
   removeBody: 'It loses access at once. It can ask again.',
   allowedToast: name => `${name} can see this bridge’s list`,
+  streamAsk: name => `also let ${name} play what this computer has downloaded`,
+  streamNote: 'It can then fetch the parts this computer has, as well as from peers, and so learns which of your torrents you have downloaded.',
+  streamRow: 'can play from here',
+  streamOn: name => `${name} can play what this computer has downloaded`,
+  streamOff: name => `${name} no longer plays from here`,
   blockedToast: name => `${name} is blocked`,
   connected: name => `Connected to ${name}`,
   qr: 'Scan to open the link on another device. Connecting needs a bridge on that device: a computer, or Android with Termux. iPhone and iPad cannot run one.',
@@ -135,8 +142,15 @@ export function promptOf (n, { fullscreen = false } = {}) {
     check: 'check that it shows the same code',
     clash: a.clash ? TEXT.clash : '',
     count: n.asking.length > 1 ? `1 of ${n.asking.length}` : '',
-    held: n.held > 0
+    held: n.held > 0,
+    // the box starts unticked: streaming is the owner's own choice, never the default
+    stream: n.lends ? TEXT.streamAsk(a.name) : ''
   }
+}
+
+/** The POST /nearby/answer body. `stream` only with an allow, and only to a bridge that knows it (older ones refuse the key). */
+export function answerBody (rid, allow, block, stream, lends) {
+  return allow && stream && lends ? { rid, allow: true, block: false, stream: true } : { rid, allow: !!allow, block: !!block }
 }
 
 /** A request that has just taken another's place must not be answered by a press meant for that one. */

@@ -37,12 +37,14 @@
 //!   POST   /{token}/nearby/ask            ask one that was found; DELETE /nearby/ask/{id} stops asking
 //!   POST   /{token}/nearby/answer         allow or deny a request
 //!   DELETE /{token}/nearby/pairs/{pid}    take access away; /nearby/blocked/{bid}: unblock
+//!   PUT    /{token}/nearby/pairs/{pid}    let it stream from this one, or not: {"stream": bool}
 //!   GET|HEAD /s/{ticket}/{name}           the one route without the token: a ticket's file,
 //!                                         --lan only, IPv4-literal Host, private/loopback peer
 //!
-//! The share listener (only while sharing is on) is another router (`share_router`) with exactly three
-//! routes: GET|HEAD /guest/{key}/list, POST /knock and GET|HEAD /pair/{pid}/list. Metadata only: no
-//! torrent data is ever served to another bridge.
+//! The share listener (only while sharing is on) is another router (`share_router`) with exactly five
+//! routes: GET|HEAD /guest/{key}/list, POST /knock, GET|HEAD /pair/{pid}/list, and, for a pair the
+//! owner lets stream, GET /pair/{pid}/have/{tid} and GET /pair/{pid}/piece/{tid}/{index}
+//! (`relay_host.rs`: whole verified pieces, sealed). A link's guest gets the list, never data.
 
 use crate::{
     cache::Mode,
@@ -52,7 +54,7 @@ use crate::{
 use axum::{
     body::{Body, Bytes},
     extract::DefaultBodyLimit,
-    extract::{ConnectInfo, Path, Query, Request, State},
+    extract::{ConnectInfo, Path, Query, RawQuery, Request, State},
     http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode},
     middleware::{from_fn_with_state, Next},
     response::{
@@ -228,7 +230,10 @@ pub fn router(app: Arc<App>) -> Router {
             "/{token}/nearby/answer",
             post(nearby_answer).layer(DefaultBodyLimit::max(REMOTE_BODY_LIMIT)),
         )
-        .route("/{token}/nearby/pairs/{pid}", delete(nearby_unpair))
+        .route(
+            "/{token}/nearby/pairs/{pid}",
+            delete(nearby_unpair).put(nearby_pair_put),
+        )
         .route("/{token}/nearby/blocked/{bid}", delete(nearby_unblock))
         .route("/{token}/t/{hash}/{idx}", get(file))
         .layer(from_fn_with_state(app.clone(), guard))
@@ -2051,9 +2056,16 @@ pub async fn start_sharing(app: &Arc<App>) -> Result<u16, (StatusCode, String)> 
         )?;
     }
     let router = share_router(app.clone());
+    // every connection closed at its deadline, a few per peer (`share::Conns`)
+    let conns = crate::share::Conns::new(
+        listener,
+        crate::relay_host::CONN_DEADLINE,
+        crate::share::CONNS_PER_PEER,
+    );
     let task = tokio::spawn(async move {
+        use axum::serve::ListenerExt;
         let _ = axum::serve(
-            listener,
+            conns.tap_io(|_| {}),
             router.into_make_service_with_connect_info::<SocketAddr>(),
         )
         .await;
@@ -2158,13 +2170,15 @@ async fn share_link_revoke(State(app): S, Path((_t, id)): Path<(String, String)>
     StatusCode::NO_CONTENT.into_response()
 }
 
-/// The share listener's router: a link's list, a knock, a pair's list, and nothing else, ever.
-/// Metadata only: no torrent data is ever served to another bridge.
+/// The share listener's router: a link's list, a knock, a pair's list, and for a pair the owner lets
+/// stream what this bridge holds of a torrent and its whole pieces; nothing else, ever.
 pub fn share_router(app: Arc<App>) -> Router {
     Router::new()
         .route(crate::share::GUEST_LIST, get(guest_list))
         .route(crate::share::KNOCK, post(knock))
         .route(crate::share::PAIR_LIST, get(pair_list))
+        .route(crate::relay_host::HAVE, get(relay_have))
+        .route(crate::relay_host::PIECE, get(relay_piece))
         .layer(from_fn_with_state(app.clone(), share_guard))
         .with_state(app)
 }
@@ -2197,9 +2211,8 @@ async fn share_guard(
             return code.into_response();
         }
         req.extensions_mut().insert(HomeNets(nets));
-    } else if let Some(rest) = path.strip_prefix("/pair/") {
-        let pid = rest.split('/').next().unwrap_or("");
-        let ok = crate::share::pair_request_ok(req.method(), (host, port), peer, origin, pid);
+    } else if path.starts_with("/pair/") {
+        let ok = crate::relay_host::pair_path_ok(req.method(), path, (host, port), peer, origin);
         if let Err(code) = ok {
             return code.into_response();
         }
@@ -2346,6 +2359,7 @@ async fn pair_list(
     );
     let mut v = crate::share::list_answer(full, Some(etag));
     v["addrs"] = own_addrs();
+    crate::relay_host::mark_list(&mut v, cell.lock().unwrap().streams(&pid));
     match crate::nearby::seal(&secret, &pid, n, v.to_string().into_bytes()) {
         Some(b) => (
             [(
@@ -2357,6 +2371,46 @@ async fn pair_list(
             .into_response(),
         None => empty(500),
     }
+}
+
+async fn relay_have(
+    State(app): S,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path((pid, hash)): Path<(String, String)>,
+    RawQuery(q): RawQuery,
+) -> Response {
+    lend(app, peer, ("have", &pid, &hash, None), q).await
+}
+
+async fn relay_piece(
+    State(app): S,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path((pid, hash, index)): Path<(String, String, String)>,
+    RawQuery(q): RawQuery,
+) -> Response {
+    lend(app, peer, ("piece", &pid, &hash, Some(&index)), q).await
+}
+
+/// A piece or `have` for a pair (`relay_host::answer`); `share_guard` checked the request.
+async fn lend(
+    app: Arc<App>,
+    peer: SocketAddr,
+    (kind, pid, tid, index): (&str, &str, &str, Option<&str>),
+    q: Option<String>,
+) -> Response {
+    let Some(cell) = &app.nearby else {
+        return empty(404);
+    };
+    let asked = crate::relay_host::Asked {
+        kind,
+        pid,
+        tid,
+        index,
+        query: q.as_deref(),
+    };
+    let holder = Arc::new(store::Lending(app.clone()));
+    let at = (mono(&app), now(), peer.ip());
+    crate::relay_host::answer(app.lender.clone(), cell, holder, at, asked).await
 }
 
 /// Requests waiting for the owner; `None` without a data directory.
@@ -2668,7 +2722,7 @@ async fn nearby_answer(State(app): S, body: Bytes) -> Response {
     let Some(v) = crate::nearby::parse_answer(&body) else {
         return jerr(
             StatusCode::BAD_REQUEST,
-            r#"body must be {"rid": "<8 hex>", "allow": bool, "block": bool}"#,
+            r#"body must be {"rid": "<8 hex>", "allow": bool, "block": bool}, with an allow optionally "stream": bool"#,
         );
     };
     let done = cell
@@ -2692,7 +2746,31 @@ async fn nearby_unpair(State(app): S, Path((_t, pid)): Path<(String, String)>) -
         Err(r) => return r,
     };
     let done = cell.lock().unwrap().unpair(&pid, |d| save_nearby(&app, d));
+    app.lender.forget(&pid);
     done.map_or_else(|r| r, |()| StatusCode::NO_CONTENT.into_response())
+}
+
+/// The owner lets an allowed bridge stream from this one, or stops it.
+async fn nearby_pair_put(
+    State(app): S,
+    Path((_t, pid)): Path<(String, String)>,
+    body: Bytes,
+) -> Response {
+    let cell = match nearby(&app) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    let done = cell
+        .lock()
+        .unwrap()
+        .put_pair(&pid, &body, |d| save_nearby(&app, d));
+    app.lender.forget(&pid); // its ids are worked out again when it next asks
+    match done {
+        None => jerr(StatusCode::BAD_REQUEST, r#"body must be {"stream": bool}"#),
+        Some(Ok(true)) => nearby_json(&app),
+        Some(Ok(false)) => jerr(StatusCode::NOT_FOUND, "that bridge is not allowed"),
+        Some(Err(r)) => r,
+    }
 }
 
 async fn nearby_unblock(State(app): S, Path((_t, bid)): Path<(String, String)>) -> Response {
@@ -3182,15 +3260,48 @@ mod tests {
     }
 
     /// The share listener's router shape: built from the same paths `share_router` uses, it
-    /// answers those three and nothing else; the owner's paths are not on it, and its paths do not open
+    /// answers those five and nothing else; the owner's paths are not on it, and its paths do not open
     /// the owner's routes (a share key is not a token).
     #[tokio::test]
-    async fn the_share_router_holds_its_three_routes_only() {
+    async fn the_share_router_holds_its_five_routes_only() {
         use tower::ServiceExt;
         let share = Router::new()
             .route(crate::share::GUEST_LIST, get(|| async { "list" }))
             .route(crate::share::KNOCK, post(|| async { "knock" }))
-            .route(crate::share::PAIR_LIST, get(|| async { "sealed" }));
+            .route(crate::share::PAIR_LIST, get(|| async { "sealed" }))
+            .route(crate::relay_host::HAVE, get(|| async { "have" }))
+            .route(crate::relay_host::PIECE, get(|| async { "piece" }));
+        // the real one has exactly these routes and no other
+        let code = include_str!("api.rs");
+        let real = &code[code.find("pub fn share_router").unwrap()..];
+        let real = &real[..real.find("\n}\n").unwrap()];
+        assert_eq!(real.matches(".route(").count(), 5, "{real}");
+        for r in [
+            "GUEST_LIST",
+            "KNOCK",
+            "PAIR_LIST",
+            "relay_host::HAVE",
+            "relay_host::PIECE",
+        ] {
+            assert!(real.contains(r), "{r}");
+        }
+        // the guard checks every pair path through `pair_path_ok` (lending: GET only), the list
+        // says `relay` only as the pair's own switch says, the PUT goes through `put_pair`, and
+        // the listener is served through `share::Conns`; a pair taken away or switched drops its
+        // torrent ids at once
+        let body = &code[..code.find("#[cfg(test)]").unwrap()];
+        let squeezed: String = body.chars().filter(|c| !c.is_whitespace()).collect();
+        for want in [
+            "elseifpath.starts_with(\"/pair/\"){letok=crate::relay_host::pair_path_ok(req.method(),path,(host,port),peer,origin);",
+            "crate::relay_host::mark_list(&mutv,cell.lock().unwrap().streams(&pid));",
+            ".put_pair(&pid,&body,|d|save_nearby(&app,d));",
+            "letconns=crate::share::Conns::new(listener,crate::relay_host::CONN_DEADLINE,crate::share::CONNS_PER_PEER,);",
+            "axum::serve(conns.tap_io(|_|{}),",
+            "unpair(&pid,|d|save_nearby(&app,d));app.lender.forget(&pid);",
+            ".put_pair(&pid,&body,|d|save_nearby(&app,d));app.lender.forget(&pid);",
+        ] {
+            assert_eq!(squeezed.matches(want).count(), 1, "{want}");
+        }
         let status = |app: Router, uri: &'static str, m: Method| async move {
             let req = Request::builder()
                 .method(m)
@@ -3224,6 +3335,31 @@ mod tests {
                 StatusCode::METHOD_NOT_ALLOWED,
             ),
             ("/pair/p3f9c0a6", Method::GET, StatusCode::NOT_FOUND),
+            (
+                "/pair/p3f9c0a6/have/08ada5a7a6183aae1e09d831df6748d566095a10",
+                Method::GET,
+                StatusCode::OK,
+            ),
+            (
+                "/pair/p3f9c0a6/piece/08ada5a7a6183aae1e09d831df6748d566095a10/0",
+                Method::GET,
+                StatusCode::OK,
+            ),
+            (
+                "/pair/p3f9c0a6/piece/08ada5a7a6183aae1e09d831df6748d566095a10/0",
+                Method::POST,
+                StatusCode::METHOD_NOT_ALLOWED,
+            ),
+            (
+                "/pair/p3f9c0a6/piece/08ada5a7a6183aae1e09d831df6748d566095a10",
+                Method::GET,
+                StatusCode::NOT_FOUND,
+            ),
+            (
+                "/pair/p3f9c0a6/piece/08ada5a7a6183aae1e09d831df6748d566095a10/0/1",
+                Method::GET,
+                StatusCode::NOT_FOUND,
+            ),
             (
                 "/pair/p3f9c0a6/t/08ada5a7a6183aae1e09d831df6748d566095a10/0",
                 Method::GET,
@@ -3313,7 +3449,10 @@ mod tests {
             .route("/{token}/nearby/ask", post(|| async { "{}" }))
             .route("/{token}/nearby/ask/{id}", delete(|| async { "" }))
             .route("/{token}/nearby/answer", post(|| async { "{}" }))
-            .route("/{token}/nearby/pairs/{pid}", delete(|| async { "" }))
+            .route(
+                "/{token}/nearby/pairs/{pid}",
+                delete(|| async { "" }).put(|| async { "{}" }),
+            )
             .route("/{token}/nearby/blocked/{bid}", delete(|| async { "" }))
             .layer(axum::middleware::from_fn(gate));
         let send = |m: Method, path: String, host: &'static str, origin: Option<&'static str>| {
@@ -3361,6 +3500,7 @@ mod tests {
             (Method::DELETE, "nearby/ask/a1b2c3d4"),
             (Method::POST, "nearby/answer"),
             (Method::DELETE, "nearby/pairs/p3f9c0a6"),
+            (Method::PUT, "nearby/pairs/p3f9c0a6"),
             (Method::DELETE, "nearby/blocked/0123456789abcdef"),
         ] {
             let good = format!("/{TOKEN}/{route}");

@@ -59,7 +59,7 @@ const POLL_MIN_MS: u64 = 1000;
 const COOL_MS: u64 = 600_000;
 const HELD_MS: u64 = 120_000;
 const MAX_PENDING: usize = 4;
-const MAX_PAIRS: usize = 16;
+pub const MAX_PAIRS: usize = 16;
 const MAX_BLOCKED: usize = 32;
 const MAX_NETS: usize = 4;
 pub const MAX_OUT: usize = 2;
@@ -674,27 +674,37 @@ fn list_key(secret: &[u8; 32]) -> Option<aead::LessSafeKey> {
 pub const SEAL_EXTRA: usize = 28;
 
 /// The list for one request (`n`) of one pair.
-pub fn seal(secret: &[u8; 32], pid: &str, n: &str, mut plain: Vec<u8>) -> Option<Vec<u8>> {
+pub fn seal(secret: &[u8; 32], pid: &str, n: &str, plain: Vec<u8>) -> Option<Vec<u8>> {
+    seal_for(secret, &list_aad(pid, n), plain)
+}
+
+pub fn open(secret: &[u8; 32], pid: &str, n: &str, sealed: &[u8]) -> Option<Vec<u8>> {
+    open_for(secret, &list_aad(pid, n), sealed)
+}
+
+/// An answer sealed to the request it answers (`aad`: that request's own message, which no other
+/// request shares: `list_aad`, `relay::Request::msg`). The nonce goes in front; `plain` is sealed
+/// in place, so a caller that reserved `SEAL_EXTRA` more bytes has it never copied.
+pub fn seal_for(secret: &[u8; 32], aad: &[u8], mut plain: Vec<u8>) -> Option<Vec<u8>> {
     let nonce: [u8; 12] = random().ok()?;
     list_key(secret)?
         .seal_in_place_append_tag(
             aead::Nonce::assume_unique_for_key(nonce),
-            aead::Aad::from(list_aad(pid, n)),
+            aead::Aad::from(aad),
             &mut plain,
         )
         .ok()?;
-    let mut out = nonce.to_vec();
-    out.append(&mut plain);
-    Some(out)
+    plain.splice(0..0, nonce);
+    Some(plain)
 }
 
-pub fn open(secret: &[u8; 32], pid: &str, n: &str, sealed: &[u8]) -> Option<Vec<u8>> {
+pub fn open_for(secret: &[u8; 32], aad: &[u8], sealed: &[u8]) -> Option<Vec<u8>> {
     let (nonce, body) = sealed.split_first_chunk::<12>()?;
     let mut body = body.to_vec();
     let len = list_key(secret)?
         .open_in_place(
             aead::Nonce::assume_unique_for_key(*nonce),
-            aead::Aad::from(list_aad(pid, n)),
+            aead::Aad::from(aad),
             &mut body,
         )
         .ok()?
@@ -726,6 +736,10 @@ pub struct Pair {
     pub bid: String,
     pub ip: Ipv4Addr,
     pub made: u64,
+    /// The owner lets it stream from this bridge too (`relay_host.rs`): off until turned on. A
+    /// file without the key (before 0.9) reads as off; a 0.8 bridge ignores it and drops it on its
+    /// next save, which turns streaming off, never on.
+    pub stream: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -816,7 +830,7 @@ impl Data {
             .iter()
             .map(|p| {
                 json!({ "pid": p.pid, "secret": hex(&p.secret), "name": p.name, "bid": p.bid,
-                        "ip": p.ip.to_string(), "made": p.made })
+                        "ip": p.ip.to_string(), "made": p.made, "stream": p.stream })
             })
             .collect();
         let blocked: Vec<Value> = self
@@ -939,6 +953,10 @@ fn parse_pair(e: &Value) -> Option<Pair> {
         bid: stored_bid(e)?,
         ip: ipv4_strict(e.get("ip")?.as_str()?)?,
         made: e.get("made")?.as_u64()?,
+        stream: match e.get("stream") {
+            None => false,
+            Some(v) => v.as_bool()?,
+        },
     })
 }
 
@@ -1014,18 +1032,30 @@ pub struct Verdict {
     pub rid: String,
     pub allow: bool,
     pub block: bool,
+    /// Allowed to stream from this bridge as well (`Pair::stream`).
+    pub stream: bool,
 }
 
-/// `{"rid", "allow", "block"}`, and never allow and block at once.
+/// `{"rid", "allow", "block"}` and, with an allow only, `"stream"`; never allow and block at once.
 pub fn parse_answer(b: &[u8]) -> Option<Verdict> {
-    let m = object(b).filter(|m| m.len() == 3)?;
+    let m = object(b).filter(|m| m.len() == 3 || (m.len() == 4 && m.contains_key("stream")))?;
     let rid = text(&m, "rid").filter(|r| crate::remotes::id_ok(r))?;
     let v = Verdict {
         rid: rid.to_string(),
         allow: m.get("allow")?.as_bool()?,
         block: m.get("block")?.as_bool()?,
+        stream: match m.get("stream") {
+            None => false,
+            Some(s) => s.as_bool()?,
+        },
     };
-    (!(v.allow && v.block)).then_some(v)
+    (!(v.allow && v.block) && (v.allow || !v.stream)).then_some(v)
+}
+
+/// `PUT /nearby/pairs/{pid}`: exactly `{"stream": bool}`.
+pub fn parse_pair_change(b: &[u8]) -> Option<bool> {
+    let m = object(b).filter(|m| m.len() == 1)?;
+    m.get("stream")?.as_bool()
 }
 
 /// `{"bid"}` of a bridge a search found.
@@ -1669,6 +1699,7 @@ impl Nearby {
                 bid: a.bid.clone(),
                 ip: a.ip,
                 made: secs,
+                stream: v.stream,
             };
             crate::share::commit(
                 &mut self.data,
@@ -1774,6 +1805,69 @@ impl Nearby {
         }
         self.listed.insert(pid.to_string(), now);
         Ok(p.secret)
+    }
+
+    /// A request for pieces (`relay_host.rs`): a live pair the owner lets stream, and a MAC under
+    /// its relay key over the whole request. No rate here: the lender counts its own.
+    /// -> the pair's secret, or 404 for every refusal (nothing tells which)
+    pub fn check_relay(&self, r: &crate::relay::Request, m: &str) -> Result<[u8; 32], u16> {
+        let p = self
+            .data
+            .pairs
+            .iter()
+            .find(|p| p.pid == r.pid.as_str() && p.stream)
+            .ok_or(404u16)?;
+        let tag = unhex::<32>(m).ok_or(404u16)?;
+        r.tag_ok(&p.secret, &tag).then_some(p.secret).ok_or(404)
+    }
+
+    /// The pairs the owner lets stream now.
+    pub fn streaming(&self) -> Vec<String> {
+        let on = self.data.pairs.iter().filter(|p| p.stream);
+        on.map(|p| p.pid.clone()).collect()
+    }
+
+    /// This run's public key, as a search answer carries it (for tests elsewhere that ask in process).
+    #[cfg(test)]
+    pub fn public_key(&self) -> [u8; 32] {
+        self.key.pk
+    }
+
+    /// Whether the pair `pid` may stream from this bridge (its list then says `"relay": 1`).
+    pub fn streams(&self, pid: &str) -> bool {
+        self.data.pairs.iter().any(|p| p.pid == pid && p.stream)
+    }
+
+    /// `PUT /nearby/pairs/{pid}`: exactly `{"stream": bool}`, then the switch. -> `None`: a bad
+    /// body (nothing changed, nothing saved); `Some(Ok(false))`: no such pair.
+    pub fn put_pair<E>(
+        &mut self,
+        pid: &str,
+        body: &[u8],
+        save: impl FnOnce(&Data) -> Result<(), E>,
+    ) -> Option<Result<bool, E>> {
+        let on = parse_pair_change(body)?;
+        Some(self.set_stream(pid, on, save))
+    }
+
+    /// The owner's switch for one pair. Saved first. -> false: no such pair
+    pub fn set_stream<E>(
+        &mut self,
+        pid: &str,
+        on: bool,
+        save: impl FnOnce(&Data) -> Result<(), E>,
+    ) -> Result<bool, E> {
+        if !self.data.pairs.iter().any(|p| p.pid == pid) {
+            return Ok(false);
+        }
+        let set = |d: &mut Data| {
+            for p in d.pairs.iter_mut().filter(|p| p.pid == pid) {
+                p.stream = on;
+            }
+            Ok(())
+        };
+        crate::share::commit(&mut self.data, set, save)?;
+        Ok(true)
     }
 
     pub fn note_use(&mut self, pid: &str, secs: u64, from: IpAddr) {
@@ -1882,7 +1976,8 @@ impl Nearby {
             .map(|p| {
                 let u = self.used.get(&p.pid);
                 json!({ "pid": p.pid, "name": p.name, "ip": p.ip.to_string(), "made": p.made,
-                        "used": u.map(|x| x.0), "from": u.map(|x| x.1.to_string()) })
+                        "used": u.map(|x| x.0), "from": u.map(|x| x.1.to_string()),
+                        "stream": p.stream })
             })
             .collect();
         let blocked: Vec<Value> = d
@@ -1894,7 +1989,8 @@ impl Nearby {
         let allowed = f.here.as_ref().is_some_and(|h| d.nets.contains(h));
         json!({ "available": true, "name": f.name, "visible": d.visible, "asks": d.asks,
                 "net": { "here": f.here, "allowed": allowed }, "port": f.port, "pairs": pairs,
-                "blocked": blocked, "asking": asking, "out": out, "held": self.held.len() })
+                "blocked": blocked, "asking": asking, "out": out, "held": self.held.len(),
+                "lends": true })
     }
 }
 
@@ -1993,6 +2089,7 @@ mod tests {
             rid: rid.into(),
             allow,
             block,
+            stream: false,
         }
     }
 
@@ -2570,6 +2667,7 @@ mod tests {
             bid: GUEST.into(),
             ip: ip("192.168.1.33"),
             made: 7,
+            stream: true,
         });
         d.blocked.push(Blocked {
             bid: "cccccccccccccccc".into(),
@@ -2618,6 +2716,8 @@ mod tests {
             ("anna-laptop", "anna\u{202e}laptop"),
             ("\"made\"", "\"maid\""),
             ("\"hosts\"", "\"guests\""),
+            ("\"stream\": true", "\"stream\": 1"),
+            ("\"stream\": true", "\"stream\": null"),
         ] {
             let bad = ok.replacen(what, with, 1);
             assert_ne!(bad, ok, "{what}");
@@ -2627,6 +2727,12 @@ mod tests {
             );
         }
         assert!(Data::parse_file(b"garbage").is_err());
+        // a file from before 0.9 has no `stream`: it loads, with streaming off
+        let old = ok.replacen(",\n      \"stream\": true", "", 1);
+        assert!(!old.contains("stream"), "{old}");
+        let read = Data::parse_file(old.as_bytes()).unwrap();
+        assert!(!read.pairs[0].stream);
+        assert!(read.pairs[0].pid == d.pairs[0].pid);
         let mut many = full_data();
         many.nets = (0..5).map(|i| format!("192.168.{i}.0/24")).collect();
         assert!(Data::parse_file(&many.file_bytes()).is_err());
@@ -2733,9 +2839,39 @@ mod tests {
             br#"{"rid":"a1b2c3d4","allow":1,"block":false}"#,
             br#"{"rid":"../","allow":true,"block":false}"#,
             br#"{"rid":"a1b2c3d4","allow":true,"block":false,"x":1}"#,
+            br#"{"rid":"a1b2c3d4","allow":false,"block":false,"stream":true}"#,
+            br#"{"rid":"a1b2c3d4","allow":false,"block":true,"stream":true}"#,
+            br#"{"rid":"a1b2c3d4","allow":true,"block":false,"stream":1}"#,
+            br#"{"rid":"a1b2c3d4","allow":true,"block":false,"stream":true,"x":1}"#,
+            br#"{"rid":"a1b2c3d4","allow":true,"stream":true,"x":1}"#,
             b"x",
         ] {
-            assert_eq!(parse_answer(bad), None);
+            assert_eq!(parse_answer(bad), None, "{}", String::from_utf8_lossy(bad));
+        }
+        let streams =
+            parse_answer(br#"{"rid":"a1b2c3d4","allow":true,"block":false,"stream":true}"#);
+        assert_eq!(
+            streams,
+            Some(Verdict {
+                stream: true,
+                ..verdict("a1b2c3d4", true, false)
+            })
+        );
+        assert_eq!(
+            parse_answer(br#"{"rid":"a1b2c3d4","allow":false,"block":false,"stream":false}"#),
+            Some(verdict("a1b2c3d4", false, false))
+        );
+        assert_eq!(parse_pair_change(br#"{"stream":true}"#), Some(true));
+        assert_eq!(parse_pair_change(br#"{"stream":false}"#), Some(false));
+        for bad in [
+            &br#"{"stream":1}"#[..],
+            br#"{"stream":"true"}"#,
+            br#"{"stream":true,"name":"x"}"#,
+            br#"{"visible":true}"#,
+            br#"{}"#,
+            b"true",
+        ] {
+            assert_eq!(parse_pair_change(bad), None);
         }
         assert_eq!(
             parse_ask(br#"{"bid":"aaaaaaaaaaaaaaaa"}"#),
@@ -3171,6 +3307,7 @@ mod tests {
                 bid: format!("{i:016x}"),
                 ip: ip("192.168.1.9"),
                 made: 1,
+                stream: false,
             });
         }
         assert_eq!(n.view(3, &facts())["asking"][0]["clash"], true);
@@ -3345,6 +3482,152 @@ mod tests {
             Err(404),
             "removed"
         );
+    }
+
+    /// A piece request: a live pair with `stream` on and a MAC under its relay key over this
+    /// request; every refusal is the same 404.
+    #[test]
+    fn the_owners_switch_changes_one_pair_and_only_for_a_good_body() {
+        let mut n = host();
+        n.data.pairs = full_data().pairs;
+        n.data.pairs[0].stream = false;
+        let pid = n.data.pairs[0].pid.clone();
+        assert!(!n.streams(&pid));
+        for bad in [
+            &br#"{"stream":1}"#[..],
+            br#"{"stream":true,"x":1}"#,
+            br#"{}"#,
+            b"stream",
+        ] {
+            let mut saved = false;
+            let r = n.put_pair(&pid, bad, |_| {
+                saved = true;
+                Ok::<(), ()>(())
+            });
+            assert!(r.is_none(), "{}", String::from_utf8_lossy(bad));
+            assert!(!saved && !n.streams(&pid), "nothing changed");
+        }
+        assert_eq!(
+            n.put_pair(&pid, br#"{"stream":true}"#, |_| Ok::<(), ()>(())),
+            Some(Ok(true))
+        );
+        assert!(n.streams(&pid) && n.streaming() == vec![pid.clone()]);
+        assert_eq!(
+            n.put_pair(&pid, br#"{"stream":false}"#, |_| Err::<(), u8>(7)),
+            Some(Err(7)),
+            "a failed save"
+        );
+        assert!(n.streams(&pid), "changes nothing");
+        assert_eq!(
+            n.put_pair("p0000000", br#"{"stream":true}"#, |_| Ok::<(), ()>(())),
+            Some(Ok(false))
+        );
+        assert_eq!(
+            n.put_pair(&pid, br#"{"stream":false}"#, |_| Ok::<(), ()>(())),
+            Some(Ok(true))
+        );
+        assert!(
+            !n.streams(&pid) && n.streaming().is_empty(),
+            "off: no secret for lending"
+        );
+        assert!(!n.streams("p0000000"));
+    }
+
+    #[test]
+    fn a_relay_request_needs_a_pair_that_streams_and_its_mac() {
+        use crate::relay::{Ask, Request};
+        let mut n = host();
+        n.data.pairs = full_data().pairs;
+        let s = [3u8; 32];
+        let r = Request::parse(
+            "piece",
+            "p3f9c0a6",
+            "0001020304050607",
+            "5",
+            "000102030405060708090a0b",
+            &"ab".repeat(20),
+            Some("2"),
+        )
+        .unwrap();
+        let m = hex(&r.tag(&s));
+        assert_eq!(n.check_relay(&r, &m), Ok(s));
+        assert!(n.streams("p3f9c0a6"));
+        let other = Request {
+            ask: Ask::Piece(3),
+            ..r
+        };
+        let list_mac = hex(&mac(&mac(&s, b"req"), &r.msg()));
+        let plain_mac = hex(&mac(&s, &r.msg()));
+        for (why, req, m) in [
+            ("another index", other, m.clone()),
+            ("another counter", Request { c: 6, ..r }, m.clone()),
+            (
+                "another hash",
+                Request {
+                    tid: [0xab; 20].map(|b| b ^ 1),
+                    ..r
+                },
+                m.clone(),
+            ),
+            (
+                "a have",
+                Request {
+                    ask: Ask::Have,
+                    ..r
+                },
+                m.clone(),
+            ),
+            ("the list route's key", r, list_mac),
+            ("the secret itself as key", r, plain_mac),
+            ("not hex", r, "zz".repeat(32)),
+            ("short", r, m[..62].to_string()),
+            ("empty", r, String::new()),
+        ] {
+            assert_eq!(n.check_relay(&req, &m), Err(404), "{why}");
+        }
+        let unknown = Request {
+            pid: crate::relay::Pid::parse("p0000000").unwrap(),
+            ..r
+        };
+        assert_eq!(
+            n.check_relay(&unknown, &hex(&unknown.tag(&s))),
+            Err(404),
+            "unknown pair"
+        );
+        // the owner's switch: off refuses, unknown pairs are said so, nothing else changes
+        assert_eq!(n.set_stream("p3f9c0a6", false, saved), Ok(true));
+        assert_eq!(n.check_relay(&r, &m), Err(404), "stream off");
+        assert!(!n.streams("p3f9c0a6"));
+        assert_eq!(n.view(0, &facts())["pairs"][0]["stream"], false);
+        assert_eq!(n.set_stream("p0000000", true, saved), Ok(false));
+        assert_eq!(
+            n.set_stream("p3f9c0a6", true, |_| Err("disk full")),
+            Err("disk full")
+        );
+        assert!(!n.streams("p3f9c0a6"), "not saved, not changed");
+        assert_eq!(n.set_stream("p3f9c0a6", true, saved), Ok(true));
+        assert_eq!(n.check_relay(&r, &m), Ok(s));
+        assert_eq!(n.view(0, &facts())["pairs"][0]["stream"], true);
+        n.data.pairs.clear();
+        assert_eq!(n.check_relay(&r, &m), Err(404), "removed");
+    }
+
+    /// An allow with `stream` stores the pair with streaming on; a plain allow, off.
+    #[test]
+    fn an_allow_says_whether_it_may_stream() {
+        for on in [false, true] {
+            let mut n = host();
+            let mut a = asker(&n);
+            assert_eq!(turn(&mut n, &mut a, 0, "192.168.1.55"), Step::Reveal);
+            assert_eq!(turn(&mut n, &mut a, 10, "192.168.1.55"), Step::Wait);
+            let r = rid(&mut n, 10);
+            let v = Verdict {
+                stream: on,
+                ..verdict(&r, true, false)
+            };
+            n.answer(10, 1, &v, saved).unwrap();
+            assert_eq!(n.data.pairs[0].stream, on);
+        }
     }
 
     // ---- in process, over HTTP on 127.0.0.1 ----

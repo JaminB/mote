@@ -22,6 +22,7 @@ mod plugins;
 // Mote-to-Mote streaming: compiled in, exercised only by its tests until the later changes wire it.
 #[cfg_attr(not(test), allow(dead_code))]
 mod relay;
+mod relay_host;
 #[cfg_attr(not(test), allow(dead_code))]
 mod relay_shim;
 mod remotes;
@@ -124,6 +125,8 @@ pub struct App {
     pub reached: Mutex<std::collections::HashMap<String, std::net::Ipv4Addr>>,
     /// Bridges nearby (`<data>/nearby.json` and this run's requests); `None` like `remotes`.
     pub nearby: Option<Mutex<nearby::Nearby>>,
+    /// Lending to pairs that may stream (`relay_host.rs`): this run's epoch, replay windows, places.
+    pub lender: Arc<relay_host::Lender>,
     /// Answers searches while sharing is on; `None` also when the discovery port is taken.
     pub nearby_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// One search at a time.
@@ -640,6 +643,7 @@ async fn run(
             .then(|| load_nearby(&dirs.data))
             .flatten()
             .map(Mutex::new),
+        lender: Arc::default(),
         nearby_task: Mutex::new(None),
         search_slot: tokio::sync::Semaphore::new(1),
         clock: std::time::Instant::now(),
@@ -728,7 +732,7 @@ async fn run(
                     .as_ref()
                     .map_or(0, |s| s.lock().unwrap().links.len());
                 let at = share::addrs_line(&api::share_addrs(), p);
-                logln!("\nSharing this bridge's list (names, file lists and magnet links, never the files) at {at} ({links} links). Turn it off under \"bridges\" in the page.");
+                logln!("\nSharing this bridge's list (names, file lists and magnet links; the files only to a bridge nearby you let play from here) at {at} ({links} links). Turn it off under \"bridges\" in the page.");
             }
             Err((_, m)) => logln!("\nCould not start sharing: {m}"),
         }
@@ -752,6 +756,11 @@ async fn run(
         _ = app.restart.notified() => { restart = true; logln!("Restarting…"); }
         _ = app.quit.notified() => { logln!("Quit from the page."); }
     }
+    // keep copies run without `ops`: told to stop, each ends within a block (1 MiB) and takes its
+    // part away; the runtime's shutdown waits up to 10 s for their blocking tasks
+    // (`shutdown_timeout`), and a part left (a copy already whole, one cut off) stays recorded for
+    // the next start's sweep
+    app.store.stop_copies();
     if let Some(l) = &app.library {
         l.save();
     }

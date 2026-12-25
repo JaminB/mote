@@ -35,8 +35,8 @@ pub const SLOWER: u64 = 3;
 pub const MIN_PEERS: u32 = 2;
 /// How long a hole may be away (no read waits, the torrent still live) since a read last waited
 /// on it, and still be the same hole when it is back: a player between two requests is still
-/// waiting on it. A time, not a count of ticks: a tick waits for `ops`, which a keep copy across
-/// volumes can hold for a minute.
+/// waiting on it. A time, not a count of ticks: a tick waits for `ops`, which a tracker upkeep
+/// pass can hold (a keep copy across volumes held it for a minute before 0.8.1).
 pub const ABSENT_MS: u64 = 8_000;
 /// Kicks for one hole, the second no sooner than `AGAIN_MS` after the first.
 pub const PER_HOLE: u8 = 2;
@@ -548,7 +548,7 @@ mod tests {
 
     /// No read waits for a moment (a player between two requests, a read that ended and one about
     /// to begin): the hole keeps its age for up to `ABSENT_MS` since a read last waited on it,
-    /// however many ticks that is (a tick waits for `ops`, which a keep copy can hold a minute).
+    /// however many ticks that is (a tick waits for `ops`, which a tracker upkeep pass can hold).
     #[test]
     fn a_hole_away_up_to_8_s_keeps_its_age() {
         assert_eq!(ABSENT_MS, 8_000);
