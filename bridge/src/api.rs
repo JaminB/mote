@@ -43,7 +43,7 @@
 //!
 //! The share listener (only while sharing is on) is another router (`share_router`) with exactly five
 //! routes: GET|HEAD /guest/{key}/list, POST /knock, GET|HEAD /pair/{pid}/list, and, for a pair the
-//! owner lets stream, GET /pair/{pid}/have/{hash} and GET /pair/{pid}/piece/{hash}/{index}
+//! owner lets stream, GET /pair/{pid}/have/{tid} and GET /pair/{pid}/piece/{tid}/{index}
 //! (`relay_host.rs`: whole verified pieces, sealed). A link's guest gets the list, never data.
 
 use crate::{
@@ -1899,9 +1899,16 @@ pub async fn start_sharing(app: &Arc<App>) -> Result<u16, (StatusCode, String)> 
         )?;
     }
     let router = share_router(app.clone());
+    // every connection closed at its deadline, a few per peer (`share::Conns`)
+    let conns = crate::share::Conns::new(
+        listener,
+        crate::relay_host::CONN_DEADLINE,
+        crate::share::CONNS_PER_PEER,
+    );
     let task = tokio::spawn(async move {
+        use axum::serve::ListenerExt;
         let _ = axum::serve(
-            listener,
+            conns.tap_io(|_| {}),
             router.into_make_service_with_connect_info::<SocketAddr>(),
         )
         .await;
@@ -2047,13 +2054,8 @@ async fn share_guard(
             return code.into_response();
         }
         req.extensions_mut().insert(HomeNets(nets));
-    } else if let Some(rest) = path.strip_prefix("/pair/") {
-        let pid = rest.split('/').next().unwrap_or("");
-        let ok = if crate::relay_host::is_relay_path(path) {
-            crate::relay_host::relay_request_ok(req.method(), (host, port), peer, origin, pid)
-        } else {
-            crate::share::pair_request_ok(req.method(), (host, port), peer, origin, pid)
-        };
+    } else if path.starts_with("/pair/") {
+        let ok = crate::relay_host::pair_path_ok(req.method(), path, (host, port), peer, origin);
         if let Err(code) = ok {
             return code.into_response();
         }
@@ -2600,17 +2602,15 @@ async fn nearby_pair_put(
         Ok(c) => c,
         Err(r) => return r,
     };
-    let Some(on) = crate::nearby::parse_pair_change(&body) else {
-        return jerr(StatusCode::BAD_REQUEST, r#"body must be {"stream": bool}"#);
-    };
     let done = cell
         .lock()
         .unwrap()
-        .set_stream(&pid, on, |d| save_nearby(&app, d));
+        .put_pair(&pid, &body, |d| save_nearby(&app, d));
     match done {
-        Ok(true) => nearby_json(&app),
-        Ok(false) => jerr(StatusCode::NOT_FOUND, "that bridge is not allowed"),
-        Err(r) => r,
+        None => jerr(StatusCode::BAD_REQUEST, r#"body must be {"stream": bool}"#),
+        Some(Ok(true)) => nearby_json(&app),
+        Some(Ok(false)) => jerr(StatusCode::NOT_FOUND, "that bridge is not allowed"),
+        Some(Err(r)) => r,
     }
 }
 
@@ -3125,6 +3125,20 @@ mod tests {
             "relay_host::PIECE",
         ] {
             assert!(real.contains(r), "{r}");
+        }
+        // the guard checks every pair path through `pair_path_ok` (lending: GET only), the list
+        // says `relay` only as the pair's own switch says, the PUT goes through `put_pair`, and
+        // the listener is served through `share::Conns`
+        let body = &code[..code.find("#[cfg(test)]").unwrap()];
+        let squeezed: String = body.chars().filter(|c| !c.is_whitespace()).collect();
+        for want in [
+            "elseifpath.starts_with(\"/pair/\"){letok=crate::relay_host::pair_path_ok(req.method(),path,(host,port),peer,origin);",
+            "crate::relay_host::mark_list(&mutv,cell.lock().unwrap().streams(&pid));",
+            ".put_pair(&pid,&body,|d|save_nearby(&app,d));",
+            "letconns=crate::share::Conns::new(listener,crate::relay_host::CONN_DEADLINE,crate::share::CONNS_PER_PEER,);",
+            "axum::serve(conns.tap_io(|_|{}),",
+        ] {
+            assert_eq!(squeezed.matches(want).count(), 1, "{want}");
         }
         let status = |app: Router, uri: &'static str, m: Method| async move {
             let req = Request::builder()

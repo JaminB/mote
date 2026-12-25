@@ -727,7 +727,7 @@ async fn run(
                     .as_ref()
                     .map_or(0, |s| s.lock().unwrap().links.len());
                 let at = share::addrs_line(&api::share_addrs(), p);
-                logln!("\nSharing this bridge's list (names, file lists and magnet links, never the files) at {at} ({links} links). Turn it off under \"bridges\" in the page.");
+                logln!("\nSharing this bridge's list (names, file lists and magnet links; the files only to a bridge nearby you let play from here) at {at} ({links} links). Turn it off under \"bridges\" in the page.");
             }
             Err((_, m)) => logln!("\nCould not start sharing: {m}"),
         }

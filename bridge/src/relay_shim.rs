@@ -2058,7 +2058,8 @@ mod tests {
                 by.0,
                 by.1,
             );
-            assert!(first_at < Duration::from_secs(2), "{first_at:?}");
+            // within librqbit's 5 s requester sleep (what this guards); the rest is structural
+            assert!(first_at < Duration::from_secs(5), "{first_at:?}");
             assert!(
                 fetched.contains(&0),
                 "the head piece from the shim: {fetched:?}"

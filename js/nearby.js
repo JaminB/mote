@@ -99,7 +99,7 @@ export const TEXT = {
   removeBody: 'It loses access at once. It can ask again.',
   allowedToast: name => `${name} can see this bridge’s list`,
   streamAsk: name => `also let ${name} play what this computer has downloaded`,
-  streamNote: 'It then gets those parts from here instead of from the internet. Nothing else is sent.',
+  streamNote: 'It can then fetch the parts this computer has, as well as from peers, and so learns which of your torrents you have downloaded.',
   streamRow: 'can play from here',
   streamOn: name => `${name} can play what this computer has downloaded`,
   streamOff: name => `${name} no longer plays from here`,

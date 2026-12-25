@@ -1,6 +1,7 @@
 //! Lending (Mote-to-Mote streaming, the side that holds the data): the two routes of the share
-//! listener a pair the owner lets stream may ask (`Pair::stream`), `GET /pair/{pid}/have/{hash}`
-//! and `GET /pair/{pid}/piece/{hash}/{index}` (bridge/API.md). Whole pieces only, of a torrent in
+//! listener a pair the owner lets stream may ask (`Pair::stream`), `GET /pair/{pid}/have/{tid}`
+//! and `GET /pair/{pid}/piece/{tid}/{index}` (bridge/API.md; `tid`: the pair's own id of the
+//! torrent, `relay::tid`, never its info-hash). Whole pieces only, of a torrent in
 //! this bridge's own index that is not private, that this bridge holds verified (librqbit's
 //! bitfield, or a kept file at its full length), read only from the cache or keep file the index
 //! names (`join_inside`) and checked against the torrent's own info dict before a byte goes out;
@@ -10,7 +11,7 @@
 
 use crate::nearby::{hex, seal_for, Nearby, SEAL_EXTRA};
 use crate::paths::join_inside;
-use crate::relay::{b64_encode, bit, piece_ok, Ask, Geometry, Request, Window64};
+use crate::relay::{b64_encode, bit, piece_ok, tid, Ask, Geometry, Request, Window64};
 use axum::{
     body::{Body, Bytes},
     http::{header, HeaderValue, Method, StatusCode},
@@ -25,8 +26,8 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-pub const HAVE: &str = "/pair/{pid}/have/{hash}";
-pub const PIECE: &str = "/pair/{pid}/piece/{hash}/{index}";
+pub const HAVE: &str = "/pair/{pid}/have/{tid}";
+pub const PIECE: &str = "/pair/{pid}/piece/{tid}/{index}";
 /// Answers being read or sent at once, over every pair; and for one pair.
 pub const IN_FLIGHT: usize = 4;
 pub const PER_PAIR: usize = 2;
@@ -216,6 +217,8 @@ pub struct Held {
 pub trait Holder: Send + Sync {
     /// `None`: not in this bridge's index.
     fn held(&self, id: Id20) -> Option<Held>;
+    /// Every torrent in this bridge's index (to learn what a pair's `tid` stands for).
+    fn hashes(&self) -> Vec<Id20>;
 }
 
 /// The verified pieces: librqbit's when loaded (`None` while it checks), else the resume file;
@@ -307,12 +310,24 @@ struct Gate {
     pairs: HashMap<String, Arc<Semaphore>>,
 }
 
-/// This run's lending: its epoch, each pair's replay window and places, the torrents read lately.
+/// One pair's torrent ids (`tid`) and when they were last worked out.
+struct Tids {
+    at: u64,
+    of: HashMap<[u8; 20], Id20>,
+}
+
+/// How often one pair's ids may be worked out again when one is not known (the whole index, a
+/// MAC each): a request for an unknown id costs at most that.
+const TIDS_EVERY_MS: u64 = 1000;
+
+/// This run's lending: its epoch, each pair's replay window and places, the torrents read lately,
+/// each pair's torrent ids.
 pub struct Lender {
     epoch: [u8; 8],
     gate: Mutex<Gate>,
     all: Arc<Semaphore>,
     layouts: Mutex<Vec<(Id20, Arc<Layout>)>>,
+    tids: Mutex<HashMap<String, Tids>>,
 }
 
 impl Default for Lender {
@@ -328,7 +343,42 @@ impl Lender {
             gate: Mutex::default(),
             all: Arc::new(Semaphore::new(IN_FLIGHT)),
             layouts: Mutex::default(),
+            tids: Mutex::default(),
         }
+    }
+
+    /// The torrent a pair names by `id` (its `tid`), if this bridge's index holds it. Worked out
+    /// for the whole index when first asked, and again for an id not known, at most once a second.
+    pub fn resolve(
+        &self,
+        now: u64,
+        pid: &str,
+        secret: &[u8; 32],
+        id: &[u8; 20],
+        holder: &dyn Holder,
+    ) -> Option<Id20> {
+        let mut all = self.tids.lock().unwrap();
+        if let Some(h) = all.get(pid).and_then(|t| t.of.get(id)) {
+            return Some(*h);
+        }
+        if all.get(pid).is_some_and(|t| now < t.at + TIDS_EVERY_MS) {
+            return None;
+        }
+        // one entry per pair that may stream (at most MAX_PAIRS), never more
+        if all.len() >= crate::nearby::MAX_PAIRS && !all.contains_key(pid) {
+            all.clear();
+        }
+        let of = holder
+            .hashes()
+            .into_iter()
+            .map(|h| (tid(secret, &h), h))
+            .collect();
+        let t = all.entry(pid.to_string()).or_insert(Tids {
+            at: now,
+            of: HashMap::new(),
+        });
+        (t.at, t.of) = (now, of);
+        t.of.get(id).copied()
     }
 
     pub fn epoch(&self) -> [u8; 8] {
@@ -347,14 +397,12 @@ impl Lender {
         if !w.admit(&r.epoch, r.c) {
             return Err(Refusal::Epoch);
         }
+        let key = (pid.clone(), r.hash);
         if r.ask == Ask::Have {
             g.asked.retain(|_, at| now < *at + HAVE_EVERY_MS);
-            // a refused one does not move the second on
-            let key = (pid.clone(), r.hash);
             if g.asked.contains_key(&key) {
                 return Err(Refusal::Slow);
             }
-            g.asked.insert(key, now);
         }
         let mine = g
             .pairs
@@ -367,6 +415,10 @@ impl Lender {
             .clone()
             .try_acquire_owned()
             .map_err(|_| Refusal::Full)?;
+        // only an answered `have` takes the second: a refused one (a repeat, no place) does not
+        if r.ask == Ask::Have {
+            g.asked.insert(key, now);
+        }
         Ok(Places {
             _pair: pair,
             _all: all,
@@ -421,6 +473,26 @@ pub fn relay_request_ok(
         return Err(StatusCode::METHOD_NOT_ALLOWED);
     }
     crate::share::pair_request_ok(method, host, peer, origin, pid)
+}
+
+/// What `share_guard` checks of a `/pair/{pid}/...` request: a lending path as
+/// `relay_request_ok` (`GET` only), a pair's list as `share::pair_request_ok`.
+pub fn pair_path_ok(
+    method: &Method,
+    path: &str,
+    host: (&str, u16),
+    peer: SocketAddr,
+    origin: Option<&[u8]>,
+) -> Result<(), StatusCode> {
+    let pid = path
+        .strip_prefix("/pair/")
+        .and_then(|r| r.split('/').next())
+        .unwrap_or("");
+    if is_relay_path(path) {
+        relay_request_ok(method, host, peer, origin, pid)
+    } else {
+        crate::share::pair_request_ok(method, host, peer, origin, pid)
+    }
 }
 
 /// `/pair/{pid}/have/...` or `/pair/{pid}/piece/...`: what `share_guard` checks as lending.
@@ -484,22 +556,24 @@ pub async fn answer(
     let Some(r) = Request::parse(a.kind, a.pid, e, c, n, a.hash, a.index) else {
         return empty(StatusCode::NOT_FOUND);
     };
-    let secret = {
-        let mut nb = nearby.lock().unwrap();
-        match nb.check_relay(&r, m) {
-            Ok(s) => {
-                nb.note_use(r.pid.as_str(), secs, from);
-                s
-            }
-            Err(_) => return empty(StatusCode::NOT_FOUND),
-        }
+    // the path names the torrent by the pair's own id: which one it is, only the pair and this
+    // bridge know (an unknown pair, one that may not stream, an unknown id: the same 404)
+    let Some(key) = nearby.lock().unwrap().relay_secret(r.pid.as_str()) else {
+        return empty(StatusCode::NOT_FOUND);
+    };
+    let Some(hash) = lender.resolve(now, r.pid.as_str(), &key, &r.hash.0, holder) else {
+        return empty(StatusCode::NOT_FOUND);
+    };
+    let r = r.with_hash(hash);
+    let Ok(secret) = nearby.lock().unwrap().check_relay(&r, m) else {
+        return empty(StatusCode::NOT_FOUND);
     };
     let places = match lender.admit(now, &r) {
         Ok(p) => Arc::new(p),
         Err(Refusal::Epoch) => {
             let v = serde_json::json!({ "epoch": hex(&lender.epoch()),
                                         "next": lender.next(r.pid.as_str()) });
-            return match seal_for(&secret, &r.msg(), v.to_string().into_bytes()) {
+            return match seal_for(&secret, &r.aad(409), v.to_string().into_bytes()) {
                 Some(b) => sealed(StatusCode::CONFLICT, Body::from(b)),
                 None => empty(StatusCode::INTERNAL_SERVER_ERROR),
             };
@@ -507,6 +581,8 @@ pub async fn answer(
         Err(Refusal::Slow) => return empty(StatusCode::TOO_MANY_REQUESTS),
         Err(Refusal::Full) => return empty(StatusCode::SERVICE_UNAVAILABLE),
     };
+    // a request taken in its epoch, never a replayed one, counts as this pair's use
+    nearby.lock().unwrap().note_use(r.pid.as_str(), secs, from);
     let Some(held) = holder.held(r.hash) else {
         return empty(StatusCode::NOT_FOUND);
     };
@@ -529,14 +605,25 @@ pub async fn answer(
         Ok(_) => return empty(StatusCode::NOT_FOUND),
         Err(_) => return empty(StatusCode::SERVICE_UNAVAILABLE),
     };
-    let bound = SEND_TIMEOUT.max(crate::relay_shim::piece_timeout(plain.len() as u64));
-    match seal_for(&secret, &r.msg(), plain) {
+    let bound = send_bound(plain.len());
+    match seal_for(&secret, &r.aad(200), plain) {
         Some(b) => sealed(StatusCode::OK, timed_body(b, places, bound)),
         None => empty(StatusCode::INTERNAL_SERVER_ERROR),
     }
 }
 
 // ---- sending ----
+
+/// How long an answer of `len` bytes may take to go out: as long as the asking side waits for a
+/// piece that size (at its slowest rate), at least `SEND_TIMEOUT`.
+pub fn send_bound(len: usize) -> Duration {
+    SEND_TIMEOUT.max(crate::relay_shim::piece_timeout(len as u64))
+}
+
+/// Every connection of the share listener is closed this long after it was accepted, whatever it
+/// is doing: the longest answer's read (`READ_TIMEOUT`) and send (`send_bound` of a 16 MiB piece,
+/// 64 s) and a margin. A reader that stops reading cannot hold one past it (`share::Conns`).
+pub const CONN_DEADLINE: Duration = Duration::from_secs(90);
 
 struct Left {
     b: Vec<u8>,
@@ -989,6 +1076,63 @@ mod tests {
             places(&l, &req(Ask::Piece(0), 24, e), 2000).is_ok(),
             "pieces have no such rate"
         );
+        // a have refused for want of a place does not use up its second
+        let busy: Vec<Places> = (30..32)
+            .map(|c| places(&l, &req(Ask::Piece(0), c, e), 5000).unwrap())
+            .collect();
+        assert_eq!(
+            places(&l, &req(Ask::Have, 32, e), 5000).err(),
+            Some(Refusal::Slow),
+            "no place"
+        );
+        drop(busy);
+        assert!(
+            places(&l, &req(Ask::Have, 33, e), 5001).is_ok(),
+            "the second was not taken"
+        );
+    }
+
+    #[test]
+    fn a_large_answer_may_take_as_long_as_the_asker_waits_for_it() {
+        assert_eq!(send_bound(0), SEND_TIMEOUT);
+        assert_eq!(send_bound(16 << 10), SEND_TIMEOUT);
+        let big = 16 << 20;
+        assert_eq!(
+            send_bound(big),
+            crate::relay_shim::piece_timeout(big as u64)
+        );
+        assert!(send_bound(big) > SEND_TIMEOUT, "not flat");
+        assert!(
+            CONN_DEADLINE >= READ_TIMEOUT + send_bound(big),
+            "a connection outlives its longest answer"
+        );
+    }
+
+    #[test]
+    fn a_pair_path_is_checked_as_lending_or_as_a_list() {
+        let peer: SocketAddr = "192.168.1.33:5000".parse().unwrap();
+        let host = ("192.168.1.20:6683", 6683);
+        let have = "/pair/p1234abc/have/08ada5a7a6183aae1e09d831df6748d566095a10";
+        let list = "/pair/p1234abc/list";
+        assert_eq!(pair_path_ok(&Method::GET, have, host, peer, None), Ok(()));
+        assert_eq!(
+            pair_path_ok(&Method::HEAD, have, host, peer, None),
+            Err(StatusCode::METHOD_NOT_ALLOWED),
+            "lending: GET only"
+        );
+        assert_eq!(
+            pair_path_ok(&Method::HEAD, list, host, peer, None),
+            Ok(()),
+            "a list may"
+        );
+        assert_eq!(
+            pair_path_ok(&Method::GET, have, host, peer, Some(b"http://x")),
+            Err(StatusCode::FORBIDDEN)
+        );
+        assert!(
+            pair_path_ok(&Method::GET, "/pair/P1234ABC/have/x", host, peer, None).is_err(),
+            "the id's shape"
+        );
     }
 
     #[test]
@@ -1245,6 +1389,13 @@ mod tests {
         );
         let have = have_ok(&read_have(&h, &l, &[0; 8]).unwrap(), &l.g).unwrap();
         assert_eq!(have.bits, bits(3, &[0, 1, 2]));
+        // while librqbit checks it, nothing at all, the kept file's pieces included
+        h.loaded = Some(None);
+        assert_eq!(read_piece(&h, &l, 0), None);
+        let have = have_ok(&read_have(&h, &l, &[0; 8]).unwrap(), &l.g).unwrap();
+        assert_eq!(have.bits, bits(3, &[]));
+        h.loaded = None;
+        assert!(read_piece(&h, &l, 0).is_some());
         // cut short: not whole, so not lent, and not announced
         let f = std::fs::OpenOptions::new().write(true).open(&keep).unwrap();
         f.set_len(39_999).unwrap();
@@ -1300,6 +1451,10 @@ mod tests {
         fn held(&self, id: Id20) -> Option<Held> {
             self.0.iter().find(|(h, _)| *h == id).map(|(_, f)| f())
         }
+
+        fn hashes(&self) -> Vec<Id20> {
+            self.0.iter().map(|(h, _)| *h).collect()
+        }
     }
 
     struct Host {
@@ -1331,7 +1486,8 @@ mod tests {
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or("");
             let origin = hd.get(header::ORIGIN).map(|v| v.as_bytes());
-            if let Err(c) = relay_request_ok(&m, (host, port), peer, origin, pid) {
+            let path = format!("/pair/{pid}/{kind}/{hash}");
+            if let Err(c) = pair_path_ok(&m, &path, (host, port), peer, origin) {
                 return c.into_response();
             }
             let a = Asked {
@@ -1454,10 +1610,8 @@ mod tests {
                 hex(&r.n),
                 hex(&r.tag(&self.secret))
             );
-            (
-                format!("/pair/{}/{kind}/{}{idx}?{q}", self.pid, hex(&hash.0)),
-                r,
-            )
+            let id = hex(&tid(&self.secret, &hash));
+            (format!("/pair/{}/{kind}/{id}{idx}?{q}", self.pid), r)
         }
 
         async fn raw(
@@ -1479,7 +1633,7 @@ mod tests {
         async fn ask(&mut self, ask: Ask, hash: Id20) -> (u16, Vec<u8>) {
             let (p, r) = self.path(ask, hash);
             let (code, b) = self.raw(&p, &[], reqwest::Method::GET).await;
-            match crate::nearby::open_for(&self.secret, &r.msg(), &b) {
+            match crate::nearby::open_for(&self.secret, &r.aad(code), &b) {
                 Some(open) => (code, open),
                 None => (code, b),
             }
@@ -1604,12 +1758,75 @@ mod tests {
             let (code, b) = c.ask(ask, hash).await;
             assert_eq!((code, b.len()), (404, 0), "{why}");
         }
-        // a replayed request
-        let (path, _) = c.path(Ask::Piece(0), t.id);
+        // a replayed request: refused, sealed for a 409 only, and not counted as a use
+        let (path, r) = c.path(Ask::Piece(0), t.id);
         assert_eq!(c.raw(&path, &[], reqwest::Method::GET).await.0, 200);
+        let used = || {
+            let mut n = host.nearby.lock().unwrap();
+            let f = crate::nearby::Facts {
+                name: "x",
+                here: None,
+                port: true,
+            };
+            n.view(0, &f)["pairs"][0]["used"].clone()
+        };
+        host.nearby
+            .lock()
+            .unwrap()
+            .note_use(&pid, 1, "127.0.0.1".parse().unwrap());
         let (code, b) = c.raw(&path, &[], reqwest::Method::GET).await;
         assert_eq!(code, 409, "replayed");
+        assert_eq!(used(), 1, "a replay is no use");
         assert!(b.len() > SEAL_EXTRA, "sealed: only the pair reads it");
+        assert!(crate::nearby::open_for(&secret, &r.aad(409), &b).is_some());
+        assert!(
+            crate::nearby::open_for(&secret, &r.aad(200), &b).is_none(),
+            "a refusal does not open as an answer"
+        );
+        // the path names the torrent by this pair's id only: not its hash, not another pair's id
+        let (good, _) = c.path(Ask::Piece(0), t.id);
+        let mine = hex(&tid(&secret, &t.id));
+        for (bad, why) in [
+            (
+                good.replacen(&mine, &hex(&t.id.0), 1),
+                "the info-hash itself",
+            ),
+            (
+                good.replacen(&mine, &hex(&tid(&off_secret, &t.id)), 1),
+                "another pair's id",
+            ),
+            (good.replacen(&mine, &"0".repeat(40), 1), "no torrent's id"),
+        ] {
+            assert_eq!(
+                c.raw(&bad, &[], reqwest::Method::GET).await,
+                (404, vec![]),
+                "{why}"
+            );
+        }
+        let tampered = format!(
+            "{}{}",
+            &good[..good.len() - 1],
+            if good.ends_with('0') { "1" } else { "0" }
+        );
+        assert_eq!(
+            c.raw(&tampered, &[], reqwest::Method::GET).await,
+            (404, vec![]),
+            "a bad MAC"
+        );
+        assert_eq!(
+            c.raw(&good, &[], reqwest::Method::GET).await.0,
+            200,
+            "as sent"
+        );
+        // the last counter is never taken
+        let mut last = Client {
+            port,
+            pid: pid.clone(),
+            secret,
+            epoch,
+            c: u64::MAX - 1,
+        };
+        assert_eq!(last.ask(Ask::Piece(0), t.id).await.0, 409, "u64::MAX");
         // another epoch: an old run's
         let mut old = Client {
             port,

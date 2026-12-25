@@ -79,11 +79,13 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    changes nothing until the owner allows it in the page), and `GET`/`HEAD /pair/{pid}/list` is the same metadata for a
    bridge the owner allowed (peer as for a guest, a MAC under the pair's secret, the answer sealed). The last two are for a
    bridge the owner allowed and let stream (`stream` on that pair, off until the owner turns it on):
-   `GET /pair/{pid}/have/{hash}` and `GET /pair/{pid}/piece/{hash}/{n}` (`relay_host.rs`): peer, `Host` and no `Origin` as
-   for a pair's list, a MAC under the pair's secret over the whole request with a counter that is never accepted twice,
-   the answer sealed. They give only whole pieces (at most 16 MiB) of a torrent in this bridge's own index that is not
+   `GET /pair/{pid}/have/{tid}` and `GET /pair/{pid}/piece/{tid}/{n}` (`relay_host.rs`): peer, `Host` and no `Origin` as
+   for a pair's list, the torrent named by the pair's own id for it (`tid`, never the info-hash: the traffic is plain
+   HTTP), a MAC under the pair's secret over the whole request with a counter that is never accepted twice, the answer
+   sealed to its request and status. They give only whole pieces (at most 16 MiB) of a torrent in this bridge's own index that is not
    private and that this bridge already holds, verified in its bitfield or in a kept file, read only from the cache or
-   keep file the index names (`join_inside`); at most 4 answers in flight, 2 per pair. Lending never loads, starts,
+   keep file the index names (`join_inside`); at most 4 answers in flight, 2 per pair. Every connection of the share
+   listener is closed 90 s after it was accepted, and one address holds at most 8 (`share::Conns`). Lending never loads, starts,
    selects, touches or pins a torrent, announces nothing and fetches nothing. Beside them the
    **UDP responder** on 6683, open only while sharing is on: it answers a well-formed 300-byte question from an on-link
    address, only on subnets the owner made this bridge visible on, with name, install id, port and public key, never
@@ -219,8 +221,10 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `guest_request_ok` / `guest_host_ok` / `guest_peer_ok` / `v4_cgnat` / `Shares::check` / `listing` /
    `start_on` / `knock_request_ok` / `pair_request_ok` in `share.rs`, `home_nets` / `on_link` / `tailscale_ip` / `parse_query` / `accept_reply` /
    `parse_knock` / `Nearby::knock` / `check_pair` / `parse_change` / `parse_answer` / `parse_pair_change` / `check_relay` in `nearby.rs`,
-   the lending routes' `relay_request_ok` / `is_relay_path` / `query` / `layout` / `spans` / `servable` / `have_bits` /
-   `Lender::admit` / `timed_body` in `relay_host.rs`, `parse_remote` / `addresses_ok` / `remote_dest_ok` / `dest_allowed` / `check_list` in
+   the lending routes' `pair_path_ok` / `relay_request_ok` / `is_relay_path` / `query` / `layout` / `spans` / `servable` /
+   `have_bits` / `read_have` / `read_piece` / `Lender::admit` / `Lender::resolve` / `send_bound` / `timed_body` in
+   `relay_host.rs`, `tid` / `Window64` / `Request::parse` in `relay.rs`, `held_in` / `session_bits` (`Lending::held`) in
+   `store/mod.rs`, `put_pair` / `relay_secret` in `nearby.rs`, the share listener's `conn_admit` / `Conns` in `share.rs`, `parse_remote` / `addresses_ok` / `remote_dest_ok` / `dest_allowed` / `check_list` in
    `remotes.rs`, and `parse_list` / `entry_ok` / `etag_ok` / `File::parse_file` in `tracklist.rs` with the tracker list's
    fetch, its one host checked on every hop (`HOSTS`, `fetch::get_capped_if`)) needs a test for the accepting case and the rejecting case.**
 10. **Plugins are untrusted code, and the page is the boundary** (PLUGINS.md). Plugin code runs only in
@@ -1168,7 +1172,13 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   stream on, the epoch learnt from a sealed 409, `have` and every held piece opened and hash-checked, and the refusals:
   a piece not held, past the end, private, over 16 MiB, unknown, replayed, another epoch, a bad MAC, a pair that may
   not stream, an unknown pair, wrong `Host`, an `Origin`, `HEAD`/`POST`, a link's key, another field, over the places,
-  streaming turned off); against a real librqbit session (Linux in CI only) every piece librqbit wrote read back equal.
+  streaming turned off, the info-hash or another pair's id in the path, the last counter, a refusal not opening as an
+  answer, a replay not counted as a use); the guard's dispatch (`pair_path_ok`) and the router's wiring by a table and
+  source scans only, since the whole `App` is not built in a test. The share listener's deadline and per-address cap
+  were run in process on 127.0.0.1 (a reader that stopped reading, an idle connection, the ninth connection). Against a
+  real librqbit session (Linux in CI only) every piece librqbit wrote read back equal, and a loaded torrent is lent by
+  librqbit's bitfield over a stale `.bitv`. Over plain HTTP an observer on the network sees the pair's id, piece numbers,
+  sizes and timing, not which torrent (`tid`). A pair that keeps connections open for the whole 90 s holds at most 8.
   Nothing asks these routes yet (the asking side is a later version), so **never run between two real bridges**, on a
   real network or over Tailscale. A torrent not loaded in this run is lent from its stored `.bitv` and info dict; the
   `.bitv` may be up to 16 MiB of pieces behind librqbit's memory (fewer lent, never a wrong one: every piece is

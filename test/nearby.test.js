@@ -281,6 +281,10 @@ describe('answerBody', () => {
     expect(on.stream).toBe(TEXT.streamAsk('anna-laptop'))
     expect(on.stream).toBe('also let anna-laptop play what this computer has downloaded')
     expect(promptOf(checkNearby(answer())).stream).toBe('')
+    // both facts: it fetches as well as from peers (not instead), and it learns what this computer has
+    expect(TEXT.streamNote).toContain('as well as from peers')
+    expect(TEXT.streamNote).toContain('learns which of your torrents you have downloaded')
+    expect(TEXT.streamNote).not.toMatch(/instead|Nothing else/)
     expect(TEXT.streamOn('x')).toContain('x')
     expect(TEXT.streamOff('x')).toContain('x')
   })

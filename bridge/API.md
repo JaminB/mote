@@ -1657,22 +1657,30 @@ turns it on). Nothing else asks them yet: the bridge that plays from them comes 
 
 - `GET` only (`HEAD`, `POST`: `405`); `Host`, peer and no `Origin` as for `/pair/{pid}/list` (`403`); `pid` of the
   pair's shape (`404`).
+- The path names the torrent by the pair's own id for it, never its info-hash: `{tid}` is 40 hex, the first 20 bytes of
+  `HMAC(HMAC(S, "tid"), hash)`. This bridge works out every id of its index for that pair when first asked (and again,
+  at most once a second, for an id it does not know); an id that is no torrent of its index is the same empty `404`.
 - The query is exactly `e`, `c`, `n` and `m`, each once (`404` otherwise): `e` 16 hex, this bridge's epoch for this run
   (8 random bytes); `c` a decimal counter with no sign or leading zero; `n` 24 hex, random per request.
 - `m = HMAC(HMAC(S, "relay"), msg)`, 64 hex, checked in constant time, where `msg` is
-  `"have\n{pid}\n{e}\n{c}\n{n}\n{hash}\n"` or `"piece\n{pid}\n{e}\n{c}\n{n}\n{hash}\n{index}"` (`hash` 40 lowercase
-  hex, `index` decimal; every field has one spelling, so no two requests share a message). A pair that is unknown or may
-  not stream, any other spelling, and a wrong `m` are all the same empty `404`.
-- Each counter is taken once under the current epoch: a window of 64 per pair from the highest seen. Another epoch (an
-  old run's, or unknown at first), a counter seen or older than the window: `409`, sealed
-  `{"epoch": "<16 hex>", "next": <the lowest counter that is new>}`.
-- Answers and that `409` are sealed as the list is (12-byte nonce, ChaCha20-Poly1305 under `HMAC(S, "res")`), with `msg`
-  as the AAD: an answer opens only for its own request.
+  `"have\n{pid}\n{e}\n{c}\n{n}\n{hash}\n"` or `"piece\n{pid}\n{e}\n{c}\n{n}\n{hash}\n{index}"` (`hash` the info-hash
+  itself, 40 lowercase hex, not the `tid`; `index` decimal; every field has one spelling, so no two requests share a
+  message). A pair that is unknown or may not stream, any other spelling, and a wrong `m` are all the same empty `404`.
+- Each counter is taken once under the current epoch: a window of 64 per pair from the highest seen; `c` = 2^64-1 is
+  never taken. Another epoch (an old run's, or unknown at first), a counter seen or older than the window: `409`, sealed
+  `{"epoch": "<16 hex>", "next": <the lowest counter that is new>}`. Only a request taken counts as the pair's use
+  (`used`, `from`).
+- Answers and that `409` are sealed as the list is (12-byte nonce, ChaCha20-Poly1305 under `HMAC(S, "res")`), with
+  `"{status}\n" + msg` as the AAD (`200` or `409`): an answer opens only for its own request and status.
 - At most 4 answers are being read or sent at once in all and 2 for one pair; past this pair's 2, `429`, past the 4,
   `503`. One `have` a second per pair and torrent (`429`). Empty bodies.
 - An answer is read off disk within 10 s (`503` past it) and sent within 10 s, or as long as the asking side waits for a
-  piece of that size at 256 KiB/s (at most 64 s); past that the connection is cut. A reader that stops reading holds 64
-  KiB, never the piece.
+  piece of that size at 256 KiB/s (at most 64 s); past that its places are freed and the answer ends.
+- The share listener closes every connection 90 s after it was accepted, whatever it is doing (a reader that stopped
+  reading included; keep-alive does not outlive it), and takes at most 8 connections from one address at once: another
+  is closed as it is accepted. This holds for all five routes.
+- Plain HTTP on the home network: the bodies are sealed, but someone who sees the traffic sees the pair's id, the piece
+  numbers, sizes and timing, not which torrent it is.
 
 What is lent: only a torrent in this bridge's own index, not private, whose info dict is on disk and whose pieces are
 at most 16 MiB; anything else is `404` for both routes, so they say nothing of a torrent they do not lend. A piece is
@@ -1685,12 +1693,12 @@ only if its SHA-1 is the one in the info dict. A piece not lent is `404`.
 Lending never loads, starts, selects, touches or pins a torrent, changes no mode, hold or `lastUsed`, announces
 nothing and fetches nothing; `upload` and `upLimit` do not apply to it. It takes no `ops`.
 
-#### `GET /pair/{pid}/have/{hash}?e=&c=&n=&m=`
+#### `GET /pair/{pid}/have/{tid}?e=&c=&n=&m=`
 
 Sealed `{"v":1,"pieces":N,"pieceLen":L,"have":"<base64 bitfield>","epoch":"<16 hex>"}`: the pieces `piece` would give
 now, and nothing it would not (a failed piece costs the asking bridge a long wait before it asks again).
 
-#### `GET /pair/{pid}/piece/{hash}/{index}?e=&c=&n=&m=`
+#### `GET /pair/{pid}/piece/{tid}/{index}?e=&c=&n=&m=`
 
 Sealed: exactly one whole piece (the last one may be short).
 

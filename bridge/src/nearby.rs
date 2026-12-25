@@ -59,7 +59,7 @@ const POLL_MIN_MS: u64 = 1000;
 const COOL_MS: u64 = 600_000;
 const HELD_MS: u64 = 120_000;
 const MAX_PENDING: usize = 4;
-const MAX_PAIRS: usize = 16;
+pub const MAX_PAIRS: usize = 16;
 const MAX_BLOCKED: usize = 32;
 const MAX_NETS: usize = 4;
 pub const MAX_OUT: usize = 2;
@@ -1821,6 +1821,12 @@ impl Nearby {
         r.tag_ok(&p.secret, &tag).then_some(p.secret).ok_or(404)
     }
 
+    /// The secret of the pair `pid` when the owner lets it stream (to work out its torrent ids).
+    pub fn relay_secret(&self, pid: &str) -> Option<[u8; 32]> {
+        let p = self.data.pairs.iter().find(|p| p.pid == pid && p.stream)?;
+        Some(p.secret)
+    }
+
     /// This run's public key, as a search answer carries it (for tests elsewhere that ask in process).
     #[cfg(test)]
     pub fn public_key(&self) -> [u8; 32] {
@@ -1830,6 +1836,18 @@ impl Nearby {
     /// Whether the pair `pid` may stream from this bridge (its list then says `"relay": 1`).
     pub fn streams(&self, pid: &str) -> bool {
         self.data.pairs.iter().any(|p| p.pid == pid && p.stream)
+    }
+
+    /// `PUT /nearby/pairs/{pid}`: exactly `{"stream": bool}`, then the switch. -> `None`: a bad
+    /// body (nothing changed, nothing saved); `Some(Ok(false))`: no such pair.
+    pub fn put_pair<E>(
+        &mut self,
+        pid: &str,
+        body: &[u8],
+        save: impl FnOnce(&Data) -> Result<(), E>,
+    ) -> Option<Result<bool, E>> {
+        let on = parse_pair_change(body)?;
+        Some(self.set_stream(pid, on, save))
     }
 
     /// The owner's switch for one pair. Saved first. -> false: no such pair
@@ -3468,6 +3486,53 @@ mod tests {
 
     /// A piece request: a live pair with `stream` on and a MAC under its relay key over this
     /// request; every refusal is the same 404.
+    #[test]
+    fn the_owners_switch_changes_one_pair_and_only_for_a_good_body() {
+        let mut n = host();
+        n.data.pairs = full_data().pairs;
+        n.data.pairs[0].stream = false;
+        let pid = n.data.pairs[0].pid.clone();
+        assert!(!n.streams(&pid));
+        for bad in [
+            &br#"{"stream":1}"#[..],
+            br#"{"stream":true,"x":1}"#,
+            br#"{}"#,
+            b"stream",
+        ] {
+            let mut saved = false;
+            let r = n.put_pair(&pid, bad, |_| {
+                saved = true;
+                Ok::<(), ()>(())
+            });
+            assert!(r.is_none(), "{}", String::from_utf8_lossy(bad));
+            assert!(!saved && !n.streams(&pid), "nothing changed");
+        }
+        assert_eq!(
+            n.put_pair(&pid, br#"{"stream":true}"#, |_| Ok::<(), ()>(())),
+            Some(Ok(true))
+        );
+        assert!(n.streams(&pid) && n.relay_secret(&pid).is_some());
+        assert_eq!(
+            n.put_pair(&pid, br#"{"stream":false}"#, |_| Err::<(), u8>(7)),
+            Some(Err(7)),
+            "a failed save"
+        );
+        assert!(n.streams(&pid), "changes nothing");
+        assert_eq!(
+            n.put_pair("p0000000", br#"{"stream":true}"#, |_| Ok::<(), ()>(())),
+            Some(Ok(false))
+        );
+        assert_eq!(
+            n.put_pair(&pid, br#"{"stream":false}"#, |_| Ok::<(), ()>(())),
+            Some(Ok(true))
+        );
+        assert!(
+            !n.streams(&pid) && n.relay_secret(&pid).is_none(),
+            "off: no secret for lending"
+        );
+        assert!(!n.streams("p0000000"));
+    }
+
     #[test]
     fn a_relay_request_needs_a_pair_that_streams_and_its_mac() {
         use crate::relay::{Ask, Request};

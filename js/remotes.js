@@ -2,7 +2,7 @@
 // sentence of the "bridges" view. Pure: app.js gathers the answers and renders these.
 //
 // The page never reaches another bridge itself: its own bridge asks for the other's list (bridge/API.md,
-// "Other bridges"). Only metadata crosses: an item opened from the list is fetched from the swarm by
+// "Other bridges"). The list is metadata only: an item opened from it is fetched from the swarm by
 // this bridge, like any magnet, never from the other bridge. A join link is attacker-controllable text and another bridge's list is a stranger's
 // data: both are parsed strictly here and walked with caps before anything reads them.
 import { parseMagnet } from './codec.js'

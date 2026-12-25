@@ -153,7 +153,8 @@ impl Window64 {
 
     /// True once per counter: a new highest, or an unseen one within the window.
     pub fn admit(&mut self, epoch: &[u8; 8], c: u64) -> bool {
-        if epoch != &self.epoch {
+        // the last counter is never taken: past it the window could not move on
+        if epoch != &self.epoch || c == u64::MAX {
             return false;
         }
         let Some(top) = self.top else {
@@ -218,7 +219,9 @@ fn number<T: std::str::FromStr>(s: &str) -> Option<T> {
 }
 
 impl Request {
-    /// From the strings of a request's path and query (`index` only for a piece).
+    /// From the strings of a request's path and query (`index` only for a piece). The path names
+    /// the torrent by its pair's `tid`, never its info-hash: `hash` holds that id as parsed, and the
+    /// host puts the info-hash it stands for in its place (`with_hash`) before the MAC is checked.
     pub fn parse(
         kind: &str,
         pid: &str,
@@ -260,6 +263,19 @@ impl Request {
         .into_bytes()
     }
 
+    /// The request for the torrent `hash` instead of the id in its path.
+    pub fn with_hash(self, hash: Id20) -> Request {
+        Request { hash, ..self }
+    }
+
+    /// An answer's AAD: its status and the request, so a refusal cannot be passed off as a
+    /// piece, nor an answer as another request's.
+    pub fn aad(&self, status: u16) -> Vec<u8> {
+        let mut a = format!("{status}\n").into_bytes();
+        a.extend(self.msg());
+        a
+    }
+
     /// Under a key of its own, never the list route's.
     pub fn tag(&self, secret: &[u8; 32]) -> [u8; 32] {
         mac(&mac(secret, b"relay"), &self.msg())
@@ -268,6 +284,16 @@ impl Request {
     pub fn tag_ok(&self, secret: &[u8; 32], tag: &[u8]) -> bool {
         mac_ok(&mac(secret, b"relay"), &self.msg(), tag)
     }
+}
+
+/// How a pair names a torrent in a lending path (`tid`): 20 bytes of `HMAC(HMAC(S, "tid"), hash)`,
+/// so someone who sees the request (plain HTTP on the home network) does not learn which torrent it
+/// is; the MAC'd message still names the info-hash itself.
+pub fn tid(secret: &[u8; 32], hash: &Id20) -> [u8; 20] {
+    let t = mac(&mac(secret, b"tid"), &hash.0);
+    let mut out = [0u8; 20];
+    out.copy_from_slice(&t[..20]);
+    out
 }
 
 const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -485,8 +511,8 @@ mod tests {
         assert!(w.admit(&e, 1000), "far ahead clears the window");
         assert!(!w.admit(&e, 76), "now too old");
         assert!(w.admit(&e, 999));
-        assert!(w.admit(&e, u64::MAX));
-        assert!(!w.admit(&e, u64::MAX));
+        assert!(w.admit(&e, u64::MAX - 1));
+        assert!(!w.admit(&e, u64::MAX - 1));
         // from 100, a jump of exactly 63, 64 and 65: what stays inside the 64 counters below the top
         for (jump, c100, c101, c102) in [
             (63u64, false, true, true), // 100 inside and seen, 101 and 102 inside unseen
@@ -504,6 +530,39 @@ mod tests {
         }
         let mut z = Window64::new(e);
         assert!(z.admit(&e, 0) && !z.admit(&e, 0) && z.admit(&e, 1));
+        // the last counter would leave the window nowhere to go: refused, and the one before is not
+        let mut m = Window64::new(e);
+        assert!(!m.admit(&e, u64::MAX));
+        assert_eq!(m.next(), 0, "a refused counter moves nothing");
+        assert!(m.admit(&e, u64::MAX - 1) && !m.admit(&e, u64::MAX));
+    }
+
+    #[test]
+    fn a_torrent_id_is_the_pairs_own_and_not_its_hash() {
+        let h = Id20::new([7; 20]);
+        let t = tid(&[1; 32], &h);
+        assert_ne!(t, h.0, "not the info-hash");
+        assert_eq!(t, tid(&[1; 32], &h), "the same for one pair");
+        assert_ne!(t, tid(&[2; 32], &h), "another pair's differs");
+        assert_ne!(
+            t,
+            tid(&[1; 32], &Id20::new([8; 20])),
+            "another torrent's differs"
+        );
+        assert_eq!(t[..], mac(&mac(&[1; 32], b"tid"), &h.0)[..20]);
+        assert_ne!(
+            t[..],
+            mac(&mac(&[1; 32], b"relay"), &h.0)[..20],
+            "its own key"
+        );
+    }
+
+    #[test]
+    fn an_answer_is_bound_to_its_status_and_request() {
+        let r = req();
+        assert_eq!(r.aad(200), [b"200\n".as_slice(), &r.msg()].concat());
+        assert_ne!(r.aad(200), r.aad(409));
+        assert_eq!(r.with_hash(Id20::new([3; 20])).hash, Id20::new([3; 20]));
     }
 
     const HASH: &str = "08ada5a7a6183aae1e09d831df6748d566095a10";
