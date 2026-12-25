@@ -57,7 +57,7 @@ export const STATE_LABEL = {
 
 /**
  * The words for a file's state. live: { peers, down, state } of its torrent (events stream) or null; with
- * `mote` (stages.js pipeline()) when one of your other Motes gives it pieces, `peers` then strangers only.
+ * `mote` (stages.js pipeline()) when one of your other Motes gives it pieces now, `peers` then strangers only.
  * -> { label, detail }
  */
 export function fileWords (fs, live = null) {
@@ -249,7 +249,9 @@ export function servingLine (s, live = null, fs = null) {
     source = 'peers'
     now = `${fromText(num(live?.peers), live?.mote ?? null)} at ${fmtSpeed(live?.down)}`
   }
-  const split = share == null || kept ? '' : `read ${splitPct(share)} from peers`
+  // a Mote giving pieces now: what came over the network may have come from it too (the bridge counts them as one)
+  const net = live?.mote != null ? `from ${live.mote || 'your other Mote'} and peers` : 'from peers'
+  const split = share == null || kept ? '' : `read ${splitPct(share)} ${net}`
   return { source, text: [now, split].filter(Boolean).join(' · '), share }
 }
 

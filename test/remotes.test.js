@@ -385,7 +385,26 @@ describe('pollDue while a stream plays', () => {
   })
 })
 describe('lenders: which of your other Motes gives a torrent (0.9)', async () => {
-  const { checkListing, lenderName } = await import('../js/remotes.js')
+  const { checkListing, lenderName, mergeListing } = await import('../js/remotes.js')
+  it('mergeListing: a full list replaces, "same" keeps it with what it says about lending, a failure never names', () => {
+    const prev = checkListing({ v: 1, relay: 1, torrents: [torrent()] })
+    const full = checkListing({ v: 1, torrents: [torrent()] })
+    expect(mergeListing(prev, full)).toBe(full)
+    expect(mergeListing(undefined, full)).toBe(full)
+    expect(mergeListing(prev, { same: true, relay: true }), 'nothing changed: the same object').toBe(prev)
+    expect(mergeListing(prev, { same: true, relay: false })).toEqual({ ...prev, relay: false })
+    expect(mergeListing({ ...prev, relay: false }, { same: true, relay: true })).toEqual({ ...prev, relay: true })
+    expect(mergeListing(prev, null), 'a failed read: kept to show, not to name by').toEqual({ ...prev, relay: false })
+    expect(mergeListing(prev, null).torrents).toBe(prev.torrents)
+    expect(mergeListing(undefined, null)).toBe(undefined)
+    expect(mergeListing(undefined, { same: true, relay: true }), 'same, with nothing kept').toBe(undefined)
+    expect(mergeListing(prev, { same: true, relay: 1 }), 'relay must be true').toEqual({ ...prev, relay: false })
+    // a stale yes never names a bridge after a failed read
+    const remotes = [{ id: 'x1', name: 'Desk' }]
+    const A = prev.torrents[0].infoHash
+    expect(lenderName(remotes, new Map([['x1', prev]]), A)).toBe('Desk')
+    expect(lenderName(remotes, new Map([['x1', mergeListing(prev, null)]]), A)).toBe('')
+  })
   it('checkListing reads "relay": exactly 1, in full and "same" answers', () => {
     expect(checkListing({ v: 1, relay: 1, torrents: [torrent()] }).relay).toBe(true)
     expect(checkListing({ v: 1, relay: 1, same: true }).relay).toBe(true)

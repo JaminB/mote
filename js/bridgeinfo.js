@@ -112,11 +112,13 @@ const FIELDS = {
   fetch: { label: 'plugin requests', kind: 'toggle', help: 'Plugins may reach the sites they declared through the bridge (needed for most search plugins).' },
   discover: { label: 'find devices', kind: 'toggle', help: 'Finds other bridges on this network. Plugins may look for TVs and speakers on it.' },
   autostart: { label: 'start at login', kind: 'toggle', help: 'The bridge starts with this computer, in the background.' },
-  fromMotes: { label: 'play from your other Motes', kind: 'toggle', help: 'When another of your computers running Mote has ticked “can play from here” for this one (in its devices view), the parts of a torrent it has downloaded come from it over your home network, and the rest from peers as usual. Never for private torrents. Peers of that torrent may learn that a Mote is here, not who you are. Off: only peers.' }
+  fromMotes: { label: 'play from your other Motes', kind: 'toggle', help: 'Another of your computers running Mote that ticked “can play from here” for this one gives the parts it has downloaded over your home network, and peers give the rest. Peers of that torrent may learn that a Mote is here, not who you are. Never for private torrents.' }
 }
 // Why the switch is not offered on this computer (`fromMotes.why`), in words; any other reason in general.
 const MOTES_WHY = { 'owner-unknown': 'Playing from your other Motes is not available on this computer: here the bridge cannot tell which program connects to it.' }
 const MOTES_NOT_HERE = 'Playing from your other Motes is not available on this computer.'
+/** The line for `fromMotes.why`: a reason this page knows (its own key, never one inherited), else the general one. */
+export const motesWhy = why => typeof why === 'string' && Object.hasOwn(MOTES_WHY, why) ? MOTES_WHY[why] : MOTES_NOT_HERE
 /** Every field the settings form can show, in order: { key, group, label }. docs/bridge.md must name each label. */
 export const settingFields = () => GROUPS.flatMap(g => g.fields.map(key => ({ key, group: g.label, label: FIELDS[key].label })))
 const LOCKED = { lan: 'set by --lan when the bridge was started', cacheLimit: 'set by --cache-limit when the bridge was started', autostart: 'needs the installed bridge' }
@@ -137,20 +139,22 @@ export function settingsModel (info) {
     // a bridge older than a field does not report it: leave it out rather than show a wrong value
     fields: g.fields.filter(key => key in info.settings && (key !== 'fromMotes' || motes != null)).map(key => {
       // where it cannot work there is no switch, only why
-      if (key === 'fromMotes' && !motes) return { key, label: FIELDS[key].label, kind: 'line', note: MOTES_WHY[info.fromMotes.why] || MOTES_NOT_HERE }
+      if (key === 'fromMotes' && !motes) return { key, label: FIELDS[key].label, kind: 'line', note: motesWhy(info.fromMotes.why) }
       const f = FIELDS[key]
       const value = info.settings[key]
       return {
         key,
         ...f,
         ...(key === 'peerLimit' ? { empty: peersEmpty(info) } : {}),
+        // what came from your other Motes: a line of its own under the explanation
+        ...(key === 'fromMotes' ? { figures: motesNote(info) } : {}),
         value,
         input: toInput(f.kind, value),
         running: info.running?.[key],
         restart: atStart.has(key),
         pending: pending.has(key),
         locked: locked.has(key),
-        note: locked.has(key) ? LOCKED[key] : pending.has(key) ? 'applies when the bridge restarts' : (key === 'incoming' && incomingNote(info)) || (atStart.has(key) ? 'applies at restart' : key === 'trackerList' ? trackerListNote(info) : key === 'fromMotes' ? motesNote(info) : '')
+        note: locked.has(key) ? LOCKED[key] : pending.has(key) ? 'applies when the bridge restarts' : (key === 'incoming' && incomingNote(info)) || (atStart.has(key) ? 'applies at restart' : key === 'trackerList' ? trackerListNote(info) : '')
       }
     })
   })).filter(g => g.fields.length)

@@ -55,18 +55,55 @@ export const WARN = {
 const clamp = x => Math.max(0, Math.min(1, x))
 const secs = x => (Math.floor(x * 10) / 10).toFixed(1)
 
+const attachedOf = m => m !== null && typeof m === 'object' && m.attached === true && Number.isSafeInteger(m.pieces) && m.pieces >= 0
+
 /**
- * The peers of a torrent through the bridge, and whether one of your other Motes is giving it pieces. The
+ * The peers of a torrent through the bridge, and whether one of your other Motes gives it pieces now. The
  * bridge counts its link on this computer to your other Motes as one of the torrent's peers (bridge/API.md,
- * "Playing from a pair"): once a Mote holds pieces of it (`/t` `fromMotes.attached`) and has given some
- * (`pieces` > 0), that link is connected, and it is not a stranger in the swarm. An older bridge sends no
- * `fromMotes`: the count is as it was. -> { peers: strangers, mote: a Mote gives pieces }
+ * "Playing from a pair"): once a Mote holds pieces of it (`/state` `fromMotes.attached`) and has given some
+ * (`pieces` > 0), that link is connected, and it is not a stranger in the swarm. Before it gave any, the link
+ * may be open already and counted: then this count is one more than the strangers, for a moment. An older
+ * bridge sends no `fromMotes`: the count is as it was. giving: moteWatch() said it gives pieces now.
+ * -> { peers: strangers, mote: a Mote gives pieces now }
  */
-export function peersOf (count, fromMotes) {
+export function peersOf (count, fromMotes, giving = false) {
   const n = Number.isSafeInteger(count) && count > 0 ? count : 0
-  const m = fromMotes !== null && typeof fromMotes === 'object' && fromMotes.attached === true &&
-    Number.isSafeInteger(fromMotes.pieces) && fromMotes.pieces > 0
-  return { peers: m ? Math.max(0, n - 1) : n, mote: m }
+  const linked = attachedOf(fromMotes) && fromMotes.pieces > 0
+  return { peers: linked ? Math.max(0, n - 1) : n, mote: linked && giving === true }
+}
+
+/** Seconds a Mote counts as giving a torrent pieces after its count last grew (moteWatch). */
+export const MOTE_GIVING_FOR = 10
+/** Seconds between reads of `/state` while a torrent in view may get pieces from a Mote (motePollDue). */
+export const MOTE_POLL = 4
+
+/**
+ * Whether one of your other Motes gives a torrent pieces now. `/state` `fromMotes.pieces` counts every
+ * piece taken from your other Motes this run, so "gave some" is not "gives now" (a Mote that held the first
+ * half of a file gives nothing once playback is past it). A Mote counts as giving while that count grew
+ * between two reads, for MOTE_GIVING_FOR seconds after it last grew. It keeps the last count and when it
+ * grew, per torrent. -> giving(hash, fromMotes, now in ms) -> bool
+ */
+export function moteWatch () {
+  const seen = new Map()
+  return (hash, fromMotes, now) => {
+    if (!attachedOf(fromMotes)) { seen.delete(hash); return false }
+    const was = seen.get(hash)
+    // first seen, or a new run of the bridge: a count to compare the next read with, nothing grew yet
+    if (!was || fromMotes.pieces < was.pieces) { seen.set(hash, { pieces: fromMotes.pieces, grew: -Infinity }); return false }
+    if (fromMotes.pieces > was.pieces) seen.set(hash, { pieces: fromMotes.pieces, grew: now })
+    return now - seen.get(hash).grew < MOTE_GIVING_FOR * 1000
+  }
+}
+
+/**
+ * Whether to read `/state` again for moteWatch: the torrents in view ([{ fromMotes, live }]: `/state`'s
+ * `fromMotes`, and whether the bridge fetches it now) and when it was last read (ms). Only a 0.9 bridge
+ * sends `fromMotes`; a torrent a Mote holds pieces of, or one being fetched (a Mote may join it), asks.
+ */
+export function motePollDue (inView, last, now) {
+  if (now - (Number.isFinite(last) ? last : -Infinity) < MOTE_POLL * 1000) return false
+  return (Array.isArray(inView) ? inView : []).some(t => t && t.fromMotes !== null && typeof t.fromMotes === 'object' && (t.fromMotes.attached === true || t.live === true))
 }
 
 /**
@@ -103,7 +140,7 @@ function peersStep (s) {
 
 function metaStep (s) {
   if (s.metadata) return { id: 'meta', label: LABEL.meta, done: true, detail: s.size ? fmtBytes(s.size) : '' }
-  const slow = s.peers > 0 && s.waited >= SLOW_META_AFTER
+  const slow = (s.peers > 0 || s.mote != null) && s.waited >= SLOW_META_AFTER
   return { id: 'meta', label: LABEL.meta, done: false, warn: slow, detail: slow ? WARN.meta : 'file list and sizes' }
 }
 
@@ -178,8 +215,8 @@ function fixStep (fix, label) {
  *   publicTrackers  the bridge announces this torrent to public-list trackers, beside its own or not (0.8.0)
  *   seek      null for the start, or { at } for a seek (at: seconds) or a stall (at: null)
  *   peers, waited (s since the torrent started), metadata (file details known)
- *   mote      null, or the name of your other Mote giving pieces ('' when unknown); peers then leaves out
- *             the bridge's link to it (peersOf)
+ *   mote      null, or one of your other Motes gives pieces now (peersOf, moteWatch): its name, '' when it
+ *             cannot be told which; the name is words only. peers leaves out the bridge's link to it
  *   received  bytes of this file so far, size: its length, speed: bytes/s, idle: s since the last new byte
  *   media     null before the element has metadata, else { loaded, ready, enough, ahead, left, blind }
  *             (mediaFacts):

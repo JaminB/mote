@@ -165,10 +165,23 @@ export function checkListing (json) {
 
 /**
  * Which of your other Motes gives a torrent pieces, when it can be told: the bridge says only that some
- * paired bridge does (`/t` `fromMotes`), never which. The only bridge whose last list lets this one play
+ * paired bridge does (`/state` `fromMotes`), never which. The only bridge whose last list lets this one play
  * from it and lists the torrent is that one. -> its name, or '' (none known, or more than one could be)
  * remotes: GET /remotes; listings: id -> checkListing() as last read.
  */
+/**
+ * The list to keep for a bridge after asking for it again. prev: the one kept (or undefined); l: checkListing()'s
+ * answer, null when it was not readable or the request failed. A full list replaces it; `same` keeps it with what
+ * that answer says about lending (`relay`); a failure keeps it to show, but never to name a bridge giving pieces by
+ * (it may have stopped lending meanwhile). -> the list to keep, or undefined (none)
+ */
+export function mergeListing (prev, l) {
+  if (l && !l.same) return l
+  if (!prev) return undefined
+  const relay = !!l && l.relay === true
+  return prev.relay === relay ? prev : { ...prev, relay }
+}
+
 export function lenderName (remotes, listings, hash) {
   const h = typeof hash === 'string' ? hash.toLowerCase() : ''
   const can = (Array.isArray(remotes) ? remotes : []).filter(x => {

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { noSettings, fmtDec, overLan, fmtUptime, summary, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, pillTitle, installLine, updateModel, updateConfirm, quitPlan, LIMITS, GB, stillQuit, trackerListNote, incomingNote, DEFAULT_PEER_PORT, settingFields, motesAvailable, motesNote, strangers } from '../js/bridgeinfo.js'
+import { noSettings, fmtDec, overLan, fmtUptime, summary, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, pillTitle, installLine, updateModel, updateConfirm, quitPlan, LIMITS, GB, stillQuit, trackerListNote, incomingNote, DEFAULT_PEER_PORT, settingFields, motesAvailable, motesNote, strangers, motesWhy } from '../js/bridgeinfo.js'
 
 const info = (o = {}) => ({
   version: '0.5.0', os: 'windows', arch: 'x86_64', uptime: 8040, port: 50123,
@@ -384,15 +384,24 @@ describe('playing from your other Motes (0.9 `fromMotes`)', () => {
   it('a switch where it works, in its own group, with what came from them', () => {
     const f = field(with0_9(motes({ on: true, bytes: 2.5e9, attached: 2, failed: 1 }), true))
     expect(f).toMatchObject({ kind: 'toggle', label: 'play from your other Motes', input: true, running: true, locked: false })
-    expect(f.note).toBe('2.5 GB from them since the bridge started · 2 torrents they can give now · 1 request not answered')
+    expect(f.figures, 'a line of its own').toBe('2.5 GB from them since the bridge started · 2 torrents they can give now · 1 request not answered')
+    expect(f.note).toBe('')
+    expect(f.help.split('. ').length, 'two sentences and private torrents').toBe(3)
+    expect(f.help).toMatch(/Never for private torrents\.$/)
     expect(settingsModel(with0_9(motes())).find(g => g.fields.some(x => x.key === 'fromMotes')).label).toBe('your other Motes')
-    expect(field(with0_9(motes())).note).toBe('')
+    expect(field(with0_9(motes())).figures).toBe('')
+    expect(settingsModel(with0_9(motes({ on: true, bytes: 9e9 }), true)).flatMap(g => g.fields).filter(x => 'figures' in x).map(x => x.key), 'only this switch').toEqual(['fromMotes'])
     expect(field(with0_9(motes())).help).not.toMatch(/relay|shim|peer id|loopback/i)
   })
   it('where it cannot work: one line saying why, no switch', () => {
     const f = field(with0_9(motes({ available: false, why: 'owner-unknown' }), false, { locked: ['fromMotes'] }))
     expect(f).toEqual({ key: 'fromMotes', label: 'play from your other Motes', kind: 'line', note: expect.stringContaining('cannot tell which program connects') })
     expect(field(with0_9(motes({ available: false, why: 'something-new' })))).toMatchObject({ kind: 'line', note: 'Playing from your other Motes is not available on this computer.' })
+    for (const why of ['constructor', '__proto__', 'toString', 'hasOwnProperty', null, 7, ['owner-unknown']]) {
+      expect(motesWhy(why), String(why)).toBe('Playing from your other Motes is not available on this computer.')
+      expect(field(with0_9(motes({ available: false, why }))).note, String(why)).toBe('Playing from your other Motes is not available on this computer.')
+    }
+    expect(motesWhy('owner-unknown')).toMatch(/cannot tell which program/)
   })
   it('an older bridge: nothing drawn, and a bridge that reports the setting but not the feature is left alone', () => {
     expect(field(info())).toBe(undefined)

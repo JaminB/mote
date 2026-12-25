@@ -377,4 +377,11 @@ describe('your other Motes in the file and player lines (bridge 0.9)', () => {
     expect(servingLine({ waiting: true }, { peers: 0, down: 0, mote: 'Desk' }).text).toBe('waiting for data · from Desk')
     expect(servingLine({ waiting: true }, { peers: 0, down: 0, mote: null }).text).toBe('waiting for peers')
   })
+  it('servingLine: the read split names a Mote giving pieces now, else peers', () => {
+    const s = { source: 'peers', fromDisk: 0, fromPeers: 4 * MB }
+    expect(servingLine(s, { peers: 0, down: MB, mote: 'Desk' }).text).toBe('from Desk at 1.0 MB/s · read 0% from cache, 100% from Desk and peers')
+    expect(servingLine(s, { peers: 2, down: MB, mote: '' }).text).toBe('from your other Mote and 2 peers at 1.0 MB/s · read 0% from cache, 100% from your other Mote and peers')
+    expect(servingLine(s, { peers: 2, down: MB, mote: null }).text).toBe('from 2 peers at 1.0 MB/s · read 0% from cache, 100% from peers')
+    expect(servingLine(s, { peers: 2, down: MB }).text).toBe('from 2 peers at 1.0 MB/s · read 0% from cache, 100% from peers')
+  })
 })

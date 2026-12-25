@@ -1311,10 +1311,14 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   HTTP while a seed held the other file, then a lender that went away mid-way with the torrent completed from the seed).
   Never run between two real bridges, on a real network or over Tailscale, or on Linux outside CI. Not done: the swarm
   peer counts (`/state`, the `Peers:` line, the stuck-piece kick's 2 live peers) still count the loopback peer as one
-  (the page leaves it out: `stages.js` `peersOf` drops one peer of a torrent whose `/t` `fromMotes` is attached and has
-  given pieces, `bridgeinfo.js` `strangers` drops `/bridge` `fromMotes.connections`, and the loader, torrent line, dock
-  and file lines say "from <name>" for the one bridge whose list says `"relay": 1` and names the torrent
-  (`remotes.js` `lenderName`), else "from your other Mote"); pieces a lender gets after the last `have` are not announced until the
+  (the page leaves it out: `stages.js` `peersOf` drops one peer of a torrent whose `/state` `fromMotes` is attached and
+  has given pieces, `bridgeinfo.js` `strangers` drops `/bridge` `fromMotes.connections`; between a Mote's attaching
+  and its first piece the torrent's page counts one peer more than the bridge page. A Mote is a source only while
+  `stages.js` `moteWatch` sees its `pieces` grow, for `MOTE_GIVING_FOR` (10 s) after, `/state` read again every
+  `MOTE_POLL` (4 s) while a torrent in view may get pieces (`motePollDue`); then the loader, torrent line, dock,
+  file lines and fetching now say "from <name>" for the one bridge whose list says `"relay": 1` and names the torrent
+  (`remotes.js` `lenderName`; `mergeListing` drops `relay` when a list cannot be read), else "from your other
+  Mote"; the name is words only); pieces a lender gets after the last `have` are not announced until the
   next load asks; `downLimit` also limits pieces from a pair; a lender's list knowledge is in memory only, so after a
   restart the first play of a torrent waits for its lists (within the 2 s); PEX passes the loopback peer's address and
   port to the swarm (rule 8). The owner of the lending bridge learns which of its torrents this one loads (a play, a mode,
