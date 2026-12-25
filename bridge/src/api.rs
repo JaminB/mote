@@ -1305,12 +1305,7 @@ async fn health(State(app): S, body: Bytes) -> Response {
                     .ok()
             });
     }
-    // the session's connect counts, as `/bridge`'s `traffic.connects` (`peers::sample` reads them
-    // so too; it is left to `/bridge` and housekeeping, which also count incoming peers)
-    let tcp = app.session.stats_snapshot().connections.tcp;
     let me = h::Me {
-        tried: tcp.v4.attempts.saturating_add(tcp.v6.attempts),
-        made: tcp.v4.successes.saturating_add(tcp.v6.successes),
         incoming: app.incoming_reached.load(Ordering::Relaxed),
         peak: app.store.line_peak(),
         limit: app.running.lock().unwrap().down_limit,

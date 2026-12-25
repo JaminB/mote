@@ -347,16 +347,56 @@ pub fn merit(rate: f64, share: f64) -> f64 {
     rate * share
 }
 
+/// The most of the counts of the trackers that report anyone for a hash, held to 4 times the
+/// next plus 4 when two or more report: one tracker alone cannot lift a torrent far above what
+/// the others say (a tracker that answers 10,000,000 for everything).
+pub fn held(v: &[u64]) -> u64 {
+    let (mut top, mut second) = (0u64, 0u64);
+    for &x in v {
+        if x > top {
+            second = top;
+            top = x;
+        } else if x > second {
+            second = x;
+        }
+    }
+    if v.len() >= 2 {
+        top.min(second.saturating_mul(4).saturating_add(4))
+    } else {
+        top
+    }
+}
+
 /// Each answer's share of one round: over the hashes some tracker of the round reports anyone
-/// for (s + l > 0), the mean of this tracker's s + l over the most any tracker reported. `None`
-/// for an answer with no such hash (it says nothing of the tracker's yield).
+/// for (s + l > 0), the mean of this tracker's s + l over the most any tracker reported. A count
+/// above the hold (`held`) is not believed and counts as none, so a tracker that inflates its
+/// counts never ranks above an honest one. `None` for an answer with no such hash (it says nothing of
+/// the tracker's yield).
 pub fn shares(answers: &[Vec<(Hash, Counts)>]) -> Vec<Option<f64>> {
-    let people = |c: &Counts| c.s as f64 + c.l as f64;
-    let mut most: HashMap<Hash, f64> = HashMap::new();
+    let people = |c: &Counts| c.s as u64 + c.l as u64;
+    let mut reports: HashMap<Hash, Vec<u64>> = HashMap::new();
+    for a in answers {
+        for (h, c) in a {
+            let r = reports.entry(*h).or_default();
+            if people(c) > 0 {
+                r.push(people(c));
+            }
+        }
+    }
+    let hold: HashMap<Hash, u64> = reports.iter().map(|(h, r)| (*h, held(r))).collect();
+    let count = |h: &Hash, c: &Counts| {
+        let v = people(c);
+        if v > hold[h] {
+            0
+        } else {
+            v
+        }
+    };
+    let mut most: HashMap<Hash, u64> = HashMap::new();
     for a in answers {
         for (h, c) in a {
             let m = most.entry(*h).or_default();
-            *m = m.max(people(c));
+            *m = (*m).max(count(h, c));
         }
     }
     answers
@@ -366,7 +406,7 @@ pub fn shares(answers: &[Vec<(Hash, Counts)>]) -> Vec<Option<f64>> {
                 .iter()
                 .filter_map(|(h, c)| {
                     let m = most[h];
-                    (m > 0.0).then(|| people(c) / m)
+                    (m > 0).then(|| count(h, c) as f64 / m as f64)
                 })
                 .collect();
             (!v.is_empty()).then(|| v.iter().sum::<f64>() / v.len() as f64)
@@ -564,23 +604,31 @@ impl Cache {
     }
 }
 
-/// One round's answers joined per hash: no trimming (a healthy torrent often lives on one
-/// tracker), the most any tracker said of each count, how many trackers report anyone for it
-/// (s + l > 0: BEP 15 answers zeros for a hash a tracker does not know, so an answer alone says
-/// nothing) and how many answered.
+/// One round's answers joined per hash: the most any tracker said of each count (a healthy torrent
+/// often lives on one tracker), seeders and leechers held to 4 x the next tracker's + 4 when two or
+/// more report anyone (`held`), how many trackers report anyone for it (s + l > 0: BEP 15 answers
+/// zeros for a hash a tracker does not know, so an answer alone says nothing) and how many
+/// answered.
 pub fn merge(answers: &[Vec<(Hash, Counts)>]) -> HashMap<Hash, (Counts, u32, u32)> {
     let mut out: HashMap<Hash, (Counts, u32, u32)> = HashMap::new();
+    let mut reports: HashMap<Hash, (Vec<u64>, Vec<u64>)> = HashMap::new();
     for a in answers {
         for (h, c) in a {
             let e = out.entry(*h).or_default();
-            e.0.s = e.0.s.max(c.s);
             e.0.c = e.0.c.max(c.c);
-            e.0.l = e.0.l.max(c.l);
             if c.s > 0 || c.l > 0 {
                 e.1 += 1;
+                let r = reports.entry(*h).or_default();
+                r.0.push(c.s as u64);
+                r.1.push(c.l as u64);
             }
             e.2 += 1;
         }
+    }
+    for (h, (s, l)) in reports {
+        let e = out.get_mut(&h).expect("every reported hash was answered");
+        e.0.s = held(&s) as u32;
+        e.0.l = held(&l) as u32;
     }
     out
 }
@@ -668,8 +716,6 @@ impl Observed {
 /// This connection, as the reply's `me` says it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Me {
-    pub tried: u64,
-    pub made: u64,
     pub incoming: bool,
     pub peak: Option<u64>,
     pub limit: Option<u64>,
@@ -714,11 +760,6 @@ pub fn facts_json(
     answered: usize,
     facts: &[(Hash, Fact)],
 ) -> Value {
-    let reach = if me.tried > 0 {
-        ((me.made as f64 / me.tried as f64) * 1000.0).round() / 1000.0
-    } else {
-        0.0
-    };
     let mut t = Map::new();
     for (h, f) in facts {
         let (s, l, c, n, a, age) = match f.swarm {
@@ -754,8 +795,7 @@ pub fn facts_json(
     json!({
         "at": at,
         "me": {
-            "reach": reach, "tried": me.tried, "made": me.made, "incoming": me.incoming,
-            "peak": me.peak, "limit": me.limit,
+            "incoming": me.incoming, "peak": me.peak, "limit": me.limit,
         },
         "trackers": { "asked": asked, "answered": answered },
         "t": t,
@@ -1174,11 +1214,12 @@ mod tests {
             (h(2), Counts { s: 0, c: 7, l: 0 }),
         ];
         let m = merge(&[a, b, c]);
+        // two report anyone: 140 seeders against 2 is held to 4 x 2 + 4
         assert_eq!(
             m[&h(1)],
             (
                 Counts {
-                    s: 140,
+                    s: 12,
                     c: 5231,
                     l: 12
                 },
@@ -1313,8 +1354,6 @@ mod tests {
     #[test]
     fn the_reply_is_numbers_and_booleans() {
         let me = Me {
-            tried: 2210,
-            made: 464,
             incoming: false,
             peak: Some(11_744_051),
             limit: None,
@@ -1363,8 +1402,7 @@ mod tests {
             j,
             json!({
                 "at": 1_798_100_000u64,
-                "me": { "reach": 0.21, "tried": 2210, "made": 464, "incoming": false,
-                        "peak": 11_744_051, "limit": null },
+                "me": { "incoming": false, "peak": 11_744_051, "limit": null },
                 "trackers": { "asked": 5, "answered": 4 },
                 "t": {
                     SINTEL: { "state": "fresh", "s": 140, "l": 12, "c": 5231, "n": 4, "a": 5, "age": 0,
@@ -1375,9 +1413,96 @@ mod tests {
                 }
             })
         );
+        // this connection's reach is no input to the score: never sent
+        let me0 = facts_json(0, &Me::default(), 0, 0, &[]);
         assert_eq!(
-            facts_json(0, &Me::default(), 0, 0, &[])["me"]["reach"],
-            json!(0.0)
+            me0["me"],
+            json!({ "incoming": false, "peak": null, "limit": null })
         );
+    }
+
+    #[test]
+    fn one_trackers_count_is_held_to_four_times_the_next_plus_four() {
+        // (counts of the trackers reporting anyone) -> the count kept
+        for (v, want) in [
+            (vec![], 0),
+            (vec![10_000_000], 10_000_000), // alone: nothing to hold it to
+            (vec![10_000_000, 100], 404),
+            (vec![100, 10_000_000, 90], 404),
+            (vec![140, 2], 12),
+            (vec![404, 100], 404),
+            (vec![405, 100], 404),
+            (vec![0, 9], 4),
+            (vec![50, 0], 4),
+            (vec![u64::MAX, u64::MAX], u64::MAX),
+        ] {
+            assert_eq!(held(&v), want, "{v:?}");
+        }
+        // merged: seeders and leechers each held; zeros (a tracker that does not know it) do not count
+        let liar = vec![(h(1), k(10_000_000, 10_000_000))];
+        let honest = vec![(h(1), k(100, 20))];
+        let blank = vec![(h(1), k(0, 0))];
+        let m = merge(&[liar.clone(), honest, blank]);
+        assert_eq!(
+            (m[&h(1)].0.s, m[&h(1)].0.l, m[&h(1)].1, m[&h(1)].2),
+            (404, 84, 2, 3)
+        );
+        let alone = merge(&[liar, vec![(h(1), k(0, 0))]]);
+        assert_eq!(alone[&h(1)].0.s, 10_000_000);
+    }
+
+    #[test]
+    fn a_tracker_inflating_its_counts_never_ranks_above_an_honest_one() {
+        // three rounds over three hashes: two honest trackers, one that says 10,000,000 for all
+        let liar = |hs: &[u8]| {
+            hs.iter()
+                .map(|&i| (h(i), k(10_000_000, 10_000_000)))
+                .collect::<Vec<_>>()
+        };
+        let rounds = [
+            vec![
+                vec![(h(1), k(100, 10)), (h(2), k(30, 3))],
+                vec![(h(1), k(80, 9)), (h(2), k(25, 1))],
+                liar(&[1, 2]),
+            ],
+            vec![vec![(h(3), k(12, 0))], vec![(h(3), k(10, 2))], liar(&[3])],
+            vec![vec![(h(1), k(90, 4))], vec![(h(1), k(95, 3))], liar(&[1])],
+        ];
+        let now = Instant::now();
+        let names = list(3);
+        let mut rank = Rank::default();
+        for r in &rounds {
+            for (t, share) in shares(r).into_iter().enumerate() {
+                rank.answered(&names[t], Duration::from_millis(30), now, share);
+            }
+        }
+        let m = |i: usize| {
+            let st = rank.stat(&names[i]);
+            merit(st.rate, st.share)
+        };
+        assert!(
+            m(2) <= m(0) && m(2) <= m(1),
+            "liar {} honest {} {}",
+            m(2),
+            m(0),
+            m(1)
+        );
+    }
+
+    #[test]
+    fn a_leechers_only_answer_counts_toward_n() {
+        let m = merge(&[vec![(h(1), k(0, 7))], vec![(h(1), k(0, 0))]]);
+        assert_eq!(m[&h(1)], (Counts { s: 0, c: 0, l: 7 }, 1, 2));
+    }
+
+    #[test]
+    fn a_request_holds_at_most_one_hundred_hashes() {
+        assert_eq!(MAX_HASHES, 100);
+        let body = |n: usize| {
+            let h: Vec<String> = (0..n).map(|i| format!("{i:040x}")).collect();
+            serde_json::to_vec(&json!({ "h": h })).unwrap()
+        };
+        assert!(parse_request(&body(100)).is_ok());
+        assert!(parse_request(&body(101)).is_err());
     }
 }
