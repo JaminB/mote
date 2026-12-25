@@ -80,7 +80,7 @@ import { createDeclarative, supplied, suppliedLines } from './plugin-sources.js'
 import { LIMITS as FILE_LIMITS, fileName as libFileName, fileKind, select as selectParts, pluginSection, pack, packBackup, measure, unpack, countParts, errorText as fileErrorText } from './libfile.js'
 import { plan as importPlan, batchOf, touchedHashes, undoOf, undoBatch, kindCounts, kindsLine, fits, previewModel, resultModel, undoneText, pluginRows, zipCheck, exportRows, saveLabel, IO_TEXT } from './libplan.js'
 import { suppliedOf } from './source-fields.js'
-import { createHealthCache, createHealthQueue, createSightings, checkFacts, markView, lineView, whyView, wantsAsk, needOfEntry, needFor, isHash, checkable, badgesRow, listHealth, holdsHealth, lineWanted, swapLine, takesHealth, sortByHealth, checkedSecs, ageWords, sweepMarks, unscoredWords, waitBefore, K as HEALTH_K } from './health.js'
+import { createHealthCache, createHealthQueue, createSightings, checkFacts, markView, lineView, whyView, wantsAsk, needOfEntry, needFor, isHash, checkable, badgesRow, listHealth, holdsHealth, lineWanted, swapLine, takesHealth, sortByHealth, checkedSecs, ageWords, sweepMarks, unscoredWords, waitBefore, K as HEALTH_K, markHash } from './health.js'
 
 // remotes (pad-*.js): declared here, before the first view is drawn; the rest is near the end of the file
 const PAD_STORE = 'mote:pads'
@@ -603,6 +603,7 @@ async function healthAsk (list, deep = false) {
   if (!j) throw new Error('unreadable answer')
   if (j.me) HL.me = j.me
   for (const [hh, facts] of Object.entries(j.t)) HL.cache.set(hh, facts)
+  healthRerun() // every answer in (the queue's, a plugin's, a deep check) may change a search by health
   return j.t
 }
 const healthQueue = createHealthQueue({
@@ -614,7 +615,7 @@ const healthQueue = createHealthQueue({
       throw e // the queue pauses (429, 403, the network) or lets the hashes go
     } finally { setTimeout(() => { for (const hh of list) paintHash(hh) }) } // what was not answered is no longer checking
   },
-  got: hh => { paintHash(hh); healthRerun() }
+  got: hh => paintHash(hh)
 })
 function healthInfo (info) {
   HL.on = takesHealth(info) && info.health.on === true
@@ -630,8 +631,8 @@ function healthRerun () {
   if (r.view !== 'search' || !usesHealth(parseQuery(r.query.q || ''))) return
   HL.rerun = setTimeout(() => {
     HL.rerun = null; HL.ranAt = Date.now()
-    const now = parseRoute(location.hash)
-    if (now.view === 'search') showSearch(now, { typing: true })
+    // the guarded redraw: focus and scroll kept, nothing drawn under a dialog or the player
+    if (parseRoute(location.hash).view === 'search') refreshSection()
   }, waitBefore(HL.ranAt, Date.now()))
 }
 function healthProbe () {
@@ -693,6 +694,8 @@ function observeHealth (el) {
 }
 const paintHash = hh => { for (const el of document.querySelectorAll(`[data-hh="${hh}"]`)) paintHealth(el) }
 const repaintHealth = () => { for (const el of document.querySelectorAll('[data-hh]')) paintHealth(el) }
+// an answer on screen goes stale with time alone (its 10 minutes): the marks are drawn again, nothing is asked
+setInterval(() => { if (HL.els.size && document.visibilityState !== 'hidden') repaintHealth() }, 30e3)
 function paintHealth (el) {
   if (el.classList.contains('hline')) return paintLine(el)
   if (!healthHere()) { el.replaceChildren(); el.className = 'hm off'; el.removeAttribute('role'); el.removeAttribute('aria-label'); return }
@@ -1567,7 +1570,7 @@ const itemMark = item => { const r = firstPart(item); return r ? refMark(r.h, r.
 const allHere = item => { const hh = hashOf(item); const rs = (item.refs || []).filter(r => r.h === hh); return rs.length > 0 && rs.every(r => !!refMark(r.h, r.i)) }
 // what one version of a film or a book needs to play (stream health), from its size and running time
 const versionNeed = v => v ? needFor({ kind: 'video', size: v.size, dur: v.dur }) : 0
-const movieTile = mv => mediaTile({ link: href.movie(mv.id), shape: 'poster', title: mv.title, year: tileYear(mv), sub: [movieTileLine(mv), mv.edition, badgeFor(mv)].filter(Boolean).join(' · '), th: mv.th, own: mv.ownTh, seed: mv.id, unwatched: !mv.watched, disk: itemMark(mv), ph: hashOf(mv), hh: hashOf(mv), need: versionNeed(mv.versions?.[0]) })
+const movieTile = mv => mediaTile({ link: href.movie(mv.id), shape: 'poster', title: mv.title, year: tileYear(mv), sub: [movieTileLine(mv), mv.edition, badgeFor(mv)].filter(Boolean).join(' · '), th: mv.th, own: mv.ownTh, seed: mv.id, unwatched: !mv.watched, disk: itemMark(mv), ph: hashOf(mv), hh: markHash(mv), need: versionNeed(mv.versions?.[0]) })
 const showTile = s => mediaTile({ link: href.show(s.id), shape: 'poster', title: s.title, year: tileYear(s), sub: [showTileLine(s) + (s.counts.unwatched && !s.watched ? ` · ${s.counts.unwatched} unwatched` : ''), badgeFor(s)].filter(Boolean).join(' · '), th: s.th, own: s.ownTh, seed: s.id, ph: hashOf(s), hh: hashOf(s), here: allHere(s) })
 const albumTile = (al, sq = true) => mediaTile({ link: href.album(al.artistId, al.id), title: al.title, year: al.year, sub: [al.artist, al.year, badgeFor(al)].filter(Boolean).join(' · '), th: al.th, seed: al.id, sq, ph: hashOf(al), hh: hashOf(al), here: allHere(al) })
 const artistTile = a => mediaTile({ link: href.artist(a.id), title: a.name, sub: plural(a.albums.length, 'album'), th: a.th, seed: a.id, sq: true })
@@ -1748,8 +1751,8 @@ function searchFileRow (x) {
 }
 const why = w => w?.length ? h('div', { class: 'why' }, whyText(w)) : null
 // sort:health: a catalog item by its first torrent, a search's file row by its own
-const itemHealth = x => x.h ? healthScore(x.h) : healthScore(hashOf(x), x.kind === 'movie' ? versionNeed(x.versions?.[0]) : undefined)
-const itemSeeders = x => HL.cache.get(x.h || hashOf(x))?.facts.s ?? null
+const itemHealth = x => x.h ? healthScore(x.h) : x.kind === 'movie' ? healthScore(markHash(x), versionNeed(x.versions?.[0])) : healthScore(hashOf(x))
+const itemSeeders = x => HL.cache.get(x.h || (x.kind === 'movie' ? markHash(x) : hashOf(x)))?.facts.s ?? null
 
 /* ---- files (torrent inventory) ---- */
 
@@ -2898,7 +2901,7 @@ function renderLoader (mine, r, show) {
 // stream health's score and seeders for the loader's "few people share this" (stages.js), when known
 function loaderHealth (hh) {
   const n = healthScore(hh)
-  return n == null ? null : { score: n, seeders: HL.cache.get(hh)?.facts.s ?? 0 }
+  return n == null ? null : { score: n, seeders: HL.cache.get(hh)?.facts.s ?? null }
 }
 // Everything the loader needs to know, as plain values (stages.js turns them into steps).
 function factsOf (mine) {
@@ -5039,7 +5042,7 @@ async function showPluginTab (r, { warmed = false } = {}) {
   try {
     const raw = await PL.host.call(r.pid, 'view', [{ tab: r.tab, path: r.path, query: r.query }])
     tree = checkView(raw, { hosts: p.rec.granted.hosts, assets: new Set(p.rec.manifest.files), thumbs: p.rec.granted.permissions.includes('library.read'), perms: new Set(p.rec.granted.permissions) })
-    noteView(PLUGIN_RETURNED, r.pid, tree, linkRules(p.rec.granted))
+    await noteView(PLUGIN_RETURNED, r.pid, tree, linkRules(p.rec.granted))
   } catch (err) {
     if (stale()) return
     view.replaceChildren(attribution(), h('h1', { class: 'display' }, tab.label), h('p', { class: 'notice' }, `${p.rec.name} could not show this: ${err.message}`), h('p', {}, h('a', { class: 'link', href: href.plugins() }, 'plugins')))

@@ -373,6 +373,8 @@ const isMedia = f => f?.m && (f.m.kind === 'video' || f.m.kind === 'audio') && !
 /** A library entry's need: its largest video (an episode when it says so), else all its audio, else the default. */
 /** The need is the default guess (nothing known of the file), not one worked out from it. */
 export const guessedNeed = need => need === K.NEED_DEFAULT
+/** The hash a film's mark and health sort are for: its shown version's first part (whose need they use), else its first torrent. */
+export const markHash = item => item?.versions?.[0]?.parts?.[0]?.h || item?.refs?.[0]?.h || null
 const needWords = need => guessedNeed(need) ? 'not known yet' : rate(need)
 
 export function needOfEntry (e) {

@@ -18,6 +18,7 @@ export const NO_PEERS_BRIDGE_AFTER = 60
 export const STILL_LOOKING_AFTER = 25 // through the bridge: "still looking" from here until the warning
 export const FEW_AFTER = 8 // seconds at "finding peers" before the loader names how few share a torrent stream health scored poorly
 export const FEW_SCORE = 49 // the highest score that counts as "few share this"
+export const FEW_SEEDERS = 10 // and fewer seeders than stream health's own "few" (K.FEW in health.js): a low score for another reason says nothing of how many share
 const fewWords = n => Number.isInteger(n) && n > 0 ? `few people share this: ${n}` : 'nobody shares the whole file right now'
 export const noPeersAfter = mode => mode === 'bridge' ? NO_PEERS_BRIDGE_AFTER : NO_PEERS_AFTER
 export const SLOW_META_AFTER = 45 // seconds with peers but no file details before saying so
@@ -142,7 +143,9 @@ function peersStep (s) {
   }
   if (s.mode !== 'bridge') return { id: 'peers', label: LABEL.peers, done, detail: 'webrtc peers only' }
   // stream health already said few share it: after a while, say how few rather than only "still looking"
-  const few = s.health && s.health.score <= FEW_SCORE && s.waited >= FEW_AFTER ? fewWords(s.health.seeders) : null
+  // only a count the trackers gave: none known (a DHT-only answer) is not "nobody"
+  const n = s.health?.seeders
+  const few = s.health && s.health.score <= FEW_SCORE && s.waited >= FEW_AFTER && Number.isInteger(n) && n < FEW_SEEDERS ? fewWords(n) : null
   if (few) return { id: 'peers', label: LABEL.peers, done, detail: few }
   // the bridge announces a torrent to public trackers: beside its own from 0.8.0 (publicTrackers), only
   // them before (fallback, which a 0.8.0 bridge still sends when it holds no tracker of its own)

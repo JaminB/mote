@@ -77,16 +77,19 @@ export function noteResults (returned, pid, items) {
   for (const x of items || []) if (x?.hash) returned.note(pid, x.hash, x.ownTrackers === true)
 }
 /** The open actions of a checked view tree -> the returned set, reduced as the page reduces them. rules: linkRules(). */
-export function noteView (returned, pid, tree, rules) {
+export async function noteView (returned, pid, tree, rules) {
   let n = 0
+  const opens = []
   const walk = (v, d) => {
     if (!v || typeof v !== 'object' || d > 64 || n > 5000) return
     n++
     if (Array.isArray(v)) { for (const x of v) walk(x, d + 1); return }
-    if (typeof v.open === 'string') { const link = reduceMagnet(v.open, rules); if (link) returned.note(pid, link.hash, carriesOwn(link)) }
+    if (typeof v.open === 'string') opens.push(v.open)
     for (const k of Object.keys(v)) if (v[k] && typeof v[k] === 'object') walk(v[k], d + 1)
   }
   walk(tree, 0)
+  // reduced as the open itself is (reduceLink: share links too), so what can be opened can be checked
+  for (const text of opens) { const link = await reduceLink(text, rules); if (link) returned.note(pid, link.hash, carriesOwn(link)) }
 }
 
 /**

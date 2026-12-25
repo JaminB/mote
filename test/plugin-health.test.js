@@ -6,6 +6,7 @@ import { buildApi, createReturned, noteResults, noteView, BUDGETS, API_LIMITS } 
 import { validateManifest } from '../js/plugin-manifest.js'
 import { createPluginStore } from '../js/plugin-store.js'
 import { score, pluginView, needOfEntry, K } from '../js/health.js'
+import { encodeLink } from '../js/codec.js'
 
 const A = 'a'.repeat(40) // listed by the plugin
 const B = 'b'.repeat(40) // listed by the plugin
@@ -374,7 +375,16 @@ describe('what a plugin listed (createReturned, noteResults, noteView)', () => {
     expect(r.firstAsked('p', A, 12)).toBe(12)
   })
 
-  it('notes a page of results and the open actions of a view, reduced as the page reduces them', () => {
+  it('the kit lists a search as the page does: up to its 100 rows, the 31st noted too', async () => {
+    const rows = Array.from({ length: 31 }, (_, i) => `{ title: 'Row ${i}', magnet: '${'0'.repeat(38)}' + (${i + 10}).toString(16) }`)
+    const main = `module.exports = { search: () => ({ items: [${rows.join(', ')}] }), check: list => mote.health.check(list) }`
+    const deps = fakeDeps()
+    run = await runPlugin({ 'plugin.json': manifest(), 'main.js': main }, { deps })
+    expect((await run.search()).items.length).toBe(31)
+    expect(deps.returned.of('org.example.health', '0'.repeat(38) + (40).toString(16))).toBe('listed')
+  })
+
+  it('notes a page of results and the open actions of a view, reduced as the page reduces them', async () => {
     const r = createReturned()
     noteResults(r, 'p', [{ hash: A }, { hash: null }, { hash: OWN, ownTrackers: true }, null])
     expect([r.of('p', A), r.of('p', OWN)]).toEqual(['listed', 'own'])
@@ -382,17 +392,19 @@ describe('what a plugin listed (createReturned, noteResults, noteView)', () => {
       type: 'stack',
       children: [
         { type: 'button', label: 'x', action: { open: 'magnet:?xt=urn:btih:' + B + '&tr=' + encodeURIComponent(OWN_TRACKER) } },
-        { type: 'shelf', children: [{ type: 'tile', title: 't', action: { open: F } }, { type: 'tile', title: 'u', action: { open: 'not a link' } }] }
+        { type: 'shelf', children: [{ type: 'tile', title: 't', action: { open: F } }, { type: 'tile', title: 'u', action: { open: 'not a link' } }] },
+        // a share link opens as the page opens it (reduceLink), so it is noted too
+        { type: 'tile', title: 's', action: { open: 'https://mote.example/#' + encodeLink({ hash: '7'.repeat(40), name: 'Desk' }) } }
       ]
     }
-    noteView(r, 'v', tree, { hosts: ['tracker.example.org'], trackers: true })
-    expect([r.of('v', B), r.of('v', F)]).toEqual(['own', 'listed'])
-    noteView(r, 'w', tree, { hosts: [], trackers: false }) // without the trackers permission the tracker is dropped from the link
+    await noteView(r, 'v', tree, { hosts: ['tracker.example.org'], trackers: true })
+    expect([r.of('v', B), r.of('v', F), r.of('v', '7'.repeat(40))]).toEqual(['own', 'listed', 'listed'])
+    await noteView(r, 'w', tree, { hosts: [], trackers: false }) // without the trackers permission the tracker is dropped from the link
     expect(r.of('w', B)).toBe('listed')
     // a tree too deep is walked no further than 64 levels
     let deep = { action: { open: A } }
     for (let i = 0; i < 70; i++) deep = { children: [deep] }
-    noteView(r, 'd', deep, {})
+    await noteView(r, 'd', deep, {})
     expect(r.of('d', A)).toBeNull()
   })
 })

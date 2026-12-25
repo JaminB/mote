@@ -9,7 +9,7 @@ import { fromFiles, workerSource } from '../js/plugin-package.js'
 import { createPluginHost } from '../js/plugin-host.js'
 import { createPluginStore } from '../js/plugin-store.js'
 import { buildApi, createActivation, createReturned, noteResults } from '../js/plugin-api.js'
-import { searchResults, linkRules } from '../js/plugin-page.js'
+import { searchResults, linkRules, PROVIDER_ROWS } from '../js/plugin-page.js'
 import { createDeclarative } from '../js/plugin-sources.js'
 import { MessageChannel } from 'node:worker_threads'
 
@@ -186,7 +186,7 @@ export async function runPlugin (pkgOrFiles, { deps = fakeDeps(), store = create
     search: async (args = {}) => {
       const raw = await host.call(m.id, 'search', [{ provider: m.contributes.search[0]?.id, query: '', page: 1, ...args }])
       const granted = { permissions: m.permissions, hosts: m.hosts }
-      const res = searchResults(raw, m.hosts, 30, linkRules(granted))
+      const res = searchResults(raw, m.hosts, PROVIDER_ROWS, linkRules(granted))
       noteResults(deps.returned, m.id, res.items)
       return res
     },

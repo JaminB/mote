@@ -3,7 +3,7 @@ import {
   K, BANDS, bandOf, needFor, score, REASON_WORDS, bandWords, label, ageWords, glyph, sortByHealth,
   takesHealth, checkable, checkFacts, createHealthCache, createHealthQueue,
   needOfEntry, wantsAsk, ASK_AGAIN, createSightings, markView, checkedSecs, lineView, whyView, badgesRow,
-  pluginView, sweepMarks, shown, unscoredWords, waitBefore, listHealth, lineWanted, holdsHealth, swapLine
+  pluginView, sweepMarks, shown, unscoredWords, waitBefore, listHealth, lineWanted, holdsHealth, swapLine, markHash
 } from '../js/health.js'
 
 const H = n => String(n).padStart(40, '0').replace(/[^0-9a-f]/g, '0')
@@ -993,5 +993,15 @@ describe('health: the queue backs off', () => {
     expect(asks.length).toBe(1)
     release(); await new Promise(resolve => setTimeout(resolve, 5))
     expect(asks.length).toBe(2)
+  })
+})
+
+describe('markHash', () => {
+  it('a film is marked for the version it shows (whose need is used), not the first torrent listed', () => {
+    const mv = { refs: [{ h: H(1), i: 0 }, { h: H(2), i: 0 }], versions: [{ parts: [{ h: H(2), i: 0 }] }, { parts: [{ h: H(1), i: 0 }] }] }
+    expect(markHash(mv)).toBe(H(2))
+    expect(markHash({ refs: [{ h: H(3), i: 0 }] })).toBe(H(3))
+    expect(markHash({ versions: [{ parts: [] }], refs: [{ h: H(4) }] })).toBe(H(4))
+    expect(markHash({})).toBe(null)
   })
 })
