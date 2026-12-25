@@ -228,6 +228,60 @@ pub fn file_ranges(
     out
 }
 
+/// Bytes of each file whose pieces are verified on disk (`file_ranges`, summed); `files` are each
+/// file's (offset in the torrent, length). The bridge's one measure of a file's progress, so a file
+/// is complete only once every piece of it is in the bitfield. librqbit's own per-file counter
+/// (`TorrentStats::file_progress`) adds a piece's bytes each time a piece completes, never checking
+/// whether it was had already: in a real swarm it counted one piece twice and reached the file's
+/// length with that piece still missing, and the bridge, taking the file for complete, deselected it
+/// and paused the torrent while a player waited on that piece.
+pub fn file_have(have: &[u8], piece_len: u64, total_len: u64, files: &[(u64, u64)]) -> Vec<u64> {
+    files
+        .iter()
+        .map(|&(off, len)| {
+            file_ranges(have, piece_len, total_len, off, len)
+                .iter()
+                .map(|(s, e)| e - s)
+                .sum()
+        })
+        .collect()
+}
+
+/// Has librqbit's per-file counter (`file_progress`) run ahead of the bitfield: at or past the
+/// file's length while some of its pieces are missing? librqbit then never hands out the file's
+/// queued pieces again (`iter_queued_pieces` skips a file whose counter equals its length), so what
+/// is missing comes only to a stream reading over it; a pause does not reset the counter, a load does.
+pub fn counter_ran_ahead(counter: u64, have: u64, len: u64) -> bool {
+    counter >= len && have < len
+}
+
+/// At most one reload for a counter that ran ahead per torrent in this long.
+pub const COUNTER_RELOAD_MS: u64 = 600_000;
+
+/// One file of a live torrent, as `counter_reload_due` reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Counted {
+    /// librqbit's own per-file counter.
+    pub counter: u64,
+    /// Its bytes in the bitfield (`file_have`).
+    pub have: u64,
+    pub len: u64,
+    /// librqbit fetches it (in `only_files`).
+    pub selected: bool,
+}
+
+/// Load a live torrent again so librqbit counts its files afresh: a file it fetches has a counter
+/// that ran ahead (`counter_ran_ahead`), nobody reads the torrent (a read holds the old handle, and
+/// its own stream asks for the piece it waits on anyway), and no such reload of it in the last
+/// `COUNTER_RELOAD_MS` (`last`, ms on the monotonic clock, `now` the same).
+pub fn counter_reload_due(files: &[Counted], readers: bool, last: Option<u64>, now: u64) -> bool {
+    !readers
+        && last.is_none_or(|t| now.saturating_sub(t) >= COUNTER_RELOAD_MS)
+        && files
+            .iter()
+            .any(|f| f.selected && counter_ran_ahead(f.counter, f.have, f.len))
+}
+
 /// Clears in `have` (as `file_ranges` reads it) every piece that overlaps the file's bytes
 /// `[file_offset, file_offset + file_len)`, the pieces it shares with its neighbours too: for a file
 /// moved out of the torrent's folder (kept). librqbit re-creates it empty, so any piece with a byte
@@ -637,6 +691,117 @@ mod tests {
         assert_eq!(file_ranges(&have, 4, 40, 30, 10), vec![(2, 6)]);
         // All present.
         assert_eq!(file_ranges(&[0xff, 0xff], 4, 40, 3, 30), vec![(0, 30)]);
+    }
+
+    /// A file is complete only with every piece of it in the bitfield, whatever librqbit's own
+    /// per-file counter says (it counted one piece twice in a real swarm and reached the length).
+    #[test]
+    fn a_file_has_only_the_bytes_of_its_verified_pieces() {
+        // 4 pieces of 10 bytes, total 35; files: 0..12, 12..30, 30..35
+        let files = [(0, 12), (12, 18), (30, 5)];
+        assert_eq!(file_have(&[0xf0], 10, 35, &files), vec![12, 18, 5]);
+        // piece 1 (bytes 10..20) missing: both files it touches lack exactly their part of it
+        assert_eq!(file_have(&[0b1011_0000], 10, 35, &files), vec![10, 10, 5]);
+        // one interior piece missing keeps a whole file one piece short of its length
+        let big = [(0, 40)];
+        assert_eq!(file_have(&[0b1110_0000], 10, 40, &big), vec![30]);
+        assert_eq!(file_have(&[0xf0], 10, 40, &big), vec![40]);
+        // nothing known (checking, not loaded): no bytes; an empty file and no files
+        assert_eq!(file_have(&[], 10, 35, &files), vec![0, 0, 0]);
+        assert_eq!(file_have(&[0xff], 10, 35, &[(5, 0)]), vec![0]);
+        assert!(file_have(&[0xff], 10, 35, &[]).is_empty());
+    }
+
+    #[test]
+    fn a_counter_that_ran_ahead_is_loaded_again_once_nobody_reads() {
+        let ahead = Counted {
+            counter: 100,
+            have: 90,
+            len: 100,
+            selected: true,
+        };
+        let w = COUNTER_RELOAD_MS;
+        // (name, files, readers, last, now, due)
+        type Row = (&'static str, Vec<Counted>, bool, Option<u64>, u64, bool);
+        let rows: Vec<Row> = vec![
+            ("fires", vec![ahead], false, None, 5, true),
+            (
+                "past the window again",
+                vec![ahead],
+                false,
+                Some(1),
+                1 + w,
+                true,
+            ),
+            (
+                "counter past the length",
+                vec![Counted {
+                    counter: 110,
+                    ..ahead
+                }],
+                false,
+                None,
+                5,
+                true,
+            ),
+            ("not with a reader", vec![ahead], true, None, 5, false),
+            (
+                "not twice within the window",
+                vec![ahead],
+                false,
+                Some(1),
+                w,
+                false,
+            ),
+            (
+                "not when complete",
+                vec![Counted { have: 100, ..ahead }],
+                false,
+                None,
+                5,
+                false,
+            ),
+            (
+                "not when the counter is short",
+                vec![Counted {
+                    counter: 99,
+                    ..ahead
+                }],
+                false,
+                None,
+                5,
+                false,
+            ),
+            (
+                "not a file librqbit does not fetch",
+                vec![Counted {
+                    selected: false,
+                    ..ahead
+                }],
+                false,
+                None,
+                5,
+                false,
+            ),
+            (
+                "one such file of several",
+                vec![Counted { have: 100, ..ahead }, ahead],
+                false,
+                None,
+                5,
+                true,
+            ),
+            ("no files", vec![], false, None, 5, false),
+        ];
+        for (name, files, readers, last, now, due) in rows {
+            assert_eq!(
+                counter_reload_due(&files, readers, last, now),
+                due,
+                "{name}"
+            );
+        }
+        assert!(counter_ran_ahead(100, 0, 100));
+        assert!(!counter_ran_ahead(0, 0, 0), "an empty file is complete");
     }
 
     #[test]

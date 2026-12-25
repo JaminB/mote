@@ -43,10 +43,16 @@ pub(super) fn views(
     e: &TorrentEntry,
     page_alive: bool,
 ) -> Vec<FileView> {
-    facts(app, h.info_hash(), &h.stats().file_progress, e, page_alive)
-        .iter()
-        .map(view_of)
-        .collect()
+    facts(
+        app,
+        h.info_hash(),
+        &file_bytes(&app.session, h),
+        e,
+        page_alive,
+    )
+    .iter()
+    .map(view_of)
+    .collect()
 }
 
 pub(super) fn view_of(f: &Facts) -> FileView {
@@ -95,7 +101,7 @@ pub(super) fn all_facts(app: &App) -> Vec<Facts> {
             out.extend(facts(
                 app,
                 h.info_hash(),
-                &h.stats().file_progress,
+                &file_bytes(&app.session, &h),
                 &e,
                 alive,
             ));
@@ -136,7 +142,7 @@ fn scope(app: &App, hx: &str, idx: Option<usize>) -> Result<(TorrentEntry, Vec<u
 fn loaded_progress(app: &App, id: Id20) -> Vec<u64> {
     app.session
         .get(TorrentIdOrHash::Hash(id))
-        .map(|h| h.stats().file_progress)
+        .map(|h| file_bytes(&app.session, &h))
         .unwrap_or_default()
 }
 
@@ -346,7 +352,8 @@ pub fn refresh_downloads(app: &App) -> Value {
             continue;
         };
         let s = h.stats();
-        let f = facts(app, id, &s.file_progress, &e, alive);
+        let fp = file_bytes(&app.session, &h);
+        let f = facts(app, id, &fp, &e, alive);
         let (peers, down, up) = s.live.as_ref().map_or((0, 0, 0), |l| {
             (
                 l.snapshot.peer_stats.live as u64,
@@ -362,7 +369,7 @@ pub fn refresh_downloads(app: &App) -> Value {
             if !candidate {
                 continue;
             }
-            let have = s.file_progress.get(i).copied().unwrap_or(0);
+            let have = fp.get(i).copied().unwrap_or(0);
             let sampled = app
                 .store
                 .rates

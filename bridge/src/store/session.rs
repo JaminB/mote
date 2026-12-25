@@ -271,6 +271,31 @@ pub(super) fn resume_data(session: &Arc<librqbit::Session>, id: Id20) -> Option<
         .map(|(have, _)| have.as_raw_slice().to_vec())
 }
 
+/// Bytes of verified data per file of a loaded torrent, from its piece bitfield
+/// (`cache::file_have`), never librqbit's `file_progress`, which can count a piece twice and call a
+/// file complete with a piece of it missing. Empty while it is checking or not resolved, as
+/// `file_progress` is.
+pub fn file_bytes(session: &Arc<librqbit::Session>, h: &ManagedTorrent) -> Vec<u64> {
+    let Some(have) = resume_data(session, h.info_hash()) else {
+        return Vec::new();
+    };
+    h.with_metadata(|m| {
+        let files: Vec<(u64, u64)> = m
+            .file_infos
+            .iter()
+            .map(|fi| (fi.offset_in_torrent, fi.len))
+            .collect();
+        let l = m.lengths();
+        crate::cache::file_have(
+            &have,
+            l.default_piece_length() as u64,
+            l.total_length(),
+            &files,
+        )
+    })
+    .unwrap_or_default()
+}
+
 pub(super) fn resume_path(cache: &Path, hx: &str) -> PathBuf {
     cache.join(crate::SESSION_DIR).join(format!("{hx}.bitv"))
 }
