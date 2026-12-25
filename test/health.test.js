@@ -697,6 +697,26 @@ describe('health: the queue never sends a hash twice in one request', () => {
 })
 
 describe('health: second review', () => {
+  it('one tracker reporting seeders caps at CAP_ONE even when another reports only leechers (ns)', () => {
+    const f = { state: 'fresh', s: 500, l: 20, n: 2, ns: 1, age: 0, dht: null, own: null }
+    expect(score(f, {}, 300 * 1024).score).toBe(K.CAP_ONE)
+    expect(score(f, {}, 300 * 1024).reasons).toContain('one')
+    expect(score({ ...f, ns: 2 }, {}, 300 * 1024).score).toBeGreaterThan(K.CAP_ONE)
+    // without ns (an older bridge) n decides, as before
+    const { ns, ...old } = f
+    expect(score(old, {}, 300 * 1024).score).toBeGreaterThan(K.CAP_ONE)
+  })
+  it('checkFacts keeps ns only when it fits: never above n, zero exactly when nobody seeds', () => {
+    const t = o => checkFacts({ t: { ['a'.repeat(40)]: { state: 'fresh', s: 5, l: 1, n: 2, a: 3, age: 0, ...o } } })?.t['a'.repeat(40)] ?? null
+    expect(t({ ns: 1 }).ns).toBe(1)
+    expect(t({}).ns).toBeUndefined()
+    expect(t({ ns: null }).ns).toBeUndefined()
+    expect(t({ ns: 3 })).toBeNull() // more than n
+    expect(t({ ns: 0 })).toBeNull() // seeders, yet nobody reports them
+    expect(t({ s: 0, ns: 1 })).toBeNull() // reports seeders, yet none
+    expect(t({ s: 0, ns: 0 }).ns).toBe(0)
+    expect(t({ ns: 'x' })).toBeNull()
+  })
   const fresh = (facts, extra = {}) => ({ facts: { age: 0, dht: null, own: null, ...facts }, fresh: true, age: 0, ...extra })
   const sig = z => 1 / (1 + Math.exp(-z))
   it('two anchor rows computed by hand from the formula', () => {

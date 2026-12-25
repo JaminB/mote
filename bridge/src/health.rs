@@ -347,9 +347,10 @@ pub fn merit(rate: f64, share: f64) -> f64 {
     rate * share
 }
 
-/// The most of the counts of the trackers that report anyone for a hash, held to 4 times the
-/// next plus 4 when two or more report: one tracker alone cannot lift a torrent far above what
-/// the others say (a tracker that answers 10,000,000 for everything).
+/// The most of one count (seeders, or leechers) of the trackers that report it (above 0) for a
+/// hash, held to 4 times the next plus 4 when two or more report it: one tracker alone cannot
+/// lift a torrent far above what the others say (a tracker that answers 10,000,000 for
+/// everything). Give only the counts above 0.
 pub fn held(v: &[u64]) -> u64 {
     let (mut top, mut second) = (0u64, 0u64);
     for &x in v {
@@ -367,30 +368,38 @@ pub fn held(v: &[u64]) -> u64 {
     }
 }
 
-/// Each answer's share of one round: over the hashes some tracker of the round reports anyone
-/// for (s + l > 0), the mean of this tracker's s + l over the most any tracker reported. A count
-/// above the hold (`held`) is not believed and counts as none, so a tracker that inflates its
-/// counts never ranks above an honest one. `None` for an answer with no such hash (it says nothing of
-/// the tracker's yield).
-pub fn shares(answers: &[Vec<(Hash, Counts)>]) -> Vec<Option<f64>> {
-    let people = |c: &Counts| c.s as u64 + c.l as u64;
-    let mut reports: HashMap<Hash, Vec<u64>> = HashMap::new();
+/// Each hash's seeders and leechers as each tracker that reports them (above 0) said them.
+fn reported(answers: &[Vec<(Hash, Counts)>]) -> HashMap<Hash, (Vec<u64>, Vec<u64>)> {
+    let mut r: HashMap<Hash, (Vec<u64>, Vec<u64>)> = HashMap::new();
     for a in answers {
         for (h, c) in a {
-            let r = reports.entry(*h).or_default();
-            if people(c) > 0 {
-                r.push(people(c));
+            let e = r.entry(*h).or_default();
+            if c.s > 0 {
+                e.0.push(c.s as u64);
+            }
+            if c.l > 0 {
+                e.1.push(c.l as u64);
             }
         }
     }
-    let hold: HashMap<Hash, u64> = reports.iter().map(|(h, r)| (*h, held(r))).collect();
+    r
+}
+
+/// Each answer's share of one round: over the hashes some tracker of the round reports anyone
+/// for (s + l > 0), the mean of this tracker's s + l over the most any tracker reported. A count
+/// above its hold (`held`, seeders and leechers each) is not believed and counts as none, so a
+/// tracker that inflates its counts never ranks above an honest one. `None` for an answer with no
+/// such hash (it says nothing of the tracker's yield).
+pub fn shares(answers: &[Vec<(Hash, Counts)>]) -> Vec<Option<f64>> {
+    let hold: HashMap<Hash, (u64, u64)> = reported(answers)
+        .into_iter()
+        .map(|(h, (s, l))| (h, (held(&s), held(&l))))
+        .collect();
     let count = |h: &Hash, c: &Counts| {
-        let v = people(c);
-        if v > hold[h] {
-            0
-        } else {
-            v
-        }
+        let (hs, hl) = hold[h];
+        let s = c.s as u64;
+        let l = c.l as u64;
+        (if s > hs { 0 } else { s }) + (if l > hl { 0 } else { l })
     };
     let mut most: HashMap<Hash, u64> = HashMap::new();
     for a in answers {
@@ -546,6 +555,7 @@ pub struct Entry {
     pub counts: Counts,
     pub n: u32,
     pub a: u32,
+    pub ns: u32,
     pub at: Instant,
 }
 
@@ -605,27 +615,27 @@ impl Cache {
 }
 
 /// One round's answers joined per hash: the most any tracker said of each count (a healthy torrent
-/// often lives on one tracker), seeders and leechers held to 4 x the next tracker's + 4 when two or
-/// more report anyone (`held`), how many trackers report anyone for it (s + l > 0: BEP 15 answers
-/// zeros for a hash a tracker does not know, so an answer alone says nothing) and how many
-/// answered.
-pub fn merge(answers: &[Vec<(Hash, Counts)>]) -> HashMap<Hash, (Counts, u32, u32)> {
-    let mut out: HashMap<Hash, (Counts, u32, u32)> = HashMap::new();
-    let mut reports: HashMap<Hash, (Vec<u64>, Vec<u64>)> = HashMap::new();
+/// often lives on one tracker), seeders held against the trackers reporting seeders and leechers
+/// against those reporting leechers (`held`: 4 x the next + 4 when two or more report it); how many
+/// trackers report anyone for it (`n`, s + l > 0: BEP 15 answers zeros for a hash a tracker does
+/// not know, so an answer alone says nothing), how many answered (`a`) and how many report
+/// seeders (`ns`, s > 0). -> (counts, n, a, ns)
+pub fn merge(answers: &[Vec<(Hash, Counts)>]) -> HashMap<Hash, (Counts, u32, u32, u32)> {
+    let mut out: HashMap<Hash, (Counts, u32, u32, u32)> = HashMap::new();
     for a in answers {
         for (h, c) in a {
             let e = out.entry(*h).or_default();
             e.0.c = e.0.c.max(c.c);
             if c.s > 0 || c.l > 0 {
                 e.1 += 1;
-                let r = reports.entry(*h).or_default();
-                r.0.push(c.s as u64);
-                r.1.push(c.l as u64);
+            }
+            if c.s > 0 {
+                e.3 += 1;
             }
             e.2 += 1;
         }
     }
-    for (h, (s, l)) in reports {
+    for (h, (s, l)) in reported(answers) {
         let e = out.get_mut(&h).expect("every reported hash was answered");
         e.0.s = held(&s) as u32;
         e.0.l = held(&l) as u32;
@@ -744,8 +754,9 @@ impl State {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Fact {
     pub state: State,
-    /// The counts, trackers reporting anyone, trackers answering and the answer's age in seconds.
-    pub swarm: Option<(Counts, u32, u32, u64)>,
+    /// The counts, trackers reporting anyone, trackers answering, the answer's age in seconds and
+    /// trackers reporting seeders.
+    pub swarm: Option<(Counts, u32, u32, u64, u32)>,
     pub dht: Option<u32>,
     pub piece: Option<u64>,
     /// The bridge's own observation and its age in seconds.
@@ -762,16 +773,18 @@ pub fn facts_json(
 ) -> Value {
     let mut t = Map::new();
     for (h, f) in facts {
-        let (s, l, c, n, a, age) = match f.swarm {
-            Some((k, n, a, age)) => (
+        let (s, l, c, n, a, age, ns) = match f.swarm {
+            Some((k, n, a, age, ns)) => (
                 json!(k.s),
                 json!(k.l),
                 json!(k.c),
                 json!(n),
                 json!(a),
                 json!(age),
+                json!(ns),
             ),
             None => (
+                Value::Null,
                 Value::Null,
                 Value::Null,
                 Value::Null,
@@ -787,7 +800,7 @@ pub fn facts_json(
         t.insert(
             hex(h),
             json!({
-                "state": f.state.name(), "s": s, "l": l, "c": c, "n": n, "a": a, "age": age,
+                "state": f.state.name(), "s": s, "l": l, "c": c, "n": n, "ns": ns, "a": a, "age": age,
                 "dht": f.dht, "piece": f.piece, "own": own,
             }),
         );
@@ -1150,6 +1163,7 @@ mod tests {
             counts: Counts { s: 3, c: 1, l: 2 },
             n: 2,
             a: 3,
+            ns: 2,
             at: t0,
         };
         c.put(h(1), e);
@@ -1224,11 +1238,12 @@ mod tests {
                     l: 12
                 },
                 2,
-                3
+                3,
+                2
             )
         );
         // completions alone are no one there now
-        assert_eq!(m[&h(2)], (Counts { s: 0, c: 7, l: 0 }, 0, 2));
+        assert_eq!(m[&h(2)], (Counts { s: 0, c: 7, l: 0 }, 0, 2, 0));
     }
 
     fn k(s: u32, l: u32) -> Counts {
@@ -1240,7 +1255,7 @@ mod tests {
         // hash 1: most 100 (t0); hash 2: most 10 (t1); hash 3: nobody anywhere (left out)
         let answers = vec![
             vec![(h(1), k(90, 10)), (h(2), k(0, 0)), (h(3), k(0, 0))],
-            vec![(h(1), k(20, 5)), (h(2), k(8, 2)), (h(3), k(0, 0))],
+            vec![(h(1), k(25, 0)), (h(2), k(8, 2)), (h(3), k(0, 0))],
             vec![(h(3), k(0, 0))],
             vec![],
         ];
@@ -1372,6 +1387,7 @@ mod tests {
                         4,
                         5,
                         0,
+                        3,
                     )),
                     dht: None,
                     piece: Some(4_194_304),
@@ -1405,10 +1421,10 @@ mod tests {
                 "me": { "incoming": false, "peak": 11_744_051, "limit": null },
                 "trackers": { "asked": 5, "answered": 4 },
                 "t": {
-                    SINTEL: { "state": "fresh", "s": 140, "l": 12, "c": 5231, "n": 4, "a": 5, "age": 0,
+                    SINTEL: { "state": "fresh", "s": 140, "l": 12, "c": 5231, "n": 4, "ns": 3, "a": 5, "age": 0,
                               "dht": null, "piece": 4_194_304,
                               "own": { "peak": 1_992_294, "peers": 31, "secs": 412, "age": 86_400 } },
-                    hex(&h(1)): { "state": "private", "s": null, "l": null, "c": null, "n": null, "a": null,
+                    hex(&h(1)): { "state": "private", "s": null, "l": null, "c": null, "n": null, "ns": null, "a": null,
                                   "age": null, "dht": null, "piece": null, "own": null },
                 }
             })
@@ -1492,7 +1508,31 @@ mod tests {
     #[test]
     fn a_leechers_only_answer_counts_toward_n() {
         let m = merge(&[vec![(h(1), k(0, 7))], vec![(h(1), k(0, 0))]]);
-        assert_eq!(m[&h(1)], (Counts { s: 0, c: 0, l: 7 }, 1, 2));
+        assert_eq!(m[&h(1)], (Counts { s: 0, c: 0, l: 7 }, 1, 2, 0));
+    }
+
+    #[test]
+    fn each_count_is_held_only_against_trackers_that_report_it() {
+        // (answers as seeders/leechers) -> (seeders, leechers, n, ns): a zero is no report of that count
+        for (v, want) in [
+            (vec![(500, 20), (0, 3)], (500, 16, 2, 1)),
+            (vec![(60, 0), (0, 1)], (60, 1, 2, 1)),
+            (vec![(500, 0), (0, 0)], (500, 0, 1, 1)),
+            (vec![(40, 2), (30, 0), (0, 9)], (40, 9, 3, 2)),
+            // the liar against two honest seeders-reporters is still held
+            (
+                vec![(10_000_000, 10_000_000), (100, 20), (90, 10)],
+                (404, 84, 3, 3),
+            ),
+        ] {
+            let answers: Vec<Vec<(Hash, Counts)>> =
+                v.iter().map(|&(s, l)| vec![(h(1), k(s, l))]).collect();
+            let m = merge(&answers)[&h(1)];
+            assert_eq!((m.0.s, m.0.l, m.1, m.3), want, "{v:?}");
+        }
+        // a tracker that alone reports seeders keeps its full share in the ranking
+        let s = shares(&[vec![(h(1), k(500, 20))], vec![(h(1), k(0, 3))]]);
+        assert!((s[0].unwrap() - 1.0).abs() < 1e-9, "{s:?}");
     }
 
     #[test]

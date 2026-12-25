@@ -176,9 +176,10 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    and is asked at public trackers), each name resolved by the bridge within 1 s, every address checked like any
    tracker's and the packet sent only to that checked IPv4 address (pinned 10 minutes). An answer counts only from that
    address, with the 32-bit OS-RNG transaction id asked and exactly the length its action has; an error's text is never
-   read; counts are held to 10,000,000 and, when two or more trackers report anyone, seeders and leechers each to
-   4 x the next tracker's + 4 (`held`; a count above it counts as none in `shares`, so an inflating tracker never ranks
-   above an honest one). One round at a time (1.5 s), 74 hashes a packet, 1 packet a second to a tracker
+   read; counts are held to 10,000,000 and seeders to 4 x the next seeders-reporting tracker's + 4, leechers the same
+   against leechers-reporting ones (`held`; a zero is no report; a count above it counts as none in `shares`, so an
+   inflating tracker never ranks above an honest one); `ns` (trackers reporting seeders) decides the page's
+   single-tracker cap. One round at a time (1.5 s), 74 hashes a packet, 1 packet a second to a tracker
    (burst 4), 3 misses leave it out 10 minutes, 600 new hashes per 10 minutes (spent only on hashes a round asks), 30
    requests a minute (429); one tracker is asked once a round however spelled or named (`tracker_key`, then by address),
    at most 8 torrents' own trackers a round (`plan`); with the setting off nothing more is sent. Answers live in memory

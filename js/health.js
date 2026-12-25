@@ -53,8 +53,10 @@ export function score (f, me, need) {
   let swarm = null
   let cap = null // what the current facts allow at most: an old measurement never lifts a torrent nobody shares now
   if (S + (f.l || 0) > 0) {
-    swarm = Math.min(100 / (1 + Math.exp(-z)), n >= 2 ? K.CAP_MANY : K.CAP_ONE)
-    if (n === 1) reasons.push('one')
+    // how many trackers vouch for the seeders: those reporting seeders (ns) when the bridge says, else those reporting anyone
+    const vouch = S > 0 && f.ns != null ? f.ns : n
+    swarm = Math.min(100 / (1 + Math.exp(-z)), vouch >= 2 ? K.CAP_MANY : K.CAP_ONE)
+    if (vouch === 1) reasons.push('one')
     if (S === 0) {
       swarm = Math.min(swarm, K.CAP_NOSEEDS)
       if (f.dht > 0) swarm = Math.max(swarm, K.CAP_DHT) // people downloading it never read worse than the DHT alone
@@ -201,6 +203,8 @@ function torrentFacts (o) {
   if (out.n === 0 && out.s + out.l > 0) return null // n counts the trackers reporting anyone: none, yet someone
   // a: the trackers that answered for it (n of them report anyone); optional, never fewer than n
   if (o.a !== undefined && o.a !== null) { const a = int(o.a, 1000); if (a === undefined || !have || a < out.n) return null; out.a = a }
+  // ns: the trackers that report seeders (optional): never more than n, and 0 exactly when nobody seeds
+  if (o.ns !== undefined && o.ns !== null) { const ns = int(o.ns, 1000); if (ns === undefined || !have || ns > out.n || (ns === 0) !== (out.s === 0)) return null; out.ns = ns }
   if (counts && !have) return null // no counts is not "nobody"
   out.age = int(o.age, 1e10) ?? 0
   out.dht = o.dht === null || o.dht === undefined ? null : int(o.dht) ?? null

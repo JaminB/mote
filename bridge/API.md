@@ -1373,7 +1373,7 @@ upper case, of another length or given twice: `400`. The request can name no tra
  "me": {"incoming": false, "peak": 11744051, "limit": null},
  "trackers": {"asked": 7, "answered": 5},
  "t": {"08ada5a7a6183aae1e09d831df6748d566095a10":
-        {"state": "fresh", "s": 140, "l": 12, "c": 5231, "n": 4, "a": 5, "age": 0, "dht": null,
+        {"state": "fresh", "s": 140, "l": 12, "c": 5231, "n": 4, "ns": 3, "a": 5, "age": 0, "dht": null,
          "piece": 4194304, "own": {"peak": 1992294, "peers": 31, "secs": 412, "age": 86400}}}}
 ```
 
@@ -1383,12 +1383,14 @@ round asked, how many answered. Per hash: `state` is `fresh` (answered within 10
 (up to 6 hours old; asked again in this request's round), `pending` (no answer yet: the page asks once
 more after 2 s) or `private` (a private torrent the bridge holds: nothing is asked anywhere). `s`,
 `l`, `c`: seeders, leechers and times completed, the most any answering tracker said (a healthy torrent
-often lives on one tracker), each held to 10 000 000; when two or more trackers report anyone for it,
-seeders and leechers are each held to 4 times the next tracker's count plus 4, so one tracker that
-inflates its counts cannot lift a torrent far above what the others say (one that is alone, or that
-all the trackers asked agree on, still can); `n`: trackers that report
+often lives on one tracker), each held to 10 000 000; when two or more trackers report seeders (above
+0) for it, seeders are held to 4 times the next of those trackers' count plus 4, and leechers the same
+against the trackers reporting leechers (a tracker that answers 0 for a count does not report it), so
+one tracker that inflates its counts cannot lift a torrent far above what the others say (one that is
+alone, or that all the trackers asked agree on, still can); `n`: trackers that report
 anyone for it (seeders plus leechers above 0: a tracker that does not know a hash answers zeros, so
-an answer alone says nothing), `a`: trackers that answered for it (`n` of them reported anyone; all
+an answer alone says nothing), `ns`: of those, the trackers that report seeders (0 exactly when `s` is
+0; the page caps a torrent only one of them vouches for), `a`: trackers that answered for it (`n` of them reported anyone; all
 zeros from every one is "nobody"); `age`: seconds since. `dht` (deep only): distinct peer addresses the DHT gave within 2 s, at
 most 200 (`null` otherwise, with the setting `dht` off, for a private torrent, or past 6 samples a
 minute). `piece`: the piece length of a torrent librqbit holds (`null` otherwise). `own`: what the
@@ -1402,8 +1404,8 @@ What is asked, and of whom (`health.rs` decides, `healthnet.rs` sends):
   asked longest ago), and for a torrent in the index up to 2 of its own usable UDP trackers. "Served
   best" is how often it answers times how much it knows: an average of answered (1) or not (0), and
   an average of its share (over the round's hashes anyone reports, its seeders plus leechers over the
-  most any tracker of the round said; a count above the hold of 4 times the next tracker's plus 4 is
-  not believed and counts as none, so a tracker answering 10 000 000 for everything ranks last), each newest weighted 0.2 and starting at 0.5, multiplied;
+  most any tracker of the round said; a seeders or leechers count above its hold (as for `s` and `l`)
+  is not believed and counts as none, so a tracker answering 10 000 000 for everything ranks last), each newest weighted 0.2 and starting at 0.5, multiplied;
   ties by latency, then the built-in list's order (so a run starts in that order, no tracker
   favoured by name). Never http or https, never a tracker
   left out after 3 misses in a row (for 10 minutes), never a private torrent's (`private=1` in its

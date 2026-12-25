@@ -283,6 +283,7 @@ impl Health {
                             e.n,
                             e.a,
                             now.saturating_duration_since(e.at).as_secs(),
+                            e.ns,
                         )
                     });
                 (
@@ -373,13 +374,14 @@ impl Health {
                 g.rank.answered(t, *lat, now, share);
             }
         }
-        for (h, (counts, n, a)) in health::merge(&answers) {
+        for (h, (counts, n, a, ns)) in health::merge(&answers) {
             g.cache.put(
                 h,
                 Entry {
                     counts,
                     n,
                     a,
+                    ns,
                     at: now,
                 },
             );
@@ -750,7 +752,7 @@ mod tests {
         assert_eq!(facts[0].1.state, State::Fresh);
         assert_eq!(
             facts[0].1.swarm,
-            Some((Counts { s: 11, c: 7, l: 3 }, 1, 1, 0))
+            Some((Counts { s: 11, c: 7, l: 3 }, 1, 1, 0, 1))
         );
         // asked again: from the cache, no packet
         let before = f.packets.load(Ordering::SeqCst);
