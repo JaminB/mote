@@ -2265,9 +2265,11 @@ mod tests {
                 used(&b),
                 pull.motes().stats().failed.load(Ordering::Relaxed)
             );
+            // the seeder fetches one piece ahead, and asks again for one librqbit asks again, so B
+            // may answer a piece more than librqbit took; B holds only file 1's 32 pieces
             assert!(
-                from_b > 0 && from_b <= 32,
-                "only pieces B holds came from it: {from_b}"
+                shim_gave > 0 && shim_gave <= 32 && from_b >= u64::from(shim_gave),
+                "only pieces B holds came from it: {shim_gave} taken, {from_b} answered"
             );
             assert!(
                 seed_gave >= 32,
