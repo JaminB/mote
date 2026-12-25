@@ -75,7 +75,7 @@ export function score (f, me, need) {
   if (cap != null) x = Math.min(x, cap)
   // the limit the owner set is a fact; the fastest this connection has fetched so far is only a lower bound: a sentence
   if (me.limit && need > K.LIMIT_FRAC * me.limit) { x = Math.min(x, K.CAP_LIMIT); reasons.push('limit') } else if (me.peak && need > K.LINE_FACTOR * me.peak) reasons.push('line')
-  if (need >= K.HEAVY) reasons.push('heavy')
+  if (need >= K.HEAVY && !guessedNeed(need)) reasons.push('heavy') // a guessed need is never stated as fact
   const s = Math.round(clamp(x, 0, 100))
   return { score: s, band: bandOf(s), reasons }
 }
@@ -172,6 +172,12 @@ export const badgesRow = (x, inLib = false, allowed = false) => !!x?.hash && (in
  * press), 'sort' (sort: health) or null (nothing there could be checked, or the setting is off).
  * { on, perm, pressed, rows, inLib(row) } -> { allowed, button }
  */
+/** The plugin's grant holds `health` (a granted record: { permissions: [...] }). */
+export const holdsHealth = granted => Array.isArray(granted?.permissions) && granted.permissions.includes('health')
+/** An item line (stream health on an item's page) only for a hash in this library: never one only another bridge holds. */
+export const lineWanted = (h, inLib) => isHash(h) && inLib === true
+/** Put the redrawn line in the old one's place, or take the old one away when there is no line any more. */
+export const swapLine = (el, next) => next ? el.replaceWith(next) : el.remove()
 export function listHealth ({ on, perm, pressed, rows, inLib }) {
   const allowed = perm === true || pressed === true
   const could = !!on && (rows || []).some(x => badgesRow(x, inLib(x), true))
@@ -365,6 +371,10 @@ export function sweepMarks (els, max = 3000) {
 
 const isMedia = f => f?.m && (f.m.kind === 'video' || f.m.kind === 'audio') && !f.m.sample
 /** A library entry's need: its largest video (an episode when it says so), else all its audio, else the default. */
+/** The need is the default guess (nothing known of the file), not one worked out from it. */
+export const guessedNeed = need => need === K.NEED_DEFAULT
+const needWords = need => guessedNeed(need) ? 'not known yet' : rate(need)
+
 export function needOfEntry (e) {
   const media = (e?.files || []).filter(isMedia)
   const vids = media.filter(f => f.m.kind === 'video')
@@ -436,7 +446,7 @@ export function whyView (entry, me, need, { incomingOn = null } = {}) {
   const v = markView(entry, me, need)
   const r = v.r
   if (!f || v.n == null) {
-    return { num: null, band: '', head: r?.state === 'private' ? 'A private torrent: nothing was asked about it.' : 'No answer yet.', sentences: [], rows: [['needs', rate(need)]], incoming: false }
+    return { num: null, band: '', head: r?.state === 'private' ? 'A private torrent: nothing was asked about it.' : 'No answer yet.', sentences: [], rows: [['needs', needWords(need)]], incoming: false }
   }
   const ctx = { f, me, need, band: r.band }
   const sentences = r.reasons.map(c => REASON_WORDS[c](ctx))
@@ -449,7 +459,7 @@ export function whyView (entry, me, need, { incomingOn = null } = {}) {
     f.dht != null && ['peer network', `${f.dht} found`],
     f.own && f.own.secs >= K.OBS_MIN_SECS && f.own.age < K.OBS_FRESH && ['fetched here', `up to ${rate(f.own.peak)}, ${ageWords(f.own.age)}`],
     line && ['this connection', line],
-    ['needs', rate(need)]
+    ['needs', needWords(need)]
   ].filter(Boolean)
   // incoming connections help only where someone has it all and cannot be reached from here
   return { num: v.shown, band: bandWords(r.band), head: v.shown != null ? `${v.shown} · ${bandWords(r.band)}` : bandWords(r.band), sentences, rows, incoming: !(incomingOn ?? me.incoming) && POOR.has(r.band) && f.s >= 1 }

@@ -3,7 +3,7 @@ import {
   K, BANDS, bandOf, needFor, score, REASON_WORDS, bandWords, label, ageWords, glyph, sortByHealth,
   takesHealth, checkable, checkFacts, createHealthCache, createHealthQueue,
   needOfEntry, wantsAsk, ASK_AGAIN, createSightings, markView, checkedSecs, lineView, whyView, badgesRow,
-  pluginView, sweepMarks, shown, unscoredWords, waitBefore, listHealth
+  pluginView, sweepMarks, shown, unscoredWords, waitBefore, listHealth, lineWanted, holdsHealth, swapLine
 } from '../js/health.js'
 
 const H = n => String(n).padStart(40, '0').replace(/[^0-9a-f]/g, '0')
@@ -609,8 +609,10 @@ describe('health: review fixes', () => {
     expect(score({ ...ownOnly, own: own(2e6, 60, K.OBS_FRESH - 1) }, {}, FILM).score).not.toBeNull()
     // an observation scoring exactly 50 is "seen"
     expect(score({ ...ownOnly, own: own(581453.9984022602, 60, 0) }, {}, K.NEED_DEFAULT).reasons[0]).toBe('seen')
-    // heavy from exactly K.HEAVY
-    expect(score(base, {}, K.HEAVY).reasons).toContain('heavy')
+    // heavy from K.HEAVY on; K.HEAVY is also the default guess, which is never called heavy
+    expect(K.HEAVY).toBe(K.NEED_DEFAULT)
+    expect(score(base, {}, K.HEAVY).reasons).not.toContain('heavy')
+    expect(score(base, {}, K.HEAVY + 1).reasons).toContain('heavy')
     expect(score(base, {}, K.HEAVY - 1).reasons).not.toContain('heavy')
     // an observation counts from exactly OBS_MIN_SECS fetched
     expect(K.OBS_MIN_SECS).toBe(60)
@@ -697,13 +699,42 @@ describe('health: the queue never sends a hash twice in one request', () => {
 })
 
 describe('health: second review', () => {
+  it('a guessed need (the default) is never stated as fact: no heavy reason, the sheet says not known yet', () => {
+    const f = { state: 'fresh', s: 300, l: 9, n: 3, age: 0, dht: null, own: null }
+    expect(score(f, {}, K.NEED_DEFAULT).reasons).not.toContain('heavy')
+    expect(score(f, {}, K.NEED_DEFAULT + 1).reasons).toContain('heavy')
+    const e = { facts: f, fresh: true, age: 0 }
+    expect(Object.fromEntries(whyView(e, {}, K.NEED_DEFAULT).rows).needs).toBe('not known yet')
+    expect(Object.fromEntries(whyView(e, {}, 2e6).rows).needs).toBe('2.0 MB/s')
+    expect(Object.fromEntries(whyView({ facts: { state: 'pending', age: 0, dht: null, own: null }, fresh: true, age: 0 }, {}, K.NEED_DEFAULT).rows).needs).toBe('not known yet')
+  })
+  it('lineWanted: an item line only for a hash in this library', () => {
+    expect(lineWanted('a'.repeat(40), true)).toBe(true)
+    expect(lineWanted('a'.repeat(40), false)).toBe(false) // only another bridge holds it
+    expect(lineWanted('a'.repeat(40), 1)).toBe(false)
+    expect(lineWanted('nope', true)).toBe(false)
+  })
+  it('holdsHealth: the plugin was granted health, nothing else counts', () => {
+    expect(holdsHealth({ permissions: ['search', 'health'] })).toBe(true)
+    expect(holdsHealth({ permissions: ['search'] })).toBe(false)
+    expect(holdsHealth({ permissions: 'health' })).toBe(false)
+    expect(holdsHealth({})).toBe(false)
+    expect(holdsHealth(null)).toBe(false)
+    expect(holdsHealth(undefined)).toBe(false)
+  })
+  it('swapLine: a line that is no longer wanted is removed, never replaced by nothing', () => {
+    const calls = []
+    const el = { replaceWith: x => calls.push(['replace', x]), remove: () => calls.push(['remove']) }
+    swapLine(el, null); swapLine(el, 'new')
+    expect(calls).toEqual([['remove'], ['replace', 'new']])
+  })
   it('one tracker reporting seeders caps at CAP_ONE even when another reports only leechers (ns)', () => {
     const f = { state: 'fresh', s: 500, l: 20, n: 2, ns: 1, age: 0, dht: null, own: null }
     expect(score(f, {}, 300 * 1024).score).toBe(K.CAP_ONE)
     expect(score(f, {}, 300 * 1024).reasons).toContain('one')
     expect(score({ ...f, ns: 2 }, {}, 300 * 1024).score).toBeGreaterThan(K.CAP_ONE)
     // without ns (an older bridge) n decides, as before
-    const { ns, ...old } = f
+    const old = { ...f }; delete old.ns
     expect(score(old, {}, 300 * 1024).score).toBeGreaterThan(K.CAP_ONE)
   })
   it('checkFacts keeps ns only when it fits: never above n, zero exactly when nobody seeds', () => {

@@ -80,7 +80,7 @@ import { createDeclarative, supplied, suppliedLines } from './plugin-sources.js'
 import { LIMITS as FILE_LIMITS, fileName as libFileName, fileKind, select as selectParts, pluginSection, pack, packBackup, measure, unpack, countParts, errorText as fileErrorText } from './libfile.js'
 import { plan as importPlan, batchOf, touchedHashes, undoOf, undoBatch, kindCounts, kindsLine, fits, previewModel, resultModel, undoneText, pluginRows, zipCheck, exportRows, saveLabel, IO_TEXT } from './libplan.js'
 import { suppliedOf } from './source-fields.js'
-import { createHealthCache, createHealthQueue, createSightings, checkFacts, markView, lineView, whyView, wantsAsk, needOfEntry, needFor, isHash, checkable, badgesRow, listHealth, takesHealth, sortByHealth, checkedSecs, ageWords, sweepMarks, unscoredWords, waitBefore, K as HEALTH_K } from './health.js'
+import { createHealthCache, createHealthQueue, createSightings, checkFacts, markView, lineView, whyView, wantsAsk, needOfEntry, needFor, isHash, checkable, badgesRow, listHealth, holdsHealth, lineWanted, swapLine, takesHealth, sortByHealth, checkedSecs, ageWords, sweepMarks, unscoredWords, waitBefore, K as HEALTH_K } from './health.js'
 
 // remotes (pad-*.js): declared here, before the first view is drawn; the rest is near the end of the file
 const PAD_STORE = 'mote:pads'
@@ -712,7 +712,7 @@ function healthMark (hh, { need = 0, num = false, share = false, onDisk = false,
 }
 /** The item page's line: a button that opens why, or a quiet sentence when there is nothing to check. */
 function healthLine (hh, { need = needOfEntry(healthEntry(hh)), local = false } = {}) {
-  if (!isHash(hh) || !lib.has(hh)) return null // never for an item only another bridge holds
+  if (!lineWanted(hh, lib.has(hh))) return null // never for an item only another bridge holds
   if (engine.mode === 'bridge') healthProbe()
   const data = { hh, need: String(Math.round(need)), ...(local ? { local: '1' } : {}) }
   const lv = lineOf(data)
@@ -727,7 +727,7 @@ const glyphOf = v => h('span', { class: 'hm ' + v.g.state + (v.g.tone ? ' t-' + 
 function paintLine (el) {
   const d = el.dataset
   const lv = lineOf(d)
-  if (lv.button !== (el.tagName === 'BUTTON')) { el.replaceWith(healthLine(d.hh, { need: +d.need, local: d.local === '1' })); return }
+  if (lv.button !== (el.tagName === 'BUTTON')) { swapLine(el, healthLine(d.hh, { need: +d.need, local: d.local === '1' })); return }
   if (!lv.button) { if (el.textContent !== lv.text) el.textContent = lv.text; return }
   const v = markView(HL.cache.get(d.hh), HL.me, +d.need, { checking: healthQueue.has(d.hh) })
   const key = [lv.num, lv.band, ...lv.rest, v.g.state, v.g.tone].join('|')
@@ -5110,7 +5110,7 @@ function fillProvider (sec, s, text, rec) {
   // the user pressed "check health" on this list, for this search (rec): a plugin cannot choose what this machine asks
   // public trackers about. Then "sort: health" orders what is shown, once, when pressed (rows never jump on their own).
   const inLibOf = x => !!x?.hash && lib.has(x.hash)
-  const { allowed, button } = listHealth({ on: healthHere(), perm: !!PL.host?.get(s.pid)?.rec.granted.permissions?.includes('health'), pressed: rec?.healthAsked, rows: rec?.pages, inLib: inLibOf })
+  const { allowed, button } = listHealth({ on: healthHere(), perm: holdsHealth(PL.host?.get(s.pid)?.rec.granted), pressed: rec?.healthAsked, rows: rec?.pages, inLib: inLibOf })
   const badged = x => badgesRow(x, inLibOf(x), allowed)
   const sortable = button === 'sort'
   const btn = !button ? null
