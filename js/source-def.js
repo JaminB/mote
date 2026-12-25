@@ -32,7 +32,7 @@ export const SOURCE_LIMITS = {
   stars: 2 // [*] in one path
 }
 export const RESPONSES = ['json', 'html', 'xml', 'text']
-export const BUILTIN_VARS = ['query', 'page', 'offset', 'cursor', 'kind', 'sort']
+export const BUILTIN_VARS = ['query', 'page', 'offset', 'cursor', 'kind', 'sort', 'year', 'res']
 export const HEADERS = ['accept', 'accept-language']
 export const PAGING = ['page', 'offset', 'cursor', 'next']
 // transforms that take no argument, and those that take one (with the argument's check)

@@ -119,6 +119,8 @@ describe('source-def: refused, with the reason', () => {
     bad(d => { d.search.vars = { a: 'x' } }, 'a var is { "var": … }')
     bad(d => { d.search.vars = { a: { path: 'x' } } }, 'vars are made from')
     bad(d => { d.search.vars = Object.fromEntries(Array.from({ length: 17 }, (_, i) => ['v' + i, { const: 1 }])) }, 'more than 16 vars')
+    bad(d => { d.search.vars = { year: { const: 'x' } } }, 'var "year" must be a simple name')
+    bad(d => { d.search.vars = { res: { const: 'x' } } }, 'var "res" must be a simple name')
     bad(d => { d.search.kinds = [] }, '"kinds" must be an object')
     bad(d => { d.search.kinds = { film: 'x' } }, '"kinds" key "film"')
     bad(d => { d.search.sorts = { 'Top!': 'x' } }, '"sorts" key "Top!"')
@@ -147,6 +149,10 @@ describe('source-def: refused, with the reason', () => {
     expect(check(d => { d.requests.search.query = { c: '{cursor}' }; d.search.paging = { type: 'cursor', from: '$.next', total: '$.count' } }).errors).toEqual([])
     expect(check(d => { d.requests.search.query = { o: '{offset}' }; d.search.paging = { type: 'offset', size: 50, start: 0 } }).errors).toEqual([])
     expect(check(d => { d.requests.search.query = { q: '{query}' }; d.search.vars = { p: { var: 'page' } }; d.requests.search.query.p = '{p}' }).errors).toEqual([])
+    expect(check(d => {
+      d.search.vars = { yc: { var: 'year', pipe: [{ prefix: ' AND year:' }], if: [{ present: true, value: { var: 'year' } }] } }
+      d.requests.search.query = { q: '{query}{yc}{year}{res}', p: '{page}' }
+    }).errors).toEqual([])
   })
   it('rows', () => {
     bad(d => { delete d.search.rows }, 'is required: where the rows are')

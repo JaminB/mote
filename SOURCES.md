@@ -98,9 +98,13 @@ Unknown keys are refused everywhere, so a typo never passes silently. A file is 
 | `maxBytes` | 1 KiB to 8 MiB (default 2 MiB). html and xml are read up to 2 MiB |
 
 **Slots.** A query can use `{query}` (the user's words), `{page}`, `{offset}`, `{cursor}` (from paging),
-`{kind}` and `{sort}` (from `kinds` / `sorts`), and its own `vars`. A detail step can use `{row.<field>}`,
-any field the listing or an earlier step extracted. A slot that names anything else is refused when the
-plugin is checked. A path slot whose value is empty or only dots stops the request.
+`{kind}` and `{sort}` (from `kinds` / `sorts`), `{year}` and `{res}` (one `year:` or `res:`/`resolution:`
+filter from the search words; a range, a negation or two of them leave them empty), and its own `vars`.
+A definition owns the site's own syntax: a var that reads `{year}` can put a `prefix` on it behind an `if` on
+it, so the clause appears only when there is a year (archive-search does exactly this; the Archive has no
+resolution field to query, so `{res}` goes unused there). A detail step can use `{row.<field>}`, any field the
+listing or an earlier step extracted. A slot that names anything else is refused when the plugin is checked.
+A path slot whose value is empty or only dots stops the request.
 
 ### Queries (`search` and each list)
 
@@ -121,7 +125,7 @@ plugin is checked. A path slot whose value is empty or only dots stops the reque
 | key | rule |
 |---|---|
 | `request` | the name of a request |
-| `vars` | up to 16 values, worked out before the request from `{ "var": … }`, `{ "const": … }` or `{ "first": [...] }` with a `pipe`. Usable as `{name}` in the request. In a search, a var made from `query` that comes out empty (the words were only operators or brackets) ends the search with no results and no request |
+| `vars` | up to 16 values, worked out before the request from `{ "var": … }`, `{ "const": … }` or `{ "first": [...] }` with a `pipe`. Usable as `{name}` in the request. A var of your own cannot be named after a built-in slot (`query`, `page`, `offset`, `cursor`, `kind`, `sort`, `year`, `res`). In a search, a var made from `query` that comes out empty (the words were only operators or brackets) ends the search with no results and no request |
 | `kinds` | Mote's kind → the text for `{kind}`. `*` is used when no kind is asked for. A kind the map lacks means the site has nothing of it, and no request is sent |
 | `sorts` | sort name → the text for `{sort}`. `*` is the default |
 | `paging` | how pages work (below). Without it, there is one page |
