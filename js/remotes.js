@@ -252,6 +252,12 @@ export const TEXT = {
     'Bridges on this network can find this computer by name and ask. Nothing is shown to one until you allow it here.',
     'Your system may ask to let the bridge use the network: allow it on private networks.'
   ],
+  // 0.9: a bridge allowed here may also play what this computer has downloaded, when its owner ticks it
+  shareBodyLends: [
+    'Other bridges can see the torrents this bridge knows: names, file lists and magnet links, trackers included. Not the files, unless you let a bridge you allowed play from here.',
+    'Bridges on this network can find this computer by name and ask. Nothing is shown to one until you allow it here.',
+    'Your system may ask to let the bridge use the network: allow it on private networks.'
+  ],
   linkNote: 'A link works on your home network (or Tailscale) only. Anyone who has it can see this bridge’s list until you revoke it.',
   revokeAsk: 'revoke this link?',
   revokeBody: 'The bridge that uses it loses access at once. Other links keep working.',
@@ -308,12 +314,14 @@ export function joinError (status, error = '', addr = '') {
 /** The connect toast: ok or "address updated". */
 export const joinDone = (r) => r.updated ? `Address updated for ${r.name}` : `Connected to ${r.name}`
 
-/** The sharing block's first line. share: GET /share (or null before it arrives). nearby: this bridge can be asked. */
-export function shareLine (share, nearby = false) {
+/** The sharing block's first line. share: GET /share (or null before it arrives). nearby: this bridge can be asked.
+ * lends: it may lend pieces to a bridge allowed here (0.9, only to one its owner lets play from here). */
+export function shareLine (share, nearby = false, lends = false) {
   if (!share) return 'reading…'
   if (!share.available) return TEXT.noData
   if (!share.on) return TEXT.shareOff
-  return `On. Bridges ${nearby ? 'you allow' : 'with a link'} can see the ${plural(share.torrents || 0, 'torrent')} this bridge knows: names, file lists, magnet links. Never the files.`
+  const files = nearby && lends ? 'Not the files, unless you let one play from here.' : 'Never the files.'
+  return `On. Bridges ${nearby ? 'you allow' : 'with a link'} can see the ${plural(share.torrents || 0, 'torrent')} this bridge knows: names, file lists, magnet links. ${files}`
 }
 
 /** Who can use a link, said where the links are. */

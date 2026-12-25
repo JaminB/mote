@@ -327,7 +327,9 @@ export const nearby = {
   search: () => pcall('/nearby/search', { method: 'POST' }),
   ask: bid => pcall('/nearby/ask', jbody('POST', { bid })),
   cancel: id => call('/nearby/ask/' + encodeURIComponent(id), { method: 'DELETE' }),
-  answer: (rid, allow, block) => pcall('/nearby/answer', jbody('POST', { rid, allow, block })),
+  // body: answerBody in js/nearby.js
+  answer: body => pcall('/nearby/answer', jbody('POST', body)),
+  stream: (pid, on) => pcall('/nearby/pairs/' + encodeURIComponent(pid), jbody('PUT', { stream: !!on })),
   unpair: pid => call('/nearby/pairs/' + encodeURIComponent(pid), { method: 'DELETE' }),
   unblock: bid => call('/nearby/blocked/' + encodeURIComponent(bid), { method: 'DELETE' })
 }

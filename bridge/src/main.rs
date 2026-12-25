@@ -20,6 +20,7 @@ mod plugins;
 // Mote-to-Mote streaming: compiled in, exercised only by its tests until the later changes wire it.
 #[cfg_attr(not(test), allow(dead_code))]
 mod relay;
+mod relay_host;
 #[cfg_attr(not(test), allow(dead_code))]
 mod relay_shim;
 mod remotes;
@@ -122,6 +123,8 @@ pub struct App {
     pub reached: Mutex<std::collections::HashMap<String, std::net::Ipv4Addr>>,
     /// Bridges nearby (`<data>/nearby.json` and this run's requests); `None` like `remotes`.
     pub nearby: Option<Mutex<nearby::Nearby>>,
+    /// Lending to pairs that may stream (`relay_host.rs`): this run's epoch, replay windows, places.
+    pub lender: Arc<relay_host::Lender>,
     /// Answers searches while sharing is on; `None` also when the discovery port is taken.
     pub nearby_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// One search at a time.
@@ -636,6 +639,7 @@ async fn run(
             .then(|| load_nearby(&dirs.data))
             .flatten()
             .map(Mutex::new),
+        lender: Arc::default(),
         nearby_task: Mutex::new(None),
         search_slot: tokio::sync::Semaphore::new(1),
         clock: std::time::Instant::now(),

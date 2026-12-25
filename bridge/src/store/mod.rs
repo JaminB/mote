@@ -2027,6 +2027,34 @@ pub async fn reconcile(app: &App) -> Recheck {
     checked
 }
 
+/// What lending reads of a torrent (`relay_host.rs`), from memory only: its index entry and, when
+/// librqbit holds it, librqbit's own bitfield. No `ops`, no file read: nothing is loaded, started,
+/// selected or touched.
+pub struct Lending(pub Arc<App>);
+
+impl crate::relay_host::Holder for Lending {
+    fn held(&self, id: Id20) -> Option<crate::relay_host::Held> {
+        let (app, hx) = (&self.0, hex(id));
+        let e = app.store.entry(&hx)?;
+        let keep = &app.store.dirs.keep;
+        Some(crate::relay_host::Held {
+            info: app.store.info_path(&hx),
+            cache: app.store.torrent_dir(&hx),
+            bitv: resume_path(&app.store.dirs.cache, &hx),
+            cached: e.cached,
+            kept: e
+                .files
+                .iter()
+                .map(|f| join_inside(keep, f.kept.as_ref()?))
+                .collect(),
+            loaded: app
+                .session
+                .get(TorrentIdOrHash::Hash(id))
+                .map(|_| resume_data(&app.session, id)),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

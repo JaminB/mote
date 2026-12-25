@@ -146,6 +146,11 @@ impl Window64 {
         }
     }
 
+    /// The lowest counter that is a new highest: what a refused asker should use next.
+    pub fn next(&self) -> u64 {
+        self.top.map_or(0, |t| t.saturating_add(1))
+    }
+
     /// True once per counter: a new highest, or an unseen one within the window.
     pub fn admit(&mut self, epoch: &[u8; 8], c: u64) -> bool {
         if epoch != &self.epoch {
