@@ -110,7 +110,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    listener or another UDP message. Never add another tokenless route. Never lend to a link, lend a private torrent,
    lend a byte range that is not a whole piece, or fetch for another bridge. The bridge caches torrent data in directories it
    chooses itself (flags or per-OS defaults, never the page): it writes only its own lock and `bridge.pid`, librqbit-verified torrent
-   content, the torrent's info dict (through `<hash>.info.tmp`), its own index (with `parts`, the part files below), the library mirror, plugin packages,
+   content, the torrent's info dict (through `<hash>.info.tmp`), its own index (with `parts`, the part files below, `line` and each torrent's `seen`: numbers the bridge measured), the library mirror, plugin packages,
    `settings.json`, `pairing.json`, `share.json`,
    `remotes.json`, `nearby.json`, `trackers.json` (the maintained tracker list, below), librqbit's DHT table (`dht.json`, never librqbit's own OS default place),
    its own copy of a torrent's piece bitfield in librqbit's session directory (`<cache>/.session/<hash>.bitv`, through
@@ -178,6 +178,28 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    20 hours on the list, is checked like any tracker before librqbit gets it, fills at most 8 of a torrent's 12 public
    places, is never given to a private torrent, never replaces a torrent's own trackers, and is never stored with a
    torrent or shared. The page and the setting name nothing: no URL, host or path.
+   **Stream health** (`health.rs` decides, `healthnet.rs` sends; setting `health`, on by default, applied at once): for
+   `POST /health` (info-hashes and a flag only: `parse_request` refuses any other key, so the page and plugins never name
+   a tracker) the bridge sends BEP 15 connect and scrape packets over one IPv4 UDP socket on a port the OS picks, which
+   tell each tracker asked this machine's address and the info-hashes asked about, also of torrents the user only looked
+   at, and nothing else. It asks only UDP trackers this run found usable, from its own lists (`targets`: the 6 of the
+   public list that served best, `Rank` by `merit` = answer rate x share of the round's most count, 1 more, and up to
+   2 of an indexed torrent's own), never one from a request, never
+   http(s), never about a private torrent (`private=1` in its info dict; a hash it does not hold cannot be known private
+   and is asked at public trackers), each name resolved by the bridge within 1 s, every address checked like any
+   tracker's and the packet sent only to that checked IPv4 address (pinned 10 minutes). An answer counts only from that
+   address, with the 32-bit OS-RNG transaction id asked and exactly the length its action has; an error's text is never
+   read; counts are held to 10,000,000 and seeders to 4 x the next seeders-reporting tracker's + 4, leechers the same
+   against leechers-reporting ones (`held`; a zero is no report; a count above it counts as none in `shares`, so an
+   inflating tracker never ranks above an honest one); `ns` (trackers reporting seeders) decides the page's
+   single-tracker cap. The tick's own measurement (`observe_health`) takes out what other Motes lent
+   (`Pull::lent`, `MoteBytes`) and their loopback peer, so `own` and `line` are the swarm's alone. One round at a time (1.5 s), 74 hashes a packet, 1 packet a second to a tracker
+   (burst 4), 3 misses leave it out 10 minutes, 600 new hashes per 10 minutes (spent only on hashes a round asks), 30
+   requests a minute (429); one tracker is asked once a round however spelled or named (`tracker_key`, then by address),
+   at most 8 torrents' own trackers a round (`plan`); with the setting off nothing more is sent. Answers live in memory
+   only (5000, a day). `deep` also asks the DHT for peers (`get_peers` with no port: librqbit-dht 9.1 then never
+   announces, but the nodes walked see this machine's address and the info-hash, also of a hash the bridge does not
+   hold) for 2 s, 200 addresses, only a count kept, at most 6 a minute. A temporary run may ask.
    A start with `--autostart` or `--background` never prints a pairing link. Every function that changes the system (copy, swap, autostart, hand-off, uninstall) starts
    with `if cfg!(debug_assertions)` returning without doing anything, so tests and `cargo run` never
    install, write the registry or replace a program. Never sign in CI outside the `release` environment. In both the page still cannot name a path, and
@@ -247,7 +269,8 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `owner_of_row` / `client_row` / `rows_of` / `inode_in` / `client_inode` / `admit_owner` in `relay_shim.rs`, `held_in` / `session_bits` (`Lending::held`) in
    `store/mod.rs`, `put_pair` / `streaming` in `nearby.rs`, the share listener's `conn_admit` / `Conns` / `Conn` / `accept_again_at_once` in `share.rs`, `parse_remote` / `addresses_ok` / `remote_dest_ok` / `dest_allowed` / `check_list` in
    `remotes.rs`, and `parse_list` / `entry_ok` / `etag_ok` / `File::parse_file` in `tracklist.rs` with the tracker list's
-   fetch, its one host checked on every hop (`HOSTS`, `fetch::get_capped_if`)) needs a test for the accepting case and the rejecting case.**
+   fetch, its one host checked on every hop (`HOSTS`, `fetch::get_capped_if`), and `parse_request` / `parse_connect` /
+   `parse_scrape` / `reply_from_ok` / `targets` / `tracker_key` / `plan` / `Budget::take` in `health.rs` with the settings patch for `health`) needs a test for the accepting case and the rejecting case.**
 10. **Plugins are untrusted code, and the page is the boundary** (PLUGINS.md). Plugin code runs only in
    a Worker inside an `allow-scripts`-only sandboxed iframe under the CSP in `plugin-sandbox.js`
    (`connect-src 'none'`, no eval, workers from blob: only), after `lockdown()`; it is never evaluated
@@ -271,6 +294,26 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    auto-started, and a load at the plugins section (`#/settings[/plugins]`, or the old `#/plugins`) starts none. `cast` and `lan` are reserved and refused. Never add an
    API call without a permission, a limit and tests for the refusing case; never widen the sandbox or
    the CSP; a change to any of these needs the hostile-plugin browser check (below) run again.
+   `mote.health.check` (permission `health`, API level 3) asks only about torrents the plugin listed itself this session
+   (its search results and its views' `{ open }` actions, `createReturned`, 500 per plugin, memory only) or, with
+   `library.read`, library items; never one whose reduced link kept the plugin's own trackers (`carriesOwn`); at most 50
+   a call, 6 calls a minute and 200 a day (`BUDGETS.health`, cached answers count); `unavailable` without the bridge or
+   with its setting off. It gets back only `pluginView` (score, band, seeders, leechers, age): the score is the trackers'
+   counts alone (`score({ ...f, own: null, dht: null }, {}, need)`), so it never moves with this connection's
+   peak, limit or incoming, with the bridge's own measurements (a watch-history probe otherwise) or with the DHT count of
+   the user's deep check; `me` is never in the plugin path. Without `library.read` a listed hash the library holds is
+   asked and answered as any listed hash; one the bridge says is `private` (nothing scraped) is answered with what
+   the bridge says of a random stand-in hash asked in its place (`standIn`, one per plugin and torrent, memory only;
+   `PENDING` on the first ask while the stand-in's first ask goes out), so it follows a dead stranger's real answers,
+   trackers answering or not, and the private torrent itself is never scraped; residual: a held public torrent's counts may include its own trackers; `age` counts at most
+   from the plugin's own first ask (`firstAsked`) and every answer takes at least `API_LIMITS.healthFloor` (1.6 s), so an
+   answer the page already held does not say the user looked at it; a private torrent has no score there. A library item
+   is asked about whatever trackers it names (also for tiles and item lines): the bridge is the privacy gate (its info
+   dict's `private`, or one it cannot read: no target, state `private`). Health is automatic only for torrents in this
+   library (`checkable`'s `inLib`): an item only a linked bridge holds is never asked about. A plugin's result row not in
+   the library is checked only when the plugin holds `health` or after the user presses **check health** on that list,
+   for that search (`listHealth`, `badgesRow(x, inLib, allowed)`; never a row that kept its own trackers and is not in
+   the library): a plugin with only `search` cannot choose hashes this machine sends to public trackers.
    **Source definitions** (SOURCES.md) are a stranger's data run by trusted code (`source-*.js`): they are
    never evaluated, their requests go only through the plugin's `net.fetch`, every address built from or
    read out of an answer is re-checked against the declared hosts, their patterns run only on the
@@ -357,6 +400,8 @@ js/onboard.js   bridge first: which notice a view gets (panel/banner/none) (test
 js/stages.js    the loader steps (start, seek), torrent status words, what the audio dock waits for, why a file did not play (tested)
 js/handles.js   the page's torrent objects: one per hash, ready or closed, who may have one, when the player opens its torrent again (tested)
 js/cache.js     bridge cache: file/torrent states, warm/keep actions, have ranges, words, trackers to give back to the bridge (tested)
+js/health.js    stream health, the page side: the score from the bridge's facts, the bands and words, the cache and
+                queue, what the tiles, the item line, the why-sheet and a plugin are shown (`pluginView`) (tested)
 js/viewing.js   the viewing lease: what this page's players watch, the open title's next, the 0.8.0 gate (tested)
 js/downloads.js "fetching now" on the bridge page: the bridge's list checked, rows, pause/resume (tested)
 js/remotes.js   other bridges: join links, a remote list's checks, shelves, states, words (tested)
@@ -464,6 +509,11 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 log.rs <data>/bridge.log: logln!/elogln! (console as before, plus the file), redact, the repeat
                 limiter, rotation, the panic hook, a minimal tracing subscriber for librqbit's warnings (tested)
                 peers.rs the `Peers:` log line: when (`peers_line`, tested) and the counters it reads (`sample`)
+                health.rs stream health's decisions: the request, BEP 15 packets and answers, which trackers
+                (`targets`, `Rank`), `Budget`, the answer cache, `Observed::fold` (the tick's own measurements,
+                `TorrentEntry.seen`, `Index.line`), the reply (`facts_json`) (tested)
+                healthnet.rs its thin UDP side: the socket, the receive task, names with a deadline, the round, the
+                DHT sample (tested in process against a fake tracker on 127.0.0.1 through a cfg(test)-only scope)
                 relay_host.rs lending pieces to a pair that may stream (the two share-listener routes, wired in):
                 the request's checks, the torrent's layout from its info dict, which pieces may be lent (`servable`,
                 `have_bits`), the reads (verified with `piece_ok` before sending), the places and the replay window
@@ -486,7 +536,7 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
 
 ## How to test things
 
-* **Pure modules** (`codec`, `infer`, `books`, `listening`, `review`, `watching`, `bookinfo`, `mediainfo`, `infosource`, `matchpick`, `tags`, `mp4`, `mkv`, `asf`, `dockaudio`, `pcm`, `peek`, `library`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `nav`, `subtitles`, `keys`, `platform`, `onboard`, `stages`, `handles`, `cache`, `remotes`, `sources`, `nearby`, `qr`, `pad-pair`, `pad-wire`, `pad-signal`, `pad-link`, `pad-host`, `pad-client`, `pad-tv`, `pad-remote`, `spatial`, `pad-focus`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`, `markdown`, `docsite`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
+* **Pure modules** (`codec`, `infer`, `books`, `listening`, `review`, `watching`, `bookinfo`, `mediainfo`, `infosource`, `matchpick`, `tags`, `mp4`, `mkv`, `asf`, `dockaudio`, `pcm`, `peek`, `library`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `nav`, `subtitles`, `keys`, `platform`, `onboard`, `stages`, `handles`, `cache`, `health`, `remotes`, `sources`, `nearby`, `qr`, `pad-pair`, `pad-wire`, `pad-signal`, `pad-link`, `pad-host`, `pad-client`, `pad-tv`, `pad-remote`, `spatial`, `pad-focus`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`, `markdown`, `docsite`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
   the in-memory `localStorage` in `test/storage.js` (it can fail a write mid-commit) and an in-memory
   detail backend; `idb` against a fake IndexedDB; `sync` against a fake bridge that merges like the real one; `tags` runs against a fake file with a `stream({start,end})`, `mp4`/`mkv`/`asf` against a `read(start, length)` over bytes built in the test. Every cap in `LIMITS` (peek.js), `TAG_LIMITS`, `MP4_LIMITS`, `PEEK_LIMITS` (mkv.js), `ASF_LIMITS` and `STAND_IN.maxSeconds` (dockaudio.js) has a test for the refusing case.
   Build binary fixtures in the test (see `test/tags.test.js`), do not commit sample media.
@@ -516,7 +566,8 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
   `redact` / `Limiter` / `panic_text` / `Tap` in `log.rs`, `take` / `Guarded` in `streams.rs`, `session_options` / `set_aside_plan` /
   `start_with` / `peer_limit` / `peer_opts` / `files_line` / `listen_opts` / `port_free` / `listener_files` / `incoming_warn` / `is_listen_error` in `main.rs`, `count_incoming` / `scan` in `peers.rs`, `port_clash` / `save_clash` in `settings.rs`, `incoming_json` in `api.rs`, `peers_line` / `tally` in `peers.rs`, `decide` / `step` / `hole_at` / `first_queued` / `spans` / `file_order` / `oldest` / `watched` / `kickable` / `selected` / `reselect` / `line` in `stuck.rs`, `Run` in `store/session.rs`,
   `view` / `Held::need` / `action` / `batches` / `with_fallback` / `Seen::ask_first` / `public_in_use` / `Public::with_fetched` in `trackers.rs`,
-  `parse_list` / `entry_ok` / `etag_ok` / `File` (`parse_file`, `after`, `active`, `public`) / `next_fetch` / `info` in `tracklist.rs`) and unit-test those. Take a torrent out of the session with its data
+  `parse_list` / `entry_ok` / `etag_ok` / `File` (`parse_file`, `after`, `active`, `public`) / `next_fetch` / `info` in `tracklist.rs`,
+  `parse_request` / `parse_connect` / `parse_scrape` / `reply_from_ok` / `targets` / `Rank` / `Budget` / `Cache` / `merge` / `Observed` / `facts_json` in `health.rs`) and unit-test those. Take a torrent out of the session with its data
   kept only through `take_out` (never `session.delete(_, false)`). Print with `logln!` / `elogln!`, never
   `println!` / `eprintln!`, so a bridge started at login (no console) still leaves its lines in `bridge.log`.
   Signature tests use keys made in the test or the openssl fixture in `bridge/testdata/`; never a real key. Build zip fixtures in the test
@@ -1403,6 +1454,46 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   until a load asks it in the background. A check that finds a refused name only silent keeps the refusal (0.8.0).
   A public-list name whose DNS answer flaps between public and private addresses can reload a handle that ran and was
   paused about once per two `RETRY` windows while it flaps (a sample check, no re-hash).
+* Stream health, the bridge side (`health.rs`, `healthnet.rs`, `POST /health`, setting `health`, on by default): the
+  decisions are unit-tested; the scrape client in process against a fake UDP tracker on 127.0.0.1 (an answer, the
+  cache, a connection id used again, a name resolved once and pinned, a name pointing elsewhere refused, an answer from
+  another address, a wrong transaction id, a wrong length, an error, silence, 100 hashes in packets of 74 and 26, the
+  count clamp, the backoff after 3 misses, the packet budget, a private torrent never asked, one round at a time, the
+  setting off (refused by `admit`, its status by `health_refusal`, and nothing more sent by a round under way), a mixed
+  DNS answer never sent to, one tracker under two spellings or two names asked once, the new-hash budget unspent while
+  a round runs or with no tracker to ask, an error answer dropping the connection id, dead trackers' ICMP errors not
+  holding up a good answer (only meaningful on Windows); the privacy of an indexed torrent (`health_ask_from`) and what
+  the route makes of it (`health_ask_of`, `health_dht_wanted`, a source scan of the route)). Not tested: the 60 s
+  connection-id lifetime (`CONN_TTL`). A probe from Python on 2026-12-24 (Windows, the Sintel hash) found 11 of the 13 built-in public
+  trackers answering scrape (`open.stealth.si` and `tracker-udp.gbitt.info` silent). Run on 2026-12-25 (Windows, a debug
+  bridge with temporary folders, real public swarms): the route, the bridge's own client (a round asked 7 trackers in 82
+  of 100 checks, a median 6 answering), the DHT sample, and the tick's measurements read back live as `own`
+  (`keep_seen` at a pause was not, the torrents being deleted). Validation (2026-12-25, Windows), 100 torrents really streamed (36 + 21 library, 4 open films, 39 Internet Archive; 99 scored; 60 s of content read from byte 0 at 1.25 x need; "streams" = first byte within 20 s and no 5 s window under half the need after 10 s; "delivered" = the add worked and it streamed or the bridge's mean rate from 5 s on was at least the need), scored with the simple model fitted on them (logistic in log2(1 + seeders) and log2(need), leave-one-out Brier 0.093 against delivered, base rate 0.248, the previous model 0.110): by band well 52 (delivered 50, streamed 36), should 3 (2, 2), buffer 4 (0, 0), unlikely 32 (6, 4), nobody 8 (0, 0); Spearman(score, sustained/need) 0.64. Against delivered the pass bar is met: well 96 % >= 85 %, unlikely + nobody 15 % <= 25 %. 16 of the 43 torrents the previous model put in the top band were delivered but did not play smoothly: the bridge held the read at the play head while later pieces arrived (librqbit gives one piece to one peer; being fixed in the bridge), so the score forecasts the swarm, not the bridge. Never run: a
+  Windows firewall prompt for the UDP socket (none expected: it only sends, and the bridge's DHT socket already
+  receives; unverified). Known limits: a hash the bridge does not hold is asked at public trackers even if it is
+  private, and with `deep` looked up on the DHT, whose nodes see this machine's address and that hash; the socket stays
+  bound once the setting is off (it receives and drops what still arrives, sends nothing); a DNS lookup that times out
+  leaves its blocking thread running; `seen` and `line` are written only with saves that happen anyway, so a run can
+  lose its last `line` (by design); one tracker alone, or trackers that agree, on fake counts for a torrent never played
+  still read high (a lone tracker caps at 70); the measured peak is a lower bound of the connection (so it is a why-sheet
+  sentence, never a cap); needs above about 760 KiB/s were not validated, and the low bands mostly on Internet Archive items; a 0.8.0 bridge drops `seen` and `line` on its next save.
+* Stream health for plugins (`mote.health.check`, `js/plugin-api.js`, the page glue `healthForPlugins` in `app.js`): the
+  rules (permission, 50 a call, a hash it never listed, a library item without `library.read`, a row or magnet with its
+  own trackers, the budget, malformed input, no bridge, the setting off, a failed ask) are unit-tested and run end to end
+  in Node (`test/plugin-health.test.js`, through `test/pluginkit.js`). The hostile plugin's three health lines (a hash it
+  never listed, 51 at once, 10 at once since answers take 1.6 s) were run in headless Chrome against a stand-in bridge in Node: all blocked with
+  the permission (stopping after 6 for the budget), all blocked by the permission with it taken out, and unavailable once
+  **stream health** was turned off on the bridge page. Never run: a real bridge or tracker behind it, a plugin's own
+  `{ open }` view actions in a browser (unit-tested only), a code plugin in this repository using it (none lists
+  torrents: archive-search has no code, and its rows keep the Archive's own trackers, so they are never checked). An
+  answer the bridge had in the page's memory is given again without asking (fresh 10 minutes), also after the bridge's
+  setting was turned off behind the page's back (another tab); a `pending` answer is asked again on the plugin's next
+  call (the bridge waits at most 1.5 s for a round, so a first call often gets `score: null`). What a plugin can still
+  learn about the user's browsing: a first answer for a torrent nobody asked about lately is more often `pending`
+  (the timing floor and `firstAsked` hide the rest). The per-plugin budgets and `firstAsked` live in page memory, so
+  "200 a day" is per page load. `health:` / `sort:health` see only the scores the page holds (tiles seen recently): the
+  results say how many items have no score yet and the search re-runs as scores arrive (at most once a second). The
+  page's queue pauses 60 s on a 429 or a network error and stops on a 403 until `/bridge` says the setting is on.
 * The maintained tracker list (`tracklist.rs`, 0.8.0, setting `trackerList`, on by default, applied at once): once a day
   the bridge asks `raw.githubusercontent.com` for ngosang/trackerslist's `trackers_best.txt` (a conditional GET; never in a
   temporary run), which tells GitHub's raw host this machine's address (the VPN's, if one is up), the time and the bridge's

@@ -8,7 +8,7 @@ Nothing plays until each step is done. The loader lists them in order, with what
 
 | Step | What it means |
 | --- | --- |
-| finding peers | looking for peers that have the file. With the bridge it names what it uses: tcp and dht, and public trackers when the torrent has some. "still looking" after 25 s; a warning at 60 s (25 s without the bridge). |
+| finding peers | looking for peers that have the file. With the bridge it names what it uses: tcp and dht, and public trackers when the torrent has some. "still looking" after 25 s; a warning at 60 s (25 s without the bridge). When [stream health](#stream-health) scored the torrent 49 or less and the trackers counted fewer than 10 who have the whole file, after 8 s it says how few share it: "few people share this: 3". |
 | from the cache, from the kept file | the whole file is already on the bridge's disk: no peers needed. |
 | getting file details | the file list and sizes are arriving from a peer. |
 | buffering video | a few seconds are fetched ahead of where playback starts. It shows the speed and peers, "waiting for peers", or "waiting for one piece" when the bridge has waited 12 s on one piece while other data still arrives. |
@@ -17,6 +17,36 @@ Nothing plays until each step is done. The loader lists them in order, with what
 | preparing audio, converting audio | the sound is being converted (see [Audio the browser cannot play](#audio-the-browser-cannot-play)). |
 
 After a seek the same list shows "buffering at" the new place. A close button stops it at any step.
+
+## Stream health
+
+With the bridge, Mote shows whether the swarm can deliver a file's rate: a score from 0 to 100, the chance that the people sharing it can send it as fast as it plays. It comes mostly from how many have the whole file by the public trackers' own counts, a little from how fast the file needs to arrive, and when the bridge has fetched it before, from how fast that went. It is a forecast of the swarm, never a promise: a torrent few people share may still play, slowly, and a well-shared one can still pause now and then. From the trackers' counts alone the score tops out at 97, and at 70 when only one tracker reports people with the whole file (one tracker alone can be wrong). When this bridge fetched the torrent fast in the past week, that can lift a score which has seeders behind it as high as 100; it never lifts one nobody shares now.
+
+The score is about strangers sharing the torrent: what your other Motes lend never counts toward it, not even in what the bridge measured itself. When one of them lends it (and **play from your other Motes** is on), the sheet says so in one sentence instead: it can play from there whatever the score. See [Streaming between your Motes](motes.md).
+
+How it was checked: the formula was fitted on about a hundred real torrents, each played through a bridge on one home connection. It held up for files that need up to about 760 KiB/s; files that need more (high-bitrate films) were not tested, so a score for one is a reasonable guess, no more. The low scores were checked mostly on Internet Archive items.
+
+A small glyph of four bars says it on every tile not on this device, at the right end of the line under the picture, and beside each version of a film and each search result with its number:
+
+| Bars | Words | Score |
+| --- | --- | --- |
+| 4 | streams well | 75 to 100 |
+| 3 | should stream | 50 to 74 |
+| 2, amber | may buffer | 25 to 49 |
+| 1, red | unlikely to stream | 1 to 24 (the number is not shown) |
+| none, a red dash | nobody is sharing it | 0 |
+
+While the bridge is asked the glyph shows four empty outlines, and it fades when the answer is more than 10 minutes old (it is asked again the next time the tile is on screen). Nothing is drawn for a private torrent (never asked about), for one with no answer yet, or for one on this device (it keeps its **cached** or **kept** mark). A torrent in your library is checked whatever trackers it names: the bridge reads whether it is private and asks nothing about a private one. Only the tiles on screen are asked about, and only torrents in this library: an item that only a linked bridge holds gets no glyph.
+
+A plugin's search results show the glyph for rows already in your library. Other rows are checked only when the plugin holds the **health** permission, or after you press **check health** on that results section (for that search; a new search needs a new press). A result that keeps the plugin's own trackers (it may be private) is never checked until you add it to the library. Once a section's rows are checked, **sort: health** orders them by score, then by how many share them.
+
+Searching `health:>50` or `sort: health` right after the page loads only knows the tiles you have seen; the results say how many items have no score yet, and the search runs again as scores arrive.
+
+An item's page has a line such as **stream health 82 · streams well · 140 sharing · checked 2 min ago**. Press it to see why: each reason in a sentence, then the numbers behind them (sharing, the trackers that know it, the peer network, this connection, what the file needs). People still downloading it do not count toward the score. When the torrent's pieces are 4 MiB or bigger, the sheet says so: the first seconds can take a while to arrive, even when the score is high. **check again** asks the trackers again and also the peer network (DHT) for 2 seconds. When the forecast is poor and incoming connections are off, the sheet links to that setting.
+
+Without the bridge the line says "stream health needs the bridge" and no glyph is shown. Turn it off with **stream health** on the bridge's page ([The bridge](bridge.md#settings)); what it tells trackers is in [Privacy](privacy.md#the-bridge).
+
+A plugin can ask for the same score only with the **health** permission, which the install dialog names, and only about torrents it listed itself or, when it may also see your library, your library's items; it never learns your connection's speed. See [Privacy](privacy.md#plugins) and, for plugin authors, [PLUGINS.md](../PLUGINS.md).
 
 ## The player
 

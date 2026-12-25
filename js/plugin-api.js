@@ -10,19 +10,86 @@ import { checkRequest, send, createLimiter } from './plugin-net.js'
 import { run as runExtract, links as runLinks, text as runText } from './plugin-extract.js'
 import { API_LEVEL } from './plugin-manifest.js'
 import { pluginPathOk } from './routes.js'
-import { reduceMagnet, reduceLink, plainName, LINK_NAME_MAX } from './plugin-page.js'
+import { reduceMagnet, reduceLink, plainName, LINK_NAME_MAX, carriesOwn } from './plugin-page.js'
+import { K as HEALTH_K, needOfEntry, pluginView } from './health.js'
 import { SUB_LIMITS, parseSubtitles, langTag } from './subtitles.js'
 import { cutText } from './source-fields.js'
 
 export const PARSE_BUDGET = { ms: 1000, window: 5000 } // a fifth of the main thread at most, per plugin
 const perfNow = () => globalThis.performance?.now?.() ?? Date.now()
 
-export const API_LIMITS = { annotation: 4096, query: 200, results: 100, toastText: 200, toastEvery: 3000, route: 200 }
+// what a hidden library item is told on its first ask: what a torrent the trackers have not answered yet is told
+const PENDING = Object.freeze({ facts: Object.freeze({ state: 'pending', age: 0, dht: null, own: null }), fresh: true, age: 0 })
+const randomHash = () => [...globalThis.crypto.getRandomValues(new Uint8Array(20))].map(b => b.toString(16).padStart(2, '0')).join('')
+export const API_LIMITS = { annotation: 4096, query: 200, results: 100, toastText: 200, toastEvery: 3000, route: 200, health: 50, returned: 500, healthFloor: 1600 }
 // Side effects a plugin may cause on its own, per plugin (counted in a sliding window).
 export const BUDGETS = {
   add: [[20, 60 * 1000], [200, 24 * 60 * 60 * 1000]], // library.add: 20 a minute, 200 a day
   cache: [[10, 60 * 1000], [100, 60 * 60 * 1000]], // cache.warm / cache.keep
-  subtitles: [[10, 60 * 1000]] // player.subtitles.set: each one is parsed on the main thread
+  subtitles: [[10, 60 * 1000]], // player.subtitles.set: each one is parsed on the main thread
+  health: [[6, 60 * 1000], [200, 24 * 60 * 60 * 1000]] // health.check: each may ask public trackers (cached answers count too)
+}
+
+/**
+ * The torrents each plugin listed this session (its search results, the open actions of its views): the only
+ * ones `health.check` asks about besides library items. A row that kept the plugin's own trackers is
+ * remembered as such and never checked (it may be a private torrent). Memory only, `max` per plugin, the
+ * oldest out first.
+ */
+export function createReturned ({ max = API_LIMITS.returned } = {}) {
+  const by = new Map() // plugin id -> Map(hash -> own)
+  const asked = new Map() // plugin id -> Map(hash -> when health.check first asked about it)
+  const stand = new Map() // plugin id -> Map(private hash -> the random hash asked in its place)
+  return {
+    note (pid, h, own = false) {
+      if (typeof h !== 'string' || !HEX40.test(h)) return false
+      const m = by.get(pid) || by.set(pid, new Map()).get(pid)
+      const was = m.get(h) === true
+      m.delete(h)
+      m.set(h, was || own === true) // once seen with its own trackers, always so
+      while (m.size > max) m.delete(m.keys().next().value)
+      return true
+    },
+    // -> 'listed' | 'own' | null
+    of (pid, h) { const v = by.get(pid)?.get(h); return v === undefined ? null : v ? 'own' : 'listed' },
+    // -> when this plugin first asked about h (now, the first time); `max` per plugin, the oldest out first
+    firstAsked (pid, h, now) {
+      const m = asked.get(pid) || asked.set(pid, new Map()).get(pid)
+      if (!m.has(h)) { m.set(h, now); while (m.size > max) m.delete(m.keys().next().value) }
+      return m.get(h)
+    },
+    // A private torrent is told to a plugin that may not read the library as a stranger's torrent nobody shares: a
+    // random hash of its own (made here, the same for this plugin every call) is asked in its place, so the answer
+    // follows what the bridge and the trackers really do for such a torrent, answering or not, and the torrent itself
+    // is never scraped. -> its stand-in; `known` lists the private hashes this plugin has met.
+    standIn (pid, h) {
+      const m = stand.get(pid) || stand.set(pid, new Map()).get(pid)
+      if (!m.has(h)) { m.set(h, randomHash()); while (m.size > max) m.delete(m.keys().next().value) }
+      return m.get(h)
+    },
+    standing: (pid, h) => stand.get(pid)?.get(h) ?? null,
+    forget (pid) { by.delete(pid); asked.delete(pid); stand.delete(pid) },
+    size: pid => by.get(pid)?.size || 0
+  }
+}
+/** A page of search results (plugin-page.js searchResults) -> the returned set. */
+export function noteResults (returned, pid, items) {
+  for (const x of items || []) if (x?.hash) returned.note(pid, x.hash, x.ownTrackers === true)
+}
+/** The open actions of a checked view tree -> the returned set, reduced as the page reduces them. rules: linkRules(). */
+export async function noteView (returned, pid, tree, rules) {
+  let n = 0
+  const opens = []
+  const walk = (v, d) => {
+    if (!v || typeof v !== 'object' || d > 64 || n > 5000) return
+    n++
+    if (Array.isArray(v)) { for (const x of v) walk(x, d + 1); return }
+    if (typeof v.open === 'string') opens.push(v.open)
+    for (const k of Object.keys(v)) if (v[k] && typeof v[k] === 'object') walk(v[k], d + 1)
+  }
+  walk(tree, 0)
+  // reduced as the open itself is (reduceLink: share links too), so what can be opened can be checked
+  for (const text of opens) { const link = await reduceLink(text, rules); if (link) returned.note(pid, link.hash, carriesOwn(link)) }
 }
 
 /**
@@ -148,6 +215,8 @@ export function buildApi (plugin, deps) {
   const adds = createBudget(BUDGETS.add, deps.now)
   const caches = createBudget(BUDGETS.cache, deps.now)
   const subs = createBudget(BUDGETS.subtitles, deps.now)
+  // one health budget per plugin however many times its API is built, like the net limiter
+  const healthBudget = deps.healthBudgets ? deps.healthBudgets.get(id) || deps.healthBudgets.set(id, createBudget(BUDGETS.health, deps.now)).get(id) : createBudget(BUDGETS.health, deps.now)
   const offsetOf = s => { if (!Number.isFinite(s) || Math.abs(s) > SUB_LIMITS.offset) throw bad(`offset must be seconds, at most ${SUB_LIMITS.offset} either way`); return s }
   // calls that start something visible need a fresh press in the plugin's own UI (createActivation)
   const pressed = what => { if (!deps.activation?.take(id)) throw new PluginError('activation', `${what} only right after the user presses something in this plugin`) }
@@ -333,6 +402,63 @@ export function buildApi (plugin, deps) {
     'cache.state': { perm: 'cache.read', fn: h => { entry(h); return deps.cache.state(h) } },
     'cache.warm': { perm: 'cache.write', fn: (h, i) => cacheMode(h, i, 'warm') },
     'cache.keep': { perm: 'cache.write', fn: (h, i) => cacheMode(h, i, 'keep') },
+
+    'health.check': {
+      perm: 'health',
+      fn: async list => {
+        const started = deps.now()
+        if (!Array.isArray(list)) throw bad('check needs a list of info-hashes or magnet links')
+        if (list.length > API_LIMITS.health) throw new PluginError('limit', `at most ${API_LIMITS.health} torrents at once`)
+        const rules = linkRules()
+        const usable = []
+        // A plugin that may not read the library must not tell a library item from a stranger's torrent: a listed one
+        // is asked as any listed torrent is, and a private one (the bridge's own answer, from its info dict; nothing
+        // is scraped) is told as a torrent nobody shares: pending first, then nobody, ageing like a real answer.
+        const readsLib = plugin.granted.has('library.read')
+        for (const x of list) {
+          if (typeof x !== 'string') throw bad('each torrent is an info-hash or a magnet link')
+          const link = reduceMagnet(x, rules)
+          if (!link) throw bad('not a magnet link or info-hash')
+          if (carriesOwn(link) || usable.includes(link.hash)) continue
+          // only what this plugin listed itself (never a row with its own trackers), or a library item it may read
+          // (whatever trackers it names: the bridge reads its info dict and asks nothing about a private one)
+          const was = deps.returned?.of(id, link.hash)
+          const held = !!deps.lib.get(link.hash)
+          if (was === 'listed' || (readsLib && held)) usable.push(link.hash)
+        }
+        if (!usable.length) throw new PluginError('limit', 'stream health is only for torrents this plugin listed, or library items with "library.read"')
+        if (!deps.health || !(await deps.health.available())) throw new PluginError('unavailable', 'stream health needs the bridge, with stream health on in its settings')
+        if (!healthBudget.spend()) throw new PluginError('limit', 'too many stream health checks; at most 6 a minute and 200 a day')
+        let got = null
+        // the stand-ins of private torrents met before ask with them, in the same request
+        const stands = readsLib || !deps.returned ? [] : usable.map(h => deps.returned.standing(id, h)).filter(Boolean)
+        try { got = await deps.health.check([...usable, ...stands]) } catch (err) {
+          if (err?.unavailable) throw new PluginError('unavailable', 'stream health needs the bridge, with stream health on in its settings')
+          throw new PluginError('failed', String(err?.message || err).slice(0, 200))
+        }
+        // an answer the page already held comes no sooner than one the bridge had to ask for (it would tell that the
+        // user looked at the torrent), and its age counts from this plugin's own first ask
+        const wait = API_LIMITS.healthFloor - (deps.now() - started)
+        if (wait > 0) await (deps.sleep || (ms => new Promise(resolve => setTimeout(resolve, ms))))(wait)
+        // the need of a library item only for a plugin that may read the library: otherwise its score would tell
+        return usable.map(h => {
+          const e = readsLib ? deps.lib.get(h) : null
+          const since = deps.returned ? (started - deps.returned.firstAsked(id, h, started)) / 1000 : 0
+          let entry = got?.entries?.[h] || null
+          if (!readsLib && entry?.facts?.state === 'private') {
+            const known = deps.returned?.standing(id, h)
+            if (known) entry = got?.entries?.[known] || null
+            else {
+              // met now: its stand-in is asked from now on, as a stranger's torrent would have been at this first ask
+              const fresh = deps.returned?.standIn(id, h)
+              if (fresh) Promise.resolve(deps.health.check([fresh])).catch(() => {})
+              entry = PENDING
+            }
+          }
+          return pluginView(h, entry, e ? needOfEntry(e) : HEALTH_K.NEED_DEFAULT, since)
+        })
+      }
+    },
 
     'storage.get': { perm: 'storage', fn: k => kv().get(k) },
     'storage.set': { perm: 'storage', fn: (k, v) => kv().set(k, v) },

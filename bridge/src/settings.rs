@@ -39,6 +39,7 @@ pub const LIVE: &[&str] = &[
     "autostart",
     "trackerList",
     "fromMotes",
+    "health",
 ];
 /// Applied when the bridge starts.
 pub const AT_START: &[&str] = &[
@@ -84,6 +85,8 @@ pub struct Settings {
     pub incoming: bool,
     /// `None`: `PEER_PORT_DEFAULT`.
     pub peer_port: Option<u64>,
+    /// Stream health: ask public trackers how many share a torrent (`POST /health`, `health.rs`).
+    pub health: bool,
 }
 
 impl Default for Settings {
@@ -104,6 +107,7 @@ impl Default for Settings {
             from_motes: false,
             incoming: false,
             peer_port: None,
+            health: true,
         }
     }
 }
@@ -165,6 +169,7 @@ impl Settings {
             "fromMotes": self.from_motes,
             "incoming": self.incoming,
             "peerPort": opt(self.peer_port),
+            "health": self.health,
         })
     }
 
@@ -223,6 +228,7 @@ impl Settings {
                 }
                 "incoming" => s.incoming = boolean(k, v)?,
                 "peerPort" => s.peer_port = size(k, v, MIN_PEER_PORT, MAX_PEER_PORT)?,
+                "health" => s.health = boolean(k, v)?,
                 _ => return Err(format!("unknown setting {k:?}")),
             }
         }
@@ -267,6 +273,10 @@ impl Settings {
         }
         if self.peer_port.is_none() {
             m.remove("peerPort");
+        }
+        // stream health (on) as trackerList: written only when off
+        if self.health {
+            m.remove("health");
         }
         serde_json::to_vec_pretty(&Value::Object(m)).unwrap_or_default()
     }
@@ -573,6 +583,77 @@ mod tests {
         );
         assert!(d.patch(br#"{"dht":false}"#, unavailable).is_ok());
         assert_eq!(unavailable.names(), ["fromMotes"]);
+    }
+
+    /// Stream health, on by default, applied at once; a boolean and nothing else (no tracker,
+    /// host or address can be named).
+    #[test]
+    fn stream_health_is_a_switch_on_by_default() {
+        let d = Settings::default();
+        assert!(d.health, "on by default");
+        let off = patch(r#"{"health":false}"#).unwrap();
+        assert_eq!(
+            off,
+            Settings {
+                health: false,
+                ..d.clone()
+            },
+            "nothing else"
+        );
+        assert!(
+            off.patch(br#"{"health":true}"#, Locks::default())
+                .unwrap()
+                .health
+        );
+        for bad in [
+            r#"{"health":"on"}"#,
+            r#"{"health":null}"#,
+            r#"{"health":1}"#,
+            r#"{"health":{"trackers":["udp://t.example.org:1337"]}}"#,
+            r#"{"healthTrackers":["udp://t.example.org:1337"]}"#,
+        ] {
+            assert!(patch(bad).is_err(), "accepted {bad}");
+        }
+        assert!(LIVE.contains(&"health") && !AT_START.contains(&"health"));
+        assert_eq!(Settings::parse_file(&off.file_bytes()).unwrap(), off);
+        let on = String::from_utf8(d.file_bytes()).unwrap();
+        assert!(!on.contains("health"), "written only when off: {on}");
+        assert!(
+            Settings::parse_file(br#"{"v":1,"dht":false}"#)
+                .unwrap()
+                .health
+        );
+        assert!(Settings::parse_file(br#"{"v":1,"health":"off"}"#).is_err());
+        assert_eq!(d.to_json()["health"], true);
+        assert!(off.pending(&d).is_empty(), "nothing waits for a restart");
+    }
+
+    /// Stream health and streaming from other Motes together: each written only when it differs
+    /// from its default (health off, fromMotes on), a file with both reads back, one with neither
+    /// holds neither, and the settings JSON names both.
+    #[test]
+    fn health_and_from_motes_live_side_by_side() {
+        let d = Settings::default();
+        let both = patch(r#"{"health":false,"fromMotes":true}"#).unwrap();
+        let file = String::from_utf8(both.file_bytes()).unwrap();
+        assert!(
+            file.contains("\"health\": false") && file.contains("\"fromMotes\": true"),
+            "{file}"
+        );
+        assert_eq!(Settings::parse_file(&both.file_bytes()).unwrap(), both);
+        let plain = String::from_utf8(d.file_bytes()).unwrap();
+        assert!(
+            !plain.contains("health") && !plain.contains("fromMotes"),
+            "{plain}"
+        );
+        assert_eq!(
+            (
+                d.to_json()["health"].clone(),
+                d.to_json()["fromMotes"].clone()
+            ),
+            (json!(true), json!(false))
+        );
+        assert!(LIVE.contains(&"health") && LIVE.contains(&"fromMotes"));
     }
 
     /// 0.8.0: incoming connections, off by default, on one port of the owner's choosing, both

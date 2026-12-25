@@ -23,9 +23,11 @@ const PAGE = `
     <button class="btn sec" data-k="adopt" data-pad="no" data-want="skip">add to library</button>
     <label class="speed">speed <select class="rate" data-want="skip"></select></label>
   </div>
-  <p class="small"><button class="link" data-want="skip">look up again</button></p></div></section>
+  <p class="small"><button class="link" data-want="skip">look up again</button></p>
+  <button class="hline" type="button" data-want="target">stream health 82 · streams well</button>
+  <p class="hline" data-want="skip">stream health needs the bridge</p></div></section>
   <section class="shelf"><div class="grid">
-    <div class="tile"><a href="#/movies/a" data-want="target"><div class="art"></div></a><button class="ib x" data-want="skip">x</button></div>
+    <div class="tile"><a href="#/movies/a" data-want="target"><div class="art"></div><div class="s">2016<span class="hm" role="img" data-want="skip"></span></div></a><button class="ib x" data-want="skip">x</button></div>
   </div></section>
   <div class="list"><div class="row"><div class="rmain"><a class="rt" href="#/t/1/0" data-want="target">Episode 1</a></div>
     <div class="ract"><button class="ib" data-want="skip">mark</button><button class="ib go" data-want="skip">play</button></div></div>

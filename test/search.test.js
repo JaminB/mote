@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { createIndex, docsOf, group, WEIGHT, whyText, HINT, cap, SHOW_MAX, rowsFor } from '../js/search.js'
+import { createIndex, docsOf, group, WEIGHT, whyText, HINT, cap, SHOW_MAX, rowsFor, usesHealth } from '../js/search.js'
 import { parse } from '../js/query.js'
 import { build } from '../js/catalog.js'
 import { classifyTorrent } from '../js/infer.js'
@@ -95,6 +95,17 @@ describe('search: running a query', () => {
     expect(ids('the -kind:music -kind:show')).toEqual([])
   })
 
+  it('health comes with the query: a score in range matches, no score never does', () => {
+    const { L, run } = setup()
+    const health = h => h === L.movie.h ? 90 : h === L.amelie.h ? 20 : null
+    const ids = q => run(q, { health }).map(x => x.id).sort()
+    expect(ids('health:>70')).toEqual([L.movie.h, L.movie.h + ':0'].sort())
+    expect(ids('health:<25')).toEqual([L.amelie.h, L.amelie.h + ':0'].sort())
+    expect(ids('health:>70 -health:>70').length).toBe(0)
+    expect(run('health:>0')).toEqual([]) // no scores known: nothing matches a range
+    expect(run('health:>70', { health: () => 'high' })).toEqual([])
+  })
+
   it('disk comes from the bridge at query time, not from the index', () => {
     const { L, run } = setup()
     const disk = (h, i) => h === L.movie.h && i === 0 ? 'kept' : h === L.amelie.h && i === 0 ? 'cached' : null
@@ -163,6 +174,44 @@ describe('search: groups', () => {
     expect(group(cat, files, get, { by: 'added', dir: 'asc' }).files.map(r => r.entry.n)[0]).toBe('waiting for metadata')
     expect(group(cat, files, get, { by: 'played' }).files.length).toBeGreaterThan(0)
     expect(group(cat, files, get, { by: 'title', dir: 'desc' }).files.map(r => r.entry.n)[0]).toBe('waiting for metadata')
+  })
+})
+
+describe('search: sort:health', () => {
+  it('orders items and files by their stream-health score, best first, no score last', () => {
+    const { L, run } = setup()
+    const cat = build(Object.values(L))
+    const get = h => Object.values(L).find(e => e.h === h)
+    const score = { [L.amelie.h]: 90, [L.movie.h]: 20 }
+    const hOf = x => score[x.h ?? x.versions?.[0]?.parts?.[0]?.h] ?? null
+    const hits = run('kind:movie')
+    expect(group(cat, hits, get, { by: 'health' }, hOf).movies.map(r => hOf(r.item))).toEqual([90, 20])
+    expect(group(cat, hits, get, { by: 'health', dir: 'asc' }, hOf).movies.map(r => hOf(r.item))).toEqual([20, 90])
+    expect(group(cat, hits, get, { by: 'health' }).movies).toHaveLength(2) // no scores: still listed
+    const files = group(cat, run('kind:movie,other'), get, { by: 'health' }, hOf).files
+    expect(files.length).toBeGreaterThan(0)
+    expect(files.every(r => hOf(r.entry) === null)).toBe(true)
+  })
+  it('a tie goes to more seeders, then to relevance', () => {
+    const { L, run } = setup()
+    const cat = build(Object.values(L))
+    const get = h => Object.values(L).find(e => e.h === h)
+    const key = x => x.h ?? x.versions?.[0]?.parts?.[0]?.h
+    const hOf = () => 50
+    const hits = run('kind:movie')
+    const rel = group(cat, hits, get, null).movies.map(r => key(r.item))
+    expect(group(cat, hits, get, { by: 'health' }, hOf).movies.map(r => key(r.item))).toEqual(rel)
+    const seeds = { [L.amelie.h]: 3, [L.movie.h]: 900 }
+    expect(group(cat, hits, get, { by: 'health' }, hOf, x => seeds[key(x)]).movies.map(r => key(r.item))).toEqual([L.movie.h, L.amelie.h])
+    const seeds2 = { [L.amelie.h]: 900, [L.movie.h]: 3 }
+    expect(group(cat, hits, get, { by: 'health', dir: 'asc' }, hOf, x => seeds2[key(x)]).movies.map(r => key(r.item))).toEqual([L.amelie.h, L.movie.h])
+  })
+  it('usesHealth: a health filter or sort:health', () => {
+    expect(usesHealth(parse('health:>60'))).toBe(true)
+    expect(usesHealth(parse('kind:movie sort:health'))).toBe(true)
+    expect(usesHealth(parse('kind:movie sort:year'))).toBe(false)
+    expect(usesHealth(parse('-health:<10 x'))).toBe(true)
+    expect(usesHealth(null)).toBe(false)
   })
 })
 

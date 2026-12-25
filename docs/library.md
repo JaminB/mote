@@ -21,7 +21,7 @@ When Mote is unsure, the item goes to **needs a look** (below). When it is wrong
 
 Each view has a sort beside its tabs (title, year, date added, last played, where they apply). A file counts as watched at 90 %.
 
-An item's page shows its versions, files, details and actions: play or resume, mark watched, share, download, and edit.
+An item's page shows its versions, files, details and actions: play or resume, mark watched, share, download, and edit. With the bridge, tiles and the item's page also show [stream health](playing.md#stream-health): how well each torrent would stream.
 
 ## Search
 
@@ -42,10 +42,13 @@ Type in the search box in the header (or press `/`). Every word must match the s
 | `added:` | `added:<30d` (in the last 30 days), `added:2026-05` |
 | `played:` | `played:<1w`, `played:2026` |
 | `size:` | `size:>2gb`, `size:<700mb` (a bare number is GB) |
+| `health:` | `health:>70` (a stream-health score, 0 to 100, with the bridge; an item with no score yet never matches) |
 | `title:`, `show:`, `artist:`, `album:` | the words in that field only |
 | `author:`, `book:`, `series:` | the same, for audiobooks |
 | `file:`, `name:` | a file's path, a torrent's name |
-| `sort:` | `sort:year`, `sort:added:desc`, `sort:title`, `sort:played`, `sort:relevance` |
+| `sort:` | `sort:year`, `sort:added:desc`, `sort:title`, `sort:played`, `sort:health`, `sort:relevance` |
+
+`health:` and `sort:health` use the stream-health scores the page has already asked the bridge for (the tiles you have seen in the last few hours): `health:>70` finds nothing among items you have not scrolled past, and its results can grow as more tiles are scored; `sort:health` puts the best first and items with no score last. A plugin's results section has its own **sort: health**, which orders the results shown once, when pressed.
 
 Values can be listed with commas (`kind:movie,show`) and any filter can be negated (`-is:watched`). Ages use `h`, `d`, `w`, `m` and `y`. Anything Mote cannot read as a filter is searched as plain words, so the box never refuses what you type.
 

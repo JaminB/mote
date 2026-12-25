@@ -9,6 +9,8 @@ mod api;
 mod cache;
 mod downloads;
 mod fetch;
+mod health;
+mod healthnet;
 mod install;
 mod library;
 mod nearby;
@@ -167,6 +169,8 @@ pub struct App {
     pub tracklist: Option<tracklist::List>,
     /// A peer has connected in while this run listened (`/bridge` `incoming.reached`).
     pub incoming_reached: AtomicBool,
+    /// Stream health (`POST /health`): the scrape client, holding the setting `health` (`on`).
+    pub health: Arc<healthnet::Health>,
 }
 
 fn arg(name: &str) -> Option<String> {
@@ -668,6 +672,7 @@ async fn run(
             .then(|| tracklist::open(&dirs.data, s.tracker_list, api::now()))
             .flatten(),
         incoming_reached: AtomicBool::new(false),
+        health: Arc::new(healthnet::Health::public(s.health)),
     });
     if persistent {
         // the list the file holds, before the start-up check of every tracker (which asks it first)

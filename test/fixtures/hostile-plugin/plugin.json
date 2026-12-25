@@ -8,7 +8,7 @@
   "license": "MIT",
   "main": "main.js",
   "files": ["main.js"],
-  "permissions": ["ui", "net", "open", "library.write", "player.control", "search"],
+  "permissions": ["ui", "net", "open", "library.write", "player.control", "search", "health"],
   "hosts": ["archive.org"],
   "contributes": { "tabs": [{ "id": "probe", "label": "probe" }], "search": [{ "id": "s", "label": "probe results" }] }
 }

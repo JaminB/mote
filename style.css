@@ -998,3 +998,77 @@ body.pad .row:has(> .rmain > .rt:focus) { background: var(--wash); }
 .theater.fill > header, .theater.fill > footer, .theater.fill > .cstrip { visibility: hidden; overflow: hidden; padding: 0; }
 .padlive .dot { display: inline-block; vertical-align: middle; }
 .qr.padqr { width: min(40vh, 360px) !important; height: auto; }
+
+/* stream health (js/health.js glyph): four rising bars, 15 x 13. The band is the bar count, colour comes second:
+   fine is plain text, poor is --warn / --bad, never teal. Unlit bars are --line. The slot is kept while it is
+   checked or unknown, so nothing moves when an answer arrives. */
+.hm { display: inline-flex; align-items: center; gap: 6px; flex: none; min-width: 15px; height: 13px; color: var(--text); line-height: 1; vertical-align: -1px; }
+.hm .hb { display: block; flex: none; }
+.hm .hb rect { fill: var(--line); }
+.hm .hb rect.on { fill: currentColor; }
+.hm.t-warn { color: var(--warn); }
+.hm.t-bad { color: var(--bad); }
+.hm .hb rect.dash { fill: var(--bad); } /* nobody: no bar lit, a baseline under all four */
+/* a poor band reads as its colour at a glance: the unlit slots take a faint wash of it */
+.hm.t-warn:not(.checking) .hb rect:not(.on):not(.dash), .hm.t-bad:not(.checking) .hb rect:not(.on):not(.dash) { fill: currentColor; fill-opacity: .28; }
+.hm.stale { opacity: .6; }
+.hm.unknown .hb, .hm.private .hb { visibility: hidden; }
+.hm.off { display: none; }
+/* checking: empty outlines, never a faded full signal; they pulse only where motion is welcome */
+.hm.checking .hb rect { fill: none; stroke: var(--ctl); stroke-width: 1; }
+@media (prefers-reduced-motion: no-preference) {
+  .hm.checking .hb rect { animation: hbreathe calc(var(--dur-2) * 4) ease-in-out infinite alternate; }
+  .hm.checking .hb rect:nth-child(2) { animation-delay: var(--dur-1); }
+  .hm.checking .hb rect:nth-child(3) { animation-delay: var(--dur-2); }
+  .hm.checking .hb rect:nth-child(4) { animation-delay: calc(var(--dur-1) * 3); }
+}
+@keyframes hbreathe { from { stroke-opacity: .35; } to { stroke-opacity: 1; } }
+.hm .hn { font: var(--w-bold) var(--t-small)/1 var(--font-display); font-variant-numeric: tabular-nums; }
+.hm.t-text .hn { color: var(--text); }
+.hm .hsh { color: var(--dim); font-size: var(--t-small); font-variant-numeric: tabular-nums; }
+/* on a tile: at the right end of the line under it, quiet when fine */
+.tile .s.hs { display: flex; align-items: center; gap: var(--s2); }
+.tile .s.hs .st { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.tile .hm.t-text { color: var(--dim); }
+.tile .s.hs .hm { padding-left: var(--s1); }
+/* in a row: at the right; a plugin's own seeders count gives way to the checked one */
+.rs .hm { margin-left: auto; padding-left: var(--s3); }
+/* fixed widths, so the glyphs of a list line up whatever the numbers */
+.rs .hm .hn { display: inline-block; min-width: 3ch; text-align: right; }
+.rs .hm .hsh { display: inline-block; min-width: 13ch; text-align: right; }
+/* and the actions beside them one width, so "in library" and "add" do not move the glyph */
+@media (min-width: 601px) { .psearch .ract { min-width: 9rem; justify-content: flex-end; } }
+.row:has(.hm .hsh) [data-said] { display: none; }
+/* the item page's line: one button; the number in the display face. At 390 px it wraps after the band words. */
+.hline { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--s2); margin: var(--s2) 0 0; padding: var(--s1) 0; min-height: var(--ctl-h-sm);
+  background: none; border: 0; border-radius: var(--r); color: var(--dim); font-size: var(--t-small); line-height: 1.4; text-align: left; }
+.hline .hl1, .hline .hl2 { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--s2); }
+.hline .hm { align-self: center; margin-right: 2px; }
+.hline .hnum { font: var(--w-bold) var(--t-lead)/1 var(--font-display); font-variant-numeric: tabular-nums; color: var(--text); }
+.hline .hband { color: var(--text); }
+.hline .hband::before, .hline .hl2 > span::before { content: "·"; margin-right: var(--s2); color: var(--faint); }
+.hline .hl2 { color: var(--faint); }
+button.hline { cursor: pointer; }
+button.hline:hover .hk, button.hline:hover .hl2 { color: var(--text); transition: color var(--ease); }
+button.hline:hover .hband { text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--ctl); }
+.hline.stale .hnum, .hline.stale .hband { opacity: .6; }
+.hline.quiet { color: var(--faint); }
+p.hline { margin-bottom: 0; }
+@media (max-width: 600px) { .hline .hl2 { flex-basis: 100%; padding-left: 24px; } .hline .hl2 > span:first-child::before { content: none; } }
+/* the why-sheet */
+.whysheet .whead { display: flex; align-items: baseline; gap: var(--s3); margin: var(--s2) 0 var(--s4); color: var(--text); }
+.whysheet .whead .hm { align-self: center; height: 24px; }
+.whysheet .whead .hb { width: 28px; height: 24px; }
+.whysheet .whead .hnum { font: var(--w-light) var(--t-display)/1 var(--font-display); font-variant-numeric: tabular-nums; }
+.whysheet .whead .hband { font-size: var(--t-lead); }
+.whysheet .whys { margin: 0 0 var(--s4); padding: 0; list-style: none; }
+.whysheet .whys li { padding: var(--s2) 0; border-top: 1px solid var(--line); color: var(--text); }
+.whysheet .whys li:last-child { border-bottom: 1px solid var(--line); }
+.whysheet .wfacts { display: grid; grid-template-columns: max-content 1fr; gap: var(--s1) var(--s4); margin: 0; font-size: var(--t-small); }
+.whysheet .wfacts > div { display: contents; }
+.whysheet .wfacts dt { color: var(--faint); }
+.whysheet .wfacts dd { margin: 0; color: var(--dim); font-variant-numeric: tabular-nums; }
+.whysheet .wlink { margin: var(--s4) 0 0; }
+.sec-h .acts { margin-left: auto; }
+.sec-h .acts .hsort { font-size: var(--t-small); }
+.sec-h .acts .hsort[aria-pressed="true"] { color: var(--text); text-decoration-color: var(--accent); text-decoration-thickness: 2px; }

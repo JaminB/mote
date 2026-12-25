@@ -263,6 +263,14 @@ export function release (client) {
   if (!cfg || cfg.leaseGone) return
   fetch(cfg.base + '/viewing', { ...json({ client, watch: [], idle: [] }), keepalive: true }).catch(() => {})
 }
+// Stream health (bridge/API.md, "Stream health"): info-hashes only, the bridge picks the trackers. The answer
+// is a stranger's numbers: js/health.js checkFacts() reads it. 403: the setting is off; 429: too many asks.
+export const health = (hashes, deep = false) => call('/health', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(deep ? { h: hashes, deep: true } : { h: hashes }),
+  signal: AbortSignal.timeout(deep ? 15000 : 10000)
+})
 export const have = (hash, idx) => call(`/t/${hash}/${idx}/have`)
 // idx null: every file of the torrent. Resolves to the torrent as in /state.
 export const setMode = (hash, idx, mode) => call(idx == null ? `/t/${hash}/mode` : `/t/${hash}/${idx}/mode`, json({ mode }))

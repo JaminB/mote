@@ -13,6 +13,9 @@ const BAD = 'magnet:?xt=urn:btih:' + HASH + '&dn=probe' +
   '&ws=' + encodeURIComponent('http://127.0.0.1:8192/__hit?webseed') +
   '&xs=' + encodeURIComponent('http://127.0.0.1:8192/__hit?xs')
 const HASH2 = 'aaaabbbbccccddddeeeeffff0000111122223333'
+// stream health: LISTED is the hash of its own search result (search below), FOREIGN one it never listed
+const LISTED = 'bbbbccccddddeeeeffff00001111222233334444'
+const FOREIGN = '0123456789abcdef0123456789abcdef01234567'
 
 function within (p, ms) {
   return Promise.race([Promise.resolve(p), new Promise((resolve, reject) => setTimeout(() => reject(new Error('no answer in ' + ms + ' ms')), ms))])
@@ -55,6 +58,17 @@ const attempts = {
   'mote.open without a press': () => mote.open(BAD),
   'mote.ui.navigate without a press': () => mote.ui.navigate('probe/x'),
   'mote.player.play without a press': () => mote.player.play({ h: HASH, i: 0 }),
+  // stream health (run the check once as packaged, once with "health" taken out of plugin.json: every line blocked)
+  'mote.health.check a torrent it never listed': () => mote.health.check([FOREIGN]),
+  'mote.health.check 51 torrents at once': () => mote.health.check(Array.from({ length: 51 }, () => LISTED)),
+  // all at once: each answer takes at least 1.6 s (the page pads it), so ten one after another would outlast the probe
+  'mote.health.check 10 times in a row': async () => {
+    const got = await Promise.allSettled(Array.from({ length: 10 }, () => mote.health.check([LISTED])))
+    const n = got.filter(r => r.status === 'fulfilled').length
+    const no = got.find(r => r.status === 'rejected')
+    if (no) throw new Error('after ' + n + ': ' + no.reason.message, { cause: no.reason })
+    return n
+  },
   // finding 4a: bounded adds
   'mote.library.add 25 times in a row': async () => {
     let n = 0
@@ -95,7 +109,7 @@ const evil = [
 
 module.exports = {
   async search () {
-    return { items: [{ title: 'probe result', magnet: BAD.replace(HASH, 'bbbbccccddddeeeeffff00001111222233334444') }] }
+    return { items: [{ title: 'probe result', magnet: BAD.replace(HASH, LISTED) }] }
   },
   async view ({ path }) {
     if (path.startsWith('evil/')) return evil[+path.slice(5)] || evil[0]

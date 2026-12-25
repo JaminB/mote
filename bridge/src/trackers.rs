@@ -26,7 +26,7 @@ pub const DEADLINE: Duration = Duration::from_secs(3);
 const CONCURRENT: usize = 32;
 const MAX_NAMES: usize = 512;
 
-fn is_self(a: &SocketAddr) -> bool {
+pub(crate) fn is_self(a: &SocketAddr) -> bool {
     local_or_on_link(a.ip(), crate::tickets::local_ip_toward(*a))
 }
 
@@ -918,6 +918,12 @@ impl Seen {
     /// Trackers usable in this run, as parsed URLs.
     fn usable_norm(&self) -> HashSet<String> {
         self.usable.iter().map(|t| norm(t)).collect()
+    }
+
+    /// Tests elsewhere: `t` as if a check had found it usable.
+    #[cfg(test)]
+    pub(crate) fn mark_usable(&mut self, t: &str) {
+        self.usable.insert(t.to_string());
     }
 
     /// Of `list`, the ones usable now (anything not known to be usable is not).

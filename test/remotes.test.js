@@ -405,6 +405,21 @@ describe('lenders: which of your other Motes gives a torrent (0.9)', async () =>
     expect(lenderName(remotes, new Map([['x1', prev]]), A)).toBe('Desk')
     expect(lenderName(remotes, new Map([['x1', mergeListing(prev, null)]]), A)).toBe('')
   })
+  it('lenderOf: whether any of your other Motes lends it, and its name when only one does', async () => {
+    const { lenderOf } = await import('../js/remotes.js')
+    const prev = checkListing({ v: 1, relay: 1, torrents: [torrent()] })
+    const A = prev.torrents[0].infoHash
+    const one = [{ id: 'x1', name: 'Desk' }]
+    const two = [...one, { id: 'x2', name: 'Den' }]
+    expect(lenderOf(one, new Map([['x1', prev]]), A)).toBe('Desk')
+    expect(lenderOf(two, new Map([['x1', prev], ['x2', prev]]), A), 'two: one of them, unnamed').toBe('')
+    expect(lenderOf(one, new Map([['x1', prev]]), A.toUpperCase())).toBe('Desk')
+    expect(lenderOf(one, new Map([['x1', prev]]), 'f'.repeat(40)), 'it does not list it').toBeNull()
+    expect(lenderOf(one, new Map([['x1', mergeListing(prev, null)]]), A), 'a failed read lends nothing').toBeNull()
+    expect(lenderOf(one, new Map([['x1', { ...prev, relay: false }]]), A), 'does not let this one stream').toBeNull()
+    expect(lenderOf(null, null, A)).toBeNull()
+    expect(lenderOf(one, new Map(), A)).toBeNull()
+  })
   it('checkListing reads "relay": exactly 1, in full and "same" answers', () => {
     expect(checkListing({ v: 1, relay: 1, torrents: [torrent()] }).relay).toBe(true)
     expect(checkListing({ v: 1, relay: 1, same: true }).relay).toBe(true)

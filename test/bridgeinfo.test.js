@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { noSettings, fmtDec, overLan, fmtUptime, summary, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, pillTitle, installLine, updateModel, updateConfirm, quitPlan, LIMITS, GB, stillQuit, trackerListNote, incomingNote, DEFAULT_PEER_PORT, settingFields, motesAvailable, motesNote, strangers, motesWhy } from '../js/bridgeinfo.js'
+import { noSettings, fmtDec, overLan, fmtUptime, summary, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, pillTitle, installLine, updateModel, updateConfirm, quitPlan, LIMITS, GB, stillQuit, trackerListNote, healthNote, incomingNote, DEFAULT_PEER_PORT, settingFields, motesAvailable, motesNote, strangers, motesWhy } from '../js/bridgeinfo.js'
 
 const info = (o = {}) => ({
   version: '0.5.0', os: 'windows', arch: 'x86_64', uptime: 8040, port: 50123,
@@ -153,6 +153,31 @@ describe('settingsModel', () => {
     expect(n({ on: false })).toBe('off')
     for (const i of [{}, null, { trackerList: null }, { trackerList: 'on' }]) expect(trackerListNote(i)).toBe('')
     expect(n({ age: 600, onList: 3 })).not.toMatch(/in use/)
+  })
+  it('stream health: a switch after the tracker list, live, with how the trackers answer as its note', () => {
+    const s = { ...info().settings, trackerList: true, health: true }
+    const health = { on: true, trackers: { usable: 11, answering: 9 }, peak: 11744051 }
+    const field = settingsModel(info({ settings: s, running: s, health })).flatMap(g => g.fields).find(f => f.key === 'health')
+    expect(field).toMatchObject({ label: 'stream health', kind: 'toggle', restart: false, note: '9 of 11 trackers answering · fetched at up to 11.7 MB/s on this connection' })
+    const keys = settingsModel(info({ settings: s, running: s })).find(g => g.id === 'network').fields.map(f => f.key)
+    expect(keys.indexOf('health')).toBe(keys.indexOf('trackerList') + 1)
+    expect(parseField('health', false)).toEqual({ value: false })
+    expect(parseField('health', 'off')).toEqual({ error: 'on or off' })
+    // a bridge without the setting: not drawn
+    expect(settingsModel(info()).flatMap(g => g.fields).some(f => f.key === 'health')).toBe(false)
+  })
+  it('healthNote: numbers only, in words; nothing when off or not said', () => {
+    const n = o => healthNote({ health: { on: true, trackers: { usable: 5, answering: 4 }, peak: null, ...o } })
+    expect(n()).toBe('4 of 5 trackers answering')
+    expect(n({ trackers: { usable: 1, answering: 1 } })).toBe('1 of 1 tracker answering')
+    expect(n({ trackers: { usable: 3, answering: 9 } })).toBe('3 of 3 trackers answering') // never more answering than usable
+    expect(n({ trackers: { usable: 0, answering: 0 } })).toBe('no usable tracker yet')
+    expect(n({ trackers: 'x' })).toBe('no usable tracker yet')
+    expect(n({ trackers: { usable: -2, answering: 1.5 } })).toBe('no usable tracker yet')
+    expect(n({ peak: 2e6 })).toBe('4 of 5 trackers answering · fetched at up to 2.0 MB/s on this connection')
+    expect(n({ peak: -1 })).toBe('4 of 5 trackers answering')
+    expect(n({ on: false })).toBe('')
+    for (const i of [{}, null, { health: null }, { health: 'on' }]) expect(healthNote(i)).toBe('')
   })
   it('incoming connections (0.8.0): a switch and its port after the peer limit, both at restart, saying what they open', () => {
     const s = { ...info().settings, incoming: false, peerPort: null }

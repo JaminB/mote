@@ -83,6 +83,7 @@ async fn pause_only(app: &App, h: &Handle) -> bool {
     let paused = app.session.pause(h).await.is_ok();
     if paused {
         app.store.set_fetched_base(h.info_hash(), f);
+        app.store.keep_seen(h.info_hash());
         // librqbit cannot change a loaded torrent's trackers: one whose trackers changed while it
         // ran gets them now that it stopped (`tracker_upkeep` loads it again).
         if let Some(e) = app.store.entry(&hex(h.info_hash())) {

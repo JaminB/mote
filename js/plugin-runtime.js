@@ -109,6 +109,9 @@ export function pluginRuntime (g, modules, info) {
       warm: function (h, i) { return call('cache.warm', h, i) },
       keep: function (h, i) { return call('cache.keep', h, i) }
     }),
+    health: Object.freeze({
+      check: function (list) { return call('health.check', list) }
+    }),
     storage: Object.freeze({
       get: function (k) { return call('storage.get', k) },
       set: function (k, v) { return call('storage.set', k, v) },

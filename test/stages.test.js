@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
-import { pipeline, torrentLine, dockState, DOCK, LABEL, WARN, START_AHEAD, SEEK_AHEAD, AUDIO_AHEAD, NO_PEERS_AFTER, NO_PEERS_BRIDGE_AFTER, STILL_LOOKING_AFTER, noPeersAfter, playError, bridgeReason, SLOW_META_AFTER, STALL_AFTER, PIECE_WAIT, startAt, rateChoices, RATES, BOOK_RATES, mediaFacts } from '../js/stages.js'
+import { pipeline, torrentLine, dockState, DOCK, LABEL, WARN, START_AHEAD, SEEK_AHEAD, AUDIO_AHEAD, NO_PEERS_AFTER, NO_PEERS_BRIDGE_AFTER, FEW_AFTER, FEW_SCORE, FEW_SEEDERS, STILL_LOOKING_AFTER, noPeersAfter, playError, bridgeReason, SLOW_META_AFTER, STALL_AFTER, PIECE_WAIT, startAt, rateChoices, RATES, BOOK_RATES, mediaFacts } from '../js/stages.js'
+import { K } from '../js/health.js'
 
 const ids = r => r.steps.map(s => s.id)
 const states = r => Object.fromEntries(r.steps.map(s => [s.id, s.state]))
@@ -65,6 +66,24 @@ describe('pipeline: start of a video', () => {
     expect(pipeline({ waited: NO_PEERS_BRIDGE_AFTER - 1, mode: 'bridge', fallback: true }).steps[0].detail).toBe('still looking · tcp, dht and public trackers')
     expect(torrentLine({ torrent: true, waited: NO_PEERS_BRIDGE_AFTER - 1, mode: 'bridge' }).notice).toBeNull()
     expect(dockState({ opening: true, mode: 'bridge', waited: NO_PEERS_BRIDGE_AFTER - 1 }).warn).toBe(false)
+  })
+
+  it('through the bridge, names how few share a torrent stream health scored poorly, after 8 s', () => {
+    const few = { score: 18, seeders: 3 }
+    expect(pipeline({ waited: FEW_AFTER - 1, mode: 'bridge', health: few }).steps[0].detail).toBe('tcp and dht')
+    expect(pipeline({ waited: FEW_AFTER, mode: 'bridge', health: few }).steps[0]).toMatchObject({ warn: false, detail: 'few people share this: 3' })
+    expect(pipeline({ waited: FEW_AFTER, mode: 'bridge', health: { score: 0, seeders: 0 } }).steps[0].detail).toBe('nobody shares the whole file right now')
+    expect(pipeline({ waited: FEW_AFTER, mode: 'bridge', health: { score: FEW_SCORE + 1, seeders: 3 } }).steps[0].detail).toBe('tcp and dht')
+    // only what the trackers said: a score low for another reason (a download limit) with many sharing says nothing of
+    // few, and an unknown count (a DHT-only answer) is not "nobody"
+    expect(pipeline({ waited: FEW_AFTER, mode: 'bridge', health: { score: 20, seeders: 1000 } }).steps[0].detail).toBe('tcp and dht')
+    expect(pipeline({ waited: FEW_AFTER, mode: 'bridge', health: { score: 12, seeders: null } }).steps[0].detail).toBe('tcp and dht')
+    expect(pipeline({ waited: FEW_AFTER, mode: 'bridge', health: { score: 30, seeders: 9 } }).steps[0].detail).toBe('few people share this: 9')
+    expect(FEW_SEEDERS).toBe(K.FEW) // the same "few" as the score's own reason
+    expect(pipeline({ waited: FEW_AFTER, mode: 'webrtc', health: few }).steps[0].detail).toBe('webrtc peers only')
+    expect(pipeline({ waited: NO_PEERS_BRIDGE_AFTER, mode: 'bridge', health: few }).steps[0]).toMatchObject({ warn: true, detail: WARN.peersBridge }) // the warning still wins
+    expect(pipeline({ waited: FEW_AFTER, mode: 'bridge', peers: 2, health: few }).steps[0].detail).toBe('2 peers') // found: no longer looking
+    expect(pipeline({ waited: FEW_AFTER, mode: 'bridge', health: few }).announce).toBe(LABEL.peers) // the number is not read out
   })
 
   it('warns without the hint in bridge mode', () => {

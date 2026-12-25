@@ -21,6 +21,7 @@ pub(super) fn entry(files: Vec<FileEntry>) -> TorrentEntry {
         last_used: 0,
         added: 0,
         cached: false,
+        seen: None,
     }
 }
 

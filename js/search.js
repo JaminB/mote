@@ -7,6 +7,7 @@
 import { tokens, normCodec, normSource, normRes } from './query.js'
 import { refOf, natural } from './catalog.js'
 import { sortItems, DEFAULT_DIR } from './shelves.js'
+import { sortByHealth } from './health.js'
 
 // How much a match in each field counts: the name on the tile first, file names last.
 export const WEIGHT = { title: 4, show: 3, artist: 3, album: 3, author: 3, book: 3, series: 2, name: 1.5, file: 1 }
@@ -20,7 +21,7 @@ const FILE_KEY = { added: e => e.added || 0, played: e => e.opened || 0 }
 const isMedia = m => (m?.kind === 'video' || m?.kind === 'audio') && !m.sample
 
 /** The search documents of one library entry. */
-const TORRENT_FIELDS = new Set(['added', 'size', 'kind'])
+const TORRENT_FIELDS = new Set(['added', 'size', 'kind', 'health'])
 
 export function docsOf (e) {
   const out = [{
@@ -136,11 +137,11 @@ export function createIndex () {
 
   /**
    * Run a parsed query. ctx.disk(h, i) -> 'kept' | 'cached' | null, from the bridge's cache state
-   * (not indexed: it changes by the second). -> [{ id, h, i, score, why: [{ field, text }] }]
+   * (not indexed: it changes by the second); ctx.health(h) -> 0..100 | null, the stream-health score. -> [{ id, h, i, score, why: [{ field, text }] }]
    */
   function run (q, ctx = {}) {
     let cand = null
-    for (const f of q.filters) if (!f.neg && f.field !== 'disk') cand = intersect(cand, filterIds(f))
+    for (const f of q.filters) if (!f.neg && f.field !== 'disk' && f.field !== 'health') cand = intersect(cand, filterIds(f))
     for (const t of q.terms) if (!t.neg) cand = intersect(cand, termIds(t))
     const out = []
     // a torrent with media files answers only for what it carries itself: a condition about files
@@ -153,7 +154,7 @@ export function createIndex () {
       if (d.i == null && d.media && fileLevel) continue
       let ok = true
       for (const f of q.filters) {
-        const hit = f.field === 'disk' ? diskMatch(f, ctx.disk?.(d.h, d.i)) : filterMatch(d, f)
+        const hit = f.field === 'disk' ? diskMatch(f, ctx.disk?.(d.h, d.i)) : f.field === 'health' ? healthMatch(f, ctx.health?.(d.h)) : filterMatch(d, f)
         if (hit === f.neg) { ok = false; break }
       }
       if (!ok) continue
@@ -189,6 +190,11 @@ function filterMatch (d, f) {
   const v = d[f.field]
   return typeof v === 'number' && v >= f.min && v <= f.max
 }
+/** Whether a query asks for stream-health scores (`health:` or `sort:health`): the page then says how many have none. */
+export const usesHealth = q => !!q && (q.sort?.by === 'health' || (q.filters || []).some(f => f.field === 'health'))
+
+// the stream-health score is live (the page asks the bridge), so it comes with the query like the disk mark; no score never matches
+const healthMatch = (f, v) => typeof v === 'number' && v >= f.min && v <= f.max
 const diskMatch = (f, mark) => f.values.some(v => v === 'kept' ? mark === 'kept' : mark === 'kept' || mark === 'cached')
 
 // The best field a term matches in: every token a word prefix (a phrase: in order, side by side).
@@ -231,8 +237,10 @@ function phraseAt (toks, want) {
  *    shows rows carry the matching `episodes`, music rows (albums) the matching `tracks`,
  *    books rows the matching `chapters`,
  *    files rows are { entry, i } (i null: the torrent itself).
+ * healthOf(item | entry) -> 0..100 | null: the stream-health score `sort:health` orders by (no score last); a tie goes
+ * to more seeders (seedersOf, same argument), then to relevance.
  */
-export function group (cat, hits, entry, sort = null) {
+export function group (cat, hits, entry, sort = null, healthOf = () => null, seedersOf = () => null) {
   const movies = new Map(); const shows = new Map(); const music = new Map(); const books = new Map(); const files = []
   const row = (map, item, hit) => {
     let r = map.get(item.id)
@@ -263,14 +271,18 @@ export function group (cat, hits, entry, sort = null) {
     } else if (ref.kind === 'extra') row(ref.item.kind === 'show' ? shows : movies, ref.item, { ...hit, why: [{ field: 'extra', text: e.files?.[hit.i]?.m?.extraTitle || e.files?.[hit.i]?.p || '' }] })
     else files.push({ entry: e, i: hit.i, item: ref.item, score: hit.score, why: hit.why })
   }
+  const relevance = (a, b) => b.score - a.score || natural(a.item.sortTitle, b.item.sortTitle)
   const order = list => {
-    if (!sort || sort.by === 'relevance') return list.sort((a, b) => b.score - a.score || natural(a.item.sortTitle, b.item.sortTitle))
+    if (sort?.by === 'health') return sortByHealth(list.sort(relevance), r => healthOf(r.item), sort.dir, r => seedersOf(r.item))
+    if (!sort || sort.by === 'relevance') return list.sort(relevance)
     const sorted = sortItems(list.map(r => r.item), sort.by, sort.dir || DEFAULT_DIR[sort.by])
     const rowOf = new Map(list.map(r => [r.item, r]))
     return sorted.map(it => rowOf.get(it))
   }
   const fileOrder = list => {
-    if (!sort || sort.by === 'relevance') return list.sort((a, b) => b.score - a.score || natural(a.entry.n, b.entry.n))
+    const fileRelevance = (a, b) => b.score - a.score || natural(a.entry.n, b.entry.n)
+    if (sort?.by === 'health') return sortByHealth(list.sort(fileRelevance), r => healthOf(r.entry), sort.dir, r => seedersOf(r.entry))
+    if (!sort || sort.by === 'relevance') return list.sort(fileRelevance)
     const sign = (sort.dir || DEFAULT_DIR[sort.by]) === 'desc' ? -1 : 1
     const k = FILE_KEY[sort.by]
     return list.sort((a, b) => k ? sign * (k(a.entry) - k(b.entry)) || natural(a.entry.n, b.entry.n) : sign * natural(a.entry.n, b.entry.n))

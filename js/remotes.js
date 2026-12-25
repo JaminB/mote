@@ -182,13 +182,23 @@ export function mergeListing (prev, l) {
   return prev.relay === relay ? prev : { ...prev, relay }
 }
 
-export function lenderName (remotes, listings, hash) {
+const lendersOf = (remotes, listings, hash) => {
   const h = typeof hash === 'string' ? hash.toLowerCase() : ''
-  const can = (Array.isArray(remotes) ? remotes : []).filter(x => {
+  return (Array.isArray(remotes) ? remotes : []).filter(x => {
     const l = x && listings?.get?.(x.id)
     return l?.relay === true && Array.isArray(l.torrents) && l.torrents.some(t => t.infoHash === h)
   })
+}
+export function lenderName (remotes, listings, hash) {
+  const can = lendersOf(remotes, listings, hash)
   return can.length === 1 ? cleanName(typeof can[0].name === 'string' ? can[0].name : '') : ''
+}
+/**
+ * Whether one of your other Motes lends this torrent, from the listings the page already holds (never a request):
+ * null when none does, its name when exactly one does, '' when more than one (or its name is unusable).
+ */
+export function lenderOf (remotes, listings, hash) {
+  return lendersOf(remotes, listings, hash).length ? lenderName(remotes, listings, hash) : null
 }
 
 function checkTorrent (t) {

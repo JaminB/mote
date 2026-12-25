@@ -153,3 +153,19 @@ describe('query: review fixes', () => {
     expect(p('sort:year:asc').sort).toEqual({ by: 'year', dir: 'asc' })
   })
 })
+
+describe('query: health', () => {
+  it('a range over a whole score, 0 to 100', () => {
+    expect(p('health:>70').filters[0]).toEqual({ field: 'health', min: 71, max: Infinity, neg: false })
+    expect(p('health:50..75').filters[0]).toMatchObject({ min: 50, max: 75 })
+    expect(p('health:<25').filters[0]).toMatchObject({ max: 24 })
+    expect(p('-health:0').filters[0]).toMatchObject({ min: 0, max: 0, neg: true })
+  })
+  it('a score that cannot exist is text', () => {
+    for (const v of ['health:101', 'health:-5', 'health:high', 'health:1.5', 'health:0001']) expect(p(v).filters).toEqual([])
+  })
+  it('sort:health, with a direction', () => {
+    expect(p('sort:health').sort).toEqual({ by: 'health', dir: null })
+    expect(p('sort:health:asc').sort).toEqual({ by: 'health', dir: 'asc' })
+  })
+})
