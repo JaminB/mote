@@ -20,8 +20,7 @@ const perfNow = () => globalThis.performance?.now?.() ?? Date.now()
 
 // what a hidden library item is told on its first ask: what a torrent the trackers have not answered yet is told
 const PENDING = Object.freeze({ facts: Object.freeze({ state: 'pending', age: 0, dht: null, own: null }), fresh: true, age: 0 })
-/** How the bridge answers about a torrent nobody shares, checked `age` seconds ago. */
-const nobodyEntry = age => ({ facts: { state: 'fresh', s: 0, l: 0, c: 0, n: 0, a: 0, age, dht: null, own: null }, fresh: true, age: 0 })
+const randomHash = () => [...globalThis.crypto.getRandomValues(new Uint8Array(20))].map(b => b.toString(16).padStart(2, '0')).join('')
 export const API_LIMITS = { annotation: 4096, query: 200, results: 100, toastText: 200, toastEvery: 3000, route: 200, health: 50, returned: 500, healthFloor: 1600 }
 // Side effects a plugin may cause on its own, per plugin (counted in a sliding window).
 export const BUDGETS = {
@@ -40,7 +39,7 @@ export const BUDGETS = {
 export function createReturned ({ max = API_LIMITS.returned } = {}) {
   const by = new Map() // plugin id -> Map(hash -> own)
   const asked = new Map() // plugin id -> Map(hash -> when health.check first asked about it)
-  const made = new Map() // plugin id -> Map(hash -> when its made-up answer was last "checked")
+  const stand = new Map() // plugin id -> Map(private hash -> the random hash asked in its place)
   return {
     note (pid, h, own = false) {
       if (typeof h !== 'string' || !HEX40.test(h)) return false
@@ -59,16 +58,17 @@ export function createReturned ({ max = API_LIMITS.returned } = {}) {
       if (!m.has(h)) { m.set(h, now); while (m.size > max) m.delete(m.keys().next().value) }
       return m.get(h)
     },
-    // -> seconds since a made-up answer about h (a private torrent told as one nobody shares): it starts at this
-    // plugin's first ask and starts again after 10 minutes, as the page and the bridge ask a real one again
-    answeredAgo (pid, h, now) {
-      const m = made.get(pid) || made.set(pid, new Map()).get(pid)
-      if (!m.has(h)) { m.set(h, now); while (m.size > max) m.delete(m.keys().next().value) }
-      const age = Math.max(0, Math.floor((now - m.get(h)) / 1000))
-      if (age >= 600) m.set(h, now)
-      return age
+    // A private torrent is told to a plugin that may not read the library as a stranger's torrent nobody shares: a
+    // random hash of its own (made here, the same for this plugin every call) is asked in its place, so the answer
+    // follows what the bridge and the trackers really do for such a torrent, answering or not, and the torrent itself
+    // is never scraped. -> its stand-in; `known` lists the private hashes this plugin has met.
+    standIn (pid, h) {
+      const m = stand.get(pid) || stand.set(pid, new Map()).get(pid)
+      if (!m.has(h)) { m.set(h, randomHash()); while (m.size > max) m.delete(m.keys().next().value) }
+      return m.get(h)
     },
-    forget (pid) { by.delete(pid); asked.delete(pid); made.delete(pid) },
+    standing: (pid, h) => stand.get(pid)?.get(h) ?? null,
+    forget (pid) { by.delete(pid); asked.delete(pid); stand.delete(pid) },
     size: pid => by.get(pid)?.size || 0
   }
 }
@@ -427,7 +427,9 @@ export function buildApi (plugin, deps) {
         if (!deps.health || !(await deps.health.available())) throw new PluginError('unavailable', 'stream health needs the bridge, with stream health on in its settings')
         if (!healthBudget.spend()) throw new PluginError('limit', 'too many stream health checks; at most 6 a minute and 200 a day')
         let got = null
-        try { got = await deps.health.check(usable) } catch (err) {
+        // the stand-ins of private torrents met before ask with them, in the same request
+        const stands = readsLib || !deps.returned ? [] : usable.map(h => deps.returned.standing(id, h)).filter(Boolean)
+        try { got = await deps.health.check([...usable, ...stands]) } catch (err) {
           if (err?.unavailable) throw new PluginError('unavailable', 'stream health needs the bridge, with stream health on in its settings')
           throw new PluginError('failed', String(err?.message || err).slice(0, 200))
         }
@@ -441,8 +443,14 @@ export function buildApi (plugin, deps) {
           const since = deps.returned ? (started - deps.returned.firstAsked(id, h, started)) / 1000 : 0
           let entry = got?.entries?.[h] || null
           if (!readsLib && entry?.facts?.state === 'private') {
-            entry = since === 0 ? PENDING : nobodyEntry(deps.returned ? deps.returned.answeredAgo(id, h, started) : 0)
-            if (since === 0) deps.returned?.answeredAgo(id, h, started)
+            const known = deps.returned?.standing(id, h)
+            if (known) entry = got?.entries?.[known] || null
+            else {
+              // met now: its stand-in is asked from now on, as a stranger's torrent would have been at this first ask
+              const fresh = deps.returned?.standIn(id, h)
+              if (fresh) Promise.resolve(deps.health.check([fresh])).catch(() => {})
+              entry = PENDING
+            }
           }
           return pluginView(h, entry, e ? needOfEntry(e) : HEALTH_K.NEED_DEFAULT, since)
         })

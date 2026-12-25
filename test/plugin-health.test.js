@@ -93,28 +93,20 @@ describe('mote.health.check: what a plugin is told', () => {
     expect(r.score).not.toBe(score({ ...facts, own: null }, null, K.NEED_DEFAULT).score)
   })
 
-  it('without library.read: a held private torrent reads as a dead stranger, a held public one as a live stranger', async () => {
-    // A held public, P held private, D a stranger nobody shares, C a stranger shared: listed together, asked again and
-    // again over a fake clock against a stand-in that answers as the bridge does (pending, then the counts, ageing,
-    // asked again after 10 minutes; private at once and never scraped)
-    const P = 'e'.repeat(40); const D = '9'.repeat(40); const C = '8'.repeat(40)
-    const main = `module.exports = {
-      search: () => ({ items: [${[A, P, D, C].map((h, i) => `{ title: 'Row ${i}', magnet: '${h}' }`).join(', ')}] }),
-      check: list => mote.health.check(list)
-    }`
-    let t = 1e6
-    const deps = fakeDeps({ now: () => t })
-    deps.healthFacts = {}
-    const film = n => ({ h: n, n: 'Night Harbor', files: [{ p: 'Night Harbor.mkv', l: 30e9, m: { kind: 'video', dur: 7200 } }] })
-    deps.lib.items.set(A, film(A)); deps.lib.items.set(P, film(P))
-    const priv = new Set([P]); const alive = new Map([[A, { s: 40, l: 5, n: 3 }], [C, { s: 40, l: 5, n: 3 }]])
+  // A stand-in that answers as the bridge does: a private torrent it holds at once and never scraped; any other hash
+  // pending at its first ask, then (when some tracker answers) the counts, ageing, asked again after 10 minutes; when
+  // no tracker answers, nothing is cached and the hash stays pending.
+  const bridgeLike = (deps, { priv, alive, clock, answering }) => {
     const at = new Map()
+    deps.healthFacts = {}
     deps.health.check = async list => {
       deps.calls.push(['health', [...list]])
+      const t = clock()
       const entries = {}
       for (const h of list) {
         const e = f => ({ facts: { dht: null, own: null, ...f }, fresh: true, age: 0 })
         if (priv.has(h)) { entries[h] = e({ state: 'private', age: 0, own: { peak: 2e6, secs: 400, age: 60 } }); continue }
+        if (!answering()) { at.delete(h); entries[h] = e({ state: 'pending', age: 0 }); continue }
         if (!at.has(h)) { at.set(h, t); entries[h] = e({ state: 'pending', age: 0 }); continue }
         const age = Math.floor((t - at.get(h)) / 1000)
         if (age >= 600) at.set(h, t)
@@ -123,11 +115,27 @@ describe('mote.health.check: what a plugin is told', () => {
       }
       return { entries }
     }
+  }
+
+  it('without library.read: a held private torrent reads as a stranger nobody shares, whether trackers answer or not', async () => {
+    // A held public, P held private, D a stranger nobody shares, C a stranger shared: listed together, asked again and
+    // again over a fake clock, with the trackers answering, then silent, then answering again
+    const P = 'e'.repeat(40); const D = '9'.repeat(40); const C = '8'.repeat(40)
+    const main = `module.exports = {
+      search: () => ({ items: [${[A, P, D, C].map((h, i) => `{ title: 'Row ${i}', magnet: '${h}' }`).join(', ')}] }),
+      check: list => mote.health.check(list)
+    }`
+    let t = 1e6; let up = true
+    const deps = fakeDeps({ now: () => t })
+    const film = n => ({ h: n, n: 'Night Harbor', files: [{ p: 'Night Harbor.mkv', l: 30e9, m: { kind: 'video', dur: 7200 } }] })
+    deps.lib.items.set(A, film(A)); deps.lib.items.set(P, film(P))
+    bridgeLike(deps, { priv: new Set([P]), alive: new Map([[A, { s: 40, l: 5, n: 3 }], [C, { s: 40, l: 5, n: 3 }]]), clock: () => t, answering: () => up })
     run = await runPlugin({ 'plugin.json': manifest(), 'main.js': main }, { deps })
     await run.search()
     const strip = x => ({ ...x, h: '' })
-    for (const step of [0, 2e3, 30e3, 60e3, 400e3, 200e3, 30e3, 5e3, 3600e3, 1e3]) {
-      t += step
+    const steps = [[0, true], [2e3, true], [30e3, true], [60e3, false], [5e3, false], [400e3, true], [200e3, true], [30e3, true], [5e3, true], [3600e3, true], [1e3, false]]
+    for (const [step, answering] of steps) {
+      t += step; up = answering
       const before = deps.calls.filter(c => c[0] === 'sleep').length
       const [a, p, d, c] = await run.call('check', [A, P, D, C])
       expect(strip(p)).toEqual(strip(d)) // private and held: indistinguishable from a stranger nobody shares
@@ -138,28 +146,33 @@ describe('mote.health.check: what a plugin is told', () => {
     expect(sent.filter(h => h === A).length).toBe(sent.filter(h => h === C).length) // the held public one asked as a stranger is
   })
 
-  it('a held private torrent: pending first, then nobody, with an age that grows and starts again after 10 minutes', async () => {
+  it('a held private torrent is never scraped: a stand-in hash of its own, made here, is asked in its place', async () => {
     const P = 'e'.repeat(40)
     const main = `module.exports = { search: () => ({ items: [{ title: 'Row', magnet: '${P}' }] }), check: list => mote.health.check(list) }`
     let t = 5e6
     const deps = fakeDeps({ now: () => t })
     deps.lib.items.set(P, { h: P, n: 'Night Harbor' })
-    deps.healthFacts = { [P]: { state: 'private', age: 0, dht: null, own: null } }
+    bridgeLike(deps, { priv: new Set([P]), alive: new Map(), clock: () => t, answering: () => true })
     run = await runPlugin({ 'plugin.json': manifest(), 'main.js': main }, { deps })
     await run.search()
-    const ages = []
-    const nobody = { h: P, score: 0, band: 'nobody', seeders: 0, leechers: 0 }
     expect(await run.call('check', [P])).toEqual([{ h: P, score: null, band: null, seeders: null, leechers: null, age: 0 }])
-    for (const step of [3e3, 60e3, 540e3, 2e3, 1e3]) { t += step; const [r] = await run.call('check', [P]); expect(r).toMatchObject(nobody); ages.push(r.age) }
+    const ages = []
+    for (const step of [3e3, 60e3, 540e3, 2e3, 1e3]) { t += step; const [r] = await run.call('check', [P]); expect(r).toMatchObject({ h: P, score: 0, band: 'nobody', seeders: 0, leechers: 0 }); ages.push(r.age) }
     expect(ages).toEqual([3, 63, 603, 2, 3])
+    // the stand-in: one hash per plugin and torrent, the same every call, never the torrent's own
+    const asked = new Set(deps.calls.filter(c => c[0] === 'health').flatMap(c => c[1]).filter(h => h !== P))
+    expect(asked.size).toBe(1)
+    expect([...asked][0]).toMatch(/^[0-9a-f]{40}$/)
     // with library.read it may know the item is there: a private torrent has no score, as before
     run.close()
-    const deps2 = fakeDeps({ now: () => t }); deps2.lib.items.set(P, { h: P, n: 'Night Harbor' }); deps2.healthFacts = deps.healthFacts
+    const deps2 = fakeDeps({ now: () => t }); deps2.lib.items.set(P, { h: P, n: 'Night Harbor' })
+    bridgeLike(deps2, { priv: new Set([P]), alive: new Map(), clock: () => t, answering: () => true })
     run = await runPlugin({ 'plugin.json': manifest({ permissions: ['search', 'health', 'library.read'] }), 'main.js': main }, { deps: deps2 })
     await run.search()
     expect((await run.call('check', [P]))[0]).toMatchObject({ score: null, band: null })
     t += 5e3
     expect((await run.call('check', [P]))[0]).toMatchObject({ score: null, band: null }) // never made up as nobody
+    expect(deps2.calls.filter(c => c[0] === 'health').flatMap(c => c[1]).every(h => h === P)).toBe(true) // no stand-in
   })
 
   it('with library.read a library item scores at its own need', async () => {

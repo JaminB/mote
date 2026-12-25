@@ -250,9 +250,10 @@ tell the plugin none of them. Never more than that.
 * Without `library.read`, a torrent the plugin listed that is also in the library is answered as any torrent
   it listed: asked of the bridge as the page asks it, with the same score, counts and age rules. One that is
   private (the bridge reads that from its info dict and scrapes nothing) is answered as a torrent nobody
-  shares: all `null` with `age` 0 on the first ask, then `score: 0`, `band: 'nobody'`, `seeders: 0`,
-  `leechers: 0` and an age that grows and starts again after 10 minutes, as a real answer's does; nothing is
-  sent anywhere for the plugin. What still differs: the counts of a library torrent may include its own
+  shares: the page asks the public trackers, in its place, about a random info-hash it made up for this
+  plugin and torrent, and gives the plugin that answer (all `null` at first, then `nobody` with an age that
+  grows, or still `null` while no tracker answers), so it reads exactly as a stranger's torrent nobody
+  shares. The private torrent itself is never asked about anywhere. What still differs: the counts of a library torrent may include its own
   trackers' answers, so they can be a little higher than a stranger would see. That is a weak hint, not a
   way to tell that it is in the library.
 * A library item is asked about whatever trackers it names: the bridge reads its info dict and never asks
