@@ -1247,8 +1247,9 @@ pub const PEERS_DEFAULT: u64 = 250;
 const PEERS_BEFORE: u64 = 128;
 /// Open files kept back for the bridge itself: streams, the log, HTTP, its own files.
 const FD_RESERVE: u64 = 128;
-/// Running torrents the open-file budget is shared between (a budget: nothing enforces it).
-const FD_TORRENTS: u64 = 4;
+/// Running torrents the open-file budget is shared between (a budget: nothing enforces it): 4 for
+/// players, warm and keep, and beside them the hot starts (`viewers::MAX_PREROLL_TORRENTS`).
+const FD_TORRENTS: u64 = 4 + viewers::MAX_PREROLL_TORRENTS as u64;
 /// Fewest peers per torrent the budget gives, however low the limit.
 const FD_FLOOR: u64 = 32;
 /// The open-file limit assumed when it could be neither raised nor read (macOS's default for a
@@ -1962,19 +1963,19 @@ mod tests {
     #[test]
     fn the_listener_has_its_files_kept_back() {
         assert_eq!((listener_files(false), listener_files(true)), (0, 33));
-        // (32 + 1) / 4 fewer peers where the open files bind: 561 - 128 = 433 = 4 * 100 + 33
-        assert_eq!(peer_limit(Some(500), Some(561), listener_files(false)), 108);
-        assert_eq!(peer_limit(Some(500), Some(561), listener_files(true)), 100);
+        // (32 + 1) / 6 fewer peers where the open files bind: 761 - 128 = 633 = 6 * 100 + 33
+        assert_eq!(peer_limit(Some(500), Some(761), listener_files(false)), 105);
+        assert_eq!(peer_limit(Some(500), Some(761), listener_files(true)), 100);
         assert_eq!(
-            peer_limit(Some(500), Some(561), 600 + listener_files(true)),
+            peer_limit(Some(500), Some(761), 600 + listener_files(true)),
             32
         );
         // no limit (Windows): nothing changes
         assert_eq!(peer_limit(None, None, listener_files(true)), 250);
         // the line says the library's files, the reserve kept apart
         assert_eq!(
-            files_line(&OpenFiles::Raised(561), Some(500), 0, 33).unwrap(),
-            "Files: this program may hold 561 open at once; peers per torrent limited to 100"
+            files_line(&OpenFiles::Raised(761), Some(500), 0, 33).unwrap(),
+            "Files: this program may hold 761 open at once; peers per torrent limited to 100"
         );
         assert_eq!(
             files_line(&OpenFiles::Raised(1024), None, 800, 33).unwrap(),
@@ -2246,6 +2247,9 @@ mod tests {
 
     #[test]
     fn the_peer_limit_is_the_setting_within_the_open_file_budget() {
+        // shared by the torrents that run: 4 for players, warm and keep, and the hot starts
+        assert_eq!(FD_TORRENTS, 6);
+        assert_eq!(FD_TORRENTS, 4 + viewers::MAX_PREROLL_TORRENTS as u64);
         for (setting, nofile, files, want) in [
             (None, None, 0, 250),
             (None, None, 100_000, 250),
@@ -2257,10 +2261,10 @@ mod tests {
             (None, Some(1 << 20), 0, 250),
             (None, Some(0), 0, 32),
             (None, Some(100), 0, 32),
-            (None, Some(128 + 4 * 32), 0, 32),
-            (None, Some(128 + 4 * 33), 0, 33),
+            (None, Some(128 + 6 * 32), 0, 32),
+            (None, Some(128 + 6 * 33), 0, 33),
             // The library's files come off the budget first.
-            (None, Some(1024), 600, 74),
+            (None, Some(1024), 600, 49),
             (None, Some(1024), 800, 32),
             (None, Some(65536), 600, 250),
             (None, Some(1024), 5000, 32),
@@ -2270,9 +2274,9 @@ mod tests {
             (None, Some(u64::MAX), 0, 250),
             (Some(500), Some(u64::MAX), 0, 500),
             // An explicit setting is clamped to the budget (the floor still holds), never to 128.
-            (Some(500), Some(1024), 0, 224),
-            (Some(200), Some(1024), 0, 200),
-            (Some(500), Some(1024), 600, 74),
+            (Some(500), Some(1024), 0, 149),
+            (Some(140), Some(1024), 0, 140),
+            (Some(500), Some(1024), 600, 49),
             (Some(500), Some(256), 0, 32),
             (Some(500), Some(4096), 0, 500),
             (Some(500), None, 0, 500),
@@ -2396,7 +2400,7 @@ mod tests {
         );
         assert_eq!(
             line(OpenFiles::Raised(1024), Some(500), 0).unwrap(),
-            "Files: this program may hold 1024 open at once; peers per torrent limited to 224"
+            "Files: this program may hold 1024 open at once; peers per torrent limited to 149"
         );
         // At the floor because of the library: said, with numbers only.
         assert_eq!(
