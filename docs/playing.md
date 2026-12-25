@@ -32,7 +32,7 @@ A small glyph of four bars says it on every tile not on this device, at the righ
 | 1, red | unlikely to stream | 1 to 24 |
 | none, a red dash | nobody is sharing it | 0 |
 
-The bars breathe while the bridge is asked, and fade when the answer is hours old. Nothing is drawn for a private torrent (never asked about), for one with no answer yet, or for one on this device (it keeps its **cached** or **kept** mark). Only the tiles on screen are asked about.
+The bars breathe while the bridge is asked, and fade when the answer is hours old. Nothing is drawn for a private torrent (never asked about), for one with no answer yet, or for one on this device (it keeps its **cached** or **kept** mark). Nothing is asked either about a torrent that names a tracker outside Mote's built-in list (it may be private): its page says "stream health: not checked, it names trackers of its own (it may be private)". Only the tiles on screen are asked about. A plugin's search results show the glyph only when the plugin holds the **health** permission.
 
 An item's page has a line such as **stream health 82 · streams well · 140 sharing · checked 2 min ago**. Press it to see why: each reason in a sentence, then the numbers behind them (sharing, downloading, the trackers that answered, this connection, what the file needs). **check again** asks the trackers again and also the peer network (DHT) for 2 seconds. When the forecast is poor and incoming connections are off, the sheet links to that setting.
 

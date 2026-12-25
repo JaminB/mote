@@ -11,14 +11,14 @@ import { run as runExtract, links as runLinks, text as runText } from './plugin-
 import { API_LEVEL } from './plugin-manifest.js'
 import { pluginPathOk } from './routes.js'
 import { reduceMagnet, reduceLink, plainName, LINK_NAME_MAX, carriesOwn } from './plugin-page.js'
-import { K as HEALTH_K, needOfEntry, pluginView } from './health.js'
+import { K as HEALTH_K, needOfEntry, pluginView, knownTrackersOnly } from './health.js'
 import { SUB_LIMITS, parseSubtitles, langTag } from './subtitles.js'
 import { cutText } from './source-fields.js'
 
 export const PARSE_BUDGET = { ms: 1000, window: 5000 } // a fifth of the main thread at most, per plugin
 const perfNow = () => globalThis.performance?.now?.() ?? Date.now()
 
-export const API_LIMITS = { annotation: 4096, query: 200, results: 100, toastText: 200, toastEvery: 3000, route: 200, health: 50, returned: 500 }
+export const API_LIMITS = { annotation: 4096, query: 200, results: 100, toastText: 200, toastEvery: 3000, route: 200, health: 50, returned: 500, healthFloor: 1600 }
 // Side effects a plugin may cause on its own, per plugin (counted in a sliding window).
 export const BUDGETS = {
   add: [[20, 60 * 1000], [200, 24 * 60 * 60 * 1000]], // library.add: 20 a minute, 200 a day
@@ -35,6 +35,7 @@ export const BUDGETS = {
  */
 export function createReturned ({ max = API_LIMITS.returned } = {}) {
   const by = new Map() // plugin id -> Map(hash -> own)
+  const asked = new Map() // plugin id -> Map(hash -> when health.check first asked about it)
   return {
     note (pid, h, own = false) {
       if (typeof h !== 'string' || !HEX40.test(h)) return false
@@ -47,7 +48,13 @@ export function createReturned ({ max = API_LIMITS.returned } = {}) {
     },
     // -> 'listed' | 'own' | null
     of (pid, h) { const v = by.get(pid)?.get(h); return v === undefined ? null : v ? 'own' : 'listed' },
-    forget (pid) { by.delete(pid) },
+    // -> when this plugin first asked about h (now, the first time); `max` per plugin, the oldest out first
+    firstAsked (pid, h, now) {
+      const m = asked.get(pid) || asked.set(pid, new Map()).get(pid)
+      if (!m.has(h)) { m.set(h, now); while (m.size > max) m.delete(m.keys().next().value) }
+      return m.get(h)
+    },
+    forget (pid) { by.delete(pid); asked.delete(pid) },
     size: pid => by.get(pid)?.size || 0
   }
 }
@@ -382,6 +389,7 @@ export function buildApi (plugin, deps) {
     'health.check': {
       perm: 'health',
       fn: async list => {
+        const started = deps.now()
         if (!Array.isArray(list)) throw bad('check needs a list of info-hashes or magnet links')
         if (list.length > API_LIMITS.health) throw new PluginError('limit', `at most ${API_LIMITS.health} torrents at once`)
         const rules = linkRules()
@@ -399,15 +407,22 @@ export function buildApi (plugin, deps) {
         if (!usable.length) throw new PluginError('limit', 'stream health is only for torrents this plugin listed, or library items with "library.read"')
         if (!deps.health || !(await deps.health.available())) throw new PluginError('unavailable', 'stream health needs the bridge, with stream health on in its settings')
         if (!healthBudget.spend()) throw new PluginError('limit', 'too many stream health checks; at most 6 a minute and 200 a day')
-        let got
-        try { got = await deps.health.check(usable) } catch (err) {
+        // a library item that names trackers outside Mote's known list may be private: never asked, answered as unknown
+        const ask = usable.filter(h => knownTrackersOnly(deps.lib.get(h)?.tr))
+        let got = null
+        try { if (ask.length) got = await deps.health.check(ask) } catch (err) {
           if (err?.unavailable) throw new PluginError('unavailable', 'stream health needs the bridge, with stream health on in its settings')
           throw new PluginError('failed', String(err?.message || err).slice(0, 200))
         }
+        // an answer the page already held comes no sooner than one the bridge had to ask for (it would tell that the
+        // user looked at the torrent), and its age counts from this plugin's own first ask
+        const wait = API_LIMITS.healthFloor - (deps.now() - started)
+        if (wait > 0) await (deps.sleep || (ms => new Promise(resolve => setTimeout(resolve, ms))))(wait)
         // the need of a library item only for a plugin that may read the library: otherwise its score would tell
         return usable.map(h => {
           const e = plugin.granted.has('library.read') ? deps.lib.get(h) : null
-          return pluginView(h, got?.entries?.[h] || null, got?.me || null, e ? needOfEntry(e) : HEALTH_K.NEED_DEFAULT)
+          const since = deps.returned ? (started - deps.returned.firstAsked(id, h, started)) / 1000 : 0
+          return pluginView(h, ask.includes(h) ? got?.entries?.[h] || null : null, e ? needOfEntry(e) : HEALTH_K.NEED_DEFAULT, since)
         })
       }
     },

@@ -80,7 +80,7 @@ import { createDeclarative, supplied, suppliedLines } from './plugin-sources.js'
 import { LIMITS as FILE_LIMITS, fileName as libFileName, fileKind, select as selectParts, pluginSection, pack, packBackup, measure, unpack, countParts, errorText as fileErrorText } from './libfile.js'
 import { plan as importPlan, batchOf, touchedHashes, undoOf, undoBatch, kindCounts, kindsLine, fits, previewModel, resultModel, undoneText, pluginRows, zipCheck, exportRows, saveLabel, IO_TEXT } from './libplan.js'
 import { suppliedOf } from './source-fields.js'
-import { createHealthCache, createHealthQueue, createSightings, checkFacts, markView, lineView, whyView, wantsAsk, needOfEntry, needFor, isHash, checkable, takesHealth, sortByHealth, checkedSecs, ageWords, K as HEALTH_K } from './health.js'
+import { createHealthCache, createHealthQueue, createSightings, checkFacts, markView, lineView, whyView, wantsAsk, needOfEntry, needFor, isHash, checkable, knownTrackersOnly, badgesRow, takesHealth, sortByHealth, checkedSecs, ageWords, K as HEALTH_K } from './health.js'
 
 // remotes (pad-*.js): declared here, before the first view is drawn; the rest is near the end of the file
 const PAD_STORE = 'mote:pads'
@@ -575,7 +575,7 @@ const HL = { cache: createHealthCache(), me: null, trackers: null, on: null, inc
 const healthQueue = createHealthQueue({
   ask: async list => {
     try {
-      const j = checkFacts(await engine.health(list))
+      const j = checkFacts(await engine.health(list), list)
       if (!j) throw new Error('unreadable answer')
       if (j.me) HL.me = j.me
       if (j.trackers) HL.trackers = j.trackers
@@ -611,7 +611,7 @@ const healthForPlugins = {
     const ask = list.filter(hh => { const e = HL.cache.get(hh); return wantsAsk(e) || e.facts.state === 'pending' })
     if (ask.length) {
       try {
-        const j = checkFacts(await engine.health(ask))
+        const j = checkFacts(await engine.health(ask), ask)
         if (!j) throw new Error('unreadable answer')
         if (j.me) HL.me = j.me
         if (j.trackers) HL.trackers = j.trackers
@@ -680,12 +680,13 @@ function healthBars (lit, dash = false) {
     for (const [k, v] of Object.entries({ x: i * 4, y: 9 - i * 3, width: 2, height: 3 + i * 3, rx: 1, class: i < lit ? 'on' : '' })) r.setAttribute(k, v)
     svg.append(r)
   }
-  if (dash) { const d = document.createElementNS(SVG_NS, 'rect'); for (const [k, v] of Object.entries({ x: 0, y: 10, width: 6, height: 2, rx: 1, class: 'dash' })) d.setAttribute(k, v); svg.append(d) }
+  if (dash) { const d = document.createElementNS(SVG_NS, 'rect'); for (const [k, v] of Object.entries({ x: 0, y: 10.5, width: 14, height: 1.5, rx: 0.75, class: 'dash' })) d.setAttribute(k, v); svg.append(d) }
   return svg
 }
-/** A glyph for a hash, or null where none is drawn (no bridge, the setting off, on disk, a result with its own trackers). */
+/** A glyph for a hash, or null where none is drawn (no bridge, the setting off, on disk, a torrent naming trackers of its own). */
 function healthMark (hh, { need = 0, num = false, share = false, onDisk = false, trackers = null } = {}) {
-  if (!healthHere() || !checkable({ hash: hh, bridge: true, onDisk, trackers })) return null
+  // a library item's own trackers count too: one added with a private tracker's is never asked about at public ones
+  if (!healthHere() || !checkable({ hash: hh, bridge: true, onDisk, trackers: trackers ?? healthEntry(hh)?.tr ?? null })) return null
   healthProbe()
   const el = h('span', { class: 'hm', 'aria-hidden': 'true', data: { hh, ...(need ? { need: String(Math.round(need)) } : {}), ...(num ? { num: '1' } : {}), ...(share ? { share: '1' } : {}) } })
   paintHealth(el)
@@ -696,7 +697,7 @@ function healthMark (hh, { need = 0, num = false, share = false, onDisk = false,
 function healthLine (hh, { need = needOfEntry(healthEntry(hh)), local = false } = {}) {
   if (!isHash(hh)) return null
   if (engine.mode === 'bridge') healthProbe()
-  const data = { hh, need: String(Math.round(need)), ...(local ? { local: '1' } : {}) }
+  const data = { hh, need: String(Math.round(need)), ...(local ? { local: '1' } : {}), ...(knownTrackersOnly(healthEntry(hh)?.tr ?? null) ? {} : { own: '1' }) }
   const lv = lineOf(data)
   if (!lv.button) return h('p', { class: 'hline quiet', data }, lv.text)
   const el = h('button', { class: 'hline', type: 'button', data: { ...data, k: 'health' }, onclick: () => openWhy(hh, need) })
@@ -704,7 +705,7 @@ function healthLine (hh, { need = needOfEntry(healthEntry(hh)), local = false } 
   observeHealth(el)
   return el
 }
-const lineOf = d => lineView({ bridge: engine.mode === 'bridge', on: HL.on, local: d.local === '1', entry: HL.cache.get(d.hh), me: HL.me, need: +d.need, checking: healthQueue.has(d.hh) })
+const lineOf = d => lineView({ bridge: engine.mode === 'bridge', on: HL.on, local: d.local === '1', own: d.own === '1', entry: HL.cache.get(d.hh), me: HL.me, need: +d.need, checking: healthQueue.has(d.hh) })
 const glyphOf = v => h('span', { class: 'hm ' + v.g.state + (v.g.tone ? ' t-' + v.g.tone : '') + (v.g.bars === 0 ? ' none' : ''), 'aria-hidden': 'true' }, healthBars(v.g.bars ?? 0, v.g.bars === 0))
 function paintLine (el) {
   const d = el.dataset
@@ -742,7 +743,7 @@ function openWhy (hh, need) {
   again.addEventListener('click', async () => {
     again.disabled = true; again.textContent = 'checking…'
     try {
-      const j = checkFacts(await engine.health([hh], true))
+      const j = checkFacts(await engine.health([hh], true), [hh])
       if (j?.me) HL.me = j.me
       if (j?.trackers) HL.trackers = j.trackers
       if (j?.t[hh]) HL.cache.set(hh, j.t[hh])
@@ -1497,9 +1498,10 @@ function dartOf ({ th, own, seed, title, year, kind }) {
   return h('div', { class: sq ? 'dart sq' : 'dart', ...art }, made && made.kids)
 }
 // caption: the line under the tile, when it is not the title (a linked library's torrent name)
-function mediaTile ({ link, title, caption = title, sub, th, own, seed, year, sq, shape = sq ? 'sq' : 'wide', progress, unwatched, k, onclick, disk, ph, badge, said, hh, need }) {
-  // stream health at the right end of the line under it: never for what is on disk (it keeps the disk mark)
-  const mark = hh && healthMark(hh, { need, onDisk: !!disk })
+function mediaTile ({ link, title, caption = title, sub, th, own, seed, year, sq, shape = sq ? 'sq' : 'wide', progress, unwatched, k, onclick, disk, here = !!disk, ph, badge, said, hh, need }) {
+  // stream health at the right end of the line under it: never for what is on disk (it keeps the disk mark; a show or
+  // an album shows none, here says its first part is on disk all the same)
+  const mark = hh && healthMark(hh, { need, onDisk: here })
   if (ph && !acts(ph)) ph = null // only the library's torrents are read inside (peek)
   const { art, made } = coverArt({ th, own, seed, title, year, shape })
   if (!th && ph) art.data = { ...art.data, ph } // no picture yet: on screen, it is read first (peek)
@@ -1519,11 +1521,13 @@ const tileLine = (sub, mark) => mark ? h('div', { class: 's hs' }, h('span', { c
 const firstPart = item => item.versions?.[0]?.parts?.[0]
 const hashOf = item => item.refs?.[0]?.h || firstPart(item)?.h
 const itemMark = item => { const r = firstPart(item); return r ? refMark(r.h, r.i) : null }
+// a show's or an album's files of the torrent its glyph is for are all on this device: no stream health for it
+const allHere = item => { const hh = hashOf(item); const rs = (item.refs || []).filter(r => r.h === hh); return rs.length > 0 && rs.every(r => !!refMark(r.h, r.i)) }
 // what one version of a film or a book needs to play (stream health), from its size and running time
 const versionNeed = v => v ? needFor({ kind: 'video', size: v.size, dur: v.dur }) : 0
 const movieTile = mv => mediaTile({ link: href.movie(mv.id), shape: 'poster', title: mv.title, year: tileYear(mv), sub: [movieTileLine(mv), mv.edition, badgeFor(mv)].filter(Boolean).join(' · '), th: mv.th, own: mv.ownTh, seed: mv.id, unwatched: !mv.watched, disk: itemMark(mv), ph: hashOf(mv), hh: hashOf(mv), need: versionNeed(mv.versions?.[0]) })
-const showTile = s => mediaTile({ link: href.show(s.id), shape: 'poster', title: s.title, year: tileYear(s), sub: [showTileLine(s) + (s.counts.unwatched && !s.watched ? ` · ${s.counts.unwatched} unwatched` : ''), badgeFor(s)].filter(Boolean).join(' · '), th: s.th, own: s.ownTh, seed: s.id, ph: hashOf(s), hh: hashOf(s) })
-const albumTile = (al, sq = true) => mediaTile({ link: href.album(al.artistId, al.id), title: al.title, year: al.year, sub: [al.artist, al.year, badgeFor(al)].filter(Boolean).join(' · '), th: al.th, seed: al.id, sq, ph: hashOf(al), hh: hashOf(al) })
+const showTile = s => mediaTile({ link: href.show(s.id), shape: 'poster', title: s.title, year: tileYear(s), sub: [showTileLine(s) + (s.counts.unwatched && !s.watched ? ` · ${s.counts.unwatched} unwatched` : ''), badgeFor(s)].filter(Boolean).join(' · '), th: s.th, own: s.ownTh, seed: s.id, ph: hashOf(s), hh: hashOf(s), here: allHere(s) })
+const albumTile = (al, sq = true) => mediaTile({ link: href.album(al.artistId, al.id), title: al.title, year: al.year, sub: [al.artist, al.year, badgeFor(al)].filter(Boolean).join(' · '), th: al.th, seed: al.id, sq, ph: hashOf(al), hh: hashOf(al), here: allHere(al) })
 const artistTile = a => mediaTile({ link: href.artist(a.id), title: a.name, sub: plural(a.albums.length, 'album'), th: a.th, seed: a.id, sq: true })
 const bookTile = (b, sq = true) => mediaTile({ link: href.book(b.id), title: b.title, sub: [bookTileLine(b), badgeFor(b)].filter(Boolean).join(' · '), th: b.th, seed: b.id, sq, progress: b.progress.started && !b.progress.finished ? b.progress.done : null, disk: itemMark(b), ph: hashOf(b), hh: hashOf(b) })
 
@@ -5085,7 +5089,8 @@ function rerenderProvider (s, text) {
 }
 function fillProvider (sec, s, text, rec) {
   // "sort: health" orders what is shown by the bridge's checked scores, once, when pressed (rows never jump on their own)
-  const sortable = healthHere() && rec?.pages?.some(x => x.hash && !x.ownTrackers)
+  const perms = PL.host?.get(s.pid)?.rec.granted.permissions
+  const sortable = healthHere() && rec?.pages?.some(x => badgesRow(x, perms))
   const sortBtn = sortable && h('button', { class: 'link hsort', type: 'button', 'aria-pressed': rec.byHealth ? 'true' : 'false', data: { k: 'hsort:' + s.pid + ':' + s.id }, onclick: () => { rec.byHealth = !rec.byHealth; rerenderProvider(s, text) } }, 'sort: health')
   const head = h('div', { class: 'sec-h' }, h('h2', {}, s.label), h('span', { class: 'n' }, 'from ' + s.name), sortBtn && h('span', { class: 'acts' }, sortBtn))
   const state = providerState(rec)
@@ -5113,7 +5118,7 @@ function providerRow (s, x, n) {
         // the plugin's own "N seeders" stays until the bridge's count arrives (.row.hk)
         x.meta.map(m => h('span', { data: x.fields?.seeders != null && m === `${x.fields.seeders} seeders` ? { said: '' } : null }, m)),
         x.link && h('a', { class: 'link', href: x.link, target: '_blank', rel: 'noopener noreferrer' }, 'page'),
-        x.hash && healthMark(x.hash, { need: lib.has(x.hash) ? 0 : HEALTH_K.NEED_DEFAULT, num: true, share: true, trackers: x.ownTrackers ? ['own'] : null, onDisk: lib.has(x.hash) && onDiskByChoice(x.hash) }))),
+        badgesRow(x, PL.host?.get(s.pid)?.rec.granted.permissions) && healthMark(x.hash, { need: lib.has(x.hash) ? 0 : HEALTH_K.NEED_DEFAULT, num: true, share: true, trackers: x.ownTrackers ? ['own'] : null, onDisk: lib.has(x.hash) && onDiskByChoice(x.hash) }))),
     h('div', { class: 'ract' },
       x.hash && h('button', { class: 'btn sm sec', type: 'button', disabled: inLib || null, onclick: ev => { const b = ev.currentTarget; pluginDeps().lib.add(x.magnet, x.title, s.pid, x.fields); b.disabled = true; b.textContent = 'in library'; toast('Added to the library') } }, inLib ? 'in library' : 'add'),
       x.hash && h('button', { class: 'btn sm', type: 'button', onclick: () => openFromPlugin(x.magnet, s.pid, x.fields) }, 'open'),

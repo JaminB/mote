@@ -132,6 +132,8 @@ export function fakeDeps (over = {}) {
     // stream health: off (no bridge) until a test sets deps.healthFacts = { <hash>: facts as checkFacts() gives them }
     returned: createReturned(),
     healthBudgets: new Map(),
+    // health.check pads its answer to API_LIMITS.healthFloor: recorded here, never waited for
+    sleep: async ms => { calls.push(['sleep', ms]) },
     health: {
       available: async () => deps.healthFacts != null,
       check: async list => {

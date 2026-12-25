@@ -58,9 +58,9 @@ describe('mote.health.check: what a plugin is told', () => {
     deps.healthMe = { reach: 0.21, tried: 2210, made: 464, incoming: false, peak: 11744051, limit: null }
     await started({}, deps)
     const got = await run.call('check', [A, 'magnet:?xt=urn:btih:' + B + '&dn=x'])
-    const want = score(deps.healthFacts[A], deps.healthMe, K.NEED_DEFAULT)
+    const want = score({ ...deps.healthFacts[A], own: null }, {}, K.NEED_DEFAULT)
     expect(got).toEqual([
-      { h: A, score: want.score, band: want.band, seeders: 140, leechers: 12, age: 30 },
+      { h: A, score: want.score, band: want.band, seeders: 140, leechers: 12, age: 0 }, // the plugin's first ask: age 0
       { h: B, score: null, band: null, seeders: null, leechers: null, age: 0 }
     ])
     for (const r of got) expect(Object.keys(r)).toEqual(['h', 'score', 'band', 'seeders', 'leechers', 'age'])
@@ -78,8 +78,8 @@ describe('mote.health.check: what a plugin is told', () => {
   it('a private torrent has no score for a plugin, even when the bridge measured it', () => {
     const entry = { facts: { state: 'private', age: 0, dht: null, own: { peak: 9e6, peers: 20, secs: 900, age: 60 } }, fresh: true, age: 0 }
     expect(score(entry.facts, null, K.NEED_DEFAULT).score).not.toBeNull() // the page shows it from its own measurement
-    expect(pluginView(A, entry, null, K.NEED_DEFAULT)).toEqual({ h: A, score: null, band: null, seeders: null, leechers: null, age: 0 })
-    expect(pluginView(A, null, null, K.NEED_DEFAULT)).toEqual({ h: A, score: null, band: null, seeders: null, leechers: null, age: null })
+    expect(pluginView(A, entry, K.NEED_DEFAULT)).toEqual({ h: A, score: null, band: null, seeders: null, leechers: null, age: 0 })
+    expect(pluginView(A, null, K.NEED_DEFAULT)).toEqual({ h: A, score: null, band: null, seeders: null, leechers: null, age: null })
   })
 
   it('reads a library item\'s own need only for a plugin that may read the library', async () => {
@@ -90,8 +90,66 @@ describe('mote.health.check: what a plugin is told', () => {
     deps.healthFacts = { [L]: facts }
     await started({ permissions: ['search', 'health', 'library.read'] }, deps)
     const [r] = await run.call('check', [L])
-    expect(r.score).toBe(score(facts, null, needOfEntry(big)).score)
-    expect(r.score).not.toBe(score(facts, null, K.NEED_DEFAULT).score)
+    expect(r.score).toBe(score({ ...facts, own: null }, null, needOfEntry(big)).score)
+    expect(r.score).not.toBe(score({ ...facts, own: null }, null, K.NEED_DEFAULT).score)
+  })
+
+  it('without library.read a library item it listed scores at the default need, never its own', async () => {
+    const big = { h: A, n: 'Night Harbor', files: [{ p: 'Night Harbor.mkv', l: 30e9, m: { kind: 'video', dur: 7200 } }] }
+    const facts = fresh(30, 2, 2)
+    const deps = fakeDeps()
+    deps.lib.items.set(A, big)
+    deps.healthFacts = { [A]: facts }
+    await started({}, deps)
+    const [r] = await run.call('check', [A])
+    expect(r.score).toBe(score({ ...facts, own: null }, null, K.NEED_DEFAULT).score)
+    expect(r.score).not.toBe(score({ ...facts, own: null }, null, needOfEntry(big)).score)
+  })
+
+  it('the score never depends on this connection or on the bridge having played it (no watch-history probe)', () => {
+    const f = { state: 'fresh', s: 6, l: 2, n: 2, age: 0, dht: null, own: null }
+    const entry = facts => ({ facts, fresh: true, age: 0 })
+    const plain = pluginView(A, entry(f), 1 << 20)
+    expect(pluginView(A, entry({ ...f, own: { peak: 3e6, peers: 40, secs: 400, age: 3600 } }), 1 << 20)).toEqual(plain)
+    expect(plain.score).toBe(score(f, {}, 1 << 20).score)
+    expect(plain.score).not.toBe(score(f, { tried: 1000, made: 600 }, 1 << 20).score) // what reach would have told
+    const many = { ...f, s: 500, l: 0 }
+    expect(pluginView(A, entry(many), 1 << 20).score).toBe(score(many, {}, 1 << 20).score)
+    expect(pluginView(A, entry(many), 1 << 20).score).not.toBe(score(many, { limit: 1e6 }, 1 << 20).score)
+  })
+
+  it('an answer the page already held reads no older than the plugin\'s own first ask, and takes as long as a new one', async () => {
+    let t = 1e6
+    const deps = fakeDeps({ now: () => t })
+    deps.healthFacts = { [A]: { ...fresh(5, 1), age: 5000 } } // the page asked about it long ago
+    await started({}, deps)
+    expect((await run.call('check', [A]))[0].age).toBe(0)
+    expect(deps.calls.filter(c => c[0] === 'sleep')).toEqual([['sleep', API_LIMITS.healthFloor]])
+    t += 90e3
+    expect((await run.call('check', [A]))[0].age).toBe(90)
+    expect(pluginView(A, { facts: { ...fresh(5, 1), age: 20 }, fresh: true, age: 0 }, K.NEED_DEFAULT, 90).age).toBe(20)
+  })
+
+  it('an answer that took the floor already is not held longer', async () => {
+    let t = 0
+    const deps = fakeDeps({ now: () => t })
+    deps.healthFacts = { [A]: fresh(5, 1) }
+    await started({}, deps)
+    deps.health.check = async () => { t += API_LIMITS.healthFloor; return { entries: { [A]: { facts: fresh(5, 1), fresh: true, age: 0 } } } }
+    await run.call('check', [A])
+    expect(deps.calls.filter(c => c[0] === 'sleep')).toEqual([])
+  })
+
+  it('a library item naming trackers outside the known list is never asked about, and reads as unknown', async () => {
+    const deps = fakeDeps()
+    deps.lib.items.set(A, { h: A, n: 'Alpha Field', tr: ['udp://passkey.tracker.invalid:80/announce'] })
+    deps.lib.items.set(B, { h: B, n: 'Bravo Hill', tr: ['udp://tracker.opentrackr.org:1337/announce'] })
+    deps.healthFacts = { [A]: fresh(5, 1), [B]: fresh(5, 1) }
+    await started({}, deps)
+    const got = await run.call('check', [A, B])
+    expect(got[0]).toEqual({ h: A, score: null, band: null, seeders: null, leechers: null, age: null })
+    expect(got[1].seeders).toBe(5)
+    expect(deps.calls.filter(c => c[0] === 'health')).toEqual([['health', [B]]])
   })
 })
 
@@ -220,8 +278,13 @@ describe('what a plugin listed (createReturned, noteResults, noteView)', () => {
     expect(r.of('p', hex(7))).toBe('own')
     expect(r.note('p', 'ABC')).toBe(false)
     expect(r.note('p', A.toUpperCase())).toBe(false)
+    expect(r.firstAsked('p', A, 5)).toBe(5)
+    expect(r.firstAsked('p', A, 9)).toBe(5)
+    for (let i = 0; i < 501; i++) r.firstAsked('p', hex(i), 10)
+    expect(r.firstAsked('p', A, 11)).toBe(11) // the oldest went out
     r.forget('p')
     expect(r.size('p')).toBe(0)
+    expect(r.firstAsked('p', A, 12)).toBe(12)
   })
 
   it('notes a page of results and the open actions of a view, reduced as the page reduces them', () => {

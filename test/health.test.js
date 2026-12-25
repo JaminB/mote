@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import {
   K, BANDS, bandOf, needFor, score, REASON_WORDS, bandWords, label, ageWords, glyph, sortByHealth,
   takesHealth, checkable, checkFacts, createHealthCache, createHealthQueue,
-  needOfEntry, wantsAsk, ASK_AGAIN, createSightings, markView, checkedSecs, lineView, whyView
+  needOfEntry, wantsAsk, ASK_AGAIN, createSightings, markView, checkedSecs, lineView, whyView, badgesRow
 } from '../js/health.js'
 
 const H = n => String(n).padStart(40, '0').replace(/[^0-9a-f]/g, '0')
@@ -523,5 +523,132 @@ describe('health: the page views', () => {
   it('sortByHealth: asc puts the worst first, no score still last', () => {
     const xs = [{ health: 10 }, { health: null }, { health: 90 }, { health: 50 }]
     expect(sortByHealth(xs, undefined, 'asc').map(x => x.health)).toEqual([10, 50, 90, null])
+  })
+})
+
+describe('health: review fixes', () => {
+  const base = { state: 'fresh', s: 140, l: 12, n: 3, dht: null }
+  it('more people sharing never scores lower, also where the peer network confirmed none of them', () => {
+    let bad = 0
+    for (const l of [0, 1, 5, 20]) for (const n of [1, 2]) for (const need of [40 * KIB, FILM, 2427 * KIB]) for (const piece of [undefined, 16 << 20]) {
+      let prev = -1
+      for (let s = 0; s <= 60; s++) {
+        const r = score({ state: 'fresh', s, l, n, dht: 0, piece }, {}, need).score
+        if (r < prev) bad++
+        prev = r
+      }
+    }
+    expect(bad).toBe(0)
+    // the step from 19 to 20 unconfirmed sharers (66 -> 41 before) is gone; the reason is still given
+    const at19 = score({ state: 'fresh', s: 19, l: 0, n: 1, dht: 0 }, {}, FILM)
+    const at20 = score({ state: 'fresh', s: 20, l: 0, n: 1, dht: 0 }, {}, FILM)
+    expect(at20.score).toBeGreaterThanOrEqual(at19.score)
+    expect(at20.reasons).toContain('unconfirmed')
+    expect(score({ ...base, dht: 0 }, {}, FILM).score).toBeLessThan(score(base, {}, FILM).score) // still trusted less
+  })
+  it.each([0, -1, NaN, undefined, Infinity])('a need of %s is the default need, never a TypeError', need => {
+    expect(score(base, {}, need)).toEqual(score(base, {}, K.NEED_DEFAULT))
+  })
+  it('boundaries: each threshold on its exact value', () => {
+    // no tracker and the peer network found nobody: nothing known, not "nobody"
+    expect(score({ state: 'fresh', s: 0, l: 0, n: 0, dht: 0 }, {}, FILM)).toEqual({ score: null, state: 'unknown' })
+    // measured reach counts from exactly REACH_TRIED tries
+    const six = { state: 'fresh', s: 6, l: 0, n: 2, dht: null }
+    expect(score(six, { tried: K.REACH_TRIED, made: K.REACH_TRIED / 2 }, FILM).score).toBeGreaterThan(score(six, { tried: K.REACH_TRIED - 1, made: 99 }, FILM).score)
+    // busy only above SLOTS downloaders per sharer
+    expect(score({ ...six, s: 1, l: 4 }, {}, FILM).reasons).not.toContain('busy')
+    expect(score({ ...six, s: 1, l: 5 }, {}, FILM).reasons).toContain('busy')
+    // few below 10 effective sharers
+    expect(score({ ...six, s: 10, l: 0 }, {}, FILM).reasons).not.toContain('few')
+    expect(score({ ...six, s: 9, l: 0 }, {}, FILM).reasons).toContain('few')
+    // an observation exactly OBS_FRESH old is no longer used
+    const ownOnly = { state: 'private', dht: null }
+    expect(score({ ...ownOnly, own: own(2e6, 60, K.OBS_FRESH) }, {}, FILM)).toEqual({ score: null, state: 'unknown' })
+    expect(score({ ...ownOnly, own: own(2e6, 60, K.OBS_FRESH - 1) }, {}, FILM).score).not.toBeNull()
+    // an observation scoring exactly 50 is "seen"
+    expect(score({ ...ownOnly, own: own(581453.9984022602, 60, 0) }, {}, K.NEED_DEFAULT).reasons).toEqual(['seen'])
+    // heavy from exactly 4 MiB/s
+    expect(score(base, {}, 4 << 20).reasons).toContain('heavy')
+    expect(score(base, {}, (4 << 20) - 1).reasons).not.toContain('heavy')
+    // limit only above LIMIT_FRAC of it
+    expect(score(base, { limit: 1e6 }, 900000).reasons).not.toContain('limit')
+    expect(score(base, { limit: 1e6 }, 900001).reasons).toContain('limit')
+  })
+  it('checkFacts: a count of exactly the cap is kept', () => {
+    const h = 'cd'.repeat(20)
+    expect(checkFacts({ t: { [h]: { state: 'fresh', s: 1e7, l: 0, n: 1 } } }).t[h].s).toBe(1e7)
+  })
+  it('checkFacts: only the hashes asked about are kept', () => {
+    const a = 'a1'.repeat(20); const b = 'b2'.repeat(20)
+    const j = { t: { [a]: { state: 'pending' }, [b]: { state: 'pending' } } }
+    expect(Object.keys(checkFacts(j, [a]).t)).toEqual([a])
+    expect(Object.keys(checkFacts(j).t)).toEqual([a, b])
+  })
+  it.each([
+    ['pending', { state: 'pending', n: 2 }],
+    ['private', { state: 'private', n: 1, l: 3 }],
+    ['stale', { state: 'stale', s: 4, n: 1 }]
+  ])('checkFacts: counts come together or not at all (%s)', (_, t) => {
+    const h = 'cd'.repeat(20)
+    expect(checkFacts({ t: { [h]: t } }).t[h]).toBeUndefined()
+  })
+  it('checkable: a torrent naming a tracker outside the known list is never checked; known ones are fine', () => {
+    const item = { hash: 'ab'.repeat(20), bridge: true, onDisk: false }
+    expect(checkable({ ...item, trackers: ['udp://tracker.opentrackr.org:1337/announce', 'wss://tracker.webtorrent.dev/'] })).toBe(true)
+    expect(checkable({ ...item, trackers: ['udp://tracker.opentrackr.org:1337/announce', 'udp://passkey.tracker.invalid:80/x/announce'] })).toBe(false)
+    expect(checkable({ ...item, trackers: 'udp://x' })).toBe(false)
+    expect(checkable({ ...item, trackers: [7] })).toBe(false)
+    expect(checkable({ ...item, trackers: null })).toBe(true)
+  })
+  it('badgesRow: a plugin row gets a glyph only when its plugin holds health', () => {
+    const x = { hash: 'ab'.repeat(20), ownTrackers: false }
+    expect(badgesRow(x, ['search', 'health'])).toBe(true)
+    expect(badgesRow(x, ['search'])).toBe(false)
+    expect(badgesRow(x, undefined)).toBe(false)
+    expect(badgesRow({ ...x, ownTrackers: true }, ['health'])).toBe(false)
+    expect(badgesRow({ hash: null }, ['health'])).toBe(false)
+  })
+  it('lineView: a torrent with trackers of its own says it is not checked', () => {
+    expect(lineView({ bridge: true, on: true, own: true }).text).toMatch(/not checked/)
+  })
+})
+
+describe('health: the queue never sends a hash twice in one request', () => {
+  function clock () {
+    let now = 0; let id = 0; const q = new Map()
+    return {
+      set: (fn, ms) => { q.set(++id, { fn, at: now + ms }); return id },
+      clear: i => q.delete(i),
+      async advance (ms) {
+        const end = now + ms
+        for (;;) {
+          const due = [...q].filter(([, v]) => v.at <= end).sort((a, b) => a[1].at - b[1].at)[0]
+          if (!due) break
+          q.delete(due[0]); now = due[1].at; due[1].fn()
+          await Promise.resolve(); await Promise.resolve(); await Promise.resolve()
+        }
+        now = end
+      }
+    }
+  }
+  const mk = answer => {
+    const ck = clock(); const calls = []
+    const q = createHealthQueue({ ask: async list => { calls.push(list); return answer(list) }, timers: ck })
+    return { ck, calls, q }
+  }
+  it('wanted, dropped and wanted again within the wait', async () => {
+    const { ck, calls, q } = mk(list => Object.fromEntries(list.map(h => [h, { state: 'fresh' }])))
+    q.want(H(1)); q.drop(H(1)); q.want(H(1)); q.want(H(3))
+    await ck.advance(1000)
+    expect(calls).toEqual([[H(1), H(3)]])
+  })
+  it('dropped and wanted again while it waits out its repoll', async () => {
+    const { ck, calls, q } = mk(list => Object.fromEntries(list.map(h => [h, { state: 'pending' }])))
+    q.want(H(1)); await ck.advance(150) // asked at 150: pending, asked again at 2150
+    await ck.advance(1950) // 2100: scrolled away and back; its gather is due at 2250, after the repoll at 2150
+    q.drop(H(1)); q.want(H(1))
+    await ck.advance(5000)
+    expect(calls.length).toBeGreaterThan(1)
+    for (const c of calls) expect(c).toEqual([H(1)])
   })
 })

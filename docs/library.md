@@ -48,7 +48,7 @@ Type in the search box in the header (or press `/`). Every word must match the s
 | `file:`, `name:` | a file's path, a torrent's name |
 | `sort:` | `sort:year`, `sort:added:desc`, `sort:title`, `sort:played`, `sort:health`, `sort:relevance` |
 
-`health:` and `sort:health` use the stream-health scores the page has already asked the bridge for (the tiles you have seen); `sort:health` puts the best first and items with no score last. A plugin's results section has its own **sort: health**, which orders the results shown once, when pressed.
+`health:` and `sort:health` use the stream-health scores the page has already asked the bridge for (the tiles you have seen in the last few hours): `health:>70` finds nothing among items you have not scrolled past, and its results can grow as more tiles are scored; `sort:health` puts the best first and items with no score last. A plugin's results section has its own **sort: health**, which orders the results shown once, when pressed.
 
 Values can be listed with commas (`kind:movie,show`) and any filter can be negated (`-is:watched`). Ages use `h`, `d`, `w`, `m` and `y`. Anything Mote cannot read as a filter is searched as plain words, so the box never refuses what you type.
 

@@ -232,9 +232,11 @@ same 0-100 score the page shows (docs/playing.md, "Stream health"). Give at most
 links. The answer lists each torrent asked about once: `score` (0-100, or `null` when nothing is known yet:
 asked for the first time, a tracker still answering, or a private torrent), `band` (`well`, `should`,
 `buffer`, `unlikely`, `nobody`, or `null`), `seeders` and `leechers` (the largest counts the trackers gave,
-`null` when none answered) and `age` (seconds since they answered). A score that is `null` because the
-trackers had not answered yet is usually there when asked again a few seconds later. Never more: not this
-connection's reach, speed or limit, and not what the bridge measured itself.
+`null` when none answered) and `age` (seconds since they answered, counted at most from this plugin's
+own first ask about that torrent). A score that is `null` because the trackers had not answered yet is
+usually there when asked again a few seconds later. The score is the swarm's alone, worked out for a typical
+connection: it does not change with this connection's reach, speed, limit or incoming connections, or with
+the bridge having fetched the torrent before, so it can tell the plugin none of them. Never more than that.
 
 * Only torrents the plugin listed itself in this session (its search results and the `{ open }` actions of
   its views, the last 500), and, with `library.read`, items in the library. Any other hash is left out
@@ -244,13 +246,21 @@ connection's reach, speed or limit, and not what the bridge measured itself.
   about; it answers `score: null`.
 * A library item is scored for its own largest file only with `library.read`; otherwise every torrent is
   scored for 1 MiB/s.
-* At most 6 calls a minute and 200 a day per plugin, answered from the page's memory or not.
+* A library item that names a tracker outside Mote's built-in list may be a private torrent: it is never
+  asked about and answers like one with nothing known (all `null`).
+* At most 6 calls a minute and 200 a day per plugin, answered from the page's memory or not (both counted
+  from when the page was loaded).
+* An answer takes at least 1.6 s, also when the page already held it, so how fast it comes does not tell
+  whether you looked at the torrent. What still can: the first answer about a torrent nobody asked about
+  lately is more often `pending`.
 * Fails with `unavailable` without the bridge, when the bridge is older than stream health, or when
   **stream health** is off in the bridge's settings.
 
 The bridge, not the plugin, chooses which public trackers to ask (its own lists, `bridge/API.md`, "Stream
-health"): a plugin names no host. The page itself badges every checkable result row and offers **sort:
-health** on each results section with no plugin code at all.
+health"): a plugin names no host. For a plugin that holds `health`, the page itself badges every checkable
+result row and offers **sort: health** on each results section with no plugin code at all. A plugin without
+`health` gets no badges: its result rows are never asked about, so a plugin cannot have the bridge ask
+trackers about torrents of its choosing without the permission.
 
 ## Views
 
