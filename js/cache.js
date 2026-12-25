@@ -24,11 +24,12 @@ export function pct (x) {
 }
 
 /**
- * One file's state. f: a file of a /state torrent { length, mode, have, complete, localPath }.
+ * One file's state. f: a file of a /state torrent { length, mode, have, complete, localPath, copying }.
  * live: verified bytes from the events stream (files[i]) when the torrent is loaded, else null.
- * -> { state, mode, have, length, fraction, localPath, ready }
+ * -> { state, mode, have, length, fraction, localPath, ready, held, copying }
  *    state: 'none' | 'partial' | 'warming' | 'keeping' | 'cached' | 'kept'
  *    ready: the whole file is on disk, so playing it needs no peers
+ *    copying: a kept file is being copied into a keep folder on another drive (0.8.1); it plays from the cache meanwhile
  */
 export function fileState (f = {}, live = null) {
   const length = num(f.length)
@@ -43,7 +44,7 @@ export function fileState (f = {}, live = null) {
   else if (mode === 'warm') state = 'warming'
   else state = have > 0 ? 'partial' : 'none'
   // held: the user paused it under bridge ("fetching now"); a complete file has nothing to pause
-  return { state, mode, have, length, fraction: length ? have / length : (complete ? 1 : 0), localPath: f.localPath || null, ready: complete, held: !complete && f.held === true }
+  return { state, mode, have, length, fraction: length ? have / length : (complete ? 1 : 0), localPath: f.localPath || null, ready: complete, held: !complete && f.held === true, copying: state === 'kept' && f.copying === true }
 }
 
 export const STATE_LABEL = {
@@ -68,10 +69,13 @@ export function fileWords (fs, live = null) {
     case 'warming':
     case 'keeping': return { label, detail: [amount, fs.held ? 'paused' : fetchWords(live)].filter(Boolean).join(' · ') }
     case 'cached': return { label, detail: 'on disk · plays without peers' }
-    case 'kept': return { label, detail: fs.localPath ? 'on disk · plays without peers' : 'moving into the keep folder' }
+    case 'kept': return { label, detail: fs.localPath ? 'on disk · plays without peers' : keptPlace(fs) }
     default: return { label, detail: '' }
   }
 }
+
+/** Where a kept file without its place yet stands: copying to another drive, or about to be moved. */
+export const keptPlace = fs => fs?.copying ? 'copying to the keep folder · plays from the cache' : 'moving into the keep folder'
 
 function fetchWords (live) {
   if (!live) return 'starting'
@@ -103,7 +107,7 @@ export function fileActions (fs) {
 }
 
 /** What a file's row is built from: it is rebuilt when this changes (a pause changes its buttons, not its state). */
-export const rowKey = fs => [fs.state, fs.localPath || '', ...fileActions(fs).map(a => a.id)].join('|')
+export const rowKey = fs => [fs.state, fs.localPath || '', fs.copying ? 'copying' : '', ...fileActions(fs).map(a => a.id)].join('|')
 
 function actionsByState (fs, a) {
   switch (fs.state) {

@@ -17,7 +17,7 @@ On iPhone and iPad there is no bridge (iOS does not let a page reach a program o
 
 Any of these opens a torrent and adds it to your library:
 
-- Paste a magnet link or a 40-character info-hash into the box on the home page and press **open**.
+- Paste a magnet link or a torrent's hash (the 40-character code that names it) into the box on the home page and press **open**.
 - Press **open** in the header and paste the link there, or choose a `.torrent` file.
 - Drop a `.torrent` file anywhere on the page.
 - Paste a magnet link anywhere on the page (not into a field).
@@ -55,8 +55,8 @@ The row of large words under the header is the sections:
 - **home**: what you are in the middle of (continue), recently added and recently played.
 - **movies**, **shows**, **music** and **audiobooks**: your library by kind. See [The library](library.md).
 - **files**: every torrent you added, what the bridge holds on disk, and the library's backup.
-- **apps**: tabs that plugins add. It appears once a plugin adds one.
-- **devices**: this device and other libraries. Its tabs are **libraries** (this device and libraries linked to it), **nearby** (other bridges on your home network), **sharing** (sharing your list with other bridges) and **remotes** (a phone as a remote). Without the bridge only libraries and remotes are offered. These are described in the pages listed under "Not written yet" in the [index](README.md).
+- **apps**: tabs that plugins add. It appears once a plugin adds one. See [Plugins and sources](plugins.md).
+- **devices**: this device and other libraries. Its tabs are **libraries** (this device and libraries linked to it), **nearby** (other bridges on your home network), **sharing** (sharing your list with other bridges) and **remotes** (a phone as a remote). Without the bridge only libraries and remotes are offered. See [Other devices and sharing](devices.md) and [Remotes](remotes.md).
 
 In the header's corner:
 

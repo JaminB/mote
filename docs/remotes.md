@@ -1,0 +1,84 @@
+# Remotes
+
+A phone can be a remote for Mote: move around the screen, play and pause, seek, change the volume and type a search, from the sofa. It works while Mote is open on the computer or TV it controls. It needs no bridge and no account.
+
+> [!NOTE]
+> Remotes have been tried only in headless Chrome, as two tabs of one browser on one computer, with the phone imitated at 390 px. They have never been run on a real phone, on iOS, between two devices on a real network, as an installed remote, or against a file that is playing. What this page says about the controls comes from the code and its tests.
+
+## Pair a phone
+
+1. On the computer or TV, open **devices**, then **remotes**, and press **pair a remote**.
+2. A code and a link appear: "Scan with the phone's camera. The link works once, for 10 minutes." Scan the code with the phone's camera, or press **send link** or **copy link** and open the link on the phone.
+3. The phone opens Mote's remote and asks "Pair with this Mote?". Give the phone a name if you like, then press **pair**. Nothing is contacted until you press it.
+4. The dialog on the TV closes by itself, and the TV says the phone is paired.
+
+A link works for one phone only: the first one to use it. Up to 4 phones can be paired with one Mote; when there are 4, remove one first. A phone can be the remote of up to 8 Motes and switches between them from the name at the top of its screen.
+
+On the phone, you can also open the remote without a link and paste one into the field **link from the TV**.
+
+The list under **remotes** shows each phone and whether it is **connected**, **waiting for the phone** (the link was not used yet), **paired**, or when it was last there. While a phone is connected, the header says **remote**. **rename** gives it another name on the TV (yours wins over the phone's own), and **remove** takes control away at once; it can be paired again.
+
+On the phone, the menu (**⋯**) has **name:** to change the phone's name, and **forget** to stop being that Mote's remote. Forgetting on the phone does not remove it on the TV: remove it there too.
+
+## Install the remote on the phone
+
+The remote can be installed as an app of its own. Android browsers offer it from the menu, and the remote shows an install button once a press has worked. On iPhone and iPad, choose Share, then Add to Home Screen. On iOS the installed remote keeps its own storage, apart from Safari, so pair again from the TV after installing.
+
+## The remote screen
+
+The phone has two screens: **remote** and **playing**. Swipe sideways or tap a name to switch. It moves to **playing** by itself when something starts, and back to **remote** when nothing is open for 5 seconds or the TV wants you to type. On a tablet, or a phone held sideways, both are side by side.
+
+**The touchpad** is what a new remote starts with. Swipe to move the highlight on the TV, one step for every short swipe; tap for ok. Keep your finger near the edge you moved toward to keep moving.
+
+**The ring** is five buttons instead: up, left, ok, right and down. A short flick anywhere inside the ring moves one step that way, and holding an arrow repeats. Choose between them with **move with:** in the menu.
+
+Below it:
+
+- **home**, **movies**, **shows**, **music** and **books** jump to that section on the TV.
+- **back** and **home**, with a search field between them. What you type there is searched on the TV, and the results show on the TV. When the TV asks for a password, the remote does not send it: type it on the TV.
+- A bar with what plays now. Tap it to open **playing**.
+
+On Android the phone gives a short buzz for each step; turn it off with **vibrate** in the menu.
+
+## The playing screen
+
+It shows the picture, the title and the time of what plays on the TV, and its controls:
+
+- play and pause, back and ahead 10 seconds (30 seconds for an audiobook), the previous and next file, and for a book the previous and next chapter;
+- a bar to seek;
+- **subtitles** for a film, to choose a track or **off**;
+- the speed;
+- **fill**, which fills the TV's window with the video. Real full screen needs a press on the TV itself.
+- volume and mute. The volume is Mote's own on the TV, not the TV's or the computer's.
+
+When nothing plays it says "Nothing playing."
+
+## What a remote cannot do
+
+A remote can do what a keyboard in the next room could, and no more. It cannot bring anything new onto the TV:
+
+- It cannot open a magnet link, a share link or a pairing code.
+- It cannot use **settings** (plugins, the bridge) or the library's backup page.
+- Under **devices** it can only move between the tabs: it cannot pair, share, link another library or press any of the buttons there.
+- It never reads a password field.
+- Back never leaves Mote: from the first page it goes home.
+
+When a press is refused, the phone says "Do that on the TV itself."
+
+## When it will not connect
+
+The two devices find each other through the public WebSocket trackers Mote also uses for torrents, which pass one short message each way (see [Privacy](privacy.md#remotes)). After that the phone and the TV talk to each other directly. There is no Mote server in between, and nothing else carries the traffic: **both devices must be able to reach each other**. Two devices on the same home network usually can. Some networks do not let them: a guest network or a hotel network that keeps devices apart, some mobile networks, a strict firewall or VPN.
+
+What the phone says, and what to do (here the TV's Mote is called Living room):
+
+- "Connecting…", then "Still looking for Living room…". Wait a few seconds: it tries again by itself after 1, 2, 4 and 8 seconds.
+- "Living room is not answering. Mote must be open on it." Open Mote on the TV and press **try again**. If Mote is open there, the two devices cannot reach each other: put them on the same network.
+- "Press any key on Living room once." Press a key or click once on the TV. Its browser does not start playing for a page nobody has touched yet.
+- "Removed on Living room." The TV removed this phone. Press **pair again** and scan a new code.
+- "That link is used up. Make a new one on the TV." Each link works once, for 10 minutes. Press **pair a remote** on the TV again.
+- "Something answered as Living room but could not prove it. Pair again." Something other than your Mote answered. Pair again from the TV.
+- "This phone is offline." Connect the phone to a network and press **try again**.
+
+It also tries again by itself when you turn the phone's screen back on and when the network comes back.
+
+On the TV, "Remotes need Mote opened over https." means the page was opened on a plain http address. The hosted site is https; a copy of your own needs https or `localhost` (see [Hosting it yourself](getting-started.md#hosting-it-yourself)). The TV waits for its remotes in one tab only, and only while at least one remote is paired.

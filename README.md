@@ -4,7 +4,7 @@ Mote is a small media center for BitTorrent, made for watching and listening. Pa
 
 **Open it:** [jaminb.github.io/mote](https://jaminb.github.io/mote/)
 
-**Read how to use it:** [the documentation](https://jaminb.github.io/mote/docs/), also in [`docs/`](docs/README.md): getting started, the library and search, playing, the bridge, privacy and troubleshooting.
+**Read how to use it:** [the documentation](https://jaminb.github.io/mote/docs/), also in [`docs/`](docs/README.md): getting started, the library and search, playing, remotes, plugins, backups and offline use, the bridge, other devices and sharing, privacy, troubleshooting, and a page for developers.
 
 ## How it is built
 

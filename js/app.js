@@ -32,7 +32,7 @@ import { group as groupHits, whyText, HINT, cap, rowsFor, createIndex, usesHealt
 import { ALL, HERE, merge as mergeSources, listsSig, sourceList, findRemote, normalFilter, itemOrigin, badgeOf, canAct, sameRemote, addedMs, mergeHits, ownShow } from './sources.js'
 import { isEmpty as emptyQuery, parse as parseQuery } from './query.js'
 import {
-  fileState, fileWords, fileActions, rowKey, controlsFor, CONTROLS_TEXT, torrentSummary, torrentActions, MARK_LABEL, haveSpans,
+  fileState, fileWords, keptPlace, fileActions, rowKey, controlsFor, CONTROLS_TEXT, torrentSummary, torrentActions, MARK_LABEL, haveSpans,
   servingLine, forgetPlan, overview, adoptEntry, bridgeError, storageNote, pct, cacheUsage, trackersToRestore, restoreSupported, restoreCheckDue
 } from './cache.js'
 import {
@@ -869,7 +869,7 @@ function renderMode () {
   pill.title = b ? pillTitle(BR.info) : 'WebRTC peers only. Select for bridge setup.'
   pill.onclick = b ? () => { location.hash = href.bridge() } : () => bridgeHelp()
 }
-const BRIDGE_ABOUT = 'The bridge is a small local program that opens TCP, uTP and DHT connections for this page. What it fetches is cached on disk, up to a limit (20 GB by default), so playing again needs no peers; files you keep stay in Downloads/Mote. Run it with --no-cache to delete everything on exit.'
+const BRIDGE_ABOUT = 'The bridge is a small local program that finds BitTorrent peers through trackers and the DHT and connects to them over TCP, for this page. What it fetches is cached on disk, up to a limit (20 GB by default), so playing again needs no peers; files you keep stay in Downloads/Mote. Run it with --no-cache to delete everything on exit.'
 const BRIDGE_INTRO = 'A browser can only reach WebRTC peers. ' + BRIDGE_ABOUT
 // A link into the documentation (docs/). A new tab, so playback and the page's state stay; never a remote's
 // target, since it leaves the app.
@@ -1842,7 +1842,7 @@ function diskRow (r) {
       h('div', { class: 'rs' }, h('span', {}, sum.text), h('span', {}, 'of ' + fmtBytes(sum.total)), !r.inLibrary && h('span', {}, 'not in the library')),
       keptFiles.length > 0 && h('ul', { class: 'kept' }, keptFiles.map(x => h('li', {},
         h('span', { class: 'cs kept' }, 'kept'), ' ', x.f.path.split('/').pop(), ' · ', fmtBytes(x.fs.length), ' · ',
-        x.fs.localPath ? pathText(x.fs.localPath) : 'moving into the keep folder', ' ',
+        x.fs.localPath ? pathText(x.fs.localPath) : keptPlace(x.fs), ' ',
         h('button', { class: 'link danger', type: 'button', data: { k: 'dk:' + k + ':' + x.i }, 'aria-label': 'Delete kept file ' + x.f.path, onclick: () => deleteKept(r.hash, x.i) }, 'delete file'))))),
     h('div', { class: 'ract' },
       r.inLibrary

@@ -302,7 +302,11 @@ export function phoneName ({ ua = '', platform = '', mobile = null } = {}) {
 }
 
 /** Words on the remote. */
+// The remotes guide in the documentation, beside the remote app (remote/ and docs/ are siblings on every host).
+export const REMOTE_HELP = '../docs/#/remotes'
+
 export const REMOTE_TEXT = {
+  help: 'help',
   title: 'mote remote',
   pairHead: 'pair a mote',
   pairHow: 'On the TV, open devices, then remotes, and pair a remote. Scan the code, or paste the link here.',

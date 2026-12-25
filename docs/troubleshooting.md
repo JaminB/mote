@@ -39,6 +39,10 @@ On Windows the firewall may ask once whether to allow the bridge. It asks again 
 
 Another prompt is likely when you first turn on **incoming connections**, sharing your list with other bridges, or **lan mode**, since those listen on your network (not yet seen in a test). A refused prompt leaves the feature on but unreachable, and the bridge cannot tell.
 
+## A phone remote does not connect
+
+The phone and the TV must be able to reach each other directly, and Mote must be open on the TV. [When it will not connect](remotes.md#when-it-will-not-connect) lists what the phone says and what to do.
+
 ## A file will not play
 
 See [Why a file may not play](playing.md#why-a-file-may-not-play). For a video without sound, see [Audio the browser cannot play](playing.md#audio-the-browser-cannot-play).

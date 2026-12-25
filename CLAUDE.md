@@ -1003,7 +1003,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   clears their shared piece at the move, so the copy's commit then finds a piece missing and drops it: the whole file is
   copied again after its backoff, once that piece was fetched again. A copy that copied nothing for 5 minutes
   (`COPY_STALL`, a hung disk or share) is said once in the log (`stalled_copies`, hash, index and byte counts only); `/t`
-  and `/state` say `copying` per file while one is under way or waits for its commit (the page does not show it yet). On a
+  and `/state` say `copying` per file while one is under way or waits for its commit (the page says "copying to the keep folder · plays from the cache" for such a kept file, `keptPlace` in `cache.js`). On a
   network share (SMB) a file's change time may be set when it is closed rather than when written: a part's change time
   read at the end of its copy could then differ at the commit (`part_matches`) and drop every copy to that share, each
   tried again; never tried.

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   trackersToRestore, RESTORE_MAX, restoreSupported, restoreCheckDue, RESTORE_ASK,
-  pct, fileState, fileWords, fileActions, controlsFor, CONTROLS_TEXT, torrentSummary, torrentActions, MARK_LABEL, STATE_LABEL,
+  pct, fileState, fileWords, keptPlace, fileActions, controlsFor, CONTROLS_TEXT, torrentSummary, torrentActions, MARK_LABEL, STATE_LABEL,
   cacheUsage, haveSpans, servingLine, forgetPlan, overview, adoptEntry, bridgeError, storageNote, rowKey
 } from '../js/cache.js'
 
@@ -54,6 +54,19 @@ describe('fileWords', () => {
     expect(fileWords(fileState(file({ have: 100 * MB, complete: true })))).toEqual({ label: 'cached', detail: 'on disk · plays without peers' })
     expect(fileWords(fileState(file({ mode: 'keep', complete: true, localPath: 'x' }))).detail).toBe('on disk · plays without peers')
     expect(fileWords(fileState(file({ mode: 'keep', complete: true }))).detail).toBe('moving into the keep folder')
+  })
+
+  it('a kept file copied to a keep folder on another drive says so (0.8.1 copying), and only a kept one', () => {
+    const copying = fileState(file({ mode: 'keep', complete: true, copying: true }))
+    expect(copying).toMatchObject({ state: 'kept', copying: true, localPath: null })
+    expect(fileWords(copying)).toEqual({ label: 'kept', detail: 'copying to the keep folder · plays from the cache' })
+    expect(keptPlace(copying)).toBe('copying to the keep folder · plays from the cache')
+    expect(keptPlace(fileState(file({ mode: 'keep', complete: true })))).toBe('moving into the keep folder')
+    expect(keptPlace(null)).toBe('moving into the keep folder')
+    expect(fileState(file({ mode: 'keep', have: MB, copying: true })).copying).toBe(false) // still keeping: no copy yet
+    expect(fileState(file({ mode: 'keep', complete: true, copying: 'yes' })).copying).toBe(false)
+    expect(fileWords(fileState(file({ mode: 'keep', complete: true, copying: true, localPath: 'x' }))).detail).toBe('on disk · plays without peers')
+    expect(rowKey(copying)).not.toBe(rowKey(fileState(file({ mode: 'keep', complete: true }))))
   })
 
   it('says how fetching goes, from the live torrent', () => {

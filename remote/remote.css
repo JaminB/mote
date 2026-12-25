@@ -238,7 +238,9 @@ body.searching .panes .pane { transform: none; opacity: 1; pointer-events: auto;
 .dlg p { margin: 0; color: var(--dim); }
 .dlg .acts { display: flex; gap: var(--s2); justify-content: flex-end; flex-wrap: wrap; }
 .dlg .menu { display: grid; gap: var(--s1); }
-.dlg .menu button { min-height: 48px; text-align: left; background: none; border: 0; border-bottom: 1px solid var(--line); padding: 0 var(--s1); display: flex; align-items: center; gap: var(--s3); }
+.dlg .menu :is(button, a) { min-height: 48px; text-align: left; background: none; border: 0; border-bottom: 1px solid var(--line); padding: 0 var(--s1); display: flex; align-items: center; gap: var(--s3); }
+.dlg .menu a { color: inherit; text-decoration: none; }
+.pair .help { color: var(--accent); }
 .dlg .menu button.cur { color: var(--accent); }
 .dlg .menu button.danger { color: var(--bad); }
 .dlg .menu.sheet button { font: var(--w-light) var(--t-title)/1.2 var(--font-display); min-height: 52px; }
