@@ -2244,7 +2244,7 @@ async fn relay_piece(
 async fn lend(
     app: Arc<App>,
     peer: SocketAddr,
-    (kind, pid, hash, index): (&str, &str, &str, Option<&str>),
+    (kind, pid, tid, index): (&str, &str, &str, Option<&str>),
     q: Option<String>,
 ) -> Response {
     let Some(cell) = &app.nearby else {
@@ -2253,13 +2253,13 @@ async fn lend(
     let asked = crate::relay_host::Asked {
         kind,
         pid,
-        hash,
+        tid,
         index,
         query: q.as_deref(),
     };
-    let holder = store::Lending(app.clone());
+    let holder = Arc::new(store::Lending(app.clone()));
     let at = (mono(&app), now(), peer.ip());
-    crate::relay_host::answer(app.lender.clone(), cell, &holder, at, asked).await
+    crate::relay_host::answer(app.lender.clone(), cell, holder, at, asked).await
 }
 
 /// Requests waiting for the owner; `None` without a data directory.
@@ -2595,6 +2595,7 @@ async fn nearby_unpair(State(app): S, Path((_t, pid)): Path<(String, String)>) -
         Err(r) => return r,
     };
     let done = cell.lock().unwrap().unpair(&pid, |d| save_nearby(&app, d));
+    app.lender.forget(&pid);
     done.map_or_else(|r| r, |()| StatusCode::NO_CONTENT.into_response())
 }
 
@@ -2612,6 +2613,7 @@ async fn nearby_pair_put(
         .lock()
         .unwrap()
         .put_pair(&pid, &body, |d| save_nearby(&app, d));
+    app.lender.forget(&pid); // its ids are worked out again when it next asks
     match done {
         None => jerr(StatusCode::BAD_REQUEST, r#"body must be {"stream": bool}"#),
         Some(Ok(true)) => nearby_json(&app),
@@ -3134,7 +3136,8 @@ mod tests {
         }
         // the guard checks every pair path through `pair_path_ok` (lending: GET only), the list
         // says `relay` only as the pair's own switch says, the PUT goes through `put_pair`, and
-        // the listener is served through `share::Conns`
+        // the listener is served through `share::Conns`; a pair taken away or switched drops its
+        // torrent ids at once
         let body = &code[..code.find("#[cfg(test)]").unwrap()];
         let squeezed: String = body.chars().filter(|c| !c.is_whitespace()).collect();
         for want in [
@@ -3143,6 +3146,8 @@ mod tests {
             ".put_pair(&pid,&body,|d|save_nearby(&app,d));",
             "letconns=crate::share::Conns::new(listener,crate::relay_host::CONN_DEADLINE,crate::share::CONNS_PER_PEER,);",
             "axum::serve(conns.tap_io(|_|{}),",
+            "unpair(&pid,|d|save_nearby(&app,d));app.lender.forget(&pid);",
+            ".put_pair(&pid,&body,|d|save_nearby(&app,d));app.lender.forget(&pid);",
         ] {
             assert_eq!(squeezed.matches(want).count(), 1, "{want}");
         }

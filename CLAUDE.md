@@ -81,8 +81,8 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    bridge the owner allowed and let stream (`stream` on that pair, off until the owner turns it on):
    `GET /pair/{pid}/have/{tid}` and `GET /pair/{pid}/piece/{tid}/{n}` (`relay_host.rs`): peer, `Host` and no `Origin` as
    for a pair's list, the torrent named by the pair's own id for it (`tid`, never the info-hash: the traffic is plain
-   HTTP), a MAC under the pair's secret over the whole request with a counter that is never accepted twice, the answer
-   sealed to its request and status. They give only whole pieces (at most 16 MiB) of a torrent in this bridge's own index that is not
+   HTTP), a MAC under the pair's secret over the whole request as sent (the `tid` included), checked before any
+   lookup, with a counter that is never accepted twice, the answer sealed to its request and status. They give only whole pieces (at most 16 MiB) of a torrent in this bridge's own index that is not
    private and that this bridge already holds, verified in its bitfield or in a kept file, read only from the cache or
    keep file the index names (`join_inside`); at most 4 answers in flight, 2 per pair. Every connection of the share
    listener is closed 90 s after it was accepted, and one address holds at most 8 (`share::Conns`). Lending never loads, starts,
@@ -222,9 +222,9 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `start_on` / `knock_request_ok` / `pair_request_ok` in `share.rs`, `home_nets` / `on_link` / `tailscale_ip` / `parse_query` / `accept_reply` /
    `parse_knock` / `Nearby::knock` / `check_pair` / `parse_change` / `parse_answer` / `parse_pair_change` / `check_relay` in `nearby.rs`,
    the lending routes' `pair_path_ok` / `relay_request_ok` / `is_relay_path` / `query` / `layout` / `spans` / `servable` /
-   `have_bits` / `read_have` / `read_piece` / `Lender::admit` / `Lender::resolve` / `send_bound` / `timed_body` in
+   `have_bits` / `read_have` / `read_piece` / `Lender::admit` / `Lender::resolve` / `Lender::forget` / `answer` (the MAC before any lookup) / `send_bound` / `timed_body` in
    `relay_host.rs`, `tid` / `Window64` / `Request::parse` in `relay.rs`, `held_in` / `session_bits` (`Lending::held`) in
-   `store/mod.rs`, `put_pair` / `relay_secret` in `nearby.rs`, the share listener's `conn_admit` / `Conns` in `share.rs`, `parse_remote` / `addresses_ok` / `remote_dest_ok` / `dest_allowed` / `check_list` in
+   `store/mod.rs`, `put_pair` / `streaming` in `nearby.rs`, the share listener's `conn_admit` / `Conns` / `Conn` / `accept_again_at_once` in `share.rs`, `parse_remote` / `addresses_ok` / `remote_dest_ok` / `dest_allowed` / `check_list` in
    `remotes.rs`, and `parse_list` / `entry_ok` / `etag_ok` / `File::parse_file` in `tracklist.rs` with the tracker list's
    fetch, its one host checked on every hop (`HOSTS`, `fetch::get_capped_if`)) needs a test for the accepting case and the rejecting case.**
 10. **Plugins are untrusted code, and the page is the boundary** (PLUGINS.md). Plugin code runs only in

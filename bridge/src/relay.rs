@@ -208,7 +208,9 @@ pub struct Request {
     pub epoch: [u8; 8],
     pub c: u64,
     pub n: [u8; 12],
-    pub hash: Id20,
+    /// The torrent as the path names it: the pair's `tid`, never the info-hash (MAC'd as sent;
+    /// being a keyed hash of the info-hash under the pair's secret, it binds that too).
+    pub tid: [u8; 20],
 }
 
 /// A decimal number as written by `to_string`: digits only, no sign, no leading zero.
@@ -219,16 +221,15 @@ fn number<T: std::str::FromStr>(s: &str) -> Option<T> {
 }
 
 impl Request {
-    /// From the strings of a request's path and query (`index` only for a piece). The path names
-    /// the torrent by its pair's `tid`, never its info-hash: `hash` holds that id as parsed, and the
-    /// host puts the info-hash it stands for in its place (`with_hash`) before the MAC is checked.
+    /// From the strings of a request's path and query (`index` only for a piece; `tid` the path's
+    /// torrent id).
     pub fn parse(
         kind: &str,
         pid: &str,
         epoch: &str,
         c: &str,
         n: &str,
-        hash: &str,
+        tid: &str,
         index: Option<&str>,
     ) -> Option<Request> {
         let ask = match (kind, index) {
@@ -242,11 +243,11 @@ impl Request {
             epoch: unhex::<8>(epoch)?,
             c: number(c)?,
             n: unhex::<12>(n)?,
-            hash: Id20::new(unhex::<20>(hash)?),
+            tid: unhex::<20>(tid)?,
         })
     }
 
-    /// `have|piece\n{pid}\n{epoch}\n{c}\n{n}\n{hash}\n{index}` (no index for `have`).
+    /// `have|piece\n{pid}\n{epoch}\n{c}\n{n}\n{tid}\n{index}` (no index for `have`).
     pub fn msg(&self) -> Vec<u8> {
         let (kind, index) = match self.ask {
             Ask::Have => ("have", String::new()),
@@ -258,14 +259,9 @@ impl Request {
             hex(&self.epoch),
             self.c,
             hex(&self.n),
-            hex(&self.hash.0),
+            hex(&self.tid),
         )
         .into_bytes()
-    }
-
-    /// The request for the torrent `hash` instead of the id in its path.
-    pub fn with_hash(self, hash: Id20) -> Request {
-        Request { hash, ..self }
     }
 
     /// An answer's AAD: its status and the request, so a refusal cannot be passed off as a
@@ -288,9 +284,18 @@ impl Request {
 
 /// How a pair names a torrent in a lending path (`tid`): 20 bytes of `HMAC(HMAC(S, "tid"), hash)`,
 /// so someone who sees the request (plain HTTP on the home network) does not learn which torrent it
-/// is; the MAC'd message still names the info-hash itself.
+/// is.
 pub fn tid(secret: &[u8; 32], hash: &Id20) -> [u8; 20] {
-    let t = mac(&mac(secret, b"tid"), &hash.0);
+    tid_with(&tid_key(secret), hash)
+}
+
+/// `HMAC(S, "tid")`: made once for a whole index (`tid_with`).
+pub fn tid_key(secret: &[u8; 32]) -> [u8; 32] {
+    mac(secret, b"tid")
+}
+
+pub fn tid_with(key: &[u8; 32], hash: &Id20) -> [u8; 20] {
+    let t = mac(key, &hash.0);
     let mut out = [0u8; 20];
     out.copy_from_slice(&t[..20]);
     out
@@ -562,7 +567,6 @@ mod tests {
         let r = req();
         assert_eq!(r.aad(200), [b"200\n".as_slice(), &r.msg()].concat());
         assert_ne!(r.aad(200), r.aad(409));
-        assert_eq!(r.with_hash(Id20::new([3; 20])).hash, Id20::new([3; 20]));
     }
 
     const HASH: &str = "08ada5a7a6183aae1e09d831df6748d566095a10";
@@ -603,8 +607,8 @@ mod tests {
         epoch[7] ^= 1;
         let mut n = r.n;
         n[0] ^= 1;
-        let mut hash = r.hash.0;
-        hash[0] ^= 0x10;
+        let mut other_tid = r.tid;
+        other_tid[0] ^= 0x10;
         for (o, why) in [
             (
                 Request {
@@ -626,10 +630,10 @@ mod tests {
             (Request { n, ..r }, "another nonce"),
             (
                 Request {
-                    hash: Id20::new(hash),
+                    tid: other_tid,
                     ..r
                 },
-                "another hash",
+                "another torrent id",
             ),
         ] {
             assert!(!o.tag_ok(&s, &t), "{why}");

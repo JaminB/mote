@@ -1821,10 +1821,10 @@ impl Nearby {
         r.tag_ok(&p.secret, &tag).then_some(p.secret).ok_or(404)
     }
 
-    /// The secret of the pair `pid` when the owner lets it stream (to work out its torrent ids).
-    pub fn relay_secret(&self, pid: &str) -> Option<[u8; 32]> {
-        let p = self.data.pairs.iter().find(|p| p.pid == pid && p.stream)?;
-        Some(p.secret)
+    /// The pairs the owner lets stream now.
+    pub fn streaming(&self) -> Vec<String> {
+        let on = self.data.pairs.iter().filter(|p| p.stream);
+        on.map(|p| p.pid.clone()).collect()
     }
 
     /// This run's public key, as a search answer carries it (for tests elsewhere that ask in process).
@@ -3511,7 +3511,7 @@ mod tests {
             n.put_pair(&pid, br#"{"stream":true}"#, |_| Ok::<(), ()>(())),
             Some(Ok(true))
         );
-        assert!(n.streams(&pid) && n.relay_secret(&pid).is_some());
+        assert!(n.streams(&pid) && n.streaming() == vec![pid.clone()]);
         assert_eq!(
             n.put_pair(&pid, br#"{"stream":false}"#, |_| Err::<(), u8>(7)),
             Some(Err(7)),
@@ -3527,7 +3527,7 @@ mod tests {
             Some(Ok(true))
         );
         assert!(
-            !n.streams(&pid) && n.relay_secret(&pid).is_none(),
+            !n.streams(&pid) && n.streaming().is_empty(),
             "off: no secret for lending"
         );
         assert!(!n.streams("p0000000"));
@@ -3564,7 +3564,7 @@ mod tests {
             (
                 "another hash",
                 Request {
-                    hash: librqbit::dht::Id20::new([0xab; 20].map(|b| b ^ 1)),
+                    tid: [0xab; 20].map(|b| b ^ 1),
                     ..r
                 },
                 m.clone(),

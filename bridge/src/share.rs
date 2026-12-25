@@ -576,15 +576,35 @@ impl Conns {
 }
 
 /// One accepted connection: every read and write fails once its deadline passed, so the server
-/// drops it (and the answer it was sending) and the socket closes.
-pub struct Conn {
-    io: tokio::net::TcpStream,
+/// drops it (and the answer it was sending) and the socket closes. It holds one of `open`'s
+/// places for `ip`, given back when it is dropped.
+pub struct Conn<S = tokio::net::TcpStream> {
+    io: S,
     end: std::pin::Pin<Box<tokio::time::Sleep>>,
     ip: IpAddr,
     open: Open,
 }
 
-impl Drop for Conn {
+impl<S> Conn<S> {
+    /// A connection counted in `open` already (`conn_admit`), closed `deadline` from now.
+    fn new(io: S, deadline: std::time::Duration, ip: IpAddr, open: Open) -> Conn<S> {
+        let end = Box::pin(tokio::time::sleep(deadline));
+        Conn { io, end, ip, open }
+    }
+}
+
+/// An accept that failed for that one connection (it went before it was taken): try the next at
+/// once. Any other failure (out of descriptors and the like) waits a little first, as axum's own
+/// listener does. Windows' WSAECONNRESET and WSAECONNABORTED are these kinds too.
+pub fn accept_again_at_once(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind::*;
+    matches!(
+        e.kind(),
+        ConnectionAborted | ConnectionReset | ConnectionRefused | Interrupted
+    )
+}
+
+impl<S> Drop for Conn<S> {
     fn drop(&mut self) {
         let mut open = self.open.lock().unwrap();
         if let Some(n) = open.get_mut(&self.ip) {
@@ -596,7 +616,7 @@ impl Drop for Conn {
     }
 }
 
-impl Conn {
+impl<S> Conn<S> {
     /// Past the deadline. The timer is polled with this task's waker, so a connection waiting on a
     /// peer that neither reads nor writes is woken at the deadline too.
     fn over(&mut self, cx: &mut std::task::Context<'_>) -> bool {
@@ -609,7 +629,7 @@ fn timed_out() -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::TimedOut, "connection deadline")
 }
 
-impl tokio::io::AsyncRead for Conn {
+impl<S: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for Conn<S> {
     fn poll_read(
         mut self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
@@ -622,7 +642,7 @@ impl tokio::io::AsyncRead for Conn {
     }
 }
 
-impl tokio::io::AsyncWrite for Conn {
+impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for Conn<S> {
     fn poll_write(
         mut self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
@@ -632,6 +652,21 @@ impl tokio::io::AsyncWrite for Conn {
             return std::task::Poll::Ready(Err(timed_out()));
         }
         std::pin::Pin::new(&mut self.io).poll_write(cx, buf)
+    }
+
+    fn poll_write_vectored(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        bufs: &[std::io::IoSlice<'_>],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        if self.over(cx) {
+            return std::task::Poll::Ready(Err(timed_out()));
+        }
+        std::pin::Pin::new(&mut self.io).poll_write_vectored(cx, bufs)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.io.is_write_vectored()
     }
 
     fn poll_flush(
@@ -658,18 +693,19 @@ impl axum::serve::Listener for Conns {
 
     async fn accept(&mut self) -> (Conn, SocketAddr) {
         loop {
-            let Ok((io, at)) = self.inner.accept().await else {
-                // out of descriptors and the like: wait a little, as axum's own listener does
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                continue;
+            let (io, at) = match self.inner.accept().await {
+                Ok(x) => x,
+                Err(e) if accept_again_at_once(&e) => continue,
+                Err(_) => {
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    continue;
+                }
             };
             if !conn_admit(&mut self.open.lock().unwrap(), at.ip(), self.per_peer) {
                 continue; // dropped here: closed at once
             }
-            let end = Box::pin(tokio::time::sleep(self.deadline));
             let open = self.open.clone();
-            let ip = at.ip();
-            return (Conn { io, end, ip, open }, at);
+            return (Conn::new(io, self.deadline, at.ip(), open), at);
         }
     }
 
@@ -1353,7 +1389,9 @@ pub(crate) mod tests {
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let at = l.local_addr().unwrap();
         let deadline = Duration::from_millis(1500);
-        let conns = Conns::new(l, deadline, CONNS_PER_PEER).tap_io(|_| {});
+        let conns = Conns::new(l, deadline, CONNS_PER_PEER);
+        let open = conns.open.clone();
+        let conns = conns.tap_io(|_| {});
         tokio::spawn(async move {
             axum::serve(
                 conns,
@@ -1419,5 +1457,113 @@ pub(crate) mod tests {
             .unwrap();
         let head = String::from_utf8_lossy(&b[..n]).to_string();
         assert!(head.starts_with("HTTP/1.1 200"), "a place again: {head}");
+        // all closed: nothing is left counted for the address
+        drop((eight, next, ninth, idle, stalled));
+        let t3 = Instant::now();
+        while !open.lock().unwrap().is_empty() {
+            assert!(t3.elapsed() < deadline * 3, "{:?}", open.lock().unwrap());
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    fn conn<S>(io: S, deadline: std::time::Duration) -> (Conn<S>, Open) {
+        let open = Open::default();
+        let ip: IpAddr = "127.0.0.1".parse().unwrap();
+        assert!(conn_admit(&mut open.lock().unwrap(), ip, 1));
+        (Conn::new(io, deadline, ip, open.clone()), open)
+    }
+
+    /// A read waiting on a peer that sends nothing ends at the deadline, not before, and its place
+    /// is given back (the address's entry gone, not left at zero).
+    #[tokio::test(start_paused = true)]
+    async fn an_idle_read_ends_at_the_deadline() {
+        use std::time::Duration;
+        use tokio::io::AsyncReadExt;
+        let (near, _far) = tokio::io::duplex(64);
+        let (mut c, open) = conn(near, Duration::from_secs(90));
+        let t = tokio::time::Instant::now();
+        let mut b = [0u8; 8];
+        let e = tokio::time::timeout(Duration::from_secs(100), c.read(&mut b))
+            .await
+            .expect("ended by the deadline")
+            .unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::TimedOut);
+        assert_eq!(t.elapsed(), Duration::from_secs(90));
+        assert_eq!(open.lock().unwrap().len(), 1);
+        drop(c);
+        assert!(open.lock().unwrap().is_empty());
+    }
+
+    /// A write to a peer that stopped reading (the pipe full) ends at the deadline; a vectored
+    /// write is held to it too.
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_write_ends_at_the_deadline() {
+        use std::time::Duration;
+        use tokio::io::AsyncWriteExt;
+        let (near, _far) = tokio::io::duplex(64);
+        let (mut c, _open) = conn(near, Duration::from_secs(90));
+        let t = tokio::time::Instant::now();
+        let e = tokio::time::timeout(Duration::from_secs(100), c.write_all(&[7u8; 4096]))
+            .await
+            .expect("ended by the deadline")
+            .unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::TimedOut);
+        assert_eq!(t.elapsed(), Duration::from_secs(90));
+        let bufs = [std::io::IoSlice::new(&[1u8; 8])];
+        let e = tokio::time::timeout(Duration::from_secs(1), c.write_vectored(&bufs))
+            .await
+            .expect("not left waiting")
+            .unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::TimedOut);
+        // a socket's vectored writes are passed through as such
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let tcp = tokio::net::TcpStream::connect(l.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (c, _open) = conn(tcp, Duration::from_secs(90));
+        assert!(tokio::io::AsyncWrite::is_write_vectored(&c));
+        // and one that is read goes through before the deadline
+        let (near, mut far) = tokio::io::duplex(64);
+        let (mut c, _open) = conn(near, Duration::from_secs(90));
+        c.write_all(b"ok").await.unwrap();
+        let mut b = [0u8; 2];
+        tokio::io::AsyncReadExt::read_exact(&mut far, &mut b)
+            .await
+            .unwrap();
+        assert_eq!(&b, b"ok");
+    }
+
+    #[test]
+    fn an_accept_that_failed_for_its_connection_tries_the_next_at_once() {
+        use std::io::{Error, ErrorKind::*};
+        for k in [
+            ConnectionAborted,
+            ConnectionReset,
+            ConnectionRefused,
+            Interrupted,
+        ] {
+            assert!(accept_again_at_once(&Error::from(k)), "{k:?}");
+        }
+        #[cfg(windows)]
+        for code in [10053, 10054] {
+            // WSAECONNABORTED, WSAECONNRESET
+            assert!(
+                accept_again_at_once(&Error::from_raw_os_error(code)),
+                "{code}"
+            );
+        }
+        for k in [OutOfMemory, Other, PermissionDenied] {
+            assert!(!accept_again_at_once(&Error::from(k)), "{k:?}: wait first");
+        }
+        #[cfg(windows)]
+        assert!(
+            !accept_again_at_once(&Error::from_raw_os_error(10024)),
+            "WSAEMFILE"
+        );
+        #[cfg(not(windows))]
+        assert!(
+            !accept_again_at_once(&Error::from_raw_os_error(24)),
+            "EMFILE"
+        );
     }
 }

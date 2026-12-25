@@ -11,7 +11,9 @@
 
 use crate::nearby::{hex, seal_for, Nearby, SEAL_EXTRA};
 use crate::paths::join_inside;
-use crate::relay::{b64_encode, bit, piece_ok, tid, Ask, Geometry, Request, Window64};
+use crate::relay::{
+    b64_encode, bit, piece_ok, tid_key, tid_with, Ask, Geometry, Request, Window64,
+};
 use axum::{
     body::{Body, Bytes},
     http::{header, HeaderValue, Method, StatusCode},
@@ -306,13 +308,14 @@ pub struct Places {
 #[derive(Default)]
 struct Gate {
     windows: HashMap<String, Window64>,
-    asked: HashMap<(String, Id20), u64>,
+    asked: HashMap<(String, [u8; 20]), u64>,
     pairs: HashMap<String, Arc<Semaphore>>,
 }
 
 /// One pair's torrent ids (`tid`) and when they were last worked out.
+#[derive(Default)]
 struct Tids {
-    at: u64,
+    at: Option<u64>,
     of: HashMap<[u8; 20], Id20>,
 }
 
@@ -327,7 +330,9 @@ pub struct Lender {
     gate: Mutex<Gate>,
     all: Arc<Semaphore>,
     layouts: Mutex<Vec<(Id20, Arc<Layout>)>>,
-    tids: Mutex<HashMap<String, Tids>>,
+    /// Each pair's ids behind a lock of its own: only that pair's requests, past their MAC, wait
+    /// on it while its ids are worked out.
+    tids: Mutex<HashMap<String, Arc<tokio::sync::Mutex<Tids>>>>,
 }
 
 impl Default for Lender {
@@ -347,38 +352,49 @@ impl Lender {
         }
     }
 
-    /// The torrent a pair names by `id` (its `tid`), if this bridge's index holds it. Worked out
-    /// for the whole index when first asked, and again for an id not known, at most once a second.
-    pub fn resolve(
+    /// The torrent a pair names by `id` (its `tid`), if this bridge's index holds it. Asked only
+    /// for a request whose MAC passed. Worked out for the whole index when first asked, and again
+    /// for an id not known at most once a second, off the async workers. `live`: the pairs that may
+    /// stream now; any other pair's ids are dropped.
+    pub async fn resolve(
         &self,
         now: u64,
-        pid: &str,
-        secret: &[u8; 32],
-        id: &[u8; 20],
-        holder: &dyn Holder,
+        (pid, secret, live): (&str, &[u8; 32], &[String]),
+        id: [u8; 20],
+        holder: Arc<dyn Holder>,
     ) -> Option<Id20> {
-        let mut all = self.tids.lock().unwrap();
-        if let Some(h) = all.get(pid).and_then(|t| t.of.get(id)) {
+        let pair = {
+            let mut all = self.tids.lock().unwrap();
+            all.retain(|p, _| live.iter().any(|l| l == p));
+            if !all.contains_key(pid) && all.len() >= crate::nearby::MAX_PAIRS {
+                all.clear();
+            }
+            all.entry(pid.to_string()).or_default().clone()
+        };
+        let mut t = pair.lock().await;
+        if let Some(h) = t.of.get(&id) {
             return Some(*h);
         }
-        if all.get(pid).is_some_and(|t| now < t.at + TIDS_EVERY_MS) {
+        if t.at.is_some_and(|at| now < at + TIDS_EVERY_MS) {
             return None;
         }
-        // one entry per pair that may stream (at most MAX_PAIRS), never more
-        if all.len() >= crate::nearby::MAX_PAIRS && !all.contains_key(pid) {
-            all.clear();
-        }
-        let of = holder
-            .hashes()
-            .into_iter()
-            .map(|h| (tid(secret, &h), h))
-            .collect();
-        let t = all.entry(pid.to_string()).or_insert(Tids {
-            at: now,
-            of: HashMap::new(),
-        });
-        (t.at, t.of) = (now, of);
-        t.of.get(id).copied()
+        let key = tid_key(secret);
+        let of = tokio::task::spawn_blocking(move || {
+            let hashes = holder.hashes();
+            hashes
+                .into_iter()
+                .map(|h| (tid_with(&key, &h), h))
+                .collect()
+        })
+        .await
+        .ok()?;
+        (t.at, t.of) = (Some(now), of);
+        t.of.get(&id).copied()
+    }
+
+    /// A pair taken away or no longer let stream: its ids go at once.
+    pub fn forget(&self, pid: &str) {
+        self.tids.lock().unwrap().remove(pid);
     }
 
     pub fn epoch(&self) -> [u8; 8] {
@@ -397,7 +413,7 @@ impl Lender {
         if !w.admit(&r.epoch, r.c) {
             return Err(Refusal::Epoch);
         }
-        let key = (pid.clone(), r.hash);
+        let key = (pid.clone(), r.tid);
         if r.ask == Ask::Have {
             g.asked.retain(|_, at| now < *at + HAVE_EVERY_MS);
             if g.asked.contains_key(&key) {
@@ -519,7 +535,7 @@ pub fn query(raw: Option<&str>) -> Option<[&str; 4]> {
 pub struct Asked<'a> {
     pub kind: &'a str,
     pub pid: &'a str,
-    pub hash: &'a str,
+    pub tid: &'a str,
     pub index: Option<&'a str>,
     pub query: Option<&'a str>,
 }
@@ -546,25 +562,17 @@ fn sealed(code: StatusCode, body: Body) -> Response {
 pub async fn answer(
     lender: Arc<Lender>,
     nearby: &Mutex<Nearby>,
-    holder: &dyn Holder,
+    holder: Arc<dyn Holder>,
     (now, secs, from): (u64, u64, IpAddr),
     a: Asked<'_>,
 ) -> Response {
     let Some([e, c, n, m]) = query(a.query) else {
         return empty(StatusCode::NOT_FOUND);
     };
-    let Some(r) = Request::parse(a.kind, a.pid, e, c, n, a.hash, a.index) else {
+    let Some(r) = Request::parse(a.kind, a.pid, e, c, n, a.tid, a.index) else {
         return empty(StatusCode::NOT_FOUND);
     };
-    // the path names the torrent by the pair's own id: which one it is, only the pair and this
-    // bridge know (an unknown pair, one that may not stream, an unknown id: the same 404)
-    let Some(key) = nearby.lock().unwrap().relay_secret(r.pid.as_str()) else {
-        return empty(StatusCode::NOT_FOUND);
-    };
-    let Some(hash) = lender.resolve(now, r.pid.as_str(), &key, &r.hash.0, holder) else {
-        return empty(StatusCode::NOT_FOUND);
-    };
-    let r = r.with_hash(hash);
+    // the MAC first (over the path's torrent id as sent): before it, no index work and no map
     let Ok(secret) = nearby.lock().unwrap().check_relay(&r, m) else {
         return empty(StatusCode::NOT_FOUND);
     };
@@ -582,15 +590,24 @@ pub async fn answer(
         Err(Refusal::Full) => return empty(StatusCode::SERVICE_UNAVAILABLE),
     };
     // a request taken in its epoch, never a replayed one, counts as this pair's use
-    nearby.lock().unwrap().note_use(r.pid.as_str(), secs, from);
-    let Some(held) = holder.held(r.hash) else {
+    let live = {
+        let mut nb = nearby.lock().unwrap();
+        nb.note_use(r.pid.as_str(), secs, from);
+        nb.streaming()
+    };
+    // which torrent the pair's id stands for: only the pair and this bridge know
+    let ask = (r.pid.as_str(), &secret, live.as_slice());
+    let Some(hash) = lender.resolve(now, ask, r.tid, holder.clone()).await else {
+        return empty(StatusCode::NOT_FOUND);
+    };
+    let Some(held) = holder.held(hash) else {
         return empty(StatusCode::NOT_FOUND);
     };
     let (held_places, l) = (places.clone(), lender.clone());
     // the place stays taken until the read ends, even when the answer stopped waiting for it
     let job = tokio::task::spawn_blocking(move || {
         let _places = held_places;
-        let lay = l.layout(r.hash, &held.info)?;
+        let lay = l.layout(hash, &held.info)?;
         // a torrent never lent says nothing of itself either
         if lay.private || !lay.g.lendable() || held.kept.len() != lay.files.len() {
             return None;
@@ -699,7 +716,7 @@ mod tests {
     //! Pure tables, the reads in a temp dir, and the routes in process on 127.0.0.1 (a pair made
     //! by `nearby`'s own ask and allow).
     use super::*;
-    use crate::relay::{have_ok, Pid};
+    use crate::relay::{have_ok, tid, Pid};
     use aws_lc_rs::digest::{digest, SHA1_FOR_LEGACY_USE_ONLY};
 
     const P: u64 = 16384;
@@ -1014,7 +1031,7 @@ mod tests {
             epoch,
             c,
             n: [7; 12],
-            hash: Id20::new([5; 20]),
+            tid: [5; 20],
         }
     }
 
@@ -1064,7 +1081,7 @@ mod tests {
             Some(Refusal::Slow)
         );
         let another = Request {
-            hash: Id20::new([6; 20]),
+            tid: [6; 20],
             ..req(Ask::Have, 22, e)
         };
         assert!(places(&l, &another, 1999).is_ok(), "another torrent");
@@ -1106,6 +1123,7 @@ mod tests {
             CONN_DEADLINE >= READ_TIMEOUT + send_bound(big),
             "a connection outlives its longest answer"
         );
+        assert_eq!(CONN_DEADLINE, Duration::from_secs(90));
     }
 
     #[test]
@@ -1457,10 +1475,188 @@ mod tests {
         }
     }
 
+    /// An index that can change and counts how often it was read whole.
+    #[derive(Default)]
+    struct Index {
+        hashes: Mutex<Vec<Id20>>,
+        reads: std::sync::atomic::AtomicUsize,
+    }
+
+    impl Holder for Index {
+        fn held(&self, _: Id20) -> Option<Held> {
+            None
+        }
+
+        fn hashes(&self) -> Vec<Id20> {
+            self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.hashes.lock().unwrap().clone()
+        }
+    }
+
+    impl Index {
+        fn of(ids: &[u8]) -> Arc<Index> {
+            let i = Index::default();
+            *i.hashes.lock().unwrap() = ids.iter().map(|b| Id20::new([*b; 20])).collect();
+            Arc::new(i)
+        }
+
+        fn reads(&self) -> usize {
+            self.reads.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    fn pids(n: usize) -> Vec<String> {
+        (0..n).map(|i| format!("p{i:07x}")).collect()
+    }
+
+    /// Rule 9, `Lender::resolve`: a pair's ids follow the index (a torrent taken away stops
+    /// resolving at the next rebuild, a new one resolves within the throttle), an unknown id costs
+    /// one rebuild a second at most, and only pairs that may stream keep a map.
+    #[tokio::test]
+    async fn a_pairs_torrent_ids_follow_the_index_at_most_once_a_second() {
+        let l = Lender::with_epoch([1; 8]);
+        let s = [3u8; 32];
+        let ix = Index::of(&[1, 2]);
+        let h = |b: u8| Id20::new([b; 20]);
+        let live = pids(1);
+        let p = live[0].as_str();
+        let go = |now: u64, b: u8| l.resolve(now, (p, &s, &live), tid(&s, &h(b)), ix.clone());
+        assert_eq!(go(0, 1).await, Some(h(1)));
+        assert_eq!(ix.reads(), 1, "worked out once");
+        assert_eq!(go(1, 2).await, Some(h(2)), "a known id: no rebuild");
+        assert_eq!(ix.reads(), 1);
+        // under another pair's secret the same torrent has another id
+        assert_eq!(
+            l.resolve(1, (p, &s, &live), tid(&[4; 32], &h(1)), ix.clone())
+                .await,
+            None
+        );
+        assert_eq!(ix.reads(), 1, "an unknown id within the second: none");
+        // a torrent added: resolves once a second has passed, not before
+        ix.hashes.lock().unwrap().push(h(3));
+        assert_eq!(go(999, 3).await, None, "999 ms: not yet");
+        assert_eq!(ix.reads(), 1);
+        assert_eq!(go(1000, 3).await, Some(h(3)), "1000 ms: rebuilt");
+        assert_eq!(ix.reads(), 2);
+        // a torrent taken away: still known until the next rebuild, then gone
+        ix.hashes.lock().unwrap().retain(|x| *x != h(1));
+        assert_eq!(go(1500, 1).await, Some(h(1)), "known until rebuilt");
+        assert_eq!(go(2000, 9).await, None, "an unknown id rebuilds");
+        assert_eq!(ix.reads(), 3);
+        assert_eq!(go(2001, 1).await, None, "taken away");
+        assert_eq!(go(2001, 2).await, Some(h(2)));
+    }
+
+    #[tokio::test]
+    async fn only_pairs_that_may_stream_keep_their_torrent_ids_and_never_more_than_their_bound() {
+        let l = Lender::with_epoch([1; 8]);
+        let s = [3u8; 32];
+        let ix = Index::of(&[1]);
+        let id = tid(&s, &Id20::new([1; 20]));
+        let max = crate::nearby::MAX_PAIRS;
+        let all = pids(max + 1);
+        let held = |l: &Lender| {
+            let mut v: Vec<String> = l.tids.lock().unwrap().keys().cloned().collect();
+            v.sort();
+            v
+        };
+        for p in &all[..max] {
+            let got = l.resolve(0, (p, &s, &all), id, ix.clone()).await;
+            assert!(got.is_some());
+        }
+        assert_eq!(held(&l), all[..max].to_vec());
+        // one more than a bridge keeps pairs: the maps start again, never past the bound
+        l.resolve(0, (&all[max], &s, &all), id, ix.clone()).await;
+        assert_eq!(held(&l), vec![all[max].clone()]);
+        for p in &all[..max] {
+            l.resolve(0, (p, &s, &all), id, ix.clone()).await;
+            assert!(l.tids.lock().unwrap().len() <= max, "never past the bound");
+        }
+        l.resolve(0, (&all[0], &s, &all), id, ix.clone()).await;
+        // a pair switched off (no longer among those that may stream): its map goes at its
+        // pair's next ask
+        let some = held(&l);
+        let (gone, kept) = (some[0].clone(), some[1].clone());
+        let live: Vec<String> = all.iter().filter(|p| **p != gone).cloned().collect();
+        l.resolve(0, (&kept, &s, &live), id, ix.clone()).await;
+        assert!(!held(&l).contains(&gone), "switched off: dropped");
+        assert!(held(&l).contains(&kept));
+        // and taken away (or switched off) by the owner: at once
+        l.forget(&kept);
+        assert!(!held(&l).contains(&kept), "forgotten at once");
+    }
+
+    /// Item 1 of the PR #84 review: the MAC is checked before any index work, so a request from
+    /// anyone who only saw a pid costs no rebuild and no map.
+    #[tokio::test]
+    async fn a_request_is_checked_before_any_torrent_id_is_worked_out() {
+        let mut n = Nearby::new(crate::nearby::Data {
+            bid: "aaaaaaaaaaaaaaaa".into(),
+            ..Default::default()
+        })
+        .unwrap()
+        .0;
+        let (pid, secret) = pair(&mut n, true);
+        let nearby = Mutex::new(n);
+        let l = Arc::new(Lender::with_epoch([2; 8]));
+        let ix = Index::of(&[1]);
+        let one = Id20::new([1; 20]);
+        let ask = |c: u64, id: [u8; 20], key: [u8; 32]| {
+            let r = Request {
+                ask: Ask::Have,
+                pid: Pid::parse(&pid).unwrap(),
+                epoch: [2; 8],
+                c,
+                n: [c as u8; 12],
+                tid: id,
+            };
+            let q = format!(
+                "e={}&c={c}&n={}&m={}",
+                hex(&r.epoch),
+                hex(&r.n),
+                hex(&r.tag(&key))
+            );
+            (hex(&id), q)
+        };
+        let send = |(id, q): (String, String), who: &str| {
+            let (l, ix, nearby) = (l.clone(), ix.clone(), &nearby);
+            let who = who.to_string();
+            async move {
+                let a = Asked {
+                    kind: "have",
+                    pid: &who,
+                    tid: &id,
+                    index: None,
+                    query: Some(&q),
+                };
+                let ip = "127.0.0.1".parse().unwrap();
+                answer(l, nearby, ix, (5000, 7, ip), a).await.status()
+            }
+        };
+        let good = tid(&secret, &one);
+        // a bad MAC, another secret's MAC, an unknown pid: 404 and no index read, no map
+        for (q, who) in [
+            (ask(1, good, [9; 32]), pid.as_str()),
+            (ask(2, [0; 20], [9; 32]), pid.as_str()),
+            (ask(3, good, secret), "p0000000"),
+        ] {
+            assert_eq!(send(q, who).await, StatusCode::NOT_FOUND);
+        }
+        assert_eq!(ix.reads(), 0, "no index work before the MAC");
+        assert!(l.tids.lock().unwrap().is_empty(), "and no map");
+        // MAC'd: the id is worked out (the torrent is not held here, so still 404)
+        assert_eq!(
+            send(ask(4, good, secret), &pid).await,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(ix.reads(), 1);
+        assert!(l.tids.lock().unwrap().contains_key(&pid));
+    }
+
     struct Host {
         lender: Arc<Lender>,
         nearby: Mutex<Nearby>,
-        torrents: Torrents,
+        torrents: Arc<Torrents>,
         port: std::sync::atomic::AtomicU16,
     }
 
@@ -1477,7 +1673,7 @@ mod tests {
         async fn go(
             h: Arc<Host>,
             (m, hd, peer): (Method, HeaderMap, SocketAddr),
-            (kind, pid, hash, index): (&str, &str, &str, Option<&str>),
+            (kind, pid, tid, index): (&str, &str, &str, Option<&str>),
             q: Option<String>,
         ) -> Response {
             let port = h.port.load(std::sync::atomic::Ordering::Relaxed);
@@ -1486,21 +1682,21 @@ mod tests {
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or("");
             let origin = hd.get(header::ORIGIN).map(|v| v.as_bytes());
-            let path = format!("/pair/{pid}/{kind}/{hash}");
+            let path = format!("/pair/{pid}/{kind}/{tid}");
             if let Err(c) = pair_path_ok(&m, &path, (host, port), peer, origin) {
                 return c.into_response();
             }
             let a = Asked {
                 kind,
                 pid,
-                hash,
+                tid,
                 index,
                 query: q.as_deref(),
             };
             answer(
                 h.lender.clone(),
                 &h.nearby,
-                &h.torrents,
+                h.torrents.clone(),
                 (5000, 7, peer.ip()),
                 a,
             )
@@ -1590,6 +1786,12 @@ mod tests {
 
     impl Client {
         fn path(&mut self, ask: Ask, hash: Id20) -> (String, Request) {
+            let id = tid(&self.secret, &hash);
+            self.path_id(ask, id)
+        }
+
+        /// A request MAC'd over the torrent id `id` as sent.
+        fn path_id(&mut self, ask: Ask, id: [u8; 20]) -> (String, Request) {
             self.c += 1;
             let r = Request {
                 ask,
@@ -1597,7 +1799,7 @@ mod tests {
                 epoch: self.epoch,
                 c: self.c,
                 n: rand::random(),
-                hash,
+                tid: id,
             };
             let (kind, idx) = match ask {
                 Ask::Have => ("have", String::new()),
@@ -1610,8 +1812,10 @@ mod tests {
                 hex(&r.n),
                 hex(&r.tag(&self.secret))
             );
-            let id = hex(&tid(&self.secret, &hash));
-            (format!("/pair/{}/{kind}/{id}{idx}?{q}", self.pid), r)
+            (
+                format!("/pair/{}/{kind}/{}{idx}?{q}", self.pid, hex(&id)),
+                r,
+            )
         }
 
         async fn raw(
@@ -1706,7 +1910,7 @@ mod tests {
         let host = Arc::new(Host {
             lender: Arc::new(Lender::with_epoch(epoch)),
             nearby: Mutex::new(n),
-            torrents: Torrents(torrents),
+            torrents: Arc::new(Torrents(torrents)),
             port: Default::default(),
         });
         let port = serve(host.clone()).await;
@@ -1784,25 +1988,28 @@ mod tests {
             "a refusal does not open as an answer"
         );
         // the path names the torrent by this pair's id only: not its hash, not another pair's id
-        let (good, _) = c.path(Ask::Piece(0), t.id);
-        let mine = hex(&tid(&secret, &t.id));
+        // (each MAC'd as sent, so the id, not the MAC, is refused)
         for (bad, why) in [
-            (
-                good.replacen(&mine, &hex(&t.id.0), 1),
-                "the info-hash itself",
-            ),
-            (
-                good.replacen(&mine, &hex(&tid(&off_secret, &t.id)), 1),
-                "another pair's id",
-            ),
-            (good.replacen(&mine, &"0".repeat(40), 1), "no torrent's id"),
+            (t.id.0, "the info-hash itself"),
+            (tid(&off_secret, &t.id), "another pair's id"),
+            ([0; 20], "no torrent's id"),
         ] {
+            let (p, _) = c.path_id(Ask::Piece(0), bad);
             assert_eq!(
-                c.raw(&bad, &[], reqwest::Method::GET).await,
+                c.raw(&p, &[], reqwest::Method::GET).await,
                 (404, vec![]),
                 "{why}"
             );
         }
+        // the MAC binds the id as sent: another id under this request's MAC is refused
+        let (good, _) = c.path(Ask::Piece(0), t.id);
+        let mine = hex(&tid(&secret, &t.id));
+        let moved = good.replacen(&mine, &hex(&tid(&secret, &big.id)), 1);
+        assert_eq!(
+            c.raw(&moved, &[], reqwest::Method::GET).await,
+            (404, vec![]),
+            "an id the MAC was not made over"
+        );
         let tampered = format!(
             "{}{}",
             &good[..good.len() - 1],
@@ -1900,7 +2107,7 @@ mod tests {
             epoch,
             c: cc,
             n: [0; 12],
-            hash: t.id,
+            tid: tid(&secret, &t.id),
         };
         let held: Vec<Places> = (0..2)
             .map(|i| host.lender.admit(0, &r(&pid, 1000 + i)).unwrap())

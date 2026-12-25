@@ -1664,14 +1664,18 @@ turns it on). Nothing else asks them yet: the bridge that plays from them comes 
 - `GET` only (`HEAD`, `POST`: `405`); `Host`, peer and no `Origin` as for `/pair/{pid}/list` (`403`); `pid` of the
   pair's shape (`404`).
 - The path names the torrent by the pair's own id for it, never its info-hash: `{tid}` is 40 hex, the first 20 bytes of
-  `HMAC(HMAC(S, "tid"), hash)`. This bridge works out every id of its index for that pair when first asked (and again,
-  at most once a second, for an id it does not know); an id that is no torrent of its index is the same empty `404`.
+  `HMAC(HMAC(S, "tid"), hash)`. Only for a request whose `m` is right does this bridge look the id up: it works out
+  every id of its index for that pair when first asked (and again, at most once a second, for an id it does not know;
+  a pair taken away or switched off loses them at once); an id that is no torrent of its index is the same empty
+  `404`.
 - The query is exactly `e`, `c`, `n` and `m`, each once (`404` otherwise): `e` 16 hex, this bridge's epoch for this run
   (8 random bytes); `c` a decimal counter with no sign or leading zero; `n` 24 hex, random per request.
 - `m = HMAC(HMAC(S, "relay"), msg)`, 64 hex, checked in constant time, where `msg` is
-  `"have\n{pid}\n{e}\n{c}\n{n}\n{hash}\n"` or `"piece\n{pid}\n{e}\n{c}\n{n}\n{hash}\n{index}"` (`hash` the info-hash
-  itself, 40 lowercase hex, not the `tid`; `index` decimal; every field has one spelling, so no two requests share a
-  message). A pair that is unknown or may not stream, any other spelling, and a wrong `m` are all the same empty `404`.
+  `"have\n{pid}\n{e}\n{c}\n{n}\n{tid}\n"` or `"piece\n{pid}\n{e}\n{c}\n{n}\n{tid}\n{index}"` (`tid` as sent in
+  the path, 40 lowercase hex: being a keyed hash of the info-hash under the pair's secret, it binds the torrent too;
+  `index` decimal; every field has one spelling, so no two requests share a message). `m` is checked before anything
+  else is looked up. A pair that is unknown or may not stream, any other spelling, and a wrong `m` are all the same
+  empty `404`.
 - Each counter is taken once under the current epoch: a window of 64 per pair from the highest seen; `c` = 2^64-1 is
   never taken. Another epoch (an old run's, or unknown at first), a counter seen or older than the window: `409`, sealed
   `{"epoch": "<16 hex>", "next": <the lowest counter that is new>}`. Only a request taken counts as the pair's use
@@ -1684,7 +1688,8 @@ turns it on). Nothing else asks them yet: the bridge that plays from them comes 
   piece of that size at 256 KiB/s (at most 64 s); past that its places are freed and the answer ends.
 - The share listener closes every connection 90 s after it was accepted, whatever it is doing (a reader that stopped
   reading included; keep-alive does not outlive it), and takes at most 8 connections from one address at once: another
-  is closed as it is accepted. This holds for all five routes.
+  is closed as it is accepted. This holds for all five routes. The asking side should open a fresh connection for
+  each request: one kept alive may be cut at its 90 s whatever it is in the middle of.
 - Plain HTTP on the home network: the bodies are sealed, but someone who sees the traffic sees the pair's id, the piece
   numbers, sizes and timing, not which torrent it is.
 
