@@ -571,7 +571,9 @@ second every file of the torrent. Returns the torrent as in `/state` (one elemen
   of the torrent, all of a torrent's at once (0.8.0). The torrent keeps its verified pieces but
   the moved files' (and the up to 2 pieces they share with a neighbour, fetched again when that
   neighbour needs them), so only a sample is checked; before 0.8.0 every piece was checked once
-  per kept file. The files move one at a time, and each is recorded kept (the index saved, the
+  per kept file. librqbit makes an empty file in the cache for each kept file whenever it loads the torrent; from
+  0.8.1 the bridge removes it when the torrent leaves librqbit's session, unless it holds part of a piece the torrent
+  keeps (one shared with a neighbour). The files move one at a time, and each is recorded kept (the index saved, the
   pieces left written to the torrent's resume file) as it lands, so a quit or an update part way
   loses neither. A file that cannot be moved, or has no free or safe name there, stays in the cache
   and is tried again after 30 s, doubling up to 10 min. A copy across volumes is written as
@@ -1270,7 +1272,7 @@ Answers with `GET /bridge`'s body. `409` without a persistent data directory.
 | `discover` | bool | now | `POST /lan/ssdp` the same; also `POST /nearby/search` and `/nearby/ask` (`409`) |
 | `lan` | bool | at start | as `--lan`; refused while `--lan` is given |
 | `dht`, `localDiscovery`, `upload` | bool | at start | librqbit's DHT, local service discovery, uploading |
-| `peerLimit` | 5 to 500, or `null` (250; before 0.8.0 librqbit's 128) | at start | peers per torrent, connecting or connected. On macOS, Linux and Android it is also held to what the open-file limit allows: that limit less 128 and less one per file of every torrent in the library (librqbit holds each open, paused torrents too), shared by 4 torrents, at least 32; the setting too, and `null` then gives at most 128. A limit of 2^31 or more counts as none. `running.peerLimitInEffect` and the start's `Files:` log line say what it came to. Not a setting (0.8.0): each peer is asked for at most 32 chunks of 16 KiB at once (librqbit's default 128), so one peer gives about 2.6 MB/s at a 200 ms round trip, for every torrent; a torrent with few fast distant seeds may fetch slower than before |
+| `peerLimit` | 5 to 500, or `null` (250; before 0.8.0 librqbit's 128) | at start | peers per torrent, connecting or connected. On macOS, Linux and Android it is also held to what the open-file limit allows: that limit less 128 and less one per file of every torrent in the library (librqbit holds each open, paused torrents too), shared by 6 torrents (4 before 0.8.1; the 2 hot starts now count), at least 32; the setting too, and `null` then gives at most 128. A limit of 2^31 or more counts as none. `running.peerLimitInEffect` and the start's `Files:` log line say what it came to. Not a setting (0.8.0): each peer is asked for at most 32 chunks of 16 KiB at once (librqbit's default 128), so one peer gives about 2.6 MB/s at a 200 ms round trip, for every torrent; a torrent with few fast distant seeds may fetch slower than before |
 | `incoming` | bool (default `false`, 0.8.0) | at start | accept BitTorrent connections from peers on `peerPort`, TCP only, on every interface (see [Incoming connections](#incoming-connections)) |
 | `peerPort` | 1024 to 65535, or `null` (6684), 0.8.0 | at start | the TCP port for incoming connections; a save that turns `incoming` on, or moves its port while on, is refused with `400` `peerPort is the bridge's own port` or `peerPort is the share port` (the share listener's port, or 6683) |
 | `trackerList` | bool (default `true`, 0.8.0) | now | the maintained public tracker list (see "The maintained list"): off drops its entries from the public list at once and fetches nothing; on uses the stored list again and fetches when due. It names nothing: the address is fixed |

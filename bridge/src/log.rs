@@ -1100,14 +1100,22 @@ impl<F: Fn(Level, &str, &str) + Send + Sync + 'static> tracing::Subscriber for T
     fn exit(&self, _: &tracing::span::Id) {}
 }
 
-/// Where an event comes from in librqbit's code, the key `Limiter` counts its lines by.
+/// Where an event comes from in librqbit's code, the key `Limiter` counts its lines by (and names
+/// in its "more lines from" note).
 fn site(m: &tracing::Metadata<'_>) -> String {
-    format!(
-        "{} {}:{}",
-        m.target(),
-        m.file().unwrap_or("?"),
-        m.line().unwrap_or(0)
-    )
+    site_text(m.target(), m.file().unwrap_or("?"), m.line().unwrap_or(0))
+}
+
+/// `target file:line`, the file from its last `src` directory on (only its name without one), `/`
+/// between parts: a crate from the registry is compiled from under the user's home, and the
+/// compiler's absolute path names it.
+fn site_text(target: &str, file: &str, line: u32) -> String {
+    let parts: Vec<&str> = file.split(['/', '\\']).collect();
+    let from = parts
+        .iter()
+        .rposition(|p| *p == "src")
+        .unwrap_or(parts.len() - 1);
+    format!("{target} {}:{line}", parts[from..].join("/"))
 }
 
 /// `target: message k=v k=v`.
@@ -1459,6 +1467,29 @@ mod tests {
         assert!(notes
             .iter()
             .any(|n| n.contains("librqbit lines not written")));
+    }
+
+    /// librqbit's call site names its source file as the compiler saw it: for a crate from the
+    /// registry an absolute path under the user's home. The log keeps it from its `src` on.
+    #[test]
+    fn a_call_site_names_no_directory_of_this_machine() {
+        let t = "librqbit::torrent_state::live";
+        for (file, want) in [
+            (
+                r"C:\Users\someone\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\librqbit-9.1.0\src\torrent_state\live\mod.rs",
+                "src/torrent_state/live/mod.rs",
+            ),
+            (
+                "/home/someone/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/librqbit-9.1.0/src/session.rs",
+                "src/session.rs",
+            ),
+            ("src/live/mod.rs", "src/live/mod.rs"),
+            ("/opt/b/lib.rs", "lib.rs"),
+            (r"D:\x\lib.rs", "lib.rs"),
+            ("?", "?"),
+        ] {
+            assert_eq!(site_text(t, file, 7), format!("{t} {want}:7"), "{file}");
+        }
     }
 
     #[test]

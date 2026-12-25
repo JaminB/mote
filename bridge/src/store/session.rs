@@ -183,6 +183,8 @@ pub(super) async fn take_out(
                 hex(id),
                 crate::log::no_paths(&format!("{e:#}"))
             );
+        } else if session.get(TorrentIdOrHash::Hash(id)).is_none() {
+            drop_shadows(store, &h, resume.as_deref());
         }
     }
     Removed {
@@ -332,33 +334,34 @@ pub(super) async fn put_resume_off(cache: &Path, hx: &str, data: &[u8]) -> std::
         .map_err(std::io::Error::other)?
 }
 
-/// Give a torrent that is not loaded its resume file back, whole or not at all. Tried 3 times,
-/// 50 ms apart: on Windows the file librqbit just deleted with the handle can stay "delete
-/// pending" for a moment (its flusher still has it open), and a rename onto it fails meanwhile.
+/// The waits before each try after the first of a resume file's write (`put_resume`): 750 ms in
+/// all, 5 tries.
+pub(super) const RESUME_RETRY_MS: [u64; 4] = [50, 100, 200, 400];
+
+/// Give a torrent that is not loaded its resume file back, whole or not at all. Tried again after
+/// each of `RESUME_RETRY_MS`: on Windows the file librqbit just deleted with the handle can stay
+/// "delete pending" for a moment (its flusher still has it open), and a rename onto it fails
+/// meanwhile.
 pub(super) fn put_resume(cache: &Path, hx: &str, data: &[u8]) -> std::io::Result<()> {
-    put_resume_by(
-        cache,
-        hx,
-        data,
-        std::time::Duration::from_millis(50),
-        |tmp, to, data| std::fs::write(tmp, data).and_then(|()| std::fs::rename(tmp, to)),
-    )
+    put_resume_by(cache, hx, data, std::thread::sleep, |tmp, to, data| {
+        std::fs::write(tmp, data).and_then(|()| std::fs::rename(tmp, to))
+    })
 }
 
-/// `put_resume`, the write given (a test makes it fail).
+/// `put_resume`, the wait and the write given (a test records one and makes the other fail).
 fn put_resume_by(
     cache: &Path,
     hx: &str,
     data: &[u8],
-    pause: std::time::Duration,
+    mut wait: impl FnMut(std::time::Duration),
     mut write: impl FnMut(&Path, &Path, &[u8]) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
     let to = resume_path(cache, hx);
     let tmp = to.with_extension("bitv.new");
     let mut last = Ok(());
-    for n in 0..3 {
+    for n in 0..=RESUME_RETRY_MS.len() {
         if n > 0 {
-            std::thread::sleep(pause);
+            wait(std::time::Duration::from_millis(RESUME_RETRY_MS[n - 1]));
         }
         last = write(&tmp, &to, data).inspect_err(|_| {
             let _ = std::fs::remove_file(&tmp);
@@ -421,6 +424,87 @@ fn flush_by(
     Ok(how)
 }
 
+/// Is piece `i` set in `b` (a resume file's bitfield, the first piece in the high bit)?
+fn bit(b: &[u8], i: u64) -> bool {
+    b.get((i / 8) as usize)
+        .is_some_and(|x| x & (0x80 >> (i % 8)) != 0)
+}
+
+/// Of a torrent just taken out, the files whose copy in its cache directory is only librqbit's
+/// shadow of a kept file (`drop_shadows`): kept, its copy in the keep directory there (`kept[i]`),
+/// not a padding file, and none of its pieces among the verified pieces taken (`have`). A piece it
+/// shares with a neighbour holds part of that neighbour's verified bytes, and librqbit's sample
+/// check of a claimed piece that cannot be read checks every piece. `have`: `None` when none were
+/// kept (the next load checks every piece, the shadow's part of a shared one with them).
+/// `files`: offset in the torrent, length, padding.
+pub(super) fn shadows(
+    kept: &[bool],
+    have: Option<&[u8]>,
+    piece: u64,
+    files: &[(u64, u64, bool)],
+) -> Vec<usize> {
+    let Some(have) = have.filter(|_| piece > 0) else {
+        return Vec::new();
+    };
+    files
+        .iter()
+        .enumerate()
+        .filter(|&(i, &(off, len, pad))| {
+            kept.get(i) == Some(&true)
+                && !pad
+                && (len == 0 || !(off / piece..=(off + len - 1) / piece).any(|p| bit(have, p)))
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// librqbit's shadows of a torrent's kept files (`shadows`) removed, once it left the session
+/// (`delete` drops its files before it returns): only inside `<cache>/<hash>`, where the bridge put
+/// it, each named by the torrent's own file list (`join_inside`), never by listing a directory, and
+/// only a regular file. Its next load makes them again, empty. One that cannot be removed stays,
+/// as before 0.8.1.
+fn drop_shadows(store: &Store, h: &ManagedTorrent, have: Option<&[u8]>) {
+    let hx = hex(h.info_hash());
+    let dir = store.torrent_dir(&hx);
+    if h.output_folder() != dir {
+        return;
+    }
+    let Some(e) = store.entry(&hx) else {
+        return;
+    };
+    let Ok((piece, files, rels)) = h.with_metadata(|m| {
+        let files: Vec<(u64, u64, bool)> = m
+            .file_infos
+            .iter()
+            .map(|fi| (fi.offset_in_torrent, fi.len, fi.attrs.padding))
+            .collect();
+        let rels: Vec<PathBuf> = m
+            .file_infos
+            .iter()
+            .map(|fi| fi.relative_filename.clone())
+            .collect();
+        (m.lengths().default_piece_length() as u64, files, rels)
+    }) else {
+        return;
+    };
+    if e.files.len() != files.len() {
+        return;
+    }
+    let kept: Vec<bool> = e
+        .files
+        .iter()
+        .map(|f| store.kept_path(f).is_some())
+        .collect();
+    for i in shadows(&kept, have, piece, &files) {
+        let Some(p) = crate::paths::join_inside(&dir, &rels[i]) else {
+            continue;
+        };
+        if std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_file()) {
+            let _ = std::fs::remove_file(&p);
+        }
+    }
+}
+
 /// The files whose data must be on disk before `mem` is written over `disk`: every file (not a
 /// padding file, not empty) overlapping a piece set in `mem` and not in `disk`. A missing file, or
 /// one of another length, counts as none set. `files`: offset in the torrent, length, padding.
@@ -431,10 +515,6 @@ pub(super) fn files_to_sync(
     files: &[(u64, u64, bool)],
 ) -> Vec<usize> {
     let disk = disk.filter(|d| d.len() == mem.len());
-    let bit = |b: &[u8], i: u64| {
-        b.get((i / 8) as usize)
-            .is_some_and(|x| x & (0x80 >> (i % 8)) != 0)
-    };
     let gained = |i: u64| bit(mem, i) && !disk.is_some_and(|d| bit(d, i));
     if piece == 0 {
         return Vec::new();
@@ -466,18 +546,14 @@ fn sync_files(dir: &Path, rels: &[&Path]) -> std::io::Result<()> {
 }
 
 /// A resume file written as `flush_plan` said: over the one there, or made whole (`put_resume`),
-/// each tried 3 times as `put_resume` is.
+/// each tried as often as `put_resume` is.
 fn write_resume(cache: &Path, hx: &str, how: Flush, data: &[u8]) -> std::io::Result<()> {
     match how {
         Flush::Skip => Ok(()),
         Flush::Create => put_resume(cache, hx, data),
-        Flush::InPlace => put_resume_by(
-            cache,
-            hx,
-            data,
-            std::time::Duration::from_millis(50),
-            |_, to, data| write_in_place(to, data),
-        ),
+        Flush::InPlace => put_resume_by(cache, hx, data, std::thread::sleep, |_, to, data| {
+            write_in_place(to, data)
+        }),
     }
 }
 
@@ -1535,6 +1611,186 @@ mod tests {
     }
 
     #[test]
+    fn a_shadow_goes_only_for_a_kept_file_none_of_whose_pieces_are_kept() {
+        // pieces of 10: a 0-24 (pieces 0-2), padding 25-29, b 30-54 (3-5), c 55-79 (5-7), d empty
+        let files = [
+            (0, 25, false),
+            (25, 5, true),
+            (30, 25, false),
+            (55, 25, false),
+            (80, 0, false),
+        ];
+        const ALL: [bool; 5] = [true; 5];
+        type Row = (
+            &'static [bool],
+            Option<&'static [u8]>,
+            &'static [usize],
+            &'static str,
+        );
+        let rows: &[Row] = &[
+            (
+                &ALL,
+                Some(&[0x00]),
+                &[0, 2, 3, 4],
+                "no piece kept: every kept file, no padding",
+            ),
+            (&[false; 5], Some(&[0x00]), &[], "none kept"),
+            (
+                &[true, false, false, false, false],
+                Some(&[0x00]),
+                &[0],
+                "a alone kept",
+            ),
+            (
+                &ALL,
+                Some(&[0x20]),
+                &[2, 3, 4],
+                "piece 2 kept: a holds some of it",
+            ),
+            (
+                &ALL,
+                Some(&[0x04]),
+                &[0, 4],
+                "piece 5 kept: shared by b and c",
+            ),
+            (&ALL, Some(&[0x01]), &[0, 2, 4], "piece 7 kept: c's own"),
+            (&ALL, Some(&[0xff]), &[4], "all kept: only the empty file"),
+            (
+                &ALL,
+                None,
+                &[],
+                "nothing kept: the next load checks every piece",
+            ),
+            (
+                &[true],
+                Some(&[0x00]),
+                &[0],
+                "a list shorter than the files: not kept",
+            ),
+        ];
+        for (kept, have, want, why) in rows {
+            assert_eq!(shadows(kept, *have, 10, &files), *want, "{why}");
+        }
+        assert!(
+            shadows(&ALL, Some(&[0]), 0, &files).is_empty(),
+            "no piece length"
+        );
+        // a bitfield shorter than the torrent: the pieces past it are not kept
+        assert_eq!(shadows(&ALL, Some(&[]), 10, &files), [0, 2, 3, 4]);
+        // an empty file at 0 has no piece: its shadow goes whatever is kept
+        let first = [(0, 0, false), (0, 10, false)];
+        assert_eq!(shadows(&[true, true], Some(&[0x80]), 10, &first), [0]);
+    }
+
+    /// librqbit makes a file of every file of a torrent at its load, a kept one's too: taken out
+    /// keeping its pieces, a kept file's shadow goes when none of its pieces are kept, and the load
+    /// after resumes from them (no full check) and makes it again. A shadow holding part of a kept
+    /// piece stays, and so does one whose kept copy is gone.
+    #[cfg(not(windows))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_kept_files_shadow_goes_when_it_holds_no_kept_piece() {
+        const PIECE: usize = 16384;
+        let d = std::env::temp_dir().join(format!("mote-shadow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("src")).unwrap();
+        // a: pieces 0-2, b: 2-3 (piece 2 shared)
+        let all: Vec<u8> = (0..PIECE * 4).map(|i| (i / 1000) as u8).collect();
+        let cut = PIECE * 2 + PIECE / 2;
+        let files = [("a", all[..cut].to_vec()), ("b", all[cut..].to_vec())];
+        let info = test_torrent(&d.join("src"), &files);
+        let id = parse_info(&info).unwrap().hash;
+        let hx = hex(id);
+        let out = d.join(&hx);
+        std::fs::rename(d.join("src"), &out).unwrap();
+        let session = test_session(&d, None).await;
+        let store = test_store(&d);
+        std::fs::create_dir_all(d.join("keep")).unwrap();
+        std::fs::write(d.join("keep").join("a"), &files[0].1).unwrap();
+        let kept = |kept: bool| FileEntry {
+            path: "t/a".into(),
+            length: cut as u64,
+            mode: Mode::Keep,
+            kept: kept.then(|| "a".into()),
+            held: false,
+        };
+        let b = FileEntry {
+            path: "t/b".into(),
+            length: (all.len() - cut) as u64,
+            mode: Mode::Stream,
+            kept: None,
+            held: false,
+        };
+        let index = |a: FileEntry| {
+            store
+                .index
+                .lock()
+                .unwrap()
+                .torrents
+                .insert(hx.clone(), entry(vec![a, b.clone()]));
+        };
+        let loaded = |have: u8| {
+            put_resume(&d, &hx, &[have]).unwrap();
+            let (session, out, info) = (session.clone(), out.clone(), info.clone());
+            async move {
+                let h = test_add(&session, &out, &info).await;
+                h.wait_until_initialized().await.unwrap();
+                assert_eq!(resume_data(&session, id), Some(vec![have]), "resumed");
+            }
+        };
+        index(kept(true));
+
+        // piece 3 kept (b's own): a's shadow goes; b and the keep copy stay
+        loaded(0x10).await;
+        let taken = take_out(&session, &store, id, Resume::Keep).await;
+        assert_eq!(taken.resume, Some(vec![0x10]));
+        assert!(!out.join("a").exists(), "the shadow is gone");
+        assert_eq!(std::fs::read(out.join("b")).unwrap(), files[1].1);
+        assert_eq!(std::fs::read(d.join("keep").join("a")).unwrap(), files[0].1);
+        // the load after: no full check, and librqbit makes the file again
+        let load = async {
+            let h = test_add(&session, &out, &info).await;
+            h.wait_until_initialized().await
+        };
+        taken.load_by(&d, load).await.unwrap();
+        assert_eq!(resume_data(&session, id), Some(vec![0x10]), "not hashed");
+        assert!(out.join("a").is_file(), "made again at the load");
+        take_out(&session, &store, id, Resume::Discard)
+            .await
+            .discard();
+
+        // piece 2 kept: the shadow holds part of it and stays
+        std::fs::write(out.join("a"), &files[0].1).unwrap();
+        loaded(0x30).await;
+        take_out(&session, &store, id, Resume::Keep).await.discard();
+        assert_eq!(
+            std::fs::read(out.join("a")).unwrap(),
+            files[0].1,
+            "kept piece"
+        );
+
+        // the keep copy gone: not a shadow the bridge can prove
+        std::fs::remove_file(d.join("keep").join("a")).unwrap();
+        loaded(0x10).await;
+        take_out(&session, &store, id, Resume::Keep).await.discard();
+        assert!(out.join("a").exists(), "no kept copy");
+
+        // not kept at all, and a discard: nothing goes
+        std::fs::write(d.join("keep").join("a"), &files[0].1).unwrap();
+        index(kept(false));
+        loaded(0x10).await;
+        take_out(&session, &store, id, Resume::Keep).await.discard();
+        assert!(out.join("a").exists(), "not kept");
+        index(kept(true));
+        loaded(0x10).await;
+        take_out(&session, &store, id, Resume::Discard)
+            .await
+            .discard();
+        assert!(out.join("a").exists(), "no pieces kept");
+        session.stop().await;
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn a_file_to_sync_is_opened_as_it_is_inside_its_directory() {
         let d = std::env::temp_dir().join(format!("mote-flushsync-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
@@ -1629,35 +1885,63 @@ mod tests {
     }
 
     #[test]
-    fn a_resume_file_is_tried_three_times() {
+    fn a_resume_file_is_tried_again_after_50_100_200_and_400_ms() {
+        assert_eq!(RESUME_RETRY_MS, [50, 100, 200, 400]);
         let d = std::env::temp_dir().join(format!("mote-bitv3-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join(crate::SESSION_DIR)).unwrap();
-        let pause = std::time::Duration::from_millis(1);
-        let mut calls = 0;
-        let ok = put_resume_by(&d, H, &[0xe0], pause, |tmp, to, data| {
-            calls += 1;
-            std::fs::write(tmp, data)?;
-            if calls < 3 {
-                return Err(std::io::Error::other("delete pending"));
-            }
-            std::fs::rename(tmp, to)
-        });
+        let ms = std::time::Duration::from_millis;
+        let (mut calls, mut waits) = (0, vec![]);
+        let ok = put_resume_by(
+            &d,
+            H,
+            &[0xe0],
+            |t| waits.push(t),
+            |tmp, to, data| {
+                calls += 1;
+                std::fs::write(tmp, data)?;
+                if calls < 3 {
+                    return Err(std::io::Error::other("delete pending"));
+                }
+                std::fs::rename(tmp, to)
+            },
+        );
         assert!(ok.is_ok(), "the third try");
-        assert_eq!(calls, 3);
+        assert_eq!((calls, waits), (3, vec![ms(50), ms(100)]));
         assert_eq!(std::fs::read(resume_path(&d, H)).unwrap(), [0xe0]);
-        let mut calls = 0;
-        let failed = put_resume_by(&d, "ab", &[1], pause, |tmp, _, data| {
-            calls += 1;
-            std::fs::write(tmp, data)?;
-            Err(std::io::Error::other("delete pending"))
-        });
+        let (mut calls, mut waits) = (0, vec![]);
+        let failed = put_resume_by(
+            &d,
+            "ab",
+            &[1],
+            |t| waits.push(t),
+            |tmp, _, data| {
+                calls += 1;
+                std::fs::write(tmp, data)?;
+                Err(std::io::Error::other("delete pending"))
+            },
+        );
         assert!(failed.is_err());
-        assert_eq!(calls, 3, "no more than 3");
+        assert_eq!(calls, 5, "no more than 5");
+        assert_eq!(waits, [ms(50), ms(100), ms(200), ms(400)], "750 ms in all");
         let n = std::fs::read_dir(d.join(crate::SESSION_DIR))
             .unwrap()
             .count();
         assert_eq!(n, 1, "no temporary file left");
+        // the first try at once, and none after a success
+        let mut waits = vec![];
+        put_resume_by(
+            &d,
+            H,
+            &[0xc0],
+            |t| waits.push(t),
+            |tmp, to, data| {
+                std::fs::write(tmp, data)?;
+                std::fs::rename(tmp, to)
+            },
+        )
+        .unwrap();
+        assert!(waits.is_empty());
         let _ = std::fs::remove_dir_all(&d);
     }
 

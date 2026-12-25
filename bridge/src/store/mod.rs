@@ -1407,15 +1407,29 @@ fn torrent_json(app: &App, hx: &str) -> Option<Value> {
     let e = app.store.entry(hx)?;
     let id = Id20::from_str(hx).ok()?;
     let h = app.session.get(TorrentIdOrHash::Hash(id));
-    let (fp, state) = progress_of(app, h.as_ref());
+    Some(torrent_json_of(
+        app,
+        hx,
+        &e,
+        h.as_ref(),
+        progress_of(app, h.as_ref()),
+    ))
+}
+
+/// `torrent_json` of the entry `e`, its handle `h` and its `progress_of`, read by the caller.
+fn torrent_json_of(
+    app: &App,
+    hx: &str,
+    e: &TorrentEntry,
+    h: Option<&Handle>,
+    (fp, state): (Vec<u64>, &'static str),
+) -> Value {
     // What the loaded handle announces to; nothing when it is not loaded. `fallback`: public-list
     // trackers only; `publicTrackers`: any (0.8.0).
-    let fallback = h
-        .as_ref()
-        .is_some_and(|h| crate::trackers::fallback_in_use(&handle_trackers(h), &e.trackers));
-    let public_trackers = h
-        .as_ref()
-        .is_some_and(|h| crate::trackers::public_in_use(&handle_trackers(h), &e.trackers));
+    let fallback =
+        h.is_some_and(|h| crate::trackers::fallback_in_use(&handle_trackers(h), &e.trackers));
+    let public_trackers =
+        h.is_some_and(|h| crate::trackers::public_in_use(&handle_trackers(h), &e.trackers));
     let files: Vec<Value> = e
         .files
         .iter()
@@ -1438,7 +1452,7 @@ fn torrent_json(app: &App, hx: &str) -> Option<Value> {
             })
         })
         .collect();
-    Some(json!({
+    json!({
         "infoHash": hx,
         "name": e.name,
         "magnet": e.public_magnet(hx),
@@ -1450,7 +1464,7 @@ fn torrent_json(app: &App, hx: &str) -> Option<Value> {
         "cached": e.cached,
         "state": state,
         "files": files,
-    }))
+    })
 }
 
 /// Bytes of verified data in the cache directory per loaded torrent (kept files excluded:
@@ -1474,7 +1488,12 @@ pub(super) fn cache_used(app: &App) -> u64 {
 }
 
 fn cached_bytes(app: &App, id: Id20, e: &TorrentEntry) -> u64 {
-    let (fp, _) = progress(app, id);
+    cached_of(&progress(app, id).0, e)
+}
+
+/// Bytes the cache holds of the entry `e`, from its files' verified bytes `fp` (`progress_of`):
+/// a kept file's none.
+fn cached_of(fp: &[u64], e: &TorrentEntry) -> u64 {
     fp.iter()
         .enumerate()
         .filter(|(i, _)| e.files.get(*i).is_none_or(|f| f.kept.is_none()))
@@ -1495,12 +1514,14 @@ pub fn state_json(app: &App) -> Value {
     let mut used = 0;
     let mut torrents = Vec::new();
     for hx in hashes {
-        if let (Ok(id), Some(e)) = (Id20::from_str(&hx), app.store.entry(&hx)) {
-            used += cached_bytes(app, id, &e);
-        }
-        if let Some(t) = torrent_json(app, &hx) {
-            torrents.push(t);
-        }
+        // one read of its bitfield for both
+        let (Ok(id), Some(e)) = (Id20::from_str(&hx), app.store.entry(&hx)) else {
+            continue;
+        };
+        let h = app.session.get(TorrentIdOrHash::Hash(id));
+        let p = progress_of(app, h.as_ref());
+        used += cached_of(&p.0, &e);
+        torrents.push(torrent_json_of(app, &hx, &e, h.as_ref(), p));
     }
     json!({
         "cache": {
@@ -3309,6 +3330,44 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// `GET /state` reads each torrent's bitfield once (`file_bytes`, through `progress_of`) for
+    /// both what the cache holds and the torrent's own answer. By the sources.
+    #[test]
+    fn the_state_reads_each_torrents_pieces_once() {
+        let code = store_code();
+        let state = body_of(&code, "pubfnstate_json(");
+        assert_eq!(state.matches("progress_of(").count(), 1, "{state}");
+        for no in ["progress(", "file_bytes(", "cached_bytes(", "torrent_json("] {
+            assert!(!state.contains(no), "{no}");
+        }
+        assert_eq!(state.matches(".entry(").count(), 1, "its entry once too");
+        assert!(state.contains("used+=cached_of(&p.0,&e);"));
+        assert!(state.contains("torrents.push(torrent_json_of(app,&hx,&e,h.as_ref(),p));"));
+        let json = body_of(&code, "fntorrent_json(");
+        assert!(json
+            .contains("Some(torrent_json_of(app,hx,&e,h.as_ref(),progress_of(app,h.as_ref()),))"));
+        let cached = body_of(&code, "fncached_bytes(");
+        assert!(cached.contains("cached_of(&progress(app,id).0,e)"));
+    }
+
+    /// What the cache holds of a torrent: its files' verified bytes, a kept file's none (it is
+    /// read from the keep directory; its cache copy is only librqbit's shadow).
+    #[test]
+    fn a_kept_file_holds_nothing_in_the_cache() {
+        let e = entry(vec![
+            file(Mode::Stream, false, false),
+            file(Mode::Keep, false, true),
+            file(Mode::Keep, false, false),
+        ]);
+        assert_eq!(cached_of(&[3, 10, 5], &e), 8);
+        assert_eq!(cached_of(&[], &e), 0, "not loaded");
+        assert_eq!(
+            cached_of(&[3, 10, 5, 7], &e),
+            15,
+            "a file the index lacks counts"
+        );
+    }
+
     /// The source scans for the per-torrent record: the disk read for `private` and the fallback
     /// map are gone.
     #[test]
@@ -3323,7 +3382,7 @@ mod tests {
             }
         }
         let code = store_code();
-        let json = body_of(&code, "fntorrent_json(");
+        let json = body_of(&code, "fntorrent_json_of(");
         assert!(json.contains("fallback_in_use(&handle_trackers(h),&e.trackers)"));
         assert!(json.contains("public_in_use(&handle_trackers(h),&e.trackers)"));
         assert!(json.contains("\"publicTrackers\":public_trackers,"));

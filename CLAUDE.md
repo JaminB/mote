@@ -847,7 +847,13 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   `ops`, and as each lands its pieces cleared (`clear_file_pieces`, the ones a neighbour shares too, so that neighbour lacks
   at most 2 pieces until fetched again), it is marked kept, the index saved and the pieces left written to its `.bitv`, so
   a quit or an update part way loses neither; then loaded again from what is left: a sample check, not a check of every
-  piece once per kept file. The pieces left are written to the `.bitv` right after the take-out too. Nothing in the keep
+  piece once per kept file. The pieces left are written to the `.bitv` right after the take-out too. librqbit makes an
+  empty file in the cache for a kept file at every load (`fs.rs` `init`), its shadow; from 0.8.1 `take_out` removes it once
+  the torrent left the session (`drop_shadows`), only for a file the index says is kept and whose kept copy is there, named
+  by the torrent's own file list inside `<cache>/<hash>`, a regular file, and only when none of its pieces is among the
+  pieces taken (`shadows`: a piece it shares with a neighbour holds part of that neighbour's verified data, and a claimed
+  piece librqbit cannot read at its sample check costs a check of every piece; a discard keeps none). The next load
+  makes it again, so a flush (`files_to_sync`) never finds it missing: flushes run only on a loaded torrent. Nothing in the keep
   directory is ever replaced: a move on one volume is a hard link, and a copy across volumes is written to
   `.<name>.mote-part` beside its place (`keep_part_path`), a file the copy creates itself (`copy_new`: one already there is
   left alone and the move waits), then hard-linked into place when whole (`put_without_replacing`, `final_step`,
@@ -902,12 +908,13 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   before the session starts (`raise_nofile`: librqbit's `try_increase_nofile_limit`, up to the hard limit and macOS's
   per-process maximum; if that fails, the soft limit as it stands, read with `getrlimit`, else 256 assumed: `open_files`;
   2^31 and over counts as no limit) and `peer_limit` holds the peers to (limit - 128 - the files of every torrent in the
-  index, `library_files`) / 4 running torrents, never under 32; an explicit setting is held to that too, and without one
-  a limit that binds gives at most librqbit's old 128 (so a hard limit of 1024 gives 128, as before 0.8.0, not 224). The
+  index, `library_files`) / 6 running torrents (`FD_TORRENTS`: 4, and from 0.8.1 the 2 hot starts beside them,
+  `MAX_PREROLL_TORRENTS`), never under 32; an explicit setting is held to that too, and without one
+  a limit that binds gives at most librqbit's old 128 (so a hard limit of 1024 gives 128, as before 0.8.0, not 149). The
   `Files:` start line says the limit, when it cut the peers and, at the floor because of the library, how many files the
   library holds (numbers only); a failed raise is a WARN. `/bridge` says the number in effect (`running.peerLimitInEffect`)
-  and the page's empty field shows it (`default (224)`). The 4 is a budget, not a rule: nothing stops a fifth torrent
-  running (librqbit 9.1 has no limit per session and takes the peer limit only at start), so under a low hard limit five
+  and the page's empty field shows it (`default (128)`). The 6 is a budget, not a rule: nothing stops a seventh torrent
+  running (librqbit 9.1 has no limit per session and takes the peer limit only at start), so under a low hard limit seven
   busy torrents can still reach EMFILE; where the hard limit is far higher (most Linux and macOS systems) the raise leaves
   250 with room to spare. The index count is an upper bound (librqbit holds only the torrents loaded in its session) and is
   taken once at start: a library that grows in this run is not counted until the next. Programs the bridge starts (the
@@ -1288,7 +1295,9 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   repeat is reported only when a later line arrives. A full queue (1024 lines) drops lines and says how many.
   The bridge's own lines: the same text at most 5 times a minute, 2000 lines a minute in all (a start-up line per
   torrent fits); librqbit's: at most 10 a minute from one place in its code and 120 in all, counted apart, so a swarm
-  cannot crowd out the bridge's lines; its data-check lines (a line or two per torrent) by text instead, 1000 a minute,
+  cannot crowd out the bridge's lines (the note on lines held back names that place by its source file from its `src`
+  on, `site_text`, 0.8.1: a crate from the registry is compiled from under the user's home, and a hand run's log named
+  the whole path); its data-check lines (a line or two per torrent) by text instead, 1000 a minute,
   apart again. A rotation that fails (another program holds a file) empties `bridge.log` in place instead and says so
   as its first line; if even that fails nothing is written for a minute, then it is tried again (the cap always holds).
   Every secret the bridge makes is hex, which is what `redact` relies on (32 hex digits or more, glued to letters
@@ -1474,7 +1483,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   in place by something else cannot be told: its pieces stay marked and are served unchecked until a full check. A read already open when the
   torrent fails may still wait.
 * Deferred to 0.8.1 (found by the review before 0.8.0): the reload path (`put_resume`'s rename of `<hash>.bitv.new`
-  over `<hash>.bitv`) was never run on Windows, and on a volume without POSIX rename semantics (exFAT, some shares) it may
-  leave a torrent out of the session for 30 s. A page reload during a stuck-piece wait starts the 12 s hold again. The
-  open-file budget assumes 4 running torrents, though hot start can add 2. A keep move across volumes and a tracker
+  over `<hash>.bitv`) worked on NTFS in a hand run before 0.8.1, which tries it again after 50, 100, 200 and 400 ms
+  (`RESUME_RETRY_MS`; 0.8.0 waited 50 ms twice). On a volume without POSIX rename semantics (exFAT, some shares) it may
+  leave a torrent out of the session for 30 s. A page reload during a stuck-piece wait starts the 12 s hold again. A keep move across volumes and a tracker
   upkeep pass hold `ops` for their whole length.
