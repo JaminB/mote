@@ -158,6 +158,8 @@ describe('mote.health.check: what a plugin is told', () => {
     run = await runPlugin({ 'plugin.json': manifest({ permissions: ['search', 'health', 'library.read'] }), 'main.js': main }, { deps: deps2 })
     await run.search()
     expect((await run.call('check', [P]))[0]).toMatchObject({ score: null, band: null })
+    t += 5e3
+    expect((await run.call('check', [P]))[0]).toMatchObject({ score: null, band: null }) // never made up as nobody
   })
 
   it('with library.read a library item scores at its own need', async () => {
