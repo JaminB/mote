@@ -864,8 +864,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
 * Long playback: the vendored ffmpeg.wasm leaks on every run and dies on the 122nd (`CORE_CHUNKS` restarts it
   at 50). That, gaps in a soundtrack, stalled reads, a stopped service worker and a lost stream were run in
   headless Chrome with generated files. Never run: a real audio device being unplugged or interrupted, other
-  browsers, a phone, and recovery with the bridge. A bridge that was restarted has a new address, so a page
-  paired with the old one cannot recover its stream.
+  browsers, a phone, and recovery with the bridge. A restarted bridge keeps its port and token (`MOTE_RESUME`), so the page stays
+  paired; a stream that was playing pauses for the restart, and its recovery after one was never run.
 * Audio the browser cannot decode, in the dock (`dockaudio.js`, `asf.js`, PcmPlayer in `fixaudio.js`): WMA/ASF, APE,
   WavPack, TTA, Musepack and TAK (and AIFF/CAF where `canPlayType` says no) are converted at once; anything else is
   tried first and converted when the element fails before it ever played. The `<audio>` element then plays a silent WAV

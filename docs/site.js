@@ -24,8 +24,11 @@ const wide = matchMedia('(min-width: 1100px)')
 // A heading reached by its anchor stops below the sticky header (docs.css: scroll-margin-top), however tall the
 // header is: on a phone the search box wraps it onto a second row.
 const headerHeight = () => document.documentElement.style.setProperty('--dtop-h', Math.ceil(el.dsTop.getBoundingClientRect().height) + 'px')
-headerHeight()
-new ResizeObserver(headerHeight).observe(el.dsTop)
+// without ResizeObserver the margin stays the fixed one in docs.css
+if ('ResizeObserver' in window) {
+  headerHeight()
+  new ResizeObserver(headerHeight).observe(el.dsTop)
+}
 
 const docs = new Map() // page id -> { nodes, title }
 let nav = null

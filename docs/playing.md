@@ -60,7 +60,7 @@ How it was checked: the formula was fitted on about a hundred real torrents, eac
 
 ### Which torrents are checked
 
-Only torrents in your library, and only while their tiles are on screen. A torrent is checked whatever trackers it names, but the bridge never asks about one it knows is private. An item that only a linked library holds gets no bars.
+On its own, the bridge checks only torrents in your library, and only while their tiles are on screen. Beyond that, it checks a torrent when you press **check again** on its page, and a plugin's search results as below. A torrent is checked whatever trackers it names, but the bridge never asks about one it knows is private. An item that only a linked library holds gets no bars.
 
 In a plugin's search results, rows already in your library show bars. Other rows are checked only when the plugin holds the **health** permission, or after you press **check health** on that results section (for that search; a new search needs a new press). A result that keeps the plugin's own trackers is never checked until you add it to the library. Once a section's rows are checked, **sort: health** orders them by score, then by how many share them. See [Plugins and sources](plugins.md#searching-with-plugins).
 
@@ -68,7 +68,7 @@ The search box knows only the scores of tiles you have seen: `health:>50` or `so
 
 ### What it sends, and the switch
 
-To count who shares a torrent, the bridge asks up to 7 public trackers, and up to 2 of the torrent's own. They see your computer's address and which torrents were asked about, also ones you never played. Nothing else is sent, and you are not added to anyone's list of peers. [Privacy](privacy.md#the-bridge) has the details.
+To count who shares a torrent, the bridge asks up to 7 public trackers, and up to 2 of the torrent's own. They see your computer's address and which torrents were asked about, also ones you never played. **check again** on an item's page also asks the peer network (DHT) for 2 seconds; the computers it asks see your address and which torrent it is. Nothing else is sent, and you are not added to anyone's list of peers. [Privacy](privacy.md#the-bridge) has the details.
 
 Turn it off with **stream health** on the bridge's page ([The bridge](bridge.md#settings)): then nothing is asked and no bars are shown.
 

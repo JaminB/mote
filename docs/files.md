@@ -12,7 +12,7 @@ A library file holds your torrents, where you stopped, your edits, small picture
 
 A file can be at most 64 MB. If yours would be larger, leave out thumbnails.
 
-With the bridge, you may not need a file at all: the bridge keeps a copy of the library, so every browser paired with the same bridge already shows the same library. The **backup** page says whether yours is "Also stored by the bridge".
+With the bridge, every browser paired with the same bridge already shows the same library: the bridge keeps a copy of it. The **backup** page says whether yours is "Also stored by the bridge". That copy is on the same computer, so it is not a backup: if that disk fails, both are gone. To move a library to another browser on the same bridge you need no file; to keep it safe, save one and keep it elsewhere.
 
 ## Bring a library back
 
@@ -59,4 +59,4 @@ When a new version of Mote is out, the header shows **updated · reload**. Nothi
 
 Once Mote has been opened, its own files are kept in the browser, so it opens without a network too: the library, search and your edits work, and so do the pages of this documentation you have read before. What needs the network says so: finding peers ("No network connection"), looking up details, and plugins. With the bridge, everything it has on disk still plays.
 
-Only Mote's own files are kept for this. Torrent data, answers from the bridge and other sites are never stored by the browser. The audio converter (about 32 MB) is kept only after it has been used once.
+Only Mote's own files are kept for this. Torrent data, answers from the bridge and other sites are never part of this offline copy. The audio converter (about 32 MB) is kept only after it has been used once.

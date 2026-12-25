@@ -241,6 +241,11 @@ describe('docs: shipped and kept offline', () => {
     const r = docRoute(REMOTE_HELP.slice('../docs/'.length), nav.pages)
     expect(r.id, `${REMOTE_HELP} is no page of docs/nav.json`).toBe('remotes')
     expect(r.anchor).toBeNull()
-    expect(read('remote/remote.js')).toMatch(/href: REMOTE_HELP/)
+    // two links: in the remote's menu (function mainMenu) and on its pair screen (function pairScreen)
+    const remote = read('remote/remote.js')
+    for (const fn of ['mainMenu', 'pairScreen']) {
+      const body = remote.slice(remote.indexOf(`function ${fn} (`), remote.indexOf('\nfunction ', remote.indexOf(`function ${fn} (`) + 1))
+      expect(body, `remote/remote.js: ${fn} has no help link to the remotes guide (href: REMOTE_HELP)`).toMatch(/href: REMOTE_HELP/)
+    }
   })
 })

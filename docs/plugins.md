@@ -86,7 +86,7 @@ A source is a description of one site: what to ask it, and where the torrents ar
 - Read or change the page, its address, your library's storage or your other plugins.
 - Reach the bridge, your computer or anything on your home network.
 - Reach a site it did not list, or send your cookies or logins.
-- Open, play or change anything without a fresh press of yours in its own tab, results or buttons.
+- Open a torrent, start playing (play, resume, the next or previous file), go to another page, set subtitles, or warm or keep a file, unless you just pressed something in its own tab, results or buttons. Pausing, seeking and changing the speed need no press, for a plugin allowed to control the player. Nor does adding torrents to your library or putting its notes on items, for a plugin allowed to, at most 20 a minute and 200 a day.
 - Remove or rename anything in your library that it did not add.
 
 A plugin that sends too much or stops answering is stopped and marked "stopped after an error".

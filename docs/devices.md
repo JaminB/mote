@@ -64,7 +64,7 @@ While pieces come from your other Mote, the player says so where it names peers:
 - The computer that lends, with **can play from here**: which of its torrents you play, change or resume, when, and which parts you fetch.
 - The computer that plays from it: which torrents of that list the other has downloaded, and how much of each.
 
-The list goes over plain HTTP on your home network or Tailscale, never to the internet. A list read with a link is not sealed: someone who can watch your home network could read it. Between bridges nearby that you allowed, the list and the pieces are sealed with the pair's own key: someone watching sees that two computers exchange data, how much and when, not which torrent. [Privacy](privacy.md#the-bridge) has the rest.
+The list goes over plain HTTP on your home network or Tailscale, never to the internet. A list read with a link is not sealed: someone who can watch your home network or your Tailscale network could read it. Between bridges nearby that you allowed, the list and the pieces are sealed with the pair's own key: someone watching sees that two computers exchange data, how much and when, not which torrent. [Privacy](privacy.md#the-bridge) has the rest.
 
 ## Your phone, and sharing one torrent
 

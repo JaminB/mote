@@ -26,9 +26,9 @@ The remote can be installed as an app of its own. Android browsers offer it from
 
 ## The remote screen
 
-The phone has two screens: **remote** and **playing**. Swipe sideways or tap a name to switch. It moves to **playing** by itself when something starts, and back to **remote** when nothing is open for 5 seconds or the TV wants you to type. On a tablet, or a phone held sideways, both are side by side.
+The phone has two screens: **remote** and **playing**. Swipe sideways or tap a name to switch; a screen you choose by hand stays until the phone disconnects. It moves to **playing** by itself when something starts, and back to **remote** when nothing is open for 5 seconds or the TV wants you to type. On a tablet, or a phone held sideways, both are side by side.
 
-**The touchpad** is what a new remote starts with. Swipe to move the highlight on the TV, one step for every short swipe; tap for ok. Keep your finger near the edge you moved toward to keep moving.
+**The touchpad** is what a new remote starts with. Swipe to move the highlight on the TV, one step for a short swipe, several for a longer one; tap for ok. Keep your finger near the edge you moved toward to keep moving.
 
 **The ring** is five buttons instead: up, left, ok, right and down. A short flick anywhere inside the ring moves one step that way, and holding an arrow repeats. Choose between them with **move with:** in the menu.
 
@@ -47,7 +47,7 @@ It shows the picture, the title and the time of what plays on the TV, and its co
 - play and pause, back and ahead 10 seconds (30 seconds for an audiobook), the previous and next file, and for a book the previous and next chapter;
 - a bar to seek;
 - **subtitles** for a film, to choose a track or **off**;
-- the speed;
+- for an audiobook, the speed;
 - **fill**, which fills the TV's window with the video. Real full screen needs a press on the TV itself.
 - volume and mute. The volume is Mote's own on the TV, not the TV's or the computer's.
 
