@@ -164,9 +164,12 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    tracker's and the packet sent only to that checked IPv4 address (pinned 10 minutes). An answer counts only from that
    address, with the 32-bit OS-RNG transaction id asked and exactly the length its action has; an error's text is never
    read; counts are held to 10,000,000. One round at a time (1.5 s), 74 hashes a packet, 1 packet a second to a tracker
-   (burst 4), 3 misses leave it out 10 minutes, 600 new hashes per 10 minutes, 30 requests a minute (429). Answers live
-   in memory only (5000, a day). `deep` also asks the DHT for peers (`get_peers` with no port: librqbit-dht 9.1 then
-   never announces) for 2 s, 200 addresses, only a count kept, at most 6 a minute. A temporary run may ask.
+   (burst 4), 3 misses leave it out 10 minutes, 600 new hashes per 10 minutes (spent only on hashes a round asks), 30
+   requests a minute (429); one tracker is asked once a round however spelled or named (`tracker_key`, then by address),
+   at most 8 torrents' own trackers a round (`plan`); with the setting off nothing more is sent. Answers live in memory
+   only (5000, a day). `deep` also asks the DHT for peers (`get_peers` with no port: librqbit-dht 9.1 then never
+   announces, but the nodes walked see this machine's address and the info-hash, also of a hash the bridge does not
+   hold) for 2 s, 200 addresses, only a count kept, at most 6 a minute. A temporary run may ask.
    A start with `--autostart` or `--background` never prints a pairing link. Every function that changes the system (copy, swap, autostart, hand-off, uninstall) starts
    with `if cfg!(debug_assertions)` returning without doing anything, so tests and `cargo run` never
    install, write the registry or replace a program. Never sign in CI outside the `release` environment. In both the page still cannot name a path, and
@@ -225,7 +228,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `parse_knock` / `Nearby::knock` / `check_pair` / `parse_change` in `nearby.rs`, `parse_remote` / `addresses_ok` / `remote_dest_ok` / `dest_allowed` / `check_list` in
    `remotes.rs`, and `parse_list` / `entry_ok` / `etag_ok` / `File::parse_file` in `tracklist.rs` with the tracker list's
    fetch, its one host checked on every hop (`HOSTS`, `fetch::get_capped_if`), and `parse_request` / `parse_connect` /
-   `parse_scrape` / `reply_from_ok` / `targets` / `Budget::take` in `health.rs` with the settings patch for `health`) needs a test for the accepting case and the rejecting case.**
+   `parse_scrape` / `reply_from_ok` / `targets` / `tracker_key` / `plan` / `Budget::take` in `health.rs` with the settings patch for `health`) needs a test for the accepting case and the rejecting case.**
 10. **Plugins are untrusted code, and the page is the boundary** (PLUGINS.md). Plugin code runs only in
    a Worker inside an `allow-scripts`-only sandboxed iframe under the CSP in `plugin-sandbox.js`
    (`connect-src 'none'`, no eval, workers from blob: only), after `lockdown()`; it is never evaluated
@@ -1231,13 +1234,21 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   cache, a connection id used again, a name resolved once and pinned, a name pointing elsewhere refused, an answer from
   another address, a wrong transaction id, a wrong length, an error, silence, 100 hashes in packets of 74 and 26, the
   count clamp, the backoff after 3 misses, the packet budget, a private torrent never asked, one round at a time, the
-  setting off as `403`). A probe from Python on 2026-12-24 (Windows, the Sintel hash) found 11 of the 13 built-in public
+  setting off (refused by `admit`, its status by `health_refusal`, and nothing more sent by a round under way), a mixed
+  DNS answer never sent to, one tracker under two spellings or two names asked once, the new-hash budget unspent while
+  a round runs or with no tracker to ask, an error answer dropping the connection id, dead trackers' ICMP errors not
+  holding up a good answer (only meaningful on Windows); the privacy of an indexed torrent (`health_ask_from`) and what
+  the route makes of it (`health_ask_of`, `health_dht_wanted`, a source scan of the route)). Not tested: the 60 s
+  connection-id lifetime (`CONN_TTL`). A probe from Python on 2026-12-24 (Windows, the Sintel hash) found 11 of the 13 built-in public
   trackers answering scrape (`open.stealth.si` and `tracker-udp.gbitt.info` silent). Never run: the bridge's own client
   against a real tracker, the route in a running bridge, the DHT sample (read in librqbit-dht 9.1, never called), the
   tick's measurements (`observe_health`, `keep_seen` at a pause; `Observed::fold` and the record are unit-tested), a
   Windows firewall prompt for the UDP socket (none expected: it only sends, and the bridge's DHT socket already
   receives; unverified). Known limits: a hash the bridge does not hold is asked at public trackers even if it is
-  private; trackers that agree on fake counts for a torrent never played still read high; the measured peak is a lower
+  private, and with `deep` looked up on the DHT, whose nodes see this machine's address and that hash; the socket stays
+  bound once the setting is off (it receives and drops what still arrives, sends nothing); a DNS lookup that times out
+  leaves its blocking thread running; `seen` and `line` are written only with saves that happen anyway, so a run can
+  lose its last `line` (by design); trackers that agree on fake counts for a torrent never played still read high; the measured peak is a lower
   bound of the connection; a 0.8.0 bridge drops `seen` and `line` on its next save.
 * Stream health for plugins (`mote.health.check`, `js/plugin-api.js`, the page glue `healthForPlugins` in `app.js`): the
   rules (permission, 50 a call, a hash it never listed, a library item without `library.read`, a row or magnet with its

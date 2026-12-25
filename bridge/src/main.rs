@@ -159,8 +159,7 @@ pub struct App {
     pub tracklist: Option<tracklist::List>,
     /// A peer has connected in while this run listened (`/bridge` `incoming.reached`).
     pub incoming_reached: AtomicBool,
-    /// Stream health (`POST /health`): the setting `health`, and the scrape client.
-    pub health_on: AtomicBool,
+    /// Stream health (`POST /health`): the scrape client, holding the setting `health` (`on`).
     pub health: Arc<healthnet::Health>,
 }
 
@@ -658,8 +657,7 @@ async fn run(
             .then(|| tracklist::open(&dirs.data, s.tracker_list, api::now()))
             .flatten(),
         incoming_reached: AtomicBool::new(false),
-        health_on: AtomicBool::new(s.health),
-        health: Arc::new(healthnet::Health::public()),
+        health: Arc::new(healthnet::Health::public(s.health)),
     });
     if persistent {
         // the list the file holds, before the start-up check of every tracker (which asks it first)

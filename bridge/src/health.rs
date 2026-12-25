@@ -33,6 +33,9 @@ pub const COUNT_MAX: u32 = 10_000_000;
 pub const RANKED: usize = 4;
 pub const EXPLORE: usize = 1;
 pub const OWN_MAX: usize = 2;
+/// Torrents' own trackers asked in one round, all hashes together (a round with many indexed
+/// torrents would otherwise ask two of each one's own).
+pub const OWN_PER_ROUND: usize = 8;
 /// A tracker's connection id is used again for this long (BEP 15 says a minute).
 pub const CONN_TTL: Duration = Duration::from_secs(60);
 /// A tracker's checked address is used again for this long without resolving its name.
@@ -228,6 +231,19 @@ fn udp(t: &str) -> bool {
     url::Url::parse(t.trim()).is_ok_and(|u| u.scheme() == "udp")
 }
 
+/// One UDP tracker however it is spelled: its host (lower case) and port. BEP 15 has no path,
+/// so `udp://t.example.org:451` and `udp://T.example.org:451/announce` are the same tracker.
+pub fn tracker_key(t: &str) -> String {
+    match url::Url::parse(t.trim()) {
+        Ok(u) => format!(
+            "{}:{}",
+            u.host_str().unwrap_or_default().to_ascii_lowercase(),
+            u.port().unwrap_or(0)
+        ),
+        Err(_) => t.to_string(),
+    }
+}
+
 /// Which trackers to ask about one hash. A private torrent: none, ever. Otherwise the
 /// `RANKED` best-answering usable public ones, `EXPLORE` more (the one asked longest ago), and,
 /// for a torrent the bridge holds, up to `OWN_MAX` of its own usable trackers. UDP only (never
@@ -245,22 +261,55 @@ pub fn targets(
         return Vec::new();
     }
     let ok = |t: &&String| udp(t) && !rank.skipped(t, now);
-    let pubs: Vec<&String> = public.iter().filter(ok).collect();
+    // one tracker spelled two ways is asked once (the first spelling)
+    let mut keys = HashSet::new();
+    let pubs: Vec<&String> = public
+        .iter()
+        .filter(ok)
+        .filter(|t| keys.insert(tracker_key(t)))
+        .collect();
     let ordered = rank.order(&pubs);
     let mut out: Vec<String> = ordered.iter().take(RANKED).map(|t| t.to_string()).collect();
     let rest: Vec<&String> = ordered.iter().skip(RANKED).copied().collect();
     out.extend(rank.explore(&rest, EXPLORE).into_iter().cloned());
     if known {
+        let mut asked: HashSet<String> = out.iter().map(|t| tracker_key(t)).collect();
         let mine: Vec<String> = own
             .iter()
             .filter(ok)
-            .filter(|t| !out.contains(t))
+            .filter(|t| asked.insert(tracker_key(t)))
             .take(OWN_MAX)
             .cloned()
             .collect();
         out.extend(mine);
     }
     out
+}
+
+/// One round's plan: each tracker with the hashes to ask it about, in order, from each hash's
+/// `targets`. A tracker `public` does not hold is a torrent's own: at most `OWN_PER_ROUND` of
+/// them in a round, the first ones met.
+pub fn plan(per_hash: &[(Hash, Vec<String>)], public: &[String]) -> Vec<(String, Vec<Hash>)> {
+    let public: HashSet<String> = public.iter().map(|t| tracker_key(t)).collect();
+    let mut by: Vec<(String, Vec<Hash>)> = Vec::new();
+    let mut own = 0;
+    for (h, ts) in per_hash {
+        for t in ts {
+            match by.iter_mut().find(|(k, _)| k == t) {
+                Some((_, v)) => v.push(*h),
+                None => {
+                    if !public.contains(&tracker_key(t)) {
+                        if own >= OWN_PER_ROUND {
+                            continue;
+                        }
+                        own += 1;
+                    }
+                    by.push((t.clone(), vec![*h]));
+                }
+            }
+        }
+    }
+    by
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -712,6 +761,16 @@ mod tests {
             json!({ "h": three, "deep": true }).to_string(),
             format!(r#"{{"h":["{SINTEL}"],"pad":"{}"}}"#, "x".repeat(BODY_LIMIT)),
         ];
+        // over the limit with nothing serde would refuse: only the length check stops it
+        let padded = format!(r#"{{"h":["{SINTEL}"]{}}}"#, " ".repeat(BODY_LIMIT));
+        assert!(serde_json::from_str::<Wire>(&padded).is_ok());
+        assert_eq!(
+            parse_request(padded.as_bytes()),
+            Err(format!("body over {BODY_LIMIT} bytes"))
+        );
+        let just = format!(r#"{{"h":["{SINTEL}"]{}}}"#, " ".repeat(BODY_LIMIT - 50));
+        assert_eq!(just.len(), BODY_LIMIT);
+        assert!(parse_request(just.as_bytes()).is_ok());
         for b in bodies {
             assert!(parse_request(b.as_bytes()).is_err(), "{b}");
         }
@@ -877,6 +936,60 @@ mod tests {
             "http://u.example.org/announce".to_string(),
         ];
         assert!(targets(false, false, &[], &mixed, &rank, now).is_empty());
+    }
+
+    #[test]
+    fn a_round_asks_at_most_eight_own_trackers_in_all() {
+        let public = list(2);
+        let per: Vec<(Hash, Vec<String>)> = (0..10u8)
+            .map(|i| {
+                let mut ts = public.clone();
+                ts.push(format!("udp://own{i}a.example.org:1/announce"));
+                ts.push(format!("udp://own{i}b.example.org:1/announce"));
+                (h(i), ts)
+            })
+            .collect();
+        let p = plan(&per, &public);
+        assert_eq!(p.len(), 2 + OWN_PER_ROUND);
+        assert_eq!(p[0], (public[0].clone(), (0..10u8).map(h).collect()));
+        let own: Vec<&String> = p.iter().skip(2).map(|(t, _)| t).collect();
+        assert_eq!(own[0], "udp://own0a.example.org:1/announce");
+        assert_eq!(own[7], "udp://own3b.example.org:1/announce");
+        assert!(p.iter().skip(2).all(|(_, v)| v.len() == 1));
+        // a tracker already planned takes more hashes, own or not
+        let again = vec![
+            (h(1), vec!["udp://own.example.org:1".to_string()]),
+            (h(2), vec!["udp://own.example.org:1".to_string()]),
+        ];
+        assert_eq!(
+            plan(&again, &[]),
+            vec![("udp://own.example.org:1".to_string(), vec![h(1), h(2)])]
+        );
+    }
+
+    #[test]
+    fn one_tracker_spelled_two_ways_is_one_target() {
+        let now = Instant::now();
+        let rank = Rank::default();
+        let public = vec![
+            "udp://tracker.example.org:451/announce".to_string(),
+            "udp://TRACKER.example.org:451".to_string(),
+            "udp://other.example.org:451/announce".to_string(),
+        ];
+        let own = vec![
+            "udp://tracker.example.org:451".to_string(),
+            "udp://other.example.org:451/a/announce".to_string(),
+            "udp://tracker.example.org:452/announce".to_string(),
+        ];
+        assert_eq!(
+            targets(true, false, &own, &public, &rank, now),
+            vec![public[0].clone(), public[2].clone(), own[2].clone()]
+        );
+        assert_eq!(
+            tracker_key("udp://T.example.org:451/announce"),
+            "t.example.org:451"
+        );
+        assert_eq!(tracker_key("not a url"), "not a url");
     }
 
     #[test]

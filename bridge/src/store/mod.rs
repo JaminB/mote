@@ -731,8 +731,16 @@ impl Store {
     /// announce decides it: `private_of`), and its own trackers this run found usable. `None`:
     /// not in the index.
     pub fn health_ask(&self, session: &librqbit::Session, id: Id20) -> Option<(bool, Vec<String>)> {
+        let loaded = session
+            .get(TorrentIdOrHash::Hash(id))
+            .map(|h| handle_private(&h));
+        self.health_ask_from(loaded, id)
+    }
+
+    /// `health_ask`, with what a loaded handle says given (`None`: not loaded), as `private_from`.
+    fn health_ask_from(&self, loaded: Option<bool>, id: Id20) -> Option<(bool, Vec<String>)> {
         let e = self.entry(&hex(id))?;
-        let private = self.private_of(session, id);
+        let private = self.private_from(loaded, id);
         let own = if private {
             Vec::new()
         } else {
@@ -3419,6 +3427,65 @@ mod tests {
         assert!(json.contains("\"publicTrackers\":public_trackers,"));
         let reload_of = body_of(&code, "pub(super)fnreload_of(");
         assert!(reload_of.contains("letprivate=handle_private(h);"));
+    }
+
+    /// Stream health decides privacy here for every hash of `POST /health`: a torrent in the index
+    /// with `private=1` in its info dict, or with no readable info dict, is private and offers no
+    /// trackers of its own; a public one offers its usable ones; one not in the index is unknown.
+    /// The route takes `private` from it, and the DHT sample skips a private one.
+    #[test]
+    fn stream_health_knows_a_private_torrent_from_its_info_dict() {
+        let d = std::env::temp_dir().join(format!("mote-health-ask-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let store = test_store(&d);
+        let private =
+            b"d6:lengthi1e4:name1:x12:piece lengthi16384e6:pieces20:aaaaaaaaaaaaaaaaaaaa7:privatei1ee";
+        let public = b"d6:lengthi1e4:name1:y12:piece lengthi16384e6:pieces20:aaaaaaaaaaaaaaaaaaaae";
+        let own = "udp://own.example.org:1337/announce".to_string();
+        let mut ids = Vec::new();
+        for info in [&private[..], &public[..]] {
+            let id = parse_info(info).unwrap().hash;
+            std::fs::create_dir_all(store.info_path(&hex(id)).parent().unwrap()).unwrap();
+            std::fs::write(store.info_path(&hex(id)), info).unwrap();
+            let mut e = entry(vec![file(Mode::Stream, false, false)]);
+            e.trackers = vec![own.clone()];
+            store.index.lock().unwrap().torrents.insert(hex(id), e);
+            ids.push(id);
+        }
+        store.seen.lock().unwrap().mark_usable(&own);
+        assert_eq!(store.health_ask_from(None, ids[0]), Some((true, vec![])));
+        assert_eq!(
+            store.health_ask_from(None, ids[1]),
+            Some((false, vec![own.clone()]))
+        );
+        // in the index, its info dict unreadable: private
+        let blind = Id20::from_str("0000000000000000000000000000000000000002").unwrap();
+        let mut e = entry(vec![file(Mode::Stream, false, false)]);
+        e.trackers = vec![own.clone()];
+        store.index.lock().unwrap().torrents.insert(hex(blind), e);
+        assert_eq!(store.health_ask_from(None, blind), Some((true, vec![])));
+        // a loaded handle says private: so it is
+        assert_eq!(
+            store.health_ask_from(Some(true), ids[1]).map(|x| x.0),
+            Some(true)
+        );
+        // not in the index: unknown
+        let stranger = Id20::from_str("0000000000000000000000000000000000000003").unwrap();
+        assert_eq!(store.health_ask_from(None, stranger), None);
+        let _ = std::fs::remove_dir_all(&d);
+        // the route takes privacy from here, and passes it to the round and the DHT sample
+        let api = sources()
+            .into_iter()
+            .find(|(n, ..)| n == "api.rs")
+            .unwrap()
+            .2;
+        let route = body_of(&api, "asyncfnhealth(State(app):S,body:Bytes)");
+        assert!(
+            route.contains("health_ask_of(*x,app.store.health_ask(&app.session,Id20::new(*x)))")
+        );
+        assert!(route.contains("health_dht_wanted(req.deep,dht_on,&asks)"));
+        assert!(route.contains("app.health.check(&asks,&public)"));
+        assert!(route.contains("app.health.admit(&body,started)"));
     }
 
     #[test]

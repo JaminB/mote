@@ -1384,14 +1384,21 @@ What is asked, and of whom (`health.rs` decides, `healthnet.rs` sends):
   minutes. A connection id is used again for 60 s. One IPv4 UDP socket on a port the OS picks,
   bound at the first request; an answer counts only from the address asked, with the transaction id
   asked (32 bits from the OS RNG), of exactly the length its action has. An error answer is a miss;
-  its text is never read, logged or passed on. One try per round, no retransmit; a request is always
-  larger than its answer.
+  its text is never read, logged or passed on. One try per round, no retransmit. The bridge never
+  answers anything it receives, so it amplifies nothing: a scrape is larger than its answer, a
+  connect the same size (16 bytes).
 - One round at a time, at most 1.5 s, every tracker at once; a request that finds a round running
-  is answered from the cache. At most 74 hashes a packet, 1 packet a second to a tracker (a burst of
-  4), 600 hashes not asked about in the last day per 10 minutes (the rest stay `pending`). Answers
-  are kept in memory only: 5000 hashes, dropped after a day.
+  is answered from the cache. One tracker is asked once a round however it is spelled (host and
+  port) and whatever names lead to its address; at most 8 torrents' own trackers in a round in all.
+  At most 74 hashes a packet, 1 packet a second to a tracker (a burst of 4), 600 hashes not asked
+  about in the last day per 10 minutes, counted only for hashes a round really asks about (the rest
+  stay `pending`). With the setting turned off, a round under way sends nothing more. Answers are
+  kept in memory only: 5000 hashes, dropped after a day.
 - The DHT sample (`deep`) looks peers up without announcing: librqbit-dht 9.1 announces only when a
-  port is given, and none is. One at a time, at most 6 a minute.
+  port is given, and none is. Looking up still tells each DHT node it asks, for those 2 s, this
+  machine's address and the info-hash, also of a torrent the bridge does not hold (which may be
+  private; one the bridge holds as private is never looked up). One request at a time (its 2
+  hashes at once), at most 6 a minute, counted only when the sample runs.
 
 What a scrape tells a tracker: this machine's address (the VPN's, if one is up) and the info-hashes
 asked about, which the page asks for the torrents it shows. The bridge's own announces tell the same

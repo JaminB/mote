@@ -920,6 +920,12 @@ impl Seen {
         self.usable.iter().map(|t| norm(t)).collect()
     }
 
+    /// Tests elsewhere: `t` as if a check had found it usable.
+    #[cfg(test)]
+    pub(crate) fn mark_usable(&mut self, t: &str) {
+        self.usable.insert(t.to_string());
+    }
+
     /// Of `list`, the ones usable now (anything not known to be usable is not).
     pub fn usable(&self, list: &[String]) -> Vec<String> {
         list.iter()

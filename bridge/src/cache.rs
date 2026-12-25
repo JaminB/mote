@@ -78,7 +78,11 @@ pub struct TorrentEntry {
     pub cached: bool,
     /// What the bridge measured while it last fetched this torrent (stream health, `health.rs`):
     /// numbers only. A 0.8.0 bridge does not know it and drops it on its next save.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
     pub seen: Option<crate::health::Seen>,
 }
 
@@ -96,8 +100,23 @@ pub struct Index {
     pub parts: Vec<PathBuf>,
     /// The highest download rate this bridge measured, and when (stream health, `health.rs`).
     /// A 0.8.0 bridge does not know it and drops it on its next save.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
     pub line: Option<crate::health::Line>,
+}
+
+/// An optional field of numbers the bridge measured (`seen`, `line`): one it cannot read (of a
+/// later version, or damaged) is no value, never a reason to set the whole index aside.
+fn lenient<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let v = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(v).ok())
 }
 
 impl Default for Index {
@@ -604,6 +623,33 @@ mod tests {
         }
         let json = serde_json::to_vec(&i).unwrap();
         assert_eq!(parse_index(Some(&json)), Loaded::Ok(i));
+    }
+
+    /// A `seen` or `line` this bridge cannot read (a count over u32 from a later version, a
+    /// negative number, a string) is dropped alone: the index and every torrent still load.
+    #[test]
+    fn an_unreadable_health_field_is_dropped_not_the_index() {
+        for (seen, line) in [
+            (
+                r#"{"at":9,"peak":1,"peers":99999999999,"secs":4}"#,
+                r#"{"peak":-1,"at":7}"#,
+            ),
+            (r#""fast""#, r#""slow""#),
+            (r#"{"at":9}"#, r#"null"#),
+        ] {
+            let text = format!(
+                r#"{{"v":1,"line":{line},"torrents":{{"08ada5a7a6183aae1e09d831df6748d566095a10":
+                {{"name":"Sintel","magnet":"magnet:?xt=urn:btih:08ada5a7a6183aae1e09d831df6748d566095a10",
+                 "trackers":[],"files":[{{"path":"Sintel/Sintel.mp4","length":10,"mode":"stream"}}],
+                 "lastUsed":5,"added":1,"cached":true,"seen":{seen}}}}}}}"#
+            );
+            let Loaded::Ok(i) = parse_index(Some(text.as_bytes())) else {
+                panic!("the index must load: {text}")
+            };
+            assert_eq!(i.line, None);
+            assert_eq!(i.torrents.len(), 1);
+            assert!(i.torrents.values().all(|e| e.seen.is_none()));
+        }
     }
 
     #[test]

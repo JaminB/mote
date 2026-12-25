@@ -1169,63 +1169,105 @@ fn info_json(app: &App) -> Value {
 fn health_json(app: &App) -> Value {
     let (usable, answering) = app.health.trackers(&app.store.usable_public());
     json!({
-        "on": app.health_on.load(Ordering::Relaxed),
+        "on": app.health.on.load(Ordering::Relaxed),
         "trackers": { "usable": usable, "answering": answering },
         "peak": app.store.line_peak(),
     })
 }
 
+/// What `POST /health` answers a refused request with.
+fn health_refusal(r: crate::healthnet::Refusal) -> (StatusCode, String) {
+    use crate::healthnet::Refusal;
+    match r {
+        Refusal::Off => (StatusCode::FORBIDDEN, TURNED_OFF.to_string()),
+        Refusal::Busy => (
+            StatusCode::TOO_MANY_REQUESTS,
+            format!(
+                "at most {} health checks a minute",
+                crate::health::CALLS_PER_MIN
+            ),
+        ),
+        Refusal::Bad(m) => (StatusCode::BAD_REQUEST, m),
+    }
+}
+
+/// One hash of `POST /health` as the bridge knows it (`Store::health_ask`: in the index or not,
+/// private, its own usable trackers). `private` decides that nothing is asked anywhere.
+fn health_ask_of(
+    hash: crate::health::Hash,
+    known: Option<(bool, Vec<String>)>,
+) -> crate::healthnet::Ask {
+    crate::healthnet::Ask {
+        hash,
+        known: known.is_some(),
+        private: known.as_ref().is_some_and(|k| k.0),
+        own: known.map(|k| k.1).unwrap_or_default(),
+    }
+}
+
+/// Which hashes the DHT sample looks up: none unless `deep` and the setting `dht` is on, and never
+/// a private torrent.
+fn health_dht_wanted(deep: bool, dht_on: bool, asks: &[crate::healthnet::Ask]) -> Vec<bool> {
+    asks.iter().map(|a| deep && dht_on && !a.private).collect()
+}
+
 /// `POST /health` (stream health, `health.rs`): facts per info-hash, from the bridge's own lists
 /// of trackers only. Answers in a temporary run and while everything is stopped.
 async fn health(State(app): S, body: Bytes) -> Response {
-    use crate::{health as h, healthnet::Refusal};
+    use crate::health as h;
     let started = std::time::Instant::now();
-    let req = match app
-        .health
-        .admit(app.health_on.load(Ordering::Relaxed), &body, started)
-    {
+    let req = match app.health.admit(&body, started) {
         Ok(r) => r,
-        Err(Refusal::Off) => return jerr(StatusCode::FORBIDDEN, TURNED_OFF),
-        Err(Refusal::Busy) => {
-            return jerr(
-                StatusCode::TOO_MANY_REQUESTS,
-                format!("at most {} health checks a minute", h::CALLS_PER_MIN),
-            )
+        Err(r) => {
+            let (code, m) = health_refusal(r);
+            return jerr(code, m);
         }
-        Err(Refusal::Bad(m)) => return jerr(StatusCode::BAD_REQUEST, m),
     };
     let ids: Vec<Id20> = req.hashes.iter().map(|x| Id20::new(*x)).collect();
-    let asks: Vec<crate::healthnet::Ask> = req
-        .hashes
-        .iter()
-        .zip(&ids)
-        .map(|(x, id)| {
-            let known = app.store.health_ask(&app.session, *id);
-            crate::healthnet::Ask {
-                hash: *x,
-                known: known.is_some(),
-                private: known.as_ref().is_some_and(|k| k.0),
-                own: known.map(|k| k.1).unwrap_or_default(),
-            }
+    // an info dict may be read from disk for each (`private_of`): off the async threads
+    let asks: Vec<crate::healthnet::Ask> = {
+        let (app, hashes) = (app.clone(), req.hashes.clone());
+        tokio::task::spawn_blocking(move || {
+            hashes
+                .iter()
+                .map(|x| health_ask_of(*x, app.store.health_ask(&app.session, Id20::new(*x))))
+                .collect()
         })
-        .collect();
+        .await
+        .unwrap_or_default()
+    };
+    if asks.len() != ids.len() {
+        return jerr(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "could not read the index",
+        );
+    }
     let public = app.store.usable_public();
     let deep = async {
         let dht_on = app.running.lock().unwrap().dht;
-        if !req.deep || !dht_on || !app.health.deep_ok(started) {
+        let wanted = health_dht_wanted(req.deep, dht_on, &asks);
+        if !wanted.contains(&true) {
             return vec![None; ids.len()];
         }
-        let Ok(_slot) = app.health.dht_slot.try_acquire() else {
+        // the slot first, so a busy one spends no budget; held until every lookup has ended
+        let Ok(slot) = app.health.dht_slot.clone().try_acquire_owned() else {
             return vec![None; ids.len()];
         };
-        // a private torrent is never asked about, on the DHT either; the others at once
+        if !app.health.deep_ok(started) {
+            return vec![None; ids.len()];
+        }
+        let slot = Arc::new(slot);
+        // a private torrent is never asked about, on the DHT either; the others (at most 2) at once
         let tasks: Vec<Option<tokio::task::JoinHandle<Option<u32>>>> = ids
             .iter()
-            .zip(&asks)
-            .map(|(id, a)| {
-                let (session, id) = (app.session.clone(), *id);
-                (!a.private).then(|| {
-                    tokio::spawn(async move { crate::healthnet::dht_count(&session, id).await })
+            .zip(&wanted)
+            .map(|(id, w)| {
+                let (session, id, slot) = (app.session.clone(), *id, slot.clone());
+                w.then(|| {
+                    tokio::spawn(async move {
+                        let _slot = slot;
+                        crate::healthnet::dht_count(&session, id).await
+                    })
                 })
             })
             .collect();
@@ -1359,7 +1401,7 @@ fn apply_live(app: &App, s: &crate::settings::Settings) {
     app.session.ratelimits.set_upload_bps(bps(s.up_limit));
     app.fetch_on.store(s.fetch, Ordering::Relaxed);
     app.discover_on.store(s.discover, Ordering::Relaxed);
-    app.health_on.store(s.health, Ordering::Relaxed);
+    app.health.on.store(s.health, Ordering::Relaxed);
     crate::tracklist::set_on(app, s.tracker_list);
     let mut r = app.running.lock().unwrap();
     if !app.locks.cache_limit {
@@ -3742,5 +3784,40 @@ mod tests {
         assert_eq!(parse_range("items=0-1", 1000), None);
         assert_eq!(parse_range("bytes=abc-def", 1000), None);
         assert_eq!(parse_range("bytes=", 1000), None);
+    }
+
+    /// `POST /health`: privacy reaches the ask, the DHT sample skips a private torrent and runs
+    /// only when asked and with the setting `dht` on; each refusal has its status.
+    #[test]
+    fn the_health_route_keeps_a_private_torrent_private() {
+        use crate::healthnet::Refusal;
+        let h = [7u8; 20];
+        let private = health_ask_of(h, Some((true, vec![])));
+        assert!(private.private && private.known && private.own.is_empty());
+        let own = vec!["udp://own.example.org:1337/announce".to_string()];
+        let public = health_ask_of(h, Some((false, own.clone())));
+        assert!(!public.private && public.known);
+        assert_eq!(public.own, own);
+        let stranger = health_ask_of(h, None);
+        assert!(!stranger.private && !stranger.known && stranger.own.is_empty());
+        let asks = [private, public, stranger];
+        assert_eq!(
+            health_dht_wanted(true, true, &asks),
+            vec![false, true, true]
+        );
+        assert_eq!(health_dht_wanted(true, false, &asks), vec![false; 3]);
+        assert_eq!(health_dht_wanted(false, true, &asks), vec![false; 3]);
+        assert_eq!(
+            health_refusal(Refusal::Off),
+            (StatusCode::FORBIDDEN, TURNED_OFF.to_string())
+        );
+        assert_eq!(
+            health_refusal(Refusal::Busy).0,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        assert_eq!(
+            health_refusal(Refusal::Bad("no".into())),
+            (StatusCode::BAD_REQUEST, "no".to_string())
+        );
     }
 }
