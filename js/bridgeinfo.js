@@ -45,6 +45,16 @@ export function fmtUptime (s) {
 const OS = { windows: 'windows', macos: 'macos', linux: 'linux', android: 'android' }
 const ARCH = { x86_64: 'x64', aarch64: 'arm64' }
 
+/**
+ * Peers connected now, strangers only: the bridge counts its link on this computer to your other Motes
+ * (`fromMotes.connections`, 0.9) among them. An older bridge has no such link.
+ */
+export function strangers (info) {
+  const all = Number.isSafeInteger(info?.traffic?.peers) && info.traffic.peers > 0 ? info.traffic.peers : 0
+  const c = info?.fromMotes?.connections
+  return Math.max(0, all - (Number.isSafeInteger(c) && c > 0 ? c : 0))
+}
+
 /** The header and the figures under it. */
 export function summary (info) {
   const t = info.traffic || {}
@@ -58,7 +68,7 @@ export function summary (info) {
     figures: [
       { label: 'down', value: fmtRate(t.down || 0) },
       { label: 'up', value: fmtRate(t.up || 0) },
-      { label: 'peers', value: String(t.peers || 0) },
+      { label: 'peers', value: String(strangers(info)) },
       { label: 'torrents', value: n.live ? `${n.live} live of ${n.known || 0}` : String(n.known || 0) },
       { label: 'fetched', value: fmtDec(t.fetched || 0) },
       { label: 'sent', value: fmtDec(t.uploaded || 0) }
@@ -83,6 +93,7 @@ const GROUPS = [
   { id: 'storage', label: 'storage', fields: ['cacheLimit'] },
   { id: 'speed', label: 'speed', fields: ['downLimit', 'upLimit'] },
   { id: 'network', label: 'network', fields: ['dht', 'trackerList', 'localDiscovery', 'upload', 'peerLimit', 'incoming', 'peerPort', 'lan'] },
+  { id: 'motes', label: 'your other Motes', fields: ['fromMotes'] },
   { id: 'plugins', label: 'plugins', fields: ['fetch', 'discover'] },
   { id: 'startup', label: 'startup', fields: ['autostart'] }
 ]
@@ -100,8 +111,14 @@ const FIELDS = {
   lan: { label: 'lan mode', kind: 'toggle', help: 'Lets phones and other devices on this network use the bridge with its link. Anyone on the network who has the link can drive it.' },
   fetch: { label: 'plugin requests', kind: 'toggle', help: 'Plugins may reach the sites they declared through the bridge (needed for most search plugins).' },
   discover: { label: 'find devices', kind: 'toggle', help: 'Finds other bridges on this network. Plugins may look for TVs and speakers on it.' },
-  autostart: { label: 'start at login', kind: 'toggle', help: 'The bridge starts with this computer, in the background.' }
+  autostart: { label: 'start at login', kind: 'toggle', help: 'The bridge starts with this computer, in the background.' },
+  fromMotes: { label: 'play from your other Motes', kind: 'toggle', help: 'Another of your computers running Mote that ticked “can play from here” for this one gives the parts it has downloaded over your home network, and peers give the rest. Peers of that torrent may learn that a Mote is here, not who you are. Never for private torrents.' }
 }
+// Why the switch is not offered on this computer (`fromMotes.why`), in words; any other reason in general.
+const MOTES_WHY = { 'owner-unknown': 'Playing from your other Motes is not available on this computer: here the bridge cannot tell which program connects to it.' }
+const MOTES_NOT_HERE = 'Playing from your other Motes is not available on this computer.'
+/** The line for `fromMotes.why`: a reason this page knows (its own key, never one inherited), else the general one. */
+export const motesWhy = why => typeof why === 'string' && Object.hasOwn(MOTES_WHY, why) ? MOTES_WHY[why] : MOTES_NOT_HERE
 /** Every field the settings form can show, in order: { key, group, label }. docs/bridge.md must name each label. */
 export const settingFields = () => GROUPS.flatMap(g => g.fields.map(key => ({ key, group: g.label, label: FIELDS[key].label })))
 const LOCKED = { lan: 'set by --lan when the bridge was started', cacheLimit: 'set by --cache-limit when the bridge was started', autostart: 'needs the installed bridge' }
@@ -112,6 +129,7 @@ const LOCKED = { lan: 'set by --lan when the bridge was started', cacheLimit: 's
  */
 export function settingsModel (info) {
   if (!info?.settings) return null
+  const motes = motesAvailable(info)
   const atStart = new Set(info.atStart || [])
   const locked = new Set(info.locked || [])
   const pending = new Set(info.pending || [])
@@ -119,13 +137,17 @@ export function settingsModel (info) {
     id: g.id,
     label: g.label,
     // a bridge older than a field does not report it: leave it out rather than show a wrong value
-    fields: g.fields.filter(key => key in info.settings).map(key => {
+    fields: g.fields.filter(key => key in info.settings && (key !== 'fromMotes' || motes != null)).map(key => {
+      // where it cannot work there is no switch, only why
+      if (key === 'fromMotes' && !motes) return { key, label: FIELDS[key].label, kind: 'line', note: motesWhy(info.fromMotes.why) }
       const f = FIELDS[key]
       const value = info.settings[key]
       return {
         key,
         ...f,
         ...(key === 'peerLimit' ? { empty: peersEmpty(info) } : {}),
+        // what came from your other Motes: a line of its own under the explanation
+        ...(key === 'fromMotes' ? { figures: motesNote(info) } : {}),
         value,
         input: toInput(f.kind, value),
         running: info.running?.[key],
@@ -136,6 +158,28 @@ export function settingsModel (info) {
       }
     })
   })).filter(g => g.fields.length)
+}
+
+/**
+ * Whether this bridge offers playing from your other Motes: true, false (it says it cannot here), or null
+ * when it does not say (an older bridge: nothing is drawn and nothing sent for it).
+ */
+export function motesAvailable (info) {
+  const m = info?.fromMotes
+  if (m === null || typeof m !== 'object' || typeof m.available !== 'boolean') return null
+  return m.available
+}
+
+/** What came from your other Motes in this run (GET /bridge `fromMotes`, numbers only), in words; '' when nothing. */
+export function motesNote (info) {
+  const m = info?.fromMotes
+  if (!m || m.on !== true) return ''
+  const n = v => Number.isSafeInteger(v) && v > 0 ? v : 0
+  const parts = []
+  if (n(m.bytes)) parts.push(`${fmtDec(m.bytes)} from them since the bridge started`)
+  if (n(m.attached)) parts.push(`${plural(n(m.attached), 'torrent')} they can give now`)
+  if (n(m.failed)) parts.push(`${plural(n(m.failed), 'request')} not answered`)
+  return parts.join(' · ')
 }
 
 /**
@@ -318,7 +362,7 @@ export function quitPlan (info) {
 export function pillTitle (info) {
   if (!info) return 'Bridge: TCP, uTP and DHT peers'
   const s = summary(info)
-  return `Bridge ${s.version} · running ${s.uptime} · ${plural(info.traffic?.peers || 0, 'peer')}`
+  return `Bridge ${s.version} · running ${s.uptime} · ${plural(strangers(info), 'peer')}`
 }
 
 // A bridge told to quit may answer once more on its way out: that answer does not mean it is back.

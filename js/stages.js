@@ -55,12 +55,82 @@ export const WARN = {
 const clamp = x => Math.max(0, Math.min(1, x))
 const secs = x => (Math.floor(x * 10) / 10).toFixed(1)
 
+const attachedOf = m => m !== null && typeof m === 'object' && m.attached === true && Number.isSafeInteger(m.pieces) && m.pieces >= 0
+
+/**
+ * The peers of a torrent through the bridge, and whether one of your other Motes gives it pieces now. The
+ * bridge counts its link on this computer to your other Motes as one of the torrent's peers (bridge/API.md,
+ * "Playing from a pair"): once a Mote holds pieces of it (`/state` `fromMotes.attached`) and has given some
+ * (`pieces` > 0), that link is connected, and it is not a stranger in the swarm. Before it gave any, the link
+ * may be open already and counted: then this count is one more than the strangers, for a moment. An older
+ * bridge sends no `fromMotes`: the count is as it was. giving: moteWatch() said it gives pieces now.
+ * -> { peers: strangers, mote: a Mote gives pieces now }
+ */
+export function peersOf (count, fromMotes, giving = false) {
+  const n = Number.isSafeInteger(count) && count > 0 ? count : 0
+  const linked = attachedOf(fromMotes) && fromMotes.pieces > 0
+  return { peers: linked ? Math.max(0, n - 1) : n, mote: linked && giving === true }
+}
+
+/** Seconds a Mote counts as giving a torrent pieces after its count last grew (moteWatch). */
+export const MOTE_GIVING_FOR = 10
+/** Seconds between reads of `/state` while a torrent in view may get pieces from a Mote (motePollDue). */
+export const MOTE_POLL = 4
+
+/**
+ * Whether one of your other Motes gives a torrent pieces now. `/state` `fromMotes.pieces` counts every
+ * piece taken from your other Motes this run, so "gave some" is not "gives now" (a Mote that held the first
+ * half of a file gives nothing once playback is past it). A Mote counts as giving while that count grew
+ * between two reads, for MOTE_GIVING_FOR seconds after it last grew. It keeps the last count and when it
+ * grew, per torrent. -> giving(hash, fromMotes, now in ms) -> bool
+ */
+export function moteWatch () {
+  const seen = new Map()
+  return (hash, fromMotes, now) => {
+    if (!attachedOf(fromMotes)) { seen.delete(hash); return false }
+    const was = seen.get(hash)
+    // first seen, or a new run of the bridge: a count to compare the next read with, nothing grew yet
+    if (!was || fromMotes.pieces < was.pieces) { seen.set(hash, { pieces: fromMotes.pieces, grew: -Infinity }); return false }
+    if (fromMotes.pieces > was.pieces) seen.set(hash, { pieces: fromMotes.pieces, grew: now })
+    return now - seen.get(hash).grew < MOTE_GIVING_FOR * 1000
+  }
+}
+
+/** Seconds a torrent being fetched but held by no Mote is watched for one to join, from when it came into view. */
+export const MOTE_JOIN_FOR = 20
+
+/**
+ * Whether to read `/state` again for moteWatch. `/state` is the whole library's state, so only while it can
+ * matter: inView [{ fromMotes, live, since }]: `/state`'s `fromMotes` (only a 0.9 bridge sends it), whether the
+ * bridge fetches the torrent now, and when it came into view (ms); last: when `/state` was last read (ms).
+ * A torrent a Mote holds pieces of (`attached`) asks every MOTE_POLL s; one being fetched that no Mote holds
+ * asks only in its first MOTE_JOIN_FOR s in view (a Mote that joins just after the player opened), never after.
+ */
+export function motePollDue (inView, last, now) {
+  if (now - (Number.isFinite(last) ? last : -Infinity) < MOTE_POLL * 1000) return false
+  return (Array.isArray(inView) ? inView : []).some(t => t && t.fromMotes !== null && typeof t.fromMotes === 'object' &&
+    (t.fromMotes.attached === true || (t.live === true && now - t.since < MOTE_JOIN_FOR * 1000)))
+}
+
+/**
+ * Where pieces come from, in words. mote: null (no Mote gives any), or the giving Mote's name ('' when it
+ * cannot be told which). -> '3 peers' | 'from Desk' | 'from Desk and 2 peers' | 'from your other Mote'
+ */
+export function peersText (peers, mote = null) {
+  if (mote == null) return plural(peers, 'peer')
+  const who = mote || 'your other Mote'
+  return peers > 0 ? `from ${who} and ${plural(peers, 'peer')}` : `from ${who}`
+}
+/** The same after a speed or a verb: 'from 3 peers' | 'from Desk and 2 peers'. */
+export const fromText = (peers, mote = null) => mote == null ? `from ${plural(peers, 'peer')}` : peersText(peers, mote)
+
 function peersStep (s) {
   // the whole file is on disk (bridge cache or kept): no peers are needed, so do not look for them
   if (s.local) return { id: 'peers', label: s.local === 'kept' ? LABEL.kept : LABEL.cache, done: true, detail: 'no peers needed' }
   // a file that is already shown needs no peers (an empty text file loads without fetching a byte)
-  const done = s.peers > 0 || s.received > 0 || (s.kind !== 'video' && !!s.media?.ready)
-  if (done) return { id: 'peers', label: LABEL.peers, done, detail: s.peers > 0 ? plural(s.peers, 'peer') : 'receiving data' }
+  const fed = s.peers > 0 || s.mote != null
+  const done = fed || s.received > 0 || (s.kind !== 'video' && !!s.media?.ready)
+  if (done) return { id: 'peers', label: LABEL.peers, done, detail: fed ? peersText(s.peers, s.mote) : 'receiving data' }
   // only in-page: the bridge is on loopback and may have the file on disk, so it is never held back
   if (s.offline && s.mode !== 'bridge') return { id: 'peers', label: LABEL.peers, done, warn: true, detail: WARN.offline }
   if (s.waited >= noPeersAfter(s.mode)) {
@@ -76,7 +146,7 @@ function peersStep (s) {
 
 function metaStep (s) {
   if (s.metadata) return { id: 'meta', label: LABEL.meta, done: true, detail: s.size ? fmtBytes(s.size) : '' }
-  const slow = s.peers > 0 && s.waited >= SLOW_META_AFTER
+  const slow = (s.peers > 0 || s.mote != null) && s.waited >= SLOW_META_AFTER
   return { id: 'meta', label: LABEL.meta, done: false, warn: slow, detail: slow ? WARN.meta : 'file list and sizes' }
 }
 
@@ -104,8 +174,8 @@ function bufferStep (s, target, label) {
   if (s.idle >= STALL_AFTER && !disk) return { ...base, warn: true, detail: WARN.stall }
   // the bridge's read has sat on one missing piece while the rest of the file still arrives (a slow peer holds it)
   const onePiece = !disk && s.pieceWait >= PIECE_WAIT && s.speed > 0
-  const speeds = `${fmtSpeed(s.speed)} · ${plural(s.peers, 'peer')}`
-  const via = disk ? 'from the cache' : onePiece ? `waiting for one piece · ${speeds}` : s.source === 'waiting' && s.peers === 0 ? 'waiting for peers' : speeds
+  const speeds = `${fmtSpeed(s.speed)} · ${peersText(s.peers, s.mote)}`
+  const via = disk ? 'from the cache' : onePiece ? `waiting for one piece · ${speeds}` : s.source === 'waiting' && s.peers === 0 && s.mote == null ? 'waiting for peers' : speeds
   if (!m?.loaded) return { ...base, detail: disk ? 'reading from the cache' : `${fmtBytes(s.received)} received · ${via}`, fraction: null }
   // the seconds are there but the browser cannot show this position yet (it needs the keyframe before it)
   if (m.ahead >= target) return { ...base, detail: `${secs(m.ahead)} s buffered · preparing the picture`, fraction: null }
@@ -151,6 +221,8 @@ function fixStep (fix, label) {
  *   publicTrackers  the bridge announces this torrent to public-list trackers, beside its own or not (0.8.0)
  *   seek      null for the start, or { at } for a seek (at: seconds) or a stall (at: null)
  *   peers, waited (s since the torrent started), metadata (file details known)
+ *   mote      null, or one of your other Motes gives pieces now (peersOf, moteWatch): its name, '' when it
+ *             cannot be told which; the name is words only. peers leaves out the bridge's link to it
  *   received  bytes of this file so far, size: its length, speed: bytes/s, idle: s since the last new byte
  *   media     null before the element has metadata, else { loaded, ready, enough, ahead, left, blind }
  *             (mediaFacts):
@@ -167,7 +239,7 @@ function fixStep (fix, label) {
  * }
  */
 export function pipeline (s) {
-  const f = { kind: 'video', mode: 'webrtc', offline: false, seek: null, peers: 0, waited: 0, pieceWait: 0, metadata: false, received: 0, size: 0, speed: 0, idle: 0, media: null, audio: null, fix: null, error: null, local: null, source: null, ...s }
+  const f = { kind: 'video', mode: 'webrtc', offline: false, seek: null, peers: 0, mote: null, waited: 0, pieceWait: 0, metadata: false, received: 0, size: 0, speed: 0, idle: 0, media: null, audio: null, fix: null, error: null, local: null, source: null, ...s }
   let raw
   if (f.seek) {
     raw = [bufferStep(f, SEEK_AHEAD, f.seek.at != null ? `buffering at ${fmtTime(f.seek.at)}` : 'buffering')]
@@ -209,26 +281,28 @@ export function pipeline (s) {
 
 /**
  * The torrent page's status line, in the loader's words so the two never disagree.
- * facts: { torrent (a torrent object exists), connecting, metadata, peers, received, waited, mode,
+ * facts: { torrent (a torrent object exists), connecting, metadata, peers, mote (as for pipeline()), received, waited, mode,
  *          state: the bridge's torrent state ('paused' | 'unloaded' | 'checking' | 'live' | 'error') or null,
  *          offline: the browser reports no network; only in-page WebTorrent is held back by that }
  * -> { tone: 'live' | 'wait' | 'off', text, notice: null | { text, hint } }
  */
-export function torrentLine ({ torrent = false, connecting = false, metadata = false, peers = 0, received = 0, waited = 0, mode = 'webrtc', state = null, offline = false, held = false } = {}) {
+export function torrentLine ({ torrent = false, connecting = false, metadata = false, peers = 0, mote = null, received = 0, waited = 0, mode = 'webrtc', state = null, offline = false, held = false } = {}) {
   // the user paused it under bridge: not a stall, nothing to warn about
   if (held && torrent) return { tone: 'off', text: LABEL.held, notice: null }
   if (!torrent) return connecting ? { tone: 'wait', text: LABEL.starting, notice: null } : { tone: 'off', text: LABEL.offline, notice: null }
   // the bridge pauses a torrent with nothing to fetch: that is not "looking for peers", and no warning
   if (metadata && (state === 'paused' || state === 'unloaded')) return { tone: 'off', text: LABEL.idle, notice: null }
   if (metadata && state === 'checking') return { tone: 'wait', text: LABEL.checking, notice: null }
-  const live = peers > 0 || received > 0
+  const fed = peers > 0 || mote != null
+  const live = fed || received > 0
   if (offline && mode !== 'bridge' && !live) return { tone: 'off', text: LABEL.noNetwork, notice: { text: WARN.offline, hint: null } }
   let notice = null
-  if (peers === 0 && waited >= noPeersAfter(mode)) {
+  if (!fed && waited >= noPeersAfter(mode)) {
     notice = mode === 'bridge' ? { text: WARN.peersBridge, hint: null } : { text: WARN.peersWebrtc, hint: 'bridge' }
   }
-  if (!metadata) return { tone: 'wait', text: peers > 0 ? LABEL.meta : LABEL.peers, notice }
-  return live ? { tone: 'live', text: LABEL.connected, notice } : { tone: 'wait', text: LABEL.peers, notice }
+  if (!metadata) return { tone: 'wait', text: fed ? LABEL.meta : LABEL.peers, notice }
+  if (!live) return { tone: 'wait', text: LABEL.peers, notice }
+  return { tone: 'live', text: mote != null ? `${LABEL.connected} · ${peersText(peers, mote)}` : LABEL.connected, notice }
 }
 
 export const DOCK = {
@@ -245,7 +319,7 @@ export const DOCK = {
  * The audio dock's state, so a listener always sees whether sound is coming or being waited for.
  * facts: {
  *   opening   a file was asked for and has not reached the element yet (connecting, or its file list on the way)
- *   peers, metadata, waited (s since opening), mode, offline   as for pipeline()
+ *   peers, mote, metadata, waited (s since opening), mode, offline   as for pipeline()
  *   loaded    the element has a source (S.play is set)
  *   paused    the element is paused and nobody asked it to play
  *   ready     readyState >= HAVE_FUTURE_DATA: it can play at the playhead
@@ -262,7 +336,7 @@ export const DOCK = {
  * label or a warning, so the live region does not read ticking numbers.
  */
 export function dockState (s = {}) {
-  const f = { opening: false, peers: 0, metadata: false, waited: 0, mode: 'webrtc', offline: false, loaded: false, paused: true, ready: false, waiting: false, seeking: false, speed: 0, idle: 0, local: null, source: null, ahead: null, error: null, ...s }
+  const f = { opening: false, peers: 0, mote: null, metadata: false, waited: 0, mode: 'webrtc', offline: false, loaded: false, paused: true, ready: false, waiting: false, seeking: false, speed: 0, idle: 0, local: null, source: null, ahead: null, error: null, ...s }
   const out = (phase, label, detail = '', warn = false) => ({ phase, busy: phase === 'connect' || phase === 'buffer', label, detail, warn, announce: label + (warn ? '. ' + detail : '') })
   if (f.error) return out('error', 'cannot play', f.error, true)
   if (f.convert && !f.opening) {
@@ -276,10 +350,11 @@ export function dockState (s = {}) {
   }
   if (f.opening && !f.metadata) {
     if (f.local) return out('connect', DOCK.connect, f.local === 'kept' ? LABEL.kept : LABEL.cache)
-    if (f.offline && f.mode !== 'bridge' && f.peers === 0) return out('connect', DOCK.peers, WARN.offline, true)
-    if (f.peers === 0 && f.waited >= noPeersAfter(f.mode)) return out('connect', DOCK.peers, f.mode === 'bridge' ? WARN.peersBridge : WARN.peersWebrtc, true)
-    if (f.peers > 0 && f.waited >= SLOW_META_AFTER) return out('connect', DOCK.meta, WARN.meta, true)
-    return out('connect', f.peers > 0 ? DOCK.meta : f.waited < 1 ? DOCK.connect : DOCK.peers, f.peers > 0 ? plural(f.peers, 'peer') : '')
+    const fed = f.peers > 0 || f.mote != null
+    if (f.offline && f.mode !== 'bridge' && !fed) return out('connect', DOCK.peers, WARN.offline, true)
+    if (!fed && f.waited >= noPeersAfter(f.mode)) return out('connect', DOCK.peers, f.mode === 'bridge' ? WARN.peersBridge : WARN.peersWebrtc, true)
+    if (fed && f.waited >= SLOW_META_AFTER) return out('connect', DOCK.meta, WARN.meta, true)
+    return out('connect', fed ? DOCK.meta : f.waited < 1 ? DOCK.connect : DOCK.peers, fed ? peersText(f.peers, f.mote) : '')
   }
   if (f.opening) return out('buffer', DOCK.buffer, via(f))
   if (!f.loaded || f.paused) return out('pause', '')
@@ -291,8 +366,8 @@ export function dockState (s = {}) {
 function via (f) {
   if (f.local || f.source === 'disk') return f.local === 'kept' ? LABEL.kept : LABEL.cache
   const ahead = f.ahead > 0 ? `${Math.floor(f.ahead)} s ready · ` : ''
-  if (f.peers === 0) return ahead + (f.source === 'waiting' ? 'waiting for peers' : 'no peers yet')
-  return ahead + `${fmtSpeed(f.speed)} · ${plural(f.peers, 'peer')}`
+  if (f.peers === 0 && f.mote == null) return ahead + (f.source === 'waiting' ? 'waiting for peers' : 'no peers yet')
+  return ahead + `${fmtSpeed(f.speed)} · ${peersText(f.peers, f.mote)}`
 }
 
 /**

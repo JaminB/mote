@@ -363,3 +363,25 @@ describe('restoreSupported', () => {
     expect(restoreSupported('junk')).toBe(false)
   })
 })
+
+describe('your other Motes in the file and player lines (bridge 0.9)', () => {
+  it('fileWords: a Mote giving pieces is named, strangers counted apart', () => {
+    const w = fileState(file({ mode: 'warm', have: 50 * MB }))
+    expect(fileWords(w, { peers: 2, down: 2 * MB, mote: 'Desk' }).detail).toBe('50% · 50.0 MB of 100 MB · 2.0 MB/s from Desk and 2 peers')
+    expect(fileWords(w, { peers: 0, down: 2 * MB, mote: '' }).detail).toBe('50% · 50.0 MB of 100 MB · 2.0 MB/s from your other Mote')
+    expect(fileWords(w, { peers: 0, down: 0, mote: null }).detail).toBe('50% · 50.0 MB of 100 MB · waiting for peers')
+    expect(fileWords(w, { peers: 0, down: 0 }).detail).toBe('50% · 50.0 MB of 100 MB · waiting for peers')
+  })
+  it('servingLine: from a Mote, and waiting while one gives pieces', () => {
+    expect(servingLine({ source: 'peers' }, { peers: 1, down: 2 * MB, mote: 'Desk' }).text).toBe('from Desk and 1 peer at 2.0 MB/s')
+    expect(servingLine({ waiting: true }, { peers: 0, down: 0, mote: 'Desk' }).text).toBe('waiting for data · from Desk')
+    expect(servingLine({ waiting: true }, { peers: 0, down: 0, mote: null }).text).toBe('waiting for peers')
+  })
+  it('servingLine: the read split names a Mote giving pieces now, else peers', () => {
+    const s = { source: 'peers', fromDisk: 0, fromPeers: 4 * MB }
+    expect(servingLine(s, { peers: 0, down: MB, mote: 'Desk' }).text).toBe('from Desk at 1.0 MB/s · read 0% from cache, 100% from Desk and peers')
+    expect(servingLine(s, { peers: 2, down: MB, mote: '' }).text).toBe('from your other Mote and 2 peers at 1.0 MB/s · read 0% from cache, 100% from your other Mote and peers')
+    expect(servingLine(s, { peers: 2, down: MB, mote: null }).text).toBe('from 2 peers at 1.0 MB/s · read 0% from cache, 100% from peers')
+    expect(servingLine(s, { peers: 2, down: MB }).text).toBe('from 2 peers at 1.0 MB/s · read 0% from cache, 100% from peers')
+  })
+})

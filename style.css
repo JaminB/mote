@@ -287,6 +287,7 @@ main:focus, .theater:focus, .dlg:focus { outline: 0; }
 .actions { display: flex; flex-wrap: wrap; gap: var(--s2); margin-top: var(--s5); }
 .stats { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s5); margin-top: var(--s5); font-size: var(--t-small); color: var(--dim); text-transform: lowercase; }
 .stats b { color: var(--text); font-weight: var(--w-reg); font-variant-numeric: tabular-nums; }
+.stats .asis { text-transform: none; }
 .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--faint); margin-right: var(--s2); flex: none; }
 .dot.live { background: var(--accent); }
 .dot.wait { background: var(--warn); animation: pulse 1.2s infinite; }
@@ -735,6 +736,7 @@ body.has-dock .toasts { bottom: calc(var(--dockh) + var(--safe-b) + var(--s4)); 
 .bfield .field { grid-template-columns: minmax(140px, 200px) 1fr; margin: 0; color: var(--text); font-size: var(--t-body); }
 .bfield .opt { padding: var(--s1) 0; }
 .bfield small { color: var(--faint); font-size: var(--t-small); line-height: 1.4; }
+.bfield small + .quietline { margin: var(--s1) 0 0; }
 .bfield small.bpend { color: var(--accent); }
 .bin { display: inline-flex; align-items: center; gap: var(--s2); }
 .bin input { width: 18ch; }

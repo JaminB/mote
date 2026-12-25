@@ -550,3 +550,143 @@ describe('mediaFacts', () => {
     expect(mediaFacts(el({ duration: Infinity })).left).toBe(Infinity)
   })
 })
+
+describe('your other Motes giving pieces (bridge 0.9 `fromMotes`)', async () => {
+  const { peersOf, peersText, fromText, moteWatch, motePollDue, MOTE_GIVING_FOR, MOTE_POLL, MOTE_JOIN_FOR } = await import('../js/stages.js')
+  it('peersOf: the bridge\'s link to a Mote is not a stranger, once that Mote gave pieces; it gives now only when watched to', () => {
+    for (const [count, fromMotes, giving, want, why] of [
+      [3, undefined, true, { peers: 3, mote: false }, 'an older bridge: as it was'],
+      [3, null, false, { peers: 3, mote: false }, 'null'],
+      [3, { attached: false, pieces: 0, bytes: 0 }, true, { peers: 3, mote: false }, 'none attached'],
+      [3, { attached: true, pieces: 0, bytes: 0 }, true, { peers: 3, mote: false }, 'attached, nothing given yet: the link may not be up'],
+      [3, { attached: true, pieces: 4, bytes: 65536 }, true, { peers: 2, mote: true }, 'giving now: one of the peers is the link'],
+      [3, { attached: true, pieces: 4, bytes: 65536 }, false, { peers: 2, mote: false }, 'gave, gives nothing now: still the link, not a source'],
+      [3, { attached: true, pieces: 4 }, undefined, { peers: 2, mote: false }, 'giving not said'],
+      [3, { attached: true, pieces: 4 }, 'yes', { peers: 2, mote: false }, 'giving must be true'],
+      [1, { attached: true, pieces: 4 }, true, { peers: 0, mote: true }, 'only the link'],
+      [0, { attached: true, pieces: 4 }, true, { peers: 0, mote: true }, 'never below none'],
+      [3, { attached: false, pieces: 9 }, true, { peers: 3, mote: false }, 'gave before, let go now'],
+      [3, { attached: 'yes', pieces: 4 }, true, { peers: 3, mote: false }, 'attached must be true'],
+      [3, { attached: true, pieces: '4' }, true, { peers: 3, mote: false }, 'pieces must be a number'],
+      [3, { attached: true, pieces: -1 }, true, { peers: 3, mote: false }, 'a negative count'],
+      [3, [true], true, { peers: 3, mote: false }, 'not an object'],
+      [-2, undefined, false, { peers: 0, mote: false }, 'a bad count'],
+      [2.5, undefined, false, { peers: 0, mote: false }, 'not a whole count'],
+      [NaN, { attached: true, pieces: 1 }, true, { peers: 0, mote: true }, 'NaN']
+    ]) expect(peersOf(count, fromMotes, giving), why).toEqual(want)
+  })
+  it('moteWatch: a Mote gives now while its count grew in the last MOTE_GIVING_FOR seconds', () => {
+    const giving = moteWatch()
+    const at = (pieces, attached = true) => ({ attached, pieces, bytes: pieces * 65536 })
+    const s = 1000
+    expect(MOTE_GIVING_FOR).toBe(10)
+    expect(giving('a', at(0), 0), 'first read: nothing to compare with').toBe(false)
+    expect(giving('a', at(0), 2 * s), 'no growth').toBe(false)
+    expect(giving('a', at(4), 4 * s), 'grew').toBe(true)
+    expect(giving('a', at(4), 4 * s + 9999), 'the same read, within the window').toBe(true)
+    expect(giving('a', at(4), 14 * s), 'the window ends').toBe(false)
+    expect(giving('a', at(5), 15 * s), 'grew again').toBe(true)
+    expect(giving('b', at(5), 15 * s), 'per torrent: another torrent starts on its own').toBe(false)
+    expect(giving('a', at(2), 16 * s), 'fewer: a new run, compared from here').toBe(false)
+    expect(giving('a', at(3), 17 * s)).toBe(true)
+    expect(giving('a', at(3, false), 18 * s), 'let go').toBe(false)
+    expect(giving('a', at(3), 19 * s), 'attached again: compared from here').toBe(false)
+    expect(giving('a', null, 20 * s)).toBe(false)
+    expect(giving('a', at(9), 21 * s), 'forgotten by the null: first read again').toBe(false)
+    expect(giving('c', { attached: true, pieces: 1.5 }, 0)).toBe(false)
+    // the first read already counts pieces (the page opened mid-play): only a growth after it says giving
+    const g2 = moteWatch()
+    expect(g2('a', at(48), 0)).toBe(false)
+    expect(g2('a', at(52), 4 * s)).toBe(true)
+  })
+  it('motePollDue: /state again every MOTE_POLL s only while a Mote holds a torrent in view, or one may join it soon after it came into view', () => {
+    const s = 1000
+    expect(MOTE_POLL).toBe(4)
+    expect(MOTE_JOIN_FOR).toBe(20)
+    const off = { attached: false, pieces: 0 }
+    const on = { attached: true, pieces: 0 }
+    // [inView, last read, now, due, why]; every item came into view at 100 s unless it says
+    const T = 100 * s
+    for (const [inView, last, now, want, why] of [
+      [[{ fromMotes: on, live: false, since: T }], T, T + 4 * s, true, 'held by a Mote: every 4 s'],
+      [[{ fromMotes: on, live: true, since: T }], T + 600 * s, T + 604 * s, true, 'held: for as long as it is in view'],
+      [[{ fromMotes: on, live: false, since: T }], T, T + 4 * s - 1, false, 'too soon'],
+      [[{ fromMotes: off, live: true, since: T }], T, T + 4 * s, true, 'fetched, just came into view: a Mote may join'],
+      [[{ fromMotes: off, live: true, since: T }], T + 15 * s, T + 20 * s - 1, true, 'the last moment of the 20 s'],
+      [[{ fromMotes: off, live: true, since: T }], T + 16 * s, T + 20 * s, false, '20 s in view: no more'],
+      [[{ fromMotes: off, live: true, since: T }], T + 600 * s, T + 700 * s, false, 'long in view: never again'],
+      [[{ fromMotes: off, live: true }], 0, T, false, 'no time in view: not polled'],
+      [[{ fromMotes: off, live: false, since: T }], T, T + 5 * s, false, 'not fetched, not held'],
+      [[{ fromMotes: undefined, live: true, since: T }], T, T + 5 * s, false, 'an older bridge: never'],
+      [[{ fromMotes: null, live: true, since: T }], T, T + 5 * s, false, 'null'],
+      [[{ fromMotes: { attached: 'yes' }, live: false, since: T }], T, T + 5 * s, false, 'attached must be true'],
+      [[{ fromMotes: off, live: 'yes', since: T }], T, T + 5 * s, false, 'live must be true'],
+      [[{ fromMotes: off, live: false, since: T }, null, { fromMotes: on, since: 0 }], T, T + 5 * s, true, 'any of them'],
+      [[], 0, T, false, 'nothing in view'],
+      [null, 0, T, false, 'no list'],
+      [[{ fromMotes: on, since: T }], undefined, T, true, 'never read: due']
+    ]) expect(motePollDue(inView, last, now), why).toBe(want)
+    // a title in view, fetched, no Mote: at most 5 reads, all in its first 20 s
+    let last = 0; let reads = 0
+    for (let now = T; now < T + 300 * s; now += s) if (motePollDue([{ fromMotes: off, live: true, since: T }], last, now)) { reads++; last = now }
+    expect(reads).toBe(5)
+  })
+  it('a Mote that held the first half of a file: once playback is past it, no source, and the warnings come back', () => {
+    const giving = moteWatch()
+    const s = 1000
+    const fm = pieces => ({ attached: true, pieces, bytes: pieces * 65536 })
+    const facts = (count, f, now) => { const p = peersOf(count, f, giving('h', f, now)); return { peers: p.peers, mote: p.mote ? 'Desk' : null } }
+    // the first half comes from Desk (the link is the only peer the bridge counts)
+    facts(1, fm(0), 0)
+    let pf = facts(1, fm(40), 4 * s)
+    expect(pf).toEqual({ peers: 0, mote: 'Desk' })
+    expect(torrentLine({ torrent: true, metadata: true, ...pf, waited: 120, mode: 'bridge' }).text).toBe('connected · from Desk')
+    // playback is past the first half: the count stays, nothing arrives, no stranger
+    facts(1, fm(48), 8 * s)
+    pf = facts(1, fm(48), 30 * s)
+    expect(pf).toEqual({ peers: 0, mote: null })
+    expect(torrentLine({ torrent: true, metadata: false, ...pf, waited: 120, mode: 'bridge' })).toEqual({ tone: 'wait', text: LABEL.peers, notice: { text: WARN.peersBridge, hint: null } })
+    expect(dockState({ loaded: true, paused: false, waiting: true, ...pf, mode: 'bridge', source: 'waiting' }).detail).toBe('waiting for peers')
+    expect(dockState({ opening: true, ...pf, waited: 90, mode: 'bridge' }).warn).toBe(true)
+    const w = pipeline({ ...base, mode: 'bridge', ...pf, received: 0, media: null, source: 'waiting' })
+    expect(w.steps.find(x => x.id === 'buffer').detail).toContain('waiting for peers')
+    const p0 = pipeline({ kind: 'video', mode: 'bridge', ...pf, waited: 90 })
+    expect(p0.steps[0].warn).toBe(true)
+  })
+  it('peersText / fromText: named, unnamed, with and without strangers', () => {
+    expect(peersText(3)).toBe('3 peers')
+    expect(peersText(1, null)).toBe('1 peer')
+    expect(peersText(0, 'Desk')).toBe('from Desk')
+    expect(peersText(2, 'Desk')).toBe('from Desk and 2 peers')
+    expect(peersText(0, '')).toBe('from your other Mote')
+    expect(peersText(1, '')).toBe('from your other Mote and 1 peer')
+    expect(fromText(3)).toBe('from 3 peers')
+    expect(fromText(2, 'Desk')).toBe('from Desk and 2 peers')
+  })
+  it('the loader: the peers step is done once a Mote gives pieces, and says so', () => {
+    const r = pipeline({ kind: 'video', mode: 'bridge', peers: 0, mote: 'Desk', waited: 90 })
+    expect(r.steps[0]).toMatchObject({ id: 'peers', state: 'done', detail: 'from Desk' })
+    expect(r.steps[0].warn).toBeFalsy()
+    const b = pipeline({ ...base, mode: 'bridge', peers: 2, mote: '', media: null, speed: 2e6 })
+    expect(b.steps.find(s => s.id === 'buffer').detail).toContain('from your other Mote and 2 peers')
+    const w = pipeline({ ...base, mode: 'bridge', peers: 0, mote: 'Desk', received: 0, media: null, source: 'waiting' })
+    expect(w.steps.find(s => s.id === 'buffer').detail).not.toContain('waiting for peers')
+    expect(pipeline({ ...base, mode: 'bridge', peers: 0, received: 0, media: null, source: 'waiting' }).steps.find(s => s.id === 'buffer').detail).toContain('waiting for peers')
+  })
+  it('the torrent line and the dock: never "no peers" while a Mote gives pieces', () => {
+    expect(torrentLine({ torrent: true, metadata: true, peers: 0, mote: 'Desk', waited: 120, mode: 'bridge' })).toEqual({ tone: 'live', text: 'connected · from Desk', notice: null })
+    expect(torrentLine({ torrent: true, metadata: false, peers: 0, mote: '', waited: 120, mode: 'bridge' })).toEqual({ tone: 'wait', text: LABEL.meta, notice: null })
+    expect(torrentLine({ torrent: true, metadata: true, peers: 2, waited: 120, mode: 'bridge' }).text).toBe(LABEL.connected)
+    expect(dockState({ opening: true, peers: 0, mote: 'Desk', waited: 5, mode: 'bridge' })).toMatchObject({ label: DOCK.meta, detail: 'from Desk', warn: false })
+    expect(dockState({ opening: true, peers: 0, mote: null, waited: 90, mode: 'bridge' }).warn).toBe(true)
+    expect(dockState({ loaded: true, paused: false, waiting: true, peers: 0, mote: 'Desk', speed: 1e6, mode: 'bridge' }).detail).toContain('from Desk')
+    expect(dockState({ loaded: true, paused: false, waiting: true, peers: 0, mode: 'bridge', source: 'waiting' }).detail).toBe('waiting for peers')
+  })
+  it('slow file details: warned when only a Mote gives pieces, as with peers', () => {
+    expect(dockState({ opening: true, peers: 0, mote: 'Desk', waited: SLOW_META_AFTER, mode: 'bridge' })).toMatchObject({ label: DOCK.meta, detail: WARN.meta, warn: true })
+    expect(dockState({ opening: true, peers: 0, mote: 'Desk', waited: SLOW_META_AFTER - 1, mode: 'bridge' }).warn).toBe(false)
+    const m = pipeline({ kind: 'video', mode: 'bridge', peers: 0, mote: '', waited: SLOW_META_AFTER }).steps.find(x => x.id === 'meta')
+    expect(m).toMatchObject({ warn: true, detail: WARN.meta })
+    expect(pipeline({ kind: 'video', mode: 'bridge', peers: 0, mote: null, waited: SLOW_META_AFTER }).steps.find(x => x.id === 'meta').warn).toBe(false)
+  })
+})

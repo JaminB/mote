@@ -350,7 +350,8 @@ js/routes.js    hash routes + link builders, old routes -> new (canonicalHash), 
 js/nav.js       navigation: the bounded pivot row, apps / devices / settings sub-pivots, device tiles, the scope switch (tested)
 js/subtitles.js subtitles from torrents and plugins: SRT/WebVTT -> cues -> a clean file, plugins' tracks (tested)
 js/keys.js      keyboard shortcut and focus decisions, which press on a dialog's backdrop closes it (tested)
-js/bridgeinfo.js the bridge page: what the running bridge reports, its settings as fields, their bounds (tested)
+js/bridgeinfo.js the bridge page: what the running bridge reports, its settings as fields, their bounds; the switch
+                "play from your other Motes" only where `/bridge` `fromMotes.available`, a line where not (tested)
 js/platform.js  which bridge build fits this device, install steps (tested)
 js/onboard.js   bridge first: which notice a view gets (panel/banner/none) (tested)
 js/stages.js    the loader steps (start, seek), torrent status words, what the audio dock waits for, why a file did not play (tested)
@@ -1282,7 +1283,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   downloaded and how much of each. A stolen `nearby.json` with the switch on yields data. Reads of up to 16 MiB a
   piece, 4 at once: up to about 64 MiB in memory while lending. `upload` and `upLimit` do not apply to lending.
   **Playing from a pair** (0.9, `relay_pull.rs`, the loopback peer `relay_shim.rs`, setting `fromMotes`, **off by
-  default** until it has been run between two real bridges, applied at once; no control on the page yet; not available
+  default** until it has been run between two real bridges, applied at once; the page's switch **play from your other Motes** in the bridge's settings, drawn only when `/bridge` says `fromMotes.available`, one line instead where it is `false`; not available
   on macOS and Android, where the OS cannot say which process holds a loopback socket): before a load a request waits for
   (a play, a mode, a resume) the bridge asks each bridge that allowed this one and whose sealed list in this run (the
   page's, or one it asks itself, at most once a minute, again after 15 minutes; a list that could not be had is not asked
@@ -1310,7 +1311,18 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   HTTP while a seed held the other file, then a lender that went away mid-way with the torrent completed from the seed).
   Never run between two real bridges, on a real network or over Tailscale, or on Linux outside CI. Not done: the swarm
   peer counts (`/state`, the `Peers:` line, the stuck-piece kick's 2 live peers) still count the loopback peer as one
-  (for the page, PR 5: its peer count overlaps); pieces a lender gets after the last `have` are not announced until the
+  (the page leaves it out: `stages.js` `peersOf` drops one peer of a torrent whose `/state` `fromMotes` is attached and
+  has given pieces, `bridgeinfo.js` `strangers` drops `/bridge` `fromMotes.connections`; between a Mote's attaching
+  and its first piece the torrent's page counts one peer more than the bridge page. A Mote is a source only while
+  `stages.js` `moteWatch` sees its `pieces` grow, for `MOTE_GIVING_FOR` (10 s) after, `/state` read again every
+  `MOTE_POLL` (4 s) while a Mote holds a torrent in view (`attached`), or one being fetched is in its first
+  `MOTE_JOIN_FOR` (20 s) in view (`motePollDue`), never else (`/state` is the whole library). The page's own read
+  of `/state` every 3 s while visible comes first, so this one adds reads only while the page is hidden (audio in
+  the background): there a Mote that attaches later than 20 s after a title came into view is named only from the
+  next `/state` read (the page visible again, a reload, opening it again); then the loader, torrent line, dock,
+  file lines and fetching now say "from <name>" for the one bridge whose list says `"relay": 1` and names the torrent
+  (`remotes.js` `lenderName`; `mergeListing` drops `relay` when a list cannot be read), else "from your other
+  Mote"; the name is words only); pieces a lender gets after the last `have` are not announced until the
   next load asks; `downLimit` also limits pieces from a pair; a lender's list knowledge is in memory only, so after a
   restart the first play of a torrent waits for its lists (within the 2 s); PEX passes the loopback peer's address and
   port to the swarm (rule 8). The owner of the lending bridge learns which of its torrents this one loads (a play, a mode,
