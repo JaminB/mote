@@ -135,6 +135,7 @@ pub async fn prepare_load(app: &App, hx: &str) {
     let Ok(id) = Id20::from_str(hx) else {
         return;
     };
+    prepare_motes(app, hx, id).await;
     if app.session.get(TorrentIdOrHash::Hash(id)).is_some() {
         return;
     }
@@ -150,6 +151,30 @@ pub async fn prepare_load(app: &App, hx: &str) {
         |l| async move { crate::trackers::filter_many(&l).await.0 },
     )
     .await;
+}
+
+/// What paired bridges that lend hold of this torrent, asked before a load a request waits for
+/// (also of a torrent already loaded: a restored handle is loaded again before it starts, so its
+/// librqbit dials the seeder). Within `relay_pull::PREPARE`; never under `ops`.
+async fn prepare_motes(app: &App, hx: &str, id: Id20) {
+    if !app.pull.on() {
+        return;
+    }
+    let hosts = app
+        .nearby
+        .as_ref()
+        .map(|n| n.lock().unwrap().data.hosts.clone())
+        .unwrap_or_default();
+    if hosts.is_empty() || app.store.entry(hx).is_none() {
+        return;
+    }
+    let private = app.store.private_of(&app.session, id);
+    let info = app.store.info_path(hx);
+    let g = move || {
+        let l = crate::relay_host::layout(&std::fs::read(info).ok()?, id)?;
+        (!l.private).then_some(l.g)
+    };
+    app.pull.prepare(id.0, private, g, hosts).await;
 }
 
 /// `prepare_load` for several torrents a request will load (resume all), before `ops`: one check
@@ -433,6 +458,23 @@ pub(super) fn refused_reload_due(app: &App, h: &Handle, own: Option<usize>) -> b
             .is_some_and(|e| reloads(reload_of(app, h, &e.trackers)))
 }
 
+/// Is a reload due before this handle starts so it gets the loopback seeder as a peer
+/// (`relay_pull::reload_for_shim`)? As for a refused tracker, only paused and unread
+/// (`trackers::action`, `At::BeforeStart`).
+pub(super) fn motes_reload_due(app: &App, h: &Handle, own: Option<usize>) -> bool {
+    let id = h.info_hash();
+    let readers = app.store.readers_besides(id, own);
+    crate::trackers::action(
+        crate::trackers::Reload::Refused,
+        run_of(h),
+        readers,
+        At::BeforeStart,
+    ) == Act::Reload
+        && app
+            .pull
+            .reload_due(id.0, app.store.private_of(&app.session, id))
+}
+
 /// Before a paused handle starts (a play, a lease, warm or keep): one holding a tracker this run
 /// refused is loaded again first, so it never announces there. Only when nobody reads it (an open
 /// stream holds the old handle); `own`: the file of a stream request asking, whose own `Opening`
@@ -448,8 +490,16 @@ pub async fn reload_refused(app: &App, h: Handle, own: Option<usize>) -> Result<
         Made::Leave => false,
         Made::Refuse => return Err(refused_without_info(&app.store, id)),
     };
+    // or so that librqbit dials the loopback seeder (a handle not loaded with it in this run);
+    // never without its info dict, whose load would fail: it then starts as it is
+    let for_motes = !need && motes_reload_due(app, &h, own) && app.store.has_info(&hx);
+    let need = need || for_motes;
     reload_when(h, need, async {
-        logln!("Trackers: {hx} holds a tracker refused in this run; loading it again first");
+        if for_motes {
+            logln!("Motes: a torrent loaded again before it starts, to play from another Mote too");
+        } else {
+            logln!("Trackers: {hx} holds a tracker refused in this run; loading it again first");
+        }
         // librqbit 9.1 deletes the piece bitfield with the handle; it is taken before and put
         // back before the load, so only a torrent still checking is hashed in full.
         let out = take_out(&app.session, &app.store, id, Resume::Keep).await;

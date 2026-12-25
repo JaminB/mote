@@ -18,12 +18,9 @@ mod paths;
 mod peers;
 mod plugins;
 // Mote-to-Mote streaming: compiled in, exercised only by its tests until the later changes wire it.
-#[cfg_attr(not(test), allow(dead_code))]
 mod relay;
 mod relay_host;
-#[cfg_attr(not(test), allow(dead_code))]
 mod relay_pull;
-#[cfg_attr(not(test), allow(dead_code))]
 mod relay_shim;
 mod remotes;
 mod settings;
@@ -127,6 +124,9 @@ pub struct App {
     pub nearby: Option<Mutex<nearby::Nearby>>,
     /// Lending to pairs that may stream (`relay_host.rs`): this run's epoch, replay windows, places.
     pub lender: Arc<relay_host::Lender>,
+    /// Streaming from other Motes (`relay_pull.rs`): the setting `fromMotes`, what paired bridges
+    /// lend, the loopback seeder once started, the torrents loaded with it. This run only.
+    pub pull: Arc<relay_pull::Pull>,
     /// Answers searches while sharing is on; `None` also when the discovery port is taken.
     pub nearby_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// One search at a time.
@@ -642,6 +642,7 @@ async fn run(
             .flatten()
             .map(Mutex::new),
         lender: Arc::default(),
+        pull: Arc::new(relay_pull::Pull::new(s.from_motes)),
         nearby_task: Mutex::new(None),
         search_slot: tokio::sync::Semaphore::new(1),
         clock: std::time::Instant::now(),
@@ -1452,6 +1453,8 @@ fn session_options(
         fastresume: persist,
         runtime_worker_threads: Some(BLOCKING_PERMITS),
         concurrent_init_limit: Some(INIT_LIMIT),
+        // made here, as librqbit makes its own, so the loopback seeder knows its own librqbit
+        peer_id: Some(relay_pull::own_peer_id()),
         ..Default::default()
     }
 }

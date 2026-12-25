@@ -3,8 +3,9 @@
 //! routes (`relay_host.rs`, bridge/API.md), as the `PieceSource` of the loopback seeder
 //! (`relay_shim.rs`). Nothing here is trusted: every answer opens only with the pair's key, for
 //! its own request and status, and a piece is handed on only once its SHA-1 is the one in this
-//! bridge's own info dict (and librqbit checks it again). Not started by the bridge yet: only its
-//! tests run it, against a lender built from `relay_host`'s own handlers on 127.0.0.1.
+//! bridge's own info dict (and librqbit checks it again). `Pull` (below) is the bridge's runtime:
+//! the setting `fromMotes`, what paired bridges' lists say they lend, the seeder started the first
+//! time a torrent has a lender, and which handles were loaded with it as an initial peer.
 //!
 //! Every request goes to a stored private or CGNAT IPv4 literal that is not this machine
 //! (`remotes::dest_allowed`; loopback only under the `cfg(test)` scope), over a fresh connection
@@ -94,6 +95,7 @@ impl Counter {
         moved
     }
 
+    #[cfg(test)]
     pub fn epoch(&self) -> Option<[u8; 8]> {
         self.epoch
     }
@@ -355,7 +357,7 @@ impl Motes {
         })
     }
 
-    fn now(&self) -> u64 {
+    pub fn now(&self) -> u64 {
         self.start.elapsed().as_millis() as u64
     }
 
@@ -375,6 +377,33 @@ impl Motes {
 
     pub fn attached(&self, hash: &Hash) -> bool {
         self.torrents.lock().unwrap().contains_key(hash)
+    }
+
+    pub fn attached_count(&self) -> usize {
+        self.torrents.lock().unwrap().len()
+    }
+
+    /// The pieces of a torrent attached (the seeder's lookup: from memory, at once).
+    pub fn geometry(&self, hash: &Hash) -> Option<Arc<Geometry>> {
+        self.torrents.lock().unwrap().get(hash).map(|t| t.g.clone())
+    }
+
+    /// How long ago its lenders were last asked what they hold.
+    pub fn asked_ago(&self, hash: &Hash) -> Option<u64> {
+        let now = self.now();
+        let t = self.torrents.lock().unwrap();
+        t.get(hash)?
+            .lent
+            .iter()
+            .filter_map(|l| l.asked)
+            .max()
+            .map(|a| now.saturating_sub(a))
+    }
+
+    /// Every torrent lets go of its lenders.
+    pub fn detach_all(&self) {
+        self.torrents.lock().unwrap().clear();
+        self.bump();
     }
 
     /// The bridge behind `h`: the same one while its pair is the same (its counter goes on).
@@ -428,7 +457,7 @@ impl Motes {
         }
     }
 
-    fn has_any(&self, hash: &Hash) -> bool {
+    pub fn has_any(&self, hash: &Hash) -> bool {
         self.have(hash).is_some_and(|b| b.iter().any(|&x| x != 0))
     }
 
@@ -715,6 +744,322 @@ impl PieceSource for Motes {
                 None => Err("gone".into()),
             }
         }
+    }
+}
+
+// ---- this bridge's side: what it knows of the lenders, the seeder, the torrents attached ----
+
+/// How long a load that a request waits for (a play, a mode, a resume) waits for what the
+/// lenders hold before it goes on without them (the asking goes on, for the next load).
+pub const PREPARE: Duration = Duration::from_millis(2000);
+/// A paired bridge's list is asked again for lending at most this often (one the page asked for
+/// counts too), and not at all while the last is younger than `LIST_FRESH_MS`.
+pub const LIST_EVERY_MS: u64 = 60_000;
+pub const LIST_FRESH_MS: u64 = 15 * 60_000;
+/// What a torrent attached is asked again at most this often, when a load prepares it.
+pub const HAVE_AGAIN_MS: u64 = 20_000;
+
+/// This session's peer id, made once a run as librqbit makes its own: librqbit sends it in every
+/// handshake, and the seeder answers only a handshake that carries it.
+pub fn own_peer_id() -> librqbit::dht::Id20 {
+    static ID: std::sync::OnceLock<librqbit::dht::Id20> = std::sync::OnceLock::new();
+    *ID.get_or_init(|| librqbit::generate_azereus_style(*b"rQ", (9, 1, 0, 0)))
+}
+
+/// What a paired bridge's sealed list says of lending: `"relay": 1` (exactly), and the
+/// info-hashes it lists (`None` for a `same` answer, which lists none: the last list's stay).
+pub fn list_relay(plain: &[u8]) -> Option<(bool, Option<std::collections::HashSet<Hash>>)> {
+    let v: serde_json::Value = serde_json::from_slice(plain).ok()?;
+    let o = v.as_object()?;
+    let lends = o.get("relay").and_then(serde_json::Value::as_u64) == Some(1);
+    if o.get("same").and_then(serde_json::Value::as_bool) == Some(true) {
+        return Some((lends, None));
+    }
+    let hashes = o
+        .get("torrents")?
+        .as_array()?
+        .iter()
+        .filter_map(|t| crate::nearby::unhex::<20>(t.get("infoHash")?.as_str()?))
+        .collect();
+    Some((lends, Some(hashes)))
+}
+
+/// What one paired bridge's last list said.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Known {
+    pub lends: bool,
+    pub hashes: std::collections::HashSet<Hash>,
+    pub at: u64,
+}
+
+/// The bridges asked for a torrent's pieces: those whose last list said they lend and named it.
+pub fn lenders_of(known: &HashMap<String, Known>, hash: &Hash, hosts: &[Host]) -> Vec<Host> {
+    hosts
+        .iter()
+        .filter(|h| {
+            known
+                .get(&h.id)
+                .is_some_and(|k| k.lends && k.hashes.contains(hash))
+        })
+        .cloned()
+        .collect()
+}
+
+/// Whether a torrent is asked of other Motes at all: the owner's `fromMotes` on, never a private
+/// torrent, and some paired bridge lends it.
+pub fn attach_wanted(on: bool, private: bool, lenders: usize) -> bool {
+    crate::relay::wanted(private, u32::from(lenders > 0), lenders > 0, on)
+}
+
+/// Whether a load gives librqbit the seeder as an initial peer: as `attach_wanted`, and only once
+/// a lender said it holds a piece of it and the seeder listens.
+pub fn peer_given(on: bool, private: bool, holds: bool, listening: bool) -> bool {
+    on && !private && holds && listening
+}
+
+/// Whether a paused handle is loaded again before it starts: one the seeder would be given to that
+/// was not loaded with it in this run (librqbit never dials a peer added later, and a handle
+/// restored from its session list has none).
+pub fn reload_for_shim(given: bool, loaded_with_it: bool) -> bool {
+    given && !loaded_with_it
+}
+
+/// Streaming from other Motes in this run: the setting, the lists' word, the seeder, the
+/// torrents loaded with it.
+pub struct Pull {
+    on: Arc<std::sync::atomic::AtomicBool>,
+    motes: Arc<Motes>,
+    shim: tokio::sync::OnceCell<Option<crate::relay_shim::Shim>>,
+    known: Mutex<HashMap<String, Known>>,
+    asked: Mutex<HashMap<String, u64>>,
+    with_shim: Mutex<std::collections::HashSet<Hash>>,
+}
+
+impl Pull {
+    pub fn new(on: bool) -> Pull {
+        Pull::with(on, Scope::Lan)
+    }
+
+    pub fn with(on: bool, scope: Scope) -> Pull {
+        Pull {
+            on: Arc::new(on.into()),
+            motes: Motes::new(scope, None, Waits::default()),
+            shim: tokio::sync::OnceCell::new(),
+            known: Mutex::default(),
+            asked: Mutex::default(),
+            with_shim: Mutex::default(),
+        }
+    }
+
+    pub fn on(&self) -> bool {
+        self.on.load(Ordering::Relaxed)
+    }
+
+    /// The setting, applied at once: turned off, every torrent lets go of the lenders (the seeder
+    /// tells librqbit it holds nothing).
+    pub fn set_on(&self, on: bool) {
+        self.on.store(on, Ordering::Relaxed);
+        if !on {
+            self.motes.detach_all();
+        }
+    }
+
+    fn now(&self) -> u64 {
+        self.motes.now()
+    }
+
+    /// A paired bridge's list as it arrived (for the page or for this): what it lends.
+    pub fn note_list(&self, host: &str, plain: &[u8]) {
+        let Some((lends, hashes)) = list_relay(plain) else {
+            return;
+        };
+        let now = self.now();
+        let mut k = self.known.lock().unwrap();
+        let e = k.entry(host.to_string()).or_default();
+        e.lends = lends;
+        if let Some(h) = hashes {
+            e.hashes = h;
+        }
+        e.at = now;
+    }
+
+    /// A pair taken away: what its list said goes too.
+    pub fn forget_host(&self, host: &str) {
+        self.known.lock().unwrap().remove(host);
+    }
+
+    /// The seeder's address once it listens.
+    pub fn shim_addr(&self) -> Option<std::net::SocketAddr> {
+        self.shim.get().and_then(|s| s.as_ref()).map(|s| s.addr())
+    }
+
+    async fn shim(&self) -> Option<std::net::SocketAddr> {
+        let on = self.on.clone();
+        let motes = Arc::downgrade(&self.motes);
+        let s = self
+            .shim
+            .get_or_init(|| async move {
+                let lookup: crate::relay_shim::Lookup = Arc::new(move |h: &Hash| {
+                    if !on.load(Ordering::Relaxed) {
+                        return None;
+                    }
+                    motes.upgrade()?.geometry(h)
+                });
+                crate::relay_shim::start_with(
+                    own_peer_id().0,
+                    lookup,
+                    self.motes.clone(),
+                    Arc::new(crate::relay_shim::own_socket),
+                )
+                .await
+                .inspect_err(|_| elogln!("Motes: the loopback peer could not listen"))
+                .ok()
+            })
+            .await;
+        s.as_ref().map(|s| s.addr())
+    }
+
+    /// Before a load a request waits for: the paired bridges' lists when not known lately, then
+    /// what those that lend this torrent hold of it (`g`: its pieces, by its own info dict).
+    /// Within `PREPARE` when awaited; the asking goes on in the background.
+    pub async fn prepare(
+        self: &Arc<Self>,
+        hash: Hash,
+        private: bool,
+        g: impl FnOnce() -> Option<Geometry> + Send + 'static,
+        hosts: Vec<Host>,
+    ) {
+        if !self.on() || private || hosts.is_empty() {
+            self.motes.detach(&hash);
+            return;
+        }
+        let me = self.clone();
+        let work = tokio::spawn(async move { me.prepare_now(hash, g, hosts).await });
+        let _ = timeout(PREPARE, work).await;
+    }
+
+    async fn prepare_now(
+        &self,
+        hash: Hash,
+        g: impl FnOnce() -> Option<Geometry> + Send + 'static,
+        hosts: Vec<Host>,
+    ) {
+        let now = self.now();
+        let due: Vec<Host> = {
+            let k = self.known.lock().unwrap();
+            let mut a = self.asked.lock().unwrap();
+            let due: Vec<Host> = hosts
+                .iter()
+                .filter(|h| k.get(&h.id).is_none_or(|k| now >= k.at + LIST_FRESH_MS))
+                .filter(|h| a.get(&h.id).is_none_or(|t| now >= t + LIST_EVERY_MS))
+                .cloned()
+                .collect();
+            for h in &due {
+                a.insert(h.id.clone(), now);
+            }
+            due
+        };
+        let mut lists = tokio::task::JoinSet::new();
+        for h in due {
+            let scope = self.motes.scope;
+            lists.spawn(async move {
+                let got = crate::remotes::fetch_sealed(
+                    scope,
+                    &h,
+                    None,
+                    None,
+                    crate::remotes::LIST_TIMEOUT,
+                )
+                .await;
+                (h.id, got.ok().map(|(b, _)| b))
+            });
+        }
+        while let Some(r) = lists.join_next().await {
+            if let Ok((id, Some(b))) = r {
+                self.note_list(&id, &b);
+            }
+        }
+        let lenders = lenders_of(&self.known.lock().unwrap(), &hash, &hosts);
+        if !attach_wanted(self.on(), false, lenders.len()) {
+            self.motes.detach(&hash);
+            return;
+        }
+        if self.motes.attached(&hash) {
+            if self
+                .motes
+                .asked_ago(&hash)
+                .is_none_or(|a| a >= HAVE_AGAIN_MS)
+            {
+                self.motes.refresh(hash, &[], false).await;
+            }
+            return;
+        }
+        let Some(g) = tokio::task::spawn_blocking(g).await.ok().flatten() else {
+            return;
+        };
+        if self.shim().await.is_none() {
+            return;
+        }
+        let pieces = g.pieces();
+        self.motes.attach(hash, Arc::new(g), &lenders).await;
+        let have = self.motes.have(&hash).unwrap_or_default();
+        let n: u32 = have.iter().map(|b| b.count_ones()).sum();
+        logln!(
+            "Motes: {n} of {pieces} pieces of a torrent held by the {} bridges that lend it",
+            lenders.len()
+        );
+    }
+
+    /// The seeder as an initial peer of a load (`add_stored`), and the note that this handle has
+    /// it: never for a private torrent, with the setting off, before a lender said it holds a
+    /// piece of it, or while the seeder does not listen. Never stored, shared or put in a magnet.
+    pub fn initial_peer(&self, hash: Hash, private: bool) -> Option<std::net::SocketAddr> {
+        let at = self.shim_addr();
+        let given = peer_given(self.on(), private, self.motes.has_any(&hash), at.is_some());
+        let mut w = self.with_shim.lock().unwrap();
+        if given {
+            w.insert(hash);
+            at
+        } else {
+            w.remove(&hash);
+            None
+        }
+    }
+
+    /// Before a paused handle starts: loaded again so librqbit dials the seeder (`reload_refused`).
+    pub fn reload_due(&self, hash: Hash, private: bool) -> bool {
+        let given = peer_given(
+            self.on(),
+            private,
+            self.motes.has_any(&hash),
+            self.shim_addr().is_some(),
+        );
+        reload_for_shim(given, self.with_shim.lock().unwrap().contains(&hash))
+    }
+
+    /// `/state`'s `fromMotes` for one torrent: numbers and a boolean only, never a pair's name.
+    pub fn torrent_json(&self, hash: &Hash) -> serde_json::Value {
+        let (pieces, bytes) = self.motes.counts(hash).unwrap_or((0, 0));
+        serde_json::json!({ "attached": self.motes.has_any(hash), "pieces": pieces, "bytes": bytes })
+    }
+
+    /// `/bridge`'s `fromMotes`: the setting and this run's numbers.
+    pub fn bridge_json(&self) -> serde_json::Value {
+        let s = self.motes.stats();
+        serde_json::json!({
+            "on": self.on(),
+            "listening": self.shim_addr().is_some(),
+            "connections": self.shim.get().and_then(|s| s.as_ref()).map_or(0, |s| s.stats().open.load(Ordering::Relaxed)),
+            "attached": self.motes.attached_count(),
+            "pieces": s.pieces.load(Ordering::Relaxed),
+            "bytes": s.bytes.load(Ordering::Relaxed),
+            "failed": s.failed.load(Ordering::Relaxed),
+        })
+    }
+
+    #[cfg(test)]
+    pub fn motes(&self) -> &Arc<Motes> {
+        &self.motes
     }
 }
 
@@ -1568,5 +1913,453 @@ mod tests {
             s.windows(2).all(|w| w[1].0.c > w[0].0.c),
             "counters still only go up"
         );
+    }
+
+    // ---- this bridge's side ----
+
+    /// Rule 9, `list_relay` / `lenders_of`: only a list that says `"relay": 1` exactly, and only
+    /// for a torrent it names; a `same` answer keeps the torrents last named.
+    #[test]
+    fn a_bridge_is_asked_only_for_a_torrent_its_list_lends() {
+        let a = hex(&[1; 20]);
+        let list = |extra: &str| format!(r#"{{"v":1,"torrents":[{{"infoHash":"{a}"}}]{extra}}}"#);
+        let (lends, hashes) = list_relay(list(r#","relay":1"#).as_bytes()).unwrap();
+        assert!(lends);
+        assert_eq!(
+            hashes.unwrap().into_iter().collect::<Vec<_>>(),
+            vec![[1u8; 20]]
+        );
+        for (extra, why) in [
+            ("", "no relay"),
+            (r#","relay":2"#, "another level"),
+            (r#","relay":"1""#, "a string"),
+            (r#","relay":true"#, "a boolean"),
+        ] {
+            assert!(!list_relay(list(extra).as_bytes()).unwrap().0, "{why}");
+        }
+        assert_eq!(
+            list_relay(br#"{"v":1,"same":true,"relay":1}"#),
+            Some((true, None))
+        );
+        assert_eq!(list_relay(b"[]"), None);
+        assert_eq!(list_relay(br#"{"v":1}"#), None, "no torrents");
+        let bad = r#"{"v":1,"relay":1,"torrents":[{"infoHash":"XYZ"},{"infoHash":5},{}]}"#;
+        assert!(list_relay(bad.as_bytes()).unwrap().1.unwrap().is_empty());
+        let s = [7u8; 32];
+        let h1 = host("192.168.1.20", None, 6683, "p1234567", s);
+        let h2 = Host {
+            id: "b1b2c3d4".into(),
+            pid: "p7654321".into(),
+            ..h1.clone()
+        };
+        let h3 = Host {
+            id: "c1b2c3d4".into(),
+            pid: "p0000003".into(),
+            ..h1.clone()
+        };
+        let k = |lends, hs: &[[u8; 20]]| Known {
+            lends,
+            hashes: hs.iter().copied().collect(),
+            at: 0,
+        };
+        let known: HashMap<String, Known> = [
+            (h1.id.clone(), k(true, &[[1; 20]])),
+            (h2.id.clone(), k(false, &[[1; 20]])),
+            (h3.id.clone(), k(true, &[[2; 20]])),
+        ]
+        .into();
+        let ids = |v: Vec<Host>| v.into_iter().map(|h| h.id).collect::<Vec<_>>();
+        assert_eq!(
+            ids(lenders_of(
+                &known,
+                &[1; 20],
+                &[h1.clone(), h2.clone(), h3.clone()]
+            )),
+            ["a1b2c3d4"]
+        );
+        assert_eq!(
+            ids(lenders_of(&known, &[3; 20], &[h1.clone(), h3.clone()])),
+            Vec::<String>::new()
+        );
+        assert!(
+            lenders_of(&known, &[1; 20], &[h2, h3]).is_empty(),
+            "not lending, or not naming it"
+        );
+        assert!(
+            lenders_of(&HashMap::new(), &[1; 20], &[h1]).is_empty(),
+            "no list known"
+        );
+    }
+
+    /// Rule 9, `attach_wanted` / `peer_given` / `reload_for_shim`: never a private torrent, never
+    /// with the setting off, only with a lender that holds a piece and the seeder listening.
+    #[test]
+    fn the_seeder_is_given_only_as_the_owner_and_the_lenders_allow() {
+        assert!(attach_wanted(true, false, 1));
+        assert!(!attach_wanted(false, false, 1), "setting off");
+        assert!(!attach_wanted(true, true, 1), "private");
+        assert!(!attach_wanted(true, false, 0), "nobody lends it");
+        assert!(peer_given(true, false, true, true));
+        for (on, private, holds, listening, why) in [
+            (false, false, true, true, "setting off"),
+            (true, true, true, true, "private"),
+            (true, false, false, true, "no lender holds a piece"),
+            (true, false, true, false, "the seeder does not listen"),
+        ] {
+            assert!(!peer_given(on, private, holds, listening), "{why}");
+        }
+        assert!(
+            reload_for_shim(true, false),
+            "loaded without it: again first"
+        );
+        assert!(!reload_for_shim(true, true), "loaded with it");
+        assert!(!reload_for_shim(false, false), "not given");
+        assert!(!reload_for_shim(false, true));
+    }
+
+    /// Against the real lender: a list that lends it, then a load's preparation, then the seeder
+    /// as an initial peer; a private torrent, the setting off and a torrent no list names never.
+    #[tokio::test]
+    async fn a_load_gets_the_seeder_only_when_a_lender_holds_its_pieces() {
+        let d = testkit::dir("pull-wire");
+        let t = three();
+        let (h, _b) = lender(&d.0, &t, &[0, 1], true).await;
+        let list = format!(
+            r#"{{"v":1,"relay":1,"torrents":[{{"infoHash":"{}"}}]}}"#,
+            hex(&t.id.0)
+        );
+        let pull = Arc::new(Pull::with(true, Scope::TestLoopback));
+        assert_eq!(pull.initial_peer(t.id.0, false), None, "nothing known yet");
+        pull.note_list(&h.id, list.as_bytes());
+        let g = geometry(&t);
+        let gg = (*g).clone();
+        pull.prepare(t.id.0, true, move || Some(gg), vec![h.clone()])
+            .await;
+        assert!(!pull.motes().attached(&t.id.0), "private: never asked");
+        assert_eq!(pull.initial_peer(t.id.0, true), None);
+        let gg = (*g).clone();
+        pull.prepare(t.id.0, false, move || Some(gg), vec![h.clone()])
+            .await;
+        assert_eq!(pull.motes().have(&t.id.0), Some(bits(5, &[0, 1])));
+        let at = pull.shim_addr().expect("the seeder listens");
+        assert!(at.ip().is_loopback());
+        assert!(
+            pull.reload_due(t.id.0, false),
+            "a handle loaded before has it not"
+        );
+        assert_eq!(pull.initial_peer(t.id.0, false), Some(at));
+        assert!(!pull.reload_due(t.id.0, false), "loaded with it");
+        assert_eq!(
+            pull.initial_peer(t.id.0, true),
+            None,
+            "never for a private one"
+        );
+        assert!(
+            pull.reload_due(t.id.0, false),
+            "a load without it is noted too"
+        );
+        assert_eq!(pull.torrent_json(&t.id.0)["attached"], true);
+        assert_eq!(pull.bridge_json()["listening"], true);
+        // another torrent no list names
+        let other = torrent(vec![f("o.bin", 20_000)], 16384, false);
+        let go = (*geometry(&other)).clone();
+        pull.prepare(other.id.0, false, move || Some(go), vec![h.clone()])
+            .await;
+        assert!(!pull.motes().attached(&other.id.0));
+        assert_eq!(pull.initial_peer(other.id.0, false), None);
+        // the setting off: at once nothing, and nothing asked
+        pull.set_on(false);
+        assert_eq!(pull.initial_peer(t.id.0, false), None);
+        assert!(!pull.reload_due(t.id.0, false));
+        assert_eq!(pull.motes().have(&t.id.0), None);
+        let gg = (*g).clone();
+        pull.prepare(t.id.0, false, move || Some(gg), vec![h]).await;
+        assert!(!pull.motes().attached(&t.id.0), "off: never asked");
+        assert_eq!(pull.bridge_json()["on"], false);
+    }
+
+    // ---- the proof: real librqbit sessions on 127.0.0.1 (Linux in CI; not on Windows, where a
+    // listening seed raises the firewall prompt) ----
+
+    #[cfg(not(windows))]
+    mod proofs {
+        use super::*;
+        use crate::cache::torrent_bytes;
+        use crate::relay_shim::{own_socket, start_with, Lookup};
+        use librqbit::api::TorrentIdOrHash;
+        use librqbit::limits::LimitsConfig;
+        use librqbit::{
+            AddTorrent, AddTorrentOptions, Api, ListenerMode, ListenerOptions, ManagedTorrent,
+            Session, SessionOptions,
+        };
+        use std::net::SocketAddr;
+        use std::path::Path;
+        use std::time::Instant as Clock;
+
+        /// The bridge's own session options, quiet; its peer id the bridge's own (`own_peer_id`).
+        async fn getter(d: &Path) -> Arc<Session> {
+            let mut o = crate::session_options(&Default::default(), d, false, None, 250, None);
+            o.dht = None;
+            o.disable_local_service_discovery = true;
+            o.disable_upload = true;
+            o.runtime_worker_threads = None;
+            assert_eq!(o.peer_id, Some(own_peer_id()));
+            Session::new_with_opts(d.to_path_buf(), o).await.unwrap()
+        }
+
+        /// A real seed on 127.0.0.1 holding only the files `on_disk` of `t`.
+        async fn seeder(
+            d: &Path,
+            t: &T,
+            on_disk: &[usize],
+            bps: Option<u32>,
+        ) -> (Arc<Session>, SocketAddr) {
+            let mut at = 0;
+            for (k, x) in t.files.iter().enumerate() {
+                if on_disk.contains(&k) {
+                    std::fs::write(d.join(x.path.join("/")), &t.data[at..at + x.len]).unwrap();
+                }
+                at += x.len;
+            }
+            let s = Session::new_with_opts(
+                d.to_path_buf(),
+                SessionOptions {
+                    dht: None,
+                    disable_local_service_discovery: true,
+                    listen: Some(ListenerOptions {
+                        mode: ListenerMode::TcpOnly,
+                        listen_addr: (Ipv4Addr::LOCALHOST, 0).into(),
+                        ipv4_only: true,
+                        ..Default::default()
+                    }),
+                    ratelimits: LimitsConfig {
+                        upload_bps: bps.and_then(std::num::NonZeroU32::new),
+                        download_bps: None,
+                    },
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+            let opts = AddTorrentOptions {
+                overwrite: true,
+                output_folder: Some(d.to_str().unwrap().into()),
+                ..Default::default()
+            };
+            let add = AddTorrent::TorrentFileBytes(torrent_bytes(&t.info, &[]).into());
+            let h = s
+                .add_torrent(add, Some(opts))
+                .await
+                .unwrap()
+                .into_handle()
+                .unwrap();
+            h.wait_until_initialized().await.unwrap();
+            let at = s.listen_addr().unwrap();
+            (s, at)
+        }
+
+        async fn add(
+            s: &Arc<Session>,
+            d: &Path,
+            t: &T,
+            peers: Vec<SocketAddr>,
+        ) -> Arc<ManagedTorrent> {
+            let opts = AddTorrentOptions {
+                overwrite: true,
+                output_folder: Some(d.to_str().unwrap().into()),
+                initial_peers: Some(peers),
+                ..Default::default()
+            };
+            let add = AddTorrent::TorrentFileBytes(torrent_bytes(&t.info, &[]).into());
+            let h = s
+                .add_torrent(add, Some(opts))
+                .await
+                .unwrap()
+                .into_handle()
+                .unwrap();
+            h.wait_until_initialized().await.unwrap();
+            h
+        }
+
+        fn have(s: &Arc<Session>, h: &ManagedTorrent) -> usize {
+            let (bf, n) = Api::new(s.clone(), None)
+                .api_dump_haves(TorrentIdOrHash::Hash(h.info_hash()))
+                .unwrap();
+            (0..n as usize).filter(|&i| bf[i]).count()
+        }
+
+        /// Pieces librqbit took from the peer at `at`.
+        fn gave(h: &ManagedTorrent, at: SocketAddr) -> u32 {
+            let all =
+                serde_json::from_value(serde_json::json!({ "state": "all" })).unwrap_or_default();
+            h.live()
+                .and_then(|l| {
+                    l.per_peer_stats_snapshot(all)
+                        .peers
+                        .get(&at.to_string())
+                        .map(|p| p.counters.downloaded_and_checked_pieces)
+                })
+                .unwrap_or(0)
+        }
+
+        async fn until(what: &str, limit: Duration, want: impl Fn() -> bool) -> Duration {
+            let t = Clock::now();
+            while !want() {
+                assert!(t.elapsed() < limit, "{what}: not within {limit:?}");
+                sleep(ms(50)).await;
+            }
+            t.elapsed()
+        }
+
+        fn files_equal(d: &Path, t: &T) -> bool {
+            let mut at = 0;
+            t.files.iter().all(|x| {
+                let ok = std::fs::read(d.join(x.path.join("/")))
+                    .is_ok_and(|b| b == t.data[at..at + x.len]);
+                at += x.len;
+                ok
+            })
+        }
+
+        /// (i) End to end: bridge A (a real session, the seeder as an initial peer through `Pull`
+        /// with its admission) pulls a file's pieces over HTTP from lender B (`relay_host`'s own
+        /// routes) while a real seed holds only the other file: A completes, its files are the
+        /// torrent's, the pieces B lacks came from the seed. Then B goes away mid-way and A
+        /// completes from a seed alone.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn relay_proof_i_a_mote_lends_what_it_holds_and_the_swarm_the_rest() {
+            const N: usize = 32 * 16384;
+            let root = testkit::dir("proof-i");
+            let t = torrent(vec![f("a.bin", N), f("b.bin", N)], 16384, false);
+            let g = geometry(&t);
+            let (bd, sd, ad) = (root.0.join("b"), root.0.join("seed"), root.0.join("a"));
+            for x in [&bd, &sd, &ad] {
+                std::fs::create_dir_all(x).unwrap();
+            }
+            let a_pieces: Vec<u32> = (0..32).collect();
+            let (h, b) = lender(&bd, &t, &a_pieces, true).await;
+            let (seed, seed_at) = seeder(&sd, &t, &[1], None).await;
+            let pull = Arc::new(Pull::with(true, Scope::TestLoopback));
+            let list = format!(
+                r#"{{"v":1,"relay":1,"torrents":[{{"infoHash":"{}"}}]}}"#,
+                hex(&t.id.0)
+            );
+            pull.note_list(&h.id, list.as_bytes());
+            let t0 = Clock::now();
+            let gg = (*g).clone();
+            pull.prepare(t.id.0, false, move || Some(gg), vec![h]).await;
+            let shim_at = pull
+                .initial_peer(t.id.0, false)
+                .expect("the seeder is given");
+            let prepared = t0.elapsed();
+            let get = getter(&ad).await;
+            let th = add(&get, &ad, &t, vec![shim_at, seed_at]).await;
+            let took = until("whole", Duration::from_secs(60), || have(&get, &th) == 64).await;
+            assert!(files_equal(&ad, &t), "the files are the torrent's");
+            let (from_b, _) = pull.motes().counts(&t.id.0).unwrap();
+            let (shim_gave, seed_gave) = (gave(&th, shim_at), gave(&th, seed_at));
+            eprintln!(
+                "relay_proof i: prepared (lists known, have asked, seeder up) in {prepared:?}; whole in {took:?}; \
+                 pieces from B over HTTP {from_b}, librqbit took {shim_gave} from the seeder and {seed_gave} from the seed; \
+                 B's uses {}; failures {}",
+                used(&b),
+                pull.motes().stats().failed.load(Ordering::Relaxed)
+            );
+            assert!(
+                from_b > 0 && from_b <= 32,
+                "only pieces B holds came from it: {from_b}"
+            );
+            assert!(
+                seed_gave >= 32,
+                "every piece B lacks came from the seed: {seed_gave}"
+            );
+            assert_eq!(pull.motes().stats().failed.load(Ordering::Relaxed), 0);
+            get.stop().await;
+            seed.stop().await;
+
+            // B goes away mid-way: A completes from a slow full seed
+            let root2 = testkit::dir("proof-i-gone");
+            let (bd, sd, ad) = (root2.0.join("b"), root2.0.join("seed"), root2.0.join("a"));
+            for x in [&bd, &sd, &ad] {
+                std::fs::create_dir_all(x).unwrap();
+            }
+            let all: Vec<u32> = (0..64).collect();
+            let (h, b, stop) = {
+                let (h, b) = lender(&bd, &t, &all, true).await;
+                // the same lender behind a listener that can be stopped
+                let (port, stop) = testkit::serve_stoppable(b.clone()).await;
+                (Host { port, ..h }, b, stop)
+            };
+            let (seed, seed_at) = seeder(&sd, &t, &[0, 1], Some(256 * 1024)).await;
+            let motes = Motes::new(Scope::TestLoopback, None, Waits::default());
+            assert!(motes.attach(t.id.0, g.clone(), &[h]).await);
+            /// The lender, a piece every 300 ms: slow enough to go away mid-way.
+            struct Slow(Arc<Motes>);
+            impl PieceSource for Slow {
+                fn have(&self, h: &Hash) -> Option<Vec<u8>> {
+                    self.0.have(h)
+                }
+                fn changed(&self) -> watch::Receiver<u64> {
+                    self.0.changed()
+                }
+                fn fetch(
+                    &self,
+                    h: Hash,
+                    i: u32,
+                ) -> impl Future<Output = Result<Vec<u8>, String>> + Send {
+                    let m = self.0.clone();
+                    async move {
+                        sleep(ms(300)).await;
+                        m.fetch(h, i).await
+                    }
+                }
+            }
+            let (id, gl) = (t.id.0, g.clone());
+            let lookup: Lookup = Arc::new(move |x: &Hash| (*x == id).then(|| gl.clone()));
+            let shim = start_with(
+                own_peer_id().0,
+                lookup,
+                Arc::new(Slow(motes.clone())),
+                Arc::new(own_socket),
+            )
+            .await
+            .unwrap();
+            let get = getter(&ad).await;
+            let th = add(&get, &ad, &t, vec![shim.addr(), seed_at]).await;
+            until("a few pieces from B", Duration::from_secs(30), || {
+                motes.counts(&t.id.0).is_some_and(|c| c.0 >= 2)
+            })
+            .await;
+            stop.abort();
+            let gone = Clock::now();
+            let (before, _) = motes.counts(&t.id.0).unwrap();
+            let took = until("whole after B went away", Duration::from_secs(120), || {
+                have(&get, &th) == 64
+            })
+            .await;
+            assert!(files_equal(&ad, &t), "the files are the torrent's");
+            let (after, _) = motes.counts(&t.id.0).unwrap();
+            let st = shim.stats();
+            eprintln!(
+                "relay_proof i: B went away after {before} pieces ({after} in all, some in flight); whole {took:?} later \
+                 ({:?} since); seed gave {}; failures {}; seeder accepted {} refused {} failed {}; B's uses {}",
+                gone.elapsed(),
+                gave(&th, seed_at),
+                motes.stats().failed.load(Ordering::Relaxed),
+                st.accepted.load(Ordering::Relaxed),
+                st.refused.load(Ordering::Relaxed),
+                st.failed.load(Ordering::Relaxed),
+                used(&b)
+            );
+            assert!(after < 64, "not everything from B");
+            assert!(gave(&th, seed_at) as u64 + after >= 64);
+            assert_eq!(
+                st.refused.load(Ordering::Relaxed),
+                0,
+                "librqbit's socket was admitted as this process's"
+            );
+            get.stop().await;
+            seed.stop().await;
+        }
     }
 }

@@ -1166,6 +1166,7 @@ fn info_json(app: &App) -> Value {
         "update": update_json(app),
         "trackerList": crate::tracklist::info_json(app),
         "incoming": incoming,
+        "fromMotes": app.pull.bridge_json(),
     })
 }
 
@@ -1264,6 +1265,7 @@ fn apply_live(app: &App, s: &crate::settings::Settings) {
     app.fetch_on.store(s.fetch, Ordering::Relaxed);
     app.discover_on.store(s.discover, Ordering::Relaxed);
     crate::tracklist::set_on(app, s.tracker_list);
+    app.pull.set_on(s.from_motes);
     let mut r = app.running.lock().unwrap();
     if !app.locks.cache_limit {
         r.cache_limit = s.cache_limit;
@@ -1274,6 +1276,7 @@ fn apply_live(app: &App, s: &crate::settings::Settings) {
     r.discover = s.discover;
     r.autostart = s.autostart;
     r.tracker_list = s.tracker_list;
+    r.from_motes = s.from_motes;
 }
 
 /// Answer first, then shut down cleanly; `main` starts the same program again (same path, same
@@ -2899,6 +2902,10 @@ async fn remotes_relay_list(
     let ts = on_tailscale();
     let got = if let Some(h) = paired_host(&app, &id) {
         let r = fetch_sealed(Scope::Lan, &h, ts, etag, LIST_TIMEOUT).await;
+        // what it lends this bridge (`"relay": 1`) and which torrents: memory only
+        if let Ok((b, _)) = &r {
+            app.pull.note_list(&h.id, b);
+        }
         // where it is reached from outside the home, in its own (sealed) words
         let alt = r.as_ref().ok().and_then(|(b, _)| said_alt(b));
         if alt.is_some() && alt != h.alt {

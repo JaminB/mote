@@ -2036,6 +2036,11 @@ pub mod testkit {
 
     /// The two routes as `api.rs` serves them, `share_guard`'s lending checks included.
     pub async fn serve(h: Arc<Host>) -> u16 {
+        serve_stoppable(h).await.0
+    }
+
+    /// `serve`, and the handle that stops listening (a lender that goes away).
+    pub async fn serve_stoppable(h: Arc<Host>) -> (u16, tokio::task::AbortHandle) {
         use axum::{
             extract::{ConnectInfo, Path as P, RawQuery},
             http::HeaderMap,
@@ -2097,10 +2102,10 @@ pub mod testkit {
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = l.local_addr().unwrap().port();
         h.port.store(port, std::sync::atomic::Ordering::Relaxed);
-        tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             axum::serve(l, app.into_make_service_with_connect_info::<SocketAddr>()).await
         });
-        port
+        (port, task.abort_handle())
     }
 
     /// The pair as the asking bridge holds it: `nearby`'s own ask, the owner's allow (`stream`).

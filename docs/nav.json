@@ -17,7 +17,8 @@
     {
       "title": "The bridge",
       "pages": [
-        { "file": "bridge.md", "title": "The bridge" }
+        { "file": "bridge.md", "title": "The bridge" },
+        { "file": "motes.md", "title": "Streaming between your Motes" }
       ]
     },
     {
