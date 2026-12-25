@@ -184,8 +184,9 @@ The exports the host calls, each async, each optional:
 module.exports = {
   // contributes.search: -> { items: [{ title, subtitle?, meta?: [text], magnet?, link?, image?, size?, year? }], more? }
   //   `query` holds the search's plain words: Mote's own field words are taken out of it before you get them,
-  //   and `kind` ('movie', 'show', 'album', 'audiobook' or 'other'), `year` and `res` ('1080p' or '2160p')
-  //   carry what the search named beside them, each null when it named none (a range, a negation or two of them)
+  //   and `kind` ('movie', 'show', 'album', 'audiobook' or 'other'), `year` (a string) and `res` (a
+  //   resolution as Mote spells it: '720p', '1080p', '2160p') carry what the search named beside them, each
+  //   null when it named none (a range, a negation or two of them)
   async search ({ provider, query, page, kind, year, res }) {},
   // contributes.tabs: -> a view tree
   async view ({ tab, path, query }) {},
