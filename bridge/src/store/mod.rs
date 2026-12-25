@@ -141,6 +141,11 @@ pub struct Store {
     tick_pick: Mutex<Option<Vec<(String, usize)>>>,
     /// Torrents whose player waits on one piece (`stuck.rs`), and their recent kicks. Memory only.
     stuck: Mutex<HashMap<Id20, crate::stuck::Watch>>,
+    /// Keep copies across volumes under way or waiting for their commit (`keep.rs`, `start_copy`,
+    /// `settle_copies`). Memory only: a part a quit left is swept at the next start.
+    copies: Mutex<Vec<KeepCopy>>,
+    /// How many of them copy at once (`COPIES_AT_ONCE`): the rest wait their turn.
+    copy_slots: Arc<tokio::sync::Semaphore>,
 }
 
 /// What this run knows of one torrent beside the index. Memory only.
@@ -484,6 +489,8 @@ impl Store {
             prerolls: Default::default(),
             tick_pick: Default::default(),
             stuck: Default::default(),
+            copies: Default::default(),
+            copy_slots: Arc::new(tokio::sync::Semaphore::new(COPIES_AT_ONCE)),
         }
     }
 
@@ -549,6 +556,7 @@ impl Store {
     /// An error when the index could not be written (also for a part recorded in memory by an
     /// earlier try whose save failed): then no copy may start, or a crash part way would leave a
     /// part no record names, whose name `copy_new` refuses for ever.
+    #[cfg(test)]
     fn note_part(&self, p: &Path) -> std::io::Result<bool> {
         let had = record_part(&mut self.index.lock().unwrap().parts, p);
         if !had || self.dirty.load(Ordering::Relaxed) {
@@ -1292,6 +1300,9 @@ pub async fn set_mode(
         }
         app.store.clear_holds(hx, &idxs);
         app.store.mark_dirty();
+        if mode != Mode::Keep {
+            app.store.cancel_copies(hx, Some(&idxs));
+        }
         let id = Id20::from_str(hx).map_err(fail_internal)?;
         if mode != Mode::Stream {
             ensure_loaded(app, hx, true, vec![]).await?;
@@ -1309,6 +1320,7 @@ async fn drop_cache_locked(app: &App, hx: &str) -> Result<(), Fail> {
     if app.store.any_readers(id) {
         return Err(Fail::Conflict("the torrent is being read".into()));
     }
+    app.store.cancel_copies(hx, None);
     drop_from_session(app, id).await;
     // librqbit removes these only for a torrent it has loaded; after a session list was set aside
     // one the index has not added again still has them.
@@ -1449,6 +1461,7 @@ fn torrent_json_of(
                 "complete": have >= f.length,
                 "held": f.held,
                 "localPath": kp.map(|p| p.display().to_string()),
+                "copying": app.store.copying(hx, Some(i)),
             })
         })
         .collect();
@@ -1683,6 +1696,7 @@ pub async fn tick(app: &App) {
     unstick(app, &ids).await;
     recount(app, &ids).await;
     load_unloaded(app).await;
+    settle_copies(app).await;
     if app.store.persistent {
         let alive = page_alive(app);
         let mut rows: Vec<(String, u64, u64, bool)> = Vec::new();
@@ -1700,6 +1714,7 @@ pub async fn tick(app: &App) {
                 pinned(&views(app, &h, &e, alive)),
                 app.store.any_readers(id),
                 app.store.holds_preroll(id),
+                app.store.copying(&hx, None),
             );
             rows.push((hx, cached_bytes(app, id, &e), e.last_used, pin));
         }
@@ -2589,6 +2604,125 @@ mod tests {
         }
     }
 
+    /// 0.8.1, by the sources: a keep copy across volumes runs without `ops`. Only `start_copy`
+    /// copies into the keep directory, in a task it does not wait for (no async fn: it holds no
+    /// guard, and the tick's `ops` ends while the copy goes on), after its part was recorded and only
+    /// when no other copy writes there; only `place_into` puts a part in place, durable before the
+    /// cache's copy goes; `move_to_keep` copies nothing, and no batch of a torrent with a copy runs.
+    /// The tick settles them under its `ops` after `load_unloaded`, taking only a torrent's whole
+    /// set of ended copies; a torrent with one is not evicted; a torrent's data goes and a file
+    /// leaves keep mode only after their copies were told to stop (nothing waits); and the exit
+    /// stops every copy before it pauses and flushes.
+    #[test]
+    fn a_keep_copy_runs_outside_ops_and_is_settled_under_it() {
+        let code = store_code();
+        let spawn = body_of(&code, "fnspawn_copy(");
+        assert!(spawn.contains("copy_checked(a,b,&halt,check,step,sync_part)"));
+        assert!(!code.contains("asyncfnspawn_copy(") && !code.contains("asyncfnstart_copies"));
+        let at = |s: &str| spawn.find(s).unwrap();
+        // a stopped queued copy ends before a slot; the stop is asked again with the slot
+        assert!(at("ifwatch.load(Ordering::Relaxed){returnstopped();}") < at("acquire_owned()"));
+        assert!(
+            spawn
+                .matches("ifwatch.load(Ordering::Relaxed){returnstopped();}")
+                .count()
+                == 2
+        );
+        assert!(at("acquire_owned()") < at("spawn_blocking("));
+        let prep = body_of(&code, "fnprepare_copy(");
+        assert!(prep.find("letbusy=").unwrap() < prep.find("record_part(").unwrap());
+        let batch = body_of(&code, "fnstart_copies_by(");
+        let at = |s: &str| batch.find(s).unwrap();
+        assert!(at("prepare_copy(store,c,&ready)") < at("save(store)"));
+        assert!(at("save(store)") < at("spawn_copy(store,hx,p,between.clone())"));
+        assert!(
+            batch.contains("returnfailed;}}for") || batch.contains("returnfailed;}}forpinready")
+        );
+        // the part is made before the source is opened, and removed only when made here
+        let part = body_of(&code, "fncopy_part(");
+        assert!(part.find(".create_new(true)").unwrap() < part.find("copy(src,part)").unwrap());
+        let checked = body_of(&code, "fncopy_checked(");
+        assert!(!checked.contains("create_new"));
+        assert!(body_of(&code, "fndrop_copy(")
+            .contains("ife.created&&store.index.lock().unwrap().parts.contains(&c.part)"));
+        assert!(code.contains("\"copying\":app.store.copying(hx,Some(i)),"));
+        let within = |sig: &str, at: usize| {
+            let from = code.find(sig).unwrap();
+            (from..from + body_of(&code, sig).len()).contains(&at)
+        };
+        for (call, sites) in [
+            (
+                "copy_checked(",
+                &["fncopy_checked(", "fncopy_new(", "fnspawn_copy("][..],
+            ),
+            (
+                "copy_part(",
+                &["fncopy_part(", "fnspawn_copy(", "fnkeep_copy_over("][..],
+            ),
+            ("spawn_copy(", &["fnspawn_copy(", "fnstart_copies_by("][..]),
+            (
+                "finish_copy(",
+                &["fnfinish_copy(", "asyncfnplace_into(", "fnkeep_copy_over("][..],
+            ),
+            (
+                "finish_copy_by(",
+                &["fnfinish_copy_by(", "fnfinish_copy("][..],
+            ),
+            (
+                "place_into(",
+                &["asyncfnplace_into(", "asyncfnplace_copies("][..],
+            ),
+            (
+                "take_copies(",
+                &["fntake_copies(", "asyncfntake_ended("][..],
+            ),
+            (
+                "settle_copies(",
+                &["pub(super)asyncfnsettle_copies(", "pubasyncfntick("][..],
+            ),
+            (
+                "cancel_copies(",
+                &[
+                    "pub(super)fncancel_copies(",
+                    "asyncfndrop_cache_locked(",
+                    "pubasyncfnset_mode(",
+                ][..],
+            ),
+        ] {
+            let found: Vec<usize> = code.match_indices(call).map(|(i, _)| i).collect();
+            assert_eq!(found.len(), sites.len(), "{call}");
+            for at in found {
+                assert!(sites.iter().any(|s| within(s, at)), "{call} at {at}");
+            }
+        }
+        assert!(body_of(&code, "fnfinish_copy(").contains(
+            "finish_copy_by(src,dst,part,link,sync_placed,|p|{std::fs::remove_file(p)})"
+        ));
+        assert!(body_of(&code, "fnsync_part(").contains("f.sync_all()"));
+        assert!(body_of(&code, "asyncfntake_ended(").contains("store.take_copies(|c|c.hx==hx)"));
+        assert!(!body_of(&code, "pub(super)fncancel_copies(").contains(".await"));
+        let batch = body_of(&code, "asyncfnkeep_batch(");
+        assert!(batch.contains("Fail>{ifstore.copying(hx,None){returnOk(None);}"));
+        assert!(batch.contains("p.exists()||places.contains(&folded(&p))"));
+        let mv = body_of(&code, "pub(super)asyncfnmove_to_keep(");
+        assert!(!mv.contains("copy_checked") && !mv.contains("note_part"));
+        let tick = body_of(&code, "pubasyncfntick(");
+        assert!(tick.contains("load_unloaded(app).await;settle_copies(app).await;"));
+        assert!(tick.contains("app.store.holds_preroll(id),app.store.copying(&hx,None),"));
+        assert!(body_of(&code, "asyncfndrop_cache_locked(")
+            .contains("app.store.cancel_copies(hx,None);drop_from_session(app,id).await;"));
+        assert!(body_of(&code, "pubasyncfnset_mode(")
+            .contains("ifmode!=Mode::Keep{app.store.cancel_copies(hx,Some(&idxs));}"));
+        let main = sources()
+            .into_iter()
+            .find(|(n, ..)| n == "main.rs")
+            .unwrap()
+            .2;
+        let run = body_of(&main, "asyncfnrun(");
+        let stop = run.find("app.store.stop_copies();").unwrap();
+        assert!(stop < run.find("store::pause_all(&app).await;").unwrap());
+    }
+
     /// S1, by the sources: `ops` is locked plainly only by the tasks of their own (the tick,
     /// start-up, the start sweep, tracker upkeep); everything a request reaches takes it through
     /// `ops_owned` and runs it `to_end`.
@@ -3351,6 +3485,10 @@ mod tests {
             rates: _,
             // not per torrent: set and cleared within one tick
             tick_pick: _,
+            // per file, settled by `cancel_copies` before the data goes, or by the tick
+            copies: _,
+            // bridge-wide, nothing of one torrent
+            copy_slots: _,
             // not per torrent
             dirs: _,
             persistent: _,

@@ -1136,7 +1136,8 @@ const EXIT_FLUSH_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 /// writes but the one when a handle is dropped, which fails by then and would write the same
 /// pieces): each torrent's pieces to its resume file (`flush_resume`), under `ops`, so no take-out,
 /// load or start of the tick or a request writes the same file or runs the torrent meanwhile. A
-/// section that holds `ops` longer than `EXIT_FLUSH_WAIT` (a keep move across volumes) leaves the
+/// section that holds `ops` longer than `EXIT_FLUSH_WAIT` (a tracker upkeep pass; a keep copy across
+/// volumes runs outside it from 0.8.1, and the exit stops it first, `stop_copies`) leaves the
 /// files as librqbit last wrote them: said once.
 pub async fn flush_at_exit(app: &App) {
     if !app.store.persistent {

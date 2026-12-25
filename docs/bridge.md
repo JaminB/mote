@@ -120,7 +120,7 @@ Each file the bridge knows is in one of three modes, chosen on the torrent's pag
 
 - **stream** (the default): fetched while you play it; what arrived stays in the cache until the limit pushes it out.
 - **warm**: the whole file is fetched now, into the cache, so it plays later without waiting. It can still be deleted when room is needed.
-- **keep**: the whole file is fetched and moved to the keep folder under its real name. Kept files are never deleted by the bridge; **delete file** removes one, and **move to cache** gives it back to the cache.
+- **keep**: the whole file is fetched and moved to the keep folder under its real name. Kept files are never deleted by the bridge; **delete file** removes one, and **move to cache** gives it back to the cache. When the keep folder is on another drive, the file is copied there in the background: while the copy runs you can still play it from the cache, and the bridge goes on answering. The files of one torrent move into place together, once all their copies are whole and nobody is playing that torrent (at most two files are copied at a time); if you change its mode, drop its cached data or remove the torrent meanwhile, the copy stops and its unfinished copy is deleted. A copy cut off by a quit is started again later.
 
 **drop cached data** deletes a torrent's cached data; the torrent stays in your library and kept files stay on disk. **files**, then **on disk**, lists what the bridge holds.
 
