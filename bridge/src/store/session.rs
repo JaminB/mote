@@ -183,6 +183,9 @@ pub(super) async fn take_out(
                 hex(id),
                 crate::log::no_paths(&format!("{e:#}"))
             );
+        } else {
+            let held = session.get(TorrentIdOrHash::Hash(id)).is_some();
+            drop_shadows(store, &h, resume.as_deref(), held);
         }
     }
     Removed {
@@ -332,38 +335,58 @@ pub(super) async fn put_resume_off(cache: &Path, hx: &str, data: &[u8]) -> std::
         .map_err(std::io::Error::other)?
 }
 
-/// Give a torrent that is not loaded its resume file back, whole or not at all. Tried 3 times,
-/// 50 ms apart: on Windows the file librqbit just deleted with the handle can stay "delete
-/// pending" for a moment (its flusher still has it open), and a rename onto it fails meanwhile.
+/// The waits before each try after the first of a resume file's write (`put_resume`): 750 ms in
+/// all, 5 tries.
+pub(super) const RESUME_RETRY_MS: [u64; 4] = [50, 100, 200, 400];
+
+/// Give a torrent that is not loaded its resume file back, whole or not at all. Tried again after
+/// each of `RESUME_RETRY_MS` while the error may pass (`may_pass`): on Windows the file librqbit
+/// just deleted with the handle can stay "delete pending" for a moment (its flusher still has it
+/// open), and a rename onto it fails meanwhile.
 pub(super) fn put_resume(cache: &Path, hx: &str, data: &[u8]) -> std::io::Result<()> {
     put_resume_by(
         cache,
         hx,
         data,
-        std::time::Duration::from_millis(50),
+        cfg!(windows),
+        std::thread::sleep,
         |tmp, to, data| std::fs::write(tmp, data).and_then(|()| std::fs::rename(tmp, to)),
     )
 }
 
-/// `put_resume`, the write given (a test makes it fail).
+/// Can a resume file's write that failed with `e` pass a moment later? On Windows (`windows`) only
+/// access denied (5: a file deleted but still open, "delete pending"), a sharing violation (32) and
+/// a lock violation (33). Never a missing path, a full disk or a read-only volume; and nothing
+/// elsewhere, where a rename replaces a file that is open or deleted at once.
+pub(super) fn may_pass(e: &std::io::Error, windows: bool) -> bool {
+    windows
+        && match e.raw_os_error() {
+            Some(n) => matches!(n, 5 | 32 | 33),
+            None => e.kind() == std::io::ErrorKind::PermissionDenied,
+        }
+}
+
+/// `put_resume`, the platform, the wait and the write given (a test records one and makes the
+/// other fail).
 fn put_resume_by(
     cache: &Path,
     hx: &str,
     data: &[u8],
-    pause: std::time::Duration,
+    windows: bool,
+    mut wait: impl FnMut(std::time::Duration),
     mut write: impl FnMut(&Path, &Path, &[u8]) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
     let to = resume_path(cache, hx);
     let tmp = to.with_extension("bitv.new");
     let mut last = Ok(());
-    for n in 0..3 {
+    for n in 0..=RESUME_RETRY_MS.len() {
         if n > 0 {
-            std::thread::sleep(pause);
+            wait(std::time::Duration::from_millis(RESUME_RETRY_MS[n - 1]));
         }
         last = write(&tmp, &to, data).inspect_err(|_| {
             let _ = std::fs::remove_file(&tmp);
         });
-        if last.is_ok() {
+        if last.as_ref().err().is_none_or(|e| !may_pass(e, windows)) {
             break;
         }
     }
@@ -421,6 +444,138 @@ fn flush_by(
     Ok(how)
 }
 
+/// Is piece `i` set in `b` (a resume file's bitfield, the first piece in the high bit)?
+fn bit(b: &[u8], i: u64) -> bool {
+    b.get((i / 8) as usize)
+        .is_some_and(|x| x & (0x80 >> (i % 8)) != 0)
+}
+
+/// Of a torrent just taken out, the files whose copy in its cache directory is only librqbit's
+/// shadow of a kept file (`drop_shadows`): kept, its copy in the keep directory whole
+/// (`kept[i]`, `kept_copy_ok`), not a padding file, none of its pieces among the verified pieces
+/// taken (`have`), and no file that is not kept with the same name once case is folded (on a
+/// volume that folds case that is the same file, holding that file's data). A piece it shares with
+/// a neighbour holds part of that neighbour's verified bytes, and librqbit's sample check of a
+/// claimed piece that cannot be read checks every piece. `have`: `None` when none were kept (the
+/// next load checks every piece, the shadow's part of a shared one with them). `files`: offset in
+/// the torrent, length, padding; `rels`: their names in the torrent.
+pub(super) fn shadows(
+    kept: &[bool],
+    have: Option<&[u8]>,
+    piece: u64,
+    files: &[(u64, u64, bool)],
+    rels: &[PathBuf],
+) -> Vec<usize> {
+    let Some(have) = have.filter(|_| piece > 0) else {
+        return Vec::new();
+    };
+    let fold = |i: usize| rels.get(i).map(|r| r.to_string_lossy().to_lowercase());
+    let clash = |i: usize| {
+        (0..files.len()).any(|j| j != i && kept.get(j) != Some(&true) && fold(j) == fold(i))
+    };
+    files
+        .iter()
+        .enumerate()
+        .filter(|&(i, &(off, len, pad))| {
+            kept.get(i) == Some(&true)
+                && !pad
+                && (len == 0 || !(off / piece..=(off + len - 1) / piece).any(|p| bit(have, p)))
+                && !clash(i)
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// What `shadow_paths` is told of a torrent just taken out.
+pub(super) struct ShadowFacts<'a> {
+    /// librqbit still holds it (its `delete` failed in part): nothing is touched.
+    pub in_session: bool,
+    /// Where librqbit kept its files, and `<cache>/<hash>`, the bridge's place for them.
+    pub output: &'a Path,
+    pub dir: &'a Path,
+    /// Per index file: kept, with a whole copy (`kept_copy_ok`); `None`: not in the index.
+    pub kept: Option<&'a [bool]>,
+    pub have: Option<&'a [u8]>,
+    pub piece: u64,
+    pub files: &'a [(u64, u64, bool)],
+    pub rels: &'a [PathBuf],
+}
+
+/// The shadows to remove (`shadows`), each inside `dir` (`join_inside`): none while librqbit
+/// still holds the torrent, for one outside the bridge's own place, or when the index and the
+/// torrent do not list the same files.
+pub(super) fn shadow_paths(f: &ShadowFacts) -> Vec<PathBuf> {
+    let n = f.files.len();
+    let Some(kept) = f
+        .kept
+        .filter(|k| !f.in_session && f.output == f.dir && k.len() == n && f.rels.len() == n)
+    else {
+        return Vec::new();
+    };
+    shadows(kept, f.have, f.piece, f.files, f.rels)
+        .into_iter()
+        .filter_map(|i| crate::paths::join_inside(f.dir, &f.rels[i]))
+        .collect()
+}
+
+/// A kept file's copy in the keep directory `keep` is what it should be: a regular file (not
+/// followed through a link) of exactly its length. Only then is the cache's copy a shadow.
+pub(super) fn kept_copy_ok(keep: &Path, f: &FileEntry) -> bool {
+    f.kept
+        .as_ref()
+        .and_then(|k| crate::paths::join_inside(keep, k))
+        .and_then(|p| std::fs::symlink_metadata(p).ok())
+        .is_some_and(|m| m.is_file() && m.len() == f.length)
+}
+
+/// Removes `p` only if it is a regular file (never a directory or a link): whether it did.
+pub(super) fn remove_if_file(p: &Path) -> bool {
+    std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file()) && std::fs::remove_file(p).is_ok()
+}
+
+/// librqbit's shadows of a torrent's kept files (`shadow_paths`) removed, once it left the session
+/// (`delete` drops its files before it returns): named by the torrent's own file list, never by
+/// listing a directory, and only a regular file (`remove_if_file`). Its next load makes them
+/// again, empty. One that cannot be removed stays, as before 0.8.1.
+fn drop_shadows(store: &Store, h: &ManagedTorrent, have: Option<&[u8]>, in_session: bool) {
+    let hx = hex(h.info_hash());
+    let dir = store.torrent_dir(&hx);
+    let kept: Option<Vec<bool>> = store.entry(&hx).map(|e| {
+        e.files
+            .iter()
+            .map(|f| kept_copy_ok(&store.dirs.keep, f))
+            .collect()
+    });
+    let Ok((piece, files, rels)) = h.with_metadata(|m| {
+        let files: Vec<(u64, u64, bool)> = m
+            .file_infos
+            .iter()
+            .map(|fi| (fi.offset_in_torrent, fi.len, fi.attrs.padding))
+            .collect();
+        let rels: Vec<PathBuf> = m
+            .file_infos
+            .iter()
+            .map(|fi| fi.relative_filename.clone())
+            .collect();
+        (m.lengths().default_piece_length() as u64, files, rels)
+    }) else {
+        return;
+    };
+    let facts = ShadowFacts {
+        in_session,
+        output: h.output_folder(),
+        dir: &dir,
+        kept: kept.as_deref(),
+        have,
+        piece,
+        files: &files,
+        rels: &rels,
+    };
+    for p in shadow_paths(&facts) {
+        remove_if_file(&p);
+    }
+}
+
 /// The files whose data must be on disk before `mem` is written over `disk`: every file (not a
 /// padding file, not empty) overlapping a piece set in `mem` and not in `disk`. A missing file, or
 /// one of another length, counts as none set. `files`: offset in the torrent, length, padding.
@@ -431,10 +586,6 @@ pub(super) fn files_to_sync(
     files: &[(u64, u64, bool)],
 ) -> Vec<usize> {
     let disk = disk.filter(|d| d.len() == mem.len());
-    let bit = |b: &[u8], i: u64| {
-        b.get((i / 8) as usize)
-            .is_some_and(|x| x & (0x80 >> (i % 8)) != 0)
-    };
     let gained = |i: u64| bit(mem, i) && !disk.is_some_and(|d| bit(d, i));
     if piece == 0 {
         return Vec::new();
@@ -466,7 +617,7 @@ fn sync_files(dir: &Path, rels: &[&Path]) -> std::io::Result<()> {
 }
 
 /// A resume file written as `flush_plan` said: over the one there, or made whole (`put_resume`),
-/// each tried 3 times as `put_resume` is.
+/// each tried as often as `put_resume` is.
 fn write_resume(cache: &Path, hx: &str, how: Flush, data: &[u8]) -> std::io::Result<()> {
     match how {
         Flush::Skip => Ok(()),
@@ -475,7 +626,8 @@ fn write_resume(cache: &Path, hx: &str, how: Flush, data: &[u8]) -> std::io::Res
             cache,
             hx,
             data,
-            std::time::Duration::from_millis(50),
+            cfg!(windows),
+            std::thread::sleep,
             |_, to, data| write_in_place(to, data),
         ),
     }
@@ -990,23 +1142,41 @@ pub async fn flush_at_exit(app: &App) {
     let handles: Vec<Handle> = app
         .session
         .with_torrents(|it| it.map(|(_, h)| h.clone()).collect());
-    let (mut failed, mut first) = (0, None);
+    let total = handles.len();
+    let (mut reached, mut failed, mut first) = (0, 0, None);
     let pass = async {
         for h in handles {
             if let Err(os) = flush_resume(&app.session, &app.store.dirs.cache, &h).await {
                 failed += 1;
                 first = first.or(os);
             }
+            reached += 1;
         }
     };
-    if tokio::time::timeout(EXIT_FLUSH_WAIT, pass).await.is_err() {
-        elogln!(
-            "cache: the pieces of paused torrents were not all saved at exit: the disk was slow"
-        );
+    let _ = tokio::time::timeout(EXIT_FLUSH_WAIT, pass).await;
+    if let Some(l) = exit_flush_line(total, reached, failed, first) {
+        elogln!("{l}");
     }
-    if failed > 0 {
-        elogln!("{}", flush_failed_line(failed, first));
+}
+
+/// The exit flush's line, if it left anything unsaved: of `total` torrents, those it did not reach
+/// within `EXIT_FLUSH_WAIT` and the writes that failed (`flush_failed_line` when it reached all).
+/// Numbers only.
+pub(super) fn exit_flush_line(
+    total: usize,
+    reached: usize,
+    failed: usize,
+    os: Option<i32>,
+) -> Option<String> {
+    if reached >= total {
+        return (failed > 0).then(|| flush_failed_line(failed, os));
     }
+    let os = os.map_or(String::new(), |n| format!(" (os error {n})"));
+    Some(format!(
+        "cache: at exit {} of {total} paused torrent(s) were not reached in {} s and {failed} write(s) failed{os}; they are fetched or checked again",
+        total - reached,
+        EXIT_FLUSH_WAIT.as_secs()
+    ))
 }
 
 #[cfg(test)]
@@ -1535,6 +1705,363 @@ mod tests {
     }
 
     #[test]
+    fn a_shadow_goes_only_for_a_kept_file_none_of_whose_pieces_are_kept() {
+        // pieces of 10: a 0-24 (pieces 0-2), padding 25-29, b 30-54 (3-5), c 55-79 (5-7), d empty
+        let files = [
+            (0, 25, false),
+            (25, 5, true),
+            (30, 25, false),
+            (55, 25, false),
+            (80, 0, false),
+        ];
+        const ALL: [bool; 5] = [true; 5];
+        let rels: Vec<PathBuf> = ["t/a", "t/.pad/5", "t/b", "t/c", "t/d"]
+            .iter()
+            .map(PathBuf::from)
+            .collect();
+        type Row = (
+            &'static [bool],
+            Option<&'static [u8]>,
+            &'static [usize],
+            &'static str,
+        );
+        let rows: &[Row] = &[
+            (
+                &ALL,
+                Some(&[0x00]),
+                &[0, 2, 3, 4],
+                "no piece kept: every kept file, no padding",
+            ),
+            (&[false; 5], Some(&[0x00]), &[], "none kept"),
+            (
+                &[true, false, false, false, false],
+                Some(&[0x00]),
+                &[0],
+                "a alone kept",
+            ),
+            (
+                &ALL,
+                Some(&[0x20]),
+                &[2, 3, 4],
+                "piece 2 kept: a holds some of it",
+            ),
+            (
+                &ALL,
+                Some(&[0x04]),
+                &[0, 4],
+                "piece 5 kept: shared by b and c",
+            ),
+            (&ALL, Some(&[0x01]), &[0, 2, 4], "piece 7 kept: c's own"),
+            (&ALL, Some(&[0xff]), &[4], "all kept: only the empty file"),
+            (
+                &ALL,
+                None,
+                &[],
+                "nothing kept: the next load checks every piece",
+            ),
+            (
+                &[true],
+                Some(&[0x00]),
+                &[0],
+                "a list shorter than the files: not kept",
+            ),
+        ];
+        for (kept, have, want, why) in rows {
+            assert_eq!(shadows(kept, *have, 10, &files, &rels), *want, "{why}");
+        }
+        assert!(
+            shadows(&ALL, Some(&[0]), 0, &files, &rels).is_empty(),
+            "no piece length"
+        );
+        // a bitfield shorter than the torrent: the pieces past it are not kept
+        assert_eq!(shadows(&ALL, Some(&[]), 10, &files, &rels), [0, 2, 3, 4]);
+        // an empty file at 0 has no piece: its shadow goes whatever is kept
+        let first = [(0, 0, false), (0, 10, false)];
+        let two = [PathBuf::from("t/e"), PathBuf::from("t/f")];
+        assert_eq!(shadows(&[true, true], Some(&[0x80]), 10, &first, &two), [0]);
+        // a name that, case folded, is another file's that is not kept: that file's data may be
+        // there on a volume that folds case, so it stays; a kept one of that name does not count
+        let folded = [PathBuf::from("t/A.mkv"), PathBuf::from("t/a.MKV")];
+        let pair = [(0, 10, false), (10, 10, false)];
+        assert!(shadows(&[true, false], Some(&[0]), 10, &pair, &folded).is_empty());
+        assert!(shadows(&[false, true], Some(&[0]), 10, &pair, &folded).is_empty());
+        assert_eq!(
+            shadows(&[true, true], Some(&[0]), 10, &pair, &folded),
+            [0, 1]
+        );
+        let apart = [PathBuf::from("t/A.mkv"), PathBuf::from("t/b.mkv")];
+        assert_eq!(shadows(&[true, false], Some(&[0]), 10, &pair, &apart), [0]);
+    }
+
+    /// Where a torrent taken out has shadows to remove (`shadow_paths`): none while librqbit still
+    /// holds it, none for a torrent outside its own `<cache>/<hash>`, none when the index does not
+    /// list the same files; else `shadows`, each inside the directory.
+    #[test]
+    fn shadows_are_looked_for_only_where_the_bridge_put_the_torrent() {
+        let dir = Path::new("c").join(H);
+        let files = [(0, 10, false), (10, 10, false)];
+        let rels = [PathBuf::from("a"), PathBuf::from("b")];
+        let kept = [true, false];
+        let facts = || ShadowFacts {
+            in_session: false,
+            output: &dir,
+            dir: &dir,
+            kept: Some(&kept),
+            have: Some(&[0x40]),
+            piece: 10,
+            files: &files,
+            rels: &rels,
+        };
+        assert_eq!(shadow_paths(&facts()), [dir.join("a")]);
+        let other = Path::new("elsewhere");
+        let three = [true, false, false];
+        let up = [PathBuf::from("../a"), PathBuf::from("b")];
+        let rows: Vec<(&str, ShadowFacts)> = vec![
+            (
+                "still in the session",
+                ShadowFacts {
+                    in_session: true,
+                    ..facts()
+                },
+            ),
+            (
+                "another output folder",
+                ShadowFacts {
+                    output: other,
+                    ..facts()
+                },
+            ),
+            (
+                "no index entry",
+                ShadowFacts {
+                    kept: None,
+                    ..facts()
+                },
+            ),
+            (
+                "the index lists other files",
+                ShadowFacts {
+                    kept: Some(&three),
+                    ..facts()
+                },
+            ),
+            (
+                "a name outside the directory",
+                ShadowFacts {
+                    rels: &up,
+                    ..facts()
+                },
+            ),
+            (
+                "a list of names too short",
+                ShadowFacts {
+                    rels: &rels[..1],
+                    ..facts()
+                },
+            ),
+        ];
+        for (why, f) in rows {
+            assert!(shadow_paths(&f).is_empty(), "{why}");
+        }
+    }
+
+    /// A shadow goes only while the kept copy it stands for is a regular file of the file's length
+    /// in the keep directory: not a link, a directory, a short copy or nothing.
+    #[test]
+    fn a_kept_copy_counts_only_as_a_whole_regular_file() {
+        let d = std::env::temp_dir().join(format!("mote-keptcopy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("dir")).unwrap();
+        std::fs::write(d.join("a"), [1, 2, 3]).unwrap();
+        let f = |kept: Option<&str>, length: u64| FileEntry {
+            path: "t/a".into(),
+            length,
+            mode: Mode::Keep,
+            kept: kept.map(PathBuf::from),
+            held: false,
+        };
+        assert!(kept_copy_ok(&d, &f(Some("a"), 3)));
+        assert!(!kept_copy_ok(&d, &f(Some("a"), 4)), "another length");
+        assert!(!kept_copy_ok(&d, &f(Some("a"), 2)), "another length");
+        assert!(!kept_copy_ok(&d, &f(Some("dir"), 0)), "a directory");
+        assert!(!kept_copy_ok(&d, &f(Some("gone"), 0)), "missing");
+        assert!(!kept_copy_ok(&d, &f(None, 3)), "not kept");
+        assert!(!kept_copy_ok(&d, &f(Some("../a"), 3)), "outside");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(d.join("a"), d.join("link")).unwrap();
+            assert!(!kept_copy_ok(&d, &f(Some("link"), 3)), "a link");
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Only a regular file is removed at a shadow's name: a directory there stays, and so does a
+    /// link (and what it points to).
+    #[test]
+    fn only_a_regular_file_is_removed_as_a_shadow() {
+        let d = std::env::temp_dir().join(format!("mote-rmshadow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("dir")).unwrap();
+        std::fs::write(d.join("f"), b"").unwrap();
+        assert!(remove_if_file(&d.join("f")));
+        assert!(!d.join("f").exists());
+        assert!(!remove_if_file(&d.join("dir")), "a directory");
+        assert!(d.join("dir").is_dir());
+        assert!(!remove_if_file(&d.join("none")), "nothing there");
+        #[cfg(unix)]
+        {
+            std::fs::write(d.join("target"), b"x").unwrap();
+            std::os::unix::fs::symlink(d.join("target"), d.join("link")).unwrap();
+            assert!(!remove_if_file(&d.join("link")), "a link");
+            assert!(d.join("link").symlink_metadata().is_ok() && d.join("target").exists());
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// librqbit makes a file of every file of a torrent at its load, a kept one's too: taken out
+    /// keeping its pieces, a kept file's shadow goes when none of its pieces are kept, and the load
+    /// after resumes from them (no full check) and makes it again. A shadow holding part of a kept
+    /// piece stays, and so does one whose kept copy is gone.
+    #[cfg(not(windows))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_kept_files_shadow_goes_when_it_holds_no_kept_piece() {
+        const PIECE: usize = 16384;
+        let d = std::env::temp_dir().join(format!("mote-shadow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("src")).unwrap();
+        // a: pieces 0-2, b: 2-3 (piece 2 shared), c: 4, its data there but never claimed, so a
+        // full check would find it (0x18) where a resume from the pieces kept does not (0x10)
+        let all: Vec<u8> = (0..PIECE * 5).map(|i| (i / 1000) as u8).collect();
+        let cut = PIECE * 2 + PIECE / 2;
+        let end = PIECE * 4;
+        let files = [
+            ("a", all[..cut].to_vec()),
+            ("b", all[cut..end].to_vec()),
+            ("c", all[end..].to_vec()),
+        ];
+        let info = test_torrent(&d.join("src"), &files);
+        let id = parse_info(&info).unwrap().hash;
+        let hx = hex(id);
+        let out = d.join(&hx);
+        std::fs::rename(d.join("src"), &out).unwrap();
+        let session = test_session(&d, None).await;
+        let store = test_store(&d);
+        std::fs::create_dir_all(d.join("keep")).unwrap();
+        std::fs::write(d.join("keep").join("a"), &files[0].1).unwrap();
+        let kept = |kept: bool| FileEntry {
+            path: "t/a".into(),
+            length: cut as u64,
+            mode: Mode::Keep,
+            kept: kept.then(|| "a".into()),
+            held: false,
+        };
+        let other = |name: &str, length: usize| FileEntry {
+            path: format!("t/{name}"),
+            length: length as u64,
+            mode: Mode::Stream,
+            kept: None,
+            held: false,
+        };
+        let (b, c) = (other("b", end - cut), other("c", all.len() - end));
+        let index = |a: FileEntry| {
+            store
+                .index
+                .lock()
+                .unwrap()
+                .torrents
+                .insert(hx.clone(), entry(vec![a, b.clone(), c.clone()]));
+        };
+        let loaded = |have: u8| {
+            put_resume(&d, &hx, &[have]).unwrap();
+            let (session, out, info) = (session.clone(), out.clone(), info.clone());
+            async move {
+                let h = test_add(&session, &out, &info).await;
+                h.wait_until_initialized().await.unwrap();
+                assert_eq!(resume_data(&session, id), Some(vec![have]), "resumed");
+            }
+        };
+        index(kept(true));
+
+        // piece 3 kept (b's own): a's shadow goes; b and the keep copy stay
+        loaded(0x10).await;
+        let taken = take_out(&session, &store, id, Resume::Keep).await;
+        assert_eq!(taken.resume, Some(vec![0x10]));
+        assert!(!out.join("a").exists(), "the shadow is gone");
+        assert_eq!(std::fs::read(out.join("b")).unwrap(), files[1].1);
+        assert_eq!(std::fs::read(d.join("keep").join("a")).unwrap(), files[0].1);
+        // the load after: no full check, and librqbit makes the file again
+        let load = async {
+            let h = test_add(&session, &out, &info).await;
+            h.wait_until_initialized().await
+        };
+        taken.load_by(&d, load).await.unwrap();
+        assert_eq!(
+            resume_data(&session, id),
+            Some(vec![0x10]),
+            "not hashed: a full check would have found c's piece too"
+        );
+        assert_eq!(
+            std::fs::read(out.join("c")).unwrap(),
+            files[2].1,
+            "c's data is there"
+        );
+        assert!(out.join("a").is_file(), "made again at the load");
+        take_out(&session, &store, id, Resume::Discard)
+            .await
+            .discard();
+
+        // piece 2 kept: the shadow holds part of it and stays
+        std::fs::write(out.join("a"), &files[0].1).unwrap();
+        loaded(0x30).await;
+        take_out(&session, &store, id, Resume::Keep).await.discard();
+        assert_eq!(
+            std::fs::read(out.join("a")).unwrap(),
+            files[0].1,
+            "kept piece"
+        );
+
+        // a kept copy of another length, or a link to the right one: the shadow stays
+        std::fs::write(out.join("a"), b"").unwrap();
+        std::fs::write(d.join("keep").join("a"), &files[0].1[1..]).unwrap();
+        loaded(0x10).await;
+        take_out(&session, &store, id, Resume::Keep).await.discard();
+        assert!(out.join("a").exists(), "a short kept copy");
+        std::fs::remove_file(d.join("keep").join("a")).unwrap();
+        #[cfg(unix)]
+        {
+            std::fs::write(d.join("whole"), &files[0].1).unwrap();
+            std::os::unix::fs::symlink(d.join("whole"), d.join("keep").join("a")).unwrap();
+            loaded(0x10).await;
+            take_out(&session, &store, id, Resume::Keep).await.discard();
+            assert!(out.join("a").exists(), "a link as the kept copy");
+            std::fs::remove_file(d.join("keep").join("a")).unwrap();
+        }
+        std::fs::write(out.join("a"), &files[0].1).unwrap();
+        std::fs::write(d.join("keep").join("a"), &files[0].1).unwrap();
+
+        // the keep copy gone: not a shadow the bridge can prove
+        std::fs::remove_file(d.join("keep").join("a")).unwrap();
+        loaded(0x10).await;
+        take_out(&session, &store, id, Resume::Keep).await.discard();
+        assert!(out.join("a").exists(), "no kept copy");
+
+        // not kept at all, and a discard: nothing goes
+        std::fs::write(d.join("keep").join("a"), &files[0].1).unwrap();
+        index(kept(false));
+        loaded(0x10).await;
+        take_out(&session, &store, id, Resume::Keep).await.discard();
+        assert!(out.join("a").exists(), "not kept");
+        index(kept(true));
+        loaded(0x10).await;
+        take_out(&session, &store, id, Resume::Discard)
+            .await
+            .discard();
+        assert!(out.join("a").exists(), "no pieces kept");
+        session.stop().await;
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn a_file_to_sync_is_opened_as_it_is_inside_its_directory() {
         let d = std::env::temp_dir().join(format!("mote-flushsync-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
@@ -1629,36 +2156,136 @@ mod tests {
     }
 
     #[test]
-    fn a_resume_file_is_tried_three_times() {
+    fn a_resume_file_is_tried_again_after_50_100_200_and_400_ms() {
+        assert_eq!(RESUME_RETRY_MS, [50, 100, 200, 400]);
         let d = std::env::temp_dir().join(format!("mote-bitv3-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join(crate::SESSION_DIR)).unwrap();
-        let pause = std::time::Duration::from_millis(1);
-        let mut calls = 0;
-        let ok = put_resume_by(&d, H, &[0xe0], pause, |tmp, to, data| {
-            calls += 1;
-            std::fs::write(tmp, data)?;
-            if calls < 3 {
-                return Err(std::io::Error::other("delete pending"));
-            }
-            std::fs::rename(tmp, to)
-        });
+        let ms = std::time::Duration::from_millis;
+        let pending = || std::io::Error::from_raw_os_error(32);
+        let (mut calls, mut waits) = (0, vec![]);
+        let ok = put_resume_by(
+            &d,
+            H,
+            &[0xe0],
+            true,
+            |t| waits.push(t),
+            |tmp, to, data| {
+                calls += 1;
+                std::fs::write(tmp, data)?;
+                if calls < 3 {
+                    return Err(pending());
+                }
+                std::fs::rename(tmp, to)
+            },
+        );
         assert!(ok.is_ok(), "the third try");
-        assert_eq!(calls, 3);
+        assert_eq!((calls, waits), (3, vec![ms(50), ms(100)]));
         assert_eq!(std::fs::read(resume_path(&d, H)).unwrap(), [0xe0]);
-        let mut calls = 0;
-        let failed = put_resume_by(&d, "ab", &[1], pause, |tmp, _, data| {
-            calls += 1;
-            std::fs::write(tmp, data)?;
-            Err(std::io::Error::other("delete pending"))
-        });
+        let (mut calls, mut waits) = (0, vec![]);
+        let failed = put_resume_by(
+            &d,
+            "ab",
+            &[1],
+            true,
+            |t| waits.push(t),
+            |tmp, _, data| {
+                calls += 1;
+                std::fs::write(tmp, data)?;
+                Err(pending())
+            },
+        );
         assert!(failed.is_err());
-        assert_eq!(calls, 3, "no more than 3");
+        assert_eq!(calls, 5, "no more than 5");
+        assert_eq!(waits, [ms(50), ms(100), ms(200), ms(400)], "750 ms in all");
         let n = std::fs::read_dir(d.join(crate::SESSION_DIR))
             .unwrap()
             .count();
         assert_eq!(n, 1, "no temporary file left");
+        // an error that cannot pass, or anywhere but Windows: one try, no wait
+        for (e, windows) in [
+            (std::io::Error::from(std::io::ErrorKind::NotFound), true),
+            (std::io::Error::from_raw_os_error(112), true),
+            (pending(), false),
+        ] {
+            let (mut calls, mut waits) = (0, vec![]);
+            let kind = e.kind();
+            let mut e = Some(e);
+            let r = put_resume_by(
+                &d,
+                "ab",
+                &[1],
+                windows,
+                |t| waits.push(t),
+                |_, _, _| {
+                    calls += 1;
+                    Err(e.take().unwrap_or_else(|| std::io::Error::other("again")))
+                },
+            );
+            assert_eq!(r.unwrap_err().kind(), kind);
+            assert_eq!((calls, waits.len()), (1, 0), "{kind:?} {windows}");
+        }
+        // the first try at once, and none after a success
+        let mut waits = vec![];
+        put_resume_by(
+            &d,
+            H,
+            &[0xc0],
+            true,
+            |t| waits.push(t),
+            |tmp, to, data| {
+                std::fs::write(tmp, data)?;
+                std::fs::rename(tmp, to)
+            },
+        )
+        .unwrap();
+        assert!(waits.is_empty());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Only an error that a moment can clear is tried again: Windows' access denied (a file
+    /// librqbit just deleted, still open: "delete pending"), sharing and lock violations. A missing
+    /// directory, a full disk, a read-only volume never pass by waiting; and elsewhere a rename
+    /// replaces a file that is open or deleted at once, so nothing is.
+    #[test]
+    fn only_a_write_that_can_pass_is_tried_again() {
+        use std::io::{Error, ErrorKind};
+        let rows: Vec<(Error, bool, bool)> = vec![
+            (Error::from_raw_os_error(5), true, true),
+            (Error::from_raw_os_error(32), true, true),
+            (Error::from_raw_os_error(33), true, true),
+            (Error::from(ErrorKind::PermissionDenied), true, true),
+            (Error::from_raw_os_error(2), true, false),
+            (Error::from_raw_os_error(3), true, false),
+            (Error::from_raw_os_error(19), true, false),
+            (Error::from_raw_os_error(39), true, false),
+            (Error::from_raw_os_error(112), true, false),
+            (Error::from(ErrorKind::NotFound), true, false),
+            (Error::other("x"), true, false),
+            (Error::from_raw_os_error(5), false, false),
+            (Error::from_raw_os_error(13), false, false),
+            (Error::from(ErrorKind::PermissionDenied), false, false),
+        ];
+        for (e, windows, want) in rows {
+            assert_eq!(may_pass(&e, windows), want, "{e:?} {windows}");
+        }
+    }
+
+    #[test]
+    fn the_exit_flush_says_what_it_did_not_save_in_numbers() {
+        assert_eq!(exit_flush_line(3, 3, 0, None), None);
+        assert_eq!(
+            exit_flush_line(3, 3, 2, Some(5)),
+            Some(flush_failed_line(2, Some(5)))
+        );
+        assert_eq!(
+            exit_flush_line(5, 2, 1, Some(5)).unwrap(),
+            "cache: at exit 3 of 5 paused torrent(s) were not reached in 3 s and 1 write(s) failed (os error 5); they are fetched or checked again"
+        );
+        assert_eq!(
+            exit_flush_line(5, 2, 0, None).unwrap(),
+            "cache: at exit 3 of 5 paused torrent(s) were not reached in 3 s and 0 write(s) failed; they are fetched or checked again"
+        );
     }
 
     #[test]
