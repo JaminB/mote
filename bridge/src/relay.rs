@@ -3,8 +3,9 @@
 //! client and the setting come in later changes, once the loopback seeder (`relay_shim.rs`) has
 //! shown on real librqbit sessions that the design holds.
 
-use crate::nearby::{mac, mac_ok, unhex};
+use crate::nearby::{hex, mac, mac_ok, pid_ok, unhex};
 use aws_lc_rs::digest::{digest, SHA1_FOR_LEGACY_USE_ONLY};
+use librqbit::dht::Id20;
 
 /// The largest piece ever lent or relayed: a bigger one is fetched from the swarm only.
 pub const MAX_PIECE: u64 = 16 << 20;
@@ -176,34 +177,82 @@ pub enum Ask {
     Piece(u32),
 }
 
-/// One request to a lending bridge, as both sides spell it for the MAC (and, later, the answer's
-/// sealing).
-#[derive(Clone, Copy, Debug)]
-pub struct Request<'a> {
-    pub ask: Ask,
-    pub pid: &'a str,
-    pub epoch: &'a str,
-    pub c: u64,
-    pub n: &'a str,
-    pub hash: &'a str,
+/// A pair's id as `nearby` makes one: `p` + 7 lowercase hex (`nearby::pid_ok`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pid([u8; 8]);
+
+impl Pid {
+    pub fn parse(s: &str) -> Option<Pid> {
+        pid_ok(s).then(|| Pid(s.as_bytes().try_into().unwrap()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        // only ever made from a string `pid_ok` passed: ASCII
+        std::str::from_utf8(&self.0).unwrap_or_default()
+    }
 }
 
-impl Request<'_> {
+/// One request to a lending bridge, as both sides spell it for the MAC (and, later, the answer's
+/// sealing). Typed: every field has one fixed spelling with no newline in it, so no two requests
+/// share a message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Request {
+    pub ask: Ask,
+    pub pid: Pid,
+    pub epoch: [u8; 8],
+    pub c: u64,
+    pub n: [u8; 12],
+    pub hash: Id20,
+}
+
+/// A decimal number as written by `to_string`: digits only, no sign, no leading zero.
+fn number<T: std::str::FromStr>(s: &str) -> Option<T> {
+    let canonical =
+        !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) && (s == "0" || !s.starts_with('0'));
+    canonical.then(|| s.parse().ok()).flatten()
+}
+
+impl Request {
+    /// From the strings of a request's path and query (`index` only for a piece).
+    pub fn parse(
+        kind: &str,
+        pid: &str,
+        epoch: &str,
+        c: &str,
+        n: &str,
+        hash: &str,
+        index: Option<&str>,
+    ) -> Option<Request> {
+        let ask = match (kind, index) {
+            ("have", None) => Ask::Have,
+            ("piece", Some(i)) => Ask::Piece(number(i)?),
+            _ => return None,
+        };
+        Some(Request {
+            ask,
+            pid: Pid::parse(pid)?,
+            epoch: unhex::<8>(epoch)?,
+            c: number(c)?,
+            n: unhex::<12>(n)?,
+            hash: Id20::new(unhex::<20>(hash)?),
+        })
+    }
+
     /// `have|piece\n{pid}\n{epoch}\n{c}\n{n}\n{hash}\n{index}` (no index for `have`).
     pub fn msg(&self) -> Vec<u8> {
         let (kind, index) = match self.ask {
             Ask::Have => ("have", String::new()),
             Ask::Piece(i) => ("piece", i.to_string()),
         };
-        let Request {
-            pid,
-            epoch,
-            c,
-            n,
-            hash,
-            ..
-        } = self;
-        format!("{kind}\n{pid}\n{epoch}\n{c}\n{n}\n{hash}\n{index}").into_bytes()
+        format!(
+            "{kind}\n{}\n{}\n{}\n{}\n{}\n{index}",
+            self.pid.as_str(),
+            hex(&self.epoch),
+            self.c,
+            hex(&self.n),
+            hex(&self.hash.0),
+        )
+        .into_bytes()
     }
 
     /// Under a key of its own, never the list route's.
@@ -267,7 +316,6 @@ pub fn b64_decode(s: &str) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::nearby::hex;
 
     /// Three pieces of 8 bytes, the last 4 long.
     fn geo() -> (Geometry, Vec<u8>) {
@@ -327,6 +375,20 @@ mod tests {
         let mut bad = d[0..8].to_vec();
         bad[3] ^= 1;
         assert!(!piece_ok(&bad, 0, &g), "wrong hash");
+    }
+
+    /// The length is checked on its own: a hash slot holding the SHA-1 of a shorter or a longer
+    /// string does not let that string pass for the piece.
+    #[test]
+    fn a_piece_of_another_length_fails_even_when_its_hash_matches() {
+        let d: Vec<u8> = (0u8..12).collect();
+        for (bytes, why) in [(&d[..5], "shorter"), (&d[..12], "longer")] {
+            let mut hashes = digest(&SHA1_FOR_LEGACY_USE_ONLY, bytes).as_ref().to_vec();
+            hashes.extend([0u8; 20]);
+            let g = Geometry::new(8, 16, &hashes).unwrap();
+            assert_eq!(g.len_of(0), Some(8));
+            assert!(!piece_ok(bytes, 0, &g), "{why}");
+        }
     }
 
     #[test]
@@ -420,26 +482,48 @@ mod tests {
         assert!(w.admit(&e, 999));
         assert!(w.admit(&e, u64::MAX));
         assert!(!w.admit(&e, u64::MAX));
+        // from 100, a jump of exactly 63, 64 and 65: what stays inside the 64 counters below the top
+        for (jump, c100, c101, c102) in [
+            (63u64, false, true, true), // 100 inside and seen, 101 and 102 inside unseen
+            (64, false, true, true),    // 100 now out, 101 the oldest inside
+            (65, false, false, true),   // 101 out too
+        ] {
+            let mut w = Window64::new(e);
+            assert!(w.admit(&e, 100) && w.admit(&e, 100 + jump), "{jump}");
+            assert_eq!(
+                (w.admit(&e, 100), w.admit(&e, 101), w.admit(&e, 102)),
+                (c100, c101, c102),
+                "{jump}"
+            );
+            assert!(!w.admit(&e, 100 + jump), "{jump}: the top, again");
+        }
         let mut z = Window64::new(e);
         assert!(z.admit(&e, 0) && !z.admit(&e, 0) && z.admit(&e, 1));
+    }
+
+    const HASH: &str = "08ada5a7a6183aae1e09d831df6748d566095a10";
+
+    fn req() -> Request {
+        Request::parse(
+            "piece",
+            "p1234abc",
+            "0011223344556677",
+            "5",
+            "aaaaaaaaaaaaaaaaaaaaaaaa",
+            HASH,
+            Some("4"),
+        )
+        .unwrap()
     }
 
     #[test]
     fn a_request_mac_covers_every_field_and_only_this_route() {
         let s = [9u8; 32];
-        let r = Request {
-            ask: Ask::Piece(4),
-            pid: "p1",
-            epoch: "0011223344556677",
-            c: 5,
-            n: "aaaaaaaaaaaaaaaaaaaaaaaa",
-            hash: "08ada5a7a6183aae1e09d831df6748d566095a10",
-        };
+        let r = req();
         assert_eq!(
             r.msg(),
-            b"piece\np1\n0011223344556677\n5\naaaaaaaaaaaaaaaaaaaaaaaa\n\
-              08ada5a7a6183aae1e09d831df6748d566095a10\n4"
-                .to_vec()
+            format!("piece\np1234abc\n0011223344556677\n5\naaaaaaaaaaaaaaaaaaaaaaaa\n{HASH}\n4")
+                .into_bytes()
         );
         let have = Request {
             ask: Ask::Have,
@@ -451,6 +535,12 @@ mod tests {
         assert!(r.tag_ok(&s, &t));
         assert!(!r.tag_ok(&[8u8; 32], &t), "another pair's secret");
         assert!(!r.tag_ok(&s, &t[..31]), "short");
+        let mut epoch = r.epoch;
+        epoch[7] ^= 1;
+        let mut n = r.n;
+        n[0] ^= 1;
+        let mut hash = r.hash.0;
+        hash[0] ^= 0x10;
         for (o, why) in [
             (
                 Request {
@@ -460,25 +550,19 @@ mod tests {
                 "another index",
             ),
             (have, "have, not piece"),
-            (Request { pid: "p2", ..r }, "another pair"),
             (
                 Request {
-                    epoch: "0011223344556678",
+                    pid: Pid::parse("p1234abd").unwrap(),
                     ..r
                 },
-                "another epoch",
+                "another pair",
             ),
+            (Request { epoch, ..r }, "another epoch"),
             (Request { c: 6, ..r }, "another counter"),
+            (Request { n, ..r }, "another nonce"),
             (
                 Request {
-                    n: "aaaaaaaaaaaaaaaaaaaaaaab",
-                    ..r
-                },
-                "another nonce",
-            ),
-            (
-                Request {
-                    hash: "18ada5a7a6183aae1e09d831df6748d566095a10",
+                    hash: Id20::new(hash),
                     ..r
                 },
                 "another hash",
@@ -487,12 +571,111 @@ mod tests {
             assert!(!o.tag_ok(&s, &t), "{why}");
         }
         // a MAC made for the list route (its own key, its own message) is not one for this route
-        let list = mac(&mac(&s, b"req"), b"list\np1\naaaaaaaaaaaaaaaaaaaaaaaa\n");
+        let list = mac(
+            &mac(&s, b"req"),
+            b"list\np1234abc\naaaaaaaaaaaaaaaaaaaaaaaa\n",
+        );
         assert!(!r.tag_ok(&s, &list));
         assert!(
             !r.tag_ok(&s, &mac(&mac(&s, b"req"), &r.msg())),
             "the list key"
         );
+    }
+
+    /// The old string fields let `n = "a\nb", hash = "c"` and `n = "a", hash = "b\nc"` spell one
+    /// message. Now a field is parsed into its type or refused, and every message is seven
+    /// fields that read back as the request that wrote them.
+    #[test]
+    fn a_request_has_one_spelling_and_none_is_shared() {
+        let r = req();
+        let ok = Request::parse;
+        let (p, e, n) = ("p1234abc", "0011223344556677", "aaaaaaaaaaaaaaaaaaaaaaaa");
+        for (bad, why) in [
+            (
+                ok(
+                    "piece",
+                    p,
+                    e,
+                    "5",
+                    "aaaaaaaaaaaa\naaaaaaaaaaa",
+                    HASH,
+                    Some("4"),
+                ),
+                "newline in the nonce",
+            ),
+            (
+                ok(
+                    "piece",
+                    p,
+                    e,
+                    "5",
+                    n,
+                    &format!("{}\n", &HASH[..39]),
+                    Some("4"),
+                ),
+                "newline in the hash",
+            ),
+            (
+                ok("piece", "p1234ab\n", e, "5", n, HASH, Some("4")),
+                "newline in the pair id",
+            ),
+            (
+                ok("piece", "q1234abc", e, "5", n, HASH, Some("4")),
+                "pair id",
+            ),
+            (
+                ok("piece", "p1234ABC", e, "5", n, HASH, Some("4")),
+                "upper case",
+            ),
+            (
+                ok("piece", p, &e[..14], "5", n, HASH, Some("4")),
+                "short epoch",
+            ),
+            (
+                ok("piece", p, e, "5", &n[..22], HASH, Some("4")),
+                "short nonce",
+            ),
+            (
+                ok("piece", p, e, "5", n, &HASH[..38], Some("4")),
+                "short hash",
+            ),
+            (ok("piece", p, e, "05", n, HASH, Some("4")), "leading zero"),
+            (ok("piece", p, e, "+5", n, HASH, Some("4")), "sign"),
+            (ok("piece", p, e, "", n, HASH, Some("4")), "empty counter"),
+            (
+                ok("piece", p, e, "18446744073709551616", n, HASH, Some("4")),
+                "counter overflow",
+            ),
+            (
+                ok("piece", p, e, "5", n, HASH, Some("4294967296")),
+                "index overflow",
+            ),
+            (ok("piece", p, e, "5", n, HASH, None), "piece without index"),
+            (ok("have", p, e, "5", n, HASH, Some("4")), "have with index"),
+            (ok("list", p, e, "5", n, HASH, None), "another route"),
+        ] {
+            assert_eq!(bad, None, "{why}");
+        }
+        assert!(ok("have", p, e, "0", n, HASH, None).is_some());
+        assert!(ok("piece", p, e, "18446744073709551615", n, HASH, Some("0")).is_some());
+        for q in [
+            r,
+            Request {
+                ask: Ask::Have,
+                ..r
+            },
+            Request { c: u64::MAX, ..r },
+        ] {
+            let m = String::from_utf8(q.msg()).unwrap();
+            let f: Vec<&str> = m.split('\n').collect();
+            assert_eq!(f.len(), 7, "{m}");
+            let index = (!f[6].is_empty()).then_some(f[6]);
+            assert_eq!(
+                ok(f[0], f[1], f[2], f[3], f[4], f[5], index),
+                Some(q),
+                "{m}"
+            );
+        }
     }
 
     #[test]
@@ -512,7 +695,9 @@ mod tests {
         assert_eq!(b64_encode(b"foobar"), "Zm9vYmFy");
         assert_eq!(b64_encode(b"fo"), "Zm8=");
         assert_eq!(b64_encode(&[0xfb, 0xff]), "+/8=");
-        for bad in ["Zm8", "Zm9=", "Z===", "Zm=8", "Zg==Zg==", "Zm8*", "Zh=="] {
+        for bad in [
+            "Zm8", "Zm9=", "Z===", "A===", "====", "Zm=8", "Zg==Zg==", "Zm8*", "Zh==",
+        ] {
             assert_eq!(b64_decode(bad), None, "{bad}");
         }
     }

@@ -7,35 +7,49 @@
 //! Memory: at most two pieces per connection (the one being sent and the one fetched ahead; the
 //! one being sent is dropped before another is fetched), each at most `relay::MAX_PIECE`, plus a
 //! bitfield and up to `QUEUE` queued requests (12 bytes each) and one frame of `MAX_FRAME`; at
-//! most `MAX_CONNS` connections. So at most 2 x 16 MiB per torrent attached, 512 MiB in all at
-//! the cap with 16 MiB pieces.
+//! most `MAX_CONNS` connections; and at most `FETCHES` pieces being fetched at once in all. So
+//! at most 2 x 16 MiB per torrent attached, and never more than 16 held plus 4 arriving pieces:
+//! 320 MiB at the caps with 16 MiB pieces.
 
-use crate::relay::{bit, bitfield_ok, piece_ok, Geometry};
-use std::collections::HashSet;
+use crate::relay::{bit, bitfield_ok, piece_ok, Geometry, MAX_PIECE};
+use std::collections::{HashSet, VecDeque};
 use std::future::Future;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch, OwnedSemaphorePermit, Semaphore};
-use tokio::task::{JoinHandle, JoinSet};
+use tokio::task::{AbortHandle, JoinHandle, JoinSet};
 use tokio::time::{interval_at, timeout, Instant, Interval, MissedTickBehavior};
 
 pub type Hash = [u8; 20];
 
 /// librqbit drops a peer it has heard nothing from for 10 s (its read timeout).
 pub const KEEPALIVE: Duration = Duration::from_secs(3);
-/// A requested piece the source has not given by then closes the connection.
+/// The least time a requested piece is given before the connection closes (`piece_timeout`).
 pub const PIECE_TIMEOUT: Duration = Duration::from_secs(8);
-pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// The slowest source a whole piece is waited for: 2 Mbit/s (a Tailscale relay is slower than
+/// 2 MB/s, where 8 s would fail every 16 MiB piece, each failure costing librqbit's backoff).
+pub const SLOWEST_BPS: u64 = 256 * 1024;
+/// librqbit writes its handshake first, at once: a socket silent this long is not librqbit.
+pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
 pub const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 /// librqbit sends a keepalive every 120 s when it has nothing else to say.
 pub const IDLE_READ: Duration = Duration::from_secs(240);
-/// Sockets at once, handshaking ones included.
+/// Connections served at once (past the handshake).
 pub const MAX_CONNS: usize = 16;
+/// Sockets still handshaking, counted apart from the served ones; a new one past this closes
+/// the oldest of them, so silent sockets never keep librqbit out.
+pub const MAX_HANDSHAKING: usize = 32;
+/// Pieces being fetched at once, over every connection.
+pub const FETCHES: usize = 4;
+/// librqbit's read buffer for one peer (librqbit 9.1 `read_buf.rs:13`, `BUFLEN = 0x8000`): a
+/// message must fit in it whole (`Message::deserialize` needs a bitfield contiguous, and
+/// `read_message` fails with `ReadBufFull` once the buffer is full and bytes are still missing).
+pub const LIBRQBIT_READ_BUF: usize = 0x8000;
 pub const MAX_FRAME: u32 = 128 * 1024;
 pub const MAX_CHUNK: u32 = 16 * 1024;
 /// Requests read and not yet answered: the reader waits beyond this.
@@ -66,8 +80,26 @@ pub trait PieceSource: Send + Sync + 'static {
         -> impl Future<Output = Result<Vec<u8>, String>> + Send;
 }
 
-/// A torrent the shim may serve: indexed, running, not private. Anything else is `None`.
+/// A torrent the shim may serve: indexed, running, not private. Anything else is `None`. Called on
+/// the accept path with no lock held; it must answer at once and never block.
 pub type Lookup = Arc<dyn Fn(&Hash) -> Option<Arc<Geometry>> + Send + Sync>;
+
+/// Whether a socket may talk to the shim at all, asked before anything is read (a later change
+/// checks that it is this process's own). Must not block.
+pub type Admit = Arc<dyn Fn(&TcpStream) -> bool + Send + Sync>;
+
+/// How long a requested piece is waited for: `PIECE_TIMEOUT`, or the piece at `SLOWEST_BPS`,
+/// whichever is longer, at most a `MAX_PIECE` piece at that rate (`PieceSource::fetch` gives a
+/// whole piece and no progress, so the bound is the whole piece's).
+pub fn piece_timeout(len: u64) -> Duration {
+    let at_slowest = Duration::from_millis(len.min(MAX_PIECE).saturating_mul(1000) / SLOWEST_BPS);
+    at_slowest.max(PIECE_TIMEOUT)
+}
+
+/// The bytes of a bitfield message of `g`: what librqbit must hold at once.
+pub fn bitfield_frame(g: &Geometry) -> usize {
+    5 + g.bitfield_bytes()
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Refusal {
@@ -79,12 +111,12 @@ pub enum Refusal {
 }
 
 /// An incoming handshake: BitTorrent's, from this session's own librqbit (its peer id), for a
-/// torrent the lookup allows with pieces small enough to lend, not already served.
+/// torrent the lookup allows with pieces small enough to lend and a bitfield librqbit can read.
+/// Whether the torrent is already served is `claim`'s, under the lock this never takes.
 pub fn handshake_ok(
     b: &[u8; HANDSHAKE_LEN],
     own_peer_id: &Hash,
     lookup: &dyn Fn(&Hash) -> Option<Arc<Geometry>>,
-    open: &HashSet<Hash>,
 ) -> Result<(Hash, Arc<Geometry>), Refusal> {
     if b[0] != 19 || &b[1..20] != PSTR {
         return Err(Refusal::Protocol);
@@ -94,13 +126,15 @@ pub fn handshake_ok(
         return Err(Refusal::PeerId);
     }
     let g = lookup(&hash).ok_or(Refusal::Unknown)?;
-    if !g.lendable() {
+    if !g.lendable() || bitfield_frame(&g) > LIBRQBIT_READ_BUF {
         return Err(Refusal::TooBig);
     }
-    if open.contains(&hash) {
-        return Err(Refusal::Busy);
-    }
     Ok((hash, g))
+}
+
+/// One connection per torrent.
+pub fn claim(open: &mut HashSet<Hash>, hash: Hash) -> Result<(), Refusal> {
+    open.insert(hash).then_some(()).ok_or(Refusal::Busy)
 }
 
 /// Ours: no extension bits, so librqbit sends no extended messages.
@@ -235,6 +269,12 @@ pub struct Stats {
     pub pieces: AtomicU64,
     /// Connections closed because a requested piece failed.
     pub failed: AtomicU64,
+    /// Sockets handshaking now.
+    pub handshaking: AtomicU64,
+    /// The most pieces one connection held or was fetching at once.
+    pub held_max: AtomicU64,
+    /// The most it held while it waited for a piece it was asked for.
+    pub held_waiting_max: AtomicU64,
 }
 
 pub struct Shim {
@@ -267,6 +307,8 @@ struct Shared<S> {
     stats: Arc<Stats>,
     open: Arc<Mutex<HashSet<Hash>>>,
     slots: Arc<Semaphore>,
+    fetches: Arc<Semaphore>,
+    admit: Admit,
 }
 
 /// Binds 127.0.0.1 on a port the OS picks. `own_peer_id`: this session's librqbit's.
@@ -274,6 +316,15 @@ pub async fn start<S: PieceSource>(
     own_peer_id: Hash,
     lookup: Lookup,
     source: Arc<S>,
+) -> std::io::Result<Shim> {
+    start_with(own_peer_id, lookup, source, Arc::new(|_: &TcpStream| true)).await
+}
+
+pub async fn start_with<S: PieceSource>(
+    own_peer_id: Hash,
+    lookup: Lookup,
+    source: Arc<S>,
+    admit: Admit,
 ) -> std::io::Result<Shim> {
     let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let addr = l.local_addr()?;
@@ -288,6 +339,8 @@ pub async fn start<S: PieceSource>(
         stats: stats.clone(),
         open: Arc::default(),
         slots: Arc::new(Semaphore::new(MAX_CONNS)),
+        fetches: Arc::new(Semaphore::new(FETCHES)),
+        admit,
     });
     let task = tokio::spawn(accept_loop(l, sh));
     Ok(Shim { addr, stats, task })
@@ -296,25 +349,39 @@ pub async fn start<S: PieceSource>(
 async fn accept_loop<S: PieceSource>(l: TcpListener, sh: Arc<Shared<S>>) {
     // dropped with the loop: every connection goes with the shim
     let mut conns = JoinSet::new();
+    // the sockets still handshaking, oldest first: (passed the handshake, its task)
+    let mut waiting: VecDeque<(Arc<AtomicBool>, AbortHandle)> = VecDeque::new();
     loop {
         tokio::select! {
             r = l.accept() => match r {
-                Ok((s, peer)) if peer.ip().is_loopback() => {
-                    match sh.slots.clone().try_acquire_owned() {
-                        Ok(permit) => {
-                            conns.spawn(connection(s, sh.clone(), permit));
-                        }
-                        Err(_) => {
-                            sh.stats.refused.fetch_add(1, Ordering::Relaxed);
+                Ok((s, peer)) if peer.ip().is_loopback() && (sh.admit)(&s) => {
+                    waiting.retain(|(passed, t)| !passed.load(Ordering::Relaxed) && !t.is_finished());
+                    if waiting.len() >= MAX_HANDSHAKING {
+                        if let Some((_, oldest)) = waiting.pop_front() {
+                            oldest.abort();
                         }
                     }
+                    let passed = Arc::new(AtomicBool::new(false));
+                    let t = conns.spawn(connection(s, sh.clone(), passed.clone()));
+                    waiting.push_back((passed, t));
                 }
-                Ok(_) => {}
+                Ok(_) => {
+                    sh.stats.refused.fetch_add(1, Ordering::Relaxed);
+                }
                 // out of descriptors and the like: no busy loop
                 Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
             },
             Some(_) = conns.join_next(), if !conns.is_empty() => {}
         }
+    }
+}
+
+/// Counts a socket as handshaking while it lives (an aborted task drops it too).
+struct Handshaking(Arc<Stats>);
+
+impl Drop for Handshaking {
+    fn drop(&mut self) {
+        self.0.handshaking.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -332,21 +399,22 @@ impl Drop for Claim {
     }
 }
 
-async fn connection<S: PieceSource>(
-    mut s: TcpStream,
-    sh: Arc<Shared<S>>,
-    _permit: OwnedSemaphorePermit,
-) {
+async fn connection<S: PieceSource>(mut s: TcpStream, sh: Arc<Shared<S>>, passed: Arc<AtomicBool>) {
     let _ = s.set_nodelay(true);
+    sh.stats.handshaking.fetch_add(1, Ordering::Relaxed);
+    let handshaking = Handshaking(sh.stats.clone());
     let mut hs = [0u8; HANDSHAKE_LEN];
     let read = timeout(HANDSHAKE_TIMEOUT, s.read_exact(&mut hs)).await;
-    let claimed = read.ok().and_then(|r| r.ok()).and_then(|_| {
-        let mut open = sh.open.lock().unwrap();
-        let ok = handshake_ok(&hs, &sh.own, &*sh.lookup, &open).ok()?;
-        open.insert(ok.0);
-        Some(ok)
+    // the lookup with no lock held; then the place for the torrent, then a served slot
+    let ok = read.ok().and_then(|r| r.ok()).and_then(|_| {
+        let (hash, g) = handshake_ok(&hs, &sh.own, &*sh.lookup).ok()?;
+        let permit = sh.slots.clone().try_acquire_owned().ok()?;
+        claim(&mut sh.open.lock().unwrap(), hash).ok()?;
+        Some((hash, g, permit))
     });
-    let Some((hash, g)) = claimed else {
+    passed.store(true, Ordering::Relaxed);
+    drop(handshaking);
+    let Some((hash, g, _permit)) = ok else {
         sh.stats.refused.fetch_add(1, Ordering::Relaxed);
         return;
     };
@@ -368,6 +436,7 @@ async fn connection<S: PieceSource>(
         g,
         source: sh.source.clone(),
         stats: sh.stats.clone(),
+        fetches: sh.fetches.clone(),
     };
     if serve(s, ctx).await == Close::Failed {
         sh.stats.failed.fetch_add(1, Ordering::Relaxed);
@@ -386,6 +455,7 @@ struct Ctx<S> {
     g: Arc<Geometry>,
     source: Arc<S>,
     stats: Arc<Stats>,
+    fetches: Arc<Semaphore>,
 }
 
 async fn serve<S: PieceSource>(s: TcpStream, ctx: Ctx<S>) -> Close {
@@ -453,13 +523,33 @@ impl Drop for Fetch {
     }
 }
 
-fn spawn_fetch<S: PieceSource>(ctx: &Ctx<S>, index: u32) -> Fetch {
+/// A fetch of a wanted piece: it waits for one of the `FETCHES` places (taken only while a
+/// fetch runs, so the wait is bounded by the fetches ahead of it).
+fn fetch_wanted<S: PieceSource>(ctx: &Ctx<S>, index: u32) -> Fetch {
+    let places = ctx.fetches.clone();
+    spawn_fetch(ctx, index, async move { places.acquire_owned().await.ok() })
+}
+
+/// A fetch ahead, only while at least two places are free, so a wanted piece (this connection's
+/// next or another's) never waits behind one.
+fn fetch_ahead<S: PieceSource>(ctx: &Ctx<S>, index: u32) -> Option<Fetch> {
+    if ctx.fetches.available_permits() < 2 {
+        return None;
+    }
+    let place = ctx.fetches.clone().try_acquire_owned().ok()?;
+    Some(spawn_fetch(ctx, index, async move { Some(place) }))
+}
+
+fn spawn_fetch<S: PieceSource>(
+    ctx: &Ctx<S>,
+    index: u32,
+    place: impl Future<Output = Option<OwnedSemaphorePermit>> + Send + 'static,
+) -> Fetch {
     let (source, g, hash) = (ctx.source.clone(), ctx.g.clone(), ctx.hash);
+    let bound = piece_timeout(g.len_of(index).unwrap_or(0));
     let task = tokio::spawn(async move {
-        let d = timeout(PIECE_TIMEOUT, source.fetch(hash, index))
-            .await
-            .ok()?
-            .ok()?;
+        let _place = place.await?;
+        let d = timeout(bound, source.fetch(hash, index)).await.ok()?.ok()?;
         // the one check every piece passes before any of it is sent
         piece_ok(&d, index, &g).then_some(d)
     });
@@ -562,12 +652,13 @@ async fn obtain<S: PieceSource>(
     // a fetch ahead of another piece is dropped (aborted) here
     let (mut f, ahead) = match pieces.ahead.take() {
         Some(f) if f.index == i => (f, true),
-        _ => (spawn_fetch(ctx, i), false),
+        _ => (fetch_wanted(ctx, i), false),
     };
+    note(&ctx.stats.held_waiting_max, pieces, 1);
     let mut got = wait(out, &mut f).await?;
     if got.is_none() && ahead {
         // it failed before it was asked for: once more, now that it is
-        f = spawn_fetch(ctx, i);
+        f = fetch_wanted(ctx, i);
         got = wait(out, &mut f).await?;
     }
     let Some(d) = got else {
@@ -576,10 +667,17 @@ async fn obtain<S: PieceSource>(
     let d = Arc::new(d);
     pieces.current = Some((i, d.clone()));
     if i + 1 < ctx.g.pieces() && bit(told, i + 1) {
-        pieces.ahead = Some(spawn_fetch(ctx, i + 1));
+        pieces.ahead = fetch_ahead(ctx, i + 1);
     }
+    note(&ctx.stats.held_max, pieces, 0);
     ctx.stats.pieces.fetch_add(1, Ordering::Relaxed);
     Ok(d)
+}
+
+/// Pieces held or being fetched by one connection, `more` beside its own two places.
+fn note(max: &AtomicU64, p: &Pieces, more: u64) {
+    let n = u64::from(p.current.is_some()) + u64::from(p.ahead.is_some()) + more;
+    max.fetch_max(n, Ordering::Relaxed);
 }
 
 /// Keepalives go on while the source is asked.
@@ -622,6 +720,17 @@ mod tests {
         /// fetches that still succeed while `failing` is set
         budget: Mutex<u32>,
         log: Mutex<Vec<(u32, std::time::Instant, bool)>>,
+        /// fetches running now, and the most at once
+        inflight: Arc<AtomicU64>,
+        inflight_max: Arc<AtomicU64>,
+    }
+
+    struct Running(Arc<AtomicU64>);
+
+    impl Drop for Running {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::SeqCst);
+        }
     }
 
     impl Fake {
@@ -641,6 +750,8 @@ mod tests {
                 failing: Default::default(),
                 budget: Default::default(),
                 log: Mutex::default(),
+                inflight: Arc::default(),
+                inflight_max: Arc::default(),
             })
         }
 
@@ -673,7 +784,9 @@ mod tests {
 
     impl PieceSource for Fake {
         fn have(&self, hash: &Hash) -> Option<Vec<u8>> {
-            (hash == &self.hash).then(|| self.have.lock().unwrap().clone())
+            // any hash: the tests that serve several torrents serve the same bytes
+            let _ = (hash, self.hash);
+            Some(self.have.lock().unwrap().clone())
         }
 
         fn changed(&self) -> watch::Receiver<u64> {
@@ -708,7 +821,11 @@ mod tests {
             let p = self.g.piece_len() as usize;
             let at = index as usize * p;
             let mut d = self.data[at..(at + p).min(self.data.len())].to_vec();
+            let n = self.inflight.fetch_add(1, Ordering::SeqCst) + 1;
+            self.inflight_max.fetch_max(n, Ordering::SeqCst);
+            let running = Running(self.inflight.clone());
             async move {
+                let _running = running;
                 match mode {
                     Mode::Good => Ok(d),
                     Mode::Corrupt => {
@@ -851,16 +968,15 @@ mod tests {
         let g = Arc::new(Geometry::new(16384, 40000, &[0; 60]).unwrap());
         let gg = g.clone();
         let lookup = move |h: &Hash| (h == &H).then(|| gg.clone());
-        let none = HashSet::new();
-        let ok = handshake_ok(&handshake(&H, &OWN), &OWN, &lookup, &none).unwrap();
+        let ok = handshake_ok(&handshake(&H, &OWN), &OWN, &lookup).unwrap();
         assert_eq!((ok.0, ok.1), (H, g));
         let mut reserved = handshake(&H, &OWN);
         reserved[25] = 0x10;
         assert!(
-            handshake_ok(&reserved, &OWN, &lookup, &none).is_ok(),
+            handshake_ok(&reserved, &OWN, &lookup).is_ok(),
             "librqbit's extension bits are fine"
         );
-        let bad = |b: [u8; 68]| handshake_ok(&b, &OWN, &lookup, &none).map(|_| ());
+        let bad = |b: [u8; 68]| handshake_ok(&b, &OWN, &lookup).map(|_| ());
         assert_eq!(bad(handshake(&H, &[1; 20])), Err(Refusal::PeerId));
         assert_eq!(
             bad(handshake(&[8; 20], &OWN)),
@@ -873,18 +989,58 @@ mod tests {
         let mut p = handshake(&H, &OWN);
         p[5] = b'X';
         assert_eq!(bad(p), Err(Refusal::Protocol), "the protocol string");
-        let busy = HashSet::from([H]);
-        assert_eq!(
-            handshake_ok(&handshake(&H, &OWN), &OWN, &lookup, &busy).map(|_| ()),
-            Err(Refusal::Busy),
-            "a second connection for a hash"
-        );
         let big = Arc::new(Geometry::new(32 << 20, 32 << 20, &[0; 20]).unwrap());
         let huge = move |_: &Hash| Some(big.clone());
         assert_eq!(
-            handshake_ok(&handshake(&H, &OWN), &OWN, &huge, &none).map(|_| ()),
+            handshake_ok(&handshake(&H, &OWN), &OWN, &huge).map(|_| ()),
             Err(Refusal::TooBig)
         );
+        let mut open = HashSet::new();
+        assert_eq!(claim(&mut open, H), Ok(()));
+        assert_eq!(
+            claim(&mut open, H),
+            Err(Refusal::Busy),
+            "a second connection for a hash"
+        );
+        assert_eq!(claim(&mut open, [8; 20]), Ok(()), "another torrent");
+    }
+
+    /// librqbit reads a bitfield whole into its 32 KiB buffer: 5 bytes of frame and 32,763 of
+    /// bitfield fit (262,104 pieces), one piece more does not.
+    #[test]
+    fn a_bitfield_librqbit_cannot_read_is_too_big() {
+        let fits = (LIBRQBIT_READ_BUF - 5) as u64 * 8;
+        for (pieces, want) in [(fits, Ok(())), (fits + 1, Err(Refusal::TooBig))] {
+            let g = Arc::new(
+                Geometry::new(16384, pieces * 16384, &vec![0; pieces as usize * 20]).unwrap(),
+            );
+            assert_eq!(bitfield_frame(&g), 5 + pieces.div_ceil(8) as usize);
+            let l = move |_: &Hash| Some(g.clone());
+            assert_eq!(
+                handshake_ok(&handshake(&H, &OWN), &OWN, &l).map(|_| ()),
+                want,
+                "{pieces}"
+            );
+        }
+        assert_eq!(fits, 262_104);
+    }
+
+    #[test]
+    fn a_bigger_piece_is_waited_for_longer() {
+        let s = |n: u64| Duration::from_secs(n);
+        for (len, want) in [
+            (0, s(8)),
+            (16384, s(8)),
+            (2 << 20, s(8)),
+            ((2 << 20) + 262_144, s(9)),
+            (4 << 20, s(16)),
+            (16 << 20, s(64)),
+            (32 << 20, s(64)),
+            (u64::MAX, s(64)),
+        ] {
+            assert_eq!(piece_timeout(len), want, "{len}");
+        }
+        assert!(piece_timeout(MAX_PIECE) <= Duration::from_secs(64));
     }
 
     #[test]
@@ -951,6 +1107,12 @@ mod tests {
             announce(&[0xff, 0, 0], &[0xff, 0xf0, 0], n),
             Announce::Haves(vec![8, 9, 10, 11])
         );
+        assert_eq!(
+            announce(&[0, 0, 0], &[0xff, 0, 0], n),
+            Announce::Haves((0..8).collect()),
+            "exactly HAVES_MAX new"
+        );
+        assert_eq!(HAVES_MAX, 8);
         assert_eq!(
             announce(&[0, 0, 0], &[0xff, 0x80, 0], n),
             Announce::Bitfield(vec![0xff, 0x80, 0]),
@@ -1020,6 +1182,17 @@ mod tests {
             assert_eq!(not_keepalive(&mut s).await.unwrap()[0], PIECE);
         }
         assert_eq!(fake.fetched(), vec![0, 1, 2], "each once: ahead, then used");
+        let st = shim.stats();
+        assert_eq!(
+            st.held_max.load(Ordering::Relaxed),
+            2,
+            "the piece sent and one ahead"
+        );
+        assert_eq!(
+            st.held_waiting_max.load(Ordering::Relaxed),
+            1,
+            "the piece sent before is let go before the next is waited for"
+        );
     }
 
     #[tokio::test]
@@ -1068,6 +1241,7 @@ mod tests {
             keepalives += 1;
         }
         let took = t.elapsed();
+        assert_eq!(piece_timeout(32768), PIECE_TIMEOUT);
         assert!(
             took >= PIECE_TIMEOUT && took < PIECE_TIMEOUT + KEEPALIVE,
             "{took:?}"
@@ -1146,39 +1320,155 @@ mod tests {
         assert_eq!(shim.stats().refused.load(Ordering::Relaxed), 3);
     }
 
-    #[tokio::test]
-    async fn one_connection_per_torrent_and_sixteen_in_all() {
-        let (shim, _) = small(true).await;
-        let first = opened(&shim, 0xe0).await;
-        let mut second = dial(&shim, &H, &OWN).await;
-        assert_eq!(their_handshake(&mut second).await, None, "same torrent");
-        drop(first);
-        // the place is given back once the first one ends
+    /// A shim serving `n` torrents `[1; 20]`.. `[n; 20]` of `small`'s bytes.
+    async fn many(n: u8, all: bool) -> (Shim, Arc<Fake>) {
+        let data = pattern(32768 * 2 + 20000, 1);
+        let g = geometry_of(&data, 32768);
+        let fake = Fake::new(H, data, g.clone(), all);
+        let lookup: Lookup = Arc::new(move |h: &Hash| {
+            (h[0] >= 1 && h[0] <= n && h.iter().all(|b| *b == h[0])).then(|| g.clone())
+        });
+        let shim = start(OWN, lookup, fake.clone()).await.unwrap();
+        (shim, fake)
+    }
+
+    async fn opened_as(shim: &Shim, hash: &Hash) -> Option<TcpStream> {
+        let mut s = dial(shim, hash, &OWN).await;
+        their_handshake(&mut s).await?;
+        Some(s)
+    }
+
+    async fn settle(want: impl Fn() -> bool) {
         let deadline = Instant::now() + Duration::from_secs(5);
-        while shim.stats().open.load(Ordering::Relaxed) > 0 {
+        while !want() {
             assert!(Instant::now() < deadline);
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        let _again = opened(&shim, 0xe0).await;
-        // sockets that never handshake hold the other 15 places
-        let mut idle = Vec::new();
-        for _ in 0..MAX_CONNS - 1 {
-            idle.push(TcpStream::connect(shim.addr()).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn one_connection_per_torrent_and_sixteen_served() {
+        let (shim, _) = many(17, true).await;
+        let first = opened_as(&shim, &[1; 20]).await.unwrap();
+        assert!(opened_as(&shim, &[1; 20]).await.is_none(), "same torrent");
+        drop(first);
+        // the place is given back once the first one ends
+        settle(|| shim.stats().open.load(Ordering::Relaxed) == 0).await;
+        let mut served = Vec::new();
+        for i in 1..=16u8 {
+            served.push(opened_as(&shim, &[i; 20]).await.expect("within 16"));
         }
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            let mut s = TcpStream::connect(shim.addr()).await.unwrap();
-            let mut b = [0u8; 1];
-            // the 17th is closed at once, without reading anything
-            if matches!(
-                timeout(Duration::from_secs(1), s.read(&mut b)).await,
-                Ok(Ok(0) | Err(_))
-            ) {
-                break;
-            }
-            assert!(Instant::now() < deadline);
+        assert!(opened_as(&shim, &[17; 20]).await.is_none(), "the 17th");
+        drop(served.pop());
+        settle(|| shim.stats().open.load(Ordering::Relaxed) == 15).await;
+        assert!(
+            opened_as(&shim, &[17; 20]).await.is_some(),
+            "a place came back"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_socket_is_closed_at_the_handshake_bound() {
+        let (shim, _) = small(true).await;
+        let mut s = TcpStream::connect(shim.addr()).await.unwrap();
+        let t = Instant::now();
+        let mut b = [0u8; 1];
+        assert_eq!(s.read(&mut b).await.unwrap(), 0);
+        assert_eq!(t.elapsed(), HANDSHAKE_TIMEOUT);
+        assert_eq!(HANDSHAKE_TIMEOUT, Duration::from_secs(2));
+        settle(|| shim.stats().handshaking.load(Ordering::Relaxed) == 0).await;
+        assert_eq!(shim.stats().refused.load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test]
+    async fn silent_sockets_never_keep_librqbit_out() {
+        let (shim, _) = small(true).await;
+        let mut silent = Vec::new();
+        for _ in 0..MAX_HANDSHAKING {
+            silent.push(TcpStream::connect(shim.addr()).await.unwrap());
         }
-        assert!(shim.stats().refused.load(Ordering::Relaxed) >= 2);
+        settle(|| shim.stats().handshaking.load(Ordering::Relaxed) == MAX_HANDSHAKING as u64).await;
+        // the 33rd, librqbit, gets in: the oldest silent one makes room
+        let t = Instant::now();
+        let _s = opened(&shim, 0xe0).await;
+        let mut b = [0u8; 1];
+        // closed to make room, long before its own handshake bound
+        let read = timeout(Duration::from_millis(300), silent[0].read(&mut b)).await;
+        assert!(matches!(read, Ok(Ok(0))), "the oldest was closed: {read:?}");
+        assert!(t.elapsed() < HANDSHAKE_TIMEOUT / 2, "{:?}", t.elapsed());
+        let newest = timeout(
+            Duration::from_millis(100),
+            silent[MAX_HANDSHAKING - 1].read(&mut b),
+        )
+        .await;
+        assert!(newest.is_err(), "the newest still waits");
+        assert!(shim.stats().handshaking.load(Ordering::Relaxed) <= MAX_HANDSHAKING as u64);
+        assert_eq!(shim.stats().accepted.load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test]
+    async fn a_socket_admit_refuses_is_closed_unread() {
+        let data = pattern(32768 * 2 + 20000, 1);
+        let g = geometry_of(&data, 32768);
+        let fake = Fake::new(H, data, g.clone(), true);
+        let shim = start_with(OWN, lookup_of(H, g), fake, Arc::new(|_: &TcpStream| false))
+            .await
+            .unwrap();
+        let mut s = dial(&shim, &H, &OWN).await;
+        assert_eq!(their_handshake(&mut s).await, None);
+        assert_eq!(shim.stats().accepted.load(Ordering::Relaxed), 0);
+        assert_eq!(shim.stats().refused.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            shim.stats().handshaking.load(Ordering::Relaxed),
+            0,
+            "never read"
+        );
+    }
+
+    /// Six connections each asking for a piece the source never gives: four fetches run, the
+    /// others wait, and none fetches ahead while places are short.
+    #[tokio::test]
+    async fn at_most_four_pieces_are_fetched_at_once() {
+        let (shim, fake) = many(6, true).await;
+        fake.mode(0, Mode::Hang);
+        let mut conns = Vec::new();
+        for i in 1..=6u8 {
+            let mut s = opened_as(&shim, &[i; 20]).await.unwrap();
+            assert_eq!(not_keepalive(&mut s).await.unwrap(), vec![BITFIELD, 0xe0]);
+            assert_eq!(not_keepalive(&mut s).await.unwrap(), vec![UNCHOKE]);
+            s.write_all(&request(0, 0, 16384)).await.unwrap();
+            conns.push(s);
+        }
+        settle(|| fake.inflight.load(Ordering::SeqCst) == FETCHES as u64).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(fake.inflight_max.load(Ordering::SeqCst), FETCHES as u64);
+        assert_eq!(fake.fetched(), vec![0; FETCHES], "no fetch ahead, no fifth");
+    }
+
+    /// With places free, a piece ahead is fetched; with one place left, it is not.
+    #[tokio::test]
+    async fn a_fetch_ahead_leaves_a_place_for_a_wanted_piece() {
+        let (shim, fake) = many(4, true).await;
+        fake.mode(0, Mode::Hang);
+        let mut conns = Vec::new();
+        for i in 1..=3u8 {
+            let mut s = opened_as(&shim, &[i; 20]).await.unwrap();
+            not_keepalive(&mut s).await.unwrap();
+            not_keepalive(&mut s).await.unwrap();
+            s.write_all(&request(0, 0, 16384)).await.unwrap();
+            conns.push(s);
+        }
+        settle(|| fake.inflight.load(Ordering::SeqCst) == 3).await;
+        // one place left: piece 1 is fetched, and nothing ahead of it
+        let mut s = opened_as(&shim, &[4; 20]).await.unwrap();
+        not_keepalive(&mut s).await.unwrap();
+        not_keepalive(&mut s).await.unwrap();
+        s.write_all(&request(1, 0, 16384)).await.unwrap();
+        assert_eq!(not_keepalive(&mut s).await.unwrap()[0], PIECE);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let f = fake.fetched();
+        assert_eq!(f.iter().filter(|&&i| i == 1).count(), 1, "{f:?}");
+        assert!(!f.contains(&2), "no fetch ahead with one place: {f:?}");
     }
 
     #[test]
@@ -1225,6 +1515,11 @@ mod tests {
 
         /// A torrent `t` of these files and 16 KiB pieces.
         fn torrent(files: &[(&str, usize)]) -> Torrent {
+            torrent_named("t", files)
+        }
+
+        /// The same under another name: the same pieces, another info-hash.
+        fn torrent_named(name: &str, files: &[(&str, usize)]) -> Torrent {
             const PIECE: usize = 16384;
             let files: Vec<(String, Vec<u8>)> = files
                 .iter()
@@ -1236,7 +1531,7 @@ mod tests {
             for (n, b) in &files {
                 info += &format!("d6:lengthi{}e4:pathl{}:{n}ee", b.len(), n.len());
             }
-            let mut info = (info + "e4:name1:t").into_bytes();
+            let mut info = (info + &format!("e4:name{}:{name}", name.len())).into_bytes();
             let g = geometry_of(&data, PIECE);
             info.extend(format!("12:piece lengthi{PIECE}e6:pieces{}:", g.pieces() * 20).bytes());
             for p in data.chunks(PIECE) {
@@ -1596,8 +1891,13 @@ mod tests {
         async fn relay_proof_e_a_restored_handle_lacks_the_shim() {
             let d = dir("e");
             let t = torrent(&[("a.bin", 8 * 16384)]);
+            // the positive control: another torrent of the same pieces, added fresh later
+            let fresh = torrent_named("u", &[("a.bin", 8 * 16384)]);
+            assert_ne!(fresh.hash, t.hash);
             let fake = Fake::new(t.hash, t.data.clone(), t.g.clone(), false);
-            let shim = shim_for(&t, &fake).await;
+            let (a, b, g) = (t.hash, fresh.hash, t.g.clone());
+            let lookup: Lookup = Arc::new(move |h: &Hash| (h == &a || h == &b).then(|| g.clone()));
+            let shim = start(OWN, lookup, fake.clone()).await.unwrap();
             let st = shim.stats();
             let first = getter(&d, true).await;
             let _h = add(&first, &d, &t, vec![shim.addr()], false, None).await;
@@ -1625,14 +1925,29 @@ mod tests {
             second.unpause(&h).await.unwrap();
             tokio::time::sleep(Duration::from_secs(12)).await;
             let after_unpause = n(&st.accepted);
+            let restored_pieces = count(&second, &h);
+            // the same session, the same shim: a torrent added with it in `initial_peers` dials it
+            let fd = d.join("fresh");
+            std::fs::create_dir_all(&fd).unwrap();
+            let t0 = Clock::now();
+            let h2 = add(&second, &fd, &fresh, vec![shim.addr()], false, None).await;
+            let dialled = until("fresh add dials", Duration::from_secs(20), || {
+                n(&st.accepted) == after_unpause + 1
+            })
+            .await;
+            until("fresh whole", Duration::from_secs(30), || {
+                count(&second, &h2) == 8
+            })
+            .await;
             eprintln!(
                 "relay_proof e: restored handle (paused: {paused}); shim connections 12 s after \
                  the restore {after_restore} (1 is the first session's), 12 s after a \
-                 pause+unpause {after_unpause}; pieces {}",
-                count(&second, &h)
+                 pause+unpause {after_unpause}; pieces {restored_pieces}; control: a fresh add in \
+                 that session dialled the shim in {dialled:?} and came whole in {:?}",
+                t0.elapsed()
             );
             assert_eq!((after_restore, after_unpause), (1, 1));
-            assert_eq!(count(&second, &h), 0);
+            assert_eq!(restored_pieces, 0);
             second.stop().await;
             let _ = std::fs::remove_dir_all(&d);
         }
@@ -1689,7 +2004,13 @@ mod tests {
                 by.0,
                 by.1,
             );
-            assert!(first_at < Duration::from_secs(5), "{first_at:?}");
+            assert!(first_at < Duration::from_secs(2), "{first_at:?}");
+            assert!(
+                fetched.contains(&0),
+                "the head piece from the shim: {fetched:?}"
+            );
+            let (shim_n, seed_n) = (by.0.map_or(0, |p| p.1), by.1.map_or(0, |p| p.1));
+            assert!(shim_n > seed_n, "shim {shim_n}, seed {seed_n}");
             drop(stream);
             get.stop().await;
             seed.stop().await;
