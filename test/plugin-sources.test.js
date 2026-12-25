@@ -59,13 +59,20 @@ function net (answers) {
 }
 
 describe('plugin-sources: search words and rows', () => {
-  it('passes plain words and one named kind', () => {
-    expect(providerInput('sintel kind:movie -trailer year:2010')).toEqual({ query: 'sintel', kind: 'movie' })
-    expect(providerInput('"big buck" kind:music')).toEqual({ query: 'big buck', kind: 'album' })
-    expect(providerInput('x kind:movie,show')).toEqual({ query: 'x', kind: null })
+  it('passes plain words, one named kind, and a single year or resolution', () => {
+    expect(providerInput('sintel kind:movie -trailer year:2010')).toEqual({ query: 'sintel', kind: 'movie', year: '2010', res: null })
+    expect(providerInput('"big buck" kind:music')).toEqual({ query: 'big buck', kind: 'album', year: null, res: null })
+    expect(providerInput('x kind:movie,show')).toEqual({ query: 'x', kind: null, year: null, res: null })
     expect(providerInput('emma kind:book').kind).toBe('audiobook')
     expect(providerInput('x kind:weird').kind).toBe(null)
-    expect(providerInput(null)).toEqual({ query: '', kind: null })
+    expect(providerInput(null)).toEqual({ query: '', kind: null, year: null, res: null })
+    expect(providerInput('inception year:2010..2019')).toEqual({ query: 'inception', kind: null, year: null, res: null })
+    expect(providerInput('inception -year:2010')).toEqual({ query: 'inception', kind: null, year: null, res: null })
+    expect(providerInput('inception year:2010 year:2011')).toEqual({ query: 'inception', kind: null, year: null, res: null })
+    expect(providerInput('inception year:1799').year).toBe(null)
+    expect(providerInput('inception res:1080p')).toEqual({ query: 'inception', kind: null, year: null, res: '1080p' })
+    expect(providerInput('inception res:1080p,720p')).toEqual({ query: 'inception', kind: null, year: null, res: null })
+    expect(providerInput('inception resolution:4k')).toEqual({ query: 'inception', kind: null, year: null, res: '2160p' })
   })
   it('makes the result row every provider shows', () => {
     expect(resultOf({ title: 'Sintel', kind: 'movie', year: 2010, studio: 'Blender', summary: 'S', infoHash: H, url: 'https://example.org/x', poster: 'https://example.org/p.jpg', size: 5, runtime: 888, resolution: '1080p', seeders: 4 }))

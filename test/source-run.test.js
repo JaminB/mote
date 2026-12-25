@@ -122,6 +122,20 @@ describe('source-run: searching', () => {
     expect((await src.search({ query: 'film', page: 4 })).items).toEqual([])
     expect(asked).toHaveLength(2)
   })
+  it('a var can turn the year and resolution into clauses, and drop itself when there are none', async () => {
+    const vars = {
+      yc: { var: 'year', pipe: [{ prefix: ' year:' }], if: [{ present: true, value: { var: 'year' } }] },
+      rc: { var: 'res', pipe: [{ prefix: ' res:' }], if: [{ present: true, value: { var: 'res' } }] }
+    }
+    const { src, asked } = source(def({
+      requests: { search: { url: 'https://example.org/api', query: { q: 'a{yc}{rc}b', p: '{page}' }, response: 'json' } },
+      search: { request: 'search', vars, rows: 'results', fields: { title: 'name' } }
+    }), { 'https://example.org/api': { results: [{ name: 'A' }] } })
+    await src.search({ query: 'film', year: '2010', res: '1080p', page: 1 })
+    expect(new URL(asked[0].url).searchParams.get('q')).toBe('a year:2010 res:1080pb')
+    await src.search({ query: 'film', page: 1 })
+    expect(new URL(asked[1].url).searchParams.get('q')).toBe('ab')
+  })
   it('a search whose words all fall away (only operators or brackets) asks the site nothing', async () => {
     const vars = { terms: { var: 'query', pipe: [{ replace: { pattern: '\\b(?:AND|OR)\\b|[()]', with: ' ' } }, 'collapse'] } }
     const { src, asked } = source(def({

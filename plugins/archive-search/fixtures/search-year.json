@@ -1,0 +1,19 @@
+{
+  "mote-fixture": 1,
+  "source": "archive",
+  "run": "search",
+  "input": {
+    "query": "sintel",
+    "kind": "movie",
+    "year": "2010"
+  },
+  "responses": [
+    {
+      "file": "answers/search-sintel-1.json"
+    }
+  ],
+  "expect": {
+    "count": 4,
+    "more": false
+  }
+}

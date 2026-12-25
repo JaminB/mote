@@ -8,13 +8,18 @@ import { parse } from './query.js'
 import { storedFields, normalizeFields } from './source-fields.js'
 import { hostAllowed } from './plugin-manifest.js'
 
-// Mote's search words -> what a source is asked: the plain words, and a kind when the search names one
+// Mote's search words -> what a source is asked: the plain words, a kind when the search names one,
+// and a single year or resolution when the search filters on exactly one (a range, a negation or two
+// filters name nothing a source can ask for whole, so they are left out rather than guessed at)
 const KIND_OF = { movie: 'movie', show: 'show', music: 'album', audiobook: 'audiobook', other: 'other' }
 export function providerInput (text) {
   const q = parse(String(text || ''))
   const words = q.terms.filter(t => !t.neg && !t.field).map(t => t.raw).filter(Boolean)
   const kinds = q.filters.filter(f => f.field === 'kind' && !f.neg).flatMap(f => f.values)
-  return { query: words.join(' ').slice(0, 200), kind: kinds.length === 1 ? KIND_OF[kinds[0]] || null : null }
+  const years = q.filters.filter(f => f.field === 'year' && !f.neg)
+  const res = q.filters.filter(f => f.field === 'res' && !f.neg).flatMap(f => f.values)
+  const point = years.length === 1 && years[0].min === years[0].max ? String(years[0].min) : null
+  return { query: words.join(' ').slice(0, 200), kind: kinds.length === 1 ? KIND_OF[kinds[0]] || null : null, year: point, res: res.length === 1 ? res[0] : null }
 }
 
 const year = f => f.year || (f.released ? +String(f.released).slice(0, 4) : null)
@@ -113,7 +118,7 @@ export function createDeclarative (plugin, { page = null, now, sleep, clock: per
     const input = providerInput(query)
     if (!input.query) return { items: [], more: false }
     const id = sourceOf(provider)
-    const r = await stoppable(signal => source(id).search({ query: input.query, kind: input.kind, page: n, signal }), provider, outer)
+    const r = await stoppable(signal => source(id).search({ query: input.query, kind: input.kind, year: input.year, res: input.res, page: n, signal }), provider, outer)
     return { items: r.items.map(fields => ({ fields })), more: r.more }
   }
 

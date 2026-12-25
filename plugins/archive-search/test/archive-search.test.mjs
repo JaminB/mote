@@ -114,3 +114,27 @@ describe('archive-search: words the Archive\'s query language would choke on', (
     p.close()
   })
 })
+
+describe('archive-search: a single year becomes a clause of its own', () => {
+  const served = () => {
+    const asked = []
+    return { asked, fetch: async url => { asked.push(url); return new Response('{"response":{"numFound":0,"docs":[]}}', { status: 200, headers: { 'content-type': 'application/json' } }) } }
+  }
+  it('sends "AND year:2010" for one year, and the plain query for a range, a negation or none', async () => {
+    const net = served()
+    const deps = fakeDeps()
+    deps.net = { bridge: () => null, fetch: net.fetch }
+    const p = await runPlugin(pkg, { deps })
+    const plain = '(title:(sintel) OR creator:(sintel) OR subject:(sintel)) AND mediatype:(movies OR audio) AND btih:*'
+    let n = 0
+    const q = async query => {
+      await p.call('search', { provider: 'items', query, page: 1 })
+      return new URL(net.asked[n++]).searchParams.get('q')
+    }
+    expect(await q('sintel year:2010')).toBe('(title:(sintel) OR creator:(sintel) OR subject:(sintel)) AND mediatype:(movies OR audio) AND year:2010 AND btih:*')
+    expect(await q('sintel')).toBe(plain)
+    expect(await q('sintel year:2010..2019')).toBe(plain)
+    expect(await q('sintel -year:2010')).toBe(plain)
+    p.close()
+  })
+})

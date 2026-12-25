@@ -444,7 +444,7 @@ export function createSource (def, deps) {
     const p = q.paging
     if (p && page > p.max) return { items: [], more: false }
     if (!p && page > 1) return { items: [], more: false }
-    const vars = { query: input.query ?? '', page: '', offset: '', cursor: '', kind: '', sort: '' }
+    const vars = { query: input.query ?? '', page: '', offset: '', cursor: '', kind: '', sort: '', year: input.year ?? '', res: input.res ?? '' }
     if (q.kinds) {
       const k = input.kind || q.kind
       if (k && !hasOwn(q.kinds, k)) return { items: [], more: false } // the site has nothing of that kind
