@@ -18,6 +18,8 @@ import { cutText } from './source-fields.js'
 export const PARSE_BUDGET = { ms: 1000, window: 5000 } // a fifth of the main thread at most, per plugin
 const perfNow = () => globalThis.performance?.now?.() ?? Date.now()
 
+// what a hidden library item is told on its first ask: what a torrent the trackers have not answered yet is told
+const PENDING = Object.freeze({ facts: Object.freeze({ state: 'pending', age: 0, dht: null, own: null }), fresh: true, age: 0 })
 export const API_LIMITS = { annotation: 4096, query: 200, results: 100, toastText: 200, toastEvery: 3000, route: 200, health: 50, returned: 500, healthFloor: 1600 }
 // Side effects a plugin may cause on its own, per plugin (counted in a sliding window).
 export const BUDGETS = {
@@ -394,6 +396,10 @@ export function buildApi (plugin, deps) {
         if (list.length > API_LIMITS.health) throw new PluginError('limit', `at most ${API_LIMITS.health} torrents at once`)
         const rules = linkRules()
         const usable = []
+        // a library item this plugin may not read is never asked about: it is answered as a torrent the trackers have not
+        // answered for (pending, then nothing), so neither a private flag nor an answer the page held tells it is there
+        const readsLib = plugin.granted.has('library.read')
+        const hidden = new Set()
         for (const x of list) {
           if (typeof x !== 'string') throw bad('each torrent is an info-hash or a magnet link')
           const link = reduceMagnet(x, rules)
@@ -402,14 +408,16 @@ export function buildApi (plugin, deps) {
           // only what this plugin listed itself (never a row with its own trackers), or a library item it may read
           // (whatever trackers it names: the bridge reads its info dict and asks nothing about a private one)
           const was = deps.returned?.of(id, link.hash)
-          const inLib = plugin.granted.has('library.read') && !!deps.lib.get(link.hash)
-          if (was === 'listed' || inLib) usable.push(link.hash)
+          const held = !!deps.lib.get(link.hash)
+          if (was === 'listed' || (readsLib && held)) usable.push(link.hash)
+          if (was === 'listed' && held && !readsLib) hidden.add(link.hash)
         }
         if (!usable.length) throw new PluginError('limit', 'stream health is only for torrents this plugin listed, or library items with "library.read"')
         if (!deps.health || !(await deps.health.available())) throw new PluginError('unavailable', 'stream health needs the bridge, with stream health on in its settings')
         if (!healthBudget.spend()) throw new PluginError('limit', 'too many stream health checks; at most 6 a minute and 200 a day')
         let got = null
-        try { got = await deps.health.check(usable) } catch (err) {
+        const ask = usable.filter(h => !hidden.has(h))
+        try { got = ask.length ? await deps.health.check(ask) : null } catch (err) {
           if (err?.unavailable) throw new PluginError('unavailable', 'stream health needs the bridge, with stream health on in its settings')
           throw new PluginError('failed', String(err?.message || err).slice(0, 200))
         }
@@ -419,9 +427,10 @@ export function buildApi (plugin, deps) {
         if (wait > 0) await (deps.sleep || (ms => new Promise(resolve => setTimeout(resolve, ms))))(wait)
         // the need of a library item only for a plugin that may read the library: otherwise its score would tell
         return usable.map(h => {
-          const e = plugin.granted.has('library.read') ? deps.lib.get(h) : null
+          const e = readsLib ? deps.lib.get(h) : null
           const since = deps.returned ? (started - deps.returned.firstAsked(id, h, started)) / 1000 : 0
-          return pluginView(h, got?.entries?.[h] || null, e ? needOfEntry(e) : HEALTH_K.NEED_DEFAULT, since)
+          const entry = hidden.has(h) ? (since === 0 ? PENDING : null) : got?.entries?.[h] || null
+          return pluginView(h, entry, e ? needOfEntry(e) : HEALTH_K.NEED_DEFAULT, since)
         })
       }
     },

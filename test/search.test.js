@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { createIndex, docsOf, group, WEIGHT, whyText, HINT, cap, SHOW_MAX, rowsFor } from '../js/search.js'
+import { createIndex, docsOf, group, WEIGHT, whyText, HINT, cap, SHOW_MAX, rowsFor, usesHealth } from '../js/search.js'
 import { parse } from '../js/query.js'
 import { build } from '../js/catalog.js'
 import { classifyTorrent } from '../js/infer.js'
@@ -191,6 +191,27 @@ describe('search: sort:health', () => {
     const files = group(cat, run('kind:movie,other'), get, { by: 'health' }, hOf).files
     expect(files.length).toBeGreaterThan(0)
     expect(files.every(r => hOf(r.entry) === null)).toBe(true)
+  })
+  it('a tie goes to more seeders, then to relevance', () => {
+    const { L, run } = setup()
+    const cat = build(Object.values(L))
+    const get = h => Object.values(L).find(e => e.h === h)
+    const key = x => x.h ?? x.versions?.[0]?.parts?.[0]?.h
+    const hOf = () => 50
+    const hits = run('kind:movie')
+    const rel = group(cat, hits, get, null).movies.map(r => key(r.item))
+    expect(group(cat, hits, get, { by: 'health' }, hOf).movies.map(r => key(r.item))).toEqual(rel)
+    const seeds = { [L.amelie.h]: 3, [L.movie.h]: 900 }
+    expect(group(cat, hits, get, { by: 'health' }, hOf, x => seeds[key(x)]).movies.map(r => key(r.item))).toEqual([L.movie.h, L.amelie.h])
+    const seeds2 = { [L.amelie.h]: 900, [L.movie.h]: 3 }
+    expect(group(cat, hits, get, { by: 'health', dir: 'asc' }, hOf, x => seeds2[key(x)]).movies.map(r => key(r.item))).toEqual([L.amelie.h, L.movie.h])
+  })
+  it('usesHealth: a health filter or sort:health', () => {
+    expect(usesHealth(parse('health:>60'))).toBe(true)
+    expect(usesHealth(parse('kind:movie sort:health'))).toBe(true)
+    expect(usesHealth(parse('kind:movie sort:year'))).toBe(false)
+    expect(usesHealth(parse('-health:<10 x'))).toBe(true)
+    expect(usesHealth(null)).toBe(false)
   })
 })
 

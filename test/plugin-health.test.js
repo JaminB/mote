@@ -55,7 +55,6 @@ describe('mote.health.check: what a plugin is told', () => {
   it('scores the torrents it listed, with counts and age, and never this connection or the bridge\'s own measurements', async () => {
     const deps = fakeDeps()
     deps.healthFacts = { [A]: fresh(140, 12), [B]: { state: 'pending', age: 0, dht: null, own: null } }
-    deps.healthMe = { reach: 0.21, tried: 2210, made: 464, incoming: false, peak: 11744051, limit: null }
     await started({}, deps)
     const got = await run.call('check', [A, 'magnet:?xt=urn:btih:' + B + '&dn=x'])
     const want = score({ ...deps.healthFacts[A], own: null }, {}, K.NEED_DEFAULT)
@@ -94,16 +93,42 @@ describe('mote.health.check: what a plugin is told', () => {
     expect(r.score).not.toBe(score({ ...facts, own: null }, null, K.NEED_DEFAULT).score)
   })
 
-  it('without library.read a library item it listed scores at the default need, never its own', async () => {
+  it('without library.read a library item it listed is never asked about: told what a torrent nobody answered for is', async () => {
+    // arm 1: A is in the library (private, say, or held); arm 2: A is not, and the trackers answer pending, then nothing
+    const arm = async inLib => {
+      let t = 0
+      const deps = fakeDeps({ now: () => t })
+      if (inLib) {
+        deps.lib.items.set(A, { h: A, n: 'Night Harbor', files: [{ p: 'Night Harbor.mkv', l: 30e9, m: { kind: 'video', dur: 7200 } }] })
+        deps.healthFacts = { [A]: { state: 'private', age: 0, dht: null, own: { peak: 2e6, secs: 400, age: 60 } } }
+      } else deps.healthFacts = { [A]: { state: 'pending', age: 0, dht: null, own: null } }
+      await started({}, deps)
+      const first = await run.call('check', [A])
+      if (!inLib) delete deps.healthFacts[A]
+      t += 30e3
+      const second = await run.call('check', [A])
+      run.close(); run = null
+      return { first, second, asked: deps.calls.filter(c => c[0] === 'health').flatMap(c => c[1]), sleeps: deps.calls.filter(c => c[0] === 'sleep') }
+    }
+    const held = await arm(true); const stranger = await arm(false)
+    expect(held.first).toEqual(stranger.first)
+    expect(held.second).toEqual(stranger.second)
+    expect(held.sleeps).toEqual(stranger.sleeps) // the same timing floor
+    expect(held.first).toEqual([{ h: A, score: null, band: null, seeders: null, leechers: null, age: 0 }])
+    expect(held.second).toEqual([{ h: A, score: null, band: null, seeders: null, leechers: null, age: null }])
+    expect(held.asked).toEqual([]) // the bridge was never asked about it
+    expect(stranger.asked).toEqual([A, A])
+  })
+
+  it('with library.read a library item scores at its own need', async () => {
     const big = { h: A, n: 'Night Harbor', files: [{ p: 'Night Harbor.mkv', l: 30e9, m: { kind: 'video', dur: 7200 } }] }
     const facts = fresh(30, 2, 2)
     const deps = fakeDeps()
     deps.lib.items.set(A, big)
     deps.healthFacts = { [A]: facts }
-    await started({}, deps)
+    await started({ permissions: ['search', 'health', 'library.read'] }, deps)
     const [r] = await run.call('check', [A])
-    expect(r.score).toBe(score({ ...facts, own: null }, null, K.NEED_DEFAULT).score)
-    expect(r.score).not.toBe(score({ ...facts, own: null }, null, needOfEntry(big)).score)
+    expect(r.score).toBe(score({ ...facts, own: null }, null, needOfEntry(big)).score)
   })
 
   it('the score never depends on this connection or on the bridge having played it (no watch-history probe)', () => {
@@ -112,7 +137,8 @@ describe('mote.health.check: what a plugin is told', () => {
     const plain = pluginView(A, entry(f), 1 << 20)
     expect(pluginView(A, entry({ ...f, own: { peak: 3e6, peers: 40, secs: 400, age: 3600 } }), 1 << 20)).toEqual(plain)
     expect(plain.score).toBe(score(f, {}, 1 << 20).score)
-    expect(plain.score).not.toBe(score(f, { peak: 100e3 }, 1 << 20).score) // what this connection's line would have told
+    expect(pluginView(A, entry({ ...f, s: 0, l: 0, n: 0, dht: 30 }), 1 << 20).score).toBe(0) // never the user's own DHT check
+    expect(score({ ...f, s: 0, l: 0, n: 0, dht: 30 }, {}, 1 << 20).score).toBe(K.CAP_DHT)
     const many = { ...f, s: 500, l: 0 }
     expect(pluginView(A, entry(many), 1 << 20).score).toBe(score(many, {}, 1 << 20).score)
     expect(pluginView(A, entry(many), 1 << 20).score).not.toBe(score(many, { limit: 1e6 }, 1 << 20).score)
@@ -145,7 +171,7 @@ describe('mote.health.check: what a plugin is told', () => {
     deps.lib.items.set(A, { h: A, n: 'Alpha Field', tr: ['udp://passkey.tracker.invalid:80/announce'] })
     deps.lib.items.set(B, { h: B, n: 'Bravo Hill', tr: ['udp://tracker.opentrackr.org:1337/announce'] })
     deps.healthFacts = { [A]: fresh(5, 1), [B]: fresh(5, 1) }
-    await started({}, deps)
+    await started({ permissions: ['search', 'health', 'library.read'] }, deps)
     const got = await run.call('check', [A, B])
     expect(got.map(r => r.seeders)).toEqual([5, 5])
     expect(deps.calls.filter(c => c[0] === 'health')).toEqual([['health', [A, B]]])

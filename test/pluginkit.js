@@ -139,7 +139,7 @@ export function fakeDeps (over = {}) {
       check: async list => {
         calls.push(['health', list])
         const entries = Object.fromEntries(list.map(h => [h, deps.healthFacts?.[h] ? { facts: deps.healthFacts[h], fresh: true, age: 0 } : null]))
-        return { me: deps.healthMe ?? null, entries }
+        return { entries }
       }
     },
     ui: { toast: rec('toast'), refresh: rec('refresh'), navigate: rec('navigate'), route: () => deps.here ?? null },

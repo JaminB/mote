@@ -2,7 +2,8 @@ import { describe, it, expect } from 'vitest'
 import {
   K, BANDS, bandOf, needFor, score, REASON_WORDS, bandWords, label, ageWords, glyph, sortByHealth,
   takesHealth, checkable, checkFacts, createHealthCache, createHealthQueue,
-  needOfEntry, wantsAsk, ASK_AGAIN, createSightings, markView, checkedSecs, lineView, whyView, badgesRow
+  needOfEntry, wantsAsk, ASK_AGAIN, createSightings, markView, checkedSecs, lineView, whyView, badgesRow,
+  pluginView, sweepMarks, shown, unscoredWords, waitBefore, listHealth
 } from '../js/health.js'
 
 const H = n => String(n).padStart(40, '0').replace(/[^0-9a-f]/g, '0')
@@ -41,22 +42,24 @@ describe('health: bands', () => {
 // The worked examples, from the formula: p = logistic(A + B log2(1 + seeders) - C log2(need / NEED0)), score = 100 p
 // under the caps. Leechers carry no weight; the peer network counts only when no tracker reports anyone.
 // `n` is the trackers that report anyone for the hash (BEP 15 answers zeros for a hash it does not know).
-const own = (peak, secs, age) => ({ peak, peers: 10, secs, age })
+const own = (peak, secs, age) => ({ peak, secs, age })
 const ROWS = [
   [1, { state: 'fresh', s: 140, l: 12, n: 3, dht: null }, {}, FILM, 97, 'well', []],
   [2, { state: 'fresh', s: 8, l: 2, n: 3, dht: null }, {}, FILM, 73, 'should', ['few']],
   [3, { state: 'fresh', s: 3, l: 0, n: 2, dht: null }, {}, 266 * KIB, 55, 'should', ['few']],
   [4, { state: 'fresh', s: 0, l: 0, n: 0, a: 3, dht: null }, {}, FILM, 0, 'nobody', ['nobody']],
-  [5, { state: 'fresh', s: 2500, l: 3000, n: 4, dht: null }, { peak: 4 << 20 }, 6990 * KIB, 40, 'buffer', ['line', 'heavy']],
+  [5, { state: 'fresh', s: 2500, l: 3000, n: 4, dht: null }, { peak: 4 << 20 }, 6990 * KIB, 97, 'well', ['line', 'heavy']],
   [6, { state: 'fresh', s: 5, l: 0, n: 2, dht: null }, {}, 40 * KIB, 79, 'well', ['few']],
-  [7, { state: 'fresh', s: 60, l: 5, n: 1, dht: null }, {}, FILM, 88, 'well', ['one']],
-  [8, { state: 'fresh', s: 4, l: 1, n: 2, dht: null, own: own(1.9 * 1048576, 100, 86400) }, {}, FILM, 87, 'well', ['few', 'seen']],
-  [9, { state: 'fresh', s: 300, l: 20, n: 2, dht: null, own: own(20 * KIB, 90, 7200) }, {}, FILM, 19, 'unlikely', ['stalled']],
-  [11, { state: 'fresh', s: 15, l: 3, n: 2, dht: null, piece: 16 << 20 }, {}, 2427 * KIB, 78, 'well', ['slow']],
+  [7, { state: 'fresh', s: 60, l: 5, n: 1, dht: null }, {}, FILM, 70, 'should', ['one']],
+  [8, { state: 'fresh', s: 4, l: 1, n: 2, dht: null, own: own(1.9 * 1048576, 100, 86400) }, {}, FILM, 74, 'should', ['few', 'seen']],
+  [9, { state: 'fresh', s: 300, l: 20, n: 2, dht: null, own: own(20 * KIB, 90, 7200) }, {}, FILM, 51, 'should', ['stalled']],
+  [11, { state: 'fresh', s: 15, l: 3, n: 2, dht: null, piece: 16 << 20 }, {}, 2427 * KIB, 78, 'well', ['slow', 'heavy']],
   [12, { state: 'fresh', s: 30, l: 2, n: 2, dht: null, piece: 4 << 20 }, {}, FILM, 93, 'well', ['slow']],
   [13, { state: 'fresh', s: 140, l: 12, n: 3, dht: null }, { limit: 500 * KIB }, FILM, 20, 'unlikely', ['limit']],
   [14, { state: 'fresh', s: 0, l: 0, n: 0, dht: 30 }, {}, FILM, 12, 'unlikely', ['dhtonly']],
-  [15, { state: 'fresh', s: 0, l: 40, n: 2, dht: null }, {}, FILM, 14, 'unlikely', ['noseeds']]
+  [15, { state: 'fresh', s: 0, l: 40, n: 2, dht: null }, {}, FILM, 14, 'unlikely', ['noseeds']],
+  [16, { state: 'fresh', s: 0, l: 0, n: 0, a: 5, dht: null, own: own(4 << 20, 600, 3600) }, {}, FILM, 0, 'nobody', ['nobody', 'seen']],
+  [17, { state: 'fresh', s: 0, l: 3, n: 2, dht: 40 }, {}, 12 << 20, 12, 'unlikely', ['noseeds', 'heavy']]
 ]
 describe('health: score, the worked examples', () => {
   it.each(ROWS)('example %i', (_, f, me, need, s, band, reasons) => {
@@ -126,10 +129,12 @@ describe('health: words', () => {
     for (const [code, fn] of Object.entries(REASON_WORDS)) expect(fn(ctx), code).toMatch(/^[A-Z].*\.$/)
     expect(REASON_WORDS.few({ f: { s: 1 } })).toContain('1 person has')
     expect(REASON_WORDS.few({ f: { s: 4 } })).toContain('4 people have')
-    expect(REASON_WORDS.heavy(ctx)).toContain('6.8 MiB/s')
-    expect(REASON_WORDS.line(ctx)).toContain('4.0 MiB/s')
-    expect(REASON_WORDS.limit(ctx)).toContain('500 KiB/s')
-    expect(REASON_WORDS.stalled(ctx)).toContain('20 KiB/s')
+    expect(REASON_WORDS.heavy(ctx)).toBe('It needs about 7.2 MB/s to play, which is a lot.')
+    expect(REASON_WORDS.heavy({ ...ctx, band: 'well' })).toBe('It needs a lot (7.2 MB/s); plenty of people share it.')
+    expect(REASON_WORDS.line(ctx)).toBe('It needs about 7.2 MB/s, faster than this connection has fetched so far (4.2 MB/s).')
+    expect(REASON_WORDS.limit(ctx)).toContain('512 KB/s')
+    expect(REASON_WORDS.stalled(ctx)).toBe('This bridge fetched it at most at 20 KB/s last time.')
+    expect(REASON_WORDS.dhtonly({ f: { dht: 1 } })).toContain('About 1 person turned up')
     expect(REASON_WORDS.slow(ctx)).toContain('16 MiB')
     expect(REASON_WORDS.slow({ f: { piece: 4 << 20 } })).toMatch(/first seconds/)
     expect(Object.keys(REASON_WORDS).sort()).toEqual(['dhtonly', 'few', 'heavy', 'limit', 'line', 'nobody', 'noseeds', 'one', 'seen', 'slow', 'stalled'])
@@ -186,7 +191,7 @@ describe('health: capability and what may be checked', () => {
     expect(takesHealth(null)).toBe(false)
     expect(takesHealth(undefined)).toBe(false)
   })
-  const item = { hash: 'ab'.repeat(20), bridge: true, onDisk: false, own: false }
+  const item = { hash: 'ab'.repeat(20), bridge: true, onDisk: false, own: false, inLib: true }
   it('checkable', () => {
     expect(checkable(item)).toBe(true)
     expect(checkable({ ...item, own: undefined })).toBe(true)
@@ -210,7 +215,7 @@ describe('health: checkFacts', () => {
     at: 1798100000,
     me: { reach: 0.21, tried: 2210, made: 464, incoming: false, peak: 11744051, limit: null },
     trackers: { asked: 5, answered: 4 },
-    t: { [h]: { state: 'fresh', s: 140, l: 12, c: 5231, n: 4, age: 0, dht: null, piece: 4194304, own: { peak: 1992294, peers: 31, secs: 412, age: 86400 } } }
+    t: { [h]: { state: 'fresh', s: 140, l: 12, c: 5231, n: 4, age: 0, dht: null, piece: 4194304, own: { peak: 1992294, peers: 31, secs: 412, age: 86400 } } } // c and peers: no input, dropped
   })
   it('n is the trackers that report anyone, a those that answered: a is optional, never fewer than n', () => {
     const j = good(); j.t[h].a = 5
@@ -224,7 +229,7 @@ describe('health: checkFacts', () => {
   })
   it('passes a well-formed answer through', () => {
     const r = checkFacts(good())
-    expect(r.t[h]).toEqual({ state: 'fresh', s: 140, l: 12, c: 5231, n: 4, age: 0, dht: null, piece: 4194304, own: { peak: 1992294, peers: 31, secs: 412, age: 86400 } })
+    expect(r.t[h]).toEqual({ state: 'fresh', s: 140, l: 12, n: 4, age: 0, dht: null, piece: 4194304, own: { peak: 1992294, secs: 412, age: 86400 } })
     expect(r.me).toEqual({ incoming: false, peak: 11744051, limit: null }) // reach, tried and made are no input now: dropped
     expect(r.trackers).toEqual({ asked: 5, answered: 4 })
     expect(r.at).toBe(1798100000)
@@ -405,7 +410,7 @@ describe('health: queue', () => {
     expect(calls).toHaveLength(1)
   })
   it('an ask that rejects does not wedge the queue', async () => {
-    const { ck, calls, got, q } = setup((list, n) => { if (n === 1) throw new Error('down'); return fresh(list) })
+    const { ck, calls, got, q } = setup((list, n) => { if (n === 1) throw Object.assign(new Error('bad answer'), { status: 500 }); return fresh(list) })
     q.want(H(1)); await ck.advance(150)
     expect(calls).toHaveLength(1)
     expect(q.size).toBe(0) // freed: the next sighting asks again
@@ -511,7 +516,7 @@ describe('health: the page views', () => {
     const w = whyView(few, ME, 266 * KIB)
     expect(w).toMatchObject({ num: 34, band: 'may buffer', head: '34 · may buffer' })
     expect(w.sentences).toEqual(['Only 1 person has the whole thing, so a slow connection among them would be felt.'])
-    expect(w.rows).toEqual([['sharing', '1'], ['trackers that know it', '2'], ['needs', '266 KiB/s']]) // no downloading or reach rows: no input
+    expect(w.rows).toEqual([['sharing', '1'], ['trackers that know it', '2'], ['needs', '272 KB/s']]) // no downloading or reach rows: no input
     expect(Object.fromEntries(whyView(fresh({ state: 'fresh', s: 3, l: 0, n: 2, a: 5 }), ME, 266 * KIB).rows)['trackers that know it']).toBe('2 of 5 that answered')
     expect(w.incoming).toBe(true)
     expect(whyView(few, ME, 266 * KIB, { incomingOn: true }).incoming).toBe(false)
@@ -520,13 +525,13 @@ describe('health: the page views', () => {
   })
 
   it('whyView: a fine torrent still gets a sentence; peak, incoming, the peer network and own fetches are rows', () => {
-    const f = fresh({ state: 'fresh', s: 140, l: 12, n: 3, dht: 44, own: { peak: 2 * 1048576, peers: 30, secs: 400, age: 7200 } })
+    const f = fresh({ state: 'fresh', s: 140, l: 12, n: 3, dht: 44, own: { peak: 2 * 1048576, secs: 400, age: 7200 } })
     const w = whyView(f, { tried: 400, made: 100, incoming: true, peak: 3 * 1048576, limit: null }, FILM)
     expect(w.sentences).toEqual(['This bridge has fetched it fast before.'])
     const rows = Object.fromEntries(w.rows)
     expect(rows['peer network']).toBe('44 found')
-    expect(rows['fetched here']).toBe('up to 2.0 MiB/s, 2 h ago')
-    expect(rows['this connection']).toBe('up to 3.0 MiB/s · incoming on')
+    expect(rows['fetched here']).toBe('up to 2.1 MB/s, 2 h ago')
+    expect(rows['this connection']).toBe('up to 3.1 MB/s · incoming on')
     expect(rows['trackers that know it']).toBe('3')
     expect(whyView(good, ME, FILM).sentences).toEqual(['Enough people share it to keep up with this file.'])
     const low = fresh({ state: 'fresh', s: 40, l: 0, n: 2 })
@@ -534,7 +539,7 @@ describe('health: the page views', () => {
   })
 
   it('whyView: nothing known yet, a private torrent, and no tracker counts', () => {
-    expect(whyView(null, null, FILM)).toEqual({ num: null, band: '', head: 'No answer yet.', sentences: [], rows: [['needs', '583 KiB/s']], incoming: false })
+    expect(whyView(null, null, FILM)).toEqual({ num: null, band: '', head: 'No answer yet.', sentences: [], rows: [['needs', '597 KB/s']], incoming: false })
     expect(whyView(fresh({ state: 'private' }), ME, FILM).head).toMatch(/private/)
     const dht = whyView(fresh({ state: 'fresh', s: 0, l: 0, n: 0, dht: 30 }), ME, FILM)
     // trackers answered with zeros: the counts are real zeros
@@ -576,7 +581,8 @@ describe('health: review fixes', () => {
   })
   it('n counts the trackers reporting anyone: one of five reporting is capped as one', () => {
     const r = score({ state: 'fresh', s: 60, l: 5, n: 1, a: 5, dht: null }, {}, FILM)
-    expect(r).toEqual({ score: 88, band: 'well', reasons: ['one'] })
+    expect(r).toEqual({ score: K.CAP_ONE, band: 'should', reasons: ['one'] })
+    expect(K.CAP_ONE).toBeLessThan(75) // one tracker alone never reads "streams well"
   })
   it.each([0, -1, NaN, undefined, Infinity])('a need of %s is the default need, never a TypeError', need => {
     expect(score(base, {}, need)).toEqual(score(base, {}, K.NEED_DEFAULT))
@@ -599,13 +605,20 @@ describe('health: review fixes', () => {
     expect(score({ ...six, s: 1e6 }, {}, 4 * KIB).score).toBe(K.CAP_MANY)
     // an observation exactly OBS_FRESH old is no longer used
     const ownOnly = { state: 'private', dht: null }
-    expect(score({ ...ownOnly, own: own(2e6, 60, K.OBS_FRESH) }, {}, FILM)).toEqual({ score: null, state: 'unknown' })
+    expect(score({ ...ownOnly, own: own(2e6, 60, K.OBS_FRESH) }, {}, FILM)).toEqual({ score: null, state: 'private' })
     expect(score({ ...ownOnly, own: own(2e6, 60, K.OBS_FRESH - 1) }, {}, FILM).score).not.toBeNull()
     // an observation scoring exactly 50 is "seen"
-    expect(score({ ...ownOnly, own: own(581453.9984022602, 60, 0) }, {}, K.NEED_DEFAULT).reasons).toEqual(['seen'])
-    // heavy from exactly 4 MiB/s
-    expect(score(base, {}, 4 << 20).reasons).toContain('heavy')
-    expect(score(base, {}, (4 << 20) - 1).reasons).not.toContain('heavy')
+    expect(score({ ...ownOnly, own: own(581453.9984022602, 60, 0) }, {}, K.NEED_DEFAULT).reasons[0]).toBe('seen')
+    // heavy from exactly K.HEAVY
+    expect(score(base, {}, K.HEAVY).reasons).toContain('heavy')
+    expect(score(base, {}, K.HEAVY - 1).reasons).not.toContain('heavy')
+    // an observation counts from exactly OBS_MIN_SECS fetched
+    expect(K.OBS_MIN_SECS).toBe(60)
+    expect(score({ ...ownOnly, own: own(2e6, K.OBS_MIN_SECS, 0) }, {}, FILM).score).not.toBeNull()
+    expect(score({ ...ownOnly, own: own(2e6, K.OBS_MIN_SECS - 1, 0) }, {}, FILM)).toEqual({ score: null, state: 'private' })
+    // no seeds: the curve capped at exactly CAP_NOSEEDS
+    expect(score({ state: 'fresh', s: 0, l: 5, n: 2, dht: null }, {}, 1024).score).toBe(K.CAP_NOSEEDS)
+    expect(K.CAP_NOSEEDS).toBe(24)
     // limit only above LIMIT_FRAC of it
     expect(score(base, { limit: 1e6 }, 900000).reasons).not.toContain('limit')
     expect(score(base, { limit: 1e6 }, 900001).reasons).toContain('limit')
@@ -629,16 +642,14 @@ describe('health: review fixes', () => {
     expect(checkFacts({ t: { [h]: t } }).t[h]).toBeUndefined()
   })
   it('checkable: a library item is checked whatever trackers it names (the bridge reads its private flag)', () => {
-    const item = { hash: 'ab'.repeat(20), bridge: true, onDisk: false, trackers: ['udp://passkey.tracker.invalid:80/x/announce'] }
+    const item = { hash: 'ab'.repeat(20), bridge: true, onDisk: false, inLib: true, trackers: ['udp://passkey.tracker.invalid:80/x/announce'] }
     expect(checkable(item)).toBe(true)
     expect(lineView({ bridge: true, on: true, own: true, entry: null, me: {}, need: 1 << 20 }).button).toBe(true)
   })
-  it('badgesRow: every plugin row with a hash, whatever the plugin holds; a result keeping its own trackers only once in the library', () => {
+  it('badgesRow: a plugin row once allowed; a result keeping its own trackers only once in the library', () => {
     const x = { hash: 'ab'.repeat(20), ownTrackers: false }
-    expect(badgesRow(x)).toBe(true)
-    expect(badgesRow(x, false)).toBe(true)
-    expect(badgesRow({ ...x, ownTrackers: true })).toBe(false)
-    expect(badgesRow({ ...x, ownTrackers: true }, false)).toBe(false)
+    expect(badgesRow(x, false, true)).toBe(true)
+    expect(badgesRow({ ...x, ownTrackers: true }, false, true)).toBe(false)
     expect(badgesRow({ ...x, ownTrackers: true }, true)).toBe(true)
     expect(badgesRow({ hash: null }, true)).toBe(false)
     expect(badgesRow(null)).toBe(false)
@@ -682,5 +693,241 @@ describe('health: the queue never sends a hash twice in one request', () => {
     await ck.advance(5000)
     expect(calls.length).toBeGreaterThan(1)
     for (const c of calls) expect(c).toEqual([H(1)])
+  })
+})
+
+describe('health: second review', () => {
+  const fresh = (facts, extra = {}) => ({ facts: { age: 0, dht: null, own: null, ...facts }, fresh: true, age: 0, ...extra })
+  const sig = z => 1 / (1 + Math.exp(-z))
+  it('two anchor rows computed by hand from the formula', () => {
+    // 140 sharing, 583 KiB/s: -2 + 0.89 log2 141 - 0.22 log2(0.569) = 4.53 -> 98.9, held to CAP_MANY
+    expect(100 * sig(-2 + 0.89 * Math.log2(141) - 0.22 * Math.log2(FILM / 1048576))).toBeCloseTo(98.94, 1)
+    expect(score({ state: 'fresh', s: 140, l: 0, n: 3, dht: null }, {}, FILM).score).toBe(97)
+    // 3 sharing, 266 KiB/s: -2 + 0.89 x 2 - 0.22 log2(0.26) = -0.21 + 0.43 -> 55.2
+    expect(100 * sig(-2 + 0.89 * 2 - 0.22 * Math.log2(266 / 1024))).toBeCloseTo(55.18, 1)
+    expect(score({ state: 'fresh', s: 3, l: 0, n: 2, dht: null }, {}, 266 * KIB).score).toBe(55)
+  })
+  it('the validation: rows of the 2026-12-25 run (counts, need, delivered), numbers only, and their bands', () => {
+    // [seeders, leechers, trackers reporting, DHT, need bytes/s, delivered, band]: every row the model puts at well but one
+    // delivered, and none it puts at nobody did
+    const ROWS = [[0, 0, 0, 0, 8001, 0, 'nobody'], [0, 0, 0, 1, 8027, 0, 'unlikely'], [0, 0, 0, null, 167455, 0, 'nobody'],
+      [0, 1, 3, null, 397835, 0, 'unlikely'], [0, 3, 1, 0, 8002, 0, 'unlikely'], [1, 1, 2, null, 153600, 0, 'buffer'],
+      [5, 0, 3, null, 262281, 1, 'should'], [9, 3, 7, 0, 40960, 1, 'well'], [16, 3, 6, 32, 7954, 1, 'well'],
+      [26, 11, 6, 70, 170244, 0, 'well'], [34, 21, 6, 200, 40960, 1, 'well'], [145, 22, 6, 200, 517523, 1, 'well'],
+      [8073, 1969, 7, 200, 221586, 1, 'well']]
+    for (const [s, l, n, dht, need, , band] of ROWS) expect(score({ state: 'fresh', s, l, n, dht }, {}, need).band, `${s}/${l}/${n} at ${need}`).toBe(band)
+  })
+  it('monotonic on a random grid: more seeders or leechers never lower it, a bigger need never raises it', () => {
+    let seed = 7
+    const rnd = n => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n }
+    const pick = a => a[rnd(a.length)]
+    let bad = 0
+    for (let i = 0; i < 4000; i++) {
+      const f = { state: 'fresh', s: pick([0, 0, 1, 2, 5, 9, 30, 400]), l: pick([0, 0, 1, 3, 50]), n: pick([1, 2, 4]), dht: pick([null, 0, 1, 30]), piece: pick([undefined, 16 << 20]) }
+      const me = pick([{}, { peak: 300 * KIB }, { limit: 1 << 20 }])
+      const own = pick([null, { peak: 3 << 20, secs: 120, age: 600 }, { peak: 20 * KIB, secs: 120, age: 600 }])
+      const need = pick([4 * KIB, 40 * KIB, 266 * KIB, FILM, 2 << 20, 12 << 20, 40 << 20])
+      const at = (g, nd = need) => score({ ...g, own }, me, nd).score
+      const base = at(f)
+      if (at({ ...f, s: f.s + 1 + rnd(5) }) < base) bad++
+      if (at({ ...f, l: f.l + 1 + rnd(5) }) < base) bad++
+      if (at(f, need * (1 + rnd(4))) > base) bad++
+    }
+    expect(bad).toBe(0)
+  })
+  it('the DHT: with no seeds, people downloading it never read below the peer network alone', () => {
+    for (const need of [40 * KIB, FILM, 12 << 20]) {
+      const dhtOnly = score({ state: 'fresh', s: 0, l: 0, n: 0, dht: 30 }, {}, need).score
+      expect(score({ state: 'fresh', s: 0, l: 1, n: 1, dht: 30 }, {}, need).score).toBeGreaterThanOrEqual(dhtOnly)
+    }
+  })
+  it('the line is a sentence, not a cap; the limit the owner set is still a cap', () => {
+    const f = { state: 'fresh', s: 4000, l: 0, n: 5, dht: null }
+    const r = score(f, { peak: 60 * KIB }, 1 << 20)
+    expect(r.score).toBe(97)
+    expect(r.reasons).toContain('line')
+    expect(score(f, { peak: (1 << 20) / K.LINE_FACTOR }, 1 << 20).reasons).not.toContain('line')
+    expect(score(f, { limit: 1 << 20 }, 1 << 20).score).toBe(K.CAP_LIMIT)
+  })
+  it('an old measurement never lifts what nobody shares now, and weighs half', () => {
+    const fast = { peak: 8 << 20, secs: 120, age: 0 }
+    expect(score({ state: 'fresh', s: 0, l: 0, n: 0, dht: null, own: fast }, {}, FILM).score).toBe(0)
+    expect(score({ state: 'fresh', s: 0, l: 0, n: 0, dht: 30, own: fast }, {}, FILM).score).toBe(K.CAP_DHT)
+    const noseeds = { state: 'fresh', s: 0, l: 3, n: 2, dht: null }
+    expect(score({ ...noseeds, own: fast }, {}, FILM).score).toBe(score(noseeds, {}, FILM).score)
+    // a slow measurement still lowers it
+    expect(score({ ...noseeds, own: { ...fast, peak: 1 } }, {}, FILM).score).toBeLessThan(score(noseeds, {}, FILM).score)
+    expect(K.OBS_W).toBe(0.5)
+    const many = { state: 'fresh', s: 4000, l: 0, n: 5, dht: null }
+    const slow = score({ ...many, own: { peak: 1, secs: 120, age: 0 } }, {}, FILM)
+    expect(slow.score).toBe(Math.round(0.5 * 100 * (1 - Math.exp(-(1 / FILM) / K.RHO0_OBS)) + 0.5 * 97))
+  })
+  it('slow is said only beside a swarm; a private torrent measured here gets none', () => {
+    expect(score({ state: 'private', piece: 16 << 20, own: { peak: 2 << 20, secs: 120, age: 0 } }, {}, FILM).reasons).toEqual(['seen'])
+  })
+  it('needFor: the clamps on their exact values, audio included', () => {
+    expect(needFor({ kind: 'video', size: K.NEED_MIN * 7200, dur: 7200 })).toBe(K.NEED_MIN)
+    expect(needFor({ kind: 'video', size: (K.NEED_MIN - 1) * 7200, dur: 7200 })).toBe(K.NEED_MIN)
+    expect(needFor({ kind: 'video', size: (K.NEED_MIN + 1) * 7200, dur: 7200 })).toBe(K.NEED_MIN + 1)
+    expect(needFor({ kind: 'video', size: K.NEED_MAX * 60, dur: 60 })).toBe(K.NEED_MAX)
+    expect(needFor({ kind: 'video', size: (K.NEED_MAX - 1) * 60, dur: 60 })).toBe(K.NEED_MAX - 1)
+    expect(needFor({ kind: 'audio', size: 10, dur: 3600 })).toBe(K.NEED_AUDIO_MIN)
+    expect(needFor({ kind: 'audio', size: 1e12, dur: 1 })).toBe(K.NEED_MAX)
+  })
+  it('needOfEntry: audio lengths add up only when every file has one', () => {
+    const a = (l, dur) => ({ l, m: { kind: 'audio', ...(dur ? { dur } : {}) } })
+    expect(needOfEntry({ files: [a(3e6, 300), a(3e6, 300)] })).toBe(1e4)
+    expect(needOfEntry({ files: [a(3e6, 300), a(3e6)] })).toBe(K.NEED_AUDIO)
+  })
+  it('checkFacts: fresh or stale without counts, n 0 with someone, a piece of 0', () => {
+    const h = 'cd'.repeat(20)
+    for (const state of ['fresh', 'stale']) expect(checkFacts({ t: { [h]: { state } } }).t[h], state).toBeUndefined()
+    expect(checkFacts({ t: { [h]: { state: 'fresh', s: 5, l: 0, n: 0 } } }).t[h]).toBeUndefined()
+    expect(checkFacts({ t: { [h]: { state: 'fresh', s: 0, l: 2, n: 0 } } }).t[h]).toBeUndefined()
+    expect(checkFacts({ t: { [h]: { state: 'fresh', s: 0, l: 0, n: 0 } } }).t[h]).toMatchObject({ s: 0, l: 0, n: 0 })
+    expect(checkFacts({ t: { [h]: { state: 'fresh', s: 0, l: 2, n: 1, piece: 0 } } }).t[h].piece).toBeUndefined()
+    expect(checkFacts({ t: { [h]: { state: 'fresh', s: 0, l: 2, n: 1, own: { peak: 1, secs: 2, age: 3 } } } }).t[h].own).toEqual({ peak: 1, secs: 2, age: 3 })
+  })
+  it('the number shows from 25; below it only the band', () => {
+    expect([shown(24), shown(25), shown(null)]).toEqual([null, 25, null])
+    const low = fresh({ state: 'fresh', s: 0, l: 3, n: 2 })
+    const v = markView(low, {}, FILM)
+    expect(v.n).toBe(14); expect(v.shown).toBeNull()
+    expect(v.aria).toBe('stream health: unlikely to stream')
+    expect(lineView({ bridge: true, on: true, entry: low, me: {}, need: FILM })).toMatchObject({ num: null, band: 'unlikely to stream' })
+    expect(whyView(low, {}, FILM)).toMatchObject({ num: null, head: 'unlikely to stream' })
+  })
+  it('whyView: the quiet sentence follows the band; incoming only with someone sharing all of it', () => {
+    expect(whyView(fresh({ state: 'fresh', s: 11, l: 0, n: 3 }), {}, 2 << 20).sentences).toEqual(['It needs about 2.1 MB/s to play, which is a lot.'])
+    expect(whyView(fresh({ state: 'fresh', s: 400, l: 0, n: 3 }), {}, FILM).sentences).toEqual(['Enough people share it to keep up with this file.'])
+    expect(whyView(fresh({ state: 'fresh', s: 400, l: 0, n: 3 }), {}, 2 << 20).sentences).toEqual(['It needs a lot (2.1 MB/s); plenty of people share it.'])
+    expect(whyView(fresh({ state: 'fresh', s: 0, l: 3, n: 2 }), {}, FILM).incoming).toBe(false) // nobody has it all
+    expect(whyView(fresh({ state: 'fresh', s: 1, l: 0, n: 2 }), {}, FILM).incoming).toBe(true)
+  })
+  it('lineView: a private torrent whose measurement aged out says it was not checked', () => {
+    const e = fresh({ state: 'private', own: { peak: 2e6, secs: 120, age: K.OBS_FRESH + 1 } })
+    expect(lineView({ bridge: true, on: true, entry: e, me: {}, need: FILM }).rest).toEqual(['a private torrent: not checked'])
+  })
+  it('sortByHealth: ties by seeders, more first, then the order given', () => {
+    const xs = [{ id: 'a', v: 90, s: 3 }, { id: 'b', v: 90, s: 50 }, { id: 'c', v: null, s: 900 }, { id: 'd', v: 90, s: 50 }, { id: 'e', v: 20, s: 1 }]
+    expect(sortByHealth(xs, x => x.v, 'desc', x => x.s).map(x => x.id)).toEqual(['b', 'd', 'a', 'e', 'c'])
+    expect(sortByHealth(xs, x => x.v, 'asc', x => x.s).map(x => x.id)).toEqual(['e', 'b', 'd', 'a', 'c'])
+    expect(sortByHealth(xs, x => x.v).map(x => x.id)).toEqual(['a', 'b', 'd', 'e', 'c'])
+  })
+  it('checkable: only this library unasked; a plugin row only when asked; never another bridge\'s item', () => {
+    const hash = 'ab'.repeat(20)
+    expect(checkable({ hash, bridge: true, inLib: true })).toBe(true)
+    expect(checkable({ hash, bridge: true, inLib: false })).toBe(false) // only a linked bridge holds it
+    expect(checkable({ hash, bridge: true })).toBe(false)
+    expect(checkable({ hash, bridge: true, asked: true })).toBe(true)
+    expect(checkable({ hash, bridge: true, inLib: true, onDisk: true })).toBe(false)
+    expect(checkable({ hash, bridge: true, asked: true, own: true })).toBe(false)
+    expect(checkable({ hash, bridge: false, inLib: true })).toBe(false)
+  })
+  it('badgesRow: a library item always; another row only when allowed and without its own trackers', () => {
+    const x = { hash: 'ab'.repeat(20), ownTrackers: false }
+    expect(badgesRow(x)).toBe(false)
+    expect(badgesRow(x, false, true)).toBe(true)
+    expect(badgesRow({ ...x, ownTrackers: true }, false, true)).toBe(false)
+    expect(badgesRow({ ...x, ownTrackers: true }, true)).toBe(true)
+    expect(badgesRow(x, true)).toBe(true)
+  })
+  it('listHealth: a plugin without health is checked only after the press, for that list; own-tracker rows never', () => {
+    const a = { hash: 'ab'.repeat(20) }; const own = { hash: 'cd'.repeat(20), ownTrackers: true }; const lib = { hash: 'ef'.repeat(20), ownTrackers: true }
+    const inLib = x => x === lib
+    expect(listHealth({ on: true, perm: false, pressed: false, rows: [a], inLib })).toEqual({ allowed: false, button: 'check' })
+    expect(listHealth({ on: true, perm: false, pressed: true, rows: [a], inLib })).toEqual({ allowed: true, button: 'sort' })
+    expect(listHealth({ on: true, perm: true, pressed: false, rows: [a], inLib })).toEqual({ allowed: true, button: 'sort' })
+    expect(listHealth({ on: true, perm: true, rows: [own], inLib }).button).toBeNull() // nothing there may be checked
+    expect(listHealth({ on: true, perm: false, rows: [lib], inLib }).button).toBe('check')
+    expect(listHealth({ on: false, perm: true, rows: [a], inLib }).button).toBeNull()
+    expect(listHealth({ on: true, perm: true, rows: undefined, inLib }).button).toBeNull()
+    // what the rows then show: without the press only the library row
+    expect([a, own, lib].map(x => badgesRow(x, inLib(x), false))).toEqual([false, false, true])
+    expect([a, own, lib].map(x => badgesRow(x, inLib(x), true))).toEqual([true, false, true])
+  })
+  it('pluginView: never the DHT count the user\'s own check fetched', () => {
+    const e = fresh({ state: 'fresh', s: 0, l: 0, n: 0, dht: 30 })
+    expect(pluginView('ab'.repeat(20), e, FILM)).toMatchObject({ score: 0, band: 'nobody' })
+    const p = fresh({ state: 'pending', dht: 30 })
+    expect(pluginView('ab'.repeat(20), p, FILM).score).toBeNull()
+  })
+  it('sweepMarks: a render\'s marks are never swept before they were on the page', () => {
+    const mk = () => ({ isConnected: false, dataset: {} })
+    // one grid of 5000 made detached, then attached: none dropped
+    let els = new Set(); let max = 3000; const dropped = []
+    for (let i = 0; i < 5000; i++) { const el = mk(); const r = sweepMarks(els, max); max = r.max; for (const d of r.drop) { els.delete(d); dropped.push(d) } els.add(el) }
+    expect(dropped).toEqual([])
+    // a grid of 500 redrawn 8 times: the old ones, seen before, go; the render in progress stays
+    els = new Set(); max = 3000; let prev = []
+    for (let t = 0; t < 8; t++) {
+      for (const p of prev) p.isConnected = false
+      const made = []
+      for (let i = 0; i < 500; i++) { const el = mk(); const r = sweepMarks(els, max); max = r.max; for (const d of r.drop) els.delete(d); els.add(el); made.push(el) }
+      for (const m of made) { m.isConnected = true; m.dataset.was = '1' } // the observer saw them on the page
+      expect(made.every(m => els.has(m))).toBe(true)
+      prev = made
+    }
+    expect(els.size).toBeLessThanOrEqual(3500)
+    expect(sweepMarks(new Set([mk()]), 3000)).toEqual({ drop: [], max: 3000 })
+  })
+})
+
+describe('health: a search by health', () => {
+  it('says how many have no score yet, and runs again at most once a second', () => {
+    expect(unscoredWords(0)).toBeNull()
+    expect(unscoredWords(1)).toMatch(/^1 item has no stream-health score yet/)
+    expect(unscoredWords(1200)).toMatch(/^1,200 items have/)
+    expect([waitBefore(0, 5000), waitBefore(5000, 5000), waitBefore(5000, 5999), waitBefore(5000, 6000)]).toEqual([0, 1000, 1, 0])
+  })
+})
+
+describe('health: the queue backs off', () => {
+  function rig (fail) {
+    let t = 0; const due = []
+    const timers = { set: (fn, ms) => { due.push({ fn, at: t + ms }); return due.length }, clear () {} }
+    const run = async ms => { t += ms; for (;;) { const i = due.findIndex(d => d.at <= t); if (i < 0) break; const [d] = due.splice(i, 1); d.fn(); await new Promise(resolve => setImmediate(resolve)) } }
+    const asks = []
+    const q = createHealthQueue({ ask: async list => { asks.push([t, [...list]]); const e = fail(); if (e) throw e; return Object.fromEntries(list.map(h => [h, { state: 'fresh' }])) }, timers, now: () => t })
+    return { q, asks, run }
+  }
+  it.each([[429, { status: 429 }], ['a network error', new Error('fetch failed')]])('%s pauses it 60 s; nothing is asked meanwhile, then the same hashes', async (_, err) => {
+    let n = 0
+    const { q, asks, run } = rig(() => n++ === 0 ? err : null)
+    q.want(H(1)); await run(150)
+    expect(asks.length).toBe(1)
+    expect(q.paused).toBe(true); expect(q.has(H(1))).toBe(false) // not drawn as checking while paused
+    q.want(H(1)); q.want(H(2)); await run(30e3)
+    expect(asks.length).toBe(1)
+    await run(30e3)
+    expect(asks.length).toBe(2); expect(asks[1][1].sort()).toEqual([H(1), H(2)])
+  })
+  it('403 (the setting off) stops it until resume', async () => {
+    let n = 0
+    const { q, asks, run } = rig(() => n++ === 0 ? { status: 403 } : null)
+    q.want(H(1)); await run(150)
+    await run(600e3)
+    expect(asks.length).toBe(1)
+    q.resume(); await run(1)
+    expect(asks.length).toBe(2)
+  })
+  it('another failure lets the hashes go without a pause', async () => {
+    let n = 0
+    const { q, asks, run } = rig(() => n++ === 0 ? { status: 500 } : null)
+    q.want(H(1)); await run(150)
+    expect(q.paused).toBe(false); expect(q.has(H(1))).toBe(false)
+    q.want(H(1)); await run(150)
+    expect(asks.length).toBe(2)
+  })
+  it('one ask in flight at a time: a gather while one flies sends nothing', async () => {
+    let release
+    const timers = { set: (fn) => { setTimeout(fn, 0); return 1 }, clear () {} }
+    const asks = []
+    const q = createHealthQueue({ ask: list => { asks.push(list); return new Promise(resolve => { release = () => resolve({}) }) }, timers, wait: 0 })
+    q.want(H(1)); await new Promise(resolve => setTimeout(resolve, 5))
+    q.want(H(2)); await new Promise(resolve => setTimeout(resolve, 5))
+    expect(asks.length).toBe(1)
+    release(); await new Promise(resolve => setTimeout(resolve, 5))
+    expect(asks.length).toBe(2)
   })
 })

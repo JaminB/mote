@@ -28,9 +28,9 @@ import { KEY as PAIRING_KEY, library as bridgeLibrary, onLibrary } from './bridg
 import { openIdb } from './idb.js'
 import { MANIFEST } from './db.js'
 import { createSync, syncLine, arrivedText } from './sync.js'
-import { group as groupHits, whyText, HINT, cap, rowsFor, createIndex } from './search.js'
+import { group as groupHits, whyText, HINT, cap, rowsFor, createIndex, usesHealth } from './search.js'
 import { ALL, HERE, merge as mergeSources, listsSig, sourceList, findRemote, normalFilter, itemOrigin, badgeOf, canAct, sameRemote, addedMs, mergeHits, ownShow } from './sources.js'
-import { isEmpty as emptyQuery } from './query.js'
+import { isEmpty as emptyQuery, parse as parseQuery } from './query.js'
 import {
   fileState, fileWords, fileActions, rowKey, controlsFor, CONTROLS_TEXT, torrentSummary, torrentActions, MARK_LABEL, haveSpans,
   servingLine, forgetPlan, overview, adoptEntry, bridgeError, storageNote, pct, cacheUsage, trackersToRestore, restoreSupported, restoreCheckDue
@@ -80,7 +80,7 @@ import { createDeclarative, supplied, suppliedLines } from './plugin-sources.js'
 import { LIMITS as FILE_LIMITS, fileName as libFileName, fileKind, select as selectParts, pluginSection, pack, packBackup, measure, unpack, countParts, errorText as fileErrorText } from './libfile.js'
 import { plan as importPlan, batchOf, touchedHashes, undoOf, undoBatch, kindCounts, kindsLine, fits, previewModel, resultModel, undoneText, pluginRows, zipCheck, exportRows, saveLabel, IO_TEXT } from './libplan.js'
 import { suppliedOf } from './source-fields.js'
-import { createHealthCache, createHealthQueue, createSightings, checkFacts, markView, lineView, whyView, wantsAsk, needOfEntry, needFor, isHash, checkable, badgesRow, takesHealth, sortByHealth, checkedSecs, ageWords, K as HEALTH_K } from './health.js'
+import { createHealthCache, createHealthQueue, createSightings, checkFacts, markView, lineView, whyView, wantsAsk, needOfEntry, needFor, isHash, checkable, badgesRow, listHealth, takesHealth, sortByHealth, checkedSecs, ageWords, sweepMarks, unscoredWords, waitBefore, K as HEALTH_K } from './health.js'
 
 // remotes (pad-*.js): declared here, before the first view is drawn; the rest is near the end of the file
 const PAD_STORE = 'mote:pads'
@@ -569,29 +569,45 @@ function watchTiles () {
 }
 
 /* ---- stream health (js/health.js decides; the bridge only counts, app.js only draws) ---- */
-// on: the bridge checks (null: not known yet, false: off, too old, or no bridge); me / trackers: the last answer's.
+// on: the bridge checks (null: not known yet, false: off, too old, or no bridge); me: this connection, the last answer's.
 // One observer: a mark that comes on screen asks for its hash, the last one to leave lets it go.
-const HL = { cache: createHealthCache(), me: null, trackers: null, on: null, incoming: null, probing: null, seen: createSightings(), els: new Set() }
+const HL = { cache: createHealthCache(), me: null, on: null, incoming: null, probing: null, seen: createSightings(), els: new Set(), sweepAt: 3000, rerun: null, ranAt: 0 }
+// one bridge answer in: checked (an unreadable one is an error), this connection's facts kept, each torrent's cached
+async function healthAsk (list, deep = false) {
+  const j = checkFacts(await engine.health(list, deep), list)
+  if (!j) throw new Error('unreadable answer')
+  if (j.me) HL.me = j.me
+  for (const [hh, facts] of Object.entries(j.t)) HL.cache.set(hh, facts)
+  return j.t
+}
 const healthQueue = createHealthQueue({
   ask: async list => {
     try {
-      const j = checkFacts(await engine.health(list), list)
-      if (!j) throw new Error('unreadable answer')
-      if (j.me) HL.me = j.me
-      if (j.trackers) HL.trackers = j.trackers
-      return j.t
+      return await healthAsk(list)
     } catch (e) {
       if (e.status === 403 || e.status === 404) { HL.on = false; repaintHealth() }
-      throw e
+      throw e // the queue pauses (429, 403, the network) or lets the hashes go
     } finally { setTimeout(() => { for (const hh of list) paintHash(hh) }) } // what was not answered is no longer checking
   },
-  got: (hh, facts) => { HL.cache.set(hh, facts); paintHash(hh) }
+  got: hh => { paintHash(hh); healthRerun() }
 })
 function healthInfo (info) {
   HL.on = takesHealth(info) && info.health.on === true
   HL.incoming = typeof info?.settings?.incoming === 'boolean' ? info.settings.incoming : null
+  if (HL.on) healthQueue.resume()
 }
-function healthReset () { HL.on = null; HL.me = null; HL.trackers = null; HL.incoming = null }
+function healthReset () { HL.on = null; HL.me = null; HL.incoming = null }
+// a search by health (`health:`, `sort:health`) is drawn again as scores arrive, at most once a second
+function healthRerun () {
+  if (HL.rerun) return
+  const r = parseRoute(location.hash)
+  if (r.view !== 'search' || !usesHealth(parseQuery(r.query.q || ''))) return
+  HL.rerun = setTimeout(() => {
+    HL.rerun = null; HL.ranAt = Date.now()
+    const now = parseRoute(location.hash)
+    if (now.view === 'search') showSearch(now, { typing: true })
+  }, waitBefore(HL.ranAt, Date.now()))
+}
 function healthProbe () {
   if (HL.on !== null || HL.probing || engine.mode !== 'bridge') return
   HL.probing = engine.bridgeInfo().then(healthInfo, () => { HL.on = false }).finally(() => { HL.probing = null; repaintHealth() })
@@ -611,17 +627,13 @@ const healthForPlugins = {
     const ask = list.filter(hh => { const e = HL.cache.get(hh); return wantsAsk(e) || e.facts.state === 'pending' })
     if (ask.length) {
       try {
-        const j = checkFacts(await engine.health(ask), ask)
-        if (!j) throw new Error('unreadable answer')
-        if (j.me) HL.me = j.me
-        if (j.trackers) HL.trackers = j.trackers
-        for (const [hh, facts] of Object.entries(j.t)) { HL.cache.set(hh, facts); paintHash(hh) }
+        for (const hh of Object.keys(await healthAsk(ask))) paintHash(hh)
       } catch (e) {
         if (e.status === 403 || e.status === 404) { HL.on = false; repaintHealth(); throw Object.assign(new Error('off', { cause: e }), { unavailable: true }) }
         throw new Error(e.status === 429 ? 'the bridge was asked too often; try again in a minute' : 'the bridge did not answer', { cause: e })
       }
     }
-    return { me: HL.me, entries: Object.fromEntries(list.map(hh => [hh, HL.cache.get(hh)])) }
+    return { entries: Object.fromEntries(list.map(hh => [hh, HL.cache.get(hh)])) } // never this connection's facts
   }
 }
 // a library item's score now, or null (search, sort, the loader)
@@ -634,7 +646,7 @@ const healthSeen = 'IntersectionObserver' in window
     for (const x of list) {
       const el = x.target; const hh = el.dataset.hh
       const gone = !el.isConnected
-      if (gone) { healthSeen.unobserve(el); HL.els.delete(el) }
+      if (gone) { healthSeen.unobserve(el); HL.els.delete(el) } else el.dataset.was = '1' // seen on the page: may be swept once gone
       if (x.isIntersecting && !gone && !el.dataset.in) {
         el.dataset.in = '1'
         if (HL.seen.enter(hh) && HL.on !== false && wantsAsk(HL.cache.get(hh)) && healthQueue.want(hh)) paintHash(hh)
@@ -647,9 +659,10 @@ const healthSeen = 'IntersectionObserver' in window
   : null
 function observeHealth (el) {
   if (!healthSeen) return
-  if (HL.els.size > 3000) { // marks that left the page without ever being on screen
-    for (const old of HL.els) if (!old.isConnected) { healthSeen.unobserve(old); HL.els.delete(old); if (old.dataset.in && HL.seen.leave(old.dataset.hh)) healthQueue.drop(old.dataset.hh) }
-  }
+  // marks that left the page (never one of the render in progress, made detached: sweepMarks)
+  const sw = sweepMarks(HL.els, HL.sweepAt)
+  HL.sweepAt = sw.max
+  for (const old of sw.drop) { healthSeen.unobserve(old); HL.els.delete(old); if (old.dataset.in && HL.seen.leave(old.dataset.hh)) healthQueue.drop(old.dataset.hh) }
   HL.els.add(el); healthSeen.observe(el)
 }
 const paintHash = hh => { for (const el of document.querySelectorAll(`[data-hh="${hh}"]`)) paintHealth(el) }
@@ -662,13 +675,13 @@ function paintHealth (el) {
   const v = markView(entry, HL.me, needOfEl(el), { checking: healthQueue.has(hh) })
   const num = el.dataset.num === '1'
   const share = num && el.dataset.share === '1' && v.n != null && entry.facts.n > 0 ? entry.facts.s : null
-  const key = [v.g.state, v.g.bars, v.g.tone, v.n, share].join()
+  const key = [v.g.state, v.g.bars, v.g.tone, v.shown, share].join()
   if (el.dataset.k === key) return
   el.dataset.k = key
   el.className = 'hm ' + v.g.state + (v.g.tone ? ' t-' + v.g.tone : '') + (v.g.bars === 0 ? ' none' : '')
   if (v.aria) { el.setAttribute('role', 'img'); el.setAttribute('aria-label', v.aria); el.removeAttribute('aria-hidden') } else { el.removeAttribute('role'); el.removeAttribute('aria-label'); el.setAttribute('aria-hidden', 'true') }
   el.title = v.g.title || ''
-  el.replaceChildren(...[healthBars(v.g.bars ?? 0, v.g.bars === 0), num && v.n != null && h('span', { class: 'hn', 'aria-hidden': 'true' }, String(v.n)), share != null && h('span', { class: 'hsh', 'aria-hidden': 'true' }, share.toLocaleString('en-US') + ' sharing')].filter(Boolean))
+  el.replaceChildren(...[healthBars(v.g.bars ?? 0, v.g.bars === 0), num && v.shown != null && h('span', { class: 'hn', 'aria-hidden': 'true' }, String(v.shown)), share != null && h('span', { class: 'hsh', 'aria-hidden': 'true' }, share.toLocaleString('en-US') + ' sharing')].filter(Boolean))
 }
 // Four rising bars, 15 x 13: 3 px wide, 1 px apart, 1 px radius; lit ones take the mark's colour, the rest --line
 // (a poor band's unlit ones a faint wash of its colour; style.css .hm)
@@ -684,10 +697,13 @@ function healthBars (lit, dash = false) {
   if (dash) { const d = document.createElementNS(SVG_NS, 'rect'); for (const [k, v] of Object.entries({ x: 0, y: 11, width: 15, height: 2, rx: 1, class: 'dash' })) d.setAttribute(k, v); svg.append(d) }
   return svg
 }
-/** A glyph for a hash, or null where none is drawn (no bridge, the setting off, on disk, a plugin result keeping its own trackers). */
-function healthMark (hh, { need = 0, num = false, share = false, onDisk = false, own = false } = {}) {
+/**
+ * A glyph for a hash, or null where none is drawn: no bridge, the setting off, on disk, not in this library (an item
+ * only another bridge holds is never asked about), unless a plugin row the page may check (asked: `badgesRow`).
+ */
+function healthMark (hh, { need = 0, num = false, share = false, onDisk = false, own = false, asked = false } = {}) {
   // a library item is checked whatever trackers it names: the bridge reads its private flag and asks nothing then
-  if (!healthHere() || !checkable({ hash: hh, bridge: true, onDisk, own })) return null
+  if (!healthHere() || !checkable({ hash: hh, bridge: true, onDisk, own, inLib: lib.has(hh), asked })) return null
   healthProbe()
   const el = h('span', { class: 'hm', 'aria-hidden': 'true', data: { hh, ...(need ? { need: String(Math.round(need)) } : {}), ...(num ? { num: '1' } : {}), ...(share ? { share: '1' } : {}) } })
   paintHealth(el)
@@ -696,7 +712,7 @@ function healthMark (hh, { need = 0, num = false, share = false, onDisk = false,
 }
 /** The item page's line: a button that opens why, or a quiet sentence when there is nothing to check. */
 function healthLine (hh, { need = needOfEntry(healthEntry(hh)), local = false } = {}) {
-  if (!isHash(hh)) return null
+  if (!isHash(hh) || !lib.has(hh)) return null // never for an item only another bridge holds
   if (engine.mode === 'bridge') healthProbe()
   const data = { hh, need: String(Math.round(need)), ...(local ? { local: '1' } : {}) }
   const lv = lineOf(data)
@@ -744,10 +760,7 @@ function openWhy (hh, need) {
   again.addEventListener('click', async () => {
     again.disabled = true; again.textContent = 'checking…'
     try {
-      const j = checkFacts(await engine.health([hh], true), [hh])
-      if (j?.me) HL.me = j.me
-      if (j?.trackers) HL.trackers = j.trackers
-      if (j?.t[hh]) HL.cache.set(hh, j.t[hh])
+      await healthAsk([hh], true)
       paintHash(hh)
     } catch (e) {
       toast(e.status === 429 ? 'Checked too often. Try again in a minute.' : e.status === 403 ? 'Stream health is off in the bridge’s settings.' : 'Could not check: ' + (e.message || 'the bridge did not answer'), 'bad')
@@ -1660,17 +1673,20 @@ function searchView (text) {
   // other bridges' lists answer too; an entry outside the filter is no hit (byHash: what the merge shows)
   const m = merged()
   const g = m.origin
-    ? groupHits(cat(), mergeHits(hits, remoteHits(q)), hh => m.byHash.get(hh), q.sort, itemHealth)
-    : groupHits(cat(), hits, hh => lib.get(hh), q.sort, itemHealth)
+    ? groupHits(cat(), mergeHits(hits, remoteHits(q)), hh => m.byHash.get(hh), q.sort, itemHealth, itemSeeders)
+    : groupHits(cat(), hits, hh => lib.get(hh), q.sort, itemHealth, itemSeeders)
   const status = h('p', { class: 'sr', role: 'status' }, g.total ? plural(g.total, 'result') : 'No results')
-  if (!g.total) return [h('h1', { class: 'sr' }, 'search'), status, empty('Nothing in the library matches.'), ...providers, hint]
+  // a search by health on a fresh load: most items have no score yet (only tiles seen on screen are asked about)
+  const unscoredText = usesHealth(q) && healthHere() && unscoredWords(lib.all().filter(e => isHash(e.h) && healthScore(e.h) == null).length)
+  const unscored = unscoredText && h('p', { class: 'quietline', data: { k: 'unscored' } }, unscoredText)
+  if (!g.total) return [h('h1', { class: 'sr' }, 'search'), status, unscored, empty('Nothing in the library matches.'), ...providers, hint].filter(Boolean)
   const more = n => n > 0 && h('p', { class: 'quietline' }, `${n} more: narrow the search to see them`)
   const sec = (label, list, body) => {
     const c = cap(list)
     return h('section', { class: 'shelf', 'aria-label': label }, heading(label, list.length), body(c.shown), more(c.more))
   }
   const tileWith = (t, w) => { if (w?.length) t.append(why(w)); return t }
-  const out = [h('h1', { class: 'sr' }, 'search results'), status]
+  const out = [h('h1', { class: 'sr' }, 'search results'), status, unscored].filter(Boolean)
   if (g.movies.length) out.push(sec('movies', g.movies, rows => h('div', { class: 'grid pt' }, rows.map(x => tileWith(movieTile(x.item), x.why)))))
   // tiles in one grid; a show or album whose match picks out some episodes or tracks lists them below
   const tilesThenRows = (rows, tileOf, total, rowOf, sq, shape = sq ? 'sq' : 'poster') => {
@@ -1705,6 +1721,7 @@ function searchFileRow (x) {
 const why = w => w?.length ? h('div', { class: 'why' }, whyText(w)) : null
 // sort:health: a catalog item by its first torrent, a search's file row by its own
 const itemHealth = x => x.h ? healthScore(x.h) : healthScore(hashOf(x), x.kind === 'movie' ? versionNeed(x.versions?.[0]) : undefined)
+const itemSeeders = x => HL.cache.get(x.h || hashOf(x))?.facts.s ?? null
 
 /* ---- files (torrent inventory) ---- */
 
@@ -2001,7 +2018,7 @@ function versionRow (ver, n) {
     h('div', { class: 'rmain' },
       h('a', { class: 'rt', href: href.torrent(r.h, r.i), onclick: rememberOrigin, data: { k: 'v:' + key(r.h, r.i) } }, label),
       h('div', { class: 'rs' }, h('span', {}, fmtBytes(ver.size)), ver.parts.length > 1 && h('span', {}, plural(ver.parts.length, 'part')), n === 0 && h('span', {}, 'default'), h('span', {}, nameOf(r.h)), !acts(r.h) && h('span', {}, badgeFor({ refs: ver.parts })), diskChip(r.h, r.i),
-        healthMark(r.h, { need: versionNeed(ver), num: true, onDisk: !!refMark(r.h, r.i) }))),
+        healthMark(r.h, { need: versionNeed(ver), num: true, share: true, onDisk: !!refMark(r.h, r.i) }))),
     h('div', { class: 'ract' }, acts(r.h)
       ? [ib('link', 'Share ' + label, () => openShare(r.h, r.i), { tip: 'Share link' }),
           ib('download', 'Download ' + label, () => saveFile(r.h, r.i), { tip: 'Download' })]
@@ -5089,24 +5106,30 @@ function rerenderProvider (s, text) {
   if (sec) fillProvider(sec, s, text, PL.results.get(`${s.pid}|${s.id}|${text}`))
 }
 function fillProvider (sec, s, text, rec) {
-  // "sort: health" orders what is shown by the bridge's checked scores, once, when pressed (rows never jump on their own)
-  // every checkable row is badged and sortable whatever the plugin holds: the page's own feature (the queue asks only what is on screen)
-  const sortable = healthHere() && rec?.pages?.some(x => badgesRow(x, !!x?.hash && lib.has(x.hash)))
-  const sortBtn = sortable && h('button', { class: 'link hsort', type: 'button', 'aria-pressed': rec.byHealth ? 'true' : 'false', data: { k: 'hsort:' + s.pid + ':' + s.id }, onclick: () => { rec.byHealth = !rec.byHealth; rerenderProvider(s, text) } }, 'sort: health')
-  const head = h('div', { class: 'sec-h' }, h('h2', {}, s.label), h('span', { class: 'n' }, 'from ' + s.name), sortBtn && h('span', { class: 'acts' }, sortBtn))
+  // A row not in the library is asked about only when the plugin holds `health` (its consent names the trackers) or
+  // the user pressed "check health" on this list, for this search (rec): a plugin cannot choose what this machine asks
+  // public trackers about. Then "sort: health" orders what is shown, once, when pressed (rows never jump on their own).
+  const inLibOf = x => !!x?.hash && lib.has(x.hash)
+  const { allowed, button } = listHealth({ on: healthHere(), perm: !!PL.host?.get(s.pid)?.rec.granted.permissions?.includes('health'), pressed: rec?.healthAsked, rows: rec?.pages, inLib: inLibOf })
+  const badged = x => badgesRow(x, inLibOf(x), allowed)
+  const sortable = button === 'sort'
+  const btn = !button ? null
+    : button === 'check' ? h('button', { class: 'link hsort', type: 'button', data: { k: 'hcheck:' + s.pid + ':' + s.id }, onclick: () => { rec.healthAsked = true; rerenderProvider(s, text) } }, 'check health')
+      : h('button', { class: 'link hsort', type: 'button', 'aria-pressed': rec.byHealth ? 'true' : 'false', data: { k: 'hsort:' + s.pid + ':' + s.id }, onclick: () => { rec.byHealth = !rec.byHealth; rerenderProvider(s, text) } }, 'sort: health')
+  const head = h('div', { class: 'sec-h' }, h('h2', {}, s.label), h('span', { class: 'n' }, 'from ' + s.name), btn && h('span', { class: 'acts' }, btn))
   const state = providerState(rec)
   if (state === 'searching') { sec.replaceChildren(head, h('p', { class: 'quietline' }, 'searching…')); return }
   if (state === 'error') { sec.replaceChildren(head, h('p', { class: 'quietline' }, `${s.name} could not search: ${rec.err}`)); return }
   if (state === 'empty') { sec.replaceChildren(head, h('p', { class: 'quietline' }, 'Nothing found.')); return }
   const rows = rec.pages.map((x, n) => ({ x, n }))
-  const shown = rec.byHealth && sortable ? sortByHealth(rows, ({ x }) => badgesRow(x, !!x.hash && lib.has(x.hash)) ? healthScore(x.hash, lib.has(x.hash) ? undefined : HEALTH_K.NEED_DEFAULT) : null) : rows
+  const shown = rec.byHealth && sortable ? sortByHealth(rows, ({ x }) => badged(x) ? healthScore(x.hash, inLibOf(x) ? undefined : HEALTH_K.NEED_DEFAULT) : null, 'desc', ({ x }) => badged(x) ? HL.cache.get(x.hash)?.facts.s ?? null : null) : rows
   // (filtered: replaceChildren would write a false or null out as text)
-  sec.replaceChildren(...[head, rec.pages.length ? h('div', { class: 'list' }, shown.map(({ x, n }) => providerRow(s, x, n))) : h('p', { class: 'quietline' }, 'Nothing on this page.'),
+  sec.replaceChildren(...[head, rec.pages.length ? h('div', { class: 'list' }, shown.map(({ x, n }) => providerRow(s, x, n, allowed))) : h('p', { class: 'quietline' }, 'Nothing on this page.'),
     rec.err && h('p', { class: 'quietline' }, rec.err),
     rec.more && h('p', {}, h('button', { class: 'btn sec sm', type: 'button', disabled: rec.loading || null, data: { k: 'pm:' + s.pid }, onclick: () => loadProviderPage(s, text, rec, (rec.page || 1) + 1) }, rec.loading ? 'loading…' : 'more'))].filter(Boolean))
   fillPluginImages(sec, s.pid, rec.blobs || (rec.blobs = blobBucket(u => URL.revokeObjectURL(u))))
 }
-function providerRow (s, x, n) {
+function providerRow (s, x, n, allowed = false) {
   const inLib = x.hash && lib.has(x.hash)
   const pic = !x.image ? icon('link')
     : x.image.startsWith('data:') ? h('img', { class: 'pimg', src: x.image, alt: '', loading: 'lazy', decoding: 'async' })
@@ -5119,7 +5142,7 @@ function providerRow (s, x, n) {
         // the plugin's own "N seeders" stays until the bridge's count arrives (.row.hk)
         x.meta.map(m => h('span', { data: x.fields?.seeders != null && m === `${x.fields.seeders} seeders` ? { said: '' } : null }, m)),
         x.link && h('a', { class: 'link', href: x.link, target: '_blank', rel: 'noopener noreferrer' }, 'page'),
-        badgesRow(x, inLib) && healthMark(x.hash, { need: inLib ? 0 : HEALTH_K.NEED_DEFAULT, num: true, share: true, onDisk: inLib && onDiskByChoice(x.hash) }))),
+        badgesRow(x, inLib, allowed) && healthMark(x.hash, { need: inLib ? 0 : HEALTH_K.NEED_DEFAULT, num: true, share: true, onDisk: inLib && onDiskByChoice(x.hash), asked: true }))),
     h('div', { class: 'ract' },
       x.hash && h('button', { class: 'btn sm sec', type: 'button', disabled: inLib || null, onclick: ev => { const b = ev.currentTarget; pluginDeps().lib.add(x.magnet, x.title, s.pid, x.fields); b.disabled = true; b.textContent = 'in library'; toast('Added to the library') } }, inLib ? 'in library' : 'add'),
       x.hash && h('button', { class: 'btn sm', type: 'button', onclick: () => openFromPlugin(x.magnet, s.pid, x.fields) }, 'open'),
