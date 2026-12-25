@@ -1875,8 +1875,9 @@ fn stuck_reading(app: &App, h: &Handle) -> crate::stuck::Reading {
     let Some((file, at)) = watched(&reads, may) else {
         return none;
     };
+    // a held file's hole too: with `selected` false `decide` drops it, where no hole is only away
     let sel = fetched(file);
-    let hole = if sel { hole_of(file, at) } else { None };
+    let hole = hole_of(file, at);
     let s = l.stats_snapshot();
     Reading {
         live,
@@ -2787,6 +2788,9 @@ mod tests {
                 "kickable(fetched(f),hole_of(f,at),|p|{first_queued(have,&spans,f,p)})",
                 "watched(&reads,may)",
                 "first:hole.is_some_and(|p|first_queued(have,&spans,file,p)),",
+                // a held file's hole is seen too: `decide` drops it at once, not as away
+                "lethole=hole_of(file,at);",
+                "selected:sel,",
                 "letspans=spans(&info,only.as_deref());",
                 "(path,fi.piece_range.clone(),fi.attrs.padding)",
                 "readers:a.readers.load(Ordering::Relaxed),",

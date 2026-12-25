@@ -919,17 +919,23 @@ fn errored(why: &str, retry: Option<u64>) -> Response {
     r
 }
 
-/// Seconds until the bridge starts an errored torrent by itself, for a read that found it within
-/// its backoff: only a read that counts as the user's (not a peek), whose ask the start then honours
-/// (`ErrorRetry::take`). At least 1.
+/// Seconds to wait before a read that counts as the user's (not a peek) asks again about an errored
+/// torrent: within its backoff, until the bridge starts it by itself, whose ask the start then
+/// honours (`ErrorRetry::take`), at least 1; just loaded again by this read, `STARTED_RETRY_S`,
+/// for the next tick to start it.
 fn retry_after(asked: store::Asked, r: &store::Restart) -> Option<u64> {
     match (asked, r) {
+        (store::Asked::User, store::Restart::Started) => Some(STARTED_RETRY_S),
         (store::Asked::User, store::Restart::Wait(left)) => {
             Some(left.as_secs() + u64::from(left.subsec_nanos() > 0)).map(|s| s.max(1))
         }
         _ => None,
     }
 }
+
+/// `Retry-After` for a read whose torrent it just loaded again after an error: the tick (every 2 s)
+/// starts it.
+const STARTED_RETRY_S: u64 = 3;
 
 /// Too many reads open at once (`streams.rs`): `503`, `x-mote-status: busy` and why, at once.
 fn busy(why: &str) -> Response {
@@ -3420,8 +3426,11 @@ mod tests {
         );
         assert_eq!(retry_after(Asked::User, &Restart::Wait(s(0))), Some(1));
         assert_eq!(retry_after(Asked::Auto, &Restart::Wait(s(5_000))), None);
-        assert_eq!(retry_after(Asked::User, &Restart::Started), None);
+        // started again just now: the next tick (2 s) runs it, so ask again in a moment
+        assert_eq!(retry_after(Asked::User, &Restart::Started), Some(3));
+        assert_eq!(retry_after(Asked::Auto, &Restart::Started), None);
         assert_eq!(retry_after(Asked::User, &Restart::GaveUp), None);
+        assert_eq!(retry_after(Asked::User, &Restart::NotErrored), None);
         let r = errored("x", Some(30));
         assert_eq!(r.headers().get(header::RETRY_AFTER).unwrap(), "30");
     }
