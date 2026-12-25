@@ -350,7 +350,8 @@ js/routes.js    hash routes + link builders, old routes -> new (canonicalHash), 
 js/nav.js       navigation: the bounded pivot row, apps / devices / settings sub-pivots, device tiles, the scope switch (tested)
 js/subtitles.js subtitles from torrents and plugins: SRT/WebVTT -> cues -> a clean file, plugins' tracks (tested)
 js/keys.js      keyboard shortcut and focus decisions, which press on a dialog's backdrop closes it (tested)
-js/bridgeinfo.js the bridge page: what the running bridge reports, its settings as fields, their bounds (tested)
+js/bridgeinfo.js the bridge page: what the running bridge reports, its settings as fields, their bounds; the switch
+                "play from your other Motes" only where `/bridge` `fromMotes.available`, a line where not (tested)
 js/platform.js  which bridge build fits this device, install steps (tested)
 js/onboard.js   bridge first: which notice a view gets (panel/banner/none) (tested)
 js/stages.js    the loader steps (start, seek), torrent status words, what the audio dock waits for, why a file did not play (tested)
@@ -1310,7 +1311,10 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   HTTP while a seed held the other file, then a lender that went away mid-way with the torrent completed from the seed).
   Never run between two real bridges, on a real network or over Tailscale, or on Linux outside CI. Not done: the swarm
   peer counts (`/state`, the `Peers:` line, the stuck-piece kick's 2 live peers) still count the loopback peer as one
-  (for the page, PR 5: its peer count overlaps); pieces a lender gets after the last `have` are not announced until the
+  (the page leaves it out: `stages.js` `peersOf` drops one peer of a torrent whose `/t` `fromMotes` is attached and has
+  given pieces, `bridgeinfo.js` `strangers` drops `/bridge` `fromMotes.connections`, and the loader, torrent line, dock
+  and file lines say "from <name>" for the one bridge whose list says `"relay": 1` and names the torrent
+  (`remotes.js` `lenderName`), else "from your other Mote"); pieces a lender gets after the last `have` are not announced until the
   next load asks; `downLimit` also limits pieces from a pair; a lender's list knowledge is in memory only, so after a
   restart the first play of a torrent waits for its lists (within the 2 s); PEX passes the loopback peer's address and
   port to the swarm (rule 8). The owner of the lending bridge learns which of its torrents this one loads (a play, a mode,
