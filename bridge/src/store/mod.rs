@@ -3791,6 +3791,8 @@ mod tests {
             None,
             "the stale file"
         );
+        // librqbit would resume from that file: without it, it checks the data and finds it whole
+        std::fs::remove_file(resume_path(&d, &hex(id))).unwrap();
         let session = test_session(&d, None).await;
         let h = test_add(&session, &store.torrent_dir(&hex(id)), &info).await;
         h.wait_until_initialized().await.unwrap();
