@@ -234,9 +234,10 @@ asked for the first time, a tracker still answering, or a private torrent), `ban
 `buffer`, `unlikely`, `nobody`, or `null`), `seeders` and `leechers` (the largest counts the trackers gave,
 `null` when none answered) and `age` (seconds since they answered, counted at most from this plugin's
 own first ask about that torrent). A score that is `null` because the trackers had not answered yet is
-usually there when asked again a few seconds later. The score is the swarm's alone, worked out for a typical
-connection: it does not change with this connection's reach, speed, limit or incoming connections, or with
-the bridge having fetched the torrent before, so it can tell the plugin none of them. Never more than that.
+usually there when asked again a few seconds later. The score is the trackers' counts alone, worked out for a
+typical connection: it does not change with this connection's speed, limit or incoming connections, with the
+bridge having fetched the torrent before, or with a DHT count the user's own **check again** fetched, so it can
+tell the plugin none of them. Never more than that.
 
 * Only torrents the plugin listed itself in this session (its search results and the `{ open }` actions of
   its views, the last 500), and, with `library.read`, items in the library. Any other hash is left out
@@ -246,6 +247,10 @@ the bridge having fetched the torrent before, so it can tell the plugin none of 
   about; it answers `score: null`.
 * A library item is scored for its own largest file only with `library.read`; otherwise every torrent is
   scored for 1 MiB/s.
+* Without `library.read`, a torrent the plugin listed that is also in the library is never asked about: it
+  is answered as a torrent no tracker has answered for yet (`score`, `band`, `seeders` and `leechers`
+  `null`; `age` 0 on the first ask, `null` after), on the same 1.6 s, so the answer cannot tell that it is
+  in the library, held on disk or private.
 * A library item is asked about whatever trackers it names: the bridge reads its info dict and never asks
   about a private one (nor one whose info dict it cannot read). A torrent the bridge does not hold cannot
   be known to be private, so it is asked about at public trackers.
@@ -258,12 +263,18 @@ the bridge having fetched the torrent before, so it can tell the plugin none of 
   **stream health** is off in the bridge's settings.
 
 The bridge, not the plugin, chooses which public trackers to ask (its own lists, `bridge/API.md`, "Stream
-health"): a plugin names no host. The page itself badges every checkable result row of every plugin and
-offers **sort: health** on each results section, whether or not the plugin holds `health`: it is the page's
-own feature, asked only for the rows on screen and only with **stream health** on in the bridge's settings.
-So a plugin's results are asked about at public trackers like any tile; never a result that kept the
-plugin's own trackers and is not in the library. The permission gates only `mote.health.check`, the plugin
-getting the answers itself.
+health"): a plugin names no host. The page itself badges a plugin's result rows, only for the rows on
+screen and only with **stream health** on in the bridge's settings:
+
+* A row that is in the library is checked like any library tile.
+* Any other row is asked about at public trackers only when the plugin holds `health` (its consent names the
+  trackers), or after the user presses **check health** on that results section. One press checks the rows
+  then on screen and those scrolled to later, for that search only; a new search needs a new press. So a
+  plugin with only `search` cannot choose hashes that this machine then sends to public trackers.
+* Never a row that kept the plugin's own trackers and is not in the library.
+
+Once rows may be checked, the section offers **sort: health** (score, then seeders, then the plugin's
+order). The plugin is told nothing of the marks; only `mote.health.check` gives a plugin answers.
 
 ## Views
 

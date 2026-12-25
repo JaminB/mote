@@ -176,7 +176,9 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    and is asked at public trackers), each name resolved by the bridge within 1 s, every address checked like any
    tracker's and the packet sent only to that checked IPv4 address (pinned 10 minutes). An answer counts only from that
    address, with the 32-bit OS-RNG transaction id asked and exactly the length its action has; an error's text is never
-   read; counts are held to 10,000,000. One round at a time (1.5 s), 74 hashes a packet, 1 packet a second to a tracker
+   read; counts are held to 10,000,000 and, when two or more trackers report anyone, seeders and leechers each to
+   4 x the next tracker's + 4 (`held`; a count above it counts as none in `shares`, so an inflating tracker never ranks
+   above an honest one). One round at a time (1.5 s), 74 hashes a packet, 1 packet a second to a tracker
    (burst 4), 3 misses leave it out 10 minutes, 600 new hashes per 10 minutes (spent only on hashes a round asks), 30
    requests a minute (429); one tracker is asked once a round however spelled or named (`tracker_key`, then by address),
    at most 8 torrents' own trackers a round (`plan`); with the setting off nothing more is sent. Answers live in memory
@@ -273,15 +275,20 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    (its search results and its views' `{ open }` actions, `createReturned`, 500 per plugin, memory only) or, with
    `library.read`, library items; never one whose reduced link kept the plugin's own trackers (`carriesOwn`); at most 50
    a call, 6 calls a minute and 200 a day (`BUDGETS.health`, cached answers count); `unavailable` without the bridge or
-   with its setting off. It gets back only `pluginView` (score, band, seeders, leechers, age): the score is the swarm's
-   alone (`score({ ...f, own: null }, {}, need)`), so it never moves with this connection's
-   peak, limit or incoming or with the bridge's own measurements (a watch-history probe otherwise); `age` counts at most
+   with its setting off. It gets back only `pluginView` (score, band, seeders, leechers, age): the score is the trackers'
+   counts alone (`score({ ...f, own: null, dht: null }, {}, need)`), so it never moves with this connection's
+   peak, limit or incoming, with the bridge's own measurements (a watch-history probe otherwise) or with the DHT count of
+   the user's deep check; `me` is never in the plugin path. Without `library.read` a listed hash the library holds is
+   never asked of the bridge and answers as an unanswered stranger (`PENDING` on the first ask, all null after, same
+   floor), so held, private and unknown cannot be told apart; `age` counts at most
    from the plugin's own first ask (`firstAsked`) and every answer takes at least `API_LIMITS.healthFloor` (1.6 s), so an
    answer the page already held does not say the user looked at it; a private torrent has no score there. A library item
    is asked about whatever trackers it names (also for tiles and item lines): the bridge is the privacy gate (its info
-   dict's `private`, or one it cannot read: no target, state `private`). The page badges every plugin's checkable result
-   rows and offers sort: health whether or not the plugin holds `health` (`badgesRow`: never a result that kept its own
-   trackers and is not in the library); the permission gates only `mote.health.check`.
+   dict's `private`, or one it cannot read: no target, state `private`). Health is automatic only for torrents in this
+   library (`checkable`'s `inLib`): an item only a linked bridge holds is never asked about. A plugin's result row not in
+   the library is checked only when the plugin holds `health` or after the user presses **check health** on that list,
+   for that search (`listHealth`, `badgesRow(x, inLib, allowed)`; never a row that kept its own trackers and is not in
+   the library): a plugin with only `search` cannot choose hashes this machine sends to public trackers.
    **Source definitions** (SOURCES.md) are a stranger's data run by trusted code (`source-*.js`): they are
    never evaluated, their requests go only through the plugin's `net.fetch`, every address built from or
    read out of an answer is re-checked against the declared hosts, their patterns run only on the
@@ -1391,8 +1398,9 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   private, and with `deep` looked up on the DHT, whose nodes see this machine's address and that hash; the socket stays
   bound once the setting is off (it receives and drops what still arrives, sends nothing); a DNS lookup that times out
   leaves its blocking thread running; `seen` and `line` are written only with saves that happen anyway, so a run can
-  lose its last `line` (by design); trackers that agree on fake counts for a torrent never played still read high; the measured peak is a lower
-  bound of the connection; a 0.8.0 bridge drops `seen` and `line` on its next save.
+  lose its last `line` (by design); one tracker alone, or trackers that agree, on fake counts for a torrent never played
+  still read high (a lone tracker caps at 70); the measured peak is a lower bound of the connection (so it is a why-sheet
+  sentence, never a cap); needs above about 760 KiB/s were not validated, and the low bands mostly on Internet Archive items; a 0.8.0 bridge drops `seen` and `line` on its next save.
 * Stream health for plugins (`mote.health.check`, `js/plugin-api.js`, the page glue `healthForPlugins` in `app.js`): the
   rules (permission, 50 a call, a hash it never listed, a library item without `library.read`, a row or magnet with its
   own trackers, the budget, malformed input, no bridge, the setting off, a failed ask) are unit-tested and run end to end
@@ -1407,7 +1415,9 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   call (the bridge waits at most 1.5 s for a round, so a first call often gets `score: null`). What a plugin can still
   learn about the user's browsing: a first answer for a torrent nobody asked about lately is more often `pending`
   (the timing floor and `firstAsked` hide the rest). The per-plugin budgets and `firstAsked` live in page memory, so
-  "200 a day" is per page load. `health:` / `sort:health` see only the scores the page holds (tiles seen recently).
+  "200 a day" is per page load. `health:` / `sort:health` see only the scores the page holds (tiles seen recently): the
+  results say how many items have no score yet and the search re-runs as scores arrive (at most once a second). The
+  page's queue pauses 60 s on a 429 or a network error and stops on a 403 until `/bridge` says the setting is on.
 * The maintained tracker list (`tracklist.rs`, 0.8.0, setting `trackerList`, on by default, applied at once): once a day
   the bridge asks `raw.githubusercontent.com` for ngosang/trackerslist's `trackers_best.txt` (a conditional GET; never in a
   temporary run), which tells GitHub's raw host this machine's address (the VPN's, if one is up), the time and the bridge's
