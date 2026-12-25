@@ -9,7 +9,7 @@ When you run the bridge on more than one computer, each Mote can show what the o
 
 On the computer whose list you want to see elsewhere, open **devices**, then **sharing**, and press **share this bridge’s list**. The dialog says what others will see; press **share**. Your system may ask whether the bridge may use the network: allow it on private networks.
 
-Sharing works only on a home network or over Tailscale: a computer with neither is refused. The bridge can also be started with `--share` (see [The bridge](bridge.md#start-flags)).
+Turning sharing on needs this computer to have an address on a home network or on Tailscale. The bridge then answers only computers with a private address (a home network, Tailscale) that hold a link, or that you allowed. The bridge can also be started with `--share` (see [The bridge](bridge.md#start-flags)).
 
 What other bridges then see is the list of torrents this bridge knows: their names, their file lists and their magnet links, with the trackers that can be shared. Private torrents are in the list too, by name and file list, without their private trackers. Never your library itself, what you watched, where you stopped, your edits or the files on your disk. They cannot add, change or delete anything here, and they cannot make this bridge download anything.
 
@@ -24,7 +24,7 @@ There are two ways to connect another Mote: a link, for any of your computers, o
 1. On the computer that shares, under **sharing**, a link is made for you when you turn sharing on. Press **copy link**, or **qr** to show it as a code. **new link** makes another one (up to 8).
 2. Open the link in Mote on the other computer, or open **devices**, then **libraries**, and paste it into **with a link**, then press **connect**. Nothing is contacted until you press it. You can give that library a name.
 
-A link works without asking, for as long as sharing is on, until you **revoke** it. Anyone on your network who has it can see the list, so give it only to your own computers. Each link shows when it was made and when it was last used, and from which address. When the other computer's address changes (a router can hand out a new one), make a new link.
+A link works without asking, for as long as sharing is on, until you **revoke** it. Anyone on your network who has it can see the list, so give it only to your own computers. Each link shows when it was made and when it was last used, and from which address. The link holds the sharing computer's address: when that address changes (a router can hand out a new one), make a new link there.
 
 ### Nearby
 
@@ -64,7 +64,7 @@ While pieces come from your other Mote, the player says so where it names peers:
 - The computer that lends, with **can play from here**: which of its torrents you play, change or resume, when, and which parts you fetch.
 - The computer that plays from it: which torrents of that list the other has downloaded, and how much of each.
 
-The list goes over plain HTTP on your home network or Tailscale, never to the internet. A list read with a link is not sealed: someone who can watch your home network or your Tailscale network could read it. Between bridges nearby that you allowed, the list and the pieces are sealed with the pair's own key: someone watching sees that two computers exchange data, how much and when, not which torrent. [Privacy](privacy.md#the-bridge) has the rest.
+The list goes over plain HTTP, only to private addresses: your home network or Tailscale. A list read with a link is not sealed: someone who can watch your home network or your Tailscale network could read it. Between bridges nearby that you allowed, the list and the pieces are sealed with the pair's own key: someone watching sees that two computers exchange data, how much and when, not which torrent. [Privacy](privacy.md#the-bridge) has the rest.
 
 ## Your phone, and sharing one torrent
 

@@ -66,7 +66,8 @@ describe('fileWords', () => {
     expect(fileState(file({ mode: 'keep', have: MB, copying: true })).copying).toBe(false) // still keeping: no copy yet
     expect(fileState(file({ mode: 'keep', complete: true, copying: 'yes' })).copying).toBe(false)
     expect(fileWords(fileState(file({ mode: 'keep', complete: true, copying: true, localPath: 'x' }))).detail).toBe('on disk · plays without peers')
-    expect(rowKey(copying)).not.toBe(rowKey(fileState(file({ mode: 'keep', complete: true }))))
+    // copying changes only the detail line, which is redrawn on every update: the buttons (and their focus) stay
+    expect(rowKey(copying)).toBe(rowKey(fileState(file({ mode: 'keep', complete: true }))))
   })
 
   it('says how fetching goes, from the live torrent', () => {

@@ -107,7 +107,7 @@ export function fileActions (fs) {
 }
 
 /** What a file's row is built from: it is rebuilt when this changes (a pause changes its buttons, not its state). */
-export const rowKey = fs => [fs.state, fs.localPath || '', fs.copying ? 'copying' : '', ...fileActions(fs).map(a => a.id)].join('|')
+export const rowKey = fs => [fs.state, fs.localPath || '', ...fileActions(fs).map(a => a.id)].join('|')
 
 function actionsByState (fs, a) {
   switch (fs.state) {

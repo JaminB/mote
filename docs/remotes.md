@@ -71,14 +71,14 @@ The two devices find each other through the public WebSocket trackers Mote also 
 
 What the phone says, and what to do (here the TV's Mote is called Living room):
 
-- "Connecting…", then "Still looking for Living room…". Wait a few seconds: it tries again by itself after 1, 2, 4 and 8 seconds.
+- "Connecting…", then "Still looking for Living room…". Wait a few seconds. When a connection that worked is lost, the phone tries again by itself after 1, 2, 4 and 8 seconds.
 - "Living room is not answering. Mote must be open on it." Open Mote on the TV and press **try again**. If Mote is open there, the two devices cannot reach each other: put them on the same network.
 - "Press any key on Living room once." Press a key or click once on the TV. Its browser does not start playing for a page nobody has touched yet.
 - "Removed on Living room." The TV removed this phone. Press **pair again** and scan a new code.
 - "That link is used up. Make a new one on the TV." Each link works once, for 10 minutes. Press **pair a remote** on the TV again.
 - "Something answered as Living room but could not prove it. Pair again." Something other than your Mote answered. Pair again from the TV.
-- "This phone is offline." Connect the phone to a network and press **try again**.
+- "This phone is offline." Connect the phone to a network and press **try again**. The phone also says this when it has a network but none of the trackers that introduce the two devices answers: a network that blocks them cannot pair or connect remotes.
 
 It also tries again by itself when you turn the phone's screen back on and when the network comes back.
 
-On the TV, "Remotes need Mote opened over https." means the page was opened on a plain http address. The hosted site is https; a copy of your own needs https or `localhost` (see [Hosting it yourself](getting-started.md#hosting-it-yourself)). The TV waits for its remotes in one tab only, and only while at least one remote is paired.
+On the TV, "Remotes need Mote opened over https." usually means the page was opened on a plain http address. The hosted site is https. A copy of your own needs an https address the phone can reach: `localhost` counts as secure on the TV, but on the phone it would mean the phone itself (see [Hosting it yourself](getting-started.md#hosting-it-yourself)). The same message shows when the browser lacks something remotes need (WebRTC, its built-in cryptography or locks between tabs): then update the browser, or try another one. The TV waits for its remotes in one tab only, and only while at least one remote is paired.

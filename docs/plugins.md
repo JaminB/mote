@@ -46,7 +46,7 @@ The dialog names the plugin, who made it, its version, its license and where it 
   Torrents from it keep up to 4 of its own trackers, on those sites.
 - "Sort library items into a new kind, which then moves out of its usual section."
 
-A plugin that may check how well torrents would stream (the **health** permission) asks only about torrents it showed you itself, or about your library's items when it may also see your library, and at most 200 a day. It gets the score and how many people share each torrent, never how fast your own connection is. [Privacy](privacy.md#plugins) has the details.
+A plugin that may check how well torrents would stream (the **health** permission) asks only about torrents it showed you itself, or about your library's items when it may also see your library, at most 50 torrents a request, 6 requests a minute and 200 requests a day (counted from when the page was loaded). It gets the score and how many people share each torrent, never how fast your own connection is. [Privacy](privacy.md#plugins) has the details.
 
 At the bottom, the dialog says what no plugin can do: "Plugins run in a sandbox: they cannot read this page, your other plugins, the bridge or your files. They get only what is listed here." A plugin made only of sources (below) says instead that it contains no code.
 
@@ -57,7 +57,7 @@ Each installed plugin has a row under **installed**:
 - **on** turns it on or off. Turned off, it does not run, and its tabs and results are gone until you turn it on again.
 - **access** lists what it may do. **settings** holds its own settings, with **save**.
 - **update to** a newer version appears when one of your repositories has one. Nothing updates by itself. An update shows the dialog again, and anything it asks for that the old version did not is marked **new**.
-- **remove** deletes it, its settings and its own data from this browser, and its copy on the bridge's disk. You can also remove the torrents it added that you never played or kept.
+- **remove** deletes it, its settings and its own data from this browser, and its copy on the bridge's disk (at once, or the next time the bridge can be reached). You can also remove the torrents it added that you never played or kept.
 - **restart** appears when a plugin stopped after an error. A plugin that stopped is not started again by itself, not even when you reload the page.
 
 If the page was opened straight at the plugins section, it starts no plugin and says so, with **start plugins**. That way a plugin that breaks the page can still be removed.
@@ -84,7 +84,7 @@ A source is a description of one site: what to ask it, and where the torrents ar
 ## What a plugin can never do
 
 - Read or change the page, its address, your library's storage or your other plugins.
-- Reach the bridge, your computer or anything on your home network.
+- Reach the bridge, your computer or anything on your home network. One limit: without the bridge, a site's name that points to an address on your network is not caught by Mote; then only the browser's own rules stand in the way.
 - Reach a site it did not list, or send your cookies or logins.
 - Open a torrent, start playing (play, resume, the next or previous file), go to another page, set subtitles, or warm or keep a file, unless you just pressed something in its own tab, results or buttons. Pausing, seeking and changing the speed need no press, for a plugin allowed to control the player. Nor does adding torrents to your library or putting its notes on items, for a plugin allowed to, at most 20 a minute and 200 a day.
 - Remove or rename anything in your library that it did not add.

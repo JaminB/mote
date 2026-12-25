@@ -12,7 +12,7 @@ A library file holds your torrents, where you stopped, your edits, small picture
 
 A file can be at most 64 MB. If yours would be larger, leave out thumbnails.
 
-With the bridge, every browser paired with the same bridge already shows the same library: the bridge keeps a copy of it. The **backup** page says whether yours is "Also stored by the bridge". That copy is on the same computer, so it is not a backup: if that disk fails, both are gone. To move a library to another browser on the same bridge you need no file; to keep it safe, save one and keep it elsewhere.
+With the bridge, every browser paired with the same bridge already shows the same library: the bridge keeps a copy of it, without thumbnails (each browser makes its own). The **backup** page says whether yours is "Also stored by the bridge". That copy is on the same computer, so it is not a backup: if that disk fails, both are gone. To move a library to another browser on the same bridge you need no file; to keep it safe, save one with **thumbnails** ticked and keep it elsewhere.
 
 ## Bring a library back
 
@@ -21,13 +21,13 @@ On **backup**, drop the file on **import**, or press **choose file**. Mote reads
 Then choose one:
 
 - **add to this library**: nothing here is removed. Where both have a torrent, the newer copy is kept, and progress from both is combined.
-- **replace this library**: this library becomes the file. Torrents here that are not in the file are removed. **save a backup of this library first** is ticked for you: it saves your current library to a file before anything is replaced.
+- **replace this library**: this library becomes the file. Torrents here that are not in the file are removed. **save a backup of this library first** is ticked for you: it saves your current library to a file before anything is replaced. If that file would be over 64 MB, it is saved without thumbnails.
 
 Under "take from the file" you can leave out progress, edits or thumbnails. Press **import** (or **replace library**). Afterwards, **undo** stays on the page until you reload or leave Mote.
 
 Plugins in a file are never installed by importing: each one waits on the page for you to review and install, with the usual [dialog](plugins.md#the-dialog-before-installing).
 
-When the browser has no room for the whole file, nothing is changed, and the page says so. A file made by a newer version of Mote asks you to reload the page first. A damaged file says so, and nothing is read from it.
+When the browser has no room for the whole file, nothing is changed, and the page says so. A file made by a newer version of Mote either opens with a warning that what this version does not know is left out, or, when this version cannot read it at all, asks you to reload the page first. A damaged file says so, and nothing is read from it.
 
 > [!NOTE]
 > Importing has been run in headless Chrome only, with small libraries: never on a phone, never with the bridge attached, never near a full browser storage. Opening a `.mote` file from your system with the installed app has never been run.
@@ -37,7 +37,7 @@ When the browser has no room for the whole file, nothing is changed, and the pag
 With the bridge, each file of a torrent has buttons on the torrent's page:
 
 - **warm** fetches the whole file now, into the cache, so it plays later without waiting for peers. The cache may still delete it when it needs room.
-- **keep** fetches the whole file and moves it into your keep folder (`Downloads/Mote`, unless the bridge was started with `--keep-dir`), under its own name. The bridge never deletes a kept file.
+- **keep** fetches the whole file and moves it into your keep folder (`Downloads/Mote` on most systems; [Where its files are](bridge.md#where-its-files-are) lists each one), under its own name. The bridge never deletes a kept file.
 - **stop warming** and **stop keeping** go back to fetching only while you play. What is on disk stays in the cache.
 - **move to cache** gives a kept file back to the cache, and **delete file** deletes it.
 
@@ -57,6 +57,6 @@ When a new version of Mote is out, the header shows **updated · reload**. Nothi
 
 ## Without a network
 
-Once Mote has been opened, its own files are kept in the browser, so it opens without a network too: the library, search and your edits work, and so do the pages of this documentation you have read before. What needs the network says so: finding peers ("No network connection"), looking up details, and plugins. With the bridge, everything it has on disk still plays.
+Once Mote has been opened on a secure address (the hosted site, another https address, or `localhost`), its own files are kept in the browser, so it opens without a network too: the library, search and your edits work, and so do the pages of this documentation you have read before. What needs the network says so: finding peers ("No network connection"), looking up details, and plugins. With the bridge, everything it has on disk still plays.
 
-Only Mote's own files are kept for this. Torrent data, answers from the bridge and other sites are never part of this offline copy. The audio converter (about 32 MB) is kept only after it has been used once.
+Only Mote's own files are kept for this. Torrent data, answers from the bridge and other sites are never part of this offline copy. The audio converter (about 32 MB) is kept only after it has been used once. Separately, while a file's sound is converted, a copy of that file can be held in the browser's temporary storage; it is deleted when the player moves on (see [Audio the browser cannot play](playing.md#audio-the-browser-cannot-play)).

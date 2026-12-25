@@ -15,7 +15,7 @@ npm ci
 python -m http.server 8137 --bind 127.0.0.1
 ```
 
-Open `http://127.0.0.1:8137/`. `127.0.0.1` counts as a secure address, so everything the hosted site does works here too. To pair a bridge built from your copy of the code with it:
+Open `http://127.0.0.1:8137/`. `127.0.0.1` counts as a secure address, so what needs one (playing without the bridge, converting audio, the installed app) works here too. A phone cannot use it: on the phone, `127.0.0.1` is the phone itself, so pairing a real phone as a remote needs an https address the phone can reach. To pair a bridge built from your copy of the code with it:
 
 ```
 cd bridge

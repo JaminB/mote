@@ -88,7 +88,7 @@ Settings are saved by the bridge in its own folder, so they apply to every brows
 
 **restart the bridge** (under **this program**, or **restart now** in the bar that lists the settings waiting for it) stops the bridge as a quit does and starts it again at once, on the same address and with the same pairing, so the page stays paired. Playback pauses for a few seconds; the page says "Bridge restarted." when it is back.
 
-- From 0.8.1 the bridge notes which parts of each torrent it has when it pauses a torrent and when it quits or restarts, so a restart normally loses nothing it fetched. When that note cannot be written, or the bridge crashes or is stopped by force, it can lose up to the last 16 MiB fetched of each torrent; that is fetched again.
+- From 0.8.1 the bridge notes which parts of each torrent it has when it pauses a torrent and when it quits or restarts, so a restart normally loses nothing it fetched. When that note cannot be written in time (the disk is busy for more than 3 seconds, or the write fails), or the bridge crashes or is stopped by force, it can lose up to the last 16 MiB fetched of each torrent; that is fetched again.
 - After the restart, files you asked to **warm** or **keep** go on fetching, and those you paused stay paused. A paused stream and **stop all** are forgotten.
 - An update and **new pairing** restart the bridge too.
 
