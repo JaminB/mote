@@ -41,7 +41,8 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    the page's own files and the vendored libraries exactly as the site served them. Never file
    contents: no torrent data, no WebTorrent stream response and no bridge response is ever cached.
    What may enter the cache is decided only by `decide()` in `js/swpolicy.js` (same origin, inside
-   the scope, GET, no Range header, not under `webtorrent/`, a fixed list of shell paths), with a
+   the scope, GET, no Range header, not under `webtorrent/`, a fixed list of shell paths: the page's, the remote
+   app's and the docs' own files), with a
    test for every case; widening it needs a test for the case it admits. Plugin code is never cached
    or loaded as a page file: it lives only in IndexedDB and runs only in the sandbox (rule 10). The
    database is opened without a version and upgraded by one only when a store is missing (`idb.js`,
@@ -88,7 +89,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `settings.json`, `pairing.json`, `share.json`,
    `remotes.json`, `nearby.json`, `trackers.json` (the maintained tracker list, below), librqbit's DHT table (`dht.json`, never librqbit's own OS default place),
    its own copy of a torrent's piece bitfield in librqbit's session directory (`<cache>/.session/<hash>.bitv`, through
-   `<hash>.bitv.new`), a part file beside a kept file while it is copied across volumes (`.<name>.mote-part`), each JSON
+   `<hash>.bitv.new`, or in place over the file there for a paused torrent), a part file beside a kept file while it is copied across volumes (`.<name>.mote-part`), each JSON
    file of its own through a `.tmp` of that file's name and a plugin package through `<id>.zip.tmp` (librqbit itself writes
    `dht.json` through `dht.json.tmp.<pid>` and `session.json` through `session.json.tmp`), a file it cannot read set aside
    under its own name with `.unusable-<time>` (`index.json`, `library.json`, `settings.json`, `share.json`, `remotes.json`,
@@ -239,6 +240,16 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    linear-time engine in `source-regex.js` (never `RegExp`), and every limit in `SOURCE_LIMITS` /
    `RUN_LIMITS` / `DOM_LIMITS` has a test for the refusing case. Never add an expression language, a
    header beyond `HEADERS`, or a way for a definition to name code.
+11. **Every change a user can see or configure updates `docs/` in the same PR.** A view, a control, a route, a
+   setting, a start flag, a keyboard shortcut, a limit they can hit, a privacy-relevant behaviour (a new host
+   contacted, something new stored or sent): the page in `docs/` that covers it says so, in the words the app
+   uses, before the PR merges. A new page goes in `docs/nav.json` and the index (`docs/README.md`).
+   `test/docs-content.test.js` fails the build when a bridge setting (`settingFields` in `bridgeinfo.js`), a
+   section or tab (`nav.js`), a key (`SHORTCUT_KEYS` in `keys.js`), a search field (`query.js` `FIELDS`) or a
+   bridge start flag (any `"--…"` in `bridge/src`) is named in no document, when the manifest and `docs/` disagree,
+   when a link, anchor or image does not resolve, and when a document uses anything outside the renderer's subset
+   (`js/markdown.js`). The test is the floor, not the rule: a changed behaviour whose name did not change still
+   needs its page corrected. A PR with nothing a user can see says "no user-visible change" in its description.
 
 ## Commands
 
@@ -314,6 +325,10 @@ js/remotes.js   other bridges: join links, a remote list's checks, shelves, stat
 js/sources.js   the library merged with other bridges' lists: dedupe, origin, filter, badges (tested; memory only)
 js/nearby.js    bridges nearby: what the owner is asked, the asker's rows, when to search, words (tested)
 js/qr.js        QR codes for links: byte mode, level M, versions 1-10 (tested; read back with jsqr, a devDependency)
+js/markdown.js  the docs' Markdown: a strict CommonMark subset to a tree of plain nodes, link and image targets, heading
+                ids as GitHub makes them, the outline; caps in MD_LIMITS; never HTML (tested)
+js/docsite.js   the docs page: nav.json checked, routes (#/<page>/<heading>), links on the site, search, the tree built
+                into elements with createElement and text nodes only (tested)
 js/pad-pair.js  remotes ("pads": "remotes" means other bridges): pairing links #p=, the page's and the phone's records, claiming (tested)
 js/pad-wire.js  remotes: every message checked, the handshake MACs over both DTLS fingerprints, rate buckets (tested)
 js/pad-signal.js remotes: one offer (in copies, one per peer the room can hold) and one answer through the WebSocket trackers, the room's hash as info-hash (tested, fake tracker)
@@ -325,6 +340,10 @@ js/pad-remote.js remotes: the remote app's decisions: connection states and word
 js/spatial.js   remotes: which target lies up/down/left/right, groups entered by memory, the start, the edge, the ring's box (tested)
 js/pad-focus.js remotes: what a TV remote's arrows may land on (default deny, the target table, data-pad*), memory per route (tested)
 remote/         the remote app (index.html, remote.js, remote.css, its own manifest): a thin browser-bound shell over js/pad-*.js
+docs/           the user documentation: Markdown files that read on GitHub and are what the site shows at docs/
+                (index.html, site.js: a thin shell over js/markdown.js and js/docsite.js; docs.css: the app's
+                tokens only; nav.json: sections and page order; images/: pictures, openly licensed media only).
+                The app's help links (header, bridge panel, empty home, bridge page) go here
 js/engine.js    WebTorrent / bridge switch                    (browser-bound)
 js/bridge.js    makes the bridge look like WebTorrent         (browser-bound)
 js/audioguard.js  keeping sound going: chunk retries and converter restarts, exact reads, stream reloads, vanished sound (tested)
@@ -412,7 +431,7 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 its MAC) and the loopback seeder over a `PieceSource` (`handshake_ok`, `claim`, `parse_message`,
                 `announce`, `piece_timeout`; 16 served, 32 handshaking, 4 fetches at once), tested
                 with a raw client and, on Linux in CI, against real librqbit sessions (`relay_proof_*`)
-test/           vitest unit tests, one file per module
+test/           vitest unit tests, one file per module; test/docs-content.test.js keeps docs/ current (rule 11)
 scripts/build.mjs   copies the site into dist/ (never plugins/ or test/)
 scripts/plugin.mjs  validate / pack / dry-run / live: plugins with the page's own checks and every source
                     fixture (npm run plugins, part of check)
@@ -422,7 +441,7 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
 
 ## How to test things
 
-* **Pure modules** (`codec`, `infer`, `books`, `listening`, `review`, `watching`, `bookinfo`, `mediainfo`, `infosource`, `matchpick`, `tags`, `mp4`, `mkv`, `asf`, `dockaudio`, `pcm`, `peek`, `library`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `nav`, `subtitles`, `keys`, `platform`, `onboard`, `stages`, `handles`, `cache`, `remotes`, `sources`, `nearby`, `qr`, `pad-pair`, `pad-wire`, `pad-signal`, `pad-link`, `pad-host`, `pad-client`, `pad-tv`, `pad-remote`, `spatial`, `pad-focus`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
+* **Pure modules** (`codec`, `infer`, `books`, `listening`, `review`, `watching`, `bookinfo`, `mediainfo`, `infosource`, `matchpick`, `tags`, `mp4`, `mkv`, `asf`, `dockaudio`, `pcm`, `peek`, `library`, `libfile`, `libplan`, `db`, `detail`, `docs`, `query`, `search`, `sync`, `format`, `routes`, `nav`, `subtitles`, `keys`, `platform`, `onboard`, `stages`, `handles`, `cache`, `remotes`, `sources`, `nearby`, `qr`, `pad-pair`, `pad-wire`, `pad-signal`, `pad-link`, `pad-host`, `pad-client`, `pad-tv`, `pad-remote`, `spatial`, `pad-focus`, `viewing`, `downloads`, `bridgeinfo`, `pwa`, `swpolicy`, `markdown`, `docsite`): plain vitest. `swpolicy` is imported for its side effect (it publishes `globalThis.MoteSW`; it must stay free of `import`/`export` so `sw.js` can `importScripts` it, and a test checks that). `library` and `db` run against
   the in-memory `localStorage` in `test/storage.js` (it can fail a write mid-commit) and an in-memory
   detail backend; `idb` against a fake IndexedDB; `sync` against a fake bridge that merges like the real one; `tags` runs against a fake file with a `stream({start,end})`, `mp4`/`mkv`/`asf` against a `read(start, length)` over bytes built in the test. Every cap in `LIMITS` (peek.js), `TAG_LIMITS`, `MP4_LIMITS`, `PEEK_LIMITS` (mkv.js), `ASF_LIMITS` and `STAND_IN.maxSeconds` (dockaudio.js) has a test for the refusing case.
   Build binary fixtures in the test (see `test/tags.test.js`), do not commit sample media.
@@ -458,6 +477,10 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
   Signature tests use keys made in the test or the openssl fixture in `bridge/testdata/`; never a real key. Build zip fixtures in the test
   (`plugins::testzip`). Fetch tests run against an in-process `127.0.0.1` server; tests never bind `0.0.0.0` and
   never send multicast or broadcast. Do not try to construct the whole `App` in a test.
+* **The docs** (`docs/`): `markdown` and `docsite` are plain vitest (hostile input, every cap's refusing case, the
+  elements built against `test/fakedom.js`); `test/docs-content.test.js` reads the real documents and sources. The
+  page itself (`docs/site.js`) is run in headless Chrome: every page, nav, outline, previous/next, search, a deep
+  link, 390 and 1280 px, and under a `/mote/` prefix.
 * **Browser-bound code** is verified by running it: start the page and bridge, open it in
   Chrome, and exercise the flow (pairing, playback, Fix audio). Say what you actually ran; do not
   claim a flow works from reading the code.
@@ -469,6 +492,13 @@ scripts/icons.mjs   renders icons/*.png from the SVGs with headless Chrome (by h
 * Dark, flat, one teal accent. Colours are the tokens in `style.css` `:root`; system fonts only,
   never from a CDN. No slogans or marketing copy: this is a utility.
 * Third-party code is vendored, version-pinned in `package.json`'s history, and never edited.
+* **How to write docs** (`docs/`): plain words, second person, the task first ("To keep a file, …"), then what it
+  does and what it sends where. Name controls exactly as the app labels them, in bold (**cache limit**); keys,
+  flags, search fields, paths and hosts in backticks. No marketing, no slogans, no "simply" or "just". Say plainly
+  what is not supported and what was never run (from Known gaps below); never claim a flow works that was not run.
+  Example titles are openly licensed (Sintel, Big Buck Bunny) or invented; never a real film, show, album or book.
+  Stay inside the subset `js/markdown.js` reads (its header lists it; the docs test enforces it), so a page reads
+  the same on GitHub and on the site. Pictures go in `docs/images/` and show only openly licensed or invented media.
 * Media is user-supplied via magnet links. Never bundle, link or hard-code copyrighted content;
   the demo torrent is Sintel (Blender Foundation, CC-BY).
   One approved exception (2026-12-20): `plugins/subtitles` searches and downloads subtitles, whose users write
@@ -784,7 +814,32 @@ before merge; merging to `main` deploys the site to GitHub Pages.
 * Bridge cache: only run by hand on Windows. The per-OS directory defaults are unit-tested for macOS,
   Linux and Android but never run there; moving kept files across volumes (copy + delete) was never run across real
   volumes (a copy that fails part way, or whose source cannot be deleted, removes its copy: unit-tested with a failing copy).
-  A hard kill can lose up to 16 MiB of piece bookkeeping per torrent (refetched, never corrupt). A stored info dict that
+  librqbit 9.1 writes a torrent's `<hash>.bitv` only every 16 MiB of verified pieces and when its selection finishes,
+  never at a pause, and its write when a handle is dropped at exit fails ("flusher task is dead", still logged, now
+  harmless): so the bridge writes it after each pause it makes (`pause`, under the tick's `ops`) and at exit after
+  `session.stop()` (`flush_at_exit`, under `ops`; 3 s at most for `ops` and 3 s for the writes, each given up with one line), from librqbit's memory
+  (`resume_data`), only when the file says otherwise and memory holds a piece (`flush_plan`), only while the torrent
+  is paused (librqbit's own flusher is then sent nothing; any mix of the two writes is a copy of memory, which only
+  gains pieces), over the file librqbit holds open (`unpause` keeps that file; a rename over it would take its later
+  writes away), a missing one through `put_resume` (a file that is there but cannot be read is left alone). Before it,
+  in the same blocking task, the data of every cache file overlapping a piece the write adds (`files_to_sync`, padding
+  and empty files skipped; a missing or wrong-length file counts as none had) is made durable (`sync_files`: opened as
+  it is, inside `<cache>/<hash>` only, write access for Windows' flush, `sync_data`); a sync that fails or a file that is
+  missing writes no bitfield (stale is safe). Without it a power cut just after the write could leave a claimed piece
+  of zeros, which librqbit 9.1's sample check passes (it counts only a piece it cannot read). A failed sync or write is
+  one line, numbers only (0.8.1). A temporary run (`--no-cache`) writes none at exit. Not excluded: a 16 MiB write librqbit queued just before a pause landing after
+  the bridge's, which puts the file back to what 0.8.0 left (no API to wait for librqbit's flusher). A hard kill or
+  crash mid-download can still lose up to 16 MiB of piece bookkeeping per torrent (refetched). librqbit's own 16 MiB
+  writes do not sync the data first, so a power cut or OS crash within the OS's write-back window after one of those
+  can still leave a piece claimed without its data (served as verified until a full check); that predates 0.8.1.
+  Closing the console window on Windows ends the process about 5 s after the close: a busy exit can be cut part way
+  (the file only older).
+  Run by hand on Windows (Sintel, a debug bridge, 600 KB/s): a pause then a quit kept all ~40 MB where 0.8.0 kept
+  16 of ~32; a quit mid-download kept all where 0.8.0 lost ~14 MB; a pause then a hard kill kept all. Against a real
+  session (Linux in CI only): 4 MiB fetched and unwritten while running, written once paused, over the same file.
+  With the sync, a pause still wrote the file within 0.1 s of `/state` saying paused (0.0-1.2 s without it, 100 ms
+  polling), and a quit then a restart still lost nothing. Never run: a real power cut, the exit giving up on `ops` or on
+  the disk, a failed sync or write, a missing file at a pause, closing the console window mid-exit. A stored info dict that
   is torn or another torrent's is refused before librqbit sees it (`info_usable`) and written again by the next add (0.8.0).
 * Keep moves (0.8.0): a torrent's finished keep files leave the cache together (`move_to_keep`): taken out once keeping its
   pieces, which files and names decided by `plan_keep` (backoff, an unsafe place, no free name: each skipped alone; no
@@ -1260,6 +1315,14 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   worker were checked in headless Chrome only (local root and a `/mote/` prefix). Never run: an install on
   a real device, the `magnet:` protocol handler, the share target, `.torrent` file handling and
   `launch_handler` launched from an OS, iOS Add to Home Screen, and the worker together with the bridge.
+* The documentation site (`docs/`): every page, the nav, the outline, previous / next, search (Enter, no results), a deep
+  link to a heading, an unknown page, the menu at 390 px, the app's help link, and offline (a page read before opens, one
+  never read says so) were run in headless Chrome only, at 1280 and 390 px, at the root and under `/mote/`. Never on a
+  phone, another browser or a screen reader. `docs/` registers no worker of its own: it works offline only once the app's
+  worker controls the scope (the app was opened once), and then only the pages read before (search reads them all).
+  Pages are fetched with `no-cache`, so each view asks the server (mostly 304s). The renderer reads a CommonMark subset
+  (`js/markdown.js`): anything else is shown as text and fails the docs test, so a page that reads well on GitHub may
+  still need rewriting. Example titles are invented or openly licensed; there are no screenshots yet.
 * Share target: shared text reaches the server in the launch request when no service worker is in place
   (see rule 7). Not preventable for a GET share target; POST would send it in the body instead.
 * Updates: `sw.min.js` calls `skipWaiting()`, so every new worker takes over at once; the page never

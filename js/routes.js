@@ -238,6 +238,17 @@ export function canonicalHash (hash) {
 
 const enc = encodeURIComponent
 
+const DOC_PAGE = /^[a-z0-9][a-z0-9-]*$/
+/**
+ * A link from the app to its documentation (docs/, beside the page; docsite.js reads the same form): the index, a
+ * page, or a heading on it. Relative, so it works under any base path. A page or heading that is not a plain
+ * name gives the index.
+ */
+export function docsHref (page = '', anchor = '') {
+  if (!page || !DOC_PAGE.test(page)) return 'docs/'
+  return 'docs/#/' + page + (anchor && DOC_PAGE.test(anchor) ? '/' + anchor : '')
+}
+
 function qs (query) {
   const p = new URLSearchParams()
   for (const k of QUERY_KEYS) if (query?.[k] != null && query[k] !== '') p.set(k, query[k])

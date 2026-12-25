@@ -752,6 +752,9 @@ async fn run(
     }
     store::pause_all(&app).await;
     session.stop().await;
+    // librqbit writes its resume files only every 16 MiB and at the end, and its last write at
+    // drop fails by now: the pieces since then are written here
+    store::flush_at_exit(&app).await;
     if !persistent {
         let _ = std::fs::remove_dir_all(&dirs.cache);
     }

@@ -102,6 +102,8 @@ const FIELDS = {
   discover: { label: 'find devices', kind: 'toggle', help: 'Finds other bridges on this network. Plugins may look for TVs and speakers on it.' },
   autostart: { label: 'start at login', kind: 'toggle', help: 'The bridge starts with this computer, in the background.' }
 }
+/** Every field the settings form can show, in order: { key, group, label }. docs/bridge.md must name each label. */
+export const settingFields = () => GROUPS.flatMap(g => g.fields.map(key => ({ key, group: g.label, label: FIELDS[key].label })))
 const LOCKED = { lan: 'set by --lan when the bridge was started', cacheLimit: 'set by --cache-limit when the bridge was started', autostart: 'needs the installed bridge' }
 
 /**

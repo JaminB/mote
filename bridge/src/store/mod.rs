@@ -2526,6 +2526,7 @@ mod tests {
             "asyncfnrefresh_trackers(",
             "pubasyncfnreconcile(",
             "pubasyncfnsweep_parts_at_start(",
+            "pubasyncfnflush_at_exit(",
         ];
         for (file, _, code) in sources() {
             if file == "main.rs" {
@@ -2555,6 +2556,64 @@ mod tests {
             assert!(within("asyncfnunder<", owned[1]));
             assert!(body_of(&code, "pubasyncfnto_end").contains("tokio::spawn("));
         }
+    }
+
+    /// A paused torrent's pieces are written to its resume file only where nothing can start it
+    /// meanwhile: by `pause` straight after its own pause (under the tick's `ops`), and at exit by
+    /// `flush_at_exit`, after the session stopped and under `ops`; `pause_all` (no `ops`) does not.
+    #[test]
+    fn pieces_are_written_only_after_a_pause_or_the_stop() {
+        let all = sources();
+        for (file, _, code) in &all {
+            let found: Vec<usize> = code
+                .match_indices("flush_resume(")
+                .map(|(i, _)| i)
+                .collect();
+            if file != "store" {
+                assert!(found.is_empty(), "{file}");
+                continue;
+            }
+            let within = |sig: &str, at: usize| {
+                let from = code.find(sig).unwrap();
+                (from..from + body_of(code, sig).len()).contains(&at)
+            };
+            // the definition, then one call in each
+            assert_eq!(found.len(), 3, "{found:?}");
+            assert!(within("pub(super)asyncfnpause(", found[0]));
+            assert!(within("pubasyncfnflush_at_exit(", found[2]));
+            let inner = |sig: &str| {
+                let b = body_of(code, sig);
+                &b[b.find('{').unwrap()..]
+            };
+            let pause = inner("pub(super)asyncfnpause(");
+            assert!(pause.starts_with("{ifpause_only(app,h).await{ifletErr(os)=flush_resume("));
+            let all_ = inner("pubasyncfnpause_all(");
+            assert!(all_.contains("pause_only(app,&h).await;") && !all_.contains("flush"));
+            let exit = inner("pubasyncfnflush_at_exit(");
+            assert!(exit.starts_with(
+                "{if!app.store.persistent{return;}\
+                 letOk(_g)=tokio::time::timeout(EXIT_FLUSH_WAIT,app.store.ops.lock()).awaitelse{"
+            ));
+            // the pass itself is bounded, and each failure is counted for the one line
+            assert!(exit.contains("letpass=async{forhinhandles{ifletErr(os)=flush_resume("));
+            assert!(exit.contains("{failed+=1;first=first.or(os);}"));
+            assert!(exit.contains("iftokio::time::timeout(EXIT_FLUSH_WAIT,pass).await.is_err(){"));
+            let resume = inner("pub(super)asyncfnflush_resume(");
+            assert!(resume.starts_with("{ifrun_of(h)!=Run::Paused{returnOk(Flush::Skip);}"));
+            // the data is made durable before the bitfield that claims it
+            let sync = resume.find("sync_files(&c.join(&hx),&rels)").unwrap();
+            let write = resume.find("write_resume(&c,&hx,how,d)").unwrap();
+            assert!(sync < write);
+            assert!(resume.contains("flush_by(disk.as_deref(),&mem,sync,|how,d|"));
+            assert!(inner("fnflush_by(").contains("{sync()?;write(how,mem)?;}"));
+            assert!(inner("fnsync_files(").contains(".write(true).open(p)?.sync_data()?;"));
+            assert!(inner("fnwrite_in_place(")
+                .ends_with("f.write_all(data)?;f.set_len(data.len()asu64)?;f.sync_all()}"));
+        }
+        let main = &all.iter().find(|(n, ..)| n == "main.rs").unwrap().2;
+        assert!(main.contains(
+            "store::pause_all(&app).await;session.stop().await;store::flush_at_exit(&app).await;"
+        ));
     }
 
     /// A pre-roll is the last in line and leaves no trace: nothing in `preroll.rs` touches the index
@@ -2979,7 +3038,7 @@ mod tests {
             ("pub(super)fnrefused_reload_due(", "At::BeforeStart"),
             ("asyncfnrefresh_trackers(", "At::Upkeep"),
             ("pubasyncfnreconcile(", "At::Start"),
-            ("pub(super)asyncfnpause(", "At::Upkeep"),
+            ("asyncfnpause_only(", "At::Upkeep"),
         ] {
             let body = body_of(&code, sig);
             assert!(body.contains("action("), "{sig}");
@@ -2991,7 +3050,7 @@ mod tests {
             );
         }
         // a pause wakes upkeep for anything but `Leave` (a `Later` included)
-        let pause = body_of(&code, "pub(super)asyncfnpause(");
+        let pause = body_of(&code, "asyncfnpause_only(");
         assert!(pause.contains("action(need,Run::Paused,readers,at)!=crate::trackers::Act::Leave"));
         assert!(body_of(&code, "asyncfnrefresh_trackers(")
             .contains("crate::trackers::action(r,run_of(h),readers,At::Upkeep)"));
@@ -3036,7 +3095,7 @@ mod tests {
         assert!(store.ran(id), "the rest of the record leaves it");
         let _ = std::fs::remove_dir_all(&d);
         let code = store_code();
-        let pause = body_of(&code, "pub(super)asyncfnpause(");
+        let pause = body_of(&code, "asyncfnpause_only(");
         let wake = pause
             .find("action(need,Run::Paused,readers,at)!=crate::trackers::Act::Leave")
             .unwrap();
