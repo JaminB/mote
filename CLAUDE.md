@@ -237,7 +237,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    the lending routes' `pair_path_ok` / `relay_request_ok` / `is_relay_path` / `query` / `layout` / `spans` / `servable` /
    `have_bits` / `read_have` / `read_piece` / `Lender::admit` / `Lender::resolve` / `Lender::forget` / `answer` (the MAC before any lookup) / `send_bound` / `timed_body` in
    `relay_host.rs`, `tid` / `Window64` / `Request::parse` in `relay.rs`, the asking side's `conflict_ok` / `Counter` / `Standing` / `outcome_of` /
-   `addrs_of` / `cap_of` / `path_of` and `Motes::piece` (`piece_ok` before the seeder gets it) / `list_relay` / `lenders_of` / `attach_wanted` /
+   `addrs_of` / `cap_of` / `path_of` / `piece_bound` / `too_slow` / `Motes::attach` and `Motes::piece` (`piece_ok` before the seeder gets it) / `list_relay` / `lenders_of` / `attach_wanted` /
    `peer_given` / `reload_for_shim` / `Pull::initial_peer` / `Pull::reload_due` in `relay_pull.rs`, `motes_reload_due` in
    `store/tracking.rs`, the loopback peer's admission `own_socket` / `owner_of` / `owner_in` / `rows_of` / `inode_in` /
    `admit_owner` in `relay_shim.rs`, `held_in` / `session_bits` (`Lending::held`) in
