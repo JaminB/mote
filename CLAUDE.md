@@ -865,7 +865,26 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   left alone and the move waits), then hard-linked into place when whole (`put_without_replacing`, `final_step`,
   `place_part`). Without hard links (FAT, exFAT, some shares) it is renamed only into a place found free; a file made in
   that instant is replaced (not caught: no portable no-replace rename). A copy back into the cache goes straight to its
-  place. A part (made only by a copy across volumes) is recorded once in the index (`Index::parts`) before its copy starts,
+  place. From 0.8.1 a copy across volumes runs outside `ops`: the batch's take-out finds it (`keep_first` answers
+  another volume), the torrent is loaded again and the copy starts (`start_copy`: its part recorded on disk first, then
+  `copy_part` in a blocking task nothing waits for, `copy_new_until` looking at a stop flag between 1 MiB blocks), so
+  plays, pauses, the tick and the exit flush no longer wait behind it, and a play of the file reads the cache copy,
+  which stays whole and verified until the commit. Each tick (`settle_copies`, under `ops`, after `load_unloaded`)
+  settles the copies that ended, decided again (`commit_ready`, a table, from `ready_facts`): stopped or the file no
+  longer `keep` and unkept: the part goes; the copy failed, a piece of the file not in the bitfield, the cache file's
+  length or change time not as at the start (or not the file's length), the part not recorded or not a regular file of
+  that length, or its place taken: the part goes and the file waits for its backoff; the torrent not loaded (or
+  checking) or read: it waits; else `place_copy` takes the torrent out, links the part into place and removes the cache
+  copy (`finish_copy`), keeps the file (`land`, as a move on one volume) and loads it again. A file being copied is not
+  moved again (`Store::copying`), its torrent is not evicted (`evict_pinned`), a drop of its data (forget, drop,
+  eviction) and a mode change away from keep stop and settle its copies first (`cancel_copies`, under their `ops`,
+  waiting a block at most), and the exit stops every copy before it pauses (`stop_copies`): a stopped copy removes its
+  part; one already whole, or cut off by a hard kill, stays recorded for the start sweep. Pinned by a source scan
+  (`a_keep_copy_runs_outside_ops_and_is_settled_under_it`). Costs: a batch whose files all cross volumes takes the
+  torrent out and loads it once only to learn that, and the commit takes it out once more (two sample checks); a copy
+  waiting for its commit while the torrent is read keeps its part until nobody reads it. Against a real librqbit
+  session (Linux in CI only, never run on Windows): the copy beside a read through librqbit, a read and an unloaded
+  torrent delaying the commit, the commit resuming from the pieces left, and each way of dropping a copy. A part (made only by a copy across volumes) is recorded once in the index (`Index::parts`) before its copy starts,
   and leaves the record only once it is known gone, or when the copy step itself found a file of that name it did not
   make (`Copied::refused`, saved at once; a place taken meanwhile is no such refusal: that part is the bridge's own); a recorded part
   still there is the bridge's own leftover and is removed before the next copy to it (`keep_copy_over`). Once the
@@ -876,14 +895,15 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   volume leaves a second name for the same data in the cache; the next move uses `name (1)`. A 0.7.5 bridge reading this
   index drops `parts` on its next save. Two bridges sharing one keep directory are not supported. A move task that died counts by
   which side is on disk (`moved_file`). A file that could not be moved is tried again after
-  a backoff (`ErrorRetry`, keyed `<hash>/<file>`). A play that waited for `ops` while a move ran reads the index again and
-  serves the keep copy. Moving a kept file back (`move_from_keep`) still checks the torrent in full (the keep directory is
+  a backoff (`ErrorRetry`, keyed `<hash>/<file>`). A play that waited for `ops` while a move or a commit ran reads the
+  index again and serves the keep copy. Moving a kept file back (`move_from_keep`) still checks the torrent in full (the keep directory is
   the user's), its kept pieces dropped first (`forget_pieces`). Against a real librqbit session (Linux in CI only): a file
   moved away with its pieces cleared resumes from them, with them left set is checked in full, and moved back after
   `forget_pieces` is found by that full check. The use sites of the fixed decisions (`info_usable`, `reload_when`,
   `start_after_reload`) and the one `unpause` are pinned by source scans (`the_fixed_decisions_are_the_ones_used`,
   `only_a_paused_handle_is_unpaused`), the decisions themselves by behaviour. Never run: a real keep of a finished file in
-  a running bridge, a season pack, a quit part way through a batch, a keep folder on FAT/exFAT or a network share.
+  a running bridge, a season pack, a quit part way through a batch or a copy, a keep folder on FAT/exFAT or a network
+  share, a copy across real volumes (0.8.1's included), a full keep disk.
 * Start-up safety (0.8.0): librqbit gets 64 blocking permits (`runtime_worker_threads`, default 8) and checks 2 torrents
   at once (`concurrent_init_limit`, default 3); the bridge opens at most 24 reads through librqbit (players, renderers)
   plus 8 peeks, the next answered `503` `x-mote-status: busy` (the page says so for a player, and reads a peek later);
@@ -948,8 +968,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   waiting read is not polled again and could not mark its place again after another read's bytes. Never a peek, a kept
   file or a pre-roll, whose streams are never read; of the files, the lowest whose hole may be kicked, handed out first
   included, is watched, `watched` / `kickable`; from 0.8.1 a hole stays, with its age, for up to 8 s since a read
-  last waited on it (`ABSENT_MS`: a player between two requests; a time, since a tick waits for `ops`, which a keep copy
-  can hold a minute), while a held file or a paused torrent drops it
+  last waited on it (`ABSENT_MS`: a player between two requests; a time, since a tick waits for `ops`, which a tracker
+  upkeep pass can hold), while a held file or a paused torrent drops it
   at once, so `stuck_reading` reports a held file's hole too) and, when the same missing piece has been the hole
   for 12 s with 4 other pieces done meanwhile, three times their mean piece time, 2 live peers or more, the torrent live and the file
   selected and not held, deselects and at once reselects the file (`requeue`). What that does in librqbit
@@ -1498,5 +1518,5 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   over `<hash>.bitv`) worked on NTFS in a hand run before 0.8.1, which tries it again after 50, 100, 200 and 400 ms
   (`RESUME_RETRY_MS`; 0.8.0 waited 50 ms twice). On a volume without POSIX rename semantics (exFAT, some shares) it may
   leave a torrent out of the session for 30 s. A page reload during a stuck-piece wait starts the 12 s hold again only
-  when no read waits for more than 8 s (`ABSENT_MS`, 0.8.1). A keep move across volumes and a tracker
-  upkeep pass hold `ops` for their whole length.
+  when no read waits for more than 8 s (`ABSENT_MS`, 0.8.1). A tracker upkeep pass holds `ops` for its
+  whole length (a keep copy across volumes no longer does from 0.8.1, "Keep moves" above).

@@ -583,7 +583,14 @@ second every file of the torrent. Returns the torrent as in `/state` (one elemen
   and is tried again after 30 s, doubling up to 10 min. A copy across volumes is written as
   `.<name>.mote-part` beside its place, a file the copy itself creates (a file already of that name is
   never written over: the move waits), and linked into place when whole, never replacing a file that
-  appeared there meanwhile (that name counts as taken); one that fails is removed. A move on one
+  appeared there meanwhile (that name counts as taken); one that fails is removed. From 0.8.1 that copy
+  runs in the background with the torrent loaded, so requests are not held up meanwhile and a play of
+  the file reads the cache's copy; a later pass with no open read of the torrent links it into place,
+  only if the file is still `keep`, still has every piece verified, its cache copy has the length and
+  change time it had when the copy began, and its place is still free, else the part is removed (and
+  tried again later, unless the file left `keep`). A mode change away from `keep`, dropping the cached
+  data and removing the torrent stop the copy and remove its part; the torrent is not evicted while
+  one runs. A move on one
   volume is a hard link too. On a volume without hard links (FAT, exFAT, some network shares) the
   bridge renames only into a place it found free; a file created there in the instant between is
   replaced. The index records each part before its copy starts, and keeps it until the file is gone;

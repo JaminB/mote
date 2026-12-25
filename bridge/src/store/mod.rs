@@ -141,6 +141,9 @@ pub struct Store {
     tick_pick: Mutex<Option<Vec<(String, usize)>>>,
     /// Torrents whose player waits on one piece (`stuck.rs`), and their recent kicks. Memory only.
     stuck: Mutex<HashMap<Id20, crate::stuck::Watch>>,
+    /// Keep copies across volumes under way or waiting for their commit (`keep.rs`, `start_copy`,
+    /// `settle_copies`). Memory only: a part a quit left is swept at the next start.
+    copies: Mutex<Vec<KeepCopy>>,
 }
 
 /// What this run knows of one torrent beside the index. Memory only.
@@ -484,6 +487,7 @@ impl Store {
             prerolls: Default::default(),
             tick_pick: Default::default(),
             stuck: Default::default(),
+            copies: Default::default(),
         }
     }
 
@@ -1292,6 +1296,9 @@ pub async fn set_mode(
         }
         app.store.clear_holds(hx, &idxs);
         app.store.mark_dirty();
+        if mode != Mode::Keep {
+            cancel_copies(app, hx, Some(&idxs)).await;
+        }
         let id = Id20::from_str(hx).map_err(fail_internal)?;
         if mode != Mode::Stream {
             ensure_loaded(app, hx, true, vec![]).await?;
@@ -1309,6 +1316,7 @@ async fn drop_cache_locked(app: &App, hx: &str) -> Result<(), Fail> {
     if app.store.any_readers(id) {
         return Err(Fail::Conflict("the torrent is being read".into()));
     }
+    cancel_copies(app, hx, None).await;
     drop_from_session(app, id).await;
     // librqbit removes these only for a torrent it has loaded; after a session list was set aside
     // one the index has not added again still has them.
@@ -1682,6 +1690,7 @@ pub async fn tick(app: &App) {
     unstick(app, &ids).await;
     recount(app, &ids).await;
     load_unloaded(app).await;
+    settle_copies(app).await;
     if app.store.persistent {
         let alive = page_alive(app);
         let mut rows: Vec<(String, u64, u64, bool)> = Vec::new();
@@ -1699,6 +1708,7 @@ pub async fn tick(app: &App) {
                 pinned(&views(app, &h, &e, alive)),
                 app.store.any_readers(id),
                 app.store.holds_preroll(id),
+                app.store.copying(&hx, None),
             );
             rows.push((hx, cached_bytes(app, id, &e), e.last_used, pin));
         }
@@ -2538,6 +2548,80 @@ mod tests {
         }
     }
 
+    /// 0.8.1, by the sources: a keep copy across volumes runs without `ops`. Only `start_copy`
+    /// copies into the keep directory, in a blocking task it does not wait for (no async fn: it
+    /// holds no guard, and the tick's `ops` ends while the copy goes on); only `place_copy` puts a
+    /// part in place; `move_to_keep` copies nothing and skips a file being copied. The tick settles
+    /// them under its `ops` after `load_unloaded`, a torrent with one is not evicted, a torrent's data
+    /// goes and a file leaves keep mode only after their copies were stopped, and the exit stops
+    /// every copy before it pauses and flushes.
+    #[test]
+    fn a_keep_copy_runs_outside_ops_and_is_settled_under_it() {
+        let code = store_code();
+        let start = body_of(&code, "fnstart_copy(");
+        assert!(start.contains(
+            "lettask=tokio::task::spawn_blocking(move||{copy_part(&s,&p,leftover,|a,b|copy_new_until(a,b,&halt))});"
+        ));
+        assert!(!start.contains(".await") && !code.contains("asyncfnstart_copy("));
+        assert!(
+            start.find("store.note_part(&part)?").unwrap() < start.find("spawn_blocking").unwrap()
+        );
+        let within = |sig: &str, at: usize| {
+            let from = code.find(sig).unwrap();
+            (from..from + body_of(&code, sig).len()).contains(&at)
+        };
+        for (call, sites) in [
+            (
+                "copy_new_until(",
+                &["fncopy_new_until(", "fncopy_new(", "fnstart_copy("][..],
+            ),
+            (
+                "copy_part(",
+                &["fncopy_part(", "fnstart_copy(", "fnkeep_copy_over("][..],
+            ),
+            (
+                "finish_copy(",
+                &["fnfinish_copy(", "asyncfnplace_copy(", "fnkeep_copy_over("][..],
+            ),
+            (
+                "settle_copies(",
+                &["asyncfnsettle_copies(", "pubasyncfntick("][..],
+            ),
+            (
+                "cancel_copies(",
+                &[
+                    "asyncfncancel_copies(",
+                    "asyncfndrop_cache_locked(",
+                    "pubasyncfnset_mode(",
+                ][..],
+            ),
+        ] {
+            let found: Vec<usize> = code.match_indices(call).map(|(i, _)| i).collect();
+            assert_eq!(found.len(), sites.len(), "{call}");
+            for at in found {
+                assert!(sites.iter().any(|s| within(s, at)), "{call} at {at}");
+            }
+        }
+        let mv = body_of(&code, "pub(super)asyncfnmove_to_keep(");
+        assert!(mv.contains(".filter(|&&i|!app.store.copying(hx,Some(i)))"));
+        assert!(!mv.contains("copy_new") && !mv.contains("note_part"));
+        let tick = body_of(&code, "pubasyncfntick(");
+        assert!(tick.contains("load_unloaded(app).await;settle_copies(app).await;"));
+        assert!(tick.contains("app.store.holds_preroll(id),app.store.copying(&hx,None),"));
+        assert!(body_of(&code, "asyncfndrop_cache_locked(")
+            .contains("cancel_copies(app,hx,None).await;drop_from_session(app,id).await;"));
+        assert!(body_of(&code, "pubasyncfnset_mode(")
+            .contains("ifmode!=Mode::Keep{cancel_copies(app,hx,Some(&idxs)).await;}"));
+        let main = sources()
+            .into_iter()
+            .find(|(n, ..)| n == "main.rs")
+            .unwrap()
+            .2;
+        let run = body_of(&main, "asyncfnrun(");
+        let stop = run.find("app.store.stop_copies();").unwrap();
+        assert!(stop < run.find("store::pause_all(&app).await;").unwrap());
+    }
+
     /// S1, by the sources: `ops` is locked plainly only by the tasks of their own (the tick,
     /// start-up, the start sweep, tracker upkeep); everything a request reaches takes it through
     /// `ops_owned` and runs it `to_end`.
@@ -3300,6 +3384,8 @@ mod tests {
             rates: _,
             // not per torrent: set and cleared within one tick
             tick_pick: _,
+            // per file, settled by `cancel_copies` before the data goes, or by the tick
+            copies: _,
             // not per torrent
             dirs: _,
             persistent: _,

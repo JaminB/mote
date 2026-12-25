@@ -407,9 +407,16 @@ pub fn preroll_fits(used: u64, reserved: u64, window: u64, limit: u64) -> bool {
 }
 
 /// A cached torrent eviction must not take: still checking, a file `pinned` says so of, an open
-/// read, or a pre-roll held on it (the head it is fetching would go with it).
-pub fn evict_pinned(checking: bool, files_pinned: bool, reading: bool, prerolling: bool) -> bool {
-    checking || files_pinned || reading || prerolling
+/// read, a pre-roll held on it (the head it is fetching would go with it), or a keep copy under
+/// way or waiting for its commit (its source would go).
+pub fn evict_pinned(
+    checking: bool,
+    files_pinned: bool,
+    reading: bool,
+    prerolling: bool,
+    copying: bool,
+) -> bool {
+    checking || files_pinned || reading || prerolling || copying
 }
 
 /// The whole download policy. Warm and keep run to completion with or without a page, except
@@ -1190,15 +1197,32 @@ mod tests {
 
     #[test]
     fn a_torrent_holding_a_pre_roll_is_never_evicted() {
-        assert!(!evict_pinned(false, false, false, false));
-        assert!(evict_pinned(false, false, false, true), "its head would go");
+        assert!(!evict_pinned(false, false, false, false, false));
+        assert!(
+            evict_pinned(false, false, false, true, false),
+            "its head would go"
+        );
         for (c, f, r) in [
             (true, false, false),
             (false, true, false),
             (false, false, true),
         ] {
-            assert!(evict_pinned(c, f, r, false));
-            assert!(evict_pinned(c, f, r, true));
+            assert!(evict_pinned(c, f, r, false, false));
+            assert!(evict_pinned(c, f, r, true, false));
+        }
+    }
+
+    /// 0.8.1: a torrent with a keep copy under way (or waiting for its commit) is not evicted,
+    /// whatever else holds: its cache file is the copy's source.
+    #[test]
+    fn a_torrent_with_a_keep_copy_in_flight_is_never_evicted() {
+        assert!(evict_pinned(false, false, false, false, true));
+        for (c, f, r, p) in [
+            (true, false, false, false),
+            (false, true, false, false),
+            (false, false, true, true),
+        ] {
+            assert!(evict_pinned(c, f, r, p, true));
         }
     }
 
