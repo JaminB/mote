@@ -572,8 +572,9 @@ second every file of the torrent. Returns the torrent as in `/state` (one elemen
   the moved files' (and the up to 2 pieces they share with a neighbour, fetched again when that
   neighbour needs them), so only a sample is checked; before 0.8.0 every piece was checked once
   per kept file. librqbit makes an empty file in the cache for each kept file whenever it loads the torrent; from
-  0.8.1 the bridge removes it when the torrent leaves librqbit's session, unless it holds part of a piece the torrent
-  keeps (one shared with a neighbour). The files move one at a time, and each is recorded kept (the index saved, the
+  0.8.1 the bridge removes it when the torrent leaves librqbit's session, only while the kept copy is a regular file
+  of the file's length, and never when it holds part of a piece the torrent keeps (one shared with a
+  neighbour) or its name, case folded, is another file's of the torrent that is not kept. The files move one at a time, and each is recorded kept (the index saved, the
   pieces left written to the torrent's resume file) as it lands, so a quit or an update part way
   loses neither. A file that cannot be moved, or has no free or safe name there, stays in the cache
   and is tried again after 30 s, doubling up to 10 min. A copy across volumes is written as

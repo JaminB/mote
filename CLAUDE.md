@@ -817,11 +817,14 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   librqbit 9.1 writes a torrent's `<hash>.bitv` only every 16 MiB of verified pieces and when its selection finishes,
   never at a pause, and its write when a handle is dropped at exit fails ("flusher task is dead", still logged, now
   harmless): so the bridge writes it after each pause it makes (`pause`, under the tick's `ops`) and at exit after
-  `session.stop()` (`flush_at_exit`, under `ops`; 3 s at most for `ops` and 3 s for the writes, each given up with one line), from librqbit's memory
+  `session.stop()` (`flush_at_exit`, under `ops`; 3 s at most for `ops` and 3 s for the writes, each given up with one line; from 0.8.1 that line counts the torrents not
+  reached and the writes that failed, `exit_flush_line`, rather than calling the disk slow), from librqbit's memory
   (`resume_data`), only when the file says otherwise and memory holds a piece (`flush_plan`), only while the torrent
   is paused (librqbit's own flusher is then sent nothing; any mix of the two writes is a copy of memory, which only
   gains pieces), over the file librqbit holds open (`unpause` keeps that file; a rename over it would take its later
-  writes away), a missing one through `put_resume` (a file that is there but cannot be read is left alone). Before it,
+  writes away), a missing one through `put_resume` (a file that is there but cannot be read is left alone); both tried again (0.8.1,
+  `RESUME_RETRY_MS`) only while the error may pass (`may_pass`: on Windows access denied, a sharing or lock violation;
+  never a missing path, a full disk or a read-only volume, and nothing elsewhere), so a failing disk holds `ops` once. Before it,
   in the same blocking task, the data of every cache file overlapping a piece the write adds (`files_to_sync`, padding
   and empty files skipped; a missing or wrong-length file counts as none had) is made durable (`sync_files`: opened as
   it is, inside `<cache>/<hash>` only, write access for Windows' flush, `sync_data`); a sync that fails or a file that is
@@ -849,8 +852,11 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   a quit or an update part way loses neither; then loaded again from what is left: a sample check, not a check of every
   piece once per kept file. The pieces left are written to the `.bitv` right after the take-out too. librqbit makes an
   empty file in the cache for a kept file at every load (`fs.rs` `init`), its shadow; from 0.8.1 `take_out` removes it once
-  the torrent left the session (`drop_shadows`), only for a file the index says is kept and whose kept copy is there, named
-  by the torrent's own file list inside `<cache>/<hash>`, a regular file, and only when none of its pieces is among the
+  the torrent left the session (`drop_shadows`, the decisions in `shadow_paths`: nothing while librqbit still holds it,
+  for a torrent outside `<cache>/<hash>` or an index listing other files), only for a file the index says is kept whose
+  kept copy is a regular file of exactly its length (`kept_copy_ok`, not through a link), named by the torrent's own
+  file list inside `<cache>/<hash>`, never one whose name, case folded, is a file's that is not kept, removed only if a
+  regular file (`remove_if_file`), and only when none of its pieces is among the
   pieces taken (`shadows`: a piece it shares with a neighbour holds part of that neighbour's verified data, and a claimed
   piece librqbit cannot read at its sample check costs a check of every piece; a discard keeps none). The next load
   makes it again, so a flush (`files_to_sync`) never finds it missing: flushes run only on a loaded torrent. Nothing in the keep
@@ -1296,8 +1302,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   The bridge's own lines: the same text at most 5 times a minute, 2000 lines a minute in all (a start-up line per
   torrent fits); librqbit's: at most 10 a minute from one place in its code and 120 in all, counted apart, so a swarm
   cannot crowd out the bridge's lines (the note on lines held back names that place by its source file from its `src`
-  on, `site_text`, 0.8.1: a crate from the registry is compiled from under the user's home, and a hand run's log named
-  the whole path); its data-check lines (a line or two per torrent) by text instead, 1000 a minute,
+  on, `src_tail`, 0.8.1, as the panic line does: a crate from the registry is compiled from under the user's home, and
+  a hand run's log named the whole path); its data-check lines (a line or two per torrent) by text instead, 1000 a minute,
   apart again. A rotation that fails (another program holds a file) empties `bridge.log` in place instead and says so
   as its first line; if even that fails nothing is written for a minute, then it is tried again (the cap always holds).
   Every secret the bridge makes is hex, which is what `redact` relies on (32 hex digits or more, glued to letters

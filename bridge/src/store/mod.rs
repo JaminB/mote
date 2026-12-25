@@ -2618,7 +2618,18 @@ mod tests {
             // the pass itself is bounded, and each failure is counted for the one line
             assert!(exit.contains("letpass=async{forhinhandles{ifletErr(os)=flush_resume("));
             assert!(exit.contains("{failed+=1;first=first.or(os);}"));
-            assert!(exit.contains("iftokio::time::timeout(EXIT_FLUSH_WAIT,pass).await.is_err(){"));
+            assert!(exit.contains("tokio::time::timeout(EXIT_FLUSH_WAIT,pass).await;"));
+            assert!(exit.contains("reached+=1;"));
+            assert!(exit.contains("exit_flush_line(total,reached,failed,first)"));
+            assert!(!exit.contains("slow"), "a failure is not slowness");
+            // both writes of a resume file are tried again as `put_resume` is
+            let write = inner("fnwrite_resume(");
+            assert!(write.contains("Flush::Create=>put_resume(cache,hx,data),"));
+            assert!(write.contains(
+                "Flush::InPlace=>put_resume_by(cache,hx,data,cfg!(windows),std::thread::sleep,"
+            ));
+            assert!(inner("pub(super)fnput_resume(")
+                .starts_with("{put_resume_by(cache,hx,data,cfg!(windows),std::thread::sleep,"));
             let resume = inner("pub(super)asyncfnflush_resume(");
             assert!(resume.starts_with("{ifrun_of(h)!=Run::Paused{returnOk(Flush::Skip);}"));
             // the data is made durable before the bitfield that claims it

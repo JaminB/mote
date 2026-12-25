@@ -1003,7 +1003,7 @@ pub fn flush(wait: Duration) {
     }
 }
 
-/// The panic as one line: where, in which thread, and what it said.
+/// The panic as one line: where (`src_tail`), in which thread, and what it said.
 pub fn panic_text(
     message: Option<&str>,
     at: Option<(&str, u32, u32)>,
@@ -1014,7 +1014,7 @@ pub fn panic_text(
         let _ = write!(s, " in thread '{t}'");
     }
     if let Some((f, l, c)) = at {
-        let _ = write!(s, " at {f}:{l}:{c}");
+        let _ = write!(s, " at {}:{l}:{c}", src_tail(f));
     }
     let _ = write!(s, ": {}", message.unwrap_or("(no message)"));
     s
@@ -1106,16 +1106,21 @@ fn site(m: &tracing::Metadata<'_>) -> String {
     site_text(m.target(), m.file().unwrap_or("?"), m.line().unwrap_or(0))
 }
 
-/// `target file:line`, the file from its last `src` directory on (only its name without one), `/`
-/// between parts: a crate from the registry is compiled from under the user's home, and the
-/// compiler's absolute path names it.
+/// `target file:line`, the file as `src_tail` gives it.
 fn site_text(target: &str, file: &str, line: u32) -> String {
+    format!("{target} {}:{line}", src_tail(file))
+}
+
+/// A source file as the compiler named it, from its last `src` directory on (only its name without
+/// one), `/` between parts: a crate from the registry is compiled from under the user's home, and
+/// the compiler's absolute path names it.
+fn src_tail(file: &str) -> String {
     let parts: Vec<&str> = file.split(['/', '\\']).collect();
     let from = parts
         .iter()
         .rposition(|p| *p == "src")
         .unwrap_or(parts.len() - 1);
-    format!("{target} {}:{line}", parts[from..].join("/"))
+    parts[from..].join("/")
 }
 
 /// `target: message k=v k=v`.
@@ -1564,6 +1569,17 @@ mod tests {
             "panic in thread 'main' at src/store.rs:12:5: boom"
         );
         assert_eq!(panic_text(None, None, None), "panic: (no message)");
+        // a panic inside a crate from the registry: its place from `src` on, as `site_text`
+        for f in [
+            r"C:\Users\someone\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\librqbit-9.1.0\src\session.rs",
+            "/home/someone/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/librqbit-9.1.0/src/session.rs",
+        ] {
+            assert_eq!(
+                panic_text(Some("boom"), Some((f, 3, 1)), None),
+                "panic at src/session.rs:3:1: boom",
+                "{f}"
+            );
+        }
     }
 
     #[test]
