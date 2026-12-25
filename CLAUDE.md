@@ -1289,9 +1289,16 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   holding up a good answer (only meaningful on Windows); the privacy of an indexed torrent (`health_ask_from`) and what
   the route makes of it (`health_ask_of`, `health_dht_wanted`, a source scan of the route)). Not tested: the 60 s
   connection-id lifetime (`CONN_TTL`). A probe from Python on 2026-12-24 (Windows, the Sintel hash) found 11 of the 13 built-in public
-  trackers answering scrape (`open.stealth.si` and `tracker-udp.gbitt.info` silent). Never run: the bridge's own client
-  against a real tracker, the route in a running bridge, the DHT sample (read in librqbit-dht 9.1, never called), the
-  tick's measurements (`observe_health`, `keep_seen` at a pause; `Observed::fold` and the record are unit-tested), a
+  trackers answering scrape (`open.stealth.si` and `tracker-udp.gbitt.info` silent). Run on 2026-12-25 (Windows, a debug
+  bridge with temporary folders, real public swarms): the route, the bridge's own client (a round asked 7 trackers in 82
+  of 100 checks, a median 6 answering), the DHT sample, and the tick's measurements read back live as `own`
+  (`keep_seen` at a pause was not, the torrents being deleted). Validation, 100 torrents really streamed (36 + 21
+  library, 4 open films, 39 Internet Archive; 60 s of content read from byte 0 at 1.25 x need; "streams" = first byte
+  within 20 s and no 5 s window under half the need after 10 s): Spearman(score, sustained/need) 0.57; streamed by
+  band well 29/43, should 4/5, buffer 3/4, unlikely 4/18, nobody 2/29. The pass bar's well >= 85 % is missed; the
+  swarm itself delivered (the bridge's own rate >= need) for well 41/43 and unlikely + nobody 8/47, and the misses are
+  late first bytes and stalls while pieces arrive at 20 x the need (3 of 15 such reads streamed when run alone), so
+  constants were not refitted (a grid fit did not beat the shipped ones or the base rate out of sample). Never run: a
   Windows firewall prompt for the UDP socket (none expected: it only sends, and the bridge's DHT socket already
   receives; unverified). Known limits: a hash the bridge does not hold is asked at public trackers even if it is
   private, and with `deep` looked up on the DHT, whose nodes see this machine's address and that hash; the socket stays
