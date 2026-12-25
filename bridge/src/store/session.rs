@@ -459,7 +459,7 @@ pub(super) async fn flush_resume(
     };
     let (c, hx) = (cache.to_path_buf(), hex(h.info_hash()));
     tokio::task::spawn_blocking(move || {
-        let disk = std::fs::read(resume_path(&c, &hx)).ok();
+        let disk = read_resume(&resume_path(&c, &hx))?;
         flush_by(disk.as_deref(), &mem, |how, d| {
             write_resume(&c, &hx, how, d)
         })
@@ -467,6 +467,16 @@ pub(super) async fn flush_resume(
     .await
     .map_err(|_| None)?
     .map_err(|e| e.raw_os_error())
+}
+
+/// A resume file as it is on disk; `None` only when there is none. Any other failure to read it
+/// writes nothing (`Create` would rename a new file over the one librqbit holds open).
+fn read_resume(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    match std::fs::read(path) {
+        Ok(b) => Ok(Some(b)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 /// The log line for resume files that could not be written: counts and the OS's error number only
@@ -888,7 +898,8 @@ pub async fn pause_all(app: &App) {
     app.store.save();
 }
 
-/// How long the exit waits for `ops` before it writes the resume files (`flush_at_exit`).
+/// How long the exit waits for `ops` before it writes the resume files (`flush_at_exit`), and then
+/// at most for the writes (the runtime's own shutdown waits 10 s more).
 const EXIT_FLUSH_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// At exit, once the session stopped (every torrent paused; librqbit's flushers get no more
@@ -906,11 +917,18 @@ pub async fn flush_at_exit(app: &App) {
         .session
         .with_torrents(|it| it.map(|(_, h)| h.clone()).collect());
     let (mut failed, mut first) = (0, None);
-    for h in handles {
-        if let Err(os) = flush_resume(&app.session, &app.store.dirs.cache, &h).await {
-            failed += 1;
-            first = first.or(os);
+    let pass = async {
+        for h in handles {
+            if let Err(os) = flush_resume(&app.session, &app.store.dirs.cache, &h).await {
+                failed += 1;
+                first = first.or(os);
+            }
         }
+    };
+    if tokio::time::timeout(EXIT_FLUSH_WAIT, pass).await.is_err() {
+        elogln!(
+            "cache: the pieces of paused torrents were not all saved at exit: the disk was slow"
+        );
     }
     if failed > 0 {
         elogln!("{}", flush_failed_line(failed, first));
@@ -1382,6 +1400,24 @@ mod tests {
             flush_failed_line(3, None),
             "cache: the pieces of 3 paused torrent(s) were not saved; they are fetched or checked again"
         );
+    }
+
+    #[test]
+    fn a_resume_file_that_cannot_be_read_is_not_taken_for_missing() {
+        let d = std::env::temp_dir().join(format!("mote-flushread-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let to = d.join("a.bitv");
+        assert_eq!(read_resume(&to).unwrap(), None, "missing");
+        std::fs::write(&to, [0xf0]).unwrap();
+        assert_eq!(read_resume(&to).unwrap(), Some(vec![0xf0]));
+        std::fs::remove_file(&to).unwrap();
+        std::fs::create_dir(&to).unwrap();
+        assert!(
+            read_resume(&to).is_err(),
+            "a directory: an error, not missing"
+        );
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// The writes themselves: over the file that is there (the same file, shortened when it was

@@ -1850,7 +1850,10 @@ reserved Windows names, trailing dots/spaces, length). An existing file is never
 - Cached data, with librqbit's per-torrent piece bitfield, so nothing is re-hashed in full
   (a sample of pieces is re-checked). librqbit writes that bitfield only every 16 MiB of
   pieces and when a torrent's selection finishes; from 0.8.1 the bridge also writes it when it
-  pauses a torrent and at exit (a quit, a restart, an update, Ctrl+C), so those lose nothing.
+  pauses a torrent and at exit (a quit, a restart, an update, Ctrl+C), so those normally lose
+  nothing; not when that write fails, or at an exit that waited 3 s for other work or for the disk
+  (one log line says so), nor when a 16 MiB write librqbit queued just before a pause lands after
+  the bridge's.
   After a hard kill or a crash of a running torrent up to 16 MiB of recent pieces per torrent
   may be forgotten and fetched again (never claimed without being verified).
 - Torrents with cached data are loaded paused; unfinished `warm`/`keep` files resume at once.

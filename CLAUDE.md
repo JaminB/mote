@@ -782,16 +782,18 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   librqbit 9.1 writes a torrent's `<hash>.bitv` only every 16 MiB of verified pieces and when its selection finishes,
   never at a pause, and its write when a handle is dropped at exit fails ("flusher task is dead", still logged, now
   harmless): so the bridge writes it after each pause it makes (`pause`, under the tick's `ops`) and at exit after
-  `session.stop()` (`flush_at_exit`, under `ops`, given up after 3 s with one line), from librqbit's memory
+  `session.stop()` (`flush_at_exit`, under `ops`; 3 s at most for `ops` and 3 s for the writes, each given up with one line), from librqbit's memory
   (`resume_data`), only when the file says otherwise and memory holds a piece (`flush_plan`), only while the torrent
   is paused (librqbit's own flusher is then sent nothing; any mix of the two writes is a copy of memory, which only
   gains pieces), over the file librqbit holds open (`unpause` keeps that file; a rename over it would take its later
-  writes away), a missing one through `put_resume`; a failed write is one line, numbers only (0.8.1). A hard kill or
+  writes away), a missing one through `put_resume` (a file that is there but cannot be read is left alone); a failed
+  write is one line, numbers only (0.8.1). Not excluded: a 16 MiB write librqbit queued just before a pause landing after
+  the bridge's, which puts the file back to what 0.8.0 left (no API to wait for librqbit's flusher). A hard kill or
   crash of a running torrent can still lose up to 16 MiB of piece bookkeeping per torrent (refetched, never corrupt).
   Run by hand on Windows (Sintel, a debug bridge, 600 KB/s): a pause then a quit kept all ~40 MB where 0.8.0 kept
   16 of ~32; a quit mid-download kept all where 0.8.0 lost ~14 MB; a pause then a hard kill kept all. Against a real
   session (Linux in CI only): 4 MiB fetched and unwritten while running, written once paused, over the same file.
-  Never run: the exit giving up on `ops`, a failed write, a missing file at a pause. A stored info dict that
+  Never run: the exit giving up on `ops` or on the disk, a failed write, a missing file at a pause. A stored info dict that
   is torn or another torrent's is refused before librqbit sees it (`info_usable`) and written again by the next add (0.8.0).
 * Keep moves (0.8.0): a torrent's finished keep files leave the cache together (`move_to_keep`): taken out once keeping its
   pieces, which files and names decided by `plan_keep` (backoff, an unsafe place, no free name: each skipped alone; no
