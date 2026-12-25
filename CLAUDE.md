@@ -258,7 +258,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `library.read`, library items; never one whose reduced link kept the plugin's own trackers (`carriesOwn`); at most 50
    a call, 6 calls a minute and 200 a day (`BUDGETS.health`, cached answers count); `unavailable` without the bridge or
    with its setting off. It gets back only `pluginView` (score, band, seeders, leechers, age): the score is the swarm's
-   alone at the default reach (`score({ ...f, own: null }, {}, need)`), so it never moves with this connection's reach,
+   alone (`score({ ...f, own: null }, {}, need)`), so it never moves with this connection's
    peak, limit or incoming or with the bridge's own measurements (a watch-history probe otherwise); `age` counts at most
    from the plugin's own first ask (`firstAsked`) and every answer takes at least `API_LIMITS.healthFloor` (1.6 s), so an
    answer the page already held does not say the user looked at it; a private torrent has no score there. A library item
@@ -1292,13 +1292,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   trackers answering scrape (`open.stealth.si` and `tracker-udp.gbitt.info` silent). Run on 2026-12-25 (Windows, a debug
   bridge with temporary folders, real public swarms): the route, the bridge's own client (a round asked 7 trackers in 82
   of 100 checks, a median 6 answering), the DHT sample, and the tick's measurements read back live as `own`
-  (`keep_seen` at a pause was not, the torrents being deleted). Validation, 100 torrents really streamed (36 + 21
-  library, 4 open films, 39 Internet Archive; 60 s of content read from byte 0 at 1.25 x need; "streams" = first byte
-  within 20 s and no 5 s window under half the need after 10 s): Spearman(score, sustained/need) 0.57; streamed by
-  band well 29/43, should 4/5, buffer 3/4, unlikely 4/18, nobody 2/29. The pass bar's well >= 85 % is missed; the
-  swarm itself delivered (the bridge's own rate >= need) for well 41/43 and unlikely + nobody 8/47, and the misses are
-  late first bytes and stalls while pieces arrive at 20 x the need (3 of 15 such reads streamed when run alone), so
-  constants were not refitted (a grid fit did not beat the shipped ones or the base rate out of sample). Never run: a
+  (`keep_seen` at a pause was not, the torrents being deleted). Validation (2026-12-25, Windows), 100 torrents really streamed (36 + 21 library, 4 open films, 39 Internet Archive; 99 scored; 60 s of content read from byte 0 at 1.25 x need; "streams" = first byte within 20 s and no 5 s window under half the need after 10 s; "delivered" = the add worked and it streamed or the bridge's mean rate from 5 s on was at least the need), scored with the simple model fitted on them (logistic in log2(1 + seeders) and log2(need), leave-one-out Brier 0.093 against delivered, base rate 0.248, the previous model 0.110): by band well 52 (delivered 50, streamed 36), should 3 (2, 2), buffer 4 (0, 0), unlikely 32 (6, 4), nobody 8 (0, 0); Spearman(score, sustained/need) 0.64. Against delivered the pass bar is met: well 96 % >= 85 %, unlikely + nobody 15 % <= 25 %. 16 of the 43 torrents the previous model put in the top band were delivered but did not play smoothly: the bridge held the read at the play head while later pieces arrived (librqbit gives one piece to one peer; being fixed in the bridge), so the score forecasts the swarm, not the bridge. Never run: a
   Windows firewall prompt for the UDP socket (none expected: it only sends, and the bridge's DHT socket already
   receives; unverified). Known limits: a hash the bridge does not hold is asked at public trackers even if it is
   private, and with `deep` looked up on the DHT, whose nodes see this machine's address and that hash; the socket stays

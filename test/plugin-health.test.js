@@ -112,7 +112,7 @@ describe('mote.health.check: what a plugin is told', () => {
     const plain = pluginView(A, entry(f), 1 << 20)
     expect(pluginView(A, entry({ ...f, own: { peak: 3e6, peers: 40, secs: 400, age: 3600 } }), 1 << 20)).toEqual(plain)
     expect(plain.score).toBe(score(f, {}, 1 << 20).score)
-    expect(plain.score).not.toBe(score(f, { tried: 1000, made: 600 }, 1 << 20).score) // what reach would have told
+    expect(plain.score).not.toBe(score(f, { peak: 100e3 }, 1 << 20).score) // what this connection's line would have told
     const many = { ...f, s: 500, l: 0 }
     expect(pluginView(A, entry(many), 1 << 20).score).toBe(score(many, {}, 1 << 20).score)
     expect(pluginView(A, entry(many), 1 << 20).score).not.toBe(score(many, { limit: 1e6 }, 1 << 20).score)

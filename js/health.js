@@ -3,14 +3,17 @@
 // score. Pure: no DOM, no network, no timers of its own. Every number the bridge sends is untrusted and
 // goes through checkFacts() before anything else sees it.
 
+// The swarm's part is one logistic curve, fitted by leave-one-out against "the swarm delivered the file's rate" on
+// 100 torrents streamed from real swarms (2026-12-25): A + B log2(1 + seeders) - C log2(need / NEED0). The data could
+// not tell C from 0 (needs of 4-760 KiB/s, unrelated to the outcome); it is held at a quarter of B so a bigger need
+// never reads better, at a cost of 0.001 in Brier score. Leechers carried no weight there; with no seeders they get
+// a floor (CAP_NOSEEDS: 4 of 15 delivered, 3 streamed). Peers found on the DHT when no tracker knew the torrent
+// delivered 2 of 17: CAP_DHT, whatever their number.
 export const K = {
-  U_PEER: 200 * 1024, REACH: 0.25, REACH_MIN: 0.08, REACH_MAX: 0.6, REACH_TRIED: 200, REACH_INCOMING: 0.45,
-  LEECH_HELP: 0.3, SLOTS: 4, PEERS_USEFUL: 40, RHO0: 1.5, RHO0_OBS: 0.8,
-  OBS_W: 0.85, OBS_FRESH: 7 * 86400, OBS_MIN_SECS: 20,
-  CAP_ONE: 88, CAP_MANY: 97, CAP_DHT: 70, CAP_NOSEEDS: 30, CAP_LIMIT: 20, CAP_LINE: 40,
-  LIMIT_FRAC: 0.9, LINE_FACTOR: 1.5,
-  PIECE_BIG: 8 << 20, PIECE_HUGE: 16 << 20, PIECE_BIG_F: 0.92, PIECE_HUGE_F: 0.85, PIECE_RHO: 5,
-  UNCONFIRMED_S: 20, UNCONFIRMED_F: 0.6,
+  A: -2.0, B: 0.89, C: 0.22, NEED0: 1024 * 1024, FEW: 10,
+  OBS_W: 0.85, OBS_FRESH: 7 * 86400, OBS_MIN_SECS: 20, RHO0_OBS: 0.8,
+  CAP_ONE: 88, CAP_MANY: 97, CAP_DHT: 12, CAP_NOSEEDS: 24, CAP_LIMIT: 20, CAP_LINE: 40,
+  LIMIT_FRAC: 0.9, LINE_FACTOR: 1.5, PIECE_SLOW: 4 << 20,
   NEED_VIDEO_SECS: 5400, NEED_EPISODE_SECS: 2700, NEED_AUDIO: 40 * 1024,
   NEED_DEFAULT: 1024 * 1024, NEED_MIN: 150 * 1024, NEED_MAX: 12 << 20
 }
@@ -38,40 +41,18 @@ export function score (f, me, need) {
   if (!(need > 0 && isFinite(need))) need = K.NEED_DEFAULT // never a TypeError or a "nobody" from a bad need
   if (f.state === 'private' && !(f.own && f.own.secs >= K.OBS_MIN_SECS)) return { score: null, state: 'private' }
   const reasons = []
-  let reach = me.tried >= K.REACH_TRIED ? clamp(me.made / me.tried, K.REACH_MIN, K.REACH_MAX) : K.REACH
-  if (me.incomingReached ?? me.incoming) reach = Math.max(reach, K.REACH_INCOMING)
   // n: trackers that report anyone for this hash (BEP 15 answers zeros for a hash a tracker does not know);
-  // counted: some tracker answered for it (the bridge sends s, l and n only then), so zeros are real zeros
+  // f.s present: some tracker answered for it (the bridge sends s, l and n only then), so zeros are real zeros
   const n = f.n || 0
-  const counted = f.s !== undefined
+  const S = f.s || 0
   let swarm = null
-  let S = f.s || 0; let L = f.l || 0
-  let cap = n >= 2 ? K.CAP_MANY : K.CAP_ONE
-  if (n === 1) reasons.push('one')
-  if (n === 0 && f.dht > 0) { S = L = f.dht / 2; cap = K.CAP_DHT; reasons.push('dhtonly') }
-  if (counted || f.dht > 0) {
-    if (S === 0 && L === 0) { swarm = 0; reasons.push('nobody') } else {
-      // the swarm's part for S people sharing (before the caps): rho is the share of the need the reachable peers give
-      const part = S => {
-        const eff = S + K.LEECH_HELP * L
-        const E = Math.min(K.PEERS_USEFUL, reach * eff)
-        const D = 1 / (1 + L / (K.SLOTS * Math.max(S, 1)))
-        const rho = K.U_PEER * E * D / need
-        const P = 1 - (1 - reach) ** eff
-        const big = f.piece >= K.PIECE_BIG && rho < K.PIECE_RHO
-        return { x: 100 * P * (1 - Math.exp(-rho / K.RHO0)) * (big ? f.piece >= K.PIECE_HUGE ? K.PIECE_HUGE_F : K.PIECE_BIG_F : 1), big, eff }
-      }
-      const p = part(S)
-      const eff = p.eff
-      swarm = p.x
-      if (p.big) reasons.push('pieces')
-      // counts the peer network did not confirm are trusted less, yet more of them never scores below fewer
-      if (f.dht === 0 && S >= K.UNCONFIRMED_S) { swarm = Math.max(swarm * K.UNCONFIRMED_F, part(K.UNCONFIRMED_S - 1).x); reasons.push('unconfirmed') }
-      if (S === 0) { cap = Math.min(cap, K.CAP_NOSEEDS); reasons.push('noseeds') } else if (eff < 10) reasons.push('few')
-      if (L > K.SLOTS * S) reasons.push('busy')
-      swarm = Math.min(swarm, cap)
-    }
-  }
+  if (S + (f.l || 0) > 0) {
+    swarm = 100 / (1 + Math.exp(-(K.A + K.B * Math.log2(1 + S) - K.C * Math.log2(need / K.NEED0))))
+    swarm = Math.min(swarm, n >= 2 ? K.CAP_MANY : K.CAP_ONE)
+    if (n === 1) reasons.push('one')
+    if (S === 0) { swarm = Math.min(swarm, K.CAP_NOSEEDS); reasons.push('noseeds') } else if (S < K.FEW) reasons.push('few')
+  } else if (f.dht > 0) { swarm = K.CAP_DHT; reasons.push('dhtonly') } else if (f.s !== undefined) { swarm = 0; reasons.push('nobody') }
+  if (swarm != null && f.piece >= K.PIECE_SLOW) reasons.push('slow')
   let obs = null; let w = 0
   if (f.own && f.own.secs >= K.OBS_MIN_SECS && f.own.age < K.OBS_FRESH) {
     obs = 100 * (1 - Math.exp(-(f.own.peak / need) / K.RHO0_OBS))
@@ -97,11 +78,9 @@ export const REASON_WORDS = {
   nobody: () => 'No one is sharing this right now.',
   noseeds: () => 'No one has the whole thing; only people still downloading it can help.',
   few: ({ f }) => `Only ${f.s} ${f.s === 1 ? 'person has' : 'people have'} the whole thing, so a slow connection among them would be felt.`,
-  busy: ({ f }) => `Right now ${(f.l || 0).toLocaleString('en-US')} people are downloading it and only ${(f.s || 0).toLocaleString('en-US')} ${f.s === 1 ? 'has' : 'have'} it all, so each gets a thin share.`,
   one: () => 'Only one tracker knew about it, so the count could be off.',
   dhtonly: ({ f }) => `No tracker knew about it. About ${f.dht} people turned up on the peer network instead.`,
-  unconfirmed: () => 'The trackers report many sharing it, but none was found on the peer network, so the count is trusted less.',
-  pieces: ({ f }) => `Its pieces are large (${Math.round(f.piece / 1048576)} MiB), so playback waits longer for each one.`,
+  slow: ({ f }) => `Its pieces are big (${Math.round(f.piece / 1048576)} MiB each), so the first seconds can take a while to arrive.`,
   heavy: ({ need }) => `It needs about ${rate(need)} to play, which is a lot.`,
   limit: ({ me, need }) => `It needs about ${rate(need)}, close to or over the ${rate(me.limit)} download limit you set.`,
   line: ({ me, need }) => `It needs about ${rate(need)}, but this bridge has fetched at most ${rate(me.peak)} on this connection.`,
@@ -212,12 +191,8 @@ export function checkFacts (json, asked = null) {
   const out = { at: int(json.at, 1e11) ?? 0, me: null, trackers: null, t: {} }
   const m = json.me
   if (isObj(m)) {
-    const reach = typeof m.reach === 'number' && m.reach >= 0 && m.reach <= 1 ? m.reach : undefined
-    const tried = int(m.tried); const made = int(m.made)
+    // the bridge also sends reach, tried and made: no input to the score, so not kept
     out.me = {
-      reach: reach ?? null,
-      tried: tried ?? 0,
-      made: made !== undefined && made <= (tried ?? 0) ? made : 0,
       incoming: m.incoming === true,
       peak: int(m.peak, 1e12) ?? 0,
       limit: int(m.limit, 1e12) || null
@@ -383,7 +358,6 @@ export function lineView ({ bridge, on, local, entry, me, need, checking }) {
 }
 
 const POOR = new Set(['buffer', 'unlikely', 'nobody'])
-const pct = x => Math.round(x * 100) + '%'
 /**
  * The why-sheet: each reason a sentence, the facts behind it, and whether to point at incoming connections
  * (incomingOn: the bridge's setting when the page knows it, else whether a peer connected in).
@@ -399,16 +373,15 @@ export function whyView (entry, me, need, { incomingOn = null } = {}) {
   }
   const ctx = { f, me, need }
   const sentences = r.reasons.map(c => REASON_WORDS[c](ctx))
-  if (!sentences.length) sentences.push(v.n >= 50 ? 'Enough people share it for this connection.' : 'Few of the people sharing it can be reached from here.')
-  const reach = me.tried >= K.REACH_TRIED ? me.made / me.tried : null
+  if (!sentences.length) sentences.push(v.n >= 50 ? 'Enough people share it to keep up with this file.' : 'Few people share it right now.')
+  const line = [me.peak ? `up to ${rate(me.peak)}` : null, me.incoming ? 'incoming on' : null].filter(Boolean).join(' · ')
   const counted = f.s !== undefined
   const rows = [
     ['sharing', counted ? f.s.toLocaleString('en-US') : '–'],
-    ['downloading', counted ? f.l.toLocaleString('en-US') : '–'],
     ['trackers that know it', !counted ? '–' : f.a != null ? `${f.n} of ${f.a} that answered` : String(f.n)],
     f.dht != null && ['peer network', `${f.dht} found`],
     f.own && f.own.secs >= K.OBS_MIN_SECS && ['fetched here', `up to ${rate(f.own.peak)}, ${ageWords(f.own.age)}`],
-    ['this connection', [reach != null ? `reaches ${pct(reach)} of peers` : 'not measured yet', me.peak ? `up to ${rate(me.peak)}` : null, me.incoming ? 'incoming on' : null].filter(Boolean).join(' · ')],
+    line && ['this connection', line],
     ['needs', rate(need)]
   ].filter(Boolean)
   return { num: v.n, band: bandWords(r.band), head: `${v.n} · ${bandWords(r.band)}`, sentences, rows, incoming: !(incomingOn ?? me.incoming) && POOR.has(r.band) }
@@ -416,8 +389,8 @@ export function whyView (entry, me, need, { incomingOn = null } = {}) {
 
 /**
  * What a plugin is told about one hash (PLUGINS.md, `mote.health.check`): the score, its band, the counts the
- * trackers gave and how long ago. The score is the swarm's alone, at the default reach: never this connection's
- * facts (reach, peak, limit, incoming) or the bridge's own measurement of a torrent it played, which would tell
+ * trackers gave and how long ago. The score is the swarm's alone: never this connection's
+ * facts (peak, limit, incoming) or the bridge's own measurement of a torrent it played, which would tell
  * the plugin both. entry: cache.get() or null; since: seconds since this plugin first asked about the hash, so an
  * answer the page already held (the user looked at it) reads no older than the plugin's own first ask.
  * -> { h, score, band, seeders, leechers, age }

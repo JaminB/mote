@@ -38,26 +38,25 @@ describe('health: bands', () => {
   })
 })
 
-// The design's fifteen worked examples, recomputed. Where the formula as written differs from the design's
-// row, the formula wins: row 5 has no 'busy' (3000 downloading is under 4 x 2500 seeding), row 12 also says 'few'
-// (8.6 effective peers is under 10). Every score and band agrees with the design. `n` is the trackers that report
-// anyone for the hash (BEP 15 answers zeros for a hash it does not know), so row 4's zeros come with n 0.
+// The worked examples, from the formula: p = logistic(A + B log2(1 + seeders) - C log2(need / NEED0)), score = 100 p
+// under the caps. Leechers carry no weight; the peer network counts only when no tracker reports anyone.
+// `n` is the trackers that report anyone for the hash (BEP 15 answers zeros for a hash it does not know).
 const own = (peak, secs, age) => ({ peak, peers: 10, secs, age })
 const ROWS = [
   [1, { state: 'fresh', s: 140, l: 12, n: 3, dht: null }, {}, FILM, 97, 'well', []],
-  [2, { state: 'fresh', s: 8, l: 2, n: 3, dht: null }, {}, FILM, 34, 'buffer', ['few']],
-  [3, { state: 'fresh', s: 3, l: 0, n: 2, dht: null }, {}, 266 * KIB, 18, 'unlikely', ['few']],
+  [2, { state: 'fresh', s: 8, l: 2, n: 3, dht: null }, {}, FILM, 73, 'should', ['few']],
+  [3, { state: 'fresh', s: 3, l: 0, n: 2, dht: null }, {}, 266 * KIB, 55, 'should', ['few']],
   [4, { state: 'fresh', s: 0, l: 0, n: 0, a: 3, dht: null }, {}, FILM, 0, 'nobody', ['nobody']],
   [5, { state: 'fresh', s: 2500, l: 3000, n: 4, dht: null }, { peak: 4 << 20 }, 6990 * KIB, 40, 'buffer', ['line', 'heavy']],
-  [6, { state: 'fresh', s: 5, l: 0, n: 2, dht: null }, {}, 40 * KIB, 75, 'well', ['few']],
+  [6, { state: 'fresh', s: 5, l: 0, n: 2, dht: null }, {}, 40 * KIB, 79, 'well', ['few']],
   [7, { state: 'fresh', s: 60, l: 5, n: 1, dht: null }, {}, FILM, 88, 'well', ['one']],
-  [8, { state: 'fresh', s: 4, l: 1, n: 2, dht: null, own: own(1.9 * 1048576, 100, 86400) }, {}, FILM, 76, 'well', ['few', 'seen']],
+  [8, { state: 'fresh', s: 4, l: 1, n: 2, dht: null, own: own(1.9 * 1048576, 100, 86400) }, {}, FILM, 87, 'well', ['few', 'seen']],
   [9, { state: 'fresh', s: 300, l: 20, n: 2, dht: null, own: own(20 * KIB, 90, 7200) }, {}, FILM, 19, 'unlikely', ['stalled']],
-  [11, { state: 'fresh', s: 15, l: 3, n: 2, dht: null, piece: 16 << 20 }, {}, 2427 * KIB, 16, 'unlikely', ['pieces']],
-  [12, { state: 'fresh', s: 8, l: 2, n: 3, dht: null }, { incomingReached: true, tried: 1000, made: 500 }, FILM, 60, 'should', ['few']],
+  [11, { state: 'fresh', s: 15, l: 3, n: 2, dht: null, piece: 16 << 20 }, {}, 2427 * KIB, 78, 'well', ['slow']],
+  [12, { state: 'fresh', s: 30, l: 2, n: 2, dht: null, piece: 4 << 20 }, {}, FILM, 93, 'well', ['slow']],
   [13, { state: 'fresh', s: 140, l: 12, n: 3, dht: null }, { limit: 500 * KIB }, FILM, 20, 'unlikely', ['limit']],
-  [14, { state: 'fresh', s: 0, l: 0, n: 0, dht: 30 }, {}, FILM, 59, 'should', ['dhtonly']],
-  [15, { state: 'fresh', s: 0, l: 40, n: 2, dht: null }, {}, FILM, 6, 'unlikely', ['noseeds', 'busy']]
+  [14, { state: 'fresh', s: 0, l: 0, n: 0, dht: 30 }, {}, FILM, 12, 'unlikely', ['dhtonly']],
+  [15, { state: 'fresh', s: 0, l: 40, n: 2, dht: null }, {}, FILM, 14, 'unlikely', ['noseeds']]
 ]
 describe('health: score, the worked examples', () => {
   it.each(ROWS)('example %i', (_, f, me, need, s, band, reasons) => {
@@ -85,23 +84,31 @@ describe('health: score, the other branches', () => {
     expect(score({ ...base, own: own(1, 10, 100) }, {}, FILM).score).toBe(swarm) // under OBS_MIN_SECS
     expect(score({ ...base, own: own(1, 60, K.OBS_FRESH) }, {}, FILM).score).toBe(swarm) // a week old
   })
-  it('measured reach replaces the default once enough was tried, and is bounded', () => {
-    const f = { ...base, s: 6, l: 0, n: 2 }
-    const none = score(f, { tried: 10, made: 0 }, FILM).score
-    expect(score(f, { tried: 1000, made: 0 }, FILM).score).toBeLessThan(none) // clamped to REACH_MIN, not 0
-    expect(score(f, { tried: 1000, made: 1000 }, FILM).score).toBeGreaterThan(none) // clamped to REACH_MAX
-    expect(score(f, { incoming: true }, FILM).score).toBeGreaterThan(none)
+  it('leechers carry no weight; how many peers this connection reached is no input', () => {
+    const f = { ...base, s: 8, l: 0, n: 2 }
+    const plain = score(f, {}, FILM)
+    for (const l of [1, 40, 5000]) expect(score({ ...f, l }, {}, FILM)).toEqual(plain)
+    expect(score(f, { tried: 1000, made: 0, incoming: true, incomingReached: true }, FILM)).toEqual(plain)
   })
-  it('big pieces cost a little, huge ones more; unconfirmed counts cost a lot', () => {
+  it('the peer network counts only when no tracker reports anyone: a low capped score, never raising a tracker count', () => {
+    const f = { ...base, s: 5, l: 0, n: 2 }
+    for (const dht of [0, 1, 200]) expect(score({ ...f, dht }, {}, FILM)).toEqual(score(f, {}, FILM))
+    for (const dht of [1, 30, 200]) expect(score({ state: 'fresh', s: 0, l: 0, n: 0, dht }, {}, FILM)).toEqual({ score: K.CAP_DHT, band: 'unlikely', reasons: ['dhtonly'] })
+    expect(score({ state: 'pending', dht: 30 }, {}, FILM)).toEqual({ score: K.CAP_DHT, band: 'unlikely', reasons: ['dhtonly'] }) // no tracker answered yet
+  })
+  it('nobody sharing the whole thing but people downloading it: a small floor, never above CAP_NOSEEDS', () => {
+    for (const need of [4 * KIB, 40 * KIB, FILM, 12 << 20]) {
+      const r = score({ state: 'fresh', s: 0, l: 3, n: 2, dht: null }, {}, need)
+      expect(r.score).toBeGreaterThan(0); expect(r.score).toBeLessThanOrEqual(K.CAP_NOSEEDS); expect(r.reasons[0]).toBe('noseeds')
+    }
+  })
+  it('big pieces are a slow-to-start reason, not a cost', () => {
     const f = { ...base, s: 40, l: 10, n: 2 }
-    const plain = score(f, {}, 3 << 20).score
-    expect(score({ ...f, piece: 8 << 20 }, {}, 3 << 20).reasons).toContain('pieces')
-    expect(score({ ...f, piece: 16 << 20 }, {}, 3 << 20).score).toBeLessThan(score({ ...f, piece: 8 << 20 }, {}, 3 << 20).score)
-    expect(score({ ...f, piece: 8 << 20 }, {}, 3 << 20).score).toBeLessThan(plain)
-    const u = score({ ...base, dht: 0 }, {}, FILM)
-    expect(u.reasons).toEqual(['unconfirmed'])
-    expect(u.score).toBeLessThan(97)
-    expect(score({ ...base, dht: 0, s: 19 }, {}, FILM).reasons).not.toContain('unconfirmed')
+    const plain = score(f, {}, FILM)
+    const big = score({ ...f, piece: 4 << 20 }, {}, FILM)
+    expect(big.score).toBe(plain.score)
+    expect(big.reasons).toEqual(['slow'])
+    expect(score({ ...f, piece: (4 << 20) - 1 }, {}, FILM)).toEqual(plain)
   })
   it('a score never leaves 0..100', () => {
     for (const s of [0, 1, 1e3, 1e7]) for (const l of [0, 1e3, 1e7]) {
@@ -113,18 +120,19 @@ describe('health: score, the other branches', () => {
 
 describe('health: words', () => {
   it('every reason the model can give has a sentence, and a number shown is the real one', () => {
-    const all = new Set(ROWS.flatMap(r => r[6]).concat(['unconfirmed', 'pieces']))
+    const all = new Set(ROWS.flatMap(r => r[6]).concat(['slow']))
     for (const code of all) expect(typeof REASON_WORDS[code], code).toBe('function')
     const ctx = { f: { s: 1, l: 5000, dht: 30, piece: 16 << 20, own: { peak: 20 * KIB } }, me: { limit: 500 * KIB, peak: 4 << 20 }, need: 6990 * KIB }
     for (const [code, fn] of Object.entries(REASON_WORDS)) expect(fn(ctx), code).toMatch(/^[A-Z].*\.$/)
     expect(REASON_WORDS.few({ f: { s: 1 } })).toContain('1 person has')
     expect(REASON_WORDS.few({ f: { s: 4 } })).toContain('4 people have')
-    expect(REASON_WORDS.busy(ctx)).toContain('5,000')
     expect(REASON_WORDS.heavy(ctx)).toContain('6.8 MiB/s')
     expect(REASON_WORDS.line(ctx)).toContain('4.0 MiB/s')
     expect(REASON_WORDS.limit(ctx)).toContain('500 KiB/s')
     expect(REASON_WORDS.stalled(ctx)).toContain('20 KiB/s')
-    expect(REASON_WORDS.pieces(ctx)).toContain('16 MiB')
+    expect(REASON_WORDS.slow(ctx)).toContain('16 MiB')
+    expect(REASON_WORDS.slow({ f: { piece: 4 << 20 } })).toMatch(/first seconds/)
+    expect(Object.keys(REASON_WORDS).sort()).toEqual(['dhtonly', 'few', 'heavy', 'limit', 'line', 'nobody', 'noseeds', 'one', 'seen', 'slow', 'stalled'])
     expect(REASON_WORDS.dhtonly(ctx)).toContain('30')
   })
   it('band words and the aria label', () => {
@@ -217,7 +225,7 @@ describe('health: checkFacts', () => {
   it('passes a well-formed answer through', () => {
     const r = checkFacts(good())
     expect(r.t[h]).toEqual({ state: 'fresh', s: 140, l: 12, c: 5231, n: 4, age: 0, dht: null, piece: 4194304, own: { peak: 1992294, peers: 31, secs: 412, age: 86400 } })
-    expect(r.me).toEqual({ reach: 0.21, tried: 2210, made: 464, incoming: false, peak: 11744051, limit: null })
+    expect(r.me).toEqual({ incoming: false, peak: 11744051, limit: null }) // reach, tried and made are no input now: dropped
     expect(r.trackers).toEqual({ asked: 5, answered: 4 })
     expect(r.at).toBe(1798100000)
   })
@@ -257,9 +265,9 @@ describe('health: checkFacts', () => {
   it('refuses a bad connection block field by field', () => {
     const j = good()
     j.me = { reach: 7, tried: 1e9, made: 5, incoming: 'yes', peak: -1, limit: 1e13 }
-    expect(checkFacts(j).me).toEqual({ reach: null, tried: 0, made: 0, incoming: false, peak: 0, limit: null })
-    j.me = { reach: 0.5, tried: 10, made: 20, incoming: true, peak: 1, limit: 512000 }
-    expect(checkFacts(j).me).toEqual({ reach: 0.5, tried: 10, made: 0, incoming: true, peak: 1, limit: 512000 }) // made cannot exceed tried
+    expect(checkFacts(j).me).toEqual({ incoming: false, peak: 0, limit: null })
+    j.me = { incoming: true, peak: 1, limit: 512000 }
+    expect(checkFacts(j).me).toEqual({ incoming: true, peak: 1, limit: 512000 })
     j.me = 'x'; j.trackers = { asked: 5, answered: -1 }; j.at = 'now'
     const r = checkFacts(j)
     expect(r).toMatchObject({ me: null, trackers: null, at: 0 })
@@ -499,11 +507,11 @@ describe('health: the page views', () => {
   })
 
   it('whyView: each reason a sentence with its number, the fact rows, and the incoming link only when poor and off', () => {
-    const few = fresh({ state: 'fresh', s: 3, l: 0, n: 2 })
-    const w = whyView(few, ME, 266 * KIB, { trackers: { asked: 5, answered: 4 } })
-    expect(w).toMatchObject({ num: 18, band: 'unlikely to stream', head: '18 · unlikely to stream' })
-    expect(w.sentences).toEqual(['Only 3 people have the whole thing, so a slow connection among them would be felt.'])
-    expect(Object.fromEntries(w.rows)).toMatchObject({ sharing: '3', downloading: '0', 'trackers that know it': '2', 'this connection': 'not measured yet', needs: '266 KiB/s' })
+    const few = fresh({ state: 'fresh', s: 1, l: 0, n: 2 })
+    const w = whyView(few, ME, 266 * KIB)
+    expect(w).toMatchObject({ num: 34, band: 'may buffer', head: '34 · may buffer' })
+    expect(w.sentences).toEqual(['Only 1 person has the whole thing, so a slow connection among them would be felt.'])
+    expect(w.rows).toEqual([['sharing', '1'], ['trackers that know it', '2'], ['needs', '266 KiB/s']]) // no downloading or reach rows: no input
     expect(Object.fromEntries(whyView(fresh({ state: 'fresh', s: 3, l: 0, n: 2, a: 5 }), ME, 266 * KIB).rows)['trackers that know it']).toBe('2 of 5 that answered')
     expect(w.incoming).toBe(true)
     expect(whyView(few, ME, 266 * KIB, { incomingOn: true }).incoming).toBe(false)
@@ -511,16 +519,16 @@ describe('health: the page views', () => {
     expect(whyView(good, ME, FILM).incoming).toBe(false) // streams well: no link
   })
 
-  it('whyView: a fine torrent still gets a sentence; measured reach, peak, the peer network and own fetches are rows', () => {
+  it('whyView: a fine torrent still gets a sentence; peak, incoming, the peer network and own fetches are rows', () => {
     const f = fresh({ state: 'fresh', s: 140, l: 12, n: 3, dht: 44, own: { peak: 2 * 1048576, peers: 30, secs: 400, age: 7200 } })
     const w = whyView(f, { tried: 400, made: 100, incoming: true, peak: 3 * 1048576, limit: null }, FILM)
     expect(w.sentences).toEqual(['This bridge has fetched it fast before.'])
     const rows = Object.fromEntries(w.rows)
     expect(rows['peer network']).toBe('44 found')
     expect(rows['fetched here']).toBe('up to 2.0 MiB/s, 2 h ago')
-    expect(rows['this connection']).toBe('reaches 25% of peers · up to 3.0 MiB/s · incoming on')
+    expect(rows['this connection']).toBe('up to 3.0 MiB/s · incoming on')
     expect(rows['trackers that know it']).toBe('3')
-    expect(whyView(good, ME, FILM).sentences).toEqual(['Enough people share it for this connection.'])
+    expect(whyView(good, ME, FILM).sentences).toEqual(['Enough people share it to keep up with this file.'])
     const low = fresh({ state: 'fresh', s: 40, l: 0, n: 2 })
     expect(whyView(low, { ...ME, limit: 10 * KIB }, 50 * 1024 * KIB).sentences[0]).toMatch(/download limit/)
   })
@@ -530,9 +538,9 @@ describe('health: the page views', () => {
     expect(whyView(fresh({ state: 'private' }), ME, FILM).head).toMatch(/private/)
     const dht = whyView(fresh({ state: 'fresh', s: 0, l: 0, n: 0, dht: 30 }), ME, FILM)
     // trackers answered with zeros: the counts are real zeros
-    expect(Object.fromEntries(dht.rows)).toMatchObject({ sharing: '0', downloading: '0', 'trackers that know it': '0' })
+    expect(Object.fromEntries(dht.rows)).toMatchObject({ sharing: '0', 'trackers that know it': '0', 'peer network': '30 found' })
     const none = whyView(fresh({ state: 'pending', dht: 30 }), ME, FILM)
-    expect(Object.fromEntries(none.rows)).toMatchObject({ sharing: '–', downloading: '–', 'trackers that know it': '–' })
+    expect(Object.fromEntries(none.rows)).toMatchObject({ sharing: '–', 'trackers that know it': '–' })
   })
 
   it('sortByHealth: asc puts the worst first, no score still last', () => {
@@ -543,23 +551,28 @@ describe('health: the page views', () => {
 
 describe('health: review fixes', () => {
   const base = { state: 'fresh', s: 140, l: 12, n: 3, dht: null }
-  it('more people sharing never scores lower, also where the peer network confirmed none of them', () => {
+  it('more people sharing never scores lower, a bigger need never higher', () => {
     let bad = 0
-    for (const l of [0, 1, 5, 20]) for (const n of [1, 2]) for (const need of [40 * KIB, FILM, 2427 * KIB]) for (const piece of [undefined, 16 << 20]) {
-      let prev = -1
-      for (let s = 0; s <= 60; s++) {
-        const r = score({ state: 'fresh', s, l, n, dht: 0, piece }, {}, need).score
-        if (r < prev) bad++
-        prev = r
+    const needs = [4 * KIB, 40 * KIB, 266 * KIB, FILM, 1 << 20, 2427 * KIB, 4 << 20, 12 << 20]
+    for (const l of [0, 1, 5, 20]) for (const n of [1, 2]) for (const dht of [null, 0, 30]) for (const piece of [undefined, 16 << 20]) for (const me of [{}, { peak: 2 << 20 }, { limit: 1 << 20 }]) {
+      for (const need of needs) {
+        let prev = -1
+        for (let s = 0; s <= 60; s++) {
+          const r = score({ state: 'fresh', s, l, n, dht, piece }, me, need).score
+          if (r < prev) bad++
+          prev = r
+        }
+      }
+      for (let s = 0; s <= 60; s += 3) {
+        let prev = 101
+        for (const need of needs) {
+          const r = score({ state: 'fresh', s, l, n, dht, piece }, me, need).score
+          if (r > prev) bad++
+          prev = r
+        }
       }
     }
     expect(bad).toBe(0)
-    // the step from 19 to 20 unconfirmed sharers (66 -> 41 before) is gone; the reason is still given
-    const at19 = score({ state: 'fresh', s: 19, l: 0, n: 1, dht: 0 }, {}, FILM)
-    const at20 = score({ state: 'fresh', s: 20, l: 0, n: 1, dht: 0 }, {}, FILM)
-    expect(at20.score).toBeGreaterThanOrEqual(at19.score)
-    expect(at20.reasons).toContain('unconfirmed')
-    expect(score({ ...base, dht: 0 }, {}, FILM).score).toBeLessThan(score(base, {}, FILM).score) // still trusted less
   })
   it('n counts the trackers reporting anyone: one of five reporting is capped as one', () => {
     const r = score({ state: 'fresh', s: 60, l: 5, n: 1, a: 5, dht: null }, {}, FILM)
@@ -573,15 +586,17 @@ describe('health: review fixes', () => {
     expect(score({ state: 'fresh', s: 0, l: 0, n: 0, dht: 0 }, {}, FILM)).toEqual({ score: 0, band: 'nobody', reasons: ['nobody'] })
     // no tracker answered and the peer network found nobody: nothing known, not "nobody"
     expect(score({ state: 'pending', dht: 0 }, {}, FILM)).toEqual({ score: null, state: 'unknown' })
-    // measured reach counts from exactly REACH_TRIED tries
+    // few below K.FEW sharers, from one
     const six = { state: 'fresh', s: 6, l: 0, n: 2, dht: null }
-    expect(score(six, { tried: K.REACH_TRIED, made: K.REACH_TRIED / 2 }, FILM).score).toBeGreaterThan(score(six, { tried: K.REACH_TRIED - 1, made: 99 }, FILM).score)
-    // busy only above SLOTS downloaders per sharer
-    expect(score({ ...six, s: 1, l: 4 }, {}, FILM).reasons).not.toContain('busy')
-    expect(score({ ...six, s: 1, l: 5 }, {}, FILM).reasons).toContain('busy')
-    // few below 10 effective sharers
-    expect(score({ ...six, s: 10, l: 0 }, {}, FILM).reasons).not.toContain('few')
-    expect(score({ ...six, s: 9, l: 0 }, {}, FILM).reasons).toContain('few')
+    expect(score({ ...six, s: K.FEW }, {}, FILM).reasons).not.toContain('few')
+    expect(score({ ...six, s: K.FEW - 1 }, {}, FILM).reasons).toContain('few')
+    expect(score({ ...six, s: 1 }, {}, FILM).reasons).toContain('few')
+    // slow to start from exactly 4 MiB pieces
+    expect(score({ ...six, piece: K.PIECE_SLOW }, {}, FILM).reasons).toContain('slow')
+    expect(score({ ...six, piece: K.PIECE_SLOW - 1 }, {}, FILM).reasons).not.toContain('slow')
+    expect(K.PIECE_SLOW).toBe(4 << 20)
+    // the top cap: many trackers and many sharers stop at CAP_MANY
+    expect(score({ ...six, s: 1e6 }, {}, 4 * KIB).score).toBe(K.CAP_MANY)
     // an observation exactly OBS_FRESH old is no longer used
     const ownOnly = { state: 'private', dht: null }
     expect(score({ ...ownOnly, own: own(2e6, 60, K.OBS_FRESH) }, {}, FILM)).toEqual({ score: null, state: 'unknown' })

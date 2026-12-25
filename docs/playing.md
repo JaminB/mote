@@ -20,7 +20,7 @@ After a seek the same list shows "buffering at" the new place. A close button st
 
 ## Stream health
 
-With the bridge, Mote shows how well a torrent would stream: a score from 0 to 100, from how many share it by the public trackers' own counts, what this connection has managed, and how fast the bridge fetched it before. It is a forecast, never a promise: a torrent few people share may still play, slowly.
+With the bridge, Mote shows whether the swarm can deliver a file's rate: a score from 0 to 100, the chance that the people sharing it can send it as fast as it plays. It comes mostly from how many have the whole file by the public trackers' own counts, a little from how fast the file needs to arrive, and when the bridge has fetched it before, from how fast that went. It is a forecast of the swarm, never a promise: a torrent few people share may still play, slowly, and a well-shared one can still pause now and then.
 
 A small glyph of four bars says it on every tile not on this device, at the right end of the line under the picture, and beside each version of a film and each search result with its number:
 
@@ -34,7 +34,7 @@ A small glyph of four bars says it on every tile not on this device, at the righ
 
 The bars breathe while the bridge is asked, and fade when the answer is hours old. Nothing is drawn for a private torrent (never asked about), for one with no answer yet, or for one on this device (it keeps its **cached** or **kept** mark). A torrent in your library is checked whatever trackers it names: the bridge reads whether it is private and asks nothing about a private one. Only the tiles on screen are asked about. Every plugin's search results show the glyph too, except a result that keeps the plugin's own trackers (it may be private) until you add it to the library.
 
-An item's page has a line such as **stream health 82 · streams well · 140 sharing · checked 2 min ago**. Press it to see why: each reason in a sentence, then the numbers behind them (sharing, downloading, the trackers that know it, this connection, what the file needs). **check again** asks the trackers again and also the peer network (DHT) for 2 seconds. When the forecast is poor and incoming connections are off, the sheet links to that setting.
+An item's page has a line such as **stream health 82 · streams well · 140 sharing · checked 2 min ago**. Press it to see why: each reason in a sentence, then the numbers behind them (sharing, the trackers that know it, the peer network, this connection, what the file needs). People still downloading it do not count toward the score. When the torrent's pieces are 4 MiB or bigger, the sheet says so: the first seconds can take a while to arrive, even when the score is high. **check again** asks the trackers again and also the peer network (DHT) for 2 seconds. When the forecast is poor and incoming connections are off, the sheet links to that setting.
 
 Without the bridge the line says "stream health needs the bridge" and no glyph is shown. Turn it off with **stream health** on the bridge's page ([The bridge](bridge.md#settings)); what it tells trackers is in [Privacy](privacy.md#the-bridge).
 
