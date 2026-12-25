@@ -12,7 +12,7 @@ import { parsePair, checkPhone, addTv, usedTv, forgetTv, cleanName, surfOf, MAX_
 import { connectPad } from '../js/pad-client.js'
 import {
   HOLD_MS, REPEAT_MS, TEXT_EVERY_MS, SLOW_MS, swipeDir, retryDelay, livePos, nextSkew, takeState, takeText, liveKeys, jump, clock,
-  spokenTime, statusLine, failState, phoneName, tapGuard, pointerOwner, undoPairing, launchPair, nopeSays, REFUSED_BUZZ, REMOTE_TEXT,
+  spokenTime, statusLine, failState, phoneName, tapGuard, pointerOwner, undoPairing, launchPair, nopeSays, REFUSED_BUZZ, REMOTE_TEXT, REMOTE_HELP,
   PIVOTS, IDLE_MS, screenOf, autoSwitch, sectionStrip, touchStart, touchMore, padSteps, isTap, edgeDir, artJoin, keepArt, artFor, playLine, rateLabel, transport
 } from '../js/pad-remote.js'
 import { installOffer, workerSupported, warmUrls, launchEntry, INSTALL_TEXT } from '../js/pwa.js'
@@ -697,7 +697,8 @@ function mainMenu () {
       h('button', { type: 'button', onclick: () => { close(); askName() } }, `name: ${myName()}`),
       S.tv && h('button', { type: 'button', class: 'danger', onclick: () => { close(); askForget(S.tv) } }, `forget ${tvName()}`),
       offer === 'button' && h('button', { type: 'button', onclick: () => { close(); installNow() } }, INSTALL_TEXT.button),
-      offer === 'ios' && h('p', {}, REMOTE_TEXT.iosInstall)),
+      offer === 'ios' && h('p', {}, REMOTE_TEXT.iosInstall),
+      h('a', { href: REMOTE_HELP, target: '_blank', rel: 'noopener' }, REMOTE_TEXT.help)),
     h('p', { class: 'pad-note' }, REMOTE_TEXT.volNote),
     h('div', { class: 'acts' }, h('button', { class: 'btn sec', type: 'button', onclick: () => close() }, 'close')))
 }
@@ -736,6 +737,7 @@ function pairScreen () {
     S.rec.tvs.length > 0 && [h('h2', {}, 'paired'), h('ul', { class: 'tvs' }, S.rec.tvs.map(t => h('li', {}, h('button', { type: 'button', onclick: () => switchTo(t) }, h('span', { class: 'nm' }, t.name || 'Mote'), h('span', { class: 'st' }, 'use')))))],
     h('h2', {}, REMOTE_TEXT.pairHead),
     h('p', {}, REMOTE_TEXT.pairHow),
+    h('p', {}, h('a', { class: 'help', href: REMOTE_HELP, target: '_blank', rel: 'noopener' }, REMOTE_TEXT.help)),
     h('form', { onsubmit: e => { e.preventDefault(); const p = parsePair(input.value); if (!p) { toast(REMOTE_TEXT.pairBad, 'bad'); return } askPair(p) } },
       input, h('button', { class: 'btn', type: 'submit' }, 'pair'))))
 }

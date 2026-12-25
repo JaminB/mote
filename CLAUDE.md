@@ -864,8 +864,8 @@ before merge; merging to `main` deploys the site to GitHub Pages.
 * Long playback: the vendored ffmpeg.wasm leaks on every run and dies on the 122nd (`CORE_CHUNKS` restarts it
   at 50). That, gaps in a soundtrack, stalled reads, a stopped service worker and a lost stream were run in
   headless Chrome with generated files. Never run: a real audio device being unplugged or interrupted, other
-  browsers, a phone, and recovery with the bridge. A bridge that was restarted has a new address, so a page
-  paired with the old one cannot recover its stream.
+  browsers, a phone, and recovery with the bridge. A restarted bridge keeps its port and token (`MOTE_RESUME`), so the page stays
+  paired; a stream that was playing pauses for the restart, and its recovery after one was never run.
 * Audio the browser cannot decode, in the dock (`dockaudio.js`, `asf.js`, PcmPlayer in `fixaudio.js`): WMA/ASF, APE,
   WavPack, TTA, Musepack and TAK (and AIFF/CAF where `canPlayType` says no) are converted at once; anything else is
   tried first and converted when the element fails before it ever played. The `<audio>` element then plays a silent WAV
@@ -1003,7 +1003,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   clears their shared piece at the move, so the copy's commit then finds a piece missing and drops it: the whole file is
   copied again after its backoff, once that piece was fetched again. A copy that copied nothing for 5 minutes
   (`COPY_STALL`, a hung disk or share) is said once in the log (`stalled_copies`, hash, index and byte counts only); `/t`
-  and `/state` say `copying` per file while one is under way or waits for its commit (the page does not show it yet). On a
+  and `/state` say `copying` per file while one is under way or waits for its commit (the page says "copying to the keep folder · plays from the cache" for such a kept file, `keptPlace` in `cache.js`). On a
   network share (SMB) a file's change time may be set when it is closed rather than when written: a part's change time
   read at the end of its copy could then differ at the commit (`part_matches`) and drop every copy to that share, each
   tried again; never tried.

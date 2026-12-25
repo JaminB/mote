@@ -1,0 +1,56 @@
+# For developers
+
+This is the one technical page: how the code is laid out, how to run and test it, where the contracts are, and how these documents stay current. The rules for a change are in [CLAUDE.md](../CLAUDE.md); read it before you open a pull request.
+
+## How the code is laid out
+
+The page is plain files, loaded by the browser as written: `index.html` and `style.css`, and ES modules in `js/`. There is no framework, no bundler and no npm package at run time; WebTorrent and ffmpeg.wasm are vendored, unedited, in `vendor/`. Logic lives in small modules that run without a browser and are unit-tested; the few that need one (`app.js`, `ui.js`, `engine.js`, `bridge.js`, `fixaudio.js`) are kept thin. `sw.js` is the service worker, whose decisions are in `js/swpolicy.js`. `remote/` is the phone remote app, `docs/` these pages (shown by `docs/index.html`), and `plugins/` the reference plugins, each with its own tests. `bridge/` is the bridge, in Rust, built on librqbit. `scripts/` holds the build (it only copies files into `dist/`), the plugin checker and the icon maker, and `test/` the unit tests.
+
+## Run it on your computer
+
+You need Node.js 24 (see `.nvmrc`), Python for a file server, and Rust for the bridge.
+
+```
+npm ci
+python -m http.server 8137 --bind 127.0.0.1
+```
+
+Open `http://127.0.0.1:8137/`. `127.0.0.1` counts as a secure address, so what needs one (playing without the bridge, converting audio, the installed app) works here too. A phone cannot use it: on the phone, `127.0.0.1` is the phone itself, so pairing a real phone as a remote needs an https address the phone can reach. To pair a bridge built from your copy of the code with it:
+
+```
+cd bridge
+cargo run -- --site http://127.0.0.1:8137
+```
+
+A bridge started with `--site` runs from where it is: it does not install itself or start at login (see [Hosting it yourself](getting-started.md#hosting-it-yourself)). On Windows the firewall asks once for each place a program runs from, so build into one target folder and keep it.
+
+## Tests and the coverage gate
+
+| Command | What it does |
+| --- | --- |
+| `npm test` | the unit tests, fast, without coverage |
+| `npm run coverage` | the unit tests with coverage; fails below the thresholds |
+| `npm run plugins` | checks every plugin in `plugins/` and runs its source fixtures |
+| `npm run build` | assembles `dist/`, what GitHub Pages serves |
+| `npm run check` | lint, coverage, plugins and build: run it before every push |
+
+Coverage is a gate, not a report: `vitest.config.js` sets lines and statements at 95 %, functions at 90 % and branches at 85 %. Never lower a threshold, and never add a module to the coverage `exclude` list to get past it: move the logic into a module that can be tested. Every change in behaviour comes with a unit test in the same pull request.
+
+The bridge has its own checks, run in `bridge/`: `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings` and `cargo test --locked`.
+
+What needs a real browser (the service worker, the plugin sandbox, playback, this documentation page) is checked by driving headless Chrome with a fresh profile; [CLAUDE.md](../CLAUDE.md) says how, case by case. CI runs the page's and the bridge's checks on every pull request and deploys `dist/` to GitHub Pages from `main`.
+
+## Where the contracts are
+
+- [bridge/API.md](../bridge/API.md): the bridge's HTTP interface, every route, who may call it and what it answers.
+- [PLUGINS.md](../PLUGINS.md): how to write a plugin, its package, its permissions and the calls it can make.
+- [SOURCES.md](../SOURCES.md): source definitions, the data format a search plugin can use instead of code.
+- [CLAUDE.md](../CLAUDE.md): the rules that fail the build, what the page may store, the bridge's security rules, and the known gaps.
+
+## How these pages are kept current
+
+Every change a user can see or set updates these pages in the same pull request: a view, a control, a setting, a start flag, a key, a limit someone can hit, a new host contacted or something new stored. A new page goes in `docs/nav.json` and in the list on the [index](README.md).
+
+`test/docs-content.test.js` fails the build when a bridge setting, a section or tab, a keyboard shortcut, a search field or a start flag is named in no page, when `docs/nav.json` and the files disagree, when a link or an anchor leads nowhere, when a plugin permission's sentence is not quoted in [Plugins and sources](plugins.md), when the remote app's help links do not lead to [Remotes](remotes.md), and when a page uses Markdown outside the small subset that `js/markdown.js` reads (its header lists it). The test is the floor: a behaviour that changed under the same name still needs its page corrected.
+
+Write as these pages do: plain words, the task first, controls named exactly as the app labels them, in bold. Say what was never run. Example titles are openly licensed, such as Sintel, or invented.

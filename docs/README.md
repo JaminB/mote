@@ -32,21 +32,15 @@ The app talks to the bridge on your computer, and your library and what you watc
 - [Getting started](getting-started.md): open the page, add a magnet link, play it, and find your way around.
 - [The library](library.md): the views, searching, fixing what was filed wrongly, and the details looked up online.
 - [Playing](playing.md): the player, what its loader says, subtitles, audio the browser cannot play, audiobooks and keyboard shortcuts.
+- [Remotes](remotes.md): a phone as a remote for Mote, what it can and cannot do, and what to do when it does not connect.
+- [Plugins and sources](plugins.md): installing plugins, what each permission means, searching with them, and the apps section.
+- [Backups, keeping files and offline use](files.md): library files (`.mote`), keeping files on disk, the installed app and using Mote without a network.
 - [The bridge](bridge.md): getting it, pairing, start at login, updating, uninstalling, every setting and start flag, where its files are.
+- [Other devices and sharing](devices.md): sharing a bridge's list, linking another Mote's library with a link or nearby, and what each side learns.
 - [Streaming between your Motes](motes.md): playing a torrent from what another of your bridges already downloaded, and what each side learns.
 - [Privacy](privacy.md): what is stored where, and what is sent to which host and when.
 - [Troubleshooting](troubleshooting.md): no peers, buffering, a bridge that is not found, firewall prompts, going back a version, the log.
-
-## Not written yet
-
-These pages are planned and not written. Until they are, the app's own words and the repository's other files are the reference.
-
-- Remotes: using a phone as a remote for Mote.
-- Other devices and sharing: linking other bridges' libraries, bridges nearby, sharing your list.
-- Plugins and sources for users: installing and using plugins (the format is in [PLUGINS.md](../PLUGINS.md) and [SOURCES.md](../SOURCES.md)).
-- Backup and import: library files (`.mote`).
-- The installed app and offline use.
-- For developers: architecture, the bridge's HTTP API ([bridge/API.md](../bridge/API.md)) and contributing ([CLAUDE.md](../CLAUDE.md)).
+- [For developers](developer.md): how the code is laid out, running and testing it, and where the contracts are.
 
 ## About these pages
 

@@ -84,6 +84,16 @@ Open **settings**, then **bridge** (or select the `bridge` dot in the header). I
 
 Settings are saved by the bridge in its own folder, so they apply to every browser paired with it. Some apply at once; the others say "applies at restart" and wait for **restart the bridge**, which pauses playback for a few seconds and keeps the page paired.
 
+### Restarting
+
+**restart the bridge** (under **this program**, or **restart now** in the bar that lists the settings waiting for it) stops the bridge as a quit does and starts it again at once, on the same address and with the same pairing, so the page stays paired. Playback pauses for a few seconds; the page says "Bridge restarted." when it is back.
+
+- From 0.8.1 the bridge notes which parts of each torrent it has when it pauses a torrent and when it quits or restarts, so a restart normally loses nothing it fetched. When that note cannot be written in time (the disk is busy for more than 3 seconds, or the write fails), or the bridge crashes or is stopped by force, it can lose up to the last 16 MiB fetched of each torrent; that is fetched again.
+- After the restart, files you asked to **warm** or **keep** go on fetching, and those you paused stay paused. A paused stream and **stop all** are forgotten.
+- An update and **new pairing** restart the bridge too.
+
+Restarting has been run against a development build on Windows only, never on macOS, Linux or Android. There, a bridge started from a terminal would go on running after the restart without that terminal's Ctrl+C reaching it: stop it with **quit the bridge** instead.
+
 ### Storage
 
 - **cache limit**: in GB, 0.5 GB or more. Empty is the default, 20 GB. Beyond it, the least recently played data is deleted. Kept files never count. Applies at once. A start with `--cache-limit` fixes it, and the page then cannot change it.
@@ -95,8 +105,8 @@ Settings are saved by the bridge in its own folder, so they apply to every brows
 ### Network
 
 - **dht**: finds peers without trackers. Most torrents need it. On by default. Applies at restart.
-- **public tracker list**: on by default. Once a day the bridge fetches a list of public trackers from `raw.githubusercontent.com` (GitHub), which sees your computer's address. Each torrent that is not private may then also be announced to up to 8 of those trackers, which learn your address and the torrent's info-hash, as any tracker does. A tracker joins only after 20 hours on the list. Never for private torrents. Off: only the trackers built into the bridge, at once. See [Privacy](privacy.md#the-bridge).
-- **stream health**: on by default; applies at once. To judge how well a torrent would stream, the bridge asks up to 7 public trackers from its own list, plus up to 2 of the torrent's own, how many people share it. Those trackers see your computer's address and the info-hashes asked about, including torrents you only looked at and never played. A private torrent the bridge holds is never asked about (one it does not hold cannot be known to be private). **check again** on an item's page also asks the DHT for its peers for 2 seconds, without announcing you; the DHT nodes it asks still see your computer's address and the info-hash, as for any lookup. Off: nothing is asked, and no health is shown. See [Privacy](privacy.md#the-bridge).
+- **public tracker list**: on by default. Once a day the bridge fetches a list of public trackers from `raw.githubusercontent.com` (GitHub), which sees your computer's address. Each torrent that is not private may then also be announced to up to 8 of those trackers (of 12 public trackers in all, with those built in), which learn your address and which torrent it is, as any tracker does. A tracker joins only after 20 hours on the list. Never for private torrents. Off: only the trackers built into the bridge, at once. See [Privacy](privacy.md#the-bridge).
+- **stream health**: on by default; applies at once. To judge how well a torrent would stream, the bridge asks up to 7 public trackers from its own list, plus up to 2 of the torrent's own, how many people share it. Those trackers see your computer's address and which torrents were asked about, including torrents you only looked at and never played. A private torrent the bridge holds is never asked about (one it does not hold cannot be known to be private). **check again** on an item's page also asks the DHT for its peers for 2 seconds, without announcing you; the DHT nodes it asks still see your computer's address and which torrent it is, as for any lookup. Off: nothing is asked, and no health is shown. See [Privacy](privacy.md#the-bridge).
 - **local peer discovery**: finds peers on your network. With incoming connections on, it also announces your running torrents to it. Applies at restart.
 - **send to peers**: uploads while a torrent is fetching, never after it is done. Off: fetch only; some peers then send more slowly. Applies at restart.
 - **peers per torrent**: 5 to 500. Empty is the default, 250 (on macOS, Linux and Android it may be held lower by the system's open-file limit; the field then shows the number in effect). Applies at restart.
@@ -122,7 +132,7 @@ Each file the bridge knows is in one of three modes, chosen on the torrent's pag
 
 - **stream** (the default): fetched while you play it; what arrived stays in the cache until the limit pushes it out.
 - **warm**: the whole file is fetched now, into the cache, so it plays later without waiting. It can still be deleted when room is needed.
-- **keep**: the whole file is fetched and moved to the keep folder under its real name. Kept files are never deleted by the bridge; **delete file** removes one, and **move to cache** gives it back to the cache. When the keep folder is on another drive, the file is copied there in the background: while the copy runs you can still play it from the cache, and the bridge goes on answering. The files of one torrent move into place together, once all their copies are whole and nobody is playing that torrent (at most two files are copied at a time); if you change its mode, drop its cached data or remove the torrent meanwhile, the copy stops and its unfinished copy is deleted. A copy cut off by a quit is started again later.
+- **keep**: the whole file is fetched and moved to the keep folder under its real name. Kept files are never deleted by the bridge; **delete file** removes one, and **move to cache** gives it back to the cache. When the keep folder is on another drive, the file is copied there in the background: while the copy runs its line says "copying to the keep folder · plays from the cache", you can still play it from the cache, and the bridge goes on answering. The files of one torrent move into place together, once all their copies are whole and nobody is playing that torrent (at most two files are copied at a time); if you change its mode, drop its cached data or remove the torrent meanwhile, the copy stops and its unfinished copy is deleted. A copy cut off by a quit is started again later.
 
 **drop cached data** deletes a torrent's cached data; the torrent stays in your library and kept files stay on disk. **files**, then **on disk**, lists what the bridge holds.
 
@@ -187,4 +197,4 @@ The library-and-settings folder holds the bridge's index of torrents, a copy of 
 
 The bridge writes what it prints, and the warnings of the BitTorrent library it uses, to `bridge.log` in its library-and-settings folder (on Windows `%LOCALAPPDATA%\Mote\bridge.log`). At 1 MiB it becomes `bridge.log.1`. On macOS, Linux and Android only your user can read it (the file is made with mode 0600); on Windows it is as private as your user folder, whose permissions it relies on. It has been written by a bridge on Windows only (a development build, 2026-12-24).
 
-It leaves out the pairing token and link, sharing keys and tracker passkeys, and from 0.8.0 peers' addresses and file paths in the BitTorrent library's lines. Torrents are named by info-hash. Some things are not caught (a file name without quotes, unusual address forms), so **read the log before you send it to anyone**. A run with `--no-cache` writes no log.
+It leaves out the pairing token and link, sharing keys and tracker passkeys, and from 0.8.0 peers' addresses and file paths in the BitTorrent library's lines. Torrents are named by their hash, not their name. Some things are not caught (a file name without quotes, unusual address forms), so **read the log before you send it to anyone**. A run with `--no-cache` writes no log.

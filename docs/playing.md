@@ -20,13 +20,13 @@ After a seek the same list shows "buffering at" the new place. A close button st
 
 ## Stream health
 
-With the bridge, Mote shows whether the swarm can deliver a file's rate: a score from 0 to 100, the chance that the people sharing it can send it as fast as it plays. It comes mostly from how many have the whole file by the public trackers' own counts, a little from how fast the file needs to arrive, and when the bridge has fetched it before, from how fast that went. It is a forecast of the swarm, never a promise: a torrent few people share may still play, slowly, and a well-shared one can still pause now and then. From the trackers' counts alone the score tops out at 97, and at 70 when only one tracker reports people with the whole file (one tracker alone can be wrong). When this bridge fetched the torrent fast in the past week, that can lift a score which has seeders behind it as high as 100; it never lifts one nobody shares now.
+With the bridge, Mote tells you before you press play how well a torrent is likely to stream: whether enough people share it to send the file as fast as it plays.
 
-The score is about strangers sharing the torrent: what your other Motes lend never counts toward it, not even in what the bridge measured itself. When one of them lends it (and **play from your other Motes** is on), the sheet says so in one sentence instead: it can play from there whatever the score. See [Streaming between your Motes](motes.md).
+**To check a title:** look at the four small bars on its tile, or on its page press the **stream health** line to see why. Four bars mean it should stream well; one red bar means it will probably stall, and a red dash that nobody shares it now. Without the bridge the line says "stream health needs the bridge" and no bars are shown.
 
-How it was checked: the formula was fitted on about a hundred real torrents, each played through a bridge on one home connection. It held up for files that need up to about 760 KiB/s; files that need more (high-bitrate films) were not tested, so a score for one is a reasonable guess, no more. The low scores were checked mostly on Internet Archive items.
+### The bars and the words
 
-A small glyph of four bars says it on every tile not on this device, at the right end of the line under the picture, and beside each version of a film and each search result with its number:
+The bars are at the right end of the line under a tile's picture, beside each version of a film, and beside each search result, with the score:
 
 | Bars | Words | Score |
 | --- | --- | --- |
@@ -36,15 +36,41 @@ A small glyph of four bars says it on every tile not on this device, at the righ
 | 1, red | unlikely to stream | 1 to 24 (the number is not shown) |
 | none, a red dash | nobody is sharing it | 0 |
 
-While the bridge is asked the glyph shows four empty outlines, and it fades when the answer is more than 10 minutes old (it is asked again the next time the tile is on screen). Nothing is drawn for a private torrent (never asked about), for one with no answer yet, or for one on this device (it keeps its **cached** or **kept** mark). A torrent in your library is checked whatever trackers it names: the bridge reads whether it is private and asks nothing about a private one. Only the tiles on screen are asked about, and only torrents in this library: an item that only a linked bridge holds gets no glyph.
+The score, from 0 to 100, is the chance that the people sharing the torrent can send it as fast as it plays. It is a forecast, never a promise: a torrent few people share may still play, slowly, and a well-shared one can still pause now and then.
 
-A plugin's search results show the glyph for rows already in your library. Other rows are checked only when the plugin holds the **health** permission, or after you press **check health** on that results section (for that search; a new search needs a new press). A result that keeps the plugin's own trackers (it may be private) is never checked until you add it to the library. Once a section's rows are checked, **sort: health** orders them by score, then by how many share them.
+While the bridge is asked, the bars are four empty outlines. They fade when the answer is more than 10 minutes old, and the bridge is asked again the next time the tile is on screen. A torrent already on this device shows no bars: it keeps its **cached** or **kept** mark, since it plays without anyone. A private torrent the bridge holds never gets bars: it is never asked about.
 
-Searching `health:>50` or `sort: health` right after the page loads only knows the tiles you have seen; the results say how many items have no score yet, and the search runs again as scores arrive.
+### Why it says what it says
 
-An item's page has a line such as **stream health 82 · streams well · 140 sharing · checked 2 min ago**. Press it to see why: each reason in a sentence, then the numbers behind them (sharing, the trackers that know it, the peer network, this connection, what the file needs). People still downloading it do not count toward the score. When the torrent's pieces are 4 MiB or bigger, the sheet says so: the first seconds can take a while to arrive, even when the score is high. **check again** asks the trackers again and also the peer network (DHT) for 2 seconds. When the forecast is poor and incoming connections are off, the sheet links to that setting.
+An item's page has a line such as **stream health 82 · streams well · 140 sharing · checked 2 min ago**. Press it to see why: each reason in a sentence, then the numbers behind them (how many share it, the trackers that know it, the peer network, this connection, what the file needs). People still downloading the torrent do not count, only those who have all of it.
 
-Without the bridge the line says "stream health needs the bridge" and no glyph is shown. Turn it off with **stream health** on the bridge's page ([The bridge](bridge.md#settings)); what it tells trackers is in [Privacy](privacy.md#the-bridge).
+- When the torrent's pieces are 4 MiB or bigger, the sheet says the first seconds can take a while to arrive, even with a high score.
+- When the forecast is poor and **incoming connections** are off, the sheet links to that setting.
+- **check again** asks the trackers again, and also the peer network (DHT) for 2 seconds.
+- When one of your other Motes has the torrent and **play from your other Motes** is on, the sheet says it can play from there, whatever the score. The score itself only counts strangers: what your other Motes lend never counts toward it. See [Streaming between your Motes](motes.md).
+
+### How the score is made
+
+It comes mostly from how many people have the whole file, as the public trackers count them, a little from how fast the file needs to arrive, and, when this bridge fetched the torrent before, from how fast that went.
+
+- From the trackers' counts alone the score goes no higher than 97, and no higher than 70 when only one tracker says anyone has the whole file (one tracker alone can be wrong).
+- When this bridge fetched the torrent fast in the past week, the score can go up to 100, but only when people share it now.
+
+How it was checked: the formula was fitted on about a hundred real torrents, each played through a bridge on one home connection. It held up for files that need up to about 760 KiB/s. Files that need more (high-bitrate films) were not tested, so a score for one is a reasonable guess, no more. The low scores were checked mostly on Internet Archive items.
+
+### Which torrents are checked
+
+On its own, the bridge checks only torrents in your library, and only while their tiles are on screen. Beyond that, it checks a torrent when you press **check again** on its page, and a plugin's search results as below. A torrent is checked whatever trackers it names, but the bridge never asks about one it knows is private. An item that only a linked library holds gets no bars.
+
+In a plugin's search results, rows already in your library show bars. Other rows are checked only when the plugin holds the **health** permission, or after you press **check health** on that results section (for that search; a new search needs a new press). A result that keeps the plugin's own trackers is never checked until you add it to the library. Once a section's rows are checked, **sort: health** orders them by score, then by how many share them. See [Plugins and sources](plugins.md#searching-with-plugins).
+
+The search box knows only the scores of tiles you have seen: `health:>50` or `sort:health` right after the page loads finds few items. The results say how many items have no score yet, and the search runs again as scores arrive.
+
+### What it sends, and the switch
+
+To count who shares a torrent, the bridge asks up to 7 public trackers, and up to 2 of the torrent's own. They see your computer's address and which torrents were asked about, also ones you never played. **check again** on an item's page also asks the peer network (DHT) for 2 seconds; the computers it asks see your address and which torrent it is. Nothing else is sent, and you are not added to anyone's list of peers. [Privacy](privacy.md#the-bridge) has the details.
+
+Turn it off with **stream health** on the bridge's page ([The bridge](bridge.md#settings)): then nothing is asked and no bars are shown.
 
 A plugin can ask for the same score only with the **health** permission, which the install dialog names, and only about torrents it listed itself or, when it may also see your library, your library's items; it never learns your connection's speed. See [Privacy](privacy.md#plugins) and, for plugin authors, [PLUGINS.md](../PLUGINS.md).
 

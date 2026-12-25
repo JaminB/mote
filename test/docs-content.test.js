@@ -14,12 +14,14 @@ import { readFileSync, readdirSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parse, headingIdsOf, titleOf, slug, MD_LIMITS } from '../js/markdown.js'
-import { parseNav, INDEX } from '../js/docsite.js'
+import { parseNav, docRoute, INDEX } from '../js/docsite.js'
 import { settingFields } from '../js/bridgeinfo.js'
 import { pivotRow, subnavFor, NAV_TEXT } from '../js/nav.js'
 import { SHORTCUT_KEYS } from '../js/keys.js'
 import { FIELDS as SEARCH_FIELDS } from '../js/query.js'
 import { parseRoute } from '../js/routes.js'
+import { PERMISSIONS } from '../js/plugin-manifest.js'
+import { REMOTE_HELP } from '../js/pad-remote.js'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 const docsDir = join(root, 'docs')
@@ -195,6 +197,13 @@ describe('docs: what a user can see or set is described', () => {
   })
 })
 
+describe('docs: what a plugin may ask for is explained', () => {
+  const plugins = byId.get('plugins')?.src || ''
+  it.each(Object.entries(PERMISSIONS))('the permission %s, in the install dialog\'s words', (name, words) => {
+    expect(plugins.includes(words), `docs/plugins.md does not quote the permission "${name}" (js/plugin-manifest.js PERMISSIONS). Add its sentence, exactly as the install dialog shows it, to the table under "The dialog before installing".`).toBe(true)
+  })
+})
+
 describe('docs: the page itself', () => {
   const html = read('docs/index.html')
   const ids = [...html.matchAll(/\sid="([^"]+)"/g)].map(m => m[1])
@@ -226,5 +235,17 @@ describe('docs: shipped and kept offline', () => {
   })
   it('the app links to them', () => {
     expect(read('index.html')).toMatch(/<a id="help-link"[^>]* href="docs\/"/)
+  })
+  it('the remote app links to the remotes guide, which exists', () => {
+    expect(REMOTE_HELP.startsWith('../docs/#/')).toBe(true)
+    const r = docRoute(REMOTE_HELP.slice('../docs/'.length), nav.pages)
+    expect(r.id, `${REMOTE_HELP} is no page of docs/nav.json`).toBe('remotes')
+    expect(r.anchor).toBeNull()
+    // two links: in the remote's menu (function mainMenu) and on its pair screen (function pairScreen)
+    const remote = read('remote/remote.js')
+    for (const fn of ['mainMenu', 'pairScreen']) {
+      const body = remote.slice(remote.indexOf(`function ${fn} (`), remote.indexOf('\nfunction ', remote.indexOf(`function ${fn} (`) + 1))
+      expect(body, `remote/remote.js: ${fn} has no help link to the remotes guide (href: REMOTE_HELP)`).toMatch(/href: REMOTE_HELP/)
+    }
   })
 })

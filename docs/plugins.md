@@ -1,0 +1,92 @@
+# Plugins and sources
+
+Plugins add to Mote: places to search for torrents, tabs to browse, subtitles for what you watch, new kinds of media. Nothing is installed until you agree to what a plugin asks for, and each one can do only that. This page is about using plugins; how to write one is in [PLUGINS.md](../PLUGINS.md) and [SOURCES.md](../SOURCES.md).
+
+> [!NOTE]
+> Plugins have been run in headless Chrome only, without the bridge: installing from a zip and from a repository on the same computer, searching the Internet Archive, a plugin's tab, its settings, turning it off and removing it. Never run: anything through a real bridge, installing from github.com or gitlab.com, playing something started from a plugin's tab, and any browser other than Chrome.
+
+## Install a plugin
+
+Open **settings**, then **plugins**. There are three ways to add one.
+
+- **From Mote's own repository.** Under **repositories**, press **add it** beside "Mote’s own repository: github.com/JaminB/mote". Its plugins are listed, each with **install**.
+- **From another repository.** Type its address, such as `github.com/owner/repo`, into the field under **repositories** and press **add**. GitHub, GitLab and plain https addresses work.
+- **From a zip file.** Press **add from zip**, or drop the `.zip` anywhere on the page. A zip can be at most 2 MiB.
+
+Every way leads to the same dialog, below. A plugin that fails Mote's checks is not installed, and the page lists what failed.
+
+With the bridge, what you install is also copied to the bridge's disk. Another browser paired with the same bridge then lists it under **on the bridge’s disk**, with **install**, so you do not have to find it again. A [library file](files.md#back-up-your-library) can carry plugins too; they are never installed without the same dialog.
+
+Mote's own repository has two plugins:
+
+- **Internet Archive** searches the Internet Archive's films, audio and LibriVox audiobooks from the search box, and adds an **archive** tab with popular films and new LibriVox recordings. Its torrents need the bridge in practice: the Archive shares them with ordinary BitTorrent programs, not with browsers.
+- **Subtitles** finds subtitles for the video that is playing, from OpenSubtitles (through Stremio's public add-on) and Gestdown, and shows them on it. It adds a **subtitles** button under the player. No account is needed.
+
+## The dialog before installing
+
+The dialog names the plugin, who made it, its version, its license and where it came from. Then it lists what the plugin asks to do, in the sentences below, and which sites it may contact. Read them: the plugin can do nothing that is not on the list. Press **install** to agree, or close the dialog to install nothing.
+
+- "Send requests to the sites listed below and show pictures from them, without your cookies or logins."
+- "See your library: names, file lists, what you watched and where you stopped."
+- "Add torrents to your library and attach its own notes to items. It cannot remove or rename anything it did not add."
+- "Open torrents and links for you to view."
+  It does so only after you press something in it.
+- "See what is playing and how far along it is."
+- "Play, pause, seek, skip and change playback speed."
+- "Show subtitles it supplies on the video you are playing."
+- "See which files the bridge has on disk."
+- "Ask the bridge to fetch (warm) or keep files on disk. It cannot delete anything."
+  It does so only after you press something in it.
+- "Check how well torrents would stream. This asks public trackers about them, which lets those trackers see your address and which torrents were asked about."
+  This is [stream health](playing.md#stream-health); see below.
+- "Keep up to 5 MiB of its own data in this browser."
+- "Add its own tab, settings, buttons and short messages, drawn with Mote’s own controls."
+- "Add results from its sources when you search."
+- "Torrents it offers may contact trackers on the sites listed below, which lets those sites see what you download."
+  Torrents from it keep up to 4 of its own trackers, on those sites.
+- "Sort library items into a new kind, which then moves out of its usual section."
+
+A plugin that may check how well torrents would stream (the **health** permission) asks only about torrents it showed you itself, or about your library's items when it may also see your library, at most 50 torrents a request, 6 requests a minute and 200 requests a day (counted from when the page was loaded). It gets the score and how many people share each torrent, never how fast your own connection is. [Privacy](privacy.md#plugins) has the details.
+
+At the bottom, the dialog says what no plugin can do: "Plugins run in a sandbox: they cannot read this page, your other plugins, the bridge or your files. They get only what is listed here." A plugin made only of sources (below) says instead that it contains no code.
+
+## Updating, turning off, removing
+
+Each installed plugin has a row under **installed**:
+
+- **on** turns it on or off. Turned off, it does not run, and its tabs and results are gone until you turn it on again.
+- **access** lists what it may do. **settings** holds its own settings, with **save**.
+- **update to** a newer version appears when one of your repositories has one. Nothing updates by itself. An update shows the dialog again, and anything it asks for that the old version did not is marked **new**.
+- **remove** deletes it, its settings and its own data from this browser, and its copy on the bridge's disk (at once, or the next time the bridge can be reached). You can also remove the torrents it added that you never played or kept.
+- **restart** appears when a plugin stopped after an error. A plugin that stopped is not started again by itself, not even when you reload the page.
+
+If the page was opened straight at the plugins section, it starts no plugin and says so, with **start plugins**. That way a plugin that breaks the page can still be removed.
+
+## Searching with plugins
+
+Type in the search box as usual. After your library's results, each search plugin adds a section with its name. Each row has:
+
+- **add**, which adds the torrent to your library (it then says **in library**);
+- **open**, which adds it if needed and goes to its page, where you can play it.
+
+With the bridge and its **stream health** setting on, the rows already in your library show the four bars of [stream health](playing.md#stream-health). Other rows are not checked on their own, because a check asks public trackers about torrents the plugin chose. Press **check health** on a section to check its rows, for this search only; a new search needs a new press. Then **sort: health** puts the ones that stream best first. A plugin with the **health** permission has its rows checked without the press. A row that keeps the plugin's own trackers is never checked until you add it, so **check health** does not appear on the Internet Archive's results.
+
+Most search plugins need the bridge's **plugin requests** setting (see [The bridge](bridge.md#plugins)): the sites they search usually do not answer a web page directly, so the bridge asks them instead. Those sites then see your address.
+
+## The apps section
+
+A plugin that adds a tab puts it under **apps** in the row of sections. With one such tab, **apps** opens it; with more, it lists them by plugin. Each tab says which plugin it is from.
+
+## Sources
+
+A source is a description of one site: what to ask it, and where the torrents are in its answers. Mote reads the description itself and runs no code from it, so a plugin made only of sources can do even less than one with code. You never add a source on its own: it comes inside a plugin, installed as above. The Internet Archive plugin is one.
+
+## What a plugin can never do
+
+- Read or change the page, its address, your library's storage or your other plugins.
+- Reach the bridge, your computer or anything on your home network. One limit: without the bridge, a site's name that points to an address on your network is not caught by Mote; then only the browser's own rules stand in the way.
+- Reach a site it did not list, or send your cookies or logins.
+- Open a torrent, start playing (play, resume, the next or previous file), go to another page, set subtitles, or warm or keep a file, unless you just pressed something in its own tab, results or buttons. Pausing, seeking and changing the speed need no press, for a plugin allowed to control the player. Nor does adding torrents to your library or putting its notes on items, for a plugin allowed to, at most 20 a minute and 200 a day.
+- Remove or rename anything in your library that it did not add.
+
+A plugin that sends too much or stops answering is stopped and marked "stopped after an error".

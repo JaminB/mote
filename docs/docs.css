@@ -44,7 +44,7 @@ body.docs { min-height: 100vh; }
 .dmain:focus { outline: none; }
 .prose { color: var(--text); font-size: var(--t-body); line-height: 1.65; overflow-wrap: break-word; }
 .prose > :first-child { margin-top: 0; }
-.prose h1, .prose h2, .prose h3, .prose h4 { font-family: var(--font-display); line-height: 1.25; scroll-margin-top: calc(var(--s8) + var(--s3)); }
+.prose h1, .prose h2, .prose h3, .prose h4 { font-family: var(--font-display); line-height: 1.25; scroll-margin-top: calc(var(--dtop-h, var(--s8)) + var(--s3)); }
 .prose h1 { font-size: var(--t-display); font-weight: var(--w-light); letter-spacing: -.01em; margin: 0 0 var(--s5); line-height: 1.1; }
 .prose h2 { font-size: var(--t-title); font-weight: var(--w-reg); margin: var(--s7) 0 var(--s3); padding-top: var(--s4); border-top: 1px solid var(--line); }
 .prose h3 { font-size: var(--t-lead); font-weight: var(--w-bold); margin: var(--s6) 0 var(--s2); }

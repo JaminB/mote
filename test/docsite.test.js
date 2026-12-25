@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { parseNav, docHref, docRoute, neighbours, editUrl, repoUrl, siteLink, searchIndex, searchDocs, toDom, INDEX, NAV_LIMITS } from '../js/docsite.js'
+import { parseNav, headerOffset, docHref, docRoute, neighbours, editUrl, repoUrl, siteLink, searchIndex, searchDocs, toDom, INDEX, NAV_LIMITS } from '../js/docsite.js'
 import { parse } from '../js/markdown.js'
 import { El } from './fakedom.js'
 
@@ -226,4 +226,9 @@ describe('docsite: elements', () => {
   it('a link whose target no longer maps is drawn as its text', () => {
     expect(toDom([{ t: 'p', kids: [{ t: 'a', target: { kind: 'gone' }, kids: [{ t: 'text', v: 'x' }] }] }], doc).map(html)).toEqual(['<p><span>x</span></p>'])
   })
+})
+
+describe('docsite: the header offset', () => {
+  it.each([[111, '111px'], [110.2, '111px'], [0.4, '1px'], [64, '64px']])('%s', (h, want) => expect(headerOffset(h)).toBe(want))
+  it.each([[0], [-5], [NaN], [Infinity], [undefined], ['x']])('none for %s', h => expect(headerOffset(h)).toBeNull())
 })

@@ -213,3 +213,13 @@ export function toDom (nodes, doc, from = INDEX) {
   }
   return (nodes || []).map(block).filter(Boolean)
 }
+
+/**
+ * The sticky header's height as the CSS value docs.css keeps an anchored heading below (--dtop-h): whole pixels, rounded
+ * up so a fraction never leaves the heading's top under the header. Anything that is not a positive number is null
+ * (the caller then leaves the fixed margin in docs.css).
+ */
+export function headerOffset (height) {
+  const n = Number(height)
+  return Number.isFinite(n) && n > 0 ? Math.ceil(n) + 'px' : null
+}

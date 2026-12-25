@@ -313,7 +313,7 @@ describe('newerRelease', () => {
 describe('pillTitle', () => {
   it('a short line', () => {
     expect(pillTitle(info())).toBe('Bridge 0.5.0 · running 2 h 14 min · 12 peers')
-    expect(pillTitle(null)).toBe('Bridge: TCP, uTP and DHT peers')
+    expect(pillTitle(null)).toBe('Bridge: TCP peers, trackers and the DHT')
   })
 })
 

@@ -2,7 +2,7 @@
 // decision (the manifest, routes, links, search, building the elements) is in js/markdown.js and
 // js/docsite.js, which are unit-tested. Nothing here sets innerHTML.
 import { parse, titleOf, outline } from '../js/markdown.js'
-import { parseNav, docRoute, docHref, neighbours, editUrl, repoUrl, toDom, searchIndex, searchDocs, INDEX } from '../js/docsite.js'
+import { parseNav, docRoute, docHref, neighbours, editUrl, repoUrl, toDom, searchIndex, searchDocs, headerOffset, INDEX } from '../js/docsite.js'
 
 const h = (tag, attrs = {}, ...kids) => {
   const e = document.createElement(tag)
@@ -20,6 +20,15 @@ const el = Object.fromEntries(['dsArticle', 'dsMain', 'dsNav', 'dsToc', 'dsPager
   'dsQ', 'dsResults', 'dsCount', 'dsHits', 'dsSkip', 'dsTop'].map(id => [id, document.getElementById(id)]))
 const { dsArticle: article, dsMain: main, dsMenu: menu, dsQ: q, dsResults: results } = el
 const wide = matchMedia('(min-width: 1100px)')
+
+// A heading reached by its anchor stops below the sticky header (docs.css: scroll-margin-top), however tall the
+// header is: on a phone the search box wraps it onto a second row.
+const headerHeight = () => document.documentElement.style.setProperty('--dtop-h', headerOffset(el.dsTop.getBoundingClientRect().height))
+// without ResizeObserver the margin stays the fixed one in docs.css
+if ('ResizeObserver' in window) {
+  headerHeight()
+  new ResizeObserver(headerHeight).observe(el.dsTop)
+}
 
 const docs = new Map() // page id -> { nodes, title }
 let nav = null

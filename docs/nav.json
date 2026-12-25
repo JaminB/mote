@@ -11,13 +11,17 @@
       "title": "Using Mote",
       "pages": [
         { "file": "library.md", "title": "The library" },
-        { "file": "playing.md", "title": "Playing" }
+        { "file": "playing.md", "title": "Playing" },
+        { "file": "remotes.md", "title": "Remotes" },
+        { "file": "plugins.md", "title": "Plugins and sources" },
+        { "file": "files.md", "title": "Backups, keeping files and offline use" }
       ]
     },
     {
       "title": "The bridge",
       "pages": [
         { "file": "bridge.md", "title": "The bridge" },
+        { "file": "devices.md", "title": "Other devices and sharing" },
         { "file": "motes.md", "title": "Streaming between your Motes" }
       ]
     },
@@ -25,7 +29,8 @@
       "title": "Reference",
       "pages": [
         { "file": "privacy.md", "title": "Privacy" },
-        { "file": "troubleshooting.md", "title": "Troubleshooting" }
+        { "file": "troubleshooting.md", "title": "Troubleshooting" },
+        { "file": "developer.md", "title": "For developers" }
       ]
     }
   ]

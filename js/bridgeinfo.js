@@ -375,7 +375,7 @@ export function quitPlan (info) {
 
 /** One line for the torrent page and the pill's tooltip. */
 export function pillTitle (info) {
-  if (!info) return 'Bridge: TCP, uTP and DHT peers'
+  if (!info) return 'Bridge: TCP peers, trackers and the DHT'
   const s = summary(info)
   return `Bridge ${s.version} · running ${s.uptime} · ${plural(strangers(info), 'peer')}`
 }
