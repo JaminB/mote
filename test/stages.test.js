@@ -550,3 +550,54 @@ describe('mediaFacts', () => {
     expect(mediaFacts(el({ duration: Infinity })).left).toBe(Infinity)
   })
 })
+
+describe('your other Motes giving pieces (bridge 0.9 `fromMotes`)', async () => {
+  const { peersOf, peersText, fromText } = await import('../js/stages.js')
+  it('peersOf: the bridge\'s link to a Mote is not a stranger, once that Mote gave pieces', () => {
+    for (const [count, fromMotes, want, why] of [
+      [3, undefined, { peers: 3, mote: false }, 'an older bridge: as it was'],
+      [3, null, { peers: 3, mote: false }, 'null'],
+      [3, { attached: false, pieces: 0, bytes: 0 }, { peers: 3, mote: false }, 'none attached'],
+      [3, { attached: true, pieces: 0, bytes: 0 }, { peers: 3, mote: false }, 'attached, nothing given yet: the link may not be up'],
+      [3, { attached: true, pieces: 4, bytes: 65536 }, { peers: 2, mote: true }, 'giving: one of the peers is the link'],
+      [1, { attached: true, pieces: 4 }, { peers: 0, mote: true }, 'only the link'],
+      [0, { attached: true, pieces: 4 }, { peers: 0, mote: true }, 'never below none'],
+      [3, { attached: false, pieces: 9 }, { peers: 3, mote: false }, 'gave before, let go now'],
+      [3, { attached: 'yes', pieces: 4 }, { peers: 3, mote: false }, 'attached must be true'],
+      [3, { attached: true, pieces: '4' }, { peers: 3, mote: false }, 'pieces must be a number'],
+      [3, { attached: true, pieces: -1 }, { peers: 3, mote: false }, 'a negative count'],
+      [3, [true], { peers: 3, mote: false }, 'not an object'],
+      [-2, undefined, { peers: 0, mote: false }, 'a bad count'],
+      [NaN, { attached: true, pieces: 1 }, { peers: 0, mote: true }, 'NaN']
+    ]) expect(peersOf(count, fromMotes), why).toEqual(want)
+  })
+  it('peersText / fromText: named, unnamed, with and without strangers', () => {
+    expect(peersText(3)).toBe('3 peers')
+    expect(peersText(1, null)).toBe('1 peer')
+    expect(peersText(0, 'Desk')).toBe('from Desk')
+    expect(peersText(2, 'Desk')).toBe('from Desk and 2 peers')
+    expect(peersText(0, '')).toBe('from your other Mote')
+    expect(peersText(1, '')).toBe('from your other Mote and 1 peer')
+    expect(fromText(3)).toBe('from 3 peers')
+    expect(fromText(2, 'Desk')).toBe('from Desk and 2 peers')
+  })
+  it('the loader: the peers step is done once a Mote gives pieces, and says so', () => {
+    const r = pipeline({ kind: 'video', mode: 'bridge', peers: 0, mote: 'Desk', waited: 90 })
+    expect(r.steps[0]).toMatchObject({ id: 'peers', state: 'done', detail: 'from Desk' })
+    expect(r.steps[0].warn).toBeFalsy()
+    const b = pipeline({ ...base, mode: 'bridge', peers: 2, mote: '', media: null, speed: 2e6 })
+    expect(b.steps.find(s => s.id === 'buffer').detail).toContain('from your other Mote and 2 peers')
+    const w = pipeline({ ...base, mode: 'bridge', peers: 0, mote: 'Desk', received: 0, media: null, source: 'waiting' })
+    expect(w.steps.find(s => s.id === 'buffer').detail).not.toContain('waiting for peers')
+    expect(pipeline({ ...base, mode: 'bridge', peers: 0, received: 0, media: null, source: 'waiting' }).steps.find(s => s.id === 'buffer').detail).toContain('waiting for peers')
+  })
+  it('the torrent line and the dock: never "no peers" while a Mote gives pieces', () => {
+    expect(torrentLine({ torrent: true, metadata: true, peers: 0, mote: 'Desk', waited: 120, mode: 'bridge' })).toEqual({ tone: 'live', text: 'connected · from Desk', notice: null })
+    expect(torrentLine({ torrent: true, metadata: false, peers: 0, mote: '', waited: 120, mode: 'bridge' })).toEqual({ tone: 'wait', text: LABEL.meta, notice: null })
+    expect(torrentLine({ torrent: true, metadata: true, peers: 2, waited: 120, mode: 'bridge' }).text).toBe(LABEL.connected)
+    expect(dockState({ opening: true, peers: 0, mote: 'Desk', waited: 5, mode: 'bridge' })).toMatchObject({ label: DOCK.meta, detail: 'from Desk', warn: false })
+    expect(dockState({ opening: true, peers: 0, mote: null, waited: 90, mode: 'bridge' }).warn).toBe(true)
+    expect(dockState({ loaded: true, paused: false, waiting: true, peers: 0, mote: 'Desk', speed: 1e6, mode: 'bridge' }).detail).toContain('from Desk')
+    expect(dockState({ loaded: true, paused: false, waiting: true, peers: 0, mode: 'bridge', source: 'waiting' }).detail).toBe('waiting for peers')
+  })
+})

@@ -19,7 +19,7 @@ import { BUILDS, currentPlatform, detectPlatform, downloadUrl, SOURCE } from './
 import { bridgeNotice, NOTICE_TEXT, recheckMessage, PREF } from './onboard.js'
 import { summary as bridgeSummary, noSettings, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, pillTitle, overLan, installLine, updateModel, updateConfirm, quitPlan, stillQuit } from './bridgeinfo.js'
 import { newClientId, leaseFor, pausedFor, playerState, createLeaseSender, streamingIncomplete } from './viewing.js'
-import { pipeline, torrentLine, dockState, LABEL, AUDIO_AHEAD, startAt, rateChoices, BOOK_RATES, playError, mediaFacts } from './stages.js'
+import { pipeline, torrentLine, dockState, LABEL, AUDIO_AHEAD, startAt, rateChoices, BOOK_RATES, playError, mediaFacts, peersOf } from './stages.js'
 import { whenReady, createConnector, reopenWhy } from './handles.js'
 import { createStreamGuard, createSoundWatch, exactReader } from './audioguard.js'
 import { readAsf, asfSlicer } from './asf.js'
@@ -37,7 +37,7 @@ import {
 } from './cache.js'
 import {
   parseJoin, joinLink, linkBase, shareLink, joinTries, addrLines, joinAddrs, linkNote, cleanName, checkListing, entryOf, shelves as remoteShelves, statusOf, STATE_DOT,
-  TEXT as BTEXT, stateWords, joinError, joinDone, shareLine, diskShareLine, linkLine, remoteLine, pollDue, MAX_NAME
+  TEXT as BTEXT, stateWords, joinError, joinDone, shareLine, diskShareLine, linkLine, remoteLine, pollDue, MAX_NAME, lenderName
 } from './remotes.js'
 import {
   checkNearby, checkFound, checkOut, nearbyLine, nearbyRows, emptyLine, pairLine, blockedLine, promptOf, pressOk, answerError, askError, searchDue, newest, answerBody, TEXT as NTEXT
@@ -230,6 +230,13 @@ async function restoreTrackers () {
 // partial file is not counted: reading a torrent's page for tags and pictures leaves those behind.
 const onDiskByChoice = hash => !!cacheTorrent(hash)?.files?.some(f => ['kept', 'keeping', 'warming', 'cached'].includes(fileState(f).state))
 const liveOf = hash => engine.mode === 'bridge' ? engine.liveStats(hash) : null
+// A torrent's peers as the loader words them: strangers only, and the name of your other Mote giving it
+// pieces ('' when it cannot be told which), else mote null (stages.js peersOf, remotes.js lenderName)
+function peersFor (hash, count) {
+  const p = peersOf(count, engine.mode === 'bridge' ? cacheTorrent(hash)?.fromMotes : null)
+  return { peers: p.peers, mote: p.mote ? lenderName(R.list, R.listings, hash) : null }
+}
+const liveFor = hash => { const l = liveOf(hash); return l && { ...l, ...peersFor(hash, l.peers) } }
 function fileCache (hash, idx) {
   const f = cacheTorrent(hash)?.files?.[idx]
   return f ? fileState(f, liveOf(hash)?.files?.[idx] ?? null) : null
@@ -2370,7 +2377,7 @@ function updateLive () {
     const t = S.live.get(hash)
     const sum = engine.mode === 'bridge' && cacheTorrent(hash) ? torrentSummary(cacheTorrent(hash), liveOf(hash)) : null
     if (t) {
-      V.peers.textContent = t.numPeers
+      V.peers.textContent = peersFor(hash, t.numPeers).peers
       V.down.textContent = fmtSpeed(t.downloadSpeed)
       V.up.textContent = fmtSpeed(t.uploadSpeed)
       V.cache.textContent = fmtBytes(sum ? sum.cached + sum.kept : t.downloaded)
@@ -2380,7 +2387,7 @@ function updateLive () {
       torrent: !!t,
       connecting: S.connecting.has(hash),
       metadata: !!t?.ready,
-      peers: t?.numPeers || 0,
+      ...peersFor(hash, t?.numPeers || 0),
       received: t?.ready && t.files?.some(f => f.progress > 0) ? 1 : (t?.downloaded || 0),
       waited: t ? (Date.now() - (t.__t0 || Date.now())) / 1000 : 0,
       mode: engine.mode === 'bridge' ? 'bridge' : 'webrtc',
@@ -2443,7 +2450,7 @@ function updateRowDisk (hash, idx, r, fs) {
   r.rc.hidden = !show
   r.row.dataset.disk = show ? fs.state : ''
   if (!show) return
-  const w = fileWords(fs, liveOf(hash))
+  const w = fileWords(fs, liveFor(hash))
   const k = rowKey(fs)
   if (r.rcKey !== k) {
     r.rcKey = k
@@ -2648,7 +2655,7 @@ function factsOf (mine) {
     mode: engine.mode === 'bridge' ? 'bridge' : 'webrtc',
     offline: !navigator.onLine,
     seek,
-    peers: t?.numPeers || 0,
+    ...peersFor(mine.hash, t?.numPeers || 0),
     waited: (now - (t?.__t0 || mine.opened)) / 1000,
     metadata: !!t?.ready,
     received,
@@ -2742,7 +2749,7 @@ async function probeStream (url) {
 const PLAYER_ACTIONS = new Set(['warm', 'keep', 'stopWarm', 'stopKeep'])
 function renderPlayerDisk (mine, force = false) {
   if (tv !== mine || !mine.strip) return
-  const live = liveOf(mine.hash)
+  const live = liveFor(mine.hash)
   const fs = fileCache(mine.hash, mine.idx)
   setText(mine.srcLine, servingLine(live?.serving?.[mine.idx] || null, live, fs).text)
   const c = controls()
@@ -3520,7 +3527,7 @@ function dockFacts () {
   const m = !o ? mediaFacts(audio) : null
   return {
     opening: !!o,
-    peers: t?.numPeers || 0,
+    ...peersFor(ref.h, t?.numPeers || 0),
     metadata: !!t?.ready,
     waited: (now - (o?.at || t?.__t0 || now)) / 1000,
     mode: engine.mode === 'bridge' ? 'bridge' : 'webrtc',
@@ -5456,6 +5463,8 @@ function bridgeField (f) {
   const err = BR.errors[f.key]
   const note = h('small', { id: id + '-n', class: err ? 'bad' : f.pending ? 'bpend' : '' }, err || [f.help, f.note].filter(Boolean).join(' · '))
   const describe = { 'aria-describedby': id + '-n' }
+  // not offered here: only why, no control
+  if (f.kind === 'line') return h('div', { class: 'bfield' }, h('p', { class: 'small quietline', id: id + '-n' }, f.note))
   if (f.kind === 'toggle') {
     return h('div', { class: 'bfield' },
       h('label', { class: 'opt', for: id },
@@ -5569,7 +5578,7 @@ async function askListing (id) {
     const l = checkListing(await engine.remotes.listing(id, R.listings.get(id)?.etag))
     if (!l) R.status.set(id, 'bad')
     else {
-      if (!l.same) { l.entries = l.torrents.map(t => { const e = entryOf(t); e.added = addedMs(e.added); lib.derive(e); return e }); R.listings.set(id, l) }
+      if (!l.same) { l.entries = l.torrents.map(t => { const e = entryOf(t); e.added = addedMs(e.added); lib.derive(e); return e }); R.listings.set(id, l) } else if (R.listings.has(id)) R.listings.get(id).relay = l.relay
       R.status.set(id, 'online')
     }
   } catch (e) { R.status.set(id, statusOf({ status: e.status ?? 0, error: e.message })) }

@@ -1282,7 +1282,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   downloaded and how much of each. A stolen `nearby.json` with the switch on yields data. Reads of up to 16 MiB a
   piece, 4 at once: up to about 64 MiB in memory while lending. `upload` and `upLimit` do not apply to lending.
   **Playing from a pair** (0.9, `relay_pull.rs`, the loopback peer `relay_shim.rs`, setting `fromMotes`, **off by
-  default** until it has been run between two real bridges, applied at once; no control on the page yet; not available
+  default** until it has been run between two real bridges, applied at once; the page's switch **play from your other Motes** in the bridge's settings, drawn only when `/bridge` says `fromMotes.available`, one line instead where it is `false`; not available
   on macOS and Android, where the OS cannot say which process holds a loopback socket): before a load a request waits for
   (a play, a mode, a resume) the bridge asks each bridge that allowed this one and whose sealed list in this run (the
   page's, or one it asks itself, at most once a minute, again after 15 minutes; a list that could not be had is not asked

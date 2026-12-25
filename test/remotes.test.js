@@ -384,3 +384,28 @@ describe('pollDue while a stream plays', () => {
     expect(pollDue({ now: 1e6, last: 0, busy: true })).toBe(false)
   })
 })
+describe('lenders: which of your other Motes gives a torrent (0.9)', async () => {
+  const { checkListing, lenderName } = await import('../js/remotes.js')
+  it('checkListing reads "relay": exactly 1, in full and "same" answers', () => {
+    expect(checkListing({ v: 1, relay: 1, torrents: [torrent()] }).relay).toBe(true)
+    expect(checkListing({ v: 1, relay: 1, same: true }).relay).toBe(true)
+    for (const relay of [undefined, 0, 2, true, '1', null]) expect(checkListing({ v: 1, relay, torrents: [torrent()] }).relay, String(relay)).toBe(false)
+    expect(checkListing(Object.assign(Object.create({ relay: 1 }), { v: 1, torrents: [torrent()] })).relay, 'only its own').toBe(false)
+  })
+  it('lenderName: the only bridge that lends and lists it, else none', () => {
+    const lends = (hashes, relay = true) => ({ relay, torrents: hashes.map(h => ({ infoHash: h })) })
+    const A = 'a'.repeat(40); const B = 'b'.repeat(40)
+    const remotes = [{ id: 'x1', name: 'Desk' }, { id: 'x2', name: 'Attic\u200b PC' }]
+    const L = m => new Map(Object.entries(m))
+    expect(lenderName(remotes, L({ x1: lends([A]), x2: lends([B]) }), A)).toBe('Desk')
+    expect(lenderName(remotes, L({ x1: lends([A]), x2: lends([B]) }), A.toUpperCase()), 'any case').toBe('Desk')
+    expect(lenderName(remotes, L({ x1: lends([A]), x2: lends([B]) }), B), 'cleaned').toBe('Attic PC')
+    expect(lenderName(remotes, L({ x1: lends([A]), x2: lends([A]) }), A), 'two could be').toBe('')
+    expect(lenderName(remotes, L({ x1: lends([A], false), x2: lends([B]) }), A), 'does not lend').toBe('')
+    expect(lenderName(remotes, L({ x2: lends([B]) }), A), 'no list yet').toBe('')
+    expect(lenderName(remotes, new Map(), A)).toBe('')
+    expect(lenderName(null, null, A)).toBe('')
+    expect(lenderName([{ id: 'x1', name: 7 }], L({ x1: lends([A]) }), A), 'a name that is not text').toBe('')
+    expect(lenderName(remotes, L({ x1: { relay: true } }), A), 'no torrents').toBe('')
+  })
+})

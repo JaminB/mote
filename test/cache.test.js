@@ -363,3 +363,18 @@ describe('restoreSupported', () => {
     expect(restoreSupported('junk')).toBe(false)
   })
 })
+
+describe('your other Motes in the file and player lines (bridge 0.9)', () => {
+  it('fileWords: a Mote giving pieces is named, strangers counted apart', () => {
+    const w = fileState(file({ mode: 'warm', have: 50 * MB }))
+    expect(fileWords(w, { peers: 2, down: 2 * MB, mote: 'Desk' }).detail).toBe('50% · 50.0 MB of 100 MB · 2.0 MB/s from Desk and 2 peers')
+    expect(fileWords(w, { peers: 0, down: 2 * MB, mote: '' }).detail).toBe('50% · 50.0 MB of 100 MB · 2.0 MB/s from your other Mote')
+    expect(fileWords(w, { peers: 0, down: 0, mote: null }).detail).toBe('50% · 50.0 MB of 100 MB · waiting for peers')
+    expect(fileWords(w, { peers: 0, down: 0 }).detail).toBe('50% · 50.0 MB of 100 MB · waiting for peers')
+  })
+  it('servingLine: from a Mote, and waiting while one gives pieces', () => {
+    expect(servingLine({ source: 'peers' }, { peers: 1, down: 2 * MB, mote: 'Desk' }).text).toBe('from Desk and 1 peer at 2.0 MB/s')
+    expect(servingLine({ waiting: true }, { peers: 0, down: 0, mote: 'Desk' }).text).toBe('waiting for data · from Desk')
+    expect(servingLine({ waiting: true }, { peers: 0, down: 0, mote: null }).text).toBe('waiting for peers')
+  })
+})

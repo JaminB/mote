@@ -10,13 +10,15 @@ While it is ticked and sharing is on, that bridge can ask which pieces of a torr
 
 ## On the computer that plays
 
-Playing from your other Motes is off for now, until it has been tried between two real computers. To turn it on, set the bridge's setting `fromMotes` to on through its settings (`PUT /settings` with `{"fromMotes": true}`, see [bridge/API.md](../bridge/API.md)); there is no switch for it on the bridge's page yet. It works with a bridge on Windows or Linux only: on macOS and Android the bridge cannot tell which program on the computer connects to it, so the setting stays off there and cannot be turned on.
+Playing from your other Motes is off for now, until it has been tried between two real computers. To turn it on, open **settings**, then **bridge**, and tick **play from your other Motes** (under **your other Motes**); untick it to stop at once. Below the switch the bridge says how much came from your other Motes since it started. It works with a bridge on Windows or Linux only: on macOS and Android the bridge cannot tell which program on the computer connects to it, so there is no switch, only a line saying so. A bridge older than 0.9 has neither.
 
 When you play a torrent, change how it is kept, or resume it, the bridge first asks each bridge that lets it play from there, and whose list names that torrent, which pieces it holds. It does this while it checks the torrent's trackers, so you wait no longer than that check already takes (at most 3 seconds); the asking itself is given at most 2 seconds. A torrent your other Mote was already asked about, and a seek, wait for nothing. If one holds pieces, those come from it; every other piece comes from the swarm as usual, and the torrent is still announced to its trackers and the DHT.
 
 If your other Mote stops answering, playing goes on from the swarm. A piece it was asked for and does not send in time (6 seconds for most torrents, longer for torrents with very large pieces) is fetched from the swarm instead, and that Mote is not asked for pieces again until it answers; after four such failures it is not asked again until the bridge restarts. One that sends pieces slower than about 256 KB a second is set aside the same way. A Mote that says it is busy is asked again after a second or two (or the piece comes from the swarm) and is never set aside for it. A Mote that cannot be reached is asked again only after 1, then 5, then 15 minutes, so it does not slow every play.
 
 Nothing it sends is trusted: every piece is checked against the torrent before it is used, and checked again before it is written. Pieces from your other Mote count against the **download** limit like any other.
+
+While a Mote gives pieces of what you play, the player says so where it names peers: **from Desk**, or **from Desk and 3 peers** (Desk being that bridge's name), and the same on the torrent's page and in the audio dock. When the page cannot tell which of your Motes it is (it knows only from the lists it has read, and more than one may lend that torrent), it says **from your other Mote**. Your other Mote is never counted among the peers there, nor in the bridge's own peer count.
 
 It never asks for a private torrent. Turned off, the bridge stops using your other Motes at once, asks them nothing more and closes the connection it passed their pieces through. When you remove a bridge from this one's devices, nothing more is sent to it from that moment (a request already on its way may still be answered).
 
@@ -34,4 +36,4 @@ The requests go over plain HTTP on your home network or Tailscale, to the addres
 
 ## Not supported yet
 
-This has been tested only inside the bridge's own tests, on one computer. It has never been run between two real bridges, on a real network or over Tailscale. It is not available on macOS or Android. The peer counts the bridge shows count your other Mote as one peer. Going back to a 0.8 bridge: see [Going back to an older bridge](troubleshooting.md#going-back-to-an-older-bridge).
+This has been tested only inside the bridge's own tests, on one computer. It has never been run between two real bridges, on a real network or over Tailscale. It is not available on macOS or Android. The page leaves your other Mote out of the peer counts it shows, but the bridge's own numbers (`/state`, `/events`) still count it as one peer. Going back to a 0.8 bridge: see [Going back to an older bridge](troubleshooting.md#going-back-to-an-older-bridge).
