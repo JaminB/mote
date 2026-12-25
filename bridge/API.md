@@ -380,10 +380,10 @@ a restart (of the page or of the bridge).
       "state": "paused",
       "files": [
         { "path": "Sintel/Sintel.mp4", "length": 129241752, "mode": "warm",
-          "have": 129241752, "complete": true, "localPath": null },
+          "have": 129241752, "complete": true, "localPath": null, "copying": false },
         { "path": "Sintel/poster.jpg", "length": 46115, "mode": "keep",
           "have": 46115, "complete": true,
-          "localPath": "C:\\Users\\a\\Downloads\\Mote\\Sintel\\poster.jpg" }
+          "localPath": "C:\\Users\\a\\Downloads\\Mote\\Sintel\\poster.jpg", "copying": false }
       ]
     }
   ],
@@ -590,11 +590,14 @@ second every file of the torrent. Returns the torrent as in `/state` (one elemen
   later pass, once every copy of that torrent has ended and nobody reads it, links them into place
   together, only if each file is still `keep`, still has every piece verified, its cache copy has the
   length and change time it had when the copy began, its part is the one the copy wrote, and its place
-  is still free, else that part is removed (and tried again later, unless the file left `keep`); each
-  placed copy is flushed before its cache copy is removed. Two copies never write to one place: a
+  is still free, and its bytes outside the file's whole pieces equal the cache's, else that part is
+  removed (and tried again later, unless the file left `keep`); each placed copy is flushed before its
+  cache copy is removed. A part the bridge did not make is never removed. Two copies never write to one place: a
   place being copied to counts as taken. A mode change away from `keep`, dropping the cached data and
-  removing the torrent tell the copy to stop without waiting for it; it ends within 1 MiB and removes
-  its part, and the torrent is not evicted while one runs. A move on one
+  removing the torrent tell the copy to stop without waiting for it: one waiting for its turn ends at
+  once and makes nothing, one copying ends within 1 MiB and removes its part; the torrent is not
+  evicted while one runs. Each file in `/t` and `/state` says `copying` (0.8.1): `true` while a copy of
+  it to the keep folder is under way or waits for its commit. A move on one
   volume is a hard link too. On a volume without hard links (FAT, exFAT, some network shares) the
   bridge renames only into a place it found free; a file created there in the instant between is
   replaced. The index records each part before its copy starts, and keeps it until the file is gone;

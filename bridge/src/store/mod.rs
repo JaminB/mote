@@ -556,6 +556,7 @@ impl Store {
     /// An error when the index could not be written (also for a part recorded in memory by an
     /// earlier try whose save failed): then no copy may start, or a crash part way would leave a
     /// part no record names, whose name `copy_new` refuses for ever.
+    #[cfg(test)]
     fn note_part(&self, p: &Path) -> std::io::Result<bool> {
         let had = record_part(&mut self.index.lock().unwrap().parts, p);
         if !had || self.dirty.load(Ordering::Relaxed) {
@@ -1460,6 +1461,7 @@ fn torrent_json_of(
                 "complete": have >= f.length,
                 "held": f.held,
                 "localPath": kp.map(|p| p.display().to_string()),
+                "copying": app.store.copying(hx, Some(i)),
             })
         })
         .collect();
@@ -2613,14 +2615,36 @@ mod tests {
     #[test]
     fn a_keep_copy_runs_outside_ops_and_is_settled_under_it() {
         let code = store_code();
-        let start = body_of(&code, "fnstart_copy(");
-        assert!(start.contains("copy_checked(a,b,&halt,check,between,sync_part)"));
-        assert!(start.contains("let_slot=slots.acquire_owned().await.ok();"));
-        assert!(!code.contains("asyncfnstart_copy("));
-        let at = |s: &str| start.find(s).unwrap();
-        assert!(at("letbusy=") < at("store.note_part(&part)?"));
-        assert!(at("store.note_part(&part)?") < at("tokio::spawn("));
-        assert!(start.contains("k.part==part||folded(&k.dst)==folded(&c.dst)"));
+        let spawn = body_of(&code, "fnspawn_copy(");
+        assert!(spawn.contains("copy_checked(a,b,&halt,check,step,sync_part)"));
+        assert!(!code.contains("asyncfnspawn_copy(") && !code.contains("asyncfnstart_copies"));
+        let at = |s: &str| spawn.find(s).unwrap();
+        // a stopped queued copy ends before a slot; the stop is asked again with the slot
+        assert!(at("ifwatch.load(Ordering::Relaxed){returnstopped();}") < at("acquire_owned()"));
+        assert!(
+            spawn
+                .matches("ifwatch.load(Ordering::Relaxed){returnstopped();}")
+                .count()
+                == 2
+        );
+        assert!(at("acquire_owned()") < at("spawn_blocking("));
+        let prep = body_of(&code, "fnprepare_copy(");
+        assert!(prep.find("letbusy=").unwrap() < prep.find("record_part(").unwrap());
+        let batch = body_of(&code, "fnstart_copies_by(");
+        let at = |s: &str| batch.find(s).unwrap();
+        assert!(at("prepare_copy(store,c,&ready)") < at("save(store)"));
+        assert!(at("save(store)") < at("spawn_copy(store,hx,p,between.clone())"));
+        assert!(
+            batch.contains("returnfailed;}}for") || batch.contains("returnfailed;}}forpinready")
+        );
+        // the part is made before the source is opened, and removed only when made here
+        let part = body_of(&code, "fncopy_part(");
+        assert!(part.find(".create_new(true)").unwrap() < part.find("copy(src,part)").unwrap());
+        let checked = body_of(&code, "fncopy_checked(");
+        assert!(!checked.contains("create_new"));
+        assert!(body_of(&code, "fndrop_copy(")
+            .contains("ife.created&&store.index.lock().unwrap().parts.contains(&c.part)"));
+        assert!(code.contains("\"copying\":app.store.copying(hx,Some(i)),"));
         let within = |sig: &str, at: usize| {
             let from = code.find(sig).unwrap();
             (from..from + body_of(&code, sig).len()).contains(&at)
@@ -2628,12 +2652,13 @@ mod tests {
         for (call, sites) in [
             (
                 "copy_checked(",
-                &["fncopy_checked(", "fncopy_new(", "fnstart_copy("][..],
+                &["fncopy_checked(", "fncopy_new(", "fnspawn_copy("][..],
             ),
             (
                 "copy_part(",
-                &["fncopy_part(", "fnstart_copy(", "fnkeep_copy_over("][..],
+                &["fncopy_part(", "fnspawn_copy(", "fnkeep_copy_over("][..],
             ),
+            ("spawn_copy(", &["fnspawn_copy(", "fnstart_copies_by("][..]),
             (
                 "finish_copy(",
                 &["fnfinish_copy(", "asyncfnplace_into(", "fnkeep_copy_over("][..],

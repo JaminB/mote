@@ -886,12 +886,16 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   `place_part`). Without hard links (FAT, exFAT, some shares) it is renamed only into a place found free; a file made in
   that instant is replaced (not caught: no portable no-replace rename). A copy back into the cache goes straight to its
   place. From 0.8.1 a copy across volumes runs outside `ops`: the batch's take-out finds it (`keep_first` answers
-  another volume; `keep_batch`), the torrent is loaded again and the copy starts (`start_copy`: refused while another copy
-  writes to that place or part, any case, so a part another copy owns is never taken for a leftover; its part recorded on
-  disk first; then a task waiting for one of 2 copy slots, `COPIES_AT_ONCE`, runs `copy_part` in a blocking task nothing
-  waits for: `copy_checked` looks at a stop flag between 1 MiB blocks, hashes every whole piece inside the file as it
-  reads and compares it with the info dict's (`PieceCheck`; a piece shared with a neighbour is left to the bitfield), and
-  syncs the part once whole (`sync_part`)), so plays, pauses, the tick and the exit flush no longer wait behind it, and
+  another volume; `keep_batch`; the info dict's piece hashes are read only then), the torrent is loaded again and the
+  batch's copies start (`start_copies_by`: each prepared, `prepare_copy`: refused while another copy, running or of this
+  batch, writes to that place or part, any case, so a part another copy owns is never taken for a leftover; its part
+  recorded; then the index saved once for the batch, and only once that returned Ok each copy started, `spawn_copy`; a
+  save that fails starts none and takes their records out again). Each waits in a task for one of 2 copy slots
+  (`COPIES_AT_ONCE`; stopped meanwhile it ends at once, within 100 ms, and makes nothing), then runs `copy_part` in a
+  blocking task nothing waits for: the part is made (`create_new`) before the source is opened, so a failure removes only
+  a part this copy made (`Copied::created`); `copy_checked` looks at a stop flag between 1 MiB blocks, hashes every whole
+  piece inside the file as it reads and compares it with the info dict's (`PieceCheck`; a piece shared with a neighbour
+  is left to the bitfield), and syncs the part once whole (`sync_part`). So plays, pauses, the tick and the exit flush no longer wait behind it, and
   a play of the file reads the cache copy, which stays whole and verified until the commit. Any other batch counts a
   place a copy writes to as taken (`copy_places`, case folded), and no batch of a torrent runs while one of its copies
   runs or waits. Each tick (`settle_copies`, under `ops`, after `load_unloaded`) settles only the torrents whose copies
@@ -900,16 +904,19 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   longer `keep` and unkept: the part goes; the copy failed (a piece that did not match included), a piece of the file not
   in the bitfield, the cache file's length or change time not as at the start (or not the file's length,
   `source_matches`), the part not recorded, not a regular file of that length or not as the copy left it
-  (`part_matches`: its length and change time at the end), or its place taken: the part goes (never a file the copy step
-  refused) and the file waits for its backoff; the torrent not loaded (or checking) or read: it waits. One that waits holds
-  its torrent's other places (`batch`), so a torrent's copies land together: `place_copies` takes the torrent out once,
-  links each part into place, makes it durable (`sync_placed`; on Unix the directory too) and only then removes the cache
+  (`part_matches`: its length and change time at the end), or its place taken: the part goes (only a part this copy made; a
+  record it added for a part it never made goes too) and the file waits for its backoff; the torrent not loaded (checking
+  included, `now_of`) or read: it waits. A Place needs the torrent loaded and unread, as every other copy of it does, so a
+  torrent's copies are placed together or wait together: `place_copies` takes the torrent out once, compares each part's
+  bytes outside its whole pieces (each end under one piece, the whole file when it holds none) with the cache file, now
+  verified by the bitfield (`ends_match`; a difference drops that part, tried again), links each part into place, makes it durable (`sync_placed`; on Unix the directory too) and only then removes the cache
   copy (`finish_copy_by`), keeps each (`land`, as a move on one volume), and loads it again: a piece a file shares with
   its neighbour is cleared once, after both. A file being copied is not moved again (`Store::copying`), its torrent is
   not evicted (`evict_pinned`), a drop of its data (forget, drop, eviction) and a mode change away from keep only tell
   its copies to stop (`cancel_copies`, no wait: the drop goes ahead), and the exit stops every copy before it pauses
   (`stop_copies`; the runtime's shutdown waits up to 10 s for their blocking tasks). A stopped copy's commit never
-  passes; it ends at its next block, removing its own part, and the tick then drops it; until its task ends it stays,
+  passes; one still waiting for a slot ends at once and makes nothing, one copying ends at its next block, removing the
+  part it made, and the tick then drops it; until its task ends it stays,
   pinning its torrent, recording its part and keeping a re-added torrent's files from a new batch, and it reads only
   its cache file and writes only its part. A copy task that never ended (a hung disk) keeps all three for the run; a
   part left so, already whole, or cut off by a hard kill stays recorded for the start sweep. Pinned by a source scan
@@ -917,7 +924,13 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   torrent out and loads it once only to learn that, and the commit takes it out once more (two sample checks); a copy
   waiting for its commit while the torrent is read keeps its part until nobody reads it, and holds its torrent's other
   copies too; a batch that moved one file on the same volume and copies another (a hard link failing for that one file)
-  clears their shared piece at the move, so the copy's commit then finds it missing and waits for it to be fetched again.
+  clears their shared piece at the move, so the copy's commit then finds a piece missing and drops it: the whole file is
+  copied again after its backoff, once that piece was fetched again. A copy that copied nothing for 5 minutes
+  (`COPY_STALL`, a hung disk or share) is said once in the log (`stalled_copies`, hash, index and byte counts only); `/t`
+  and `/state` say `copying` per file while one is under way or waits for its commit (the page does not show it yet). On a
+  network share (SMB) a file's change time may be set when it is closed rather than when written: a part's change time
+  read at the end of its copy could then differ at the commit (`part_matches`) and drop every copy to that share, each
+  tried again; never tried.
   Unit-tested on every system with real copies held part way by a seam (`between`) in a test-sized block (4 KiB): two
   copies to one place, a running copy holding its torrent's others and the settle of another torrent waiting on none, a
   stop and a forget mid-copy, a dropped and a refused part, both of a torrent's copies placed in one take-out with their
