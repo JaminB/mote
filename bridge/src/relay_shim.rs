@@ -620,7 +620,7 @@ mod tests {
         /// every fetch fails while set
         failing: std::sync::atomic::AtomicBool,
         /// fetches that still succeed while `failing` is set
-        budget: std::sync::atomic::AtomicU32,
+        budget: Mutex<u32>,
         log: Mutex<Vec<(u32, std::time::Instant, bool)>>,
     }
 
@@ -685,11 +685,12 @@ mod tests {
             _hash: Hash,
             index: u32,
         ) -> impl Future<Output = Result<Vec<u8>, String>> + Send {
-            let failing = self.failing.load(Ordering::SeqCst)
-                && self
-                    .budget
-                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |b| b.checked_sub(1))
-                    .is_err();
+            let failing = self.failing.load(Ordering::SeqCst) && {
+                let mut b = self.budget.lock().unwrap();
+                let spent = *b == 0;
+                *b = b.saturating_sub(1);
+                spent
+            };
             self.log
                 .lock()
                 .unwrap()
@@ -1515,7 +1516,7 @@ mod tests {
             eprintln!("relay_proof c: redial after the 1st failure {r1:?}; failed piece from the seed {from_seed:?} after the close");
             // 3: the next visit gets three good pieces (librqbit resets its backoff on a good
             // piece), then fails again
-            fake.budget.store(3, Ordering::SeqCst);
+            *fake.budget.lock().unwrap() = 3;
             until("redial 2", limit, || n(&st.accepted) == 3).await;
             let r2 = closed2.elapsed();
             eprintln!("relay_proof c: redial after the 2nd failure {r2:?}");
