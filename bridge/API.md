@@ -1756,7 +1756,10 @@ the client's end of the socket: Windows' TCP table, Linux's `/proc`; a table tha
 torrent attached, not private, while `fromMotes` is on. It runs beside the tracker check, so the load waits at most
 that check's 3 s, never both; the lenders' part is bounded at 2 s. A torrent already attached to the same lenders, and a
 second request while one prepares, wait for nothing. A bridge removed here (`DELETE /remotes/{id}`, or a yes taken back
-with `DELETE /nearby/ask/{id}`) is asked nothing more at once.
+with `DELETE /nearby/ask/{id}`) is sent nothing more at once: not by a load or a list under way that read it before,
+nor by a request that already held it (each send checks), though one already sent may still be answered. Re-paired,
+the old pair sends nothing more and shares its 2 places with the new. With `fromMotes` turned off, a prepare under way
+attaches nothing, nothing more is sent, and the loopback peer closes its connections (`connections` goes to 0).
 
 Where the OS cannot say which process holds a loopback socket (macOS, Android) it is not available: `fromMotes` reads
 `false`, `PUT /settings` with `"fromMotes": true` is `400` `fromMotes is not available on this system`, `locked` names
@@ -1775,15 +1778,18 @@ machine's address.
   as exactly `{"epoch","next"}`, and an epoch moved asks `have` again.
 - Time limits: 3 s to connect, 12 s for the answer's headers, and for one piece from one lender, everything included,
   3/4 of the loopback peer's own bound (8 s, or the piece at 256 KiB/s, whichever is longer: so 6 s up to 2 MiB). A
-  lender past it counts as failed before librqbit's connection to the loopback peer gives up. A lender slower than
-  256 KiB/s (plus 0.5 s) for 3 pieces in a row counts as one failure. Bodies over what was asked (the piece's length,
+  lender that was sent the request and says nothing more within it, with no `429`/`503` for that piece, counts as failed
+  before librqbit's connection to the loopback peer gives up. A lender whose bodies come slower than 256 KiB/s (plus
+  0.5 s, first byte to last) for 3 pieces in a row counts as one failure. Bodies over what was asked (the piece's length,
   or 128 bytes for a refusal, plus the seal) are refused, by their `Content-Length` before a byte is read and as they
   come.
 - Nothing from another bridge is trusted: an answer opens only under the pair's key for its own request and status,
   and a piece goes to librqbit only once its SHA-1 is the info dict's (librqbit checks it again).
 - A lender that answers `404` for a piece no longer holds that piece for this bridge (only that piece's bit is cleared,
-  until its next `have`); `429` and `503` wait 1 s and 2 s and, when no other lender holds the piece, the same lender is
-  asked again within the piece's bound (never counted as a failure); anything else (no answer in time, a bad seal, a
+  until its next `have`); `429` and `503` wait 1 s and 2 s (another lender that holds the piece and is not waiting is
+  asked first) and, when no other lender holds the piece, the same lender is asked again while a request has room
+  before the piece's bound (12 s, at most a quarter of it); never counted as a failure, nor is the bound running out
+  after one or while waiting for that lender's 2 places; anything else (no answer in time, a bad seal, a
   wrong piece) hides that lender until a `have` answers, after 2 s, doubling to 2 minutes, and after 4 in a row that
   lender is left for this run. A failed piece also ends librqbit's connection to
   the loopback peer, which librqbit then retries on its own backoff.

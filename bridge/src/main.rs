@@ -485,7 +485,7 @@ async fn run(
         running.cache_limit = Some(limit); // what --cache-limit set, not what the file says
     }
     // where the loopback peer cannot tell who connects, streaming from other Motes reads off
-    running.from_motes &= relay_pull::AVAILABLE;
+    running.from_motes = relay_pull::usable(running.from_motes, relay_pull::AVAILABLE);
 
     if state == install::State::Installed && persistent {
         // the start-at-login entry follows the saved setting (someone may have removed it by hand)

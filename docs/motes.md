@@ -14,11 +14,11 @@ Playing from your other Motes is off for now, until it has been tried between tw
 
 When you play a torrent, change how it is kept, or resume it, the bridge first asks each bridge that lets it play from there, and whose list names that torrent, which pieces it holds. It does this while it checks the torrent's trackers, so you wait no longer than that check already takes (at most 3 seconds); the asking itself is given at most 2 seconds. A torrent your other Mote was already asked about, and a seek, wait for nothing. If one holds pieces, those come from it; every other piece comes from the swarm as usual, and the torrent is still announced to its trackers and the DHT.
 
-If your other Mote stops answering, playing goes on from the swarm. A piece it does not send in time (6 seconds for most torrents, longer for torrents with very large pieces) is fetched from the swarm instead, and that Mote is not asked for pieces again until it answers; after four such failures it is not asked again until the bridge restarts. One that sends pieces slower than about 256 KB a second is set aside the same way. A Mote that cannot be reached is asked again only after 1, then 5, then 15 minutes, so it does not slow every play.
+If your other Mote stops answering, playing goes on from the swarm. A piece it was asked for and does not send in time (6 seconds for most torrents, longer for torrents with very large pieces) is fetched from the swarm instead, and that Mote is not asked for pieces again until it answers; after four such failures it is not asked again until the bridge restarts. One that sends pieces slower than about 256 KB a second is set aside the same way. A Mote that says it is busy is asked again after a second or two (or the piece comes from the swarm) and is never set aside for it. A Mote that cannot be reached is asked again only after 1, then 5, then 15 minutes, so it does not slow every play.
 
 Nothing it sends is trusted: every piece is checked against the torrent before it is used, and checked again before it is written. Pieces from your other Mote count against the **download** limit like any other.
 
-It never asks for a private torrent. Turned off, the bridge stops using your other Motes at once and asks them nothing. When you remove a bridge from this one's devices, it is asked nothing more from that moment.
+It never asks for a private torrent. Turned off, the bridge stops using your other Motes at once, asks them nothing more and closes the connection it passed their pieces through. When you remove a bridge from this one's devices, nothing more is sent to it from that moment (a request already on its way may still be answered).
 
 ## What the other Mote learns
 

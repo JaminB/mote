@@ -164,6 +164,8 @@ async fn prepare_motes(app: &App, hx: &str, id: Id20) {
     if !app.pull.on() {
         return;
     }
+    // before the bridges are read: one taken away from here on is not asked by this load
+    let since = app.pull.generation();
     let hosts = app
         .nearby
         .as_ref()
@@ -176,7 +178,7 @@ async fn prepare_motes(app: &App, hx: &str, id: Id20) {
     let private = app.store.private_of(&app.session, id);
     let info = app.store.info_path(hx);
     let g = move || crate::relay_pull::geometry_of(&std::fs::read(info).ok()?, id);
-    app.pull.prepare(id.0, private, g, hosts).await;
+    app.pull.prepare_since(id.0, private, g, hosts, since).await;
 }
 
 /// `prepare_load` for several torrents a request will load (resume all), before `ops`: one check
@@ -687,7 +689,8 @@ mod tests {
         let sq: String = code.chars().filter(|c| !c.is_whitespace()).collect();
         for want in [
             "letfor_motes=!need&&motes_reload_due(app,&h,own)&&app.store.has_info(&hx);letneed=reload_wanted(need,for_motes);reload_when(h,need,async{",
-            "letg=move||crate::relay_pull::geometry_of(&std::fs::read(info).ok()?,id);app.pull.prepare(id.0,private,g,hosts).await;",
+            "letsince=app.pull.generation();lethosts=app",
+            "letg=move||crate::relay_pull::geometry_of(&std::fs::read(info).ok()?,id);app.pull.prepare_since(id.0,private,g,hosts,since).await;",
             "tokio::join!(prepare_motes(app,hx,id),trackers);",
         ] {
             assert_eq!(sq.matches(want).count(), 1, "{want}");

@@ -242,7 +242,7 @@ A **static web page** that streams magnet links (WebTorrent over WebRTC), plus a
    `relay_host.rs`, `tid` / `Window64` / `Request::parse` in `relay.rs`, the asking side's `conflict_ok` / `Counter` / `Standing` / `outcome_of` /
    `addrs_of` / `cap_of` / `path_of` / `piece_bound` / `too_slow` / `Motes::attach` and `Motes::piece` (`piece_ok` before the seeder gets it) / `list_relay` / `lenders_of` / `attach_wanted` /
    `peer_given` / `reload_for_shim` / `list_due` / `list_backoff` / `geometry_of` / `Pull::initial_peer` / `Pull::reload_due` /
-   `Pull::forget_host` in `relay_pull.rs`, `motes_reload_wanted` / `reload_wanted` in `store/tracking.rs`, the settings'
+   `Pull::forget_host` / `Motes::forgotten_since` / `Motes::lookup` / `usable` in `relay_pull.rs`, `motes_reload_wanted` / `reload_wanted` in `store/tracking.rs`, the settings'
    `fromMotes` lock (`Locks::from_motes`), the loopback peer's admission `own_socket` / `owner_of` / `row_in` /
    `owner_of_row` / `client_row` / `rows_of` / `inode_in` / `client_inode` / `admit_owner` in `relay_shim.rs`, `held_in` / `session_bits` (`Lending::held`) in
    `store/mod.rs`, `put_pair` / `streaming` in `nearby.rs`, the share listener's `conn_admit` / `Conns` / `Conn` / `accept_again_at_once` in `share.rs`, `parse_remote` / `addresses_ok` / `remote_dest_ok` / `dest_allowed` / `check_list` in
@@ -1293,14 +1293,19 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   prepares. The bridge gives librqbit its loopback peer as an initial peer when a lender holds a piece; a handle restored
   from librqbit's session list is loaded again before it starts (pieces kept). Pieces that lender lacks come from the
   swarm as before: librqbit still announces to trackers and the DHT. A bridge taken away here (removed, a yes taken
-  back) is asked nothing more at once (`Pull::forget_host`); one at another address or re-paired is asked there from the
-  next load. **Worst case added to a play**: the load's wait above (at most 3 s, as before 0.9), then a piece the player
-  waits on that librqbit asked of the loopback peer: a lender that stalls holds it at most `piece_bound` (3/4 of the
-  loopback peer's own bound: 6 s for pieces up to 2 MiB, up to 48 s for a 16 MiB piece) before it is counted as failed and
+  back) is sent nothing more at once (`Pull::forget_host`: `Motes::forget` bumps a generation that an attach, a list
+  under way and every send of a request already holding that bridge check after each wait); one at another address or
+  re-paired is asked there from the next load, the old pair sending nothing more and its 2 places shared with the new.
+  Turned off, a prepare under way attaches nothing, nothing more is sent, and the loopback peer closes its connections. **Worst case added to a play**: the load's wait above (at most 3 s, as before 0.9), then a piece the player
+  waits on that librqbit asked of the loopback peer: a lender that was sent the request and stalls holds it at most
+  `piece_bound` (3/4 of the loopback peer's own bound: 6 s for pieces up to 2 MiB, up to 48 s for a 16 MiB piece) before
+  it is counted as failed and
   librqbit gets the piece elsewhere; a lender that answers its `have` but stalls on pieces can do that at most 4 times in a
   run (2, 4, 8 s apart, each costing librqbit's backoff for the loopback peer, 10 s, then longer) before it is left; one
-  slower than 256 KiB/s (plus 0.5 s) for 3 pieces in a row is hidden the same way; a busy one (429, 503) is waited for
-  (1 s, 2 s) within the same bound, never counted. Unit-tested, against `relay_host`'s own routes and a scripted lender on
+  slower than 256 KiB/s (plus 0.5 s, timed on the body, first byte to last) for 3 pieces in a row is hidden the same
+  way; a busy one (429, 503) is waited for (1 s, 2 s) within the same bound while a request still has room (12 s, at most
+  a quarter of the bound), another lender not waiting asked first, and never counted as a failure, also when the bound
+  runs out after a refusal or while waiting for one of that lender's 2 places. Unit-tested, against `relay_host`'s own routes and a scripted lender on
   127.0.0.1, and against real librqbit sessions (Linux in CI only, `relay_proof_i`: a file's pieces from the lender over
   HTTP while a seed held the other file, then a lender that went away mid-way with the torrent completed from the seed).
   Never run between two real bridges, on a real network or over Tailscale, or on Linux outside CI. Not done: the swarm

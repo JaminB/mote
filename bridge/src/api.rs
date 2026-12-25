@@ -1276,7 +1276,7 @@ fn apply_live(app: &App, s: &crate::settings::Settings) {
     r.discover = s.discover;
     r.autostart = s.autostart;
     r.tracker_list = s.tracker_list;
-    r.from_motes = s.from_motes;
+    r.from_motes = crate::relay_pull::usable(s.from_motes, crate::relay_pull::AVAILABLE);
 }
 
 /// Answer first, then shut down cleanly; `main` starts the same program again (same path, same
@@ -2912,11 +2912,13 @@ async fn remotes_relay_list(
     use crate::remotes::{fetch_any, fetch_sealed, said_alt, Scope, LIST_TIMEOUT};
     let etag = q.get("etag").map(String::as_str);
     let ts = on_tailscale();
+    // before the bridge is read: taken away while its list is asked, the list is not kept
+    let since = app.pull.generation();
     let got = if let Some(h) = paired_host(&app, &id) {
         let r = fetch_sealed(Scope::Lan, &h, ts, etag, LIST_TIMEOUT).await;
         // what it lends this bridge (`"relay": 1`) and which torrents: memory only
         if let Ok((b, _)) = &r {
-            app.pull.note_list(&h.id, b);
+            app.pull.note_list_since(&h.id, b, since);
         }
         // where it is reached from outside the home, in its own (sealed) words
         let alt = r.as_ref().ok().and_then(|(b, _)| said_alt(b));
@@ -3168,6 +3170,9 @@ mod tests {
             "unpair(&pid,|d|save_nearby(&app,d));app.lender.forget(&pid);",
             ".put_pair(&pid,&body,|d|save_nearby(&app,d));app.lender.forget(&pid);",
             "app.pull.forget_host(&id);returnforget_reached_if_gone(done,&app.reached,&id)",
+            "letsince=app.pull.generation();letgot=ifletSome(h)=paired_host(&app,&id){",
+            "app.pull.note_list_since(&h.id,b,since);",
+            "r.from_motes=crate::relay_pull::usable(s.from_motes,crate::relay_pull::AVAILABLE);",
             "letdone=n.cancel(&id,|d|save_nearby(&app,d));",
             "{app.pull.forget_host(gone);}drop(n);",
         ] {

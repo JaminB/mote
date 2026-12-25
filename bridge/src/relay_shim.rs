@@ -615,7 +615,11 @@ async fn sync<S: PieceSource>(
     told: &mut Vec<u8>,
     ctx: &Ctx<S>,
 ) -> Result<(), Close> {
-    let now = held(ctx.source.have(&ctx.hash), &ctx.g);
+    // let go (the setting off, the torrent detached): an idle connection is closed too
+    let Some(have) = ctx.source.have(&ctx.hash) else {
+        return Err(Close::Gone);
+    };
+    let now = held(Some(have), &ctx.g);
     match announce(told, &now, ctx.g.pieces()) {
         Announce::Nothing => {}
         Announce::Haves(v) => {
