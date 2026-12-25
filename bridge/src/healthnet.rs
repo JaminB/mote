@@ -229,7 +229,9 @@ impl Health {
                         .iter()
                         .filter(|(a, _)| g.cache.get(&a.hash, now).is_none())
                         .count();
+                    // reserved now, and given back after the round for those no scrape carried
                     let mut granted = g.new.grant(new, now);
+                    let mut reserved: Vec<Hash> = Vec::new();
                     let per: Vec<(Hash, Vec<String>)> = with
                         .into_iter()
                         .filter(|(a, _)| {
@@ -238,12 +240,16 @@ impl Health {
                             }
                             let ok = granted > 0;
                             granted = granted.saturating_sub(1);
+                            if ok {
+                                reserved.push(a.hash);
+                            }
                             ok
                         })
                         .map(|(a, t)| (a.hash, t))
                         .collect();
-                    health::plan(&per, public)
+                    (health::plan(&per, public), reserved)
                 };
+                let (plan, reserved) = plan;
                 if plan.is_empty() {
                     // a round with no tracker to ask: it asked none
                     self.inner.lock().unwrap().last = (0, 0);
@@ -253,7 +259,7 @@ impl Health {
                 // spawned: the round ends and is remembered even if the page stops waiting
                 let _ = tokio::spawn(async move {
                     let _g = guard;
-                    me.run_round(plan).await
+                    me.run_round(plan, reserved).await
                 })
                 .await;
             }
@@ -301,7 +307,9 @@ impl Health {
         (facts, g.last)
     }
 
-    async fn run_round(self: Arc<Self>, plan: Vec<(String, Vec<Hash>)>) {
+    /// `reserved`: new hashes charged to the new-hash budget for this round; those no scrape
+    /// carried (no address, or the tracker's packet budget spent) are given back at its end.
+    async fn run_round(self: Arc<Self>, plan: Vec<(String, Vec<Hash>)>, reserved: Vec<Hash>) {
         let started = Instant::now();
         let deadline = tokio::time::Instant::now() + self.round_for;
         // every name first: one address under two names (or two spellings) is asked once, and
@@ -338,12 +346,16 @@ impl Health {
             let me = self.clone();
             set.spawn(async move {
                 let o = me.ask_tracker(addr, &hashes, deadline, started).await;
-                (names, o)
+                (names, o, hashes)
             });
         }
+        let mut sent: std::collections::HashSet<Hash> = std::collections::HashSet::new();
         while let Some(r) = set.join_next().await {
-            if let Ok(x) = r {
-                done.push(x);
+            if let Ok((names, o, hashes)) = r {
+                if !matches!(o, Outcome::Skipped) {
+                    sent.extend(hashes);
+                }
+                done.push((names, o));
             }
         }
         let now = Instant::now();
@@ -387,6 +399,8 @@ impl Health {
             );
         }
         g.last = (asked, answered);
+        g.new
+            .refund(reserved.iter().filter(|h| !sent.contains(*h)).count());
     }
 
     async fn socket(&self) -> Option<Arc<UdpSocket>> {
@@ -547,7 +561,8 @@ impl Health {
                 _ => missed = true,
             }
         }
-        if missed {
+        // a packet answered counts, also when the other was lost (its hashes stay unanswered)
+        if missed && out.is_empty() {
             Outcome::Missed
         } else {
             Outcome::Answered(started.elapsed(), out)
@@ -646,6 +661,8 @@ mod tests {
         Error,
         Silent,
         Huge,
+        /// Answers a scrape of 74 hashes, never a shorter one (the second packet of 100).
+        FirstOnly,
     }
 
     struct Fake {
@@ -707,8 +724,10 @@ mod tests {
                         }
                     }
                 }
+                let short_scrape = action == 2 && (n - 16) / 20 < health::PER_PACKET;
                 match act {
                     Act::Silent => {}
+                    Act::FirstOnly if short_scrape => {}
                     Act::FromElsewhere => {
                         let _ = other.send_to(&r, from).await;
                     }
@@ -974,15 +993,71 @@ mod tests {
         }
         let (facts, _) = h.check(&[ask(99)], std::slice::from_ref(&good.url)).await;
         assert_eq!(facts[0].1.state, State::Fresh);
-        // and it still holds when spent on hashes really asked
+        // and it still holds when spent on hashes really asked (a tracker each, so every packet goes)
         let h = net();
+        let mut each = Vec::new();
         for k in 0..6 {
-            h.check(&many(k), std::slice::from_ref(&good.url)).await;
+            let t = fake(Act::Good).await;
+            h.check(&many(k), std::slice::from_ref(&t.url)).await;
+            each.push(t);
         }
         let before = good.packets.load(Ordering::SeqCst);
         let (facts, _) = h.check(&[ask(99)], std::slice::from_ref(&good.url)).await;
         assert_eq!(facts[0].1.state, State::Pending);
         assert_eq!(good.packets.load(Ordering::SeqCst), before);
+    }
+
+    /// A tracker that answers one packet of a round and not the other: the answered packet's
+    /// counts are kept, the other hashes stay pending.
+    #[tokio::test]
+    async fn an_answered_packet_counts_when_the_other_is_lost() {
+        let f = fake(Act::FirstOnly).await;
+        let h = net();
+        let (facts, tr) = h.check(&many(0), std::slice::from_ref(&f.url)).await;
+        assert_eq!(tr, (1, 1), "it answered");
+        let fresh = facts
+            .iter()
+            .filter(|(_, x)| x.state == State::Fresh)
+            .count();
+        let pending = facts
+            .iter()
+            .filter(|(_, x)| x.state == State::Pending)
+            .count();
+        assert_eq!(
+            (fresh, pending),
+            (health::PER_PACKET, 100 - health::PER_PACKET)
+        );
+    }
+
+    /// A hash asked again while no tracker answers it (so nothing is cached) is charged to the
+    /// new-hash budget once in its window, not at every ask.
+    #[tokio::test]
+    async fn an_unanswered_hash_is_charged_once() {
+        let silent = fake(Act::Silent).await;
+        let good = fake(Act::Good).await;
+        let h = net();
+        for _ in 0..7 {
+            let (facts, _) = h.check(&many(0), std::slice::from_ref(&silent.url)).await;
+            assert!(facts.iter().all(|(_, f)| f.state == State::Pending));
+        }
+        let (facts, _) = h.check(&[ask(99)], std::slice::from_ref(&good.url)).await;
+        assert_eq!(facts[0].1.state, State::Fresh, "100 charged, not 700");
+    }
+
+    /// Hashes a round could not send (the tracker's packet budget spent) are not charged to the
+    /// new-hash budget: only those in a scrape that went out are.
+    #[tokio::test]
+    async fn hashes_never_sent_are_not_charged() {
+        let good = fake(Act::Good).await;
+        let h = net();
+        for k in 0..6 {
+            h.check(&many(k), std::slice::from_ref(&good.url)).await;
+        }
+        // the tracker's burst lets only a few packets out: most of the 600 hashes were never sent
+        assert!(good.packets.load(Ordering::SeqCst) <= 6);
+        tokio::time::sleep(Duration::from_millis(2_100)).await;
+        let (facts, _) = h.check(&[ask(99)], std::slice::from_ref(&good.url)).await;
+        assert_eq!(facts[0].1.state, State::Fresh, "200 charged, not 600");
     }
 
     /// One tracker spelled two ways (the public list's and a torrent's own), or two names of one

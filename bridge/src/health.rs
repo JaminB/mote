@@ -540,6 +540,13 @@ impl Budget {
         true
     }
 
+    /// Give back `n` of the latest takes (what a round reserved and could not send).
+    pub fn refund(&mut self, n: usize) {
+        for _ in 0..n.min(self.at.len()) {
+            self.at.pop_back();
+        }
+    }
+
     /// As many of `n` as are left; how many were taken.
     pub fn grant(&mut self, n: usize, now: Instant) -> usize {
         let k = n.min(self.left(now));
@@ -728,12 +735,13 @@ impl Observed {
         self.win[self.len] = (t_ms, bytes);
         self.len += 1;
         self.peers = self.peers.max(peers);
-        self.at = unix;
         let (t0, b0) = self.win[0];
         let span = t_ms - t0;
         (span >= SPAN_MIN_MS).then(|| {
             let r = (bytes - b0).saturating_mul(1000) / span;
             self.peak = self.peak.max(r);
+            // when it was measured: a tick that measures no rate never renews an old measurement
+            self.at = unix;
             r
         })
     }
@@ -741,7 +749,8 @@ impl Observed {
     /// What the index keeps: only once it fetched for a second or more.
     pub fn seen(&self) -> Option<Seen> {
         let secs = self.fetching_ms / 1000;
-        (secs > 0).then_some(Seen {
+        // and only once a rate was measured: seconds of short stretches alone say nothing of speed
+        (secs > 0 && self.peak > 0).then_some(Seen {
             at: self.at,
             peak: self.peak,
             peers: self.peers,
@@ -1180,6 +1189,14 @@ mod tests {
         assert_eq!(n.grant(100, t0), 50);
         assert_eq!(n.grant(1, t0), 0);
         assert_eq!(n.grant(10, t0 + Duration::from_secs(600)), 10);
+        // what a round could not send goes back, newest first, never more than was taken
+        let mut r = Budget::new(10, Duration::from_secs(600));
+        assert_eq!(r.grant(4, t0), 4);
+        assert_eq!(r.grant(4, t0 + Duration::from_secs(1)), 4);
+        r.refund(3);
+        assert_eq!(r.grant(10, t0 + Duration::from_secs(2)), 5);
+        r.refund(100);
+        assert_eq!(r.grant(10, t0 + Duration::from_secs(2)), 10);
     }
 
     #[test]
@@ -1367,6 +1384,20 @@ mod tests {
         o.fold(62_000, 150 * mb, 1, 202);
         assert_eq!(o.peak, mb);
         assert_eq!(o.seen().unwrap().secs, 14);
+        // the measurement keeps its own time: ticks that measure no rate never renew it
+        assert_eq!(o.seen().unwrap().at, 106);
+        o.fold(900_000, 150 * mb, 1, 9_000);
+        assert_eq!(o.seen().unwrap().at, 106);
+        // fetching in short stretches that never fill a window: seconds, but no rate, so nothing to keep
+        let mut gaps = Observed::default();
+        for k in 0..15u64 {
+            let t = k * 10_000;
+            gaps.fold(t, k * 10 * mb, 2, k);
+            gaps.fold(t + 4_000, k * 10 * mb + 4 * mb, 2, k);
+        }
+        assert!(gaps.fetching_ms >= 60_000);
+        assert_eq!(gaps.peak, 0);
+        assert_eq!(gaps.seen(), None);
         // nothing fetched: nothing to keep
         let mut idle = Observed::default();
         for k in 0..6u64 {

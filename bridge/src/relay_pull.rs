@@ -387,6 +387,9 @@ pub struct Motes {
     /// generation each was taken away at, one entry per bridge taken away in this run.
     generation: AtomicU64,
     forgets: Mutex<HashMap<String, u64>>,
+    /// Bytes each torrent got from other Motes in this run, attached or not since (one entry per
+    /// torrent that got any): stream health takes them out of what it measures of the swarm.
+    given: Mutex<HashMap<Hash, u64>>,
 }
 
 impl Motes {
@@ -405,6 +408,7 @@ impl Motes {
             on: true.into(),
             generation: AtomicU64::new(0),
             forgets: Mutex::default(),
+            given: Mutex::default(),
         })
     }
 
@@ -418,6 +422,11 @@ impl Motes {
 
     pub fn stats(&self) -> &Stats {
         &self.stats
+    }
+
+    /// Bytes this torrent got from other Motes in this run, before and after any detach.
+    pub fn given(&self, hash: &Hash) -> u64 {
+        self.given.lock().unwrap().get(hash).copied().unwrap_or(0)
     }
 
     /// Pieces and bytes this torrent got from other Motes in this run, while attached.
@@ -914,6 +923,7 @@ impl Motes {
                     if let Some(t) = self.torrents.lock().unwrap().get_mut(&hash) {
                         (t.pieces, t.bytes) = (t.pieces + 1, t.bytes + n);
                     }
+                    *self.given.lock().unwrap().entry(hash).or_default() += n;
                     return Ok(b);
                 }
                 Err(Outcome::Failed) => return Err("a Mote failed".into()),
@@ -1436,10 +1446,10 @@ impl Pull {
         })
     }
 
-    /// Pieces and bytes other Motes lent this torrent while attached in this run (stream health
-    /// takes them out of what it measures of the swarm).
-    pub fn lent(&self, hash: &Hash) -> Option<(u64, u64)> {
-        self.motes.counts(hash)
+    /// Whether other Motes lend this torrent now (attached), and the bytes they gave it in this
+    /// run, attached or not since (stream health takes them out of what it measures).
+    pub fn lent(&self, hash: &Hash) -> (bool, u64) {
+        (self.motes.counts(hash).is_some(), self.motes.given(hash))
     }
 
     #[cfg(test)]
@@ -1836,9 +1846,16 @@ mod tests {
         assert_eq!(m.counts(&t.id.0), Some((4, bytes)));
         assert_eq!(m.stats().pieces.load(Ordering::Relaxed), 4);
         assert_eq!(m.stats().failed.load(Ordering::Relaxed), 0);
+        assert_eq!(m.given(&t.id.0), bytes);
         m.detach(&t.id.0);
         assert!(!m.attached(&t.id.0) && m.have(&t.id.0).is_none());
         assert!(m.fetch(t.id.0, 0).await.is_err(), "detached");
+        // what it gave in this run outlives the attach (stream health takes it out of the swarm's)
+        assert_eq!(m.counts(&t.id.0), None);
+        assert_eq!(m.given(&t.id.0), bytes);
+        m.detach_all();
+        assert_eq!(m.given(&t.id.0), bytes);
+        assert_eq!(m.given(&[9; 20]), 0);
     }
 
     /// Rule 9, the destination and the pair's key, against the real lender: a loopback lender

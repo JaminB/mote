@@ -1838,10 +1838,10 @@ fn observe_health(app: &App, ids: &[Id20]) {
         let peers = h
             .live()
             .map_or(0, |l| l.stats_snapshot().peer_stats.live)
-            .saturating_sub(u32::from(lent.is_some()));
+            .saturating_sub(u32::from(lent.0));
         let mut rt = app.store.runtime.lock().unwrap();
         let r = rt.entry(id).or_default();
-        let bytes = r.motes.swarm(fetched, lent.map(|c| c.1));
+        let bytes = r.motes.swarm(fetched, Some(lent.1));
         if let Some(r) = r.obs.fold(t, bytes, peers, unix) {
             line = Some(line.unwrap_or(0) + r);
         }
@@ -3469,14 +3469,8 @@ mod tests {
         // what other Motes lend is never the swarm's: their bytes and their loopback peer are taken out
         let obs = body_of(&code, "fnobserve_health(");
         assert!(obs.contains("letlent=app.pull.lent(&id.0);"), "{obs}");
-        assert!(
-            obs.contains(".motes.swarm(fetched,lent.map(|c|c.1))"),
-            "{obs}"
-        );
-        assert!(
-            obs.contains(".saturating_sub(u32::from(lent.is_some()))"),
-            "{obs}"
-        );
+        assert!(obs.contains(".motes.swarm(fetched,Some(lent.1))"), "{obs}");
+        assert!(obs.contains(".saturating_sub(u32::from(lent.0))"), "{obs}");
     }
 
     /// Option B (3.5): a handle ran in this run once `pause` saw it stop; memory only, so no handle

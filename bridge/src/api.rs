@@ -1268,6 +1268,10 @@ async fn health(State(app): S, body: Bytes) -> Response {
         if !app.health.deep_ok(started) {
             return vec![None; ids.len()];
         }
+        // the setting may have been turned off while the index was read: no lookup starts then
+        if !app.health.on.load(Ordering::Relaxed) {
+            return vec![None; ids.len()];
+        }
         let slot = Arc::new(slot);
         // a private torrent is never asked about, on the DHT either; the others (at most 2) at once
         let tasks: Vec<Option<tokio::task::JoinHandle<Option<u32>>>> = ids
@@ -3990,6 +3994,23 @@ mod tests {
             health_refusal(Refusal::Bad("no".into())),
             (StatusCode::BAD_REQUEST, "no".to_string())
         );
+    }
+
+    /// The setting turned off while a request read the index starts no DHT sample: it is read
+    /// again once the slot is held, before any lookup is spawned.
+    #[test]
+    fn the_health_route_reads_the_setting_again_before_the_dht() {
+        let code: String = include_str!("api.rs")
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        let at = code.find("if!app.health.deep_ok(started){").unwrap();
+        let next = &code[at..];
+        let spawn = next.find("tokio::spawn(").unwrap();
+        let on = next
+            .find("if!app.health.on.load(Ordering::Relaxed){returnvec![None;ids.len()];}")
+            .expect("the setting is read again");
+        assert!(on < spawn);
     }
 
     /// `/bridge` says how stream health and streaming from other Motes stand, side by side.
