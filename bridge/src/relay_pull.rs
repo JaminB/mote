@@ -190,15 +190,17 @@ pub struct Cand {
     pub has: bool,
     pub shown: bool,
     pub busy: usize,
+    /// Not inside a wait (`Standing::until`) after a 429 or 503.
+    pub ready: bool,
 }
 
-/// Which lender to ask for a piece: one that has it and is shown, with a free place first, then
-/// the least busy, ties to the first.
+/// Which lender to ask for a piece: one that has it and is shown, one not waiting out a 429 or
+/// 503 first, then one with a free place, then the least busy, ties to the first.
 pub fn pick(c: &[Cand]) -> Option<usize> {
     c.iter()
         .enumerate()
         .filter(|(_, x)| x.has && x.shown)
-        .min_by_key(|(i, x)| (x.busy >= PER_PAIR, x.busy, *i))
+        .min_by_key(|(i, x)| (!x.ready, x.busy >= PER_PAIR, x.busy, *i))
         .map(|(i, _)| i)
 }
 
@@ -251,29 +253,36 @@ pub fn addrs_of(
 
 // ---- the requests ----
 
-/// One GET on a connection of its own: (status, the body of a 200 or 409, at most `cap`).
-async fn get(url: String, cap: usize, headers: Duration, body: Duration) -> Option<(u16, Vec<u8>)> {
+/// What came back for one GET: its status, the body of a 200 or 409 (at most its cap), and how
+/// long that body took from its first byte to its last.
+type Got = (u16, Vec<u8>, Duration);
+
+/// One GET on a connection of its own.
+async fn get(url: String, cap: usize, headers: Duration, body: Duration) -> Option<Got> {
     let c = crate::remotes::client().ok()?;
     let req = c.get(url).header(reqwest::header::CONNECTION, "close");
     let mut res = timeout(headers, req.send()).await.ok()?.ok()?;
     let status = res.status().as_u16();
     if outcome_of(status).is_some() {
-        return Some((status, Vec::new()));
+        return Some((status, Vec::new(), Duration::ZERO));
     }
     if res.content_length().is_some_and(|n| n > cap as u64) {
         return None;
     }
     let read = async {
         let mut out = Vec::new();
+        let mut first = None;
         while let Some(ch) = res.chunk().await.ok()? {
+            first.get_or_insert_with(Instant::now);
             if out.len() + ch.len() > cap {
                 return None;
             }
             out.extend_from_slice(&ch);
         }
-        Some(out)
+        Some((out, first.map_or(Duration::ZERO, |f| f.elapsed())))
     };
-    Some((status, timeout(body, read).await.ok()??))
+    let (out, took) = timeout(body, read).await.ok()??;
+    Some((status, out, took))
 }
 
 /// A bridge that lends to this one.
@@ -357,7 +366,8 @@ pub struct Motes {
     start: Instant,
     peers: Mutex<HashMap<String, Arc<Peer>>>,
     torrents: Mutex<HashMap<Hash, Torrent>>,
-    /// One attach at a time per torrent.
+    /// One attach at a time per torrent: an entry per torrent attached and not yet detached
+    /// (`detach` drops it), so no more entries than torrents attached.
     gates: Mutex<HashMap<Hash, Arc<tokio::sync::Mutex<()>>>>,
     tx: watch::Sender<u64>,
     stats: Stats,
@@ -530,7 +540,7 @@ impl Motes {
         g: &Geometry,
     ) -> Result<Vec<u8>, Outcome> {
         let _place = peer.places.clone().acquire_owned().await;
-        let (plain, epoch) = self.ask(peer, id, Ask::Have, g).await?;
+        let (plain, epoch, _) = self.ask(peer, id, Ask::Have, g).await?;
         let have = have_ok(&plain, g).ok_or(Outcome::Failed)?;
         // the epoch it was asked under: an answer of another run is none of this one's
         if have.epoch != epoch {
@@ -540,14 +550,14 @@ impl Motes {
     }
 
     /// One request, its answer opened: a 409 teaches the epoch and counter and the request is made
-    /// once more. -> the opened body and the epoch it was asked under.
+    /// once more. -> the opened body, the epoch it was asked under, and how long the body took.
     async fn ask(
         &self,
         peer: &Arc<Peer>,
         id: [u8; 20],
         ask: Ask,
         g: &Geometry,
-    ) -> Result<(Vec<u8>, [u8; 8]), Outcome> {
+    ) -> Result<(Vec<u8>, [u8; 8], Duration), Outcome> {
         let cap = cap_of(ask, g).ok_or(Outcome::Failed)?;
         let pid = Pid::parse(peer.pid()).ok_or(Outcome::Failed)?;
         let body = self.waits.body.unwrap_or_else(|| match ask {
@@ -566,14 +576,14 @@ impl Motes {
                 tid: id,
             };
             let path = path_of(&r, &peer.host.secret);
-            let (status, sealed) = self.send(peer, &path, cap, body).await?;
+            let (status, sealed, took) = self.send(peer, &path, cap, body).await?;
             if let Some(o) = outcome_of(status) {
                 return Err(o);
             }
             let plain =
                 open_for(&peer.host.secret, &r.aad(status), &sealed).ok_or(Outcome::Failed)?;
             if status == 200 {
-                return Ok((plain, epoch));
+                return Ok((plain, epoch, took));
             }
             let (e, next) = conflict_ok(&plain).ok_or(Outcome::Failed)?;
             if peer.counter.lock().unwrap().learn(e, next) {
@@ -594,7 +604,7 @@ impl Motes {
         path: &str,
         cap: usize,
         body: Duration,
-    ) -> Result<(u16, Vec<u8>), Outcome> {
+    ) -> Result<Got, Outcome> {
         let reached = *peer.reached.lock().unwrap();
         for ip in addrs_of(self.scope, &peer.host, self.tailscale, reached) {
             let url = format!("http://{ip}:{}{path}", peer.host.port);
@@ -640,6 +650,8 @@ impl Motes {
             self.bump();
         }
         if o == Outcome::Failed {
+            // hidden: once shown again its slow pieces are counted from none
+            *peer.slow.lock().unwrap() = 0;
             self.stats.failed.fetch_add(1, Ordering::Relaxed);
             if !after.dropped() {
                 let (me, pid) = (self.me.clone(), peer.pid().to_string());
@@ -655,20 +667,29 @@ impl Motes {
     }
 
     /// Piece `index` from a lender that holds it, checked against the info dict before it is
-    /// given: one that fails (or stalls past `piece_bound`) counts against its lender, and the
-    /// seeder closes that connection. A lender that refuses for now (429, 503) is asked again
-    /// after its wait when no other holds it, within the same bound.
+    /// given: one that fails, or that was sent the request and said nothing more within
+    /// `piece_bound`, counts against its lender (and the seeder closes that connection). A lender
+    /// that refuses for now (429, 503) is asked again after its wait when no other holds it, while
+    /// a request still has room before the bound; running out of time after a refusal, or while
+    /// waiting for one of the lender's own `PER_PAIR` places, is no failure of it.
     async fn piece(&self, hash: Hash, index: u32) -> Result<Vec<u8>, String> {
         let len = {
             let t = self.torrents.lock().unwrap();
             let t = t.get(&hash).ok_or("not attached")?;
             t.g.len_of(index).unwrap_or(0)
         };
-        let deadline = Instant::now() + piece_bound(len);
+        let bound = piece_bound(len);
+        let deadline = Instant::now() + bound;
+        // the room a request is started with: a status line's own wait, at most a quarter of the
+        // bound (under 4 MiB the bound is shorter than `HEADERS_TIMEOUT`)
+        let margin = self.waits.headers.min(bound / 4);
         let mut tried: Vec<Arc<Peer>> = Vec::new();
         let mut refused: Vec<Arc<Peer>> = Vec::new();
+        // a 429 or 503 for this piece: time running out after one is a refusal, not a failure
+        let mut busy = false;
         loop {
             let picked = {
+                let now = self.now();
                 let t = self.torrents.lock().unwrap();
                 let t = t.get(&hash).ok_or("not attached")?;
                 let lent: Vec<&Lent> = t
@@ -682,6 +703,7 @@ impl Motes {
                         has: bit(&l.bits, index),
                         shown: l.peer.standing().shown(),
                         busy: PER_PAIR - l.peer.places.available_permits(),
+                        ready: l.peer.standing().until <= now,
                     })
                     .collect();
                 pick(&cands).map(|i| (lent[i].peer.clone(), lent[i].tid, t.g.clone()))
@@ -698,23 +720,24 @@ impl Motes {
             };
             tried.push(peer.clone());
             let wait = Duration::from_millis(peer.standing().until.saturating_sub(self.now()));
-            if Instant::now() + wait >= deadline {
+            if Instant::now() + wait + margin > deadline {
                 return Err("no Mote could give it in time".into());
             }
             sleep(wait).await;
+            let mut sent = false;
             let got = timeout_at(deadline, async {
                 let _place = peer.places.clone().acquire_owned().await;
-                let at = Instant::now();
-                let got = self.ask(&peer, id, Ask::Piece(index), &g).await;
-                (got, at.elapsed())
+                sent = true;
+                self.ask(&peer, id, Ask::Piece(index), &g).await
             })
             .await;
             // the one check a piece from another Mote passes before the seeder sees it
             let (got, took) = match got {
-                Err(_) => (Err(Outcome::Failed), Duration::ZERO),
-                Ok((Ok((b, _)), took)) if piece_ok(&b, index, &g) => (Ok(b), took),
-                Ok((Ok(_), _)) => (Err(Outcome::Failed), Duration::ZERO),
-                Ok((Err(o), _)) => (Err(o), Duration::ZERO),
+                Err(_) if sent && !busy => (Err(Outcome::Failed), Duration::ZERO),
+                Err(_) => return Err("no Mote could give it in time".into()),
+                Ok(Ok((b, _, took))) if piece_ok(&b, index, &g) => (Ok(b), took),
+                Ok(Ok(_)) => (Err(Outcome::Failed), Duration::ZERO),
+                Ok(Err(o)) => (Err(o), Duration::ZERO),
             };
             let mut mark = got.as_ref().map(|_| ()).map_err(|o| *o);
             if let Ok(b) = &got {
@@ -759,7 +782,10 @@ impl Motes {
                     self.bump();
                 }
                 // refused for now: another lender, if one holds it, else this one after its wait
-                Err(_) => refused.push(peer),
+                Err(_) => {
+                    busy = true;
+                    refused.push(peer);
+                }
             }
         }
     }
@@ -941,7 +967,16 @@ mod tests {
 
     #[test]
     fn a_piece_is_asked_of_a_lender_that_has_it_and_is_least_busy() {
-        let c = |has, shown, busy| Cand { has, shown, busy };
+        let c = |has, shown, busy| Cand {
+            has,
+            shown,
+            busy,
+            ready: true,
+        };
+        let w = |busy| Cand {
+            ready: false,
+            ..c(true, true, busy)
+        };
         for (cands, want, why) in [
             (vec![], None, "none"),
             (vec![c(false, true, 0)], None, "it lacks it"),
@@ -972,6 +1007,18 @@ mod tests {
                 Some(2),
                 "the one left",
             ),
+            (
+                vec![w(0), c(true, true, 1)],
+                Some(1),
+                "one not waiting first",
+            ),
+            (vec![w(0), c(true, true, 2)], Some(1), "even busy"),
+            (
+                vec![w(0), c(false, true, 0)],
+                Some(0),
+                "waiting, but the only one",
+            ),
+            (vec![w(1), w(0)], Some(1), "both waiting: the less busy"),
         ] {
             assert_eq!(pick(&cands), want, "{why}");
         }
@@ -1221,6 +1268,10 @@ mod tests {
         Late(u64),
         /// a good piece, sealed as a 200, after this long
         SealedAfter(u64, Vec<u8>),
+        /// this status, no body, after this long
+        PlainAfter(u64, u16),
+        /// a good piece, sealed as a 200 at once, its second half this long after its first
+        Trickle(u64, Vec<u8>),
     }
 
     struct Fake {
@@ -1265,6 +1316,22 @@ mod tests {
                     Reply::SealedAfter(ms, b) => {
                         sleep(Duration::from_millis(ms)).await;
                         (code(200), seal(r.aad(200), b)).into_response()
+                    }
+                    Reply::PlainAfter(ms, s) => {
+                        sleep(Duration::from_millis(ms)).await;
+                        code(s).into_response()
+                    }
+                    Reply::Trickle(ms, b) => {
+                        let mut sealed = seal(r.aad(200), b);
+                        let rest = sealed.split_off(sealed.len() / 2);
+                        let (tx, rx) = tokio::sync::mpsc::channel::<Result<_, std::io::Error>>(2);
+                        tokio::spawn(async move {
+                            let _ = tx.send(Ok(sealed)).await;
+                            sleep(Duration::from_millis(ms)).await;
+                            let _ = tx.send(Ok(rest)).await;
+                        });
+                        let s = tokio_stream::wrappers::ReceiverStream::new(rx);
+                        axum::body::Body::from_stream(s).into_response()
                     }
                 }
             }
@@ -1603,6 +1670,11 @@ mod tests {
         assert_eq!(m.fetch(t.id.0, 2).await.unwrap(), testkit::piece_of(&t, 2));
         assert!(at.elapsed() < ms(SLOW_MS), "the other lender, at once");
         assert!(seen(&fb).iter().any(|(r, _)| r.ask == Ask::Piece(2)));
+        // the first waits out its 429: the next piece is the other's at once, not the first's later
+        let (a0, at) = (asks_of(&fa, 0), Instant::now());
+        assert_eq!(m.fetch(t.id.0, 0).await.unwrap(), testkit::piece_of(&t, 0));
+        assert!(at.elapsed() < ms(SLOW_MS / 2), "{:?}", at.elapsed());
+        assert_eq!(asks_of(&fa, 0), a0);
         assert_eq!(
             m.stats().failed.load(Ordering::Relaxed),
             0,
@@ -1719,7 +1791,7 @@ mod tests {
         let (m, _f, h) = scripted(
             good(&t, move |_, i| {
                 s2.load(Ordering::Relaxed)
-                    .then(|| Reply::SealedAfter(800, data[i as usize].clone()))
+                    .then(|| Reply::Trickle(800, data[i as usize].clone()))
             }),
             Waits::default(),
         )
@@ -1820,7 +1892,7 @@ mod tests {
         let (h, b) = (ms(2_000), ms(5_000));
         let ok = body_server(vec![vec![1; 50], vec![2; 50]], false, None).await;
         assert_eq!(
-            get(ok, 100, h, b).await.map(|(s, v)| (s, v.len())),
+            get(ok, 100, h, b).await.map(|(s, v, _)| (s, v.len())),
             Some((200, 100))
         );
         let over = body_server(vec![vec![1; 60], vec![2; 60]], false, None).await;
@@ -1907,5 +1979,139 @@ mod tests {
         let (a, b) = tokio::join!(a, b);
         assert!(a.unwrap() && b.unwrap(), "both see what it holds");
         assert_eq!(m.have(&t.id.0), Some(bits(5, &[0, 1])));
+    }
+
+    // ---- from the second review of #87 ----
+
+    /// The only lender busy and slow to say so (a 429 after 450 ms, every time): asked again after
+    /// each wait while a request still has room before the piece's bound, then given up, never
+    /// counted as a failure (not hidden, not backed off).
+    #[tokio::test]
+    async fn a_busy_sole_lender_slow_to_say_so_is_never_counted_failed() {
+        let t = three();
+        let (m, f, h) = scripted(
+            good(&t, |_, i| (i == 1).then_some(Reply::PlainAfter(450, 429))),
+            Waits::default(),
+        )
+        .await;
+        assert!(m.attach(t.id.0, geometry(&t), &[h]).await);
+        let len = geometry(&t).len_of(1).unwrap();
+        let at = Instant::now();
+        let r = timeout(crate::relay_shim::piece_timeout(len), m.fetch(t.id.0, 1)).await;
+        assert!(matches!(r, Ok(Err(_))), "given up: {r:?}");
+        // asked at 0, 1.45, 2.9 and 4.35 s; not at 5.8 s, too near the bound for a request
+        assert!(
+            at.elapsed() < piece_bound(len) - ms(500),
+            "{:?}",
+            at.elapsed()
+        );
+        assert!(
+            (3..=4).contains(&asks_of(&f, 1)),
+            "asked again after each wait"
+        );
+        assert_eq!(m.stats().failed.load(Ordering::Relaxed), 0);
+        assert_eq!(
+            m.have(&t.id.0),
+            Some(bits(5, &[0, 1, 2, 3, 4])),
+            "still shown"
+        );
+        assert!(m.fetch(t.id.0, 0).await.is_ok(), "and asked again");
+        // busy at once, then cut at the bound on its next answer: still a refusal
+        let n = Arc::new(AtomicU64::new(0));
+        let n2 = n.clone();
+        let (m, f, h) = scripted(
+            good(&t, move |_, i| {
+                (i == 1).then(|| match n2.fetch_add(1, Ordering::Relaxed) {
+                    0 => Reply::Plain(429, vec![]),
+                    _ => Reply::PlainAfter(20_000, 429),
+                })
+            }),
+            Waits::default(),
+        )
+        .await;
+        assert!(m.attach(t.id.0, geometry(&t), &[h]).await);
+        assert!(m.fetch(t.id.0, 1).await.is_err());
+        assert_eq!(asks_of(&f, 1), 2);
+        assert_eq!(m.stats().failed.load(Ordering::Relaxed), 0);
+        assert_eq!(m.have(&t.id.0), Some(bits(5, &[0, 1, 2, 3, 4])));
+    }
+
+    /// A piece that waits past its bound for one of the lender's own `PER_PAIR` places sent
+    /// nothing: no failure of that lender.
+    #[tokio::test]
+    async fn waiting_past_the_bound_for_a_place_is_no_failure() {
+        let t = three();
+        let (m, f, h) = scripted(good(&t, |_, _| None), Waits::default()).await;
+        assert!(m.attach(t.id.0, geometry(&t), &[h]).await);
+        let places = m
+            .peers
+            .lock()
+            .unwrap()
+            .values()
+            .next()
+            .unwrap()
+            .places
+            .clone();
+        let held = places.acquire_many_owned(PER_PAIR as u32).await.unwrap();
+        assert!(m.fetch(t.id.0, 2).await.is_err());
+        assert_eq!(asks_of(&f, 2), 0, "nothing sent");
+        assert_eq!(m.stats().failed.load(Ordering::Relaxed), 0);
+        assert_eq!(m.have(&t.id.0), Some(bits(5, &[0, 1, 2, 3, 4])));
+        drop(held);
+        assert!(m.fetch(t.id.0, 2).await.is_ok());
+    }
+
+    /// Slow is the body's transfer: a lender slow to start answering (reading off its disk) but
+    /// quick to send is not slow.
+    #[tokio::test]
+    async fn a_lender_slow_only_to_start_an_answer_is_not_slow() {
+        let t = three();
+        let data: Vec<Vec<u8>> = (0..5).map(|i| testkit::piece_of(&t, i).to_vec()).collect();
+        let (m, _f, h) = scripted(
+            good(&t, move |_, i| {
+                Some(Reply::SealedAfter(800, data[i as usize].clone()))
+            }),
+            Waits::default(),
+        )
+        .await;
+        assert!(m.attach(t.id.0, geometry(&t), &[h]).await);
+        for i in 0..=SLOW_PIECES {
+            assert!(m.fetch(t.id.0, i).await.is_ok());
+        }
+        assert_eq!(m.stats().failed.load(Ordering::Relaxed), 0);
+        assert_eq!(m.have(&t.id.0), Some(bits(5, &[0, 1, 2, 3, 4])));
+    }
+
+    /// A lender hidden by a failure starts its count of slow pieces again once it is shown.
+    #[tokio::test]
+    async fn a_failure_starts_the_count_of_slow_pieces_again() {
+        let t = three();
+        let data: Vec<Vec<u8>> = (0..5).map(|i| testkit::piece_of(&t, i).to_vec()).collect();
+        let (m, _f, h) = scripted(
+            good(&t, move |_, i| match i {
+                2 => Some(Reply::Plain(500, vec![])),
+                4 => None,
+                _ => Some(Reply::Trickle(800, data[i as usize].clone())),
+            }),
+            Waits::default(),
+        )
+        .await;
+        assert!(m.attach(t.id.0, geometry(&t), &[h]).await);
+        for i in 0..SLOW_PIECES - 1 {
+            assert!(m.fetch(t.id.0, i).await.is_ok());
+        }
+        assert!(m.fetch(t.id.0, 2).await.is_err());
+        assert_eq!(m.stats().failed.load(Ordering::Relaxed), 1);
+        let at = Instant::now();
+        while m.have(&t.id.0) != Some(bits(5, &[0, 1, 2, 3, 4])) {
+            assert!(at.elapsed() < ms(6_000), "shown again after its have");
+            sleep(ms(50)).await;
+        }
+        assert!(m.fetch(t.id.0, 3).await.is_ok());
+        assert_eq!(
+            m.stats().failed.load(Ordering::Relaxed),
+            1,
+            "one slow piece after the failure is not the third in a row"
+        );
     }
 }
