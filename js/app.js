@@ -1677,7 +1677,7 @@ function searchView (text) {
     : groupHits(cat(), hits, hh => lib.get(hh), q.sort, itemHealth, itemSeeders)
   const status = h('p', { class: 'sr', role: 'status' }, g.total ? plural(g.total, 'result') : 'No results')
   // a search by health on a fresh load: most items have no score yet (only tiles seen on screen are asked about)
-  const unscoredText = usesHealth(q) && healthHere() && unscoredWords(lib.all().filter(e => isHash(e.h) && healthScore(e.h) == null).length)
+  const unscoredText = usesHealth(q) && healthHere() && unscoredWords(lib.all().filter(e => isHash(e.h) && healthScore(e.h) == null && HL.cache.get(e.h)?.facts.state !== 'private' && !onDiskByChoice(e.h)).length)
   const unscored = unscoredText && h('p', { class: 'quietline', data: { k: 'unscored' } }, unscoredText)
   if (!g.total) return [h('h1', { class: 'sr' }, 'search'), status, unscored, empty('Nothing in the library matches.'), ...providers, hint].filter(Boolean)
   const more = n => n > 0 && h('p', { class: 'quietline' }, `${n} more: narrow the search to see them`)
