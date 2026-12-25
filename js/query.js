@@ -2,12 +2,12 @@
 //
 //   free text          every word must match (a prefix of a word in a title, name, file name...)
 //   "a phrase"         these words, in this order, in one field
-//   field:value        kind: year: res: source: codec: is: disk: added: played: size:
+//   field:value        kind: year: res: source: codec: is: disk: added: played: size: health:
 //                      title: show: artist: album: author: book: series: file: name:   (text in that field only)
 //   a,b                any of these values (kind:movie,show)
 //   ranges             year:2010..2019  year:>=2000  size:>2gb  added:<30d  played:2024-05
 //   -term              exclude (-kind:show, -is:watched, -sample)
-//   sort:by[:dir]      title | year | added | played | relevance, dir asc | desc
+//   sort:by[:dir]      title | year | added | played | health | relevance, dir asc | desc
 //
 // Anything that does not parse (an unknown field, a value that makes no sense for its field)
 // degrades to plain text rather than failing: a search box should never refuse input.
@@ -25,8 +25,8 @@ const ENUMS = {
 }
 export const TEXT_FIELDS = ['title', 'show', 'artist', 'album', 'author', 'book', 'series', 'file', 'name']
 const ALIAS = { type: 'kind', resolution: 'res', quality: 'res', src: 'source', vcodec: 'codec', acodec: 'codec', status: 'is', date: 'added', track: 'title', ep: 'title', episode: 'title', movie: 'title', torrent: 'name', path: 'file', band: 'artist', narrator: 'author', reader: 'author', chapter: 'title' }
-export const FIELDS = ['kind', 'year', 'res', 'source', 'codec', 'is', 'disk', 'added', 'played', 'size', ...TEXT_FIELDS, 'sort']
-export const SORTS = ['relevance', 'title', 'year', 'added', 'played']
+export const FIELDS = ['kind', 'year', 'res', 'source', 'codec', 'is', 'disk', 'added', 'played', 'size', 'health', ...TEXT_FIELDS, 'sort']
+export const SORTS = ['relevance', 'title', 'year', 'added', 'played', 'health']
 const CODEC_ALIAS = { h264: 'x264', avc: 'x264', h265: 'x265', hevc: 'x265' }
 
 // A source or codec as compared: "WEB-DL" and "webdl" are one value.
@@ -104,6 +104,8 @@ function range (raw, point) {
   return { min: -Infinity, max: p[1] }
 }
 
+// a stream-health score is a whole number, 0 to 100
+const healthPoint = s => /^\d{1,3}$/.test(s) && +s <= 100 ? [+s, +s] : null
 const yearPoint = s => /^\d{4}$/.test(s) && +s >= 1800 && +s <= 2200 ? [+s, +s] : null
 function sizePoint (s) {
   const m = /^(\d+(?:\.\d+)?)([a-z]*)$/.exec(fold(s))
@@ -178,7 +180,7 @@ function fieldTerm (field, v, neg, now, quoted) {
   if (field === 'res') { const values = listValues(v, normRes); return values && { field, values, neg } }
   if (field === 'source') { const values = listValues(v, normSource); return values && { field, values, neg } }
   if (field === 'codec') { const values = listValues(v, normCodec); return values && { field, values, neg } }
-  const r = field === 'year' ? range(v, yearPoint) : field === 'size' ? range(v, sizePoint) : dateRange(v, now)
+  const r = field === 'year' ? range(v, yearPoint) : field === 'size' ? range(v, sizePoint) : field === 'health' ? range(v, healthPoint) : dateRange(v, now)
   return r && { field, min: r.min, max: r.max, neg }
 }
 

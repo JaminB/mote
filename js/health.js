@@ -1,0 +1,286 @@
+// Stream health, page side: the bridge returns FACTS (counts it read from public trackers, what this
+// connection has managed, what this bridge itself measured) and this module turns them into a 0-100
+// score. Pure: no DOM, no network, no timers of its own. Every number the bridge sends is untrusted and
+// goes through checkFacts() before anything else sees it.
+export const K = {
+  U_PEER: 200 * 1024, REACH: 0.25, REACH_MIN: 0.08, REACH_MAX: 0.6, REACH_TRIED: 200, REACH_INCOMING: 0.45,
+  LEECH_HELP: 0.3, SLOTS: 4, PEERS_USEFUL: 40, RHO0: 1.5, RHO0_OBS: 0.8,
+  OBS_W: 0.85, OBS_FRESH: 7 * 86400, OBS_MIN_SECS: 20,
+  CAP_ONE: 88, CAP_MANY: 97, CAP_DHT: 70, CAP_NOSEEDS: 30, CAP_LIMIT: 20, CAP_LINE: 40,
+  LIMIT_FRAC: 0.9, LINE_FACTOR: 1.5,
+  PIECE_BIG: 8 << 20, PIECE_HUGE: 16 << 20, PIECE_BIG_F: 0.92, PIECE_HUGE_F: 0.85, PIECE_RHO: 5,
+  UNCONFIRMED_S: 20, UNCONFIRMED_F: 0.6,
+  NEED_VIDEO_SECS: 5400, NEED_EPISODE_SECS: 2700, NEED_AUDIO: 40 * 1024,
+  NEED_DEFAULT: 1024 * 1024, NEED_MIN: 150 * 1024, NEED_MAX: 12 << 20
+}
+export const BANDS = [[75, 'well'], [50, 'should'], [25, 'buffer'], [1, 'unlikely'], [0, 'nobody']]
+
+const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x))
+export const bandOf = score => BANDS.find(([min]) => score >= min)[1]
+
+/* ------------------------------------------------------------------- score */
+
+/** Bytes per second a file needs to play: from its size and length, or a default for its kind. */
+export function needFor ({ kind, size, dur, episode } = {}) {
+  const ok = n => typeof n === 'number' && n > 0 && isFinite(n)
+  if (kind === 'audio') return ok(size) && ok(dur) ? size / dur : K.NEED_AUDIO
+  if (!ok(size)) return K.NEED_DEFAULT
+  return clamp(size / (ok(dur) ? dur : episode ? K.NEED_EPISODE_SECS : K.NEED_VIDEO_SECS), K.NEED_MIN, K.NEED_MAX)
+}
+
+/**
+ * f: one torrent's facts (checkFacts), me: this connection's (checkFacts), need: bytes/s.
+ * -> { score, band, reasons[] } | { score: null, state }
+ */
+export function score (f, me, need) {
+  me = me || {}
+  if (f.state === 'private' && !(f.own && f.own.secs >= K.OBS_MIN_SECS)) return { score: null, state: 'private' }
+  const reasons = []
+  let reach = me.tried >= K.REACH_TRIED ? clamp(me.made / me.tried, K.REACH_MIN, K.REACH_MAX) : K.REACH
+  if (me.incomingReached ?? me.incoming) reach = Math.max(reach, K.REACH_INCOMING)
+  const n = f.n || 0
+  let swarm = null
+  let S = f.s || 0; let L = f.l || 0
+  let cap = n >= 2 ? K.CAP_MANY : K.CAP_ONE
+  if (n === 1) reasons.push('one')
+  if (n === 0 && f.dht > 0) { S = L = f.dht / 2; cap = K.CAP_DHT; reasons.push('dhtonly') }
+  if (n > 0 || f.dht > 0) {
+    if (S === 0 && L === 0) { swarm = 0; reasons.push('nobody') } else {
+      const eff = S + K.LEECH_HELP * L
+      const E = Math.min(K.PEERS_USEFUL, reach * eff)
+      const D = 1 / (1 + L / (K.SLOTS * Math.max(S, 1)))
+      const rho = K.U_PEER * E * D / need
+      const P = 1 - (1 - reach) ** eff
+      swarm = 100 * P * (1 - Math.exp(-rho / K.RHO0))
+      if (f.piece >= K.PIECE_BIG && rho < K.PIECE_RHO) { swarm *= f.piece >= K.PIECE_HUGE ? K.PIECE_HUGE_F : K.PIECE_BIG_F; reasons.push('pieces') }
+      if (f.dht === 0 && S >= K.UNCONFIRMED_S) { swarm *= K.UNCONFIRMED_F; reasons.push('unconfirmed') }
+      if (S === 0) { cap = Math.min(cap, K.CAP_NOSEEDS); reasons.push('noseeds') } else if (eff < 10) reasons.push('few')
+      if (L > K.SLOTS * S) reasons.push('busy')
+      swarm = Math.min(swarm, cap)
+    }
+  }
+  let obs = null; let w = 0
+  if (f.own && f.own.secs >= K.OBS_MIN_SECS && f.own.age < K.OBS_FRESH) {
+    obs = 100 * (1 - Math.exp(-(f.own.peak / need) / K.RHO0_OBS))
+    w = K.OBS_W * (1 - f.own.age / K.OBS_FRESH)
+    reasons.push(obs >= 50 ? 'seen' : 'stalled')
+  }
+  let x = swarm == null ? obs : obs == null ? swarm : w * obs + (1 - w) * swarm
+  if (x == null) return { score: null, state: 'unknown' }
+  if (me.limit && need > K.LIMIT_FRAC * me.limit) { x = Math.min(x, K.CAP_LIMIT); reasons.push('limit') } else if (me.peak && need > K.LINE_FACTOR * me.peak) { x = Math.min(x, K.CAP_LINE); reasons.push('line') }
+  if (need >= 4 << 20) reasons.push('heavy')
+  const s = Math.round(clamp(x, 0, 100))
+  return { score: s, band: bandOf(s), reasons }
+}
+
+/* ------------------------------------------------------------------- words */
+
+const kib = b => Math.round(b / 1024).toLocaleString('en-US') + ' KiB/s'
+const mib = b => (b / 1048576).toFixed(1) + ' MiB/s'
+const rate = b => b >= 1048576 ? mib(b) : kib(b)
+
+/** One plain sentence for each reason code; ctx is { f, me, need } so a number shown is the real one. */
+export const REASON_WORDS = {
+  nobody: () => 'No one is sharing this right now.',
+  noseeds: () => 'No one has the whole thing; only people still downloading it can help.',
+  few: ({ f }) => `Only ${f.s} ${f.s === 1 ? 'person has' : 'people have'} the whole thing, so a slow connection among them would be felt.`,
+  busy: ({ f }) => `Right now ${(f.l || 0).toLocaleString('en-US')} people are downloading it and only ${(f.s || 0).toLocaleString('en-US')} ${f.s === 1 ? 'has' : 'have'} it all, so each gets a thin share.`,
+  one: () => 'Only one tracker knew about it, so the count could be off.',
+  dhtonly: ({ f }) => `No tracker knew about it. About ${f.dht} people turned up on the peer network instead.`,
+  unconfirmed: () => 'The trackers report many sharing it, but none was found on the peer network, so the count is trusted less.',
+  pieces: ({ f }) => `Its pieces are large (${Math.round(f.piece / 1048576)} MiB), so playback waits longer for each one.`,
+  heavy: ({ need }) => `It needs about ${rate(need)} to play, which is a lot.`,
+  limit: ({ me, need }) => `It needs about ${rate(need)}, close to or over the ${rate(me.limit)} download limit you set.`,
+  line: ({ me, need }) => `It needs about ${rate(need)}, but this bridge has fetched at most ${rate(me.peak)} on this connection.`,
+  seen: () => 'This bridge has fetched it fast before.',
+  stalled: ({ f }) => `This bridge fetched it at only ${rate(f.own.peak)} last time.`
+}
+
+const BAND_WORDS = { well: 'streams well', should: 'should stream', buffer: 'may buffer', unlikely: 'unlikely to stream', nobody: 'nobody is sharing it' }
+export const bandWords = band => BAND_WORDS[band] || ''
+
+/** The aria-label of a glyph or the item line. */
+export const label = r => r && r.score != null ? `stream health ${r.score} of 100, ${bandWords(r.band)}` : 'stream health unknown'
+
+/** "just now", "2 min ago", "3 h ago", "2 days ago" from an age in seconds. */
+export function ageWords (secs) {
+  if (!(secs >= 0)) return ''
+  if (secs < 60) return 'just now'
+  if (secs < 3600) return `${Math.floor(secs / 60)} min ago`
+  if (secs < 86400) return `${Math.floor(secs / 3600)} h ago`
+  const d = Math.floor(secs / 86400)
+  return `${d} ${d === 1 ? 'day' : 'days'} ago`
+}
+
+/* ------------------------------------------------------------------- glyph */
+
+const TONE = { well: 'text', should: 'text', buffer: 'warn', unlikely: 'bad', nobody: 'bad' }
+const BARS = { well: 4, should: 3, buffer: 2, unlikely: 1, nobody: 0 }
+
+/**
+ * What the four-bar glyph shows, as data the UI draws. r: score() or null; opts: { checking, stale }.
+ * -> { bars: 0..4 | null, tone: 'text' | 'warn' | 'bad' | null, title, state: 'ok' | 'stale' | 'checking' | 'private' | 'unknown' }
+ */
+export function glyph (r, { checking = false, stale = false } = {}) {
+  if (r && r.score != null) return { bars: BARS[r.band], tone: TONE[r.band], title: bandWords(r.band), state: stale ? 'stale' : 'ok' }
+  if (checking) return { bars: null, tone: null, title: 'checking stream health', state: 'checking' }
+  if (r && r.state === 'private') return { bars: null, tone: null, title: 'private: not checked', state: 'private' }
+  return { bars: null, tone: null, title: '', state: 'unknown' }
+}
+
+/** Stable, best first; an item with no score last. get(item) -> number | null. */
+export function sortByHealth (items, get = x => x.health) {
+  const has = x => typeof get(x) === 'number'
+  return items.map((x, i) => ({ x, i })).sort((a, b) => {
+    const ha = has(a.x); const hb = has(b.x)
+    if (ha !== hb) return ha ? -1 : 1
+    return (ha ? get(b.x) - get(a.x) : 0) || a.i - b.i
+  }).map(o => o.x)
+}
+
+/* -------------------------------------------------------------- capability */
+
+/** The bridge answers /bridge with a `health` object when it can check: asked by what it has, not its version. */
+export const takesHealth = info => !!info && typeof info.health === 'object' && info.health !== null
+
+const HASH = /^[0-9a-f]{40}$/
+export const isHash = h => typeof h === 'string' && HASH.test(h)
+/** item: { hash, bridge, onDisk, trackers }. Never in-page mode, never a file complete on disk, never a result carrying its own trackers. */
+export const checkable = item => !!item && isHash(item.hash) && item.bridge === true && !item.onDisk && !(item.trackers && item.trackers.length)
+
+/* ----------------------------------------------------------- bridge facts */
+
+const STATES = ['fresh', 'stale', 'pending', 'private', 'off']
+const MAX_COUNT = 1e7
+const int = (v, max = MAX_COUNT) => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= max ? v : undefined
+const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v)
+
+function ownOf (o) {
+  if (!isObj(o)) return null
+  const peak = int(o.peak, 1e12); const peers = int(o.peers); const secs = int(o.secs, 1e9); const age = int(o.age, 1e10)
+  return [peak, peers, secs, age].includes(undefined) ? null : { peak, peers, secs, age }
+}
+
+/** One torrent's answer, or null when it is not well formed. */
+function torrentFacts (o) {
+  if (!isObj(o) || !STATES.includes(o.state)) return null
+  const out = { state: o.state }
+  const counts = o.state === 'fresh' || o.state === 'stale'
+  for (const k of ['s', 'l', 'c']) { const v = int(o[k]); if (v !== undefined) out[k] = v }
+  const n = int(o.n, 1000); if (n !== undefined) out.n = n
+  if (counts && (out.s === undefined || out.l === undefined || out.n === undefined)) return null // no counts is not "nobody"
+  out.age = int(o.age, 1e10) ?? 0
+  out.dht = o.dht === null || o.dht === undefined ? null : int(o.dht) ?? null
+  const piece = int(o.piece, 2 ** 34); if (piece) out.piece = piece
+  out.own = ownOf(o.own)
+  return out
+}
+
+/** The bridge's /health reply -> only well-formed numbers in range, or null. Anything else is dropped, never repaired. */
+export function checkFacts (json) {
+  if (!isObj(json) || !isObj(json.t)) return null
+  const out = { at: int(json.at, 1e11) ?? 0, me: null, trackers: null, t: {} }
+  const m = json.me
+  if (isObj(m)) {
+    const reach = typeof m.reach === 'number' && m.reach >= 0 && m.reach <= 1 ? m.reach : undefined
+    const tried = int(m.tried); const made = int(m.made)
+    out.me = {
+      reach: reach ?? null,
+      tried: tried ?? 0,
+      made: made !== undefined && made <= (tried ?? 0) ? made : 0,
+      incoming: m.incoming === true,
+      peak: int(m.peak, 1e12) ?? 0,
+      limit: int(m.limit, 1e12) || null
+    }
+  }
+  if (isObj(json.trackers)) { const asked = int(json.trackers.asked, 1000); const answered = int(json.trackers.answered, 1000); if (asked !== undefined && answered !== undefined) out.trackers = { asked, answered } }
+  for (const [h, v] of Object.entries(json.t)) {
+    if (!isHash(h)) continue
+    const f = torrentFacts(v)
+    if (f) out.t[h] = f
+  }
+  return out
+}
+
+/* ------------------------------------------------------------------- cache */
+
+/** Memory only (rule 5 untouched): hash -> { facts, at }, least recently used out first. */
+export function createHealthCache ({ max = 5000, fresh = 600e3, stale = 6 * 3600e3, now = Date.now } = {}) {
+  const m = new Map()
+  return {
+    set (hash, facts) {
+      if (!isHash(hash) || !facts) return false
+      m.delete(hash)
+      m.set(hash, { facts, at: now() })
+      while (m.size > max) m.delete(m.keys().next().value)
+      return true
+    },
+    // -> { facts, fresh } | null (never asked, or older than `stale`)
+    get (hash) {
+      const e = m.get(hash)
+      if (!e) return null
+      const age = now() - e.at
+      if (age > stale) { m.delete(hash); return null }
+      m.delete(hash); m.set(hash, e) // used: newest
+      return { facts: e.facts, fresh: age <= fresh }
+    },
+    has: hash => m.has(hash),
+    get size () { return m.size }
+  }
+}
+
+/* ------------------------------------------------------------------- queue */
+
+/**
+ * Collects the hashes on screen and asks the bridge a few at a time.
+ * ask(hashes) -> Promise of { hash: facts }; got(hash, facts) takes each answer; a hash answered `pending`
+ * is asked again once after `repoll` ms. timers: { set, clear } so tests can run it by hand.
+ */
+export function createHealthQueue ({ ask, got = () => {}, batch = 50, wait = 150, inflight = 1, repoll = 2000, timers = { set: setTimeout, clear: clearTimeout } }) {
+  const wanted = new Set() // asked for and not yet answered
+  const waiting = [] // in order, not yet sent
+  const repolled = new Set() // already asked a second time
+  const polling = new Set() // waiting out the repoll delay
+  let flying = 0
+  let timer = null
+
+  function schedule (ms) {
+    if (timer !== null || !waiting.length || flying >= inflight) return
+    timer = timers.set(gather, ms)
+  }
+  async function gather () {
+    timer = null
+    if (flying >= inflight) return
+    const list = []
+    while (waiting.length && list.length < batch) { const h = waiting.shift(); if (wanted.has(h)) list.push(h) } // scrolled away: dropped
+    if (!list.length) return
+    flying++
+    try {
+      const res = await ask(list)
+      for (const h of list) {
+        const facts = res?.[h]
+        if (!facts) { wanted.delete(h); continue }
+        if (facts.state === 'pending' && !repolled.has(h) && wanted.has(h)) {
+          repolled.add(h); polling.add(h)
+          timers.set(() => { polling.delete(h); if (wanted.has(h)) { waiting.push(h); schedule(0) } }, repoll)
+        } else { wanted.delete(h); repolled.delete(h) }
+        got(h, facts)
+      }
+    } catch {
+      for (const h of list) wanted.delete(h) // a failed ask frees the hashes; the next sighting asks again
+    } finally {
+      flying--
+      schedule(wait)
+    }
+  }
+  return {
+    want (hash) {
+      if (!isHash(hash) || wanted.has(hash)) return false
+      wanted.add(hash); waiting.push(hash)
+      schedule(wait)
+      return true
+    },
+    drop (hash) { wanted.delete(hash); repolled.delete(hash); polling.delete(hash) },
+    get size () { return wanted.size }
+  }
+}

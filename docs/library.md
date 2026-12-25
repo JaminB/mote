@@ -42,10 +42,11 @@ Type in the search box in the header (or press `/`). Every word must match the s
 | `added:` | `added:<30d` (in the last 30 days), `added:2026-05` |
 | `played:` | `played:<1w`, `played:2026` |
 | `size:` | `size:>2gb`, `size:<700mb` (a bare number is GB) |
+| `health:` | `health:>70` (a stream-health score, 0 to 100, with the bridge; an item with no score yet never matches) |
 | `title:`, `show:`, `artist:`, `album:` | the words in that field only |
 | `author:`, `book:`, `series:` | the same, for audiobooks |
 | `file:`, `name:` | a file's path, a torrent's name |
-| `sort:` | `sort:year`, `sort:added:desc`, `sort:title`, `sort:played`, `sort:relevance` |
+| `sort:` | `sort:year`, `sort:added:desc`, `sort:title`, `sort:played`, `sort:health`, `sort:relevance` |
 
 Values can be listed with commas (`kind:movie,show`) and any filter can be negated (`-is:watched`). Ages use `h`, `d`, `w`, `m` and `y`. Anything Mote cannot read as a filter is searched as plain words, so the box never refuses what you type.
 

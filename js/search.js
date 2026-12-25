@@ -20,7 +20,7 @@ const FILE_KEY = { added: e => e.added || 0, played: e => e.opened || 0 }
 const isMedia = m => (m?.kind === 'video' || m?.kind === 'audio') && !m.sample
 
 /** The search documents of one library entry. */
-const TORRENT_FIELDS = new Set(['added', 'size', 'kind'])
+const TORRENT_FIELDS = new Set(['added', 'size', 'kind', 'health'])
 
 export function docsOf (e) {
   const out = [{
@@ -136,11 +136,11 @@ export function createIndex () {
 
   /**
    * Run a parsed query. ctx.disk(h, i) -> 'kept' | 'cached' | null, from the bridge's cache state
-   * (not indexed: it changes by the second). -> [{ id, h, i, score, why: [{ field, text }] }]
+   * (not indexed: it changes by the second); ctx.health(h) -> 0..100 | null, the stream-health score. -> [{ id, h, i, score, why: [{ field, text }] }]
    */
   function run (q, ctx = {}) {
     let cand = null
-    for (const f of q.filters) if (!f.neg && f.field !== 'disk') cand = intersect(cand, filterIds(f))
+    for (const f of q.filters) if (!f.neg && f.field !== 'disk' && f.field !== 'health') cand = intersect(cand, filterIds(f))
     for (const t of q.terms) if (!t.neg) cand = intersect(cand, termIds(t))
     const out = []
     // a torrent with media files answers only for what it carries itself: a condition about files
@@ -153,7 +153,7 @@ export function createIndex () {
       if (d.i == null && d.media && fileLevel) continue
       let ok = true
       for (const f of q.filters) {
-        const hit = f.field === 'disk' ? diskMatch(f, ctx.disk?.(d.h, d.i)) : filterMatch(d, f)
+        const hit = f.field === 'disk' ? diskMatch(f, ctx.disk?.(d.h, d.i)) : f.field === 'health' ? healthMatch(f, ctx.health?.(d.h)) : filterMatch(d, f)
         if (hit === f.neg) { ok = false; break }
       }
       if (!ok) continue
@@ -189,6 +189,8 @@ function filterMatch (d, f) {
   const v = d[f.field]
   return typeof v === 'number' && v >= f.min && v <= f.max
 }
+// the stream-health score is live (the page asks the bridge), so it comes with the query like the disk mark; no score never matches
+const healthMatch = (f, v) => typeof v === 'number' && v >= f.min && v <= f.max
 const diskMatch = (f, mark) => f.values.some(v => v === 'kept' ? mark === 'kept' : mark === 'kept' || mark === 'cached')
 
 // The best field a term matches in: every token a word prefix (a phrase: in order, side by side).
