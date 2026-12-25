@@ -1472,6 +1472,7 @@ fn torrent_json_of(
         "original": e.original_magnet(hx),
         "fallback": fallback,
         "publicTrackers": public_trackers,
+        "fromMotes": Id20::from_str(hx).map_or(Value::Null, |id| app.pull.torrent_json(&id.0)),
         "lastUsed": e.last_used,
         "added": e.added,
         "cached": e.cached,

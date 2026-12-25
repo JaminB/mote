@@ -1166,6 +1166,7 @@ fn info_json(app: &App) -> Value {
         "update": update_json(app),
         "trackerList": crate::tracklist::info_json(app),
         "incoming": incoming,
+        "fromMotes": app.pull.bridge_json(),
     })
 }
 
@@ -1264,6 +1265,7 @@ fn apply_live(app: &App, s: &crate::settings::Settings) {
     app.fetch_on.store(s.fetch, Ordering::Relaxed);
     app.discover_on.store(s.discover, Ordering::Relaxed);
     crate::tracklist::set_on(app, s.tracker_list);
+    app.pull.set_on(s.from_motes);
     let mut r = app.running.lock().unwrap();
     if !app.locks.cache_limit {
         r.cache_limit = s.cache_limit;
@@ -1274,6 +1276,7 @@ fn apply_live(app: &App, s: &crate::settings::Settings) {
     r.discover = s.discover;
     r.autostart = s.autostart;
     r.tracker_list = s.tracker_list;
+    r.from_motes = crate::relay_pull::usable(s.from_motes, crate::relay_pull::AVAILABLE);
 }
 
 /// Answer first, then shut down cleanly; `main` starts the same program again (same path, same
@@ -2558,7 +2561,17 @@ async fn nearby_ask_stop(State(app): S, Path((_t, id)): Path<(String, String)>) 
         Ok(c) => c,
         Err(r) => return r,
     };
-    let done = cell.lock().unwrap().cancel(&id, |d| save_nearby(&app, d));
+    let mut n = cell.lock().unwrap();
+    let before: Vec<String> = n.data.hosts.iter().map(|h| h.id.clone()).collect();
+    let done = n.cancel(&id, |d| save_nearby(&app, d));
+    // a yes taken back: no piece is asked of that bridge again, from now on
+    for gone in before
+        .iter()
+        .filter(|b| !n.data.hosts.iter().any(|h| &h.id == *b))
+    {
+        app.pull.forget_host(gone);
+    }
+    drop(n);
     done.map_or_else(|r| r, |()| StatusCode::NO_CONTENT.into_response())
 }
 
@@ -2810,6 +2823,8 @@ async fn remotes_remove(State(app): S, Path((_t, id)): Path<(String, String)>) -
             d.hosts.retain(|h| h.id != id);
             Ok(())
         });
+        // no piece is asked of it again, from now on
+        app.pull.forget_host(&id);
         return forget_reached_if_gone(done, &app.reached, &id)
             .map_or_else(|r| r, |()| StatusCode::NO_CONTENT.into_response());
     }
@@ -2897,8 +2912,14 @@ async fn remotes_relay_list(
     use crate::remotes::{fetch_any, fetch_sealed, said_alt, Scope, LIST_TIMEOUT};
     let etag = q.get("etag").map(String::as_str);
     let ts = on_tailscale();
+    // before the bridge is read: taken away while its list is asked, the list is not kept
+    let since = app.pull.generation();
     let got = if let Some(h) = paired_host(&app, &id) {
         let r = fetch_sealed(Scope::Lan, &h, ts, etag, LIST_TIMEOUT).await;
+        // what it lends this bridge (`"relay": 1`) and which torrents: memory only
+        if let Ok((b, _)) = &r {
+            app.pull.note_list_since(&h.id, b, since);
+        }
         // where it is reached from outside the home, in its own (sealed) words
         let alt = r.as_ref().ok().and_then(|(b, _)| said_alt(b));
         if alt.is_some() && alt != h.alt {
@@ -3148,6 +3169,12 @@ mod tests {
             "axum::serve(conns.tap_io(|_|{}),",
             "unpair(&pid,|d|save_nearby(&app,d));app.lender.forget(&pid);",
             ".put_pair(&pid,&body,|d|save_nearby(&app,d));app.lender.forget(&pid);",
+            "app.pull.forget_host(&id);returnforget_reached_if_gone(done,&app.reached,&id)",
+            "letsince=app.pull.generation();letgot=ifletSome(h)=paired_host(&app,&id){",
+            "app.pull.note_list_since(&h.id,b,since);",
+            "r.from_motes=crate::relay_pull::usable(s.from_motes,crate::relay_pull::AVAILABLE);",
+            "letdone=n.cancel(&id,|d|save_nearby(&app,d));",
+            "{app.pull.forget_host(gone);}drop(n);",
         ] {
             assert_eq!(squeezed.matches(want).count(), 1, "{want}");
         }

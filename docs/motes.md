@@ -1,0 +1,37 @@
+# Streaming between your Motes
+
+When two of your computers run the bridge on the same home network (or over Tailscale), one can play a torrent from what the other already downloaded, instead of fetching all of it from strangers. This page says what each side does and what each learns.
+
+## On the computer that has the files
+
+To let another of your bridges play from this one, allow it first (see bridges nearby in the app's devices view), then tick **can play from here** beside it. It is off for every bridge until you tick it.
+
+While it is ticked and sharing is on, that bridge can ask which pieces of a torrent this computer holds and fetch those pieces, each one whole and checked against the torrent before it is sent. It never gets a private torrent, a link's guest never gets anything this way, and this bridge never starts, fetches or announces anything for it. Untick the box to stop it at its next request.
+
+## On the computer that plays
+
+Playing from your other Motes is off for now, until it has been tried between two real computers. To turn it on, set the bridge's setting `fromMotes` to on through its settings (`PUT /settings` with `{"fromMotes": true}`, see [bridge/API.md](../bridge/API.md)); there is no switch for it on the bridge's page yet. It works with a bridge on Windows or Linux only: on macOS and Android the bridge cannot tell which program on the computer connects to it, so the setting stays off there and cannot be turned on.
+
+When you play a torrent, change how it is kept, or resume it, the bridge first asks each bridge that lets it play from there, and whose list names that torrent, which pieces it holds. It does this while it checks the torrent's trackers, so you wait no longer than that check already takes (at most 3 seconds); the asking itself is given at most 2 seconds. A torrent your other Mote was already asked about, and a seek, wait for nothing. If one holds pieces, those come from it; every other piece comes from the swarm as usual, and the torrent is still announced to its trackers and the DHT.
+
+If your other Mote stops answering, playing goes on from the swarm. A piece it was asked for and does not send in time (6 seconds for most torrents, longer for torrents with very large pieces) is fetched from the swarm instead, and that Mote is not asked for pieces again until it answers; after four such failures it is not asked again until the bridge restarts. One that sends pieces slower than about 256 KB a second is set aside the same way. A Mote that says it is busy is asked again after a second or two (or the piece comes from the swarm) and is never set aside for it. A Mote that cannot be reached is asked again only after 1, then 5, then 15 minutes, so it does not slow every play.
+
+Nothing it sends is trusted: every piece is checked against the torrent before it is used, and checked again before it is written. Pieces from your other Mote count against the **download** limit like any other.
+
+It never asks for a private torrent. Turned off, the bridge stops using your other Motes at once, asks them nothing more and closes the connection it passed their pieces through. When you remove a bridge from this one's devices, nothing more is sent to it from that moment (a request already on its way may still be answered).
+
+## What the other Mote learns
+
+The bridge that lends learns which of its torrents you play, change or resume, when, and which pieces you fetch from it. It learns nothing else: not what you watch from the swarm, not your library.
+
+## What the swarm can see
+
+While your other Mote holds pieces of a torrent, this bridge passes them on to its own BitTorrent program through a connection on the computer itself (`127.0.0.1`). That program tells the other peers of the swarm about the peers it is connected to, as BitTorrent programs do, and this cannot be turned off: so a stranger in that torrent's swarm may learn `127.0.0.1` and a port number that stays the same until the bridge restarts. That is not your computer's address and reaches nothing of yours, but it can tell someone watching the swarm that a Mote is there.
+
+## On the network
+
+The requests go over plain HTTP on your home network or Tailscale, to the address you paired with, never to the internet. The contents are sealed with the pair's own key, so someone who sees the traffic sees that two computers exchange pieces, their numbers and sizes and the timing, but not which torrent.
+
+## Not supported yet
+
+This has been tested only inside the bridge's own tests, on one computer. It has never been run between two real bridges, on a real network or over Tailscale. It is not available on macOS or Android. The peer counts the bridge shows count your other Mote as one peer. Going back to a 0.8 bridge: see [Going back to an older bridge](troubleshooting.md#going-back-to-an-older-bridge).

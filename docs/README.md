@@ -33,6 +33,7 @@ The app talks to the bridge on your computer, and your library and what you watc
 - [The library](library.md): the views, searching, fixing what was filed wrongly, and the details looked up online.
 - [Playing](playing.md): the player, what its loader says, subtitles, audio the browser cannot play, audiobooks and keyboard shortcuts.
 - [The bridge](bridge.md): getting it, pairing, start at login, updating, uninstalling, every setting and start flag, where its files are.
+- [Streaming between your Motes](motes.md): playing a torrent from what another of your bridges already downloaded, and what each side learns.
 - [Privacy](privacy.md): what is stored where, and what is sent to which host and when.
 - [Troubleshooting](troubleshooting.md): no peers, buffering, a bridge that is not found, firewall prompts, going back a version, the log.
 
