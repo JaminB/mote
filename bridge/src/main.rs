@@ -753,6 +753,11 @@ async fn run(
         _ = app.restart.notified() => { restart = true; logln!("Restarting…"); }
         _ = app.quit.notified() => { logln!("Quit from the page."); }
     }
+    // keep copies run without `ops`: told to stop, each ends within a block (1 MiB) and takes its
+    // part away; the runtime's shutdown waits up to 10 s for their blocking tasks
+    // (`shutdown_timeout`), and a part left (a copy already whole, one cut off) stays recorded for
+    // the next start's sweep
+    app.store.stop_copies();
     if let Some(l) = &app.library {
         l.save();
     }
