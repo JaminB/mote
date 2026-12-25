@@ -1,0 +1,89 @@
+# The library
+
+Everything you open is added to your library. Mote files each file as a film, an episode, a song, an audiobook or something else, from its name, its folder, its size and its tags, and groups them into the sections.
+
+## How files are filed
+
+Nothing is looked up to decide what a file is: names and tags decide. `Sintel (2010)/Sintel.mkv` is a film, `Season 1/Show Name S01E02.mkv` an episode, a folder of tagged `.mp3` files an album, an `.m4b` or a folder of long numbered parts an audiobook. Names follow the conventions media servers use, so a well-named torrent lands where you expect.
+
+Tags and covers are read from inside the files when a torrent arrives: small reads, capped per torrent (in the browser at most 24 MB, since a read takes whole pieces). Until a file has been read, its name alone decides.
+
+When Mote is unsure, the item goes to **needs a look** (below). When it is wrong, use **edit**.
+
+## The views
+
+- **home**: continue (what you are part way through, and the next episode), recently added and recently played.
+- **movies**: all, unwatched, collections (a torrent of several films), other videos, and the **needs a look** and **no details** tabs when they have something.
+- **shows**: all, unwatched, then each show by season and episode.
+- **music**: artists and albums.
+- **audiobooks**: all, authors, series and unfinished. A book in many files plays as one.
+- **files**: every torrent (torrents), what the bridge holds (on disk, with the bridge only) and the library's backup.
+
+Each view has a sort beside its tabs (title, year, date added, last played, where they apply). A file counts as watched at 90 %.
+
+An item's page shows its versions, files, details and actions: play or resume, mark watched, share, download, and edit.
+
+## Search
+
+Type in the search box in the header (or press `/`). Every word must match the start of a word somewhere: a title, a name, a file name. Results are grouped as the sections are.
+
+| Write | To find |
+| --- | --- |
+| `harbor night` | items with both words |
+| `"night harbor"` | the words together, in this order |
+| `-sample` | without that word |
+| `kind:` | `kind:movie`, `kind:show`, `kind:music`, `kind:audiobook`, `kind:other` (also `film`, `tv`, `album`, `book`, `file`) |
+| `year:` | `year:2010`, `year:2000..2009`, `year:>=2015` |
+| `res:` | `res:1080p`, `res:2160p` (also `res:4k`) |
+| `source:` | `source:bluray`, `source:webdl` (as release names write it) |
+| `codec:` | `codec:x265` (also `hevc`, `h264`, `avc`) |
+| `is:` | `is:watched`, `is:unwatched`, `is:progress` |
+| `disk:` | `disk:cached`, `disk:kept` (with the bridge) |
+| `added:` | `added:<30d` (in the last 30 days), `added:2026-05` |
+| `played:` | `played:<1w`, `played:2026` |
+| `size:` | `size:>2gb`, `size:<700mb` (a bare number is GB) |
+| `title:`, `show:`, `artist:`, `album:` | the words in that field only |
+| `author:`, `book:`, `series:` | the same, for audiobooks |
+| `file:`, `name:` | a file's path, a torrent's name |
+| `sort:` | `sort:year`, `sort:added:desc`, `sort:title`, `sort:played`, `sort:relevance` |
+
+Values can be listed with commas (`kind:movie,show`) and any filter can be negated (`-is:watched`). Ages use `h`, `d`, `w`, `m` and `y`. Anything Mote cannot read as a filter is searched as plain words, so the box never refuses what you type.
+
+## Needs a look
+
+**needs a look** (a tab in movies, shows, music and audiobooks) lists items Mote filed on thin evidence: a film known only by its size, a title that still holds release words, a show named after its torrent, an album without an artist, loose tracks, very long files that may be a book, a book whose author came from a folder's name, and the like. Each row says why.
+
+- **fine as is** takes it off the list and changes nothing else.
+- **edit** corrects it.
+
+## Edit
+
+**edit** on an item (or on a file in a torrent's list) sets what Mote got wrong: the kind, the title, the year, a show's name, season and episode, an album's artist and name, a book's author. Your edit is kept in the library and wins over what names and tags say. For a book, it offers to give the same author to the torrent's other books that had the old one.
+
+## Details looked up online
+
+Films, shows, albums and audiobooks get a picture, a year, a genre and a summary from sites that publish them. This is on by default. The footer of the movies, shows and music views, and of the audiobooks view, says what is asked and has **turn off**. Turned off, nothing is asked and nothing looked up is shown.
+
+| For | Asked | Sent |
+| --- | --- | --- |
+| Films | Cinemeta (`v3-cinemeta.strem.io`); posters load from `images.metahub.space` each time they are shown | the title |
+| Shows | TVmaze (`api.tvmaze.com`, pictures from `static.tvmaze.com`), then Cinemeta | the title |
+| Albums | Apple (`itunes.apple.com`, pictures from `mzstatic.com`) | the title and the artist |
+| Audiobooks | Open Library (`openlibrary.org`, covers from `covers.openlibrary.org`), then Apple Books | the title and the author |
+
+Never a year, a file name or anything else. Only items with a file in this library are asked about, at most 200 a visit, each site at its own pace. A match needs the whole title (and the year when there is one); when two works share a name and year, nothing matches. Details are kept in this browser only, never synced or exported.
+
+On an item's page:
+
+- **no details** (a tab, and a line on the item): items nothing was found for yet. **look up again** asks again at once; **look up all** asks for up to 200 at a press.
+- **use looked up** or **use its own**: when the item brings its own picture, year, genre or summary (a cover in the file, tags) and the site says otherwise, choose which side is shown. Your choice is kept. A title you see is never replaced.
+- **pick a match**: search the site by a name you type and pick the right work. From then on that work is asked for by the site's own id. **back to automatic** undoes it.
+
+A wrong match is still possible when an unrelated work has the same name and year: **edit** the title, or **pick a match**.
+
+## What it does not do
+
+- It does not scan folders on your disk: only torrents you open.
+- There are no playlists or collections you make yourself; collections come from torrents.
+- Lookups are not offered for collections or artists, Apple Books is not offered in **pick a match**, and you cannot type a site's id.
+- Chapter marks are read only from `.m4b`/`.mp4` files' Nero-style chapter list, not from an MP3's `CHAP` frames.

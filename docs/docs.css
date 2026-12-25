@@ -1,0 +1,139 @@
+/* The documentation page (docs/index.html). The app's style.css comes first: every colour, size and space here
+   is one of its :root tokens, so the docs and the app are one design. Calm and legible: one column of text
+   about 70 characters wide, the page list on the left, the page's outline on the right. */
+
+body.docs { min-height: 100vh; }
+.docs a { color: inherit; }
+
+/* header: the wordmark, "docs", the page list's button (narrow screens), search, back to the app */
+.dtop { position: sticky; top: 0; z-index: var(--z-top); background: var(--bg); border-bottom: 1px solid var(--line);
+  padding: calc(var(--s3) + var(--safe-t)) var(--gutter) var(--s3); }
+.dbar { display: flex; align-items: center; gap: var(--s4); max-width: var(--maxw); margin: 0 auto; font-size: var(--t-small); min-height: var(--ctl-h-sm); }
+.dname { color: var(--text); font-weight: var(--w-bold); text-transform: lowercase; }
+.dname::before { content: "/"; color: var(--faint); font-weight: var(--w-reg); margin-right: var(--s3); }
+.dmenu { display: none; }
+.dsearch { position: relative; margin-left: auto; flex: 0 1 300px; min-width: 0; }
+.dsearch .qbox { width: 100%; }
+.dapp { white-space: nowrap; }
+.dresults { position: absolute; top: calc(100% + var(--s2)); right: 0; width: min(520px, calc(100vw - 2 * var(--s4))); max-height: min(70vh, 560px); overflow: auto;
+  background: var(--raised); border: 1px solid var(--line); border-radius: var(--r); padding: var(--s2) 0; z-index: var(--z-menu); box-shadow: 0 12px 32px rgb(0 0 0 / .5); }
+.dcount { margin: 0; padding: var(--s1) var(--s4) var(--s2); color: var(--faint); font-size: var(--t-small); }
+.dresults ul { list-style: none; margin: 0; padding: 0; }
+.dresults a { display: grid; gap: 2px; padding: var(--s2) var(--s4); border-left: 2px solid transparent; }
+.dresults a:hover, .dresults a:focus-visible { background: var(--surface); border-left-color: var(--accent); outline: none; }
+.dresults .rt { color: var(--text); font-size: var(--t-small); font-weight: var(--w-bold); }
+.dresults .rs { color: var(--dim); font-size: var(--t-small); line-height: 1.45; }
+
+/* three columns: pages, the text, the outline */
+.dlayout { display: grid; grid-template-columns: 220px minmax(0, 72ch) 200px; justify-content: center; gap: var(--s7);
+  max-width: var(--maxw); margin: 0 auto; padding: var(--s6) var(--gutter) var(--s8); }
+.dnav, .dtoc { position: sticky; top: calc(var(--s8) + var(--safe-t)); align-self: start; max-height: calc(100vh - var(--s8) - var(--s5)); overflow: auto;
+  font-size: var(--t-small); scrollbar-width: thin; }
+.dnav section + section { margin-top: var(--s5); }
+.dnav-h { margin: 0 0 var(--s2); color: var(--faint); font-size: var(--t-micro); letter-spacing: .08em; text-transform: uppercase; }
+.dnav ul, .dtoc ul { list-style: none; margin: 0; padding: 0; }
+.dnav a, .dtoc a { display: block; padding: var(--s1) 0 var(--s1) var(--s3); border-left: 2px solid var(--line); color: var(--dim); line-height: 1.4; }
+.dnav a:hover, .dtoc a:hover { color: var(--text); border-left-color: var(--ctl); }
+.dnav a[aria-current="page"] { color: var(--text); border-left-color: var(--accent); }
+.dtoc summary { margin: 0 0 var(--s2); color: var(--faint); font-size: var(--t-micro); letter-spacing: .08em; text-transform: uppercase; list-style: none; cursor: default; }
+.dtoc summary::-webkit-details-marker { display: none; }
+.dtoc .l3 a { padding-left: var(--s5); }
+
+/* the text */
+/* style.css gives every main auto margins and padding; in a grid cell auto margins turn stretching off */
+.dmain { min-width: 0; max-width: none; margin: 0; padding: 0; }
+.dmain:focus { outline: none; }
+.prose { color: var(--text); font-size: var(--t-body); line-height: 1.65; overflow-wrap: break-word; }
+.prose > :first-child { margin-top: 0; }
+.prose h1, .prose h2, .prose h3, .prose h4 { font-family: var(--font-display); line-height: 1.25; scroll-margin-top: calc(var(--s8) + var(--s3)); }
+.prose h1 { font-size: var(--t-display); font-weight: var(--w-light); letter-spacing: -.01em; margin: 0 0 var(--s5); line-height: 1.1; }
+.prose h2 { font-size: var(--t-title); font-weight: var(--w-reg); margin: var(--s7) 0 var(--s3); padding-top: var(--s4); border-top: 1px solid var(--line); }
+.prose h3 { font-size: var(--t-lead); font-weight: var(--w-bold); margin: var(--s6) 0 var(--s2); }
+.prose h4 { font-size: var(--t-body); font-weight: var(--w-bold); margin: var(--s5) 0 var(--s2); color: var(--dim); }
+.prose h1 + p { font-size: var(--t-lead); color: var(--dim); line-height: 1.6; }
+.prose p, .prose ul, .prose ol, .prose pre, .prose blockquote, .prose .tablewrap, .prose .note { margin: 0 0 var(--s4); }
+.prose ul, .prose ol { padding-left: var(--s5); }
+.prose li { margin: var(--s1) 0; }
+.prose li > ul, .prose li > ol { margin: var(--s1) 0 var(--s2); }
+.prose li > p { margin: 0 0 var(--s2); }
+.prose li::marker { color: var(--faint); }
+.prose strong { font-weight: var(--w-bold); }
+.prose a { color: var(--accent-hi); text-decoration: underline; text-decoration-color: var(--accent-lo); text-underline-offset: 3px; text-decoration-thickness: 1px; }
+.prose a:hover { text-decoration-color: currentColor; }
+.prose a.ext::after, .dedit a::after { content: "↗"; display: inline-block; margin-left: 2px; font-size: .8em; color: var(--faint); text-decoration: none; }
+.prose code { font-family: var(--mono); font-size: .88em; background: var(--raised); border: 1px solid var(--line); border-radius: var(--r); padding: 0 .3em; overflow-wrap: anywhere; }
+.prose pre { background: var(--surface); border: 1px solid var(--line); border-left: 2px solid var(--accent-lo); border-radius: var(--r); padding: var(--s3) var(--s4); overflow-x: auto; line-height: 1.5; }
+.prose pre code { background: none; border: 0; padding: 0; font-size: var(--t-small); overflow-wrap: normal; white-space: pre; }
+.prose hr { border: 0; border-top: 1px solid var(--line); margin: var(--s6) 0; }
+.prose img { max-width: 100%; height: auto; border: 1px solid var(--line); border-radius: var(--r); }
+.prose blockquote { border-left: 2px solid var(--line); padding: 0 0 0 var(--s4); color: var(--dim); }
+.prose .note { background: var(--surface); border: 1px solid var(--line); border-left: 2px solid var(--accent); border-radius: var(--r); padding: var(--s3) var(--s4); }
+.prose .note > :last-child { margin-bottom: 0; }
+.prose .note-h { margin: 0 0 var(--s1); color: var(--accent-hi); font-size: var(--t-small); font-weight: var(--w-bold); }
+.prose .note.warning, .prose .note.caution { border-left-color: var(--warn); }
+.prose .note.warning .note-h, .prose .note.caution .note-h { color: var(--warn); }
+.prose .tablewrap { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--r); }
+.prose table { border-collapse: collapse; width: 100%; font-size: var(--t-small); line-height: 1.5; }
+.prose th, .prose td { text-align: left; vertical-align: top; padding: var(--s2) var(--s3); border-bottom: 1px solid var(--line); }
+.prose th { color: var(--dim); font-weight: var(--w-bold); background: var(--surface); white-space: nowrap; }
+.prose tr:last-child td { border-bottom: 0; }
+.prose td:first-child { white-space: nowrap; }
+.prose [data-align="right"] { text-align: right; } .prose [data-align="center"] { text-align: center; }
+.prose :is(pre, .tablewrap):focus-visible { outline: 2px solid var(--accent-hi); outline-offset: 2px; }
+.dquiet { color: var(--faint); }
+
+/* previous / next, and the edit link */
+.dpager { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s4); margin-top: var(--s7); padding-top: var(--s5); border-top: 1px solid var(--line); }
+.dpager:empty { display: none; }
+.dpager a { display: grid; gap: 2px; padding: var(--s3) var(--s4); border: 1px solid var(--line); border-radius: var(--r); }
+.dpager a:hover { border-color: var(--accent); }
+.dpager .next { text-align: right; grid-column: 2; }
+.dpager .dir { color: var(--faint); font-size: var(--t-micro); letter-spacing: .08em; text-transform: uppercase; }
+.dpager .t { color: var(--text); }
+.dedit { margin: var(--s5) 0 0; font-size: var(--t-small); }
+.dedit a { color: var(--dim); text-decoration: underline; text-decoration-color: var(--ctl); text-underline-offset: 3px; }
+.dedit a:hover { color: var(--accent-hi); }
+
+/* the outline goes above the text, folded, when there is no room beside it */
+@media (max-width: 1099px) {
+  .dlayout { grid-template-columns: 200px minmax(0, 72ch); gap: var(--s6); }
+  .dtoc { position: static; grid-column: 2; grid-row: 1; max-height: none; border: 1px solid var(--line); border-radius: var(--r); padding: var(--s2) var(--s3); }
+  .dmain { grid-column: 2; grid-row: 2; }
+  .dnav { grid-row: 1 / span 2; }
+  .dtoc summary { cursor: pointer; margin: 0; padding: var(--s1) 0; list-style: revert; }
+  .dtoc details[open] summary { margin-bottom: var(--s2); }
+  .dtoc:empty { display: none; }
+}
+/* narrow: one column; the page list opens from the header's button */
+@media (max-width: 760px) {
+  .dtop { padding-left: var(--s4); padding-right: var(--s4); }
+  .dbar { flex-wrap: wrap; row-gap: var(--s2); gap: var(--s3); }
+  .dmenu { display: inline-flex; align-items: center; min-height: 44px; }
+  .dapp { min-height: 44px; display: inline-flex; align-items: center; margin-left: auto; }
+  .dsearch { order: 10; flex: 1 0 100%; margin-left: 0; }
+  .dresults { left: 0; right: 0; width: auto; }
+  .dlayout { display: block; padding: var(--s5) var(--s4) var(--s7); }
+  .dnav { display: none; position: fixed; inset: var(--dnav-top, 112px) 0 0 0; align-self: stretch; max-height: none; z-index: var(--z-menu); background: var(--bg);
+    padding: var(--s4) var(--s4) var(--s7); border-top: 1px solid var(--line); }
+  body.navopen .dnav { display: block; }
+  body.navopen { overflow: hidden; }
+  .dnav a { min-height: 44px; display: flex; align-items: center; font-size: var(--t-body); }
+  .dtoc { margin-bottom: var(--s5); }
+  .prose h1 { font-size: clamp(30px, 9vw, 40px); }
+  .prose h2 { margin-top: var(--s6); }
+  .dpager { grid-template-columns: 1fr; }
+  .dpager .next { grid-column: 1; }
+}
+/* no motion of its own: hovers change at once, scrolling to a heading jumps, and style.css's reduced-motion rule
+   stills the app's controls used here */
+@media print {
+  .dtop, .dnav, .dtoc, .dpager, .dedit, .skip { display: none !important; }
+  body.docs, .prose { background: #fff; color: #000; }
+  .dlayout { display: block; padding: 0; }
+  .prose a { color: #000; }
+  .prose a.ext::after { content: " (" attr(href) ")"; color: #333; font-size: .85em; }
+  .prose :is(code, pre, .note, .tablewrap, th) { background: #fff; color: #000; border-color: #999; }
+  .prose h1 + p, .prose blockquote, .prose th, .prose h4 { color: #333; }
+  .prose .note-h { color: #000; }
+  .prose :is(h2, h3, pre, table, .note) { break-inside: avoid; }
+}

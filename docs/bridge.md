@@ -1,0 +1,184 @@
+# The bridge
+
+The bridge is a small program you run on your computer. It makes the BitTorrent connections a browser cannot, keeps what it fetched on disk, and serves it to the page.
+
+## What it does
+
+A browser can only reach WebRTC peers, and most swarms have none. The bridge connects to ordinary peers over TCP, asks UDP trackers and the DHT for them, and gives the page each file as a stream. It runs on `127.0.0.1` only: other devices cannot reach it unless you turn on **lan mode**.
+
+What it fetches stays in a cache on disk, up to a limit (20 GB by default), so a file played before plays again without peers. A torrent runs only while something needs it: a file being played, a file you asked it to warm or keep, a short read of a new torrent, or a hot start for the title you are looking at. Otherwise it is paused, so the bridge does not go on seeding.
+
+The page works without the bridge (see [Getting started](getting-started.md#what-works-without-the-bridge)); it uses the bridge whenever one is paired and answering.
+
+## Get it
+
+The page offers the right download: select the `webrtc` dot in the header, or use the panel on the home page. It always lists every system as well, because a browser's guess can be wrong. The files come from the [latest release](https://github.com/JaminB/mote/releases/latest) on GitHub, built from the code in [bridge/](../bridge).
+
+| System | File | Notes |
+| --- | --- | --- |
+| Windows (x64) | `mote-bridge-windows-x64.exe` | Not code-signed: Windows may say the publisher is unknown. Choose "More info", then "Run anyway". |
+| macOS | `mote-bridge-macos.tar.gz` | One file for Apple silicon and Intel. Not notarised: download it with `curl` as below, or clear the quarantine flag. |
+| Linux (x86-64) | `mote-bridge-linux-x64.tar.gz` | Statically linked: any distribution, nothing else to install. |
+| Linux (ARM64) | `mote-bridge-linux-arm64.tar.gz` | For 64-bit ARM, such as a Raspberry Pi 4 or 5 with a 64-bit system. |
+| Android (ARM64) | `mote-bridge-android-arm64.tar.gz` | Runs inside the Termux app. Trackers with https addresses are not used there. |
+
+iPhone and iPad cannot run the bridge.
+
+**Windows:** download the program and run it.
+
+**macOS and Linux:** open a terminal and paste (with your system's file name):
+
+```
+curl -LO https://github.com/JaminB/mote/releases/latest/download/mote-bridge-linux-x64.tar.gz
+tar xzf mote-bridge-linux-x64.tar.gz
+./mote-bridge
+```
+
+If you downloaded the macOS file with a browser instead, macOS blocks it. Clear that with `xattr -d com.apple.quarantine mote-bridge`.
+
+**Android:** install Termux from F-Droid or its GitHub releases (the Play Store edition may not run downloaded programs). In Termux, run `pkg install -y curl termux-tools` and `termux-wake-lock`, then the three lines above with the Android file. Leave Termux running; press Ctrl+C there to stop the bridge.
+
+> [!NOTE]
+> Only the Windows build has been run by hand. The macOS and Linux builds are checked in CI to start and say their version; the Android build is compiled only and has never run on a device.
+
+## First start and pairing
+
+1. Run the program. On Windows, macOS and Linux a release build first installs itself for your user (no administrator rights), turns on start at login, and starts the installed copy. Windows may ask whether to allow it on networks: it asks for the installed program.
+2. The bridge opens a browser tab with its pairing link, `https://jaminb.github.io/mote/#b=<port>.<token>`. Opening that link pairs this browser with the bridge. The header's dot turns to `bridge`.
+3. If no tab opened, open the link the bridge printed in its window, or press **I’ve started it** on the home page once it runs.
+
+The pairing is kept on both sides: the bridge keeps its port and token across starts, and the browser keeps the pairing. Every browser profile pairs once, from the link.
+
+Starting the program again while a bridge runs opens the running bridge's pairing link and exits. To pair another browser later, run the program again, or open the link from its window.
+
+If the link reached someone it should not have, press **new pairing** on the bridge's page: every page paired with the bridge, this one included, loses it, and the bridge restarts and opens its new link on its own computer.
+
+## Start at login
+
+The installed bridge starts with your computer, in the background, while **start at login** is on (it is on unless you turned it off). It writes one entry for your user:
+
+| System | Program | Start-at-login entry |
+| --- | --- | --- |
+| Windows | `%LOCALAPPDATA%\Programs\mote\mote-bridge.exe` | registry value `MoteBridge` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` |
+| macOS | `~/Applications/Mote/mote-bridge` | `~/Library/LaunchAgents/io.github.jaminb.mote-bridge.plist` |
+| Linux | `~/.local/bin/mote-bridge` | `~/.config/autostart/mote-bridge.desktop` |
+| Android | runs where it is | none |
+
+A bridge started at login opens no tab and prints no pairing link. On Windows a console window may flash for a moment. Linux without a desktop session has no start at login. This has not been run by hand on any system yet.
+
+## The bridge's page
+
+Open **settings**, then **bridge** (or select the `bridge` dot in the header). It shows:
+
+- whether it runs, its version, system and address;
+- figures: download and upload speed, peers, torrents, and what was fetched and sent since it started;
+- **fetching now**: what the bridge is fetching, with pause and resume for each file, **stop all** and **resume all**;
+- **on disk**: the cache's size against its limit, and the folders for the cache, kept files, and library and settings;
+- the settings, below;
+- **this program**: where it runs from, **restart the bridge**, **quit the bridge** and **new pairing**;
+- **updates**.
+
+## Settings
+
+Settings are saved by the bridge in its own folder, so they apply to every browser paired with it. Some apply at once; the others say "applies at restart" and wait for **restart the bridge**, which pauses playback for a few seconds and keeps the page paired.
+
+### Storage
+
+- **cache limit**: in GB, 0.5 GB or more. Empty is the default, 20 GB. Beyond it, the least recently played data is deleted. Kept files never count. Applies at once. A start with `--cache-limit` fixes it, and the page then cannot change it.
+
+### Speed
+
+- **download** and **upload**: limits in MB/s, at least 0.02 MB/s. Empty means no limit. Apply at once.
+
+### Network
+
+- **dht**: finds peers without trackers. Most torrents need it. On by default. Applies at restart.
+- **public tracker list**: on by default. Once a day the bridge fetches a list of public trackers from `raw.githubusercontent.com` (GitHub), which sees your computer's address. Each torrent that is not private may then also be announced to up to 8 of those trackers, which learn your address and the torrent's info-hash, as any tracker does. A tracker joins only after 20 hours on the list. Never for private torrents. Off: only the trackers built into the bridge, at once. See [Privacy](privacy.md#the-bridge).
+- **local peer discovery**: finds peers on your network. With incoming connections on, it also announces your running torrents to it. Applies at restart.
+- **send to peers**: uploads while a torrent is fetching, never after it is done. Off: fetch only; some peers then send more slowly. Applies at restart.
+- **peers per torrent**: 5 to 500. Empty is the default, 250 (on macOS, Linux and Android it may be held lower by the system's open-file limit; the field then shows the number in effect). Applies at restart.
+- **incoming connections**: off by default. On: your computer accepts BitTorrent connections from the internet on the port below, so peers that cannot be reached can reach you. It helps only if that port is forwarded to your computer by your router or a VPN. Anyone who connects and names a torrent that is running learns that your computer has it. TCP only; no UPnP. Applies at restart. If the port cannot be used, that run is outbound only and the page says so. It has never been tried on a real network.
+- **incoming port**: the TCP port for incoming connections, 1024 to 65535. Empty is 6684. It cannot be the bridge's own port or the sharing port.
+- **lan mode**: lets phones and other devices on your network use the bridge with its link. Anyone on the network who has the link can drive the bridge. Applies at restart. It is meant for a copy of the page served on your own network over plain http (see [`--site`](#start-flags)); the hosted https page cannot reach a bridge over http. A start with `--lan` fixes it on. A restart into LAN mode has not been run.
+
+### Plugins
+
+- **plugin requests**: plugins may reach the sites they declared through the bridge. Most search plugins need it. On by default; applies at once.
+- **find devices**: finds other bridges on your network, and lets plugins look for TVs and speakers on it. On by default; applies at once.
+
+### Startup
+
+- **start at login**: see [Start at login](#start-at-login). Only the installed bridge can change it.
+
+## Cache, warm and keep
+
+Each file the bridge knows is in one of three modes, chosen on the torrent's page:
+
+- **stream** (the default): fetched while you play it; what arrived stays in the cache until the limit pushes it out.
+- **warm**: the whole file is fetched now, into the cache, so it plays later without waiting. It can still be deleted when room is needed.
+- **keep**: the whole file is fetched and moved to the keep folder under its real name. Kept files are never deleted by the bridge; **delete file** removes one, and **move to cache** gives it back to the cache.
+
+**drop cached data** deletes a torrent's cached data; the torrent stays in your library and kept files stay on disk. **files**, then **on disk**, lists what the bridge holds.
+
+## Hot start
+
+When you open a film's or a show's page, a 0.8.0 or later bridge may start that title's torrent and fetch the beginning and the end of the file play would open (about 32 MB and 2 MB), so it starts sooner. It does so only for a torrent already loaded in this run, while nothing is streaming and the cache has room, for at most 2 torrents. The torrent is then announced to its trackers and the DHT when you open the page, not first when you press play.
+
+## Updating
+
+The installed bridge updates itself. On its page, under **updates**, press **check for updates**. It asks GitHub for a release signed by Mote, and only when you press it; it checks the signature and the download's checksum, and installs it once nothing plays. It never installs an older version.
+
+A bridge that is not installed (started with flags, or with `--no-install`) cannot update itself: **check for a newer bridge** says whether one is out and links the release page. Download it and run it as on a first start.
+
+Self-update has not been run from a real signed release yet.
+
+## Uninstalling
+
+1. On the bridge's page, press **quit the bridge** (or stop it with Ctrl+C in its window).
+2. Run the program you downloaded with `--uninstall`, from a terminal. It removes the installed program and its start-at-login entry and prints the folders it leaves.
+3. Delete those folders yourself if you want the cache, the kept files and the library copy gone (see [Where its files are](#where-its-files-are)).
+
+On Windows a running program cannot delete itself: run from the installed copy, `--uninstall` removes the start-at-login entry and names the folder to delete once it has quit (`%LOCALAPPDATA%\Programs\mote`). Uninstalling has not been run by hand yet.
+
+To go back to an older version, see [Troubleshooting](troubleshooting.md#going-back-to-an-older-bridge).
+
+## Start flags
+
+Flags are for running the bridge by hand. A copy started with any flag other than `--no-open` runs where it is instead of installing itself (`--install` overrides that).
+
+| Flag | What it does |
+| --- | --- |
+| `--site <url>` | The page to pair with. Default: the hosted site. For a copy of the page you serve yourself. |
+| `--no-open` | Do not open a browser tab. |
+| `--lan` | LAN mode for this run: listen on every network, so phones on your network can use it with its link. The page cannot turn it off. |
+| `--cache-limit <size>` | The cache limit, such as `500MB` or `1.5GiB`. The page cannot change it while this is given. |
+| `--cache-dir <path>` | Where cached data goes (an absolute path). |
+| `--keep-dir <path>` | Where kept files go. |
+| `--data-dir <path>` | Where the index, settings, pairing and log go. |
+| `--no-cache` | Keep nothing: a temporary folder, deleted on exit; no settings, no library copy, no log. |
+| `--share` | Share this bridge's list with other bridges from the start. |
+| `--install` | Install even though other flags are given. |
+| `--no-install` | Run from here; never install or update. |
+| `--uninstall` | Remove the installed program and its start-at-login entry. Quit the bridge first. |
+| `--autostart` | Used by the start-at-login entry: no tab, no pairing link. |
+| `--background` | Used by the start-at-login entry on Windows: no window. |
+| `--version` | Print the version and exit. |
+
+## Where its files are
+
+| System | Library and settings | Cache | Kept files |
+| --- | --- | --- | --- |
+| Windows | `%LOCALAPPDATA%\Mote` | `%LOCALAPPDATA%\Mote\Cache` | `%USERPROFILE%\Downloads\Mote` |
+| macOS | `~/Library/Application Support/Mote` | `~/Library/Caches/Mote` | `~/Downloads/Mote` |
+| Linux | `~/.local/share/mote` | `~/.cache/mote` | `~/Downloads/Mote` |
+| Android | `~/.local/share/mote` | `~/.cache/mote` | `~/storage/downloads/Mote` after `termux-setup-storage`, else `~/Downloads/Mote` |
+
+On Linux, `XDG_DATA_HOME`, `XDG_CACHE_HOME` and `XDG_DOWNLOAD_DIR` move them. The bridge's page shows the folders it uses. The page can never name a folder: only the flags above can.
+
+The library-and-settings folder holds the bridge's index of torrents, a copy of your library (so every browser paired with it shows the same library), its settings, the pairing, its sharing and tracker-list files, and the log.
+
+## The log
+
+The bridge writes what it prints, and the warnings of the BitTorrent library it uses, to `bridge.log` in its library-and-settings folder (on Windows `%LOCALAPPDATA%\Mote\bridge.log`). At 1 MiB it becomes `bridge.log.1`. Only your user can read it.
+
+It leaves out the pairing token and link, sharing keys and tracker passkeys, and from 0.8.0 peers' addresses and file paths in the BitTorrent library's lines. Torrents are named by info-hash. Some things are not caught (a file name without quotes, unusual address forms), so **read the log before you send it to anyone**. A run with `--no-cache` writes no log.

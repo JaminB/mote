@@ -17,6 +17,19 @@ const BOOK_SHIFT = { ArrowLeft: 'book-prev', ArrowRight: 'book-next' }
 const THEATER_LETTERS = { k: 'toggle', f: 'fullscreen', n: 'next', p: 'prev' }
 const THEATER_NATIVE = { ' ': 'toggle', ArrowLeft: 'seek-back', ArrowRight: 'seek-forward' }
 
+const GLOBAL_KEYS = { '/': 'focus-search' }
+
+/**
+ * Every key keyAction answers, by where it works: what docs/playing.md must describe (test/docs-content.test.js
+ * reads this, and keys.test.js checks it against keyAction). bookShift: with Shift held.
+ */
+export const SHORTCUT_KEYS = Object.freeze({
+  everywhere: Object.freeze([...Object.keys(GLOBAL_KEYS), 'Escape']),
+  theater: Object.freeze([...Object.keys(THEATER_NATIVE), ...Object.keys(THEATER_LETTERS)]),
+  book: Object.freeze(Object.keys(BOOK_KEYS)),
+  bookShift: Object.freeze(Object.keys(BOOK_SHIFT))
+})
+
 //   menu       a menu (the library scope switch) is open: it is the topmost layer
 export function keyAction (ev, ctx = {}) {
   const key = ev?.key
@@ -28,7 +41,7 @@ export function keyAction (ev, ctx = {}) {
     if (key in THEATER_NATIVE) return ctx.onControl ? null : THEATER_NATIVE[key]
     return THEATER_LETTERS[key.toLowerCase()] || null
   }
-  if (key === '/') return 'focus-search'
+  if (key in GLOBAL_KEYS) return GLOBAL_KEYS[key]
   return ctx.book && !ctx.onControl ? (ev.shiftKey ? BOOK_SHIFT : BOOK_KEYS)[key] || null : null
 }
 

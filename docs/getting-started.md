@@ -1,0 +1,68 @@
+# Getting started
+
+Open the page, add a torrent, play a file. Mote has been checked mostly in Chrome. This page also says what works without the bridge and where everything is.
+
+## Open Mote
+
+Go to [jaminb.github.io/mote](https://jaminb.github.io/mote/) in a current browser. There is no account and nothing to sign in to. What you add is kept in this browser (see [Privacy](privacy.md)).
+
+On a first visit without the bridge, the home page shows **get the bridge** first, with the download for your system. You can:
+
+- get the bridge now: see [The bridge](bridge.md), or
+- choose **continue without the bridge** to use the page on its own. You can get the bridge later from the `webrtc` dot in the header.
+
+On iPhone and iPad there is no bridge (iOS does not let a page reach a program on the device), so the page says so and works with WebRTC peers only.
+
+## Add a torrent
+
+Any of these opens a torrent and adds it to your library:
+
+- Paste a magnet link or a 40-character info-hash into the box on the home page and press **open**.
+- Press **open** in the header and paste the link there, or choose a `.torrent` file.
+- Drop a `.torrent` file anywhere on the page.
+- Paste a magnet link anywhere on the page (not into a field).
+- Open a Mote share link someone sent you.
+
+To try it with something openly licensed, press **load sample (Sintel)** on the empty home page. Sintel is a short film by the Blender Foundation (CC BY).
+
+Adding a torrent fetches its file list and small parts of some files, to read their tags and covers. Whole files are fetched when you play them, or when you tell the bridge to warm or keep them.
+
+## Play a file
+
+The torrent's page lists its files. Press a video's or a song's play button. A loader shows each step (finding peers, getting file details, buffering) and the player starts once enough is there. [Playing](playing.md) explains each step and what to do when one stalls.
+
+Films, shows, albums and audiobooks also appear in their own sections, named and grouped from their file names and tags. If something lands in the wrong place, [The library](library.md) says how to fix it.
+
+## What works without the bridge
+
+| | Without the bridge | With the bridge |
+| --- | --- | --- |
+| Library, search, lookups, edits | yes | yes |
+| Torrents whose swarm has WebRTC peers | yes | yes |
+| Torrents with only ordinary BitTorrent peers (most of them) | no | yes |
+| Playing again without peers | no: data is kept only while the page is open | yes, from the bridge's cache |
+| Keeping a file on disk under its own name | no | yes (**keep**) |
+| A phone on your home network over plain http | no | yes, in LAN mode |
+| Linking other bridges' libraries, sharing your list | no | yes |
+| Plugins that search sites without CORS | no | yes (**plugin requests**) |
+
+Without the bridge the page also needs a secure context: https (the hosted site) or `localhost`. On a plain http address only the bridge works.
+
+## Finding your way around
+
+The row of large words under the header is the sections:
+
+- **home**: what you are in the middle of (continue), recently added and recently played.
+- **movies**, **shows**, **music** and **audiobooks**: your library by kind. See [The library](library.md).
+- **files**: every torrent you added, what the bridge holds on disk, and the library's backup.
+- **apps**: tabs that plugins add. It appears once a plugin adds one.
+- **devices**: this device and other libraries. Its tabs are **libraries** (this device and libraries linked to it), **nearby** (other bridges on your home network), **sharing** (sharing your list with other bridges) and **remotes** (a phone as a remote). Without the bridge only libraries and remotes are offered. These are described in the pages listed under "Not written yet" in the [index](README.md).
+
+In the header's corner:
+
+- The dot shows how the page fetches: `webrtc` (the browser alone) or `bridge`. Select it to get the bridge, or to open the bridge's page.
+- **open** adds a torrent.
+- **settings** holds **plugins** and **bridge** (the running bridge's page and settings, see [The bridge](bridge.md)).
+- **help** opens these pages.
+
+The search box (press `/` to reach it) searches the whole library. Its syntax is in [The library](library.md#search).
