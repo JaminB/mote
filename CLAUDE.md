@@ -468,7 +468,7 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 every state decision asks it, tested as a table), `take_out` -> `Removed` (the only way a torrent
                 leaves librqbit's session with its data kept: `load`, `park` or `discard` say what becomes of its
                 verified pieces; a test reads every file of the module for any other `delete(_, false)`), loads,
-                resume files, restarts, `ops` through `with_ops` / `to_end`), saves.rs (the save after a pause), retry.rs (`ErrorRetry`), keep.rs (keep
+                resume files, restarts, `ops` through `with_ops` / `to_end`), saves.rs (the save after a pause), index_file.rs (index.json's one writer), retry.rs (`ErrorRetry`), keep.rs (keep
                 moves, the part record), preroll.rs (hot start: the stream held on a file a page shows next), holds.rs (stream first, the user's pauses, "fetching now"), tracking.rs
                 (trackers checked, reloads, `tracker_upkeep`), test_support.rs (helpers its tests share)
                 library.rs the page's library mirror: merge, limits, library.json (tested)
@@ -973,8 +973,21 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   volume without POSIX deletes, exFAT, an eviction during a sync can leave that file, and a load right after a
   take-out during the bitfield's fsync can fail and be tried again by the tick). Costs: a crash within a slow sync
   loses what 0.9.0 had saved by then (refetched); a torrent resumed while one of its files is synced may wait for the
-  disk on its own writes, as any program's would. Still under `ops`: the index's own save (`Store::save`, an fsync, in
-  the tick and in most requests). Never run on a busy disk by hand.
+  disk on its own writes, as any program's would. Never run on a busy disk by hand.
+* Index saves (0.9.1, `store/index_file.rs`): before it every save of index.json (a clone, a write, an fsync) ran
+  under `ops` on a runtime thread. Now `IndexFile::write` is the only writer, on blocking threads: it holds `writing`,
+  takes the snapshot then (so the newest state always wins and saves asked for meanwhile become one), writes the temp
+  file, syncs, renames; a failure leaves the index dirty for the next save, at the latest the next tick's. `save_soon`
+  waits for nothing (the tick, `reconcile`, `pause_all`, someone else's file taken out of the part record);
+  `saved().await` returns once every change marked before it is on disk. A request that changes the index runs through
+  `with_ops_saved`: its section under `ops` saves nothing, and the answer waits for the save with `ops` let go (a
+  failed save is logged and answered as before). A copy across volumes waits for the index that records its part in
+  its own task, before it makes the part; a save that fails there is a failed move. Only `land` still waits under
+  `ops`: the torrent is out of the session and the batch's next step follows. The exit starts its save at `pause_all`
+  and waits for it last (`save_at_exit`, 3 s; then the runtime's 10 s shutdown); a restart stops a write left over
+  from that before the new process runs (`IndexFile::stop`). An add and `POST /t?trackers=1` only mark the index, as
+  before: the tick saves it. Pinned by a scan (`the_index_is_saved_without_ops`). Costs: a request that changed
+  nothing still waits for a save under way.
 * Keep moves (0.8.0): a torrent's finished keep files leave the cache together (`move_to_keep`): taken out once keeping its
   pieces, which files and names decided by `plan_keep` (backoff, an unsafe place, no free name: each skipped alone; no
   name given twice in a batch, also not two differing only in case), then the files moved one per blocking task under
@@ -1000,8 +1013,9 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   another volume; `keep_batch`; the info dict's piece hashes are read only then), the torrent is loaded again and the
   batch's copies start (`start_copies_by`: each prepared, `prepare_copy`: refused while another copy, running or of this
   batch, writes to that place or part, any case, so a part another copy owns is never taken for a leftover; its part
-  recorded; then the index saved once for the batch, and only once that returned Ok each copy started, `spawn_copy`; a
-  save that fails starts none and takes their records out again). Each waits in a task for one of 2 copy slots
+  recorded; then each given its task, `spawn_copy`, which first waits for the index with the batch's parts to be on disk,
+  one save for all of them; a save that fails ends them with nothing made, a failed move, and settling them takes their
+  records out again). Each then waits for one of 2 copy slots
   (`COPIES_AT_ONCE`; stopped meanwhile it ends at once, within 100 ms, and makes nothing), then runs `copy_part` in a
   blocking task nothing waits for: the part is made (`create_new`) before the source is opened, so a failure removes only
   a part this copy made (`Copied::created`); `copy_checked` looks at a stop flag between 1 MiB blocks, hashes every whole

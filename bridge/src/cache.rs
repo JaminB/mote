@@ -183,14 +183,23 @@ pub fn load_index(path: &Path, now: u64) -> (Index, Option<String>) {
     }
 }
 
-/// Write atomically: temp file in the same directory, flushed, then renamed over the old one.
-pub fn save_index(path: &Path, index: &Index) -> std::io::Result<()> {
+/// Write atomically: temp file in the same directory, flushed (`sync`), then renamed over the old
+/// one, unless `place` says no by then (an error).
+pub fn save_index(
+    path: &Path,
+    index: &Index,
+    sync: impl FnOnce(&std::fs::File) -> std::io::Result<()>,
+    place: impl FnOnce() -> bool,
+) -> std::io::Result<()> {
     use std::io::Write;
     let tmp = path.with_extension("json.tmp");
     let mut f = std::fs::File::create(&tmp)?;
     f.write_all(&serde_json::to_vec_pretty(index).map_err(std::io::Error::other)?)?;
-    f.sync_all()?;
+    sync(&f)?;
     drop(f);
+    if !place() {
+        return Err(std::io::Error::other("the bridge is stopping"));
+    }
     std::fs::rename(&tmp, path)
 }
 
@@ -672,7 +681,7 @@ mod tests {
         let mut i = Index::default();
         i.torrents
             .insert("08ada5a7a6183aae1e09d831df6748d566095a10".into(), entry());
-        save_index(&path, &i).unwrap();
+        save_index(&path, &i, |f| f.sync_all(), || true).unwrap();
         assert!(!path.with_extension("json.tmp").exists());
         assert_eq!(load_index(&path, 2).0, i);
         let _ = std::fs::remove_dir_all(&dir);

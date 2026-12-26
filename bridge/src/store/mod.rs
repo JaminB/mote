@@ -32,6 +32,7 @@ use std::{
 use tokio::io::{AsyncRead, ReadBuf};
 
 mod holds;
+mod index_file;
 mod keep;
 mod preroll;
 mod retry;
@@ -44,7 +45,7 @@ mod tracking;
 pub use self::preroll::preroll_holders;
 use self::preroll::{hold_prerolls, picked_prerolls, with_preroll};
 use self::saves::*;
-pub use self::{holds::*, keep::*, retry::*, session::*, tracking::*};
+pub use self::{holds::*, index_file::*, keep::*, retry::*, session::*, tracking::*};
 
 pub type Handle = Arc<ManagedTorrent>;
 
@@ -108,11 +109,11 @@ pub struct Store {
     pub persistent: bool,
     /// The cache limit in bytes (the page may change it: settings `cacheLimit`).
     limit: AtomicU64,
-    index_path: PathBuf,
-    pub index: Mutex<Index>,
-    dirty: AtomicBool,
+    pub index: Arc<Mutex<Index>>,
+    /// Its file on disk and the one writer of it (`index_file.rs`).
+    pub(crate) file: Arc<IndexFile>,
     /// Serialises structural changes (add, mode, move, evict, delete). A request takes it only
-    /// through `with_ops` / `with_ops_clear`, or `ops_clear` + `to_end`; the tick, start-up and tracker upkeep, which are
+    /// through `with_ops` / `with_ops_clear` / `with_ops_saved`, or `ops_clear` + `to_end`; the tick, start-up and tracker upkeep, which are
     /// tasks of their own, lock it directly.
     pub ops: Arc<tokio::sync::Mutex<()>>,
     activity: Mutex<HashMap<(Id20, usize), Arc<Activity>>>,
@@ -471,8 +472,9 @@ impl Store {
     }
 
     pub fn new(dirs: Dirs, persistent: bool, limit: u64) -> Store {
-        let index_path = dirs.data.join("index.json");
-        let (index, note) = load_index(&index_path, now());
+        let path = dirs.data.join("index.json");
+        let (index, note) = load_index(&path, now());
+        let index = Arc::new(Mutex::new(index));
         if let Some(n) = note {
             elogln!("cache: {n}; starting with an empty index");
         }
@@ -480,9 +482,8 @@ impl Store {
             dirs,
             persistent,
             limit: AtomicU64::new(limit),
-            index_path,
-            index: Mutex::new(index),
-            dirty: AtomicBool::new(false),
+            file: Arc::new(IndexFile::new(path, index.clone())),
+            index,
             ops: Default::default(),
             activity: Default::default(),
             runtime: Default::default(),
@@ -569,10 +570,10 @@ impl Store {
     #[cfg(test)]
     fn note_part(&self, p: &Path) -> std::io::Result<bool> {
         let had = record_part(&mut self.index.lock().unwrap().parts, p);
-        if !had || self.dirty.load(Ordering::Relaxed) {
+        if !had {
             self.mark_dirty();
-            self.save_now()?;
         }
+        self.file.write()?;
         Ok(had)
     }
 
@@ -585,7 +586,7 @@ impl Store {
         settle_part(&mut self.index.lock().unwrap().parts, p, gone || refused);
         self.mark_dirty();
         if refused {
-            self.save();
+            self.save_soon();
         }
     }
 
@@ -598,25 +599,6 @@ impl Store {
             .unwrap()
             .record_once(&load_key(&out.hx), now);
         self.unloaded.lock().unwrap().insert(out.hx.clone(), out);
-    }
-
-    pub fn mark_dirty(&self) {
-        self.dirty.store(true, Ordering::Relaxed);
-    }
-
-    pub fn save(&self) {
-        if let Err(e) = self.save_now() {
-            elogln!("cache: could not write the index: {e}");
-        }
-    }
-
-    /// `save`, its error given back (still dirty then, to be tried again).
-    fn save_now(&self) -> std::io::Result<()> {
-        if !self.dirty.swap(false, Ordering::Relaxed) {
-            return Ok(());
-        }
-        let snapshot = self.index.lock().unwrap().clone();
-        save_index(&self.index_path, &snapshot).inspect_err(|_| self.mark_dirty())
     }
 
     pub fn touch(&self, hex: &str) {
@@ -1389,7 +1371,7 @@ pub async fn set_mode(
                 }),
             }
     };
-    with_ops_clear(app, blocked, move |a| async move {
+    with_ops_saved(app, blocked, move |a| async move {
         let (app, hx) = (&*a, hx.as_str());
         let e = app
             .store
@@ -1428,7 +1410,6 @@ pub async fn set_mode(
             ensure_loaded(app, hx, true, vec![]).await?;
         }
         apply(app, id).await;
-        app.store.save();
         Ok(torrent_json(app, hx).unwrap_or(Value::Null))
     })
     .await
@@ -1472,13 +1453,12 @@ pub async fn drop_cache(app: &Arc<App>, hx: &str) -> Result<(), Fail> {
     let hx = hx.to_string();
     let id = Id20::from_str(&hx).map_err(fail_internal)?;
     let blocked = move |app: &App| app.store.saves.busy(id);
-    with_ops_clear(app, blocked, move |a| async move {
+    with_ops_saved(app, blocked, move |a| async move {
         let (app, hx) = (&*a, hx.as_str());
         if app.store.entry(hx).is_none() {
             return Err(Fail::NotFound("unknown torrent".into()));
         }
         drop_cache_locked(app, hx).await?;
-        app.store.save();
         Ok(())
     })
     .await
@@ -1490,7 +1470,7 @@ pub async fn forget(app: &Arc<App>, hx: &str, kept: Option<KeptAction>) -> Resul
     let hx = hx.to_string();
     let id = Id20::from_str(&hx).map_err(fail_internal)?;
     let blocked = move |app: &App| app.store.saves.busy(id);
-    with_ops_clear(app, blocked, move |a| async move {
+    with_ops_saved(app, blocked, move |a| async move {
         let (app, hx) = (&*a, hx.as_str());
         let Some(e) = app.store.entry(hx) else {
             // Not in the index (e.g. never registered): still drop it from the session.
@@ -1521,7 +1501,6 @@ pub async fn forget(app: &Arc<App>, hx: &str, kept: Option<KeptAction>) -> Resul
         let id = Id20::from_str(hx).map_err(fail_internal)?;
         app.store.forget_runtime(id, Gone::Torrent);
         app.store.mark_dirty();
-        app.store.save();
         Ok(())
     })
     .await
@@ -1868,7 +1847,7 @@ pub async fn tick(app: &App) {
             }
         }
     }
-    app.store.save();
+    app.store.save_soon();
     refresh_downloads(app);
 }
 
@@ -2229,7 +2208,7 @@ pub async fn reconcile(app: &App) -> Recheck {
         }
     }
     finish_unloaded(taken, &app.store.dirs.cache, &app.store.unloaded).await;
-    app.store.save();
+    app.store.save_soon();
     checked
 }
 
@@ -2788,6 +2767,9 @@ mod tests {
         assert!(spawn.contains("copy_checked(a,b,&halt,check,step,sync_part)"));
         assert!(!code.contains("asyncfnspawn_copy(") && !code.contains("asyncfnstart_copies"));
         let at = |s: &str| spawn.find(s).unwrap();
+        // no part is made before the index that names it is on disk, waited for by the copy's task
+        assert!(at("file.write()") < at("returnfailed(e);"));
+        assert!(at("returnfailed(e);") < at("acquire_owned()"));
         // a stopped queued copy ends before a slot; the stop is asked again with the slot
         assert!(at("ifwatch.load(Ordering::Relaxed){returnstopped();}") < at("acquire_owned()"));
         assert!(
@@ -2796,16 +2778,13 @@ mod tests {
                 .count()
                 == 2
         );
-        assert!(at("acquire_owned()") < at("spawn_blocking("));
+        assert!(at("acquire_owned()") < at("spawn_blocking(move||{letstep="));
         let prep = body_of(&code, "fnprepare_copy(");
         assert!(prep.find("letbusy=").unwrap() < prep.find("record_part(").unwrap());
         let batch = body_of(&code, "fnstart_copies_by(");
         let at = |s: &str| batch.find(s).unwrap();
-        assert!(at("prepare_copy(store,c,&ready)") < at("save(store)"));
-        assert!(at("save(store)") < at("spawn_copy(store,hx,p,between.clone())"));
-        assert!(
-            batch.contains("returnfailed;}}for") || batch.contains("returnfailed;}}forpinready")
-        );
+        assert!(at("prepare_copy(store,c,&ready)") < at("store.mark_dirty();"));
+        assert!(at("store.mark_dirty();") < at("spawn_copy(store,hx,p,between.clone())"));
         // the part is made before the source is opened, and removed only when made here
         let part = body_of(&code, "fncopy_part(");
         assert!(part.find(".create_new(true)").unwrap() < part.find("copy(src,part)").unwrap());
@@ -2967,11 +2946,15 @@ mod tests {
                     "asyncfnapply_as(",
                     "ifp.run&&run==Run::Paused&&start_blocked(app,id,None){return;}",
                 ),
-                ("pubasyncfnset_mode(", "with_ops_clear(app,blocked,"),
-                ("pubasyncfndrop_cache(", "with_ops_clear(app,blocked,"),
-                ("pubasyncfnforget(", "with_ops_clear(app,blocked,"),
-                ("pubasyncfnresume_files(", "with_ops_clear(app,blocked,"),
-                ("pubasyncfnresume_all(", "with_ops_clear(app,blocked,"),
+                ("pubasyncfnset_mode(", "with_ops_saved(app,blocked,"),
+                ("pubasyncfndrop_cache(", "with_ops_saved(app,blocked,"),
+                ("pubasyncfnforget(", "with_ops_saved(app,blocked,"),
+                ("pubasyncfnresume_files(", "with_ops_saved(app,blocked,"),
+                ("pubasyncfnresume_all(", "with_ops_saved(app,blocked,"),
+                (
+                    "pubasyncfnwith_ops_saved<",
+                    "ops_clear(&app.store,SAVE_WAIT,||blocked(app)).await;",
+                ),
                 (
                     "pubasyncfnwith_ops_clear<",
                     "ops_clear(&app.store,SAVE_WAIT,||blocked(app)).await;",
@@ -2982,7 +2965,82 @@ mod tests {
             assert!(within("asyncfnsave(", owned[1]));
             assert!(within("pub(super)asyncfnops_clear(", owned[0]));
             assert!(within("asyncfnunder<", owned[2]));
-            assert!(body_of(&code, "pubasyncfnto_end").contains("tokio::spawn("));
+            assert!(body_of(&code, "asyncfnto_end_then<").contains("tokio::spawn("));
+        }
+    }
+
+    /// index.json is written in one place, on a blocking thread, and only `land` waits for it under
+    /// `ops`: the tick, start-up and the exit's pause start a save and go on; a request's section
+    /// (`with_ops_saved`) saves nothing itself, its answer waits once `ops` is let go; a copy's task
+    /// and the start sweep wait without `ops`.
+    #[test]
+    fn the_index_is_saved_without_ops() {
+        for (file, _, code) in sources() {
+            let within = |sig: &str, at: usize| {
+                let from = code.find(sig).unwrap();
+                (from..from + body_of(&code, sig).len()).contains(&at)
+            };
+            // where each call may be, and how often in all
+            for (call, sites) in [
+                ("save_index(", &["pub(super)fnwrite(&self)->"][..]),
+                ("file.write()", &["fnnote_part(", "fnspawn_copy("][..]),
+                (
+                    "store.saved().await",
+                    &[
+                        "asyncfnland(",
+                        "pubasyncfnsweep_parts_at_start(",
+                        "pubasyncfnwith_ops_saved<",
+                    ][..],
+                ),
+                (
+                    "save_soon();",
+                    &[
+                        "fnpart_done(",
+                        "pubasyncfntick(",
+                        "pubasyncfnreconcile(",
+                        "pubasyncfnpause_all(",
+                    ][..],
+                ),
+                (
+                    "with_ops_saved(app,",
+                    &[
+                        "pubasyncfnset_mode(",
+                        "pubasyncfndrop_cache(",
+                        "pubasyncfnforget(",
+                        "pubasyncfndelete_kept(",
+                        "pubasyncfnpause_files(",
+                        "pubasyncfnresume_files(",
+                        "pubasyncfnstop_all(",
+                        "pubasyncfnresume_all(",
+                    ][..],
+                ),
+            ] {
+                let found: Vec<usize> = code.match_indices(call).map(|(i, _)| i).collect();
+                if file != "store" {
+                    let defined = usize::from(file == "cache.rs" && call == "save_index(");
+                    assert_eq!(found.len(), defined, "{call} in {file}");
+                    continue;
+                }
+                assert_eq!(found.len(), sites.len(), "{call}");
+                for s in sites {
+                    assert!(found.iter().any(|&at| within(s, at)), "{call} in {s}");
+                }
+            }
+            if file == "store" {
+                let sweep = body_of(&code, "pubasyncfnsweep_parts_at_start(");
+                assert!(sweep.contains("drop(g);app.store.saved().await;"));
+                let then = body_of(&code, "asyncfnto_end_then<");
+                assert!(then.contains("letr=section.await;drop(guard);after.await;"));
+                let write = body_of(&code, "pub(super)fnwrite(&self)->");
+                assert!(write.find("writing.lock()").unwrap() < write.find("dirty.swap(").unwrap());
+                assert!(write.find("dirty.swap(").unwrap() < write.find("index.lock()").unwrap());
+            }
+            if file == "main.rs" {
+                assert!(code.contains(
+                    "store::flush_at_exit(&app).await;store::save_at_exit(&app.store).await;"
+                ));
+                assert!(code.contains("r.index.stop();drop(r.lock);"));
+            }
         }
     }
 
@@ -3851,8 +3909,7 @@ mod tests {
             activity: _,
             // the index and its entry: `forget` removes the entry itself
             index: _,
-            index_path: _,
-            dirty: _,
+            file: _,
             // per tracker URL, not per torrent: stays for the run
             seen: _,
             to_ask: _,
