@@ -25,8 +25,6 @@ pub struct Room {
     pub free: u64,
     /// Which volume it is, to compare; never told.
     volume: String,
-    /// Whether a file there can have two names (FAT and exFAT cannot).
-    links: bool,
 }
 
 type Read = Arc<dyn Fn(&Path) -> Option<Room> + Send + Sync>;
@@ -126,20 +124,30 @@ pub fn put(state: &mut Value, space: Option<&Space>, now: Instant) {
     state["keepSameVolume"] = json!(same_volume(cache.as_ref(), keep.as_ref()));
 }
 
-/// Whether a kept file needs no room of its own, being a second name of the cached one.
+/// Whether a kept file needs no room of its own: on one volume the cached file is moved.
 fn same_volume(cache: Option<&Room>, keep: Option<&Room>) -> Option<bool> {
     let (c, k) = (cache?, keep?);
-    Some(c.volume == k.volume && c.links && k.links)
+    Some(c.volume == k.volume)
 }
 
-/// The nearest directory that exists: the keep directory is made with the first kept file.
+/// The nearest entry that is there: the keep directory is made with the first kept file. An entry
+/// that is there and leads nowhere (a junction or a link whose disk is gone) is the answer too, and
+/// then cannot be read: the disk above it is not the one asked for.
 fn existing(dir: &Path) -> Option<&Path> {
-    dir.ancestors().find(|d| d.is_dir())
+    for d in dir.ancestors() {
+        match std::fs::symlink_metadata(d) {
+            Ok(_) => return Some(d),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return None,
+        }
+    }
+    None
 }
 
 /// Ask the disk. May take as long as it likes.
 fn read(dir: &Path) -> Option<Room> {
-    os::read(&std::fs::canonicalize(existing(dir)?).ok()?)
+    let there = std::fs::canonicalize(existing(dir)?).ok()?;
+    there.is_dir().then(|| os::read(&there)).flatten()
 }
 
 #[cfg(windows)]
@@ -149,7 +157,6 @@ mod os {
     use std::path::Path;
     use std::ptr::null_mut;
 
-    const FILE_SUPPORTS_HARD_LINKS: u32 = 0x0040_0000;
     /// Characters a path may have (`\\?\` paths).
     const LONG: usize = 32_768;
 
@@ -163,16 +170,6 @@ mod os {
         ) -> i32;
         fn GetVolumePathNameW(path: *const u16, root: *mut u16, len: u32) -> i32;
         fn GetVolumeNameForVolumeMountPointW(root: *const u16, name: *mut u16, len: u32) -> i32;
-        fn GetVolumeInformationW(
-            root: *const u16,
-            name: *mut u16,
-            name_len: u32,
-            serial: *mut u32,
-            longest: *mut u32,
-            flags: *mut u32,
-            fs: *mut u16,
-            fs_len: u32,
-        ) -> i32;
     }
 
     fn text(w: &[u16]) -> String {
@@ -206,20 +203,6 @@ mod os {
         let named = unsafe {
             GetVolumeNameForVolumeMountPointW(root.as_ptr(), name.as_mut_ptr(), name.len() as u32)
         };
-        let mut flags = 0u32;
-        // SAFETY: `root` ends in a 0; every buffer not asked for is null with length 0.
-        let ok = unsafe {
-            GetVolumeInformationW(
-                root.as_ptr(),
-                null_mut(),
-                0,
-                null_mut(),
-                null_mut(),
-                &mut flags,
-                null_mut(),
-                0,
-            )
-        };
         Some(Room {
             free,
             // a share has no volume name: its root tells it apart
@@ -228,7 +211,6 @@ mod os {
             } else {
                 text(&root).to_lowercase()
             },
-            links: ok != 0 && flags & FILE_SUPPORTS_HARD_LINKS != 0,
         })
     }
 }
@@ -252,24 +234,7 @@ mod os {
         Some(Room {
             free: (s.f_bavail as u64).saturating_mul(s.f_frsize as u64),
             volume: std::fs::metadata(dir).ok()?.dev().to_string(),
-            links: links(&path),
         })
-    }
-
-    /// FAT and exFAT, by their numbers (`statfs(2)`).
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    #[allow(clippy::unnecessary_cast)]
-    fn links(path: &std::ffi::CStr) -> bool {
-        // SAFETY: as above.
-        let mut s: libc::statfs = unsafe { std::mem::zeroed() };
-        // SAFETY: as above.
-        let ok = unsafe { libc::statfs(path.as_ptr(), &mut s) };
-        ok == 0 && !matches!(s.f_type as u32, 0x4d44 | 0x2011_bab0)
-    }
-
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    fn links(_: &std::ffi::CStr) -> bool {
-        true
     }
 }
 
@@ -283,7 +248,6 @@ mod tests {
         Room {
             free,
             volume: volume.into(),
-            links: true,
         }
     }
 
@@ -395,17 +359,52 @@ mod tests {
     }
 
     #[test]
-    fn one_volume_needs_no_second_copy_only_where_files_can_be_linked() {
+    fn one_volume_needs_no_second_copy() {
         let a = room(1, "a");
-        let fat = Room {
-            links: false,
-            ..a.clone()
-        };
-        assert_eq!(same_volume(Some(&a), Some(&a)), Some(true));
+        assert_eq!(same_volume(Some(&a), Some(&room(9, "a"))), Some(true));
         assert_eq!(same_volume(Some(&a), Some(&room(1, "b"))), Some(false));
-        assert_eq!(same_volume(Some(&fat), Some(&fat)), Some(false));
         assert_eq!(same_volume(None, Some(&a)), None);
         assert_eq!(same_volume(Some(&a), None), None);
+    }
+
+    /// A junction (elsewhere a symbolic link) to a directory.
+    fn lead(from: &Path, to: &Path) {
+        #[cfg(windows)]
+        {
+            let made = std::process::Command::new("cmd")
+                .args(["/c", "mklink", "/J"])
+                .args([from, to])
+                .output()
+                .unwrap();
+            assert!(made.status.success(), "{made:?}");
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(to, from).unwrap();
+    }
+
+    /// A keep folder that is there and leads nowhere is unknown, not on the disk it hangs in.
+    #[test]
+    fn a_folder_whose_disk_is_gone_is_unknown() {
+        let d = crate::relay_host::testkit::dir("space-gone");
+        let (gone, keep) = (d.0.join("disk"), d.0.join("Kept"));
+        std::fs::create_dir(&gone).unwrap();
+        lead(&keep, &gone);
+        assert!(read(&keep).is_some(), "while its disk is there");
+        assert!(read(&keep.join("Mote")).is_some());
+        std::fs::remove_dir(&gone).unwrap();
+        assert_eq!(read(&keep), None);
+        assert_eq!(read(&keep.join("Mote")), None, "nor what is in it");
+        let s = Space::new(&d.0, &keep);
+        let t = Instant::now();
+        s.refresh(t);
+        until("both read", || idle(&s.cache) && idle(&s.keep));
+        let v = told(Some(&s), t);
+        assert!(v["cache"]["free"].as_u64().unwrap() > 0);
+        assert_eq!(v["keepFree"], Value::Null);
+        assert_eq!(v["keepSameVolume"], Value::Null);
+        // a file where the folder should be is no folder
+        std::fs::write(d.0.join("file"), b"x").unwrap();
+        assert_eq!(read(&d.0.join("file")), None);
     }
 
     /// The real disk, by a directory that is there and one that is not made yet.
@@ -417,7 +416,7 @@ mod tests {
         assert!(there.free > 0);
         assert!(!there.volume.is_empty());
         assert_eq!(there.volume, later.volume);
-        assert_eq!(same_volume(Some(&there), Some(&later)), Some(there.links));
+        assert_eq!(same_volume(Some(&there), Some(&later)), Some(true));
         assert_eq!(read(Path::new("")), None);
     }
 

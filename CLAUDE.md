@@ -1515,7 +1515,9 @@ before merge; merging to `main` deploys the site to GitHub Pages.
 * **Room on the disks** (0.10, `space.rs`, `/state` `cache.free` / `keepFree` / `keepSameVolume`): a dead or sleeping disk must
   delay nothing, so the disk is asked only in a thread of its own (not `spawn_blocking`: a runtime waits for those when it
   ends), one a directory, never with a lock held; the routes copy what the last read found, `null` when unknown or 90 s old.
-  Run: the real disk of a Windows computer (one volume), a hanging one as a fake. Never run: two volumes, a FAT disk, a
+  `keepSameVolume` compares the volume only: a keep is a move there, on FAT too. Only what does not exist is looked for
+  one directory up (`existing`): a junction or link whose disk is gone is unknown, not on its parent's disk.
+  Run: the real disk of a Windows computer (one volume), a junction that leads nowhere, a hanging disk as a fake. Never run: two volumes, a FAT disk, a
   network share, a quota, macOS and Linux outside CI.
 * Trackers (`trackers.rs`, decisions in `netguard.rs`): only trackers whose addresses are all public are handed
   to librqbit, checked at add, at a load and at each start-up. The check decides only what librqbit gets in this run
