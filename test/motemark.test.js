@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { moteMark, markHold, overDue, MARK_KEEP, MARK_HOLD, MARK_NAME, OVER_FOR, OVER_QUIET } from '../js/motemark.js'
+import { moteMark, markFacts, markHold, overDue, MARK_KEEP, MARK_HOLD, MARK_NAME, MARK_STALE, OVER_FOR, OVER_QUIET } from '../js/motemark.js'
 import { MOTE_GIVING_FOR } from '../js/stages.js'
 
 describe('moteMark', () => {
@@ -77,5 +77,40 @@ describe('overDue', () => {
   it('is never there while the header is', () => {
     expect(run([[0, { giving: true }], [1, { giving: true, paused: true }], [OVER_QUIET * 3, { giving: true }]])).toEqual([false, false, false])
     expect(overDue(null, undefined, 0).on).toBe(false)
+  })
+})
+
+describe('markFacts: what the mark goes by', () => {
+  const on = { attached: true, pieces: 4, bytes: 4 }
+  const T = 100000
+  it('a Mote holds part of the torrent, and maybe sends', () => {
+    expect(markFacts({ fromMotes: on, at: T }, T)).toEqual({ attached: true, giving: false, off: false, whole: false })
+    expect(markFacts({ fromMotes: on, at: T, giving: true }, T)).toMatchObject({ attached: true, giving: true })
+    for (const fromMotes of [null, undefined, { attached: false }, { attached: 'yes' }, 5]) expect(markFacts({ fromMotes, at: T }, T).attached).toBe(false)
+  })
+  it('an answer older than MARK_STALE s is a bridge that went away; a live one is never old', () => {
+    expect(MARK_STALE).toBe(15)
+    expect(markFacts({ fromMotes: on, at: T }, T + 14999).attached).toBe(true)
+    expect(markFacts({ fromMotes: on, at: T }, T + 15000).attached).toBe(false)
+    expect(markFacts({ fromMotes: { ...on, live: true }, at: 0 }, T).attached).toBe(true)
+  })
+  it('the setting counts only once it is known', () => {
+    expect(markFacts({ on: null, fromMotesOn: undefined }, T).off).toBe(false)
+    expect(markFacts({ on: true, fromMotesOn: false }, T).off).toBe(true)
+    expect(markFacts({ on: true, fromMotesOn: true }, T).off).toBe(false)
+  })
+  it('a file whole on disk gets nothing from anyone: no mark, though the Mote sends another file of the torrent', () => {
+    const f = markFacts({ fromMotes: on, at: T, giving: true, whole: true }, T)
+    expect(f).toEqual({ attached: false, giving: false, off: false, whole: true })
+    expect(markHold(null, f, T)).toBeNull()
+    expect(markHold(null, f, T, true)).toBeNull()
+  })
+  it('a file that becomes whole while it plays: hollow at once, then gone', () => {
+    const playing = markHold(null, markFacts({ fromMotes: on, at: T, giving: true }, T), T, true)
+    expect(playing.giving).toBe(true)
+    const f = markFacts({ fromMotes: on, at: T, giving: true, whole: true }, T)
+    const m = markHold(playing, f, T + 1000, true)
+    expect(m).toMatchObject({ giving: false, lostAt: T + 1000 })
+    expect(markHold(m, f, T + 1000 + MARK_KEEP * 1000, true)).toBeNull()
   })
 })

@@ -1405,7 +1405,9 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   a time: the loader's head while loading (after a seek only when the player fills the window), the header while playing, and
   over the film only in `.theater.fill` (4 s at a start with a Mote sending, while paused, after 5 quiet minutes). While
   playing, "sending" holds 60 s (`MARK_HOLD`); the mark leaves 30 s after `attached` went false (`MARK_KEEP`), and a `/state`
-  older than 15 s counts as not attached. A share link's library never gets one. On a phone it takes the header chips'
+  older than 15 s counts as not attached (`MARK_STALE`). `fromMotes` is the torrent's: a file whole on disk gets no mark
+  (`markFacts`), a partial one beside another being fetched cannot be told apart. `moteWatch` compares only counts read at
+  most 15 s apart. A share link's library never gets one. On a phone it takes the header chips'
   place, so the picture does not move. Not possible: over the browser's own full screen (that is the `<video>` alone).
   Run in headless Chrome against a stand-in bridge in Node (1280, 1920, 390 and 844 px, forced colours, a seek, two
   lenders, a bridge without `fromMotes`). Never run: two real Motes, a phone, a TV, a screen reader.

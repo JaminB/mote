@@ -20,7 +20,7 @@ import { bridgeNotice, NOTICE_TEXT, recheckMessage, PREF } from './onboard.js'
 import { summary as bridgeSummary, noSettings, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, pillTitle, overLan, installLine, updateModel, updateConfirm, quitPlan, stillQuit } from './bridgeinfo.js'
 import { newClientId, leaseFor, pausedFor, playerState, createLeaseSender, streamingIncomplete } from './viewing.js'
 import { pipeline, torrentLine, dockState, LABEL, AUDIO_AHEAD, startAt, rateChoices, BOOK_RATES, playError, mediaFacts, peersOf, moteWatch, motePollDue } from './stages.js'
-import { moteMark, markHold, overDue } from './motemark.js'
+import { moteMark, markFacts, markHold, overDue } from './motemark.js'
 import { newSwarm, step as swarmStep, draw as drawSwarm, swarmSize, swarmShown, sampleOf, motesNow, follow as swarmFollow, fromWires, wireIds, SHOW_AFTER, FRAME_MS } from './swarm.js'
 import { whenReady, createConnector, reopenWhy } from './handles.js'
 import { createStreamGuard, createSoundWatch, exactReader } from './audioguard.js'
@@ -236,16 +236,18 @@ const liveOf = hash => engine.mode === 'bridge' ? engine.liveStats(hash) : null
 const moteGiving = moteWatch()
 // your other Motes' part in a torrent, from the newest thing the bridge said (swarm.js motesNow)
 const motesIn = hash => engine.mode === 'bridge' ? motesNow(liveOf(hash)?.swarm, cacheTorrent(hash)?.fromMotes) : null
+// when it was read: the stream's is new with every message
+const motesAt = motes => motes?.live ? Date.now() : C.at
 // what a torrent's Motes are, for the downloads panel (downloads.js panelModel)
 function motesOf (hash) {
   const fromMotes = motesIn(hash)
-  return { fromMotes, giving: moteGiving(hash, fromMotes, Date.now()), name: lenderName(R.list, R.listings, hash) }
+  return { fromMotes, giving: moteGiving(hash, fromMotes, Date.now(), motesAt(fromMotes)), name: lenderName(R.list, R.listings, hash) }
 }
 // A torrent's peers as the loader words them: strangers only, and the name of your other Mote giving it
 // pieces now ('' when it cannot be told which), else mote null (stages.js peersOf and moteWatch, remotes.js lenderName)
 function peersFor (hash, count) {
   const fromMotes = motesIn(hash)
-  const p = peersOf(count, fromMotes, moteGiving(hash, fromMotes, Date.now()))
+  const p = peersOf(count, fromMotes, moteGiving(hash, fromMotes, Date.now(), motesAt(fromMotes)))
   return { peers: fromMotes?.peers ?? p.peers, mote: p.mote ? lenderName(R.list, R.listings, hash) : null }
 }
 // `/state` again every few seconds while a torrent in view may get pieces from a Mote, so moteWatch sees its count grow
@@ -2827,11 +2829,12 @@ function openTheater (hash, idx) {
         ib('link', 'Share', () => openShare(hash, idx, tv.video && tv.video.currentTime > 5 ? tv.video.currentTime : 0)),
         ib('download', 'Download', () => saveFile(hash, idx)))),
     // replaceChildren writes a null out as the text "null"
-    ...[tv.stage, tv.strip].filter(Boolean), h('footer', {},
+    ...[tv.stage, tv.strip].filter(Boolean),
+    loader.live, tv.moteLive, // not in the footer: a player that fills the window hides it, and what is hidden is not read out
+    h('footer', {},
       f.m.kind === 'video' && tv.fixBtn,
       tv.pluginBtns,
       tv.srcLine || null,
-      loader.live, tv.moteLive,
       h('span', { style: { marginLeft: 'auto' } }, tv.diskCtl || null, f.m.show ? `${f.m.show} · S${f.m.season}E${f.m.episode} · ` : '', fmtBytes(f.l))))
   if (theater.hidden) {
     theaterOpener = document.activeElement
@@ -3008,10 +3011,10 @@ let moteSaid = null // the play (hash and file) a Mote was already announced in
 function markNow (mine) {
   const now = Date.now()
   const motes = motesIn(mine.hash)
-  // `/state` is read every few seconds while a Mote holds this (motePollDue): an old answer is a bridge that went away
-  const attached = motes?.attached === true && (motes.live || now - C.at < 15000)
-  mine.giving = moteGiving(mine.hash, motes, now)
-  mine.mark = markHold(mine.mark, { attached, giving: mine.giving, off: HL.on !== null && !HL.fromMotes }, now, mine.phase === 'playing')
+  const giving = moteGiving(mine.hash, motes, now, motesAt(motes))
+  const facts = markFacts({ fromMotes: motes, at: C.at, giving, whole: !!fileCache(mine.hash, mine.idx)?.ready, on: HL.on, fromMotesOn: HL.fromMotes }, now)
+  mine.giving = facts.giving
+  mine.mark = markHold(mine.mark, facts, now, mine.phase === 'playing')
 }
 // The mark while loading (the loader's head), while playing (the header), and over a film that fills the window.
 // loading: the loader is on screen, over the picture or before it.
