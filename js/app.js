@@ -20,6 +20,7 @@ import { bridgeNotice, NOTICE_TEXT, recheckMessage, PREF } from './onboard.js'
 import { summary as bridgeSummary, noSettings, cacheMeter, settingsModel, parseField, restartPlan, newerRelease, pillTitle, overLan, installLine, updateModel, updateConfirm, quitPlan, stillQuit } from './bridgeinfo.js'
 import { newClientId, leaseFor, pausedFor, playerState, createLeaseSender, streamingIncomplete } from './viewing.js'
 import { pipeline, torrentLine, dockState, LABEL, AUDIO_AHEAD, startAt, rateChoices, BOOK_RATES, playError, mediaFacts, peersOf, moteWatch, motePollDue } from './stages.js'
+import { moteMark, markFacts, markHold, overDue } from './motemark.js'
 import { whenReady, createConnector, reopenWhy } from './handles.js'
 import { createStreamGuard, createSoundWatch, exactReader } from './audioguard.js'
 import { readAsf, asfSlicer } from './asf.js'
@@ -265,13 +266,13 @@ const moteGiving = moteWatch()
 // what a torrent's Motes are, for the downloads panel (downloads.js panelModel)
 function motesOf (hash) {
   const fromMotes = engine.mode === 'bridge' ? cacheTorrent(hash)?.fromMotes : null
-  return { fromMotes, giving: moteGiving(hash, fromMotes, Date.now()), name: lenderName(R.list, R.listings, hash) }
+  return { fromMotes, giving: moteGiving(hash, fromMotes, Date.now(), C.at), name: lenderName(R.list, R.listings, hash) }
 }
 // A torrent's peers as the loader words them: strangers only, and the name of your other Mote giving it
 // pieces now ('' when it cannot be told which), else mote null (stages.js peersOf and moteWatch, remotes.js lenderName)
 function peersFor (hash, count) {
   const fromMotes = engine.mode === 'bridge' ? cacheTorrent(hash)?.fromMotes : null
-  const p = peersOf(count, fromMotes, moteGiving(hash, fromMotes, Date.now()))
+  const p = peersOf(count, fromMotes, moteGiving(hash, fromMotes, Date.now(), C.at))
   return { peers: p.peers, mote: p.mote ? lenderName(R.list, R.listings, hash) : null }
 }
 // `/state` again every few seconds while a torrent in view may get pieces from a Mote, so moteWatch sees its count grow
@@ -3116,6 +3117,10 @@ function openTheater (hash, idx) {
     codec: f.m.acodec || null
   }
   tv.tracks = pluginTracks(tv)
+  tv.headMark = makeMark()
+  tv.overMark = makeMark(' mmover')
+  tv.stage.append(tv.overMark.el)
+  tv.moteLive = h('span', { class: 'sr', role: 'status', 'aria-live': 'polite' }) // its own: the loader's says the steps
   tv.pluginBtns = h('span', { class: 'pbtns' })
   drawPlayerActions(tv)
   tv.fixBtn = h('button', { class: 'btn sec sm', type: 'button', title: 'Convert the audio track on this device. Needed for AC3/DTS, which browsers cannot decode.', onclick: () => fixAudio(tv) }, 'fix audio')
@@ -3136,16 +3141,17 @@ function openTheater (hash, idx) {
   const close = ib('close', 'Close', () => closeTheater(true), { tip: 'Close (Esc)' })
   theater.replaceChildren(
     h('header', {}, close,
-      h('div', { style: { minWidth: 0, flex: 1 } }, h('h2', { id: 'theater-title' }, f.m.label || f.p.split('/').pop()), h('div', { class: 'rs' }, h('span', {}, e.n), chip(f.m.resolution), chip(f.m.source), chip(f.m.vcodec))),
+      h('div', { style: { minWidth: 0, flex: 1 } }, h('h2', { id: 'theater-title' }, f.m.label || f.p.split('/').pop()), h('div', { class: 'rs' }, h('span', {}, e.n), chip(f.m.resolution), chip(f.m.source), chip(f.m.vcodec), tv.headMark.el)),
       h('div', { class: 'ract' }, tv.prev, tv.next,
         ib('link', 'Share', () => openShare(hash, idx, tv.video && tv.video.currentTime > 5 ? tv.video.currentTime : 0)),
         ib('download', 'Download', () => saveFile(hash, idx)))),
     // replaceChildren writes a null out as the text "null"
-    ...[tv.stage, tv.strip].filter(Boolean), h('footer', {},
+    ...[tv.stage, tv.strip].filter(Boolean),
+    loader.live, tv.moteLive, // not in the footer: a player that fills the window hides it, and what is hidden is not read out
+    h('footer', {},
       f.m.kind === 'video' && tv.fixBtn,
       tv.pluginBtns,
       tv.srcLine || null,
-      loader.live,
       h('span', { style: { marginLeft: 'auto' } }, tv.diskCtl || null, f.m.show ? `${f.m.show} · S${f.m.season}E${f.m.episode} · ` : '', fmtBytes(f.l))))
   if (theater.hidden) {
     theaterOpener = document.activeElement
@@ -3169,14 +3175,57 @@ function openTheater (hash, idx) {
 function makeLoader () {
   const L = {}
   L.head = h('span', { class: 'lh' }); L.pos = h('span', { class: 'lpos' })
+  L.mark = makeMark()
   L.bar = h('i'); L.line = h('div', { class: 'lline', 'aria-hidden': 'true' }, L.bar)
   L.detail = h('p', { class: 'ldetail' })
   L.steps = h('ol', { class: 'lsteps' })
   L.acts = h('div', { class: 'lact' })
-  L.el = h('div', { class: 'loader', hidden: true }, h('div', { class: 'lbox' }, h('div', { class: 'lhead' }, L.head, L.pos), L.line, L.detail, L.steps, L.acts))
+  L.el = h('div', { class: 'loader', hidden: true }, h('div', { class: 'lbox' }, h('div', { class: 'lhead' }, L.head, L.mark.el, L.pos), L.line, L.detail, L.steps, L.acts))
   // Announces step changes only, never the ticking numbers. Outside the loader so hiding it does not silence it.
   L.live = h('span', { class: 'sr', role: 'status', 'aria-live': 'polite' })
   return L
+}
+
+// The Mote mark (motemark.js): one place it can show. set(null) takes it away.
+function makeMark (cls = '') {
+  const name = h('b', { 'aria-hidden': 'true' }); const words = h('span', { class: 'sr' })
+  const el = h('span', { class: 'mm' + cls, hidden: true }, h('i', { 'aria-hidden': 'true' }), name, words)
+  let key = null
+  return {
+    el,
+    set (m) {
+      const k = m && m.state + m.words
+      if (k === key) return
+      key = k
+      el.hidden = !m
+      if (!m) return
+      el.classList.toggle('giving', m.state === 'giving')
+      el.title = m.said
+      name.textContent = m.text; words.textContent = m.words
+    }
+  }
+}
+let moteSaid = null // the play (hash and file) a Mote was already announced in
+// The mark while loading (the loader's head), while playing (the header), and over a film that fills the window.
+// loading: the loader is on screen, over the picture or before it.
+function renderMark (mine, loading) {
+  const now = Date.now()
+  const fromMotes = engine.mode === 'bridge' ? cacheTorrent(mine.hash)?.fromMotes : null
+  const playing = mine.phase === 'playing'
+  const facts = markFacts({ fromMotes, at: C.at, giving: moteGiving(mine.hash, fromMotes, now, C.at), whole: !!fileCache(mine.hash, mine.idx)?.ready, on: HL.on, fromMotesOn: HL.fromMotes }, now)
+  mine.mark = markHold(mine.mark, facts, now, playing)
+  const m = mine.mark && moteMark({ attached: true, giving: mine.mark.giving, name: lenderName(R.list, R.listings, mine.hash) })
+  const fill = theater.classList.contains('fill')
+  mine.loader.mark.set(!playing || fill ? m : null)
+  mine.headMark.set(playing ? m : null)
+  if (playing) {
+    const v = mine.video
+    mine.over = overDue(mine.over, { fill, giving: facts.giving, paused: !!v && v.paused && !v.ended }, now)
+  }
+  const over = !!m && !loading && !!mine.over?.on
+  if (over) mine.overMark.set(m) // its words stay while it fades out
+  mine.overMark.el.classList.toggle('on', over)
+  if (m?.state === 'giving' && moteSaid !== key(mine.hash, mine.idx)) { moteSaid = key(mine.hash, mine.idx); mine.moteLive.textContent = m.said }
 }
 
 const setText = (el, text) => { if (el.textContent !== text) el.textContent = text }
@@ -3291,6 +3340,7 @@ function tickTheater (mine) {
   const busy = mine.phase === 'start' || !!mine.seek || !!mine.stall || !!mine.player?.holding
   const show = !!r.error || (busy && !r.done && (mine.phase === 'start' || now - since > 300)) || (r.done && now < mine.noticeUntil)
   renderLoader(mine, r, show)
+  renderMark(mine, show)
   renderPlayerDisk(mine)
   return r
 }
@@ -3803,7 +3853,7 @@ function closeTheater (navigate) {
   theater.classList.remove('fill') // a remote's fill is for this video: the next one opens with its controls
   placeAsk()
   document.body.style.overflow = ''
-  S.video = null
+  S.video = null; moteSaid = null
   updateViewing()
   untrapTheater?.(); untrapTheater = null
   if (had) {

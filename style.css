@@ -425,6 +425,28 @@ body.dock-full { overflow: hidden; }
 .lhead { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s3); }
 .lh { color: var(--text); }
 .lpos { font-size: var(--t-small); color: var(--faint); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.lpos:empty { display: none; }
+/* the Mote mark (js/motemark.js): a diamond and a name. Hollow: that Mote holds part of this and stands by. Filled: it
+   sends now. The name sits on the baseline of the words beside it, whatever their size; the diamond is centred on it. */
+.mm { display: inline-flex; align-items: baseline; gap: 7px; min-width: 0; font-size: var(--t-small); line-height: 1.4; color: var(--faint); white-space: nowrap; transition: color var(--dur-2) linear; }
+.mm i { flex: none; align-self: center; width: 7px; height: 7px; margin: 0 2px; transform: rotate(45deg); border: 1.5px solid var(--accent-lo); transition: background-color var(--dur-2) linear, border-color var(--dur-2) linear; }
+.mm b { font-weight: var(--w-reg); overflow: hidden; text-overflow: ellipsis; }
+.mm.giving { color: var(--text); }
+.mm.giving i { background: var(--accent); border-color: var(--accent); }
+.lhead .mm { margin-left: auto; flex-shrink: 1000; } /* on a narrow screen the name gives way, not the step */
+.lhead .mm + .lpos { margin-left: var(--s1); }
+/* on a phone the player's title has about 90 px beside its buttons: the torrent's own name ran under them, and a row more
+   for the mark would move the picture when playback starts. So: one row, the mark in the chips' place while it is there. */
+.theater header .rs { min-height: 1.4em; }
+.theater header .mm { max-width: 100%; }
+@media (max-width: 560px) {
+  .theater header .rs > span:first-child:not(.mm), .theater header .rs:has(> .mm:not([hidden])) > .chip { display: none; }
+  .theater header .rs { height: 1.4em; overflow: hidden; gap: 1.4em var(--s1); } /* a chip that does not fit is not there, never half a one */
+}
+/* over the film, only while the player fills the window (its header is off screen) */
+.mmover { position: absolute; left: calc(var(--s4) + env(safe-area-inset-left, 0px)); top: calc(var(--s4) + var(--safe-t)); z-index: 2; padding: 3px var(--s2) 3px 6px; font-size: var(--t-body);
+  background: var(--veil); border-radius: var(--r); opacity: 0; visibility: hidden; pointer-events: none; transition: opacity var(--dur-2) linear, visibility var(--dur-2) linear, color var(--dur-2) linear; }
+.mmover.on { opacity: 1; visibility: visible; }
 .lline { position: relative; height: 2px; margin: var(--s3) 0 var(--s2); background: var(--line); overflow: hidden; }
 .lline i { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: var(--accent); transition: width var(--dur-2) linear; }
 .lline.ind i { width: 30%; animation: slide 1.6s ease-in-out infinite; }
@@ -645,6 +667,8 @@ body.has-dock .toasts { bottom: calc(var(--dockh) + var(--safe-b) + var(--s4)); 
   .tile .unw, .dot { forced-color-adjust: none; background: CanvasText; }
   .dot.live, .tile .unw { background: Highlight; }
   .prog i, .meter i, .bar i, .lline i { forced-color-adjust: none; background: Highlight; }
+  .mm i { forced-color-adjust: none; border-color: CanvasText; }
+  .mm.giving i { background: Highlight; border-color: Highlight; }
 }
 
 @media (prefers-reduced-motion: reduce) {
