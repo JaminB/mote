@@ -34,14 +34,40 @@ When the browser has no room for the whole file, nothing is changed, and the pag
 
 ## Keep files on disk
 
-With the bridge, each file of a torrent has buttons on the torrent's page:
+With the bridge, a film, a season, an album or an audiobook can be fetched whole without playing it first. Its page has a line under the buttons (a show's is under the season's name) that says what is on disk, how big it is, and offers two words:
+
+- **warm** fetches it into the cache now, so it plays later without waiting for peers.
+- **keep** fetches it and moves it into your keep folder, where it stays until you delete it.
+
+One press starts it, and it goes on with the page closed. The same line then says how far it is, how long it will take and from how many peers it comes, with **stop warming** or **stop keeping** under the bar. Stopping deletes nothing: what is on disk stays in the cache, and pressing the word again carries on from there. Once it is whole the line says **cached** or **kept** and "plays without peers"; for something kept, **files** opens the torrent's page, where you can delete it.
+
+What a press fetches:
+
+- For a film with several versions, the one **play** opens, named on the line ("1080p · 4.2 GB"). For an audiobook with several recordings, the one shown.
+- For a show, the season on the page. Episodes you already kept or cached are left alone, and each episode's row says how far it is. Episodes arrive in no particular order, not the first one first. When some of them are only in a linked library, the line says how many ("1 not in this library"), and the press adds those to yours.
+- Something larger than the whole cache cannot be warmed: the line says so and offers only **keep**.
+
+The line can also say:
+
+- **getting file details**: the bridge does not have the torrent's file list yet and asks peers for it first. If you close Mote before it arrives, nothing was started for that torrent.
+- **waiting its turn**: Mote asks for the file details of a few torrents at a time, and this one is not asked for yet. What you pressed last goes first.
+- **waiting for the stream**: something is playing and needs the connection. It goes on by itself.
+- **paused**: you paused it under **fetching now** on the bridge's page. **resume** starts it again.
+- **waiting for peers**: nobody is sending it right now. The words turn amber after two minutes; the bridge keeps trying.
+- **stopped by an error**: often a full disk. Free some space, then press **try again**.
+
+While something is being warmed or kept, the header says **fetching** and for how many torrents, or how many are **waiting** or **paused**. Select it to see them all on the bridge's page.
+
+### File by file
+
+Each file of a torrent has the same buttons on the torrent's page, and a few more:
 
 - **warm** fetches the whole file now, into the cache, so it plays later without waiting for peers. The cache may still delete it when it needs room.
 - **keep** fetches the whole file and moves it into your keep folder (`Downloads/Mote` on most systems; [Where its files are](bridge.md#where-its-files-are) lists each one), under its own name. The bridge never deletes a kept file.
 - **stop warming** and **stop keeping** go back to fetching only while you play. What is on disk stays in the cache.
 - **move to cache** gives a kept file back to the cache, and **delete file** deletes it.
 
-**warm all** and **keep all** do the same for every file of the torrent. The file's line says how far it is, for example **warming** or **keeping** with how much is there and how fast it comes, and then **cached** or **kept**, "on disk · plays without peers".
+**warm all** and **keep all** do the same for every file of the torrent, also before its file list has arrived. The file's line says how far it is, for example **warming** or **keeping** with how much is there and how fast it comes, and then **cached** or **kept**, "on disk · plays without peers".
 
 When the keep folder is on another drive, the file is copied there in the background once it is whole. Meanwhile its line says "copying to the keep folder · plays from the cache": you can play it as usual. If you change its mode or drop its cached data while it copies, the copy stops and its unfinished part is deleted. **files**, then **on disk**, lists everything the bridge holds. More about the cache, and the limits, is in [The bridge](bridge.md#cache-warm-and-keep).
 

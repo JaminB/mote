@@ -22,6 +22,7 @@ export const PAD_TARGETS = [
   '.tile > .ptile', // a plugin's tile
   'a.rt', 'button.rt', // a row's title: it opens or plays
   '.actions > .btn', // an item's play, resume, mark watched; the up-next card's buttons
+  '.diskline:not(.diskbar) > .dacts > .link', // an item's disk line: warm, keep and the way back (its files link says data-pad="skip"); a torrent page's bar is for a pointer
   'button.hline', // an item's stream-health line: it opens why (its glyphs, on tiles and rows, are never targets)
   '.place .pmain', // a library on the devices view
   '.scope-item', // the scope menu, when it is open
@@ -51,6 +52,7 @@ export const PAD_GROUPS = [
   ['.grid', 'memory'],
   ['.list', 'memory'],
   ['.actions', 'memory'],
+  ['.diskline', 'memory'],
   ['.places', 'memory'],
   ['.cands', 'memory'],
   ['#dock .ctl', 'memory']
