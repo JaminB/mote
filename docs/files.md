@@ -58,6 +58,15 @@ The line can also say:
 
 While something is being warmed or kept, the header says **fetching** and for how many torrents, or how many are **waiting** or **paused**. Select it to see them all on the bridge's page.
 
+### From a tile
+
+You do not have to open an item first. On a computer, point at a tile, or move to it with Tab, and a small download mark appears in the corner of its picture. Press it to choose **warm** or **keep**, or to stop what is under way. A right-click on the tile, or the menu key (Shift+F10), opens the same choice. On a phone or tablet, press and hold the tile; Back closes the choice again.
+
+- A film's tile stands for the version **play** opens, a show's for the whole show, an album's for all its tracks. A tile you are part way through stands for what it goes on with: that episode, not the whole show.
+- The rows of a season's episodes, of a film's versions and of an album's or audiobook's other recordings have the same mark and the same choice, each for that one; press and hold works on them too.
+- The corner stays when it has something to say: **kept**, **cached**, **part cached**, how far a fetch is ("34%", or "3 of 12" for a show), or only the mark while it gets file details or waits its turn. Amber means it is stuck: open the choice to read why.
+- Something kept has nothing left to choose, so a right-click there opens the browser's own menu. You also get it on a row's other buttons and on selected text. Elsewhere, hold Shift while you right-click.
+
 ### File by file
 
 Each file of a torrent has the same buttons on the torrent's page, and a few more:

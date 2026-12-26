@@ -218,6 +218,8 @@ main:focus, .theater:focus, .dlg:focus { outline: 0; }
 .dart.gen:not(.sq) .gt.s-l { font-size: 7.5cqw; } .dart.gen:not(.sq) .gt.s-m { font-size: 7cqw; } .dart.gen:not(.sq) .gt.s-s { font-size: 6cqw; }
 .dart.gen:not(.sq) .gt::before { width: 6cqw; margin-bottom: 3cqw; }
 .tile .t { margin-top: var(--s2); font-weight: var(--w-bold); color: var(--dim); line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* the words for a screen reader after a long name are cut off with it, not standing out of the page */
+.tile .t, .tile .s { position: relative; }
 .tile .t.vh { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .tile .t.vh + .s { margin-top: var(--s2); }
 .tile .s { color: var(--dim); font-size: var(--t-small); line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -512,6 +514,59 @@ body.dock-full { overflow: hidden; }
 /* under the bar's far end: away from what started it, and from what goes on with it */
 .dacts .stop { margin-left: auto; }
 .dsec .diskline { margin: 0 0 var(--s4); }
+/* the disk corner of a tile: the bottom right of its picture, whose shape the box around it has. At rest there is one only
+   where it has something to say; a tile under the pointer or with the keyboard gets the glyph alone */
+.dkw { position: absolute; left: 0; right: 0; top: 0; aspect-ratio: 16/9; pointer-events: none; }
+.tile.sq .dkw { aspect-ratio: 1; }
+.tile.pt .dkw { aspect-ratio: 2/3; }
+.dk { position: absolute; right: var(--s2); bottom: var(--s2); height: 24px; min-width: 24px; padding: 0 6px; display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  border: 0; border-radius: var(--r); background: var(--bg); color: var(--dim); pointer-events: auto; font-size: var(--t-micro); line-height: 1; font-weight: var(--w-bold);
+  letter-spacing: .06em; text-transform: uppercase; font-variant-numeric: tabular-nums; white-space: nowrap; transition: color var(--ease); }
+span.dk { pointer-events: none; }
+.dk svg { width: 14px; height: 14px; flex: none; }
+.dk.idle { padding: 0; }
+.dk.idle > span, .dk.wait > span:empty { display: none; }
+.dkw > .dk.idle { animation: fade var(--dur-1) var(--ease-out); }
+.dk.going, button.dk:hover, .dk.open { color: var(--text); }
+.dk.kept, .dk.cached, button.dk.cached:hover { color: var(--accent); }
+.dk.stuck, button.dk.stuck:hover { color: var(--warn); }
+/* how far: along the corner's own edge, so it is never read as the watched part (.prog, along the picture's) */
+.dk[style*="--p"]::after { content: ""; position: absolute; left: 0; bottom: 0; height: 2px; width: calc(var(--p) * 1%); background: var(--accent); }
+.dk.wait[style*="--p"]::after { background: var(--ctl); }
+/* a title drawn in the picture stands clear of a corner that has something to say, and of the glyph where that would
+   cover its last words (lift) */
+.tile .art :is(.gt, .tt) { transition: transform var(--dur-2) var(--ease-out); }
+.tile:is(.said, .lift) .art :is(.gt, .tt) { transform: translateY(-26px); }
+/* a row says how it stands in words: its corner is only the way in */
+.row .dkw { position: static; aspect-ratio: auto; display: inline-grid; pointer-events: auto; }
+.row .dk { position: relative; right: auto; bottom: auto; width: var(--ctl-h); height: var(--ctl-h); background: transparent; opacity: 0; transition: opacity var(--ease), color var(--ease); }
+.row .dk svg { width: 1em; height: 1em; font-size: 16px; }
+.row span.dk { visibility: hidden; }
+.row:hover .dk, .row:focus-within .dk, .dk.open { opacity: 1; }
+/* a finger has no hover: a long press on the tile opens the same choice */
+@media (hover: none) {
+  .dk.idle, .ract.dkonly { display: none; }
+  .tile > a, .row .rt { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+}
+@media (pointer: coarse) { button.dk::before { content: ""; position: absolute; inset: -10px; } }
+
+/* the choice: under what opened it, or a sheet at the foot of a phone's screen */
+.dmenu { position: absolute; z-index: calc(var(--z-top) - 1); width: 288px; padding: var(--s1) 0; background: var(--raised); border: 1px solid var(--line); border-radius: var(--r); box-shadow: 0 12px 32px rgba(0, 0, 0, .45); }
+.dmenu .dh { padding: var(--s2) var(--s4); border-bottom: 1px solid var(--line); margin-bottom: var(--s1); }
+.dmenu .dh b { display: block; font-weight: var(--w-bold); line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dmenu .dh span { display: block; color: var(--dim); font-size: var(--t-small); line-height: 1.4; font-variant-numeric: tabular-nums; }
+.dmenu .meter { margin: var(--s2) 0 2px; }
+.di { display: grid; width: 100%; min-height: 44px; align-content: center; text-align: left; background: none; border: 0; padding: var(--s2) var(--s4); color: var(--text); }
+.di b { font-weight: var(--w-bold); line-height: 1.4; }
+.di span { color: var(--dim); font-size: var(--t-small); line-height: 1.35; font-variant-numeric: tabular-nums; }
+.di:hover, .di:focus { background: var(--surface); outline: 0; box-shadow: inset 2px 0 0 var(--accent); }
+.di[aria-disabled="true"] { cursor: default; }
+.di[aria-disabled="true"] :is(b, span) { color: var(--faint); }
+.di[aria-disabled="true"]:hover:not(:focus) { background: none; box-shadow: none; }
+.diskveil { position: fixed; inset: 0; z-index: calc(var(--z-menu) - 1); background: var(--scrim); touch-action: none; animation: fade var(--dur-1) var(--ease-out); }
+.dmenu.sheet { position: fixed; z-index: var(--z-menu); left: 0; right: 0; bottom: 0; width: auto; border-width: 1px 0 0; border-radius: 0; padding-bottom: calc(var(--s4) + var(--safe-b)); animation: rise var(--dur-2) var(--ease-out); }
+.dmenu.sheet .dh { padding: var(--s3) var(--gutter); }
+.dmenu.sheet .di { min-height: 56px; padding: var(--s2) var(--gutter); }
 .fetchword { font-variant-numeric: tabular-nums; white-space: nowrap; }
 @media (max-width: 760px) {
   /* one under the other: state, words, bar, and links a thumb can press */
@@ -678,6 +733,8 @@ body.has-dock .toasts { bottom: calc(var(--dockh) + var(--safe-b) + var(--s4)); 
 @media (forced-colors: active) {
   .tile .unw, .dot { forced-color-adjust: none; background: CanvasText; }
   .dot.live, .tile .unw { background: Highlight; }
+  .dk { border: 1px solid; } .dk::after { forced-color-adjust: none; }
+  .di:focus { outline: 2px solid Highlight; outline-offset: -2px; }
   .prog i, .meter i, .bar i, .lline i { forced-color-adjust: none; background: Highlight; }
   .mm i { forced-color-adjust: none; border-color: CanvasText; }
   .mm.giving i { background: Highlight; border-color: Highlight; }
@@ -1052,6 +1109,7 @@ body.pad :focus, body.pad :focus-visible, body.pad a.rt:focus-visible::after, bo
 body.pad :is(#tabs, .stabs, .apptabs, .ptabs) :focus { color: var(--text); }
 body.pad .tile:has(> :focus) { z-index: 2; }
 body.pad .tile > :focus .art { transform: scale(1.06); transition: transform var(--dur-1) var(--ease-out); }
+body.pad .tile > :focus + .dkw { transform: scale(1.06); }
 body.pad .tile > :focus .t { color: var(--text); }
 body.pad .diskline { --disk-w: 520px; font-size: var(--t-body); line-height: 1.5; gap: var(--s2) var(--s5); }
 body.pad .dmain .diskline { margin-top: var(--s5); }

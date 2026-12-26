@@ -238,6 +238,16 @@ function statusOf (r, f, w) {
 // the user. A torrent in error beside one still fetching is said once the other is done.
 const ORDER = ['fetching', 'checking', 'starting', 'resolving', 'queued', 'waiting', 'error', 'peers', 'stalled', 'paused']
 
+// The bridge's list by file, made once per list: a grid asks about many sets of the same one.
+const rowsBy = new WeakMap()
+function rowsOf (dl) {
+  if (dl && rowsBy.has(dl)) return rowsBy.get(dl)
+  const rows = new Map()
+  for (const it of dl?.items || []) for (const f of it.files) rows.set(refKey(it.infoHash, f.index), f)
+  if (dl) rowsBy.set(dl, rows)
+  return rows
+}
+
 /**
  * How a set of files stands. refs: targetsOf's; fileOf(h, i): fileState or null (the bridge does not know it);
  * liveOf(h): its events-stream entry or null; dl: checkSnapshot's list or null; pending: the asks above;
@@ -250,8 +260,7 @@ const ORDER = ['fetching', 'checking', 'starting', 'resolving', 'queued', 'waiti
  *   cacheable: the bytes that would lie in the cache; resume: the paused or errored files; place: keptPlace's words while a kept file has no place yet
  */
 export function setState (refs, { fileOf, liveOf = () => null, dl = null, pending = null, since = () => 0, now = 0 }) {
-  const rows = new Map()
-  for (const it of dl?.items || []) for (const f of it.files) rows.set(refKey(it.infoHash, f.index), f)
+  const rows = rowsOf(dl)
   const w = { liveOf, dl, pending, since, rows }
   const units = new Map()
   const t = { size: 0, have: 0, left: 0, open: 0, ready: 0, kept: 0, known: 0, cacheable: 0 }
@@ -435,10 +444,14 @@ export function lineWords (st, fit = ANY, live = null, { version = '', noun = ''
   return line(STATE_LABEL.none, 'none', join([count, version, sizeText(st.size), adds, why]), { links })
 }
 
-/** A row's own word under a line that already speaks for the set: 'kept', 'cached', a bare percent, or nothing. */
-export function rowWord (st) {
+/**
+ * A row's own word: 'kept', 'cached', a bare percent, or nothing. Under a line that already speaks for the set a file
+ * still queued says nothing; a row on its own (alone) says that it was asked for, and what is there of it.
+ */
+export function rowWord (st, { alone = false } = {}) {
   if (st.state === 'kept' || st.state === 'cached') return { text: STATE_LABEL[st.state], cls: st.state }
-  if (st.state === 'fetching' && st.have > 0) return { text: pct(st.fraction), cls: AMBER.has(st.status) ? 'stuck' : 'keeping' }
+  if (alone && partly(st)) return { text: MARK_LABEL.partial, cls: '' }
+  if (st.state === 'fetching' && (alone || st.have > 0)) return { text: pct(st.fraction), cls: AMBER.has(st.status) ? 'stuck' : 'keeping' }
   return { text: '', cls: '' }
 }
 
@@ -467,9 +480,16 @@ export function fetchingWord (dl) {
 
 /* ------------------------------------------- a tile's corner and its choice */
 
+// "part cached" is said from a tenth on. Less is what a look inside the file, a hot start or a few watched seconds
+// leave behind: nothing the user put there, and it would stand on nearly every tile.
+const PART_SAID = 0.1
+const partly = st => (st.state === 'partial' || st.state === 'mixed') && st.fraction >= PART_SAID
+
 /**
  * The corner of a tile or row. noun as for lineWords. -> { cls, text, percent (null: no hairline), said, button }
  * said: its accessible name after the item's; button false only when all is kept: there is nothing left to choose.
+ * cls 'idle': nothing to say at rest. A show or an album some of which is on disk is idle too: that is every show being
+ * watched, and the choice's header says how much of it there is.
  */
 export function cornerWords (st, { noun = '' } = {}) {
   const at = (cls, text, said, percent = null) => ({ cls, text, percent, said, button: st.state !== 'kept' })
@@ -477,7 +497,7 @@ export function cornerWords (st, { noun = '' } = {}) {
     case 'kept': return at('kept', 'kept', 'kept')
     case 'cached': return at('cached', 'cached', 'cached')
     case 'mixed':
-    case 'partial': return st.state === 'mixed' || !noun ? at('', MARK_LABEL.partial, MARK_LABEL.partial) : at('idle', '', 'warm or keep')
+    case 'partial': return !noun && partly(st) ? at('part', MARK_LABEL.partial, MARK_LABEL.partial) : at('idle', '', 'warm or keep')
     case 'none':
     case 'unknown': return at('idle', '', 'warm or keep')
   }
@@ -490,8 +510,11 @@ export function cornerWords (st, { noun = '' } = {}) {
   return at(cls, text, [verb, noun ? text + ' ' + noun + 's' : text, why].filter(Boolean).join(', '), Math.floor(st.fraction * 100))
 }
 
-/** The choice's second header line. band: its stream health ('nobody', 'private', …). scope: "season 2". */
-export function headWords (st, { version = '', noun = '', origin = '', band = '', scope = '' } = {}) {
+/**
+ * The choice's second header line. nobody: its stream health says nobody has it; scope: "season 2"; elsewhere as for
+ * lineWords.
+ */
+export function headWords (st, { version = '', noun = '', origin = '', nobody = false, scope = '', elsewhere = 0 } = {}) {
   if (st.state === 'fetching') {
     const verb = STATE_LABEL[st.mode === 'keep' ? 'keeping' : 'warming']
     const l = lineWords(st, ANY, null, { noun })
@@ -500,7 +523,7 @@ export function headWords (st, { version = '', noun = '', origin = '', band = ''
   const count = noun && plural(st.units, noun)
   if (st.state === 'cached') return join(['cached', scope, count, fmtBytes(st.size), 'plays without peers'])
   return join([scope, count, version, sizeText(st.size), noun && st.keptUnits > 0 && `${st.keptUnits} kept`,
-    origin && `on ${origin}, not in this library`, band === 'nobody' && 'nobody is sharing it'])
+    origin ? `on ${origin}, not in this library` : noun && elsewhere > 0 && `${elsewhere} not in this library`, nobody && 'nobody is sharing it'])
 }
 
 /**
@@ -511,7 +534,7 @@ export function choices (st, fit = ANY, { noun = '', remote = false } = {}) {
   const rest = noun && st.keptUnits > 0 && st.keptUnits < st.units ? `the other ${st.units - st.keptUnits} · ${fmtBytes(st.rest)}` : ''
   const first = remote ? 'adds it here' : st.state === 'unknown' && !st.size ? 'gets its file details first' : ''
   const detail = {
-    warm: () => fit.warm.evicts > 0 ? `clears ${fmtBytes(fit.warm.evicts)} of older cached files`
+    warm: () => fit.warm.evicts > 0 ? join([rest || first, `clears ${fmtBytes(fit.warm.evicts)} of older cached files`])
       : rest ? rest + ' · into the cache' : first ? first + ' · into the cache' : 'into the cache · plays without waiting',
     keep: () => st.state === 'cached' ? 'on disk until you delete it · no download'
       : rest ? rest + ' · on disk' : join([first, 'on disk until you delete it']),
@@ -525,4 +548,42 @@ export function choices (st, fit = ANY, { noun = '', remote = false } = {}) {
     const no = !!f && !f.ok
     return { ...a, detail: no ? f.why : detail[a.id](), disabled: no }
   })
+}
+
+/* ------------------------------------------------- how the choice is opened */
+
+/**
+ * The lines of a choice that is open. All of it became kept meanwhile: it stays and says so, since a press on its way
+ * to "stop keeping" would else land on the tile under it.
+ */
+export const openLines = list => list.length ? list : [{ id: 'kept', label: 'kept', detail: 'on disk until you delete it', disabled: true }]
+export const SETTLE = 500 // ms after its lines changed by themselves in which a press on them does nothing: it was meant for the old ones
+
+/** Whether the glyph (a box) covers a line of the title drawn in the picture. lines: the boxes of its text, a little taller than its lines; foot: where the title is cut off */
+export const covers = (box, lines, foot = Infinity) => box.right > box.left &&
+  lines.some(l => (l.top + l.bottom) / 2 < foot && l.right > box.left && l.left < box.right && l.bottom > box.top && l.top < box.bottom)
+
+export const HOLD = { ms: 500, slop: 10 } // a long press: this long, moving less than this many px
+
+/** Whether a finger down for ms, moved by dx, dy, is a long press. */
+export const longPress = ({ ms = 0, dx = 0, dy = 0 } = {}) => ms >= HOLD.ms && Math.hypot(dx, dy) < HOLD.slop
+
+export const SHEET_MAX = 760 // px: up to this width the choice is a sheet at the foot of the screen (style.css)
+export const isSheet = w => w <= SHEET_MAX
+const EDGE = 8
+
+/**
+ * Where the choice goes. anchor: { left, top, right, bottom } of what opened it, in the window; size: { w, h } of the
+ * choice; view: { w, h, top, bottom }, the window and what the header and the dock cover of it.
+ * -> { sheet } or { sheet: false, left, top }: under the anchor, starting where it starts; to the left and above it
+ * where it would leave the room there is.
+ */
+export function menuPlace (anchor, size, view) {
+  if (isSheet(view.w)) return { sheet: true, left: 0, top: 0 }
+  const [lo, hi] = [(view.top || 0) + EDGE, view.h - (view.bottom || 0) - EDGE]
+  let left = anchor.left
+  if (left + size.w > view.w - EDGE) left = anchor.right - size.w
+  let top = anchor.bottom + 2
+  if (top + size.h > hi && anchor.top - 2 - size.h >= lo) top = anchor.top - 2 - size.h
+  return { sheet: false, left: Math.max(EDGE, Math.min(left, view.w - EDGE - size.w)), top: Math.max(lo, Math.min(top, hi - size.h)) }
 }

@@ -405,7 +405,7 @@ js/handles.js   the page's torrent objects: one per hash, ready or closed, who m
 js/cache.js     bridge cache: file/torrent states, warm/keep actions, have ranges, words, trackers to give back to the bridge (tested)
 js/disk.js      keep and warm without playing: which files an item's press covers, how a set stands, whether it fits,
                 what was asked and not answered yet, the words of the disk line, a row, the header, a tile's corner
-                and its choice (tested)
+                and its choice, where that choice opens (tested)
 js/health.js    stream health, the page side: the score from the bridge's facts, the bands and words, the cache and
                 queue, what the tiles, the item line, the why-sheet and a plugin are shown (`pluginView`) (tested)
 js/viewing.js   the viewing lease: what this page's players watch, the open title's next, the 0.8.0 gate (tested)
@@ -1253,18 +1253,30 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   of its own and no header word. `fits` takes free space (`cacheFree`, `keepFree`, `sameVolume`), which no bridge sends
   yet: only the cache limit is checked, and a full disk shows as "stopped by an error". "waiting for peers" turns amber
   after 120 s this page saw without peers or growth (`createGrowth`), so a reload starts it again. Nothing orders a
-  season's episodes. `cornerWords`, `headWords` and `choices` (a tile's corner and its choice) are not drawn anywhere
-  yet. Run in headless Chrome against a stand-in bridge in Node with invented items at 1280 and 390 px: keyboard,
-  mouse, a tap, a double press, a stop while the request was under way, a refusal, pause and resume, an error and try
-  again, file details arriving late, never and stopped, leaving the page meanwhile, another Mote's item, a season of
-  which one episode is only another Mote's, a season partly kept, a season of 20 torrents (known to the bridge and
-  unknown to it, each at seven pairs of `/state` and mode delays up to 900 and 400 ms; four of the twenty failing; none
-  ever answering while another film is kept and played; stopped, and asked again at once), a removal while the details
-  come, a mode request that hangs once and for good, one answered too late, `/state` hanging too (the 20 s cut to 2 for
-  these), a dead season with another film asked for after it, a download pressed on a file being resolved and the keep
-  then stopped, an album, a book, a bare magnet, a remote's keys through the page's own message handler, `--no-cache`,
-  a bridge without `_dl`, no bridge. Never run: the real bridge, a real phone or TV, a screen reader, two pages asking
-  at once.
+  season's episodes. The corner of tiles and rows and its choice (`withCorner`, `drawCorner`, `openChoice`, the `DK`
+  block): a tile at rest has a corner only when it has something to say, one set of listeners on `#view` serves all,
+  and a tick redraws only the tiles of what is being fetched, so the corners cost little: 3008 film tiles with 5400
+  torrents in `/state` drew in 448-914 ms (median 553) against 447-818 (602) without them, 15 draws each, the two in
+  turn, and a tick under 1 ms. A corner and an open choice are found again after a redraw by `DK.ids`. What closes the
+  choice does nothing else: the click outside it opens no tile, and a choice whose item becomes kept stays open and
+  says so (`openLines`). A sheet has a history entry of its own (`moteSheet`, same address and depth), so a phone's
+  Back closes it; the entry goes with it, and one left behind by a page change is stepped over, which leaves one dead
+  step for Forward. "part cached" is said from a tenth on, and never on a show or album. A remote does not reach the
+  corner; it can move in a choice somebody opened. Run in headless Chrome against a stand-in bridge in Node with
+  invented items at 1280 and 390 px: keyboard, mouse, a tap, a double press, a stop while the request was under way, a
+  refusal, pause and resume, an error and try again, file details arriving late, never and stopped, leaving the page
+  meanwhile, another Mote's item, a season of which one episode is only another Mote's, a season partly kept, a season
+  of 20 torrents (known to the bridge and unknown to it, each at seven pairs of `/state` and mode delays up to 900 and
+  400 ms; four of the twenty failing; none ever answering while another film is kept and played; stopped, and asked
+  again at once), a removal while the details come, a mode request that hangs once and for good, one answered too late,
+  `/state` hanging too (the 20 s cut to 2 for these), a dead season with another film asked for after it, a download
+  pressed on a file being resolved and the keep then stopped, an album, a book, a bare magnet, a remote's keys through
+  the page's own message handler, `--no-cache`, a bridge without `_dl`, no bridge. The tiles, the same way: mouse,
+  keyboard, right-click, a held finger, a scroll that is no hold, a double press, a redraw with the choice open and
+  with the focus on a corner, the tile removed, kept while open, Back and a remote's back with the sheet open, a reload
+  with it open, the screen turned, a refusal, a whole show, one episode, another version, `--no-cache`, a bridge
+  without `_dl`, no bridge. Never run: the real bridge, a real phone or TV (its own long-press menu among them),
+  Firefox or Safari, a screen reader, two pages asking at once.
 * Library sync: run end to end by hand once, on Windows only (two Chrome profiles against one bridge:
   add, arrival in a fresh browser, removal, re-add). Not run by hand: a bridge restart with a page
   attached, two tabs of one browser, IndexedDB unavailable. The mirror is saved every 2 s and on a clean

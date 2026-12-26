@@ -37,7 +37,7 @@ import {
   ACTION, fileState, fileWords, keptPlace, fileActions, rowKey, controlsFor, CONTROLS_TEXT, torrentSummary, torrentActions, MARK_LABEL, haveSpans,
   servingLine, forgetPlan, overview, adoptEntry, mergeState, bridgeError, NO_DETAILS, storageNote, pct, cacheUsage, trackersToRestore, restoreSupported, restoreCheckDue
 } from './cache.js'
-import { targetsOf, want, nextPut, settle, createAskQueue, createGrowth, setState, fits as fitsDisk, lineWords, rowWord, pressWords, finishWords, fetchingWord, afterTimeout, failWords, LATE } from './disk.js'
+import { targetsOf, want, nextPut, settle, createAskQueue, createGrowth, setState, fits as fitsDisk, lineWords, rowWord, pressWords, finishWords, fetchingWord, afterTimeout, failWords, LATE, cornerWords, headWords, choices, HOLD, longPress, menuPlace, isSheet, openLines, SETTLE, covers } from './disk.js'
 import {
   parseJoin, joinLink, linkBase, shareLink, joinTries, addrLines, joinAddrs, linkNote, cleanName, checkListing, entryOf, shelves as remoteShelves, statusOf, STATE_DOT,
   TEXT as BTEXT, stateWords, joinError, joinDone, shareLine, diskShareLine, linkLine, remoteLine, pollDue, MAX_NAME, lenderName, lenderOf, mergeListing
@@ -235,7 +235,12 @@ async function readState () {
   await refreshCache()
   return C.reads !== n
 }
-const cacheTorrent = hash => C.state?.torrents?.find(t => t.infoHash === hash) || null
+// by hash, made once per answer (putTorrent counts C.rev up): a grid asks for every tile
+const byHash = { st: null, rev: -1, map: new Map() }
+function cacheTorrent (hash) {
+  if (byHash.st !== C.state || byHash.rev !== C.rev) Object.assign(byHash, { st: C.state, rev: C.rev, map: new Map((C.state?.torrents || []).map(t => [t.infoHash, t])) })
+  return byHash.map.get(hash) || null
+}
 // Trackers the library holds that the bridge lost (trackersToRestore): sent one at a time, a second
 // apart, each torrent once a visit; only this library's own items, never a linked library's
 const RT = { done: new Set(), busy: false, ok: false, asked: 0 }
@@ -308,11 +313,11 @@ function refMark (hash, idx) {
 }
 function putTorrent (t) {
   if (!C.state || !t?.infoHash) return
-  C.rev++
   C.changed.add(t.infoHash)
   const list = C.state.torrents || (C.state.torrents = [])
   const i = list.findIndex(x => x.infoHash === t.infoHash)
   if (i < 0) list.push(t); else list[i] = t
+  C.rev++
 }
 // The bridge said it does not know this torrent: what an older answer listed is over.
 function dropTorrent (hash) {
@@ -495,19 +500,20 @@ function drawDisk () {
   fetchWord.hidden = !fetchWord.textContent
   if (DISK.line?.el.isConnected) drawDiskLine()
   for (const r of DISK.rows) if (r.el.isConnected) drawDiskWord(r)
+  drawCorners()
   if (S.cur && V.hash === S.cur) renderDiskBar()
 }
 setInterval(drawDisk, 1000)
 
-// An episode's own word under its season's line: kept, cached, or how far while it is fetched.
-function diskWord (refs) {
-  const r = { el: h('span', {}), refs }
+// A row's own word: kept, cached, or how far while it is fetched. alone: no line above it speaks for it too.
+function diskWord (refs, alone = false) {
+  const r = { el: h('span', {}), refs, alone }
   DISK.rows.push(r)
   drawDiskWord(r)
   return r.el
 }
-function drawDiskWord ({ el, refs }) {
-  const w = rowWord(diskSet(refs))
+function drawDiskWord ({ el, refs, alone }) {
+  const w = rowWord(diskSet(refs), { alone })
   setText(el, w.text)
   el.className = 'cs ' + w.cls
   el.hidden = !w.text
@@ -624,6 +630,7 @@ async function fileDetails (hash) {
   const over = () => DISK.pending.get(hash) !== e // stopped meanwhile, and perhaps asked again: that is another ask
   if ([...e.files.values()].every(m => m === 'stream')) { DISK.pending.delete(hash); return } // a stop of what was never started
   e.queued = false; e.at = Date.now()
+  drawDisk()
   const letGo = t => { if (!t.ready && !inUse(hash) && !peekWaiting.has(hash) && S.live.get(hash) === t) { S.live.delete(hash); engine.destroy(t) } }
   try {
     if (!fileStates(hash)) {
@@ -667,6 +674,341 @@ async function resumeFiles (refs) {
 // The header's word while something is fetched to be kept or warmed: it leads to "fetching now".
 const fetchWord = h('a', { class: 'textbtn fetchword', href: href.bridge(), title: 'What the bridge is fetching to warm or keep', hidden: true })
 $('#mode').before(fetchWord)
+
+/* ---- the disk corner of tiles and rows, and the choice it opens (js/disk.js words and places both) ---- */
+// A library may hold thousands of tiles, so a tile at rest costs nothing: its corner is made when it has something to
+// say or when a pointer or the keyboard is on it, one set of listeners on #view serves them all, and a tick looks only
+// at the tiles of what is being fetched.
+// tiles: hash -> the tiles and rows on screen that hold a file of it; ids: a name that survives a redraw -> tile;
+// of: element -> tile; was: the hashes the last tick drew; states: id -> how a tile
+// stood before a redraw; done: what finished and is still to be said, whoever drew it first; menu: the open choice;
+// press: a finger that is down
+const DK = { tiles: new Map(), ids: new Map(), of: new WeakMap(), hover: null, focus: null, was: new Set(), menu: null, press: null, swallow: null, chosen: 0, states: new Map(), done: new Set(), warmed: { st: null, rev: -1, hashes: [] } }
+const diskMenu = $('#disk-menu'); const diskVeil = $('#disk-veil')
+// a view is drawn anew: what the last one held is let go
+function cornersReset () { DK.states = new Map([...DK.ids].filter(([, e]) => e.state).map(([id, e]) => [id, e.state])); DK.tiles.clear(); DK.ids.clear(); DISK.rows = []; DK.hover = DK.focus = null }
+
+/**
+ * Gives a tile or a row its corner. k: its link's data-k; name; hashes: the torrents its files may lie on; refs(): the
+ * files a press covers, asked only when needed, or null for a whole torrent (hash) whose file list nobody has (size: what
+ * is known of it); noun, version: as disk.js has them; row: its state is told by its own words, so the corner is only the way in
+ */
+function withCorner (el, { k, name, hashes, refs, hash = null, size = 0, noun = '', version = '', row = false }) {
+  let n = 0
+  while (DK.ids.has(`dk:${k}#${n}`)) n++ // one album on two shelves is two tiles
+  const e = { el, id: `dk:${k}#${n}`, name, refs, hash, size, noun, version, row, state: null, box: null, btn: null, key: '' }
+  e.state = DK.states.get(e.id) || null
+  DK.ids.set(e.id, e); DK.of.set(el, e)
+  let last = null; let known = false
+  for (const hh of hashes) {
+    if (hh === last) continue
+    last = hh
+    const set = DK.tiles.get(hh)
+    if (set) set.add(e); else DK.tiles.set(hh, new Set([e]))
+    known ||= !!cacheTorrent(hh) || DISK.pending.has(hh)
+  }
+  if (row) {
+    if (!el.querySelector('.ract')) el.append(h('div', { class: 'ract dkonly' }))
+  }
+  if ((known || row) && controls() === 'controls') drawCorner(e)
+  return el
+}
+const cornerRefs = e => e.refs() || [{ h: e.hash, i: 0, l: e.size, u: 0 }]
+// a catalog item's corner. rs: the refs its torrents are read from
+const itemCorner = (item, kind, { noun = '', version = '', rs = item.refs } = {}) => ({ hashes: (rs || []).map(r => r.h), refs: () => diskRefs(item, kind), noun, version })
+const versionWord = v => v?.resolution || v?.label || ''
+// a torrent's: every file, by the library's list, else the bridge's
+function torrentCorner (en) {
+  return {
+    hashes: [en.h],
+    hash: en.h,
+    size: en.size || 0,
+    refs: () => en.cut ? null : targetsOf(en, 'torrent') || targetsOf({ h: en.h, files: cacheTorrent(en.h)?.files?.map(f => ({ l: f.length })) }, 'torrent')
+  }
+}
+
+function drawCorner (e) {
+  const st = diskSet(cornerRefs(e))
+  const w = cornerWords(st, { noun: e.noun })
+  const quiet = e.row || w.cls === 'idle'
+  const was = e.state
+  e.state = st.state
+  if (quiet && !e.row && e !== DK.hover && e !== DK.focus && e !== DK.menu?.e) {
+    e.box?.remove(); e.box = e.btn = null; e.key = ''
+    e.el.classList.remove('lift')
+  } else {
+    if (!e.box) {
+      e.box = h('span', { class: 'dkw' })
+      if (e.row) e.el.querySelector('.ract').prepend(e.box); else (e.el.querySelector('a') || e.el.lastChild).after(e.box)
+    }
+    const glyph = quiet || st.state === 'fetching'
+    const k = [w.button, glyph].join()
+    if (k !== e.key) {
+      e.key = k
+      const had = e.btn && e.btn === document.activeElement
+      e.text = h('span', {})
+      // kept: a mark, not a button; there is nothing left to choose
+      e.btn = w.button
+        ? h('button', { type: 'button', data: { k: e.id, pad: 'no' }, 'aria-haspopup': 'menu', 'aria-expanded': String(DK.menu?.e === e) }, glyph && icon('download'), e.text)
+        : h('span', { 'aria-hidden': 'true' }, e.text)
+      e.box.replaceChildren(e.btn)
+      if (had) (w.button ? e.btn : e.el.querySelector('a, .rt'))?.focus({ preventScroll: true })
+    }
+    e.btn.className = 'dk ' + (quiet ? 'idle' : w.cls) + (DK.menu?.e === e ? ' open' : '')
+    setText(e.text, quiet ? '' : w.text)
+    if (w.percent != null && !quiet) e.btn.style.setProperty('--p', w.percent); else e.btn.style.removeProperty('--p')
+    if (w.button) {
+      const label = w.cls === 'idle' ? 'Warm or keep: ' + e.name : e.name + ': ' + w.said
+      if (e.btn.getAttribute('aria-label') !== label) { e.btn.setAttribute('aria-label', label); e.btn.title = w.cls === 'idle' ? 'Warm or keep' : w.said }
+    }
+  }
+  if (e.row) return
+  if (!quiet) e.el.classList.remove('lift'); else if (e.btn) liftTitle(e)
+  e.el.classList.toggle('said', !quiet)
+  // the link's own name carries it too, for who does not reach the corner; nothing is announced
+  if (quiet) { e.sr?.remove(); e.sr = null } else {
+    if (!e.sr) { e.sr = h('span', { class: 'sr' }); e.el.querySelector('.t')?.append(e.sr) }
+    setText(e.sr, ', ' + w.said)
+  }
+  const words = !tv && finishWords(was, st, e.name)
+  if (words) DK.done.add(words)
+}
+
+// A made cover's title goes up a little, only where the glyph would stand on its last words.
+function liftTitle (e) {
+  if (e.el.classList.contains('lift')) return
+  const t = e.el.querySelector('.art .gt, .art .tt')
+  if (!t) return
+  const r = document.createRange(); r.selectNodeContents(t)
+  if (covers(e.btn.getBoundingClientRect(), [...r.getClientRects()], t.getBoundingClientRect().bottom)) e.el.classList.add('lift')
+}
+
+// Every message of the bridge and every second: the tiles of what is being fetched, was a moment ago, or was asked for.
+function drawCorners () {
+  if (controls() !== 'controls') { if (DK.menu) closeChoice(false); return }
+  const now = new Set(DISK.pending.keys())
+  const dl = dlSnap()
+  if (dl) { for (const it of dl.items) if (it.files.some(f => f.why === 'warm' || f.why === 'keep')) now.add(it.infoHash) } else for (const hh of fetchedHashes()) now.add(hh)
+  const es = new Set()
+  for (const hashes of [now, DK.was]) for (const hh of hashes) for (const e of DK.tiles.get(hh) || []) if (e.el.isConnected) es.add(e)
+  DK.was = now
+  for (const e of es) drawCorner(e)
+  if (DK.done.size) { say([...DK.done].join('. ')); DK.done.clear() }
+  if (DK.menu) { followChoice(); drawChoice() }
+}
+// what /state says is warmed or kept and not whole, for a bridge that sends no list of it; read once per answer
+function fetchedHashes () {
+  const w = DK.warmed
+  if (w.st !== C.state || w.rev !== C.rev) Object.assign(w, { st: C.state, rev: C.rev, hashes: C.state.torrents.filter(t => t.files.some(f => f.mode !== 'stream' && !f.complete)).map(t => t.infoHash) })
+  return w.hashes
+}
+
+// The tile under the pointer and the one with the keyboard have their corner.
+function cornerAt (what, el) {
+  const e = DK.of.get(el?.closest?.('.tile, .row')) || null
+  const old = DK[what]
+  if (e === old) return
+  DK[what] = e
+  if (controls() !== 'controls') return
+  for (const x of [old, e]) if (x && !x.row && x.el.isConnected) drawCorner(x)
+}
+view.addEventListener('pointerover', ev => { if (ev.pointerType !== 'touch') cornerAt('hover', ev.target) })
+view.addEventListener('pointerleave', () => cornerAt('hover', null))
+view.addEventListener('focusin', ev => cornerAt('focus', ev.target))
+// the window itself losing the focus leaves it where it is: a corner taken away then could not get it back
+view.addEventListener('focusout', ev => { if (!view.contains(ev.relatedTarget) && !view.contains(document.activeElement)) cornerAt('focus', null) })
+
+/* the choice: one popover under what opened it, a sheet at the foot of a phone's screen */
+
+// from: 'corner' or 'link', where focus goes back to; at: a right click's place in the tile. -> whether it opened
+function openChoice (e, { from = 'corner', at = null } = {}) {
+  if (controls() !== 'controls' || !e.el.isConnected) return false
+  if (DK.menu) closeChoice(false)
+  if (!choices(diskSet(cornerRefs(e))).length) return false // all kept: nothing to choose
+  DK.menu = { e, from, at, key: '' }
+  drawCorner(e)
+  e.btn?.setAttribute('aria-expanded', 'true')
+  Object.assign(diskMenu.style, { left: '0', top: '0' }) // where the last one stood may be off this window, and widen it
+  diskMenu.hidden = false
+  drawChoice()
+  placeChoice()
+  ;(diskMenu.querySelector('.di:not([aria-disabled="true"])') || diskMenu.querySelector('.di'))?.focus({ preventScroll: true })
+  return true
+}
+function drawChoice () {
+  const m = DK.menu; const { e } = m
+  const refs = cornerRefs(e)
+  const st = diskSet(refs)
+  const remote = remoteOnly(refs)
+  const elsewhere = remote ? 0 : new Set(refs.filter(r => !acts(r.h)).map(r => r.u)).size
+  const list = openLines(choices(st, fitsDisk(st, C.state.cache), { noun: e.noun, remote }))
+  const nobody = st.hashes.length === 1 && markView(HL.cache.get(st.hashes[0]), HL.me, 0).r?.band === 'nobody'
+  const head = headWords(st, { version: e.version, noun: e.noun, origin: remote ? badgeFor({ refs }) : '', nobody, elsewhere })
+  const key = e.id + list.map(a => a.id).join()
+  if (key !== m.key) {
+    if (m.key) m.changed = Date.now()
+    m.key = key
+    const at = [...diskMenu.querySelectorAll('.di')].indexOf(document.activeElement)
+    m.words = h('span', {}); m.bar = h('i')
+    m.meter = h('div', { class: 'meter', role: 'presentation' }, m.bar)
+    m.items = list.map(a => h('button', { type: 'button', class: 'di', role: 'menuitem', tabindex: '-1', onclick: ev => choose(a, ev) }, h('b', {}, a.label), h('span', {})))
+    const items = h('div', { role: 'menu', 'aria-labelledby': 'disk-menu-h' }, m.items)
+    m.filling = true // the item with the focus goes: that is no way out of the menu
+    diskMenu.replaceChildren(h('div', { class: 'dh', id: 'disk-menu-h' }, h('b', { dir: 'auto' }, e.name), m.words, m.meter), items)
+    if (at >= 0) m.items[Math.min(at, m.items.length - 1)].focus({ preventScroll: true })
+    m.filling = false
+  }
+  setText(m.words, head)
+  m.meter.hidden = st.state !== 'fetching'
+  m.bar.style.width = (st.fraction * 100).toFixed(1) + '%'
+  list.forEach((a, n) => {
+    const b = m.items[n]
+    setText(b.lastChild, a.detail)
+    if (a.disabled) b.setAttribute('aria-disabled', 'true'); else b.removeAttribute('aria-disabled')
+    // what adds to the library is the owner's own press, as on the item's page
+    b.dataset.pad = (remote || elsewhere) && (a.mode === 'warm' || a.mode === 'keep') ? 'no' : 'target'
+  })
+}
+function choose (a, ev) {
+  if (ev.currentTarget.getAttribute('aria-disabled') === 'true' || Date.now() - (DK.menu.changed || 0) < SETTLE) return
+  const { e } = DK.menu
+  if (ev.detail) DK.chosen = Date.now()
+  pressDisk(a, e.refs() || e.hash, e.name)
+  if (DK.menu) closeChoice()
+}
+function placeChoice () {
+  const { e, at } = DK.menu
+  const tile = e.el.getBoundingClientRect()
+  let r = e.btn?.getBoundingClientRect()
+  if (at) r = { left: tile.left + at.x, right: tile.left + at.x, top: tile.top + at.y, bottom: tile.top + at.y }
+  else if (!r?.width) { // no corner is drawn for a finger: where it would stand
+    const art = (e.el.querySelector('.art') || e.el).getBoundingClientRect()
+    r = { left: art.right - 32, right: art.right - 8, top: art.bottom - 32, bottom: art.bottom - 8 }
+  }
+  const w = document.documentElement.clientWidth
+  diskMenu.classList.toggle('sheet', isSheet(w)) // before it is measured: a sheet is as wide as the window
+  const p = menuPlace(r, { w: diskMenu.offsetWidth, h: diskMenu.offsetHeight }, {
+    w, h: innerHeight, top: $('header.top').getBoundingClientRect().bottom, bottom: dock.hidden ? 0 : dock.offsetHeight
+  })
+  diskVeil.hidden = !p.sheet
+  if (p.sheet && !onSheetEntry()) history.pushState({ ...history.state, moteSheet: true }, '')
+  // in the page, not on the window: it scrolls with its tile
+  Object.assign(diskMenu.style, p.sheet ? { left: '', top: '' } : { left: p.left + scrollX + 'px', top: p.top + scrollY + 'px' })
+}
+// A phone's Back closes the sheet: while one is open it has a history entry of its own, of the same address and depth.
+// However it closes, the entry goes with it; one left behind (another page came while it was open, a reload) is stepped
+// over when it is met.
+const onSheetEntry = () => history.state?.moteSheet === true
+addEventListener('popstate', () => {
+  if (!DK.menu) { if (onSheetEntry()) history.back() } else if (!onSheetEntry() && !diskVeil.hidden) closeChoice()
+})
+if (onSheetEntry()) history.back()
+// After a redraw the choice belongs to the new tile of the same name; without one it closes.
+function followChoice () {
+  const m = DK.menu
+  if (!m || m.e.el.isConnected) return
+  const e = DK.ids.get(m.e.id)
+  if (!e?.el.isConnected) return closeChoice(false)
+  m.e = e
+  drawCorner(e)
+  placeChoice()
+}
+function closeChoice (refocus = true) {
+  const m = DK.menu
+  if (!m) return
+  DK.menu = null
+  diskMenu.hidden = diskVeil.hidden = true
+  if (onSheetEntry()) history.back()
+  diskMenu.replaceChildren()
+  const { e } = m
+  if (!e.el.isConnected) return
+  if (refocus) focusCorner(e, m.from)
+  drawCorner(e)
+  e.btn?.setAttribute('aria-expanded', 'false')
+}
+function focusCorner (e, from) {
+  const link = e.el.querySelector('a, .rt')
+  link?.focus({ preventScroll: true }) // on the tile, so its corner is drawn
+  if (from === 'corner' && e.btn?.matches('button')) e.btn.focus({ preventScroll: true })
+}
+
+diskMenu.addEventListener('keydown', ev => {
+  if (ev.key === 'Escape' || ev.key === 'Tab') { ev.preventDefault(); ev.stopPropagation(); return closeChoice() }
+  const items = [...diskMenu.querySelectorAll('.di')]
+  const to = rovingIndex(ev.key, items.indexOf(document.activeElement), items.length, { vertical: true })
+  if (to == null) return
+  ev.preventDefault(); ev.stopPropagation()
+  items[to].focus()
+})
+diskMenu.addEventListener('focusout', ev => {
+  const m = DK.menu
+  if (!m || m.filling || m.e.btn?.contains(ev.relatedTarget)) return // a press on its own corner: the click closes it
+  if (menuClosesOnFocusOut(true, diskMenu.contains(ev.relatedTarget))) closeChoice(false)
+})
+diskVeil.addEventListener('click', () => closeChoice())
+addEventListener('resize', () => { if (DK.menu) placeChoice() }, { passive: true })
+document.addEventListener('pointerdown', ev => {
+  DK.swallow = null
+  // a press on its own corner closes it by the click
+  if (!DK.menu || ev.target === diskVeil || diskMenu.contains(ev.target) || DK.menu.e.btn?.contains(ev.target)) return
+  closeChoice()
+  if (ev.button === 0) DK.swallow = { el: view } // that press only closes: it opens no tile
+}, true)
+
+// One listener for every corner; a click that ends a long press or closed the choice, or the second of a double press on
+// it, opens nothing: the tile lies right under it. A key's click (detail 0) has no press before it.
+view.addEventListener('click', ev => {
+  const held = DK.swallow; DK.swallow = null
+  if ((ev.detail && held?.el.contains(ev.target)) || (ev.detail > 1 && Date.now() - DK.chosen < 500)) { ev.preventDefault(); ev.stopPropagation(); return }
+  const b = ev.target.closest?.('button.dk')
+  if (!b) return
+  const e = DK.of.get(b.closest('.tile, .row'))
+  if (DK.menu?.e === e) closeChoice(); else openChoice(e)
+}, true)
+// What has a use of its own under a right click or a held finger: a row's other buttons and links, and selected text.
+function ownUse (e, ev) {
+  const b = ev.target.closest?.('button, a, input, select')
+  if (e.row && b && !b.matches('.dk, .rt')) return true
+  const s = getSelection()
+  if (!s || s.isCollapsed) return false
+  // by its place: a row's link lies over the row's words, so the event never names them
+  return [...s.getRangeAt(0).getClientRects()].some(r => ev.clientX >= r.left && ev.clientX <= r.right && ev.clientY >= r.top && ev.clientY <= r.bottom)
+}
+// right click, the menu key, Shift+F10, and the long press as Android tells it. With Shift the browser's own menu comes.
+view.addEventListener('contextmenu', ev => {
+  const e = DK.of.get(ev.target.closest?.('.tile, .row'))
+  if (!e || (ev.button === 2 && ev.shiftKey) || ownUse(e, ev)) return
+  const touch = ev.pointerType === 'touch' || !!DK.press
+  if (touch && DK.menu?.e === e) return ev.preventDefault() // the hold below was first
+  const r = e.el.getBoundingClientRect()
+  const from = ev.target.closest('button.dk') ? 'corner' : 'link'
+  if (!openChoice(e, { from, at: ev.button === 2 && !touch ? { x: ev.clientX - r.left, y: ev.clientY - r.top } : null })) return
+  ev.preventDefault()
+  if (touch) { letGo(); DK.swallow = e }
+})
+const letGo = () => { clearTimeout(DK.press?.timer); DK.press = null }
+view.addEventListener('pointerdown', ev => {
+  letGo()
+  const e = ev.pointerType === 'touch' && ev.isPrimary && DK.of.get(ev.target.closest?.('.tile, .row'))
+  if (!e || ownUse(e, ev)) return
+  const p = DK.press = { e, on: ev.target, x: ev.clientX, y: ev.clientY, dx: 0, dy: 0, at: performance.now() }
+  p.timer = setTimeout(() => {
+    if (DK.press !== p || !longPress({ ms: performance.now() - p.at + 1, dx: p.dx, dy: p.dy })) return
+    letGo()
+    const now = p.e.el.isConnected ? p.e : DK.ids.get(p.e.id) // redrawn under the finger
+    if (!now || !openChoice(now, { from: 'link' })) return
+    DK.swallow = now
+    // the finger's end is no press: no click, and the focus stays in the choice
+    p.on.addEventListener('touchend', x => { if (x.cancelable) x.preventDefault() }, { once: true })
+  }, HOLD.ms)
+}, { passive: true })
+view.addEventListener('pointermove', ev => {
+  const p = DK.press
+  if (!p) return
+  p.dx = ev.clientX - p.x; p.dy = ev.clientY - p.y
+  if (Math.hypot(p.dx, p.dy) >= HOLD.slop) letGo()
+}, { passive: true })
+for (const t of ['pointerup', 'pointercancel']) view.addEventListener(t, letGo, { passive: true })
 
 const copyText = async (text, what = 'Copied') => {
   try { await navigator.clipboard.writeText(text); toast(what) } catch { toast('Could not copy. Select the text instead.', 'bad') }
@@ -1131,6 +1473,7 @@ async function route () {
   SRC.seen = lib.revision() // a new screen shows what quiet saves changed (cat)
   // the entry animation plays once per navigation, not on every re-render of the same view
   if (location.hash !== lastRoute) {
+    closeChoice(false)
     lastRoute = location.hash
     view.classList.remove('enter'); void view.offsetWidth; view.classList.add('enter')
     clearTimeout(route.t); route.t = setTimeout(() => view.classList.remove('enter'), 400)
@@ -1723,6 +2066,7 @@ function showSection (r, { quiet = false } = {}) {
   const items = lib.all()
   const c = cat()
   let kids
+  cornersReset()
   S.next = [] // a title's page names its own (movieView, showView)
   switch (r.view) {
     case 'movies': kids = moviesView(c, r.query); break
@@ -1741,6 +2085,7 @@ function showSection (r, { quiet = false } = {}) {
   }
   if (STRIP.draws === draws) renderSubnav(null)
   view.replaceChildren(...kids.filter(Boolean))
+  followChoice()
   watchTiles()
   const pivot = pivotOf(r)
   const name = view.querySelector('h1')?.textContent || (pivot === 'home' ? '' : pivot)
@@ -1778,7 +2123,12 @@ const focusKeyOf = el => el && view.contains(el) && el !== qInput ? (el.dataset?
 function byFocusKey (fk) {
   const at = fk.indexOf(':')
   const v = CSS.escape(fk.slice(at + 1))
-  return view.querySelector(fk.slice(0, at) === 'k' ? `[data-k="${v}"]` : `[href="${v}"]`)
+  const el = view.querySelector(fk.slice(0, at) === 'k' ? `[data-k="${v}"]` : `[href="${v}"]`)
+  // a tile's corner is there only while it has something to say or the focus is on its tile
+  const e = el ? null : DK.ids.get(fk.slice(at + 1))
+  if (!e?.el.isConnected) return el
+  focusCorner(e, 'corner')
+  return document.activeElement
 }
 let wantFocusKey = null // set when the theater returns to a catalog screen
 
@@ -1848,14 +2198,16 @@ function dartOf ({ th, own, seed, title, year, kind }) {
   return h('div', { class: sq ? 'dart sq' : 'dart', ...art }, made && made.kids)
 }
 // caption: the line under the tile, when it is not the title (a linked library's torrent name)
-function mediaTile ({ link, title, caption = title, sub, th, own, seed, year, sq, shape = sq ? 'sq' : 'wide', progress, unwatched, k, onclick, disk, here = !!disk, ph, badge, said, hh, need }) {
+function mediaTile ({ link, title, caption = title, sub, th, own, seed, year, sq, shape = sq ? 'sq' : 'wide', progress, unwatched, k, onclick, disk, here = !!disk, ph, badge, said, hh, need, corner = null }) {
   // stream health at the right end of the line under it: never for what is on disk (it keeps the disk mark; a show or
   // an album shows none, here says its first part is on disk all the same)
   const mark = hh && healthMark(hh, { need, onDisk: here })
   if (ph && !acts(ph)) ph = null // only the library's torrents are read inside (peek)
   const { art, made } = coverArt({ th, own, seed, title, year, shape })
   if (!th && ph) art.data = { ...art.data, ph } // no picture yet: on screen, it is read first (peek)
-  return h('div', { class: 'tile' + shapeClass(shape) },
+  // with the bridge's controls the corner says what is on disk, and is the way to warm and keep
+  if (corner && controls() === 'controls') disk = null
+  const el = h('div', { class: 'tile' + shapeClass(shape) },
     h('a', { href: link, data: { k: k || link }, onclick },
       h('div', { class: 'art', ...art },
         made ? made.kids : !th && h('span', { class: 'tt', 'aria-hidden': 'true' }, caption),
@@ -1865,6 +2217,7 @@ function mediaTile ({ link, title, caption = title, sub, th, own, seed, year, sq
         progress != null && h('span', { class: 'prog', 'aria-hidden': 'true' }, h('i', { style: { width: Math.min(100, Math.max(2, progress * 100)).toFixed(1) + '%' } }))),
       h('div', { class: th || made ? 't' : 't vh', dir: 'auto' }, caption, said && h('span', { class: 'sr' }, ', ' + said), unwatched && h('span', { class: 'sr' }, ', unwatched'), disk && h('span', { class: 'sr' }, ', ' + MARK_LABEL[disk])),
       tileLine(sub, mark)))
+  return corner ? withCorner(el, { k: k || link, name: title, ...corner }) : el
 }
 // the line under a tile; with a stream-health glyph at its right end (its slot is kept while it is checked)
 const tileLine = (sub, mark) => mark ? h('div', { class: 's hs' }, h('span', { class: 'st' }, sub), mark) : sub && h('div', { class: 's' }, sub)
@@ -1875,11 +2228,11 @@ const itemMark = item => { const r = firstPart(item); return r ? refMark(r.h, r.
 const allHere = item => { const hh = hashOf(item); const rs = (item.refs || []).filter(r => r.h === hh); return rs.length > 0 && rs.every(r => !!refMark(r.h, r.i)) }
 // what one version of a film or a book needs to play (stream health), from its size and running time
 const versionNeed = v => v ? needFor({ kind: 'video', size: v.size, dur: v.dur }) : 0
-const movieTile = mv => mediaTile({ link: href.movie(mv.id), shape: 'poster', title: mv.title, year: tileYear(mv), sub: [movieTileLine(mv), mv.edition, badgeFor(mv)].filter(Boolean).join(' · '), th: mv.th, own: mv.ownTh, seed: mv.id, unwatched: !mv.watched, disk: itemMark(mv), ph: hashOf(mv), hh: markHash(mv), need: versionNeed(mv.versions?.[0]) })
-const showTile = s => mediaTile({ link: href.show(s.id), shape: 'poster', title: s.title, year: tileYear(s), sub: [showTileLine(s) + (s.counts.unwatched && !s.watched ? ` · ${s.counts.unwatched} unwatched` : ''), badgeFor(s)].filter(Boolean).join(' · '), th: s.th, own: s.ownTh, seed: s.id, ph: hashOf(s), hh: hashOf(s), here: allHere(s) })
-const albumTile = (al, sq = true) => mediaTile({ link: href.album(al.artistId, al.id), title: al.title, year: al.year, sub: [al.artist, al.year, badgeFor(al)].filter(Boolean).join(' · '), th: al.th, seed: al.id, sq, ph: hashOf(al), hh: hashOf(al), here: allHere(al) })
+const movieTile = mv => mediaTile({ link: href.movie(mv.id), shape: 'poster', title: mv.title, year: tileYear(mv), sub: [movieTileLine(mv), mv.edition, badgeFor(mv)].filter(Boolean).join(' · '), th: mv.th, own: mv.ownTh, seed: mv.id, unwatched: !mv.watched, disk: itemMark(mv), ph: hashOf(mv), hh: markHash(mv), need: versionNeed(mv.versions?.[0]), corner: itemCorner(mv, 'movie', { rs: mv.versions?.[0]?.parts, version: versionWord(mv.versions?.[0]) }) })
+const showTile = s => mediaTile({ link: href.show(s.id), shape: 'poster', title: s.title, year: tileYear(s), sub: [showTileLine(s) + (s.counts.unwatched && !s.watched ? ` · ${s.counts.unwatched} unwatched` : ''), badgeFor(s)].filter(Boolean).join(' · '), th: s.th, own: s.ownTh, seed: s.id, ph: hashOf(s), hh: hashOf(s), here: allHere(s), corner: itemCorner(s, 'show', { noun: 'episode' }) })
+const albumTile = (al, sq = true) => mediaTile({ link: href.album(al.artistId, al.id), title: al.title, year: al.year, sub: [al.artist, al.year, badgeFor(al)].filter(Boolean).join(' · '), th: al.th, seed: al.id, sq, ph: hashOf(al), hh: hashOf(al), here: allHere(al), corner: itemCorner(al, 'album', { noun: 'track' }) })
 const artistTile = a => mediaTile({ link: href.artist(a.id), title: a.name, sub: plural(a.albums.length, 'album'), th: a.th, seed: a.id, sq: true })
-const bookTile = (b, sq = true) => mediaTile({ link: href.book(b.id), title: b.title, sub: [bookTileLine(b), badgeFor(b)].filter(Boolean).join(' · '), th: b.th, seed: b.id, sq, progress: b.progress.started && !b.progress.finished ? b.progress.done : null, disk: itemMark(b), ph: hashOf(b), hh: hashOf(b) })
+const bookTile = (b, sq = true) => mediaTile({ link: href.book(b.id), title: b.title, sub: [bookTileLine(b), badgeFor(b)].filter(Boolean).join(' · '), th: b.th, seed: b.id, sq, progress: b.progress.started && !b.progress.finished ? b.progress.done : null, disk: itemMark(b), ph: hashOf(b), hh: hashOf(b), corner: itemCorner(b, 'book', { rs: b.versions?.[0]?.parts }) })
 
 /* ---- home ---- */
 
@@ -1928,6 +2281,9 @@ function deckTile (x, { sq = false } = {}) {
   const book = x.kind === 'book'
   const title = x.show ? x.show.title : x.item.title
   const f = lib.get(x.ref.h)?.files?.[x.ref.i]
+  // what the tile goes on with: that episode, not the show; the version it was watched in
+  const v = book ? x.item.versions[0] : versionFor(x.item, x.ref)
+  const corner = { ...itemCorner({ versions: [v] }, x.kind === 'book' ? 'book' : 'movie', { rs: v.parts, version: book ? '' : versionWord(v) }), name: x.show ? title + ', ' + episodeCode(x.item) : title }
   return mediaTile({
     link: book ? href.book(x.item.id) : href.torrent(x.ref.h, x.ref.i),
     k: 'deck:' + key(x.ref.h, x.ref.i),
@@ -1940,7 +2296,8 @@ function deckTile (x, { sq = false } = {}) {
     seed: title,
     shape,
     progress: book ? x.next ? null : x.done : x.d > 0 && !x.next ? x.t / x.d : null,
-    disk: refMark(x.ref.h, x.ref.i)
+    disk: refMark(x.ref.h, x.ref.i),
+    corner
   })
 }
 
@@ -1994,7 +2351,9 @@ function showSearch (r, { typing = false } = {}) {
   const text = r.query.q || ''
   if (document.activeElement !== qInput) qInput.value = text
   renderTabs(r); renderSubnav(null)
+  cornersReset()
   view.replaceChildren(...searchView(text))
+  followChoice()
   document.title = (text ? text + ' · ' : '') + 'search · Mote'
   markNowPlaying()
   // back from the theater: focus the result that started it, as showSection does
@@ -2084,15 +2443,16 @@ function tile (e) {
   const k = e.cls?.kind || 'other'
   const name = e.n || 'Waiting for metadata ' + e.h.slice(0, 8)
   const mark = cacheTorrent(e.h) ? torrentSummary(cacheTorrent(e.h)).mark : null
-  return h('div', { class: 'tile' },
+  const word = controls() === 'controls' ? null : mark // else its corner says it
+  return withCorner(h('div', { class: 'tile' },
     h('a', { href: href.torrent(e.h) },
       h('div', { class: 'art', ...artProps(e.th, e.h) },
         !e.th && h('span', { class: 'tt', 'aria-hidden': 'true' }, name),
-        (e.files || mark) && h('span', { class: 'badge' }, e.files && KIND_LABEL[k], e.files && mark && ' · ', mark && h('span', { class: 'disk ' + mark }, MARK_LABEL[mark]))),
+        (e.files || word) && h('span', { class: 'badge' }, e.files && KIND_LABEL[k], e.files && word && ' · ', word && h('span', { class: 'disk ' + word }, MARK_LABEL[word]))),
       // Without art the title is already drawn inside the tile; keep this one for screen readers only.
       h('div', { class: e.th ? 't' : 't vh' }, name),
       tileLine(e.files ? [e.cls?.detail, fmtBytes(e.size)].filter(Boolean).join(' · ') : 'No file list yet', healthMark(e.h, { onDisk: mark === 'kept' || mark === 'cached' }))),
-    ib('close', 'Remove ' + name, () => removeTorrent(e.h, () => { rerender(); view.focus(); toast('Removed') }), { cls: 'x', tip: 'Remove' }))
+    ib('close', 'Remove ' + name, () => removeTorrent(e.h, () => { rerender(); view.focus(); toast('Removed') }), { cls: 'x', tip: 'Remove' })), { k: href.torrent(e.h), name, ...torrentCorner(e) })
 }
 
 /* ---- on disk: everything the bridge has cached and kept ---- */
@@ -2347,19 +2707,23 @@ function collectionNext (col, mv) {
   return next && col.movies.includes(mv) && h('p', { class: 'nextin' }, 'next in ' + col.name + ': ', h('a', { class: 'link', href: href.movie(next.id), data: { k: 'next-movie' } }, next.title), next.year ? ' · ' + next.year : '')
 }
 
+// the corner of a row that stands for one version: a film's, an episode's, another recording
+const rowCorner = (v, k, name) => ({ ...itemCorner({ versions: [v] }, 'movie', { rs: v.parts, version: versionWord(v) }), k, name, row: true })
+
 function versionRow (ver, n) {
   const r = ver.parts[0]
   const label = versionLine(ver)
-  return h('div', { class: 'row', data: { ref: key(r.h, r.i) } },
+  const corner = rowCorner(ver, 'v:' + key(r.h, r.i), label)
+  return withCorner(h('div', { class: 'row', data: { ref: key(r.h, r.i) } },
     h('div', { class: 'ficon video' }, icon('video')),
     h('div', { class: 'rmain' },
       h('a', { class: 'rt', href: href.torrent(r.h, r.i), onclick: rememberOrigin, data: { k: 'v:' + key(r.h, r.i) } }, label),
-      h('div', { class: 'rs' }, h('span', {}, fmtBytes(ver.size)), ver.parts.length > 1 && h('span', {}, plural(ver.parts.length, 'part')), n === 0 && h('span', {}, 'default'), h('span', {}, nameOf(r.h)), !acts(r.h) && h('span', {}, badgeFor({ refs: ver.parts })), diskChip(r.h, r.i),
+      h('div', { class: 'rs' }, h('span', {}, fmtBytes(ver.size)), ver.parts.length > 1 && h('span', {}, plural(ver.parts.length, 'part')), n === 0 && h('span', {}, 'default'), h('span', {}, nameOf(r.h)), !acts(r.h) && h('span', {}, badgeFor({ refs: ver.parts })), diskWord(corner.refs(), true),
         healthMark(r.h, { need: versionNeed(ver), num: true, share: true, onDisk: !!refMark(r.h, r.i) }))),
     h('div', { class: 'ract' }, acts(r.h)
       ? [ib('link', 'Share ' + label, () => openShare(r.h, r.i), { tip: 'Share link' }),
           ib('download', 'Download ' + label, () => saveFile(r.h, r.i), { tip: 'Download' })]
-      : addButton(ver.parts, 'btn sec sm')))
+      : addButton(ver.parts, 'btn sec sm'))), corner)
 }
 
 function extraRow (x) {
@@ -2457,7 +2821,6 @@ function seasonSection (s, cur) {
   const all = mine.every(ep => ep.watched)
   const label = seasonLabel(s, cur.n)
   const disk = diskLine(diskRefs(s, 'show', cur.n), { name: s.title + ', ' + label.replace(/ · \d+$/, ''), noun: 'episode' })
-  DISK.rows = []
   return h('section', { class: 'dsec' },
     h('div', { class: 'dsec-h' }, h('h2', {}, label),
       mine.length > 0 && h('button', { class: 'link', type: 'button', data: { k: 'season-w:' + cur.n }, onclick: () => setWatchedAll(mine.flatMap(allParts), !all) }, all ? 'mark ' + label.replace(/ · \d+$/, '') + ' unwatched' : 'mark ' + label.replace(/ · \d+$/, '') + ' watched')),
@@ -2472,7 +2835,8 @@ function episodeRow (s, ep, lined = false) {
   const title = episodeTitle(ep)
   const p = ep.progress
   const bar = p && p.d > 0 ? p.t / p.d : 0
-  return h('div', { class: 'row eprow' + (ep.watched ? ' seen' : ''), data: { ref: key(r.h, r.i) } },
+  const corner = rowCorner(v, 'ep:' + ep.id, s.title + ', ' + episodeCode(ep))
+  return withCorner(h('div', { class: 'row eprow' + (ep.watched ? ' seen' : ''), data: { ref: key(r.h, r.i) } },
     h('div', { class: 'ficon video', ...artProps(ep.th, s.id + ep.id) }),
     h('div', { class: 'rmain' },
       h('a', { class: 'rt', href: href.torrent(r.h, r.i), onclick: rememberOrigin, data: { k: 'ep:' + ep.id } }, title),
@@ -2481,11 +2845,11 @@ function episodeRow (s, ep, lined = false) {
         v.resolution && h('span', {}, v.resolution),
         ep.versions.length > 1 && h('span', {}, plural(ep.versions.length, 'version')),
         ep.watched ? h('span', { class: 'tick' }, icon('check'), ' watched') : p && h('span', {}, fmtRemaining(p.t, p.d)),
-        lined ? diskWord(diskRefs({ versions: [v] }, 'movie')) : diskChip(r.h, r.i))),
+        diskWord(corner.refs(), !lined))),
     acts(r.h) && h('div', { class: 'ract' },
       ib(ep.watched ? 'check' : 'circle', (ep.watched ? 'Mark unwatched: ' : 'Mark watched: ') + title, () => setWatchedAll(allParts(ep), !ep.watched), { tip: ep.watched ? 'Mark unwatched' : 'Mark watched', cls: ep.watched ? 'on' : '', data: { k: 'w:' + ep.id } }),
       ib('edit', 'Identify ' + title, () => identify(v.parts[0]), { tip: 'Identify', data: { k: 'id:' + ep.id } })),
-    bar > 0 && h('div', { class: 'bar' }, h('i', { style: { width: (bar * 100).toFixed(1) + '%' } })))
+    bar > 0 && h('div', { class: 'bar' }, h('i', { style: { width: (bar * 100).toFixed(1) + '%' } }))), corner)
 }
 
 /* ---- music ---- */
@@ -2558,11 +2922,12 @@ function trackRow (al, t) {
 // Another recording of the album (a format, a torrent): playing it makes it the one the album shows.
 function albumVersionRow (v) {
   const r = v.parts[0]
-  return h('div', { class: 'row' },
+  const corner = rowCorner(v, 'av:' + key(r.h, r.i), albumVersionLine(v))
+  return withCorner(h('div', { class: 'row' },
     h('div', { class: 'ficon audio' }, icon('audio')),
     h('div', { class: 'rmain' },
       h('button', { class: 'rt', type: 'button', data: { k: 'av:' + key(r.h, r.i) }, onclick: () => openFile(r.h, r.i) }, albumVersionLine(v)),
-      h('div', { class: 'rs' }, h('span', {}, fmtBytes(v.size)), h('span', {}, nameOf(r.h)), !acts(r.h) && h('span', {}, badgeFor({ refs: v.parts })))))
+      h('div', { class: 'rs' }, h('span', {}, fmtBytes(v.size)), h('span', {}, nameOf(r.h)), !acts(r.h) && h('span', {}, badgeFor({ refs: v.parts })), diskWord(corner.refs(), true)))), corner)
 }
 
 /* ---- audiobooks ---- */
@@ -2680,11 +3045,12 @@ function lookRow (b, next) {
 
 function recordingRow (v) {
   const r = v.parts[0]
-  return h('div', { class: 'row' },
+  const corner = rowCorner(v, 'r:' + key(r.h, r.i), recordingLine(v))
+  return withCorner(h('div', { class: 'row' },
     h('div', { class: 'ficon audio' }, icon('audio')),
     h('div', { class: 'rmain' },
       h('button', { class: 'rt', type: 'button', data: { k: 'r:' + key(r.h, r.i) }, onclick: () => { const { at, t } = resumePlace(v.chapters); playBookAt(v.chapters, at, t) } }, recordingLine(v)),
-      h('div', { class: 'rs' }, h('span', {}, fmtBytes(v.size)), h('span', {}, nameOf(r.h)), !acts(r.h) && h('span', {}, badgeFor({ refs: v.parts })))))
+      h('div', { class: 'rs' }, h('span', {}, fmtBytes(v.size)), h('span', {}, nameOf(r.h)), !acts(r.h) && h('span', {}, badgeFor({ refs: v.parts })), diskWord(corner.refs(), true)))), corner)
 }
 
 // Music or audiobook, and whose: said once for every file of the album or book. A corrected author goes to
@@ -4054,7 +4420,7 @@ const KEY_ACTIONS = {
   'book-prev': () => stepChapter(-1),
   'book-next': () => stepChapter(1),
   'dock-full': () => setFull(!dock.classList.contains('full')),
-  'close-menu': () => closeScope()
+  'close-menu': () => DK.menu ? closeChoice() : closeScope()
 }
 addEventListener('keydown', e => {
   const t = e.target
@@ -6966,6 +7332,7 @@ function showRemote ({ quiet = false } = {}) {
       st === 'revoked' && h('button', { class: 'link danger', type: 'button', onclick: () => askRemove(x) }, 'remove')))
     if (words.hint) body.push(h('p', { class: 'small' }, words.hint))
   } else if (!l) body.push(empty(words.view))
+  cornersReset()
   if (l) {
     const groups = remoteShelves(l.entries)
     if (!groups.length && st === 'online') body.push(empty(words.view))
@@ -6980,6 +7347,7 @@ function showRemote ({ quiet = false } = {}) {
   }
   const fk = focusKeyOf(document.activeElement); const y = scrollY
   view.replaceChildren(back, head, ...body, h('footer', { class: 'fine' }, BTEXT.footer(x.name)))
+  followChoice()
   if (fk) byFocusKey(fk)?.focus({ preventScroll: true })
   if (quiet) scrollTo(0, y)
 }
@@ -7004,7 +7372,8 @@ function remoteTile (e, held, shape) {
     shape,
     // drawn on a wide tile; a poster or a square says it to screen readers only
     badge: shape === 'wide' ? KIND_LABEL[k] : null,
-    said: shape === 'wide' ? null : KIND_LABEL[k]
+    said: shape === 'wide' ? null : KIND_LABEL[k],
+    corner: { ...torrentCorner(e), name: e.n }
   })
 }
 
@@ -7755,6 +8124,7 @@ function padDrawLive () {
 // The layer a remote's arrows move in: a menu, a dialog, the player, the full-screen dock, else the page.
 function padLayer () {
   if (scopeOpen()) return $('#scope-menu')
+  if (DK.menu) return diskMenu
   if (!$('#modal').hidden) return $('#modal')
   if (!theater.hidden) return theater
   if (dock.classList.contains('full')) return dock
@@ -7765,7 +8135,7 @@ function padCtx () {
   return {
     theater: !theater.hidden,
     modal: !$('#modal').hidden,
-    menu: scopeOpen(),
+    menu: scopeOpen() || !!DK.menu,
     typing: !!fieldKind(padField(a)),
     book: !!S.play && !!dk?.book,
     dock: !!S.play,
