@@ -1,20 +1,30 @@
 use super::*;
 
+/// How long an answer waits for the index to be on disk (`Store::saved`).
+const ANSWER_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// index.json and its one writer. The snapshot is taken and written with `writing` held, so a write
 /// always has the newest state and never lands on a newer one, and saves asked for while one runs
-/// become the next one. A write is an fsync, many seconds on a busy disk: it runs on blocking
-/// threads, holds `index` only to copy it, and nothing waits for it under `ops` but `land`.
+/// become the next one. A write is an fsync, many seconds on a busy disk: it runs on a blocking
+/// thread, holds `index` only to copy it, and nothing waits for it under `ops`. Those who wait do so
+/// for `tried`, not on a thread each: at most two threads are held, by the write under way and the
+/// one that waits to begin.
 pub struct IndexFile {
     path: PathBuf,
     /// `Store::index`.
     index: Arc<Mutex<Index>>,
-    /// Changed since the last write's snapshot (set after the change), or that write failed.
-    dirty: AtomicBool,
+    /// Counts the changes: each one after it was made (`Store::mark_dirty`).
+    marked: AtomicU64,
+    /// `marked` as the newest snapshot on disk had it; behind it: dirty, or that write failed.
+    saved: AtomicU64,
+    /// The writes that ended, failed ones too: how many, and what the last one had of `marked`.
+    tried: tokio::sync::watch::Sender<(u64, u64)>,
     writing: Mutex<()>,
-    /// A `save_soon` waits to begin: it will write whatever changed until then.
+    /// A write asked for (`ask`) waits to begin: it will write whatever changed until then.
     soon: AtomicBool,
-    /// The process hands over to its next one: a write still under way is left unplaced.
-    stopped: AtomicBool,
+    /// The process hands over to its next one: a write still under way is left unplaced. Held while
+    /// one is placed, so `stop` comes before that or after it.
+    stopped: Mutex<bool>,
     /// Run before each sync of the file (a test holds or fails a save there).
     #[cfg(test)]
     pub(super) hook: Mutex<Option<Hook>>,
@@ -28,10 +38,12 @@ impl IndexFile {
         IndexFile {
             path,
             index,
-            dirty: AtomicBool::new(false),
+            marked: AtomicU64::new(0),
+            saved: AtomicU64::new(0),
+            tried: Default::default(),
             writing: Mutex::new(()),
             soon: AtomicBool::new(false),
-            stopped: AtomicBool::new(false),
+            stopped: Mutex::new(false),
             #[cfg(test)]
             hook: Mutex::new(None),
         }
@@ -42,13 +54,16 @@ impl IndexFile {
     pub(super) fn write(&self) -> std::io::Result<()> {
         let _one = self.writing.lock().unwrap_or_else(|e| e.into_inner());
         self.soon.store(false, Ordering::SeqCst);
-        if !self.dirty.swap(false, Ordering::SeqCst) {
-            return Ok(());
-        }
-        let snapshot = self.index.lock().unwrap().clone();
-        let place = || !self.stopped.load(Ordering::SeqCst);
-        save_index(&self.path, &snapshot, |f| self.sync(f), place)
-            .inspect_err(|_| self.dirty.store(true, Ordering::SeqCst))
+        let marked = self.marked();
+        let r = if marked == self.saved.load(Ordering::SeqCst) {
+            Ok(())
+        } else {
+            let snapshot = self.index.lock().unwrap().clone();
+            save_index(&self.path, &snapshot, |f| self.sync(f), || self.may_place())
+                .inspect(|()| self.saved.store(marked, Ordering::SeqCst))
+        };
+        self.tried.send_modify(|t| *t = (t.0 + 1, marked));
+        r
     }
 
     fn sync(&self, f: &std::fs::File) -> std::io::Result<()> {
@@ -66,37 +81,79 @@ impl IndexFile {
         }
     }
 
-    /// Before another process may use the files: a write the runtime's shutdown did not wait for
-    /// must not put its older index over that one's.
-    pub fn stop(&self) {
-        self.stopped.store(true, Ordering::SeqCst);
-    }
-}
-
-impl Store {
-    pub fn mark_dirty(&self) {
-        self.file.dirty.store(true, Ordering::SeqCst);
-    }
-
-    /// The index on disk before the caller goes on (every change marked so far). Never under `ops`
-    /// but in `land`. The write goes on to its end also when the caller is dropped. One that fails
-    /// is said, and tried again by the tick.
-    pub async fn saved(&self) {
-        let file = self.file.clone();
-        let _ = tokio::task::spawn_blocking(move || file.write_or_say()).await;
+    /// How many changes so far: a section that left it as it was changed nothing.
+    pub(super) fn marked(&self) -> u64 {
+        self.marked.load(Ordering::SeqCst)
     }
 
     /// The index written soon, and nobody waits: at most one such write waits for the one under way.
-    pub fn save_soon(&self) {
-        if !self.file.dirty.load(Ordering::SeqCst) || self.file.soon.swap(true, Ordering::SeqCst) {
+    fn ask(self: &Arc<Self>) {
+        if self.marked() == self.saved.load(Ordering::SeqCst)
+            || self.soon.swap(true, Ordering::SeqCst)
+        {
             return;
         }
-        let file = self.file.clone();
+        let file = self.clone();
         match tokio::runtime::Handle::try_current() {
             Ok(rt) => drop(rt.spawn_blocking(move || file.write_or_say())),
             // no runtime (a plain test)
             Err(_) => file.write_or_say(),
         }
+    }
+
+    /// Asks for a save and waits until one that has every change marked so far ended: whether they
+    /// are on disk. As long as the disk takes; the write goes on also when the caller is dropped.
+    pub(super) async fn on_disk(self: &Arc<Self>) -> bool {
+        let want = self.marked();
+        let there = || self.saved.load(Ordering::SeqCst) >= want;
+        let mut tried = self.tried.subscribe();
+        let before = tried.borrow().0;
+        self.ask();
+        let _ = tried
+            .wait_for(|&(n, had)| there() || (n > before && had >= want))
+            .await;
+        there()
+    }
+
+    /// The place to rename into, unless the process hands over; `stop` waits while it is held.
+    fn may_place(&self) -> Option<std::sync::MutexGuard<'_, bool>> {
+        let stopped = self.stopped.lock().unwrap_or_else(|e| e.into_inner());
+        (!*stopped).then_some(stopped)
+    }
+
+    /// Before another process may use the files: a write the runtime's shutdown did not wait for
+    /// must not put its older index over that one's.
+    pub fn stop(&self) {
+        *self.stopped.lock().unwrap_or_else(|e| e.into_inner()) = true;
+    }
+}
+
+impl Store {
+    pub fn mark_dirty(&self) {
+        self.file.marked.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// The index on disk before the caller answers (every change marked so far), `ANSWER_WAIT` at
+    /// most. Never under `ops`. A save that fails is said, and tried again by the tick.
+    pub async fn saved(&self) {
+        self.saved_within(ANSWER_WAIT).await
+    }
+
+    async fn saved_within(&self, limit: std::time::Duration) {
+        if tokio::time::timeout(limit, self.file.on_disk())
+            .await
+            .is_err()
+        {
+            elogln!(
+                "cache: the index is not on disk after {} s; going on, it is saved once the disk answers",
+                limit.as_secs()
+            );
+        }
+    }
+
+    /// The index written soon, and nobody waits.
+    pub fn save_soon(&self) {
+        self.file.ask();
     }
 }
 
@@ -186,7 +243,7 @@ mod tests {
                 a.index.lock().unwrap().line = Some(crate::health::Line { peak: 1, at: 1 });
                 a.mark_dirty();
             };
-            under(&s.ops, section, async move { b.saved().await }).await
+            under(&s.ops, section, |_| async move { b.saved().await }).await
         });
         bed.began().await;
         assert!(bed.store.ops.try_lock().is_ok(), "ops is free");
@@ -304,5 +361,108 @@ mod tests {
         let (i, _) = load_index(&bed.d.join("index").join("index.json"), now());
         assert_eq!(i.line.map(|l| l.at), Some(3));
         let _ = std::fs::remove_dir_all(&bed.d);
+    }
+
+    /// A save the disk never ends: those who wait for it hold no threads (the runtime has 3 for
+    /// blocking work here), and are let go at their limit.
+    #[test]
+    fn a_stuck_save_holds_no_threads_and_answers_at_the_limit() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .max_blocking_threads(3)
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let mut bed = Bed::new("stuck");
+            bed.change(1);
+            bed.store.save_soon();
+            bed.began().await;
+            bed.change(2);
+            let waits: Vec<_> = (0..20)
+                .map(|_| {
+                    let s = bed.store.clone();
+                    tokio::spawn(async move { s.saved_within(Duration::from_millis(100)).await })
+                })
+                .collect();
+            for w in waits {
+                w.await.unwrap();
+            }
+            let free = tokio::task::spawn_blocking(|| ());
+            let free = tokio::time::timeout(Duration::from_secs(60), free).await;
+            free.expect("every blocking thread waits").unwrap();
+            assert_eq!(bed.on_disk(), None, "answered without it");
+            bed.go.send(Ok(())).unwrap();
+            bed.go.send(Ok(())).unwrap();
+            assert!(bed.store.file.on_disk().await);
+            assert_eq!(bed.on_disk(), Some(2), "and saved in the end");
+            bed.end();
+        });
+    }
+
+    /// The hand-over comes before a write is placed or after it, never between its look and its
+    /// rename.
+    #[test]
+    fn a_stop_never_comes_between_the_look_and_the_rename() {
+        let bed = Bed::new("place");
+        let place = bed.store.file.may_place().expect("not stopped");
+        assert!(bed.store.file.stopped.try_lock().is_err(), "a stop waits");
+        drop(place);
+        bed.store.file.stop();
+        assert!(bed.store.file.may_place().is_none());
+        bed.end();
+    }
+
+    /// A request waits for the index only when it changed it: not when it failed, nor when it
+    /// changed nothing, whatever the disk does with an earlier save.
+    #[cfg(not(windows))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_request_that_changed_nothing_is_answered_while_a_save_is_stuck() {
+        const LONG: Duration = Duration::from_secs(20);
+        let d = std::env::temp_dir().join(format!("mote-index-app-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("index")).unwrap();
+        let app = test_app(&d, u64::MAX).await;
+        let e = entry(vec![file(Mode::Stream, false, true)]);
+        let torrents = |app: &App| app.store.index.lock().unwrap().torrents.clone();
+        app.store.index.lock().unwrap().torrents.insert(H.into(), e);
+        let (say, mut began) = tokio::sync::mpsc::unbounded_channel();
+        let (go, wait) = mpsc::channel::<()>();
+        let wait = Mutex::new(wait);
+        *app.store.file.hook.lock().unwrap() = Some(Arc::new(move || {
+            let _ = say.send(());
+            let _ = wait.lock().unwrap().recv();
+            Ok(())
+        }));
+        app.store.mark_dirty();
+        app.store.save_soon();
+        began.recv().await.unwrap();
+        // no such file: refused; nothing to pause: answered
+        let refused = tokio::time::timeout(LONG, delete_kept(&app, H, 7)).await;
+        assert!(refused.expect("waited").is_err());
+        let same = tokio::time::timeout(LONG, pause_files(&app, H, None)).await;
+        assert!(same.expect("waited").is_ok());
+        // one that failed part way is not answered as saved: at once too
+        let part_way = with_ops_saved(
+            &app,
+            |_| false,
+            |a| async move {
+                a.store.mark_dirty();
+                Err::<(), Fail>(Fail::NotFound("no".into()))
+            },
+        );
+        let part_way = tokio::time::timeout(LONG, part_way).await;
+        assert!(part_way.expect("waited").is_err());
+        // a change waits, with `ops` let go
+        let mut change = Box::pin(delete_kept(&app, H, 0));
+        let early = tokio::time::timeout(Duration::from_millis(200), &mut change).await;
+        assert!(early.is_err(), "answered before it was on disk");
+        assert!(torrents(&app)[H].files[0].kept.is_none() && app.store.ops.try_lock().is_ok());
+        drop(go);
+        assert!(tokio::time::timeout(LONG, change).await.unwrap().is_ok());
+        let (on_disk, _) = load_index(&d.join("index").join("index.json"), now());
+        assert!(on_disk.torrents[H].files[0].kept.is_none());
+        app.session.stop().await;
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

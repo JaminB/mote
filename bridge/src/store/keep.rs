@@ -680,8 +680,10 @@ fn piece_hashes(info: &[u8]) -> Result<Vec<u8>, String> {
 /// File `i` of the torrent taken out (`out`) landed in the keep directory at `rel`: its pieces
 /// cleared in what the take-out kept (`clear_file_pieces`: librqbit re-creates it empty, and a
 /// claimed piece there would fail its sample check and cost a check of every piece), marked kept,
-/// the index saved and the pieces left written to its resume file, so a quit or an update part
-/// way loses no kept file and no piece.
+/// a save of the index begun and the pieces left written to its resume file, so a quit or an update
+/// part way loses no kept file and no piece (the exit waits for the save). Nothing waits for the save
+/// here, under `ops`: the file moved already, so a crash before the index says so costs the same
+/// waited for or not (its data fetched again, the copy in the keep directory left there unnamed).
 async fn land(store: &Store, out: &mut Removed, i: usize, rel: PathBuf, geo: &Geo) {
     let hx = out.hx.clone();
     if let (Some(have), Some(&(off, len))) = (out.resume.as_mut(), geo.offsets.get(i)) {
@@ -692,8 +694,7 @@ async fn land(store: &Store, out: &mut Removed, i: usize, rel: PathBuf, geo: &Ge
     }
     store.retry.lock().unwrap().forget_one(&format!("{hx}/{i}"));
     store.mark_dirty();
-    // under `ops`: the torrent is out of the session, and its next step follows this one
-    store.saved().await;
+    store.save_soon();
     if let Some(have) = &out.resume {
         if let Err(e) = put_resume_off(&store.dirs.cache, &hx, have).await {
             elogln!("cache: resume data of {hx}: {e}");
@@ -1143,7 +1144,7 @@ fn start_copies_by(
 const QUEUED: u64 = u64::MAX;
 
 /// Starts a prepared copy (`copy_part`) in a task of its own. First the index that records its part
-/// is on disk (`IndexFile::write`; the batch's copies share one write), so a quit or a crash part way
+/// is on disk (`IndexFile::on_disk`; the batch's copies share one write), so a quit or a crash part way
 /// leaves no part the record does not name: a save that fails ends the copy with nothing made, a
 /// failed move (`drop_copy` takes its record out again). Then it waits for one of
 /// `COPIES_AT_ONCE`: nothing holds `ops` for it, and the torrent stays loaded, so a play reads the
@@ -1167,11 +1168,21 @@ fn spawn_copy(store: &Store, hx: &str, p: Prepared, between: impl Fn(u64) + Send
             (c, None)
         };
         let stopped = || failed(std::io::Error::other("the copy was stopped"));
-        let saved = tokio::task::spawn_blocking(move || file.write()).await;
-        if let Err(e) = saved.unwrap_or_else(|e| Err(std::io::Error::other(e))) {
-            return failed(e);
-        }
         let wait = std::time::Duration::from_millis(100);
+        let mut saved = std::pin::pin!(file.on_disk());
+        let saved = loop {
+            if watch.load(Ordering::Relaxed) {
+                return stopped();
+            }
+            if let Ok(s) = tokio::time::timeout(wait, &mut saved).await {
+                break s;
+            }
+        };
+        if !saved {
+            return failed(std::io::Error::other(
+                "the index naming its part was not saved",
+            ));
+        }
         let _slot = loop {
             if watch.load(Ordering::Relaxed) {
                 return stopped();
@@ -3187,6 +3198,54 @@ mod tests {
         gate.open();
         until(|| all_ended(&store)).await;
         assert_eq!(parts(), 3);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A file that landed waits for no save, under `ops`: with the disk stuck, its pieces are in the
+    /// resume file and the next file goes on; one save then has them all.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_landed_file_does_not_wait_for_the_index() {
+        let d = copy_dir("mote-landwait");
+        std::fs::create_dir_all(d.join(crate::SESSION_DIR)).unwrap();
+        let store = test_store(&d);
+        let e = keep_entry(&[16384, 16384]);
+        store
+            .index
+            .lock()
+            .unwrap()
+            .torrents
+            .insert(H.to_string(), e);
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let wait = Mutex::new(wait);
+        *store.file.hook.lock().unwrap() = Some(Arc::new(move || {
+            let _ = wait.lock().unwrap().recv();
+            Ok(())
+        }));
+        let mut out = Removed {
+            hx: H.to_string(),
+            resume: Some(vec![0xc0]),
+        };
+        let geo = Geo {
+            piece: 16384,
+            total: 32768,
+            offsets: vec![(0, 16384), (16384, 16384)],
+        };
+        let long = std::time::Duration::from_secs(20);
+        for (i, n) in ["a", "b"].into_iter().enumerate() {
+            let land = land(&store, &mut out, i, n.into(), &geo);
+            let r = tokio::time::timeout(long, land).await;
+            r.expect("waited for the index");
+        }
+        let bitv = std::fs::read(resume_path(&d, H)).unwrap();
+        assert_eq!(bitv, [0x00], "both files' pieces cleared");
+        drop(go);
+        assert!(store.file.on_disk().await);
+        let (on_disk, _) = load_index(&d.join("index").join("index.json"), now());
+        let kept = on_disk.torrents[H].files.iter().map(|f| f.kept.clone());
+        assert_eq!(
+            kept.collect::<Vec<_>>(),
+            [Some("a".into()), Some("b".into())]
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 

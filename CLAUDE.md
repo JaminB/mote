@@ -985,19 +985,25 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   program's would. Against the whole `App` over a real session (`test_app`, Linux in CI only): an eviction whose
   oldest torrent is being synced, a drop beside another request. Never run on a busy disk by hand.
 * Index saves (0.9.1, `store/index_file.rs`): before it every save of index.json (a clone, a write, an fsync) ran
-  under `ops` on a runtime thread. Now `IndexFile::write` is the only writer, on blocking threads: it holds `writing`,
-  takes the snapshot then (so the newest state always wins and saves asked for meanwhile become one), writes the temp
-  file, syncs, renames; a failure leaves the index dirty for the next save, at the latest the next tick's. `save_soon`
-  waits for nothing (the tick, `reconcile`, `pause_all`, someone else's file taken out of the part record);
-  `saved().await` returns once every change marked before it is on disk. A request that changes the index runs through
-  `with_ops_saved`: its section under `ops` saves nothing, and the answer waits for the save with `ops` let go (a
-  failed save is logged and answered as before). A copy across volumes waits for the index that records its part in
-  its own task, before it makes the part; a save that fails there is a failed move. Only `land` still waits under
-  `ops`: the torrent is out of the session and the batch's next step follows. The exit starts its save at `pause_all`
-  and waits for it last (`save_at_exit`, 3 s; then the runtime's 10 s shutdown); a restart stops a write left over
-  from that before the new process runs (`IndexFile::stop`). An add and `POST /t?trackers=1` only mark the index, as
-  before: the tick saves it. Pinned by a scan (`the_index_is_saved_without_ops`). Costs: a request that changed
-  nothing still waits for a save under way.
+  under `ops` on a runtime thread. Now `IndexFile::write` is the only writer, on a blocking thread: it holds
+  `writing`, takes the snapshot then (so the newest state always wins and saves asked for meanwhile become one),
+  writes the temp file, syncs, renames; a failure leaves the index dirty (`marked` counts the changes, `saved` what is
+  on disk) for the next save, at the latest the next tick's. Nothing waits for one under `ops`. `save_soon` waits for
+  nothing (the tick, `reconcile`, `pause_all`, a file landed in the keep directory, someone else's file taken out of
+  the part record). `saved().await` returns once every change marked before it is on disk, or after 30 s
+  (`ANSWER_WAIT`, one log line); those who wait hold no thread (`IndexFile::on_disk`, a watch channel; at most two
+  threads in all, the write under way and the next). A request that changes the index runs through `with_ops_saved`:
+  its section under `ops` saves nothing, and the answer waits for the save with `ops` let go, unless the section
+  failed or changed nothing. A failed save, or one not done after 30 s, is answered as a good one: the change holds in
+  memory and is saved once the disk answers; a crash before that loses it. A copy across volumes waits, in its own
+  task and as long as it takes unless it is stopped, for the index that records its part before it makes the part; a
+  save that fails there is a failed move. `land` does not wait: the file has moved by then, so a crash before the
+  index names it costs the same either way (its data fetched again, the copy in the keep directory left under a name
+  no one knows); but on a slow disk that can now be every file of a batch whose save has not ended, where it was one.
+  The exit starts its save at `pause_all` and waits for it last (`save_at_exit`, 3 s; then the runtime's 10 s
+  shutdown); a restart stops a write left over from that before the new process runs (`IndexFile::stop`, never between
+  a write's look and its rename). An add and `POST /t?trackers=1` only mark the index, as before: the tick saves it.
+  Pinned by a scan (`the_index_is_saved_without_ops`).
 * Keep moves (0.8.0): a torrent's finished keep files leave the cache together (`move_to_keep`): taken out once keeping its
   pieces, which files and names decided by `plan_keep` (backoff, an unsafe place, no free name: each skipped alone; no
   name given twice in a batch, also not two differing only in case), then the files moved one per blocking task under

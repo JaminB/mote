@@ -2773,15 +2773,15 @@ mod tests {
         assert!(!code.contains("asyncfnspawn_copy(") && !code.contains("asyncfnstart_copies"));
         let at = |s: &str| spawn.find(s).unwrap();
         // no part is made before the index that names it is on disk, waited for by the copy's task
-        assert!(at("file.write()") < at("returnfailed(e);"));
-        assert!(at("returnfailed(e);") < at("acquire_owned()"));
+        assert!(at("file.on_disk()") < at("if!saved{returnfailed("));
+        assert!(at("if!saved{returnfailed(") < at("acquire_owned()"));
         // a stopped queued copy ends before a slot; the stop is asked again with the slot
         assert!(at("ifwatch.load(Ordering::Relaxed){returnstopped();}") < at("acquire_owned()"));
         assert!(
             spawn
                 .matches("ifwatch.load(Ordering::Relaxed){returnstopped();}")
                 .count()
-                == 2
+                == 3
         );
         assert!(at("acquire_owned()") < at("spawn_blocking(move||{letstep="));
         let prep = body_of(&code, "fnprepare_copy(");
@@ -2971,8 +2971,8 @@ mod tests {
         }
     }
 
-    /// index.json is written in one place, on a blocking thread, and only `land` waits for it under
-    /// `ops`: the tick, start-up and the exit's pause start a save and go on; a request's section
+    /// index.json is written in one place, on a blocking thread, and nothing waits for it under `ops`:
+    /// the tick, a file landed in the keep directory, start-up and the exit's pause start a save and go on; a request's section
     /// (`with_ops_saved`) saves nothing itself, its answer waits once `ops` is let go; a copy's task
     /// and the start sweep wait without `ops`.
     #[test]
@@ -2985,11 +2985,14 @@ mod tests {
             // where each call may be, and how often in all
             for (call, sites) in [
                 ("save_index(", &["pub(super)fnwrite(&self)->"][..]),
-                ("file.write()", &["fnnote_part(", "fnspawn_copy("][..]),
+                ("file.write()", &["fnnote_part("][..]),
+                (
+                    "file.on_disk()",
+                    &["fnspawn_copy(", "asyncfnsaved_within("][..],
+                ),
                 (
                     "store.saved().await",
                     &[
-                        "asyncfnland(",
                         "pubasyncfnsweep_parts_at_start(",
                         "pubasyncfnwith_ops_saved<",
                     ][..],
@@ -2998,6 +3001,8 @@ mod tests {
                     "save_soon();",
                     &[
                         "fnpart_done(",
+                        "asyncfnland(",
+                        "pubasyncfnwith_ops_saved<",
                         "pubasyncfntick(",
                         "pubasyncfnreconcile(",
                         "pubasyncfnpause_all(",
@@ -3019,8 +3024,7 @@ mod tests {
             ] {
                 let found: Vec<usize> = code.match_indices(call).map(|(i, _)| i).collect();
                 if file != "store" {
-                    let defined = usize::from(file == "cache.rs" && call == "save_index(");
-                    assert_eq!(found.len(), defined, "{call} in {file}");
+                    assert!(found.is_empty(), "{call} in {file}");
                     continue;
                 }
                 assert_eq!(found.len(), sites.len(), "{call}");
@@ -3032,10 +3036,18 @@ mod tests {
                 let sweep = body_of(&code, "pubasyncfnsweep_parts_at_start(");
                 assert!(sweep.contains("drop(g);app.store.saved().await;"));
                 let then = body_of(&code, "asyncfnto_end_then<");
-                assert!(then.contains("letr=section.await;drop(guard);after.await;"));
+                assert!(
+                    then.contains("letr=section.await;letafter=after(&r);drop(guard);after.await;")
+                );
                 let write = body_of(&code, "pub(super)fnwrite(&self)->");
-                assert!(write.find("writing.lock()").unwrap() < write.find("dirty.swap(").unwrap());
-                assert!(write.find("dirty.swap(").unwrap() < write.find("index.lock()").unwrap());
+                assert!(
+                    write.find("writing.lock()").unwrap()
+                        < write.find("letmarked=self.marked();").unwrap()
+                );
+                assert!(
+                    write.find("letmarked=self.marked();").unwrap()
+                        < write.find("index.lock()").unwrap()
+                );
             }
             if file == "main.rs" {
                 assert!(code.contains(

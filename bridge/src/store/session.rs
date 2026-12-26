@@ -782,18 +782,23 @@ pub async fn to_end<T: Ended + Send + 'static>(
     guard: tokio::sync::OwnedMutexGuard<()>,
     section: impl std::future::Future<Output = T> + Send + 'static,
 ) -> T {
-    to_end_then(guard, section, async {}).await
+    to_end_then(guard, section, |_| async {}).await
 }
 
-/// `to_end`, then `after` in the same task with `guard` let go, before the answer.
-async fn to_end_then<T: Ended + Send + 'static>(
+/// `to_end`, then what `after` makes of the section's answer (still under `guard`), run in the same
+/// task with `guard` let go, before that answer is given.
+async fn to_end_then<T: Ended + Send + 'static, A>(
     guard: tokio::sync::OwnedMutexGuard<()>,
     section: impl std::future::Future<Output = T> + Send + 'static,
-    after: impl std::future::Future<Output = ()> + Send + 'static,
-) -> T {
+    after: impl FnOnce(&T) -> A + Send + 'static,
+) -> T
+where
+    A: std::future::Future<Output = ()> + Send + 'static,
+{
     joined(
         tokio::spawn(async move {
             let r = section.await;
+            let after = after(&r);
             drop(guard);
             after.await;
             r
@@ -815,6 +820,11 @@ fn joined<T: Ended>(r: Result<T, tokio::task::JoinError>) -> T {
 /// What a section under `ops` answers when its task was cancelled before it ended.
 pub trait Ended {
     fn ended() -> Self;
+
+    /// Is it a failure (its request is answered without waiting for the index)?
+    fn failed(&self) -> bool {
+        false
+    }
 }
 
 impl Ended for () {
@@ -830,6 +840,10 @@ impl Ended for Value {
 impl<T> Ended for Result<T, Fail> {
     fn ended() -> Self {
         Err(Fail::Busy("the bridge is stopping".into()))
+    }
+
+    fn failed(&self) -> bool {
+        self.is_err()
     }
 }
 
@@ -856,11 +870,12 @@ pub async fn with_ops<T: Ended + Send + 'static, F>(
 where
     F: std::future::Future<Output = T> + Send + 'static,
 {
-    under(&app.store.ops, section(app.clone()), async {}).await
+    under(&app.store.ops, section(app.clone()), |_| async {}).await
 }
 
 /// `with_ops_clear` for a section that changes the index: the answer waits until the change is on
-/// disk (`Store::saved`), with `ops` let go already.
+/// disk (`Store::saved`), with `ops` let go already. One that failed or changed nothing is answered
+/// at once, whatever an earlier save still waits for.
 pub async fn with_ops_saved<T: Ended + Send + 'static, F>(
     app: &Arc<App>,
     blocked: impl Fn(&App) -> bool,
@@ -869,19 +884,32 @@ pub async fn with_ops_saved<T: Ended + Send + 'static, F>(
 where
     F: std::future::Future<Output = T> + Send + 'static,
 {
-    let a = app.clone();
-    let save = async move { a.store.saved().await };
     let g = ops_clear(&app.store, SAVE_WAIT, || blocked(app)).await;
+    let (a, before) = (app.clone(), app.store.file.marked());
+    let save = move |r: &T| {
+        let changed = a.store.file.marked() != before;
+        let wait = changed && !r.failed();
+        async move {
+            if wait {
+                a.store.saved().await;
+            } else if changed {
+                a.store.save_soon();
+            }
+        }
+    };
     to_end_then(g, section(app.clone()), save).await
 }
 
 /// `lock` taken in the caller's own future (dropped while it waits: nothing runs), then `section`
 /// and `after` as `to_end_then` runs them.
-pub(super) async fn under<T: Ended + Send + 'static>(
+pub(super) async fn under<T: Ended + Send + 'static, A>(
     lock: &Arc<tokio::sync::Mutex<()>>,
     section: impl std::future::Future<Output = T> + Send + 'static,
-    after: impl std::future::Future<Output = ()> + Send + 'static,
-) -> T {
+    after: impl FnOnce(&T) -> A + Send + 'static,
+) -> T
+where
+    A: std::future::Future<Output = ()> + Send + 'static,
+{
     let g = lock.clone().lock_owned().await;
     to_end_then(g, section, after).await
 }
@@ -1508,7 +1536,7 @@ mod tests {
         let req = under(
             &lock,
             async move { r.store(true, Ordering::SeqCst) },
-            async {},
+            |_| async {},
         );
         let ms = std::time::Duration::from_millis;
         assert!(tokio::time::timeout(ms(20), req).await.is_err());
@@ -1531,7 +1559,7 @@ mod tests {
                 let _ = rx.await;
                 r.store(true, Ordering::SeqCst)
             },
-            async {},
+            |_| async {},
         );
         let ms = std::time::Duration::from_millis;
         assert!(tokio::time::timeout(ms(20), req).await.is_err());
