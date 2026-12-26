@@ -46,6 +46,16 @@ libc = "0.2"
 tower = { version = "0.5", features = ["util"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "io-util", "test-util"] }
 
+# librqbit 9.1.0 with our patch, from our public fork (branch `mote-helpers`: upstream's 9.1.0 commit
+# 4309d38 plus the patch's commits, Apache-2.0). The stock crate gives a piece to one peer, so a slow
+# peer holding the piece a player waits on stalls playback; the patch lets up to 6 other peers help
+# with that piece, asks again for requests a choke dropped, never hands out a piece being hashed, and
+# adds `ManagedTorrent::inflight_holder` (CLAUDE.md, "One piece holding a player"). The full 40-digit
+# commit, never a branch. librqbit's own sibling crates (librqbit-core, librqbit-dht, ...) come from the
+# same commit, their code as published. Drop this when a published librqbit has it.
+[patch.crates-io]
+librqbit = { git = "https://github.com/JaminB/rqbit", rev = "<REV>" }
+
 [profile.release]
 opt-level = "z"
 lto = true
