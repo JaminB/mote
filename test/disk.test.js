@@ -2,7 +2,8 @@ import { describe, it, expect } from 'vitest'
 import { fileState, bridgeError } from '../js/cache.js'
 import {
   ALL, STALLED_AFTER, targetsOf, want, nextPut, settle, createAskQueue, DETAILS_AT_ONCE, afterTimeout, failWords, modePlan, createGrowth, setState, fits, choices, lineWords, rowWord,
-  pressWords, finishWords, fetchingWord, cornerWords, headWords
+  pressWords, finishWords, fetchingWord, cornerWords, headWords,
+  HOLD, longPress, SHEET_MAX, menuPlace
 } from '../js/disk.js'
 
 const GB = 1024 ** 3; const MB = 1024 ** 2
@@ -536,7 +537,9 @@ describe('cornerWords', () => {
     }
     expect(c(one(none()))).toMatchObject({ cls: 'idle', text: '' })
     expect(c(one(cached()))).toMatchObject({ cls: 'cached', text: 'cached' })
-    expect(c(one(file('stream', 5)))).toMatchObject({ text: 'part cached' })
+    expect(c(one(file('stream', 0.1 * GB)))).toMatchObject({ cls: 'part', text: 'part cached' })
+    // a look inside the file or a hot start is nothing to say on every tile of a grid
+    expect(c(one(file('stream', 0.09 * GB)))).toMatchObject({ cls: 'idle', text: '', said: 'warm or keep' })
     expect(c(setOf({}, refsOf(A, 1))).cls).toBe('idle')
   })
   it('says how far in a number, and why it stands still in the name', () => {
@@ -552,7 +555,8 @@ describe('cornerWords', () => {
   it('counts a set in episodes', () => {
     const ep = { noun: 'episode' }
     expect(c(setOf({ [A]: [kept(), file('keep', 0)] }, refsOf(A, 2)), ep)).toMatchObject({ text: '1 of 2', said: 'keeping, 1 of 2 episodes' })
-    expect(c(setOf({ [A]: [cached(), none()] }, refsOf(A, 2)), ep).text).toBe('part cached')
+    expect(c(setOf({ [A]: [cached(), none()] }, refsOf(A, 2)), ep).cls).toBe('idle') // every show being watched
+    expect(c(setOf({ [A]: [cached(), none()] }, refsOf(A, 2))).text).toBe('part cached') // a torrent's own tile
     expect(c(setOf({ [A]: [file('stream', 5), none()] }, refsOf(A, 2)), ep).cls).toBe('idle') // a few read bytes of one episode
   })
 })
@@ -568,9 +572,10 @@ describe('headWords', () => {
     expect(headWords(one(file('keep', 1.8 * GB, S42), { liveOf: () => live({ down: 0 }) }))).toBe('keeping · 42% of 4.2 GB')
     expect(headWords(one(file('warm', 1.8 * GB, S42), { liveOf: () => null }))).toBe('warming · 42% of 4.2 GB · starting')
   })
-  it('says when nobody shares it, never for a private torrent', () => {
-    expect(headWords(one(none(S42)), { band: 'nobody' })).toBe('4.2 GB · nobody is sharing it')
-    expect(headWords(one(none(S42)), { band: 'private' })).toBe('4.2 GB')
+  it('says when nobody shares it, and how many of a set another Mote alone has', () => {
+    expect(headWords(one(none(S42)), { nobody: true })).toBe('4.2 GB · nobody is sharing it')
+    expect(headWords(one(none(S42)))).toBe('4.2 GB')
+    expect(headWords(setOf({ [A]: [none()] }, refsOf(A, 2)), { noun: 'episode', elsewhere: 1 })).toBe('2 episodes · 2.0 GB · 1 not in this library')
   })
 })
 
@@ -611,5 +616,53 @@ describe('choices', () => {
         for (const x of got) expect(['warm', 'keep', 'stopWarm', 'stopKeep', 'resume', 'retry']).toContain(x.id)
       }
     }
+  })
+})
+
+describe('rowWord, a row on its own', () => {
+  const alone = f => rowWord(one(f), { alone: true })
+  it('answers a press at once, and says what is there', () => {
+    expect(alone(file('keep', 0))).toEqual({ text: '0%', cls: 'keeping' })
+    expect(rowWord(one(file('keep', 0))).text).toBe('')
+    expect(alone(file('stream', 0.5 * GB))).toEqual({ text: 'part cached', cls: '' })
+    expect(rowWord(one(file('stream', 0.5 * GB))).text).toBe('')
+    expect(alone(file('stream', 5)).text).toBe('')
+    expect(alone(none()).text).toBe('')
+    expect(alone(kept()).text).toBe('kept')
+  })
+})
+
+describe('longPress', () => {
+  it('is half a second in one place', () => {
+    expect(longPress({ ms: HOLD.ms, dx: 0, dy: 0 })).toBe(true)
+    expect(longPress({ ms: HOLD.ms - 1 })).toBe(false)
+    expect(longPress({ ms: 900, dx: 6, dy: 7 })).toBe(true)
+    expect(longPress({ ms: 900, dx: 6, dy: -8 })).toBe(false)
+    expect(longPress()).toBe(false)
+  })
+})
+
+describe('menuPlace', () => {
+  const size = { w: 288, h: 180 }
+  const view = { w: 1280, h: 900, top: 100, bottom: 0 }
+  const at = (left, top) => ({ left, top, right: left + 24, bottom: top + 24 })
+  it('is a sheet up to 760 px', () => {
+    expect(menuPlace(at(10, 10), size, { ...view, w: SHEET_MAX }).sheet).toBe(true)
+    expect(menuPlace(at(10, 200), size, { ...view, w: SHEET_MAX + 1 }).sheet).toBe(false)
+  })
+  it('starts under what opened it', () => {
+    expect(menuPlace(at(170, 370), size, view)).toEqual({ sheet: false, left: 170, top: 396 })
+  })
+  it('goes to the left and above where there is no room', () => {
+    expect(menuPlace(at(1200, 370), size, view).left).toBe(1224 - 288)
+    expect(menuPlace(at(170, 700), size, view).top).toBe(700 - 2 - 180)
+    expect(menuPlace(at(170, 660), size, { ...view, bottom: 80 }).top).toBe(660 - 2 - 180) // the dock
+    expect(menuPlace(at(170, 660), size, view).top).toBe(686)
+  })
+  it('stays between the header and the dock when neither side has room', () => {
+    const low = { w: 1280, h: 400, top: 100, bottom: 80 }
+    expect(menuPlace(at(170, 200), size, low).top).toBe(400 - 80 - 8 - 180)
+    expect(menuPlace(at(170, 200), { w: 288, h: 400 }, low).top).toBe(108)
+    expect(menuPlace(at(-50, 200), size, view).left).toBe(8)
   })
 })
