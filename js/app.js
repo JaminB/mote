@@ -2955,7 +2955,9 @@ function makeSwarm () {
       if (mark !== was || M.at == null) f({ ...facts, mark })
       return
     }
-    if (live === src && !!mark === !!was && (live || now - srcAt < 1000)) {
+    // an older bridge's count is put right by `/state`, which comes between two messages: the dots follow the words at once
+    const peers = live ? peersFor(mine.hash, live.peers).peers : 0
+    if (live === src && !!mark === !!was && (live ? peers === facts?.n : now - srcAt < 1000)) {
       if (mark !== was) { swarmFollow(M, mark, now); if (calm()) paint(true) }
       return
     }
@@ -2963,7 +2965,7 @@ function makeSwarm () {
     if (raw) SWARM.keyed = true
     else if (live && SWARM.keyed && M.at == null && Date.now() - mine.opened < GAP_MS) return // not shown yet: wait for the lease
     src = live; srcAt = now
-    f(sampleOf({ live: live && { ...live, swarm: raw }, peers: live ? peersFor(mine.hash, live.peers).peers : 0, motes: motesIn(mine.hash), at: C.at || null, mark }))
+    f(sampleOf({ live: live && { ...live, swarm: raw }, peers, motes: motesIn(mine.hash), at: C.at || null, mark }))
   }
   const end = () => {
     over = true
