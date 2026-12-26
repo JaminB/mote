@@ -33,9 +33,10 @@ import { group as groupHits, whyText, HINT, cap, rowsFor, createIndex, usesHealt
 import { ALL, HERE, merge as mergeSources, listsSig, sourceList, findRemote, normalFilter, itemOrigin, badgeOf, canAct, sameRemote, addedMs, mergeHits, ownShow } from './sources.js'
 import { isEmpty as emptyQuery, parse as parseQuery } from './query.js'
 import {
-  fileState, fileWords, keptPlace, fileActions, rowKey, controlsFor, CONTROLS_TEXT, torrentSummary, torrentActions, MARK_LABEL, haveSpans,
-  servingLine, forgetPlan, overview, adoptEntry, bridgeError, storageNote, pct, cacheUsage, trackersToRestore, restoreSupported, restoreCheckDue
+  ACTION, fileState, fileWords, keptPlace, fileActions, rowKey, controlsFor, CONTROLS_TEXT, torrentSummary, torrentActions, MARK_LABEL, haveSpans,
+  servingLine, forgetPlan, overview, adoptEntry, mergeState, bridgeError, NO_DETAILS, storageNote, pct, cacheUsage, trackersToRestore, restoreSupported, restoreCheckDue
 } from './cache.js'
+import { targetsOf, want, nextPut, settle, createAskQueue, createGrowth, setState, fits as fitsDisk, lineWords, rowWord, pressWords, finishWords, fetchingWord, afterTimeout, failWords, LATE } from './disk.js'
 import {
   parseJoin, joinLink, linkBase, shareLink, joinTries, addrLines, joinAddrs, linkNote, cleanName, checkListing, entryOf, shelves as remoteShelves, statusOf, STATE_DOT,
   TEXT as BTEXT, stateWords, joinError, joinDone, shareLine, diskShareLine, linkLine, remoteLine, pollDue, MAX_NAME, lenderName, lenderOf, mergeListing
@@ -110,6 +111,7 @@ const S = {
   video: null, // { hash, idx } video in the theater
   dl: new Map(), // "hash:idx" -> { written, total, abort }
   start: new Map(), // "hash:idx" -> seconds (from share links)
+  saving: new Map(), // infohash -> downloads pressed there and not over, from the press on
   exact: new Map(), // "hash:idx" -> seconds a plugin or a book's timeline asked to start at (applied as given, stages.js startAt)
   hold: new Set(), // "hash:idx" opened by moving through a paused book: loaded there, not started
   rate: new Map(), // "hash:idx" -> a playback speed a plugin asked for with that file
@@ -133,11 +135,17 @@ function attach (t) {
   const hash = t.infoHash
   if (S.live.get(hash) === t) return
   S.live.set(hash, t)
-  t.on('error', e => toast('Torrent error: ' + (e.message || e), 'bad'))
+  t.on('error', e => {
+    t.__failed = !t.ready // it never got its file details: fileDetails() makes a new one when asked again
+    // keep or warm asked for them: that says so itself, in its own words
+    if (!(t.__failed && DISK.asks.running(hash) && !S.saving.has(hash))) toast('Torrent error: ' + (e.message || e), 'bad')
+  })
   t.on('close', () => { if (S.live.get(hash) === t) S.live.delete(hash) })
   t.__t0 = Date.now()
   whenReady(t).then(onReady).catch(() => {})
 }
+
+const magnetOf = hash => { const e = lib.get(hash); return buildMagnet({ hash, name: e?.n, trackers: e?.tr || [] }) }
 
 // bg: the background peek queue (the bridge then makes it wait while a stream plays). handles.js decides
 // who gets which object: a background add the user now wants becomes theirs (a stream elsewhere no longer
@@ -147,7 +155,7 @@ const connect = createConnector({
   live: S.live,
   connecting: S.connecting,
   find: hash => engine.find(hash),
-  add: (hash, bg) => { const e = lib.get(hash); return engine.add(buildMagnet({ hash, name: e?.n, trackers: e?.tr || [] }), { bg }) },
+  add: (hash, bg) => engine.add(magnetOf(hash), { bg }),
   attach
 })
 
@@ -160,9 +168,12 @@ function onReady (t) {
     if (old && old.p === f.path && old.l === f.length) { if (old.x) r.x = old.x; if (old.th) r.th = old.th } // keep what we already learned
     return r
   })
+  // asked for by keep or warm, and removed from the library meanwhile (by another device too): it stays away
+  const asked = t.__asked && !inUse(hash)
+  if (asked && !prev) return
   lib.upsert(hash, { n: t.name, size: t.length, files, tr: libraryTrackers(prev?.tr, t.announce) })
   if (S.cur === hash) { renderTorrent(); maybeAutoplay(t) }
-  peekTorrent(t)
+  if (!asked) peekTorrent(t) // else the background queue reads it, in its turn
 }
 
 function maybeAutoplay (t) {
@@ -175,6 +186,11 @@ function maybeAutoplay (t) {
   else location.hash = `#/t/${t.infoHash}/${idx}`
 }
 
+// opened, playing or about to play, or being saved
+const inUse = hash => peekBusy(hash) || S.opening?.hash === hash || tv?.hash === hash
+// something reads through its object, which must then stay the one it is (the torrent's page takes another)
+const inHand = hash => peeking.has(hash) || S.saving.has(hash) || [S.play, S.video, S.opening, tv].some(x => x?.hash === hash)
+
 // Free peers/sockets for torrents nobody is looking at or listening to.
 function gc () {
   for (const [hash, t] of S.live) {
@@ -182,12 +198,14 @@ function gc () {
     if (peekBusy(hash) || peekWaiting.has(hash)) continue
     // a peek in flight lets the torrent go itself when it is done (peekTorrent)
     if (peeking.has(hash)) { peekRelease.add(hash); continue }
+    if (DISK.asks.running(hash)) continue // keep or warm waits for its file details, on whatever page the user is
     S.live.delete(hash); engine.destroy(t)
   }
 }
 
 // Stop using a torrent in this page (player, dock, handle). Deletes nothing anywhere.
 function release (hash) {
+  dropAsk(hash)
   const t = S.live.get(hash)
   if (S.play?.hash === hash) stopAudio()
   if (S.video?.hash === hash) closeTheater(false)
@@ -198,11 +216,23 @@ function release (hash) {
 
 // The bridge's /state: what is on disk. Read from the bridge every time, never stored by the page
 // (the bridge is the source of truth; the library keeps names and metadata).
-const C = { state: null, loading: null, sig: '', at: 0 }
+// changed: the torrents the page set a mode of since the answer under way was asked for
+const C = { state: null, loading: null, sig: '', at: 0, rev: 0, changed: new Set(), reads: 0 }
+const ANSWER_MS = 20000 // the bridge answers /state and a mode at once: after this something hangs, and the rest goes on
 function refreshCache () {
   if (engine.mode !== 'bridge') { C.state = null; return Promise.resolve(null) }
-  C.loading ||= engine.cacheState().then(st => { C.state = st; C.at = Date.now(); C.failed = false; return st }, () => { RT.ok = false; RT.asked = 0; return C.state }).finally(() => { C.loading = null })
+  if (C.loading) return C.loading
+  C.changed.clear()
+  // an answer asked for before a mode was set would bring that torrent's old modes back for a moment (mergeState)
+  C.loading = engine.cacheState(AbortSignal.timeout(ANSWER_MS)).then(st => { C.reads++; C.state = mergeState(st, C.state, C.changed); C.at = Date.now(); C.failed = false; return C.state }, () => { RT.ok = false; RT.asked = 0; return C.state }).finally(() => { C.loading = null })
   return C.loading
+}
+// The state as it is from now on (an answer under way was asked for before). -> whether the bridge gave it
+async function readState () {
+  await C.loading
+  const n = C.reads
+  await refreshCache()
+  return C.reads !== n
 }
 const cacheTorrent = hash => C.state?.torrents?.find(t => t.infoHash === hash) || null
 // Trackers the library holds that the bridge lost (trackersToRestore): sent one at a time, a second
@@ -269,14 +299,24 @@ function refMark (hash, idx) {
 }
 function putTorrent (t) {
   if (!C.state || !t?.infoHash) return
+  C.rev++
+  C.changed.add(t.infoHash)
   const list = C.state.torrents || (C.state.torrents = [])
   const i = list.findIndex(x => x.infoHash === t.infoHash)
   if (i < 0) list.push(t); else list[i] = t
+}
+// The bridge said it does not know this torrent: what an older answer listed is over.
+function dropTorrent (hash) {
+  if (!C.state?.torrents) return
+  C.rev++
+  C.changed.add(hash)
+  C.state.torrents = C.state.torrents.filter(t => t.infoHash !== hash)
 }
 function afterCacheChange () {
   if (S.cur && V.hash === S.cur) { renderDiskBar(); updateLive() }
   if (tv) renderPlayerDisk(tv, true)
   if (parseRoute(location.hash).view === 'disk') refreshSection(true)
+  drawDisk()
 }
 
 /* ---- "fetching now" (bridge 0.6): what the bridge fetches, the user's pauses (js/downloads.js decides) ---- */
@@ -285,6 +325,7 @@ engine.onDownloads(raw => {
   DL.snap = checkSnapshot(raw)
   if (parseRoute(location.hash).view === 'bridge') drawNow()
   if (tv) renderPlayerDisk(tv)
+  drawDisk()
 })
 const dlSnap = () => engine.mode === 'bridge' && engine.downloads() ? DL.snap : null
 // this page's own player still missing data: background reading waits (page-only mode included)
@@ -363,6 +404,260 @@ async function setModes (hash, idxs, mode) {
   await refreshCache()
   afterCacheChange()
 }
+
+/* ---- keep and warm without playing: an item page's disk line (js/disk.js decides and words it) ---- */
+// pending: what the user asked and the bridge has not answered, in memory only (disk.js want); line: the one line
+// of the page on screen; rows: the words of the rows under it; asks: the torrents whose file details are asked for, two
+// at a time; stops: what is said once the bridge has done it; presses: what failed of each, said once when it is over
+const DISK = { pending: new Map(), asks: createAskQueue({ run: hash => fileDetails(hash) }), stops: [], presses: new Set(), n: 0, growth: createGrowth(), line: null, rows: [], sending: false, pressed: 0 }
+const lengthAt = (hh, i) => (lib.get(hh) || merged().byHash?.get(hh))?.files?.[i]?.l || 0
+const diskRefs = (item, kind, season = null) => targetsOf(item, kind, { season, length: lengthAt })
+const diskSet = refs => {
+  const now = Date.now()
+  return setState(refs, { fileOf: fileCache, liveOf, dl: dlSnap(), pending: DISK.pending, since: hh => DISK.growth.since(hh, now), now })
+}
+// null while the bridge does not know the torrent's files
+const fileStates = hash => { const t = cacheTorrent(hash); return t?.files?.length ? t.files.map((_, i) => fileCache(hash, i)) : null }
+
+// The peers of a set as its words name them: strangers together, and a Mote that gives it pieces now.
+function diskPeers (hashes) {
+  const ls = hashes.map(liveFor).filter(Boolean)
+  if (!ls.length) return null
+  return { peers: ls.reduce((n, l) => n + l.peers, 0), mote: ls.find(l => l.mote != null)?.mote ?? null }
+}
+
+/**
+ * The line for one item, or null where there is nothing to say (no bridge, --no-cache). Before the bridge's state was
+ * read it is drawn empty, so the page does not move when it arrives.
+ */
+function diskLine (refs, { name, noun = '', version = '' }) {
+  DISK.line = null
+  if (!refs?.length || !['controls', 'unknown'].includes(controls())) return null
+  const el = h('div', { class: 'diskline' })
+  DISK.line = { el, refs, name, noun, version, id: refs.map(r => key(r.h, r.i)).join(), key: '' }
+  drawDiskLine()
+  return el
+}
+function drawDiskLine () {
+  const L = DISK.line
+  const on = controls() === 'controls'
+  L.el.hidden = !on && controls() !== 'unknown'
+  if (!on) return
+  const st = diskSet(L.refs)
+  for (const hh of st.hashes) DISK.growth.see(hh, liveOf(hh), Date.now())
+  const remote = remoteOnly(L.refs)
+  const elsewhere = remote ? 0 : new Set(L.refs.filter(r => !acts(r.h)).map(r => r.u)).size
+  const w = lineWords(st, fitsDisk(st, C.state.cache), diskPeers(st.hashes), { noun: L.noun, version: L.version, origin: remote ? badgeFor({ refs: L.refs }) : '', elsewhere })
+  // the finish is said once, to whoever is on the page; the player says its own
+  if (DISK.was?.id === L.id && !tv) { const done = finishWords(DISK.was.state, st, L.name); if (done) say(done) }
+  DISK.was = { id: L.id, state: st.state }
+  fillDiskLine(L, w, a => pressDisk(a, L.refs, L.name), { files: href.torrent(L.refs[0].h), adds: remote || elsewhere > 0 })
+}
+// Patched in place, so focus and the pointer stay on the same spot; the links are made again only when they change.
+function fillDiskLine (L, w, press, { files = '', adds = false } = {}) {
+  const k = w.links.map(a => a.id).join() + adds
+  if (!L.words) {
+    L.label = h('span', {}); L.words = h('span', { class: 'dd' }); L.bar = h('i')
+    L.meter = h('div', { class: 'meter', role: 'presentation' }, L.bar)
+    // the links have a place of their own: the words above change every second and must not push them about, and what
+    // stops a fetch stands at the far end, never where the press that started it was
+    L.acts = h('div', { class: 'dacts' })
+    L.el.replaceChildren(L.label, L.words, L.meter, L.acts)
+  }
+  if (L.label.className !== 'cs ' + w.cls) L.label.className = 'cs ' + w.cls
+  setText(L.label, w.label); setText(L.words, w.words)
+  L.words.classList.toggle('warnw', w.warn)
+  L.meter.classList.toggle('off', w.fraction == null)
+  L.bar.style.width = ((w.fraction || 0) * 100).toFixed(1) + '%'
+  if (k === L.key) return
+  L.key = k
+  const at = linkAt(L.acts)
+  const links = w.links.map((a, n) => a.id === 'files'
+    ? h('a', { class: 'link', href: files, data: { k: 'disk:' + n, pad: 'skip' } }, a.label)
+    // another Mote's item: warm and keep add it to the library, which is the owner's own press (as addButton)
+    : h('button', { class: 'link' + (a.mode === 'stream' ? ' stop' : ''), type: 'button', title: ACTION[a.id]?.tip, data: { k: 'disk:' + n, ...(adds && a.mode && a.mode !== 'stream' && { pad: 'no' }) }, onclick: () => press(a) }, a.label))
+  L.acts.replaceChildren(...links)
+  focusLink(L.acts, at)
+}
+
+function drawDisk () {
+  sayEnds()
+  setText(fetchWord, engine.mode === 'bridge' ? fetchingWord(dlSnap()) : '')
+  fetchWord.hidden = !fetchWord.textContent
+  if (DISK.line?.el.isConnected) drawDiskLine()
+  for (const r of DISK.rows) if (r.el.isConnected) drawDiskWord(r)
+  if (S.cur && V.hash === S.cur) renderDiskBar()
+}
+setInterval(drawDisk, 1000)
+
+// An episode's own word under its season's line: kept, cached, or how far while it is fetched.
+function diskWord (refs) {
+  const r = { el: h('span', {}), refs }
+  DISK.rows.push(r)
+  drawDiskWord(r)
+  return r.el
+}
+function drawDiskWord ({ el, refs }) {
+  const w = rowWord(diskSet(refs))
+  setText(el, w.text)
+  el.className = 'cs ' + w.cls
+  el.hidden = !w.text
+}
+
+// One press of the line. refs: disk.js targetsOf's, or a hash alone: every file of a torrent with no file list yet.
+function pressDisk (a, refs, name) {
+  // the links change under the finger: a double press must not also press what took the first one's place
+  const now = Date.now(); const again = now - DISK.pressed < 400
+  DISK.pressed = now
+  if (again) return
+  if (a.id === 'resume' || a.id === 'retry') return resumeFiles(diskSet(refs).resume)
+  const by = new Map()
+  if (typeof refs === 'string') by.set(refs, null)
+  else for (const r of refs) { if (!by.has(r.h)) by.set(r.h, []); by.get(r.h).push(r.i) }
+  const stop = a.mode === 'stream'
+  const words = pressWords(a.mode, name, stop || typeof refs === 'string' ? 0 : diskSet(refs).need)
+  DISK.stops = DISK.stops.filter(s => !s.hashes.some(hh => by.has(hh)))
+  const press = { n: ++DISK.n, total: by.size, failed: new Map() }
+  DISK.presses.add(press)
+  for (const [hash, idxs] of by) {
+    if (!stop) adoptRemote(hash)
+    want(DISK.pending, hash, a.mode, idxs, now)
+    const e = DISK.pending.get(hash)
+    if (e) { e.mine ||= lib.has(hash); e.press = press } else endAsk(hash) // taken back before the bridge had its file details
+  }
+  // a stop is said when it is true: at once where nothing had been started, else when the bridge has done it
+  if (stop) DISK.stops.push({ hashes: [...by.keys()].filter(hh => DISK.pending.has(hh) && !DISK.pending.get(hh).resolving), words }); else say(words)
+  sendModes()
+  drawDisk()
+}
+
+// What the last press came to, once it is over: a stop that is done, and what failed, one message for each reason.
+function sayEnds () {
+  const done = s => !s.hashes.some(hh => DISK.pending.has(hh))
+  for (const s of DISK.stops.filter(done)) say(s.words)
+  DISK.stops = DISK.stops.filter(s => !done(s))
+  for (const p of DISK.presses) {
+    if ([...DISK.pending.values()].some(e => e.press === p)) continue
+    DISK.presses.delete(p)
+    for (const [why, n] of p.failed) toast(failWords(why, n, p.total), 'bad')
+  }
+}
+function failAsk (hash, e, why) {
+  e.press.failed.set(why, (e.press.failed.get(why) || 0) + 1)
+  dropAsk(hash)
+}
+// What was asked of a torrent is over without being done: removed from the library, or refused.
+function dropAsk (hash) {
+  DISK.stops = DISK.stops.filter(s => !s.hashes.includes(hash))
+  if (DISK.pending.delete(hash)) endAsk(hash)
+}
+// Nobody waits for its file details any more: the request goes too, unless the page uses the torrent otherwise.
+function endAsk (hash) {
+  if (DISK.asks.drop(hash) !== 'running') return
+  const t = S.live.get(hash)
+  if (!t || t.ready || inUse(hash)) return
+  if (peekWaiting.has(hash)) { t.__wanted = false; return } // the background queue's own, which lets it go
+  S.live.delete(hash); engine.destroy(t)
+}
+const leftLibrary = (hash, e) => e.mine && !lib.has(hash)
+lib.onChange(() => { for (const [hash, e] of [...DISK.pending]) if (leftLibrary(hash, e)) dropAsk(hash) })
+
+// Everything asked, one request at a time and in the order asked. An ask changed meanwhile (a stop) is read again
+// before each request, so the last press always wins.
+async function sendModes () {
+  if (DISK.sending) return
+  DISK.sending = true
+  let sent = false
+  try {
+    for (let more = true; more;) {
+      more = false
+      for (const [hash, e] of [...DISK.pending]) {
+        if (e.resolving || DISK.pending.get(hash) !== e) continue
+        if (leftLibrary(hash, e)) { dropAsk(hash); continue }
+        const files = fileStates(hash)
+        if (!files) { e.resolving = e.queued = true; DISK.asks.add(hash, e.press.n); continue }
+        const put = nextPut(DISK.pending, hash, files)
+        if (!put) continue
+        more = sent = true
+        try {
+          putTorrent(await engine.setMode(hash, put.idx, put.mode, AbortSignal.timeout(ANSWER_MS)))
+          settle(DISK.pending, hash, put)
+          e.late = 0
+        } catch (err) {
+          const still = DISK.pending.get(hash) === e
+          if (err.name === 'TimeoutError') {
+            const read = await readState()
+            const then = afterTimeout(put, { files: fileStates(hash), read, tries: e.late = (e.late || 0) + 1 })
+            if (then === 'done') settle(DISK.pending, hash, put)
+            else if (then !== 'again' && DISK.pending.get(hash) === e) failAsk(hash, e, LATE[then])
+          } else if (err.status === 404 && /unknown torrent/.test(err.message) && !e.again) {
+            // the bridge forgot it since /state was read: get the file details, once
+            e.again = true; dropTorrent(hash)
+          } else if (still) failAsk(hash, e, bridgeError(err.status, err.message, { resolving: e.again }))
+        }
+        drawDisk()
+      }
+    }
+  } finally { DISK.sending = false }
+  drawDisk() // also for what needed no request
+  if (!sent) return
+  await C.loading
+  await refreshCache()
+  afterCacheChange()
+}
+
+// The bridge does not know this torrent's files: it gets them (from the library's magnet, as opening the torrent's page
+// does), then what was asked is sent. Closing the page before that starts nothing.
+const DETAILS_MS = 70000 // the bridge itself gives up on peers after 60 s and says so
+async function fileDetails (hash) {
+  const e = DISK.pending.get(hash)
+  if (!e) return // stopped or removed while it waited its turn
+  const over = () => DISK.pending.get(hash) !== e // stopped meanwhile, and perhaps asked again: that is another ask
+  if ([...e.files.values()].every(m => m === 'stream')) { DISK.pending.delete(hash); return } // a stop of what was never started
+  e.queued = false; e.at = Date.now()
+  const letGo = t => { if (!t.ready && !inUse(hash) && !peekWaiting.has(hash) && S.live.get(hash) === t) { S.live.delete(hash); engine.destroy(t) } }
+  try {
+    if (!fileStates(hash)) {
+      let t = await connect(hash)
+      if (t.ready) await readState() // the page has its details: so has the bridge, though the last state read came before
+      const stale = !over() && !fileStates(hash) && (t.__failed || t.ready)
+      // one that failed, or is left from before the bridge forgot the torrent, asks nothing more: another takes its
+      // place, unless something reads through it, which then goes on with it
+      if (stale && t.ready && inHand(hash)) await engine.fetchDetails(magnetOf(hash), AbortSignal.timeout(DETAILS_MS))
+      else if (stale) {
+        S.live.delete(hash); engine.destroy(t); t = await connect(hash)
+      }
+      t.__asked = true
+      if (over()) return letGo(t)
+      const came = await Promise.race([whenReady(t).then(() => true), sleep(DETAILS_MS).then(() => false)])
+      // the bridge has it now. An answer that does not come says nothing about the torrent, so it is asked again.
+      for (let n = 0; !over() && !fileStates(hash); n++) {
+        if (n) await sleep(1000)
+        if (await readState() && !came && !fileStates(hash)) { letGo(t); throw Object.assign(new Error('no metadata'), { status: 504 }) }
+        if (n === 2 && !fileStates(hash)) throw new Error(LATE.failed)
+      }
+    }
+    if (over()) return
+    e.resolving = false
+  } catch (err) {
+    if (over()) return
+    failAsk(hash, e, err.name === 'TimeoutError' ? NO_DETAILS : bridgeError(err.status, err.message, { resolving: true }))
+  }
+  drawDisk()
+  sendModes()
+}
+
+async function resumeFiles (refs) {
+  try {
+    for (const r of refs) DL.snap = checkSnapshot(await engine.resumeDownload(r.h, r.i)) || DL.snap
+  } catch (e) { toast(bridgeError(e.status, e.message), 'bad') }
+  await refreshCache()
+  afterCacheChange()
+}
+
+// The header's word while something is fetched to be kept or warmed: it leads to "fetching now".
+const fetchWord = h('a', { class: 'textbtn fetchword', href: href.bridge(), title: 'What the bridge is fetching to warm or keep', hidden: true })
+$('#mode').before(fetchWord)
 
 const copyText = async (text, what = 'Copied') => {
   try { await navigator.clipboard.writeText(text); toast(what) } catch { toast('Could not copy. Select the text instead.', 'bad') }
@@ -459,7 +754,7 @@ const peeking = new Map() // hash -> the pass in flight
 const peekRelease = new Set() // gc skipped these while they were peeked: let them go when the pass ends
 const peekWaiting = new Set() // connected by the background queue, which lets them go itself
 const peekOn = () => lib.pref('peek') !== 0
-const peekBusy = hash => S.cur === hash || S.play?.hash === hash || S.video?.hash === hash || [...S.dl.keys()].some(k => k.startsWith(hash))
+const peekBusy = hash => S.cur === hash || S.play?.hash === hash || S.video?.hash === hash || S.saving.has(hash) || [...S.dl.keys()].some(k => k.startsWith(hash))
 const peekStats = { bytes: 0, torrents: 0, files: 0, pictures: 0, failed: 0 } // for automated checks
 function peekTorrent (t) {
   const hash = t.infoHash
@@ -2016,7 +2311,8 @@ function movieView (c, id) {
           remoteOnly(mv.refs) ? addButton(mv.refs) : [
             h('button', { class: 'btn sec', type: 'button', data: { k: 'share' }, onclick: () => openShare(first.h, first.i) }, [icon('share'), 'share']),
             h('button', { class: 'btn sec', type: 'button', data: { k: 'watched' }, onclick: () => setWatchedAll(allParts(mv), !mv.watched) }, mv.watched ? 'mark unwatched' : 'mark watched'),
-            h('button', { class: 'btn sec', type: 'button', data: { k: 'identify' }, onclick: () => identify(first, v.parts) }, 'edit')]))),
+            h('button', { class: 'btn sec', type: 'button', data: { k: 'identify' }, onclick: () => identify(first, v.parts) }, 'edit')]),
+        diskLine(diskRefs(mv, 'movie'), { name: mv.title, version: mv.versions.length > 1 ? v.resolution || v.label || '' : '' }))),
     collectionNext(col, mv),
     mv.versions.length > 1 && section('versions', mv.versions.map((ver, n) => versionRow(ver, n))),
     mv.extras.length > 0 && section('extras', mv.extras.map(extraRow)),
@@ -2151,13 +2447,17 @@ function seasonSection (s, cur) {
   const mine = cur.episodes.filter(ep => allParts(ep).some(r => acts(r.h)))
   const all = mine.every(ep => ep.watched)
   const label = seasonLabel(s, cur.n)
+  const disk = diskLine(diskRefs(s, 'show', cur.n), { name: s.title + ', ' + label.replace(/ · \d+$/, ''), noun: 'episode' })
+  DISK.rows = []
   return h('section', { class: 'dsec' },
     h('div', { class: 'dsec-h' }, h('h2', {}, label),
       mine.length > 0 && h('button', { class: 'link', type: 'button', data: { k: 'season-w:' + cur.n }, onclick: () => setWatchedAll(mine.flatMap(allParts), !all) }, all ? 'mark ' + label.replace(/ · \d+$/, '') + ' unwatched' : 'mark ' + label.replace(/ · \d+$/, '') + ' watched')),
-    h('div', { class: 'list' }, cur.episodes.map(ep => episodeRow(s, ep))))
+    disk,
+    h('div', { class: 'list' }, cur.episodes.map(ep => episodeRow(s, ep, !!disk))))
 }
 
-function episodeRow (s, ep) {
+// lined: under the season's disk line, so its own word says only what that does not
+function episodeRow (s, ep, lined = false) {
   const v = ep.versions[0]
   const r = ep.progress?.ref || v.parts[0]
   const title = episodeTitle(ep)
@@ -2172,7 +2472,7 @@ function episodeRow (s, ep) {
         v.resolution && h('span', {}, v.resolution),
         ep.versions.length > 1 && h('span', {}, plural(ep.versions.length, 'version')),
         ep.watched ? h('span', { class: 'tick' }, icon('check'), ' watched') : p && h('span', {}, fmtRemaining(p.t, p.d)),
-        diskChip(r.h, r.i))),
+        lined ? diskWord(diskRefs({ versions: [v] }, 'movie')) : diskChip(r.h, r.i))),
     acts(r.h) && h('div', { class: 'ract' },
       ib(ep.watched ? 'check' : 'circle', (ep.watched ? 'Mark unwatched: ' : 'Mark watched: ') + title, () => setWatchedAll(allParts(ep), !ep.watched), { tip: ep.watched ? 'Mark unwatched' : 'Mark watched', cls: ep.watched ? 'on' : '', data: { k: 'w:' + ep.id } }),
       ib('edit', 'Identify ' + title, () => identify(v.parts[0]), { tip: 'Identify', data: { k: 'id:' + ep.id } })),
@@ -2229,7 +2529,8 @@ function albumView (c, id) {
           first && h('button', { class: 'btn', type: 'button', data: { k: 'play', padStart: '' }, onclick: () => playRef(first, { fromStart: true }) }, [icon('play'), 'play']),
           first && remoteOnly(al.refs) && addButton(al.refs),
           first && !remoteOnly(al.refs) && h('button', { class: 'btn sec', type: 'button', data: { k: 'share' }, onclick: () => openShare(first.h, null) }, [icon('share'), 'share']),
-          first && !remoteOnly(al.refs) && h('button', { class: 'btn sec', type: 'button', data: { k: 'identify' }, onclick: () => identifyAudio(al.refs, albumFields(al)) }, 'edit')))),
+          first && !remoteOnly(al.refs) && h('button', { class: 'btn sec', type: 'button', data: { k: 'identify' }, onclick: () => identifyAudio(al.refs, albumFields(al)) }, 'edit')),
+        diskLine(diskRefs(al, 'album'), { name: al.title, noun: 'track' }))),
     ...al.discs.map(d => section(al.discs.length > 1 && discLabel(al, d), d.tracks.map(t => trackRow(al, t)))),
     al.versions?.length > 1 && section('other versions', al.versions.slice(1).map(albumVersionRow))
   ]
@@ -2326,7 +2627,8 @@ function bookView (c, id) {
             h('button', { class: 'btn sec', type: 'button', data: { k: 'watched' }, onclick: () => setWatchedAll(b.chapters.map(x => x.ref), !p.finished) }, p.finished ? 'mark unfinished' : 'mark finished'),
             h('button', { class: 'btn sec', type: 'button', data: { k: 'identify' }, onclick: () => identifyAudio(b.refs, { ...b, type: 'chapter', author: b.author === UNKNOWN_AUTHOR ? '' : b.author }, b) }, 'edit')],
           h('label', { class: 'speed' }, 'speed ', h('select', { class: 'rate', 'aria-label': 'Audiobook speed', data: { k: 'speed' }, onchange: ev => setBookRate(+ev.target.value) },
-            rateChoices(bookRate(), BOOK_RATES).map(r => h('option', { value: String(r), selected: r === bookRate() || null }, r + '×'))))))),
+            rateChoices(bookRate(), BOOK_RATES).map(r => h('option', { value: String(r), selected: r === bookRate() || null }, r + '×'))))),
+        diskLine(diskRefs(b, 'book'), { name: b.title }))),
     next && h('p', { class: 'nextin' }, 'next in ' + b.series + ': ', h('a', { class: 'link', href: href.book(next.id) }, next.title), ' · book ' + next.seriesIndex),
     // where it came from is said once, under the title (lookupLines)
     summary && h('section', { class: 'dsec about' }, h('h2', {}, 'summary'), h('p', { class: 'summary' }, summary)),
@@ -2510,6 +2812,7 @@ function renderTorrent () {
   const focused = document.activeElement?.closest?.('.row[data-idx]')
   // the rows on screen are V.hash's, which is another torrent's while the view is switching
   if (focused && view.contains(focused) && V.hash === hash) wantRowFocus = { hash, idx: +focused.dataset.idx }
+  const diskAt = V.hash === hash ? linkAt(V.disk) : -1
   V.hash = hash; V.rows.clear()
   const k = e.cls?.kind || 'other'
   const name = e.n || t?.name || 'Waiting for metadata'
@@ -2572,6 +2875,7 @@ function renderTorrent () {
     banner, h('a', { class: 'back', href: href.list('files') }, icon('back'), ' files'), head, stats, V.notice, V.disk, about, filesBox].filter(Boolean),
     h('footer', { class: 'fine' }, storageNote({ bridge: engine.mode === 'bridge', cache: C.state?.cache })))
   renderDiskBar()
+  focusLink(V.disk, diskAt)
   const refocus = rowToRefocus(wantRowFocus, hash)
   if (refocus != null && theater.hidden && $('#modal').hidden && (document.activeElement === document.body || document.activeElement === view)) focusRow(refocus)
   updateLive()
@@ -2680,6 +2984,11 @@ function updateLive () {
 }
 setInterval(updateLive, 1000)
 
+// A pressed link goes with the state it belonged to: the keyboard goes on from the one in its place.
+const linksIn = box => box ? [...box.querySelectorAll('.link')] : []
+const linkAt = box => linksIn(box).indexOf(document.activeElement)
+function focusLink (box, at) { if (at >= 0) linksIn(box).at(Math.min(at, linksIn(box).length - 1))?.focus({ preventScroll: true }) }
+
 // The torrent's line of cache state and whole-torrent actions, under the stats. Without the bridge
 // it says once that warming and keeping need it (unless the bridge banner above already says so).
 function renderDiskBar () {
@@ -2689,10 +2998,13 @@ function renderDiskBar () {
   const t = c === 'controls' ? cacheTorrent(hash) : null
   const sum = t ? torrentSummary(t, liveOf(hash)) : null
   const acts = sum ? torrentActions(sum) : []
+  if (c === 'controls' && !t?.files?.length) return unknownDiskBar(hash, box)
   const k = c + '|' + (t ? 't' : '') + '|' + acts.map(a => a.id).join() + '|' + V.banner
   if (k !== V.diskKey) {
     V.diskKey = k
+    const at = linkAt(box)
     V.dsum = h('span', { class: 'dsum' })
+    box.classList.remove('diskline')
     if (c === 'bridge') box.replaceChildren(...(V.banner ? [] : [h('p', { class: 'quietline' }, CONTROLS_TEXT.bridge + ' ', h('button', { class: 'link', type: 'button', onclick: () => bridgeHelp() }, 'get the bridge'))]))
     else if (c === 'off') box.replaceChildren(h('p', { class: 'quietline' }, CONTROLS_TEXT.off))
     else if (!t) box.replaceChildren()
@@ -2701,8 +3013,18 @@ function renderDiskBar () {
         ...acts.map(a => h('button', { class: 'link', type: 'button', title: a.tip, onclick: () => a.id === 'drop' ? dropCached(hash) : a.only ? setModes(hash, a.only, a.mode) : setMode(hash, null, a.mode) }, a.label)),
         h('a', { class: 'link', href: href.disk() }, 'all cached and kept'))
     }
+    focusLink(box, at)
   }
   if (sum) setText(V.dsum, sum.text)
+}
+
+// A torrent whose files the bridge does not know yet: warm and keep mean all of it, once it has the file details.
+function unknownDiskBar (hash, box) {
+  if (V.diskKey !== 'unknown') { V.diskKey = 'unknown'; V.dline = { el: box, key: '' }; box.classList.add('diskline') }
+  const refs = targetsOf(lib.get(hash), 'torrent') || [{ h: hash, i: 0, l: 0, u: 0 }]
+  const w = lineWords(diskSet(refs))
+  for (const a of w.links) if (a.id === 'warm' || a.id === 'keep') a.label += ' all'
+  fillDiskLine(V.dline, w, a => pressDisk(a, hash, lib.get(hash)?.n || 'the torrent'))
 }
 
 // One file's cache line: state in words, how far, and what can be done. Rebuilt only when the state
@@ -4334,12 +4656,22 @@ audio.addEventListener('timeupdate', () => {
 /* --------------------------------------------------------------- downloading */
 
 async function saveFile (hash, idx, dirHandle) {
-  const t = await connect(hash).catch(() => null)
-  if (!t) return toast('Could not connect to download.', 'bad')
-  await whenReady(t)
-  const f = t.files[idx]
   const k = key(hash, idx)
   if (S.dl.has(k)) { S.dl.get(k).abort.abort(); return }
+  S.saving.set(hash, (S.saving.get(hash) || 0) + 1) // from the press on: nothing else lets go of the torrent while it connects
+  try { return await saveNow(hash, idx, dirHandle) } finally {
+    const n = S.saving.get(hash) - 1
+    if (n) S.saving.set(hash, n); else S.saving.delete(hash)
+  }
+}
+async function saveNow (hash, idx, dirHandle) {
+  const k = key(hash, idx)
+  const t = await connect(hash).catch(() => null)
+  try { if (!t) throw new Error('no torrent'); await whenReady(t) } catch {
+    if (!t?.__failed) toast('Could not connect to download.', 'bad') // else its error was just shown
+    return false
+  }
+  const f = t.files[idx]
   if (!fsa && !dirHandle) {
     // No File System Access API (Firefox/Safari): hand the stream URL to the browser's download manager.
     const a = h('a', { href: f.downloadURL || f.streamURL, download: f.name }); document.body.append(a); a.click(); a.remove()
@@ -4371,7 +4703,7 @@ async function saveAll (hash) {
   try { dir = await window.showDirectoryPicker({ mode: 'readwrite' }) } catch { return }
   const e = lib.get(hash)
   toast(`Saving ${e.files.length} files…`)
-  for (let i = 0; i < e.files.length; i++) await saveFile(hash, i, dir)
+  for (let i = 0; i < e.files.length; i++) if (await saveFile(hash, i, dir) === false) return // no connection: said once
   toast('All files saved.')
 }
 
@@ -7082,6 +7414,7 @@ setInterval(async () => {
   if (engine.mode !== 'bridge') { if (sync.status().state !== 'off') { sync.disconnect(); updateStoreLine() } return }
   if (document.hidden) return
   await refreshCache()
+  drawDisk() // before a redraw below: focus then moves along with the line's links, not off the page
   restoreTrackers()
   // /state says whether this bridge keeps a library and at which revision; the events stream's
   // _lib usually gets there first, this catches a bridge that restarted or was swapped

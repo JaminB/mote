@@ -128,7 +128,7 @@ Both have been tested only against stand-ins: never against the real internet, a
 
 ## Cache, warm and keep
 
-Each file the bridge knows is in one of three modes, chosen on the torrent's page:
+Each file the bridge knows is in one of three modes, chosen on the page of the film, season, album or audiobook it belongs to, or file by file on the torrent's page ([Keep files on disk](files.md#keep-files-on-disk)):
 
 - **stream** (the default): fetched while you play it; what arrived stays in the cache until the limit pushes it out.
 - **warm**: the whole file is fetched now, into the cache, so it plays later without waiting. It can still be deleted when room is needed.
