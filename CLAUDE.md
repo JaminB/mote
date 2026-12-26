@@ -1392,6 +1392,9 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   WebTorrent's `wires`, numbered through a `WeakMap`, never by address or peer id. The picture and the words must never
   disagree about your other Motes: the mark, "from Den and 4 peers" and the diamond all read `motesNow` (`swarm` when it
   is there, else `/state`), and the diamond is drawn as the mark says (`markNow`, `follow`), never by its own count.
+  Both hold on together: a `swarm` missing for up to 3 s (`swarmHold`: the lease of a title opened again is on its way)
+  and a lost events stream (`countHold`, `facts`) keep the last numbers in the words and in the picture. The picture fades
+  in only once it has a sample.
   It must never cost playback: `requestAnimationFrame` is pending only while the picture is shown, the page visible, motion
   welcome and the film not started (`run`); `end()` stops it in the tick that starts the film, before `play()`; an error in it turns
   the picture off and nothing else. 30 frames a second at most. Off is the pref `swarm` = 0 (`lib.setPref`, as `autonext`), on is

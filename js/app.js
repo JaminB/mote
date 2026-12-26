@@ -21,7 +21,7 @@ import { summary as bridgeSummary, noSettings, cacheMeter, settingsModel, parseF
 import { newClientId, leaseFor, pausedFor, playerState, createLeaseSender, streamingIncomplete } from './viewing.js'
 import { pipeline, torrentLine, dockState, LABEL, AUDIO_AHEAD, startAt, rateChoices, BOOK_RATES, playError, mediaFacts, peersOf, moteWatch, motePollDue } from './stages.js'
 import { moteMark, markFacts, markHold, overDue } from './motemark.js'
-import { newSwarm, step as swarmStep, draw as drawSwarm, swarmSize, swarmShown, sampleOf, motesNow, follow as swarmFollow, fromWires, wireIds, SHOW_AFTER, FRAME_MS } from './swarm.js'
+import { newSwarm, step as swarmStep, draw as drawSwarm, swarmSize, swarmShown, sampleOf, motesNow, swarmHold, countHold, follow as swarmFollow, fromWires, wireIds, SHOW_AFTER, GAP_MS, FRAME_MS } from './swarm.js'
 import { whenReady, createConnector, reopenWhy } from './handles.js'
 import { createStreamGuard, createSoundWatch, exactReader } from './audioguard.js'
 import { readAsf, asfSlicer } from './asf.js'
@@ -235,9 +235,12 @@ const onDiskByChoice = hash => !!cacheTorrent(hash)?.files?.some(f => ['kept', '
 const liveOf = hash => engine.mode === 'bridge' ? engine.liveStats(hash) : null
 const moteGiving = moteWatch()
 // your other Motes' part in a torrent, from the newest thing the bridge said (swarm.js motesNow)
-const motesIn = hash => engine.mode === 'bridge' ? motesNow(liveOf(hash)?.swarm, cacheTorrent(hash)?.fromMotes) : null
+const heldSwarm = swarmHold()
+const swarmIn = hash => heldSwarm(hash, liveOf(hash), Date.now())
+const motesIn = hash => engine.mode === 'bridge' ? motesNow(swarmIn(hash), cacheTorrent(hash)?.fromMotes) : null
 // when it was read: the stream's is new with every message
 const motesAt = motes => motes?.live ? Date.now() : C.at
+const peersHeld = countHold()
 // what a torrent's Motes are, for the downloads panel (downloads.js panelModel)
 function motesOf (hash) {
   const fromMotes = motesIn(hash)
@@ -248,7 +251,8 @@ function motesOf (hash) {
 function peersFor (hash, count) {
   const fromMotes = motesIn(hash)
   const p = peersOf(count, fromMotes, moteGiving(hash, fromMotes, Date.now(), motesAt(fromMotes)))
-  return { peers: fromMotes?.peers ?? p.peers, mote: p.mote ? lenderName(R.list, R.listings, hash) : null }
+  const n = fromMotes?.peers ?? p.peers
+  return { peers: engine.mode === 'bridge' ? peersHeld(hash, liveOf(hash), n) : n, mote: p.mote ? lenderName(R.list, R.listings, hash) : null }
 }
 // `/state` again every few seconds while a torrent in view may get pieces from a Mote, so moteWatch sees its count grow
 const inViewSince = new Map() // hash -> when it came into view (ms)
@@ -2871,7 +2875,9 @@ function makeLoader () {
   return L
 }
 
-const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches
+const CALM = matchMedia('(prefers-reduced-motion: reduce)')
+const FORCED = matchMedia('(forced-colors: active)')
+const calm = () => CALM.matches
 // Once, when playback starts: the loader dissolves over the first frames instead of being cut (style.css .out).
 function loaderOut (L) {
   L.gone = true
@@ -2889,10 +2895,10 @@ function makeSwarm () {
   const ctx = el.getContext('2d')
   const idOf = wireIds()
   let M = newSwarm()
-  let D = 0; let on = false; let over = false; let raf = 0; let last = 0
+  let D = 0; let on = false; let over = false; let broken = false; let facts = null; let raf = 0; let last = 0
   let room = null; let src = null; let srcAt = 0; let mark = null; let local = null; let forced = null; let ink = null
   const colours = () => {
-    const f = matchMedia('(forced-colors: active)').matches
+    const f = FORCED.matches
     if (ink && f === forced) return
     forced = f
     if (f) {
@@ -2905,7 +2911,7 @@ function makeSwarm () {
     ink = { line: v('line'), ctl: v('ctl'), text: v('text'), dim: v('dim'), faint: v('faint'), accent: v('accent'), hi: v('accent-hi'), lo: v('accent-lo'), back: '#000' }
   }
   // whatever goes wrong in here, the loader and the film go on without the picture
-  const fail = e => { console.warn('swarm picture off:', e); el.hidden = true; end() }
+  const fail = e => { console.warn('swarm picture off:', e); broken = true; el.hidden = true; end() }
   const paint = still => { try { colours(); drawSwarm(ctx, M, performance.now(), D, ink, still) } catch (e) { fail(e) } }
   const stop = () => { if (raf) cancelAnimationFrame(raf); raf = 0 }
   const frame = t => {
@@ -2935,7 +2941,7 @@ function makeSwarm () {
   // one sample a second: a message of the events stream, or the in-page connections
   const sample = mine => {
     const now = performance.now()
-    const f = facts => { swarmStep(M, facts, now); if (calm()) paint(true) }
+    const f = x => { facts = x; swarmStep(M, facts, now); if (calm()) paint(true) }
     if (engine.mode !== 'bridge') {
       if (now - srcAt < 1000) return
       srcAt = now
@@ -2944,14 +2950,20 @@ function makeSwarm () {
     }
     const live = liveOf(mine.hash)
     const was = mark; mark = mine.mark && (mine.mark.giving ? 'giving' : 'by')
+    // the stream is lost: the last sample stays, as the words keep their last numbers; only the mark may change
+    if (!live && facts) {
+      if (mark !== was || M.at == null) f({ ...facts, mark })
+      return
+    }
     if (live === src && !!mark === !!was && (live || now - srcAt < 1000)) {
       if (mark !== was) { swarmFollow(M, mark, now); if (calm()) paint(true) }
       return
     }
-    if (live?.swarm) SWARM.keyed = true
-    else if (live && SWARM.keyed && Date.now() - mine.opened < 3000) return
+    const raw = swarmIn(mine.hash)
+    if (raw) SWARM.keyed = true
+    else if (live && SWARM.keyed && M.at == null && Date.now() - mine.opened < GAP_MS) return // not shown yet: wait for the lease
     src = live; srcAt = now
-    f(sampleOf({ live, peers: live ? peersFor(mine.hash, live.peers).peers : 0, motes: motesIn(mine.hash), at: C.at || null, mark }))
+    f(sampleOf({ live: live && { ...live, swarm: raw }, peers: live ? peersFor(mine.hash, live.peers).peers : 0, motes: motesIn(mine.hash), at: C.at || null, mark }))
   }
   const end = () => {
     over = true
@@ -2967,7 +2979,7 @@ function makeSwarm () {
       try { return this.look(mine, r) } catch (e) { fail(e); return '' }
     },
     look (mine, r) {
-      if (over) return null // the last frame stays while the loader dissolves
+      if (over) return broken ? '' : null // no switch for a picture that cannot be drawn; else the last frame stays while the loader dissolves
       if (!room) { const b = mine.stage.getBoundingClientRect(); room = { w: b.width, h: b.height }; sized.observe(mine.stage) }
       fit()
       // decided once per load, when known: a file that is whole a moment later does not take the picture away
@@ -2980,7 +2992,8 @@ function makeSwarm () {
         if (!on) { M = newSwarm(); src = null; srcAt = 0; el.classList.remove('on') }
       }
       if (on && !document.hidden) sample(mine)
-      if (on && Date.now() - mine.opened >= SHOW_AFTER) el.classList.add('on')
+      // never before there is a sample: the words may name peers the picture does not know yet
+      if (on && M.at != null && Date.now() - mine.opened >= SHOW_AFTER) el.classList.add('on')
       run()
       return v.link
     }
@@ -3030,7 +3043,10 @@ function renderMark (mine, loading) {
   mine.headMark.set(playing ? m : null)
   if (from?.width) {
     const to = mine.headMark.el.getBoundingClientRect()
-    mine.headMark.el.animate([{ transform: `translate(${from.left - to.left}px, ${from.top - to.top}px)` }, { transform: 'none' }], { duration: 400, easing: 'cubic-bezier(.1, .9, .2, 1)' })
+    const el = mine.headMark.el; const land = () => el.classList.remove('walk')
+    el.classList.add('walk') // it crosses the picture and the buttons: not a thing to click on its way
+    const walk = el.animate([{ transform: `translate(${from.left - to.left}px, ${from.top - to.top}px)` }, { transform: 'none' }], { duration: 400, easing: 'cubic-bezier(.1, .9, .2, 1)' })
+    walk.onfinish = walk.oncancel = land
   }
   if (playing) {
     const v = mine.video

@@ -13,13 +13,16 @@ export const MOTE_ARC = 0.14 // radians kept free on each side of twelve o'clock
 export const QUIET_AFTER = 3 // samples without a new byte before a sender goes back out: a short gap does not move it
 export const MAX_PEERS = 256
 export const MAX_REACHING = 32
+export const MAX_COUNT = 9999 // the most peers the words name: librqbit holds a few hundred, more is a broken number
 export const MAX_LINES = 24
 export const MAX_GRAINS = 3 // on one line
 export const MOVE_MS = 600; export const IN_MS = 240; export const OUT_MS = 400; export const GRAIN_MS = 900
 export const STALE_MS = 2500 // a sample older than this says nothing of now: no new grain leaves
+export const GAP_MS = 3000 // how long the bridge's last `swarm` stands in for one that is missing
 export const SHOW_AFTER = 600 // ms after the loader appeared before the picture fades in: a quick start never flashes it
 export const FRAME_MS = 33
-const WORDS_H = 250; const AIR = 64; const LEAST = 112
+const WORDS_H = 250; const WORDS_NARROW = 280 // the words' height; below 560 px the buttons are taller
+const AIR = 64; const LEAST = 112
 const MOTE = 'mote' // the Motes' key among the nodes; peers' keys are numbers
 
 const whole = x => Number.isSafeInteger(x) && x >= 0
@@ -34,7 +37,7 @@ export function checkSwarm (raw) {
   const p = []; const q = []
   for (const x of raw.p.slice(0, MAX_PEERS)) if (Array.isArray(x) && whole(x[1]) && fresh(x[0])) p.push([x[0], x[1]])
   for (const id of raw.q.slice(0, MAX_REACHING)) if (fresh(id)) q.push(id)
-  return { n: whole(raw.n) ? Math.max(raw.n, p.length) : p.length, p, q, mote: whole(raw.mote) ? raw.mote : null }
+  return { n: whole(raw.n) ? Math.min(MAX_COUNT, Math.max(raw.n, p.length)) : p.length, p, q, mote: whole(raw.mote) ? raw.mote : null }
 }
 
 /** One number per WebRTC connection, in the order they are first seen; never its address or peer id. */
@@ -53,7 +56,7 @@ export function fromWires (wires, idOf) {
 }
 /** The same shape when only a count is known (a bridge before 0.10): that many peers, none known to send. */
 export function fromCount (n) {
-  const count = whole(n) ? n : 0
+  const count = whole(n) ? Math.min(n, MAX_COUNT) : 0
   return { n: count, p: Array.from({ length: Math.min(count, MAX_PEERS) }, (_, i) => [i + 1, 0]), q: [], mote: null }
 }
 
@@ -69,6 +72,38 @@ export function motesNow (raw, fromMotes = null) {
   if (s) return { attached: s.mote != null, pieces: s.mote ?? 0, bytes: s.mote ?? 0, peers: s.n, live: true }
   if (fromMotes === null || typeof fromMotes !== 'object') return null
   return { attached: fromMotes.attached === true, pieces: whole(fromMotes.bytes) ? fromMotes.bytes : fromMotes.pieces, bytes: fromMotes.bytes, peers: null, live: false }
+}
+
+/**
+ * The `swarm` to go by, for the words and the picture alike. The bridge sends it only while a lease watches the file,
+ * so for a title closed and opened again it is missing for a message or two: the last one stands in for GAP_MS, then
+ * the bridge is taken at its word. It changes only with a new message, so everything drawn from one agrees.
+ * -> (hash, live, now in ms) -> raw or undefined
+ */
+export function swarmHold () {
+  const last = new Map()
+  return (hash, live, now) => {
+    if (!live) return undefined // the stream is lost: `/state` says what your Motes do
+    const l = last.get(hash)
+    if (l?.live === live) return l.out
+    const has = live.swarm !== undefined
+    const out = has ? live.swarm : l && now - l.at < GAP_MS ? l.out : undefined
+    last.set(hash, { live, out, at: has ? now : l?.at ?? -Infinity })
+    return out
+  }
+}
+
+/**
+ * The count of peers the words name, held while the events stream is lost, as the picture is: the page then has only
+ * the torrent's last raw count, which may hold the bridge's link to your Motes. -> (hash, live, n) -> n
+ * live: the torrent's entry in the stream, null when there is none; n: the count as it is known now
+ */
+export function countHold () {
+  const last = new Map()
+  return (hash, live, n) => {
+    if (live) last.set(hash, n)
+    return Math.min(MAX_COUNT, live || !n ? n : last.get(hash) ?? n)
+  }
 }
 
 /**
@@ -111,7 +146,7 @@ const rAt = (n, now) => n.r0 + (n.r1 - n.r0) * easeOut((now - n.t0) / MOVE_MS)
 /** The canvas's side (css px) for a stage: what leaves the words their room, 0 when that is too little. */
 export function swarmSize (stageW, stageH) {
   const most = stageW >= 1600 ? 320 : stageW >= 560 ? 224 : 192
-  const d = Math.min(most, stageH - WORDS_H - AIR, stageW - 48)
+  const d = Math.min(most, stageH - (stageW >= 560 ? WORDS_H : WORDS_NARROW) - AIR, stageW - 48)
   return d >= LEAST ? 2 * Math.floor(d / 2) : 0 // even, so the square in the middle has sharp edges
 }
 

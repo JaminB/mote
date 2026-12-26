@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
-  checkSwarm, wireIds, fromWires, fromCount, sampleOf, motesNow, follow, angleOf, quietBand, radiusOf, grainEvery, swarmSize, swarmShown, newSwarm, step, draw,
+  checkSwarm, wireIds, fromWires, fromCount, sampleOf, motesNow, countHold, swarmHold, GAP_MS, MAX_COUNT, follow, angleOf, quietBand, radiusOf, grainEvery, swarmSize, swarmShown, newSwarm, step, draw,
   RING, MOTE_ARC, QUIET_AFTER, MAX_PEERS, MAX_REACHING, MAX_LINES, MAX_GRAINS, OUT_MS, IN_MS, MOVE_MS, STALE_MS
 } from '../js/swarm.js'
 import { moteWatch } from '../js/stages.js'
@@ -69,6 +69,46 @@ describe('fromCount and sampleOf', () => {
   })
 })
 
+describe('swarmHold', () => {
+  it('stands in for a `swarm` that is missing for a moment, and changes only with a new message', () => {
+    const hold = swarmHold(); const a = { n: 1, p: [], q: [], mote: null }; const b = { ...a, n: 2 }
+    const m1 = { swarm: a }; const m2 = {}; const m3 = {}; const m4 = {}
+    expect(hold('h', m1, 0)).toBe(a)
+    expect(hold('h', m2, 1000)).toBe(a)
+    expect(hold('x', m2, 1000)).toBeUndefined() // another torrent
+    expect(hold('h', m2, GAP_MS + 5000)).toBe(a) // the same message, looked at later
+    expect(hold('h', m3, GAP_MS)).toBeUndefined()
+    expect(hold('h', m4, GAP_MS + 1)).toBeUndefined()
+    expect(hold('h', { swarm: b }, 9000)).toBe(b)
+    expect(hold('h', null, 9001)).toBeUndefined() // the stream is lost
+    expect(hold('h', { swarm: null }, 9500)).toBeNull()
+  })
+  it('knows nothing of a bridge that never sends it', () => {
+    const hold = swarmHold()
+    for (let t = 0; t < 5; t++) expect(hold('h', {}, t * 1000)).toBeUndefined()
+  })
+})
+
+describe('the count in the words', () => {
+  it('never names more peers than a torrent can have', () => {
+    expect(MAX_COUNT).toBe(9999)
+    expect(checkSwarm({ n: 1e9, p: [[1, 0]], q: [] }).n).toBe(9999)
+    expect(checkSwarm({ n: 300, p: [[1, 0]], q: [] }).n).toBe(300)
+    expect(fromCount(1e9).n).toBe(9999)
+    expect(countHold()('a', {}, 1e9)).toBe(9999)
+  })
+  it('is held while the stream is lost, per torrent, as the picture is', () => {
+    const hold = countHold()
+    expect(hold('a', null, 5)).toBe(5) // nothing known yet
+    expect(hold('a', {}, 4)).toBe(4)
+    expect(hold('a', null, 5)).toBe(4) // the raw count holds the link to the Motes
+    expect(hold('b', null, 5)).toBe(5)
+    expect(hold('a', null, 0)).toBe(0) // a torrent object made anew knows of none
+    expect(hold('a', {}, 7)).toBe(7)
+    expect(hold('a', null, 9)).toBe(7)
+  })
+})
+
 describe('motesNow', () => {
   it('goes by the newest thing the bridge said, one count in both', () => {
     const st = { attached: true, pieces: 3, bytes: 300 }
@@ -83,6 +123,9 @@ describe('motesNow', () => {
     expect(giving('h', motesNow(undefined, { attached: true, pieces: 3, bytes: 300 }), 0)).toBe(false)
     expect(giving('h', motesNow({ p: [], q: [], n: 0, mote: 300 }, null), 1000)).toBe(false)
     expect(giving('h', motesNow({ p: [], q: [], n: 0, mote: 301 }, null), 2000)).toBe(true)
+    const other = moteWatch() // `swarm` counts the whole run, `/state` since the Mote joined
+    other('h', motesNow(undefined, { attached: true, pieces: 3, bytes: 300 }), 0)
+    expect(other('h', motesNow({ p: [], q: [], n: 0, mote: 9000 }, null), 1000)).toBe(false)
   })
 })
 

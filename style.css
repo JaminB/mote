@@ -439,6 +439,7 @@ body.dock-full { overflow: hidden; }
    for the mark would move the picture when playback starts. So: one row, the mark in the chips' place while it is there. */
 .theater header .rs { min-height: 1.4em; }
 .theater header .mm { max-width: 100%; position: relative; z-index: 3; } /* above the picture while it walks there from the loader */
+.theater header .mm.walk { pointer-events: none; }
 @media (max-width: 560px) {
   .theater header .rs > span:first-child:not(.mm), .theater header .rs:has(> .mm:not([hidden])) > .chip { display: none; }
   .theater header .rs { height: 1.4em; gap: 1.4em var(--s1); }
