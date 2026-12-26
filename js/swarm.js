@@ -54,7 +54,7 @@ export function fromWires (wires, idOf) {
   }
   return { n: p.length, p, q: [], mote: null }
 }
-/** The same shape when only a count is known (a bridge before 0.10): that many peers, none known to send. */
+/** The same shape when only a count is known (a bridge before 0.9.1): that many peers, none known to send. */
 export function fromCount (n) {
   const count = whole(n) ? Math.min(n, MAX_COUNT) : 0
   return { n: count, p: Array.from({ length: Math.min(count, MAX_PEERS) }, (_, i) => [i + 1, 0]), q: [], mote: null }

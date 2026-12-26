@@ -1252,8 +1252,10 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   again, once, or called failed (`afterTimeout`). The same mode can so be sent twice, which does no harm: it is set,
   not added to. A torrent something reads through keeps its object (`inHand`): the bridge is then asked for the details
   beside it. `setState` goes by `/state`, the events stream and `_dl`; a bridge without `_dl` (before 0.6) gives no ETA
-  of its own and no header word. `fits` takes free space (`cacheFree`, `keepFree`, `sameVolume`), which no bridge sends
-  yet: only the cache limit is checked, and a full disk shows as "stopped by an error". "waiting for peers" turns amber
+  of its own and no header word. `fits` takes the free space `/state` has from 0.9.1 on, always through `roomOf`: missing or
+  null is "not known" and never a refusal, so with an older bridge only the cache limit is checked and a full disk shows
+  as "stopped by an error". What the cache clears counts as room, for a keep as for a warm, but only what the bridge can
+  evict (`evictableOf` follows `evict_pinned`: change both) and for a keep only what its longest file is sure to push out. "waiting for peers" turns amber
   after 120 s this page saw without peers or growth (`createGrowth`), so a reload starts it again. Nothing orders a
   season's episodes. The corner of tiles and rows and its choice (`withCorner`, `drawCorner`, `openChoice`, the `DK`
   block): a tile at rest has a corner only when it has something to say, one set of listeners on `#view` serves all,
@@ -1503,14 +1505,14 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   port to the swarm (rule 8). The owner of the lending bridge learns which of its torrents this one loads (a play, a mode,
   a resume) and which pieces. Plain HTTP on the home network: the bodies are sealed, the piece numbers and sizes are not.
   Going back to a 0.8 bridge: one whose owner turned `fromMotes` on has a `settings.json` that 0.8 sets aside.
-* **The peers one by one** (0.10, `/events` `swarm`, `peers::swarm`): only for a torrent a viewing lease watches, so loaded
+* **The peers one by one** (0.9.1, `/events` `swarm`, `peers::swarm`): only for a torrent a viewing lease watches, so loaded
   torrents cost nothing. A peer is told as a number: a hash of info-hash and address keyed by `App.peer_ids`, made once a
   run and never written, sent or logged. Never add an address, port, client name or peer id to it. `n`, `p` and `q` leave
   out the relay's loopback peer (`Pull::shim_addr`); its bytes are `mote`. Above 256 live
   peers those whose bytes grew since that stream's last message (`Told`) go first, else the senders could be cut. One
   snapshot of the torrent's peers a second for each open page; with over 4096 addresses seen, of the live ones only. Checked with librqbit against the loopback seeder
   (`relay_proof_i`, not compiled on Windows: only the Linux runs prove it); never run against a real swarm.
-* **The swarm in the loader** (0.10, `js/swarm.js`; `makeSwarm` in `app.js` owns the canvas and its frames): every dot, line
+* **The swarm in the loader** (`js/swarm.js`; `makeSwarm` in `app.js` owns the canvas and its frames): every dot, line
   and grain stands for data (the tests count them on a fake context). Sources, told apart by the `swarm` key being there,
   never by a version: the bridge's `/events` `swarm`; a count only from an older bridge (`fromCount`); in-page
   WebTorrent's `wires`, numbered through a `WeakMap`, never by address or peer id. The picture and the words must never
@@ -1524,10 +1526,10 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   the picture off and nothing else. 30 frames a second at most. Off is the pref `swarm` = 0 (`lib.setPref`, as `autonext`), on is
   no pref. The loader dissolves when playback starts (`.loader.out`, 240 ms), once per play; reduced motion cuts it.
   Run in headless Chrome against a stand-in bridge in Node: 0 to 250 peers, stalled, from disk, a Mote sending / standing
-  by / alone, a 0.9 bridge, malformed data, hide and show, a reload, a hidden tab, cancel, the start of playback, a seek,
+  by / alone, a bridge without `swarm`, malformed data, hide and show, a reload, a hidden tab, cancel, the start of playback, a seek,
   reduced motion, forced colours, 390, 844, 1280 and 1920 px, and in-page WebTorrent with made-up connections. Never run:
   a real swarm, a bridge that sends `swarm` (only the stand-in does), a phone, a TV, another browser.
-* **The Mote mark** in the player (0.10, `js/motemark.js`, drawn by `renderMark` in `app.js`): a diamond and the lender's
+* **The Mote mark** in the player (`js/motemark.js`, drawn by `renderMark` in `app.js`): a diamond and the lender's
   name, hollow while a Mote only holds part (`/state` `fromMotes.attached`), filled while it sends (`moteWatch`). One place at
   a time: the loader's head while loading (after a seek only when the player fills the window), the header while playing, and
   over the film only in `.theater.fill` (4 s at a start with a Mote sending, while paused, after 5 quiet minutes). While
@@ -1538,7 +1540,7 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   place, so the picture does not move. Not possible: over the browser's own full screen (that is the `<video>` alone).
   Run in headless Chrome against a stand-in bridge in Node (1280, 1920, 390 and 844 px, forced colours, a seek, two
   lenders, a bridge without `fromMotes`). Never run: two real Motes, a phone, a TV, a screen reader.
-* **Room on the disks** (0.10, `space.rs`, `/state` `cache.free` / `keepFree` / `keepSameVolume`): a dead or sleeping disk must
+* **Room on the disks** (0.9.1, `space.rs`, `/state` `cache.free` / `keepFree` / `keepSameVolume`): a dead or sleeping disk must
   delay nothing, so the disk is asked only in a thread of its own (not `spawn_blocking`: a runtime waits for those when it
   ends), one a directory, never with a lock held; the routes copy what the last read found, `null` when unknown or 90 s old.
   `keepSameVolume` compares the volume only: a keep is a move there, on FAT too. Only what does not exist is looked for

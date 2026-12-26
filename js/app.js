@@ -37,7 +37,7 @@ import {
   ACTION, fileState, fileWords, keptPlace, fileActions, rowKey, controlsFor, CONTROLS_TEXT, torrentSummary, torrentActions, MARK_LABEL, haveSpans,
   servingLine, forgetPlan, overview, adoptEntry, mergeState, bridgeError, NO_DETAILS, storageNote, pct, cacheUsage, trackersToRestore, restoreSupported, restoreCheckDue
 } from './cache.js'
-import { targetsOf, want, nextPut, settle, createAskQueue, createGrowth, setState, fits as fitsDisk, lineWords, rowWord, pressWords, finishWords, fetchingWord, afterTimeout, failWords, LATE, cornerWords, headWords, choices, HOLD, longPress, menuPlace, isSheet, openLines, SETTLE, covers } from './disk.js'
+import { targetsOf, want, nextPut, settle, createAskQueue, createGrowth, setState, fits as fitsDisk, roomOf, focusAfter, lineWords, rowWord, pressWords, finishWords, fetchingWord, afterTimeout, failWords, LATE, cornerWords, headWords, choices, HOLD, longPress, menuPlace, isSheet, openLines, SETTLE, covers } from './disk.js'
 import {
   parseJoin, joinLink, linkBase, shareLink, joinTries, addrLines, joinAddrs, linkNote, cleanName, checkListing, entryOf, shelves as remoteShelves, statusOf, STATE_DOT,
   TEXT as BTEXT, stateWords, joinError, joinDone, shareLine, diskShareLine, linkLine, remoteLine, pollDue, MAX_NAME, lenderName, lenderOf, mergeListing
@@ -440,6 +440,9 @@ function diskPeers (hashes) {
   return { peers: ls.reduce((n, l) => n + l.peers, 0), mote: ls.find(l => l.mote != null)?.mote ?? null }
 }
 
+// The room for a set. What somebody reads now (the events stream says so) is not cleared from the cache.
+const diskRoom = st => roomOf(C.state, { hashes: st.hashes, reading: hash => Object.values(liveOf(hash)?.serving || {}).some(s => s.readers > 0) })
+
 /**
  * The line for one item, or null where there is nothing to say (no bridge, --no-cache). Before the bridge's state was
  * read it is drawn empty, so the page does not move when it arrives.
@@ -461,7 +464,7 @@ function drawDiskLine () {
   for (const hh of st.hashes) DISK.growth.see(hh, liveOf(hh), Date.now())
   const remote = remoteOnly(L.refs)
   const elsewhere = remote ? 0 : new Set(L.refs.filter(r => !acts(r.h)).map(r => r.u)).size
-  const w = lineWords(st, fitsDisk(st, C.state.cache), diskPeers(st.hashes), { noun: L.noun, version: L.version, origin: remote ? badgeFor({ refs: L.refs }) : '', elsewhere })
+  const w = lineWords(st, fitsDisk(st, diskRoom(st)), diskPeers(st.hashes), { noun: L.noun, version: L.version, origin: remote ? badgeFor({ refs: L.refs }) : '', elsewhere })
   // the finish is said once, to whoever is on the page; the player says its own
   if (DISK.was?.id === L.id && !tv) { const done = finishWords(DISK.was.state, st, L.name); if (done) say(done) }
   DISK.was = { id: L.id, state: st.state }
@@ -491,7 +494,18 @@ function fillDiskLine (L, w, press, { files = '', adds = false } = {}) {
     // another Mote's item: warm and keep add it to the library, which is the owner's own press (as addButton)
     : h('button', { class: 'link' + (a.mode === 'stream' ? ' stop' : ''), type: 'button', title: ACTION[a.id]?.tip, data: { k: 'disk:' + n, ...(adds && a.mode && a.mode !== 'stream' && { pad: 'no' }) }, onclick: () => press(a) }, a.label))
   L.acts.replaceChildren(...links)
-  focusLink(L.acts, at)
+  // no link left: focus waits on the line and goes back to a link when there is one, instead of falling to the page
+  lineFocus(L, { at, onLine: document.activeElement === L.el })?.focus({ preventScroll: true })
+}
+
+// What of the line takes the focus (disk.js focusAfter), or null. While it waits on the line, the line has its link's
+// data-k, so a page drawn anew finds the place again (byFocusKey).
+function lineFocus (L, { at, onLine = false }) {
+  const links = linksIn(L.acts)
+  const { to, held } = focusAfter({ at, count: links.length, held: L.held, onLine })
+  L.held = held
+  if (held < 0) delete L.el.dataset.k; else { L.el.tabIndex = -1; L.el.dataset.k = 'disk:' + held }
+  return to === 'line' ? L.el : to == null ? null : links[to]
 }
 
 function drawDisk () {
@@ -841,7 +855,7 @@ function drawChoice () {
   const st = diskSet(refs)
   const remote = remoteOnly(refs)
   const elsewhere = remote ? 0 : new Set(refs.filter(r => !acts(r.h)).map(r => r.u)).size
-  const list = openLines(choices(st, fitsDisk(st, C.state.cache), { noun: e.noun, remote }))
+  const list = openLines(choices(st, fitsDisk(st, diskRoom(st)), { noun: e.noun, remote }))
   const nobody = st.hashes.length === 1 && markView(HL.cache.get(st.hashes[0]), HL.me, 0).r?.band === 'nobody'
   const head = headWords(st, { version: e.version, noun: e.noun, origin: remote ? badgeFor({ refs }) : '', nobody, elsewhere })
   const key = e.id + list.map(a => a.id).join()
@@ -2124,6 +2138,8 @@ function byFocusKey (fk) {
   const at = fk.indexOf(':')
   const v = CSS.escape(fk.slice(at + 1))
   const el = view.querySelector(fk.slice(0, at) === 'k' ? `[data-k="${v}"]` : `[href="${v}"]`)
+  // the disk line's link went with what it was for
+  if (!el && /^k:disk:\d+$/.test(fk) && DISK.line?.acts && DISK.line.el.isConnected) return lineFocus(DISK.line, { at: +fk.slice(7) })
   // a tile's corner is there only while it has something to say or the focus is on its tile
   const e = el ? null : DK.ids.get(fk.slice(at + 1))
   if (!e?.el.isConnected) return el
