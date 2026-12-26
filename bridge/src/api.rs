@@ -1043,8 +1043,7 @@ async fn events(
             });
             // the peers one by one only for a torrent a page plays now
             if watched.contains(&id.as_string()) {
-                let (attached, bytes) = app.pull.lent(&id.0);
-                let lent = attached.then_some(bytes);
+                let lent = app.pull.given_by(&id.0);
                 if let Some(v) = crate::peers::swarm(&h, app.pull.shim_addr(), lent, &app.peer_ids) {
                     t["swarm"] = v;
                 }
@@ -4032,8 +4031,7 @@ mod tests {
         let code: String = code.chars().filter(|c| !c.is_whitespace()).collect();
         for want in [
             "letwatched=app.viewers.lock().unwrap().watched(now());",
-            "ifwatched.contains(&id.as_string()){let(attached,bytes)=app.pull.lent(&id.0);",
-            "letlent=attached.then_some(bytes);",
+            "ifwatched.contains(&id.as_string()){letlent=app.pull.given_by(&id.0);",
             "crate::peers::swarm(&h,app.pull.shim_addr(),lent,&app.peer_ids){t[\"swarm\"]=v;}",
         ] {
             assert_eq!(code.matches(want).count(), 1, "{want}");

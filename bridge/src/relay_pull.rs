@@ -1452,6 +1452,12 @@ impl Pull {
         (self.motes.counts(hash).is_some(), self.motes.given(hash))
     }
 
+    /// The bytes other Motes gave this torrent in this run, while one of them holds a piece of it
+    /// (as `/state`'s `attached`: a lender that holds nothing, or was taken away, is none).
+    pub fn given_by(&self, hash: &Hash) -> Option<u64> {
+        self.motes.has_any(hash).then(|| self.motes.given(hash))
+    }
+
     #[cfg(test)]
     pub fn motes(&self) -> &Arc<Motes> {
         &self.motes
@@ -3632,6 +3638,26 @@ mod tests {
         assert!(!pull.motes().has_any(&t.id.0));
         assert_eq!(used(&b), serde_json::Value::Null, "no have asked");
         assert!(pull.motes().peers.lock().unwrap().is_empty());
+    }
+
+    /// `swarm.mote`: null unless a lender holds a piece, though the torrent stays attached.
+    #[tokio::test]
+    async fn a_lender_with_nothing_or_taken_away_gives_no_bytes() {
+        for (held, first) in [(&[0u32, 1][..], Some(0)), (&[][..], None)] {
+            let d = testkit::dir("pull-given-by");
+            let t = three();
+            let (h, _b) = lender(&d.0, &t, held, true).await;
+            let pull = Arc::new(Pull::with(true, Scope::TestLoopback));
+            pull.note_list(&h.id, lends(&t).as_bytes());
+            let g = (*geometry(&t)).clone();
+            pull.prepare(t.id.0, false, move || Some(g), vec![h.clone()])
+                .await;
+            settled(&pull, &t.id.0).await;
+            assert_eq!(pull.given_by(&t.id.0), first, "{held:?}");
+            pull.forget_host(&h.id);
+            assert!(pull.lent(&t.id.0).0, "still attached: {held:?}");
+            assert_eq!(pull.given_by(&t.id.0), None, "{held:?}");
+        }
     }
 
     /// The probe of fix 3b: a list under way when its bridge is taken away is not kept.
