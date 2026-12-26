@@ -866,19 +866,25 @@ impl Store {
         runtime.get(&id).copied().unwrap_or_default()
     }
 
-    /// Where the players' reads of `id` wait at `t`: the longest wait of each file.
+    /// A `Held:` line of `id` is written at `t` (ms on `app.clock`).
+    fn note_said(&self, id: Id20, t: u64) {
+        let mut runtime = self.runtime.lock().unwrap();
+        runtime.entry(id).or_default().held_said = Some(t);
+    }
+
+    /// Where the players' reads of `id` wait at `t` (`now()`), each of them: two reads of one file
+    /// may wait at two places, only one of them on a piece some peer has.
     fn waits_of(&self, id: Id20, t: u64) -> Vec<crate::stuck::Read> {
         let activity = self.activity.lock().unwrap();
-        let of = activity.iter().filter(|((x, _), _)| *x == id);
-        of.filter_map(|((_, file), a)| {
-            let (at, since) = a.oldest_wait()?;
-            Some(crate::stuck::Read {
+        let mut reads = Vec::new();
+        for ((_, file), a) in activity.iter().filter(|((x, _), _)| *x == id) {
+            reads.extend(a.waits().values().map(|&(at, since)| crate::stuck::Read {
                 file: *file,
                 at,
                 waited: t.saturating_sub(since),
-            })
-        })
-        .collect()
+            }));
+        }
+        reads
     }
 
     /// Kept file on disk, if it is still there.
@@ -1885,8 +1891,7 @@ fn note_held(app: &App, ids: &[Id20]) {
             continue;
         };
         if let Some(x) = reads.iter().find_map(|r| held_by(&h, r)) {
-            let mut runtime = app.store.runtime.lock().unwrap();
-            runtime.entry(id).or_default().held_said = Some(t);
+            app.store.note_said(id, t);
             logln!("{}", crate::stuck::line(&x));
         }
     }
@@ -3032,7 +3037,8 @@ mod tests {
                 "crate::stuck::say_due(said,t)",
                 "crate::stuck::waiting(app.store.waits_of(id,secs))",
                 "reads.iter().find_map(|r|held_by(&h,r))",
-                ".held_said=Some(t);logln!(\"{}\",crate::stuck::line(&x));",
+                "letsecs=now();", // the clock `Tracked` marks a wait by
+                "app.store.note_said(id,t);logln!(\"{}\",crate::stuck::line(&x));",
             ] {
                 assert!(note.contains(want), "{want}");
             }
@@ -3046,8 +3052,9 @@ mod tests {
         }
     }
 
-    /// Where a torrent's reads wait, for the `Held:` line: its own files only, the longest wait of
-    /// each, a file nobody waits in left out.
+    /// Where a torrent's reads wait, for the `Held:` line: its own files only, every read of a file
+    /// (the older may wait on a piece nobody has while the other's is held), a file nobody waits in
+    /// left out. And what was said is kept per torrent.
     #[test]
     fn the_waits_of_a_torrent_are_its_own() {
         let d = std::env::temp_dir().join(format!("mote-waits-{}", std::process::id()));
@@ -3056,15 +3063,24 @@ mod tests {
         let other = Id20::from_str("0000000000000000000000000000000000000001").unwrap();
         store.activity(id, 0);
         store.activity(id, 1).wait_begin(1, 700, 80);
-        store.activity(id, 1).wait_begin(2, 900, 95);
+        store.activity(id, 1).wait_begin(2, 900, 85);
         store.activity(other, 2).wait_begin(3, 5, 10);
-        let want = crate::stuck::Read {
+        let r = |at, waited| crate::stuck::Read {
             file: 1,
-            at: 700,
-            waited: 20,
+            at,
+            waited,
         };
-        assert_eq!(store.waits_of(id, 100), vec![want]);
-        assert_eq!(store.waits_of(id, 70)[0].waited, 0, "a clock set back");
+        assert_eq!(
+            crate::stuck::waiting(store.waits_of(id, 100)),
+            vec![r(700, 20), r(900, 15)]
+        );
+        assert!(
+            store.waits_of(id, 70).iter().all(|r| r.waited == 0),
+            "a clock set back"
+        );
+        store.note_said(id, 7);
+        assert_eq!(store.record(id).held_said, Some(7));
+        assert_eq!(store.record(other).held_said, None);
     }
 
     /// Against a real librqbit session (Linux in CI only, as the others): `file_bytes` (the
