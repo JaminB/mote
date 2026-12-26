@@ -257,13 +257,13 @@ function rowsOf (dl) {
  *     knows none of it); mode: 'keep' | 'warm' | null; status: ORDER's words or null; waited: s of file details
  *   units / done / wanted: episodes or tracks in all, whole on disk, being fetched; open: files neither whole nor being fetched
  *   need: bytes missing of everything; left: of what is being fetched; rest: the size of the units not kept;
- *   cacheable: the bytes that would lie in the cache; resume: the paused or errored files; place: keptPlace's words while a kept file has no place yet
+ *   cacheable: the bytes that would lie in the cache; longest: the length of the longest file not whole yet; resume: the paused or errored files; place: keptPlace's words while a kept file has no place yet
  */
 export function setState (refs, { fileOf, liveOf = () => null, dl = null, pending = null, since = () => 0, now = 0 }) {
   const rows = rowsOf(dl)
   const w = { liveOf, dl, pending, since, rows }
   const units = new Map()
-  const t = { size: 0, have: 0, left: 0, open: 0, ready: 0, kept: 0, known: 0, cacheable: 0 }
+  const t = { size: 0, have: 0, left: 0, open: 0, ready: 0, kept: 0, known: 0, cacheable: 0, longest: 0 }
   const going = []
   let place = ''
   for (const r of refs) {
@@ -274,6 +274,7 @@ export function setState (refs, { fileOf, liveOf = () => null, dl = null, pendin
     if (raw) t.known++
     t.size += f.length; t.have += have
     if (f.state === 'kept') { t.kept++; if (f.copying || !f.localPath) place ||= keptPlace(f) } else t.cacheable += f.length
+    if (!whole) t.longest = Math.max(t.longest, f.length)
     if (whole) t.ready++
     else if (fetches(f.state)) { going.push({ r, f, status: statusOf(r, f, w) }); t.left += f.length - have } else t.open++
     const u = units.get(r.u) || { whole: true, going: false, kept: true, rest: 0 }
@@ -310,6 +311,7 @@ export function setState (refs, { fileOf, liveOf = () => null, dl = null, pendin
     need: t.size - t.have,
     left: t.left,
     cacheable: t.cacheable,
+    longest: t.longest,
     fraction: t.size ? t.have / t.size : 0,
     resume: going.filter(g => g.status === status && (status === 'paused' || status === 'error')).map(g => ({ h: g.r.h, i: g.r.i }))
   }
@@ -335,41 +337,67 @@ function resolvedFor (going, dl, pending, now) {
 
 const limitText = n => fmtBytes(n).replace('.0 ', ' ') // "20 GB", as the user set it
 
+// What the cache could clear for a set of these torrents (hashes), as the bridge does it (cache.rs `evict_pinned`,
+// store/mod.rs `cached_of`): whole torrents, not one that is checked, read, copied or still being warmed or kept; a file
+// in the keep folder is not in the cache. null: not known.
+function evictableOf (torrents, hashes, reading) {
+  if (!Array.isArray(torrents)) return null
+  const pinned = f => f.copying || (f.mode === 'warm' && !f.complete) || (f.mode === 'keep' && !f.localPath)
+  let sum = 0
+  for (const t of torrents) {
+    const files = t.files || []
+    if (hashes.includes(t.infoHash) || t.state === 'checking' || files.some(pinned) || reading(t.infoHash)) continue
+    for (const f of files) if (!f.localPath) sum += num(f.have)
+  }
+  return sum
+}
+
 const isRoom = x => typeof x === 'number' && isFinite(x) && x >= 0
 
 /**
  * The room there is, from `/state`: what `fits` takes. `cache.free`, `keepFree` and `keepSameVolume` are missing before
  * bridge 0.9.1 and null while the bridge does not know them; both are null here, as is anything that is no such value.
+ * hashes: the set's own torrents; reading(hash): whether something reads that torrent now. evictable: see below.
  */
-export function roomOf (state) {
+export function roomOf (state, { hashes = [], reading = () => false } = {}) {
   const { limit = null, used = 0, free } = state?.cache || {}
   const known = x => isRoom(x) ? x : null
   const same = state?.keepSameVolume
-  return { limit, used, cacheFree: known(free), keepFree: known(state?.keepFree), sameVolume: typeof same === 'boolean' ? same : null }
+  return { limit, used, evictable: evictableOf(state?.torrents, hashes, reading), cacheFree: known(free), keepFree: known(state?.keepFree), sameVolume: typeof same === 'boolean' ? same : null }
 }
+
+const sameSize = (a, b) => fmtBytes(a) === fmtBytes(b)
+const needWords = (need, free) => sameSize(need, free) ? `needs slightly more than the ${fmtBytes(free)} free` : `needs ${fmtBytes(need)} · ${fmtBytes(free)} free`
 
 /**
  * Whether warm and keep can work. room: roomOf's. { limit, used } of the cache; cacheFree, keepFree (bytes free on
  * their disks) and sameVolume (a kept file is the cached one moved, so it takes no second copy) are null when the bridge
  * does not say: unknown is never a refusal.
  * The page checks the set because the bridge checks each request: a season sent file by file would pass, then
- * push out its own first episodes. -> { warm: { ok, why, evicts }, keep: { ok, why, disk }, copy: { ok, why, disk } }
+ * push out its own first episodes. -> { warm: { ok, why, evicts, over: larger than the whole cache }, keep: { ok, why, disk }, copy: { ok, why, disk } }
+ * Both may use what the cache clears for them (evictable at most). A keep goes through the cache too, but each file
+ * leaves it once whole: only what the longest one pushes out is sure to go.
  * copy: the keep disk alone, for what is on its way into the cache already: on the cache's volume it takes no more.
  */
-export function fits (st, { limit = null, used = 0, cacheFree = null, keepFree = null, sameVolume = null } = {}) {
+export function fits (st, { limit = null, used = 0, evictable = null, cacheFree = null, keepFree = null, sameVolume = null } = {}) {
   const warm = { ok: true, why: '', evicts: 0 }
   const keep = { ok: true, why: '', disk: '' }
   const free = isRoom
+  // others: what the cache holds beside this set
+  const others = Math.max(0, num(used) - (st.cacheable - st.need))
+  const clears = n => limit == null ? 0 : Math.max(0, Math.min(evictable ?? others, others, n - limit))
   if (limit != null) {
-    if (st.cacheable > limit) Object.assign(warm, { ok: false, why: `larger than the ${limitText(limit)} cache` })
-    else warm.evicts = Math.max(0, num(used) + st.need - limit)
+    if (st.cacheable > limit) Object.assign(warm, { ok: false, over: true, why: `larger than the ${limitText(limit)} cache` })
+    else warm.evicts = clears(num(used) + st.need)
   }
-  if (warm.ok && free(cacheFree) && st.need - warm.evicts > cacheFree) Object.assign(warm, { ok: false, why: `needs ${fmtBytes(st.need)} · ${fmtBytes(cacheFree)} free` })
+  if (warm.ok && free(cacheFree) && st.need - warm.evicts > cacheFree) Object.assign(warm, { ok: false, why: needWords(st.need, cacheFree) })
   // fetched into the cache first; on another disk the whole file is then copied
   const second = sameVolume === false
-  if (free(cacheFree) && st.need > cacheFree) Object.assign(keep, { ok: false, why: `needs ${fmtBytes(st.need)} · ${fmtBytes(cacheFree)} free`, disk: `${fmtBytes(cacheFree)} free on the cache disk` })
+  const evicts = clears(others + (st.longest ?? st.cacheable))
+  const short = (n, x, disk) => ({ ok: false, why: needWords(n, x), disk: `${sameSize(n, x) ? 'not quite enough' : fmtBytes(x)} free on the ${disk} disk` })
+  if (free(cacheFree) && st.need - evicts > cacheFree) Object.assign(keep, short(st.need, cacheFree, 'cache'))
   const n = second ? st.cacheable : st.need
-  const small = free(keepFree) && n > keepFree ? { ok: false, why: `needs ${fmtBytes(n)} · ${fmtBytes(keepFree)} free`, disk: `${fmtBytes(keepFree)} free on the keep disk` } : null
+  const small = free(keepFree) && n - (second ? 0 : evicts) > keepFree ? short(n, keepFree, 'keep') : null
   if (keep.ok && small) Object.assign(keep, small)
   return { warm, keep, copy: (second && small) || { ok: true, why: '', disk: '' } }
 }
@@ -453,7 +481,8 @@ export function lineWords (st, fit = ANY, live = null, { version = '', noun = ''
     return line('cached', 'cached', join([count, 'plays without peers', k.ok ? 'cleared when room is needed' : k.disk]), { links: k.ok ? actsOf(st) : [] })
   }
   const links = actsOf(st).filter(a => fit[a.id].ok)
-  const why = !fit.keep.ok ? fit.keep.disk : !fit.warm.ok ? fit.warm.why : ''
+  // both missing for the cache disk's sake: said once
+  const why = fit.keep.ok ? fit.warm.why : join([fit.warm.over && fit.warm.why, fit.keep.disk])
   if (st.state === 'mixed' || st.state === 'partial') {
     const label = st.keptAny ? 'partly kept' : STATE_LABEL.partial
     const amount = noun && st.state === 'mixed'
@@ -474,6 +503,18 @@ export function rowWord (st, { alone = false } = {}) {
   if (alone && partly(st)) return { text: MARK_LABEL.partial, cls: '' }
   if (st.state === 'fetching' && (alone || st.have > 0)) return { text: pct(st.fraction), cls: AMBER.has(st.status) ? 'stuck' : 'keeping' }
   return { text: '', cls: '' }
+}
+
+/**
+ * Where focus goes when the line's links are made again. at: the link that had it (-1: none); count: the links there
+ * are now; held: the place it had when the last link went, with onLine whether focus is still on the line.
+ * -> { to: a link's place | 'line' | null (leave it), held }
+ */
+export function focusAfter ({ at = -1, count = 0, held = -1, onLine = false } = {}) {
+  const was = at >= 0 ? at : onLine ? held : -1
+  if (was < 0) return { to: null, held: -1 }
+  if (count) return { to: Math.min(was, count - 1), held: -1 }
+  return { to: at >= 0 ? 'line' : null, held: was }
 }
 
 /** What a screen reader is told once, at the press and at the finish; '' for a press that says nothing. */
