@@ -609,6 +609,8 @@ pub mod tests {
                 &format!("{} mote-bridge-linux", SHA.to_uppercase()),
             ),
             manifest("0.6.1").replace("sha256", "md5"),
+            // why the licences are inside the program (licenses.rs) and not another listed file
+            format!("{}sha256 {SHA} LICENSES.txt\n", manifest("0.6.1")),
             format!("{}extra\n", manifest("0.6.1")),
             format!("{}\n", manifest("0.6.1")),
             "mote-bridge-manifest 1\nversion 0.6.1\n".into(),

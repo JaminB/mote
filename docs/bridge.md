@@ -179,6 +179,7 @@ Flags are for running the bridge by hand. A copy started with any flag other tha
 | `--autostart` | Used by the start-at-login entry: no tab, no pairing link. |
 | `--background` | Used by the start-at-login entry on Windows: no window. |
 | `--version`, `-V` | Print the version and exit. |
+| `--licenses` | Print Mote's licence, and the notice and licence of librqbit, the BitTorrent library built into the bridge, and exit. Bridges up to 0.8.0 do not know it and start as usual. |
 
 ## Where its files are
 

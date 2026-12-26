@@ -486,6 +486,7 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 every function that changes the system does nothing in a debug build)
                 update.rs signed self-update: verify, manifest, unpack, phases (tested with in-test keys and an
                 openssl fixture in testdata/); release-keys.txt holds the public keys it trusts
+                licenses.rs the texts `--licenses` prints, built in (../licenses/ holds the Apache License) (tested)
                 share.rs sharing the list with other bridges: links, share.json, the guest checks (tested)
                 remotes.rs other bridges: remotes.json, addresses, asking for their lists (tested in
                 process against 127.0.0.1 through a cfg(test)-only scope)
@@ -907,6 +908,9 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   The macOS and Linux builds are smoke-tested in CI (`--version`); the Android build is compiled only,
   never run on a device, and cannot verify https certificates there (no Java runtime in Termux).
   No build is code-signed or notarised.
+  The licence texts are inside the program (`licenses.rs`, `--licenses`), never a second file in an archive or a
+  manifest line: installed bridges refuse both, and could then not update. Only Mote's MIT licence and librqbit's (notice
+  and full Apache 2.0) are there; the other crates' texts are not.
 * Bridge cache: only run by hand on Windows. The per-OS directory defaults are unit-tested for macOS,
   Linux and Android but never run there; moving kept files across volumes (copy + delete) was never run across real
   volumes (a copy that fails part way, or whose source cannot be deleted, removes its copy: unit-tested with a failing copy).

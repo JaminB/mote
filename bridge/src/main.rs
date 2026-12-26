@@ -13,6 +13,7 @@ mod health;
 mod healthnet;
 mod install;
 mod library;
+mod licenses;
 mod nearby;
 mod netguard;
 mod pairing;
@@ -254,6 +255,10 @@ fn main() -> anyhow_free::Result {
             "mote-bridge {} (pairs with {SITE})",
             env!("CARGO_PKG_VERSION")
         );
+        return Ok(());
+    }
+    if flag("--licenses") {
+        licenses::print();
         return Ok(());
     }
     log::panic_hook();
@@ -738,7 +743,7 @@ async fn run(
                     .as_ref()
                     .map_or(0, |s| s.lock().unwrap().links.len());
                 let at = share::addrs_line(&api::share_addrs(), p);
-                logln!("\nSharing this bridge's list (names, file lists and magnet links; the files only to a bridge nearby you let play from here) at {at} ({links} links). Turn it off under \"bridges\" in the page.");
+                logln!("{}", sharing_line(&at, links));
             }
             Err((_, m)) => logln!("\nCould not start sharing: {m}"),
         }
@@ -861,6 +866,11 @@ fn lan_line(quiet: bool, link: &str) -> String {
         return "LAN mode: devices on this network can use the bridge with its link.".into();
     }
     format!("\nLAN mode: anyone on this network who gets the link below can drive the bridge. Open it on your phone:\n  {link}")
+}
+
+/// The way to turn it off is named as the page names it (js/nav.js).
+fn sharing_line(at: &str, links: usize) -> String {
+    format!("\nSharing this bridge's list (names, file lists and magnet links; the files only to a bridge nearby you let play from here) at {at} ({links} links). To turn it off, open devices, then sharing, in the page.")
 }
 
 /// Start this same program again, from the same path, with the arguments it was started with
@@ -1532,6 +1542,16 @@ mod anyhow_free {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_sharing_line_names_the_page_section_that_turns_it_off() {
+        let l = sharing_line("192.168.1.5:6683", 2);
+        assert!(l.contains("at 192.168.1.5:6683 (2 links)"));
+        assert!(l.contains("open devices, then sharing"));
+        // the page's own labels
+        let nav = include_str!("../../js/nav.js");
+        assert!(nav.contains("devices: 'devices'") && nav.contains("sharing: 'sharing'"));
+    }
 
     #[test]
     fn a_login_start_never_prints_the_token() {
