@@ -782,10 +782,26 @@ pub async fn to_end<T: Ended + Send + 'static>(
     guard: tokio::sync::OwnedMutexGuard<()>,
     section: impl std::future::Future<Output = T> + Send + 'static,
 ) -> T {
+    to_end_then(guard, section, |_| async {}).await
+}
+
+/// `to_end`, then what `after` makes of the section's answer (still under `guard`), run in the same
+/// task with `guard` let go, before that answer is given.
+async fn to_end_then<T: Ended + Send + 'static, A>(
+    guard: tokio::sync::OwnedMutexGuard<()>,
+    section: impl std::future::Future<Output = T> + Send + 'static,
+    after: impl FnOnce(&T) -> A + Send + 'static,
+) -> T
+where
+    A: std::future::Future<Output = ()> + Send + 'static,
+{
     joined(
         tokio::spawn(async move {
-            let _g = guard;
-            section.await
+            let r = section.await;
+            let after = after(&r);
+            drop(guard);
+            after.await;
+            r
         })
         .await,
     )
@@ -804,6 +820,11 @@ fn joined<T: Ended>(r: Result<T, tokio::task::JoinError>) -> T {
 /// What a section under `ops` answers when its task was cancelled before it ended.
 pub trait Ended {
     fn ended() -> Self;
+
+    /// Is it a failure (its request is answered without waiting for the index)?
+    fn failed(&self) -> bool {
+        false
+    }
 }
 
 impl Ended for () {
@@ -819,6 +840,10 @@ impl Ended for Value {
 impl<T> Ended for Result<T, Fail> {
     fn ended() -> Self {
         Err(Fail::Busy("the bridge is stopping".into()))
+    }
+
+    fn failed(&self) -> bool {
+        self.is_err()
     }
 }
 
@@ -845,17 +870,48 @@ pub async fn with_ops<T: Ended + Send + 'static, F>(
 where
     F: std::future::Future<Output = T> + Send + 'static,
 {
-    under(&app.store.ops, section(app.clone())).await
+    under(&app.store.ops, section(app.clone()), |_| async {}).await
+}
+
+/// `with_ops_clear` for a section that changes the index: the answer waits until the change is on
+/// disk (`Store::saved`), with `ops` let go already. One that failed or changed nothing is answered
+/// at once, whatever an earlier save still waits for.
+pub async fn with_ops_saved<T: Ended + Send + 'static, F>(
+    app: &Arc<App>,
+    blocked: impl Fn(&App) -> bool,
+    section: impl FnOnce(Arc<App>) -> F,
+) -> T
+where
+    F: std::future::Future<Output = T> + Send + 'static,
+{
+    let g = ops_clear(&app.store, SAVE_WAIT, || blocked(app)).await;
+    let (a, before) = (app.clone(), app.store.file.marked());
+    let save = move |r: &T| {
+        let changed = a.store.file.marked() != before;
+        let wait = changed && !r.failed();
+        async move {
+            if wait {
+                a.store.saved().await;
+            } else if changed {
+                a.store.save_soon();
+            }
+        }
+    };
+    to_end_then(g, section(app.clone()), save).await
 }
 
 /// `lock` taken in the caller's own future (dropped while it waits: nothing runs), then `section`
-/// `to_end`.
-async fn under<T: Ended + Send + 'static>(
+/// and `after` as `to_end_then` runs them.
+pub(super) async fn under<T: Ended + Send + 'static, A>(
     lock: &Arc<tokio::sync::Mutex<()>>,
     section: impl std::future::Future<Output = T> + Send + 'static,
-) -> T {
+    after: impl FnOnce(&T) -> A + Send + 'static,
+) -> T
+where
+    A: std::future::Future<Output = ()> + Send + 'static,
+{
     let g = lock.clone().lock_owned().await;
-    to_end(g, section).await
+    to_end_then(g, section, after).await
 }
 
 /// The torrent's handle, adding it back from the stored info dict if it is not loaded.
@@ -1201,12 +1257,13 @@ pub async fn pause_all(app: &App) {
         }
     }
     app.store.mark_dirty();
-    app.store.save();
+    // waited for at the end of the exit (`save_at_exit`)
+    app.store.save_soon();
 }
 
 /// How long the exit waits for `ops` before it writes the resume files (`flush_all`), and then
 /// at most for the writes (the runtime's own shutdown waits 10 s more).
-const EXIT_FLUSH_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+pub(super) const EXIT_FLUSH_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// At exit, once the session stopped (every torrent paused; librqbit's flushers get no more
 /// writes but the one when a handle is dropped, which fails by then and would write the same
@@ -1476,7 +1533,11 @@ mod tests {
         let ran = Arc::new(AtomicBool::new(false));
         let held = lock.clone().lock_owned().await;
         let r = ran.clone();
-        let req = under(&lock, async move { r.store(true, Ordering::SeqCst) });
+        let req = under(
+            &lock,
+            async move { r.store(true, Ordering::SeqCst) },
+            |_| async {},
+        );
         let ms = std::time::Duration::from_millis;
         assert!(tokio::time::timeout(ms(20), req).await.is_err());
         drop(held);
@@ -1492,10 +1553,14 @@ mod tests {
         let ran = Arc::new(AtomicBool::new(false));
         let (go, rx) = tokio::sync::oneshot::channel::<()>();
         let r = ran.clone();
-        let req = under(&lock, async move {
-            let _ = rx.await;
-            r.store(true, Ordering::SeqCst)
-        });
+        let req = under(
+            &lock,
+            async move {
+                let _ = rx.await;
+                r.store(true, Ordering::SeqCst)
+            },
+            |_| async {},
+        );
         let ms = std::time::Duration::from_millis;
         assert!(tokio::time::timeout(ms(20), req).await.is_err());
         assert!(lock.try_lock().is_err(), "the section still holds ops");

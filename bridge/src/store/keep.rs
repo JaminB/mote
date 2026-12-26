@@ -563,7 +563,7 @@ pub async fn sweep_parts_at_start(app: Arc<App>) {
     if !app.store.persistent || app.store.index.lock().unwrap().parts.is_empty() {
         return;
     }
-    let _g = app.store.ops.lock().await;
+    let g = app.store.ops.lock().await;
     let (record, kept) = {
         let idx = app.store.index.lock().unwrap();
         (idx.parts.clone(), kept_places(&app.store.dirs.keep, &idx))
@@ -578,7 +578,8 @@ pub async fn sweep_parts_at_start(app: Arc<App>) {
     if let Ok(left) = left {
         app.store.index.lock().unwrap().parts = left;
         app.store.mark_dirty();
-        app.store.save();
+        drop(g);
+        app.store.saved().await;
     }
 }
 
@@ -679,8 +680,10 @@ fn piece_hashes(info: &[u8]) -> Result<Vec<u8>, String> {
 /// File `i` of the torrent taken out (`out`) landed in the keep directory at `rel`: its pieces
 /// cleared in what the take-out kept (`clear_file_pieces`: librqbit re-creates it empty, and a
 /// claimed piece there would fail its sample check and cost a check of every piece), marked kept,
-/// the index saved and the pieces left written to its resume file, so a quit or an update part
-/// way loses no kept file and no piece.
+/// a save of the index begun and the pieces left written to its resume file, so a quit or an update
+/// part way loses no kept file and no piece (the exit waits for the save). Nothing waits for the save
+/// here, under `ops`: the file moved already, so a crash before the index says so costs the same
+/// waited for or not (its data fetched again, the copy in the keep directory left there unnamed).
 async fn land(store: &Store, out: &mut Removed, i: usize, rel: PathBuf, geo: &Geo) {
     let hx = out.hx.clone();
     if let (Some(have), Some(&(off, len))) = (out.resume.as_mut(), geo.offsets.get(i)) {
@@ -691,7 +694,7 @@ async fn land(store: &Store, out: &mut Removed, i: usize, rel: PathBuf, geo: &Ge
     }
     store.retry.lock().unwrap().forget_one(&format!("{hx}/{i}"));
     store.mark_dirty();
-    store.save();
+    store.save_soon();
     if let Some(have) = &out.resume {
         if let Err(e) = put_resume_off(&store.dirs.cache, &hx, have).await {
             elogln!("cache: resume data of {hx}: {e}");
@@ -880,12 +883,11 @@ async fn keep_batch(
     Ok(Some((out, to_copy)))
 }
 
-/// The batch's copies started: every part recorded, the index saved once, then each copy started
-/// (`start_copies_by`). One that cannot start (its part not saved, its place another copy's) is a
-/// failed move, tried again after its backoff.
+/// The batch's copies started (`start_copies_by`). One that cannot start (its place another copy's)
+/// is a failed move, tried again after its backoff.
 fn start_copies(store: &Store, hx: &str, to_copy: Vec<ToCopy>) {
     let now = std::time::Instant::now();
-    for (i, e) in start_copies_by(store, hx, to_copy, Store::save_now, |_| {}) {
+    for (i, e) in start_copies_by(store, hx, to_copy, |_| {}) {
         store
             .retry
             .lock()
@@ -1110,16 +1112,14 @@ fn prepare_copy(store: &Store, c: ToCopy, others: &[Prepared]) -> std::io::Resul
     })
 }
 
-/// Starts a batch's copies across volumes: each prepared (`prepare_copy`), the index saved once
-/// (`save`) with every part, and only once that returned Ok any copy started (`spawn_copy`), so a
-/// quit or a crash part way leaves no part the record does not name. A save that fails starts
-/// none and takes the parts this batch recorded out of the record again. The refused ones come
-/// back with their errors. `between` runs after each block of each copy.
+/// Starts a batch's copies across volumes: each prepared (`prepare_copy`), its part recorded in
+/// memory, then each given its task (`spawn_copy`), which waits, without `ops`, for the index with
+/// every part on disk before it makes its own. The refused ones come back with their errors.
+/// `between` runs after each block of each copy.
 fn start_copies_by(
     store: &Store,
     hx: &str,
     to_copy: Vec<ToCopy>,
-    save: impl FnOnce(&Store) -> std::io::Result<()>,
     between: impl Fn(u64) + Send + Clone + 'static,
 ) -> Vec<(usize, std::io::Error)> {
     let mut ready: Vec<Prepared> = Vec::new();
@@ -1131,24 +1131,8 @@ fn start_copies_by(
             Err(e) => failed.push((i, e)),
         }
     }
-    if ready.is_empty() {
-        return failed;
-    }
-    // also for a part recorded in memory by an earlier try whose save failed
-    let new = ready.iter().any(|p| !p.leftover);
-    if new || store.dirty.load(Ordering::Relaxed) {
+    if ready.iter().any(|p| !p.leftover) {
         store.mark_dirty();
-        if let Err(e) = save(store) {
-            let mut idx = store.index.lock().unwrap();
-            for p in ready.iter().filter(|p| !p.leftover) {
-                settle_part(&mut idx.parts, &p.part, true);
-            }
-            drop(idx);
-            for p in ready {
-                failed.push((p.c.i, std::io::Error::new(e.kind(), e.to_string())));
-            }
-            return failed;
-        }
     }
     for p in ready {
         spawn_copy(store, hx, p, between.clone());
@@ -1159,7 +1143,10 @@ fn start_copies_by(
 /// A copy not running yet (waiting for a slot): its progress says so.
 const QUEUED: u64 = u64::MAX;
 
-/// Starts a prepared copy (`copy_part`) in a task of its own that waits for one of
+/// Starts a prepared copy (`copy_part`) in a task of its own. First the index that records its part
+/// is on disk (`IndexFile::on_disk`; the batch's copies share one write), so a quit or a crash part way
+/// leaves no part the record does not name: a save that fails ends the copy with nothing made, a
+/// failed move (`drop_copy` takes its record out again). Then it waits for one of
 /// `COPIES_AT_ONCE`: nothing holds `ops` for it, and the torrent stays loaded, so a play reads the
 /// cache copy meanwhile. Stopped while it waits, it ends at once (a look every 100 ms) and makes
 /// nothing; the stop is looked at again with the slot, and by the copy between blocks.
@@ -1170,20 +1157,32 @@ fn spawn_copy(store: &Store, hx: &str, p: Prepared, between: impl Fn(u64) + Send
     let inner = p.c.check.inner();
     let (s, pt, halt, check) = (p.c.src.clone(), p.part.clone(), stop.clone(), p.c.check);
     let (watch, prog, leftover) = (stop.clone(), done.clone(), p.leftover);
-    let slots = store.copy_slots.clone();
+    let (slots, file) = (store.copy_slots.clone(), store.file.clone());
     let task = tokio::spawn(async move {
-        let stopped = || {
-            let e = std::io::Error::other("the copy was stopped");
-            (
-                Copied {
-                    result: Err(e),
-                    refused: false,
-                    created: false,
-                },
-                None,
-            )
+        let failed = |e| {
+            let c = Copied {
+                result: Err(e),
+                refused: false,
+                created: false,
+            };
+            (c, None)
         };
+        let stopped = || failed(std::io::Error::other("the copy was stopped"));
         let wait = std::time::Duration::from_millis(100);
+        let mut saved = std::pin::pin!(file.on_disk());
+        let saved = loop {
+            if watch.load(Ordering::Relaxed) {
+                return stopped();
+            }
+            if let Ok(s) = tokio::time::timeout(wait, &mut saved).await {
+                break s;
+            }
+        };
+        if !saved {
+            return failed(std::io::Error::other(
+                "the index naming its part was not saved",
+            ));
+        }
         let _slot = loop {
             if watch.load(Ordering::Relaxed) {
                 return stopped();
@@ -1681,29 +1680,32 @@ fn prune_keep_dirs(app: &App, p: &Path) {
 /// DELETE …/{idx}/kept: delete one kept file from the keep directory.
 pub async fn delete_kept(app: &Arc<App>, hx: &str, i: usize) -> Result<(), Fail> {
     let hx = hx.to_string();
-    with_ops(app, move |a| async move {
-        let (app, hx) = (&*a, hx.as_str());
-        let e = app
-            .store
-            .entry(hx)
-            .ok_or_else(|| Fail::NotFound("unknown torrent".into()))?;
-        let f = e
-            .files
-            .get(i)
-            .ok_or_else(|| Fail::NotFound("no such file".into()))?;
-        if f.kept.is_none() {
-            return Err(Fail::NotFound("file is not kept".into()));
-        }
-        delete_kept_file(app, f);
-        if let Some(t) = app.store.index.lock().unwrap().torrents.get_mut(hx) {
-            t.files[i].kept = None;
-            t.files[i].mode = Mode::Stream;
-        }
-        app.store.clear_holds(hx, &[i]);
-        app.store.mark_dirty();
-        app.store.save();
-        Ok(())
-    })
+    with_ops_saved(
+        app,
+        |_| false,
+        move |a| async move {
+            let (app, hx) = (&*a, hx.as_str());
+            let e = app
+                .store
+                .entry(hx)
+                .ok_or_else(|| Fail::NotFound("unknown torrent".into()))?;
+            let f = e
+                .files
+                .get(i)
+                .ok_or_else(|| Fail::NotFound("no such file".into()))?;
+            if f.kept.is_none() {
+                return Err(Fail::NotFound("file is not kept".into()));
+            }
+            delete_kept_file(app, f);
+            if let Some(t) = app.store.index.lock().unwrap().torrents.get_mut(hx) {
+                t.files[i].kept = None;
+                t.files[i].mode = Mode::Stream;
+            }
+            app.store.clear_holds(hx, &[i]);
+            app.store.mark_dirty();
+            Ok(())
+        },
+    )
     .await
 }
 
@@ -2591,7 +2593,7 @@ mod tests {
         c: ToCopy,
         between: impl Fn(u64) + Send + Clone + 'static,
     ) -> std::io::Result<()> {
-        match start_copies_by(store, hx, vec![c], Store::save_now, between).pop() {
+        match start_copies_by(store, hx, vec![c], between).pop() {
             Some((_, e)) => Err(e),
             None => Ok(()),
         }
@@ -3199,6 +3201,54 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// A file that landed waits for no save, under `ops`: with the disk stuck, its pieces are in the
+    /// resume file and the next file goes on; one save then has them all.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_landed_file_does_not_wait_for_the_index() {
+        let d = copy_dir("mote-landwait");
+        std::fs::create_dir_all(d.join(crate::SESSION_DIR)).unwrap();
+        let store = test_store(&d);
+        let e = keep_entry(&[16384, 16384]);
+        store
+            .index
+            .lock()
+            .unwrap()
+            .torrents
+            .insert(H.to_string(), e);
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let wait = Mutex::new(wait);
+        *store.file.hook.lock().unwrap() = Some(Arc::new(move || {
+            let _ = wait.lock().unwrap().recv();
+            Ok(())
+        }));
+        let mut out = Removed {
+            hx: H.to_string(),
+            resume: Some(vec![0xc0]),
+        };
+        let geo = Geo {
+            piece: 16384,
+            total: 32768,
+            offsets: vec![(0, 16384), (16384, 16384)],
+        };
+        let long = std::time::Duration::from_secs(20);
+        for (i, n) in ["a", "b"].into_iter().enumerate() {
+            let land = land(&store, &mut out, i, n.into(), &geo);
+            let r = tokio::time::timeout(long, land).await;
+            r.expect("waited for the index");
+        }
+        let bitv = std::fs::read(resume_path(&d, H)).unwrap();
+        assert_eq!(bitv, [0x00], "both files' pieces cleared");
+        drop(go);
+        assert!(store.file.on_disk().await);
+        let (on_disk, _) = load_index(&d.join("index").join("index.json"), now());
+        let kept = on_disk.torrents[H].files.iter().map(|f| f.kept.clone());
+        assert_eq!(
+            kept.collect::<Vec<_>>(),
+            [Some("a".into()), Some("b".into())]
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     /// `start_copy`: the part is recorded on disk before the copy (a quit or a hard kill part way
     /// leaves it to the start sweep), and the file counts as copying (not moved again, its torrent
     /// not evicted) until it is settled. The exit stops every copy; a source not there starts none.
@@ -3211,6 +3261,7 @@ mod tests {
         start_copy(&store, H, to_copy(&d, 0, "a.mkv", &bytes), gate.hold()).unwrap();
         let dst = d.join("keep").join("a.mkv");
         let part = keep_part_path(&dst);
+        until(|| part.exists()).await;
         let (on_disk, _) = load_index(&d.join("index").join("index.json"), now());
         assert_eq!(
             on_disk.parts,
@@ -3386,8 +3437,9 @@ mod tests {
     }
 
     /// Second review, 3: a batch's parts are recorded and the index saved once, before any copy
-    /// starts; a save that fails starts none and leaves no record of them. Two files of a batch
-    /// to one place: the second is refused.
+    /// starts, and nothing waits for that save but the copies; a save that fails starts none and
+    /// leaves no record of them, tried again later. Two files of a batch to one place: the second
+    /// is refused.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_batch_saves_its_parts_once_before_any_copy_starts() {
         let d = copy_dir("mote-copysave");
@@ -3400,43 +3452,64 @@ mod tests {
                 .map(|(i, n)| to_copy(&d, i, n, &bytes))
                 .collect()
         };
-        let saves = std::cell::Cell::new(0);
-        let failed = start_copies_by(
-            &store,
-            H,
-            batch_of(&["a", "b", "c"]),
-            |s| {
-                saves.set(saves.get() + 1);
-                assert!(s.copies.lock().unwrap().is_empty(), "saved before any copy");
-                s.save_now()
-            },
-            |_| {},
-        );
-        assert!(failed.is_empty());
-        assert_eq!(saves.get(), 1);
+        let part = |n: &str| keep_part_path(&d.join("keep").join(n));
+        let (saves, gate) = (Arc::new(AtomicUsize::new(0)), Arc::new(Mutex::new(())));
+        let held = gate.lock().unwrap();
+        let (n, g) = (saves.clone(), gate.clone());
+        *store.file.hook.lock().unwrap() = Some(Arc::new(move || {
+            n.fetch_add(1, Ordering::SeqCst);
+            drop(g.lock().unwrap());
+            Ok(())
+        }));
+        // returns while the save is held
+        assert!(start_copies_by(&store, H, batch_of(&["a", "b", "c"]), |_| {}).is_empty());
+        let began = std::time::Instant::now();
+        while saves.load(Ordering::SeqCst) == 0 {
+            assert!(began.elapsed().as_secs() < 20, "no save began");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(["a", "b", "c"].iter().all(|n| !part(n).exists()));
+        assert_eq!(store.copy_slots.available_permits(), COPIES_AT_ONCE);
+        drop(held);
+        until(|| all_ended(&store)).await;
+        assert_eq!(saves.load(Ordering::SeqCst), 1);
         let (on_disk, _) = load_index(&d.join("index").join("index.json"), now());
         assert_eq!(on_disk.parts.len(), 3);
-        until(|| all_ended(&store)).await;
+        assert!(["a", "b", "c"].iter().all(|n| part(n).exists()));
         drop(store.take_copies(|_| true));
-        // a failed save: no copy, no record
+        // a failed save: no part made, no record left once settled, tried again
         let store = test_store(&d);
-        let failed = start_copies_by(
+        *store.file.hook.lock().unwrap() = Some(Arc::new(|| Err(std::io::Error::other("disk"))));
+        let len = LEN as u64;
+        let e = keep_entry(&[len, len]);
+        store
+            .index
+            .lock()
+            .unwrap()
+            .torrents
+            .insert("other".into(), e);
+        assert!(start_copies_by(&store, "other", batch_of(&["x", "y"]), |_| {}).is_empty());
+        until(|| all_ended(&store)).await;
+        let decided = decide(
             &store,
-            "other",
-            batch_of(&["x", "y"]),
-            |_| Err(std::io::Error::other("disk")),
-            |_| {},
-        );
-        assert_eq!(failed.len(), 2);
+            take_ended(&store, "other").await,
+            &full(&[len, len]),
+        )
+        .await;
+        assert_eq!(commits(&decided), [Commit::Drop { retry: true }; 2]);
+        assert!(apply_decisions(&store, decided).is_empty());
         assert!(!store.copying("other", None));
         let parts = store.index.lock().unwrap().parts.clone();
-        for n in ["x", "y"] {
-            assert!(!parts.contains(&keep_part_path(&d.join("keep").join(n))));
+        for (i, n) in ["x", "y"].into_iter().enumerate() {
+            assert!(!part(n).exists());
+            assert!(!parts.contains(&part(n)));
+            assert!(retried(&store, &format!("other/{i}")));
         }
+        *store.file.hook.lock().unwrap() = None;
         // two of one batch to one place
         let mut two = batch_of(&["p", "q"]);
         two[1].dst = two[0].dst.clone();
-        let failed = start_copies_by(&store, "two", two, Store::save_now, |_| {});
+        let failed = start_copies_by(&store, "two", two, |_| {});
         assert_eq!(failed.len(), 1);
         assert_eq!(failed[0].0, 1);
         until(|| all_ended(&store)).await;
