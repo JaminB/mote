@@ -356,6 +356,13 @@ impl Viewers {
         out
     }
 
+    /// The info-hashes a live lease watches a file of.
+    pub fn watched(&self, now: u64) -> std::collections::HashSet<String> {
+        self.live(now)
+            .flat_map(|l| l.watch.iter().map(|(h, _)| h.clone()))
+            .collect()
+    }
+
     pub fn watching_any(&self, now: u64) -> bool {
         self.live(now).any(|l| !l.watch.is_empty())
     }
@@ -594,6 +601,21 @@ mod tests {
             true
         });
         assert_eq!(asked, 4);
+    }
+
+    #[test]
+    fn a_torrent_is_watched_only_by_a_live_lease_that_watches_it() {
+        let mut v = Viewers::default();
+        let h3 = "a".repeat(40);
+        v.set(100, "a".into(), lease(&[(H, 0), (H, 1)], &[(H2, 0)]))
+            .unwrap();
+        v.set(100, "b".into(), with_next(&[], &[(&h3, 0)])).unwrap();
+        let until = v.clients["a"].until;
+        // idle and next are not watched
+        assert_eq!(v.watched(until - 1), [H.to_string()].into());
+        assert!(v.watched(until).is_empty());
+        v.set(101, "a".into(), Lease::default()).unwrap();
+        assert!(v.watched(101).is_empty());
     }
 
     #[test]

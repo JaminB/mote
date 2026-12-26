@@ -170,6 +170,8 @@ pub struct App {
     pub tracklist: Option<tracklist::List>,
     /// A peer has connected in while this run listened (`/bridge` `incoming.reached`).
     pub incoming_reached: AtomicBool,
+    /// Keys the peers' ids in `/events` (`peers::swarm_json`): of this run, never written or sent.
+    pub peer_ids: std::hash::RandomState,
     /// Stream health (`POST /health`): the scrape client, holding the setting `health` (`on`).
     pub health: Arc<healthnet::Health>,
 }
@@ -680,6 +682,7 @@ async fn run(
             .then(|| tracklist::open(&dirs.data, s.tracker_list, api::now()))
             .flatten(),
         incoming_reached: AtomicBool::new(false),
+        peer_ids: std::hash::RandomState::new(),
         health: Arc::new(healthnet::Health::public(s.health)),
     });
     if persistent {
