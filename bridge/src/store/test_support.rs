@@ -51,8 +51,12 @@ pub(super) async fn test_session(d: &Path, init: Option<usize>) -> Arc<librqbit:
 /// Writes the files into `out` and makes their info dict (16 KiB pieces; several are torrent
 /// `t`, whose files librqbit keeps straight in the output folder, as the bridge's own).
 pub(super) fn test_torrent(out: &Path, files: &[(&str, Vec<u8>)]) -> Vec<u8> {
+    test_torrent_of(out, files, 16384)
+}
+
+/// `test_torrent` with pieces of `piece` bytes.
+pub(super) fn test_torrent_of(out: &Path, files: &[(&str, Vec<u8>)], piece: usize) -> Vec<u8> {
     use aws_lc_rs::digest::{digest, SHA1_FOR_LEGACY_USE_ONLY};
-    const PIECE: usize = 16384;
     let all: Vec<u8> = files.iter().flat_map(|(_, b)| b.clone()).collect();
     let mut info = if files.len() == 1 {
         std::fs::write(out.join(files[0].0), &files[0].1).unwrap();
@@ -71,9 +75,9 @@ pub(super) fn test_torrent(out: &Path, files: &[(&str, Vec<u8>)]) -> Vec<u8> {
         l + "e4:name1:t"
     }
     .into_bytes();
-    let pieces = all.len().div_ceil(PIECE);
-    info.extend(format!("12:piece lengthi{PIECE}e6:pieces{}:", pieces * 20).bytes());
-    for p in all.chunks(PIECE) {
+    let pieces = all.len().div_ceil(piece);
+    info.extend(format!("12:piece lengthi{piece}e6:pieces{}:", pieces * 20).bytes());
+    for p in all.chunks(piece) {
         info.extend(digest(&SHA1_FOR_LEGACY_USE_ONLY, p).as_ref());
     }
     info.push(b'e');

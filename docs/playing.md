@@ -11,7 +11,7 @@ Nothing plays until each step is done. The loader lists them in order, with what
 | finding peers | looking for peers that have the file. With the bridge it names what it uses: tcp and dht, and public trackers when the torrent has some. "still looking" after 25 s; a warning at 60 s (25 s without the bridge). When [stream health](#stream-health) scored the torrent 49 or less and the trackers counted fewer than 10 who have the whole file, after 8 s it says how few share it: "few people share this: 3". |
 | from the cache, from the kept file | the whole file is already on the bridge's disk: no peers needed. |
 | getting file details | the file list and sizes are arriving from a peer. |
-| buffering video | a few seconds are fetched ahead of where playback starts. It shows the speed and peers, "waiting for peers", or "waiting for one piece" when the bridge has waited 12 s on one piece while other data still arrives. |
+| buffering video | a few seconds are fetched ahead of where playback starts. It shows the speed and peers, "waiting for peers", or "waiting for one piece" when the bridge has waited 12 s on one piece while other data still arrives. The bridge fetches the piece playback waits on from several peers at once. |
 | loading file | an image or a text file is being fetched. |
 | checking audio | whether this browser can decode the sound. |
 | preparing audio, converting audio | the sound is being converted (see [Audio the browser cannot play](#audio-the-browser-cannot-play)). |

@@ -312,7 +312,7 @@ describe('pipeline: a file on disk (bridge cache)', () => {
 
 describe('pipeline: one piece holds the read (bridge)', () => {
   const stuck = { ...base, mode: 'bridge', source: 'waiting' }
-  it('waits 12 s, as long as the bridge before it asks again (stuck.rs HOLD_MS)', () => expect(PIECE_WAIT).toBe(12))
+  it('waits 12 s, as long as the bridge before its log says so (stuck.rs HOLD_SECS)', () => expect(PIECE_WAIT).toBe(12))
   it('says so once a read has waited 12 s on a piece while data still arrives', () => {
     expect(pipeline({ ...stuck, pieceWait: 12, media: { loaded: false } }).detail).toBe('4.8 MB received · waiting for one piece · 1.9 MB/s · 3 peers')
     expect(pipeline({ ...stuck, pieceWait: 13, media: media(1) }).detail).toBe(`1.0 s of ${START_AHEAD} s · waiting for one piece · 1.9 MB/s · 3 peers`)
