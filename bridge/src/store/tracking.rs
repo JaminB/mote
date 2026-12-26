@@ -421,7 +421,8 @@ async fn refresh_trackers(app: &App) -> bool {
         .map(|(i, ((h, _), r))| {
             let readers = app.store.any_readers(h.info_hash());
             let act = crate::trackers::action(r, run_of(h), readers, At::Upkeep);
-            let due = act == Act::Reload;
+            // one whose data is being synced after its pause is left for when that ended (`leave`)
+            let due = act == Act::Reload && !app.store.saves.leave(h.info_hash());
             // the whole info dict checked, not only that it is there: a reload with a torn one
             // fails and leaves a handle that worked unloaded, and here nothing forces it
             let idle = reload_made(due, || app.store.info_ok(h.info_hash())) == Made::Reload;
