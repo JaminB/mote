@@ -37,7 +37,7 @@ import {
   ACTION, fileState, fileWords, keptPlace, fileActions, rowKey, controlsFor, CONTROLS_TEXT, torrentSummary, torrentActions, MARK_LABEL, haveSpans,
   servingLine, forgetPlan, overview, adoptEntry, mergeState, bridgeError, NO_DETAILS, storageNote, pct, cacheUsage, trackersToRestore, restoreSupported, restoreCheckDue
 } from './cache.js'
-import { targetsOf, want, nextPut, settle, createAskQueue, createGrowth, setState, fits as fitsDisk, lineWords, rowWord, pressWords, finishWords, fetchingWord, afterTimeout, failWords, LATE, cornerWords, headWords, choices, HOLD, longPress, menuPlace } from './disk.js'
+import { targetsOf, want, nextPut, settle, createAskQueue, createGrowth, setState, fits as fitsDisk, lineWords, rowWord, pressWords, finishWords, fetchingWord, afterTimeout, failWords, LATE, cornerWords, headWords, choices, HOLD, longPress, menuPlace, isSheet, openLines, SETTLE, covers } from './disk.js'
 import {
   parseJoin, joinLink, linkBase, shareLink, joinTries, addrLines, joinAddrs, linkNote, cleanName, checkListing, entryOf, shelves as remoteShelves, statusOf, STATE_DOT,
   TEXT as BTEXT, stateWords, joinError, joinDone, shareLine, diskShareLine, linkLine, remoteLine, pollDue, MAX_NAME, lenderName, lenderOf, mergeListing
@@ -680,11 +680,13 @@ $('#mode').before(fetchWord)
 // say or when a pointer or the keyboard is on it, one set of listeners on #view serves them all, and a tick looks only
 // at the tiles of what is being fetched.
 // tiles: hash -> the tiles and rows on screen that hold a file of it; ids: a name that survives a redraw -> tile;
-// of: element -> tile; was: the hashes the last tick drew; menu: the open choice; press: a finger that is down
-const DK = { tiles: new Map(), ids: new Map(), of: new WeakMap(), hover: null, focus: null, was: new Set(), menu: null, press: null, swallow: null, chosen: 0, warmed: { st: null, rev: -1, hashes: [] } }
+// of: element -> tile; was: the hashes the last tick drew; states: id -> how a tile
+// stood before a redraw; done: what finished and is still to be said, whoever drew it first; menu: the open choice;
+// press: a finger that is down
+const DK = { tiles: new Map(), ids: new Map(), of: new WeakMap(), hover: null, focus: null, was: new Set(), menu: null, press: null, swallow: null, chosen: 0, states: new Map(), done: new Set(), warmed: { st: null, rev: -1, hashes: [] } }
 const diskMenu = $('#disk-menu'); const diskVeil = $('#disk-veil')
 // a view is drawn anew: what the last one held is let go
-function cornersReset () { DK.tiles.clear(); DK.ids.clear(); DISK.rows = []; DK.hover = DK.focus = null }
+function cornersReset () { DK.states = new Map([...DK.ids].filter(([, e]) => e.state).map(([id, e]) => [id, e.state])); DK.tiles.clear(); DK.ids.clear(); DISK.rows = []; DK.hover = DK.focus = null }
 
 /**
  * Gives a tile or a row its corner. k: its link's data-k; name; hashes: the torrents its files may lie on; refs(): the
@@ -695,6 +697,7 @@ function withCorner (el, { k, name, hashes, refs, hash = null, size = 0, noun = 
   let n = 0
   while (DK.ids.has(`dk:${k}#${n}`)) n++ // one album on two shelves is two tiles
   const e = { el, id: `dk:${k}#${n}`, name, refs, hash, size, noun, version, row, state: null, box: null, btn: null, key: '' }
+  e.state = DK.states.get(e.id) || null
   DK.ids.set(e.id, e); DK.of.set(el, e)
   let last = null; let known = false
   for (const hh of hashes) {
@@ -732,6 +735,7 @@ function drawCorner (e) {
   e.state = st.state
   if (quiet && !e.row && e !== DK.hover && e !== DK.focus && e !== DK.menu?.e) {
     e.box?.remove(); e.box = e.btn = null; e.key = ''
+    e.el.classList.remove('lift')
   } else {
     if (!e.box) {
       e.box = h('span', { class: 'dkw' })
@@ -759,13 +763,24 @@ function drawCorner (e) {
     }
   }
   if (e.row) return
+  if (!quiet) e.el.classList.remove('lift'); else if (e.btn) liftTitle(e)
   e.el.classList.toggle('said', !quiet)
   // the link's own name carries it too, for who does not reach the corner; nothing is announced
   if (quiet) { e.sr?.remove(); e.sr = null } else {
     if (!e.sr) { e.sr = h('span', { class: 'sr' }); e.el.querySelector('.t')?.append(e.sr) }
     setText(e.sr, ', ' + w.said)
   }
-  if (was === 'fetching' && !tv) return finishWords(was, st, e.name)
+  const words = !tv && finishWords(was, st, e.name)
+  if (words) DK.done.add(words)
+}
+
+// A made cover's title goes up a little, only where the glyph would stand on its last words.
+function liftTitle (e) {
+  if (e.el.classList.contains('lift')) return
+  const t = e.el.querySelector('.art .gt, .art .tt')
+  if (!t) return
+  const r = document.createRange(); r.selectNodeContents(t)
+  if (covers(e.btn.getBoundingClientRect(), [...r.getClientRects()], t.getBoundingClientRect().bottom)) e.el.classList.add('lift')
 }
 
 // Every message of the bridge and every second: the tiles of what is being fetched, was a moment ago, or was asked for.
@@ -777,9 +792,8 @@ function drawCorners () {
   const es = new Set()
   for (const hashes of [now, DK.was]) for (const hh of hashes) for (const e of DK.tiles.get(hh) || []) if (e.el.isConnected) es.add(e)
   DK.was = now
-  const done = new Set()
-  for (const e of es) { const words = drawCorner(e); if (words) done.add(words) }
-  if (done.size) say([...done].join('. '))
+  for (const e of es) drawCorner(e)
+  if (DK.done.size) { say([...DK.done].join('. ')); DK.done.clear() }
   if (DK.menu) { followChoice(); drawChoice() }
 }
 // what /state says is warmed or kept and not whole, for a bridge that sends no list of it; read once per answer
@@ -801,7 +815,8 @@ function cornerAt (what, el) {
 view.addEventListener('pointerover', ev => { if (ev.pointerType !== 'touch') cornerAt('hover', ev.target) })
 view.addEventListener('pointerleave', () => cornerAt('hover', null))
 view.addEventListener('focusin', ev => cornerAt('focus', ev.target))
-view.addEventListener('focusout', ev => { if (!view.contains(ev.relatedTarget)) cornerAt('focus', null) })
+// the window itself losing the focus leaves it where it is: a corner taken away then could not get it back
+view.addEventListener('focusout', ev => { if (!view.contains(ev.relatedTarget) && !view.contains(document.activeElement)) cornerAt('focus', null) })
 
 /* the choice: one popover under what opened it, a sheet at the foot of a phone's screen */
 
@@ -826,12 +841,12 @@ function drawChoice () {
   const st = diskSet(refs)
   const remote = remoteOnly(refs)
   const elsewhere = remote ? 0 : new Set(refs.filter(r => !acts(r.h)).map(r => r.u)).size
-  const list = choices(st, fitsDisk(st, C.state.cache), { noun: e.noun, remote })
-  if (!list.length) return closeChoice() // it became kept while open
+  const list = openLines(choices(st, fitsDisk(st, C.state.cache), { noun: e.noun, remote }))
   const nobody = st.hashes.length === 1 && markView(HL.cache.get(st.hashes[0]), HL.me, 0).r?.band === 'nobody'
   const head = headWords(st, { version: e.version, noun: e.noun, origin: remote ? badgeFor({ refs }) : '', nobody, elsewhere })
   const key = e.id + list.map(a => a.id).join()
   if (key !== m.key) {
+    if (m.key) m.changed = Date.now()
     m.key = key
     const at = [...diskMenu.querySelectorAll('.di')].indexOf(document.activeElement)
     m.words = h('span', {}); m.bar = h('i')
@@ -855,7 +870,7 @@ function drawChoice () {
   })
 }
 function choose (a, ev) {
-  if (ev.currentTarget.getAttribute('aria-disabled') === 'true') return
+  if (ev.currentTarget.getAttribute('aria-disabled') === 'true' || Date.now() - (DK.menu.changed || 0) < SETTLE) return
   const { e } = DK.menu
   if (ev.detail) DK.chosen = Date.now()
   pressDisk(a, e.refs() || e.hash, e.name)
@@ -870,14 +885,24 @@ function placeChoice () {
     const art = (e.el.querySelector('.art') || e.el).getBoundingClientRect()
     r = { left: art.right - 32, right: art.right - 8, top: art.bottom - 32, bottom: art.bottom - 8 }
   }
+  const w = document.documentElement.clientWidth
+  diskMenu.classList.toggle('sheet', isSheet(w)) // before it is measured: a sheet is as wide as the window
   const p = menuPlace(r, { w: diskMenu.offsetWidth, h: diskMenu.offsetHeight }, {
-    w: document.documentElement.clientWidth, h: innerHeight, top: $('header.top').getBoundingClientRect().bottom, bottom: dock.hidden ? 0 : dock.offsetHeight
+    w, h: innerHeight, top: $('header.top').getBoundingClientRect().bottom, bottom: dock.hidden ? 0 : dock.offsetHeight
   })
-  diskMenu.classList.toggle('sheet', p.sheet)
   diskVeil.hidden = !p.sheet
+  if (p.sheet && !onSheetEntry()) history.pushState({ ...history.state, moteSheet: true }, '')
   // in the page, not on the window: it scrolls with its tile
   Object.assign(diskMenu.style, p.sheet ? { left: '', top: '' } : { left: p.left + scrollX + 'px', top: p.top + scrollY + 'px' })
 }
+// A phone's Back closes the sheet: while one is open it has a history entry of its own, of the same address and depth.
+// However it closes, the entry goes with it; one left behind (another page came while it was open, a reload) is stepped
+// over when it is met.
+const onSheetEntry = () => history.state?.moteSheet === true
+addEventListener('popstate', () => {
+  if (!DK.menu) { if (onSheetEntry()) history.back() } else if (!onSheetEntry() && !diskVeil.hidden) closeChoice()
+})
+if (onSheetEntry()) history.back()
 // After a redraw the choice belongs to the new tile of the same name; without one it closes.
 function followChoice () {
   const m = DK.menu
@@ -893,6 +918,7 @@ function closeChoice (refocus = true) {
   if (!m) return
   DK.menu = null
   diskMenu.hidden = diskVeil.hidden = true
+  if (onSheetEntry()) history.back()
   diskMenu.replaceChildren()
   const { e } = m
   if (!e.el.isConnected) return
@@ -924,23 +950,34 @@ addEventListener('resize', () => { if (DK.menu) placeChoice() }, { passive: true
 document.addEventListener('pointerdown', ev => {
   DK.swallow = null
   // a press on its own corner closes it by the click
-  if (DK.menu && ev.target !== diskVeil && !diskMenu.contains(ev.target) && !DK.menu.e.btn?.contains(ev.target)) closeChoice()
+  if (!DK.menu || ev.target === diskVeil || diskMenu.contains(ev.target) || DK.menu.e.btn?.contains(ev.target)) return
+  closeChoice()
+  if (ev.button === 0) DK.swallow = { el: view } // that press only closes: it opens no tile
 }, true)
 
-// One listener for every corner; a click that ends a long press, or the second of a double press on the choice, opens
-// nothing: the tile lies right under it.
+// One listener for every corner; a click that ends a long press or closed the choice, or the second of a double press on
+// it, opens nothing: the tile lies right under it. A key's click (detail 0) has no press before it.
 view.addEventListener('click', ev => {
   const held = DK.swallow; DK.swallow = null
-  if (held?.el.contains(ev.target) || (ev.detail > 1 && Date.now() - DK.chosen < 500)) { ev.preventDefault(); ev.stopPropagation(); return }
+  if ((ev.detail && held?.el.contains(ev.target)) || (ev.detail > 1 && Date.now() - DK.chosen < 500)) { ev.preventDefault(); ev.stopPropagation(); return }
   const b = ev.target.closest?.('button.dk')
   if (!b) return
   const e = DK.of.get(b.closest('.tile, .row'))
   if (DK.menu?.e === e) closeChoice(); else openChoice(e)
 }, true)
+// What has a use of its own under a right click or a held finger: a row's other buttons and links, and selected text.
+function ownUse (e, ev) {
+  const b = ev.target.closest?.('button, a, input, select')
+  if (e.row && b && !b.matches('.dk, .rt')) return true
+  const s = getSelection()
+  if (!s || s.isCollapsed) return false
+  // by its place: a row's link lies over the row's words, so the event never names them
+  return [...s.getRangeAt(0).getClientRects()].some(r => ev.clientX >= r.left && ev.clientX <= r.right && ev.clientY >= r.top && ev.clientY <= r.bottom)
+}
 // right click, the menu key, Shift+F10, and the long press as Android tells it. With Shift the browser's own menu comes.
 view.addEventListener('contextmenu', ev => {
   const e = DK.of.get(ev.target.closest?.('.tile, .row'))
-  if (!e || (ev.button === 2 && ev.shiftKey)) return
+  if (!e || (ev.button === 2 && ev.shiftKey) || ownUse(e, ev)) return
   const touch = ev.pointerType === 'touch' || !!DK.press
   if (touch && DK.menu?.e === e) return ev.preventDefault() // the hold below was first
   const r = e.el.getBoundingClientRect()
@@ -953,7 +990,7 @@ const letGo = () => { clearTimeout(DK.press?.timer); DK.press = null }
 view.addEventListener('pointerdown', ev => {
   letGo()
   const e = ev.pointerType === 'touch' && ev.isPrimary && DK.of.get(ev.target.closest?.('.tile, .row'))
-  if (!e) return
+  if (!e || ownUse(e, ev)) return
   const p = DK.press = { e, on: ev.target, x: ev.clientX, y: ev.clientY, dx: 0, dy: 0, at: performance.now() }
   p.timer = setTimeout(() => {
     if (DK.press !== p || !longPress({ ms: performance.now() - p.at + 1, dx: p.dx, dy: p.dy })) return

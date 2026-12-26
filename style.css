@@ -218,6 +218,8 @@ main:focus, .theater:focus, .dlg:focus { outline: 0; }
 .dart.gen:not(.sq) .gt.s-l { font-size: 7.5cqw; } .dart.gen:not(.sq) .gt.s-m { font-size: 7cqw; } .dart.gen:not(.sq) .gt.s-s { font-size: 6cqw; }
 .dart.gen:not(.sq) .gt::before { width: 6cqw; margin-bottom: 3cqw; }
 .tile .t { margin-top: var(--s2); font-weight: var(--w-bold); color: var(--dim); line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* the words for a screen reader after a long name are cut off with it, not standing out of the page */
+.tile .t, .tile .s { position: relative; }
 .tile .t.vh { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .tile .t.vh + .s { margin-top: var(--s2); }
 .tile .s { color: var(--dim); font-size: var(--t-small); line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -531,9 +533,10 @@ span.dk { pointer-events: none; }
 /* how far: along the corner's own edge, so it is never read as the watched part (.prog, along the picture's) */
 .dk[style*="--p"]::after { content: ""; position: absolute; left: 0; bottom: 0; height: 2px; width: calc(var(--p) * 1%); background: var(--accent); }
 .dk.wait[style*="--p"]::after { background: var(--ctl); }
-/* a title drawn in the picture stands clear of a corner that has something to say */
-.tile.said .art.gen .gt { bottom: calc(9cqw + 26px); }
-.tile.said .art .tt { bottom: calc(var(--s3) + 24px); }
+/* a title drawn in the picture stands clear of a corner that has something to say, and of the glyph where that would
+   cover its last words (lift) */
+.tile .art :is(.gt, .tt) { transition: transform var(--dur-2) var(--ease-out); }
+.tile:is(.said, .lift) .art :is(.gt, .tt) { transform: translateY(-26px); }
 /* a row says how it stands in words: its corner is only the way in */
 .row .dkw { position: static; aspect-ratio: auto; display: inline-grid; pointer-events: auto; }
 .row .dk { position: relative; right: auto; bottom: auto; width: var(--ctl-h); height: var(--ctl-h); background: transparent; opacity: 0; transition: opacity var(--ease), color var(--ease); }
