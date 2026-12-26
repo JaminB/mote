@@ -456,7 +456,13 @@ async fn downloads_resume(State(app): S, body: Bytes) -> Response {
 }
 
 async fn state(State(app): S) -> Response {
-    Json(store::state_json(&app)).into_response()
+    let now = std::time::Instant::now();
+    if let Some(s) = &app.space {
+        s.refresh(now);
+    }
+    let mut v = store::state_json(&app);
+    crate::space::put(&mut v, app.space.as_ref(), now);
+    Json(v).into_response()
 }
 
 fn parse_mode(body: &[u8]) -> Result<Mode, Response> {
@@ -1024,6 +1030,10 @@ async fn events(
 ) -> Sse<impl tokio_stream::Stream<Item = Result<Event, std::convert::Infallible>>> {
     let ticks = IntervalStream::new(tokio::time::interval(Duration::from_secs(1))).map(move |_| {
         app.seen.store(now(), Ordering::Relaxed);
+        // so that the next `/state` has it
+        if let Some(s) = &app.space {
+            s.refresh(std::time::Instant::now());
+        }
         let all = app.session.with_torrents(|it| it.map(|(_, h)| h.clone()).collect::<Vec<_>>());
         let mut out = serde_json::Map::new();
         for h in all {

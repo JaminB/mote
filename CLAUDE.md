@@ -478,6 +478,8 @@ bridge/         Rust: librqbit + axum, pairing via #b=<port>.<token>; API.md is 
                 netguard.rs fetch rules: addresses, ports, headers, redirects (tested); fetch.rs runs them
                 (tested in process against 127.0.0.1 through a cfg(test)-only scope)
                 ssdp.rs renderer discovery: parse + accept (tested), thin UDP code
+                space.rs room on the cache's and the keep directory's disks for `/state`: each read by a thread of its own,
+                never waited for, the last known value or null (tested)
                 tickets.rs stream tickets + the tokenless route's checks (tested)
                 plugins.rs plugin packages: zip validation, <data>/plugins store (tested)
                 settings.rs what the page may change: checked fields, <data>/settings.json, restart hand-over (tested)
@@ -1418,6 +1420,11 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   port to the swarm (rule 8). The owner of the lending bridge learns which of its torrents this one loads (a play, a mode,
   a resume) and which pieces. Plain HTTP on the home network: the bodies are sealed, the piece numbers and sizes are not.
   Going back to a 0.8 bridge: one whose owner turned `fromMotes` on has a `settings.json` that 0.8 sets aside.
+* **Room on the disks** (0.10, `space.rs`, `/state` `cache.free` / `keepFree` / `keepSameVolume`): a dead or sleeping disk must
+  delay nothing, so the disk is asked only in a thread of its own (not `spawn_blocking`: a runtime waits for those when it
+  ends), one a directory, never with a lock held; the routes copy what the last read found, `null` when unknown or 90 s old.
+  Run: the real disk of a Windows computer (one volume), a hanging one as a fake. Never run: two volumes, a FAT disk, a
+  network share, a quota, macOS and Linux outside CI.
 * Trackers (`trackers.rs`, decisions in `netguard.rs`): only trackers whose addresses are all public are handed
   to librqbit, checked at add, at a load and at each start-up. The check decides only what librqbit gets in this run
   (`TrackerDecision`, `Seen`): every tracker as given is stored (32 at most, 512 bytes each), whether refused or silent,

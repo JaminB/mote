@@ -28,6 +28,7 @@ mod relay_shim;
 mod remotes;
 mod settings;
 mod share;
+mod space;
 mod ssdp;
 mod store;
 mod streams;
@@ -73,6 +74,9 @@ pub struct App {
     /// Port of the site's origin (LAN pages are served from other hosts on the same port).
     pub site_port: Option<u16>,
     pub store: store::Store,
+    /// Room on the cache's and the keep directory's disks, for `/state`; `None` without a persistent
+    /// data directory.
+    pub space: Option<space::Space>,
     /// Peers per torrent librqbit was given (`peer_limit`): the setting within the open files.
     pub peers: usize,
     /// The page's library mirror (`<data>/library.json`); `None` without a persistent data
@@ -611,6 +615,11 @@ async fn run(
         site_port: origin.rsplit(':').next().and_then(|p| p.parse().ok()),
         seen: AtomicU64::new(api::now()),
         store,
+        space: persistent.then(|| {
+            let s = space::Space::new(&dirs.cache, &dirs.keep);
+            s.refresh(std::time::Instant::now());
+            s
+        }),
         peers,
         library: persistent
             .then(|| library::Library::open(&dirs.data, api::now()))
