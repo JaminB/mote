@@ -21,6 +21,7 @@ import { summary as bridgeSummary, noSettings, cacheMeter, settingsModel, parseF
 import { newClientId, leaseFor, pausedFor, playerState, createLeaseSender, streamingIncomplete } from './viewing.js'
 import { pipeline, torrentLine, dockState, LABEL, AUDIO_AHEAD, startAt, rateChoices, BOOK_RATES, playError, mediaFacts, peersOf, moteWatch, motePollDue } from './stages.js'
 import { moteMark, markHold, overDue } from './motemark.js'
+import { newSwarm, step as swarmStep, draw as drawSwarm, swarmSize, swarmShown, sampleOf, motesNow, follow as swarmFollow, fromWires, wireIds, SHOW_AFTER, FRAME_MS } from './swarm.js'
 import { whenReady, createConnector, reopenWhy } from './handles.js'
 import { createStreamGuard, createSoundWatch, exactReader } from './audioguard.js'
 import { readAsf, asfSlicer } from './asf.js'
@@ -233,17 +234,19 @@ async function restoreTrackers () {
 const onDiskByChoice = hash => !!cacheTorrent(hash)?.files?.some(f => ['kept', 'keeping', 'warming', 'cached'].includes(fileState(f).state))
 const liveOf = hash => engine.mode === 'bridge' ? engine.liveStats(hash) : null
 const moteGiving = moteWatch()
+// your other Motes' part in a torrent, from the newest thing the bridge said (swarm.js motesNow)
+const motesIn = hash => engine.mode === 'bridge' ? motesNow(liveOf(hash)?.swarm, cacheTorrent(hash)?.fromMotes) : null
 // what a torrent's Motes are, for the downloads panel (downloads.js panelModel)
 function motesOf (hash) {
-  const fromMotes = engine.mode === 'bridge' ? cacheTorrent(hash)?.fromMotes : null
+  const fromMotes = motesIn(hash)
   return { fromMotes, giving: moteGiving(hash, fromMotes, Date.now()), name: lenderName(R.list, R.listings, hash) }
 }
 // A torrent's peers as the loader words them: strangers only, and the name of your other Mote giving it
 // pieces now ('' when it cannot be told which), else mote null (stages.js peersOf and moteWatch, remotes.js lenderName)
 function peersFor (hash, count) {
-  const fromMotes = engine.mode === 'bridge' ? cacheTorrent(hash)?.fromMotes : null
+  const fromMotes = motesIn(hash)
   const p = peersOf(count, fromMotes, moteGiving(hash, fromMotes, Date.now()))
-  return { peers: p.peers, mote: p.mote ? lenderName(R.list, R.listings, hash) : null }
+  return { peers: fromMotes?.peers ?? p.peers, mote: p.mote ? lenderName(R.list, R.listings, hash) : null }
 }
 // `/state` again every few seconds while a torrent in view may get pieces from a Mote, so moteWatch sees its count grow
 const inViewSince = new Map() // hash -> when it came into view (ms)
@@ -2853,14 +2856,132 @@ function makeLoader () {
   const L = {}
   L.head = h('span', { class: 'lh' }); L.pos = h('span', { class: 'lpos' })
   L.mark = makeMark()
+  L.swarm = makeSwarm()
+  L.peersBtn = h('button', { class: 'link lpeers', type: 'button', hidden: true, onclick: () => { lib.setPref('swarm', lib.pref('swarm') !== 0 ? 0 : null); if (tv) tickTheater(tv) } })
   L.bar = h('i'); L.line = h('div', { class: 'lline', 'aria-hidden': 'true' }, L.bar)
   L.detail = h('p', { class: 'ldetail' })
   L.steps = h('ol', { class: 'lsteps' })
   L.acts = h('div', { class: 'lact' })
-  L.el = h('div', { class: 'loader', hidden: true }, h('div', { class: 'lbox' }, h('div', { class: 'lhead' }, L.head, L.mark.el, L.pos), L.line, L.detail, L.steps, L.acts))
+  L.el = h('div', { class: 'loader', hidden: true }, h('div', { class: 'lbox' }, L.swarm.el, h('div', { class: 'lhead' }, L.head, L.mark.el, L.pos), L.line, L.detail, L.steps, L.acts))
   // Announces step changes only, never the ticking numbers. Outside the loader so hiding it does not silence it.
   L.live = h('span', { class: 'sr', role: 'status', 'aria-live': 'polite' })
   return L
+}
+
+const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches
+// Once, when playback starts: the loader dissolves over the first frames instead of being cut (style.css .out).
+function loaderOut (L) {
+  L.gone = true
+  L.el.inert = true
+  L.el.classList.add('out')
+  setTimeout(() => { if (L.el.classList.contains('out')) { L.el.hidden = true; L.el.classList.remove('out'); L.el.inert = false } }, 240)
+}
+
+// The swarm in the loader (swarm.js says what is drawn and where): the canvas, its size and its frames. A frame is
+// asked for only while the picture is on screen in a visible page and motion is welcome; with reduced motion it is
+// drawn once per sample. tick() runs with the loader's, end() when the film starts or the player closes.
+const SWARM = { keyed: false } // this bridge has sent `swarm` before: a second without it is a lease on its way, not an older bridge
+function makeSwarm () {
+  const el = h('canvas', { class: 'lswarm', hidden: true, 'aria-hidden': 'true' })
+  const ctx = el.getContext('2d')
+  const idOf = wireIds()
+  let M = newSwarm()
+  let D = 0; let on = false; let over = false; let raf = 0; let last = 0
+  let room = null; let src = null; let srcAt = 0; let mark = null; let local = null; let forced = null; let ink = null
+  const colours = () => {
+    const f = matchMedia('(forced-colors: active)').matches
+    if (ink && f === forced) return
+    forced = f
+    if (f) {
+      const sys = name => { const p = h('i', { style: { color: name, forcedColorAdjust: 'none' }, hidden: true }); document.body.append(p); const c = getComputedStyle(p).color; p.remove(); return c }
+      const text = sys('CanvasText'); const mark = sys('Highlight')
+      ink = { line: text, ctl: text, text, dim: text, faint: text, accent: mark, hi: mark, lo: mark, back: sys('Canvas') }
+      return
+    }
+    const css = getComputedStyle(document.documentElement); const v = k => css.getPropertyValue('--' + k).trim()
+    ink = { line: v('line'), ctl: v('ctl'), text: v('text'), dim: v('dim'), faint: v('faint'), accent: v('accent'), hi: v('accent-hi'), lo: v('accent-lo'), back: '#000' }
+  }
+  // whatever goes wrong in here, the loader and the film go on without the picture
+  const fail = e => { console.warn('swarm picture off:', e); el.hidden = true; end() }
+  const paint = still => { try { colours(); drawSwarm(ctx, M, performance.now(), D, ink, still) } catch (e) { fail(e) } }
+  const stop = () => { if (raf) cancelAnimationFrame(raf); raf = 0 }
+  const frame = t => {
+    raf = requestAnimationFrame(frame)
+    if (t - last < FRAME_MS - 2) return // a 60 Hz screen's second frame comes 33.3 ms after, give or take
+    last = t
+    paint(false)
+  }
+  // on, in sight and moving: frames run. Anything else: none is pending.
+  const run = () => {
+    if (!on || over || document.hidden || calm()) return stop()
+    if (!raf) raf = requestAnimationFrame(frame)
+  }
+  const fit = () => {
+    const d = room ? swarmSize(room.w, room.h) : 0
+    const px = Math.round(d * Math.min(2, devicePixelRatio || 1))
+    if (d === D && (!d || el.width === px)) return
+    D = d
+    if (!d) return
+    el.style.setProperty('--sw', d + 'px')
+    el.width = el.height = px
+    ctx.setTransform(px / d, 0, 0, px / d, 0, 0)
+    if (on) paint(calm())
+  }
+  const sized = new ResizeObserver(([e]) => { room = { w: e.contentRect.width, h: e.contentRect.height }; fit(); if (tv?.loader.swarm.el === el) tickTheater(tv) })
+  document.addEventListener('visibilitychange', run)
+  // one sample a second: a message of the events stream, or the in-page connections
+  const sample = mine => {
+    const now = performance.now()
+    const f = facts => { swarmStep(M, facts, now); if (calm()) paint(true) }
+    if (engine.mode !== 'bridge') {
+      if (now - srcAt < 1000) return
+      srcAt = now
+      const t = S.live.get(mine.hash)
+      return f({ ...fromWires(t?.wires, idOf), down: t?.downloadSpeed || 0, moteAt: null })
+    }
+    const live = liveOf(mine.hash)
+    const was = mark; mark = mine.mark && (mine.mark.giving ? 'giving' : 'by')
+    if (live === src && !!mark === !!was && (live || now - srcAt < 1000)) {
+      if (mark !== was) { swarmFollow(M, mark, now); if (calm()) paint(true) }
+      return
+    }
+    if (live?.swarm) SWARM.keyed = true
+    else if (live && SWARM.keyed && Date.now() - mine.opened < 3000) return
+    src = live; srcAt = now
+    f(sampleOf({ live, peers: live ? peersFor(mine.hash, live.peers).peers : 0, motes: motesIn(mine.hash), at: C.at || null, mark }))
+  }
+  const end = () => {
+    over = true
+    stop()
+    sized.disconnect()
+    document.removeEventListener('visibilitychange', run)
+  }
+  return {
+    el,
+    end,
+    model: () => M, // read by the browser checks
+    tick (mine, r) {
+      try { return this.look(mine, r) } catch (e) { fail(e); return '' }
+    },
+    look (mine, r) {
+      if (over) return null // the last frame stays while the loader dissolves
+      if (!room) { const b = mine.stage.getBoundingClientRect(); room = { w: b.width, h: b.height }; sized.observe(mine.stage) }
+      fit()
+      // decided once per load, when known: a file that is whole a moment later does not take the picture away
+      const f = engine.mode === 'bridge' ? fileCache(mine.hash, mine.idx) : null
+      if (local == null && (f || engine.mode !== 'bridge')) local = !!f?.ready
+      const v = swarmShown({ on: lib.pref('swarm') !== 0, kind: mine.kind, local: !!local, compact: r.compact, size: D, done: r.done || !!r.error })
+      if (on !== v.picture) {
+        on = v.picture
+        el.hidden = !on
+        if (!on) { M = newSwarm(); src = null; srcAt = 0; el.classList.remove('on') }
+      }
+      if (on && !document.hidden) sample(mine)
+      if (on && Date.now() - mine.opened >= SHOW_AFTER) el.classList.add('on')
+      run()
+      return v.link
+    }
+  }
 }
 
 // The Mote mark (motemark.js): one place it can show. set(null) takes it away.
@@ -2883,23 +3004,34 @@ function makeMark (cls = '') {
   }
 }
 let moteSaid = null // the play (hash and file) a Mote was already announced in
+// What the mark is now: read by the mark and by the picture's diamond, in the same tick as the words.
+function markNow (mine) {
+  const now = Date.now()
+  const motes = motesIn(mine.hash)
+  // `/state` is read every few seconds while a Mote holds this (motePollDue): an old answer is a bridge that went away
+  const attached = motes?.attached === true && (motes.live || now - C.at < 15000)
+  mine.giving = moteGiving(mine.hash, motes, now)
+  mine.mark = markHold(mine.mark, { attached, giving: mine.giving, off: HL.on !== null && !HL.fromMotes }, now, mine.phase === 'playing')
+}
 // The mark while loading (the loader's head), while playing (the header), and over a film that fills the window.
 // loading: the loader is on screen, over the picture or before it.
 function renderMark (mine, loading) {
   const now = Date.now()
-  const fromMotes = engine.mode === 'bridge' ? cacheTorrent(mine.hash)?.fromMotes : null
-  const giving = moteGiving(mine.hash, fromMotes, now)
   const playing = mine.phase === 'playing'
-  // `/state` is read every few seconds while a Mote holds this (motePollDue): an old answer is a bridge that went away
-  const attached = fromMotes?.attached === true && now - C.at < 15000
-  mine.mark = markHold(mine.mark, { attached, giving, off: HL.on !== null && !HL.fromMotes }, now, playing)
   const m = mine.mark && moteMark({ attached: true, giving: mine.mark.giving, name: lenderName(R.list, R.listings, mine.hash) })
   const fill = theater.classList.contains('fill')
+  // the hand-over: the mark walks from the loader to its place in the header
+  const from = playing && !mine.handed && !fill && m && !calm() && !mine.loader.mark.el.hidden ? mine.loader.mark.el.getBoundingClientRect() : null
+  if (playing) mine.handed = true
   mine.loader.mark.set(!playing || fill ? m : null)
   mine.headMark.set(playing ? m : null)
+  if (from?.width) {
+    const to = mine.headMark.el.getBoundingClientRect()
+    mine.headMark.el.animate([{ transform: `translate(${from.left - to.left}px, ${from.top - to.top}px)` }, { transform: 'none' }], { duration: 400, easing: 'cubic-bezier(.1, .9, .2, 1)' })
+  }
   if (playing) {
     const v = mine.video
-    mine.over = overDue(mine.over, { fill, giving, paused: !!v && v.paused && !v.ended }, now)
+    mine.over = overDue(mine.over, { fill, giving: mine.giving, paused: !!v && v.paused && !v.ended }, now)
   }
   const over = !!m && !loading && !!mine.over?.on
   if (over) mine.overMark.set(m) // its words stay while it fades out
@@ -2914,7 +3046,12 @@ function renderLoader (mine, r, show) {
   const L = mine.loader
   mine.stage.classList.toggle('held', mine.phase === 'start' && !r.error)
   if (r.announce !== L.said) { L.said = r.announce; L.live.textContent = r.announce }
-  L.el.hidden = !show
+  if (!show && !L.el.hidden && mine.phase === 'playing' && !L.gone && !calm()) return loaderOut(L)
+  if (show) { L.el.classList.remove('out'); L.el.inert = false }
+  if (!L.el.classList.contains('out')) {
+    L.el.hidden = !show
+    if (mine.phase === 'playing') { L.swarm.el.remove(); L.peersBtn.hidden = true } // never again in this play
+  }
   if (!show) return
   const notice = r.done && r.notice
   L.el.classList.toggle('compact', r.compact || r.done)
@@ -2943,7 +3080,8 @@ function renderLoader (mine, r, show) {
     L.acts.replaceChildren(...[
       r.hint === 'bridge' && h('button', { class: 'link', type: 'button', onclick: () => bridgeHelp() }, 'get the bridge'),
       r.actions.includes('skip-audio') && h('button', { class: 'btn sec sm', type: 'button', onclick: () => skipAudio(mine) }, 'play without sound'),
-      r.actions.includes('close') && h('button', { class: 'btn sec sm', type: 'button', onclick: () => closeTheater(true) }, 'cancel')
+      r.actions.includes('close') && h('button', { class: 'btn sec sm', type: 'button', onclick: () => closeTheater(true) }, 'cancel'),
+      L.peersBtn
     ].filter(Boolean))
   }
 }
@@ -3005,6 +3143,7 @@ function tickTheater (mine) {
   const v = mine.video
   if (r.done && mine.phase === 'start' && (v || mine.kind !== 'video')) {
     mine.phase = 'playing'
+    mine.loader.swarm.end() // not one more frame of it once the film decodes
     if (REOPEN.key === key(mine.hash, mine.idx)) REOPEN.key = null
     if (v && mine.wantPlay) { mine.wantPlay = false; v.play().catch(() => {}) } // may be refused without a user gesture: the controls are there
   } else if (r.done && mine.seek) {
@@ -3018,6 +3157,9 @@ function tickTheater (mine) {
   // only while something is actually being waited for: ordinary playback with a short buffer is not loading
   const busy = mine.phase === 'start' || !!mine.seek || !!mine.stall || !!mine.player?.holding
   const show = !!r.error || (busy && !r.done && (mine.phase === 'start' || now - since > 300)) || (r.done && now < mine.noticeUntil)
+  markNow(mine)
+  const word = mine.loader.swarm.tick(mine, r)
+  if (word != null) { mine.loader.peersBtn.hidden = !word; setText(mine.loader.peersBtn, word || mine.loader.peersBtn.textContent) }
   renderLoader(mine, r, show)
   renderMark(mine, show)
   renderPlayerDisk(mine)
@@ -3507,6 +3649,7 @@ function disposeTheater () {
   closePanel()
   tv.tracks.dispose()
   clearInterval(tv.watch); clearInterval(tv.tick); clearInterval(tv.alive)
+  tv.loader.swarm.end()
   tv.abort?.abort()
   tv.player?.destroy()
   if (tv.fixing) import('./fixaudio.js').then(fx => fx.cancel())

@@ -20,6 +20,22 @@ After a seek the same list shows "buffering at" the new place. A close button st
 
 When one of your other Motes holds part of what you play, a small diamond and that Mote's name stand at the right of the loader's first line, and beside the title while it plays: filled while that Mote sends, hollow while it only stands by. See [Streaming between your Motes](motes.md#the-mark-in-the-player).
 
+### The picture of the peers
+
+While a video loads from the network, a small picture above the steps shows who sends it. The square in the middle is this device: filled while data arrives, hollow while none does.
+
+| In the picture | What it is |
+| --- | --- |
+| a hollow ring on the outer circle | a peer the bridge is connecting to |
+| a small grey dot on the inner circle | a peer that is connected and sends nothing now |
+| a larger dot inside, with a line | a peer that is sending; a bigger dot and a stronger line mean a bigger share |
+| grains moving along a line | data from that peer, more often the faster it sends |
+| a teal diamond at the top | your other Motes: filled while they send, hollow while they only hold part (see [Streaming between your Motes](motes.md#the-mark-in-the-player)) |
+
+It is drawn from what the bridge measures once a second, and only that: no dot without a peer, no line without data. It cannot show who or where a peer is, since the page is only given a number for each one. At most 24 lines and 256 connected peers are drawn; the count in the words is the whole one. With a bridge that sends the page only a count of peers (0.9 and older), there are as many dots as peers, all waiting, and only the square and the diamond say that data arrives. Without the bridge it shows the WebRTC peers.
+
+**hide peers**, at the right of **cancel**, turns the picture off for this browser from then on, and **show peers** brings it back. There is no picture when the whole file is already on disk, after a seek, or when the window is too low for it (a phone held sideways). It stops when the video starts, and while the tab is hidden. When your system asks for reduced motion, it is a still picture that changes once a second.
+
 ## Stream health
 
 With the bridge, Mote tells you before you press play how well a torrent is likely to stream: whether enough people share it to send the file as fast as it plays.
