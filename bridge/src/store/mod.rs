@@ -112,7 +112,7 @@ pub struct Store {
     pub index: Mutex<Index>,
     dirty: AtomicBool,
     /// Serialises structural changes (add, mode, move, evict, delete). A request takes it only
-    /// through `ops_owned` + `to_end` (`with_ops`); the tick, start-up and tracker upkeep, which are
+    /// through `with_ops` / `with_ops_clear`, or `ops_clear` + `to_end`; the tick, start-up and tracker upkeep, which are
     /// tasks of their own, lock it directly.
     pub ops: Arc<tokio::sync::Mutex<()>>,
     activity: Mutex<HashMap<(Id20, usize), Arc<Activity>>>,
@@ -130,7 +130,7 @@ pub struct Store {
     /// Trackers a load could not decide on (not checked yet in this run): checked by
     /// `tracker_upkeep`, never under `ops`, which wakes on `upkeep`.
     to_ask: Mutex<Vec<String>>,
-    pub upkeep: tokio::sync::Notify,
+    pub upkeep: Arc<tokio::sync::Notify>,
     /// When each torrent librqbit stopped with an error may be started again.
     retry: Mutex<ErrorRetry>,
     /// Torrents taken out of the session and not loaded again: their load failed (their pieces wait
@@ -492,7 +492,7 @@ impl Store {
             rates: Default::default(),
             seen: Default::default(),
             to_ask: Default::default(),
-            upkeep: tokio::sync::Notify::new(),
+            upkeep: Default::default(),
             retry: Default::default(),
             unloaded: Default::default(),
             prerolls: Default::default(),
@@ -1096,7 +1096,10 @@ pub async fn add(app: &Arc<App>, body: &[u8], background: bool) -> Result<Value,
     }
     // Up to here (the resolve, the tracker checks, the wait for `ops`) a client that leaves ends
     // this request, and nothing is registered.
-    let g = ops_owned(app).await;
+    // One taken out whose files are still being synced is loaded again only after that.
+    let blocked = |id| app.store.saves.busy(id) && !in_session(app, id);
+    let id = meta.as_ref().map(|m| m.hash);
+    let g = ops_clear(&app.store, SAVE_WAIT, || id.is_some_and(blocked)).await;
     // Stop all sets `quiet`, then sweeps the loaded torrents under this lock: a resolve that ended
     // just before must not register behind it.
     if resolved {
@@ -1243,6 +1246,22 @@ async fn list_only(app: &App, add: AddTorrent<'_>) -> Result<librqbit::ListOnlyR
     }
 }
 
+fn in_session(app: &App, id: Id20) -> bool {
+    app.session.get(TorrentIdOrHash::Hash(id)).is_some()
+}
+
+/// Would starting this torrent (a play of its file `own`, a resume, a lease) wait for the disk under
+/// `ops`: its save is under way, and it must be loaded (again) first? One that only goes on from its
+/// pause never does.
+pub fn start_blocked(app: &App, id: Id20, own: Option<usize>) -> bool {
+    app.store.saves.busy(id)
+        && app.session.get(TorrentIdOrHash::Hash(id)).is_none_or(|h| {
+            run_of(&h) == Run::Errored
+                || refused_reload_due(app, &h, own)
+                || motes_reload_due(app, &h, own)
+        })
+}
+
 /// Bring one torrent in line with the plan: which files librqbit fetches, whether it runs,
 /// and which finished keep files move out of the cache. Caller holds `ops`.
 pub async fn apply(app: &App, id: Id20) {
@@ -1296,12 +1315,16 @@ async fn apply_as(app: &App, id: Id20, asked: Asked) {
         // something wants it to run, and no sooner than its backoff allows (`ErrorRetry`). A
         // pre-roll is no such reason (`Plan::run` leaves it out).
         app.store.drop_prerolls(id);
-        if p.run {
+        if p.run && !start_blocked(app, id, None) {
             restart_errored(app, &h, asked).await;
         }
         return;
     }
     let p = with_preroll(app, &h, run, p);
+    if p.run && run == Run::Paused && start_blocked(app, id, None) {
+        // the tick after its save goes on (a play waited for it already, `with_ops_clear`)
+        return;
+    }
     if p.run && run == Run::Paused {
         let r = reload_refused(app, h.clone(), None).await;
         if !start_after_reload(&h, &r, Arc::ptr_eq) {
@@ -1349,7 +1372,24 @@ pub async fn set_mode(
     }
     prepare_load(app, hx).await;
     let hx = hx.to_string();
-    with_ops(app, move |a| async move {
+    let id = Id20::from_str(&hx).map_err(fail_internal)?;
+    let h2 = hx.clone();
+    let blocked = move |app: &App| {
+        app.store.saves.busy(id)
+            && match mode {
+                Mode::Keep => !in_session(app, id),
+                Mode::Warm if !in_session(app, id) => true,
+                // a kept file goes back to the cache (`move_from_keep`)
+                _ => app.store.entry(&h2).is_some_and(|e| {
+                    let of = |i: usize| files.is_none_or(|f| f == i);
+                    e.files
+                        .iter()
+                        .enumerate()
+                        .any(|(i, f)| of(i) && f.kept.is_some())
+                }),
+            }
+    };
+    with_ops_clear(app, blocked, move |a| async move {
         let (app, hx) = (&*a, hx.as_str());
         let e = app
             .store
@@ -1430,7 +1470,9 @@ async fn drop_cache_locked(app: &App, hx: &str) -> Result<(), Fail> {
 
 pub async fn drop_cache(app: &Arc<App>, hx: &str) -> Result<(), Fail> {
     let hx = hx.to_string();
-    with_ops(app, move |a| async move {
+    let id = Id20::from_str(&hx).map_err(fail_internal)?;
+    let blocked = move |app: &App| app.store.saves.busy(id);
+    with_ops_clear(app, blocked, move |a| async move {
         let (app, hx) = (&*a, hx.as_str());
         if app.store.entry(hx).is_none() {
             return Err(Fail::NotFound("unknown torrent".into()));
@@ -1446,7 +1488,9 @@ pub async fn drop_cache(app: &Arc<App>, hx: &str) -> Result<(), Fail> {
 /// explicit choice.
 pub async fn forget(app: &Arc<App>, hx: &str, kept: Option<KeptAction>) -> Result<(), Fail> {
     let hx = hx.to_string();
-    with_ops(app, move |a| async move {
+    let id = Id20::from_str(&hx).map_err(fail_internal)?;
+    let blocked = move |app: &App| app.store.saves.busy(id);
+    with_ops_clear(app, blocked, move |a| async move {
         let (app, hx) = (&*a, hx.as_str());
         let Some(e) = app.store.entry(hx) else {
             // Not in the index (e.g. never registered): still drop it from the session.
@@ -1760,6 +1804,10 @@ pub async fn tick(app: &App) {
     if !app.store.persistent && !page_alive(app) {
         // --no-cache keeps the old dead-man switch: no page for 90 s, drop everything.
         for id in ids {
+            // one whose data is still being synced goes at the tick after that
+            if app.store.saves.busy(id) {
+                continue;
+            }
             drop_from_session(app, id).await;
             app.store.index.lock().unwrap().torrents.remove(&hex(id));
             app.store.forget_runtime(id, Gone::Torrent);
@@ -1796,6 +1844,7 @@ pub async fn tick(app: &App) {
                 app.store.any_readers(id),
                 app.store.holds_preroll(id),
                 app.store.copying(&hx, None),
+                app.store.saves.busy(id),
             );
             rows.push((hx, cached_bytes(app, id, &e), e.last_used, pin));
         }
@@ -1927,7 +1976,9 @@ async fn recount(app: &App, ids: &[Id20]) {
             .unwrap()
             .get(&id)
             .and_then(|r| r.recounted);
-        if !counter_reload_due(&files, app.store.any_readers(id), last, t) || !app.store.info_ok(id)
+        if !counter_reload_due(&files, app.store.any_readers(id), last, t)
+            || app.store.saves.busy(id)
+            || !app.store.info_ok(id)
         {
             continue;
         }
@@ -2819,7 +2870,7 @@ mod tests {
         assert!(body_of(&code, "asyncfntake_ended(").contains("store.take_copies(|c|c.hx==hx)"));
         assert!(!body_of(&code, "pub(super)fncancel_copies(").contains(".await"));
         let batch = body_of(&code, "asyncfnkeep_batch(");
-        assert!(batch.contains("Fail>{ifstore.copying(hx,None){returnOk(None);}"));
+        assert!(batch.contains("ifstore.copying(hx,None)||store.saves.busy(id){returnOk(None);}"));
         assert!(batch.contains("p.exists()||places.contains(&folded(&p))"));
         let mv = body_of(&code, "pub(super)asyncfnmove_to_keep(");
         assert!(!mv.contains("copy_checked") && !mv.contains("note_part"));
@@ -2842,7 +2893,7 @@ mod tests {
 
     /// S1, by the sources: `ops` is locked plainly only by the tasks of their own (the tick,
     /// start-up, the start sweep, tracker upkeep); everything a request reaches takes it through
-    /// `ops_owned` and runs it `to_end`.
+    /// `ops_clear` or `under` and runs it `to_end`.
     #[test]
     fn requests_take_ops_only_through_the_helper() {
         let allowed = [
@@ -2877,8 +2928,59 @@ mod tests {
             }
             // a save after a pause is a task of its own too, and gives the lock to its write
             assert_eq!(owned.len(), 3);
-            assert!(within("asyncfnsave(", owned[0]));
-            assert!(within("asyncfnops_owned(", owned[1]));
+            // what waits for a save waits without the lock, and looks again under it
+            let clear = body_of(&code, "pub(super)asyncfnops_clear(");
+            assert!(clear.contains(
+                "if!blocked()||tokio::time::Instant::now()>=end{returng;}drop(g);\
+                 let_=tokio::time::timeout_at(end,ended).await;"
+            ));
+            // a torrent whose save is under way is left alone by what can wait, and each request
+            // that would take it out, load it or delete it waits first
+            for (sig, want) in [
+                (
+                    "asyncfnrefresh_trackers(",
+                    "due=act==Act::Reload&&!app.store.saves.leave(h.info_hash());",
+                ),
+                ("asyncfnrecount(", "||app.store.saves.busy(id)"),
+                (
+                    "asyncfnkeep_batch(",
+                    "store.saves.busy(id){returnOk(None);}",
+                ),
+                ("asyncfnsettle_all(", "store.saves.busy(id)){continue;}"),
+                (
+                    "pub(super)asyncfnload_unloaded(",
+                    "!app.store.saves.busy(id)",
+                ),
+                (
+                    "pubasyncfntick(",
+                    "ifapp.store.saves.busy(id){continue;}drop_from_session(app,id).await;",
+                ),
+                (
+                    "pubasyncfntick(",
+                    "app.store.copying(&hx,None),app.store.saves.busy(id),);",
+                ),
+                (
+                    "asyncfnapply_as(",
+                    "ifp.run&&!start_blocked(app,id,None){restart_errored(",
+                ),
+                (
+                    "asyncfnapply_as(",
+                    "ifp.run&&run==Run::Paused&&start_blocked(app,id,None){return;}",
+                ),
+                ("pubasyncfnset_mode(", "with_ops_clear(app,blocked,"),
+                ("pubasyncfndrop_cache(", "with_ops_clear(app,blocked,"),
+                ("pubasyncfnforget(", "with_ops_clear(app,blocked,"),
+                ("pubasyncfnresume_files(", "with_ops_clear(app,blocked,"),
+                ("pubasyncfnresume_all(", "with_ops_clear(app,blocked,"),
+                (
+                    "pubasyncfnwith_ops_clear<",
+                    "ops_clear(&app.store,SAVE_WAIT,||blocked(app)).await;",
+                ),
+            ] {
+                assert!(body_of(&code, sig).contains(want), "{want} in {sig}");
+            }
+            assert!(within("asyncfnsave(", owned[1]));
+            assert!(within("pub(super)asyncfnops_clear(", owned[0]));
             assert!(within("asyncfnunder<", owned[2]));
             assert!(body_of(&code, "pubasyncfnto_end").contains("tokio::spawn("));
         }
@@ -2963,7 +3065,7 @@ mod tests {
                     "if!saves.wanted(session,h){returnOk(Flush::Skip);}",
                     "Snapshot::take(session,h)",
                     "one.lock()",
-                    "snap.sync(&c,sync,||all.wanted(&s,&of))?",
+                    "snap.sync(&c,noting,||all.wanted(&s,&of))?",
                     "letguard=ops.clone().lock_owned().await;\
                      if!saves.wanted(session,h){returnOk(Flush::Skip);}",
                     "snap.write(&c,&synced)?;drop(guard);",
@@ -2986,10 +3088,11 @@ mod tests {
             assert!(
                 inner("pubasyncfnflush_at_exit(").starts_with("{if!app.store.persistent{return;}")
             );
+            assert!(inner("pubasyncfnflush_at_exit(")
+                .contains("flush_all(&app.session,&app.store,sync_file,EXIT_FLUSH_WAIT).await"));
             let exit = inner("pub(super)asyncfnflush_all(");
-            assert!(exit.starts_with(
-                "{letOk(_g)=tokio::time::timeout(EXIT_FLUSH_WAIT,store.ops.lock()).awaitelse{"
-            ));
+            assert!(exit
+                .starts_with("{letOk(_g)=tokio::time::timeout(limit,store.ops.lock()).awaitelse{"));
             in_order(
                 exit,
                 &[
@@ -3002,7 +3105,7 @@ mod tests {
                     "{failed+=1;first=first.or(os);}reached+=1;",
                     "forhinrest{count(flush(h).await);}",
                     "fortinsyncing{count(t.await.unwrap_or(Err(None)));}",
-                    "tokio::time::timeout(EXIT_FLUSH_WAIT,pass).await;",
+                    "tokio::time::timeout(limit,pass).await;",
                     "exit_flush_line(total,reached,failed,first)",
                 ],
             );

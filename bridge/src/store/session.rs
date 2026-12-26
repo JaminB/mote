@@ -123,8 +123,9 @@ pub(super) async fn drop_from_session(app: &App, id: Id20) {
 /// What a torrent taken out of the session (`take_out`) keeps of its verified pieces.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Resume {
-    /// What librqbit holds of them (`resume_data`), else its resume file on disk, read before the
-    /// delete takes it (`resume_source`): while it still checks, or after an error.
+    /// What librqbit holds of them (`resume_data`), of a paused one only those whose data is known to
+    /// be on disk (`Saves::durable`: all of them once its save ended); else its resume file on disk,
+    /// read before the delete takes it (`resume_source`): while it still checks, or after an error.
     Keep,
     /// None: its next load checks every piece (its data moved, or it is not loaded again).
     Discard,
@@ -156,19 +157,21 @@ pub(super) async fn take_out(
     let resume = match resume {
         Resume::Keep => {
             let dump = resume_data(session, id);
-            // Only when librqbit has none in memory (checking, or in error): the file it last
-            // wrote, which the delete below removes. A paused or live one's memory is newer.
-            let on_disk = || {
-                let len = session
-                    .get(TorrentIdOrHash::Hash(id))?
-                    .with_metadata(|m| m.lengths().piece_bitfield_bytes())
-                    .ok()?;
-                let file = std::fs::read(resume_path(&store.dirs.cache, &hex(id))).ok();
-                Some((file, len))
-            };
-            match dump {
-                Some(d) => Some(d),
-                None => on_disk().and_then(|(file, len)| resume_source(None, file, len)),
+            let h = session.get(TorrentIdOrHash::Hash(id));
+            let file = || std::fs::read(resume_path(&store.dirs.cache, &hex(id))).ok();
+            match (dump, h) {
+                (Some(d), Some(h)) if run_of(&h) == Run::Paused => {
+                    store.saves.durable(&h, file(), d)
+                }
+                // A running one's memory is newer than its file, and its last pieces may not be on
+                // disk yet: kept as librqbit's own writes keep them, or each reload while it
+                // fetches would fetch up to 16 MiB again.
+                (Some(d), _) => Some(d),
+                // None in memory (checking, or in error): the file librqbit last wrote, which the
+                // delete below removes.
+                (None, h) => h
+                    .and_then(|h| h.with_metadata(|m| m.lengths().piece_bitfield_bytes()).ok())
+                    .and_then(|len| resume_source(None, file(), len)),
             }
         }
         Resume::Discard => None,
@@ -665,6 +668,22 @@ impl Snapshot {
         .ok()
     }
 
+    /// Its pieces that lie only in files of `synced`: durable once those are.
+    pub(super) fn covered(&self, synced: &HashSet<PathBuf>) -> Vec<u8> {
+        let mut b = self.mem.clone();
+        for (&(off, len, pad), rel) in self.files.iter().zip(&self.rels) {
+            if pad || len == 0 || self.piece == 0 || synced.contains(rel) {
+                continue;
+            }
+            for p in off / self.piece..=(off + len - 1) / self.piece {
+                if let Some(x) = b.get_mut((p / 8) as usize) {
+                    *x &= !(0x80 >> (p % 8));
+                }
+            }
+        }
+        b
+    }
+
     /// The data of the pieces it adds to the resume file on disk made durable, file by file
     /// (`sync`: `sync_file`), as long as `wanted`: the files synced, for `write`. `None`: nothing
     /// to write, or given up.
@@ -752,12 +771,6 @@ pub(super) fn flush_failed_line(failed: usize, os: Option<i32>) -> String {
     format!("cache: the pieces of {failed} paused torrent(s) were not saved{os}; they are fetched or checked again")
 }
 
-/// `ops` for a request: waiting for it ends with the request (a client that left piles nothing up
-/// behind the lock), and the guard is owned, for `to_end`.
-pub(super) async fn ops_owned(app: &App) -> tokio::sync::OwnedMutexGuard<()> {
-    app.store.ops.clone().lock_owned().await
-}
-
 /// Runs `section` under `guard` to its end, in a task of its own: axum drops a request's future
 /// when its client leaves, and a section dropped between a `take_out` and its load would leave
 /// the torrent out of the session and of `Store::unloaded`, its pieces lost. Only what runs under
@@ -807,7 +820,22 @@ impl<T> Ended for Result<T, Fail> {
     }
 }
 
-/// `ops_owned`, then `section` (given the app) `to_end` (`under`).
+/// `with_ops` for a section that may take out, load or delete a torrent: it waits first, without
+/// `ops`, for the save of one `blocked` names (`ops_clear`, `SAVE_WAIT` at most).
+pub async fn with_ops_clear<T: Ended + Send + 'static, F>(
+    app: &Arc<App>,
+    blocked: impl Fn(&App) -> bool,
+    section: impl FnOnce(Arc<App>) -> F,
+) -> T
+where
+    F: std::future::Future<Output = T> + Send + 'static,
+{
+    let g = ops_clear(&app.store, SAVE_WAIT, || blocked(app)).await;
+    to_end(g, section(app.clone())).await
+}
+
+/// `ops` for a request, then `section` (given the app) `to_end` (`under`): waiting for it ends with
+/// the request (a client that left piles nothing up behind the lock).
 pub async fn with_ops<T: Ended + Send + 'static, F>(
     app: &Arc<App>,
     section: impl FnOnce(Arc<App>) -> F,
@@ -1105,6 +1133,8 @@ pub(super) async fn load_unloaded(app: &App) {
             .unwrap()
             .keys()
             .filter(|hx| retry.ready(&key(hx), now))
+            // its files are still being synced: opening them would wait for that, under `ops`
+            .filter(|hx| Id20::from_str(hx).map_or(true, |id| !app.store.saves.busy(id)))
             .cloned()
             .collect()
     };
@@ -1184,7 +1214,7 @@ pub async fn flush_at_exit(app: &App) {
         // a temporary run: its cache directory is deleted a moment later
         return;
     }
-    if let Some(l) = flush_all(&app.session, &app.store, sync_file).await {
+    if let Some(l) = flush_all(&app.session, &app.store, sync_file, EXIT_FLUSH_WAIT).await {
         elogln!("{l}");
     }
 }
@@ -1195,13 +1225,15 @@ pub async fn flush_at_exit(app: &App) {
 /// run outside it) leaves the files as they are. The syncs after a pause write nothing from here on
 /// (`Saves::close`): a torrent whose sync is under way is written by this one as soon as that sync
 /// ends, beside the others (`SAVES_AT_ONCE` at most), so a slow one holds up no other. Answers the
-/// line to log, if anything was left.
+/// line to log, if anything was left. `limit`: `EXIT_FLUSH_WAIT` (a test that a slow disk must not
+/// fail gives more).
 pub(super) async fn flush_all(
     session: &Arc<librqbit::Session>,
     store: &Store,
     sync: impl Fn(&Path, &Path) -> std::io::Result<()> + Send + Clone + 'static,
+    limit: std::time::Duration,
 ) -> Option<String> {
-    let Ok(_g) = tokio::time::timeout(EXIT_FLUSH_WAIT, store.ops.lock()).await else {
+    let Ok(_g) = tokio::time::timeout(limit, store.ops.lock()).await else {
         return Some("cache: the pieces of paused torrents were not saved at exit: busy".into());
     };
     store.saves.close();
@@ -1235,7 +1267,7 @@ pub(super) async fn flush_all(
             count(t.await.unwrap_or(Err(None)));
         }
     };
-    let _ = tokio::time::timeout(EXIT_FLUSH_WAIT, pass).await;
+    let _ = tokio::time::timeout(limit, pass).await;
     exit_flush_line(total, reached, failed, first)
 }
 
@@ -2190,6 +2222,31 @@ mod tests {
         assert!(out.join("a").exists(), "no pieces kept");
         session.stop().await;
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn only_pieces_whose_every_file_is_synced_are_covered() {
+        let (a, b, pad, c) = ("a", "b", "p", "c");
+        // pieces of 10: a 0-1 and part of 2, b the rest of 2, padding in 3 with c, piece 4 not had
+        let s = Snapshot {
+            hx: String::new(),
+            mem: vec![0xf0],
+            piece: 10,
+            files: vec![
+                (0, 25, false),
+                (25, 5, false),
+                (30, 5, true),
+                (35, 15, false),
+            ],
+            rels: [a, b, pad, c].map(PathBuf::from).to_vec(),
+        };
+        let of = |n: &[&str]| s.covered(&n.iter().map(PathBuf::from).collect());
+        assert_eq!(of(&[]), [0x00]);
+        assert_eq!(of(&[a]), [0xc0], "piece 2 is b's too");
+        assert_eq!(of(&[b]), [0x00]);
+        assert_eq!(of(&[a, b]), [0xe0]);
+        assert_eq!(of(&[c]), [0x10], "padding is on no disk; no piece it lacks");
+        assert_eq!(of(&[a, b, c]), [0xf0]);
     }
 
     #[test]

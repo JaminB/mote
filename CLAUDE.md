@@ -945,23 +945,36 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   the disk, a failed sync or write, a missing file at a pause, closing the console window mid-exit. A stored info dict that
   is torn or another torrent's is refused before librqbit sees it (`info_usable`) and written again by the next add (0.8.0).
 * Saves after a pause (0.9.1, `store/saves.rs`): 0.9.0 synced the data under the tick's `ops`, so on a busy disk every
-  play, mode change and add waited for it (one fsync took up to 16 s). Now `pause` only starts a task (`save_later`), and
-  `save` takes a snapshot of the bitfield (`Snapshot`), syncs the data without `ops`, then takes `ops`, looks again
-  (`Saves::wanted`: the same handle in the session, still paused, not paused again since, no exit under way) and writes
-  that snapshot, never newer pieces; otherwise nothing (the file is only older). The write stays under `ops`: outside it a
-  take-out could put back a file with fewer pieces (a keep move) between the look and the write, which would claim them
-  again. The bitfield file's own fsync runs after `ops` is let go, through the open file: it only makes durable what is
-  there. `write` reads the file again and writes nothing if it lost pieces whose data was not synced. At most
-  `SAVES_AT_ONCE` (2) torrents at a time, one task per torrent: a pause during its save makes it go round again, and a
-  resume, a take-out or an eviction ends its sync between two files. The exit (`flush_all`) closes the saves once it
-  has `ops` and writes every torrent itself; one whose sync is under way is written as soon as that sync ends (its lock,
-  `sync_lock`, waited for in a blocking task, so also after the 3 s while the runtime's 10 s shutdown lasts), beside the
-  others. A failure is said only of a torrent still paused. A file being synced can be renamed, linked and deleted, and
-  its directory removed (tested on Windows, NTFS; on a volume without POSIX deletes, exFAT, an eviction during a sync
-  can leave that file, and a load right after a take-out during the bitfield's fsync can fail and be tried again by the
-  tick). Costs: a crash within a slow sync loses what 0.9.0 had saved by then (refetched); a torrent resumed while one
-  of its files is synced may wait for the disk on its own writes, as any program's would. Still under `ops`: the
-  index's own save (`Store::save`, an fsync, in the tick and in most requests). Never run on a busy disk by hand.
+  play, mode change and add waited for it (one fsync took up to 16 s). Now `pause` only starts a task (`save_later`),
+  and `save` takes a snapshot of the bitfield (`Snapshot`), syncs the data without `ops`, then takes `ops`, looks
+  again (`Saves::wanted`: the same handle in the session, still paused, not paused again since, no exit under way) and
+  writes that snapshot, never newer pieces; otherwise nothing (the file is only older). The write stays under `ops`:
+  outside it a take-out could put back a file with fewer pieces (a keep move) between the look and the write, which
+  would claim them again. The bitfield file's own fsync runs after `ops` is let go, through the open file: it only
+  makes durable what is there. `write` reads the file again and writes nothing if it lost pieces whose data was not
+  synced. At most `SAVES_AT_ONCE` (2) torrents at a time, one task per torrent: a pause during its save makes it go
+  round again, and a resume, a take-out or an eviction ends its sync between two files. The exit (`flush_all`) closes
+  the saves once it has `ops` and writes every torrent itself; one whose sync is under way is written as soon as that
+  sync ends (its lock, `sync_lock`, waited for in a blocking task, so also after the 3 s while the runtime's 10 s
+  shutdown lasts), beside the others. A failure is said only of a torrent still paused. A file being synced can be
+  renamed, linked, deleted and opened for writing, and its directory removed, but on Windows (NTFS, measured) each of
+  these waits for the sync to end, as does closing a handle that wrote, up to 28 s for a few hundred fresh MB; reads
+  and writes through a handle already open do not. So a torrent with a save queued or under way (`Saves::busy`) is
+  left alone by what can wait: tracker upkeep (`leave`, woken when a save ends), the counter reload, keep moves and
+  commits, evictions (also when nothing else can go: the cache is over its limit until then), loads again and a
+  lease's or a mode's start that needs a reload, all looked at again by the tick. A request that must take it out,
+  load it or delete it (a play that needs a reload, a kept file back to the cache, a drop, a forget, an add) waits for
+  that save without `ops`, 30 s at most (`ops_clear`, `SAVE_WAIT`), then takes `ops` and goes on, holding it for the
+  disk if the sync still runs; a play that only goes on from the pause never waits. A paused torrent taken out keeps
+  only the pieces known to be on disk (`Saves::durable`: its older resume file and what its save synced, also after a
+  save that failed), the rest is fetched again; with no resume file and nothing synced its data is checked in full. A
+  running one's take-out (the counter reload, a keep move) still keeps all of memory, pieces not synced yet included,
+  as before 0.9.1: otherwise each would fetch up to 16 MiB again. A sync over 60 s is said once in the log. (On a
+  volume without POSIX deletes, exFAT, an eviction during a sync can leave that file, and a load right after a
+  take-out during the bitfield's fsync can fail and be tried again by the tick). Costs: a crash within a slow sync
+  loses what 0.9.0 had saved by then (refetched); a torrent resumed while one of its files is synced may wait for the
+  disk on its own writes, as any program's would. Still under `ops`: the index's own save (`Store::save`, an fsync, in
+  the tick and in most requests). Never run on a busy disk by hand.
 * Keep moves (0.8.0): a torrent's finished keep files leave the cache together (`move_to_keep`): taken out once keeping its
   pieces, which files and names decided by `plan_keep` (backoff, an unsafe place, no free name: each skipped alone; no
   name given twice in a batch, also not two differing only in case), then the files moved one per blocking task under
