@@ -1009,6 +1009,10 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   save that fails there is a failed move. `land` does not wait: the file has moved by then, so a crash before the
   index names it costs the same either way (its data fetched again, the copy in the keep directory left under a name
   no one knows); but on a slow disk that can now be every file of a batch whose save has not ended, where it was one.
+  A file never lands under a name the index in memory or on disk has for another file (`Store::kept_names`, kept over a
+  save under way or failed; nothing waits): after a crash an old entry whose file is gone finds nothing there rather
+  than another torrent's file to play or delete. `kept_path` takes only a file of the entry's length: one the owner
+  replaced by another of a different length counts as gone at the next start, and stays in the keep directory.
   The exit starts its save at `pause_all` and waits for it last (`save_at_exit`, 3 s; then the runtime's 10 s
   shutdown); a restart stops a write left over from that before the new process runs (`IndexFile::stop`, never between
   a write's look and its rename). An add and `POST /t?trackers=1` only mark the index, as before: the tick saves it.

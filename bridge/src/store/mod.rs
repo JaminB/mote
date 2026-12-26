@@ -856,10 +856,11 @@ impl Store {
         self.stuck.lock().unwrap().remove(&id);
     }
 
-    /// Kept file on disk, if it is still there.
+    /// Kept file on disk, if it is still there: a file of its length (another is not it).
     pub fn kept_path(&self, f: &FileEntry) -> Option<PathBuf> {
         let p = join_inside(&self.dirs.keep, f.kept.as_ref()?)?;
-        p.is_file().then_some(p)
+        let m = std::fs::metadata(&p).ok()?;
+        (m.is_file() && m.len() == f.length).then_some(p)
     }
 
     /// File `idx` of `hx`, kept and on disk, as the index says now (a play that waited for `ops`

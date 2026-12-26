@@ -3,6 +3,21 @@ use super::*;
 /// How long an answer waits for the index to be on disk (`Store::saved`).
 const ANSWER_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// Names in the keep directory (`folded`), each with the files said to be kept there: a torrent and
+/// its file's number.
+pub(super) type Names = HashMap<String, HashSet<(String, usize)>>;
+
+/// The names `index` gives its kept files, added to `to`.
+fn add_names(to: &mut Names, index: &Index) {
+    for (hx, t) in &index.torrents {
+        for (i, f) in t.files.iter().enumerate() {
+            if let Some(rel) = &f.kept {
+                to.entry(folded(rel)).or_default().insert((hx.clone(), i));
+            }
+        }
+    }
+}
+
 /// index.json and its one writer. The snapshot is taken and written with `writing` held, so a write
 /// always has the newest state and never lands on a newer one, and saves asked for while one runs
 /// become the next one. A write is an fsync, many seconds on a busy disk: it runs on a blocking
@@ -17,6 +32,9 @@ pub struct IndexFile {
     marked: AtomicU64,
     /// `marked` as the newest snapshot on disk had it; behind it: dirty, or that write failed.
     saved: AtomicU64,
+    /// The kept files' names as index.json has them, and, from the start of a write until one
+    /// succeeds, also as that write would (`Store::kept_names`).
+    names: Mutex<Names>,
     /// The writes that ended, failed ones too: how many, and what the last one had of `marked`.
     tried: tokio::sync::watch::Sender<(u64, u64)>,
     writing: Mutex<()>,
@@ -34,9 +52,13 @@ pub struct IndexFile {
 pub(super) type Hook = Arc<dyn Fn() -> std::io::Result<()> + Send + Sync>;
 
 impl IndexFile {
+    /// `index`: as just read from `path`.
     pub(super) fn new(path: PathBuf, index: Arc<Mutex<Index>>) -> IndexFile {
+        let mut names = Names::new();
+        add_names(&mut names, &index.lock().unwrap());
         IndexFile {
             path,
+            names: Mutex::new(names),
             index,
             marked: AtomicU64::new(0),
             saved: AtomicU64::new(0),
@@ -58,9 +80,18 @@ impl IndexFile {
         let r = if marked == self.saved.load(Ordering::SeqCst) {
             Ok(())
         } else {
-            let snapshot = self.index.lock().unwrap().clone();
-            save_index(&self.path, &snapshot, |f| self.sync(f), || self.may_place())
-                .inspect(|()| self.saved.store(marked, Ordering::SeqCst))
+            // both under `index`, so no name it has is dropped there before it is known here
+            let snapshot = {
+                let index = self.index.lock().unwrap();
+                add_names(&mut self.names.lock().unwrap(), &index);
+                index.clone()
+            };
+            save_index(&self.path, &snapshot, |f| self.sync(f), || self.may_place()).inspect(|()| {
+                let mut names = Names::new();
+                add_names(&mut names, &snapshot);
+                *self.names.lock().unwrap() = names;
+                self.saved.store(marked, Ordering::SeqCst)
+            })
         };
         self.tried.send_modify(|t| *t = (t.0 + 1, marked));
         r
@@ -131,6 +162,15 @@ impl IndexFile {
 impl Store {
     pub fn mark_dirty(&self) {
         self.file.marked.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// The names in the keep directory a file is said to be kept under, by the index now or by the
+    /// one a crash would leave on disk, whether or not anything is there. No wait for a save.
+    pub(super) fn kept_names(&self) -> Names {
+        let index = self.index.lock().unwrap();
+        let mut names = self.file.names.lock().unwrap().clone();
+        add_names(&mut names, &index);
+        names
     }
 
     /// The index on disk before the caller answers (every change marked so far), `ANSWER_WAIT` at
@@ -229,6 +269,45 @@ mod tests {
         fn end(self) {
             let _ = std::fs::remove_dir_all(&self.d);
         }
+    }
+
+    /// A name in the keep directory is known from the moment an index has it, in memory or on disk,
+    /// until neither has: over a save under way, over one that failed, and from the start.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_kept_name_is_known_until_no_index_has_it() {
+        let mut bed = Bed::new("names");
+        let known = |s: &Store| {
+            let mut v: Vec<String> = s.kept_names().into_keys().collect();
+            v.sort();
+            v
+        };
+        let keep = |s: &Store, name: Option<&str>| {
+            let mut e = entry(vec![file(Mode::Keep, false, false)]);
+            e.files[0].kept = name.map(PathBuf::from);
+            s.index.lock().unwrap().torrents.insert(H.into(), e);
+            s.mark_dirty();
+        };
+        assert!(known(&bed.store).is_empty());
+        keep(&bed.store, Some("X.mkv"));
+        assert_eq!(known(&bed.store), ["x.mkv"], "in memory");
+        bed.go.send(Ok(())).unwrap();
+        bed.store.saved().await;
+        bed.began().await;
+        assert_eq!(known(&test_store(&bed.d)), ["x.mkv"], "read at a start");
+        keep(&bed.store, None);
+        assert_eq!(known(&bed.store), ["x.mkv"], "on disk still");
+        bed.store.save_soon();
+        bed.began().await;
+        assert_eq!(known(&bed.store), ["x.mkv"], "its save under way");
+        keep(&bed.store, Some("y.mkv"));
+        bed.go.send(Err(std::io::Error::other("full"))).unwrap();
+        let mut tried = bed.store.file.tried.subscribe();
+        let _ = tried.wait_for(|t| t.0 == 2).await;
+        assert_eq!(known(&bed.store), ["x.mkv", "y.mkv"], "its save failed");
+        bed.go.send(Ok(())).unwrap();
+        bed.store.saved().await;
+        assert_eq!(known(&bed.store), ["y.mkv"], "on disk no more");
+        bed.end();
     }
 
     /// A request's section ends and lets `ops` go before its save; its answer waits for the save.
