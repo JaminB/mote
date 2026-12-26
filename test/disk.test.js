@@ -425,6 +425,28 @@ describe('the free space of /state, in words', () => {
     expect(says(c, 0, 0, true)).toEqual({ line: 'plays without peers · cleared when room is needed', links: ['keep'], choice: [['keep', 'on disk until you delete it · no download', false]] })
     expect(says(c, 0, 3 * GB, false)).toEqual({ line: 'plays without peers · 3.0 GB free on the keep disk', links: [], choice: [['keep', 'needs 4.2 GB · 3.0 GB free', true]] })
   })
+  it('offers no keep while it is warmed when the keep disk cannot take the copy', () => {
+    const w = one(file('warm', GB, 4.2 * GB))
+    const stop = ['stopWarm', 'what is on disk stays cached', false]
+    const small = says(w, 60 * GB, 3 * GB, false)
+    expect(small).toMatchObject({ links: ['stopWarm'], choice: [['keep', 'needs 4.2 GB · 3.0 GB free', true], stop] })
+    expect(small.line).toMatch(/ · 3\.0 GB free on the keep disk$/)
+    // room, or not known; on one volume a keep takes no more than the warm that runs, whatever is free
+    for (const x of [[60 * GB, 5 * GB, false], [null, null, null], [undefined, undefined, undefined], [0, 0, true], [0, 60 * GB, false]]) {
+      const l = says(w, ...x)
+      expect(l).toMatchObject({ links: ['keep', 'stopWarm'], choice: [['keep', 'on disk until you delete it', false], stop] })
+      expect(l.line).not.toMatch(/free/)
+    }
+  })
+  it('counts what was not asked for yet when a keep would take it along', () => {
+    const s = setOf({ [A]: [file('warm', 0), none(), none()] }, refsOf(A, 3))
+    expect(s.open).toBeGreaterThan(0)
+    expect(says(s, 2 * GB, 60 * GB, false, { noun: 'episode' })).toMatchObject({ links: ['stopWarm'], choice: [['keep', 'needs 3.0 GB · 2.0 GB free', true], ['stopWarm', 'what is on disk stays cached', false]] })
+    expect(says(s, 60 * GB, 60 * GB, false, { noun: 'episode' }).links).toEqual(['keep', 'stopWarm'])
+  })
+  it('says nothing of the keep disk while it is kept, or once it is', () => {
+    for (const f of [file('keep', GB, 4.2 * GB), kept(4.2 * GB)]) expect(says(one(f), 0, 0, false).line).not.toMatch(/free/)
+  })
   it('counts a season as a whole', () => {
     const s = setOf({ [A]: [none(), none(), none()] }, refsOf(A, 3))
     expect(says(s, 60 * GB, 2 * GB, false, { noun: 'episode' })).toMatchObject({ line: '3 episodes · 3.0 GB · 2.0 GB free on the keep disk', links: ['warm'] })

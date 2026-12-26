@@ -350,10 +350,11 @@ export function roomOf (state) {
 
 /**
  * Whether warm and keep can work. room: roomOf's. { limit, used } of the cache; cacheFree, keepFree (bytes free on
- * their disks) and sameVolume (a kept file is a hard link, so it takes no second copy) are null when the bridge
+ * their disks) and sameVolume (a kept file is the cached one moved, so it takes no second copy) are null when the bridge
  * does not say: unknown is never a refusal.
  * The page checks the set because the bridge checks each request: a season sent file by file would pass, then
- * push out its own first episodes. -> { warm: { ok, why, evicts }, keep: { ok, why, disk } }
+ * push out its own first episodes. -> { warm: { ok, why, evicts }, keep: { ok, why, disk }, copy: { ok, why, disk } }
+ * copy: the keep disk alone, for what is on its way into the cache already: on the cache's volume it takes no more.
  */
 export function fits (st, { limit = null, used = 0, cacheFree = null, keepFree = null, sameVolume = null } = {}) {
   const warm = { ok: true, why: '', evicts: 0 }
@@ -367,10 +368,14 @@ export function fits (st, { limit = null, used = 0, cacheFree = null, keepFree =
   // fetched into the cache first; on another disk the whole file is then copied
   const second = sameVolume === false
   if (free(cacheFree) && st.need > cacheFree) Object.assign(keep, { ok: false, why: `needs ${fmtBytes(st.need)} · ${fmtBytes(cacheFree)} free`, disk: `${fmtBytes(cacheFree)} free on the cache disk` })
-  else if (free(keepFree) && (second ? st.cacheable : st.need) > keepFree) Object.assign(keep, { ok: false, why: `needs ${fmtBytes(second ? st.cacheable : st.need)} · ${fmtBytes(keepFree)} free`, disk: `${fmtBytes(keepFree)} free on the keep disk` })
-  return { warm, keep }
+  const n = second ? st.cacheable : st.need
+  const small = free(keepFree) && n > keepFree ? { ok: false, why: `needs ${fmtBytes(n)} · ${fmtBytes(keepFree)} free`, disk: `${fmtBytes(keepFree)} free on the keep disk` } : null
+  if (keep.ok && small) Object.assign(keep, small)
+  return { warm, keep, copy: (second && small) || { ok: true, why: '', disk: '' } }
 }
-const ANY = { warm: { ok: true, why: '', evicts: 0 }, keep: { ok: true, why: '', disk: '' } }
+const ANY = { warm: { ok: true, why: '', evicts: 0 }, keep: { ok: true, why: '', disk: '' }, copy: { ok: true, why: '', disk: '' } }
+// Whether a keep pressed now can work: all of it has to fit, but of a set all of which is being warmed only the copy.
+const keepFit = (st, fit) => st.state === 'fetching' && !st.open ? fit.copy : fit.keep
 
 // What a press can do now, in display order, at most two: { id, mode, label }.
 const LABEL = { warm: 'warm', keep: 'keep', stopWarm: 'stop warming', stopKeep: 'stop keeping', resume: 'resume', retry: 'try again' }
@@ -423,7 +428,11 @@ function progressWords (st, live, noun) {
 export function lineWords (st, fit = ANY, live = null, { version = '', noun = '', origin = '', elsewhere = 0 } = {}) {
   const count = noun && plural(st.units, noun)
   const adds = noun && elsewhere > 0 && `${elsewhere} not in this library`
-  const line = (label, cls, words, more = {}) => ({ label, cls, words, warn: false, fraction: null, links: actsOf(st), ...more })
+  const k = keepFit(st, fit)
+  // while it is warmed: no keep where its disk cannot take the copy, and the words end with why
+  const acts = actsOf(st)
+  const no = st.state === 'fetching' && !k.ok && acts.some(a => a.id === 'keep')
+  const line = (label, cls, words, more = {}) => ({ label, cls, words: no ? join([words, k.disk]) : words, warn: false, fraction: null, links: no ? acts.filter(a => a.id !== 'keep') : acts, ...more })
   if (st.state === 'fetching') {
     const label = STATE_LABEL[st.mode === 'keep' ? 'keeping' : 'warming']
     const cls = st.mode === 'keep' ? 'keeping' : 'warming'
@@ -441,8 +450,7 @@ export function lineWords (st, fit = ANY, live = null, { version = '', noun = ''
     return line('kept', 'kept', words, { links: [{ id: 'files', mode: null, label: 'files' }] })
   }
   if (st.state === 'cached') {
-    const keep = fit.keep.ok
-    return line('cached', 'cached', join([count, 'plays without peers', keep ? 'cleared when room is needed' : fit.keep.disk]), { links: keep ? actsOf(st) : [] })
+    return line('cached', 'cached', join([count, 'plays without peers', k.ok ? 'cleared when room is needed' : k.disk]), { links: k.ok ? actsOf(st) : [] })
   }
   const links = actsOf(st).filter(a => fit[a.id].ok)
   const why = !fit.keep.ok ? fit.keep.disk : !fit.warm.ok ? fit.warm.why : ''
@@ -557,7 +565,7 @@ export function choices (st, fit = ANY, { noun = '', remote = false } = {}) {
     retry: () => 'start it again'
   }
   return actsOf(st).map(a => {
-    const f = st.state === 'fetching' ? null : fit[a.id]
+    const f = a.id === 'keep' ? keepFit(st, fit) : fit[a.id] // none for a stop, resume or try again
     const no = !!f && !f.ok
     return { ...a, detail: no ? f.why : detail[a.id](), disabled: no }
   })

@@ -46,7 +46,7 @@ What a press fetches:
 - For a film with several versions, the one **play** opens, named on the line ("1080p · 4.2 GB"). For an audiobook with several recordings, the one shown.
 - For a show, the season on the page. Episodes you already kept or cached are left alone, and each episode's row says how far it is. Episodes arrive in no particular order, not the first one first. When some of them are only in a linked library, the line says how many ("1 not in this library"), and the press adds those to yours.
 - Something larger than the whole cache cannot be warmed: the line says so and offers only **keep**.
-- Something the disk has no room for is not offered: the line says how much is free ("3.0 GB free on the keep disk"). When the keep folder is on another drive than the cache, a kept file needs room on both. The bridge tells Mote how much is free from version 0.10.0 on; with an older one, a full disk shows as **stopped by an error**.
+- Something the disk has no room for is not offered: the line says how much is free ("3.0 GB free on the keep disk"). When the keep folder is on another drive than the cache, a kept file needs room on both, and **keep** is not offered for something being warmed either when that drive is too small. The bridge tells Mote how much is free from version 0.10.0 on; with an older one, a full disk shows as **stopped by an error**.
 
 The line can also say:
 
