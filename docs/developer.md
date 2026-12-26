@@ -38,7 +38,7 @@ Coverage is a gate, not a report: `vitest.config.js` sets lines and statements a
 
 The bridge has its own checks, run in `bridge/`: `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings` and `cargo test --locked`.
 
-The bridge builds against a patched copy of its BitTorrent library, librqbit 9.1.0: `bridge/Cargo.toml` names the commit in our fork, [github.com/JaminB/rqbit](https://github.com/JaminB/rqbit), and cargo fetches it. With the patch, several peers fetch the piece a player waits on. [CLAUDE.md](../CLAUDE.md) says what the patch does and how the fork is made, under "One piece holding a player".
+The bridge builds against a patched copy of its BitTorrent library, librqbit 9.1.0: `bridge/Cargo.toml` names the commit in our fork, [github.com/JaminB/rqbit](https://github.com/JaminB/rqbit), and cargo fetches it. A build needs that commit to be reachable (or already in cargo's cache): there is no fallback to the published librqbit. With the patch, several peers fetch the piece a player waits on. [CLAUDE.md](../CLAUDE.md) says what the patch does and how the fork is made, under "One piece holding a player".
 
 What needs a real browser (the service worker, the plugin sandbox, playback, this documentation page) is checked by driving headless Chrome with a fresh profile; [CLAUDE.md](../CLAUDE.md) says how, case by case. CI runs the page's and the bridge's checks on every pull request and deploys `dist/` to GitHub Pages from `main`.
 
