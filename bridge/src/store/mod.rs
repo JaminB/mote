@@ -33,7 +33,7 @@ use tokio::io::{AsyncRead, ReadBuf};
 
 mod holds;
 mod keep;
-mod preroll;
+pub mod preroll;
 mod retry;
 mod session;
 #[cfg(test)]

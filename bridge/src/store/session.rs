@@ -2694,7 +2694,9 @@ mod tests {
         let before = ino();
 
         get.unpause(&h).await.unwrap();
-        let stream = h.clone().stream(0).await.unwrap();
+        let stream = crate::store::preroll::open_stream(h.clone(), 0)
+            .await
+            .unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(60);
         while resume_data(&get, id) != Some(vec![0xff; pieces]) {
             assert!(
