@@ -1179,8 +1179,9 @@ before merge; merging to `main` deploys the site to GitHub Pages.
   again, once, or called failed (`afterTimeout`). The same mode can so be sent twice, which does no harm: it is set,
   not added to. A torrent something reads through keeps its object (`inHand`): the bridge is then asked for the details
   beside it. `setState` goes by `/state`, the events stream and `_dl`; a bridge without `_dl` (before 0.6) gives no ETA
-  of its own and no header word. `fits` takes free space (`cacheFree`, `keepFree`, `sameVolume`), which no bridge sends
-  yet: only the cache limit is checked, and a full disk shows as "stopped by an error". "waiting for peers" turns amber
+  of its own and no header word. `fits` takes the free space `/state` has from 0.10 on, always through `roomOf`: missing or
+  null is "not known" and never a refusal, so with an older bridge only the cache limit is checked and a full disk shows
+  as "stopped by an error". "waiting for peers" turns amber
   after 120 s this page saw without peers or growth (`createGrowth`), so a reload starts it again. Nothing orders a
   season's episodes. The corner of tiles and rows and its choice (`withCorner`, `drawCorner`, `openChoice`, the `DK`
   block): a tile at rest has a corner only when it has something to say, one set of listeners on `#view` serves all,

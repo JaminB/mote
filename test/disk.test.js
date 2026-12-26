@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { fileState, bridgeError } from '../js/cache.js'
 import {
-  ALL, STALLED_AFTER, targetsOf, want, nextPut, settle, createAskQueue, DETAILS_AT_ONCE, afterTimeout, failWords, modePlan, createGrowth, setState, fits, choices, lineWords, rowWord,
+  ALL, STALLED_AFTER, targetsOf, want, nextPut, settle, createAskQueue, DETAILS_AT_ONCE, afterTimeout, failWords, modePlan, createGrowth, setState, fits, roomOf, choices, lineWords, rowWord,
   pressWords, finishWords, fetchingWord, cornerWords, headWords,
   HOLD, longPress, SHEET_MAX, menuPlace
 } from '../js/disk.js'
@@ -377,6 +377,57 @@ describe('fits', () => {
   it('lets warming use the room it clears', () => {
     expect(fits(st(4 * GB), { limit: 20 * GB, used: 18 * GB, cacheFree: 2 * GB }).warm.ok).toBe(true)
     expect(fits(st(4 * GB), { limit: 20 * GB, used: 0, cacheFree: 2 * GB }).warm).toMatchObject({ ok: false, why: 'needs 4.0 GB · 2.0 GB free' })
+  })
+})
+
+describe('roomOf', () => {
+  // `/state` as bridge/API.md has it from 0.10.0 on
+  const state = (cache, rest) => ({ cache: { dir: 'X:/cache', used: 129302391, limit: 20e9, persistent: true, ...cache }, keepDir: 'X:/kept', ...rest })
+  const unknown = { limit: 20e9, used: 129302391, cacheFree: null, keepFree: null, sameVolume: null }
+  it('takes the free space out of /state', () => {
+    expect(roomOf(state({ free: 612e8 }, { keepFree: 7e9, keepSameVolume: false }))).toEqual({ ...unknown, cacheFree: 612e8, keepFree: 7e9, sameVolume: false })
+    expect(roomOf(state({ free: 0 }, { keepFree: 0, keepSameVolume: true }))).toEqual({ ...unknown, cacheFree: 0, keepFree: 0, sameVolume: true })
+  })
+  it('knows nothing where the bridge says null, nothing or nonsense', () => {
+    expect(roomOf(state({ free: null }, { keepFree: null, keepSameVolume: null }))).toEqual(unknown)
+    expect(roomOf(state())).toEqual(unknown)
+    for (const x of ['7', -1, NaN, Infinity, {}, true]) expect(roomOf(state({ free: x }, { keepFree: x, keepSameVolume: 'no' }))).toEqual(unknown)
+  })
+  it('knows one without the other', () => {
+    expect(roomOf(state({ free: 5 }, { keepFree: null, keepSameVolume: null }))).toEqual({ ...unknown, cacheFree: 5 })
+    expect(roomOf(state({ free: null }, { keepFree: 5 }))).toEqual({ ...unknown, keepFree: 5 })
+  })
+  it('stands for no state at all', () => {
+    for (const s of [undefined, null, {}]) expect(fits({ need: 900 * GB, cacheable: 900 * GB }, roomOf(s))).toMatchObject({ warm: { ok: true }, keep: { ok: true } })
+  })
+})
+
+describe('the free space of /state, in words', () => {
+  const st = one(none(4.2 * GB))
+  const says = (set, cacheFree, keepFree, keepSameVolume, more) => {
+    const fit = fits(set, roomOf({ cache: { limit: 20 * GB, used: 0, free: cacheFree }, keepFree, keepSameVolume }))
+    return { line: lineWords(set, fit, null, more).words, links: lineWords(set, fit, null, more).links.map(a => a.id), choice: choices(set, fit, more).map(a => [a.id, a.detail, a.disabled]) }
+  }
+  const yes = [['warm', 'into the cache · plays without waiting', false], ['keep', 'on disk until you delete it', false]]
+  it('says nothing of it while there is room, or while it is not known', () => {
+    for (const x of [[60 * GB, 60 * GB, true], [60 * GB, 60 * GB, false], [null, null, null], [undefined, undefined, undefined]]) {
+      expect(says(st, ...x)).toEqual({ line: '4.2 GB', links: ['warm', 'keep'], choice: yes })
+    }
+  })
+  it('leaves warm where only the keep disk is too small', () => {
+    expect(says(st, 60 * GB, 3 * GB, false)).toEqual({ line: '4.2 GB · 3.0 GB free on the keep disk', links: ['warm'], choice: [yes[0], ['keep', 'needs 4.2 GB · 3.0 GB free', true]] })
+  })
+  it('offers neither where the cache disk is too small', () => {
+    expect(says(st, 2 * GB, 60 * GB, false)).toEqual({ line: '4.2 GB · 2.0 GB free on the cache disk', links: [], choice: [['warm', 'needs 4.2 GB · 2.0 GB free', true], ['keep', 'needs 4.2 GB · 2.0 GB free', true]] })
+  })
+  it('keeps what is cached on one volume without room, and copies it to another only with room', () => {
+    const c = one(cached(4.2 * GB))
+    expect(says(c, 0, 0, true)).toEqual({ line: 'plays without peers · cleared when room is needed', links: ['keep'], choice: [['keep', 'on disk until you delete it · no download', false]] })
+    expect(says(c, 0, 3 * GB, false)).toEqual({ line: 'plays without peers · 3.0 GB free on the keep disk', links: [], choice: [['keep', 'needs 4.2 GB · 3.0 GB free', true]] })
+  })
+  it('counts a season as a whole', () => {
+    const s = setOf({ [A]: [none(), none(), none()] }, refsOf(A, 3))
+    expect(says(s, 60 * GB, 2 * GB, false, { noun: 'episode' })).toMatchObject({ line: '3 episodes · 3.0 GB · 2.0 GB free on the keep disk', links: ['warm'] })
   })
 })
 

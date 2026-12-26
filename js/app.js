@@ -35,7 +35,7 @@ import {
   ACTION, fileState, fileWords, keptPlace, fileActions, rowKey, controlsFor, CONTROLS_TEXT, torrentSummary, torrentActions, MARK_LABEL, haveSpans,
   servingLine, forgetPlan, overview, adoptEntry, mergeState, bridgeError, NO_DETAILS, storageNote, pct, cacheUsage, trackersToRestore, restoreSupported, restoreCheckDue
 } from './cache.js'
-import { targetsOf, want, nextPut, settle, createAskQueue, createGrowth, setState, fits as fitsDisk, lineWords, rowWord, pressWords, finishWords, fetchingWord, afterTimeout, failWords, LATE, cornerWords, headWords, choices, HOLD, longPress, menuPlace } from './disk.js'
+import { targetsOf, want, nextPut, settle, createAskQueue, createGrowth, setState, fits as fitsDisk, roomOf, lineWords, rowWord, pressWords, finishWords, fetchingWord, afterTimeout, failWords, LATE, cornerWords, headWords, choices, HOLD, longPress, menuPlace } from './disk.js'
 import {
   parseJoin, joinLink, linkBase, shareLink, joinTries, addrLines, joinAddrs, linkNote, cleanName, checkListing, entryOf, shelves as remoteShelves, statusOf, STATE_DOT,
   TEXT as BTEXT, stateWords, joinError, joinDone, shareLine, diskShareLine, linkLine, remoteLine, pollDue, MAX_NAME, lenderName, lenderOf, mergeListing
@@ -451,7 +451,7 @@ function drawDiskLine () {
   for (const hh of st.hashes) DISK.growth.see(hh, liveOf(hh), Date.now())
   const remote = remoteOnly(L.refs)
   const elsewhere = remote ? 0 : new Set(L.refs.filter(r => !acts(r.h)).map(r => r.u)).size
-  const w = lineWords(st, fitsDisk(st, C.state.cache), diskPeers(st.hashes), { noun: L.noun, version: L.version, origin: remote ? badgeFor({ refs: L.refs }) : '', elsewhere })
+  const w = lineWords(st, fitsDisk(st, roomOf(C.state)), diskPeers(st.hashes), { noun: L.noun, version: L.version, origin: remote ? badgeFor({ refs: L.refs }) : '', elsewhere })
   // the finish is said once, to whoever is on the page; the player says its own
   if (DISK.was?.id === L.id && !tv) { const done = finishWords(DISK.was.state, st, L.name); if (done) say(done) }
   DISK.was = { id: L.id, state: st.state }
@@ -816,7 +816,7 @@ function drawChoice () {
   const st = diskSet(refs)
   const remote = remoteOnly(refs)
   const elsewhere = remote ? 0 : new Set(refs.filter(r => !acts(r.h)).map(r => r.u)).size
-  const list = choices(st, fitsDisk(st, C.state.cache), { noun: e.noun, remote })
+  const list = choices(st, fitsDisk(st, roomOf(C.state)), { noun: e.noun, remote })
   if (!list.length) return closeChoice() // it became kept while open
   const nobody = st.hashes.length === 1 && markView(HL.cache.get(st.hashes[0]), HL.me, 0).r?.band === 'nobody'
   const head = headWords(st, { version: e.version, noun: e.noun, origin: remote ? badgeFor({ refs }) : '', nobody, elsewhere })

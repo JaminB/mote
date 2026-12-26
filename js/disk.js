@@ -335,8 +335,21 @@ function resolvedFor (going, dl, pending, now) {
 
 const limitText = n => fmtBytes(n).replace('.0 ', ' ') // "20 GB", as the user set it
 
+const isRoom = x => typeof x === 'number' && isFinite(x) && x >= 0
+
 /**
- * Whether warm and keep can work. room: { limit, used } from /state's cache; cacheFree, keepFree (bytes free on
+ * The room there is, from `/state`: what `fits` takes. `cache.free`, `keepFree` and `keepSameVolume` are missing before
+ * bridge 0.10.0 and null while the bridge does not know them; both are null here, as is anything that is no such value.
+ */
+export function roomOf (state) {
+  const { limit = null, used = 0, free } = state?.cache || {}
+  const known = x => isRoom(x) ? x : null
+  const same = state?.keepSameVolume
+  return { limit, used, cacheFree: known(free), keepFree: known(state?.keepFree), sameVolume: typeof same === 'boolean' ? same : null }
+}
+
+/**
+ * Whether warm and keep can work. room: roomOf's. { limit, used } of the cache; cacheFree, keepFree (bytes free on
  * their disks) and sameVolume (a kept file is a hard link, so it takes no second copy) are null when the bridge
  * does not say: unknown is never a refusal.
  * The page checks the set because the bridge checks each request: a season sent file by file would pass, then
@@ -345,7 +358,7 @@ const limitText = n => fmtBytes(n).replace('.0 ', ' ') // "20 GB", as the user s
 export function fits (st, { limit = null, used = 0, cacheFree = null, keepFree = null, sameVolume = null } = {}) {
   const warm = { ok: true, why: '', evicts: 0 }
   const keep = { ok: true, why: '', disk: '' }
-  const free = x => typeof x === 'number' && isFinite(x) && x >= 0
+  const free = isRoom
   if (limit != null) {
     if (st.cacheable > limit) Object.assign(warm, { ok: false, why: `larger than the ${limitText(limit)} cache` })
     else warm.evicts = Math.max(0, num(used) + st.need - limit)
